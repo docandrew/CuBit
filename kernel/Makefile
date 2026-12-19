@@ -3929,10 +3929,13 @@ comma := ,
 desktop-stage: desktop-session-content isodir/boot/cubit_kernel nvme_disk.img isodir/boot/initrd.img \
 		$(BOOT_IMG) desktop-disk-reset
 run-desktop: desktop-stage
-	@if [ -f "$${MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}" ]; then \
+	@GGUF="$${MODELS_GGUF:-}"; \
+	if [ -z "$$GGUF" ] && [ -f "$$HOME/.cache/cubit/models/SmolLM2-135M-Instruct-Q8_0.gguf" ]; then GGUF="$$HOME/.cache/cubit/models/SmolLM2-135M-Instruct-Q8_0.gguf"; fi; \
+	if [ -z "$$GGUF" ] && [ -f "../../models-cache/SmolLM2-135M-Instruct-Q8_0.gguf" ]; then GGUF="../../models-cache/SmolLM2-135M-Instruct-Q8_0.gguf"; fi; \
+	if [ -n "$$GGUF" ] && [ -f "$$GGUF" ]; then \
 		debugfs -w -R "mkdir models" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1 || true; \
 		debugfs -w -R "rm models/smollm2-135m-q8_0.gguf" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1 || true; \
-		debugfs -w -R "write $${MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf} models/smollm2-135m-q8_0.gguf" $(DESKTOP_SCRATCH_DISK) >/dev/null && \
+		debugfs -w -R "write $$GGUF models/smollm2-135m-q8_0.gguf" $(DESKTOP_SCRATCH_DISK) >/dev/null && \
 		echo "run-desktop: staged @system/models/smollm2-135m-q8_0.gguf"; \
 	fi
 	$(if $(filter 1,$(CONSOLE_MIRROR)),$(MAKE) logstore-test sign-programs && \
@@ -4013,10 +4016,13 @@ run-desktop-fast:
 	@test -f nvme_disk.img || (echo "missing nvme_disk.img; run make -C kernel run-desktop once first" && false)
 	@rm -f net.pcap
 	$(MAKE) prepare-desktop-disk
-	@if [ -f "$${MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}" ]; then \
+	@GGUF="$${MODELS_GGUF:-}"; \
+	if [ -z "$$GGUF" ] && [ -f "$$HOME/.cache/cubit/models/SmolLM2-135M-Instruct-Q8_0.gguf" ]; then GGUF="$$HOME/.cache/cubit/models/SmolLM2-135M-Instruct-Q8_0.gguf"; fi; \
+	if [ -z "$$GGUF" ] && [ -f "../../models-cache/SmolLM2-135M-Instruct-Q8_0.gguf" ]; then GGUF="../../models-cache/SmolLM2-135M-Instruct-Q8_0.gguf"; fi; \
+	if [ -n "$$GGUF" ] && [ -f "$$GGUF" ]; then \
 		debugfs -w -R "mkdir models" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1 || true; \
 		debugfs -w -R "rm models/smollm2-135m-q8_0.gguf" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1 || true; \
-		debugfs -w -R "write $${MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf} models/smollm2-135m-q8_0.gguf" $(DESKTOP_SCRATCH_DISK) >/dev/null && \
+		debugfs -w -R "write $$GGUF models/smollm2-135m-q8_0.gguf" $(DESKTOP_SCRATCH_DISK) >/dev/null && \
 		echo "run-desktop-fast: staged @system/models/smollm2-135m-q8_0.gguf"; \
 	fi
 	$(QEMU_RUN_ENV) python3 ../tools/run_logged_qemu.py \

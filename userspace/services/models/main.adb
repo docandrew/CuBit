@@ -25,7 +25,9 @@ with CCL.IPC.Server;
 with CCL.IPC.Wire;
 with CCL.Objects;
 with CCL.Objects.Views;
+with CuBit.Broker_Domains;
 with CuBit.Console_Route;
+with CuBit.Domain_Control_IPC;
 with CuBit.Handles;
 with CuBit.Handles.Endpoint_Objects;
 with CuBit.Handles.IPC;
@@ -38,6 +40,7 @@ with CuBit.Protocols;
 with CuBit.Settings;
 with CuBit.Waits;
 with Cubit_MatVec_Pool;
+with Domain_Control_ABI;
 with Domain_Identities;
 with Endpoint_ABI;
 with GGUF_Loader;
@@ -59,6 +62,9 @@ procedure Main is
    package B     renames Models.Broker;
    package Cat   renames Models.Catalog;
    package Codec renames Models_IPC_Codec;
+   package DCA   renames Domain_Control_ABI;
+   package DCI   renames CuBit.Domain_Control_IPC;
+   package DI    renames Domain_Identities;
    package EO    renames CuBit.Handles.Endpoint_Objects;
    package G     renames Models.GGUF;
    package H     renames CuBit.Handles;
@@ -86,6 +92,22 @@ procedure Main is
    REPLY_OK  : constant Unsigned_32 := 16#F000#;
    REPLY_ERR : constant Unsigned_32 := 16#F001#;
 
+   --  Fail-closed default ceiling for unknown/unconfigured non-System domains.
+   Restrictive_Default_Envelope : constant P.Caller_Envelope :=
+     (Domain                   => Models.No_Domain,
+      Shielded                 => True,
+      Network_Allowed          => False,
+      LAN_Allowed              => False,
+      Max_Locality             => P.Local_Shielded,
+      Cost_Ceiling             => 0,
+      Ram_Ceiling_MiB          => 0,
+      Allow_Open_Text_To_Agent => False);
+
+   package Domain_Policies is new CuBit.Broker_Domains
+     (Ceiling        => P.Caller_Envelope,
+      Empty_Ceiling  => Restrictive_Default_Envelope,
+      Max_Partitions => 32);
+
    type Spam_Backend_Kind is
      (Spam_Builtin, Spam_Ext_GGUF, Spam_Ext_GGUF_Shielded, Spam_Cloud_Llm);
 
@@ -94,6 +116,7 @@ procedure Main is
 
    type Service_State is limited record
       Broker         : B.Broker_State;
+      Policies       : Domain_Policies.Table;
       Adapters       : Ad.Adapter_Registry;
       IPC_Bindings   : Codec.Type_Bindings;
       View_Snap      : CCL.Objects.Views.Snapshot;
@@ -112,7 +135,7 @@ procedure Main is
       Summ_Backend   : Text_Backend_Kind := Text_Ext_GGUF;
       Summ_Persisted : Boolean := False;
       Artifacts_Ok   : Natural := 0;
-      Caller_Domain  : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
+      Caller_Domain  : DI.Domain_Identity := DI.No_Domain;
       --  External real GGUF LLM loaded from read-only @system/models/ into a
       --  hardware-sealed read-only CuBit Memory Object.
       Ext_Loaded     : Boolean := False;
@@ -122,6 +145,7 @@ procedure Main is
       Ext_Model      : TC.Compiled_Model;
       Ext_Tok        : Tok.BPE_Tokenizer;
       Ext_Sess       : TC.Runtime_Session;
+      Ext_Sess_Owner : DI.Domain_Identity := DI.No_Domain;
    end record;
 
    type Service_State_Access is access Service_State;
@@ -139,23 +163,81 @@ procedure Main is
               then S (S'First + 1 .. S'Last) else S);
    end Trim_Img;
 
-   function Envelope_For_Caller
-     (Caller_Dom : Domain_Identities.Domain_Identity) return P.Caller_Envelope
-   is
-      Slot_Num : constant Unsigned_32 := Unsigned_32 (Domain_Identities.Slot_Of (Caller_Dom));
-      Dom      : constant Models.Domain_Id :=
-        (if Slot_Num = 0 then 1 else Models.Domain_Id (Slot_Num));
+   function Domain_Id_Of (Dom : DI.Domain_Identity) return Models.Domain_Id is
+      Slot_Num : constant Unsigned_32 := Unsigned_32 (DI.Slot_Of (Dom));
+   begin
+      return Models.Domain_Id (Slot_Num);
+   end Domain_Id_Of;
+
+   function To_Policy_Locality (L : DCA.Wire_Model_Locality) return P.Locality is
+     (case L is
+         when DCA.Locality_Local_Shielded => P.Local_Shielded,
+         when DCA.Locality_Local_Standard => P.Local_Standard,
+         when DCA.Locality_Remote_LAN     => P.Remote_LAN,
+         when DCA.Locality_Remote_Cloud   => P.Remote_Cloud);
+
+   function Envelope_From_Spec (Spec : DCA.Models_Ceiling_Spec) return P.Caller_Envelope is
    begin
       return
-        (Domain                   => Dom,
-         Shielded                 => False,
-         Network_Allowed          => False,
-         LAN_Allowed              => False,
-         Max_Locality             => P.Local_Standard,
-         Cost_Ceiling             => 0,
-         Ram_Ceiling_MiB          => 512,
-         Allow_Open_Text_To_Agent => False);
-   end Envelope_For_Caller;
+        (Domain                   => Domain_Id_Of (Spec.Domain),
+         Shielded                 => Spec.Shielded,
+         Network_Allowed          => Spec.Network_Allowed,
+         LAN_Allowed              => Spec.LAN_Allowed,
+         Max_Locality             => To_Policy_Locality (Spec.Max_Locality),
+         Cost_Ceiling             => (if Spec.Network_Allowed then Models.Unlimited_Cost else 0),
+         Ram_Ceiling_MiB          => Models.MiB_Count (Spec.Ram_Ceiling_MiB),
+         Allow_Open_Text_To_Agent => Spec.Allow_Open_Text_To_Agent);
+   end Envelope_From_Spec;
+
+   --  Authoritative Trust Domain admission via SPARK-proved CuBit.Broker_Domains.
+   --  System_Domain gets the root local/cloud envelope (bounded by Startup.Llm);
+   --  non-System domains get the exact ceiling pushed by procmgr; unknown,
+   --  No_Domain, or Frozen domains FAIL CLOSED (Admitted = False).
+   procedure Admit_Caller_Envelope
+     (State      : Service_State;
+      Caller_Dom : DI.Domain_Identity;
+      Admitted   : out Boolean;
+      Env        : out P.Caller_Envelope)
+   is
+      Vetted : Domain_Policies.Vetted_Caller;
+   begin
+      Domain_Policies.Admit (State.Policies, Caller_Dom, Vetted);
+      if not Domain_Policies.Is_Admitted (Vetted) then
+         Admitted := False;
+         Env      := Restrictive_Default_Envelope;
+         return;
+      end if;
+      Admitted := True;
+      if Domain_Policies.Is_System (Vetted) then
+         Env :=
+           (Domain                   => Domain_Id_Of (DI.System_Domain),
+            Shielded                 => False,
+            Network_Allowed          => Startup.Llm.Present,
+            LAN_Allowed              => Startup.Llm.Present,
+            Max_Locality             =>
+              (if Startup.Llm.Present then P.Remote_Cloud else P.Local_Standard),
+            Cost_Ceiling             =>
+              (if Startup.Llm.Present then Models.Unlimited_Cost else 0),
+            Ram_Ceiling_MiB          => 4096,
+            Allow_Open_Text_To_Agent => True);
+      else
+         Env := Domain_Policies.Ceiling_Of (Vetted);
+      end if;
+   end Admit_Caller_Envelope;
+
+   function Is_Domain_Admin (From : Process_ID; Sender_Dom : DI.Domain_Identity) return Boolean is
+      Devmgr_Admin  : constant Process_ID := Registered_Driver (DRIVER_DEVMGR);
+      Procmgr_Admin : constant Process_ID := Registered_Driver (DRIVER_PROCMGR);
+   begin
+      return Sender_Dom = DI.System_Domain and then
+        ((Devmgr_Admin /= No_Process and then From = Devmgr_Admin) or else
+         (Procmgr_Admin /= No_Process and then From = Procmgr_Admin));
+   end Is_Domain_Admin;
+
+   function Ext_GGUF_Ram_MiB (State : Service_State) return Models.MiB_Count is
+     (if State.Ext_Loaded
+      then Models.MiB_Count (Natural'Max (1, State.Ext_GGUF.Byte_Len / (1024 * 1024)))
+      else 1);
 
    function Active_Spam_Label (State : Service_State) return String is
    begin
@@ -205,6 +287,7 @@ procedure Main is
 
    procedure Run_Ext_Generate
      (State         : in out Service_State;
+      Caller_Dom    : DI.Domain_Identity;
       System_Prompt : String;
       Raw_Prompt    : String;
       Max_New       : Positive;
@@ -234,6 +317,15 @@ procedure Main is
       Elapsed_Ms := 1;
       Out_Text   := [others => ' '];
       Out_Len    := 0;
+
+      --  Cross-domain KV-cache isolation: scrub before switching Trust Domains.
+      if State.Ext_Sess_Owner /= DI.No_Domain
+        and then State.Ext_Sess_Owner /= Caller_Dom
+      then
+         TC.Zeroize_Session (State.Ext_Sess);
+         B.Record_Zeroize (State.Broker);
+         State.Ext_Sess_Owner := DI.No_Domain;
+      end if;
 
       Tok.Encode (State.Ext_Tok, Prompt_S, Prompt_Ids, P_Count);
       if P_Count = 0 then
@@ -282,6 +374,10 @@ procedure Main is
 
       if Mode_Shielded then
          TC.Zeroize_Session (State.Ext_Sess);
+         B.Record_Zeroize (State.Broker);
+         State.Ext_Sess_Owner := DI.No_Domain;
+      else
+         State.Ext_Sess_Owner := Caller_Dom;
       end if;
 
       Gen_Tokens := Gen_Count;
@@ -354,6 +450,7 @@ procedure Main is
                     Cloud_Prov, For_Agent_Tool => False);
             begin
                if Verd /= P.Admitted then
+                  B.Record_Policy_Denial (State.Broker);
                   Fail ("policy denied: " & P.Admission_Verdict'Image (Verd));
                   return;
                end if;
@@ -396,9 +493,42 @@ procedure Main is
             end;
          end if;
 
+         --  Enforce SPARK-proved Trust Domain locality & RAM policy on local GGUF too.
+         declare
+            Local_Prov : constant P.Provider_Spec :=
+              (Active            => True,
+               Id                => 8,
+               Loc               => (if Mode_Shielded then P.Local_Shielded else P.Local_Standard),
+               Input_Key         => Recipe.Input_Key,
+               Output_Key        => Recipe.Output_Key,
+               Channel           => Recipe.Channel,
+               Ram_MiB           => Ext_GGUF_Ram_MiB (State),
+               Est_Cost_Nano_Usd => 0,
+               Artifact_Digest   => Models.Zero_Digest);
+            Local_Verd : constant P.Admission_Verdict :=
+              P.Admit_Invocation
+                (Caller, Recipe.Input_Key, Recipe.Output_Key,
+                 Local_Prov, For_Agent_Tool => False);
+         begin
+            if Local_Verd /= P.Admitted then
+               B.Record_Policy_Denial (State.Broker);
+               Fail ("policy denied: " & P.Admission_Verdict'Image (Local_Verd));
+               return;
+            end if;
+         end;
+
          if not State.Ext_Loaded then
             Fail ("no external GGUF loaded (call models.load-gguf first)");
             return;
+         end if;
+
+         --  Cross-domain KV-cache isolation: scrub before switching Trust Domains.
+         if State.Ext_Sess_Owner /= DI.No_Domain
+           and then State.Ext_Sess_Owner /= State.Caller_Domain
+         then
+            TC.Zeroize_Session (State.Ext_Sess);
+            B.Record_Zeroize (State.Broker);
+            State.Ext_Sess_Owner := DI.No_Domain;
          end if;
 
          declare
@@ -446,8 +576,12 @@ procedure Main is
             Cubit_MatVec_Pool.End_Burst;
             T1 := CuBit.Monotonic.Milliseconds;
 
-            if Mode_Shielded then
+            if Mode_Shielded or else Caller.Shielded then
                TC.Zeroize_Session (State.Ext_Sess);
+               B.Record_Zeroize (State.Broker);
+               State.Ext_Sess_Owner := DI.No_Domain;
+            else
+               State.Ext_Sess_Owner := State.Caller_Domain;
             end if;
 
             for I in 0 .. K - 1 loop
@@ -552,6 +686,7 @@ procedure Main is
 
    procedure Execute_Control_Op
      (State   : Service_State_Access;
+      Caller  : P.Caller_Envelope;
       Ordinal : CCL.IPC.Op_Ordinal;
       Request : CCL.IPC.Wire.Request_Envelope;
       Reply   : out CCL.IPC.Wire.Reply_Envelope)
@@ -610,9 +745,19 @@ procedure Main is
          when 3 =>
             --  catalog () -> List<Catalog_Entry>
             declare
-               Enc_Ok : Boolean := False;
+               Downloaded : Cat.Downloaded_Map := [others => False];
+               Enc_Ok     : Boolean := False;
             begin
-               Codec.Encode_Catalog_List (State.IPC_Bindings, State.Reply_Img, Enc_Ok);
+               GGUF_Loader.Probe_Catalog_Downloaded (Downloaded);
+               if State.Ext_Loaded and then State.Ext_Name_Len > 0 then
+                  for I in Cat.Entry_Index loop
+                     if Cat.Entry_Id (I) = State.Ext_Name (1 .. State.Ext_Name_Len) then
+                        Downloaded (I) := True;
+                     end if;
+                  end loop;
+               end if;
+               Codec.Encode_Catalog_List
+                 (State.IPC_Bindings, Downloaded, State.Reply_Img, Enc_Ok);
                if Enc_Ok then
                   Reply := CCL.IPC.Wire.Ok_Object_Reply
                     (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.List_Catalog_Bind));
@@ -734,7 +879,8 @@ procedure Main is
                   TC.Free_Model (State.Ext_Model);
                   Tok.Free (State.Ext_Tok);
                   GGUF_Loader.Release (State.Ext_GGUF);
-                  State.Ext_Loaded := False;
+                  State.Ext_Loaded     := False;
+                  State.Ext_Sess_Owner := DI.No_Domain;
                end if;
 
                CuBit.Log.Info ("models: loading external GGUF '" & Name_Copy & "'");
@@ -824,7 +970,7 @@ procedure Main is
             declare
                Shielded, Net_Ok, For_Tool, Open_Text, Valid : Boolean;
                Target_Loc : P.Locality;
-               Caller     : P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
+               Probe_Env  : P.Caller_Envelope := Caller;
                Prov       : P.Provider_Spec :=
                  (Active            => True,
                   Id                => 1,
@@ -845,18 +991,18 @@ procedure Main is
                   Reply := CCL.IPC.Wire.Invalid_Request_Reply ("invalid Policy_Probe_Request");
                   return;
                end if;
-               Caller.Shielded        := Shielded;
-               Caller.Network_Allowed := Net_Ok;
-               Caller.Max_Locality    :=
+               Probe_Env.Shielded        := Shielded;
+               Probe_Env.Network_Allowed := Net_Ok;
+               Probe_Env.Max_Locality    :=
                  (if Shielded then P.Local_Shielded
                   elsif Net_Ok then P.Remote_Cloud
                   else P.Local_Standard);
-               Caller.Allow_Open_Text_To_Agent := False;
+               Probe_Env.Allow_Open_Text_To_Agent := False;
                Prov.Loc     := Target_Loc;
                Prov.Channel := (if Open_Text then P.Open_Text else P.Closed_Narrow);
 
                Verd := P.Admit_Invocation
-                 (Caller, Models.Email_Sample_Key, Models.Spam_Verdict_Key, Prov, For_Tool);
+                 (Probe_Env, Models.Email_Sample_Key, Models.Spam_Verdict_Key, Prov, For_Tool);
                Codec.Encode_Admission_Verdict (State.IPC_Bindings, Verd, State.Reply_Img, Enc_Ok);
                if Enc_Ok then
                   Reply := CCL.IPC.Wire.Ok_Object_Reply
@@ -907,16 +1053,26 @@ procedure Main is
         (if Request.Text_Length > 0
          then Request.Text_Arg (1 .. Natural (Request.Text_Length))
          else "");
+      Dom_Ok   : Boolean := False;
+      Caller   : P.Caller_Envelope := Restrictive_Default_Envelope;
    begin
+      --  Fail closed unless the caller's Trust Domain is System_Domain or has
+      --  an active, unfrozen ceiling pushed authoritatively by procmgr.
+      Admit_Caller_Envelope (State.all, State.Caller_Domain, Dom_Ok, Caller);
+      if not Dom_Ok then
+         B.Record_Policy_Denial (State.Broker);
+         Reply := CCL.IPC.Wire.Access_Denied_Reply ("trust domain not admitted or frozen");
+         return;
+      end if;
+
       if Role = State.Role_Control then
-         Execute_Control_Op (State, Ordinal, Request, Reply);
+         Execute_Control_Op (State, Caller, Ordinal, Request, Reply);
 
       elsif Role = State.Role_Spam and then Ordinal = 1 then
          --  com.cubit-os.model.email-spam-classifier.classify (Email_Sample) -> Spam_Result
          declare
             Sample : Models.Email_Sample;
             Valid  : Boolean := False;
-            Caller : constant P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
             Enc_Ok : Boolean := False;
          begin
             Codec.Decode_Email_Sample
@@ -1018,7 +1174,7 @@ procedure Main is
          declare
             Sample    : Models.Email_Sample;
             Valid     : Boolean := False;
-            Caller    : constant P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
+            Urg_Shld  : constant Boolean := Caller.Shielded;
             Model_Key : constant String :=
               (if State.Ext_Name_Len > 0 then State.Ext_Name (1 .. State.Ext_Name_Len)
                else "*");
@@ -1057,7 +1213,7 @@ procedure Main is
             end;
             Run_Constrained_Enum_Recipe
               (State.all, State.Adapters.Items (Rec_Idx), Fields, 3,
-               False, False, Caller,
+               Urg_Shld, False, Caller,
                Run_Ok, Var_Idx, Conf, Rows_S, Vocab_S, Ms_S, Err_Buf, Err_Len);
             if not Run_Ok then
                Reply := CCL.IPC.Wire.Invalid_Request_Reply (Err_Buf (1 .. Err_Len));
@@ -1072,7 +1228,7 @@ procedure Main is
                   (if State.Ext_Name_Len > 0
                    then State.Ext_Name (1 .. State.Ext_Name_Len)
                    else "gguf.local"),
-                  Hint_S, Rows_S, Vocab_S, Ms_S, Natural (Caller.Domain), False,
+                  Hint_S, Rows_S, Vocab_S, Ms_S, Natural (Caller.Domain), Urg_Shld,
                   State.Reply_Img, Enc_Ok);
                if Enc_Ok then
                   Reply := CCL.IPC.Wire.Ok_Object_Reply
@@ -1086,7 +1242,6 @@ procedure Main is
       elsif Role = State.Role_Summarize and then Ordinal = 1 then
          --  com.cubit-os.model.text-summarizer.summarize (Text 512) -> Text_Result
          declare
-            Caller    : constant P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
             Model_Key : constant String :=
               (if State.Summ_Backend = Text_Cloud_Llm then "cloud.llm-flagship"
                elsif State.Ext_Name_Len > 0 then State.Ext_Name (1 .. State.Ext_Name_Len)
@@ -1149,6 +1304,7 @@ procedure Main is
                          (Caller, Rec.Input_Key, Rec.Output_Key, Cloud_Prov, False);
                   begin
                      if Verd /= P.Admitted then
+                        B.Record_Policy_Denial (State.Broker);
                         Reply_Summ (False, Hint_S, 0, 0, False, "",
                                     P.Admission_Verdict'Image (Verd));
                         return;
@@ -1180,6 +1336,29 @@ procedure Main is
                   end;
                end if;
 
+               declare
+                  Is_Shld    : constant Boolean := (State.Summ_Backend = Text_Ext_GGUF_Shielded);
+                  Local_Prov : constant P.Provider_Spec :=
+                    (Active            => True,
+                     Id                => 8,
+                     Loc               => (if Is_Shld then P.Local_Shielded else P.Local_Standard),
+                     Input_Key         => Rec.Input_Key,
+                     Output_Key        => Rec.Output_Key,
+                     Channel           => Rec.Channel,
+                     Ram_MiB           => Ext_GGUF_Ram_MiB (State.all),
+                     Est_Cost_Nano_Usd => 0,
+                     Artifact_Digest   => Models.Zero_Digest);
+                  Local_Verd : constant P.Admission_Verdict :=
+                    P.Admit_Invocation (Caller, Rec.Input_Key, Rec.Output_Key, Local_Prov, False);
+               begin
+                  if Local_Verd /= P.Admitted then
+                     B.Record_Policy_Denial (State.Broker);
+                     Reply_Summ (False, Hint_S, 0, 0, False, "",
+                                 P.Admission_Verdict'Image (Local_Verd));
+                     return;
+                  end if;
+               end;
+
                if not State.Ext_Loaded then
                   Reply_Summ (False, Hint_S, 0, 0, False, "", "no external GGUF loaded");
                   return;
@@ -1187,11 +1366,12 @@ procedure Main is
                declare
                   Out_Text : String (1 .. 360);
                   Out_Len, Toks, Ms : Natural;
-                  Is_Shld  : constant Boolean := (State.Summ_Backend = Text_Ext_GGUF_Shielded);
+                  Is_Shld  : constant Boolean :=
+                    (State.Summ_Backend = Text_Ext_GGUF_Shielded) or else Caller.Shielded;
                begin
                   Run_Ext_Generate
-                    (State.all, Sys_S, Rendered (1 .. Rend_Len), Rec.Max_Output_Tokens,
-                     Is_Shld, Toks, Ms, Out_Text, Out_Len);
+                    (State.all, State.Caller_Domain, Sys_S, Rendered (1 .. Rend_Len),
+                     Rec.Max_Output_Tokens, Is_Shld, Toks, Ms, Out_Text, Out_Len);
                   CuBit.Log.Info
                     ("models: summary[" & Trim_Img (Toks) & "tok/" & Trim_Img (Ms) & "ms]: " &
                      Out_Text (1 .. Out_Len));
@@ -1240,7 +1420,6 @@ procedure Main is
             declare
                Raw_Prompt : constant String :=
                  (if Prompt_Len > 0 then Prompt_Buf (1 .. Prompt_Len) else "Hello");
-               Caller : constant P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
             begin
                if Loc in P.Remote_Cloud | P.Remote_LAN then
                   declare
@@ -1260,6 +1439,7 @@ procedure Main is
                           Cloud_Prov, For_Agent_Tool => False);
                   begin
                      if Verd /= P.Admitted then
+                        B.Record_Policy_Denial (State.Broker);
                         Reply_Gen (False, 0, 0, False, "", P.Admission_Verdict'Image (Verd));
                         return;
                      end if;
@@ -1289,6 +1469,29 @@ procedure Main is
                   end;
                end if;
 
+               declare
+                  Local_Prov : constant P.Provider_Spec :=
+                    (Active            => True,
+                     Id                => 8,
+                     Loc               => Loc,
+                     Input_Key         => Models.Agent_Prompt_Key,
+                     Output_Key        => Models.Agent_Stream_Key,
+                     Channel           => P.Open_Text,
+                     Ram_MiB           => Ext_GGUF_Ram_MiB (State.all),
+                     Est_Cost_Nano_Usd => 0,
+                     Artifact_Digest   => Models.Zero_Digest);
+                  Local_Verd : constant P.Admission_Verdict :=
+                    P.Admit_Invocation
+                      (Caller, Models.Agent_Prompt_Key, Models.Agent_Stream_Key,
+                       Local_Prov, For_Agent_Tool => False);
+               begin
+                  if Local_Verd /= P.Admitted then
+                     B.Record_Policy_Denial (State.Broker);
+                     Reply_Gen (False, 0, 0, False, "", P.Admission_Verdict'Image (Local_Verd));
+                     return;
+                  end if;
+               end;
+
                if not State.Ext_Loaded then
                   Reply_Gen (False, 0, 0, False, "", "no external GGUF loaded");
                   return;
@@ -1297,10 +1500,10 @@ procedure Main is
                declare
                   Out_Text : String (1 .. 360);
                   Out_Len, Toks, Ms : Natural;
-                  Is_Shld  : constant Boolean := (Loc = P.Local_Shielded);
+                  Is_Shld  : constant Boolean := (Loc = P.Local_Shielded) or else Caller.Shielded;
                begin
                   Run_Ext_Generate
-                    (State.all, "Answer concisely in one sentence.",
+                    (State.all, State.Caller_Domain, "Answer concisely in one sentence.",
                      Raw_Prompt, 24, Is_Shld, Toks, Ms, Out_Text, Out_Len);
                   CuBit.Log.Info
                     ("models: gen[" & Trim_Img (Toks) & "tok/" & Trim_Img (Ms) & "ms]: " &
@@ -1342,9 +1545,13 @@ procedure Main is
          words        => [0 => Iface_Id, others => 0],
          senderDomain => <>);
       Given     : HIPC.Reply_Result;
+      Dom_Ok    : Boolean := False;
+      Dummy_Env : P.Caller_Envelope;
    begin
-      --  Only holders of the models control-plane badge may mint scoped role handles!
-      if Msg.authorityTag = MC.MODELS_ROLE_BADGE and then Badge /= 0 then
+      Admit_Caller_Envelope (Svc.all, Msg.senderDomain, Dom_Ok, Dummy_Env);
+      --  Only admitted Trust Domains holding the models control-plane badge
+      --  may mint scoped role handles!
+      if Dom_Ok and then Msg.authorityTag = MC.MODELS_ROLE_BADGE and then Badge /= 0 then
          M_Out := EO.Mint_Send
            (Item   => EO.Own_Receive_Right,
             Badge  => Badge,
@@ -1369,8 +1576,109 @@ procedure Main is
       end if;
    end Handle_Open_Interface;
 
+   procedure Evict_Domain_Sessions (Target : DI.Domain_Identity) is
+   begin
+      B.Evict_Domain_Workers (Svc.Broker, Domain_Id_Of (Target));
+      if Svc.Ext_Loaded and then Svc.Ext_Sess_Owner = Target then
+         TC.Zeroize_Session (Svc.Ext_Sess);
+         B.Record_Zeroize (Svc.Broker);
+         Svc.Ext_Sess_Owner := DI.No_Domain;
+      end if;
+   end Evict_Domain_Sessions;
+
+   procedure Handle_Domain_Control (From : Process_ID; Msg : Message) is
+      use type Domain_Policies.Update_Result;
+   begin
+      if not Is_Domain_Admin (From, Msg.senderDomain) then
+         Answer_Simple (From, DCA.Reply_Broker_Denied);
+         return;
+      end if;
+
+      case Msg.tag.label is
+         when DCA.Op_Set_Domain_Ceiling =>
+            declare
+               Spec   : DCA.Models_Ceiling_Spec;
+               Valid  : Boolean := False;
+               Env    : P.Caller_Envelope;
+               Status : Domain_Policies.Update_Result;
+            begin
+               DCA.Decode_Models_Ceiling
+                 (DCI.Words_Of (Msg), Natural (Msg.tag.length), Spec, Valid);
+               if not Valid then
+                  Answer_Simple (From, DCA.Reply_Broker_Invalid);
+                  return;
+               end if;
+               Env := Envelope_From_Spec (Spec);
+               Domain_Policies.Set_Ceiling (Svc.Policies, Spec.Domain, Env, Status);
+               if Status in Domain_Policies.Inserted | Domain_Policies.Updated then
+                  CuBit.Log.Info
+                    ("models: domain ceiling slot=" & Trim_Img (Natural (DI.Slot_Of (Spec.Domain))) &
+                     " shielded=" & (if Env.Shielded then "true" else "false") &
+                     " net=" & (if Env.Network_Allowed then "true" else "false") &
+                     " max_loc=" & P.Locality'Image (Env.Max_Locality) &
+                     " ram=" & Trim_Img (Natural (Env.Ram_Ceiling_MiB)));
+                  Answer_Simple (From, DCA.Reply_Broker_OK);
+               else
+                  Answer_Simple
+                    (From,
+                     (if Status = Domain_Policies.Table_Full
+                      then DCA.Reply_Broker_Full
+                      else DCA.Reply_Broker_Invalid));
+               end if;
+            end;
+
+         when DCA.Op_Freeze_Domain | DCA.Op_Unfreeze_Domain | DCA.Op_Revoke_Domain =>
+            declare
+               Target        : DI.Domain_Identity;
+               Valid, Found  : Boolean := False;
+               Removed       : Boolean := False;
+               Prior_Env     : P.Caller_Envelope;
+               Status        : Domain_Policies.Update_Result;
+            begin
+               DCA.Decode_Domain_Target
+                 (DCI.Words_Of (Msg), Natural (Msg.tag.length), Target, Valid);
+               if not Valid or else not DCA.Is_Restricted_Domain (Target) then
+                  Answer_Simple (From, DCA.Reply_Broker_Invalid);
+                  return;
+               end if;
+               case Msg.tag.label is
+                  when DCA.Op_Freeze_Domain =>
+                     Domain_Policies.Freeze (Svc.Policies, Target, Status);
+                     Evict_Domain_Sessions (Target);
+                     CuBit.Log.Info
+                       ("models: frozen domain slot=" & Trim_Img (Natural (DI.Slot_Of (Target))));
+                     Answer_Simple
+                       (From,
+                        (if Status in Domain_Policies.Inserted | Domain_Policies.Updated
+                         then DCA.Reply_Broker_OK
+                         else DCA.Reply_Broker_Full));
+                  when DCA.Op_Unfreeze_Domain =>
+                     Domain_Policies.Unfreeze (Svc.Policies, Target, Found);
+                     Answer_Simple
+                       (From, (if Found then DCA.Reply_Broker_OK else DCA.Reply_Broker_Invalid));
+                  when others =>
+                     Domain_Policies.Revoke (Svc.Policies, Target, Removed, Prior_Env);
+                     Evict_Domain_Sessions (Target);
+                     CuBit.Log.Info
+                       ("models: revoked domain slot=" & Trim_Img (Natural (DI.Slot_Of (Target))));
+                     Answer_Simple (From, DCA.Reply_Broker_OK);
+               end case;
+            end;
+
+         when others =>
+            Answer_Simple (From, DCA.Reply_Broker_Invalid);
+      end case;
+   end Handle_Domain_Control;
+
    procedure Handle_Message (From : Process_ID; Msg : Message) is
    begin
+      if Msg.tag.label in DCA.Op_Set_Domain_Ceiling | DCA.Op_Freeze_Domain
+                        | DCA.Op_Unfreeze_Domain | DCA.Op_Revoke_Domain
+      then
+         Handle_Domain_Control (From, Msg);
+         return;
+      end if;
+
       if Msg.tag.label = Prot.CCL_IPC_LABEL then
          declare
             Loan_Mem  : MO.Memory := MO.No_Memory;

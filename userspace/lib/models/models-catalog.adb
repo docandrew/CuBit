@@ -58,6 +58,113 @@ is
       end if;
    end Verify_GGUF_Pin;
 
+   function Entry_Id (Idx : Entry_Index) return String is
+     (case Idx is
+         when 1 => "smollm2-135m-q8_0.gguf",
+         when 2 => "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+         when 3 => "ada.transformer.spam-q8",
+         when 4 => "ada.linear.spam-f32",
+         when 5 => "ada.transformer.spam-q4-shld",
+         when 6 => "cloud.llm-flagship");
+
+   function Entry_Display_Name (Idx : Entry_Index) return String is
+     (case Idx is
+         when 1 => "SmolLM2 135M",
+         when 2 => "Qwen 2.5 1.5B",
+         when 3 => "Built-in Fast Filter",
+         when 4 => "Built-in Classic Filter",
+         when 5 => "Built-in Shielded Filter",
+         when 6 => "Cloud Assistant");
+
+   function Entry_Publisher (Idx : Entry_Index) return String is
+     (case Idx is
+         when 1 => "HuggingFaceTB",
+         when 2 => "Qwen Team (Alibaba)",
+         when 3 | 4 | 5 => "CuBit Project",
+         when 6 => "External Provider");
+
+   function Entry_Release_Date (Idx : Entry_Index) return String is
+     (case Idx is
+         when 1 => "2024-11-01",
+         when 2 => "2024-09-19",
+         when 3 | 4 | 5 => "2026-12-19",
+         when 6 => "Managed");
+
+   function Entry_License (Idx : Entry_Index) return String is
+     (case Idx is
+         when 1 | 2 => "Apache-2.0",
+         when 3 | 4 | 5 => "GPL-3.0-or-later",
+         when 6 => "Provider Terms");
+
+   function Entry_Tasks (Idx : Entry_Index) return String is
+     (case Idx is
+         when 1 | 2 => "Summaries, Email Priority, Assistant",
+         when 3 | 4 | 5 => "Spam Filter",
+         when 6 => "Spam Filter, Summaries, Assistant");
+
+   function Entry_Primary_Task (Idx : Entry_Index) return String is
+     (case Idx is
+         when 1 | 2 => "Language Model",
+         when 3 | 4 | 5 => "Spam Filter",
+         when 6 => "Cloud API");
+
+   function Entry_Summary (Idx : Entry_Index) return String is
+     (case Idx is
+         when 1 => "Compact on-device language model for summaries, triage, and quick Q&A.",
+         when 2 => "Higher-accuracy local language model for writing, summaries, and email triage.",
+         when 3 => "Tiny on-device neural spam classifier included with CuBit. Instant response.",
+         when 4 => "Lightweight classical linear spam classifier with minimal memory use.",
+         when 5 => "Zero-trace spam classifier that wipes working memory after every message.",
+         when 6 => "Remote AI provider using your API key in Secrets. Blocked in Shielded zones.");
+
+   function Entry_Quant (Idx : Entry_Index) return String is
+     (case Idx is
+         when 1 => "Q8_0",
+         when 2 => "Q4_K_M",
+         when 3 => "Q8_0 (Ada)",
+         when 4 => "F32 (Classical ML)",
+         when 5 => "Q4_0 (Zero-Trace)",
+         when 6 => "Remote API");
+
+   function Entry_Pin (Idx : Entry_Index) return String is
+     (case Idx is
+         when 1 => "5a1395716f791374",
+         when 2 => "6a1a2eb6d15622bf",
+         when 3 | 4 | 5 => "built-in-signed",
+         when 6 => "tls-1.3");
+
+   function Entry_Mode (Idx : Entry_Index) return Models.Adapter.Binding_Mode is
+     (case Idx is
+         when 3 | 4 | 5 => Models.Adapter.Direct_Native,
+         when 1 | 2 | 6 => Models.Adapter.LLM_Adapted);
+
+   function Entry_Locality (Idx : Entry_Index) return Models.Policy.Locality is
+     (case Idx is
+         when 5 => Models.Policy.Local_Shielded,
+         when 6 => Models.Policy.Remote_Cloud,
+         when others => Models.Policy.Local_Standard);
+
+   function Entry_Size_MiB (Idx : Entry_Index) return Natural is
+     (case Idx is
+         when 1 => 138,
+         when 2 => 1066,
+         when others => 0);
+
+   function Entry_Ram_MiB (Idx : Entry_Index) return Natural is
+     (case Idx is
+         when 1 => 320,
+         when 2 => 1536,
+         when 3 => 4,
+         when 4 => 1,
+         when 5 => 2,
+         when 6 => 0);
+
+   function Entry_Is_Builtin (Idx : Entry_Index) return Boolean is
+     (Idx in 3 | 4 | 5);
+
+   function Entry_Is_GGUF (Idx : Entry_Index) return Boolean is
+     (Idx in 1 | 2);
+
    function Catalog_Summary return String is
      ("catalog[6]: " &
       "1)ada.linear.spam-f32[1M,F32] " &

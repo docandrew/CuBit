@@ -267,6 +267,35 @@ begin
       DCA.Decode_Config_Ceiling (Enc.Words, Enc.Length, Cfg_Out, OK);
       Check (OK and then Cfg_Out = Cfg_In, "ABI: Config_Ceiling round-trip");
 
+      declare
+         use type DCA.Models_Ceiling_Spec;
+         Mod_In  : constant DCA.Models_Ceiling_Spec :=
+           (Domain                   => D1,
+            Shielded                 => False,
+            Network_Allowed          => True,
+            LAN_Allowed              => False,
+            Allow_Open_Text_To_Agent => True,
+            Max_Locality             => DCA.Locality_Remote_Cloud,
+            Ram_Ceiling_MiB          => 2048);
+         Mod_Out : DCA.Models_Ceiling_Spec;
+      begin
+         Enc := DCA.Encode_Models_Ceiling (Mod_In);
+         DCA.Decode_Models_Ceiling (Enc.Words, Enc.Length, Mod_Out, OK);
+         Check (OK and then Mod_Out = Mod_In, "ABI: Models_Ceiling round-trip");
+         Bad_Words := Enc.Words;
+         Bad_Words (1) := 16#80#;
+         DCA.Decode_Models_Ceiling (Bad_Words, 3, Mod_Out, OK);
+         Check (not OK, "ABI: Models_Ceiling rejects unknown flag bits");
+         Bad_Words := Enc.Words;
+         Bad_Words (2) := 9;
+         DCA.Decode_Models_Ceiling (Bad_Words, 3, Mod_Out, OK);
+         Check (not OK, "ABI: Models_Ceiling rejects invalid locality value");
+         Bad_Words := Enc.Words;
+         Bad_Words (0) := To_Word (System_Domain);
+         DCA.Decode_Models_Ceiling (Bad_Words, 3, Mod_Out, OK);
+         Check (not OK, "ABI: Models_Ceiling rejects System_Domain");
+      end;
+
       Enc := DCA.Encode_Spawn_Sub (Sp_In);
       DCA.Decode_Spawn_Sub (Enc.Words, Enc.Length, Sp_Out, OK);
       Check (OK and then Sp_Out = Sp_In, "ABI: Spawn_Sub round-trip");

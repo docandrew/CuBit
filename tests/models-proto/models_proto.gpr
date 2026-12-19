@@ -8,6 +8,8 @@ project Models_Proto is
       "../../userspace/lib/models",
       Crates & "sparknacl/src",
       Crates & "sparktlscrypto/src",
+      Crates & "sparktlscrypto/src/arch/portable",
+      Crates & "sparktlscrypto/src/u128/native",
       Crates & "sparktlscrypto/src/tiers/disabled");
 
    for Source_Files use
@@ -47,7 +49,9 @@ project Models_Proto is
       "sparktlscrypto-cpu.adb",
       "sparktlscrypto-hashing.ads",
       "sparktlscrypto-hashing-sha256.ads",
-      "sparktlscrypto-hashing-sha256.adb");
+      "sparktlscrypto-hashing-sha256.adb",
+      "sparktlscrypto-hashing-sha256-ni.ads",
+      "sparktlscrypto-hashing-sha256-ni.adb");
 
    for Object_Dir use "build";
    for Exec_Dir use "build";
@@ -80,6 +84,7 @@ project Models_Proto is
       for Switches ("sparktlscrypto.ads") use ("-gnat2022", "-O2", "-gnatp", "-fno-tree-vrp", "-gnatws");
       for Switches ("sparktlscrypto-cpu.adb") use ("-gnat2022", "-O2", "-gnatp", "-fno-tree-vrp", "-gnatws");
       for Switches ("sparktlscrypto-hashing-sha256.adb") use ("-gnat2022", "-O2", "-gnatp", "-gnatws");
+      for Switches ("sparktlscrypto-hashing-sha256-ni.adb") use ("-gnat2022", "-O2", "-gnatp", "-gnatws");
    end Compiler;
 
    package Prove is

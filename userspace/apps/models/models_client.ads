@@ -64,13 +64,21 @@ package Models_Client is
    type Model_List is array (1 .. 8) of Model_Item;
 
    type Catalog_Item is record
-      Id       : Bounded_Str;
-      Mode     : Models.Adapter.Binding_Mode := Models.Adapter.Direct_Native;
-      Locality : Models.Policy.Locality := Models.Policy.Local_Standard;
-      Quant    : Bounded_Str;
-      Size_MiB : Natural := 0;
-      Ram_MiB  : Natural := 0;
-      Pin      : Bounded_Str;
+      Id           : Bounded_Str;
+      Display_Name : Bounded_Str;
+      Publisher    : Bounded_Str;
+      Release_Date : Bounded_Str;
+      License      : Bounded_Str;
+      Tasks        : Bounded_Str;
+      Primary_Task : Bounded_Str;
+      Summary      : Bounded_Text;
+      Mode         : Models.Adapter.Binding_Mode := Models.Adapter.Direct_Native;
+      Locality     : Models.Policy.Locality := Models.Policy.Local_Standard;
+      Quant        : Bounded_Str;
+      Size_MiB     : Natural := 0;
+      Ram_MiB      : Natural := 0;
+      Pin          : Bounded_Str;
+      Downloaded   : Boolean := False;
    end record;
 
    type Catalog_List is array (1 .. 8) of Catalog_Item;

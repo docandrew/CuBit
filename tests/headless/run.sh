@@ -2594,8 +2594,13 @@ if [ -n "$INIT_PROFILE" ]; then
             else
                 CCL_IMAGES="ccl-console.app models.svc clock.svc desktop.svc display.svc logstore.svc"
             fi
-            MODELS_GGUF_SRC="${CUBIT_MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}"
-            if [ -f "$MODELS_GGUF_SRC" ]; then
+            MODELS_GGUF_SRC="${CUBIT_MODELS_GGUF:-}"
+            if [ -z "$MODELS_GGUF_SRC" ] && [ -f "${HOME}/.cache/cubit/models/SmolLM2-135M-Instruct-Q8_0.gguf" ]; then
+                MODELS_GGUF_SRC="${HOME}/.cache/cubit/models/SmolLM2-135M-Instruct-Q8_0.gguf"
+            elif [ -z "$MODELS_GGUF_SRC" ] && [ -f "$ROOT_DIR/../models-cache/SmolLM2-135M-Instruct-Q8_0.gguf" ]; then
+                MODELS_GGUF_SRC="$ROOT_DIR/../models-cache/SmolLM2-135M-Instruct-Q8_0.gguf"
+            fi
+            if [ -n "$MODELS_GGUF_SRC" ] && [ -f "$MODELS_GGUF_SRC" ]; then
                 debugfs -w -R "mkdir models" "$TEMP_DISK" >/dev/null 2>&1 || true
                 debugfs -w -R "write $MODELS_GGUF_SRC models/smollm2-135m-q8_0.gguf" "$TEMP_DISK" >/dev/null 2>&1 || {
                     echo "headless: failed to stage $MODELS_GGUF_SRC onto $TEMP_DISK" >&2
@@ -7434,7 +7439,7 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
                 sleep 0.7
             done
             models_wait "Admission.Deny_Open_Text_Blocked"
-            if [ -f "${CUBIT_MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}" ]; then
+            if [ -n "${MODELS_GGUF_SRC:-}" ] && [ -f "$MODELS_GGUF_SRC" ]; then
                 python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.load-gguf "smollm2-135m-q8_0.gguf")' 0.02
                 models_wait "5a1395716f791374"
                 sleep 0.5
@@ -7496,7 +7501,7 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             models_app_shot bindings
             models_app_key 2
             models_app_wait "models-app: tab=catalog"
-            if [ -f "${CUBIT_MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}" ]; then
+            if [ -n "${MODELS_GGUF_SRC:-}" ] && [ -f "$MODELS_GGUF_SRC" ]; then
                 models_app_key l
                 models_app_wait "models-app: loaded gguf smollm2-135m-q8_0.gguf"
             fi
@@ -13020,6 +13025,7 @@ ccl-console: first frame presented
 Model_Status: (Model_Status true 3
 Model_Info
 Catalog_Entry
+HuggingFaceTB
 Adapter_Info
 Active_Binding
 Open_Result: (Open_Result true \"email-spam-classifier\"
@@ -13031,7 +13037,7 @@ ada.transformer.spam-q4-shld
 Admission.Deny_Shielded_Local
 Admission.Deny_Open_Text_Blocked
 "
-        if [ -f "${CUBIT_MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}" ]; then
+        if [ -n "${MODELS_GGUF_SRC:-}" ] && [ -f "$MODELS_GGUF_SRC" ]; then
             required_markers="$required_markers
 Load_Result: (Load_Result true \"smollm2-135m-q8_0.gguf\" 144811360 \"llama\" 30 576 49152 \"5a1395716f791374\" true true 4
 Binding_Mode.LLM_Adapted
@@ -13054,7 +13060,7 @@ models-app: playground phish=
 models-app: playground policy=
 models-app: tab=bindings
 "
-        if [ -f "${CUBIT_MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}" ]; then
+        if [ -n "${MODELS_GGUF_SRC:-}" ] && [ -f "$MODELS_GGUF_SRC" ]; then
             required_markers="$required_markers
 models-app: loaded gguf smollm2-135m-q8_0.gguf sha=5a1395716f791374
 "

@@ -13,6 +13,7 @@ with CCL.Objects;
 with CCL.Objects.Views;
 with Models;
 with Models.Adapter;
+with Models.Catalog;
 with Models.Policy;
 
 package Models_IPC_Codec is
@@ -148,9 +149,10 @@ package Models_IPC_Codec is
       Ok         : out Boolean);
 
    procedure Encode_Catalog_List
-     (B   : Type_Bindings;
-      Img : out CCL.Objects.Image;
-      Ok  : out Boolean);
+     (B          : Type_Bindings;
+      Downloaded : Models.Catalog.Downloaded_Map;
+      Img        : out CCL.Objects.Image;
+      Ok         : out Boolean);
 
    procedure Encode_Adapter_List
      (B   : Type_Bindings;

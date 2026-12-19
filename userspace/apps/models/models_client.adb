@@ -340,13 +340,21 @@ package body Models_Client is
       Cur := Views.First_Element (C.Snap, R);
       while Views.Is_Valid (C.Snap, Cur) and then Count < Items'Last loop
          Count := Count + 1;
-         Set_Str (Items (Count).Id, Views.Text (C.Snap, Views.Field (C.Snap, Cur, 1)));
-         Items (Count).Mode     := Decode_Mode (Views.Alternative (C.Snap, Views.Field (C.Snap, Cur, 2)));
-         Items (Count).Locality := Decode_Loc (Views.Alternative (C.Snap, Views.Field (C.Snap, Cur, 3)));
-         Set_Str (Items (Count).Quant, Views.Text (C.Snap, Views.Field (C.Snap, Cur, 4)));
-         Items (Count).Size_MiB := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, Cur, 5)).First);
-         Items (Count).Ram_MiB  := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, Cur, 6)).First);
-         Set_Str (Items (Count).Pin, Views.Text (C.Snap, Views.Field (C.Snap, Cur, 7)));
+         Set_Str  (Items (Count).Id,           Views.Text (C.Snap, Views.Field (C.Snap, Cur, 1)));
+         Set_Str  (Items (Count).Display_Name, Views.Text (C.Snap, Views.Field (C.Snap, Cur, 2)));
+         Set_Str  (Items (Count).Publisher,    Views.Text (C.Snap, Views.Field (C.Snap, Cur, 3)));
+         Set_Str  (Items (Count).Release_Date, Views.Text (C.Snap, Views.Field (C.Snap, Cur, 4)));
+         Set_Str  (Items (Count).License,      Views.Text (C.Snap, Views.Field (C.Snap, Cur, 5)));
+         Set_Str  (Items (Count).Tasks,        Views.Text (C.Snap, Views.Field (C.Snap, Cur, 6)));
+         Set_Str  (Items (Count).Primary_Task, Views.Text (C.Snap, Views.Field (C.Snap, Cur, 7)));
+         Set_Txt  (Items (Count).Summary,      Views.Text (C.Snap, Views.Field (C.Snap, Cur, 8)));
+         Items (Count).Mode     := Decode_Mode (Views.Alternative (C.Snap, Views.Field (C.Snap, Cur, 9)));
+         Items (Count).Locality := Decode_Loc  (Views.Alternative (C.Snap, Views.Field (C.Snap, Cur, 10)));
+         Set_Str  (Items (Count).Quant,        Views.Text (C.Snap, Views.Field (C.Snap, Cur, 11)));
+         Items (Count).Size_MiB := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, Cur, 12)).First);
+         Items (Count).Ram_MiB  := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, Cur, 13)).First);
+         Set_Str  (Items (Count).Pin,          Views.Text (C.Snap, Views.Field (C.Snap, Cur, 14)));
+         Items (Count).Downloaded := Views.Scalar (C.Snap, Views.Field (C.Snap, Cur, 15)).First /= 0;
          Cur := Views.Next_Element (C.Snap, R, Cur);
       end loop;
    end Fetch_Catalog;

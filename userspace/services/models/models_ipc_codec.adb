@@ -565,46 +565,34 @@ package body Models_IPC_Codec is
    end Encode_Model_List;
 
    procedure Encode_Catalog_List
-     (B   : Type_Bindings;
-      Img : out CCL.Objects.Image;
-      Ok  : out Boolean)
+     (B          : Type_Bindings;
+      Downloaded : Models.Catalog.Downloaded_Map;
+      Img        : out CCL.Objects.Image;
+      Ok         : out Boolean)
    is
+      package Cat renames Models.Catalog;
       Step : CCL.Objects.Build_Result := CCL.Objects.Added;
-
-      procedure Emit_Entry
-        (Id       : String;
-         Mode     : Models.Adapter.Binding_Mode;
-         Loc      : Models.Policy.Locality;
-         Quant    : String;
-         Size_MiB : Natural;
-         Ram_MiB  : Natural;
-         Pin      : String)
-      is
-      begin
-         Append_Prod (Img, 7, Step);
-         Append_Str (Img, Id, Step);
-         Append_Mode (Img, Mode, Step);
-         Append_Locality (Img, Loc, Step);
-         Append_Str (Img, Quant, Step);
-         Append_Int (Img, Size_MiB, Step);
-         Append_Int (Img, Ram_MiB, Step);
-         Append_Str (Img, Pin, Step);
-      end Emit_Entry;
    begin
       Img := CCL.Objects.Empty (B.List_Catalog_Bind);
-      CCL.Objects.Append (Img, CCL.Objects.Sequence_Cell (6), Step);
-      Emit_Entry ("ada.linear.spam-f32", Models.Adapter.Direct_Native,
-                  Models.Policy.Local_Standard, "F32", 1, 1, "builtin");
-      Emit_Entry ("ada.transformer.spam-q8", Models.Adapter.Direct_Native,
-                  Models.Policy.Local_Standard, "Q8_0", 1, 4, "builtin");
-      Emit_Entry ("ada.transformer.spam-q4-shld", Models.Adapter.Direct_Native,
-                  Models.Policy.Local_Shielded, "Q4_0", 1, 2, "builtin");
-      Emit_Entry ("smollm2-135m-q8_0.gguf", Models.Adapter.LLM_Adapted,
-                  Models.Policy.Local_Standard, "Q8_0", 138, 320, "5a1395716f791374");
-      Emit_Entry ("qwen2.5-1.5b-instruct-q4_k_m.gguf", Models.Adapter.LLM_Adapted,
-                  Models.Policy.Local_Standard, "Q4_K_M", 1066, 1536, "6a1a2eb6d15622bf");
-      Emit_Entry ("cloud.llm-flagship", Models.Adapter.LLM_Adapted,
-                  Models.Policy.Remote_Cloud, "Cloud", 0, 0, "llm.svc");
+      CCL.Objects.Append (Img, CCL.Objects.Sequence_Cell (Natural (Cat.Entry_Index'Last)), Step);
+      for I in Cat.Entry_Index loop
+         Append_Prod (Img, 15, Step);
+         Append_Str (Img, Cat.Entry_Id (I), Step);
+         Append_Str (Img, Cat.Entry_Display_Name (I), Step);
+         Append_Str (Img, Cat.Entry_Publisher (I), Step);
+         Append_Str (Img, Cat.Entry_Release_Date (I), Step);
+         Append_Str (Img, Cat.Entry_License (I), Step);
+         Append_Str (Img, Cat.Entry_Tasks (I), Step);
+         Append_Str (Img, Cat.Entry_Primary_Task (I), Step);
+         Append_Str (Img, Cat.Entry_Summary (I), Step);
+         Append_Mode (Img, Cat.Entry_Mode (I), Step);
+         Append_Locality (Img, Cat.Entry_Locality (I), Step);
+         Append_Str (Img, Cat.Entry_Quant (I), Step);
+         Append_Int (Img, Cat.Entry_Size_MiB (I), Step);
+         Append_Int (Img, Cat.Entry_Ram_MiB (I), Step);
+         Append_Str (Img, Cat.Entry_Pin (I), Step);
+         Append_Bool (Img, Downloaded (I), Step);
+      end loop;
       Ok := Step = CCL.Objects.Added and then CCL.Objects.Validate (Img, B.List_Catalog_Bind);
    end Encode_Catalog_List;
 

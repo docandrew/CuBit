@@ -75,9 +75,11 @@ is
      "  (pool_misses Integer) (zeroizes Integer) (denials Integer))) " &
      "(type Model_Info (record (name String) (mode Binding_Mode) " &
      "  (locality Model_Locality) (quant String) (ram_mib Integer) (read_only Boolean))) " &
-     "(type Catalog_Entry (record (id String) (mode Binding_Mode) " &
-     "  (locality Model_Locality) (quant String) (size_mib Integer) " &
-     "  (ram_mib Integer) (pin String))) " &
+     "(type Catalog_Entry (record (id String) (display_name String) " &
+     "  (publisher String) (release_date String) (license String) " &
+     "  (tasks String) (primary_task String) (summary String) " &
+     "  (mode Binding_Mode) (locality Model_Locality) (quant String) " &
+     "  (size_mib Integer) (ram_mib Integer) (pin String) (downloaded Boolean))) " &
      "(type Adapter_Info (record (iface String) (model_hint String) " &
      "  (constrained_enum Boolean) (variants Integer) (closed_narrow Boolean))) " &
      "(type Load_Result (record (loaded Boolean) (name String) (bytes Integer) " &

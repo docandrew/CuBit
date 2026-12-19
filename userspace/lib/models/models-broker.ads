@@ -158,6 +158,15 @@ package Models.Broker is
       On_Token      : E.Token_Callback      := null;
       Result        : out Agent_Stream_Result);
 
+   --  Evict and zeroize all pooled workers owned by Domain (called on
+   --  Trust Domain Freeze or Revoke).
+   procedure Evict_Domain_Workers
+     (State  : in out Broker_State;
+      Domain : Domain_Id);
+
+   procedure Record_Policy_Denial (State : in out Broker_State);
+   procedure Record_Zeroize (State : in out Broker_State);
+
    function Get_Metrics (State : Broker_State) return Broker_Metrics;
 
    function Provider_Name

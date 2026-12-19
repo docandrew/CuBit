@@ -14,6 +14,7 @@ with Interfaces; use Interfaces;
 with System;
 with CuBit.Handles.Memory_Objects;
 with Models;
+with Models.Catalog;
 with Models.GGUF;
 
 package GGUF_Loader is
@@ -52,6 +53,12 @@ package GGUF_Loader is
       Status    : out Load_Status);
 
    procedure Release (Item : in out Loaded_GGUF);
+
+   --  Probe @system/models/ once (via a lightweight 2-page FS queue) to report
+   --  which curated GGUF catalog entries are actually present on disk.
+   procedure Probe_Catalog_Downloaded
+     (Downloaded : out Models.Catalog.Downloaded_Map;
+      Budget_Ms  : Natural := 3_000);
 
    function Digest_Prefix_Hex (D : Models.Digest_256) return String;
 

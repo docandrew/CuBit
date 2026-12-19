@@ -530,6 +530,42 @@ package body Models.Broker is
       end case;
    end Invoke_Agent_Stream;
 
+   procedure Evict_Domain_Workers
+     (State  : in out Broker_State;
+      Domain : Domain_Id)
+   is
+   begin
+      if Domain = No_Domain then
+         return;
+      end if;
+      for I in State.Workers'Range loop
+         if State.Workers (I).Meta.In_Use
+           and then State.Workers (I).Meta.Owner_Domain = Domain
+         then
+            if State.Workers (I).WS /= null then
+               E.Zeroize (State.Workers (I).WS.all);
+            end if;
+            State.Workers (I).Meta :=
+              (In_Use             => False,
+               Owner_Domain       => No_Domain,
+               Artifact_Digest    => Zero_Digest,
+               Shielded_Ephemeral => True,
+               Zeroized           => True);
+            State.Metrics.Zeroize_Count := State.Metrics.Zeroize_Count + 1;
+         end if;
+      end loop;
+   end Evict_Domain_Workers;
+
+   procedure Record_Policy_Denial (State : in out Broker_State) is
+   begin
+      State.Metrics.Policy_Denials := State.Metrics.Policy_Denials + 1;
+   end Record_Policy_Denial;
+
+   procedure Record_Zeroize (State : in out Broker_State) is
+   begin
+      State.Metrics.Zeroize_Count := State.Metrics.Zeroize_Count + 1;
+   end Record_Zeroize;
+
    function Get_Metrics (State : Broker_State) return Broker_Metrics is
      (State.Metrics);
 

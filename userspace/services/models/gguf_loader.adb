@@ -323,6 +323,58 @@ package body GGUF_Loader is
       end;
    end Load_From_FS;
 
+   procedure Probe_Catalog_Downloaded
+     (Downloaded : out Models.Catalog.Downloaded_Map;
+      Budget_Ms  : Natural := 3_000)
+   is
+      Deadline     : constant Unsigned_64 :=
+        CuBit.Messages.Deadline_After (Unsigned_64 (Budget_Ms));
+      Queue_Opened : Boolean := False;
+      Handle       : Unsigned_64 := 0;
+      Ignore_U     : Unsigned_64 := 0;
+      Ignore_St    : Unsigned_32;
+      pragma Unreferenced (Ignore_St);
+   begin
+      for I in Models.Catalog.Entry_Index loop
+         Downloaded (I) := Models.Catalog.Entry_Is_Builtin (I);
+      end loop;
+
+      FS.Open (Session, Startup.Filesystem, 2, Queue_Opened);
+      if not Queue_Opened then
+         return;
+      end if;
+
+      for I in Models.Catalog.Entry_Index loop
+         if Models.Catalog.Entry_Is_GGUF (I) then
+            declare
+               Path : constant String := Full_Path_For (Models.Catalog.Entry_Id (I));
+            begin
+               if Is_Safe_Path (Path) and then Path'Length <= FQ.Page_Bytes then
+                  declare
+                     Path_Buf : String (1 .. Path'Length)
+                       with Import, Address => FS.Arena (Session) + Storage_Offset (PATH_AT);
+                  begin
+                     Path_Buf := Path;
+                     if Call ((Operation => FQ.Queue_Open,
+                               Options => Unsigned_32 (CuBit.Filesystems.OPEN_READ_ONLY),
+                               Length => Unsigned_64 (Path'Length),
+                               Arena_Offset => PATH_AT, others => <>),
+                              Deadline, Handle) = CuBit.Filesystems.REPLY_OK
+                     then
+                        Downloaded (I) := True;
+                        Ignore_St := Call
+                          ((Operation => FQ.Queue_Close, Handle => Handle, others => <>),
+                           Deadline, Ignore_U);
+                     end if;
+                  end;
+               end if;
+            end;
+         end if;
+      end loop;
+
+      FS.Close (Session);
+   end Probe_Catalog_Downloaded;
+
    function Digest_Prefix_Hex (D : Models.Digest_256) return String is
       Hex : constant String (1 .. 16) := "0123456789abcdef";
       Out_S : String (1 .. 16);

@@ -167,225 +167,47 @@ package body Models_Library is
       Items         : out Item_Array;
       Count         : out Natural)
    is
-      Has_Smol : Boolean := False;
-      Has_Qwen : Boolean := False;
+      use type Models.Adapter.Binding_Mode;
    begin
       Items := [others => <>];
       Count := 0;
 
-      --  1. Catalog GGUF packages reported by models.svc
+      --  Render every catalog entry straight from models.svc (authoritative
+      --  Nutrition Facts provenance + live on-disk Downloaded probe).
       for I in 1 .. Catalog_Count loop
          declare
-            C    : MC.Catalog_Item renames Catalog (I);
-            Id_S : constant String := MC.Img (C.Id);
-            Q_S  : constant String := MC.Img (C.Quant);
-            P_S  : constant String := MC.Img (C.Pin);
-            Is_Loaded : constant Boolean := Ext_Loaded and then Ext_Model = Id_S;
+            C        : MC.Catalog_Item renames Catalog (I);
+            Id_S     : constant String := MC.Img (C.Id);
+            Name_S   : constant String := MC.Img (C.Display_Name);
+            Is_GGUF  : constant Boolean :=
+              Id_S'Length > 5 and then Id_S (Id_S'Last - 4 .. Id_S'Last) = ".gguf";
+            Is_Built : constant Boolean := C.Mode = Models.Adapter.Direct_Native;
+            Is_Load  : constant Boolean :=
+              Is_Built or else (Ext_Loaded and then Ext_Model = Id_S);
          begin
-            if Id_S = "smollm2-135m-q8_0.gguf" then
-               Has_Smol := True;
-               Append_Item
-                 (Items, Count,
-                  Make_Item
-                    (Raw_Id       => Id_S,
-                     Name         => "SmolLM2 135M",
-                     Publisher    => "HuggingFaceTB",
-                     Release_Date => "2024-11-01",
-                     License      => "Apache-2.0",
-                     Tasks_Label  => "Summaries, Email Priority, Assistant",
-                     Primary_Task => "Language Model",
-                     Summary      => "Compact on-device language model for summaries, triage, and quick Q&A.",
-                     Quant        => (if Q_S'Length > 0 then Q_S else "Q8_0"),
-                     Pin          => P_S,
-                     Mode         => C.Mode,
-                     Locality     => C.Locality,
-                     Size_MiB     => (if C.Size_MiB > 0 then C.Size_MiB else 138),
-                     Ram_MiB      => (if C.Ram_MiB > 0 then C.Ram_MiB else 320),
-                     Downloaded   => True,
-                     Loaded       => Is_Loaded,
-                     Loadable     => True,
-                     Catalog_Idx  => I));
-            elsif Id_S = "qwen2.5-1.5b-instruct-q4_k_m.gguf" then
-               Has_Qwen := True;
-               Append_Item
-                 (Items, Count,
-                  Make_Item
-                    (Raw_Id       => Id_S,
-                     Name         => "Qwen 2.5 1.5B",
-                     Publisher    => "Qwen Team (Alibaba)",
-                     Release_Date => "2024-09-19",
-                     License      => "Apache-2.0",
-                     Tasks_Label  => "Summaries, Email Priority, Assistant",
-                     Primary_Task => "Language Model",
-                     Summary      => "Higher-accuracy local language model for writing, summaries, and email triage.",
-                     Quant        => (if Q_S'Length > 0 then Q_S else "Q4_K_M"),
-                     Pin          => P_S,
-                     Mode         => C.Mode,
-                     Locality     => C.Locality,
-                     Size_MiB     => (if C.Size_MiB > 0 then C.Size_MiB else 1068),
-                     Ram_MiB      => (if C.Ram_MiB > 0 then C.Ram_MiB else 1400),
-                     Downloaded   => Is_Loaded,
-                     Loaded       => Is_Loaded,
-                     Loadable     => True,
-                     Catalog_Idx  => I));
-            elsif Id_S'Length > 5 and then Id_S (Id_S'Last - 4 .. Id_S'Last) = ".gguf" then
-               Append_Item
-                 (Items, Count,
-                  Make_Item
-                    (Raw_Id       => Id_S,
-                     Name         => Id_S,
-                     Publisher    => "CuBit Storehouse",
-                     Release_Date => "2026-12-19",
-                     License      => "Open Weights",
-                     Tasks_Label  => "Summaries, Email Priority, Assistant",
-                     Primary_Task => "Language Model",
-                     Summary      => "Verified GGUF model package.",
-                     Quant        => (if Q_S'Length > 0 then Q_S else "GGUF"),
-                     Pin          => P_S,
-                     Mode         => C.Mode,
-                     Locality     => C.Locality,
-                     Size_MiB     => C.Size_MiB,
-                     Ram_MiB      => C.Ram_MiB,
-                     Downloaded   => Is_Loaded,
-                     Loaded       => Is_Loaded,
-                     Loadable     => True,
-                     Catalog_Idx  => I));
-            end if;
+            Append_Item
+              (Items, Count,
+               Make_Item
+                 (Raw_Id       => Id_S,
+                  Name         => (if Name_S'Length > 0 then Name_S else Id_S),
+                  Publisher    => MC.Img (C.Publisher),
+                  Release_Date => MC.Img (C.Release_Date),
+                  License      => MC.Img (C.License),
+                  Tasks_Label  => MC.Img (C.Tasks),
+                  Primary_Task => MC.Img (C.Primary_Task),
+                  Summary      => MC.Img (C.Summary),
+                  Quant        => MC.Img (C.Quant),
+                  Pin          => MC.Img (C.Pin),
+                  Mode         => C.Mode,
+                  Locality     => C.Locality,
+                  Size_MiB     => C.Size_MiB,
+                  Ram_MiB      => C.Ram_MiB,
+                  Downloaded   => C.Downloaded or else Is_Load,
+                  Loaded       => Is_Load,
+                  Loadable     => Is_GGUF,
+                  Catalog_Idx  => I));
          end;
       end loop;
-
-      --  Fallback entries if catalog not yet populated
-      if not Has_Smol then
-         Append_Item
-           (Items, Count,
-            Make_Item
-              (Raw_Id       => "smollm2-135m-q8_0.gguf",
-               Name         => "SmolLM2 135M",
-               Publisher    => "HuggingFaceTB",
-               Release_Date => "2024-11-01",
-               License      => "Apache-2.0",
-               Tasks_Label  => "Summaries, Email Priority, Assistant",
-               Primary_Task => "Language Model",
-               Summary      => "Compact on-device language model for summaries, triage, and quick Q&A.",
-               Quant        => "Q8_0",
-               Pin          => "5a1395716f791374",
-               Mode         => Models.Adapter.LLM_Adapted,
-               Locality     => Models.Policy.Local_Standard,
-               Size_MiB     => 138,
-               Ram_MiB      => 320,
-               Downloaded   => True,
-               Loaded       => Ext_Loaded,
-               Loadable     => True));
-      end if;
-
-      if not Has_Qwen then
-         Append_Item
-           (Items, Count,
-            Make_Item
-              (Raw_Id       => "qwen2.5-1.5b-instruct-q4_k_m.gguf",
-               Name         => "Qwen 2.5 1.5B",
-               Publisher    => "Qwen Team (Alibaba)",
-               Release_Date => "2024-09-19",
-               License      => "Apache-2.0",
-               Tasks_Label  => "Summaries, Email Priority, Assistant",
-               Primary_Task => "Language Model",
-               Summary      => "Higher-accuracy local language model for writing, summaries, and email triage.",
-               Quant        => "Q4_K_M",
-               Pin          => "storehouse-verified",
-               Mode         => Models.Adapter.LLM_Adapted,
-               Locality     => Models.Policy.Local_Standard,
-               Size_MiB     => 1068,
-               Ram_MiB      => 1400,
-               Downloaded   => False,
-               Loaded       => False,
-               Loadable     => True));
-      end if;
-
-      --  2. Built-in pure-Ada classifiers shipped with CuBit
-      Append_Item
-        (Items, Count,
-         Make_Item
-           (Raw_Id       => "ada.transformer.spam-q8",
-            Name         => "Built-in Fast Filter",
-            Publisher    => "CuBit Project",
-            Release_Date => "2026-12-19",
-            License      => "GPL-3.0-or-later",
-            Tasks_Label  => "Spam Filter",
-            Primary_Task => "Spam Filter",
-            Summary      => "Tiny on-device neural spam classifier included with CuBit. Instant response.",
-            Quant        => "Q8_0 (Ada)",
-            Pin          => "built-in-signed",
-            Mode         => Models.Adapter.Direct_Native,
-            Locality     => Models.Policy.Local_Standard,
-            Size_MiB     => 0,
-            Ram_MiB      => 4,
-            Downloaded   => True,
-            Loaded       => True,
-            Loadable     => False));
-
-      Append_Item
-        (Items, Count,
-         Make_Item
-           (Raw_Id       => "ada.linear.spam-f32",
-            Name         => "Built-in Classic Filter",
-            Publisher    => "CuBit Project",
-            Release_Date => "2026-12-19",
-            License      => "GPL-3.0-or-later",
-            Tasks_Label  => "Spam Filter",
-            Primary_Task => "Spam Filter",
-            Summary      => "Lightweight classical linear spam classifier with minimal memory use.",
-            Quant        => "F32 (Classical ML)",
-            Pin          => "built-in-signed",
-            Mode         => Models.Adapter.Direct_Native,
-            Locality     => Models.Policy.Local_Standard,
-            Size_MiB     => 0,
-            Ram_MiB      => 1,
-            Downloaded   => True,
-            Loaded       => True,
-            Loadable     => False));
-
-      Append_Item
-        (Items, Count,
-         Make_Item
-           (Raw_Id       => "ada.transformer.spam-q4-shld",
-            Name         => "Built-in Shielded Filter",
-            Publisher    => "CuBit Project",
-            Release_Date => "2026-12-19",
-            License      => "GPL-3.0-or-later",
-            Tasks_Label  => "Spam Filter",
-            Primary_Task => "Spam Filter",
-            Summary      => "Zero-trace spam classifier that wipes working memory after every message.",
-            Quant        => "Q4_0 (Zero-Trace)",
-            Pin          => "built-in-signed",
-            Mode         => Models.Adapter.Direct_Native,
-            Locality     => Models.Policy.Local_Shielded,
-            Size_MiB     => 0,
-            Ram_MiB      => 2,
-            Downloaded   => True,
-            Loaded       => True,
-            Loadable     => False));
-
-      --  3. Optional Cloud Provider
-      Append_Item
-        (Items, Count,
-         Make_Item
-           (Raw_Id       => "cloud.llm-flagship",
-            Name         => "Cloud Assistant",
-            Publisher    => "External Provider",
-            Release_Date => "Managed",
-            License      => "Provider Terms",
-            Tasks_Label  => "Spam Filter, Summaries, Assistant",
-            Primary_Task => "Cloud API",
-            Summary      => "Remote AI provider using your API key in Secrets. Blocked in Shielded zones.",
-            Quant        => "Remote API",
-            Pin          => "tls-1.3",
-            Mode         => Models.Adapter.LLM_Adapted,
-            Locality     => Models.Policy.Remote_Cloud,
-            Size_MiB     => 0,
-            Ram_MiB      => 0,
-            Downloaded   => False,
-            Loaded       => False,
-            Loadable     => False));
    end Build_Items;
 
    function Privacy_Text (L : Models.Policy.Locality) return String is
