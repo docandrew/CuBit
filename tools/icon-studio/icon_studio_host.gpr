@@ -1,0 +1,43 @@
+with "../../userspace/allocator/allocator_runtime_host.gpr";
+with "../../userspace/lib/ui/fonts_host.gpr";
+with "sdl/icon_sdl.gpr";
+
+project Icon_Studio_Host is
+   for Languages use ("Ada");
+   for Source_Dirs use
+     (".",
+      "build/source",
+      "../../userspace/apps/icon-studio",
+      "../../userspace/lib/ui",
+      "../../userspace/lib/input",
+      "../../userspace/lib/theme",
+      "../../userspace/lib/compositor",
+      "../../userspace/lib/display",
+      "../../userspace/ccl/src");
+   for Excluded_Source_Files use ("main.adb");
+   for Object_Dir use "build/obj";
+   for Exec_Dir use "build";
+   for Main use ("icon_studio_linux.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-O2", "-g", "-gnat2022", "-gnata", "-gnatwa", "-gnatwJ");
+      --  SPARK-proved pixel/raster and UI hot loops compile without assertion overhead.
+      for Switches ("cubit-cvif.adb") use ("-O3", "-gnat2022", "-gnatp", "-gnatwa");
+      for Switches ("cubit-ui.adb") use ("-O3", "-gnat2022", "-gnatp", "-gnatwa");
+      for Switches ("cubit-ui-widgets.adb") use ("-O3", "-gnat2022", "-gnatp", "-gnatwa");
+      for Switches ("cubit-ui-tables.adb") use ("-O3", "-gnat2022", "-gnatp", "-gnatwa");
+      for Switches ("cubit-ui-icons.adb") use ("-O3", "-gnat2022", "-gnatp", "-gnatwa");
+      for Switches ("cubit-ui-menus.adb") use ("-O3", "-gnat2022", "-gnatp", "-gnatwa");
+      for Switches ("icon_studio_view.adb") use ("-O3", "-gnat2022", "-gnatp", "-gnatwa");
+      for Switches ("client_glyph_blend.adb") use ("-O3", "-gnat2022", "-gnatp", "-gnatwa");
+      for Switches ("client_raster.adb") use ("-O3", "-gnat2022", "-gnatp", "-gnatwa");
+   end Compiler;
+
+   package Binder is
+      for Default_Switches ("Ada") use ("-Es");
+   end Binder;
+
+   package Linker is
+      for Switches ("icon_studio_linux.adb") use ("-lSDL2");
+   end Linker;
+end Icon_Studio_Host;

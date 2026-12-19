@@ -84,19 +84,28 @@ package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is
      (Kind => Shape_Polyline, Count => 2, Verts => [1 => (145, 165), 2 => (216, 201), others => (0, 0)], Width => 11, C0 => 16#596878#, C1 => 16#596878#, Axis => Solid, Alpha => 160, others => <>)
    ];
    Icon_Trace : constant Command_Array := [
-     (Kind => Shape_RRect, X => 48, Y => 93, W => 288, H => 224, Radius => 28, C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, Silhouette => 19, others => <>),
-     (Kind => Shape_RRect, X => 48, Y => 72, W => 288, H => 224, Radius => 28, C0 => 16#596878#, C1 => 16#374350#, Axis => Vertical, Silhouette => 18, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (76, 81), 2 => (308, 81), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 170, others => <>),
-     (Kind => Shape_RRect, X => 72, Y => 96, W => 240, H => 176, Radius => 16, C0 => 16#101820#, C1 => 16#0B1117#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (76, 184), 2 => (308, 184), others => (0, 0)], Width => 6, C0 => 16#18687A#, C1 => 16#18687A#, Axis => Solid, Alpha => 110, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (192, 100), 2 => (192, 268), others => (0, 0)], Width => 6, C0 => 16#18687A#, C1 => 16#18687A#, Axis => Solid, Alpha => 110, others => <>),
-     (Kind => Shape_Polyline, Count => 7, Verts => [1 => (84, 192), 2 => (120, 192), 3 => (144, 132), 4 => (176, 240), 5 => (212, 156), 6 => (240, 192), 7 => (300, 192), others => (0, 0)], Width => 17, C0 => 16#7CE2EF#, C1 => 16#7CE2EF#, Axis => Solid, others => <>),
-     (Kind => Shape_Circle, X => 212, Y => 156, Radius => 16, C0 => 16#7EE3AF#, C1 => 16#7EE3AF#, Axis => Solid, others => <>)
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (178, 73), 2 => (349, 159), 3 => (349, 271), 4 => (206, 343), 5 => (35, 257), 6 => (35, 145), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (35, 257), 2 => (206, 343), 3 => (206, 231), 4 => (35, 145), others => (0, 0)], C0 => 16#374350#, C1 => 16#141A20#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (349, 271), 2 => (206, 343), 3 => (206, 231), 4 => (349, 159), others => (0, 0)], C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (178, 73), 2 => (349, 159), 3 => (206, 231), 4 => (35, 145), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (35, 145), 2 => (178, 73), 3 => (349, 159), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 165, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (35, 145), 2 => (206, 231), 3 => (349, 159), others => (0, 0)], Width => 7, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 95, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (206, 231), 2 => (206, 343), others => (0, 0)], Width => 7, C0 => 16#101820#, C1 => 16#101820#, Axis => Solid, Alpha => 70, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (50, 247), 2 => (191, 317), 3 => (191, 240), 4 => (50, 170), others => (0, 0)], C0 => 16#0D151D#, C1 => 16#080D13#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (52, 210), 2 => (188, 278), others => (0, 0)], Width => 7, C0 => 16#18687A#, C1 => 16#18687A#, Axis => Solid, Alpha => 120, others => <>),
+     (Kind => Shape_Polyline, Count => 7, Verts => [1 => (57, 212), 2 => (85, 226), 3 => (103, 205), 4 => (125, 275), 5 => (146, 236), 6 => (163, 265), 7 => (183, 275), others => (0, 0)], Width => 16, C0 => 16#7CE2EF#, C1 => 16#7CE2EF#, Axis => Solid, others => <>),
+     (Kind => Shape_Circle, X => 146, Y => 236, Radius => 14, C0 => 16#7EE3AF#, C1 => 16#2EA06C#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Circle, X => 278, Y => 251, Radius => 21, C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, Silhouette => 11, others => <>)
    ];
    Icon_Doom : constant Command_Array := [
-     (Kind => Shape_Polygon, Count => 8, Verts => [1 => (192, 48), 2 => (304, 96), 3 => (320, 224), 4 => (264, 312), 5 => (192, 336), 6 => (120, 312), 7 => (64, 224), 8 => (80, 96), others => (0, 0)], C0 => 16#FF9B8F#, C1 => 16#9D2B22#, Axis => Vertical, Silhouette => 19, others => <>),
-     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (88, 192), 2 => (192, 240), 3 => (296, 192), 4 => (264, 296), 5 => (192, 320), 6 => (120, 296), others => (0, 0)], C0 => 16#374350#, C1 => 16#141A20#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (104, 140), 2 => (192, 172), 3 => (280, 140), 4 => (268, 196), 5 => (192, 216), 6 => (116, 196), others => (0, 0)], C0 => 16#FFE294#, C1 => 16#E2A236#, Axis => Vertical, Silhouette => 12, others => <>)
+     (Kind => Shape_Polygon, Count => 5, Verts => [1 => (140, 74), 2 => (196, 61), 3 => (276, 108), 4 => (240, 136), 5 => (152, 102), others => (0, 0)], C0 => 16#8D9B84#, C1 => 16#5F6E59#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (150, 82), 2 => (252, 122), others => (0, 0)], Width => 10, C0 => 16#D4E0CD#, C1 => 16#D4E0CD#, Axis => Solid, Alpha => 170, others => <>),
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (148, 236), 2 => (244, 256), 3 => (312, 228), 4 => (274, 314), 5 => (186, 328), 6 => (130, 286), others => (0, 0)], C0 => 16#596878#, C1 => 16#141A20#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (196, 274), 2 => (196, 308), others => (0, 0)], Width => 12, C0 => 16#0E141A#, C1 => 16#0E141A#, Axis => Solid, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (226, 274), 2 => (226, 308), others => (0, 0)], Width => 12, C0 => 16#0E141A#, C1 => 16#0E141A#, Axis => Solid, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (254, 274), 2 => (254, 308), others => (0, 0)], Width => 12, C0 => 16#0E141A#, C1 => 16#0E141A#, Axis => Solid, others => <>),
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (150, 164), 2 => (238, 182), 3 => (310, 158), 4 => (299, 221), 5 => (238, 246), 6 => (157, 219), others => (0, 0)], C0 => 16#FFE294#, C1 => 16#D24B3F#, Axis => Vertical, Silhouette => 14, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (170, 179), 2 => (236, 195), 3 => (294, 176), others => (0, 0)], Width => 11, C0 => 16#FFF6CC#, C1 => 16#FFF6CC#, Axis => Solid, Alpha => 210, others => <>)
    ];
    Icon_Devices : constant Command_Array := [
      (Kind => Shape_Polygon, Count => 6, Verts => [1 => (192, 127), 2 => (378, 220), 3 => (378, 248), 4 => (192, 341), 5 => (6, 248), 6 => (6, 220), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 20, others => <>),
@@ -124,12 +133,12 @@ package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is
      (Kind => Shape_Circle, X => 192, Y => 151, Radius => 14, C0 => 16#7CE2EF#, C1 => 16#2693A8#, Axis => Diagonal, others => <>)
    ];
    Icon_Files : constant Command_Array := [
-     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (48, 88), 2 => (144, 88), 3 => (168, 120), 4 => (336, 120), 5 => (336, 312), 6 => (48, 312), others => (0, 0)], C0 => 16#B67617#, C1 => 16#7D4E0B#, Axis => Vertical, Silhouette => 20, others => <>),
-     (Kind => Shape_RRect, X => 80, Y => 124, W => 224, H => 80, Radius => 12, C0 => 16#FFFFFF#, C1 => 16#EDF2F7#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (104, 148), 2 => (216, 148), others => (0, 0)], Width => 10, C0 => 16#2693A8#, C1 => 16#2693A8#, Axis => Solid, Alpha => 160, others => <>),
-     (Kind => Shape_RRect, X => 48, Y => 156, W => 288, H => 156, Radius => 20, C0 => 16#FFE294#, C1 => 16#E2A236#, Axis => Vertical, Silhouette => 16, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (68, 166), 2 => (316, 166), others => (0, 0)], Width => 10, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 180, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (68, 302), 2 => (316, 302), others => (0, 0)], Width => 9, C0 => 16#7D4E0B#, C1 => 16#7D4E0B#, Axis => Solid, Alpha => 130, others => <>)
+     (Kind => Shape_Polygon, Count => 7, Verts => [1 => (60, 108), 2 => (140, 74), 3 => (172, 90), 4 => (276, 52), 5 => (276, 232), 6 => (84, 316), 7 => (60, 300), others => (0, 0)], C0 => 16#B67617#, C1 => 16#7D4E0B#, Axis => Vertical, Silhouette => 21, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (92, 126), 2 => (288, 66), 3 => (288, 220), 4 => (92, 296), others => (0, 0)], C0 => 16#7CE2EF#, C1 => 16#2693A8#, Axis => Vertical, Silhouette => 14, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (104, 144), 2 => (304, 84), 3 => (304, 232), 4 => (104, 306), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#EDF2F7#, Axis => Vertical, Silhouette => 14, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (84, 316), 2 => (306, 230), 3 => (330, 110), 4 => (114, 182), others => (0, 0)], C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, Silhouette => 21, others => <>),
+     (Kind => Shape_Polygon, Count => 3, Verts => [1 => (60, 108), 2 => (84, 316), 3 => (60, 300), others => (0, 0)], C0 => 16#7D4E0B#, C1 => 16#7D4E0B#, Axis => Solid, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (118, 186), 2 => (322, 117), others => (0, 0)], Width => 11, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 195, others => <>)
    ];
    Icon_Gameboy : constant Command_Array := [
      (Kind => Shape_RRect, X => 88, Y => 60, W => 208, H => 288, Radius => 24, C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Vertical, Silhouette => 19, others => <>),
@@ -143,27 +152,27 @@ package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is
      (Kind => Shape_Circle, X => 260, Y => 234, Radius => 16, C0 => 16#D24B3F#, C1 => 16#9D2B22#, Axis => Diagonal, others => <>)
    ];
    Icon_Settings : constant Command_Array := [
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (284, 179), 2 => (333, 185), 3 => (333, 223), 4 => (284, 229), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (275, 252), 2 => (305, 290), 3 => (278, 317), 4 => (240, 287), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (217, 296), 2 => (211, 345), 3 => (173, 345), 4 => (167, 296), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (144, 287), 2 => (106, 317), 3 => (79, 290), 4 => (109, 252), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (100, 229), 2 => (51, 223), 3 => (51, 185), 4 => (100, 179), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (109, 156), 2 => (79, 118), 3 => (106, 91), 4 => (144, 121), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (167, 112), 2 => (173, 63), 3 => (211, 63), 4 => (217, 112), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (240, 121), 2 => (278, 91), 3 => (305, 118), 4 => (275, 156), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 204, Radius => 107, C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (284, 159), 2 => (333, 165), 3 => (333, 203), 4 => (284, 209), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (275, 232), 2 => (305, 270), 3 => (278, 297), 4 => (240, 267), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (217, 276), 2 => (211, 325), 3 => (173, 325), 4 => (167, 276), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (144, 267), 2 => (106, 297), 3 => (79, 270), 4 => (109, 232), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (100, 209), 2 => (51, 203), 3 => (51, 165), 4 => (100, 159), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (109, 136), 2 => (79, 98), 3 => (106, 71), 4 => (144, 101), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (167, 92), 2 => (173, 43), 3 => (211, 43), 4 => (217, 92), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (240, 101), 2 => (278, 71), 3 => (305, 98), 4 => (275, 136), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 184, Radius => 107, C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 184, Radius => 70, C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Vertical, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 184, Radius => 58, C0 => 16#7CE2EF#, C1 => 16#18687A#, Axis => Diagonal, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 184, Radius => 29, C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, others => <>)
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (293, 205), 2 => (336, 214), 3 => (330, 249), 4 => (286, 240), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (269, 268), 2 => (293, 309), 3 => (267, 329), 4 => (242, 288), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (212, 295), 2 => (203, 344), 3 => (172, 337), 4 => (181, 289), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (156, 270), 2 => (119, 298), 3 => (101, 269), 4 => (138, 241), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (133, 208), 2 => (89, 199), 3 => (96, 164), 4 => (139, 173), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (156, 144), 2 => (132, 104), 3 => (159, 84), 4 => (183, 124), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (213, 117), 2 => (222, 69), 3 => (254, 76), 4 => (244, 124), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (270, 142), 2 => (307, 115), 3 => (324, 144), 4 => (287, 172), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 16, Verts => [1 => (302, 225), 2 => (288, 262), 3 => (263, 290), 4 => (230, 306), 5 => (194, 306), 6 => (161, 291), 7 => (136, 264), 8 => (123, 227), 9 => (123, 188), 10 => (137, 151), 11 => (163, 123), 12 => (196, 107), 13 => (232, 107), 14 => (264, 121), 15 => (289, 149), 16 => (303, 185), others => (0, 0)], C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (272, 191), 2 => (315, 200), 3 => (309, 235), 4 => (266, 225), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (248, 254), 2 => (273, 294), 3 => (246, 315), 4 => (222, 274), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (191, 281), 2 => (183, 329), 3 => (151, 323), 4 => (160, 275), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (135, 256), 2 => (98, 284), 3 => (81, 254), 4 => (118, 227), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (112, 193), 2 => (69, 184), 3 => (75, 149), 4 => (118, 159), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (136, 130), 2 => (111, 90), 3 => (138, 69), 4 => (162, 110), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (193, 103), 2 => (201, 55), 3 => (233, 61), 4 => (224, 109), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (249, 128), 2 => (286, 100), 3 => (303, 130), 4 => (266, 157), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
+     (Kind => Shape_Polygon, Count => 16, Verts => [1 => (281, 211), 2 => (267, 248), 3 => (242, 276), 4 => (209, 291), 5 => (173, 292), 6 => (140, 277), 7 => (116, 249), 8 => (102, 213), 9 => (103, 173), 10 => (117, 136), 11 => (142, 108), 12 => (175, 93), 13 => (211, 92), 14 => (244, 107), 15 => (268, 135), 16 => (282, 171), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 17, others => <>),
+     (Kind => Shape_Polygon, Count => 16, Verts => [1 => (248, 204), 2 => (240, 227), 3 => (224, 245), 4 => (203, 255), 5 => (180, 255), 6 => (160, 246), 7 => (144, 228), 8 => (135, 205), 9 => (136, 180), 10 => (144, 157), 11 => (160, 139), 12 => (181, 129), 13 => (204, 129), 14 => (224, 138), 15 => (240, 156), 16 => (249, 179), others => (0, 0)], C0 => 16#374350#, C1 => 16#141A20#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polygon, Count => 16, Verts => [1 => (232, 200), 2 => (226, 217), 3 => (214, 229), 4 => (200, 236), 5 => (184, 237), 6 => (169, 230), 7 => (158, 218), 8 => (152, 201), 9 => (152, 184), 10 => (158, 167), 11 => (170, 155), 12 => (184, 148), 13 => (200, 147), 14 => (215, 154), 15 => (226, 166), 16 => (232, 183), others => (0, 0)], C0 => 16#7CE2EF#, C1 => 16#18687A#, Axis => Diagonal, Silhouette => 10, others => <>),
+     (Kind => Shape_Polygon, Count => 12, Verts => [1 => (211, 196), 2 => (207, 206), 3 => (198, 213), 4 => (188, 214), 5 => (179, 209), 6 => (173, 199), 7 => (173, 188), 8 => (177, 178), 9 => (186, 171), 10 => (196, 170), 11 => (205, 175), 12 => (211, 185), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#7CE2EF#, Axis => Diagonal, Alpha => 210, others => <>)
    ];
    Icon_Inspector : constant Command_Array := [
      (Kind => Shape_RRect, X => 56, Y => 56, W => 200, H => 256, Radius => 16, C0 => 16#FFFFFF#, C1 => 16#EDF2F7#, Axis => Vertical, Silhouette => 18, others => <>),
@@ -234,13 +243,8 @@ package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is
      (Kind => Shape_Polyline, Count => 3, Verts => [1 => (145, 212), 2 => (174, 255), 3 => (145, 268), others => (0, 0)], Width => 16, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, others => <>)
    ];
    Icon_Web : constant Command_Array := [
-     (Kind => Shape_Circle, X => 192, Y => 192, Radius => 134, C0 => 16#8EC5FF#, C1 => 16#235BA1#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_Polygon, Count => 5, Verts => [1 => (104, 120), 2 => (176, 96), 3 => (200, 152), 4 => (152, 208), 5 => (96, 176), others => (0, 0)], C0 => 16#7EE3AF#, C1 => 16#2EA06C#, Axis => Vertical, Alpha => 230, others => <>),
-     (Kind => Shape_Polygon, Count => 5, Verts => [1 => (208, 176), 2 => (288, 160), 3 => (296, 240), 4 => (232, 280), 5 => (200, 232), others => (0, 0)], C0 => 16#7EE3AF#, C1 => 16#1D734B#, Axis => Vertical, Alpha => 220, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (68, 192), 2 => (316, 192), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 150, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (96, 132), 2 => (288, 132), others => (0, 0)], Width => 7, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 110, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (96, 252), 2 => (288, 252), others => (0, 0)], Width => 7, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 110, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (192, 68), 2 => (192, 316), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 150, others => <>)
+     (Kind => Shape_Circle, X => 192, Y => 192, Radius => 122, C0 => 16#7CE2EF#, C1 => 16#235BA1#, Axis => Diagonal, Silhouette => 21, others => <>),
+     (Kind => Shape_Circle, X => 154, Y => 146, Radius => 54, C0 => 16#FFFFFF#, C1 => 16#7CE2EF#, Axis => Diagonal, Alpha => 95, others => <>)
    ];
    Icon_Games : constant Command_Array := [
      (Kind => Shape_RRect, X => 56, Y => 124, W => 272, H => 152, Radius => 68, C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, Silhouette => 19, others => <>),
@@ -251,11 +255,11 @@ package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is
      (Kind => Shape_Circle, X => 284, Y => 198, Radius => 17, C0 => 16#FFE294#, C1 => 16#E2A236#, Axis => Diagonal, others => <>)
    ];
    Icon_Media : constant Command_Array := [
-     (Kind => Shape_RRect, X => 56, Y => 93, W => 272, H => 224, Radius => 28, C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, Silhouette => 19, others => <>),
-     (Kind => Shape_RRect, X => 56, Y => 72, W => 272, H => 224, Radius => 28, C0 => 16#596878#, C1 => 16#374350#, Axis => Vertical, Silhouette => 18, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (84, 81), 2 => (300, 81), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 170, others => <>),
-     (Kind => Shape_RRect, X => 80, Y => 96, W => 224, H => 176, Radius => 16, C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polygon, Count => 3, Verts => [1 => (156, 132), 2 => (256, 184), 3 => (156, 236), others => (0, 0)], C0 => 16#7CE2EF#, C1 => 16#18687A#, Axis => Vertical, Silhouette => 14, others => <>)
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (88, 88), 2 => (124, 66), 3 => (324, 172), 4 => (288, 196), others => (0, 0)], C0 => 16#D2DAE2#, C1 => 16#596878#, Axis => Horizontal, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 5, Verts => [1 => (288, 196), 2 => (324, 172), 3 => (324, 200), 4 => (124, 314), 5 => (88, 294), others => (0, 0)], C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 3, Verts => [1 => (88, 88), 2 => (292, 192), 3 => (88, 294), others => (0, 0)], C0 => 16#7CE2EF#, C1 => 16#18687A#, Axis => Diagonal, Silhouette => 21, others => <>),
+     (Kind => Shape_Polygon, Count => 3, Verts => [1 => (116, 128), 2 => (244, 192), 3 => (116, 256), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#7CE2EF#, Axis => Diagonal, Alpha => 95, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (100, 101), 2 => (276, 190), others => (0, 0)], Width => 11, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 205, others => <>)
    ];
    Icon_Tools : constant Command_Array := [
      (Kind => Shape_Polyline, Count => 2, Verts => [1 => (88, 296), 2 => (248, 136), others => (0, 0)], Width => 42, C0 => 16#D2DAE2#, C1 => 16#D2DAE2#, Axis => Solid, Silhouette => 61, others => <>),
@@ -294,13 +298,9 @@ package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is
      (Kind => Shape_Polyline, Count => 2, Verts => [1 => (156, 196), 2 => (156, 260), others => (0, 0)], Width => 7, C0 => 16#101820#, C1 => 16#101820#, Axis => Solid, Alpha => 70, others => <>)
    ];
    Icon_Clip_Mask : constant Command_Array := [
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (192, 220), 2 => (192, 328), others => (0, 0)], Width => 15, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, Silhouette => 27, others => <>),
-     (Kind => Shape_Polygon, Count => 14, Verts => [1 => (28, 140), 2 => (76, 108), 3 => (136, 108), 4 => (192, 132), 5 => (248, 108), 6 => (308, 108), 7 => (356, 140), 8 => (346, 196), 9 => (300, 242), 10 => (242, 244), 11 => (192, 210), 12 => (142, 244), 13 => (84, 242), 14 => (38, 196), others => (0, 0)], C0 => 16#8352EC#, C1 => 16#421D8F#, Axis => Vertical, Silhouette => 22, others => <>),
-     (Kind => Shape_Polyline, Count => 7, Verts => [1 => (50, 141), 2 => (86, 122), 3 => (136, 122), 4 => (192, 146), 5 => (248, 122), 6 => (298, 122), 7 => (334, 141), others => (0, 0)], Width => 14, C0 => 16#FFD559#, C1 => 16#FFD559#, Axis => Solid, others => <>),
-     (Kind => Shape_Polygon, Count => 8, Verts => [1 => (70, 182), 2 => (91, 158), 3 => (117, 154), 4 => (143, 158), 5 => (164, 182), 6 => (143, 207), 7 => (117, 211), 8 => (91, 207), others => (0, 0)], C0 => 16#FFD559#, C1 => 16#C88B14#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polygon, Count => 8, Verts => [1 => (80, 182), 2 => (97, 165), 3 => (117, 162), 4 => (137, 165), 5 => (154, 182), 6 => (137, 199), 7 => (117, 202), 8 => (97, 199), others => (0, 0)], C0 => 16#120824#, C1 => 16#090414#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polygon, Count => 8, Verts => [1 => (220, 182), 2 => (241, 158), 3 => (267, 154), 4 => (293, 158), 5 => (314, 182), 6 => (293, 207), 7 => (267, 211), 8 => (241, 207), others => (0, 0)], C0 => 16#FFD559#, C1 => 16#C88B14#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polygon, Count => 8, Verts => [1 => (230, 182), 2 => (247, 165), 3 => (267, 162), 4 => (287, 165), 5 => (304, 182), 6 => (287, 199), 7 => (267, 202), 8 => (247, 199), others => (0, 0)], C0 => 16#120824#, C1 => 16#090414#, Axis => Vertical, others => <>)
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (48, 140), 2 => (332, 182), 3 => (332, 246), 4 => (48, 204), others => (0, 0)], C0 => 16#C6B0FF#, C1 => 16#2693A8#, Axis => Horizontal, Alpha => 235, Silhouette => 19, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (60, 157), 2 => (318, 195), others => (0, 0)], Width => 13, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 215, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (60, 190), 2 => (318, 229), others => (0, 0)], Width => 11, C0 => 16#7CE2EF#, C1 => 16#7CE2EF#, Axis => Solid, Alpha => 190, others => <>)
    ];
    Icon_Clip_Pin : constant Command_Array := [
      (Kind => Shape_Polyline, Count => 2, Verts => [1 => (192, 216), 2 => (192, 328), others => (0, 0)], Width => 21, C0 => 16#D2DAE2#, C1 => 16#D2DAE2#, Axis => Solid, Silhouette => 38, others => <>),
@@ -319,13 +319,8 @@ package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is
      (Kind => Shape_Polygon, Count => 5, Verts => [1 => (208, 288), 2 => (308, 188), 3 => (336, 216), 4 => (236, 316), 5 => (200, 324), others => (0, 0)], C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, Silhouette => 18, others => <>)
    ];
    Icon_Teapots : constant Command_Array := [
-     (Kind => Shape_Polyline, Count => 4, Verts => [1 => (264, 168), 2 => (328, 168), 3 => (328, 232), 4 => (264, 248), others => (0, 0)], Width => 26, C0 => 16#D2DAE2#, C1 => 16#D2DAE2#, Axis => Solid, Silhouette => 45, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (112, 224), 2 => (60, 176), 3 => (52, 152), others => (0, 0)], Width => 27, C0 => 16#D2DAE2#, C1 => 16#D2DAE2#, Axis => Solid, Silhouette => 46, others => <>),
-     (Kind => Shape_RRect, X => 128, Y => 272, W => 128, H => 36, Radius => 16, C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Vertical, Silhouette => 18, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 212, Radius => 84, C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_RRect, X => 128, Y => 116, W => 128, H => 32, Radius => 16, C0 => 16#F6F8FA#, C1 => 16#D2DAE2#, Axis => Vertical, Silhouette => 16, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 100, Radius => 21, C0 => 16#7CE2EF#, C1 => 16#18687A#, Axis => Diagonal, Silhouette => 14, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (148, 176), 2 => (172, 156), others => (0, 0)], Width => 14, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 210, others => <>)
+     (Kind => Shape_RRect, X => 130, Y => 278, W => 125, H => 35, Radius => 18, C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Vertical, Silhouette => 18, others => <>),
+     (Kind => Shape_Circle, X => 192, Y => 99, Radius => 21, C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 16, others => <>)
    ];
    Icon_Calculator : constant Command_Array := [
      (Kind => Shape_RRect, X => 80, Y => 61, W => 224, H => 288, Radius => 24, C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, Silhouette => 19, others => <>),
@@ -344,22 +339,62 @@ package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is
      (Kind => Shape_RRect, X => 228, Y => 260, W => 46, H => 35, Radius => 8, C0 => 16#FFE294#, C1 => 16#E2A236#, Axis => Vertical, others => <>)
    ];
    Icon_Dictionary : constant Command_Array := [
-     (Kind => Shape_RRect, X => 88, Y => 280, W => 208, H => 52, Radius => 16, C0 => 16#EDF2F7#, C1 => 16#C6D0DC#, Axis => Vertical, Silhouette => 18, others => <>),
-     (Kind => Shape_RRect, X => 80, Y => 52, W => 224, H => 252, Radius => 20, C0 => 16#FF9B8F#, C1 => 16#9D2B22#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_RRect, X => 80, Y => 52, W => 52, H => 252, Radius => 16, C0 => 16#9D2B22#, C1 => 16#681913#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (134, 60), 2 => (134, 296), others => (0, 0)], Width => 8, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 125, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (180, 208), 2 => (216, 124), 3 => (252, 208), others => (0, 0)], Width => 18, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (195, 180), 2 => (237, 180), others => (0, 0)], Width => 14, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>)
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (213, 156), 2 => (357, 228), 3 => (357, 245), 4 => (171, 338), 5 => (27, 267), 6 => (27, 249), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 21, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (27, 267), 2 => (171, 338), 3 => (171, 321), 4 => (27, 249), others => (0, 0)], C0 => 16#9D2B22#, C1 => 16#681913#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (357, 245), 2 => (171, 338), 3 => (171, 321), 4 => (357, 228), others => (0, 0)], C0 => 16#681913#, C1 => 16#681913#, Axis => Solid, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (213, 156), 2 => (357, 228), 3 => (171, 321), 4 => (27, 249), others => (0, 0)], C0 => 16#9D2B22#, C1 => 16#681913#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (212, 115), 2 => (344, 180), 3 => (344, 230), 4 => (169, 317), 5 => (37, 251), 6 => (37, 202), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 16, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (37, 251), 2 => (169, 317), 3 => (169, 268), 4 => (37, 202), others => (0, 0)], C0 => 16#EDF2F7#, C1 => 16#C6D0DC#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (344, 230), 2 => (169, 317), 3 => (169, 268), 4 => (344, 180), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#C6D0DC#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (212, 115), 2 => (344, 180), 3 => (169, 268), 4 => (37, 202), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#EDF2F7#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (338, 217), 2 => (176, 298), others => (0, 0)], Width => 6, C0 => 16#8B99AA#, C1 => 16#8B99AA#, Axis => Solid, Alpha => 145, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (338, 201), 2 => (176, 282), others => (0, 0)], Width => 6, C0 => 16#8B99AA#, C1 => 16#8B99AA#, Axis => Solid, Alpha => 145, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (338, 185), 2 => (176, 266), others => (0, 0)], Width => 6, C0 => 16#8B99AA#, C1 => 16#8B99AA#, Axis => Solid, Alpha => 145, others => <>),
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (210, 90), 2 => (233, 102), 3 => (233, 183), 4 => (47, 276), 5 => (24, 265), 6 => (24, 183), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 18, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (24, 265), 2 => (47, 276), 3 => (47, 195), 4 => (24, 183), others => (0, 0)], C0 => 16#9D2B22#, C1 => 16#681913#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (233, 183), 2 => (47, 276), 3 => (47, 195), 4 => (233, 102), others => (0, 0)], C0 => 16#9D2B22#, C1 => 16#681913#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (210, 90), 2 => (233, 102), 3 => (47, 195), 4 => (24, 183), others => (0, 0)], C0 => 16#D24B3F#, C1 => 16#9D2B22#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (213, 91), 2 => (359, 163), 3 => (359, 183), 4 => (172, 276), 5 => (26, 203), 6 => (26, 184), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 19, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (26, 203), 2 => (172, 276), 3 => (172, 257), 4 => (26, 184), others => (0, 0)], C0 => 16#D24B3F#, C1 => 16#9D2B22#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (359, 183), 2 => (172, 276), 3 => (172, 257), 4 => (359, 163), others => (0, 0)], C0 => 16#9D2B22#, C1 => 16#681913#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (213, 91), 2 => (359, 163), 3 => (172, 257), 4 => (26, 184), others => (0, 0)], C0 => 16#FF9B8F#, C1 => 16#9D2B22#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (26, 184), 2 => (213, 91), 3 => (359, 163), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 165, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (26, 184), 2 => (172, 257), 3 => (359, 163), others => (0, 0)], Width => 7, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 95, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (172, 257), 2 => (172, 276), others => (0, 0)], Width => 7, C0 => 16#101820#, C1 => 16#101820#, Axis => Solid, Alpha => 70, others => <>),
+     (Kind => Shape_Circle, X => 172, Y => 249, Radius => 14, C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Circle, X => 342, Y => 163, Radius => 14, C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (120, 183), 2 => (246, 152), 3 => (185, 215), others => (0, 0)], Width => 18, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (165, 173), 2 => (205, 193), others => (0, 0)], Width => 14, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>)
    ];
    Icon_Thesaurus : constant Command_Array := [
-     (Kind => Shape_RRect, X => 88, Y => 280, W => 208, H => 52, Radius => 16, C0 => 16#EDF2F7#, C1 => 16#C6D0DC#, Axis => Vertical, Silhouette => 18, others => <>),
-     (Kind => Shape_RRect, X => 80, Y => 52, W => 224, H => 252, Radius => 20, C0 => 16#7EE3AF#, C1 => 16#1D734B#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_RRect, X => 80, Y => 52, W => 52, H => 252, Radius => 16, C0 => 16#1D734B#, C1 => 16#124B31#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (134, 60), 2 => (134, 296), others => (0, 0)], Width => 8, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 125, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (180, 148), 2 => (252, 148), others => (0, 0)], Width => 16, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (232, 128), 2 => (252, 148), 3 => (232, 168), others => (0, 0)], Width => 16, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (252, 192), 2 => (180, 192), others => (0, 0)], Width => 16, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (200, 172), 2 => (180, 192), 3 => (200, 212), others => (0, 0)], Width => 16, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>)
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (213, 156), 2 => (357, 228), 3 => (357, 245), 4 => (171, 338), 5 => (27, 267), 6 => (27, 249), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 21, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (27, 267), 2 => (171, 338), 3 => (171, 321), 4 => (27, 249), others => (0, 0)], C0 => 16#1D734B#, C1 => 16#124B31#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (357, 245), 2 => (171, 338), 3 => (171, 321), 4 => (357, 228), others => (0, 0)], C0 => 16#124B31#, C1 => 16#124B31#, Axis => Solid, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (213, 156), 2 => (357, 228), 3 => (171, 321), 4 => (27, 249), others => (0, 0)], C0 => 16#1D734B#, C1 => 16#124B31#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (212, 115), 2 => (344, 180), 3 => (344, 230), 4 => (169, 317), 5 => (37, 251), 6 => (37, 202), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 16, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (37, 251), 2 => (169, 317), 3 => (169, 268), 4 => (37, 202), others => (0, 0)], C0 => 16#EDF2F7#, C1 => 16#C6D0DC#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (344, 230), 2 => (169, 317), 3 => (169, 268), 4 => (344, 180), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#C6D0DC#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (212, 115), 2 => (344, 180), 3 => (169, 268), 4 => (37, 202), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#EDF2F7#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (338, 217), 2 => (176, 298), others => (0, 0)], Width => 6, C0 => 16#8B99AA#, C1 => 16#8B99AA#, Axis => Solid, Alpha => 145, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (338, 201), 2 => (176, 282), others => (0, 0)], Width => 6, C0 => 16#8B99AA#, C1 => 16#8B99AA#, Axis => Solid, Alpha => 145, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (338, 185), 2 => (176, 266), others => (0, 0)], Width => 6, C0 => 16#8B99AA#, C1 => 16#8B99AA#, Axis => Solid, Alpha => 145, others => <>),
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (210, 90), 2 => (233, 102), 3 => (233, 183), 4 => (47, 276), 5 => (24, 265), 6 => (24, 183), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 18, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (24, 265), 2 => (47, 276), 3 => (47, 195), 4 => (24, 183), others => (0, 0)], C0 => 16#1D734B#, C1 => 16#124B31#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (233, 183), 2 => (47, 276), 3 => (47, 195), 4 => (233, 102), others => (0, 0)], C0 => 16#1D734B#, C1 => 16#124B31#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (210, 90), 2 => (233, 102), 3 => (47, 195), 4 => (24, 183), others => (0, 0)], C0 => 16#2EA06C#, C1 => 16#1D734B#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (213, 91), 2 => (359, 163), 3 => (359, 183), 4 => (172, 276), 5 => (26, 203), 6 => (26, 184), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 19, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (26, 203), 2 => (172, 276), 3 => (172, 257), 4 => (26, 184), others => (0, 0)], C0 => 16#2EA06C#, C1 => 16#1D734B#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (359, 183), 2 => (172, 276), 3 => (172, 257), 4 => (359, 163), others => (0, 0)], C0 => 16#1D734B#, C1 => 16#124B31#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (213, 91), 2 => (359, 163), 3 => (172, 257), 4 => (26, 184), others => (0, 0)], C0 => 16#7EE3AF#, C1 => 16#1D734B#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (26, 184), 2 => (213, 91), 3 => (359, 163), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 165, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (26, 184), 2 => (172, 257), 3 => (359, 163), others => (0, 0)], Width => 7, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 95, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (172, 257), 2 => (172, 276), others => (0, 0)], Width => 7, C0 => 16#101820#, C1 => 16#101820#, Axis => Solid, Alpha => 70, others => <>),
+     (Kind => Shape_Circle, X => 172, Y => 249, Radius => 14, C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Circle, X => 342, Y => 163, Radius => 14, C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (187, 149), 2 => (251, 182), others => (0, 0)], Width => 17, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (251, 164), 2 => (251, 182), 3 => (216, 181), others => (0, 0)], Width => 16, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (206, 204), 2 => (142, 172), others => (0, 0)], Width => 17, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (177, 172), 2 => (142, 172), 3 => (143, 190), others => (0, 0)], Width => 16, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>)
    ];
    Icon_Agent : constant Command_Array := [
      (Kind => Shape_Polygon, Count => 6, Verts => [1 => (192, 48), 2 => (335, 120), 3 => (335, 264), 4 => (192, 336), 5 => (49, 264), 6 => (49, 120), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 20, others => <>),
@@ -412,12 +447,32 @@ package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is
      (Kind => Shape_Polyline, Count => 2, Verts => [1 => (332, 148), 2 => (252, 236), others => (0, 0)], Width => 27, C0 => 16#D24B3F#, C1 => 16#D24B3F#, Axis => Solid, Silhouette => 45, others => <>)
    ];
    Icon_Bible : constant Command_Array := [
-     (Kind => Shape_RRect, X => 88, Y => 280, W => 208, H => 52, Radius => 16, C0 => 16#EDF2F7#, C1 => 16#C6D0DC#, Axis => Vertical, Silhouette => 18, others => <>),
-     (Kind => Shape_RRect, X => 80, Y => 52, W => 224, H => 252, Radius => 20, C0 => 16#8EC5FF#, C1 => 16#235BA1#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_RRect, X => 80, Y => 52, W => 52, H => 252, Radius => 16, C0 => 16#235BA1#, C1 => 16#163B6B#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (134, 60), 2 => (134, 296), others => (0, 0)], Width => 8, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 125, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (216, 116), 2 => (216, 220), others => (0, 0)], Width => 19, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (180, 152), 2 => (252, 152), others => (0, 0)], Width => 19, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>)
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (213, 156), 2 => (357, 228), 3 => (357, 245), 4 => (171, 338), 5 => (27, 267), 6 => (27, 249), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 21, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (27, 267), 2 => (171, 338), 3 => (171, 321), 4 => (27, 249), others => (0, 0)], C0 => 16#235BA1#, C1 => 16#163B6B#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (357, 245), 2 => (171, 338), 3 => (171, 321), 4 => (357, 228), others => (0, 0)], C0 => 16#163B6B#, C1 => 16#163B6B#, Axis => Solid, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (213, 156), 2 => (357, 228), 3 => (171, 321), 4 => (27, 249), others => (0, 0)], C0 => 16#235BA1#, C1 => 16#163B6B#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (212, 115), 2 => (344, 180), 3 => (344, 230), 4 => (169, 317), 5 => (37, 251), 6 => (37, 202), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 16, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (37, 251), 2 => (169, 317), 3 => (169, 268), 4 => (37, 202), others => (0, 0)], C0 => 16#EDF2F7#, C1 => 16#C6D0DC#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (344, 230), 2 => (169, 317), 3 => (169, 268), 4 => (344, 180), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#C6D0DC#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (212, 115), 2 => (344, 180), 3 => (169, 268), 4 => (37, 202), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#EDF2F7#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (338, 217), 2 => (176, 298), others => (0, 0)], Width => 6, C0 => 16#8B99AA#, C1 => 16#8B99AA#, Axis => Solid, Alpha => 145, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (338, 201), 2 => (176, 282), others => (0, 0)], Width => 6, C0 => 16#8B99AA#, C1 => 16#8B99AA#, Axis => Solid, Alpha => 145, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (338, 185), 2 => (176, 266), others => (0, 0)], Width => 6, C0 => 16#8B99AA#, C1 => 16#8B99AA#, Axis => Solid, Alpha => 145, others => <>),
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (210, 90), 2 => (233, 102), 3 => (233, 183), 4 => (47, 276), 5 => (24, 265), 6 => (24, 183), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 18, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (24, 265), 2 => (47, 276), 3 => (47, 195), 4 => (24, 183), others => (0, 0)], C0 => 16#235BA1#, C1 => 16#163B6B#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (233, 183), 2 => (47, 276), 3 => (47, 195), 4 => (233, 102), others => (0, 0)], C0 => 16#235BA1#, C1 => 16#163B6B#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (210, 90), 2 => (233, 102), 3 => (47, 195), 4 => (24, 183), others => (0, 0)], C0 => 16#3A82D6#, C1 => 16#235BA1#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (213, 91), 2 => (359, 163), 3 => (359, 183), 4 => (172, 276), 5 => (26, 203), 6 => (26, 184), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 19, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (26, 203), 2 => (172, 276), 3 => (172, 257), 4 => (26, 184), others => (0, 0)], C0 => 16#3A82D6#, C1 => 16#235BA1#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (359, 183), 2 => (172, 276), 3 => (172, 257), 4 => (359, 163), others => (0, 0)], C0 => 16#235BA1#, C1 => 16#163B6B#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (213, 91), 2 => (359, 163), 3 => (172, 257), 4 => (26, 184), others => (0, 0)], C0 => 16#8EC5FF#, C1 => 16#235BA1#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (26, 184), 2 => (213, 91), 3 => (359, 163), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 165, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (26, 184), 2 => (172, 257), 3 => (359, 163), others => (0, 0)], Width => 7, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 95, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (172, 257), 2 => (172, 276), others => (0, 0)], Width => 7, C0 => 16#101820#, C1 => 16#101820#, Axis => Solid, Alpha => 70, others => <>),
+     (Kind => Shape_Circle, X => 172, Y => 249, Radius => 14, C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Circle, X => 342, Y => 163, Radius => 14, C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (249, 151), 2 => (149, 201), others => (0, 0)], Width => 20, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (181, 149), 2 => (253, 185), others => (0, 0)], Width => 20, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>)
    ];
    Icon_Reference : constant Command_Array := [
      (Kind => Shape_RRect, X => 48, Y => 280, W => 288, H => 40, Radius => 12, C0 => 16#D2DAE2#, C1 => 16#5B6A7A#, Axis => Vertical, Silhouette => 18, others => <>),
@@ -429,46 +484,56 @@ package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is
      (Kind => Shape_Polyline, Count => 2, Verts => [1 => (248, 128), 2 => (288, 128), others => (0, 0)], Width => 11, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>)
    ];
    Icon_Zones : constant Command_Array := [
-     (Kind => Shape_Polygon, Count => 8, Verts => [1 => (192, 36), 2 => (324, 80), 3 => (316, 200), 4 => (268, 288), 5 => (192, 348), 6 => (116, 288), 7 => (68, 200), 8 => (60, 80), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 24, others => <>),
-     (Kind => Shape_Polygon, Count => 8, Verts => [1 => (192, 66), 2 => (294, 101), 3 => (288, 195), 4 => (248, 267), 5 => (192, 314), 6 => (136, 267), 7 => (96, 195), 8 => (90, 101), others => (0, 0)], C0 => 16#374350#, C1 => 16#141A20#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (184, 78), 2 => (102, 107), 3 => (107, 182), 4 => (184, 182), others => (0, 0)], C0 => 16#7CE2EF#, C1 => 16#2693A8#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (200, 78), 2 => (282, 107), 3 => (277, 182), 4 => (200, 182), others => (0, 0)], C0 => 16#8EC5FF#, C1 => 16#3A82D6#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polygon, Count => 5, Verts => [1 => (109, 198), 2 => (275, 198), 3 => (238, 261), 4 => (192, 298), 5 => (146, 261), others => (0, 0)], C0 => 16#2693A8#, C1 => 16#18687A#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polygon, Count => 5, Verts => [1 => (200, 198), 2 => (275, 198), 3 => (238, 261), 4 => (192, 298), 5 => (192, 198), others => (0, 0)], C0 => 16#805CE6#, C1 => 16#5638B5#, Axis => Vertical, Alpha => 110, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 190, Radius => 29, C0 => 16#141A20#, C1 => 16#141A20#, Axis => Solid, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 190, Radius => 18, C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (70, 85), 2 => (192, 43), 3 => (314, 85), others => (0, 0)], Width => 10, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 185, others => <>)
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (192, 122), 2 => (248, 174), 3 => (227, 242), 4 => (192, 262), 5 => (157, 242), 6 => (136, 174), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#7CE2EF#, Axis => Diagonal, Silhouette => 14, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (192, 122), 2 => (248, 174), 3 => (227, 242), 4 => (192, 262), others => (0, 0)], C0 => 16#7CE2EF#, C1 => 16#2693A8#, Axis => Vertical, Alpha => 165, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (192, 142), 2 => (222, 176), 3 => (192, 230), 4 => (162, 176), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#7CE2EF#, Axis => Diagonal, Alpha => 210, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (84, 85), 2 => (192, 46), 3 => (300, 85), others => (0, 0)], Width => 10, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 190, others => <>)
    ];
    Icon_Secrets : constant Command_Array := [
-     (Kind => Shape_Polyline, Count => 13, Verts => [1 => (122, 180), 2 => (122, 124), 3 => (122, 124), 4 => (126, 100), 5 => (138, 79), 6 => (157, 63), 7 => (180, 55), 8 => (204, 55), 9 => (227, 63), 10 => (246, 79), 11 => (258, 100), 12 => (262, 124), 13 => (262, 180), others => (0, 0)], Width => 40, C0 => 16#D2DAE2#, C1 => 16#D2DAE2#, Axis => Solid, Silhouette => 66, others => <>),
-     (Kind => Shape_Polyline, Count => 7, Verts => [1 => (119, 103), 2 => (129, 81), 3 => (145, 64), 4 => (165, 52), 5 => (188, 47), 6 => (211, 50), 7 => (233, 59), others => (0, 0)], Width => 12, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 205, others => <>),
-     (Kind => Shape_RRect, X => 68, Y => 176, W => 248, H => 168, Radius => 30, C0 => 16#B67617#, C1 => 16#7D4E0B#, Axis => Vertical, Silhouette => 22, others => <>),
-     (Kind => Shape_RRect, X => 68, Y => 156, W => 248, H => 164, Radius => 30, C0 => 16#FFE294#, C1 => 16#E2A236#, Axis => Diagonal, Silhouette => 21, others => <>),
-     (Kind => Shape_RRect, X => 80, Y => 300, W => 224, H => 18, Radius => 8, C0 => 16#B67617#, C1 => 16#7D4E0B#, Axis => Vertical, Alpha => 160, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (86, 200), 2 => (114, 200), others => (0, 0)], Width => 10, C0 => 16#7D4E0B#, C1 => 16#7D4E0B#, Axis => Solid, Alpha => 165, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (270, 200), 2 => (298, 200), others => (0, 0)], Width => 10, C0 => 16#7D4E0B#, C1 => 16#7D4E0B#, Axis => Solid, Alpha => 165, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (86, 232), 2 => (114, 232), others => (0, 0)], Width => 10, C0 => 16#7D4E0B#, C1 => 16#7D4E0B#, Axis => Solid, Alpha => 165, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (270, 232), 2 => (298, 232), others => (0, 0)], Width => 10, C0 => 16#7D4E0B#, C1 => 16#7D4E0B#, Axis => Solid, Alpha => 165, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (86, 264), 2 => (114, 264), others => (0, 0)], Width => 10, C0 => 16#7D4E0B#, C1 => 16#7D4E0B#, Axis => Solid, Alpha => 165, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (270, 264), 2 => (298, 264), others => (0, 0)], Width => 10, C0 => 16#7D4E0B#, C1 => 16#7D4E0B#, Axis => Solid, Alpha => 165, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 238, Radius => 50, C0 => 16#374350#, C1 => 16#141A20#, Axis => Vertical, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 238, Radius => 42, C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 226, Radius => 20, C0 => 16#0D1218#, C1 => 16#0D1218#, Axis => Solid, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (179, 232), 2 => (205, 232), 3 => (211, 275), 4 => (173, 275), others => (0, 0)], C0 => 16#0D1218#, C1 => 16#0D1218#, Axis => Solid, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (92, 165), 2 => (292, 165), others => (0, 0)], Width => 10, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 185, others => <>)
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (171, 99), 2 => (314, 171), 3 => (314, 315), 4 => (213, 365), 5 => (70, 293), 6 => (70, 149), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (70, 293), 2 => (213, 365), 3 => (213, 221), 4 => (70, 149), others => (0, 0)], C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (314, 315), 2 => (213, 365), 3 => (213, 221), 4 => (314, 171), others => (0, 0)], C0 => 16#E2A236#, C1 => 16#7D4E0B#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (171, 99), 2 => (314, 171), 3 => (213, 221), 4 => (70, 149), others => (0, 0)], C0 => 16#FFE294#, C1 => 16#E2A236#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (70, 149), 2 => (171, 99), 3 => (314, 171), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 165, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (70, 149), 2 => (213, 221), 3 => (314, 171), others => (0, 0)], Width => 7, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 95, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (213, 221), 2 => (213, 365), others => (0, 0)], Width => 7, C0 => 16#101820#, C1 => 16#101820#, Axis => Solid, Alpha => 70, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (70, 261), 2 => (113, 283), 3 => (113, 211), 4 => (70, 189), others => (0, 0)], C0 => 16#374350#, C1 => 16#141A20#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (256, 311), 2 => (213, 333), 3 => (213, 261), 4 => (256, 239), others => (0, 0)], C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, others => <>),
+     (Kind => Shape_Circle, X => 153, Y => 250, Radius => 18, C0 => 16#0E141A#, C1 => 16#0E141A#, Axis => Solid, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (145, 252), 2 => (161, 260), 3 => (165, 304), 4 => (140, 292), others => (0, 0)], C0 => 16#0E141A#, C1 => 16#0E141A#, Axis => Solid, others => <>),
+     (Kind => Shape_Circle, X => 235, Y => 270, Radius => 11, C0 => 16#7CE2EF#, C1 => 16#2693A8#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Circle, X => 235, Y => 300, Radius => 11, C0 => 16#7CE2EF#, C1 => 16#2693A8#, Axis => Diagonal, others => <>)
    ];
    Icon_Tasks : constant Command_Array := [
-     (Kind => Shape_RRect, X => 44, Y => 73, W => 296, H => 268, Radius => 29, C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Vertical, Silhouette => 19, others => <>),
-     (Kind => Shape_RRect, X => 44, Y => 52, W => 296, H => 268, Radius => 29, C0 => 16#F6F8FA#, C1 => 16#D2DAE2#, Axis => Vertical, Silhouette => 18, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (73, 61), 2 => (311, 61), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 170, others => <>),
-     (Kind => Shape_RRect, X => 68, Y => 76, W => 248, H => 220, Radius => 18, C0 => 16#374350#, C1 => 16#141A20#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (80, 128), 2 => (304, 128), others => (0, 0)], Width => 6, C0 => 16#596878#, C1 => 16#596878#, Axis => Solid, Alpha => 90, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (80, 180), 2 => (304, 180), others => (0, 0)], Width => 6, C0 => 16#596878#, C1 => 16#596878#, Axis => Solid, Alpha => 90, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (80, 232), 2 => (304, 232), others => (0, 0)], Width => 6, C0 => 16#596878#, C1 => 16#596878#, Axis => Solid, Alpha => 90, others => <>),
-     (Kind => Shape_Polyline, Count => 9, Verts => [1 => (80, 140), 2 => (120, 140), 3 => (140, 98), 4 => (162, 166), 5 => (182, 116), 6 => (204, 140), 7 => (252, 140), 8 => (272, 108), 9 => (300, 140), others => (0, 0)], Width => 16, C0 => 16#7CE2EF#, C1 => 16#7CE2EF#, Axis => Solid, others => <>),
-     (Kind => Shape_RRect, X => 88, Y => 200, W => 52, H => 78, Radius => 10, C0 => 16#7EE3AF#, C1 => 16#1D734B#, Axis => Vertical, others => <>),
-     (Kind => Shape_RRect, X => 166, Y => 176, W => 52, H => 102, Radius => 10, C0 => 16#8EC5FF#, C1 => 16#235BA1#, Axis => Vertical, others => <>),
-     (Kind => Shape_RRect, X => 244, Y => 214, W => 52, H => 64, Radius => 10, C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Vertical, others => <>)
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (178, 174), 2 => (364, 267), 3 => (364, 303), 4 => (206, 382), 5 => (20, 289), 6 => (20, 253), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (20, 289), 2 => (206, 382), 3 => (206, 346), 4 => (20, 253), others => (0, 0)], C0 => 16#D2DAE2#, C1 => 16#97A5B4#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (364, 303), 2 => (206, 382), 3 => (206, 346), 4 => (364, 267), others => (0, 0)], C0 => 16#374350#, C1 => 16#222B34#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (178, 174), 2 => (364, 267), 3 => (206, 346), 4 => (20, 253), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (20, 253), 2 => (178, 174), 3 => (364, 267), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 165, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (20, 253), 2 => (206, 346), 3 => (364, 267), others => (0, 0)], Width => 7, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 95, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (206, 346), 2 => (206, 382), others => (0, 0)], Width => 7, C0 => 16#101820#, C1 => 16#101820#, Axis => Solid, Alpha => 70, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (178, 192), 2 => (328, 267), 3 => (206, 328), 4 => (56, 253), others => (0, 0)], C0 => 16#101820#, C1 => 16#1A2530#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (149, 121), 2 => (186, 140), 3 => (186, 232), 4 => (136, 257), 5 => (99, 239), 6 => (99, 147), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 14, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (99, 239), 2 => (136, 257), 3 => (136, 165), 4 => (99, 147), others => (0, 0)], C0 => 16#2EA06C#, C1 => 16#1D734B#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (186, 232), 2 => (136, 257), 3 => (136, 165), 4 => (186, 140), others => (0, 0)], C0 => 16#1D734B#, C1 => 16#124B31#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (149, 121), 2 => (186, 140), 3 => (136, 165), 4 => (99, 147), others => (0, 0)], C0 => 16#7EE3AF#, C1 => 16#2EA06C#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (99, 147), 2 => (149, 121), 3 => (186, 140), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 165, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (99, 147), 2 => (136, 165), 3 => (186, 140), others => (0, 0)], Width => 7, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 95, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (136, 165), 2 => (136, 257), others => (0, 0)], Width => 7, C0 => 16#101820#, C1 => 16#101820#, Axis => Solid, Alpha => 70, others => <>),
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (201, 108), 2 => (239, 126), 3 => (239, 258), 4 => (188, 283), 5 => (151, 265), 6 => (151, 133), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 14, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (151, 265), 2 => (188, 283), 3 => (188, 151), 4 => (151, 133), others => (0, 0)], C0 => 16#2693A8#, C1 => 16#18687A#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (239, 258), 2 => (188, 283), 3 => (188, 151), 4 => (239, 126), others => (0, 0)], C0 => 16#18687A#, C1 => 16#0F4552#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (201, 108), 2 => (239, 126), 3 => (188, 151), 4 => (151, 133), others => (0, 0)], C0 => 16#7CE2EF#, C1 => 16#2693A8#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (151, 133), 2 => (201, 108), 3 => (239, 126), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 165, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (151, 133), 2 => (188, 151), 3 => (239, 126), others => (0, 0)], Width => 7, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 95, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (188, 151), 2 => (188, 283), others => (0, 0)], Width => 7, C0 => 16#101820#, C1 => 16#101820#, Axis => Solid, Alpha => 70, others => <>),
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (254, 198), 2 => (291, 216), 3 => (291, 284), 4 => (241, 309), 5 => (203, 291), 6 => (203, 223), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 14, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (203, 291), 2 => (241, 309), 3 => (241, 241), 4 => (203, 223), others => (0, 0)], C0 => 16#E2A236#, C1 => 16#B67617#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (291, 284), 2 => (241, 309), 3 => (241, 241), 4 => (291, 216), others => (0, 0)], C0 => 16#B67617#, C1 => 16#7D4E0B#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (254, 198), 2 => (291, 216), 3 => (241, 241), 4 => (203, 223), others => (0, 0)], C0 => 16#FFE294#, C1 => 16#E2A236#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (203, 223), 2 => (254, 198), 3 => (291, 216), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 165, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (203, 223), 2 => (241, 241), 3 => (291, 216), others => (0, 0)], Width => 7, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 95, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (241, 241), 2 => (241, 309), others => (0, 0)], Width => 7, C0 => 16#101820#, C1 => 16#101820#, Axis => Solid, Alpha => 70, others => <>)
    ];
    Icon_Notes : constant Command_Array := [
      (Kind => Shape_RRect, X => 72, Y => 80, W => 240, H => 264, Radius => 21, C0 => 16#C6D0DC#, C1 => 16#8B99AA#, Axis => Vertical, Silhouette => 19, others => <>),
@@ -501,23 +566,8 @@ package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is
      (Kind => Shape_Circle, X => 192, Y => 190, Radius => 18, C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, others => <>)
    ];
    Icon_Weather : constant Command_Array := [
-     (Kind => Shape_Circle, X => 250, Y => 132, Radius => 69, C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (250, 47), 2 => (250, 28), others => (0, 0)], Width => 17, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, Silhouette => 32, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (310, 72), 2 => (323, 58), others => (0, 0)], Width => 17, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, Silhouette => 32, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (334, 132), 2 => (354, 132), others => (0, 0)], Width => 17, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, Silhouette => 32, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (190, 72), 2 => (176, 58), others => (0, 0)], Width => 17, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, Silhouette => 32, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (310, 192), 2 => (323, 206), others => (0, 0)], Width => 17, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, Silhouette => 32, others => <>),
-     (Kind => Shape_Circle, X => 128, Y => 218, Radius => 66, C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Vertical, Silhouette => 19, others => <>),
-     (Kind => Shape_Circle, X => 202, Y => 196, Radius => 75, C0 => 16#F6F8FA#, C1 => 16#D2DAE2#, Axis => Vertical, Silhouette => 19, others => <>),
-     (Kind => Shape_Circle, X => 266, Y => 229, Radius => 54, C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Vertical, Silhouette => 19, others => <>),
-     (Kind => Shape_RRect, X => 88, Y => 212, W => 218, H => 75, Radius => 36, C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Vertical, Silhouette => 18, others => <>),
-     (Kind => Shape_Circle, X => 130, Y => 218, Radius => 61, C0 => 16#FFFFFF#, C1 => 16#D2DAE2#, Axis => Vertical, others => <>),
-     (Kind => Shape_Circle, X => 202, Y => 196, Radius => 70, C0 => 16#FFFFFF#, C1 => 16#D2DAE2#, Axis => Vertical, others => <>),
-     (Kind => Shape_Circle, X => 264, Y => 229, Radius => 50, C0 => 16#F6F8FA#, C1 => 16#D2DAE2#, Axis => Vertical, others => <>),
-     (Kind => Shape_RRect, X => 92, Y => 214, W => 210, H => 68, Radius => 32, C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (132, 306), 2 => (116, 338), others => (0, 0)], Width => 19, C0 => 16#8EC5FF#, C1 => 16#8EC5FF#, Axis => Solid, Silhouette => 35, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (188, 306), 2 => (172, 338), others => (0, 0)], Width => 19, C0 => 16#8EC5FF#, C1 => 16#8EC5FF#, Axis => Solid, Silhouette => 35, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (244, 306), 2 => (228, 338), others => (0, 0)], Width => 19, C0 => 16#8EC5FF#, C1 => 16#8EC5FF#, Axis => Solid, Silhouette => 35, others => <>)
+     (Kind => Shape_Circle, X => 254, Y => 134, Radius => 70, C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, Silhouette => 20, others => <>),
+     (Kind => Shape_Circle, X => 240, Y => 118, Radius => 34, C0 => 16#FFF6D1#, C1 => 16#FFE294#, Axis => Diagonal, Alpha => 165, others => <>)
    ];
    Icon_Calendar : constant Command_Array := [
      (Kind => Shape_RRect, X => 56, Y => 98, W => 272, H => 250, Radius => 26, C0 => 16#C6D0DC#, C1 => 16#8B99AA#, Axis => Vertical, Silhouette => 20, others => <>),
@@ -537,18 +587,28 @@ package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is
      (Kind => Shape_RRect, X => 234, Y => 275, W => 45, H => 27, Radius => 6, C0 => 16#596878#, C1 => 16#374350#, Axis => Vertical, Alpha => 160, others => <>)
    ];
    Icon_Screenshot : constant Command_Array := [
-     (Kind => Shape_RRect, X => 68, Y => 68, W => 248, H => 248, Radius => 20, C0 => 16#374350#, C1 => 16#141A20#, Axis => Diagonal, Silhouette => 19, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (150, 84), 2 => (150, 300), others => (0, 0)], Width => 7, C0 => 16#596878#, C1 => 16#596878#, Axis => Solid, Alpha => 110, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (234, 84), 2 => (234, 300), others => (0, 0)], Width => 7, C0 => 16#596878#, C1 => 16#596878#, Axis => Solid, Alpha => 110, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (84, 150), 2 => (300, 150), others => (0, 0)], Width => 7, C0 => 16#596878#, C1 => 16#596878#, Axis => Solid, Alpha => 110, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (84, 234), 2 => (300, 234), others => (0, 0)], Width => 7, C0 => 16#596878#, C1 => 16#596878#, Axis => Solid, Alpha => 110, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 192, Radius => 61, C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 16, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 192, Radius => 37, C0 => 16#7CE2EF#, C1 => 16#18687A#, Axis => Diagonal, others => <>),
-     (Kind => Shape_Circle, X => 180, Y => 180, Radius => 11, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 220, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (48, 120), 2 => (48, 48), 3 => (120, 48), others => (0, 0)], Width => 27, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, Silhouette => 46, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (264, 48), 2 => (336, 48), 3 => (336, 120), others => (0, 0)], Width => 27, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, Silhouette => 46, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (48, 264), 2 => (48, 336), 3 => (120, 336), others => (0, 0)], Width => 27, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, Silhouette => 46, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (264, 336), 2 => (336, 336), 3 => (336, 264), others => (0, 0)], Width => 27, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, Silhouette => 46, others => <>)
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (227, 128), 2 => (313, 171), 3 => (313, 255), 4 => (141, 340), 5 => (55, 297), 6 => (55, 213), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (55, 297), 2 => (141, 340), 3 => (141, 256), 4 => (55, 213), others => (0, 0)], C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (313, 255), 2 => (141, 340), 3 => (141, 256), 4 => (313, 171), others => (0, 0)], C0 => 16#374350#, C1 => 16#141A20#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (227, 128), 2 => (313, 171), 3 => (141, 256), 4 => (55, 213), others => (0, 0)], C0 => 16#596878#, C1 => 16#374350#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (55, 213), 2 => (227, 128), 3 => (313, 171), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 165, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (55, 213), 2 => (141, 256), 3 => (313, 171), others => (0, 0)], Width => 7, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 95, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (141, 256), 2 => (141, 340), others => (0, 0)], Width => 7, C0 => 16#101820#, C1 => 16#101820#, Axis => Solid, Alpha => 70, others => <>),
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (227, 92), 2 => (313, 135), 3 => (313, 173), 4 => (141, 259), 5 => (55, 216), 6 => (55, 177), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 18, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (55, 216), 2 => (141, 259), 3 => (141, 220), 4 => (55, 177), others => (0, 0)], C0 => 16#D2DAE2#, C1 => 16#97A5B4#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (313, 173), 2 => (141, 259), 3 => (141, 220), 4 => (313, 135), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (227, 92), 2 => (313, 135), 3 => (141, 220), 4 => (55, 177), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#D2DAE2#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (55, 177), 2 => (227, 92), 3 => (313, 135), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 165, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (55, 177), 2 => (141, 220), 3 => (313, 135), others => (0, 0)], Width => 7, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 95, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (141, 220), 2 => (141, 259), others => (0, 0)], Width => 7, C0 => 16#101820#, C1 => 16#101820#, Axis => Solid, Alpha => 70, others => <>),
+     (Kind => Shape_Circle, X => 134, Y => 181, Radius => 17, C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 12, others => <>),
+     (Kind => Shape_Circle, X => 227, Y => 135, Radius => 18, C0 => 16#D2DAE2#, C1 => 16#5B6A7A#, Axis => Diagonal, Silhouette => 11, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (195, 224), 2 => (161, 241), 3 => (161, 218), 4 => (195, 202), others => (0, 0)], C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, others => <>),
+     (Kind => Shape_Circle, X => 238, Y => 240, Radius => 66, C0 => 16#97A5B4#, C1 => 16#222B34#, Axis => Diagonal, Silhouette => 20, others => <>),
+     (Kind => Shape_Circle, X => 263, Y => 254, Radius => 62, C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 18, others => <>),
+     (Kind => Shape_Circle, X => 263, Y => 254, Radius => 45, C0 => 16#222B34#, C1 => 16#141A20#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Circle, X => 263, Y => 254, Radius => 32, C0 => 16#7CE2EF#, C1 => 16#18687A#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Circle, X => 253, Y => 244, Radius => 11, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 225, others => <>)
    ];
    Icon_Photos : constant Command_Array := [
      (Kind => Shape_Polygon, Count => 4, Verts => [1 => (84, 52), 2 => (336, 82), 3 => (310, 300), 4 => (58, 270), others => (0, 0)], C0 => 16#D2DAE2#, C1 => 16#5B6A7A#, Axis => Vertical, Silhouette => 19, others => <>),
@@ -562,20 +622,26 @@ package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is
      (Kind => Shape_Polygon, Count => 4, Verts => [1 => (198, 192), 2 => (226, 154), 3 => (250, 194), 4 => (226, 181), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#F6F8FA#, Axis => Vertical, others => <>)
    ];
    Icon_Music : constant Command_Array := [
-     (Kind => Shape_RRect, X => 44, Y => 81, W => 296, H => 256, Radius => 29, C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, Silhouette => 19, others => <>),
-     (Kind => Shape_RRect, X => 44, Y => 60, W => 296, H => 256, Radius => 29, C0 => 16#596878#, C1 => 16#374350#, Axis => Vertical, Silhouette => 18, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (73, 69), 2 => (311, 69), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 170, others => <>),
-     (Kind => Shape_RRect, X => 68, Y => 84, W => 248, H => 124, Radius => 14, C0 => 16#0F161E#, C1 => 16#1A2530#, Axis => Vertical, others => <>),
-     (Kind => Shape_RRect, X => 86, Y => 134, W => 24, H => 60, Radius => 6, C0 => 16#7EE3AF#, C1 => 16#2EA06C#, Axis => Vertical, others => <>),
-     (Kind => Shape_RRect, X => 120, Y => 102, W => 24, H => 92, Radius => 6, C0 => 16#7CE2EF#, C1 => 16#2693A8#, Axis => Vertical, others => <>),
-     (Kind => Shape_RRect, X => 154, Y => 122, W => 24, H => 72, Radius => 6, C0 => 16#7CE2EF#, C1 => 16#2693A8#, Axis => Vertical, others => <>),
-     (Kind => Shape_RRect, X => 187, Y => 96, W => 24, H => 98, Radius => 6, C0 => 16#FFE294#, C1 => 16#E2A236#, Axis => Vertical, others => <>),
-     (Kind => Shape_RRect, X => 221, Y => 128, W => 24, H => 66, Radius => 6, C0 => 16#7EE3AF#, C1 => 16#2EA06C#, Axis => Vertical, others => <>),
-     (Kind => Shape_RRect, X => 254, Y => 110, W => 24, H => 83, Radius => 6, C0 => 16#C6B0FF#, C1 => 16#805CE6#, Axis => Vertical, others => <>),
-     (Kind => Shape_RRect, X => 72, Y => 232, W => 132, H => 58, Radius => 13, C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polygon, Count => 3, Verts => [1 => (120, 245), 2 => (162, 261), 3 => (120, 277), others => (0, 0)], C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, others => <>),
-     (Kind => Shape_Circle, X => 260, Y => 277, Radius => 22, C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, Silhouette => 14, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (278, 272), 2 => (278, 216), 3 => (310, 208), others => (0, 0)], Width => 18, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, Silhouette => 32, others => <>)
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (171, 90), 2 => (357, 183), 3 => (357, 275), 4 => (213, 346), 5 => (27, 253), 6 => (27, 161), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (27, 253), 2 => (213, 346), 3 => (213, 254), 4 => (27, 161), others => (0, 0)], C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (357, 275), 2 => (213, 346), 3 => (213, 254), 4 => (357, 183), others => (0, 0)], C0 => 16#374350#, C1 => 16#222B34#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (171, 90), 2 => (357, 183), 3 => (213, 254), 4 => (27, 161), others => (0, 0)], C0 => 16#D2DAE2#, C1 => 16#596878#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (27, 161), 2 => (171, 90), 3 => (357, 183), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 165, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (27, 161), 2 => (213, 254), 3 => (357, 183), others => (0, 0)], Width => 7, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 95, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (213, 254), 2 => (213, 346), others => (0, 0)], Width => 7, C0 => 16#101820#, C1 => 16#101820#, Axis => Solid, Alpha => 70, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (174, 117), 2 => (113, 147), others => (0, 0)], Width => 10, C0 => 16#141A20#, C1 => 16#141A20#, Axis => Solid, Alpha => 185, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (196, 127), 2 => (135, 158), others => (0, 0)], Width => 10, C0 => 16#141A20#, C1 => 16#141A20#, Axis => Solid, Alpha => 185, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (217, 138), 2 => (156, 168), others => (0, 0)], Width => 10, C0 => 16#141A20#, C1 => 16#141A20#, Axis => Solid, Alpha => 185, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (239, 149), 2 => (178, 179), others => (0, 0)], Width => 10, C0 => 16#141A20#, C1 => 16#141A20#, Axis => Solid, Alpha => 185, others => <>),
+     (Kind => Shape_Circle, X => 260, Y => 194, Radius => 27, C0 => 16#B67617#, C1 => 16#7D4E0B#, Axis => Vertical, Silhouette => 14, others => <>),
+     (Kind => Shape_Circle, X => 260, Y => 185, Radius => 26, C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, Silhouette => 13, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (342, 266), 2 => (246, 314), 3 => (246, 257), 4 => (342, 208), others => (0, 0)], C0 => 16#0B1117#, C1 => 16#141D26#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (332, 264), 2 => (332, 224), others => (0, 0)], Width => 14, C0 => 16#7EE3AF#, C1 => 16#7EE3AF#, Axis => Solid, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (314, 274), 2 => (314, 216), others => (0, 0)], Width => 14, C0 => 16#7CE2EF#, C1 => 16#7CE2EF#, Axis => Solid, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (295, 283), 2 => (295, 237), others => (0, 0)], Width => 14, C0 => 16#7CE2EF#, C1 => 16#7CE2EF#, Axis => Solid, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (276, 292), 2 => (276, 230), others => (0, 0)], Width => 14, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (258, 302), 2 => (258, 265), others => (0, 0)], Width => 14, C0 => 16#7EE3AF#, C1 => 16#7EE3AF#, Axis => Solid, others => <>),
+     (Kind => Shape_Circle, X => 229, Y => 294, Radius => 11, C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, others => <>)
    ];
    Icon_Audio_Mixer : constant Command_Array := [
      (Kind => Shape_RRect, X => 48, Y => 69, W => 288, H => 280, Radius => 29, C0 => 16#97A5B4#, C1 => 16#5B6A7A#, Axis => Vertical, Silhouette => 19, others => <>),
@@ -637,26 +703,20 @@ package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is
      (Kind => Shape_Polygon, Count => 3, Verts => [1 => (158, 178), 2 => (250, 225), 3 => (158, 272), others => (0, 0)], C0 => 16#7CE2EF#, C1 => 16#3A82D6#, Axis => Diagonal, Silhouette => 16, others => <>)
    ];
    Icon_Signal : constant Command_Array := [
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (333, 133), 2 => (341, 163), 3 => (342, 194), others => (0, 0)], Width => 20, C0 => 16#F6F8FA#, C1 => 16#F6F8FA#, Axis => Solid, Silhouette => 38, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (307, 281), 2 => (285, 303), 3 => (258, 319), others => (0, 0)], Width => 20, C0 => 16#F6F8FA#, C1 => 16#F6F8FA#, Axis => Solid, Silhouette => 38, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (166, 332), 2 => (136, 323), 3 => (108, 309), others => (0, 0)], Width => 20, C0 => 16#F6F8FA#, C1 => 16#F6F8FA#, Axis => Solid, Silhouette => 38, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (77, 87), 2 => (99, 65), 3 => (126, 49), others => (0, 0)], Width => 20, C0 => 16#F6F8FA#, C1 => 16#F6F8FA#, Axis => Solid, Silhouette => 38, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (218, 36), 2 => (248, 45), 3 => (276, 59), others => (0, 0)], Width => 20, C0 => 16#F6F8FA#, C1 => 16#F6F8FA#, Axis => Solid, Silhouette => 38, others => <>),
-     (Kind => Shape_Polygon, Count => 3, Verts => [1 => (92, 248), 2 => (66, 322), 3 => (154, 290), others => (0, 0)], C0 => 16#3A82D6#, C1 => 16#235BA1#, Axis => Diagonal, Silhouette => 20, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 184, Radius => 114, C0 => 16#8EC5FF#, C1 => 16#235BA1#, Axis => Diagonal, Silhouette => 21, others => <>),
-     (Kind => Shape_Polygon, Count => 3, Verts => [1 => (104, 238), 2 => (78, 304), 3 => (152, 275), others => (0, 0)], C0 => 16#3A82D6#, C1 => 16#235BA1#, Axis => Diagonal, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (132, 162), 2 => (252, 162), others => (0, 0)], Width => 21, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 235, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (132, 206), 2 => (216, 206), others => (0, 0)], Width => 21, C0 => 16#7CE2EF#, C1 => 16#7CE2EF#, Axis => Solid, Alpha => 235, others => <>)
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (128, 172), 2 => (252, 130), others => (0, 0)], Width => 18, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 235, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (128, 212), 2 => (276, 162), others => (0, 0)], Width => 18, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 220, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (128, 252), 2 => (220, 221), others => (0, 0)], Width => 18, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 205, others => <>),
+     (Kind => Shape_Circle, X => 286, Y => 107, Radius => 18, C0 => 16#7EE3AF#, C1 => 16#1D734B#, Axis => Diagonal, Silhouette => 10, others => <>)
    ];
    Icon_Mail : constant Command_Array := [
-     (Kind => Shape_RRect, X => 44, Y => 104, W => 296, H => 204, Radius => 24, C0 => 16#C6D0DC#, C1 => 16#8B99AA#, Axis => Vertical, Silhouette => 20, others => <>),
-     (Kind => Shape_RRect, X => 44, Y => 86, W => 296, H => 202, Radius => 24, C0 => 16#FFFFFF#, C1 => 16#EDF2F7#, Axis => Vertical, Silhouette => 19, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (58, 274), 2 => (156, 190), others => (0, 0)], Width => 12, C0 => 16#8B99AA#, C1 => 16#8B99AA#, Axis => Solid, Alpha => 170, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (326, 274), 2 => (228, 190), others => (0, 0)], Width => 12, C0 => 16#8B99AA#, C1 => 16#8B99AA#, Axis => Solid, Alpha => 170, others => <>),
-     (Kind => Shape_Polygon, Count => 3, Verts => [1 => (51, 93), 2 => (333, 93), 3 => (192, 210), others => (0, 0)], C0 => 16#8EC5FF#, C1 => 16#235BA1#, Axis => Vertical, Silhouette => 16, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (64, 98), 2 => (320, 98), others => (0, 0)], Width => 10, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 185, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 204, Radius => 35, C0 => 16#7EE3AF#, C1 => 16#1D734B#, Axis => Diagonal, Silhouette => 16, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (178, 205), 2 => (188, 216), 3 => (208, 192), others => (0, 0)], Width => 12, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, others => <>)
+     (Kind => Shape_Polygon, Count => 5, Verts => [1 => (76, 152), 2 => (196, 66), 3 => (310, 114), 4 => (310, 246), 5 => (76, 304), others => (0, 0)], C0 => 16#D2DAE2#, C1 => 16#97A5B4#, Axis => Vertical, Silhouette => 21, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (108, 154), 2 => (276, 92), 3 => (276, 196), 4 => (108, 252), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#EDF2F7#, Axis => Vertical, Silhouette => 13, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (76, 152), 2 => (310, 114), 3 => (310, 246), 4 => (76, 304), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#C6D0DC#, Axis => Vertical, Silhouette => 19, others => <>),
+     (Kind => Shape_Polygon, Count => 3, Verts => [1 => (76, 304), 2 => (196, 196), 3 => (310, 246), others => (0, 0)], C0 => 16#EDF2F7#, C1 => 16#97A5B4#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (78, 300), 2 => (196, 196), 3 => (307, 245), others => (0, 0)], Width => 10, C0 => 16#5B6A7A#, C1 => 16#5B6A7A#, Axis => Solid, Alpha => 160, others => <>),
+     (Kind => Shape_Polygon, Count => 3, Verts => [1 => (76, 152), 2 => (310, 114), 3 => (196, 203), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#C6D0DC#, Axis => Vertical, Silhouette => 13, others => <>),
+     (Kind => Shape_Polygon, Count => 5, Verts => [1 => (196, 164), 2 => (228, 190), 3 => (218, 229), 4 => (178, 235), 5 => (164, 200), others => (0, 0)], C0 => 16#7CE2EF#, C1 => 16#18687A#, Axis => Diagonal, Silhouette => 14, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (196, 179), 2 => (213, 195), 3 => (196, 218), 4 => (179, 198), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#7CE2EF#, Axis => Diagonal, Alpha => 190, others => <>)
    ];
    Icon_Feeds : constant Command_Array := [
      (Kind => Shape_RRect, X => 260, Y => 96, W => 76, H => 232, Radius => 18, C0 => 16#C6D0DC#, C1 => 16#8B99AA#, Axis => Horizontal, Silhouette => 18, others => <>),
@@ -691,29 +751,30 @@ package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is
      (Kind => Shape_RRect, X => 269, Y => 218, W => 46, H => 35, Radius => 7, C0 => 16#D2DAE2#, C1 => 16#97A5B4#, Axis => Vertical, others => <>)
    ];
    Icon_Cussh : constant Command_Array := [
-     (Kind => Shape_RRect, X => 40, Y => 81, W => 288, H => 232, Radius => 27, C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, Silhouette => 19, others => <>),
-     (Kind => Shape_RRect, X => 40, Y => 60, W => 288, H => 232, Radius => 27, C0 => 16#596878#, C1 => 16#374350#, Axis => Vertical, Silhouette => 18, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (67, 69), 2 => (301, 69), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 170, others => <>),
-     (Kind => Shape_RRect, X => 60, Y => 80, W => 248, H => 34, Radius => 10, C0 => 16#596878#, C1 => 16#374350#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (84, 150), 2 => (132, 182), 3 => (84, 214), others => (0, 0)], Width => 22, C0 => 16#7EE3AF#, C1 => 16#7EE3AF#, Axis => Solid, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (150, 214), 2 => (196, 214), others => (0, 0)], Width => 21, C0 => 16#7EE3AF#, C1 => 16#7EE3AF#, Axis => Solid, others => <>),
-     (Kind => Shape_Polyline, Count => 6, Verts => [1 => (250, 232), 2 => (250, 204), 3 => (264, 190), 4 => (288, 190), 5 => (302, 204), 6 => (302, 232), others => (0, 0)], Width => 21, C0 => 16#F6F8FA#, C1 => 16#F6F8FA#, Axis => Solid, Silhouette => 40, others => <>),
-     (Kind => Shape_RRect, X => 224, Y => 226, W => 104, H => 94, Radius => 18, C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, Silhouette => 18, others => <>),
-     (Kind => Shape_Circle, X => 276, Y => 270, Radius => 14, C0 => 16#141A20#, C1 => 16#141A20#, Axis => Solid, others => <>)
+     (Kind => Shape_Polygon, Count => 6, Verts => [1 => (172, 52), 2 => (308, 120), 3 => (308, 264), 4 => (172, 332), 5 => (36, 264), 6 => (36, 120), others => (0, 0)], C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, Alpha => 0, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (36, 264), 2 => (172, 332), 3 => (172, 188), 4 => (36, 120), others => (0, 0)], C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (308, 264), 2 => (172, 332), 3 => (172, 188), 4 => (308, 120), others => (0, 0)], C0 => 16#374350#, C1 => 16#222B34#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (172, 52), 2 => (308, 120), 3 => (172, 188), 4 => (36, 120), others => (0, 0)], C0 => 16#596878#, C1 => 16#374350#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (36, 120), 2 => (172, 52), 3 => (308, 120), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 165, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (36, 120), 2 => (172, 188), 3 => (308, 120), others => (0, 0)], Width => 7, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 95, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (172, 188), 2 => (172, 332), others => (0, 0)], Width => 7, C0 => 16#101820#, C1 => 16#101820#, Axis => Solid, Alpha => 70, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (50, 246), 2 => (158, 300), 3 => (158, 199), 4 => (50, 145), others => (0, 0)], C0 => 16#0D141A#, C1 => 16#080D12#, Axis => Vertical, others => <>),
+     (Kind => Shape_Polyline, Count => 3, Verts => [1 => (66, 179), 2 => (97, 218), 3 => (66, 227), others => (0, 0)], Width => 16, C0 => 16#7EE3AF#, C1 => 16#7EE3AF#, Axis => Solid, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (108, 249), 2 => (142, 266), others => (0, 0)], Width => 15, C0 => 16#7EE3AF#, C1 => 16#7EE3AF#, Axis => Solid, others => <>),
+     (Kind => Shape_Circle, X => 142, Y => 305, Radius => 10, C0 => 16#7EE3AF#, C1 => 16#2EA06C#, Axis => Diagonal, others => <>),
+     (Kind => Shape_Circle, X => 240, Y => 230, Radius => 19, C0 => 16#0C1218#, C1 => 16#0C1218#, Axis => Solid, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (236, 219), 2 => (292, 248), 3 => (284, 269), 4 => (230, 240), others => (0, 0)], C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Vertical, Silhouette => 16, others => <>),
+     (Kind => Shape_Circle, X => 318, Y => 270, Radius => 43, C0 => 16#FFE294#, C1 => 16#B67617#, Axis => Diagonal, Silhouette => 19, others => <>),
+     (Kind => Shape_Circle, X => 325, Y => 274, Radius => 16, C0 => 16#18222C#, C1 => 16#18222C#, Axis => Solid, others => <>)
    ];
    Icon_Neon_Blast : constant Command_Array := [
-     (Kind => Shape_RRect, X => 44, Y => 63, W => 296, H => 296, Radius => 32, C0 => 16#222B34#, C1 => 16#141A20#, Axis => Vertical, Silhouette => 19, others => <>),
-     (Kind => Shape_RRect, X => 44, Y => 44, W => 296, H => 296, Radius => 32, C0 => 16#596878#, C1 => 16#374350#, Axis => Vertical, Silhouette => 18, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (76, 53), 2 => (308, 53), others => (0, 0)], Width => 9, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 170, others => <>),
-     (Kind => Shape_Circle, X => 192, Y => 192, Radius => 92, C0 => 16#FF9B8F#, C1 => 16#805CE6#, Axis => Vertical, others => <>),
-     (Kind => Shape_RRect, X => 62, Y => 214, W => 259, H => 107, Radius => 14, C0 => 16#161128#, C1 => 16#231742#, Axis => Vertical, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (64, 216), 2 => (320, 216), others => (0, 0)], Width => 11, C0 => 16#7CE2EF#, C1 => 16#7CE2EF#, Axis => Solid, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (64, 260), 2 => (320, 260), others => (0, 0)], Width => 8, C0 => 16#C6B0FF#, C1 => 16#C6B0FF#, Axis => Solid, Alpha => 180, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (152, 216), 2 => (104, 318), others => (0, 0)], Width => 9, C0 => 16#7CE2EF#, C1 => 16#7CE2EF#, Axis => Solid, Alpha => 200, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (192, 216), 2 => (192, 318), others => (0, 0)], Width => 9, C0 => 16#7CE2EF#, C1 => 16#7CE2EF#, Axis => Solid, Alpha => 200, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (232, 216), 2 => (280, 318), others => (0, 0)], Width => 9, C0 => 16#7CE2EF#, C1 => 16#7CE2EF#, Axis => Solid, Alpha => 200, others => <>),
-     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (192, 84), 2 => (276, 228), 3 => (192, 194), 4 => (108, 228), others => (0, 0)], C0 => 16#FFFFFF#, C1 => 16#7CE2EF#, Axis => Vertical, Silhouette => 18, others => <>),
-     (Kind => Shape_Polygon, Count => 3, Verts => [1 => (192, 84), 2 => (276, 228), 3 => (192, 194), others => (0, 0)], C0 => 16#C6B0FF#, C1 => 16#5638B5#, Axis => Vertical, Alpha => 165, others => <>),
-     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (192, 204), 2 => (192, 260), others => (0, 0)], Width => 19, C0 => 16#FFE294#, C1 => 16#FFE294#, Axis => Solid, others => <>)
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (112, 232), 2 => (148, 260), 3 => (84, 336), 4 => (48, 308), others => (0, 0)], C0 => 16#FF9B8F#, C1 => 16#805CE6#, Axis => Vertical, Alpha => 215, Silhouette => 14, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (160, 256), 2 => (192, 276), 3 => (132, 340), 4 => (100, 320), others => (0, 0)], C0 => 16#7CE2EF#, C1 => 16#C6B0FF#, Axis => Vertical, Alpha => 215, Silhouette => 14, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (308, 68), 2 => (152, 204), 3 => (64, 180), 4 => (192, 112), others => (0, 0)], C0 => 16#C6B0FF#, C1 => 16#5638B5#, Axis => Diagonal, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (308, 68), 2 => (272, 192), 3 => (196, 308), 4 => (172, 220), others => (0, 0)], C0 => 16#805CE6#, C1 => 16#38227C#, Axis => Diagonal, Silhouette => 20, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (308, 68), 2 => (212, 232), 3 => (140, 252), 4 => (152, 184), others => (0, 0)], C0 => 16#F6F8FA#, C1 => 16#97A5B4#, Axis => Diagonal, Silhouette => 19, others => <>),
+     (Kind => Shape_Polygon, Count => 4, Verts => [1 => (260, 114), 2 => (222, 172), 3 => (186, 182), 4 => (204, 142), others => (0, 0)], C0 => 16#7CE2EF#, C1 => 16#18687A#, Axis => Diagonal, Silhouette => 12, others => <>),
+     (Kind => Shape_Polyline, Count => 2, Verts => [1 => (298, 78), 2 => (88, 178), others => (0, 0)], Width => 10, C0 => 16#FFFFFF#, C1 => 16#FFFFFF#, Axis => Solid, Alpha => 190, others => <>),
+     (Kind => Shape_Circle, X => 140, Y => 246, Radius => 18, C0 => 16#FFE294#, C1 => 16#FF9B8F#, Axis => Diagonal, others => <>)
    ];
 end CuBit.UI.Desktop_Vector_Icons;

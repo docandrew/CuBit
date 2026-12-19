@@ -138,7 +138,7 @@
   # The wallpaper package as built: its catalog and whatever pictures the
   # source list (assets/wallpapers/wallpapers.ccl) declares.
   (artifact "wallpapers" repository-tree "kernel/build/Assets/cubit-wallpapers/2")
-  (artifact "icons-applications" repository "kernel/build/Assets/cubit-icons/8/applications.qoi")
+  (artifact "icons-applications" repository "kernel/build/Assets/cubit-icons/9/applications.cvif")
   (artifact "lexicon-english" repository "kernel/build/Assets/cubit-lexicon/1/english.lexicon")
   (artifact "lexicon-notice" repository "kernel/build/Assets/cubit-lexicon/1/LEXICON-NOTICE")
   # The Bible's translations and their notices (APP-005, tools/build_bible.py).

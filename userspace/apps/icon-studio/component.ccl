@@ -1,0 +1,6 @@
+# CuBit Icon Studio (icon-studio.app, CVIF-001.3): native & cross-platform
+# .cvif v1 vector icon viewer and Bezier editor built with CuBit.UI widgets.
+(Component name => "icon-studio" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    libraries => ["ui-toolkit"]
+    language => Ada_Language.Ada_2022)))
