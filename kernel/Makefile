@@ -3935,7 +3935,7 @@ run-desktop: desktop-stage
 		debugfs -w -R "write $${MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf} models/smollm2-135m-q8_0.gguf" $(DESKTOP_SCRATCH_DISK) >/dev/null && \
 		echo "run-desktop: staged @system/models/smollm2-135m-q8_0.gguf"; \
 	fi
-	$(if $(filter 1,$(CONSOLE_MIRROR)),$(MAKE) logstore-test && \
+	$(if $(filter 1,$(CONSOLE_MIRROR)),$(MAKE) logstore-test sign-programs && \
 		debugfs -w -R "rm logstore.svc" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1; \
 		debugfs -w -R "write isodir/boot/logstore-test.svc logstore.svc" $(DESKTOP_SCRATCH_DISK) && \
 		echo "run-desktop: CONSOLE_MIRROR=1: console text is mirrored to serial_output.log")
@@ -4013,6 +4013,12 @@ run-desktop-fast:
 	@test -f nvme_disk.img || (echo "missing nvme_disk.img; run make -C kernel run-desktop once first" && false)
 	@rm -f net.pcap
 	$(MAKE) prepare-desktop-disk
+	@if [ -f "$${MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}" ]; then \
+		debugfs -w -R "mkdir models" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1 || true; \
+		debugfs -w -R "rm models/smollm2-135m-q8_0.gguf" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1 || true; \
+		debugfs -w -R "write $${MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf} models/smollm2-135m-q8_0.gguf" $(DESKTOP_SCRATCH_DISK) >/dev/null && \
+		echo "run-desktop-fast: staged @system/models/smollm2-135m-q8_0.gguf"; \
+	fi
 	$(QEMU_RUN_ENV) python3 ../tools/run_logged_qemu.py \
 		--log-root desktop-logs --latest serial_output.log \
 		--hash isodir/boot/desktop.svc \

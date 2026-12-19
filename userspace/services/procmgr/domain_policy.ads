@@ -603,7 +603,7 @@ is
    App_Sandbox_Allowed_Roles : constant Role_Set :=
      [Role_Desktop | Role_Display | Role_GPU | Role_Filesystem | Role_Netstack
       | Role_TLS | Role_Mixer | Role_Config | Role_Logstore | Role_Clock
-      | Role_Lexicon | Role_File_Picker | Role_Printer => True,
+      | Role_Lexicon | Role_File_Picker | Role_Printer | Role_Models => True,
       others => False];
 
    function Attenuate_For_App_Isolation
