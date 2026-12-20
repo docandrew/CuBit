@@ -169,16 +169,20 @@ package body CuBit.UI.Icons is
       Obj      : in out Icon_Object;
       Enabled  : Boolean := True;
       Use_Tint : Boolean := False;
-      Tint     : Color   := 0)
+      Tint     : Color   := 0;
+      Badge    : Icon_Badges.Badge := Icon_Badges.No_Badge)
    is
       Edge : constant Natural := Natural'Min (CuBit.CVIF.Max_Render_Edge, Natural'Min (R.w, R.h));
+      use type Icon_Badges.Kind;
+      Extra : constant Natural := Icon_Badges.Extra_Width (Badge, Edge);
+      Fits  : constant Boolean := R.w - Edge >= Extra;
       DX   : Natural;
       DY   : Natural;
    begin
       if not Obj.Loaded or else Edge = 0 then
          return;
       end if;
-      DX := R.x + (R.w - Edge) / 2;
+      DX := R.x + (R.w - Edge - (if Fits then Extra else 0)) / 2;
       DY := R.y + (R.h - Edge) / 2;
 
       if Edge <= Obj.Max_Edge then
@@ -227,6 +231,9 @@ package body CuBit.UI.Icons is
             end loop;
             Draw_Bitmap (C, DX, DY, Img, enabled => Enabled);
          end;
+      end if;
+      if Badge.Form /= Icon_Badges.None and then Fits then
+         Icon_Badges.Draw (C, (DX, DY, Edge, Edge), Badge);
       end if;
    end Draw_Icon;
 

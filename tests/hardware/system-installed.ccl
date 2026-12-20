@@ -69,7 +69,7 @@
     (Launch_Entry label => "Power" action => (Launch_Action.Program "power.app") icon => (Launch_Icon "Power") category => App_Category.System
       color => (App_Color.RGB (RGB_Color red => 57 green => 148 blue => 104))))
   (setting "desktop.launch.46-ladybird"
-    (Launch_Entry label => "Ladybird" action => (Launch_Action.Program "ladybird-browser.app") icon => (Launch_Icon "Category_Web") category => App_Category.Web
+    (Launch_Entry label => "Ladybird" action => (Launch_Action.Program "ladybird-browser.app") icon => (Launch_Icon "Ladybird") category => App_Category.Web
       color => (App_Color.RGB (RGB_Color red => 106 green => 57 blue => 219))))
   (setting "desktop.launch.50-files"
     (Launch_Entry label => "Files" action => (Launch_Action.Program "files.app") icon => (Launch_Icon "Files") category => App_Category.Tools

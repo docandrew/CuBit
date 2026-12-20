@@ -83,6 +83,7 @@ ICONS = (
     ("OSK", "osk", "On-Screen Keyboard"),
     ("CuSSH", "cussh", "CuSSH"),
     ("Neon_Blast", "neon-blast", "Neon Blast"),
+    ("Ladybird", "ladybird", "Ladybird browser"),
 )
 
 

@@ -66,5 +66,6 @@ package CCL.Interfaces.Desktop_Launch.Icons with SPARK_Mode, Pure is
       or else Name = "Feeds"
       or else Name = "OSK"
       or else Name = "CuSSH"
-      or else Name = "Neon_Blast");
+      or else Name = "Neon_Blast"
+      or else Name = "Ladybird");
 end CCL.Interfaces.Desktop_Launch.Icons;

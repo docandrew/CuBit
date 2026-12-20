@@ -50,7 +50,7 @@ RESPONSIVE_ACTIVITY_RE = re.compile(r'desktop: (?:apps menu row|surface\s+\d+|ab
 APP_CATALOG = {
     'Settings': ('System', 'settings-app: starting System Settings', 'ui-app: protected frame published', 'settings.app'),
     'Task Manager': ('System', 'tasks-app: starting Task Manager', 'tasks-app: window ready', 'tasks.app'),
-    'CuBit Amp': ('Media', 'music-app: starting CuBit Amp', 'ui-app: protected frame published', 'music.app'),
+    'CuBit Amp': ('Multimedia', 'music-app: starting CuBit Amp', 'ui-app: protected frame published', 'music.app'),
     'Weather': ('Tools', ('weather-app: starting Weather', 'weather-app: received OP_ATTACH_UI; promoting to GUI'), 'ui-app: protected frame published', 'weather.app'),
     'Calendar': ('Tools', 'calendar-app: starting Calendar', 'ui-app: protected frame published', 'calendar.app'),
     'Clock': ('Tools', 'clock-app: starting Clock', 'ui-app: protected frame published', 'clock.app'),

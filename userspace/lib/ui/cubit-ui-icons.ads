@@ -18,6 +18,7 @@ with CuBit.CVIF;
 with CuBit.CVIF.Codec;
 with CuBit.Keys;
 with CuBit.UI.Controls;
+with CuBit.UI.Icon_Badges;
 with CuBit.UI.Keycaps;
 with CuBit.UI.State;
 
@@ -110,14 +111,17 @@ package CuBit.UI.Icons is
 
    --  Draw Obj centered inside R, using the internal bitmap cache whenever
    --  Edge <= Obj.Max_Edge. Monochrome Tintable icons automatically adopt
-   --  Tint when Use_Tint is True.
+   --  Tint when Use_Tint is True. A badge is painted after the cache blit.
+   --  For a compact side label, supply R.w >= R.h + Extra_Width. Without
+   --  room the base icon stays centred and the side label is omitted.
    procedure Draw_Icon
      (C        : Canvas;
       R        : Rect;
       Obj      : in out Icon_Object;
       Enabled  : Boolean := True;
       Use_Tint : Boolean := False;
-      Tint     : Color   := 0);
+      Tint     : Color   := 0;
+      Badge    : Icon_Badges.Badge := Icon_Badges.No_Badge);
 
    type Icon_Frame_Style is (Plain, Sunken_Well, Raised_Plaque);
 

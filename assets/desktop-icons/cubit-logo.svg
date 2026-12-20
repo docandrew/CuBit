@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 48 48">
+<defs><linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#CEAFFF"/><stop offset="1" stop-color="#7E4BFC"/></linearGradient><linearGradient id="g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9D65FF"/><stop offset="1" stop-color="#5425D5"/></linearGradient><linearGradient id="g3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3CFFE4"/><stop offset="1" stop-color="#0085AD"/></linearGradient><linearGradient id="g4" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F8ECFF"/><stop offset="1" stop-color="#DAC1FF"/></linearGradient><linearGradient id="g5" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#E5BBFF"/><stop offset="1" stop-color="#986CFF"/></linearGradient><linearGradient id="g6" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#BEFFF6"/><stop offset="1" stop-color="#37CEEC"/></linearGradient><linearGradient id="g7" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#682ADD"/><stop offset="1" stop-color="#36109F"/></linearGradient><linearGradient id="g8" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#03CAB9"/><stop offset="1" stop-color="#006786"/></linearGradient></defs>
+<polygon points="24.000,2.750 42.403,13.375 24.000,24.000 5.597,13.375" fill="url(#g1)"/>
+<polygon points="5.597,13.375 24.000,24.000 24.000,45.250 5.597,34.625" fill="url(#g2)"/>
+<polygon points="24.000,24.000 42.403,13.375 42.403,34.625 24.000,45.250" fill="url(#g3)"/>
+<polygon points="5.597,13.375 24.000,2.750 42.403,13.375 38.939,13.375 24.000,4.750 9.061,13.375" fill="url(#g4)"/>
+<polygon points="5.597,13.375 24.000,24.000 24.000,45.250 22.268,44.250 22.268,25.000 5.597,15.375" fill="url(#g5)"/>
+<polygon points="42.403,13.375 24.000,24.000 24.000,45.250 25.732,44.250 25.732,25.000 42.403,15.375" fill="url(#g6)"/>
+<polygon points="5.597,34.625 5.597,13.375 7.329,14.375 7.329,33.625 24.000,43.250 24.000,45.250" fill="url(#g7)"/>
+<polygon points="42.403,34.625 42.403,13.375 40.671,14.375 40.671,33.625 24.000,43.250 24.000,45.250" fill="url(#g8)"/>
+<polyline points="5.597,13.375 24.000,24.000 42.403,13.375" fill="none" stroke="#000000" stroke-width="1.875" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="24.000,24.000 24.000,45.250" fill="none" stroke="#000000" stroke-width="1.875" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="24.000,2.750 42.403,13.375 42.403,34.625 24.000,45.250 5.597,34.625 5.597,13.375 24.000,2.750" fill="none" stroke="#000000" stroke-width="2.625" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
