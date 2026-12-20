@@ -75,6 +75,7 @@ package Kernel_Crypto with SPARK_Mode => Off is
    function Next_Rotation_Anchor return Trust_Anchor;
    function Has_Next_Anchor return Boolean;
    function Boot_Security_Flags_Word return Unsigned_64;
+   procedure Set_IOMMU_Active (Active : Boolean);
    function Min_Security_Version return Unsigned_32;
 
    --  Monotonically raise the active anti-rollback Security Version Number

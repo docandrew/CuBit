@@ -22,6 +22,7 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Console_Route;
 with CuBit.Device_Identities;
+with CuBit.Hardware_Random;
 with CuBit.Installer_Protocol;
 with CuBit.Keys;
 with CuBit.Logging;
@@ -29,11 +30,14 @@ with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
 with CuBit.Process_Calls;
+with CuBit.Secure_Zero;
+with CuBit.Secrets_Protocol;
 with CuBit.UI;
 with CuBit.UI.App;
 with CuBit.UI.Controls;
 with CuBit.UI.Input;
 with CuBit.UI.Keycaps;
+with CuBit.UI.Line_Edits;
 with CuBit.UI.State;
 with CuBit.UI.Widgets;
 with CuBit.UI_Metrics;
@@ -43,9 +47,11 @@ with Startup;
 procedure Main is
    use ASCII;
    package IP    renames CuBit.Installer_Protocol;
+   package SP    renames CuBit.Secrets_Protocol;
    package DId   renames CuBit.Device_Identities;
    package M     renames Install_Wizard_Model;
    package Keys  renames CuBit.Keys;
+   package Pass_Edits is new CuBit.UI.Line_Edits (MAX_TEXT_LENGTH => 128);
    use type IP.Install_State, IP.Install_Step, IP.Install_Outcome, IP.Start_Result,
             IP.Identity_Proof, IP.Machine_Profile;
    use type M.Wizard_Step, M.Install_Mode, M.Boot_Splash_Mode, M.Secure_Boot_Policy;
@@ -87,6 +93,11 @@ procedure Main is
    CTRL_TZ_BASE      : constant CuBit.UI.Controls.Control_ID := 80;
    CTRL_DISK_BASE    : constant CuBit.UI.Controls.Control_ID := 100;
    CTRL_PROFILE_BASE : constant CuBit.UI.Controls.Control_ID := 120;
+   CTRL_SEC_PASS1    : constant CuBit.UI.Controls.Control_ID := 130;
+   CTRL_SEC_PASS2    : constant CuBit.UI.Controls.Control_ID := 131;
+   CTRL_SEC_REGEN    : constant CuBit.UI.Controls.Control_ID := 132;
+   CTRL_SEC_SAVED    : constant CuBit.UI.Controls.Control_ID := 133;
+   CTRL_SEC_SKIP     : constant CuBit.UI.Controls.Control_ID := 134;
 
    Win      : CuBit.UI.App.Window;
    UI       : CuBit.UI.State.UI_State;
@@ -98,6 +109,15 @@ procedure Main is
    Loan_Ready    : Boolean := False;
    Next_Poll_Ms  : Unsigned_64 := 0;
    Start_Pending : Boolean := False;
+
+   --  SEC-029.3 Step_Security vault passphrase & 256-bit Recovery Kit state
+   Pass_Input      : Pass_Edits.Edit_State;
+   Confirm_Input   : Pass_Edits.Edit_State;
+   Sec_Focus       : Positive range 1 .. 2 := 1;
+   Recovery_Bytes  : CuBit.Hardware_Random.Byte_Array (1 .. 32) := [others => 0];
+   Recovery_Ready  : Boolean := False;
+   Recovery_Line1  : String (1 .. 39) := [others => ' '];
+   Recovery_Line2  : String (1 .. 39) := [others => ' '];
 
    Status_Buf : String (1 .. 140) := [others => ' '];
    Status_Len : Natural := 0;
@@ -132,6 +152,7 @@ procedure Main is
      (case Step is
          when M.Step_Region     => "Region & Keyboard",
          when M.Step_Profile    => "Machine Profile",
+         when M.Step_Security   => "Vault Security",
          when M.Step_Disk       => "Disk & Layout",
          when M.Step_Boot       => "Boot & Security",
          when M.Step_Review     => "Review & Confirm",
@@ -142,11 +163,80 @@ procedure Main is
      (case Step is
          when M.Step_Region     => "Choose your language, keyboard layout, and time zone.",
          when M.Step_Profile    => "Choose the default Trust Zones and security posture for this machine.",
+         when M.Step_Security   => "Set your encrypted Vault passphrase and write down your 256-bit Recovery Kit.",
          when M.Step_Disk       => "Select a drive and disk layout.",
          when M.Step_Boot       => "Choose startup display and Secure Boot options.",
          when M.Step_Review     => "Review your settings before installing CuBitOS.",
          when M.Step_Installing => "Installing CuBitOS to the selected drive...",
          when M.Step_Complete   => "Installation complete.");
+
+   Hex_Digits : constant array (Unsigned_8 range 0 .. 15) of Character := "0123456789ABCDEF";
+
+   procedure Format_Recovery_Lines is
+      Pos : Natural;
+   begin
+      Recovery_Line1 := [others => ' '];
+      Recovery_Line2 := [others => ' '];
+      Pos := 1;
+      for I in 1 .. 16 loop
+         Recovery_Line1 (Pos)     := Hex_Digits (Shift_Right (Recovery_Bytes (I), 4));
+         Recovery_Line1 (Pos + 1) := Hex_Digits (Recovery_Bytes (I) and 16#0F#);
+         Pos := Pos + 2;
+         if I in 2 | 4 | 6 | 8 | 10 | 12 | 14 then
+            Recovery_Line1 (Pos) := '-';
+            Pos := Pos + 1;
+         end if;
+      end loop;
+      Pos := 1;
+      for I in 17 .. 32 loop
+         Recovery_Line2 (Pos)     := Hex_Digits (Shift_Right (Recovery_Bytes (I), 4));
+         Recovery_Line2 (Pos + 1) := Hex_Digits (Recovery_Bytes (I) and 16#0F#);
+         Pos := Pos + 2;
+         if I in 18 | 20 | 22 | 24 | 26 | 28 | 30 then
+            Recovery_Line2 (Pos) := '-';
+            Pos := Pos + 1;
+         end if;
+      end loop;
+   end Format_Recovery_Lines;
+
+   procedure Regenerate_Recovery_Kit is
+      OK : Boolean := False;
+   begin
+      CuBit.Hardware_Random.Fill (Recovery_Bytes, OK);
+      Recovery_Ready := OK;
+      State.Recovery_Confirmed := False;
+      if OK then
+         Format_Recovery_Lines;
+      else
+         Recovery_Line1 := "Hardware RNG unavailable - retry RDRAND";
+         Recovery_Line2 := "                                       ";
+      end if;
+   end Regenerate_Recovery_Kit;
+
+   procedure Refresh_Passphrase_Validity is
+      P1 : constant String := Pass_Edits.Content (Pass_Input);
+      P2 : constant String := Pass_Edits.Content (Confirm_Input);
+   begin
+      State.Vault_Pass_Valid :=
+        Recovery_Ready
+        and then P1'Length >= 8
+        and then P1 = P2;
+   end Refresh_Passphrase_Validity;
+
+   procedure Wipe_Vault_Inputs is
+      Rec_U8 : CuBit.Secure_Zero.Byte_Array (1 .. 32);
+      for Rec_U8'Address use Recovery_Bytes'Address;
+      pragma Import (Ada, Rec_U8);
+   begin
+      Pass_Edits.Wipe (Pass_Input);
+      Pass_Edits.Wipe (Confirm_Input);
+      CuBit.Secure_Zero.Wipe_Bytes (Rec_U8);
+      CuBit.Secure_Zero.Wipe_String (Recovery_Line1);
+      CuBit.Secure_Zero.Wipe_String (Recovery_Line2);
+      State.Vault_Pass_Valid := False;
+      State.Recovery_Confirmed := False;
+      Recovery_Ready := False;
+   end Wipe_Vault_Inputs;
 
    function Short_Profile (P : IP.Machine_Profile) return String is
      (case P is
@@ -275,6 +365,64 @@ procedure Main is
          Progress := (State => IP.Finished, Outcome => IP.No_Such_Disk, others => <>);
          Set_Status ("Install failed: installer.svc is unavailable.");
          return;
+      end if;
+
+      --  SEC-029.3: Seed opaque CBVT v2 Tier_Vault blob onto the installed disk
+      --  via secrets.svc:Export_Install_Seed_Operation -> installer.svc:Seed_Vault.
+      if State.Mode = M.Fresh_Install
+        and then State.Vault_Setup_Enabled
+        and then Startup.Secrets.Present
+        and then Recovery_Ready
+      then
+         declare
+            P1       : constant String := Pass_Edits.Content (Pass_Input);
+            Seed_Msg : Message := NULL_MESSAGE;
+            Seed_Tag : MessageTag;
+            Blob_Len : Unsigned_64 := 0;
+         begin
+            if P1'Length >= 8 then
+               declare
+                  type Page_Bytes is array (0 .. 4_095) of Unsigned_8;
+                  Shared : Page_Bytes with Import, Address => IP_Loan.Base;
+               begin
+                  Shared := [others => 0];
+                  for I in 1 .. P1'Length loop
+                     Shared (I - 1) := Character'Pos (P1 (P1'First + I - 1));
+                  end loop;
+                  for I in 1 .. 32 loop
+                     Shared (P1'Length + I - 1) := Recovery_Bytes (I);
+                  end loop;
+               end;
+               Seed_Msg.tag :=
+                 (label => SP.Export_Install_Seed_Operation, length => 4, protocol => 0,
+                  ipc => <>, reserved => 0);
+               Seed_Msg.words := [Unsigned_64 (P1'Length), 32, 0, 0];
+               Seed_Tag := CuBit.Memory_Loans.Call_Lending
+                 (Startup.Secrets.Value, Seed_Msg, IP_Loan, Writable => True,
+                  Deadline => CuBit.Monotonic.Milliseconds + CALL_DEADLINE_MS);
+               Wipe_Vault_Inputs;
+               if Seed_Tag = NULL_TAG or else Seed_Tag.label /= SP.Reply_OK
+                 or else Seed_Msg.words (0) < 128 or else Seed_Msg.words (0) > 4_096
+               then
+                  M.Mark_Finished (State, Succeeded => False);
+                  Progress := (State => IP.Finished, Outcome => IP.Bad_Request, others => <>);
+                  Set_Status ("secrets.svc refused to seal the initial Vault seed.");
+                  return;
+               end if;
+               Blob_Len := Seed_Msg.words (0);
+               --  IP_Loan now holds ONLY opaque sealed CBVT v2 ciphertext; pass to installer.svc.
+               Reply := IP_Call_Lent (IP.Seed_Vault, [Blob_Len, 0, 0, 0], Writable => False);
+               if Reply.tag.label /= IP.Reply_OK then
+                  M.Mark_Finished (State, Succeeded => False);
+                  Progress := (State => IP.Finished, Outcome => IP.Bad_Request, others => <>);
+                  Set_Status ("installer.svc rejected the sealed Vault seed.");
+                  return;
+               end if;
+            end if;
+         end;
+      else
+         Wipe_Vault_Inputs;
+         Reply := IP_Call (IP.Seed_Vault, [0, 0, 0, 0]);
       end if;
 
       Target := State.Disks (State.Selected_Disk);
@@ -482,10 +630,9 @@ procedure Main is
                Summary_Line ("TARGET DISK", "None selected");
             end if;
             Summary_Line
-              ("BOOT & SECURITY",
-               (if State.Secure_Boot = M.Local_Personal_CA
-                then "cubit-boot + Local CA"
-                else "cubit-boot (Standard)"));
+              ("VAULT & BOOT",
+               (if State.Vault_Setup_Enabled then "CBVT v2 Seed + " else "First-Boot + ")
+               & (if State.Secure_Boot = M.Local_Personal_CA then "Local CA" else "Standard"));
          end if;
       end;
    end Render_Step_Rail;
@@ -679,6 +826,122 @@ procedure Main is
             Colors, "Profile File", "@system/config/machine-profile.ccl");
       end if;
    end Render_Step_Profile;
+
+   procedure Render_Step_Security
+     (C      : CuBit.UI.Canvas;
+      Area   : CuBit.UI.Rect;
+      Damage : CuBit.UI.Rect;
+      Colors : CuBit.UI.Theme)
+   is
+      Gap    : constant Natural := 10;
+      Pass_H : constant Natural := 162;
+      Pass_R : constant CuBit.UI.Rect := (x => Area.x, y => Area.y, w => Area.w, h => Pass_H);
+      Rec_Y  : constant Natural := Area.y + Pass_H + Gap;
+      Rec_H  : constant Natural := (if Area.y + Area.h > Rec_Y then Area.y + Area.h - Rec_Y else 170);
+      Rec_R  : constant CuBit.UI.Rect := (x => Area.x, y => Rec_Y, w => Area.w, h => Rec_H);
+      In_P, In_R : CuBit.UI.Rect;
+      Res    : CuBit.UI.Widget_Result;
+      Skip_V : Boolean := not State.Vault_Setup_Enabled;
+   begin
+      CuBit.UI.Widgets.Group_Box (C, Pass_R, Colors, "Personal Vault Passphrase (FIPS 140-3 AES-256-GCM)", In_P, 8);
+
+      CuBit.UI.Widgets.Checkbox
+        (C, UI, Controls, CTRL_SEC_SKIP,
+         (x => In_P.x, y => In_P.y, w => In_P.w, h => 22),
+         Damage, Colors, Skip_V, Res,
+         label => "Skip Vault setup for now (configure passphrase on first boot)");
+      State.Vault_Setup_Enabled := not Skip_V;
+
+      CuBit.UI.Widgets.Label
+        (C, (x => In_P.x, y => In_P.y + 28, w => 140, h => 24),
+         Colors, "Passphrase (8+ chars):", muted => not State.Vault_Setup_Enabled);
+      declare
+         F1_R : constant CuBit.UI.Rect :=
+           (x => In_P.x + 148, y => In_P.y + 26,
+            w => (if In_P.w > 152 then In_P.w - 152 else 160), h => 26);
+         F2_R : constant CuBit.UI.Rect :=
+           (x => In_P.x + 148, y => In_P.y + 60,
+            w => (if In_P.w > 152 then In_P.w - 152 else 160), h => 26);
+      begin
+         if State.Vault_Setup_Enabled then
+            CuBit.UI.Controls.Add (Controls, CTRL_SEC_PASS1, F1_R, Damage, CuBit.UI.Pointer_Text);
+            CuBit.UI.Controls.Add (Controls, CTRL_SEC_PASS2, F2_R, Damage, CuBit.UI.Pointer_Text);
+         end if;
+         CuBit.UI.Draw_Text_Edit_Field
+           (C, F1_R, Colors, Pass_Edits.Content (Pass_Input),
+            Pass_Edits.Cursor (Pass_Input) - 1,
+            Pass_Edits.Selection_First (Pass_Input) - 1,
+            Pass_Edits.Selection_Last (Pass_Input) - 1,
+            focused => State.Vault_Setup_Enabled and then Sec_Focus = 1,
+            hot => False, masked => True, mask => CuBit.UI.Per_Character,
+            placeholder => "Enter vault passphrase");
+         CuBit.UI.Widgets.Label
+           (C, (x => In_P.x, y => In_P.y + 62, w => 140, h => 24),
+            Colors, "Confirm passphrase:", muted => not State.Vault_Setup_Enabled);
+         CuBit.UI.Draw_Text_Edit_Field
+           (C, F2_R, Colors, Pass_Edits.Content (Confirm_Input),
+            Pass_Edits.Cursor (Confirm_Input) - 1,
+            Pass_Edits.Selection_First (Confirm_Input) - 1,
+            Pass_Edits.Selection_Last (Confirm_Input) - 1,
+            focused => State.Vault_Setup_Enabled and then Sec_Focus = 2,
+            hot => False, masked => True, mask => CuBit.UI.Per_Character,
+            placeholder => "Re-enter passphrase");
+      end;
+
+      Refresh_Passphrase_Validity;
+      declare
+         P1_Len : constant Natural := Pass_Edits.Length (Pass_Input);
+         P2_Len : constant Natural := Pass_Edits.Length (Confirm_Input);
+         Hint_S : constant String :=
+           (if not State.Vault_Setup_Enabled then
+              "Vault setup deferred: Secrets will prompt you on first boot."
+            elsif P1_Len < 8 then
+              "Enter at least 8 characters (Tab switches fields). Sealed via PBKDF2-HMAC-SHA384."
+            elsif P2_Len = 0 then
+              "Re-enter your passphrase in Confirm to verify."
+            elsif not State.Vault_Pass_Valid then
+              "Passphrases do not match yet."
+            else
+              "Passphrases match. Only opaque CBVT v2 ciphertext is written to the installed disk.");
+      begin
+         CuBit.UI.Widgets.Label
+           (C, (x => In_P.x, y => In_P.y + 96, w => In_P.w, h => 22),
+            Colors, Hint_S, muted => not State.Vault_Pass_Valid);
+      end;
+
+      CuBit.UI.Widgets.Group_Box (C, Rec_R, Colors, "256-Bit Emergency Recovery Kit", In_R, 8);
+      declare
+         Box_R : constant CuBit.UI.Rect := (x => In_R.x, y => In_R.y, w => In_R.w, h => 56);
+         Btn_W : constant Natural := CuBit.UI.Widgets.Button_Width ("Regenerate", Keys.No_Chord);
+      begin
+         Draw_Sunken_Box (C, Box_R, Colors, Colors.panel);
+         CuBit.UI.Draw_UI_Text_Transparent
+           (C, Box_R.x + 12, Box_R.y + 8,
+            (if State.Vault_Setup_Enabled then Recovery_Line1 else "(Skipped - configure on first boot)"),
+            (if State.Vault_Setup_Enabled then Colors.text else Colors.muted));
+         if State.Vault_Setup_Enabled then
+            CuBit.UI.Draw_UI_Text_Transparent
+              (C, Box_R.x + 12, Box_R.y + 30, Recovery_Line2, Colors.text);
+         end if;
+         CuBit.UI.Widgets.Label
+           (C, (x => In_R.x, y => In_R.y + 64, w => (if In_R.w > Btn_W + 12 then In_R.w - Btn_W - 12 else In_R.w), h => 22),
+            Colors, "Write this key on paper and store it safely. It unlocks your Vault if you forget your passphrase.",
+            muted => True);
+         if State.Vault_Setup_Enabled then
+            CuBit.UI.Widgets.Button
+              (C, UI, Controls, CTRL_SEC_REGEN,
+               (x => In_R.x + (if In_R.w > Btn_W then In_R.w - Btn_W else 0),
+                y => In_R.y + 62, w => Btn_W, h => 26),
+               Damage, Colors, "Regenerate", Res, retainedInput => True);
+         end if;
+         CuBit.UI.Widgets.Checkbox
+           (C, UI, Controls, CTRL_SEC_SAVED,
+            (x => In_R.x, y => In_R.y + 96, w => In_R.w, h => 24),
+            Damage, Colors, State.Recovery_Confirmed, Res,
+            enabled => State.Vault_Setup_Enabled and then Recovery_Ready,
+            label => "I have written down and safely stored my 256-bit Recovery Kit.");
+      end;
+   end Render_Step_Security;
 
    procedure Render_Partition_Bar
      (C      : CuBit.UI.Canvas;
@@ -952,6 +1215,10 @@ procedure Main is
       Y := In_S.y;
       Row ("Region & Input", Short_Language (State.Language) & "  |  " & Short_Keyboard (State.Keyboard) & "  |  " & Short_Timezone (State.Timezone));
       Row ("Machine Profile", M.Profile_Name (State.Profile));
+      Row ("Vault Seed",
+           (if State.Vault_Setup_Enabled and then State.Mode = M.Fresh_Install
+            then "Pre-seeded CBVT v2 (Passphrase + 256-bit Recovery Kit)"
+            else "Deferred to first boot"));
       if State.Num_Disks > 0 then
          declare
             D      : M.Disk_Entry renames State.Disks (State.Selected_Disk);
@@ -1177,7 +1444,7 @@ procedure Main is
             elsif State.Installer_Online or else State.Install_Succeeded then CuBit.UI.Widgets.Badge_Good
             else CuBit.UI.Widgets.Badge_Neutral);
          B_W     : constant Natural := Natural'Max (116, CuBit.UI.UI_Text_Width (B_Label) + 20);
-         Step_S  : constant String := "Step " & Step_Num_Str (State.Step) & " of 7";
+         Step_S  : constant String := "Step " & Step_Num_Str (State.Step) & " of 8";
          Step_W  : constant Natural := Natural'Max (92, CuBit.UI.UI_Text_Width (Step_S) + 20);
          Step_X  : constant Natural := (if Full.w > Pad + Step_W then Full.w - Pad - Step_W else Pad);
          Sep_X   : constant Natural := Pad + B_W + 10;
@@ -1204,6 +1471,7 @@ procedure Main is
       case State.Step is
          when M.Step_Region     => Render_Step_Region (C, Main_R, Full, Colors);
          when M.Step_Profile    => Render_Step_Profile (C, Main_R, Full, Colors);
+         when M.Step_Security   => Render_Step_Security (C, Main_R, Full, Colors);
          when M.Step_Disk       => Render_Step_Disk (C, Main_R, Full, Colors);
          when M.Step_Boot       => Render_Step_Boot (C, Main_R, Full, Colors);
          when M.Step_Review     => Render_Step_Review (C, Main_R, Full, Colors);
@@ -1289,20 +1557,58 @@ procedure Main is
       X, Y : Natural;
       Hit  : CuBit.UI.Controls.Control_ID;
    begin
+      if Event.kind = CuBit.UI.App.INPUT_TEXT
+        and then State.Step = M.Step_Security
+        and then State.Vault_Setup_Enabled
+      then
+         if Event.payload0 in 32 .. 126 then
+            declare
+               Ch      : constant String (1 .. 1) := [1 => Character'Val (Event.payload0)];
+               Changed : Boolean := False;
+            begin
+               if Sec_Focus = 1 then
+                  Pass_Edits.Insert (Pass_Input, Ch, Changed);
+               else
+                  Pass_Edits.Insert (Confirm_Input, Ch, Changed);
+               end if;
+               if Changed then
+                  Refresh_Passphrase_Validity;
+                  Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+               end if;
+            end;
+         end if;
+         return;
+      end if;
+
       if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
          declare
             Pressed : constant Keys.Key := CuBit.UI.Input.Key_Of (Event);
+            Changed : Boolean := False;
          begin
             case Pressed is
+               when Keys.Tab =>
+                  if State.Step = M.Step_Security and then State.Vault_Setup_Enabled then
+                     Sec_Focus := (if Sec_Focus = 1 then 2 else 1);
+                     Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  end if;
                when Keys.Escape =>
                   if State.Step /= M.Step_Installing then
+                     Wipe_Vault_Inputs;
                      Running := False;
                   end if;
                when Keys.Enter =>
                   Do_Primary_Action (Running);
                   Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
                when Keys.Backspace =>
-                  if M.Can_Go_Back (State) then
+                  if State.Step = M.Step_Security and then State.Vault_Setup_Enabled then
+                     if Sec_Focus = 1 then
+                        Pass_Edits.Backspace (Pass_Input, Changed);
+                     else
+                        Pass_Edits.Backspace (Confirm_Input, Changed);
+                     end if;
+                     Refresh_Passphrase_Validity;
+                     Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  elsif M.Can_Go_Back (State) then
                      M.Go_Back (State);
                      Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
                   end if;
@@ -1374,6 +1680,15 @@ procedure Main is
          elsif Hit = CTRL_RESCAN and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
             Scan_Disks;
             Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+         elsif Hit = CTRL_SEC_PASS1 then
+            Sec_Focus := 1;
+            Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+         elsif Hit = CTRL_SEC_PASS2 then
+            Sec_Focus := 2;
+            Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+         elsif Hit = CTRL_SEC_REGEN and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
+            Regenerate_Recovery_Kit;
+            Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
          end if;
       end if;
    end Handle_Event;
@@ -1427,6 +1742,13 @@ begin
    end if;
 
    CuBit.Memory_Loans.Create_Mapped (1, IP_Loan, Loan_Ready);
+   declare
+      Init_OK : Boolean;
+   begin
+      Pass_Edits.Initialize (Pass_Input, "", Init_OK, Kind => Pass_Edits.Sensitive);
+      Pass_Edits.Initialize (Confirm_Input, "", Init_OK, Kind => Pass_Edits.Sensitive);
+   end;
+   Regenerate_Recovery_Kit;
    Scan_Disks;
 
    CuBit.UI.App.Open

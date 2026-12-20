@@ -215,6 +215,17 @@ is
         end;
     end Publish_Kernel_Identity;
 
+    procedure Refresh_Boot_Security_Flags is
+        Facts : SP.Facts_Page with
+            Import, Volatile, Address => Virtmem.P2Va (Facts_Frame);
+        Flags_Word : Unsigned_64 with
+            Import, Atomic, Address => Facts.Kernel.Boot_Security_Flags'Address;
+    begin
+        if Facts_Frame /= 0 then
+            Flags_Word := Kernel_Crypto.Boot_Security_Flags_Word;
+        end if;
+    end Refresh_Boot_Security_Flags;
+
     procedure Set_User_Wait_Cycles (Cycles : Unsigned_64) is
         Facts : SP.Facts_Page with
             Import, Volatile, Address => Virtmem.P2Va (Facts_Frame);

@@ -31,6 +31,7 @@ with CuBit.Hardware_Random;
 with CuBit.Log;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
+with CuBit.Secure_Zero;
 with CuBit.Waits;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
@@ -50,6 +51,7 @@ with Secrets_Vault;
 with SPARKNaCl;
 with SPARKTLS.RBG;
 with SPARKTLSCrypto.P256.ECDSA;
+with SPARKTLSCrypto.P256.Point;
 with SPARKTLSCrypto.P384.ECDSA;
 with X509;
 with USB_CCID_Protocol;
@@ -179,6 +181,49 @@ procedure HWKey_Main is
             elsif INS = 16#87# then
                if not Mock_PIN_OK then
                   Mock_Set_Data_Block (Seq, [16#69#, 16#82#]);
+               elsif Payload_Len >= 76
+                 and then Data (Data'First + 12) = 16#11#
+                 and then Data (Data'First + 13) = 16#9D#
+                 and then Data (Data'First + 15) = 16#7C#
+                 and then Data (Data'First + 19) = 16#85#
+                 and then Data (Data'First + 20) = 65
+               then
+                  --  SEC-029.4: Real NIST P-256 ECDH on simulated PIV Slot 9D
+                  --  (Z = d_slot9d * Q_peer) using SPARKTLSCrypto.P256.Point!
+                  declare
+                     use type SPARKNaCl.U32;
+                     Mock_9D_Priv : constant SPARKNaCl.Byte_Seq (0 .. 31) :=
+                       [0 => 16#2A#, 1 => 16#71#, 31 => 16#4F#, others => 16#5C#];
+                     Peer_Pt  : SPARKNaCl.Byte_Seq (0 .. 64);
+                     Jac      : SPARKTLSCrypto.P256.Point.P256_Jacobian;
+                     Out_Pt   : SPARKNaCl.Byte_Seq (0 .. 64);
+                     Valid_Pt : SPARKNaCl.U32 := 0;
+                     Resp_Buf : PIV.Bytes (0 .. 37) := [others => 0];
+                  begin
+                     for I in 0 .. 64 loop
+                        Peer_Pt (SPARKNaCl.N32 (I)) :=
+                          SPARKNaCl.Byte (Data (Data'First + 21 + PIV.Index (I)));
+                     end loop;
+                     SPARKTLSCrypto.P256.Point.P256_Decode (Jac, Peer_Pt, Valid_Pt);
+                     if Valid_Pt = 1 then
+                        SPARKTLSCrypto.P256.Point.P256_Mul (Jac, Mock_9D_Priv, 32);
+                        SPARKTLSCrypto.P256.Point.P256_To_Affine (Jac);
+                        SPARKTLSCrypto.P256.Point.P256_Encode (Out_Pt, Jac);
+                        Resp_Buf (0) := 16#7C#;
+                        Resp_Buf (1) := 34;
+                        Resp_Buf (2) := 16#82#;
+                        Resp_Buf (3) := 32;
+                        for I in 0 .. 31 loop
+                           Resp_Buf (4 + PIV.Index (I)) := PIV.Byte (Out_Pt (SPARKNaCl.N32 (1 + I)));
+                        end loop;
+                        Resp_Buf (36) := 16#90#;
+                        Resp_Buf (37) := 16#00#;
+                        Secrets_Vault.Zeroize (Out_Pt);
+                        Mock_Set_Data_Block (Seq, Resp_Buf);
+                     else
+                        Mock_Set_Data_Block (Seq, [16#6A#, 16#80#]);
+                     end if;
+                  end;
                else
                   Mock_Set_Data_Block
                     (Seq,
@@ -1512,6 +1557,174 @@ procedure HWKey_Main is
                         Reply_Msg (From, P.Reply_OK, 3, FIDO_St, Retries, 0);
                      end if;
                   end;
+               end if;
+            end;
+
+         when P.Op_FIDO2_Make_Vault_Cred | P.Op_FIDO2_HMAC_Secret =>
+            declare
+               Is_Make    : constant Boolean := (Req.tag.label = P.Op_FIDO2_Make_Vault_Cred);
+               Loan_Mem   : CuBit.Handles.Memory_Objects.Memory;
+               Loan_Base  : System.Address;
+               Acquired   : Boolean;
+               PIN_Len    : Natural := 0;
+               PIN_Local  : String (1 .. P.Max_FIDO2_PIN_Len) := [others => ' '];
+               Salt       : P.Byte_32 := [others => 0];
+               Cred_ID    : P.Byte_256 := [others => 0];
+               Cred_Len   : Natural := 0;
+               HMAC_Out   : P.Byte_32 := [others => 0];
+               Retries    : Unsigned_64 := 0;
+               FIDO_St    : Unsigned_64 := P.FIDO2_No_Key;
+            begin
+               if Req.authorityTag /= P.HWKey_Vault_Tag then
+                  Reply_Err (P.Err_Unauthorized); return;
+               end if;
+               Map_Loan (4_096, True, Loan_Mem, Loan_Base, Acquired);
+               if not Acquired then return; end if;
+               declare
+                  Wire : P.Vault_FIDO2_Wire with Import, Address => Loan_Base;
+               begin
+                  PIN_Len := Natural'Min (Natural (Wire.PIN_Len), P.Max_FIDO2_PIN_Len);
+                  if PIN_Len > 0 then
+                     PIN_Local (1 .. PIN_Len) := Wire.PIN (1 .. PIN_Len);
+                  end if;
+                  Salt := Wire.Salt;
+                  if not Is_Make then
+                     Cred_Len := Natural'Min (Natural (Wire.Cred_ID_Len), P.Max_FIDO2_Cred_ID);
+                     Cred_ID := Wire.Cred_ID;
+                  end if;
+                  CuBit.Secure_Zero.Wipe_String (Wire.PIN);
+               end;
+
+               Refresh_Presence;
+               if not USB_FIDO2_Present or else not FIDO_Crypto_OK or else PIN_Len = 0 then
+                  CuBit.Secure_Zero.Wipe_String (PIN_Local);
+                  ML.Close_Mapped (Loan_Mem);
+                  Reply_Msg (From, P.Reply_OK, 3,
+                             (if PIN_Len = 0 then P.FIDO2_Bad_PIN else P.FIDO2_No_Key), 0, 0);
+                  return;
+               end if;
+
+               if Is_Make then
+                  HWKey_FIDO2.Make_Vault_HMAC_Credential
+                    (Transport_FIDO_Send'Unrestricted_Access,
+                     Transport_FIDO_Recv'Unrestricted_Access,
+                     PIN_Local (1 .. PIN_Len), Salt, Cred_ID, Cred_Len, HMAC_Out, Retries, FIDO_St);
+               else
+                  HWKey_FIDO2.Derive_HMAC_Secret
+                    (Transport_FIDO_Send'Unrestricted_Access,
+                     Transport_FIDO_Recv'Unrestricted_Access,
+                     PIN_Local (1 .. PIN_Len), Cred_ID, Cred_Len, Salt, HMAC_Out, Retries, FIDO_St);
+               end if;
+               CuBit.Secure_Zero.Wipe_String (PIN_Local);
+
+               if FIDO_St = P.FIDO2_OK then
+                  declare
+                     Wire : P.Vault_FIDO2_Wire with Import, Address => Loan_Base;
+                  begin
+                     Wire.Cred_ID_Len := Unsigned_16 (Cred_Len);
+                     Wire.Cred_ID     := Cred_ID;
+                     Wire.HMAC_Out    := HMAC_Out;
+                  end;
+                  CuBit.Secure_Zero.Wipe_Span (HMAC_Out'Address, HMAC_Out'Length);
+                  ML.Close_Mapped (Loan_Mem);
+                  Reply_Msg (From, P.Reply_OK, 3, P.FIDO2_OK, Unsigned_64 (Cred_Len), 32);
+               else
+                  CuBit.Secure_Zero.Wipe_Span (HMAC_Out'Address, HMAC_Out'Length);
+                  ML.Close_Mapped (Loan_Mem);
+                  Reply_Msg (From, P.Reply_OK, 3, FIDO_St, Retries, 0);
+               end if;
+            end;
+
+         when P.Op_PIV_ECDH_Derive =>
+            declare
+               Loan_Mem   : CuBit.Handles.Memory_Objects.Memory;
+               Loan_Base  : System.Address;
+               Acquired   : Boolean;
+               PIN_Len    : Natural := 0;
+               PIN_Bytes  : PIV.Bytes (0 .. 7) := [others => 0];
+               Alg_Code   : Unsigned_8 := 16#11#;
+               Peer_Len   : Natural := 0;
+               Peer_Pub   : PIV.Bytes (0 .. 96) := [others => 0];
+               Shared_Out : PIV.Bytes (0 .. 47) := [others => 0];
+               Shared_Len : PIV.Index := 0;
+               Retries    : Natural := 0;
+               St         : PIV.Status := PIV.Transport_Failure;
+               Algo       : PIV.Algorithm := PIV.ECC_P256;
+            begin
+               if Req.authorityTag /= P.HWKey_Vault_Tag then
+                  Reply_Err (P.Err_Unauthorized); return;
+               end if;
+               Refresh_Presence;
+               if not Key_Present then
+                  Reply_Err (P.Err_No_Key); return;
+               end if;
+               if not PIV_Applet_Ready and then not Ensure_PIV_Selected then
+                  Reply_Err (P.Err_No_Key); return;
+               end if;
+               Map_Loan (4_096, True, Loan_Mem, Loan_Base, Acquired);
+               if not Acquired then return; end if;
+               declare
+                  Wire : P.Vault_PIV_ECDH_Wire with Import, Address => Loan_Base;
+               begin
+                  PIN_Len  := Natural (Wire.PIN_Len);
+                  Alg_Code := Wire.Alg_Code;
+                  Peer_Len := Natural (Wire.Peer_Len);
+                  if PIN_Len in 6 .. 8 then
+                     for I in 0 .. PIN_Len - 1 loop
+                        PIN_Bytes (PIV.Index (I)) := PIV.Byte (Character'Pos (Wire.PIN (I + 1)));
+                     end loop;
+                  end if;
+                  if Peer_Len in 65 | 97 then
+                     for I in 0 .. Peer_Len - 1 loop
+                        Peer_Pub (PIV.Index (I)) := PIV.Byte (Wire.Peer_Pub (I));
+                     end loop;
+                  end if;
+                  CuBit.Secure_Zero.Wipe_String (Wire.PIN);
+               end;
+
+               if PIN_Len not in 6 .. 8
+                 or else not ((Alg_Code = 16#11# and then Peer_Len = 65)
+                              or else (Alg_Code = 16#14# and then Peer_Len = 97))
+                 or else Peer_Pub (0) /= 16#04#
+               then
+                  CuBit.Secure_Zero.Wipe_Span (PIN_Bytes'Address, PIN_Bytes'Length);
+                  ML.Close_Mapped (Loan_Mem);
+                  Reply_Err (P.Err_Bad_Request); return;
+               end if;
+
+               Algo := (if Alg_Code = 16#14# then PIV.ECC_P384 else PIV.ECC_P256);
+               PIV.Verify_PIN
+                 (Reader_Transmit'Unrestricted_Access,
+                  PIN_Bytes (0 .. PIV.Index (PIN_Len - 1)), St, Retries);
+               CuBit.Secure_Zero.Wipe_Span (PIN_Bytes'Address, PIN_Bytes'Length);
+               if St /= PIV.Success then
+                  ML.Close_Mapped (Loan_Mem);
+                  Reply_Msg (From, P.Reply_OK, 2, P.Unlock_PIN_Required, Unsigned_64 (Retries));
+                  return;
+               end if;
+
+               PIV.Key_Agreement_ECDH
+                 (Reader_Transmit'Unrestricted_Access,
+                  PIV.Slot_9D_Key_Management,
+                  Algo,
+                  Peer_Pub (0 .. PIV.Index (Peer_Len - 1)),
+                  Shared_Out, Shared_Len, St);
+               if St = PIV.Success and then Shared_Len in 32 | 48 then
+                  declare
+                     Wire : P.Vault_PIV_ECDH_Wire with Import, Address => Loan_Base;
+                  begin
+                     Wire.Shared_Out := [others => 0];
+                     for I in 0 .. Natural (Shared_Len) - 1 loop
+                        Wire.Shared_Out (I) := Unsigned_8 (Shared_Out (PIV.Index (I)));
+                     end loop;
+                  end;
+                  CuBit.Secure_Zero.Wipe_Span (Shared_Out'Address, Shared_Out'Length);
+                  ML.Close_Mapped (Loan_Mem);
+                  Reply_Msg (From, P.Reply_OK, 2, P.Unlock_Granted, Unsigned_64 (Shared_Len));
+               else
+                  CuBit.Secure_Zero.Wipe_Span (Shared_Out'Address, Shared_Out'Length);
+                  ML.Close_Mapped (Loan_Mem);
+                  Reply_Err (P.Err_Denied);
                end if;
             end;
 

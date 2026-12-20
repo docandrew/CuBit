@@ -16,6 +16,9 @@ with CuBit.Filesystems;
 with CuBit.Memory_Loans;
 with CuBit.TLS_Protocol; use CuBit.TLS_Protocol;
 with CuBit.TLS_Scopes;
+with CuBit.Secret_Egress_Protocol;
+with CuBit.Secure_Zero;
+with Secret_Egress_Splice;
 with SPARKNaCl; use SPARKNaCl;
 with SPARKTLS; use SPARKTLS;
 with SPARKTLS.Client;
@@ -81,6 +84,9 @@ procedure Main is
       Client_Waker : N.Waker := N.No_Waker;
       Name : String (1 .. CuBit.TLS_Scopes.Maximum_Name);
       Name_Length : CuBit.TLS_Scopes.Name_Length := 0;
+      Port : Unsigned_16 := 0;
+      Bytes_Tx : Unsigned_64 := 0;
+      Auth_Splice_Used : Boolean := False;
       --  Our stream lent to netstack (its grant stays with the slot).
       Net : Streams.Stream;
       --  Waiting on netstack for received ciphertext or send ring room.
@@ -611,6 +617,9 @@ procedure Main is
          C.Client_Waker := Async_Waker;
          C.Name (1 .. Name_Length) := Name (1 .. Name_Length);
          C.Name_Length := Name_Length;
+         C.Port := Port;
+         C.Bytes_Tx := 0;
+         C.Auth_Splice_Used := False;
          C.Open_Waiting := not Async_Mode;
          C.Deadline := CuBit.Monotonic.Milliseconds + Handshake_Timeout_MS;
          Sessions (I) := SPARKTLS.Client.Configure
@@ -661,11 +670,169 @@ procedure Main is
             begin
                Write_Plaintext (Sessions (Index), Data, Written);
             end;
+            if Unsigned_64 (Written) <= Unsigned_64'Last - C.Bytes_Tx then
+               C.Bytes_Tx := C.Bytes_Tx + Unsigned_64 (Written);
+            else
+               C.Bytes_Tx := Unsigned_64'Last;
+            end if;
             Send_Current (Reply_OK, 1, Unsigned_64 (Written));
             Drive (Index);
          end if;
       end;
    end Handle_Write;
+
+   --  SEC-029.2: Transport-agnostic push-only delegated secret egress handler.
+   --  Accepts Write_Delegated_Secret_Operation strictly from System_Domain
+   --  callers holding the kernel-badged Secret_Egress_Tag (secrets.svc).
+   --  Delegates all ownership, one-shot burn, peer/port, pre-auth cap, and
+   --  framing checks to the SPARK-proved Secret_Egress_Splice engine, writes
+   --  the spliced command straight into SPARKTLS, and wipes all plaintext
+   --  buffers via CuBit.Secure_Zero.
+   procedure Handle_Write_Delegated_Secret (From : Process_ID; Request : Message) is
+      package SEP renames CuBit.Secret_Egress_Protocol;
+      package SES renames Secret_Egress_Splice;
+
+      procedure Reply_Egress_Err (Code : SEP.Egress_Error) is
+      begin
+         Send_Current (SEP.Reply_Error, 1, Unsigned_64 (SEP.Egress_Error'Enum_Rep (Code)));
+      end Reply_Egress_Err;
+
+      Chan_ID    : constant Unsigned_64 := Request.words (0);
+      Client_PID : constant Unsigned_64 := Request.words (1);
+      Wire_Len   : constant Unsigned_64 := Request.words (2);
+      Loan       : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
+      Addr       : System.Address := System.Null_Address;
+      Mapped     : Unsigned_64 := 0;
+      Acquired   : Boolean := False;
+      Wire       : SES.Wire_Buffer := [others => 0];
+      Pkt        : SES.Decoded_Packet := SES.Empty_Packet;
+      Dec_OK     : Boolean := False;
+      Index      : Integer := -1;
+      Chan_Peer  : SES.Peer_Buffer := [others => 0];
+      Out_Buf    : SES.Splice_Buffer := [others => 0];
+      Out_Len    : SES.Splice_Len_Type := 0;
+      Splice_Err : SEP.Egress_Error := SEP.Err_Malformed;
+      Splice_OK  : Boolean := False;
+      Written    : N32 := 0;
+   begin
+      if Request.authorityTag /= SEP.Secret_Egress_Tag
+        or else Domain_Identities."/=" (Request.senderDomain, Domain_Identities.System_Domain)
+      then
+         Reply_Egress_Err (SEP.Err_Unauthorized);
+         return;
+      end if;
+
+      if Request.tag.label /= SEP.Write_Delegated_Secret_Operation
+        or else Wire_Len /= Unsigned_64 (SEP.Wire_Total_Bytes)
+        or else Request.words (3) /= 0
+        or else Chan_ID = 0
+        or else Client_PID = 0
+      then
+         Reply_Egress_Err (SEP.Err_Malformed);
+         return;
+      end if;
+
+      CuBit.Memory_Loans.Map_Offered
+        (From, Wire_Len, Writable => True, Mem => Loan, Base => Addr,
+         Mapped_Bytes => Mapped, OK => Acquired);
+      if not Acquired then
+         Reply_Egress_Err (SEP.Err_Malformed);
+         return;
+      end if;
+
+      declare
+         Src : SES.Wire_Buffer with Import, Address => Addr;
+      begin
+         Wire := Src;
+      end;
+      --  Immediately scrub the shared loan page and unmap before decoding.
+      CuBit.Secure_Zero.Wipe_Span (Addr, SEP.Wire_Total_Bytes);
+      CuBit.Memory_Loans.Close_Mapped (Loan);
+
+      SES.Decode_Wire (Wire, Pkt, Dec_OK);
+      CuBit.Secure_Zero.Wipe_Span (Wire'Address, Wire'Length);
+      if not Dec_OK then
+         CuBit.Secure_Zero.Wipe_Span (Pkt.Secret'Address, Pkt.Secret'Length);
+         SES.Clear_Packet (Pkt);
+         Reply_Egress_Err (SEP.Err_Bad_Framing);
+         return;
+      end if;
+
+      for I in Channel_Index loop
+         if Channels (I).Phase /= Free and then Channels (I).Id = Chan_ID then
+            Index := I;
+            exit;
+         end if;
+      end loop;
+
+      if Index < 0 then
+         CuBit.Secure_Zero.Wipe_Span (Pkt.Secret'Address, Pkt.Secret'Length);
+         SES.Clear_Packet (Pkt);
+         Reply_Egress_Err (SEP.Err_Unknown_Channel);
+         return;
+      end if;
+
+      declare
+         C : Channel renames Channels (Index);
+         Peer_L : constant Natural := Natural'Min (C.Name_Length, SEP.Maximum_Peer_Bytes);
+      begin
+         if C.Name_Length > SEP.Maximum_Peer_Bytes then
+            CuBit.Secure_Zero.Wipe_Span (Pkt.Secret'Address, Pkt.Secret'Length);
+            SES.Clear_Packet (Pkt);
+            Reply_Egress_Err (SEP.Err_Peer_Mismatch);
+            return;
+         end if;
+         for K in 0 .. Peer_L - 1 loop
+            Chan_Peer (K) := Unsigned_8 (Character'Pos (C.Name (K + 1)));
+         end loop;
+
+         SES.Authorize_And_Splice
+           (Chan_Owner       => To_Word (C.Owner),
+            Chan_Established => C.Phase = Established,
+            Chan_Peer        => Chan_Peer,
+            Chan_Peer_Len    => Peer_L,
+            Chan_Port        => C.Port,
+            Chan_Bytes_Tx    => C.Bytes_Tx,
+            Auth_Splice_Used => C.Auth_Splice_Used,
+            Client_PID       => Client_PID,
+            Pkt              => Pkt,
+            Output           => Out_Buf,
+            Out_Len          => Out_Len,
+            Status           => Splice_Err,
+            OK               => Splice_OK);
+
+         CuBit.Secure_Zero.Wipe_Span (Pkt.Secret'Address, Pkt.Secret'Length);
+         CuBit.Secure_Zero.Wipe_Span (Pkt.Inner_Prefix'Address, Pkt.Inner_Prefix'Length);
+         SES.Clear_Packet (Pkt);
+
+         if not Splice_OK then
+            CuBit.Secure_Zero.Wipe_Span (Out_Buf'Address, Out_Buf'Length);
+            Reply_Egress_Err (Splice_Err);
+            return;
+         end if;
+
+         declare
+            Data : Byte_Seq (0 .. N32 (Out_Len) - 1)
+              with Import, Address => Out_Buf'Address;
+         begin
+            Write_Plaintext (Sessions (Index), Data, Written);
+         end;
+         CuBit.Secure_Zero.Wipe_Span (Out_Buf'Address, Out_Buf'Length);
+
+         if Natural (Written) /= Out_Len then
+            Reply_Egress_Err (SEP.Err_Write_Failed);
+            return;
+         end if;
+
+         if Unsigned_64 (Written) <= Unsigned_64'Last - C.Bytes_Tx then
+            C.Bytes_Tx := C.Bytes_Tx + Unsigned_64 (Written);
+         else
+            C.Bytes_Tx := Unsigned_64'Last;
+         end if;
+         Drive (Index);
+         Send_Current (SEP.Reply_OK, 1, Unsigned_64 (Written));
+      end;
+   end Handle_Write_Delegated_Secret;
 
    procedure Handle_Read (From : Process_ID; Request : Message) is
       Index : constant Integer := Find (From, Request.words (0));
@@ -1384,6 +1551,8 @@ begin
                when Revoke_Operation => Handle_Revoke (Request);
                when others => Fail_Request (Malformed_Request);
             end case;
+         elsif Request.authorityTag = CuBit.Secret_Egress_Protocol.Secret_Egress_Tag then
+            Handle_Write_Delegated_Secret (From, Request);
          else
             case Request.tag.label is
                when Open_Operation => Handle_Open (From, Request);

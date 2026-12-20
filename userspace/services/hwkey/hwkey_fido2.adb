@@ -1024,4 +1024,176 @@ package body HWKey_FIDO2 with SPARK_Mode => Off is
       Status_Code := P.FIDO2_OK;
    end Sign_SSH;
 
+   Vault_RP_ID : constant String := "cubit-vault";
+
+   procedure Make_Vault_HMAC_Credential
+     (Send         : FIDO2.CTAPHID.Send_Report_Fn;
+      Recv         : FIDO2.CTAPHID.Recv_Report_Fn;
+      PIN          : String;
+      Salt         : P.Byte_32;
+      Cred_ID      : out P.Byte_256;
+      Cred_ID_Len  : out Natural;
+      HMAC_Out     : out P.Byte_32;
+      Retries_Left : out Unsigned_64;
+      Status_Code  : out Unsigned_64)
+   is
+      Ops       : constant FIDO2.CTAP2.Crypto_Ops := Make_Crypto_Ops;
+      Ch        : FIDO2.CTAPHID.Channel;
+      Info      : FIDO2.CTAP2.Authenticator_Info;
+      Token     : FIDO2.CTAP2.PIN_Token;
+      MC_Params : FIDO2.CTAP2.Make_Credential_Params;
+      MC_Resp   : FIDO2.CTAP2.Make_Credential_Response;
+      St        : FIDO2.Status;
+      Rnd_OK    : Boolean := False;
+      Rand_32   : Byte_Seq (0 .. 31) := [others => 0];
+   begin
+      Cred_ID     := [others => 0];
+      Cred_ID_Len := 0;
+      HMAC_Out    := [others => 0];
+      Retries_Left := 0;
+
+      Open_And_Auth
+        (Send, Recv, Ops, PIN,
+         FIDO2.CTAP2.Perm_MC or FIDO2.CTAP2.Perm_GA, Vault_RP_ID,
+         Require_PIN => True, Require_CM => False,
+         Ch => Ch, Info => Info, Token => Token,
+         Retries_Left => Retries_Left, Status_Code => Status_Code);
+      if Status_Code /= P.FIDO2_OK then
+         return;
+      end if;
+      if not Info.Ext_HMAC_Secret then
+         FIDO2.CTAP2.Wipe_PIN_Token (Token);
+         Status_Code := P.FIDO2_Denied;
+         return;
+      end if;
+
+      SPARKTLS.RBG.Random (Rand_32, Rnd_OK);
+      if not Rnd_OK then
+         FIDO2.CTAP2.Wipe_PIN_Token (Token);
+         Status_Code := P.FIDO2_Transport_Err;
+         return;
+      end if;
+
+      for I in 0 .. 31 loop
+         MC_Params.Client_Data_Hash (FIDO2.Index (I)) := FIDO2.Byte (Rand_32 (N32 (I)));
+         MC_Params.User_ID (FIDO2.Index (I)) := FIDO2.Byte (Rand_32 (N32 (31 - I)));
+      end loop;
+      Copy_Str_To_FIDO (Vault_RP_ID, MC_Params.RP_ID);
+      MC_Params.RP_ID_Len := FIDO2.Index (Vault_RP_ID'Length);
+      Copy_Str_To_FIDO ("CuBit Vault", MC_Params.RP_Name);
+      MC_Params.RP_Name_Len := 11;
+      MC_Params.User_ID_Len := 32;
+      Copy_Str_To_FIDO ("vault", MC_Params.User_Name);
+      MC_Params.User_Name_Len := 5;
+      Copy_Str_To_FIDO ("CuBit Safe Deposit Box", MC_Params.User_Display_Name);
+      MC_Params.User_Display_Len := 22;
+      MC_Params.Resident_Key := False;
+      MC_Params.User_Verification := False;
+      MC_Params.Enable_HMAC_Secret := True;
+
+      FIDO2.CTAP2.Make_Credential (Ch, Ops, MC_Params, Token, MC_Resp, St);
+      FIDO2.CTAP2.Wipe_PIN_Token (Token);
+      if St /= FIDO2.Success or else not MC_Resp.Valid or else not MC_Resp.HMAC_Secret_Enabled
+        or else MC_Resp.Auth.Cred_ID_Len not in 1 .. FIDO2.Index (P.Max_FIDO2_Cred_ID)
+      then
+         Status_Code := (if St /= FIDO2.Success then Map_Status (St) else P.FIDO2_Denied);
+         return;
+      end if;
+
+      Cred_ID_Len := Natural (MC_Resp.Auth.Cred_ID_Len);
+      for I in 0 .. Cred_ID_Len - 1 loop
+         Cred_ID (I) := Unsigned_8 (MC_Resp.Auth.Cred_ID (FIDO2.Index (I)));
+      end loop;
+
+      --  Derive the initial 32-byte hmac-secret KEK material for Salt immediately.
+      Derive_HMAC_Secret
+        (Send, Recv, PIN, Cred_ID, Cred_ID_Len, Salt, HMAC_Out, Retries_Left, Status_Code);
+      if Status_Code /= P.FIDO2_OK then
+         Cred_ID := [others => 0];
+         Cred_ID_Len := 0;
+         HMAC_Out := [others => 0];
+      end if;
+   end Make_Vault_HMAC_Credential;
+
+   procedure Derive_HMAC_Secret
+     (Send         : FIDO2.CTAPHID.Send_Report_Fn;
+      Recv         : FIDO2.CTAPHID.Recv_Report_Fn;
+      PIN          : String;
+      Cred_ID      : P.Byte_256;
+      Cred_ID_Len  : Natural;
+      Salt         : P.Byte_32;
+      HMAC_Out     : out P.Byte_32;
+      Retries_Left : out Unsigned_64;
+      Status_Code  : out Unsigned_64)
+   is
+      Ops    : constant FIDO2.CTAP2.Crypto_Ops := Make_Crypto_Ops;
+      Ch     : FIDO2.CTAPHID.Channel;
+      Info   : FIDO2.CTAP2.Authenticator_Info;
+      Token  : FIDO2.CTAP2.PIN_Token;
+      Params : FIDO2.CTAP2.Get_Assertion_Params;
+      Resp   : FIDO2.CTAP2.Get_Assertion_Response;
+      St     : FIDO2.Status;
+      Rnd_OK : Boolean := False;
+      Rand_32 : Byte_Seq (0 .. 31) := [others => 0];
+   begin
+      HMAC_Out := [others => 0];
+      Retries_Left := 0;
+      if Cred_ID_Len not in 1 .. P.Max_FIDO2_Cred_ID then
+         Status_Code := P.FIDO2_Denied;
+         return;
+      end if;
+
+      Open_And_Auth
+        (Send, Recv, Ops, PIN, FIDO2.CTAP2.Perm_GA, Vault_RP_ID,
+         Require_PIN => True, Require_CM => False,
+         Ch => Ch, Info => Info, Token => Token,
+         Retries_Left => Retries_Left, Status_Code => Status_Code);
+      if Status_Code /= P.FIDO2_OK then
+         return;
+      end if;
+      if not Info.Ext_HMAC_Secret then
+         FIDO2.CTAP2.Wipe_PIN_Token (Token);
+         Status_Code := P.FIDO2_Denied;
+         return;
+      end if;
+
+      SPARKTLS.RBG.Random (Rand_32, Rnd_OK);
+      if not Rnd_OK then
+         FIDO2.CTAP2.Wipe_PIN_Token (Token);
+         Status_Code := P.FIDO2_Transport_Err;
+         return;
+      end if;
+
+      Copy_Str_To_FIDO (Vault_RP_ID, Params.RP_ID);
+      Params.RP_ID_Len := FIDO2.Index (Vault_RP_ID'Length);
+      for I in 0 .. 31 loop
+         Params.Client_Data_Hash (FIDO2.Index (I)) := FIDO2.Byte (Rand_32 (N32 (I)));
+         Params.HMAC_Secret.Salt1 (FIDO2.Index (I)) := FIDO2.Byte (Salt (I));
+      end loop;
+      Params.Has_Allow_Cred := True;
+      Params.Allow_Cred_ID_Len := FIDO2.Index (Cred_ID_Len);
+      for I in 0 .. Cred_ID_Len - 1 loop
+         Params.Allow_Cred_ID (FIDO2.Index (I)) := FIDO2.Byte (Cred_ID (I));
+      end loop;
+      Params.User_Presence := True;
+      Params.User_Verification := False;
+      Params.HMAC_Secret.Enabled := True;
+      Params.HMAC_Secret.Proto := Token.Protocol;
+      Params.HMAC_Secret.Has_Salt2 := False;
+
+      FIDO2.CTAP2.Get_Assertion (Ch, Ops, Params, Token, Resp, St);
+      FIDO2.CTAP2.Wipe_PIN_Token (Token);
+      if St = FIDO2.Success and then Resp.Valid and then Resp.Has_HMAC_Secret
+        and then (Unsigned_8 (Resp.Auth.Flags.Raw) and 16#05#) = 16#05#
+      then
+         for I in 0 .. 31 loop
+            HMAC_Out (I) := Unsigned_8 (Resp.HMAC_Output1 (FIDO2.Index (I)));
+         end loop;
+         Status_Code := P.FIDO2_OK;
+      else
+         Status_Code := (if St /= FIDO2.Success then Map_Status (St) else P.FIDO2_Denied);
+      end if;
+      FIDO2.CTAP2.Wipe_Assertion_Secrets (Resp);
+   end Derive_HMAC_Secret;
+
 end HWKey_FIDO2;

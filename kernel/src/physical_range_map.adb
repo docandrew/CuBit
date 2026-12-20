@@ -141,11 +141,12 @@ package body Physical_Range_Map with SPARK_Mode => Off is
                     PR.Kernel_MMIO);
          end loop;
       end if;
-      -- TPM 2.0 CRB/TIS locality window (BOOT-001.10): kernel-owned MMIO.
+      -- TPM 2.0 CRB/TIS locality window (SEC-029.4): Firmware_Reserved so
+      -- devmgr receives a CAP_DEVICE_MEM root and narrows strictly to Ring-3 tpm.drv.
       if acpi.tpm2Desc.Valid then
          PR.Add (Kernel_Map, acpi.tpm2Desc.MMIO_Base,
                  acpi.tpm2Desc.MMIO_Base + Firmware_Tables.TPM2.MMIO_Window_Bytes - 1,
-                 PR.Kernel_MMIO);
+                 PR.Firmware_Reserved);
       end if;
       declare
          use type acpi.IVRS_Status;

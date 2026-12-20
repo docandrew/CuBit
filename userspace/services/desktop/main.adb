@@ -15671,7 +15671,8 @@ procedure main is
                      if S.used and then not S.minimized
                        and then ((Desktop_Trust_Domains.Is_Non_System (S.ownerDomain)
                                   and then Desktop_Trust_Domains.Is_Shielded (S.ownerDomain))
-                                 or else not Desktop_Trust_Domains.Surface_Visible (S.ownerDomain))
+                                 or else not Desktop_Trust_Domains.Surface_Visible (S.ownerDomain)
+                                 or else (S.windowFlags and DP.Window_Feature'Enum_Rep (DP.Capture_Protected)) /= 0)
                      then
                         if Masks.Count < Desktop_Capture.Maximum_Masks then
                            Masks.Count := Masks.Count + 1;

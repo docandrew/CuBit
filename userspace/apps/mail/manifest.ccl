@@ -22,14 +22,20 @@
     (Request.Service (Service_Request
       service => "com.cubit-os.docs.render@1"
       binding => "docs-render"
+      tier => Role_Tier.Interface))
+    (Request.Service (Service_Request
+      service => "com.cubit-os.secrets.enroll@1"
+      binding => "secrets-enroll"
       tier => Role_Tier.Interface))]
-  optional => ["clock" "secrets" "filesystem" "procmgr" "tls" "docs-render"]
+  optional => ["clock" "secrets" "filesystem" "procmgr" "tls" "docs-render" "secrets-enroll"]
   scopes => [
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Mail/")
     (tls "*:993")
     (tls "*:465")
     (tls "mail-test.cubit.internal:1993")
-    (tls "mail-test.cubit.internal:1465")]
+    (tls "mail-test.cubit.internal:1465")
+    (Scope.Secrets (Secret_Scope [Secret_Right.Delegate_Egress] "mail/acc-*"))
+    (Scope.Secrets (Secret_Scope [Secret_Right.Write_Only Secret_Right.Read] "mail/cache-key"))]
   outlets => [
     (Outlet "com.cubit-os.stdmetric" Element.Metric_Records)
     (Outlet "com.cubit-os.mail.events" Element.Text pages => 4)

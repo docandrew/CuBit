@@ -131,9 +131,11 @@ package CCL.Manifests.Model with SPARK_Mode => On is
    --  metrics.svc (MET-002): a series-name prefix (CuBit.Metric_Outlet's
    --  charset), or every series (empty path, spelled out as all /
    --  Scope_Place.Everything); Read_File is the only right.
-   type Access_Domain is (Filesystem_Domain, Config_Domain, Tls_Domain, Metrics_Domain);
+   type Access_Domain is
+     (Filesystem_Domain, Config_Domain, Tls_Domain, Metrics_Domain, Secrets_Domain);
    for Access_Domain use
-     (Filesystem_Domain => 0, Config_Domain => 1, Tls_Domain => 2, Metrics_Domain => 3);
+     (Filesystem_Domain => 0, Config_Domain => 1, Tls_Domain => 2, Metrics_Domain => 3,
+      Secrets_Domain => 4);
    type Zone_Isolation_Kind is (No_Isolation, Shielded_Web, Shielded_Offline);
    for Zone_Isolation_Kind use (No_Isolation => 0, Shielded_Web => 1, Shielded_Offline => 2);
    type Scope is record

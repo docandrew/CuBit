@@ -71,7 +71,12 @@
 # Metrics: the series a reader may read from metrics.svc (MET-002), read
 # only, by name prefix, (Scope.Metrics (Scope_Place.Under "desktop.")), or
 # all of them, (Scope.Metrics Scope_Place.Everything).
-(type Scope (variant (Filesystem Access_Scope) (Config Access_Scope) (TLS String) (Metrics Scope_Place)))
+# Secrets: manifest-declared secret scopes enforced by secrets.svc (SEC-029.1),
+# e.g. (Scope.Secrets (Secret_Scope [Secret_Right.Delegate_Egress] "mail/acc-*")).
+(type Secret_Right (enum Read Write_Only Delegate_Egress Admin))
+(type Secret_Scope (record (rights (List Secret_Right)) (pattern String)))
+(type Scope (variant (Filesystem Access_Scope) (Config Access_Scope) (TLS String)
+  (Metrics Scope_Place) (Secrets Secret_Scope)))
 # A program's inlets and outlets (docs/ccl-launch-parameters.md, "Inlets and
 # outlets, not stdio"): any number, each with a fully qualified name
 # (unix.stderr, com.cubit.stdlog), an element type, a signal kind and its

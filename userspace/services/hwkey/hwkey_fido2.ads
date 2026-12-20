@@ -76,4 +76,31 @@ package HWKey_FIDO2 with SPARK_Mode => Off is
       Retries_Left : out Unsigned_64;
       Status_Code  : out Unsigned_64);
 
+   --  SEC-029.4: Create a vault credential under rpId "cubit-vault" with CTAP2
+   --  hmac-secret enabled, then immediately derive the initial 32-byte HMAC
+   --  output for Salt. Wipes PIN token & assertion secrets on every exit path.
+   procedure Make_Vault_HMAC_Credential
+     (Send         : FIDO2.CTAPHID.Send_Report_Fn;
+      Recv         : FIDO2.CTAPHID.Recv_Report_Fn;
+      PIN          : String;
+      Salt         : P.Byte_32;
+      Cred_ID      : out P.Byte_256;
+      Cred_ID_Len  : out Natural;
+      HMAC_Out     : out P.Byte_32;
+      Retries_Left : out Unsigned_64;
+      Status_Code  : out Unsigned_64);
+
+   --  SEC-029.4: Derive 32-byte CTAP2 hmac-secret output for an enrolled vault
+   --  credential and 32-byte Salt (requires physical touch UP + PIN UV).
+   procedure Derive_HMAC_Secret
+     (Send         : FIDO2.CTAPHID.Send_Report_Fn;
+      Recv         : FIDO2.CTAPHID.Recv_Report_Fn;
+      PIN          : String;
+      Cred_ID      : P.Byte_256;
+      Cred_ID_Len  : Natural;
+      Salt         : P.Byte_32;
+      HMAC_Out     : out P.Byte_32;
+      Retries_Left : out Unsigned_64;
+      Status_Code  : out Unsigned_64);
+
 end HWKey_FIDO2;

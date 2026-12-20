@@ -20,6 +20,8 @@ library project User_Runtime_AArch64 extends "user_runtime.gpr" is
           Compiler'Default_Switches ("Ada") & ("-fno-tree-loop-distribute-patterns");
         for Switches ("cubit-string.adb") use
           Compiler'Default_Switches ("Ada") & ("-fno-tree-loop-distribute-patterns");
+        for Switches ("cubit-secure_zero.adb") use
+          Compiler'Default_Switches ("Ada") & ("-fno-tree-loop-distribute-patterns");
         for Switches ("s-traceb.adb") use
           Compiler'Default_Switches ("Ada") & ("-fno-optimize-sibling-calls");
     end Compiler;

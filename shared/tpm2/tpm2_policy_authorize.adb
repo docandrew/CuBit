@@ -7,16 +7,16 @@ with SPARKTLSCrypto.Ed25519;
 
 package body TPM2_Policy_Authorize with SPARK_Mode => On is
 
-   procedure Put_LE16 (Buf : in out Record_Buffer; Off : Natural; V : Unsigned_16)
-   with Pre => Off <= Record_Bytes - 2
+   procedure Put_LE16 (Buf : in out TPM2_Protocol.Byte_Array; Off : Natural; V : Unsigned_16)
+   with Pre => Buf'First = 0 and then Buf'Length >= 2 and then Off <= Buf'Length - 2
    is
    begin
       Buf (Off)     := Unsigned_8 (V and 16#FF#);
       Buf (Off + 1) := Unsigned_8 (Shift_Right (V, 8) and 16#FF#);
    end Put_LE16;
 
-   procedure Put_LE32 (Buf : in out Record_Buffer; Off : Natural; V : Unsigned_32)
-   with Pre => Off <= Record_Bytes - 4
+   procedure Put_LE32 (Buf : in out TPM2_Protocol.Byte_Array; Off : Natural; V : Unsigned_32)
+   with Pre => Buf'First = 0 and then Buf'Length >= 4 and then Off <= Buf'Length - 4
    is
    begin
       for I in 0 .. 3 loop
@@ -24,8 +24,8 @@ package body TPM2_Policy_Authorize with SPARK_Mode => On is
       end loop;
    end Put_LE32;
 
-   procedure Put_LE64 (Buf : in out Record_Buffer; Off : Natural; V : Unsigned_64)
-   with Pre => Off <= Record_Bytes - 8
+   procedure Put_LE64 (Buf : in out TPM2_Protocol.Byte_Array; Off : Natural; V : Unsigned_64)
+   with Pre => Buf'First = 0 and then Buf'Length >= 8 and then Off <= Buf'Length - 8
    is
    begin
       for I in 0 .. 7 loop
@@ -33,12 +33,12 @@ package body TPM2_Policy_Authorize with SPARK_Mode => On is
       end loop;
    end Put_LE64;
 
-   function Get_LE16 (Buf : Record_Buffer; Off : Natural) return Unsigned_16 is
+   function Get_LE16 (Buf : TPM2_Protocol.Byte_Array; Off : Natural) return Unsigned_16 is
      (Unsigned_16 (Buf (Off)) or Shift_Left (Unsigned_16 (Buf (Off + 1)), 8))
-   with Pre => Off <= Record_Bytes - 2;
+   with Pre => Buf'First = 0 and then Buf'Length >= 2 and then Off <= Buf'Length - 2;
 
-   function Get_LE32 (Buf : Record_Buffer; Off : Natural) return Unsigned_32
-   with Pre => Off <= Record_Bytes - 4
+   function Get_LE32 (Buf : TPM2_Protocol.Byte_Array; Off : Natural) return Unsigned_32
+   with Pre => Buf'First = 0 and then Buf'Length >= 4 and then Off <= Buf'Length - 4
    is
       V : Unsigned_32 := 0;
    begin
@@ -48,8 +48,8 @@ package body TPM2_Policy_Authorize with SPARK_Mode => On is
       return V;
    end Get_LE32;
 
-   function Get_LE64 (Buf : Record_Buffer; Off : Natural) return Unsigned_64
-   with Pre => Off <= Record_Bytes - 8
+   function Get_LE64 (Buf : TPM2_Protocol.Byte_Array; Off : Natural) return Unsigned_64
+   with Pre => Buf'First = 0 and then Buf'Length >= 8 and then Off <= Buf'Length - 8
    is
       V : Unsigned_64 := 0;
    begin
@@ -74,11 +74,13 @@ package body TPM2_Policy_Authorize with SPARK_Mode => On is
      (Rec : Policy_Approval_Record;
       Buf : out Record_Buffer)
    is
+      Alg_W : constant Unsigned_16 :=
+        (if Rec.Algorithm = Alg_ECDSA_P256 then Alg_ECDSA_P256 else Alg_Ed25519);
    begin
       Buf := [others => 0];
       Put_LE64 (Buf, 0, Approval_Magic);
       Put_LE16 (Buf, 8, Approval_Version);
-      Put_LE16 (Buf, 10, Alg_Ed25519);
+      Put_LE16 (Buf, 10, Alg_W);
       Put_LE32 (Buf, 12, Unsigned_32 (Rec.PCR));
       Put_LE32 (Buf, 16, Rec.Min_SVN);
       Put_LE32 (Buf, 20, 0);
@@ -106,7 +108,7 @@ package body TPM2_Policy_Authorize with SPARK_Mode => On is
       Rec := (others => <>);
       if Magic /= Approval_Magic
         or else Ver /= Approval_Version
-        or else Alg /= Alg_Ed25519
+        or else Alg not in Alg_Ed25519 | Alg_ECDSA_P256
         or else PCR_W > Unsigned_32 (TPM2_Protocol.Max_PCR_Index)
         or else Res_W /= 0
         or else KID = 0
@@ -115,6 +117,7 @@ package body TPM2_Policy_Authorize with SPARK_Mode => On is
       end if;
 
       Rec.Valid            := True;
+      Rec.Algorithm        := Alg;
       Rec.PCR              := TPM2_Protocol.PCR_Index (PCR_W);
       Rec.Min_SVN          := SVN_W;
       Rec.Authority_Key_ID := KID;
@@ -125,6 +128,63 @@ package body TPM2_Policy_Authorize with SPARK_Mode => On is
          Rec.Signature (SPARKNaCl.Index_64 (I)) := Buf (64 + I);
       end loop;
    end Decode_Approval;
+
+   procedure Encode_Approval_P384
+     (Rec : Policy_Approval_Record;
+      Buf : out Record_V2_Buffer)
+   is
+   begin
+      Buf := [others => 0];
+      Put_LE64 (Buf, 0, Approval_Magic);
+      Put_LE16 (Buf, 8, Approval_Version);
+      Put_LE16 (Buf, 10, Alg_ECDSA_P384);
+      Put_LE32 (Buf, 12, Unsigned_32 (Rec.PCR));
+      Put_LE32 (Buf, 16, Rec.Min_SVN);
+      Put_LE32 (Buf, 20, 0);
+      Put_LE64 (Buf, 24, Rec.Authority_Key_ID);
+      for I in 0 .. 31 loop
+         Buf (32 + I) := Rec.Approved_PCR11_SHA256 (I);
+      end loop;
+      for I in 0 .. 95 loop
+         Buf (64 + I) := Rec.Signature_P384 (SPARKNaCl.N32 (I));
+      end loop;
+   end Encode_Approval_P384;
+
+   procedure Decode_Approval_P384
+     (Buf : Record_V2_Buffer;
+      Rec : out Policy_Approval_Record)
+   is
+      Magic : constant Unsigned_64 := Get_LE64 (Buf, 0);
+      Ver   : constant Unsigned_16 := Get_LE16 (Buf, 8);
+      Alg   : constant Unsigned_16 := Get_LE16 (Buf, 10);
+      PCR_W : constant Unsigned_32 := Get_LE32 (Buf, 12);
+      SVN_W : constant Unsigned_32 := Get_LE32 (Buf, 16);
+      Res_W : constant Unsigned_32 := Get_LE32 (Buf, 20);
+      KID   : constant Unsigned_64 := Get_LE64 (Buf, 24);
+   begin
+      Rec := (others => <>);
+      if Magic /= Approval_Magic
+        or else Ver /= Approval_Version
+        or else Alg /= Alg_ECDSA_P384
+        or else PCR_W > Unsigned_32 (TPM2_Protocol.Max_PCR_Index)
+        or else Res_W /= 0
+        or else KID = 0
+      then
+         return;
+      end if;
+
+      Rec.Valid            := True;
+      Rec.Algorithm        := Alg_ECDSA_P384;
+      Rec.PCR              := TPM2_Protocol.PCR_Index (PCR_W);
+      Rec.Min_SVN          := SVN_W;
+      Rec.Authority_Key_ID := KID;
+      for I in 0 .. 31 loop
+         Rec.Approved_PCR11_SHA256 (I) := Buf (32 + I);
+      end loop;
+      for I in 0 .. 95 loop
+         Rec.Signature_P384 (SPARKNaCl.N32 (I)) := Buf (64 + I);
+      end loop;
+   end Decode_Approval_P384;
 
    procedure Build_Signing_Message
      (PCR                   : TPM2_Protocol.PCR_Index;

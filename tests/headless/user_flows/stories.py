@@ -640,6 +640,63 @@ def story_comp001_adversary_torture(sess: FlowSession):
     )
 
 
+def story_secrets_manager(sess: FlowSession):
+    """Story (SEC-029.3 / SEC-029.4): Launch Secrets (secrets.app) on live CuBit
+    desktop and exercise all 3 tabs (Saved Secrets, Sign-In & Hardware with TPM
+    anti-rollback strip, Zone Locks & Backup), the Unlock modal (Passphrase /
+    Recovery / Security Key / TPM factors), and Technical Details [D].
+    """
+    win = sess.launch_app('Secrets')
+    time.sleep(0.8)
+
+    # 1. Tab 1: Saved Secrets (default view)
+    f_tab1 = sess.capture_screen('secrets-tab1-saved')
+    body_rect = (win.x + 236, win.y + TITLEBAR_H + 40, win.w - 252, win.h - TITLEBAR_H - 72)
+    tab1_colors = sess.assert_region_not_blank(
+        f_tab1, body_rect, 'Secrets Tab 1 (Saved Secrets)', min_colors=10
+    )
+
+    # Tab strip geometry on 944x664 window (win.x=80, win.y=64):
+    # Tabs span x=324..964 (3 equal tabs, width ~213 each), y=224..250 -> win.y + 174
+    tab_y = win.y + 174
+    tab2_x = win.x + 565
+    tab3_x = win.x + 779
+
+    # 2. Tab 2: Sign-In & Hardware (3D machined cards + TPM anti-rollback strip)
+    sess.click(tab2_x, tab_y)
+    time.sleep(0.5)
+    f_tab2 = sess.capture_screen('secrets-tab2-signin-hw')
+    sess.assert_region_changed(f_tab1, f_tab2, body_rect, 'Switch to Sign-In & Hardware tab')
+
+    # 3. Tab 3: Zone Locks & Backup
+    sess.click(tab3_x, tab_y)
+    time.sleep(0.5)
+    f_tab3 = sess.capture_screen('secrets-tab3-zones-backup')
+    sess.assert_region_changed(f_tab2, f_tab3, body_rect, 'Switch to Zone Locks & Backup tab')
+
+    # 4. Select Personal Safe (Locked) in sidebar -> open Unlock modal (key 'u')
+    sess.click(win.x + 110, win.y + 135)
+    time.sleep(0.4)
+    sess.key('u')
+    time.sleep(0.5)
+    f_unlock = sess.capture_screen('secrets-modal-unlock')
+    sess.assert_region_changed(f_tab3, f_unlock, body_rect, 'Open Unlock modal')
+    sess.key('esc')
+    time.sleep(0.4)
+
+    # 5. Technical Details modal (key 'd' -> FIPS 140-3 CBVT v2 & service status)
+    sess.key('d')
+    time.sleep(0.5)
+    f_details = sess.capture_screen('secrets-modal-details')
+    sess.assert_region_changed(f_tab3, f_details, body_rect, 'Open Technical Details modal')
+    sess.key('esc')
+    time.sleep(0.4)
+
+    sess.close_window(win)
+    sess.verify_desktop_responsive('after secrets_manager')
+    sess.note(f'PASS story secrets_manager (tab1_colors={tab1_colors})')
+
+
 # Default stories exercise apps exposed in system.ccl's Apps menu.
 DEFAULT_STORIES = [
     ('on_demand_weather', story_on_demand_weather),
@@ -656,6 +713,7 @@ OPTIONAL_STORIES = [
     ('comp001_adversary_torture', story_comp001_adversary_torture),
     ('amp_resize', story_amp_resize),
     ('screenshot_capture', story_screenshot_capture),
+    ('secrets_manager', story_secrets_manager),
 ]
 
 ALL_STORIES = DEFAULT_STORIES + OPTIONAL_STORIES

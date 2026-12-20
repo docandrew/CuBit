@@ -74,11 +74,12 @@ package Mail_Model is
       SMTP_Host    : String (1 .. 64) := [others => ' '];
       SMTP_Len     : Natural range 0 .. 64 := 0;
       SMTP_Port    : Port_Number := 465;
-      Secret_Key   : String (1 .. 64) := [others => ' '];
-      Secret_Len   : Natural range 0 .. 64 := 0;
-      --  In-memory session credential only (never serialized plaintext to disk).
-      Password     : String (1 .. 128) := [others => ' '];
-      Pass_Len     : Natural range 0 .. 128 := 0;
+      Secret_Key        : String (1 .. 64) := [others => ' '];
+      Secret_Len        : Natural range 0 .. 64 := 0;
+      --  SEC-029.2: mail.app NEVER holds account password plaintext in RAM.
+      --  Credentials are enrolled directly in secrets.svc via secrets.app and
+      --  authenticated via push-only Delegate_Egress to tls.svc.
+      Password_Enrolled : Boolean := False;
       Protocol     : String (1 .. 8) := [others => ' '];
       Proto_Len    : Natural range 0 .. 8 := 0;
       Connected    : Boolean := False;
@@ -201,8 +202,7 @@ package Mail_Model is
      (Preset    : Provider_Preset;
       IMAP_Host : out String; IMAP_Len : out Natural; IMAP_Port : out Port_Number;
       SMTP_Host : out String; SMTP_Len : out Natural; SMTP_Port : out Port_Number;
-      Def_User  : out String; User_Len : out Natural;
-      Def_Pass  : out String; Pass_Len : out Natural);
+      Def_User  : out String; User_Len : out Natural);
 
    procedure Add_Or_Update_Account
      (M            : in out App_State;
@@ -214,13 +214,11 @@ package Mail_Model is
       IMAP_Port    : Port_Number;
       SMTP_Host    : String;
       SMTP_Port    : Port_Number;
-      Password     : String;
       Slot_Out     : out Account_Count_Type;
       OK           : out Boolean);
 
    procedure Remove_Account (M : in out App_State; Idx : Account_Index);
-   procedure Set_Account_Password (M : in out App_State; Idx : Account_Index; Password : String);
-   procedure Wipe_Passwords (M : in out App_State);
+   procedure Set_Password_Enrolled (M : in out App_State; Idx : Account_Index; Enrolled : Boolean);
 
    procedure Select_Mailbox (M : in out App_State; Box : Mailbox_Kind);
    procedure Select_Thread (M : in out App_State; Idx : Email_Index);

@@ -469,4 +469,83 @@ is
       Sig_Len := V_Len;
    end Sign;
 
+   procedure Key_Agreement_ECDH
+     (Transmit   : Transmit_Fn;
+      S          : Slot;
+      Alg        : Algorithm;
+      Peer_Pub   : Bytes;
+      Shared     : out Bytes;
+      Shared_Len : out Index;
+      Result     : out Status)
+   is
+      use type Interfaces.Unsigned_16;
+      Expected_Len : constant Index := (if Alg = ECC_P256 then 32 else 48);
+      P_Len        : constant Index := Peer_Pub'Length;  --  65 or 97 (< 128)
+      --  7C L { 82 00 (response requested)  85 L Peer_Pub (exponential) }
+      Inner_Len    : constant Index := 2 + 2 + P_Len;    --  69 or 101 (< 128)
+      Req          : Bytes (0 .. 127) := [others => 0];
+      Req_Len      : Index := 0;
+      Data         : Bytes (0 .. 255) := [others => 0];
+      Data_Len     : Index := 0;
+      SW1, SW2     : Byte;
+      Tag          : Interfaces.Unsigned_16;
+      V_Pos, V_Len : Index;
+      OK           : Boolean;
+
+      procedure Scrub_Local is
+      begin
+         pragma Warnings (GNATprove, Off, "unused assignment",
+                          Reason => "scrub of ECDH APDU/response buffers; kept by Inspection_Point");
+         Data := [others => 0];
+         Req  := [others => 0];
+         pragma Warnings (GNATprove, On, "unused assignment");
+         pragma Inspection_Point (Data, Req);
+      end Scrub_Local;
+   begin
+      Shared     := [others => 0];
+      Shared_Len := 0;
+
+      Req (0) := 16#7C#;
+      Req (1) := Byte (Inner_Len);
+      Req (2) := 16#82#;
+      Req (3) := 16#00#;
+      Req (4) := 16#85#;
+      Req (5) := Byte (P_Len);
+      for I in Index range 0 .. P_Len - 1 loop
+         pragma Loop_Invariant (I < P_Len);
+         Req (6 + I) := Peer_Pub (I);
+      end loop;
+      Req_Len := 6 + P_Len;
+
+      --  00 87 alg slot : GENERAL AUTHENTICATE (ECDH key agreement).
+      Exchange (Transmit, 16#00#, 16#87#, Alg_Byte (Alg), Slot_Byte (S),
+                Req (0 .. Req_Len - 1), Data, Data_Len, SW1, SW2, Result);
+      if Result /= Success then
+         Scrub_Local;
+         return;
+      end if;
+
+      --  7C L { 82 L shared_secret_x }
+      Parse_TLV (Data, Data_Len, 0, Tag, V_Pos, V_Len, OK);
+      if not OK or else Tag /= 16#7C# then
+         Result := Malformed_Response;
+         Scrub_Local;
+         return;
+      end if;
+      declare
+         Inner_End : constant Index := V_Pos + V_Len;
+      begin
+         Parse_TLV (Data, Inner_End, V_Pos, Tag, V_Pos, V_Len, OK);
+      end;
+      if not OK or else Tag /= 16#82# or else V_Len /= Expected_Len then
+         Result := Malformed_Response;
+         Scrub_Local;
+         return;
+      end if;
+
+      Shared (0 .. Expected_Len - 1) := Data (V_Pos .. V_Pos + Expected_Len - 1);
+      Shared_Len := Expected_Len;
+      Scrub_Local;
+   end Key_Agreement_ECDH;
+
 end PIV;

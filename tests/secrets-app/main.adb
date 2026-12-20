@@ -25,27 +25,42 @@ procedure Main is
       end if;
    end Check;
 
-   procedure Put_Entry
-     (Page   : in out Byte_Page;
-      Pos    : in out Natural;
-      Name   : String;
-      Holder : Unsigned_64;
-      Flags  : Unsigned_8)
+   procedure Put_Entry_V2
+     (Page       : in out Byte_Page;
+      Pos        : in out Natural;
+      Name       : String;
+      Holder_ID  : String;
+      Flags      : Unsigned_8;
+      Peer       : String := "";
+      Port       : Unsigned_16 := 0)
    is
+      TCnt : constant Unsigned_8 := (if Peer'Length > 0 and then Port > 0 then 1 else 0);
    begin
-      Page (Pos) := Unsigned_8 (Name'Length);
-      Pos := Pos + 1;
-      for K in 0 .. 7 loop
-         Page (Pos + K) := Unsigned_8 (Shift_Right (Holder, K * 8) and 16#FF#);
-      end loop;
-      Pos := Pos + 8;
-      Page (Pos) := Flags;
-      Pos := Pos + 1;
+      Page (Pos)     := Unsigned_8 (Name'Length);
+      Page (Pos + 1) := Unsigned_8 (Holder_ID'Length);
+      Page (Pos + 2) := Flags;
+      Page (Pos + 3) := TCnt;
+      Pos := Pos + 4;
       for C of Name loop
-         Page (Pos) := Character'Pos (C);
-         Pos := Pos + 1;
+         Page (Pos) := Character'Pos (C); Pos := Pos + 1;
       end loop;
-   end Put_Entry;
+      for C of Holder_ID loop
+         Page (Pos) := Character'Pos (C); Pos := Pos + 1;
+      end loop;
+      if TCnt = 1 then
+         Page (Pos)     := 23; --  tls.svc role
+         Page (Pos + 1) := 0;
+         Page (Pos + 2) := 0;
+         Page (Pos + 3) := 0;
+         Page (Pos + 4) := Unsigned_8 (Port and 16#FF#);
+         Page (Pos + 5) := Unsigned_8 (Shift_Right (Port, 8) and 16#FF#);
+         Page (Pos + 6) := Unsigned_8 (Peer'Length);
+         Pos := Pos + 7;
+         for C of Peer loop
+            Page (Pos) := Character'Pos (C); Pos := Pos + 1;
+         end loop;
+      end if;
+   end Put_Entry_V2;
 
 begin
    --  1. Enrolled slot accounting & bit helpers.
@@ -59,37 +74,41 @@ begin
    Check (Has_Slot (Slot_Bit_Recovery_Key, Slot_Bit_Recovery_Key), "Has_Slot true for set bit");
    Check (not Has_Slot (Slot_Bit_Recovery_Key, Slot_Bit_Hardware_Key), "Has_Slot false for unset bit");
 
-   --  2. Write-only List_Metadata_Operation page decoding.
+   --  2. Write-only List_Metadata_Operation v2 page decoding (SEC-029.3).
    declare
       Page    : Byte_Page := [others => 0];
-      Pos     : Natural := 2;
+      Pos     : Natural := 4;
       Entries : Secret_Entry_Array;
       Count   : Entry_Count;
       OK      : Boolean;
    begin
-      Page (0) := 2;
-      Page (1) := 0;
-      Put_Entry (Page, Pos, "wifi/home-5g", 33, 0);
-      Put_Entry (Page, Pos, "api/anthropic", 37, 1);
+      Page (0) := 16#02#;
+      Page (1) := 16#CB#;
+      Page (2) := 2;
+      Page (3) := 0;
+      Put_Entry_V2 (Page, Pos, "mail/acc-1", "com.cubit-os.mail", 0, "imap.fastmail.com", 993);
+      Put_Entry_V2 (Page, Pos, "api/anthropic", "com.cubit.llm", 1);
       Decode_Metadata_Page (Page, Pos, Entries, Count, OK);
-      Check (OK and then Count = 2, "Decode_Metadata_Page parses 2 valid entries");
-      Check (Entries (1).Name (1 .. Entries (1).Name_Len) = "wifi/home-5g"
-             and then Entries (1).Holder_Role = 33
+      Check (OK and then Count = 2, "Decode_Metadata_Page parses 2 valid v2 entries");
+      Check (Entries (1).Name (1 .. Entries (1).Name_Len) = "mail/acc-1"
+             and then Entries (1).Holder_ID (1 .. Entries (1).Holder_Len) = "com.cubit-os.mail"
+             and then Entries (1).Target_Count = 1
+             and then Entries (1).Targets_Summary (1 .. Entries (1).Summary_Len) = "imap.fastmail.com:993"
              and then not Entries (1).Use_Revoked,
-             "Entry 1 matches wifi/home-5g held by role 33");
+             "Entry 1 decodes mail/acc-1 held by com.cubit-os.mail pinned to imap.fastmail.com:993");
       Check (Entries (2).Name (1 .. Entries (2).Name_Len) = "api/anthropic"
-             and then Entries (2).Holder_Role = 37
+             and then Entries (2).Holder_ID (1 .. Entries (2).Holder_Len) = "com.cubit.llm"
              and then Entries (2).Use_Revoked,
-             "Entry 2 matches api/anthropic held by role 37 (revoked)");
+             "Entry 2 decodes api/anthropic held by com.cubit.llm (revoked)");
 
       --  Truncated buffer fails cleanly with Count = 0.
       Decode_Metadata_Page (Page, Pos - 3, Entries, Count, OK);
       Check (not OK and then Count = 0, "Truncated metadata page rejected safely");
 
       --  Empty list (0 entries) succeeds cleanly.
-      Page (0) := 0;
-      Page (1) := 0;
-      Decode_Metadata_Page (Page, 2, Entries, Count, OK);
+      Page (2) := 0;
+      Page (3) := 0;
+      Decode_Metadata_Page (Page, 4, Entries, Count, OK);
       Check (OK and then Count = 0, "Empty metadata page decodes to 0 entries");
    end;
 
@@ -134,6 +153,17 @@ begin
 
    Check (Format_Natural (0) = "0" and then Format_Natural (600_000) = "600000", "Format_Natural");
    Check (Scale_RGB (16#2563EB#, 115, 100) <= 16#FFFFFF#, "Scale_RGB stays in 24-bit bounds");
+
+   --  5. Passphrase strength indicator (SEC-029.6 Wave 5).
+   Check (Evaluate_Passphrase_Strength ("short") = Pass_Too_Short,
+          "Passphrase < 8 chars is Pass_Too_Short");
+   Check (Evaluate_Passphrase_Strength ("abcdefgh") = Pass_Weak,
+          "8-char lowercase passphrase is Pass_Weak");
+   Check (Evaluate_Passphrase_Strength ("Secret2026") = Pass_Fair,
+          "10-char mixed passphrase is Pass_Fair");
+   Check (Evaluate_Passphrase_Strength ("CuBit-Vault!2026") = Pass_Strong,
+          "16-char multi-class passphrase is Pass_Strong");
+   Check (Strength_Label (Pass_Strong)'Length > 0, "Strength_Label returns human text");
 
    Ada.Text_IO.Put_Line
      ("secrets-app:" & Natural'Image (Checks) & " checks," & Natural'Image (Failures) & " failed");

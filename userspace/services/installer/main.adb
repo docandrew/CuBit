@@ -156,6 +156,49 @@ procedure Main is
       Answer (From, Reply_OK, [Encoded (0), Encoded (1), Encoded (2), Encoded (3)], Status_Words'Length);
    end Handle_Status;
 
+   procedure Handle_Seed_Vault (From : Process_ID; Request : Message) is
+      Len   : constant Unsigned_64 := Request.words (0);
+      Where : System.Address;
+      Valid : Boolean;
+      Mem   : CuBit.Handles.Memory_Objects.Memory;
+   begin
+      if Len = 0 then
+         declare
+            Empty : constant Byte_Array (1 .. 0) := [];
+         begin
+            Installs.Set_Vault_Seed (Empty);
+         end;
+         Answer (From, Reply_OK, [0, 0, 0, 0], 1);
+         return;
+      end if;
+      if Len < 128 or else Len > Page_Bytes then
+         Answer (From, Reply_Error, [0, 0, 0, 0], 1);
+         return;
+      end if;
+      Borrow (From, False, Where, Valid, Mem);
+      if not Valid then
+         Answer (From, Reply_Error, [0, 0, 0, 0], 1);
+         return;
+      end if;
+      declare
+         Src : constant Byte_Array (1 .. Natural (Len)) with Import, Address => Where;
+         Copy : constant Byte_Array (1 .. Natural (Len)) := Src;
+      begin
+         Give_Back (Mem);
+         --  Sanity-check CBVT v2 magic ("CBVT", ver 2) before staging opaque ciphertext.
+         if Copy (1) /= Character'Pos ('C') or else Copy (2) /= Character'Pos ('B')
+           or else Copy (3) /= Character'Pos ('V') or else Copy (4) /= Character'Pos ('T')
+           or else Copy (5) /= 2
+         then
+            Answer (From, Reply_Error, [0, 0, 0, 0], 1);
+            return;
+         end if;
+         Installs.Set_Vault_Seed (Copy);
+         Log ("staged opaque CBVT v2 Tier_Vault seed (" & Natural'Image (Natural (Len)) & " bytes)");
+         Answer (From, Reply_OK, [Len, 0, 0, 0], 1);
+      end;
+   end Handle_Seed_Vault;
+
    procedure Dispatch (From : Process_ID; Request : Message) is
    begin
       if Request.tag.length /= Request_Words then
@@ -168,6 +211,12 @@ procedure Main is
          Answer (From, Reply_OK, [Unsigned_64 (Start_Result'Enum_Rep (Busy)), 0, 0, 0], 1);
       elsif Request.tag.label = Disk_Info then
          Handle_Disk_Info (From, Request);
+      elsif Request.tag.label = Seed_Vault then
+         if Installs.Running then
+            Answer (From, Reply_Busy, [0, 0, 0, 0], 1);
+         else
+            Handle_Seed_Vault (From, Request);
+         end if;
       elsif Request.tag.label = Install then
          Handle_Install (From, Request);
       else

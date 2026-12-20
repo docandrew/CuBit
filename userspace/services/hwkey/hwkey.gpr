@@ -62,7 +62,8 @@ project HWKey is
 
    package Compiler is
       for Default_Switches ("Ada") use
-        ("-O2", "-gnat2022", "-fstack-usage") &
+        ("-O2", "-gnat2022", "-fstack-usage",
+         "-fzero-call-used-regs=used", "-fstrub=all") &
         CuBit_Arch.Compiler_Switches & ("-fno-tree-vrp");
    end Compiler;
 

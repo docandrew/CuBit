@@ -84,6 +84,8 @@ with CuBit.Installer_Protocol;
 with CuBit.TLS_Protocol;
 with CuBit.Llm_Protocol;
 with CuBit.Secrets_Protocol;
+with CuBit.Secret_Egress_Protocol;
+with CuBit.TPM_Protocol;
 with CuBit.Snapshot_Protocol;
 with CuBit.File_Picker_Protocol;
 with CuBit.TLS_Scopes;
@@ -354,6 +356,9 @@ procedure main is
    --  in metrics.svc (CuBit.Metric_Protocol.Set_Scopes), as TLS scopes in
    --  tls.svc.
    SERVICE_METRICS : constant Unsigned_8 := CuBit.Launch_Authority.Metrics_Service;
+   --  A secrets scope (SEC-029.1): secret-name pattern & rights installed in
+   --  secrets.svc (CuBit.Secrets_Protocol.Set_Process_Identity_Operation).
+   SERVICE_SECRETS : constant Unsigned_8 := CuBit.Launch_Authority.Secrets_Service;
 
    --  The launch buffer. Its first INITIAL_BUF_PAGES are the exchange pages
    --  lent for as long as procmgr runs (paths and delegated scopes to the
@@ -400,6 +405,11 @@ procedure main is
    Metrics_Policy_PID : Process_ID := No_Process;
    Metrics_Scope_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    Metrics_Policy_Ready : Boolean := False;
+   --  The same for secrets.svc's package-identity & Scope.Secrets policy (SEC-029.1).
+   Secrets_Policy : CuBit.Handles.Endpoint := H.No_Endpoint;
+   Secrets_Policy_PID : Process_ID := No_Process;
+   Secrets_Scope_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+   Secrets_Policy_Ready : Boolean := False;
 
    --  OP_LAUNCH: the validated launch block of the request being served
    --  (procmgr's own copy, never the requester's grant), installed into
@@ -756,6 +766,7 @@ procedure main is
    package PO renames CuBit.Process_Observer;
    type Process_Record is record
       Valid : Boolean := False;
+      PID : Process_ID := No_Process;
       Identity : String (1 .. PO.Identity_Bytes) := [others => ' '];
       Identity_Length : Natural range 0 .. PO.Identity_Bytes := 0;
       --  The app's name for people from the same signed section (UI-061,
@@ -948,7 +959,7 @@ procedure main is
       I : constant Records.Index := Records.Ensure (pid);
    begin
       if I = 0 then return; end if;
-      Records.Values (I) := (Valid => True, Identity => [others => ' '], Identity_Length => Length,
+      Records.Values (I) := (Valid => True, PID => pid, Identity => [others => ' '], Identity_Length => Length,
                              App_Name => [others => ' '], App_Name_Length => Name_Length,
                              Launcher => launcher, Started => CuBit.Monotonic.Milliseconds,
                              Control => Control, Mailbox => Mailbox, Resumed => False, Held => False,
@@ -3178,6 +3189,9 @@ procedure main is
       elsif Role = Unsigned_64 (Domain_Policy.Role_Models) then
          --  Typed model broker & pure-Ada neural engine (models.svc), System-domain startup only.
          return systemStartup and then Identity = "com.cubit.models";
+      elsif Role = CuBit.TPM_Protocol.Service_Role then
+         --  SEC-029.4: Ring-3 TPM 2.0 sealing & NV anti-rollback driver.
+         return Identity = "com.cubit-os.tpm";
       end if;
       return False;
    end registrationAllowed;
@@ -3299,6 +3313,123 @@ procedure main is
       end if;
       return Metrics_Policy_Ready;
    end ensureMetricsPolicy;
+
+   ---------------------------------------------------------------------------
+   --  ensureSecretsPolicy: kernel-badged Policy_Tag endpoint to secrets.svc
+   --  for attested signed package identities and Scope.Secrets (SEC-029.1).
+   ---------------------------------------------------------------------------
+   function ensureSecretsPolicy return Boolean is
+      Sec_PID : constant Process_ID :=
+        Registered_Driver (CuBit.Secrets_Protocol.Service_Role);
+      Service : CuBit.Handles.Endpoint;
+   begin
+      if Secrets_Policy_Ready then
+         if Sec_PID = Secrets_Policy_PID then
+            return True;
+         end if;
+         if Valid (Secrets_Policy) then
+            declare
+               Ignore_Close : constant HIPC.Close_Result := HIPC.Close (Secrets_Policy);
+               pragma Unreferenced (Ignore_Close);
+            begin
+               Secrets_Policy := H.No_Endpoint;
+            end;
+         end if;
+         Secrets_Policy_Ready := False;
+         Secrets_Policy_PID := No_Process;
+      end if;
+      if Sec_PID = No_Process then
+         return False;
+      end if;
+      Service := mailboxOf (Sec_PID);
+      if Valid (Service) and then not Valid (Secrets_Policy) then
+         Secrets_Policy := HC.Derive
+           (Badged (Service, H.Read_Write, CuBit.Secrets_Protocol.Policy_Tag));
+      end if;
+      if not Valid (Secrets_Policy) then
+         debugPrint ("procmgr: secrets policy endpoint unavailable" & LF);
+         return False;
+      end if;
+      if not CuBit.Memory_Loans.Ready (Secrets_Scope_Buf) then
+         CuBit.Memory_Loans.Create_Mapped (1, Secrets_Scope_Buf, Secrets_Policy_Ready);
+      else
+         Secrets_Policy_Ready := True;
+      end if;
+      if Secrets_Policy_Ready then
+         Secrets_Policy_PID := Sec_PID;
+      else
+         debugPrint ("procmgr: secrets policy buffer allocation failed" & LF);
+      end if;
+      return Secrets_Policy_Ready;
+   end ensureSecretsPolicy;
+
+   procedure Push_Process_Secrets_Identity
+     (PID    : Process_ID;
+      Domain : Domain_Identities.Domain_Identity;
+      Pkg_ID : String)
+   is
+      LIdx : constant Natural := launchIndex (PID);
+      Sc_Cnt : Natural := 0;
+      Msg : Message := NULL_MESSAGE;
+      Tag : MessageTag;
+   begin
+      if PID = No_Process
+        or else Pkg_ID'Length not in 1 .. CuBit.Secrets_Protocol.Maximum_Identity_Bytes
+        or else not CuBit.Secrets_Protocol.Valid_Identity (Pkg_ID)
+        or else not ensureSecretsPolicy
+      then
+         return;
+      end if;
+      declare
+         Page : array (0 .. 4_095) of Unsigned_8
+           with Import, Address => Secrets_Scope_Buf.Base;
+      begin
+         Page := [others => 0];
+         for I in 0 .. Pkg_ID'Length - 1 loop
+            Page (I) := Unsigned_8 (Character'Pos (Pkg_ID (Pkg_ID'First + I)));
+         end loop;
+         if LIdx /= 0 then
+            declare
+               Held : Launch_State renames Launches.Values (LIdx);
+            begin
+               for H_I in 1 .. Held.Scope_Count loop
+                  if Held.Scopes (H_I).Service = SERVICE_SECRETS
+                    and then Sc_Cnt < CuBit.Secrets_Protocol.Maximum_Scopes_Per_Process
+                    and then Held.Scopes (H_I).Length in 1 .. CuBit.Secrets_Protocol.Maximum_Name_Bytes
+                  then
+                     declare
+                        Base : constant Natural :=
+                          CuBit.Secrets_Protocol.Policy_Identity_Bytes
+                          + Sc_Cnt * CuBit.Secrets_Protocol.Policy_Scope_Entry_Bytes;
+                     begin
+                        Page (Base) := Held.Scopes (H_I).Rights;
+                        Page (Base + 1) := Unsigned_8 (Held.Scopes (H_I).Length);
+                        for K in 0 .. Held.Scopes (H_I).Length - 1 loop
+                           Page (Base + 8 + K) :=
+                             Unsigned_8 (Character'Pos (Held.Scopes (H_I).Prefix (1 + K)));
+                        end loop;
+                        Sc_Cnt := Sc_Cnt + 1;
+                     end;
+                  end if;
+               end loop;
+            end;
+         end if;
+         Msg.tag :=
+           (label => CuBit.Secrets_Protocol.Set_Process_Identity_Operation,
+            length => 4, protocol => 0, ipc => <>, reserved => 0);
+         Msg.words :=
+           [To_Word (PID),
+            Domain_Identities.To_Word (Domain),
+            Unsigned_64 (Pkg_ID'Length),
+            Unsigned_64 (Sc_Cnt)];
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Secrets_Policy, Msg, Secrets_Scope_Buf, Writable => False,
+            Deadline => Deadline_After (500));
+         if Tag.label /= REPLY_OK then
+            debugPrint ("procmgr: secrets identity/scope install rejected for " & Pkg_ID & LF);
+         end if;
+      end;
+   end Push_Process_Secrets_Identity;
 
    ---------------------------------------------------------------------------
    --  Delegated places (CuBit.Launch_Grants): how many the launch carries,
@@ -4153,7 +4284,7 @@ procedure main is
                               goto No_Access_Policy;
                            end if;
                            if locals (j).service not in
-                             SERVICE_FS | SERVICE_CONFIG | SERVICE_TLS | SERVICE_METRICS
+                             SERVICE_FS | SERVICE_CONFIG | SERVICE_TLS | SERVICE_METRICS | SERVICE_SECRETS
                            then
                               goto No_Access_Policy;
                            end if;
@@ -4201,6 +4332,14 @@ procedure main is
                                     goto No_Access_Policy;
                                  end if;
                               end;
+                           end if;
+                           if locals (j).service = SERVICE_SECRETS and then
+                             (locals (j).rights = 0
+                              or else (locals (j).rights and not CuBit.Secrets_Protocol.Valid_Rights_Mask) /= 0
+                              or else not CuBit.Secrets_Protocol.Valid_Scope_Pattern
+                                            (locals (j).prefix (1 .. pLen)))
+                           then
+                              goto No_Access_Policy;
                            end if;
                         end loop;
 
@@ -5122,6 +5261,19 @@ procedure main is
                end;
             end if;
          end loop;
+         if ensureSecretsPolicy then
+            declare
+               Sec_Clean : Message := NULL_MESSAGE;
+               Ignore_S  : MessageTag;
+               pragma Unreferenced (Ignore_S);
+            begin
+               Sec_Clean.tag :=
+                 (label => CuBit.Secrets_Protocol.Revoke_Process_Operation,
+                  length => 1, protocol => 0, ipc => <>, reserved => 0);
+               Sec_Clean.words (0) := To_Word (newPID);
+               Ignore_S := capCall (Secrets_Policy, Sec_Clean, Deadline_After (200));
+            end;
+         end if;
          Stop_Suspended_Child;
       end Discard_Authorized_Child;
 
@@ -5404,6 +5556,24 @@ procedure main is
            and then pkgIdLen > 0
            and then (pkgId (1 .. pkgIdLen) = "com.cubit.desktop"
                      or else pkgId (1 .. pkgIdLen) = "com.cubit.ccl-build");
+         Admin_Secrets : constant Boolean :=
+           Role = CuBit.Secrets_Protocol.Service_Role
+           and then pkgIdLen > 0
+           and then (pkgId (1 .. pkgIdLen) = "com.cubit.secrets-app"
+                     or else pkgId (1 .. pkgIdLen) = "com.cubit.installer"
+                     or else pkgId (1 .. pkgIdLen) = "com.cubit.install");
+         Secret_Egress_TLS : constant Boolean :=
+           Role = CuBit.TLS_Protocol.Service_Role
+           and then pkgIdLen > 0
+           and then pkgId (1 .. pkgIdLen) = "com.cubit.secrets";
+         TPM_Vault_Caller : constant Boolean :=
+           Role = CuBit.TPM_Protocol.Service_Role
+           and then pkgIdLen > 0
+           and then pkgId (1 .. pkgIdLen) = "com.cubit.secrets";
+         HWKey_Vault_Caller : constant Boolean :=
+           Role = 54
+           and then pkgIdLen > 0
+           and then pkgId (1 .. pkgIdLen) = "com.cubit.secrets";
          --  The role whose service answers this one.
          Provider_Role : constant Unsigned_64 := Provider_Role_Of (Role);
          Kept : constant H.Rights := Manifest_Rights (Unsigned_64 (R.Rights));
@@ -5577,6 +5747,12 @@ procedure main is
             Issued_Tag := CuBit.Clock_Control.Authority_Tag;
          elsif isDiskInstall then
             Issued_Tag := CuBit.Disk_Install.Authority_Tag;
+         elsif Secret_Egress_TLS and then Issued_Tag = 0 then
+            Issued_Tag := CuBit.Secret_Egress_Protocol.Secret_Egress_Tag;
+         elsif TPM_Vault_Caller and then Issued_Tag = 0 then
+            Issued_Tag := CuBit.TPM_Protocol.TPM_Vault_Tag;
+         elsif HWKey_Vault_Caller and then Issued_Tag = 0 then
+            Issued_Tag := 16#4857_564B#;  --  HWKey_Protocol.HWKey_Vault_Tag
          elsif (isLogObserver or isLogPublisher or isLogControl)
            and then Next_Log_Issuance /= 0
          then
@@ -5682,6 +5858,8 @@ procedure main is
          end if;
          if Builder_Secrets and then Issued_Tag = 0 then
             Issued_Tag := CuBit.Secrets_Protocol.Builder_Authority_Tag;
+         elsif Admin_Secrets and then Issued_Tag = 0 then
+            Issued_Tag := CuBit.Secrets_Protocol.Secrets_Admin_Tag;
          end if;
          Install ((if Issued_Tag /= 0 then Badged (Service, Kept, Issued_Tag)
                    else Copy (Service, Kept)), Handle, Outcome);
@@ -7755,6 +7933,23 @@ procedure main is
                end if;
             end;
          end if;
+         --  SEC-029.1: Reset secrets.svc identity/scopes before resuming child.
+         if ensureSecretsPolicy then
+            declare
+               Sec_Reset : Message := NULL_MESSAGE;
+            begin
+               Sec_Reset.tag :=
+                 (label => CuBit.Secrets_Protocol.Revoke_Process_Operation, length => 1,
+                  protocol => 0, ipc => <>, reserved => 0);
+               Sec_Reset.words (0) := To_Word (newPID);
+               resetTag := capCall (Secrets_Policy, Sec_Reset, Deadline_After (500));
+               if resetTag.label /= REPLY_OK then
+                  debugPrint ("procmgr: secrets policy reset failed" & LF);
+                  Stop_Suspended_Child;
+                  return No_Process;
+               end if;
+            end;
+         end if;
       end;
 
       --  Parse .cubit.access and install only its validated scopes.
@@ -7781,6 +7976,10 @@ procedure main is
                else LA.Capability_Denied);
             Discard_Authorized_Child;
             return No_Process;
+         end if;
+         if pkgIdLen > 0 then
+            Push_Process_Secrets_Identity
+              (newPID, Target_Domain, pkgId (1 .. pkgIdLen));
          end if;
       end;
 
@@ -8838,6 +9037,8 @@ procedure main is
         or else Is_Identity ("com.cubit.secrets")
         or else Target = Registrants (54)
         or else Is_Identity ("com.cubit.hwkey")
+        or else Target = Registrants (CuBit.TPM_Protocol.Service_Role)
+        or else Is_Identity ("com.cubit-os.tpm")
       then
          return HA.Secrets_Service;
       elsif Target = Registrants (DRIVER_DESKTOP) or else Is_Identity ("com.cubit.desktop") then
@@ -15693,6 +15894,22 @@ procedure main is
               (Domains_State.Slots (I).Identity, Domains_State.Slots (I).Spec);
          end if;
       end loop;
+      --  SEC-029.1: Replay attested package identities and held Scope.Secrets
+      --  for all active processes spawned before secrets.svc registered.
+      if ensureSecretsPolicy then
+         for Slot in Records.Values'Range loop
+            if Records.Values (Slot).Valid
+              and then Records.Values (Slot).PID /= No_Process
+              and then Records.Values (Slot).Identity_Length > 0
+            then
+               Push_Process_Secrets_Identity
+                 (Records.Values (Slot).PID,
+                  Records.Values (Slot).Domain,
+                  Records.Values (Slot).Identity
+                    (1 .. Records.Values (Slot).Identity_Length));
+            end if;
+         end loop;
+      end if;
       Secrets_Synced := True;
    end Sync_Secrets_Broker_If_Ready;
 
@@ -19412,6 +19629,18 @@ begin
                      end if;
                      if not Valid (Secrets_Endpoint) then
                         Secrets_Synced := False;
+                     elsif ensureSecretsPolicy then
+                        declare
+                           Sec_Clean : Message := NULL_MESSAGE;
+                           Ignore_ST : MessageTag;
+                           pragma Unreferenced (Ignore_ST);
+                        begin
+                           Sec_Clean.tag :=
+                             (label => CuBit.Secrets_Protocol.Revoke_Process_Operation,
+                              length => 1, protocol => 0, ipc => <>, reserved => 0);
+                           Sec_Clean.words (0) := To_Word (Exited);
+                           Ignore_ST := capCall (Secrets_Policy, Sec_Clean, Deadline_After (200));
+                        end;
                      end if;
                      if not Valid (Models_Endpoint) then
                         Models_Synced := False;

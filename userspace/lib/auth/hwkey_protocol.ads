@@ -15,6 +15,9 @@ package HWKey_Protocol with
 is
    --  Registered service role in native-runtime-services.ccl.
    Service_Role : constant Unsigned_32 := 54;
+   --  SEC-029.4: Kernel-badged authority tag minted exclusively by procmgr for
+   --  signed com.cubit.secrets so raw hardware vault KEK IKM never crosses UI apps.
+   HWKey_Vault_Tag : constant Unsigned_64 := 16#4857_564B#; --  "HWVK"
 
    --  Opcodes served by hwkey.svc.
    Op_Status          : constant Unsigned_32 := 16#5D01#;
@@ -27,6 +30,11 @@ is
    Op_FIDO2_List_Keys     : constant Unsigned_32 := 16#5D08#;
    Op_FIDO2_Sign_SSH      : constant Unsigned_32 := 16#5D09#;
    Op_Enroll_FIDO2        : constant Unsigned_32 := 16#5D11#;
+   --  SEC-029.4: Hardware vault KEK derivation (System_Domain + HWKey_Vault_Tag ONLY).
+   --  Raw FIDO2 hmac-secret / PIV Slot 9D ECDH outputs are returned ONLY to secrets.svc.
+   Op_FIDO2_Make_Vault_Cred  : constant Unsigned_32 := 16#5D12#;
+   Op_FIDO2_HMAC_Secret      : constant Unsigned_32 := 16#5D13#;
+   Op_PIV_ECDH_Derive        : constant Unsigned_32 := 16#5D14#;
    --  Mutual OS -> User anti-phishing verification (Reverse-TOTP, RFC 6238).
    --  System_Domain only: apps and agents can never read the OS code or secret.
    Op_OS_Verify_Code         : constant Unsigned_32 := 16#5D0A#;
@@ -109,6 +117,29 @@ is
       Challenge : Byte_32 := [others => 0];
       Cred_ID   : Byte_256 := [others => 0];
       Signature : Byte_64 := [others => 0];
+   end record;
+
+   --  SEC-029.4: Fixed wire buffers carried in writable 4 KiB memory loans for
+   --  direct secrets.svc -> hwkey.svc vault KEK derivation (wiped immediately).
+   type Byte_48 is array (0 .. 47) of Unsigned_8;
+   type Byte_97 is array (0 .. 96) of Unsigned_8;
+
+   type Vault_FIDO2_Wire is record
+      PIN_Len     : Unsigned_16 := 0;
+      Cred_ID_Len : Unsigned_16 := 0;
+      PIN         : String (1 .. Max_FIDO2_PIN_Len) := [others => ' '];
+      Salt        : Byte_32  := [others => 0];
+      Cred_ID     : Byte_256 := [others => 0];
+      HMAC_Out    : Byte_32  := [others => 0];
+   end record;
+
+   type Vault_PIV_ECDH_Wire is record
+      PIN_Len     : Unsigned_16 := 0;
+      Alg_Code    : Unsigned_8  := 16#11#; --  0x11 = P-256, 0x14 = P-384
+      Peer_Len    : Unsigned_8  := 65;     --  65 (P-256) or 97 (P-384)
+      PIN         : String (1 .. 8) := [others => ' '];
+      Peer_Pub    : Byte_97 := [others => 0];
+      Shared_Out  : Byte_48 := [others => 0];
    end record;
 
    --  Error codes in Reply_Error words(0).

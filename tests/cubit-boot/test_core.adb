@@ -893,8 +893,9 @@ procedure Test_Core is
          TPA.Build_Signing_Message (11, 1, PCR_A, Msg);
          SPARKTLSCrypto.Ed25519.Sign (SM, Msg, SK);
          Rec :=
-           (Valid => True, PCR => 11, Min_SVN => 1, Authority_Key_ID => KID,
-            Approved_PCR11_SHA256 => PCR_A, Signature => [others => 0]);
+           (Valid => True, Algorithm => TPA.Alg_Ed25519, PCR => 11, Min_SVN => 1,
+            Authority_Key_ID => KID, Approved_PCR11_SHA256 => PCR_A,
+            Signature => [others => 0], Signature_P384 => [others => 0]);
          for I in SPARKNaCl.Index_64 loop
             Rec.Signature (I) := SM (I);
          end loop;

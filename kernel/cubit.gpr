@@ -81,6 +81,9 @@ project CuBit is
         for Switches ("sparktlscrypto-ed25519.adb") use Upstream_Switches;
         for Switches ("sparktlscrypto-hashing-sha256.adb") use Upstream_Switches;
         for Switches ("sparktlscrypto-hashing-sha256-ni.adb") use Upstream_Switches;
+        for Switches ("sparktlscrypto-hashing-sha512_family_g.ads") use Upstream_Switches;
+        for Switches ("sparktlscrypto-hashing-sha512_family_g.adb") use Upstream_Switches;
+        for Switches ("sparktlscrypto-hashing-sha512.ads") use Upstream_Switches;
         for Switches ("sparktlscrypto-u128.adb") use Upstream_Switches;
     end Compiler;
 

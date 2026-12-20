@@ -14,6 +14,7 @@ with CuBit.Network_Authority;
 with CuBit.Net_Address;
 with CuBit.Locators;
 with CuBit.TLS_Scopes;
+with CuBit.Secrets_Protocol;
 with CCL.Manifests.Model;
 with CCL.Manifests.Encoding;
 with CCL.Manifests.Keywords;
@@ -1047,6 +1048,42 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
                   Set_Text (Item.Path, Prefix);
                end;
             end if;
+         elsif Kind = "Secrets" then
+            Item.Domain := Secrets_Domain;
+            declare
+               Rights  : constant Views.Cursor := Named (Body_Cursor, "rights");
+               Pattern : constant String := Text (Named (Body_Cursor, "pattern"));
+               Right   : Access_Right;
+            begin
+               if Views.Length (Object, Rights) = 0 then Fail (Invalid_Access_Rights); return; end if;
+               for Index in 1 .. Views.Length (Object, Rights) loop
+                  declare
+                     Name : constant String := Alt (Views.Element (Object, Rights, Index));
+                  begin
+                     if Name = "Read" then
+                        Right := Read_File;
+                     elsif Name = "Write_Only" then
+                        Right := Write_File;
+                     elsif Name = "Delegate_Egress" then
+                        Right := Execute_File;
+                     elsif Name = "Admin" then
+                        Right := Create_File;
+                     else
+                        Fail (Invalid_Access_Rights); return;
+                     end if;
+                  end;
+                  if Item.Rights (Right) then
+                     Fail (Invalid_Access_Rights); return;
+                  end if;
+                  Item.Rights (Right) := True;
+               end loop;
+               if Pattern'Length not in 1 .. MAX_NAME_TEXT
+                 or else not CuBit.Secrets_Protocol.Valid_Scope_Pattern (Pattern)
+               then
+                  Fail (Invalid_Path); return;
+               end if;
+               Set_Text (Item.Path, Pattern);
+            end;
          else
             Item.Domain := (if Kind = "Filesystem" then Filesystem_Domain else Config_Domain);
             declare

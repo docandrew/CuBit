@@ -26,7 +26,12 @@ package Mail_Net is
    end record;
 
    --  Start the async background mail worker (idempotent).
-   procedure Start (TLS_Endpoint : CuBit.Handles.Endpoint; Started : out Boolean);
+   --  SEC-029.2: authenticates strictly via secrets.svc Delegate_Egress to tls.svc;
+   --  plaintext account credentials never enter mail.app.
+   procedure Start
+     (TLS_Endpoint     : CuBit.Handles.Endpoint;
+      Secrets_Endpoint : CuBit.Handles.Endpoint;
+      Started          : out Boolean);
 
    --  Stop the background mail worker cleanly on exit.
    procedure Stop;

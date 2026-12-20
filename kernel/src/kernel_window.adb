@@ -110,10 +110,18 @@ package body Kernel_Window is
 
    procedure Zero (Frame : Process_Frames.Process_Frame) is
       Where : System.Address;
-      Ignore : System.Address;
+      type Page_Words is array (0 .. Natural (Slot_Bytes / 8) - 1) of Unsigned_64
+        with Volatile_Components;
    begin
       Open (Frame, Where);
-      Ignore := Util.memset (Where, 0, Slot_Bytes);
+      declare
+         Buf : Page_Words with Import, Address => Where;
+      begin
+         for I in Buf'Range loop
+            Buf (I) := 0;
+         end loop;
+         Asm ("", Clobber => "memory", Volatile => True);
+      end;
       Close;
    end Zero;
 end Kernel_Window;

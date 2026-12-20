@@ -119,6 +119,35 @@ is
              and then Sig'First = 0 and then Sig'Length >= 1 and then Sig'Length <= 1024,
      Post => Sig_Len <= Sig'Length and then (if Result /= Success then Sig_Len = 0);
 
+   --  SEC-029.4: NIST SP 800-73-4 Part 2 GENERAL AUTHENTICATE ECDH Key Agreement
+   --  using Slot_9D_Key_Management (Key Management key on PIV token, PIN-gated).
+   --  Sends Dynamic Authentication Template 7C { 82 00, 85 <Peer_Pub> } where
+   --  Peer_Pub is an uncompressed NIST ECC point (04 || X || Y: 65B for P-256,
+   --  97B for P-384), and receives the raw X-coordinate shared secret (32B for
+   --  P-256, 48B for P-384). Zeroes Shared and scrubs internal buffers on error.
+   procedure Key_Agreement_ECDH
+     (Transmit   : Transmit_Fn;
+      S          : Slot;
+      Alg        : Algorithm;
+      Peer_Pub   : Bytes;
+      Shared     : out Bytes;
+      Shared_Len : out Index;
+      Result     : out Status)
+   with
+     Pre  => Transmit /= null
+             and then Alg in ECC_P256 | ECC_P384
+             and then Peer_Pub'First = 0
+             and then Peer_Pub'Length = (if Alg = ECC_P256 then 65 else 97)
+             and then Peer_Pub (0) = 16#04#
+             and then Shared'First = 0
+             and then Shared'Length >= (if Alg = ECC_P256 then 32 else 48)
+             and then Shared'Length <= 128,
+     Post => (if Result = Success then
+                Shared_Len = (if Alg = ECC_P256 then 32 else 48)
+              else
+                Shared_Len = 0
+                and then (for all I in Shared'Range => Shared (I) = 0));
+
 private
 
    PIV_AID : constant Bytes (0 .. 4) := [16#A0#, 16#00#, 16#00#, 16#03#, 16#08#];

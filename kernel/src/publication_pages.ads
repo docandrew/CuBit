@@ -72,6 +72,7 @@ is
     procedure Publish_Kernel_Identity
       (Swap_Generation : Unsigned_64;
        Phys_Base       : Unsigned_64);
+    procedure Refresh_Boot_Security_Flags;
 
     -- Hot-swap state snapshot (SEC_PUBLICATIONS).
     type Hot_Swap_Snapshot is record

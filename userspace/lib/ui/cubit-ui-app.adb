@@ -420,7 +420,10 @@ package body CuBit.UI.App is
       win.deferredDamage := (others => 0);
       win.firstManagedFrame := False;
       win.provenance := Fresh_Provenance; win.provenanceHealthy := True;
-      win.flags := flags;
+      win.flags :=
+        (if protected_frames
+         then flags or DP.Window_Feature'Enum_Rep (DP.Capture_Protected)
+         else flags);
       -- Validate the public API before adding chrome or converting into the
       -- wire's bounded geometry. Bad caller input leaves the window unopened.
       if width not in 1 .. Natural (DP.Pixel_Extent'Last) - WINDOW_CHROME_W or else
@@ -513,7 +516,7 @@ package body CuBit.UI.App is
          DP.Pixel_Extent (maxW), DP.Pixel_Extent (maxH));
       for feature in DP.Window_Feature loop
          limits.Features (feature) :=
-           (flags and DP.Window_Feature'Enum_Rep (feature)) /= 0;
+           (win.flags and DP.Window_Feature'Enum_Rep (feature)) /= 0;
       end loop;
       reply := CuBit.Desktop_Messages.From_Wire (DP.Encode_Limits (limits));
       reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Deadline_After (OPEN_ANSWER_LIMIT_MS));

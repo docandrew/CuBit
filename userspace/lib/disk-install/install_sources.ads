@@ -59,6 +59,10 @@ package Install_Sources is
    --  Opens the loan through which every request moves its bytes.
    procedure Initialize (Filesystem : CuBit.Handles.Endpoint; Ready : out Boolean);
 
+   --  SEC-029.3: Stage an opaque sealed CBVT v2 vault seed (up to 4096 bytes)
+   --  to be written to secrets/tier-vlt-0000000000000000.cbvt (+ .bak) on Root.
+   procedure Set_Vault_Seed (Blob : Disk_Layout.Bytes);
+
    --  The trees, as the last Walk listed them (one copy only: the writer
    --  reads them in place).
    type Payload_Trees is array (Disk_Layout.Install_Volume) of Install_Tree.Tree;

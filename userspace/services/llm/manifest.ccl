@@ -16,5 +16,7 @@
     (service "secrets" "secrets")
     # Registers the "llm" role; clients request the service by name.
     (notification "llm" Notify_Access.Manage "registration")]
-  scopes => [(tls "api.anthropic.com:443")]
+  scopes => [
+    (tls "api.anthropic.com:443")
+    (Scope.Secrets (Secret_Scope [Secret_Right.Read] "*"))]
   parameters => (Parameter_Signature.Declared "Llm_Service_Parameters"))

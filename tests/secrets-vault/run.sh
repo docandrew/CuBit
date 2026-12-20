@@ -16,6 +16,16 @@ mkdir -p "$here/build"
 
 if [ "$prove" -eq 1 ]; then
   (cd "$here/../../kernel" && alr exec -- gnatprove -P "$here/secrets_vault_tests.gpr" \
-    --level=2 --prover=cvc5,z3 --timeout=15 --steps=0 -j0 \
-    --no-subprojects -u secrets_vault.ads secrets_vault.adb)
+    --level=2 --prover=cvc5,z3 --timeout=15 --steps=0 -j0 --checks-as-errors=on \
+    --no-subprojects -u secrets_vault.ads secrets_vault.adb \
+    secrets_dispatch_guard.ads secrets_dispatch_guard.adb \
+    secrets_ram_shield.ads secrets_ram_shield.adb \
+    secrets_identity_policy.ads secrets_identity_policy.adb \
+    secrets_cbvt_codec.ads secrets_cbvt_codec.adb \
+    secrets_wire_codec.ads secrets_wire_codec.adb \
+    secret_egress_splice.ads secret_egress_splice.adb \
+    tpm2_protocol.ads tpm2_protocol.adb \
+    tpm2_session_crypto.ads tpm2_session_crypto.adb \
+    tpm2_policy_authorize.ads tpm2_policy_authorize.adb \
+    tpm2_policy_authorize-ecdsa.ads tpm2_policy_authorize-ecdsa.adb)
 fi

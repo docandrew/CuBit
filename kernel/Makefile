@@ -2181,6 +2181,20 @@ hwkey-test: $(FIPS_INJECT) $(GPR_STEP_INPUTS) $(wildcard ../userspace/services/h
 		--sign-tool $(CCL_SIGN_TOOL) --debug-dir debug
 	cp build/hwkey-test-stage/hwkey-test.svc build/hwkey-test.svc
 
+.PHONY: tpm
+tpm: build/gpr/tpm.stamp
+build/gpr/tpm.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/drivers/tpm/manifest.ccl) | user_runtime ccl-manifest tls-crates
+	mkdir -p ../userspace/drivers/tpm/build
+	$(call compile_ccl_manifest,../userspace/drivers/tpm)
+	[ ../userspace/drivers/tpm/build/tpm.drv -nt ../userspace/drivers/tpm/build/manifest.o ] || rm -f ../userspace/drivers/tpm/build/tpm.drv
+	$(NATIVE_GPRBUILD) -j8 -P ../userspace/drivers/tpm/tpm.gpr \
+		-XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+	$(call stage,../userspace/drivers/tpm/build/tpm.drv,tpm.drv)
+	@python3 ../tools/gpr_inputs.py build/gpr/tpm.d $@ -- $(NATIVE_GPRLS) -P ../userspace/drivers/tpm/tpm.gpr \
+		-XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+	@touch $@
+-include build/gpr/tpm.d
+
 # power.svc, the power manager (PWR-003 slice 1, CuBit.Power_Requests).
 .PHONY : power
 power: isodir/boot/power.svc
@@ -3695,9 +3709,44 @@ preview-uefi-iso: check-image-apps usb-live-iso debug-demo debug-demo-rs vmm
 
 # SYS-001: the UEFI live medium that installs CuBit (installer.svc, the
 # console, and the install payload at @cd:0/install).
-.PHONY: usb-live-install-iso
+.PHONY: usb-live-install-iso run-iso-install run-installed-disk
 usb-live-install-iso: check-image-apps usb-live-iso installer install-app install-efi installed-initrd
 	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --install
+
+INSTALLED_DISK ?= build/cubit_installed.img
+INSTALLED_DISK_SIZE ?= 4G
+
+# SEC-029.3: Boot the Live Install ISO alongside a fresh NVMe target disk so
+# install.app can partition, install CuBitOS, and seed the encrypted CBVT v2 Vault.
+run-iso-install:
+	@test -f cubit_laptop_install_uefi.img || (echo "missing cubit_laptop_install_uefi.img; run make -C kernel usb-live-install-iso first" && false)
+	@mkdir -p $(dir $(INSTALLED_DISK))
+	@test -f $(INSTALLED_DISK) || truncate -s $(INSTALLED_DISK_SIZE) $(INSTALLED_DISK)
+	@echo "Booting Live Install ISO with target NVMe disk: $(INSTALLED_DISK)"
+	$(QEMU_RUN_ENV) qemu-system-x86_64 $(QEMU_ACCEL_ARGS) -machine q35 -cpu $(QEMU_USB_LIVE_CPU) -smp 4 -m 8G \
+		-drive if=pflash,format=raw,unit=0,readonly=on,file=$(OVMF_CODE) \
+		-nodefaults -device VGA -device qemu-xhci,id=xhci \
+		-drive file=cubit_laptop_install_uefi.img,if=none,id=livecd,media=cdrom,format=raw,readonly=on \
+		-device usb-bot,id=usbcd,bus=xhci.0,port=1 \
+		-device scsi-cd,bus=usbcd.0,lun=0,drive=livecd,bootindex=1 \
+		-drive file=$(INSTALLED_DISK),if=none,id=nvme0,format=raw \
+		-device nvme,serial=cubitinstall0,drive=nvme0,bootindex=2 \
+		-device usb-mouse,bus=xhci.0,port=2 \
+		$(QEMU_AUDIO_ARGS) -device ich9-intel-hda -device hda-output,audiodev=snd0 \
+		-serial file:/tmp/cubit-iso-install-serial.log -display $(QEMU_DESKTOP_DISPLAY) -no-reboot
+
+# SEC-029.3: Boot directly from the installed NVMe disk (no ISO attached) to
+# verify first-boot Vault unlock with the passphrase/Recovery Kit from install.app.
+run-installed-disk:
+	@test -f $(INSTALLED_DISK) || (echo "missing $(INSTALLED_DISK); run make -C kernel run-iso-install first" && false)
+	$(QEMU_RUN_ENV) qemu-system-x86_64 $(QEMU_ACCEL_ARGS) -machine q35 -cpu $(QEMU_USB_LIVE_CPU) -smp 4 -m 8G \
+		-drive if=pflash,format=raw,unit=0,readonly=on,file=$(OVMF_CODE) \
+		-nodefaults -device VGA -device qemu-xhci,id=xhci \
+		-drive file=$(INSTALLED_DISK),if=none,id=nvme0,format=raw \
+		-device nvme,serial=cubitinstall0,drive=nvme0,bootindex=1 \
+		-device usb-mouse,bus=xhci.0,port=1 \
+		$(QEMU_AUDIO_ARGS) -device ich9-intel-hda -device hda-output,audiodev=snd0 \
+		-serial file:/tmp/cubit-installed-disk-serial.log -display $(QEMU_DESKTOP_DISPLAY) -no-reboot
 
 # SELF-002: the device-build payload, the one tree an image needs to build
 # apps on the device (tests/device-builds/build.sh): the toolchain at
@@ -3834,7 +3883,7 @@ build/gate/check-declarations.stamp: $(DECLARATION_INPUTS) $(wildcard isodir/boo
 test-console-shipped: world
 	python3 ../tests/test-console/check-shipped.py
 
-world: check-declarations test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel cubit-boot doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem ata nvme ufs installer virtio-net virtio-gpu netstack wget devices power-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files text calculator lexicon dictionary bible config-inspector desktop-shell procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets power agent ccl-remote cpu-times-check boot-timeline rust-probe debug-demo-rs metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img boot-img
+world: check-declarations test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel cubit-boot doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem ata nvme ufs installer virtio-net virtio-gpu netstack wget devices power-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files text calculator lexicon dictionary bible config-inspector desktop-shell procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets tpm power agent ccl-remote cpu-times-check boot-timeline rust-probe debug-demo-rs metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img boot-img
 	$(SIGN_PROGRAMS)
 
 .PHONY : headless-test

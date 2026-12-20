@@ -30,6 +30,9 @@ with CuBit.Metrics;
 with CuBit.Monotonic;
 with CuBit.Process_Calls;
 with CuBit.Secrets_Protocol;
+with CuBit.Secrets_Enroll_Protocol;
+with CuBit.TLS_Protocol;
+with CuBit.Secure_Zero;
 with CuBit.Streams;
 with CuBit.UI;
 with CuBit.UI.App;
@@ -55,6 +58,8 @@ procedure Main is
    package IA   renames CuBit.Interface_Activation;
    package ABI  renames CuBit.Kernel_ABI;
    package SP   renames CuBit.Secrets_Protocol;
+   package SEP_E renames CuBit.Secrets_Enroll_Protocol;
+   package TP   renames CuBit.TLS_Protocol;
    package ZS   renames CuBit.Zone_Storage;
    package CB   renames CuBit.UI.Clipboard;
    package TT   renames CuBit.UI.Tooltips;
@@ -121,15 +126,13 @@ procedure Main is
    procedure Wipe_Secrets_Loan is
    begin
       if CuBit.Memory_Loans.Ready (Secrets_Loan) then
-         declare
-            Page : array (1 .. 4_096) of Unsigned_8 with Import, Address => Secrets_Loan.Base;
-         begin
-            Page := [others => 0];
-         end;
+         CuBit.Secure_Zero.Wipe_Span (Secrets_Loan.Base, 4_096);
       end if;
    end Wipe_Secrets_Loan;
 
-   procedure Store_Secret (Name_Str, Val_Str : String; OK : out Boolean) is
+   --  SEC-029.2: Check whether an account's delegated secret ("mail/acc-*")
+   --  is enrolled in secrets.svc without ever requesting or reading its value.
+   procedure Check_Secret_Enrolled (Name_Str : String; Enrolled : out Boolean) is
       Ready : Boolean := False;
       Msg   : Message := NULL_MESSAGE;
       Tag   : MessageTag;
@@ -137,11 +140,8 @@ procedure Main is
         CuBit.Deadlines.Kernel_Word
           (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + 2_000));
    begin
-      OK := False;
-      if not H.Valid (Secrets_EP)
-        or else not SP.Valid_Name (Name_Str)
-        or else not SP.Valid_Value (Val_Str)
-      then
+      Enrolled := False;
+      if not H.Valid (Secrets_EP) or else not SP.Valid_Name (Name_Str) then
          return;
       end if;
       Ensure_Secrets_Loan (Ready);
@@ -153,18 +153,16 @@ procedure Main is
          Page : String (1 .. 4_096) with Import, Address => Secrets_Loan.Base;
       begin
          Page (1 .. Name_Str'Length) := Name_Str;
-         Page (Name_Str'Length + 1 .. Name_Str'Length + Val_Str'Length) := Val_Str;
       end;
-      Msg.tag := (label => SP.Store_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+      Msg.tag := (label => SP.Status_Operation, length => 3, protocol => 0, ipc => <>, reserved => 0);
       Msg.words (0) := SP.Tier_Default;
       Msg.words (1) := 0;
       Msg.words (2) := Unsigned_64 (Name_Str'Length);
-      Msg.words (3) := Unsigned_64 (Val_Str'Length);
       Tag := CuBit.Memory_Loans.Call_Lending
-        (Secrets_EP, Msg, Secrets_Loan, Writable => False, Deadline => DL);
+        (Secrets_EP, Msg, Secrets_Loan, Writable => True, Deadline => DL);
       Wipe_Secrets_Loan;
-      OK := Tag.label = SP.Reply_OK;
-   end Store_Secret;
+      Enrolled := Tag.label = SP.Reply_OK and then Msg.words (0) = 1;
+   end Check_Secret_Enrolled;
 
    procedure Fetch_Secret (Name_Str : String; Val_Out : out String; Val_Len : out Natural; OK : out Boolean) is
       Ready : Boolean := False;
@@ -256,11 +254,11 @@ procedure Main is
       Sec_Val : String (1 .. 256);
       Sec_Len : Natural := 0;
    begin
-      --  Derive per-zone cache vault key from secrets.svc if stored
-      Fetch_Secret ("mail/vault-seed", Sec_Val, Sec_Len, OK);
+      --  Derive per-zone cache vault key from secrets.svc (mail/cache-key scope)
+      Fetch_Secret ("mail/cache-key", Sec_Val, Sec_Len, OK);
       if OK and then Sec_Len > 0 then
          Vault_Key := MM.Derive_Zone_Vault_Key (Sec_Val (1 .. Sec_Len));
-         Sec_Val := [others => ' '];
+         CuBit.Secure_Zero.Wipe_String (Sec_Val);
       end if;
 
       if not H.Valid (FS_EP) then
@@ -272,15 +270,13 @@ procedure Main is
          MM.Parse_Accounts_Config (View.Model, Storage_Buf (1 .. Len));
          for I in 1 .. View.Model.Account_Count loop
             declare
-               Key_S : constant String :=
+               Key_S    : constant String :=
                  View.Model.Accounts (I).Secret_Key (1 .. View.Model.Accounts (I).Secret_Len);
+               Enrolled : Boolean := False;
             begin
                if Key_S'Length > 0 then
-                  Fetch_Secret (Key_S, Sec_Val, Sec_Len, OK);
-                  if OK and then Sec_Len > 0 then
-                     MM.Set_Account_Password (View.Model, I, Sec_Val (1 .. Sec_Len));
-                     Sec_Val := [others => ' '];
-                  end if;
+                  Check_Secret_Enrolled (Key_S, Enrolled);
+                  MM.Set_Password_Enrolled (View.Model, I, Enrolled);
                end if;
             end;
          end loop;
@@ -470,7 +466,7 @@ procedure Main is
          return;
       end if;
       for I in 1 .. View.Model.Account_Count loop
-         if View.Model.Accounts (I).Pass_Len > 0 then
+         if View.Model.Accounts (I).Password_Enrolled then
             Mail_Net.Request_Sync (I, View.Model.Accounts (I), Acc_OK);
             if Acc_OK then
                View.Model.Accounts (I).Syncing := True;
@@ -480,9 +476,9 @@ procedure Main is
       end loop;
       if Submitted > 0 then
          View.Model.Sync_In_Flight := True;
-         MM.Set_Status (View.Model, "Syncing IMAPS inbox over SPARKTLS...");
+         MM.Set_Status (View.Model, "Syncing IMAPS inbox via zero-knowledge delegated TLS...");
       else
-         MM.Set_Status (View.Model, "Enter your App Password in Accounts to sync");
+         MM.Set_Status (View.Model, "Enroll your App Password in Secrets to sync");
          MV.Open_Account_Modal (View, (if View.Model.Active_Account > 0 then View.Model.Active_Account else 1));
       end if;
    end Trigger_Sync_All;
@@ -547,18 +543,144 @@ procedure Main is
          when MV.Action_Save_Account =>
             if View.Last_Saved_Slot in 1 .. View.Model.Account_Count then
                declare
-                  A  : MM.Account_Info renames View.Model.Accounts (View.Last_Saved_Slot);
-                  OK : Boolean := False;
+                  A        : MM.Account_Info renames View.Model.Accounts (View.Last_Saved_Slot);
+                  Enrolled : Boolean := False;
                begin
-                  if A.Pass_Len > 0 and then A.Secret_Len > 0 then
-                     Store_Secret (A.Secret_Key (1 .. A.Secret_Len), A.Password (1 .. A.Pass_Len), OK);
-                     pragma Unreferenced (OK);
+                  if A.Secret_Len > 0 then
+                     Check_Secret_Enrolled (A.Secret_Key (1 .. A.Secret_Len), Enrolled);
+                     MM.Set_Password_Enrolled (View.Model, View.Last_Saved_Slot, Enrolled);
                   end if;
                end;
             end if;
             Save_Zone_State;
             Trigger_Sync_All;
             Flush_Outlets;
+         when MV.Action_Enroll_Password =>
+            --  SEC-029.3: Bind com.cubit-os.secrets.enroll@1 (COMP-001) with
+            --  ZERO may_launch in mail.app! secrets.app opens its compositor-
+            --  verified Trusted Vault Enrollment Sheet and stores the password
+            --  directly into secrets.svc with pinned IMAP/SMTP targets.
+            declare
+               Idx : constant MM.Account_Count_Type :=
+                 (if View.Edit_Account_Idx in 1 .. View.Model.Account_Count
+                  then View.Edit_Account_Idx
+                  elsif View.Model.Active_Account in 1 .. View.Model.Account_Count
+                  then View.Model.Active_Account
+                  else MM.No_Account);
+               Enroll_EP  : H.Endpoint := H.No_Endpoint;
+               Enroll_PID : Unsigned_64 := 0;
+               Bind_St    : IA.Activation_Status;
+               Loan       : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+               Loan_OK    : Boolean := False;
+               Msg        : Message := NULL_MESSAGE;
+               Tag        : MessageTag;
+               DL         : Unsigned_64;
+               Enrolled   : Boolean := False;
+
+               type Page_U8 is array (0 .. 4_095) of Unsigned_8;
+
+               procedure Put_Target
+                 (Buf : in out Page_U8; Slot : Natural;
+                  Host : String; Port : MM.Port_Number)
+               is
+                  Base : constant Natural := SEP_E.Off_Targets + Slot * SEP_E.Target_Stride;
+                  R    : constant Unsigned_32 := Unsigned_32 (TP.Service_Role);
+                  P16  : constant Unsigned_16 := Unsigned_16 (Port);
+               begin
+                  Buf (Base)     := Unsigned_8 (R and 16#FF#);
+                  Buf (Base + 1) := Unsigned_8 (Shift_Right (R, 8) and 16#FF#);
+                  Buf (Base + 2) := Unsigned_8 (Shift_Right (R, 16) and 16#FF#);
+                  Buf (Base + 3) := Unsigned_8 (Shift_Right (R, 24) and 16#FF#);
+                  Buf (Base + 4) := Unsigned_8 (P16 and 16#FF#);
+                  Buf (Base + 5) := Unsigned_8 (Shift_Right (P16, 8) and 16#FF#);
+                  Buf (Base + 6) := Unsigned_8 (Host'Length);
+                  Buf (Base + 7) := 0;
+                  for I in 0 .. Host'Length - 1 loop
+                     declare
+                        Ch : constant Character := Host (Host'First + I);
+                        Lo : constant Unsigned_8 :=
+                          (if Ch in 'A' .. 'Z'
+                           then Unsigned_8 (Character'Pos (Ch) + 32)
+                           else Unsigned_8 (Character'Pos (Ch)));
+                     begin
+                        Buf (Base + 8 + I) := Lo;
+                     end;
+                  end loop;
+               end Put_Target;
+            begin
+               if Idx = MM.No_Account then
+                  MM.Set_Status (View.Model, "Save your account server settings first, then set password");
+               elsif not H.Valid (Procmgr_EP) then
+                  MM.Set_Status (View.Model, "Secrets enrollment service unavailable");
+               else
+                  CuBit.Interface_Client.Bind
+                    (Procmgr_EP   => Procmgr_EP,
+                     Contract     => SEP_E.Contract_Name,
+                     Timeout_Ms   => 5_000,
+                     Provider_EP  => Enroll_EP,
+                     Provider_PID => Enroll_PID,
+                     Status       => Bind_St);
+                  if Bind_St /= IA.Status_OK or else not H.Valid (Enroll_EP) then
+                     MM.Set_Status (View.Model, "Could not open Trusted Secrets Enrollment Sheet");
+                  else
+                     CuBit.Memory_Loans.Create_Mapped (1, Loan, Loan_OK);
+                     if Loan_OK then
+                        declare
+                           A       : MM.Account_Info renames View.Model.Accounts (Idx);
+                           Key_S   : constant String := A.Secret_Key (1 .. A.Secret_Len);
+                           Purp_S  : constant String := "Mail password for " & A.Address (1 .. A.Addr_Len);
+                           Purp_N  : constant Natural := Natural'Min (Purp_S'Length, 64);
+                           Buf     : Page_U8 with Import, Address => Loan.Base;
+                           T_Count : Natural := 0;
+                        begin
+                           Buf := [others => 0];
+                           for I in 0 .. Key_S'Length - 1 loop
+                              Buf (SEP_E.Off_Name + I) :=
+                                Unsigned_8 (Character'Pos (Key_S (Key_S'First + I)));
+                           end loop;
+                           for I in 0 .. Purp_N - 1 loop
+                              Buf (SEP_E.Off_Purpose + I) :=
+                                Unsigned_8 (Character'Pos (Purp_S (Purp_S'First + I)));
+                           end loop;
+                           Buf (SEP_E.Off_Purpose_Len) := Unsigned_8 (Purp_N);
+                           if A.IMAP_Len in 1 .. 64 then
+                              Put_Target (Buf, T_Count, A.IMAP_Host (1 .. A.IMAP_Len), A.IMAP_Port);
+                              T_Count := T_Count + 1;
+                           end if;
+                           if A.SMTP_Len in 1 .. 64 then
+                              Put_Target (Buf, T_Count, A.SMTP_Host (1 .. A.SMTP_Len), A.SMTP_Port);
+                              T_Count := T_Count + 1;
+                           end if;
+                           Msg.tag := (label => SEP_E.Enroll_Request_Operation, length => 4,
+                                       protocol => 0, ipc => <>, reserved => 0);
+                           Msg.words :=
+                             [Unsigned_64 (Key_S'Length), Unsigned_64 (T_Count), SP.Tier_Domain, 0];
+                           DL := CuBit.Deadlines.Kernel_Word
+                             (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + 120_000));
+                           Tag := CuBit.Memory_Loans.Call_Lending
+                             (Enroll_EP, Msg, Loan, Writable => False, Deadline => DL);
+                           if Ending_Of (Tag) = Call_Answered and then Tag.label = SEP_E.Reply_Enrolled then
+                              Check_Secret_Enrolled (Key_S, Enrolled);
+                              MM.Set_Password_Enrolled (View.Model, Idx, Enrolled);
+                              MM.Set_Status (View.Model, "Password sealed in Trusted Vault");
+                           elsif Ending_Of (Tag) = Call_Answered and then Tag.label = SEP_E.Reply_Cancelled then
+                              MM.Set_Status (View.Model, "Password enrollment cancelled");
+                           else
+                              MM.Set_Status (View.Model, "Trusted Vault enrollment failed or timed out");
+                           end if;
+                        end;
+                        CuBit.Memory_Loans.Close (Loan);
+                     end if;
+                     declare
+                        Ign : constant CuBit.Handles.IPC.Close_Result :=
+                          CuBit.Handles.IPC.Close (Enroll_EP);
+                        pragma Unreferenced (Ign);
+                     begin
+                        null;
+                     end;
+                  end if;
+               end if;
+            end;
          when MV.Action_Sync =>
             Trigger_Sync_All;
          when MV.Action_Send_Pending =>
@@ -651,8 +773,7 @@ procedure Main is
                   Last : Natural := 0;
                   Kind : CB.Sensitivity := CB.Ordinary;
                   Res  : CB.Outcome := CB.Empty;
-                  Tgt  : constant CB.Sensitivity :=
-                    (if View.Focus = MV.Focus_Acc_Pass then CB.Sensitive else CB.Ordinary);
+                  Tgt  : constant CB.Sensitivity := CB.Ordinary;
                begin
                   CB.Paste_Text (CuBit.UI.App.Surface_ID (Win_Arg), Tgt, Buf, Last, Kind, Res);
                   pragma Unreferenced (Kind);
@@ -925,7 +1046,7 @@ begin
    Load_Zone_State;
 
    if H.Valid (TLS_EP) then
-      Mail_Net.Start (TLS_EP, Net_Ready);
+      Mail_Net.Start (TLS_EP, Secrets_EP, Net_Ready);
    end if;
 
    Events_Outlet := CuBit.Streams.Open_Outlet ("com.cubit-os.mail.events");
@@ -943,10 +1064,10 @@ begin
       CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
    end if;
 
-   --  If accounts with saved credentials loaded from @home/Mail + secrets.svc, sync on startup!
+   --  If accounts with vault-enrolled credentials loaded, sync on startup!
    if View.Model.Account_Count > 0 and then Net_Ready then
       for I in 1 .. View.Model.Account_Count loop
-         if View.Model.Accounts (I).Pass_Len > 0 then
+         if View.Model.Accounts (I).Password_Enrolled then
             Trigger_Sync_All;
             exit;
          end if;
@@ -956,7 +1077,6 @@ begin
    Run_UI (Win);
 
    Save_Zone_State;
-   MM.Wipe_Passwords (View.Model);
    Mail_Net.Stop;
    Close_Docs_Worker_EP;
    CuBit.Memory_Loans.Close (Docs_Loan);

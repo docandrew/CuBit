@@ -28,6 +28,24 @@ is
       return N;
    end Enrolled_Slot_Count;
 
+   procedure Append_Summary
+     (Dst : in out String;
+      Len : in out Natural;
+      Src : in     String)
+   with Global => null,
+        Pre    => Dst'First = 1 and then Dst'Last = Max_Summary_Len
+                  and then Len <= Max_Summary_Len,
+        Post   => Len <= Max_Summary_Len
+   is
+   begin
+      for I in Src'Range loop
+         pragma Loop_Invariant (Len <= Max_Summary_Len);
+         exit when Len = Max_Summary_Len;
+         Len := Len + 1;
+         Dst (Len) := Src (I);
+      end loop;
+   end Append_Summary;
+
    procedure Decode_Metadata_Page
      (Page    : in  Byte_Page;
       Bytes   : in  Natural;
@@ -36,18 +54,18 @@ is
       OK      : out Boolean)
    is
       Raw_Count : Natural;
-      Pos       : Natural := 2;
+      Pos       : Natural := 4;
       Out_N     : Entry_Count := 0;
    begin
       Entries := [others => (others => <>)];
       Count := 0;
       OK := False;
 
-      if Bytes < 2 then
+      if Bytes < 4 or else Page (0) /= 16#02# or else Page (1) /= 16#CB# then
          return;
       end if;
 
-      Raw_Count := Natural (Page (0)) + Natural (Page (1)) * 256;
+      Raw_Count := Natural (Page (2)) + Natural (Page (3)) * 256;
       if Raw_Count > 128 then
          return;
       end if;
@@ -56,41 +74,89 @@ is
          pragma Loop_Invariant (Pos <= Bytes);
          pragma Loop_Invariant (Out_N <= Max_Entries);
          pragma Unreferenced (Item);
-         if Bytes - Pos < 10 then
+         if Bytes - Pos < 4 then
             Entries := [others => (others => <>)];
             Count := 0;
             return;
          end if;
          declare
-            NL     : constant Natural := Natural (Page (Pos));
-            Holder : Unsigned_64 := 0;
-            Flags  : constant Unsigned_8 := Page (Pos + 9);
-            Row    : Secret_Entry := (others => <>);
+            NL    : constant Natural := Natural (Page (Pos));
+            HL    : constant Natural := Natural (Page (Pos + 1));
+            Flags : constant Unsigned_8 := Page (Pos + 2);
+            TCnt  : constant Natural := Natural (Page (Pos + 3));
+            Row   : Secret_Entry := (others => <>);
          begin
-            if NL = 0 or else NL > Max_Name_Len or else Bytes - Pos < 10 + NL then
+            if NL = 0 or else NL > Max_Name_Len
+              or else HL > Max_Holder_Len
+              or else TCnt > 4
+              or else Bytes - Pos < 4 + NL + HL
+            then
                Entries := [others => (others => <>)];
                Count := 0;
                return;
             end if;
-            for K in 0 .. 7 loop
-               Holder := Holder or Shift_Left (Unsigned_64 (Page (Pos + 1 + K)), K * 8);
-            end loop;
-            Pos := Pos + 10;
+            Pos := Pos + 4;
             Row.Name_Len := NL;
-            Row.Holder_Role := Holder;
+            Row.Holder_Len := HL;
+            Row.Target_Count := TCnt;
             Row.Use_Revoked := (Flags and 1) /= 0;
             for K in 1 .. NL loop
-               pragma Loop_Invariant (Pos + NL - K < Bytes);
+               pragma Loop_Invariant (Pos + (NL - K) + HL < Bytes);
                declare
                   B : constant Unsigned_8 := Page (Pos);
                begin
-                  if B >= 32 and then B <= 126 then
-                     Row.Name (K) := Character'Val (B);
-                  else
-                     Row.Name (K) := '?';
-                  end if;
+                  Row.Name (K) := (if B >= 32 and then B <= 126 then Character'Val (B) else '?');
                end;
                Pos := Pos + 1;
+            end loop;
+            for K in 1 .. HL loop
+               pragma Loop_Invariant (Pos + (HL - K) < Bytes);
+               declare
+                  B : constant Unsigned_8 := Page (Pos);
+               begin
+                  Row.Holder_ID (K) := (if B >= 32 and then B <= 126 then Character'Val (B) else '?');
+               end;
+               Pos := Pos + 1;
+            end loop;
+            for T in 1 .. TCnt loop
+               pragma Loop_Invariant (Pos <= Bytes);
+               pragma Loop_Invariant (Row.Summary_Len <= Max_Summary_Len);
+               if Bytes - Pos < 7 then
+                  Entries := [others => (others => <>)];
+                  Count := 0;
+                  return;
+               end if;
+               declare
+                  Port_V : constant Natural :=
+                    Natural (Page (Pos + 4)) + Natural (Page (Pos + 5)) * 256;
+                  PLen   : constant Natural := Natural (Page (Pos + 6));
+               begin
+                  if PLen = 0 or else PLen > Max_Name_Len or else Bytes - Pos < 7 + PLen then
+                     Entries := [others => (others => <>)];
+                     Count := 0;
+                     return;
+                  end if;
+                  Pos := Pos + 7;
+                  if T > 1 then
+                     Append_Summary (Row.Targets_Summary, Row.Summary_Len, ", ");
+                  end if;
+                  for J in 1 .. PLen loop
+                     pragma Loop_Invariant (Pos + (PLen - J) < Bytes);
+                     pragma Loop_Invariant (Row.Summary_Len <= Max_Summary_Len);
+                     declare
+                        B  : constant Unsigned_8 := Page (Pos);
+                        Ch : constant Character :=
+                          (if B >= 32 and then B <= 126 then Character'Val (B) else '?');
+                     begin
+                        if Row.Summary_Len < Max_Summary_Len then
+                           Row.Summary_Len := Row.Summary_Len + 1;
+                           Row.Targets_Summary (Row.Summary_Len) := Ch;
+                        end if;
+                     end;
+                     Pos := Pos + 1;
+                  end loop;
+                  Append_Summary (Row.Targets_Summary, Row.Summary_Len, ":" & Format_Natural (Port_V));
+               end;
             end loop;
             if Out_N < Max_Entries then
                Out_N := Out_N + 1;
@@ -303,5 +369,59 @@ is
         or Shift_Left (Unsigned_32 (NG), 8)
         or Unsigned_32 (NB);
    end Scale_RGB;
+
+   function Evaluate_Passphrase_Strength (Pass : String) return Passphrase_Strength is
+      Has_Lower  : Boolean := False;
+      Has_Upper  : Boolean := False;
+      Has_Digit  : Boolean := False;
+      Has_Symbol : Boolean := False;
+      Classes    : Natural;
+      Len        : constant Natural := Pass'Length;
+   begin
+      if Len < 8 then
+         return Pass_Too_Short;
+      end if;
+      for I in Pass'Range loop
+         declare
+            C : constant Character := Pass (I);
+         begin
+            if C in 'a' .. 'z' then
+               Has_Lower := True;
+            elsif C in 'A' .. 'Z' then
+               Has_Upper := True;
+            elsif C in '0' .. '9' then
+               Has_Digit := True;
+            else
+               Has_Symbol := True;
+            end if;
+         end;
+      end loop;
+      Classes :=
+        (if Has_Lower then 1 else 0)
+        + (if Has_Upper then 1 else 0)
+        + (if Has_Digit then 1 else 0)
+        + (if Has_Symbol then 1 else 0);
+      if Len >= 16 and then Classes >= 2 then
+         return Pass_Strong;
+      elsif Len >= 12 and then Classes >= 3 then
+         return Pass_Strong;
+      elsif Len >= 10 and then Classes >= 2 then
+         return Pass_Fair;
+      elsif Len >= 12 then
+         return Pass_Fair;
+      else
+         return Pass_Weak;
+      end if;
+   end Evaluate_Passphrase_Strength;
+
+   function Strength_Label (S : Passphrase_Strength) return String is
+   begin
+      case S is
+         when Pass_Too_Short => return "Too short (minimum 8 characters)";
+         when Pass_Weak      => return "Weak (aim for 12+ mixed characters)";
+         when Pass_Fair      => return "Fair (add length or symbols for Strong)";
+         when Pass_Strong    => return "Strong (high offline resistance)";
+      end case;
+   end Strength_Label;
 
 end Secrets_Model;

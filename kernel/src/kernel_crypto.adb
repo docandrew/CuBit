@@ -8,6 +8,8 @@
 pragma Ada_2022;
 with SPARKNaCl.Hashing.SHA384;
 with SPARKTLSCrypto.Ed25519;
+with Kernel_Strub;
+pragma Unreferenced (Kernel_Strub);
 with TPM2_Driver;
 
 package body Kernel_Crypto with SPARK_Mode => Off is
@@ -22,6 +24,7 @@ package body Kernel_Crypto with SPARK_Mode => Off is
    Boot_Embedded     : Boolean      := False;
    Boot_Signed       : Boolean      := False;
    Boot_DMA_Prot     : Boolean      := False;
+   Boot_IOMMU_Active : Boolean      := False;
    Active_Min_SVN    : Unsigned_32  := 0;
 
    function Has_Trust_Anchor return Boolean is (Active_Anchor.Enrolled);
@@ -43,6 +46,11 @@ package body Kernel_Crypto with SPARK_Mode => Off is
          Active_Min_SVN := New_SVN;
       end if;
    end Advance_Min_SVN;
+
+   procedure Set_IOMMU_Active (Active : Boolean) is
+   begin
+      Boot_IOMMU_Active := Active;
+   end Set_IOMMU_Active;
 
    function Boot_Security_Flags_Word return Unsigned_64 is
       W : Unsigned_64 := 0;
@@ -67,6 +75,9 @@ package body Kernel_Crypto with SPARK_Mode => Off is
       end if;
       if TPM2_Driver.Is_Present then
          W := W or 16#40#;
+      end if;
+      if Boot_IOMMU_Active then
+         W := W or 16#80#;
       end if;
       return W;
    end Boot_Security_Flags_Word;
