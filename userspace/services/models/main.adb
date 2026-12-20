@@ -54,11 +54,13 @@ with Models.GGUF;
 with Models.Policy;
 with Models.Tokenizer;
 with Models.Transformer_Core;
+with Models_Async_Worker;
 with Models_IPC_Codec;
 with Startup;
 
 procedure Main is
    package Ad    renames Models.Adapter;
+   package AW    renames Models_Async_Worker;
    package B     renames Models.Broker;
    package Cat   renames Models.Catalog;
    package Codec renames Models_IPC_Codec;
@@ -76,6 +78,7 @@ procedure Main is
    package TC    renames Models.Transformer_Core;
    package Tok   renames Models.Tokenizer;
 
+   use type AW.Job_Kind;
    use type B.Artifact_Status;
    use type Cat.Pin_Check_Result;
    use type CuBit.Settings.Change_Outcome;
@@ -84,6 +87,7 @@ procedure Main is
    use type GGUF_Loader.Load_Status;
    use type HIPC.Reply_Outcome;
    use type Llm_Client.Exchange_Status;
+   use type MC.Stream_Stop_Reason;
    use type Models.Classification_Status;
    use type Models.Provider_Index;
    use type P.Admission_Verdict;
@@ -136,15 +140,17 @@ procedure Main is
       Summ_Persisted : Boolean := False;
       Artifacts_Ok   : Natural := 0;
       Caller_Domain  : DI.Domain_Identity := DI.No_Domain;
+      Next_Stream_Id : Unsigned_64 := 1;
+      Job            : AW.Job_State_Access := null;
       --  External real GGUF LLM loaded from read-only @system/models/ into a
       --  hardware-sealed read-only CuBit Memory Object.
       Ext_Loaded     : Boolean := False;
       Ext_Name       : String (1 .. 64) := [others => ' '];
       Ext_Name_Len   : Natural := 0;
       Ext_GGUF       : GGUF_Loader.Loaded_GGUF;
-      Ext_Model      : TC.Compiled_Model;
-      Ext_Tok        : Tok.BPE_Tokenizer;
-      Ext_Sess       : TC.Runtime_Session;
+      Ext_Model      : AW.Compiled_Model_Access := null;
+      Ext_Tok        : AW.Tokenizer_Access := null;
+      Ext_Sess       : AW.Session_Access := null;
       Ext_Sess_Owner : DI.Domain_Identity := DI.No_Domain;
       Ext_Prompt_Ids : Tok.Int_Array (0 .. 2047) := [others => 0];
       Ext_Token_Ids  : TC.Token_Id_Array (0 .. 2047) := [others => 0];
@@ -240,7 +246,7 @@ procedure Main is
      (if State.Ext_Loaded
       then Models.MiB_Count
         (Natural'Max (1, State.Ext_GGUF.Byte_Len / (1024 * 1024))
-         + Natural (TC.Session_Ram_MiB (State.Ext_Model)))
+         + Natural (TC.Session_Ram_MiB (State.Ext_Model.all)))
       else 1);
 
    function Active_Spam_Label (State : Service_State) return String is
@@ -301,8 +307,8 @@ procedure Main is
       Out_Text      : out String;
       Out_Len       : out Natural)
    is
-      Im_Start   : constant Natural := Tok.Find_Exact (State.Ext_Tok, "<|im_start|>");
-      Im_End     : constant Natural := Tok.Find_Exact (State.Ext_Tok, "<|im_end|>");
+      Im_Start   : constant Natural := Tok.Find_Exact (State.Ext_Tok.all, "<|im_start|>");
+      Im_End     : constant Natural := Tok.Find_Exact (State.Ext_Tok.all, "<|im_end|>");
       Prompt_S   : constant String :=
         (if Im_Start /= Natural'Last and then Im_End /= Natural'Last then
             "<|im_start|>system" & ASCII.LF & System_Prompt & "<|im_end|>" & ASCII.LF &
@@ -322,16 +328,15 @@ procedure Main is
       Out_Text   := [others => ' '];
       Out_Len    := 0;
 
-      --  Cross-domain KV-cache isolation: scrub before switching Trust Domains.
       if State.Ext_Sess_Owner /= DI.No_Domain
         and then State.Ext_Sess_Owner /= Caller_Dom
       then
-         TC.Zeroize_Session (State.Ext_Sess);
+         TC.Zeroize_Session (State.Ext_Sess.all);
          B.Record_Zeroize (State.Broker);
          State.Ext_Sess_Owner := DI.No_Domain;
       end if;
 
-      Tok.Encode (State.Ext_Tok, Prompt_S, State.Ext_Prompt_Ids, P_Count);
+      Tok.Encode (State.Ext_Tok.all, Prompt_S, State.Ext_Prompt_Ids, P_Count);
       if P_Count = 0 then
          State.Ext_Prompt_Ids (0) := State.Ext_Model.BOS_Id;
          P_Count := 1;
@@ -350,12 +355,12 @@ procedure Main is
       Cubit_MatVec_Pool.Begin_Burst;
 
       TC.Forward_Tokens
-        (Model               => State.Ext_Model,
-         Sess                => State.Ext_Sess,
+        (Model               => State.Ext_Model.all,
+         Sess                => State.Ext_Sess.all,
          Tokens              => State.Ext_Token_Ids (0 .. P_Count - 1),
          Start_Pos           => 0,
          Compute_Last_Logits => True);
-      Next_Tok := TC.Argmax_Logit (State.Ext_Model, State.Ext_Sess);
+      Next_Tok := TC.Argmax_Logit (State.Ext_Model.all, State.Ext_Sess.all);
       Pos      := P_Count;
 
       for Step in 1 .. Max_Gen loop
@@ -363,7 +368,7 @@ procedure Main is
            or else (Im_End /= Natural'Last and then Next_Tok = Im_End);
          Gen_Count := Gen_Count + 1;
          declare
-            Piece : constant String := Tok.Decode_Token (State.Ext_Tok, Next_Tok);
+            Piece : constant String := Tok.Decode_Token (State.Ext_Tok.all, Next_Tok);
          begin
             for C of Piece loop
                exit when Buf_Len >= Out_Text'Length;
@@ -372,8 +377,8 @@ procedure Main is
             end loop;
          end;
          exit when Step = Max_Gen or else Pos >= State.Ext_Model.Max_Ctx - 1;
-         TC.Forward_Token (State.Ext_Model, State.Ext_Sess, Next_Tok, Pos, True);
-         Next_Tok := TC.Argmax_Logit (State.Ext_Model, State.Ext_Sess);
+         TC.Forward_Token (State.Ext_Model.all, State.Ext_Sess.all, Next_Tok, Pos, True);
+         Next_Tok := TC.Argmax_Logit (State.Ext_Model.all, State.Ext_Sess.all);
          Pos      := Pos + 1;
       end loop;
 
@@ -381,7 +386,7 @@ procedure Main is
       T1 := CuBit.Monotonic.Milliseconds;
 
       if Mode_Shielded then
-         TC.Zeroize_Session (State.Ext_Sess);
+         TC.Zeroize_Session (State.Ext_Sess.all);
          B.Record_Zeroize (State.Broker);
          State.Ext_Sess_Owner := DI.No_Domain;
       else
@@ -529,12 +534,16 @@ procedure Main is
             Fail ("no external GGUF loaded (call models.load-gguf first)");
             return;
          end if;
+         if State.Job.Active then
+            Fail ("generation in progress");
+            return;
+         end if;
 
          --  Cross-domain KV-cache isolation: scrub before switching Trust Domains.
          if State.Ext_Sess_Owner /= DI.No_Domain
            and then State.Ext_Sess_Owner /= State.Caller_Domain
          then
-            TC.Zeroize_Session (State.Ext_Sess);
+            TC.Zeroize_Session (State.Ext_Sess.all);
             B.Record_Zeroize (State.Broker);
             State.Ext_Sess_Owner := DI.No_Domain;
          end if;
@@ -552,11 +561,11 @@ procedure Main is
                declare
                   V   : Ad.Enum_Variant_Spec renames Recipe.Variants (I);
                   Tid : Natural := Tok.Find_Exact
-                    (State.Ext_Tok, V.Primary_Tok (1 .. V.Primary_Len));
+                    (State.Ext_Tok.all, V.Primary_Tok (1 .. V.Primary_Len));
                begin
                   if Tid = Natural'Last and then V.Fallback_Len > 0 then
                      Tid := Tok.Find_Exact
-                       (State.Ext_Tok, V.Fallback_Tok (1 .. V.Fallback_Len));
+                       (State.Ext_Tok.all, V.Fallback_Tok (1 .. V.Fallback_Len));
                   end if;
                   if Tid = Natural'Last then
                      Tid := I;
@@ -565,7 +574,7 @@ procedure Main is
                end;
             end loop;
 
-            Tok.Encode (State.Ext_Tok, User_Text, State.Ext_Prompt_Ids, P_Cnt);
+            Tok.Encode (State.Ext_Tok.all, User_Text, State.Ext_Prompt_Ids, P_Cnt);
             if P_Cnt = 0 then
                State.Ext_Prompt_Ids (0) := State.Ext_Model.BOS_Id;
                P_Cnt := 1;
@@ -580,17 +589,17 @@ procedure Main is
             T0 := CuBit.Monotonic.Milliseconds;
             Cubit_MatVec_Pool.Begin_Burst;
             TC.Forward_Tokens
-              (Model               => State.Ext_Model,
-               Sess                => State.Ext_Sess,
+              (Model               => State.Ext_Model.all,
+               Sess                => State.Ext_Sess.all,
                Tokens              => State.Ext_Token_Ids (0 .. P_Cnt - 1),
                Start_Pos           => 0,
                Compute_Last_Logits => False);
-            TC.Score_Token_Choices (State.Ext_Model, State.Ext_Sess, Choices, Probs);
+            TC.Score_Token_Choices (State.Ext_Model.all, State.Ext_Sess.all, Choices, Probs);
             Cubit_MatVec_Pool.End_Burst;
             T1 := CuBit.Monotonic.Milliseconds;
 
             if Mode_Shielded or else Caller.Shielded then
-               TC.Zeroize_Session (State.Ext_Sess);
+               TC.Zeroize_Session (State.Ext_Sess.all);
                B.Record_Zeroize (State.Broker);
                State.Ext_Sess_Owner := DI.No_Domain;
             else
@@ -887,10 +896,14 @@ procedure Main is
                   end if;
                end Reply_Load_Err;
             begin
+               if State.Job.Active then
+                  Reply_Load_Err ("cannot reload GGUF while generation is active");
+                  return;
+               end if;
                if State.Ext_Loaded then
-                  TC.Destroy_Session (State.Ext_Sess);
-                  TC.Free_Model (State.Ext_Model);
-                  Tok.Free (State.Ext_Tok);
+                  TC.Destroy_Session (State.Ext_Sess.all);
+                  TC.Free_Model (State.Ext_Model.all);
+                  Tok.Free (State.Ext_Tok.all);
                   GGUF_Loader.Release (State.Ext_GGUF);
                   State.Ext_Loaded     := False;
                   State.Ext_Sess_Owner := DI.No_Domain;
@@ -918,7 +931,7 @@ procedure Main is
                      Weights_Len  => State.Ext_GGUF.Byte_Len,
                      Parsed       => State.Ext_GGUF.Parsed.all,
                      Max_Ctx      => 2048,
-                     Model        => State.Ext_Model,
+                     Model        => State.Ext_Model.all,
                      Ok           => Comp_Ok);
                   if not Comp_Ok then
                      GGUF_Loader.Release (State.Ext_GGUF);
@@ -930,16 +943,16 @@ procedure Main is
                      RO_Data : Models.Byte_Array (0 .. State.Ext_GGUF.Byte_Len - 1)
                        with Import, Address => State.Ext_GGUF.RO_Address;
                   begin
-                     Tok.Load (State.Ext_Tok, RO_Data, State.Ext_GGUF.Parsed.all, Tok_Ok);
+                     Tok.Load (State.Ext_Tok.all, RO_Data, State.Ext_GGUF.Parsed.all, Tok_Ok);
                   end;
                   if not Tok_Ok then
-                     TC.Free_Model (State.Ext_Model);
+                     TC.Free_Model (State.Ext_Model.all);
                      GGUF_Loader.Release (State.Ext_GGUF);
                      Reply_Load_Err ("BPE tokenizer load failed");
                      return;
                   end if;
 
-                  TC.Create_Session (State.Ext_Model, State.Ext_Sess, Cubit_MatVec_Pool.Dispatch'Access);
+                  TC.Create_Session (State.Ext_Model.all, State.Ext_Sess.all, Cubit_MatVec_Pool.Dispatch'Access);
                   State.Ext_Name := [others => ' '];
                   if Keep_N > 0 then
                      State.Ext_Name (1 .. Keep_N) :=
@@ -1056,7 +1069,7 @@ procedure Main is
    end Execute_Control_Op;
 
    procedure Execute_Op
-     (State   : in out Service_State_Access;
+     (State   : Service_State_Access;
       Role    : CCL.IPC.Role_Index;
       Ordinal : CCL.IPC.Op_Ordinal;
       Request : CCL.IPC.Wire.Request_Envelope;
@@ -1531,10 +1544,6 @@ procedure Main is
       end if;
    end Execute_Op;
 
-   procedure Handle_CCL_IPC is new CCL.IPC.Server.Handle_Request
-     (Service_State => Service_State_Access,
-      Execute_Op    => Execute_Op);
-
    procedure Answer_Simple (From : Process_ID; Label : Unsigned_32) is
       Msg : constant Message :=
         (tag          => (label => Label, length => 1, protocol => 0, ipc => <>, reserved => 0),
@@ -1546,6 +1555,843 @@ procedure Main is
       Ignore := HIPC.Answer_Current (From, Msg);
       pragma Unreferenced (Ignore);
    end Answer_Simple;
+
+   procedure Answer_Stream_Current
+     (From  : Process_ID;
+      Label : Unsigned_32;
+      W0    : Unsigned_64 := 0;
+      W1    : Unsigned_64 := 0;
+      W2    : Unsigned_64 := 0;
+      W3    : Unsigned_64 := 0)
+   is
+      Msg : constant Message :=
+        (tag          => (label => Label, length => 4, protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words        => [W0, W1, W2, W3],
+         senderDomain => <>);
+      Ignore : Boolean;
+   begin
+      Ignore := HIPC.Answer_Current (From, Msg);
+      pragma Unreferenced (Ignore);
+   end Answer_Stream_Current;
+
+   procedure Answer_Stream_Saved
+     (Rep   : H.Reply;
+      Label : Unsigned_32;
+      W0    : Unsigned_64 := 0;
+      W1    : Unsigned_64 := 0;
+      W2    : Unsigned_64 := 0;
+      W3    : Unsigned_64 := 0)
+   is
+      Msg : constant Message :=
+        (tag          => (label => Label, length => 4, protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words        => [W0, W1, W2, W3],
+         senderDomain => <>);
+      Ignore : Boolean;
+   begin
+      Ignore := HIPC.Answer (Rep, Msg);
+      pragma Unreferenced (Ignore);
+   end Answer_Stream_Saved;
+
+   function Stream_Flags (J : AW.Job_State) return Unsigned_64 is
+     ((if J.Zeroized then MC.Stream_Flag_Zeroized else 0)
+      or (if J.Is_Cloud then MC.Stream_Flag_Cloud else 0));
+
+   procedure Scrub_Window (Base : System.Address; Bytes : Natural) is
+      N : constant Natural := Natural'Min (Bytes, MC.Stream_Window_Bytes);
+   begin
+      if System."/=" (Base, System.Null_Address) and then N > 0 then
+         declare
+            Buf : array (0 .. N - 1) of Unsigned_8 with Import, Address => Base;
+         begin
+            for I in Buf'Range loop
+               Buf (I) := 0;
+            end loop;
+         end;
+      end if;
+   end Scrub_Window;
+
+   procedure Write_Window_Text (Base : System.Address; Max_Bytes : Natural; S : String) is
+      N : constant Natural := Natural'Min (S'Length, Max_Bytes);
+   begin
+      if System."/=" (Base, System.Null_Address) and then N > 0 then
+         declare
+            Buf : array (0 .. N - 1) of Unsigned_8 with Import, Address => Base;
+         begin
+            for I in 0 .. N - 1 loop
+               Buf (I) := Unsigned_8 (Character'Pos (S (S'First + I)));
+            end loop;
+         end;
+      end if;
+   end Write_Window_Text;
+
+   procedure Kick_Async_Job is
+      J : AW.Job_State renames Svc.Job.all;
+   begin
+      if not J.Is_Cloud
+        and then Svc.Ext_Sess_Owner /= DI.No_Domain
+        and then Svc.Ext_Sess_Owner /= J.Owner_Dom
+      then
+         TC.Zeroize_Session (Svc.Ext_Sess.all);
+         B.Record_Zeroize (Svc.Broker);
+         Svc.Ext_Sess_Owner := DI.No_Domain;
+      end if;
+
+      J.Ext_Model    := Svc.Ext_Model;
+      J.Ext_Tok      := Svc.Ext_Tok;
+      J.Ext_Sess     := Svc.Ext_Sess;
+      J.Llm_Endpoint := (if Startup.Llm.Present then Startup.Llm.Value else H.No_Endpoint);
+      AW.Wake (J);
+   end Kick_Async_Job;
+
+   procedure Cleanup_Finished_Stream is
+      J : AW.Job_State renames Svc.Job.all;
+   begin
+      if not J.Is_Cloud then
+         if J.Zeroized then
+            B.Record_Zeroize (Svc.Broker);
+            Svc.Ext_Sess_Owner := DI.No_Domain;
+         else
+            Svc.Ext_Sess_Owner := J.Owner_Dom;
+         end if;
+      end if;
+
+      J.Ring_Data   := [others => ' '];
+      J.User_Prompt := [others => ' '];
+      if MO.Valid (J.Window_Mem) then
+         if J.Zeroized or else J.Mode_Shielded
+           or else J.Stop_Reason in MC.Stop_Cancelled | MC.Stop_Domain_Frozen | MC.Stop_Domain_Revoked
+         then
+            Scrub_Window (J.Window_Base, J.Window_Bytes);
+         end if;
+         CuBit.Memory_Loans.Close_Mapped (J.Window_Mem);
+      end if;
+      J.Window_Base     := System.Null_Address;
+      J.Window_Bytes    := 0;
+      J.Has_Pull_Waiter := False;
+      J.Pull_Reply      := H.No_Reply;
+      J.Active          := False;
+      J.Kind            := AW.Job_None;
+      J.Done_Since_Ms   := 0;
+   end Cleanup_Finished_Stream;
+
+   procedure Finalize_Sync_Text_Job is
+      J       : AW.Job_State renames Svc.Job.all;
+      Toks    : constant Natural := Natural (AW.Tokens_Generated (J));
+      Ms      : constant Natural := Natural (AW.Elapsed_Milliseconds (J));
+      Raw_Rep : CCL.IPC.Wire.Reply_Envelope;
+      Ver_Rep : CCL.IPC.Wire.Reply_Envelope;
+      Enc_Ok  : Boolean := False;
+      Ok_Msg  : constant Message :=
+        (tag          => (label => REPLY_OK, length => 1, protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words        => [others => 0],
+         senderDomain => <>);
+      Ignore  : Boolean;
+      pragma Unreferenced (Ignore);
+   begin
+      if not J.Is_Cloud then
+         if J.Zeroized then
+            B.Record_Zeroize (Svc.Broker);
+            Svc.Ext_Sess_Owner := DI.No_Domain;
+         else
+            Svc.Ext_Sess_Owner := J.Owner_Dom;
+         end if;
+      end if;
+
+      if J.Stop_Reason in MC.Stop_Domain_Frozen | MC.Stop_Domain_Revoked then
+         Raw_Rep := CCL.IPC.Wire.Access_Denied_Reply ("trust domain frozen or revoked");
+      else
+         if J.Sync_Succeeded and then not J.Is_Cloud then
+            if J.Sync_Role = Svc.Role_Summarize then
+               CuBit.Log.Info
+                 ("models: summary[" & Trim_Img (Toks) & "tok/" & Trim_Img (Ms) & "ms]: " &
+                  J.Sync_Out_Text (1 .. J.Sync_Out_Len));
+            else
+               CuBit.Log.Info
+                 ("models: gen[" & Trim_Img (Toks) & "tok/" & Trim_Img (Ms) & "ms]: " &
+                  J.Sync_Out_Text (1 .. J.Sync_Out_Len));
+            end if;
+         end if;
+
+         Codec.Encode_Text_Result
+           (Svc.IPC_Bindings,
+            J.Sync_Succeeded,
+            Ad.LLM_Adapted,
+            J.Adapter_Hint (1 .. J.Adapter_Hint_Len),
+            Toks,
+            Ms,
+            J.Zeroized,
+            J.Sync_Out_Text (1 .. J.Sync_Out_Len),
+            J.Detail (1 .. J.Detail_Len),
+            Svc.Reply_Img,
+            Enc_Ok);
+         if Enc_Ok then
+            Raw_Rep := CCL.IPC.Wire.Ok_Object_Reply
+              (Svc.Reply_Img, CCL.Objects.Identity (Svc.IPC_Bindings.Text_Result_Bind));
+         else
+            Raw_Rep := CCL.IPC.Wire.Invalid_Request_Reply ("encode Text_Result failed");
+         end if;
+      end if;
+
+      CCL.IPC.Server.Verify_Reply (CCL_Srv.all, J.Sync_Role, J.Sync_Ordinal, Raw_Rep, Ver_Rep);
+
+      if System."/=" (J.Sync_Loan_Base, System.Null_Address) then
+         declare
+            Rep_View : CCL.IPC.Wire.Reply_Envelope
+              with Import, Address => J.Sync_Loan_Base;
+         begin
+            Rep_View := Ver_Rep;
+         end;
+      end if;
+      if MO.Valid (J.Sync_Loan_Mem) then
+         CuBit.Memory_Loans.Close_Mapped (J.Sync_Loan_Mem);
+      end if;
+      J.Sync_Loan_Base := System.Null_Address;
+      Ignore := HIPC.Answer (J.Sync_Reply, Ok_Msg);
+      J.Sync_Reply     := H.No_Reply;
+      J.User_Prompt    := [others => ' '];
+      J.Sync_Out_Text  := [others => ' '];
+      J.Active         := False;
+      J.Kind           := AW.Job_None;
+   end Finalize_Sync_Text_Job;
+
+   procedure Service_Pending_Replies is
+      J : AW.Job_State renames Svc.Job.all;
+   begin
+      if not J.Active then
+         return;
+      end if;
+
+      case J.Kind is
+         when AW.Job_None =>
+            J.Active := False;
+
+         when AW.Job_Sync_Local_Gen | AW.Job_Sync_Cloud_Gen =>
+            if AW.Current_State (J) = AW.Worker_Done then
+               Finalize_Sync_Text_Job;
+            end if;
+
+         when AW.Job_Stream_Local | AW.Job_Stream_Cloud =>
+            declare
+               W_St    : constant Unsigned_32 := AW.Current_State (J);
+               Aborted : constant Boolean     := AW.Abort_Pending (J);
+               Avail   : constant Unsigned_32 := AW.Ring_Available (J);
+               Toks    : constant Unsigned_64 := AW.Tokens_Generated (J);
+               Ms      : constant Unsigned_64 := AW.Elapsed_Milliseconds (J);
+            begin
+               if J.Has_Pull_Waiter then
+                  if Avail > 0 and then not Aborted then
+                     declare
+                        Count : Natural := 0;
+                        Rep   : constant H.Reply := J.Pull_Reply;
+                     begin
+                        AW.Pop_Ring_Into_Window (J, Count);
+                        J.Has_Pull_Waiter := False;
+                        J.Pull_Reply      := H.No_Reply;
+                        Answer_Stream_Saved
+                          (Rep, MC.MODELS_STREAM_REPLY_CHUNK,
+                           Unsigned_64 (Count), Toks, Ms,
+                           (if J.Is_Cloud then MC.Stream_Flag_Cloud else 0));
+                     end;
+                  elsif W_St = AW.Worker_Done then
+                     declare
+                        Rep    : constant H.Reply := J.Pull_Reply;
+                        Reason : constant Unsigned_64 :=
+                          Unsigned_64 (MC.Stream_Stop_Reason'Enum_Rep (J.Stop_Reason));
+                        Flags  : constant Unsigned_64 := Stream_Flags (J);
+                     begin
+                        if J.Stop_Reason in MC.Stop_Completed | MC.Stop_Max_Tokens
+                          and then not J.Is_Cloud
+                        then
+                           CuBit.Log.Info
+                             ("models: stream[" & Trim_Img (Natural (Toks)) & "tok/" &
+                              Trim_Img (Natural (Ms)) & "ms] stop=" &
+                              MC.Stop_Reason_Name (J.Stop_Reason));
+                        end if;
+                        Cleanup_Finished_Stream;
+                        Answer_Stream_Saved
+                          (Rep, MC.MODELS_STREAM_REPLY_DONE, Reason, Toks, Ms, Flags);
+                     end;
+                  end if;
+               elsif W_St = AW.Worker_Done then
+                  declare
+                     Now_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+                  begin
+                     if J.Done_Since_Ms = 0 then
+                        J.Done_Since_Ms := Now_Ms;
+                     elsif Now_Ms - J.Done_Since_Ms > 15_000 then
+                        Cleanup_Finished_Stream;
+                     end if;
+                  end;
+               end if;
+            end;
+      end case;
+   end Service_Pending_Replies;
+
+   procedure Try_Start_Sync_Text_Op
+     (Role       : CCL.IPC.Role_Index;
+      Ordinal    : CCL.IPC.Op_Ordinal;
+      From       : Process_ID;
+      Sender_Dom : DI.Domain_Identity;
+      Request    : CCL.IPC.Wire.Request_Envelope;
+      Loan_Mem   : in out MO.Memory;
+      Loan_Base  : System.Address;
+      Deferred   : out Boolean;
+      Sync_Reply : out CCL.IPC.Wire.Reply_Envelope)
+   is
+      Dom_Ok : Boolean := False;
+      Caller : P.Caller_Envelope := Restrictive_Default_Envelope;
+      Enc_Ok : Boolean := False;
+
+      procedure Reply_Text_Err (Hint_S, Det : String) is
+      begin
+         Codec.Encode_Text_Result
+           (Svc.IPC_Bindings, False, Ad.LLM_Adapted, Hint_S,
+            0, 0, False, "", Det, Svc.Reply_Img, Enc_Ok);
+         if Enc_Ok then
+            Sync_Reply := CCL.IPC.Wire.Ok_Object_Reply
+              (Svc.Reply_Img, CCL.Objects.Identity (Svc.IPC_Bindings.Text_Result_Bind));
+         else
+            Sync_Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Text_Result failed");
+         end if;
+      end Reply_Text_Err;
+
+      procedure Launch_Job
+        (Is_Cloud_J : Boolean;
+         Is_Shld_J  : Boolean;
+         Hint_S     : String;
+         Sys_S      : String;
+         User_S     : String;
+         Max_Tok    : Positive)
+      is
+         Saved : constant HIPC.Saved_Reply := HIPC.Save_Reply;
+         J     : AW.Job_State renames Svc.Job.all;
+      begin
+         if not Saved.Saved then
+            Reply_Text_Err (Hint_S, "cannot save IPC reply");
+            return;
+         end if;
+         J.Kind          := (if Is_Cloud_J then AW.Job_Sync_Cloud_Gen else AW.Job_Sync_Local_Gen);
+         J.Stream_Id     := 0;
+         J.Owner_PID     := From;
+         J.Owner_Dom     := Sender_Dom;
+         J.Caller_Env    := Caller;
+         J.Mode_Shielded := Is_Shld_J;
+         J.Is_Cloud      := Is_Cloud_J;
+         J.Max_New       := Max_Tok;
+         AW.Copy_Bounded (J.Adapter_Hint, J.Adapter_Hint_Len, Hint_S);
+         AW.Copy_Bounded (J.Sys_Prompt, J.Sys_Len, Sys_S);
+         AW.Copy_Bounded (J.User_Prompt, J.User_Len, User_S);
+         J.Sync_Role      := Role;
+         J.Sync_Ordinal   := Ordinal;
+         J.Sync_Reply     := Saved.Handle;
+         J.Sync_Loan_Mem  := Loan_Mem;
+         J.Sync_Loan_Base := Loan_Base;
+         Loan_Mem         := MO.No_Memory;
+         Kick_Async_Job;
+         Deferred := True;
+      end Launch_Job;
+   begin
+      Deferred   := False;
+      Sync_Reply := CCL.IPC.Wire.Unsupported_Op_Reply;
+
+      Admit_Caller_Envelope (Svc.all, Sender_Dom, Dom_Ok, Caller);
+      if not Dom_Ok then
+         B.Record_Policy_Denial (Svc.Broker);
+         Sync_Reply := CCL.IPC.Wire.Access_Denied_Reply ("trust domain not admitted or frozen");
+         return;
+      end if;
+
+      if Svc.Job.Active then
+         Reply_Text_Err ("direct", "generation busy");
+         return;
+      end if;
+
+      if Role = Svc.Role_Summarize then
+         declare
+            Arg_Text  : constant String :=
+              (if Request.Text_Length > 0
+               then Request.Text_Arg (1 .. Natural (Request.Text_Length))
+               else "");
+            Model_Key : constant String :=
+              (if Svc.Summ_Backend = Text_Cloud_Llm then "cloud.llm-flagship"
+               elsif Svc.Ext_Name_Len > 0 then Svc.Ext_Name (1 .. Svc.Ext_Name_Len)
+               else "*");
+            Rec_Found : Boolean;
+            Rec_Idx   : Ad.Adapter_Index;
+            Fields    : Ad.Field_Binding_Array := [others => (others => <>)];
+            Rendered  : String (1 .. Ad.Max_Rendered_Len);
+            Rend_Len  : Natural := 0;
+         begin
+            Ad.Resolve_Adapter
+              (Svc.Adapters, Cat.Slot_Summarize_Contract, Model_Key, Rec_Found, Rec_Idx);
+            if not Rec_Found then
+               Reply_Text_Err ("", "no Model_Adapter recipe");
+               return;
+            end if;
+            Fields (1) := Ad.Make_Field ("text", Arg_Text);
+            declare
+               Rec    : Ad.Adapter_Recipe renames Svc.Adapters.Items (Rec_Idx);
+               Sys_S  : constant String := Rec.System_Prompt (1 .. Rec.System_Len);
+               Hint_S : constant String := Rec.Model_Hint (1 .. Rec.Model_Hint_Len);
+            begin
+               Ad.Render_Template (Rec, Fields, 1, Rendered, Rend_Len);
+               if Svc.Summ_Backend = Text_Cloud_Llm then
+                  declare
+                     Cloud_Prov : constant P.Provider_Spec :=
+                       (Active            => True,
+                        Id                => 9,
+                        Loc               => P.Remote_Cloud,
+                        Input_Key         => Rec.Input_Key,
+                        Output_Key        => Rec.Output_Key,
+                        Channel           => Rec.Channel,
+                        Ram_MiB           => 0,
+                        Est_Cost_Nano_Usd => 10_000,
+                        Artifact_Digest   => Models.Zero_Digest);
+                     Verd : constant P.Admission_Verdict :=
+                       P.Admit_Invocation (Caller, Rec.Input_Key, Rec.Output_Key, Cloud_Prov, False);
+                  begin
+                     if Verd /= P.Admitted then
+                        B.Record_Policy_Denial (Svc.Broker);
+                        Reply_Text_Err (Hint_S, P.Admission_Verdict'Image (Verd));
+                        return;
+                     end if;
+                     if not Startup.Llm.Present then
+                        Reply_Text_Err (Hint_S, "llm_svc=not_running");
+                        return;
+                     end if;
+                     Launch_Job (True, False, Hint_S, Sys_S, Rendered (1 .. Rend_Len), Rec.Max_Output_Tokens);
+                     return;
+                  end;
+               end if;
+
+               declare
+                  Is_Shld    : constant Boolean := (Svc.Summ_Backend = Text_Ext_GGUF_Shielded);
+                  Local_Prov : constant P.Provider_Spec :=
+                    (Active            => True,
+                     Id                => 8,
+                     Loc               => (if Is_Shld then P.Local_Shielded else P.Local_Standard),
+                     Input_Key         => Rec.Input_Key,
+                     Output_Key        => Rec.Output_Key,
+                     Channel           => Rec.Channel,
+                     Ram_MiB           => Ext_GGUF_Ram_MiB (Svc.all),
+                     Est_Cost_Nano_Usd => 0,
+                     Artifact_Digest   => Models.Zero_Digest);
+                  Local_Verd : constant P.Admission_Verdict :=
+                    P.Admit_Invocation (Caller, Rec.Input_Key, Rec.Output_Key, Local_Prov, False);
+               begin
+                  if Local_Verd /= P.Admitted then
+                     B.Record_Policy_Denial (Svc.Broker);
+                     Reply_Text_Err (Hint_S, P.Admission_Verdict'Image (Local_Verd));
+                     return;
+                  end if;
+                  if not Svc.Ext_Loaded then
+                     Reply_Text_Err (Hint_S, "no external GGUF loaded");
+                     return;
+                  end if;
+                  Launch_Job
+                    (False, Is_Shld or else Caller.Shielded, Hint_S,
+                     Sys_S, Rendered (1 .. Rend_Len), Rec.Max_Output_Tokens);
+                  return;
+               end;
+            end;
+         end;
+
+      elsif Role = Svc.Role_Generate then
+         declare
+            Loc        : P.Locality := P.Local_Standard;
+            Prompt_Buf : String (1 .. 384);
+            Prompt_Len : Natural := 0;
+            Valid      : Boolean := False;
+         begin
+            Codec.Decode_Generate_Request
+              (Svc.IPC_Bindings, Svc.View_Snap, Request.Object_Arg,
+               Loc, Prompt_Buf, Prompt_Len, Valid);
+            if not Valid then
+               Sync_Reply := CCL.IPC.Wire.Invalid_Request_Reply ("invalid Generate_Request");
+               return;
+            end if;
+            declare
+               Raw_Prompt : constant String :=
+                 (if Prompt_Len > 0 then Prompt_Buf (1 .. Prompt_Len) else "Hello");
+            begin
+               if Loc in P.Remote_Cloud | P.Remote_LAN then
+                  declare
+                     Cloud_Prov : constant P.Provider_Spec :=
+                       (Active            => True,
+                        Id                => 9,
+                        Loc               => Loc,
+                        Input_Key         => Models.Agent_Prompt_Key,
+                        Output_Key        => Models.Agent_Stream_Key,
+                        Channel           => P.Open_Text,
+                        Ram_MiB           => 0,
+                        Est_Cost_Nano_Usd => 10_000,
+                        Artifact_Digest   => Models.Zero_Digest);
+                     Verd : constant P.Admission_Verdict :=
+                       P.Admit_Invocation
+                         (Caller, Models.Agent_Prompt_Key, Models.Agent_Stream_Key,
+                          Cloud_Prov, For_Agent_Tool => False);
+                  begin
+                     if Verd /= P.Admitted then
+                        B.Record_Policy_Denial (Svc.Broker);
+                        Reply_Text_Err ("direct", P.Admission_Verdict'Image (Verd));
+                        return;
+                     end if;
+                     if not Startup.Llm.Present then
+                        Reply_Text_Err ("direct", "llm_svc=not_running");
+                        return;
+                     end if;
+                     Launch_Job (True, False, "direct", "Answer concisely in one sentence.", Raw_Prompt, 64);
+                     return;
+                  end;
+               end if;
+
+               declare
+                  Local_Prov : constant P.Provider_Spec :=
+                    (Active            => True,
+                     Id                => 8,
+                     Loc               => Loc,
+                     Input_Key         => Models.Agent_Prompt_Key,
+                     Output_Key        => Models.Agent_Stream_Key,
+                     Channel           => P.Open_Text,
+                     Ram_MiB           => Ext_GGUF_Ram_MiB (Svc.all),
+                     Est_Cost_Nano_Usd => 0,
+                     Artifact_Digest   => Models.Zero_Digest);
+                  Local_Verd : constant P.Admission_Verdict :=
+                    P.Admit_Invocation
+                      (Caller, Models.Agent_Prompt_Key, Models.Agent_Stream_Key,
+                       Local_Prov, For_Agent_Tool => False);
+               begin
+                  if Local_Verd /= P.Admitted then
+                     B.Record_Policy_Denial (Svc.Broker);
+                     Reply_Text_Err ("direct", P.Admission_Verdict'Image (Local_Verd));
+                     return;
+                  end if;
+                  if not Svc.Ext_Loaded then
+                     Reply_Text_Err ("direct", "no external GGUF loaded");
+                     return;
+                  end if;
+                  Launch_Job
+                    (False, (Loc = P.Local_Shielded) or else Caller.Shielded,
+                     "direct", "Answer concisely in one sentence.", Raw_Prompt, 24);
+                  return;
+               end;
+            end;
+         end;
+      end if;
+   end Try_Start_Sync_Text_Op;
+
+   procedure Handle_Stream_Start (From : Process_ID; Msg : Message) is
+      Badge      : constant Unsigned_64 := Msg.authorityTag;
+      Is_Summ    : constant Boolean := (Badge = MC.SUMMARIZE_ROLE_BADGE);
+      Is_Gen     : constant Boolean := (Badge = MC.GENERATE_ROLE_BADGE);
+      Dom_Ok     : Boolean := False;
+      Caller     : P.Caller_Envelope := Restrictive_Default_Envelope;
+      Loan_Mem   : MO.Memory := MO.No_Memory;
+      Loan_Base  : System.Address := System.Null_Address;
+      Mapped     : Unsigned_64 := 0;
+      Loan_Ok    : Boolean := False;
+      Hdr_Ver    : Unsigned_32 := 0;
+      Hdr_Loc    : Unsigned_32 := 1;
+      Hdr_Max    : Unsigned_32 := 64;
+      Hdr_PLen   : Natural := 0;
+
+      procedure Fail_Start (Reason : MC.Stream_Stop_Reason; Detail : String) is
+         DLen : constant Natural := Natural'Min (Detail'Length, 160);
+      begin
+         if MO.Valid (Loan_Mem) then
+            Scrub_Window (Loan_Base, MC.Stream_Window_Bytes);
+            Write_Window_Text (Loan_Base, MC.Stream_Window_Bytes, Detail);
+            CuBit.Memory_Loans.Close_Mapped (Loan_Mem);
+         end if;
+         Answer_Stream_Current
+           (From, MC.MODELS_STREAM_REPLY_ERR,
+            Unsigned_64 (MC.Stream_Stop_Reason'Enum_Rep (Reason)),
+            Unsigned_64 (DLen));
+      end Fail_Start;
+   begin
+      if (not Is_Summ and then not Is_Gen)
+        or else Msg.words (0) /= Unsigned_64 (MC.MODELS_STREAM_VERSION)
+        or else Msg.words (1) < Unsigned_64 (MC.Stream_Window_Bytes)
+      then
+         Fail_Start (MC.Stop_Error, "invalid stream start header or role");
+         return;
+      end if;
+
+      Admit_Caller_Envelope (Svc.all, Msg.senderDomain, Dom_Ok, Caller);
+      if not Dom_Ok
+        or else CCL.IPC.Server.Domains.Is_Frozen (CCL_Srv.Trust_Table, Msg.senderDomain)
+      then
+         B.Record_Policy_Denial (Svc.Broker);
+         Fail_Start (MC.Stop_Denied, "trust domain not admitted or frozen");
+         return;
+      end if;
+
+      CuBit.Memory_Loans.Map_Offered
+        (From         => From,
+         Min_Bytes    => Unsigned_64 (MC.Stream_Window_Bytes),
+         Writable     => True,
+         Mem          => Loan_Mem,
+         Base         => Loan_Base,
+         Mapped_Bytes => Mapped,
+         OK           => Loan_Ok);
+      pragma Unreferenced (Mapped);
+      if not Loan_Ok then
+         Fail_Start (MC.Stop_Error, "missing writable 8 KiB stream loan");
+         return;
+      end if;
+
+      declare
+         Hdr_View : MC.Stream_Start_Header with Import, Address => Loan_Base;
+      begin
+         Hdr_Ver := Hdr_View.Version;
+         Hdr_Loc := Hdr_View.Locality_Code;
+         Hdr_Max := Hdr_View.Max_Tokens;
+         if Hdr_View.Prompt_Len <= Unsigned_32 (MC.Stream_Max_Prompt_Bytes) then
+            Hdr_PLen := Natural (Hdr_View.Prompt_Len);
+         else
+            Fail_Start (MC.Stop_Error, "prompt length exceeds 2048 bytes");
+            return;
+         end if;
+
+         if Hdr_Ver /= MC.MODELS_STREAM_VERSION then
+            Fail_Start (MC.Stop_Error, "unsupported stream version");
+            return;
+         end if;
+
+         if Svc.Job.Active then
+            Fail_Start (MC.Stop_Error, "generation already active");
+            return;
+         end if;
+
+         --  Copy prompt into service heap state, then scrub caller's window.
+         AW.Copy_Bounded
+           (Svc.Job.User_Prompt, Svc.Job.User_Len,
+            (if Hdr_PLen > 0 then Hdr_View.Prompt (1 .. Hdr_PLen) else "Hello"));
+      end;
+      Scrub_Window (Loan_Base, MC.Stream_Window_Bytes);
+
+      declare
+         Max_Tok : constant Positive :=
+           (if Hdr_Max = 0 then 64
+            elsif Hdr_Max > 1024 then 1024
+            else Positive (Hdr_Max));
+         Req_Loc : P.Locality :=
+           (case Hdr_Loc is
+               when 0      => P.Local_Shielded,
+               when 1      => P.Local_Standard,
+               when 2      => P.Remote_LAN,
+               when 3      => P.Remote_Cloud,
+               when others => P.Local_Standard);
+         Is_Cloud_J : Boolean := False;
+         Is_Shld_J  : Boolean := False;
+         In_Key     : Models.Schema_Key := Models.Agent_Prompt_Key;
+         Out_Key    : Models.Schema_Key := Models.Agent_Stream_Key;
+         Chan       : P.Output_Channel  := P.Open_Text;
+         Hint_S     : String (1 .. 64)  := [others => ' '];
+         Hint_Len   : Natural := 0;
+      begin
+         if Is_Summ then
+            declare
+               Model_Key : constant String :=
+                 (if Svc.Summ_Backend = Text_Cloud_Llm then "cloud.llm-flagship"
+                  elsif Svc.Ext_Name_Len > 0 then Svc.Ext_Name (1 .. Svc.Ext_Name_Len)
+                  else "*");
+               Rec_Found : Boolean;
+               Rec_Idx   : Ad.Adapter_Index;
+               Fields    : Ad.Field_Binding_Array := [others => (others => <>)];
+               Rendered  : String (1 .. Ad.Max_Rendered_Len);
+               Rend_Len  : Natural := 0;
+            begin
+               Ad.Resolve_Adapter
+                 (Svc.Adapters, Cat.Slot_Summarize_Contract, Model_Key, Rec_Found, Rec_Idx);
+               if not Rec_Found then
+                  Fail_Start (MC.Stop_Error, "no Model_Adapter recipe");
+                  return;
+               end if;
+               Fields (1) := Ad.Make_Field ("text", Svc.Job.User_Prompt (1 .. Svc.Job.User_Len));
+               declare
+                  Rec : Ad.Adapter_Recipe renames Svc.Adapters.Items (Rec_Idx);
+               begin
+                  Ad.Render_Template (Rec, Fields, 1, Rendered, Rend_Len);
+                  AW.Copy_Bounded (Svc.Job.Sys_Prompt, Svc.Job.Sys_Len, Rec.System_Prompt (1 .. Rec.System_Len));
+                  AW.Copy_Bounded (Svc.Job.User_Prompt, Svc.Job.User_Len, Rendered (1 .. Rend_Len));
+                  AW.Copy_Bounded (Hint_S, Hint_Len, Rec.Model_Hint (1 .. Rec.Model_Hint_Len));
+                  In_Key  := Rec.Input_Key;
+                  Out_Key := Rec.Output_Key;
+                  Chan    := Rec.Channel;
+               end;
+               case Svc.Summ_Backend is
+                  when Text_Cloud_Llm         => Req_Loc := P.Remote_Cloud;
+                  when Text_Ext_GGUF_Shielded => Req_Loc := P.Local_Shielded;
+                  when Text_Ext_GGUF          => Req_Loc := P.Local_Standard;
+               end case;
+            end;
+         else
+            AW.Copy_Bounded (Svc.Job.Sys_Prompt, Svc.Job.Sys_Len, "Answer concisely and clearly.");
+            AW.Copy_Bounded (Hint_S, Hint_Len, "direct");
+         end if;
+
+         Is_Cloud_J := (Req_Loc in P.Remote_Cloud | P.Remote_LAN);
+         Is_Shld_J  := (not Is_Cloud_J) and then ((Req_Loc = P.Local_Shielded) or else Caller.Shielded);
+
+         declare
+            Prov : constant P.Provider_Spec :=
+              (Active            => True,
+               Id                => (if Is_Cloud_J then 9 else 8),
+               Loc               => Req_Loc,
+               Input_Key         => In_Key,
+               Output_Key        => Out_Key,
+               Channel           => Chan,
+               Ram_MiB           => (if Is_Cloud_J then 0 else Ext_GGUF_Ram_MiB (Svc.all)),
+               Est_Cost_Nano_Usd => (if Is_Cloud_J then 10_000 else 0),
+               Artifact_Digest   => Models.Zero_Digest);
+            Verd : constant P.Admission_Verdict :=
+              P.Admit_Invocation (Caller, In_Key, Out_Key, Prov, For_Agent_Tool => False);
+         begin
+            if Verd /= P.Admitted then
+               B.Record_Policy_Denial (Svc.Broker);
+               Fail_Start (MC.Stop_Denied, P.Admission_Verdict'Image (Verd));
+               return;
+            end if;
+         end;
+
+         if Is_Cloud_J then
+            if not Startup.Llm.Present then
+               Fail_Start (MC.Stop_Error, "llm_svc=not_running");
+               return;
+            end if;
+         else
+            if not Svc.Ext_Loaded then
+               Fail_Start (MC.Stop_Error, "no external GGUF loaded");
+               return;
+            end if;
+         end if;
+
+         declare
+            J  : AW.Job_State renames Svc.Job.all;
+            Id : constant Unsigned_64 := Svc.Next_Stream_Id;
+         begin
+            Svc.Next_Stream_Id := Svc.Next_Stream_Id + 1;
+            J.Kind             := (if Is_Cloud_J then AW.Job_Stream_Cloud else AW.Job_Stream_Local);
+            J.Stream_Id        := Id;
+            J.Owner_PID        := From;
+            J.Owner_Dom        := Msg.senderDomain;
+            J.Caller_Env       := Caller;
+            J.Mode_Shielded    := Is_Shld_J;
+            J.Is_Cloud         := Is_Cloud_J;
+            J.Max_New          := Max_Tok;
+            AW.Copy_Bounded (J.Adapter_Hint, J.Adapter_Hint_Len, Hint_S (1 .. Hint_Len));
+            J.Window_Mem       := Loan_Mem;
+            J.Window_Base      := Loan_Base;
+            J.Window_Bytes     := MC.Stream_Window_Bytes;
+            J.Has_Pull_Waiter  := False;
+            J.Pull_Reply       := H.No_Reply;
+            Kick_Async_Job;
+            Answer_Stream_Current (From, MC.MODELS_STREAM_REPLY_OK, Id);
+         end;
+      end;
+   end Handle_Stream_Start;
+
+   procedure Handle_Stream_Pull (From : Process_ID; Msg : Message) is
+      J           : AW.Job_State renames Svc.Job.all;
+      Stream_Id   : constant Unsigned_64 := Msg.words (0);
+      Nonblocking : constant Boolean := (Msg.tag.length >= 2 and then Msg.words (1) = 1);
+   begin
+      if not J.Active
+        or else J.Kind not in AW.Job_Stream_Local | AW.Job_Stream_Cloud
+        or else J.Stream_Id /= Stream_Id
+        or else J.Owner_PID /= From
+        or else J.Owner_Dom /= Msg.senderDomain
+        or else J.Has_Pull_Waiter
+      then
+         Answer_Stream_Current
+           (From, MC.MODELS_STREAM_REPLY_ERR,
+            Unsigned_64 (MC.Stream_Stop_Reason'Enum_Rep (MC.Stop_Error)));
+         return;
+      end if;
+
+      declare
+         W_St    : constant Unsigned_32 := AW.Current_State (J);
+         Aborted : constant Boolean     := AW.Abort_Pending (J);
+         Avail   : constant Unsigned_32 := AW.Ring_Available (J);
+         Toks    : constant Unsigned_64 := AW.Tokens_Generated (J);
+         Ms      : constant Unsigned_64 := AW.Elapsed_Milliseconds (J);
+      begin
+         if Avail > 0 and then not Aborted then
+            declare
+               Count : Natural := 0;
+            begin
+               AW.Pop_Ring_Into_Window (J, Count);
+               Answer_Stream_Current
+                 (From, MC.MODELS_STREAM_REPLY_CHUNK,
+                  Unsigned_64 (Count), Toks, Ms,
+                  (if J.Is_Cloud then MC.Stream_Flag_Cloud else 0));
+            end;
+            return;
+         elsif W_St = AW.Worker_Done then
+            declare
+               Reason : constant Unsigned_64 :=
+                 Unsigned_64 (MC.Stream_Stop_Reason'Enum_Rep (J.Stop_Reason));
+               Flags  : constant Unsigned_64 := Stream_Flags (J);
+            begin
+               if J.Stop_Reason in MC.Stop_Completed | MC.Stop_Max_Tokens
+                 and then not J.Is_Cloud
+               then
+                  CuBit.Log.Info
+                    ("models: stream[" & Trim_Img (Natural (Toks)) & "tok/" &
+                     Trim_Img (Natural (Ms)) & "ms] stop=" &
+                     MC.Stop_Reason_Name (J.Stop_Reason));
+               end if;
+               Cleanup_Finished_Stream;
+               Answer_Stream_Current (From, MC.MODELS_STREAM_REPLY_DONE, Reason, Toks, Ms, Flags);
+            end;
+            return;
+         elsif Nonblocking then
+            Answer_Stream_Current
+              (From, MC.MODELS_STREAM_REPLY_CHUNK, 0, Toks, Ms,
+               (if J.Is_Cloud then MC.Stream_Flag_Cloud else 0));
+            return;
+         end if;
+
+         --  Blocking pull: save reply and return immediately to main IPC loop!
+         declare
+            Saved : constant HIPC.Saved_Reply := HIPC.Save_Reply;
+         begin
+            if not Saved.Saved then
+               Answer_Stream_Current
+                 (From, MC.MODELS_STREAM_REPLY_ERR,
+                  Unsigned_64 (MC.Stream_Stop_Reason'Enum_Rep (MC.Stop_Error)));
+               return;
+            end if;
+            J.Pull_Reply      := Saved.Handle;
+            J.Has_Pull_Waiter := True;
+         end;
+      end;
+   end Handle_Stream_Pull;
+
+   procedure Handle_Stream_Cancel (From : Process_ID; Msg : Message) is
+      J         : AW.Job_State renames Svc.Job.all;
+      Stream_Id : constant Unsigned_64 := Msg.words (0);
+   begin
+      if not J.Active
+        or else J.Kind not in AW.Job_Stream_Local | AW.Job_Stream_Cloud
+        or else J.Stream_Id /= Stream_Id
+        or else J.Owner_PID /= From
+        or else J.Owner_Dom /= Msg.senderDomain
+      then
+         Answer_Stream_Current
+           (From, MC.MODELS_STREAM_REPLY_ERR,
+            Unsigned_64 (MC.Stream_Stop_Reason'Enum_Rep (MC.Stop_Error)));
+         return;
+      end if;
+
+      AW.Request_Abort (J, MC.Stop_Cancelled);
+      CuBit.Log.Info ("models: stream cancel requested id=" & Trim_Img (Natural (Stream_Id)));
+      Answer_Stream_Current (From, MC.MODELS_STREAM_REPLY_OK, Stream_Id);
+   end Handle_Stream_Cancel;
 
    procedure Handle_Open_Interface (From : Process_ID; Msg : Message) is
       Iface_Id  : constant Unsigned_64 := Msg.words (0);
@@ -1589,11 +2435,31 @@ procedure Main is
       end if;
    end Handle_Open_Interface;
 
-   procedure Evict_Domain_Sessions (Target : DI.Domain_Identity) is
+   procedure Evict_Domain_Sessions
+     (Target : DI.Domain_Identity;
+      Reason : MC.Stream_Stop_Reason)
+   is
+      Ignore_W : Unsigned_64;
+      pragma Unreferenced (Ignore_W);
    begin
       B.Evict_Domain_Workers (Svc.Broker, Domain_Id_Of (Target));
-      if Svc.Ext_Loaded and then Svc.Ext_Sess_Owner = Target then
-         TC.Zeroize_Session (Svc.Ext_Sess);
+
+      --  If an async generation/stream is running for Target, abort it
+      --  cooperatively and wait up to 200 ms (well inside procmgr's 500 ms
+      --  Domain_Control_ABI deadline) for the worker to stop and zeroize!
+      if Svc.Job.Active and then Svc.Job.Owner_Dom = Target then
+         AW.Request_Abort (Svc.Job.all, Reason);
+         for Wait_Ms in 1 .. 200 loop
+            exit when AW.Current_State (Svc.Job.all) = AW.Worker_Done;
+            Ignore_W := CuBit.Waits.Sleep_For (1);
+         end loop;
+         if AW.Current_State (Svc.Job.all) = AW.Worker_Done then
+            Service_Pending_Replies;
+         end if;
+      end if;
+
+      if Svc.Ext_Loaded and then Svc.Ext_Sess_Owner = Target and then not Svc.Job.Active then
+         TC.Zeroize_Session (Svc.Ext_Sess.all);
          B.Record_Zeroize (Svc.Broker);
          Svc.Ext_Sess_Owner := DI.No_Domain;
       end if;
@@ -1647,6 +2513,12 @@ procedure Main is
                Removed       : Boolean := False;
                Prior_Env     : P.Caller_Envelope;
                Status        : Domain_Policies.Update_Result;
+               Srv_Ok        : Boolean := False;
+               Srv_Found     : Boolean := False;
+               Srv_Prior     : CCL.IPC.Role_Ceiling;
+               pragma Warnings (Off, Srv_Ok);
+               pragma Warnings (Off, Srv_Found);
+               pragma Warnings (Off, Srv_Prior);
             begin
                DCA.Decode_Domain_Target
                  (DCI.Words_Of (Msg), Natural (Msg.tag.length), Target, Valid);
@@ -1657,7 +2529,8 @@ procedure Main is
                case Msg.tag.label is
                   when DCA.Op_Freeze_Domain =>
                      Domain_Policies.Freeze (Svc.Policies, Target, Status);
-                     Evict_Domain_Sessions (Target);
+                     CCL.IPC.Server.Freeze_Domain (CCL_Srv.all, Target, Srv_Ok);
+                     Evict_Domain_Sessions (Target, MC.Stop_Domain_Frozen);
                      CuBit.Log.Info
                        ("models: frozen domain slot=" & Trim_Img (Natural (DI.Slot_Of (Target))));
                      Answer_Simple
@@ -1667,11 +2540,13 @@ procedure Main is
                          else DCA.Reply_Broker_Full));
                   when DCA.Op_Unfreeze_Domain =>
                      Domain_Policies.Unfreeze (Svc.Policies, Target, Found);
+                     CCL.IPC.Server.Unfreeze_Domain (CCL_Srv.all, Target, Srv_Found);
                      Answer_Simple
                        (From, (if Found then DCA.Reply_Broker_OK else DCA.Reply_Broker_Invalid));
                   when others =>
                      Domain_Policies.Revoke (Svc.Policies, Target, Removed, Prior_Env);
-                     Evict_Domain_Sessions (Target);
+                     CCL.IPC.Server.Revoke_Domain (CCL_Srv.all, Target, Srv_Found, Srv_Prior);
+                     Evict_Domain_Sessions (Target, MC.Stop_Domain_Revoked);
                      CuBit.Log.Info
                        ("models: revoked domain slot=" & Trim_Img (Natural (DI.Slot_Of (Target))));
                      Answer_Simple (From, DCA.Reply_Broker_OK);
@@ -1692,12 +2567,28 @@ procedure Main is
          return;
       end if;
 
+      if Msg.tag.label = MC.MODELS_STREAM_START_LABEL then
+         Handle_Stream_Start (From, Msg);
+         return;
+      elsif Msg.tag.label = MC.MODELS_STREAM_PULL_LABEL then
+         Handle_Stream_Pull (From, Msg);
+         return;
+      elsif Msg.tag.label = MC.MODELS_STREAM_CANCEL_LABEL then
+         Handle_Stream_Cancel (From, Msg);
+         return;
+      end if;
+
       if Msg.tag.label = Prot.CCL_IPC_LABEL then
          declare
             Loan_Mem  : MO.Memory := MO.No_Memory;
             Loan_Base : System.Address := System.Null_Address;
             Mapped    : Unsigned_64 := 0;
             Loan_Ok   : Boolean := False;
+            Role      : CCL.IPC.Role_Index;
+            Ordinal   : CCL.IPC.Op_Ordinal;
+            Allowed   : Boolean := False;
+            Deferred  : Boolean := False;
+            Raw_Rep   : CCL.IPC.Wire.Reply_Envelope;
          begin
             if Msg.words (0) = Prot.CCL_IPC_VERSION then
                CuBit.Memory_Loans.Map_Offered
@@ -1718,13 +2609,34 @@ procedure Main is
                   Ctrl_Req := Req_View;
                end;
                Svc.Caller_Domain := Msg.senderDomain;
-               Handle_CCL_IPC
-                 (S             => CCL_Srv.all,
-                  State         => Svc,
-                  Caller_Domain => Msg.senderDomain,
-                  Caller_Badge  => Msg.authorityTag,
-                  Request       => Ctrl_Req,
-                  Reply         => Ctrl_Rep);
+
+               if Ctrl_Req.Op = CCL.IPC.Wire.OP_DESCRIBE then
+                  CCL.IPC.Server.Handle_Describe
+                    (CCL_Srv.all, Msg.senderDomain, Msg.authorityTag, Ctrl_Rep);
+               else
+                  CCL.IPC.Server.Validate_Invoke
+                    (CCL_Srv.all, Msg.senderDomain, Msg.authorityTag,
+                     Ctrl_Req, Role, Ordinal, Ctrl_Rep, Allowed);
+                  if Allowed then
+                     if (Role = Svc.Role_Summarize or else Role = Svc.Role_Generate)
+                       and then Ordinal = 1
+                     then
+                        Try_Start_Sync_Text_Op
+                          (Role, Ordinal, From, Msg.senderDomain, Ctrl_Req,
+                           Loan_Mem, Loan_Base, Deferred, Raw_Rep);
+                        if Deferred then
+                           return;
+                        end if;
+                        CCL.IPC.Server.Verify_Reply
+                          (CCL_Srv.all, Role, Ordinal, Raw_Rep, Ctrl_Rep);
+                     else
+                        Execute_Op (Svc, Role, Ordinal, Ctrl_Req, Raw_Rep);
+                        CCL.IPC.Server.Verify_Reply
+                          (CCL_Srv.all, Role, Ordinal, Raw_Rep, Ctrl_Rep);
+                     end if;
+                  end if;
+               end if;
+
                declare
                   Rep_View : CCL.IPC.Wire.Reply_Envelope
                     with Import, Address => Loan_Base;
@@ -1747,6 +2659,7 @@ procedure Main is
    Op_Ord    : CCL.IPC.Op_Ordinal;
    Added     : Boolean;
    Bind_Ok   : Boolean;
+   Worker_Ok : Boolean := False;
    Reg_Res   : Unsigned_64;
    From      : Process_ID;
    Request   : Message;
@@ -1829,6 +2742,10 @@ begin
    CuBit.Log.Info ("models: starting (multi-role least-privilege CCL.IPC + pure-Ada engine)");
 
    Svc := new Service_State;
+   Svc.Job       := new AW.Job_State;
+   Svc.Ext_Model := new TC.Compiled_Model;
+   Svc.Ext_Tok   := new Tok.BPE_Tokenizer;
+   Svc.Ext_Sess  := new TC.Runtime_Session;
    Ad.Init_Default_Registry (Svc.Adapters);
    Codec.Init_Bindings (Svc.IPC_Bindings, Bind_Ok);
    if not Bind_Ok then
@@ -1836,6 +2753,10 @@ begin
       return;
    end if;
    Cubit_MatVec_Pool.Init (0);
+   AW.Start (Svc.Job, Worker_Ok);
+   if not Worker_Ok then
+      CuBit.Log.Warning ("models: failed to start async generation worker thread");
+   end if;
    Init_Builtin_Models;
 
    --  1. Initialize multi-role self-describing CCL.IPC.Server (Role 62).
@@ -1974,11 +2895,17 @@ begin
    HIPC.Accept_Handles (4);
    CuBit.Log.Info ("models: ready (role 62, 5 scoped roles, verified GGUFs=" & Trim_Img (Svc.Artifacts_Ok) & ")");
 
-   --  3. Main IPC service loop.
+   --  3. Non-blocking Main IPC service loop.
+   --     Flushes streamed chunks and saved replies every 1 ms while a
+   --     generation job is active, keeping Domain_Control_ABI, Cancel, and
+   --     Pull responsive well under procmgr's 500 ms deadline.
    loop
+      Service_Pending_Replies;
       Poll_Service_Request (From, Request, Found);
       if Found then
          Handle_Message (From, Request);
+      elsif Svc.Job.Active then
+         Ignore_W := CuBit.Waits.Sleep_For (1);
       else
          Ignore_W := CuBit.Waits.Sleep_For (5);
       end if;

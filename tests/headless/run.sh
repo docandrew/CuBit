@@ -7551,6 +7551,18 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             models_app_wait "models-app: playground phish="
             models_app_key s
             models_app_wait "models-app: playground policy="
+            if [ -n "${MODELS_GGUF_SRC:-}" ] && [ -f "$MODELS_GGUF_SRC" ]; then
+                # Live multi-chunk streaming generation through models.svc
+                models_app_key g
+                models_app_wait "models-app: stream first-chunk"
+                models_app_wait "models-app: stream done stop="
+                sleep 0.3
+                # Mid-stream non-blocking cancellation + immediate KV-cache zeroize
+                printf 'sendkey c\n' | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null 2>&1
+                sleep 0.25
+                printf 'sendkey x\n' | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null 2>&1
+                models_app_wait "models-app: stream done stop=cancelled"
+            fi
             models_app_shot playground
             models_app_key 1
             models_app_wait "models-app: tab=bindings"
@@ -13159,6 +13171,9 @@ models-app: tab=bindings
         if [ -n "${MODELS_GGUF_SRC:-}" ] && [ -f "$MODELS_GGUF_SRC" ]; then
             required_markers="$required_markers
 models-app: loaded gguf smollm2-135m-q8_0.gguf sha=5a1395716f791374
+models-app: stream first-chunk
+models-app: stream done stop=cancelled
+zeroized=true
 "
         fi
         ;;

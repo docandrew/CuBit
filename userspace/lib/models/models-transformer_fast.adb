@@ -825,28 +825,59 @@ package body Models.Transformer_Fast is
 
    procedure Zeroize_Session (Sess : in out Runtime_Session) is
       Scrub_Pos : constant Natural := Natural'Min (Sess.High_Water_Pos, Sess.Max_Ctx);
+
+      procedure Zero_Floats (A : Float_Array_Access) is
+      begin
+         if A /= null then
+            for I in A'Range loop
+               A (I) := 0.0;
+            end loop;
+         end if;
+      end Zero_Floats;
    begin
       if not Sess.Active then return; end if;
-      Sess.X.all       := [others => 0.0];
-      Sess.XB.all      := [others => 0.0];
-      Sess.XB2.all     := [others => 0.0];
-      Sess.Q.all       := [others => 0.0];
-      Sess.K.all       := [others => 0.0];
-      Sess.V.all       := [others => 0.0];
-      Sess.HB.all      := [others => 0.0];
-      Sess.HB2.all     := [others => 0.0];
-      Sess.Att.all     := [others => 0.0];
-      Sess.Logits.all  := [others => 0.0];
-      Sess.BX.all      := [others => 0.0];
-      Sess.BXB.all     := [others => 0.0];
-      Sess.BXB2.all    := [others => 0.0];
-      Sess.BQ.all      := [others => 0.0];
-      Sess.BK.all      := [others => 0.0];
-      Sess.BV.all      := [others => 0.0];
-      Sess.BHB.all     := [others => 0.0];
-      Sess.BHB2.all    := [others => 0.0];
-      Sess.X_Q8.all    := [others => (others => <>)];
-      Sess.X_Q8K.all   := [others => (others => <>)];
+      Zero_Floats (Sess.X);
+      Zero_Floats (Sess.XB);
+      Zero_Floats (Sess.XB2);
+      Zero_Floats (Sess.Q);
+      Zero_Floats (Sess.K);
+      Zero_Floats (Sess.V);
+      Zero_Floats (Sess.HB);
+      Zero_Floats (Sess.HB2);
+      Zero_Floats (Sess.Att);
+      Zero_Floats (Sess.Logits);
+      Zero_Floats (Sess.BX);
+      Zero_Floats (Sess.BXB);
+      Zero_Floats (Sess.BXB2);
+      Zero_Floats (Sess.BQ);
+      Zero_Floats (Sess.BK);
+      Zero_Floats (Sess.BV);
+      Zero_Floats (Sess.BHB);
+      Zero_Floats (Sess.BHB2);
+
+      if QK."/=" (Sess.X_Q8, null) then
+         for I in Sess.X_Q8'Range loop
+            Sess.X_Q8 (I).Scale := 0.0;
+            Sess.X_Q8 (I).BSum  := 0;
+            for J in Sess.X_Q8 (I).Q16'Range loop
+               Sess.X_Q8 (I).Q16 (J) := 0;
+            end loop;
+         end loop;
+      end if;
+      if QK."/=" (Sess.X_Q8K, null) then
+         for I in Sess.X_Q8K'Range loop
+            Sess.X_Q8K (I).Scale := 0.0;
+            for J in Sess.X_Q8K (I).Q16'Range loop
+               Sess.X_Q8K (I).Q16 (J) := 0;
+            end loop;
+            for J in Sess.X_Q8K (I).BSum16'Range loop
+               Sess.X_Q8K (I).BSum16 (J) := 0;
+            end loop;
+            for J in Sess.X_Q8K (I).BSum32'Range loop
+               Sess.X_Q8K (I).BSum32 (J) := 0;
+            end loop;
+         end loop;
+      end if;
 
       if Scrub_Pos > 0 then
          declare
@@ -856,8 +887,10 @@ package body Models.Transformer_Fast is
                declare
                   Base : constant Natural := L * Sess.Max_Ctx * Sess.KV_Dim;
                begin
-                  Sess.K_Cache (Base .. Base + Span - 1) := [others => 0];
-                  Sess.V_Cache (Base .. Base + Span - 1) := [others => 0];
+                  for I in Base .. Base + Span - 1 loop
+                     Sess.K_Cache (I) := 0;
+                     Sess.V_Cache (I) := 0;
+                  end loop;
                end;
             end loop;
          end;

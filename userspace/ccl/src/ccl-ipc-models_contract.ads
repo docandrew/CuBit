@@ -27,6 +27,82 @@ is
    --  may invoke this; words(0) carries IFACE_* below.
    MODELS_OPEN_INTERFACE_LABEL : constant Unsigned_32 := 16#4D4F_0002#;
 
+   --  Streaming token delivery IPC labels on scoped SUMMARIZE_ROLE_BADGE
+   --  (Role 3) and GENERATE_ROLE_BADGE (Role 4) endpoints. Existing CCL.IPC
+   --  DESCRIBE operation counts remain unchanged for backwards compatibility.
+   MODELS_STREAM_START_LABEL  : constant Unsigned_32 := 16#4D4F_0010#;
+   MODELS_STREAM_PULL_LABEL   : constant Unsigned_32 := 16#4D4F_0011#;
+   MODELS_STREAM_CANCEL_LABEL : constant Unsigned_32 := 16#4D4F_0012#;
+
+   MODELS_STREAM_REPLY_OK    : constant Unsigned_32 := 16#4D4F_1000#;
+   MODELS_STREAM_REPLY_CHUNK : constant Unsigned_32 := 16#4D4F_1001#;
+   MODELS_STREAM_REPLY_DONE  : constant Unsigned_32 := 16#4D4F_1002#;
+   MODELS_STREAM_REPLY_ERR   : constant Unsigned_32 := 16#4D4F_1003#;
+
+   MODELS_STREAM_VERSION   : constant Unsigned_32 := 1;
+   Stream_Window_Pages     : constant Unsigned_64 := 2;
+   Stream_Window_Bytes     : constant Natural := 8192;
+   Stream_Max_Prompt_Bytes : constant Natural := 2048;
+   Stream_Max_Chunk_Bytes  : constant Natural := 4096;
+
+   Stream_Flag_Zeroized : constant Unsigned_64 := 16#01#;
+   Stream_Flag_Cloud    : constant Unsigned_64 := 16#02#;
+
+   --  Explicitly represented wire stop reasons returned in words(0) of
+   --  MODELS_STREAM_REPLY_DONE / MODELS_STREAM_REPLY_ERR.
+   type Stream_Stop_Reason is
+     (Stop_Running,
+      Stop_Completed,
+      Stop_Max_Tokens,
+      Stop_Cancelled,
+      Stop_Domain_Frozen,
+      Stop_Domain_Revoked,
+      Stop_Denied,
+      Stop_Error);
+   for Stream_Stop_Reason use
+     (Stop_Running        => 0,
+      Stop_Completed      => 1,
+      Stop_Max_Tokens     => 2,
+      Stop_Cancelled      => 3,
+      Stop_Domain_Frozen  => 4,
+      Stop_Domain_Revoked => 5,
+      Stop_Denied         => 6,
+      Stop_Error          => 7);
+
+   function Stop_Reason_From_Code (Code : Unsigned_64) return Stream_Stop_Reason is
+     (case Code is
+         when 0      => Stop_Running,
+         when 1      => Stop_Completed,
+         when 2      => Stop_Max_Tokens,
+         when 3      => Stop_Cancelled,
+         when 4      => Stop_Domain_Frozen,
+         when 5      => Stop_Domain_Revoked,
+         when 6      => Stop_Denied,
+         when others => Stop_Error);
+
+   function Stop_Reason_Name (R : Stream_Stop_Reason) return String is
+     (case R is
+         when Stop_Running        => "running",
+         when Stop_Completed      => "completed",
+         when Stop_Max_Tokens     => "max_tokens",
+         when Stop_Cancelled      => "cancelled",
+         when Stop_Domain_Frozen  => "domain_frozen",
+         when Stop_Domain_Revoked => "domain_revoked",
+         when Stop_Denied         => "denied",
+         when Stop_Error          => "error");
+
+   --  Strongly-typed start request laid out at offset 0 of the caller's
+   --  loaned 8 KiB writable Memory_Loans window on MODELS_STREAM_START_LABEL.
+   --  Locality_Code mirrors Models.Policy.Locality'Pos (0=Local_Shielded,
+   --  1=Local_Standard, 2=Remote_LAN, 3=Remote_Cloud).
+   type Stream_Start_Header is record
+      Version       : Unsigned_32 := MODELS_STREAM_VERSION;
+      Locality_Code : Unsigned_32 := 1;
+      Max_Tokens    : Unsigned_32 := 64;
+      Prompt_Len    : Unsigned_32 := 0;
+      Prompt        : String (1 .. Stream_Max_Prompt_Bytes) := [others => ' '];
+   end record;
+
    IFACE_EMAIL_SPAM      : constant Unsigned_64 := 1;
    IFACE_EMAIL_URGENCY   : constant Unsigned_64 := 2;
    IFACE_TEXT_SUMMARIZER : constant Unsigned_64 := 3;
