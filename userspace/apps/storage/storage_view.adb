@@ -525,7 +525,7 @@ package body Storage_View is
          W_Rec  : constant Natural := Widgets.Button_Width ("Record Snapshot", Chord_Ctrl_S);
          W_GC   : constant Natural := Widgets.Button_Width ("Clean Up");
          Hlth_S : constant String := "NVMe Health: Good (" & Trim_Nat (V.Model.Temp_C) & " C)";
-         W_Hlth : constant Natural := Widgets.Badge_Width (Hlth_S);
+         W_Hlth : constant Natural := Widgets.Metadata_Width (Hlth_S, with_dot => True) + 4;
          W_Vol  : constant Natural := Combo.Preferred_Width (Vol_Def, Min_Width => 230);
       begin
          Widgets.Toolbar (C, Bar_R, Colors);
@@ -569,7 +569,9 @@ package body Storage_View is
          declare
             BR : constant UI.Rect := Stacks.To_Rect (Slot);
          begin
-            Widgets.Badge (C, (BR.x, BR.y + 3, BR.w, 22), Colors, Hlth_S, Widgets.Badge_Good);
+            Widgets.Metadata_Item
+              (C, BR, Colors, Hlth_S,
+               dot_color => Colors.good, with_dot => True, muted => False);
          end;
 
          Stacks.Take_Right (Row_H, Stacks.Layout_Coord (W_Vol), Slot);

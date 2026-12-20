@@ -1127,23 +1127,20 @@ prove-stream-policies: prepare-stream-policies
 	@cat ../tests/stream-policies/build/obj/gnatprove/gnatprove.out
 
 # The streaming QOI decoder and the wallpaper store (tests/qoi/README.md).
-.PHONY: test-qoi prove-qoi
-test-qoi: wallpaper-assets icon-assets
+.PHONY: test-qoi prove-qoi test-cvif
+test-qoi: wallpaper-assets
 	python3 ../tests/qoi/make_fixtures.py ../tests/qoi/build/fixtures
 	python3 ../tools/build_wallpaper_assets.py ../assets/wallpapers ../tests/qoi/build/Assets \
 		--reference ../tests/qoi/build/reference >/dev/null
 	$(ALR) gprbuild -q -p -P ../tests/qoi/qoi.gpr
 	../tests/qoi/build/qoi_tests ../tests/qoi/build/fixtures ../tests/qoi/build/Assets ../tests/qoi/build/reference
-	python3 ../tools/build_icon_assets.py ../tests/qoi/build/Assets/cubit-icons/8 \
-		--reference ../tests/qoi/build/reference >/dev/null
-	python3 ../tests/qoi/make_icon_fixtures.py ../tests/qoi/build/fixtures
-	$(ALR) gprbuild -q -p -P ../tests/qoi/icon_store.gpr
-	bash ../tests/qoi/run-icon-store.sh ../tests/qoi/build
 
 prove-qoi:
 	$(ALR) gnatprove -P ../tests/qoi/qoi.gpr -u cubit-qoi.adb --mode=all --level=1 --timeout=10 -j2
 	$(ALR) gnatprove -P ../tests/qoi/store.gpr -u desktop_wallpaper_store.adb --mode=all --level=2 --timeout=30 -j2
-	$(ALR) gnatprove -P ../tests/qoi/icon_store.gpr -u desktop_icon_store.adb --mode=all --level=2 --timeout=15 -j2
+
+test-cvif: icon-assets
+	bash ../tests/cvif/run.sh
 
 .PHONY: test-appearance prove-appearance
 test-appearance: ui-fonts-host
@@ -2695,6 +2692,9 @@ build/gate/user_runtime.stamp: $(shell find ../userspace/runtime ../userspace/al
 	    ../userspace/runtime/build/unwinder/$$object ../userspace/runtime/build/unwinder/cubit-$$object || exit 1; \
 	done
 	$(CUBIT_BINUTILS)/bin/ar rcs ../userspace/runtime/adalib/libgnat-user.a.new $(addprefix ../userspace/runtime/build/unwinder/cubit-,$(UNWINDER_OBJECTS))
+	# GCC stack scrubbing (__strub_enter/__strub_update/__strub_leave) for SPARKTLS / ML-DSA.
+	cd ../userspace/runtime/build/unwinder && $(CUBIT_BINUTILS)/bin/ar x $$($(KERNEL_GCC) -print-file-name=libgcc.a) strub.o
+	$(CUBIT_BINUTILS)/bin/ar rcs ../userspace/runtime/adalib/libgnat-user.a.new ../userspace/runtime/build/unwinder/strub.o
 	if cmp -s ../userspace/runtime/adalib/libgnat-user.a.new ../userspace/runtime/adalib/libgnat-user.a; then \
 	  rm ../userspace/runtime/adalib/libgnat-user.a.new; else \
 	  mv ../userspace/runtime/adalib/libgnat-user.a.new ../userspace/runtime/adalib/libgnat-user.a; fi
@@ -2793,7 +2793,7 @@ $(eval $(call ccl_program,../userspace/apps/config-inspector,config-inspector.ap
 devices: isodir/boot/devices.app
 $(eval $(call ccl_program,../userspace/apps/devices,devices.app,ui-fonts-native))
 
-.PHONY : power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app
+.PHONY : power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app
 power-app: isodir/boot/power.app
 $(eval $(call ccl_program,../userspace/apps/power,power.app,ui-fonts-native))
 zones-app: isodir/boot/zones.app
@@ -2841,6 +2841,8 @@ models-app: isodir/boot/models.app
 $(eval $(call ccl_program,../userspace/apps/models,models.app,ui-fonts-native))
 models-fetch: isodir/boot/models-fetch.app
 $(eval $(call ccl_program,../userspace/apps/models-fetch,models-fetch.app,))
+icon-studio-app: isodir/boot/icon-studio.app
+$(eval $(call ccl_program,../userspace/apps/icon-studio,icon-studio.app,ui-fonts-native))
 
 install-app: isodir/boot/install.app
 $(eval $(call ccl_program,../userspace/apps/install,install.app,ui-fonts-native))
@@ -3308,17 +3310,16 @@ $(WALLPAPER_STAMP): $(WALLPAPER_SOURCES) ../tools/build_wallpaper_assets.py ../t
 	$(ALR) python3 ../tools/build_wallpaper_assets.py ../assets/wallpapers build/$(WALLPAPER_PACKAGE)
 	touch $@
 
-# Desktop's application icon atlas (Desktop_Icon_Assets): the CuBit icon
-# PNGs at every exported edge, in Desktop_Icons.Icon_ID order, packed by
-# tools/build_icon_assets.py.
-ICON_PACKAGE := $(ASSET_ROOT)/cubit-icons/8
-ICON_ASSETS := build/$(ICON_PACKAGE)/applications.qoi
-ICON_SOURCES := $(wildcard ../assets/desktop-icons/png/*.png)
-ICON_DISK_FILES = --file "$(ICON_PACKAGE)/applications.qoi=$(ICON_ASSETS)"
+# Desktop's application icon pack (Desktop_Icon_Assets, docs/cvif.md):
+# standalone editable CVIF v1 vector icons packed by tools/build_icon_assets.py.
+ICON_PACKAGE := $(ASSET_ROOT)/cubit-icons/9
+ICON_ASSETS := build/$(ICON_PACKAGE)/applications.cvif
+ICON_SOURCES := $(wildcard ../assets/desktop-icons/cvif/*.cvif)
+ICON_DISK_FILES = --file "$(ICON_PACKAGE)/applications.cvif=$(ICON_ASSETS)"
 
 .PHONY : icon-assets
 icon-assets: $(ICON_ASSETS)
-$(ICON_ASSETS): $(ICON_SOURCES) ../tools/build_icon_assets.py ../tools/generate_desktop_icons.py ../tools/qoi.py
+$(ICON_ASSETS): $(ICON_SOURCES) ../tools/build_icon_assets.py ../tools/generate_desktop_icons.py ../tools/cvif.py
 	$(ALR) python3 ../tools/build_icon_assets.py build/$(ICON_PACKAGE)
 
 # The lexicon (docs/lexicon.md): WordNet 3.0 and SCOWL from the pinned
@@ -3461,7 +3462,7 @@ LADYBIRD_STAGE_APPS := $(if $(strip $(LADYBIRD_STAGE)),$(sort $(wildcard $(LADYB
 DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.app \
 	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb \
 	isodir/boot/capability-test.app \
-	isodir/boot/wget.app isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
+	isodir/boot/wget.app isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/icon-studio.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
 	isodir/boot/calculator.app isodir/boot/osk.app \
 	isodir/boot/config-inspector.app isodir/boot/ccl-vm.app isodir/boot/ccl-workbench.app \
 	isodir/boot/ccl-test-host.svc \
@@ -3493,7 +3494,7 @@ DESKTOP_CONFIG_SAMPLES := ../userspace/ccl/samples/config-counter.ccl \
 	../userspace/ccl/samples/synth-demo.ccl
 DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/metrics.svc \
 	isodir/boot/netstack.svc isodir/boot/tls.svc isodir/boot/desktop-shell.app \
-	isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/config-inspector.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
+	isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/icon-studio.app isodir/boot/config-inspector.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
 	isodir/boot/calculator.app isodir/boot/osk.app isodir/boot/doom.elf isodir/boot/ccl-workbench.app \
 	isodir/boot/ccl-console.app isodir/boot/logs.app isodir/boot/metricsview.app isodir/boot/config-storage.svc \
 	isodir/boot/lexicon.svc isodir/boot/dictionary.app isodir/boot/bible.app \
@@ -3579,7 +3580,7 @@ INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hd
 # rebuild the ext2 disk image from those freshly staged files.
 .PHONY : desktop-session-content
 desktop-session-content: $(INITRD_SERVICES) desktop metricsvc display logstore \
-	desktop-shell devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
+	desktop-shell devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
 	lexicon dictionary bible neon-blast debugger teapots agent hwkey secrets ccl-remote usb-audio models vst-osc vst-filter vst-fx vst-scope
 
 # Create ext2 ATA disk image containing doom1.wad, doom.elf, init.ccl, shell.app
@@ -3662,7 +3663,7 @@ isodir/boot/initrd.img: ../images/development-initrd.ccl $(CCL_IMAGE_CATALOG) ..
 LAPTOP_LIVE_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hda \
 	mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs rtw89 igc config netmgr wifi procmgr devmgr \
 	gpio i2c-dw hid-i2c
-LAPTOP_LIVE_STAGE2 := logstore clock display desktop power ccl-workbench ccl-console ccl-remote logs devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app files config-inspector boot-logs \
+LAPTOP_LIVE_STAGE2 := logstore clock display desktop power ccl-workbench ccl-console ccl-remote logs devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files config-inspector boot-logs \
 	storage-check doom sameboy tls timesync secrets hwkey usb-audio models vst-osc vst-filter vst-fx vst-scope llm agent tls-roots
 LAPTOP_LIVE_RW_DISK := laptop_live_rw.img
 # All runnable examples belong in the live workspace. The image regression
@@ -3833,7 +3834,7 @@ build/gate/check-declarations.stamp: $(DECLARATION_INPUTS) $(wildcard isodir/boo
 test-console-shipped: world
 	python3 ../tests/test-console/check-shipped.py
 
-world: check-declarations test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel cubit-boot doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem ata nvme ufs installer virtio-net virtio-gpu netstack wget devices power-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app files text calculator lexicon dictionary bible config-inspector desktop-shell procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets power agent ccl-remote cpu-times-check boot-timeline rust-probe debug-demo-rs metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img boot-img
+world: check-declarations test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel cubit-boot doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem ata nvme ufs installer virtio-net virtio-gpu netstack wget devices power-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files text calculator lexicon dictionary bible config-inspector desktop-shell procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets power agent ccl-remote cpu-times-check boot-timeline rust-probe debug-demo-rs metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img boot-img
 	$(SIGN_PROGRAMS)
 
 .PHONY : headless-test
@@ -4397,8 +4398,8 @@ build-aarch64/gate/user_runtime.stamp: $(shell find ../userspace/runtime ../user
 	cd ../userspace/runtime-aarch64/build/unwinder && \
 	  libgcc=$$($(USER_AARCH64_CC) -print-libgcc-file-name) && \
 	  atomic_objs=$$($(USER_AARCH64_AR) t "$$libgcc" | grep -E '$(LIBGCC_AARCH64_ATOMIC_PATTERN)') && \
-	  $(USER_AARCH64_AR) x "$$libgcc" $$atomic_objs && \
-	  $(USER_AARCH64_AR) rcs ../../adalib/libgnat-user.a.new $$atomic_objs
+	  $(USER_AARCH64_AR) x "$$libgcc" $$atomic_objs strub.o && \
+	  $(USER_AARCH64_AR) rcs ../../adalib/libgnat-user.a.new $$atomic_objs strub.o
 	if cmp -s ../userspace/runtime-aarch64/adalib/libgnat-user.a.new ../userspace/runtime-aarch64/adalib/libgnat-user.a; then \
 	  rm ../userspace/runtime-aarch64/adalib/libgnat-user.a.new; else \
 	  mv ../userspace/runtime-aarch64/adalib/libgnat-user.a.new ../userspace/runtime-aarch64/adalib/libgnat-user.a; fi

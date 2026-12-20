@@ -169,7 +169,7 @@ procedure Main is
          B.Begin_Toolbar (Layout);
             BR.Add_Button (Layout, "Refresh", Refresh_ID, Shortcut => CuBit.Keys."+" (CuBit.Keys.F5));
             B.Add_Label (Layout, "Machine configuration", B.Muted_Text, Fill => True);
-            B.Add_Badge (Layout, "Read only", B.Badge_Neutral);
+            B.Add_Label (Layout, "Read only", B.Muted_Text);
          B.End_Box (Layout);
 
          B.Begin_Split (Layout, Split_ID, Position => Split,

@@ -60,6 +60,7 @@ project SPARKTLS_CuBit is
      (Crates & "sparkx509/src",
       Crates & "sparkentropy/src") & Timer_Dir &
      (Crates & "sparkmlkem/src",
+      Crates & "sparkmldsa/src",
       Crates & "sparkfido2/src",
       Crates & "sparknacl/src",
       Keccak & "/src/common", Keccak & "/src/generic") &
@@ -91,7 +92,8 @@ project SPARKTLS_CuBit is
    --    and tiers/disabled are used.
    Base := ("-O2") & CuBit_Arch.X86_V3_Switches &
            ("-gnat2022", "-gnatp", "-fno-tree-vrp", "-gnatQ",
-            "-gnatw.X", "-gnatws") & CuBit_Arch.Compiler_Switches;
+            "-gnatw.X", "-gnatws", "-fzero-call-used-regs=used",
+            "-fstrub=all") & CuBit_Arch.Compiler_Switches;
 
    package Naming is
       case CuBit_Arch.Arch is

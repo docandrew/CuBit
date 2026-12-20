@@ -18,7 +18,7 @@ package CuBit.Zone_Storage is
    Notes_Todos_Contract : constant String := "com.cubit-os.notes.todos@1";
    OP_NOTES_GET_TODOS   : constant Unsigned_32 := 16#0241#;
 
-   Max_File_Bytes : constant := 16_384;
+   Max_File_Bytes : constant := 32_768;
 
    --  Zero-parameter Domain_Local RPC over a bound com.cubit-os.notes.todos@1
    --  endpoint (replaces notes-app.todos-cache in config.svc).

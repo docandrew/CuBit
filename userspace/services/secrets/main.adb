@@ -635,11 +635,12 @@ procedure Main is
    end Write_Sealed_With_Backup;
 
    function Random_Fill (Buf : out Byte_Seq) return Boolean is
+      RBG_OK : Boolean := False;
    begin
       Buf := [others => 0];
       if not RBG_Ready then return False; end if;
-      SPARKTLS.RBG.Random (Buf);
-      if SPARKTLS.RBG.Status /= SPARKTLS.RBG.Ready then
+      SPARKTLS.RBG.Random (Buf, RBG_OK);
+      if not RBG_OK or else SPARKTLS.RBG.Status /= SPARKTLS.RBG.Ready then
          Secrets_Vault.Zeroize (Buf);
          return False;
       end if;
@@ -1614,13 +1615,14 @@ procedure Main is
         (if Req_Algo in Secrets_Vault.PBKDF2_HMAC_SHA256 | Secrets_Vault.PBKDF2_HMAC_SHA384
          then Secrets_Vault.Default_PBKDF2_Iterations else 0);
       V_Status   : Secrets_Vault.Seal_Status;
+      RBG_OK1, RBG_OK2 : Boolean := False;
    begin
       Secrets_Vault.Clear_Slot (Slot_Out);
       Why := S_P.Storage_Failed;
       OK := False;
-      SPARKTLS.RBG.Random (Salt);
-      SPARKTLS.RBG.Random (Wrap_Nonce);
-      if SPARKTLS.RBG.Status /= SPARKTLS.RBG.Ready then
+      SPARKTLS.RBG.Random (Salt, RBG_OK1);
+      SPARKTLS.RBG.Random (Wrap_Nonce, RBG_OK2);
+      if not RBG_OK1 or else not RBG_OK2 or else SPARKTLS.RBG.Status /= SPARKTLS.RBG.Ready then
          Secrets_Vault.Zeroize (Material);
          return;
       end if;

@@ -800,8 +800,19 @@ package body Clock_View is
                         begin
                            Stacks.Take_Top (G_V, Stacks.Layout_Coord (Metrics.Default_Badge_Height + 4), Hdr_B);
                            Hdr_H := Stacks.Make_HStack (Hdr_B, Gap => Metrics.Space_S);
-                           Stacks.Take_Right (Hdr_H, Stacks.Layout_Coord (Widgets.Badge_Width (St_Txt)), Bdg_B);
-                           Widgets.Badge (C, Stacks.To_Rect (Bdg_B), Colors, St_Txt, St_Style);
+                           if Tm.State = M.Timer_Done then
+                              Stacks.Take_Right (Hdr_H, Stacks.Layout_Coord (Widgets.Badge_Width (St_Txt)), Bdg_B);
+                              Widgets.Badge (C, Stacks.To_Rect (Bdg_B), Colors, St_Txt, St_Style);
+                           else
+                              Stacks.Take_Right
+                                (Hdr_H,
+                                 Stacks.Layout_Coord (Widgets.Metadata_Width (St_Txt, with_dot => True)),
+                                 Bdg_B);
+                              Widgets.Metadata_Item
+                                (C, Stacks.To_Rect (Bdg_B), Colors, St_Txt,
+                                 dot_color => (if Tm.State = M.Timer_Running then Colors.good else Colors.muted),
+                                 with_dot => True, muted => Tm.State /= M.Timer_Running);
+                           end if;
                            Bdg_B := Stacks.Remaining_H (Hdr_H);
                            Widgets.Label (C, Stacks.To_Rect (Bdg_B), Colors, M.Timer_Label (Tm));
 
@@ -928,17 +939,18 @@ package body Clock_View is
                      SR    : constant UI.Rect := Stacks.To_Rect (Slot);
                      Big_H : constant Natural := UI.Styled_Line_Height (UI.Emphasis_Face, UI.Heading_Size);
                      Big_W : constant Natural := UI.Styled_Text_Width (SW_Str, UI.Emphasis_Face, UI.Heading_Size);
-                     BW    : constant Natural := Widgets.Badge_Width (St_L);
+                     BW    : constant Natural := Widgets.Metadata_Width (St_L, with_dot => True);
                   begin
                      UI.Draw_Styled_Text_Transparent
                        (C, SR.x + 8, SR.y + (if SR.h > Big_H then (SR.h - Big_H) / 2 else 0),
                         SW_Str, Colors.text, UI.Emphasis_Face, UI.Heading_Size);
-                     Widgets.Badge
+                     Widgets.Metadata_Item
                        (C, (x => SR.x + Big_W + 24,
                             y => SR.y + (if SR.h > Metrics.Default_Badge_Height then (SR.h - Metrics.Default_Badge_Height) / 2 else 0),
                             w => BW, h => Metrics.Default_Badge_Height),
                         Colors, St_L,
-                        (if V.Model.Stopwatch.Running then Widgets.Badge_Good else Widgets.Badge_Neutral));
+                        dot_color => (if V.Model.Stopwatch.Running then Colors.good else Colors.muted),
+                        with_dot => True, muted => not V.Model.Stopwatch.Running);
                   end;
 
                   --  Laps table.

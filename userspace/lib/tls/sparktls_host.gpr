@@ -82,6 +82,7 @@ project SPARKTLS_Host is
      (Crates & "sparkx509/src",
       Crates & "sparkentropy/src") & Timer_Dir &
      (Crates & "sparkmlkem/src",
+      Crates & "sparkmldsa/src",
       Crates & "sparknacl/src",
       Keccak & "/src/common", Keccak & "/src/generic");
    for Excluded_Source_Files use

@@ -539,14 +539,14 @@ package body Archives_View is
             Safe_Lbl    : constant String :=
               (if V.Model.Index.Blocked_Count = 0 then "Confined Paths: OK"
                else Trim_Nat (V.Model.Index.Blocked_Count) & " Blocked Traversal");
-            Safe_Style  : constant Widgets.Badge_Style :=
-              (if V.Model.Index.Blocked_Count = 0 then Widgets.Badge_Good
-               else Widgets.Badge_Danger);
-            Safe_W      : constant Natural := Widgets.Badge_Width (Safe_Lbl);
+            Safe_Bad    : constant Boolean := V.Model.Index.Blocked_Count > 0;
+            Safe_W      : constant Natural :=
+              (if Safe_Bad then Widgets.Badge_Width (Safe_Lbl)
+               else Widgets.Metadata_Width (Safe_Lbl, with_dot => True));
             Ratio_Lbl   : constant String :=
               CA.Format_Name (V.Model.Index.Format) & "  |  "
               & AM.Format_Ratio_Saved (V.Model.Index.Total_Uncompressed, V.Model.Index.Total_Compressed);
-            Ratio_W     : constant Natural := Widgets.Badge_Width (Ratio_Lbl);
+            Ratio_W     : constant Natural := Widgets.Metadata_Width (Ratio_Lbl);
             Tree_R      : constant UI.Rect :=
               (Left_In.x, Left_In.y + Badge_Row_H, Left_In.w,
                (if Left_In.h > Badge_Row_H then Left_In.h - Badge_Row_H else 0));
@@ -555,9 +555,15 @@ package body Archives_View is
                (if Tree_R.w > 2 then Tree_R.w - 2 else 0),
                (if Tree_R.h > 2 then Tree_R.h - 2 else 0));
          begin
-            Widgets.Badge (C, (BX, BY, Safe_W, 22), Colors, Safe_Lbl, Safe_Style);
-            BX := BX + Safe_W + 8;
-            Widgets.Badge (C, (BX, BY, Ratio_W, 22), Colors, Ratio_Lbl, Widgets.Badge_Neutral);
+            if Safe_Bad then
+               Widgets.Badge (C, (BX, BY, Safe_W, 22), Colors, Safe_Lbl, Widgets.Badge_Danger);
+            else
+               Widgets.Metadata_Item
+                 (C, (BX, BY, Safe_W, 22), Colors, Safe_Lbl,
+                  dot_color => Colors.good, with_dot => True, muted => False);
+            end if;
+            BX := BX + Safe_W + 12;
+            Widgets.Metadata_Item (C, (BX, BY, Ratio_W, 22), Colors, Ratio_Lbl, muted => True);
 
             V.Tree_Area := Inner_Tree;
             UI.Fill_Rect (C, Tree_R, Colors.field);

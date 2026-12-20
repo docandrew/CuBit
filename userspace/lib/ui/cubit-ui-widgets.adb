@@ -119,15 +119,12 @@ package body CuBit.UI.Widgets is
    is
       fg : constant CuBit.UI.Color :=
          (if muted then colors.muted else colors.text);
-      y : Natural := bounds.y;
+      y : constant Natural := CuBit.UI.Center_Text_Y (bounds);
    begin
       if CuBit.UI.Is_Empty (bounds) then
          return;
       end if;
 
-      if bounds.h > CuBit.UI.UI_Text_Height then
-         y := bounds.y + (bounds.h - CuBit.UI.UI_Text_Height) / 2;
-      end if;
       CuBit.UI.Draw_UI_Text_Transparent
         (CuBit.UI.With_Clip (c, bounds), bounds.x, y,
          CuBit.UI.Fit_UI_Text (text, bounds.w), fg);
@@ -247,7 +244,7 @@ package body CuBit.UI.Widgets is
       textW : constant Natural := CuBit.UI.UI_Text_Width (shown);
       textX : constant Natural :=
         bounds.x + (if bounds.w > textW then (bounds.w - textW) / 2 else 4);
-      textY : Natural := bounds.y;
+      textY : constant Natural := CuBit.UI.Center_Text_Y (bounds);
    begin
       if CuBit.UI.Is_Empty (bounds) then
          return;
@@ -267,10 +264,6 @@ package body CuBit.UI.Widgets is
             edge := CuBit.UI.Blend (colors.danger, colors.panel, 130);
             fg   := (if dark then colors.text else CuBit.UI.Blend (colors.danger, colors.text, 160));
       end case;
-
-      if bounds.h > CuBit.UI.UI_Text_Height then
-         textY := bounds.y + (bounds.h - CuBit.UI.UI_Text_Height) / 2;
-      end if;
 
       CuBit.UI.Fill_Rect (c, bounds, fill);
       CuBit.UI.Stroke_Rect (c, bounds, edge, edge);
@@ -295,7 +288,7 @@ package body CuBit.UI.Widgets is
       fg     : constant CuBit.UI.Color := (if muted then colors.muted else colors.text);
       textX  : Natural := bounds.x + 2;
       textW  : Natural;
-      textY  : Natural := bounds.y;
+      textY  : constant Natural := CuBit.UI.Center_Text_Y (bounds);
       dotY   : Natural;
       tc     : constant CuBit.UI.Canvas := CuBit.UI.With_Clip (c, bounds);
    begin
@@ -310,9 +303,6 @@ package body CuBit.UI.Widgets is
          textX := bounds.x + 12;
       end if;
       textW := CuBit.UI.Sub_Clamp (bounds.x + bounds.w, textX);
-      if bounds.h > CuBit.UI.UI_Text_Height then
-         textY := bounds.y + (bounds.h - CuBit.UI.UI_Text_Height) / 2;
-      end if;
       if textW > 0 then
          CuBit.UI.Draw_UI_Text_Transparent
            (tc, textX, textY, CuBit.UI.Fit_UI_Text (label, textW), fg);
@@ -335,14 +325,10 @@ package body CuBit.UI.Widgets is
         (if bounds.x + bounds.w > valueX then bounds.x + bounds.w - valueX else 0);
       fgValue : constant CuBit.UI.Color :=
          (if mutedValue then colors.muted else colors.text);
-      y : Natural := bounds.y;
+      y : constant Natural := CuBit.UI.Center_Text_Y (bounds);
    begin
       if CuBit.UI.Is_Empty (bounds) then
          return;
-      end if;
-
-      if bounds.h > CuBit.UI.UI_Text_Height then
-         y := bounds.y + (bounds.h - CuBit.UI.UI_Text_Height) / 2;
       end if;
 
       CuBit.UI.Draw_UI_Text_Transparent
@@ -716,8 +702,7 @@ package body CuBit.UI.Widgets is
            (CuBit.UI.With_Clip (pc, bounds),
             bounds.x + (bounds.w - Natural'Min
               (bounds.w, CuBit.UI.UI_Text_Width (label))) / 2,
-            bounds.y + (bounds.h - Natural'Min
-              (bounds.h, CuBit.UI.UI_Text_Height)) / 2,
+            CuBit.UI.Center_Text_Y (bounds),
             label, colors.muted, colors.face);
       elsif CuBit.Keys.Is_Chord (CuBit.UI.Keycaps.Persistent (hint)) then
          --  The label and its keycaps, centred together.
@@ -730,7 +715,7 @@ package body CuBit.UI.Widgets is
          begin
             CuBit.UI.Draw_Button_Frame (pc, bounds, colors, style);
             CuBit.UI.Draw_UI_Text_Transparent
-              (clipped, x, bounds.y + (bounds.h - Natural'Min (bounds.h, CuBit.UI.UI_Text_Height)) / 2, label,
+              (clipped, x, CuBit.UI.Center_Text_Y (bounds), label,
                colors.text);
             CuBit.UI.Keycaps.Draw
               (clipped, x + textW + HINT_GAP,
@@ -784,7 +769,7 @@ package body CuBit.UI.Widgets is
          else CuBit.UI.Blend (colors.shadow, colors.panel, 160));
       tx    : Natural;
       tw    : Natural;
-      ty    : Natural := bounds.y;
+      ty    : constant Natural := CuBit.UI.Center_Text_Y (bounds);
       clip  : constant CuBit.UI.Canvas := CuBit.UI.With_Clip (pc, bounds);
    begin
       CuBit.UI.Controls.Add (controls, id, CuBit.UI.Input_Rect (pc, bounds), damage);
@@ -810,9 +795,6 @@ package body CuBit.UI.Widgets is
          tx := bounds.x + 4;
       end if;
       tw := CuBit.UI.Sub_Clamp (bounds.x + bounds.w, tx + 4);
-      if bounds.h > CuBit.UI.UI_Text_Height then
-         ty := bounds.y + (bounds.h - CuBit.UI.UI_Text_Height) / 2;
-      end if;
       if tw > 0 then
          CuBit.UI.Draw_UI_Text_Transparent
            (clip, tx, ty, CuBit.UI.Fit_UI_Text (label, tw),

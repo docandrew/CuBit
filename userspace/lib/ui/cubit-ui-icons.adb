@@ -1,14 +1,20 @@
+------------------------------------------------------------------------------
+--  CuBit
+--  Copyright (C) 2026 Jon Andrew
+--  SPDX-License-Identifier: GPL-3.0-or-later
+------------------------------------------------------------------------------
+pragma Ada_2022;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Icons.Atlas;
+with CuBit.UI_Metrics;
 with Icon_Edge_Choice;
 
 package body CuBit.UI.Icons is
-   --  The two exports, in Edges order.
+
    SMALL_EDGE : constant := 16;
    LARGE_EDGE : constant := 32;
    Edges : constant Icon_Edge_Choice.Edge_List := [SMALL_EDGE, LARGE_EDGE];
 
-   --  Drawn 1:1 from the export nearest the canvas's density, never
-   --  resampled (Icon_Edge_Choice): crisp at 100%, 125% or 200%.
    procedure Draw (c : Canvas; x, y : Natural; Item : Icon; Enabled : Boolean := True) is
    begin
       if c.densityNumerator = c.densityDenominator then
@@ -42,4 +48,357 @@ package body CuBit.UI.Icons is
       end if;
       Draw (With_Clip (c, Bounds), X + Shift, Y + Shift, Item, Enabled);
    end Draw_Tool_Button;
+
+   procedure Clear (Obj : out Icon_Object) is
+   begin
+      Obj.Loaded := False;
+      Obj.Program := CuBit.CVIF.Empty_Program;
+      Obj.Dirty := True;
+      Obj.Cached_Edge := 0;
+      Obj.Cached_Use_Tint := False;
+      Obj.Cached_Tint := 0;
+      Obj.Cache := [others => [others => 0]];
+   end Clear;
+
+   procedure Invalidate (Obj : in out Icon_Object) is
+   begin
+      Obj.Dirty := True;
+      Obj.Cached_Edge := 0;
+   end Invalidate;
+
+   procedure Load_Program
+     (Obj     : out Icon_Object;
+      Program : CuBit.CVIF.Icon_Program)
+   is
+   begin
+      Clear (Obj);
+      Obj.Program := Program;
+      Obj.Loaded := True;
+      Obj.Dirty := True;
+   end Load_Program;
+
+   procedure Load_Commands
+     (Obj      : out Icon_Object;
+      Commands : CuBit.CVIF.Command_Array;
+      Ink      : Color   := CuBit.CVIF.Default_Ink;
+      Tintable : Boolean := False)
+   is
+      Prog : CuBit.CVIF.Icon_Program;
+   begin
+      CuBit.CVIF.From_Commands (Commands, Prog, Ink => Ink, Tintable => Tintable);
+      Load_Program (Obj, Prog);
+   end Load_Commands;
+
+   procedure Load_Bytes
+     (Obj    : out Icon_Object;
+      Bytes  : CuBit.CVIF.Codec.Byte_Array;
+      Status : out CuBit.CVIF.Codec.Decode_Status)
+   is
+      use type CuBit.CVIF.Codec.Decode_Status;
+      Prog : CuBit.CVIF.Icon_Program;
+   begin
+      Clear (Obj);
+      CuBit.CVIF.Codec.Decode_Icon (Bytes, Prog, Status);
+      if Status = CuBit.CVIF.Codec.OK then
+         Obj.Program := Prog;
+         Obj.Loaded := True;
+         Obj.Dirty := True;
+      end if;
+   end Load_Bytes;
+
+   procedure Load_From_Pack_Index
+     (Obj        : out Icon_Object;
+      Pack_Bytes : CuBit.CVIF.Codec.Byte_Array;
+      Pack       : CuBit.CVIF.Codec.Pack_View;
+      Index      : CuBit.CVIF.Codec.Pack_Icon_Index;
+      Status     : out CuBit.CVIF.Codec.Decode_Status)
+   is
+      use type CuBit.CVIF.Codec.Decode_Status;
+      Prog : CuBit.CVIF.Icon_Program;
+   begin
+      Clear (Obj);
+      CuBit.CVIF.Codec.Decode_Pack_Icon (Pack_Bytes, Pack, Index, Prog, Status);
+      if Status = CuBit.CVIF.Codec.OK then
+         Obj.Program := Prog;
+         Obj.Loaded := True;
+         Obj.Dirty := True;
+      end if;
+   end Load_From_Pack_Index;
+
+   procedure Load_From_Pack_Name
+     (Obj        : out Icon_Object;
+      Pack_Bytes : CuBit.CVIF.Codec.Byte_Array;
+      Pack       : CuBit.CVIF.Codec.Pack_View;
+      Name       : String;
+      Found      : out Boolean;
+      Status     : out CuBit.CVIF.Codec.Decode_Status)
+   is
+      Idx : CuBit.CVIF.Codec.Pack_Icon_Count;
+   begin
+      Clear (Obj);
+      CuBit.CVIF.Codec.Find_Pack_Icon_By_Name (Pack_Bytes, Pack, Name, Found, Idx);
+      if not Found or else Idx = 0 then
+         Status := CuBit.CVIF.Codec.Bad_Pack_Name;
+         return;
+      end if;
+      Load_From_Pack_Index (Obj, Pack_Bytes, Pack, Idx, Status);
+   end Load_From_Pack_Name;
+
+   procedure Load_From_Pack_Codepoint
+     (Obj        : out Icon_Object;
+      Pack_Bytes : CuBit.CVIF.Codec.Byte_Array;
+      Pack       : CuBit.CVIF.Codec.Pack_View;
+      Codepoint  : Unsigned_32;
+      Found      : out Boolean;
+      Status     : out CuBit.CVIF.Codec.Decode_Status)
+   is
+      Idx : CuBit.CVIF.Codec.Pack_Icon_Count;
+   begin
+      Clear (Obj);
+      CuBit.CVIF.Codec.Find_Pack_Icon_By_Codepoint (Pack_Bytes, Pack, Codepoint, Found, Idx);
+      if not Found or else Idx = 0 then
+         Status := CuBit.CVIF.Codec.Bad_Codepoint;
+         return;
+      end if;
+      Load_From_Pack_Index (Obj, Pack_Bytes, Pack, Idx, Status);
+   end Load_From_Pack_Codepoint;
+
+   procedure Draw_Icon
+     (C        : Canvas;
+      R        : Rect;
+      Obj      : in out Icon_Object;
+      Enabled  : Boolean := True;
+      Use_Tint : Boolean := False;
+      Tint     : Color   := 0)
+   is
+      Edge : constant Natural := Natural'Min (CuBit.CVIF.Max_Render_Edge, Natural'Min (R.w, R.h));
+      DX   : Natural;
+      DY   : Natural;
+   begin
+      if not Obj.Loaded or else Edge = 0 then
+         return;
+      end if;
+      DX := R.x + (R.w - Edge) / 2;
+      DY := R.y + (R.h - Edge) / 2;
+
+      if Edge <= Obj.Max_Edge then
+         if Obj.Dirty
+           or else Obj.Cached_Edge /= Edge
+           or else Obj.Cached_Use_Tint /= Use_Tint
+           or else (Use_Tint and then Obj.Cached_Tint /= Tint)
+         then
+            declare
+               Grid : CuBit.CVIF.Pixel_Grid (0 .. Edge - 1, 0 .. Edge - 1);
+            begin
+               CuBit.CVIF.Rasterize_Grid
+                 (Obj.Program, Edge, Grid, Use_Tint => Use_Tint, Tint => Tint);
+               for PY in 0 .. Edge - 1 loop
+                  for PX in 0 .. Edge - 1 loop
+                     Obj.Cache (PY + 1, PX + 1) := Grid (PY, PX);
+                  end loop;
+               end loop;
+            end;
+            Obj.Dirty := False;
+            Obj.Cached_Edge := Edge;
+            Obj.Cached_Use_Tint := Use_Tint;
+            Obj.Cached_Tint := Tint;
+         end if;
+         declare
+            Sub : ARGB_Bitmap (0 .. Edge - 1, 0 .. Edge - 1);
+         begin
+            for PY in 0 .. Edge - 1 loop
+               for PX in 0 .. Edge - 1 loop
+                  Sub (PY, PX) := Obj.Cache (PY + 1, PX + 1);
+               end loop;
+            end loop;
+            Draw_Bitmap (C, DX, DY, Sub, enabled => Enabled);
+         end;
+      else
+         declare
+            Grid : CuBit.CVIF.Pixel_Grid (0 .. Edge - 1, 0 .. Edge - 1);
+            Img  : ARGB_Bitmap (0 .. Edge - 1, 0 .. Edge - 1);
+         begin
+            CuBit.CVIF.Rasterize_Grid
+              (Obj.Program, Edge, Grid, Use_Tint => Use_Tint, Tint => Tint);
+            for PY in 0 .. Edge - 1 loop
+               for PX in 0 .. Edge - 1 loop
+                  Img (PY, PX) := Grid (PY, PX);
+               end loop;
+            end loop;
+            Draw_Bitmap (C, DX, DY, Img, enabled => Enabled);
+         end;
+      end if;
+   end Draw_Icon;
+
+   procedure Icon_View
+     (C        : Canvas;
+      Bounds   : Rect;
+      Colors   : Theme;
+      Obj      : in out Icon_Object;
+      Style    : Icon_Frame_Style := Plain;
+      Enabled  : Boolean          := True;
+      Use_Tint : Boolean          := False;
+      Tint     : Color            := 0)
+   is
+      Inner : Rect := Bounds;
+      Eff_Tint : constant Color := (if Tint = 0 then Colors.text else Tint);
+   begin
+      case Style is
+         when Plain =>
+            null;
+         when Sunken_Well =>
+            Draw_Sunken_Box (C, Bounds, Colors.field, Colors);
+            Inner := (x => Bounds.x + 4, y => Bounds.y + 4,
+                      w => Sub_Clamp (Bounds.w, 8), h => Sub_Clamp (Bounds.h, 8));
+         when Raised_Plaque =>
+            Draw_Raised_Box (C, Bounds, Colors);
+            Inner := (x => Bounds.x + 4, y => Bounds.y + 4,
+                      w => Sub_Clamp (Bounds.w, 8), h => Sub_Clamp (Bounds.h, 8));
+      end case;
+      Draw_Icon (C, Inner, Obj, Enabled => Enabled, Use_Tint => Use_Tint, Tint => Eff_Tint);
+   end Icon_View;
+
+   function Icon_Button_Width
+     (Label     : String           := "";
+      Icon_Size : Positive         := 16;
+      Hint      : CuBit.Keys.Chord := CuBit.Keys.No_Chord) return Natural
+   is
+      Pad      : constant Natural := 8;
+      Gap      : constant Natural := CuBit.UI_Metrics.Space_S;
+      Has_Text : constant Boolean := Label'Length > 0;
+      Has_Hint : constant Boolean := CuBit.Keys.Is_Chord (CuBit.UI.Keycaps.Persistent (Hint));
+      W        : Natural := 2 * Pad + Icon_Size;
+   begin
+      if Has_Text then
+         W := W + Gap + UI_Text_Width (Label);
+      end if;
+      if Has_Hint then
+         W := W + Gap + CuBit.UI.Keycaps.Width (Hint);
+      end if;
+      return W;
+   end Icon_Button_Width;
+
+   procedure Icon_Button
+     (C         : Canvas;
+      St        : in out CuBit.UI.State.UI_State;
+      Controls  : in out CuBit.UI.Controls.Control_Map;
+      ID        : CuBit.UI.Controls.Control_ID;
+      Bounds    : Rect;
+      Damage    : Rect;
+      Colors    : Theme;
+      Obj       : in out Icon_Object;
+      Result    : out Widget_Result;
+      Label     : String                := "";
+      Icon_Size : Positive              := 16;
+      Active    : Boolean               := False;
+      Enabled   : Boolean               := True;
+      Quiet     : Boolean               := False;
+      Use_Tint  : Boolean               := True;
+      Tint      : Color                 := 0;
+      Hint      : CuBit.Keys.Chord      := CuBit.Keys.No_Chord;
+      Shade     : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral)
+   is
+      PC       : constant Canvas := With_Clip (C, Damage);
+      Style    : Button_Style;
+      Clipped  : constant Canvas := With_Clip (PC, Bounds);
+      Gap      : constant Natural := CuBit.UI_Metrics.Space_S;
+      Has_Text : constant Boolean := Label'Length > 0;
+      Has_Hint : constant Boolean := CuBit.Keys.Is_Chord (CuBit.UI.Keycaps.Persistent (Hint));
+      Text_W   : constant Natural := (if Has_Text then UI_Text_Width (Label) else 0);
+      Cap_W    : constant Natural := (if Has_Hint then CuBit.UI.Keycaps.Width (Hint) else 0);
+      Edge     : constant Natural :=
+        Natural'Min (Icon_Size, Sub_Clamp (Natural'Min (Bounds.w, Bounds.h), 6));
+      Group_W  : Natural := Edge;
+      Cur_X    : Natural;
+      Eff_Tint : Color;
+      Text_Col : Color;
+   begin
+      CuBit.UI.Controls.Add (Controls, ID, Input_Rect (PC, Bounds), Damage);
+      if Enabled then
+         Result := CuBit.UI.State.Button
+           (St, CuBit.UI.Controls.Bounds (Controls, ID),
+            CuBit.UI.State.Widget_ID (ID));
+         if Result.activated then
+            CuBit.UI.State.Request_Followup_Render (St);
+         end if;
+      else
+         Result := (hot => False, active => False, activated => False);
+      end if;
+
+      Style :=
+        (if not Enabled then Button_Normal
+         elsif Result.active or else Active then Button_Pressed
+         elsif Result.hot then Button_Hot
+         else Button_Normal);
+
+      if not Quiet or else Result.hot or else Result.active or else Active then
+         if Active and then not Result.active then
+            Fill_Rect (PC, Bounds, Colors.selection);
+            Stroke_Rect (PC, Bounds, Colors.shadow, Colors.highlight);
+         else
+            Draw_Button_Frame (PC, Bounds, Colors, Style);
+         end if;
+      end if;
+
+      if Has_Text then
+         Group_W := Group_W + (if Edge > 0 then Gap else 0) + Text_W;
+      end if;
+      if Has_Hint then
+         Group_W := Group_W + Gap + Cap_W;
+      end if;
+
+      Cur_X := Bounds.x + (if Bounds.w > Group_W then (Bounds.w - Group_W) / 2 else 0);
+      Text_Col :=
+        (if not Enabled then Colors.muted
+         elsif Active and then not Result.active then Colors.selectionText
+         else Colors.text);
+      Eff_Tint := (if Tint /= 0 then Tint else Text_Col);
+
+      if Edge > 0 then
+         declare
+            Icon_Y : constant Natural :=
+              Bounds.y + (if Bounds.h > Edge then (Bounds.h - Edge) / 2 else 0)
+              + (if Result.active then 1 else 0);
+         begin
+            Draw_Icon
+              (Clipped,
+               (x => Cur_X, y => Icon_Y, w => Edge, h => Edge),
+               Obj,
+               Enabled  => Enabled,
+               Use_Tint => Use_Tint,
+               Tint     => Eff_Tint);
+         end;
+         Cur_X := Cur_X + Edge + (if Has_Text or else Has_Hint then Gap else 0);
+      end if;
+
+      if Has_Text then
+         Draw_UI_Text_Transparent
+           (Clipped, Cur_X,
+            Bounds.y + (Bounds.h - Natural'Min (Bounds.h, UI_Text_Height)) / 2
+            + (if Result.active then 1 else 0),
+            Label, Text_Col);
+         Cur_X := Cur_X + Text_W + (if Has_Hint then Gap else 0);
+      end if;
+
+      if Has_Hint then
+         CuBit.UI.Keycaps.Draw
+           (Clipped, Cur_X,
+            Bounds.y + (Bounds.h - Natural'Min (Bounds.h, CuBit.UI.Keycaps.Height)) / 2
+            + (if Result.active then 1 else 0),
+            Hint, Colors, Shade);
+      end if;
+
+      CuBit.UI.Controls.Set_Shortcut (Controls, ID, Hint);
+      CuBit.UI.Controls.Record_Semantic
+        (Controls, ID, CuBit.UI.Accessibility.Role_Button, Bounds, Label,
+         state => (Focused => CuBit.UI.State.Is_Last_Widget_Focused (St),
+                   Checked => Active,
+                   Disabled => not Enabled,
+                   others => False),
+         shortcut => Hint);
+
+      if Enabled and then CuBit.UI.State.Is_Last_Widget_Focused (St) then
+         Draw_Focus_Ring (PC, Bounds, Colors);
+      end if;
+   end Icon_Button;
 end CuBit.UI.Icons;

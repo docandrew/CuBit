@@ -77,6 +77,7 @@
         "sameboy": "sameboy",
         "sparkentropy": "sparkentropy",
         "sparkfido2": "sparkfido2",
+        "sparkmldsa": "sparkmldsa",
         "sparkmlkem": "sparkmlkem",
         "sparknacl": "sparknacl",
         "sparktls": "sparktls",
@@ -125,17 +126,17 @@
     "sparkentropy": {
       "flake": false,
       "locked": {
-        "lastModified": 1790301928,
-        "narHash": "sha256-s32vidjFqGop9QVaJxWD+6lvsWsMYrxQbhx3Izy5pKM=",
+        "lastModified": 1797306535,
+        "narHash": "sha256-IF3njQI7xruk/WWUzFM30I/W2OAkTgMrECrE0HPRSt8=",
         "owner": "docandrew",
         "repo": "sparkentropy",
-        "rev": "d92938ebf6cde3074dacc89a1da50a208f57af20",
+        "rev": "3b6bc3587919429f7c0f4a9ce485cc85c5cdaf2e",
         "type": "github"
       },
       "original": {
         "owner": "docandrew",
         "repo": "sparkentropy",
-        "rev": "d92938ebf6cde3074dacc89a1da50a208f57af20",
+        "rev": "3b6bc3587919429f7c0f4a9ce485cc85c5cdaf2e",
         "type": "github"
       }
     },
@@ -156,20 +157,37 @@
         "type": "github"
       }
     },
+    "sparkmldsa": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797310147,
+        "narHash": "sha256-CrbcVKU36y/iKD8c6UVm0Whx7RkPTIX2HufNnLE873g=",
+        "owner": "docandrew",
+        "repo": "sparkmldsa",
+        "rev": "49b69d33676fb87c4fd6172201ce895411d8c0b7",
+        "type": "github"
+      },
+      "original": {
+        "owner": "docandrew",
+        "repo": "sparkmldsa",
+        "rev": "49b69d33676fb87c4fd6172201ce895411d8c0b7",
+        "type": "github"
+      }
+    },
     "sparkmlkem": {
       "flake": false,
       "locked": {
-        "lastModified": 1790301992,
-        "narHash": "sha256-qTefZJUa6Ht3u5b4ik2ksOtlqvOZwUIN4y1DRiLKqJY=",
+        "lastModified": 1797309377,
+        "narHash": "sha256-xHHuZIgR+LokJ6PRMbolWoLV0ZhHwdv5wXkPcl1ezjY=",
         "owner": "docandrew",
         "repo": "sparkmlkem",
-        "rev": "d9a8f03f16ac24921fbb22d975d7ba891c39aac0",
+        "rev": "de70142b35ccedb30d7cbc2e9bd9b831319a299f",
         "type": "github"
       },
       "original": {
         "owner": "docandrew",
         "repo": "sparkmlkem",
-        "rev": "d9a8f03f16ac24921fbb22d975d7ba891c39aac0",
+        "rev": "de70142b35ccedb30d7cbc2e9bd9b831319a299f",
         "type": "github"
       }
     },
@@ -193,51 +211,51 @@
     "sparktls": {
       "flake": false,
       "locked": {
-        "lastModified": 1795236604,
-        "narHash": "sha256-JgzLUmXiKTwUSwqxp2lCPkBJuOoVVjnmOprlFLUP8pM=",
+        "lastModified": 1797392237,
+        "narHash": "sha256-7OX0Rf3p11Eqy5MmHEPIUcaLhX0ZCJivcFybkU29Mow=",
         "owner": "docandrew",
         "repo": "sparktls",
-        "rev": "1e8b4c64d6f520009667ccf0f968e7726cada0ac",
+        "rev": "1422b9efa8a43b2e60e18c035ca1b9740d07fe8c",
         "type": "github"
       },
       "original": {
         "owner": "docandrew",
         "repo": "sparktls",
-        "rev": "1e8b4c64d6f520009667ccf0f968e7726cada0ac",
+        "rev": "1422b9efa8a43b2e60e18c035ca1b9740d07fe8c",
         "type": "github"
       }
     },
     "sparktlscrypto": {
       "flake": false,
       "locked": {
-        "lastModified": 1797290686,
-        "narHash": "sha256-EmLeHEfMHgJ6GS1c7rdnLWmUOY7afujpGwJ7CUoCEN0=",
+        "lastModified": 1797377630,
+        "narHash": "sha256-VszuKzeXq1dFRv2wosa3xZuq57HFc+1tBCwwMwThmQQ=",
         "owner": "docandrew",
         "repo": "sparktlscrypto",
-        "rev": "908b91e72df7f35bd4219baaee535d4c5cb60312",
+        "rev": "ebedc359d38490431839d0010090e6b5f0daa4de",
         "type": "github"
       },
       "original": {
         "owner": "docandrew",
         "repo": "sparktlscrypto",
-        "rev": "908b91e72df7f35bd4219baaee535d4c5cb60312",
+        "rev": "ebedc359d38490431839d0010090e6b5f0daa4de",
         "type": "github"
       }
     },
     "sparkx509": {
       "flake": false,
       "locked": {
-        "lastModified": 1795233720,
-        "narHash": "sha256-17WwweNrw/1Fq/nToaKJ9+DFvFHJMdyS8syqxP5FXDQ=",
+        "lastModified": 1797378319,
+        "narHash": "sha256-J43b+gv2kQ+jXkIRxE55F2vG4vQ38+mT1wa1K9AH49A=",
         "owner": "docandrew",
         "repo": "sparkx509",
-        "rev": "24013bc33c88f9028e806216c7a397a7e60f1e6b",
+        "rev": "b12974fb66cd4c69ceca4f1d040ec4a4fc1d269c",
         "type": "github"
       },
       "original": {
         "owner": "docandrew",
         "repo": "sparkx509",
-        "rev": "24013bc33c88f9028e806216c7a397a7e60f1e6b",
+        "rev": "b12974fb66cd4c69ceca4f1d040ec4a4fc1d269c",
         "type": "github"
       }
     },

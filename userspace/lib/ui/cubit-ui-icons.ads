@@ -1,30 +1,163 @@
 ------------------------------------------------------------------------------
 --  CuBit
 --  Copyright (C) 2026 Jon Andrew
+--  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  Bluecurve stock icons at any density: each is held at 16 and 32 pixels
---  (tools/generate_icon_atlas.py) and drawn from the one that suits the
---  canvas, so icons stay sharp at 2x.
+--  Ergonomic CuBit.UI Icon object & beveled icon widgets backed by CVIF v1
+--
+--  @description
+--  Provides zero-heap cached CVIF vector icon objects (Icon_Object) that
+--  automatically re-rasterize only when their target pixel edge or theme tint
+--  changes, plus themed 3D beveled Icon_View and Icon_Button widgets matching
+--  CuBit.UI.Widgets (hover/pressed/active states, focus rings, raised keycaps,
+--  and keyboard navigation).
 ------------------------------------------------------------------------------
+pragma Ada_2022;
+with CuBit.CVIF;
+with CuBit.CVIF.Codec;
+with CuBit.Keys;
+with CuBit.UI.Controls;
+with CuBit.UI.Keycaps;
+with CuBit.UI.State;
+
 package CuBit.UI.Icons is
+   --  Legacy Bluecurve stock icons at 16/32 px (retained for existing apps).
    type Icon is
      (Go_Back, Go_Forward, Go_Up, Refresh, New_Folder, Copy, Move, Delete, Search, Bookmarks, Home, Drawer,
       New_Tab, Columns, Properties, Add_Pane, Close, Paste, Rename, History, Folder, File, Drive, Image_File,
       Document_File, Archive_File, Program_File, Trash, Network, Recent, Favorites, Home_Folder,
-      --  Stop loading (a red octagon).
-      Stop,
-      --  Add one more (a lime plus): the tab strip's new tab.
-      Add);
+      Stop, Add);
 
-   --  An icon's logical size.
    ICON_SIZE : constant := 16;
 
    procedure Draw (c : Canvas; x, y : Natural; Item : Icon; Enabled : Boolean := True);
 
-   --  A flat toolbar button: the icon alone, a raised frame when hot,
-   --  sunken when pressed or toggled on (Checked).
    procedure Draw_Tool_Button
      (c : Canvas; Bounds : Rect; Colors : Theme; Item : Icon; Enabled, Hot, Pressed : Boolean;
       Checked : Boolean := False);
+
+   --  CVIF v1 cached vector icon object & 3D beveled icon widgets (docs/cvif.md).
+   subtype Cache_Edge is Positive range 1 .. CuBit.CVIF.Max_Render_Edge;
+
+   --  Zero-heap cached vector icon object. Choose Max_Edge to match the
+   --  largest pixel edge typically drawn (e.g., 24 for toolbar icons, 48 or
+   --  64 for cards/previews); larger edges still render cleanly on the fly.
+   type Icon_Object (Max_Edge : Cache_Edge := 32) is record
+      Loaded          : Boolean                 := False;
+      Program         : CuBit.CVIF.Icon_Program := CuBit.CVIF.Empty_Program;
+      Dirty           : Boolean                 := True;
+      Cached_Edge     : Natural                 := 0;
+      Cached_Use_Tint : Boolean                 := False;
+      Cached_Tint     : Color                   := 0;
+      Cache           : ARGB_Bitmap (1 .. Max_Edge, 1 .. Max_Edge) :=
+        [others => [others => 0]];
+   end record;
+
+   procedure Clear (Obj : out Icon_Object);
+
+   procedure Invalidate (Obj : in out Icon_Object);
+
+   function Is_Loaded (Obj : Icon_Object) return Boolean is (Obj.Loaded);
+
+   procedure Load_Program
+     (Obj     : out Icon_Object;
+      Program : CuBit.CVIF.Icon_Program);
+
+   procedure Load_Commands
+     (Obj      : out Icon_Object;
+      Commands : CuBit.CVIF.Command_Array;
+      Ink      : Color   := CuBit.CVIF.Default_Ink;
+      Tintable : Boolean := False)
+     with Pre => Commands'Length <= CuBit.CVIF.Max_Commands;
+
+   procedure Load_Bytes
+     (Obj    : out Icon_Object;
+      Bytes  : CuBit.CVIF.Codec.Byte_Array;
+      Status : out CuBit.CVIF.Codec.Decode_Status)
+     with Pre => Bytes'First = 0
+            and then Bytes'Length <= CuBit.CVIF.Codec.Max_Pack_Bytes;
+
+   procedure Load_From_Pack_Index
+     (Obj        : out Icon_Object;
+      Pack_Bytes : CuBit.CVIF.Codec.Byte_Array;
+      Pack       : CuBit.CVIF.Codec.Pack_View;
+      Index      : CuBit.CVIF.Codec.Pack_Icon_Index;
+      Status     : out CuBit.CVIF.Codec.Decode_Status)
+     with Pre => Pack_Bytes'First = 0
+            and then CuBit.CVIF.Codec.Valid_Pack_View (Pack_Bytes, Pack)
+            and then Index <= Pack.Icon_Count;
+
+   procedure Load_From_Pack_Name
+     (Obj        : out Icon_Object;
+      Pack_Bytes : CuBit.CVIF.Codec.Byte_Array;
+      Pack       : CuBit.CVIF.Codec.Pack_View;
+      Name       : String;
+      Found      : out Boolean;
+      Status     : out CuBit.CVIF.Codec.Decode_Status)
+     with Pre => Pack_Bytes'First = 0
+            and then CuBit.CVIF.Codec.Valid_Pack_View (Pack_Bytes, Pack);
+
+   procedure Load_From_Pack_Codepoint
+     (Obj        : out Icon_Object;
+      Pack_Bytes : CuBit.CVIF.Codec.Byte_Array;
+      Pack       : CuBit.CVIF.Codec.Pack_View;
+      Codepoint  : Unsigned_32;
+      Found      : out Boolean;
+      Status     : out CuBit.CVIF.Codec.Decode_Status)
+     with Pre => Pack_Bytes'First = 0
+            and then CuBit.CVIF.Codec.Valid_Pack_View (Pack_Bytes, Pack);
+
+   --  Draw Obj centered inside R, using the internal bitmap cache whenever
+   --  Edge <= Obj.Max_Edge. Monochrome Tintable icons automatically adopt
+   --  Tint when Use_Tint is True.
+   procedure Draw_Icon
+     (C        : Canvas;
+      R        : Rect;
+      Obj      : in out Icon_Object;
+      Enabled  : Boolean := True;
+      Use_Tint : Boolean := False;
+      Tint     : Color   := 0);
+
+   type Icon_Frame_Style is (Plain, Sunken_Well, Raised_Plaque);
+
+   --  Themed icon display widget (plain, 3D sunken well, or 3D raised plaque).
+   procedure Icon_View
+     (C        : Canvas;
+      Bounds   : Rect;
+      Colors   : Theme;
+      Obj      : in out Icon_Object;
+      Style    : Icon_Frame_Style := Plain;
+      Enabled  : Boolean          := True;
+      Use_Tint : Boolean          := False;
+      Tint     : Color            := 0);
+
+   --  Minimum width for an Icon_Button showing icon + optional label + keycap.
+   function Icon_Button_Width
+     (Label     : String          := "";
+      Icon_Size : Positive        := 16;
+      Hint      : CuBit.Keys.Chord := CuBit.Keys.No_Chord) return Natural;
+
+   --  Full 3D beveled CuBit widget button carrying a crisp cached CVIF icon,
+   --  optional text label, optional active/toggle state, raised keycap hint,
+   --  and keyboard focus ring.
+   procedure Icon_Button
+     (C        : Canvas;
+      St       : in out CuBit.UI.State.UI_State;
+      Controls : in out CuBit.UI.Controls.Control_Map;
+      ID       : CuBit.UI.Controls.Control_ID;
+      Bounds   : Rect;
+      Damage   : Rect;
+      Colors   : Theme;
+      Obj      : in out Icon_Object;
+      Result   : out Widget_Result;
+      Label    : String              := "";
+      Icon_Size : Positive           := 16;
+      Active   : Boolean             := False;
+      Enabled  : Boolean             := True;
+      Quiet    : Boolean             := False;
+      Use_Tint : Boolean             := True;
+      Tint     : Color               := 0;
+      Hint     : CuBit.Keys.Chord    := CuBit.Keys.No_Chord;
+      Shade    : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral);
 end CuBit.UI.Icons;

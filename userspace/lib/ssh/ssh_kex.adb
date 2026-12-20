@@ -89,6 +89,7 @@ package body SSH_KEX is
       OK          : out Boolean)
    is
       W : Writer;
+      RBG_OK : Boolean := False;
    begin
       State := (others => <>);
       Init_Out := [others => 0];
@@ -105,7 +106,8 @@ package body SSH_KEX is
             return;
 
          when KEX_ECDH_P384_SHA384 =>
-            SPARKTLS.RBG.Random (State.P384_SK);
+            SPARKTLS.RBG.Random (State.P384_SK, RBG_OK);
+            if not RBG_OK then return; end if;
             --  Ensure scalar < group order (clear top byte's high bit conservatively)
             State.P384_SK (0) := State.P384_SK (0) and 16#7F#;
             if (for all B of State.P384_SK => B = 0) then
@@ -125,12 +127,14 @@ package body SSH_KEX is
                Jac   : SPARKTLSCrypto.P256.Point.P256_Jacobian;
                PK    : Byte_Seq (0 .. 64);
             begin
-               SPARKTLS.RBG.Random (State.P256_SK);
+               SPARKTLS.RBG.Random (State.P256_SK, RBG_OK);
+               if not RBG_OK then return; end if;
                State.P256_SK (0) := State.P256_SK (0) and 16#7F#;
                if (for all B of State.P256_SK => B = 0) then
                   State.P256_SK (31) := 1;
                end if;
-               SPARKTLS.RBG.Random (Blind);
+               SPARKTLS.RBG.Random (Blind, RBG_OK);
+               if not RBG_OK then return; end if;
                SPARKTLSCrypto.P256.Point.P256_Mulgen_Blinded (Jac, State.P256_SK, Blind);
                SPARKTLSCrypto.P256.Point.P256_To_Affine (Jac);
                SPARKTLSCrypto.P256.Point.P256_Encode (PK, Jac);
@@ -147,8 +151,10 @@ package body SSH_KEX is
                Jac            : SPARKTLSCrypto.P256.Point.P256_Jacobian;
                PK             : Byte_Seq (0 .. 64);
             begin
-               SPARKTLS.RBG.Random (Rand_D);
-               SPARKTLS.RBG.Random (Rand_Z);
+               SPARKTLS.RBG.Random (Rand_D, RBG_OK);
+               if not RBG_OK then return; end if;
+               SPARKTLS.RBG.Random (Rand_Z, RBG_OK);
+               if not RBG_OK then Rand_D := [others => 0]; return; end if;
                for I in ML_D'Range loop
                   ML_D (I) := MLKEM.Byte (Rand_D (N32 (I)));
                   ML_Z (I) := MLKEM.Byte (Rand_Z (N32 (I)));
@@ -159,12 +165,14 @@ package body SSH_KEX is
                ML_D := [others => 0];
                ML_Z := [others => 0];
 
-               SPARKTLS.RBG.Random (State.P256_SK);
+               SPARKTLS.RBG.Random (State.P256_SK, RBG_OK);
+               if not RBG_OK then return; end if;
                State.P256_SK (0) := State.P256_SK (0) and 16#7F#;
                if (for all B of State.P256_SK => B = 0) then
                   State.P256_SK (31) := 1;
                end if;
-               SPARKTLS.RBG.Random (Blind);
+               SPARKTLS.RBG.Random (Blind, RBG_OK);
+               if not RBG_OK then return; end if;
                SPARKTLSCrypto.P256.Point.P256_Mulgen_Blinded (Jac, State.P256_SK, Blind);
                SPARKTLSCrypto.P256.Point.P256_To_Affine (Jac);
                SPARKTLSCrypto.P256.Point.P256_Encode (PK, Jac);
@@ -451,6 +459,7 @@ package body SSH_KEX is
                Peer_Jac : SPARKTLSCrypto.P256.Point.P256_Jacobian;
                Valid    : U32;
                Blind    : Byte_Seq (0 .. 39);
+               RBG_OK   : Boolean := False;
                Shared_P : Byte_Seq (0 .. 64);
                Secret_X : Bytes_32;
             begin
@@ -459,7 +468,8 @@ package body SSH_KEX is
                end loop;
                SPARKTLSCrypto.P256.Point.P256_Decode (Peer_Jac, Peer_PK, Valid);
                if Valid = 0 then return; end if;
-               SPARKTLS.RBG.Random (Blind);
+               SPARKTLS.RBG.Random (Blind, RBG_OK);
+               if not RBG_OK then return; end if;
                SPARKTLSCrypto.P256.Point.P256_Mul_Blinded (Peer_Jac, State.P256_SK, Blind);
                Blind := [others => 0];
                SPARKTLSCrypto.P256.Point.P256_To_Affine (Peer_Jac);
@@ -486,6 +496,7 @@ package body SSH_KEX is
                Peer_Jac : SPARKTLSCrypto.P256.Point.P256_Jacobian;
                Valid    : U32;
                Blind    : Byte_Seq (0 .. 39);
+               RBG_OK   : Boolean := False;
                Shared_P : Byte_Seq (0 .. 64);
                Combined : Byte_Seq (0 .. 63);
                Hybrid_K : Bytes_32;
@@ -500,7 +511,8 @@ package body SSH_KEX is
                end loop;
                SPARKTLSCrypto.P256.Point.P256_Decode (Peer_Jac, Peer_PK, Valid);
                if Valid = 0 then return; end if;
-               SPARKTLS.RBG.Random (Blind);
+               SPARKTLS.RBG.Random (Blind, RBG_OK);
+               if not RBG_OK then ML_SS := [others => 0]; return; end if;
                SPARKTLSCrypto.P256.Point.P256_Mul_Blinded (Peer_Jac, State.P256_SK, Blind);
                Blind := [others => 0];
                SPARKTLSCrypto.P256.Point.P256_To_Affine (Peer_Jac);

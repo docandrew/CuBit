@@ -113,7 +113,7 @@ package body CuBit.Zone_Storage is
       then
          return;
       end if;
-      CuBit.Memory_Loans.Create_Mapped (4, Loan, L_OK);
+      CuBit.Memory_Loans.Create_Mapped (8, Loan, L_OK);
       if not L_OK then
          return;
       end if;
@@ -182,7 +182,7 @@ package body CuBit.Zone_Storage is
       then
          return;
       end if;
-      CuBit.Memory_Loans.Create_Mapped (4, Loan, L_OK);
+      CuBit.Memory_Loans.Create_Mapped (8, Loan, L_OK);
       if not L_OK then
          return;
       end if;

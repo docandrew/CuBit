@@ -1158,9 +1158,10 @@ procedure HWKey_Main is
                      PIV_Alg : constant PIV.Algorithm := (if K_Curve = Curve_P384 then PIV.ECC_P384 else PIV.ECC_P256);
                      Ch_Seq  : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (D_Len) - 1) := [others => 0];
                      Ch_PIV  : PIV.Bytes (0 .. PIV.Index (D_Len - 1)) := [others => 0];
+                     RBG_OK  : Boolean := False;
                   begin
-                     SPARKTLS.RBG.Random (Ch_Seq);
-                     if SPARKTLS.RBG.Status = SPARKTLS.RBG.Ready then
+                     SPARKTLS.RBG.Random (Ch_Seq, RBG_OK);
+                     if RBG_OK and then SPARKTLS.RBG.Status = SPARKTLS.RBG.Ready then
                         for I in 0 .. D_Len - 1 loop
                            Ch_PIV (PIV.Index (I)) := PIV.Byte (Ch_Seq (SPARKNaCl.N32 (I)));
                         end loop;
@@ -1550,11 +1551,15 @@ procedure HWKey_Main is
                if not FIDO_Crypto_OK then
                   ML.Close_Mapped (Loan_Mem); Reply_Err (P.Err_Denied); return;
                end if;
-               SPARKTLS.RBG.Random (Raw);
-               if SPARKTLS.RBG.Status /= SPARKTLS.RBG.Ready then
-                  Secrets_Vault.Zeroize (Raw); ML.Close_Mapped (Loan_Mem);
-                  Reply_Err (P.Err_Denied); return;
-               end if;
+               declare
+                  RBG_OK : Boolean := False;
+               begin
+                  SPARKTLS.RBG.Random (Raw, RBG_OK);
+                  if not RBG_OK or else SPARKTLS.RBG.Status /= SPARKTLS.RBG.Ready then
+                     Secrets_Vault.Zeroize (Raw); ML.Close_Mapped (Loan_Mem);
+                     Reply_Err (P.Err_Denied); return;
+                  end if;
+               end;
                Wipe_OS_Verify_State (OS_Verify_Pending);
                for I in 1 .. 20 loop
                   OS_Verify_Pending.Secret (I) := Unsigned_8 (Raw (SPARKNaCl.N32 (I - 1)));

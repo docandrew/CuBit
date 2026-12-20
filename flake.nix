@@ -29,23 +29,27 @@
   # against local checkouts, use e.g.
   #   nix develop --override-input sparktls path:../sparktls
   inputs.sparktls = {
-    url = "github:docandrew/sparktls/1e8b4c64d6f520009667ccf0f968e7726cada0ac";
+    url = "github:docandrew/sparktls/1422b9efa8a43b2e60e18c035ca1b9740d07fe8c";
     flake = false;
   };
   inputs.sparktlscrypto = {
-    url = "github:docandrew/sparktlscrypto/908b91e72df7f35bd4219baaee535d4c5cb60312";
+    url = "github:docandrew/sparktlscrypto/ebedc359d38490431839d0010090e6b5f0daa4de";
     flake = false;
   };
   inputs.sparkx509 = {
-    url = "github:docandrew/sparkx509/24013bc33c88f9028e806216c7a397a7e60f1e6b";
+    url = "github:docandrew/sparkx509/b12974fb66cd4c69ceca4f1d040ec4a4fc1d269c";
     flake = false;
   };
   inputs.sparkentropy = {
-    url = "github:docandrew/sparkentropy/d92938ebf6cde3074dacc89a1da50a208f57af20";
+    url = "github:docandrew/sparkentropy/3b6bc3587919429f7c0f4a9ce485cc85c5cdaf2e";
     flake = false;
   };
   inputs.sparkmlkem = {
-    url = "github:docandrew/sparkmlkem/d9a8f03f16ac24921fbb22d975d7ba891c39aac0";
+    url = "github:docandrew/sparkmlkem/de70142b35ccedb30d7cbc2e9bd9b831319a299f";
+    flake = false;
+  };
+  inputs.sparkmldsa = {
+    url = "github:docandrew/sparkmldsa/49b69d33676fb87c4fd6172201ce895411d8c0b7";
     flake = false;
   };
   inputs.sparkfido2 = {
@@ -63,7 +67,7 @@
 
   outputs = { self, nixpkgs, rust-overlay, doomgeneric, stb, cbor_ada, sameboy,
               sparktls, sparktlscrypto, sparkx509, sparkentropy, sparkmlkem,
-              sparkfido2, sparknacl, libkeccak }:
+              sparkmldsa, sparkfido2, sparknacl, libkeccak }:
     let
       supportedSystems = [ "x86_64-linux" "aarch64-darwin" ];
       forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
@@ -91,6 +95,7 @@
             { name = "sparkx509"; path = sparkx509; }
             { name = "sparkentropy"; path = sparkentropy; }
             { name = "sparkmlkem"; path = sparkmlkem; }
+            { name = "sparkmldsa"; path = sparkmldsa; }
             { name = "sparkfido2"; path = sparkfido2; }
             { name = "sparknacl"; path = sparknacl; }
             { name = "libkeccak"; path = libkeccak; }

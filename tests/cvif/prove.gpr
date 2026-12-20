@@ -1,0 +1,19 @@
+--  SPARK proof (level 2) over CVIF v1 zero-heap vector icon engine & codec:
+--    * CuBit.CVIF       (types, integer Bezier flattening, 4x4 rasterizer)
+--    * CuBit.CVIF.Codec (binary .cvif v1 encoder, decoder & O(log N) pack reader)
+project Prove is
+   for Source_Dirs use ("build/links");
+   for Source_Files use
+     ("cubit.ads",
+      "cubit-cvif.ads",
+      "cubit-cvif.adb",
+      "cubit-cvif-codec.ads",
+      "cubit-cvif-codec.adb");
+   for Object_Dir use "build/prove";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnatwa", "-gnatwe");
+   end Compiler;
+   package Prove is
+      for Proof_Switches ("Ada") use ("-j0", "--level=2", "--checks-as-errors=on");
+   end Prove;
+end Prove;

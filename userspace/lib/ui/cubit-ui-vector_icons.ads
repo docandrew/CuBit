@@ -4,85 +4,95 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  CVIF: CuBit's lightweight, script-free native vector icon engine
---
---  @description
---  Pure-integer, zero-allocation, SPARK-clean vector icon representation and
---  4x4 supersampled rasterizer inspired by Haiku's HVIF. No XML parser, no
---  scripts, no CSS, no external references, no runtime floating point.
---
---  Icons live in a 48x48 logical design box encoded in 1/8-unit fixed-point
---  coordinates (0 .. 384). A single compact Icon_Program rasterizes crisply
---  at any target pixel edge (16, 20, 24, 28, 32, 48, 64, ...), including
---  fractional HiDPI scales, with a deep-slate silhouette underlay drawn
---  strictly behind fills and specular ridges.
+--  CuBit.UI bridge for the SPARK-proved CVIF v1 vector icon engine (CuBit.CVIF)
 ------------------------------------------------------------------------------
-package CuBit.UI.Vector_Icons with SPARK_Mode is
-   --  Design box: 48.0 units in 1/8-unit fixed-point (0 .. 384).
-   Unit_Scale   : constant := 8;
-   Design_Units : constant := 48;
-   Design_Fixed : constant := Design_Units * Unit_Scale;  --  384
+pragma Ada_2022;
+with CuBit.CVIF;
 
-   subtype Coord is Integer range -128 .. 512;
-   subtype Stroke_Width is Natural range 0 .. 128;
+package CuBit.UI.Vector_Icons is
+   Unit_Scale        : constant := CuBit.CVIF.Unit_Scale;
+   Design_Units      : constant := CuBit.CVIF.Design_Units;
+   Design_Fixed      : constant := CuBit.CVIF.Design_Fixed;
+   Max_Vertices      : constant := CuBit.CVIF.Max_Vertices;
+   Max_Commands      : constant := CuBit.CVIF.Max_Commands;
+   Max_Path_Segments : constant := CuBit.CVIF.Max_Path_Segments;
+   Max_Icon_Segments : constant := CuBit.CVIF.Max_Icon_Segments;
+   Max_Render_Edge   : constant := CuBit.CVIF.Max_Render_Edge;
 
-   Max_Vertices : constant := 16;
-   subtype Vertex_Count is Natural range 0 .. Max_Vertices;
-   subtype Vertex_Index is Positive range 1 .. Max_Vertices;
+   subtype Coord is CuBit.CVIF.Coord;
+   subtype Radius_Value is CuBit.CVIF.Radius_Value;
+   subtype Stroke_Width is CuBit.CVIF.Stroke_Width;
+   subtype Vertex_Count is CuBit.CVIF.Vertex_Count;
+   subtype Vertex_Index is CuBit.CVIF.Vertex_Index;
+   subtype Command_Count is CuBit.CVIF.Command_Count;
+   subtype Command_Index is CuBit.CVIF.Command_Index;
+   subtype Segment_Count is CuBit.CVIF.Segment_Count;
+   subtype Pool_Segment_Count is CuBit.CVIF.Pool_Segment_Count;
+   subtype Pool_Segment_Index is CuBit.CVIF.Pool_Segment_Index;
 
-   type Point is record
-      X : Coord := 0;
-      Y : Coord := 0;
-   end record;
+   subtype Point is CuBit.CVIF.Point;
+   subtype Vertex_Array is CuBit.CVIF.Vertex_Array;
+   subtype Gradient_Axis is CuBit.CVIF.Gradient_Axis;
+   subtype Shape_Kind is CuBit.CVIF.Shape_Kind;
+   subtype Segment_Kind is CuBit.CVIF.Segment_Kind;
+   subtype Path_Segment is CuBit.CVIF.Path_Segment;
+   subtype Path_Segment_Pool is CuBit.CVIF.Path_Segment_Pool;
+   subtype Command is CuBit.CVIF.Command;
+   subtype Command_Array is CuBit.CVIF.Command_Array;
+   subtype Icon_Program is CuBit.CVIF.Icon_Program;
 
-   type Vertex_Array is array (Vertex_Index) of Point;
+   function Solid return Gradient_Axis renames CuBit.CVIF.Solid;
+   function Vertical return Gradient_Axis renames CuBit.CVIF.Vertical;
+   function Horizontal return Gradient_Axis renames CuBit.CVIF.Horizontal;
+   function Diagonal return Gradient_Axis renames CuBit.CVIF.Diagonal;
 
-   type Gradient_Axis is (Solid, Vertical, Horizontal, Diagonal);
+   function Shape_Polygon return Shape_Kind renames CuBit.CVIF.Shape_Polygon;
+   function Shape_RRect return Shape_Kind renames CuBit.CVIF.Shape_RRect;
+   function Shape_Circle return Shape_Kind renames CuBit.CVIF.Shape_Circle;
+   function Shape_Polyline return Shape_Kind renames CuBit.CVIF.Shape_Polyline;
+   function Shape_Bezier_Fill return Shape_Kind renames CuBit.CVIF.Shape_Bezier_Fill;
+   function Shape_Bezier_Stroke return Shape_Kind renames CuBit.CVIF.Shape_Bezier_Stroke;
 
-   type Shape_Kind is (Shape_Polygon, Shape_RRect, Shape_Circle, Shape_Polyline);
+   function Seg_Line_To return Segment_Kind renames CuBit.CVIF.Seg_Line_To;
+   function Seg_Quad_To return Segment_Kind renames CuBit.CVIF.Seg_Quad_To;
+   function Seg_Cubic_To return Segment_Kind renames CuBit.CVIF.Seg_Cubic_To;
+   function Seg_Move_To return Segment_Kind renames CuBit.CVIF.Seg_Move_To;
+   function Seg_Close return Segment_Kind renames CuBit.CVIF.Seg_Close;
 
-   --  One bounded vector drawing primitive.
-   --  - Shape_Polygon  : Count vertices (Count >= 3), filled with C0..C1
-   --  - Shape_RRect    : X, Y, W, H, Radius, filled with C0..C1
-   --  - Shape_Circle   : X (cx), Y (cy), Radius, filled with C0..C1
-   --  - Shape_Polyline : Count vertices (Count >= 2), stroked Width in C0
-   --  When Silhouette > 0, the same geometry is first stroked in Ink_Color
-   --  during the underlay pass so outlines sit cleanly behind all fills.
-   type Command is record
-      Kind       : Shape_Kind    := Shape_Polygon;
-      Count      : Vertex_Count  := 0;
-      Verts      : Vertex_Array  := [others => (0, 0)];
-      X, Y, W, H : Coord         := 0;
-      Radius     : Natural       := 0;
-      Width      : Stroke_Width  := 0;
-      C0         : Color         := 0;
-      C1         : Color         := 0;
-      Axis       : Gradient_Axis := Solid;
-      Alpha      : Unsigned_8    := 255;
-      Silhouette : Stroke_Width  := 0;
-   end record;
+   Default_Ink   : constant Color := CuBit.CVIF.Default_Ink;
+   Empty_Program : constant Icon_Program := CuBit.CVIF.Empty_Program;
 
-   type Command_Array is array (Positive range <>) of Command;
-
-   Default_Ink : constant Color := 16#18222C#;
-
-   --  Rasterize Commands into an Edge x Edge straight-alpha ARGB_Bitmap using
-   --  pure-integer 4x4 supersampling. Pixels must be indexed (0 .. Edge-1, 0 .. Edge-1).
    procedure Rasterize
      (Commands : Command_Array;
       Edge     : Positive;
       Pixels   : out ARGB_Bitmap;
       Ink      : Color := Default_Ink)
-     with Pre => Edge <= 128
+     with Pre => Edge <= Max_Render_Edge
        and then Pixels'First (1) = 0 and then Pixels'Last (1) = Edge - 1
        and then Pixels'First (2) = 0 and then Pixels'Last (2) = Edge - 1;
 
-   --  Rasterize and composite directly onto a CuBit.UI Canvas inside R
-   --  (centered square of side Min(R.w, R.h), clamped to 128).
+   procedure Rasterize
+     (Program  : Icon_Program;
+      Edge     : Positive;
+      Pixels   : out ARGB_Bitmap;
+      Use_Tint : Boolean := False;
+      Tint     : Color   := 0)
+     with Pre => Edge <= Max_Render_Edge
+       and then Pixels'First (1) = 0 and then Pixels'Last (1) = Edge - 1
+       and then Pixels'First (2) = 0 and then Pixels'Last (2) = Edge - 1;
+
    procedure Draw_Icon
      (C        : Canvas;
       R        : Rect;
       Commands : Command_Array;
       Enabled  : Boolean := True;
       Ink      : Color := Default_Ink);
+
+   procedure Draw_Icon
+     (C        : Canvas;
+      R        : Rect;
+      Program  : Icon_Program;
+      Enabled  : Boolean := True;
+      Use_Tint : Boolean := False;
+      Tint     : Color   := 0);
 end CuBit.UI.Vector_Icons;
