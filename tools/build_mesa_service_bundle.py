@@ -95,8 +95,8 @@ def main():
     vulkan_drivers = options.get('vulkan-drivers', [])
     if gallium not in ([], ['softpipe']):
         raise SystemExit('Expected ANV-only, softpipe-only, or combined ANV/softpipe configuration')
-    if not set(vulkan_drivers).issubset({'intel', 'amd'}) or (vulkan_drivers and 'intel' not in vulkan_drivers):
-        raise SystemExit('Expected Intel ANV (optionally with AMD RADV) or no Vulkan driver configuration')
+    if not set(vulkan_drivers).issubset({'intel', 'amd', 'virtio'}) or (vulkan_drivers and 'intel' not in vulkan_drivers):
+        raise SystemExit('Expected Intel ANV (optionally with AMD RADV / VirtIO Venus) or no Vulkan driver configuration')
     has_vulkan = 'intel' in vulkan_drivers
     combined = gallium == ['softpipe']
     if not has_vulkan and not combined:
@@ -106,20 +106,25 @@ def main():
                         if target['type'] == 'static library' for name in target['filename']})
     aggregate = build / 'src/intel/vulkan/libvulkan_intel.a' if has_vulkan else None
     radv_aggregate = build / 'src/amd/vulkan/libvulkan_radeon.a' if 'amd' in vulkan_drivers else None
+    venus_aggregate = build / 'src/virtio/vulkan/libvulkan_virtio.a' if 'virtio' in vulkan_drivers else None
     if combined or not has_vulkan:
         libraries = select_archives(targets, build, vulkan_drivers=vulkan_drivers)
     if (aggregate is not None and aggregate not in libraries) or (
-            radv_aggregate is not None and radv_aggregate not in libraries) or any(
+            radv_aggregate is not None and radv_aggregate not in libraries) or (
+            venus_aggregate is not None and venus_aggregate not in libraries) or any(
             not p.is_relative_to(build) or p.suffix != '.a' for p in libraries):
         raise SystemExit('Invalid native static archive inventory')
     has_radv = radv_aggregate is not None and radv_aggregate in libraries
+    has_venus = venus_aggregate is not None and venus_aggregate in libraries
     for path in libraries:
         track_archive(path, track)
     native = root / 'userspace/mesa/anv'
     radv_native = root / 'userspace/mesa/radv'
+    venus_native = root / 'userspace/mesa/venus'
     if has_vulkan:
         prepared = source / 'src/intel/vulkan'
         radv_prepared = source / 'src/amd/vulkan'
+        venus_prepared = source / 'src/virtio/vulkan'
         if has_radv and radv_native.is_dir():
             for owned in sorted(radv_native.iterdir()):
                 if owned.suffix in ('.c', '.h'):
@@ -129,6 +134,15 @@ def main():
                         track(copied)
                         if tracked[str(owned.resolve())] != tracked[str(copied.resolve())]:
                             raise SystemExit('Stale prepared RADV transport: ' + owned.name)
+        if has_venus and venus_native.is_dir():
+            for owned in sorted(venus_native.iterdir()):
+                if owned.suffix in ('.c', '.h', '.ads', '.adb'):
+                    track(owned)
+                    copied = venus_prepared / owned.name
+                    if copied.is_file() and owned.suffix in ('.c', '.h'):
+                        track(copied)
+                        if tracked[str(owned.resolve())] != tracked[str(copied.resolve())]:
+                            raise SystemExit('Stale prepared Venus transport: ' + owned.name)
         for name in ('anv_cubit_memory.c', 'anv_cubit_memory.h', 'anv_cubit_physical.c',
                      'anv_cubit_physical.h', 'native_gpu_mapping.c', 'native_gpu_mapping.h'):
             track(prepared / name)
@@ -195,6 +209,14 @@ def main():
                 '-I' + str(build / 'src/amd/common'),
                 '-I' + str(build / 'src/amd/vulkan'),
             ]
+        if has_venus:
+            extra_inc += [
+                '-DCUBIT_MESA_HAS_VENUS=1',
+                '-I' + str(venus_native),
+                '-I' + str(source / 'src/virtio'),
+                '-I' + str(source / 'src/virtio/vulkan'),
+                '-I' + str(build / 'src/virtio/vulkan'),
+            ]
         run(compiler_command(entry) + extra_inc + ['-c', service / 'service-device.c', '-o', obj],
             Path(entry['directory']))
         objects.append(obj)
@@ -216,6 +238,11 @@ def main():
                 run([*gnat_gcc, '-c', '-gnatA', '-gnat2022', '-gnatp', '-O2', *ada_arch_flags,
                      '--RTS=' + str(runtime_dir), '-I' + str(native), native / unit])
                 objects.append(out / (Path(unit).stem + '.o'))
+            if has_venus:
+                run([*gnat_gcc, '-c', '-gnatA', '-gnat2022', '-gnatp', '-O2', *ada_arch_flags,
+                     '--RTS=' + str(runtime_dir), '-I' + str(native), '-I' + str(venus_native),
+                     venus_native / 'native_venus_ipc.adb'])
+                objects.append(out / 'native_venus_ipc.o')
         else:
             for name in ('native_gpu_calls', 'native_gpu_buffers', 'native_gpu_memory', 'native_gpu_query',
                          'native_gpu_queue'):
@@ -224,13 +251,18 @@ def main():
                 objects.append(out / (name + '.o'))
             # The session queue's proved logic (GPU-001 step 3), compiled with it.
             objects += [out / 'native_gpu_timeline.o', out / 'native_gpu_job_rules.o']
+            if has_venus:
+                run(['gnatmake', '-q', '-c', '-gnatA', '-gnat2022', '-gnatp', '-O2', *ada_arch_flags,
+                     '--RTS=' + str(runtime_dir), '-I' + str(native), '-I' + str(venus_native),
+                     venus_native / 'native_venus_ipc.adb'])
+                objects.append(out / 'native_venus_ipc.o')
         # -gnatp, as the user runtime: it supplies no check handlers. The timeline
         # logic is proved free of run-time errors (SPARK level 2).
         # C imports these units by name and no binder elaborates them: any
         # elaboration code would never run. Refuse it.
         nm_tool = binutils_tool('nm')
         for obj in objects:
-            if obj.name.startswith('native_gpu_') and '___elab' in subprocess.check_output(
+            if (obj.name.startswith('native_gpu_') or obj.name.startswith('native_venus_')) and '___elab' in subprocess.check_output(
                     [nm_tool, '--defined-only', str(obj)], text=True):
                 raise SystemExit('Mesa Ada unit needs elaboration, which never runs: ' + obj.name)
         symbols = ['cubit_mesa_service_' + name for name in ('start', 'device', 'status', 'close')]
@@ -240,6 +272,9 @@ def main():
         if has_radv:
             symbols += ['radv_CreateInstance', 'radv_cubit_install_discovery',
                         'radv_cubit_winsys_create']
+        if has_venus:
+            symbols += ['vn_CreateInstance', 'vn_GetInstanceProcAddr',
+                        'vn_cubit_install_provider']
         dispatch = ['vk_common_' + name for name in ('GetPhysicalDeviceProperties2', 'CreateFramebuffer',
                     'DestroyFramebuffer', 'CreatePipelineLayout', 'DestroyPipelineLayout',
                     'QueueSubmit', 'CmdCopyImageToBuffer')]
@@ -256,7 +291,15 @@ def main():
             radv_only_objects = sorted(archive_members(radv_aggregate) - archive_members(aggregate))
             if not radv_only_objects:
                 raise SystemExit('Expected non-overlapping RADV objects in libvulkan_radeon.a')
-        link_args = [*map(str, objects), *map(str, radv_only_objects),
+        venus_only_objects = []
+        if has_venus:
+            dispatch += ['vn_' + name for name in ('CreateDevice', 'DestroyDevice',
+                         'QueueSubmit', 'CmdDispatch', 'CreateComputePipelines')]
+            venus_only_objects = sorted(
+                archive_members(venus_aggregate) - archive_members(aggregate) - set(radv_only_objects))
+            if not venus_only_objects:
+                raise SystemExit('Expected non-overlapping Venus objects in libvulkan_virtio.a')
+        link_args = [*map(str, objects), *map(str, radv_only_objects), *map(str, venus_only_objects),
                      *('-Wl,--undefined=' + name for name in symbols),
                      '-Wl,--build-id=sha1', '-Wl,--start-group', '-Wl,--whole-archive', str(aggregate),
                      '-Wl,--no-whole-archive', *(str(p) for p in libraries if p != aggregate),

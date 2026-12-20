@@ -48,7 +48,7 @@ def check(directory, bundle, combined, continued=False):
         raise ValueError('mismatched source/build directories')
     options = {item['name']: item['value'] for item in json.loads(
         (native / 'meson-info/intro-buildoptions.json').read_text())}
-    expected_vulkan = [] if record.get('arch') == 'aarch64' else ['intel', 'amd']
+    expected_vulkan = [] if record.get('arch') == 'aarch64' else ['intel', 'amd', 'virtio']
     expected = {'vulkan-drivers': expected_vulkan, 'gallium-drivers': ['softpipe'] if combined else [],
                 'llvm': 'disabled', 'default_library': 'static'}
     if combined:

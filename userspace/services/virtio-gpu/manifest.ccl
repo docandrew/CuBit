@@ -16,10 +16,15 @@
     (interrupt "device" Interrupt_Mode.MSI_X 2)
     (dma "frames" 33554432)
     (device-memory "notify" 4 1048576 Access.Read_Write)
+    # Optional VirtIO-GPU host-visible shared memory BAR (VIRTIO_GPU_SHM_ID_HOST_VISIBLE)
+    # for Venus / blob resources; devmgr follows PCI cap cfg_type=8.
+    (device-memory "hostmem" 2 536870912 Access.Read_Write)
     (service "device-manager" "ready")
+    # Optional render-control channel to devmgr for Venus render-session broker admission.
+    (service "device-manager" "render-control")
     # The GPU service registration (DRIVER_GPU); absent when another GPU
     # driver is the GPU service.
     (notification "gpu" Notify_Access.Manage "registration")
     # ABI-002: its debug text, once devmgr introduces logstore.
     (service "logstore" "logstore")]
-  optional => ["device" "registration" "logstore"])
+  optional => ["device" "registration" "logstore" "hostmem" "render-control"])

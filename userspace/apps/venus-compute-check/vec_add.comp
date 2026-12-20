@@ -1,0 +1,19 @@
+#version 450
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer BufA {
+    float a[];
+};
+layout(set = 0, binding = 1) readonly buffer BufB {
+    float b[];
+};
+layout(set = 0, binding = 2) writeonly buffer BufC {
+    float c[];
+};
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx < 1024u) {
+        c[idx] = a[idx] * 2.0 + b[idx];
+    }
+}

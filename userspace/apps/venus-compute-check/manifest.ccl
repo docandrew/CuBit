@@ -1,0 +1,7 @@
+# CuBit Mesa Venus Vulkan compute smoke test (userspace/apps/venus-compute-check).
+(Executable_Manifest
+  identity => "com.cubit.venus-compute-check"
+  version => "0.1.0"
+  requests => [
+    (Request.Optional_Render "render")
+    (service "logstore" "logstore")])

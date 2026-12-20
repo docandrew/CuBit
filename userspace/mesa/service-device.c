@@ -7,6 +7,10 @@
 #include "radv_instance.h"
 #include "radv_cubit_winsys.h"
 #endif
+#ifdef CUBIT_MESA_HAS_VENUS
+#include "vn_entrypoints.h"
+#include "vn_renderer_cubit.h"
+#endif
 
 struct cubit_mesa_service {
    struct cubit_mesa_launch_session launch;
@@ -16,6 +20,7 @@ struct cubit_mesa_service {
    VkPhysicalDevice physical;
    PFN_vkGetInstanceProcAddr get_proc;
    bool is_radv;
+   bool is_venus;
    bool ready, closing, lost;
 };
 /* One owner/GPU per process prevents accidentally splitting per-GPU accounting.
@@ -61,6 +66,7 @@ VkResult cubit_mesa_service_start(cubit_endpoint endpoint, struct cubit_mesa_ser
 #ifdef CUBIT_MESA_HAS_RADV
    if (vendor_id == 0x1002u) {
       service.is_radv = true;
+      service.is_venus = false;
       service.get_proc = radv_GetInstanceProcAddr;
       result = radv_CreateInstance(&info, NULL, &handle);
       if (result != VK_SUCCESS)
@@ -96,7 +102,39 @@ VkResult cubit_mesa_service_start(cubit_endpoint endpoint, struct cubit_mesa_ser
    }
 #endif
 
+#ifdef CUBIT_MESA_HAS_VENUS
+   if (vendor_id == 0x1AF4u) {
+      service.is_radv = false;
+      service.is_venus = true;
+      service.get_proc = vn_GetInstanceProcAddr;
+      vn_cubit_install_provider(service.launch.endpoint.endpoint);
+      result = vn_CreateInstance(&info, NULL, &handle);
+      if (result != VK_SUCCESS)
+         return result;
+      if (!handle)
+         return VK_ERROR_INITIALIZATION_FAILED;
+      service.instance = handle;
+      PFN_vkEnumeratePhysicalDevices enumerate = (PFN_vkEnumeratePhysicalDevices)
+         vn_GetInstanceProcAddr(service.instance, "vkEnumeratePhysicalDevices");
+      if (!enumerate)
+         return VK_ERROR_INITIALIZATION_FAILED;
+      uint32_t count = 0;
+      result = enumerate(service.instance, &count, NULL);
+      if (result != VK_SUCCESS || count == 0)
+         return result == VK_SUCCESS ? VK_ERROR_INITIALIZATION_FAILED : result;
+      count = 1;
+      result = enumerate(service.instance, &count, &service.physical);
+      if ((result != VK_SUCCESS && result != VK_INCOMPLETE) || count != 1 || !service.physical)
+         return result == VK_SUCCESS ? VK_ERROR_INITIALIZATION_FAILED : result;
+      result = cubit_mesa_device_create(service.instance, service.physical,
+         vn_GetInstanceProcAddr, 0, VK_QUEUE_COMPUTE_BIT, &service.owned);
+      service.ready = result == VK_SUCCESS;
+      return result;
+   }
+#endif
+
    service.is_radv = false;
+   service.is_venus = false;
    service.get_proc = anv_GetInstanceProcAddr;
    result = anv_CreateInstance(&info, NULL, &handle);
    if (result != VK_SUCCESS)
@@ -156,6 +194,14 @@ VkResult cubit_mesa_service_status(struct cubit_mesa_service *owner)
       return VK_ERROR_DEVICE_LOST;
    }
 #endif
+#ifdef CUBIT_MESA_HAS_VENUS
+   if (service.is_venus) {
+      if (vn_cubit_check_status() == VK_SUCCESS)
+         return VK_SUCCESS;
+      service.lost = true;
+      return VK_ERROR_DEVICE_LOST;
+   }
+#endif
    ANV_FROM_HANDLE(anv_device, device, service.owned.device);
    if (anv_cubit_check_status(&device->vk) == VK_SUCCESS)
       return VK_SUCCESS;
@@ -173,14 +219,17 @@ cubit_mesa_service_close(struct cubit_mesa_service *owner)
       service.ready = false;
       cubit_mesa_device_destroy_retired(&service.owned);
       if (service.instance) {
+#ifdef CUBIT_MESA_HAS_VENUS
+         if (service.is_venus)
+            vn_DestroyInstance(service.instance, NULL);
+         else
+#endif
 #ifdef CUBIT_MESA_HAS_RADV
          if (service.is_radv)
             radv_DestroyInstance(service.instance, NULL);
          else
-            anv_DestroyInstance(service.instance, NULL);
-#else
-         anv_DestroyInstance(service.instance, NULL);
 #endif
+            anv_DestroyInstance(service.instance, NULL);
          service.instance = VK_NULL_HANDLE;
       }
       service.physical = VK_NULL_HANDLE;

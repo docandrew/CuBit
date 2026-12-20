@@ -403,7 +403,7 @@ if [ -n "$CONFIG_EXPORT" ] && [ "$TEST_NAME" != config-objects ] && [ "$TEST_NAM
 fi
 
 case "$TEST_NAME" in
-    softpipe|opengl|buffer|mesa-window|mesa-sync|gpu-viewer|render-launch-policy|mesa-native-instance|mesa-log-bridge)
+    softpipe|opengl|buffer|mesa-window|mesa-sync|gpu-viewer|render-launch-policy|mesa-native-instance|mesa-log-bridge|venus-compute)
         ;;
     config-objects|config-objects-reopen|config-objects-benchmark|config-storage)
         CONFIG_STORAGE_TEST=1
@@ -1807,6 +1807,10 @@ with open(sys.argv[1], "wb") as f:
         # exceed the tiny generic 128 MiB fixture, like the other Mesa tests.
         QEMU_MEMORY="${QEMU_MEMORY:-512M}"
         ;;
+    venus-compute)
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-venus-compute.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-1G}"
+        ;;
     files)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-files.ccl"
         ;;
@@ -2180,6 +2184,15 @@ if [ -n "$INIT_PROFILE" ]; then
             debugfs -w -R "rm $app" "$TEMP_DISK" >/dev/null 2>&1
             debugfs -w -R "write $KERNEL_DIR/isodir/boot/$app $app" "$TEMP_DISK" >/dev/null 2>&1 || exit 1
         done
+    fi
+    if [ "$TEST_NAME" = venus-compute ]; then
+        VENUS_CHECK_IMAGE="$KERNEL_DIR/isodir/boot/venus-compute-check.app"
+        if [ ! -f "$VENUS_CHECK_IMAGE" ]; then
+            echo "headless: build and stage venus-compute-check.app first (python3 tools/build_venus_compute_check.py)" >&2
+            exit 1
+        fi
+        debugfs -w -R 'rm venus-compute-check.app' "$TEMP_DISK" >/dev/null 2>&1
+        debugfs -w -R "write $VENUS_CHECK_IMAGE venus-compute-check.app" "$TEMP_DISK" >/dev/null 2>&1 || exit 1
     fi
     if [ "$TEST_NAME" = mesa-native-instance ]; then
         MESA_INSTANCE_IMAGE="$KERNEL_DIR/isodir/boot/mesa-no-provider.app"
@@ -5356,6 +5369,25 @@ if [ "$TEST_NAME" = "display-dual-output" ] || [ "$TEST_NAME" = "desktop-dual-ou
     fi
     if [ "$TEST_NAME" = "desktop-dual-output" ] && [ "${CUBIT_TEST_BOOT_HANDOFF:-0}" = 1 ]; then
         VIDEO_ARGS=(-vga none -device '{"driver":"virtio-vga","id":"multi-gpu","max_outputs":2,"outputs":[{"name":"CuBit Wide","xres":1280,"yres":720},{"name":"CuBit Side","xres":1024,"yres":768}]}')
+    fi
+fi
+
+if [ "$TEST_NAME" = "venus-compute" ]; then
+    QEMU_DISPLAY="egl-headless"
+    VIDEO_ARGS=(-vga none -device virtio-gpu-gl-pci,venus=on,blob=on,hostmem=256M)
+    if [ "${CUBIT_VENUS_ICD:-lavapipe}" = "lavapipe" ]; then
+        VENUS_MESA_ROOT="${CUBIT_VENUS_MESA_ROOT:-$(ls -d /nix/store/*-mesa-26.* 2>/dev/null | grep -v '\.drv$' | head -n 1 || true)}"
+        if [ -n "$VENUS_MESA_ROOT" ] && [ -f "$VENUS_MESA_ROOT/share/vulkan/icd.d/lvp_icd.x86_64.json" ]; then
+            export GBM_BACKENDS_PATH="$VENUS_MESA_ROOT/lib/gbm"
+            export LIBGL_DRIVERS_PATH="$VENUS_MESA_ROOT/lib/dri"
+            export __EGL_VENDOR_LIBRARY_FILENAMES="$VENUS_MESA_ROOT/share/glvnd/egl_vendor.d/50_mesa.json"
+            export VK_DRIVER_FILES="$VENUS_MESA_ROOT/share/vulkan/icd.d/lvp_icd.x86_64.json"
+            export LIBGL_ALWAYS_SOFTWARE=1
+            echo "headless: venus host ICD=lavapipe ($VENUS_MESA_ROOT)"
+        fi
+    elif [ "${CUBIT_VENUS_ICD:-}" = "nvidia" ]; then
+        export VK_DRIVER_FILES="/usr/share/vulkan/icd.d/nvidia_icd.json"
+        echo "headless: venus host ICD=nvidia ($VK_DRIVER_FILES)"
     fi
 fi
 
@@ -8863,7 +8895,7 @@ if [ "$TEST_NAME" = "bench-net" ] && [ -z "${BENCH_NET_PCAP:-}" ]; then PCAP_ARG
 (
     cd "$KERNEL_DIR" || exit 1
     # shellcheck disable=SC2086
-    "$TIMEOUT_BIN" "$TIMEOUT_SECONDS" "${PIN_ARGS[@]}" "$QEMU_BIN" \
+    "$TIMEOUT_BIN" -k 2 "$TIMEOUT_SECONDS" "${PIN_ARGS[@]}" "$QEMU_BIN" \
         "${ACCEL_ARGS[@]}" \
         "${MACHINE_ARGS[@]}" \
         -cpu "$QEMU_CPU_MODEL" \
@@ -8929,7 +8961,8 @@ if [ -n "$INPUT_INJECTOR_PID" ]; then
     INPUT_INJECTOR_PID=""
 fi
 
-if [ "$qemu_status" -ne 0 ] && [ "$qemu_status" -ne 124 ]; then
+if [ "$qemu_status" -ne 0 ] && [ "$qemu_status" -ne 124 ] &&
+   ! { [ "$TEST_NAME" = "venus-compute" ] && [ "$qemu_status" -eq 137 ]; }; then
     echo "headless: QEMU exited with status $qemu_status" >&2
     exit 1
 fi
@@ -13610,6 +13643,12 @@ devices: native window ready
 MESA-LOG round 1 delivered and retired
 MESA-LOG round 2 delivered and retired
 TEST: PASS mesa-log-bridge native delivery (NO GPU)
+"
+        ;;
+    venus-compute)
+        required_markers="
+virtio-gpu: Venus ready
+venus-compute: PASS (1024/1024 verified
 "
         ;;
     mesa-native-instance)

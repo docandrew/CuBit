@@ -259,10 +259,11 @@ procedure main is
 
    --  VirtIO modern PCI capability types
    PCI_CAP_ID_VENDOR_SPECIFIC : constant Unsigned_8 := 9;
-   VIRTIO_PCI_CAP_COMMON_CFG  : constant Unsigned_8 := 1;
-   VIRTIO_PCI_CAP_NOTIFY_CFG  : constant Unsigned_8 := 2;
-   VIRTIO_PCI_CAP_ISR_CFG     : constant Unsigned_8 := 3;
-   VIRTIO_PCI_CAP_DEVICE_CFG  : constant Unsigned_8 := 4;
+   VIRTIO_PCI_CAP_COMMON_CFG        : constant Unsigned_8 := 1;
+   VIRTIO_PCI_CAP_NOTIFY_CFG        : constant Unsigned_8 := 2;
+   VIRTIO_PCI_CAP_ISR_CFG           : constant Unsigned_8 := 3;
+   VIRTIO_PCI_CAP_DEVICE_CFG        : constant Unsigned_8 := 4;
+   VIRTIO_PCI_CAP_SHARED_MEMORY_CFG : constant Unsigned_8 := 8;
 
    --  devmgr's authority (CAP-002): the roots the kernel placed in its
    --  table, reported in its launch configuration. Every capability it
@@ -415,19 +416,45 @@ procedure main is
    Intel_Control : H.Process;
    Intel_Mailbox : H.Endpoint;
    Intel_Broker  : H.Endpoint;
+   --  VirtIO-GPU Venus render-control broker state (active only when QEMU/host
+   --  exposes VIRTIO_PCI_CAP_SHARED_MEMORY_CFG / hostmem and neither Intel nor
+   --  Radeon GPU is active).
+   Virtio_Ready_Tag             : constant Unsigned_64 := 16#5647#;
+   Virtio_Broker_Tag            : constant Unsigned_64 := 16#5642#;
+   Virtio_Venus_DMA_Query_Label : constant Unsigned_32 := 16#0B81#;
+   Virtio_Venus_Enabled         : Boolean := False;
+   virtioGpuPID                 : Process_ID := No_Process;
+   Virtio_Mailbox               : H.Endpoint := H.No_Endpoint;
+   Virtio_Broker                : H.Endpoint := H.No_Endpoint;
+   Virtio_Venus_DMA_Phys        : Unsigned_64 := 0;
+   Virtio_Venus_DMA_Bytes       : Unsigned_64 := 0;
+   VIRTIO_VENUS_DMA_VIRT_BASE   : constant Unsigned_64 := 16#0000_7000_1000_0000#;
    package GP renames Native_GPU_Probe_Protocol;
    function Intel_Driver return H.Endpoint is
-     (if Intel_Inspection_PID /= No_Process then Intel_Broker else Radeon_Broker);
+     (if Intel_Inspection_PID /= No_Process then Intel_Broker
+      elsif Radeon_PID /= No_Process then Radeon_Broker
+      elsif Virtio_Venus_Enabled then Virtio_Broker
+      else H.No_Endpoint);
    function Intel_Driver_PID return Unsigned_64 is
-     (To_Word (if Intel_Inspection_PID /= No_Process then Intel_Inspection_PID else Radeon_PID));
+     (To_Word
+        (if Intel_Inspection_PID /= No_Process then Intel_Inspection_PID
+         elsif Radeon_PID /= No_Process then Radeon_PID
+         elsif Virtio_Venus_Enabled then virtioGpuPID
+         else No_Process));
    function Intel_Render_Source return H.Endpoint is
-     (if Intel_Inspection_PID /= No_Process then Intel_Mailbox else Radeon_Mailbox);
+     (if Intel_Inspection_PID /= No_Process then Intel_Mailbox
+      elsif Radeon_PID /= No_Process then Radeon_Mailbox
+      elsif Virtio_Venus_Enabled then Virtio_Mailbox
+      else H.No_Endpoint);
    function Is_Render_Control_Driver (From : Process_ID; Tag : Unsigned_64) return Boolean is
      ((Intel_Inspection_PID /= No_Process and then From = Intel_Inspection_PID
        and then Tag = Intel_Ready_Tag)
       or else
       (Radeon_PID /= No_Process and then From = Radeon_PID
-       and then Tag = Radeon_GPU_Boot.Ready_Tag));
+       and then Tag = Radeon_GPU_Boot.Ready_Tag)
+      or else
+      (Virtio_Venus_Enabled and then virtioGpuPID /= No_Process
+       and then From = virtioGpuPID and then Tag = Virtio_Ready_Tag));
    package GPU_Launch is new Intel_Render_Broker
      (Intel_Driver, Intel_Driver_PID, Intel_Render_Source, 16#4750_1000#, 16#4750_1FFF#);
    GPU_Launches : GPU_Launch.Broker;
@@ -630,7 +657,7 @@ procedure main is
    configPID     : Process_ID := No_Process;
    netmgrPID     : Process_ID := No_Process;
    wifiPID       : Process_ID := No_Process;
-   virtioGpuPID  : Process_ID := No_Process;
+   --  virtioGpuPID declared earlier near Virtio_Venus_Enabled.
    --  GPU-014: the renderer report (Devmgr_Graphics_Report).
    graphicsReport : Devmgr_Graphics_Report.Report := Devmgr_Graphics_Report.Empty;
    graphicsHalves : Devmgr_Graphics_Report.Pending := Devmgr_Graphics_Report.No_Pending;
@@ -4743,6 +4770,15 @@ procedure main is
       notifyBar : Unsigned_8 := 16#FF#;
       isrBar : Unsigned_8 := 16#FF#;
       deviceBar : Unsigned_8 := 16#FF#;
+      shmBar : Unsigned_8 := 16#FF#;
+      shmOff : Unsigned_64 := 0;
+      shmLen : Unsigned_64 := 0;
+      shmPhys : Unsigned_64 := 0;
+      shmBarBytes : Unsigned_64 := 0;
+      shmRaw : Unsigned_32 := 0;
+      shmId : Unsigned_8 := 0;
+      venusDmaPhys : Unsigned_64 := 0;
+      venusDmaBytes : Unsigned_64 := 0;
       barRaw : Unsigned_32;
       barPhys : Unsigned_64;
       barBytes : Unsigned_64;
@@ -4835,6 +4871,16 @@ procedure main is
                   deviceBar := barIndex;
                   deviceOff := capOff;
                   deviceBytes := readCap32 (12);
+               when VIRTIO_PCI_CAP_SHARED_MEMORY_CFG =>
+                  shmId := pciReadConfig8 (gpuDev.bus, gpuDev.slot, gpuDev.func, capPtr + 5);
+                  --  VIRTIO_GPU_SHM_ID_HOST_VISIBLE = 1 (0 is undefined).
+                  if shmId = 1 and then shmBar = 16#FF# and then capBytes >= 24 then
+                     shmBar := barIndex;
+                     shmOff := Unsigned_64 (capOff)
+                       or Shift_Left (Unsigned_64 (readCap32 (16)), 32);
+                     shmLen := Unsigned_64 (readCap32 (12))
+                       or Shift_Left (Unsigned_64 (readCap32 (20)), 32);
+                  end if;
                when others =>
                   null;
             end case;
@@ -4952,6 +4998,72 @@ procedure main is
       Give_Registers (virtioGpuChild, "virtio-gpu.drv",
                       barPhys + Unsigned_64 (notifyOff), Unsigned_64 (notifyBytes),
                       H.Write_Only, Name => "notify");
+
+      --  Optional host-visible shared memory BAR (Venus / blob resources).
+      Virtio_Venus_Enabled := False;
+      Virtio_Venus_DMA_Phys := 0;
+      Virtio_Venus_DMA_Bytes := 0;
+      if shmBar <= 5 and then shmLen >= 4096 then
+         shmRaw := pciReadConfig32
+           (gpuDev.bus, gpuDev.slot, gpuDev.func, PCI_BASEADDR_0 + shmBar * 4);
+         if (shmRaw and 1) = 0
+           and then ((shmRaw and 6) = 0 or else ((shmRaw and 6) = 4 and then shmBar < 5))
+         then
+            shmPhys := Unsigned_64 (shmRaw and 16#FFFF_FFF0#);
+            if (shmRaw and 6) = 4 then
+               shmPhys := shmPhys or Shift_Left
+                 (Unsigned_64 (pciReadConfig32
+                    (gpuDev.bus, gpuDev.slot, gpuDev.func,
+                     PCI_BASEADDR_0 + shmBar * 4 + 4)), 32);
+            end if;
+            shmBarBytes := probeMemoryBARSize
+              (gpuDev, PCI_BASEADDR_0 + shmBar * 4, Limit => 16#4000_0000#);
+            if shmPhys /= 0 and then shmPhys mod 4096 = 0
+              and then shmOff mod 4096 = 0 and then shmLen mod 4096 = 0
+              and then shmPhys <= Unsigned_64'Last - shmBarBytes
+              and then Fits (shmOff, shmLen, shmBarBytes)
+              and then Devmgr_Authority.Covered (shmPhys + shmOff, shmLen)
+            then
+               --  Allocate dedicated Venus guest-blob shmem DMA pool (8 MiB, fallback 4 MiB).
+               venusDmaPhys := allocDeviceDma
+                 (virtioGpuPID, 11, VIRTIO_VENUS_DMA_VIRT_BASE, DL.Control (virtioGpuChild),
+                  gpuDev.bus, gpuDev.slot, gpuDev.func);
+               if venusDmaPhys /= reterr then
+                  venusDmaBytes := 2 ** 11 * 4096;
+               else
+                  venusDmaPhys := allocDeviceDma
+                    (virtioGpuPID, 10, VIRTIO_VENUS_DMA_VIRT_BASE, DL.Control (virtioGpuChild),
+                     gpuDev.bus, gpuDev.slot, gpuDev.func);
+                  if venusDmaPhys /= reterr then
+                     venusDmaBytes := 2 ** 10 * 4096;
+                  else
+                     venusDmaPhys := 0;
+                     venusDmaBytes := 0;
+                  end if;
+               end if;
+               if venusDmaPhys /= 0 then
+                  Give_Registers
+                    (virtioGpuChild, "virtio-gpu.drv", shmPhys + shmOff, shmLen,
+                     (Read => True, Write => True, Grant => True, others => False),
+                     Name => "hostmem");
+                  DL.Give (virtioGpuChild, "render-control",
+                    H.Badged (Root.Self_Grantable, H.Read_Write, Virtio_Ready_Tag));
+                  Virtio_Mailbox := DL.Mailbox (virtioGpuChild);
+                  Virtio_Broker := HC.Derive
+                    (H.Badged (Virtio_Mailbox, H.Read_Write, Virtio_Broker_Tag));
+                  Virtio_Venus_DMA_Phys := venusDmaPhys;
+                  Virtio_Venus_DMA_Bytes := venusDmaBytes;
+                  Virtio_Venus_Enabled := True;
+                  debugPrint ("devmgr: virtio-gpu Venus hostmem=" & Hex (shmPhys + shmOff) &
+                    " len=" & Hex (shmLen) & " dma=" & Hex (venusDmaPhys) & LF);
+               end if;
+            end if;
+         end if;
+      end if;
+      if not Virtio_Venus_Enabled then
+         DL.Withhold (virtioGpuChild, "hostmem");
+         DL.Withhold (virtioGpuChild, "render-control");
+      end if;
 
       --  The transport and its DMA banks, for the driver alone.
       DL.Set_Payload
@@ -10419,9 +10531,11 @@ begin
          debugPrint ("devmgr: virtio-gpu driver started" & LF);
          if not waitReady (virtioGpuPID) then
             virtioGpuPID := No_Process;
+            Virtio_Venus_Enabled := False;
          end if;
       else
          virtioGpuPID := No_Process;
+         Virtio_Venus_Enabled := False;
       end if;
       if virtioGpuPID /= No_Process then
          DL.Provide (Unsigned_32 (DRIVER_GPU), DL.Mailbox (virtioGpuChild));
@@ -11136,6 +11250,17 @@ begin
                                     authorityTag => 0, words => [others => 0], senderDomain => <>));
             end if;
          end;
+      elsif msg.tag.label = Virtio_Venus_DMA_Query_Label
+        and then Virtio_Venus_Enabled and then virtioGpuPID /= No_Process
+        and then from = virtioGpuPID and then msg.authorityTag = Virtio_Ready_Tag
+      then
+         ret := reply (from,
+           (tag => (label => REPLY_OK, length => 4,
+                    protocol => 0, ipc => <>, reserved => 0),
+            authorityTag => 0,
+            words => [Virtio_Venus_DMA_Phys, Virtio_Venus_DMA_Bytes,
+                      VIRTIO_VENUS_DMA_VIRT_BASE, 0],
+            senderDomain => <>));
       elsif msg.tag.label = Intel_GPU_Broker_Request.Label then
          declare
             ID : GPU_Launch.Ticket;
@@ -11149,11 +11274,12 @@ begin
             --  Why a render session (Desktop's GPU rendering) will be
             --  refused, for the bring-up photo; intel-gpu's own stage lines
             --  say why it refuses one when it runs.
-            if (not intelDev.found and then not radeonDev.found)
-              or else (Intel_Inspection_PID = No_Process and then Radeon_PID = No_Process)
+            if (not intelDev.found and then not radeonDev.found and then not Virtio_Venus_Enabled)
+              or else (Intel_Inspection_PID = No_Process and then Radeon_PID = No_Process
+                       and then (not Virtio_Venus_Enabled or else virtioGpuPID = No_Process))
             then
                Warnings.Inform ("devmgr: render admission refused: " &
-                 (if not intelDev.found and then not radeonDev.found
+                 (if not intelDev.found and then not radeonDev.found and then not Virtio_Venus_Enabled
                   then "no supported GPU bound (software rendering)"
                   else "GPU driver not running (software rendering)"));
             elsif ID = 0 then
