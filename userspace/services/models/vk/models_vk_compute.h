@@ -117,10 +117,10 @@ int32_t models_vk_forward_token(const float *x_embed,
                                 uint32_t    *out_argmax);
 
 /*
- * Batched multi-token prompt prefill: records up to 16 token forward passes
- * into a single command buffer submit (eliminating per-token Venus/IRQ round-trips).
+ * Batched multi-token prompt prefill using tiled shared-memory MatMat GEMM
+ * shaders (loads each weight matrix ONCE per 32 tokens instead of per token).
  *   x_embeds:            count * dim contiguous floats
- *   count:               number of tokens (1 .. 16)
+ *   count:               number of tokens (1 .. max_ctx - start_pos)
  *   start_pos:           starting sequence position
  *   compute_last_logits: 1 to run LM head + argmax on the final token
  */

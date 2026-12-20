@@ -1295,6 +1295,9 @@ build/gpr/models-vulkan.stamp: $(GPR_STEP_INPUTS) $(MESA_STEP_INPUTS) $(LIBC_STA
 	mkdir -p $(UNSTAGED)
 	python3 ../tools/build_models_vulkan.py --output $(UNSTAGED)/models.svc
 	$(call stage,$(UNSTAGED)/models.svc,models.svc)
+	@if [ -n "$(CUBIT_SIGNING)" ] && [ -x ../userspace/ccl/build/sign/ccl-sign ]; then \
+		python3 ../tools/sign_programs.py --signing "$(CUBIT_SIGNING)" --sign-tool ../userspace/ccl/build/sign/ccl-sign --debug-dir debug isodir/boot; \
+	fi
 	@mkdir -p $(@D) && touch $@
 vst-audio: mixer usb-audio vst-osc vst-filter vst-fx vst-scope bench-audio-ccl
 

@@ -11,15 +11,26 @@ from host_toolchain import alr_prefix, binutils_tool
 
 
 SHADERS = [
-    ("matvec_q8_0",   "matvec_q8_0.comp"),
-    ("matvec_q4_k",   "matvec_q4_k.comp"),
-    ("matvec_q6_k",   "matvec_q6_k.comp"),
-    ("matvec_misc",   "matvec_misc.comp"),
-    ("rmsnorm",       "rmsnorm.comp"),
-    ("rope_kv_store", "rope_kv_store.comp"),
-    ("gqa_attention", "gqa_attention.comp"),
-    ("elem_ops",      "elem_ops.comp"),
-    ("lds_scrub",     "lds_scrub.comp"),
+    ("matvec_q8_0",      "matvec_q8_0.comp",   []),
+    ("matvec_q8_0_sg",   "matvec_q8_0.comp",   ["-DUSE_SUBGROUP=1"]),
+    ("matvec_q4_k",      "matvec_q4_k.comp",   []),
+    ("matvec_q4_k_sg",   "matvec_q4_k.comp",   ["-DUSE_SUBGROUP=1"]),
+    ("matvec_q6_k",      "matvec_q6_k.comp",   []),
+    ("matvec_q6_k_sg",   "matvec_q6_k.comp",   ["-DUSE_SUBGROUP=1"]),
+    ("matvec_misc",      "matvec_misc.comp",   []),
+    ("matvec_misc_sg",   "matvec_misc.comp",   ["-DUSE_SUBGROUP=1"]),
+    ("matmat_q8_0",      "matmat_q8_0.comp",   []),
+    ("matmat_q4_k",      "matmat_q4_k.comp",   []),
+    ("matmat_q6_k",      "matmat_q6_k.comp",   []),
+    ("matmat_misc",      "matmat_misc.comp",   []),
+    ("rmsnorm",          "rmsnorm.comp",       []),
+    ("rmsnorm_sg",       "rmsnorm.comp",       ["-DUSE_SUBGROUP=1"]),
+    ("rope_kv_store",    "rope_kv_store.comp", []),
+    ("gqa_attention",    "gqa_attention.comp", []),
+    ("gqa_attention_sg", "gqa_attention.comp", ["-DUSE_SUBGROUP=1"]),
+    ("elem_ops",         "elem_ops.comp",      []),
+    ("elem_ops_sg",      "elem_ops.comp",      ["-DUSE_SUBGROUP=1"]),
+    ("lds_scrub",        "lds_scrub.comp",     []),
 ]
 
 
@@ -69,14 +80,14 @@ def main():
                        stdout=assembly, check=True, env=env)
     run([*c_prefix, '-c', build / 'manifest.S', '-o', build / 'manifest.o'], build, env)
 
-    # 2. Compile & validate all 9 Vulkan 1.1 GLSL 450 compute shaders -> SPIR-V headers.
-    for name, filename in SHADERS:
+    # 2. Compile & validate all Vulkan 1.1 GLSL 450 compute shaders -> SPIR-V headers.
+    for name, filename, defines in SHADERS:
         src = shader_dir / filename
         spv = generated / f'{name}.spv'
         hdr = generated / f'{name}_spv.h'
-        run(['glslangValidator', '-V', '--target-env', 'vulkan1.1', src, '-o', spv], build, env)
+        run(['glslangValidator', '-V', '--target-env', 'vulkan1.1', *defines, src, '-o', spv], build, env)
         run(['spirv-val', '--target-env', 'vulkan1.1', spv], build, env)
-        run(['glslangValidator', '-V', '--target-env', 'vulkan1.1',
+        run(['glslangValidator', '-V', '--target-env', 'vulkan1.1', *defines,
              '--vn', f'{name}_spv', src, '-o', hdr], build, env)
 
     # 3. Compile & bind Ada sources (preserving compute-kernel AVX2/FMA/F16C profile).

@@ -1,0 +1,156 @@
+#version 450
+/*
+ * CuBit Models Vulkan Compute — LDS.128 Vectorized Tiled F32 / F16 / Q4_0 MatMat GEMM
+ * Tile geometry: BM = 32 rows, BN = 32 tokens, BK = 32 cols, (8, 8, 1) = 64 threads.
+ */
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer WeightSlab { uint w_words[]; };
+layout(set = 0, binding = 1) buffer ActBuf { float act[]; };
+layout(set = 0, binding = 2) readonly buffer BiasSlab { float bias_f[]; };
+
+layout(push_constant) uniform PC {
+    uint w_byte_off;
+    uint x_float_off;
+    uint y_float_off;
+    uint rows;
+    uint cols;
+    uint bias_byte_off;
+    uint has_bias;
+    uint mode;
+    uint batch;
+    uint y_stride;
+} pc;
+
+shared vec4 s_W[32][8]; /* s_W[k][r/4][r%4] */
+shared vec4 s_X[32][8]; /* s_X[k][t/4][t%4] */
+
+uint load_u16_aligned(uint byte_off) {
+    uint w = w_words[byte_off >> 2];
+    return ((byte_off & 2u) != 0u) ? (w >> 16) : (w & 0xFFFFu);
+}
+
+uint load_u32_2b(uint byte_off) {
+    uint wi = byte_off >> 2;
+    uint w0 = w_words[wi];
+    return ((byte_off & 2u) == 0u) ? w0 : ((w0 >> 16) | (w_words[wi + 1u] << 16));
+}
+
+void main() {
+    uint tx       = gl_LocalInvocationID.x;
+    uint ty       = gl_LocalInvocationID.y;
+    uint tid      = ty * 8u + tx; /* 0..63 */
+    uint row_tile = gl_WorkGroupID.x * 32u;
+    uint tok_tile = gl_WorkGroupID.y * 32u;
+
+    uint w_r   = tid & 31u;
+    uint vr    = w_r >> 2;
+    uint vc    = w_r & 3u;
+    uint w_h   = tid >> 5;
+    uint h_off = w_h << 4;
+    uint g_row = row_tile + w_r;
+    uint g_tok = tok_tile + w_r;
+
+    uint n_tiles   = (pc.cols + 31u) >> 5;
+    uint x_tok_off = pc.x_float_off + g_tok * pc.cols;
+
+    vec4 c0 = vec4(0.0);
+    vec4 c1 = vec4(0.0);
+    vec4 c2 = vec4(0.0);
+    vec4 c3 = vec4(0.0);
+
+    for (uint b = 0u; b < n_tiles; ++b) {
+        uint k_base = b << 5;
+
+        if (g_row < pc.rows) {
+            if (pc.mode == 0u) {
+                uint w_base = (pc.w_byte_off >> 2) + g_row * pc.cols + k_base + h_off;
+                for (uint j = 0u; j < 16u; ++j) {
+                    s_W[h_off + j][vr][vc] = (k_base + h_off + j < pc.cols)
+                                             ? uintBitsToFloat(w_words[w_base + j])
+                                             : 0.0;
+                }
+            } else if (pc.mode == 1u) {
+                uint row_off = pc.w_byte_off + g_row * (pc.cols * 2u) + (k_base + h_off) * 2u;
+                for (uint j = 0u; j < 16u; ++j) {
+                    s_W[h_off + j][vr][vc] = (k_base + h_off + j < pc.cols)
+                                             ? unpackHalf2x16(load_u16_aligned(row_off + j * 2u)).x
+                                             : 0.0;
+                }
+            } else {
+                uint n_blocks = pc.cols >> 5;
+                uint boff     = pc.w_byte_off + g_row * (n_blocks * 18u) + b * 18u;
+                float d       = unpackHalf2x16(load_u16_aligned(boff)).x;
+                uint nib_sh   = w_h << 2;
+                for (uint j = 0u; j < 4u; ++j) {
+                    uint qw = load_u32_2b(boff + 2u + (j << 2));
+                    uint k  = h_off + (j << 2);
+                    s_W[k     ][vr][vc] = d * float(int((qw >> ( 0u + nib_sh)) & 0x0Fu) - 8);
+                    s_W[k + 1u][vr][vc] = d * float(int((qw >> ( 8u + nib_sh)) & 0x0Fu) - 8);
+                    s_W[k + 2u][vr][vc] = d * float(int((qw >> (16u + nib_sh)) & 0x0Fu) - 8);
+                    s_W[k + 3u][vr][vc] = d * float(int((qw >> (24u + nib_sh)) & 0x0Fu) - 8);
+                }
+            }
+        } else {
+            for (uint j = 0u; j < 16u; ++j) {
+                s_W[h_off + j][vr][vc] = 0.0;
+            }
+        }
+
+        if (g_tok < pc.batch) {
+            uint xb = x_tok_off + k_base + h_off;
+            for (uint j = 0u; j < 16u; ++j) {
+                s_X[h_off + j][vr][vc] = (k_base + h_off + j < pc.cols) ? act[xb + j] : 0.0;
+            }
+        } else {
+            for (uint j = 0u; j < 16u; ++j) {
+                s_X[h_off + j][vr][vc] = 0.0;
+            }
+        }
+
+        barrier();
+
+        for (uint k = 0u; k < 32u; ++k) {
+            vec4 xv = s_X[k][tx];
+            vec4 wv = s_W[k][ty];
+            c0 = fma(vec4(wv.x), xv, c0);
+            c1 = fma(vec4(wv.y), xv, c1);
+            c2 = fma(vec4(wv.z), xv, c2);
+            c3 = fma(vec4(wv.w), xv, c3);
+        }
+
+        barrier();
+    }
+
+    uint t0 = tok_tile + (tx << 2);
+    uint r0 = row_tile + (ty << 2);
+
+    if (r0 < pc.rows) {
+        float bv = (pc.has_bias != 0u) ? bias_f[(pc.bias_byte_off >> 2) + r0] : 0.0;
+        if (t0      < pc.batch) act[pc.y_float_off + (t0     ) * pc.y_stride + r0] = c0.x + bv;
+        if (t0 + 1u < pc.batch) act[pc.y_float_off + (t0 + 1u) * pc.y_stride + r0] = c0.y + bv;
+        if (t0 + 2u < pc.batch) act[pc.y_float_off + (t0 + 2u) * pc.y_stride + r0] = c0.z + bv;
+        if (t0 + 3u < pc.batch) act[pc.y_float_off + (t0 + 3u) * pc.y_stride + r0] = c0.w + bv;
+    }
+    if (r0 + 1u < pc.rows) {
+        float bv = (pc.has_bias != 0u) ? bias_f[(pc.bias_byte_off >> 2) + r0 + 1u] : 0.0;
+        if (t0      < pc.batch) act[pc.y_float_off + (t0     ) * pc.y_stride + r0 + 1u] = c1.x + bv;
+        if (t0 + 1u < pc.batch) act[pc.y_float_off + (t0 + 1u) * pc.y_stride + r0 + 1u] = c1.y + bv;
+        if (t0 + 2u < pc.batch) act[pc.y_float_off + (t0 + 2u) * pc.y_stride + r0 + 1u] = c1.z + bv;
+        if (t0 + 3u < pc.batch) act[pc.y_float_off + (t0 + 3u) * pc.y_stride + r0 + 1u] = c1.w + bv;
+    }
+    if (r0 + 2u < pc.rows) {
+        float bv = (pc.has_bias != 0u) ? bias_f[(pc.bias_byte_off >> 2) + r0 + 2u] : 0.0;
+        if (t0      < pc.batch) act[pc.y_float_off + (t0     ) * pc.y_stride + r0 + 2u] = c2.x + bv;
+        if (t0 + 1u < pc.batch) act[pc.y_float_off + (t0 + 1u) * pc.y_stride + r0 + 2u] = c2.y + bv;
+        if (t0 + 2u < pc.batch) act[pc.y_float_off + (t0 + 2u) * pc.y_stride + r0 + 2u] = c2.z + bv;
+        if (t0 + 3u < pc.batch) act[pc.y_float_off + (t0 + 3u) * pc.y_stride + r0 + 2u] = c2.w + bv;
+    }
+    if (r0 + 3u < pc.rows) {
+        float bv = (pc.has_bias != 0u) ? bias_f[(pc.bias_byte_off >> 2) + r0 + 3u] : 0.0;
+        if (t0      < pc.batch) act[pc.y_float_off + (t0     ) * pc.y_stride + r0 + 3u] = c3.x + bv;
+        if (t0 + 1u < pc.batch) act[pc.y_float_off + (t0 + 1u) * pc.y_stride + r0 + 3u] = c3.y + bv;
+        if (t0 + 2u < pc.batch) act[pc.y_float_off + (t0 + 2u) * pc.y_stride + r0 + 3u] = c3.z + bv;
+        if (t0 + 3u < pc.batch) act[pc.y_float_off + (t0 + 3u) * pc.y_stride + r0 + 3u] = c3.w + bv;
+    }
+}

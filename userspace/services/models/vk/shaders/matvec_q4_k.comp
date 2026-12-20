@@ -1,8 +1,14 @@
 #version 450
+#ifdef USE_SUBGROUP
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_KHR_shader_subgroup_clustered : enable
+#endif
 /*
- * CuBit Models Vulkan Compute — Q4_K MatVec (144 bytes / 256 elements)
+ * CuBit Models Vulkan Compute — Optimized Q4_K MatVec (144 bytes / 256 elements)
  * 4 rows per workgroup, 32 threads per row (128 threads total).
- * Exact match to SPARK-proved Models.Quant_Kernels.Dot_Q4_K.
+ * Each lane processes ONE 32-bit aligned qs word (4 bytes = 8 Q4 weights) per
+ * superblock: lane = g * 8 + w (4 groups x 8 words = 32 lanes = 100% coalesced,
+ * zero register-spilling arrays, 1 uint32 weight load per lane per superblock!).
  */
 layout(local_size_x = 32, local_size_y = 4, local_size_z = 1) in;
 
@@ -19,76 +25,94 @@ layout(push_constant) uniform PC {
     uint bias_byte_off;
     uint has_bias;
     uint mode;
+    uint batch;
+    uint y_stride;
 } pc;
 
+#ifndef USE_SUBGROUP
 shared float s_sum[4][32];
-
-uint read_u8(uint byte_off) {
-    uint w = w_words[byte_off >> 2];
-    return (w >> ((byte_off & 3u) * 8u)) & 0xFFu;
-}
+#endif
 
 void main() {
     uint lane = gl_LocalInvocationID.x;
     uint sub  = gl_LocalInvocationID.y;
     uint row  = gl_WorkGroupID.x * 4u + sub;
 
+    /* Partition 32 lanes across the 4 groups (g = 0..3) x 8 uint32 words (w = 0..7). */
+    uint g    = lane >> 3;        /* 0..3 */
+    uint widx = lane & 7u;        /* 0..7 -> bytes widx*4 .. widx*4+3 */
+    uint is0  = g << 1;           /* scale index 0, 2, 4, 6 */
+
     float acc = 0.0;
     if (row < pc.rows) {
-        uint n_blocks = pc.cols >> 8;
-        uint row_off  = pc.w_byte_off + row * (n_blocks * 144u);
-        uint x_base   = pc.x_float_off;
+        uint n_blocks  = pc.cols >> 8;
+        uint row_words = (pc.w_byte_off >> 2) + row * (n_blocks * 36u); /* 144 / 4 = 36 uint32 */
+        uint x_base    = pc.x_float_off + g * 64u + (widx << 2);
 
-        /* 144 bytes is 4-byte aligned, so every superblock starts on a uint32 boundary! */
         for (uint b = 0u; b < n_blocks; ++b) {
-            uint boff  = row_off + b * 144u;
-            uint w_hdr = w_words[boff >> 2];
-            vec2 dd    = unpackHalf2x16(w_hdr);
-            float d    = dd.x;
-            float dmin = dd.y;
+            uint bw    = row_words + b * 36u;
+            vec2 dd    = unpackHalf2x16(w_words[bw]);
+            uint s0123 = w_words[bw + 1u];
+            uint s4567 = w_words[bw + 2u];
+            uint s89ab = w_words[bw + 3u];
 
-            uint s0123 = w_words[(boff >> 2) + 1u];
-            uint s4567 = w_words[(boff >> 2) + 2u];
-            uint s89ab = w_words[(boff >> 2) + 3u];
-
-            uint sc[8];
-            uint mn[8];
-            sc[0] = (s0123)       & 63u;
-            sc[1] = (s0123 >> 8)  & 63u;
-            sc[2] = (s0123 >> 16) & 63u;
-            sc[3] = (s0123 >> 24) & 63u;
-            mn[0] = (s4567)       & 63u;
-            mn[1] = (s4567 >> 8)  & 63u;
-            mn[2] = (s4567 >> 16) & 63u;
-            mn[3] = (s4567 >> 24) & 63u;
-
-            sc[4] = ((s89ab)       & 0x0Fu) | (((s0123 >> 6)  & 3u) << 4);
-            sc[5] = ((s89ab >> 8)  & 0x0Fu) | (((s0123 >> 14) & 3u) << 4);
-            sc[6] = ((s89ab >> 16) & 0x0Fu) | (((s0123 >> 22) & 3u) << 4);
-            sc[7] = ((s89ab >> 24) & 0x0Fu) | (((s0123 >> 30) & 3u) << 4);
-
-            mn[4] = ((s89ab >> 4)  & 0x0Fu) | (((s4567 >> 6)  & 3u) << 4);
-            mn[5] = ((s89ab >> 12) & 0x0Fu) | (((s4567 >> 14) & 3u) << 4);
-            mn[6] = ((s89ab >> 20) & 0x0Fu) | (((s4567 >> 22) & 3u) << 4);
-            mn[7] = ((s89ab >> 28) & 0x0Fu) | (((s4567 >> 30) & 3u) << 4);
-
-            uint xb_blk = x_base + (b << 8);
-            /* 32 lanes process L = 0..31 across all 4 groups (64 elems/group). */
-            for (uint g = 0u; g < 4u; ++g) {
-                uint p  = read_u8(boff + 16u + g * 32u + lane);
-                float x0 = act[xb_blk + g * 64u + lane];
-                float x1 = act[xb_blk + g * 64u + 32u + lane];
-                float q0 = float(p & 0x0Fu);
-                float q1 = float(p >> 4);
-                float d0 = d * float(sc[g * 2u]);
-                float m0 = dmin * float(mn[g * 2u]);
-                float d1 = d * float(sc[g * 2u + 1u]);
-                float m1 = dmin * float(mn[g * 2u + 1u]);
-                acc += (d0 * q0 - m0) * x0 + (d1 * q1 - m1) * x1;
+            /* Extract ONLY this lane's (sc0, mn0, sc1, mn1) directly in registers! */
+            uint sc0, sc1, mn0, mn1;
+            if (g < 2u) {
+                uint sh0 = is0 << 3;
+                uint sh1 = (is0 + 1u) << 3;
+                sc0 = (s0123 >> sh0) & 63u;
+                sc1 = (s0123 >> sh1) & 63u;
+                mn0 = (s4567 >> sh0) & 63u;
+                mn1 = (s4567 >> sh1) & 63u;
+            } else {
+                uint sh0 = (is0 - 4u) << 3;
+                uint sh1 = (is0 - 3u) << 3;
+                sc0 = ((s89ab >> sh0) & 0x0Fu) | (((s0123 >> (sh0 + 6u)) & 3u) << 4);
+                sc1 = ((s89ab >> sh1) & 0x0Fu) | (((s0123 >> (sh1 + 6u)) & 3u) << 4);
+                mn0 = ((s89ab >> (sh0 + 4u)) & 0x0Fu) | (((s4567 >> (sh0 + 6u)) & 3u) << 4);
+                mn1 = ((s89ab >> (sh1 + 4u)) & 0x0Fu) | (((s4567 >> (sh1 + 6u)) & 3u) << 4);
             }
+
+            /* 1 coalesced 32-bit load -> 4 low-nibble + 4 high-nibble Q4 weights! */
+            uint qw = w_words[bw + 4u + g * 8u + widx];
+            uint xb = x_base + (b << 8);
+
+            float x0 = act[xb];
+            float x1 = act[xb + 1u];
+            float x2 = act[xb + 2u];
+            float x3 = act[xb + 3u];
+            float x4 = act[xb + 32u];
+            float x5 = act[xb + 33u];
+            float x6 = act[xb + 34u];
+            float x7 = act[xb + 35u];
+
+            float qsum0 = float((qw)       & 0x0Fu) * x0
+                        + float((qw >>  8) & 0x0Fu) * x1
+                        + float((qw >> 16) & 0x0Fu) * x2
+                        + float((qw >> 24) & 0x0Fu) * x3;
+            float qsum1 = float((qw >>  4) & 0x0Fu) * x4
+                        + float((qw >> 12) & 0x0Fu) * x5
+                        + float((qw >> 20) & 0x0Fu) * x6
+                        + float((qw >> 28) & 0x0Fu) * x7;
+
+            float xsum0 = x0 + x1 + x2 + x3;
+            float xsum1 = x4 + x5 + x6 + x7;
+
+            acc += dd.x * (float(sc0) * qsum0 + float(sc1) * qsum1)
+                 - dd.y * (float(mn0) * xsum0 + float(mn1) * xsum1);
         }
     }
 
+#ifdef USE_SUBGROUP
+    float total = subgroupClusteredAdd(acc, 32u);
+    if (lane == 0u && row < pc.rows) {
+        if (pc.has_bias != 0u) {
+            total += bias_f[(pc.bias_byte_off >> 2) + row];
+        }
+        act[pc.y_float_off + row] = total;
+    }
+#else
     s_sum[sub][lane] = acc;
     barrier();
 
@@ -108,4 +132,5 @@ void main() {
         }
         act[pc.y_float_off + row] = total;
     }
+#endif
 }

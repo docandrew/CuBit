@@ -505,8 +505,9 @@ package body Models_GPU_Backend is
 
       while Offset < Total loop
          declare
-            Chunk_N : constant Natural := Natural'Min (16, Total - Offset);
-            Is_Last : constant Boolean := (Offset + Chunk_N = Total);
+            Max_Chunk : constant Natural := Natural'Max (1, Sess.BX'Length / Dim);
+            Chunk_N   : constant Natural := Natural'Min (Max_Chunk, Total - Offset);
+            Is_Last   : constant Boolean := (Offset + Chunk_N = Total);
          begin
             for I in 0 .. Chunk_N - 1 loop
                declare

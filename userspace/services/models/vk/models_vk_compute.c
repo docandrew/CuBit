@@ -23,13 +23,24 @@
 
 /* Generated SPIR-V headers (compiled via glslangValidator --target-env vulkan1.1). */
 #include "matvec_q8_0_spv.h"
+#include "matvec_q8_0_sg_spv.h"
 #include "matvec_q4_k_spv.h"
+#include "matvec_q4_k_sg_spv.h"
 #include "matvec_q6_k_spv.h"
+#include "matvec_q6_k_sg_spv.h"
 #include "matvec_misc_spv.h"
+#include "matvec_misc_sg_spv.h"
+#include "matmat_q8_0_spv.h"
+#include "matmat_q4_k_spv.h"
+#include "matmat_q6_k_spv.h"
+#include "matmat_misc_spv.h"
 #include "rmsnorm_spv.h"
+#include "rmsnorm_sg_spv.h"
 #include "rope_kv_store_spv.h"
 #include "gqa_attention_spv.h"
+#include "gqa_attention_sg_spv.h"
 #include "elem_ops_spv.h"
+#include "elem_ops_sg_spv.h"
 #include "lds_scrub_spv.h"
 
 #define MVK_MAX_SLABS         64u
@@ -93,6 +104,8 @@ struct mvk_matvec_pc {
    uint32_t bias_byte_off;
    uint32_t has_bias;
    uint32_t mode;
+   uint32_t batch;
+   uint32_t y_stride;
 };
 
 struct mvk_rmsnorm_pc {
@@ -137,6 +150,7 @@ struct mvk_elem_pc {
 
 struct mvk_vk_fns {
    PFN_vkGetPhysicalDeviceProperties       GetPhysicalDeviceProperties;
+   PFN_vkGetPhysicalDeviceProperties2      GetPhysicalDeviceProperties2;
    PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties;
    PFN_vkGetDeviceProcAddr                 GetDeviceProcAddr;
    PFN_vkCreateBuffer                      CreateBuffer;
@@ -189,6 +203,9 @@ static struct {
    uint64_t                           vram_budget_bytes;
    uint64_t                           allocated_bytes;
    int                                is_discrete;
+   int                                has_sg_arith;
+   int                                has_sg_cluster32;
+   uint32_t                           subgroup_size;
    struct cubit_mesa_service         *svc;
    struct cubit_mesa_service_device   dev;
    VkPhysicalDeviceMemoryProperties   mem_props;
@@ -201,6 +218,10 @@ static struct {
    VkPipeline                         pipe_q4_k;
    VkPipeline                         pipe_q6_k;
    VkPipeline                         pipe_misc;
+   VkPipeline                         pipe_mm_q8_0;
+   VkPipeline                         pipe_mm_q4_k;
+   VkPipeline                         pipe_mm_q6_k;
+   VkPipeline                         pipe_mm_misc;
 
    VkDescriptorSetLayout              act_dsl;
    VkPipelineLayout                   act_layout;
@@ -242,6 +263,7 @@ static struct {
    uint32_t                           hidden_dim;
    uint32_t                           vocab_size;
    uint32_t                           max_ctx;
+   uint32_t                           max_batch;
    uint32_t                           eps_bits;
    uint32_t                           inv_sqrt_bits;
    uint32_t                           use_neox_rope;
@@ -631,6 +653,9 @@ int32_t models_vk_init(uint64_t render_handle) {
    LOAD_INST(GetPhysicalDeviceProperties);
    LOAD_INST(GetPhysicalDeviceMemoryProperties);
    LOAD_INST(GetDeviceProcAddr);
+   g.fn.GetPhysicalDeviceProperties2 =
+      (PFN_vkGetPhysicalDeviceProperties2)g.dev.instance_proc(
+         g.dev.instance, "vkGetPhysicalDeviceProperties2");
 
    LOAD_DEV(CreateBuffer);
    LOAD_DEV(DestroyBuffer);
@@ -685,6 +710,30 @@ int32_t models_vk_init(uint64_t render_handle) {
       g.backend_kind = MVK_BACKEND_RADV;
    else
       g.backend_kind = MVK_BACKEND_ANV;
+
+   /* Probe Vulkan 1.1 subgroup arithmetic & clustered-32 support (NVIDIA/RADV/ANV/Venus). */
+   if (g.fn.GetPhysicalDeviceProperties2 && props.apiVersion >= VK_API_VERSION_1_1) {
+      VkPhysicalDeviceSubgroupProperties sg_props;
+      memset(&sg_props, 0, sizeof(sg_props));
+      sg_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+      VkPhysicalDeviceProperties2 props2;
+      memset(&props2, 0, sizeof(props2));
+      props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+      props2.pNext = &sg_props;
+      g.fn.GetPhysicalDeviceProperties2(g.dev.physical, &props2);
+
+      g.subgroup_size = sg_props.subgroupSize;
+      if ((sg_props.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
+          (sg_props.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) &&
+          sg_props.subgroupSize >= 4u) {
+         g.has_sg_arith = 1;
+         if ((sg_props.supportedOperations & VK_SUBGROUP_FEATURE_CLUSTERED_BIT) &&
+             sg_props.subgroupSize >= 32u &&
+             (sg_props.subgroupSize % 32u) == 0u) {
+            g.has_sg_cluster32 = 1;
+         }
+      }
+   }
 
    g.fn.GetPhysicalDeviceMemoryProperties(g.dev.physical, &g.mem_props);
 
@@ -796,18 +845,27 @@ int32_t models_vk_init(uint64_t render_handle) {
          goto fail;
    }
 
-   /* Build all 9 compute pipelines */
-   if (create_compute_pipe(matvec_q8_0_spv, sizeof(matvec_q8_0_spv), g.mv_layout, &g.pipe_q8_0) != MVK_OK ||
-       create_compute_pipe(matvec_q4_k_spv, sizeof(matvec_q4_k_spv), g.mv_layout, &g.pipe_q4_k) != MVK_OK ||
-       create_compute_pipe(matvec_q6_k_spv, sizeof(matvec_q6_k_spv), g.mv_layout, &g.pipe_q6_k) != MVK_OK ||
-       create_compute_pipe(matvec_misc_spv, sizeof(matvec_misc_spv), g.mv_layout, &g.pipe_misc) != MVK_OK ||
-       create_compute_pipe(rmsnorm_spv,     sizeof(rmsnorm_spv),     g.act_layout, &g.pipe_rmsnorm) != MVK_OK ||
-       create_compute_pipe(rope_kv_store_spv, sizeof(rope_kv_store_spv), g.act_layout, &g.pipe_rope) != MVK_OK ||
-       create_compute_pipe(gqa_attention_spv, sizeof(gqa_attention_spv), g.act_layout, &g.pipe_attn) != MVK_OK ||
-       create_compute_pipe(elem_ops_spv,    sizeof(elem_ops_spv),    g.act_layout, &g.pipe_elem) != MVK_OK ||
-       create_compute_pipe(lds_scrub_spv,   sizeof(lds_scrub_spv),   g.scrub_layout, &g.pipe_scrub) != MVK_OK) {
+   /* Build compute pipelines (preferring Vulkan 1.1 subgroup shaders with automatic fallback) */
+#define BUILD_OPT_PIPE(use_sg, sg_spv, fb_spv, layout, out_p) \
+   (((use_sg) && create_compute_pipe((sg_spv), sizeof(sg_spv), (layout), (out_p)) == MVK_OK) || \
+    create_compute_pipe((fb_spv), sizeof(fb_spv), (layout), (out_p)) == MVK_OK)
+
+   if (!BUILD_OPT_PIPE(g.has_sg_cluster32, matvec_q8_0_sg_spv, matvec_q8_0_spv, g.mv_layout, &g.pipe_q8_0) ||
+       !BUILD_OPT_PIPE(g.has_sg_cluster32, matvec_q4_k_sg_spv, matvec_q4_k_spv, g.mv_layout, &g.pipe_q4_k) ||
+       !BUILD_OPT_PIPE(g.has_sg_cluster32, matvec_q6_k_sg_spv, matvec_q6_k_spv, g.mv_layout, &g.pipe_q6_k) ||
+       !BUILD_OPT_PIPE(g.has_sg_cluster32, matvec_misc_sg_spv, matvec_misc_spv, g.mv_layout, &g.pipe_misc) ||
+       create_compute_pipe(matmat_q8_0_spv,   sizeof(matmat_q8_0_spv),   g.mv_layout,    &g.pipe_mm_q8_0) != MVK_OK ||
+       create_compute_pipe(matmat_q4_k_spv,   sizeof(matmat_q4_k_spv),   g.mv_layout,    &g.pipe_mm_q4_k) != MVK_OK ||
+       create_compute_pipe(matmat_q6_k_spv,   sizeof(matmat_q6_k_spv),   g.mv_layout,    &g.pipe_mm_q6_k) != MVK_OK ||
+       create_compute_pipe(matmat_misc_spv,   sizeof(matmat_misc_spv),   g.mv_layout,    &g.pipe_mm_misc) != MVK_OK ||
+       !BUILD_OPT_PIPE(g.has_sg_arith, rmsnorm_sg_spv, rmsnorm_spv, g.act_layout, &g.pipe_rmsnorm) ||
+       create_compute_pipe(rope_kv_store_spv, sizeof(rope_kv_store_spv), g.act_layout,   &g.pipe_rope)    != MVK_OK ||
+       !BUILD_OPT_PIPE(g.has_sg_arith, gqa_attention_sg_spv, gqa_attention_spv, g.act_layout, &g.pipe_attn) ||
+       !BUILD_OPT_PIPE(g.has_sg_arith, elem_ops_sg_spv, elem_ops_spv, g.act_layout, &g.pipe_elem) ||
+       create_compute_pipe(lds_scrub_spv,     sizeof(lds_scrub_spv),     g.scrub_layout, &g.pipe_scrub)   != MVK_OK) {
       goto fail;
    }
+#undef BUILD_OPT_PIPE
 
    /* Command pool, buffer, fence */
    {
@@ -1053,16 +1111,31 @@ int32_t models_vk_upload_model(const struct mvk_model_desc *desc) {
    if ((rc = plan_norm(&norm_cursor, &desc->output_norm, 1, &g.output_norm)) != MVK_OK) return rc;
    if ((rc = plan_matrix(&sp, &desc->output_proj, &g.output_proj)) != MVK_OK) return rc;
 
-   /* Layout activation buffer: mutable vectors first, static RoPE tables at tail! */
+   /* Choose adaptive max_batch (up to 64) keeping act_buf <= 24 MiB (safe for 32 MiB BO cap). */
+   uint32_t max_batch = 64u;
+   while (max_batch > 1u) {
+      uint64_t per_tok = (uint64_t)desc->dim * 4ULL
+                       + (uint64_t)desc->kv_dim * 2ULL
+                       + (uint64_t)desc->hidden_dim * 2ULL;
+      uint64_t est = (per_tok * (uint64_t)max_batch
+                    + (uint64_t)desc->vocab_size
+                    + (uint64_t)desc->max_ctx * (uint64_t)desc->head_size) * 4ULL + 65536ULL;
+      if (est <= (24ULL * 1024ULL * 1024ULL))
+         break;
+      max_batch >>= 1;
+   }
+   g.max_batch = max_batch;
+
+   /* Layout activation buffer: mutable batched vectors first, static RoPE tables at tail! */
    uint32_t fcur = 0;
-   g.off_x      = fcur; fcur += MVK_ALIGN_256(desc->dim);
-   g.off_xb     = fcur; fcur += MVK_ALIGN_256(desc->dim);
-   g.off_xb2    = fcur; fcur += MVK_ALIGN_256(desc->dim);
-   g.off_q      = fcur; fcur += MVK_ALIGN_256(desc->dim);
-   g.off_k      = fcur; fcur += MVK_ALIGN_256(desc->kv_dim);
-   g.off_v      = fcur; fcur += MVK_ALIGN_256(desc->kv_dim);
-   g.off_hb     = fcur; fcur += MVK_ALIGN_256(desc->hidden_dim);
-   g.off_hb2    = fcur; fcur += MVK_ALIGN_256(desc->hidden_dim);
+   g.off_x      = fcur; fcur += MVK_ALIGN_256(desc->dim * max_batch);
+   g.off_xb     = fcur; fcur += MVK_ALIGN_256(desc->dim * max_batch);
+   g.off_xb2    = fcur; fcur += MVK_ALIGN_256(desc->dim * max_batch);
+   g.off_q      = fcur; fcur += MVK_ALIGN_256(desc->dim * max_batch);
+   g.off_k      = fcur; fcur += MVK_ALIGN_256(desc->kv_dim * max_batch);
+   g.off_v      = fcur; fcur += MVK_ALIGN_256(desc->kv_dim * max_batch);
+   g.off_hb     = fcur; fcur += MVK_ALIGN_256(desc->hidden_dim * max_batch);
+   g.off_hb2    = fcur; fcur += MVK_ALIGN_256(desc->hidden_dim * max_batch);
    g.off_logits = fcur; fcur += MVK_ALIGN_256(desc->vocab_size);
    g.act_mutable_bytes = fcur * 4u;
 
@@ -1293,6 +1366,8 @@ static void record_matvec(const struct mvk_mat *mat,
          .bias_byte_off = (bias && bias->present) ? (bias->byte_off + sh->row_start * 4u) : 0u,
          .has_bias      = (bias && bias->present) ? 1u : 0u,
          .mode          = mode,
+         .batch         = 1u,
+         .y_stride      = mat->rows,
       };
       g.fn.CmdPushConstants(g.cmd_buf, g.mv_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                             0, sizeof(pc), &pc);
@@ -1301,7 +1376,52 @@ static void record_matvec(const struct mvk_mat *mat,
    }
 }
 
-static void record_rmsnorm(uint32_t x_off, uint32_t out_off, const struct mvk_norm_ref *w) {
+static void record_matmat(const struct mvk_mat *mat,
+                          uint32_t x_off,
+                          uint32_t y_off,
+                          const struct mvk_norm_ref *bias,
+                          uint32_t batch) {
+   VkPipeline pipe = g.pipe_mm_misc;
+   uint32_t mode = 0u;
+   switch (mat->qtype) {
+   case MVK_QT_Q8_0: pipe = g.pipe_mm_q8_0; break;
+   case MVK_QT_Q4_K: pipe = g.pipe_mm_q4_k; break;
+   case MVK_QT_Q6_K: pipe = g.pipe_mm_q6_k; break;
+   case MVK_QT_F32:  pipe = g.pipe_mm_misc; mode = 0u; break;
+   case MVK_QT_F16:  pipe = g.pipe_mm_misc; mode = 1u; break;
+   case MVK_QT_Q4_0: pipe = g.pipe_mm_misc; mode = 2u; break;
+   default: return;
+   }
+
+   g.fn.CmdBindPipeline(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+   uint32_t wg_y = (batch + 31u) / 32u;
+   for (uint32_t s = 0; s < mat->num_shards; ++s) {
+      const struct mvk_shard *sh = &mat->shards[s];
+      g.fn.CmdBindDescriptorSets(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                 g.mv_layout, 0, 1, &g.slab_ds[sh->slab], 0, NULL);
+      const struct mvk_matvec_pc pc = {
+         .w_byte_off    = sh->byte_off,
+         .x_float_off   = x_off,
+         .y_float_off   = y_off + sh->row_start,
+         .rows          = sh->row_count,
+         .cols          = mat->cols,
+         .bias_byte_off = (bias && bias->present) ? (bias->byte_off + sh->row_start * 4u) : 0u,
+         .has_bias      = (bias && bias->present) ? 1u : 0u,
+         .mode          = mode,
+         .batch         = batch,
+         .y_stride      = mat->rows,
+      };
+      g.fn.CmdPushConstants(g.cmd_buf, g.mv_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                            0, sizeof(pc), &pc);
+      uint32_t wg_x = (sh->row_count + 31u) / 32u;
+      g.fn.CmdDispatch(g.cmd_buf, wg_x, wg_y, 1);
+   }
+}
+
+static void record_rmsnorm(uint32_t x_off,
+                           uint32_t out_off,
+                           const struct mvk_norm_ref *w,
+                           uint32_t batch) {
    g.fn.CmdBindPipeline(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipe_rmsnorm);
    g.fn.CmdBindDescriptorSets(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE,
                               g.act_layout, 0, 1, &g.act_ds, 0, NULL);
@@ -1317,7 +1437,7 @@ static void record_rmsnorm(uint32_t x_off, uint32_t out_off, const struct mvk_no
    };
    g.fn.CmdPushConstants(g.cmd_buf, g.act_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                          0, sizeof(pc), &pc);
-   g.fn.CmdDispatch(g.cmd_buf, 1, 1, 1);
+   g.fn.CmdDispatch(g.cmd_buf, batch, 1, 1);
 }
 
 static void record_elem(uint32_t op, uint32_t a_off, uint32_t b_off, uint32_t count) {
@@ -1364,7 +1484,7 @@ static void record_token_layers(uint64_t staging_src_off,
       uint32_t layer_k_base = l * kv_layer_u32;
       uint32_t layer_v_base = g.kv_v_base_u32 + layer_k_base;
 
-      record_rmsnorm(g.off_x, g.off_xb, &lg->attn_norm);
+      record_rmsnorm(g.off_x, g.off_xb, &lg->attn_norm, 1u);
       barrier_compute_to_compute();
 
       record_matvec(&lg->attn_q, g.off_xb, g.off_q, &lg->attn_q_bias);
@@ -1413,7 +1533,7 @@ static void record_token_layers(uint64_t staging_src_off,
       record_elem(1u, g.off_x, g.off_xb2, g.dim);
       barrier_compute_to_compute();
 
-      record_rmsnorm(g.off_x, g.off_xb, &lg->ffn_norm);
+      record_rmsnorm(g.off_x, g.off_xb, &lg->ffn_norm, 1u);
       barrier_compute_to_compute();
 
       record_matvec(&lg->ffn_gate, g.off_xb, g.off_hb,  NULL);
@@ -1430,7 +1550,116 @@ static void record_token_layers(uint64_t staging_src_off,
    }
 
    if (do_logits) {
-      record_rmsnorm(g.off_x, g.off_xb, &g.output_norm);
+      record_rmsnorm(g.off_x, g.off_xb, &g.output_norm, 1u);
+      barrier_compute_to_compute();
+      record_matvec(&g.output_proj, g.off_xb, g.off_logits, NULL);
+      barrier_compute_to_compute();
+      record_elem(2u, g.off_logits, 0u, g.vocab_size);
+      barrier_compute_to_host();
+   }
+}
+
+/* Layer-outer batched prefill using 32x32x32 tiled MatMat GEMM shaders. */
+static void record_batch_layers(uint64_t staging_src_off,
+                                uint32_t start_pos,
+                                uint32_t batch,
+                                uint32_t l_start,
+                                uint32_t l_end,
+                                int      do_copy_x,
+                                int      do_logits) {
+   uint32_t half_head = g.head_size / 2u;
+   uint32_t rope_pos_off = start_pos * half_head;
+   uint32_t packed_dims = (g.n_heads & 0xFFFu)
+                        | ((g.n_kv_heads & 0xFFFu) << 12)
+                        | ((half_head & 0x7Fu) << 24)
+                        | ((g.use_neox_rope & 1u) << 31);
+   uint32_t head_cfg = (g.head_size & 0xFFFu) | ((g.kv_mul & 0xFFFu) << 12);
+   uint32_t kv_token_u32 = g.kv_dim / 2u;
+   uint32_t kv_layer_u32 = g.max_ctx * kv_token_u32;
+
+   if (do_copy_x) {
+      const VkBufferCopy copy_x = {
+         .srcOffset = staging_src_off,
+         .dstOffset = (uint64_t)g.off_x * 4ULL,
+         .size      = (uint64_t)batch * (uint64_t)g.dim * 4ULL,
+      };
+      g.fn.CmdCopyBuffer(g.cmd_buf, g.staging.buf, g.act_buf.buf, 1, &copy_x);
+      barrier_transfer_to_compute();
+   }
+
+   for (uint32_t l = l_start; l < l_end; ++l) {
+      const struct mvk_layer_gpu *lg = &g.layers[l];
+      uint32_t layer_k_base = l * kv_layer_u32;
+      uint32_t layer_v_base = g.kv_v_base_u32 + layer_k_base;
+
+      record_rmsnorm(g.off_x, g.off_xb, &lg->attn_norm, batch);
+      barrier_compute_to_compute();
+
+      record_matmat(&lg->attn_q, g.off_xb, g.off_q, &lg->attn_q_bias, batch);
+      record_matmat(&lg->attn_k, g.off_xb, g.off_k, &lg->attn_k_bias, batch);
+      record_matmat(&lg->attn_v, g.off_xb, g.off_v, &lg->attn_v_bias, batch);
+      barrier_compute_to_compute();
+
+      g.fn.CmdBindPipeline(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipe_rope);
+      g.fn.CmdBindDescriptorSets(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                 g.act_layout, 0, 1, &g.act_ds, 0, NULL);
+      const struct mvk_rope_pc rope_pc = {
+         .q_off          = g.off_q,
+         .k_off          = g.off_k,
+         .v_off          = g.off_v,
+         .rope_cos_off   = g.off_rope_cos + rope_pos_off,
+         .rope_sin_off   = g.off_rope_sin + rope_pos_off,
+         .kv_cache_k_u32 = layer_k_base + start_pos * kv_token_u32,
+         .kv_cache_v_u32 = layer_v_base + start_pos * kv_token_u32,
+         .packed_dims    = packed_dims,
+      };
+      g.fn.CmdPushConstants(g.cmd_buf, g.act_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                            0, sizeof(rope_pc), &rope_pc);
+      g.fn.CmdDispatch(g.cmd_buf, g.n_heads, batch, 1);
+      barrier_compute_to_compute();
+
+      g.fn.CmdBindPipeline(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipe_attn);
+      g.fn.CmdBindDescriptorSets(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                 g.act_layout, 0, 1, &g.act_ds, 0, NULL);
+      const struct mvk_attn_pc attn_pc = {
+         .q_off          = g.off_q,
+         .out_off        = g.off_xb,
+         .kv_layer_k_u32 = layer_k_base,
+         .kv_layer_v_u32 = layer_v_base,
+         .pos            = start_pos,
+         .kv_dim         = g.kv_dim,
+         .head_cfg       = head_cfg,
+         .inv_sqrt_bits  = g.inv_sqrt_bits,
+      };
+      g.fn.CmdPushConstants(g.cmd_buf, g.act_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                            0, sizeof(attn_pc), &attn_pc);
+      g.fn.CmdDispatch(g.cmd_buf, g.n_heads, batch, 1);
+      barrier_compute_to_compute();
+
+      record_matmat(&lg->attn_output, g.off_xb, g.off_xb2, NULL, batch);
+      barrier_compute_to_compute();
+      record_elem(1u, g.off_x, g.off_xb2, batch * g.dim);
+      barrier_compute_to_compute();
+
+      record_rmsnorm(g.off_x, g.off_xb, &lg->ffn_norm, batch);
+      barrier_compute_to_compute();
+
+      record_matmat(&lg->ffn_gate, g.off_xb, g.off_hb,  NULL, batch);
+      record_matmat(&lg->ffn_up,   g.off_xb, g.off_hb2, NULL, batch);
+      barrier_compute_to_compute();
+
+      record_elem(0u, g.off_hb, g.off_hb2, batch * g.hidden_dim);
+      barrier_compute_to_compute();
+
+      record_matmat(&lg->ffn_down, g.off_hb, g.off_xb2, NULL, batch);
+      barrier_compute_to_compute();
+      record_elem(1u, g.off_x, g.off_xb2, batch * g.dim);
+      barrier_compute_to_compute();
+   }
+
+   if (do_logits) {
+      uint32_t last_x_off = g.off_x + (batch - 1u) * g.dim;
+      record_rmsnorm(last_x_off, g.off_xb, &g.output_norm, 1u);
       barrier_compute_to_compute();
       record_matvec(&g.output_proj, g.off_xb, g.off_logits, NULL);
       barrier_compute_to_compute();
@@ -1486,58 +1715,61 @@ int32_t models_vk_forward_tokens(const float *x_embeds,
    if (!x_embeds || count == 0 || start_pos + count > g.max_ctx)
       return MVK_ERR_BAD_ARG;
 
-   if (!g.is_discrete) {
-      /* On iGPUs (Radeon/Intel/Lavapipe), submit per token to respect 250ms GFX watchdog. */
-      for (uint32_t i = 0; i < count; ++i) {
-         int is_last = (i + 1u == count);
-         int rc = models_vk_forward_token(x_embeds + (size_t)i * (size_t)g.dim,
-                                          start_pos + i,
-                                          (is_last && compute_last_logits) ? 1u : 0u,
-                                          out_argmax);
-         if (rc != MVK_OK) return rc;
-      }
-      return MVK_OK;
+   if (count == 1u) {
+      return models_vk_forward_token(x_embeds, start_pos, compute_last_logits, out_argmax);
    }
 
-   /* On discrete GPUs (e.g. RTX 3090 via Venus), pack up to 16 tokens into ONE command buffer! */
+   /*
+    * Layer-outer batched prefill using 32x32x32 tiled MatMat GEMM shaders.
+    * On discrete GPUs: full batch (up to g.max_batch=64) in one submit per batch.
+    * On iGPUs (Radeon/Intel/Lavapipe): up to 32 tokens x 8 layers per submit to
+    * get full MatMat memory-bandwidth reuse while respecting 250ms GFX watchdogs.
+    */
    uint64_t embed_bytes = (uint64_t)g.dim * 4ULL;
-   uint32_t max_chunk = 16u;
+   uint32_t max_chunk = g.is_discrete ? g.max_batch : (g.max_batch < 32u ? g.max_batch : 32u);
    if (embed_bytes * (uint64_t)max_chunk > MVK_STAGING_BYTES)
       max_chunk = (uint32_t)(MVK_STAGING_BYTES / embed_bytes);
    if (max_chunk == 0) max_chunk = 1u;
+
+   uint32_t layers_per_submit = g.is_discrete ? g.n_layers : 8u;
+   if (layers_per_submit == 0) layers_per_submit = 1u;
 
    uint32_t off = 0;
    while (off < count) {
       uint32_t n = count - off;
       if (n > max_chunk) n = max_chunk;
+      int is_final_chunk = (off + n == count) && (compute_last_logits != 0);
+
+      if (n == 1u) {
+         int rc = models_vk_forward_token(x_embeds + (size_t)off * (size_t)g.dim,
+                                          start_pos + off,
+                                          is_final_chunk ? 1u : 0u,
+                                          out_argmax);
+         if (rc != MVK_OK) return rc;
+         off += 1u;
+         continue;
+      }
+
       memcpy(g.staging.mapped,
              x_embeds + (size_t)off * (size_t)g.dim,
              (size_t)(embed_bytes * (uint64_t)n));
 
-      int rc = begin_cmd();
-      if (rc != MVK_OK) return rc;
-      for (uint32_t i = 0; i < n; ++i) {
-         int is_final = (off + i + 1u == count) && (compute_last_logits != 0);
-         if (i > 0) {
-            /* Wait for prior token's compute writes before overwriting act[x_off]. */
-            const VkMemoryBarrier mb = {
-               .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-               .srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-               .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-            };
-            g.fn.CmdPipelineBarrier(g.cmd_buf,
-               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-               VK_PIPELINE_STAGE_TRANSFER_BIT,
-               0, 1, &mb, 0, NULL, 0, NULL);
-         }
-         record_token_layers((uint64_t)i * embed_bytes,
-                             start_pos + off + i,
-                             0u, g.n_layers,
-                             1,
-                             is_final);
+      for (uint32_t l_start = 0; l_start < g.n_layers; l_start += layers_per_submit) {
+         uint32_t l_end = l_start + layers_per_submit;
+         if (l_end > g.n_layers) l_end = g.n_layers;
+
+         int rc = begin_cmd();
+         if (rc != MVK_OK) return rc;
+         record_batch_layers(0ULL,
+                             start_pos + off,
+                             n,
+                             l_start,
+                             l_end,
+                             l_start == 0,
+                             (l_end == g.n_layers) && is_final_chunk);
+         rc = submit_and_wait();
+         if (rc != MVK_OK) return rc;
       }
-      rc = submit_and_wait();
-      if (rc != MVK_OK) return rc;
       off += n;
    }
 
@@ -1682,6 +1914,10 @@ void models_vk_shutdown(void) {
       if (g.pipe_q4_k)     { g.fn.DestroyPipeline(g.dev.device, g.pipe_q4_k, NULL); g.pipe_q4_k = VK_NULL_HANDLE; }
       if (g.pipe_q6_k)     { g.fn.DestroyPipeline(g.dev.device, g.pipe_q6_k, NULL); g.pipe_q6_k = VK_NULL_HANDLE; }
       if (g.pipe_misc)     { g.fn.DestroyPipeline(g.dev.device, g.pipe_misc, NULL); g.pipe_misc = VK_NULL_HANDLE; }
+      if (g.pipe_mm_q8_0)  { g.fn.DestroyPipeline(g.dev.device, g.pipe_mm_q8_0, NULL); g.pipe_mm_q8_0 = VK_NULL_HANDLE; }
+      if (g.pipe_mm_q4_k)  { g.fn.DestroyPipeline(g.dev.device, g.pipe_mm_q4_k, NULL); g.pipe_mm_q4_k = VK_NULL_HANDLE; }
+      if (g.pipe_mm_q6_k)  { g.fn.DestroyPipeline(g.dev.device, g.pipe_mm_q6_k, NULL); g.pipe_mm_q6_k = VK_NULL_HANDLE; }
+      if (g.pipe_mm_misc)  { g.fn.DestroyPipeline(g.dev.device, g.pipe_mm_misc, NULL); g.pipe_mm_misc = VK_NULL_HANDLE; }
       if (g.pipe_rmsnorm)  { g.fn.DestroyPipeline(g.dev.device, g.pipe_rmsnorm, NULL); g.pipe_rmsnorm = VK_NULL_HANDLE; }
       if (g.pipe_rope)     { g.fn.DestroyPipeline(g.dev.device, g.pipe_rope, NULL); g.pipe_rope = VK_NULL_HANDLE; }
       if (g.pipe_attn)     { g.fn.DestroyPipeline(g.dev.device, g.pipe_attn, NULL); g.pipe_attn = VK_NULL_HANDLE; }

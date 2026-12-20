@@ -1,8 +1,13 @@
 #version 450
+#ifdef USE_SUBGROUP
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_KHR_shader_subgroup_clustered : enable
+#endif
 /*
- * CuBit Models Vulkan Compute — Q6_K MatVec (210 bytes / 256 elements)
+ * CuBit Models Vulkan Compute — Optimized Q6_K MatVec (210 bytes / 256 elements)
  * 4 rows per workgroup, 32 threads per row (128 threads total).
- * Exact match to SPARK-proved Models.Quant_Kernels.Dot_Q6_K.
+ * Uses 16/32-bit aligned word reads (210 bytes is 2-byte aligned) and processes
+ * 2 elements per lane per half with zero byte-at-a-time helper calls.
  */
 layout(local_size_x = 32, local_size_y = 4, local_size_z = 1) in;
 
@@ -19,22 +24,23 @@ layout(push_constant) uniform PC {
     uint bias_byte_off;
     uint has_bias;
     uint mode;
+    uint batch;
+    uint y_stride;
 } pc;
 
+#ifndef USE_SUBGROUP
 shared float s_sum[4][32];
+#endif
 
-uint read_u8(uint byte_off) {
+uint load_u16_aligned(uint byte_off) {
     uint w = w_words[byte_off >> 2];
-    return (w >> ((byte_off & 3u) * 8u)) & 0xFFu;
+    return ((byte_off & 2u) != 0u) ? (w >> 16) : (w & 0xFFFFu);
 }
 
-int read_i8(uint byte_off) {
-    int v = int(read_u8(byte_off));
-    return (v >= 128) ? (v - 256) : v;
-}
-
-uint read_u16(uint byte_off) {
-    return read_u8(byte_off) | (read_u8(byte_off + 1u) << 8);
+uint load_u32_2b(uint byte_off) {
+    uint wi = byte_off >> 2;
+    uint w0 = w_words[wi];
+    return ((byte_off & 2u) == 0u) ? w0 : ((w0 >> 16) | (w_words[wi + 1u] << 16));
 }
 
 void main() {
@@ -42,46 +48,76 @@ void main() {
     uint sub  = gl_LocalInvocationID.y;
     uint row  = gl_WorkGroupID.x * 4u + sub;
 
+    /* 32 lanes split across 2 halves x 16 pairs (each lane processes L = 2*p, 2*p+1). */
+    uint half_i = lane >> 4;       /* 0 or 1 */
+    uint p      = lane & 15u;      /* 0..15 -> elements 2*p and 2*p+1 */
+    uint l0     = p << 1;          /* 0, 2, ..., 30 */
+    uint is_h   = p >> 3;          /* 0 for p=0..7 (l=0..15), 1 for p=8..15 (l=16..31) */
+
     float acc = 0.0;
     if (row < pc.rows) {
         uint n_blocks = pc.cols >> 8;
         uint row_off  = pc.w_byte_off + row * (n_blocks * 210u);
-        uint x_base   = pc.x_float_off;
-        uint is_h     = lane >> 4; /* 0 for lane 0..15, 1 for lane 16..31 */
+        uint x_base   = pc.x_float_off + half_i * 128u + l0;
 
         for (uint b = 0u; b < n_blocks; ++b) {
             uint boff   = row_off + b * 210u;
-            float d     = unpackHalf2x16(read_u16(boff + 208u)).x;
-            uint xb_blk = x_base + (b << 8);
+            float d     = unpackHalf2x16(load_u16_aligned(boff + 208u)).x;
+            uint xb     = x_base + (b << 8);
 
-            for (uint half_i = 0u; half_i < 2u; ++half_i) {
-                uint ql_off = boff + half_i * 64u;
-                uint qh_off = boff + 128u + half_i * 32u;
-                uint sc_off = boff + 192u + half_i * 8u;
-                uint x_half = xb_blk + half_i * 128u;
+            uint ql_off = boff + half_i * 64u + l0;
+            uint qh_off = boff + 128u + half_i * 32u + l0;
+            uint sc_off = boff + 192u + half_i * 8u;
 
-                uint ql0 = read_u8(ql_off + lane);
-                uint ql1 = read_u8(ql_off + 32u + lane);
-                uint qh  = read_u8(qh_off + lane);
+            /* Load 2 bytes of ql0, ql1, qh in 3 single u16 word reads! */
+            uint ql0_2 = load_u16_aligned(ql_off);
+            uint ql1_2 = load_u16_aligned(ql_off + 32u);
+            uint qh_2  = load_u16_aligned(qh_off);
 
-                float w1 = float(int((ql0 & 0x0Fu) | ((qh & 3u) << 4)) - 32);
-                float w2 = float(int((ql1 & 0x0Fu) | (((qh >> 2) & 3u) << 4)) - 32);
-                float w3 = float(int((ql0 >> 4)    | (((qh >> 4) & 3u) << 4)) - 32);
-                float w4 = float(int((ql1 >> 4)    | (((qh >> 6) & 3u) << 4)) - 32);
+            /* Load all 8 int8 scales for this half in 2 u32 reads! */
+            uint sc_lo = load_u32_2b(sc_off);      /* bytes 0,1,2,3 -> s0(0/1), s1(2/3) */
+            uint sc_hi = load_u32_2b(sc_off + 4u); /* bytes 4,5,6,7 -> s2(4/5), s3(6/7) */
+            uint sh0   = is_h * 8u;
+            uint sh1   = (is_h + 2u) * 8u;
+            float s0 = float(bitfieldExtract(int(sc_lo), int(sh0), 8));
+            float s1 = float(bitfieldExtract(int(sc_lo), int(sh1), 8));
+            float s2 = float(bitfieldExtract(int(sc_hi), int(sh0), 8));
+            float s3 = float(bitfieldExtract(int(sc_hi), int(sh1), 8));
 
-                float s0 = float(read_i8(sc_off + is_h));
-                float s1 = float(read_i8(sc_off + is_h + 2u));
-                float s2 = float(read_i8(sc_off + is_h + 4u));
-                float s3 = float(read_i8(sc_off + is_h + 6u));
+            /* Element l0 (low byte of each u16) */
+            uint ql0a = ql0_2 & 0xFFu;
+            uint ql1a = ql1_2 & 0xFFu;
+            uint qha  = qh_2  & 0xFFu;
+            float w1a = float(int((ql0a & 0x0Fu) | ((qha & 3u) << 4)) - 32);
+            float w2a = float(int((ql1a & 0x0Fu) | (((qha >> 2) & 3u) << 4)) - 32);
+            float w3a = float(int((ql0a >> 4)    | (((qha >> 4) & 3u) << 4)) - 32);
+            float w4a = float(int((ql1a >> 4)    | (((qha >> 6) & 3u) << 4)) - 32);
 
-                acc += d * (s0 * w1 * act[x_half + lane]
-                          + s1 * w2 * act[x_half + 32u + lane]
-                          + s2 * w3 * act[x_half + 64u + lane]
-                          + s3 * w4 * act[x_half + 96u + lane]);
-            }
+            /* Element l0 + 1 (high byte of each u16) */
+            uint ql0b = ql0_2 >> 8;
+            uint ql1b = ql1_2 >> 8;
+            uint qhb  = qh_2  >> 8;
+            float w1b = float(int((ql0b & 0x0Fu) | ((qhb & 3u) << 4)) - 32);
+            float w2b = float(int((ql1b & 0x0Fu) | (((qhb >> 2) & 3u) << 4)) - 32);
+            float w3b = float(int((ql0b >> 4)    | (((qhb >> 4) & 3u) << 4)) - 32);
+            float w4b = float(int((ql1b >> 4)    | (((qhb >> 6) & 3u) << 4)) - 32);
+
+            acc += d * (s0 * (w1a * act[xb]        + w1b * act[xb + 1u])
+                      + s1 * (w2a * act[xb + 32u]  + w2b * act[xb + 33u])
+                      + s2 * (w3a * act[xb + 64u]  + w3b * act[xb + 65u])
+                      + s3 * (w4a * act[xb + 96u]  + w4b * act[xb + 97u]));
         }
     }
 
+#ifdef USE_SUBGROUP
+    float total = subgroupClusteredAdd(acc, 32u);
+    if (lane == 0u && row < pc.rows) {
+        if (pc.has_bias != 0u) {
+            total += bias_f[(pc.bias_byte_off >> 2) + row];
+        }
+        act[pc.y_float_off + row] = total;
+    }
+#else
     s_sum[sub][lane] = acc;
     barrier();
 
@@ -101,4 +137,5 @@ void main() {
         }
         act[pc.y_float_off + row] = total;
     }
+#endif
 }

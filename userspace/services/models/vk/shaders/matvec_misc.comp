@@ -1,4 +1,8 @@
 #version 450
+#ifdef USE_SUBGROUP
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_KHR_shader_subgroup_clustered : enable
+#endif
 /*
  * CuBit Models Vulkan Compute — F32 / F16 / Q4_0 MatVec
  *   mode == 0: F32 (4 bytes/elem)
@@ -20,9 +24,13 @@ layout(push_constant) uniform PC {
     uint bias_byte_off;
     uint has_bias;
     uint mode;
+    uint batch;
+    uint y_stride;
 } pc;
 
+#ifndef USE_SUBGROUP
 shared float s_sum[4][32];
+#endif
 
 uint read_u8(uint byte_off) {
     uint w = w_words[byte_off >> 2];
@@ -73,6 +81,15 @@ void main() {
         }
     }
 
+#ifdef USE_SUBGROUP
+    float total = subgroupClusteredAdd(acc, 32u);
+    if (lane == 0u && row < pc.rows) {
+        if (pc.has_bias != 0u) {
+            total += bias_f[(pc.bias_byte_off >> 2) + row];
+        }
+        act[pc.y_float_off + row] = total;
+    }
+#else
     s_sum[sub][lane] = acc;
     barrier();
 
@@ -92,4 +109,5 @@ void main() {
         }
         act[pc.y_float_off + row] = total;
     }
+#endif
 }

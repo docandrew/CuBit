@@ -1,4 +1,7 @@
 #version 450
+#ifdef USE_SUBGROUP
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
 /*
  * CuBit Models Vulkan Compute — Elementwise Ops & On-GPU Parallel Argmax
  *   op == 0: SwiGLU      act[a_off + i] = silu(act[a_off + i]) * act[b_off + i]
@@ -19,8 +22,13 @@ layout(push_constant) uniform PC {
     uint count;
 } pc;
 
+#ifdef USE_SUBGROUP
+shared float s_val[64];
+shared uint  s_idx[64];
+#else
 shared float s_val[256];
 shared uint  s_idx[256];
+#endif
 
 void main() {
     uint gid = gl_GlobalInvocationID.x;
@@ -47,6 +55,34 @@ void main() {
                 best_i = i;
             }
         }
+#ifdef USE_SUBGROUP
+        float sg_max = subgroupMax(best_v);
+        uint  win_i  = (best_v == sg_max) ? best_i : 0xFFFFFFFFu;
+        uint  sg_idx = subgroupMin(win_i);
+        if (gl_SubgroupInvocationID == 0u) {
+            s_val[gl_SubgroupID] = sg_max;
+            s_idx[gl_SubgroupID] = sg_idx;
+        }
+        barrier();
+        if (gl_SubgroupID == 0u) {
+            float mv = -1.0e38;
+            uint  mi = 0xFFFFFFFFu;
+            for (uint i = gl_SubgroupInvocationID; i < gl_NumSubgroups; i += gl_SubgroupSize) {
+                float ov = s_val[i];
+                uint  oi = s_idx[i];
+                if (ov > mv || (ov == mv && oi < mi)) {
+                    mv = ov;
+                    mi = oi;
+                }
+            }
+            float all_max = subgroupMax(mv);
+            uint  all_win = (mv == all_max) ? mi : 0xFFFFFFFFu;
+            uint  all_idx = subgroupMin(all_win);
+            if (gl_SubgroupInvocationID == 0u) {
+                out_u32[0] = all_idx;
+            }
+        }
+#else
         s_val[tid] = best_v;
         s_idx[tid] = best_i;
         barrier();
@@ -66,5 +102,6 @@ void main() {
         if (tid == 0u) {
             out_u32[0] = s_idx[0];
         }
+#endif
     }
 }
