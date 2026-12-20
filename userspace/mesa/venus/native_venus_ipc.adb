@@ -12,6 +12,7 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Devices;
 with CuBit.Handles.Memory_Objects;
+with CuBit.Waits;
 with Memory_Object_ABI;
 
 package body Native_Venus_IPC is
@@ -371,8 +372,24 @@ package body Native_Venus_IPC is
       end if;
       Msg.tag := Expected;
       Msg.words := [1, Cs_Size, Unsigned_64 (Ring_Idx), Unsigned_64 (Want_Fence)];
-      Ret := Native_GPU_Calls.Call (Native_GPU_Calls.Target_Of (Endpoint), Msg);
-      if Ret /= Expected or else Msg.words (0) /= 0 then
+      --  Wait cleanly if another session holds a shielded Exclusive GPU Lease (Status_Busy = 5).
+      for Attempt in 1 .. 5_000 loop
+         Msg := NULL_MESSAGE;
+         Msg.tag := Expected;
+         Msg.words := [1, Cs_Size, Unsigned_64 (Ring_Idx), Unsigned_64 (Want_Fence)];
+         Ret := Native_GPU_Calls.Call (Native_GPU_Calls.Target_Of (Endpoint), Msg);
+         if Ret /= Expected then
+            return 5;
+         end if;
+         exit when Msg.words (0) /= 5;
+         declare
+            Ignore_S : constant Unsigned_64 := CuBit.Waits.Sleep_For (2);
+            pragma Unreferenced (Ignore_S);
+         begin
+            null;
+         end;
+      end loop;
+      if Msg.words (0) /= 0 then
          return 5;
       end if;
       Out_Fence.all := Msg.words (1);

@@ -134,6 +134,7 @@ procedure main is
    venusSubmitMem : array (VV.Session_Slot) of CuBit.Handles.Memory_Objects.Memory :=
      [others => CuBit.Handles.Memory_Objects.No_Memory];
    VENUS_SYNC_DESC_ID      : constant Natural := 6;
+   BOOT_SYNC_DESC_ID       : constant Natural := 14;
    VENUS_SYNC_CMD_OFF      : constant Storage_Offset := 16#00000#;
    VENUS_SYNC_RESP_OFF     : constant Storage_Offset := 16#12000#;
    VENUS_ASYNC_BASE_OFF    : constant Storage_Offset := 16#20000#;
@@ -143,6 +144,8 @@ procedure main is
    venusSyncBusy : Boolean := False;
    venusSyncDone : Boolean := False;
    venusSyncRespLen : Unsigned_32 := 0;
+   bootSyncDone : Boolean := False;
+   bootSyncRespLen : Unsigned_32 := 0;
    venusNextFence : Unsigned_64 := 1;
    type Venus_Async_Slot is record
       Busy     : Boolean := False;
@@ -150,7 +153,7 @@ procedure main is
       Ring_Idx : Natural := 0;
       Fence    : Unsigned_64 := 0;
    end record;
-   venusAsync : array (0 .. 3) of Venus_Async_Slot;
+   venusAsync : array (0 .. 2) of Venus_Async_Slot;
 
    VIRTIO_STATUS_ACKNOWLEDGE : constant Unsigned_8 := 1;
    VIRTIO_STATUS_DRIVER      : constant Unsigned_8 := 2;
@@ -303,7 +306,6 @@ procedure main is
    queueNotifyOffset : Unsigned_64 := 0;
    gpuPrimary : Boolean := False;
    lastUsedIdx : Unsigned_16 := 0;
-   nextDesc : Natural := 0;
    subtype Head_Index is Natural range 0 .. 1;
    selectedHead : Head_Index := 0;
    Test_Startup_Clear_Seen : array (Head_Index) of Boolean := [others => False];
@@ -566,9 +568,11 @@ procedure main is
       put32 (CMD_OFF, 0, cmd);
    end beginCmd;
 
+   procedure collectCommands;
+
    function submitCmd (cmdLen : Unsigned_32; respLen : Unsigned_32;
                        expected : Unsigned_32) return Boolean is
-      id : constant Natural := nextDesc;
+      id : constant Natural := BOOT_SYNC_DESC_ID;
       polls : Natural := 0;
       ignoreSleep : Unsigned_64;
       Start_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
@@ -586,7 +590,8 @@ procedure main is
          debugPrint ("" & LF);
       end if;
 
-      nextDesc := (nextDesc + 2) mod QUEUE_SIZE;
+      bootSyncDone := False;
+      bootSyncRespLen := 0;
       descs (id) :=
         (addr  => dmaPhys + Unsigned_64 (CMD_OFF),
          len   => cmdLen,
@@ -606,7 +611,9 @@ procedure main is
       trace ("notify queue");
       notifyQueue;
 
-      while used.idx = lastUsedIdx loop
+      while not bootSyncDone loop
+         collectCommands;
+         exit when bootSyncDone;
          if polls < 5_000 then
             polls := polls + 1;
          else
@@ -623,7 +630,7 @@ procedure main is
             ignoreSleep := CuBit.Waits.Sleep_For (1);
          end if;
       end loop;
-      if used.idx = lastUsedIdx then
+      if not bootSyncDone then
          debugPrint ("virtio-gpu: command timeout cmd=0x");
          printHex32 (get32 (CMD_OFF, 0));
          debugPrint (" last_used=");
@@ -634,20 +641,11 @@ procedure main is
          return False;
       end if;
 
-      --  Boot commands have one outstanding chain. Do not parse a short reply.
       CuBit.Barriers.Full_Barrier;
-      declare
-         Completion : constant VringUsedElem :=
-           used.ring (Natural (lastUsedIdx mod Unsigned_16 (QUEUE_SIZE)));
-      begin
-         if used.idx /= lastUsedIdx + 1 or else
-           Completion.id /= Unsigned_32 (id) or else Completion.len /= respLen
-         then
-            fail ("invalid boot command completion");
-            return False;
-         end if;
-      end;
-      lastUsedIdx := lastUsedIdx + 1;
+      if bootSyncRespLen /= respLen then
+         fail ("invalid boot command completion");
+         return False;
+      end if;
       typ := get32 (RESP_OFF, 0);
       if typ /= expected then
          debugPrint ("virtio-gpu: unexpected response=");
@@ -1776,7 +1774,11 @@ procedure main is
             venusSyncBusy := False;
             venusSyncDone := True;
             goto Next_Completion;
-         elsif Entry_Value.id in 8 | 10 | 12 | 14 then
+         elsif Entry_Value.id = Unsigned_32 (BOOT_SYNC_DESC_ID) then
+            bootSyncRespLen := Entry_Value.len;
+            bootSyncDone := True;
+            goto Next_Completion;
+         elsif Entry_Value.id in 8 | 10 | 12 then
             declare
                Slot : constant Natural := Natural ((Entry_Value.id - 8) / 2);
             begin
@@ -2037,6 +2039,7 @@ procedure main is
       Ignore_O : MA.Outcome;
       pragma Unreferenced (Ignore_B, Ignore_O);
    begin
+      VV.Release_Exclusive_If_Owner (venusState, Sess);
       --  Wait briefly for any in-flight async GPU fences belonging to this session.
       declare
          Start_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
@@ -2271,7 +2274,7 @@ procedure main is
       Msg : Message := NULL_MESSAGE;
       Ignore : Unsigned_64;
    begin
-      if W (0) /= 0 then
+      if W (0) /= 0 and then W (0) /= VV.Status_Busy then
          debugPrint ("virtio-gpu: Venus op=0x");
          printHex32 (Label);
          debugPrint (" err=");
@@ -2358,6 +2361,82 @@ procedure main is
             else
                Reply_4W (From, Label,
                  [VV.Status_OK, 1, Limit_B, venusState.Sessions (Sess).Charged_Bytes]);
+            end if;
+         end;
+         return;
+      end if;
+
+      if Label = VV.Op_Exclusive_Lease then
+         declare
+            Sess   : constant Natural := VV.Find_Active_Session (venusState, Tag);
+            Subop  : constant Unsigned_64 := Req.words (0);
+         begin
+            if Sess = 0 or else not venusEnabled then
+               Reply_4W (From, Label, [VV.Status_Denied, 0, 0, 0]);
+               return;
+            end if;
+            if Subop = VV.Lease_Subop_Query then
+               declare
+                  Owner_Code : constant Unsigned_64 :=
+                    (if venusState.Exclusive_Owner = 0 then 0
+                     elsif venusState.Exclusive_Owner = Sess then 1
+                     else 2);
+               begin
+                  Reply_4W (From, Label,
+                    [VV.Status_OK, Unsigned_64 (venusState.Exclusive_Token),
+                     Owner_Code, Unsigned_64 (VV.Other_Active_Sessions (venusState, Sess))]);
+               end;
+            elsif Subop = VV.Lease_Subop_Acquire then
+               if venusState.Exclusive_Owner /= 0 and then venusState.Exclusive_Owner /= Sess then
+                  Reply_4W (From, Label, [VV.Status_Busy, 0, 0, 0]);
+                  return;
+               end if;
+               --  Drain all in-flight async GPU work from other sessions before
+               --  granting exclusive shielded ownership.
+               declare
+                  Start_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+                  Foreign_Busy : Boolean := False;
+                  Quiesced : Unsigned_64 := 0;
+                  Ignore_S : Unsigned_64;
+                  pragma Unreferenced (Ignore_S);
+                  Token    : VV.Exclusive_Lease_Token;
+               begin
+                  for K in venusAsync'Range loop
+                     if venusAsync (K).Busy and then venusAsync (K).Session /= Sess then
+                        Quiesced := Quiesced + 1;
+                     end if;
+                  end loop;
+                  loop
+                     collectCommands;
+                     Foreign_Busy := False;
+                     for K in venusAsync'Range loop
+                        if venusAsync (K).Busy and then venusAsync (K).Session /= Sess then
+                           Foreign_Busy := True;
+                           exit;
+                        end if;
+                     end loop;
+                     exit when not Foreign_Busy;
+                     exit when CuBit.Monotonic.Milliseconds - Start_Ms >= 2_000;
+                     Ignore_S := CuBit.Waits.Sleep_For (1);
+                  end loop;
+                  if Foreign_Busy then
+                     Reply_4W (From, Label, [VV.Status_Busy, 0, 0, 0]);
+                     return;
+                  end if;
+                  VV.Grant_Exclusive_Lease (venusState, Sess, Token);
+                  Reply_4W (From, Label,
+                    [VV.Status_OK, Unsigned_64 (Token), Quiesced,
+                     Unsigned_64 (VV.Other_Active_Sessions (venusState, Sess))]);
+               end;
+            elsif Subop = VV.Lease_Subop_Release then
+               if venusState.Exclusive_Owner /= Sess then
+                  Reply_4W (From, Label, [VV.Status_Bad_State, 0, 0, 0]);
+               else
+                  VV.Release_Exclusive_If_Owner (venusState, Sess);
+                  Reply_4W (From, Label, [VV.Status_OK, 0, 0, 0]);
+               end if;
+            else
+               Reply_4W (From, Label, [VV.Status_Bad_Request, 0, 0, 0]);
             end if;
          end;
          return;
@@ -2611,6 +2690,10 @@ procedure main is
                   Reply_4W (From, Label, [VV.Status_Bad_State, 1, 0, 0]);
                   return;
                end if;
+               if venusState.Exclusive_Owner /= 0 and then venusState.Exclusive_Owner /= Sess then
+                  Reply_4W (From, Label, [VV.Status_Busy, 0, 0, 0]);
+                  return;
+               end if;
                declare
                   Cs_Size    : constant Unsigned_64 := Req.words (1);
                   Ring_Idx   : constant Unsigned_64 := Req.words (2);
@@ -2732,6 +2815,7 @@ procedure main is
                   Fence_Id   : constant Unsigned_64 := Req.words (2);
                   Timeout_Ms : constant Unsigned_64 := Unsigned_64'Min (Req.words (3), 100);
                   Start_Ms   : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+                  Polls      : Natural := 0;
                   Ignore_S   : Unsigned_64;
                begin
                   if Ring_Idx >= Unsigned_64 (VV.Max_Timelines) then
@@ -2746,7 +2830,12 @@ procedure main is
                      end if;
                      exit when Timeout_Ms = 0
                        or else CuBit.Monotonic.Milliseconds - Start_Ms >= Timeout_Ms;
-                     Ignore_S := CuBit.Waits.Sleep_For (1);
+                     if Polls < 4_000 then
+                        Polls := Polls + 1;
+                        CuBit.Barriers.Pause;
+                     else
+                        Ignore_S := CuBit.Waits.Sleep_For (1);
+                     end if;
                   end loop;
                   Reply_4W (From, Label, [VV.Status_OK, 0, 0, 0]);
                end;

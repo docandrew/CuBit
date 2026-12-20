@@ -9,6 +9,7 @@
   identity => "com.cubit.models"
   version => "0.3.0"
   requests => [
+    (Request.Optional_Render "render")
     (service "logstore" "logstore")
     (service "config" "config")
     (service "filesystem" "filesystem")

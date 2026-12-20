@@ -51,10 +51,13 @@ with Models.Broker;
 with Models.Builtin_Weights;
 with Models.Catalog;
 with Models.GGUF;
+with Models.GPU_Shield;
+with Models.Math;
 with Models.Policy;
 with Models.Tokenizer;
 with Models.Transformer_Core;
 with Models_Async_Worker;
+with Models_GPU_Backend;
 with Models_IPC_Codec;
 with Startup;
 
@@ -69,6 +72,7 @@ procedure Main is
    package DI    renames Domain_Identities;
    package EO    renames CuBit.Handles.Endpoint_Objects;
    package G     renames Models.GGUF;
+   package GS    renames Models.GPU_Shield;
    package H     renames CuBit.Handles;
    package HIPC  renames CuBit.Handles.IPC;
    package MC    renames CCL.IPC.Models_Contract;
@@ -587,15 +591,74 @@ procedure Main is
             end loop;
 
             T0 := CuBit.Monotonic.Milliseconds;
-            Cubit_MatVec_Pool.Begin_Burst;
-            TC.Forward_Tokens
-              (Model               => State.Ext_Model.all,
-               Sess                => State.Ext_Sess.all,
-               Tokens              => State.Ext_Token_Ids (0 .. P_Cnt - 1),
-               Start_Pos           => 0,
-               Compute_Last_Logits => False);
-            TC.Score_Token_Choices (State.Ext_Model.all, State.Ext_Sess.all, Choices, Probs);
-            Cubit_MatVec_Pool.End_Burst;
+            declare
+               use type GS.GPU_Access_Mode;
+               GPU_Mode  : GS.GPU_Access_Mode := GS.CPU_Only;
+               GPU_OK    : Boolean := False;
+               GPU_Scrub : Boolean := False;
+               Dummy_Tok : Natural := 0;
+            begin
+               Models_GPU_Backend.Begin_Inference
+                 (Mode_Shielded or else Caller.Shielded, GPU_Mode);
+               if GPU_Mode /= GS.CPU_Only then
+                  Models_GPU_Backend.Forward_Tokens
+                    (Model               => State.Ext_Model.all,
+                     Sess                => State.Ext_Sess.all,
+                     Tokens              => State.Ext_Token_Ids (0 .. P_Cnt - 1),
+                     Start_Pos           => 0,
+                     Compute_Last_Logits => True,
+                     Argmax_Token        => Dummy_Tok,
+                     OK                  => GPU_OK);
+                  if GPU_OK then
+                     Models_GPU_Backend.Read_Logits
+                       (State.Ext_Model.all, State.Ext_Sess.all, GPU_OK);
+                  end if;
+                  Models_GPU_Backend.End_Inference
+                    (Active_Mode   => GPU_Mode,
+                     Force_Zeroize => Mode_Shielded or else Caller.Shielded or else not GPU_OK,
+                     Scrubbed      => GPU_Scrub);
+                  if GPU_OK then
+                     --  Compute softmax probabilities over the K choice tokens from GPU logits.
+                     declare
+                        Max_L : Float := -1.0e30;
+                        Sum_E : Float := 0.0;
+                     begin
+                        for I in 0 .. K - 1 loop
+                           declare
+                              Lv : constant Float := State.Ext_Sess.Logits (Choices (I));
+                           begin
+                              if Lv > Max_L then
+                                 Max_L := Lv;
+                              end if;
+                           end;
+                        end loop;
+                        for I in 0 .. K - 1 loop
+                           Probs (I) := Models.Math.Exp (State.Ext_Sess.Logits (Choices (I)) - Max_L);
+                           Sum_E := Sum_E + Probs (I);
+                        end loop;
+                        if Sum_E > 0.0 then
+                           for I in 0 .. K - 1 loop
+                              Probs (I) := Probs (I) / Sum_E;
+                           end loop;
+                        end if;
+                     end;
+                  end if;
+                  if GPU_Scrub then
+                     B.Record_Zeroize (State.Broker);
+                  end if;
+               end if;
+               if not GPU_OK then
+                  Cubit_MatVec_Pool.Begin_Burst;
+                  TC.Forward_Tokens
+                    (Model               => State.Ext_Model.all,
+                     Sess                => State.Ext_Sess.all,
+                     Tokens              => State.Ext_Token_Ids (0 .. P_Cnt - 1),
+                     Start_Pos           => 0,
+                     Compute_Last_Logits => False);
+                  TC.Score_Token_Choices (State.Ext_Model.all, State.Ext_Sess.all, Choices, Probs);
+                  Cubit_MatVec_Pool.End_Burst;
+               end if;
+            end;
             T1 := CuBit.Monotonic.Milliseconds;
 
             if Mode_Shielded or else Caller.Shielded then
@@ -901,6 +964,7 @@ procedure Main is
                   return;
                end if;
                if State.Ext_Loaded then
+                  Models_GPU_Backend.Unload_Model;
                   TC.Destroy_Session (State.Ext_Sess.all);
                   TC.Free_Model (State.Ext_Model.all);
                   Tok.Free (State.Ext_Tok.all);
@@ -967,20 +1031,25 @@ procedure Main is
                        State.Ext_GGUF.Parsed.Meta.Arch (1 .. State.Ext_GGUF.Parsed.Meta.Arch_Len);
                      Sha_S  : constant String := GGUF_Loader.Digest_Prefix_Hex (State.Ext_GGUF.Digest);
                      Pin_Ok : constant Boolean := (Pin_St = Cat.Pin_Verified);
+                     GPU_Up : Boolean := False;
                   begin
+                     Models_GPU_Backend.Upload_Model (State.Ext_Model.all, GPU_Up);
                      CuBit.Log.Info
                        ("models: loaded " & State.Ext_Name (1 .. State.Ext_Name_Len) &
                         " bytes=" & Trim_Img (State.Ext_GGUF.Byte_Len) &
                         " sha256=" & Sha_S &
                         " pin=" & (if Pin_Ok then "verified" else "uncataloged") &
                         " ro=true threads=" & Trim_Img (Cubit_MatVec_Pool.Thread_Count) &
+                        " gpu=" & (if GPU_Up then Models_GPU_Backend.Backend_Tag else "cpu") &
                         " ms=" & Trim_Img (Natural (State.Ext_GGUF.Elapsed_Ms)));
                      Codec.Encode_Load_Result
                        (State.IPC_Bindings, True, State.Ext_Name (1 .. State.Ext_Name_Len),
                         State.Ext_GGUF.Byte_Len, Arch, State.Ext_Model.N_Layers,
                         State.Ext_Model.Dim, State.Ext_Model.Vocab_Size, Sha_S,
                         Pin_Ok, True, Cubit_MatVec_Pool.Thread_Count,
-                        Natural (State.Ext_GGUF.Elapsed_Ms), "ok", State.Reply_Img, Enc_Ok);
+                        Natural (State.Ext_GGUF.Elapsed_Ms),
+                        (if GPU_Up then "ok (" & Models_GPU_Backend.Backend_Tag & ")" else "ok"),
+                        State.Reply_Img, Enc_Ok);
                      if Enc_Ok then
                         Reply := CCL.IPC.Wire.Ok_Object_Reply
                           (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.Load_Result_Bind));
@@ -2753,6 +2822,9 @@ begin
       return;
    end if;
    Cubit_MatVec_Pool.Init (0);
+   if Startup.Render.Present then
+      Models_GPU_Backend.Init (Startup.Render.Value);
+   end if;
    AW.Start (Svc.Job, Worker_Ok);
    if not Worker_Ok then
       CuBit.Log.Warning ("models: failed to start async generation worker thread");

@@ -11,8 +11,12 @@ with CuBit.Monotonic;
 with CuBit.Threads;
 with CuBit.Waits;
 with Cubit_MatVec_Pool;
+with Models.GPU_Shield;
+with Models_GPU_Backend;
 
 package body Models_Async_Worker is
+   package GS renames Models.GPU_Shield;
+   use type GS.GPU_Access_Mode;
    use type Llm_Client.Exchange_Status;
    use type MC.Stream_Stop_Reason;
 
@@ -170,10 +174,13 @@ package body Models_Async_Worker is
       Next_Tok   : Natural := 0;
       Pos        : Natural := 0;
       Gen_Count  : Natural := 0;
-      T0, T1     : Unsigned_64;
-      Aborted    : Boolean := False;
-      Hit_EOS    : Boolean := False;
-      Batch_Step : constant Positive := 16;
+      T0, T1      : Unsigned_64;
+      Aborted     : Boolean := False;
+      Hit_EOS     : Boolean := False;
+      Batch_Step  : constant Positive := 16;
+      GPU_Mode    : GS.GPU_Access_Mode := GS.CPU_Only;
+      GPU_OK      : Boolean := False;
+      GPU_Scrub   : Boolean := False;
    begin
       J.Sync_Out_Text  := [others => ' '];
       J.Sync_Out_Len   := 0;
@@ -200,86 +207,187 @@ package body Models_Async_Worker is
       end loop;
 
       T0 := CuBit.Monotonic.Milliseconds;
-      Cubit_MatVec_Pool.Begin_Burst;
+      Models_GPU_Backend.Begin_Inference (J.Mode_Shielded, GPU_Mode);
 
-      declare
-         Off : Natural := 0;
-      begin
-         while Off < P_Count loop
-            if Abort_Pending (J) then
-               Aborted := True;
-               exit;
-            end if;
-            declare
-               Chunk_N : constant Positive := Positive'Min (Batch_Step, P_Count - Off);
-               Is_Last : constant Boolean := (Off + Chunk_N = P_Count);
-            begin
-               TC.Forward_Tokens
-                 (Model               => Model,
-                  Sess                => Sess,
-                  Tokens              => J.Token_Ids (Off .. Off + Chunk_N - 1),
-                  Start_Pos           => Off,
-                  Compute_Last_Logits => Is_Last);
-               Off := Off + Chunk_N;
-            end;
-         end loop;
-      end;
-
-      if not Aborted then
-         Next_Tok := TC.Argmax_Logit (Model, Sess);
-         Pos      := P_Count;
-
-         for Step in 1 .. Max_Gen loop
-            if Abort_Pending (J) then
-               Aborted := True;
-               exit;
-            end if;
-            if Next_Tok = Model.EOS_Id
-              or else (Im_End /= Natural'Last and then Next_Tok = Im_End)
-            then
-               Hit_EOS := True;
-               exit;
-            end if;
-
-            Gen_Count := Gen_Count + 1;
-            declare
-               Piece : constant String := Tok.Decode_Token (Tokenizer, Next_Tok);
-            begin
-               if Is_Stream then
-                  Push_Ring_Text (J, Piece, Allow_LF => True);
-               else
-                  for C of Piece loop
-                     exit when J.Sync_Out_Len >= J.Sync_Out_Text'Length;
-                     J.Sync_Out_Len := J.Sync_Out_Len + 1;
-                     J.Sync_Out_Text (J.Sync_Out_Len) := (if C in ' ' .. '~' then C else ' ');
-                  end loop;
+      if GPU_Mode /= GS.CPU_Only then
+         --  Vulkan GPU Compute path (Exclusive_Shielded_GPU for Local_Shielded
+         --  with driver 0x0A38 lease, or Shared_GPU for Local_Standard).
+         Copy_Bounded
+           (J.Detail, J.Detail_Len,
+            (if GPU_Mode = GS.Exclusive_Shielded_GPU
+             then Models_GPU_Backend.Backend_Tag & "-shielded"
+             else Models_GPU_Backend.Backend_Tag));
+         declare
+            Off : Natural := 0;
+         begin
+            while Off < P_Count loop
+               if Abort_Pending (J) then
+                  Aborted := True;
+                  exit;
                end if;
-            end;
+               declare
+                  Chunk_N : constant Positive := Positive'Min (Batch_Step, P_Count - Off);
+                  Is_Last : constant Boolean := (Off + Chunk_N = P_Count);
+               begin
+                  Models_GPU_Backend.Forward_Tokens
+                    (Model               => Model,
+                     Sess                => Sess,
+                     Tokens              => J.Token_Ids (Off .. Off + Chunk_N - 1),
+                     Start_Pos           => Off,
+                     Compute_Last_Logits => Is_Last,
+                     Argmax_Token        => Next_Tok,
+                     OK                  => GPU_OK);
+                  if not GPU_OK then
+                     Aborted := True;
+                     exit;
+                  end if;
+                  Off := Off + Chunk_N;
+               end;
+            end loop;
+         end;
 
-            T1 := CuBit.Monotonic.Milliseconds;
-            CuBit.Atomics.Store_Release_32 (J.Gen_Tokens'Address, Unsigned_32 (Gen_Count));
-            CuBit.Atomics.Store_Release_32
-              (J.Elapsed_Ms'Address, Unsigned_32 (Unsigned_64'Max (1, T1 - T0)));
+         if not Aborted and then GPU_OK then
+            Pos := P_Count;
+            for Step in 1 .. Max_Gen loop
+               if Abort_Pending (J) then
+                  Aborted := True;
+                  exit;
+               end if;
+               if Next_Tok = Model.EOS_Id
+                 or else (Im_End /= Natural'Last and then Next_Tok = Im_End)
+               then
+                  Hit_EOS := True;
+                  exit;
+               end if;
 
-            exit when Step = Max_Gen or else Pos >= Model.Max_Ctx - 1;
-            if Abort_Pending (J) then
-               Aborted := True;
-               exit;
-            end if;
-            TC.Forward_Token (Model, Sess, Next_Tok, Pos, True);
+               Gen_Count := Gen_Count + 1;
+               declare
+                  Piece : constant String := Tok.Decode_Token (Tokenizer, Next_Tok);
+               begin
+                  if Is_Stream then
+                     Push_Ring_Text (J, Piece, Allow_LF => True);
+                  else
+                     for C of Piece loop
+                        exit when J.Sync_Out_Len >= J.Sync_Out_Text'Length;
+                        J.Sync_Out_Len := J.Sync_Out_Len + 1;
+                        J.Sync_Out_Text (J.Sync_Out_Len) := (if C in ' ' .. '~' then C else ' ');
+                     end loop;
+                  end if;
+               end;
+
+               T1 := CuBit.Monotonic.Milliseconds;
+               CuBit.Atomics.Store_Release_32 (J.Gen_Tokens'Address, Unsigned_32 (Gen_Count));
+               CuBit.Atomics.Store_Release_32
+                 (J.Elapsed_Ms'Address, Unsigned_32 (Unsigned_64'Max (1, T1 - T0)));
+
+               exit when Step = Max_Gen or else Pos >= Model.Max_Ctx - 1;
+               if Abort_Pending (J) then
+                  Aborted := True;
+                  exit;
+               end if;
+               Models_GPU_Backend.Forward_Token
+                 (Model          => Model,
+                  Sess           => Sess,
+                  Token          => Next_Tok,
+                  Pos            => Pos,
+                  Compute_Logits => True,
+                  Argmax_Token   => Next_Tok,
+                  OK             => GPU_OK);
+               if not GPU_OK then
+                  Aborted := True;
+                  exit;
+               end if;
+               Pos := Pos + 1;
+            end loop;
+         end if;
+
+         Models_GPU_Backend.End_Inference
+           (Active_Mode   => GPU_Mode,
+            Force_Zeroize => J.Mode_Shielded or else Aborted,
+            Scrubbed      => GPU_Scrub);
+      else
+         Cubit_MatVec_Pool.Begin_Burst;
+
+         declare
+            Off : Natural := 0;
+         begin
+            while Off < P_Count loop
+               if Abort_Pending (J) then
+                  Aborted := True;
+                  exit;
+               end if;
+               declare
+                  Chunk_N : constant Positive := Positive'Min (Batch_Step, P_Count - Off);
+                  Is_Last : constant Boolean := (Off + Chunk_N = P_Count);
+               begin
+                  TC.Forward_Tokens
+                    (Model               => Model,
+                     Sess                => Sess,
+                     Tokens              => J.Token_Ids (Off .. Off + Chunk_N - 1),
+                     Start_Pos           => Off,
+                     Compute_Last_Logits => Is_Last);
+                  Off := Off + Chunk_N;
+               end;
+            end loop;
+         end;
+
+         if not Aborted then
             Next_Tok := TC.Argmax_Logit (Model, Sess);
-            Pos      := Pos + 1;
-         end loop;
+            Pos      := P_Count;
+
+            for Step in 1 .. Max_Gen loop
+               if Abort_Pending (J) then
+                  Aborted := True;
+                  exit;
+               end if;
+               if Next_Tok = Model.EOS_Id
+                 or else (Im_End /= Natural'Last and then Next_Tok = Im_End)
+               then
+                  Hit_EOS := True;
+                  exit;
+               end if;
+
+               Gen_Count := Gen_Count + 1;
+               declare
+                  Piece : constant String := Tok.Decode_Token (Tokenizer, Next_Tok);
+               begin
+                  if Is_Stream then
+                     Push_Ring_Text (J, Piece, Allow_LF => True);
+                  else
+                     for C of Piece loop
+                        exit when J.Sync_Out_Len >= J.Sync_Out_Text'Length;
+                        J.Sync_Out_Len := J.Sync_Out_Len + 1;
+                        J.Sync_Out_Text (J.Sync_Out_Len) := (if C in ' ' .. '~' then C else ' ');
+                     end loop;
+                  end if;
+               end;
+
+               T1 := CuBit.Monotonic.Milliseconds;
+               CuBit.Atomics.Store_Release_32 (J.Gen_Tokens'Address, Unsigned_32 (Gen_Count));
+               CuBit.Atomics.Store_Release_32
+                 (J.Elapsed_Ms'Address, Unsigned_32 (Unsigned_64'Max (1, T1 - T0)));
+
+               exit when Step = Max_Gen or else Pos >= Model.Max_Ctx - 1;
+               if Abort_Pending (J) then
+                  Aborted := True;
+                  exit;
+               end if;
+               TC.Forward_Token (Model, Sess, Next_Tok, Pos, True);
+               Next_Tok := TC.Argmax_Logit (Model, Sess);
+               Pos      := Pos + 1;
+            end loop;
+         end if;
+
+         Cubit_MatVec_Pool.End_Burst;
       end if;
 
-      Cubit_MatVec_Pool.End_Burst;
       T1 := CuBit.Monotonic.Milliseconds;
       CuBit.Atomics.Store_Release_32 (J.Gen_Tokens'Address, Unsigned_32 (Gen_Count));
       CuBit.Atomics.Store_Release_32
         (J.Elapsed_Ms'Address, Unsigned_32 (Unsigned_64'Max (1, T1 - T0)));
 
       if Aborted then
-         J.Stop_Reason := Abort_Reason (J);
+         J.Stop_Reason := (if Abort_Pending (J) then Abort_Reason (J) else MC.Stop_Error);
          Copy_Bounded (J.Detail, J.Detail_Len, MC.Stop_Reason_Name (J.Stop_Reason));
       elsif Hit_EOS then
          J.Stop_Reason    := MC.Stop_Completed;
@@ -290,7 +398,7 @@ package body Models_Async_Worker is
       end if;
 
       J.Chat_Buf := [others => ' '];
-      if J.Mode_Shielded or else Aborted then
+      if J.Mode_Shielded or else Aborted or else GPU_Scrub then
          TC.Zeroize_Session (Sess);
          J.Zeroized := True;
       end if;
@@ -426,10 +534,21 @@ package body Models_Async_Worker is
       end loop;
    end Worker_Entry;
 
+   procedure Worker_Entry_C (Arg : Unsigned_64)
+     with Convention => C;
+
+   procedure Worker_Entry_C (Arg : Unsigned_64) is
+   begin
+      Worker_Entry (Arg);
+   end Worker_Entry_C;
+
    procedure Start (Job : not null Job_State_Access; Started : out Boolean) is
    begin
       Bound_Job := Job;
-      CuBit.Threads.Start (Worker_Entry'Access, 0, Started);
+      Models_GPU_Backend.Start_Worker_Thread (Worker_Entry_C'Access, 0, Started);
+      if not Started then
+         CuBit.Threads.Start (Worker_Entry'Access, 0, Started);
+      end if;
    end Start;
 
    procedure Wake (Job : in out Job_State) is

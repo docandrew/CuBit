@@ -53,6 +53,8 @@ package body Virtio_GPU_Venus is
       S.Next_Tag := Tag_Base + 1;
       S.Next_Res_Id := 1_000;
       S.Next_Ctx_Id := 1;
+      S.Exclusive_Owner := 0;
+      S.Exclusive_Token := No_Lease_Token;
       for I in Session_Slot loop
          S.Sessions (I) := (others => <>);
       end loop;
@@ -174,6 +176,9 @@ package body Virtio_GPU_Venus is
          begin
             if Idx /= 0 then
                Aborted_Session := Idx;
+               if S.Exclusive_Owner = Idx then
+                  S.Exclusive_Owner := 0;
+               end if;
                S.Sessions (Idx).Phase := Slot_Retired;
                S.Sessions (Idx).Charged_Bytes := 0;
             end if;
@@ -332,5 +337,44 @@ package body Virtio_GPU_Venus is
       end loop;
       return 0;
    end Find_Resource;
+
+   procedure Release_Exclusive_If_Owner
+     (S       : in out State;
+      Session : Session_Slot)
+   is
+   begin
+      if S.Exclusive_Owner = Session then
+         S.Exclusive_Owner := 0;
+      end if;
+   end Release_Exclusive_If_Owner;
+
+   function Other_Active_Sessions
+     (S       : State;
+      Session : Session_Slot) return Natural
+   is
+      Count : Natural := 0;
+   begin
+      for I in Session_Slot loop
+         if I /= Session and then S.Sessions (I).Phase = Slot_Active then
+            Count := Count + 1;
+         end if;
+      end loop;
+      return Count;
+   end Other_Active_Sessions;
+
+   procedure Grant_Exclusive_Lease
+     (S       : in out State;
+      Session : Session_Slot;
+      Token   : out Exclusive_Lease_Token)
+   is
+   begin
+      S.Exclusive_Owner := Session;
+      if S.Exclusive_Token = Exclusive_Lease_Token'Last then
+         S.Exclusive_Token := 1;
+      else
+         S.Exclusive_Token := S.Exclusive_Token + 1;
+      end if;
+      Token := S.Exclusive_Token;
+   end Grant_Exclusive_Lease;
 
 end Virtio_GPU_Venus;

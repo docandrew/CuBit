@@ -1285,9 +1285,17 @@ bench-audio-ccl: isodir/boot/bench-audio-ccl.app
 $(eval $(call ccl_program,../userspace/apps/bench-audio-ccl,bench-audio-ccl.app,))
 usb-audio: isodir/boot/usb-audio.svc
 $(eval $(call ccl_program,../userspace/services/usb-audio,usb-audio.svc,))
-.PHONY : models
-models: isodir/boot/models.svc
-$(eval $(call ccl_program,../userspace/services/models,models.svc,))
+.PHONY : models models-vulkan
+models: build/gpr/models-vulkan.stamp
+models-vulkan: build/gpr/models-vulkan.stamp
+isodir/boot/models.svc: build/gpr/models-vulkan.stamp ;
+build/gpr/models-vulkan.stamp: $(GPR_STEP_INPUTS) $(MESA_STEP_INPUTS) $(LIBC_STAMP) ../tools/build_models_vulkan.py \
+		$(wildcard ../userspace/services/models/*.ad[sb] ../userspace/services/models/*.ccl ../userspace/services/models/models_vulkan.gpr ../userspace/services/models/vk/*.h ../userspace/services/models/vk/*.c ../userspace/services/models/vk/shaders/*.comp) \
+		$(wildcard ../userspace/lib/models/*.ad[sb]) | libc user_runtime ccl-manifest
+	mkdir -p $(UNSTAGED)
+	python3 ../tools/build_models_vulkan.py --output $(UNSTAGED)/models.svc
+	$(call stage,$(UNSTAGED)/models.svc,models.svc)
+	@mkdir -p $(@D) && touch $@
 vst-audio: mixer usb-audio vst-osc vst-filter vst-fx vst-scope bench-audio-ccl
 
 .PHONY : bench-input

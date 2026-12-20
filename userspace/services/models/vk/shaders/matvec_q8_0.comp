@@ -1,0 +1,100 @@
+#version 450
+/*
+ * CuBit Models Vulkan Compute — Q8_0 MatVec (34 bytes / 32 elements)
+ * 4 rows per workgroup, 32 threads per row (128 threads total).
+ * Pure Vulkan 1.1 core GLSL 450 (zero storage-8bit extension required).
+ */
+layout(local_size_x = 32, local_size_y = 4, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer WeightSlab { uint w_words[]; };
+layout(set = 0, binding = 1) buffer ActBuf { float act[]; };
+layout(set = 0, binding = 2) readonly buffer BiasSlab { float bias_f[]; };
+
+layout(push_constant) uniform PC {
+    uint w_byte_off;
+    uint x_float_off;
+    uint y_float_off;
+    uint rows;
+    uint cols;
+    uint bias_byte_off;
+    uint has_bias;
+    uint mode;
+} pc;
+
+shared float s_sum[4][32];
+
+uint read_u8(uint byte_off) {
+    uint w = w_words[byte_off >> 2];
+    return (w >> ((byte_off & 3u) * 8u)) & 0xFFu;
+}
+
+int read_i8(uint byte_off) {
+    int v = int(read_u8(byte_off));
+    return (v >= 128) ? (v - 256) : v;
+}
+
+uint read_u16(uint byte_off) {
+    uint lo = read_u8(byte_off);
+    uint hi = read_u8(byte_off + 1u);
+    return lo | (hi << 8);
+}
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint sub  = gl_LocalInvocationID.y;
+    uint row  = gl_WorkGroupID.x * 4u + sub;
+
+    float acc = 0.0;
+    if (row < pc.rows) {
+        uint n_blocks = pc.cols >> 5;
+        uint row_off  = pc.w_byte_off + row * (n_blocks * 34u);
+        uint x_base   = pc.x_float_off;
+
+        for (uint b = lane; b < n_blocks; b += 32u) {
+            uint boff = row_off + b * 34u;
+            float d   = unpackHalf2x16(read_u16(boff)).x;
+            uint xb   = x_base + (b << 5);
+            float bsum = 0.0;
+            uint qoff = boff + 2u;
+
+            /* Fast aligned word unpack when qoff is 2-byte aligned (always true for 34-byte stride). */
+            for (uint j = 0u; j < 32u; j += 4u) {
+                uint o = qoff + j;
+                uint w0 = w_words[o >> 2];
+                uint shift = (o & 3u) * 8u;
+                uint packed = (shift == 0u)
+                    ? w0
+                    : ((w0 >> shift) | (w_words[(o >> 2) + 1u] << (32u - shift)));
+                int q0 = bitfieldExtract(int(packed), 0, 8);
+                int q1 = bitfieldExtract(int(packed), 8, 8);
+                int q2 = bitfieldExtract(int(packed), 16, 8);
+                int q3 = bitfieldExtract(int(packed), 24, 8);
+                bsum += float(q0) * act[xb + j]
+                      + float(q1) * act[xb + j + 1u]
+                      + float(q2) * act[xb + j + 2u]
+                      + float(q3) * act[xb + j + 3u];
+            }
+            acc += d * bsum;
+        }
+    }
+
+    s_sum[sub][lane] = acc;
+    barrier();
+
+    if (lane < 16u) s_sum[sub][lane] += s_sum[sub][lane + 16u];
+    barrier();
+    if (lane < 8u)  s_sum[sub][lane] += s_sum[sub][lane + 8u];
+    barrier();
+    if (lane < 4u)  s_sum[sub][lane] += s_sum[sub][lane + 4u];
+    barrier();
+    if (lane < 2u)  s_sum[sub][lane] += s_sum[sub][lane + 2u];
+    barrier();
+
+    if (lane == 0u && row < pc.rows) {
+        float total = s_sum[sub][0] + s_sum[sub][1];
+        if (pc.has_bias != 0u) {
+            total += bias_f[(pc.bias_byte_off >> 2) + row];
+        }
+        act[pc.y_float_off + row] = total;
+    }
+}

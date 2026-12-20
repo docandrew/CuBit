@@ -1,0 +1,95 @@
+#version 450
+/*
+ * CuBit Models Vulkan Compute — F32 / F16 / Q4_0 MatVec
+ *   mode == 0: F32 (4 bytes/elem)
+ *   mode == 1: F16 (2 bytes/elem)
+ *   mode == 2: Q4_0 (18 bytes/32 elems)
+ */
+layout(local_size_x = 32, local_size_y = 4, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer WeightSlab { uint w_words[]; };
+layout(set = 0, binding = 1) buffer ActBuf { float act[]; };
+layout(set = 0, binding = 2) readonly buffer BiasSlab { float bias_f[]; };
+
+layout(push_constant) uniform PC {
+    uint w_byte_off;
+    uint x_float_off;
+    uint y_float_off;
+    uint rows;
+    uint cols;
+    uint bias_byte_off;
+    uint has_bias;
+    uint mode;
+} pc;
+
+shared float s_sum[4][32];
+
+uint read_u8(uint byte_off) {
+    uint w = w_words[byte_off >> 2];
+    return (w >> ((byte_off & 3u) * 8u)) & 0xFFu;
+}
+
+uint read_u16(uint byte_off) {
+    return read_u8(byte_off) | (read_u8(byte_off + 1u) << 8);
+}
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint sub  = gl_LocalInvocationID.y;
+    uint row  = gl_WorkGroupID.x * 4u + sub;
+
+    float acc = 0.0;
+    if (row < pc.rows) {
+        if (pc.mode == 0u) {
+            /* F32 */
+            uint w_base = (pc.w_byte_off >> 2) + row * pc.cols;
+            for (uint c = lane; c < pc.cols; c += 32u) {
+                acc += uintBitsToFloat(w_words[w_base + c]) * act[pc.x_float_off + c];
+            }
+        } else if (pc.mode == 1u) {
+            /* F16 */
+            uint row_off = pc.w_byte_off + row * (pc.cols * 2u);
+            for (uint c = lane; c < pc.cols; c += 32u) {
+                float w = unpackHalf2x16(read_u16(row_off + c * 2u)).x;
+                acc += w * act[pc.x_float_off + c];
+            }
+        } else {
+            /* Q4_0: 18 bytes / 32 elems */
+            uint n_blocks = pc.cols >> 5;
+            uint row_off  = pc.w_byte_off + row * (n_blocks * 18u);
+            for (uint b = lane; b < n_blocks; b += 32u) {
+                uint boff = row_off + b * 18u;
+                float d   = unpackHalf2x16(read_u16(boff)).x;
+                uint xb   = pc.x_float_off + (b << 5);
+                float bsum = 0.0;
+                for (uint j = 0u; j < 16u; ++j) {
+                    uint p  = read_u8(boff + 2u + j);
+                    float q0 = float(int(p & 0x0Fu) - 8);
+                    float q1 = float(int(p >> 4)    - 8);
+                    bsum += q0 * act[xb + j] + q1 * act[xb + 16u + j];
+                }
+                acc += d * bsum;
+            }
+        }
+    }
+
+    s_sum[sub][lane] = acc;
+    barrier();
+
+    if (lane < 16u) s_sum[sub][lane] += s_sum[sub][lane + 16u];
+    barrier();
+    if (lane < 8u)  s_sum[sub][lane] += s_sum[sub][lane + 8u];
+    barrier();
+    if (lane < 4u)  s_sum[sub][lane] += s_sum[sub][lane + 4u];
+    barrier();
+    if (lane < 2u)  s_sum[sub][lane] += s_sum[sub][lane + 2u];
+    barrier();
+
+    if (lane == 0u && row < pc.rows) {
+        float total = s_sum[sub][0] + s_sum[sub][1];
+        if (pc.has_bias != 0u) {
+            total += bias_f[(pc.bias_byte_off >> 2) + row];
+        }
+        act[pc.y_float_off + row] = total;
+    }
+}

@@ -1,0 +1,111 @@
+#version 450
+/*
+ * CuBit Models Vulkan Compute — Q4_K MatVec (144 bytes / 256 elements)
+ * 4 rows per workgroup, 32 threads per row (128 threads total).
+ * Exact match to SPARK-proved Models.Quant_Kernels.Dot_Q4_K.
+ */
+layout(local_size_x = 32, local_size_y = 4, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer WeightSlab { uint w_words[]; };
+layout(set = 0, binding = 1) buffer ActBuf { float act[]; };
+layout(set = 0, binding = 2) readonly buffer BiasSlab { float bias_f[]; };
+
+layout(push_constant) uniform PC {
+    uint w_byte_off;
+    uint x_float_off;
+    uint y_float_off;
+    uint rows;
+    uint cols;
+    uint bias_byte_off;
+    uint has_bias;
+    uint mode;
+} pc;
+
+shared float s_sum[4][32];
+
+uint read_u8(uint byte_off) {
+    uint w = w_words[byte_off >> 2];
+    return (w >> ((byte_off & 3u) * 8u)) & 0xFFu;
+}
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint sub  = gl_LocalInvocationID.y;
+    uint row  = gl_WorkGroupID.x * 4u + sub;
+
+    float acc = 0.0;
+    if (row < pc.rows) {
+        uint n_blocks = pc.cols >> 8;
+        uint row_off  = pc.w_byte_off + row * (n_blocks * 144u);
+        uint x_base   = pc.x_float_off;
+
+        /* 144 bytes is 4-byte aligned, so every superblock starts on a uint32 boundary! */
+        for (uint b = 0u; b < n_blocks; ++b) {
+            uint boff  = row_off + b * 144u;
+            uint w_hdr = w_words[boff >> 2];
+            vec2 dd    = unpackHalf2x16(w_hdr);
+            float d    = dd.x;
+            float dmin = dd.y;
+
+            uint s0123 = w_words[(boff >> 2) + 1u];
+            uint s4567 = w_words[(boff >> 2) + 2u];
+            uint s89ab = w_words[(boff >> 2) + 3u];
+
+            uint sc[8];
+            uint mn[8];
+            sc[0] = (s0123)       & 63u;
+            sc[1] = (s0123 >> 8)  & 63u;
+            sc[2] = (s0123 >> 16) & 63u;
+            sc[3] = (s0123 >> 24) & 63u;
+            mn[0] = (s4567)       & 63u;
+            mn[1] = (s4567 >> 8)  & 63u;
+            mn[2] = (s4567 >> 16) & 63u;
+            mn[3] = (s4567 >> 24) & 63u;
+
+            sc[4] = ((s89ab)       & 0x0Fu) | (((s0123 >> 6)  & 3u) << 4);
+            sc[5] = ((s89ab >> 8)  & 0x0Fu) | (((s0123 >> 14) & 3u) << 4);
+            sc[6] = ((s89ab >> 16) & 0x0Fu) | (((s0123 >> 22) & 3u) << 4);
+            sc[7] = ((s89ab >> 24) & 0x0Fu) | (((s0123 >> 30) & 3u) << 4);
+
+            mn[4] = ((s89ab >> 4)  & 0x0Fu) | (((s4567 >> 6)  & 3u) << 4);
+            mn[5] = ((s89ab >> 12) & 0x0Fu) | (((s4567 >> 14) & 3u) << 4);
+            mn[6] = ((s89ab >> 20) & 0x0Fu) | (((s4567 >> 22) & 3u) << 4);
+            mn[7] = ((s89ab >> 28) & 0x0Fu) | (((s4567 >> 30) & 3u) << 4);
+
+            uint xb_blk = x_base + (b << 8);
+            /* 32 lanes process L = 0..31 across all 4 groups (64 elems/group). */
+            for (uint g = 0u; g < 4u; ++g) {
+                uint p  = read_u8(boff + 16u + g * 32u + lane);
+                float x0 = act[xb_blk + g * 64u + lane];
+                float x1 = act[xb_blk + g * 64u + 32u + lane];
+                float q0 = float(p & 0x0Fu);
+                float q1 = float(p >> 4);
+                float d0 = d * float(sc[g * 2u]);
+                float m0 = dmin * float(mn[g * 2u]);
+                float d1 = d * float(sc[g * 2u + 1u]);
+                float m1 = dmin * float(mn[g * 2u + 1u]);
+                acc += (d0 * q0 - m0) * x0 + (d1 * q1 - m1) * x1;
+            }
+        }
+    }
+
+    s_sum[sub][lane] = acc;
+    barrier();
+
+    if (lane < 16u) s_sum[sub][lane] += s_sum[sub][lane + 16u];
+    barrier();
+    if (lane < 8u)  s_sum[sub][lane] += s_sum[sub][lane + 8u];
+    barrier();
+    if (lane < 4u)  s_sum[sub][lane] += s_sum[sub][lane + 4u];
+    barrier();
+    if (lane < 2u)  s_sum[sub][lane] += s_sum[sub][lane + 2u];
+    barrier();
+
+    if (lane == 0u && row < pc.rows) {
+        float total = s_sum[sub][0] + s_sum[sub][1];
+        if (pc.has_bias != 0u) {
+            total += bias_f[(pc.bias_byte_off >> 2) + row];
+        }
+        act[pc.y_float_off + row] = total;
+    }
+}

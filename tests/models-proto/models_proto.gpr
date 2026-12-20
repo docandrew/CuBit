@@ -27,6 +27,8 @@ project Models_Proto is
       "models-adapter.adb",
       "models-gguf.ads",
       "models-gguf.adb",
+      "models-gpu_shield.ads",
+      "models-gpu_shield.adb",
       "models-math.ads",
       "models-math.adb",
       "models-quant_kernels.ads",

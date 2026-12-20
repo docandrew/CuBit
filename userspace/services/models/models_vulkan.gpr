@@ -1,0 +1,37 @@
+with "../../cubit_arch.gpr";
+with "../../lib/tls/sparktls_cubit.gpr";
+
+project Models_Vulkan is
+   for Languages use ("Ada");
+   for Object_Dir use "build-vulkan";
+   for Source_Dirs use
+     (".",
+      "build-vulkan/generated",
+      "../../ccl/src",
+      "../../lib/heap",
+      "../../lib/models");
+   for Main use ("main.adb");
+   for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
+   for Library_Dir use "";
+
+   Base_Switches := ("-gnat2022", "-O3", "-gnatp", "-fstack-usage") & CuBit_Arch.Compiler_Switches;
+   Compute_Kernel_Switches := Base_Switches &
+     ("-march=x86-64-v3", "-funroll-loops", "-gnatn2",
+      "-fno-trapping-math", "-fno-math-errno", "-fassociative-math", "-fno-signed-zeros");
+
+   package Builder is
+      for Default_Switches ("Ada") use ("-g", "-gnatwa", "-gnatw.X", "-s", "-nostdlib");
+   end Builder;
+
+   package Compiler is
+      for Default_Switches ("Ada") use Base_Switches;
+      for Switches ("models-math.adb")             use Compute_Kernel_Switches;
+      for Switches ("models-quant_kernels.adb")    use Compute_Kernel_Switches;
+      for Switches ("models-transformer_core.adb") use Compute_Kernel_Switches;
+      for Switches ("cubit_matvec_pool.adb")       use Compute_Kernel_Switches;
+   end Compiler;
+
+   package Binder is
+      for Default_Switches ("Ada") use ("-d_C");
+   end Binder;
+end Models_Vulkan;

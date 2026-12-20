@@ -1,0 +1,37 @@
+#version 450
+/*
+ * CuBit Models Vulkan Compute — Exclusive GPU Shielding LDS / Shared Memory Scrub
+ * Mitigates LeftoverLocals (CVE-2023-4969) by sweeping 32 KiB of workgroup
+ * shared memory across all compute units / SMs with zeros before releasing an
+ * exclusive shielded GPU lease.
+ */
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) buffer SinkBuf { uint sink[]; };
+
+shared uint s_scrub[8192]; /* 32 KiB per workgroup */
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    /* Pass 1: overwrite every word of shared SRAM with 0. */
+    for (uint i = tid; i < 8192u; i += 256u) {
+        s_scrub[i] = 0u;
+    }
+    memoryBarrierShared();
+    barrier();
+
+    /* Pass 2: read-back fold into sink[0] so the compiler cannot DCE the zero writes. */
+    uint acc = 0u;
+    for (uint i = tid; i < 8192u; i += 256u) {
+        acc |= s_scrub[i];
+    }
+    s_scrub[tid] = acc;
+    barrier();
+    if (tid == 0u && gl_WorkGroupID.x == 0u) {
+        uint total = 0u;
+        for (uint j = 0u; j < 256u; ++j) {
+            total |= s_scrub[j];
+        }
+        sink[1] = total;
+    }
+}

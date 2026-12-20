@@ -62,6 +62,15 @@ package Virtio_GPU_Venus is
    Op_Memory_Budget      : constant Unsigned_32 := 16#0A2E#;
    Op_Session_Status     : constant Unsigned_32 := 16#0A2F#;
    Op_Session_Accounting : constant Unsigned_32 := 16#0A30#;
+   Op_Exclusive_Lease    : constant Unsigned_32 := 16#0A38#;
+
+   --  Exclusive GPU Shielding lease sub-operations (0x0A38).
+   Lease_Subop_Query   : constant Unsigned_64 := 0;
+   Lease_Subop_Acquire : constant Unsigned_64 := 1;
+   Lease_Subop_Release : constant Unsigned_64 := 2;
+
+   type Exclusive_Lease_Token is new Unsigned_64;
+   No_Lease_Token : constant Exclusive_Lease_Token := 0;
 
    --  CuBit Venus transport IPC opcodes (0x0A40 .. 0x0A48).
    Op_Venus_Get_Capset       : constant Unsigned_32 := 16#0A40#;
@@ -84,6 +93,7 @@ package Virtio_GPU_Venus is
    Status_Bad_Request : constant Unsigned_64 := 2;
    Status_Unavailable : constant Unsigned_64 := 3;
    Status_Bad_State   : constant Unsigned_64 := 4;
+   Status_Busy        : constant Unsigned_64 := 5;
 
    Ctrl_Reserve  : constant Unsigned_64 := 0;
    Ctrl_Activate : constant Unsigned_64 := 1;
@@ -148,6 +158,8 @@ package Virtio_GPU_Venus is
       Next_Tag           : Unsigned_64 := Tag_Base + 1;
       Next_Res_Id        : Unsigned_32 := 1_000;
       Next_Ctx_Id        : Unsigned_32 := 1;
+      Exclusive_Owner    : Natural := 0;
+      Exclusive_Token    : Exclusive_Lease_Token := No_Lease_Token;
       Sessions           : Session_Array;
       Resources          : Resource_Array;
    end record;
@@ -201,5 +213,19 @@ package Virtio_GPU_Venus is
      (S       : State;
       Session : Session_Slot;
       Res_Id  : Unsigned_32) return Natural;
+
+   --  Exclusive GPU shielding helpers (0x0A38).
+   procedure Release_Exclusive_If_Owner
+     (S       : in out State;
+      Session : Session_Slot);
+
+   function Other_Active_Sessions
+     (S       : State;
+      Session : Session_Slot) return Natural;
+
+   procedure Grant_Exclusive_Lease
+     (S       : in out State;
+      Session : Session_Slot;
+      Token   : out Exclusive_Lease_Token);
 
 end Virtio_GPU_Venus;

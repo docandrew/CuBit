@@ -1,0 +1,97 @@
+#version 450
+/*
+ * CuBit Models Vulkan Compute — Parallel Per-Head GQA Causal Attention (FP16 KV-Cache)
+ * 1 workgroup per query head (gl_WorkGroupID.x = h), 128 threads per head.
+ * Supports Max_Ctx up to 2048 tokens using online numerically stable softmax
+ * (zero large scratch buffer required!).
+ */
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) buffer ActBuf { float act[]; };
+layout(set = 0, binding = 1) buffer KVBuf { uint kv_packed[]; };
+layout(set = 0, binding = 2) readonly buffer NormSlab { uint norm_words[]; };
+layout(set = 0, binding = 3) buffer OutBuf { uint out_u32[]; };
+
+layout(push_constant) uniform PC {
+    uint q_off;
+    uint out_off;
+    uint kv_layer_k_u32; /* uint32 base of K_Cache[layer, 0, 0] */
+    uint kv_layer_v_u32; /* uint32 base of V_Cache[layer, 0, 0] */
+    uint pos;            /* attend t in 0 .. pos inclusive */
+    uint kv_dim;         /* KV dim in floats (always even) */
+    uint head_cfg;       /* bits 0..11: head_size, 12..23: kv_mul */
+    uint inv_sqrt_bits;
+} pc;
+
+shared float s_scores[2048];
+shared float s_red[128];
+
+void main() {
+    uint h         = gl_WorkGroupID.x;
+    uint tid       = gl_LocalInvocationID.x;
+    uint head_size = pc.head_cfg & 0xFFFu;
+    uint kv_mul    = (pc.head_cfg >> 12) & 0xFFFu;
+    uint kv_h      = h / kv_mul;
+    uint kv_stride = pc.kv_dim >> 1;      /* uint32 stride per token */
+    uint half_h    = head_size >> 1;      /* uint32 pairs per head */
+    uint q_base    = pc.q_off + h * head_size;
+    uint kv_h_u32  = kv_h * half_h;
+    float inv_sq   = uintBitsToFloat(pc.inv_sqrt_bits);
+    uint seq_len   = pc.pos + 1u;
+
+    /* Pass 1: compute Q * K[t] scores for t in 0 .. pos */
+    float local_max = -1.0e30;
+    for (uint t = tid; t < seq_len; t += 128u) {
+        uint k_u32 = pc.kv_layer_k_u32 + t * kv_stride + kv_h_u32;
+        float dot_val = 0.0;
+        for (uint p = 0u; p < half_h; ++p) {
+            vec2 kp = unpackHalf2x16(kv_packed[k_u32 + p]);
+            dot_val += act[q_base + p * 2u] * kp.x + act[q_base + p * 2u + 1u] * kp.y;
+        }
+        float sc = dot_val * inv_sq;
+        s_scores[t] = sc;
+        local_max = max(local_max, sc);
+    }
+
+    s_red[tid] = local_max;
+    barrier();
+    for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) s_red[tid] = max(s_red[tid], s_red[tid + stride]);
+        barrier();
+    }
+    float max_val = s_red[0];
+
+    /* Pass 2: exp(score - max_val) and sum */
+    float local_sum = 0.0;
+    for (uint t = tid; t < seq_len; t += 128u) {
+        float w = exp(s_scores[t] - max_val);
+        s_scores[t] = w;
+        local_sum += w;
+    }
+
+    s_red[tid] = local_sum;
+    barrier();
+    for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) s_red[tid] += s_red[tid + stride];
+        barrier();
+    }
+    float inv_sum = (s_red[0] > 0.0) ? (1.0 / s_red[0]) : 0.0;
+
+    for (uint t = tid; t < seq_len; t += 128u) {
+        s_scores[t] *= inv_sum;
+    }
+    barrier();
+
+    /* Pass 3: weighted sum over V[t] (1 thread per element pair) */
+    uint out_base = pc.out_off + h * head_size;
+    for (uint p = tid; p < half_h; p += 128u) {
+        vec2 acc = vec2(0.0);
+        for (uint t = 0u; t < seq_len; ++t) {
+            float w = s_scores[t];
+            uint v_u32 = pc.kv_layer_v_u32 + t * kv_stride + kv_h_u32 + p;
+            acc += w * unpackHalf2x16(kv_packed[v_u32]);
+        }
+        act[out_base + p * 2u]      = acc.x;
+        act[out_base + p * 2u + 1u] = acc.y;
+    }
+}

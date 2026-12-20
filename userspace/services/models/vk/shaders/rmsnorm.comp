@@ -1,0 +1,57 @@
+#version 450
+/*
+ * CuBit Models Vulkan Compute — RMSNorm (single workgroup, 256 threads)
+ * out[i] = x[i] * inversesqrt(mean(x^2) + eps) * weight[i]
+ */
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) buffer ActBuf { float act[]; };
+layout(set = 0, binding = 1) buffer KVBuf { uint kv_packed[]; };
+layout(set = 0, binding = 2) readonly buffer NormSlab { uint norm_words[]; };
+layout(set = 0, binding = 3) buffer OutBuf { uint out_u32[]; };
+
+layout(push_constant) uniform PC {
+    uint x_off;
+    uint out_off;
+    uint w_byte_off;
+    uint dim;
+    uint eps_bits;
+    uint is_f16;
+    uint pad0;
+    uint pad1;
+} pc;
+
+shared float s_ss[256];
+
+float read_norm_w(uint i) {
+    if (pc.is_f16 == 0u) {
+        return uintBitsToFloat(norm_words[(pc.w_byte_off >> 2) + i]);
+    }
+    uint boff = pc.w_byte_off + i * 2u;
+    uint w = norm_words[boff >> 2];
+    uint u16 = (w >> ((boff & 2u) * 8u)) & 0xFFFFu;
+    return unpackHalf2x16(u16).x;
+}
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    float ss = 0.0;
+    for (uint i = tid; i < pc.dim; i += 256u) {
+        float v = act[pc.x_off + i];
+        ss += v * v;
+    }
+    s_ss[tid] = ss;
+    barrier();
+
+    for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) {
+            s_ss[tid] += s_ss[tid + stride];
+        }
+        barrier();
+    }
+
+    float inv_rms = inversesqrt(s_ss[0] / float(pc.dim) + uintBitsToFloat(pc.eps_bits));
+    for (uint i = tid; i < pc.dim; i += 256u) {
+        act[pc.out_off + i] = act[pc.x_off + i] * inv_rms * read_norm_w(i);
+    }
+}

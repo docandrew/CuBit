@@ -1,0 +1,13 @@
+# Live models.svc Vulkan GPU compute + Exclusive GPU Shielding integration profile:
+# grants models.svc an approved VirtIO-GPU Mesa Venus render session alongside
+# ccl-console.app so the headless test verifies real Vulkan 1.1 compute inference,
+# CPU fallback safety, and driver-enforced Exclusive GPU Shielding (0x0A38) +
+# LeftoverLocals LDS/VRAM scrub.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "clock.svc")
+  (start "models.svc" (render approve-declared))
+  (start "display.svc")
+  (start "desktop.svc")
+  (start "ccl-console.app")
+)

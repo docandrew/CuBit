@@ -1,0 +1,69 @@
+#version 450
+/*
+ * CuBit Models Vulkan Compute — RoPE (Standard & NeoX) + FP16 KV-Cache Store
+ * Dispatched with 1 workgroup per head (gl_WorkGroupID.x = h, up to n_heads),
+ * local_size_x = 128, so every head's RoPE pairs and FP16 KV packing stay
+ * 100% within one workgroup (supports any even head_size up to 256).
+ */
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) buffer ActBuf { float act[]; };
+layout(set = 0, binding = 1) buffer KVBuf { uint kv_packed[]; };
+layout(set = 0, binding = 2) readonly buffer NormSlab { uint norm_words[]; };
+layout(set = 0, binding = 3) buffer OutBuf { uint out_u32[]; };
+
+layout(push_constant) uniform PC {
+    uint q_off;
+    uint k_off;
+    uint v_off;
+    uint rope_cos_off;
+    uint rope_sin_off;
+    uint kv_cache_k_u32; /* uint32 offset into kv_packed for K_Cache[layer, pos, 0] */
+    uint kv_cache_v_u32; /* uint32 offset into kv_packed for V_Cache[layer, pos, 0] */
+    uint packed_dims;    /* bits 0..11: n_heads, 12..23: n_kv_heads, 24..30: half_head, 31: use_neox */
+} pc;
+
+void main() {
+    uint h          = gl_WorkGroupID.x;
+    uint p          = gl_LocalInvocationID.x;
+    uint n_heads    = pc.packed_dims & 0xFFFu;
+    uint n_kv_heads = (pc.packed_dims >> 12) & 0xFFFu;
+    uint half_head  = (pc.packed_dims >> 24) & 0x7Fu;
+    uint use_neox   = (pc.packed_dims >> 31) & 1u;
+    uint head_size  = half_head * 2u;
+
+    if (h < n_heads && p < half_head) {
+        float c = act[pc.rope_cos_off + p];
+        float s = act[pc.rope_sin_off + p];
+        uint q_base = pc.q_off + h * head_size;
+        uint i0 = q_base + ((use_neox != 0u) ? p : (p * 2u));
+        uint i1 = (use_neox != 0u) ? (i0 + half_head) : (i0 + 1u);
+        float q0 = act[i0];
+        float q1 = act[i1];
+        act[i0] = q0 * c - q1 * s;
+        act[i1] = q0 * s + q1 * c;
+    }
+
+    if (h < n_kv_heads && p < half_head) {
+        float c = act[pc.rope_cos_off + p];
+        float s = act[pc.rope_sin_off + p];
+        uint k_base = pc.k_off + h * head_size;
+        uint i0 = k_base + ((use_neox != 0u) ? p : (p * 2u));
+        uint i1 = (use_neox != 0u) ? (i0 + half_head) : (i0 + 1u);
+        float k0 = act[i0];
+        float k1 = act[i1];
+        act[i0] = k0 * c - k1 * s;
+        act[i1] = k0 * s + k1 * c;
+    }
+
+    barrier();
+
+    if (h < n_kv_heads && p < half_head) {
+        uint elem  = h * head_size + p * 2u;
+        uint kv_id = h * half_head + p;
+        vec2 kv_k  = vec2(act[pc.k_off + elem], act[pc.k_off + elem + 1u]);
+        vec2 kv_v  = vec2(act[pc.v_off + elem], act[pc.v_off + elem + 1u]);
+        kv_packed[pc.kv_cache_k_u32 + kv_id] = packHalf2x16(kv_k);
+        kv_packed[pc.kv_cache_v_u32 + kv_id] = packHalf2x16(kv_v);
+    }
+}
