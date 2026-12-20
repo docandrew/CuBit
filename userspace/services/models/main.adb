@@ -146,6 +146,8 @@ procedure Main is
       Ext_Tok        : Tok.BPE_Tokenizer;
       Ext_Sess       : TC.Runtime_Session;
       Ext_Sess_Owner : DI.Domain_Identity := DI.No_Domain;
+      Ext_Prompt_Ids : Tok.Int_Array (0 .. 2047) := [others => 0];
+      Ext_Token_Ids  : TC.Token_Id_Array (0 .. 2047) := [others => 0];
    end record;
 
    type Service_State_Access is access Service_State;
@@ -236,7 +238,9 @@ procedure Main is
 
    function Ext_GGUF_Ram_MiB (State : Service_State) return Models.MiB_Count is
      (if State.Ext_Loaded
-      then Models.MiB_Count (Natural'Max (1, State.Ext_GGUF.Byte_Len / (1024 * 1024)))
+      then Models.MiB_Count
+        (Natural'Max (1, State.Ext_GGUF.Byte_Len / (1024 * 1024))
+         + Natural (TC.Session_Ram_MiB (State.Ext_Model)))
       else 1);
 
    function Active_Spam_Label (State : Service_State) return String is
@@ -305,8 +309,8 @@ procedure Main is
             "<|im_start|>user" & ASCII.LF & Raw_Prompt & "<|im_end|>" & ASCII.LF &
             "<|im_start|>assistant" & ASCII.LF
          else Raw_Prompt);
-      Prompt_Ids : Tok.Int_Array (0 .. 191);
       P_Count    : Natural := 0;
+      Max_Gen    : Natural := Max_New;
       Buf_Len    : Natural := 0;
       Next_Tok   : Natural := 0;
       Pos        : Natural := 0;
@@ -327,30 +331,34 @@ procedure Main is
          State.Ext_Sess_Owner := DI.No_Domain;
       end if;
 
-      Tok.Encode (State.Ext_Tok, Prompt_S, Prompt_Ids, P_Count);
+      Tok.Encode (State.Ext_Tok, Prompt_S, State.Ext_Prompt_Ids, P_Count);
       if P_Count = 0 then
-         Prompt_Ids (0) := State.Ext_Model.BOS_Id;
+         State.Ext_Prompt_Ids (0) := State.Ext_Model.BOS_Id;
          P_Count := 1;
       end if;
-      if P_Count + Max_New >= State.Ext_Model.Max_Ctx then
-         P_Count := State.Ext_Model.Max_Ctx - Max_New - 1;
+      if Max_Gen >= State.Ext_Model.Max_Ctx then
+         Max_Gen := (if State.Ext_Model.Max_Ctx > 1 then State.Ext_Model.Max_Ctx - 1 else 1);
       end if;
+      if P_Count + Max_Gen >= State.Ext_Model.Max_Ctx then
+         P_Count := Natural'Max (1, State.Ext_Model.Max_Ctx - Max_Gen - 1);
+      end if;
+      for I in 0 .. P_Count - 1 loop
+         State.Ext_Token_Ids (I) := State.Ext_Prompt_Ids (I);
+      end loop;
 
       T0 := CuBit.Monotonic.Milliseconds;
       Cubit_MatVec_Pool.Begin_Burst;
 
-      for I in 0 .. P_Count - 1 loop
-         TC.Forward_Token
-           (Model          => State.Ext_Model,
-            Sess           => State.Ext_Sess,
-            Token          => Prompt_Ids (I),
-            Pos            => I,
-            Compute_Logits => (I = P_Count - 1));
-      end loop;
+      TC.Forward_Tokens
+        (Model               => State.Ext_Model,
+         Sess                => State.Ext_Sess,
+         Tokens              => State.Ext_Token_Ids (0 .. P_Count - 1),
+         Start_Pos           => 0,
+         Compute_Last_Logits => True);
       Next_Tok := TC.Argmax_Logit (State.Ext_Model, State.Ext_Sess);
       Pos      := P_Count;
 
-      for Step in 1 .. Max_New loop
+      for Step in 1 .. Max_Gen loop
          exit when Next_Tok = State.Ext_Model.EOS_Id
            or else (Im_End /= Natural'Last and then Next_Tok = Im_End);
          Gen_Count := Gen_Count + 1;
@@ -363,7 +371,7 @@ procedure Main is
                Out_Text (Out_Text'First + Buf_Len - 1) := (if C in ' ' .. '~' then C else ' ');
             end loop;
          end;
-         exit when Step = Max_New or else Pos >= State.Ext_Model.Max_Ctx - 1;
+         exit when Step = Max_Gen or else Pos >= State.Ext_Model.Max_Ctx - 1;
          TC.Forward_Token (State.Ext_Model, State.Ext_Sess, Next_Tok, Pos, True);
          Next_Tok := TC.Argmax_Logit (State.Ext_Model, State.Ext_Sess);
          Pos      := Pos + 1;
@@ -535,7 +543,6 @@ procedure Main is
             K       : constant Positive := Recipe.Variant_Count;
             Choices : TC.Token_Id_Array (0 .. K - 1);
             Probs   : TC.Float_Array (0 .. K - 1);
-            P_Ids   : Tok.Int_Array (0 .. 191);
             P_Cnt   : Natural := 0;
             T0, T1  : Unsigned_64;
             Best_I  : Natural := 0;
@@ -558,20 +565,26 @@ procedure Main is
                end;
             end loop;
 
-            Tok.Encode (State.Ext_Tok, User_Text, P_Ids, P_Cnt);
+            Tok.Encode (State.Ext_Tok, User_Text, State.Ext_Prompt_Ids, P_Cnt);
             if P_Cnt = 0 then
-               P_Ids (0) := State.Ext_Model.BOS_Id;
+               State.Ext_Prompt_Ids (0) := State.Ext_Model.BOS_Id;
                P_Cnt := 1;
             end if;
             if P_Cnt >= State.Ext_Model.Max_Ctx then
-               P_Cnt := State.Ext_Model.Max_Ctx - 1;
+               P_Cnt := Natural'Max (1, State.Ext_Model.Max_Ctx - 1);
             end if;
+            for I in 0 .. P_Cnt - 1 loop
+               State.Ext_Token_Ids (I) := State.Ext_Prompt_Ids (I);
+            end loop;
 
             T0 := CuBit.Monotonic.Milliseconds;
             Cubit_MatVec_Pool.Begin_Burst;
-            for I in 0 .. P_Cnt - 1 loop
-               TC.Forward_Token (State.Ext_Model, State.Ext_Sess, P_Ids (I), I, False);
-            end loop;
+            TC.Forward_Tokens
+              (Model               => State.Ext_Model,
+               Sess                => State.Ext_Sess,
+               Tokens              => State.Ext_Token_Ids (0 .. P_Cnt - 1),
+               Start_Pos           => 0,
+               Compute_Last_Logits => False);
             TC.Score_Token_Choices (State.Ext_Model, State.Ext_Sess, Choices, Probs);
             Cubit_MatVec_Pool.End_Burst;
             T1 := CuBit.Monotonic.Milliseconds;
@@ -904,7 +917,7 @@ procedure Main is
                     (Weights_Addr => State.Ext_GGUF.RO_Address,
                      Weights_Len  => State.Ext_GGUF.Byte_Len,
                      Parsed       => State.Ext_GGUF.Parsed.all,
-                     Max_Ctx      => 256,
+                     Max_Ctx      => 2048,
                      Model        => State.Ext_Model,
                      Ok           => Comp_Ok);
                   if not Comp_Ok then
@@ -1822,7 +1835,7 @@ begin
       CuBit.Log.Warning ("models: failed to bind CCL.Objects schemas");
       return;
    end if;
-   Cubit_MatVec_Pool.Init (4);
+   Cubit_MatVec_Pool.Init (0);
    Init_Builtin_Models;
 
    --  1. Initialize multi-role self-describing CCL.IPC.Server (Role 62).

@@ -27,6 +27,7 @@ with Models.Broker;
 with Models.Catalog;
 with Models.Engine_Ada;
 with Models.GGUF;
+with Models.Math;
 with Models.Policy;
 with Models.Quant_Kernels;
 
@@ -36,6 +37,7 @@ procedure Main is
    package Cat renames Models.Catalog;
    package E   renames Models.Engine_Ada;
    package G   renames Models.GGUF;
+   package M   renames Models.Math;
    package P   renames Models.Policy;
    package QK  renames Models.Quant_Kernels;
    use type Ad.Projection_Kind;
@@ -691,7 +693,7 @@ begin
                      X_Approx : constant Float :=
                        (case QK.Activation_Kind_Of (Q) is
                           when QK.Act_F32  => X (C),
-                          when QK.Act_Q8_0 => X_Q8 (C / 32).Scale * Float (X_Q8 (C / 32).Q (C mod 32)),
+                          when QK.Act_Q8_0 => X_Q8 (C / 32).Scale * Float (X_Q8 (C / 32).Q16 (C mod 32)),
                           when QK.Act_Q8_K => X_Q8K (C / 256).Scale * Float (X_Q8K (C / 256).Q16 (C mod 256)));
                   begin
                      Ref_F32 := Ref_F32 + Row_W (C) * X (C);
@@ -715,6 +717,84 @@ begin
 
          Check (All_Fin and then Max_Rel < 1.0e-5,
                 G.GGML_Quant_Type'Image (Q) & " MatVec exact match vs Read_Row (<1e-5)");
+
+         --  Verify Batched MatMat (odd B=5 exercises BOTH 4x2 pair loop and odd tail!)
+         --  across all Rows (Rows=5 exercises BOTH 4-row unroll and 1-row tail!).
+         declare
+            B_Cnt    : constant QK.Batch_Count := 5;
+            BX       : QK.Float_Array (0 .. B_Cnt * Cols - 1);
+            BX_Q8    : QK.Q8_Act_Array (0 .. B_Cnt * (Cols / 32) - 1);
+            BX_Q8K   : QK.Q8K_Act_Array (0 .. B_Cnt * (Cols / 256) - 1);
+            BY       : QK.Float_Array (0 .. B_Cnt * Rows - 1) := [others => 0.0];
+            BM_Ok    : Boolean := True;
+            BM_MaxR  : Float := 0.0;
+         begin
+            for T in 0 .. B_Cnt - 1 loop
+               for C in 0 .. Cols - 1 loop
+                  BX (T * Cols + C) := Float (((C * 37 + T * 19) mod 29) - 14) * 0.13;
+               end loop;
+            end loop;
+            QK.Quantize_Batch_Q8_0 (BX, Cols, B_Cnt, BX_Q8);
+            QK.Quantize_Batch_Q8_K (BX, Cols, B_Cnt, BX_Q8K);
+
+            QK.Compute_MatMat_Range
+              (Data      => Raw_W,
+               Base_Off  => 0,
+               Quant     => Q,
+               Stride    => Stride,
+               Cols      => Cols,
+               Row_First => 0,
+               Row_Last  => Rows - 1,
+               B_Count   => B_Cnt,
+               X_F32     => BX,
+               X_Q8      => BX_Q8,
+               X_Q8K     => BX_Q8K,
+               Y_Stride  => Rows,
+               Y         => BY);
+
+            for T in 0 .. B_Cnt - 1 loop
+               declare
+                  X_Single : QK.Float_Array (0 .. Cols - 1);
+                  Q8_S     : QK.Q8_Act_Array (0 .. Cols / 32 - 1);
+                  Q8K_S    : QK.Q8K_Act_Array (0 .. Cols / 256 - 1);
+                  Y_Ref    : QK.Float_Array (0 .. Rows - 1) := [others => 0.0];
+               begin
+                  for C in 0 .. Cols - 1 loop
+                     X_Single (C) := BX (T * Cols + C);
+                  end loop;
+                  QK.Quantize_Vector_Q8_0 (X_Single, Cols, Q8_S);
+                  QK.Quantize_Vector_Q8_K (X_Single, Cols, Q8K_S);
+                  QK.Compute_MatVec_Range
+                    (Data      => Raw_W,
+                     Base_Off  => 0,
+                     Quant     => Q,
+                     Stride    => Stride,
+                     Cols      => Cols,
+                     Row_First => 0,
+                     Row_Last  => Rows - 1,
+                     X_F32     => X_Single,
+                     X_Q8      => Q8_S,
+                     X_Q8K     => Q8K_S,
+                     Y         => Y_Ref);
+                  for R in 0 .. Rows - 1 loop
+                     declare
+                        Got  : constant Float := BY (T * Rows + R);
+                        Ref  : constant Float := Y_Ref (R);
+                        Rel  : constant Float := abs (Got - Ref) / Float'Max (1.0, abs Ref);
+                     begin
+                        if not Got'Valid or else not Ref'Valid then
+                           BM_Ok := False;
+                        elsif Rel > BM_MaxR then
+                           BM_MaxR := Rel;
+                        end if;
+                     end;
+                  end loop;
+               end;
+            end loop;
+
+            Check (BM_Ok and then BM_MaxR < 1.0e-5,
+                   G.GGML_Quant_Type'Image (Q) & " Batched MatMat (B=5) exact match vs MatVec (<1e-5)");
+         end;
       end Test_One_Quant;
    begin
       for C in 0 .. Cols - 1 loop
@@ -726,6 +806,49 @@ begin
       for Q in G.GGML_Quant_Type loop
          Test_One_Quant (Q);
       end loop;
+
+      --  Suite 6B: SPARK-proved Models.Math F32<->F16 round-trip & Fast_Exp accuracy.
+      declare
+         F16_Vals : constant array (1 .. 7) of Float :=
+           [0.0, 1.0, -1.0, 0.5, -3.25, 1024.0, -65504.0];
+         F16_Ok   : Boolean := True;
+         Exp_Ok   : Boolean := True;
+      begin
+         for V of F16_Vals loop
+            declare
+               RT : constant Float := QK.F16_To_F32 (QK.F32_To_F16 (V));
+            begin
+               if abs (RT - V) > 1.0e-4 * Float'Max (1.0, abs V) then
+                  F16_Ok := False;
+               end if;
+            end;
+         end loop;
+         --  Verify Inf/NaN/overflow finite saturation to +/-65504.0.
+         if QK.F16_To_F32 (16#7C00#) /= 65504.0 or else QK.F16_To_F32 (16#FC00#) /= -65504.0 then
+            F16_Ok := False;
+         end if;
+         if QK.F16_To_F32 (QK.F32_To_F16 (1.0e20)) /= 65504.0
+           or else QK.F16_To_F32 (QK.F32_To_F16 (-1.0e20)) /= -65504.0
+         then
+            F16_Ok := False;
+         end if;
+         Check (F16_Ok, "Models.Math F32<->F16 IEEE-754 round-trip & overflow/NaN clamping");
+
+         for K in -80 .. 80 loop
+            declare
+               XV : constant Float := Float (K) * 0.1;
+               FE : constant Float := M.Fast_Exp (XV);
+               EX : constant Float := M.Exp (XV);
+            begin
+               if not FE'Valid or else not EX'Valid
+                 or else abs (FE - EX) / Float'Max (1.0e-6, abs EX) > 1.0e-4
+               then
+                  Exp_Ok := False;
+               end if;
+            end;
+         end loop;
+         Check (Exp_Ok, "Models.Math Fast_Exp vs Exp accuracy (<1e-4 across [-8, 8])");
+      end;
    end;
 
    ---------------------------------------------------------------------------

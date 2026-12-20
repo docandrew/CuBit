@@ -30,7 +30,7 @@ package Build_Declarations is
    type Checks is (Enabled, Suppressed);
    type Frame_Pointer is (Omitted, Kept);
    type Warnings is (Reported, Suppressed);
-   type Instruction_Set is (AES_NI, ADX, AVX2, AVX512);
+   type Instruction_Set is (AES_NI, ADX, AVX2, X86_64_V3, AVX512);
    type Instruction_Sets is array (Instruction_Set) of Boolean;
    type Ada_Code is record
       Language : Ada_Language := Ada_2012;
@@ -40,6 +40,9 @@ package Build_Declarations is
       Value_Range_Propagation : Boolean := True;
       Warn : Warnings := Reported;
       Instructions : Instruction_Sets := [others => False];
+      Fast_Math : Boolean := False;
+      Unroll_Loops : Boolean := False;
+      Inline_Across_Units : Boolean := False;
    end record;
 
    type Code_Profile is record

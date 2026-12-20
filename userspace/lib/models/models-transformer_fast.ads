@@ -9,12 +9,12 @@
 --
 --  @description
 --  Zero C/C++/OpenMP dependencies. Reads SPARK-verified Models.GGUF buffers:
---    * All 13 standard GGUF quant formats via Ada-generic Models.Quant_Kernels
---    * Pre-resolved layer tensor table + optional QKV biases (Qwen2/2.5)
---    * Supports tied embeddings (output.weight -> token_embd.weight)
---    * Supports both NORM (Llama/SmolLM2) and NEOX (Qwen2/Gemma) RoPE
---    * Persistent Ada worker task pool (1..16 threads) with atomic spin barrier
---    * Full-vocab greedy decode AND ultra-fast constrained-enum LM head scoring
+--    * All 13 standard GGUF quant formats via SPARK-proved Models.Quant_Kernels
+--    * Fused QKV & Gate+Up+SwiGLU dispatches (4 barriers/layer instead of 7)
+--    * Batched prompt prefill (Forward_Tokens, B=16 MatMat GEMM)
+--    * FP16 KV-cache (halves RAM & long-context Attention memory bandwidth)
+--    * Parallel GQA Causal Self-Attention across query heads
+--    * High-water-mark Zeroize_Session including quantized activation buffers
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 with Models.GGUF;
@@ -26,6 +26,8 @@ package Models.Transformer_Fast is
    type Byte_Array_Const_Access is access constant Byte_Array;
    subtype Float_Array        is QK.Float_Array;
    subtype Float_Array_Access is QK.Float_Array_Access;
+   subtype U16_Array          is QK.U16_Array;
+   subtype U16_Array_Access   is QK.U16_Array_Access;
    type Token_Id_Array is array (Natural range <>) of Natural;
 
    Max_Threads : constant := 16;
@@ -79,7 +81,7 @@ package Models.Transformer_Fast is
       Rope_Sin      : Float_Array_Access      := null;
    end record;
 
-   --  Heap-allocated per-domain runtime workspace (KV-cache + scratch + pool).
+   --  Heap-allocated per-domain runtime workspace (FP16 KV-cache + scratch + pool).
    type Runtime_Session is limited private;
 
    --  Compile a SPARK-verified GGUF model for fast inference up to Max_Ctx tokens.
@@ -103,7 +105,7 @@ package Models.Transformer_Fast is
       N_Threads : Thread_Count := 1;
       Sess      : in out Runtime_Session);
 
-   --  Explicitly scrub all KV-cache & activation buffers (for Shielded zones).
+   --  Explicitly scrub all written KV-cache & activation buffers (for Shielded zones).
    procedure Zeroize_Session (Sess : in out Runtime_Session);
 
    --  Shut down worker tasks and release session memory cleanly.
@@ -117,7 +119,17 @@ package Models.Transformer_Fast is
       Pos            : Natural;
       Compute_Logits : Boolean := True);
 
-   --  Return argmax token ID from the last Forward_Token (with Compute_Logits=True).
+   --  Run a batch of prompt tokens starting at Start_Pos using batched MatMat
+   --  prefill (B = 16 micro-batches). Only computes LM-head logits on the last
+   --  token when Compute_Last_Logits is True.
+   procedure Forward_Tokens
+     (Model               : Compiled_Model;
+      Sess                : in out Runtime_Session;
+      Tokens              : Token_Id_Array;
+      Start_Pos           : Natural;
+      Compute_Last_Logits : Boolean := True);
+
+   --  Return argmax token ID from the last Forward_Token/Forward_Tokens.
    function Argmax_Logit
      (Model : Compiled_Model;
       Sess  : Runtime_Session) return Natural;
@@ -133,20 +145,52 @@ package Models.Transformer_Fast is
       Pre => Choices'Length = Probs'Length and then Choices'Length > 0;
 
 private
+   type Job_Kind is
+     (Job_MatVec,
+      Job_QKV,
+      Job_Gate_Up_SwiGLU,
+      Job_Attention,
+      Job_MatMat,
+      Job_QKV_Batch,
+      Job_Gate_Up_SwiGLU_Batch,
+      Job_Attention_Batch);
+
    type Job_Desc is record
-      Weights  : Byte_Array_Const_Access := null;
-      Tensor   : Models.GGUF.Tensor_Info;
-      Row_Step : Natural                 := 0;
-      Cols     : Natural                 := 0;
-      Rows     : Natural                 := 0;
-      X_F32    : Float_Array_Access      := null;
-      X_Q8     : QK.Q8_Act_Access        := null;
-      X_Q8K    : QK.Q8K_Act_Access       := null;
-      Y_Out    : Float_Array_Access      := null;
+      Kind       : Job_Kind                := Job_MatVec;
+      Weights    : Byte_Array_Const_Access := null;
+      Tensor     : Models.GGUF.Tensor_Info;
+      Tensor2    : Models.GGUF.Tensor_Info;
+      Tensor3    : Models.GGUF.Tensor_Info;
+      Row_Step   : Natural                 := 0;
+      Row_Step2  : Natural                 := 0;
+      Row_Step3  : Natural                 := 0;
+      Cols       : Natural                 := 0;
+      Rows       : Natural                 := 0;
+      Rows2      : Natural                 := 0;
+      Rows3      : Natural                 := 0;
+      B_Count    : QK.Batch_Count          := 1;
+      X_F32      : Float_Array_Access      := null;
+      X_Q8       : QK.Q8_Act_Access        := null;
+      X_Q8K      : QK.Q8K_Act_Access       := null;
+      Y_Out      : Float_Array_Access      := null;
+      Y_Out2     : Float_Array_Access      := null;
+      Y_Out3     : Float_Array_Access      := null;
+      --  Attention job parameters
+      K_Cache    : U16_Array_Access        := null;
+      V_Cache    : U16_Array_Access        := null;
+      Att_Buf    : Float_Array_Access      := null;
+      Layer_Base : Natural                 := 0;
+      Start_Pos  : Natural                 := 0;
+      Max_Ctx    : Natural                 := 0;
+      N_Heads    : Natural                 := 1;
+      KV_Dim     : Natural                 := 1;
+      KV_Mul     : Natural                 := 1;
+      Head_Size  : Natural                 := 1;
+      Inv_Sqrt_H : Float                   := 1.0;
    end record;
 
    --  Cache-line padded atomic slot (64 bytes) to eliminate MESI false sharing
-   --  across worker cores during the ~200 MatVec barriers per generated token.
+   --  across worker cores during MatVec/MatMat barriers.
    type Pad_15 is array (1 .. 15) of Unsigned_32;
    type Cache_Line_Atomic is record
       Val : Unsigned_32 := 0 with Atomic;
@@ -170,29 +214,43 @@ private
    type Worker_Pool_Array is array (1 .. Max_Threads - 1) of MatVec_Worker_Access;
 
    type Runtime_Session is limited record
-      Active    : Boolean               := False;
-      N_Threads : Thread_Count          := 1;
-      Dim       : Natural               := 0;
-      KV_Dim    : Natural               := 0;
-      N_Layers  : Natural               := 0;
-      Max_Ctx   : Natural               := 0;
-      Vocab     : Natural               := 0;
-      X         : Float_Array_Access    := null;
-      XB        : Float_Array_Access    := null;
-      XB2       : Float_Array_Access    := null;
-      Q         : Float_Array_Access    := null;
-      K         : Float_Array_Access    := null;
-      V         : Float_Array_Access    := null;
-      HB        : Float_Array_Access    := null;
-      HB2       : Float_Array_Access    := null;
-      Att       : Float_Array_Access    := null;
-      Logits    : Float_Array_Access    := null;
-      K_Cache   : Float_Array_Access    := null;
-      V_Cache   : Float_Array_Access    := null;
-      X_Q8      : QK.Q8_Act_Access      := null;
-      X_Q8K     : QK.Q8K_Act_Access     := null;
-      Ctrl      : Worker_Control_Access := null;
-      Workers   : Worker_Pool_Array     := [others => null];
+      Active         : Boolean               := False;
+      N_Threads      : Thread_Count          := 1;
+      Dim            : Natural               := 0;
+      KV_Dim         : Natural               := 0;
+      N_Layers       : Natural               := 0;
+      N_Heads        : Natural               := 0;
+      Max_Ctx        : Natural               := 0;
+      Vocab          : Natural               := 0;
+      High_Water_Pos : Natural               := 0;
+      --  Single-token scratch (and alias for batch slot 0 / final token)
+      X              : Float_Array_Access    := null;
+      XB             : Float_Array_Access    := null;
+      XB2            : Float_Array_Access    := null;
+      Q              : Float_Array_Access    := null;
+      K              : Float_Array_Access    := null;
+      V              : Float_Array_Access    := null;
+      HB             : Float_Array_Access    := null;
+      HB2            : Float_Array_Access    := null;
+      Att            : Float_Array_Access    := null;  --  N_Heads * Max_Ctx
+      Logits         : Float_Array_Access    := null;
+      --  FP16 KV-cache (halves RAM & bandwidth!)
+      K_Cache        : U16_Array_Access      := null;
+      V_Cache        : U16_Array_Access      := null;
+      --  Quantized activation scratch (sized for Max_MatMat_Batch tokens!)
+      X_Q8           : QK.Q8_Act_Access      := null;
+      X_Q8K          : QK.Q8K_Act_Access     := null;
+      --  Batched prefill scratch (Max_MatMat_Batch * Dim / KV_Dim / Hidden_Dim)
+      BX             : Float_Array_Access    := null;
+      BXB            : Float_Array_Access    := null;
+      BXB2           : Float_Array_Access    := null;
+      BQ             : Float_Array_Access    := null;
+      BK             : Float_Array_Access    := null;
+      BV             : Float_Array_Access    := null;
+      BHB            : Float_Array_Access    := null;
+      BHB2           : Float_Array_Access    := null;
+      Ctrl           : Worker_Control_Access := null;
+      Workers        : Worker_Pool_Array     := [others => null];
    end record;
 
 end Models.Transformer_Fast;

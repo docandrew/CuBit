@@ -1,43 +1,38 @@
 -------------------------------------------------------------------------------
---  CuBit models.svc — Native Multicore CuBit.Threads MatVec Worker Pool
+--  CuBit models.svc — Native Multicore CuBit.Threads Parallel Worker Pool
 --  Copyright (C) 2026 Jon Andrew
 --  SPDX-License-Identifier: GPL-3.0-or-later
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with CuBit.Atomics;
+with CuBit.Barriers;
 with CuBit.Deadlines;
 with CuBit.Futex_Locks;
+with CuBit.System_Facts;
 with CuBit.Threads;
 
 package body Cubit_MatVec_Pool is
 
    type Pad_15 is array (1 .. 15) of Unsigned_32;
    type Cache_Line_Atomic is record
-      Val : Unsigned_32 := 0 with Atomic;
-      Pad : Pad_15      := [others => 0];
+      Val : aliased Unsigned_32 := 0;
+      Pad : Pad_15              := [others => 0];
    end record with Alignment => 64;
-
-   type Job_Desc is record
-      Weights_Addr : System.Address            := System.Null_Address;
-      Weights_Len  : Positive                  := 1;
-      Base_Off     : Natural                   := 0;
-      Quant        : Models.GGUF.GGML_Quant_Type := Models.GGUF.Quant_F32;
-      Stride       : Natural                   := 0;
-      Cols         : Positive                  := 1;
-      Rows         : Positive                  := 1;
-      X_F32        : QK.Float_Array_Access     := null;
-      X_Q8         : QK.Q8_Act_Access          := null;
-      X_Q8K        : QK.Q8K_Act_Access         := null;
-      Y            : QK.Float_Array_Access     := null;
-   end record;
 
    N_Threads   : Positive := 1;
    Initialized : Boolean  := False;
-   In_Burst    : Boolean  := False with Atomic;
-   Cur_Job     : Job_Desc;
+   In_Burst    : aliased Unsigned_32 := 0;
+   Sleeping    : aliased Unsigned_32 := 0;
+   Cur_Job     : TC.Parallel_Job;
    Epoch_CL    : Cache_Line_Atomic;
    Done        : array (1 .. Max_Threads - 1) of Cache_Line_Atomic;
    Wake_Event  : CuBit.Futex_Locks.Event;
+
+   --  During an active generation burst, spin with Pause long enough to bridge
+   --  RMSNorm / RoPE / residual steps (~1-2 ms) without dropping into futex
+   --  sleep, avoiding ~120 kernel wake syscalls per generated token.
+   Burst_Spin_Iters : constant := 250_000;
 
    procedure Worker_Main (Arg : Unsigned_64) is
       Id         : constant Positive := Positive (Arg);
@@ -45,61 +40,50 @@ package body Cubit_MatVec_Pool is
       Cur_Epoch  : Unsigned_32;
       Seen_Wake  : Unsigned_32;
       Ignore_W   : Boolean;
-      pragma Unreferenced (Ignore_W);
-      Chunk      : Natural;
-      My_First   : Natural;
-      My_Last    : Natural;
+      Ignore_Add : Unsigned_32;
+      pragma Unreferenced (Ignore_W, Ignore_Add);
    begin
       loop
-         --  Fast path: short spin during active token generation burst.
-         Cur_Epoch := Epoch_CL.Val;
-         if Cur_Epoch = Last_Epoch and then In_Burst then
-            for Spin in 1 .. 4096 loop
-               Cur_Epoch := Epoch_CL.Val;
-               exit when Cur_Epoch /= Last_Epoch or else not In_Burst;
+         --  Fast path: Acquire-load epoch with Pause during active burst.
+         Cur_Epoch := CuBit.Atomics.Load_Acquire_32 (Epoch_CL.Val'Address);
+         if Cur_Epoch = Last_Epoch
+           and then CuBit.Atomics.Load_32 (In_Burst'Address, CuBit.Atomics.Relaxed) /= 0
+         then
+            for Spin in 1 .. Burst_Spin_Iters loop
+               CuBit.Barriers.Pause;
+               Cur_Epoch := CuBit.Atomics.Load_Acquire_32 (Epoch_CL.Val'Address);
+               exit when Cur_Epoch /= Last_Epoch
+                 or else CuBit.Atomics.Load_32 (In_Burst'Address, CuBit.Atomics.Relaxed) = 0;
             end loop;
          end if;
 
-         --  Idle path: sleep at 0% CPU on CuBit private futex until signaled.
+         --  Idle path: announce sleeping, re-check epoch, park at 0% CPU.
          while Cur_Epoch = Last_Epoch loop
             Seen_Wake := CuBit.Futex_Locks.Current (Wake_Event);
-            Cur_Epoch := Epoch_CL.Val;
-            exit when Cur_Epoch /= Last_Epoch;
+            Ignore_Add := CuBit.Atomics.Fetch_Add_32 (Sleeping'Address, 1, CuBit.Atomics.Seq_Cst);
+            Cur_Epoch := CuBit.Atomics.Load_Acquire_32 (Epoch_CL.Val'Address);
+            if Cur_Epoch /= Last_Epoch then
+               Ignore_Add := CuBit.Atomics.Fetch_Add_32
+                 (Sleeping'Address, Unsigned_32'Last, CuBit.Atomics.Seq_Cst);
+               exit;
+            end if;
             Ignore_W := CuBit.Futex_Locks.Wait
               (Wake_Event, Seen_Wake, CuBit.Deadlines.Forever);
-            Cur_Epoch := Epoch_CL.Val;
+            Ignore_Add := CuBit.Atomics.Fetch_Add_32
+              (Sleeping'Address, Unsigned_32'Last, CuBit.Atomics.Seq_Cst);
+            Cur_Epoch := CuBit.Atomics.Load_Acquire_32 (Epoch_CL.Val'Address);
          end loop;
 
-         Chunk    := (Cur_Job.Rows + N_Threads - 1) / N_Threads;
-         My_First := Id * Chunk;
-         if My_First < Cur_Job.Rows then
-            My_Last := Natural'Min (Cur_Job.Rows - 1, My_First + Chunk - 1);
-            declare
-               Data : Models.Byte_Array (0 .. Cur_Job.Weights_Len - 1)
-                 with Import, Address => Cur_Job.Weights_Addr;
-            begin
-               QK.Compute_MatVec_Range
-                 (Data      => Data,
-                  Base_Off  => Cur_Job.Base_Off,
-                  Quant     => Cur_Job.Quant,
-                  Stride    => Cur_Job.Stride,
-                  Cols      => Cur_Job.Cols,
-                  Row_First => My_First,
-                  Row_Last  => My_Last,
-                  X_F32     => Cur_Job.X_F32.all,
-                  X_Q8      => Cur_Job.X_Q8.all,
-                  X_Q8K     => Cur_Job.X_Q8K.all,
-                  Y         => Cur_Job.Y.all);
-            end;
-         end if;
+         TC.Execute_Job_Slice (Cur_Job, Id, N_Threads);
 
-         Last_Epoch     := Cur_Epoch;
-         Done (Id).Val  := Cur_Epoch;
+         Last_Epoch := Cur_Epoch;
+         CuBit.Atomics.Store_Release_32 (Done (Id).Val'Address, Cur_Epoch);
       end loop;
    end Worker_Main;
 
-   procedure Init (Total_Threads : Positive := 4) is
-      Target  : constant Positive := Positive'Min (Total_Threads, Max_Threads);
+   procedure Init (Total_Threads : Natural := 0) is
+      Desired : Positive;
+      Target  : Positive;
       Started : Boolean;
       Count   : Positive := 1;
    begin
@@ -107,6 +91,24 @@ package body Cubit_MatVec_Pool is
          return;
       end if;
       Initialized := True;
+
+      if Total_Threads > 0 then
+         Desired := Total_Threads;
+      else
+         declare
+            CPUs : constant Unsigned_64 := CuBit.System_Facts.Processor_Count;
+         begin
+            if CPUs >= 1 and then CPUs <= Unsigned_64 (Max_Threads) then
+               Desired := Positive (CPUs);
+            elsif CPUs > Unsigned_64 (Max_Threads) then
+               Desired := Max_Threads;
+            else
+               Desired := 4;
+            end if;
+         end;
+      end if;
+
+      Target := Positive'Min (Desired, Max_Threads);
       for W in 1 .. Target - 1 loop
          CuBit.Threads.Start (Worker_Main'Access, Unsigned_64 (W), Started);
          if Started then
@@ -122,82 +124,39 @@ package body Cubit_MatVec_Pool is
 
    procedure Begin_Burst is
    begin
-      In_Burst := True;
+      CuBit.Atomics.Store_32 (In_Burst'Address, 1, CuBit.Atomics.Release);
    end Begin_Burst;
 
    procedure End_Burst is
    begin
-      In_Burst := False;
+      CuBit.Atomics.Store_32 (In_Burst'Address, 0, CuBit.Atomics.Release);
    end End_Burst;
 
-   procedure Dispatch
-     (Weights_Addr : System.Address;
-      Weights_Len  : Positive;
-      Base_Off     : Natural;
-      Quant        : Models.GGUF.GGML_Quant_Type;
-      Stride       : Natural;
-      Cols         : Positive;
-      Rows         : Positive;
-      X_F32        : QK.Float_Array_Access;
-      X_Q8         : QK.Q8_Act_Access;
-      X_Q8K        : QK.Q8K_Act_Access;
-      Y            : QK.Float_Array_Access)
-   is
-      Data : Models.Byte_Array (0 .. Weights_Len - 1)
-        with Import, Address => Weights_Addr;
+   procedure Dispatch (Job : TC.Parallel_Job) is
    begin
-      if N_Threads = 1 or else Rows < 32 then
-         QK.Compute_MatVec_Range
-           (Data      => Data,
-            Base_Off  => Base_Off,
-            Quant     => Quant,
-            Stride    => Stride,
-            Cols      => Cols,
-            Row_First => 0,
-            Row_Last  => Rows - 1,
-            X_F32     => X_F32.all,
-            X_Q8      => X_Q8.all,
-            X_Q8K     => X_Q8K.all,
-            Y         => Y.all);
+      if N_Threads = 1 then
+         TC.Execute_Job_Slice (Job, 0, 1);
          return;
       end if;
 
       declare
-         Chunk     : constant Natural     := (Rows + N_Threads - 1) / N_Threads;
-         Next_Ep   : constant Unsigned_32 := Epoch_CL.Val + 1;
-         Main_Last : constant Natural     := Natural'Min (Rows - 1, Chunk - 1);
+         Next_Ep : constant Unsigned_32 :=
+           CuBit.Atomics.Load_32 (Epoch_CL.Val'Address, CuBit.Atomics.Relaxed) + 1;
       begin
-         Cur_Job :=
-           (Weights_Addr => Weights_Addr,
-            Weights_Len  => Weights_Len,
-            Base_Off     => Base_Off,
-            Quant        => Quant,
-            Stride       => Stride,
-            Cols         => Cols,
-            Rows         => Rows,
-            X_F32        => X_F32,
-            X_Q8         => X_Q8,
-            X_Q8K        => X_Q8K,
-            Y            => Y);
-         Epoch_CL.Val := Next_Ep;
-         CuBit.Futex_Locks.Signal (Wake_Event);
+         Cur_Job := Job;
+         --  Release-publish Cur_Job & Next_Ep, then wake futex ONLY if any
+         --  worker actually parked (zero syscalls during active bursts!).
+         CuBit.Atomics.Store_Release_32 (Epoch_CL.Val'Address, Next_Ep);
+         CuBit.Atomics.Fence (CuBit.Atomics.Seq_Cst);
+         if CuBit.Atomics.Load_32 (Sleeping'Address, CuBit.Atomics.Acquire) /= 0 then
+            CuBit.Futex_Locks.Signal (Wake_Event);
+         end if;
 
-         QK.Compute_MatVec_Range
-           (Data      => Data,
-            Base_Off  => Base_Off,
-            Quant     => Quant,
-            Stride    => Stride,
-            Cols      => Cols,
-            Row_First => 0,
-            Row_Last  => Main_Last,
-            X_F32     => X_F32.all,
-            X_Q8      => X_Q8.all,
-            X_Q8K     => X_Q8K.all,
-            Y         => Y.all);
+         TC.Execute_Job_Slice (Job, 0, N_Threads);
 
          for W in 1 .. N_Threads - 1 loop
-            while Done (W).Val /= Next_Ep loop
-               null;
+            while CuBit.Atomics.Load_Acquire_32 (Done (W).Val'Address) /= Next_Ep loop
+               CuBit.Barriers.Pause;
             end loop;
          end loop;
       end;
