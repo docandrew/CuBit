@@ -59,6 +59,7 @@
   (artifact "ccl-remote-test" repository "kernel/isodir/boot/ccl-remote-test.app")
   (artifact "devices" repository "kernel/isodir/boot/devices.app")
   (artifact "power-app" repository "kernel/isodir/boot/power.app")
+  (artifact "settings-app" repository "kernel/isodir/boot/settings.app")
   (artifact "zones-app" repository "kernel/isodir/boot/zones.app")
   (artifact "secrets-app" repository "kernel/isodir/boot/secrets.app")
   (artifact "osk" repository "kernel/isodir/boot/osk.app")

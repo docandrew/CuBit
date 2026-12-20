@@ -1163,7 +1163,8 @@ package body CuBit.UI.Widgets is
        label : String;
        tabIndex : Natural;
        selectedIndex : in out Natural;
-       result : out CuBit.UI.Widget_Result)
+       result : out CuBit.UI.Widget_Result;
+       orientation : CuBit.UI.Tab_Orientation := CuBit.UI.Horizontal)
    is
       pc : constant CuBit.UI.Canvas := Parent_Canvas (c, damage);
    begin
@@ -1180,7 +1181,7 @@ package body CuBit.UI.Widgets is
       end if;
       CuBit.UI.Draw_Tab
         (pc, bounds, colors, selectedIndex = tabIndex,
-         result.hot, result.active, label);
+         result.hot, result.active, label, orientation);
    end Tab;
 
    procedure Tab
@@ -1499,4 +1500,129 @@ package body CuBit.UI.Widgets is
          end if;
       end;
    end Text_Field;
+
+   procedure Spinner
+      (c         : CuBit.UI.Canvas;
+       st        : in out CuBit.UI.State.UI_State;
+       controls  : in out CuBit.UI.Controls.Control_Map;
+       baseID    : CuBit.UI.Controls.Control_ID;
+       bounds    : CuBit.UI.Rect;
+       damage    : CuBit.UI.Rect;
+       colors    : CuBit.UI.Theme;
+       valueText : String;
+       step      : out Spinner_Step;
+       canDown   : Boolean := True;
+       canUp     : Boolean := True;
+       enabled   : Boolean := True)
+   is
+      pc      : constant CuBit.UI.Canvas := Parent_Canvas (c, damage);
+      Btn_W   : constant Natural := 22;
+      Val_W   : constant Natural := (if bounds.w > Btn_W + 8 then bounds.w - Btn_W else 0);
+      Up_H    : constant Natural := bounds.h / 2;
+      Down_H  : constant Natural := (if bounds.h > Up_H then bounds.h - Up_H else 0);
+      Val_R   : constant CuBit.UI.Rect := (bounds.x, bounds.y, Val_W, bounds.h);
+      Up_R    : constant CuBit.UI.Rect := (bounds.x + Val_W, bounds.y, Btn_W, Up_H);
+      Down_R  : constant CuBit.UI.Rect := (bounds.x + Val_W, bounds.y + Up_H, Btn_W, Down_H);
+      Up_ID   : constant CuBit.UI.Controls.Control_ID := baseID + 1;
+      Down_ID : constant CuBit.UI.Controls.Control_ID := baseID;
+      Up_Res  : CuBit.UI.Widget_Result := (others => False);
+      Dn_Res  : CuBit.UI.Widget_Result := (others => False);
+      Dark    : constant Boolean := CuBit.UI.Is_Dark_Theme (colors);
+      Btn_Top : constant CuBit.UI.Color := (if Dark then 16#343F4D# else 16#F5F8FB#);
+      Btn_Bot : constant CuBit.UI.Color := (if Dark then 16#262F3A# else 16#DCE3EC#);
+      Btn_Hot : constant CuBit.UI.Color := (if Dark then 16#3E4C5E# else 16#FFFFFF#);
+      Btn_Prs : constant CuBit.UI.Color := (if Dark then 16#202833# else 16#CFD8E3#);
+      Rim_Def : constant CuBit.UI.Color := (if Dark then 16#445264# else 16#ADB8C6#);
+      Hi_Line : constant CuBit.UI.Color := (if Dark then 16#455365# else 16#FFFFFF#);
+
+      procedure Draw_Step_Cap
+        (Box       : CuBit.UI.Rect;
+         Up        : Boolean;
+         Cap_En    : Boolean;
+         Hot       : Boolean;
+         Pressed   : Boolean)
+      is
+         CX  : constant Natural := Box.x + Box.w / 2;
+         CY  : constant Natural := Box.y + Box.h / 2 + (if Pressed then 1 else 0);
+         Ink : constant CuBit.UI.Color := (if Cap_En then colors.text else colors.muted);
+         Rim : constant CuBit.UI.Color := (if Cap_En and then (Hot or else Pressed) then colors.accent else Rim_Def);
+      begin
+         if Box.w < 8 or else Box.h < 7 then
+            return;
+         end if;
+         if not Cap_En then
+            CuBit.UI.Fill_Rect (pc, Box, colors.panel);
+         elsif Pressed then
+            CuBit.UI.Fill_Rect (pc, Box, Btn_Prs);
+         elsif Hot then
+            CuBit.UI.Fill_Vertical_Gradient (pc, Box, Btn_Hot, Btn_Top);
+         else
+            CuBit.UI.Fill_Vertical_Gradient (pc, Box, Btn_Top, Btn_Bot);
+         end if;
+         CuBit.UI.Stroke_Rect (pc, Box, Rim, Rim);
+         if Cap_En and then not Pressed and then Box.w > 2 and then Box.h > 2 then
+            CuBit.UI.Fill_Rect (pc, (Box.x + 1, Box.y + 1, Box.w - 2, 1), Hi_Line);
+         end if;
+         --  Centered 5x3 directional triangle arrow
+         if Up then
+            CuBit.UI.Fill_Rect (pc, (CX, CY - 1, 1, 1), Ink);
+            CuBit.UI.Fill_Rect (pc, (CX - 1, CY, 3, 1), Ink);
+            CuBit.UI.Fill_Rect (pc, (CX - 2, CY + 1, 5, 1), Ink);
+         else
+            CuBit.UI.Fill_Rect (pc, (CX - 2, CY - 1, 5, 1), Ink);
+            CuBit.UI.Fill_Rect (pc, (CX - 1, CY, 3, 1), Ink);
+            CuBit.UI.Fill_Rect (pc, (CX, CY + 1, 1, 1), Ink);
+         end if;
+      end Draw_Step_Cap;
+   begin
+      step := Step_None;
+      if Val_W = 0 or else bounds.h < 14 then
+         return;
+      end if;
+
+      if enabled and then canUp then
+         CuBit.UI.Controls.Add (controls, Up_ID, CuBit.UI.Input_Rect (pc, Up_R), damage);
+         Up_Res := CuBit.UI.State.Button
+           (st, CuBit.UI.Controls.Bounds (controls, Up_ID),
+            CuBit.UI.State.Widget_ID (Up_ID));
+         if Up_Res.activated then
+            CuBit.UI.State.Request_Followup_Render (st);
+            step := Step_Up;
+         end if;
+      end if;
+
+      if enabled and then canDown then
+         CuBit.UI.Controls.Add (controls, Down_ID, CuBit.UI.Input_Rect (pc, Down_R), damage);
+         Dn_Res := CuBit.UI.State.Button
+           (st, CuBit.UI.Controls.Bounds (controls, Down_ID),
+            CuBit.UI.State.Widget_ID (Down_ID));
+         if Dn_Res.activated then
+            CuBit.UI.State.Request_Followup_Render (st);
+            step := Step_Down;
+         end if;
+      end if;
+
+      --  Sunken value readout well
+      CuBit.UI.Draw_Sunken_Box (pc, Val_R, (if enabled then colors.field else colors.panel), colors);
+      declare
+         Text_H : constant Natural := CuBit.UI.UI_Text_Height;
+         TY     : constant Natural := Val_R.y + (if Val_R.h > Text_H then (Val_R.h - Text_H) / 2 else 0);
+         Clip_R : constant CuBit.UI.Rect :=
+           (Val_R.x + 6, Val_R.y + 1,
+            (if Val_R.w > 12 then Val_R.w - 12 else 0),
+            (if Val_R.h > 2 then Val_R.h - 2 else 0));
+      begin
+         if Clip_R.w > 0 and then Clip_R.h > 0 then
+            CuBit.UI.Draw_UI_Text_Transparent
+              (CuBit.UI.With_Clip (pc, Clip_R), Val_R.x + 8, TY, valueText,
+               (if enabled then colors.text else colors.muted));
+         end if;
+      end;
+
+      --  Stacked 3D-beveled up/down stepper buttons
+      Draw_Step_Cap (Up_R, Up => True, Cap_En => enabled and then canUp,
+                     Hot => Up_Res.hot, Pressed => Up_Res.active);
+      Draw_Step_Cap (Down_R, Up => False, Cap_En => enabled and then canDown,
+                     Hot => Dn_Res.hot, Pressed => Dn_Res.active);
+   end Spinner;
 end CuBit.UI.Widgets;

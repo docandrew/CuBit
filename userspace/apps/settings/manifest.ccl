@@ -24,6 +24,7 @@
     (config [File_Right.Read File_Right.Write] "desktop.appearance.v2")
     (config [File_Right.Read File_Right.Write] "desktop.display.scale")
     (config [File_Right.Read File_Right.Write] "desktop.display.scene.")
+    (config [File_Right.Read File_Right.Write] "power.display.")
     (config [File_Right.Read File_Right.Write] "desktop.input.key-repeat")
     (config [File_Right.Read File_Right.Write] "desktop.input.mouse-sensitivity")
     (config [File_Right.Read File_Right.Write] "desktop.input.touchpad-sensitivity")

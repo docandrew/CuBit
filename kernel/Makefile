@@ -3672,7 +3672,7 @@ CCL_WORKSPACE_SAMPLES := $(sort $(wildcard ../userspace/ccl/samples/*.ccl))
 
 # Pure UEFI live image (cubit-boot + hybrid GPT/ISO9660 via xorriso, zero GRUB).
 .PHONY: usb-live-iso run-usb-live
-usb-live-iso: cubit-boot ccl-image ccl-sign ../images/laptop-usb.ccl $(CCL_IMAGE_CATALOG) cubit_kernel $(LAPTOP_LIVE_STAGE1) $(LAPTOP_LIVE_STAGE2) intel-gpu radeon-gpu config-storage teapots calculator lexicon dictionary bible debugger $(LAPTOP_LIVE_RW_DISK) $(DESKTOP_ASSETS)
+usb-live-iso: cubit-boot ccl-image ccl-sign ../images/laptop-usb.ccl $(CCL_IMAGE_CATALOG) cubit_kernel $(LAPTOP_LIVE_STAGE1) $(LAPTOP_LIVE_STAGE2) intel-gpu radeon-gpu config-storage settings-app teapots calculator lexicon dictionary bible debugger $(LAPTOP_LIVE_RW_DISK) $(DESKTOP_ASSETS)
 	$(SIGN_PROGRAMS)
 	CUBIT_SIGNING=$(CUBIT_SIGNING) LADYBIRD_STAGE="$(LADYBIRD_STAGE)" CUBIT_DEV_MTLS_DIR="$(CUBIT_DEV_MTLS_DIR)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)"
 

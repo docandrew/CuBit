@@ -6,7 +6,6 @@
 pragma Ada_2022;
 with CuBit.Settings;
 with Desktop_Async_Worker;
-with Key_Repeat;
 with Startup;
 
 package body Desktop_Config_Sync is
@@ -15,7 +14,8 @@ package body Desktop_Config_Sync is
    use all type CuBit.Settings.Outcome;
 
    Worker_Started : Boolean := False;
-   Step_Index     : Natural range 0 .. 7 := 0;
+   Step_Index     : Natural range 0 .. 10 := 0;
+   Active_Key     : CuBit.Display_Scenes.Scene_Key := CuBit.Display_Scenes.Empty_Scene_Key;
    Scratch        : Snapshot;
    Staged         : Snapshot;
    Staged_Ready   : Boolean := False;
@@ -150,6 +150,71 @@ package body Desktop_Config_Sync is
                   Scratch.Scale := R.Item;
                end if;
             end;
+            Step_Index := 7;
+            More_Work := True;
+
+         when 7 =>
+            declare
+               R   : constant Startup.Settings.Power_Display.Reading :=
+                 Startup.Settings.Power_Display.Read ("policy");
+               Pol : CuBit.Screen_Power.Policy;
+               OK  : Boolean := False;
+            begin
+               if R.Kind = Present then
+                  CuBit.Screen_Power.Decode_Policy (CuBit.Settings.Image (R.Item), Pol, OK);
+                  if OK then
+                     Scratch.Has_Screen_Power := True;
+                     Scratch.Screen_Power := Pol;
+                  end if;
+               end if;
+            end;
+            Step_Index := 8;
+            More_Work := True;
+
+         when 8 =>
+            declare
+               R    : constant Startup.Settings.Power_Display.Reading :=
+                 Startup.Settings.Power_Display.Read ("action");
+               Trig : CuBit.Screen_Power.Trigger_Request;
+               OK   : Boolean := False;
+            begin
+               if R.Kind = Present then
+                  CuBit.Screen_Power.Decode_Trigger (CuBit.Settings.Image (R.Item), Trig, OK);
+                  if OK then
+                     Scratch.Has_Power_Trigger := True;
+                     Scratch.Power_Trigger := Trig;
+                  end if;
+               end if;
+            end;
+            Step_Index := 9;
+            More_Work := True;
+
+         when 9 =>
+            declare
+               package DSc renames CuBit.Display_Scenes;
+               Key_Snap : DSc.Scene_Key;
+            begin
+               AW.Lock;
+               Key_Snap := Active_Key;
+               AW.Unlock;
+               if Key_Snap.Len > 0 then
+                  declare
+                     R     : constant Startup.Settings.Desktop_Display_Scene.Reading :=
+                       Startup.Settings.Desktop_Display_Scene.Read (DSc.Key_Text (Key_Snap));
+                     Sc    : DSc.Scene;
+                     Valid : Boolean := False;
+                  begin
+                     if R.Kind = Present then
+                        DSc.Decode (CuBit.Settings.Image (R.Item), Sc, Valid);
+                        if Valid then
+                           Scratch.Has_Display_Scene := True;
+                           Scratch.Display_Scene_Key := Key_Snap;
+                           Scratch.Display_Scene := Sc;
+                        end if;
+                     end if;
+                  end;
+               end if;
+            end;
             Step_Index := 0;
             AW.Lock;
             Staged := Scratch;
@@ -158,7 +223,7 @@ package body Desktop_Config_Sync is
             AW.Unlock;
             Notify_Main := True;
 
-         when 7 =>
+         when 10 =>
             Step_Index := 0;
       end case;
    end Step_Config_Sync;
@@ -182,6 +247,13 @@ package body Desktop_Config_Sync is
       AW.Set_Ready_Locked (AW.Job_Config_Sync, False);
       AW.Unlock;
    end Stop;
+
+   procedure Set_Active_Scene_Key (Key : CuBit.Display_Scenes.Scene_Key) is
+   begin
+      AW.Lock;
+      Active_Key := Key;
+      AW.Unlock;
+   end Set_Active_Scene_Key;
 
    procedure Request_Poll is
    begin

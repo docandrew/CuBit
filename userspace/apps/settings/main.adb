@@ -33,8 +33,11 @@ with CuBit.UI.App;
 with CuBit.UI.Controls;
 with CuBit.UI.Input;
 with CuBit.UI.State;
+with Desktop_Config_Notify;
 with Desktop_Display_Scale_Settings;
+with CuBit.Display_Layouts;
 with CuBit.Display_Scenes;
+with CuBit.Screen_Power;
 with Key_Repeat;
 with Settings_Model;
 with Settings_View;
@@ -51,7 +54,7 @@ procedure Main is
    package IA  renames CuBit.Interface_Activation;
    package ABI renames CuBit.Kernel_ABI;
    use all type CuBit.Settings.Outcome, CuBit.Settings.Change_Outcome;
-   use type V.Host_Action, SW.Job_Kind, CuBit.UI.App.Open_Result, M.Page_Kind;
+   use type V.Host_Action, SW.Job_Kind, CuBit.UI.App.Open_Result, M.Page_Kind, M.Scale_Preset;
 
    Query_Catalog_Entry      : constant Unsigned_64 := 3;
    Query_Activation_Metrics : constant Unsigned_64 := 4;
@@ -82,6 +85,138 @@ procedure Main is
    begin
       return S (S'First + 1 .. S'Last);
    end Img;
+
+   --  Wake desktop.svc's async config sync immediately after persisting a
+   --  desktop/display/power setting so changes apply in milliseconds rather
+   --  than waiting for desktop.svc's 10-second status poll.
+   procedure Notify_Desktop_Config_Changed is
+      Msg : Message := NULL_MESSAGE;
+      Tag : MessageTag;
+   begin
+      if not H.Valid (Startup.Desktop) then
+         return;
+      end if;
+      Msg.tag :=
+        (label    => Desktop_Config_Notify.Notify_Config_Changed_Label,
+         length   => 0,
+         protocol => 0,
+         ipc      => <>,
+         reserved => 0);
+      Tag := capCall (Startup.Desktop, Msg, Deadline_After (200));
+      pragma Unreferenced (Tag);
+   end Notify_Desktop_Config_Changed;
+
+   procedure Refresh_Live_Display_Layout is
+      package DCN renames Desktop_Config_Notify;
+      package DL  renames CuBit.Display_Layouts;
+      package DS  renames CuBit.Display_Scenes;
+      Msg     : Message := NULL_MESSAGE;
+      Tag     : MessageTag;
+      W       : DCN.Wire_Words;
+      Summary : DCN.Display_Summary;
+      Valid   : Boolean := False;
+      Layout  : DL.Layout;
+      Keys    : DS.Monitor_Key_Array := [others => DS.Unknown_Monitor];
+      Key_Cnt : DS.Scene_Output_Count := 0;
+   begin
+      if not H.Valid (Startup.Desktop) then
+         return;
+      end if;
+
+      Msg.tag :=
+        (label    => DCN.Get_Display_Layout_Label,
+         length   => 1,
+         protocol => 0,
+         ipc      => <>,
+         reserved => 0);
+      Msg.words (0) := DCN.Query_Summary_Selector;
+      Tag := capCall (Startup.Desktop, Msg, Deadline_After (200));
+      if Ending_Of (Tag) /= Call_Answered
+        or else Tag.label /= DCN.Get_Display_Layout_Label
+        or else Tag.length /= 4
+      then
+         return;
+      end if;
+      for K in 0 .. 3 loop
+         W (K) := Msg.words (K);
+      end loop;
+      DCN.Decode_Summary (W, Summary, Valid);
+      if not Valid or else Summary.Active_Count = 0 then
+         return;
+      end if;
+
+      for I in 1 .. Summary.Active_Count loop
+         Msg := NULL_MESSAGE;
+         Msg.tag :=
+           (label    => DCN.Get_Display_Layout_Label,
+            length   => 1,
+            protocol => 0,
+            ipc      => <>,
+            reserved => 0);
+         Msg.words (0) := Unsigned_64 (I);
+         Tag := capCall (Startup.Desktop, Msg, Deadline_After (200));
+         if Ending_Of (Tag) /= Call_Answered
+           or else Tag.label /= DCN.Get_Display_Layout_Label
+           or else Tag.length /= 4
+         then
+            return;
+         end if;
+         for K in 0 .. 3 loop
+            W (K) := Msg.words (K);
+         end loop;
+         declare
+            Item : DCN.Output_Geometry_Snapshot;
+            OK   : Boolean := False;
+         begin
+            DCN.Decode_Output_Geometry (W, Item, OK);
+            if not OK then
+               return;
+            end if;
+            Layout.Count := Layout.Count + 1;
+            Layout.Items (Layout.Count) :=
+              (Display => Item.Display, Geometry => Item.Geometry);
+         end;
+      end loop;
+
+      for I in 1 .. Summary.Connected_Count loop
+         Msg := NULL_MESSAGE;
+         Msg.tag :=
+           (label    => DCN.Get_Display_Layout_Label,
+            length   => 1,
+            protocol => 0,
+            ipc      => <>,
+            reserved => 0);
+         Msg.words (0) := DCN.Query_Key_Base + Unsigned_64 (I);
+         Tag := capCall (Startup.Desktop, Msg, Deadline_After (200));
+         if Ending_Of (Tag) = Call_Answered
+           and then Tag.label = DCN.Get_Display_Layout_Label
+           and then Tag.length = 4
+         then
+            for K in 0 .. 3 loop
+               W (K) := Msg.words (K);
+            end loop;
+            declare
+               MK : DS.Monitor_Key;
+               OK : Boolean := False;
+            begin
+               DCN.Decode_Monitor_Key (W, MK, OK);
+               if OK then
+                  Key_Cnt := Key_Cnt + 1;
+                  Keys (Key_Cnt) := MK;
+               end if;
+            end;
+         end if;
+      end loop;
+
+      M.Set_Live_Display_Layout
+        (M               => View.Model,
+         Layout          => Layout,
+         Primary         => Summary.Primary_Display,
+         Mirror_Active   => Summary.Mirror_Active,
+         Has_Secondary   => Summary.Has_Secondary,
+         Monitor_Keys    => Keys,
+         Connected_Count => Key_Cnt);
+   end Refresh_Live_Display_Layout;
 
    procedure Refresh_Display_Scenes is
       Outcome : CuBit.Settings.Outcome;
@@ -125,6 +260,7 @@ procedure Main is
          end if;
       end;
       Refresh_Display_Scenes;
+      Refresh_Live_Display_Layout;
 
       --  3. Input (desktop.input.*)
       declare
@@ -240,14 +376,35 @@ procedure Main is
          end if;
       end;
 
-      --  5. Power profile (power.profile)
+      --  5. Power profile (power.profile) & Screen Power (desktop.display.power)
       declare
-         P_R : constant Startup.Settings.Power_Profile.Reading :=
+         package SP renames CuBit.Screen_Power;
+         P_R    : constant Startup.Settings.Power_Profile.Reading :=
            Startup.Settings.Power_Profile.Read;
+         Disp_R : constant Startup.Settings.Power_Display.Reading :=
+           Startup.Settings.Power_Display.Read ("policy");
+         Act_R  : constant Startup.Settings.Power_Display.Reading :=
+           Startup.Settings.Power_Display.Read ("action");
+         Pol    : SP.Policy;
+         Trig   : SP.Trigger_Request;
+         OK     : Boolean := False;
       begin
          if P_R.Kind = Present then
             View.Model.Pending_Profile := M.Parse_Profile (CuBit.Settings.Image (P_R.Item));
             View.Model.Applied_Profile := View.Model.Pending_Profile;
+         end if;
+         if Disp_R.Kind = Present then
+            SP.Decode_Policy (CuBit.Settings.Image (Disp_R.Item), Pol, OK);
+            if OK then
+               View.Model.Pending_Screen_Power := Pol;
+               View.Model.Applied_Screen_Power := Pol;
+            end if;
+         end if;
+         if Act_R.Kind = Present then
+            SP.Decode_Trigger (CuBit.Settings.Image (Act_R.Item), Trig, OK);
+            if OK then
+               View.Model.Power_Trigger_Seq := Trig.Sequence;
+            end if;
          end if;
       end;
    end Load_Initial_Settings;
@@ -286,22 +443,66 @@ procedure Main is
             Startup.Settings.Desktop_Appearance_V2.Write (View.Model.Pending_Appearance, Out1);
             if Out1 = Done then
                View.Model.Applied_Appearance := View.Model.Pending_Appearance;
-               M.Set_Status (View.Model, "Appearance saved — Desktop syncing live");
+               Notify_Desktop_Config_Changed;
+               M.Set_Status (View.Model, "Appearance saved -- Desktop syncing live");
             else
                M.Set_Status (View.Model, "Could not save desktop.appearance.v2", Is_Error => True);
             end if;
 
          when M.Page_Display =>
             declare
-               Pref : constant Desktop_Display_Scale_Settings.Preference :=
+               package DS renames CuBit.Display_Scenes;
+               Pref        : constant Desktop_Display_Scale_Settings.Preference :=
                  M.To_Scale_Pref (View.Model.Pending_Scale);
+               Save_Scene  : constant Boolean :=
+                 View.Model.Display_Live_Available
+                 and then View.Model.Active_Scene_Key.Len > 0
+                 and then (M.Arrangement_Dirty (View.Model)
+                           or else View.Model.Pending_Scale /= View.Model.Applied_Scale);
+               Scene_OK    : Boolean := True;
             begin
                Startup.Settings.Desktop_Display_Scale.Write (Pref, Out1);
                if Out1 = Done then
                   View.Model.Applied_Scale := View.Model.Pending_Scale;
-                  M.Set_Status (View.Model, "Display scale saved (" & M.Scale_Label (View.Model.Applied_Scale) & ")");
-               else
+               end if;
+
+               if Save_Scene then
+                  declare
+                     Sc   : constant DS.Scene := M.Build_Pending_Scene (View.Model);
+                     Buf  : DS.Encoded_Buffer;
+                     Last : Natural := 0;
+                  begin
+                     DS.Encode (Sc, Buf, Last);
+                     if Last > 0 then
+                        Startup.Settings.Desktop_Display_Scene.Write
+                          (DS.Key_Text (View.Model.Active_Scene_Key),
+                           CuBit.Settings.To_Text (Buf (1 .. Last)),
+                           Out2);
+                        if Out2 = Done then
+                           View.Model.Applied_Layout  := View.Model.Pending_Layout;
+                           View.Model.Applied_Primary := View.Model.Pending_Primary;
+                           View.Model.Applied_Mirror  := View.Model.Pending_Mirror;
+                           Refresh_Display_Scenes;
+                        else
+                           Scene_OK := False;
+                        end if;
+                     else
+                        Scene_OK := False;
+                     end if;
+                  end;
+               end if;
+
+               if Out1 = Done and then Scene_OK then
+                  Notify_Desktop_Config_Changed;
+                  if Save_Scene then
+                     M.Set_Status (View.Model, "Display arrangement & scale saved -- Desktop syncing live");
+                  else
+                     M.Set_Status (View.Model, "Display scale saved (" & M.Scale_Label (View.Model.Applied_Scale) & ")");
+                  end if;
+               elsif Out1 /= Done then
                   M.Set_Status (View.Model, "Could not save desktop.display.scale", Is_Error => True);
+               else
+                  M.Set_Status (View.Model, "Could not save desktop.display.scene.*", Is_Error => True);
                end if;
             end;
 
@@ -320,7 +521,8 @@ procedure Main is
                Startup.Settings.Desktop_Input_Key_Repeat.Write (KR, Out5);
                if Out1 = Done and then Out2 = Done and then Out3 = Done and then Out4 = Done and then Out5 = Done then
                   View.Model.Applied_Input := View.Model.Pending_Input;
-                  M.Set_Status (View.Model, "Input preferences saved — Desktop syncing live");
+                  Notify_Desktop_Config_Changed;
+                  M.Set_Status (View.Model, "Input preferences saved -- Desktop syncing live");
                else
                   M.Set_Status (View.Model, "Could not save all Input preferences", Is_Error => True);
                end if;
@@ -344,17 +546,40 @@ procedure Main is
             Persist_Region_Settings;
 
          when M.Page_Power =>
-            Startup.Settings.Power_Profile.Write
-              (CuBit.Settings.To_Text (M.Profile_Tag (View.Model.Pending_Profile)), Out1);
-            if Out1 = Done then
-               View.Model.Applied_Profile := View.Model.Pending_Profile;
-            end if;
-            View.Model.Power_Busy := True;
-            SW.Submit ((Kind => SW.Job_Set_Power_Profile, Profile => View.Model.Pending_Profile, others => <>), Accepted);
-            if not Accepted then
-               View.Model.Power_Busy := False;
-               M.Set_Status (View.Model, "Saved power profile to Config");
-            end if;
+            declare
+               package SP renames CuBit.Screen_Power;
+               use type M.Power_Profile;
+               Buf  : SP.Encoded_Buffer;
+               Last : Natural := 0;
+               Out2 : CuBit.Settings.Change_Outcome;
+               Profile_Changed : constant Boolean :=
+                 View.Model.Pending_Profile /= View.Model.Applied_Profile;
+            begin
+               SP.Encode_Policy (View.Model.Pending_Screen_Power, Buf, Last);
+               Startup.Settings.Power_Display.Write
+                 ("policy", CuBit.Settings.To_Text (Buf (1 .. Last)), Out2);
+               if Out2 = Done then
+                  View.Model.Applied_Screen_Power := View.Model.Pending_Screen_Power;
+                  Notify_Desktop_Config_Changed;
+               end if;
+               if Profile_Changed then
+                  Startup.Settings.Power_Profile.Write
+                    (CuBit.Settings.To_Text (M.Profile_Tag (View.Model.Pending_Profile)), Out1);
+                  if Out1 = Done then
+                     View.Model.Applied_Profile := View.Model.Pending_Profile;
+                  end if;
+                  View.Model.Power_Busy := True;
+                  SW.Submit ((Kind => SW.Job_Set_Power_Profile, Profile => View.Model.Pending_Profile, others => <>), Accepted);
+                  if not Accepted then
+                     View.Model.Power_Busy := False;
+                     M.Set_Status (View.Model, "Saved power & display settings to Config");
+                  end if;
+               elsif Out2 = Done then
+                  M.Set_Status (View.Model, "Saved screensaver & DPMS settings (power.display.policy)");
+               else
+                  M.Set_Status (View.Model, "Could not save power.display.policy", Is_Error => True);
+               end if;
+            end;
 
          when M.Page_System | M.Page_Interfaces =>
             null;
@@ -572,7 +797,8 @@ procedure Main is
             Set_Default_Selected_Provider;
          when V.Action_Refresh_Scenes =>
             Refresh_Display_Scenes;
-            M.Set_Status (View.Model, "Refreshed saved display scenes (" & Img (View.Model.Scene_Total) & ")");
+            Refresh_Live_Display_Layout;
+            M.Set_Status (View.Model, "Refreshed live displays & saved scenes (" & Img (View.Model.Scene_Total) & ")");
          when V.Action_Toggle_Scene_Topology =>
             if View.Model.Scene_Selected in 1 .. View.Model.Scene_Total then
                declare
@@ -591,6 +817,13 @@ procedure Main is
                        (DS.Key_Text (Row.Key), CuBit.Settings.To_Text (Buf (1 .. Last)), Out1);
                      if Out1 = Done then
                         View.Model.Scene_Rows (View.Model.Scene_Selected) := Row;
+                        if View.Model.Display_Live_Available
+                          and then DS.Same_Key (Row.Key, View.Model.Active_Scene_Key)
+                        then
+                           View.Model.Pending_Mirror := Row.Scene.Topology = DS.Mirror;
+                           View.Model.Applied_Mirror := View.Model.Pending_Mirror;
+                        end if;
+                        Notify_Desktop_Config_Changed;
                         M.Set_Status
                           (View.Model,
                            "Scene topology set to " &
@@ -618,6 +851,50 @@ procedure Main is
                   end if;
                end;
             end if;
+         when V.Action_Preview_Screensaver | V.Action_Blank_Now | V.Action_Retrain_Displays =>
+            declare
+               package SP renames CuBit.Screen_Power;
+               use type SP.Trigger_Sequence;
+               Kind : constant SP.Trigger_Kind :=
+                 (case Act is
+                    when V.Action_Preview_Screensaver => SP.Trigger_Preview,
+                    when V.Action_Blank_Now           => SP.Trigger_Blank_Now,
+                    when others                       => SP.Trigger_Retrain_Now);
+               Buf  : SP.Encoded_Buffer;
+               Last : Natural := 0;
+               Out1 : CuBit.Settings.Change_Outcome;
+            begin
+               --  On Preview, persist pending screensaver style first so the
+               --  compositor previews the user's selected style immediately.
+               if Act = V.Action_Preview_Screensaver then
+                  SP.Encode_Policy (View.Model.Pending_Screen_Power, Buf, Last);
+                  Startup.Settings.Power_Display.Write
+                    ("policy", CuBit.Settings.To_Text (Buf (1 .. Last)), Out1);
+                  if Out1 = Done then
+                     View.Model.Applied_Screen_Power := View.Model.Pending_Screen_Power;
+                  end if;
+               end if;
+               if View.Model.Power_Trigger_Seq < SP.Trigger_Sequence'Last then
+                  View.Model.Power_Trigger_Seq := View.Model.Power_Trigger_Seq + 1;
+               else
+                  View.Model.Power_Trigger_Seq := 1;
+               end if;
+               SP.Encode_Trigger
+                 ((Sequence => View.Model.Power_Trigger_Seq, Kind => Kind), Buf, Last);
+               Startup.Settings.Power_Display.Write
+                 ("action", CuBit.Settings.To_Text (Buf (1 .. Last)), Out1);
+               if Out1 = Done then
+                  Notify_Desktop_Config_Changed;
+                  M.Set_Status
+                    (View.Model,
+                     (case Act is
+                        when V.Action_Preview_Screensaver => "Requested screensaver preview",
+                        when V.Action_Blank_Now           => "Requested immediate screen blank (DPMS)",
+                        when others                       => "Requested display link retrain"));
+               else
+                  M.Set_Status (View.Model, "Could not send display power action", Is_Error => True);
+               end if;
+            end;
       end case;
    end Dispatch_Action;
 

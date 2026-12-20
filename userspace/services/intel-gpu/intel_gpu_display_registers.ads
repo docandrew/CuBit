@@ -253,4 +253,18 @@ package Intel_GPU_Display_Registers with SPARK_Mode, Pure is
    --  bits 1:0 latch the last pulse (no detect, short, long).
    Hotplug_Field_Bits : constant := 4;
    Hotplug_Enable_In_Field : constant := 3;
+
+   ---------------------------------------------------------------------------
+   --  PCH eDP panel power & backlight PWM control (ICP/TGP/ADP south display,
+   --  Linux i915 intel_pps_regs.h & intel_backlight_regs.h).
+   --  Clearing only PP_Backlight_Enable and BXT_BLC_PWM_Enable blanks the LCD
+   --  backlight cleanly while keeping eDP panel power & link training intact
+   --  for instant, flicker-free DPMS wake.
+   ---------------------------------------------------------------------------
+   PCH_PP_STATUS      : constant := 16#C_7200#;
+   PCH_PP_CONTROL     : constant := 16#C_7204#;
+   PP_Backlight_Enable : constant Unsigned_32 := 16#0000_0004#;
+   BXT_BLC_PWM_CTL1   : constant := 16#C_8250#;
+   BXT_BLC_PWM_CTL2   : constant := 16#C_8350#;
+   BXT_BLC_PWM_Enable : constant Unsigned_32 := 16#8000_0000#;
 end Intel_GPU_Display_Registers;

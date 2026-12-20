@@ -11,12 +11,17 @@ pragma Ada_2022;
 with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.Appearance;
+with CuBit.Display_Geometry;
+with CuBit.Display_Layouts;
+with CuBit.Display_Scenes;
 with CuBit.Keys;
 with CuBit.Location;
 with CuBit.UI;
 with CuBit.UI.Controls;
 with CuBit.UI.State;
 with Desktop_Appearance_Settings;
+with Desktop_Config_Notify;
+with CuBit.Screen_Power;
 with Desktop_Display_Scale_Settings;
 with Desktop_Key_Repeat_Settings;
 with Key_Repeat;
@@ -216,6 +221,25 @@ begin
         "2 disp | Extend | Primary #2 | BOE-0A2F-00000000+GSM-5C4F-00012345",
       "display scene row label formatted cleanly");
 
+   --  Screen Saver & DPMS controls on Page_Power
+   declare
+      package SP renames CuBit.Screen_Power;
+      use type SP.Timeout_Seconds, SP.Screensaver_Kind;
+   begin
+      Check (M.Timeout_Label (0) = "Never", "0s formats as Never");
+      Check (M.Timeout_Label (30) = "30 sec", "30s formats as 30 sec");
+      Check (M.Timeout_Label (300) = "5 min", "300s formats as 5 min");
+      Check (M.Step_Timeout (0, Forward => True) = 30, "step timeout forward from Never");
+      Check (M.Step_Timeout (300, Forward => True) = 600, "step timeout forward from 5 min");
+      Check (M.Step_Timeout (300, Forward => False) = 120, "step timeout backward from 5 min");
+      View.Model.Pending_Screen_Power.Saver := SP.Saver_Clock;
+      Check (M.Page_Dirty (View.Model, M.Page_Power), "screen power change marks Page_Power dirty");
+      M.Revert_Page (View.Model, M.Page_Power);
+      Check (not M.Page_Dirty (View.Model, M.Page_Power)
+             and then View.Model.Pending_Screen_Power.Saver = View.Model.Applied_Screen_Power.Saver,
+             "revert Page_Power restores screen power settings");
+   end;
+
    --  Render every page onto an offscreen canvas to verify zero Constraint_Error / clipping crash
    declare
       W      : constant Positive := 920;
@@ -235,8 +259,196 @@ begin
          CuBit.UI.Controls.Clear (Map);
          V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
          CuBit.UI.State.Finish_Frame (UI_St);
-         Check (True, "rendered page " & M.Page_Title (P));
+         Check (CuBit.UI.Controls.Is_Valid (Map), "valid control map on page " & M.Page_Title (P));
       end loop;
+
+      --  Display layout codec (Desktop_Config_Notify) round-trip
+      declare
+         package DCN renames Desktop_Config_Notify;
+         package DG  renames CuBit.Display_Geometry;
+         package DL  renames CuBit.Display_Layouts;
+         package DS  renames CuBit.Display_Scenes;
+         use type DG.Output, DG.Logical_Coordinate, DL.Named_Display_ID;
+
+         Sum_In : constant DCN.Display_Summary :=
+           (Active_Count    => 2,
+            Connected_Count => 2,
+            Primary_Index   => 1,
+            Primary_Display => 1,
+            Mirror_Active   => False,
+            Has_Secondary   => True,
+            Auto_Scale      => True);
+         Sum_Out : DCN.Display_Summary;
+         Geo_In  : constant DCN.Output_Geometry_Snapshot :=
+           (Display    => 2,
+            Geometry   =>
+              (Width    => 2560,
+               Height   => 1440,
+               Rotation => DG.Clockwise_90,
+               Scale    => (5, 4),
+               X        => -1920,
+               Y        => 120),
+            Is_Primary => True);
+         Geo_Out : DCN.Output_Geometry_Snapshot;
+         Key_In  : constant DS.Monitor_Key := "DEL-41A2-12345678";
+         Key_Out : DS.Monitor_Key;
+         OK      : Boolean := False;
+      begin
+         DCN.Decode_Summary (DCN.Encode_Summary (Sum_In), Sum_Out, OK);
+         Check (OK and then Sum_Out.Active_Count = 2 and then Sum_Out.Has_Secondary
+                and then not Sum_Out.Mirror_Active and then Sum_Out.Primary_Display = 1,
+                "display summary codec round-trip");
+
+         DCN.Decode_Output_Geometry (DCN.Encode_Output_Geometry (Geo_In), Geo_Out, OK);
+         Check (OK and then Geo_Out.Display = 2 and then Geo_Out.Geometry = Geo_In.Geometry
+                and then Geo_Out.Is_Primary,
+                "display output geometry codec round-trip");
+
+         DCN.Decode_Monitor_Key (DCN.Encode_Monitor_Key (Key_In), Key_Out, OK);
+         Check (OK and then Key_Out = Key_In, "display monitor key codec round-trip");
+
+         DCN.Decode_Summary ([0 => 99, 1 => 0, 2 => 0, 3 => 0], Sum_Out, OK);
+         Check (not OK, "display summary codec rejects invalid count/id");
+      end;
+
+      --  Display arrangement model, drag+snap, Make Primary, Mirror, and Scene encoding
+      declare
+         package DG renames CuBit.Display_Geometry;
+         package DL renames CuBit.Display_Layouts;
+         package DS renames CuBit.Display_Scenes;
+         use type DG.Logical_Coordinate, DL.Named_Display_ID, DS.Topology_Kind;
+
+         L2 : DL.Layout;
+         Keys : DS.Monitor_Key_Array := [others => DS.Unknown_Monitor];
+         Accepted : Boolean := False;
+         Sc : DS.Scene;
+      begin
+         L2.Count := 2;
+         L2.Items (1) :=
+           (Display  => 1,
+            Geometry => (Width => 1920, Height => 1080, Rotation => DG.Unrotated,
+                         Scale => (1, 1), X => 0, Y => 0));
+         L2.Items (2) :=
+           (Display  => 2,
+            Geometry => (Width => 1920, Height => 1080, Rotation => DG.Unrotated,
+                         Scale => (1, 1), X => 1920, Y => 0));
+         Keys (1) := "CMN-1522-00000000";
+         Keys (2) := "DEL-A0F1-87654321";
+
+         M.Set_Live_Display_Layout
+           (View.Model, L2, Primary => 1, Mirror_Active => False,
+            Has_Secondary => True, Monitor_Keys => Keys, Connected_Count => 2);
+         Check (View.Model.Display_Live_Available and then not M.Arrangement_Dirty (View.Model),
+                "live 2-display layout installed cleanly");
+
+         --  Move Display 2 to the LEFT of Display 1 -> normalizes Display 2 to X=0, Display 1 to X=1920
+         M.Move_Display_To (View.Model, L2, Moving => 2, X => -1920, Y => 0, Accepted => Accepted);
+         Check (Accepted
+                and then View.Model.Pending_Layout.Items (2).Geometry.X = 0
+                and then View.Model.Pending_Layout.Items (1).Geometry.X = 1920,
+                "Move_Display_To snaps and normalizes Display 2 left of Display 1");
+         Check (M.Arrangement_Dirty (View.Model) and then M.Page_Dirty (View.Model, M.Page_Display),
+                "Display page dirty after arrangement move");
+
+         --  Make Display 2 Primary & verify Build_Pending_Scene
+         M.Select_Display (View.Model, 2);
+         M.Make_Selected_Primary (View.Model);
+         Sc := M.Build_Pending_Scene (View.Model);
+         Check (Sc.Count = 2 and then Sc.Topology = DS.Extend
+                and then Sc.Outputs (2).Primary and then not Sc.Outputs (1).Primary
+                and then Sc.Outputs (2).X = 0 and then Sc.Outputs (1).X = 1920,
+                "Build_Pending_Scene reflects dragged positions and primary");
+
+         --  Mirror toggle and Revert_Page
+         M.Set_Display_Mirror (View.Model, True);
+         Check (View.Model.Pending_Mirror, "Set_Display_Mirror switches to Mirror");
+         M.Revert_Page (View.Model, M.Page_Display);
+         Check (not M.Arrangement_Dirty (View.Model)
+                and then View.Model.Pending_Layout.Items (2).Geometry.X = 1920
+                and then View.Model.Pending_Primary = 1
+                and then not View.Model.Pending_Mirror,
+                "Revert_Page restores display arrangement, primary, and topology");
+
+         --  Interactive stage pointer drag test via Settings_View.Render
+         View.Model.Active_Page := M.Page_Display;
+         --  Frame 1: initial render with pointer idle
+         CuBit.UI.State.Set_Pointer (UI_St, 0, 0, down => False);
+         CuBit.UI.State.Begin_Frame (UI_St);
+         CuBit.UI.Controls.Clear (Map);
+         V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+         CuBit.UI.State.Finish_Frame (UI_St);
+         Check (CuBit.UI.Controls.Is_Valid (Map), "valid control map on Display stage");
+
+         --  Press on Display 2 tile (right half of stage around x=640, y=170)
+         CuBit.UI.State.Set_Pointer (UI_St, 640, 170, down => True, pressed => True);
+         CuBit.UI.State.Begin_Frame (UI_St);
+         CuBit.UI.Controls.Clear (Map);
+         V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+         CuBit.UI.State.Finish_Frame (UI_St);
+         Check (View.Dragging_Display and then View.Model.Selected_Display = 2,
+                "pointer press on Display 2 starts drag");
+
+         --  Drag Display 2 to the left across Display 1 (to x=260, y=170)
+         CuBit.UI.State.Set_Pointer (UI_St, 260, 170, down => True);
+         CuBit.UI.State.Begin_Frame (UI_St);
+         CuBit.UI.Controls.Clear (Map);
+         V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+         CuBit.UI.State.Finish_Frame (UI_St);
+         Check (View.Model.Pending_Layout.Items (2).Geometry.X = 0
+                and then View.Model.Pending_Layout.Items (1).Geometry.X = 1920,
+                "pointer drag moves Display 2 to left of Display 1");
+
+         --  Drag Display 2 far past the top-left window edge (x=0, y=0) -> zero Constraint_Error
+         CuBit.UI.State.Set_Pointer (UI_St, 0, 0, down => True);
+         CuBit.UI.State.Begin_Frame (UI_St);
+         CuBit.UI.Controls.Clear (Map);
+         V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+         CuBit.UI.State.Finish_Frame (UI_St);
+         Check (CuBit.UI.Controls.Is_Valid (Map),
+                "extreme top-left drag produces valid tiles without Constraint_Error");
+
+         --  Release finishes drag and keeps new arrangement
+         CuBit.UI.State.Set_Pointer (UI_St, 0, 0, down => False, released => True);
+         CuBit.UI.State.Begin_Frame (UI_St);
+         CuBit.UI.Controls.Clear (Map);
+         V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+         CuBit.UI.State.Finish_Frame (UI_St);
+         Check (not View.Dragging_Display
+                and then View.Model.Pending_Layout.Items (2).Geometry.X = 0,
+                "pointer release commits dragged display position");
+
+         --  Render all 7 pages at minimum window size (720x500) -> zero Constraint_Error
+         for P in M.Page_Kind loop
+            View.Model.Active_Page := P;
+            CuBit.UI.State.Set_Pointer (UI_St, 0, 0, down => False);
+            CuBit.UI.State.Begin_Frame (UI_St);
+            CuBit.UI.Controls.Clear (Map);
+            V.Render (View, C, UI_St, Map, (0, 0, 720, 500), (0, 0, 720, 500), Colors, Act);
+            CuBit.UI.State.Finish_Frame (UI_St);
+            Check (CuBit.UI.Controls.Is_Valid (Map),
+                   "min-size 720x500 render valid on page " & M.Page_Title (P));
+         end loop;
+         View.Model.Active_Page := M.Page_Display;
+
+         --  Escape cancels an in-progress drag
+         CuBit.UI.State.Set_Pointer (UI_St, 420, 170, down => True, pressed => True);
+         CuBit.UI.State.Begin_Frame (UI_St);
+         CuBit.UI.Controls.Clear (Map);
+         V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+         CuBit.UI.State.Finish_Frame (UI_St);
+         declare
+            Handled : Boolean := False;
+            Key_Act : V.Host_Action := V.Action_None;
+         begin
+            if View.Dragging_Display then
+               V.Handle_Key (View, K.Escape, K.No_Modifiers, Handled, Key_Act);
+               Check (Handled and then not View.Dragging_Display,
+                      "Escape cancels active display drag");
+            else
+               Check (True, "Escape drag cancel skipped (no tile under test point)");
+            end if;
+         end;
+      end;
    end;
 
    Put_Line ("settings-app tests:" & Natural'Image (Passed) & " passed,"

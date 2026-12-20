@@ -1071,6 +1071,25 @@ package body Intel_GPU_Display_Executor is
    end record;
    Ext          : External_State;
    Ext_User_Off : Boolean := False;
+   Ext_DPMS_Off : Boolean := False;
+   Ext_Saved_Plane_Ctl  : Unsigned_32 := 0;
+   Ext_Saved_Trans_Conf : Unsigned_32 := 0;
+   Ext_Saved_DDI_Func   : Unsigned_32 := 0;
+   Ext_Saved_DDI_Buf    : Unsigned_32 := 0;
+   Ext_Saved_Video_Dip  : Unsigned_32 := 0;
+   Ext_Saved_DPMS_Valid : Boolean     := False;
+
+   --  Primary pipe (Output 0, eDP / firmware primary) DPMS blanking state.
+   --  Turns off PCH eDP backlight enable + PWM enable while keeping PLANE_CTL,
+   --  panel power, and pipe/vblank timing 100% alive so Intel_GPU_Primary_Flip
+   --  never stalls or faults and wake is instant (< 1 ms, zero flicker).
+   Primary_DPMS_Off          : Boolean     := False;
+   Primary_Saved_PP_Ctl      : Unsigned_32 := 0;
+   Primary_Saved_PP_Valid    : Boolean     := False;
+   Primary_Saved_BLC1        : Unsigned_32 := 0;
+   Primary_Saved_BLC1_Valid  : Boolean     := False;
+   Primary_Saved_BLC2        : Unsigned_32 := 0;
+   Primary_Saved_BLC2_Valid  : Boolean     := False;
 
    --  Output 1 independent scanout & cursor backing (published once at boot).
    --  Exact 1920x1080x4 + 1 guard page (2026 pages = 7.91 MiB per buffer,
@@ -1130,11 +1149,13 @@ package body Intel_GPU_Display_Executor is
         (if Flip.Ready
          then (OD.Backend_Ready, OD.Intel_Display, 0, Advertised_W, Advertised_H,
                OD.Millimetres (Monitor_Size.Width_MM), OD.Millimetres (Monitor_Size.Height_MM),
-               OD.Lit, To_Connector (Lit_Connector),
+               (if Primary_DPMS_Off then OD.Connected_Not_Lit else OD.Lit),
+               To_Connector (Lit_Connector),
                OD.Extent (Flip.Width), OD.Extent (Flip.Height))
          else (OD.Detected_Only, OD.Intel_Display, 0, Advertised_W, Advertised_H,
                OD.Millimetres (Monitor_Size.Width_MM), OD.Millimetres (Monitor_Size.Height_MM),
-               OD.Lit, To_Connector (Lit_Connector)));
+               (if Primary_DPMS_Off then OD.Connected_Not_Lit else OD.Lit),
+               To_Connector (Lit_Connector)));
       --  Output 1: lit external HDMI with independent Pipe B scanout buffers
       --  (Extend mode). In Mirror mode, Pipe B scans out Pipe A directly and
       --  is reported below as Detected_Only + Lit so desktop.svc uses 1 viewport
@@ -1430,6 +1451,110 @@ package body Intel_GPU_Display_Executor is
    Scanout_Bases    : Flip.GGTT_Bases := [others => 0];
    Current_Flip_Idx : Flip.Index := 0;
 
+   procedure Blank_Primary_Display (OK : out Boolean) is
+      W_OK      : Boolean := False;
+      Cur_Val   : Unsigned_32;
+      BL_Status : Boolean := False;
+   begin
+      OK := False;
+      if not Output_Selected or else not Page_Ready then
+         return;
+      end if;
+      if Primary_DPMS_Off then
+         OK := True;
+         return;
+      end if;
+
+      --  Best-effort map of PCH panel & backlight pages (works gracefully even
+      --  during a live driver hot-swap against an older devmgr).
+      if Scan_Register_Base /= 0 and then Display_Owner then
+         if not Intel_GPU_Modeset_Mapping.Ready (MPages.South_Panel) then
+            Log ("intel-gpu: South_Panel page " &
+                 Intel_GPU_Modeset_Mapping.Prepare (Display_Owner, Scan_Register_Base, MPages.South_Panel));
+         end if;
+         if not Intel_GPU_Modeset_Mapping.Ready (MPages.South_Backlight) then
+            Log ("intel-gpu: South_Backlight page " &
+                 Intel_GPU_Modeset_Mapping.Prepare (Display_Owner, Scan_Register_Base, MPages.South_Backlight));
+         end if;
+      end if;
+
+      --  Disable PCH backlight PWM and panel backlight enable if active.
+      --  Keep PLANE_CTL & TRANSCONF alive so primary flips never stall/fault.
+      Primary_Saved_BLC1_Valid := False;
+      Primary_Saved_BLC2_Valid := False;
+      Primary_Saved_PP_Valid   := False;
+      if Intel_GPU_Modeset_Mapping.Ready (MPages.South_Backlight) then
+         Cur_Val := Read_MMIO (R.BXT_BLC_PWM_CTL1);
+         if Cur_Val /= Unsigned_32'Last and then (Cur_Val and R.BXT_BLC_PWM_Enable) /= 0 then
+            Primary_Saved_BLC1       := Cur_Val;
+            Primary_Saved_BLC1_Valid := True;
+            Store (Modeset_Address (MPages.South_Backlight, R.BXT_BLC_PWM_CTL1),
+                   Cur_Val and not R.BXT_BLC_PWM_Enable, W_OK);
+            BL_Status := BL_Status or W_OK;
+         end if;
+         Cur_Val := Read_MMIO (R.BXT_BLC_PWM_CTL2);
+         if Cur_Val /= Unsigned_32'Last and then (Cur_Val and R.BXT_BLC_PWM_Enable) /= 0 then
+            Primary_Saved_BLC2       := Cur_Val;
+            Primary_Saved_BLC2_Valid := True;
+            Store (Modeset_Address (MPages.South_Backlight, R.BXT_BLC_PWM_CTL2),
+                   Cur_Val and not R.BXT_BLC_PWM_Enable, W_OK);
+            BL_Status := BL_Status or W_OK;
+         end if;
+      end if;
+      if Intel_GPU_Modeset_Mapping.Ready (MPages.South_Panel) then
+         Cur_Val := Read_MMIO (R.PCH_PP_CONTROL);
+         if Cur_Val /= Unsigned_32'Last and then (Cur_Val and R.PP_Backlight_Enable) /= 0 then
+            Primary_Saved_PP_Ctl   := Cur_Val;
+            Primary_Saved_PP_Valid := True;
+            Store (Modeset_Address (MPages.South_Panel, R.PCH_PP_CONTROL),
+                   Cur_Val and not R.PP_Backlight_Enable, W_OK);
+            BL_Status := BL_Status or W_OK;
+         end if;
+      end if;
+
+      Primary_DPMS_Off := True;
+      OK := True;
+      Log ("intel-gpu: primary DPMS Power_Off (backlight_off=" &
+           Boolean'Image (BL_Status) & "; plane/vblank alive)");
+   end Blank_Primary_Display;
+
+   procedure Unblank_Primary_Display (OK : out Boolean) is
+      W_OK    : Boolean := False;
+      BL_Rest : Boolean := False;
+   begin
+      OK := False;
+      if not Output_Selected or else not Page_Ready then
+         return;
+      end if;
+
+      --  Restore PCH panel backlight enable and backlight PWM.
+      if Primary_Saved_PP_Valid and then Intel_GPU_Modeset_Mapping.Ready (MPages.South_Panel) then
+         Store (Modeset_Address (MPages.South_Panel, R.PCH_PP_CONTROL),
+                Primary_Saved_PP_Ctl or R.PP_Backlight_Enable, W_OK);
+         BL_Rest := BL_Rest or W_OK;
+         Primary_Saved_PP_Valid := False;
+      end if;
+      if Primary_Saved_BLC1_Valid and then Intel_GPU_Modeset_Mapping.Ready (MPages.South_Backlight) then
+         Store (Modeset_Address (MPages.South_Backlight, R.BXT_BLC_PWM_CTL1),
+                Primary_Saved_BLC1 or R.BXT_BLC_PWM_Enable, W_OK);
+         BL_Rest := BL_Rest or W_OK;
+         Primary_Saved_BLC1_Valid := False;
+      end if;
+      if Primary_Saved_BLC2_Valid and then Intel_GPU_Modeset_Mapping.Ready (MPages.South_Backlight) then
+         Store (Modeset_Address (MPages.South_Backlight, R.BXT_BLC_PWM_CTL2),
+                Primary_Saved_BLC2 or R.BXT_BLC_PWM_Enable, W_OK);
+         BL_Rest := BL_Rest or W_OK;
+         Primary_Saved_BLC2_Valid := False;
+      end if;
+
+      if Primary_DPMS_Off then
+         Primary_DPMS_Off := False;
+         Log ("intel-gpu: primary DPMS Power_On (backlight_on=" &
+              Boolean'Image (BL_Rest) & ")");
+      end if;
+      OK := True;
+   end Unblank_Primary_Display;
+
    function Ext_Display_Address (Offset : Unsigned_32) return Unsigned_64 is
       Page_Off : constant Unsigned_32 := Offset and not Unsigned_32'(Page_Bytes - 1);
       In_Page  : constant Unsigned_32 := Offset mod Page_Bytes;
@@ -1543,7 +1668,7 @@ package body Intel_GPU_Display_Executor is
    procedure Sync_External_Flip (Surface_GGTT : Unsigned_32) is
       OK : Boolean := True;
    begin
-      if Ext.Active and then Ext.Mirrors_Primary and then Surface_GGTT /= 0 then
+      if Ext.Active and then not Ext_DPMS_Off and then Ext.Mirrors_Primary and then Surface_GGTT /= 0 then
          Ext_Write_Pipe (Ext.Pipe, MP.PLANE_SURF, Surface_GGTT, OK);
          if not OK then
             null;
@@ -1556,7 +1681,7 @@ package body Intel_GPU_Display_Executor is
         16#7_0000# + R.Pipe_Stride * Topology.Pipe'Pos (Selection.Pipe);
       OK : Boolean := True;
    begin
-      if not Ext.Active or else not Ext.Cursor_Mirrored or else not Cursor.Ready then
+      if not Ext.Active or else Ext_DPMS_Off or else not Ext.Cursor_Mirrored or else not Cursor.Ready then
          return;
       end if;
       Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.FBC_Control), 0, OK);
@@ -1574,6 +1699,120 @@ package body Intel_GPU_Display_Executor is
       end if;
    end Sync_External_Cursor;
 
+   --  Non-disruptive DPMS standby on active external HDMI (Pipe B): turns off
+   --  plane, transcoder, and DDI transmitter so the monitor enters true DPMS
+   --  standby while keeping Dekel PLL, power wells, and Output 1's catalog/pool
+   --  intact (zero display.svc teardown, zero desktop.svc reopen, instant wake).
+   procedure Blank_External_HDMI_DPMS is
+      DDI_Port : constant R.DDI_Port := PD.DDI_Of (Ext.Port);
+      P_Base   : constant Unsigned_32 := 16#7_0000# + R.Pipe_Stride * Topology.Pipe'Pos (Ext.Pipe);
+      T_Base   : constant Unsigned_32 := R.Transcoder_Base (Ext.Transcoder);
+      OK       : Boolean := True;
+      Done     : Boolean := True;
+      S_Stat   : DDC.Status := DDC.OK;
+   begin
+      if not Ext.Active or else Ext_DPMS_Off or else not R.Is_Type_C (DDI_Port) then
+         return;
+      end if;
+      if Ext_Present_Owed then
+         Answer_Ext_Present (GPU_Status_OK);
+      end if;
+      Ext_Saved_Plane_Ctl  := Read_MMIO (P_Base + MP.PLANE_CTL);
+      Ext_Saved_Trans_Conf := Read_MMIO (P_Base + (R.TRANSCONF - 16#7_0000#));
+      Ext_Saved_DDI_Func   := Read_MMIO (T_Base + R.TRANS_DDI_FUNC_CTL);
+      Ext_Saved_DDI_Buf    := Read_MMIO (R.DDI_Buffer_Control (DDI_Port));
+      Ext_Saved_Video_Dip  := Read_MMIO (T_Base + MP.VIDEO_DIP_CTL);
+      Ext_Saved_DPMS_Valid := True;
+
+      --  1. Disable Pipe B cursor and primary plane, wait 1 vblank.
+      Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.Control), 0, OK);
+      Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.Base), 0, OK);
+      Ext_Write_Pipe (Ext.Pipe, MP.PLANE_CTL, Ext_Saved_Plane_Ctl and not MP.Plane_Enable, OK);
+      Ext_Write_Pipe (Ext.Pipe, MP.PLANE_SURF, Read_MMIO (P_Base + MP.PLANE_SURF), OK);
+      for Wait_I in 1 .. 25 loop
+         Pause_One_Ms;
+      end loop;
+
+      --  2. Disable transcoder, DDI function, DIP infoframes, SCDC, and DDI TX buffer.
+      Ext_Write_Pipe (Ext.Pipe, R.TRANSCONF - 16#7_0000#,
+                      Ext_Saved_Trans_Conf and not R.Transcoder_Enable, OK);
+      Done := Wait_MMIO_Mask (P_Base + (R.TRANSCONF - 16#7_0000#), R.Transcoder_State, False, 100);
+      Ext_Write_Trans (Ext.Transcoder, R.TRANS_DDI_FUNC_CTL,
+                       Ext_Saved_DDI_Func and not R.DDI_Function_Enable, OK);
+      if Ext.Write_SCDC and then Ext.TMDS_Config /= 0 then
+         DDC.Write_Bytes (Pin_Of (DDI_Port), DDC.SCDC, [Unsigned_8 (MP.SCDC_TMDS_Config), 0], S_Stat);
+      end if;
+      Ext_Write_Trans (Ext.Transcoder, MP.VIDEO_DIP_CTL, 0, OK);
+      Ext_Write_DDI_Buf (DDI_Port, Ext_Saved_DDI_Buf and not R.DDI_Buffer_Enable, OK);
+      Done := Wait_MMIO_Mask (R.DDI_Buffer_Control (DDI_Port), R.DDI_Buffer_Idle, True, 20);
+      pragma Unreferenced (OK, Done, S_Stat);
+
+      Ext_DPMS_Off := True;
+      Log ("intel-gpu: external HDMI DPMS Power_Off on " & PD.Port_Name (Ext.Port) &
+           " (TX blanked; Pipe " & FO.Pipe_Name (Ext.Pipe) & " & Output 1 kept attached)");
+   end Blank_External_HDMI_DPMS;
+
+   procedure Unblank_External_HDMI_DPMS (Success : out Boolean) is
+      DDI_Port : constant R.DDI_Port := PD.DDI_Of (Ext.Port);
+      P_Base   : constant Unsigned_32 := 16#7_0000# + R.Pipe_Stride * Topology.Pipe'Pos (Ext.Pipe);
+      W_OK     : Boolean := True;
+      Started  : Boolean := False;
+      S_Stat   : DDC.Status := DDC.OK;
+      Surf     : Unsigned_32;
+   begin
+      Success := False;
+      if not Ext.Active or else not Ext_DPMS_Off or else not Ext_Saved_DPMS_Valid
+        or else not R.Is_Type_C (DDI_Port)
+      then
+         return;
+      end if;
+
+      --  Match Intel Display 13 enable order (same as Light_Up_External_HDMI):
+      --  1. Re-enable Pipe B primary plane & arm current scanout buffer.
+      Surf :=
+        (if Ext.Mirrors_Primary then
+           (if Scanout_Bases (Current_Flip_Idx) /= 0
+            then Scanout_Bases (Current_Flip_Idx) else Selection.Surface)
+         else Ext_Scanout_Bases (Ext_Last_Buf));
+      Ext_Write_Pipe (Ext.Pipe, MP.PLANE_CTL, Ext_Saved_Plane_Ctl or MP.Plane_Enable, W_OK);
+      Ext_Write_Pipe (Ext.Pipe, MP.PLANE_SURF, Surf, W_OK);
+
+      --  2. Re-enable TRANS_DDI_FUNC_CTL and TRANSCONF, wait for transcoder state.
+      Ext_Write_Trans (Ext.Transcoder, R.TRANS_DDI_FUNC_CTL,
+                       Ext_Saved_DDI_Func or R.DDI_Function_Enable, W_OK);
+      Ext_Write_Pipe (Ext.Pipe, R.TRANSCONF - 16#7_0000#,
+                      Ext_Saved_Trans_Conf or R.Transcoder_Enable, W_OK);
+      Started := Wait_MMIO_Mask (P_Base + (R.TRANSCONF - 16#7_0000#), R.Transcoder_State, True, 100);
+      if not Started then
+         Log ("intel-gpu: external HDMI fast DPMS wake failed (TRANSCONF did not start)");
+         return;
+      end if;
+
+      --  3. Re-arm SCDC (if >340 MHz) and enable DDI_BUF_CTL with TC ownership.
+      if Ext.Write_SCDC and then Ext.TMDS_Config /= 0 then
+         DDC.Write_Bytes (Pin_Of (DDI_Port), DDC.SCDC,
+                          [Unsigned_8 (MP.SCDC_TMDS_Config), Ext.TMDS_Config], S_Stat);
+         Pause_One_Ms;
+         Pause_One_Ms;
+      end if;
+      Ext_Write_DDI_Buf
+        (DDI_Port, Ext_Saved_DDI_Buf or R.DDI_Buffer_Enable or R.DDI_Buffer_TC_PHY_Ownership, W_OK);
+      Started := Wait_MMIO_Mask (R.DDI_Buffer_Control (DDI_Port), R.DDI_Buffer_Idle, False, 20);
+      if not Started then
+         Log ("intel-gpu: external HDMI fast DPMS wake failed (DDI_BUF_CTL stayed idle)");
+         return;
+      end if;
+      if Ext_Saved_Video_Dip /= 0 then
+         Ext_Write_Trans (Ext.Transcoder, MP.VIDEO_DIP_CTL, Ext_Saved_Video_Dip, W_OK);
+      end if;
+      pragma Unreferenced (W_OK, S_Stat);
+
+      Ext_DPMS_Off         := False;
+      Ext_Saved_DPMS_Valid := False;
+      Success              := True;
+      Log ("intel-gpu: external HDMI fast DPMS Power_On on " & PD.Port_Name (Ext.Port));
+   end Unblank_External_HDMI_DPMS;
+
    procedure Tear_Down_External_HDMI is
       DDI_Port : constant R.DDI_Port := PD.DDI_Of (Ext.Port);
       TC       : R.TC_Index;
@@ -1584,6 +1823,11 @@ package body Intel_GPU_Display_Executor is
       S_Stat   : DDC.Status := DDC.OK;
       Cur_Val  : Unsigned_32;
    begin
+      Ext_DPMS_Off         := False;
+      Ext_Saved_DPMS_Valid := False;
+      if Ext_Present_Owed then
+         Answer_Ext_Present (GPU_Status_OK);
+      end if;
       if not Ext.Active or else not R.Is_Type_C (DDI_Port) then
          Ext.Active := False;
          return;
@@ -2373,14 +2617,26 @@ package body Intel_GPU_Display_Executor is
                      when OM.Power_Off =>
                         Ext_User_Off := True;
                         if Ext.Active and then Ext.Port = Item then
-                           Tear_Down_External_HDMI;
-                           Bump := True;
+                           Blank_External_HDMI_DPMS;
                         end if;
                         Res.Status     := DP.Success;
                         Res.Connection := OD.Connected_Not_Lit;
                      when OM.Power_On =>
                         Ext_User_Off := False;
-                        if Ext.Active and then Ext.Port = Item and then not Wanted.Value.With_Mode then
+                        if Ext.Active and then Ext.Port = Item and then Ext_DPMS_Off
+                          and then not Wanted.Value.With_Mode
+                        then
+                           Unblank_External_HDMI_DPMS (Lit_OK);
+                           if not Lit_OK then
+                              --  Fast wake failed (e.g. KVM link drop): full retrain fallback.
+                              Tear_Down_External_HDMI;
+                              Light_Up_External_HDMI
+                                (Item, With_Mode => False, Target => Dummy, Success => Lit_OK);
+                              Bump := True;
+                           end if;
+                           Res.Status     := (if Lit_OK then DP.Success else DP.Bad_State);
+                           Res.Connection := (if Lit_OK then OD.Lit else OD.Connected_Not_Lit);
+                        elsif Ext.Active and then Ext.Port = Item and then not Wanted.Value.With_Mode then
                            Res.Status     := DP.Success;
                            Res.Connection := OD.Lit;
                         else
@@ -2769,25 +3025,54 @@ package body Intel_GPU_Display_Executor is
          end;
       elsif Request.tag.label = OP_Set_Power then
          declare
-            use type OM.Power_Action;
-            Wanted : constant OM.Power_Request_Decoding := OM.Decode_Set_Power (OD.GPU_Backend, Wire);
+            use type OM.Power_Action, CuBit.Display_Protocol.Output_Number;
+            Wanted : constant OM.Power_Request_Decoding :=
+              OM.Decode_Set_Power (OD.GPU_Backend, CuBit.Display_Protocol.Without_Output (Routed_Wire));
             Cur    : constant OM.Mode :=
               (if Flip.Width in OD.Extent and then Flip.Height in OD.Extent
                then (OD.Extent (Flip.Width), OD.Extent (Flip.Height))
                else (1, 1));
             Status : DP.Status_Code := DP.Invalid_Request;
+            Conn   : OD.Connection_State :=
+              (if not Flip.Ready then OD.Disconnected
+               elsif Primary_DPMS_Off then OD.Connected_Not_Lit
+               else OD.Lit);
+            Op_OK  : Boolean := False;
          begin
-            if Wanted.Valid then
-               if Wanted.Value.Action = OM.Power_On and then not Wanted.Value.With_Mode and then Flip.Ready then
-                  Status := DP.Success;
-               else
-                  Status := DP.Unsupported;
+            if Output /= 0 then
+               --  External output currently disconnected (e.g., KVM switched
+               --  away while asleep): clear Ext_User_Off on wake so HPD return
+               --  auto-relights it cleanly.
+               if Wanted.Valid then
+                  case Wanted.Value.Action is
+                     when OM.Power_Off =>
+                        Ext_User_Off := True;
+                        Status       := DP.Success;
+                        Conn         := OD.Disconnected;
+                     when OM.Power_On | OM.Power_Retrain | OM.Power_Mirror | OM.Power_Extend =>
+                        Ext_User_Off := False;
+                        Status       := DP.Bad_State;
+                        Conn         := OD.Disconnected;
+                  end case;
                end if;
+            elsif Wanted.Valid then
+               case Wanted.Value.Action is
+                  when OM.Power_Off =>
+                     Blank_Primary_Display (Op_OK);
+                     Status := (if Op_OK then DP.Success else DP.Bad_State);
+                     Conn   := (if Primary_DPMS_Off then OD.Connected_Not_Lit else OD.Lit);
+                  when OM.Power_On | OM.Power_Retrain =>
+                     Unblank_Primary_Display (Op_OK);
+                     Status := (if Op_OK then DP.Success else DP.Bad_State);
+                     Conn   := (if Flip.Ready and then not Primary_DPMS_Off then OD.Lit else OD.Disconnected);
+                  when OM.Power_Mirror | OM.Power_Extend =>
+                     Status := DP.Unsupported;
+               end case;
             end if;
             Result := OM.Encode_Power_Result
               (OD.GPU_Backend,
                (Status     => Status,
-                Connection => (if Flip.Ready then OD.Lit else OD.Disconnected),
+                Connection => Conn,
                 Current    => Cur));
          end;
       elsif Request.tag.label = OP_Watch then
@@ -3164,7 +3449,7 @@ package body Intel_GPU_Display_Executor is
             end if;
             Ext_Claimed := True;
             Ext_Last_Buf := Flip.Index (Item);
-            if not Ext.Active or else Ext_Mirror_Mode then
+            if not Ext.Active or else Ext_DPMS_Off or else Ext_Mirror_Mode then
                --  Monitor temporarily unplugged / KVM switched away or in
                --  hardware mirror mode: buffer is updated & flushed so Pipe B
                --  restores it immediately on replug or switch back to Extend.
@@ -3728,6 +4013,7 @@ package body Intel_GPU_Display_Executor is
       if Display_Process = No_Process or else Sender /= Display_Process or else
         (Request.tag.reserved /= 0 and then
          not (Request.tag.reserved = 1 and then (Ext.Active or else Ext_Claimed) and then Ext_Scanout_Ready) and then
+         not (Request.tag.label = OP_Set_Power and then CuBit.Display_Protocol.Valid_Output (Wire)) and then
          not (Request.tag.label in OP_Identify | OP_List_Mode | OP_Set_Mode | OP_Set_Power and then
               CuBit.Display_Protocol.Valid_Output (Wire) and then
               Route (CuBit.Display_Protocol.Output_Of (Wire)).Found))
@@ -3933,6 +4219,14 @@ package body Intel_GPU_Display_Executor is
       end if;
       if Ext.Active then
          Tear_Down_External_HDMI;
+      end if;
+      if Primary_DPMS_Off then
+         declare
+            Unblank_OK : Boolean := False;
+         begin
+            Unblank_Primary_Display (Unblank_OK);
+            pragma Unreferenced (Unblank_OK);
+         end;
       end if;
       if Output_Selected and then Page_Ready then
          --  Park hardware cursor on the primary pipe so it stops reading

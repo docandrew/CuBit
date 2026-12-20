@@ -915,6 +915,54 @@ begin
                    and then not Zone_Config.Safe_Relative_Subpath ("Shared/")
                    and then not Zone_Config.Safe_Relative_Subpath ("."),
                    "Zone_Config.Safe_Relative_Subpath validates child subpaths strictly");
+
+            declare
+               Owner_Spec : Domain_Spec := Work_Spec_Cfg;
+               Shielded_Owner : Domain_Spec := Work_Spec_Cfg;
+               NoSysRO_Owner  : Domain_Spec := Work_Spec_Cfg;
+               Floor : constant Admin_Auth_Policy :=
+                 (Min_Auth               => Password_Or_PIN,
+                  Require_Local_Presence => False,
+                  Require_Recent_Confirm => False);
+               Cfg_In  : constant DCA.Config_Ceiling_Spec :=
+                 (Domain          => Domain_Identities.From_Word (16#0100_0002#),
+                  Isolated_RW     => True,
+                  Allow_System_RO => True,
+                  Allow_System_RW => True,
+                  Has_Parent      => False,
+                  Parent_Domain   => Domain_Identities.No_Domain);
+               Cfg_Enc : constant DCA.Encoded_Control := DCA.Encode_Config_Ceiling (Cfg_In);
+               Cfg_Out : DCA.Config_Ceiling_Spec;
+               Cfg_OK  : Boolean := False;
+            begin
+               Owner_Spec.Shielded := False;
+               Owner_Spec.Envelope.Storage.Allow_System_RO := True;
+               Owner_Spec.Unlock_Claims :=
+                 (Require_Auth           => True,
+                  Min_Auth               => Password_Or_PIN,
+                  Require_Local_Presence => False,
+                  Require_Recent_Confirm => False);
+               Shielded_Owner := Owner_Spec;
+               Shielded_Owner.Shielded := True;
+               NoSysRO_Owner := Owner_Spec;
+               NoSysRO_Owner.Envelope.Storage.Allow_System_RO := False;
+
+               Check (Can_Write_System_Config (Machine_Owner, Owner_Spec, Floor)
+                      and then Can_Write_System_Config (Admin_User, Owner_Spec, Floor)
+                      and then not Can_Write_System_Config (Standard_User, Owner_Spec, Floor)
+                      and then not Can_Write_System_Config (Autonomous_Agent, Owner_Spec, Floor)
+                      and then not Can_Write_System_Config (Ephemeral_Guest, Owner_Spec, Floor)
+                      and then not Can_Write_System_Config (Machine_Owner, Shielded_Owner, Floor)
+                      and then not Can_Write_System_Config (Machine_Owner, NoSysRO_Owner, Floor),
+                      "Can_Write_System_Config grants scoped System config RW only to non-shielded Owner/Admin zones");
+
+               DCA.Decode_Config_Ceiling (Cfg_Enc.Words, Cfg_Enc.Length, Cfg_Out, Cfg_OK);
+               Check (Cfg_OK
+                      and then Cfg_Out.Allow_System_RW
+                      and then Cfg_Out.Allow_System_RO
+                      and then Cfg_Out.Isolated_RW,
+                      "Domain_Control_ABI.Config_Ceiling round-trips Allow_System_RW");
+            end;
          end;
       end;
    end;

@@ -119,6 +119,8 @@ with CuBit.Display_Capture;
 with CuBit.Display_Layouts;
 with CuBit.Display_Arrangement;
 with CuBit.Display_Scenes;
+with CuBit.Screen_Power;
+with Desktop_Screensaver;
 with CuBit.Desktop_Messages;
 with CuBit.Input;
 with CuBit.Channel_Protocol;
@@ -148,6 +150,7 @@ with Icon_Edge_Choice;
 with Desktop_Wallpaper_Layers;
 with Desktop_Window_Placement;
 with Desktop_Settings;
+with Desktop_Config_Notify;
 with Desktop_Config_Sync;
 with Desktop_Snapshots;
 with Desktop_Locale_Setting;
@@ -268,6 +271,9 @@ procedure main is
    package DL renames CuBit.Display_Layouts;
    package DG renames DL.G;
    package DS renames CuBit.Display_Scenes;
+   package SPW renames CuBit.Screen_Power;
+   use type SPW.Power_Phase, SPW.Output_Power_Command, SPW.Screensaver_Kind,
+            SPW.Monotonic_Millis, SPW.Policy;
    use type DSP.Output_Number, DL.Admission_Status;
    use type DG.Pixel_Edge;
    use type DG.Logical_Coordinate;
@@ -1352,6 +1358,16 @@ procedure main is
    --  a scale in Settings > Displays.
    displayScale : Desktop_Display_Scale_Settings.Preference := Desktop_Display_Scale_Settings.Default;
 
+   --  Declarative screensaver, DPMS screen blanking, and KVM-resilient wake
+   --  state machine (CuBit.Screen_Power, persisted in desktop.display.power).
+   screenPowerPolicy     : SPW.Policy := SPW.Default_Policy;
+   screenPower           : SPW.State;
+   saverFrameDueMs       : Unsigned_64 := 0;
+   saverPlaqueKey        : Unsigned_64 := Unsigned_64'Last;
+   saverLastKind         : SPW.Screensaver_Kind := SPW.Saver_Off;
+   screenPowerBlankedSec : Boolean := False;
+   screenPowerSecOutput  : DSP.Output_Number := 0;
+
    type ScanTable is array (Unsigned_8 range 0 .. 16#39#) of Unsigned_8;
    scancodeNormal : constant ScanTable :=
      [16#02# => Character'Pos ('1'),
@@ -2189,6 +2205,38 @@ procedure main is
                   (if Stored.Kind = Present then " (configured)" else " (default)") & LF);
    end Load_Display_Scale;
 
+   procedure Load_Screen_Power is
+      use all type CuBit.Settings.Outcome;
+      Pol_R  : constant Startup.Settings.Power_Display.Reading :=
+        Startup.Settings.Power_Display.Read ("policy");
+      Trig_R : constant Startup.Settings.Power_Display.Reading :=
+        Startup.Settings.Power_Display.Read ("action");
+      Pol    : SPW.Policy;
+      Trig   : SPW.Trigger_Request;
+      OK     : Boolean := False;
+      Buf    : SPW.Encoded_Buffer;
+      Last   : Natural := 0;
+   begin
+      SPW.Init (screenPower, SPW.Monotonic_Millis (CuBit.Monotonic.Milliseconds));
+      if Pol_R.Kind = Present then
+         SPW.Decode_Policy (CuBit.Settings.Image (Pol_R.Item), Pol, OK);
+         if OK then
+            screenPowerPolicy := Pol;
+         end if;
+      end if;
+      --  Record any persisted trigger sequence so a stale Preview/Blank action
+      --  from before reboot never fires at startup.
+      if Trig_R.Kind = Present then
+         SPW.Decode_Trigger (CuBit.Settings.Image (Trig_R.Item), Trig, OK);
+         if OK then
+            screenPower.Last_Trigger_Seq := Trig.Sequence;
+         end if;
+      end if;
+      SPW.Encode_Policy (screenPowerPolicy, Buf, Last);
+      debugPrint ("desktop: screen power " & Buf (1 .. Last) &
+                  (if Pol_R.Kind = Present then " (configured)" else " (default)") & LF);
+   end Load_Screen_Power;
+
    --  The scale an output starts at: the configured one, or (Auto, or a
    --  configured scale that would leave it less than the arrangement
    --  minimum) the one its size asks for (Desktop_Auto_Scale).
@@ -2208,6 +2256,8 @@ procedure main is
 
    --  The Settings Monitor page's contents (body after callDisplay).
    function monitorInfo return Desktop_Settings.Monitor_Info;
+   function keyForNative (Native : DSP.Output_Number) return DS.Monitor_Key;
+   function currentConnectedSceneKey return DS.Scene_Key;
    procedure refreshSceneSummary;
    --  Settings > Monitor: switch the primary output to the chosen row
    --  (then ask "Keep this display mode?"), and take the answer.
@@ -7104,6 +7154,7 @@ procedure main is
    Layer_Consent_Base      : constant Unsigned_64 := 16#4C59_0E00_0000_0000#;
    Layer_Gatekeeper_Base   : constant Unsigned_64 := 16#4C59_0F00_0000_0000#;
    Layer_Force_Quit_Base   : constant Unsigned_64 := 16#4C59_0F80_0000_0000#;
+   Layer_Screensaver_Base  : constant Unsigned_64 := 16#4C59_0FC0_0000_0000#;
    Layer_Super_Hint_Base   : constant Unsigned_64 := 16#4C59_1000_0000_0000#;
    Layer_Super_Hint_Stride : constant Unsigned_64 := 16#0000_0100_0000_0000#;
 
@@ -7123,6 +7174,7 @@ procedure main is
    agentConsentLayer : Desktop_Layer.Layer;
    gatekeeperLayer   : Desktop_Layer.Layer;
    forceQuitLayer    : Desktop_Layer.Layer;
+   saverPlaqueLayer  : Desktop_Layer.Layer;
    superHintLayers   : array (SK.Command) of Desktop_Layer.Layer;
 
    procedure initDesktopLayers is
@@ -7143,6 +7195,7 @@ procedure main is
       Desktop_Layer.Initialize (agentConsentLayer, Layer_Consent_Base);
       Desktop_Layer.Initialize (gatekeeperLayer, Layer_Gatekeeper_Base);
       Desktop_Layer.Initialize (forceQuitLayer, Layer_Force_Quit_Base);
+      Desktop_Layer.Initialize (saverPlaqueLayer, Layer_Screensaver_Base);
       for Cmd in SK.Command loop
          Desktop_Layer.Initialize
            (superHintLayers (Cmd),
@@ -7244,7 +7297,9 @@ procedure main is
       pixel : Unsigned_32;
       background : Unsigned_32;
    begin
-      if outputDrainRequested or else outputReopenPending or else isEmpty (r) then
+      if outputDrainRequested or else outputReopenPending or else isEmpty (r)
+        or else SPW.Cursor_Hidden (screenPower)
+      then
          return;
       end if;
       --  A hardware cursor plane shows the pointer: frames never contain it.
@@ -7430,7 +7485,11 @@ procedure main is
          uploadedCursor := Asset;
          pointerShapeSent := True;
       end if;
-      Desktop_Pointer_Plane.Move (cursorX, cursorY, requestSequence);
+      if SPW.Cursor_Hidden (screenPower) then
+         Desktop_Pointer_Plane.Move (-1_024, -1_024, requestSequence);
+      else
+         Desktop_Pointer_Plane.Move (cursorX, cursorY, requestSequence);
+      end if;
    end updatePointerPlane;
 
    procedure flushPointerPlane is
@@ -11774,9 +11833,139 @@ procedure main is
       dragMoveSuppressSettingsRedraw := False;
    end drawDesktopShell;
 
+   procedure drawScreensaverScene is
+      Kind    : constant SPW.Screensaver_Kind :=
+        SPW.Effective_Saver (screenPowerPolicy, screenPower.Preview_Active);
+      Bg      : constant Unsigned_32 := Desktop_Screensaver.Background_Color (Kind);
+      Now_M   : constant Unsigned_64 := nowMs;
+      Entered : constant Unsigned_64 := Unsigned_64 (screenPower.Phase_Entered_Ms);
+      Elapsed : constant Unsigned_64 := (if Now_M >= Entered then Now_M - Entered else 0);
+      Scale   : constant DG.UI_Scale := currentLayerScale;
+      Th      : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+
+      procedure Fill_Saver_Rect (X, Y, W, H : Natural; Color : Unsigned_32) is
+      begin
+         fillRect (X, Y, W, H, Color);
+      end Fill_Saver_Rect;
+
+      procedure Render_Stars is new Desktop_Screensaver.Draw_Starfield (Fill_Saver_Rect);
+
+      procedure Render_Viewport (VX, VY, VW, VH : Natural; Is_Primary : Boolean) is
+         PX, PY : Natural := 0;
+         Key    : Unsigned_64 := 0;
+         UC     : CuBit.UI.Canvas;
+         OK     : Boolean := False;
+      begin
+         if VW = 0 or else VH = 0
+           or else VX > Desktop_Screensaver.Screen_Coord'Last
+           or else VY > Desktop_Screensaver.Screen_Coord'Last
+           or else VW > Desktop_Screensaver.Screen_Coord'Last
+           or else VH > Desktop_Screensaver.Screen_Coord'Last
+         then
+            return;
+         end if;
+         case Kind is
+            when SPW.Saver_Off | SPW.Saver_Blank =>
+               null;
+            when SPW.Saver_Starfield =>
+               Render_Stars (Elapsed, VX, VY, VW, VH);
+            when SPW.Saver_Clock =>
+               if not Is_Primary then
+                  return;
+               end if;
+               Desktop_Screensaver.Bounce_Position
+                 (Elapsed, VX, VY, VW, VH,
+                  Desktop_Screensaver.Clock_Plaque_W, Desktop_Screensaver.Clock_Plaque_H,
+                  Speed_X => 36, Speed_Y => 24, Out_X => PX, Out_Y => PY);
+               Key := Shift_Left (Unsigned_64 (Character'Pos (clockText (1))), 24)
+                 or Shift_Left (Unsigned_64 (Character'Pos (clockText (2))), 16)
+                 or Shift_Left (Unsigned_64 (Character'Pos (clockText (4))), 8)
+                 or Unsigned_64 (Character'Pos (clockText (5)));
+               if not Desktop_Layer.Matches
+                    (saverPlaqueLayer, Desktop_Screensaver.Clock_Plaque_W,
+                     Desktop_Screensaver.Clock_Plaque_H, Scale)
+                 or else saverLastKind /= Kind
+                 or else saverPlaqueKey /= Key
+               then
+                  Desktop_Layer.Begin_Draw
+                    (saverPlaqueLayer, Desktop_Screensaver.Clock_Plaque_W,
+                     Desktop_Screensaver.Clock_Plaque_H, Scale, UC, OK);
+                  if OK then
+                     Desktop_Screensaver.Draw_Clock_Plaque (UC, clockText, "CuBit Desktop", Th);
+                     commitLayer (saverPlaqueLayer);
+                     saverLastKind  := Kind;
+                     saverPlaqueKey := Key;
+                  end if;
+               end if;
+               if Desktop_Layer.Ready (saverPlaqueLayer) then
+                  drawLayer (saverPlaqueLayer, PX, PY);
+               end if;
+            when SPW.Saver_Emblem =>
+               if not Is_Primary then
+                  return;
+               end if;
+               Desktop_Screensaver.Bounce_Position
+                 (Elapsed, VX, VY, VW, VH,
+                  Desktop_Screensaver.Emblem_Plaque_W, Desktop_Screensaver.Emblem_Plaque_H,
+                  Speed_X => 48, Speed_Y => 34, Out_X => PX, Out_Y => PY);
+               Key := Elapsed / 4_000;
+               if not Desktop_Layer.Matches
+                    (saverPlaqueLayer, Desktop_Screensaver.Emblem_Plaque_W,
+                     Desktop_Screensaver.Emblem_Plaque_H, Scale)
+                 or else saverLastKind /= Kind
+                 or else saverPlaqueKey /= Key
+               then
+                  Desktop_Layer.Begin_Draw
+                    (saverPlaqueLayer, Desktop_Screensaver.Emblem_Plaque_W,
+                     Desktop_Screensaver.Emblem_Plaque_H, Scale, UC, OK);
+                  if OK then
+                     Desktop_Screensaver.Draw_Emblem_Plaque (UC, Elapsed, Th);
+                     commitLayer (saverPlaqueLayer);
+                     saverLastKind  := Kind;
+                     saverPlaqueKey := Key;
+                  end if;
+               end if;
+               if Desktop_Layer.Ready (saverPlaqueLayer) then
+                  drawLayer (saverPlaqueLayer, PX, PY);
+               end if;
+         end case;
+      end Render_Viewport;
+   begin
+      if fbWidth = 0 or else fbHeight = 0 then
+         return;
+      end if;
+      fillRect (0, 0, fbWidth, fbHeight, Bg);
+      if desktopLayout.Count > 0 then
+         for I in 1 .. desktopLayout.Count loop
+            declare
+               R : constant Rect := logicalBounds (desktopLayout.Items (I).Geometry);
+            begin
+               Render_Viewport (R.x, R.y, R.w, R.h, Is_Primary => (I = Natural (primaryOutput) + 1));
+            end;
+         end loop;
+      else
+         Render_Viewport (0, 0, fbWidth, fbHeight, Is_Primary => True);
+      end if;
+   end drawScreensaverScene;
+
    procedure drawCurrentScene is
       shellVisible : Boolean := False;
    begin
+      if SPW.Should_Render_Black (screenPower) then
+         if Desktop_Layer.Ready (saverPlaqueLayer) then
+            releaseLayer (saverPlaqueLayer);
+         end if;
+         if fbWidth > 0 and then fbHeight > 0 then
+            fillRect (0, 0, fbWidth, fbHeight, 16#0000_0000#);
+         end if;
+         return;
+      elsif SPW.Should_Render_Screensaver (screenPower) then
+         drawScreensaverScene;
+         return;
+      elsif Desktop_Layer.Ready (saverPlaqueLayer) then
+         releaseLayer (saverPlaqueLayer);
+         saverPlaqueKey := Unsigned_64'Last;
+      end if;
       for i in store.Surfaces'Range loop
          if store.Surfaces (i).used and then
             (store.Surfaces (i).flags and SURFACE_FLAG_SHELL) /= 0
@@ -11926,6 +12115,7 @@ procedure main is
          return;
       end if;
       if not nativeScene or else Bootstrap_CPU or else
+        screenPower.Phase /= SPW.Phase_Active or else
         Desktop_Compositor.Full_Output or else not backBufferReady or else
         framePending or else cursorPresentPending or else renderingPending or else
         outputDrainRequested or else outputReopenPending or else shutdownRequested or else
@@ -12579,6 +12769,11 @@ procedure main is
       if shutdownRequested or else outputDrainRequested or else outputReopenPending or else not framePending then
          return;
       end if;
+      if SPW.Should_Pause_Flips (screenPower) then
+         framePending := False;
+         Compositor_Damage.Clear (frameRegions);
+         return;
+      end if;
       framePending := False;
       Compositor_Damage.Clear (frameRegions);
 
@@ -12618,6 +12813,9 @@ procedure main is
          dragPresentedRect := dragPreviewRect;
       end if;
       noteCursorPresented;
+      if SPW.Should_Render_Black (screenPower) and then not screenPower.Hardware_Blanked then
+         SPW.Note_Software_Blank_Painted (screenPower);
+      end if;
       t1 := CuBit.Published_Clock.Milliseconds;
       Compositor_Latency.Drew (latencyLedger, Latency_Draw_Started, CuBit.Monotonic.Microseconds);
 
@@ -16090,6 +16288,109 @@ procedure main is
             else
                replyMsg := CuBit.Desktop_Messages.From_Wire
                  (DP.Encode_Status (DP.Post_Notification, DP.Invalid_Request));
+            end if;
+            ignore := reply (from, replyMsg);
+            return;
+         end;
+      end if;
+      if request.tag.label = Desktop_Config_Notify.Notify_Config_Changed_Label then
+         if CuBit.Handles.Valid (Desktop_Endpoints.Config_Service) then
+            Desktop_Config_Sync.Set_Active_Scene_Key (currentConnectedSceneKey);
+            Desktop_Config_Sync.Request_Poll;
+         end if;
+         replyMsg := NULL_MESSAGE;
+         replyMsg.tag :=
+           (label    => Desktop_Config_Notify.Notify_Config_Changed_Label,
+            length   => 1,
+            protocol => 0,
+            ipc      => <>,
+            reserved => 0);
+         replyMsg.words (0) := DP.Status_Code'Enum_Rep (DP.Success);
+         ignore := reply (from, replyMsg);
+         return;
+      end if;
+      if request.tag.label = Desktop_Config_Notify.Get_Display_Layout_Label then
+         declare
+            package DCN renames Desktop_Config_Notify;
+            Sel      : constant Unsigned_64 := request.words (0);
+            Active_N : constant DS.Scene_Output_Count :=
+              DS.Scene_Output_Count (Natural'Min (desktopLayout.Count, DS.Max_Scene_Outputs));
+            Keys     : DS.Monitor_Key_Array := [others => DS.Unknown_Monitor];
+            Conn_N   : DS.Scene_Output_Count := 0;
+            W        : DCN.Wire_Words := [others => 0];
+            Valid_Q  : Boolean := False;
+         begin
+            for I in 1 .. Active_N loop
+               Conn_N := Conn_N + 1;
+               Keys (Conn_N) := outputMonitorKeys (Output_Index (I - 1));
+            end loop;
+            if not presentations (1).Enabled and then hasSecondaryMonitor
+              and then secondaryNativeNum /= 0 and then Conn_N < DS.Max_Scene_Outputs
+            then
+               Conn_N := Conn_N + 1;
+               Keys (Conn_N) := keyForNative (secondaryNativeNum);
+            end if;
+
+            if Sel = DCN.Query_Summary_Selector then
+               declare
+                  Prim_Idx  : constant DS.Scene_Output_Count :=
+                    (if Active_N = 0 then 0
+                     elsif Natural (primaryOutput) + 1 <= Active_N then Natural (primaryOutput) + 1
+                     else 1);
+                  Prim_Disp : constant DL.Named_Display_ID :=
+                    (if Prim_Idx > 0 then desktopLayout.Items (Prim_Idx).Display else 1);
+               begin
+                  W := DCN.Encode_Summary
+                    ((Active_Count    => Active_N,
+                      Connected_Count => Conn_N,
+                      Primary_Index   => Prim_Idx,
+                      Primary_Display => Prim_Disp,
+                      Mirror_Active   => mirrorActive,
+                      Has_Secondary   => hasSecondaryMonitor,
+                      Auto_Scale      => displayScale.Auto));
+                  Valid_Q := True;
+               end;
+            elsif Sel >= 1 and then Sel <= Unsigned_64 (Active_N) then
+               declare
+                  Idx : constant DL.Viewport_Index := DL.Viewport_Index (Sel);
+               begin
+                  W := DCN.Encode_Output_Geometry
+                    ((Display    => desktopLayout.Items (Idx).Display,
+                      Geometry   => desktopLayout.Items (Idx).Geometry,
+                      Is_Primary => (Natural (primaryOutput) + 1) = Idx));
+                  Valid_Q := True;
+               end;
+            elsif Sel > DCN.Query_Key_Base
+              and then Sel <= DCN.Query_Key_Base + Unsigned_64 (Conn_N)
+            then
+               declare
+                  Idx : constant DS.Scene_Output_Index :=
+                    DS.Scene_Output_Index (Sel - DCN.Query_Key_Base);
+               begin
+                  W := DCN.Encode_Monitor_Key (Keys (Idx));
+                  Valid_Q := True;
+               end;
+            end if;
+
+            replyMsg := NULL_MESSAGE;
+            if Valid_Q then
+               replyMsg.tag :=
+                 (label    => DCN.Get_Display_Layout_Label,
+                  length   => 4,
+                  protocol => 0,
+                  ipc      => <>,
+                  reserved => 0);
+               for K in 0 .. 3 loop
+                  replyMsg.words (K) := W (K);
+               end loop;
+            else
+               replyMsg.tag :=
+                 (label    => DCN.Get_Display_Layout_Label,
+                  length   => 1,
+                  protocol => 0,
+                  ipc      => <>,
+                  reserved => 0);
+               replyMsg.words (0) := DP.Status_Code'Enum_Rep (DP.Invalid_Request);
             end if;
             ignore := reply (from, replyMsg);
             return;
@@ -21792,6 +22093,154 @@ procedure main is
       end;
    end pumpKeyRepeat;
 
+   procedure executeScreenPowerCommand
+     (Initial_Cmd : SPW.Output_Power_Command;
+      Now_M       : Unsigned_64)
+   is
+      Cmd       : SPW.Output_Power_Command := Initial_Cmd;
+      Follow_Up : SPW.Output_Power_Command := SPW.Cmd_None;
+      Prev_Phase : constant SPW.Power_Phase := screenPower.Phase;
+      package OD renames CuBit.Output_Discovery;
+
+      procedure Send_Power_To_Output
+        (Out_Id    : DSP.Output_Number;
+         Act       : OM.Power_Action;
+         Succeeded : out Boolean)
+      is
+         W     : constant DP.Wire_Message :=
+           OM.Encode_Set_Power (OD.Display_Broker, (With_Mode => False, Action => Act));
+         Reply : constant Message :=
+           callDisplay (W.Label, W.Words (0), W.Words (1), W.Words (2), W.Words (3),
+                        Output => Out_Id);
+         Dec   : constant OM.Power_Result_Decoding :=
+           OM.Decode_Power_Result (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire (Reply));
+      begin
+         Succeeded := Dec.Valid and then Dec.Value.Status = DP.Success;
+      end Send_Power_To_Output;
+   begin
+      if Initial_Cmd = SPW.Cmd_Power_Off then
+         --  Paint one pure-black frame into scanout buffers before shutting off
+         --  panel backlight / HDMI TX so primary planes with backlight-only DPMS
+         --  show black pixels immediately and stay black even across wakes.
+         saverFrameDueMs := 0;
+         updatePointerPlane;
+         scheduleRedraw;
+         flushFrame;
+      end if;
+
+      for Step in 1 .. 2 loop
+         exit when Cmd = SPW.Cmd_None;
+         declare
+            P_Act     : constant OM.Power_Action :=
+              (case Cmd is
+                 when SPW.Cmd_Power_Off     => OM.Power_Off,
+                 when SPW.Cmd_Power_On      => OM.Power_On,
+                 when SPW.Cmd_Power_Retrain => OM.Power_Retrain,
+                 when SPW.Cmd_None          => OM.Power_On);
+            OK_Prim   : Boolean := False;
+            OK_Sec    : Boolean := True;
+            Had_Sec   : Boolean := False;
+            Sec_Out   : DSP.Output_Number := 0;
+            All_OK    : Boolean := False;
+            Any_HW    : Boolean := False;
+         begin
+            if Cmd = SPW.Cmd_Power_Off then
+               screenPowerBlankedSec :=
+                 hasSecondaryMonitor and then not settingsView.External_Powered_Off;
+               screenPowerSecOutput :=
+                 (if secondaryNativeNum /= 0 then secondaryNativeNum else 1);
+               Had_Sec := screenPowerBlankedSec;
+               Sec_Out := screenPowerSecOutput;
+            else
+               Had_Sec := screenPowerBlankedSec
+                 or else (hasSecondaryMonitor and then not settingsView.External_Powered_Off);
+               Sec_Out := (if secondaryNativeNum /= 0 then secondaryNativeNum
+                           elsif screenPowerSecOutput /= 0 then screenPowerSecOutput
+                           else 1);
+            end if;
+
+            Send_Power_To_Output (0, P_Act, OK_Prim);
+            if Had_Sec and then Sec_Out /= 0 then
+               Send_Power_To_Output (Sec_Out, P_Act, OK_Sec);
+            end if;
+
+            All_OK := OK_Prim and then (not Had_Sec or else OK_Sec);
+            Any_HW := OK_Prim or else (Had_Sec and then OK_Sec);
+
+            SPW.Record_Power_Result
+              (screenPower, screenPowerPolicy, Cmd,
+               All_Succeeded        => All_OK,
+               Any_Hardware_Blanked => Any_HW,
+               Now_Ms               => SPW.Monotonic_Millis (Now_M),
+               Follow_Up            => Follow_Up);
+
+            debugPrint ("desktop: screen power " & SPW.Output_Power_Command'Image (Cmd) &
+                        " prim=" & Boolean'Image (OK_Prim) &
+                        (if Had_Sec then " sec=" & Boolean'Image (OK_Sec) else "") &
+                        " phase=" & SPW.Power_Phase'Image (screenPower.Phase) &
+                        (if Follow_Up /= SPW.Cmd_None
+                         then " follow_up=" & SPW.Output_Power_Command'Image (Follow_Up)
+                         else "") & LF);
+
+            if Cmd /= SPW.Cmd_Power_Off and then screenPower.Phase = SPW.Phase_Active then
+               screenPowerBlankedSec := False;
+               if Cmd = SPW.Cmd_Power_Retrain then
+                  outputChangeNoticed := True;
+               end if;
+            end if;
+            Cmd := Follow_Up;
+         end;
+      end loop;
+
+      updatePointerPlane;
+      if screenPower.Phase /= Prev_Phase
+        or else screenPower.Phase = SPW.Phase_Active
+        or else (screenPower.Phase = SPW.Phase_Blanked and then not screenPower.Hardware_Blanked)
+      then
+         saverFrameDueMs := 0;
+         scheduleRedraw;
+      end if;
+   end executeScreenPowerCommand;
+
+   procedure pumpScreenPower (Now_M : Unsigned_64) is
+      Prev_Phase : constant SPW.Power_Phase := screenPower.Phase;
+      Cmd        : SPW.Output_Power_Command := SPW.Cmd_None;
+   begin
+      if Now_M = Unsigned_64'Last or else shutdownRequested then
+         return;
+      end if;
+      SPW.Tick (screenPower, screenPowerPolicy, SPW.Monotonic_Millis (Now_M), Cmd);
+      if Cmd /= SPW.Cmd_None then
+         executeScreenPowerCommand (Cmd, Now_M);
+      elsif screenPower.Phase /= Prev_Phase then
+         updatePointerPlane;
+         saverFrameDueMs := 0;
+         scheduleRedraw;
+         debugPrint ("desktop: screen power phase " &
+                     SPW.Power_Phase'Image (Prev_Phase) & " -> " &
+                     SPW.Power_Phase'Image (screenPower.Phase) & LF);
+      end if;
+
+      if SPW.Should_Render_Screensaver (screenPower) then
+         declare
+            Kind : constant SPW.Screensaver_Kind :=
+              SPW.Effective_Saver (screenPowerPolicy, screenPower.Preview_Active);
+            Cad  : constant Unsigned_64 :=
+              Unsigned_64 (Desktop_Screensaver.Frame_Interval (Kind));
+         begin
+            if Cad = 0 then
+               saverFrameDueMs := 0;
+            elsif saverFrameDueMs = 0 or else Now_M >= saverFrameDueMs then
+               saverFrameDueMs :=
+                 (if Now_M < Unsigned_64'Last - Cad then Now_M + Cad else Unsigned_64'Last - 1);
+               scheduleRedraw;
+            end if;
+         end;
+      else
+         saverFrameDueMs := 0;
+      end if;
+   end pumpScreenPower;
+
    --  Ring_Source: a report a source ring delivered (IPC-009), that ring's
    --  identity; zero for the kernel event lane.
    procedure handleEvent (eventMsg : Message; publisher : Process_ID;
@@ -22019,15 +22468,37 @@ procedure main is
                         end if;
                      end if;
                      where := keyDestination (decodedKey, release, sourceAccepted);
-                     --  LAT-002: follow a driver's key press to its photon.
-                     if sourceAccepted and then not release then
-                        Compositor_Latency.Intake
-                          (latencyLedger, CuBit.Input.Source_Time_Us (eventMsg),
-                           CuBit.Monotonic.Microseconds, sourceReport.sequence, latencyInput);
-                     end if;
-                     deliverKey (decodedKey, release, ch, where, False, running, sourceAccepted, superWasDown);
-                     Compositor_Latency.Forget_Unrouted (latencyLedger, latencyInput);
-                     latencyInput := Compositor_Latency.No_Slot;
+                     declare
+                        Prev_P    : constant SPW.Power_Phase := screenPower.Phase;
+                        Swallow_K : Boolean := False;
+                        Power_Cmd : SPW.Output_Power_Command := SPW.Cmd_None;
+                        Now_K     : constant Unsigned_64 := nowMs;
+                     begin
+                        SPW.Observe_Input
+                          (screenPower, screenPowerPolicy,
+                           (if release then SPW.Input_Key_Release else SPW.Input_Key_Press),
+                           0, SPW.Monotonic_Millis (Now_K), Swallow_K, Power_Cmd);
+                        if Power_Cmd /= SPW.Cmd_None then
+                           executeScreenPowerCommand (Power_Cmd, Now_K);
+                        elsif screenPower.Phase /= Prev_P then
+                           updatePointerPlane;
+                           saverFrameDueMs := 0;
+                           scheduleRedraw;
+                        end if;
+                        if Swallow_K then
+                           KR.Cancel (keyRepeat);
+                        else
+                           --  LAT-002: follow a driver's key press to its photon.
+                           if sourceAccepted and then not release then
+                              Compositor_Latency.Intake
+                                (latencyLedger, CuBit.Input.Source_Time_Us (eventMsg),
+                                 CuBit.Monotonic.Microseconds, sourceReport.sequence, latencyInput);
+                           end if;
+                           deliverKey (decodedKey, release, ch, where, False, running, sourceAccepted, superWasDown);
+                           Compositor_Latency.Forget_Unrouted (latencyLedger, latencyInput);
+                           latencyInput := Compositor_Latency.No_Slot;
+                        end if;
+                     end;
                   end if;
                end if;
             end;
@@ -22096,11 +22567,41 @@ procedure main is
                        " at " & Decimal (Unsigned_64 (Target.X)) & "," &
                        Decimal (Unsigned_64 (Target.Y)) & LF);
                   end if;
-                  handleMouseMotion
-                    (buttons => seatButtons,
-                     Motion  => Target,
-                     dz      => Wheel_Step,
-                     Observed_Ms => CuBit.Input.Pointer_Time (sourceReport.snapshot));
+                  declare
+                     Prev_P    : constant SPW.Power_Phase := screenPower.Phase;
+                     Swallow_M : Boolean := False;
+                     Power_Cmd : SPW.Output_Power_Command := SPW.Cmd_None;
+                     Now_M     : constant Unsigned_64 := nowMs;
+                     Abs_Delta : constant Natural :=
+                       Natural'Min (Natural (SPW.Pointer_Delta_Pixels'Last),
+                                    abs (Target.X - cursorX) + abs (Target.Y - cursorY));
+                     In_Kind   : constant SPW.Input_Event_Kind :=
+                       (if seatButtons /= lastButtons and then seatButtons /= 0
+                        then SPW.Input_Pointer_Button
+                        elsif Wheel_Step /= 0 then SPW.Input_Pointer_Wheel
+                        else SPW.Input_Pointer_Motion);
+                  begin
+                     SPW.Observe_Input
+                       (screenPower, screenPowerPolicy, In_Kind,
+                        SPW.Pointer_Delta_Pixels (Abs_Delta),
+                        SPW.Monotonic_Millis (Now_M), Swallow_M, Power_Cmd);
+                     if Power_Cmd /= SPW.Cmd_None then
+                        executeScreenPowerCommand (Power_Cmd, Now_M);
+                     elsif screenPower.Phase /= Prev_P then
+                        updatePointerPlane;
+                        saverFrameDueMs := 0;
+                        scheduleRedraw;
+                     end if;
+                     if Swallow_M then
+                        lastButtons := seatButtons;
+                     else
+                        handleMouseMotion
+                          (buttons => seatButtons,
+                           Motion  => Target,
+                           dz      => Wheel_Step,
+                           Observed_Ms => CuBit.Input.Pointer_Time (sourceReport.snapshot));
+                     end if;
+                  end;
                end;
             end;
          else
@@ -22131,16 +22632,46 @@ procedure main is
                if Raw_DZ /= 0 then
                   statsWheelEvents := statsWheelEvents + 1;
                end if;
-               handleMouseMotion
-                 (buttons =>
-                    (if sourceAccepted then seatButtons
-                     else packed and 16#FF#),
-                  Motion  => (Absolute => False,
-                              DX => Scaled_DX,
-                              DY => Scaled_DY),
-                  dz      => Raw_DZ,
-                  Observed_Ms => (if sourceAccepted then CuBit.Input.Pointer_Time (sourceReport.snapshot)
-                                  else Unsigned_64'Last));
+               declare
+                  New_Buttons : constant Unsigned_64 :=
+                    (if sourceAccepted then seatButtons else packed and 16#FF#);
+                  Prev_P      : constant SPW.Power_Phase := screenPower.Phase;
+                  Swallow_M   : Boolean := False;
+                  Power_Cmd   : SPW.Output_Power_Command := SPW.Cmd_None;
+                  Now_M       : constant Unsigned_64 := nowMs;
+                  Rel_Delta   : constant Natural :=
+                    Natural'Min (Natural (SPW.Pointer_Delta_Pixels'Last),
+                                 abs Scaled_DX + abs Scaled_DY);
+                  In_Kind     : constant SPW.Input_Event_Kind :=
+                    (if New_Buttons /= lastButtons and then New_Buttons /= 0
+                     then SPW.Input_Pointer_Button
+                     elsif Raw_DZ /= 0 then SPW.Input_Pointer_Wheel
+                     else SPW.Input_Pointer_Motion);
+               begin
+                  SPW.Observe_Input
+                    (screenPower, screenPowerPolicy, In_Kind,
+                     SPW.Pointer_Delta_Pixels (Rel_Delta),
+                     SPW.Monotonic_Millis (Now_M), Swallow_M, Power_Cmd);
+                  if Power_Cmd /= SPW.Cmd_None then
+                     executeScreenPowerCommand (Power_Cmd, Now_M);
+                  elsif screenPower.Phase /= Prev_P then
+                     updatePointerPlane;
+                     saverFrameDueMs := 0;
+                     scheduleRedraw;
+                  end if;
+                  if Swallow_M then
+                     lastButtons := New_Buttons;
+                  else
+                     handleMouseMotion
+                       (buttons => New_Buttons,
+                        Motion  => (Absolute => False,
+                                    DX => Scaled_DX,
+                                    DY => Scaled_DY),
+                        dz      => Raw_DZ,
+                        Observed_Ms => (if sourceAccepted then CuBit.Input.Pointer_Time (sourceReport.snapshot)
+                                        else Unsigned_64'Last));
+                  end if;
+               end;
             end;
          end if;
       end if;
@@ -22778,6 +23309,7 @@ procedure main is
       Found, From_Cfg : Boolean := False;
       use type DS.Topology_Kind;
    begin
+      Desktop_Config_Sync.Set_Active_Scene_Key (Key);
       if Key.Len = 0 then
          settingsView.Scene_Saved := False;
          settingsView.Scene_In_Config := False;
@@ -23516,7 +24048,8 @@ procedure main is
 
       observedDisplay :=
         (Key                   => DS.Make_Scene_Key (Conn_Keys, Conn_Count),
-         Busy                  => outputDrainRequested or else outputReopenPending,
+         Busy                  => outputDrainRequested or else outputReopenPending
+                                  or else screenPower.Phase in SPW.Phase_Blanked | SPW.Phase_Waking,
          Secondary_Connected   => hasSecondaryMonitor,
          Secondary_Active      => Has_Sec_Active,
          Secondary_Mirrored    => mirrorActive,
@@ -23537,7 +24070,8 @@ procedure main is
          return;
       end if;
       for Step in 1 .. 2 loop
-         observedDisplay.Busy := outputDrainRequested or else outputReopenPending;
+         observedDisplay.Busy := outputDrainRequested or else outputReopenPending
+                                 or else screenPower.Phase in SPW.Phase_Blanked | SPW.Phase_Waking;
          observedDisplay.Compositor_Has_Two := presentations (1).Enabled;
          observedDisplay.Mode_Change_Pending := modeChangePending;
          Action := DS.Reconcile (desiredDisplay, observedDisplay);
@@ -24394,6 +24928,7 @@ begin
         ((CPU_Policy => True, others => <>), 0, Desktop_Renderer_Report.GR.Milliseconds (nowMs)));
    end if;
    Load_Display_Scale;
+   Load_Screen_Power;
    Load_Display_Modeset;
    Desktop_Launch_Refresh.Initialize;
    Desktop_Snapshots.Initialize
@@ -24461,6 +24996,7 @@ begin
      (Desktop_Endpoints.Process_Manager, With_Wake => True);
    Desktop_Async_Worker.Start;
    Desktop_Config_Sync.Start;
+   Desktop_Config_Sync.Set_Active_Scene_Key (currentConnectedSceneKey);
    Desktop_Trust_Domains.Start_Worker;
    Desktop_Procmgr_Worker.Start
      (CuBit.Handles.Startup.Process_Named (CuBit.Startup_Tables.Self_Process_Text),
@@ -24823,26 +25359,175 @@ begin
                      end if;
                      debugPrint ("desktop: synced input settings" & LF);
                   end if;
-                  if Synced.Has_Scale and then Synced.Scale /= displayScale
-                    and then backBufferReady and then desktopLayout.Count > 0
-                  then
-                     declare
-                        Candidate : DL.Layout := desktopLayout;
-                     begin
-                        for I in 1 .. Candidate.Count loop
-                           if not Synced.Scale.Auto then
-                              Candidate.Items (I).Geometry.Scale := Synced.Scale.Scale;
-                           else
-                              Candidate.Items (I).Geometry.Scale := (1, 1);
+                  --  Sync display topology (Extend <-> Mirror), multi-monitor
+                  --  arrangement / primary display, and UI scale from settings.app.
+                  declare
+                     use type DS.Topology_Kind, DL.Layout, DL.Named_Display_ID;
+                     Active_Key      : constant DS.Scene_Key := currentConnectedSceneKey;
+                     Scene_Matches   : constant Boolean :=
+                       Synced.Has_Display_Scene
+                       and then Active_Key.Len > 0
+                       and then DS.Same_Key (Synced.Display_Scene_Key, Active_Key);
+                     Want_Mirror     : constant Boolean :=
+                       (if Scene_Matches then Synced.Display_Scene.Topology = DS.Mirror
+                        else mirrorActive);
+                     Topology_Diff   : constant Boolean :=
+                       Scene_Matches
+                       and then hasSecondaryMonitor
+                       and then secondaryNativeNum /= 0
+                       and then Want_Mirror /= mirrorActive
+                       and then not displayDrift
+                       and then not outputDrainRequested
+                       and then not outputReopenPending;
+                  begin
+                     if Topology_Diff then
+                        DS.Save (displayScenes, Synced.Display_Scene_Key, Synced.Display_Scene);
+                        desiredDisplay :=
+                          (Has_Scene => True,
+                           Key       => observedDisplay.Key,
+                           Topology  => Synced.Display_Scene.Topology,
+                           Modified  => True);
+                        displayDrift := True;
+                        scheduleRedraw;
+                        Desktop_Logs.Write
+                          ("desktop: synced display topology -> " &
+                           (if Want_Mirror then "mirror" else "extend") & LF);
+                     elsif backBufferReady and then desktopLayout.Count > 0 then
+                        declare
+                           Candidate   : DL.Layout := desktopLayout;
+                           Cur_Primary : constant DL.Named_Display_ID :=
+                             desktopLayout.Items (Natural (primaryOutput) + 1).Display;
+                           New_Primary : DL.Named_Display_ID := Cur_Primary;
+                           Want_Auto   : Boolean := displayScale.Auto;
+                           Need_Apply  : Boolean := False;
+                        begin
+                           if Scene_Matches and then not mirrorActive
+                             and then Synced.Display_Scene.Topology = DS.Extend
+                           then
+                              declare
+                                 Scene_Cand : DL.Layout := Candidate;
+                                 Scene_Prim : DL.Named_Display_ID := New_Primary;
+                                 Matched    : Natural := 0;
+                              begin
+                                 for I in 1 .. Scene_Cand.Count loop
+                                    if I - 1 <= Natural (Output_Index'Last) then
+                                       declare
+                                          Pos : constant DS.Scene_Output_Count :=
+                                            DS.Find_Output
+                                              (Synced.Display_Scene,
+                                               outputMonitorKeys (Output_Index (I - 1)));
+                                       begin
+                                          if Pos /= 0 then
+                                             declare
+                                                P : DS.Output_Placement renames
+                                                  Synced.Display_Scene.Outputs (Pos);
+                                             begin
+                                                if P.X >= 0 and then P.Y >= 0 then
+                                                   Scene_Cand.Items (I).Geometry.X :=
+                                                     DG.Output_Origin (P.X);
+                                                   Scene_Cand.Items (I).Geometry.Y :=
+                                                     DG.Output_Origin (P.Y);
+                                                   if P.Primary then
+                                                      Scene_Prim := Scene_Cand.Items (I).Display;
+                                                   end if;
+                                                   Matched := Matched + 1;
+                                                end if;
+                                             end;
+                                          end if;
+                                       end;
+                                    end if;
+                                 end loop;
+                                 if Matched = Scene_Cand.Count
+                                   and then DL.Validate (Scene_Cand).Status = DL.Accepted
+                                   and then (Scene_Cand /= Candidate or else Scene_Prim /= New_Primary)
+                                 then
+                                    Candidate := Scene_Cand;
+                                    New_Primary := Scene_Prim;
+                                    Need_Apply := True;
+                                 end if;
+                              end;
                            end if;
-                        end loop;
-                        settingsView.Pending_Layout := Candidate;
-                        settingsView.Pending_Primary :=
-                          desktopLayout.Items (Natural (primaryOutput) + 1).Display;
-                        settingsView.Pending_Auto := Synced.Scale.Auto;
-                        Apply_Arrangement (Sync_Damage);
-                        if not isEmpty (Sync_Damage) then
-                           scheduleRedrawRect (Sync_Damage);
+
+                           if Synced.Has_Scale and then Synced.Scale /= displayScale then
+                              Want_Auto := Synced.Scale.Auto;
+                              for I in 1 .. Candidate.Count loop
+                                 if not Synced.Scale.Auto then
+                                    Candidate.Items (I).Geometry.Scale := Synced.Scale.Scale;
+                                 else
+                                    Candidate.Items (I).Geometry.Scale := (1, 1);
+                                 end if;
+                              end loop;
+                              if Candidate.Count > 1
+                                and then DL.Validate (Candidate).Status /= DL.Accepted
+                              then
+                                 for I in 2 .. Candidate.Count loop
+                                    declare
+                                       Snapped  : DL.Layout;
+                                       Accepted : Boolean;
+                                    begin
+                                       CuBit.Display_Arrangement.Move
+                                         (Candidate, I,
+                                          Candidate.Items (I).Geometry.X,
+                                          Candidate.Items (I).Geometry.Y,
+                                          Snapped, Accepted);
+                                       if Accepted then
+                                          Candidate := Snapped;
+                                       end if;
+                                    end;
+                                 end loop;
+                              end if;
+                              Need_Apply := True;
+                           end if;
+
+                           if Need_Apply then
+                              settingsView.Pending_Layout := Candidate;
+                              settingsView.Pending_Primary := New_Primary;
+                              settingsView.Pending_Auto := Want_Auto;
+                              settingsView.Pending_Mirror := mirrorActive;
+                              settingsView.Applied_Mirror := mirrorActive;
+                              Apply_Arrangement (Sync_Damage);
+                              if not isEmpty (Sync_Damage) then
+                                 scheduleRedrawRect (Sync_Damage);
+                              end if;
+                           end if;
+                        end;
+                     end if;
+                  end;
+                  if Synced.Has_Screen_Power and then Synced.Screen_Power /= screenPowerPolicy then
+                     declare
+                        Cmd   : SPW.Output_Power_Command := SPW.Cmd_None;
+                        Now_S : constant Unsigned_64 := nowMs;
+                        Buf   : SPW.Encoded_Buffer;
+                        Last  : Natural := 0;
+                     begin
+                        screenPowerPolicy := Synced.Screen_Power;
+                        SPW.Apply_Policy_Change (screenPower, screenPowerPolicy, SPW.Monotonic_Millis (Now_S), Cmd);
+                        if Cmd /= SPW.Cmd_None then
+                           executeScreenPowerCommand (Cmd, Now_S);
+                        end if;
+                        SPW.Encode_Policy (screenPowerPolicy, Buf, Last);
+                        Desktop_Logs.Write ("desktop: synced screen power " & Buf (1 .. Last) & LF);
+                     end;
+                  end if;
+                  if Synced.Has_Power_Trigger then
+                     declare
+                        Prev_P : constant SPW.Power_Phase := screenPower.Phase;
+                        Cmd    : SPW.Output_Power_Command := SPW.Cmd_None;
+                        Now_T  : constant Unsigned_64 := nowMs;
+                     begin
+                        SPW.Apply_Trigger
+                          (screenPower, screenPowerPolicy, Synced.Power_Trigger,
+                           SPW.Monotonic_Millis (Now_T), Cmd);
+                        if Cmd /= SPW.Cmd_None then
+                           Desktop_Logs.Write
+                             ("desktop: screen power trigger -> cmd=" & SPW.Output_Power_Command'Image (Cmd) & LF);
+                           executeScreenPowerCommand (Cmd, Now_T);
+                        elsif screenPower.Phase /= Prev_P then
+                           Desktop_Logs.Write
+                             ("desktop: screen power trigger -> phase=" & SPW.Power_Phase'Image (screenPower.Phase) & LF);
+                           updatePointerPlane;
+                           saverFrameDueMs := 0;
+                           scheduleRedraw;
                         end if;
                      end;
                   end if;
@@ -25019,6 +25704,7 @@ begin
             end;
          end if;
          refreshStatus;
+         pumpScreenPower (nowMs);
          phaseMark (Phase_Status);
          pumpModeTrial;
          if settingsOpen and then settingsView.Snap_Try_Active then
@@ -25190,6 +25876,8 @@ begin
               MR.Next_Deadline (superReveal, nowMs) = MR.NEVER and then
               modeTrial.Current = Desktop_Mode_Trial.Idle and then
               not KR.Armed (keyRepeat) and then
+              saverFrameDueMs = 0 and then
+              SPW.Next_Deadline_Ms (screenPower, screenPowerPolicy, SPW.Monotonic_Millis (nowMs)) = SPW.No_Deadline and then
               not renderingPending and then
               not sourceRetirementPending and then not outputDrainRequested and then not outputReopenPending
             then
@@ -25296,6 +25984,20 @@ begin
                   if KR.Armed (keyRepeat) and then
                     (nextDueMs = 0 or else KR.Next_Due (keyRepeat) < nextDueMs)
                   then nextDueMs := KR.Next_Due (keyRepeat); end if;
+                  --  Screensaver animation and display idle/wake deadlines.
+                  if saverFrameDueMs /= 0 and then
+                    (nextDueMs = 0 or else saverFrameDueMs < nextDueMs)
+                  then nextDueMs := saverFrameDueMs; end if;
+                  declare
+                     powerDue : constant SPW.Monotonic_Millis :=
+                       SPW.Next_Deadline_Ms (screenPower, screenPowerPolicy, SPW.Monotonic_Millis (now));
+                  begin
+                     if powerDue /= SPW.No_Deadline and then
+                       (nextDueMs = 0 or else Unsigned_64 (powerDue) < nextDueMs)
+                     then
+                        nextDueMs := Unsigned_64 (powerDue);
+                     end if;
+                  end;
                   -- GPU work in flight: sleep on its completion event when the
                   -- glue can arm one (Desktop_GPU_Wake), else the 1 ms timer.
                   -- CPU-composed frames have no GPU work to wait for.

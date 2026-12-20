@@ -10,14 +10,17 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Appearance;
+with CuBit.Display_Geometry;
+with CuBit.Display_Layouts;
 with CuBit.Display_Scenes;
+with CuBit.Screen_Power;
 with CuBit.Locale;
 with CuBit.Location;
 with Desktop_Display_Scale_Settings;
 with Key_Repeat;
 with Time_Zones;
 
-package Settings_Model is
+package Settings_Model with SPARK_Mode => On is
    type Page_Kind is
      (Page_Appearance,
       Page_Display,
@@ -186,13 +189,27 @@ package Settings_Model is
       Applied_Appearance : CuBit.Appearance.Preferences := CuBit.Appearance.Default;
       Wallpaper_Scroll   : Natural := 0;
 
-      --  Page 2: Display Scale & Saved Display Scenes
-      Pending_Scale  : Scale_Preset := Scale_Auto;
-      Applied_Scale  : Scale_Preset := Scale_Auto;
-      Scene_Rows     : Display_Scene_Array;
-      Scene_Total    : Display_Scene_Count := 0;
-      Scene_Selected : Display_Scene_Count := 0;
-      Scene_Scroll   : Natural := 0;
+      --  Page 2: Display Arrangement, Scale & Saved Display Scenes
+      Display_Live_Available : Boolean := False;
+      Pending_Layout         : CuBit.Display_Layouts.Layout;
+      Applied_Layout         : CuBit.Display_Layouts.Layout;
+      Pending_Primary        : CuBit.Display_Layouts.Named_Display_ID := 1;
+      Applied_Primary        : CuBit.Display_Layouts.Named_Display_ID := 1;
+      Pending_Mirror         : Boolean := False;
+      Applied_Mirror         : Boolean := False;
+      Has_Secondary_Display  : Boolean := False;
+      Selected_Display       : CuBit.Display_Layouts.Viewport_Count := 0;
+      Display_Monitor_Keys   : CuBit.Display_Scenes.Monitor_Key_Array :=
+        [others => CuBit.Display_Scenes.Unknown_Monitor];
+      Display_Connected_Cnt  : CuBit.Display_Scenes.Scene_Output_Count := 0;
+      Active_Scene_Key       : CuBit.Display_Scenes.Scene_Key :=
+        CuBit.Display_Scenes.Empty_Scene_Key;
+      Pending_Scale          : Scale_Preset := Scale_Auto;
+      Applied_Scale          : Scale_Preset := Scale_Auto;
+      Scene_Rows             : Display_Scene_Array;
+      Scene_Total            : Display_Scene_Count := 0;
+      Scene_Selected         : Display_Scene_Count := 0;
+      Scene_Scroll           : Natural := 0;
 
       --  Page 3: Input
       Pending_Input : Input_Prefs := (others => <>);
@@ -218,11 +235,14 @@ package Settings_Model is
       Pending_Keyboard : CuBit.Locale.Keyboard_Layout := CuBit.Locale.Default_Keyboard;
       Applied_Keyboard : CuBit.Locale.Keyboard_Layout := CuBit.Locale.Default_Keyboard;
 
-      --  Page 5: Power
-      Pending_Profile : Power_Profile := Profile_Balanced;
-      Applied_Profile : Power_Profile := Profile_Balanced;
-      Power_Info      : Power_Telemetry;
-      Power_Busy      : Boolean := False;
+      --  Page 5: Power (CPU Profile + Screen Saver / DPMS)
+      Pending_Profile      : Power_Profile := Profile_Balanced;
+      Applied_Profile      : Power_Profile := Profile_Balanced;
+      Pending_Screen_Power : CuBit.Screen_Power.Policy := CuBit.Screen_Power.Default_Policy;
+      Applied_Screen_Power : CuBit.Screen_Power.Policy := CuBit.Screen_Power.Default_Policy;
+      Power_Trigger_Seq    : CuBit.Screen_Power.Trigger_Sequence := 0;
+      Power_Info           : Power_Telemetry;
+      Power_Busy           : Boolean := False;
 
       --  Page 6: System & Snapshots
       Snap_Available    : Boolean := False;
@@ -262,6 +282,39 @@ package Settings_Model is
    procedure Select_Wallpaper (M : in out Model_State; Idx : Wallpaper_Index);
    procedure Select_Solid (M : in out Model_State; Color : CuBit.Appearance.Solid_Color);
    function Selected_Wallpaper_Index (M : Model_State) return Natural;
+
+   --  Display arrangement helpers
+   procedure Set_Live_Display_Layout
+     (M               : in out Model_State;
+      Layout          : CuBit.Display_Layouts.Layout;
+      Primary         : CuBit.Display_Layouts.Named_Display_ID;
+      Mirror_Active   : Boolean;
+      Has_Secondary   : Boolean;
+      Monitor_Keys    : CuBit.Display_Scenes.Monitor_Key_Array;
+      Connected_Count : CuBit.Display_Scenes.Scene_Output_Count);
+
+   function Arrangement_Dirty (M : Model_State) return Boolean;
+
+   procedure Select_Display
+     (M   : in out Model_State;
+      Idx : CuBit.Display_Layouts.Viewport_Index);
+
+   procedure Make_Selected_Primary (M : in out Model_State);
+
+   procedure Set_Display_Mirror
+     (M      : in out Model_State;
+      Mirror : Boolean);
+
+   procedure Move_Display_To
+     (M        : in out Model_State;
+      Base     : CuBit.Display_Layouts.Layout;
+      Moving   : CuBit.Display_Layouts.Viewport_Index;
+      X, Y     : CuBit.Display_Geometry.Output_Origin;
+      Accepted : out Boolean);
+
+   function Build_Pending_Scene (M : Model_State) return CuBit.Display_Scenes.Scene;
+
+   function Selected_Display_Summary (M : Model_State) return String;
 
    --  Region & Time helpers
    procedure Set_Location_From_Config
@@ -306,4 +359,10 @@ package Settings_Model is
       Key   : String;
       Value : String);
    function Scene_Row_Label (Row : Display_Scene_Row) return String;
+
+   --  Screen Saver & DPMS timeout preset helpers.
+   function Step_Timeout
+     (Current : CuBit.Screen_Power.Timeout_Seconds;
+      Forward : Boolean) return CuBit.Screen_Power.Timeout_Seconds;
+   function Timeout_Label (Seconds : CuBit.Screen_Power.Timeout_Seconds) return String;
 end Settings_Model;

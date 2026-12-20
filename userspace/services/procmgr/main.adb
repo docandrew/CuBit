@@ -15516,22 +15516,29 @@ procedure main is
          Ignore := capCall (PH.Network_Policy, Req, Deadline_After (500));
       end if;
 
-      --  3. Config broker_partitioned ceiling (with 3-tier Principal_Root word)
+      --  3. Config broker_partitioned ceiling (with 3-tier Principal_Root word
+      --     and scoped System Config RW for eligible Owner/Admin root zones)
       if Valid (PH.Config) then
          declare
-            Dom_Found : Boolean;
-            Dom_Rec   : DR.Domain_Record;
-            Root_Id   : DI.Domain_Identity := DI.No_Domain;
+            Dom_Found    : Boolean;
+            Dom_Rec      : DR.Domain_Record;
+            Root_Id      : DI.Domain_Identity := DI.No_Domain;
+            Allow_Sys_RW : Boolean := False;
          begin
             DR.Lookup (Domains_State, Id, Dom_Found, Dom_Rec);
             if Dom_Found then
                Root_Id := Dom_Rec.Root_Domain;
+               Allow_Sys_RW :=
+                 Dom_Rec.Depth = 0
+                 and then Root_Id = Id
+                 and then DP.Can_Write_System_Config (Dom_Rec.Kind, Spec, System_Auth_Floor);
             end if;
             Req := DCI.To_Message
               (DCA.Encode_Config_Ceiling
                  ((Domain          => Id,
                    Isolated_RW     => True,
                    Allow_System_RO => Spec.Envelope.Storage.Allow_System_RO,
+                   Allow_System_RW => Allow_Sys_RW,
                    Has_Parent      => Root_Id /= DI.No_Domain,
                    Parent_Domain   => Root_Id)));
             Ignore := capCall (PH.Config, Req, Deadline_After (500));

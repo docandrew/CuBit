@@ -9,6 +9,7 @@
 --  CuBit.UI.Status_Lines, and CuBit.UI.Keycaps.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.Display_Layouts;
 with CuBit.Keys;
 with CuBit.UI;
 with CuBit.UI.Controls;
@@ -32,13 +33,28 @@ package Settings_View is
       Action_Refresh_Scenes,
       Action_Toggle_Scene_Topology,
       Action_Forget_Scene,
+      Action_Preview_Screensaver,
+      Action_Blank_Now,
+      Action_Retrain_Displays,
       Action_Close);
 
    type Text_Focus_Kind is (Focus_None, Focus_Location_Query, Focus_Zone_Filter);
 
+   type Stage_Transform is record
+      X, Y                 : Integer  := 0;
+      Logical_X, Logical_Y : Integer  := 0;
+      Divisor              : Positive := 1;
+   end record;
+
    type View_State is record
-      Model      : Settings_Model.Model_State;
-      Text_Focus : Text_Focus_Kind := Focus_None;
+      Model            : Settings_Model.Model_State;
+      Text_Focus       : Text_Focus_Kind := Focus_None;
+      Show_KVM_Help    : Boolean := False;
+      Dragging_Display : Boolean := False;
+      Drag_Original    : CuBit.Display_Layouts.Layout;
+      Drag_Transform   : Stage_Transform;
+      Drag_Start_X     : Integer := 0;
+      Drag_Start_Y     : Integer := 0;
    end record;
 
    procedure Initialize (V : in out View_State);
