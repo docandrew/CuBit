@@ -27,7 +27,7 @@ layout(push_constant) uniform PC {
     uint kv_layer_k_u32;
     uint kv_layer_v_u32;
     uint pos;
-    uint t_start;
+    uint gate_off; /* optional fused output gate (0xFFFFFFFFu = disabled) */
     uint extent;
     uint kv_dim;
     uint packed_cfg; /* head_size | (kv_mul << 8) | (rel_len << 16) */
@@ -91,7 +91,7 @@ void main() {
     uint s_base    = pc.sinks_off + tok * (pc.pad2 & 0xFFFFu);
     uint o_base    = pc.out_off + tok * pc.pad0;
     uint swa_win   = pc.pad2 >> 16;
-    uint t_start   = (swa_win > 0u) ? ((pos >= swa_win) ? (pos - swa_win + 1u) : 0u) : pc.t_start;
+    uint t_start   = (swa_win > 0u && pos >= swa_win) ? (pos - swa_win + 1u) : 0u;
 
     float q_d = (tid < head_size) ? act[q_base + h * head_size + tid] : 0.0;
     if (tid < rel_len) {
@@ -126,6 +126,12 @@ void main() {
     }
 
     if (tid < head_size) {
-        act[o_base + h * head_size + tid] = acc_d / l_val;
+        float out_v = acc_d / l_val;
+        if (pc.gate_off != 0xFFFFFFFFu) {
+            float g_v = act[pc.gate_off + tok * pc.pad0 + h * head_size + tid];
+            float sig = (g_v >= 0.0) ? (1.0 / (1.0 + exp(-g_v))) : (exp(g_v) / (1.0 + exp(g_v)));
+            out_v *= sig;
+        }
+        act[o_base + h * head_size + tid] = out_v;
     }
 }

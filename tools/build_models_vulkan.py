@@ -37,6 +37,8 @@ SHADERS = [
     ("inkling_attn_sg",  "inkling_attn.comp",  ["-DUSE_SUBGROUP=1"]),
     ("matvec_moe",       "matvec_moe.comp",    []),
     ("matvec_moe_sg",    "matvec_moe.comp",    ["-DUSE_SUBGROUP=1"]),
+    ("matmat_moe",       "matmat_moe.comp",    []),
+    ("matmat_moe_sg",    "matmat_moe.comp",    ["-DUSE_SUBGROUP=1"]),
     ("lds_scrub",        "lds_scrub.comp",     []),
 ]
 
