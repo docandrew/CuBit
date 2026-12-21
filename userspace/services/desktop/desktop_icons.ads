@@ -78,7 +78,8 @@ package Desktop_Icons with Pure is
       Feeds,  --  Daily Brief
       OSK,  --  On-Screen Keyboard
       CuSSH,  --  CuSSH
-      Neon_Blast  --  Neon Blast
+      Neon_Blast,  --  Neon Blast
+      Ladybird  --  Ladybird browser
    );
    ATLAS_HEIGHT : constant := MAX_EDGE * Icon_ID'Range_Length;
    --  Each icon's name, as a Launch_Entry's icon spells it
@@ -142,7 +143,8 @@ package Desktop_Icons with Pure is
          when Feeds => "Feeds",
          when OSK => "OSK",
          when CuSSH => "CuSSH",
-         when Neon_Blast => "Neon_Blast");
+         when Neon_Blast => "Neon_Blast",
+         when Ladybird => "Ladybird");
    --  Each icon's lowercase entry name inside applications.cvif.
    function Pack_Name_Of (Icon : Icon_ID) return String is
      (case Icon is
@@ -203,5 +205,6 @@ package Desktop_Icons with Pure is
          when Feeds => "feeds",
          when OSK => "osk",
          when CuSSH => "cussh",
-         when Neon_Blast => "neon-blast");
+         when Neon_Blast => "neon-blast",
+         when Ladybird => "ladybird");
 end Desktop_Icons;

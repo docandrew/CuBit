@@ -47,15 +47,15 @@ procedure Desktop_Launch_Test is
    Items : Menu;
    Ladybird : constant String :=
      Stored ("(Launch_Entry label => ""Ladybird"" action => (Launch_Action.Program ""ladybird-browser.app"") " &
-             "icon => (Launch_Icon ""Category_Web"") category => App_Category.Web " &
+             "icon => (Launch_Icon ""Ladybird"") category => App_Category.Web " &
              "color => (App_Color.RGB (RGB_Color red => 106 green => 57 blue => 219)))");
 begin
    Check (Ladybird = "(Launch_Entry label => ""Ladybird"" action => (Launch_Action.Program ""ladybird-browser.app"") "
-                  & "icon => (Launch_Icon name => ""Category_Web"") category => App_Category.Web single_instance => false "
+                  & "icon => (Launch_Icon name => ""Ladybird"") category => App_Category.Web single_instance => false "
                   & "color => (App_Color.RGB (RGB_Color red => 106 green => 57 blue => 219)))",
           "a typed entry compiles to its canonical form: " & Ladybird);
    Check (Decodes (Ladybird, Item) and then Label_Of (Item) = "Ladybird" and then Program_Of (Item) = "ladybird-browser.app"
-          and then Item.Kind = Launch_Program and then Item.Icon = Desktop_Icons.Category_Web
+          and then Item.Kind = Launch_Program and then Item.Icon = Desktop_Icons.Ladybird
           and then Item.Group = CCL.Interfaces.Desktop_Launch.Web and then not Item.Single_Instance
           and then Item.Color = (Declared => True, Value => 16#6A39DB#),
           "the desktop reads it back, colour included");
@@ -138,6 +138,7 @@ begin
    Check (Items.Count = 8 and then Label_Of (Items.Entries (1)) = "CCL Workbench"
           and then Items.Entries (7).Kind = Internal_Settings, "built-in list");
    Check (Items.Entries (4).Group = CCL.Interfaces.Desktop_Launch.Web, "built-in entries have categories");
+   Check (Items.Entries (4).Icon = Desktop_Icons.Ladybird, "Ladybird has its own icon in the Web category");
    Check ((for all I in 1 .. Items.Count => Items.Entries (I).Color.Declared), "built-in entries have colours");
    --  The two-level menu over the built-in list: System (Devices, Settings,
    --  Config Inspector), Development (Workbench), Web (Ladybird), Games (DOOM,
@@ -150,6 +151,8 @@ begin
       Changed : Boolean;
       use type LM.Choice;
    begin
+      Check (LM.Category_Name (CCL.Interfaces.Desktop_Launch.Media) = "Multimedia",
+             "the Media category is displayed as Multimedia");
       Check (LM.Rows (Items) = 5 and then LM.Category_Name (LM.Category_Of (Items, 3)) = "Web",
              "categories with entries, in declared order");
       Check (LM.Items (Items, 1) = 3 and then Label_Of (Items.Entries (LM.Entry_Of (Items, 1, 2))) = "Settings",

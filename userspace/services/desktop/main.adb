@@ -222,6 +222,7 @@ with Desktop_Tooltips;
 with Desktop_Super_Keys;
 with CuBit.Keys;
 with CuBit.Keys.Labels;
+with CuBit.UI.Icon_Badges;
 with CuBit.UI.Keycaps;
 with CuBit.UI.Modifier_Reveal;
 with Desktop_App_Describe;
@@ -1196,6 +1197,7 @@ procedure main is
    package TG renames Desktop_Task_Groups;
    package DBL renames Desktop_Deskbar_Layout;
    package DBS renames Desktop_Deskbar_Style;
+   package IB renames CuBit.UI.Icon_Badges;
    package DSI renames Desktop_Status_Items;
    package DT renames Desktop_Tooltips;
    package TTP renames Client_Tooltip_Policy;
@@ -3511,14 +3513,28 @@ procedure main is
       end if;
    end loadBarsWidth;
 
+   function batteryBadge return IB.Badge is
+     (Form => IB.Percentage, Position => IB.Bottom_Right,
+      Known => powerSummary.Charge.Known,
+      Level => Natural (powerSummary.Charge.Value) * 100 / Natural (CuBit.Power_Sources.Whole),
+      Side_Ink => CuBit.UI.Color (deskbarColors.Active_Text), others => <>);
+
+   --  Width, paint advance and hit testing must agree, including the label.
+   function statusItemWidth (I : DSI.Item) return Natural is
+     (Desktop_Icons.ICON_SIZE +
+      (if DSI."=" (I, DSI.Battery) then IB.Extra_Width (batteryBadge, Desktop_Icons.ICON_SIZE) else 0));
+
    function statusIconsWidth return Natural is
-      n : constant Natural := DSI.Count (statusShown);
+      shown : constant DSI.Presence := statusShown;
+      width : Natural := 0;
    begin
-      if n = 0 then
-         return 0;
-      end if;
-      return n * Desktop_Icons.ICON_SIZE + (n - 1) * DBS.Status_Item_Gap +
-        DBS.Status_Divider_Before_Clock_From_Icon + 1 + DBS.Status_Divider_After_Clock;
+      for I in DSI.Item loop
+         if shown (I) then
+            width := width + (if width > 0 then DBS.Status_Item_Gap else 0) + statusItemWidth (I);
+         end if;
+      end loop;
+      return (if width = 0 then 0 else width +
+              DBS.Status_Divider_Before_Clock_From_Icon + 1 + DBS.Status_Divider_After_Clock);
    end statusIconsWidth;
 
    --  The panel's System section: while the CPU-times page is readable.
@@ -7987,6 +8003,15 @@ procedure main is
                   drawCanvasBox (UC, r, fill, edge);
                   CuBit.UI.Fill_Rect (UC, (r.x, r.y, r.w, DBS.Stripe_Height), CuBit.UI.Color (taskStripe));
                   drawCanvasIconIn (UC, S.appIcon, r, DBS.Icon_Left, fill);
+                  if not counted and then Group.Members > 1 then
+                     --  Icon-only buttons have no room for the trailing window count.
+                     IB.Draw
+                       (CuBit.UI.With_Clip (UC, r),
+                        (r.x + DBS.Icon_Left, r.y + (r.h - Desktop_Icons.ICON_SIZE) / 2,
+                         Desktop_Icons.ICON_SIZE + CuBit.UI_Metrics.Space_XS, Desktop_Icons.ICON_SIZE),
+                        (Form => IB.Count, Value => Natural (Group.Members),
+                         Fill => CuBit.UI.Color (C.Focus), Ink => CuBit.UI.Color (C.Focus_Text), others => <>));
+                  end if;
                   if Group.Active then
                      CuBit.UI.Draw_Emphasis_Text_Transparent (UC, textX, textY, label, ink);
                   else
@@ -10855,7 +10880,6 @@ procedure main is
       shown     : constant DSI.Presence := statusShown;
       iconCount : constant Natural := DSI.Count (shown);
       unread    : constant Natural := Natural (DN.Unread (notifications));
-      Badge_Limit : constant := 9;
       drawnIcons  : Natural := 0;
    begin
       if isEmpty (gr) or else gr.x < Ox or else gr.y < Oy then
@@ -10871,18 +10895,11 @@ procedure main is
       begin
          drawCanvasBox (UC, r, C.Status, (if deskbarPanelOpen then C.Status_Open else C.Status_Edge));
          if unread > 0 then
-            declare
-               badge : constant CuBit.UI.Rect :=
-                 (x => x, y => r.y + (r.h - DBS.Badge_Size) / 2, w => DBS.Badge_Size, h => DBS.Badge_Size);
-               text : constant String := (if unread > Badge_Limit then "9+" else countText (unread));
-               tw   : constant Natural := CuBit.UI.UI_Text_Width (text);
-            begin
-               CuBit.UI.Fill_Rect (UC, badge, CuBit.UI.Color (C.Badge));
-               CuBit.UI.Draw_UI_Text_Transparent
-                 (UC, badge.x + (if badge.w > tw then (badge.w - tw) / 2 else 0),
-                  textY, text, CuBit.UI.Color (C.Badge_Text));
-               x := x + DBS.Badge_Size + DBS.Status_Badge_Gap;
-            end;
+            IB.Draw
+              (UC, (x, r.y + (r.h - DBS.Badge_Size) / 2, DBS.Badge_Size, DBS.Badge_Size),
+               (Form => IB.Count, Position => IB.Center, Value => unread,
+                Fill => CuBit.UI.Color (C.Badge), Ink => CuBit.UI.Color (C.Badge_Text), others => <>));
+            x := x + DBS.Badge_Size + DBS.Status_Badge_Gap;
          end if;
          declare
             cw : constant Natural := cpuGroupWidth;
@@ -10915,11 +10932,13 @@ procedure main is
                   when DSI.Wired => drawWiredGlyph (UC, x, glyphY, wiredUp, C.Active_Text, C.Muted);
                   when DSI.Wifi  => drawSignalGlyph (UC, x, glyphY, wifiBars, C.Active_Text, C.Track);
                   when DSI.Screen_Capture => drawCaptureGlyph (UC, x, glyphY, C.Active_Text, C.Badge);
-                  when DSI.Battery => drawBatteryGlyph (UC, x, glyphY, C.Active_Text, C.Track, C.Badge, C.Status);
+                  when DSI.Battery =>
+                     drawBatteryGlyph (UC, x, glyphY, C.Active_Text, C.Track, C.Badge, C.Status);
+                     IB.Draw (UC, (x, glyphY, Desktop_Icons.ICON_SIZE, Desktop_Icons.ICON_SIZE), batteryBadge);
                   when others    => drawCanvasIconIn (UC, DSI.Icon (I, masterAudio.Muted), r, x - r.x, C.Status);
                end case;
                drawnIcons := drawnIcons + 1;
-               x := x + Desktop_Icons.ICON_SIZE;
+               x := x + statusItemWidth (I);
                if drawnIcons < iconCount then
                   x := x + DBS.Status_Item_Gap;
                end if;
@@ -19150,10 +19169,10 @@ procedure main is
       left := left + loadBarsWidth;
       for I in DSI.Item loop
          if shown (I) then
-            if x >= left and then x < left + Desktop_Icons.ICON_SIZE then
+            if x >= left and then x < left + statusItemWidth (I) then
                return (Kind => DT.Status_Icon, Item => I);
             end if;
-            left := left + Desktop_Icons.ICON_SIZE + DBS.Status_Item_Gap;
+            left := left + statusItemWidth (I) + DBS.Status_Item_Gap;
          end if;
       end loop;
       return (Kind => DT.Status_Button);

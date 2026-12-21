@@ -11,7 +11,7 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
       Poll_Input, Wait_Input, Set_Window_Limits, Set_Window_Title,
       Append_Window_Title, Configure_Layer, Set_Input_Regions,
       Report_Text_Input, Inject_Input_Method, Query_Input_Method,
-      Get_Appearance, Post_Notification);
+      Get_Appearance, Post_Notification, Set_Taskbar_Item);
    for Operation use
      (Hello => 16#0800#, Goodbye => 16#0801#, Get_Information => 16#0802#,
       Create_Surface => 16#0810#, Destroy_Surface => 16#0811#,
@@ -22,7 +22,8 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
       Append_Window_Title => 16#0843#, Configure_Layer => 16#0844#,
       Set_Input_Regions => 16#0845#, Report_Text_Input => 16#0846#,
       Inject_Input_Method => 16#0847#, Query_Input_Method => 16#0848#,
-      Get_Appearance => 16#0850#, Post_Notification => 16#0851#);
+      Get_Appearance => 16#0850#, Post_Notification => 16#0851#,
+      Set_Taskbar_Item => 16#0852#);
    function Code (Item : Operation) return Unsigned_32 is
      (Operation'Enum_Rep (Item));
    type Operation_Decoding (Valid : Boolean := False) is record
@@ -367,6 +368,44 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
    end record;
    function Decode_Destroy (Wire : Wire_Message) return Destroy_Decoding;
    function Encode_Destroy (Item : Destroy_Request) return Wire_Message;
+
+   --  Window-scoped status snapshot. Words 1 and 2 carry a zero-padded
+   --  12-byte catalog name and a 32-bit reading. The final word carries
+   --  two RGB colours and the compact badge options. A blank name clears.
+   subtype Taskbar_Length is Natural range 0 .. 12;
+   type Taskbar_Kind is (Bare, Unread, Percent, Unknown_Percent, Symbol, Dot);
+   subtype RGB24 is Unsigned_32 range 0 .. 16#FF_FFFF#;
+   type Taskbar_Request is record
+      Surface : Live_Surface_Name := 1;
+      Name : String (1 .. Taskbar_Length'Last) := [others => ASCII.NUL];
+      Length : Taskbar_Length := 0;
+      Kind : Taskbar_Kind := Bare;
+      Value : Natural := 0;
+      Anchor : Natural range 0 .. 4 := 1;
+      Limit : Positive range 1 .. 99 := 99;
+      Omit : Boolean := False;
+      Fill : RGB24 := 16#D51A36#;
+      Ink : RGB24 := 16#FFFFFF#;
+   end record;
+   type Taskbar_Decoding (Valid : Boolean := False) is record
+      case Valid is
+         when True => Value : Taskbar_Request;
+         when False => null;
+      end case;
+   end record;
+   function Valid_Taskbar (Item : Taskbar_Request) return Boolean is
+     ((for all I in Item.Name'Range =>
+        (if I <= Item.Length then Item.Name (I) in 'a' .. 'z' | '0' .. '9' | '-'
+         else Item.Name (I) = ASCII.NUL))
+      and (Item.Length > 0 or Item.Kind = Bare)
+      and (case Item.Kind is
+              when Bare | Dot | Unknown_Percent => Item.Value = 0,
+              when Symbol => Item.Value in 33 .. 126,
+              when Percent => Item.Value <= 100,
+              when Unread => True));
+   function Encode_Taskbar (Item : Taskbar_Request) return Wire_Message
+     with Pre => Valid_Taskbar (Item);
+   function Decode_Taskbar (Wire : Wire_Message) return Taskbar_Decoding;
 
    type Cursor_Style is
      (Default_Cursor, Text_Cursor, Horizontal_Resize_Cursor,

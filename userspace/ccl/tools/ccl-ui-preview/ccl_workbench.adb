@@ -1,3 +1,6 @@
+with CuBit.UI.Context_Help;
+with CuBit.UI.Message_Dialogs;
+with CCL.UI_Help;
 with CCL.Evaluation;
 with CuBit.UI.Keycaps;
 with CCL_Log_IO;
@@ -7,6 +10,8 @@ with CCL.Catalog;
 with CCL_Host_Environment;
 with CCL.Interfaces.Workbench_UI;
 with CCL.UI_Labels;
+with CCL.UI_Icons;
+with CCL_Icon_View;
 with CCL.UI_Buttons;
 with CCL.UI_Outputs;
 with CCL.Callbacks;
@@ -150,7 +155,7 @@ package body CCL_Workbench is
      (First_Width => 4 * M.Base_Em, Second_Width => 3 * M.Base_Em, Cell_Padding => 2);
 
    --  Runtime-local bindings, deliberately outside the language/compiler.
-   --  Native clock uses its endpoint; UI bindings control one host-owned label.
+   --  Native clock uses its endpoint. UI bindings control host-owned widgets.
    UI_BINDINGS : constant array (CCL.UI_Labels.Operation) of Unsigned_32 :=
      [CCL.UI_Labels.Set_Value => 16#0002_0001#,
       CCL.UI_Labels.Set_Visible => 16#0002_0002#,
@@ -163,7 +168,7 @@ package body CCL_Workbench is
    OUTPUT_BINDINGS : constant array (CCL.UI_Outputs.Operation) of Unsigned_32 :=
      [CCL.UI_Outputs.Append_Line => 16#0002_0007#,
       CCL.UI_Outputs.Clear_Output => 16#0002_0008#];
-   Output_Bounds : CuBit.UI.Rect := (others => 0);
+   Output_Area, Icon_Bounds, Output_Bounds : CuBit.UI.Rect := (others => 0);
    Output_UI : CuBit.UI.State.UI_State;
    Output_Controls : CuBit.UI.Controls.Control_Map;
    OUTPUT_CLEAR : constant CuBit.UI.Controls.Control_ID := 1;
@@ -304,7 +309,22 @@ package body CCL_Workbench is
    package Tooltips renames CuBit.UI.Tooltips;
    Tips : Tooltips.Tip_Table;
    Tip : Tooltips.Tooltip;
-   No_Controls : CuBit.UI.Controls.Control_Map;
+   package Help renames CCL.UI_Help;
+   package Messages renames CuBit.UI.Message_Dialogs;
+   Live_Help : Help.Model;
+   Help_Art : CuBit.UI.Context_Help.Cache;
+   Help_Dialog : Messages.Dialog;
+   Help_ID : constant CuBit.UI.Controls.Control_ID := 3;
+   Activate_Help : Boolean := False;
+   use type CuBit.UI.State.Widget_ID;
+
+   function Help_Focused return Boolean is
+     (Workbench_UI.keyboardItem = CuBit.UI.State.Widget_ID (Help_ID));
+
+   function Help_Bounds return CuBit.UI.Rect is
+     (if Help.Visible (Live_Help) then
+        (Canvas.width - LIVE_RIGHT_MARGIN - TOOL_SIZE, TOOL_TOP, TOOL_SIZE, TOOL_SIZE)
+      else (others => 0));
 
    --  The menu bar (CuBit.UI.Menus, as in CuBit Text): every Workbench
    --  action, with the shortcut that also runs it. A chosen command runs
@@ -395,7 +415,8 @@ package body CCL_Workbench is
 
    function Live_Label_Bounds return CuBit.UI.Rect is
      (x => (if CCL.UI_Buttons.Visible (Live_Button) then LIVE_X else HANDLER_X), y => TOOL_TOP,
-      w => Canvas.width - (if CCL.UI_Buttons.Visible (Live_Button) then LIVE_X else HANDLER_X) - LIVE_RIGHT_MARGIN,
+      w => Canvas.width - (if CCL.UI_Buttons.Visible (Live_Button) then LIVE_X else HANDLER_X)
+        - LIVE_RIGHT_MARGIN - Help_Bounds.w,
       h => TOOL_SIZE);
    Pointer_X, Pointer_Y : Natural := 0;
    Pointer_Known : Boolean := False;
@@ -601,6 +622,7 @@ package body CCL_Workbench is
       Output : CCL.UI_Outputs.Model;
    end record;
    Live_Host : Live_Context;
+   Live_Icon : CCL_Icon_View.Model;
    function Live_Now (Context : Live_Context) return Unsigned_64 is
       pragma Unreferenced (Context);
    begin
@@ -618,6 +640,28 @@ package body CCL_Workbench is
          Host.Invoke (Binding, Argument, Reply);
          return;
       end if;
+      if Binding = Help.Binding then
+         declare
+            Accepted : Boolean;
+         begin
+            Help.Apply (Live_Help, Argument, Accepted);
+            Reply.Value := CCL.Host_Values.Boolean_Constant (Accepted);
+            Reply.Success := True;
+            return;
+         end;
+      end if;
+      for Op in CCL.UI_Icons.Operation loop
+         if Binding = CCL.UI_Icons.Binding (Op) then
+            declare
+               Accepted : Boolean;
+            begin
+               CCL_Icon_View.Apply (Live_Icon, Op, Argument, Accepted);
+               Reply.Value := CCL.Host_Values.Boolean_Constant (Accepted);
+               Reply.Success := True;
+            end;
+            return;
+         end if;
+      end loop;
       for Op in CCL.UI_Outputs.Operation loop
          if Binding = OUTPUT_BINDINGS (Op) then
             declare
@@ -1008,6 +1052,16 @@ package body CCL_Workbench is
             raise Program_Error with "output binding not installed";
          end if;
       end loop;
+      for Op in CCL.UI_Icons.Operation loop
+         CCL.Catalog.Resolve (Visible_Interfaces, "ui." & CCL.UI_Icons.Name (Op), Resolved, Found);
+         if not Found then raise Program_Error with "missing Workbench icon operation"; end if;
+         CCL.Catalog.Install (Granted_Interfaces, Resolved, CCL.UI_Icons.Binding (Op), Grant);
+         if Grant /= CCL.Catalog.Grant_Added then raise Program_Error with "icon binding not installed"; end if;
+      end loop;
+      CCL.Catalog.Resolve (Visible_Interfaces, "ui." & Help.Name, Resolved, Found);
+      if not Found then raise Program_Error with "missing Workbench help operation"; end if;
+      CCL.Catalog.Install (Granted_Interfaces, Resolved, Help.Binding, Grant);
+      if Grant /= CCL.Catalog.Grant_Added then raise Program_Error with "help binding not installed"; end if;
    end Initialize_Visible_Interfaces;
 
    procedure Run_Source is
@@ -2568,9 +2622,12 @@ package body CCL_Workbench is
          Frame : CuBit.UI.Layout.Dock_Frame :=
            CuBit.UI.Layout.Begin_Dock (Source_Pane_Bounds);
       begin
-         Output_Bounds := CuBit.UI.Layout.Dock_Bottom
+         Output_Area := CuBit.UI.Layout.Dock_Bottom
            (Frame, Natural'Max (110, Source_Pane_Bounds.h / 3));
          Source_Pane_Bounds := CuBit.UI.Layout.Fill (Frame);
+         Frame := CuBit.UI.Layout.Begin_Dock (Output_Area);
+         Icon_Bounds := CuBit.UI.Layout.Dock_Left (Frame, CCL_Icon_View.Width (Live_Icon));
+         Output_Bounds := CuBit.UI.Layout.Fill (Frame);
       end;
 
       CuBit.UI.Fill_Rect
@@ -3174,7 +3231,24 @@ package body CCL_Workbench is
         (Canvas,
          (x => 0, y => Canvas.height - STATUS_HEIGHT, w => Canvas.width, h => STATUS_HEIGHT), Colors,
          Toolbar_Hint, "");
+      CuBit.UI.Fill_Rect (Canvas, Icon_Bounds, Colors.face);
+      CCL_Icon_View.Draw (Live_Icon, Canvas, Icon_Bounds, Colors);
       Render_Output;
+      if Help.Visible (Live_Help) then
+         --  A tooltip repaint may cover only the tip, outside its button.
+         --  Keep the input geometry stable across partial paints, as for menus.
+         declare
+            Whole : CuBit.UI.Canvas := Canvas;
+         begin
+            Whole.inputClipEnabled := True;
+            Whole.inputClip := (0, 0, Canvas.width, Canvas.height);
+            CuBit.UI.Context_Help.Button
+              (Whole, Workbench_UI, Workbench_Controls, Tips, Help_Dialog, Help_Art,
+               Help_ID, Help_Bounds, Colors, Help.Text (Live_Help), Activate => Activate_Help);
+         end;
+      end if;
+      Activate_Help := False;
+      Help.Painted (Live_Help);
       CuBit.UI.State.Finish_Frame (Workbench_UI);
       CuBit.UI.File_Dialogs.Draw (Canvas, File_Dialog, Colors);
       Dialog_Background_Dirty := False;
@@ -3291,7 +3365,7 @@ begin
 
       function Desired_Pointer_Cursor return Integer_32 is
       begin
-         if CuBit.UI.File_Dialogs.Is_Open (File_Dialog) then
+         if Messages.Is_Open (Help_Dialog) or else CuBit.UI.File_Dialogs.Is_Open (File_Dialog) then
             return Integer_32 (CuBit.UI.Pointer_Cursor_Style'Enum_Rep
               (CuBit.UI.Pointer_Default));
          elsif REPL_Visible and then Pointer_Known and then
@@ -3674,6 +3748,50 @@ begin
          end if;
       end Note_Damage;
 
+      --  A help dialog owns all input, including shortcuts and menus. The
+      --  ordinary message dialog performs layout and traps keyboard focus.
+      procedure Handle_Help_Dialog is
+         Answer : Messages.Answer;
+         Window : constant CuBit.UI.Rect := (0, 0, Canvas.width, Canvas.height);
+      begin
+         case Polled is
+            when Platform.Pointer_Down | Platform.Double_Click | Platform.Triple_Click |
+                 Platform.Pointer_Up | Platform.Pointer_Hover | Platform.Pointer_Drag =>
+               if Mouse_X < 0 or else Mouse_Y < 0 then
+                  Messages.Handle_Pointer
+                    (Help_Dialog, CuBit.UI.Controls.Pointer_Cancel, 0, 0, Answer);
+               else
+                  Pointer_X := Natural (Mouse_X);
+                  Pointer_Y := Natural (Mouse_Y);
+                  Messages.Layout (Help_Dialog, Window);
+                  Messages.Handle_Pointer
+                    (Help_Dialog,
+                     (case Polled is
+                         when Platform.Pointer_Down | Platform.Double_Click | Platform.Triple_Click =>
+                            CuBit.UI.Controls.Pointer_Press,
+                         when Platform.Pointer_Up => CuBit.UI.Controls.Pointer_Release,
+                         when others => CuBit.UI.Controls.Pointer_Move),
+                     Pointer_X, Pointer_Y, Answer);
+               end if;
+            when Platform.Enter => Messages.Handle_Key (Help_Dialog, +K.Enter, Answer);
+            when Platform.Escape => Messages.Handle_Key (Help_Dialog, +K.Escape, Answer);
+            when Platform.Tab =>
+               Messages.Handle_Key
+                 (Help_Dialog, (if (Modifiers and Platform.SHIFT_MODIFIER) /= 0 then K.Shift + K.Tab
+                                else +K.Tab), Answer);
+            when Platform.Text_Input =>
+               if Code = 32 then Messages.Handle_Key (Help_Dialog, +K.Space, Answer); end if;
+            when others => null;
+         end case;
+         if Messages.Is_Open (Help_Dialog) then
+            Note_Damage (Messages.Area (Help_Dialog));
+         else
+            CuBit.UI.State.Resynchronize_Pointer (Workbench_UI, Pointer_X, Pointer_Y, False);
+            Needs_Render := True;
+            REPL_Only_Render := False;
+         end if;
+      end Handle_Help_Dialog;
+
       procedure Handle_Input
         (Event : Platform.Window_Event; Event_Code, Event_Modifiers : Unsigned_32;
          X, Y : Integer_32)
@@ -3685,6 +3803,10 @@ begin
          Mouse_X := X;
          Mouse_Y := Y;
             Polled := Platform.Event_Of (Kind);
+            if Messages.Is_Open (Help_Dialog) and then Polled /= Platform.Close_Request then
+               Handle_Help_Dialog;
+               return;
+            end if;
             declare
                Consumed, Shift : Boolean;
                Inject : Platform.Window_Event;
@@ -3725,7 +3847,12 @@ begin
                      CuBit.UI.State.Resynchronize_Pointer
                        (Workbench_UI, Pointer_X, Pointer_Y, False);
                   end if;
-               elsif CuBit.UI.File_Dialogs.Is_Open (File_Dialog) or else REPL_Visible then
+               elsif CuBit.UI.File_Dialogs.Is_Open (File_Dialog) or else
+                 (REPL_Visible and then not CuBit.UI.Point_In_Rect (Pointer_X, Pointer_Y, Help_Bounds)
+                  and then Workbench_UI.activeItem /= CuBit.UI.State.Widget_ID (Help_ID)
+                  and then not (Polled = Platform.Pointer_Hover and then
+                                Workbench_UI.hotItem = CuBit.UI.State.Widget_ID (Help_ID)))
+               then
                   null; -- Modal input must never reach the background widgets.
                elsif Polled = Platform.Pointer_Down or else Polled = Platform.Double_Click or else Polled = Platform.Triple_Click then
                   CuBit.UI.State.Set_Pointer
@@ -3748,14 +3875,47 @@ begin
             declare
                Tip_Damage : CuBit.UI.Rect;
             begin
-               if Polled = Platform.Pointer_Hover and then Pointer_Known and then not REPL_Visible
+               if Polled = Platform.Pointer_Hover and then Pointer_Known
+                 and then (not REPL_Visible or else CuBit.UI.Point_In_Rect (Pointer_X, Pointer_Y, Help_Bounds))
+                 and then not Menus.Is_Open (Menu)
                  and then not CuBit.UI.File_Dialogs.Is_Open (File_Dialog)
                then
-                  Tooltips.Pointer_At (Tip, Tips, No_Controls, Pointer_X, Pointer_Y, CCL_Window.Ticks, Tip_Damage);
+                  Tooltips.Pointer_At
+                    (Tip, Tips, Workbench_Controls, Pointer_X, Pointer_Y, CCL_Window.Ticks, Tip_Damage);
                else
                   Tooltips.Dismiss (Tip, Tip_Damage);
                end if;
                Note_Tip (Tip_Damage);
+               if Help.Visible (Live_Help) and then not CuBit.UI.File_Dialogs.Is_Open (File_Dialog)
+                 and then not Menus.Is_Open (Menu) and then not Menu_Consumed
+               then
+                  if Polled = Platform.Tab and then not REPL_Visible and then not Find_Active then
+                     if Help_Focused then
+                        CuBit.UI.State.Clear_Keyboard_Focus (Workbench_UI);
+                     else
+                        Workbench_UI.keyboardItem := CuBit.UI.State.Widget_ID (Help_ID);
+                        Tooltips.Focus_On (Tip, Tips, Workbench_Controls, Help_ID, CCL_Window.Ticks, Tip_Damage);
+                        Note_Tip (Tip_Damage);
+                     end if;
+                     return;
+                  elsif Help_Focused and then not REPL_Visible and then
+                    (Polled = Platform.Enter or else (Polled = Platform.Text_Input and then Code = 32))
+                  then
+                     Activate_Help := True;
+                     return;
+                  elsif Help_Focused and then Polled not in Platform.Pointer_Hover | Platform.Pointer_Up |
+                    Platform.Pointer_Drag | Platform.No_Event
+                  then
+                     CuBit.UI.State.Clear_Keyboard_Focus (Workbench_UI);
+                     if Polled = Platform.Escape then return; end if;
+                  end if;
+                  if Polled = Platform.Pointer_Hover and then
+                    (CuBit.UI.Point_In_Rect (Pointer_X, Pointer_Y, Help_Bounds) /=
+                     (Workbench_UI.hotItem = CuBit.UI.State.Widget_ID (Help_ID)))
+                  then
+                     Note_Damage (Help_Bounds);
+                  end if;
+               end if;
             end;
             if CuBit.UI.File_Dialogs.Is_Open (File_Dialog) and then Polled /= Platform.Close_Request then
                Handle_File_Dialog;
@@ -4555,6 +4715,27 @@ begin
             then
                Note_Damage (Live_Label_Bounds);
             end if;
+            if Help.Changed (Live_Help) then
+               declare
+                  Damage : CuBit.UI.Rect;
+               begin
+                  Tooltips.Dismiss (Tip, Damage);
+                  Note_Tip (Damage);
+               end;
+               Dialog_Background_Dirty := True;
+               Note_Damage ((HANDLER_X, TOOL_TOP, Canvas.width - HANDLER_X - LIVE_RIGHT_MARGIN, TOOL_SIZE));
+            end if;
+            if CCL_Icon_View.Changed (Live_Icon) then
+               Dialog_Background_Dirty := True;
+               if not CuBit.UI.File_Dialogs.Is_Open (File_Dialog) then
+                  --  Only a width change moves the neighbouring Output pane.
+                  if Icon_Bounds.w > 0 and then Icon_Bounds.w = CCL_Icon_View.Width (Live_Icon) then
+                     Note_Damage (Icon_Bounds);
+                  else
+                     Note_Damage (Output_Area);
+                  end if;
+               end if;
+            end if;
             if CCL.UI_Outputs.Changed (Live_Host.Output) then
                Dialog_Background_Dirty := True;
                if not CuBit.UI.File_Dialogs.Is_Open (File_Dialog) then
@@ -4628,8 +4809,10 @@ begin
          Set_Tooltips;
          Render;
          Draw_Menus;
-         if not REPL_Visible and then not CuBit.UI.File_Dialogs.Is_Open (File_Dialog)
-           and then not Menus.Is_Open (Menu)
+         if Messages.Is_Open (Help_Dialog) then
+            Messages.Draw (Canvas, Help_Dialog, (0, 0, Canvas.width, Canvas.height), Colors, Pointer_X, Pointer_Y);
+         elsif (not REPL_Visible or else CuBit.UI.Point_In_Rect (Pointer_X, Pointer_Y, Help_Bounds))
+           and then not CuBit.UI.File_Dialogs.Is_Open (File_Dialog) and then not Menus.Is_Open (Menu)
          then
             Tooltips.Draw (Canvas, Tip, Tips, (0, 0, Canvas.width, Canvas.height), Colors);
          end if;

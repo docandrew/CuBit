@@ -375,6 +375,24 @@ capability to `clock.svc`; it does not link SDL or use ambient hosted file I/O.
 Build it with `make -C kernel ccl-workbench`, or launch it from the desktop's
 Launch menu after `make -C kernel run-desktop`.
 
+Workbench's `ui` 1.5 interface adds a contextual help bubble beside the live
+label. Try this with F5 or in the REPL.
+
+```lisp
+(ui.more-info "Polling interval\nHow often CuBit reads the sensor. A shorter interval uses more power.")
+```
+
+Hover for half a second to see the first line. Click to open the message.
+In the source editor, Tab focuses the bubble and Enter or Space opens it.
+Dismiss with OK, Enter or Escape. Use `(ui.more-info "")` to remove it.
+The [contextual help guide](../../assets/symbols/README.md#contextual-help)
+covers text limits, the control grant and native widget use.
+
+The same interface provides a live CVIF icon beside Output.
+Select it with `(ui.icon "mail")`, then update it with `(ui.badge-count 42)`.
+See [adaptive badges in CCL](../../assets/desktop-icons/badges.md#ccl-workbench)
+for a complete example, supported values and styling.
+
 The shared Workbench now includes a **Watch** button (**F7**) for a live label.
 The default source formats live clock uptime as HH:MM:SS. Watch snapshots the
 source and evaluates it every second; Unwatch/F7 stops it and retains the last

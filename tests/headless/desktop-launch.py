@@ -65,13 +65,13 @@ PLACE = r' at\s+(?P<x>\d+),\s*(?P<y>\d+) size\s+(?P<w>\d+) x\s+(?P<h>\d+)'
 ROW = re.compile(r'desktop: apps menu row\s+(?P<index>\d+) (?P<name>\S+)' + PLACE)
 # The menu's order (system.ccl's categories and keys), for a Desktop that
 # does not log its menu: the keyboard path only.
-KNOWN_ROWS = ['System', 'Development', 'Web', 'Games', 'Media', 'Tools', 'Reference']
+KNOWN_ROWS = ['System', 'Development', 'Web', 'Games', 'Multimedia', 'Tools', 'Reference']
 KNOWN_ENTRIES = {
     'System': [
         'Logs', 'Metrics', 'Task Manager', 'Storage & Snapshots',
         'Devices', 'Zones', 'Secrets', 'Settings', 'Config Inspector',
     ],
-    'Media': ['Photos', 'CuBit Amp', 'Video Player', 'Studio Recorder & Mixer', 'Teapots'],
+    'Multimedia': ['Photos', 'CuBit Amp', 'Video Player', 'Studio Recorder & Mixer', 'Teapots'],
     'Reference': ['Document & PDF Viewer', 'Dictionary', 'Bible'],
     'Tools': [
         'Files', 'Notes', 'Calendar', 'Weather', 'Clock', 'Text', 'CuSSH',
@@ -89,7 +89,7 @@ RESPONSIVE_ACTIVITY = re.compile(
 # label: (category, starting_marker, window_marker, program_name)
 APPS = {
     'Settings': ('System', 'settings-app: starting System Settings', 'ui-app: protected frame published', 'settings.app'),
-    'CuBit Amp': ('Media', 'music-app: starting CuBit Amp', 'ui-app: protected frame published', 'music.app'),
+    'CuBit Amp': ('Multimedia', 'music-app: starting CuBit Amp', 'ui-app: protected frame published', 'music.app'),
     'Weather': ('Tools', 'weather-app: starting Weather', 'ui-app: protected frame published', 'weather.app'),
     'Calendar': ('Tools', 'calendar-app: starting Calendar', 'ui-app: protected frame published', 'calendar.app'),
     'Clock': ('Tools', 'clock-app: starting Clock', 'ui-app: protected frame published', 'clock.app'),

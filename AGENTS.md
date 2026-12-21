@@ -26,6 +26,14 @@
   `Millihertz`, `Extent`, `Millimetres`, `Process_ID` rather than raw
   `Unsigned_32`, `Unsigned_64`, or `Integer`). Let the compiler and SPARK
   enforce unit and domain boundaries rather than relying on naming conventions.
+- Keep labels short. Put optional explanations in the standard blue
+  `more-info` speech bubble beside the relevant control. Use
+  `CuBit.UI.Context_Help.Button` in Ada or `(ui.more-info "…")` in CCL
+  Workbench. Write a short first line for the hover or keyboard-focus
+  tooltip. Put additional detail on subsequent lines for the modal opened
+  by click or Enter. Keep required instructions, errors, safety warnings
+  and the consequences of destructive actions visible without interaction.
+  See the [contextual help guide](assets/symbols/README.md#contextual-help).
 - Use FIPS 140-3 approved cryptographic algorithms and **crypto agility** by
   default across CuBit (including `secrets.svc` at-rest encryption, key
   derivation, mTLS, SSH, and signing — e.g., AES-256-GCM, SHA-256/384/512,

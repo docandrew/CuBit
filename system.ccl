@@ -62,7 +62,7 @@
   # installed (cubit-ladybird: scripts/stage-frontend.sh); the window's
   # manifest gives every parameter a default (UI-062 stopgap).
   (setting "desktop.launch.46-ladybird"
-    (Launch_Entry label => "Ladybird" action => (Launch_Action.Program "ladybird-browser.app") icon => (Launch_Icon "Category_Web") category => App_Category.Web
+    (Launch_Entry label => "Ladybird" action => (Launch_Action.Program "ladybird-browser.app") icon => (Launch_Icon "Ladybird") category => App_Category.Web
       color => (App_Color.RGB (RGB_Color red => 106 green => 57 blue => 219))))
   (setting "desktop.launch.47-mail"
     (Launch_Entry label => "Mail" action => (Launch_Action.Program "mail.app") icon => (Launch_Icon "Mail") category => App_Category.Web single_instance => true

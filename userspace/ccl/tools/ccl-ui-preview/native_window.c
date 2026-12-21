@@ -225,8 +225,15 @@ int ccl_window_prepare_frame(void *handle, int minimum_width,
     int canvas_width;
     int canvas_height;
 
-    if (state == NULL || width == NULL || height == NULL ||
-        minimum_width < 1 || minimum_height < 1 ||
+    if (state == NULL || width == NULL || height == NULL) return 1;
+    /* Run_Window queries the size already negotiated by Prepare_Surface
+       before painting damage. A query must not rescale the canvas. */
+    if (maximum_width == 0 && maximum_height == 0) {
+        *width = state->canvas_width;
+        *height = state->canvas_height;
+        return 0;
+    }
+    if (minimum_width < 1 || minimum_height < 1 ||
         maximum_width < minimum_width || maximum_height < minimum_height ||
         SDL_GetRendererOutputSize(state->renderer, &output_width,
                                   &output_height) != 0)
