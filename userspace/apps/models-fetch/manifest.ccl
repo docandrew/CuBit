@@ -1,7 +1,8 @@
 # Generated ELF metadata is tied to this executable; requests are not grants.
 # Network-scoped weight fetcher: HTTPS through tls.svc ONLY (no raw sockets),
-# write access scoped ONLY to @system/models/. Atomic sibling rename occurs
-# ONLY after FIPS 140-3 SHA-256 matches SPARK-proved Models.Catalog pins.
+# strictly scoped to HuggingFace + HF CDN redirect hosts, with write access
+# scoped ONLY to @system/models/. Atomic sibling rename occurs ONLY after
+# FIPS 140-3 approved SHA-256 matches SPARK-proved Models.Catalog pins.
 (Executable_Manifest
   identity => "com.cubit.models-fetch"
   version => "0.1.0"
@@ -12,4 +13,6 @@
   optional => ["logstore"]
   scopes => [
     (tls "huggingface.co:443")
+    (tls "*.huggingface.co:443")
+    (tls "*.hf.co:443")
     (filesystem [File_Right.Read File_Right.Write] "@system/models/")])

@@ -221,6 +221,100 @@ is
    function Entry_Is_GGUF (Idx : Entry_Index) return Boolean is
      (Idx in 1 | 2 | 7 | 8 | 9);
 
+   function Entry_Download_Host (Idx : Entry_Index) return String is
+     (if Entry_Is_GGUF (Idx) then "huggingface.co" else "");
+
+   function Entry_Download_Path (Idx : Entry_Index) return String is
+     (case Idx is
+         when 1 => "/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf",
+         when 2 => "/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+         when 7 => "/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
+         when 8 => "/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
+         when 9 => "/unsloth/Inkling-2-Mini-GGUF/resolve/main/Inkling-2-Mini-Q4_K_M.gguf",
+         when others => "");
+
+   procedure Find_GGUF_Entry
+     (Query : String;
+      Found : out Boolean;
+      Idx   : out Entry_Index)
+   is
+   begin
+      Found := True;
+      if Query = "smollm2-135m-q8_0.gguf"
+        or else Query = "SmolLM2-135M-Instruct-Q8_0.gguf"
+        or else Query = "smollm2-135m-q8_0"
+        or else Query = "smollm2-135m"
+        or else Query = "smollm2"
+      then
+         Idx := 1;
+      elsif Query = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+        or else Query = "qwen2.5-1.5b-q4_k_m"
+        or else Query = "qwen2.5-1.5b"
+      then
+         Idx := 2;
+      elsif Query = "qwen2.5-3b-instruct-q4_k_m.gguf"
+        or else Query = "qwen2.5-3b-q4_k_m"
+        or else Query = "qwen2.5-3b"
+      then
+         Idx := 7;
+      elsif Query = "Qwen3-4B-Q4_K_M.gguf"
+        or else Query = "qwen3-4b-q4_k_m.gguf"
+        or else Query = "qwen3-4b-q4_k_m"
+        or else Query = "qwen3-4b"
+      then
+         Idx := 8;
+      elsif Query = "Inkling-2-Mini-Q4_K_M.gguf"
+        or else Query = "inkling-2-mini-q4_k_m.gguf"
+        or else Query = "inkling-2-mini-q4_k_m"
+        or else Query = "inkling-2-mini"
+        or else Query = "inkling"
+      then
+         Idx := 9;
+      else
+         Found := False;
+         Idx   := 1;
+      end if;
+   end Find_GGUF_Entry;
+
+   function Has_Host_Suffix (Host : String; Suffix : String) return Boolean
+   with Pre => Suffix'Length > 0 and then Host'Length <= 253
+   is
+   begin
+      if Host'Length <= Suffix'Length then
+         return False;
+      end if;
+      declare
+         Cut : constant Integer := Host'Last - Suffix'Length;
+      begin
+         return Host (Cut) = '.'
+           and then Host (Cut + 1 .. Host'Last) = Suffix;
+      end;
+   end Has_Host_Suffix;
+
+   function Is_Allowed_Redirect_Host (Host : String) return Boolean is
+   begin
+      if Host'Length = 0 or else Host'Length > 253 then
+         return False;
+      end if;
+      for I in Host'Range loop
+         declare
+            C : constant Character := Host (I);
+         begin
+            if C not in 'a' .. 'z' | '0' .. '9' | '-' | '.' then
+               return False;
+            end if;
+            if C = '.' and then (I = Host'First or else I = Host'Last
+                                 or else Host (I - 1) = '.')
+            then
+               return False;
+            end if;
+         end;
+      end loop;
+      return Host = "huggingface.co"
+        or else Has_Host_Suffix (Host, "huggingface.co")
+        or else Has_Host_Suffix (Host, "hf.co");
+   end Is_Allowed_Redirect_Host;
+
    function Catalog_Summary return String is
      ("catalog[9]: " &
       "1)ada.linear.spam-f32[1M,F32] " &
