@@ -57,6 +57,7 @@ with X509;
 with USB_CCID_Protocol;
 with PIV;
 with PIV.CCID;
+with PIV.Mgmt_Crypto;
 with Startup;
 
 procedure HWKey_Main is
@@ -1073,15 +1074,17 @@ procedure HWKey_Main is
             declare
                Flags : Unsigned_64 :=
                  (if USB_FIDO2_Present then P.Flag_FIDO2_Present else 0)
-                 or (if USB_FIDO2_Present and then FIDO_Crypto_OK then P.Flag_FIDO2_Ready else 0);
+                 or (if USB_FIDO2_Present and then FIDO_Crypto_OK then P.Flag_FIDO2_Ready else 0)
+                 or (if Key_Present then P.Flag_CCID_Present else 0)
+                 or (if PIV_Applet_Ready then P.Flag_PIV_Ready else 0);
             begin
                if not Is_System then
-                  Reply_Msg (From, P.Reply_OK, 2, Flags, (if USB_FIDO2_Present then USB_FIDO2_Gen else 0));
+                  Reply_Msg (From, P.Reply_OK, 2, Flags,
+                             (if Key_Present then USB_CCID_Gen
+                              elsif USB_FIDO2_Present then USB_FIDO2_Gen else 0));
                   return;
                end if;
                Flags := Flags
-                 or (if Key_Present then P.Flag_CCID_Present else 0)
-                 or (if PIV_Applet_Ready then P.Flag_PIV_Ready else 0)
                  or (if TOTP_Cred.Used then P.Flag_TOTP_Ready else 0)
                  or (if OS_Verify.Ready and then OS_Verify.Paired then P.Flag_OS_Verify_Paired else 0)
                  or (if Mock_Attached then P.Flag_Mock_Active else 0)
@@ -1644,12 +1647,115 @@ procedure HWKey_Main is
                PIN_Bytes  : PIV.Bytes (0 .. 7) := [others => 0];
                Alg_Code   : Unsigned_8 := 16#11#;
                Peer_Len   : Natural := 0;
+               Allow_Prov : Boolean := False;
                Peer_Pub   : PIV.Bytes (0 .. 96) := [others => 0];
                Shared_Out : PIV.Bytes (0 .. 47) := [others => 0];
                Shared_Len : PIV.Index := 0;
                Retries    : Natural := 0;
                St         : PIV.Status := PIV.Transport_Failure;
                Algo       : PIV.Algorithm := PIV.ECC_P256;
+
+               procedure Cipher_AES192
+                 (Block : in PIV.Bytes; Output : out PIV.Bytes; Encrypt : in Boolean; OK : out Boolean)
+               is
+               begin
+                  if Block'First = 0 and then Block'Length = 16
+                    and then Output'First = 0 and then Output'Length = 16
+                  then
+                     PIV.Mgmt_Crypto.AES192_ECB_Block
+                       (PIV.Mgmt_Crypto.Default_Management_Key, Block, Output, Encrypt);
+                     OK := True;
+                  else
+                     Output := [others => 0];
+                     OK := False;
+                  end if;
+               end Cipher_AES192;
+
+               procedure Cipher_3DES
+                 (Block : in PIV.Bytes; Output : out PIV.Bytes; Encrypt : in Boolean; OK : out Boolean)
+               is
+               begin
+                  if Block'First = 0 and then Block'Length = 8
+                    and then Output'First = 0 and then Output'Length = 8
+                  then
+                     PIV.Mgmt_Crypto.Triple_DES_ECB_Block
+                       (PIV.Mgmt_Crypto.Default_Management_Key, Block, Output, Encrypt);
+                     OK := True;
+                  else
+                     Output := [others => 0];
+                     OK := False;
+                  end if;
+               end Cipher_3DES;
+
+               procedure Try_Auto_Provision_Slot_9D (Provisioned : out Boolean) is
+                  Cert_Buf : PIV.Bytes (0 .. 127) := [others => 0];
+                  Cert_Len : PIV.Index := 0;
+                  Cert_St  : PIV.Status := PIV.Card_Error;
+                  Raw_Rnd  : SPARKNaCl.Byte_Seq (0 .. 15) := [others => 0];
+                  Rnd_OK   : Boolean := False;
+                  Chal     : PIV.Bytes (0 .. 15) := [others => 0];
+                  Mgmt_St  : PIV.Status := PIV.Card_Error;
+                  Gen_Pub  : PIV.Bytes (0 .. 96) := [others => 0];
+                  Gen_Len  : PIV.Index := 0;
+                  Gen_St   : PIV.Status := PIV.Card_Error;
+               begin
+                  Provisioned := False;
+                  --  Safety invariant: NEVER overwrite a Slot 9D that already
+                  --  holds an enrolled X.509 certificate!
+                  PIV.Read_Certificate
+                    (Reader_Transmit'Unrestricted_Access,
+                     PIV.Slot_9D_Key_Management, Cert_Buf, Cert_Len, Cert_St);
+                  if Cert_St /= PIV.Not_Found then
+                     CuBit.Log.Warning
+                       ("hwkey: refusing auto-provision of PIV Slot 9D (existing cert status=" &
+                        PIV.Status'Image (Cert_St) & ")");
+                     return;
+                  end if;
+
+                  SPARKTLS.RBG.Random (Raw_Rnd, Rnd_OK);
+                  if not Rnd_OK then
+                     return;
+                  end if;
+                  for I in 0 .. 15 loop
+                     Chal (PIV.Index (I)) := PIV.Byte (Raw_Rnd (SPARKNaCl.N32 (I)));
+                  end loop;
+                  Secrets_Vault.Zeroize (Raw_Rnd);
+
+                  --  1. Prefer FIPS 197 AES-192 (YubiKey 5.4.2+ default).
+                  PIV.Authenticate_Management_Key
+                    (Reader_Transmit'Unrestricted_Access,
+                     PIV.Mgmt_AES192, Cipher_AES192'Unrestricted_Access,
+                     Chal (0 .. 15), Mgmt_St);
+                  --  2. Fallback to legacy 3DES strictly for factory YubiKey NEO / 4.
+                  if Mgmt_St /= PIV.Success then
+                     PIV.Authenticate_Management_Key
+                       (Reader_Transmit'Unrestricted_Access,
+                        PIV.Mgmt_3DES, Cipher_3DES'Unrestricted_Access,
+                        Chal (0 .. 7), Mgmt_St);
+                  end if;
+                  CuBit.Secure_Zero.Wipe_Span (Chal'Address, Chal'Length);
+                  if Mgmt_St /= PIV.Success then
+                     CuBit.Log.Warning
+                       ("hwkey: PIV Slot 9B management-key auth failed (" &
+                        PIV.Status'Image (Mgmt_St) & "); cannot auto-provision Slot 9D");
+                     return;
+                  end if;
+
+                  PIV.Generate_Key
+                    (Reader_Transmit'Unrestricted_Access,
+                     PIV.Slot_9D_Key_Management, Algo, Gen_Pub, Gen_Len, Gen_St);
+                  if Gen_St = PIV.Success then
+                     Provisioned := True;
+                     CuBit.Log.Info
+                       ("hwkey: provisioned fresh on-card PIV Slot 9D key (alg=" &
+                        PIV.Algorithm'Image (Algo) & ", pub_len=" &
+                        PIV.Index'Image (Gen_Len) & ")");
+                  else
+                     CuBit.Log.Warning
+                       ("hwkey: PIV Slot 9D on-card Generate_Key failed (" &
+                        PIV.Status'Image (Gen_St) & ")");
+                  end if;
+               end Try_Auto_Provision_Slot_9D;
             begin
                if Req.authorityTag /= P.HWKey_Vault_Tag then
                   Reply_Err (P.Err_Unauthorized); return;
@@ -1666,9 +1772,10 @@ procedure HWKey_Main is
                declare
                   Wire : P.Vault_PIV_ECDH_Wire with Import, Address => Loan_Base;
                begin
-                  PIN_Len  := Natural (Wire.PIN_Len);
-                  Alg_Code := Wire.Alg_Code;
-                  Peer_Len := Natural (Wire.Peer_Len);
+                  PIN_Len    := Natural (Wire.PIN_Len);
+                  Alg_Code   := Wire.Alg_Code;
+                  Peer_Len   := Natural (Wire.Peer_Len);
+                  Allow_Prov := (Wire.Allow_Provision /= 0);
                   if PIN_Len in 6 .. 8 then
                      for I in 0 .. PIN_Len - 1 loop
                         PIN_Bytes (PIV.Index (I)) := PIV.Byte (Character'Pos (Wire.PIN (I + 1)));
@@ -1696,8 +1803,8 @@ procedure HWKey_Main is
                PIV.Verify_PIN
                  (Reader_Transmit'Unrestricted_Access,
                   PIN_Bytes (0 .. PIV.Index (PIN_Len - 1)), St, Retries);
-               CuBit.Secure_Zero.Wipe_Span (PIN_Bytes'Address, PIN_Bytes'Length);
                if St /= PIV.Success then
+                  CuBit.Secure_Zero.Wipe_Span (PIN_Bytes'Address, PIN_Bytes'Length);
                   ML.Close_Mapped (Loan_Mem);
                   Reply_Msg (From, P.Reply_OK, 2, P.Unlock_PIN_Required, Unsigned_64 (Retries));
                   return;
@@ -1709,6 +1816,33 @@ procedure HWKey_Main is
                   Algo,
                   Peer_Pub (0 .. PIV.Index (Peer_Len - 1)),
                   Shared_Out, Shared_Len, St);
+
+               --  First-class CuBit hardware key onboarding: if Slot 9D is empty
+               --  during vault creation / key pairing, generate a fresh on-card
+               --  ECC key directly on the YubiKey and complete ECDH automatically!
+               if St /= PIV.Success and then Allow_Prov and then not Mock_Attached then
+                  declare
+                     Provisioned : Boolean := False;
+                     Re_St       : PIV.Status := PIV.Transport_Failure;
+                  begin
+                     Try_Auto_Provision_Slot_9D (Provisioned);
+                     if Provisioned then
+                        PIV.Verify_PIN
+                          (Reader_Transmit'Unrestricted_Access,
+                           PIN_Bytes (0 .. PIV.Index (PIN_Len - 1)), Re_St, Retries);
+                        if Re_St = PIV.Success then
+                           PIV.Key_Agreement_ECDH
+                             (Reader_Transmit'Unrestricted_Access,
+                              PIV.Slot_9D_Key_Management,
+                              Algo,
+                              Peer_Pub (0 .. PIV.Index (Peer_Len - 1)),
+                              Shared_Out, Shared_Len, St);
+                        end if;
+                     end if;
+                  end;
+               end if;
+               CuBit.Secure_Zero.Wipe_Span (PIN_Bytes'Address, PIN_Bytes'Length);
+
                if St = PIV.Success and then Shared_Len in 32 | 48 then
                   declare
                      Wire : P.Vault_PIV_ECDH_Wire with Import, Address => Loan_Base;

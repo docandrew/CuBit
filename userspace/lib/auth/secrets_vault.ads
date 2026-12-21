@@ -431,6 +431,44 @@ package Secrets_Vault with SPARK_Mode => On is
          and then C.Current_Auth >= C.Min_Auth))
    with Global => null;
 
+   --  During an explicit vault unlock by an authorized Secrets_Admin_Tag UI
+   --  holding Right_Admin (secrets.app), the cryptographic factor being
+   --  verified supplies Presented_Auth (1 for passphrase/recovery, 2 for
+   --  hardware key) toward Min_Auth, while strictly preserving Domain_Permitted,
+   --  Require_Local => Local_Present, and Require_Step_Up => Confirmed_Recently.
+   --  Non-admin callers NEVER receive Presented_Auth elevation.
+   function Effective_Unlock_Claims
+     (Base             : Caller_Claims;
+      Admin_Authorized : Boolean;
+      Presented_Auth   : Unsigned_8) return Caller_Claims
+   is
+     ((Is_System          => Base.Is_System,
+       Domain_Permitted   => Base.Domain_Permitted,
+       Require_Local      => Base.Require_Local,
+       Require_Step_Up    => Base.Require_Step_Up,
+       Min_Auth           => Base.Min_Auth,
+       Current_Auth       =>
+         (if Admin_Authorized and then Presented_Auth > Base.Current_Auth
+          then Presented_Auth else Base.Current_Auth),
+       Local_Present      => Base.Local_Present,
+       Confirmed_Recently => Base.Confirmed_Recently))
+   with Global => null,
+        Post   =>
+          (if not Admin_Authorized then
+             Effective_Unlock_Claims'Result = Base)
+          and then
+          (if Base.Require_Local and then not Base.Local_Present
+              and then not Base.Is_System
+           then not Claims_Satisfied (Effective_Unlock_Claims'Result))
+          and then
+          (if Base.Require_Step_Up and then not Base.Confirmed_Recently
+              and then not Base.Is_System
+           then not Claims_Satisfied (Effective_Unlock_Claims'Result))
+          and then
+          (if not Base.Is_System and then Base.Current_Auth < Base.Min_Auth
+              and then Presented_Auth < Base.Min_Auth
+           then not Claims_Satisfied (Effective_Unlock_Claims'Result));
+
    type Builder_Permit is private;
 
    function Is_Granted (P : Builder_Permit) return Boolean

@@ -54,7 +54,24 @@ is
          when Class_Vault_Manage =>
             if Missing_Blob_Tamper or else Vault_Locked then
                return (Allowed => False, Refusal => S_P.Vault_Locked);
-            elsif not Caller_Claims_OK then
+            elsif not Caller_Claims_OK
+              or else not Is_Admin_Tagged
+              or else not Has_Admin_Scope
+            then
+               return (Allowed => False, Refusal => S_P.Not_Granted);
+            end if;
+            return (Allowed => True, Refusal => S_P.Not_Granted);
+
+         when Class_Vault_Lock =>
+            if not Is_Admin_Tagged or else not Has_Admin_Scope then
+               return (Allowed => False, Refusal => S_P.Not_Granted);
+            end if;
+            return (Allowed => True, Refusal => S_P.Not_Granted);
+
+         when Class_Builder_Admin =>
+            if Missing_Blob_Tamper or else Vault_Locked then
+               return (Allowed => False, Refusal => S_P.Vault_Locked);
+            elsif not Is_System_Domain or else not Caller_Claims_OK then
                return (Allowed => False, Refusal => S_P.Not_Granted);
             end if;
             return (Allowed => True, Refusal => S_P.Not_Granted);

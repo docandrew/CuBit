@@ -17,12 +17,14 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Secrets_Protocol;
+with CuBit.Login_Helper_Protocol;
 with Secrets_Vault;
 
 package Secrets_Identity_Policy with
    SPARK_Mode => On
 is
-   package SP renames CuBit.Secrets_Protocol;
+   package SP  renames CuBit.Secrets_Protocol;
+   package LHP renames CuBit.Login_Helper_Protocol;
    use type Secrets_Vault.Vault_Tier;
 
    Max_Processes : constant := 128;
@@ -51,45 +53,56 @@ is
    Empty_Identity : constant Identity_String := (Len => 0, Data => [others => ' ']);
 
    type Scope_Rule is record
-      Rights  : Unsigned_8  := 0;
-      Len     : Pattern_Len := 0;
-      Pattern : String (1 .. Max_Name_Len) := [others => ' '];
+      Rights     : Unsigned_8        := 0;
+      Proto_Mask : LHP.Protocol_Mask := 0;
+      Len        : Pattern_Len       := 0;
+      Pattern    : String (1 .. Max_Name_Len) := [others => ' '];
    end record;
 
-   Empty_Scope : constant Scope_Rule := (Rights => 0, Len => 0, Pattern => [others => ' ']);
+   Empty_Scope : constant Scope_Rule :=
+     (Rights => 0, Proto_Mask => 0, Len => 0, Pattern => [others => ' ']);
    type Scope_Array is array (Scope_Index) of Scope_Rule;
 
-   --  Transport-agnostic secret egress target pin (SEC-029.2):
-   --  binds a secret to a specific egress sink service role (e.g., tls.svc=23),
-   --  normalized lowercase peer identity (SNI host / endpoint), and port.
+   --  Transport-agnostic secret egress target pin (SEC-029.2 / SEC-029.7):
+   --  binds a secret to a specific transport role (e.g., tls.svc=23),
+   --  normalized lowercase peer identity (SNI host), port, and optional
+   --  Login_Protocol bitmask (0 = any protocol; nonzero = strictly pinned).
    type Egress_Target is record
-      Active         : Boolean       := False;
-      Transport_Role : Unsigned_32   := 0;
-      Port           : Unsigned_16   := 0;
-      Peer_Len       : Peer_Len_Type := 0;
+      Active         : Boolean           := False;
+      Transport_Role : Unsigned_32       := 0;
+      Port           : Unsigned_16       := 0;
+      Proto_Mask     : LHP.Protocol_Mask := LHP.Proto_Mask_Any;
+      Peer_Len       : Peer_Len_Type     := 0;
       Peer           : String (1 .. Max_Peer_Len) := [others => ' '];
    end record;
 
    Empty_Target : constant Egress_Target :=
-     (Active => False, Transport_Role => 0, Port => 0, Peer_Len => 0, Peer => [others => ' ']);
+     (Active         => False,
+      Transport_Role => 0,
+      Port           => 0,
+      Proto_Mask     => LHP.Proto_Mask_Any,
+      Peer_Len       => 0,
+      Peer           => [others => ' ']);
    type Target_List is array (Target_Index) of Egress_Target;
 
    type Process_Entry is record
-      Active      : Boolean         := False;
-      PID         : Unsigned_64     := 0;
-      Domain_Word : Unsigned_64     := 0;
-      Pkg_ID      : Identity_String := Empty_Identity;
-      Count       : Scope_Count     := 0;
-      Scopes      : Scope_Array     := [others => Empty_Scope];
+      Active            : Boolean           := False;
+      PID               : Unsigned_64       := 0;
+      Domain_Word       : Unsigned_64       := 0;
+      Pkg_ID            : Identity_String   := Empty_Identity;
+      Helper_Proto_Mask : LHP.Protocol_Mask := 0;
+      Count             : Scope_Count       := 0;
+      Scopes            : Scope_Array       := [others => Empty_Scope];
    end record;
 
    Empty_Process : constant Process_Entry :=
-     (Active      => False,
-      PID         => 0,
-      Domain_Word => 0,
-      Pkg_ID      => Empty_Identity,
-      Count       => 0,
-      Scopes      => [others => Empty_Scope]);
+     (Active            => False,
+      PID               => 0,
+      Domain_Word       => 0,
+      Pkg_ID            => Empty_Identity,
+      Helper_Proto_Mask => 0,
+      Count             => 0,
+      Scopes            => [others => Empty_Scope]);
 
    type Process_Array is array (Process_Index) of Process_Entry;
 
@@ -121,7 +134,12 @@ is
      (R.Rights /= 0
       and then (R.Rights and not SP.Valid_Rights_Mask) = 0
       and then R.Len in 1 .. Max_Name_Len
-      and then SP.Valid_Scope_Pattern (R.Pattern (1 .. R.Len)))
+      and then SP.Valid_Scope_Pattern (R.Pattern (1 .. R.Len))
+      and then (if (R.Rights and SP.Right_Login_Helper) /= 0 then
+                  LHP.Valid_Explicit_Protocol_Mask (R.Proto_Mask)
+                  and then not (R.Len = 1 and then R.Pattern (1) = '*')
+                else
+                  LHP."=" (R.Proto_Mask, 0)))
    with Global => null;
 
    function Pattern_Matches
@@ -163,6 +181,31 @@ is
    with Global => null,
         Pre    => SP.Valid_Name (Name);
 
+   --  SEC-029.7: Explicit per-protocol Login Helper authorization declared in
+   --  the requesting app's signed manifest via Scope.Login_Helper. Requires
+   --  Right_Login_Helper, matching non-wildcard secret pattern, AND explicit
+   --  inclusion of Req_Proto in the scope's Protocol_Mask.
+   function Rule_Allows_Login_Helper
+     (Rule      : Scope_Rule;
+      Name      : String;
+      Req_Proto : LHP.Login_Protocol) return Boolean is
+     (Is_Valid_Rule (Rule)
+      and then (Rule.Rights and SP.Right_Login_Helper) /= 0
+      and then LHP.Protocol_Allowed_By_Mask (Rule.Proto_Mask, Req_Proto)
+      and then Pattern_Matches (Rule.Pattern (1 .. Rule.Len), Name))
+   with Global => null,
+        Pre    => SP.Valid_Name (Name);
+
+   function Process_Allows_Login_Helper
+     (Proc      : Process_Entry;
+      Name      : String;
+      Req_Proto : LHP.Login_Protocol) return Boolean is
+     (Proc.Active
+      and then (for some I in 1 .. Proc.Count =>
+                  Rule_Allows_Login_Helper (Proc.Scopes (I), Name, Req_Proto)))
+   with Global => null,
+        Pre    => SP.Valid_Name (Name);
+
    function Process_Has_Any_Right
      (Proc : Process_Entry;
       Name : String) return Boolean is
@@ -174,10 +217,19 @@ is
    with Global => null,
         Pre    => SP.Valid_Name (Name);
 
+   function Helper_Allows_Protocol
+     (Proc  : Process_Entry;
+      Proto : LHP.Login_Protocol) return Boolean is
+     (Proc.Active
+      and then LHP.Valid_Explicit_Protocol_Mask (Proc.Helper_Proto_Mask)
+      and then LHP.Protocol_Allowed_By_Mask (Proc.Helper_Proto_Mask, Proto))
+   with Global => null;
+
    function Is_Valid_Target (T : Egress_Target) return Boolean is
      (T.Active
       and then T.Transport_Role /= 0
       and then T.Port /= 0
+      and then LHP.Valid_Explicit_Protocol_Mask (T.Proto_Mask)
       and then T.Peer_Len in 1 .. Max_Peer_Len
       and then SP.Valid_Peer (T.Peer (1 .. T.Peer_Len)))
    with Global => null;
@@ -186,10 +238,12 @@ is
      (Target         : Egress_Target;
       Transport_Role : Unsigned_32;
       Peer           : String;
-      Port           : Unsigned_16) return Boolean is
+      Port           : Unsigned_16;
+      Proto          : LHP.Login_Protocol) return Boolean is
      (Is_Valid_Target (Target)
       and then Target.Transport_Role = Transport_Role
       and then Target.Port = Port
+      and then LHP.Protocol_Allowed_By_Mask (Target.Proto_Mask, Proto)
       and then Target.Peer_Len = Peer'Length
       and then (for all I in 0 .. Peer'Length - 1 =>
                   Target.Peer (1 + I) = Peer (Peer'First + I)))
@@ -201,9 +255,10 @@ is
       Count          : Target_Count;
       Transport_Role : Unsigned_32;
       Peer           : String;
-      Port           : Unsigned_16) return Boolean is
+      Port           : Unsigned_16;
+      Proto          : LHP.Login_Protocol) return Boolean is
      (for some I in 1 .. Count =>
-        Target_Matches (Targets (I), Transport_Role, Peer, Port))
+        Target_Matches (Targets (I), Transport_Role, Peer, Port, Proto))
    with Global => null,
         Pre    => SP.Valid_Peer (Peer);
 
@@ -215,6 +270,7 @@ is
          (if T.Entries (I).Active then
             T.Entries (I).PID /= 0
             and then Is_Valid_Identity (T.Entries (I).Pkg_ID)
+            and then LHP.Valid_Protocol_Mask (T.Entries (I).Helper_Proto_Mask)
             and then (for all S in 1 .. T.Entries (I).Count =>
                         Is_Valid_Rule (T.Entries (I).Scopes (S)))))
       and then
@@ -238,17 +294,19 @@ is
         Post   => Table_Valid (T) and then not Has_Process (T, PID);
 
    procedure Register_Process
-     (T           : in out Process_Table;
-      PID         : in     Unsigned_64;
-      Domain_Word : in     Unsigned_64;
-      Pkg_ID      : in     Identity_String;
-      Scopes      : in     Scope_Array;
-      Count       : in     Scope_Count;
-      OK          : out    Boolean)
+     (T                 : in out Process_Table;
+      PID               : in     Unsigned_64;
+      Domain_Word       : in     Unsigned_64;
+      Pkg_ID            : in     Identity_String;
+      Scopes            : in     Scope_Array;
+      Count             : in     Scope_Count;
+      OK                : out    Boolean;
+      Helper_Proto_Mask : in     LHP.Protocol_Mask := 0)
    with Global => null,
         Pre    => Table_Valid (T)
                   and then PID /= 0
                   and then Is_Valid_Identity (Pkg_ID)
+                  and then LHP.Valid_Protocol_Mask (Helper_Proto_Mask)
                   and then (for all S in 1 .. Count => Is_Valid_Rule (Scopes (S))),
         Post   => Table_Valid (T)
                   and then (if OK then Has_Process (T, PID));
@@ -317,17 +375,19 @@ is
    ---------------------------------------------------------------------------
    --  4. Unforgeable Private Functional-Correctness Authorization Permits
    ---------------------------------------------------------------------------
-   type Store_Permit  is private;
-   type Read_Permit   is private;
-   type Egress_Permit is private;
-   type Status_Permit is private;
-   type Step_Up_Permit is private;
+   type Store_Permit        is private;
+   type Read_Permit         is private;
+   type Login_Secret_Permit is private;
+   type Target_Pin_Permit   is private;
+   type Status_Permit       is private;
+   type Step_Up_Permit      is private;
 
-   function Is_Granted (P : Store_Permit)  return Boolean with Global => null;
-   function Is_Granted (P : Read_Permit)   return Boolean with Global => null;
-   function Is_Granted (P : Egress_Permit) return Boolean with Global => null;
-   function Is_Granted (P : Status_Permit) return Boolean with Global => null;
-   function Is_Granted (P : Step_Up_Permit) return Boolean with Global => null;
+   function Is_Granted (P : Store_Permit)        return Boolean with Global => null;
+   function Is_Granted (P : Read_Permit)         return Boolean with Global => null;
+   function Is_Granted (P : Login_Secret_Permit) return Boolean with Global => null;
+   function Is_Granted (P : Target_Pin_Permit)   return Boolean with Global => null;
+   function Is_Granted (P : Status_Permit)       return Boolean with Global => null;
+   function Is_Granted (P : Step_Up_Permit)      return Boolean with Global => null;
 
    procedure Request_Store_Permit
      (Caller_Claims_OK : in  Boolean;
@@ -373,30 +433,69 @@ is
                      and then Holder_Valid
                      and then Holder_Matches);
 
-   procedure Request_Egress_Permit
+   --  SEC-029.7 (C1 + C2): Only a procmgr-badged Login Helper
+   --  (Secrets_Login_Helper_Tag) whose manifest Offer.Protocol_Mask authorizes
+   --  the requested Login_Protocol AND presenting a valid one-shot tls.svc
+   --  HMAC-SHA384 Loan Attestation Ticket for an active app whose signed
+   --  manifest explicitly authorizes Scope.Login_Helper for (Name, Req_Proto)
+   --  and matching the secret's signed Holder_ID + pinned (Transport_Role,
+   --  Peer, Port, Protocol) may fetch a login secret.
+   procedure Request_Login_Secret_Permit
+     (Has_Login_Helper_Tag : in  Boolean;
+      Helper_Active        : in  Boolean;
+      Helper_Domain_OK     : in  Boolean;
+      Helper_Allows_Proto  : in  Boolean;
+      Attestation_Valid    : in  Boolean;
+      Caller_Claims_OK     : in  Boolean;
+      Locked               : in  Boolean;
+      Owner_Active         : in  Boolean;
+      Owner_Domain_Matches : in  Boolean;
+      Stored               : in  Boolean;
+      Use_Revoked          : in  Boolean;
+      Owner_Has_Egress     : in  Boolean;
+      Holder_Valid         : in  Boolean;
+      Holder_Matches       : in  Boolean;
+      Target_Allowed       : in  Boolean;
+      Permit               : out Login_Secret_Permit)
+   with Global => null,
+        Post   => Is_Granted (Permit) =
+                    (Has_Login_Helper_Tag
+                     and then Helper_Active
+                     and then Helper_Domain_OK
+                     and then Helper_Allows_Proto
+                     and then Attestation_Valid
+                     and then not Locked
+                     and then Caller_Claims_OK
+                     and then Owner_Active
+                     and then Owner_Domain_Matches
+                     and then Stored
+                     and then not Use_Revoked
+                     and then Owner_Has_Egress
+                     and then Holder_Valid
+                     and then Holder_Matches
+                     and then Target_Allowed);
+
+   --  SEC-029.7: Strictly Admin-only egress target pinning (Secrets_Admin_Tag
+   --  + Right_Admin). Prevents any Write_Only app from silently repinning its
+   --  secret to an attacker server behind the user's back.
+   procedure Request_Target_Pin_Permit
      (Caller_Claims_OK : in  Boolean;
       Locked           : in  Boolean;
       Caller_Active    : in  Boolean;
       Domain_Matches   : in  Boolean;
-      Stored           : in  Boolean;
-      Use_Revoked      : in  Boolean;
-      Has_Egress_Scope : in  Boolean;
-      Holder_Valid     : in  Boolean;
-      Holder_Matches   : in  Boolean;
-      Target_Allowed   : in  Boolean;
-      Permit           : out Egress_Permit)
+      Is_Admin_Tagged  : in  Boolean;
+      Has_Admin_Scope  : in  Boolean;
+      Entry_Exists     : in  Boolean;
+      Permit           : out Target_Pin_Permit)
    with Global => null,
         Post   => Is_Granted (Permit) =
                     (not Locked
                      and then Caller_Claims_OK
                      and then Caller_Active
                      and then Domain_Matches
-                     and then Stored
-                     and then not Use_Revoked
-                     and then Has_Egress_Scope
-                     and then Holder_Valid
-                     and then Holder_Matches
-                     and then Target_Allowed);
+                     and then Is_Admin_Tagged
+                     and then Has_Admin_Scope
+                     and then Entry_Exists);
 
    procedure Request_Status_Permit
      (Locked          : in  Boolean;
@@ -438,16 +537,18 @@ is
 
 private
 
-   type Store_Permit   is record Granted : Boolean := False; end record;
-   type Read_Permit    is record Granted : Boolean := False; end record;
-   type Egress_Permit  is record Granted : Boolean := False; end record;
-   type Status_Permit  is record Granted : Boolean := False; end record;
-   type Step_Up_Permit is record Granted : Boolean := False; end record;
+   type Store_Permit        is record Granted : Boolean := False; end record;
+   type Read_Permit         is record Granted : Boolean := False; end record;
+   type Login_Secret_Permit is record Granted : Boolean := False; end record;
+   type Target_Pin_Permit   is record Granted : Boolean := False; end record;
+   type Status_Permit       is record Granted : Boolean := False; end record;
+   type Step_Up_Permit      is record Granted : Boolean := False; end record;
 
-   function Is_Granted (P : Store_Permit)   return Boolean is (P.Granted);
-   function Is_Granted (P : Read_Permit)    return Boolean is (P.Granted);
-   function Is_Granted (P : Egress_Permit)  return Boolean is (P.Granted);
-   function Is_Granted (P : Status_Permit)  return Boolean is (P.Granted);
-   function Is_Granted (P : Step_Up_Permit) return Boolean is (P.Granted);
+   function Is_Granted (P : Store_Permit)        return Boolean is (P.Granted);
+   function Is_Granted (P : Read_Permit)         return Boolean is (P.Granted);
+   function Is_Granted (P : Login_Secret_Permit) return Boolean is (P.Granted);
+   function Is_Granted (P : Target_Pin_Permit)   return Boolean is (P.Granted);
+   function Is_Granted (P : Status_Permit)       return Boolean is (P.Granted);
+   function Is_Granted (P : Step_Up_Permit)      return Boolean is (P.Granted);
 
 end Secrets_Identity_Policy;

@@ -14,7 +14,9 @@ with CuBit.Network_Authority;
 with CuBit.Net_Address;
 with CuBit.Locators;
 with CuBit.TLS_Scopes;
+with CuBit.TLS_Protocol;
 with CuBit.Secrets_Protocol;
+with CuBit.Login_Helper_Protocol;
 with CCL.Manifests.Model;
 with CCL.Manifests.Encoding;
 with CCL.Manifests.Keywords;
@@ -838,15 +840,17 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
          Decl.Interfaces := (others => <>);
          declare
             package ID renames CuBit.Interface_Declarations;
-            App_Cur      : constant Views.Cursor := Named (Root, "app");
-            App_Alt      : constant String := Alt (App_Cur);
-            Is_Model_Fn  : constant Boolean := App_Alt = "Model_Function";
-            Has_Provides : constant Boolean :=
-              App_Alt = "Declared" or else App_Alt = "Headless" or else Is_Model_Fn;
-            Provides     : constant Views.Cursor :=
+            App_Cur         : constant Views.Cursor := Named (Root, "app");
+            App_Alt         : constant String := Alt (App_Cur);
+            Is_Model_Fn     : constant Boolean := App_Alt = "Model_Function";
+            Is_Login_Helper : constant Boolean := App_Alt = "Login_Helper";
+            Has_Provides    : constant Boolean :=
+              App_Alt = "Declared" or else App_Alt = "Headless"
+              or else Is_Model_Fn or else Is_Login_Helper;
+            Provides        : constant Views.Cursor :=
               (if App_Alt = "Declared"
                then Named (Views.Payload (Object, App_Cur), "provides")
-               elsif App_Alt = "Headless" or else Is_Model_Fn
+               elsif App_Alt = "Headless" or else Is_Model_Fn or else Is_Login_Helper
                then Views.Payload (Object, App_Cur)
                else App_Cur);
          begin
@@ -866,13 +870,72 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
                         "Tier 1 Model_Function cannot declare may_launch authority");
                   return;
                end if;
+               if Views.Length (Object, Named (Root, "outlets")) > 0
+                 or else Views.Length (Object, Named (Root, "inlets")) > 0
+                 or else Views.Length (Object, Named (Root, "descriptors")) > 0
+                 or else Views.Length (Object, Named (Root, "drives")) > 0
+                 or else Views.Length (Object, Named (Root, "channels")) > 0
+                 or else Alt (Named (Root, "parameters")) /= "None"
+                 or else Alt (Named (Root, "result")) /= "None"
+                 or else Alt (Named (Root, "argv")) /= "None"
+                 or else Alt (Named (Root, "handles")) = "Kernel_Limit"
+               then
+                  Fail (Invalid_Interface_Offer,
+                        "Tier 1 Model_Function cannot declare outlets, inlets, descriptors, drives, channels, parameters, result, argv, or Kernel_Limit");
+                  return;
+               end if;
                for Req_Idx in 1 .. Decl.Count loop
                   if Decl.Requests (Req_Idx).Kind /= Service_Request
-                    or else Decl.Requests (Req_Idx).Client not in Process_Manager | Logstore
+                    or else Decl.Requests (Req_Idx).Service not in 4 | 13
+                    or else Decl.Requests (Req_Idx).Tier /= Standard_Role
                   then
                      Fail (Invalid_Interface_Offer,
                            "Tier 1 Model_Function may only request logstore or process-manager",
                            "remove side-effecting service/network/device request """ &
+                           Decl.Requests (Req_Idx).Name.Data (1 .. Decl.Requests (Req_Idx).Name.Length) & """");
+                     return;
+                  end if;
+               end loop;
+            elsif Is_Login_Helper then
+               if Views.Length (Object, Provides) = 0 then
+                  Fail (Invalid_Interface_Offer,
+                        "App_Declaration.Login_Helper must declare at least one Login_Helper_Offer");
+                  return;
+               end if;
+               if Views.Length (Object, Named (Root, "scopes")) > 0 then
+                  Fail (Invalid_Interface_Offer,
+                        "Login_Helper cannot declare filesystem, config, TLS, metrics, or secrets scopes");
+                  return;
+               end if;
+               if Views.Length (Object, Named (Root, "may_launch")) > 0 then
+                  Fail (Invalid_Interface_Offer,
+                        "Login_Helper cannot declare may_launch authority");
+                  return;
+               end if;
+               if Views.Length (Object, Named (Root, "outlets")) > 0
+                 or else Views.Length (Object, Named (Root, "inlets")) > 0
+                 or else Views.Length (Object, Named (Root, "descriptors")) > 0
+                 or else Views.Length (Object, Named (Root, "drives")) > 0
+                 or else Views.Length (Object, Named (Root, "channels")) > 0
+                 or else Alt (Named (Root, "parameters")) /= "None"
+                 or else Alt (Named (Root, "result")) /= "None"
+                 or else Alt (Named (Root, "argv")) /= "None"
+                 or else Alt (Named (Root, "handles")) = "Kernel_Limit"
+               then
+                  Fail (Invalid_Interface_Offer,
+                        "Login_Helper cannot declare outlets, inlets, descriptors, drives, channels, parameters, result, argv, or Kernel_Limit");
+                  return;
+               end if;
+               for Req_Idx in 1 .. Decl.Count loop
+                  if Decl.Requests (Req_Idx).Kind /= Service_Request
+                    or else (Decl.Requests (Req_Idx).Service not in 4 | 13
+                             and then Unsigned_64 (Decl.Requests (Req_Idx).Service) /= CuBit.TLS_Protocol.Service_Role
+                             and then Unsigned_64 (Decl.Requests (Req_Idx).Service) /= CuBit.Secrets_Protocol.Service_Role)
+                    or else Decl.Requests (Req_Idx).Tier /= Standard_Role
+                  then
+                     Fail (Invalid_Interface_Offer,
+                           "Login_Helper may only request logstore, process-manager, tls, or secrets",
+                           "remove disallowed request """ &
                            Decl.Requests (Req_Idx).Name.Data (1 .. Decl.Requests (Req_Idx).Name.Length) & """");
                      return;
                   end if;
@@ -882,13 +945,16 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
             for Index in 1 .. (if Has_Provides then Views.Length (Object, Provides) else 0) loop
                Locate (Entry_Text ("provides", Index));
                declare
+                  package LHP renames CuBit.Login_Helper_Protocol;
                   Offer_Cur : constant Views.Cursor := Views.Element (Object, Provides, Index);
                   Contract  : constant String :=
                     Text (Named (Offer_Cur, (if Is_Model_Fn then "signature" else "interface")));
                   Act_Cur   : constant Views.Cursor := Named (Offer_Cur, "activation");
                   Act_Alt   : constant String := Alt (Act_Cur);
                   Pur_Alt   : constant String :=
-                    (if Is_Model_Fn then "Pure_Worker" else Alt (Named (Offer_Cur, "purity")));
+                    (if Is_Model_Fn then "Pure_Worker"
+                     elsif Is_Login_Helper then "Login_Helper"
+                     else Alt (Named (Offer_Cur, "purity")));
                   RAM_Val   : constant Integer_64 := Number (Named (Offer_Cur, "ram_ceiling_mb"));
                   Cli_Val   : constant Integer_64 := Number (Named (Offer_Cur, "max_clients"));
                   Item      : ID.Offer := (others => <>);
@@ -907,9 +973,10 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
                   end if;
 
                   if Act_Alt = "Eager" then
-                     if Is_Model_Fn then
+                     if Is_Model_Fn or else Is_Login_Helper then
                         Fail (Invalid_Interface_Offer,
-                              "Tier 1 Model_Function """ & Contract &
+                              (if Is_Model_Fn then "Tier 1 Model_Function """ else "Login_Helper """)
+                              & Contract &
                               """ must use On_Demand or Per_Caller activation (never Eager)");
                         return;
                      end if;
@@ -944,9 +1011,53 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
                      Item.Purity := ID.Read_Only_Feed;
                   elsif Pur_Alt = "Parameterized_Proxy" then
                      Item.Purity := ID.Parameterized_Proxy;
+                  elsif Pur_Alt = "Login_Helper" then
+                     Item.Purity := ID.Login_Helper;
                   else
                      Fail (Invalid_Interface_Offer, "unknown purity class """ & Pur_Alt & """");
                      return;
+                  end if;
+
+                  if Is_Login_Helper then
+                     declare
+                        Protos : constant Views.Cursor := Named (Offer_Cur, "protocols");
+                        Mask   : Unsigned_16 := 0;
+                        P_Bit  : Unsigned_16 := 0;
+                     begin
+                        if Views.Length (Object, Protos) = 0 then
+                           Fail (Invalid_Interface_Offer,
+                                 "Login_Helper_Offer """ & Contract & """ must declare at least one Login_Protocol");
+                           return;
+                        end if;
+                        for PI in 1 .. Views.Length (Object, Protos) loop
+                           declare
+                              P_Name : constant String := Alt (Views.Element (Object, Protos, PI));
+                           begin
+                              if P_Name = "IMAP_Login" then
+                                 P_Bit := Unsigned_16 (LHP.Proto_Bit_IMAP_Login);
+                              elsif P_Name = "SMTP_Auth_Plain" then
+                                 P_Bit := Unsigned_16 (LHP.Proto_Bit_SMTP_Auth_Plain);
+                              elsif P_Name = "HTTP_Bearer" then
+                                 P_Bit := Unsigned_16 (LHP.Proto_Bit_HTTP_Bearer);
+                              elsif P_Name = "HTTP_Basic" then
+                                 P_Bit := Unsigned_16 (LHP.Proto_Bit_HTTP_Basic);
+                              elsif P_Name = "HTTP_API_Key" then
+                                 P_Bit := Unsigned_16 (LHP.Proto_Bit_HTTP_API_Key);
+                              else
+                                 Fail (Invalid_Interface_Offer,
+                                       "unknown Login_Protocol """ & P_Name & """");
+                                 return;
+                              end if;
+                              if (Mask and P_Bit) /= 0 then
+                                 Fail (Invalid_Interface_Offer,
+                                       "duplicate Login_Protocol """ & P_Name & """");
+                                 return;
+                              end if;
+                              Mask := Mask or P_Bit;
+                           end;
+                        end loop;
+                        Item.Protocol_Mask := Mask;
+                     end;
                   end if;
 
                   if not In_Range (RAM_Val, 1, ID.Maximum_RAM_Ceiling_MB) then
@@ -1064,8 +1175,6 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
                         Right := Read_File;
                      elsif Name = "Write_Only" then
                         Right := Write_File;
-                     elsif Name = "Delegate_Egress" then
-                        Right := Execute_File;
                      elsif Name = "Admin" then
                         Right := Create_File;
                      else
@@ -1082,6 +1191,61 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
                then
                   Fail (Invalid_Path); return;
                end if;
+               Set_Text (Item.Path, Pattern);
+            end;
+         elsif Kind = "Login_Helper" then
+            Item.Domain := Secrets_Domain;
+            Item.Rights (Execute_File) := True;
+            declare
+               package LHP renames CuBit.Login_Helper_Protocol;
+               Protos  : constant Views.Cursor := Named (Body_Cursor, "protocols");
+               Pattern : constant String := Text (Named (Body_Cursor, "pattern"));
+               Mask    : Unsigned_8 := 0;
+               P_Bit   : Unsigned_8 := 0;
+            begin
+               if Views.Length (Object, Protos) = 0 then
+                  Fail (Invalid_Access_Rights,
+                        "Scope.Login_Helper must declare at least one Login_Protocol");
+                  return;
+               end if;
+               for Index in 1 .. Views.Length (Object, Protos) loop
+                  declare
+                     P_Name : constant String := Alt (Views.Element (Object, Protos, Index));
+                  begin
+                     if P_Name = "IMAP_Login" then
+                        P_Bit := Unsigned_8 (LHP.Proto_Bit_IMAP_Login);
+                     elsif P_Name = "SMTP_Auth_Plain" then
+                        P_Bit := Unsigned_8 (LHP.Proto_Bit_SMTP_Auth_Plain);
+                     elsif P_Name = "HTTP_Bearer" then
+                        P_Bit := Unsigned_8 (LHP.Proto_Bit_HTTP_Bearer);
+                     elsif P_Name = "HTTP_Basic" then
+                        P_Bit := Unsigned_8 (LHP.Proto_Bit_HTTP_Basic);
+                     elsif P_Name = "HTTP_API_Key" then
+                        P_Bit := Unsigned_8 (LHP.Proto_Bit_HTTP_API_Key);
+                     else
+                        Fail (Invalid_Access_Rights,
+                              "unknown Login_Protocol """ & P_Name & """ in Scope.Login_Helper");
+                        return;
+                     end if;
+                     if (Mask and P_Bit) /= 0 then
+                        Fail (Invalid_Access_Rights,
+                              "duplicate Login_Protocol """ & P_Name & """ in Scope.Login_Helper");
+                        return;
+                     end if;
+                     Mask := Mask or P_Bit;
+                  end;
+               end loop;
+               --  Login Helpers may ONLY access the exact secret(s) declared
+               --  by the requesting app: wildcard "*" is strictly forbidden!
+               if Pattern'Length not in 1 .. MAX_NAME_TEXT
+                 or else Pattern = "*"
+                 or else not CuBit.Secrets_Protocol.Valid_Scope_Pattern (Pattern)
+               then
+                  Fail (Invalid_Path,
+                        "Scope.Login_Helper requires an explicit non-wildcard secret name/prefix");
+                  return;
+               end if;
+               Item.Proto_Mask := Mask;
                Set_Text (Item.Path, Pattern);
             end;
          else

@@ -16,9 +16,10 @@ with CuBit.Filesystems;
 with CuBit.Memory_Loans;
 with CuBit.TLS_Protocol; use CuBit.TLS_Protocol;
 with CuBit.TLS_Scopes;
-with CuBit.Secret_Egress_Protocol;
+with CuBit.Login_Helper_Protocol;
 with CuBit.Secure_Zero;
-with Secret_Egress_Splice;
+with TLS_Login_Loan;
+with Login_Loan_Attestation;
 with SPARKNaCl; use SPARKNaCl;
 with SPARKTLS; use SPARKTLS;
 with SPARKTLS.Client;
@@ -70,7 +71,7 @@ procedure Main is
    --  client still holds the channel ID. Buffered plaintext can still be
    --  read, then EOF or the error; SHUT frees the channel.
    type Phase_Kind is
-     (Free, Connecting, Handshaking, Established, Failed, Closed);
+     (Free, Connecting, Handshaking, Established, Lent_To_Login_Helper, Failed, Closed);
 
    type Channel is record
       Phase : Phase_Kind := Free;
@@ -82,11 +83,19 @@ procedure Main is
       Client_Address : System.Address := System.Null_Address;
       Client_Bytes : Natural := 0;
       Client_Waker : N.Waker := N.No_Waker;
+      --  Isolated temporary I/O buffer owned strictly by the Login Helper
+      --  while Phase = Lent_To_Login_Helper (never touches Client_Mem).
+      Helper_Mem : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
+      Helper_Address : System.Address := System.Null_Address;
+      Helper_Bytes : Natural := 0;
+      Helper_Waker : N.Waker := N.No_Waker;
       Name : String (1 .. CuBit.TLS_Scopes.Maximum_Name);
       Name_Length : CuBit.TLS_Scopes.Name_Length := 0;
       Port : Unsigned_16 := 0;
       Bytes_Tx : Unsigned_64 := 0;
-      Auth_Splice_Used : Boolean := False;
+      Bytes_Rx : Unsigned_64 := 0;
+      Loan : TLS_Login_Loan.Loan_State := TLS_Login_Loan.Empty_Loan;
       --  Our stream lent to netstack (its grant stays with the slot).
       Net : Streams.Stream;
       --  Waiting on netstack for received ciphertext or send ring room.
@@ -153,17 +162,107 @@ procedure Main is
    end Save;
 
    procedure Wake_Client (I : Channel_Index) is
+      use type TLS_Login_Loan.Loan_Phase;
       Ignore : Unsigned_64;
    begin
-      if N.Valid (Channels (I).Client_Waker) then
+      if Channels (I).Phase = Lent_To_Login_Helper then
+         if Channels (I).Loan.Phase = TLS_Login_Loan.Borrowed
+           and then N.Valid (Channels (I).Helper_Waker)
+         then
+            Ignore := N.Wake (Channels (I).Helper_Waker);
+         end if;
+      elsif N.Valid (Channels (I).Client_Waker) then
          Ignore := N.Wake (Channels (I).Client_Waker);
       end if;
    end Wake_Client;
 
+   procedure Detach_Helper_IO (I : Channel_Index; Scrub_All_Plain : Boolean := False) is
+      C : Channel renames Channels (I);
+      Closed : Boolean;
+   begin
+      if CuBit.Handles.Memory_Objects.Valid (C.Helper_Mem) then
+         CuBit.Memory_Loans.Close_Mapped (C.Helper_Mem);
+         C.Helper_Mem := CuBit.Handles.Memory_Objects.No_Memory;
+      end if;
+      C.Helper_Address := System.Null_Address;
+      C.Helper_Bytes := 0;
+      if N.Valid (C.Helper_Waker) then
+         Closed := N.Close (C.Helper_Waker);
+         pragma Unreferenced (Closed);
+         C.Helper_Waker := N.No_Waker;
+      end if;
+      if Scrub_All_Plain then
+         CuBit.Secure_Zero.Wipe_Span (Plain (I)'Address, Plain (I)'Length);
+         C.Plain_Length := 0;
+         C.Plain_Position := 0;
+      else
+         if C.Plain_Position > 0 then
+            CuBit.Secure_Zero.Wipe_Span
+              (Plain (I)'Address, Natural'Min (C.Plain_Position, Plain (I)'Length));
+         end if;
+         --  SEC-029.7 M3: Also wipe any prior-record tail residue past Plain_Length.
+         if C.Plain_Length < Plain (I)'Length then
+            CuBit.Secure_Zero.Wipe_Span
+              (Plain (I) (N32 (C.Plain_Length))'Address,
+               Plain (I)'Length - C.Plain_Length);
+         end if;
+      end if;
+   end Detach_Helper_IO;
+
+   --  SEC-029.7 C1: Per-boot 256-bit HMAC-SHA384 key shared strictly with
+   --  secrets.svc (installed by procmgr via Policy_Tag).
+   Login_Attest_Key     : Login_Loan_Attestation.Attest_Key := Login_Loan_Attestation.Zero_Key;
+   Login_Attest_Key_Set : Boolean := False;
+
+   --  SEC-029.7 M1: Drain and close any offered handles on rejected opcodes.
+   procedure Drain_Offered (From : Process_ID) is
+      Got : constant HIPC.Received_Handles := HIPC.Take_Offered (From, 4);
+      Ign : HIPC.Close_Result;
+      pragma Unreferenced (Ign);
+   begin
+      for K in 1 .. Got.Count loop
+         Ign := HIPC.Close (HIPC.Carried_At (Got, K));
+      end loop;
+   end Drain_Offered;
+
+   --  SEC-029.7 H3: Unpredictable non-zero 64-bit Channel_ID from SPARKTLS.RBG.
+   function Allocate_Channel_ID return Unsigned_64 is
+      Raw    : Byte_Seq (0 .. 7) := [others => 0];
+      OK     : Boolean := False;
+      Cand   : Unsigned_64 := 0;
+      In_Use : Boolean;
+   begin
+      for Attempt in 1 .. 8 loop
+         SPARKTLS.RBG.Random (Raw, OK);
+         if OK then
+            Cand := 0;
+            for K in 0 .. 7 loop
+               Cand := Cand or Shift_Left (Unsigned_64 (Raw (N32 (K))), K * 8);
+            end loop;
+            CuBit.Secure_Zero.Wipe_Span (Raw'Address, Raw'Length);
+            if Cand /= 0 then
+               In_Use := False;
+               for J in Channel_Index loop
+                  if Channels (J).Phase /= Free and then Channels (J).Id = Cand then
+                     In_Use := True;
+                     exit;
+                  end if;
+               end loop;
+               if not In_Use then
+                  return Cand;
+               end if;
+            end if;
+         end if;
+      end loop;
+      Cand := Next_Id;
+      Next_Id := Next_Id + 1;
+      return Cand;
+   end Allocate_Channel_ID;
+
    --  Answer a saved request (used up) ...
    procedure Send_Reply
      (Saved : in out CuBit.Handles.Reply; Label : Unsigned_32; Length : Unsigned_8;
-      W0 : Unsigned_64 := 0; W1 : Unsigned_64 := 0)
+      W0 : Unsigned_64 := 0; W1 : Unsigned_64 := 0; W2 : Unsigned_64 := 0)
    is
       Ignore : Unsigned_64;
    begin
@@ -171,14 +270,14 @@ procedure Main is
         (Saved,
          (tag => (label => Label, length => Length, protocol => 0, ipc => <>, reserved => 0),
           authorityTag => 0,
-          words => [W0, W1, 0, 0], senderDomain => <>));
+          words => [W0, W1, W2, 0], senderDomain => <>));
       Saved := CuBit.Handles.No_Reply;
    end Send_Reply;
 
    --  ... or the request being served.
    procedure Send_Current
      (Label : Unsigned_32; Length : Unsigned_8;
-      W0 : Unsigned_64 := 0; W1 : Unsigned_64 := 0)
+      W0 : Unsigned_64 := 0; W1 : Unsigned_64 := 0; W2 : Unsigned_64 := 0)
    is
       Ignore : Unsigned_64;
    begin
@@ -186,7 +285,7 @@ procedure Main is
         (Client_Now,
          (tag => (label => Label, length => Length, protocol => 0, ipc => <>, reserved => 0),
           authorityTag => 0,
-          words => [W0, W1, 0, 0], senderDomain => <>));
+          words => [W0, W1, W2, 0], senderDomain => <>));
    end Send_Current;
 
    procedure Fail_Request (Code : Failure; Saved : in out CuBit.Handles.Reply) is
@@ -221,6 +320,7 @@ procedure Main is
       C : Channel renames Channels (I);
       Closed : Boolean;
    begin
+      Detach_Helper_IO (I, Scrub_All_Plain => True);
       if CuBit.Handles.Memory_Objects.Valid (C.Client_Mem) then
          CuBit.Memory_Loans.Close_Mapped (C.Client_Mem);
       end if;
@@ -229,7 +329,7 @@ procedure Main is
          pragma Unreferenced (Closed);
          C.Client_Waker := N.No_Waker;
       end if;
-      Plain (I) := [others => 0];
+      CuBit.Secure_Zero.Wipe_Span (Plain (I)'Address, Plain (I)'Length);
       --  Keep the netstack stream and its grant for reuse by this slot.
       C := (Net => C.Net, others => <>);
    end Free;
@@ -237,18 +337,23 @@ procedure Main is
    procedure Retire (I : Channel_Index; Code : Failure) is
       C : Channel renames Channels (I);
       Client_Holds_Id : constant Boolean := not C.Open_Waiting;
+      Was_Lent : constant Boolean := C.Phase = Lent_To_Login_Helper;
    begin
       if C.Open_Waiting then
          C.Open_Waiting := False;
          Fail_Request (Code, Open_Replies (I));
       end if;
-      if C.Read_Waiting and then C.Plain_Position >= C.Plain_Length then
+      if C.Read_Waiting and then (Was_Lent or else C.Plain_Position >= C.Plain_Length) then
          C.Read_Waiting := False;
          if Code = Peer_Closed then
             Send_Reply (Read_Replies (I), Reply_EOF, 0);
          else
             Fail_Request (Code, Read_Replies (I));
          end if;
+      end if;
+      if Was_Lent then
+         Detach_Helper_IO (I, Scrub_All_Plain => True);
+         TLS_Login_Loan.Force_Abort (C.Loan);
       end if;
       Drop (Sessions (I), Handshakes.all);
       --  Synchronous shut: netstack takes what the send ring holds (a
@@ -266,23 +371,32 @@ procedure Main is
    end Retire;
 
 
-   --  Serve a waiting client read from buffered plaintext.
+   --  Serve a waiting client or login-helper read from buffered plaintext.
    procedure Serve_Read (I : Channel_Index) is
       C : Channel renames Channels (I);
       Count : Natural;
+      Base_Addr : constant System.Address :=
+        (if C.Phase = Lent_To_Login_Helper then C.Helper_Address else C.Client_Address);
    begin
-      if not C.Read_Waiting or else C.Plain_Position >= C.Plain_Length then
+      if not C.Read_Waiting or else C.Plain_Position >= C.Plain_Length
+        or else Base_Addr = System.Null_Address
+      then
          return;
       end if;
       Count := Natural'Min (C.Read_Max, C.Plain_Length - C.Plain_Position);
       declare
          Target : Byte_Seq (0 .. N32 (Count) - 1) with Import,
-           Address => C.Client_Address + Storage_Offset (C.Read_Offset);
+           Address => Base_Addr + Storage_Offset (C.Read_Offset);
       begin
          Target := Plain (I) (N32 (C.Plain_Position) ..
                               N32 (C.Plain_Position + Count) - 1);
       end;
       C.Plain_Position := C.Plain_Position + Count;
+      if Unsigned_64 (Count) <= Unsigned_64'Last - C.Bytes_Rx then
+         C.Bytes_Rx := C.Bytes_Rx + Unsigned_64 (Count);
+      else
+         C.Bytes_Rx := Unsigned_64'Last;
+      end if;
       C.Read_Waiting := False;
       Send_Reply (Read_Replies (I), Reply_OK, 1, Unsigned_64 (Count));
    end Serve_Read;
@@ -307,7 +421,14 @@ procedure Main is
       Room : Natural;
    begin
       C.Blocked := False;
-      while C.Phase in Handshaking | Established loop
+      --  SEC-029.7 M3: Do not pump ciphertext/plaintext while Offered (nobody
+      --  is allowed I/O until the Login Helper completes Borrow_Connection).
+      if C.Phase = Lent_To_Login_Helper
+        and then TLS_Login_Loan."/=" (C.Loan.Phase, TLS_Login_Loan.Borrowed)
+      then
+         return;
+      end if;
+      while C.Phase in Handshaking | Established | Lent_To_Login_Helper loop
          --  Decrypted data must be read before the session advances again,
          --  or the next record overwrites it. While our buffer still holds
          --  undelivered plaintext, wait for the client instead.
@@ -352,7 +473,10 @@ procedure Main is
                Streams.Readable (C.Net, Area, Room);
                if Room = 0 and then not Streams.Final (C.Net) and then
                  (C.Phase = Handshaking or else
-                  ((C.Read_Waiting or else N.Valid (C.Client_Waker))
+                  ((C.Read_Waiting
+                    or else (if C.Phase = Lent_To_Login_Helper
+                             then N.Valid (C.Helper_Waker)
+                             else N.Valid (C.Client_Waker)))
                    and then C.Plain_Position >= C.Plain_Length))
                then
                   --  Someone needs the data: the handshake, or a client
@@ -442,6 +566,36 @@ procedure Main is
       return -1;
    end Find;
 
+   function Find_By_ID (Id : Unsigned_64) return Integer is
+   begin
+      if Id = 0 then
+         return -1;
+      end if;
+      for I in Channel_Index loop
+         if Channels (I).Phase /= Free and then Channels (I).Id = Id then
+            return I;
+         end if;
+      end loop;
+      return -1;
+   end Find_By_ID;
+
+   function Find_IO
+     (Caller : Process_ID; Id : Unsigned_64; Has_Helper_Tag : Boolean) return Integer
+   is
+      Index : constant Integer := Find_By_ID (Id);
+   begin
+      if Index < 0 then
+         return -1;
+      end if;
+      if TLS_Login_Loan.Can_Access_IO
+           (Channels (Index).Loan, To_Word (Channels (Index).Owner),
+            To_Word (Caller), Has_Helper_Tag)
+      then
+         return Index;
+      end if;
+      return -1;
+   end Find_IO;
+
    function Lookup_Host (Name : String; Address : out String; Length : out Natural)
      return Boolean is
    begin
@@ -463,7 +617,7 @@ procedure Main is
    procedure Handle_Open (From : Process_ID; Request : Message) is
       Length : constant Natural := Natural (Request.tag.length);
       Size : constant Unsigned_64 := Request.words (1);
-      Offered : constant HIPC.Received_Handles := HIPC.Take_Offered (From, 2);
+      Offered : constant HIPC.Received_Handles := HIPC.Take_Offered (From, 4);
       Async_Waker : N.Waker := N.No_Waker;
       Async_Mode : Boolean := False;
       Client_Mem : CuBit.Handles.Memory_Objects.Memory :=
@@ -522,6 +676,11 @@ procedure Main is
             end if;
          end;
       end loop;
+      if Request.authorityTag = Login_Helper_Tag then
+         Drop_Handles;
+         Fail_Request (Scope_Denied);
+         return;
+      end if;
       if Length = 0 or else Size not in 1 .. 1_048_576 or else
         Unsigned_64 (Length) > Size or else Request.words (2) /= 0
         or else not Has_Mem_Carried
@@ -608,8 +767,7 @@ procedure Main is
          Started : Boolean;
       begin
          C.Phase := Connecting;
-         C.Id := Next_Id;
-         Next_Id := Next_Id + 1;
+         C.Id := Allocate_Channel_ID;
          C.Owner := From;
          C.Client_Mem := Client_Mem;
          C.Client_Address := Address;
@@ -619,7 +777,8 @@ procedure Main is
          C.Name_Length := Name_Length;
          C.Port := Port;
          C.Bytes_Tx := 0;
-         C.Auth_Splice_Used := False;
+         C.Bytes_Rx := 0;
+         C.Loan := TLS_Login_Loan.Empty_Loan;
          C.Open_Waiting := not Async_Mode;
          C.Deadline := CuBit.Monotonic.Milliseconds + Handshake_Timeout_MS;
          Sessions (I) := SPARKTLS.Client.Configure
@@ -643,22 +802,38 @@ procedure Main is
    end Handle_Open;
 
    procedure Handle_Write (From : Process_ID; Request : Message) is
-      Index : constant Integer := Find (From, Request.words (0));
+      Is_Helper : constant Boolean := Request.authorityTag = Login_Helper_Tag;
+      Index : constant Integer := Find_IO (From, Request.words (0), Is_Helper);
       Offset : constant Unsigned_64 := Request.words (1);
       Length : constant Unsigned_64 := Request.words (2);
       Written : N32;
    begin
       if Index < 0 then
-         Fail_Request (Unknown_Channel);
+         declare
+            Raw_Idx : constant Integer := Find (From, Request.words (0));
+         begin
+            if Raw_Idx >= 0 and then Channels (Raw_Idx).Phase = Lent_To_Login_Helper then
+               Fail_Request (Busy);
+            else
+               Fail_Request (Unknown_Channel);
+            end if;
+         end;
          return;
       end if;
       declare
          C : Channel renames Channels (Index);
+         Base_Addr : constant System.Address :=
+           (if Is_Helper then C.Helper_Address else C.Client_Address);
+         Buf_Bytes : constant Natural :=
+           (if Is_Helper then C.Helper_Bytes else C.Client_Bytes);
       begin
-         if C.Phase /= Established then
+         if (not Is_Helper and then C.Phase /= Established)
+           or else (Is_Helper and then C.Phase /= Lent_To_Login_Helper)
+           or else Base_Addr = System.Null_Address
+         then
             Fail_Request (if C.Phase = Closed then C.Error else Busy);
-         elsif Offset > Unsigned_64 (C.Client_Bytes) or else
-           Length > Unsigned_64 (C.Client_Bytes) - Offset or else Length = 0
+         elsif Offset > Unsigned_64 (Buf_Bytes) or else
+           Length > Unsigned_64 (Buf_Bytes) - Offset or else Length = 0
          then
             Fail_Request (Malformed_Request);
          else
@@ -666,7 +841,7 @@ procedure Main is
                Data : constant Byte_Seq
                  (0 .. N32 (Unsigned_64'Min (Length, 16_384)) - 1)
                  with Import,
-                 Address => C.Client_Address + Storage_Offset (Offset);
+                 Address => Base_Addr + Storage_Offset (Offset);
             begin
                Write_Plaintext (Sessions (Index), Data, Written);
             end;
@@ -681,176 +856,364 @@ procedure Main is
       end;
    end Handle_Write;
 
-   --  SEC-029.2: Transport-agnostic push-only delegated secret egress handler.
-   --  Accepts Write_Delegated_Secret_Operation strictly from System_Domain
-   --  callers holding the kernel-badged Secret_Egress_Tag (secrets.svc).
-   --  Delegates all ownership, one-shot burn, peer/port, pre-auth cap, and
-   --  framing checks to the SPARK-proved Secret_Egress_Splice engine, writes
-   --  the spliced command straight into SPARKTLS, and wipes all plaintext
-   --  buffers via CuBit.Secure_Zero.
-   procedure Handle_Write_Delegated_Secret (From : Process_ID; Request : Message) is
-      package SEP renames CuBit.Secret_Egress_Protocol;
-      package SES renames Secret_Egress_Splice;
-
-      procedure Reply_Egress_Err (Code : SEP.Egress_Error) is
-      begin
-         Send_Current (SEP.Reply_Error, 1, Unsigned_64 (SEP.Egress_Error'Enum_Rep (Code)));
-      end Reply_Egress_Err;
-
-      Chan_ID    : constant Unsigned_64 := Request.words (0);
-      Client_PID : constant Unsigned_64 := Request.words (1);
-      Wire_Len   : constant Unsigned_64 := Request.words (2);
-      Loan       : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
-      Addr       : System.Address := System.Null_Address;
-      Mapped     : Unsigned_64 := 0;
-      Acquired   : Boolean := False;
-      Wire       : SES.Wire_Buffer := [others => 0];
-      Pkt        : SES.Decoded_Packet := SES.Empty_Packet;
-      Dec_OK     : Boolean := False;
-      Index      : Integer := -1;
-      Chan_Peer  : SES.Peer_Buffer := [others => 0];
-      Out_Buf    : SES.Splice_Buffer := [others => 0];
-      Out_Len    : SES.Splice_Len_Type := 0;
-      Splice_Err : SEP.Egress_Error := SEP.Err_Malformed;
-      Splice_OK  : Boolean := False;
-      Written    : N32 := 0;
+   --  SEC-029.7: Pure L6 Connection Lending to Login Helpers (ZERO L7 code!).
+   procedure Handle_Lend_Connection_To_Login_Helper (From : Process_ID; Request : Message) is
+      package LHP renames CuBit.Login_Helper_Protocol;
+      Index        : constant Integer := Find (From, Request.words (0));
+      Borrower_PID : constant Unsigned_64 := Request.words (1);
+      Rand_Bytes   : Byte_Seq (0 .. 7) := [others => 0];
+      Rand_OK      : Boolean := False;
+      Tok_Val      : Unsigned_64 := 0;
+      Loan_Err     : TLS_Login_Loan.Loan_Error := TLS_Login_Loan.Err_Wrong_Phase;
+      Loan_OK      : Boolean := False;
    begin
-      if Request.authorityTag /= SEP.Secret_Egress_Tag
-        or else Domain_Identities."/=" (Request.senderDomain, Domain_Identities.System_Domain)
-      then
-         Reply_Egress_Err (SEP.Err_Unauthorized);
+      if Request.authorityTag = Login_Helper_Tag then
+         Fail_Request (Loan_Denied);
+         return;
+      end if;
+      if Index < 0 then
+         Fail_Request (Unknown_Channel);
+         return;
+      end if;
+      if Request.words (2) /= 0 or else Request.words (3) /= 0 then
+         Fail_Request (Malformed_Request);
          return;
       end if;
 
-      if Request.tag.label /= SEP.Write_Delegated_Secret_Operation
-        or else Wire_Len /= Unsigned_64 (SEP.Wire_Total_Bytes)
-        or else Request.words (3) /= 0
-        or else Chan_ID = 0
-        or else Client_PID = 0
-      then
-         Reply_Egress_Err (SEP.Err_Malformed);
+      SPARKTLS.RBG.Random (Rand_Bytes, Rand_OK);
+      if not Rand_OK then
+         Fail_Request (Service_Failure);
          return;
       end if;
-
-      CuBit.Memory_Loans.Map_Offered
-        (From, Wire_Len, Writable => True, Mem => Loan, Base => Addr,
-         Mapped_Bytes => Mapped, OK => Acquired);
-      if not Acquired then
-         Reply_Egress_Err (SEP.Err_Malformed);
-         return;
+      for K in 0 .. 7 loop
+         Tok_Val := Tok_Val or Shift_Left (Unsigned_64 (Rand_Bytes (N32 (K))), K * 8);
+      end loop;
+      CuBit.Secure_Zero.Wipe_Span (Rand_Bytes'Address, Rand_Bytes'Length);
+      if Tok_Val = 0 then
+         Tok_Val := 1;
       end if;
 
       declare
-         Src : SES.Wire_Buffer with Import, Address => Addr;
+         C : Channel renames Channels (Index);
       begin
-         Wire := Src;
+         TLS_Login_Loan.Offer_Loan
+           (State            => C.Loan,
+            Chan_Owner       => To_Word (C.Owner),
+            Caller_PID       => To_Word (From),
+            Chan_Established => C.Phase = Established,
+            Pending_IO       => C.Open_Waiting or else C.Read_Waiting,
+            Bytes_Tx         => TLS_Login_Loan.Byte_Count (C.Bytes_Tx),
+            Bytes_Rx         => TLS_Login_Loan.Byte_Count (C.Bytes_Rx),
+            Borrower_PID     => Borrower_PID,
+            New_Token        => LHP.Loan_Token (Tok_Val),
+            Now_Ms           => CuBit.Monotonic.Milliseconds,
+            Timeout_Ms       => LHP.Loan_Timeout_Ms,
+            Status           => Loan_Err,
+            OK               => Loan_OK);
+         if not Loan_OK then
+            Fail_Request (Loan_Denied);
+            return;
+         end if;
+         C.Phase := Lent_To_Login_Helper;
+         Send_Current (Reply_OK, 1, Tok_Val);
       end;
-      --  Immediately scrub the shared loan page and unmap before decoding.
-      CuBit.Secure_Zero.Wipe_Span (Addr, SEP.Wire_Total_Bytes);
-      CuBit.Memory_Loans.Close_Mapped (Loan);
+   end Handle_Lend_Connection_To_Login_Helper;
 
-      SES.Decode_Wire (Wire, Pkt, Dec_OK);
-      CuBit.Secure_Zero.Wipe_Span (Wire'Address, Wire'Length);
-      if not Dec_OK then
-         CuBit.Secure_Zero.Wipe_Span (Pkt.Secret'Address, Pkt.Secret'Length);
-         SES.Clear_Packet (Pkt);
-         Reply_Egress_Err (SEP.Err_Bad_Framing);
+   procedure Handle_Borrow_Connection_For_Login (From : Process_ID; Request : Message) is
+      package LHP renames CuBit.Login_Helper_Protocol;
+      Chan_ID       : constant Unsigned_64 := Request.words (0);
+      Token_W       : constant Unsigned_64 := Request.words (1);
+      Buf_Size      : constant Unsigned_64 := Request.words (2);
+      Claimed_Owner : constant Unsigned_64 := Request.words (3);
+      Offered       : constant HIPC.Received_Handles := HIPC.Take_Offered (From, 4);
+      H_Mem         : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
+      H_Waker       : N.Waker := N.No_Waker;
+      Mem_Car       : HIPC.Carried;
+      Has_Mem       : Boolean := False;
+      Address       : System.Address := System.Null_Address;
+      Mapped        : Unsigned_64 := 0;
+      Acquired      : Boolean := False;
+      Index         : Integer;
+      Should_Cls    : Boolean := False;
+      Loan_Err      : TLS_Login_Loan.Loan_Error := TLS_Login_Loan.Err_Wrong_Phase;
+      Loan_OK       : Boolean := False;
+      Nonce         : Login_Loan_Attestation.Attest_Nonce := Login_Loan_Attestation.Zero_Nonce;
+      Nonce_OK      : Boolean := False;
+      MAC           : Login_Loan_Attestation.Attest_MAC := Login_Loan_Attestation.Zero_MAC;
+
+      procedure Drop_Handles is
+         Ignored : HIPC.Close_Result;
+         Closed  : Boolean;
+      begin
+         if Has_Mem then
+            Ignored := HIPC.Close (Mem_Car);
+            pragma Unreferenced (Ignored);
+            Has_Mem := False;
+         end if;
+         if CuBit.Handles.Memory_Objects.Valid (H_Mem) then
+            CuBit.Memory_Loans.Close_Mapped (H_Mem);
+            H_Mem := CuBit.Handles.Memory_Objects.No_Memory;
+         end if;
+         if N.Valid (H_Waker) then
+            Closed := N.Close (H_Waker);
+            pragma Unreferenced (Closed);
+            H_Waker := N.No_Waker;
+         end if;
+      end Drop_Handles;
+   begin
+      for K in 1 .. Offered.Count loop
+         declare
+            Carried : constant HIPC.Carried := HIPC.Carried_At (Offered, K);
+            AW      : constant HIPC.Accepted_Waker := HIPC.Accept_Waker (Carried);
+         begin
+            if AW.OK and then not N.Valid (H_Waker) then
+               H_Waker := AW.Value;
+            elsif not Has_Mem then
+               Mem_Car := Carried;
+               Has_Mem := True;
+            else
+               declare
+                  Ignored : constant HIPC.Close_Result := HIPC.Close (Carried);
+                  pragma Unreferenced (Ignored);
+               begin
+                  null;
+               end;
+            end if;
+         end;
+      end loop;
+
+      if Request.authorityTag /= Login_Helper_Tag or else not Login_Attest_Key_Set then
+         Drop_Handles;
+         Fail_Request (Loan_Denied);
+         return;
+      end if;
+      if Buf_Size not in LHP.Borrow_Reply_Bytes .. 1_048_576
+        or else Claimed_Owner = 0
+        or else not Has_Mem
+      then
+         Drop_Handles;
+         Fail_Request (Malformed_Request);
          return;
       end if;
 
-      for I in Channel_Index loop
-         if Channels (I).Phase /= Free and then Channels (I).Id = Chan_ID then
-            Index := I;
-            exit;
-         end if;
-      end loop;
-
+      Index := Find_By_ID (Chan_ID);
       if Index < 0 then
-         CuBit.Secure_Zero.Wipe_Span (Pkt.Secret'Address, Pkt.Secret'Length);
-         SES.Clear_Packet (Pkt);
-         Reply_Egress_Err (SEP.Err_Unknown_Channel);
+         Drop_Handles;
+         Fail_Request (Unknown_Channel);
+         return;
+      end if;
+
+      --  SEC-029.7 H7: Map helper memory & mint attestation nonce BEFORE
+      --  mutating C.Loan via Claim_Loan so resource errors never leave a
+      --  zombie half-borrowed channel!
+      Has_Mem := False;
+      CuBit.Memory_Loans.Map_Carried
+        (Mem_Car, Buf_Size, Writable => True, Mem => H_Mem, Base => Address,
+         Mapped_Bytes => Mapped, OK => Acquired);
+      if not Acquired then
+         Drop_Handles;
+         Fail_Request (Malformed_Request);
+         return;
+      end if;
+
+      SPARKTLS.RBG.Random (Nonce, Nonce_OK);
+      if not Nonce_OK or else Login_Loan_Attestation.Nonce_Is_Zero (Nonce) then
+         Drop_Handles;
+         Fail_Request (Service_Failure);
          return;
       end if;
 
       declare
          C : Channel renames Channels (Index);
-         Peer_L : constant Natural := Natural'Min (C.Name_Length, SEP.Maximum_Peer_Bytes);
       begin
-         if C.Name_Length > SEP.Maximum_Peer_Bytes then
-            CuBit.Secure_Zero.Wipe_Span (Pkt.Secret'Address, Pkt.Secret'Length);
-            SES.Clear_Packet (Pkt);
-            Reply_Egress_Err (SEP.Err_Peer_Mismatch);
+         if C.Name_Length not in 1 .. CuBit.TLS_Scopes.Maximum_Name
+           or else C.Name_Length > Natural (Buf_Size)
+         then
+            Drop_Handles;
+            Fail_Request (Service_Failure);
             return;
          end if;
-         for K in 0 .. Peer_L - 1 loop
-            Chan_Peer (K) := Unsigned_8 (Character'Pos (C.Name (K + 1)));
-         end loop;
 
-         SES.Authorize_And_Splice
-           (Chan_Owner       => To_Word (C.Owner),
-            Chan_Established => C.Phase = Established,
-            Chan_Peer        => Chan_Peer,
-            Chan_Peer_Len    => Peer_L,
-            Chan_Port        => C.Port,
-            Chan_Bytes_Tx    => C.Bytes_Tx,
-            Auth_Splice_Used => C.Auth_Splice_Used,
-            Client_PID       => Client_PID,
-            Pkt              => Pkt,
-            Output           => Out_Buf,
-            Out_Len          => Out_Len,
-            Status           => Splice_Err,
-            OK               => Splice_OK);
+         TLS_Login_Loan.Claim_Loan
+           (State                => C.Loan,
+            Has_Login_Helper_Tag => True,
+            Caller_PID           => To_Word (From),
+            Chan_Owner           => To_Word (C.Owner),
+            Claimed_Owner_PID    => Claimed_Owner,
+            Presented_Token      => LHP.Loan_Token (Token_W),
+            Now_Ms               => CuBit.Monotonic.Milliseconds,
+            Should_Close         => Should_Cls,
+            Status               => Loan_Err,
+            OK                   => Loan_OK);
 
-         CuBit.Secure_Zero.Wipe_Span (Pkt.Secret'Address, Pkt.Secret'Length);
-         CuBit.Secure_Zero.Wipe_Span (Pkt.Inner_Prefix'Address, Pkt.Inner_Prefix'Length);
-         SES.Clear_Packet (Pkt);
-
-         if not Splice_OK then
-            CuBit.Secure_Zero.Wipe_Span (Out_Buf'Address, Out_Buf'Length);
-            Reply_Egress_Err (Splice_Err);
+         if not Loan_OK then
+            Drop_Handles;
+            if Should_Cls then
+               if Save (Held_Reply) then
+                  Retire (Index, Loan_Denied);
+                  Fail_Request (Loan_Denied, Held_Reply);
+               else
+                  --  SEC-029.7 H7: Reply first so Retire's netstack IPC never
+                  --  clobbers the caller's reply AND the channel is still retired!
+                  Fail_Request (Loan_Denied);
+                  Retire (Index, Loan_Denied);
+               end if;
+            else
+               Fail_Request (Loan_Denied);
+            end if;
             return;
          end if;
+
+         C.Helper_Mem     := H_Mem;
+         C.Helper_Address := Address;
+         C.Helper_Bytes   := Natural (Buf_Size);
+         C.Helper_Waker   := H_Waker;
+
+         --  SEC-029.7 C1: Compute FIPS HMAC-SHA384 Loan Attestation Ticket
+         --  binding (Helper_PID, Owner_PID, Channel_ID, Port, Deadline_Ms,
+         --  Nonce, Verified_Host) and write into Helper_Buf [0 .. 135].
+         Login_Loan_Attestation.Compute_Ticket_MAC
+           (Key         => Login_Attest_Key,
+            Helper_PID  => To_Word (From),
+            Owner_PID   => To_Word (C.Owner),
+            Channel_ID  => C.Id,
+            Port        => C.Port,
+            Deadline_Ms => C.Loan.Deadline_Ms,
+            Nonce       => Nonce,
+            Peer        => C.Name (1 .. C.Name_Length),
+            MAC         => MAC);
 
          declare
-            Data : Byte_Seq (0 .. N32 (Out_Len) - 1)
-              with Import, Address => Out_Buf'Address;
+            Out_Buf : array (0 .. LHP.Borrow_Reply_Bytes - 1) of Unsigned_8
+              with Import, Address => Address;
          begin
-            Write_Plaintext (Sessions (Index), Data, Written);
+            Out_Buf := [others => 0];
+            for K in 1 .. C.Name_Length loop
+               Out_Buf (LHP.Borrow_Off_Peer + K - 1) :=
+                 Unsigned_8 (Character'Pos (C.Name (K)));
+            end loop;
+            for K in 0 .. 7 loop
+               Out_Buf (LHP.Borrow_Off_Deadline + K) :=
+                 Unsigned_8 (Shift_Right (C.Loan.Deadline_Ms, K * 8) and 16#FF#);
+            end loop;
+            for K in 0 .. LHP.Attest_Nonce_Bytes - 1 loop
+               Out_Buf (LHP.Borrow_Off_Nonce + K) := Unsigned_8 (Nonce (N32 (K)));
+            end loop;
+            for K in 0 .. LHP.Attest_MAC_Bytes - 1 loop
+               Out_Buf (LHP.Borrow_Off_MAC + K) := Unsigned_8 (MAC (N32 (K)));
+            end loop;
          end;
-         CuBit.Secure_Zero.Wipe_Span (Out_Buf'Address, Out_Buf'Length);
+         CuBit.Secure_Zero.Wipe_Span (Nonce'Address, Nonce'Length);
+         CuBit.Secure_Zero.Wipe_Span (MAC'Address, MAC'Length);
 
-         if Natural (Written) /= Out_Len then
-            Reply_Egress_Err (SEP.Err_Write_Failed);
+         Send_Current
+           (Reply_OK, 3,
+            To_Word (C.Owner),
+            Unsigned_64 (C.Name_Length),
+            Unsigned_64 (C.Port));
+      end;
+   end Handle_Borrow_Connection_For_Login;
+
+   procedure Handle_Return_Connection_After_Login (From : Process_ID; Request : Message) is
+      package LHP renames CuBit.Login_Helper_Protocol;
+      Chan_ID    : constant Unsigned_64 := Request.words (0);
+      Disp_W     : constant Unsigned_64 := Request.words (1);
+      Disp       : LHP.Return_Disposition;
+      Index      : Integer;
+      Should_Cls : Boolean := False;
+      Loan_Err   : TLS_Login_Loan.Loan_Error := TLS_Login_Loan.Err_Wrong_Phase;
+      Loan_OK    : Boolean := False;
+   begin
+      if Request.authorityTag /= Login_Helper_Tag then
+         Fail_Request (Loan_Denied);
+         return;
+      end if;
+      if Disp_W > 1 or else Request.words (2) /= 0 or else Request.words (3) /= 0 then
+         Fail_Request (Malformed_Request);
+         return;
+      end if;
+      Disp := (if Disp_W = 1 then LHP.Return_Authenticated else LHP.Close_Failed);
+
+      Index := Find_By_ID (Chan_ID);
+      if Index < 0 then
+         Fail_Request (Unknown_Channel);
+         return;
+      end if;
+
+      declare
+         C : Channel renames Channels (Index);
+      begin
+         TLS_Login_Loan.Finish_Loan
+           (State                => C.Loan,
+            Has_Login_Helper_Tag => True,
+            Caller_PID           => To_Word (From),
+            Disposition          => Disp,
+            Should_Close         => Should_Cls,
+            Status               => Loan_Err,
+            OK                   => Loan_OK);
+         if not Loan_OK then
+            Fail_Request (Loan_Denied);
             return;
          end if;
 
-         if Unsigned_64 (Written) <= Unsigned_64'Last - C.Bytes_Tx then
-            C.Bytes_Tx := C.Bytes_Tx + Unsigned_64 (Written);
-         else
-            C.Bytes_Tx := Unsigned_64'Last;
+         if C.Read_Waiting then
+            C.Read_Waiting := False;
+            Fail_Request (Loan_Denied, Read_Replies (Index));
          end if;
-         Drive (Index);
-         Send_Current (SEP.Reply_OK, 1, Unsigned_64 (Written));
+
+         if Should_Cls then
+            if Save (Held_Reply) then
+               Detach_Helper_IO (Index, Scrub_All_Plain => True);
+               Retire (Index, Loan_Denied);
+               Send_Reply (Held_Reply, Reply_OK, 0);
+            else
+               --  SEC-029.7 H7: Reply first, then retire so channel never zombies.
+               Detach_Helper_IO (Index, Scrub_All_Plain => True);
+               Send_Current (Reply_OK, 0);
+               Retire (Index, Loan_Denied);
+            end if;
+         else
+            Detach_Helper_IO (Index, Scrub_All_Plain => False);
+            C.Phase := Established;
+            C.Deadline := Unsigned_64'Last;
+            Wake_Client (Index);
+            Send_Current (Reply_OK, 0);
+         end if;
       end;
-   end Handle_Write_Delegated_Secret;
+   end Handle_Return_Connection_After_Login;
 
    procedure Handle_Read (From : Process_ID; Request : Message) is
-      Index : constant Integer := Find (From, Request.words (0));
+      Is_Helper : constant Boolean := Request.authorityTag = Login_Helper_Tag;
+      Index : constant Integer := Find_IO (From, Request.words (0), Is_Helper);
       Offset : constant Unsigned_64 := Request.words (1);
       Max : constant Unsigned_64 := Request.words (2);
       Nonblocking : constant Boolean := Request.tag.length = 4 and then Request.words (3) = 0;
    begin
       if Index < 0 then
-         Fail_Request (Unknown_Channel);
+         declare
+            Raw_Idx : constant Integer := Find (From, Request.words (0));
+         begin
+            if Raw_Idx >= 0 and then Channels (Raw_Idx).Phase = Lent_To_Login_Helper then
+               Fail_Request (Busy);
+            else
+               Fail_Request (Unknown_Channel);
+            end if;
+         end;
          return;
       end if;
       declare
          C : Channel renames Channels (Index);
+         Base_Addr : constant System.Address :=
+           (if Is_Helper then C.Helper_Address else C.Client_Address);
+         Buf_Bytes : constant Natural :=
+           (if Is_Helper then C.Helper_Bytes else C.Client_Bytes);
       begin
          if C.Read_Waiting then
             Fail_Request (Busy);
-         elsif Offset > Unsigned_64 (C.Client_Bytes) or else
-           Max > Unsigned_64 (C.Client_Bytes) - Offset or else Max = 0 or else
+         elsif Base_Addr = System.Null_Address
+           or else Offset > Unsigned_64 (Buf_Bytes) or else
+           Max > Unsigned_64 (Buf_Bytes) - Offset or else Max = 0 or else
            Request.tag.length not in 3 .. 4
          then
             Fail_Request (Malformed_Request);
@@ -860,24 +1223,31 @@ procedure Main is
             else
                Fail_Request (C.Error);
             end if;
-         elsif C.Phase /= Established and then C.Phase /= Closed then
+         elsif (not Is_Helper and then C.Phase /= Established and then C.Phase /= Closed)
+           or else (Is_Helper and then C.Phase /= Lent_To_Login_Helper)
+         then
             Fail_Request (Busy);
          elsif Nonblocking then
-            if C.Phase = Established and then C.Plain_Position >= C.Plain_Length then
+            if C.Phase in Established | Lent_To_Login_Helper and then C.Plain_Position >= C.Plain_Length then
                Drive (Index);
             end if;
             if C.Plain_Position < C.Plain_Length then
                declare
                   Count : constant Natural := Natural'Min (Natural (Max), C.Plain_Length - C.Plain_Position);
                   Target : Byte_Seq (0 .. N32 (Count) - 1) with Import,
-                    Address => C.Client_Address + Storage_Offset (Offset);
+                    Address => Base_Addr + Storage_Offset (Offset);
                begin
                   Target := Plain (Index) (N32 (C.Plain_Position) ..
                                            N32 (C.Plain_Position + Count) - 1);
                   C.Plain_Position := C.Plain_Position + Count;
+                  if Unsigned_64 (Count) <= Unsigned_64'Last - C.Bytes_Rx then
+                     C.Bytes_Rx := C.Bytes_Rx + Unsigned_64 (Count);
+                  else
+                     C.Bytes_Rx := Unsigned_64'Last;
+                  end if;
                   Send_Current (Reply_OK, 1, Unsigned_64 (Count));
                end;
-               if C.Phase = Established then
+               if C.Phase in Established | Lent_To_Login_Helper then
                   Drive (Index);
                end if;
             elsif C.Phase = Closed then
@@ -915,7 +1285,15 @@ procedure Main is
          Fail_Request (Unknown_Channel);
          return;
       end if;
+      --  SEC-029.7 M3: Refuse Shut while a Login Helper is actively mid-login.
+      if Channels (Index).Phase = Lent_To_Login_Helper
+        and then TLS_Login_Loan."=" (Channels (Index).Loan.Phase, TLS_Login_Loan.Borrowed)
+      then
+         Fail_Request (Busy);
+         return;
+      end if;
       if not Save (Held_Reply) then
+         Fail_Request (Service_Failure);
          return;
       end if;
       declare
@@ -957,7 +1335,7 @@ procedure Main is
             Send_Current (Reply_OK, 2,
                Unsigned_64 (TLS_Version'Pos (Get_Version (Sessions (Index)))),
                Unsigned_64 (Negotiated_Suite (Sessions (Index))));
-         when Connecting | Handshaking =>
+         when Connecting | Handshaking | Lent_To_Login_Helper =>
             Fail_Request (Busy);
          when Closed | Failed =>
             Fail_Request (Channels (Index).Error);
@@ -1028,6 +1406,45 @@ procedure Main is
       end if;
    end Handle_Set_Scopes;
 
+   procedure Handle_Set_Login_Attestation_Key (From : Process_ID) is
+      package LHP renames CuBit.Login_Helper_Protocol;
+      Key_Mem      : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
+      Address      : System.Address;
+      Mapped_Bytes : Unsigned_64;
+      Acquired     : Boolean;
+   begin
+      CuBit.Memory_Loans.Map_Offered
+        (From, LHP.Attest_Key_Bytes, Writable => False,
+         Mem => Key_Mem, Base => Address, Mapped_Bytes => Mapped_Bytes,
+         OK => Acquired);
+      if not Acquired then
+         Fail_Request (Malformed_Request);
+         return;
+      end if;
+      declare
+         Raw : array (0 .. LHP.Attest_Key_Bytes - 1) of Unsigned_8
+           with Import, Address => Address;
+         Non_Zero : Boolean := False;
+      begin
+         for I in 0 .. LHP.Attest_Key_Bytes - 1 loop
+            Login_Attest_Key (N32 (I)) := Byte (Raw (I));
+            if Raw (I) /= 0 then
+               Non_Zero := True;
+            end if;
+         end loop;
+         CuBit.Memory_Loans.Close_Mapped (Key_Mem);
+         if not Non_Zero then
+            Login_Attest_Key := Login_Loan_Attestation.Zero_Key;
+            Login_Attest_Key_Set := False;
+            Fail_Request (Malformed_Request);
+            return;
+         end if;
+         Login_Attest_Key_Set := True;
+         Send_Current (Reply_OK, 0);
+      end;
+   end Handle_Set_Login_Attestation_Key;
+
    procedure Handle_Revoke (Request : Message) is
       Client : constant Unsigned_64 := Request.words (0);
    begin
@@ -1036,6 +1453,7 @@ procedure Main is
          return;
       end if;
       if not Save (Held_Reply) then
+         Fail_Request (Service_Failure);
          return;
       end if;
       Client_Scopes.Revoke (Scopes, Client);
@@ -1047,6 +1465,10 @@ procedure Main is
             if Channels (I).Phase = Closed then
                Free (I);
             end if;
+         elsif Channels (I).Phase = Lent_To_Login_Helper
+           and then Channels (I).Loan.Borrower = Client
+         then
+            Retire (I, Loan_Denied);
          end if;
       end loop;
       Send_Reply (Held_Reply, Reply_OK, 0);
@@ -1214,6 +1636,9 @@ procedure Main is
       for C of Channels loop
          if C.Phase /= Free then
             Deadline := Unsigned_64'Min (Deadline, C.Deadline);
+            if C.Phase = Lent_To_Login_Helper then
+               Deadline := Unsigned_64'Min (Deadline, C.Loan.Deadline_Ms);
+            end if;
             if C.Read_Waiting then
                Deadline := Unsigned_64'Min (Deadline, C.Read_Deadline);
             end if;
@@ -1229,6 +1654,8 @@ procedure Main is
             C : Channel renames Channels (I);
          begin
             if C.Phase in Connecting | Handshaking and then Now >= C.Deadline then
+               Retire (I, Timeout);
+            elsif C.Phase = Lent_To_Login_Helper and then Now >= C.Loan.Deadline_Ms then
                Retire (I, Timeout);
             elsif C.Read_Waiting and then Now >= C.Read_Deadline then
                C.Read_Waiting := False;
@@ -1549,10 +1976,26 @@ begin
             case Request.tag.label is
                when Set_Scopes_Operation => Handle_Set_Scopes (From, Request);
                when Revoke_Operation => Handle_Revoke (Request);
-               when others => Fail_Request (Malformed_Request);
+               when Set_Login_Attestation_Key_Operation =>
+                  Handle_Set_Login_Attestation_Key (From);
+               when others =>
+                  Drain_Offered (From);
+                  Fail_Request (Malformed_Request);
             end case;
-         elsif Request.authorityTag = CuBit.Secret_Egress_Protocol.Secret_Egress_Tag then
-            Handle_Write_Delegated_Secret (From, Request);
+         elsif Request.authorityTag = Login_Helper_Tag then
+            case Request.tag.label is
+               when Borrow_Connection_For_Login_Operation =>
+                  Handle_Borrow_Connection_For_Login (From, Request);
+               when Return_Connection_After_Login_Operation =>
+                  Handle_Return_Connection_After_Login (From, Request);
+               when Read_Operation =>
+                  Handle_Read (From, Request);
+               when Write_Operation =>
+                  Handle_Write (From, Request);
+               when others =>
+                  Drain_Offered (From);
+                  Fail_Request (Loan_Denied);
+            end case;
          else
             case Request.tag.label is
                when Open_Operation => Handle_Open (From, Request);
@@ -1560,7 +2003,11 @@ begin
                when Read_Operation => Handle_Read (From, Request);
                when Shut_Operation => Handle_Shut (From, Request);
                when Info_Operation => Handle_Info (From, Request);
-               when others => Fail_Request (Malformed_Request);
+               when Lend_Connection_To_Login_Helper_Operation =>
+                  Handle_Lend_Connection_To_Login_Helper (From, Request);
+               when others =>
+                  Drain_Offered (From);
+                  Fail_Request (Malformed_Request);
             end case;
          end if;
       end if;

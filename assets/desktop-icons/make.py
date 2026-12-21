@@ -3511,6 +3511,13 @@ def main():
         (folder / f"{icon.name}.cvif").write_bytes(blob)
         record, tint = cvif.extract_icon_record_from_single_file(blob)
         entries.append((icon.name, record, 0, tint))
+    # Also include standalone curated .cvif files placed directly in assets/symbols/cvif/.
+    seen_names = {name for name, *_ in entries}
+    for path in sorted(folder.glob("*.cvif")):
+        if path.stem not in seen_names:
+            record, tint = cvif.extract_icon_record_from_single_file(path.read_bytes())
+            entries.append((path.stem, record, 0, tint))
+            seen_names.add(path.stem)
     # Keep the Deskbar's file names intact, and give the default catalog
     # unambiguous names that fit the 12-byte taskbar wire field.
     for path in sorted((cvif_dir / "alternates").glob("*.cvif")):

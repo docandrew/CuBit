@@ -42,13 +42,14 @@ is
    end Revoke_Process;
 
    procedure Register_Process
-     (T           : in out Process_Table;
-      PID         : in     Unsigned_64;
-      Domain_Word : in     Unsigned_64;
-      Pkg_ID      : in     Identity_String;
-      Scopes      : in     Scope_Array;
-      Count       : in     Scope_Count;
-      OK          : out    Boolean)
+     (T                 : in out Process_Table;
+      PID               : in     Unsigned_64;
+      Domain_Word       : in     Unsigned_64;
+      Pkg_ID            : in     Identity_String;
+      Scopes            : in     Scope_Array;
+      Count             : in     Scope_Count;
+      OK                : out    Boolean;
+      Helper_Proto_Mask : in     LHP.Protocol_Mask := 0)
    is
       Slot : Natural := 0;
    begin
@@ -69,12 +70,13 @@ is
       end if;
 
       T.Entries (Slot) :=
-        (Active      => True,
-         PID         => PID,
-         Domain_Word => Domain_Word,
-         Pkg_ID      => Pkg_ID,
-         Count       => Count,
-         Scopes      => Scopes);
+        (Active            => True,
+         PID               => PID,
+         Domain_Word       => Domain_Word,
+         Pkg_ID            => Pkg_ID,
+         Helper_Proto_Mask => Helper_Proto_Mask,
+         Count             => Count,
+         Scopes            => Scopes);
       OK := True;
    end Register_Process;
 
@@ -184,18 +186,53 @@ is
            and then Holder_Matches);
    end Request_Read_Permit;
 
-   procedure Request_Egress_Permit
+   procedure Request_Login_Secret_Permit
+     (Has_Login_Helper_Tag : in  Boolean;
+      Helper_Active        : in  Boolean;
+      Helper_Domain_OK     : in  Boolean;
+      Helper_Allows_Proto  : in  Boolean;
+      Attestation_Valid    : in  Boolean;
+      Caller_Claims_OK     : in  Boolean;
+      Locked               : in  Boolean;
+      Owner_Active         : in  Boolean;
+      Owner_Domain_Matches : in  Boolean;
+      Stored               : in  Boolean;
+      Use_Revoked          : in  Boolean;
+      Owner_Has_Egress     : in  Boolean;
+      Holder_Valid         : in  Boolean;
+      Holder_Matches       : in  Boolean;
+      Target_Allowed       : in  Boolean;
+      Permit               : out Login_Secret_Permit)
+   is
+   begin
+      Permit :=
+        (Granted =>
+           Has_Login_Helper_Tag
+           and then Helper_Active
+           and then Helper_Domain_OK
+           and then Helper_Allows_Proto
+           and then Attestation_Valid
+           and then not Locked
+           and then Caller_Claims_OK
+           and then Owner_Active
+           and then Owner_Domain_Matches
+           and then Stored
+           and then not Use_Revoked
+           and then Owner_Has_Egress
+           and then Holder_Valid
+           and then Holder_Matches
+           and then Target_Allowed);
+   end Request_Login_Secret_Permit;
+
+   procedure Request_Target_Pin_Permit
      (Caller_Claims_OK : in  Boolean;
       Locked           : in  Boolean;
       Caller_Active    : in  Boolean;
       Domain_Matches   : in  Boolean;
-      Stored           : in  Boolean;
-      Use_Revoked      : in  Boolean;
-      Has_Egress_Scope : in  Boolean;
-      Holder_Valid     : in  Boolean;
-      Holder_Matches   : in  Boolean;
-      Target_Allowed   : in  Boolean;
-      Permit           : out Egress_Permit)
+      Is_Admin_Tagged  : in  Boolean;
+      Has_Admin_Scope  : in  Boolean;
+      Entry_Exists     : in  Boolean;
+      Permit           : out Target_Pin_Permit)
    is
    begin
       Permit :=
@@ -204,13 +241,10 @@ is
            and then Caller_Claims_OK
            and then Caller_Active
            and then Domain_Matches
-           and then Stored
-           and then not Use_Revoked
-           and then Has_Egress_Scope
-           and then Holder_Valid
-           and then Holder_Matches
-           and then Target_Allowed);
-   end Request_Egress_Permit;
+           and then Is_Admin_Tagged
+           and then Has_Admin_Scope
+           and then Entry_Exists);
+   end Request_Target_Pin_Permit;
 
    procedure Request_Status_Permit
      (Locked          : in  Boolean;

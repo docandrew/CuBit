@@ -76,9 +76,10 @@ package Mail_Model is
       SMTP_Port    : Port_Number := 465;
       Secret_Key        : String (1 .. 64) := [others => ' '];
       Secret_Len        : Natural range 0 .. 64 := 0;
-      --  SEC-029.2: mail.app NEVER holds account password plaintext in RAM.
+      --  SEC-029.7: mail.app NEVER holds account password plaintext in RAM.
       --  Credentials are enrolled directly in secrets.svc via secrets.app and
-      --  authenticated via push-only Delegate_Egress to tls.svc.
+      --  authenticated via a per-protocol Login Helper (imap-login.app / smtp-login.app) borrowing
+      --  an untouched TLS connection from pure-L6 tls.svc.
       Password_Enrolled : Boolean := False;
       Protocol     : String (1 .. 8) := [others => ' '];
       Proto_Len    : Natural range 0 .. 8 := 0;

@@ -23,9 +23,17 @@ if [ "$prove" -eq 1 ]; then
     secrets_identity_policy.ads secrets_identity_policy.adb \
     secrets_cbvt_codec.ads secrets_cbvt_codec.adb \
     secrets_wire_codec.ads secrets_wire_codec.adb \
-    secret_egress_splice.ads secret_egress_splice.adb \
+    tls_login_loan.ads tls_login_loan.adb \
+    login_loan_attestation.ads login_loan_attestation.adb \
+    login_helper_auth_codec.ads login_helper_auth_codec.adb \
+    imap_login_protocol.ads imap_login_protocol.adb \
+    smtp_login_protocol.ads smtp_login_protocol.adb \
+    http_auth_protocol.ads http_auth_protocol.adb \
+    cubit-interface_declarations.ads cubit-interface_declarations.adb \
     tpm2_protocol.ads tpm2_protocol.adb \
     tpm2_session_crypto.ads tpm2_session_crypto.adb \
     tpm2_policy_authorize.ads tpm2_policy_authorize.adb \
-    tpm2_policy_authorize-ecdsa.ads tpm2_policy_authorize-ecdsa.adb)
+    tpm2_policy_authorize-ecdsa.ads tpm2_policy_authorize-ecdsa.adb \
+    piv.ads piv.adb \
+    piv-mgmt_crypto.ads piv-mgmt_crypto.adb)
 fi

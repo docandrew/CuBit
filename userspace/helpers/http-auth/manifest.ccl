@@ -1,0 +1,27 @@
+# CuBit HTTP Auth Login Helper (http-auth.app, SEC-029.7)
+# First-class CCL Login_Helper component (App_Declaration.Login_Helper):
+#   - ZERO filesystem, config, TLS, metrics, or secrets scopes
+#   - ZERO may_launch authority, ZERO desktop/UI, ZERO outbound TLS Open
+#   - Protocols: HTTP_Bearer, HTTP_Basic, HTTP_API_Key
+#   - procmgr badges its tls endpoint with TLS_Login_Helper_Tag ("LHTL") and
+#     its secrets endpoint with Secrets_Login_Helper_Tag ("LHSC")
+#   - Borrows untouched WebPKI-verified TLS connections (Bytes_Tx=0, Bytes_Rx=0),
+#     writes a validated HTTP/1.1 request head with Host from tls.svc,
+#     Connection: close, and the single injected auth header, scrubs memory
+#     (-fstrub=all + CuBit.Secure_Zero), and returns the connection.
+(Executable_Manifest
+  identity => "com.cubit-os.login-helper.http"
+  version => "0.1.0"
+  app => (App_Declaration.Login_Helper [
+    (Login_Helper_Offer
+      interface => "com.cubit-os.login-helper.http@1"
+      protocols => [Login_Protocol.HTTP_Bearer Login_Protocol.HTTP_Basic Login_Protocol.HTTP_API_Key]
+      activation => Activation_Mode.Per_Caller
+      ram_ceiling_mb => 16
+      max_clients => 1)])
+  requests => [
+    (service "logstore" "logstore")
+    (service "process-manager" "procmgr")
+    (service "tls" "tls")
+    (service "secrets" "secrets")]
+  optional => ["logstore"])

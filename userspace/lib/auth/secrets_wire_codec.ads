@@ -9,11 +9,11 @@
 --
 --  @description
 --  Proves at GNATprove level >= 2 with zero pragma Assume:
---    1. Decode_Delegate_Request: validates fixed 536-byte layout, zero reserved
---       bytes, non-zero port, valid framing mode, Valid_Name, Valid_Peer,
---       CR/LF/NUL-free prefix/inner_prefix, and CR/LF-only suffix.
+--    1. Decode_Login_Fetch_Request: validates fixed 224-byte layout, zero
+--       reserved bytes, Valid_Name, Valid_Peer, nonzero Channel_ID/Deadline,
+--       and extracts 16B Attest_Nonce + 48B HMAC-SHA384 Attest_MAC.
 --    2. Decode_Target_List: validates secret name + 0..4 pinned Egress_Targets
---       (non-zero role/port, zero reserved byte, lowercase Valid_Peer).
+--       (non-zero role/port, explicit non-zero Proto_Mask, lowercase Valid_Peer).
 --    3. Decode_Process_Identity: validates procmgr-attested Pkg_ID + 0..16
 --       Scope.Secrets entries (valid rights bitmask, valid glob pattern).
 --    4. Decode_Store_For_App: validates Holder_ID, secret name, secret value,
@@ -25,60 +25,53 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with SPARKNaCl; use SPARKNaCl;
 with CuBit.Secrets_Protocol;
-with CuBit.Secret_Egress_Protocol;
+with CuBit.Login_Helper_Protocol;
 with CuBit.TPM_Protocol;
 with HWKey_Protocol;
 with Secrets_Identity_Policy;
-with Secret_Egress_Splice;
 
 package Secrets_Wire_Codec with
    SPARK_Mode => On
 is
    package S_P renames CuBit.Secrets_Protocol;
-   package SEP renames CuBit.Secret_Egress_Protocol;
+   package LHP renames CuBit.Login_Helper_Protocol;
    package TP  renames CuBit.TPM_Protocol;
    package HWP renames HWKey_Protocol;
    package SIP renames Secrets_Identity_Policy;
-   package SES renames Secret_Egress_Splice;
-
-   use type SEP.Framing_Mode;
 
    ---------------------------------------------------------------------------
-   --  1. Delegate_Egress_Operation (536-byte fixed wire request)
+   --  1. Fetch_Secret_For_Login_Operation (224-byte fixed attested request)
    ---------------------------------------------------------------------------
-   type Decoded_Delegate_Request is record
-      Port             : Unsigned_16                 := 0;
-      Mode             : SEP.Framing_Mode            := SEP.Template_IMAP_Login;
-      Name_Len         : Natural range 0 .. S_P.Maximum_Name_Bytes := 0;
-      Name             : String (1 .. S_P.Maximum_Name_Bytes) := [others => ' '];
-      Peer_Len         : Natural range 0 .. S_P.Maximum_Peer_Bytes := 0;
-      Peer             : String (1 .. S_P.Maximum_Peer_Bytes) := [others => ' '];
-      Prefix_Len       : SES.Prefix_Len_Type         := 0;
-      Prefix           : SES.Prefix_Buffer           := [others => 0];
-      Inner_Prefix_Len : SES.Inner_Prefix_Len_Type   := 0;
-      Inner_Prefix     : SES.Inner_Prefix_Buffer     := [others => 0];
-      Suffix_Len       : SES.Suffix_Len_Type         := 0;
-      Suffix           : SES.Suffix_Buffer           := [others => 0];
+   subtype Attest_Nonce_Bytes is Byte_Seq (0 .. LHP.Attest_Nonce_Bytes - 1);
+   subtype Attest_MAC_Bytes   is Byte_Seq (0 .. LHP.Attest_MAC_Bytes - 1);
+
+   type Decoded_Login_Fetch_Request is record
+      Name_Len    : Natural range 0 .. S_P.Maximum_Name_Bytes := 0;
+      Name        : String (1 .. S_P.Maximum_Name_Bytes) := [others => ' '];
+      Peer_Len    : Natural range 0 .. S_P.Maximum_Peer_Bytes := 0;
+      Peer        : String (1 .. S_P.Maximum_Peer_Bytes) := [others => ' '];
+      Channel_ID  : Unsigned_64 := 0;
+      Deadline_Ms : Unsigned_64 := 0;
+      Nonce       : Attest_Nonce_Bytes := [others => 0];
+      MAC         : Attest_MAC_Bytes   := [others => 0];
    end record;
 
-   Empty_Delegate_Request : constant Decoded_Delegate_Request := (others => <>);
+   Empty_Login_Fetch_Request : constant Decoded_Login_Fetch_Request := (others => <>);
 
-   procedure Decode_Delegate_Request
+   procedure Decode_Login_Fetch_Request
      (Raw : in  Byte_Seq;
-      Req : out Decoded_Delegate_Request;
+      Req : out Decoded_Login_Fetch_Request;
       OK  : out Boolean)
    with Global => null,
         Always_Terminates,
-        Pre    => Raw'First = 0 and then Raw'Length = S_P.Delegate_Request_Bytes,
+        Pre    => Raw'First = 0 and then Raw'Length = LHP.Fetch_Request_Bytes,
         Post   => (if OK then
-                     Req.Port /= 0
-                     and then Req.Name_Len in 1 .. S_P.Maximum_Name_Bytes
+                     Req.Name_Len in 1 .. S_P.Maximum_Name_Bytes
                      and then S_P.Valid_Name (Req.Name (1 .. Req.Name_Len))
                      and then Req.Peer_Len in 1 .. S_P.Maximum_Peer_Bytes
                      and then S_P.Valid_Peer (Req.Peer (1 .. Req.Peer_Len))
-                     and then SES.Valid_Prefix (Req.Mode, Req.Prefix, Req.Prefix_Len)
-                     and then SES.Valid_Inner_Prefix (Req.Mode, Req.Inner_Prefix, Req.Inner_Prefix_Len)
-                     and then SES.Valid_Suffix (Req.Suffix, Req.Suffix_Len));
+                     and then Req.Channel_ID /= 0
+                     and then Req.Deadline_Ms /= 0);
 
    ---------------------------------------------------------------------------
    --  2. Set_Egress_Targets_Operation (64 + count*72 bytes)

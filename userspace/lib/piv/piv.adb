@@ -548,4 +548,181 @@ is
       Scrub_Local;
    end Key_Agreement_ECDH;
 
+   procedure Authenticate_Management_Key
+     (Transmit  : Transmit_Fn;
+      Alg       : Mgmt_Algorithm;
+      Cipher    : Block_Cipher_Fn;
+      Challenge : Bytes;
+      Result    : out Status)
+   is
+      use type Interfaces.Unsigned_16;
+      B_Len        : constant Index := (if Alg = Mgmt_AES192 then 16 else 8);
+      Req1         : constant Bytes (0 .. 3) := [16#7C#, 16#02#, 16#80#, 16#00#];
+      Req2         : Bytes (0 .. 37) := [others => 0];
+      Req2_Len     : constant Index := 6 + 2 * B_Len;
+      Data         : Bytes (0 .. 127) := [others => 0];
+      Data_Len     : Index := 0;
+      SW1, SW2     : Byte;
+      Tag          : Interfaces.Unsigned_16;
+      V_Pos, V_Len : Index;
+      OK           : Boolean;
+      Enc_Witness  : Bytes (0 .. B_Len - 1) := [others => 0];
+      Witness      : Bytes (0 .. B_Len - 1) := [others => 0];
+      Expected     : Bytes (0 .. B_Len - 1) := [others => 0];
+      C_OK         : Boolean := False;
+      Diff         : Byte := 0;
+
+      procedure Scrub_Local is
+      begin
+         pragma Warnings (GNATprove, Off, "unused assignment",
+                          Reason => "scrub of PIV management-auth buffers; kept by Inspection_Point");
+         Req2        := [others => 0];
+         Data        := [others => 0];
+         Enc_Witness := [others => 0];
+         Witness     := [others => 0];
+         Expected    := [others => 0];
+         pragma Warnings (GNATprove, On, "unused assignment");
+         pragma Inspection_Point (Req2, Data, Enc_Witness, Witness, Expected);
+      end Scrub_Local;
+   begin
+      --  Step 1: Request encrypted witness from Slot 9B (00 87 <alg> 9B).
+      Exchange (Transmit, 16#00#, 16#87#, Mgmt_Alg_Byte (Alg), 16#9B#,
+                Req1, Data, Data_Len, SW1, SW2, Result);
+      if Result /= Success then
+         Scrub_Local;
+         return;
+      end if;
+
+      --  Parse 7C L { 80 B_Len <enc_witness> }.
+      Parse_TLV (Data, Data_Len, 0, Tag, V_Pos, V_Len, OK);
+      if not OK or else Tag /= 16#7C# then
+         Result := Malformed_Response;
+         Scrub_Local;
+         return;
+      end if;
+      declare
+         Inner_End : constant Index := V_Pos + V_Len;
+      begin
+         Parse_TLV (Data, Inner_End, V_Pos, Tag, V_Pos, V_Len, OK);
+      end;
+      if not OK or else Tag /= 16#80# or else V_Len /= B_Len then
+         Result := Malformed_Response;
+         Scrub_Local;
+         return;
+      end if;
+      Enc_Witness := Data (V_Pos .. V_Pos + B_Len - 1);
+
+      --  Decrypt card witness with management key.
+      Cipher.all (Enc_Witness, Witness, Encrypt => False, OK => C_OK);
+      if not C_OK then
+         Result := Card_Error;
+         Scrub_Local;
+         return;
+      end if;
+
+      --  Step 2: Send decrypted witness (80) + host random challenge (81).
+      Req2 (0) := 16#7C#;
+      Req2 (1) := Byte (4 + 2 * B_Len);
+      Req2 (2) := 16#80#;
+      Req2 (3) := Byte (B_Len);
+      for I in Index range 0 .. B_Len - 1 loop
+         Req2 (4 + I) := Witness (I);
+      end loop;
+      Req2 (4 + B_Len) := 16#81#;
+      Req2 (5 + B_Len) := Byte (B_Len);
+      for I in Index range 0 .. B_Len - 1 loop
+         Req2 (6 + B_Len + I) := Challenge (I);
+      end loop;
+
+      Exchange (Transmit, 16#00#, 16#87#, Mgmt_Alg_Byte (Alg), 16#9B#,
+                Req2 (0 .. Req2_Len - 1), Data, Data_Len, SW1, SW2, Result);
+      if Result /= Success then
+         Scrub_Local;
+         return;
+      end if;
+
+      --  Parse 7C L { 82 B_Len <card_response> } and verify mutual auth!
+      Parse_TLV (Data, Data_Len, 0, Tag, V_Pos, V_Len, OK);
+      if not OK or else Tag /= 16#7C# then
+         Result := Malformed_Response;
+         Scrub_Local;
+         return;
+      end if;
+      declare
+         Inner_End : constant Index := V_Pos + V_Len;
+      begin
+         Parse_TLV (Data, Inner_End, V_Pos, Tag, V_Pos, V_Len, OK);
+      end;
+      if not OK or else Tag /= 16#82# or else V_Len /= B_Len then
+         Result := Malformed_Response;
+         Scrub_Local;
+         return;
+      end if;
+
+      Cipher.all (Challenge, Expected, Encrypt => True, OK => C_OK);
+      if not C_OK then
+         Result := Card_Error;
+         Scrub_Local;
+         return;
+      end if;
+      for I in Index range 0 .. B_Len - 1 loop
+         Diff := Diff or (Data (V_Pos + I) xor Expected (I));
+      end loop;
+      if Diff /= 0 then
+         Result := Security_Status;
+      end if;
+      Scrub_Local;
+   end Authenticate_Management_Key;
+
+   procedure Generate_Key
+     (Transmit : Transmit_Fn;
+      S        : Slot;
+      Alg      : Algorithm;
+      Pub_Key  : out Bytes;
+      Pub_Len  : out Index;
+      Result   : out Status)
+   is
+      use type Interfaces.Unsigned_16;
+      Expected_Len : constant Index := (if Alg = ECC_P256 then 65 else 97);
+      --  AC 03 { 80 01 <alg> }
+      Req          : constant Bytes (0 .. 4) := [16#AC#, 16#03#, 16#80#, 16#01#, Alg_Byte (Alg)];
+      Data         : Bytes (0 .. 255) := [others => 0];
+      Data_Len     : Index := 0;
+      SW1, SW2     : Byte;
+      Tag          : Interfaces.Unsigned_16;
+      V_Pos, V_Len : Index;
+      OK           : Boolean;
+   begin
+      Pub_Key := [others => 0];
+      Pub_Len := 0;
+
+      --  00 47 00 <slot> : GENERATE ASYMMETRIC KEY PAIR
+      Exchange (Transmit, 16#00#, 16#47#, 16#00#, Slot_Byte (S),
+                Req, Data, Data_Len, SW1, SW2, Result);
+      if Result /= Success then
+         return;
+      end if;
+
+      --  7F 49 L { 86 <Expected_Len> <04 || X || Y> }
+      Parse_TLV (Data, Data_Len, 0, Tag, V_Pos, V_Len, OK);
+      if not OK or else Tag /= 16#7F49# then
+         Result := Malformed_Response;
+         return;
+      end if;
+      declare
+         Inner_End : constant Index := V_Pos + V_Len;
+      begin
+         Parse_TLV (Data, Inner_End, V_Pos, Tag, V_Pos, V_Len, OK);
+      end;
+      if not OK or else Tag /= 16#86# or else V_Len /= Expected_Len
+        or else Data (V_Pos) /= 16#04#
+      then
+         Result := Malformed_Response;
+         return;
+      end if;
+
+      Pub_Key (0 .. Expected_Len - 1) := Data (V_Pos .. V_Pos + Expected_Len - 1);
+      Pub_Len := Expected_Len;
+   end Generate_Key;
+
 end PIV;

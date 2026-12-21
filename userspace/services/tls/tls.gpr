@@ -3,7 +3,7 @@ with "../../lib/tls/sparktls_cubit.gpr";
 
 project TLS is
    for Languages use ("Ada");
-   for Source_Dirs use (".", "../../lib/time", "../../lib/auth", "../../lib/tls/cubit", "../../../shared/handoff", CuBit_Arch.Build_Subdir & "/generated");
+   for Source_Dirs use (".", "../../lib/time", "../../lib/tls/cubit", "../../../shared/handoff", CuBit_Arch.Build_Subdir & "/generated");
    for Object_Dir use CuBit_Arch.Build_Subdir;
    for Main use ("main.adb");
    for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;

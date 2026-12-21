@@ -68,43 +68,29 @@ package CuBit.Secrets_Protocol with Pure, SPARK_Mode is
    --  SEC-029.1: procmgr process identity & manifest secret-scope policy ops
    --  (Policy_Tag only):
    --  Set_Process_Identity:
-   --    words = [client_pid, domain_word, pkg_id_len (1..64), scope_count (0..16)]
+   --    words = [client_pid, domain_word,
+   --             pkg_id_len (bits 0..7) | helper_proto_mask (bits 8..15),
+   --             scope_count (0..16)]
    --    read-only 4 KiB loan:
    --      bytes 0..63: pkg_id (UTF-8/ASCII, zero-padded)
    --      bytes 64 + i*72: [rights: u8][pattern_len: u8][reserved: 6B][pattern: 64B]
    --  Revoke_Process:
    --    words = [client_pid, 0, 0, 0]
-   Set_Process_Identity_Operation : constant Unsigned_32 := 16#0D31#;
-   Revoke_Process_Operation       : constant Unsigned_32 := 16#0D32#;
+   --  Export_Login_Attestation_Key (Policy_Tag + System_Domain only, SEC-029.7 C1):
+   --    writable 4 KiB loan receives 32-byte FIPS DRBG per-boot HMAC-SHA384 key
+   --    that procmgr installs into tls.svc (zero direct secrets->tls capability).
+   Set_Process_Identity_Operation       : constant Unsigned_32 := 16#0D31#;
+   Revoke_Process_Operation             : constant Unsigned_32 := 16#0D32#;
+   Export_Login_Attestation_Key_Operation : constant Unsigned_32 := 16#0D3F#;
 
-   --  SEC-029.2: Transport-agnostic push-only secret egress operations:
-   --  Delegate_Egress_Operation:
-   --    words = [tier (0=System, 1=Domain, 2=Vault), transport_role,
-   --             channel_id, Delegate_Request_Bytes (536)]
-   --    read-only 4 KiB loan holds fixed-offset Delegate_Request layout:
-   --      [0..1]     port             (u16 LE, 1..65535)
-   --      [2]        framing_mode     (u8, 0=Raw, 1=Quoted, 2=Base64)
-   --      [3]        name_len         (u8, 1..64)
-   --      [4]        peer_len         (u8, 1..64)
-   --      [5]        suffix_len       (u8, 0..8)
-   --      [6..7]     prefix_len       (u16 LE, 0..256)
-   --      [8..9]     inner_prefix_len (u16 LE, 0..128)
-   --      [10..15]   reserved         (must be 0)
-   --      [16..79]   secret_name      (64 bytes)
-   --      [80..143]  peer             (64 bytes, lowercase ASCII)
-   --      [144..399] prefix           (256 bytes)
-   --      [400..527] inner_prefix     (128 bytes)
-   --      [528..535] suffix           (8 bytes)
-   --    Reply OK: [bytes_written, 0, 0, 0]. Zero secret bytes ever return.
-   --  Set_Egress_Targets_Operation:
+   --  SEC-029.2 / SEC-029.7: Pinned egress target administration:
+   --  Set_Egress_Targets_Operation (Secrets_Admin_Tag + Right_Admin ONLY):
    --    words = [tier (0..2), name_len (1..64), target_count (0..4), 0]
    --    read-only 4 KiB loan:
    --      [0..63] secret_name
    --      [64 + i*72] = [transport_role: u32 LE][port: u16 LE][peer_len: u8]
-   --                    [reserved: u8][peer: 64B]
-   --    Requires Right_Admin (+ Secrets_Admin_Tag) or Right_Write_Only on own
-   --    secret; Delegate_Egress-only callers are strictly refused!
-   Delegate_Egress_Operation    : constant Unsigned_32 := 16#0D33#;
+   --                    [proto_mask: u8][peer: 64B]
+   --    Strictly gated on Secrets_Admin_Tag + Right_Admin (no app self-repinning!).
    --  SEC-029.3: Server-side 30 s step-up escape hatches, backup/restore,
    --  Live-ISO install vault seeding, and trusted Enrollment Sheet storage:
    Step_Up_Authenticate_Operation : constant Unsigned_32 := 16#0D34#;
@@ -151,24 +137,19 @@ package CuBit.Secrets_Protocol with Pure, SPARK_Mode is
    Backup_Loan_Pages : constant := 16;
    Backup_Loan_Bytes : constant := Backup_Loan_Pages * 4_096;
 
-   Del_Off_Header         : constant := 0;
-   Del_Off_Name           : constant := 16;
-   Del_Off_Peer           : constant := 80;
-   Del_Off_Prefix         : constant := 144;
-   Del_Off_Inner_Prefix   : constant := 400;
-   Del_Off_Suffix         : constant := 528;
-   Delegate_Request_Bytes : constant := 536;
-
    Target_List_Name_Bytes  : constant := 64;
    Target_Wire_Entry_Bytes : constant := 72;
 
-   --  SEC-029.1 manifest secret rights bitmask (aligned with .cubit.access
-   --  Access_Right bits 0..3 for Access_Domain.Secrets_Domain => 4).
-   Right_Read            : constant Unsigned_8 := 1;
-   Right_Write_Only      : constant Unsigned_8 := 2;
-   Right_Delegate_Egress : constant Unsigned_8 := 4;
-   Right_Admin           : constant Unsigned_8 := 8;
-   Valid_Rights_Mask     : constant Unsigned_8 := 16#0F#;
+   --  SEC-029.1 / SEC-029.7 manifest secret rights bitmask (aligned with
+   --  .cubit.access Access_Right bits 0..3 for Access_Domain.Secrets_Domain => 4).
+   --  Right_Login_Helper is granted exclusively by Scope.Login_Helper and always
+   --  carries an explicit non-zero Login_Protocol bitmask in byte +2 of each
+   --  Policy_Scope_Entry_Bytes record (byte +3 in .cubit.access).
+   Right_Read         : constant Unsigned_8 := 1;
+   Right_Write_Only   : constant Unsigned_8 := 2;
+   Right_Login_Helper : constant Unsigned_8 := 4;
+   Right_Admin        : constant Unsigned_8 := 8;
+   Valid_Rights_Mask  : constant Unsigned_8 := 16#0F#;
 
    Policy_Identity_Bytes   : constant := 64;
    Policy_Scope_Entry_Bytes : constant := 72;

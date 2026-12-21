@@ -11,24 +11,25 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Deadlines;
 with CuBit.Futex_Locks;
+with CuBit.Login_Helper_Client;
+with CuBit.Login_Helper_Protocol;
 with CuBit.Mail;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
-with CuBit.Secrets_Protocol;
-with CuBit.Secret_Egress_Protocol;
 with CuBit.TLS_Protocol;
 with CuBit.UI.Async_Worker;
 
 package body Mail_Net is
    use ASCII;
-   package H   renames CuBit.Handles;
-   package SP  renames CuBit.Secrets_Protocol;
-   package SEP renames CuBit.Secret_Egress_Protocol;
-   package TP  renames CuBit.TLS_Protocol;
-   package CM  renames CuBit.Mail;
-   package MM  renames Mail_Model;
+   package H    renames CuBit.Handles;
+   package LHC  renames CuBit.Login_Helper_Client;
+   package LHP  renames CuBit.Login_Helper_Protocol;
+   package TP   renames CuBit.TLS_Protocol;
+   package CM   renames CuBit.Mail;
+   package MM   renames Mail_Model;
    use type H.Endpoint;
+   use type LHP.Login_Outcome;
 
    LOAN_PAGES     : constant := 4;  --  16 KiB shared loan buffer for tls.svc
    LOAN_BYTES     : constant := LOAN_PAGES * 4096;
@@ -75,7 +76,7 @@ package body Mail_Net is
    Synced_Count : Natural range 0 .. MAX_SYNC_BATCH := 0;
 
    TLS_EP     : H.Endpoint := H.No_Endpoint;
-   Secrets_EP : H.Endpoint := H.No_Endpoint;
+   Procmgr_EP : H.Endpoint := H.No_Endpoint;
 
    function Trim_Img (N : Natural) return String is
       S : constant String := Natural'Image (N);
@@ -277,106 +278,6 @@ package body Mail_Net is
       OK := True;
    end Write_All;
 
-   --  SEC-029.2: Push-only delegated authentication via secrets.svc -> tls.svc.
-   --  mail.app sends ONLY the secret name, pinned peer/port, and non-secret
-   --  protocol framing; secrets.svc unseals and pushes directly into tls.svc.
-   procedure Delegate_TLS_Auth
-     (C            : in out TLS_Conn;
-      Secret_Name  : String;
-      Peer         : String;
-      Port         : MM.Port_Number;
-      Mode         : SEP.Framing_Mode;
-      Prefix       : String;
-      Inner_Prefix : String;
-      Suffix       : String;
-      OK           : out Boolean)
-   is
-      Loan    : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
-      Loan_OK : Boolean := False;
-      Msg     : Message := NULL_MESSAGE;
-      Tag     : MessageTag;
-      DL      : constant Unsigned_64 :=
-        CuBit.Deadlines.Kernel_Word
-          (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + IO_TIMEOUT_MS));
-
-      function To_Lower (Ch : Character) return Unsigned_8 is
-        (if Ch in 'A' .. 'Z'
-         then Unsigned_8 (Character'Pos (Ch) + 32)
-         else Unsigned_8 (Character'Pos (Ch)));
-   begin
-      OK := False;
-      if not C.Open
-        or else Secrets_EP = H.No_Endpoint
-        or else Secret_Name'Length not in 1 .. SP.Maximum_Name_Bytes
-        or else Peer'Length not in 1 .. SP.Maximum_Peer_Bytes
-        or else Prefix'Length > SEP.Maximum_Prefix_Bytes
-        or else Inner_Prefix'Length > SEP.Maximum_Inner_Prefix_Bytes
-        or else Suffix'Length > SEP.Maximum_Suffix_Bytes
-      then
-         Fail_Conn (C, "delegated auth unavailable or malformed");
-         return;
-      end if;
-
-      CuBit.Memory_Loans.Create_Mapped (1, Loan, Loan_OK);
-      if not Loan_OK then
-         Fail_Conn (C, "delegated auth loan failed");
-         return;
-      end if;
-
-      declare
-         Buf : array (0 .. 4_095) of Unsigned_8 with Import, Address => Loan.Base;
-         P16 : constant Unsigned_16 := Unsigned_16 (Port);
-         PL  : constant Unsigned_16 := Unsigned_16 (Prefix'Length);
-         IL  : constant Unsigned_16 := Unsigned_16 (Inner_Prefix'Length);
-      begin
-         Buf := [others => 0];
-         Buf (0) := Unsigned_8 (P16 and 16#FF#);
-         Buf (1) := Unsigned_8 (Shift_Right (P16, 8) and 16#FF#);
-         Buf (2) := Unsigned_8 (SEP.Framing_Mode'Enum_Rep (Mode));
-         Buf (3) := Unsigned_8 (Secret_Name'Length);
-         Buf (4) := Unsigned_8 (Peer'Length);
-         Buf (5) := Unsigned_8 (Suffix'Length);
-         Buf (6) := Unsigned_8 (PL and 16#FF#);
-         Buf (7) := Unsigned_8 (Shift_Right (PL, 8) and 16#FF#);
-         Buf (8) := Unsigned_8 (IL and 16#FF#);
-         Buf (9) := Unsigned_8 (Shift_Right (IL, 8) and 16#FF#);
-
-         for I in 0 .. Secret_Name'Length - 1 loop
-            Buf (SP.Del_Off_Name + I) :=
-              Unsigned_8 (Character'Pos (Secret_Name (Secret_Name'First + I)));
-         end loop;
-         for I in 0 .. Peer'Length - 1 loop
-            Buf (SP.Del_Off_Peer + I) := To_Lower (Peer (Peer'First + I));
-         end loop;
-         for I in 0 .. Prefix'Length - 1 loop
-            Buf (SP.Del_Off_Prefix + I) :=
-              Unsigned_8 (Character'Pos (Prefix (Prefix'First + I)));
-         end loop;
-         for I in 0 .. Inner_Prefix'Length - 1 loop
-            Buf (SP.Del_Off_Inner_Prefix + I) :=
-              Unsigned_8 (Character'Pos (Inner_Prefix (Inner_Prefix'First + I)));
-         end loop;
-         for I in 0 .. Suffix'Length - 1 loop
-            Buf (SP.Del_Off_Suffix + I) :=
-              Unsigned_8 (Character'Pos (Suffix (Suffix'First + I)));
-         end loop;
-      end;
-
-      Msg.tag := (label => SP.Delegate_Egress_Operation, length => 4,
-                  protocol => 0, ipc => <>, reserved => 0);
-      Msg.words :=
-        [0, Unsigned_64 (TP.Service_Role), C.Channel, Unsigned_64 (SP.Delegate_Request_Bytes)];
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (Secrets_EP, Msg, Loan, Writable => False, Deadline => DL);
-      CuBit.Memory_Loans.Close (Loan);
-
-      if Ending_Of (Tag) /= Call_Answered or else Tag.label /= SP.Reply_OK then
-         Fail_Conn (C, "delegated secret auth refused");
-         return;
-      end if;
-      OK := True;
-   end Delegate_TLS_Auth;
-
    procedure Fill_Rx (C : in out TLS_Conn; Got_Data : out Boolean) is
       Msg : Message := NULL_MESSAGE;
       Tag : MessageTag;
@@ -528,14 +429,15 @@ package body Mail_Net is
    --  IMAP Sync & SMTP Send Execution
    ---------------------------------------------------------------------------
    procedure Run_IMAP_Sync (Job : Mail_Job; Res : out Net_Result) is
-      Conn     : TLS_Conn;
-      OK       : Boolean := False;
-      Line     : String (1 .. 512);
-      LLen     : Natural := 0;
-      Resp     : String (1 .. 16_384);
-      RLen     : Natural := 0;
-      Exists_N : Natural := 0;
-      Fetched  : Natural := 0;
+      Conn      : TLS_Conn;
+      OK        : Boolean := False;
+      Login_Res : LHP.Login_Outcome := LHP.Helper_Unavailable;
+      Line      : String (1 .. 512);
+      LLen      : Natural := 0;
+      Resp      : String (1 .. 16_384);
+      RLen      : Natural := 0;
+      Exists_N  : Natural := 0;
+      Fetched   : Natural := 0;
    begin
       Res := (Kind => Job_Sync_Inbox, Account_Idx => Job.Account_Idx, others => <>);
 
@@ -545,33 +447,17 @@ package body Mail_Net is
          return;
       end if;
 
-      --  1. Banner
-      Read_Line (Conn, Line, LLen, OK);
-      if not OK then
-         Set_Str (Res.Summary, Res.Summary_Len, "IMAPS server closed before greeting");
-         Close_TLS (Conn);
-         return;
-      end if;
-
-      --  2. LOGIN (SEC-029.2 / Wave 4: structured Template_IMAP_Login via secrets.svc -> tls.svc)
-      Delegate_TLS_Auth
-        (C            => Conn,
-         Secret_Name  => Job.Secret_Key (1 .. Job.Secret_Len),
-         Peer         => Job.Host (1 .. Job.Host_Len),
-         Port         => Job.Port,
-         Mode         => SEP.Template_IMAP_Login,
-         Prefix       => "A001",
-         Inner_Prefix => Job.Username (1 .. Job.User_Len),
-         Suffix       => CR & LF,
-         OK           => OK);
-      if not OK then
-         Set_Str (Res.Summary, Res.Summary_Len, "IMAPS delegated auth failed");
-         Close_TLS (Conn);
-         return;
-      end if;
-      Read_IMAP_Response (Conn, "A001", Resp, RLen, OK);
-      if not OK then
-         Set_Str (Res.Summary, Res.Summary_Len, "IMAPS authentication rejected");
+      --  1. Lend untouched TLS connection to imap-login.app via Login_Helper_Client.
+      LHC.Authenticate_IMAP
+        (Procmgr_EP  => Procmgr_EP,
+         TLS_EP      => TLS_EP,
+         Connection  => LHP.Connection_ID (Conn.Channel),
+         Secret_Name => Job.Secret_Key (1 .. Job.Secret_Len),
+         Username    => Job.Username (1 .. Job.User_Len),
+         IMAP_Tag    => "A001",
+         Outcome     => Login_Res);
+      if Login_Res /= LHP.Authenticated then
+         Set_Str (Res.Summary, Res.Summary_Len, "IMAPS login: " & LHP.Outcome_Name (Login_Res));
          Close_TLS (Conn);
          return;
       end if;
@@ -695,11 +581,12 @@ package body Mail_Net is
    end Run_IMAP_Sync;
 
    procedure Run_SMTP_Send (Job : Mail_Job; Res : out Net_Result) is
-      Conn : TLS_Conn;
-      OK   : Boolean := False;
-      Code : Natural := 0;
-      Body_Buf : String (1 .. 3072);
-      Body_Len : Natural := 0;
+      Conn      : TLS_Conn;
+      OK        : Boolean := False;
+      Login_Res : LHP.Login_Outcome := LHP.Helper_Unavailable;
+      Code      : Natural := 0;
+      Body_Buf  : String (1 .. 3072);
+      Body_Len  : Natural := 0;
    begin
       Res := (Kind => Job_Send_SMTP, Account_Idx => Job.Account_Idx, others => <>);
 
@@ -709,37 +596,16 @@ package body Mail_Net is
          return;
       end if;
 
-      --  1. 220 Greeting
-      Read_SMTP_Reply (Conn, Code, OK);
-      if not OK or else Code /= 220 then
-         Set_Str (Res.Summary, Res.Summary_Len, "SMTPS server greeting failed");
-         Close_TLS (Conn);
-         return;
-      end if;
-
-      --  2. EHLO
-      Write_All (Conn, "EHLO cubit-mail.local" & CR & LF, OK);
-      if OK then Read_SMTP_Reply (Conn, Code, OK); end if;
-      if not OK or else Code /= 250 then
-         Set_Str (Res.Summary, Res.Summary_Len, "SMTPS EHLO rejected");
-         Close_TLS (Conn);
-         return;
-      end if;
-
-      --  3. AUTH PLAIN (SEC-029.2 / Wave 4: structured Template_SMTP_Auth_Plain via secrets.svc -> tls.svc)
-      Delegate_TLS_Auth
-        (C            => Conn,
-         Secret_Name  => Job.Secret_Key (1 .. Job.Secret_Len),
-         Peer         => Job.Host (1 .. Job.Host_Len),
-         Port         => Job.Port,
-         Mode         => SEP.Template_SMTP_Auth_Plain,
-         Prefix       => "",
-         Inner_Prefix => Job.Username (1 .. Job.User_Len),
-         Suffix       => CR & LF,
-         OK           => OK);
-      if OK then Read_SMTP_Reply (Conn, Code, OK); end if;
-      if not OK or else Code /= 235 then
-         Set_Str (Res.Summary, Res.Summary_Len, "SMTPS authentication rejected");
+      --  1. Lend untouched TLS connection to smtp-login.app via Login_Helper_Client.
+      LHC.Authenticate_SMTP_Plain
+        (Procmgr_EP  => Procmgr_EP,
+         TLS_EP      => TLS_EP,
+         Connection  => LHP.Connection_ID (Conn.Channel),
+         Secret_Name => Job.Secret_Key (1 .. Job.Secret_Len),
+         Username    => Job.Username (1 .. Job.User_Len),
+         Outcome     => Login_Res);
+      if Login_Res /= LHP.Authenticated then
+         Set_Str (Res.Summary, Res.Summary_Len, "SMTPS login: " & LHP.Outcome_Name (Login_Res));
          Close_TLS (Conn);
          return;
       end if;
@@ -817,12 +683,12 @@ package body Mail_Net is
 
    procedure Start
      (TLS_Endpoint     : H.Endpoint;
-      Secrets_Endpoint : H.Endpoint;
+      Procmgr_Endpoint : H.Endpoint;
       Started          : out Boolean)
    is
    begin
       TLS_EP     := TLS_Endpoint;
-      Secrets_EP := Secrets_Endpoint;
+      Procmgr_EP := Procmgr_Endpoint;
       Worker.Start (Started);
    end Start;
 
@@ -839,7 +705,7 @@ package body Mail_Net is
       J : Mail_Job;
    begin
       Accepted := False;
-      if TLS_EP = H.No_Endpoint or else Secrets_EP = H.No_Endpoint
+      if TLS_EP = H.No_Endpoint or else Procmgr_EP = H.No_Endpoint
         or else Acc.IMAP_Len = 0 or else Acc.Secret_Len = 0
         or else not Acc.Password_Enrolled
       then
@@ -865,7 +731,7 @@ package body Mail_Net is
       J : Mail_Job;
    begin
       Accepted := False;
-      if TLS_EP = H.No_Endpoint or else Secrets_EP = H.No_Endpoint
+      if TLS_EP = H.No_Endpoint or else Procmgr_EP = H.No_Endpoint
         or else Acc.SMTP_Len = 0 or else Acc.Secret_Len = 0
         or else not Acc.Password_Enrolled
       then

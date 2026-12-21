@@ -109,7 +109,10 @@
     # net.fetch: any host's HTTPS port, by name (tls.svc checks each one,
     # redirects included). Installed only with network approval: a
     # session launch, or (network approve-declared) in a startup plan.
-    (tls "*:443")]
+    (tls "*:443")
+    # (secrets.set / secrets.status / secrets.forget / secrets.revoke) for
+    # the LLM API key only; never Read, never Login_Helper, never "*".
+    (Scope.Secrets (Secret_Scope [Secret_Right.Write_Only Secret_Right.Admin] "anthropic-api-key"))]
   # Each becomes a CCL interface generated from its description: as.run,
   # ld.run, gcc.run (named by the last component), and their ports
   # (as.unix.stderr ...). The staging directory admits the programs built

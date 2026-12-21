@@ -134,12 +134,13 @@ is
    end record;
 
    type Vault_PIV_ECDH_Wire is record
-      PIN_Len     : Unsigned_16 := 0;
-      Alg_Code    : Unsigned_8  := 16#11#; --  0x11 = P-256, 0x14 = P-384
-      Peer_Len    : Unsigned_8  := 65;     --  65 (P-256) or 97 (P-384)
-      PIN         : String (1 .. 8) := [others => ' '];
-      Peer_Pub    : Byte_97 := [others => 0];
-      Shared_Out  : Byte_48 := [others => 0];
+      PIN_Len         : Unsigned_16 := 0;
+      Alg_Code        : Unsigned_8  := 16#11#; --  0x11 = P-256, 0x14 = P-384
+      Peer_Len        : Unsigned_8  := 65;     --  65 (P-256) or 97 (P-384)
+      Allow_Provision : Unsigned_8  := 0;      --  1 = auto-generate empty Slot 9D on-card
+      PIN             : String (1 .. 8) := [others => ' '];
+      Peer_Pub        : Byte_97 := [others => 0];
+      Shared_Out      : Byte_48 := [others => 0];
    end record;
 
    --  Error codes in Reply_Error words(0).

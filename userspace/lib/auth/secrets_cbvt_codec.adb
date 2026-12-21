@@ -146,6 +146,7 @@ is
             Put_U32_LE (Buf, P, Tgt.Transport_Role);
             Put_U16_LE (Buf, P + 4, Tgt.Port);
             Buf (P + 6) := Byte (Tgt.Peer_Len);
+            Buf (P + 7) := Byte (Tgt.Proto_Mask);
             P := P + Target_Header_Bytes;
             for I in 1 .. Tgt.Peer_Len loop
                Buf (P) := Byte (Character'Pos (Tgt.Peer (I)));
@@ -310,13 +311,17 @@ is
             return;
          end if;
          declare
-            Role : constant Unsigned_32 := Get_U32_LE (Buf, P);
-            Port : constant Unsigned_16 := Get_U16_LE (Buf, P + 4);
-            PL   : constant Natural     := Natural (Buf (P + 6));
-            P_Start : constant N32      := P + Target_Header_Bytes;
+            use type LHP.Protocol_Mask;
+            Role    : constant Unsigned_32 := Get_U32_LE (Buf, P);
+            Port    : constant Unsigned_16 := Get_U16_LE (Buf, P + 4);
+            PL      : constant Natural     := Natural (Buf (P + 6));
+            PMask   : constant LHP.Protocol_Mask := LHP.Protocol_Mask (Buf (P + 7));
+            P_Start : constant N32         := P + Target_Header_Bytes;
          begin
             P := P_Start;
-            if Role = 0 or else Port = 0 or else PL not in 1 .. SIP.Max_Peer_Len then
+            if Role = 0 or else Port = 0 or else PL not in 1 .. SIP.Max_Peer_Len
+              or else not LHP.Valid_Protocol_Mask (PMask)
+            then
                Clear_Plain_Entry (Item_Out);
                Status := Invalid_Entry;
                return;
@@ -330,6 +335,7 @@ is
               (Active         => True,
                Transport_Role => Role,
                Port           => Port,
+               Proto_Mask     => PMask,
                Peer_Len       => PL,
                Peer           => [others => ' ']);
             for I in 1 .. PL loop
@@ -341,6 +347,7 @@ is
                   and then Item_Out.Targets (T).Active
                   and then Item_Out.Targets (T).Transport_Role = Role
                   and then Item_Out.Targets (T).Port = Port
+                  and then Item_Out.Targets (T).Proto_Mask = PMask
                   and then Item_Out.Targets (T).Peer_Len = PL
                   and then Item_Out.Name_Len = NL
                   and then Item_Out.Holder_ID.Len = HL

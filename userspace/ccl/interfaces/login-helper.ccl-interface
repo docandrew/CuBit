@@ -1,0 +1,72 @@
+# First-class CuBit Login Helper CCL Interface Contract (SEC-029.7)
+#
+# Distinct nominal types for connection-lending authentication helpers.
+# Login Helpers declare (App_Declaration.Login_Helper [...]) in their
+# Executable_Manifest and are statically confined by ccl-manifest + procmgr:
+#   - ZERO filesystem, config, TLS, metrics, or secrets scopes
+#   - ZERO may_launch authority
+#   - May ONLY request logstore, process-manager, tls, and secrets
+#   - Receive procmgr-badged TLS_Login_Helper_Tag & Secrets_Login_Helper_Tag
+#   - Can ONLY borrow brand-new untouched TLS connections (Bytes_Tx=0, Bytes_Rx=0)
+#     lent by an app via tls.svc Lend_Connection_To_Login_Helper
+
+(type Login_Protocol (enum IMAP_Login SMTP_Auth_Plain HTTP_Bearer HTTP_Basic HTTP_API_Key))
+(type TLS_Connection_ID (record (id Integer)))
+(type Login_Loan_Ticket (record (connection TLS_Connection_ID) (token Integer)))
+(type Secret_Ref (record (name String)))
+(type Account_Username (record (value String)))
+(type IMAP_Tag (record (value String)))
+(type Verified_Peer (record (host String) (port Integer)))
+(type Login_Request (record
+  (connection TLS_Connection_ID)
+  (loan Login_Loan_Ticket)
+  (protocol Login_Protocol)
+  (secret Secret_Ref)
+  (username Account_Username)
+  (imap_tag IMAP_Tag)))
+(type Login_Outcome (enum
+  Authenticated
+  Auth_Rejected
+  Protocol_Error
+  Secret_Denied
+  Loan_Invalid
+  Peer_Mismatch
+  Timed_Out
+  Helper_Unavailable))
+(type Login_Result (record (outcome Login_Outcome) (server_detail String)))
+
+(Interface
+  name => "com.cubit-os.login-helper.imap@1"
+  version => "1.0"
+  summary => "Manifest-confined IMAP connection login helper over lent untouched TLS channels"
+  operations => [
+    (Operation
+      name => "authenticate"
+      input => "Login_Request"
+      output => "Login_Result"
+      summary => "Borrow untouched lent TLS connection, run IMAP LOGIN using secrets.svc, scrub memory, and return connection")
+  ])
+
+(Interface
+  name => "com.cubit-os.login-helper.smtp@1"
+  version => "1.0"
+  summary => "Manifest-confined SMTP connection login helper over lent untouched TLS channels"
+  operations => [
+    (Operation
+      name => "authenticate"
+      input => "Login_Request"
+      output => "Login_Result"
+      summary => "Borrow untouched lent TLS connection, run SMTP AUTH PLAIN using secrets.svc, scrub memory, and return connection")
+  ])
+
+(Interface
+  name => "com.cubit-os.login-helper.http@1"
+  version => "1.0"
+  summary => "Manifest-confined HTTPS request-head authentication helper (Bearer, Basic, API-Key) over lent untouched TLS channels"
+  operations => [
+    (Operation
+      name => "authenticate"
+      input => "Login_Request"
+      output => "Login_Result"
+      summary => "Borrow untouched lent TLS connection, write validated HTTP/1.1 request head with injected secret header, scrub memory, and return connection")
+  ])

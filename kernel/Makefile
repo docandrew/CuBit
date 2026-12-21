@@ -2126,7 +2126,7 @@ build/gate/ccl-remote-test.stamp: $(VARIANT_INPUTS) $(STAGED)/ccl-remote.app ../
 
 # The Messages API client (AGENT-001 slice 1) and the secret store v0
 # (SEC-022) that holds its API key.
-.PHONY : llm secrets snapshots hwkey llm-test
+.PHONY : llm secrets snapshots hwkey imap-login smtp-login http-auth llm-test
 llm: isodir/boot/llm.svc
 $(eval $(call ccl_program,../userspace/services/llm,llm.svc,))
 
@@ -2168,6 +2168,39 @@ build/gpr/hwkey.stamp: $(FIPS_INJECT) $(GPR_STEP_INPUTS) $(wildcard ../userspace
 	@python3 ../tools/gpr_inputs.py build/gpr/hwkey.d $@ -- $(NATIVE_GPRLS) -P ../userspace/services/hwkey/hwkey.gpr -XHWKEY_TEST_MOCK=off -XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
 	@touch $@
 -include build/gpr/hwkey.d
+
+imap-login: build/gpr/imap-login.stamp
+build/gpr/imap-login.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/helpers/imap-login/manifest.ccl) | user_runtime ccl-manifest
+	mkdir -p ../userspace/helpers/imap-login/build
+	$(call compile_ccl_manifest,../userspace/helpers/imap-login)
+	[ ../userspace/helpers/imap-login/build/imap-login.app -nt ../userspace/helpers/imap-login/build/manifest.o ] || rm -f ../userspace/helpers/imap-login/build/imap-login.app
+	$(NATIVE_GPRBUILD) -j8 -P ../userspace/helpers/imap-login/imap_login.gpr
+	$(call stage,../userspace/helpers/imap-login/build/imap-login.app,imap-login.app)
+	@python3 ../tools/gpr_inputs.py build/gpr/imap-login.d $@ -- $(NATIVE_GPRLS) -P ../userspace/helpers/imap-login/imap_login.gpr
+	@touch $@
+-include build/gpr/imap-login.d
+
+smtp-login: build/gpr/smtp-login.stamp
+build/gpr/smtp-login.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/helpers/smtp-login/manifest.ccl) | user_runtime ccl-manifest
+	mkdir -p ../userspace/helpers/smtp-login/build
+	$(call compile_ccl_manifest,../userspace/helpers/smtp-login)
+	[ ../userspace/helpers/smtp-login/build/smtp-login.app -nt ../userspace/helpers/smtp-login/build/manifest.o ] || rm -f ../userspace/helpers/smtp-login/build/smtp-login.app
+	$(NATIVE_GPRBUILD) -j8 -P ../userspace/helpers/smtp-login/smtp_login.gpr
+	$(call stage,../userspace/helpers/smtp-login/build/smtp-login.app,smtp-login.app)
+	@python3 ../tools/gpr_inputs.py build/gpr/smtp-login.d $@ -- $(NATIVE_GPRLS) -P ../userspace/helpers/smtp-login/smtp_login.gpr
+	@touch $@
+-include build/gpr/smtp-login.d
+
+http-auth: build/gpr/http-auth.stamp
+build/gpr/http-auth.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/helpers/http-auth/manifest.ccl) | user_runtime ccl-manifest
+	mkdir -p ../userspace/helpers/http-auth/build
+	$(call compile_ccl_manifest,../userspace/helpers/http-auth)
+	[ ../userspace/helpers/http-auth/build/http-auth.app -nt ../userspace/helpers/http-auth/build/manifest.o ] || rm -f ../userspace/helpers/http-auth/build/http-auth.app
+	$(NATIVE_GPRBUILD) -j8 -P ../userspace/helpers/http-auth/http_auth.gpr
+	$(call stage,../userspace/helpers/http-auth/build/http-auth.app,http-auth.app)
+	@python3 ../tools/gpr_inputs.py build/gpr/http-auth.d $@ -- $(NATIVE_GPRLS) -P ../userspace/helpers/http-auth/http_auth.gpr
+	@touch $@
+-include build/gpr/http-auth.d
 
 hwkey-test: $(FIPS_INJECT) $(GPR_STEP_INPUTS) $(wildcard ../userspace/services/hwkey/manifest.ccl) | user_runtime ccl-manifest ccl-sign tls-crates fips-inject
 	mkdir -p ../userspace/services/hwkey/build ../userspace/services/hwkey/build-test build/hwkey-test-stage
@@ -2586,9 +2619,12 @@ prove-boot-timeline:
 thread-check: isodir/boot/thread-check.app
 $(eval $(call ccl_program,../userspace/apps/thread-check,thread-check.app,))
 
-.PHONY : tls-check
+.PHONY : tls-check login-helpers-check
 tls-check: isodir/boot/tls-check.app
 $(eval $(call ccl_program,../userspace/apps/tls-check,tls-check.app,))
+
+login-helpers-check: isodir/boot/login-helpers-check.app
+$(eval $(call ccl_program,../userspace/apps/login-helpers-check,login-helpers-check.app,))
 
 # SPARKTLS's FIPS 140-3 post-link step (the pinned crate's tools/fips_inject,
 # built for the host): writes the software integrity test's HMACs into a
@@ -3476,7 +3512,7 @@ LADYBIRD_STAGE_APPS := $(if $(strip $(LADYBIRD_STAGE)),$(sort $(wildcard $(LADYB
 DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.app \
 	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb \
 	isodir/boot/capability-test.app \
-	isodir/boot/wget.app isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/icon-studio.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
+	isodir/boot/wget.app isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/imap-login.app isodir/boot/smtp-login.app isodir/boot/http-auth.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/icon-studio.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
 	isodir/boot/calculator.app isodir/boot/osk.app \
 	isodir/boot/config-inspector.app isodir/boot/ccl-vm.app isodir/boot/ccl-workbench.app \
 	isodir/boot/ccl-test-host.svc \
@@ -3508,7 +3544,7 @@ DESKTOP_CONFIG_SAMPLES := ../userspace/ccl/samples/config-counter.ccl \
 	../userspace/ccl/samples/synth-demo.ccl
 DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/metrics.svc \
 	isodir/boot/netstack.svc isodir/boot/tls.svc isodir/boot/desktop-shell.app \
-	isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/icon-studio.app isodir/boot/config-inspector.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
+	isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/imap-login.app isodir/boot/smtp-login.app isodir/boot/http-auth.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/icon-studio.app isodir/boot/config-inspector.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
 	isodir/boot/calculator.app isodir/boot/osk.app isodir/boot/doom.elf isodir/boot/ccl-workbench.app \
 	isodir/boot/ccl-console.app isodir/boot/logs.app isodir/boot/metricsview.app isodir/boot/config-storage.svc \
 	isodir/boot/lexicon.svc isodir/boot/dictionary.app isodir/boot/bible.app \
@@ -3529,9 +3565,11 @@ DESKTOP_DISK_ARGS = --boot $(DESKTOP_OVERLAY) \
 		$(DESKTOP_ASSET_DISK_FILES)
 
 # The launchers that never build (run-desktop-fast, run-desktop-inspect):
-# overlay what is staged now onto a fresh copy of the base.
+# sign any freshly staged binaries and overlay what is staged now onto a
+# fresh copy of the base.
 .PHONY : prepare-desktop-disk
 prepare-desktop-disk: $(DESKTOP_ASSETS)
+	$(SIGN_PROGRAMS)
 	python3 ../tools/prepare_desktop_disk.py "$(DESKTOP_BASE_DISK)" "$(DESKTOP_SCRATCH_DISK)" --replace \
 		$(DESKTOP_DISK_ARGS)
 	$(if $(strip $(LADYBIRD_STAGE)),python3 ../tools/install_ladybird_stage.py \
@@ -3548,7 +3586,8 @@ build/desktop-disk.args: FORCE $(DESKTOP_ASSETS)
 	@printf '%s\n' '$(DESKTOP_BASE_DISK) $(strip $(DESKTOP_DISK_ARGS)) LADYBIRD_STAGE=$(strip $(LADYBIRD_STAGE))' > $@.new
 	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
 $(DESKTOP_PREPARED_DISK): $(DESKTOP_BASE_DISK) $(DESKTOP_OVERLAY) $(DESKTOP_INIT) $(DESKTOP_CONFIG_SAMPLES) \
-		$(DESKTOP_ASSETS) $(LADYBIRD_STAGE_APPS) ../tools/prepare_desktop_disk.py ../tools/install_ladybird_stage.py build/desktop-disk.args
+		$(DESKTOP_ASSETS) $(LADYBIRD_STAGE_APPS) ../tools/prepare_desktop_disk.py ../tools/install_ladybird_stage.py build/desktop-disk.args | ccl-sign
+	$(SIGN_PROGRAMS)
 	python3 ../tools/prepare_desktop_disk.py "$(DESKTOP_BASE_DISK)" "$@" --replace $(DESKTOP_DISK_ARGS)
 	$(if $(strip $(LADYBIRD_STAGE)),python3 ../tools/install_ladybird_stage.py \
 		"$(LADYBIRD_STAGE)" "$@" --start-html "$(LADYBIRD_START_HTML)")
@@ -3563,6 +3602,7 @@ desktop-disk-reset: $(DESKTOP_PREPARED_DISK)
 # recipe, so make runs the target before it compares the file's time with
 # an image's. The targets stage content-stably (stage above).
 # Their own up-to-date checks (gprbuild, the scripts) run on every make.
+isodir/boot/agent.app: agent ;
 isodir/boot/ccl-console.app: ccl-console ;
 isodir/boot/ccl-remote.app: ccl-remote ;
 isodir/boot/ccl-vm.app: ccl-vm ;
@@ -3575,12 +3615,18 @@ isodir/boot/devmgr.svc: devmgr ;
 isodir/boot/display.svc: display ;
 isodir/boot/ipctest-client.app: ipctest-client ;
 isodir/boot/ipctest-departing.app: ipctest-client ;
+isodir/boot/logstore-test.svc: logstore-test ;
 isodir/boot/neon-blast.app: neon-blast ;
 isodir/boot/netstack.svc: netstack ;
 isodir/boot/nvme.drv: nvme ;
 isodir/boot/ramdisk.drv: ramdisk ;
+isodir/boot/secrets.svc: secrets ;
+isodir/boot/teapots.app: teapots ;
 isodir/boot/tls.svc: tls ;
 isodir/boot/hwkey.svc: hwkey ;
+isodir/boot/imap-login.app: imap-login ;
+isodir/boot/smtp-login.app: smtp-login ;
+isodir/boot/http-auth.app: http-auth ;
 isodir/boot/virtio-gpu.drv: virtio-gpu ;
 
 # Every stage-1 binary copied into initrd.img.  Keep this dependency list next
@@ -3595,7 +3641,7 @@ INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hd
 .PHONY : desktop-session-content
 desktop-session-content: $(INITRD_SERVICES) desktop metricsvc display logstore \
 	desktop-shell devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
-	lexicon dictionary bible neon-blast debugger teapots agent hwkey secrets ccl-remote usb-audio models vst-osc vst-filter vst-fx vst-scope
+	lexicon dictionary bible neon-blast debugger teapots agent hwkey secrets imap-login smtp-login http-auth ccl-remote usb-audio models vst-osc vst-filter vst-fx vst-scope
 
 # Create ext2 ATA disk image containing doom1.wad, doom.elf, init.ccl, shell.app
 # Requires: mke2fs, debugfs (from e2fsprogs)
@@ -3846,7 +3892,7 @@ $(BOOT_IMG): build/boot-img.stamp FORCE
 TEST_PROGRAMS := logs boot-logs timesync-test llm-test ccl-console-fetch-test logstore-test ccl-remote-test console-route-check late-intro-check ccl-console log-check \
 	log-fields-check log-retention-check log-exit-probe crash-probe stack-probe libc-check cxx-check network-check net-chain-check net-link-check \
 	net-multi-check timesync-check \
-	tls-probe tls-check config-check desktop-check display-check clipboard-check \
+	tls-probe tls-check login-helpers-check config-check desktop-check display-check clipboard-check \
 	metrics-check ccl-control input-stress bench-storage \
 	bench-input disk-write-check install-boot-check
 
@@ -4056,15 +4102,42 @@ run-desktop-bridge: desktop-stage
 		-device hda-output,audiodev=snd0 \
 		-no-reboot
 
-# Fast desktop launcher for UI iteration. This intentionally has no build
-# prerequisites: it reuses the current cubit_boot.img and nvme_disk.img,
-# then overlays the current staged desktop binaries into a temporary disk
-# image. Use run-desktop when binaries need to be rebuilt first.
+# Fast desktop launcher for UI iteration. Never triggers compiler builds,
+# but ALWAYS signs staged binaries and content-checks cubit_kernel,
+# isodir/boot/initrd.img, and cubit_boot.img against already-staged inputs
+# so rebuilding a single stage-1 service (e.g. procmgr.svc) or the kernel
+# can never silently boot a stale cubit_boot.img.
+.PHONY : sync-fast-boot
+sync-fast-boot:
+	$(SIGN_PROGRAMS)
+	python3 ../tools/sync_fast_boot.py \
+		--arch x86_64 \
+		--efi ../boot/build/BOOTX64.EFI \
+		--kernel-src cubit_kernel \
+		--kernel-staged isodir/boot/cubit_kernel \
+		--initrd isodir/boot/initrd.img \
+		--initrd-depfile build/initrd.img.d \
+		--initrd-stamp build/initrd-fast.sha256 \
+		--initrd-plan ../images/development-initrd.ccl \
+		--extra-input ../images/artifacts.ccl \
+		--extra-input ../system.ccl \
+		--realizer $(CCL_IMAGE_REALIZER) \
+		--signing-ca $(CUBIT_SIGNING)/builder-ca.der \
+		--sign-tool $(CCL_SIGN_TOOL) \
+		--debug-dir debug \
+		--boot-img $(BOOT_IMG) \
+		--boot-stamp build/boot-img-fast.sha256 \
+		--makefile-boot-stamp build/boot-img.stamp \
+		--make-esp ../tools/make_cubit_esp.py \
+		--video-mode 1024x768 \
+		--alr-exec
+
 .PHONY : run-desktop-fast
 run-desktop-fast:
-	@test -f $(BOOT_IMG) || (echo "missing $(BOOT_IMG); run make -C kernel run-desktop once first" && false)
+	@test -f ../boot/build/BOOTX64.EFI || (echo "missing ../boot/build/BOOTX64.EFI; run make -C kernel run-desktop once first" && false)
 	@test -f nvme_disk.img || (echo "missing nvme_disk.img; run make -C kernel run-desktop once first" && false)
 	@rm -f net.pcap
+	$(MAKE) sync-fast-boot
 	$(MAKE) prepare-desktop-disk
 	@GGUF="$${MODELS_GGUF:-}"; \
 	if [ -z "$$GGUF" ] && [ -f "$$HOME/.cache/cubit/models/SmolLM2-135M-Instruct-Q8_0.gguf" ]; then GGUF="$$HOME/.cache/cubit/models/SmolLM2-135M-Instruct-Q8_0.gguf"; fi; \
@@ -4110,9 +4183,10 @@ QEMU_SCREENSHOT ?= /tmp/cubit-screen.ppm
 
 .PHONY : run-desktop-inspect
 run-desktop-inspect:
-	@test -f $(BOOT_IMG) || (echo "missing $(BOOT_IMG); run make -C kernel run-desktop once first" && false)
+	@test -f ../boot/build/BOOTX64.EFI || (echo "missing ../boot/build/BOOTX64.EFI; run make -C kernel run-desktop once first" && false)
 	@test -f nvme_disk.img || (echo "missing nvme_disk.img; run make -C kernel run-desktop once first" && false)
 	@rm -f serial_output.log net.pcap $(QEMU_QMP) $(QEMU_MONITOR) $(QEMU_SCREENSHOT)
+	$(MAKE) sync-fast-boot
 	$(MAKE) prepare-desktop-disk
 	$(QEMU_RUN_ENV) qemu-system-x86_64 \
 		$(QEMU_ACCEL_ARGS) \
@@ -5172,6 +5246,9 @@ headless-test-aarch64: desktop-stage-aarch64 logstore-test-aarch64
 run-desktop-fast-aarch64:
 	@test -f $(BOOT_IMG_SHELL_AARCH64) || (echo "missing $(BOOT_IMG_SHELL_AARCH64); run make -C kernel run-desktop-aarch64 once first" && false)
 	@test -f $(DESKTOP_BASE_DISK_AARCH64) || (echo "missing $(DESKTOP_BASE_DISK_AARCH64); run make -C kernel run-desktop-aarch64 once first" && false)
+	@if [ cubit_kernel_aarch64 -nt $(BOOT_IMG_SHELL_AARCH64) ] || [ isodir-aarch64/boot/initrd.img -nt $(BOOT_IMG_SHELL_AARCH64) ] || [ ../boot/build-aarch64/BOOTAA64.EFI -nt $(BOOT_IMG_SHELL_AARCH64) ]; then \
+		$(MAKE) $(BOOT_IMG_SHELL_AARCH64); \
+	fi
 	$(MAKE) prepare-desktop-disk-aarch64
 	$(if $(filter 1,$(CONSOLE_MIRROR)),$(MAKE) logstore-test-aarch64)
 	$(if $(filter 1,$(CONSOLE_MIRROR)),$(SIGN_PROGRAMS_AARCH64) && \

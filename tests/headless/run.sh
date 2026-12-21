@@ -410,7 +410,7 @@ case "$TEST_NAME" in
         ;;
     grant-forward|grant-forward-intermediary-exit|grant-forward-owner-exit|grant-forward-desktop|config-tree|config-inspection|log-authority|log-fields|log-retention|console-route|late-introduction|metrics|rust-native|turso-native-std|turso-native|virtio-gpu-multi-output|display-discovery-multi-output|display-discovery-boot-only|desktop-dual-output)
         ;;
-    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-audio-ccl|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|models|models-app|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|ssh-pqc|httpd-bench|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|ccl-remote-mtls|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|domain-membrane|domain-ceilings|secrets-adversarial|domain-slice4|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|user-flows|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
+    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-audio-ccl|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|models|models-app|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|login-helpers-e2e|ssh-pqc|httpd-bench|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|ccl-remote-mtls|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|domain-membrane|domain-ceilings|secrets-adversarial|domain-slice4|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|user-flows|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
         ;;
     *)
         echo "headless: unknown test: $TEST_NAME" >&2
@@ -1690,6 +1690,9 @@ with open(sys.argv[1], "wb") as f:
     tls-service)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-tls-service.ccl"
         ;;
+    login-helpers-e2e)
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-login-helpers-e2e.ccl"
+        ;;
     ssh-pqc)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-ssh-pqc.ccl"
         ;;
@@ -2561,9 +2564,9 @@ if [ -n "$INIT_PROFILE" ]; then
             # llm-test.svc is llm.svc with only its tls-scope replaced (the
             # mock's name and port); it is installed under the production
             # name the startup plan starts. No other image carries it.
-            CCL_IMAGES="ccl-console.app clock.svc desktop.svc display.svc logstore.svc tls.svc secrets.svc llm-test.svc:llm.svc"
+            CCL_IMAGES="ccl-console.app clock.svc desktop.svc display.svc logstore.svc tls.svc secrets.svc http-auth.app llm-test.svc:llm.svc"
             if [ "$TEST_NAME" = "agent-app" ]; then
-                CCL_IMAGES="agent.app clock.svc desktop.svc display.svc logstore.svc tls.svc secrets.svc llm-test.svc:llm.svc"
+                CCL_IMAGES="agent.app clock.svc desktop.svc display.svc logstore.svc tls.svc secrets.svc http-auth.app llm-test.svc:llm.svc"
             fi
         elif [ "$TEST_NAME" = "dns-console" ]; then
             CCL_IMAGES="ccl-console.app clock.svc desktop.svc display.svc logstore.svc"
@@ -2594,7 +2597,7 @@ if [ -n "$INIT_PROFILE" ]; then
                 exit 1
             fi
         elif [ "$TEST_NAME" = "llm-live" ]; then
-            CCL_IMAGES="ccl-console.app clock.svc desktop.svc display.svc logstore.svc timesync.svc tls.svc secrets.svc llm.svc"
+            CCL_IMAGES="ccl-console.app clock.svc desktop.svc display.svc logstore.svc timesync.svc tls.svc secrets.svc http-auth.app llm.svc"
         elif [ "$TEST_NAME" = "logs" ]; then
             CCL_IMAGES="logs.app clock.svc desktop.svc display.svc"
         elif [ "$TEST_NAME" = "metricsview" ]; then
@@ -4733,7 +4736,7 @@ SERVO_PAGES_EOF
             exit 1
         fi
     fi
-    if [ "$TEST_NAME" = "tls-service" ]; then
+    if [ "$TEST_NAME" = "tls-service" ] || [ "$TEST_NAME" = "login-helpers-e2e" ]; then
         # The test root is the service's trust store for this run.
         debugfs -w -R "mkdir tls" "$TEMP_DISK" >/dev/null 2>&1
         debugfs -w -R "rm tls/roots.der" "$TEMP_DISK" >/dev/null 2>&1
@@ -4749,6 +4752,16 @@ SERVO_PAGES_EOF
             if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$TLS_IMAGE $TLS_IMAGE" \
               "$TEMP_DISK" >/dev/null 2>&1; then
                 echo "headless: failed to install $TLS_IMAGE" >&2
+                exit 1
+            fi
+        done
+    fi
+    if [ "$TEST_NAME" = "login-helpers-e2e" ]; then
+        for LH_IMAGE in logstore.svc clock.svc tls.svc secrets.svc imap-login.app smtp-login.app http-auth.app login-helpers-check.app; do
+            debugfs -w -R "rm $LH_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$LH_IMAGE $LH_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1; then
+                echo "headless: failed to install $LH_IMAGE" >&2
                 exit 1
             fi
         done
@@ -5108,7 +5121,7 @@ if [ "$TEST_NAME" = "device-build" ] || [ "$TEST_NAME" = "console-run-staged" ] 
         exit 1
     fi
 fi
-if [ "$TEST_NAME" = "tls-service" ]; then
+if [ "$TEST_NAME" = "tls-service" ] || [ "$TEST_NAME" = "login-helpers-e2e" ]; then
     # Development initrd whose tls.hosts maps the fixture name to the host.
     if ! python3 "$ROOT_DIR/userspace/ccl/tools/ccl-image/realize.py" \
           "$ROOT_DIR/tests/tls/tls-initrd.ccl" \
@@ -8745,6 +8758,10 @@ if [ "$TEST_NAME" = "tls-probe" ] || [ "$TEST_NAME" = "tls-service" ]; then
     python3 "$ROOT_DIR/tests/tls/server.py" "$SERIAL_LOG" "$TEST_NAME" &
     NETWORK_PEER_PID=$!
 fi
+if [ "$TEST_NAME" = "login-helpers-e2e" ]; then
+    python3 "$ROOT_DIR/tests/tls/login_helpers_server.py" "$SERIAL_LOG" &
+    NETWORK_PEER_PID=$!
+fi
 if [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ]; then
     python3 -I "$ROOT_DIR/tests/llm/mock_server.py" "$LLM_MOCK_STATE" "$TIMEOUT_SECONDS" \
         "$(case "$TEST_NAME" in agent-mock) echo agent ;; agent-app) echo agent-app ;; *) echo llm ;; esac)" \
@@ -11109,8 +11126,22 @@ domain-ceilings: SEC-029.4: hwkey.svc REFUSES untagged Op_PIV_ECDH_Derive (HWKey
 domain-ceilings: SEC-029.4: Enroll_HW_Factor (PIV_ECDH) wraps KEK via Slot 9D P-256 ECDH PASS
 domain-ceilings: SEC-029.4: Unlock_HW_Factor (PIV_ECDH) REFUSES wrong PIV PIN PASS
 domain-ceilings: SEC-029.4: Unlock_HW_Factor (PIV_ECDH) unlocks vault deterministically via Slot 9D ECDH PASS
-domain-ceilings: SEC-029.6: Multi-CPU TOCTOU loan-mutation race (30 calls) leaks 0 unpinned/CRLF splices PASS
-domain-ceilings: SEC-029.6: Egress CRLF prefix, reserved-byte, suffix smuggling & untagged sink ALL refused PASS
+domain-ceilings: SEC-029.7: Non-admin Write_Only app REFUSED self-repinning egress targets PASS
+domain-ceilings: SEC-029.7: Admin pins IMAP (993/IMAP_Login) and SMTP (465/SMTP_Auth_Plain) targets PASS
+domain-ceilings: SEC-029.7 C1: Untagged caller REFUSED Export_Login_Attestation_Key PASS
+domain-ceilings: SEC-029.7 C1: Policy_Tag exports 256-bit FIPS Login Attestation Key PASS
+domain-ceilings: SEC-029.7 C3: Non-admin app REFUSED Lock_Vault PASS
+domain-ceilings: SEC-029.7 C3: Secrets_Login_Helper_Tag REFUSED non-Fetch Vault_Info PASS
+domain-ceilings: SEC-029.7: Untagged app REFUSED Fetch_Secret_For_Login_Operation PASS
+domain-ceilings: SEC-029.7 C1: Forged HMAC-SHA384 Loan Attestation Ticket REFUSED PASS
+domain-ceilings: SEC-029.7 M4: Login Helper REFUSED Tier_Vault Safe Deposit Box PASS
+domain-ceilings: SEC-029.7: Cross-protocol SMTP_Auth_Plain on IMAP-pinned target REFUSED PASS
+domain-ceilings: SEC-029.7 C2: Narrow IMAP-only Login Helper REFUSED SMTP_Auth_Plain PASS
+domain-ceilings: SEC-029.7: Badged Login Helper fetches pinned IMAP secret for mail.app PASS
+domain-ceilings: SEC-029.7 C1: One-shot Loan Attestation Ticket replay REFUSED PASS
+domain-ceilings: SEC-029.7: Badged Login Helper fetches pinned SMTP secret for mail.app PASS
+domain-ceilings: SEC-029.6: Multi-CPU TOCTOU Login_Fetch loan-mutation race (30 calls) leaks 0 unpinned/malformed fetches PASS
+domain-ceilings: SEC-029.7: Login_Fetch reserved byte, uppercase peer, bad protocol & untagged caller ALL refused PASS
 domain-ceilings: SEC-029.6: Same-domain spoofed app (com.evil.spoof) REFUSED Use/Store/Forget/Set_Targets PASS
 domain-ceilings: SEC-029.6: Failed step-up and Revoke_Process immediately invalidate Active_Step_Up PASS
 domain-ceilings: SEC-029.6: Backup-as-Vault replay & Vault-as-Backup confusion BOTH REFUSED PASS
@@ -11119,7 +11150,7 @@ domain-ceilings: SEC-029.6: Missing .cbvt/.bak with TPM NV floor > 0 REFUSES fre
 domain-ceilings: SEC-029.6: Evil-Maid PCR-4 tamper REFUSES both TPM2_Unseal and TPM2_NV_Increment (AES-128-CFB bus encrypted) PASS
 domain-ceilings: SEC-029.6 Wave 2: Signed PolicyAuthorize survives PCR-4 OS upgrade & REFUSES forged/swapped/unsigned Evil-Maid PASS
 domain-ceilings: SEC-029.6 Wave 1: secrets.svc Info_Flag_IOMMU_Active matches kernel System_Facts.IOMMU_Active PASS
-domain-ceilings: SEC-029.6 Wave 4: Structured Template_IMAP_Login REFUSES injected protocol verb/space in tag PASS
+domain-ceilings: SEC-029.7: Login Helper self-impersonation (Owner_PID = Helper_PID) REFUSED PASS
 domain-ceilings: done PASS
 "
         ;;
@@ -12251,7 +12282,7 @@ TEST: PASS tls-probe
     wget-https)
         required_markers="
 tls: ready
-tls: channel 1 established with example.com
+established with example.com
 wget: status HTTP/1.1 200 OK
 wget: done
 "
@@ -12262,8 +12293,8 @@ secrets: ready
 llm: ready for llm-mock.cubit.internal:18490
 ccl-console: first frame presented
 secrets: stored anthropic-api-key for process
-secrets: anthropic-api-key used by role 37
-tls: channel 1 established with llm-mock.cubit.internal
+secrets: anthropic-api-key used via Login Helper by com.cubit.llm
+established with llm-mock.cubit.internal
 ccl-console: REPL completed: Secret_State: (Secret_State \"anthropic-api-key\" true \"llm\")
 mission \"llm-mock\" model claude-opus-5-5 stop end_turn status 200 input 25 output 12 cache_read 0 cache_write 0 cost_nano_usd 340000
 Llm_Stop.End_Turn
@@ -12320,7 +12351,7 @@ Dns_Outcome.No_Such_Name
     net-fetch)
         required_markers="
 ccl-console: first frame presented
-tls: channel 1 established with fetch-test.cubit.internal
+established with fetch-test.cubit.internal
 Fetch_Outcome.Stored
 Unpack_Outcome.Unpacked
 NET-FETCH-DEEP-FILE
@@ -12433,8 +12464,8 @@ one result holds at most
 agent-app: first frame presented
 secrets: stored anthropic-api-key
 agent-app: API key stored in secrets.svc
-secrets: anthropic-api-key used by role 37
-tls: channel 1 established with llm-mock.cubit.internal
+secrets: anthropic-api-key used via Login Helper by com.cubit.llm
+established with llm-mock.cubit.internal
 agent-app: mission 1 started
 mission \"agent.Diagnose session 1\" model claude-opus-5-5 stop tool_use
 mission \"agent.Diagnose session 1\" model claude-opus-5-5 stop end_turn
@@ -12461,8 +12492,8 @@ agent-app: mission 1 ended
         ;;
     agent-mock)
         required_markers="
-secrets: anthropic-api-key used by role 37
-tls: channel 1 established with llm-mock.cubit.internal
+secrets: anthropic-api-key used via Login Helper by com.cubit.llm
+established with llm-mock.cubit.internal
 workspace saved notes.ccl
 mission \"agent.Diagnose session 1\" model claude-opus-5-5 stop tool_use
 mission \"agent.Diagnose session 1\" model claude-opus-5-5 stop end_turn
@@ -12504,7 +12535,7 @@ stop completed turns 3 tool_calls 5
     llm-live)
         required_markers="
 llm: ready for api.anthropic.com:443
-tls: channel 1 established with api.anthropic.com
+established with api.anthropic.com
 Llm_Stop.End_Turn
 "
         if grep -aF "sk-ant-" "$SERIAL_LOG" >/dev/null; then
@@ -12524,6 +12555,22 @@ TEST: PASS tls-service
         fi
         if ! wait "$NETWORK_PEER_PID"; then
             echo "headless: TLS fixture failed" >&2
+            exit 1
+        fi
+        NETWORK_PEER_PID=""
+        ;;
+    login-helpers-e2e)
+        required_markers="
+tls: ready
+secrets: ready
+TEST: PASS login-helpers-e2e
+"
+        if ! grep -qF 'TEST: PASS login-helpers-e2e' "$SERIAL_LOG"; then
+            echo "headless: guest login-helpers-e2e checks did not finish" >&2
+            exit 1
+        fi
+        if ! wait "$NETWORK_PEER_PID"; then
+            echo "headless: login-helpers OpenSSL fixture failed" >&2
             exit 1
         fi
         NETWORK_PEER_PID=""

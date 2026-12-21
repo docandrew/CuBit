@@ -54,6 +54,7 @@ package body CuBit.Interface_Declarations with SPARK_Mode is
             Output (Base + Offer_Clients_Offset) := Unsigned_8 (O.Max_Clients);
             Put_16 (Output, Base + Offer_Idle_Offset, Unsigned_16 (O.Idle_Seconds));
             Put_16 (Output, Base + Offer_RAM_Offset, Unsigned_16 (O.RAM_Ceiling_MB));
+            Put_16 (Output, Base + Offer_Proto_Mask_Offset, O.Protocol_Mask);
             for K in 1 .. O.Contract.Length loop
                Output (Base + Offer_Contract_Offset + K - 1) := Character'Pos (O.Contract.Text (K));
             end loop;
@@ -236,9 +237,10 @@ package body CuBit.Interface_Declarations with SPARK_Mode is
             Act_Byte : constant Unsigned_8 := Raw (Base + Offer_Act_Offset);
             Pur_Byte : constant Unsigned_8 := Raw (Base + Offer_Purity_Offset);
             Cli_Val  : constant Natural := Natural (Raw (Base + Offer_Clients_Offset));
-            Idle_Val : constant Natural := Natural (Get_16 (Raw, Base + Offer_Idle_Offset));
-            RAM_Val  : constant Natural := Natural (Get_16 (Raw, Base + Offer_RAM_Offset));
-            Item     : Offer := (others => <>);
+            Idle_Val  : constant Natural := Natural (Get_16 (Raw, Base + Offer_Idle_Offset));
+            RAM_Val   : constant Natural := Natural (Get_16 (Raw, Base + Offer_RAM_Offset));
+            Mask_Val  : constant Unsigned_16 := Get_16 (Raw, Base + Offer_Proto_Mask_Offset);
+            Item      : Offer := (others => <>);
             Name_OK  : Boolean;
          begin
             for R in 0 .. Offer_Reserved_Bytes - 1 loop
@@ -267,6 +269,8 @@ package body CuBit.Interface_Declarations with SPARK_Mode is
                Item.Purity := Read_Only_Feed;
             elsif Pur_Byte = Purity_Class'Enum_Rep (Parameterized_Proxy) then
                Item.Purity := Parameterized_Proxy;
+            elsif Pur_Byte = Purity_Class'Enum_Rep (Login_Helper) then
+               Item.Purity := Login_Helper;
             else
                Outcome := Bad_Purity;
                return;
@@ -282,6 +286,7 @@ package body CuBit.Interface_Declarations with SPARK_Mode is
             Item.Max_Clients    := Cli_Val;
             Item.Idle_Seconds   := Idle_Val;
             Item.RAM_Ceiling_MB := RAM_Val;
+            Item.Protocol_Mask  := Mask_Val;
             if not Consistent_Offer (Item) then
                Outcome := Bad_Limits;
                return;
@@ -300,7 +305,18 @@ package body CuBit.Interface_Declarations with SPARK_Mode is
                   Outcome := Duplicate_Offer;
                   return;
                end if;
+               if (Result.Offers (Prev).Purity = Login_Helper)
+                 /= (Item.Purity = Login_Helper)
+               then
+                  Outcome := Bad_Purity;
+                  return;
+               end if;
             end loop;
+
+            if Item.Purity = Login_Helper and then N_Count /= 0 then
+               Outcome := Bad_Purity;
+               return;
+            end if;
 
             Result.Offer_Total := I;
             Result.Offers (I)  := Item;

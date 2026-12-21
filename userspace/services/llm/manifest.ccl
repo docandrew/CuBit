@@ -12,11 +12,16 @@
   version => "0.1.0"
   requests => [
     (service "logstore" "logstore")
+    (service "process-manager" "procmgr")
     (service "tls" "tls")
-    (service "secrets" "secrets")
+    (Request.Service (Service_Request
+      service => "com.cubit-os.login-helper.http@1"
+      binding => "http-auth"
+      tier => Role_Tier.Interface))
     # Registers the "llm" role; clients request the service by name.
     (notification "llm" Notify_Access.Manage "registration")]
+  optional => ["http-auth"]
   scopes => [
     (tls "api.anthropic.com:443")
-    (Scope.Secrets (Secret_Scope [Secret_Right.Read] "*"))]
+    (Scope.Login_Helper (Login_Helper_Scope [Login_Protocol.HTTP_API_Key] "anthropic-api-key"))]
   parameters => (Parameter_Signature.Declared "Llm_Service_Parameters"))

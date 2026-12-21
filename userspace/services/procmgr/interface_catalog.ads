@@ -170,6 +170,15 @@ package Interface_Catalog with Pure, SPARK_Mode is
              (if Pur = ID.Parameterized_Proxy and then Zone_Offline then
                 D.Outcome = Denied_Offline_Zone)
              and then
+             (if Pur = ID.Login_Helper and then Zone_Offline then
+                D.Outcome = Denied_Offline_Zone)
+             and then
+             (if Pur = ID.Login_Helper and then not Zone_Offline and then not Caller.Has_Network then
+                D.Outcome = Denied_Authority_Amplification)
+             and then
+             (if Pur = ID.Login_Helper and then not Zone_Offline and then Caller.Has_Network then
+                D.Outcome = Allowed and then not D.Authority_Expanded and then not D.Strip_Network)
+             and then
              (if Pur = ID.Parameterized_Proxy
                 and then not Caller.Has_Network
                 and then Provider.Has_Network

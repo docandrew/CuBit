@@ -36,6 +36,8 @@ is
       Class_Policy_Admin,
       Class_Secret_Data,
       Class_Vault_Manage,
+      Class_Vault_Lock,
+      Class_Builder_Admin,
       Class_Step_Up_Secret);
 
    type Dispatch_Verdict is record
@@ -68,17 +70,23 @@ is
            then not Check_Dispatch_Gate'Result.Allowed
                 and then Check_Dispatch_Gate'Result.Refusal = S_P.Not_Granted)
           and then
-          --  3. Missing_Blob_Tamper blocks secret/manage/step-up ops
+          --  3. Missing_Blob_Tamper blocks secret/manage/builder/step-up ops
           (if Missing_Blob_Tamper
-              and then Op in Class_Secret_Data | Class_Vault_Manage | Class_Step_Up_Secret
+              and then Op in Class_Secret_Data | Class_Vault_Manage | Class_Builder_Admin | Class_Step_Up_Secret
            then not Check_Dispatch_Gate'Result.Allowed)
           and then
-          --  4. Locked vaults refuse secret/manage/step-up ops
+          --  4. Locked vaults refuse secret/manage/builder/step-up ops
           (if Vault_Locked
-              and then Op in Class_Secret_Data | Class_Vault_Manage | Class_Step_Up_Secret
+              and then Op in Class_Secret_Data | Class_Vault_Manage | Class_Builder_Admin | Class_Step_Up_Secret
            then not Check_Dispatch_Gate'Result.Allowed)
           and then
-          --  5. Step-up ops unconditionally require Admin_Tag + Admin_Scope + Step_Up_Grant
+          --  5. SEC-029.7 C3: Vault slot enrollment/revocation/lock strictly require
+          --     Secrets_Admin_Tag + Right_Admin (prevents compromised apps/helpers
+          --     from enrolling attacker KEK slots or DoS-locking the vault).
+          (if Op in Class_Vault_Manage | Class_Vault_Lock and then Check_Dispatch_Gate'Result.Allowed then
+             Is_Admin_Tagged and then Has_Admin_Scope)
+          and then
+          --  6. Step-up ops unconditionally require Admin_Tag + Admin_Scope + Step_Up_Grant
           (if Op = Class_Step_Up_Secret and then Check_Dispatch_Gate'Result.Allowed then
              Is_Admin_Tagged
              and then Has_Admin_Scope

@@ -36,7 +36,7 @@ with CuBit.Canonical_Readers;
 with CuBit.Llm_Protocol;
 with CuBit.TLS_Protocol;
 with CuBit.Secrets_Protocol;
-with CuBit.Secret_Egress_Protocol;
+with CuBit.Login_Helper_Protocol;
 with CuBit.TPM_Protocol;
 with HWKey_Protocol;
 with CuBit.System_Facts;
@@ -57,7 +57,7 @@ with Secrets_RAM_Shield;
 with Secrets_Identity_Policy;
 with Secrets_CBVT_Codec;
 with Secrets_Wire_Codec;
-with Secret_Egress_Splice;
+with Login_Loan_Attestation;
 with Service_Handoff_ABI;
 with Secrets_Handoff_ABI;
 with SPARKNaCl.Hashing.SHA384;
@@ -76,8 +76,7 @@ with CuBit.Program_Signing;
 
 procedure Main is
    package S_P renames CuBit.Secrets_Protocol;
-   package SEP renames CuBit.Secret_Egress_Protocol;
-   package SES renames Secret_Egress_Splice;
+   package LHP renames CuBit.Login_Helper_Protocol;
    package TP  renames CuBit.TPM_Protocol;
    package HWP renames HWKey_Protocol;
    package FS renames CuBit.Filesystems;
@@ -121,7 +120,7 @@ procedure Main is
       --  SEC-029.1: Signed package identity (e.g. "com.cubit-os.mail") that owns
       --  this secret within its Trust Domain. Replaces ephemeral PID holders.
       Holder_ID : SIP.Identity_String := SIP.Empty_Identity;
-      --  SEC-029.2: Transport-agnostic egress targets permitted for Delegate_Egress.
+      --  SEC-029.2 / SEC-029.7: Pinned egress targets permitted for Scope.Login_Helper.
       Target_Count : SIP.Target_Count := 0;
       Targets      : SIP.Target_List  := [others => SIP.Empty_Target];
       --  Whether Revoke_Use withdrew use/delegation on this secret.
@@ -165,6 +164,7 @@ procedure Main is
       Master_Key            : Secrets_Vault.Vault_Key       := [others => 0];
       Shield                : SRS.Shield_Context;
       Slots                 : Secrets_Vault.Key_Slot_Array;
+      Last_Slot_Mask        : Unsigned_32                   := 0;
       Throttle              : Secrets_Vault.Unlock_Throttle := (others => <>);
       Builder               : Builder_Key_Access            := null;
       HW_Meta               : HW_Binding_Meta;
@@ -196,6 +196,7 @@ procedure Main is
             Master_Key            => [others => 0],
             Shield                => <>,
             Slots                 => <>,
+            Last_Slot_Mask        => 0,
             Throttle              => (others => <>),
             Builder               => null,
             HW_Meta               => <>);
@@ -262,6 +263,14 @@ procedure Main is
    FS_Buf_Bytes : constant := FS_Buf_Pages * 4_096;
    RBG_Ready    : Boolean := False;
 
+   --  SEC-029.7 C1: Per-boot 256-bit FIPS HMAC-SHA384 key & one-shot replay
+   --  table verifying tls.svc Login Loan Attestation Tickets (zero direct
+   --  secrets.svc -> tls.svc capability; synced once via procmgr Policy_Tag).
+   Login_Attest_Key       : Login_Loan_Attestation.Attest_Key :=
+     Login_Loan_Attestation.Zero_Key;
+   Login_Attest_Key_Ready : Boolean := False;
+   Login_Replay_Table     : Login_Loan_Attestation.Replay_Table;
+
    --  SEC-029.4: Optional direct hardware sealing channels (badged by procmgr).
    TPM_Available         : Boolean := False;
    TPM_PCR_Policy_Active : Boolean := False;
@@ -312,7 +321,11 @@ procedure Main is
    end Wipe_Builder_Key;
 
    procedure Wipe_Seal_Key (State : in out Seal_State) is
+      Cur_Mask : constant Unsigned_32 := Secrets_Vault.Slot_Mask (State.Slots);
    begin
+      if Cur_Mask /= 0 then
+         State.Last_Slot_Mask := Cur_Mask;
+      end if;
       Secrets_Vault.Zeroize (State.Master_Key);
       SRS.Clear_Context (State.Shield);
       Secrets_Vault.Clear_Slots (State.Slots);
@@ -336,6 +349,7 @@ procedure Main is
          Domain_Tiers (Slot) (T).Seal.Generation := 0;
          Domain_Tiers (Slot) (T).Seal.Revocation_Floor := 0;
          Domain_Tiers (Slot) (T).Seal.Persistence_Enabled := False;
+         Domain_Tiers (Slot) (T).Seal.Last_Slot_Mask := 0;
       end loop;
    end Wipe_Vault;
 
@@ -351,7 +365,16 @@ procedure Main is
    --  The holder package identities a startup parameter can name.
    function Holder_Identity_Of (Holder : Parameters.Secret_Holder_Value) return SIP.Identity_String is
      (case Holder is
-         when Parameters.Llm_Service => SIP.Make_Identity ("com.cubit.llm"));
+         when Parameters.Llm_Service => SIP.Make_Identity ("com.cubit.llm"),
+         when Parameters.Login_Check => SIP.Make_Identity ("com.cubit.login-helpers-check"));
+
+   function Protocol_Mask_Of (Proto : Parameters.Secret_Protocol_Value) return LHP.Protocol_Mask is
+     (case Proto is
+         when Parameters.HTTP_API_Key    => LHP.Proto_Bit_HTTP_API_Key,
+         when Parameters.IMAP_Login      => LHP.Proto_Bit_IMAP_Login,
+         when Parameters.SMTP_Auth_Plain => LHP.Proto_Bit_SMTP_Auth_Plain,
+         when Parameters.HTTP_Bearer     => LHP.Proto_Bit_HTTP_Bearer,
+         when Parameters.HTTP_Basic      => LHP.Proto_Bit_HTTP_Basic);
 
    function Find_In (Table : Secret_Array; Name : String) return Natural is
    begin
@@ -490,48 +513,6 @@ procedure Main is
 
    function Get_U16_LE (Buf : Byte_Seq; Pos : N32) return Unsigned_16 is
      (Unsigned_16 (Buf (Pos)) or Shift_Left (Unsigned_16 (Buf (Pos + 1)), 8));
-
-   --  SEC-029.2: Transport-agnostic push-only egress sink registry indexed by
-   --  Service_Role (starting with tls.svc = 23). Sink services hold ZERO
-   --  capability back to secrets.svc.
-   Max_Egress_Sinks : constant := 8;
-   type Egress_Sink_Entry is record
-      Active : Boolean := False;
-      Role   : Unsigned_32 := 0;
-      Ep     : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
-   end record;
-   Egress_Sinks : array (1 .. Max_Egress_Sinks) of Egress_Sink_Entry;
-   Egress_Loan  : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
-   Egress_Ready : Boolean := False;
-
-   procedure Register_Egress_Sink (Role : Unsigned_32; Ep : CuBit.Handles.Endpoint) is
-   begin
-      if Role = 0 or else not CuBit.Handles.Valid (Ep) then
-         return;
-      end if;
-      for S of Egress_Sinks loop
-         if S.Active and then S.Role = Role then
-            S.Ep := Ep;
-            return;
-         end if;
-      end loop;
-      for S of Egress_Sinks loop
-         if not S.Active then
-            S := (Active => True, Role => Role, Ep => Ep);
-            return;
-         end if;
-      end loop;
-   end Register_Egress_Sink;
-
-   function Lookup_Egress_Sink (Role : Unsigned_32) return CuBit.Handles.Endpoint is
-   begin
-      for S of Egress_Sinks loop
-         if S.Active and then S.Role = Role and then CuBit.Handles.Valid (S.Ep) then
-            return S.Ep;
-         end if;
-      end loop;
-      return CuBit.Handles.No_Endpoint;
-   end Lookup_Egress_Sink;
 
    function Get_U64_LE (Buf : Byte_Seq; Pos : N32) return Unsigned_64 is
       V : Unsigned_64 := 0;
@@ -742,6 +723,18 @@ procedure Main is
       return Cur >= Target_Gen;
    end TPM_NV_Advance;
 
+   --  Heap-allocated scratch buffers (avoid large stack frames).
+   type Payload_Buf_Access is access Byte_Seq (0 .. Secrets_Vault.Maximum_Payload_Bytes - 1);
+   type Blob_Buf_Access is access Byte_Seq (0 .. Secrets_Vault.Maximum_Blob_Bytes - 1);
+   type Trailer_Buf_Access is access SA.Envelopes.Trailer;
+   Plain_Scratch  : constant Payload_Buf_Access :=
+     new Byte_Seq (0 .. Secrets_Vault.Maximum_Payload_Bytes - 1);
+   Blob_Scratch   : constant Blob_Buf_Access :=
+     new Byte_Seq (0 .. Secrets_Vault.Maximum_Blob_Bytes - 1);
+   Backup_Scratch : constant Blob_Buf_Access :=
+     new Byte_Seq (0 .. Secrets_Vault.Maximum_Blob_Bytes - 1);
+   Trailer_Scratch : constant Trailer_Buf_Access := new SA.Envelopes.Trailer;
+
    procedure Apply_Persisted_Lock_State (Store : in out Tier_Store) is
       Has_Blob : Boolean;
       NV_Floor : Unsigned_64;
@@ -760,6 +753,25 @@ procedure Main is
             Store.Seal.Persistence_Enabled := True;
             Store.Seal.Locked              := True;
             Store.Seal.Missing_Blob_Tamper := False;
+            declare
+               BL   : N32 := 0;
+               Fnd  : Boolean := False;
+               ROK  : Boolean := False;
+               Hdr  : Secrets_Vault.Envelope_Header;
+               V_St : Secrets_Vault.Seal_Status := Secrets_Vault.Authentication_Failed;
+            begin
+               Read_Vault_File
+                 (CBVT_Path ("tier", Store.Seal.Tier, Store.Seal.Domain_Word, Backup => False),
+                  Blob_Scratch.all, BL, Fnd, ROK);
+               if ROK and then Fnd and then BL > 0 then
+                  Secrets_Vault.Inspect_Header_V2 (Blob_Scratch.all (0 .. BL - 1), Hdr, V_St);
+                  if V_St = Secrets_Vault.OK then
+                     Store.Seal.Last_Slot_Mask := Secrets_Vault.Slot_Mask (Hdr.Slots);
+                     Store.Seal.Generation     := Unsigned_64'Max (Store.Seal.Generation, Hdr.Generation);
+                  end if;
+               end if;
+               Secrets_Vault.Zeroize (Blob_Scratch.all);
+            end;
          when Secrets_Vault.Startup_Missing_Blob_Tamper =>
             Store.Seal.Persistence_Enabled := True;
             Store.Seal.Locked              := True;
@@ -858,18 +870,6 @@ procedure Main is
       Req := FS.Rename_Request (Tmp_Path'Length, Final_Path'Length);
       return FS_Call_Lent (Req, Writable => False) = FS.REPLY_OK;
    end Write_Atomic_File;
-
-   --  Heap-allocated scratch buffers (avoid large stack frames).
-   type Payload_Buf_Access is access Byte_Seq (0 .. Secrets_Vault.Maximum_Payload_Bytes - 1);
-   type Blob_Buf_Access is access Byte_Seq (0 .. Secrets_Vault.Maximum_Blob_Bytes - 1);
-   type Trailer_Buf_Access is access SA.Envelopes.Trailer;
-   Plain_Scratch  : constant Payload_Buf_Access :=
-     new Byte_Seq (0 .. Secrets_Vault.Maximum_Payload_Bytes - 1);
-   Blob_Scratch   : constant Blob_Buf_Access :=
-     new Byte_Seq (0 .. Secrets_Vault.Maximum_Blob_Bytes - 1);
-   Backup_Scratch : constant Blob_Buf_Access :=
-     new Byte_Seq (0 .. Secrets_Vault.Maximum_Blob_Bytes - 1);
-   Trailer_Scratch : constant Trailer_Buf_Access := new SA.Envelopes.Trailer;
 
    --  Crash-safe rolling backup write:
    --    - Normal mode (Sync_Backup_To_New = False): preserves the prior intact
@@ -2057,6 +2057,59 @@ procedure Main is
       OK := (V_Status = Secrets_Vault.OK);
    end Wrap_Slot_From_Material;
 
+   function Unlock_Presented_Auth (Request : Message) return Unsigned_8 is
+   begin
+      if Request.tag.label = S_P.Unlock_Vault_Operation then
+         return Unsigned_8 (DCA.Wire_Auth_Level'Enum_Rep (DCA.Auth_Password_Or_PIN));
+      elsif Request.tag.label = S_P.Unlock_HW_Factor_Operation then
+         if Request.words (1) in S_P.HW_Factor_FIDO2_HMAC | S_P.HW_Factor_PIV_ECDH then
+            return Unsigned_8 (DCA.Wire_Auth_Level'Enum_Rep (DCA.Auth_Hardware_Key));
+         end if;
+      end if;
+      return 0;
+   end Unlock_Presented_Auth;
+
+   function Caller_Is_Vault_Admin
+     (From            : Process_ID;
+      Request         : Message;
+      Is_Domain_Vault : Boolean;
+      State           : Seal_State) return Boolean
+   is
+      Proc_Found : Boolean := False;
+      Proc       : SIP.Process_Entry;
+   begin
+      if Request.authorityTag /= S_P.Secrets_Admin_Tag then
+         return False;
+      end if;
+      SIP.Lookup_Process (Proc_Table, To_Word (From), Proc_Found, Proc);
+      return Proc_Found
+        and then (if Is_Domain_Vault then Proc.Domain_Word = State.Domain_Word
+                  else Proc.Domain_Word = DI.To_Word (DI.System_Domain))
+        and then SIP.Process_Has_Right (Proc, "a", S_P.Right_Admin);
+   end Caller_Is_Vault_Admin;
+
+   procedure Elevate_Domain_Auth
+     (Domain        : DI.Domain_Identity;
+      Verified_Auth : DCA.Wire_Auth_Level)
+   is
+      use type Domain_Policies.Update_Result;
+      Found, Configured, Frozen : Boolean := False;
+      Meta                      : Vault_Meta;
+      Status                    : Domain_Policies.Update_Result;
+   begin
+      if not DCA.Is_Restricted_Domain (Domain) then
+         return;
+      end if;
+      Domain_Policies.Lookup_Stored (Policies, Domain, Found, Configured, Frozen, Meta);
+      if Found and then Configured and then not Frozen and then Verified_Auth > Meta.Current_Auth then
+         Meta.Current_Auth := Verified_Auth;
+         Domain_Policies.Set_Ceiling (Policies, Domain, Meta, Status);
+         if Status not in Domain_Policies.Inserted | Domain_Policies.Updated then
+            CuBit.Log.Warning ("secrets: failed to elevate domain auth claim");
+         end if;
+      end if;
+   end Elevate_Domain_Auth;
+
    procedure Handle_Unlock_Vault
      (From            : Process_ID;
       Request         : Message;
@@ -2065,7 +2118,13 @@ procedure Main is
       Is_Domain_Vault : Boolean;
       Meta            : Vault_Meta)
    is
-      Caller   : constant Secrets_Vault.Caller_Claims := Make_Caller_Claims (Is_Domain_Vault, Meta);
+      Admin_Auth : constant Boolean :=
+        Caller_Is_Vault_Admin (From, Request, Is_Domain_Vault, State);
+      Caller     : constant Secrets_Vault.Caller_Claims :=
+        Secrets_Vault.Effective_Unlock_Claims
+          (Make_Caller_Claims (Is_Domain_Vault, Meta),
+           Admin_Authorized => Admin_Auth,
+           Presented_Auth   => Unlock_Presented_Auth (Request));
       Slot_Req : constant Unsigned_64 := Request.words (1);
       Key_Len  : Unsigned_64;
       Req_Algo : Secrets_Vault.KDF_Algorithm;
@@ -2221,7 +2280,13 @@ procedure Main is
                end;
             end if;
             if State.Tier /= Secrets_Vault.Tier_Vault then Load_Builder_If_Present (State); end if;
+            CuBit.Log.Info
+              ("secrets: AUDIT unlocked vault domain=" & Hex_64 (State.Domain_Word) &
+               " tier=" & Tier_Tag (State.Tier) & " gen=" & Image (State.Generation));
          else
+            if Req_Kind = Secrets_Vault.Slot_Passphrase and then Key_Len < 8 then
+               Fail_Unlock (S_P.Bad_Value); return;
+            end if;
             declare
                Slot1   : Secrets_Vault.Wrapped_Slot;
                Wrap_OK : Boolean;
@@ -2240,7 +2305,13 @@ procedure Main is
                   Wipe_Seal_Key (State); Refuse (S_P.Storage_Failed); return;
                end if;
                Secrets_Vault.Record_Unlock_Success (State.Throttle);
+               CuBit.Log.Info
+                 ("secrets: AUDIT created vault domain=" & Hex_64 (State.Domain_Word) &
+                  " tier=" & Tier_Tag (State.Tier) & " gen=" & Image (State.Generation));
             end;
+         end if;
+         if Is_Domain_Vault and then Admin_Auth then
+            Elevate_Domain_Auth (Request.senderDomain, DCA.Auth_Password_Or_PIN);
          end if;
          Send_Current (S_P.Reply_OK, 2, State.Generation, Unsigned_64 (Secrets_Vault.Slot_Mask (State.Slots)));
       end;
@@ -2444,7 +2515,9 @@ procedure Main is
         or (if CuBit.System_Facts.IOMMU_Active then S_P.Info_Flag_IOMMU_Active else 0);
    begin
       Send_Current
-        (S_P.Reply_OK, 4, Flags, Unsigned_64 (Secrets_Vault.Slot_Mask (State.Slots)),
+        (S_P.Reply_OK, 4, Flags,
+         Unsigned_64 (if State.Locked then State.Last_Slot_Mask
+                      else Secrets_Vault.Slot_Mask (State.Slots)),
          State.Generation, State.Throttle.Total_Failures);
    end Handle_Vault_Info;
 
@@ -2473,7 +2546,7 @@ procedure Main is
       Why        : S_P.Refusal := S_P.Storage_Failed;
    begin
       if not Secrets_Vault.Claims_Satisfied (Caller)
-        or else (not Caller.Is_System and then Request.authorityTag /= S_P.Secrets_Admin_Tag)
+        or else Request.authorityTag /= S_P.Secrets_Admin_Tag
       then
          Refuse (S_P.Not_Granted); return;
       elsif not State.Persistence_Enabled or else State.Locked or else not RBG_Ready then
@@ -2612,9 +2685,10 @@ procedure Main is
                   Wire : HWP.Vault_PIV_ECDH_Wire with Import, Address => HW_Loan.Base;
                begin
                   Wire := (others => <>);
-                  Wire.PIN_Len  := Unsigned_16 (PIN_Len);
-                  Wire.Alg_Code := 16#11#;
-                  Wire.Peer_Len := 65;
+                  Wire.PIN_Len         := Unsigned_16 (PIN_Len);
+                  Wire.Alg_Code        := 16#11#;
+                  Wire.Peer_Len        := 65;
+                  Wire.Allow_Provision := 1;
                   Wire.PIN (1 .. Natural (PIN_Len)) := PIN_Copy (1 .. Natural (PIN_Len));
                   for I in 0 .. 64 loop
                      Wire.Peer_Pub (I) := Unsigned_8 (Q_E (N32 (I)));
@@ -2755,7 +2829,13 @@ procedure Main is
       Is_Domain_Vault : Boolean;
       Meta            : Vault_Meta)
    is
-      Caller   : constant Secrets_Vault.Caller_Claims := Make_Caller_Claims (Is_Domain_Vault, Meta);
+      Admin_Auth : constant Boolean :=
+        Caller_Is_Vault_Admin (From, Request, Is_Domain_Vault, State);
+      Caller     : constant Secrets_Vault.Caller_Claims :=
+        Secrets_Vault.Effective_Unlock_Claims
+          (Make_Caller_Claims (Is_Domain_Vault, Meta),
+           Admin_Authorized => Admin_Auth,
+           Presented_Auth   => Unlock_Presented_Auth (Request));
       Factor   : constant Unsigned_64 := Request.words (1);
       PIN_Len  : constant Unsigned_64 := Request.words (2);
       Now_Ms   : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
@@ -2792,6 +2872,227 @@ procedure Main is
                Zeroize_String (Raw_PIN);
             end;
             CuBit.Memory_Loans.Close_Mapped (Loan);
+         end;
+      end if;
+
+      --  Fresh hardware-key vault creation (Create Vault wizard -> Security Key):
+      --  Only permitted when Admin_Auth holds, neither .cbvt nor .cbvt.bak
+      --  exists on disk, AND TPM NV anti-rollback floor = 0.
+      if Admin_Auth
+        and then Factor in S_P.HW_Factor_FIDO2_HMAC | S_P.HW_Factor_PIV_ECDH
+        and then not State.Persistence_Enabled
+      then
+         declare
+            NV_Floor    : constant Unsigned_64 := TPM_NV_Read_Floor (State.Tier, State.Domain_Word);
+            Main_Found, Bak_Found, R1, R2 : Boolean := False;
+            Dummy_Len   : N32 := 0;
+            Any_Exist   : Boolean := False;
+         begin
+            Read_Vault_File
+              (CBVT_Path ("tier", State.Tier, State.Domain_Word, Backup => False),
+               Blob_Scratch.all, Dummy_Len, Main_Found, R1);
+            Secrets_Vault.Zeroize (Blob_Scratch.all);
+            Read_Vault_File
+              (CBVT_Path ("tier", State.Tier, State.Domain_Word, Backup => True),
+               Blob_Scratch.all, Dummy_Len, Bak_Found, R2);
+            Secrets_Vault.Zeroize (Blob_Scratch.all);
+            Any_Exist := Main_Found or else Bak_Found or else not R1 or else not R2;
+
+            if not Any_Exist then
+               if not Secrets_Vault.Allow_Fresh_Vault_Creation (False, NV_Floor) then
+                  Zeroize_String (PIN_Copy);
+                  State.Persistence_Enabled := True;
+                  State.Locked              := True;
+                  State.Missing_Blob_Tamper := True;
+                  Refuse (S_P.Auth_Failed); return;
+               end if;
+               if not HWKey_Available or else not CuBit.Handles.Valid (HWKey_Endpoint) then
+                  Zeroize_String (PIN_Copy);
+                  Refuse (S_P.Storage_Failed); return;
+               end if;
+
+               declare
+                  New_Meta : HW_Binding_Meta := SWC.Empty_HW_Meta;
+                  MK       : Secrets_Vault.Vault_Key := [others => 0];
+                  Slot1    : Secrets_Vault.Wrapped_Slot;
+                  Wrap_OK  : Boolean := False;
+                  Why      : S_P.Refusal := S_P.Storage_Failed;
+               begin
+                  if Factor = S_P.HW_Factor_FIDO2_HMAC then
+                     if PIN_Len = 0 then
+                        Zeroize_String (PIN_Copy); Refuse (S_P.Malformed_Request); return;
+                     end if;
+                     declare
+                        Salt_B : Byte_Seq (0 .. 31) := [others => 0];
+                        Msg    : Message := NULL_MESSAGE;
+                        DL     : Unsigned_64;
+                        Tag    : MessageTag;
+                     begin
+                        if not Random_Fill (Salt_B) then
+                           Zeroize_String (PIN_Copy); Refuse (S_P.Storage_Failed); return;
+                        end if;
+                        CuBit.Secure_Zero.Wipe_Span (HW_Loan.Base, 4_096);
+                        declare
+                           Wire : HWP.Vault_FIDO2_Wire with Import, Address => HW_Loan.Base;
+                        begin
+                           Wire := (others => <>);
+                           Wire.PIN_Len := Unsigned_16 (PIN_Len);
+                           Wire.PIN (1 .. Natural (PIN_Len)) := PIN_Copy (1 .. Natural (PIN_Len));
+                           for I in 0 .. 31 loop
+                              Wire.Salt (I) := Unsigned_8 (Salt_B (N32 (I)));
+                           end loop;
+                        end;
+                        Zeroize_String (PIN_Copy);
+                        Secrets_Vault.Zeroize (Salt_B);
+                        Msg.tag := (label => HWP.Op_FIDO2_Make_Vault_Cred, length => 0,
+                                    protocol => 0, ipc => <>, reserved => 0);
+                        DL  := CuBit.Deadlines.Kernel_Word
+                          (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + 30_000));
+                        Tag := CuBit.Memory_Loans.Call_Lending
+                          (HWKey_Endpoint, Msg, HW_Loan, Writable => True, Deadline => DL);
+                        if Ending_Of (Tag) = Call_Answered and then Tag.label = HWP.Reply_OK
+                          and then Msg.words (0) = HWP.FIDO2_OK
+                          and then Msg.words (1) in 1 .. HWP.Max_FIDO2_Cred_ID
+                        then
+                           declare
+                              Wire : HWP.Vault_FIDO2_Wire with Import, Address => HW_Loan.Base;
+                           begin
+                              New_Meta.FIDO2_Active   := True;
+                              New_Meta.FIDO2_Cred_Len := Natural (Msg.words (1));
+                              New_Meta.FIDO2_Cred_ID  := Wire.Cred_ID;
+                              New_Meta.FIDO2_Salt     := Wire.Salt;
+                              for I in 0 .. 31 loop
+                                 IKM (N32 (I)) := Byte (Wire.HMAC_Out (I));
+                              end loop;
+                           end;
+                           CuBit.Secure_Zero.Wipe_Span (HW_Loan.Base, 4_096);
+                        else
+                           CuBit.Secure_Zero.Wipe_Span (HW_Loan.Base, 4_096);
+                           Refuse (S_P.Auth_Failed); return;
+                        end if;
+                     end;
+                  else --  S_P.HW_Factor_PIV_ECDH
+                     if PIN_Len not in 6 .. 8 then
+                        Zeroize_String (PIN_Copy); Refuse (S_P.Malformed_Request); return;
+                     end if;
+                     declare
+                        K_E      : Byte_Seq (0 .. 31) := [others => 0];
+                        Q_E      : Byte_Seq (0 .. 64) := [others => 0];
+                        Jac      : SPARKTLSCrypto.P256.Point.P256_Jacobian;
+                        Non_Zero : Boolean := False;
+                        Msg      : Message := NULL_MESSAGE;
+                        DL       : Unsigned_64;
+                        Tag      : MessageTag;
+                     begin
+                        for Attempt in 1 .. 16 loop
+                           pragma Unreferenced (Attempt);
+                           if not Random_Fill (K_E) then
+                              Zeroize_String (PIN_Copy); Refuse (S_P.Storage_Failed); return;
+                           end if;
+                           K_E (0) := K_E (0) and 16#7F#;
+                           Non_Zero := (for some B of K_E => B /= 0);
+                           exit when Non_Zero;
+                        end loop;
+                        if not Non_Zero then
+                           Secrets_Vault.Zeroize (K_E);
+                           Zeroize_String (PIN_Copy);
+                           Refuse (S_P.Storage_Failed); return;
+                        end if;
+                        SPARKTLSCrypto.P256.Point.P256_Mulgen (Jac, K_E, 32);
+                        SPARKTLSCrypto.P256.Point.P256_To_Affine (Jac);
+                        SPARKTLSCrypto.P256.Point.P256_Encode (Q_E, Jac);
+                        Secrets_Vault.Zeroize (K_E);
+
+                        CuBit.Secure_Zero.Wipe_Span (HW_Loan.Base, 4_096);
+                        declare
+                           Wire : HWP.Vault_PIV_ECDH_Wire with Import, Address => HW_Loan.Base;
+                        begin
+                           Wire := (others => <>);
+                           Wire.PIN_Len         := Unsigned_16 (PIN_Len);
+                           Wire.Alg_Code        := 16#11#;
+                           Wire.Peer_Len        := 65;
+                           Wire.Allow_Provision := 1;
+                           Wire.PIN (1 .. Natural (PIN_Len)) := PIN_Copy (1 .. Natural (PIN_Len));
+                           for I in 0 .. 64 loop
+                              Wire.Peer_Pub (I) := Unsigned_8 (Q_E (N32 (I)));
+                           end loop;
+                        end;
+                        Zeroize_String (PIN_Copy);
+                        Msg.tag := (label => HWP.Op_PIV_ECDH_Derive, length => 0,
+                                    protocol => 0, ipc => <>, reserved => 0);
+                        DL  := CuBit.Deadlines.Kernel_Word
+                          (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + 15_000));
+                        Tag := CuBit.Memory_Loans.Call_Lending
+                          (HWKey_Endpoint, Msg, HW_Loan, Writable => True, Deadline => DL);
+                        if Ending_Of (Tag) = Call_Answered and then Tag.label = HWP.Reply_OK
+                          and then Msg.words (0) = HWP.Unlock_Granted
+                          and then Msg.words (1) = 32
+                        then
+                           declare
+                              Wire : HWP.Vault_PIV_ECDH_Wire with Import, Address => HW_Loan.Base;
+                           begin
+                              for I in 0 .. 31 loop
+                                 IKM (N32 (I)) := Byte (Wire.Shared_Out (I));
+                              end loop;
+                           end;
+                           CuBit.Secure_Zero.Wipe_Span (HW_Loan.Base, 4_096);
+                           New_Meta.PIV_Active   := True;
+                           New_Meta.PIV_Alg_Code := 16#11#;
+                           New_Meta.PIV_Peer_Len := 65;
+                           New_Meta.PIV_Peer_Pub := [others => 0];
+                           for I in 0 .. 64 loop
+                              New_Meta.PIV_Peer_Pub (I) := Unsigned_8 (Q_E (N32 (I)));
+                           end loop;
+                        else
+                           CuBit.Secure_Zero.Wipe_Span (HW_Loan.Base, 4_096);
+                           Refuse (S_P.Auth_Failed); return;
+                        end if;
+                     end;
+                  end if;
+
+                  if not Random_Fill (MK) then
+                     Secrets_Vault.Zeroize (IKM); Refuse (S_P.Storage_Failed); return;
+                  end if;
+                  Wrap_Slot_From_Material
+                    (IKM, MK, State.Domain_Word, State.Tier,
+                     Secrets_Vault.HKDF_SHA384, Secrets_Vault.Slot_Hardware_Key,
+                     Slot1, Why, Wrap_OK);
+                  Secrets_Vault.Zeroize (IKM);
+                  if not Wrap_OK then
+                     Secrets_Vault.Zeroize (MK); Refuse (Why); return;
+                  end if;
+
+                  Secrets_Vault.Clear_Slots (State.Slots);
+                  State.Slots (1)             := Slot1;
+                  State.HW_Meta               := New_Meta;
+                  State.Persistence_Enabled   := True;
+                  State.Locked                := False;
+                  State.Missing_Blob_Tamper   := False;
+                  State.Require_Hardware_Only := False;
+                  State.Generation            := 0;
+                  State.Master_Key            := MK;
+                  Secrets_Vault.Zeroize (MK);
+                  if not Save_HW_Meta (State)
+                    or else not Persist_Vault (Table, State, Sync_Backup_To_New => True)
+                  then
+                     Wipe_Seal_Key (State);
+                     State.Persistence_Enabled := False;
+                     State.HW_Meta := SWC.Empty_HW_Meta;
+                     Refuse (S_P.Storage_Failed); return;
+                  end if;
+                  Secrets_Vault.Record_Unlock_Success (State.Throttle);
+                  if Is_Domain_Vault then
+                     Elevate_Domain_Auth (Request.senderDomain, DCA.Auth_Hardware_Key);
+                  end if;
+                  CuBit.Log.Info
+                    ("secrets: AUDIT created vault via hardware factor=" & Image (Factor) &
+                     " domain=" & Hex_64 (State.Domain_Word) & " tier=" & Tier_Tag (State.Tier));
+                  Send_Current
+                    (S_P.Reply_OK, 2, State.Generation,
+                     Unsigned_64 (Secrets_Vault.Slot_Mask (State.Slots)));
+                  return;
+               end;
+            end if;
          end;
       end if;
 
@@ -3034,6 +3335,11 @@ procedure Main is
          State.Master_Key            := MK;
          Secrets_Vault.Zeroize (MK);
          if State.Tier /= Secrets_Vault.Tier_Vault then Load_Builder_If_Present (State); end if;
+         if Is_Domain_Vault and then Admin_Auth
+           and then Factor in S_P.HW_Factor_FIDO2_HMAC | S_P.HW_Factor_PIV_ECDH
+         then
+            Elevate_Domain_Auth (Request.senderDomain, DCA.Auth_Hardware_Key);
+         end if;
          CuBit.Log.Info
            ("secrets: AUDIT unlocked via hardware factor=" & Image (Factor) &
             " for domain " & Hex_64 (State.Domain_Word) & " tier=" & Tier_Tag (State.Tier));
@@ -3224,6 +3530,8 @@ procedure Main is
       declare
          Raw_Loan : Byte_Seq (0 .. N32 (Key_Len) - 1) with Import, Address => Address;
          Material : Byte_Seq (0 .. N32 (Key_Len) - 1) := Raw_Loan;
+         HW_IKM   : Byte_Seq (0 .. 31) := [others => 0];
+         HW_OK    : Boolean := False;
          KEK      : Secrets_Vault.Vault_Key := [others => 0];
          MK       : Secrets_Vault.Vault_Key := [others => 0];
          KEK_OK   : Boolean := False;
@@ -3232,7 +3540,114 @@ procedure Main is
       begin
          Secrets_Vault.Zeroize (Raw_Loan);
          CuBit.Memory_Loans.Close_Mapped (Loan);
-         if State.Persistence_Enabled then
+         if State.Persistence_Enabled and then Req_Kind = Secrets_Vault.Slot_Hardware_Key then
+            if HWKey_Available and then HW_Loan_Ready and then Key_Len in 4 .. 63 then
+               declare
+                  PIN_Copy : String (1 .. 64) := [others => ' '];
+                  Msg      : Message := NULL_MESSAGE;
+                  DL       : Unsigned_64;
+                  Tag      : MessageTag;
+               begin
+                  for I in 1 .. Natural (Key_Len) loop
+                     PIN_Copy (I) := Character'Val (Natural (Material (N32 (I - 1))));
+                  end loop;
+                  if State.HW_Meta.PIV_Active
+                    and then State.HW_Meta.PIV_Peer_Len in 65 | 97
+                    and then Key_Len in 6 .. 8
+                  then
+                     CuBit.Secure_Zero.Wipe_Span (HW_Loan.Base, 4_096);
+                     declare
+                        Wire : HWP.Vault_PIV_ECDH_Wire with Import, Address => HW_Loan.Base;
+                     begin
+                        Wire := (others => <>);
+                        Wire.PIN_Len         := Unsigned_16 (Key_Len);
+                        Wire.Alg_Code        := State.HW_Meta.PIV_Alg_Code;
+                        Wire.Peer_Len        := Unsigned_8 (State.HW_Meta.PIV_Peer_Len);
+                        Wire.Allow_Provision := 0;
+                        Wire.PIN (1 .. Natural (Key_Len)) := PIN_Copy (1 .. Natural (Key_Len));
+                        Wire.Peer_Pub        := State.HW_Meta.PIV_Peer_Pub;
+                     end;
+                     Msg.tag := (label => HWP.Op_PIV_ECDH_Derive, length => 0,
+                                 protocol => 0, ipc => <>, reserved => 0);
+                     DL  := CuBit.Deadlines.Kernel_Word
+                       (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + 15_000));
+                     Tag := CuBit.Memory_Loans.Call_Lending
+                       (HWKey_Endpoint, Msg, HW_Loan, Writable => True, Deadline => DL);
+                     if Ending_Of (Tag) = Call_Answered and then Tag.label = HWP.Reply_OK
+                       and then Msg.words (0) = HWP.Unlock_Granted
+                       and then Msg.words (1) = 32
+                     then
+                        declare
+                           Wire : HWP.Vault_PIV_ECDH_Wire with Import, Address => HW_Loan.Base;
+                        begin
+                           for I in 0 .. 31 loop
+                              HW_IKM (N32 (I)) := Byte (Wire.Shared_Out (I));
+                           end loop;
+                        end;
+                        HW_OK := True;
+                     end if;
+                     CuBit.Secure_Zero.Wipe_Span (HW_Loan.Base, 4_096);
+                  elsif State.HW_Meta.FIDO2_Active
+                    and then State.HW_Meta.FIDO2_Cred_Len in 1 .. HWP.Max_FIDO2_Cred_ID
+                  then
+                     CuBit.Secure_Zero.Wipe_Span (HW_Loan.Base, 4_096);
+                     declare
+                        Wire : HWP.Vault_FIDO2_Wire with Import, Address => HW_Loan.Base;
+                     begin
+                        Wire := (others => <>);
+                        Wire.PIN_Len     := Unsigned_16 (Key_Len);
+                        Wire.Cred_ID_Len := Unsigned_16 (State.HW_Meta.FIDO2_Cred_Len);
+                        Wire.PIN (1 .. Natural (Key_Len)) := PIN_Copy (1 .. Natural (Key_Len));
+                        Wire.Salt        := State.HW_Meta.FIDO2_Salt;
+                        Wire.Cred_ID     := State.HW_Meta.FIDO2_Cred_ID;
+                     end;
+                     Msg.tag := (label => HWP.Op_FIDO2_HMAC_Secret, length => 0,
+                                 protocol => 0, ipc => <>, reserved => 0);
+                     DL  := CuBit.Deadlines.Kernel_Word
+                       (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + 30_000));
+                     Tag := CuBit.Memory_Loans.Call_Lending
+                       (HWKey_Endpoint, Msg, HW_Loan, Writable => True, Deadline => DL);
+                     if Ending_Of (Tag) = Call_Answered and then Tag.label = HWP.Reply_OK
+                       and then Msg.words (0) = HWP.FIDO2_OK
+                     then
+                        declare
+                           Wire : HWP.Vault_FIDO2_Wire with Import, Address => HW_Loan.Base;
+                        begin
+                           for I in 0 .. 31 loop
+                              HW_IKM (N32 (I)) := Byte (Wire.HMAC_Out (I));
+                           end loop;
+                        end;
+                        HW_OK := True;
+                     end if;
+                     CuBit.Secure_Zero.Wipe_Span (HW_Loan.Base, 4_096);
+                  end if;
+                  Zeroize_String (PIN_Copy);
+               end;
+               if HW_OK then
+                  for S in Secrets_Vault.Slot_Index loop
+                     if State.Slots (S).Active
+                       and then State.Slots (S).Kind = Secrets_Vault.Slot_Hardware_Key
+                     then
+                        Derive_Slot_KEK
+                          (State.Slots (S).Algo, HW_IKM, State.Slots (S).Salt,
+                           State.Slots (S).Iterations, State.Domain_Word, State.Tier, KEK, KEK_OK);
+                        if KEK_OK then
+                           Secrets_Vault.Unwrap_Master_Key
+                             (State.Slots (S), KEK, State.Domain_Word, State.Tier, MK, V_Stat);
+                           Secrets_Vault.Zeroize (KEK);
+                           if V_Stat = Secrets_Vault.OK then
+                              Matched := True;
+                              Secrets_Vault.Zeroize (MK);
+                              exit;
+                           end if;
+                           Secrets_Vault.Zeroize (MK);
+                        end if;
+                     end if;
+                  end loop;
+               end if;
+            end if;
+            Secrets_Vault.Zeroize (HW_IKM);
+         elsif State.Persistence_Enabled then
             for S in Secrets_Vault.Slot_Index loop
                if State.Slots (S).Active
                  and then (Slot_Req = S_P.Slot_Kind_Auto or else State.Slots (S).Kind = Req_Kind)
@@ -3608,14 +4023,20 @@ procedure Main is
    --  Returns ONLY sealed CBVT v2 ciphertext (Passphrase + Recovery Key slots);
    --  zero plaintext keys ever leave secrets.svc.
    procedure Handle_Export_Install_Seed (From : Process_ID; Request : Message) is
-      Pass_Len : constant Unsigned_64 := Request.words (0);
-      Rec_Len  : constant Unsigned_64 := Request.words (1);
-      Address  : System.Address;
-      Loan     : CuBit.Handles.Memory_Objects.Memory;
-      Acquired : Boolean;
+      Pass_Len    : constant Unsigned_64 := Request.words (0);
+      Rec_Len     : constant Unsigned_64 := Request.words (1);
+      Caller_OK   : Boolean := False;
+      Caller_Proc : SIP.Process_Entry;
+      Address     : System.Address;
+      Loan        : CuBit.Handles.Memory_Objects.Memory;
+      Acquired    : Boolean;
    begin
+      SIP.Lookup_Process (Proc_Table, To_Word (From), Caller_OK, Caller_Proc);
       if Request.senderDomain /= DI.System_Domain
         or else Request.authorityTag /= S_P.Secrets_Admin_Tag
+        or else not Caller_OK
+        or else Caller_Proc.Domain_Word /= DI.To_Word (DI.System_Domain)
+        or else not SIP.Process_Has_Right (Caller_Proc, "a", S_P.Right_Admin)
       then
          Refuse (S_P.Not_Granted); return;
       end if;
@@ -3786,6 +4207,14 @@ procedure Main is
             if Idx = 0 then
                Zeroize_String (Val_Buf); Refuse (S_P.Full); return;
             end if;
+            --  SEC-029.7 L3: Never allow Store_For_App to hijack an existing
+            --  secret owned by a different signed package identity!
+            if Table (Idx).Stored
+              and then SIP.Is_Valid_Identity (Table (Idx).Holder_ID)
+              and then not SIP.Identities_Equal (Table (Idx).Holder_ID, Holder)
+            then
+               Zeroize_String (Val_Buf); Refuse (S_P.Not_Granted); return;
+            end if;
             String_To_Bytes (N_Str, Name_B);
             String_To_Bytes (Val_Buf (1 .. Natural (Val_Len)), Val_B);
             Zeroize_String (Val_Buf);
@@ -3823,14 +4252,21 @@ procedure Main is
    --  SEC-029.3: Return procmgr-attested signed package identity & domain for
    --  a target PID (Secrets_Admin_Tag ONLY; used by secrets.app Enrollment Sheet).
    procedure Handle_Identify_Process (From : Process_ID; Request : Message) is
-      Target_PID : constant Unsigned_64 := Request.words (0);
-      Found      : Boolean := False;
-      Proc       : SIP.Process_Entry;
-      Address    : System.Address;
-      Loan       : CuBit.Handles.Memory_Objects.Memory;
-      Acquired   : Boolean;
+      Target_PID  : constant Unsigned_64 := Request.words (0);
+      Caller_OK   : Boolean := False;
+      Caller_Proc : SIP.Process_Entry;
+      Found       : Boolean := False;
+      Proc        : SIP.Process_Entry;
+      Address     : System.Address;
+      Loan        : CuBit.Handles.Memory_Objects.Memory;
+      Acquired    : Boolean;
    begin
-      if Request.authorityTag /= S_P.Secrets_Admin_Tag or else Target_PID = 0 then
+      SIP.Lookup_Process (Proc_Table, To_Word (From), Caller_OK, Caller_Proc);
+      if Request.authorityTag /= S_P.Secrets_Admin_Tag
+        or else not Caller_OK
+        or else not SIP.Process_Has_Right (Caller_Proc, "a", S_P.Right_Admin)
+        or else Target_PID = 0
+      then
          Refuse (S_P.Not_Granted); return;
       end if;
       SIP.Lookup_Process (Proc_Table, Target_PID, Found, Proc);
@@ -3905,8 +4341,10 @@ procedure Main is
    is
       Gate_Op : constant SDG.Op_Class :=
         (case Request.tag.label is
-            when S_P.Vault_Info_Operation | S_P.Lock_Vault_Operation =>
+            when S_P.Vault_Info_Operation =>
               SDG.Class_Vault_Info,
+            when S_P.Lock_Vault_Operation =>
+              SDG.Class_Vault_Lock,
             when S_P.Unlock_Vault_Operation
                | S_P.Unlock_TPM_Policy_Operation
                | S_P.Unlock_HW_Factor_Operation =>
@@ -3918,16 +4356,23 @@ procedure Main is
             when S_P.Enroll_Slot_Operation
                | S_P.Revoke_Slot_Operation
                | S_P.Enroll_HW_Factor_Operation
-               | S_P.Step_Up_Authenticate_Operation
-               | S_P.Init_Builder_Key_Operation
+               | S_P.Step_Up_Authenticate_Operation =>
+              SDG.Class_Vault_Manage,
+            when S_P.Init_Builder_Key_Operation
                | S_P.Get_Builder_Certs_Operation
                | S_P.Sign_Program_Operation
                | S_P.Enroll_Scoped_Signer_Operation =>
-              SDG.Class_Vault_Manage,
+              SDG.Class_Builder_Admin,
             when others =>
               SDG.Class_Secret_Data);
       Gate_Caller : constant Secrets_Vault.Caller_Claims :=
-        Make_Caller_Claims (Is_Domain_Vault, Meta);
+        (if Gate_Op = SDG.Class_Unlock then
+           Secrets_Vault.Effective_Unlock_Claims
+             (Make_Caller_Claims (Is_Domain_Vault, Meta),
+              Admin_Authorized => Caller_Is_Vault_Admin (From, Request, Is_Domain_Vault, State),
+              Presented_Auth   => Unlock_Presented_Auth (Request))
+         else
+           Make_Caller_Claims (Is_Domain_Vault, Meta));
       Gate_Proc_Found : Boolean := False;
       Gate_Proc       : SIP.Process_Entry;
       Gate_Domain_OK  : Boolean := False;
@@ -3935,16 +4380,18 @@ procedure Main is
       Gate_Step_Up    : Boolean := False;
       Gate_Verdict    : SDG.Dispatch_Verdict;
    begin
-      if Gate_Op = SDG.Class_Step_Up_Secret then
+      if Gate_Op in SDG.Class_Step_Up_Secret | SDG.Class_Vault_Manage | SDG.Class_Vault_Lock then
          SIP.Lookup_Process (Proc_Table, To_Word (From), Gate_Proc_Found, Gate_Proc);
          Gate_Domain_OK := Gate_Proc_Found
            and then (if Is_Domain_Vault then Gate_Proc.Domain_Word = State.Domain_Word
                      else Gate_Proc.Domain_Word = DI.To_Word (DI.System_Domain));
          Gate_Admin_Sc := Gate_Domain_OK
            and then SIP.Process_Has_Right (Gate_Proc, "a", S_P.Right_Admin);
-         Gate_Step_Up := SIP.Step_Up_Valid
-           (Active_Step_Up, To_Word (From), State.Domain_Word,
-            State.Tier, CuBit.Monotonic.Milliseconds);
+         if Gate_Op = SDG.Class_Step_Up_Secret then
+            Gate_Step_Up := SIP.Step_Up_Valid
+              (Active_Step_Up, To_Word (From), State.Domain_Word,
+               State.Tier, CuBit.Monotonic.Milliseconds);
+         end if;
       end if;
 
       Gate_Verdict := SDG.Check_Dispatch_Gate
@@ -4048,198 +4495,212 @@ procedure Main is
          end;
       end if;
 
-      --  SEC-029.2: Transport-agnostic push-only delegated secret egress.
-      --  Unseals strictly the single requested secret, checks package identity,
-      --  Right_Delegate_Egress, and pinned Egress_Targets via SPARK-proved
-      --  Secrets_Identity_Policy.Request_Egress_Permit, then pushes directly
-      --  to the authorized egress sink with a bounded 250 ms timeout and
-      --  immediate CuBit.Secure_Zero scrub on every exit path.
-      if Request.tag.label = S_P.Delegate_Egress_Operation then
+      --  SEC-029.7 (C1 + C2 + M4): Login Helper secret fetch
+      --  (Secrets_Login_Helper_Tag ONLY!). Verifies:
+      --    1. Helper's manifest Offer.Protocol_Mask authorizes Req_Proto (C2)
+      --    2. tls.svc FIPS HMAC-SHA384 Loan Attestation Ticket + expiry +
+      --       one-shot nonce replay guard (C1)
+      --    3. Never accesses Safe Deposit Box Tier_Vault (M4)
+      --    4. Zero secret-name existence oracle (M4)
+      --    5. Owner active, same domain, Scope.Login_Helper (Name + Req_Proto), Holder_ID match,
+      --       not revoked, pinned (TLS role, Verified_Host, Verified_Port, Proto)
+      if Request.tag.label = LHP.Fetch_Secret_For_Login_Operation then
          declare
             Caller       : constant Secrets_Vault.Caller_Claims :=
               Make_Caller_Claims (Is_Domain_Vault, Meta);
             Claims_OK    : constant Boolean := Secrets_Vault.Claims_Satisfied (Caller);
-            Role_W       : constant Unsigned_64 := Request.words (1);
-            Chan_ID      : constant Unsigned_64 := Request.words (2);
-            Req_Bytes    : constant Unsigned_64 := Request.words (3);
-            Sink_EP      : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
-            Proc_Found   : Boolean := False;
-            Proc         : SIP.Process_Entry;
-            Domain_OK    : Boolean := False;
+            Helper_Tag   : constant Boolean :=
+              (Request.authorityTag = LHP.Secrets_Login_Helper_Tag);
+            Owner_PID    : constant Unsigned_64 := Request.words (1);
+            Port_W       : constant Unsigned_64 := Request.words (2);
+            Proto_W      : constant Unsigned_64 := Request.words (3);
+            Helper_Found : Boolean := False;
+            Helper_Proc  : SIP.Process_Entry;
+            Helper_Dom   : Boolean := False;
+            Owner_Found  : Boolean := False;
+            Owner_Proc   : SIP.Process_Entry;
+            Owner_Dom    : Boolean := False;
             Loan         : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
             Addr         : System.Address := System.Null_Address;
             Mapped       : Unsigned_64 := 0;
             Acquired     : Boolean := False;
-            Req_Copy     : Byte_Seq (0 .. S_P.Delegate_Request_Bytes - 1) := [others => 0];
+            Req_Copy     : Byte_Seq (0 .. LHP.Fetch_Request_Bytes - 1) := [others => 0];
+            Dec_Req      : SWC.Decoded_Login_Fetch_Request;
+            Dec_OK       : Boolean := False;
             Index        : Natural := 0;
-            E_Perm       : SIP.Egress_Permit;
+            L_Perm       : SIP.Login_Secret_Permit;
             Plain_Buf    : Byte_Seq (0 .. S_P.Maximum_Value_Bytes - 1) := [others => 0];
             Plain_Len    : Natural := 0;
             Unseal_OK    : Boolean := False;
-            Pkt          : SES.Decoded_Packet := SES.Empty_Packet;
-            Wire         : SES.Wire_Buffer := [others => 0];
-            Out_Msg      : Message := NULL_MESSAGE;
-            Out_Tag      : MessageTag;
-            DL           : Unsigned_64;
+            MAC_OK       : Boolean := False;
+            Nonce_OK     : Boolean := False;
          begin
-            if Role_W = 0 or else Role_W > Unsigned_64 (Unsigned_32'Last)
-              or else Chan_ID = 0
-              or else Req_Bytes /= Unsigned_64 (S_P.Delegate_Request_Bytes)
+            if not Helper_Tag
+              or else not Login_Attest_Key_Ready
+              or else State.Tier = Secrets_Vault.Tier_Vault
+            then
+               Refuse (S_P.Not_Granted); return;
+            end if;
+            if Owner_PID = 0 or else Owner_PID = To_Word (From)
+              or else Port_W not in 1 .. 65_535
+              or else Proto_W > 255
+              or else not LHP.Valid_Protocol_Byte (Unsigned_8 (Proto_W))
             then
                Refuse (S_P.Malformed_Request); return;
             end if;
-            Sink_EP := Lookup_Egress_Sink (Unsigned_32 (Role_W));
-            if not CuBit.Handles.Valid (Sink_EP) or else not Egress_Ready then
-               Refuse (S_P.Egress_Failed); return;
-            end if;
-            SIP.Lookup_Process (Proc_Table, To_Word (From), Proc_Found, Proc);
-            Domain_OK := Proc_Found
-              and then (if Is_Domain_Vault then Proc.Domain_Word = State.Domain_Word
-                        else Proc.Domain_Word = DI.To_Word (DI.System_Domain));
+
+            SIP.Lookup_Process (Proc_Table, To_Word (From), Helper_Found, Helper_Proc);
+            Helper_Dom := Helper_Found
+              and then (if Is_Domain_Vault then Helper_Proc.Domain_Word = State.Domain_Word
+                        else Helper_Proc.Domain_Word = DI.To_Word (DI.System_Domain));
+
+            SIP.Lookup_Process (Proc_Table, Owner_PID, Owner_Found, Owner_Proc);
+            Owner_Dom := Owner_Found
+              and then (if Is_Domain_Vault then Owner_Proc.Domain_Word = State.Domain_Word
+                        else Owner_Proc.Domain_Word = DI.To_Word (DI.System_Domain));
 
             CuBit.Memory_Loans.Map_Offered
-              (From, Req_Bytes, Writable => False, Mem => Loan, Base => Addr,
+              (From, 4_096, Writable => True, Mem => Loan, Base => Addr,
                Mapped_Bytes => Mapped, OK => Acquired);
             if not Acquired then
                Refuse (S_P.Malformed_Request); return;
             end if;
             declare
-               Src : constant Byte_Seq (0 .. S_P.Delegate_Request_Bytes - 1)
+               Src : constant Byte_Seq (0 .. LHP.Fetch_Request_Bytes - 1)
                  with Import, Address => Addr;
             begin
                Req_Copy := Src;
             end;
-            CuBit.Memory_Loans.Close_Mapped (Loan);
+            --  Scrub entire loan immediately so no residual request/stale bytes remain.
+            CuBit.Secure_Zero.Wipe_Span (Addr, 4_096);
+
+            SWC.Decode_Login_Fetch_Request (Req_Copy, Dec_Req, Dec_OK);
+            Secrets_Vault.Zeroize (Req_Copy);
+            if not Dec_OK then
+               CuBit.Memory_Loans.Close_Mapped (Loan);
+               Refuse (S_P.Malformed_Request); return;
+            end if;
 
             declare
-               Dec_Req : SWC.Decoded_Delegate_Request;
-               Dec_OK  : Boolean := False;
+               Name_Str          : constant String := Dec_Req.Name (1 .. Dec_Req.Name_Len);
+               Peer_Str          : constant String := Dec_Req.Peer (1 .. Dec_Req.Peer_Len);
+               Req_Proto         : constant LHP.Login_Protocol :=
+                 LHP.To_Login_Protocol (Unsigned_8 (Proto_W));
+               Helper_Proto_OK   : constant Boolean :=
+                 SIP.Helper_Allows_Protocol (Helper_Proc, Req_Proto);
+               Owner_Has_Egress  : constant Boolean :=
+                 Owner_Found and then SIP.Process_Allows_Login_Helper
+                   (Owner_Proc, Name_Str, Req_Proto);
             begin
-               SWC.Decode_Delegate_Request (Req_Copy, Dec_Req, Dec_OK);
-               Secrets_Vault.Zeroize (Req_Copy);
-               if not Dec_OK then
-                  Refuse (S_P.Malformed_Request); return;
+               --  Verify tls.svc HMAC-SHA384 attestation ticket BEFORE consuming nonce.
+               MAC_OK := Login_Loan_Attestation.Verify_Ticket_MAC
+                 (Key         => Login_Attest_Key,
+                  Helper_PID  => To_Word (From),
+                  Owner_PID   => Owner_PID,
+                  Channel_ID  => Dec_Req.Channel_ID,
+                  Port        => Unsigned_16 (Port_W),
+                  Deadline_Ms => Dec_Req.Deadline_Ms,
+                  Nonce       => Dec_Req.Nonce,
+                  Peer        => Peer_Str,
+                  Presented   => Dec_Req.MAC);
+               if MAC_OK then
+                  Login_Loan_Attestation.Consume_Nonce
+                    (T           => Login_Replay_Table,
+                     Nonce       => Dec_Req.Nonce,
+                     Deadline_Ms => Dec_Req.Deadline_Ms,
+                     Now_Ms      => CuBit.Monotonic.Milliseconds,
+                     Accepted    => Nonce_OK);
                end if;
+
+               Index := Find_In (Table, Name_Str);
+               SIP.Request_Login_Secret_Permit
+                 (Has_Login_Helper_Tag => Helper_Tag,
+                  Helper_Active        => Helper_Found,
+                  Helper_Domain_OK     => Helper_Dom,
+                  Helper_Allows_Proto  => Helper_Proto_OK,
+                  Attestation_Valid    => (MAC_OK and then Nonce_OK),
+                  Caller_Claims_OK     => Claims_OK,
+                  Locked               => State.Locked,
+                  Owner_Active         => Owner_Found,
+                  Owner_Domain_Matches => Owner_Dom,
+                  Stored               => (Index /= 0 and then Table (Index).Stored),
+                  Use_Revoked          => (Index /= 0 and then Table (Index).Use_Revoked),
+                  Owner_Has_Egress     => Owner_Has_Egress,
+                  Holder_Valid         =>
+                    (Index /= 0 and then SIP.Is_Valid_Identity (Table (Index).Holder_ID)),
+                  Holder_Matches       =>
+                    (Index /= 0 and then Owner_Found
+                     and then SIP.Identities_Equal (Table (Index).Holder_ID, Owner_Proc.Pkg_ID)),
+                  Target_Allowed       =>
+                    (Index /= 0 and then SIP.Targets_Allow
+                       (Table (Index).Targets, Table (Index).Target_Count,
+                        Unsigned_32 (CuBit.TLS_Protocol.Service_Role),
+                        Peer_Str, Unsigned_16 (Port_W), Req_Proto)),
+                  Permit               => L_Perm);
+
+               if not SIP.Is_Granted (L_Perm) then
+                  CuBit.Memory_Loans.Close_Mapped (Loan);
+                  --  SEC-029.7 M4: Eliminate secret-name existence oracle! Only
+                  --  report Not_Stored when caller, helper, attestation, and
+                  --  owner egress scope are ALL valid.
+                  if Helper_Tag and then Helper_Dom and then Helper_Proto_OK
+                    and then MAC_OK and then Nonce_OK
+                    and then Owner_Dom and then Owner_Has_Egress
+                    and then (Index = 0 or else not Table (Index).Stored)
+                  then
+                     Refuse (S_P.Not_Stored);
+                  else
+                     Refuse (S_P.Not_Granted);
+                  end if;
+                  return;
+               end if;
+
                declare
-                  Name_Str : constant String := Dec_Req.Name (1 .. Dec_Req.Name_Len);
-                  Peer_Str : constant String := Dec_Req.Peer (1 .. Dec_Req.Peer_Len);
+                  Name_B  : Byte_Seq (0 .. N32 (Dec_Req.Name_Len) - 1);
+                  Sh_Stat : SRS.Shield_Status;
                begin
-                  Index := Find_In (Table, Name_Str);
-                  SIP.Request_Egress_Permit
-                    (Caller_Claims_OK => Claims_OK,
-                     Locked           => State.Locked,
-                     Caller_Active    => Proc_Found,
-                     Domain_Matches   => Domain_OK,
-                     Stored           => (Index /= 0 and then Table (Index).Stored),
-                     Use_Revoked      => (Index /= 0 and then Table (Index).Use_Revoked),
-                     Has_Egress_Scope =>
-                       Proc_Found and then SIP.Process_Has_Right (Proc, Name_Str, S_P.Right_Delegate_Egress),
-                     Holder_Valid     =>
-                       (Index /= 0 and then SIP.Is_Valid_Identity (Table (Index).Holder_ID)),
-                     Holder_Matches   =>
-                       (Index /= 0 and then Proc_Found
-                        and then SIP.Identities_Equal (Table (Index).Holder_ID, Proc.Pkg_ID)),
-                     Target_Allowed   =>
-                       (Index /= 0 and then SIP.Targets_Allow
-                          (Table (Index).Targets, Table (Index).Target_Count,
-                           Unsigned_32 (Role_W), Peer_Str, Dec_Req.Port)),
-                     Permit           => E_Perm);
+                  String_To_Bytes (Name_Str, Name_B);
+                  SRS.Unseal_Entry
+                    (Ctx         => State.Shield,
+                     Domain_Word => State.Domain_Word,
+                     Tier        => State.Tier,
+                     Slot_Idx    => Index,
+                     Name        => Name_B,
+                     Entry_In    => Table (Index).Shielded,
+                     Plain       => Plain_Buf,
+                     Plain_Len   => Plain_Len,
+                     Status      => Sh_Stat);
+                  Unseal_OK := (Sh_Stat = SRS.OK);
+               end;
 
-                  if not SIP.Is_Granted (E_Perm) then
-                     if Index = 0 or else not Table (Index).Stored then
-                        Refuse (S_P.Not_Stored);
-                     else
-                        Refuse (S_P.Not_Granted);
-                     end if;
-                     return;
-                  end if;
-
-                  declare
-                     Name_B  : Byte_Seq (0 .. N32 (Dec_Req.Name_Len) - 1);
-                     Sh_Stat : SRS.Shield_Status;
-                  begin
-                     String_To_Bytes (Name_Str, Name_B);
-                     SRS.Unseal_Entry
-                       (Ctx         => State.Shield,
-                        Domain_Word => State.Domain_Word,
-                        Tier        => State.Tier,
-                        Slot_Idx    => Index,
-                        Name        => Name_B,
-                        Entry_In    => Table (Index).Shielded,
-                        Plain       => Plain_Buf,
-                        Plain_Len   => Plain_Len,
-                        Status      => Sh_Stat);
-                     Unseal_OK := (Sh_Stat = SRS.OK);
-                  end;
-                  if not Unseal_OK or else Plain_Len not in 1 .. S_P.Maximum_Value_Bytes then
-                     Secrets_Vault.Zeroize (Plain_Buf);
-                     Refuse (S_P.Storage_Failed); return;
-                  end if;
-
-                  Pkt.Port             := Dec_Req.Port;
-                  Pkt.Mode             := Dec_Req.Mode;
-                  Pkt.Peer_Len         := Dec_Req.Peer_Len;
-                  Pkt.Prefix_Len       := Dec_Req.Prefix_Len;
-                  Pkt.Prefix           := Dec_Req.Prefix;
-                  Pkt.Inner_Prefix_Len := Dec_Req.Inner_Prefix_Len;
-                  Pkt.Inner_Prefix     := Dec_Req.Inner_Prefix;
-                  Pkt.Secret_Len       := Plain_Len;
-                  Pkt.Suffix_Len       := Dec_Req.Suffix_Len;
-                  Pkt.Suffix           := Dec_Req.Suffix;
-                  for I in 0 .. Dec_Req.Peer_Len - 1 loop
-                     Pkt.Peer (I) := Unsigned_8 (Character'Pos (Dec_Req.Peer (I + 1)));
-                  end loop;
-                  for I in 0 .. Plain_Len - 1 loop
-                     Pkt.Secret (I) := Unsigned_8 (Plain_Buf (N32 (I)));
-                  end loop;
+               if not Unseal_OK or else Plain_Len not in 1 .. S_P.Maximum_Value_Bytes then
                   Secrets_Vault.Zeroize (Plain_Buf);
-
-               if not SES.Packet_Well_Formed (Pkt) then
-                  CuBit.Secure_Zero.Wipe_Span (Pkt.Secret'Address, Pkt.Secret'Length);
-                  CuBit.Secure_Zero.Wipe_Span (Pkt.Inner_Prefix'Address, Pkt.Inner_Prefix'Length);
-                  SES.Clear_Packet (Pkt);
-                  Refuse (S_P.Malformed_Request); return;
+                  CuBit.Memory_Loans.Close_Mapped (Loan);
+                  Refuse (S_P.Storage_Failed); return;
                end if;
 
-               SES.Encode_Wire (Pkt, Wire);
-               CuBit.Secure_Zero.Wipe_Span (Pkt.Secret'Address, Pkt.Secret'Length);
-               CuBit.Secure_Zero.Wipe_Span (Pkt.Inner_Prefix'Address, Pkt.Inner_Prefix'Length);
-               SES.Clear_Packet (Pkt);
-
-               CuBit.Secure_Zero.Wipe_Span (Egress_Loan.Base, SEP.Egress_Loan_Bytes);
                declare
-                  Dst : SES.Wire_Buffer with Import, Address => Egress_Loan.Base;
+                  Dst : Byte_Seq (0 .. N32 (LHP.Fetch_Reply_Off_Secret + S_P.Maximum_Value_Bytes) - 1)
+                    with Import, Address => Addr;
                begin
-                  Dst := Wire;
+                  Put_U16_LE (Dst, N32 (LHP.Fetch_Reply_Off_Len), Unsigned_16 (Plain_Len));
+                  for I in 0 .. Plain_Len - 1 loop
+                     Dst (N32 (LHP.Fetch_Reply_Off_Secret + I)) := Plain_Buf (N32 (I));
+                  end loop;
                end;
-               CuBit.Secure_Zero.Wipe_Span (Wire'Address, Wire'Length);
-
-               Out_Msg.tag :=
-                 (label => SEP.Write_Delegated_Secret_Operation, length => 4,
-                  protocol => 0, ipc => <>, reserved => 0);
-               Out_Msg.words :=
-                 [Chan_ID, To_Word (From), Unsigned_64 (SEP.Wire_Total_Bytes), 0];
-               DL := CuBit.Deadlines.Kernel_Word
-                 (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + 250));
-               Out_Tag := CuBit.Memory_Loans.Call_Lending
-                 (Sink_EP, Out_Msg, Egress_Loan, Writable => True, Deadline => DL);
-               --  Unconditional scrub of Egress_Loan even on timeout or error!
-               CuBit.Secure_Zero.Wipe_Span (Egress_Loan.Base, SEP.Egress_Loan_Bytes);
-
-               if Ending_Of (Out_Tag) = Call_Answered and then Out_Tag.label = SEP.Reply_OK then
-                  Send_Current (S_P.Reply_OK, 1, Out_Msg.words (0));
-               else
-                  Refuse (S_P.Egress_Failed);
-               end if;
-               end;
+               Secrets_Vault.Zeroize (Plain_Buf);
+               CuBit.Memory_Loans.Close_Mapped (Loan);
+               CuBit.Log.Info ("secrets: " & Name_Str & " used via Login Helper by " &
+                               Owner_Proc.Pkg_ID.Data (1 .. Owner_Proc.Pkg_ID.Len));
+               Send_Current (S_P.Reply_OK, 1, Unsigned_64 (Plain_Len));
             end;
          end;
          return;
       end if;
 
-      --  SEC-029.2: Pin 0..4 authorized Egress_Targets onto an existing secret.
-      --  Strictly gated by Request_Store_Permit (Admin + Secrets_Admin_Tag or
-      --  Write_Only on own secret); Delegate_Egress-only callers are refused!
+      --  SEC-029.7: Pin 0..4 authorized Egress_Targets onto an existing secret.
+      --  Strictly gated on Secrets_Admin_Tag + Right_Admin ONLY (no app may
+      --  self-repin its secret to another server behind the user's back!).
       if Request.tag.label = S_P.Set_Egress_Targets_Operation then
          declare
             Caller     : constant Secrets_Vault.Caller_Claims :=
@@ -4284,8 +4745,7 @@ procedure Main is
                New_Tgts : SIP.Target_List := [others => SIP.Empty_Target];
                Dec_OK   : Boolean := False;
                Index    : Natural;
-               St_Perm  : SIP.Store_Permit;
-               Holder_M : Boolean;
+               Pin_Perm : SIP.Target_Pin_Permit;
                Old_Tgts : SIP.Target_List;
                Old_Cnt  : SIP.Target_Count;
             begin
@@ -4308,22 +4768,17 @@ procedure Main is
                   if Index = 0 then
                      Refuse (S_P.Not_Stored); return;
                   end if;
-                  Holder_M := Proc_Found
-                    and then SIP.Identities_Equal (Table (Index).Holder_ID, Proc.Pkg_ID);
-                  SIP.Request_Store_Permit
+                  SIP.Request_Target_Pin_Permit
                     (Caller_Claims_OK => Claims_OK,
                      Locked           => State.Locked,
                      Caller_Active    => Proc_Found,
                      Domain_Matches   => Domain_OK,
                      Is_Admin_Tagged  => Admin_Tag,
                      Has_Admin_Scope  =>
-                       Proc_Found and then SIP.Process_Has_Right (Proc, Name_Str, S_P.Right_Admin),
-                     Has_Write_Scope  =>
-                       Proc_Found and then SIP.Process_Has_Right (Proc, Name_Str, S_P.Right_Write_Only),
+                       Proc_Found and then SIP.Process_Has_Right (Proc, "a", S_P.Right_Admin),
                      Entry_Exists     => True,
-                     Holder_Matches   => Holder_M,
-                     Permit           => St_Perm);
-                  if not SIP.Is_Granted (St_Perm) then
+                     Permit           => Pin_Perm);
+                  if not SIP.Is_Granted (Pin_Perm) then
                      Refuse (S_P.Not_Granted); return;
                   end if;
 
@@ -4465,6 +4920,8 @@ procedure Main is
                   if not Persist_Vault (Table, State) then
                      Refuse (S_P.Storage_Failed); return;
                   end if;
+                  CuBit.Log.Info
+                    ("secrets: stored " & Name & " for process " & Image (To_Word (From)));
                   Send_Current (S_P.Reply_OK, 0);
                when S_P.Forget_Operation | S_P.Revoke_Use_Operation =>
                   Zeroize_String (Page);
@@ -4497,6 +4954,13 @@ procedure Main is
                         Table (Index).Holder_ID := SIP.Empty_Identity;
                         Table (Index).Target_Count := 0;
                         Table (Index).Targets := [others => SIP.Empty_Target];
+                     elsif Request.words (3) = 1 then
+                        --  Re-enabling a disabled secret is strictly admin-only;
+                        --  no app can ever un-revoke its own blocked credential.
+                        if not (Admin_Tag and then SIP.Process_Has_Right (Proc, Name, S_P.Right_Admin)) then
+                           Refuse (S_P.Not_Granted); return;
+                        end if;
+                        Table (Index).Use_Revoked := False;
                      else
                         Table (Index).Use_Revoked := True;
                      end if;
@@ -4651,7 +5115,7 @@ procedure Main is
                                | S_P.Status_Operation
                                | S_P.Use_Operation
                                | S_P.Revoke_Use_Operation
-                               | S_P.Delegate_Egress_Operation
+                               | LHP.Fetch_Secret_For_Login_Operation
                                | S_P.Set_Egress_Targets_Operation
                                | S_P.Step_Up_Authenticate_Operation
                                | S_P.Reveal_Once_Operation
@@ -4659,14 +5123,23 @@ procedure Main is
                                | S_P.Import_Backup_Operation
                                | S_P.Store_For_App_Operation
       then
-         --  Word 0 = 0 (legacy/default) selects System for System callers and
-         --  Domain for restricted Trust Domains; Word 0 = Tier_Vault (2)
-         --  targets that domain's Safe Deposit Box tier.
-         if W0 = S_P.Tier_Vault then
-            Tier := Secrets_Vault.Tier_Vault;
-         elsif W0 = S_P.Tier_Domain then
-            Tier := Secrets_Vault.Tier_Domain;
-         end if;
+         --  SEC-029.7 M4: Strictly reject invalid W0 tier words (no silent
+         --  default fallback), and forbid Tier_Vault for Login Helpers.
+         case W0 is
+            when S_P.Tier_System =>
+               Tier := (if Is_System then Secrets_Vault.Tier_System
+                        else Secrets_Vault.Tier_Domain);
+            when S_P.Tier_Domain =>
+               Tier := Secrets_Vault.Tier_Domain;
+            when S_P.Tier_Vault =>
+               if Request.tag.label = LHP.Fetch_Secret_For_Login_Operation then
+                  OK := False;
+                  return;
+               end if;
+               Tier := Secrets_Vault.Tier_Vault;
+            when others =>
+               OK := False;
+         end case;
       end if;
    end Resolve_Tier;
 
@@ -4681,6 +5154,15 @@ procedure Main is
    is
    begin
       if Lock_All then
+         --  SEC-029.7 C3: Locking all tiers requires Secrets_Admin_Tag + Right_Admin!
+         if not Caller_Is_Vault_Admin
+           (From, Request, Is_Domain_Vault,
+            Tiers ((if Is_Domain_Vault then Secrets_Vault.Tier_Domain
+                    else Secrets_Vault.Tier_System)).Seal)
+         then
+            Refuse (S_P.Not_Granted);
+            return;
+         end if;
          for T in Secrets_Vault.Vault_Tier loop
             Lock_Tier_Store (Tiers (T));
          end loop;
@@ -4853,12 +5335,52 @@ procedure Main is
          return;
       end if;
 
+      --  SEC-029.7 C1: Export per-boot 256-bit FIPS DRBG Login Attestation Key
+      --  to procmgr (System_Domain + Policy_Tag ONLY) for installation into tls.svc.
+      if Request.tag.label = S_P.Export_Login_Attestation_Key_Operation then
+         declare
+            Loan     : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
+            Addr     : System.Address := System.Null_Address;
+            Mapped   : Unsigned_64 := 0;
+            Acquired : Boolean := False;
+         begin
+            if not Login_Attest_Key_Ready then
+               if not Random_Fill (Login_Attest_Key) then
+                  Secrets_Vault.Zeroize (Login_Attest_Key);
+                  Refuse (S_P.Storage_Failed);
+                  return;
+               end if;
+               Login_Attest_Key_Ready := True;
+            end if;
+            CuBit.Memory_Loans.Map_Offered
+              (From, LHP.Attest_Key_Bytes, Writable => True, Mem => Loan, Base => Addr,
+               Mapped_Bytes => Mapped, OK => Acquired);
+            if not Acquired then
+               Refuse (S_P.Malformed_Request);
+               return;
+            end if;
+            declare
+               Dst : Byte_Seq (0 .. LHP.Attest_Key_Bytes - 1)
+                 with Import, Address => Addr;
+            begin
+               Dst := Login_Attest_Key;
+            end;
+            CuBit.Memory_Loans.Close_Mapped (Loan);
+            Send_Current (S_P.Reply_OK, 0);
+         end;
+         return;
+      end if;
+
       --  Set_Process_Identity_Operation:
-      --  words = [client_pid, domain_word, pkg_id_len (1..64), scope_count (0..16)]
+      --  words = [client_pid, domain_word,
+      --           pkg_id_len (bits 0..7) | helper_proto_mask (bits 8..15),
+      --           scope_count (0..16)]
       declare
          Client_PID : constant Unsigned_64 := Request.words (0);
          Dom_Word   : constant Unsigned_64 := Request.words (1);
-         Id_Len     : constant Unsigned_64 := Request.words (2);
+         Id_Len     : constant Unsigned_64 := Request.words (2) and 16#FF#;
+         H_Mask_W   : constant Unsigned_64 := Shift_Right (Request.words (2), 8) and 16#FF#;
+         H_Mask     : constant LHP.Protocol_Mask := LHP.Protocol_Mask (H_Mask_W);
          Sc_Cnt     : constant Unsigned_64 := Request.words (3);
          Need_Bytes : constant Unsigned_64 :=
            Unsigned_64 (S_P.Policy_Identity_Bytes)
@@ -4869,7 +5391,10 @@ procedure Main is
          Acquired   : Boolean := False;
       begin
          if Client_PID = 0
+           or else Shift_Right (Request.words (2), 16) /= 0
            or else Id_Len not in 1 .. Unsigned_64 (S_P.Maximum_Identity_Bytes)
+           or else not LHP.Valid_Protocol_Mask (H_Mask)
+           or else (LHP."/=" (H_Mask, 0) and then Sc_Cnt /= 0)
            or else Sc_Cnt > Unsigned_64 (S_P.Maximum_Scopes_Per_Process)
            or else Need_Bytes > 4_096
          then
@@ -4906,13 +5431,14 @@ procedure Main is
                return;
             end if;
             SIP.Register_Process
-              (T           => Proc_Table,
-               PID         => Client_PID,
-               Domain_Word => Dom_Word,
-               Pkg_ID      => Pkg_ID,
-               Scopes      => Scopes,
-               Count       => Natural (Sc_Cnt),
-               OK          => Reg_OK);
+              (T                 => Proc_Table,
+               PID               => Client_PID,
+               Domain_Word       => Dom_Word,
+               Pkg_ID            => Pkg_ID,
+               Scopes            => Scopes,
+               Count             => Natural (Sc_Cnt),
+               OK                => Reg_OK,
+               Helper_Proto_Mask => H_Mask);
             if not Reg_OK then
                Refuse (S_P.Full);
             else
@@ -5395,34 +5921,87 @@ begin
          HW_Loan_Ready := H_OK;
       end;
    end if;
-   if Startup.Tls.Present then
-      Register_Egress_Sink (Unsigned_32 (CuBit.TLS_Protocol.Service_Role), Startup.Tls.Value);
-      declare
-         E_OK : Boolean := False;
-      begin
-         CuBit.Memory_Loans.Create_Mapped (1, Egress_Loan, E_OK);
-         Egress_Ready := E_OK;
-      end;
-   end if;
    CuBit.Log.Info
-     ("secrets: starting (v0.4: SEC-029 RAM-shielded + pkg-identity CBVT v2 ready=" &
+     ("secrets: starting (v0.5: SEC-029.7 Login Helper + RAM-shielded CBVT v3 ready=" &
       (if FS_Available and then RBG_Ready then "yes" else "no") & ")");
 
    declare
-      Granted : constant String := CuBit.Canonical_Readers.Image (Parameters.Value.grant.secret);
-      Holder  : constant SIP.Identity_String := Holder_Identity_Of (Parameters.Value.grant.holder);
-      Index   : Natural;
-   begin
-      if not S_P.Valid_Name (Granted) then
-         CuBit.Log.Warning ("secrets: the granted secret's name is invalid; no grant");
-      else
-         Index := Entry_For (Granted);
-         if Index /= 0 then
-            Secrets (Index).Holder_ID := Holder;
-            CuBit.Log.Info ("secrets: " & Granted & " may be used by " &
-                            Holder.Data (1 .. Holder.Len));
+      procedure Install_Startup_Grant
+        (Granted     : String;
+         Holder      : SIP.Identity_String;
+         Target_Spec : String;
+         PMask       : LHP.Protocol_Mask)
+      is
+         Index       : Natural;
+         Colon_Idx   : Natural := 0;
+         Port_Acc    : Natural := 0;
+         Port_OK     : Boolean := False;
+      begin
+         if Granted'Length = 0 then
+            return;
+         elsif not S_P.Valid_Name (Granted) then
+            CuBit.Log.Warning ("secrets: the granted secret's name is invalid; no grant");
+            return;
          end if;
-      end if;
+         Index := Entry_For (Granted);
+         if Index = 0 then
+            return;
+         end if;
+         Secrets (Index).Holder_ID := Holder;
+         for I in reverse Target_Spec'Range loop
+            if Target_Spec (I) = ':' then
+               Colon_Idx := I;
+               exit;
+            end if;
+         end loop;
+         if Colon_Idx > Target_Spec'First and then Colon_Idx < Target_Spec'Last then
+            Port_OK := True;
+            for I in Colon_Idx + 1 .. Target_Spec'Last loop
+               if Target_Spec (I) in '0' .. '9' and then Port_Acc < 70_000 then
+                  Port_Acc := Port_Acc * 10 + (Character'Pos (Target_Spec (I)) - Character'Pos ('0'));
+               else
+                  Port_OK := False;
+                  exit;
+               end if;
+            end loop;
+            declare
+               Host_Str : constant String := Target_Spec (Target_Spec'First .. Colon_Idx - 1);
+            begin
+               if Port_OK and then Port_Acc in 1 .. 65_535
+                 and then Host_Str'Length in 1 .. SIP.Max_Peer_Len
+                 and then S_P.Valid_Peer (Host_Str)
+               then
+                  Secrets (Index).Targets := [others => SIP.Empty_Target];
+                  Secrets (Index).Targets (1).Active         := True;
+                  Secrets (Index).Targets (1).Transport_Role :=
+                    Unsigned_32 (CuBit.TLS_Protocol.Service_Role);
+                  Secrets (Index).Targets (1).Port           := Unsigned_16 (Port_Acc);
+                  Secrets (Index).Targets (1).Proto_Mask     := PMask;
+                  Secrets (Index).Targets (1).Peer_Len       := Host_Str'Length;
+                  Secrets (Index).Targets (1).Peer (1 .. Host_Str'Length) := Host_Str;
+                  Secrets (Index).Target_Count := 1;
+               end if;
+            end;
+         end if;
+         CuBit.Log.Info ("secrets: " & Granted & " may be used by " &
+                         Holder.Data (1 .. Holder.Len));
+      end Install_Startup_Grant;
+   begin
+      Install_Startup_Grant
+        (CuBit.Canonical_Readers.Image (Parameters.Value.grant.secret),
+         Holder_Identity_Of (Parameters.Value.grant.holder),
+         CuBit.Canonical_Readers.Image (Parameters.Value.grant.target),
+         Protocol_Mask_Of (Parameters.Value.grant.protocol));
+      Install_Startup_Grant
+        (CuBit.Canonical_Readers.Image (Parameters.Value.grant2_secret),
+         Holder_Identity_Of (Parameters.Value.grant2_holder),
+         CuBit.Canonical_Readers.Image (Parameters.Value.grant2_target),
+         Protocol_Mask_Of (Parameters.Value.grant2_proto));
+      Install_Startup_Grant
+        (CuBit.Canonical_Readers.Image (Parameters.Value.grant3_secret),
+         Holder_Identity_Of (Parameters.Value.grant3_holder),
+         CuBit.Canonical_Readers.Image (Parameters.Value.grant3_target),
+         Protocol_Mask_Of (Parameters.Value.grant3_proto));
    end;
    CuBit.Handles.IPC.Accept_Handles (4);
    Ignore := registerDriver (S_P.Service_Role, Startup.Registration);
@@ -5436,6 +6015,15 @@ begin
       Poll_Service_Request (From, Request, Found);
       Client_Now := From;
       if Found then
+         --  SEC-029.7 C3: Strictly confine Secrets_Login_Helper_Tag at the top
+         --  of dispatch to Fetch_Secret_For_Login_Operation ONLY!
+         if Request.authorityTag = LHP.Secrets_Login_Helper_Tag then
+            if Request.tag.label = LHP.Fetch_Secret_For_Login_Operation then
+               Serve (From, Request);
+            else
+               Refuse (S_P.Not_Granted);
+            end if;
+         else
          case Request.tag.label is
             when SHA.Op_Handoff_Export | SHA.Op_Handoff_Adopt |
                  SHA.Op_Handoff_Resume | SHA.Op_Handoff_Commit =>
@@ -5448,7 +6036,7 @@ begin
                  S_P.Init_Builder_Key_Operation | S_P.Get_Builder_Certs_Operation |
                  S_P.Sign_Program_Operation | S_P.Enroll_Scoped_Signer_Operation |
                  S_P.Unlock_TPM_Policy_Operation |
-                 S_P.Delegate_Egress_Operation | S_P.Set_Egress_Targets_Operation |
+                 LHP.Fetch_Secret_For_Login_Operation | S_P.Set_Egress_Targets_Operation |
                  S_P.Step_Up_Authenticate_Operation | S_P.Reveal_Once_Operation |
                  S_P.Export_Backup_Operation | S_P.Import_Backup_Operation |
                  S_P.Store_For_App_Operation |
@@ -5458,7 +6046,8 @@ begin
                Handle_Export_Install_Seed (From, Request);
             when S_P.Identify_Process_Operation =>
                Handle_Identify_Process (From, Request);
-            when S_P.Set_Process_Identity_Operation | S_P.Revoke_Process_Operation =>
+            when S_P.Set_Process_Identity_Operation | S_P.Revoke_Process_Operation
+               | S_P.Export_Login_Attestation_Key_Operation =>
                Handle_Policy_Op (From, Request);
             when DCA.Op_Set_Domain_Ceiling | DCA.Op_Freeze_Domain |
                  DCA.Op_Unfreeze_Domain | DCA.Op_Revoke_Domain =>
@@ -5466,6 +6055,7 @@ begin
             when others =>
                Refuse (S_P.Malformed_Request);
          end case;
+         end if;
       elsif Wait_For_Activity_Until (Unsigned_64'Last) = Unavailable then
          CuBit.Log.Warning ("secrets: activity wait unavailable");
          return;

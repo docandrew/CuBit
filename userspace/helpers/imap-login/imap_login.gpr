@@ -1,0 +1,31 @@
+with "../../cubit_arch.gpr";
+
+project IMAP_Login is
+   for Languages use ("Ada");
+   for Source_Dirs use (".", "../common", CuBit_Arch.Build_Subdir & "/generated");
+   for Object_Dir use CuBit_Arch.Build_Subdir;
+   for Main use ("main.adb");
+   for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
+   for Library_Dir use "";
+
+   package Builder is
+      for Executable ("main.adb") use "imap-login.app";
+      for Default_Switches ("Ada") use
+        ("-g", "-gnatwa", "-gnatw.X", "-s", "-v", "-nostdlib");
+   end Builder;
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-O2", "-gnat2022", "-fstack-usage",
+         "-fzero-call-used-regs=used", "-fstrub=all") & CuBit_Arch.Compiler_Switches;
+   end Compiler;
+
+   package Binder is
+      for Default_Switches ("Ada") use ("-d_C");
+   end Binder;
+
+   package Linker is
+      for Default_Switches ("Ada") use
+        CuBit_Arch.Base_Linker_Switches & (CuBit_Arch.Build_Subdir & "/manifest.o");
+   end Linker;
+end IMAP_Login;

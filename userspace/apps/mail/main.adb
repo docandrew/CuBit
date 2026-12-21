@@ -31,6 +31,7 @@ with CuBit.Monotonic;
 with CuBit.Process_Calls;
 with CuBit.Secrets_Protocol;
 with CuBit.Secrets_Enroll_Protocol;
+with CuBit.Login_Helper_Protocol;
 with CuBit.TLS_Protocol;
 with CuBit.Secure_Zero;
 with CuBit.Streams;
@@ -57,8 +58,9 @@ procedure Main is
    package HIPC renames CuBit.Handles.IPC;
    package IA   renames CuBit.Interface_Activation;
    package ABI  renames CuBit.Kernel_ABI;
-   package SP   renames CuBit.Secrets_Protocol;
+   package SP    renames CuBit.Secrets_Protocol;
    package SEP_E renames CuBit.Secrets_Enroll_Protocol;
+   package LHP   renames CuBit.Login_Helper_Protocol;
    package TP   renames CuBit.TLS_Protocol;
    package ZS   renames CuBit.Zone_Storage;
    package CB   renames CuBit.UI.Clipboard;
@@ -580,8 +582,9 @@ procedure Main is
                type Page_U8 is array (0 .. 4_095) of Unsigned_8;
 
                procedure Put_Target
-                 (Buf : in out Page_U8; Slot : Natural;
-                  Host : String; Port : MM.Port_Number)
+                 (Buf   : in out Page_U8; Slot : Natural;
+                  Host  : String; Port : MM.Port_Number;
+                  Proto : LHP.Login_Protocol)
                is
                   Base : constant Natural := SEP_E.Off_Targets + Slot * SEP_E.Target_Stride;
                   R    : constant Unsigned_32 := Unsigned_32 (TP.Service_Role);
@@ -594,7 +597,7 @@ procedure Main is
                   Buf (Base + 4) := Unsigned_8 (P16 and 16#FF#);
                   Buf (Base + 5) := Unsigned_8 (Shift_Right (P16, 8) and 16#FF#);
                   Buf (Base + 6) := Unsigned_8 (Host'Length);
-                  Buf (Base + 7) := 0;
+                  Buf (Base + 7) := Unsigned_8 (LHP.Protocol_Bit (Proto));
                   for I in 0 .. Host'Length - 1 loop
                      declare
                         Ch : constant Character := Host (Host'First + I);
@@ -644,11 +647,13 @@ procedure Main is
                            end loop;
                            Buf (SEP_E.Off_Purpose_Len) := Unsigned_8 (Purp_N);
                            if A.IMAP_Len in 1 .. 64 then
-                              Put_Target (Buf, T_Count, A.IMAP_Host (1 .. A.IMAP_Len), A.IMAP_Port);
+                              Put_Target (Buf, T_Count, A.IMAP_Host (1 .. A.IMAP_Len), A.IMAP_Port,
+                                          LHP.IMAP_Login);
                               T_Count := T_Count + 1;
                            end if;
                            if A.SMTP_Len in 1 .. 64 then
-                              Put_Target (Buf, T_Count, A.SMTP_Host (1 .. A.SMTP_Len), A.SMTP_Port);
+                              Put_Target (Buf, T_Count, A.SMTP_Host (1 .. A.SMTP_Len), A.SMTP_Port,
+                                          LHP.SMTP_Auth_Plain);
                               T_Count := T_Count + 1;
                            end if;
                            Msg.tag := (label => SEP_E.Enroll_Request_Operation, length => 4,
@@ -1046,7 +1051,7 @@ begin
    Load_Zone_State;
 
    if H.Valid (TLS_EP) then
-      Mail_Net.Start (TLS_EP, Secrets_EP, Net_Ready);
+      Mail_Net.Start (TLS_EP, Procmgr_EP, Net_Ready);
    end if;
 
    Events_Outlet := CuBit.Streams.Open_Outlet ("com.cubit-os.mail.events");

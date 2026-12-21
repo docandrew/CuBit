@@ -330,21 +330,59 @@ is
       end case;
    end Holder_Label;
 
+   function Is_Personal_Secret (Holder_ID : String) return Boolean is
+     (Holder_ID'Length = 0
+      or else Holder_ID = "com.cubit.secrets"
+      or else Holder_ID = "com.cubit.secrets-app"
+      or else Holder_ID = "com.cubit-os.secrets");
+
+   function Friendly_App_Name (Holder_ID : String) return String is
+   begin
+      if Holder_ID'Length = 0 then
+         return "-";
+      elsif Holder_ID = "com.cubit.secrets"
+        or else Holder_ID = "com.cubit.secrets-app"
+        or else Holder_ID = "com.cubit-os.secrets"
+      then
+         return "Saved manually";
+      elsif Holder_ID = "com.cubit.mail"
+        or else Holder_ID = "com.cubit.mail-app"
+        or else Holder_ID = "com.cubit-os.mail"
+      then
+         return "Mail";
+      elsif Holder_ID = "com.cubit.ssh"
+        or else Holder_ID = "com.cubit.cussh"
+        or else Holder_ID = "com.cubit-os.ssh"
+      then
+         return "SSH";
+      elsif Holder_ID = "com.cubit.signal" or else Holder_ID = "com.cubit-os.signal" then
+         return "Signal";
+      elsif Holder_ID = "com.cubit.agent" or else Holder_ID = "com.cubit-os.agent" then
+         return "Agent";
+      elsif Holder_ID = "com.cubit.feeds" or else Holder_ID = "com.cubit-os.feeds" then
+         return "Feeds";
+      elsif Holder_ID = "com.cubit.files" or else Holder_ID = "com.cubit-os.files" then
+         return "Files";
+      else
+         return Holder_ID;
+      end if;
+   end Friendly_App_Name;
+
    function Lock_Rule_Summary (R : Room_Lock_Rule) return String is
    begin
       if R.Auth_Code = 2 then
          if R.Confirm then
-            return "Security Key + touch";
+            return "Security Key + tap";
          elsif R.Presence then
-            return "Security Key plugged in";
+            return "Security Key connected";
          else
             return "Security Key required";
          end if;
       elsif R.Auth_Code = 3 then
-         return "Company SSO required";
+         return "Company sign-in required";
       elsif R.Auth_Code = 1 then
          if R.Shielded then
-            return "Passphrase + isolated";
+            return "Passphrase (isolated)";
          else
             return "Passphrase or Security Key";
          end if;

@@ -158,6 +158,17 @@ is
    function Holder_Label (Role : Unsigned_64) return String
    with Global => null;
 
+   --  Plain-English app label for a signed package ID (e.g. "com.cubit.mail"
+   --  -> "Mail", "com.cubit.secrets" -> "Saved manually"). Full package ID is
+   --  kept available for hover tooltips and audit details.
+   function Friendly_App_Name (Holder_ID : String) return String
+   with Global => null;
+
+   --  True when the secret was saved manually by the user rather than enrolled
+   --  by an external app (used to disable the per-app Enabled checkbox).
+   function Is_Personal_Secret (Holder_ID : String) return Boolean
+   with Global => null;
+
    --  Human-readable Room Lock Rule summary for a configured Trust Zone.
    function Lock_Rule_Summary (R : Room_Lock_Rule) return String
    with Global => null;

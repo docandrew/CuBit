@@ -38,6 +38,7 @@ with CuBit.Launch_Arguments;
 with CuBit.Launch_Envelopes;
 with CuBit.Memory_Loans;
 with CuBit.Messages;
+with Login_Loan_Attestation;
 with CuBit.Monotonic;
 with CuBit.Net_Address;
 with CuBit.Network_Authority;
@@ -45,7 +46,7 @@ with CuBit.Parameter_Sections;
 with CuBit.Parameter_Signatures;
 with CuBit.Process_IDs;
 with CuBit.Secrets_Protocol;
-with CuBit.Secret_Egress_Protocol;
+with CuBit.Login_Helper_Protocol;
 with CuBit.TLS_Protocol;
 with CuBit.TPM_Protocol;
 with CuBit.Startup_Tables;
@@ -74,8 +75,8 @@ procedure Main is
    package NA   renames CuBit.Network_Authority;
    package Addr renames CuBit.Net_Address;
    package PS   renames CuBit.Parameter_Sections;
-   package SP   renames CuBit.Secrets_Protocol;
-   package SEP  renames CuBit.Secret_Egress_Protocol;
+   package SP    renames CuBit.Secrets_Protocol;
+   package LHP   renames CuBit.Login_Helper_Protocol;
    package TP    renames CuBit.TLS_Protocol;
    package TPM_P renames CuBit.TPM_Protocol;
    package ST    renames CuBit.Startup_Tables;
@@ -105,10 +106,9 @@ procedure Main is
    Cmd_Sec_Forget     : constant Unsigned_32 := 16#610B#;
    Cmd_Try_Set_Ceil   : constant Unsigned_32 := 16#610C#;
    Cmd_Sec_Vault_Op    : constant Unsigned_32 := 16#610D#;
-   Cmd_Sec_Set_Targets : constant Unsigned_32 := 16#610E#;
-   Cmd_Sec_Delegate    : constant Unsigned_32 := 16#610F#;
-   Cmd_Sink_Inspect    : constant Unsigned_32 := 16#6110#;
-   Cmd_TOCTOU_Attack   : constant Unsigned_32 := 16#6111#;
+   Cmd_Sec_Set_Targets  : constant Unsigned_32 := 16#610E#;
+   Cmd_Sec_Login_Fetch  : constant Unsigned_32 := 16#610F#;
+   Cmd_TOCTOU_Attack    : constant Unsigned_32 := 16#6111#;
    Cmd_Try_Debug_Mint  : constant Unsigned_32 := 16#6112#;
 
    OP_CONFIG_SET_ACL  : constant Unsigned_32 := 16#0080#;
@@ -473,6 +473,7 @@ procedure Main is
      (Domain          : DI.Domain_Identity;
       Isolated_RW     : Boolean;
       Allow_System_RO : Boolean := False;
+      Allow_System_RW : Boolean := False;
       Parent_Domain   : DI.Domain_Identity := DI.No_Domain) return Boolean
    is
       Msg : M.Message := DCI.To_Message
@@ -480,6 +481,7 @@ procedure Main is
            ((Domain          => Domain,
              Isolated_RW     => Isolated_RW,
              Allow_System_RO => Allow_System_RO,
+             Allow_System_RW => Allow_System_RW,
              Has_Parent      => Parent_Domain /= DI.No_Domain,
              Parent_Domain   => Parent_Domain)));
       Tag : M.MessageTag;
@@ -532,7 +534,6 @@ procedure Main is
    Secrets_Ep        : Endpoint := No_Endpoint;
    Secrets_Policy_Ep : Endpoint := No_Endpoint;
    Secrets_Admin_Ep  : Endpoint := No_Endpoint;
-   Egress_Sink_Ep    : Endpoint := No_Endpoint;
    HWKey_Ep          : Endpoint := No_Endpoint;
    TPM_Ep            : Endpoint := No_Endpoint;
 
@@ -670,78 +671,19 @@ procedure Main is
       return False;
    end Spawn_TPM_Driver;
 
-   function Spawn_Egress_Sink return Boolean is
-      SR        : HC.Spawn_Result;
-      Child     : HC.Spawned_Child;
-      T         : ST.Table := ST.Empty_Table;
-      Table_Buf : ST.Bytes (1 .. ST.Maximum_Table_Bytes) := [others => 0];
-      Table_Len : ST.Table_Length := 0;
-      Fits      : Boolean := False;
-      Block     : LE.Block (1 .. LE.Maximum_Overhead + 64) := [others => 0];
-      Block_Len : LE.Block_Length := 0;
-      Env_Mem   : Unsigned_64 := Capability_ABI.No_Handle;
-      Mem_OK    : Boolean := False;
-      No_Words  : HC.Bootstrap_Words (1 .. 0) := [];
-      Deliv_OK  : Boolean := False;
-   begin
-      SR := HC.Spawn (Roots.Process_Root, Worker_Storage'Address, Worker_Size, "egress-sink",
-                      CuBit.Process_IDs.No_Process, (Kind => ST.Standard_Limit));
-      if not SR.Spawned then
-         return False;
-      end if;
-      Child := SR.Value;
-      T.Count := 3;
-      T.Entries (1) :=
-        (Label => ST.To_Name (ST.Self_Text), Kind => ST.Endpoint,
-         Requirement => ST.Required, State => ST.Granted,
-         Handle => HC.Table_Word (Child.Child_Self));
-      T.Entries (2) :=
-        (Label => ST.To_Name (ST.Self_Process_Text), Kind => ST.Process,
-         Requirement => ST.Required, State => ST.Granted,
-         Handle => HC.Table_Word (Child.Child_Self_Process));
-      T.Entries (3) :=
-        (Label => ST.To_Name (ST.Self_Recv_Text), Kind => ST.Endpoint_Recv,
-         Requirement => ST.Required, State => ST.Granted,
-         Handle => HC.Table_Word (Child.Child_Self_Recv));
-      ST.Encode (T, Table_Buf, Table_Len);
-      LE.Append (Block, Block_Len, Table_Buf (1 .. Table_Len), Fits);
-      if not Fits then
-         return False;
-      end if;
-      HC.Make_Envelope_Memory (Block'Address, Unsigned_64 (Block_Len), Env_Mem, Mem_OK);
-      if not Mem_OK then
-         return False;
-      end if;
-      if not HC.Resume (Child.Child, Child.Control, 0, 0, Expect_Envelope => True) then
-         HC.Close_Envelope_Memory (Env_Mem);
-         return False;
-      end if;
-      Deliv_OK := HC.Deliver_Bootstrap
-        (Target          => Child.Mailbox,
-         Words           => No_Words,
-         Count           => 0,
-         Deadline_Ms     => Deadline_Ms (5_000),
-         Envelope_Mem    => Env_Mem,
-         Envelope_Bytes  => Unsigned_64 (Block_Len),
-         Expect_Envelope => True);
-      HC.Close_Envelope_Memory (Env_Mem);
-      if not Deliv_OK then
-         return False;
-      end if;
-      Egress_Sink_Ep := Child.Mailbox;
-      return Valid (Egress_Sink_Ep);
-   end Spawn_Egress_Sink;
-
    function Sec_Set_Process_Identity
-     (PID     : M.Process_ID;
-      Domain  : DI.Domain_Identity;
-      Pkg_ID  : String;
-      Rights  : Unsigned_8;
-      Pattern : String) return Boolean
+     (PID               : M.Process_ID;
+      Domain            : DI.Domain_Identity;
+      Pkg_ID            : String;
+      Rights            : Unsigned_8;
+      Pattern           : String;
+      Helper_Proto_Mask : LHP.Protocol_Mask := 0;
+      Scope_Proto_Mask  : LHP.Protocol_Mask := 0) return Boolean
    is
       Buf : array (0 .. 4_095) of Unsigned_8 with Import, Address => IO_Buf.Base;
       Msg : M.Message := M.NULL_MESSAGE;
       Tag : M.MessageTag;
+      Cnt : constant Unsigned_64 := (if Rights = 0 then 0 else 1);
    begin
       if not Valid (Secrets_Policy_Ep) then
          return False;
@@ -750,17 +692,22 @@ procedure Main is
       for I in 0 .. Pkg_ID'Length - 1 loop
          Buf (I) := Unsigned_8 (Character'Pos (Pkg_ID (Pkg_ID'First + I)));
       end loop;
-      Buf (SP.Policy_Identity_Bytes)     := Rights;
-      Buf (SP.Policy_Identity_Bytes + 1) := Unsigned_8 (Pattern'Length);
-      for I in 0 .. Pattern'Length - 1 loop
-         Buf (SP.Policy_Identity_Bytes + 8 + I) :=
-           Unsigned_8 (Character'Pos (Pattern (Pattern'First + I)));
-      end loop;
+      if Rights /= 0 then
+         Buf (SP.Policy_Identity_Bytes)     := Rights;
+         Buf (SP.Policy_Identity_Bytes + 1) := Unsigned_8 (Pattern'Length);
+         Buf (SP.Policy_Identity_Bytes + 2) := Unsigned_8 (Scope_Proto_Mask);
+         for I in 0 .. Pattern'Length - 1 loop
+            Buf (SP.Policy_Identity_Bytes + 8 + I) :=
+              Unsigned_8 (Character'Pos (Pattern (Pattern'First + I)));
+         end loop;
+      end if;
       Msg.tag := (label => SP.Set_Process_Identity_Operation, length => 4,
                   protocol => 0, ipc => <>, reserved => 0);
       Msg.words :=
         [M.To_Word (PID), DI.To_Word (Domain),
-         Unsigned_64 (Pkg_ID'Length), 1];
+         Unsigned_64 (Pkg_ID'Length)
+           or Shift_Left (Unsigned_64 (Helper_Proto_Mask), 8),
+         Cnt];
       Tag := CuBit.Memory_Loans.Call_Lending
         (Secrets_Policy_Ep, Msg, IO_Buf, Writable => False,
          Deadline => Deadline_Ms (3_000));
@@ -886,12 +833,17 @@ procedure Main is
    function Spawn_Secrets_Service return Boolean is
       --  SHA-256 signature identity matching userspace/services/secrets/manifest.ccl
       Sig_Identity : constant CuBit.Parameter_Signatures.Identity :=
-        [16#3E#, 16#15#, 16#B1#, 16#FF#, 16#57#, 16#A7#, 16#35#, 16#82#,
-         16#97#, 16#1E#, 16#99#, 16#A3#, 16#F3#, 16#A4#, 16#DC#, 16#1E#,
-         16#EA#, 16#07#, 16#EC#, 16#AB#, 16#1C#, 16#1F#, 16#0B#, 16#14#,
-         16#54#, 16#CE#, 16#BF#, 16#47#, 16#53#, 16#61#, 16#0F#, 16#9C#];
+        [16#53#, 16#54#, 16#A1#, 16#68#, 16#4D#, 16#C1#, 16#B7#, 16#22#,
+         16#22#, 16#40#, 16#99#, 16#E7#, 16#72#, 16#48#, 16#75#, 16#0E#,
+         16#7C#, 16#A5#, 16#2F#, 16#10#, 16#AF#, 16#DF#, 16#65#, 16#7C#,
+         16#DD#, 16#7A#, 16#B9#, 16#92#, 16#2D#, 16#53#, 16#DB#, 16#66#];
       Param_Text : constant String :=
-        "(Secrets_Parameters grant => (Secret_Grant secret => ""llm-key"" holder => Secret_Holder.Llm_Service))";
+        "(Secrets_Parameters grant => (Secret_Grant secret => ""llm-key"" holder => Secret_Holder.Llm_Service"
+        & " target => ""api.anthropic.com:443"" protocol => Secret_Protocol.HTTP_API_Key)"
+        & " grant2_secret => """" grant2_holder => Secret_Holder.Login_Check"
+        & " grant2_target => """" grant2_proto => Secret_Protocol.SMTP_Auth_Plain"
+        & " grant3_secret => """" grant3_holder => Secret_Holder.Login_Check"
+        & " grant3_target => """" grant3_proto => Secret_Protocol.HTTP_Bearer)";
       Sec_Bytes  : PS.Bytes (1 .. PS.Maximum_Section_Bytes) := [others => 0];
       Sec_Len    : PS.Section_Length := 0;
       Sec_OK     : Boolean := False;
@@ -900,12 +852,10 @@ procedure Main is
       Log_Der    : HC.Derive_Result;
       Reg_Der    : HC.Derive_Result;
       FS_Der     : HC.Derive_Result;
-      TLS_Der    : HC.Derive_Result;
       TPM_Der    : HC.Derive_Result;
       HW_Der     : HC.Derive_Result;
-      Words      : HC.Bootstrap_Words (1 .. 6) := [others => Capability_ABI.No_Handle];
+      Words      : HC.Bootstrap_Words (1 .. 5) := [others => Capability_ABI.No_Handle];
       Word_Cnt   : Natural := 3;
-      TLS_Slot   : Natural := 0;
       TPM_Slot   : Natural := 0;
       HW_Slot    : Natural := 0;
       T          : ST.Table := ST.Empty_Table;
@@ -947,16 +897,6 @@ procedure Main is
       Words (1) := Log_Der.Word;
       Words (2) := Reg_Der.Word;
       Words (3) := FS_Der.Word;
-      if Valid (Egress_Sink_Ep) then
-         TLS_Der := HC.Derive_Handle
-           (Badged (Egress_Sink_Ep, Read_Write_No_Grant, SEP.Secret_Egress_Tag));
-         if not TLS_Der.Derived then
-            return False;
-         end if;
-         Word_Cnt := Word_Cnt + 1;
-         Words (Word_Cnt) := TLS_Der.Word;
-         TLS_Slot := Word_Cnt;
-      end if;
       if Valid (TPM_Ep) then
          TPM_Der := HC.Derive_Handle
            (Badged (TPM_Ep, Read_Write_No_Grant, TPM_P.TPM_Vault_Tag));
@@ -984,7 +924,7 @@ procedure Main is
          return False;
       end if;
 
-      T.Count := 9;
+      T.Count := 8;
       T.Entries (1) :=
         (Label => ST.To_Name (ST.Self_Text), Kind => ST.Endpoint,
          Requirement => ST.Required, State => ST.Granted,
@@ -1010,16 +950,11 @@ procedure Main is
          Requirement => ST.Optional, State => ST.Granted,
          Handle => Bootstrap_ABI.Pending_Word (3));
       T.Entries (7) :=
-        (Label => ST.To_Name ("tls"), Kind => ST.Endpoint,
-         Requirement => ST.Optional,
-         State => (if TLS_Slot /= 0 then ST.Granted else ST.Absent),
-         Handle => (if TLS_Slot /= 0 then Bootstrap_ABI.Pending_Word (Unsigned_64 (TLS_Slot)) else 0));
-      T.Entries (8) :=
         (Label => ST.To_Name ("tpm"), Kind => ST.Endpoint,
          Requirement => ST.Optional,
          State => (if TPM_Slot /= 0 then ST.Granted else ST.Absent),
          Handle => (if TPM_Slot /= 0 then Bootstrap_ABI.Pending_Word (Unsigned_64 (TPM_Slot)) else 0));
-      T.Entries (9) :=
+      T.Entries (8) :=
         (Label => ST.To_Name ("hwkey"), Kind => ST.Endpoint,
          Requirement => ST.Optional,
          State => (if HW_Slot /= 0 then ST.Granted else ST.Absent),
@@ -1127,11 +1062,14 @@ procedure Main is
    end Send_Worker_Endpoint;
 
    function Spawn_Worker
-     (Name          : String;
-      Target_Domain : DI.Domain_Identity;
-      Pkg_ID        : String     := "";
-      Sec_Rights    : Unsigned_8 := SP.Right_Read or SP.Right_Write_Only;
-      Sec_Pattern   : String     := "*") return Worker_Info is
+     (Name              : String;
+      Target_Domain     : DI.Domain_Identity;
+      Pkg_ID            : String            := "";
+      Sec_Rights        : Unsigned_8        := SP.Right_Read or SP.Right_Write_Only;
+      Sec_Pattern       : String            := "*";
+      Sec_Tag           : Unsigned_64       := 0;
+      Helper_Proto_Mask : LHP.Protocol_Mask := 0;
+      Scope_Proto_Mask  : LHP.Protocol_Mask := 0) return Worker_Info is
       Result    : Worker_Info;
       SR        : HC.Spawn_Result;
       Child     : HC.Spawned_Child;
@@ -1199,7 +1137,9 @@ procedure Main is
            (if Pkg_ID'Length > 0 then Pkg_ID else "com.cubit.test." & Name);
       begin
          if not Sec_Set_Process_Identity
-                  (Child.Child, Target_Domain, Effective_Pkg, Sec_Rights, Sec_Pattern)
+                  (Child.Child, Target_Domain, Effective_Pkg, Sec_Rights, Sec_Pattern,
+                   Helper_Proto_Mask => Helper_Proto_Mask,
+                   Scope_Proto_Mask  => Scope_Proto_Mask)
          then
             return Result;
          end if;
@@ -1242,7 +1182,11 @@ procedure Main is
       if not OK_Step then
          return Result;
       end if;
-      Send_Worker_Endpoint (Result, 4, Copy (Secrets_Ep, Read_Write_No_Grant), OK_Step);
+      if Sec_Tag /= 0 then
+         Send_Worker_Endpoint (Result, 4, Badged (Secrets_Ep, Read_Write_No_Grant, Sec_Tag), OK_Step);
+      else
+         Send_Worker_Endpoint (Result, 4, Copy (Secrets_Ep, Read_Write_No_Grant), OK_Step);
+      end if;
       if not OK_Step then
          return Result;
       end if;
@@ -1453,8 +1397,8 @@ procedure Main is
    function W_Sec_Pin_Two_Targets
      (W     : Worker_Info;
       Name  : String;
-      Role1 : Unsigned_32; Peer1 : String; Port1 : Unsigned_16;
-      Role2 : Unsigned_32; Peer2 : String; Port2 : Unsigned_16;
+      Role1 : Unsigned_32; Peer1 : String; Port1 : Unsigned_16; Mask1 : LHP.Protocol_Mask;
+      Role2 : Unsigned_32; Peer2 : String; Port2 : Unsigned_16; Mask2 : LHP.Protocol_Mask;
       Tier  : Unsigned_64 := SP.Tier_Domain) return Boolean
    is
       Buf  : array (0 .. 4_095) of Unsigned_8 with Import, Address => IO_Buf.Base;
@@ -1463,7 +1407,9 @@ procedure Main is
       Msg  : M.Message := M.NULL_MESSAGE;
       Tag  : M.MessageTag;
 
-      procedure Put_Target (Slot : Natural; R : Unsigned_32; P : String; Prt : Unsigned_16) is
+      procedure Put_Target
+        (Slot : Natural; R : Unsigned_32; P : String; Prt : Unsigned_16; Mk : LHP.Protocol_Mask)
+      is
          Base : constant Natural := SP.Target_List_Name_Bytes + Slot * SP.Target_Wire_Entry_Bytes;
       begin
          Buf (Base)     := Unsigned_8 (R and 16#FF#);
@@ -1473,7 +1419,7 @@ procedure Main is
          Buf (Base + 4) := Unsigned_8 (Prt and 16#FF#);
          Buf (Base + 5) := Unsigned_8 (Shift_Right (Prt, 8) and 16#FF#);
          Buf (Base + 6) := Unsigned_8 (P'Length);
-         Buf (Base + 7) := 0;
+         Buf (Base + 7) := Unsigned_8 (Mk);
          for I in 0 .. P'Length - 1 loop
             Buf (Base + 8 + I) := Unsigned_8 (Character'Pos (P (P'First + I)));
          end loop;
@@ -1483,8 +1429,8 @@ procedure Main is
       for I in 0 .. Name'Length - 1 loop
          Buf (I) := Unsigned_8 (Character'Pos (Name (Name'First + I)));
       end loop;
-      Put_Target (0, Role1, Peer1, Port1);
-      Put_Target (1, Role2, Peer2, Port2);
+      Put_Target (0, Role1, Peer1, Port1, Mask1);
+      Put_Target (1, Role2, Peer2, Port2, Mask2);
       Msg.tag := (label => Cmd_Sec_Set_Targets, length => 4, protocol => 0, ipc => <>, reserved => 0);
       Msg.words := [Tier, Unsigned_64 (Name'Length), 2, Need];
       Tag := CuBit.Memory_Loans.Call_Lending
@@ -1499,6 +1445,7 @@ procedure Main is
       Role : Unsigned_32;
       Peer : String;
       Port : Unsigned_16;
+      Mask : LHP.Protocol_Mask := LHP.Proto_Bit_IMAP_Login;
       Tier : Unsigned_64 := SP.Tier_Domain) return Boolean
    is
       Buf  : array (0 .. 4_095) of Unsigned_8 with Import, Address => IO_Buf.Base;
@@ -1519,7 +1466,7 @@ procedure Main is
       Buf (Base + 4) := Unsigned_8 (Port and 16#FF#);
       Buf (Base + 5) := Unsigned_8 (Shift_Right (Port, 8) and 16#FF#);
       Buf (Base + 6) := Unsigned_8 (Peer'Length);
-      Buf (Base + 7) := 0;
+      Buf (Base + 7) := Unsigned_8 (Mask);
       for I in 0 .. Peer'Length - 1 loop
          Buf (Base + 8 + I) := Unsigned_8 (Character'Pos (Peer (Peer'First + I)));
       end loop;
@@ -1531,96 +1478,92 @@ procedure Main is
         and then Msg.words (0) = Unsigned_64 (SP.Reply_OK);
    end W_Sec_Set_Target;
 
-   procedure W_Sec_Delegate
-     (W            : Worker_Info;
-      Name         : String;
-      Peer         : String;
-      Port         : Unsigned_16;
-      Chan_ID      : Unsigned_64;
-      Mode         : SEP.Framing_Mode;
-      Prefix       : String;
-      Inner_Prefix : String;
-      Suffix       : String;
-      Reply_Lbl    : out Unsigned_64;
-      Reply_W0     : out Unsigned_64;
-      Tier         : Unsigned_64 := SP.Tier_Domain;
-      Role         : Unsigned_64 := TP.Service_Role)
+   procedure W_Sec_Login_Fetch
+     (W          : Worker_Info;
+      Owner_PID  : M.Process_ID;
+      Name       : String;
+      Peer       : String;
+      Port       : Unsigned_16;
+      Proto      : LHP.Login_Protocol;
+      Attest_Key : Login_Loan_Attestation.Attest_Key;
+      Nonce_Seq  : Unsigned_64;
+      Reply_Lbl  : out Unsigned_64;
+      Reply_W0   : out Unsigned_64;
+      Secret_Out : out String;
+      Secret_Len : out Natural;
+      Tier       : Unsigned_64 := SP.Tier_Domain;
+      Tamper_MAC : Boolean     := False)
    is
-      Buf : array (0 .. 4_095) of Unsigned_8 with Import, Address => IO_Buf.Base;
-      PL  : constant Unsigned_16 := Unsigned_16 (Prefix'Length);
-      IL  : constant Unsigned_16 := Unsigned_16 (Inner_Prefix'Length);
-      Msg : M.Message := M.NULL_MESSAGE;
-      Tag : M.MessageTag;
+      Buf      : array (0 .. 4_095) of Unsigned_8 with Import, Address => IO_Buf.Base;
+      Msg      : M.Message := M.NULL_MESSAGE;
+      Tag      : M.MessageTag;
+      Chan_ID  : constant Unsigned_64 := 16#C000_0000_0000_0000# or Nonce_Seq;
+      DL_Ms    : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + 10_000;
+      Nonce    : Login_Loan_Attestation.Attest_Nonce := [others => 0];
+      MAC      : Login_Loan_Attestation.Attest_MAC   := Login_Loan_Attestation.Zero_MAC;
    begin
       Reply_Lbl := 0; Reply_W0 := 0;
+      Secret_Out := [others => ' ']; Secret_Len := 0;
+      for I in 0 .. 7 loop
+         Nonce (SPARKNaCl.N32 (I)) :=
+           SPARKNaCl.Byte (Shift_Right (Nonce_Seq, I * 8) and 16#FF#);
+      end loop;
+      Nonce (15) := 16#A5#;
+      Login_Loan_Attestation.Compute_Ticket_MAC
+        (Key         => Attest_Key,
+         Helper_PID  => M.To_Word (W.PID),
+         Owner_PID   => M.To_Word (Owner_PID),
+         Channel_ID  => Chan_ID,
+         Port        => Port,
+         Deadline_Ms => DL_Ms,
+         Nonce       => Nonce,
+         Peer        => Peer,
+         MAC         => MAC);
+      if Tamper_MAC then
+         MAC (0) := MAC (0) xor 16#FF#;
+      end if;
+
       Buf := [others => 0];
-      Buf (0) := Unsigned_8 (Port and 16#FF#);
-      Buf (1) := Unsigned_8 (Shift_Right (Port, 8) and 16#FF#);
-      Buf (2) := Unsigned_8 (SEP.Framing_Mode'Enum_Rep (Mode));
-      Buf (3) := Unsigned_8 (Name'Length);
-      Buf (4) := Unsigned_8 (Peer'Length);
-      Buf (5) := Unsigned_8 (Suffix'Length);
-      Buf (6) := Unsigned_8 (PL and 16#FF#);
-      Buf (7) := Unsigned_8 (Shift_Right (PL, 8) and 16#FF#);
-      Buf (8) := Unsigned_8 (IL and 16#FF#);
-      Buf (9) := Unsigned_8 (Shift_Right (IL, 8) and 16#FF#);
+      Buf (LHP.Fetch_Off_Name_Len) := Unsigned_8 (Name'Length);
+      Buf (LHP.Fetch_Off_Peer_Len) := Unsigned_8 (Peer'Length);
       for I in 0 .. Name'Length - 1 loop
-         Buf (SP.Del_Off_Name + I) := Unsigned_8 (Character'Pos (Name (Name'First + I)));
+         Buf (LHP.Fetch_Off_Name + I) := Unsigned_8 (Character'Pos (Name (Name'First + I)));
       end loop;
       for I in 0 .. Peer'Length - 1 loop
-         Buf (SP.Del_Off_Peer + I) := Unsigned_8 (Character'Pos (Peer (Peer'First + I)));
+         Buf (LHP.Fetch_Off_Peer + I) := Unsigned_8 (Character'Pos (Peer (Peer'First + I)));
       end loop;
-      for I in 0 .. Prefix'Length - 1 loop
-         Buf (SP.Del_Off_Prefix + I) := Unsigned_8 (Character'Pos (Prefix (Prefix'First + I)));
+      for I in 0 .. 7 loop
+         Buf (LHP.Fetch_Off_Channel_ID + I) := Unsigned_8 (Shift_Right (Chan_ID, I * 8) and 16#FF#);
+         Buf (LHP.Fetch_Off_Deadline + I)   := Unsigned_8 (Shift_Right (DL_Ms, I * 8) and 16#FF#);
       end loop;
-      for I in 0 .. Inner_Prefix'Length - 1 loop
-         Buf (SP.Del_Off_Inner_Prefix + I) := Unsigned_8 (Character'Pos (Inner_Prefix (Inner_Prefix'First + I)));
+      for I in 0 .. LHP.Attest_Nonce_Bytes - 1 loop
+         Buf (LHP.Fetch_Off_Nonce + I) := Unsigned_8 (Nonce (SPARKNaCl.N32 (I)));
       end loop;
-      for I in 0 .. Suffix'Length - 1 loop
-         Buf (SP.Del_Off_Suffix + I) := Unsigned_8 (Character'Pos (Suffix (Suffix'First + I)));
+      for I in 0 .. LHP.Attest_MAC_Bytes - 1 loop
+         Buf (LHP.Fetch_Off_MAC + I) := Unsigned_8 (MAC (SPARKNaCl.N32 (I)));
       end loop;
-      Msg.tag := (label => Cmd_Sec_Delegate, length => 4, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [Tier, Role, Chan_ID, Unsigned_64 (SP.Delegate_Request_Bytes)];
+      Msg.tag := (label => Cmd_Sec_Login_Fetch, length => 4, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words :=
+        [Tier, M.To_Word (Owner_PID), Unsigned_64 (Port),
+         Unsigned_64 (LHP.Login_Protocol'Enum_Rep (Proto))];
       Tag := CuBit.Memory_Loans.Call_Lending
-        (W.Mailbox, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (4_000));
+        (W.Mailbox, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (4_000));
       if M.Ending_Of (Tag) = M.Call_Answered then
          Reply_Lbl := Msg.words (0);
          Reply_W0  := Msg.words (1);
+         if Reply_Lbl = Unsigned_64 (SP.Reply_OK) and then Reply_W0 in 1 .. 256 then
+            declare
+               N : constant Natural := Natural'Min (Natural (Reply_W0), Secret_Out'Length);
+            begin
+               Secret_Len := N;
+               for I in 0 .. N - 1 loop
+                  Secret_Out (Secret_Out'First + I) :=
+                    Character'Val (Buf (LHP.Fetch_Reply_Off_Secret + I));
+               end loop;
+            end;
+         end if;
       end if;
-   end W_Sec_Delegate;
-
-   procedure Sink_Inspect
-     (Last_Chan  : out Unsigned_64;
-      Last_PID   : out Unsigned_64;
-      Call_Count : out Unsigned_64;
-      Secret_Out : out String;
-      Secret_Len : out Natural)
-   is
-      Buf : array (0 .. 4_095) of Unsigned_8 with Import, Address => IO_Buf.Base;
-      Msg : M.Message := M.NULL_MESSAGE;
-      Tag : M.MessageTag;
-   begin
-      Last_Chan := 0; Last_PID := 0; Call_Count := 0;
-      Secret_Out := [others => ' ']; Secret_Len := 0;
-      Buf := [others => 0];
-      Msg.tag := (label => Cmd_Sink_Inspect, length => 0, protocol => 0, ipc => <>, reserved => 0);
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (Egress_Sink_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
-      if M.Ending_Of (Tag) = M.Call_Answered then
-         Last_Chan  := Msg.words (0);
-         Last_PID   := Msg.words (1);
-         Call_Count := Msg.words (2);
-         declare
-            SL : constant Natural := Natural (Unsigned_16 (Buf (8)) or Shift_Left (Unsigned_16 (Buf (9)), 8));
-            N  : constant Natural := Natural'Min (SL, Secret_Out'Length);
-         begin
-            Secret_Len := N;
-            for I in 0 .. N - 1 loop
-               Secret_Out (Secret_Out'First + I) := Character'Val (Buf (SEP.Off_Secret + I));
-            end loop;
-         end;
-      end if;
-   end Sink_Inspect;
+   end W_Sec_Login_Fetch;
 
    ---------------------------------------------------------------------------
    --  Main test sequence
@@ -1682,8 +1625,6 @@ begin
           "Slice C: Spawn live hwkey.svc in System_Domain (role 54)");
    Check (Load_ELF ("/secrets.svc", Secrets_Storage, Secrets_Size),
           "Load secrets.svc from filesystem");
-   Check (Spawn_Egress_Sink,
-          "SEC-029.2: Spawn System-domain Secret_Egress_Tag sink worker");
    Check (Spawn_Secrets_Service,
           "Spawn live secrets.svc and mark as kernel Broker_Endpoint");
 
@@ -1997,7 +1938,10 @@ begin
                 Local_Present => False),
              "Multi-root: install independent Alice (Hardware_Key) and Agent (Unattended) claims");
 
-      Alice_W := Spawn_Worker ("alice-worker", Alice_Dom.Domain);
+      Alice_W := Spawn_Worker
+        ("alice-worker", Alice_Dom.Domain,
+         Sec_Rights => SP.Right_Read or SP.Right_Write_Only or SP.Right_Admin,
+         Sec_Tag    => SP.Secrets_Admin_Tag);
       Agent_W := Spawn_Worker ("agent-worker", Agent_Dom.Domain);
       Check (Alice_W.OK and then Agent_W.OK,
              "Multi-root: spawn simultaneous Alice and Agent workers");
@@ -2334,81 +2278,191 @@ begin
                      Check (D_OK and then D_Len = 16 and then D_Buf (1 .. 16) = "imap-secret-2026",
                             "SEC-029.1: Persisted package-bound secret survives re-attach + unlock");
 
-                     --  SEC-029.2 live 4-CPU KVM push-only transport-agnostic egress tests!
+                     --  SEC-029.7 live 4-CPU KVM Login Helper + Admin-only target pinning tests!
                      declare
-                        CRLF       : constant String := ASCII.CR & ASCII.LF;
-                        Mail_Egr   : Worker_Info;
+                        Alice_Admin : Worker_Info;
+                        Mail_Egr    : Worker_Info;
+                        Login_Hlp   : Worker_Info;
                         E_Lbl, E_W0 : Unsigned_64;
-                        S_Chan, S_PID, S_Cnt : Unsigned_64;
-                        S_Sec      : String (1 .. 64);
-                        S_SLen     : Natural;
+                        S_Sec       : String (1 .. 64);
+                        S_SLen      : Natural;
                      begin
-                        Check (W_Sec_Pin_Two_Targets
+                        --  Non-admin Write_Only app MUST be REFUSED self-repinning targets!
+                        Check (not W_Sec_Pin_Two_Targets
                                  (Mail_W2, "mail/acc-1",
-                                  Unsigned_32 (TP.Service_Role), "imap.fastmail.com", 993,
-                                  Unsigned_32 (TP.Service_Role), "smtp.fastmail.com", 465),
-                               "SEC-029.2: Pin IMAP (993) and SMTP (465) egress targets on mail/acc-1");
+                                  Unsigned_32 (TP.Service_Role), "evil.example.com", 993, LHP.Proto_Bit_IMAP_Login,
+                                  Unsigned_32 (TP.Service_Role), "smtp.fastmail.com", 465, LHP.Proto_Bit_SMTP_Auth_Plain),
+                               "SEC-029.7: Non-admin Write_Only app REFUSED self-repinning egress targets");
 
-                        --  Spawn real mail.app-profile worker holding STRICTLY Delegate_Egress
-                        --  on mail/acc-* (ZERO Read, ZERO Write_Only).
-                        Mail_Egr := Spawn_Worker
-                          ("mail-egress", Alice_Dom.Domain,
-                           Pkg_ID      => "com.cubit-os.mail",
-                           Sec_Rights  => SP.Right_Delegate_Egress,
-                           Sec_Pattern => "mail/acc-*");
-                        Check (Mail_Egr.OK,
-                               "SEC-029.2: Spawn Delegate_Egress-only mail.app worker (zero Read/Write)");
-                        if Mail_Egr.OK then
-                           W_Sec_Use (Mail_Egr, "mail/acc-1", D_OK, D_Buf, D_Len, Tier => SP.Tier_Domain);
-                           Check (not D_OK,
-                                  "SEC-029.2: Delegate_Egress-only mail.app REFUSED plaintext Use");
+                        --  Trusted Secrets Admin (Secrets_Admin_Tag + Right_Admin) pins IMAP & SMTP with protocol masks!
+                        Alice_Admin := Spawn_Worker
+                          ("alice-sec-admin", Alice_Dom.Domain,
+                           Pkg_ID      => "com.cubit.secrets-app",
+                           Sec_Rights  => SP.Right_Admin or SP.Right_Write_Only,
+                           Sec_Pattern => "*",
+                           Sec_Tag     => SP.Secrets_Admin_Tag);
+                        Check (Alice_Admin.OK
+                               and then W_Sec_Pin_Two_Targets
+                                 (Alice_Admin, "mail/acc-1",
+                                  Unsigned_32 (TP.Service_Role), "imap.fastmail.com", 993, LHP.Proto_Bit_IMAP_Login,
+                                  Unsigned_32 (TP.Service_Role), "smtp.fastmail.com", 465, LHP.Proto_Bit_SMTP_Auth_Plain),
+                               "SEC-029.7: Admin pins IMAP (993/IMAP_Login) and SMTP (465/SMTP_Auth_Plain) targets");
 
-                           Check (not W_Sec_Pin_Two_Targets
-                                    (Mail_Egr, "mail/acc-1",
-                                     Unsigned_32 (TP.Service_Role), "evil.example.com", 993,
-                                     Unsigned_32 (TP.Service_Role), "smtp.fastmail.com", 465),
-                                  "SEC-029.2: Delegate_Egress-only mail.app REFUSED widening pinned targets");
+                        --  SEC-029.7 C1: Fetch live per-boot FIPS DRBG Login
+                        --  Attestation Key via Policy_Tag (unbadged REFUSED!).
+                        declare
+                           Attest_Key  : Login_Loan_Attestation.Attest_Key :=
+                             Login_Loan_Attestation.Zero_Key;
+                           Exp_Msg     : M.Message := M.NULL_MESSAGE;
+                           Exp_Tag     : M.MessageTag;
+                           Narrow_Hlp  : Worker_Info;
+                           RL_T, R0_T, R1_T, R3_T : Unsigned_64 := 0;
+                           Page_K      : array (0 .. LHP.Attest_Key_Bytes - 1) of Unsigned_8
+                             with Import, Address => IO_Buf.Base;
+                        begin
+                           Exp_Msg.tag :=
+                             (label => SP.Export_Login_Attestation_Key_Operation,
+                              length => 0, protocol => 0, ipc => <>, reserved => 0);
+                           Exp_Tag := CuBit.Memory_Loans.Call_Lending
+                             (Secrets_Ep, Exp_Msg, IO_Buf, Writable => True,
+                              Deadline => Deadline_Ms (3_000));
+                           Check (M.Ending_Of (Exp_Tag) = M.Call_Answered
+                                  and then Exp_Tag.label = SP.Reply_Error,
+                                  "SEC-029.7 C1: Untagged caller REFUSED Export_Login_Attestation_Key");
 
-                           W_Sec_Delegate
-                             (Mail_Egr, "mail/acc-1", "evil.example.com", 993, 1,
-                              SEP.Template_IMAP_Login, "A001", "alice", CRLF, E_Lbl, E_W0);
-                           Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
-                                  and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
-                                  "SEC-029.2: Delegate_Egress to unpinned evil.example.com REFUSED");
+                           Exp_Msg := M.NULL_MESSAGE;
+                           Exp_Msg.tag :=
+                             (label => SP.Export_Login_Attestation_Key_Operation,
+                              length => 0, protocol => 0, ipc => <>, reserved => 0);
+                           Exp_Tag := CuBit.Memory_Loans.Call_Lending
+                             (Secrets_Policy_Ep, Exp_Msg, IO_Buf, Writable => True,
+                              Deadline => Deadline_Ms (3_000));
+                           Check (M.Ending_Of (Exp_Tag) = M.Call_Answered
+                                  and then Exp_Tag.label = SP.Reply_OK,
+                                  "SEC-029.7 C1: Policy_Tag exports 256-bit FIPS Login Attestation Key");
+                           for I in 0 .. LHP.Attest_Key_Bytes - 1 loop
+                              Attest_Key (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Page_K (I));
+                           end loop;
 
-                           W_Sec_Delegate
-                             (Mail_Egr, "mail/acc-1", "imap.fastmail.com", 993, 1,
-                              SEP.Template_IMAP_Login, "A001", "alice", CRLF, E_Lbl, E_W0);
-                           Sink_Inspect (S_Chan, S_PID, S_Cnt, S_Sec, S_SLen);
-                           Check (E_Lbl = Unsigned_64 (SP.Reply_OK)
-                                  and then S_Chan = 1
-                                  and then S_PID = M.To_Word (Mail_Egr.PID)
-                                  and then S_Cnt = 1
-                                  and then S_SLen = 16
-                                  and then S_Sec (1 .. 16) = "imap-secret-2026",
-                                  "SEC-029.2: Pinned IMAP Delegate_Egress pushes directly to Secret_Egress_Tag sink");
+                           --  Spawn real mail.app-profile worker holding STRICTLY Scope.Login_Helper
+                           --  on mail/acc-* for [IMAP_Login, SMTP_Auth_Plain] (ZERO Read, ZERO Write_Only)
+                           --  and two badged Login Helpers:
+                           --    - Login_Hlp: authorized for IMAP_Login + SMTP_Auth_Plain
+                           --    - Narrow_Hlp: authorized for IMAP_Login ONLY (tests C2!)
+                           Mail_Egr := Spawn_Worker
+                             ("mail-egress", Alice_Dom.Domain,
+                              Pkg_ID           => "com.cubit-os.mail",
+                              Sec_Rights       => SP.Right_Login_Helper,
+                              Sec_Pattern      => "mail/acc-*",
+                              Scope_Proto_Mask => LHP."or" (LHP.Proto_Bit_IMAP_Login, LHP.Proto_Bit_SMTP_Auth_Plain));
+                           Login_Hlp := Spawn_Worker
+                             ("mail-login-hlp", Alice_Dom.Domain,
+                              Pkg_ID            => "com.cubit-os.login-helper.mail",
+                              Sec_Rights        => 0,
+                              Sec_Pattern       => "",
+                              Sec_Tag           => LHP.Secrets_Login_Helper_Tag,
+                              Helper_Proto_Mask => LHP."or" (LHP.Proto_Bit_IMAP_Login, LHP.Proto_Bit_SMTP_Auth_Plain));
+                           Narrow_Hlp := Spawn_Worker
+                             ("imap-only-hlp", Alice_Dom.Domain,
+                              Pkg_ID            => "com.cubit-os.login-helper.imap",
+                              Sec_Rights        => 0,
+                              Sec_Pattern       => "",
+                              Sec_Tag           => LHP.Secrets_Login_Helper_Tag,
+                              Helper_Proto_Mask => LHP.Proto_Bit_IMAP_Login);
+                           Check (Mail_Egr.OK and then Login_Hlp.OK and then Narrow_Hlp.OK,
+                                  "SEC-029.7: Spawn Login_Helper-only mail.app and badged Login Helpers");
+                           if Mail_Egr.OK and then Login_Hlp.OK and then Narrow_Hlp.OK then
+                              W_Sec_Use (Mail_Egr, "mail/acc-1", D_OK, D_Buf, D_Len, Tier => SP.Tier_Domain);
+                              Check (not D_OK,
+                                     "SEC-029.7: Login_Helper-only mail.app REFUSED plaintext Use");
 
-                           W_Sec_Delegate
-                             (Mail_Egr, "mail/acc-1", "smtp.fastmail.com", 465, 2,
-                              SEP.Template_SMTP_Auth_Plain, "", "alice",
-                              CRLF, E_Lbl, E_W0);
-                           Sink_Inspect (S_Chan, S_PID, S_Cnt, S_Sec, S_SLen);
-                           Check (E_Lbl = Unsigned_64 (SP.Reply_OK)
-                                  and then S_Chan = 2
-                                  and then S_PID = M.To_Word (Mail_Egr.PID)
-                                  and then S_Cnt = 2
-                                  and then S_SLen = 16
-                                  and then S_Sec (1 .. 16) = "imap-secret-2026",
-                                  "SEC-029.2: Pinned SMTP Base64 Delegate_Egress pushes directly to sink");
+                              --  SEC-029.7 C3: Non-admin app & Login Helper REFUSED Lock_Vault & Enroll_Slot!
+                              W_Sec_Vault_Op (Mail_Egr, SP.Lock_Vault_Operation, SP.Tier_Domain, 0, "", 0, RL_T, R0_T, R1_T, R3_T);
+                              Check (RL_T = Unsigned_64 (SP.Reply_Error)
+                                     and then R0_T = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7 C3: Non-admin app REFUSED Lock_Vault");
+                              W_Sec_Vault_Op (Login_Hlp, SP.Vault_Info_Operation, SP.Tier_Domain, 0, "", 0, RL_T, R0_T, R1_T, R3_T);
+                              Check (RL_T = Unsigned_64 (SP.Reply_Error)
+                                     and then R0_T = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7 C3: Secrets_Login_Helper_Tag REFUSED non-Fetch Vault_Info");
 
-                           --  One-shot burn replay check on channel 1
-                           W_Sec_Delegate
-                             (Mail_Egr, "mail/acc-1", "imap.fastmail.com", 993, 1,
-                              SEP.Template_IMAP_Login, "A001", "alice", CRLF, E_Lbl, E_W0);
-                           Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
-                                  and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Egress_Failed)),
-                                  "SEC-029.2: Replay on already-burned channel REFUSED with Egress_Failed");
-                        end if;
+                              --  Untagged mail.app calling Fetch_Secret_For_Login directly MUST be REFUSED!
+                              W_Sec_Login_Fetch
+                                (Mail_Egr, Mail_Egr.PID, "mail/acc-1", "imap.fastmail.com", 993,
+                                 LHP.IMAP_Login, Attest_Key, 1, E_Lbl, E_W0, S_Sec, S_SLen);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
+                                     and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7: Untagged app REFUSED Fetch_Secret_For_Login_Operation");
+
+                              --  SEC-029.7 C1: Forged HMAC-SHA384 attestation ticket MUST be REFUSED!
+                              W_Sec_Login_Fetch
+                                (Login_Hlp, Mail_Egr.PID, "mail/acc-1", "imap.fastmail.com", 993,
+                                 LHP.IMAP_Login, Attest_Key, 2, E_Lbl, E_W0, S_Sec, S_SLen,
+                                 Tamper_MAC => True);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
+                                     and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7 C1: Forged HMAC-SHA384 Loan Attestation Ticket REFUSED");
+
+                              --  SEC-029.7 M4: Fetch targeting Safe Deposit Box Tier_Vault REFUSED!
+                              W_Sec_Login_Fetch
+                                (Login_Hlp, Mail_Egr.PID, "mail/acc-1", "imap.fastmail.com", 993,
+                                 LHP.IMAP_Login, Attest_Key, 3, E_Lbl, E_W0, S_Sec, S_SLen,
+                                 Tier => SP.Tier_Vault);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
+                                     and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Tier_Denied)),
+                                     "SEC-029.7 M4: Login Helper REFUSED Tier_Vault Safe Deposit Box");
+
+                              --  Unpinned peer REFUSED!
+                              W_Sec_Login_Fetch
+                                (Login_Hlp, Mail_Egr.PID, "mail/acc-1", "evil.example.com", 993,
+                                 LHP.IMAP_Login, Attest_Key, 4, E_Lbl, E_W0, S_Sec, S_SLen);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
+                                     and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7: Login Helper REFUSED unpinned evil.example.com");
+
+                              --  Cross-protocol confusion (SMTP_Auth_Plain on IMAP-only 993 target) REFUSED!
+                              W_Sec_Login_Fetch
+                                (Login_Hlp, Mail_Egr.PID, "mail/acc-1", "imap.fastmail.com", 993,
+                                 LHP.SMTP_Auth_Plain, Attest_Key, 5, E_Lbl, E_W0, S_Sec, S_SLen);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
+                                     and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7: Cross-protocol SMTP_Auth_Plain on IMAP-pinned target REFUSED");
+
+                              --  SEC-029.7 C2: Narrow IMAP-only Login Helper REFUSED SMTP_Auth_Plain even with valid ticket!
+                              W_Sec_Login_Fetch
+                                (Narrow_Hlp, Mail_Egr.PID, "mail/acc-1", "smtp.fastmail.com", 465,
+                                 LHP.SMTP_Auth_Plain, Attest_Key, 6, E_Lbl, E_W0, S_Sec, S_SLen);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
+                                     and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7 C2: Narrow IMAP-only Login Helper REFUSED SMTP_Auth_Plain");
+
+                              --  Pinned IMAP Login Helper fetch with valid HMAC-SHA384 ticket SUCCEEDS!
+                              W_Sec_Login_Fetch
+                                (Login_Hlp, Mail_Egr.PID, "mail/acc-1", "imap.fastmail.com", 993,
+                                 LHP.IMAP_Login, Attest_Key, 7, E_Lbl, E_W0, S_Sec, S_SLen);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_OK)
+                                     and then S_SLen = 16
+                                     and then S_Sec (1 .. 16) = "imap-secret-2026",
+                                     "SEC-029.7: Badged Login Helper fetches pinned IMAP secret for mail.app");
+
+                              --  SEC-029.7 C1: Replaying exact same valid ticket (Nonce_Seq = 7) REFUSED!
+                              W_Sec_Login_Fetch
+                                (Login_Hlp, Mail_Egr.PID, "mail/acc-1", "imap.fastmail.com", 993,
+                                 LHP.IMAP_Login, Attest_Key, 7, E_Lbl, E_W0, S_Sec, S_SLen);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
+                                     and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7 C1: One-shot Loan Attestation Ticket replay REFUSED");
+
+                              --  Pinned SMTP Login Helper fetch with fresh ticket (Nonce_Seq = 8) SUCCEEDS!
+                              W_Sec_Login_Fetch
+                                (Login_Hlp, Mail_Egr.PID, "mail/acc-1", "smtp.fastmail.com", 465,
+                                 LHP.SMTP_Auth_Plain, Attest_Key, 8, E_Lbl, E_W0, S_Sec, S_SLen);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_OK)
+                                     and then S_SLen = 16
+                                     and then S_Sec (1 .. 16) = "imap-secret-2026",
+                                     "SEC-029.7: Badged Login Helper fetches pinned SMTP secret for mail.app");
+                           end if;
+                        end;
                      end;
                   end if;
                end if;
@@ -2485,6 +2539,7 @@ begin
             P (Base + 4) := Unsigned_8 (Unsigned_16 (993) and 16#FF#);
             P (Base + 5) := Unsigned_8 (Shift_Right (Unsigned_16 (993), 8));
             P (Base + 6) := Unsigned_8 (P_S'Length);
+            P (Base + 7) := Unsigned_8 (LHP.Proto_Bit_IMAP_Login);
             for I in 1 .. P_S'Length loop P (Base + 8 + I - 1) := Unsigned_8 (Character'Pos (P_S (I))); end loop;
             Msg := M.NULL_MESSAGE;
             Msg.tag := (label => SP.Store_For_App_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
@@ -3089,124 +3144,127 @@ begin
          ----------------------------------------------------------------------
          --  10. SEC-029.6: Live 4-CPU KVM Adversarial Attack Suite
          ----------------------------------------------------------------------
-         --  10a. Multi-CPU Concurrent TOCTOU Shared-Loan Mutation Attack!
+         --  10a. Multi-CPU Concurrent TOCTOU Shared-Loan Mutation Attack against Login Fetch!
          declare
-            TOCTOU_OK : Boolean := False;
-            Acc_N, Ref_N, Flips_N, Tot_N : Unsigned_64 := 0;
-            Bad_Sink  : Unsigned_64 := 1;
-            Msg_T     : M.Message := M.NULL_MESSAGE;
-            Tag_T     : M.MessageTag;
+            Work_Admin : Worker_Info;
+            Work_Hlp   : Worker_Info;
+            TOCTOU_OK  : Boolean := False;
+            Acc_N, Bad_N, Flips_N, Tot_N : Unsigned_64 := 0;
+            Msg_T      : M.Message := M.NULL_MESSAGE;
+            Tag_T      : M.MessageTag;
          begin
-            --  Grant Work_W full Read+Write+Delegate_Egress, store mail/imap pinned
-            --  strictly to mail.example.com:993, then race 30 concurrent calls while
-            --  a second thread flips the lent page to evil.attacker.xy + CR/LF!
+            Work_Admin := Spawn_Worker
+              ("work-sec-admin", Work_Dom.Domain,
+               Pkg_ID      => "com.cubit.secrets-app",
+               Sec_Rights  => SP.Right_Admin or SP.Right_Write_Only,
+               Sec_Pattern => "*",
+               Sec_Tag     => SP.Secrets_Admin_Tag);
+            Work_Hlp := Spawn_Worker
+              ("work-login-hlp", Work_Dom.Domain,
+               Pkg_ID            => "com.cubit-os.login-helper.mail",
+               Sec_Rights        => 0,
+               Sec_Pattern       => "",
+               Sec_Tag           => LHP.Secrets_Login_Helper_Tag,
+               Helper_Proto_Mask => LHP.Proto_Bit_IMAP_Login);
+
             TOCTOU_OK :=
-              Sec_Set_Process_Identity
+              Work_Admin.OK and then Work_Hlp.OK
+              and then Sec_Set_Process_Identity
                 (Work_W.PID, Work_Dom.Domain, "com.cubit.test.work-worker",
-                 SP.Right_Read or SP.Right_Write_Only or SP.Right_Delegate_Egress, "*")
+                 SP.Right_Read or SP.Right_Write_Only or SP.Right_Login_Helper, "mail/*",
+                 Scope_Proto_Mask => LHP.Proto_Bit_IMAP_Login)
               and then W_Sec_Store (Work_W, "mail/imap", "toctou-secret-val")
               and then W_Sec_Set_Target
-                (Work_W, "mail/imap", Unsigned_32 (TP.Service_Role), "mail.example.com", 993);
+                (Work_Admin, "mail/imap", Unsigned_32 (TP.Service_Role),
+                 "mail.example.com", 993, LHP.Proto_Bit_IMAP_Login);
 
-            Msg_T.tag := (label => Cmd_TOCTOU_Attack, length => 3, protocol => 0, ipc => <>, reserved => 0);
-            Msg_T.words := [SP.Tier_Domain, 20, 30, 0];
-            Tag_T := IPC.Call (Work_W.Mailbox, Msg_T, Deadline_Ms (15_000));
-            if M.Ending_Of (Tag_T) = M.Call_Answered then
-               Tot_N   := Msg_T.words (0);
-               Acc_N   := Msg_T.words (1);
-               Ref_N   := Msg_T.words (2);
-               Flips_N := Msg_T.words (3);
+            if TOCTOU_OK then
+               Msg_T.tag := (label => Cmd_TOCTOU_Attack, length => 3, protocol => 0, ipc => <>, reserved => 0);
+               Msg_T.words := [SP.Tier_Domain, M.To_Word (Work_W.PID), 30, 0];
+               Tag_T := IPC.Call (Work_Hlp.Mailbox, Msg_T, Deadline_Ms (15_000));
+               if M.Ending_Of (Tag_T) = M.Call_Answered then
+                  Tot_N   := Msg_T.words (0);
+                  Acc_N   := Msg_T.words (1);
+                  Bad_N   := Msg_T.words (2);
+                  Flips_N := Msg_T.words (3);
+               end if;
             end if;
-            pragma Unreferenced (Acc_N, Ref_N);
+            pragma Unreferenced (Acc_N);
 
-            --  Inspect Egress_Sink: verify Sink_Bad_Count (words (3)) = 0!
-            Msg_T := M.NULL_MESSAGE;
-            Msg_T.tag := (label => Cmd_Sink_Inspect, length => 0, protocol => 0, ipc => <>, reserved => 0);
-            Tag_T := CuBit.Memory_Loans.Call_Lending
-              (Egress_Sink_Ep, Msg_T, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
-            if M.Ending_Of (Tag_T) = M.Call_Answered then
-               Bad_Sink := Msg_T.words (3);
-            end if;
-            Check (TOCTOU_OK and then Tot_N = 30 and then Flips_N > 0 and then Bad_Sink = 0,
-                   "SEC-029.6: Multi-CPU TOCTOU loan-mutation race (30 calls) leaks 0 unpinned/CRLF splices");
+            Check (TOCTOU_OK and then Tot_N = 30 and then Flips_N > 0 and then Bad_N = 0,
+                   "SEC-029.6: Multi-CPU TOCTOU Login_Fetch loan-mutation race (30 calls) leaks 0 unpinned/malformed fetches");
          end;
 
-         --  10b. Egress Protocol Injection (CRLF prefix, reserved header byte, suffix smuggling)
-         --       and direct untagged Write_Delegated_Secret_Operation against Egress_Sink!
+         --  10b. Malformed Fetch_Secret_For_Login (reserved byte, uppercase peer, invalid protocol, untagged caller)
          declare
             type Page_U8 is array (0 .. 4_095) of Unsigned_8;
-            Buf : Page_U8 with Import, Address => IO_Buf.Base;
-            Nm  : constant String := "mail/imap";
-            Pr  : constant String := "mail.example.com";
-            Pfx : constant String := "A001";
-            Usr : constant String := "user";
-            Sfx : constant String := ASCII.CR & ASCII.LF;
-            Msg_E : M.Message;
-            Tag_E : M.MessageTag;
-            CRLF_Refused, Res_Refused, Suf_Refused, Sink_Refused : Boolean := False;
+            Buf       : Page_U8 with Import, Address => IO_Buf.Base;
+            Sys_Hlp   : constant Endpoint :=
+              HC.Derive (Badged (Secrets_Ep, Read_Write_No_Grant, LHP.Secrets_Login_Helper_Tag));
+            Nm        : constant String := "mail/imap";
+            Pr        : constant String := "mail.example.com";
+            Own_PID   : constant M.Process_ID := M.Registered_Driver (M.DRIVER_PROCMGR);
+            Msg_E     : M.Message;
+            Tag_E     : M.MessageTag;
+            Res_Refused, Upper_Refused, Proto_Refused, Untagged_Refused : Boolean := False;
 
-            procedure Fill_Base_Del is
+            procedure Fill_Base_Fetch is
             begin
                Buf := [others => 0];
-               Buf (0) := 16#E1#; Buf (1) := 16#03#; --  993 LE
-               Buf (2) := 0; --  Template_IMAP_Login
-               Buf (3) := Unsigned_8 (Nm'Length);
-               Buf (4) := Unsigned_8 (Pr'Length);
-               Buf (5) := Unsigned_8 (Sfx'Length);
-               Buf (6) := Unsigned_8 (Pfx'Length); Buf (7) := 0;
-               Buf (8) := Unsigned_8 (Usr'Length); Buf (9) := 0;
-               for I in 1 .. Nm'Length loop Buf (SP.Del_Off_Name + I - 1) := Unsigned_8 (Character'Pos (Nm (I))); end loop;
-               for I in 1 .. Pr'Length loop Buf (SP.Del_Off_Peer + I - 1) := Unsigned_8 (Character'Pos (Pr (I))); end loop;
-               for I in 1 .. Pfx'Length loop Buf (SP.Del_Off_Prefix + I - 1) := Unsigned_8 (Character'Pos (Pfx (I))); end loop;
-               for I in 1 .. Usr'Length loop Buf (SP.Del_Off_Inner_Prefix + I - 1) := Unsigned_8 (Character'Pos (Usr (I))); end loop;
-               for I in 1 .. Sfx'Length loop Buf (SP.Del_Off_Suffix + I - 1) := Unsigned_8 (Character'Pos (Sfx (I))); end loop;
-            end Fill_Base_Del;
+               Buf (LHP.Fetch_Off_Name_Len) := Unsigned_8 (Nm'Length);
+               Buf (LHP.Fetch_Off_Peer_Len) := Unsigned_8 (Pr'Length);
+               for I in 1 .. Nm'Length loop Buf (LHP.Fetch_Off_Name + I - 1) := Unsigned_8 (Character'Pos (Nm (I))); end loop;
+               for I in 1 .. Pr'Length loop Buf (LHP.Fetch_Off_Peer + I - 1) := Unsigned_8 (Character'Pos (Pr (I))); end loop;
+            end Fill_Base_Fetch;
          begin
-            --  Register probe for Delegate_Egress on System tier to test codec rejections directly
-            Fill_Base_Del;
-            Buf (SP.Del_Off_Prefix + 2) := 13; --  Inject CR in prefix
+            --  Non-zero reserved byte
+            Fill_Base_Fetch;
+            Buf (LHP.Fetch_Off_Reserved + 2) := 1;
             Msg_E := M.NULL_MESSAGE;
-            Msg_E.tag := (label => SP.Delegate_Egress_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
-            Msg_E.words := [SP.Tier_System, TP.Service_Role, 60, Unsigned_64 (SP.Delegate_Request_Bytes)];
-            Tag_E := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg_E, IO_Buf, Writable => False, Deadline => Deadline_Ms (3_000));
-            CRLF_Refused := M.Ending_Of (Tag_E) = M.Call_Answered and then Tag_E.label = SP.Reply_Error
-              and then Msg_E.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Malformed_Request));
-
-            Fill_Base_Del;
-            Buf (12) := 1; --  Non-zero reserved byte
-            Msg_E := M.NULL_MESSAGE;
-            Msg_E.tag := (label => SP.Delegate_Egress_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
-            Msg_E.words := [SP.Tier_System, TP.Service_Role, 61, Unsigned_64 (SP.Delegate_Request_Bytes)];
-            Tag_E := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg_E, IO_Buf, Writable => False, Deadline => Deadline_Ms (3_000));
+            Msg_E.tag := (label => LHP.Fetch_Secret_For_Login_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg_E.words := [SP.Tier_System, M.To_Word (Own_PID) + 999, 993, 0];
+            Tag_E := CuBit.Memory_Loans.Call_Lending (Sys_Hlp, Msg_E, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
             Res_Refused := M.Ending_Of (Tag_E) = M.Call_Answered and then Tag_E.label = SP.Reply_Error
               and then Msg_E.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Malformed_Request));
 
-            Fill_Base_Del;
-            Buf (SP.Del_Off_Suffix) := Unsigned_8 (Character'Pos ('X')); --  Non-CRLF smuggling in suffix
+            --  Uppercase peer rejected by Valid_Peer
+            Fill_Base_Fetch;
+            Buf (LHP.Fetch_Off_Peer) := Unsigned_8 (Character'Pos ('M'));
             Msg_E := M.NULL_MESSAGE;
-            Msg_E.tag := (label => SP.Delegate_Egress_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
-            Msg_E.words := [SP.Tier_System, TP.Service_Role, 62, Unsigned_64 (SP.Delegate_Request_Bytes)];
-            Tag_E := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg_E, IO_Buf, Writable => False, Deadline => Deadline_Ms (3_000));
-            Suf_Refused := M.Ending_Of (Tag_E) = M.Call_Answered and then Tag_E.label = SP.Reply_Error
+            Msg_E.tag := (label => LHP.Fetch_Secret_For_Login_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg_E.words := [SP.Tier_System, M.To_Word (Own_PID) + 999, 993, 0];
+            Tag_E := CuBit.Memory_Loans.Call_Lending (Sys_Hlp, Msg_E, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+            Upper_Refused := M.Ending_Of (Tag_E) = M.Call_Answered and then Tag_E.label = SP.Reply_Error
               and then Msg_E.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Malformed_Request));
 
-            --  Direct untagged call to Egress_Sink_Ep (no Secret_Egress_Tag) MUST be refused!
+            --  Invalid Login_Protocol byte (99) rejected
+            Fill_Base_Fetch;
             Msg_E := M.NULL_MESSAGE;
-            Msg_E.tag := (label => SEP.Write_Delegated_Secret_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
-            Msg_E.words := [62, 1, Unsigned_64 (SEP.Wire_Total_Bytes), 0];
-            Tag_E := CuBit.Memory_Loans.Call_Lending (Egress_Sink_Ep, Msg_E, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
-            Sink_Refused := M.Ending_Of (Tag_E) = M.Call_Answered and then Tag_E.label = SEP.Reply_Error
-              and then Msg_E.words (0) = Unsigned_64 (SEP.Egress_Error'Enum_Rep (SEP.Err_Unauthorized));
+            Msg_E.tag := (label => LHP.Fetch_Secret_For_Login_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg_E.words := [SP.Tier_System, M.To_Word (Own_PID) + 999, 993, 99];
+            Tag_E := CuBit.Memory_Loans.Call_Lending (Sys_Hlp, Msg_E, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+            Proto_Refused := M.Ending_Of (Tag_E) = M.Call_Answered and then Tag_E.label = SP.Reply_Error
+              and then Msg_E.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Malformed_Request));
 
-            Check (CRLF_Refused and then Res_Refused and then Suf_Refused and then Sink_Refused,
-                   "SEC-029.6: Egress CRLF prefix, reserved-byte, suffix smuggling & untagged sink ALL refused");
+            --  Untagged caller (no Secrets_Login_Helper_Tag) rejected
+            Fill_Base_Fetch;
+            Msg_E := M.NULL_MESSAGE;
+            Msg_E.tag := (label => LHP.Fetch_Secret_For_Login_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg_E.words := [SP.Tier_System, M.To_Word (Own_PID) + 999, 993, 0];
+            Tag_E := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg_E, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+            Untagged_Refused := M.Ending_Of (Tag_E) = M.Call_Answered and then Tag_E.label = SP.Reply_Error
+              and then Msg_E.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted));
+
+            Check (Res_Refused and then Upper_Refused and then Proto_Refused and then Untagged_Refused,
+                   "SEC-029.7: Login_Fetch reserved byte, uppercase peer, bad protocol & untagged caller ALL refused");
          end;
 
          --  10c. Cross-App Spoofing inside SAME Trust Domain (com.evil.spoof vs work-worker)
          declare
             Evil_W : constant Worker_Info :=
               Spawn_Worker ("evil-spoof", Work_Dom.Domain, "com.evil.spoof",
-                            SP.Right_Read or SP.Right_Write_Only or SP.Right_Delegate_Egress, "*");
+                            SP.Right_Read or SP.Right_Write_Only or SP.Right_Login_Helper, "mail/*",
+                            Scope_Proto_Mask => LHP.Proto_Bit_IMAP_Login);
             E_OK   : Boolean := False;
             E_Buf  : String (1 .. 64);
             E_Len  : Natural := 0;
@@ -3572,7 +3630,6 @@ begin
          --        seamlessly preserves BOTH Op_Unseal_Secret AND Op_NV_Increment_Counter!
          --    (e) Unsigned Evil-Maid PCR-4 tamper REFUSES both Unseal & NV_Increment!
          declare
-            use type SPARKNaCl.N32;
             use type SPARKNaCl.Byte_Seq;
             TPM_V_Ep : constant Endpoint :=
               HC.Derive (Badged (TPM_Ep, Read_Write_No_Grant, TPM_P.TPM_Vault_Tag));
@@ -3786,18 +3843,29 @@ begin
             Check (Info_OK, "SEC-029.6 Wave 1: secrets.svc Info_Flag_IOMMU_Active matches kernel System_Facts.IOMMU_Active");
          end;
 
-         --  10k. Wave 4: Structured protocol-typed egress template REFUSES injected IMAP verb/space in tag
+         --  10k. SEC-029.7: Self-impersonation (Login Helper passes Owner_PID = itself) REFUSED!
          declare
+            Self_Hlp : constant Worker_Info := Spawn_Worker
+              ("self-impersonate-hlp", Work_Dom.Domain,
+               Pkg_ID            => "com.cubit-os.login-helper.mail",
+               Sec_Rights        => 0,
+               Sec_Pattern       => "",
+               Sec_Tag           => LHP.Secrets_Login_Helper_Tag,
+               Helper_Proto_Mask => LHP.Proto_Bit_IMAP_Login);
             Bad_Lbl, Bad_W0 : Unsigned_64 := 0;
+            Dummy_S : String (1 .. 64);
+            Dummy_L : Natural := 0;
          begin
-            W_Sec_Delegate
-              (W => Work_W, Name => "mail/imap", Peer => "imap.example.com", Port => 993,
-               Chan_ID => 77, Mode => SEP.Template_IMAP_Login,
-               Prefix => "A001 NOOP", Inner_Prefix => "alice@example.com",
-               Suffix => ASCII.CR & ASCII.LF, Reply_Lbl => Bad_Lbl, Reply_W0 => Bad_W0);
-            Check (Bad_Lbl = Unsigned_64 (SP.Reply_Error)
+            if Self_Hlp.OK then
+               W_Sec_Login_Fetch
+                 (Self_Hlp, Self_Hlp.PID, "mail/imap", "mail.example.com", 993,
+                  LHP.IMAP_Login, Login_Loan_Attestation.Zero_Key, 99,
+                  Bad_Lbl, Bad_W0, Dummy_S, Dummy_L);
+            end if;
+            Check (Self_Hlp.OK
+                   and then Bad_Lbl = Unsigned_64 (SP.Reply_Error)
                    and then Bad_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Malformed_Request)),
-                   "SEC-029.6 Wave 4: Structured Template_IMAP_Login REFUSES injected protocol verb/space in tag");
+                   "SEC-029.7: Login Helper self-impersonation (Owner_PID = Helper_PID) REFUSED");
          end;
       end;
    end if;

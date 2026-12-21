@@ -139,9 +139,10 @@ package CCL.Manifests.Model with SPARK_Mode => On is
    type Zone_Isolation_Kind is (No_Isolation, Shielded_Web, Shielded_Offline);
    for Zone_Isolation_Kind use (No_Isolation => 0, Shielded_Web => 1, Shielded_Offline => 2);
    type Scope is record
-      Domain : Access_Domain := Filesystem_Domain;
-      Path : Metadata_Text;
-      Rights : Access_Rights := [others => False];
+      Domain     : Access_Domain := Filesystem_Domain;
+      Path       : Metadata_Text;
+      Rights     : Access_Rights := [others => False];
+      Proto_Mask : Unsigned_8 := 0;
    end record;
    type Scope_Array is array (Positive range 1 .. MAX_SCOPES) of Scope;
 

@@ -19,6 +19,11 @@ is
       or Shift_Left (Unsigned_32 (Buf (Pos + 3)), 24))
    with Pre => Buf'Last >= 3 and then Pos >= Buf'First and then Pos <= Buf'Last - 3;
 
+   function Get_U64_LE (Buf : Byte_Seq; Pos : N32) return Unsigned_64 is
+     (Unsigned_64 (Get_U32_LE (Buf, Pos))
+      or Shift_Left (Unsigned_64 (Get_U32_LE (Buf, Pos + 4)), 32))
+   with Pre => Buf'Last >= 7 and then Pos >= Buf'First and then Pos <= Buf'Last - 7;
+
    procedure Put_U16_LE (Buf : in out Byte_Seq; Pos : N32; V : Unsigned_16)
    with Pre => Buf'Last >= 1 and then Pos >= Buf'First and then Pos <= Buf'Last - 1
    is
@@ -37,14 +42,15 @@ is
                 and then Base <= Raw'Last - (N32 (S_P.Target_Wire_Entry_Bytes) - 1),
         Post => (if OK then SIP.Is_Valid_Target (Tgt))
    is
-      Role_V : constant Unsigned_32 := Get_U32_LE (Raw, Base);
-      Port_V : constant Unsigned_16 := Get_U16_LE (Raw, Base + 4);
-      PLen   : constant Natural     := Natural (Raw (Base + 6));
-      Res_B  : constant Unsigned_8  := Unsigned_8 (Raw (Base + 7));
+      Role_V : constant Unsigned_32       := Get_U32_LE (Raw, Base);
+      Port_V : constant Unsigned_16       := Get_U16_LE (Raw, Base + 4);
+      PLen   : constant Natural           := Natural (Raw (Base + 6));
+      PMask  : constant LHP.Protocol_Mask := LHP.Protocol_Mask (Raw (Base + 7));
    begin
       Tgt := SIP.Empty_Target;
       OK  := False;
-      if Role_V = 0 or else Port_V = 0 or else Res_B /= 0
+      if Role_V = 0 or else Port_V = 0
+        or else not LHP.Valid_Explicit_Protocol_Mask (PMask)
         or else PLen not in 1 .. S_P.Maximum_Peer_Bytes
       then
          return;
@@ -52,6 +58,7 @@ is
       Tgt.Active         := True;
       Tgt.Transport_Role := Role_V;
       Tgt.Port           := Port_V;
+      Tgt.Proto_Mask     := PMask;
       Tgt.Peer_Len       := PLen;
       for J in 1 .. PLen loop
          Tgt.Peer (J) := Character'Val (Raw (Base + 8 + N32 (J - 1)));
@@ -64,77 +71,64 @@ is
    end Decode_One_Target;
 
    ---------------------------------------------------------------------------
-   --  1. Decode_Delegate_Request
+   --  1. Decode_Login_Fetch_Request (SEC-029.7 Login Helper -> secrets.svc)
    ---------------------------------------------------------------------------
-   procedure Decode_Delegate_Request
+   procedure Decode_Login_Fetch_Request
      (Raw : in  Byte_Seq;
-      Req : out Decoded_Delegate_Request;
+      Req : out Decoded_Login_Fetch_Request;
       OK  : out Boolean)
    is
-      Port_V    : constant Unsigned_16 := Get_U16_LE (Raw, 0);
-      Mode_Raw  : constant Unsigned_8  := Unsigned_8 (Raw (2));
-      NLen      : constant Natural     := Natural (Raw (3));
-      PLen      : constant Natural     := Natural (Raw (4));
-      SLen      : constant Natural     := Natural (Raw (5));
-      Pref_Len  : constant Natural     := Natural (Get_U16_LE (Raw, 6));
-      IPref_Len : constant Natural     := Natural (Get_U16_LE (Raw, 8));
+      NLen : constant Natural := Natural (Raw (N32 (LHP.Fetch_Off_Name_Len)));
+      PLen : constant Natural := Natural (Raw (N32 (LHP.Fetch_Off_Peer_Len)));
    begin
-      Req := Empty_Delegate_Request;
+      Req := Empty_Login_Fetch_Request;
       OK  := False;
 
-      for K in N32 range 10 .. 15 loop
+      for K in N32 range N32 (LHP.Fetch_Off_Reserved) .. N32 (LHP.Fetch_Off_Name) - 1 loop
          if Raw (K) /= 0 then
             return;
          end if;
       end loop;
 
-      if Port_V = 0
-        or else not SEP.Valid_Mode_Byte (Mode_Raw)
-        or else NLen not in 1 .. S_P.Maximum_Name_Bytes
+      if NLen not in 1 .. S_P.Maximum_Name_Bytes
         or else PLen not in 1 .. S_P.Maximum_Peer_Bytes
-        or else SLen > SEP.Maximum_Suffix_Bytes
-        or else Pref_Len > SEP.Maximum_Prefix_Bytes
-        or else IPref_Len > SEP.Maximum_Inner_Prefix_Bytes
       then
          return;
       end if;
 
-      Req.Port             := Port_V;
-      Req.Mode             := SEP.To_Framing_Mode (Mode_Raw);
-      Req.Name_Len         := NLen;
-      Req.Peer_Len         := PLen;
-      Req.Prefix_Len       := Pref_Len;
-      Req.Inner_Prefix_Len := IPref_Len;
-      Req.Suffix_Len       := SLen;
+      Req.Name_Len := NLen;
+      Req.Peer_Len := PLen;
 
       for I in 1 .. NLen loop
-         Req.Name (I) := Character'Val (Raw (N32 (S_P.Del_Off_Name) + N32 (I - 1)));
+         Req.Name (I) := Character'Val (Raw (N32 (LHP.Fetch_Off_Name) + N32 (I - 1)));
       end loop;
       for I in 1 .. PLen loop
-         Req.Peer (I) := Character'Val (Raw (N32 (S_P.Del_Off_Peer) + N32 (I - 1)));
-      end loop;
-      for I in 0 .. Pref_Len - 1 loop
-         Req.Prefix (I) := Unsigned_8 (Raw (N32 (S_P.Del_Off_Prefix) + N32 (I)));
-      end loop;
-      for I in 0 .. IPref_Len - 1 loop
-         Req.Inner_Prefix (I) := Unsigned_8 (Raw (N32 (S_P.Del_Off_Inner_Prefix) + N32 (I)));
-      end loop;
-      for I in 0 .. SLen - 1 loop
-         Req.Suffix (I) := Unsigned_8 (Raw (N32 (S_P.Del_Off_Suffix) + N32 (I)));
+         Req.Peer (I) := Character'Val (Raw (N32 (LHP.Fetch_Off_Peer) + N32 (I - 1)));
       end loop;
 
       if not S_P.Valid_Name (Req.Name (1 .. NLen))
         or else not S_P.Valid_Peer (Req.Peer (1 .. PLen))
-        or else not SES.Valid_Prefix (Req.Mode, Req.Prefix, Pref_Len)
-        or else not SES.Valid_Inner_Prefix (Req.Mode, Req.Inner_Prefix, IPref_Len)
-        or else not SES.Valid_Suffix (Req.Suffix, SLen)
       then
-         Req := Empty_Delegate_Request;
+         Req := Empty_Login_Fetch_Request;
          return;
       end if;
 
+      Req.Channel_ID  := Get_U64_LE (Raw, N32 (LHP.Fetch_Off_Channel_ID));
+      Req.Deadline_Ms := Get_U64_LE (Raw, N32 (LHP.Fetch_Off_Deadline));
+      if Req.Channel_ID = 0 or else Req.Deadline_Ms = 0 then
+         Req := Empty_Login_Fetch_Request;
+         return;
+      end if;
+
+      for I in Req.Nonce'Range loop
+         Req.Nonce (I) := Raw (N32 (LHP.Fetch_Off_Nonce) + I);
+      end loop;
+      for I in Req.MAC'Range loop
+         Req.MAC (I) := Raw (N32 (LHP.Fetch_Off_MAC) + I);
+      end loop;
+
       OK := True;
-   end Decode_Delegate_Request;
+   end Decode_Login_Fetch_Request;
 
    ---------------------------------------------------------------------------
    --  2. Decode_Target_List
@@ -211,8 +205,9 @@ is
             Base   : constant N32 :=
               N32 (S_P.Policy_Identity_Bytes)
               + N32 (S - 1) * N32 (S_P.Policy_Scope_Entry_Bytes);
-            Rights : constant Unsigned_8 := Unsigned_8 (Raw (Base));
-            PLen   : constant Natural    := Natural (Raw (Base + 1));
+            Rights : constant Unsigned_8        := Unsigned_8 (Raw (Base));
+            PLen   : constant Natural           := Natural (Raw (Base + 1));
+            PMask  : constant LHP.Protocol_Mask := LHP.Protocol_Mask (Raw (Base + 2));
          begin
             if Rights = 0
               or else (Rights and not S_P.Valid_Rights_Mask) /= 0
@@ -222,8 +217,9 @@ is
                Scopes := [others => SIP.Empty_Scope];
                return;
             end if;
-            Scopes (S).Rights := Rights;
-            Scopes (S).Len    := PLen;
+            Scopes (S).Rights     := Rights;
+            Scopes (S).Proto_Mask := PMask;
+            Scopes (S).Len        := PLen;
             for K in 1 .. PLen loop
                Scopes (S).Pattern (K) := Character'Val (Raw (Base + 8 + N32 (K - 1)));
             end loop;

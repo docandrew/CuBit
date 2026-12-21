@@ -19,6 +19,7 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with SPARKNaCl; use SPARKNaCl;
 with CuBit.Secrets_Protocol;
+with CuBit.Login_Helper_Protocol;
 with Secrets_Vault;
 with Secrets_Identity_Policy;
 
@@ -26,17 +27,18 @@ package Secrets_CBVT_Codec with
    SPARK_Mode => On
 is
    package SP  renames CuBit.Secrets_Protocol;
+   package LHP renames CuBit.Login_Helper_Protocol;
    package SIP renames Secrets_Identity_Policy;
 
    Payload_Magic_0 : constant Byte := Character'Pos ('C');
    Payload_Magic_1 : constant Byte := Character'Pos ('B');
    Payload_Magic_2 : constant Byte := Character'Pos ('P');
    Payload_Magic_3 : constant Byte := Character'Pos ('L');
-   Payload_Version : constant Unsigned_16 := 2;
+   Payload_Version : constant Unsigned_16 := 3;
 
-   Header_Bytes       : constant N32 := 8;
-   Entry_Header_Bytes : constant N32 := 6;
-   Target_Header_Bytes : constant N32 := 7;
+   Header_Bytes        : constant N32 := 8;
+   Entry_Header_Bytes  : constant N32 := 6;
+   Target_Header_Bytes : constant N32 := 8;
    Max_Payload_Bytes  : constant N32 := Secrets_Vault.Maximum_Payload_Bytes;
    Max_Entries        : constant := 128;
 
