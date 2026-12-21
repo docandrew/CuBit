@@ -25,6 +25,16 @@ package Models.Math with Pure, SPARK_Mode => On is
    function Fast_Exp (X : Float) return Float
    with Inline_Always;
 
+   --  Freestanding overflow-free tanh(x) in [-1.0, 1.0] for softcapping & GeGLU.
+   function Fast_Tanh (X : Float) return Float
+   with
+     Post => Fast_Tanh'Result in -1.0 .. 1.0,
+     Inline_Always;
+
+   --  Freestanding tanh-approximated GELU(x) for Gemma 2 / Gemma 3 GeGLU FFN.
+   function GELU_Tanh (X : Float) return Float
+   with Inline_Always;
+
    function Ln (X : Safe_Float) return Float;
 
    function Pow_Pos (Base, Exponent : Safe_Float) return Float;

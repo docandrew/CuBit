@@ -73,9 +73,12 @@ package Models.Transformer_Core is
       Max_Ctx      : Positive           := 1;
       N_Heads      : Positive           := 1;
       KV_Dim       : Positive           := 1;
-      KV_Mul       : Positive           := 1;
-      Head_Size    : Positive           := 1;
-      Inv_Sqrt_H   : Float              := 1.0;
+      KV_Mul         : Positive           := 1;
+      Head_Size      : Positive           := 1;
+      Inv_Sqrt_H     : Float              := 1.0;
+      Use_GeGLU      : Boolean            := False;
+      SWA_Window     : Natural            := 0;
+      Attn_Logit_Cap : Float              := 0.0;
    end record;
 
    --  Execute worker slice Id (0 .. N_Threads - 1) of a Parallel_Job.
@@ -103,11 +106,16 @@ package Models.Transformer_Core is
       Has_K_Norm  : Boolean := False;
       Attn_Q_Norm : Models.GGUF.Tensor_Info;
       Attn_K_Norm : Models.GGUF.Tensor_Info;
-      Attn_Output : Models.GGUF.Tensor_Info;
-      FFN_Norm    : Models.GGUF.Tensor_Info;
-      FFN_Gate    : Models.GGUF.Tensor_Info;
-      FFN_Up      : Models.GGUF.Tensor_Info;
-      FFN_Down    : Models.GGUF.Tensor_Info;
+      Attn_Output        : Models.GGUF.Tensor_Info;
+      Has_Post_Attn_Norm : Boolean := False;
+      Post_Attn_Norm     : Models.GGUF.Tensor_Info;
+      FFN_Norm           : Models.GGUF.Tensor_Info;
+      FFN_Gate           : Models.GGUF.Tensor_Info;
+      FFN_Up             : Models.GGUF.Tensor_Info;
+      FFN_Down           : Models.GGUF.Tensor_Info;
+      Has_Post_FFN_Norm  : Boolean := False;
+      Post_FFN_Norm      : Models.GGUF.Tensor_Info;
+      Is_SWA             : Boolean := False;
    end record;
 
    type Layer_Array is array (Natural range <>) of Layer_Tensors;
@@ -128,17 +136,25 @@ package Models.Transformer_Core is
       Hidden_Dim    : Natural              := 0;
       Vocab_Size    : Natural              := 0;
       Max_Ctx       : Natural              := 0;
-      RMS_Eps       : Float                := 1.0e-5;
-      Rope_Base     : Float                := 10_000.0;
-      Use_Neox_Rope : Boolean              := False;
-      BOS_Id        : Natural              := 1;
-      EOS_Id        : Natural              := 2;
-      Token_Embd    : Models.GGUF.Tensor_Info;
-      Output_Norm   : Models.GGUF.Tensor_Info;
-      Output_Proj   : Models.GGUF.Tensor_Info;
-      Layers        : Layer_Array_Access   := null;
-      Rope_Cos      : Float_Array_Access   := null;
-      Rope_Sin      : Float_Array_Access   := null;
+      RMS_Eps          : Float                := 1.0e-5;
+      Rope_Base        : Float                := 10_000.0;
+      Rope_Base_Local  : Float                := 0.0;
+      Use_Neox_Rope    : Boolean              := False;
+      Scale_Embeddings : Boolean              := False;
+      Use_GeGLU        : Boolean              := False;
+      SWA_Window       : Natural              := 0;
+      Attn_Logit_Cap   : Float                := 0.0;
+      Final_Logit_Cap  : Float                := 0.0;
+      BOS_Id           : Natural              := 1;
+      EOS_Id           : Natural              := 2;
+      Token_Embd       : Models.GGUF.Tensor_Info;
+      Output_Norm      : Models.GGUF.Tensor_Info;
+      Output_Proj      : Models.GGUF.Tensor_Info;
+      Layers           : Layer_Array_Access   := null;
+      Rope_Cos         : Float_Array_Access   := null;
+      Rope_Sin         : Float_Array_Access   := null;
+      Rope_Cos_Local   : Float_Array_Access   := null;
+      Rope_Sin_Local   : Float_Array_Access   := null;
    end record;
 
    type Runtime_Session is limited record

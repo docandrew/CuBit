@@ -107,6 +107,47 @@ package body Models.Math with SPARK_Mode => On is
       return Poly * Pow2;
    end Fast_Exp;
 
+   function Fast_Tanh (X : Float) return Float is
+   begin
+      if X >= 20.0 then
+         return 1.0;
+      elsif X <= -20.0 then
+         return -1.0;
+      elsif X >= 0.0 then
+         declare
+            E : constant Float := Float'Max (0.0, Float'Min (1.0, Fast_Exp (-2.0 * X)));
+         begin
+            return Float'Max (-1.0, Float'Min (1.0, (1.0 - E) / (1.0 + E)));
+         end;
+      else
+         declare
+            E : constant Float := Float'Max (0.0, Float'Min (1.0, Fast_Exp (2.0 * X)));
+         begin
+            return Float'Max (-1.0, Float'Min (1.0, (E - 1.0) / (1.0 + E)));
+         end;
+      end if;
+   end Fast_Tanh;
+
+   function GELU_Tanh (X : Float) return Float is
+      --  sqrt(2 / pi) = 0.7978845608, coeff = 0.044715
+      C : constant Float range -1.0e6 .. 1.0e6 :=
+        Float'Max (-1.0e6, Float'Min (1.0e6, X));
+   begin
+      if C >= 10.0 then
+         return C;
+      elsif C <= -10.0 then
+         return 0.0;
+      else
+         declare
+            C2    : constant Float := C * C;
+            Inner : constant Float := 0.7978845608 * (C + 0.044715 * C2 * C);
+            T     : constant Float := Fast_Tanh (Inner);
+         begin
+            return 0.5 * C * (1.0 + T);
+         end;
+      end if;
+   end GELU_Tanh;
+
    function Exp (X : Float) return Float is
       Clamped : constant Float range -87.0 .. 87.0 :=
         Float'Max (-87.0, Float'Min (87.0, X));

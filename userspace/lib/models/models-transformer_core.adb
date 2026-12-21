@@ -201,13 +201,19 @@ package body Models.Transformer_Core is
                      X_Q8      => Job.X_Q8.all,
                      X_Q8K     => Job.X_Q8K.all,
                      Y         => Job.Y_Out2.all);
-                  for H in First .. Last loop
-                     declare
-                        G_Val : constant Float := Job.Y_Out (H);
-                     begin
-                        Job.Y_Out (H) := (G_Val / (1.0 + M.Fast_Exp (-G_Val))) * Job.Y_Out2 (H);
-                     end;
-                  end loop;
+                  if Job.Use_GeGLU then
+                     for H in First .. Last loop
+                        Job.Y_Out (H) := M.GELU_Tanh (Job.Y_Out (H)) * Job.Y_Out2 (H);
+                     end loop;
+                  else
+                     for H in First .. Last loop
+                        declare
+                           G_Val : constant Float := Job.Y_Out (H);
+                        begin
+                           Job.Y_Out (H) := (G_Val / (1.0 + M.Fast_Exp (-G_Val))) * Job.Y_Out2 (H);
+                        end;
+                     end loop;
+                  end if;
                end;
             end if;
 
@@ -216,11 +222,15 @@ package body Models.Transformer_Core is
             if Has_Work then
                declare
                   Pos        : constant Natural := Job.Start_Pos;
+                  T_Start    : constant Natural :=
+                    (if Job.SWA_Window > 0 and then Pos >= Job.SWA_Window
+                     then Pos - Job.SWA_Window + 1 else 0);
                   Head_Size  : constant Positive := Job.Head_Size;
                   KV_Dim     : constant Positive := Job.KV_Dim;
                   KV_Mul     : constant Positive := Job.KV_Mul;
                   Layer_Base : constant Natural := Job.Layer_Base;
                   Inv_Sqrt_H : constant Float := Job.Inv_Sqrt_H;
+                  Cap        : constant Float := Job.Attn_Logit_Cap;
                begin
                   for H in First .. Last loop
                      declare
@@ -228,7 +238,7 @@ package body Models.Transformer_Core is
                         KV_Off   : constant Natural := (H / KV_Mul) * Head_Size;
                         Att_Base : constant Natural := H * Job.Max_Ctx;
                      begin
-                        for T in 0 .. Pos loop
+                        for T in T_Start .. Pos loop
                            declare
                               TK_Base : constant Natural := Layer_Base + T * KV_Dim + KV_Off;
                               Score   : Float := 0.0;
@@ -238,16 +248,20 @@ package body Models.Transformer_Core is
                                    + Job.X_F32 (Q_Off + D)
                                      * QK.F16_To_F32 (Job.K_Cache (TK_Base + D));
                               end loop;
-                              Job.Att_Buf (Att_Base + T) := Score * Inv_Sqrt_H;
+                              Score := Score * Inv_Sqrt_H;
+                              if Cap > 0.0 then
+                                 Score := Cap * M.Fast_Tanh (Score / Cap);
+                              end if;
+                              Job.Att_Buf (Att_Base + T) := Score;
                            end;
                         end loop;
 
-                        Softmax_Slice (Job.Att_Buf.all, Att_Base, Pos + 1);
+                        Softmax_Slice (Job.Att_Buf.all, Att_Base + T_Start, Pos - T_Start + 1);
 
                         for D in 0 .. Head_Size - 1 loop
                            Job.Y_Out (Q_Off + D) := 0.0;
                         end loop;
-                        for T in 0 .. Pos loop
+                        for T in T_Start .. Pos loop
                            declare
                               TV_Base : constant Natural := Layer_Base + T * KV_Dim + KV_Off;
                               A       : constant Float := Job.Att_Buf (Att_Base + T);
@@ -384,14 +398,21 @@ package body Models.Transformer_Core is
                      declare
                         Base : constant Natural := T * Job.Rows;
                      begin
-                        for H in First .. Last loop
-                           declare
-                              G_Val : constant Float := Job.Y_Out (Base + H);
-                           begin
+                        if Job.Use_GeGLU then
+                           for H in First .. Last loop
                               Job.Y_Out (Base + H) :=
-                                (G_Val / (1.0 + M.Fast_Exp (-G_Val))) * Job.Y_Out2 (Base + H);
-                           end;
-                        end loop;
+                                M.GELU_Tanh (Job.Y_Out (Base + H)) * Job.Y_Out2 (Base + H);
+                           end loop;
+                        else
+                           for H in First .. Last loop
+                              declare
+                                 G_Val : constant Float := Job.Y_Out (Base + H);
+                              begin
+                                 Job.Y_Out (Base + H) :=
+                                   (G_Val / (1.0 + M.Fast_Exp (-G_Val))) * Job.Y_Out2 (Base + H);
+                              end;
+                           end loop;
+                        end if;
                      end;
                   end loop;
                end;
@@ -407,6 +428,7 @@ package body Models.Transformer_Core is
                   KV_Mul     : constant Positive := Job.KV_Mul;
                   Layer_Base : constant Natural := Job.Layer_Base;
                   Inv_Sqrt_H : constant Float := Job.Inv_Sqrt_H;
+                  Cap        : constant Float := Job.Attn_Logit_Cap;
                begin
                   for H in First .. Last loop
                      declare
@@ -415,10 +437,13 @@ package body Models.Transformer_Core is
                      begin
                         for B in 0 .. Job.B_Count - 1 loop
                            declare
-                              Pos   : constant Natural := Job.Start_Pos + B;
-                              Q_Off : constant Natural := B * Dim + H * Head_Size;
+                              Pos     : constant Natural := Job.Start_Pos + B;
+                              T_Start : constant Natural :=
+                                (if Job.SWA_Window > 0 and then Pos >= Job.SWA_Window
+                                 then Pos - Job.SWA_Window + 1 else 0);
+                              Q_Off   : constant Natural := B * Dim + H * Head_Size;
                            begin
-                              for T in 0 .. Pos loop
+                              for T in T_Start .. Pos loop
                                  declare
                                     TK_Base : constant Natural := Layer_Base + T * KV_Dim + KV_Off;
                                     Score   : Float := 0.0;
@@ -428,16 +453,20 @@ package body Models.Transformer_Core is
                                          + Job.X_F32 (Q_Off + D)
                                            * QK.F16_To_F32 (Job.K_Cache (TK_Base + D));
                                     end loop;
-                                    Job.Att_Buf (Att_Base + T) := Score * Inv_Sqrt_H;
+                                    Score := Score * Inv_Sqrt_H;
+                                    if Cap > 0.0 then
+                                       Score := Cap * M.Fast_Tanh (Score / Cap);
+                                    end if;
+                                    Job.Att_Buf (Att_Base + T) := Score;
                                  end;
                               end loop;
 
-                              Softmax_Slice (Job.Att_Buf.all, Att_Base, Pos + 1);
+                              Softmax_Slice (Job.Att_Buf.all, Att_Base + T_Start, Pos - T_Start + 1);
 
                               for D in 0 .. Head_Size - 1 loop
                                  Job.Y_Out (Q_Off + D) := 0.0;
                               end loop;
-                              for T in 0 .. Pos loop
+                              for T in T_Start .. Pos loop
                                  declare
                                     TV_Base : constant Natural := Layer_Base + T * KV_Dim + KV_Off;
                                     A       : constant Float := Job.Att_Buf (Att_Base + T);
@@ -717,38 +746,66 @@ package body Models.Transformer_Core is
       Model.Vocab_Size    :=
         (if Meta.Vocab_Size > 0 then Meta.Vocab_Size else Parsed.Tensors (Emb_Idx).Dims (2));
       Model.Max_Ctx       := Eff_Ctx;
-      Model.RMS_Eps       := U32_To_Float (Meta.RMS_Eps_Bits);
-      Model.Rope_Base     := U32_To_Float (Meta.Rope_Freq_Base_Bits);
-      Model.Use_Neox_Rope := G.Arch_Equals (Parsed, "qwen2")
-                             or else G.Arch_Equals (Parsed, "qwen3")
-                             or else G.Arch_Equals (Parsed, "gemma")
-                             or else G.Arch_Equals (Parsed, "gemma2")
-                             or else G.Arch_Equals (Parsed, "gemma3")
-                             or else G.Arch_Equals (Parsed, "phi3");
-      Model.BOS_Id        := Meta.BOS_Token_Id;
-      Model.EOS_Id        := Meta.EOS_Token_Id;
-      Model.Token_Embd    := Parsed.Tensors (Emb_Idx);
-      Model.Output_Norm   := Parsed.Tensors (OutN_Idx);
-      Model.Output_Proj   := (if Out_Idx /= 0 then Parsed.Tensors (Out_Idx)
-                              else Parsed.Tensors (Emb_Idx));
+      Model.RMS_Eps          := U32_To_Float (Meta.RMS_Eps_Bits);
+      Model.Rope_Base        := U32_To_Float (Meta.Rope_Freq_Base_Bits);
+      Model.Rope_Base_Local  :=
+        (if Meta.Rope_Freq_Base_Local_Bits /= 0
+         then U32_To_Float (Meta.Rope_Freq_Base_Local_Bits)
+         else 0.0);
+      Model.Use_Neox_Rope    := G.Arch_Equals (Parsed, "qwen2")
+                                or else G.Arch_Equals (Parsed, "qwen3")
+                                or else G.Arch_Equals (Parsed, "gemma")
+                                or else G.Arch_Equals (Parsed, "gemma2")
+                                or else G.Arch_Equals (Parsed, "gemma3")
+                                or else G.Arch_Equals (Parsed, "phi3");
+      Model.Scale_Embeddings := G.Arch_Equals (Parsed, "gemma")
+                                or else G.Arch_Equals (Parsed, "gemma2")
+                                or else G.Arch_Equals (Parsed, "gemma3");
+      Model.Use_GeGLU        := Model.Scale_Embeddings;
+      Model.SWA_Window       := Meta.SWA_Window;
+      Model.Attn_Logit_Cap   :=
+        (if Meta.Attn_Logit_Cap_Bits /= 0
+         then U32_To_Float (Meta.Attn_Logit_Cap_Bits)
+         else 0.0);
+      Model.Final_Logit_Cap  :=
+        (if Meta.Final_Logit_Cap_Bits /= 0
+         then U32_To_Float (Meta.Final_Logit_Cap_Bits)
+         else 0.0);
+      Model.BOS_Id           := Meta.BOS_Token_Id;
+      Model.EOS_Id           := Meta.EOS_Token_Id;
+      Model.Token_Embd       := Parsed.Tensors (Emb_Idx);
+      Model.Output_Norm      := Parsed.Tensors (OutN_Idx);
+      Model.Output_Proj      := (if Out_Idx /= 0 then Parsed.Tensors (Out_Idx)
+                                 else Parsed.Tensors (Emb_Idx));
 
       Model.Layers := new Layer_Array (0 .. Model.N_Layers - 1);
       for L in 0 .. Model.N_Layers - 1 loop
          declare
-            AN : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_norm.weight"));
-            WQ : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_q.weight"));
-            WK : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_k.weight"));
-            WV : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_v.weight"));
-            BQ : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_q.bias"));
-            BK : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_k.bias"));
-            BV : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_v.bias"));
-            QN : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_q_norm.weight"));
-            KN : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_k_norm.weight"));
-            WO : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_output.weight"));
-            FN : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "ffn_norm.weight"));
-            W1 : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "ffn_gate.weight"));
-            W3 : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "ffn_up.weight"));
-            W2 : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "ffn_down.weight"));
+            AN  : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_norm.weight"));
+            WQ  : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_q.weight"));
+            WK  : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_k.weight"));
+            WV  : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_v.weight"));
+            BQ  : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_q.bias"));
+            BK  : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_k.bias"));
+            BV  : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_v.bias"));
+            QN  : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_q_norm.weight"));
+            KN  : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_k_norm.weight"));
+            WO  : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_output.weight"));
+            PAN : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "post_attention_norm.weight"));
+            FN  : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "ffn_norm.weight"));
+            W1  : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "ffn_gate.weight"));
+            W3  : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "ffn_up.weight"));
+            W2  : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "ffn_down.weight"));
+            PFN : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "post_ffw_norm.weight"));
+            Layer_SWA : constant Boolean :=
+              (if Model.SWA_Window = 0 then False
+               elsif Meta.SWA_Mask /= 0 and then L < 64 then
+                  (Meta.SWA_Mask and Shift_Left (Unsigned_64 (1), L)) /= 0
+               elsif G.Arch_Equals (Parsed, "gemma3") then
+                  ((L + 1) mod 6) /= 0
+               elsif G.Arch_Equals (Parsed, "gemma2") then
+                  (L mod 2) = 0
+               else True);
          begin
             if AN = 0 or else WQ = 0 or else WK = 0 or else WV = 0 or else WO = 0
               or else FN = 0 or else W1 = 0 or else W3 = 0 or else W2 = 0
@@ -757,25 +814,30 @@ package body Models.Transformer_Core is
                return;
             end if;
             Model.Layers (L) :=
-              (Attn_Norm   => Parsed.Tensors (AN),
-               Attn_Q      => Parsed.Tensors (WQ),
-               Attn_K      => Parsed.Tensors (WK),
-               Attn_V      => Parsed.Tensors (WV),
-               Has_Q_Bias  => (BQ /= 0),
-               Has_K_Bias  => (BK /= 0),
-               Has_V_Bias  => (BV /= 0),
-               Attn_Q_Bias => (if BQ /= 0 then Parsed.Tensors (BQ) else Parsed.Tensors (AN)),
-               Attn_K_Bias => (if BK /= 0 then Parsed.Tensors (BK) else Parsed.Tensors (AN)),
-               Attn_V_Bias => (if BV /= 0 then Parsed.Tensors (BV) else Parsed.Tensors (AN)),
-               Has_Q_Norm  => (QN /= 0),
-               Has_K_Norm  => (KN /= 0),
-               Attn_Q_Norm => (if QN /= 0 then Parsed.Tensors (QN) else Parsed.Tensors (AN)),
-               Attn_K_Norm => (if KN /= 0 then Parsed.Tensors (KN) else Parsed.Tensors (AN)),
-               Attn_Output => Parsed.Tensors (WO),
-               FFN_Norm    => Parsed.Tensors (FN),
-               FFN_Gate    => Parsed.Tensors (W1),
-               FFN_Up      => Parsed.Tensors (W3),
-               FFN_Down    => Parsed.Tensors (W2));
+              (Attn_Norm          => Parsed.Tensors (AN),
+               Attn_Q             => Parsed.Tensors (WQ),
+               Attn_K             => Parsed.Tensors (WK),
+               Attn_V             => Parsed.Tensors (WV),
+               Has_Q_Bias         => (BQ /= 0),
+               Has_K_Bias         => (BK /= 0),
+               Has_V_Bias         => (BV /= 0),
+               Attn_Q_Bias        => (if BQ /= 0 then Parsed.Tensors (BQ) else Parsed.Tensors (AN)),
+               Attn_K_Bias        => (if BK /= 0 then Parsed.Tensors (BK) else Parsed.Tensors (AN)),
+               Attn_V_Bias        => (if BV /= 0 then Parsed.Tensors (BV) else Parsed.Tensors (AN)),
+               Has_Q_Norm         => (QN /= 0),
+               Has_K_Norm         => (KN /= 0),
+               Attn_Q_Norm        => (if QN /= 0 then Parsed.Tensors (QN) else Parsed.Tensors (AN)),
+               Attn_K_Norm        => (if KN /= 0 then Parsed.Tensors (KN) else Parsed.Tensors (AN)),
+               Attn_Output        => Parsed.Tensors (WO),
+               Has_Post_Attn_Norm => (PAN /= 0),
+               Post_Attn_Norm     => (if PAN /= 0 then Parsed.Tensors (PAN) else Parsed.Tensors (AN)),
+               FFN_Norm           => Parsed.Tensors (FN),
+               FFN_Gate           => Parsed.Tensors (W1),
+               FFN_Up             => Parsed.Tensors (W3),
+               FFN_Down           => Parsed.Tensors (W2),
+               Has_Post_FFN_Norm  => (PFN /= 0),
+               Post_FFN_Norm      => (if PFN /= 0 then Parsed.Tensors (PFN) else Parsed.Tensors (AN)),
+               Is_SWA             => Layer_SWA);
          end;
       end loop;
 
@@ -801,6 +863,29 @@ package body Models.Transformer_Core is
          end;
       end loop;
 
+      if Model.Rope_Base_Local > 0.0 then
+         Model.Rope_Cos_Local := new Float_Array (0 .. Model.Max_Ctx * Half_Head - 1);
+         Model.Rope_Sin_Local := new Float_Array (0 .. Model.Max_Ctx * Half_Head - 1);
+         for Pair in 0 .. Half_Head - 1 loop
+            declare
+               Freq : constant Float :=
+                 1.0 / M.Pow_Pos
+                   (Float'Max (1.0, Float'Min (1.0e18, Model.Rope_Base_Local)),
+                    Float (Pair * 2) / Float (Model.Head_Size));
+            begin
+               for Pos in 0 .. Model.Max_Ctx - 1 loop
+                  declare
+                     Angle : constant Float := Float (Pos) * Freq;
+                     Idx   : constant Natural := Pos * Half_Head + Pair;
+                  begin
+                     Model.Rope_Cos_Local (Idx) := M.Cos (Float'Max (-1.0e17, Float'Min (1.0e17, Angle)));
+                     Model.Rope_Sin_Local (Idx) := M.Sin (Float'Max (-1.0e17, Float'Min (1.0e17, Angle)));
+                  end;
+               end loop;
+            end;
+         end loop;
+      end if;
+
       Model.Ready := True;
       Ok := True;
    end Compile;
@@ -810,6 +895,8 @@ package body Models.Transformer_Core is
       if Model.Layers /= null then Free_Layers (Model.Layers); end if;
       if Model.Rope_Cos /= null then Free_Floats (Model.Rope_Cos); end if;
       if Model.Rope_Sin /= null then Free_Floats (Model.Rope_Sin); end if;
+      if Model.Rope_Cos_Local /= null then Free_Floats (Model.Rope_Cos_Local); end if;
+      if Model.Rope_Sin_Local /= null then Free_Floats (Model.Rope_Sin_Local); end if;
       Model.Ready := False;
    end Free_Model;
 
@@ -1065,6 +1152,15 @@ package body Models.Transformer_Core is
 
       QK.Read_Row (Data, Model.Token_Embd.Abs_Offset + Byte_Offset (Token) * Emb_Stride,
                    Model.Token_Embd.Quant, Dim, Sess.X.all);
+      if Model.Scale_Embeddings then
+         declare
+            Emb_Sc : constant Float := M.Sqrt (Float (Dim));
+         begin
+            for D in 0 .. Dim - 1 loop
+               Sess.X (D) := Sess.X (D) * Emb_Sc;
+            end loop;
+         end;
+      end if;
 
       for L in 0 .. Model.N_Layers - 1 loop
          declare
@@ -1127,12 +1223,21 @@ package body Models.Transformer_Core is
                end loop;
             end if;
 
-            Apply_RoPE_Heads_At
-              (Sess.Q.all, 0, N_Heads, Head_Size, Half_Head, Rope_Base,
-               Model.Rope_Cos.all, Model.Rope_Sin.all, Model.Use_Neox_Rope);
-            Apply_RoPE_Heads_At
-              (Sess.K.all, 0, Model.N_KV_Heads, Head_Size, Half_Head, Rope_Base,
-               Model.Rope_Cos.all, Model.Rope_Sin.all, Model.Use_Neox_Rope);
+            declare
+               Cos_T : constant Float_Array_Access :=
+                 (if LT.Is_SWA and then Model.Rope_Cos_Local /= null
+                  then Model.Rope_Cos_Local else Model.Rope_Cos);
+               Sin_T : constant Float_Array_Access :=
+                 (if LT.Is_SWA and then Model.Rope_Sin_Local /= null
+                  then Model.Rope_Sin_Local else Model.Rope_Sin);
+            begin
+               Apply_RoPE_Heads_At
+                 (Sess.Q.all, 0, N_Heads, Head_Size, Half_Head, Rope_Base,
+                  Cos_T.all, Sin_T.all, Model.Use_Neox_Rope);
+               Apply_RoPE_Heads_At
+                 (Sess.K.all, 0, Model.N_KV_Heads, Head_Size, Half_Head, Rope_Base,
+                  Cos_T.all, Sin_T.all, Model.Use_Neox_Rope);
+            end;
 
             for D in 0 .. KV_Dim - 1 loop
                Sess.K_Cache (Pos_KV_Off + D) := QK.F32_To_F16 (Sess.K (D));
@@ -1141,21 +1246,23 @@ package body Models.Transformer_Core is
 
             declare
                Attn_Job : constant Parallel_Job :=
-                 (Kind       => Job_Attention,
-                  X_F32      => Sess.Q,
-                  Y_Out      => Sess.XB,
-                  K_Cache    => Sess.K_Cache,
-                  V_Cache    => Sess.V_Cache,
-                  Att_Buf    => Sess.Att,
-                  Layer_Base => Layer_Base,
-                  Start_Pos  => Pos,
-                  Max_Ctx    => Model.Max_Ctx,
-                  N_Heads    => N_Heads,
-                  KV_Dim     => KV_Dim,
-                  KV_Mul     => KV_Mul,
-                  Head_Size  => Head_Size,
-                  Inv_Sqrt_H => Inv_Sqrt_H,
-                  others     => <>);
+                 (Kind           => Job_Attention,
+                  X_F32          => Sess.Q,
+                  Y_Out          => Sess.XB,
+                  K_Cache        => Sess.K_Cache,
+                  V_Cache        => Sess.V_Cache,
+                  Att_Buf        => Sess.Att,
+                  Layer_Base     => Layer_Base,
+                  Start_Pos      => Pos,
+                  Max_Ctx        => Model.Max_Ctx,
+                  N_Heads        => N_Heads,
+                  KV_Dim         => KV_Dim,
+                  KV_Mul         => KV_Mul,
+                  Head_Size      => Head_Size,
+                  Inv_Sqrt_H     => Inv_Sqrt_H,
+                  SWA_Window     => (if LT.Is_SWA then Model.SWA_Window else 0),
+                  Attn_Logit_Cap => Model.Attn_Logit_Cap,
+                  others         => <>);
             begin
                if Sess.Dispatch /= null and then Pos >= 32 then
                   Sess.Dispatch (Attn_Job);
@@ -1165,6 +1272,9 @@ package body Models.Transformer_Core is
             end;
 
             Run_MatVec (Model, Sess, LT.Attn_Output, Sess.XB, Sess.XB2, Dim, Q_Dim);
+            if LT.Has_Post_Attn_Norm then
+               RMS_Norm_InPlace_At (Sess.XB2.all, 0, Data, LT.Post_Attn_Norm, Dim, Model.RMS_Eps);
+            end if;
             for D in 0 .. Dim - 1 loop
                Sess.X (D) := Sess.X (D) + Sess.XB2 (D);
             end loop;
@@ -1191,9 +1301,13 @@ package body Models.Transformer_Core is
                 X_Q8K        => Sess.X_Q8K,
                 Y_Out        => Sess.HB,
                 Y_Out2       => Sess.HB2,
+                Use_GeGLU    => Model.Use_GeGLU,
                 others       => <>));
 
             Run_MatVec (Model, Sess, LT.FFN_Down, Sess.HB, Sess.XB2, Dim, Hidden_Dim);
+            if LT.Has_Post_FFN_Norm then
+               RMS_Norm_InPlace_At (Sess.XB2.all, 0, Data, LT.Post_FFN_Norm, Dim, Model.RMS_Eps);
+            end if;
             for D in 0 .. Dim - 1 loop
                Sess.X (D) := Sess.X (D) + Sess.XB2 (D);
             end loop;
@@ -1203,6 +1317,15 @@ package body Models.Transformer_Core is
       if Compute_Logits then
          RMS_Norm_At (Sess.XB.all, 0, Sess.X.all, 0, Data, Model.Output_Norm, Dim, Model.RMS_Eps);
          Run_MatVec (Model, Sess, Model.Output_Proj, Sess.XB, Sess.Logits, Model.Vocab_Size, Dim);
+         if Model.Final_Logit_Cap > 0.0 then
+            declare
+               Cap : constant Float := Model.Final_Logit_Cap;
+            begin
+               for V in 0 .. Model.Vocab_Size - 1 loop
+                  Sess.Logits (V) := Cap * M.Fast_Tanh (Sess.Logits (V) / Cap);
+               end loop;
+            end;
+         end if;
       end if;
    end Forward_Token;
 
@@ -1255,6 +1378,15 @@ package body Models.Transformer_Core is
                     + Byte_Offset (Tokens (Tokens'First + Offset + T)) * Emb_Stride,
                   Model.Token_Embd.Quant, Dim, Sess.BX.all, T * Dim);
             end loop;
+            if Model.Scale_Embeddings then
+               declare
+                  Emb_Sc : constant Float := M.Sqrt (Float (Dim));
+               begin
+                  for I in 0 .. B_Cnt * Dim - 1 loop
+                     Sess.BX (I) := Sess.BX (I) * Emb_Sc;
+                  end loop;
+               end;
+            end if;
 
             for L in 0 .. Model.N_Layers - 1 loop
                declare
@@ -1333,12 +1465,21 @@ package body Models.Transformer_Core is
                            end loop;
                         end if;
 
-                        Apply_RoPE_Heads_At
-                          (Sess.BQ.all, Q_Base, N_Heads, Head_Size, Half_Head, Rope_Base,
-                           Model.Rope_Cos.all, Model.Rope_Sin.all, Model.Use_Neox_Rope);
-                        Apply_RoPE_Heads_At
-                          (Sess.BK.all, K_Base, Model.N_KV_Heads, Head_Size, Half_Head, Rope_Base,
-                           Model.Rope_Cos.all, Model.Rope_Sin.all, Model.Use_Neox_Rope);
+                        declare
+                           Cos_T : constant Float_Array_Access :=
+                             (if LT.Is_SWA and then Model.Rope_Cos_Local /= null
+                              then Model.Rope_Cos_Local else Model.Rope_Cos);
+                           Sin_T : constant Float_Array_Access :=
+                             (if LT.Is_SWA and then Model.Rope_Sin_Local /= null
+                              then Model.Rope_Sin_Local else Model.Rope_Sin);
+                        begin
+                           Apply_RoPE_Heads_At
+                             (Sess.BQ.all, Q_Base, N_Heads, Head_Size, Half_Head, Rope_Base,
+                              Cos_T.all, Sin_T.all, Model.Use_Neox_Rope);
+                           Apply_RoPE_Heads_At
+                             (Sess.BK.all, K_Base, Model.N_KV_Heads, Head_Size, Half_Head, Rope_Base,
+                              Cos_T.all, Sin_T.all, Model.Use_Neox_Rope);
+                        end;
 
                         for D in 0 .. KV_Dim - 1 loop
                            Sess.K_Cache (Pos_KV_Off + D) := QK.F32_To_F16 (Sess.BK (K_Base + D));
@@ -1349,23 +1490,25 @@ package body Models.Transformer_Core is
 
                   Dispatch_Job
                     (Sess,
-                     (Kind       => Job_Attention_Batch,
-                      Cols       => Q_Dim,
-                      B_Count    => B_Cnt,
-                      X_F32      => Sess.BQ,
-                      Y_Out      => Sess.BXB,
-                      K_Cache    => Sess.K_Cache,
-                      V_Cache    => Sess.V_Cache,
-                      Att_Buf    => Sess.Att,
-                      Layer_Base => Layer_Base,
-                      Start_Pos  => B_Pos,
-                      Max_Ctx    => Model.Max_Ctx,
-                      N_Heads    => N_Heads,
-                      KV_Dim     => KV_Dim,
-                      KV_Mul     => KV_Mul,
-                      Head_Size  => Head_Size,
-                      Inv_Sqrt_H => Inv_Sqrt_H,
-                      others     => <>));
+                     (Kind           => Job_Attention_Batch,
+                      Cols           => Q_Dim,
+                      B_Count        => B_Cnt,
+                      X_F32          => Sess.BQ,
+                      Y_Out          => Sess.BXB,
+                      K_Cache        => Sess.K_Cache,
+                      V_Cache        => Sess.V_Cache,
+                      Att_Buf        => Sess.Att,
+                      Layer_Base     => Layer_Base,
+                      Start_Pos      => B_Pos,
+                      Max_Ctx        => Model.Max_Ctx,
+                      N_Heads        => N_Heads,
+                      KV_Dim         => KV_Dim,
+                      KV_Mul         => KV_Mul,
+                      Head_Size      => Head_Size,
+                      Inv_Sqrt_H     => Inv_Sqrt_H,
+                      SWA_Window     => (if LT.Is_SWA then Model.SWA_Window else 0),
+                      Attn_Logit_Cap => Model.Attn_Logit_Cap,
+                      others         => <>));
 
                   Quantize_For_Kind (Sess, O_Kind, Sess.BXB.all, Q_Dim, B_Cnt);
                   Dispatch_Job
@@ -1384,6 +1527,12 @@ package body Models.Transformer_Core is
                       Y_Out        => Sess.BXB2,
                       others       => <>));
 
+                  if LT.Has_Post_Attn_Norm then
+                     for T in 0 .. B_Cnt - 1 loop
+                        RMS_Norm_InPlace_At
+                          (Sess.BXB2.all, T * Dim, Data, LT.Post_Attn_Norm, Dim, Model.RMS_Eps);
+                     end loop;
+                  end if;
                   for I in 0 .. B_Cnt * Dim - 1 loop
                      Sess.BX (I) := Sess.BX (I) + Sess.BXB2 (I);
                   end loop;
@@ -1416,6 +1565,7 @@ package body Models.Transformer_Core is
                       X_Q8K        => Sess.X_Q8K,
                       Y_Out        => Sess.BHB,
                       Y_Out2       => Sess.BHB2,
+                      Use_GeGLU    => Model.Use_GeGLU,
                       others       => <>));
 
                   Quantize_For_Kind (Sess, D_Kind, Sess.BHB.all, Hidden_Dim, B_Cnt);
@@ -1435,6 +1585,12 @@ package body Models.Transformer_Core is
                       Y_Out        => Sess.BXB2,
                       others       => <>));
 
+                  if LT.Has_Post_FFN_Norm then
+                     for T in 0 .. B_Cnt - 1 loop
+                        RMS_Norm_InPlace_At
+                          (Sess.BXB2.all, T * Dim, Data, LT.Post_FFN_Norm, Dim, Model.RMS_Eps);
+                     end loop;
+                  end if;
                   for I in 0 .. B_Cnt * Dim - 1 loop
                      Sess.BX (I) := Sess.BX (I) + Sess.BXB2 (I);
                   end loop;
@@ -1458,6 +1614,15 @@ package body Models.Transformer_Core is
       if Compute_Last_Logits then
          RMS_Norm_At (Sess.XB.all, 0, Sess.X.all, 0, Data, Model.Output_Norm, Dim, Model.RMS_Eps);
          Run_MatVec (Model, Sess, Model.Output_Proj, Sess.XB, Sess.Logits, Model.Vocab_Size, Dim);
+         if Model.Final_Logit_Cap > 0.0 then
+            declare
+               Cap : constant Float := Model.Final_Logit_Cap;
+            begin
+               for V in 0 .. Model.Vocab_Size - 1 loop
+                  Sess.Logits (V) := Cap * M.Fast_Tanh (Sess.Logits (V) / Cap);
+               end loop;
+            end;
+         end if;
       end if;
    end Forward_Tokens;
 

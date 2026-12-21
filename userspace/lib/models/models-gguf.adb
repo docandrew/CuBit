@@ -373,8 +373,12 @@ is
             end if;
             if Suffix_Matches (Key_Buf, Key_Len, ".rope.freq_base") then
                Meta.Rope_Freq_Base_Bits := U32_Val;
+            elsif Suffix_Matches (Key_Buf, Key_Len, ".rope.local_freq_base") then
+               Meta.Rope_Freq_Base_Local_Bits := U32_Val;
             elsif Suffix_Matches (Key_Buf, Key_Len, ".layer_norm_rms_epsilon") then
                Meta.RMS_Eps_Bits := U32_Val;
+            elsif Suffix_Matches (Key_Buf, Key_Len, ".attention.logit_softcapping") then
+               Meta.Attn_Logit_Cap_Bits := U32_Val;
             elsif Suffix_Matches (Key_Buf, Key_Len, ".expert_weights_scale") then
                Meta.Expert_Weight_Scale_Bits := U32_Val;
             elsif Suffix_Matches (Key_Buf, Key_Len, ".activation.situ_beta") then

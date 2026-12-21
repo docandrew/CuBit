@@ -121,7 +121,9 @@ is
       Vocab_Unpadded           : Natural                         := 0;
       Context_Len              : Natural                         := 0;
       Rope_Freq_Base_Bits      : Unsigned_32                     := Default_Rope_Base_Bits;
+      Rope_Freq_Base_Local_Bits : Unsigned_32                    := 0;
       RMS_Eps_Bits             : Unsigned_32                     := Default_RMS_Eps_Bits;
+      Attn_Logit_Cap_Bits      : Unsigned_32                     := 0;
       BOS_Token_Id             : Natural                         := 1;
       EOS_Token_Id             : Natural                         := 2;
       --  Sparse MoE / ShortConv / Relative-Attention / Looped-Layer metadata
