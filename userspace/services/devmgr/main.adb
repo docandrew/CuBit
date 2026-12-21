@@ -326,12 +326,28 @@ procedure main is
       left.bus = right.bus and then left.slot = right.slot and then
       left.func = right.func);
 
+   type BAR_Snapshot is record
+      Base  : Unsigned_64 := 0;
+      Size  : Unsigned_64 := 0;
+      Flags : Unsigned_64 := 0;
+   end record;
+   type BAR_Snapshot_Array is array (0 .. 5) of BAR_Snapshot;
+
    type Inventory_Device is record
       location       : PCIDeviceInfo;
       vendorID       : Unsigned_16 := 0;
       deviceID       : Unsigned_16 := 0;
       classCode      : Unsigned_16 := 0;
       progIf         : Unsigned_8 := 0;
+      revisionID     : Unsigned_8 := 0;
+      headerType     : Unsigned_8 := 0;
+      subVendorID    : Unsigned_16 := 0;
+      subDeviceID    : Unsigned_16 := 0;
+      commandReg     : Unsigned_16 := 0;
+      statusReg      : Unsigned_16 := 0;
+      irqLine        : Unsigned_8 := 0;
+      irqPin         : Unsigned_8 := 0;
+      bars           : BAR_Snapshot_Array := [others => (others => <>)];
       kind           : CuBit.Devices.Device_Kind := CuBit.Devices.Other_Device;
       --  Its MSI and MSI-X capabilities (the capability walk at scan time).
       interrupts     : PCI_Capabilities.Interrupt_Facts;
@@ -348,6 +364,15 @@ procedure main is
    inventory : Inventory_Array := [others => (others => <>)];
    inventoryCount : Natural range 0 .. CuBit.Devices.MAX_PCI_DEVICES := 0;
    inventoryOverflow : Boolean := False;
+
+   type USB_Inventory_Entry is record
+      Used           : Boolean := False;
+      Controller_Idx : Natural := 0;
+      Slot           : Unsigned_8 := 0;
+      W0, W1, W2     : Unsigned_64 := 0;
+   end record;
+   usbInventory : array (1 .. CuBit.Devices.MAX_USB_DEVICES) of USB_Inventory_Entry :=
+     [others => (others => <>)];
 
    type XHCI_Diagnostic_Snapshot is record
       valid             : Boolean := False;
@@ -1346,6 +1371,16 @@ procedure main is
                                   Index => Index, Wide => Wide, Low => Low, High => High,
                                   others => 0);
                Count := Count + 1;
+            elsif BX.Kind_Of (Low) = BX.IO_Space
+              and then (Low and not Unsigned_32 (16#3#)) /= 0
+              and then Index in BAR_Snapshot_Array'Range
+              and then inventoryCount > 0
+              and then Same_Location (inventory (inventoryCount).location, Location)
+            then
+               inventory (inventoryCount).bars (Index) :=
+                 (Base  => Unsigned_64 (Low and not Unsigned_32 (16#3#)),
+                  Size  => 0,
+                  Flags => CuBit.Devices.BAR_FLAG_PRESENT or CuBit.Devices.BAR_FLAG_IO_SPACE);
             end if;
             Index := Index + (if Wide then 2 else 1);
          end loop;
@@ -1391,13 +1426,26 @@ procedure main is
          for K in 0 .. Count - 1 loop
             declare
                P : constant Probe := Probes (K);
+               Base_Addr : constant Unsigned_64 := BX.Base_Of (P.Low, P.High);
+               Bar_Size  : constant Unsigned_64 :=
+                 BX.Size_Of (BX.Address_Mask (P.Low_Probe, P.High_Probe, P.Wide));
             begin
+               if P.Index in BAR_Snapshot_Array'Range
+                 and then inventoryCount > 0
+                 and then Same_Location (inventory (inventoryCount).location, Location)
+               then
+                  inventory (inventoryCount).bars (P.Index) :=
+                    (Base  => Base_Addr,
+                     Size  => Bar_Size,
+                     Flags => CuBit.Devices.BAR_FLAG_PRESENT
+                              or (if P.Wide then CuBit.Devices.BAR_FLAG_64BIT else 0)
+                              or (if BX.Prefetchable (P.Low) then CuBit.Devices.BAR_FLAG_PREFETCHABLE else 0));
+               end if;
                Claim_Extent
                  (Location, BAR_Extent, P.Index,
                   (if P.Wide then " 64-bit" else "") &
                     (if BX.Prefetchable (P.Low) then " prefetchable" else ""),
-                  BX.Extent_Of (BX.Base_Of (P.Low, P.High),
-                                BX.Size_Of (BX.Address_Mask (P.Low_Probe, P.High_Probe, P.Wide))));
+                  BX.Extent_Of (Base_Addr, Bar_Size));
             end;
          end loop;
          if Has_ROM then
@@ -1747,16 +1795,29 @@ procedure main is
          end case;
 
          if inventoryCount < inventory'Length then
-            inventoryCount := inventoryCount + 1;
-            inventory (inventoryCount) :=
-              (location  => location,
-               vendorID  => vendorID,
-               deviceID  => deviceID,
-               classCode => classCode,
-               progIf    => progIf,
-               kind      => observedKind,
-               interrupts => Interrupt_Facts_Of (location),
-               others    => <>);
+            declare
+               Hdr : constant Unsigned_8 := pciReadConfig8 (bus, pSlot, func, PCI_HEADER_TYPE);
+               Is_Gen : constant Boolean := (Hdr and 16#7F#) = 0;
+            begin
+               inventoryCount := inventoryCount + 1;
+               inventory (inventoryCount) :=
+                 (location    => location,
+                  vendorID    => vendorID,
+                  deviceID    => deviceID,
+                  classCode   => classCode,
+                  progIf      => progIf,
+                  revisionID  => pciReadConfig8 (bus, pSlot, func, 16#08#),
+                  headerType  => Hdr,
+                  subVendorID => (if Is_Gen then pciReadConfig16 (bus, pSlot, func, 16#2C#) else 0),
+                  subDeviceID => (if Is_Gen then pciReadConfig16 (bus, pSlot, func, 16#2E#) else 0),
+                  commandReg  => pciReadConfig16 (bus, pSlot, func, PCI_COMMAND),
+                  statusReg   => pciReadConfig16 (bus, pSlot, func, 16#06#),
+                  irqLine     => pciReadConfig8 (bus, pSlot, func, 16#3C#),
+                  irqPin      => pciReadConfig8 (bus, pSlot, func, 16#3D#),
+                  kind        => observedKind,
+                  interrupts  => Interrupt_Facts_Of (location),
+                  others      => <>);
+            end;
          else
             inventoryOverflow := True;
          end if;
@@ -1994,7 +2055,12 @@ procedure main is
                isPlatformMMIO => True,
                platformPhys   => Base_Phys,
                platformSize   => Pages * PAGE_BYTES,
-               dmaNonCoherent => not Coherent);
+               dmaNonCoherent => not Coherent,
+               bars           =>
+                 [0 => (Base => Base_Phys, Size => Pages * PAGE_BYTES,
+                        Flags => CuBit.Devices.BAR_FLAG_PRESENT or CuBit.Devices.BAR_FLAG_64BIT),
+                  others => (others => <>)],
+               others         => <>);
             debugPrint ("devmgr: ACPI PNP0D10 xHCI uid=" & Unsigned_8'Image (UID) &
                         " base=" & Devmgr_Bindings.Hex (Base_Phys, 16) &
                         " size=" & Devmgr_Bindings.Hex (Pages * PAGE_BYTES, 8) &
@@ -13804,6 +13870,243 @@ begin
                   ret := reply (from, Ans);
                end if;
             end;
+         end;
+      elsif msg.tag.label = CuBit.Devices.OP_PCI_EXTENDED and then
+            msg.tag.length >= 1 and then msg.words (0) >= 1 and then
+            msg.words (0) <= Unsigned_64 (inventoryCount)
+      then
+         declare
+            Idx  : constant Inventory_Index := Inventory_Index (msg.words (0));
+            Item : Inventory_Device renames inventory (Idx);
+            function Pack_Name (S : String) return Unsigned_64 is
+               Acc : Unsigned_64 := 0;
+               N   : constant Natural := Natural'Min (8, S'Length);
+            begin
+               for K in 0 .. N - 1 loop
+                  Acc := Acc or Shift_Left (Unsigned_64 (Character'Pos (S (S'First + K))), K * 8);
+               end loop;
+               return Acc;
+            end Pack_Name;
+            Drv_Word : Unsigned_64 := 0;
+            Cap_Flags : Unsigned_64 := 0;
+            Bar_Mask : Unsigned_64 := 0;
+            W0, W1, W3 : Unsigned_64;
+            use type PCI_Capabilities.Entry_Reference;
+         begin
+            if deviceBindings (Idx).Kind = DI.Bound
+              and then deviceBindings (Idx).Driver in 1 .. Devmgr_Bindings.Index.Count
+            then
+               Drv_Word := Pack_Name (Devmgr_Bindings.Name_Of (deviceBindings (Idx).Driver));
+            elsif Same_Location (Item.location, ataDev) and then ataPID /= No_Process then
+               Drv_Word := Pack_Name ("ata.drv");
+            elsif Same_Location (Item.location, gpuDev) and then virtioGpuPID /= No_Process then
+               Drv_Word := Pack_Name ("virtgpu");
+            elsif Same_Location (Item.location, intelDev) and then Intel_Inspection_PID /= No_Process then
+               Drv_Word := Pack_Name ("intelgpu");
+            elsif Same_Location (Item.location, radeonDev) and then Radeon_PID /= No_Process then
+               Drv_Word := Pack_Name ("radeon");
+            end if;
+            if Item.interrupts.MSI /= PCI_Capabilities.No_Entry then
+               Cap_Flags := Cap_Flags or CuBit.Devices.PCI_CAP_MSI;
+            end if;
+            if Item.interrupts.MSIX /= PCI_Capabilities.No_Entry then
+               Cap_Flags := Cap_Flags or CuBit.Devices.PCI_CAP_MSIX;
+            end if;
+            if Item.isPlatformMMIO then
+               Cap_Flags := Cap_Flags or CuBit.Devices.PCI_CAP_PLATFORM_MMIO;
+            end if;
+            if Item.dmaNonCoherent then
+               Cap_Flags := Cap_Flags or CuBit.Devices.PCI_CAP_DMA_NONCOHERENT;
+            end if;
+            for B in BAR_Snapshot_Array'Range loop
+               if (Item.bars (B).Flags and CuBit.Devices.BAR_FLAG_PRESENT) /= 0 then
+                  Bar_Mask := Bar_Mask or Shift_Left (Unsigned_64 (1), B);
+               end if;
+            end loop;
+            W0 := Unsigned_64 (Item.revisionID) or
+              Shift_Left (Unsigned_64 (Item.headerType), 8) or
+              Shift_Left (Unsigned_64 (Item.irqLine), 16) or
+              Shift_Left (Unsigned_64 (Item.irqPin), 24) or
+              Shift_Left (Unsigned_64 (Item.subVendorID), 32) or
+              Shift_Left (Unsigned_64 (Item.subDeviceID), 48);
+            W1 := Unsigned_64 (Item.commandReg) or
+              Shift_Left (Unsigned_64 (Item.statusReg), 16) or
+              Shift_Left (Cap_Flags and 16#FFFF#, 32) or
+              Shift_Left (Unsigned_64 (Natural'Min (255, Natural (Item.interrupts.MSI_Vectors))), 48) or
+              Shift_Left (Unsigned_64 (Item.interrupts.MSIX_Vectors) and 16#FF#, 56);
+            W3 := Bar_Mask or
+              Shift_Left (Shift_Right (Unsigned_64 (Item.interrupts.MSIX_Vectors), 8) and 16#FF#, 8);
+            ret := reply
+              (from,
+               (tag => (label => CuBit.Devices.REPLY_OK,
+                        length => 4, protocol => 0, ipc => <>, reserved => 0),
+                authorityTag => 0,
+                words => [0 => W0, 1 => W1, 2 => Drv_Word, 3 => W3],
+                senderDomain => <>));
+         end;
+      elsif msg.tag.label = CuBit.Devices.OP_PCI_BAR and then
+            msg.tag.length >= 2 and then msg.words (0) >= 1 and then
+            msg.words (0) <= Unsigned_64 (inventoryCount) and then
+            msg.words (1) <= 5
+      then
+         declare
+            Idx : constant Inventory_Index := Inventory_Index (msg.words (0));
+            B   : constant Natural := Natural (msg.words (1));
+            Bar : BAR_Snapshot renames inventory (Idx).bars (B);
+         begin
+            ret := reply
+              (from,
+               (tag => (label => CuBit.Devices.REPLY_OK,
+                        length => 3, protocol => 0, ipc => <>, reserved => 0),
+                authorityTag => 0,
+                words => [0 => Bar.Base, 1 => Bar.Size, 2 => Bar.Flags, 3 => 0],
+                senderDomain => <>));
+         end;
+      elsif msg.tag.label = CuBit.Devices.OP_PUBLISH_USB_DEVICE and then
+            Instance_Of (from, "xhci.drv") /= 0 and then msg.tag.length >= 3
+      then
+         declare
+            Ctrl    : constant Natural := Instance_Of (from, "xhci.drv");
+            Slot_ID : constant Unsigned_8 := Unsigned_8 (msg.words (0) and 16#FF#);
+            Present : constant Boolean := (Shift_Right (msg.words (0), 32) and 1) /= 0;
+            Found   : Natural := 0;
+            Free_Ix : Natural := 0;
+         begin
+            for I in usbInventory'Range loop
+               if usbInventory (I).Used
+                 and then usbInventory (I).Controller_Idx = Ctrl
+                 and then usbInventory (I).Slot = Slot_ID
+               then
+                  Found := I;
+                  exit;
+               elsif not usbInventory (I).Used and then Free_Ix = 0 then
+                  Free_Ix := I;
+               end if;
+            end loop;
+            if Present then
+               declare
+                  Target : constant Natural := (if Found > 0 then Found else Free_Ix);
+               begin
+                  if Target > 0 then
+                     usbInventory (Target) :=
+                       (Used => True, Controller_Idx => Ctrl, Slot => Slot_ID,
+                        W0 => msg.words (0), W1 => msg.words (1), W2 => msg.words (2));
+                  end if;
+               end;
+            elsif Found > 0 then
+               usbInventory (Found) := (others => <>);
+            end if;
+         end;
+      elsif msg.tag.label = CuBit.Devices.OP_USB_COUNT then
+         declare
+            Cnt : Natural := 0;
+         begin
+            for I in usbInventory'Range loop
+               if usbInventory (I).Used then
+                  Cnt := Cnt + 1;
+               end if;
+            end loop;
+            ret := reply
+              (from,
+               (tag => (label => CuBit.Devices.REPLY_OK,
+                        length => 1, protocol => 0, ipc => <>, reserved => 0),
+                authorityTag => 0,
+                words => [0 => Unsigned_64 (Cnt), others => 0],
+                senderDomain => <>));
+         end;
+      elsif msg.tag.label = CuBit.Devices.OP_USB_ITEM and then
+            msg.tag.length >= 1 and then msg.words (0) >= 1
+      then
+         declare
+            Want : constant Natural := Natural (Unsigned_64'Min (Unsigned_64 (CuBit.Devices.MAX_USB_DEVICES), msg.words (0)));
+            Seen : Natural := 0;
+            Hit  : Natural := 0;
+         begin
+            for I in usbInventory'Range loop
+               if usbInventory (I).Used then
+                  Seen := Seen + 1;
+                  if Seen = Want then
+                     Hit := I;
+                     exit;
+                  end if;
+               end if;
+            end loop;
+            if Hit > 0 then
+               ret := reply
+                 (from,
+                  (tag => (label => CuBit.Devices.REPLY_OK,
+                           length => 4, protocol => 0, ipc => <>, reserved => 0),
+                   authorityTag => 0,
+                   words => [0 => usbInventory (Hit).W0,
+                             1 => usbInventory (Hit).W1,
+                             2 => usbInventory (Hit).W2,
+                             3 => Unsigned_64 (usbInventory (Hit).Controller_Idx)],
+                   senderDomain => <>));
+            else
+               ret := reply
+                 (from,
+                  (tag => (label => CuBit.Devices.REPLY_ERROR,
+                           length => 0, protocol => 0, ipc => <>, reserved => 0),
+                   authorityTag => 0, words => [others => 0], senderDomain => <>));
+            end if;
+         end;
+      elsif msg.tag.label = CuBit.Devices.OP_ACPI_COUNT then
+         ret := reply
+           (from,
+            (tag => (label => CuBit.Devices.REPLY_OK,
+                     length => 1, protocol => 0, ipc => <>, reserved => 0),
+             authorityTag => 0,
+             words => [0 => Unsigned_64 (Natural'Min (CuBit.Devices.MAX_ACPI_DEVICES,
+                                                      ACPI_Device_Store.Length (ACPI_Devices))),
+                       others => 0],
+             senderDomain => <>));
+      elsif msg.tag.label = CuBit.Devices.OP_ACPI_ITEM and then
+            msg.tag.length >= 1 and then msg.words (0) >= 1 and then
+            msg.words (0) <= Unsigned_64 (ACPI_Device_Store.Length (ACPI_Devices))
+      then
+         declare
+            A_Dev : constant ACPI_Device := ACPI_Device_Store.Element_At (ACPI_Devices, Natural (msg.words (0)));
+            HID   : constant String := HID_Text (A_Dev.Observed);
+            Path  : constant String := ACPI_Path_Text (A_Dev.Observed);
+            function Pack8 (S : String) return Unsigned_64 is
+               Acc : Unsigned_64 := 0;
+               N   : constant Natural := Natural'Min (8, S'Length);
+            begin
+               for K in 0 .. N - 1 loop
+                  Acc := Acc or Shift_Left (Unsigned_64 (Character'Pos (S (S'First + K))), K * 8);
+               end loop;
+               return Acc;
+            end Pack8;
+            Tail : constant String :=
+              (if Path'Length > 8 then Path (Path'Last - 7 .. Path'Last) else Path);
+            Span0_Base : constant Unsigned_64 :=
+              (if A_Dev.Spans.Count > 0 then A_Dev.Spans.Items (1).Base else 0);
+            Span0_Size : constant Unsigned_64 :=
+              (if A_Dev.Spans.Count > 0 then Unsigned_64'Min (16#FFFF_FFFF#, A_Dev.Spans.Items (1).Length) else 0);
+            A_St : constant CuBit.Devices.ACPI_State :=
+              (case A_Dev.State is
+                 when Awaiting_Initialization => CuBit.Devices.ACPI_Awaiting_Init,
+                 when Launch_Pending          => CuBit.Devices.ACPI_Launch_Pending,
+                 when Driver_Launched         => CuBit.Devices.ACPI_Driver_Active,
+                 when Not_Launched            => CuBit.Devices.ACPI_Not_Launched);
+            Ver_Code : constant Unsigned_64 :=
+              (case A_Dev.Verified is
+                 when Spans_Admitted   => 0,
+                 when P2SB_Communities => 1);
+            W3 : constant Unsigned_64 :=
+              Span0_Size or
+              Shift_Left (Unsigned_64 (A_Dev.Spans.Count), 32) or
+              Shift_Left (Unsigned_64 (CuBit.Devices.ACPI_State'Enum_Rep (A_St)), 40) or
+              Shift_Left (Ver_Code, 44) or
+              Shift_Left (To_Word (A_Dev.PID) and 16#FFFF#, 48);
+         begin
+            ret := reply
+              (from,
+               (tag => (label => CuBit.Devices.REPLY_OK,
+                        length => 4, protocol => 0, ipc => <>, reserved => 0),
+                authorityTag => 0,
+                words => [0 => Pack8 (HID), 1 => Pack8 (Tail), 2 => Span0_Base, 3 => W3],
+                senderDomain => <>));
          end;
       elsif msg.tag.label = CuBit.Devices.OP_XHCI_DIAGNOSTICS then
          declare

@@ -10,12 +10,12 @@ with CuBit.UI_Metrics;
 
 package body CuBit.UI.Power_Topology is
 
-   Viewport_Inset : constant Natural := CuBit.UI_Metrics.Space_M;
-   Min_Card_W     : constant Natural := 124;
-   Max_Card_W     : constant Natural := 216;
+   Viewport_Inset : constant Natural := CuBit.UI_Metrics.Space_S;
+   Min_Card_W     : constant Natural := 144;
+   Max_Card_W     : constant Natural := 236;
    Min_Card_H     : constant Natural := 56;
    Max_Card_H     : constant Natural := 78;
-   Min_Gap_X      : constant Natural := 28;
+   Min_Gap_X      : constant Natural := 20;
    Gap_Y          : constant Natural := CuBit.UI_Metrics.Space_M;
 
    function Make_Text (Value : String) return Label_Text is
@@ -157,6 +157,60 @@ package body CuBit.UI.Power_Topology is
       Inner_W := Bounds.w - 2 * Viewport_Inset;
       Inner_H := Bounds.h - 2 * Viewport_Inset;
 
+      --  When a multi-stage horizontal layout would squeeze cards narrower
+      --  than Min_Card_W (e.g. narrow split pane), stack stages vertically
+      --  top-to-bottom so every card keeps full readable width.
+      declare
+         Min_Horiz_W : constant Natural :=
+           Active_Cols * Min_Card_W + (if Active_Cols > 1 then (Active_Cols - 1) * Min_Gap_X else 0);
+         Min_Vert_Gap : constant Natural := 16;
+         Min_Vert_H   : constant Natural :=
+           Active_Cols * 44 + (if Active_Cols > 1 then (Active_Cols - 1) * Min_Vert_Gap else 0);
+         Use_Vertical : constant Boolean :=
+           Active_Cols > 1 and then Inner_W < Min_Horiz_W and then Inner_H >= Min_Vert_H;
+      begin
+         if Use_Vertical then
+            declare
+               Avail_H : constant Natural :=
+                 (if Inner_H > (Active_Cols - 1) * Min_Vert_Gap
+                  then Inner_H - (Active_Cols - 1) * Min_Vert_Gap
+                  else Active_Cols * 44);
+               Band_H  : constant Natural := Natural'Min (Max_Card_H, Avail_H / Active_Cols);
+               Extra_H : constant Natural :=
+                 (if Inner_H > Active_Cols * Band_H then Inner_H - Active_Cols * Band_H else 0);
+               Gap_V   : constant Natural :=
+                 Natural'Min (26, Natural'Max (Min_Vert_Gap, Extra_H / (Active_Cols - 1)));
+               Total_H : constant Natural := Active_Cols * Band_H + (Active_Cols - 1) * Gap_V;
+               Start_Y : constant Natural :=
+                 Inner_Y + (if Inner_H > Total_H then (Inner_H - Total_H) / 2 else 0);
+               Sub_Gap : constant Natural := CuBit.UI_Metrics.Space_S;
+            begin
+               for I in 1 .. Graph.Node_Total loop
+                  declare
+                     Col   : constant Column_Index := Graph.Nodes (I).Column;
+                     Slot  : constant Natural := Col_Slot (Col);
+                     Count : constant Natural := Col_Counts (Col);
+                     Idx   : constant Natural := Row_Seen (Col);
+                     Avail_W : constant Natural :=
+                       (if Count > 1 and then Inner_W > (Count - 1) * Sub_Gap
+                        then (Inner_W - (Count - 1) * Sub_Gap) / Count
+                        else Inner_W);
+                     W     : constant Natural := Natural'Min (Max_Card_W, Avail_W);
+                     Row_W : constant Natural := Count * W + (if Count > 1 then (Count - 1) * Sub_Gap else 0);
+                     Start_X : constant Natural :=
+                       Inner_X + (if Inner_W > Row_W then (Inner_W - Row_W) / 2 else 0);
+                     X     : constant Natural := Start_X + Idx * (W + Sub_Gap);
+                     Y     : constant Natural := Start_Y + (Slot - 1) * (Band_H + Gap_V);
+                  begin
+                     Row_Seen (Col) := Idx + 1;
+                     Rects (I) := (x => X, y => Y, w => W, h => Band_H);
+                  end;
+               end loop;
+               return;
+            end;
+         end if;
+      end;
+
       if Active_Cols = 1 then
          Card_W := Natural'Min (Max_Card_W, Natural'Max (Min_Card_W, Inner_W / 2));
          if Card_W > Inner_W then
@@ -295,6 +349,29 @@ package body CuBit.UI.Power_Topology is
       end loop;
    end Draw_Arrowhead_Right;
 
+   procedure Draw_Arrowhead_Down
+     (C    : CuBit.UI.Canvas;
+      TipX : Natural;
+      TipY : Natural;
+      Fill : CuBit.UI.Color)
+   is
+   begin
+      if TipX < 4 or else TipY < 6 then
+         return;
+      end if;
+      for Step in 0 .. 5 loop
+         declare
+            Half : constant Natural := Step;
+            Y    : constant Natural := TipY - Step;
+         begin
+            CuBit.UI.Fill_Rect
+              (C,
+               (x => TipX - Half, y => Y, w => 2 * Half + 1, h => 1),
+               Fill);
+         end;
+      end loop;
+   end Draw_Arrowhead_Down;
+
    procedure Draw_Edge
      (C      : CuBit.UI.Canvas;
       Colors : CuBit.UI.Theme;
@@ -305,33 +382,73 @@ package body CuBit.UI.Power_Topology is
       Active : constant Boolean := Is_Active_Flow (State);
       Fill   : constant CuBit.UI.Color := Flow_Color (Colors, State);
       Thick  : constant Positive := (if Active then 2 else 1);
-      Y1     : constant Natural := From_R.y + From_R.h / 2;
-      Y2     : constant Natural := To_R.y + To_R.h / 2;
-      X1     : constant Natural := From_R.x + From_R.w + 2;
-      X2     : constant Natural := (if To_R.x > 3 then To_R.x - 3 else To_R.x);
-      Mid_X  : Natural;
    begin
-      if From_R.w = 0 or else To_R.w = 0 or else X2 <= X1 + 4 then
+      if From_R.w = 0 or else To_R.w = 0 then
          return;
       end if;
-      Mid_X := X1 + (X2 - X1) / 2;
 
-      --  Small 3D raised port nubs on out-port and in-port edges.
-      CuBit.UI.Fill_Rect (C, (x => From_R.x + From_R.w, y => Y1 - 2, w => 3, h => 5), Colors.face);
-      CuBit.UI.Stroke_Rect (C, (x => From_R.x + From_R.w, y => Y1 - 2, w => 3, h => 5), Colors.highlight, Colors.shadow);
-      if To_R.x >= 3 then
-         CuBit.UI.Fill_Rect (C, (x => To_R.x - 3, y => Y2 - 2, w => 3, h => 5), Colors.face);
-         CuBit.UI.Stroke_Rect (C, (x => To_R.x - 3, y => Y2 - 2, w => 3, h => 5), Colors.highlight, Colors.shadow);
+      --  Vertical top-to-bottom connector when cards are stacked by stage.
+      if To_R.y >= From_R.y + From_R.h + 4 then
+         declare
+            X1    : constant Natural := From_R.x + From_R.w / 2;
+            X2    : constant Natural := To_R.x + To_R.w / 2;
+            Y1    : constant Natural := From_R.y + From_R.h + 2;
+            Y2    : constant Natural := (if To_R.y > 3 then To_R.y - 3 else To_R.y);
+            Mid_Y : Natural;
+         begin
+            if Y2 <= Y1 + 4 then
+               return;
+            end if;
+            Mid_Y := Y1 + (Y2 - Y1) / 2;
+
+            CuBit.UI.Fill_Rect (C, (x => X1 - 2, y => From_R.y + From_R.h, w => 5, h => 3), Colors.face);
+            CuBit.UI.Stroke_Rect (C, (x => X1 - 2, y => From_R.y + From_R.h, w => 5, h => 3), Colors.highlight, Colors.shadow);
+            if To_R.y >= 3 then
+               CuBit.UI.Fill_Rect (C, (x => X2 - 2, y => To_R.y - 3, w => 5, h => 3), Colors.face);
+               CuBit.UI.Stroke_Rect (C, (x => X2 - 2, y => To_R.y - 3, w => 5, h => 3), Colors.highlight, Colors.shadow);
+            end if;
+
+            if X1 = X2 then
+               Draw_V_Segment (C, X1, Y1, Y2 - 4, Fill, Thick, Dashed => not Active);
+            else
+               Draw_V_Segment (C, X1, Y1, Mid_Y, Fill, Thick, Dashed => not Active);
+               Draw_H_Segment (C, X1, X2, Mid_Y, Fill, Thick, Dashed => not Active);
+               Draw_V_Segment (C, X2, Mid_Y, Y2 - 4, Fill, Thick, Dashed => not Active);
+            end if;
+            Draw_Arrowhead_Down (C, X2, Y2, Fill);
+            return;
+         end;
       end if;
 
-      if Y1 = Y2 then
-         Draw_H_Segment (C, X1, X2 - 4, Y1, Fill, Thick, Dashed => not Active);
-      else
-         Draw_H_Segment (C, X1, Mid_X, Y1, Fill, Thick, Dashed => not Active);
-         Draw_V_Segment (C, Mid_X, Y1, Y2, Fill, Thick, Dashed => not Active);
-         Draw_H_Segment (C, Mid_X, X2 - 4, Y2, Fill, Thick, Dashed => not Active);
-      end if;
-      Draw_Arrowhead_Right (C, X2, Y2, Fill);
+      declare
+         Y1    : constant Natural := From_R.y + From_R.h / 2;
+         Y2    : constant Natural := To_R.y + To_R.h / 2;
+         X1    : constant Natural := From_R.x + From_R.w + 2;
+         X2    : constant Natural := (if To_R.x > 3 then To_R.x - 3 else To_R.x);
+         Mid_X : Natural;
+      begin
+         if X2 <= X1 + 4 then
+            return;
+         end if;
+         Mid_X := X1 + (X2 - X1) / 2;
+
+         --  Small 3D raised port nubs on out-port and in-port edges.
+         CuBit.UI.Fill_Rect (C, (x => From_R.x + From_R.w, y => Y1 - 2, w => 3, h => 5), Colors.face);
+         CuBit.UI.Stroke_Rect (C, (x => From_R.x + From_R.w, y => Y1 - 2, w => 3, h => 5), Colors.highlight, Colors.shadow);
+         if To_R.x >= 3 then
+            CuBit.UI.Fill_Rect (C, (x => To_R.x - 3, y => Y2 - 2, w => 3, h => 5), Colors.face);
+            CuBit.UI.Stroke_Rect (C, (x => To_R.x - 3, y => Y2 - 2, w => 3, h => 5), Colors.highlight, Colors.shadow);
+         end if;
+
+         if Y1 = Y2 then
+            Draw_H_Segment (C, X1, X2 - 4, Y1, Fill, Thick, Dashed => not Active);
+         else
+            Draw_H_Segment (C, X1, Mid_X, Y1, Fill, Thick, Dashed => not Active);
+            Draw_V_Segment (C, Mid_X, Y1, Y2, Fill, Thick, Dashed => not Active);
+            Draw_H_Segment (C, Mid_X, X2 - 4, Y2, Fill, Thick, Dashed => not Active);
+         end if;
+         Draw_Arrowhead_Right (C, X2, Y2, Fill);
+      end;
    end Draw_Edge;
 
    procedure Draw_Card
@@ -341,21 +458,37 @@ package body CuBit.UI.Power_Topology is
       Node     : Topology_Node;
       Selected : Boolean;
       Hovered  : Boolean;
-      Focused  : Boolean)
+      Focused  : Boolean;
+      Icon     : Icon_Object_Access := null)
    is
       Style : constant CuBit.UI.Button_Style :=
         (if Selected then CuBit.UI.Button_Active
          elsif Hovered then CuBit.UI.Button_Hot
          else CuBit.UI.Button_Normal);
       Accent_Fill : constant CuBit.UI.Color := Flow_Color (Colors, Node.State);
+      Has_Icon : constant Boolean :=
+        Icon /= null and then CuBit.UI.Icons.Is_Loaded (Icon.all) and then Card.w >= 76;
+      Icon_Edge : constant Natural :=
+        (if Has_Icon then Natural'Min (24, Icon.Max_Edge) else 0);
+      Header_X : constant Natural :=
+        (if Has_Icon then Card.x + 10 + Icon_Edge + 4 else Card.x + 12);
+      Header_W : constant Natural :=
+        (if Card.x + Card.w > Header_X + 4 then (Card.x + Card.w) - Header_X - 4 else 0);
       Text_X : constant Natural := Card.x + 12;
       Text_W : constant Natural := (if Card.w > 18 then Card.w - 18 else 0);
       Line_H : constant Natural := CuBit.UI.UI_Text_Height;
-      Title_Y : constant Natural := Card.y + 6;
-      Sub_Y   : constant Natural := Title_Y + Line_H + 2;
-      Meter_Y : constant Natural := Sub_Y + Line_H + 5;
+      Compact : constant Boolean := Card.h < 64;
+      Title_Y : constant Natural := Card.y + (if Compact then 3 else 6);
+      Sub_Y   : constant Natural := Title_Y + Line_H + (if Compact then 0 else 2);
+      Meter_Y : constant Natural := Sub_Y + Line_H + (if Compact then 2 else 5);
+      Title_FG : constant CuBit.UI.Color :=
+        (if Selected then Colors.selectionText else Colors.text);
       Sub_FG  : constant CuBit.UI.Color :=
-        (if Is_Active_Flow (Node.State) then Colors.text else Colors.muted);
+        (if Selected then Colors.selectionText
+         elsif Is_Active_Flow (Node.State) then Colors.text
+         else Colors.muted);
+      Meter_FG : constant CuBit.UI.Color :=
+        (if Selected then Colors.selectionText else Colors.muted);
       Card_Clip : constant CuBit.UI.Canvas := CuBit.UI.With_Clip (C, Card);
    begin
       if Card.w < 24 or else Card.h < 24 then
@@ -367,10 +500,17 @@ package body CuBit.UI.Power_Topology is
 
       --  Left semantic power-flow accent bar inside the card bevel.
       if Card.h > 10 then
-         CuBit.UI.Fill_Rect
-           (Card_Clip,
-            (x => Card.x + 4, y => Card.y + 5, w => 4, h => Card.h - 10),
-            Accent_Fill);
+         declare
+            Bar_Fill : constant CuBit.UI.Color :=
+              (if Selected and then Node.State in Charging | On_Battery
+               then Colors.selectionText
+               else Accent_Fill);
+         begin
+            CuBit.UI.Fill_Rect
+              (Card_Clip,
+               (x => Card.x + 4, y => Card.y + 5, w => 4, h => Card.h - 10),
+               Bar_Fill);
+         end;
       end if;
 
       --  Selection highlight frame & keyboard focus ring.
@@ -384,37 +524,52 @@ package body CuBit.UI.Power_Topology is
          end if;
       end if;
 
-      if Text_W = 0 then
+      if Has_Icon then
+         declare
+            Header_H : constant Natural := (Sub_Y + Line_H) - Title_Y;
+            Icon_Y   : constant Natural :=
+              Title_Y + (if Header_H > Icon_Edge then (Header_H - Icon_Edge) / 2 else 0);
+         begin
+            CuBit.UI.Icons.Draw_Icon
+              (Card_Clip,
+               (x => Card.x + 10, y => Icon_Y, w => Icon_Edge, h => Icon_Edge),
+               Icon.all,
+               Enabled  => Node.State /= Offline,
+               Use_Tint => False);
+         end;
+      end if;
+
+      if Text_W = 0 or else Header_W = 0 then
          return;
       end if;
 
       --  Line 1: Node title (semibold emphasis).
       CuBit.UI.Draw_Emphasis_Text_Transparent
         (Card_Clip,
-         Text_X,
+         Header_X,
          Title_Y,
-         CuBit.UI.Fit_UI_Text (Image (Node.Title), Text_W),
-         Colors.text);
+         CuBit.UI.Fit_UI_Text (Image (Node.Title), Header_W),
+         Title_FG);
 
       --  Line 2: State / live summary subtitle.
       if Sub_Y + Line_H <= Card.y + Card.h - 4 then
          CuBit.UI.Draw_UI_Text_Transparent
            (Card_Clip,
-            Text_X,
+            Header_X,
             Sub_Y,
-            CuBit.UI.Fit_UI_Text (Image (Node.Subtitle), Text_W),
+            CuBit.UI.Fit_UI_Text (Image (Node.Subtitle), Header_W),
             Sub_FG);
       end if;
 
       --  Line 3: Optional sunken-well horizontal charge/load bar + label.
-      if Node.Has_Meter and then Meter_Y + 10 <= Card.y + Card.h - 5 then
+      if Node.Has_Meter and then Meter_Y + 9 <= Card.y + Card.h - 4 then
          declare
             Meter_Text : constant String := Image (Node.Meter_Label);
             Label_W    : constant Natural :=
               (if Meter_Text'Length > 0 then CuBit.UI.UI_Text_Width (Meter_Text) + 6 else 0);
             Bar_W      : constant Natural :=
               (if Text_W > Label_W + 16 then Text_W - Label_W else 0);
-            Bar_H      : constant Natural := 10;
+            Bar_H      : constant Natural := (if Compact then 9 else 10);
             Well       : constant CuBit.UI.Rect :=
               (x => Text_X, y => Meter_Y, w => Bar_W, h => Bar_H);
             Inner_W    : constant Natural := (if Bar_W > 4 then Bar_W - 4 else 0);
@@ -435,7 +590,7 @@ package body CuBit.UI.Power_Topology is
                      Well.x + Well.w + 6,
                      (if Meter_Y > 2 then Meter_Y - 2 else Meter_Y),
                      Meter_Text,
-                     Colors.muted);
+                     Meter_FG);
                end if;
             end if;
          end;
@@ -450,7 +605,8 @@ package body CuBit.UI.Power_Topology is
       Selected : Natural;
       Hovered  : Natural;
       Focused  : Boolean;
-      Rects    : out Node_Rects)
+      Rects    : out Node_Rects;
+      Icons    : Node_Icon_Lookup := null)
    is
       Clip : constant CuBit.UI.Canvas := CuBit.UI.With_Clip (C, Bounds);
    begin
@@ -490,14 +646,20 @@ package body CuBit.UI.Power_Topology is
 
       --  Draw each 3D beveled node card.
       for I in 1 .. Graph.Node_Total loop
-         Draw_Card
-           (Clip,
-            Colors,
-            Rects (I),
-            Graph.Nodes (I),
-            Selected => (I = Selected),
-            Hovered  => (I = Hovered),
-            Focused  => Focused);
+         declare
+            Node_Icon : constant Icon_Object_Access :=
+              (if Icons /= null then Icons (Graph.Nodes (I).Kind) else null);
+         begin
+            Draw_Card
+              (Clip,
+               Colors,
+               Rects (I),
+               Graph.Nodes (I),
+               Selected => (I = Selected),
+               Hovered  => (I = Hovered),
+               Focused  => Focused,
+               Icon     => Node_Icon);
+         end;
       end loop;
    end Draw;
 
@@ -542,7 +704,7 @@ package body CuBit.UI.Power_Topology is
    is
       Best      : Natural := 0;
       Best_Dist : Natural := Natural'Last;
-      Cur_Col   : Column_Index;
+      Cur_X     : Natural;
       Cur_Y     : Natural;
    begin
       if Graph.Node_Total = 0 then
@@ -551,18 +713,47 @@ package body CuBit.UI.Power_Topology is
       if Current = 0 or else Current > Graph.Node_Total then
          return 1;
       end if;
-      Cur_Col := Graph.Nodes (Current).Column;
-      Cur_Y   := Rects (Current).y + Rects (Current).h / 2;
+      Cur_X := Rects (Current).x + Rects (Current).w / 2;
+      Cur_Y := Rects (Current).y + Rects (Current).h / 2;
 
-      case Direction is
-         when CuBit.UI.Arrow_Left =>
-            for I in 1 .. Graph.Node_Total loop
-               if Graph.Nodes (I).Column < Cur_Col then
+      for I in 1 .. Graph.Node_Total loop
+         if I /= Current and then not CuBit.UI.Is_Empty (Rects (I)) then
+            declare
+               X_Mid   : constant Natural := Rects (I).x + Rects (I).w / 2;
+               Y_Mid   : constant Natural := Rects (I).y + Rects (I).h / 2;
+               Primary : Natural := 0;
+               Cross   : Natural := 0;
+               Match   : Boolean := False;
+            begin
+               case Direction is
+                  when CuBit.UI.Arrow_Left =>
+                     if X_Mid < Cur_X then
+                        Match := True;
+                        Primary := Cur_X - X_Mid;
+                        Cross := (if Y_Mid >= Cur_Y then Y_Mid - Cur_Y else Cur_Y - Y_Mid);
+                     end if;
+                  when CuBit.UI.Arrow_Right =>
+                     if X_Mid > Cur_X then
+                        Match := True;
+                        Primary := X_Mid - Cur_X;
+                        Cross := (if Y_Mid >= Cur_Y then Y_Mid - Cur_Y else Cur_Y - Y_Mid);
+                     end if;
+                  when CuBit.UI.Arrow_Up =>
+                     if Y_Mid < Cur_Y then
+                        Match := True;
+                        Primary := Cur_Y - Y_Mid;
+                        Cross := (if X_Mid >= Cur_X then X_Mid - Cur_X else Cur_X - X_Mid);
+                     end if;
+                  when CuBit.UI.Arrow_Down =>
+                     if Y_Mid > Cur_Y then
+                        Match := True;
+                        Primary := Y_Mid - Cur_Y;
+                        Cross := (if X_Mid >= Cur_X then X_Mid - Cur_X else Cur_X - X_Mid);
+                     end if;
+               end case;
+               if Match then
                   declare
-                     Col_Diff : constant Natural := Natural (Cur_Col - Graph.Nodes (I).Column);
-                     Y_Mid    : constant Natural := Rects (I).y + Rects (I).h / 2;
-                     Y_Diff   : constant Natural := (if Y_Mid >= Cur_Y then Y_Mid - Cur_Y else Cur_Y - Y_Mid);
-                     Score    : constant Natural := Col_Diff * 10_000 + Y_Diff;
+                     Score : constant Natural := Primary + Cross * 4;
                   begin
                      if Score < Best_Dist then
                         Best_Dist := Score;
@@ -570,53 +761,9 @@ package body CuBit.UI.Power_Topology is
                      end if;
                   end;
                end if;
-            end loop;
-
-         when CuBit.UI.Arrow_Right =>
-            for I in 1 .. Graph.Node_Total loop
-               if Graph.Nodes (I).Column > Cur_Col then
-                  declare
-                     Col_Diff : constant Natural := Natural (Graph.Nodes (I).Column - Cur_Col);
-                     Y_Mid    : constant Natural := Rects (I).y + Rects (I).h / 2;
-                     Y_Diff   : constant Natural := (if Y_Mid >= Cur_Y then Y_Mid - Cur_Y else Cur_Y - Y_Mid);
-                     Score    : constant Natural := Col_Diff * 10_000 + Y_Diff;
-                  begin
-                     if Score < Best_Dist then
-                        Best_Dist := Score;
-                        Best := I;
-                     end if;
-                  end;
-               end if;
-            end loop;
-
-         when CuBit.UI.Arrow_Up =>
-            for I in 1 .. Graph.Node_Total loop
-               if I /= Current and then Graph.Nodes (I).Column = Cur_Col then
-                  declare
-                     Y_Mid : constant Natural := Rects (I).y + Rects (I).h / 2;
-                  begin
-                     if Y_Mid < Cur_Y and then (Cur_Y - Y_Mid) < Best_Dist then
-                        Best_Dist := Cur_Y - Y_Mid;
-                        Best := I;
-                     end if;
-                  end;
-               end if;
-            end loop;
-
-         when CuBit.UI.Arrow_Down =>
-            for I in 1 .. Graph.Node_Total loop
-               if I /= Current and then Graph.Nodes (I).Column = Cur_Col then
-                  declare
-                     Y_Mid : constant Natural := Rects (I).y + Rects (I).h / 2;
-                  begin
-                     if Y_Mid > Cur_Y and then (Y_Mid - Cur_Y) < Best_Dist then
-                        Best_Dist := Y_Mid - Cur_Y;
-                        Best := I;
-                     end if;
-                  end;
-               end if;
-            end loop;
-      end case;
+            end;
+         end if;
+      end loop;
 
       if Best /= 0 then
          return Best;

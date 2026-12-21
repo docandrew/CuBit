@@ -90,6 +90,7 @@ Rules:
 | Color or 2-color gradient choice | `CuBit.UI.Color_Wheel` + live preview + presets | Fixed 2–4 button color swatch list |
 | Per-row toggle (Star, Pin, Favorite, Mute) | Dedicated inline clickable icon column (colored active / muted inactive) | Separate toolbar button requiring row selection first |
 | Optional explanation ("What is this?") | `Add_Context_Help` right beside the control | Inline paragraphs cluttering form rows |
+| Alerts, faults & restricted states (`Low Battery`, `Paused`, `Stale`, `Sensitive`, `Error`) | `Add_Badge` (`Badge_Danger` / warning) | Green or neutral badges on static types or normal healthy items (`Setting`, `Namespace`, `Device`, `Active`, `Ready`, `Online`) |
 | Row of 2+ action buttons | `Begin_Action_Bar` (or `Begin_Flow_Row`) | Hard-coded pixel offsets |
 
 ---
@@ -130,7 +131,7 @@ Every UI application's hosted test suite must run `CuBit.UI.Test_Audit.Audit_Lay
 Before marking any screen complete, verify:
 
 - [ ] **Plain language:** Could a non-developer understand every heading, label, and list row without knowing CuBit internals?
-- [ ] **No duplicated state:** Is persistence/selection status stated at most once, with a quiet status bar at rest?
+- [ ] **No duplicated state & badges for exceptions only:** Is persistence/selection status stated at most once, with a quiet status bar at rest, and are colored badges reserved strictly for alerts/faults/restricted states rather than static nouns or normal healthy states?
 - [ ] **Direct manipulation:** Are per-item actions (star/pin, make primary) placed directly on the item rather than behind a detached summary + toolbar?
 - [ ] **Smart dependencies:** Are sibling automation toggles phrased in parallel, and do dependent manual controls stay visible and gray out cleanly when disabled?
 - [ ] **Aligned visual hierarchy:** Do all form rows in a card share one vertical spine, with mode-specific controls progressively disclosed inline and optional explanations in `more-info` bubbles?

@@ -1389,7 +1389,8 @@ package body CuBit.UI.Node_Graphs is
       Hovered         : Boolean := False;
       Right_Reserve   : Natural := 0;
       Metrics         : out Node_Metrics;
-      Accent_Override : Color := 0)
+      Accent_Override : Color := 0;
+      Custom_Icon     : access CuBit.UI.Icons.Icon_Object := null)
    is
       Z_Num, Z_Den : Client_Canvas_Geometry.Component;
       SX : constant Integer := World_To_Screen_X (V, Bounds, World_X);
@@ -1542,7 +1543,10 @@ package body CuBit.UI.Node_Graphs is
               (if Header_R.w > Right_Reserve + 10
                then Header_R.x + Header_R.w - Right_Reserve
                else Header_R.x + Header_R.w);
-            Icon_Edge : constant Natural := 14;
+            Use_Custom : constant Boolean :=
+              Custom_Icon /= null and then CuBit.UI.Icons.Is_Loaded (Custom_Icon.all);
+            Icon_Edge : constant Natural :=
+              (if Use_Custom then Natural'Min (18, Custom_Icon.Max_Edge) else 14);
             Icon_Y : constant Natural :=
               Header_R.y + (if Header_R.h > Icon_Edge then (Header_R.h - Icon_Edge) / 2 else 0);
             Badge_LH : constant Natural :=
@@ -1553,8 +1557,15 @@ package body CuBit.UI.Node_Graphs is
               Natural'Max (10, Styled_Line_Height (Interface_Face, Superscript_Size));
          begin
             if Header_R.w >= 30 then
-               Draw_Icon_CVIF (HC, (Cursor_X, Icon_Y, Icon_Edge, Icon_Edge), Icon, Accent, Light);
-               Cursor_X := Cursor_X + Icon_Edge + 7;
+               if Use_Custom then
+                  CuBit.UI.Icons.Draw_Icon
+                    (HC, (Cursor_X, Icon_Y, Icon_Edge, Icon_Edge), Custom_Icon.all,
+                     Use_Tint => False);
+                  Cursor_X := Cursor_X + Icon_Edge + 6;
+               else
+                  Draw_Icon_CVIF (HC, (Cursor_X, Icon_Y, Icon_Edge, Icon_Edge), Icon, Accent, Light);
+                  Cursor_X := Cursor_X + Icon_Edge + 7;
+               end if;
             end if;
 
             if Badge'Length > 0 and then Cursor_X + 24 < Text_Right then

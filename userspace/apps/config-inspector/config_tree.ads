@@ -29,6 +29,9 @@ package Config_Tree is
      (Previous : Model; Draft : in out Model; Names : String; Success : out Boolean);
    procedure Commit_Load (Item : in out Model; Draft : Model);
    function Visible (Item : Model) return Rows;
+   function Visible_Filtered (Item : Model; Query : String) return Rows;
+   function Child_Count (Item : Model; ID : Node_ID) return Natural;
+   function Leaf_Count (Item : Model; ID : Node_ID) return Natural;
    function Find (Item : Model; Path : String) return Node_ID;
    function Key (Item : Model; ID : Node_ID) return String;
    function Label (Item : Model; ID : Node_ID) return String;
