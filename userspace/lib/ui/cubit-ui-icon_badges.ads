@@ -45,4 +45,24 @@ package CuBit.UI.Icon_Badges is
    --  Paint after the base image. Reserve Extra_Width on the right. Redraw
    --  the background and base when replacing/removing a previous badge.
    procedure Draw (C : Canvas; Icon : Rect; Item : Badge);
+   --  Retain one badge per independent indicator. The destination surface,
+   --  clip and screen position are never part of the stored artwork.
+   type Cache is tagged private;
+   procedure Draw (C : Canvas; Icon : Rect; Item : Badge; Store : in out Cache);
+   function Raster_Count (Store : Cache) return Natural;
+private
+   type Cache is tagged record
+      Key : Badge := No_Badge;
+      Width, Height : Natural := 0;
+      Box : Rect;
+      Side, Lettered : Boolean := False;
+      Builds : Natural := 0;
+      X, Y : Natural := 0;
+      Run : Short_Run;
+      Ink : Color := 0;
+      Face : Text_Face := Interface_Face;
+      Size : Text_Size := Body_Size;
+      Pill : ARGB_Bitmap (0 .. 23, 0 .. 63);
+   end record;
+   function Raster_Count (Store : Cache) return Natural is (Store.Builds);
 end CuBit.UI.Icon_Badges;

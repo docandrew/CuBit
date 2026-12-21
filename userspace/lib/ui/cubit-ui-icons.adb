@@ -163,6 +163,35 @@ package body CuBit.UI.Icons is
       Load_From_Pack_Index (Obj, Pack_Bytes, Pack, Idx, Status);
    end Load_From_Pack_Codepoint;
 
+   procedure Prepare
+     (Obj : in out Icon_Object; Edge : Cache_Edge;
+      Use_Tint : Boolean := False; Tint : Color := 0)
+   is
+   begin
+      if Obj.Dirty
+        or else Obj.Cached_Edge /= Edge
+        or else Obj.Cached_Use_Tint /= Use_Tint
+        or else (Use_Tint and then Obj.Cached_Tint /= Tint)
+      then
+         declare
+            Grid : CuBit.CVIF.Pixel_Grid (0 .. Edge - 1, 0 .. Edge - 1);
+         begin
+            CuBit.CVIF.Rasterize_Grid
+              (Obj.Program, Edge, Grid, Use_Tint => Use_Tint, Tint => Tint);
+            for PY in 0 .. Edge - 1 loop
+               for PX in 0 .. Edge - 1 loop
+                  Obj.Cache (PY + 1, PX + 1) := Grid (PY, PX);
+               end loop;
+            end loop;
+         end;
+         if Obj.Base_Builds < Natural'Last then Obj.Base_Builds := Obj.Base_Builds + 1; end if;
+         Obj.Dirty := False;
+         Obj.Cached_Edge := Edge;
+         Obj.Cached_Use_Tint := Use_Tint;
+         Obj.Cached_Tint := Tint;
+      end if;
+   end Prepare;
+
    procedure Draw_Icon
      (C        : Canvas;
       R        : Rect;
@@ -170,7 +199,8 @@ package body CuBit.UI.Icons is
       Enabled  : Boolean := True;
       Use_Tint : Boolean := False;
       Tint     : Color   := 0;
-      Badge    : Icon_Badges.Badge := Icon_Badges.No_Badge)
+      Badge    : Icon_Badges.Badge := Icon_Badges.No_Badge;
+      Ribbon   : Icon_Ribbons.Ribbon := Icon_Ribbons.No_Ribbon)
    is
       Edge : constant Natural := Natural'Min (CuBit.CVIF.Max_Render_Edge, Natural'Min (R.w, R.h));
       use type Icon_Badges.Kind;
@@ -186,37 +216,8 @@ package body CuBit.UI.Icons is
       DY := R.y + (R.h - Edge) / 2;
 
       if Edge <= Obj.Max_Edge then
-         if Obj.Dirty
-           or else Obj.Cached_Edge /= Edge
-           or else Obj.Cached_Use_Tint /= Use_Tint
-           or else (Use_Tint and then Obj.Cached_Tint /= Tint)
-         then
-            declare
-               Grid : CuBit.CVIF.Pixel_Grid (0 .. Edge - 1, 0 .. Edge - 1);
-            begin
-               CuBit.CVIF.Rasterize_Grid
-                 (Obj.Program, Edge, Grid, Use_Tint => Use_Tint, Tint => Tint);
-               for PY in 0 .. Edge - 1 loop
-                  for PX in 0 .. Edge - 1 loop
-                     Obj.Cache (PY + 1, PX + 1) := Grid (PY, PX);
-                  end loop;
-               end loop;
-            end;
-            Obj.Dirty := False;
-            Obj.Cached_Edge := Edge;
-            Obj.Cached_Use_Tint := Use_Tint;
-            Obj.Cached_Tint := Tint;
-         end if;
-         declare
-            Sub : ARGB_Bitmap (0 .. Edge - 1, 0 .. Edge - 1);
-         begin
-            for PY in 0 .. Edge - 1 loop
-               for PX in 0 .. Edge - 1 loop
-                  Sub (PY, PX) := Obj.Cache (PY + 1, PX + 1);
-               end loop;
-            end loop;
-            Draw_Bitmap (C, DX, DY, Sub, enabled => Enabled);
-         end;
+         Prepare (Obj, Edge, Use_Tint, Tint);
+         Draw_Bitmap_Region (C, DX, DY, Obj.Cache, Edge, Edge, Enabled);
       else
          declare
             Grid : CuBit.CVIF.Pixel_Grid (0 .. Edge - 1, 0 .. Edge - 1);
@@ -229,11 +230,13 @@ package body CuBit.UI.Icons is
                   Img (PY, PX) := Grid (PY, PX);
                end loop;
             end loop;
+            if Obj.Base_Builds < Natural'Last then Obj.Base_Builds := Obj.Base_Builds + 1; end if;
             Draw_Bitmap (C, DX, DY, Img, enabled => Enabled);
          end;
       end if;
+      Icon_Ribbons.Draw (C, (DX, DY, Edge, Edge), Ribbon, Obj.Legend);
       if Badge.Form /= Icon_Badges.None and then Fits then
-         Icon_Badges.Draw (C, (DX, DY, Edge, Edge), Badge);
+         Icon_Badges.Draw (C, (DX, DY, Edge, Edge), Badge, Obj.Mark);
       end if;
    end Draw_Icon;
 

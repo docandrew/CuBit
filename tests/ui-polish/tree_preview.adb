@@ -4,12 +4,16 @@ with Interfaces; use Interfaces;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.Controls;
 with CuBit.UI.State;
+with CuBit.UI.Icon_Catalogs;
+with CuBit.UI.Stock_Icons;
 with CuBit.UI.Trees; use CuBit.UI.Trees;
 with CuBit.UI.Combo_Boxes;
 procedure Tree_Preview is
+   package Stock renames CuBit.UI.Stock_Icons;
+   Tree_Art : aliased CuBit.UI.Icon_Catalogs.Context (16);
    package IO renames Ada.Streams.Stream_IO;
    Width : constant := 840;
-   Height : constant := 420;
+   Height : constant := 520;
    Pixels : aliased array (0 .. Width * Height - 1) of Color := [others => 0];
    C : constant Canvas := (addr => Pixels'Address, width => Width, height => Height,
      pitch => Width * 4, others => <>);
@@ -20,11 +24,11 @@ procedure Tree_Preview is
    Map : CuBit.UI.Controls.Control_Map;
    Model : CuBit.UI.Combo_Boxes.Model;
    Combo : CuBit.UI.Combo_Boxes.Combo_State;
-   Choice : aliased constant String := "All locations";
+   Choice : aliased constant String := "Configuration and devices";
    Selected : Natural := 4;
    Content : Rect;
    Result : Widget_Result;
-   procedure Item (I, Depth : Natural; Caption : String; Icon : Tree_Item_Icon;
+   procedure Item (I, Depth : Natural; Caption : String; Icon : CuBit.UI.Icon_Catalogs.Icon_Ref;
                    Children : Boolean := False; Expanded : Boolean := False;
                    Last : Boolean := False; Branches : Unsigned_64 := 0;
                    T : Theme) is
@@ -34,7 +38,7 @@ procedure Tree_Preview is
       Tree_Item (With_Clip (C, Content), UI, Map, I, R, R, T, Caption, I, Selected,
         depth => Depth, expanded => Expanded, hasChildren => Children, icon => Icon,
         lastSibling => Last, ancestorBranches => Branches,
-        result => Result, retainedInput => True);
+        result => Result, retainedInput => True, Art => Tree_Art'Access);
    end Item;
 begin
    Model.Count := 1; Model.Choices (1) := (Choice'Unchecked_Access, True);
@@ -49,20 +53,25 @@ begin
          CuBit.UI.Controls.Clear (Map); CuBit.UI.State.Begin_Frame (UI);
          CuBit.UI.Combo_Boxes.Draw (C, Map, Combo, Model, 800,
            (X + 20, 40, 380, CuBit.UI.Combo_Boxes.Default_Height), T);
-         View_Frame (C, (X + 20, 80, 380, 314), T, False, Content);
-         Item (1, 0, "Computer", Computer_Icon, True, True, T => T);
-         Item (2, 1, "Home", Folder_Icon, True, True, T => T);
-         Item (3, 2, "Documents", Folder_Icon, True, True, Branches => 1, T => T);
-         Item (4, 3, "Design notes", No_Icon, Branches => 3, T => T);
-         Item (5, 3, "Reports", Folder_Icon, True, False, True, 3, T);
-         Item (6, 2, "Downloads", Folder_Icon, True, False, Branches => 1, T => T);
-         Item (7, 2, "Bookmarks", Folder_Icon, True, False, True, 1, T);
-         Item (8, 1, "Devices", Bus_Icon, True, True, True, T => T);
-         Item (9, 2, "NVMe storage", Storage_Icon, T => T);
-         Item (10, 2, "Network", Network_Icon, T => T);
-         Item (11, 2, "Display", Display_Icon, Last => True, T => T);
+         View_Frame (C, (X + 20, 80, 380, 409), T, False, Content);
+         Item (1, 0, "This computer", Stock.System, True, True, T => T);
+         Item (2, 1, "Configuration", Stock.Files, True, True, T => T);
+         Item (3, 2, "Desktop", Stock.Files, True, True, Branches => 1, T => T);
+         Item (4, 3, "Theme", Stock.Settings, Branches => 3, T => T);
+         Item (5, 3, "Display scale", Stock.Settings, Last => True, Branches => 3, T => T);
+         Item (6, 2, "Services", Stock.Files, True, False, True, 1, T);
+         Item (7, 1, "Platform", Stock.Motherboard, True, True, T => T);
+         Item (8, 2, "Processors", Stock.Cpu, Branches => 1, T => T);
+         Item (9, 2, "Physical memory", Stock.Memory_Dimm, Last => True, Branches => 1, T => T);
+         Item (10, 1, "PCI bus", Stock.Motherboard, True, True, True, T => T);
+         Item (11, 2, "Storage controller", Stock.Ssd, T => T);
+         Item (12, 2, "Ethernet controller", Stock.Ethernet, T => T);
+         Item (13, 2, "Graphics controller", Stock.Gpu_Card, T => T);
+         Item (14, 2, "HD audio", Stock.Volume_High, T => T);
+         Item (15, 2, "USB controller", Stock.Usb_Port, True, True, True, T => T);
+         Item (16, 3, "USB mouse", Stock.Mouse, Last => True, T => T);
          Draw_Vertical_Scrollbar (C, (Content.x + Content.w - 16, Content.y, 16, Content.h),
-           T, 0, 19, 0, False, False, 11);
+           T, 0, 19, 0, False, False, 16);
       end;
    end loop;
    for P of Pixels loop
@@ -72,6 +81,6 @@ begin
       At_Byte := At_Byte + 3;
    end loop;
    IO.Create (F, IO.Out_File, "/tmp/cubit-tree-preview.ppm");
-   String'Write (IO.Stream (F), "P6" & ASCII.LF & "840 420" & ASCII.LF & "255" & ASCII.LF);
+   String'Write (IO.Stream (F), "P6" & ASCII.LF & "840 520" & ASCII.LF & "255" & ASCII.LF);
    IO.Write (F, RGB); IO.Close (F);
 end Tree_Preview;

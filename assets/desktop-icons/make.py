@@ -10,7 +10,8 @@ Outputs:
   1. assets/desktop-icons/cvif/<name>.cvif            (standalone .cvif v1 files)
   2. userspace/lib/ui/cubit-ui-desktop_vector_icons.ads (native Ada CVIF IR)
   3. assets/desktop-icons/cubit-logo.svg            (scalable marketing mark)
-  4. userspace/lib/ui/cubit-ui-symbols.ads (Workbench CVIF pack)
+  4. assets/symbols/default.cvif and userspace/lib/ui/cubit-ui-symbols.ads
+  5. userspace/lib/ui/cubit-ui-stock_icons.ads (generated Ada references)
 
 Run from the repository root inside nix develop:
   python3 assets/desktop-icons/make.py
@@ -1306,10 +1307,11 @@ def mesa():
     return i
 
 
-def web():
-    """Web category: a globe under a white link cursor."""
-    i = Icon("web")
-    cx, cy, radius = 22.5, 22.5, 19
+def globe(name="globe"):
+    """The globe can stand alone or sit under the Web link cursor."""
+    i = Icon(name)
+    cx = cy = 22.5 if name == "web" else 24
+    radius = 19
     i.circle(cx, cy, radius, "#40ECFF", "#0736C9", sil_w=3.25)
 
     # Orthographic projection with the Atlantic just right of centre.
@@ -1340,14 +1342,20 @@ def web():
            (33, 62), (33, 46), (22, 38), (7, 43)])
 
     # Shaded limb and a small reflection on the glass.
-    i.bezier_fill(37.75, 10.875, [
-        dict(kind="Cubic_To", cx1=49, cy1=26, cx2=33.75, cy2=48.75, x=14.25, y=39.625),
-        dict(kind="Cubic_To", cx1=32, cy1=41.875, cx2=41.375, cy2=24, x=37.75, y=10.875),
+    i.bezier_fill(cx+15.25, cy-11.625, [
+        dict(kind="Cubic_To", cx1=cx+26.5, cy1=cy+3.5, cx2=cx+11.25, cy2=cy+26.25,
+             x=cx-8.25, y=cy+17.125),
+        dict(kind="Cubic_To", cx1=cx+9.5, cy1=cy+19.375, cx2=cx+18.875, cy2=cy+1.5,
+             x=cx+15.25, y=cy-11.625),
         dict(kind="Close")], "#143893", alpha=88, silhouette=False)
-    i.bezier_stroke(7.5, 15.375, [
-        dict(kind="Cubic_To", cx1=9, cy1=11.75, cx2=12.75, cy2=8.5, x=16.5, y=7.25)],
-        "#FFFFFF", 2.125, alpha=185)
+    i.bezier_stroke(cx-15, cy-7.125, [
+        dict(kind="Cubic_To", cx1=cx-13.5, cy1=cy-10.75, cx2=cx-9.75, cy2=cy-14,
+             x=cx-6, y=cy-15.25)], "#FFFFFF", 2.125, alpha=185)
+    return i
 
+
+def web():
+    i = globe("web")
     # The link cursor stays upright in screen space. Stroke it over the globe.
     def line(x, y):
         return dict(kind="Line_To", x=x, y=y)
@@ -1836,7 +1844,15 @@ def teapots():
 
 def bound_book(name, *, indexed):
     """Slim leather binding, shared by the two word references and the Bible."""
-    if indexed:
+    if name == "thesaurus":
+        back = ("#2CAAB0", "#06435C")
+        edge = ("#0C928D", "#07324F")
+        top = ("#6AF5DF", "#0EA4A2")
+        cover = ("#10CFB3", "#005275")
+        cap = ("#5CFBDD", "#068C99")
+        spine = ("#003E60", "#1FC4B9")
+        glint, hinge, trim = "#70FFF0", "#014661", "#69F8E0"
+    elif indexed:
         back = ("#ED3446", "#751135")
         edge = ("#CF1F3B", "#7B0B2B")
         top = ("#FF8F81", "#E62744")
@@ -1913,8 +1929,8 @@ def bound_book(name, *, indexed):
     return i, p, panel
 
 
-def lexicon(name):
-    i, _, panel = bound_book(name, indexed=True)
+def dictionary():
+    i, _, panel = bound_book("dictionary", indexed=True)
     # Serif A, built from solid facets so the counter stays transparent.
     glyph = [
         [(4, 22), (4, 19.875), (6.25, 19.875), (12.75, 4.25),
@@ -1928,12 +1944,15 @@ def lexicon(name):
     return i
 
 
-def dictionary():
-    return lexicon("dictionary")
-
-
 def thesaurus():
-    return lexicon("thesaurus")
+    """Gold-stamped serif T on the matching teal reference volume."""
+    i, _, panel = bound_book("thesaurus", indexed=True)
+    stamp = [(4, 4), (25, 4), (25, 10), (22, 10), (22, 7.5), (17, 7.5),
+             (17, 19), (20, 19), (20, 22), (9, 22), (9, 19), (12, 19),
+             (12, 7.5), (7, 7.5), (7, 10), (4, 10)]
+    for dy, colors in [(1, ("#075260", "#002C48")), (0, ("#FFFFEC", "#FFE173"))]:
+        panel([(u, 0, y+dy) for u, y in stamp], *colors)
+    return i
 
 
 def bible():
@@ -3458,6 +3477,11 @@ def main():
 
     # Share one complete CVIF catalog with Workbench and the Deskbar.
     # These additional symbols never become launchable desktop entries.
+    from file_symbols import file_symbols
+    from model_symbols import model_symbols
+    from hardware_symbols import hardware_symbols
+    from action_symbols import actions
+    from toolbar_symbols import toolbar_symbols
     from instruments import symbols
     from field_symbols import field_symbols
     from site_symbols import site_symbols
@@ -3479,23 +3503,51 @@ def main():
                + network_symbols(Icon, iso_camera) + facility_symbols(Icon, iso_camera)
                + aviation_symbols(Icon, iso_camera) + aircraft_symbols(Icon, iso_camera)
                + aerospace_symbols(Icon) + ground_symbols(Icon) + maritime_symbols(Icon)
-               + rail_symbols(Icon) + city_symbols(Icon) + road_symbols(Icon) + [sync()])
+               + rail_symbols(Icon) + city_symbols(Icon) + road_symbols(Icon) + [sync()] + actions(Icon) + file_symbols(Icon)
+               + model_symbols(Icon) + hardware_symbols(Icon, iso_camera)
+               + toolbar_symbols(Icon, files, globe))
     for icon in catalog:
         blob = cvif.encode_single_icon(icon_to_cvif_commands(icon), ink=icon.ink, tintable=False)
         (folder / f"{icon.name}.cvif").write_bytes(blob)
         record, tint = cvif.extract_icon_record_from_single_file(blob)
         entries.append((icon.name, record, 0, tint))
-    assert len({name for name, *_ in entries}) == len(entries)
-    assert all(0 < len(name) <= 12 for name, *_ in entries)
+    # Keep the Deskbar's file names intact, and give the default catalog
+    # unambiguous names that fit the 12-byte taskbar wire field.
+    for path in sorted((cvif_dir / "alternates").glob("*.cvif")):
+        record, tint = cvif.extract_icon_record_from_single_file(path.read_bytes())
+        entries.append((path.stem, record, 0, tint))
+    for path in sorted((HERE.parent / "deskbar-icons" / "cvif").glob("*.cvif")):
+        name = path.stem
+        if name in ("volume", "volume-muted", "battery"):
+            if path.read_bytes() != (cvif_dir / path.name).read_bytes():
+                raise ValueError(f"Deskbar art diverged for {name}")
+            continue
+        if name.startswith("battery-"):
+            name = name.replace("battery-", "bat-").replace("unknown", "unk").replace("-low", "-lo")
+            name = name.replace("-lo-ac", "-la")
+        name = {"wifi": "wifi-4", "wifi-disconnected": "wifi-off",
+                "bluetooth-connected": "bt-connected", "bluetooth-off": "bt-off"}.get(name, name)
+        record, tint = cvif.extract_icon_record_from_single_file(path.read_bytes())
+        entries.append((name, record, 0, tint))
+    for name, *_ in entries:
+        if not 0 < len(name) <= 12:
+            raise ValueError(f"{name}: exceeds the taskbar name field")
     pack = cvif.build_pack(entries)
+    (folder.parent / "default.cvif").write_bytes(pack)
+    print(f"Default pack: {len(entries)} icons, {len(pack)} bytes")
     target = ROOT / "userspace/lib/ui/cubit-ui-symbols.ads"
     target.parent.mkdir(parents=True, exist_ok=True)
     rows = [", ".join(map(str, pack[i:i + 20])) for i in range(0, len(pack), 20)]
     target.write_text(
         "--  Generated by assets/desktop-icons/make.py.\n"
         "with CuBit.CVIF.Codec;\npackage CuBit.UI.Symbols is\n"
-        f"   Bytes : constant CuBit.CVIF.Codec.Byte_Array (0 .. {len(pack) - 1}) := [\n     "
+        f"   Bytes : aliased constant CuBit.CVIF.Codec.Byte_Array := [\n     "
         + ",\n     ".join(rows) + "];\nend CuBit.UI.Symbols;\n", encoding="utf-8")
+
+    # The codec sorts the directory by ASCII name. Read back that exact
+    # directory so an Ada constant cannot drift from its binary index.
+    from stock_names import emit_names
+    emit_names(pack, target.parent / "cubit-ui-stock_icons.ads")
 
     # Keep the standard help widget independent of the full symbol catalog.
     bubble = (folder / "more-info.cvif").read_bytes()

@@ -19,6 +19,7 @@ with CuBit.CVIF.Codec;
 with CuBit.Keys;
 with CuBit.UI.Controls;
 with CuBit.UI.Icon_Badges;
+with CuBit.UI.Icon_Ribbons;
 with CuBit.UI.Keycaps;
 with CuBit.UI.State;
 
@@ -41,6 +42,10 @@ package CuBit.UI.Icons is
    --  CVIF v1 cached vector icon object & 3D beveled icon widgets (docs/cvif.md).
    subtype Cache_Edge is Positive range 1 .. CuBit.CVIF.Max_Render_Edge;
 
+   type Raster_Stats is record
+      Base, Badge, Ribbon : Natural := 0;
+   end record;
+
    --  Zero-heap cached vector icon object. Choose Max_Edge to match the
    --  largest pixel edge typically drawn (e.g., 24 for toolbar icons, 48 or
    --  64 for cards/previews); larger edges still render cleanly on the fly.
@@ -51,9 +56,22 @@ package CuBit.UI.Icons is
       Cached_Edge     : Natural                 := 0;
       Cached_Use_Tint : Boolean                 := False;
       Cached_Tint     : Color                   := 0;
+      Mark            : Icon_Badges.Cache;
+      Legend          : Icon_Ribbons.Stamp (Max_Edge);
+      Base_Builds : Natural := 0;
       Cache           : ARGB_Bitmap (1 .. Max_Edge, 1 .. Max_Edge) :=
         [others => [others => 0]];
    end record;
+
+   function Raster_Counts (Obj : Icon_Object) return Raster_Stats is
+     ((Obj.Base_Builds, Icon_Badges.Raster_Count (Obj.Mark),
+       Icon_Ribbons.Raster_Count (Obj.Legend)));
+
+   --  Warm an exact-size bitmap without drawing into a temporary canvas.
+   procedure Prepare
+     (Obj : in out Icon_Object; Edge : Cache_Edge;
+      Use_Tint : Boolean := False; Tint : Color := 0)
+     with Pre => Obj.Loaded and then Edge <= Obj.Max_Edge;
 
    procedure Clear (Obj : out Icon_Object);
 
@@ -121,7 +139,8 @@ package CuBit.UI.Icons is
       Enabled  : Boolean := True;
       Use_Tint : Boolean := False;
       Tint     : Color   := 0;
-      Badge    : Icon_Badges.Badge := Icon_Badges.No_Badge);
+      Badge    : Icon_Badges.Badge := Icon_Badges.No_Badge;
+      Ribbon   : Icon_Ribbons.Ribbon := Icon_Ribbons.No_Ribbon);
 
    type Icon_Frame_Style is (Plain, Sunken_Well, Raised_Plaque);
 

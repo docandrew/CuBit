@@ -305,13 +305,13 @@ procedure Main is
              and then DT.Button_Text (DT.Close_Button, True, False) = "Close", "window button words");
       Check (DSI.Name (DSI.Volume, False) = "Volume" and then DSI.Name (DSI.Volume, True) = "Volume (muted)"
              and then DSI.Name (DSI.Wired, False) = "Wired network" and then DSI.Name (DSI.Wifi, False) = "Wi-Fi"
-             and then DSI.Glyph (DSI.Wifi) and then not DSI.Glyph (DSI.Volume), "status item names");
+             and then not DSI.Glyph (DSI.Wifi) and then not DSI.Glyph (DSI.Volume), "status item names");
       Check (DSI.Name (DSI.Screen_Capture, False) = "Screen captured by the remote session"
              and then DSI.Glyph (DSI.Screen_Capture), "the screen-captured mark is a named glyph");
-      --  PWR-004: the battery is a glyph (its charge drawn); its name in
+      --  PWR-004: the battery uses a stock charge icon; its name in
       --  words comes from Desktop_Power_Text (tests/power-sources).
-      Check (DSI.Glyph (DSI.Battery) and then DSI.Name (DSI.Battery, False) = "Battery",
-             "the battery item is a named glyph");
+      Check (not DSI.Glyph (DSI.Battery) and then DSI.Name (DSI.Battery, False) = "Battery",
+             "the battery item is a named icon");
    end Tooltips;
    procedure Placement is
       package WP renames Desktop_Window_Placement;

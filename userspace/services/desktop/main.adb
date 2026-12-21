@@ -179,7 +179,7 @@ with Desktop_Status_Refresh;
 with Desktop_Network_Refresh;
 with Desktop_Power_Refresh;
 with Desktop_Power_Text;
-with Desktop_Battery_Glyph;
+with Desktop_Status_Art;
 with CuBit.Power_Sources;
 with Desktop_Network_Model;
 with Desktop_Network_Rows;
@@ -189,7 +189,6 @@ with Desktop_Net_Address;
 with Desktop_Status_Panel;
 with Desktop_Layer;
 with Desktop_Canvas_Icons;
-with Desktop_Network_Glyphs;
 with CuBit.UI.Editor;
 with Desktop_Load_Bars;
 with CuBit.Wifi_Control;
@@ -1198,6 +1197,7 @@ procedure main is
    package DBL renames Desktop_Deskbar_Layout;
    package DBS renames Desktop_Deskbar_Style;
    package IB renames CuBit.UI.Icon_Badges;
+   Window_Count_Mark, Unread_Mark, Battery_Mark : IB.Cache;
    package DSI renames Desktop_Status_Items;
    package DT renames Desktop_Tooltips;
    package TTP renames Client_Tooltip_Policy;
@@ -1228,7 +1228,7 @@ procedure main is
    package DAE renames Desktop_Address_Editor;
    package DNA renames Desktop_Net_Address;
    package SP renames Desktop_Status_Panel;
-   package NG renames Desktop_Network_Glyphs;
+   package DSA renames Desktop_Status_Art;
    package DLB renames Desktop_Load_Bars;
    package NRF renames Desktop_Network_Refresh;
    package NMR renames CuBit.Net_Manager_Report;
@@ -3455,8 +3455,8 @@ procedure main is
 
    --  What the status button shows (Desktop_Status_Items): an item only
    --  while Desktop holds the granted service behind it. Volume: the mixer
-   --  (Desktop's "mixer" startup handle) answered. Network, Bluetooth,
-   --  Battery, Power_Profile and Brightness have no service yet.
+   --  (Desktop's "mixer" startup handle) answered. Bluetooth, Power_Profile
+   --  and Brightness have no service yet.
    --  Wired and Wi-Fi: while netmgr reports an Ethernet interface, and
    --  while a Wi-Fi adapter is bound to wifi.svc (Desktop_Network_Model).
    --  Battery: while power.svc (Desktop's "power-sources" handle) reports
@@ -8010,7 +8010,7 @@ procedure main is
                         (r.x + DBS.Icon_Left, r.y + (r.h - Desktop_Icons.ICON_SIZE) / 2,
                          Desktop_Icons.ICON_SIZE + CuBit.UI_Metrics.Space_XS, Desktop_Icons.ICON_SIZE),
                         (Form => IB.Count, Value => Natural (Group.Members),
-                         Fill => CuBit.UI.Color (C.Focus), Ink => CuBit.UI.Color (C.Focus_Text), others => <>));
+                         Fill => CuBit.UI.Color (C.Focus), Ink => CuBit.UI.Color (C.Focus_Text), others => <>), Window_Count_Mark);
                   end if;
                   if Group.Active then
                      CuBit.UI.Draw_Emphasis_Text_Transparent (UC, textX, textY, label, ink);
@@ -10686,22 +10686,6 @@ procedure main is
    ---------------------------------------------------------------------------
    --  Network glyphs (square, drawn on Deskbar's CuBit.UI.Canvas).
    ---------------------------------------------------------------------------
-   procedure drawGlyphPart (UC : CuBit.UI.Canvas; x, y : Natural; P : NG.Part; ink : Unsigned_32) is
-   begin
-      if P.Outline then
-         CuBit.UI.Stroke_Rect (UC, (x + P.X, y + P.Y, P.W, P.H), CuBit.UI.Color (ink), CuBit.UI.Color (ink));
-      else
-         CuBit.UI.Fill_Rect (UC, (x + P.X, y + P.Y, P.W, P.H), CuBit.UI.Color (ink));
-      end if;
-   end drawGlyphPart;
-
-   procedure drawSignalGlyph (UC : CuBit.UI.Canvas; x, y : Natural; Bars : DNM.Signal_Bars; Ink, Faint : Unsigned_32) is
-   begin
-      for B in NG.Bar_Index loop
-         drawGlyphPart (UC, x, y, NG.Bar (B), (if B <= Natural (Bars) then Ink else Faint));
-      end loop;
-   end drawSignalGlyph;
-
    procedure drawWiredGlyph (UC : CuBit.UI.Canvas; x, y : Natural; Up : Boolean; Ink, Faint : Unsigned_32) is
       Is_Dark   : constant Boolean := appearance.Scheme = CuBit.Appearance.Alloy_Dark;
       Body_Top  : constant CuBit.UI.Color :=
@@ -10836,35 +10820,6 @@ procedure main is
          CuBit.UI.Color (Dot));
    end drawCaptureGlyph;
 
-   procedure drawBatteryGlyph (UC : CuBit.UI.Canvas; x, y : Natural; Ink, Faint, Alarm, Cut : Unsigned_32) is
-      package BG renames Desktop_Battery_Glyph;
-      fill : constant Natural := Desktop_Power_Text.Fill_Width (powerSummary.Charge, BG.Fill_Width);
-      low : constant Boolean := Desktop_Power_Text.Low_Mark (powerSummary);
-   begin
-      CuBit.UI.Stroke_Rect
-        (UC, (x + BG.Body_X, y + BG.Body_Y, BG.Body_W, BG.Body_H),
-         CuBit.UI.Color (Ink), CuBit.UI.Color (Ink));
-      CuBit.UI.Fill_Rect
-        (UC, (x + BG.Terminal_X, y + BG.Terminal_Y, BG.Terminal_W, BG.Terminal_H), CuBit.UI.Color (Ink));
-      if not powerSummary.Charge.Known then
-         CuBit.UI.Fill_Rect
-           (UC, (x + BG.Fill_X, y + BG.Fill_Y, BG.Fill_Width, BG.Fill_H), CuBit.UI.Color (Faint));
-      elsif fill > 0 then
-         CuBit.UI.Fill_Rect
-           (UC, (x + BG.Fill_X, y + BG.Fill_Y, fill, BG.Fill_H),
-            CuBit.UI.Color (if low then Alarm else Ink));
-      end if;
-      if Desktop_Power_Text.Mains_Mark (powerSummary) then
-         for P in BG.Bolt_Index loop
-            CuBit.UI.Fill_Rect
-              (UC, (x + BG.Bolt (P).X, y + BG.Bolt (P).Y, BG.Bolt (P).W, BG.Bolt (P).H), CuBit.UI.Color (Cut));
-         end loop;
-      elsif low then
-         CuBit.UI.Fill_Rect (UC, (x + BG.Mark_X, y + BG.Mark_Y, BG.Mark_W, BG.Mark_H), CuBit.UI.Color (Ink));
-         CuBit.UI.Fill_Rect (UC, (x + BG.Mark_X, y + BG.Dot_Y, BG.Mark_W, BG.Dot_H), CuBit.UI.Color (Ink));
-      end if;
-   end drawBatteryGlyph;
-
    procedure drawStatusDivider (UC : CuBit.UI.Canvas; x : Natural; r : CuBit.UI.Rect; C : DBS.Palette) is
       H  : constant Natural := Natural'Min (DBS.Status_Divider_Height, (if r.h > 4 then r.h - 4 else r.h));
       Y0 : constant Natural := r.y + (if r.h > H then (r.h - H) / 2 else 0);
@@ -10898,7 +10853,7 @@ procedure main is
             IB.Draw
               (UC, (x, r.y + (r.h - DBS.Badge_Size) / 2, DBS.Badge_Size, DBS.Badge_Size),
                (Form => IB.Count, Position => IB.Center, Value => unread,
-                Fill => CuBit.UI.Color (C.Badge), Ink => CuBit.UI.Color (C.Badge_Text), others => <>));
+                Fill => CuBit.UI.Color (C.Badge), Ink => CuBit.UI.Color (C.Badge_Text), others => <>), Unread_Mark);
             x := x + DBS.Badge_Size + DBS.Status_Badge_Gap;
          end if;
          declare
@@ -10930,11 +10885,13 @@ procedure main is
             if shown (I) then
                case I is
                   when DSI.Wired => drawWiredGlyph (UC, x, glyphY, wiredUp, C.Active_Text, C.Muted);
-                  when DSI.Wifi  => drawSignalGlyph (UC, x, glyphY, wifiBars, C.Active_Text, C.Track);
+                  when DSI.Wifi =>
+                     DSA.Draw (UC, x, glyphY,
+                               DSA.Wifi (Natural (wifiBars), wifiReport.State = CuBit.Wifi_Control.Connected));
                   when DSI.Screen_Capture => drawCaptureGlyph (UC, x, glyphY, C.Active_Text, C.Badge);
                   when DSI.Battery =>
-                     drawBatteryGlyph (UC, x, glyphY, C.Active_Text, C.Track, C.Badge, C.Status);
-                     IB.Draw (UC, (x, glyphY, Desktop_Icons.ICON_SIZE, Desktop_Icons.ICON_SIZE), batteryBadge);
+                     DSA.Draw (UC, x, glyphY, DSA.Battery (powerSummary));
+                     IB.Draw (UC, (x, glyphY, Desktop_Icons.ICON_SIZE, Desktop_Icons.ICON_SIZE), batteryBadge, Battery_Mark);
                   when others    => drawCanvasIconIn (UC, DSI.Icon (I, masterAudio.Muted), r, x - r.x, C.Status);
                end case;
                drawnIcons := drawnIcons + 1;
@@ -11132,6 +11089,7 @@ procedure main is
        Capture_Allowed => Desktop_Capture.Allowed,
        Replacement_Allowed => Desktop_Status_Refresh.Replacement_Shown,
        Power_Shown => batteryShown,
+       Power_Icon => DSA.Battery (powerSummary),
        Power_Row => SP.To_Row (Desktop_Power_Text.Row_Text (powerSummary))));
 
    --  Render the panel (the toolkit's pass) at the primary output's UI density,

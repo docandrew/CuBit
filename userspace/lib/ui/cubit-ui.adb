@@ -743,8 +743,16 @@ package body CuBit.UI is
      (c : Canvas; x, y : Natural; pixels : ARGB_Bitmap;
       enabled : Boolean := True)
    is
+   begin
+      Draw_Bitmap_Region (c, x, y, pixels, pixels'Length (2), pixels'Length (1), enabled);
+   end Draw_Bitmap;
+
+   procedure Draw_Bitmap_Region
+     (c : Canvas; x, y : Natural; pixels : ARGB_Bitmap;
+      width, height : Natural; enabled : Boolean := True)
+   is
       clipped : constant Rect := Raster_Rect
-        (c, (x => x, y => y, w => pixels'Length (2), h => pixels'Length (1)));
+        (c, (x => x, y => y, w => width, h => height));
       source : Color;
       alpha : Unsigned_8;
    begin
@@ -773,7 +781,7 @@ package body CuBit.UI is
             end if;
          end loop;
       end loop;
-   end Draw_Bitmap;
+   end Draw_Bitmap_Region;
 
    procedure Draw_Bitmap_Native
      (c : Canvas; r : Rect; pixels : ARGB_Bitmap; enabled : Boolean := True)
@@ -1624,6 +1632,38 @@ package body CuBit.UI is
      (case size is
          when Body_Size => CuBit.Fonts.Normal, when Heading_Size => CuBit.Fonts.Double_Size,
          when Superscript_Size => CuBit.Fonts.Small);
+
+   procedure Prepare_Run (Run : out Short_Run; Text : String; Face : Text_Face; Size : Text_Size) is
+      procedure Place (Index : Positive; Code : Unsigned_32; Pen : Glyph_Pen.Position) is
+      begin
+         Run (Index - Text'First + 1) := (Code, Pen);
+      end Place;
+      procedure Each is new CuBit.Fonts.Lay_Out_UTF8 (Place);
+   begin
+      Run := [others => (0, 0)];
+      Each (Font_Of (Face), Text, 0, Raster_Of (Size));
+   end Prepare_Run;
+
+   procedure Draw_Run (C : Canvas; X, Y : Natural; Run : Short_Run; Ink : Color;
+                       Face : Text_Face; Size : Text_Size)
+   is
+      Font : constant CuBit.Fonts.Face := Font_Of (Face);
+      Raster : constant CuBit.Fonts.Raster_Size := Raster_Of (Size);
+      Pen : Glyph_Pen.Position;
+   begin
+      if X > Glyph_Pen.Last_Pixel or else X >= C.width or else Y >= C.height then return; end if;
+      for G of Run loop
+         if G.Code /= 0 then
+            Pen := Natural'Min (Glyph_Pen.Last_Position, Glyph_Pen.Start (X) + G.Pen);
+            if C.densityNumerator /= C.densityDenominator then
+               Draw_Density_Glyph_Code (C, Pen, Y, G.Code, Font, Ink, Raster);
+            else
+               Blit_Ink (C, CuBit.Fonts.Get_Code (Font, G.Code, Raster, Glyph_Pen.Phase_Of (Pen)),
+                         Pen_Pixel (Pen), Y, Ink, 0);
+            end if;
+         end if;
+      end loop;
+   end Draw_Run;
 
    --  A reading face's text is in the faces' encoding already (its
    --  caller's, Bible_Text.To_Face); the others' is native UTF-8.

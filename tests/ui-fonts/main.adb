@@ -6,6 +6,9 @@ with CuBit.UI; use CuBit.UI;
 with CuBit.UI.Controls;
 with CuBit.UI.State;
 with CuBit.UI.Trees;
+with CuBit.UI.Icon_Catalogs;
+with CuBit.UI.Stock_Icons;
+with CuBit.UI.Symbols;
 with CuBit.UI.Surfaces;
 with Font8x16;
 with Compositor_Glyph_FFI;
@@ -16,7 +19,10 @@ with Compositor_Glyph_Layout;
 procedure Main is
    use type CuBit.Fonts.Glyph_Access;
    use type CuBit.Fonts.Face;
-   use type CuBit.UI.Trees.Tree_Item_Icon;
+   package Art renames CuBit.UI.Icon_Catalogs;
+   package Stock renames CuBit.UI.Stock_Icons;
+   use type Art.Icon_Ref;
+   use type Art.Codec.Decode_Status;
    type Pixels is array (0 .. 49, 0 .. 95) of Color;
    Sentinel : constant Color := 16#335577#;
    Buffer : aliased Pixels := [others => [others => Sentinel]];
@@ -193,27 +199,59 @@ begin
       Selected : Natural := 0;
       Result : Widget_Result;
       R : constant Rect := (5, 5, 60, 24);
-      Painted : Boolean;
-   begin
-      for Icon in CuBit.UI.Trees.Tree_Item_Icon loop
+      Catalog : aliased Art.Context (3);
+      Status : Art.Codec.Decode_Status;
+      Custom : Art.Icon_Ref;
+      Samples : constant array (Positive range <>) of Art.Icon_Ref :=
+        [Art.No_Icon, Stock.Files, Stock.Settings, Stock.A320, Stock.Cluster, Stock.Key];
+      procedure Paint (Icon : Art.Icon_Ref; Expected : Boolean) is
+         Painted : Boolean := False;
+      begin
          Buffer := [others => [others => Sentinel]];
          CuBit.UI.State.Begin_Frame (State);
          CuBit.UI.Controls.Clear (Controls);
          CuBit.UI.Trees.Tree_Item
            (C, State, Controls, 1, R, R, CuBit_Alloy, "", 1, Selected,
-            icon => Icon, result => Result, retainedInput => True);
-         Painted := False;
+            icon => Icon, result => Result, retainedInput => True, Art => Catalog'Access);
          for Y in Buffer'Range (1) loop
             for X in Buffer'Range (2) loop
                if not Point_In_Rect (X, Y, R) then pragma Assert (Buffer (Y, X) = Sentinel); end if;
                --  The icon box: Space_S into a row without a disclosure box.
-               if X in R.x + 4 .. R.x + 4 + CuBit.UI_Metrics.Small_Icon_Edge - 1 and Y in 9 .. 24 then
+               if X in R.x + 4 .. R.x + 3 + CuBit.UI.Trees.TREE_ICON_SIZE and Y in 7 .. 26 then
                   Painted := Painted or Buffer (Y, X) /= CuBit_Alloy.field;
                end if;
             end loop;
          end loop;
-         pragma Assert (Painted = (Icon /= CuBit.UI.Trees.No_Icon));
+         pragma Assert (Painted = Expected);
+         CuBit.UI.State.Finish_Frame (State);
+      end Paint;
+   begin
+      for Icon of Samples loop
+         Paint (Icon, Icon /= Art.No_Icon);
       end loop;
+      Paint (Art.Lookup (Catalog, "missing"), False);
+      --  Register the same bytes under a private ID to exercise generation
+      --  and cache isolation without needing an external pack fixture.
+      Art.Register (Catalog, 1, CuBit.UI.Symbols.Bytes'Access, Status);
+      pragma Assert (Status = Art.Codec.OK);
+      Custom := Art.Lookup (Catalog, "pump", 1);
+      pragma Assert (Custom /= Stock.Pump);
+      Paint (Custom, True);
+      Reference := Buffer;
+      declare
+         Before : constant Natural := Art.Decode_Count (Catalog);
+      begin
+         Paint (Custom, True);
+         pragma Assert (Buffer = Reference and Art.Decode_Count (Catalog) = Before);
+      end;
+      Paint (Stock.Pump, True);
+      pragma Assert (Buffer = Reference);
+      Art.Unload (Catalog, 1);
+      Paint (Custom, False);
+      Art.Register (Catalog, 1, CuBit.UI.Symbols.Bytes'Access, Status);
+      pragma Assert (Status = Art.Codec.OK);
+      Paint (Custom, False);
+      Paint (Art.Lookup (Catalog, "pump", 1), True);
    end;
    pragma Assert (Is_Empty (Clamp_Rect (C, (Natural'Last, Natural'Last, 10, 10))));
    pragma Assert (Clamp_Rect (C, (0, 0, Natural'Last, Natural'Last)) = (0, 0, 80, 48));

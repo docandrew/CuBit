@@ -1,7 +1,7 @@
 CCL-INTERFACE-DESCRIPTOR 1
 name 2:ui
-version 1 5
-operations 24
+version 1 7
+operations 31
 operation 0
 name 11:label-value
 parameters 1
@@ -305,6 +305,96 @@ operation 23
 name 9:more-info
 parameters 1
 argument string 1024
+result boolean
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 24
+name 6:ribbon
+parameters 1
+argument string 1024
+result boolean
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 25
+name 11:ribbon-fill
+parameters 1
+argument integer
+result boolean
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 26
+name 15:ribbon-position
+parameters 1
+argument string 1024
+result boolean
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 27
+name 12:ribbon-clear
+parameters 0
+result boolean
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 28
+name 11:icon-effect
+parameters 1
+argument string 1024
+result boolean
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 29
+name 10:effect-ink
+parameters 1
+argument integer
+result boolean
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 30
+name 14:effect-opacity
+parameters 1
+argument integer
 result boolean
 authority control
 ownership-argument false

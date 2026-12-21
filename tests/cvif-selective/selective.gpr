@@ -1,0 +1,7 @@
+project Selective extends "../ccl-badges/badge_tests.gpr" is
+   Mode := external ("CVIF_MODE", "full");
+   for Source_Dirs use (".", "build/" & Mode & "/art");
+   for Object_Dir use "build/" & Mode & "/obj";
+   for Exec_Dir use "build/" & Mode;
+   for Main use ("playback.adb", "file_preview.adb");
+end Selective;

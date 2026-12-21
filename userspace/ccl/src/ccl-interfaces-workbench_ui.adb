@@ -13,8 +13,23 @@ package body CCL.Interfaces.Workbench_UI with SPARK_Mode is
    is
       Descriptor : CCL.Catalog.Interface_Descriptor;
       Operation : CCL.Catalog.Operation_Descriptor;
+
+      procedure Add_Icon_Operation (Op : CCL.UI_Icons.Operation) is
+         use type CCL.Host_Values.Value_Kind;
+         Kind : constant CCL.Host_Values.Value_Kind := CCL.UI_Icons.Argument_Kind (Op);
+      begin
+         CCL.Catalog.Define_Host_Operation
+           (CCL.UI_Icons.Name (Op), (if CCL.UI_Icons.No_Argument (Op) then 0 else 1),
+            (Argument => Kind, Argument_Text_Limit =>
+               (if Kind = CCL.Host_Values.Text_Value then CCL.Host_Values.Maximum_Text_Length else 0),
+             Result => CCL.Host_Values.Boolean_Value, Authority => CCL.VM.Control_Authority, others => <>),
+            Operation, Error);
+         if Error /= CCL.Catalog.Catalog_Valid then return; end if;
+         CCL.Catalog.Add_Operation (Descriptor, Operation, Error);
+         if Error /= CCL.Catalog.Catalog_Valid then return; end if;
+      end Add_Icon_Operation;
    begin
-      CCL.Catalog.Define_Interface ("ui", 1, 5, Descriptor_Digest, Descriptor, Error);
+      CCL.Catalog.Define_Interface ("ui", 1, 7, Descriptor_Digest, Descriptor, Error);
       if Error /= CCL.Catalog.Catalog_Valid then return; end if;
       for Op in CCL.UI_Labels.Operation loop
          if Op = CCL.UI_Labels.Set_Text then
@@ -71,21 +86,9 @@ package body CCL.Interfaces.Workbench_UI with SPARK_Mode is
             if Error /= CCL.Catalog.Catalog_Valid then return; end if;
          end;
       end loop;
-      for Op in CCL.UI_Icons.Operation loop
-         declare
-            use type CCL.Host_Values.Value_Kind;
-            Kind : constant CCL.Host_Values.Value_Kind := CCL.UI_Icons.Argument_Kind (Op);
-         begin
-            CCL.Catalog.Define_Host_Operation
-              (CCL.UI_Icons.Name (Op), (if CCL.UI_Icons.No_Argument (Op) then 0 else 1),
-               (Argument => Kind, Argument_Text_Limit =>
-                  (if Kind = CCL.Host_Values.Text_Value then CCL.Host_Values.Maximum_Text_Length else 0),
-                Result => CCL.Host_Values.Boolean_Value, Authority => CCL.VM.Control_Authority, others => <>),
-               Operation, Error);
-            if Error /= CCL.Catalog.Catalog_Valid then return; end if;
-            CCL.Catalog.Add_Operation (Descriptor, Operation, Error);
-            if Error /= CCL.Catalog.Catalog_Valid then return; end if;
-         end;
+      for Op in CCL.UI_Icons.Operation'First .. CCL.UI_Icons.Set_Side_Ink loop
+         Add_Icon_Operation (Op);
+         if Error /= CCL.Catalog.Catalog_Valid then return; end if;
       end loop;
       CCL.Catalog.Define_Host_Operation
         (CCL.UI_Help.Name, 1,
@@ -96,6 +99,10 @@ package body CCL.Interfaces.Workbench_UI with SPARK_Mode is
       if Error /= CCL.Catalog.Catalog_Valid then return; end if;
       CCL.Catalog.Add_Operation (Descriptor, Operation, Error);
       if Error /= CCL.Catalog.Catalog_Valid then return; end if;
+      for Op in CCL.UI_Icons.Set_Ribbon .. CCL.UI_Icons.Operation'Last loop
+         Add_Icon_Operation (Op);
+         if Error /= CCL.Catalog.Catalog_Valid then return; end if;
+      end loop;
       CCL.Catalog.Publish (Item, Descriptor, Error);
    end Publish;
 end CCL.Interfaces.Workbench_UI;

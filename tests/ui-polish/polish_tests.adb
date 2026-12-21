@@ -2,7 +2,14 @@ with Ada.Text_IO; use Ada.Text_IO;
 with CuBit.UI; use CuBit.UI;
 with Client_Canvas_Geometry;
 with CuBit.UI.Widgets;
+with CuBit.UI.Controls;
+with CuBit.UI.State;
+with CuBit.UI.Icon_Catalogs;
+with CuBit.UI.Stock_Icons;
+with CuBit.UI.Trees;
 procedure Polish_Tests is
+   package Stock renames CuBit.UI.Stock_Icons;
+   Tree_Art : aliased CuBit.UI.Icon_Catalogs.Context (2);
    use type Color;
    Fills, Strokes, Area : Natural := 0;
    type Surface is array (0 .. 139, 0 .. 199) of Color;
@@ -11,10 +18,20 @@ procedure Polish_Tests is
    Reference : Surface;
    C : Canvas := (addr => Pixels'Address, width => 96, height => 64,
      pitch => 800, others => <>);
-   subtype Kind is Natural range 0 .. 19;
+   subtype Kind is Natural range 0 .. 21;
+   Tree_State : CuBit.UI.State.UI_State;
+   Tree_Map : CuBit.UI.Controls.Control_Map;
+   Tree_Result : Widget_Result;
+   Selected : Natural := 2;
    procedure Paint (K : Kind; Target : Canvas; R : Rect; T : Theme) is
    begin
       case K is
+         when 20 | 21 =>
+            CuBit.UI.Controls.Clear (Tree_Map);
+            CuBit.UI.Trees.Tree_Item
+              (Target, Tree_State, Tree_Map, 1, R, R, T, "", K - 19, Selected,
+               icon => (if K = 20 then Stock.Files else Stock.Settings),
+               result => Tree_Result, retainedInput => True, Art => Tree_Art'Access);
          when 19 => Draw_Table_Viewport (Target, R, T);
          when 0 => Draw_Button (Target, R, T, Button_Normal, "Long button caption");
          when 1 => Draw_Tab (Target, R, T, True, False, False, "Long tab caption");
@@ -64,6 +81,12 @@ begin
             begin
                Pixels := [others => [others => Sentinel]];
                Paint (K, C, R, T); Reference := Pixels;
+               if K in 20 .. 21 then
+                  --  A blank row also clips correctly. Check for visible artwork.
+                  pragma Assert (for some Y in Scale (15) .. Scale (35) - 1 =>
+                    (for some X in Scale (14) .. Scale (34) - 1 =>
+                       Pixels (Y, X) /= Pixels (Scale (11), Scale (11))));
+               end if;
                for Y in Pixels'Range (1) loop
                   for X in Pixels'Range (2) loop
                      if X < Scale (R.x) or X >= Scale (R.x + R.w) or
@@ -72,7 +95,12 @@ begin
                   end loop;
                end loop;
                Pixels := [others => [others => Sentinel]];
-               Paint (K, With_Clip (C, Clip), R, T);
+               declare
+                  Before : constant Natural := CuBit.UI.Icon_Catalogs.Decode_Count (Tree_Art);
+               begin
+                  Paint (K, With_Clip (C, Clip), R, T);
+                  pragma Assert (CuBit.UI.Icon_Catalogs.Decode_Count (Tree_Art) = Before);
+               end;
                for Y in Pixels'Range (1) loop
                   for X in Pixels'Range (2) loop
                      pragma Assert (Pixels (Y, X) =
@@ -124,5 +152,5 @@ begin
          pragma Assert (Pixels (Y, X) = Reference (Y, X));
       end loop;
    end loop;
-   Put_Line ("UI polish: 200 widget/theme/density clips + 3380 tiny/empty bounds PASS");
+   Put_Line ("UI polish: 220 widget/theme/density clips + 3718 tiny/empty bounds PASS");
 end Polish_Tests;
