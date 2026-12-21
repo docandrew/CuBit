@@ -45,6 +45,7 @@ package body Notes_View is
    ID_HELP_NOTES     : constant Controls.Control_ID := 18;
    ID_HELP_DUE       : constant Controls.Control_ID := 19;
    ID_SPLIT_MAIN     : constant Controls.Control_ID := 20;
+   ID_BTN_SUMMARIZE  : constant Controls.Control_ID := 21;
    ID_SIDEBAR_SEG    : constant Controls.Control_ID := 25; -- 25..26
    ID_SIDEBAR_SURF   : constant Controls.Control_ID := 28;
    ID_SIDEBAR_SCROLL : constant Controls.Control_ID := 29;
@@ -114,6 +115,7 @@ package body Notes_View is
    CMD_TODO       : constant Natural := 2;
    CMD_SAVE       : constant Natural := 3;
    CMD_COPY       : constant Natural := 4;
+   CMD_SUMMARIZE  : constant Natural := 7;
    CMD_DELETE     : constant Natural := 5;
    CMD_CLOSE      : constant Natural := 6;
    CMD_VIEW_NOTES : constant Natural := 10;
@@ -126,6 +128,7 @@ package body Notes_View is
    MI_TODO_TXT    : aliased constant String := "Add To-Do";
    MI_SAVE_TXT    : aliased constant String := "Save All";
    MI_COPY_TXT    : aliased constant String := "Copy as Markdown";
+   MI_SUMM_TXT    : aliased constant String := "AI Summarize Note";
    MI_DEL_TXT     : aliased constant String := "Delete Note...";
    MI_CLOSE_TXT   : aliased constant String := "Close";
    MI_CLEAR_TXT   : aliased constant String := "Clear Checked Items";
@@ -485,16 +488,17 @@ package body Notes_View is
       Mdl.Menu_Count := 2;
       Mdl.Menus (1) := (Caption => M_FILE_TXT'Access, Mnemonic => 'F');
       Mdl.Menus (2) := (Caption => M_VIEW_TXT'Access, Mnemonic => 'V');
-      Mdl.Item_Count := 9;
+      Mdl.Item_Count := 10;
       Mdl.Items (1) := (Parent => 1, Caption => MI_NEW_TXT'Access, Hint => CHORD_NEW, Mnemonic => 'N', Command => CMD_NEW, others => <>);
       Mdl.Items (2) := (Parent => 1, Caption => MI_TODO_TXT'Access, Hint => CHORD_TODO, Mnemonic => 'T', Command => CMD_TODO, others => <>);
       Mdl.Items (3) := (Parent => 1, Caption => MI_SAVE_TXT'Access, Hint => CHORD_SAVE, Mnemonic => 'S', Command => CMD_SAVE, others => <>);
       Mdl.Items (4) := (Parent => 1, Caption => MI_COPY_TXT'Access, Mnemonic => 'C', Command => CMD_COPY, others => <>);
-      Mdl.Items (5) := (Parent => 1, Caption => MI_DEL_TXT'Access, Hint => Keys."+" (Keys.Delete), Mnemonic => 'D', Command => CMD_DELETE, Separator => True, others => <>);
-      Mdl.Items (6) := (Parent => 1, Caption => MI_CLOSE_TXT'Access, Hint => CHORD_CLOSE, Mnemonic => 'Q', Command => CMD_CLOSE, others => <>);
-      Mdl.Items (7) := (Parent => 2, Caption => SEG_NOTES_TXT'Access, Mnemonic => 'N', Command => CMD_VIEW_NOTES, Checked => V.Model.Sidebar = M.Mode_Notes, others => <>);
-      Mdl.Items (8) := (Parent => 2, Caption => SEG_TODOS_TXT'Access, Mnemonic => 'T', Command => CMD_VIEW_TODOS, Checked => V.Model.Sidebar = M.Mode_Todos, Separator => True, others => <>);
-      Mdl.Items (9) := (Parent => 2, Caption => MI_CLEAR_TXT'Access, Mnemonic => 'C', Command => CMD_CLEAR_DONE, others => <>);
+      Mdl.Items (5) := (Parent => 1, Caption => MI_SUMM_TXT'Access, Mnemonic => 'A', Command => CMD_SUMMARIZE, others => <>);
+      Mdl.Items (6) := (Parent => 1, Caption => MI_DEL_TXT'Access, Hint => Keys."+" (Keys.Delete), Mnemonic => 'D', Command => CMD_DELETE, Separator => True, others => <>);
+      Mdl.Items (7) := (Parent => 1, Caption => MI_CLOSE_TXT'Access, Hint => CHORD_CLOSE, Mnemonic => 'Q', Command => CMD_CLOSE, others => <>);
+      Mdl.Items (8) := (Parent => 2, Caption => SEG_NOTES_TXT'Access, Mnemonic => 'N', Command => CMD_VIEW_NOTES, Checked => V.Model.Sidebar = M.Mode_Notes, others => <>);
+      Mdl.Items (9) := (Parent => 2, Caption => SEG_TODOS_TXT'Access, Mnemonic => 'T', Command => CMD_VIEW_TODOS, Checked => V.Model.Sidebar = M.Mode_Todos, Separator => True, others => <>);
+      Mdl.Items (10) := (Parent => 2, Caption => MI_CLEAR_TXT'Access, Mnemonic => 'C', Command => CMD_CLEAR_DONE, others => <>);
       return Mdl;
    end Build_Menu_Model;
 
@@ -514,6 +518,8 @@ package body Notes_View is
             Action := Action_Save_Notes;
          when CMD_COPY =>
             Action := Action_Copy_Note;
+         when CMD_SUMMARIZE =>
+            Action := Action_Summarize_Note;
          when CMD_DELETE =>
             Open_Delete_Confirm (V);
          when CMD_CLOSE =>
@@ -1109,6 +1115,9 @@ package body Notes_View is
       if BR.Was_Clicked (Map, ID_BTN_DELETE) then
          Open_Delete_Confirm (V);
       end if;
+      if BR.Was_Clicked (Map, ID_BTN_SUMMARIZE) and then M.Has_Selected_Note (V.Model) then
+         Action := Action_Summarize_Note;
+      end if;
       if BR.Was_Clicked (Map, ID_BTN_CLEAR_DONE) and then M.Has_Selected_Note (V.Model) then
          declare
             Removed : Natural := 0;
@@ -1339,6 +1348,7 @@ package body Notes_View is
                            B.Add_Glue (V.Layout);
                         end if;
 
+                        B.Add_Button (V.Layout, "Summarize", ID_BTN_SUMMARIZE);
                         B.Add_Block
                           (V.Layout, ID_DUE_SLOT,
                            B.Fixed_Hint (Due_W),

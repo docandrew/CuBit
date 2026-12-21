@@ -14,6 +14,7 @@ pragma Ada_2022;
 with CuBit.CVIF.Codec;
 with CuBit.Mail;
 with CuBit.UI.Status_Lines;
+with CuBit.UI.Symbols;
 with CuBit.UI.Widgets;
 with CuBit.UI_Metrics;
 with CuBit.UI.Symbols;
@@ -73,6 +74,7 @@ package body Mail_View is
    ID_Btn_MsgDelete   : constant Ctl.Control_ID := 507;
    ID_Tab_Base        : constant Ctl.Control_ID := 508; -- 508 .. 509 (Message, Details)
    ID_Btn_Star        : constant Ctl.Control_ID := 510;
+   ID_Btn_AITriage    : constant Ctl.Control_ID := 511;
    ID_Attach_Base     : constant Ctl.Control_ID := 520; -- 520 .. 527
    ID_Link_Row_Base   : constant Ctl.Control_ID := 540; -- 540 .. 551
 
@@ -241,6 +243,7 @@ package body Mail_View is
       Load_Pack_Icon (V.Ico_Todo,       "todo");
       Load_Pack_Icon (V.Ico_Calendar,   "add-calendar");
       Load_Pack_Icon (V.Ico_Quarantine, "quarantine");
+      Load_Pack_Icon (V.Ico_AI_Triage,  "shield-check");
    end Init_Mail_Icons;
 
    function Control_Offset (Hit, Base : Ctl.Control_ID) return Natural is
@@ -1882,6 +1885,18 @@ package body Mail_View is
                   if Res.activated then
                      MM.Push_Selected_To_Notes (V.Model);
                      Action := Action_State_Changed;
+                  end if;
+                  Btn_X := Btn_X + Icon_BW + 4;
+               end if;
+
+               if Btn_X + Icon_BW <= Btn_Max_X then
+                  Ico.Icon_Button (C, UI_St, Controls, ID_Btn_AITriage, (Btn_X, Btn_Y, Icon_BW, Icon_BH),
+                                   Damage, Colors, V.Ico_AI_Triage, Res, Icon_Size => 22,
+                                   Use_Tint => False,
+                                   Accessible_Name => "AI Triage message");
+                  TT.Set (V.Tips, ID_Btn_AITriage, "AI Triage (spam & priority via models.svc)");
+                  if Res.activated then
+                     Action := Action_AI_Triage;
                   end if;
                   Btn_X := Btn_X + Icon_BW + 4;
                end if;

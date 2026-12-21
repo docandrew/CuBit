@@ -20,8 +20,9 @@
     (service "process-manager" "procmgr")
     (service "config" "config")
     (service "clock" "clock")
-    (service "filesystem" "filesystem")]
-  optional => ["desktop" "procmgr" "clock" "filesystem"]
+    (service "filesystem" "filesystem")
+    (service "models" "models")]
+  optional => ["desktop" "procmgr" "clock" "filesystem" "models"]
   scopes => [
     (config [File_Right.Read] "clock.time-zone")
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Notes/")]
