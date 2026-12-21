@@ -1,0 +1,39 @@
+with CCL.UI_Icons;
+with CCL.Host_Values;
+with CuBit.CVIF.Codec;
+with CuBit.UI.Icons;
+with CuBit.UI.Icon_Badges;
+
+--  A host-owned icon slot. Only names in the embedded CVIF pack are
+--  selectable. The caller owns layout, damage and the canvas.
+package CCL_Icon_View is
+   type Model is limited private;
+   procedure Apply
+     (Item : in out Model; Op : CCL.UI_Icons.Operation;
+      Argument : CCL.Host_Values.Value; Accepted : out Boolean);
+   function Changed (Item : Model) return Boolean;
+   function Width (Item : Model) return Natural;
+   procedure Draw
+     (Item : in out Model; C : CuBit.UI.Canvas; Bounds : CuBit.UI.Rect; Colors : CuBit.UI.Theme);
+private
+   package B renames CuBit.UI.Icon_Badges;
+   package Codec renames CuBit.CVIF.Codec;
+   subtype Icon_Edge is Positive range 16 .. 64;
+   type Settings is record
+      Index : Codec.Pack_Icon_Count := 0;
+      Edge : Icon_Edge := 24;
+      Mark : B.Badge := B.No_Badge;
+      Limit : B.Count_Limit := 99;
+      Compact : B.Compact_Mode := B.Beside;
+      Side_Ink : CuBit.UI.Color := 0;
+      Custom_Ink : Boolean := False;
+   end record;
+   type Model is limited record
+      Pack : Codec.Pack_View := Codec.Empty_Pack;
+      Current : Settings;
+      Dirty : Boolean := False;
+      Cached : Codec.Pack_Icon_Count := 0;
+      Icon : CuBit.UI.Icons.Icon_Object (Icon_Edge'Last);
+   end record;
+   function Changed (Item : Model) return Boolean is (Item.Dirty);
+end CCL_Icon_View;

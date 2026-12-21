@@ -1,0 +1,1 @@
+../../runtime/gnat/cubit-desktop_protocol.ads

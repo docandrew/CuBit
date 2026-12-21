@@ -29,7 +29,7 @@ scroll_command = '(ui.output-append "' + r'\n'.join(f'line {n:02}' for n in rang
 before_click = cleared + 1 + len(scroll_command)
 assert ImageChops.difference(frame(cleared).crop(pane), frame(before_click).crop(pane)).getbbox(), 'clear button test has no text'
 # Keep the hoverable button itself out of this comparison.
-field = (244, 518, 897, 635)
+field = (265, 528, 901, 632)
 assert ImageChops.difference(frame(before_click).crop(field), frame(before_click + 3).crop(field)).getbbox(), 'Output wheel did not scroll'
 assert ImageChops.difference(frame(before_click + 4).crop(field), frame(before_click + 5).crop(field)).getbbox(), 'Output thumb did not drag'
 assert not ImageChops.difference(frame(cleared).crop(field), frame(before_click + 8).crop(field)).getbbox(), 'Clear button did not erase output'

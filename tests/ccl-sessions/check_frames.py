@@ -14,7 +14,8 @@ assert not ImageChops.difference(frame(0).crop(source), frame(14).crop(source)).
 transcript = (250, 185, 580, 278)
 assert ImageChops.difference(frame(1).crop(transcript), frame(11).crop(transcript)).getbbox(), "REPL did not display a result"
 assert not ImageChops.difference(frame(11).crop(transcript), frame(16).crop(transcript)).getbbox(), "switching views or interpreting source changed REPL history"
-command = (245, 300, 596, 327)
+# The Workbench clamps the small test window to 960 x 540.
+command = (265, 326, 679, 353)
 assert ImageChops.difference(frame(11).crop(command), frame(12).crop(command)).getbbox(), "history recall did not restore input"
 assert not ImageChops.difference(frame(11).crop(command), frame(13).crop(command)).getbbox(), "Down did not restore the empty draft"
 frame(11).save(root / "repl.png")

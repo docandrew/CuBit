@@ -303,7 +303,8 @@ package body CuBit.UI.Icons is
       Use_Tint  : Boolean               := True;
       Tint      : Color                 := 0;
       Hint      : CuBit.Keys.Chord      := CuBit.Keys.No_Chord;
-      Shade     : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral)
+      Shade     : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral;
+      Accessible_Name : String := "")
    is
       PC       : constant Canvas := With_Clip (C, Damage);
       Style    : Button_Style;
@@ -397,7 +398,8 @@ package body CuBit.UI.Icons is
 
       CuBit.UI.Controls.Set_Shortcut (Controls, ID, Hint);
       CuBit.UI.Controls.Record_Semantic
-        (Controls, ID, CuBit.UI.Accessibility.Role_Button, Bounds, Label,
+        (Controls, ID, CuBit.UI.Accessibility.Role_Button, Bounds,
+         (if Accessible_Name = "" then Label else Accessible_Name),
          state => (Focused => CuBit.UI.State.Is_Last_Widget_Focused (St),
                    Checked => Active,
                    Disabled => not Enabled,

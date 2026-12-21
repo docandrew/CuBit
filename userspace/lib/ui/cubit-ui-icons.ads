@@ -163,5 +163,6 @@ package CuBit.UI.Icons is
       Use_Tint : Boolean             := True;
       Tint     : Color               := 0;
       Hint     : CuBit.Keys.Chord    := CuBit.Keys.No_Chord;
-      Shade    : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral);
+      Shade    : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral;
+      Accessible_Name : String := "");
 end CuBit.UI.Icons;

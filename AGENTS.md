@@ -20,6 +20,14 @@
   states) and raised shortcut keycaps rather than flat colored boxes or
   plain-text shortcut hints. Modals must dynamically resize to fit their
   widgets and support keyboard navigation (arrow keys / Tab / Enter).
+- Keep labels short. Put optional explanations in the standard blue
+  `more-info` speech bubble beside the relevant control. Use
+  `CuBit.UI.Context_Help.Button` in Ada or `(ui.more-info "…")` in CCL
+  Workbench. Write a short first line for the hover or keyboard-focus
+  tooltip. Put additional detail on subsequent lines for the modal opened
+  by click or Enter. Keep required instructions, errors, safety warnings
+  and the consequences of destructive actions visible without interaction.
+  See the [contextual help guide](assets/symbols/README.md#contextual-help).
 - Use FIPS 140-3 approved cryptographic algorithms and **crypto agility** by
   default across CuBit (including `secrets.svc` at-rest encryption, key
   derivation, mTLS, SSH, and signing — e.g., AES-256-GCM, SHA-256/384/512,
