@@ -1,8 +1,10 @@
+pragma Ada_2022;
+with CuBit.Console_Route;
 with CuBit.Desktop_Protocol;
 with CuBit.Keys;
-with CuBit.Console_Route;
 with CuBit.Logging;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Monotonic;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.App;
 with CuBit.UI.Controls;
@@ -17,9 +19,9 @@ package body Dictionary_App is
    use type Lexicon_Client.Ask_Status;
    use type Views.Key_Name;
 
-   WINDOW_WIDTH  : constant := 900;
-   WINDOW_HEIGHT : constant := 660;
-   MINIMUM_WIDTH : constant := 520;
+   WINDOW_WIDTH   : constant := 900;
+   WINDOW_HEIGHT  : constant := 660;
+   MINIMUM_WIDTH  : constant := 520;
    MINIMUM_HEIGHT : constant := 320;
 
    procedure Ask
@@ -27,7 +29,7 @@ package body Dictionary_App is
       Suggestions : Lexicon_Answers.Suggestion_Count; Into : out Lexicon_Wire.Answer_Bytes;
       Used : out Natural; Available : out Boolean)
    is
-      Page : Lexicon_Channel.Page;
+      Page   : Lexicon_Channel.Page;
       Status : Lexicon_Client.Ask_Status;
    begin
       Lexicon_Client.Ask (Startup.Lexicon, Op, Text, Resume, Suggestions, Page, Used, Status);
@@ -40,9 +42,9 @@ package body Dictionary_App is
       end if;
    end Ask;
 
-   Win : CuBit.UI.App.Window;
-   UI : CuBit.UI.State.UI_State;
-   Map : CuBit.UI.Controls.Control_Map;
+   Win  : CuBit.UI.App.Window;
+   UI   : CuBit.UI.State.UI_State;
+   Map  : CuBit.UI.Controls.Control_Map;
    View : Views.View_State;
 
    procedure Render (Win : in out CuBit.UI.App.Window; Damage : Rect) is
@@ -54,17 +56,19 @@ package body Dictionary_App is
      (Win : in out CuBit.UI.App.Window; Event : CuBit.UI.App.Input_Event; Dirty : in out Rect;
       Running : in out Boolean)
    is
-      Redraw : Boolean := False;
-      Mods : constant Keys.Modifier_Set := CuBit.UI.Input.Modifiers_Of (Event);
-      Shift : constant Boolean := Mods (Keys.Shift);
+      Redraw  : Boolean := False;
+      Tip_Dmg : Rect := (others => 0);
+      Mods    : constant Keys.Modifier_Set := CuBit.UI.Input.Modifiers_Of (Event);
+      Shift   : constant Boolean := Mods (Keys.Shift);
       Control : constant Boolean := Mods (Keys.Ctrl);
-      Alt : constant Boolean := Mods (Keys.Alt);
+      Alt     : constant Boolean := Mods (Keys.Alt);
       function Key_Of (Item : Keys.Key) return Views.Key_Name is
         (case Item is
             when Keys.Escape => Views.Escape,
             when Keys.Enter | Keys.Keypad_Enter => Views.Enter,
             when Keys.Backspace => Views.Backspace,
             when Keys.Tab => Views.Tab,
+            when Keys.Space => Views.Space,
             when Keys.Left => Views.Left,
             when Keys.Right => Views.Right,
             when Keys.Delete => Views.Delete,
@@ -101,19 +105,52 @@ package body Dictionary_App is
       elsif Event.kind in CuBit.UI.Input.INPUT_POINTER_DOWN | CuBit.UI.Input.INPUT_POINTER_UP |
                           CuBit.UI.Input.INPUT_POINTER_MOVE
       then
-         Send ((Kind => Views.Pointer_Event,
-                Action => (if Event.kind = CuBit.UI.Input.INPUT_POINTER_DOWN then CuBit.UI.Controls.Pointer_Press
-                           elsif Event.kind = CuBit.UI.Input.INPUT_POINTER_UP then CuBit.UI.Controls.Pointer_Release
-                           else CuBit.UI.Controls.Pointer_Move),
-                X => CuBit.UI.Input.Pointer_X (Event), Y => CuBit.UI.Input.Pointer_Y (Event), others => <>));
+         declare
+            PX : constant Natural := CuBit.UI.Input.Pointer_X (Event);
+            PY : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
+         begin
+            if Event.kind = CuBit.UI.Input.INPUT_POINTER_MOVE then
+               Views.Pointer_Moved (View, Map, PX, PY, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+            end if;
+            Send ((Kind => Views.Pointer_Event,
+                   Action => (if Event.kind = CuBit.UI.Input.INPUT_POINTER_DOWN then CuBit.UI.Controls.Pointer_Press
+                              elsif Event.kind = CuBit.UI.Input.INPUT_POINTER_UP then CuBit.UI.Controls.Pointer_Release
+                              else CuBit.UI.Controls.Pointer_Move),
+                   X => PX, Y => PY, others => <>));
+         end;
       elsif Event.kind = CuBit.UI.Input.INPUT_POINTER_WHEEL then
          Send ((Kind => Views.Wheel, Steps => CuBit.UI.Input.Pointer_Wheel_Delta (Event), others => <>));
       end if;
-      if Redraw then Dirty := CuBit.UI.App.Full_Rect (Win); end if;
+      if Redraw or else not Is_Empty (Tip_Dmg) then
+         Dirty := CuBit.UI.App.Full_Rect (Win);
+      end if;
    end Handle_Event;
 
+   function Next_Deadline return Unsigned_64 is
+     (Views.Next_Tooltip_Deadline (View));
+
+   procedure On_Deadline
+     (Win_Arg : in out CuBit.UI.App.Window;
+      Dirty   : in out Rect;
+      Running : in out Boolean)
+   is
+      pragma Unreferenced (Running);
+      Tip_Dmg : Rect;
+   begin
+      Views.Tick_Tooltip (View, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+      if not Is_Empty (Tip_Dmg) then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      end if;
+   end On_Deadline;
+
    procedure Run_UI is new CuBit.UI.App.Run
-     (UI, Map, Render => Render, Handle_Event => Handle_Event, Activity_Wait => True);
+     (ui            => UI,
+      controls      => Map,
+      Render        => Render,
+      Handle_Event  => Handle_Event,
+      Next_Deadline => Next_Deadline,
+      On_Deadline   => On_Deadline,
+      Activity_Wait => True);
 
    procedure Run is
       Opened, Announced : Boolean;

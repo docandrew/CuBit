@@ -13,8 +13,8 @@ with CuBit.UI; use CuBit.UI;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Labels;
 with CuBit.UI.Status_Lines;
+with CuBit.UI.Stock_Icons;
 with CuBit.UI.Symbols;
-with CuBit.UI.Trees;
 with CuBit.UI.Widgets;
 with CuBit.UI_Metrics;
 
@@ -26,6 +26,7 @@ package body Config_Inspector_View is
    package M     renames CuBit.UI_Metrics;
    package MD    renames CuBit.UI.Message_Dialogs;
    package SL    renames CuBit.UI.Status_Lines;
+   package Stock renames CuBit.UI.Stock_Icons;
    package TT    renames CuBit.UI.Tooltips;
    use type P.Status, Codec.Decode_Status;
 
@@ -204,55 +205,42 @@ package body Config_Inspector_View is
       Map    : in out CuBit.UI.Controls.Control_Map;
       Colors : Theme)
    is
-      Frame, Scrollbar : Rect;
-      Maximum          : Natural;
-      Result           : Widget_Result;
-      pragma Warnings (Off, Result);
    begin
-      CuBit.UI.Trees.View_Frame (C, V.Tree_Bounds, Colors, V.Focused and then not V.Filter_Focused, Frame);
       V.Rows := T.Visible_Filtered (V.Model, Active_Filter (V));
+      V.Tree.Focused := V.Focused and then not V.Filter_Focused;
+      V.Tree.Scroll := V.Tree_Scroll;
+      CuBit.UI.Trees.Begin_Tree
+        (T             => V.Tree,
+         C             => C,
+         St            => UI_St,
+         Controls      => Map,
+         Bounds        => V.Tree_Bounds,
+         Colors        => Colors,
+         Total_Rows    => V.Rows.Count,
+         Scroll_ID     => Tree_Scroll_ID,
+         Wheel_Enabled => False);
+      V.Tree_Viewport := V.Tree.Viewport;
+      V.Visible_Rows := V.Tree.Visible_Rows;
+      V.Tree_Scroll := V.Tree.Scroll;
 
       if V.Rows.Count = 0 then
          CuBit.UI.Draw_UI_Text_Transparent
-           (With_Clip (C, Frame),
-            Frame.x + 10, Frame.y + 10,
+           (With_Clip (C, V.Tree.Viewport),
+            V.Tree.Viewport.x + 10, V.Tree.Viewport.y + 10,
             (if Active_Filter (V)'Length > 0 then "No keys match filter."
              else "No configuration keys loaded."),
             Colors.muted);
-         V.Tree_Viewport := Frame;
          return;
       end if;
 
-      V.Visible_Rows :=
-        Positive'Max (1, Natural'Min (CuBit.UI.Controls.MAX_CONTROLS - 24, Frame.h / CuBit.UI.Trees.TREE_ROW_HEIGHT));
-      Maximum := (if V.Rows.Count > V.Visible_Rows then V.Rows.Count - V.Visible_Rows else 0);
-      if Maximum > 0 and then Frame.w > 16 then
-         V.Tree_Viewport := (Frame.x, Frame.y, Frame.w - 16, Frame.h);
-         Scrollbar := (Frame.x + Frame.w - 14, Frame.y, 14, Frame.h);
-      else
-         V.Tree_Viewport := Frame;
-         Scrollbar := (others => 0);
-      end if;
-      V.Tree_Scroll := Natural'Min (V.Tree_Scroll, Maximum);
-      if Maximum > 0 then
-         CuBit.UI.Widgets.Vertical_Scrollbar
-           (C, UI_St, Map, Tree_Scroll_ID, Scrollbar,
-            V.Tree_Bounds, Colors, 0, V.Rows.Count - 1, V.Tree_Scroll, Result, V.Visible_Rows,
-            retainedInput => True, wheelArea => V.Tree_Bounds);
-      end if;
-      V.Tree_Scroll := Natural'Min (V.Tree_Scroll, Maximum);
-
-      for Position in 1 .. Natural'Min (V.Visible_Rows, V.Rows.Count - V.Tree_Scroll) loop
+      for Position in 1 .. Natural'Min (V.Tree.Visible_Rows, V.Rows.Count - V.Tree.Scroll) loop
          declare
-            ID     : constant T.Node_ID := V.Rows.IDs (V.Tree_Scroll + Position);
-            N      : T.Node renames V.Model.Nodes (ID);
-            R      : constant Rect :=
-              (V.Tree_Viewport.x,
-               V.Tree_Viewport.y + (Position - 1) * CuBit.UI.Trees.TREE_ROW_HEIGHT,
-               V.Tree_Viewport.w, CuBit.UI.Trees.TREE_ROW_HEIGHT);
-            Anc    : Unsigned_64 := 0;
-            P_Walk : Natural := N.Parent;
-            Is_Exp : constant Boolean := (if Active_Filter (V)'Length > 0 then True else N.Expanded);
+            Ordinal : constant Positive := V.Tree.Scroll + Position;
+            ID      : constant T.Node_ID := V.Rows.IDs (Ordinal);
+            N       : T.Node renames V.Model.Nodes (ID);
+            Anc     : Unsigned_64 := 0;
+            P_Walk  : Natural := N.Parent;
+            Is_Exp  : constant Boolean := (if Active_Filter (V)'Length > 0 then True else N.Expanded);
          begin
             while P_Walk in 1 .. V.Model.Count loop
                if V.Model.Nodes (P_Walk).Depth > 0 and then V.Model.Nodes (P_Walk).Next /= 0 then
@@ -266,17 +254,28 @@ package body Config_Inspector_View is
                end if;
                P_Walk := V.Model.Nodes (P_Walk).Parent;
             end loop;
-            CuBit.UI.Trees.Tree_Item
-              (C, UI_St, Map, First_Row_ID + CuBit.UI.Controls.Control_ID (ID), R, R,
-               Colors, T.Label (V.Model, ID), ID, V.Selected,
-               N.Depth, Is_Exp, N.Child /= 0,
-               (if ID = 1 then CuBit.UI.Trees.Computer_Icon
-                elsif N.Child /= 0 or else not N.Has_Value then CuBit.UI.Trees.Folder_Icon
-                else CuBit.UI.Trees.Setting_Icon),
-               V.Focused and then not V.Filter_Focused, N.Next = 0,
-               ancestorBranches => Anc,
-               result           => Result,
-               retainedInput    => True);
+            CuBit.UI.Trees.Draw_Row
+              (T            => V.Tree,
+               C            => C,
+               St           => UI_St,
+               Controls     => Map,
+               Row_ID_Base  => First_Row_ID,
+               Row_Ordinal  => Ordinal,
+               Item_Key     => ID,
+               Label        => T.Label (V.Model, ID),
+               Selected_Key => V.Selected,
+               Depth        => N.Depth,
+               Expanded     => Is_Exp,
+               Has_Children => N.Child /= 0,
+               Icon         =>
+                 (if ID = 1 then Stock.System
+                  elsif N.Child /= 0 or else not N.Has_Value then Stock.Files
+                  else Stock.Settings),
+               Last_Sibling => N.Next = 0,
+               Ancestors    => Anc,
+               Colors       => Colors,
+               Tips         => V.Tips'Unchecked_Access,
+               Art          => V.Tree_Art'Unchecked_Access);
          end;
       end loop;
    end Draw_Tree_Pane;

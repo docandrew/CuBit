@@ -11,10 +11,11 @@ mkdir -p "$root/tests/lexicon/build" "$here/build/source" "$shots"
 if [ ! -s "$image" ] || [ "$root/tools/build_lexicon.py" -nt "$image" ]; then
   python3 -I "$root/tools/build_lexicon.py" "$image" --notice "$root/tests/lexicon/build/LEXICON-NOTICE"
 fi
-for unit in cubit.ads; do
+for unit in cubit.ads cubit-locale.ads cubit-locale.adb; do
   cmp -s "$root/userspace/runtime/gnat/$unit" "$here/build/source/$unit" ||
     cp "$root/userspace/runtime/gnat/$unit" "$here/build/source/"
 done
+make -C "$root/userspace/rust" fonts-host >/dev/null
 (cd "$root/kernel" && alr exec -- gprbuild -p -q -j8 -P "$here/dictionary_app_tests.gpr")
 cd "$here" && LEXICON_IMAGE="$image" build/dictionary_app_tests "$@"
 for f in "$here"/build/*.ppm; do

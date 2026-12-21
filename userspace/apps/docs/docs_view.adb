@@ -4,132 +4,208 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  CuBit.UI Alloy View implementation for Document & PDF Viewer (docs.app).
+--  Machined Alloy HIG-compliant view implementation for Document & PDF Viewer
+--  (docs.app, APP-010.13) built on CuBit.UI.Boxes + CuBit.UI.Boxes.Render.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.Document;
-with CuBit.Keys;
-with CuBit.UI.Icons;
-with CuBit.UI.Instrument;
-with CuBit.UI.Layout.Stacks;
+with CuBit.CVIF.Codec;
+with CuBit.UI.Accessibility;
+with CuBit.UI.Boxes.Render;
+with CuBit.UI.Icon_Catalogs;
 with CuBit.UI.Status_Lines;
-with CuBit.UI.Tree_Tables.Rows;
+with CuBit.UI.Stock_Icons;
 with CuBit.UI.Widgets;
 with CuBit.UI_Metrics;
 
 package body Docs_View is
-   package UI      renames CuBit.UI;
-   package Ctrls   renames CuBit.UI.Controls;
-   package Combo   renames CuBit.UI.Combo_Boxes;
-   package Menus   renames CuBit.UI.Menus;
-   package LE      renames Search_Edits;
-   package Widgets renames CuBit.UI.Widgets;
-   package Stacks  renames CuBit.UI.Layout.Stacks;
-   package SL      renames CuBit.UI.Status_Lines;
-   package TT      renames CuBit.UI.Tree_Tables;
-   package Inst    renames CuBit.UI.Instrument;
+   package UI       renames CuBit.UI;
+   package A11y     renames CuBit.UI.Accessibility;
+   package BR       renames CuBit.UI.Boxes.Render;
+   package Catalogs renames CuBit.UI.Icon_Catalogs;
+   package Codec    renames CuBit.CVIF.Codec;
+   package Ctrls    renames CuBit.UI.Controls;
+   package Icons    renames CuBit.UI.Icons;
+   package Menus    renames CuBit.UI.Menus;
+   package MD       renames CuBit.UI.Message_Dialogs;
+   package LE       renames Search_Edits;
+   package Widgets  renames CuBit.UI.Widgets;
+   package SL       renames CuBit.UI.Status_Lines;
+   package Stock    renames CuBit.UI.Stock_Icons;
+   package Tips_Pk renames CuBit.UI.Tooltips;
    package Metrics renames CuBit.UI_Metrics;
    package Keys    renames CuBit.Keys;
    package CD      renames CuBit.Document;
    package DM      renames Docs_Model;
 
-   use type Keys.Key;
+   use type Keys.Key, Codec.Decode_Status;
    use type CD.Document_Ptr, CD.Element_Kind;
    use type DM.Sidebar_Mode, DM.Zoom_Mode;
-   use type TT.Wish, Ctrls.Pointer_Action, UI.State.Widget_ID;
+   use type Ctrls.Pointer_Action, Widgets.Spinner_Step, MD.Answer;
 
-   --  Control IDs (Combo_Boxes reserves 200..266)
-   ID_BTN_OPEN    : constant Ctrls.Control_ID := 10;
-   ID_BTN_OUTLINE : constant Ctrls.Control_ID := 11;
-   ID_BTN_PREV    : constant Ctrls.Control_ID := 12;
-   ID_BTN_NEXT    : constant Ctrls.Control_ID := 13;
-   ID_BTN_ZOUT    : constant Ctrls.Control_ID := 14;
-   ID_BTN_ZIN     : constant Ctrls.Control_ID := 15;
-   ID_BTN_BKM     : constant Ctrls.Control_ID := 16;
-   ID_SEARCH_EDIT : constant Ctrls.Control_ID := 17;
+   --  Disjoint Control IDs (Boxes + Controls + Menus)
+   ID_BTN_OPEN       : constant Ctrls.Control_ID := 10;
+   ID_BTN_OUTLINE    : constant Ctrls.Control_ID := 11;
+   ID_PAGE_SPINNER   : constant Ctrls.Control_ID := 12; -- 12 = down, 13 = up
+   ID_ZOOM_SPINNER   : constant Ctrls.Control_ID := 14; -- 14 = down, 15 = up
+   ID_BTN_FIT        : constant Ctrls.Control_ID := 16;
+   ID_BTN_BKM        : constant Ctrls.Control_ID := 17;
+   ID_BTN_COPY       : constant Ctrls.Control_ID := 18;
+   ID_SEARCH_EDIT    : constant Ctrls.Control_ID := 19;
+   ID_BTN_SEARCH_CLR : constant Ctrls.Control_ID := 20;
+   ID_HELP_VIEWER    : constant Ctrls.Control_ID := 21;
+   ID_HELP_CONFINED  : constant Ctrls.Control_ID := 22;
 
-   ID_SPLIT_MAIN  : constant Ctrls.Control_ID := 20;
-   ID_SIDE_SEG    : constant Ctrls.Control_ID := 22; -- 22..24
-   ID_OUTL_SURF   : constant Ctrls.Control_ID := 26;
-   ID_BKM_SURF    : constant Ctrls.Control_ID := 27;
+   ID_SPLIT_MAIN     : constant Ctrls.Control_ID := 30;
+   ID_SIDE_SEG       : constant Ctrls.Control_ID := 32; -- 32..34
+   ID_OUTL_SURF      : constant Ctrls.Control_ID := 36;
+   ID_BKM_SCROLL     : constant Ctrls.Control_ID := 37;
+   ID_INFO_SCROLL    : constant Ctrls.Control_ID := 38;
+   ID_PAPER_STAGE    : constant Ctrls.Control_ID := 39;
+   ID_BTN_EMPTY_OPEN : constant Ctrls.Control_ID := 40;
+   ID_STATUS_BAR     : constant Ctrls.Control_ID := 42;
 
-   ID_ZOOM_COMBO  : constant Combo.ID_Base    := 200; -- 200..266
-   ID_MENU_BASE   : constant Menus.ID_Base    := 500; -- 500..572
+   ID_BKM_ITEM_BASE  : constant Ctrls.Control_ID := 100; -- 100..131
+   ID_MENU_BASE      : constant Menus.ID_Base    := 500; -- 500..572
 
-   MENU_HEIGHT    : constant Positive := 24;
-   CMD_OPEN       : constant Natural := 1;
-   CMD_CLOSE      : constant Natural := 2;
-   CMD_SIDEBAR    : constant Natural := 10;
-   CMD_BOOKMARK   : constant Natural := 11;
-   CMD_ZIN        : constant Natural := 12;
-   CMD_ZOUT       : constant Natural := 13;
-   CMD_PREV       : constant Natural := 20;
-   CMD_NEXT       : constant Natural := 21;
-   CMD_FIND       : constant Natural := 22;
+   --  Cached CVIF icon slots for Boxes.Render lookup
+   Slot_Toolbar_Base : constant Natural := 1;
+   Slot_Hero_Base    : constant Natural := 10;
+   Slot_Empty_Docs   : constant Natural := 20;
 
-   M_FILE_TXT     : aliased constant String := "File";
-   M_VIEW_TXT     : aliased constant String := "View";
-   M_GO_TXT       : aliased constant String := "Go";
-   MI_OPEN_TXT    : aliased constant String := "Open Document...";
-   MI_CLOSE_TXT   : aliased constant String := "Close";
-   MI_SIDE_TXT    : aliased constant String := "Show Sidebar";
-   MI_BKM_TXT     : aliased constant String := "Toggle Bookmark";
-   MI_ZIN_TXT     : aliased constant String := "Zoom In";
-   MI_ZOUT_TXT    : aliased constant String := "Zoom Out";
-   MI_PREV_TXT    : aliased constant String := "Previous Page";
-   MI_NEXT_TXT    : aliased constant String := "Next Page";
-   MI_FIND_TXT    : aliased constant String := "Find in Document";
-   CHORD_CLOSE    : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.Q);
+   function Toolbar_Slot (Kind : Toolbar_Icon_Kind) return Natural is
+     (Slot_Toolbar_Base + Toolbar_Icon_Kind'Pos (Kind));
+
+   function Hero_Slot (Kind : Hero_Icon_Kind) return Natural is
+     (Slot_Hero_Base + Hero_Icon_Kind'Pos (Kind));
+
+   type View_Access is access all View_State;
+   Current_View : View_Access := null;
+   Icon_Catalog : Catalogs.Context (1);
+
+   function Lookup_Icon (Slot : Natural) return BR.Icon_Object_Access is
+   begin
+      if Current_View = null then
+         return null;
+      end if;
+      if Slot >= Slot_Toolbar_Base
+        and then Slot < Slot_Toolbar_Base + Toolbar_Icon_Kind'Pos (Toolbar_Icon_Kind'Last) + 1
+      then
+         declare
+            K_Idx : constant Toolbar_Icon_Kind :=
+              Toolbar_Icon_Kind'Val (Slot - Slot_Toolbar_Base);
+         begin
+            return Current_View.Toolbar_Icons (K_Idx)'Unchecked_Access;
+         end;
+      elsif Slot >= Slot_Hero_Base
+        and then Slot < Slot_Hero_Base + Hero_Icon_Kind'Pos (Hero_Icon_Kind'Last) + 1
+      then
+         declare
+            K_Idx : constant Hero_Icon_Kind :=
+              Hero_Icon_Kind'Val (Slot - Slot_Hero_Base);
+         begin
+            return Current_View.Hero_Icons (K_Idx)'Unchecked_Access;
+         end;
+      elsif Slot = Slot_Empty_Docs then
+         return Current_View.Empty_Icon'Unchecked_Access;
+      end if;
+      return null;
+   end Lookup_Icon;
+
+   MENU_HEIGHT  : constant Positive := 24;
+   CMD_OPEN     : constant Natural := 1;
+   CMD_COPY     : constant Natural := 2;
+   CMD_CLOSE    : constant Natural := 3;
+   CMD_SIDEBAR  : constant Natural := 10;
+   CMD_BOOKMARK : constant Natural := 11;
+   CMD_FIT      : constant Natural := 12;
+   CMD_ZIN      : constant Natural := 13;
+   CMD_ZOUT     : constant Natural := 14;
+   CMD_PREV     : constant Natural := 20;
+   CMD_NEXT     : constant Natural := 21;
+   CMD_FIND     : constant Natural := 22;
+
+   M_FILE_TXT   : aliased constant String := "File";
+   M_VIEW_TXT   : aliased constant String := "View";
+   M_GO_TXT     : aliased constant String := "Go";
+   MI_OPEN_TXT  : aliased constant String := "Open Document...";
+   MI_COPY_TXT  : aliased constant String := "Copy Page Text";
+   MI_CLOSE_TXT : aliased constant String := "Close";
+   MI_SIDE_TXT  : aliased constant String := "Show Sidebar";
+   MI_BKM_TXT   : aliased constant String := "Toggle Bookmark";
+   MI_FIT_TXT   : aliased constant String := "Fit Width / Page";
+   MI_ZIN_TXT   : aliased constant String := "Zoom In";
+   MI_ZOUT_TXT  : aliased constant String := "Zoom Out";
+   MI_PREV_TXT  : aliased constant String := "Previous Page";
+   MI_NEXT_TXT  : aliased constant String := "Next Page";
+   MI_FIND_TXT  : aliased constant String := "Find in Document";
+
+   Chord_Ctrl_O : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.O);
+   Chord_Ctrl_C : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.C);
+   Chord_Ctrl_F : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.F);
+   Chord_Ctrl_Q : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.Q);
+   Chord_Left   : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.Left);
+   Chord_Right  : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.Right);
+   Chord_Slash  : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.Slash);
+   Chord_B      : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.B);
+
+   --  Dedicated paper-ink palette (always dark ink on white paper in Light & Dark themes)
+   Paper_Sheet_Bg   : constant UI.Color := 16#FFFF_FFFF#;
+   Paper_Heading    : constant UI.Color := 16#FF0F_172A#;
+   Paper_Subheading : constant UI.Color := 16#FF1D_4E5C#;
+   Paper_Body       : constant UI.Color := 16#FF1E_293B#;
+   Paper_Muted      : constant UI.Color := 16#FF64_748B#;
+   Paper_Border     : constant UI.Color := 16#FF94_A3B8#;
+   Paper_Rule       : constant UI.Color := 16#FFCB_D5E1#;
+   Paper_Panel_Bg   : constant UI.Color := 16#FFF8_FAFC#;
+   Paper_Code_Bg    : constant UI.Color := 16#FFF1_F5F9#;
+   Paper_Hdr_Bg     : constant UI.Color := 16#FFEE_F2F6#;
+   Paper_Arrow      : constant UI.Color := 16#FF47_5569#;
+   Paper_Hit_Bg     : constant UI.Color := 16#FFFE_F08A#;
 
    function Build_Menu_Model (V : View_State) return Menus.Model is
-      Mdl : Menus.Model;
+      Mdl     : Menus.Model;
+      Has_Doc : constant Boolean := V.Model.Doc /= null;
    begin
       Mdl.Menu_Count := 3;
       Mdl.Menus (1) := (Caption => M_FILE_TXT'Access, Mnemonic => 'F');
       Mdl.Menus (2) := (Caption => M_VIEW_TXT'Access, Mnemonic => 'V');
       Mdl.Menus (3) := (Caption => M_GO_TXT'Access, Mnemonic => 'G');
-      Mdl.Item_Count := 9;
-      Mdl.Items (1) := (Parent => 1, Caption => MI_OPEN_TXT'Access, Hint => Keys."+" (Keys.Ctrl, Keys.O), Mnemonic => 'O', Command => CMD_OPEN, Separator => True, others => <>);
-      Mdl.Items (2) := (Parent => 1, Caption => MI_CLOSE_TXT'Access, Hint => CHORD_CLOSE, Mnemonic => 'Q', Command => CMD_CLOSE, others => <>);
-      Mdl.Items (3) := (Parent => 2, Caption => MI_SIDE_TXT'Access, Mnemonic => 'S', Command => CMD_SIDEBAR, Checked => V.Model.Sidebar_Open, others => <>);
-      Mdl.Items (4) := (Parent => 2, Caption => MI_BKM_TXT'Access, Hint => Keys."+" (Keys.B), Mnemonic => 'B', Command => CMD_BOOKMARK, Separator => True, others => <>);
-      Mdl.Items (5) := (Parent => 2, Caption => MI_ZIN_TXT'Access, Mnemonic => 'I', Command => CMD_ZIN, others => <>);
-      Mdl.Items (6) := (Parent => 2, Caption => MI_ZOUT_TXT'Access, Mnemonic => 'O', Command => CMD_ZOUT, others => <>);
-      Mdl.Items (7) := (Parent => 3, Caption => MI_PREV_TXT'Access, Hint => Keys."+" (Keys.Left), Mnemonic => 'P', Command => CMD_PREV, others => <>);
-      Mdl.Items (8) := (Parent => 3, Caption => MI_NEXT_TXT'Access, Hint => Keys."+" (Keys.Right), Mnemonic => 'N', Command => CMD_NEXT, Separator => True, others => <>);
-      Mdl.Items (9) := (Parent => 3, Caption => MI_FIND_TXT'Access, Hint => Keys."+" (Keys.Ctrl, Keys.F), Mnemonic => 'F', Command => CMD_FIND, others => <>);
+      Mdl.Item_Count := 11;
+      Mdl.Items (1) :=
+        (Parent => 1, Caption => MI_OPEN_TXT'Access, Hint => Chord_Ctrl_O,
+         Mnemonic => 'O', Command => CMD_OPEN, others => <>);
+      Mdl.Items (2) :=
+        (Parent => 1, Caption => MI_COPY_TXT'Access, Hint => Chord_Ctrl_C,
+         Mnemonic => 'C', Command => CMD_COPY, Enabled => Has_Doc, Separator => True, others => <>);
+      Mdl.Items (3) :=
+        (Parent => 1, Caption => MI_CLOSE_TXT'Access, Hint => Chord_Ctrl_Q,
+         Mnemonic => 'Q', Command => CMD_CLOSE, others => <>);
+      Mdl.Items (4) :=
+        (Parent => 2, Caption => MI_SIDE_TXT'Access, Mnemonic => 'S',
+         Command => CMD_SIDEBAR, Checked => V.Model.Sidebar_Open, Enabled => Has_Doc, others => <>);
+      Mdl.Items (5) :=
+        (Parent => 2, Caption => MI_BKM_TXT'Access, Hint => Chord_B,
+         Mnemonic => 'B', Command => CMD_BOOKMARK, Enabled => Has_Doc, Separator => True, others => <>);
+      Mdl.Items (6) :=
+        (Parent => 2, Caption => MI_FIT_TXT'Access, Mnemonic => 'F',
+         Command => CMD_FIT, Enabled => Has_Doc, others => <>);
+      Mdl.Items (7) :=
+        (Parent => 2, Caption => MI_ZIN_TXT'Access, Mnemonic => 'I',
+         Command => CMD_ZIN, Enabled => Has_Doc, others => <>);
+      Mdl.Items (8) :=
+        (Parent => 2, Caption => MI_ZOUT_TXT'Access, Mnemonic => 'O',
+         Command => CMD_ZOUT, Enabled => Has_Doc, others => <>);
+      Mdl.Items (9) :=
+        (Parent => 3, Caption => MI_PREV_TXT'Access, Hint => Chord_Left,
+         Mnemonic => 'P', Command => CMD_PREV, Enabled => Has_Doc, others => <>);
+      Mdl.Items (10) :=
+        (Parent => 3, Caption => MI_NEXT_TXT'Access, Hint => Chord_Right,
+         Mnemonic => 'N', Command => CMD_NEXT, Enabled => Has_Doc, Separator => True, others => <>);
+      Mdl.Items (11) :=
+        (Parent => 3, Caption => MI_FIND_TXT'Access, Hint => Chord_Ctrl_F,
+         Mnemonic => 'F', Command => CMD_FIND, Enabled => Has_Doc, others => <>);
       return Mdl;
    end Build_Menu_Model;
-
-   Z_1 : aliased constant String := "Fit Width";
-   Z_2 : aliased constant String := "Fit Page";
-   Z_3 : aliased constant String := "100%";
-   Z_4 : aliased constant String := "125%";
-   Z_5 : aliased constant String := "150%";
-
-   S_0 : aliased constant String := "Outline";
-   S_1 : aliased constant String := "Bookmarks";
-   S_2 : aliased constant String := "Info";
-   Side_Labels : constant Widgets.Tab_Title_List := [S_0'Access, S_1'Access, S_2'Access];
-
-   Chord_Ctrl_O : constant Keys.Chord :=
-     (Modifiers => [Keys.Ctrl => True, others => False], Pressed => Keys.O);
-   Chord_Left  : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.Left);
-   Chord_Right : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.Right);
-   Chord_Slash : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.Slash);
-   Chord_B     : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.B);
-
-   function Zoom_Model return Combo.Model is
-      Def : Combo.Model;
-   begin
-      Def.Count := 5;
-      Def.Choices (1) := (Caption => Z_1'Access, Enabled => True);
-      Def.Choices (2) := (Caption => Z_2'Access, Enabled => True);
-      Def.Choices (3) := (Caption => Z_3'Access, Enabled => True);
-      Def.Choices (4) := (Caption => Z_4'Access, Enabled => True);
-      Def.Choices (5) := (Caption => Z_5'Access, Enabled => True);
-      return Def;
-   end Zoom_Model;
 
    function Trim_Nat (N : Natural) return String is
       S : constant String := Natural'Image (N);
@@ -155,129 +231,370 @@ package body Docs_View is
                   exit;
                end if;
             end loop;
-            if Ok then return I; end if;
+            if Ok then
+               return I;
+            end if;
          end;
       end loop;
       return 0;
    end Find_CI;
 
-   function To_RGB24 (Col : UI.Color) return Inst.Color is
-      use type UI.Color;
-   begin
-      return Inst.Color (Col and 16#00FF_FFFF#);
-   end To_RGB24;
+   procedure Load_Icons (V : in out View_State) is
+      procedure Load_TB (Slot : Toolbar_Icon_Kind; Ref : Catalogs.Icon_Ref) is
+         St : Codec.Decode_Status;
+      begin
+         Catalogs.Load (Icon_Catalog, Ref, V.Toolbar_Icons (Slot), St);
+         if St /= Codec.OK then
+            Icons.Clear (V.Toolbar_Icons (Slot));
+         end if;
+      end Load_TB;
 
-   function Alloy_Tree_Palette (Colors : UI.Theme) return Inst.Palette is
-      P : Inst.Palette := Inst.Instrument;
-   begin
-      P.Workspace      := To_RGB24 (Colors.face);
-      P.Pane           := To_RGB24 (Colors.field);
-      P.Pane_Alt       := To_RGB24 (Colors.panel);
-      P.Header         := To_RGB24 (Colors.panel);
-      P.Header_Focus   := To_RGB24 (Colors.panel);
-      P.Rule           := To_RGB24 (Colors.edge);
-      P.Rule_Focus     := To_RGB24 (Colors.accent);
-      P.Text           := To_RGB24 (Colors.text);
-      P.Muted          := To_RGB24 (Colors.muted);
-      P.Dim            := To_RGB24 (Colors.muted);
-      P.Accent         := To_RGB24 (Colors.accent);
-      P.Focus_Mark     := To_RGB24 (Colors.accent);
-      P.Selection      := 16#C8E3ED#;
-      P.Selection_Text := To_RGB24 (Colors.text);
-      P.Caller_Line    := 16#D9E8EF#;
-      P.Changed        := To_RGB24 (Colors.accent);
-      P.Changed_Fill   := 16#E0F2FE#;
-      P.Danger         := 16#B91C1C#;
-      P.Good           := 16#15803D#;
-      P.Type_Name      := 16#1D6F7D#;
-      P.Kind_Enum      := To_RGB24 (Colors.accent);
-      P.Edge           := To_RGB24 (Colors.accent);
-      return P;
-   end Alloy_Tree_Palette;
+      procedure Load_Hero (Slot : Hero_Icon_Kind; Ref : Catalogs.Icon_Ref) is
+         St : Codec.Decode_Status;
+      begin
+         Catalogs.Load (Icon_Catalog, Ref, V.Hero_Icons (Slot), St);
+         if St /= Codec.OK then
+            Icons.Clear (V.Hero_Icons (Slot));
+         end if;
+      end Load_Hero;
 
-   ----------------------------------------------------------------------------
-   --  Outline TOC Tree_Tables.Rows Instantiation
-   ----------------------------------------------------------------------------
-   function O_Total (M : DM.Reader_State) return TT.Item_Count is
-     (if M.Doc /= null then TT.Item_Count (M.Doc.Outline_Count) else 0);
-   function O_Depth (M : DM.Reader_State; I : TT.Item_Index) return Natural is
-     (if M.Doc /= null and then I <= M.Doc.Outline_Count then M.Doc.Outline (I).Depth else 0);
-   function O_Expable (M : DM.Reader_State; I : TT.Item_Index) return Boolean is
-     (M.Doc /= null and then I <= M.Doc.Outline_Count and then M.Doc.Outline (I).Expandable);
-   function O_Exped (M : DM.Reader_State; I : TT.Item_Index) return Boolean is
-     (M.Doc /= null and then I <= M.Doc.Outline_Count and then M.Doc.Outline (I).Expanded);
-   function O_Pager (M : DM.Reader_State; I : TT.Item_Index) return Boolean is
-      pragma Unreferenced (M, I);
+      St_Empty : Codec.Decode_Status;
    begin
-      return False;
-   end O_Pager;
+      if V.Icons_Loaded then
+         return;
+      end if;
+      V.Icons_Loaded := True;
+      Load_TB   (Icon_Open,      Stock.Files);
+      Load_TB   (Icon_Sidebar,   Stock.Sidebar);
+      Load_TB   (Icon_Bookmark,  Stock.Bookmark);
+      Load_TB   (Icon_Copy,      Stock.Clipboard);
+      Load_Hero (Hero_Pdf,       Stock.File_Pdf);
+      Load_Hero (Hero_Reference, Stock.Reference);
+      Load_Hero (Hero_Md,        Stock.File_Md);
+      Load_Hero (Hero_Bookmark,  Stock.Bookmark);
+      Load_Hero (Hero_Lock,      Stock.Lock);
+      Load_Hero (Hero_Warning,   Stock.Warning);
+      Catalogs.Load (Icon_Catalog, Stock.Docs, V.Empty_Icon, St_Empty);
+      if St_Empty /= Codec.OK then
+         Icons.Clear (V.Empty_Icon);
+      end if;
+   end Load_Icons;
 
-   function O_Cell (M : DM.Reader_State; I : TT.Item_Index; Col : TT.Column_Index) return String is
+   function All_Icons_Loaded (V : View_State) return Boolean is
    begin
-      if M.Doc = null or else I > M.Doc.Outline_Count then return ""; end if;
-      case Col is
-         when 1 => return CD.Outline_Title (M.Doc.Outline (I));
-         when 2 => return Trim_Nat (M.Doc.Outline (I).Target_Page);
-         when others => return "";
-      end case;
-   end O_Cell;
+      if not V.Icons_Loaded or else not Icons.Is_Loaded (V.Empty_Icon) then
+         return False;
+      end if;
+      for K in Toolbar_Icon_Kind loop
+         if not Icons.Is_Loaded (V.Toolbar_Icons (K)) then
+            return False;
+         end if;
+      end loop;
+      for K in Hero_Icon_Kind loop
+         if not Icons.Is_Loaded (V.Hero_Icons (K)) then
+            return False;
+         end if;
+      end loop;
+      return True;
+   end All_Icons_Loaded;
 
-   function O_Note (M : DM.Reader_State; I : TT.Item_Index; Col : TT.Column_Index) return String is
-      pragma Unreferenced (M, I, Col);
+   procedure Set_Notice (V : in out View_State; Msg : String) is
+      N : constant Natural := Natural'Min (Msg'Length, V.Notice'Length);
    begin
-      return "";
-   end O_Note;
+      V.Notice := [others => ' '];
+      V.Notice_Len := N;
+      if N > 0 then
+         V.Notice (1 .. N) := Msg (Msg'First .. Msg'First + N - 1);
+      end if;
+   end Set_Notice;
 
-   function O_Tone (M : DM.Reader_State; I : TT.Item_Index; Col : TT.Column_Index) return TT.Tone is
-      pragma Unreferenced (M, I);
+   procedure Clear_Notice (V : in out View_State) is
    begin
-      return (if Col = 2 then TT.Muted_Tone else TT.Normal);
-   end O_Tone;
-
-   function O_Square (M : DM.Reader_State; I : TT.Item_Index; Has_Square : out Boolean) return UI.Color is
-      pragma Unreferenced (M, I);
-   begin
-      Has_Square := False;
-      return 0;
-   end O_Square;
-
-   function O_Marked (M : DM.Reader_State; I : TT.Item_Index) return Boolean is
-      pragma Unreferenced (M, I);
-   begin
-      return False;
-   end O_Marked;
-
-   package Outline_Rows is new TT.Rows
-     (Model      => DM.Reader_State,
-      Item_Total => O_Total,
-      Depth      => O_Depth,
-      Expandable => O_Expable,
-      Expanded   => O_Exped,
-      Is_Pager   => O_Pager,
-      Cell       => O_Cell,
-      Cell_Note  => O_Note,
-      Cell_Tone  => O_Tone,
-      Square     => O_Square,
-      Marked     => O_Marked);
+      V.Notice_Len := 0;
+   end Clear_Notice;
 
    procedure Initialize (V : in out View_State; Seed_Demo : Boolean := True) is
       Acc : Boolean := False;
    begin
+      Load_Icons (V);
       DM.Initialize (V.Model, Seed_Demo => Seed_Demo);
       V.Split_Sized := False;
       V.Search_Focus := False;
-      Combo.Set_Selection (V.Zoom_Combo, Zoom_Model, DM.Zoom_Mode'Pos (V.Model.Zoom) + 1);
+      V.Outline_Scroll := 0;
+      V.Outline_Hit_Cnt := 0;
+      V.Bookmarks_Scroll := 0;
+      V.Info_Scroll := 0;
+      V.Notice_Len := 0;
+      V.Activate_Help_ID := Ctrls.NO_CONTROL;
+      Tips_Pk.Clear (V.Tips);
       LE.Initialize (V.Search_Edit, "", Acc);
       pragma Unreferenced (Acc);
-
-      V.Outline_Tree := (others => <>);
-      V.Outline_Tree.Columns := 2;
-      V.Outline_Tree.Starts := [0, 86, 100, 100];
-      Outline_Rows.Refresh (V.Outline_Tree, V.Model);
-      if V.Model.Doc /= null and then V.Model.Selected_Outl <= V.Model.Doc.Outline_Count then
-         V.Outline_Tree.Selected := TT.Item_Index (V.Model.Selected_Outl);
-      end if;
    end Initialize;
+
+   procedure Sync_Search_Edit_From_Model (V : in out View_State) is
+      Acc : Boolean := False;
+   begin
+      if not V.Search_Focus and then LE.Content (V.Search_Edit) /= DM.Search_Str (V.Model) then
+         LE.Initialize (V.Search_Edit, DM.Search_Str (V.Model), Acc);
+         pragma Unreferenced (Acc);
+      end if;
+   end Sync_Search_Edit_From_Model;
+
+   procedure Toggle_Fit_Zoom (V : in out View_State) is
+   begin
+      if V.Model.Zoom = DM.Zoom_Fit_Width then
+         DM.Set_Zoom (V.Model, DM.Zoom_Fit_Page);
+      else
+         DM.Set_Zoom (V.Model, DM.Zoom_Fit_Width);
+      end if;
+   end Toggle_Fit_Zoom;
+
+   ----------------------------------------------------------------------------
+   --  Proportional-Font Outline TOC Pane (Word-Wrapping, Zero Truncation)
+   ----------------------------------------------------------------------------
+   procedure Draw_Disclosure
+     (C        : UI.Canvas;
+      CX, CY   : Natural;
+      Expanded : Boolean;
+      Ink      : UI.Color)
+   is
+   begin
+      if Expanded then
+         UI.Fill_Rect (C, (CX - 3, CY - 1, 7, 1), Ink);
+         UI.Fill_Rect (C, (CX - 2, CY,     5, 1), Ink);
+         UI.Fill_Rect (C, (CX - 1, CY + 1, 3, 1), Ink);
+         UI.Fill_Rect (C, (CX,     CY + 2, 1, 1), Ink);
+      else
+         UI.Fill_Rect (C, (CX - 1, CY - 3, 1, 7), Ink);
+         UI.Fill_Rect (C, (CX,     CY - 2, 1, 5), Ink);
+         UI.Fill_Rect (C, (CX + 1, CY - 1, 1, 3), Ink);
+         UI.Fill_Rect (C, (CX + 2, CY,     1, 1), Ink);
+      end if;
+   end Draw_Disclosure;
+
+   procedure Split_Two_Lines
+     (Text    : String;
+      Max_W   : Natural;
+      L1_Last : out Natural;
+      L2_First : out Positive;
+      Two     : out Boolean)
+   is
+      Best : Natural := Text'First;
+      Cur  : Natural := Text'First;
+   begin
+      Two := False;
+      L1_Last := Text'Last;
+      L2_First := Text'First;
+      if Text'Length = 0 or else UI.UI_Text_Width (Text) <= Max_W then
+         return;
+      end if;
+
+      while Cur <= Text'Last loop
+         declare
+            Word_End : Natural := Cur;
+         begin
+            while Word_End <= Text'Last and then Text (Word_End) /= ' ' loop
+               Word_End := Word_End + 1;
+            end loop;
+            declare
+               Cand : constant Natural := Word_End - 1;
+            begin
+               if UI.UI_Text_Width (Text (Text'First .. Cand)) <= Max_W then
+                  Best := Cand;
+                  Cur := Word_End + 1;
+               else
+                  if Best = Text'First then
+                     while Best < Cand
+                       and then UI.UI_Text_Width (Text (Text'First .. Best + 1)) <= Max_W
+                     loop
+                        Best := Best + 1;
+                     end loop;
+                  end if;
+                  exit;
+               end if;
+            end;
+         end;
+      end loop;
+
+      L1_Last := Best;
+      L2_First := Best + 1;
+      while L2_First <= Text'Last and then Text (L2_First) = ' ' loop
+         L2_First := L2_First + 1;
+      end loop;
+      Two := L2_First <= Text'Last;
+   end Split_Two_Lines;
+
+   procedure Draw_Outline_Pane
+     (V      : in out View_State;
+      C      : UI.Canvas;
+      Map    : in out Ctrls.Control_Map;
+      Box    : UI.Rect;
+      Colors : UI.Theme)
+   is
+      Dark       : constant Boolean := UI.Is_Dark_Theme (Colors);
+      Header_H   : constant Natural := 24;
+      Inner      : constant UI.Rect :=
+        (Box.x + 1, Box.y + 1, UI.Sub_Clamp (Box.w, 2), UI.Sub_Clamp (Box.h, 2));
+      List_Rect  : constant UI.Rect :=
+        (Inner.x, Inner.y + Header_H, Inner.w, UI.Sub_Clamp (Inner.h, Header_H));
+      Sel_Bg     : constant UI.Color :=
+        (if Dark then UI.Blend (Colors.accent, Colors.field, 72)
+         else UI.Blend (Colors.accent, Colors.field, 38));
+      Row_Alt    : constant UI.Color :=
+        (if Dark then UI.Blend (Colors.panel, Colors.field, 90)
+         else UI.Blend (Colors.panel, Colors.field, 70));
+      Pg_Col_W   : constant Natural := 28;
+      Hidden_D   : Natural := Natural'Last;
+      Total_H    : Natural := 0;
+      Cur_Y_Rel  : Natural := 0;
+      Row_Num    : Natural := 0;
+      List_Clip  : constant UI.Canvas := UI.With_Clip (C, List_Rect);
+   begin
+      V.Outline_Area := Inner;
+      V.Outline_Hit_Cnt := 0;
+      if UI.Is_Empty (Inner) then
+         return;
+      end if;
+
+      UI.Draw_Sunken_Box (C, Box, Colors.field, Colors);
+      Ctrls.Add_Surface (Map, ID_OUTL_SURF, Inner);
+
+      --  Crisp proportional header strip
+      UI.Fill_Rect (C, (Inner.x, Inner.y, Inner.w, Header_H), Colors.panel);
+      UI.Fill_Rect (C, (Inner.x, Inner.y + Header_H - 1, Inner.w, 1), Colors.edge);
+      UI.Draw_Emphasis_Text_Transparent
+        (UI.With_Clip (C, (Inner.x, Inner.y, Inner.w, Header_H)),
+         Inner.x + 8, Inner.y + 4, "Section", Colors.muted);
+      declare
+         Pg_Hdr : constant String := "Pg";
+         Pg_W   : constant Natural := UI.Emphasis_Text_Width (Pg_Hdr);
+      begin
+         UI.Draw_Emphasis_Text_Transparent
+           (UI.With_Clip (C, (Inner.x, Inner.y, Inner.w, Header_H)),
+            Inner.x + UI.Sub_Clamp (Inner.w, Pg_W + 8), Inner.y + 4, Pg_Hdr, Colors.muted);
+      end;
+
+      if V.Model.Doc = null or else V.Model.Doc.Outline_Count = 0 then
+         UI.Draw_UI_Text_Transparent
+           (List_Clip, List_Rect.x + 10, List_Rect.y + 10, "No outline headings.", Colors.muted);
+         return;
+      end if;
+
+      --  First pass: measure total content height to clamp Outline_Scroll
+      for I in 1 .. V.Model.Doc.Outline_Count loop
+         declare
+            Item : CD.Outline_Item renames V.Model.Doc.Outline (I);
+         begin
+            if Item.Depth <= Hidden_D then
+               Hidden_D := Natural'Last;
+               declare
+                  Title   : constant String := CD.Outline_Title (Item);
+                  Indent  : constant Natural := Item.Depth * 14;
+                  Text_W  : constant Natural :=
+                    UI.Sub_Clamp (Inner.w, 8 + Indent + 14 + Pg_Col_W + 8);
+                  L1_Last : Natural;
+                  L2_F    : Positive;
+                  Two     : Boolean;
+               begin
+                  Split_Two_Lines (Title, Text_W, L1_Last, L2_F, Two);
+                  Total_H := Total_H + (if Two then 38 else 24);
+               end;
+               if Item.Expandable and then not Item.Expanded then
+                  Hidden_D := Item.Depth;
+               end if;
+            end if;
+         end;
+      end loop;
+
+      declare
+         Max_Scr : constant Natural :=
+           (if Total_H > List_Rect.h then Total_H - List_Rect.h else 0);
+      begin
+         V.Outline_Scroll := Natural'Min (V.Outline_Scroll, Max_Scr);
+      end;
+
+      --  Second pass: render visible rows with word-wrap and record exact hit bounds
+      Hidden_D := Natural'Last;
+      for I in 1 .. V.Model.Doc.Outline_Count loop
+         declare
+            Item : CD.Outline_Item renames V.Model.Doc.Outline (I);
+         begin
+            if Item.Depth <= Hidden_D then
+               Hidden_D := Natural'Last;
+               declare
+                  Title   : constant String := CD.Outline_Title (Item);
+                  Indent  : constant Natural := Item.Depth * 14;
+                  Tog_X   : constant Natural := List_Rect.x + 8 + Indent;
+                  Text_X  : constant Natural := Tog_X + 14;
+                  Text_W  : constant Natural :=
+                    UI.Sub_Clamp (List_Rect.w, 8 + Indent + 14 + Pg_Col_W + 8);
+                  L1_Last : Natural;
+                  L2_F    : Positive;
+                  Two     : Boolean;
+                  Row_H   : Natural;
+               begin
+                  Split_Two_Lines (Title, Text_W, L1_Last, L2_F, Two);
+                  Row_H := (if Two then 38 else 24);
+                  Row_Num := Row_Num + 1;
+
+                  if Cur_Y_Rel + Row_H > V.Outline_Scroll
+                    and then Cur_Y_Rel < V.Outline_Scroll + List_Rect.h
+                  then
+                     declare
+                        SY   : constant Integer :=
+                          Integer (List_Rect.y) + Integer (Cur_Y_Rel) - Integer (V.Outline_Scroll);
+                        RY   : constant Natural := (if SY >= 0 then Natural (SY) else 0);
+                        Sel  : constant Boolean := I = V.Model.Selected_Outl;
+                        Pg_S : constant String := Trim_Nat (Item.Target_Page);
+                        Pg_W : constant Natural := UI.UI_Text_Width (Pg_S);
+                     begin
+                        if SY >= Integer (List_Rect.y) then
+                           if Sel then
+                              UI.Fill_Rect (List_Clip, (List_Rect.x, RY, List_Rect.w, Row_H), Sel_Bg);
+                              UI.Fill_Rect (List_Clip, (List_Rect.x, RY + 1, 3, UI.Sub_Clamp (Row_H, 2)), Colors.accent);
+                           elsif Row_Num mod 2 = 0 then
+                              UI.Fill_Rect (List_Clip, (List_Rect.x, RY, List_Rect.w, Row_H), Row_Alt);
+                           end if;
+
+                           if Item.Expandable then
+                              Draw_Disclosure (List_Clip, Tog_X + 4, RY + 12, Item.Expanded, Colors.muted);
+                           end if;
+
+                           if Two then
+                              UI.Draw_UI_Text_Transparent
+                                (List_Clip, Text_X, RY + 3, Title (Title'First .. L1_Last), Colors.text);
+                              UI.Draw_UI_Text_Transparent
+                                (List_Clip, Text_X, RY + 19, Title (L2_F .. Title'Last), Colors.text);
+                           else
+                              UI.Draw_UI_Text_Transparent
+                                (List_Clip, Text_X, RY + 4, Title, Colors.text);
+                           end if;
+
+                           UI.Draw_UI_Text_Transparent
+                             (List_Clip,
+                              List_Rect.x + UI.Sub_Clamp (List_Rect.w, Pg_W + 8),
+                              RY + 4, Pg_S, Colors.muted);
+
+                           if V.Outline_Hit_Cnt < V.Outline_Hits'Last then
+                              V.Outline_Hit_Cnt := V.Outline_Hit_Cnt + 1;
+                              V.Outline_Hits (V.Outline_Hit_Cnt) :=
+                                (Item_Idx => I,
+                                 Row_Rect => (List_Rect.x, RY, List_Rect.w, Row_H),
+                                 Toggle_X => Tog_X);
+                           end if;
+                        end if;
+                     end;
+                  end if;
+                  Cur_Y_Rel := Cur_Y_Rel + Row_H;
+               end;
+
+               if Item.Expandable and then not Item.Expanded then
+                  Hidden_D := Item.Depth;
+               end if;
+            end if;
+         end;
+      end loop;
+   end Draw_Outline_Pane;
 
    ----------------------------------------------------------------------------
    --  Paper Page Renderer (Text Wrap + Highlighted Search Hits + Diagram + Table)
@@ -302,7 +619,12 @@ package body Docs_View is
                     (if Hit > Text'First then UI.UI_Text_Width (Text (Text'First .. Hit - 1)) else 0);
                   Match_W  : constant Natural := UI.UI_Text_Width (Text (Hit .. Hit + Query'Length - 1));
                begin
-                  UI.Fill_Rect (C, (X + Prefix_W - 1, Y - 1, Match_W + 2, 17), UI.Color (16#FFFE_F08A#));
+                  UI.Fill_Rect
+                    (C,
+                     ((if X + Prefix_W > 0 then X + Prefix_W - 1 else 0),
+                      (if Y > 0 then Y - 1 else 0),
+                      Match_W + 2, 17),
+                     Paper_Hit_Bg);
                end;
                Pos := Hit + Query'Length;
             end;
@@ -349,7 +671,6 @@ package body Docs_View is
                         Cur := Word_End + 1;
                      else
                         if Best_End = Pos then
-                           --  Single long token: fit characters cleanly
                            while Best_End < Cand
                              and then UI.UI_Text_Width (Text (Pos .. Best_End + 1)) <= Max_W
                            loop
@@ -370,19 +691,82 @@ package body Docs_View is
       Y := Y + 8;
    end Draw_Wrapped_Paragraph;
 
+   procedure Draw_Wrapped_Heading
+     (C     : UI.Canvas;
+      X     : Natural;
+      Y     : in out Natural;
+      Max_W : Natural;
+      Max_Y : Natural;
+      Text  : String;
+      Ink   : UI.Color)
+   is
+      Line_H : constant Natural :=
+        UI.Styled_Line_Height (UI.Emphasis_Face, UI.Heading_Size) + 2;
+      Pos    : Natural := Text'First;
+   begin
+      while Pos <= Text'Last and then Y + Line_H <= Max_Y loop
+         while Pos <= Text'Last and then Text (Pos) = ' ' loop
+            Pos := Pos + 1;
+         end loop;
+         exit when Pos > Text'Last;
+
+         declare
+            Best_End : Natural := Pos;
+            Cur      : Natural := Pos;
+         begin
+            while Cur <= Text'Last loop
+               declare
+                  Word_End : Natural := Cur;
+               begin
+                  while Word_End <= Text'Last and then Text (Word_End) /= ' ' loop
+                     Word_End := Word_End + 1;
+                  end loop;
+                  declare
+                     Cand : constant Natural := Word_End - 1;
+                  begin
+                     if UI.Styled_Text_Width
+                          (Text (Pos .. Cand), UI.Emphasis_Face, UI.Heading_Size) <= Max_W
+                     then
+                        Best_End := Cand;
+                        Cur := Word_End + 1;
+                     else
+                        if Best_End = Pos then
+                           while Best_End < Cand
+                             and then UI.Styled_Text_Width
+                               (Text (Pos .. Best_End + 1), UI.Emphasis_Face, UI.Heading_Size) <= Max_W
+                           loop
+                              Best_End := Best_End + 1;
+                           end loop;
+                        end if;
+                        exit;
+                     end if;
+                  end;
+               end;
+            end loop;
+
+            UI.Draw_Styled_Text_Transparent
+              (C, X, Y, Text (Pos .. Best_End), Ink, UI.Emphasis_Face, UI.Heading_Size);
+            Y := Y + Line_H;
+            Pos := Best_End + 1;
+         end;
+      end loop;
+      Y := Y + 8;
+   end Draw_Wrapped_Heading;
+
    procedure Draw_Diagram_Block
-     (C      : UI.Canvas;
-      X      : Natural;
-      Y      : in out Natural;
-      Max_W  : Natural;
-      Max_Y  : Natural;
-      Spec   : String;
-      Colors : UI.Theme)
+     (C     : UI.Canvas;
+      X     : Natural;
+      Y     : in out Natural;
+      Max_W : Natural;
+      Max_Y : Natural;
+      Spec  : String)
    is
       Box_H : constant Natural := 82;
       Pipe  : Natural := 0;
    begin
-      if Y + Box_H > Max_Y then return; end if;
+      if Y + Box_H > Max_Y or else Max_W < 120 then
+         return;
+      end if;
       for I in Spec'Range loop
          if Spec (I) = '|' then
             Pipe := I;
@@ -391,8 +775,10 @@ package body Docs_View is
       end loop;
 
       declare
-         Title : constant String := (if Pipe > Spec'First then Spec (Spec'First .. Pipe - 1) else "Pipeline");
-         Flow  : constant String := (if Pipe > 0 and then Pipe < Spec'Last then Spec (Pipe + 1 .. Spec'Last) else Spec);
+         Title : constant String :=
+           (if Pipe > Spec'First then Spec (Spec'First .. Pipe - 1) else "Pipeline");
+         Flow  : constant String :=
+           (if Pipe > 0 and then Pipe < Spec'Last then Spec (Pipe + 1 .. Spec'Last) else Spec);
          TW    : constant Natural := UI.Emphasis_Text_Width (Title);
          BW    : constant Natural := Natural'Min (Max_W, 500);
          BX    : constant Natural := X + (if Max_W > BW then (Max_W - BW) / 2 else 0);
@@ -401,9 +787,10 @@ package body Docs_View is
          NCnt  : Natural := 0;
          P     : Natural := Flow'First;
       begin
-         --  Split stages on "->"
          while P <= Flow'Last and then NCnt < 3 loop
-            while P <= Flow'Last and then Flow (P) = ' ' loop P := P + 1; end loop;
+            while P <= Flow'Last and then Flow (P) = ' ' loop
+               P := P + 1;
+            end loop;
             declare
                Stop : Natural := Flow'Last + 1;
             begin
@@ -416,7 +803,9 @@ package body Docs_View is
                declare
                   Last_C : Natural := Stop - 1;
                begin
-                  while Last_C >= P and then Flow (Last_C) = ' ' loop Last_C := Last_C - 1; end loop;
+                  while Last_C >= P and then Flow (Last_C) = ' ' loop
+                     Last_C := Last_C - 1;
+                  end loop;
                   if Last_C >= P then
                      NCnt := NCnt + 1;
                      declare
@@ -431,40 +820,43 @@ package body Docs_View is
             end;
          end loop;
 
-         --  Outer container
-         UI.Fill_Rect (C, (BX, Y, BW, Box_H), UI.Color (16#FFF8_FAFC#));
-         UI.Stroke_Rect (C, (BX, Y, BW, Box_H), UI.Color (16#FF94_A3B8#), Colors.highlight);
+         UI.Fill_Rect (C, (BX, Y, BW, Box_H), Paper_Panel_Bg);
+         UI.Stroke_Rect (C, (BX, Y, BW, Box_H), Paper_Border, Paper_Sheet_Bg);
          UI.Draw_Emphasis_Text_Transparent
-           (C, BX + (if BW > TW then (BW - TW) / 2 else 8), Y + 10, Title, Colors.text);
+           (C, BX + (if BW > TW then (BW - TW) / 2 else 8), Y + 10, Title, Paper_Heading);
 
-         --  Draw connected stage pills + arrows
          if NCnt > 0 then
             declare
-               Arrow_W : constant Natural := 28;
+               Arrow_W : constant Natural := (if BW >= 380 then 26 else 18);
+               Pad_In  : constant Natural := (if BW >= 380 then 14 else 8);
+               Total_A : constant Natural := (NCnt - 1) * Arrow_W;
                Slot_W  : constant Natural :=
-                 (BW - 28 - (NCnt - 1) * Arrow_W) / NCnt;
+                 (if BW > 2 * Pad_In + Total_A then (BW - 2 * Pad_In - Total_A) / NCnt else 32);
                SY      : constant Natural := Y + 38;
                SH      : constant Natural := 30;
             begin
                for I in 1 .. NCnt loop
                   declare
-                     SX  : constant Natural := BX + 14 + (I - 1) * (Slot_W + Arrow_W);
-                     Lbl : constant String := Nodes (I) (1 .. NLens (I));
-                     LW  : constant Natural := UI.UI_Text_Width (Lbl);
+                     SX      : constant Natural := BX + Pad_In + (I - 1) * (Slot_W + Arrow_W);
+                     Lbl     : constant String := Nodes (I) (1 .. NLens (I));
+                     LW      : constant Natural := UI.UI_Text_Width (Lbl);
+                     Box_Clp : constant UI.Canvas :=
+                       UI.With_Clip (C, (SX + 2, SY + 2, UI.Sub_Clamp (Slot_W, 4), UI.Sub_Clamp (SH, 4)));
                   begin
-                     UI.Fill_Rect (C, (SX, SY, Slot_W, SH), UI.Color (16#FFFF_FFFF#));
-                     UI.Stroke_Rect (C, (SX, SY, Slot_W, SH), UI.Color (16#FF64_748B#), Colors.highlight);
+                     UI.Fill_Rect (C, (SX, SY, Slot_W, SH), Paper_Sheet_Bg);
+                     UI.Stroke_Rect (C, (SX, SY, Slot_W, SH), Paper_Muted, Paper_Sheet_Bg);
                      UI.Draw_UI_Text_Transparent
-                       (C, SX + (if Slot_W > LW then (Slot_W - LW) / 2 else 4), SY + 7, Lbl, Colors.text);
-                     if I < NCnt then
+                       (Box_Clp, SX + (if Slot_W > LW then (Slot_W - LW) / 2 else 4),
+                        SY + 7, Lbl, Paper_Body);
+                     if I < NCnt and then Arrow_W >= 14 then
                         declare
                            AX : constant Natural := SX + Slot_W + 3;
                            AY : constant Natural := SY + SH / 2;
                         begin
-                           UI.Fill_Rect (C, (AX, AY, Arrow_W - 8, 2), UI.Color (16#FF47_5569#));
-                           UI.Fill_Rect (C, (AX + Arrow_W - 10, AY - 3, 2, 8), UI.Color (16#FF47_5569#));
-                           UI.Fill_Rect (C, (AX + Arrow_W - 8, AY - 2, 2, 6), UI.Color (16#FF47_5569#));
-                           UI.Fill_Rect (C, (AX + Arrow_W - 6, AY - 1, 2, 4), UI.Color (16#FF47_5569#));
+                           UI.Fill_Rect (C, (AX, AY, Arrow_W - 8, 2), Paper_Arrow);
+                           UI.Fill_Rect (C, (AX + Arrow_W - 10, AY - 3, 2, 8), Paper_Arrow);
+                           UI.Fill_Rect (C, (AX + Arrow_W - 8, AY - 2, 2, 6), Paper_Arrow);
+                           UI.Fill_Rect (C, (AX + Arrow_W - 6, AY - 1, 2, 4), Paper_Arrow);
                         end;
                      end if;
                   end;
@@ -483,32 +875,42 @@ package body Docs_View is
       Max_Y     : Natural;
       Spec      : String;
       Is_Header : Boolean;
-      Query     : String;
-      Colors    : UI.Theme)
+      Query     : String)
    is
       Row_H : constant Natural := 24;
-      TW    : constant Natural := Natural'Min (Max_W, 500);
+      TW    : constant Natural := Natural'Min (Max_W, 540);
       TX    : constant Natural := X + (if Max_W > TW then (Max_W - TW) / 2 else 0);
       Cols  : array (1 .. 3) of String (1 .. 48) := [others => [others => ' ']];
       CLens : array (1 .. 3) of Natural := [others => 0];
       CCnt  : Natural := 0;
       P     : Natural := Spec'First;
    begin
-      if Y + Row_H > Max_Y then return; end if;
+      if Y + Row_H > Max_Y or else TW < 60 then
+         return;
+      end if;
       while P <= Spec'Last and then CCnt < 3 loop
-         if Spec (P) = '|' then P := P + 1; end if;
-         while P <= Spec'Last and then Spec (P) = ' ' loop P := P + 1; end loop;
+         if Spec (P) = '|' then
+            P := P + 1;
+         end if;
+         while P <= Spec'Last and then Spec (P) = ' ' loop
+            P := P + 1;
+         end loop;
          exit when P > Spec'Last;
          declare
             Stop : Natural := Spec'Last + 1;
          begin
             for K in P .. Spec'Last loop
-               if Spec (K) = '|' then Stop := K; exit; end if;
+               if Spec (K) = '|' then
+                  Stop := K;
+                  exit;
+               end if;
             end loop;
             declare
                Last_C : Natural := Stop - 1;
             begin
-               while Last_C >= P and then Spec (Last_C) = ' ' loop Last_C := Last_C - 1; end loop;
+               while Last_C >= P and then Spec (Last_C) = ' ' loop
+                  Last_C := Last_C - 1;
+               end loop;
                if Last_C >= P then
                   CCnt := CCnt + 1;
                   declare
@@ -522,26 +924,31 @@ package body Docs_View is
             P := Stop + 1;
          end;
       end loop;
-      if CCnt = 0 then return; end if;
+      if CCnt = 0 then
+         return;
+      end if;
 
-      UI.Fill_Rect (C, (TX, Y, TW, Row_H),
-                    (if Is_Header then UI.Color (16#FFEE_F2F6#) else UI.Color (16#FFFF_FFFF#)));
-      UI.Stroke_Rect (C, (TX, Y, TW, Row_H), UI.Color (16#FF94_A3B8#), UI.Color (16#FF94_A3B8#));
+      UI.Fill_Rect
+        (C, (TX, Y, TW, Row_H),
+         (if Is_Header then Paper_Hdr_Bg else Paper_Sheet_Bg));
+      UI.Stroke_Rect (C, (TX, Y, TW, Row_H), Paper_Border, Paper_Border);
       declare
          CW : constant Natural := TW / CCnt;
       begin
          for I in 1 .. CCnt loop
             declare
-               CX  : constant Natural := TX + (I - 1) * CW;
-               Txt : constant String := Cols (I) (1 .. CLens (I));
+               CX       : constant Natural := TX + (I - 1) * CW;
+               Txt      : constant String := Cols (I) (1 .. CLens (I));
+               Cell_Clp : constant UI.Canvas :=
+                 UI.With_Clip (C, (CX + 2, Y + 1, UI.Sub_Clamp (CW, 4), UI.Sub_Clamp (Row_H, 2)));
             begin
                if I > 1 then
-                  UI.Fill_Rect (C, (CX, Y, 1, Row_H), UI.Color (16#FFCB_D5E1#));
+                  UI.Fill_Rect (C, (CX, Y, 1, Row_H), Paper_Rule);
                end if;
                if Is_Header then
-                  UI.Draw_Emphasis_Text_Transparent (C, CX + 8, Y + 4, Txt, Colors.text);
+                  UI.Draw_Emphasis_Text_Transparent (Cell_Clp, CX + 6, Y + 4, Txt, Paper_Heading);
                else
-                  Draw_Highlighted_Line (C, CX + 8, Y + 4, Txt, Query, Colors.text);
+                  Draw_Highlighted_Line (Cell_Clp, CX + 6, Y + 4, Txt, Query, Paper_Body);
                end if;
             end;
          end loop;
@@ -555,26 +962,38 @@ package body Docs_View is
       M      : DM.Reader_State;
       Colors : UI.Theme)
    is
-      Paper_W : Natural;
-      Paper_H : Natural;
-      Paper_X : Natural;
-      Paper_Y : Natural;
-      Query   : constant String := DM.Search_Str (M);
+      Dark       : constant Boolean := UI.Is_Dark_Theme (Colors);
+      Mat_Bg     : constant UI.Color := (if Dark then 16#FF1B_212A# else 16#FFCF_D7E0#);
+      Shadow_Out : constant UI.Color := (if Dark then 16#FF0E_1218# else 16#FFB5_C0CC#);
+      Shadow_In  : constant UI.Color := (if Dark then 16#FF09_0C11# else 16#FFA4_B2C0#);
+      Paper_W    : Natural;
+      Paper_H    : Natural;
+      Paper_X    : Natural;
+      Paper_Y    : Natural;
+      Query      : constant String := DM.Search_Str (M);
    begin
-      --  Recessed cool-slate desk mat
-      UI.Fill_Rect (C, Stage, UI.Color (16#FFC9_D2DC#));
+      if UI.Is_Empty (Stage) then
+         return;
+      end if;
+
+      --  Recessed desk mat adapted cleanly to Light & Dark themes
+      UI.Fill_Rect (C, Stage, Mat_Bg);
       UI.Stroke_Rect (C, Stage, Colors.edge, Colors.highlight);
 
       if M.Doc = null or else M.Doc.Page_Count = 0 then
-         UI.Draw_UI_Text_Transparent (C, Stage.x + 24, Stage.y + 24, "No document loaded.", Colors.muted);
          return;
       end if;
 
       declare
-         Avail_W : constant Natural := (if Stage.w > 40 then Stage.w - 40 else Stage.w);
-         Avail_H : constant Natural := (if Stage.h > 28 then Stage.h - 28 else Stage.h);
-         Base_W  : constant Natural := Natural'Min (Avail_W, 640);
+         Pad_Outer_X : constant Natural := (if Stage.w >= 460 then 36 else 20);
+         Pad_Outer_Y : constant Natural := (if Stage.h >= 340 then 28 else 16);
+         Avail_W     : constant Natural := UI.Sub_Clamp (Stage.w, Pad_Outer_X);
+         Avail_H     : constant Natural := UI.Sub_Clamp (Stage.h, Pad_Outer_Y);
+         Base_W      : constant Natural := Natural'Min (Avail_W, 640);
       begin
+         if Avail_W < 80 or else Avail_H < 80 then
+            return;
+         end if;
          Paper_W := (case M.Zoom is
                         when DM.Zoom_Fit_Width => Natural'Min (Avail_W, 660),
                         when DM.Zoom_Fit_Page  => Natural'Min (Avail_W, 560),
@@ -590,22 +1009,26 @@ package body Docs_View is
       end;
 
       --  Soft 3D drop shadow behind paper sheet
-      UI.Fill_Rect (C, (Paper_X + 5, Paper_Y + 6, Paper_W, Paper_H), UI.Color (16#FFB0_BCC8#));
-      UI.Fill_Rect (C, (Paper_X + 3, Paper_Y + 3, Paper_W, Paper_H), UI.Color (16#FFA2_B0BE#));
+      UI.Fill_Rect (C, (Paper_X + 5, Paper_Y + 6, Paper_W, Paper_H), Shadow_Out);
+      UI.Fill_Rect (C, (Paper_X + 3, Paper_Y + 3, Paper_W, Paper_H), Shadow_In);
       --  Crisp white paper sheet
-      UI.Fill_Rect (C, (Paper_X, Paper_Y, Paper_W, Paper_H), UI.Color (16#FFFF_FFFF#));
-      UI.Stroke_Rect (C, (Paper_X, Paper_Y, Paper_W, Paper_H), UI.Color (16#FF94_A3B8#), UI.Color (16#FFE2_E8F0#));
+      UI.Fill_Rect (C, (Paper_X, Paper_Y, Paper_W, Paper_H), Paper_Sheet_Bg);
+      UI.Stroke_Rect (C, (Paper_X, Paper_Y, Paper_W, Paper_H), Paper_Border, UI.Color (16#FFE2_E8F0#));
 
       --  Render current page display list inside clipped paper bounds
       declare
-         P     : CD.Page_Data renames M.Doc.Pages (M.Current_Page);
-         Pad_X : constant Natural := 48;
-         Cur_X : constant Natural := Paper_X + Pad_X;
-         Max_W : constant Natural := (if Paper_W > 2 * Pad_X then Paper_W - 2 * Pad_X else Paper_W - 16);
-         Cur_Y : Natural := Paper_Y + 26;
-         Max_Y : constant Natural := Paper_Y + Paper_H - 36;
-         Clip  : constant UI.Canvas :=
-           UI.With_Clip (C, (Paper_X + 4, Paper_Y + 4, Paper_W - 8, Paper_H - 8));
+         P              : CD.Page_Data renames M.Doc.Pages (M.Current_Page);
+         Pad_X          : constant Natural :=
+           (if Paper_W >= 540 then 44 elsif Paper_W >= 400 then 26 else 16);
+         Cur_X          : constant Natural := Paper_X + Pad_X;
+         Max_W          : constant Natural :=
+           (if Paper_W > 2 * Pad_X then Paper_W - 2 * Pad_X else UI.Sub_Clamp (Paper_W, 16));
+         Cur_Y          : Natural := Paper_Y + 24;
+         Max_Y          : constant Natural := Paper_Y + UI.Sub_Clamp (Paper_H, 34);
+         Clip           : constant UI.Canvas :=
+           UI.With_Clip
+             (C, (Paper_X + 4, Paper_Y + 4,
+                  UI.Sub_Clamp (Paper_W, 8), UI.Sub_Clamp (Paper_H, 8)));
          Prev_Was_Table : Boolean := False;
       begin
          for I in 1 .. P.Elem_Count loop
@@ -625,31 +1048,28 @@ package body Docs_View is
                      begin
                         UI.Draw_UI_Text_Transparent
                           (Clip, Paper_X + (if Paper_W > TW then (Paper_W - TW) / 2 else 12),
-                           Cur_Y, Txt, Colors.muted);
-                        Cur_Y := Cur_Y + 28;
+                           Cur_Y, Txt, Paper_Muted);
+                        Cur_Y := Cur_Y + 26;
                      end;
                   when CD.Elem_Heading =>
-                     UI.Draw_Styled_Text_Transparent
-                       (Clip, Cur_X, Cur_Y, Txt, UI.Color (16#FF0F_172A#),
-                        UI.Emphasis_Face, UI.Heading_Size);
-                     Cur_Y := Cur_Y + UI.Styled_Line_Height (UI.Emphasis_Face, UI.Heading_Size) + 10;
+                     Draw_Wrapped_Heading (Clip, Cur_X, Cur_Y, Max_W, Max_Y, Txt, Paper_Heading);
                   when CD.Elem_Subheading =>
-                     UI.Draw_Emphasis_Text_Transparent (Clip, Cur_X, Cur_Y, Txt, UI.Color (16#FF1D_4E5C#));
+                     UI.Draw_Emphasis_Text_Transparent (Clip, Cur_X, Cur_Y, Txt, Paper_Subheading);
                      Cur_Y := Cur_Y + 24;
                   when CD.Elem_Paragraph =>
-                     Draw_Wrapped_Paragraph (Clip, Cur_X, Cur_Y, Max_W, Max_Y, Txt, Query, UI.Color (16#FF1E_293B#));
+                     Draw_Wrapped_Paragraph (Clip, Cur_X, Cur_Y, Max_W, Max_Y, Txt, Query, Paper_Body);
                   when CD.Elem_Code =>
-                     UI.Fill_Rect (Clip, (Cur_X, Cur_Y, Max_W, 26), UI.Color (16#FFF1_F5F9#));
-                     UI.Stroke_Rect (Clip, (Cur_X, Cur_Y, Max_W, 26), UI.Color (16#FFCB_D5E1#), Colors.highlight);
-                     UI.Draw_Code_Text_Transparent (Clip, Cur_X + 10, Cur_Y + 5, Txt, UI.Color (16#FF0F_172A#));
+                     UI.Fill_Rect (Clip, (Cur_X, Cur_Y, Max_W, 26), Paper_Code_Bg);
+                     UI.Stroke_Rect (Clip, (Cur_X, Cur_Y, Max_W, 26), Paper_Rule, Paper_Sheet_Bg);
+                     UI.Draw_Code_Text_Transparent (Clip, Cur_X + 10, Cur_Y + 5, Txt, Paper_Heading);
                      Cur_Y := Cur_Y + 34;
                   when CD.Elem_Diagram_Box =>
-                     Draw_Diagram_Block (Clip, Cur_X, Cur_Y, Max_W, Max_Y, Txt, Colors);
+                     Draw_Diagram_Block (Clip, Cur_X, Cur_Y, Max_W, Max_Y, Txt);
                   when CD.Elem_Table_Header =>
-                     Draw_Table_Line (Clip, Cur_X, Cur_Y, Max_W, Max_Y, Txt, True, Query, Colors);
+                     Draw_Table_Line (Clip, Cur_X, Cur_Y, Max_W, Max_Y, Txt, True, Query);
                      Prev_Was_Table := True;
                   when CD.Elem_Table_Row =>
-                     Draw_Table_Line (Clip, Cur_X, Cur_Y, Max_W, Max_Y, Txt, False, Query, Colors);
+                     Draw_Table_Line (Clip, Cur_X, Cur_Y, Max_W, Max_Y, Txt, False, Query);
                      Prev_Was_Table := True;
                   when CD.Elem_Box | CD.Elem_Line =>
                      null;
@@ -657,22 +1077,23 @@ package body Docs_View is
             end;
          end loop;
 
-         --  Centered page number footer
+         --  Centered page number footer on sheet
          declare
             Foot : constant String := "- " & Trim_Nat (M.Current_Page) & " -";
             FW   : constant Natural := UI.UI_Text_Width (Foot);
          begin
             UI.Draw_UI_Text_Transparent
-              (Clip, Paper_X + (Paper_W - FW) / 2, Paper_Y + Paper_H - 26, Foot, Colors.muted);
+              (Clip, Paper_X + (if Paper_W > FW then (Paper_W - FW) / 2 else 8),
+               Paper_Y + UI.Sub_Clamp (Paper_H, 24), Foot, Paper_Muted);
          end;
       end;
    end Draw_Paper_Stage;
 
    ----------------------------------------------------------------------------
-   --  Main Render
+   --  Main Declarative Render (CuBit.UI.Boxes + Boxes.Render)
    ----------------------------------------------------------------------------
    procedure Render
-     (V      : in out View_State;
+     (V      : aliased in out View_State;
       C      : UI.Canvas;
       UI_St  : in out UI.State.UI_State;
       Map    : in out Ctrls.Control_Map;
@@ -681,338 +1102,594 @@ package body Docs_View is
       Colors : UI.Theme;
       Action : out Host_Action)
    is
-      Pad      : constant Natural := Metrics.Space_M;
-      Bar_H    : constant Natural := 38;
-      Status_H : constant Natural := 24;
-      Status_R : constant UI.Rect :=
+      Menu_Rect   : constant UI.Rect := (Full.x, Full.y, Full.w, Natural'Min (MENU_HEIGHT, Full.h));
+      Body_Bounds : constant UI.Rect :=
         (Full.x,
-         (if Full.h > Status_H then Full.y + Full.h - Status_H else Full.y),
+         Full.y + Menu_Rect.h,
          Full.w,
-         Natural'Min (Status_H, Full.h));
-      Menu_Rect : constant UI.Rect := (Full.x, Full.y, Full.w, Natural'Min (MENU_HEIGHT, Full.h));
-      Work_H   : constant Natural := (if Full.h > Status_H + Menu_Rect.h then Full.h - Status_H - Menu_Rect.h else 0);
-      Root_V   : Stacks.VStack :=
-        Stacks.Make_VStack ((X => Stacks.Layout_Coord (Full.x),
-                             Y => Stacks.Layout_Coord (Full.y + Menu_Rect.h),
-                             W => Stacks.Layout_Coord (Full.w),
-                             H => Stacks.Layout_Coord (Work_H)),
-                            Gap => 0);
-      Menu_Def : constant Menus.Model := Build_Menu_Model (V);
-
-      Top_Box  : Stacks.Box;
-      Body_Box : Stacks.Box;
-      Zoom_R   : UI.Rect := (0, 0, 0, 0);
-      Zoom_Def : constant Combo.Model := Zoom_Model;
-      Left_Pane, Right_Pane : UI.Rect;
-      Btn_R    : UI.Widget_Result;
-      Total_P  : constant Natural := (if V.Model.Doc /= null then V.Model.Doc.Page_Count else 1);
+         UI.Sub_Clamp (Full.h, Menu_Rect.h));
+      Menu_Def    : constant Menus.Model := Build_Menu_Model (V);
+      Has_Doc     : constant Boolean := V.Model.Doc /= null and then V.Model.Doc.Page_Count > 0;
+      Total_P     : constant Natural := (if Has_Doc then V.Model.Doc.Page_Count else 0);
+      Bookmarked  : constant Boolean :=
+        Has_Doc and then DM.Is_Page_Bookmarked (V.Model, V.Model.Current_Page);
+      Search_Active : constant Boolean := V.Model.Search_Len > 0;
+      No_Matches    : constant Boolean := Has_Doc and then Search_Active and then V.Model.Hit_Count = 0;
+      Has_Alert     : constant Boolean := No_Matches or else V.Model.Parse_Error;
+      Wrap_Toolbar  : constant Boolean :=
+        Body_Bounds.w < 960
+        or else (Search_Active and then Body_Bounds.w < 1040)
+        or else (Has_Alert and then Body_Bounds.w < 1100);
+      Split_Avail : constant Natural := UI.Sub_Clamp (Body_Bounds.w, 2 * Metrics.Space_M);
+      Min_Left    : constant Natural := 230;
+      Min_Right   : constant Natural := 340;
+      Split_Pos   : Natural;
+      Modal_Now   : Boolean;
+      Ignored_B   : Boolean;
+      pragma Unreferenced (Ignored_B);
    begin
       Action := Action_None;
+      Load_Icons (V);
+      Sync_Search_Edit_From_Model (V);
+
+      --  Pull retained drag/scroll/button interactions before clearing Map.
+      if BR.Pull_Value (Map, ID_SPLIT_MAIN, V.Split_Pos) then
+         V.Split_Sized := True;
+      end if;
+      Ignored_B := BR.Pull_Value (Map, ID_BKM_SCROLL, V.Bookmarks_Scroll);
+      Ignored_B := BR.Pull_Value (Map, ID_INFO_SCROLL, V.Info_Scroll);
+
+      if BR.Was_Clicked (Map, ID_BTN_FIT) and then Has_Doc then
+         Toggle_Fit_Zoom (V);
+         Clear_Notice (V);
+         Action := Action_Reading_Changed;
+      end if;
+      if BR.Was_Clicked (Map, ID_BTN_SEARCH_CLR) then
+         declare
+            Acc : Boolean := False;
+         begin
+            LE.Initialize (V.Search_Edit, "", Acc);
+            pragma Unreferenced (Acc);
+         end;
+         V.Search_Focus := False;
+         DM.Set_Search (V.Model, "");
+         Clear_Notice (V);
+         Action := Action_Reading_Changed;
+      end if;
+      if BR.Was_Clicked (Map, ID_BTN_EMPTY_OPEN) then
+         Action := Action_Open_File;
+      end if;
+      if Has_Doc and then V.Model.Sidebar_Open and then V.Model.Sidebar_Tab = DM.Side_Bookmarks then
+         for I in 1 .. V.Model.Bookmark_Count loop
+            if BR.Was_Clicked (Map, ID_BKM_ITEM_BASE + Ctrls.Control_ID (I - 1)) then
+               DM.Goto_Page (V.Model, V.Model.Bookmarks (I).Page_Num);
+               Clear_Notice (V);
+               Action := Action_Reading_Changed;
+            end if;
+         end loop;
+      end if;
+
+      Ctrls.Clear (Map);
+      Tips_Pk.Clear (V.Tips);
       UI.Fill_Rect (C, Full, Colors.face);
 
-      -------------------------------------------------------------------------
-      --  1. Top Machined 3D Toolbar
-      -------------------------------------------------------------------------
-      Stacks.Take_Top (Root_V, Stacks.Layout_Coord (Bar_H), Top_Box);
-      declare
-         Bar_R : constant UI.Rect := Stacks.To_Rect (Top_Box);
-         Inner : constant UI.Rect :=
-           (Bar_R.x + Pad, Bar_R.y + 5,
-            (if Bar_R.w > 2 * Pad then Bar_R.w - 2 * Pad else 0), 28);
-         Row_H : Stacks.HStack := Stacks.Make_HStack (Stacks.To_Box (Inner), Gap => 6);
-         Slot  : Stacks.Box;
-         W_Opn : constant Natural := Widgets.Button_Width ("Open", Chord_Ctrl_O);
-         W_Out : constant Natural := Widgets.Button_Width ("Outline");
-         Pg_S  : constant String :=
-           (if V.Model.Doc = null then "Page 0 / 0"
-            else "Page " & Trim_Nat (V.Model.Current_Page) & " / " & Trim_Nat (Total_P));
-         W_Pg  : constant Natural := UI.UI_Text_Width (Pg_S) + 12;
-         W_Bkm : constant Natural := Widgets.Button_Width
-           ((if DM.Is_Page_Bookmarked (V.Model, V.Model.Current_Page) then "Saved" else "Bookmark"), Chord_B);
-         Bdg_S : constant String :=
-           (if V.Model.Doc /= null then CD.Format_Name (V.Model.Doc.Format) & " Document"
-            else "No Document");
-         W_Bdg : constant Natural := Widgets.Badge_Width (Bdg_S);
-      begin
-         Widgets.Toolbar (C, Bar_R, Colors);
+      if Body_Bounds.w < 480 or else Body_Bounds.h < 240 then
+         UI.Draw_UI_Text_Transparent
+           (C, Body_Bounds.x + 16, Body_Bounds.y + 16,
+            "Enlarge window to view documents.", Colors.muted);
+         return;
+      end if;
 
-         Stacks.Take_Left (Row_H, Stacks.Layout_Coord (W_Opn), Slot);
-         Widgets.Button (C, UI_St, Map, ID_BTN_OPEN, Stacks.To_Rect (Slot), Damage, Colors,
-                         "Open", Btn_R, hint => Chord_Ctrl_O);
-         if Btn_R.activated then
-            Action := Action_Open_File;
-         end if;
-
-         Stacks.Take_Left (Row_H, Stacks.Layout_Coord (W_Out), Slot);
-         Widgets.Button (C, UI_St, Map, ID_BTN_OUTLINE, Stacks.To_Rect (Slot), Damage, Colors,
-                         "Outline", Btn_R);
-         if Btn_R.activated then
-            V.Model.Sidebar_Open := not V.Model.Sidebar_Open;
-         end if;
-
-         --  Page Stepper: <  Page X / N  >
-         Stacks.Take_Left (Row_H, 28, Slot);
-         declare
-            PR : constant UI.Rect := Stacks.To_Rect (Slot);
-         begin
-            Widgets.Button (C, UI_St, Map, ID_BTN_PREV, PR, Damage, Colors, "", Btn_R);
-            CuBit.UI.Icons.Draw
-              (C, PR.x + (if PR.w > 16 then (PR.w - 16) / 2 else 0),
-               PR.y + (if PR.h > 16 then (PR.h - 16) / 2 else 0), CuBit.UI.Icons.Go_Back);
-         end;
-         if Btn_R.activated then
-            DM.Prev_Page (V.Model);
-            Action := Action_Reading_Changed;
-         end if;
-
-         Stacks.Take_Left (Row_H, Stacks.Layout_Coord (W_Pg), Slot);
-         declare
-            PR : constant UI.Rect := Stacks.To_Rect (Slot);
-         begin
-            UI.Draw_UI_Text_Transparent (C, PR.x + 6, PR.y + 6, Pg_S, Colors.text);
-         end;
-
-         Stacks.Take_Left (Row_H, 28, Slot);
-         declare
-            NR : constant UI.Rect := Stacks.To_Rect (Slot);
-         begin
-            Widgets.Button (C, UI_St, Map, ID_BTN_NEXT, NR, Damage, Colors, "", Btn_R);
-            CuBit.UI.Icons.Draw
-              (C, NR.x + (if NR.w > 16 then (NR.w - 16) / 2 else 0),
-               NR.y + (if NR.h > 16 then (NR.h - 16) / 2 else 0), CuBit.UI.Icons.Go_Forward);
-         end;
-         if Btn_R.activated then
-            DM.Next_Page (V.Model);
-            Action := Action_Reading_Changed;
-         end if;
-
-         --  Zoom Stepper: - [Fit Width v] +
-         Stacks.Take_Left (Row_H, 28, Slot);
-         Widgets.Button (C, UI_St, Map, ID_BTN_ZOUT, Stacks.To_Rect (Slot), Damage, Colors, "-", Btn_R);
-         if Btn_R.activated then
-            DM.Step_Zoom (V.Model, -1);
-            Action := Action_Reading_Changed;
-         end if;
-
-         Stacks.Take_Left (Row_H, 102, Slot);
-         Zoom_R := Stacks.To_Rect (Slot);
-
-         Stacks.Take_Left (Row_H, 28, Slot);
-         Widgets.Button (C, UI_St, Map, ID_BTN_ZIN, Stacks.To_Rect (Slot), Damage, Colors, "+", Btn_R);
-         if Btn_R.activated then
-            DM.Step_Zoom (V.Model, 1);
-            Action := Action_Reading_Changed;
-         end if;
-
-         Stacks.Take_Left (Row_H, Stacks.Layout_Coord (W_Bkm), Slot);
-         Widgets.Button
-           (C, UI_St, Map, ID_BTN_BKM, Stacks.To_Rect (Slot), Damage, Colors,
-            (if DM.Is_Page_Bookmarked (V.Model, V.Model.Current_Page) then "Saved" else "Bookmark"),
-            Btn_R, hint => Chord_B);
-         if Btn_R.activated then
-            DM.Toggle_Bookmark (V.Model);
-            Action := Action_Reading_Changed;
-         end if;
-
-         --  Right side: Search field + optional match badge + format badge (when wide enough)
-         Stacks.Take_Right (Row_H, 152, Slot);
-         declare
-            SR   : constant UI.Rect := Stacks.To_Rect (Slot);
-            Txt  : constant String := LE.Content (V.Search_Edit);
-            Disp : constant String :=
-              (if Txt'Length > 0 or else V.Search_Focus then Txt
-               elsif V.Model.Search_Len > 0 then DM.Search_Str (V.Model)
-               else "Search document...");
-         begin
-            if V.Search_Focus then
-               UI_St.keyboardItem := UI.State.Widget_ID (ID_SEARCH_EDIT);
-               UI_St.textCursor := LE.Cursor (V.Search_Edit) - 1;
-               UI_St.textSelectionStart := LE.Selection_First (V.Search_Edit) - 1;
-               UI_St.textSelectionEnd := LE.Selection_Last (V.Search_Edit) - 1;
-            elsif UI_St.keyboardItem = UI.State.Widget_ID (ID_SEARCH_EDIT) then
-               UI_St.keyboardItem := UI.State.NO_ITEM;
-            end if;
-            Widgets.Text_Field (C, UI_St, Map, ID_SEARCH_EDIT, SR, Damage, Colors, Disp, Btn_R);
-            if Btn_R.activated then
-               V.Search_Focus := True;
-            end if;
-            --  Subtle match count pill inside right edge of search box
-            if V.Model.Search_Len > 0 then
-               declare
-                  MS : constant String :=
-                    Trim_Nat (V.Model.Current_Hit) & "/" & Trim_Nat (V.Model.Hit_Count);
-                  MW : constant Natural := UI.UI_Text_Width (MS) + 10;
-               begin
-                  UI.Fill_Rect (C, (SR.x + SR.w - MW - 4, SR.y + 4, MW, 20), UI.Color (16#FFFE_F08A#));
-                  UI.Draw_UI_Text_Transparent (C, SR.x + SR.w - MW + 1, SR.y + 6, MS, Colors.text);
-               end;
-            end if;
-         end;
-
-         if Natural (Stacks.Remaining_H (Row_H).W) >= W_Bdg + 8 then
-            Stacks.Take_Right (Row_H, Stacks.Layout_Coord (W_Bdg), Slot);
-            declare
-               BR : constant UI.Rect := Stacks.To_Rect (Slot);
-            begin
-               Widgets.Badge
-                 (C, (BR.x, BR.y + 3, BR.w, 22), Colors, Bdg_S,
-                  (if V.Model.Doc = null then Widgets.Badge_Neutral else Widgets.Badge_Good));
-            end;
-         end if;
-      end;
+      if not V.Split_Sized and then Split_Avail > Min_Left + Min_Right + 7 then
+         V.Split_Pos := (Split_Avail * 27) / 100;
+         V.Split_Sized := True;
+      end if;
+      Split_Pos := V.Split_Pos;
+      if Split_Avail > Min_Right + 7 then
+         Split_Pos := Natural'Max (Min_Left, Natural'Min (Split_Pos, Split_Avail - Min_Right - 7));
+      end if;
 
       -------------------------------------------------------------------------
-      --  2. Main Split Workspace (26% Left Sidebar | 74% Document Paper Stage)
+      --  Build Declarative CuBit.UI.Boxes Layout Tree
       -------------------------------------------------------------------------
-      Body_Box := Stacks.Remaining_V (Root_V);
-      declare
-         Body_R : constant UI.Rect := Stacks.To_Rect (Body_Box);
-         Main_R : constant UI.Rect :=
-           (Body_R.x + Pad, Body_R.y + 8,
-            (if Body_R.w > 2 * Pad then Body_R.w - 2 * Pad else 0),
-            (if Body_R.h > 14 then Body_R.h - 14 else 0));
-      begin
-         if V.Model.Sidebar_Open then
-            if not V.Split_Sized and then Main_R.w > 420 then
-               V.Split_Pos := (Main_R.w * 29) / 100;
-               V.Split_Sized := True;
+      B.Clear (V.Layout);
+      B.Begin_App_Shell (V.Layout, Margin => Metrics.Space_M, Spacing => Metrics.Space_S);
+
+         ----------------------------------------------------------------------
+         --  1. Top Toolbar (Responsive Flow_Row when narrow, single row wide)
+         ----------------------------------------------------------------------
+         B.Begin_Toolbar (V.Layout, Spacing => Metrics.Space_S);
+            if Wrap_Toolbar then
+               B.Begin_Flow_Row
+                 (V.Layout, Spacing => Metrics.Space_S, Row_Spacing => Metrics.Space_XS,
+                  Align => B.Align_Center, Width_Growth => B.Fill);
             end if;
-            Widgets.Split_Pane
-              (C, UI_St, Map, ID_SPLIT_MAIN, Main_R, Damage, Colors,
-               vertical => True, position => V.Split_Pos,
-               first => Left_Pane, second => Right_Pane, minFirst => 200, minSecond => 420);
 
-            --  Left Sidebar: Segmented Control + Active Panel + Document Info Card
-            declare
-               LV       : Stacks.VStack := Stacks.Make_VStack (Stacks.To_Box (Left_Pane), Gap => 8);
-               Seg_B    : Stacks.Box;
-               Mid_B    : Stacks.Box;
-               Info_B   : Stacks.Box;
-               Side_Idx : Natural := DM.Sidebar_Mode'Pos (V.Model.Sidebar_Tab);
-               Side_Chg : Boolean := False;
-               Info_In  : UI.Rect;
-            begin
-               Stacks.Take_Top (LV, 28, Seg_B);
-               Widgets.Segmented_Control
-                 (C, UI_St, Map, ID_SIDE_SEG, Stacks.To_Rect (Seg_B), Damage, Colors,
-                  Side_Labels, Side_Idx, Side_Chg);
-               if Side_Chg or else Side_Idx /= DM.Sidebar_Mode'Pos (V.Model.Sidebar_Tab) then
-                  V.Model.Sidebar_Tab := DM.Sidebar_Mode'Val (Side_Idx);
-               end if;
+            BR.Add_Icon_Button
+              (V.Layout, "Open", ID_BTN_OPEN,
+               Icon_Slot => Toolbar_Slot (Icon_Open),
+               Icon_Size => 16,
+               Shortcut  => (if Wrap_Toolbar then Keys.No_Chord else Chord_Ctrl_O),
+               Accessible_Name => "Open document");
 
-               declare
-                  Rem_H : constant Natural := Natural (Stacks.Remaining_V (LV).H);
-                  Inf_H : constant Natural := 112;
-                  Mid_H : constant Natural := (if Rem_H > Inf_H + 60 then Rem_H - Inf_H - 8 else 100);
-               begin
-                  Stacks.Take_Top (LV, Stacks.Layout_Coord (Mid_H), Mid_B);
-                  declare
-                     MR : constant UI.Rect := Stacks.To_Rect (Mid_B);
-                  begin
-                     UI.Fill_Rect (C, MR, Colors.field);
-                     UI.Stroke_Rect (C, MR, Colors.edge, Colors.highlight);
-                     if V.Model.Sidebar_Tab = DM.Side_Outline then
-                        Outline_Rows.Refresh (V.Outline_Tree, V.Model);
-                        if V.Model.Doc /= null and then V.Model.Selected_Outl <= V.Model.Doc.Outline_Count then
-                           V.Outline_Tree.Selected := TT.Item_Index (V.Model.Selected_Outl);
-                        end if;
-                        V.Outline_Area := (MR.x + 1, MR.y + 1, UI.Sub_Clamp (MR.w, 2), UI.Sub_Clamp (MR.h, 2));
-                        Ctrls.Add_Surface (Map, ID_OUTL_SURF, V.Outline_Area);
-                        Outline_Rows.Draw
-                          (C, V.Outline_Area, V.Model, V.Outline_Tree, "Section|Pg",
-                           Focused => not V.Search_Focus, Colors => Alloy_Tree_Palette (Colors));
-                     elsif V.Model.Sidebar_Tab = DM.Side_Bookmarks then
-                        V.Bookmark_Area := (MR.x + 1, MR.y + 1, UI.Sub_Clamp (MR.w, 2), UI.Sub_Clamp (MR.h, 2));
-                        Ctrls.Add_Surface (Map, ID_BKM_SURF, V.Bookmark_Area);
-                        if V.Model.Bookmark_Count = 0 then
-                           UI.Draw_UI_Text_Transparent (C, MR.x + 12, MR.y + 14, "No bookmarks yet (press B)", Colors.muted);
-                        else
+            BR.Add_Icon_Button
+              (V.Layout, "Sidebar", ID_BTN_OUTLINE,
+               Icon_Slot => Toolbar_Slot (Icon_Sidebar),
+               Icon_Size => 16,
+               Enabled   => Has_Doc,
+               Selected  => False,
+               Accessible_Name => "Toggle sidebar");
+
+            --  Unified 3D-beveled Page Spinner (replaces hand-rolled < Page X/N > triad)
+            B.Add_Spinner
+              (V.Layout,
+               Value_Text =>
+                 (if Has_Doc
+                  then "Page " & Trim_Nat (V.Model.Current_Page) & " / " & Trim_Nat (Total_P)
+                  else "No pages"),
+               Id         => ID_PAGE_SPINNER,
+               Can_Down   => Has_Doc and then V.Model.Current_Page > 1,
+               Can_Up     => Has_Doc and then V.Model.Current_Page < Total_P,
+               Enabled    => Has_Doc,
+               Width      => 106,
+               Accessible_Name => "Page navigation");
+
+            --  Unified 3D-beveled Zoom Spinner (replaces hand-rolled [-] [v] [+] triad)
+            B.Add_Spinner
+              (V.Layout,
+               Value_Text => DM.Zoom_Label (V.Model.Zoom),
+               Id         => ID_ZOOM_SPINNER,
+               Can_Down   => Has_Doc and then V.Model.Zoom > DM.Zoom_Mode'First,
+               Can_Up     => Has_Doc and then V.Model.Zoom < DM.Zoom_Mode'Last,
+               Enabled    => Has_Doc,
+               Width      => 102,
+               Accessible_Name => "Zoom level");
+
+            B.Add_Button
+              (V.Layout, "Fit", ID_BTN_FIT,
+               Enabled  => Has_Doc,
+               Selected => Has_Doc and then V.Model.Zoom in DM.Zoom_Fit_Width | DM.Zoom_Fit_Page);
+
+            BR.Add_Icon_Button
+              (V.Layout, (if Bookmarked then "Saved" else "Bookmark"), ID_BTN_BKM,
+               Icon_Slot => Toolbar_Slot (Icon_Bookmark),
+               Icon_Size => 16,
+               Enabled   => Has_Doc,
+               Selected  => Bookmarked,
+               Accessible_Name => "Toggle page bookmark");
+
+            BR.Add_Icon_Button
+              (V.Layout, "Copy", ID_BTN_COPY,
+               Icon_Slot => Toolbar_Slot (Icon_Copy),
+               Icon_Size => 16,
+               Enabled   => Has_Doc,
+               Accessible_Name => "Copy page text");
+
+            --  Live Search input slot
+            B.Add_Block
+              (V.Layout, ID_SEARCH_EDIT,
+               B.Expand_Hint (Minimum => 124, Preferred => 176),
+               B.Fixed_Hint (Metrics.Default_Input_Height));
+
+            --  Exception badge strictly when search yields zero matches;
+            --  otherwise quiet match count + Clear button when search is active.
+            if No_Matches then
+               B.Add_Badge (V.Layout, "No Matches", B.Badge_Danger);
+               B.Add_Button (V.Layout, "Clear", ID_BTN_SEARCH_CLR, Tone => B.Button_Quiet);
+            elsif Has_Doc and then Search_Active then
+               B.Add_Label
+                 (V.Layout,
+                  Trim_Nat (V.Model.Current_Hit) & "/" & Trim_Nat (V.Model.Hit_Count),
+                  B.Muted_Text);
+               B.Add_Button (V.Layout, "Clear", ID_BTN_SEARCH_CLR, Tone => B.Button_Quiet);
+            end if;
+
+            --  Exception badge strictly on parse error
+            if V.Model.Parse_Error then
+               B.Add_Badge (V.Layout, "Parse Error", B.Badge_Danger);
+            end if;
+
+            B.Add_Context_Help
+              (V.Layout, ID_HELP_VIEWER,
+               Title => "Document & PDF Viewer",
+               Text  => "Read-only viewer for PDF, EPUB, and Markdown files." & ASCII.LF
+                        & "Untrusted files are parsed in pure Ada with bounded buffers and "
+                        & "SPARK-proved Inflate_Streams decompression. Press Left/Right to flip "
+                        & "pages, +/- to zoom, / to search, B to bookmark, and Ctrl+C to copy.");
+
+            if Wrap_Toolbar then
+               B.End_Box (V.Layout);
+            end if;
+         B.End_Box (V.Layout);
+
+         ----------------------------------------------------------------------
+         --  2. Workspace: Empty State OR Split (Sidebar | Paper Viewport)
+         ----------------------------------------------------------------------
+         if not Has_Doc then
+            B.Begin_Panel
+              (V.Layout, Padding => Metrics.Space_L, Spacing => Metrics.Space_S,
+               Width_Growth => B.Fill, Height_Growth => B.Fill);
+               B.Add_Glue (V.Layout);
+               B.Begin_Column
+                 (V.Layout, Spacing => Metrics.Space_S, Align => B.Align_Center,
+                  Width_Growth => B.Fill);
+                  if V.Model.Parse_Error then
+                     B.Add_Icon (V.Layout, Hero_Slot (Hero_Warning), Edge => 32);
+                     B.Add_Label (V.Layout, "Unable to open document", B.Heading_Text);
+                     B.Add_Label (V.Layout, DM.Error_Str (V.Model), B.Muted_Text);
+                  else
+                     B.Add_Icon (V.Layout, Slot_Empty_Docs, Edge => 48);
+                     B.Add_Label (V.Layout, "No document open", B.Heading_Text);
+                     B.Add_Label
+                       (V.Layout,
+                        "Open a PDF, EPUB, or Markdown file to read in a confined read-only view.",
+                        B.Muted_Text);
+                  end if;
+                  B.Add_Gap (V.Layout, Metrics.Space_XS);
+                  B.Begin_Flow_Row
+                    (V.Layout, Spacing => Metrics.Space_S, Align => B.Align_Center,
+                     Width_Growth => B.Shrink_Wrap);
+                     BR.Add_Button
+                       (V.Layout, "Open Document", ID_BTN_EMPTY_OPEN,
+                        Tone => B.Button_Accent, Shortcut => Chord_Ctrl_O);
+                  B.End_Box (V.Layout);
+               B.End_Box (V.Layout);
+               B.Add_Glue (V.Layout);
+            B.End_Box (V.Layout);
+
+         elsif V.Model.Sidebar_Open then
+            B.Begin_Split
+              (V.Layout, ID_SPLIT_MAIN,
+               Position     => Split_Pos,
+               Vertical     => True,
+               Min_First    => Min_Left,
+               Min_Second   => Min_Right,
+               Divider_Size => 7);
+
+               --  2A. Left Navigation & Document Properties Sidebar
+               B.Begin_Panel
+                 (V.Layout, Padding => Metrics.Space_S, Spacing => Metrics.Space_S,
+                  Width_Growth => B.Fill, Height_Growth => B.Fill);
+                  B.Add_Segmented
+                    (V.Layout, "Outline|Saved|Info",
+                     DM.Sidebar_Mode'Pos (V.Model.Sidebar_Tab),
+                     ID_SIDE_SEG);
+
+                  if V.Model.Sidebar_Tab = DM.Side_Outline then
+                     B.Add_Block
+                       (V.Layout, ID_OUTL_SURF,
+                        B.Expand_Hint (Minimum => 180),
+                        B.Expand_Hint (Minimum => 100),
+                        Scrolls => True);
+
+                     --  Compact Precision Form properties card (non-redundant fields)
+                     B.Begin_Section
+                       (V.Layout, "Properties",
+                        Padding => Metrics.Space_S, Spacing => Metrics.Space_XS);
+                        B.Begin_Form
+                          (V.Layout,
+                           Row_Spacing => Metrics.Space_XS,
+                           Label_Gap   => Metrics.Space_M);
+                           B.Begin_Form_Row (V.Layout, "Format", Label_Style => B.Muted_Text);
+                              B.Add_Label
+                                (V.Layout,
+                                 CD.Format_Name (V.Model.Doc.Format)
+                                 & (if V.Model.Doc.Has_Flate then " · Flate" else ""),
+                                 B.Body_Text);
+                           B.End_Box (V.Layout);
+                           B.Begin_Form_Row (V.Layout, "Size", Label_Style => B.Muted_Text);
+                              B.Add_Label
+                                (V.Layout, DM.Format_Size (V.Model.Doc.Source_Bytes), B.Body_Text);
+                           B.End_Box (V.Layout);
+                           B.Begin_Form_Row (V.Layout, "Access", Label_Style => B.Muted_Text);
+                              B.Add_Label (V.Layout, "Read-only", B.Body_Text);
+                              B.Add_Context_Help
+                                (V.Layout, ID_HELP_CONFINED,
+                                 Title => "Read-Only Confinement",
+                                 Text  => "Bounded pure-Ada document parser with zero write authority." & ASCII.LF
+                                          & "PDF streams decompress via SPARK-proved Inflate_Streams "
+                                          & "and EPUB archives verify paths against traversal before loading.");
+                           B.End_Box (V.Layout);
+                        B.End_Box (V.Layout);
+                     B.End_Box (V.Layout);
+
+                  elsif V.Model.Sidebar_Tab = DM.Side_Bookmarks then
+                     if V.Model.Bookmark_Count = 0 then
+                        B.Add_Glue (V.Layout);
+                        B.Begin_Column
+                          (V.Layout, Spacing => Metrics.Space_S, Align => B.Align_Center,
+                           Width_Growth => B.Fill);
+                           B.Add_Icon (V.Layout, Hero_Slot (Hero_Bookmark), Edge => 32);
+                           B.Add_Label (V.Layout, "No saved pages", B.Heading_Text);
+                           B.Add_Wrapping_Label
+                             (V.Layout,
+                              "Press B or click Bookmark to save the current page.",
+                              B.Muted_Text);
+                        B.End_Box (V.Layout);
+                        B.Add_Glue (V.Layout);
+                     else
+                        B.Begin_Scroll
+                          (V.Layout, ID_BKM_SCROLL,
+                           Scroll_Y => V.Bookmarks_Scroll,
+                           Padding  => Metrics.Space_XS,
+                           Spacing  => Metrics.Space_XS,
+                           Sunken   => True);
                            for I in 1 .. V.Model.Bookmark_Count loop
                               declare
-                                 BY  : constant Natural := MR.y + 6 + (I - 1) * 26;
-                                 B   : DM.Bookmark_Entry renames V.Model.Bookmarks (I);
-                                 Sel : constant Boolean := (B.Page_Num = V.Model.Current_Page);
+                                 Bkm : DM.Bookmark_Entry renames V.Model.Bookmarks (I);
                               begin
-                                 exit when BY + 24 > MR.y + MR.h;
-                                 if Sel then
-                                    UI.Fill_Rect (C, (MR.x + 2, BY, UI.Sub_Clamp (MR.w, 4), 24), UI.Color (16#FFC8_E3ED#));
-                                 end if;
-                                 UI.Draw_UI_Text_Transparent
-                                   (C, MR.x + 10, BY + 4,
-                                    UI.Fit_UI_Text (DM.Bookmark_Label (B), (if MR.w > 20 then MR.w - 20 else 80)),
-                                    Colors.text);
+                                 B.Begin_Card
+                                   (V.Layout,
+                                    Id       => ID_BKM_ITEM_BASE + Ctrls.Control_ID (I - 1),
+                                    Selected => Bkm.Page_Num = V.Model.Current_Page,
+                                    Padding  => Metrics.Space_S,
+                                    Spacing  => Metrics.Space_XS);
+                                    B.Add_Wrapping_Label (V.Layout, DM.Bookmark_Label (Bkm), B.Body_Text);
+                                 B.End_Box (V.Layout);
                               end;
                            end loop;
-                        end if;
-                     else
-                        --  Detailed Info tab
-                        if V.Model.Doc /= null then
-                           declare
-                              Y : constant Natural := MR.y + 10;
-                           begin
-                              Widgets.Key_Value (C, (MR.x + 8, Y, UI.Sub_Clamp (MR.w, 16), 22), Colors,
-                                                 "Title:", CD.Doc_Title (V.Model.Doc.all));
-                              Widgets.Key_Value (C, (MR.x + 8, Y + 24, UI.Sub_Clamp (MR.w, 16), 22), Colors,
-                                                 "Author:", CD.Doc_Author (V.Model.Doc.all));
-                              Widgets.Key_Value (C, (MR.x + 8, Y + 48, UI.Sub_Clamp (MR.w, 16), 22), Colors,
-                                                 "Access:", "Read-Only");
-                              Widgets.Key_Value (C, (MR.x + 8, Y + 72, UI.Sub_Clamp (MR.w, 16), 22), Colors,
-                                                 "Pages:", Trim_Nat (Total_P));
-                              Widgets.Key_Value (C, (MR.x + 8, Y + 96, UI.Sub_Clamp (MR.w, 16), 22), Colors,
-                                                 "Bookmarks:", Trim_Nat (V.Model.Bookmark_Count));
-                           end;
-                        end if;
+                        B.End_Box (V.Layout);
                      end if;
-                  end;
 
-                  --  Compact bottom Document Info Group_Box
-                  Info_B := Stacks.Remaining_V (LV);
-                  Widgets.Group_Box (C, Stacks.To_Rect (Info_B), Colors, "Document Info", Info_In, padding => 8);
-                  if V.Model.Doc /= null then
-                     Widgets.Key_Value
-                       (C, (Info_In.x, Info_In.y, Info_In.w, 20), Colors,
-                        "Format:", CD.Format_Name (V.Model.Doc.Format));
-                     Widgets.Key_Value
-                       (C, (Info_In.x, Info_In.y + 22, Info_In.w, 20), Colors,
-                        "Size:", DM.Format_Size (V.Model.Doc.Source_Bytes) & " (" & Trim_Nat (Total_P) & " pages)");
-                     Widgets.Key_Value
-                       (C, (Info_In.x, Info_In.y + 44, Info_In.w, 20), Colors,
-                        "Signature:", (if V.Model.Doc.Has_Signature then "Signed" else "Unsigned"));
+                  else
+                     --  Full scrollable Document Properties Inspector (Precision Form)
+                     declare
+                        Hero_Kind : constant Hero_Icon_Kind :=
+                          (case V.Model.Doc.Format is
+                             when CD.Fmt_PDF      => Hero_Pdf,
+                             when CD.Fmt_EPUB     => Hero_Reference,
+                             when CD.Fmt_Markdown => Hero_Md,
+                             when CD.Fmt_Unknown  => Hero_Lock);
+                     begin
+                        B.Begin_Scroll
+                          (V.Layout, ID_INFO_SCROLL,
+                           Scroll_Y => V.Info_Scroll,
+                           Padding  => Metrics.Space_S,
+                           Spacing  => Metrics.Space_S);
+                           B.Begin_Row
+                             (V.Layout, Spacing => Metrics.Space_S, Align => B.Align_Center,
+                              Width_Growth => B.Fill);
+                              B.Add_Icon (V.Layout, Hero_Slot (Hero_Kind), Edge => 32);
+                              B.Begin_Column (V.Layout, Spacing => Metrics.Space_XS, Width_Growth => B.Fill);
+                                 B.Add_Wrapping_Label
+                                   (V.Layout, CD.Doc_Title (V.Model.Doc.all), B.Heading_Text);
+                                 B.Add_Label
+                                   (V.Layout, CD.Format_Name (V.Model.Doc.Format), B.Muted_Text);
+                              B.End_Box (V.Layout);
+                           B.End_Box (V.Layout);
+
+                           B.Add_Separator (V.Layout);
+
+                           B.Begin_Form
+                             (V.Layout,
+                              Row_Spacing => Metrics.Space_S,
+                              Label_Gap   => Metrics.Space_M);
+                              B.Begin_Form_Row (V.Layout, "Author", Label_Style => B.Muted_Text);
+                                 B.Add_Wrapping_Label
+                                   (V.Layout, CD.Doc_Author (V.Model.Doc.all), B.Body_Text);
+                              B.End_Box (V.Layout);
+                              B.Begin_Form_Row (V.Layout, "Detail", Label_Style => B.Muted_Text);
+                                 B.Add_Wrapping_Label
+                                   (V.Layout, CD.Doc_Detail (V.Model.Doc.all), B.Body_Text);
+                              B.End_Box (V.Layout);
+                              B.Begin_Form_Row (V.Layout, "Pages", Label_Style => B.Muted_Text);
+                                 B.Add_Label (V.Layout, Trim_Nat (Total_P), B.Body_Text);
+                              B.End_Box (V.Layout);
+                              B.Begin_Form_Row (V.Layout, "Size", Label_Style => B.Muted_Text);
+                                 B.Add_Label
+                                   (V.Layout, DM.Format_Size (V.Model.Doc.Source_Bytes), B.Body_Text);
+                              B.End_Box (V.Layout);
+                              B.Begin_Form_Row (V.Layout, "Signed", Label_Style => B.Muted_Text);
+                                 B.Add_Label
+                                   (V.Layout,
+                                    (if V.Model.Doc.Has_Signature then "Verified" else "Unsigned"),
+                                    B.Body_Text);
+                              B.End_Box (V.Layout);
+                              B.Begin_Form_Row (V.Layout, "Saved", Label_Style => B.Muted_Text);
+                                 B.Add_Label
+                                   (V.Layout, Trim_Nat (V.Model.Bookmark_Count), B.Body_Text);
+                              B.End_Box (V.Layout);
+                              B.Begin_Form_Row (V.Layout, "Access", Label_Style => B.Muted_Text);
+                                 B.Add_Label (V.Layout, "Read-only", B.Body_Text);
+                                 B.Add_Context_Help
+                                   (V.Layout, ID_HELP_CONFINED,
+                                    Title => "Read-Only Confinement",
+                                    Text  => "Bounded pure-Ada document parser with zero write authority." & ASCII.LF
+                                             & "PDF streams decompress via SPARK-proved Inflate_Streams "
+                                             & "and EPUB archives verify paths against traversal before loading.");
+                              B.End_Box (V.Layout);
+                           B.End_Box (V.Layout);
+                        B.End_Box (V.Layout);
+                     end;
                   end if;
-               end;
-            end;
+               B.End_Box (V.Layout);
 
-            --  Right: Shadowed Paper Page Stage
-            Draw_Paper_Stage (C, Right_Pane, V.Model, Colors);
+               --  2B. Right Document Paper Viewport
+               B.Add_Block
+                 (V.Layout, ID_PAPER_STAGE,
+                  B.Expand_Hint (Minimum => 320),
+                  B.Expand_Hint (Minimum => 180),
+                  Scrolls => True);
+            B.End_Box (V.Layout);
+
          else
-            Draw_Paper_Stage (C, Main_R, V.Model, Colors);
+            --  Sidebar collapsed: full-width paper viewport
+            B.Add_Block
+              (V.Layout, ID_PAPER_STAGE,
+               B.Expand_Hint (Minimum => 320),
+               B.Expand_Hint (Minimum => 180),
+               Scrolls => True);
+         end if;
+
+         ----------------------------------------------------------------------
+         --  3. Quiet Status Bar
+         ----------------------------------------------------------------------
+         B.Add_Status_Bar (V.Layout, ID_STATUS_BAR);
+      B.End_Box (V.Layout);
+
+      B.Arrange (V.Layout, Body_Bounds);
+      BR.Clamp_Scroll (V.Layout, ID_BKM_SCROLL, V.Bookmarks_Scroll);
+      BR.Clamp_Scroll (V.Layout, ID_INFO_SCROLL, V.Info_Scroll);
+
+      -------------------------------------------------------------------------
+      --  Paint Arranged Boxes Tree
+      -------------------------------------------------------------------------
+      Modal_Now := MD.Is_Open (V.Help_Dialog);
+      declare
+         Extras  : constant BR.Render_Extras :=
+           (Icons            => Lookup_Icon'Access,
+            Badges           => null,
+            Tips             => V.Tips'Unchecked_Access,
+            Dialog           => V.Help_Dialog'Unchecked_Access,
+            Help_Art         => V.Help_Art'Unchecked_Access,
+            Full_Bounds      => Full,
+            Activate_Help_ID => V.Activate_Help_ID);
+         Idle_St : UI.State.UI_State;
+      begin
+         Current_View := V'Unchecked_Access;
+         if Modal_Now then
+            BR.Draw (C, Idle_St, Map, V.Layout, Colors, Full,
+                     Retained_Input => True, Extras => Extras);
+         else
+            BR.Draw (C, UI_St, Map, V.Layout, Colors, Full,
+                     Retained_Input => True, Extras => Extras);
+         end if;
+         Current_View := null;
+         V.Activate_Help_ID := Ctrls.NO_CONTROL;
+      end;
+
+      --  Handle immediate-mode activations from Boxes.Render (Icon_Buttons, Spinners, Segmented).
+      if not Modal_Now then
+         if BR.Activated (V.Layout, ID_BTN_OPEN) then
+            Action := Action_Open_File;
+         end if;
+         if BR.Activated (V.Layout, ID_BTN_OUTLINE) and then Has_Doc then
+            V.Model.Sidebar_Open := not V.Model.Sidebar_Open;
+            Clear_Notice (V);
+         end if;
+         if BR.Activated (V.Layout, ID_PAGE_SPINNER) and then Has_Doc then
+            case BR.Spinner_Step_Of (V.Layout, ID_PAGE_SPINNER) is
+               when Widgets.Step_Down =>
+                  DM.Prev_Page (V.Model);
+                  Clear_Notice (V);
+                  Action := Action_Reading_Changed;
+               when Widgets.Step_Up =>
+                  DM.Next_Page (V.Model);
+                  Clear_Notice (V);
+                  Action := Action_Reading_Changed;
+               when Widgets.Step_None =>
+                  null;
+            end case;
+         end if;
+         if BR.Activated (V.Layout, ID_ZOOM_SPINNER) and then Has_Doc then
+            case BR.Spinner_Step_Of (V.Layout, ID_ZOOM_SPINNER) is
+               when Widgets.Step_Down =>
+                  DM.Step_Zoom (V.Model, -1);
+                  Clear_Notice (V);
+                  Action := Action_Reading_Changed;
+               when Widgets.Step_Up =>
+                  DM.Step_Zoom (V.Model, 1);
+                  Clear_Notice (V);
+                  Action := Action_Reading_Changed;
+               when Widgets.Step_None =>
+                  null;
+            end case;
+         end if;
+         if BR.Activated (V.Layout, ID_BTN_BKM) and then Has_Doc then
+            DM.Toggle_Bookmark (V.Model);
+            Set_Notice
+              (V,
+               (if DM.Is_Page_Bookmarked (V.Model, V.Model.Current_Page)
+                then "Saved page " & Trim_Nat (V.Model.Current_Page)
+                else "Removed bookmark on page " & Trim_Nat (V.Model.Current_Page)));
+            Action := Action_Reading_Changed;
+         end if;
+         if BR.Activated (V.Layout, ID_BTN_COPY) and then Has_Doc then
+            Action := Action_Copy_Page;
+         end if;
+         if BR.Activated (V.Layout, ID_SIDE_SEG) then
+            declare
+               Idx : constant Natural := BR.Value_Of (V.Layout, ID_SIDE_SEG);
+            begin
+               if Idx <= DM.Sidebar_Mode'Pos (DM.Sidebar_Mode'Last) then
+                  V.Model.Sidebar_Tab := DM.Sidebar_Mode'Val (Idx);
+               end if;
+            end;
+         end if;
+      end if;
+
+      -------------------------------------------------------------------------
+      --  Custom Block Content: Search Field, Outline Pane, Paper Viewport
+      -------------------------------------------------------------------------
+      declare
+         SR  : constant UI.Rect := B.Bounds (V.Layout, ID_SEARCH_EDIT);
+         Txt : constant String := LE.Content (V.Search_Edit);
+      begin
+         if not UI.Is_Empty (SR) then
+            Ctrls.Add (Map, ID_SEARCH_EDIT, SR, Full, UI.Pointer_Text);
+            Ctrls.Record_Semantic
+              (Map, ID_SEARCH_EDIT, A11y.Role_Text_Field, SR,
+               "Find in document", value => Txt);
+            UI.Draw_Text_Edit_Field
+              (C, SR, Colors, Txt,
+               LE.Cursor (V.Search_Edit) - 1,
+               LE.Selection_First (V.Search_Edit) - 1,
+               LE.Selection_Last (V.Search_Edit) - 1,
+               focused     => V.Search_Focus,
+               hot         => False,
+               placeholder => "Find... [/]");
          end if;
       end;
 
+      V.Outline_Area := (0, 0, 0, 0);
+      V.Outline_Hit_Cnt := 0;
+      if Has_Doc and then V.Model.Sidebar_Open and then V.Model.Sidebar_Tab = DM.Side_Outline then
+         Draw_Outline_Pane (V, C, Map, B.Bounds (V.Layout, ID_OUTL_SURF), Colors);
+      end if;
+
+      V.Paper_Area := (0, 0, 0, 0);
+      if Has_Doc then
+         V.Paper_Area := B.Bounds (V.Layout, ID_PAPER_STAGE);
+         Draw_Paper_Stage (C, V.Paper_Area, V.Model, Colors);
+      end if;
+
       -------------------------------------------------------------------------
-      --  3. Bottom Status Line (CuBit.UI.Status_Lines with com.cubit-os.docs.reading)
+      --  Quiet Status Bar (Transient Lead | Raised Shortcut Keycaps | Filename)
       -------------------------------------------------------------------------
       declare
-         Line : SL.Line;
+         Line      : SL.Line;
+         Lead_Txt  : constant String :=
+           (if V.Notice_Len > 0 then V.Notice (1 .. V.Notice_Len)
+            elsif V.Model.Parse_Error then DM.Error_Str (V.Model)
+            else "");
+         Right_Txt : constant String :=
+           (if Has_Doc then DM.Filename_Str (V.Model) else "");
       begin
          SL.Clear (Line);
-         SL.Add_Hint (Line, Chord_Left, "prev");
-         SL.Add_Hint (Line, Chord_Right, "next");
-         SL.Add_Hint (Line, Chord_Slash, "find");
-         SL.Add_Hint (Line, Chord_B, "bookmark");
-         SL.Draw (C, Status_R, Colors, DM.Status_Str (V.Model), Line,
-                  "Page " & Trim_Nat (V.Model.Current_Page) & " of " & Trim_Nat (Total_P));
+         SL.Add_Hint (Line, Chord_Left, "Prev");
+         SL.Add_Hint (Line, Chord_Right, "Next");
+         SL.Add_Hint (Line, Chord_Slash, "Find");
+         SL.Add_Hint (Line, Chord_B, "Save");
+         SL.Add_Hint (Line, Chord_Ctrl_C, "Copy");
+         SL.Draw (C, B.Bounds (V.Layout, ID_STATUS_BAR), Colors, Lead_Txt, Line, Right_Txt);
       end;
 
       -------------------------------------------------------------------------
-      --  4. Top-Layer Zoom Combo & Menu Bar Overlays
+      --  Top-Layer Menu Bar + Modal Help Dialog / Tooltips
       -------------------------------------------------------------------------
-      Combo.Sync_Selection (V.Zoom_Combo, Zoom_Def, DM.Zoom_Mode'Pos (V.Model.Zoom) + 1);
-      Combo.Draw (C, Map, V.Zoom_Combo, Zoom_Def, ID_ZOOM_COMBO, Zoom_R, Colors,
-                  Focused => False, Enabled => True);
       Menus.Draw
         (C, Map, V.Menu_State, Menu_Def, ID_MENU_BASE, Menu_Rect, Colors,
          Popup_Width => Menus.Required_Width (Menu_Def));
+
+      --  Clear Map before open modals so background controls never overlap in Audit_Layout.
+      if MD.Is_Open (V.Help_Dialog) then
+         Ctrls.Clear (Map);
+         MD.Draw (C, V.Help_Dialog, Full, Colors, V.Pointer_X, V.Pointer_Y);
+      else
+         Tips_Pk.Draw (C, V.Tip, V.Tips, Full, Colors);
+      end if;
+
+      pragma Unreferenced (Damage);
    end Render;
 
    procedure Handle_Pointer
@@ -1022,14 +1699,35 @@ package body Docs_View is
       PAction : Ctrls.Pointer_Action;
       X, Y    : Natural;
       Handled : out Boolean;
-      Action  : out Host_Action)
+      Action  : out Host_Action;
+      Now_Ms  : Unsigned_64 := 0)
    is
-      Zoom_Def : constant Combo.Model := Zoom_Model;
-      Chg      : Boolean := False;
-      Hnd      : Boolean := False;
+      Tip_Dmg : UI.Rect;
    begin
       Handled := False;
       Action := Action_None;
+      V.Pointer_X := X;
+      V.Pointer_Y := Y;
+
+      if MD.Is_Open (V.Help_Dialog) then
+         declare
+            Ans : MD.Answer := MD.No_Answer;
+         begin
+            MD.Handle_Pointer (V.Help_Dialog, PAction, X, Y, Ans);
+            Handled := True;
+            pragma Unreferenced (Ans);
+         end;
+         return;
+      end if;
+
+      if PAction = Ctrls.Pointer_Move then
+         if Now_Ms > 0 then
+            Tips_Pk.Pointer_At (V.Tip, V.Tips, Map, X, Y, Now_Ms, Tip_Dmg);
+            if not UI.Is_Empty (Tip_Dmg) then
+               Handled := True;
+            end if;
+         end if;
+      end if;
 
       if Menus.Is_Open (V.Menu_State) or else Menus.Is_Menu_Control (ID_MENU_BASE, Target) then
          declare
@@ -1039,11 +1737,14 @@ package body Docs_View is
          begin
             Menus.Handle_Pointer (V.Menu_State, M_Def, Map, ID_MENU_BASE, Target, PAction, Cmd, M_Hand);
             if M_Hand then
+               Clear_Notice (V);
                case Cmd is
                   when CMD_OPEN     => Action := Action_Open_File;
+                  when CMD_COPY     => Action := Action_Copy_Page;
                   when CMD_CLOSE    => Action := Action_Close;
                   when CMD_SIDEBAR  => V.Model.Sidebar_Open := not V.Model.Sidebar_Open;
                   when CMD_BOOKMARK => DM.Toggle_Bookmark (V.Model); Action := Action_Reading_Changed;
+                  when CMD_FIT      => Toggle_Fit_Zoom (V); Action := Action_Reading_Changed;
                   when CMD_ZIN      => DM.Step_Zoom (V.Model, 1); Action := Action_Reading_Changed;
                   when CMD_ZOUT     => DM.Step_Zoom (V.Model, -1); Action := Action_Reading_Changed;
                   when CMD_PREV     => DM.Prev_Page (V.Model); Action := Action_Reading_Changed;
@@ -1057,23 +1758,18 @@ package body Docs_View is
          end;
       end if;
 
-      if Combo.Is_Open (V.Zoom_Combo) or else Combo.Is_Combo_Control (ID_ZOOM_COMBO, Target) then
-         Combo.Handle_Pointer (V.Zoom_Combo, Zoom_Def, Map, ID_ZOOM_COMBO, Target, PAction, Chg, Hnd);
-         if Chg then
-            declare
-               Sel : constant Natural := Combo.Selection (V.Zoom_Combo);
-            begin
-               if Sel in 1 .. 5 then
-                  DM.Set_Zoom (V.Model, DM.Zoom_Mode'Val (Sel - 1));
-                  Action := Action_Reading_Changed;
-               end if;
-            end;
-         end if;
-         Handled := Hnd;
+      if PAction = Ctrls.Pointer_Release
+        and then Target in ID_HELP_VIEWER | ID_HELP_CONFINED
+      then
+         V.Activate_Help_ID := Target;
+         Handled := True;
          return;
       end if;
 
       if PAction = Ctrls.Pointer_Press then
+         Tips_Pk.Dismiss (V.Tip, Tip_Dmg);
+         pragma Unreferenced (Tip_Dmg);
+
          if Target = ID_SEARCH_EDIT then
             V.Search_Focus := True;
             Handled := True;
@@ -1086,38 +1782,88 @@ package body Docs_View is
            and then UI.Point_In_Rect (X, Y, V.Outline_Area)
            and then V.Model.Doc /= null and then V.Model.Doc.Outline_Count > 0
          then
-            declare
-               W    : TT.Wish := TT.No_Wish;
-               Item : TT.Item_Index := 1;
-            begin
-               Outline_Rows.Click (V.Outline_Tree, V.Model, V.Outline_Area, X, Y, W, Item);
-               if W = TT.Toggle then
-                  V.Model.Doc.Outline (Item).Expanded := not V.Model.Doc.Outline (Item).Expanded;
-                  Outline_Rows.Refresh (V.Outline_Tree, V.Model);
-                  Handled := True;
-               elsif W = TT.Moved then
-                  V.Model.Selected_Outl := Positive (Item);
-                  DM.Goto_Page (V.Model, V.Model.Doc.Outline (Item).Target_Page);
-                  Action := Action_Reading_Changed;
-                  Handled := True;
-               end if;
-            end;
-         elsif V.Model.Sidebar_Open and then V.Model.Sidebar_Tab = DM.Side_Bookmarks
-           and then UI.Point_In_Rect (X, Y, V.Bookmark_Area)
-           and then Y >= V.Bookmark_Area.y + 6
-         then
-            declare
-               Idx : constant Natural := ((Y - V.Bookmark_Area.y - 6) / 26) + 1;
-            begin
-               if Idx in 1 .. V.Model.Bookmark_Count then
-                  DM.Goto_Page (V.Model, V.Model.Bookmarks (Idx).Page_Num);
-                  Action := Action_Reading_Changed;
-                  Handled := True;
-               end if;
-            end;
+            for R_Idx in 1 .. V.Outline_Hit_Cnt loop
+               declare
+                  Hit_R : Outline_Row_Hit renames V.Outline_Hits (R_Idx);
+               begin
+                  if UI.Point_In_Rect (X, Y, Hit_R.Row_Rect)
+                    and then Hit_R.Item_Idx <= V.Model.Doc.Outline_Count
+                  then
+                     declare
+                        Item : CD.Outline_Item renames V.Model.Doc.Outline (Hit_R.Item_Idx);
+                     begin
+                        if Item.Expandable
+                          and then X >= Hit_R.Toggle_X
+                          and then X < Hit_R.Toggle_X + 14
+                        then
+                           Item.Expanded := not Item.Expanded;
+                           Handled := True;
+                        else
+                           V.Model.Selected_Outl := Hit_R.Item_Idx;
+                           DM.Goto_Page (V.Model, Item.Target_Page);
+                           Clear_Notice (V);
+                           Action := Action_Reading_Changed;
+                           Handled := True;
+                        end if;
+                        return;
+                     end;
+                  end if;
+               end;
+            end loop;
          end if;
       end if;
    end Handle_Pointer;
+
+   procedure Handle_Wheel
+     (V       : in out View_State;
+      X, Y    : Natural;
+      Delta_Y : Integer;
+      Handled : out Boolean;
+      Action  : out Host_Action)
+   is
+      Step : constant Natural := 3 * Metrics.Default_Row_Height;
+   begin
+      Handled := False;
+      Action := Action_None;
+
+      if MD.Is_Open (V.Help_Dialog) or else Delta_Y = 0 then
+         return;
+      end if;
+
+      if V.Model.Doc /= null and then UI.Point_In_Rect (X, Y, V.Paper_Area) then
+         if Delta_Y < 0 then
+            DM.Next_Page (V.Model);
+         else
+            DM.Prev_Page (V.Model);
+         end if;
+         Clear_Notice (V);
+         Action := Action_Reading_Changed;
+         Handled := True;
+      elsif V.Model.Sidebar_Open and then V.Model.Sidebar_Tab = DM.Side_Outline
+        and then UI.Point_In_Rect (X, Y, V.Outline_Area)
+      then
+         if Delta_Y > 0 then
+            V.Outline_Scroll := UI.Sub_Clamp (V.Outline_Scroll, Step);
+         else
+            V.Outline_Scroll := V.Outline_Scroll + Step;
+         end if;
+         Handled := True;
+      elsif V.Model.Sidebar_Open and then V.Model.Sidebar_Tab = DM.Side_Bookmarks then
+         if Delta_Y > 0 then
+            V.Bookmarks_Scroll := UI.Sub_Clamp (V.Bookmarks_Scroll, Step);
+         else
+            V.Bookmarks_Scroll := V.Bookmarks_Scroll + Step;
+         end if;
+         Handled := True;
+      elsif V.Model.Sidebar_Open and then V.Model.Sidebar_Tab = DM.Side_Info then
+         if Delta_Y > 0 then
+            V.Info_Scroll := UI.Sub_Clamp (V.Info_Scroll, Step);
+         else
+            V.Info_Scroll := V.Info_Scroll + Step;
+         end if;
+         Handled := True;
+      end if;
+   end Handle_Wheel;
 
    procedure Handle_Key
      (V       : in out View_State;
@@ -1126,11 +1872,25 @@ package body Docs_View is
       Handled : out Boolean;
       Action  : out Host_Action)
    is
-      K    : constant Keys.Key := Key;
-      Ctrl : constant Boolean := Mods (Keys.Ctrl);
+      K       : constant Keys.Key := Key;
+      Ctrl    : constant Boolean := Mods (Keys.Ctrl);
+      Tip_Dmg : UI.Rect;
    begin
       Handled := False;
       Action := Action_None;
+      Tips_Pk.Dismiss (V.Tip, Tip_Dmg);
+      pragma Unreferenced (Tip_Dmg);
+
+      if MD.Is_Open (V.Help_Dialog) then
+         declare
+            Ans : MD.Answer := MD.No_Answer;
+         begin
+            MD.Handle_Key (V.Help_Dialog, (Pressed => K, Modifiers => Mods), Ans);
+            Handled := True;
+            pragma Unreferenced (Ans);
+         end;
+         return;
+      end if;
 
       if Ctrl and then not Mods (Keys.Alt) and then not Mods (Keys.Shift) then
          case K is
@@ -1140,8 +1900,15 @@ package body Docs_View is
                return;
             when Keys.F =>
                V.Search_Focus := True;
+               LE.Select_All (V.Search_Edit);
                Handled := True;
                return;
+            when Keys.C =>
+               if not V.Search_Focus and then V.Model.Doc /= null then
+                  Action := Action_Copy_Page;
+                  Handled := True;
+                  return;
+               end if;
             when Keys.Q =>
                Action := Action_Close;
                Handled := True;
@@ -1158,11 +1925,14 @@ package body Docs_View is
          begin
             Menus.Handle_Chord (V.Menu_State, M_Def, (Pressed => K, Modifiers => Mods), Cmd, M_Hand);
             if M_Hand then
+               Clear_Notice (V);
                case Cmd is
                   when CMD_OPEN     => Action := Action_Open_File;
+                  when CMD_COPY     => Action := Action_Copy_Page;
                   when CMD_CLOSE    => Action := Action_Close;
                   when CMD_SIDEBAR  => V.Model.Sidebar_Open := not V.Model.Sidebar_Open;
                   when CMD_BOOKMARK => DM.Toggle_Bookmark (V.Model); Action := Action_Reading_Changed;
+                  when CMD_FIT      => Toggle_Fit_Zoom (V); Action := Action_Reading_Changed;
                   when CMD_ZIN      => DM.Step_Zoom (V.Model, 1); Action := Action_Reading_Changed;
                   when CMD_ZOUT     => DM.Step_Zoom (V.Model, -1); Action := Action_Reading_Changed;
                   when CMD_PREV     => DM.Prev_Page (V.Model); Action := Action_Reading_Changed;
@@ -1206,12 +1976,37 @@ package body Docs_View is
             end;
             Handled := True;
             return;
+         elsif K = Keys.Delete then
+            declare
+               Mod_E : Boolean := False;
+            begin
+               LE.Delete_Forward (V.Search_Edit, Mod_E);
+               if Mod_E then
+                  DM.Set_Search (V.Model, LE.Content (V.Search_Edit));
+                  Action := Action_Reading_Changed;
+               end if;
+            end;
+            Handled := True;
+            return;
+         elsif K = Keys.Left then
+            LE.Move (V.Search_Edit, LE.Move_Left, Extend_Selection => Mods (Keys.Shift));
+            Handled := True;
+            return;
+         elsif K = Keys.Right then
+            LE.Move (V.Search_Edit, LE.Move_Right, Extend_Selection => Mods (Keys.Shift));
+            Handled := True;
+            return;
+         elsif Ctrl and then K = Keys.A then
+            LE.Select_All (V.Search_Edit);
+            Handled := True;
+            return;
          else
             Handled := True;
             return;
          end if;
       end if;
 
+      Clear_Notice (V);
       case K is
          when Keys.Left | Keys.Page_Up =>
             DM.Prev_Page (V.Model); Action := Action_Reading_Changed; Handled := True;
@@ -1242,6 +2037,10 @@ package body Docs_View is
    begin
       Handled := False;
       Action := Action_None;
+      if MD.Is_Open (V.Help_Dialog) then
+         Handled := True;
+         return;
+      end if;
       if V.Search_Focus and then Text'Length > 0 then
          LE.Insert (V.Search_Edit, Text, Mod_E);
          if Mod_E then
@@ -1251,4 +2050,24 @@ package body Docs_View is
          Handled := True;
       end if;
    end Handle_Text;
+
+   function Next_Tooltip_Deadline (V : View_State) return Unsigned_64 is
+     (Tips_Pk.Next_Deadline (V.Tip));
+
+   procedure Tick_Tooltip
+     (V      : in out View_State;
+      Now_Ms : Unsigned_64;
+      Damage : out CuBit.UI.Rect)
+   is
+   begin
+      Tips_Pk.Tick (V.Tip, V.Tips, Now_Ms, Damage);
+   end Tick_Tooltip;
+
+   procedure Dismiss_Tooltip
+     (V      : in out View_State;
+      Damage : out CuBit.UI.Rect)
+   is
+   begin
+      Tips_Pk.Dismiss (V.Tip, Damage);
+   end Dismiss_Tooltip;
 end Docs_View;

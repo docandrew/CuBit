@@ -411,13 +411,20 @@ procedure main is
       elsif event.kind = CuBit.UI.App.INPUT_POINTER_UP then
          x := Natural (event.payload0 and 16#FFFF_FFFF#);
          y := Natural (Shift_Right (event.payload0, 32));
-         DV.Handle_Pointer_Up (view, controls, x, y, Changed, Act);
+         DV.Handle_Pointer_Up (view, controls, x, y, Changed, Act, Now_Ms => CuBit.Monotonic.Milliseconds);
          if Act = DV.Action_Refresh then
             Load_Inventory;
             dirty := CuBit.UI.App.Full_Rect (w);
          elsif Act = DV.Action_Copy_Details then
             Copy_Current_Details (w, dirty);
          elsif Changed then
+            dirty := CuBit.UI.App.Full_Rect (w);
+         end if;
+      elsif event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
+         x := Natural (event.payload0 and 16#FFFF_FFFF#);
+         y := Natural (Shift_Right (event.payload0, 32));
+         DV.Handle_Wheel (view, x, y, CuBit.UI.Input.Pointer_Wheel_Delta (event), Changed);
+         if Changed then
             dirty := CuBit.UI.App.Full_Rect (w);
          end if;
       end if;

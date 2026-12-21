@@ -45,6 +45,11 @@ package body Video_Model is
       Set_Fixed (M.Status_Text, M.Status_Len, Msg);
    end Set_Status;
 
+   procedure Clear_Status (M : in out Player_State) is
+   begin
+      M.Status_Len := 0;
+   end Clear_Status;
+
    function Speed_Pct (S : Speed_Preset) return Positive is
      (case S is
          when Spd_050 => 50,
@@ -176,14 +181,10 @@ package body Video_Model is
    end Paint_Cinema_Frame;
 
    procedure Refresh_Status (M : in out Player_State) is
-      Sub_S : constant String := (if M.Sub_Enabled then "Sub: English" else "Sub: Off");
    begin
-      Set_Fixed
-        (M.Status_Text, M.Status_Len,
-         Filename_Str (M) & "  |  "
-         & CV.Format_MMSS (M.Clock.Audio_Clock_Ms) & " / "
-         & CV.Format_MMSS (M.Probe.Duration_Ms) & "  |  "
-         & Speed_Label (M.Speed) & "  |  " & Sub_S);
+      --  Keep the status bar quiet at rest; transient notices (snapshots, errors)
+      --  are set explicitly via Set_Status.
+      M.Status_Len := 0;
    end Refresh_Status;
 
    procedure Decode_Current_Frame (M : in out Player_State) is
@@ -241,6 +242,7 @@ package body Video_Model is
       M.Decoded_W := DW;
       M.Decoded_H := DH;
       M.Current_Frame := 1;
+      M.Chapter_Count := 0;
       Set_Fixed (M.Filename, M.Filename_Len, Name);
       CV.Reset_Clock (M.Clock, Speed_Pct => Speed_Pct (M.Speed));
       Refresh_Status (M);
@@ -300,7 +302,7 @@ package body Video_Model is
          M.Muted := False;
          M.Snapshots_Saved := 0;
          CV.Reset_Clock (M.Clock, Speed_Pct => 100);
-         Set_Fixed (M.Status_Text, M.Status_Len, "Ready  |  Open an MP4, AV1, H.264, or CBV1 video file");
+         M.Status_Len := 0;
          return;
       end if;
 
@@ -342,7 +344,7 @@ package body Video_Model is
       M.Cinema_Mode := False;
       M.Sidebar_Open := True;
       M.Sidebar_Tab := Side_Chapters;
-      M.OSD_Visible := True;
+      M.OSD_Visible := False;
       M.Speed := Spd_100;
       M.Volume_Pct := 84;
       M.Muted := False;
@@ -360,12 +362,22 @@ package body Video_Model is
    begin
       if M.CBV_Len = 0 or else M.Probe.Duration_Ms = 0 then
          M.Playing := False;
-         Set_Status (M, "No video loaded  |  Click Open [Ctrl+O] to select a video");
+         Set_Status (M, "No video loaded — open a video file first");
          return;
       end if;
       M.Playing := not M.Playing;
       Refresh_Status (M);
    end Toggle_Play;
+
+   procedure Stop_Playback (M : in out Player_State) is
+   begin
+      M.Playing := False;
+      if M.CBV_Len > 0 then
+         Seek_Ms (M, 0);
+      else
+         Clear_Status (M);
+      end if;
+   end Stop_Playback;
 
    procedure Seek_Ms (M : in out Player_State; Target_Ms : Interfaces.Unsigned_64) is
       Clamped : constant Interfaces.Unsigned_64 :=

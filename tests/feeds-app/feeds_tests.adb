@@ -5,8 +5,8 @@
 --
 --  @summary
 --  Hosted regression, RSS/Atom/OPML/Podcast, local interest learning,
---  CuBit.Document (docs.app) PDF 1.4 interop, CCL RPC, and Alloy UI
---  screenshot tests for CuBit Daily Brief & Feeds (feeds.app, APP-010.17).
+--  CuBit.Document (docs.app) PDF 1.4 interop, CCL RPC, and Machined Alloy HIG
+--  Layout_Healthy + screenshot tests for CuBit Daily Brief & Feeds (feeds.app).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Calendar;
@@ -19,8 +19,10 @@ with CuBit.Document;
 with CuBit.Feeds;
 with CuBit.Keys;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
 with Feeds_CCL;
 with Feeds_Model;
 with Feeds_View;
@@ -30,6 +32,7 @@ procedure Feeds_Tests is
    package CD renames CuBit.Document;
    package FM renames Feeds_Model;
    package FV renames Feeds_View;
+   package TA renames CuBit.UI.Test_Audit;
    package UI renames CuBit.UI;
    use type CF.Source_Kind, CF.Feedback_State;
    use type CD.Doc_Format, CD.Document_Ptr;
@@ -49,19 +52,28 @@ procedure Feeds_Tests is
       end if;
    end Assert;
 
-   W : constant Positive := 1200;
-   H : constant Positive := 740;
-   type Pixel_Buf is array (0 .. W * H - 1) of aliased Unsigned_32;
-   type Pixel_Buf_Ptr is access Pixel_Buf;
-   Pixels : constant Pixel_Buf_Ptr := new Pixel_Buf'(others => 16#FF_DCE2EA#);
+   W        : constant Positive := 1200;
+   H        : constant Positive := 740;
+   NARROW_W : constant Positive := 760;
+   NARROW_H : constant Positive := 480;
 
-   procedure Save_PPM (Path : String) is
+   type Pixel_Buf is array (Natural range <>) of aliased Unsigned_32;
+   type Pixel_Buf_Ptr is access Pixel_Buf;
+
+   function Trim_Img (N : Natural) return String is
+      S : constant String := Natural'Image (N);
+   begin
+      return (if S'Length > 1 and then S (S'First) = ' '
+              then S (S'First + 1 .. S'Last) else S);
+   end Trim_Img;
+
+   procedure Save_PPM (Path : String; Buf : Pixel_Buf; Img_W, Img_H : Positive) is
       package SIO renames Ada.Streams.Stream_IO;
       use Ada.Streams;
       F      : SIO.File_Type;
       Header : constant String :=
-        "P6" & ASCII.LF & "1200 740" & ASCII.LF & "255" & ASCII.LF;
-      Row    : Stream_Element_Array (1 .. Stream_Element_Offset (W * 3));
+        "P6" & ASCII.LF & Trim_Img (Img_W) & " " & Trim_Img (Img_H) & ASCII.LF & "255" & ASCII.LF;
+      Row    : Stream_Element_Array (1 .. Stream_Element_Offset (Img_W * 3));
    begin
       SIO.Create (F, SIO.Out_File, Path);
       declare
@@ -73,10 +85,10 @@ procedure Feeds_Tests is
          end loop;
          SIO.Write (F, HBytes);
       end;
-      for Y in 0 .. H - 1 loop
-         for X in 0 .. W - 1 loop
+      for Y in 0 .. Img_H - 1 loop
+         for X in 0 .. Img_W - 1 loop
             declare
-               P : constant Unsigned_32 := Pixels (Y * W + X);
+               P : constant Unsigned_32 := Buf (Y * Img_W + X);
                O : constant Stream_Element_Offset := Stream_Element_Offset (X * 3);
             begin
                Row (O + 1) := Stream_Element (Shift_Right (P, 16) and 16#FF#);
@@ -103,23 +115,49 @@ procedure Feeds_Tests is
       SIO.Close (F);
    end Save_Bytes;
 
-   procedure Render_Shot (V : in out FV.View_State; Path : String) is
+   procedure Audit_And_Capture
+     (V          : aliased in out FV.View_State;
+      Img_W      : Positive;
+      Img_H      : Positive;
+      Colors     : UI.Theme;
+      Label      : String;
+      PPM_Path   : String := "";
+      Audit_Modal : Boolean := False)
+   is
+      Buf   : constant Pixel_Buf_Ptr := new Pixel_Buf (0 .. Img_W * Img_H - 1);
       C     : constant UI.Canvas :=
-        (addr => Pixels.all'Address, width => W, height => H, pitch => W * 4, others => <>);
+        (addr => Buf.all'Address, width => Img_W, height => Img_H,
+         pitch => Img_W * 4, others => <>);
+      R     : constant UI.Rect := (0, 0, Img_W, Img_H);
       UI_St : UI.State.UI_State;
       Ctrls : UI.Controls.Control_Map;
+      Tree  : aliased UI.Accessibility.Snapshot;
       Act   : FV.Host_Action;
+      Aud   : TA.Layout_Audit_Result;
    begin
+      Buf.all := [others => 16#FF_DCE2EA#];
+      UI.Accessibility.Reset (Tree);
+      UI.Controls.Attach_Accessibility (Ctrls, Tree'Unchecked_Access);
+      UI.Reset_Truncation_Audit (Enable => True);
       UI.State.Begin_Frame (UI_St);
-      UI.Controls.Clear (Ctrls);
-      FV.Render (V, C, UI_St, Ctrls, (0, 0, W, H), (0, 0, W, H), UI.Current_Theme, Act);
+      FV.Render (V, C, UI_St, Ctrls, R, R, Colors, Act);
       UI.State.Finish_Frame (UI_St);
-      Assert (UI.Controls.Is_Valid (Ctrls), "Control map valid in " & Path);
       pragma Unreferenced (Act);
-      Save_PPM (Path);
-   end Render_Shot;
+      if Audit_Modal then
+         Aud := TA.Audit_Layout (V.Modal_Layout, Ctrls, Tree);
+      else
+         Aud := TA.Audit_Layout (V.Layout, Ctrls, Tree);
+      end if;
+      Assert
+        (TA.Healthy (Aud),
+         "Layout_Healthy " & Label & " (" & TA.Layout_Audit_Summary (Aud) & ")");
+      if PPM_Path'Length > 0 then
+         Save_PPM (PPM_Path, Buf.all, Img_W, Img_H);
+      end if;
+   end Audit_And_Capture;
 
-   V    : FV.View_State;
+   type View_Access is access all FV.View_State;
+   V    : constant View_Access := new FV.View_State;
    Resp : String (1 .. 1024);
    RLen : Natural := 0;
    Chg  : Boolean := False;
@@ -127,18 +165,25 @@ begin
    Put_Line ("=== CuBit Daily Brief & Feeds (feeds.app, APP-010.17) Hosted Tests ===");
 
    --  0. Clean default state: 0 fake articles/subscriptions + real Suggested Feeds catalog
-   FV.Initialize (V, Seed_Demo => False);
+   FV.Initialize (V.all, Seed_Demo => False);
+   Assert (FV.All_Icons_Loaded (V.all),
+           "All cached CuBit Isometric CVIF icons loaded once cleanly");
    Assert (V.Model.Item_Count = 0 and then V.Model.Sub_Count = 0
            and then FM.Suggested_URL (1) = "https://lwn.net/headlines/rss",
            "Clean default starts with 0 fake articles/subscriptions and real subscribable catalog");
-   Render_Shot (V, "build/feeds-default.ppm");
+
+   Audit_And_Capture (V.all, W, H, UI.CuBit_Alloy,      "Empty Light 1200x740", "build/feeds-default.ppm");
+   Audit_And_Capture (V.all, W, H, UI.CuBit_Alloy_Dark, "Empty Dark 1200x740");
+   Audit_And_Capture (V.all, NARROW_W, NARROW_H, UI.CuBit_Alloy,      "Empty Light 760x480");
+   Audit_And_Capture (V.all, NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Empty Dark 760x480");
+
    declare
       Ctrl_M : CuBit.Keys.Modifier_Set := CuBit.Keys.No_Modifiers;
       Hand   : Boolean := False;
       KAct   : FV.Host_Action := FV.Action_None;
    begin
       Ctrl_M (CuBit.Keys.Ctrl) := True;
-      FV.Handle_Key (V, CuBit.Keys.Q, Ctrl_M, Hand, KAct);
+      FV.Handle_Key (V.all, CuBit.Keys.Q, Ctrl_M, Hand, KAct);
       Assert (Hand and then KAct = FV.Action_Close, "Feeds Ctrl+Q emits Action_Close cleanly");
    end;
    declare
@@ -151,9 +196,25 @@ begin
    end;
 
    --  1. Initialize Feeds & Daily Brief test fixture (RSS 2.0 + Atom 1.0 + Podcast + OS Outlets)
-   FV.Initialize (V, Seed_Demo => True);
+   FV.Initialize (V.all, Seed_Demo => True);
    Assert (V.Model.Item_Count >= 8 and then V.Model.Sub_Count = 4,
            "Daily Brief test fixture initialized with 8 cross-OS/RSS/Podcast items & 4 subscriptions");
+
+   --  Full HIG Layout_Healthy audit matrix across Default & Narrow sizes, Light & Dark themes
+   Audit_And_Capture (V.all, W, H, UI.CuBit_Alloy,      "Stream Light 1200x740", "build/feeds-stream.ppm");
+   Audit_And_Capture (V.all, W, H, UI.CuBit_Alloy_Dark, "Stream Dark 1200x740",  "build/feeds-dark.ppm");
+   Audit_And_Capture (V.all, NARROW_W, NARROW_H, UI.CuBit_Alloy,      "Stream Light 760x480", "build/feeds-narrow.ppm");
+   Audit_And_Capture (V.all, NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Stream Dark 760x480");
+
+   --  Verify Subscribe Modal auto-sizing & zero overlap against background
+   V.Model.Active_Mode := FM.Mode_Subscribe;
+   Audit_And_Capture
+     (V.all, W, H, UI.CuBit_Alloy, "Subscribe Modal Light 1200x740",
+      "build/feeds-subscribe-modal.ppm", Audit_Modal => True);
+   Audit_And_Capture
+     (V.all, NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Subscribe Modal Dark 760x480",
+      Audit_Modal => True);
+   V.Model.Active_Mode := FM.Mode_Stream;
 
    --  Verify Podcast <enclosure> + <itunes:duration> parsed from RSS 2.0 XML
    Assert (V.Model.Podcast_Idx in 1 .. V.Model.Item_Count
@@ -189,10 +250,13 @@ begin
               "Hostile RSS <script> stripped, remote tracker counted, XML entities decoded");
    end;
 
-   --  4. Render Newspaper broadsheet screenshot before mutating test state!
+   --  4. Render & audit Newspaper broadsheet mode across Light/Dark & Default/Narrow
    FM.Toggle_Newspaper_Mode (V.Model);
    Assert (V.Model.Active_Mode = FM.Mode_Newspaper, "Newspaper Reader broadsheet mode toggled");
-   Render_Shot (V, "build/feeds-newspaper-mode.ppm");
+   Audit_And_Capture
+     (V.all, W, H, UI.CuBit_Alloy, "Newspaper Light 1200x740", "build/feeds-newspaper-mode.ppm");
+   Audit_And_Capture
+     (V.all, NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Newspaper Dark 760x480");
    FM.Toggle_Newspaper_Mode (V.Model);
 
    --  5. Generate Printable US-Letter PDF 1.4 AND verify it directly in CuBit.Document (docs.app)!
@@ -261,9 +325,9 @@ begin
 
    --  7. VIP Desktop Alert gating (fires for VIP/high-relevance, suppressed when Alerts: Off)
    declare
-      VIP_Item  : CF.Feed_Item;
-      Noisy     : CF.Feed_Item;
-      Alert     : FM.Pending_Alert;
+      VIP_Item : CF.Feed_Item;
+      Noisy    : CF.Feed_Item;
+      Alert    : FM.Pending_Alert;
    begin
       VIP_Item.Kind := CF.Src_RSS;
       VIP_Item.Is_VIP := True;
@@ -324,18 +388,24 @@ begin
    --  9. Render latency benchmark (10 frames at 1200x740)
    declare
       use Ada.Calendar;
-      C     : constant UI.Canvas :=
+      Pixels : constant Pixel_Buf_Ptr := new Pixel_Buf (0 .. W * H - 1);
+      C      : constant UI.Canvas :=
         (addr => Pixels.all'Address, width => W, height => H, pitch => W * 4, others => <>);
-      UI_St : UI.State.UI_State;
-      Ctrls : UI.Controls.Control_Map;
-      Act   : FV.Host_Action;
-      T0    : constant Time := Clock;
+      UI_St  : UI.State.UI_State;
+      Ctrls  : UI.Controls.Control_Map;
+      Act    : FV.Host_Action;
+      T0     : Time;
       Avg_Us : Natural;
    begin
+      Pixels.all := [others => 16#FF_DCE2EA#];
+      --  Warm up icon bitmap caches once before timing steady-state frames.
+      UI.State.Begin_Frame (UI_St);
+      FV.Render (V.all, C, UI_St, Ctrls, (0, 0, W, H), (0, 0, W, H), UI.CuBit_Alloy, Act);
+      UI.State.Finish_Frame (UI_St);
+      T0 := Clock;
       for F in 1 .. 10 loop
          UI.State.Begin_Frame (UI_St);
-         UI.Controls.Clear (Ctrls);
-         FV.Render (V, C, UI_St, Ctrls, (0, 0, W, H), (0, 0, W, H), UI.Current_Theme, Act);
+         FV.Render (V.all, C, UI_St, Ctrls, (0, 0, W, H), (0, 0, W, H), UI.CuBit_Alloy, Act);
          UI.State.Finish_Frame (UI_St);
       end loop;
       pragma Unreferenced (Act);

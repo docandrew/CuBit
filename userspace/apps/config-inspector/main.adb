@@ -333,61 +333,69 @@ procedure Main is
          X := CuBit.UI.Input.Pointer_X (Event);
          Y := CuBit.UI.Input.Pointer_Y (Event);
          Hit := CuBit.UI.Controls.Hit (Controls, X, Y);
-         if CuBit.UI.Controls.Take_Activated (Controls, Hit) then
+         if Hit = V_Pk.Refresh_ID and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
             V_Pk.Clear_Notice (View);
-            if Hit = V_Pk.Refresh_ID then
-               Refresh;
-               Changed := True;
-            elsif Hit = V_Pk.Copy_Value_ID then
-               Copy_Selected (Win_Arg, Key_Only => False);
-               Changed := True;
-            elsif Hit = V_Pk.Copy_Key_ID then
-               Copy_Selected (Win_Arg, Key_Only => True);
-               Changed := True;
-            elsif Hit = V_Pk.Clear_Filter_ID then
-               V_Pk.Filter_Edits.Initialize (View.Filter_Edit, "", Edit_Changed);
-               View.Filter_Focused := False;
-               View.Focused := True;
-               V_Pk.Rebuild_Rows (View);
-               Changed := True;
-            elsif Hit = V_Pk.Help_ID then
-               View.Activate_Help_ID := Hit;
-               Changed := True;
-            elsif Hit >= V_Pk.First_Row_ID then
-               Pos := Natural (Hit - V_Pk.First_Row_ID);
-               if Pos in 1 .. View.Model.Count then
-                  View.Selected := Pos;
-                  declare
-                     Disclosure : constant Natural :=
-                       View.Tree_Viewport.x + View.Model.Nodes (View.Selected).Depth * CuBit.UI.Trees.TREE_INDENT + 4;
-                  begin
-                     if X >= Disclosure and then X < Disclosure + 9
-                       and then View.Model.Nodes (View.Selected).Child /= 0
-                     then
-                        View.Model.Nodes (View.Selected).Expanded :=
-                          not View.Model.Nodes (View.Selected).Expanded;
+            Refresh;
+            Changed := True;
+         elsif Hit = V_Pk.Copy_Value_ID and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
+            V_Pk.Clear_Notice (View);
+            Copy_Selected (Win_Arg, Key_Only => False);
+            Changed := True;
+         elsif Hit = V_Pk.Copy_Key_ID and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
+            V_Pk.Clear_Notice (View);
+            Copy_Selected (Win_Arg, Key_Only => True);
+            Changed := True;
+         elsif Hit = V_Pk.Clear_Filter_ID and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
+            V_Pk.Clear_Notice (View);
+            V_Pk.Filter_Edits.Initialize (View.Filter_Edit, "", Edit_Changed);
+            View.Filter_Focused := False;
+            View.Focused := True;
+            V_Pk.Rebuild_Rows (View);
+            Changed := True;
+         elsif Hit = V_Pk.Help_ID and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
+            V_Pk.Clear_Notice (View);
+            View.Activate_Help_ID := Hit;
+            Changed := True;
+         elsif Hit >= V_Pk.First_Row_ID then
+            declare
+               Found   : Boolean := False;
+               Ordinal : Natural := 0;
+               Click   : CuBit.UI.Trees.Click_Action := CuBit.UI.Trees.Click_None;
+               use type CuBit.UI.Trees.Click_Action;
+            begin
+               CuBit.UI.Trees.Hit_Ordinal (View.Tree, Controls, V_Pk.First_Row_ID, X, Y, Found, Ordinal);
+               if Found and then Ordinal <= View.Rows.Count then
+                  V_Pk.Clear_Notice (View);
+                  Pos := View.Rows.IDs (Ordinal);
+                  if Pos in 1 .. View.Model.Count then
+                     View.Selected := Pos;
+                     CuBit.UI.Trees.Classify_Click
+                       (View.Tree, Pos, View.Model.Nodes (Pos).Depth,
+                        View.Model.Nodes (Pos).Child /= 0, X, CuBit.Monotonic.Milliseconds, Click);
+                     if Click = CuBit.UI.Trees.Click_Toggled then
+                        View.Model.Nodes (Pos).Expanded := not View.Model.Nodes (Pos).Expanded;
+                        V_Pk.Rebuild_Rows (View);
                      end if;
-                  end;
-                  Changed := True;
+                     Changed := True;
+                  end if;
                end if;
-            end if;
+            end;
          end if;
 
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
          X := CuBit.UI.Input.Pointer_X (Event);
          Y := CuBit.UI.Input.Pointer_Y (Event);
          declare
-            Wheel   : constant Integer := CuBit.UI.App.Pointer_Wheel_Delta (Event);
-            Maximum : constant Natural :=
-              (if View.Rows.Count > View.Visible_Rows then View.Rows.Count - View.Visible_Rows else 0);
+            Wheel     : constant Integer := CuBit.UI.App.Pointer_Wheel_Delta (Event);
+            Tree_Chg  : Boolean := False;
          begin
             if Point_In_Rect (X, Y, View.Tree_Bounds) then
-               if Wheel > 0 and then View.Tree_Scroll > 0 then
-                  View.Tree_Scroll := View.Tree_Scroll - 1;
-               elsif Wheel < 0 then
-                  View.Tree_Scroll := Natural'Min (Maximum, View.Tree_Scroll + 1);
+               View.Tree.Scroll := View.Tree_Scroll;
+               CuBit.UI.Trees.Handle_Wheel (View.Tree, X, Y, Wheel, Tree_Chg);
+               View.Tree_Scroll := View.Tree.Scroll;
+               if Tree_Chg then
+                  Dirty := Union_Rect (Dirty, View.Tree_Bounds);
                end if;
-               Dirty := Union_Rect (Dirty, View.Tree_Bounds);
             elsif Point_In_Rect (X, Y, View.Value_Bounds) then
                if Wheel > 0 and then View.Value_Scroll > 0 then
                   View.Value_Scroll := View.Value_Scroll - 1;

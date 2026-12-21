@@ -17,8 +17,11 @@ with Interfaces; use Interfaces;
 with CuBit.Image;
 with CuBit.Keys;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
 with CuBit.Video;
 with CuBit.Video.Codecs;
 with Video_CCL;
@@ -120,6 +123,8 @@ procedure Video_Tests is
 
    W : constant Positive := 1120;
    H : constant Positive := 700;
+   NARROW_W : constant Positive := 720;
+   NARROW_H : constant Positive := 500;
    type Pixel_Buf_Ptr is access Pixel_Array (0 .. W * H - 1);
    Pixels : constant Pixel_Buf_Ptr := new Pixel_Array (0 .. W * H - 1);
    Canvas : constant UI.Canvas :=
@@ -127,17 +132,56 @@ procedure Video_Tests is
       clipEnabled => False, clip => (0, 0, W, H), others => <>);
    Colors : constant UI.Theme := UI.Current_Theme;
 
-   V      : VV.View_State;
+   V      : aliased VV.View_State;
    UI_St  : UI.State.UI_State;
    Map    : UI.Controls.Control_Map;
    Act    : VV.Host_Action := VV.Action_None;
+
+   procedure Audit_And_Capture
+     (AW, AH   : Positive;
+      Theme    : UI.Theme;
+      Label    : String;
+      PPM_Path : String := "")
+   is
+      type Dyn_Buf_Ptr is access Pixel_Array (0 .. AW * AH - 1);
+      Buf   : constant Dyn_Buf_Ptr := new Pixel_Array (0 .. AW * AH - 1);
+      C     : constant UI.Canvas :=
+        (addr => Buf.all'Address, width => AW, height => AH, pitch => AW * 4,
+         clipEnabled => False, clip => (0, 0, AW, AH), others => <>);
+      R     : constant UI.Rect := (0, 0, AW, AH);
+      A_UI  : UI.State.UI_State;
+      A_Map : UI.Controls.Control_Map;
+      Tree  : aliased UI.Accessibility.Snapshot;
+      A_Act : VV.Host_Action := VV.Action_None;
+      Aud   : UI.Test_Audit.Layout_Audit_Result;
+   begin
+      Buf.all := [others => 16#FF00_0000#];
+      UI.Accessibility.Reset (Tree);
+      UI.Controls.Attach_Accessibility (A_Map, Tree'Unchecked_Access);
+      UI.Reset_Truncation_Audit (Enable => True);
+      UI.State.Begin_Frame (A_UI);
+      UI.Controls.Clear (A_Map);
+      VV.Render (V, C, A_UI, A_Map, R, R, Theme, A_Act);
+      UI.State.Finish_Frame (A_UI);
+      pragma Unreferenced (A_Act);
+      Aud := UI.Test_Audit.Audit_Layout (V.Layout, A_Map, Tree);
+      Check
+        (UI.Test_Audit.Healthy (Aud),
+         "Layout_Healthy " & Label & " (" & UI.Test_Audit.Layout_Audit_Summary (Aud) & ")");
+      if PPM_Path'Length > 0 then
+         Write_PPM (PPM_Path, AW, AH, Buf.all);
+      end if;
+   end Audit_And_Capture;
 begin
    Put_Line ("=== Ultra-Low-Latency Video Player (video.app, APP-010.14) Hosted Tests ===");
 
    --  0. Clean default state (no video loaded, paused, valid control map, Ctrl+O -> Action_Open_File)
    VV.Initialize (V, Seed_Demo => False);
+   Check (VV.All_Icons_Loaded (V), "All cached CuBit Isometric CVIF icons loaded once at Initialize");
    Check (V.Model.CBV_Len = 0 and then not V.Model.Playing,
           "Clean default Video Player opens empty with 0 fake playback");
+   Audit_And_Capture (W, H, UI.CuBit_Alloy, "Empty Light 1120x700", "build/video-empty.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Empty Dark 720x500");
    VM.Toggle_Play (V.Model);
    Check (not V.Model.Playing, "Toggle_Play when no media loaded stays paused safely");
    UI.Controls.Clear (Map);
@@ -181,13 +225,61 @@ begin
       Check (Avg_Us < 1500, "CBV1 QOI-Video keyframe decode ultra-fast (<1.5 ms)");
    end;
 
-   --  3. Screenshot 1: Cinema Playing View (Chapters sidebar + OSD + SRT subtitle + amber chapter ticks)
+   --  3. Screenshot 1 & Full HIG Layout_Healthy Matrix (Default/Narrow x Light/Dark + Tabs + Modals)
    V.Model.Current_Frame := 3;
    VM.Decode_Current_Frame (V.Model);
    UI.Controls.Clear (Map);
    VV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
    Check (UI.Controls.Is_Valid (Map), "Populated Video Player control map valid");
-   Write_PPM ("build/video-playing.ppm", W, H, Pixels.all);
+
+   Audit_And_Capture (W, H, UI.CuBit_Alloy, "Playing Light 1120x700", "build/video-playing.ppm");
+   Audit_And_Capture (W, H, UI.CuBit_Alloy_Dark, "Playing Dark 1120x700", "build/video-playing-dark.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy, "Playing Light 720x500", "build/video-playing-narrow.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Playing Dark 720x500");
+
+   V.Model.Sidebar_Tab := VM.Side_Subtitles;
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy, "Subtitles Tab Light 720x500");
+   V.Model.Sidebar_Tab := VM.Side_Stats;
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Stats Tab Dark 720x500");
+   V.Model.Sidebar_Tab := VM.Side_Chapters;
+
+   --  Exception badges (Muted + Paused) + Cinema mode (sidebar hidden)
+   V.Model.Muted := True;
+   V.Model.Playing := False;
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy, "Exception Badges (Muted/Paused) Light 720x500");
+   V.Model.Sidebar_Open := False;
+   V.Model.Cinema_Mode := True;
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Cinema Mode Dark 720x500");
+   V.Model.Sidebar_Open := True;
+   V.Model.Cinema_Mode := False;
+   V.Model.Muted := False;
+   V.Model.Playing := True;
+
+   --  Contextual Help Modal open (Map cleared before modal -> zero overlap in Audit_Layout)
+   declare
+      Hand : Boolean := False;
+      KAct : VV.Host_Action := VV.Action_None;
+   begin
+      VV.Handle_Key (V, CuBit.Keys.F1, CuBit.Keys.No_Modifiers, Hand, KAct);
+      Check (Hand and then KAct = VV.Action_None, "F1 schedules contextual help modal activation");
+      Audit_And_Capture (W, H, UI.CuBit_Alloy, "Help Modal Light 1120x700", "build/video-help-modal.ppm");
+      Check (UI.Message_Dialogs.Is_Open (V.Help_Dialog), "Help dialog opens cleanly via Boxes Context_Help");
+      declare
+         Ans : UI.Message_Dialogs.Answer;
+         pragma Warnings (Off, Ans);
+      begin
+         UI.Message_Dialogs.Handle_Key (V.Help_Dialog, CuBit.Keys."+" (CuBit.Keys.Escape), Ans);
+      end;
+      Check (not UI.Message_Dialogs.Is_Open (V.Help_Dialog), "Escape dismisses Help dialog cleanly");
+   end;
+
+   --  Stop playback resets cleanly to 00:00 and pauses
+   VM.Stop_Playback (V.Model);
+   Check (not V.Model.Playing and then V.Model.Clock.Audio_Clock_Ms = 0,
+          "Stop_Playback pauses and rewinds playback clock to 00:00");
+   VV.Initialize (V, Seed_Demo => True);
+   V.Model.Current_Frame := 3;
+   VM.Decode_Current_Frame (V.Model);
 
    --  4. ISO BMFF / MP4 & WebM container probe + hostile truncated refusal
    declare

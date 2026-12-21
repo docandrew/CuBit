@@ -6,8 +6,9 @@
 --  @summary
 --  Native entry point for CuBit Daily Brief & Feeds (feeds.app, APP-010.17).
 --  Zero-exec sandbox (no may_launch), 0% idle CPU (`Activity_Wait => True`),
---  toggleable VIP Desktop Notifications, Newspaper PDF 1.4 export, and
---  `com.cubit-os.feeds.updates` + `com.cubit-os.notes.todos` CCL outlets.
+--  toggleable VIP Desktop Notifications, Newspaper PDF 1.4 export, contextual
+--  help/tooltips, wheel scrolling, and `com.cubit-os.feeds.updates` +
+--  `com.cubit-os.notes.todos` CCL outlets.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
@@ -52,10 +53,12 @@ procedure Main is
      CuBit.Metrics.Series_Named
        ("feeds-app.render_us", CuBit.Metrics.Distribution, CuBit.Metrics.Microseconds);
 
+   type View_Access is access FV.View_State;
+
    Win      : CuBit.UI.App.Window;
    UI_St    : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
-   View     : FV.View_State;
+   View     : constant View_Access := new FV.View_State;
 
    Updates_Outlet : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
    Todos_Outlet   : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
@@ -96,7 +99,6 @@ procedure Main is
             end Set_B;
          begin
             Set_B (City_S & " (" & Loc.ICAO & ")");
-            --  If weather.app published a live forecast cache, extract Today's High & Condition!
             if F_Read.Kind = CuBit.Settings.Present then
                declare
                   Wire : constant String := CuBit.Settings.Image (F_Read.Item);
@@ -110,7 +112,6 @@ procedure Main is
                            Eol := Eol + 1;
                         end loop;
                         if Eol - Pos >= 4 and then Wire (Pos .. Pos + 3) = "DAY|" then
-                           --  DAY|date|wmo|cond|low_c10|high_c10|...
                            declare
                               Line : constant String := Wire (Pos .. Eol - 1);
                               F_Start, F_End : array (1 .. 6) of Integer := [others => 0];
@@ -242,8 +243,7 @@ procedure Main is
       Act    : FV.Host_Action := FV.Action_None;
    begin
       CuBit.UI.State.Begin_Frame (UI_St);
-      CuBit.UI.Controls.Clear (Controls);
-      FV.Render (View, C, UI_St, Controls, Bounds, Bounds, Colors, Act);
+      FV.Render (View.all, C, UI_St, Controls, Bounds, Bounds, Colors, Act);
       CuBit.UI.State.Finish_Frame (UI_St);
       if Act /= FV.Action_None then
          Pending_Action := Act;
@@ -264,18 +264,21 @@ procedure Main is
       if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
          Running := False;
          return;
+      elsif Event.kind = CuBit.UI.App.INPUT_CONFIGURE then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+         return;
       elsif Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
          declare
             Ch : constant CuBit.Keys.Chord := CuBit.UI.Input.Chord_Of (Event);
          begin
-            FV.Handle_Key (View, Ch.Pressed, Ch.Modifiers, Handled, Act);
+            FV.Handle_Key (View.all, Ch.Pressed, Ch.Modifiers, Handled, Act);
             if Handled then
                Changed := True;
             end if;
          end;
       elsif Event.kind = CuBit.UI.App.INPUT_TEXT then
          if Event.payload0 in 32 .. 126 then
-            FV.Handle_Text (View, Character'Val (Natural (Event.payload0)), Handled);
+            FV.Handle_Text (View.all, Character'Val (Natural (Event.payload0)), Handled);
             if Handled then
                Changed := True;
             end if;
@@ -295,7 +298,20 @@ procedure Main is
                   when CuBit.UI.App.INPUT_POINTER_UP   => CuBit.UI.Controls.Pointer_Release,
                   when others                          => CuBit.UI.Controls.Pointer_Move);
          begin
-            FV.Handle_Pointer (View, Controls, Hit, PA, X, Y, Handled, Act);
+            FV.Handle_Pointer
+              (View.all, Controls, Hit, PA, X, Y, Handled, Act,
+               Now_Ms => CuBit.Monotonic.Milliseconds);
+            if Handled then
+               Changed := True;
+            end if;
+         end;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
+         declare
+            X : constant Natural := CuBit.UI.Input.Pointer_X (Event);
+            Y : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
+            D : constant Integer := CuBit.UI.App.Pointer_Wheel_Delta (Event);
+         begin
+            FV.Handle_Wheel (View.all, X, Y, D, Handled);
             if Handled then
                Changed := True;
             end if;
@@ -328,15 +344,24 @@ procedure Main is
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
-      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Now     : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Tip_Due : constant Unsigned_64 := FV.Next_Tooltip_Deadline (View.all);
+      Due     : Unsigned_64 := Tip_Due;
    begin
       if Pending_Action /= FV.Action_None then
          return 1;
-      elsif View.Model.Podcast_Playing then
-         return (if Last_Pod_Ms = 0 then Now + 1000 else Last_Pod_Ms + 1000);
-      else
-         return 0;  --  0% idle CPU when waiting for user input!
       end if;
+      if View.Model.Podcast_Playing then
+         declare
+            Pod_Due : constant Unsigned_64 :=
+              (if Last_Pod_Ms = 0 then Now + 1000 else Last_Pod_Ms + 1000);
+         begin
+            if Due = 0 or else Pod_Due < Due then
+               Due := Pod_Due;
+            end if;
+         end;
+      end if;
+      return Due;
    end Next_Deadline;
 
    procedure On_Deadline
@@ -346,7 +371,13 @@ procedure Main is
    is
       Now     : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
       Sys_Chg : Boolean := False;
+      Tip_Dmg : CuBit.UI.Rect;
    begin
+      FV.Tick_Tooltip (View.all, Now, Tip_Dmg);
+      if not CuBit.UI.Is_Empty (Tip_Dmg) then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      end if;
+
       if Pending_Action = FV.Action_Close then
          Pending_Action := FV.Action_None;
          Running := False;
@@ -360,12 +391,15 @@ procedure Main is
             Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
          end;
       elsif View.Model.Podcast_Playing then
-         Last_Pod_Ms := Now;
-         FM.Skip_Podcast (View.Model, 1);
-         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+         if Last_Pod_Ms = 0 or else Now >= Last_Pod_Ms + 1000 then
+            Last_Pod_Ms := Now;
+            FM.Skip_Podcast (View.Model, 1);
+            Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+         end if;
       else
          Last_Pod_Ms := 0;
       end if;
+
       if Last_Sync_Ms = 0 or else Now >= Last_Sync_Ms + 5000 then
          Last_Sync_Ms := Now;
          Sync_Weather_Banner (Sys_Chg);
@@ -397,7 +431,7 @@ begin
    debugPrint ("feeds-app: starting CuBit Daily Brief & Feeds (zero-exec sandbox)" & LF);
    CuBit.Logging.Announce ("feeds-app: started", Announced, Startup.Logstore);
 
-   FV.Initialize (View);
+   FV.Initialize (View.all);
    declare
       Init_W : Boolean := False;
    begin

@@ -8,7 +8,8 @@
 --  APP-010.5): instant capture with optional monotonic countdown timer,
 --  non-destructive vector markup (Crop, Arrow, Box, Highlight, irreversible
 --  Redact), Tier-A pure-Ada smart background cutout, lossless QOI RGBA export,
---  and com.cubit-os.screenshot.latest typed outlet.
+--  contextual help / tooltip / wheel wiring, and com.cubit-os.screenshot.latest
+--  typed outlet.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
@@ -28,6 +29,7 @@ with CuBit.UI;
 with CuBit.UI.App;
 with CuBit.UI.Controls;
 with CuBit.UI.Input;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
 with Screenshot_CCL;
 with Screenshot_Model;
@@ -38,6 +40,7 @@ with UI_Desktop_Service;
 procedure Main is
    use ASCII;
    package DC renames CuBit.Display_Capture;
+   package MD renames CuBit.UI.Message_Dialogs;
    package SM renames Screenshot_Model;
    package SV renames Screenshot_View;
    use type CuBit.Streams.StreamId, SV.View_Action, CuBit.UI.App.Open_Result,
@@ -55,7 +58,7 @@ procedure Main is
    Win      : CuBit.UI.App.Window;
    UI_St    : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
-   View     : SV.View_State;
+   View     : aliased SV.View_State;
 
    Latest_Outlet   : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
    Pending_Action  : SV.View_Action := SV.Action_None;
@@ -108,22 +111,27 @@ procedure Main is
 
    procedure Perform_Capture is
       use type System.Address;
-      Endpoint : constant CuBit.Handles.Endpoint := UI_Desktop_Service.Endpoint;
-      Req_Mode : constant Unsigned_64 :=
+      Endpoint   : constant CuBit.Handles.Endpoint := UI_Desktop_Service.Endpoint;
+      Req_Mode   : constant Unsigned_64 :=
         (case View.Model.Mode is
             when SM.Mode_Window => 2,
             when SM.Mode_Full_Screen | SM.Mode_Region => 1);
-      OK       : Boolean := False;
-      Got_Frame : Boolean := False;
-      Req      : Message;
-      Tag      : MessageTag;
-      Answer   : DC.Status_Decoding;
+      OK         : Boolean := False;
+      Got_Frame  : Boolean := False;
+      Req        : Message;
+      Tag        : MessageTag;
+      Answer     : DC.Status_Decoding;
       W_Px, H_Px : Natural := 0;
    begin
       Capture_Due_Ms := 0;
+      View.Delay_Armed := False;
+      View.Capture_Denied := False;
+      View.Capture_Error := False;
+
       --  Start with a 4 MiB buffer (fits 1024x768 BGRA = 3 MiB in 1 round-trip).
       Ensure_Capture_Loan (4 * 1024 * 1024, OK);
       if not OK then
+         View.Capture_Error := True;
          SV.Set_Status (View, "Capture failed: could not allocate capture buffer");
          return;
       end if;
@@ -143,12 +151,14 @@ procedure Main is
             Deadline => CuBit.Messages.Deadline_After (2_000));
          Answer := DC.Decode_Status (Tag.label);
          if not Answer.Valid then
+            View.Capture_Error := True;
             SV.Set_Status (View, "Capture failed: Desktop did not answer");
             return;
          end if;
          if Answer.Value = DC.Buffer_Too_Small and then Attempt = 1 and then Req.words (1) > 0 then
             Ensure_Capture_Loan (Req.words (1), OK);
             if not OK then
+               View.Capture_Error := True;
                SV.Set_Status (View, "Capture failed: frame too large for capture buffer");
                return;
             end if;
@@ -162,6 +172,11 @@ procedure Main is
             end if;
             exit;
          else
+            if Answer.Value in DC.Not_Authorized | DC.Capture_Off then
+               View.Capture_Denied := True;
+            else
+               View.Capture_Error := True;
+            end if;
             SV.Set_Status (View, "Capture failed: " & DC.Reason (Answer.Value));
             return;
          end if;
@@ -173,7 +188,7 @@ procedure Main is
             SV.Set_Status
               (View,
                "Captured desktop (" & Trim_Nat (View.Model.Img_W) & " x "
-               & Trim_Nat (View.Model.Img_H) & " px) — drag to crop region, Enter to apply");
+               & Trim_Nat (View.Model.Img_H) & " px) — drag to crop, Enter to apply");
          else
             SV.Set_Status
               (View,
@@ -182,6 +197,7 @@ procedure Main is
          end if;
          Publish_Latest;
       else
+         View.Capture_Error := True;
          SV.Set_Status (View, "Capture failed: empty framebuffer");
       end if;
    end Perform_Capture;
@@ -195,6 +211,7 @@ procedure Main is
             if View.Model.Delay_Sec > 0 then
                Capture_Due_Ms :=
                  CuBit.Monotonic.Milliseconds + Unsigned_64 (View.Model.Delay_Sec) * 1000;
+               View.Delay_Armed := True;
                SV.Set_Status
                  (View,
                   "Timed capture armed (" & Trim_Nat (View.Model.Delay_Sec) & "s delay)...");
@@ -213,6 +230,7 @@ procedure Main is
                      "Copied flattened RGBA frame (" & Trim_Nat (Len / 1024) & " KB QOI)");
                   Publish_Latest;
                else
+                  View.Capture_Error := True;
                   SV.Set_Status (View, "Copy failed: export buffer full");
                end if;
             end;
@@ -230,6 +248,7 @@ procedure Main is
                      & " KB, redactions baked)");
                   Publish_Latest;
                else
+                  View.Capture_Error := True;
                   SV.Set_Status (View, "Save failed: export buffer full");
                end if;
             end;
@@ -248,7 +267,6 @@ procedure Main is
       Act    : SV.View_Action := SV.Action_None;
    begin
       CuBit.UI.State.Begin_Frame (UI_St);
-      CuBit.UI.Controls.Clear (Controls);
       SV.Render (View, C, UI_St, Controls, Bounds, Bounds, Colors, Act);
       CuBit.UI.State.Finish_Frame (UI_St);
       if Act /= SV.Action_None then
@@ -266,19 +284,66 @@ procedure Main is
       Act     : SV.View_Action := SV.Action_None;
       Handled : Boolean := False;
       Changed : Boolean := False;
+      Tip_Dmg : CuBit.UI.Rect := (0, 0, 0, 0);
    begin
       if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
          Running := False;
          return;
-      elsif Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+      elsif Event.kind = CuBit.UI.App.INPUT_CONFIGURE then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+         return;
+      end if;
+
+      if MD.Is_Open (View.Help_Dialog) then
+         declare
+            Ans : MD.Answer;
+         begin
+            if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+               MD.Handle_Key (View.Help_Dialog, CuBit.UI.Input.Chord_Of (Event), Ans);
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            elsif Event.kind in CuBit.UI.App.INPUT_POINTER_MOVE
+                              | CuBit.UI.App.INPUT_POINTER_DOWN
+                              | CuBit.UI.App.INPUT_POINTER_UP
+            then
+               declare
+                  PA : constant CuBit.UI.Controls.Pointer_Action :=
+                    (case Event.kind is
+                        when CuBit.UI.App.INPUT_POINTER_DOWN => CuBit.UI.Controls.Pointer_Press,
+                        when CuBit.UI.App.INPUT_POINTER_UP   => CuBit.UI.Controls.Pointer_Release,
+                        when others                          => CuBit.UI.Controls.Pointer_Move);
+               begin
+                  MD.Handle_Pointer
+                    (View.Help_Dialog, PA,
+                     CuBit.UI.Input.Pointer_X (Event),
+                     CuBit.UI.Input.Pointer_Y (Event), Ans);
+                  Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+               end;
+            end if;
+            pragma Unreferenced (Ans);
+         end;
+         return;
+      end if;
+
+      if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+         SV.Dismiss_Tooltip (View, Tip_Dmg);
          declare
             Ch : constant CuBit.Keys.Chord := CuBit.UI.Input.Chord_Of (Event);
          begin
             SV.Handle_Key (View, Ch.Pressed, Ch.Modifiers, Handled, Act);
-            if Handled then
+            if Handled or else not CuBit.UI.Is_Empty (Tip_Dmg) then
                Changed := True;
             end if;
          end;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
+         SV.Handle_Wheel
+           (View,
+            CuBit.UI.Input.Pointer_X (Event),
+            CuBit.UI.Input.Pointer_Y (Event),
+            CuBit.UI.App.Pointer_Wheel_Delta (Event),
+            Handled);
+         if Handled then
+            Changed := True;
+         end if;
       elsif Event.kind in CuBit.UI.App.INPUT_POINTER_MOVE
                         | CuBit.UI.App.INPUT_POINTER_DOWN
                         | CuBit.UI.App.INPUT_POINTER_UP
@@ -294,6 +359,16 @@ procedure Main is
                   when CuBit.UI.App.INPUT_POINTER_UP   => CuBit.UI.Controls.Pointer_Release,
                   when others                          => CuBit.UI.Controls.Pointer_Move);
          begin
+            if Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
+               SV.Pointer_Move_Tooltip
+                 (View, Controls, X, Y, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+               if not CuBit.UI.Is_Empty (Tip_Dmg) then
+                  Changed := True;
+               end if;
+            else
+               View.Pointer_X := X;
+               View.Pointer_Y := Y;
+            end if;
             SV.Handle_Pointer (View, Controls, Hit, PA, Handled, Act);
             if Handled
               or else (Event.kind in CuBit.UI.App.INPUT_POINTER_DOWN | CuBit.UI.App.INPUT_POINTER_UP
@@ -331,14 +406,19 @@ procedure Main is
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
+      Tip_Due : constant Unsigned_64 := SV.Next_Tooltip_Deadline (View);
+      Due     : Unsigned_64 := 0;
    begin
       if Pending_Action /= SV.Action_None then
          return 1;
-      elsif Capture_Due_Ms /= 0 then
-         return Capture_Due_Ms;
-      else
-         return 0; -- 0% idle CPU
       end if;
+      if Capture_Due_Ms /= 0 then
+         Due := Capture_Due_Ms;
+      end if;
+      if Tip_Due /= 0 and then (Due = 0 or else Tip_Due < Due) then
+         Due := Tip_Due;
+      end if;
+      return Due;
    end Next_Deadline;
 
    procedure On_Deadline
@@ -346,6 +426,8 @@ procedure Main is
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
+      Now_Ms  : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Tip_Dmg : CuBit.UI.Rect := (0, 0, 0, 0);
    begin
       if Pending_Action = SV.Action_Close then
          Pending_Action := SV.Action_None;
@@ -358,9 +440,17 @@ procedure Main is
             Pending_Action := SV.Action_None;
             Execute_Action (P);
             Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            return;
          end;
-      elsif Capture_Due_Ms /= 0 and then CuBit.Monotonic.Milliseconds >= Capture_Due_Ms then
+      end if;
+
+      if Capture_Due_Ms /= 0 and then Now_Ms >= Capture_Due_Ms then
          Perform_Capture;
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      end if;
+
+      SV.Tick_Tooltip (View, Now_Ms, Tip_Dmg);
+      if not CuBit.UI.Is_Empty (Tip_Dmg) then
          Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
       end if;
    end On_Deadline;

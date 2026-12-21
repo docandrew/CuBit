@@ -1,13 +1,27 @@
+with CuBit.CVIF.Codec;
+with CuBit.Keys;
 with CuBit.UI_Metrics;
 with CuBit.Log_Records.Texts;
 with CuBit.UI; use CuBit.UI;
+with CuBit.UI.Boxes.Render;
+with CuBit.UI.Status_Lines;
+with CuBit.UI.Symbols;
 with CuBit.UI.Widgets;
 
 package body Log_View is
-   package LR renames CuBit.Log_Records;
-   package Ed renames CuBit.UI.Editor;
+   package A11y  renames CuBit.UI.Accessibility;
+   package BR    renames CuBit.UI.Boxes.Render;
+   package Codec renames CuBit.CVIF.Codec;
+   package I     renames CuBit.UI.Icons;
+   package K     renames CuBit.Keys;
+   package LR    renames CuBit.Log_Records;
+   package Ed    renames CuBit.UI.Editor;
+   package MD    renames CuBit.UI.Message_Dialogs;
+   package SL    renames CuBit.UI.Status_Lines;
    package Tables renames CuBit.UI.Tables;
-   package VP renames Log_Viewport;
+   package TT    renames CuBit.UI.Tooltips;
+   package VP    renames Log_Viewport;
+   use type Codec.Decode_Status;
    use type LR.Severity;
    use type LR.Field_Kind;
    use type Controls.Pointer_Action;
@@ -17,32 +31,58 @@ package body Log_View is
    --  Layout, in pixels, from the UI em (CuBit.UI_Metrics).
    package M renames CuBit.UI_Metrics;
    MARGIN : constant := M.Space_M;
-   GAP : constant := M.Space_S + M.Space_XS;
    CONTROL_HEIGHT : constant := CB.Default_Height;
-   TOOLBAR_HEIGHT : constant := CONTROL_HEIGHT + M.Space_M + 1;
-   TOOLBAR_TWO_ROW_HEIGHT : constant := 2 * CONTROL_HEIGHT + GAP + M.Space_M + 1;
-   TOOLBAR_WRAP_WIDTH : constant := 620;
+   SINGLE_TOOLBAR_HEIGHT : constant := CONTROL_HEIGHT + 2 * (M.Space_S + 1);
    ROW_HEIGHT : constant := M.Dense_Row_Height;
-   --  The selected record's detail: five lines and their padding.
-   DETAIL_HEIGHT : constant := 5 * M.Line_Height + M.Space_S + 3;
-   STATUS_HEIGHT : constant := CONTROL_HEIGHT;
-   KEEP_WIDTH : constant := 170;
    SCROLLBAR_WIDTH : constant := 14;
-   SEARCH_MINIMUM : constant := 104;
-   SEARCH_IDEAL : constant := 180;
-   SERVICE_MINIMUM : constant := 88;
-   SERVICE_WIDTH : constant := 165;
-   TIME_MINIMUM : constant := 84;
-   TIME_WIDTH : constant := 155;
-   LEVEL_MINIMUM : constant := 92;
-   LEVEL_WIDTH : constant := 175;
-   FOLLOW_WIDTH : constant := 72;
-   CLEAR_WIDTH : constant := 58;
-   ONLY_WIDTH : constant := 54;
-   TOOLBAR_PAD : constant := 7;
+   LEVEL_ICON_EDGE : constant := 14;
+   LEVEL_TEXT_INDENT : constant := LEVEL_ICON_EDGE + M.Space_S + 2;
 
-   function Toolbar_Height_For (Bounds : Rect) return Natural is
-     (if Bounds.w < TOOLBAR_WRAP_WIDTH then TOOLBAR_TWO_ROW_HEIGHT else TOOLBAR_HEIGHT);
+   --  Boxes Widget_Ids for non-control layout slots (disjoint from Control_IDs).
+   TOOLBAR_BOX_ID    : constant B.Widget_Id := 500;
+   TABLE_AREA_ID     : constant B.Widget_Id := 501;
+   DETAIL_SECTION_ID : constant B.Widget_Id := 502;
+   DETAIL_BODY_ID    : constant B.Widget_Id := 503;
+   STATUS_BAR_ID     : constant B.Widget_Id := 504;
+
+   --  Icon slot mapping for CuBit.UI.Boxes.Render.
+   Slot_Small_Base : constant Natural := 1;
+   Slot_Hero_Base  : constant Natural := 20;
+
+   function Small_Slot (Kind : Small_Icon_Kind) return Natural is
+     (Slot_Small_Base + Small_Icon_Kind'Pos (Kind));
+
+   function Hero_Slot (Kind : Hero_Icon_Kind) return Natural is
+     (Slot_Hero_Base + Hero_Icon_Kind'Pos (Kind));
+
+   type View_Access is access all View_State;
+   Current_View : View_Access := null;
+
+   function Lookup_Icon (Slot : Natural) return BR.Icon_Object_Access is
+   begin
+      if Current_View = null then
+         return null;
+      end if;
+      if Slot >= Slot_Small_Base
+        and then Slot <= Slot_Small_Base + Small_Icon_Kind'Pos (Small_Icon_Kind'Last)
+      then
+         declare
+            Idx : constant Small_Icon_Kind := Small_Icon_Kind'Val (Slot - Slot_Small_Base);
+         begin
+            return Current_View.Small_Icons (Idx)'Unchecked_Access;
+         end;
+      elsif Slot >= Slot_Hero_Base
+        and then Slot <= Slot_Hero_Base + Hero_Icon_Kind'Pos (Hero_Icon_Kind'Last)
+      then
+         declare
+            Idx : constant Hero_Icon_Kind := Hero_Icon_Kind'Val (Slot - Slot_Hero_Base);
+         begin
+            return Current_View.Hero_Icons (Idx)'Unchecked_Access;
+         end;
+      end if;
+      return null;
+   end Lookup_Icon;
+
    --  The bar marking a search match at a row's left edge.
    MATCH_MARK_WIDTH : constant := 3;
    --  Rows moved by one wheel step, and the most steps one event counts.
@@ -411,6 +451,38 @@ package body Log_View is
    procedure Initialize (State : out View_State) is
       Accepted : Boolean;
       Closed : CB.Combo_State;
+      Pack : Codec.Pack_View;
+      Pack_Status : Codec.Decode_Status;
+
+      procedure Load_Small (Slot : Small_Icon_Kind; Name : String) is
+         Found : Boolean := False;
+         St : Codec.Decode_Status;
+      begin
+         if Pack_Status = Codec.OK then
+            I.Load_From_Pack_Name
+              (State.Small_Icons (Slot), CuBit.UI.Symbols.Bytes, Pack, Name, Found, St);
+            if not (Found and then St = Codec.OK) then
+               I.Clear (State.Small_Icons (Slot));
+            end if;
+         else
+            I.Clear (State.Small_Icons (Slot));
+         end if;
+      end Load_Small;
+
+      procedure Load_Hero (Slot : Hero_Icon_Kind; Name : String) is
+         Found : Boolean := False;
+         St : Codec.Decode_Status;
+      begin
+         if Pack_Status = Codec.OK then
+            I.Load_From_Pack_Name
+              (State.Hero_Icons (Slot), CuBit.UI.Symbols.Bytes, Pack, Name, Found, St);
+            if not (Found and then St = Codec.OK) then
+               I.Clear (State.Hero_Icons (Slot));
+            end if;
+         else
+            I.Clear (State.Hero_Icons (Slot));
+         end if;
+      end Load_Hero;
    begin
       --  Field by field: the records themselves are only read once stored.
       State.Count := 0;
@@ -451,8 +523,8 @@ package body Log_View is
       Rebuild_Services (State);
       State.Columns :=
         (Count => Column_Name'Pos (Column_Name'Last) + 1,
-         Width => [1 => 118, 2 => 76, 3 => 60, 4 => 190, others => 96],
-         Minimum => [1 => 100, 2 => 48, 3 => 48, 4 => 72, 5 => 120, others => 32],
+         Width => [1 => 132, 2 => 68, 3 => 84, 4 => 150, others => 96],
+         Minimum => [1 => 130, 2 => 54, 3 => 78, 4 => 84, 5 => 96, others => 32],
          Flexible => Column_Of (Message_Column), Sortable => True, Sort_Column => Column_Of (Time_Column),
          Order => Tables.Ascending,
          Cell_Padding => 5);
@@ -460,6 +532,28 @@ package body Log_View is
       State.Position := (others => <>);
       State.New_Since_Pause := 0;
       State.Link := Connecting;
+      State.Revision := 0;
+      B.Clear (State.Layout);
+      TT.Clear (State.Tips);
+      MD.Close (State.Help_Dialog);
+      State.Activate_Help_ID := Controls.NO_CONTROL;
+      State.Pressed_Control := Controls.NO_CONTROL;
+      State.Copy_Requested := False;
+      State.Notice_Len := 0;
+      --  Decode CuBit Isometric icons ONCE at initialization.
+      Codec.Inspect_Pack (CuBit.UI.Symbols.Bytes, Pack, Pack_Status);
+      Load_Small (Icon_Play,    "media-play");
+      Load_Small (Icon_Pause,   "media-pause");
+      Load_Small (Icon_Copy,    "clipboard");
+      Load_Small (Icon_Logs,    "logs");
+      Load_Small (Icon_Info,    "info");
+      Load_Small (Icon_Warning, "warning");
+      Load_Small (Icon_Fault,   "fault");
+      Load_Hero  (Hero_Stream,  "log-stream");
+      Load_Hero  (Hero_Logs,    "logs");
+      Load_Hero  (Hero_Info,    "info");
+      Load_Hero  (Hero_Warning, "warning");
+      Load_Hero  (Hero_Fault,   "fault");
    end Initialize;
 
    procedure Recompute_Services (State : in out View_State);
@@ -714,7 +808,7 @@ package body Log_View is
    end Set_Keep_Refused;
 
    procedure Take_Keep_Request
-     (State : in out View_State; Level : out LR.Severity; Requested : out Boolean) is
+     (State : in out View_State; Level : out CuBit.Log_Records.Severity; Requested : out Boolean) is
    begin
       Requested := State.Keep_Requested;
       Level := State.Keep_Request;
@@ -723,6 +817,30 @@ package body Log_View is
          State.Keep_Note_Length := 0;
       end if;
    end Take_Keep_Request;
+
+   procedure Take_Copy_Request (State : in out View_State; Requested : out Boolean) is
+   begin
+      Requested := State.Copy_Requested;
+      State.Copy_Requested := False;
+   end Take_Copy_Request;
+
+   procedure Set_Notice (State : in out View_State; Text : String) is
+      N : constant Natural := Natural'Min (Text'Length, State.Notice'Length);
+   begin
+      State.Notice_Len := N;
+      if N > 0 then
+         State.Notice (1 .. N) := Text (Text'First .. Text'First + N - 1);
+      end if;
+      State.Revision := State.Revision + 1;
+   end Set_Notice;
+
+   procedure Clear_Notice (State : in out View_State) is
+   begin
+      if State.Notice_Len > 0 then
+         State.Notice_Len := 0;
+         State.Revision := State.Revision + 1;
+      end if;
+   end Clear_Notice;
 
    procedure Set_Time (State : in out View_State; Now_Ms : Unsigned_64) is
       Span : constant Unsigned_64 := WINDOW_MS (Window (State));
@@ -954,8 +1072,53 @@ package body Log_View is
          elsif CB.Is_Open (State.Time) then Time_Combo
          elsif CB.Is_Open (State.Level) then Level_Combo
          elsif CB.Is_Open (State.Keep) then Keep_Combo else No_Combo);
+      Tip_Dmg : Rect;
    begin
       Redraw := True;
+      if MD.Is_Open (State.Help_Dialog) then
+         declare
+            Ans : MD.Answer := MD.No_Answer;
+            function Key_Chord (Name : Key_Name; Shift, Control : Boolean) return K.Chord is
+               Key_Val : constant K.Key :=
+                 (case Name is
+                     when Escape => K.Escape,
+                     when Enter => K.Enter,
+                     when Space => K.Space,
+                     when Tab => K.Tab,
+                     when Left => K.Left,
+                     when Right => K.Right,
+                     when Up => K.Up,
+                     when Down => K.Down,
+                     when others => K.Unknown);
+               Mods : K.Modifier_Set := K.No_Modifiers;
+            begin
+               Mods (K.Shift) := Shift;
+               Mods (K.Ctrl) := Control;
+               return (Modifiers => Mods, Pressed => Key_Val);
+            end Key_Chord;
+         begin
+            case Item.Kind is
+               when Key_Event =>
+                  MD.Handle_Key (State.Help_Dialog, Key_Chord (Item.Key, Item.Shift, Item.Control), Ans);
+               when Pointer_Event =>
+                  MD.Handle_Pointer (State.Help_Dialog, Item.Action, Item.X, Item.Y, Ans);
+               when Resize =>
+                  Settle (State);
+               when others =>
+                  null;
+            end case;
+            pragma Unreferenced (Ans);
+            return;
+         end;
+      end if;
+
+      if Item.Kind /= Pointer_Event or else Item.Action /= Controls.Pointer_Move then
+         TT.Dismiss (State.Tip, Tip_Dmg);
+         if Item.Kind /= Resize then
+            State.Notice_Len := 0;
+         end if;
+      end if;
+
       case Item.Kind is
          when Resize => Settle (State);
          when Text_Event =>
@@ -1088,6 +1251,7 @@ package body Log_View is
                   Pointer_To (Opened, Target);
                end if;
                if Item.Action = Controls.Pointer_Press then
+                  State.Pressed_Control := Target;
                   if Target = SEARCH_ID then
                      State.Focus := Search_Focus;
                      Ed.Move (State.Search, Ed.Move_End);
@@ -1095,23 +1259,38 @@ package body Log_View is
                      State.Focus := List_Focus;
                   end if;
                elsif Item.Action = Controls.Pointer_Release then
-                  Tables.Handle_Header_Release (State.Columns, Map, COLUMNS_BASE, Target, Changed);
-                  if Changed then
-                     Rebuild (State, Reveal => True);
-                  elsif Target = FOLLOW_ID and then Controls.Take_Activated (Map, Target) then
-                     Toggle_Follow (State);
-                  elsif Target = ONLY_ID and then Controls.Take_Activated (Map, Target) then
-                     Toggle_Only (State);
-                  elsif Target = CLEAR_ID and then Controls.Take_Activated (Map, Target) then
-                     Clear_Filters (State);
-                  elsif Target >= ROW_FIRST and then Controls.Take_Activated (Map, Target) then
-                     if State.Position.Top + (Target - ROW_FIRST) + 1 <= State.Position.Count then
-                        State.Focus := List_Focus;
-                        VP.Select_Row (State.Position, State.Position.Top + (Target - ROW_FIRST) + 1);
+                  declare
+                     Was_Pressed : constant Controls.Control_ID := State.Pressed_Control;
+                  begin
+                     State.Pressed_Control := Controls.NO_CONTROL;
+                     Tables.Handle_Header_Release (State.Columns, Map, COLUMNS_BASE, Target, Changed);
+                     if Changed then
+                        Rebuild (State, Reveal => True);
+                     elsif Target = FOLLOW_ID
+                       and then (Controls.Take_Activated (Map, Target) or else Was_Pressed = FOLLOW_ID)
+                     then
+                        Toggle_Follow (State);
+                     elsif Target = COPY_ID
+                       and then (Controls.Take_Activated (Map, Target) or else Was_Pressed = COPY_ID)
+                     then
+                        State.Copy_Requested := True;
+                     elsif Target in HELP_DETAIL_ID | HELP_RETENTION_ID
+                       and then Was_Pressed = Target
+                     then
+                        State.Activate_Help_ID := Target;
+                     elsif Target = ONLY_ID and then Controls.Take_Activated (Map, Target) then
+                        Toggle_Only (State);
+                     elsif Target = CLEAR_ID and then Controls.Take_Activated (Map, Target) then
+                        Clear_Filters (State);
+                     elsif Target >= ROW_FIRST and then Controls.Take_Activated (Map, Target) then
+                        if State.Position.Top + (Target - ROW_FIRST) + 1 <= State.Position.Count then
+                           State.Focus := List_Focus;
+                           VP.Select_Row (State.Position, State.Position.Top + (Target - ROW_FIRST) + 1);
+                        end if;
+                     else
+                        Redraw := Item.Action /= Controls.Pointer_Move;
                      end if;
-                  else
-                     Redraw := Item.Action /= Controls.Pointer_Move;
-                  end if;
+                  end;
                else
                   Redraw := Opened /= No_Combo;
                end if;
@@ -1125,450 +1304,790 @@ package body Log_View is
          when Source_Column => "Source", when Message_Column => "Message");
    procedure Header is new Tables.Columns_Header (Column_Title);
 
-   --  The search's matches, for the status bar.
-   function Match_Note (State : View_State) return String is
+   --  The search's matches, for the status bar right summary.
+   function Match_Summary (State : View_State) return String is
       Total : constant Natural := Match_Count (State);
       Index : constant Natural := Match_Index (State);
    begin
       if Query (State)'Length = 0 then
          return "";
       elsif Total = 0 then
-         return "  |  no matches";
+         return "no matches";
       elsif Index > 0 then
-         return "  |  match " & Image (Index) & " of " & Image (Total) & (if Only_Matching (State) then " (only)" else "");
+         return "match " & Image (Index) & " of " & Image (Total)
+                & (if Only_Matching (State) then " (only)" else "");
       else
-         return "  |  " & Image (Total) & (if Total = 1 then " match" else " matches");
+         return Image (Total) & (if Total = 1 then " match" else " matches");
       end if;
-   end Match_Note;
+   end Match_Summary;
+
+   procedure Draw_Wrapped_Code_Well
+     (State : View_State; C : Canvas; Body_R : Rect; Colors : Theme; Compact : Boolean)
+   is
+      Inner : constant Rect :=
+        (Body_R.x + M.Space_S + 2, Body_R.y + M.Space_XS + 2,
+         (if Body_R.w > 2 * (M.Space_S + 2) then Body_R.w - 2 * (M.Space_S + 2) else 0),
+         (if Body_R.h > 2 * (M.Space_XS + 2) then Body_R.h - 2 * (M.Space_XS + 2) else 0));
+      CW : constant Positive := Positive'Max (1, Code_Text_Width ("0"));
+      Step : constant Positive := Positive'Max (Code_Text_Height + 2, M.Line_Height);
+      Max_Lines : constant Natural := (if Inner.h >= Code_Text_Height then Inner.h / Step else 0);
+      Columns : constant Positive := Positive'Max (1, Inner.w / CW);
+      Text_C : constant Canvas := With_Clip (C, Inner);
+      Line : Natural := 0;
+
+      procedure Draw_Wrapped_UI (Text : String; Ink : Color) is
+         Pos : Positive := Text'First;
+         Max_W : constant Natural := Inner.w;
+      begin
+         while Pos <= Text'Last and then Line < Max_Lines loop
+            while Pos <= Text'Last and then Text (Pos) = ' ' loop
+               Pos := Pos + 1;
+            end loop;
+            exit when Pos > Text'Last;
+            declare
+               Best_End : Natural := Pos;
+               Last_Space : Natural := 0;
+               Scan : Positive := Pos;
+            begin
+               while Scan <= Text'Last loop
+                  exit when UI_Text_Width (Text (Pos .. Scan)) > Max_W and then Scan > Pos;
+                  Best_End := Scan;
+                  if Text (Scan) = ' ' then
+                     Last_Space := Scan;
+                  end if;
+                  Scan := Scan + 1;
+               end loop;
+               if Scan <= Text'Last and then Last_Space > Pos then
+                  Best_End := Last_Space - 1;
+               end if;
+               Draw_UI_Text (Text_C, Inner.x, Inner.y + Line * Step, Text (Pos .. Best_End), Ink, Colors.field);
+               Line := Line + 1;
+               Pos := Best_End + 1;
+            end;
+         end loop;
+      end Draw_Wrapped_UI;
+   begin
+      if Is_Empty (Body_R) then
+         return;
+      end if;
+      Draw_Sunken_Box (C, Body_R, Colors.field, Colors);
+      if Is_Empty (Inner) or else Max_Lines = 0 then
+         return;
+      end if;
+
+      if State.Position.Selected not in 1 .. State.Position.Count then
+         Draw_Wrapped_UI
+           ("Select a record in the log table to inspect its full message and structured fields.",
+            Colors.muted);
+         return;
+      end if;
+
+      declare
+         E : constant Log_Entry := Shown_Entry (State, State.Position.Selected);
+      begin
+         if E.Kind = Gap_Entry then
+            Draw_Wrapped_UI
+              ((if E.Not_Retained > 0
+                then Image64 (E.Not_Retained) & " records of " & Name_Of (State, E.Source, E.Time_Ms)
+                     & " were not retained (logstore retention ceiling reached)."
+                     & (if E.Lost > 0 then " " else "")
+                else "")
+               & (if E.Lost > 0
+                  then Image64 (E.Lost) & " records were lost before delivery to this viewer."
+                  else ""),
+               Level_Color (LR.Error, Colors.field));
+            return;
+         end if;
+
+         declare
+            Text : constant String := LR.Texts.Text (E.Item);
+            Has_Fields : constant Boolean := LR.Field_Total (E.Item) > 0;
+            Msg_Cap : constant Natural :=
+              (if Compact then 1
+               elsif Has_Fields and then Max_Lines > 1 then Max_Lines - 1
+               else Max_Lines);
+            First : Natural := Text'First;
+         begin
+            while First <= Text'Last and then Line < Msg_Cap loop
+               Draw_Code_Text
+                 (Text_C, Inner.x, Inner.y + Line * Step,
+                  Text (First .. Natural'Min (Text'Last, First + Columns - 1)),
+                  Colors.text, Colors.field);
+               First := First + Columns;
+               Line := Line + 1;
+            end loop;
+         end;
+
+         if LR.Field_Total (E.Item) > 0 and then Line < Max_Lines then
+            declare
+               Fields : String (1 .. 256) := [others => ' '];
+               Length : Natural := 0;
+               procedure Put (S : String) is
+               begin
+                  if Length + S'Length <= Fields'Length then
+                     Fields (Length + 1 .. Length + S'Length) := S;
+                     Length := Length + S'Length;
+                  end if;
+               end Put;
+            begin
+               for Idx in 1 .. LR.Field_Total (E.Item) loop
+                  declare
+                     F : constant LR.Field := LR.Field_At (E.Item, Idx);
+                  begin
+                     Put ((if Length = 0 then "" else "  ") & LR.Texts.Name (F) & "=");
+                     case LR.Kind (F) is
+                        when LR.Signed_Integer =>
+                           declare
+                              V : constant String := Integer_64'Image (LR.Signed_Value (F));
+                           begin
+                              Put ((if V (V'First) = ' ' then V (V'First + 1 .. V'Last) else V));
+                           end;
+                        when LR.Unsigned_Integer => Put (Image64 (LR.Value (F)));
+                        when LR.Duration_Microseconds => Put (Image64 (LR.Value (F)) & "us");
+                        when LR.Truth => Put ((if LR.Value (F) /= 0 then "true" else "false"));
+                     end case;
+                  end;
+               end loop;
+               if Length > 0 then
+                  Draw_Code_Text
+                    (Text_C, Inner.x, Inner.y + Line * Step,
+                     Fields (1 .. Natural'Min (Length, Columns)),
+                     Source_Color (Colors.field), Colors.field);
+               end if;
+            end;
+         end if;
+      end;
+   end Draw_Wrapped_Code_Well;
 
    procedure Render
-     (State : in out View_State; C : CuBit.UI.Canvas; Bounds : CuBit.UI.Rect;
-      UI : in out CuBit.UI.State.UI_State; Map : in out Controls.Control_Map)
+     (State : aliased in out View_State; C : CuBit.UI.Canvas; Bounds : CuBit.UI.Rect;
+      UI : in out CuBit.UI.State.UI_State; Map : in out Controls.Control_Map;
+      Colors : CuBit.UI.Theme := CuBit.UI.Current_Theme)
    is
-      Colors : constant Theme := Current_Theme;
-      Wrapped_Toolbar : constant Boolean := Bounds.w < TOOLBAR_WRAP_WIDTH;
-      TB_Height : constant Natural := Toolbar_Height_For (Bounds);
-      Toolbar : constant Rect :=
-        (Bounds.x + MARGIN, Bounds.y + MARGIN,
-         (if Bounds.w > 2 * MARGIN then Bounds.w - 2 * MARGIN else 0), TB_Height);
-      Row1_Y : constant Natural := Toolbar.y + (TOOLBAR_HEIGHT - CONTROL_HEIGHT) / 2;
-      Row2_Y : constant Natural := Row1_Y + CONTROL_HEIGHT + GAP;
-      KEEP_LABEL : constant String := "logstore keeps";
+      function Trimmed_Service_Width return Natural is
+         Best : Natural := UI_Text_Width (ALL_SERVICES);
+      begin
+         for Idx in 1 .. State.Service_Count loop
+            Best := Natural'Max
+              (Best, UI_Text_Width (State.Captions (Idx) (1 .. State.Caption_Length (Idx))));
+         end loop;
+         return Natural'Max (128, Natural'Min (184, Best + 36));
+      end Trimmed_Service_Width;
+
+      Inner_TB_W : constant Natural :=
+        (if Bounds.w > 4 * M.Space_M then Bounds.w - 4 * M.Space_M else Bounds.w);
+      Svc_W : constant Natural := Natural'Min (Inner_TB_W, Trimmed_Service_Width);
+      Tim_W : constant Natural :=
+        Natural'Min (Inner_TB_W, CB.Preferred_Width (State.Time_Model, 126));
+      Lvl_W : constant Natural :=
+        Natural'Min (Inner_TB_W, CB.Preferred_Width (State.Level_Model, 148));
       Keep_W : constant Natural :=
-        (if Bounds.w < 480 then Natural'Min (KEEP_WIDTH, Bounds.w / 3) else KEEP_WIDTH);
-      Keep_Room : constant Natural := UI_Text_Width (KEEP_LABEL) + GAP + Keep_W;
-      Keep_Box : constant Rect :=
-        ((if Bounds.x + Bounds.w > MARGIN + Keep_W then Bounds.x + Bounds.w - MARGIN - Keep_W else Bounds.x + MARGIN),
-         (if Bounds.y + Bounds.h > MARGIN + STATUS_HEIGHT then Bounds.y + Bounds.h - MARGIN - STATUS_HEIGHT else Bounds.y),
-         Keep_W, CONTROL_HEIGHT);
-      Status : constant Rect :=
-        (Bounds.x + MARGIN, Keep_Box.y,
-         (if Bounds.w > 2 * MARGIN + Keep_Room + GAP then Bounds.w - 2 * MARGIN - Keep_Room - GAP else 0),
-         STATUS_HEIGHT);
-      Detail : constant Rect :=
-        (Bounds.x + MARGIN,
-         (if Status.y > GAP + DETAIL_HEIGHT then Status.y - GAP - DETAIL_HEIGHT else Toolbar.y + TB_Height + GAP),
-         Toolbar.w, DETAIL_HEIGHT);
-      Table_Top : constant Natural := Toolbar.y + TB_Height + GAP;
-      Table : constant Rect :=
-        (Bounds.x + MARGIN, Table_Top, Toolbar.w,
-         (if Detail.y > Table_Top + GAP then Detail.y - GAP - Table_Top else 0));
-      Regions : constant Table_Regions := Layout_Table (Table);
-      Inner_Left : constant Natural := Toolbar.x + TOOLBAR_PAD;
-      Right_Edge : constant Natural :=
-        (if Toolbar.w > TOOLBAR_PAD then Toolbar.x + Toolbar.w - TOOLBAR_PAD else Toolbar.x);
-      Inner_W : constant Natural := (if Right_Edge > Inner_Left then Right_Edge - Inner_Left else 0);
-      Follow_Box : constant Rect :=
-        ((if Right_Edge > FOLLOW_WIDTH then Right_Edge - FOLLOW_WIDTH else Inner_Left),
-         Row1_Y, Natural'Min (FOLLOW_WIDTH, Inner_W), CONTROL_HEIGHT);
-      Clear_Box : constant Rect :=
-        ((if Follow_Box.x > GAP + CLEAR_WIDTH then Follow_Box.x - GAP - CLEAR_WIDTH else Inner_Left),
-         Row1_Y, Natural'Min (CLEAR_WIDTH, Inner_W), CONTROL_HEIGHT);
-      Only_Box : constant Rect :=
-        ((if Clear_Box.x > GAP + ONLY_WIDTH then Clear_Box.x - GAP - ONLY_WIDTH else Inner_Left),
-         Row1_Y, Natural'Min (ONLY_WIDTH, Inner_W), CONTROL_HEIGHT);
-      Search_Box  : Rect := (others => 0);
-      Service_Box : Rect := (others => 0);
-      Time_Box    : Rect := (others => 0);
-      Level_Box   : Rect := (others => 0);
-      Rows : constant VP.Page_Rows := Natural'Min (VP.MAXIMUM_ROWS, Positive'Max (1, Regions.Rows.h / ROW_HEIGHT));
-      Scrolls : constant Boolean := State.Position.Count > Rows;
-      Row_Width : constant Natural :=
-        (if Scrolls and then Regions.Rows.w > SCROLLBAR_WIDTH + 1 then Regions.Rows.w - SCROLLBAR_WIDTH - 1
-         else Regions.Rows.w);
+        Natural'Min ((if Bounds.w > 60 then Bounds.w - 60 else Bounds.w),
+                     CB.Preferred_Width (State.Level_Model, 148));
+      --  Search width adapts cleanly so wide windows keep everything on one
+      --  toolbar row while narrow windows wrap via Flow_Row without truncation.
+      Toolbar_Fixed_W : constant Natural := Svc_W + Tim_W + Lvl_W + 250;
+      Search_W : constant Natural :=
+        (if Bounds.w >= 940 and then Inner_TB_W > Toolbar_Fixed_W + 150
+         then Natural'Min (420, Inner_TB_W - Toolbar_Fixed_W)
+         elsif Bounds.w >= 640
+         then Natural'Min (210, Inner_TB_W)
+         else Natural'Min (168, Inner_TB_W));
+
+      Compact_Height : constant Boolean := Bounds.h < 440;
+      Detail_Body_H : constant Natural :=
+        (if Compact_Height then M.Line_Height + 8
+         elsif Bounds.h < 640 then 2 * M.Line_Height + 10
+         else 3 * M.Line_Height + 10);
+
+      Has_Selection : constant Boolean := State.Position.Selected in 1 .. State.Position.Count;
+      Selected_Is_Gap : constant Boolean :=
+        Has_Selection and then Shown_Entry (State, State.Position.Selected).Kind = Gap_Entry;
+      Selected_Level : constant LR.Severity :=
+        (if Has_Selection and then not Selected_Is_Gap
+         then LR.Level (Shown_Entry (State, State.Position.Selected).Item)
+         else LR.Information);
+      Detail_Is_Exception : constant Boolean :=
+        Selected_Is_Gap or else (Has_Selection and then Selected_Level >= LR.Warning);
+      Detail_Hero : constant Hero_Icon_Kind :=
+        (if not Has_Selection then Hero_Stream
+         elsif Selected_Is_Gap or else Selected_Level >= LR.Error then Hero_Fault
+         elsif Selected_Level = LR.Warning then Hero_Warning
+         else Hero_Info);
+      Detail_Title : constant String :=
+        (if not Has_Selection then "No Record Selected"
+         elsif Selected_Is_Gap then "Dropped Records"
+         else Name_Of (State, Shown_Entry (State, State.Position.Selected).Source,
+                       Shown_Entry (State, State.Position.Selected).Time_Ms));
+      Detail_Badge_Label : constant String :=
+        (if Selected_Is_Gap then "Gap"
+         elsif Selected_Level = LR.Critical then "Critical"
+         elsif Selected_Level = LR.Error then "Error"
+         else "Warning");
+      Detail_Plain_Level : constant String :=
+        (case Selected_Level is
+            when LR.Trace => "Trace",
+            when LR.Debug => "Debug",
+            when LR.Information => "Info",
+            when others => "");
+      Detail_Origin_Text : constant String :=
+        (if not Has_Selection then ""
+         elsif Selected_Is_Gap then
+           Uptime (Shown_Entry (State, State.Position.Selected).Time_Ms)
+           & "  ·  " & Name_Of (State, Shown_Entry (State, State.Position.Selected).Source,
+                                Shown_Entry (State, State.Position.Selected).Time_Ms)
+         else
+           Uptime (Shown_Entry (State, State.Position.Selected).Time_Ms)
+           & "  ·  " & Node_Text (Shown_Entry (State, State.Position.Selected).Node, Short => Bounds.w < 720)
+           & "  ·  pid " & Image64 (Shown_Entry (State, State.Position.Selected).Source));
+
+      Table_Box, Search_Box, Service_Box, Time_Box, Level_Box, Keep_Box, Body_Box, Status_Box : Rect;
       Widget : Widget_Result;
       function Pointer_In (Area : Rect) return Boolean is
         (UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Area));
    begin
-      --  Responsive toolbar geometry:
-      --    * Wide / medium (>= 620px): single row with proportional smart
-      --      shrinking across Search + Service + Time + Level so Level never
-      --      clobbers Only.
-      --    * Narrow (< 620px): clean 2-row toolbar (Row 1: Search + action
-      --      buttons; Row 2: Service + Time + Level sharing full width).
-      if Wrapped_Toolbar then
-         declare
-            Row1_Search_W : constant Natural :=
-              (if Only_Box.x > Inner_Left + GAP then Only_Box.x - Inner_Left - GAP else 0);
-            Row2_Budget : constant Natural := (if Inner_W > 2 * GAP then Inner_W - 2 * GAP else 0);
-            Svc_W : constant Natural := Row2_Budget / 3;
-            Tim_W : constant Natural := (Row2_Budget - Svc_W) / 2;
-            Lvl_W : constant Natural := (if Row2_Budget > Svc_W + Tim_W then Row2_Budget - Svc_W - Tim_W else 0);
-         begin
-            Search_Box  := (Inner_Left, Row1_Y, Row1_Search_W, CONTROL_HEIGHT);
-            Service_Box := (Inner_Left, Row2_Y, Svc_W, CONTROL_HEIGHT);
-            Time_Box    := (Service_Box.x + Svc_W + GAP, Row2_Y, Tim_W, CONTROL_HEIGHT);
-            Level_Box   := (Time_Box.x + Tim_W + GAP, Row2_Y, Lvl_W, CONTROL_HEIGHT);
-         end;
-      else
-         declare
-            Ideal_Svc : constant Natural :=
-              Natural'Max (SERVICE_MINIMUM,
-                Natural'Min (SERVICE_WIDTH, CB.Preferred_Width (State.Service_Model, 130)));
-            Ideal_Tim : constant Natural :=
-              Natural'Max (TIME_MINIMUM,
-                Natural'Min (TIME_WIDTH, CB.Preferred_Width (State.Time_Model, 125)));
-            Ideal_Lvl : constant Natural :=
-              Natural'Max (LEVEL_MINIMUM,
-                Natural'Min (LEVEL_WIDTH, CB.Preferred_Width (State.Level_Model, 135)));
-            Flex_Right : constant Natural := (if Only_Box.x > GAP then Only_Box.x - GAP else Inner_Left);
-            Items_Budget : constant Natural :=
-              (if Flex_Right > Inner_Left + 3 * GAP then Flex_Right - Inner_Left - 3 * GAP else 0);
-            Min_Sum   : constant Natural := SEARCH_MINIMUM + SERVICE_MINIMUM + TIME_MINIMUM + LEVEL_MINIMUM;
-            Ideal_Sum : constant Natural := SEARCH_IDEAL + Ideal_Svc + Ideal_Tim + Ideal_Lvl;
-            Svc_W, Tim_W, Lvl_W, Srch_W : Natural;
-         begin
-            if Items_Budget >= Ideal_Sum then
-               Svc_W  := Ideal_Svc;
-               Tim_W  := Ideal_Tim;
-               Lvl_W  := Ideal_Lvl;
-               Srch_W := Items_Budget - Svc_W - Tim_W - Lvl_W;
-            elsif Items_Budget >= Min_Sum then
-               declare
-                  Surplus  : constant Natural := Items_Budget - Min_Sum;
-                  Want_Sum : constant Natural := Ideal_Sum - Min_Sum;
-               begin
-                  if Want_Sum = 0 then
-                     Svc_W := SERVICE_MINIMUM;
-                     Tim_W := TIME_MINIMUM;
-                     Lvl_W := LEVEL_MINIMUM;
-                  else
-                     Svc_W := SERVICE_MINIMUM + Surplus * (Ideal_Svc - SERVICE_MINIMUM) / Want_Sum;
-                     Tim_W := TIME_MINIMUM + Surplus * (Ideal_Tim - TIME_MINIMUM) / Want_Sum;
-                     Lvl_W := LEVEL_MINIMUM + Surplus * (Ideal_Lvl - LEVEL_MINIMUM) / Want_Sum;
-                  end if;
-                  Srch_W := Items_Budget - Svc_W - Tim_W - Lvl_W;
-               end;
-            else
-               --  Safety clamp if budget ever drops below Min_Sum.
-               Svc_W  := Items_Budget / 4;
-               Tim_W  := Items_Budget / 4;
-               Lvl_W  := Items_Budget / 4;
-               Srch_W := Items_Budget - Svc_W - Tim_W - Lvl_W;
-            end if;
-            Search_Box  := (Inner_Left, Row1_Y, Srch_W, CONTROL_HEIGHT);
-            Service_Box := (Search_Box.x + Srch_W + GAP, Row1_Y, Svc_W, CONTROL_HEIGHT);
-            Time_Box    := (Service_Box.x + Svc_W + GAP, Row1_Y, Tim_W, CONTROL_HEIGHT);
-            Level_Box   := (Time_Box.x + Tim_W + GAP, Row1_Y, Lvl_W, CONTROL_HEIGHT);
-         end;
-      end if;
-
       CuBit.UI.State.Begin_Frame (UI);
       Controls.Clear (Map);
-      --  Each pixel once: the sections paint themselves; only the margins
-      --  and gaps between them get the window background.
-      Fill_Rect (C, (Bounds.x, Bounds.y, Bounds.w, MARGIN), Colors.face);
-      Fill_Rect (C, (Bounds.x, Bounds.y, MARGIN, Bounds.h), Colors.face);
-      if Bounds.w > MARGIN then
-         Fill_Rect (C, (Bounds.x + Bounds.w - MARGIN, Bounds.y, MARGIN, Bounds.h), Colors.face);
-      end if;
-      Fill_Rect (C, (Bounds.x, Toolbar.y + TB_Height, Bounds.w, GAP), Colors.face);
-      Fill_Rect (C, (Bounds.x, Table.y + Table.h, Bounds.w,
-                     (if Detail.y > Table.y + Table.h then Detail.y - Table.y - Table.h else 0)), Colors.face);
-      Fill_Rect (C, (Bounds.x, Detail.y + Detail.h, Bounds.w,
-                     (if Status.y > Detail.y + Detail.h then Status.y - Detail.y - Detail.h else 0)), Colors.face);
-      Fill_Rect (C, (Status.x + Status.w, Status.y,
-                     (if Keep_Box.x > Status.x + Status.w then Keep_Box.x - Status.x - Status.w else 0),
-                     STATUS_HEIGHT), Colors.face);
-      Fill_Rect (C, (Bounds.x, Status.y + STATUS_HEIGHT, Bounds.w,
-                     (if Bounds.y + Bounds.h > Status.y + STATUS_HEIGHT
-                      then Bounds.y + Bounds.h - Status.y - STATUS_HEIGHT else 0)), Colors.face);
-      --  A new height keeps the view where it was; following keeps the
-      --  newest record in view.
-      if Rows /= State.Position.Rows then
-         VP.Fit (State.Position, State.Position.Count, Rows);
-         Settle (State);
-      end if;
+      TT.Clear (State.Tips);
+      Fill_Rect (C, Bounds, Colors.face);
 
-      --  Toolbar: the search field, the combo boxes (drawn last, so their
-      --  popups cover the table), Clear and Follow.
-      CuBit.UI.Widgets.Toolbar (C, Toolbar, Colors);
-      Controls.Add (Map, SEARCH_ID, Search_Box, Toolbar, Pointer_Text);
-      Draw_Text_Edit_Field
-        (C, Search_Box, Colors, Query (State), Ed.Cursor (State.Search) - 1,
-         Ed.Selection_First (State.Search) - 1, Ed.Selection_Last (State.Search) - 1,
-         State.Focus = Search_Focus, Pointer_In (Search_Box),
-         placeholder => "Search messages and sources");
-      if Filtered (State) then
-         CuBit.UI.Widgets.Button (C, UI, Map, CLEAR_ID, Clear_Box, Toolbar, Colors, "Clear", Widget,
-                                  retainedInput => True);
-      else
-         CuBit.UI.Widgets.Disabled_Button (C, Clear_Box, Colors, "Clear");
-      end if;
-      --  Only the search's matches, or every row again.
-      if Query (State)'Length > 0 then
-         CuBit.UI.Widgets.Button (C, UI, Map, ONLY_ID, Only_Box, Toolbar, Colors,
-                                  (if State.Only then "All" else "Only"), Widget, retainedInput => True);
-      else
-         CuBit.UI.Widgets.Disabled_Button (C, Only_Box, Colors, "Only");
-      end if;
-      CuBit.UI.Widgets.Button (C, UI, Map, FOLLOW_ID, Follow_Box, Toolbar, Colors,
-                               (if State.Position.Follow then "Pause" else "Follow"), Widget, retainedInput => True);
+      --  1. Build canonical CuBit.UI.Boxes tree.
+      B.Clear (State.Layout);
+      B.Begin_App_Shell (State.Layout, Margin => M.Space_M, Spacing => M.Space_S);
+         --  Toolbar: responsive Flow_Row so narrow widths wrap cleanly with zero overlaps.
+         B.Begin_Toolbar
+           (State.Layout, Id => TOOLBAR_BOX_ID,
+            Spacing => M.Space_S, Pad_X => M.Space_M, Pad_Y => M.Space_S + 1);
+            B.Begin_Flow_Row
+              (State.Layout, Spacing => M.Space_S, Row_Spacing => M.Space_S,
+               Align => B.Align_Center, Width_Growth => B.Fill);
+               B.Add_Block
+                 (State.Layout, SEARCH_ID,
+                  B.Fixed_Hint (Search_W),
+                  B.Fixed_Hint (CONTROL_HEIGHT));
+               B.Add_Block
+                 (State.Layout, SERVICE_BASE,
+                  B.Fixed_Hint (Svc_W),
+                  B.Fixed_Hint (CONTROL_HEIGHT));
+               B.Add_Block
+                 (State.Layout, TIME_BASE,
+                  B.Fixed_Hint (Tim_W),
+                  B.Fixed_Hint (CONTROL_HEIGHT));
+               B.Add_Block
+                 (State.Layout, LEVEL_BASE,
+                  B.Fixed_Hint (Lvl_W),
+                  B.Fixed_Hint (CONTROL_HEIGHT));
+               B.Add_Button
+                 (State.Layout,
+                  (if State.Only then "All" else "Only"),
+                  ONLY_ID,
+                  Enabled => Query (State)'Length > 0);
+               B.Add_Button
+                 (State.Layout, "Clear", CLEAR_ID,
+                  Enabled => Filtered (State));
+               BR.Add_Icon_Button
+                 (State.Layout,
+                  (if State.Position.Follow then "Pause" else "Follow"),
+                  FOLLOW_ID,
+                  Icon_Slot => Small_Slot (if State.Position.Follow then Icon_Pause else Icon_Play),
+                  Icon_Size => 16);
+            B.End_Box (State.Layout);
+         B.End_Box (State.Layout);
 
-      --  The table: header, scrollbar, rows.
-      --  The frame now; the interior is the header, the rows and whatever
-      --  lies below the last row (filled after the rows).
-      Draw_Table_Viewport_Frame (C, Table, Colors);
-      Header (C, UI, Map, COLUMNS_BASE, Regions.Header, Table, Colors, State.Columns);
-      if Scrolls then
-         declare
-            Value : Natural := State.Position.Top;
-         begin
-            CuBit.UI.Widgets.Vertical_Scrollbar
-              (C, UI, Map, SCROLL_ID,
-               (Regions.Rows.x + Regions.Rows.w - SCROLLBAR_WIDTH, Regions.Rows.y, SCROLLBAR_WIDTH, Regions.Rows.h),
-               Table, Colors, 0, State.Position.Count - 1, Value, Widget,
-               pageSize => Rows, retainedInput => True,
-               --  UI-035: the wheel over the records scrolls them (the
-               --  toolkit routes it); an open list takes it instead.
-               wheelArea =>
-                 (if CB.Is_Open (State.Service) or else CB.Is_Open (State.Time) or else CB.Is_Open (State.Level)
-                    or else CB.Is_Open (State.Keep) then (others => 0) else Regions.Rows),
-               wheelStep => WHEEL_ROWS);
-            --  The view alone moves; moving it pauses following.
-            VP.Scroll_To (State.Position, Natural'Min (Value, VP.MAXIMUM_ROWS));
-         end;
-      end if;
-      for Row in 0 .. Rows - 1 loop
-         exit when State.Position.Top + Row + 1 > State.Position.Count;
-         declare
-            Index : constant Positive := State.Position.Top + Row + 1;
-            E : constant Log_Entry := Shown_Entry (State, Index);
-            Row_Box : constant Rect := (Regions.Rows.x, Regions.Rows.y + Row * ROW_HEIGHT, Row_Width, ROW_HEIGHT);
-            Selected : constant Boolean := Index = State.Position.Selected;
-            function Cell (Column : Tables.Column_Index) return String is
-              (if E.Kind = Gap_Entry then
-                 (case Name_Of_Column (Column) is
-                     when Time_Column => Uptime (E.Time_Ms), when Message_Column => Gap_Text (E),
-                     when Node_Column | Level_Column | Source_Column => "")
-               else
-                 (case Name_Of_Column (Column) is
-                     when Time_Column => Uptime (E.Time_Ms),
-                     when Node_Column => Node_Text (E.Node),
-                     when Level_Column => Level_Label (LR.Level (E.Item)),
-                     when Source_Column => Name_Of (State, E.Source, E.Time_Ms),
-                     when Message_Column => LR.Texts.Text (E.Item)));
-            function Ink (Column : Tables.Column_Index; Default : Color) return Color is
-              (if Selected then Default
-               elsif E.Kind = Gap_Entry then Level_Color (LR.Error, Colors.field)
-               else
-                 (case Name_Of_Column (Column) is
-                     when Time_Column | Node_Column => Time_Color (Colors.field),
-                     when Level_Column => Level_Color (LR.Level (E.Item), Colors.field),
-                     when Source_Column => Source_Color (Colors.field),
-                     when Message_Column => Default));
-            procedure Draw_Row is new Tables.Draw_Columns_Row (Cell, Ink);
-         begin
-            Controls.Add_Button (Map, ROW_FIRST + Row, Row_Box, Regions.Rows);
-            Draw_Row (C, Row_Box, Colors, State.Columns, Selected, Pointer_In (Row_Box), Table_Code_Text);
-            --  A search match: a bar at its left edge, and the matched text
-            --  marked in each cell that shows it.
-            if E.Hit then
-               Fill_Rect (C, (Row_Box.x, Row_Box.y, MATCH_MARK_WIDTH, ROW_HEIGHT - 1), Colors.accent);
-               for Column in 1 .. State.Columns.Count loop
-                  declare
-                     Text : constant String := Cell (Column);
-                     Found : constant Natural := Find (Text, Query (State));
-                     Left : constant Natural := Tables.Column_Left (State.Columns, Column, Row_Box.w);
-                     Cell_Area : constant Rect :=
-                       (Row_Box.x + Left, Row_Box.y, Tables.Column_Width (State.Columns, Column, Row_Box.w), ROW_HEIGHT);
-                     --  Inside the cell's padding, as the table draws its text.
-                     Pad : constant Natural := Natural'Min (State.Columns.Cell_Padding, Cell_Area.w / 2);
-                     Clipped : constant Canvas :=
-                       With_Clip (C, (Cell_Area.x + Pad, Cell_Area.y + 1, Cell_Area.w - 2 * Pad, ROW_HEIGHT - 2));
-                     Back : constant Color := Match_Color (Colors.field);
-                     --  Characters the table shows before its ellipsis; a
-                     --  match past them is not on screen.
-                     Kept : constant Natural := Kept_Code_Text (Text, Cell_Area.w - 2 * Pad);
-                  begin
-                     if Found > 0 and then Found - Text'First + Query (State)'Length <= Kept then
-                        declare
-                           Matched : constant String := Text (Found .. Found + Query (State)'Length - 1);
-                           X : constant Natural :=
-                             Cell_Area.x + State.Columns.Cell_Padding + Code_Text_Width (Text (Text'First .. Found - 1));
-                        begin
-                           Fill_Rect (Clipped, (X, Row_Box.y + 1, Code_Text_Width (Matched), ROW_HEIGHT - 2), Back);
-                           Draw_Code_Text
-                             (Clipped, X,
-                              (if ROW_HEIGHT > Code_Text_Height then Row_Box.y + (ROW_HEIGHT - Code_Text_Height) / 2
-                               else Row_Box.y),
-                              Matched, Colors.text, Back);
-                        end;
-                     end if;
-                  end;
-               end loop;
+         --  Live Log Table (expands to fill remaining height).
+         B.Add_Block
+           (State.Layout, TABLE_AREA_ID,
+            B.Expand_Hint (Minimum => 160),
+            B.Expand_Hint (Minimum => 48),
+            Scrolls => True);
+
+         --  Selected Record Detail Section (Hero Icon + Precision Form + Copy + Context Help).
+         B.Begin_Section
+           (State.Layout, "Selected Record",
+            Id      => DETAIL_SECTION_ID,
+            Padding => M.Space_S,
+            Spacing => M.Space_XS);
+            B.Begin_Row (State.Layout, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+               B.Add_Icon (State.Layout, Hero_Slot (Detail_Hero), Edge => 24);
+               B.Add_Label (State.Layout, Detail_Title, B.Heading_Text);
+               if Detail_Is_Exception then
+                  B.Add_Badge (State.Layout, Detail_Badge_Label, B.Badge_Danger);
+               elsif Has_Selection and then not Selected_Is_Gap then
+                  B.Add_Label (State.Layout, Detail_Plain_Level, B.Muted_Text);
+               end if;
+               B.Add_Glue (State.Layout);
+               BR.Add_Icon_Button
+                 (State.Layout, "Copy", COPY_ID,
+                  Icon_Slot => Small_Slot (Icon_Copy),
+                  Icon_Size => 16,
+                  Enabled   => Has_Selection);
+               B.Add_Context_Help
+                 (State.Layout, HELP_DETAIL_ID,
+                  Title => "Selected Record",
+                  Text  => "Full details for the highlighted log record." & ASCII.LF
+                           & "Displays uptime timestamp, node identity, process ID, "
+                           & "full wrapped message, and structured key=value fields. "
+                           & "Click Copy or press Ctrl+C to copy a typed LogEntry.");
+            B.End_Box (State.Layout);
+
+            if not Compact_Height then
+               B.Begin_Form (State.Layout, Row_Spacing => M.Space_XS, Label_Gap => M.Space_M);
+                  if Has_Selection then
+                     B.Begin_Form_Row (State.Layout, "Origin", Label_Style => B.Muted_Text);
+                        B.Add_Label (State.Layout, Detail_Origin_Text, B.Body_Text);
+                     B.End_Box (State.Layout);
+                  end if;
+                  B.Begin_Form_Row
+                    (State.Layout,
+                     (if Selected_Is_Gap then "Gap" else "Message"),
+                     Label_Style => B.Muted_Text);
+                     B.Add_Block
+                       (State.Layout, DETAIL_BODY_ID,
+                        B.Expand_Hint (Minimum => 120),
+                        B.Fixed_Hint (Detail_Body_H));
+                  B.End_Box (State.Layout);
+               B.End_Box (State.Layout);
+            else
+               B.Add_Block
+                 (State.Layout, DETAIL_BODY_ID,
+                  B.Expand_Hint (Minimum => 120),
+                  B.Fixed_Hint (Detail_Body_H));
             end if;
-         end;
-      end loop;
+         B.End_Box (State.Layout);
+
+         --  Logstore Retention & Stream Exception Strip (badges ONLY for exceptions).
+         B.Begin_Flow_Row
+           (State.Layout,
+            Spacing      => M.Space_S,
+            Row_Spacing  => M.Space_XS,
+            Align        => B.Align_Center,
+            Width_Growth => B.Fill);
+            B.Add_Icon (State.Layout, Small_Slot (Icon_Logs), Edge => 16);
+            B.Add_Label (State.Layout, "Logstore keeps", B.Muted_Text);
+            B.Add_Block
+              (State.Layout, KEEP_BASE,
+               B.Fixed_Hint (Keep_W),
+               B.Fixed_Hint (CONTROL_HEIGHT));
+            B.Add_Context_Help
+              (State.Layout, HELP_RETENTION_ID,
+               Title => "Logstore Retention",
+               Text  => "Minimum severity retained by logstore.svc." & ASCII.LF
+                        & "Changing this setting adjusts the system-wide retention floor "
+                        & "(requires log-control authority). Pause holds the table still "
+                        & "while incoming records continue accumulating.");
+            if State.Link = Denied then
+               B.Add_Badge (State.Layout, "Denied", B.Badge_Danger);
+            elsif State.Link = Unavailable then
+               B.Add_Badge (State.Layout, "Offline", B.Badge_Danger);
+            elsif not State.Position.Follow then
+               B.Add_Badge
+                 (State.Layout,
+                  (if State.New_Since_Pause > 0
+                   then "Paused (+" & Image (State.New_Since_Pause) & ")"
+                   else "Paused"),
+                  B.Badge_Danger);
+            end if;
+            if State.Lost > 0 or else State.Not_Retained > 0 then
+               B.Add_Badge
+                 (State.Layout,
+                  (if State.Lost > 0 and then State.Not_Retained > 0
+                   then Image64 (State.Lost + State.Not_Retained) & " dropped"
+                   elsif State.Lost > 0
+                   then Image64 (State.Lost) & " lost"
+                   else Image64 (State.Not_Retained) & " not retained"),
+                  B.Badge_Danger);
+            end if;
+         B.End_Box (State.Layout);
+
+         --  Quiet Status Bar with Raised Shortcut Keycaps.
+         B.Add_Status_Bar (State.Layout, STATUS_BAR_ID);
+      B.End_Box (State.Layout);
+
+      B.Arrange (State.Layout, Bounds);
+
+      --  2. Render all Boxes chrome, buttons, icons, forms, badges, and help bubbles.
       declare
-         Drawn_Rows : constant Natural :=
-           Natural'Min (Rows, (if State.Position.Count > State.Position.Top then State.Position.Count - State.Position.Top else 0));
-         Below : constant Natural := Regions.Rows.y + Drawn_Rows * ROW_HEIGHT;
+         Extras : constant BR.Render_Extras :=
+           (Icons            => Lookup_Icon'Access,
+            Badges           => null,
+            Tips             => State.Tips'Unchecked_Access,
+            Dialog           => State.Help_Dialog'Unchecked_Access,
+            Help_Art         => State.Help_Art'Unchecked_Access,
+            Full_Bounds      => Bounds,
+            Activate_Help_ID => State.Activate_Help_ID);
+         Idle_UI : CuBit.UI.State.UI_State;
       begin
-         if Below < Regions.Rows.y + Regions.Rows.h then
-            Fill_Rect (C, (Regions.Rows.x, Below, Row_Width, Regions.Rows.y + Regions.Rows.h - Below), Colors.field);
+         Current_View := State'Unchecked_Access;
+         if MD.Is_Open (State.Help_Dialog) then
+            BR.Draw (C, Idle_UI, Map, State.Layout, Colors, Bounds, Retained_Input => True, Extras => Extras);
+         else
+            BR.Draw (C, UI, Map, State.Layout, Colors, Bounds, Retained_Input => True, Extras => Extras);
          end if;
+         Current_View := null;
+         State.Activate_Help_ID := Controls.NO_CONTROL;
       end;
-      if State.Link = Denied then
-         Draw_UI_Text (With_Clip (C, Regions.Rows), Regions.Rows.x + MARGIN, Regions.Rows.y + MARGIN,
-           "Reading logs is not granted to this program. To allow it, its manifest must request " &
-           "(request-service log-observer read-write log-observer).", Colors.danger, Colors.field);
-      elsif State.Position.Count = 0 then
-         Draw_UI_Text (With_Clip (C, Regions.Rows), Regions.Rows.x + MARGIN, Regions.Rows.y + MARGIN,
-           (if State.Count = 0 then "Waiting for records from logstore..."
-            else "No records match the filters. Clear shows everything."), Colors.muted, Colors.field);
+
+      --  3. Search text edit field inside toolbar.
+      Search_Box  := B.Bounds (State.Layout, SEARCH_ID);
+      Service_Box := B.Bounds (State.Layout, SERVICE_BASE);
+      Time_Box    := B.Bounds (State.Layout, TIME_BASE);
+      Level_Box   := B.Bounds (State.Layout, LEVEL_BASE);
+      Keep_Box    := B.Bounds (State.Layout, KEEP_BASE);
+      Table_Box   := B.Bounds (State.Layout, TABLE_AREA_ID);
+      Body_Box    := B.Bounds (State.Layout, DETAIL_BODY_ID);
+      Status_Box  := B.Bounds (State.Layout, STATUS_BAR_ID);
+
+      if not Is_Empty (Search_Box) then
+         Controls.Add (Map, SEARCH_ID, Search_Box, Bounds, Pointer_Text);
+         Controls.Record_Semantic
+           (Map, SEARCH_ID, A11y.Role_Text_Field, Search_Box, "Search logs",
+            value => Query (State),
+            state => (Focused => State.Focus = Search_Focus, others => False));
+         Draw_Text_Edit_Field
+           (C, Search_Box, Colors, Query (State), Ed.Cursor (State.Search) - 1,
+            Ed.Selection_First (State.Search) - 1, Ed.Selection_Last (State.Search) - 1,
+            State.Focus = Search_Focus, Pointer_In (Search_Box),
+            placeholder => "Search logs...");
       end if;
 
-      --  The selected record in full: when, how severe, from whom, its whole
-      --  message (wrapped) and its fields.
-      Draw_Pane (C, Detail, Colors, "Selected record");
+      --  4. Live Log Table (header, scrollbar, rich severity rows, or calm empty state).
       declare
-         --  Inside the pane's frame, below its title.
-         Inner : constant Rect :=
-           (Detail.x + 2 * GAP, Detail.y + UI_Text_Height + GAP,
-            (if Detail.w > 4 * GAP then Detail.w - 4 * GAP else 0),
-            (if Detail.h > UI_Text_Height + 2 * GAP then Detail.h - UI_Text_Height - 2 * GAP else 0));
-         CW : constant Positive := Positive'Max (1, Code_Text_Width ("0"));
-         Columns : constant Positive := Positive'Max (1, Inner.w / CW);
-         Text_C : constant Canvas := With_Clip (C, Inner);
-         Line : Natural := 0;
+         Regions : constant Table_Regions := Layout_Table (Table_Box);
+         Rows : constant VP.Page_Rows :=
+           Natural'Min (VP.MAXIMUM_ROWS, Positive'Max (1, Regions.Rows.h / ROW_HEIGHT));
+         Scrolls : constant Boolean := State.Position.Count > Rows;
+         Row_Width : constant Natural :=
+           (if Scrolls and then Regions.Rows.w > SCROLLBAR_WIDTH + 1
+            then Regions.Rows.w - SCROLLBAR_WIDTH - 1
+            else Regions.Rows.w);
+         Level_Indents : constant Tables.Column_Widths :=
+           [Column_Name'Pos (Level_Column) + 1 => LEVEL_TEXT_INDENT, others => 0];
       begin
-         if State.Position.Selected in 1 .. State.Position.Count then
+         if Rows /= State.Position.Rows then
+            VP.Fit (State.Position, State.Position.Count, Rows);
+            Settle (State);
+         end if;
+
+         Draw_Table_Viewport_Frame (C, Table_Box, Colors);
+         Header
+           (C, UI, Map, COLUMNS_BASE, Regions.Header, Table_Box, Colors, State.Columns,
+            Scrollbar_Room => (if Scrolls then SCROLLBAR_WIDTH + 1 else 0));
+         if Scrolls then
             declare
-               E : constant Log_Entry := Shown_Entry (State, State.Position.Selected);
+               Value : Natural := State.Position.Top;
             begin
+               CuBit.UI.Widgets.Vertical_Scrollbar
+                 (C, UI, Map, SCROLL_ID,
+                  (Regions.Rows.x + Regions.Rows.w - SCROLLBAR_WIDTH, Regions.Rows.y,
+                   SCROLLBAR_WIDTH, Regions.Rows.h),
+                  Table_Box, Colors, 0, State.Position.Count - 1, Value, Widget,
+                  pageSize => Rows, retainedInput => True,
+                  wheelArea =>
+                    (if CB.Is_Open (State.Service) or else CB.Is_Open (State.Time)
+                       or else CB.Is_Open (State.Level) or else CB.Is_Open (State.Keep)
+                       or else MD.Is_Open (State.Help_Dialog)
+                     then (others => 0) else Regions.Rows),
+                  wheelStep => WHEEL_ROWS);
+               VP.Scroll_To (State.Position, Natural'Min (Value, VP.MAXIMUM_ROWS));
+            end;
+         end if;
+
+         for Row in 0 .. Rows - 1 loop
+            exit when State.Position.Top + Row + 1 > State.Position.Count;
+            declare
+               Index : constant Positive := State.Position.Top + Row + 1;
+               E : constant Log_Entry := Shown_Entry (State, Index);
+               Row_Box : constant Rect := (Regions.Rows.x, Regions.Rows.y + Row * ROW_HEIGHT, Row_Width, ROW_HEIGHT);
+               Selected : constant Boolean := Index = State.Position.Selected;
+               function Cell (Column : Tables.Column_Index) return String is
+                 (if E.Kind = Gap_Entry then
+                    (case Name_Of_Column (Column) is
+                        when Time_Column => Uptime (E.Time_Ms), when Message_Column => Gap_Text (E),
+                        when Node_Column | Level_Column | Source_Column => "")
+                  else
+                    (case Name_Of_Column (Column) is
+                        when Time_Column => Uptime (E.Time_Ms),
+                        when Node_Column => Node_Text (E.Node),
+                        when Level_Column => Level_Label (LR.Level (E.Item)),
+                        when Source_Column => Name_Of (State, E.Source, E.Time_Ms),
+                        when Message_Column => LR.Texts.Text (E.Item)));
+               function Ink (Column : Tables.Column_Index; Default : Color) return Color is
+                 (if Selected then Default
+                  elsif E.Kind = Gap_Entry then Level_Color (LR.Error, Colors.field)
+                  else
+                    (case Name_Of_Column (Column) is
+                        when Time_Column | Node_Column => Time_Color (Colors.field),
+                        when Level_Column => Level_Color (LR.Level (E.Item), Colors.field),
+                        when Source_Column => Source_Color (Colors.field),
+                        when Message_Column => Default));
+               procedure Draw_Accessory
+                 (Column : Tables.Column_Index; Cell_C : Canvas; Cell_Box : Rect; Sel : Boolean)
+               is
+                  pragma Unreferenced (Sel);
+                  Icon_Y : constant Natural :=
+                    Cell_Box.y + (if Cell_Box.h > LEVEL_ICON_EDGE then (Cell_Box.h - LEVEL_ICON_EDGE) / 2 else 0);
+                  Icon_R : constant Rect :=
+                    (Cell_Box.x + State.Columns.Cell_Padding, Icon_Y, LEVEL_ICON_EDGE, LEVEL_ICON_EDGE);
+               begin
+                  if Name_Of_Column (Column) /= Level_Column
+                    or else Cell_Box.w < State.Columns.Cell_Padding + LEVEL_ICON_EDGE
+                  then
+                     return;
+                  end if;
+                  if E.Kind = Gap_Entry or else LR.Level (E.Item) >= LR.Error then
+                     I.Draw_Icon (Cell_C, Icon_R, State.Small_Icons (Icon_Fault), Use_Tint => False);
+                  elsif LR.Level (E.Item) = LR.Warning then
+                     I.Draw_Icon (Cell_C, Icon_R, State.Small_Icons (Icon_Warning), Use_Tint => False);
+                  elsif LR.Level (E.Item) = LR.Information then
+                     I.Draw_Icon (Cell_C, Icon_R, State.Small_Icons (Icon_Info), Use_Tint => False);
+                  end if;
+               end Draw_Accessory;
+               procedure Draw_Row is new Tables.Draw_Columns_Row_Rich (Cell, Ink, Draw_Accessory);
+            begin
+               Controls.Add_Button (Map, ROW_FIRST + Row, Row_Box, Regions.Rows);
                if E.Kind = Gap_Entry then
-                  Draw_UI_Text_Fitted (C, Inner, Inner.x, Inner.y,
-                    (if E.Not_Retained > 0
-                     then Image64 (E.Not_Retained) & " records of " & Name_Of (State, E.Source, E.Time_Ms) &
-                          " were not retained: logstore's history for it was at its ceiling (logs.retention)." &
-                          (if E.Lost > 0 then " " else "")
-                     else "") &
-                    (if E.Lost > 0
-                     then Image64 (E.Lost) & " records were lost: this viewer fell behind logstore's queue for it."
-                     else ""),
-                    Level_Color (LR.Error, Colors.panel), Colors.panel);
-               else
-                  Draw_UI_Text_Fitted (C, Inner, Inner.x, Inner.y,
-                    Uptime (E.Time_Ms) & "   " & Level_Label (LR.Level (E.Item)) & "   " &
-                    Name_Of (State, E.Source, E.Time_Ms) & "   (pid " & Image64 (E.Source) & ", node " &
-                    Node_Text (E.Node, Short => False) & ")",
-                    Level_Color (LR.Level (E.Item), Colors.panel), Colors.panel);
+                  --  Spanning discontinuity banner: Time column on the left,
+                  --  fault icon + full gap explanation spanning the remaining
+                  --  columns so gap text never truncates at narrow widths.
                   declare
-                     Text : constant String := LR.Texts.Text (E.Item);
-                     First : Natural := Text'First;
+                     Dark_Bg : constant Boolean := Is_Dark_Theme (Colors);
+                     Row_Bg : constant Color :=
+                       (if Selected then Colors.selection
+                        elsif Pointer_In (Row_Box) then Colors.panel
+                        else Blend (Colors.danger, Colors.field, (if Dark_Bg then 26 else 16)));
+                     Row_Fg : constant Color :=
+                       (if Selected then Colors.selectionText
+                        else Level_Color (LR.Error, Row_Bg));
+                     Time_W : constant Natural :=
+                       Tables.Column_Width (State.Columns, Column_Of (Time_Column), Row_Box.w);
+                     Pad : constant Natural := State.Columns.Cell_Padding;
+                     Text_Y : constant Natural :=
+                       (if Row_Box.h > Code_Text_Height
+                        then Row_Box.y + (Row_Box.h - Code_Text_Height) / 2
+                        else Row_Box.y);
+                     Icon_Y : constant Natural :=
+                       Row_Box.y + (if Row_Box.h > LEVEL_ICON_EDGE then (Row_Box.h - LEVEL_ICON_EDGE) / 2 else 0);
+                     Span_X : constant Natural := Row_Box.x + Time_W;
+                     Span_W : constant Natural :=
+                       (if Row_Box.w > Time_W then Row_Box.w - Time_W else 0);
                   begin
-                     while First <= Text'Last and then Line < 3 loop
-                        Draw_Code_Text (Text_C, Inner.x, Inner.y + 22 + Line * ROW_HEIGHT,
-                          Text (First .. Natural'Min (Text'Last, First + Columns - 1)), Colors.text, Colors.panel);
-                        First := First + Columns;
-                        Line := Line + 1;
-                     end loop;
-                  end;
-                  declare
-                     Fields : String (1 .. 256) := [others => ' '];
-                     Length : Natural := 0;
-                     procedure Put (S : String) is
-                     begin
-                        if Length + S'Length <= Fields'Length then
-                           Fields (Length + 1 .. Length + S'Length) := S;
-                           Length := Length + S'Length;
-                        end if;
-                     end Put;
-                  begin
-                     for I in 1 .. LR.Field_Total (E.Item) loop
+                     Fill_Rect (C, Row_Box, Row_Bg);
+                     Fill_Rect (C, (Row_Box.x, Row_Box.y + Row_Box.h - 1, Row_Box.w, 1), Colors.edge);
+                     if Time_W > 2 * Pad then
+                        Draw_Code_Text_Fitted
+                          (C, (Row_Box.x + Pad, Row_Box.y + 1, Time_W - 2 * Pad,
+                               (if Row_Box.h > 2 then Row_Box.h - 2 else Row_Box.h)),
+                           Row_Box.x + Pad, Text_Y, Uptime (E.Time_Ms), Row_Fg, Row_Bg);
+                        Fill_Rect (C, (Row_Box.x + Time_W - 1, Row_Box.y, 1, Row_Box.h), Colors.edge);
+                     end if;
+                     if Span_W > Pad + LEVEL_ICON_EDGE + M.Space_S then
+                        I.Draw_Icon
+                          (With_Clip (C, (Span_X, Row_Box.y, Span_W, Row_Box.h)),
+                           (Span_X + Pad, Icon_Y, LEVEL_ICON_EDGE, LEVEL_ICON_EDGE),
+                           State.Small_Icons (Icon_Fault), Use_Tint => False);
                         declare
-                           F : constant LR.Field := LR.Field_At (E.Item, I);
+                           Msg_X : constant Natural := Span_X + Pad + LEVEL_ICON_EDGE + M.Space_S + 2;
+                           Msg_W : constant Natural :=
+                             (if Span_X + Span_W > Msg_X + Pad then Span_X + Span_W - Msg_X - Pad else 0);
                         begin
-                           Put ((if Length = 0 then "" else "  ") & LR.Texts.Name (F) & "=");
-                           case LR.Kind (F) is
-                              when LR.Signed_Integer =>
-                                 declare
-                                    V : constant String := Integer_64'Image (LR.Signed_Value (F));
-                                 begin
-                                    Put ((if V (V'First) = ' ' then V (V'First + 1 .. V'Last) else V));
-                                 end;
-                              when LR.Unsigned_Integer => Put (Image64 (LR.Value (F)));
-                              when LR.Duration_Microseconds => Put (Image64 (LR.Value (F)) & "us");
-                              when LR.Truth => Put ((if LR.Value (F) /= 0 then "true" else "false"));
-                           end case;
+                           if Msg_W > 0 then
+                              Draw_Code_Text_Fitted
+                                (C, (Msg_X, Row_Box.y + 1, Msg_W, Row_Box.h - 2),
+                                 Msg_X, Text_Y, Gap_Text (E), Row_Fg, Row_Bg);
+                           end if;
                         end;
-                     end loop;
-                     if Length > 0 then
-                        Draw_Code_Text (Text_C, Inner.x, Inner.y + 22 + Line * ROW_HEIGHT, Fields (1 .. Length),
-                                        Source_Color (Colors.panel), Colors.panel);
                      end if;
                   end;
+               else
+                  Draw_Row
+                    (C, Row_Box, Colors, State.Columns, Selected, Pointer_In (Row_Box),
+                     Table_Code_Text,
+                     Tips => State.Tips'Unchecked_Access,
+                     Column_Indents => Level_Indents);
+               end if;
+               --  A search match: a bar at its left edge, and the matched text marked in each cell.
+               if E.Hit then
+                  Fill_Rect (C, (Row_Box.x, Row_Box.y, MATCH_MARK_WIDTH, ROW_HEIGHT - 1), Colors.accent);
+                  for Column in 1 .. State.Columns.Count loop
+                     declare
+                        Text : constant String := Cell (Column);
+                        Found : constant Natural := Find (Text, Query (State));
+                        Left : constant Natural := Tables.Column_Left (State.Columns, Column, Row_Box.w);
+                        Cell_Area : constant Rect :=
+                          (Row_Box.x + Left, Row_Box.y,
+                           Tables.Column_Width (State.Columns, Column, Row_Box.w), ROW_HEIGHT);
+                        Indent : constant Natural := Level_Indents (Column);
+                        Pad : constant Natural := Natural'Min (State.Columns.Cell_Padding, Cell_Area.w / 2);
+                        Avail_W : constant Natural :=
+                          (if Cell_Area.w > 2 * Pad + Indent then Cell_Area.w - 2 * Pad - Indent else 0);
+                        Clipped : constant Canvas :=
+                          With_Clip (C, (Cell_Area.x + Pad + Indent, Cell_Area.y + 1, Avail_W, ROW_HEIGHT - 2));
+                        Back : constant Color := Match_Color (Colors.field);
+                        Kept : constant Natural := Kept_Code_Text (Text, Avail_W);
+                     begin
+                        if Found > 0 and then Found - Text'First + Query (State)'Length <= Kept then
+                           declare
+                              Matched : constant String := Text (Found .. Found + Query (State)'Length - 1);
+                              X : constant Natural :=
+                                Cell_Area.x + State.Columns.Cell_Padding + Indent
+                                + Code_Text_Width (Text (Text'First .. Found - 1));
+                           begin
+                              Fill_Rect (Clipped, (X, Row_Box.y + 1, Code_Text_Width (Matched), ROW_HEIGHT - 2), Back);
+                              Draw_Code_Text
+                                (Clipped, X,
+                                 (if ROW_HEIGHT > Code_Text_Height then Row_Box.y + (ROW_HEIGHT - Code_Text_Height) / 2
+                                  else Row_Box.y),
+                                 Matched, Colors.text, Back);
+                           end;
+                        end if;
+                     end;
+                  end loop;
                end if;
             end;
-         else
-            Draw_UI_Text (Text_C, Inner.x, Inner.y, "Select a record to see it in full.", Colors.muted, Colors.panel);
+         end loop;
+
+         declare
+            Drawn_Rows : constant Natural :=
+              Natural'Min
+                (Rows, (if State.Position.Count > State.Position.Top
+                        then State.Position.Count - State.Position.Top else 0));
+            Below : constant Natural := Regions.Rows.y + Drawn_Rows * ROW_HEIGHT;
+         begin
+            if Below < Regions.Rows.y + Regions.Rows.h then
+               Fill_Rect (C, (Regions.Rows.x, Below, Row_Width, Regions.Rows.y + Regions.Rows.h - Below), Colors.field);
+            end if;
+         end;
+
+         --  Calm centered empty / access-denied state with 32px CuBit Isometric icon.
+         if State.Link = Denied or else State.Position.Count = 0 then
+            declare
+               Empty_C : constant Canvas := With_Clip (C, Regions.Rows);
+               Hero_K : constant Hero_Icon_Kind :=
+                 (if State.Link = Denied then Hero_Fault
+                  elsif State.Count = 0 then Hero_Stream
+                  else Hero_Logs);
+               Title_S : constant String :=
+                 (if State.Link = Denied then "Log access is not granted"
+                  elsif State.Count = 0 then "Waiting for records from logstore..."
+                  else "No records match the active filters");
+               Sub_S : constant String :=
+                 (if State.Link = Denied
+                  then "Request (request-service log-observer read-write log-observer) in the manifest."
+                  elsif State.Count = 0
+                  then "Incoming records will stream here live."
+                  else "Click Clear or press Esc to show all records.");
+               Title_Ink : constant Color :=
+                 (if State.Link = Denied then Colors.danger else Colors.text);
+            begin
+               if Regions.Rows.h >= 92 then
+                  declare
+                     Block_H : constant Natural := 32 + M.Space_S + M.Line_Height + M.Space_XS + M.Line_Height;
+                     Top_Y : constant Natural :=
+                       Regions.Rows.y + (if Regions.Rows.h > Block_H then (Regions.Rows.h - Block_H) / 2 else M.Space_M);
+                     Icon_X : constant Natural :=
+                       Regions.Rows.x + (if Regions.Rows.w > 32 then (Regions.Rows.w - 32) / 2 else 0);
+                     TW : constant Natural := Emphasis_Text_Width (Title_S);
+                     SW : constant Natural := UI_Text_Width (Sub_S);
+                     TX : constant Natural :=
+                       Regions.Rows.x + (if Regions.Rows.w > TW then (Regions.Rows.w - TW) / 2 else M.Space_M);
+                     SX : constant Natural :=
+                       Regions.Rows.x + (if Regions.Rows.w > SW then (Regions.Rows.w - SW) / 2 else M.Space_M);
+                  begin
+                     I.Draw_Icon (Empty_C, (Icon_X, Top_Y, 32, 32), State.Hero_Icons (Hero_K), Use_Tint => False);
+                     Draw_Emphasis_Text_Transparent (Empty_C, TX, Top_Y + 32 + M.Space_S, Title_S, Title_Ink);
+                     Draw_UI_Text_Transparent
+                       (Empty_C, SX, Top_Y + 32 + M.Space_S + M.Line_Height + M.Space_XS, Sub_S, Colors.muted);
+                  end;
+               else
+                  I.Draw_Icon
+                    (Empty_C, (Regions.Rows.x + M.Space_M, Regions.Rows.y + M.Space_S, 24, 24),
+                     State.Hero_Icons (Hero_K), Use_Tint => False);
+                  Draw_UI_Text_Transparent
+                    (Empty_C, Regions.Rows.x + M.Space_M + 24 + M.Space_S,
+                     Regions.Rows.y + M.Space_S + 2, Title_S, Title_Ink);
+               end if;
+            end;
          end if;
       end;
 
-      --  Status: the connection, how many are shown, what was lost.
-      Draw_Status_Bar
-        (C, Status, Colors,
-         (case State.Link is
-             when Connecting => "Connecting to logstore",
-             when Connected => (if State.Position.Follow then "Live" else "Paused"),
-             when Denied => "Not granted",
-             when Unavailable => "Logstore unavailable") &
-         "  |  " & Image (State.Position.Count) & " shown of " & Image (State.Count) & Match_Note (State) &
-         (if State.Not_Retained > 0 then "  |  " & Image64 (State.Not_Retained) & " not retained" else "") &
-         (if State.Lost > 0 then "  |  " & Image64 (State.Lost) & " lost" else "") &
-         (if not State.Position.Follow and then State.New_Since_Pause > 0
-          then "  |  " & Image (State.New_Since_Pause) & " new" else "") &
-         (if State.Keep_Note_Length > 0 then "  |  " & State.Keep_Note (1 .. State.Keep_Note_Length) else ""),
-         (if State.Keep_Note_Length > 0 then ""
-          elsif Query (State)'Length > 0 then "Enter/F3 next, with Shift back"
-          else "/ search  Tab next"));
-      Draw_UI_Text
-        (C, Keep_Box.x - GAP - UI_Text_Width (KEEP_LABEL),
-         Keep_Box.y + (if CONTROL_HEIGHT > UI_Text_Height then (CONTROL_HEIGHT - UI_Text_Height) / 2 else 0),
-         KEEP_LABEL, Colors.muted, Colors.face);
+      --  5. Selected record code well (message + structured fields).
+      Draw_Wrapped_Code_Well (State, C, Body_Box, Colors, Compact => Compact_Height);
 
-      --  The combo boxes last, the open one on top.
+      --  6. Quiet Status Bar with raised shortcut keycaps and concise counts.
+      declare
+         Hints : SL.Line;
+         Lead : constant String :=
+           (if State.Notice_Len > 0 then State.Notice (1 .. State.Notice_Len)
+            elsif State.Keep_Note_Length > 0 then State.Keep_Note (1 .. State.Keep_Note_Length)
+            elsif State.Link = Connecting then "Connecting to logstore..."
+            elsif State.Link = Denied then "Log access not granted"
+            elsif State.Link = Unavailable then "Logstore unavailable"
+            else "");
+         Matches : constant String := Match_Summary (State);
+         Counts : constant String :=
+           (if State.Position.Count = State.Count
+            then Image (State.Count) & (if State.Count = 1 then " record" else " records")
+            else Image (State.Position.Count) & " of " & Image (State.Count) & " records");
+         Right : constant String :=
+           (if Matches'Length > 0 then Matches & " · " & Counts else Counts);
+      begin
+         SL.Clear (Hints);
+         if Query (State)'Length > 0 then
+            SL.Add_Hint (Hints, K."+" (K.F3), "Next match");
+            SL.Add_Hint (Hints, K."+" (K.Shift, K.F3), "Prev");
+         else
+            SL.Add_Hint (Hints, K."+" (K.Slash), "Search");
+            SL.Add_Hint (Hints, K."+" (K.Tab), "Next");
+         end if;
+         if Has_Selection then
+            SL.Add_Hint (Hints, K."+" (K.Ctrl, K.C), "Copy");
+         end if;
+         if not State.Position.Follow then
+            SL.Add_Hint (Hints, K."+" (K.End_Key), "Follow");
+         end if;
+         SL.Draw (C, Status_Box, Colors, Lead, Hints, Right);
+      end;
+
+      --  7. Combo boxes last, with the open popup on top.
       declare
          procedure Draw_Service is
          begin
             CB.Draw (C, Map, State.Service, State.Service_Model, SERVICE_BASE, Service_Box, Colors,
-                     Focused => State.Focus = Service_Focus);
+                     Focused => State.Focus = Service_Focus,
+                     Tips => State.Tips'Unchecked_Access);
+            Controls.Record_Semantic
+              (Map, SERVICE_BASE, A11y.Role_Button, Service_Box, "Service filter",
+               value => (if State.Service_Name_Length > 0
+                         then State.Service_Name (1 .. State.Service_Name_Length)
+                         else ALL_SERVICES));
          end Draw_Service;
          procedure Draw_Time is
          begin
             CB.Draw (C, Map, State.Time, State.Time_Model, TIME_BASE, Time_Box, Colors,
-                     Focused => State.Focus = Time_Focus);
+                     Focused => State.Focus = Time_Focus,
+                     Tips => State.Tips'Unchecked_Access);
+            Controls.Record_Semantic
+              (Map, TIME_BASE, A11y.Role_Button, Time_Box, "Time window",
+               value => WINDOW_CAPTION (Window (State)).all);
          end Draw_Time;
          procedure Draw_Level is
          begin
             CB.Draw (C, Map, State.Level, State.Level_Model, LEVEL_BASE, Level_Box, Colors,
-                     Focused => State.Focus = Level_Focus);
+                     Focused => State.Focus = Level_Focus,
+                     Tips => State.Tips'Unchecked_Access);
+            Controls.Record_Semantic
+              (Map, LEVEL_BASE, A11y.Role_Button, Level_Box, "Minimum level",
+               value => LEVEL_CAPTION (Floor (State)).all);
          end Draw_Level;
          procedure Draw_Keep is
          begin
             CB.Draw (C, Map, State.Keep, State.Level_Model, KEEP_BASE, Keep_Box, Colors,
-                     Focused => State.Focus = Keep_Focus, Enabled => State.Keep_Known);
+                     Focused => State.Focus = Keep_Focus, Enabled => State.Keep_Known,
+                     Tips => State.Tips'Unchecked_Access);
+            Controls.Record_Semantic
+              (Map, KEEP_BASE, A11y.Role_Button, Keep_Box, "Logstore retention level",
+               value => LEVEL_CAPTION (Kept (State)).all,
+               state => (Disabled => not State.Keep_Known, others => False));
          end Draw_Keep;
       begin
          if CB.Is_Open (State.Service) then
@@ -1581,8 +2100,52 @@ package body Log_View is
             Draw_Service; Draw_Time; Draw_Keep; Draw_Level;
          end if;
       end;
+
+      --  8. Contextual help modal or hover tooltip very last.
+      if MD.Is_Open (State.Help_Dialog) then
+         MD.Draw (C, State.Help_Dialog, Bounds, Colors, UI.pointer.x, UI.pointer.y);
+      else
+         TT.Draw (C, State.Tip, State.Tips, Bounds, Colors);
+      end if;
+
       CuBit.UI.State.Finish_Frame (UI);
    end Render;
+
+   function Next_Tooltip_Deadline (State : View_State) return Unsigned_64 is
+     (TT.Next_Deadline (State.Tip));
+
+   procedure Tick_Tooltip
+     (State : in out View_State; Now_Ms : Unsigned_64; Damage : out CuBit.UI.Rect)
+   is
+   begin
+      TT.Tick (State.Tip, State.Tips, Now_Ms, Damage);
+   end Tick_Tooltip;
+
+   procedure Handle_Tooltip_Pointer
+     (State : in out View_State; Map : Controls.Control_Map;
+      X, Y : Natural; Now_Ms : Unsigned_64; Damage : out CuBit.UI.Rect)
+   is
+   begin
+      if MD.Is_Open (State.Help_Dialog) then
+         Damage := (others => 0);
+         return;
+      end if;
+      TT.Pointer_At (State.Tip, State.Tips, Map, X, Y, Now_Ms, Damage);
+   end Handle_Tooltip_Pointer;
+
+   function Help_Dialog_Open (State : View_State) return Boolean is
+     (MD.Is_Open (State.Help_Dialog));
+
+   function Audit_Layout
+     (State             : View_State;
+      Map               : Controls.Control_Map;
+      A11y              : CuBit.UI.Accessibility.Snapshot;
+      Check_Truncations : Boolean := True) return CuBit.UI.Test_Audit.Layout_Audit_Result
+   is
+   begin
+      return CuBit.UI.Test_Audit.Audit_Layout
+        (State.Layout, Map, A11y, Check_Truncations => Check_Truncations);
+   end Audit_Layout;
 
    function Total (State : View_State) return Natural is (State.Count);
    function Shown (State : View_State) return Natural is (State.Position.Count);
@@ -1663,7 +2226,7 @@ package body Log_View is
    function Only_Matches (State : View_State) return Boolean is (State.Only);
    function Revision (State : View_State) return Unsigned_64 is (State.Revision);
    function Content_Area (Bounds : CuBit.UI.Rect) return CuBit.UI.Rect is
-      TB_H : constant Natural := Toolbar_Height_For (Bounds);
+      TB_H : constant Natural := SINGLE_TOOLBAR_HEIGHT;
    begin
       return
         (if Bounds.h > MARGIN + TB_H

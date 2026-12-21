@@ -12,9 +12,8 @@ with CuBit.Devices;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Labels;
 with CuBit.UI.Status_Lines;
+with CuBit.UI.Stock_Icons;
 with CuBit.UI.Symbols;
-with CuBit.UI.Trees;
-with CuBit.UI.Widgets;
 with CuBit.UI_Metrics;
 
 package body Devices_View is
@@ -24,6 +23,7 @@ package body Devices_View is
    package SL    renames CuBit.UI.Status_Lines;
    package M     renames CuBit.UI_Metrics;
    package I     renames CuBit.UI.Icons;
+   package Stock renames CuBit.UI.Stock_Icons;
    package TT    renames CuBit.UI.Tooltips;
    package MD    renames CuBit.UI.Message_Dialogs;
    package Codec renames CuBit.CVIF.Codec;
@@ -104,18 +104,23 @@ package body Devices_View is
       V.Initialized := True;
       TT.Clear (V.Tips);
       Codec.Inspect_Pack (CuBit.UI.Symbols.Bytes, Pack, Status);
-      Load_TB  (Icon_Refresh,  "sync");
-      Load_TB  (Icon_Copy,     "clipboard");
-      Load_Det (Icon_System,   "system");
-      Load_Det (Icon_Server,   "server");
-      Load_Det (Icon_Devices,  "devices");
-      Load_Det (Icon_Storage,  "storage");
-      Load_Det (Icon_Network,  "network");
-      Load_Det (Icon_Display,  "snmp-monitor");
-      Load_Det (Icon_Audio,    "volume");
-      Load_Det (Icon_Input,    "osk");
-      Load_Det (Icon_Security, "key");
-      Load_Det (Icon_Power,    "power");
+      Load_TB  (Icon_Refresh,     "sync");
+      Load_TB  (Icon_Copy,        "clipboard");
+      Load_Det (Icon_System,      "system");
+      Load_Det (Icon_Motherboard, "motherboard");
+      Load_Det (Icon_Cpu,         "cpu");
+      Load_Det (Icon_Memory,      "memory-dimm");
+      Load_Det (Icon_Devices,     "devices");
+      Load_Det (Icon_Nvme,        "nvme");
+      Load_Det (Icon_Ssd,         "ssd");
+      Load_Det (Icon_Network,     "ethernet");
+      Load_Det (Icon_Gpu_Card,    "gpu-card");
+      Load_Det (Icon_Audio,       "volume-high");
+      Load_Det (Icon_Usb_Port,    "usb-port");
+      Load_Det (Icon_Usb_Plug,    "usb-plug");
+      Load_Det (Icon_Mouse,       "mouse");
+      Load_Det (Icon_Security,    "key");
+      Load_Det (Icon_Power,       "power");
    end Initialize;
 
    procedure Set_Notice (V : in out View_State; Text : String) is
@@ -135,38 +140,38 @@ package body Devices_View is
    function Details_Clipboard_Text (V : View_State) return String is
      (Clipboard_Text.Image (V.Details_Text));
 
-   function Tree_Icon_For (Kind : CuBit.Devices.Device_Kind) return CuBit.UI.Trees.Tree_Item_Icon is
+   function Tree_Icon_For (Kind : CuBit.Devices.Device_Kind) return CuBit.UI.Icon_Catalogs.Icon_Ref is
    begin
       case Kind is
-         when CuBit.Devices.Storage_Controller => return CuBit.UI.Trees.Storage_Icon;
-         when CuBit.Devices.Network_Controller => return CuBit.UI.Trees.Network_Icon;
-         when CuBit.Devices.Display_Controller => return CuBit.UI.Trees.Display_Icon;
-         when CuBit.Devices.Audio_Controller   => return CuBit.UI.Trees.Audio_Icon;
-         when CuBit.Devices.USB_Controller     => return CuBit.UI.Trees.Input_Icon;
-         when CuBit.Devices.Other_Device       => return CuBit.UI.Trees.Device_Icon;
+         when CuBit.Devices.Storage_Controller => return Stock.Nvme;
+         when CuBit.Devices.Network_Controller => return Stock.Ethernet;
+         when CuBit.Devices.Display_Controller => return Stock.Gpu_Card;
+         when CuBit.Devices.Audio_Controller   => return Stock.Volume_High;
+         when CuBit.Devices.USB_Controller     => return Stock.Usb_Port;
+         when CuBit.Devices.Other_Device       => return Stock.Devices;
       end case;
    end Tree_Icon_For;
 
-   function USB_Tree_Icon_For (U : DM.USB_Device_Record) return CuBit.UI.Trees.Tree_Item_Icon is
+   function USB_Tree_Icon_For (U : DM.USB_Device_Record) return CuBit.UI.Icon_Catalogs.Icon_Ref is
    begin
       if (U.Iface_Mask and CuBit.Devices.USB_IF_STORAGE) /= 0
         or else U.Role = CuBit.Devices.USB_Role_Storage
       then
-         return CuBit.UI.Trees.Storage_Icon;
+         return Stock.Ssd;
       elsif (U.Iface_Mask and (CuBit.Devices.USB_IF_AUDIO or CuBit.Devices.USB_IF_MIDI)) /= 0
         or else U.Role = CuBit.Devices.USB_Role_Audio_MIDI
       then
-         return CuBit.UI.Trees.Audio_Icon;
+         return Stock.Volume_High;
       elsif (U.Iface_Mask and CuBit.Devices.USB_IF_HUB) /= 0
         or else U.Role = CuBit.Devices.USB_Role_Hub
       then
-         return CuBit.UI.Trees.Bus_Icon;
+         return Stock.Usb_Port;
       elsif (U.Iface_Mask and (CuBit.Devices.USB_IF_MOUSE or CuBit.Devices.USB_IF_KEYBOARD)) /= 0
         or else U.Role = CuBit.Devices.USB_Role_HID
       then
-         return CuBit.UI.Trees.Input_Icon;
+         return Stock.Mouse;
       else
-         return CuBit.UI.Trees.Device_Icon;
+         return Stock.Usb_Plug;
       end if;
    end USB_Tree_Icon_For;
 
@@ -177,11 +182,11 @@ package body Devices_View is
    begin
       if P_Idx > 0 then
          case V.Model.Devices (P_Idx).Kind is
-            when CuBit.Devices.Storage_Controller => return Icon_Storage;
+            when CuBit.Devices.Storage_Controller => return Icon_Nvme;
             when CuBit.Devices.Network_Controller => return Icon_Network;
-            when CuBit.Devices.Display_Controller => return Icon_Display;
+            when CuBit.Devices.Display_Controller => return Icon_Gpu_Card;
             when CuBit.Devices.Audio_Controller   => return Icon_Audio;
-            when CuBit.Devices.USB_Controller     => return Icon_Input;
+            when CuBit.Devices.USB_Controller     => return Icon_Usb_Port;
             when CuBit.Devices.Other_Device       => return Icon_Devices;
          end case;
       elsif U_Idx > 0 then
@@ -195,7 +200,7 @@ package body Devices_View is
             elsif (U.Iface_Mask and CuBit.Devices.USB_IF_STORAGE) /= 0
               or else U.Role = CuBit.Devices.USB_Role_Storage
             then
-               return Icon_Storage;
+               return Icon_Ssd;
             elsif (U.Iface_Mask and (CuBit.Devices.USB_IF_AUDIO or CuBit.Devices.USB_IF_MIDI)) /= 0
               or else U.Role = CuBit.Devices.USB_Role_Audio_MIDI
             then
@@ -204,8 +209,16 @@ package body Devices_View is
               or else U.Role = CuBit.Devices.USB_Role_HID_Power
             then
                return Icon_Power;
+            elsif (U.Iface_Mask and CuBit.Devices.USB_IF_HUB) /= 0
+              or else U.Role = CuBit.Devices.USB_Role_Hub
+            then
+               return Icon_Usb_Port;
+            elsif (U.Iface_Mask and (CuBit.Devices.USB_IF_MOUSE or CuBit.Devices.USB_IF_KEYBOARD)) /= 0
+              or else U.Role = CuBit.Devices.USB_Role_HID
+            then
+               return Icon_Mouse;
             else
-               return Icon_Input;
+               return Icon_Usb_Plug;
             end if;
          end;
       elsif A_Idx > 0 then
@@ -217,15 +230,21 @@ package body Devices_View is
             elsif H = "PNP0C0A" or else H = "ACPI0003" then
                return Icon_Power;
             else
-               return Icon_Server;
+               return Icon_Motherboard;
             end if;
          end;
       elsif V.Model.Selected_Node = DM.NODE_COMPUTER then
          return Icon_System;
-      elsif V.Model.Selected_Node in DM.NODE_PLATFORM | DM.NODE_CPU | DM.NODE_MEMORY | DM.NODE_ACPI_ROOT then
-         return Icon_Server;
-      elsif V.Model.Selected_Node in DM.NODE_INPUT | DM.NODE_PS2 | DM.NODE_USB_MOUSE | DM.NODE_USB_ROOT then
-         return Icon_Input;
+      elsif V.Model.Selected_Node = DM.NODE_CPU then
+         return Icon_Cpu;
+      elsif V.Model.Selected_Node = DM.NODE_MEMORY then
+         return Icon_Memory;
+      elsif V.Model.Selected_Node in DM.NODE_PLATFORM | DM.NODE_PCI | DM.NODE_ACPI_ROOT then
+         return Icon_Motherboard;
+      elsif V.Model.Selected_Node = DM.NODE_USB_ROOT then
+         return Icon_Usb_Port;
+      elsif V.Model.Selected_Node in DM.NODE_INPUT | DM.NODE_PS2 | DM.NODE_USB_MOUSE then
+         return Icon_Mouse;
       else
          return Icon_Devices;
       end if;
@@ -634,14 +653,10 @@ package body Devices_View is
       Colors : CuBit.UI.Theme)
    is
       pragma Unreferenced (Damage);
-      Tree_Content, Frame_Content : CuBit.UI.Rect;
-      Tree_Viewport, Scroll_Bounds : CuBit.UI.Rect;
-      Scroll_Res, Item_Res : CuBit.UI.Widget_Result;
-      Visible_Rows, Max_Scroll : Natural := 0;
-      Row_Ordinal : Natural := 0;
-      Drawn_Rows : Natural := 0;
+      Tree_Content : CuBit.UI.Rect;
+      Row_Ordinal  : Natural := 0;
       Ignored_Sync : Boolean;
-      Filtering : constant Boolean := V.Model.Filter_Len > 0;
+      Filtering    : constant Boolean := V.Model.Filter_Len > 0;
       Filt_Display : constant String :=
         (if V.Model.Filter_Len > 0 then DM.Filter_Text (V.Model)
          elsif V.Filter_Focused then "_"
@@ -650,25 +665,31 @@ package body Devices_View is
       procedure Item
         (Key : Natural; Label : String; Depth : Natural;
          Has_Children, Expanded : Boolean;
-         Icon : CuBit.UI.Trees.Tree_Item_Icon;
+         Icon : CuBit.UI.Icon_Catalogs.Icon_Ref;
          Last_Sibling : Boolean := False;
          Ancestors : Unsigned_64 := 0)
       is
-         Row : CuBit.UI.Rect;
       begin
          Row_Ordinal := Row_Ordinal + 1;
-         if Row_Ordinal > V.Model.Tree_Scroll and then Drawn_Rows < Visible_Rows then
-            Row := (x => Tree_Viewport.x,
-                    y => Tree_Viewport.y + Drawn_Rows * CuBit.UI.Trees.TREE_ROW_HEIGHT,
-                    w => Tree_Viewport.w,
-                    h => CuBit.UI.Trees.TREE_ROW_HEIGHT);
-            CuBit.UI.Trees.Tree_Item
-              (C, UI_St, Map, CONTROL_TREE_FIRST + Drawn_Rows,
-               Row, Row, Colors, Label, Key, V.Model.Selected_Node,
-               Depth, Expanded, Has_Children, Icon, V.Tree_Focused,
-               Last_Sibling, Ancestors, Item_Res, retainedInput => True);
-            Drawn_Rows := Drawn_Rows + 1;
-         end if;
+         CuBit.UI.Trees.Draw_Row
+           (T            => V.Tree,
+            C            => C,
+            St           => UI_St,
+            Controls     => Map,
+            Row_ID_Base  => CONTROL_TREE_FIRST,
+            Row_Ordinal  => Row_Ordinal,
+            Item_Key     => Key,
+            Label        => Label,
+            Selected_Key => V.Model.Selected_Node,
+            Depth        => Depth,
+            Expanded     => Expanded,
+            Has_Children => Has_Children,
+            Icon         => Icon,
+            Last_Sibling => Last_Sibling,
+            Ancestors    => Ancestors,
+            Colors       => Colors,
+            Tips         => V.Tips'Unchecked_Access,
+            Art          => V.Tree_Art'Unchecked_Access);
       end Item;
    begin
       if not V.Initialized then
@@ -767,48 +788,34 @@ package body Devices_View is
 
       if V.Model.Inventory_Available then
          Tree_Content := B.Bounds (V.Layout, LAYOUT_TREE_AREA);
-         CuBit.UI.Trees.View_Frame (C, Tree_Content, Colors, V.Tree_Focused, Frame_Content);
          V.Last_Tree_Bounds := Tree_Content;
-
-         if Frame_Content.w > 17 then
-            Tree_Viewport :=
-              (x => Frame_Content.x, y => Frame_Content.y,
-               w => Frame_Content.w - 16, h => Frame_Content.h);
-            Scroll_Bounds :=
-              (x => Frame_Content.x + Frame_Content.w - 14,
-               y => Frame_Content.y, w => 14, h => Frame_Content.h);
-         else
-            Tree_Viewport := Frame_Content;
-            Scroll_Bounds := (others => 0);
-         end if;
-
-         Visible_Rows := Tree_Viewport.h / CuBit.UI.Trees.TREE_ROW_HEIGHT;
          DM.Rebuild_Visible_Keys (V.Model);
-         if V.Model.Visible_Key_Count > Visible_Rows then
-            Max_Scroll := V.Model.Visible_Key_Count - Visible_Rows;
-         end if;
-         V.Model.Tree_Scroll := Natural'Min (V.Model.Tree_Scroll, Max_Scroll);
-         --  Handle scrollbar BEFORE drawing tree items (devices-hover invariant).
-         if Max_Scroll > 0 then
-            CuBit.UI.Widgets.Vertical_Scrollbar
-              (C, UI_St, Map, CONTROL_SCROLLBAR, Scroll_Bounds, Tree_Content,
-               Colors, 0, V.Model.Visible_Key_Count - 1, V.Model.Tree_Scroll, Scroll_Res,
-               pageSize => Positive'Max (1, Visible_Rows), retainedInput => True,
-               wheelArea => Tree_Content);
-         end if;
+         V.Tree.Focused := V.Tree_Focused;
+         V.Tree.Scroll := V.Model.Tree_Scroll;
+         CuBit.UI.Trees.Begin_Tree
+           (T             => V.Tree,
+            C             => C,
+            St            => UI_St,
+            Controls      => Map,
+            Bounds        => Tree_Content,
+            Colors        => Colors,
+            Total_Rows    => V.Model.Visible_Key_Count,
+            Scroll_ID     => CONTROL_SCROLLBAR,
+            Wheel_Enabled => False);
+         V.Model.Tree_Scroll := V.Tree.Scroll;
 
          Item (DM.NODE_COMPUTER, "This computer", 0, True,
                V.Model.Computer_Expanded or else Filtering,
-               CuBit.UI.Trees.Computer_Icon);
+               Stock.System);
          if V.Model.Computer_Expanded or else Filtering then
             if not Filtering then
                Item (DM.NODE_PLATFORM, "Platform", 1, True, V.Model.Platform_Expanded,
-                     CuBit.UI.Trees.Bus_Icon, Ancestors => 1);
+                     Stock.Motherboard, Ancestors => 1);
                if V.Model.Platform_Expanded then
                   Item (DM.NODE_CPU, "Processors", 2, False, False,
-                        CuBit.UI.Trees.Device_Icon, Ancestors => 3);
+                        Stock.Cpu, Ancestors => 3);
                   Item (DM.NODE_MEMORY, "Physical memory", 2, False, False,
-                        CuBit.UI.Trees.Device_Icon, True, Ancestors => 1);
+                        Stock.Memory_Dimm, True, Ancestors => 1);
                end if;
             end if;
 
@@ -825,7 +832,7 @@ package body Devices_View is
                   Item (DM.NODE_PCI,
                         "PCI Bus (" & DM.Decimal (Unsigned_64 (PCI_Hits)) & ")",
                         1, PCI_Hits > 0, V.Model.PCI_Expanded or else Filtering,
-                        CuBit.UI.Trees.Bus_Icon, Ancestors => 1);
+                        Stock.Motherboard, Ancestors => 1);
                   if V.Model.PCI_Expanded or else Filtering then
                      for Index in 1 .. V.Model.Device_Count loop
                         if DM.Matches_PCI (V.Model, Index) then
@@ -863,7 +870,7 @@ package body Devices_View is
                      Item (DM.NODE_USB_ROOT,
                            "USB Devices (" & DM.Decimal (Unsigned_64 (Disp_Cnt)) & ")",
                            1, True, V.Model.USB_Expanded or else Filtering,
-                           CuBit.UI.Trees.Input_Icon, Ancestors => 1);
+                           Stock.Usb_Port, Ancestors => 1);
                      if V.Model.USB_Expanded or else Filtering then
                         if V.Model.USB_Count > 0 then
                            for Index in 1 .. V.Model.USB_Count loop
@@ -879,7 +886,7 @@ package body Devices_View is
                            end loop;
                         elsif Has_FB then
                            Item (DM.NODE_USB_MOUSE, "USB boot mouse", 2, False, False,
-                                 CuBit.UI.Trees.Input_Icon, True, Ancestors => 1);
+                                 Stock.Mouse, True, Ancestors => 1);
                         end if;
                      end if;
                   end;
@@ -899,7 +906,7 @@ package body Devices_View is
                   Item (DM.NODE_ACPI_ROOT,
                         "ACPI Devices (" & DM.Decimal (Unsigned_64 (ACPI_Hits)) & ")",
                         1, True, V.Model.ACPI_Expanded or else Filtering,
-                        CuBit.UI.Trees.Bus_Icon, Ancestors => 1);
+                        Stock.Motherboard, Ancestors => 1);
                   if V.Model.ACPI_Expanded or else Filtering then
                      for Index in 1 .. V.Model.ACPI_Count loop
                         if DM.Matches_ACPI (V.Model, Index) then
@@ -907,7 +914,7 @@ package body Devices_View is
                            Item (DM.NODE_ACPI_FIRST + Index - 1,
                                  DM.ACPI_Tree_Label (V.Model.ACPI_Devices (Index)),
                                  2, False, False,
-                                 CuBit.UI.Trees.Device_Icon,
+                                 Stock.Devices,
                                  Last_Sibling => ACPI_Seen = ACPI_Hits,
                                  Ancestors => 1);
                         end if;
@@ -918,10 +925,10 @@ package body Devices_View is
 
             if not Filtering then
                Item (DM.NODE_INPUT, "Legacy Input", 1, True, V.Model.Input_Expanded,
-                     CuBit.UI.Trees.Input_Icon, True);
+                     Stock.Mouse, True);
                if V.Model.Input_Expanded then
                   Item (DM.NODE_PS2, "PS/2 controller", 2, False, False,
-                        CuBit.UI.Trees.Input_Icon, True);
+                        Stock.Mouse, True);
                end if;
             end if;
          end if;
@@ -1120,9 +1127,21 @@ package body Devices_View is
       Map     : in out CuBit.UI.Controls.Control_Map;
       X, Y    : Natural;
       Changed : out Boolean;
-      Action  : out Host_Action)
+      Action  : out Host_Action;
+      Now_Ms  : Unsigned_64 := 0)
    is
       Hit : constant CuBit.UI.Controls.Control_ID := CuBit.UI.Controls.Hit (Map, X, Y);
+
+      function Node_Depth (Node : Natural) return Natural is
+        (if Node = DM.NODE_COMPUTER then 0
+         elsif Node in DM.NODE_PLATFORM | DM.NODE_PCI | DM.NODE_USB_ROOT
+                       | DM.NODE_ACPI_ROOT | DM.NODE_INPUT
+         then 1
+         else 2);
+
+      function Node_Has_Children (Node : Natural) return Boolean is
+        (Node in DM.NODE_COMPUTER | DM.NODE_PLATFORM | DM.NODE_PCI
+                 | DM.NODE_USB_ROOT | DM.NODE_ACPI_ROOT | DM.NODE_INPUT);
    begin
       Changed := False;
       Action  := Action_None;
@@ -1142,6 +1161,7 @@ package body Devices_View is
       elsif Hit = CONTROL_FILTER_CLEAR and then CuBit.UI.Controls.Take_Activated (Map, Hit) then
          V.Model.Filter_Len := 0;
          V.Model.Tree_Scroll := 0;
+         V.Tree.Scroll := 0;
          DM.Rebuild_Visible_Keys (V.Model);
          Changed := True;
       elsif (Hit = CONTROL_HELP_INSPECT or else Hit = CONTROL_HELP_IRQ)
@@ -1149,23 +1169,54 @@ package body Devices_View is
       then
          V.Activate_Help_ID := Hit;
          Changed := True;
-      elsif Hit >= CONTROL_TREE_FIRST and then CuBit.UI.Controls.Take_Activated (Map, Hit) then
+      else
          declare
-            Ordinal : constant Natural := V.Model.Tree_Scroll + (Hit - CONTROL_TREE_FIRST) + 1;
+            Found   : Boolean := False;
+            Ordinal : Natural := 0;
+            Click   : CuBit.UI.Trees.Click_Action := CuBit.UI.Trees.Click_None;
+            use type CuBit.UI.Trees.Click_Action;
          begin
-            DM.Rebuild_Visible_Keys (V.Model);
-            if Ordinal <= V.Model.Visible_Key_Count then
-               if V.Model.Selected_Node /= V.Model.Visible_Keys (Ordinal) then
-                  V.Model.Detail_Scroll := 0;
-                  Clear_Notice (V);
+            CuBit.UI.Trees.Hit_Ordinal (V.Tree, Map, CONTROL_TREE_FIRST, X, Y, Found, Ordinal);
+            if Found then
+               DM.Rebuild_Visible_Keys (V.Model);
+               if Ordinal <= V.Model.Visible_Key_Count then
+                  declare
+                     Node : constant Natural := V.Model.Visible_Keys (Ordinal);
+                  begin
+                     if V.Model.Selected_Node /= Node then
+                        V.Model.Detail_Scroll := 0;
+                        Clear_Notice (V);
+                     end if;
+                     V.Model.Selected_Node := Node;
+                     CuBit.UI.Trees.Classify_Click
+                       (V.Tree, Node, Node_Depth (Node), Node_Has_Children (Node), X, Now_Ms, Click);
+                     if Click = CuBit.UI.Trees.Click_Toggled then
+                        DM.Toggle_Selected (V.Model);
+                        DM.Rebuild_Visible_Keys (V.Model);
+                     end if;
+                     Changed := True;
+                  end;
                end if;
-               V.Model.Selected_Node := V.Model.Visible_Keys (Ordinal);
-               DM.Toggle_Selected (V.Model);
-               Changed := True;
             end if;
          end;
       end if;
    end Handle_Pointer_Up;
+
+   procedure Handle_Wheel
+     (V       : in out View_State;
+      X, Y    : Natural;
+      Delta_Y : Integer;
+      Changed : out Boolean)
+   is
+   begin
+      Changed := False;
+      if MD.Is_Open (V.Help_Dialog) then
+         return;
+      end if;
+      V.Tree.Scroll := V.Model.Tree_Scroll;
+      CuBit.UI.Trees.Handle_Wheel (V.Tree, X, Y, Delta_Y, Changed);
+      V.Model.Tree_Scroll := V.Tree.Scroll;
+   end Handle_Wheel;
 
    function Next_Tooltip_Deadline (V : View_State) return Unsigned_64 is
      (TT.Next_Deadline (V.Tip));

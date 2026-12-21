@@ -60,6 +60,9 @@ package Docs_Model is
       Demo_Index     : Natural := 0;
       Status_Text    : String (1 .. 140) := [others => ' '];
       Status_Len     : Natural := 0;
+      Parse_Error    : Boolean := False;
+      Error_Text     : String (1 .. 128) := [others => ' '];
+      Error_Len      : Natural := 0;
    end record;
 
    procedure Initialize (M : in out Reader_State; Seed_Demo : Boolean := True);
@@ -90,6 +93,10 @@ package Docs_Model is
    function Search_Str (M : Reader_State) return String;
    function Status_Str (M : Reader_State) return String;
    procedure Set_Status (M : in out Reader_State; Msg : String);
+   function Error_Str (M : Reader_State) return String;
+   procedure Set_Error (M : in out Reader_State; Msg : String);
+   procedure Clear_Error (M : in out Reader_State);
+   function Current_Page_Text (M : Reader_State) return String;
    function Zoom_Pct (Z : Zoom_Mode) return Positive;
    function Zoom_Label (Z : Zoom_Mode) return String;
    function Format_Size (Bytes : Natural) return String;

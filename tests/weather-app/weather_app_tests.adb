@@ -15,6 +15,7 @@ with Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.Location;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
 with CuBit.UI.State;
 with CuBit.UI.Test_Audit;
@@ -61,43 +62,63 @@ procedure Weather_App_Tests is
        clipEnabled => False, clip => (0, 0, W, H),
        others => <>));
 
-   procedure Write_PPM (Path : String) is
+   procedure Write_PPM (Path : String; IW : Positive := W; IH : Positive := H) is
       package Byte_IO is new Ada.Direct_IO (Unsigned_8);
       F : Byte_IO.File_Type;
-      Header : constant String := "P6" & ASCII.LF & "1040 716" & ASCII.LF & "255" & ASCII.LF;
+      W_Img  : constant String := Positive'Image (IW);
+      H_Img  : constant String := Positive'Image (IH);
+      Header : constant String :=
+        "P6" & ASCII.LF
+        & W_Img (W_Img'First + 1 .. W_Img'Last) & " "
+        & H_Img (H_Img'First + 1 .. H_Img'Last) & ASCII.LF
+        & "255" & ASCII.LF;
    begin
       Byte_IO.Create (F, Byte_IO.Out_File, Path);
       for Ch of Header loop
          Byte_IO.Write (F, Unsigned_8 (Character'Pos (Ch)));
       end loop;
-      for Pix of FB loop
-         Byte_IO.Write (F, Unsigned_8 (Shift_Right (Pix, 16) and 16#FF#));
-         Byte_IO.Write (F, Unsigned_8 (Shift_Right (Pix, 8) and 16#FF#));
-         Byte_IO.Write (F, Unsigned_8 (Pix and 16#FF#));
+      for Y in 0 .. IH - 1 loop
+         for X in 0 .. IW - 1 loop
+            declare
+               Pix : constant Unsigned_32 := FB (Y * W + X);
+            begin
+               Byte_IO.Write (F, Unsigned_8 (Shift_Right (Pix, 16) and 16#FF#));
+               Byte_IO.Write (F, Unsigned_8 (Shift_Right (Pix, 8) and 16#FF#));
+               Byte_IO.Write (F, Unsigned_8 (Pix and 16#FF#));
+            end;
+         end loop;
       end loop;
       Byte_IO.Close (F);
    end Write_PPM;
 
    procedure Render_Once
-     (View  : in out V.View_State;
-      UI_St : in out CuBit.UI.State.UI_State;
-      Map   : in out CuBit.UI.Controls.Control_Map)
+     (View   : aliased in out V.View_State;
+      UI_St  : in out CuBit.UI.State.UI_State;
+      Map    : in out CuBit.UI.Controls.Control_Map;
+      Colors : CuBit.UI.Theme := CuBit.UI.CuBit_Alloy;
+      AW     : Positive := W;
+      AH     : Positive := H)
    is
-      C      : constant CuBit.UI.Canvas := Make_Canvas;
-      Bounds : constant CuBit.UI.Rect := (0, 0, W, H);
+      C      : constant CuBit.UI.Canvas :=
+        (addr => FB (0)'Address,
+         width => AW, height => AH, pitch => W * 4,
+         clipEnabled => False, clip => (0, 0, AW, AH),
+         others => <>);
+      Bounds : constant CuBit.UI.Rect := (0, 0, AW, AH);
       Act    : V.Host_Action;
    begin
       CuBit.UI.State.Begin_Frame (UI_St);
       CuBit.UI.Controls.Clear (Map);
-      V.Render (View, C, UI_St, Map, Bounds, Bounds, CuBit.UI.CuBit_Alloy, Act);
+      V.Render (View, C, UI_St, Map, Bounds, Bounds, Colors, Act);
       CuBit.UI.State.Finish_Frame (UI_St);
       pragma Unreferenced (Act);
    end Render_Once;
 
-   S    : M.Weather_State;
-   View : V.View_State;
+   S     : M.Weather_State;
+   View  : aliased V.View_State;
    UI_St : CuBit.UI.State.UI_State;
    Map   : CuBit.UI.Controls.Control_Map;
+   A11y  : aliased CuBit.UI.Accessibility.Snapshot;
 begin
    Put_Line ("=== Weather (weather.app, APP-010.3) Hosted Tests ===");
 
@@ -282,6 +303,32 @@ begin
    Render_Once (View, UI_St, Map);
    Write_PPM ("build/weather-metric.ppm");
 
+   --  Screenshot 4: Default Denver view in Dark theme (CuBit_Alloy_Dark)
+   M.Select_City (View.Model, 1);
+   V.Sync_Combo (View);
+   M.Set_Units (View.Model, M.Units_Imperial);
+   M.Set_Chart (View.Model, M.Chart_Temperature);
+   View.Model.Hovered_Hour := 0;
+   View.Scroll_Y := 0;
+   Render_Once (View, UI_St, Map, Colors => CuBit.UI.CuBit_Alloy_Dark);
+   Write_PPM ("build/weather-after-dark.ppm", W, H);
+
+   --  Screenshot 5: Narrow Light theme (720x480)
+   FB := [others => 0];
+   View.Scroll_Y := 0;
+   Render_Once (View, UI_St, Map, Colors => CuBit.UI.CuBit_Alloy, AW => 720, AH => 480);
+   Write_PPM ("build/weather-after-narrow.ppm", 720, 480);
+
+   --  Restore full 1040x716 Light frame before partial-damage test.
+   FB := [others => 0];
+   M.Select_City (View.Model, 3);
+   V.Sync_Combo (View);
+   M.Set_Units (View.Model, M.Units_Metric);
+   M.Set_Chart (View.Model, M.Chart_Temperature);
+   View.Model.Hovered_Hour := 5;
+   View.Scroll_Y := 0;
+   Render_Once (View, UI_St, Map);
+
    --  8. Partial-damage hover on Precip % tab must NOT erase top toolbar or other widgets!
    declare
       Precip_R   : constant CuBit.UI.Rect := CuBit.UI.Controls.Bounds (Map, 31);
@@ -314,47 +361,94 @@ begin
              and then not CuBit.UI.Is_Empty (CuBit.UI.Controls.Bounds (Map, 11)));
    end;
 
-   --  8b. Layer 1 viewport-matrix, non-blank Current Conditions, & truncation audit.
+   --  8b. Layer 1 viewport-matrix, non-blank Current Conditions, & full Layout_Healthy audit.
    declare
-      procedure Audit_Size (AW, AH : Positive; Tag : String; Expect_Zero_Trunc : Boolean) is
+      procedure Audit_Size
+        (AW, AH   : Positive;
+         Theme    : CuBit.UI.Theme;
+         Tag      : String;
+         Chart    : M.Chart_Mode := M.Chart_Temperature;
+         City     : M.City_Index := 1;
+         Scroll_Y : Natural := 0)
+      is
          Bounds : constant CuBit.UI.Rect := (0, 0, AW, AH);
          C      : constant CuBit.UI.Canvas :=
            (addr => FB (0)'Address, width => AW, height => AH, pitch => W * 4, others => <>);
          Act    : V.Host_Action;
          Colors : Natural;
+         Res    : CuBit.UI.Test_Audit.Layout_Audit_Result;
       begin
          FB := [others => 0];
-         M.Select_City (View.Model, 1);
+         M.Select_City (View.Model, City);
          V.Sync_Combo (View);
          M.Set_Units (View.Model, M.Units_Imperial);
-         M.Set_Chart (View.Model, M.Chart_Temperature);
+         M.Set_Chart (View.Model, Chart);
          View.Model.Hovered_Hour := 0;
+         View.Scroll_Y := Scroll_Y;
+         View.Add_Modal := False;
+         CuBit.UI.Accessibility.Reset (A11y);
+         Map.a11y := A11y'Unchecked_Access;
          CuBit.UI.Reset_Truncation_Audit (Enable => True);
          CuBit.UI.State.Begin_Frame (UI_St);
          CuBit.UI.Controls.Clear (Map);
-         V.Render (View, C, UI_St, Map, Bounds, Bounds, CuBit.UI.CuBit_Alloy, Act);
+         V.Render (View, C, UI_St, Map, Bounds, Bounds, Theme, Act);
          CuBit.UI.State.Finish_Frame (UI_St);
-         CuBit.UI.Reset_Truncation_Audit (Enable => False);
+         Res := CuBit.UI.Test_Audit.Audit_Layout (View.Layout, Map, A11y);
+         Map.a11y := null;
          pragma Unreferenced (Act);
          --  Current Conditions hero interior (catches blank icon/temp regression!).
          Colors := CuBit.UI.Test_Audit.Region_Distinct_Colors
            (FB (0)'Address, W * 4, AW, AH, (18, 92, (AW * 44) / 100, 96));
          Put_Line
            ("  [AUDIT] Weather " & Tag & ": current_conditions_colors=" & Natural'Image (Colors)
-            & " truncations=" & Natural'Image (CuBit.UI.Truncation_Count)
-            & " (" & CuBit.UI.Test_Audit.Truncation_Summary & ")");
-         Check ("Weather " & Tag & " control map healthy",
-                CuBit.UI.Test_Audit.Controls_Healthy (Map));
-         Check ("Weather " & Tag & " Current Conditions renders weather graphic & temperature (non-blank)",
-                Colors >= 10);
-         if Expect_Zero_Trunc then
-            Check ("Weather " & Tag & " has zero unexpected text truncation",
-                   CuBit.UI.Truncation_Count = 0);
+            & " layout=" & CuBit.UI.Test_Audit.Layout_Audit_Summary (Res));
+         CuBit.UI.Reset_Truncation_Audit (Enable => False);
+         Check ("Weather " & Tag & " Layout_Healthy (0 overlaps, 0 truncations, fits, a11y)",
+                CuBit.UI.Test_Audit.Healthy (Res));
+         if Scroll_Y = 0 then
+            Check ("Weather " & Tag & " Current Conditions renders weather graphic & temperature (non-blank)",
+                   Colors >= 10);
          end if;
       end Audit_Size;
    begin
-      Audit_Size (960, 640, "default 960x640", Expect_Zero_Trunc => True);
-      Audit_Size (720, 480, "min 720x480", Expect_Zero_Trunc => False);
+      Audit_Size (1040, 716, CuBit.UI.CuBit_Alloy,      "default 1040x716 Light");
+      Audit_Size (1040, 716, CuBit.UI.CuBit_Alloy_Dark, "default 1040x716 Dark");
+      Audit_Size (960,  640, CuBit.UI.CuBit_Alloy,      "default 960x640 Light");
+      Audit_Size (960,  640, CuBit.UI.CuBit_Alloy_Dark, "default 960x640 Dark");
+      Audit_Size (720,  480, CuBit.UI.CuBit_Alloy,      "narrow 720x480 Light");
+      Audit_Size (720,  480, CuBit.UI.CuBit_Alloy_Dark, "narrow 720x480 Dark");
+      Audit_Size (720,  480, CuBit.UI.CuBit_Alloy,      "narrow 720x480 Light scrolled",
+                  Scroll_Y => 400);
+      Audit_Size (960,  640, CuBit.UI.CuBit_Alloy,      "aviation 960x640 Light",
+                  Chart => M.Chart_Aviation, City => 2);
+      Audit_Size (720,  480, CuBit.UI.CuBit_Alloy_Dark, "aviation 720x480 Dark",
+                  Chart => M.Chart_Aviation, City => 2);
+
+      --  Verify Add Location modal layout & zero background overlap in Audit_Layout.
+      declare
+         Bounds : constant CuBit.UI.Rect := (0, 0, 960, 640);
+         C      : constant CuBit.UI.Canvas :=
+           (addr => FB (0)'Address, width => 960, height => 640, pitch => W * 4, others => <>);
+         Act    : V.Host_Action;
+         Res    : CuBit.UI.Test_Audit.Layout_Audit_Result;
+      begin
+         View.Add_Modal := True;
+         CuBit.UI.Accessibility.Reset (A11y);
+         Map.a11y := A11y'Unchecked_Access;
+         CuBit.UI.Reset_Truncation_Audit (Enable => True);
+         CuBit.UI.State.Begin_Frame (UI_St);
+         CuBit.UI.Controls.Clear (Map);
+         V.Render (View, C, UI_St, Map, Bounds, Bounds, CuBit.UI.CuBit_Alloy, Act);
+         CuBit.UI.State.Finish_Frame (UI_St);
+         Res := CuBit.UI.Test_Audit.Audit_Layout (View.Modal_Layout, Map, A11y);
+         Map.a11y := null;
+         View.Add_Modal := False;
+         pragma Unreferenced (Act);
+         Put_Line ("  [AUDIT] Weather Add-Location modal: layout=" & CuBit.UI.Test_Audit.Layout_Audit_Summary (Res));
+         CuBit.UI.Reset_Truncation_Audit (Enable => False);
+         Check ("Weather Add-Location modal Layout_Healthy (zero background overlap)",
+                CuBit.UI.Test_Audit.Healthy (Res));
+      end;
    end;
 
    --  9. CuBit.Location: ZIP code resolution, Geo-IP JSON parsing, Encode/Decode & Weather sync

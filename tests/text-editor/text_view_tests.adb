@@ -5,6 +5,8 @@ with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.Appearance;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
+with CuBit.UI.Test_Audit;
 with CuBit.Keys;
 with CuBit.UI.Menus;
 with Text_Commands; use Text_Commands;
@@ -27,7 +29,6 @@ with Text_Test_Support; use Text_Test_Support;
 --  screenshot set (build/screen-*.ppm; run.sh converts them to PNG).
 procedure Text_View_Tests is
    use type Text_Syntax.Language;
-   use type Text_Shell.Probe_Result;
    REPO : constant String := "/home/doc/git/cubit";
    SCRATCH : constant String := "/home/doc/cubit-build-tmp/text-editor/files";
    WIDTH : constant := 1400;
@@ -689,7 +690,7 @@ begin
    Check (Status_Message (App) = "Ctrl+S: text.save - Save (atomic replace)", "F1 then Ctrl+S: " & Status_Message (App));
 
    Section ("other languages, dark, split, minimap, wrap");
-   Open_And_Wait (REPO & "/docs/text-editor.md");
+   Open_And_Wait (REPO & "/README.md");
    Check (Text_Documents.Language (D.all) = Text_Syntax.Markdown, "markdown by extension");
    Execute_Call (App, "toggle-wrap", Ok);
    Execute_Call (App, "goto-line 220", Ok);
@@ -859,6 +860,114 @@ begin
          Frame (App, Target);
          Check (Picture = Damage_Only, "after file picker closes, damage-only frame matches full repaint");
       end;
+   end;
+
+   Section ("CuBit HIG Layout_Healthy, Isometric icons, and Context Help");
+   declare
+      package TA renames CuBit.UI.Test_Audit;
+      A11y_Tree : aliased CuBit.UI.Accessibility.Snapshot;
+      Audit_App : Shell;
+      HELP_ID : constant := 120;
+
+      procedure Audit_Case
+        (S        : in out Shell;
+         W, H     : Positive;
+         Scheme   : CuBit.Appearance.Color_Scheme;
+         Dark     : Boolean;
+         Label    : String;
+         Shot_Key : String := "")
+      is
+         Surf : constant Surface := New_Surface (W, H);
+         Full : constant CuBit.UI.Rect := Bounds (Surf);
+         Aud  : TA.Layout_Audit_Result;
+      begin
+         CuBit.UI.Set_Color_Scheme (Scheme);
+         Set_Dark (S, Dark);
+         --  Advance past transient message lifetime so rest-state chrome is quiet.
+         Set_Clock (S, Now_Us + 10_000_000);
+         declare
+            Busy, Changed : Boolean;
+         begin
+            Pump (S, 100_000, Busy, Changed);
+         end;
+         Set_Bounds (S, Full);
+         CuBit.UI.Reset_Truncation_Audit (Enable => True);
+         Attach_Accessibility (S, A11y_Tree'Unchecked_Access);
+         Render (S, Canvas (Surf), Full);
+         Aud := Audit_Layout (S, A11y_Tree);
+         Check (TA.Healthy (Aud),
+                "Layout_Healthy " & Label & " (" & TA.Layout_Audit_Summary (Aud) & ")");
+         if Screens and then Shot_Key'Length > 0 then
+            Save_PPM (Surf, "build/screen-" & Shot_Key & ".ppm");
+            Note ("screenshot " & Shot_Key);
+         end if;
+      end Audit_Case;
+   begin
+      Initialize (Audit_App, Host'Unchecked_Access, Dark => False, Edit_Bytes => 64 * 1_048_576);
+      Check (All_Icons_Loaded (Audit_App), "all cached CuBit Isometric CVIF icons loaded");
+
+      --  1. Empty state (no documents open).
+      Audit_Case (Audit_App, 900, 600, CuBit.Appearance.Alloy_Light, False,
+                  "Empty State Light 900x600", "after-empty");
+
+      --  2. Default Ada document (matching BEFORE screenshot view: text_pieces.adb line 58).
+      Open (Audit_App, SAMPLE_ADA);
+      Check (Settle (Audit_App, Target), "audit app opens sample Ada unit");
+      Execute_Call (Audit_App, "(text.goto-line 58)", Ok);
+      Check (Ok, "audit app goes to line 58");
+
+      Audit_Case (Audit_App, WIDTH, HEIGHT, CuBit.Appearance.Alloy_Light, False,
+                  "Light 1400x860 default", "after-light");
+      Audit_Case (Audit_App, WIDTH, HEIGHT, CuBit.Appearance.Alloy_Dark, True,
+                  "Dark 1400x860 default", "after-dark");
+      Audit_Case (Audit_App, 560, 520, CuBit.Appearance.Alloy_Light, False,
+                  "Light 560x520 narrow", "after-narrow");
+      Audit_Case (Audit_App, 560, 520, CuBit.Appearance.Alloy_Dark, True,
+                  "Dark 560x520 narrow");
+      Audit_Case (Audit_App, 480, 400, CuBit.Appearance.Alloy_Light, False,
+                  "Light 480x400 minimum");
+
+      --  3. Find / Replace bar + Modified badge across default & narrow sizes.
+      Handle (Audit_App, Typed (" "));
+      Handle (Audit_App, Text_Shell.Key (Key_H, Control => True));
+      Handle (Audit_App, Typed ("Piece"));
+      Check (Settle (Audit_App, Target), "audit find settles");
+      Audit_Case (Audit_App, WIDTH, HEIGHT, CuBit.Appearance.Alloy_Light, False,
+                  "Light 1400x860 Find+Replace+Modified", "after-find");
+      Audit_Case (Audit_App, 560, 520, CuBit.Appearance.Alloy_Light, False,
+                  "Light 560x520 narrow Find+Replace+Modified");
+      Audit_Case (Audit_App, 560, 520, CuBit.Appearance.Alloy_Dark, True,
+                  "Dark 560x520 narrow Find+Replace+Modified");
+      Handle (Audit_App, Text_Shell.Key (Escape));
+      Handle (Audit_App, Text_Shell.Key (Key_Z, Control => True));
+
+      --  4. Context Help (more-info) bubble opens modal, passes Layout_Healthy, Esc closes.
+      declare
+         HR : constant CuBit.UI.Rect := Layout_Bounds (Audit_App, HELP_ID);
+      begin
+         Check (not CuBit.UI.Is_Empty (HR), "context help button has valid arranged bounds");
+         Handle (Audit_App, (Kind => Pointer_Event, Action => Text_Shell.Press,
+                             X => HR.x + HR.w / 2, Y => HR.y + HR.h / 2, Time_Ms => 100_000,
+                             others => <>));
+         Handle (Audit_App, (Kind => Pointer_Event, Action => Text_Shell.Release,
+                             X => HR.x + HR.w / 2, Y => HR.y + HR.h / 2, Time_Ms => 100_050,
+                             others => <>));
+         Audit_Case (Audit_App, 900, 600, CuBit.Appearance.Alloy_Light, False,
+                     "Help Dialog Light 900x600", "after-help");
+         Check (Help_Dialog_Open (Audit_App), "clicking more-info opens contextual help modal");
+         Handle (Audit_App, Text_Shell.Key (Escape));
+         Check (not Help_Dialog_Open (Audit_App), "Esc closes contextual help modal");
+      end;
+
+      --  5. Split View resizable sash audit.
+      Execute_Call (Audit_App, "split", Ok);
+      Audit_Case (Audit_App, WIDTH, HEIGHT, CuBit.Appearance.Alloy_Dark, True,
+                  "Dark 1400x860 Split View");
+      Audit_Case (Audit_App, 560, 520, CuBit.Appearance.Alloy_Light, False,
+                  "Light 560x520 Split View");
+
+      Attach_Accessibility (Audit_App, null);
+      CuBit.UI.Reset_Truncation_Audit (Enable => False);
    end;
 
    Summary;

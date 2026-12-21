@@ -35,7 +35,9 @@ with CuBit.UI.App;
 with CuBit.UI.Controls;
 with CuBit.UI.File_Browser;
 with CuBit.UI.Input;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
+with CuBit.UI.Tooltips;
 with CuBit.Video;
 with Video_CCL;
 with Video_Model;
@@ -48,6 +50,8 @@ procedure Main is
    package VM   renames Video_Model;
    package VV   renames Video_View;
    package FB   renames CuBit.UI.File_Browser;
+   package MD   renames CuBit.UI.Message_Dialogs;
+   package TT   renames CuBit.UI.Tooltips;
    package H    renames CuBit.Handles;
    package HIPC renames CuBit.Handles.IPC;
    package MO   renames CuBit.Handles.Memory_Objects;
@@ -70,7 +74,7 @@ procedure Main is
    Win      : CuBit.UI.App.Window;
    UI_St    : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
-   View     : VV.View_State;
+   View     : aliased VV.View_State;
 
    Playback_Outlet : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
    Pending_Action  : VV.Host_Action := VV.Action_None;
@@ -181,9 +185,13 @@ procedure Main is
       Changed : Boolean := False;
       Handled : Boolean := False;
       Act     : VV.Host_Action := VV.Action_None;
+      Tip_Dmg : CuBit.UI.Rect;
    begin
       if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
          Running := False;
+         return;
+      elsif Event.kind = CuBit.UI.App.INPUT_CONFIGURE then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
          return;
       end if;
 
@@ -196,11 +204,50 @@ procedure Main is
          return;
       end if;
 
+      if MD.Is_Open (View.Help_Dialog) then
+         declare
+            Ans : MD.Answer;
+            pragma Unreferenced (Ans);
+         begin
+            if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+               MD.Handle_Key (View.Help_Dialog, CuBit.UI.Input.Chord_Of (Event), Ans);
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            elsif Event.kind = CuBit.UI.App.INPUT_POINTER_DOWN then
+               MD.Handle_Pointer
+                 (View.Help_Dialog, CuBit.UI.Controls.Pointer_Press,
+                  CuBit.UI.Input.Pointer_X (Event), CuBit.UI.Input.Pointer_Y (Event), Ans);
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            elsif Event.kind = CuBit.UI.App.INPUT_POINTER_UP then
+               MD.Handle_Pointer
+                 (View.Help_Dialog, CuBit.UI.Controls.Pointer_Release,
+                  CuBit.UI.Input.Pointer_X (Event), CuBit.UI.Input.Pointer_Y (Event), Ans);
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            elsif Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
+               MD.Handle_Pointer
+                 (View.Help_Dialog, CuBit.UI.Controls.Pointer_Move,
+                  CuBit.UI.Input.Pointer_X (Event), CuBit.UI.Input.Pointer_Y (Event), Ans);
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            end if;
+         end;
+         return;
+      end if;
+
       if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+         VV.Dismiss_Tooltip (View, Tip_Dmg);
          declare
             Ch : constant CuBit.Keys.Chord := CuBit.UI.Input.Chord_Of (Event);
          begin
             VV.Handle_Key (View, Ch.Pressed, Ch.Modifiers, Handled, Act);
+            if Handled then Changed := True; end if;
+         end;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
+         VV.Dismiss_Tooltip (View, Tip_Dmg);
+         declare
+            X : constant Natural := CuBit.UI.Input.Pointer_X (Event);
+            Y : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
+            D : constant Integer := CuBit.UI.App.Pointer_Wheel_Delta (Event);
+         begin
+            VV.Handle_Wheel (View, X, Y, D, Handled, Act);
             if Handled then Changed := True; end if;
          end;
       elsif Event.kind in CuBit.UI.App.INPUT_POINTER_MOVE
@@ -218,6 +265,15 @@ procedure Main is
                   when CuBit.UI.App.INPUT_POINTER_UP   => CuBit.UI.Controls.Pointer_Release,
                   when others                          => CuBit.UI.Controls.Pointer_Move);
          begin
+            if Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
+               TT.Pointer_At
+                 (View.Tip, View.Tips, Controls, X, Y, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+               if not CuBit.UI.Is_Empty (Tip_Dmg) then
+                  Changed := True;
+               end if;
+            else
+               VV.Dismiss_Tooltip (View, Tip_Dmg);
+            end if;
             VV.Handle_Pointer (View, Controls, Hit, PA, X, Y, Handled, Act);
             if Handled then Changed := True; end if;
          end;
@@ -249,14 +305,22 @@ procedure Main is
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
-      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Now      : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Tip_Due  : constant Unsigned_64 := VV.Next_Tooltip_Deadline (View);
+      Play_Due : Unsigned_64 := 0;
    begin
       if Pending_Action /= VV.Action_None then
          return 1;
-      elsif View.Model.Playing and then View.Model.CBV_Len > 0 then
-         return (if Last_Tick_Ms = 0 then Now + 33 else Last_Tick_Ms + 33);
+      end if;
+      if View.Model.Playing and then View.Model.CBV_Len > 0 then
+         Play_Due := (if Last_Tick_Ms = 0 then Now + 33 else Last_Tick_Ms + 33);
+      end if;
+      if Play_Due = 0 then
+         return Tip_Due;
+      elsif Tip_Due = 0 then
+         return Play_Due;
       else
-         return 0;  -- 0% idle CPU when paused or empty!
+         return Unsigned_64'Min (Play_Due, Tip_Due);
       end if;
    end Next_Deadline;
 
@@ -265,9 +329,14 @@ procedure Main is
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
-      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-      Dt  : Positive := 33;
+      Now     : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Dt      : Positive := 33;
+      Tip_Dmg : CuBit.UI.Rect;
    begin
+      VV.Tick_Tooltip (View, Now, Tip_Dmg);
+      if not CuBit.UI.Is_Empty (Tip_Dmg) then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      end if;
       if Pending_Action = VV.Action_Close then
          Pending_Action := VV.Action_None;
          Running := False;

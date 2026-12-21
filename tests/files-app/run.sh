@@ -12,9 +12,9 @@ root="$(cd "$here/../.." && pwd)"
 mkdir -p "$here/build/source" "${FILES_SCRATCH:=/home/doc/cubit-build-tmp/files-scratch}"
 # Runtime specs the shared units name (read-only copies; never rebuilt there).
 for unit in cubit.ads cubit-filesystems.ads cubit-filesystems.adb cubit-directory_paths.ads \
-            cubit-directory_paths.adb cubit-memory_grants.ads cubit-memory_grants.adb \
+            cubit-directory_paths.adb cubit-memory_loans.ads cubit-memory_loans.adb \
             cubit-messages.ads cubit-messages.adb cubit-process_ids.ads cubit-process_ids.adb \
-            cubit-grant_references.ads cubit-kernel_abi.ads cubit-filesystem_queues.ads \
+            cubit-kernel_abi.ads cubit-filesystem_queues.ads \
             cubit-submission_queues.ads cubit-submission_queues.adb cubit-slot_rings.ads \
             cubit-slot_rings.adb cubit-channel_rings.ads cubit-channel_rings.adb \
             cubit-channel_contracts.ads cubit-channel_contracts.adb cubit-protocols.ads \
@@ -24,13 +24,19 @@ for unit in cubit.ads cubit-filesystems.ads cubit-filesystems.adb cubit-director
             cubit-file_access.ads cubit-file_access.adb \
             cubit-filesystem_places.ads cubit-filesystem_places.adb \
             cubit-published_clock.ads cubit-published_clock.adb cubit-kernel_calls.ads \
-            cubit-kernel_calls.adb cubit-handles.ads cubit-handles-grants.ads cubit-handles-grants.adb \
+            cubit-kernel_calls.adb cubit-handles.ads cubit-handles-memory_objects.ads cubit-handles-memory_objects.adb \
+            cubit-handles-notifications.ads cubit-handles-notifications.adb \
+            cubit-bootstrap_client.ads \
+            cubit-futex_locks.ads cubit-futex_locks.adb \
+            cubit-deadlines.ads cubit-atomics.ads cubit-atomics.adb \
+            cubit-startup_state.ads cubit-startup_state.adb cubit-launch_handles.ads cubit-child_exits.ads \
             cubit-handles-control.ads cubit-handles-control.adb cubit-handles-devices.ads \
             cubit-handles-devices.adb cubit-handles-ipc.ads cubit-handles-ipc.adb \
             cubit-handles-kernel.ads cubit-handles-kernel.adb cubit-system_facts.ads \
             cubit-system_facts.adb cubit-startup_tables.ads cubit-startup_tables.adb \
             cubit-call_census.ads cubit-call_census.adb cubit-channel_bells.ads cubit-channel_bells.adb \
             cubit-readiness.ads cubit-readiness.adb cubit-waits.ads cubit-waits.adb \
+            cubit-locale.ads cubit-locale.adb \
             cubit-monotonic.ads cubit-monotonic.adb; do
   cmp -s "$root/userspace/runtime/gnat/$unit" "$here/build/source/$unit" ||
     cp "$root/userspace/runtime/gnat/$unit" "$here/build/source/"
@@ -39,6 +45,9 @@ done
 for unit in capabilities/capability_abi.ads capabilities/capability_abi.adb boot/boot_timeline_layout.ads \
             launch/process_layout.ads publications/system_publications.ads publications/readiness_publication.ads \
             capabilities/channel_wake_abi.ads launch/dma_allocation_abi.ads \
+            capabilities/bootstrap_abi.ads interrupts/interrupt_binding_abi.ads capabilities/process_event_abi.ads \
+            capabilities/endpoint_abi.ads capabilities/memory_object_abi.ads \
+            capabilities/domain_identities.ads capabilities/domain_identities.adb \
             capabilities/process_list_abi.ads capabilities/notification_abi.ads; do
   cmp -s "$root/shared/$unit" "$here/build/source/$(basename "$unit")" || cp "$root/shared/$unit" "$here/build/source/"
 done

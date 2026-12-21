@@ -272,13 +272,16 @@ package body Settings_View is
 
          Load_Action_Symbol (Icon_Refresh, "sync");
          Load_Action_Symbol (Icon_Backup, "backup");
+         Load_Action_Symbol (Icon_Prune, "prune");
          Load_Action_Symbol (Icon_Reconnect, "reconnect");
          Load_Action_Symbol (Icon_Preview_Saver, "light");
          Load_Action_Symbol (Icon_Blank_Screen, "plug");
-         Load_Action_Symbol (Icon_GeoIP, "network");
+         Load_Action_Symbol (Icon_GeoIP, "globe");
          Load_Action_Symbol (Icon_Online, "online");
          Load_Action_Symbol (Icon_Offline, "offline");
          Load_Action_Symbol (Icon_Metrics, "metrics");
+         Load_Action_Symbol (Icon_Star_On, "star-on");
+         Load_Action_Symbol (Icon_Star_Off, "star-off");
          declare
             Found : Boolean := False;
             St    : Codec.Decode_Status;
@@ -1251,7 +1254,8 @@ package body Settings_View is
             if V.Model.Snap_Control then
                BR.Add_Icon_Button (T, "Record Now", ID_SNAP_RECORD,
                                    Icon_Slot => Action_Slot (Icon_Backup), Icon_Size => 16);
-               B.Add_Button (T, "Prune Old", ID_SNAP_GC);
+               BR.Add_Icon_Button (T, "Prune Old", ID_SNAP_GC,
+                                   Icon_Slot => Action_Slot (Icon_Prune), Icon_Size => 16);
             end if;
             B.Add_Context_Help
               (T, ID_HELP_SNAPSHOTS,
@@ -2120,70 +2124,19 @@ package body Settings_View is
    end Paint_Region_Blocks;
 
    procedure Draw_Star_Glyph
-     (C       : CuBit.UI.Canvas;
+     (V       : in out View_State;
+      C       : CuBit.UI.Canvas;
       Cell    : CuBit.UI.Rect;
-      Starred : Boolean;
-      Hovered : Boolean;
-      On_Sel  : Boolean;
-      Colors  : CuBit.UI.Theme)
+      Starred : Boolean)
    is
-      type Star_Row_Str is new String (1 .. 13);
-      type Star_Mask_Array is array (0 .. 12) of Star_Row_Str;
-      Mask : constant Star_Mask_Array :=
-        [0  => "......X......",
-         1  => ".....XXX.....",
-         2  => ".....XXX.....",
-         3  => "....XXXXX....",
-         4  => "XXXXXXXXXXXXX",
-         5  => ".XXXXXXXXXXX.",
-         6  => "..XXXXXXXXX..",
-         7  => "...XXXXXXX...",
-         8  => "...XXXXXXX...",
-         9  => "..XXXX.XXXX..",
-         10 => "..XXX...XXX..",
-         11 => ".XX.......XX.",
-         12 => ".X.........X."];
-
-      function Filled (X, Y : Integer) return Boolean is
-        (X in 0 .. 12 and then Y in 0 .. 12 and then Mask (Y) (X + 1) = 'X');
-
-      OX : constant Natural := Cell.x + (if Cell.w > 13 then (Cell.w - 13) / 2 else 0);
-      OY : constant Natural := Cell.y + (if Cell.h > 13 then (Cell.h - 13) / 2 else 0);
-      Is_Dark : constant Boolean := Is_Dark_Theme (Colors);
-
-      Border_Col : constant CuBit.UI.Color :=
-        (if Starred then (if Is_Dark then 16#B87A08# else 16#9A6500#)
-         elsif Hovered then (if On_Sel then 16#FFE38A# else 16#C28F1A#)
-         elsif On_Sel then 16#9AC2D1#
-         elsif Is_Dark then 16#5E6B7B#
-         else 16#A0ACB8#);
-      Fill_Top   : constant CuBit.UI.Color :=
-        (if Starred then 16#FFD24D#
-         elsif Hovered then (if Is_Dark then 16#4B4330# else 16#F5E7BC#)
-         elsif On_Sel then Colors.selection
-         elsif Is_Dark then 16#2A323C#
-         else 16#E4E9EF#);
-      Fill_Bot   : constant CuBit.UI.Color :=
-        (if Starred then 16#E6A212#
-         else Fill_Top);
+      Edge : constant Positive := 16;
+      OX   : constant Natural := Cell.x + (if Cell.w > Edge then (Cell.w - Edge) / 2 else 0);
+      OY   : constant Natural := Cell.y + (if Cell.h > Edge then (Cell.h - Edge) / 2 else 0);
+      Slot : constant Action_Icon_Kind := (if Starred then Icon_Star_On else Icon_Star_Off);
    begin
-      for Y in 0 .. 12 loop
-         for X in 0 .. 12 loop
-            if Filled (X, Y) then
-               declare
-                  Is_Edge : constant Boolean :=
-                    not Filled (X - 1, Y) or else not Filled (X + 1, Y)
-                    or else not Filled (X, Y - 1) or else not Filled (X, Y + 1);
-                  Col     : constant CuBit.UI.Color :=
-                    (if Is_Edge then Border_Col
-                     elsif Y <= 5 then Fill_Top
-                     else Fill_Bot);
-               begin
-                  CuBit.UI.Fill_Rect (C, (OX + X, OY + Y, 1, 1), Col);
-               end;
-            end if;
-         end loop;
-      end loop;
+      if I.Is_Loaded (V.Action_Icons (Slot)) then
+         I.Draw_Icon (C, (OX, OY, Edge, Edge), V.Action_Icons (Slot), Use_Tint => False);
+      end if;
    end Draw_Star_Glyph;
 
    procedure Paint_System_Blocks
@@ -2270,12 +2223,7 @@ package body Settings_View is
                         (if Is_Sel then Colors.selection
                          elsif Star_Res.hot then Colors.panel
                          else Colors.field));
-                     Draw_Star_Glyph
-                       (Block_C, Star_R,
-                        Starred => Row.Starred,
-                        Hovered => Star_Res.hot,
-                        On_Sel  => Is_Sel,
-                        Colors  => Colors);
+                     Draw_Star_Glyph (V, Block_C, Star_R, Starred => Row.Starred);
                   end;
                end if;
                if not CuBit.UI.Is_Empty (Vis_Lbl) and then Label_W > 0 then

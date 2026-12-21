@@ -6,21 +6,25 @@
 --  @summary
 --  Hosted regression tests for CuBit.UI.Calendar_Grids + Calendar (APP-010.4):
 --  civil date math, recurrence expansion, RFC 5545 .ics round-trip, live
---  weather.app + notes.app CCL wire ingestion, CCL RPC, frame latency, and
---  real CuBit.UI Alloy PNG screenshots (Month, Week, Agenda).
+--  weather.app + notes.app CCL wire ingestion, CCL RPC, HIG Layout_Healthy
+--  audits across Light/Dark and default/narrow sizes + modal, frame latency,
+--  and real CuBit.UI Alloy PNG screenshots.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Calendar;
-with Ada.Direct_IO;
+with Ada.Streams.Stream_IO;
 with Ada.Strings.Fixed;
 with Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.Keys;
 with CuBit.Location;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Calendar_Grids;
 with CuBit.UI.Controls;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
 with Calendar_CCL;
 with Calendar_Model;
 with Calendar_View;
@@ -29,8 +33,11 @@ procedure Calendar_App_Tests is
    package CG renames CuBit.UI.Calendar_Grids;
    package M  renames Calendar_Model;
    package V  renames Calendar_View;
+   package UI renames CuBit.UI;
+   package TA renames CuBit.UI.Test_Audit;
    use Ada.Text_IO;
-   use type CG.Calendar_Date, M.View_Mode, M.Weather_Icon_Kind, M.Holiday_Region;
+   use type Ada.Streams.Stream_Element_Offset, CG.Calendar_Date, M.View_Mode,
+            M.Weather_Icon_Kind, M.Holiday_Region;
 
    Passed : Natural := 0;
    Failed : Natural := 0;
@@ -51,54 +58,123 @@ procedure Calendar_App_Tests is
       return Ada.Strings.Fixed.Index (Haystack, Needle) > 0;
    end Contains;
 
-   W : constant Positive := 1160;
-   H : constant Positive := 720;
-   type Pixel_Array is array (0 .. W * H - 1) of aliased Unsigned_32;
-   FB : aliased Pixel_Array := [others => 0];
+   W        : constant Positive := 1160;
+   H        : constant Positive := 720;
+   NARROW_W : constant Positive := 740;
+   NARROW_H : constant Positive := 480;
 
-   function Make_Canvas return CuBit.UI.Canvas is
+   type Pixel_Array is array (Natural range <>) of aliased Unsigned_32;
+   type Pixel_Array_Access is access Pixel_Array;
+
+   FB : aliased Pixel_Array (0 .. W * H - 1) := [others => 0];
+
+   function Make_Canvas return UI.Canvas is
      ((addr => FB (0)'Address,
        width => W, height => H, pitch => W * 4,
        clipEnabled => False, clip => (0, 0, W, H),
        others => <>));
 
-   procedure Write_PPM (Path : String) is
-      package Byte_IO is new Ada.Direct_IO (Unsigned_8);
-      F : Byte_IO.File_Type;
-      Header : constant String := "P6" & ASCII.LF & "1160 720" & ASCII.LF & "255" & ASCII.LF;
+   procedure Write_PPM (Path : String; Buf : Pixel_Array; Img_W, Img_H : Positive) is
+      package SIO renames Ada.Streams.Stream_IO;
+      F      : SIO.File_Type;
+      W_Img  : constant String := Positive'Image (Img_W);
+      H_Img  : constant String := Positive'Image (Img_H);
+      Header : constant String :=
+        "P6" & ASCII.LF
+        & W_Img (W_Img'First + 1 .. W_Img'Last) & " "
+        & H_Img (H_Img'First + 1 .. H_Img'Last) & ASCII.LF
+        & "255" & ASCII.LF;
+      Row    : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (Img_W * 3));
    begin
-      Byte_IO.Create (F, Byte_IO.Out_File, Path);
+      SIO.Create (F, SIO.Out_File, Path);
       for Ch of Header loop
-         Byte_IO.Write (F, Unsigned_8 (Character'Pos (Ch)));
+         Ada.Streams.Stream_Element_Array'Write
+           (SIO.Stream (F), [1 => Ada.Streams.Stream_Element (Character'Pos (Ch))]);
       end loop;
-      for Pix of FB loop
-         Byte_IO.Write (F, Unsigned_8 (Shift_Right (Pix, 16) and 16#FF#));
-         Byte_IO.Write (F, Unsigned_8 (Shift_Right (Pix, 8) and 16#FF#));
-         Byte_IO.Write (F, Unsigned_8 (Pix and 16#FF#));
+      for Y in 0 .. Img_H - 1 loop
+         for X in 0 .. Img_W - 1 loop
+            declare
+               Pix  : constant Unsigned_32 := Buf (Y * Img_W + X);
+               Base : constant Ada.Streams.Stream_Element_Offset :=
+                 Ada.Streams.Stream_Element_Offset (X * 3);
+            begin
+               Row (Base + 1) := Ada.Streams.Stream_Element (Shift_Right (Pix, 16) and 16#FF#);
+               Row (Base + 2) := Ada.Streams.Stream_Element (Shift_Right (Pix, 8) and 16#FF#);
+               Row (Base + 3) := Ada.Streams.Stream_Element (Pix and 16#FF#);
+            end;
+         end loop;
+         Ada.Streams.Stream_Element_Array'Write (SIO.Stream (F), Row);
       end loop;
-      Byte_IO.Close (F);
+      SIO.Close (F);
    end Write_PPM;
 
    procedure Render_Once
-     (View  : in out V.View_State;
-      UI_St : in out CuBit.UI.State.UI_State;
-      Map   : in out CuBit.UI.Controls.Control_Map)
+     (View  : aliased in out V.View_State;
+      UI_St : in out UI.State.UI_State;
+      Map   : in out UI.Controls.Control_Map)
    is
-      C      : constant CuBit.UI.Canvas := Make_Canvas;
-      Bounds : constant CuBit.UI.Rect := (0, 0, W, H);
+      C      : constant UI.Canvas := Make_Canvas;
+      Bounds : constant UI.Rect := (0, 0, W, H);
       Act    : V.Host_Action;
    begin
-      CuBit.UI.State.Begin_Frame (UI_St);
-      CuBit.UI.Controls.Clear (Map);
-      V.Render (View, C, UI_St, Map, Bounds, Bounds, CuBit.UI.CuBit_Alloy, Act);
-      CuBit.UI.State.Finish_Frame (UI_St);
+      UI.State.Begin_Frame (UI_St);
+      UI.Controls.Clear (Map);
+      V.Render (View, C, UI_St, Map, Bounds, Bounds, UI.CuBit_Alloy, Act);
+      UI.State.Finish_Frame (UI_St);
       pragma Unreferenced (Act);
    end Render_Once;
 
-   S     : M.Calendar_State;
-   View  : V.View_State;
-   UI_St : CuBit.UI.State.UI_State;
-   Map   : CuBit.UI.Controls.Control_Map;
+   procedure Audit_And_Capture
+     (View      : aliased in out V.View_State;
+      Img_W     : Positive;
+      Img_H     : Positive;
+      Theme     : UI.Theme;
+      Label     : String;
+      PPM_Path  : String := "";
+      Use_Modal : Boolean := False)
+   is
+      Buf   : constant Pixel_Array_Access := new Pixel_Array (0 .. Img_W * Img_H - 1);
+      C     : constant UI.Canvas :=
+        (addr => Buf.all (0)'Address, width => Img_W, height => Img_H, pitch => Img_W * 4,
+         clipEnabled => False, clip => (0, 0, Img_W, Img_H), others => <>);
+      R     : constant UI.Rect := (0, 0, Img_W, Img_H);
+      A_UI  : UI.State.UI_State;
+      A_Map : UI.Controls.Control_Map;
+      Tree  : aliased UI.Accessibility.Snapshot;
+      Act   : V.Host_Action;
+      Aud   : TA.Layout_Audit_Result;
+   begin
+      Buf.all := [others => 16#FF00_0000#];
+      View.Split_Sized := False;
+      View.Inspector_Scroll := 0;
+      UI.Accessibility.Reset (Tree);
+      UI.Controls.Attach_Accessibility (A_Map, Tree'Unchecked_Access);
+      UI.Reset_Truncation_Audit (Enable => True);
+      UI.State.Begin_Frame (A_UI);
+      V.Render (View, C, A_UI, A_Map, R, R, Theme, Act);
+      UI.State.Finish_Frame (A_UI);
+      pragma Unreferenced (Act);
+      if Use_Modal then
+         Aud := TA.Audit_Layout (View.Modal_Tree, A_Map, Tree);
+      else
+         Aud := TA.Audit_Layout (View.Layout, A_Map, Tree);
+      end if;
+      declare
+         Summary : constant String := TA.Layout_Audit_Summary (Aud);
+      begin
+         UI.Reset_Truncation_Audit (Enable => False);
+         Check ("Layout_Healthy " & Label & " (" & Summary & ")", TA.Healthy (Aud));
+      end;
+      if PPM_Path'Length > 0 then
+         Write_PPM (PPM_Path, Buf.all, Img_W, Img_H);
+      end if;
+   end Audit_And_Capture;
+
+   S      : M.Calendar_State;
+   View   : aliased V.View_State;
+   Seeded : aliased V.View_State;
+   UI_St  : UI.State.UI_State;
+   Map    : UI.Controls.Control_Map;
 begin
    Put_Line ("=== Calendar (calendar.app, APP-010.4) & CuBit.UI.Calendar_Grids Tests ===");
 
@@ -127,7 +203,7 @@ begin
       Sel : CG.Calendar_Date := (2026, 12, 16);
       Chg : Boolean;
    begin
-      CG.Draw_Compact (Make_Canvas, Map, 99, (20, 20, 240, 200), CuBit.UI.CuBit_Alloy,
+      CG.Draw_Compact (Make_Canvas, Map, 99, (20, 20, 240, 200), UI.CuBit_Alloy,
                        2026, 12, (2026, 12, 16), Sel, False, Sel, True, L);
       CG.Hit_Test (L, L.Grid_Rect.x + L.Cell_W * 3 + 5, L.Grid_Rect.y + L.Cell_H * 2 + 5, Hit, Vld);
       Check ("Calendar_Grids compact draw & Hit_Test -> 2026-12-16",
@@ -149,20 +225,17 @@ begin
       Check ("Clean default populates Home Locale (US) holidays (Thanksgiving 2026-11-26, 0 fake events)",
              S.Event_Count = 11 and then S.Forecast_Count = 0 and then S.Todo_Count = 0
              and then Cnt = 1 and then S.Events (Matches (1)).Title (1 .. 16) = "Thanksgiving Day");
-      --  Traveling to Tokyo updates travel city/weather ONLY — US holidays remain intact!
       CuBit.Location.Resolve_Query ("Tokyo", Loc, OK);
       M.Apply_System_Location (S, Loc, Chg);
       M.Events_For_Date (S, (2026, 11, 26), Matches, Cnt);
       Check ("Traveling to Tokyo updates weather header without overwriting Home Locale holidays",
              OK and then Chg and then S.ICAO = "RJTT"
              and then S.Holidays_Region = M.Region_US and then Cnt = 1);
-      --  Changing Home Locale (system.locale) to en-GB switches holidays to UK Bank Holidays
       M.Apply_Home_Locale (S, "en-GB", Chg);
       M.Events_For_Date (S, (2026, 12, 26), Matches, Cnt);
       Check ("Changing Home Locale to en-GB loads UK Bank Holidays (Boxing Day Dec 26)",
              Chg and then S.Holidays_Region = M.Region_UK
              and then Cnt = 1 and then S.Events (Matches (1)).Title (1 .. 10) = "Boxing Day");
-      --  Explicit Holiday dropdown override (Japan, then Off, then Auto)
       M.Set_Holiday_Pref (S, M.Pref_JP, Chg);
       M.Events_For_Date (S, (2026, 5, 5), Matches, Cnt);
       Check ("Holiday dropdown override -> Japan loads Japan public holidays (Children's Day May 5)",
@@ -186,11 +259,9 @@ begin
       Matches : M.Slot_List;
       Cnt     : Natural;
    begin
-      --  Kernel Sync starts Thu Dec 17 with Recur_Weekly -> occurs on Thu Dec 24!
       M.Events_For_Date (S, (2026, 12, 24), Matches, Cnt);
       Check ("Weekly recurrence expands Kernel Sync onto Thu Dec 24",
              Cnt = 1 and then S.Events (Matches (1)).Title (1 .. 11) = "Kernel Sync");
-      --  Navigating to 2027 automatically populates 2027 Christmas Day!
       M.Select_Date (S, (2027, 12, 25));
       M.Events_For_Date (S, (2027, 12, 25), Matches, Cnt);
       Check ("Navigating to 2027 auto-populates 2027 holidays (Christmas Day)", Cnt = 1);
@@ -216,7 +287,7 @@ begin
 
    --  5. Live wire-format notes.app ingestion (including friendly "today"/"tomorrow")
    declare
-      Got : Natural;
+      Got     : Natural;
       T_Slots : M.Slot_List;
       T_Cnt   : Natural;
    begin
@@ -256,7 +327,7 @@ begin
 
    --  7. CCL RPC operations & Reminders outlet
    declare
-      Res : Calendar_CCL.RPC_Result;
+      Res     : Calendar_CCL.RPC_Result;
       Rem_Buf : String (1 .. 2048);
       Rem_Len : Natural;
    begin
@@ -279,7 +350,7 @@ begin
 
    --  7b. Unified system.location sync into Calendar weather header
    declare
-      Loc : CuBit.Location.Location_Record;
+      Loc     : CuBit.Location.Location_Record;
       OK, Chg : Boolean := False;
    begin
       CuBit.Location.Resolve_Query ("98101", Loc, OK);
@@ -290,16 +361,58 @@ begin
              and then S.ICAO = "KSEA");
    end;
 
-   --  8. Real CuBit.UI Alloy rendering + latency benchmark + clean default screenshots
+   --  8. Cached CuBit Isometric icons + HIG Layout_Healthy audits + screenshots
    V.Initialize (View, Seed_Examples => False);
+   Check ("All cached CuBit Isometric CVIF icons loaded once in Initialize",
+          V.All_Icons_Loaded (View));
 
-   --  Screenshot 1: Month view (warm up CVIF icon cache, then benchmark)
+   --  8a. Clean Default: Month / Week / Agenda across Default (1160x720) & Narrow (740x480), Light & Dark
+   Audit_And_Capture (View, W, H, UI.CuBit_Alloy,      "Month Light 1160x720 default", "build/calendar-month.ppm");
+   Audit_And_Capture (View, W, H, UI.CuBit_Alloy_Dark, "Month Dark 1160x720 default",  "build/calendar-after-dark.ppm");
+   Audit_And_Capture (View, NARROW_W, NARROW_H, UI.CuBit_Alloy,      "Month Light 740x480 narrow", "build/calendar-after-narrow.ppm");
+   Audit_And_Capture (View, NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Month Dark 740x480 narrow");
+
+   M.Set_Mode (View.Model, M.Mode_Week);
+   Audit_And_Capture (View, W, H, UI.CuBit_Alloy,      "Week Light 1160x720", "build/calendar-week.ppm");
+   Audit_And_Capture (View, NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Week Dark 740x480 narrow");
+
+   M.Set_Mode (View.Model, M.Mode_Agenda);
+   Audit_And_Capture (View, W, H, UI.CuBit_Alloy,      "Agenda Light 1160x720", "build/calendar-agenda.ppm");
+   Audit_And_Capture (View, NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Agenda Dark 740x480 narrow");
+   M.Set_Mode (View.Model, M.Mode_Month);
+
+   --  8b. Add Event Modal (Begin_Modal + Precision Form) in Light default & Dark narrow
+   View.Add_Modal := True;
+   Audit_And_Capture (View, W, H, UI.CuBit_Alloy, "Add Event Modal Light 1160x720",
+                      "build/calendar-modal.ppm", Use_Modal => True);
+   Audit_And_Capture (View, NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Add Event Modal Dark 740x480",
+                      Use_Modal => True);
+   View.Add_Modal := False;
+
+   --  8c. Contextual Help Dialog open
+   UI.Message_Dialogs.Open
+     (View.Help_Dialog, UI.Message_Dialogs.Alert,
+      "Calendar & Local .ics Storage",
+      "Events save in standard RFC 5545 (.ics) format at @home/Calendar/events.ics.");
+   UI.Message_Dialogs.Layout (View.Help_Dialog, (0, 0, W, H));
+   Audit_And_Capture (View, W, H, UI.CuBit_Alloy, "Help Dialog Light 1160x720");
+   UI.Message_Dialogs.Close (View.Help_Dialog);
+
+   --  8d. Populated Seeded Calendar (Forecast + Events + Selected Event Form + Note To-Dos)
+   V.Initialize (Seeded, Seed_Examples => True);
+   Seeded.Model.Selected_Ev_Id := Seeded.Model.Events (13).Id; -- Design Review on Dec 16
+   Audit_And_Capture (Seeded, W, H, UI.CuBit_Alloy,      "Seeded Month Light 1160x720", "build/calendar-seeded.ppm");
+   Audit_And_Capture (Seeded, W, H, UI.CuBit_Alloy_Dark, "Seeded Month Dark 1160x720");
+   Audit_And_Capture (Seeded, NARROW_W, NARROW_H, UI.CuBit_Alloy,      "Seeded Month Light 740x480 narrow");
+   Audit_And_Capture (Seeded, NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Seeded Month Dark 740x480 narrow");
+
+   --  9. Render latency benchmark (20 full Alloy frames at 1160x720)
    Render_Once (View, UI_St, Map);
    declare
       use Ada.Calendar;
-      T0 : constant Time := Clock;
-      N_Frames : constant := 20;
-      Total_Us : Natural;
+      T0           : constant Time := Clock;
+      N_Frames     : constant := 20;
+      Total_Us     : Natural;
       Per_Frame_Us : Natural;
    begin
       for I in 1 .. N_Frames loop
@@ -307,20 +420,9 @@ begin
       end loop;
       Total_Us := Natural ((Clock - T0) * 1_000_000.0);
       Per_Frame_Us := Total_Us / N_Frames;
-      Put_Line ("  [BENCH] 1100x720 full Alloy Calendar frame render:" & Natural'Image (Per_Frame_Us) & " us");
-      Check ("Full 1100x720 Alloy Calendar frame renders under 2000 us", Per_Frame_Us < 2000);
+      Put_Line ("  [BENCH] 1160x720 full Alloy Calendar frame render:" & Natural'Image (Per_Frame_Us) & " us");
+      Check ("Full 1160x720 Alloy Calendar frame renders under 2000 us", Per_Frame_Us < 2000);
    end;
-   Write_PPM ("build/calendar-month.ppm");
-
-   --  Screenshot 2: Week hourly view (with inline 7-day weather & event blocks)
-   M.Set_Mode (View.Model, M.Mode_Week);
-   Render_Once (View, UI_St, Map);
-   Write_PPM ("build/calendar-week.ppm");
-
-   --  Screenshot 3: Agenda chronological table view (events + Note To-Dos + forecasts)
-   M.Set_Mode (View.Model, M.Mode_Agenda);
-   Render_Once (View, UI_St, Map);
-   Write_PPM ("build/calendar-agenda.ppm");
 
    Put_Line ("=== Summary:" & Natural'Image (Passed) & " passed," & Natural'Image (Failed) & " failed ===");
    if Failed > 0 then

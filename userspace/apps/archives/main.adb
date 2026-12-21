@@ -72,7 +72,7 @@ procedure Main is
    Win      : CuBit.UI.App.Window;
    UI_St    : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
-   View     : AV.View_State;
+   View     : aliased AV.View_State;
 
    Progress_Outlet : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
    Pending_Action  : AV.Host_Action := AV.Action_None;
@@ -165,9 +165,9 @@ procedure Main is
    begin
       View.Now_Ms := CuBit.Monotonic.Milliseconds;
       CuBit.UI.State.Begin_Frame (UI_St);
-      CuBit.UI.Controls.Clear (Controls);
       AV.Render (View, C, UI_St, Controls, Bounds, Bounds, Colors, Act);
       if FB.Is_Open then
+         CuBit.UI.Controls.Clear (Controls);
          FB.Draw (C, Colors);
       end if;
       CuBit.UI.State.Finish_Frame (UI_St);
@@ -217,21 +217,42 @@ procedure Main is
                Changed := True;
             end if;
          end if;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
+         declare
+            X     : constant Natural := CuBit.UI.Input.Pointer_X (Event);
+            Y     : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
+            Delta_Y : constant Integer := CuBit.UI.App.Pointer_Wheel_Delta (Event);
+         begin
+            AV.Handle_Wheel (View, X, Y, Delta_Y, Handled);
+            if Handled then
+               Changed := True;
+            end if;
+         end;
       elsif Event.kind in CuBit.UI.App.INPUT_POINTER_MOVE
                         | CuBit.UI.App.INPUT_POINTER_DOWN
                         | CuBit.UI.App.INPUT_POINTER_UP
       then
          declare
-            X   : constant Natural := CuBit.UI.Input.Pointer_X (Event);
-            Y   : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
-            Hit : constant CuBit.UI.Controls.Control_ID :=
+            X       : constant Natural := CuBit.UI.Input.Pointer_X (Event);
+            Y       : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
+            Hit     : constant CuBit.UI.Controls.Control_ID :=
               CuBit.UI.Controls.Hit (Controls, X, Y);
-            PA  : constant CuBit.UI.Controls.Pointer_Action :=
+            PA      : constant CuBit.UI.Controls.Pointer_Action :=
               (case Event.kind is
                   when CuBit.UI.App.INPUT_POINTER_DOWN => CuBit.UI.Controls.Pointer_Press,
                   when CuBit.UI.App.INPUT_POINTER_UP   => CuBit.UI.Controls.Pointer_Release,
                   when others                          => CuBit.UI.Controls.Pointer_Move);
+            Tip_Dmg : CuBit.UI.Rect;
          begin
+            if Event.kind = CuBit.UI.App.INPUT_POINTER_DOWN then
+               View.Now_Ms := CuBit.Monotonic.Milliseconds;
+            end if;
+            if Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
+               AV.Pointer_Moved (View, Controls, X, Y, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+               if not CuBit.UI.Is_Empty (Tip_Dmg) then
+                  Changed := True;
+               end if;
+            end if;
             AV.Handle_Pointer (View, Controls, Hit, PA, X, Y, Handled, Act);
             if Handled then
                Changed := True;
@@ -267,13 +288,21 @@ procedure Main is
    function Next_Deadline return Unsigned_64 is
       Now   : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
       Frame : constant Unsigned_64 := Unsigned_64 (CuBit.UI.Busy_Bars.FRAME_MS);
+      Tip_D : constant Unsigned_64 := AV.Next_Tooltip_Deadline (View);
+      Work_D : Unsigned_64 := 0;
    begin
       if Pending_Action /= AV.Action_None then
          return 1;
-      elsif View.Model.Work /= AM.Work_Idle then
-         return (if Last_Work_Ms = 0 then Now + Frame else Last_Work_Ms + Frame);
+      end if;
+      if View.Model.Work /= AM.Work_Idle then
+         Work_D := (if Last_Work_Ms = 0 then Now + Frame else Last_Work_Ms + Frame);
+      end if;
+      if Work_D = 0 then
+         return Tip_D;
+      elsif Tip_D = 0 then
+         return Work_D;
       else
-         return 0; -- 0% idle CPU when waiting on user input!
+         return Unsigned_64'Min (Work_D, Tip_D);
       end if;
    end Next_Deadline;
 
@@ -282,7 +311,12 @@ procedure Main is
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
+      Tip_Dmg : CuBit.UI.Rect;
    begin
+      AV.Tick_Tooltip (View, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+      if not CuBit.UI.Is_Empty (Tip_Dmg) then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      end if;
       if Pending_Action = AV.Action_Close then
          Pending_Action := AV.Action_None;
          Running := False;

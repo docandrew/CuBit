@@ -15,11 +15,13 @@ with CuBit.UI;
 with CuBit.UI.Boxes;
 with CuBit.UI.Context_Help;
 with CuBit.UI.Controls;
+with CuBit.UI.Icon_Catalogs;
 with CuBit.UI.Icons;
 with CuBit.UI.Line_Edits;
 with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
 with CuBit.UI.Tooltips;
+with CuBit.UI.Trees;
 with Config_Tree;
 
 package Config_Inspector_View is
@@ -57,6 +59,7 @@ package Config_Inspector_View is
       Tree_Scroll      : Natural := 0;
       Value_Scroll     : Natural := 0;
       Split            : Natural := 285;
+      Tree             : CuBit.UI.Trees.Tree_State;
       Tree_Bounds      : CuBit.UI.Rect := (others => 0);
       Tree_Viewport    : CuBit.UI.Rect := (others => 0);
       Value_Bounds     : CuBit.UI.Rect := (others => 0);
@@ -77,6 +80,7 @@ package Config_Inspector_View is
       Layout           : B.Tree (Capacity => 128, Text_Capacity => 3_072);
       Toolbar_Icons    : Toolbar_Icon_Array;
       Hero_Icons       : Hero_Icon_Array;
+      Tree_Art         : aliased CuBit.UI.Icon_Catalogs.Context (4);
       Tips             : aliased CuBit.UI.Tooltips.Tip_Table;
       Tip              : CuBit.UI.Tooltips.Tooltip;
       Help_Dialog      : aliased CuBit.UI.Message_Dialogs.Dialog;

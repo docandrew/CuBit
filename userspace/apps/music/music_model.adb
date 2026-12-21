@@ -556,7 +556,7 @@ package body Music_Model is
          S_FLen   : Natural := 0;
          S_Kbps   : Natural := 0;
          Field_OK : Boolean := False;
-         pragma Unreferenced (Field_OK);
+         pragma Warnings (Off, Field_OK);
          Fmt      : AC.Audio_Format := AC.Fmt_MP3;
          Kbps     : Natural := 128;
       begin

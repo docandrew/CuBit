@@ -55,13 +55,16 @@ package Settings_View is
    type Action_Icon_Kind is
      (Icon_Refresh,
       Icon_Backup,
+      Icon_Prune,
       Icon_Reconnect,
       Icon_Preview_Saver,
       Icon_Blank_Screen,
       Icon_GeoIP,
       Icon_Online,
       Icon_Offline,
-      Icon_Metrics);
+      Icon_Metrics,
+      Icon_Star_On,
+      Icon_Star_Off);
 
    type Page_Icon_Array is array (Settings_Model.Page_Kind) of aliased CuBit.UI.Icons.Icon_Object (32);
    type Action_Icon_Array is array (Action_Icon_Kind) of aliased CuBit.UI.Icons.Icon_Object (24);

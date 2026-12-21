@@ -16,9 +16,9 @@ shots="${CALC_SCREENSHOTS:-/home/doc/cubit-build-tmp/app-calc/screenshots}"
 mkdir -p "$here/build/source" "$shots"
 # Runtime specs the toolkit names (read-only copies; never rebuilt there).
 for unit in cubit.ads cubit-filesystems.ads cubit-filesystems.adb cubit-directory_paths.ads \
-            cubit-directory_paths.adb cubit-memory_grants.ads cubit-memory_grants.adb \
+            cubit-directory_paths.adb \
             cubit-messages.ads cubit-messages.adb cubit-process_ids.ads cubit-process_ids.adb \
-            cubit-grant_references.ads cubit-kernel_abi.ads cubit-filesystem_queues.ads \
+            cubit-handles.ads cubit-kernel_abi.ads cubit-filesystem_queues.ads \
             cubit-submission_queues.ads cubit-submission_queues.adb cubit-slot_rings.ads \
             cubit-slot_rings.adb cubit-channel_rings.ads cubit-channel_rings.adb \
             cubit-channel_contracts.ads cubit-channel_contracts.adb cubit-protocols.ads \
@@ -27,7 +27,8 @@ for unit in cubit.ads cubit-filesystems.ads cubit-filesystems.adb cubit-director
             cubit-volume_descriptions.adb cubit-file_access.ads cubit-file_access.adb \
             cubit-published_clock.ads cubit-published_clock.adb cubit-kernel_calls.ads \
             cubit-kernel_calls.adb cubit-canonical_readers.ads cubit-canonical_readers.adb \
-            cubit-launch_arguments.ads cubit-launch_arguments.adb; do
+            cubit-launch_arguments.ads cubit-launch_arguments.adb \
+            cubit-locale.ads cubit-locale.adb; do
   cmp -s "$root/userspace/runtime/gnat/$unit" "$here/build/source/$unit" ||
     cp "$root/userspace/runtime/gnat/$unit" "$here/build/source/"
 done

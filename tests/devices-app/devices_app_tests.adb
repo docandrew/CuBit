@@ -1,4 +1,5 @@
 pragma Ada_2022;
+with Ada.Streams.Stream_IO;
 with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.Devices;
@@ -167,11 +168,13 @@ procedure Devices_App_Tests is
    end Populate_Sample;
 
    procedure Audit_Node
-     (Node  : Natural;
-      W, H  : Positive;
-      Theme : CuBit.UI.Theme;
-      Label : String)
+     (Node     : Natural;
+      W, H     : Positive;
+      Theme    : CuBit.UI.Theme;
+      Label    : String;
+      PPM_Path : String := "")
    is
+      use type Ada.Streams.Stream_Element_Offset;
       FB    : array (0 .. W * H - 1) of Unsigned_32 := [others => 16#FF000000#];
       C     : constant CuBit.UI.Canvas :=
         (addr => FB'Address, width => W, height => H, pitch => W * 4,
@@ -193,6 +196,39 @@ procedure Devices_App_Tests is
       Check
         (CuBit.UI.Test_Audit.Healthy (Aud),
          Label & " (" & CuBit.UI.Test_Audit.Layout_Audit_Summary (Aud) & ")");
+      if PPM_Path'Length > 0 then
+         declare
+            package SIO renames Ada.Streams.Stream_IO;
+            File   : SIO.File_Type;
+            W_Img  : constant String := Positive'Image (W);
+            H_Img  : constant String := Positive'Image (H);
+            Header : constant String :=
+              "P6" & ASCII.LF & W_Img (W_Img'First + 1 .. W_Img'Last) & " "
+              & H_Img (H_Img'First + 1 .. H_Img'Last) & ASCII.LF & "255" & ASCII.LF;
+            Row    : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (W * 3));
+         begin
+            SIO.Create (File, SIO.Out_File, PPM_Path);
+            for Ch of Header loop
+               Ada.Streams.Stream_Element_Array'Write
+                 (SIO.Stream (File), [1 => Ada.Streams.Stream_Element (Character'Pos (Ch))]);
+            end loop;
+            for Y in 0 .. H - 1 loop
+               for X in 0 .. W - 1 loop
+                  declare
+                     P    : constant Unsigned_32 := FB (Y * W + X);
+                     Base : constant Ada.Streams.Stream_Element_Offset :=
+                       Ada.Streams.Stream_Element_Offset (X * 3);
+                  begin
+                     Row (Base + 1) := Ada.Streams.Stream_Element (Shift_Right (P, 16) and 16#FF#);
+                     Row (Base + 2) := Ada.Streams.Stream_Element (Shift_Right (P, 8) and 16#FF#);
+                     Row (Base + 3) := Ada.Streams.Stream_Element (P and 16#FF#);
+                  end;
+               end loop;
+               Ada.Streams.Stream_Element_Array'Write (SIO.Stream (File), Row);
+            end loop;
+            SIO.Close (File);
+         end;
+      end if;
    end Audit_Node;
 begin
    DV.Initialize (View);
@@ -267,9 +303,13 @@ begin
          DM.NODE_USB_FIRST, DM.NODE_USB_FIRST + 1, DM.NODE_ACPI_FIRST];
    begin
       for N of Nodes loop
-         Audit_Node (N, 920, 600, CuBit.UI.CuBit_Alloy,      "Light 920x600 node" & N'Image);
-         Audit_Node (N, 920, 600, CuBit.UI.CuBit_Alloy_Dark, "Dark 920x600 node"  & N'Image);
-         Audit_Node (N, 640, 420, CuBit.UI.CuBit_Alloy,      "Light 640x420 node" & N'Image);
+         Audit_Node
+           (N, 920, 600, CuBit.UI.CuBit_Alloy, "Light 920x600 node" & N'Image,
+            PPM_Path => (if N = DM.NODE_PCI_FIRST then "build/devices-light.ppm" else ""));
+         Audit_Node
+           (N, 920, 600, CuBit.UI.CuBit_Alloy_Dark, "Dark 920x600 node" & N'Image,
+            PPM_Path => (if N = DM.NODE_PCI_FIRST then "build/devices-dark.ppm" else ""));
+         Audit_Node (N, 640, 420, CuBit.UI.CuBit_Alloy, "Light 640x420 node" & N'Image);
       end loop;
    end;
 

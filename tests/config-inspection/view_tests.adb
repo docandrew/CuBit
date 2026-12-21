@@ -1,4 +1,6 @@
 pragma Ada_2022;
+with Ada.Command_Line;
+with Ada.Streams.Stream_IO;
 with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.Config_Inspection;
@@ -66,10 +68,12 @@ procedure View_Tests is
    end Populate;
 
    procedure Audit_Shot
-     (W, H  : Positive;
-      Theme : CuBit.UI.Theme;
-      Label : String)
+     (W, H     : Positive;
+      Theme    : CuBit.UI.Theme;
+      Label    : String;
+      PPM_Path : String := "")
    is
+      use type Ada.Streams.Stream_Element_Offset;
       FB    : array (0 .. W * H - 1) of Unsigned_32 := [others => 16#FF000000#];
       C     : constant CuBit.UI.Canvas :=
         (addr => FB'Address, width => W, height => H, pitch => W * 4,
@@ -89,6 +93,39 @@ procedure View_Tests is
       Check
         (CuBit.UI.Test_Audit.Healthy (Aud),
          Label & " (" & CuBit.UI.Test_Audit.Layout_Audit_Summary (Aud) & ")");
+      if PPM_Path'Length > 0 then
+         declare
+            package SIO renames Ada.Streams.Stream_IO;
+            File   : SIO.File_Type;
+            W_Img  : constant String := Positive'Image (W);
+            H_Img  : constant String := Positive'Image (H);
+            Header : constant String :=
+              "P6" & ASCII.LF & W_Img (W_Img'First + 1 .. W_Img'Last) & " "
+              & H_Img (H_Img'First + 1 .. H_Img'Last) & ASCII.LF & "255" & ASCII.LF;
+            Row    : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (W * 3));
+         begin
+            SIO.Create (File, SIO.Out_File, PPM_Path);
+            for Ch of Header loop
+               Ada.Streams.Stream_Element_Array'Write
+                 (SIO.Stream (File), [1 => Ada.Streams.Stream_Element (Character'Pos (Ch))]);
+            end loop;
+            for Y in 0 .. H - 1 loop
+               for X in 0 .. W - 1 loop
+                  declare
+                     P    : constant Unsigned_32 := FB (Y * W + X);
+                     Base : constant Ada.Streams.Stream_Element_Offset :=
+                       Ada.Streams.Stream_Element_Offset (X * 3);
+                  begin
+                     Row (Base + 1) := Ada.Streams.Stream_Element (Shift_Right (P, 16) and 16#FF#);
+                     Row (Base + 2) := Ada.Streams.Stream_Element (Shift_Right (P, 8) and 16#FF#);
+                     Row (Base + 3) := Ada.Streams.Stream_Element (P and 16#FF#);
+                  end;
+               end loop;
+               Ada.Streams.Stream_Element_Array'Write (SIO.Stream (File), Row);
+            end loop;
+            SIO.Close (File);
+         end;
+      end if;
    end Audit_Shot;
 
    Edit_OK : Boolean;
@@ -103,7 +140,9 @@ begin
    Check (T.Visible_Filtered (View.Model, "nonexistent").Count = 0, "Filter 'nonexistent' returns 0 rows");
 
    --  2. Setting state (Light & Dark, 860x560 & 640x420)
-   Audit_Shot (860, 560, CuBit.UI.CuBit_Alloy,      "Setting Light 860x560");
+   Audit_Shot
+     (860, 560, CuBit.UI.CuBit_Alloy, "Setting Light 860x560",
+      PPM_Path => (if Ada.Command_Line.Argument_Count >= 1 then Ada.Command_Line.Argument (1) else ""));
    Audit_Shot (860, 560, CuBit.UI.CuBit_Alloy_Dark, "Setting Dark 860x560");
    Audit_Shot (640, 420, CuBit.UI.CuBit_Alloy,      "Setting Light 640x420");
 

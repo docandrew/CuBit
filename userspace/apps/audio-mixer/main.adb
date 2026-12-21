@@ -8,7 +8,8 @@
 --  APP-010.9): live 4-channel vertical fader mixer over mixer.svc +
 --  Stream<Audio48k> CCL routing, voice/audiobook recorder with High-Pass
 --  80 Hz & Noise Gate DSP, Chapter Markers, -5s Retake punch-in, lossless
---  48 kHz 16-bit PCM WAV export, and com.cubit-os.audio-mixer.levels outlet.
+--  48 kHz 16-bit PCM WAV export, contextual help, tooltips, and
+--  com.cubit-os.audio-mixer.levels outlet.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
@@ -28,7 +29,9 @@ with CuBit.UI;
 with CuBit.UI.App;
 with CuBit.UI.Controls;
 with CuBit.UI.Input;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
+with CuBit.UI.Tooltips;
 with Mixer_CCL;
 with Mixer_Model;
 with Mixer_View;
@@ -40,6 +43,8 @@ procedure Main is
    package MV renames Mixer_View;
    package AC renames CuBit.Audio_Codecs;
    package H  renames CuBit.Handles;
+   package MD renames CuBit.UI.Message_Dialogs;
+   package TT renames CuBit.UI.Tooltips;
    use type CuBit.Streams.StreamId, MV.Host_Action, MM.Transport_State,
             CuBit.UI.App.Open_Result;
 
@@ -55,7 +60,7 @@ procedure Main is
    Win      : CuBit.UI.App.Window;
    UI_St    : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
-   View     : MV.View_State;
+   View     : aliased MV.View_State;
 
    Levels_Outlet  : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
    In_Stream      : CuBit.Audio.StreamHandle := CuBit.Audio.NULL_STREAM;
@@ -119,7 +124,7 @@ procedure Main is
                MM.Encode_WAV (View.Model, WAV_Buf.all, Len, OK);
                if OK then
                   MV.Set_Status
-                    (View, "Exported lossless 48 kHz WAV (" & Trim_Nat (Len / 1024) & " KB)");
+                    (View, "Exported lossless WAV (" & Trim_Nat (Len / 1024) & " KB)");
                   Publish_Levels;
                else
                   MV.Set_Status (View, "Export failed: no audio captured");
@@ -156,15 +161,61 @@ procedure Main is
       Act     : MV.Host_Action := MV.Action_None;
       Handled : Boolean := False;
       Changed : Boolean := False;
+      Tip_Dmg : CuBit.UI.Rect;
    begin
       if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
          Running := False;
          return;
-      elsif Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+      elsif Event.kind = CuBit.UI.App.INPUT_CONFIGURE then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+         return;
+      end if;
+
+      --  Route input to active contextual help modal first
+      if MD.Is_Open (View.Help_Dialog) then
+         declare
+            Ans : MD.Answer;
+            pragma Unreferenced (Ans);
+         begin
+            if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+               MD.Handle_Key (View.Help_Dialog, CuBit.UI.Input.Chord_Of (Event), Ans);
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            elsif Event.kind = CuBit.UI.App.INPUT_POINTER_DOWN then
+               MD.Handle_Pointer
+                 (View.Help_Dialog, CuBit.UI.Controls.Pointer_Press,
+                  CuBit.UI.Input.Pointer_X (Event), CuBit.UI.Input.Pointer_Y (Event), Ans);
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            elsif Event.kind = CuBit.UI.App.INPUT_POINTER_UP then
+               MD.Handle_Pointer
+                 (View.Help_Dialog, CuBit.UI.Controls.Pointer_Release,
+                  CuBit.UI.Input.Pointer_X (Event), CuBit.UI.Input.Pointer_Y (Event), Ans);
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            elsif Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
+               MD.Handle_Pointer
+                 (View.Help_Dialog, CuBit.UI.Controls.Pointer_Move,
+                  CuBit.UI.Input.Pointer_X (Event), CuBit.UI.Input.Pointer_Y (Event), Ans);
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            end if;
+         end;
+         return;
+      end if;
+
+      if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+         MV.Dismiss_Tooltip (View, Tip_Dmg);
          declare
             Ch : constant CuBit.Keys.Chord := CuBit.UI.Input.Chord_Of (Event);
          begin
             MV.Handle_Key (View, Ch.Pressed, Ch.Modifiers, Handled, Act);
+            if Handled then Changed := True; end if;
+         end;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
+         MV.Dismiss_Tooltip (View, Tip_Dmg);
+         declare
+            X : constant Natural := CuBit.UI.Input.Pointer_X (Event);
+            Y : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
+            D : constant Integer := CuBit.UI.App.Pointer_Wheel_Delta (Event);
+         begin
+            MV.Handle_Wheel (View, X, Y, D, Handled, Act);
             if Handled then Changed := True; end if;
          end;
       elsif Event.kind in CuBit.UI.App.INPUT_POINTER_MOVE
@@ -182,6 +233,15 @@ procedure Main is
                   when CuBit.UI.App.INPUT_POINTER_UP   => CuBit.UI.Controls.Pointer_Release,
                   when others                          => CuBit.UI.Controls.Pointer_Move);
          begin
+            if Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
+               TT.Pointer_At
+                 (View.Tip, View.Tips, Controls, X, Y, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+               if not CuBit.UI.Is_Empty (Tip_Dmg) then
+                  Changed := True;
+               end if;
+            else
+               MV.Dismiss_Tooltip (View, Tip_Dmg);
+            end if;
             MV.Handle_Pointer (View, Controls, Hit, PA, Handled, Act);
             if Handled
               or else (Event.kind in CuBit.UI.App.INPUT_POINTER_DOWN | CuBit.UI.App.INPUT_POINTER_UP
@@ -219,14 +279,22 @@ procedure Main is
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
-      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Now        : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Tip_Due    : constant Unsigned_64 := MV.Next_Tooltip_Deadline (View);
+      Studio_Due : Unsigned_64 := 0;
    begin
       if Pending_Action /= MV.Action_None then
          return 1;
-      elsif View.Model.State in MM.Rec_Recording | MM.Rec_Playing then
-         return (if Last_Tick_Ms = 0 then Now + 50 else Last_Tick_Ms + 50);
+      end if;
+      if View.Model.State in MM.Rec_Recording | MM.Rec_Playing then
+         Studio_Due := (if Last_Tick_Ms = 0 then Now + 50 else Last_Tick_Ms + 50);
+      end if;
+      if Studio_Due = 0 then
+         return Tip_Due;
+      elsif Tip_Due = 0 then
+         return Studio_Due;
       else
-         return 0;  -- 0% idle CPU when stopped/paused!
+         return Unsigned_64'Min (Studio_Due, Tip_Due);
       end if;
    end Next_Deadline;
 
@@ -235,9 +303,15 @@ procedure Main is
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
-      Now    : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-      DeltaM : Positive := 50;
+      Now     : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      DeltaM  : Positive := 50;
+      Tip_Dmg : CuBit.UI.Rect;
    begin
+      MV.Tick_Tooltip (View, Now, Tip_Dmg);
+      if not CuBit.UI.Is_Empty (Tip_Dmg) then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      end if;
+
       if Pending_Action = MV.Action_Close then
          Pending_Action := MV.Action_None;
          Running := False;

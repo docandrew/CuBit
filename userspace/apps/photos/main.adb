@@ -7,7 +7,8 @@
 --  Native Folder Photo & Media Viewer (photos.app, APP-010.7) built on
 --  userspace/lib/image (APP-010.6): Grid preview, neighbor-prefetched
 --  Left/Right swiping, instant filename/EXIF/tag search, lossless rotation,
---  non-blocking Slideshow timer, PNG export, and com.cubit-os.photos.selection.
+--  non-blocking Slideshow timer, PNG export, contextual help & tooltips,
+--  wheel scrolling, and com.cubit-os.photos.selection.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
@@ -24,7 +25,9 @@ with CuBit.UI;
 with CuBit.UI.App;
 with CuBit.UI.Controls;
 with CuBit.UI.Input;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
+with CuBit.UI.Tooltips;
 with Photos_CCL;
 with Photos_Model;
 with Photos_View;
@@ -35,10 +38,12 @@ procedure Main is
    package PM  renames Photos_Model;
    package PV  renames Photos_View;
    package Img renames CuBit.Image;
+   package MD  renames CuBit.UI.Message_Dialogs;
+   package TT  renames CuBit.UI.Tooltips;
    use type CuBit.Streams.StreamId, PV.Host_Action, CuBit.UI.App.Open_Result, Img.Decode_Status;
 
-   INITIAL_WIDTH  : constant Positive := 960;
-   INITIAL_HEIGHT : constant Positive := 640;
+   INITIAL_WIDTH  : constant Positive := 1040;
+   INITIAL_HEIGHT : constant Positive := 660;
    MIN_WIDTH      : constant Positive := 720;
    MIN_HEIGHT     : constant Positive := 480;
 
@@ -49,7 +54,7 @@ procedure Main is
    Win      : CuBit.UI.App.Window;
    UI_St    : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
-   View     : PV.View_State;
+   View     : aliased PV.View_State;
 
    Selection_Outlet : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
    Pending_Action   : PV.Host_Action := PV.Action_None;
@@ -94,10 +99,12 @@ procedure Main is
             begin
                PM.Export_Active_PNG (View.Model, PNG_Buf.all, Len, St);
                if St = Img.OK then
+                  View.Export_Error := False;
                   PV.Set_Status
                     (View, "Exported lossless PNG (" & Trim_Nat (Len / 1024) & " KB)");
                   Publish_Selection;
                else
+                  View.Export_Error := True;
                   PV.Set_Status (View, "PNG export failed");
                end if;
             end;
@@ -137,11 +144,50 @@ procedure Main is
       Act     : PV.Host_Action := PV.Action_None;
       Handled : Boolean := False;
       Changed : Boolean := False;
+      Tip_Dmg : CuBit.UI.Rect;
    begin
       if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
          Running := False;
          return;
-      elsif Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+      elsif Event.kind = CuBit.UI.App.INPUT_CONFIGURE then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+         return;
+      end if;
+
+      --  Route input to open contextual help modal first
+      if MD.Is_Open (View.Help_Dialog) then
+         declare
+            Ans : MD.Answer;
+            pragma Warnings (Off, Ans);
+         begin
+            if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+               MD.Handle_Key (View.Help_Dialog, CuBit.UI.Input.Chord_Of (Event), Ans);
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            elsif Event.kind = CuBit.UI.App.INPUT_POINTER_DOWN then
+               MD.Handle_Pointer
+                 (View.Help_Dialog, CuBit.UI.Controls.Pointer_Press,
+                  CuBit.UI.Input.Pointer_X (Event), CuBit.UI.Input.Pointer_Y (Event), Ans);
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            elsif Event.kind = CuBit.UI.App.INPUT_POINTER_UP then
+               MD.Handle_Pointer
+                 (View.Help_Dialog, CuBit.UI.Controls.Pointer_Release,
+                  CuBit.UI.Input.Pointer_X (Event), CuBit.UI.Input.Pointer_Y (Event), Ans);
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            elsif Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
+               MD.Handle_Pointer
+                 (View.Help_Dialog, CuBit.UI.Controls.Pointer_Move,
+                  CuBit.UI.Input.Pointer_X (Event), CuBit.UI.Input.Pointer_Y (Event), Ans);
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            end if;
+         end;
+         return;
+      end if;
+
+      if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+         PV.Dismiss_Tooltip (View, Tip_Dmg);
+         if not CuBit.UI.Is_Empty (Tip_Dmg) then
+            Changed := True;
+         end if;
          declare
             Ch : constant CuBit.Keys.Chord := CuBit.UI.Input.Chord_Of (Event);
          begin
@@ -156,6 +202,17 @@ procedure Main is
             if Handled then
                Changed := True;
             end if;
+         end if;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
+         PV.Dismiss_Tooltip (View, Tip_Dmg);
+         PV.Handle_Wheel
+           (View,
+            CuBit.UI.Input.Pointer_X (Event),
+            CuBit.UI.Input.Pointer_Y (Event),
+            CuBit.UI.App.Pointer_Wheel_Delta (Event),
+            Handled, Act);
+         if Handled then
+            Changed := True;
          end if;
       elsif Event.kind in CuBit.UI.App.INPUT_POINTER_MOVE
                         | CuBit.UI.App.INPUT_POINTER_DOWN
@@ -172,6 +229,18 @@ procedure Main is
                   when CuBit.UI.App.INPUT_POINTER_UP   => CuBit.UI.Controls.Pointer_Release,
                   when others                          => CuBit.UI.Controls.Pointer_Move);
          begin
+            if Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
+               TT.Pointer_At (View.Tip, View.Tips, Controls, X, Y, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+               if not CuBit.UI.Is_Empty (Tip_Dmg) then
+                  Changed := True;
+               end if;
+            else
+               PV.Dismiss_Tooltip (View, Tip_Dmg);
+               if not CuBit.UI.Is_Empty (Tip_Dmg) then
+                  Changed := True;
+               end if;
+            end if;
+
             PV.Handle_Pointer (View, Controls, Hit, PA, Handled, Act);
             if Handled
               or else (Event.kind in CuBit.UI.App.INPUT_POINTER_DOWN | CuBit.UI.App.INPUT_POINTER_UP
@@ -209,14 +278,19 @@ procedure Main is
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
+      Tip_D : constant Unsigned_64 := PV.Next_Tooltip_Deadline (View);
+      Due   : Unsigned_64 := 0;
    begin
       if Pending_Action /= PV.Action_None then
          return 1;
-      elsif View.Model.Slideshow_On and then Slide_Next_Ms /= 0 then
-         return Slide_Next_Ms;
-      else
-         return 0; -- 0% idle CPU
       end if;
+      if View.Model.Slideshow_On and then Slide_Next_Ms /= 0 then
+         Due := Slide_Next_Ms;
+      end if;
+      if Tip_D /= 0 and then (Due = 0 or else Tip_D < Due) then
+         Due := Tip_D;
+      end if;
+      return Due;
    end Next_Deadline;
 
    procedure On_Deadline
@@ -224,6 +298,7 @@ procedure Main is
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
+      Tip_Dmg : CuBit.UI.Rect;
    begin
       if Pending_Action = PV.Action_Close then
          Pending_Action := PV.Action_None;
@@ -237,7 +312,14 @@ procedure Main is
             Execute_Action (P);
             Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
          end;
-      elsif View.Model.Slideshow_On and then Slide_Next_Ms /= 0
+      end if;
+
+      PV.Tick_Tooltip (View, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+      if not CuBit.UI.Is_Empty (Tip_Dmg) then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      end if;
+
+      if View.Model.Slideshow_On and then Slide_Next_Ms /= 0
         and then CuBit.Monotonic.Milliseconds >= Slide_Next_Ms
       then
          PM.Step_Next (View.Model);

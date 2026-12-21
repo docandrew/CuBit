@@ -63,7 +63,6 @@ package body Files_Host_Support is
    protected Wake_Event is
       procedure Signal;
       entry Wait;
-      procedure Clear;
    private
       Raised : Boolean := False;
    end Wake_Event;
@@ -76,10 +75,6 @@ package body Files_Host_Support is
       begin
          Raised := False;
       end Wait;
-      procedure Clear is
-      begin
-         Raised := False;
-      end Clear;
    end Wake_Event;
 
    procedure Woken is
@@ -167,7 +162,6 @@ package body Files_Host_Support is
       Middle : Boolean := False)
    is
       use CuBit.UI.Controls;
-      use type CuBit.UI.Controls.Pointer_Action;
       Hit_Target : constant Control_ID := Hit (Map, X, Y);
       Target : Control_ID;
       Changed, Handled, Redraw : Boolean := False;

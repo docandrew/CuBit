@@ -71,7 +71,7 @@ procedure Main is
    Win      : CuBit.UI.App.Window;
    UI_St    : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
-   View     : V.View_State;
+   View     : aliased V.View_State;
 
    Todos_Outlet      : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
    Events_Outlet     : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
@@ -381,7 +381,15 @@ procedure Main is
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
          X := CuBit.UI.Input.Pointer_X (Event);
          Y := CuBit.UI.Input.Pointer_Y (Event);
-         V.Handle_Pointer (View, Controls, UI_St, CuBit.UI.Controls.Pointer_Move, X, Y, Consumed, Changed, Act);
+         declare
+            Tip_Dmg : CuBit.UI.Rect;
+         begin
+            V.Handle_Pointer (View, Controls, UI_St, CuBit.UI.Controls.Pointer_Move, X, Y, Consumed, Changed, Act);
+            V.Pointer_Moved (View, Controls, X, Y, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+            if not CuBit.UI.Is_Empty (Tip_Dmg) then
+               Changed := True;
+            end if;
+         end;
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_DOWN then
          X := CuBit.UI.Input.Pointer_X (Event);
          Y := CuBit.UI.Input.Pointer_Y (Event);
@@ -422,13 +430,18 @@ procedure Main is
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
+      Tip_Dl : constant Unsigned_64 := V.Next_Tooltip_Deadline (View);
+      Pub_Dl : constant Unsigned_64 :=
+        (if Pending_Action /= V.Action_None then 1
+         elsif View.Model.Todos_Revision /= Last_Todos_Rev then Last_Publish_Ms + 400
+         else 0);
    begin
-      if Pending_Action /= V.Action_None then
-         return 1;
-      elsif View.Model.Todos_Revision /= Last_Todos_Rev then
-         return Last_Publish_Ms + 400;
+      if Tip_Dl = 0 then
+         return Pub_Dl;
+      elsif Pub_Dl = 0 then
+         return Tip_Dl;
       else
-         return 0; -- 0% idle CPU!
+         return Unsigned_64'Min (Tip_Dl, Pub_Dl);
       end if;
    end Next_Deadline;
 
@@ -550,11 +563,16 @@ procedure Main is
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
+      Tip_Dmg : CuBit.UI.Rect;
    begin
       Pump_Mailbox_RPC (In_GUI => True);
       if Stop_Requested then
          Running := False;
          return;
+      end if;
+      V.Tick_Tooltip (View, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+      if not CuBit.UI.Is_Empty (Tip_Dmg) then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
       end if;
       if Pending_Action = V.Action_Close then
          Pending_Action := V.Action_None;

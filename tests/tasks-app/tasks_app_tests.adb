@@ -4,8 +4,9 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  Hosted tests, latency checks, CCL RPC verification, and real CuBit.UI
---  pixel-buffer screenshot renderer for Task Manager (tasks.app, APP-001.11).
+--  Hosted tests, HIG Layout_Healthy audits (Light/Dark, Default/Narrow),
+--  latency checks, CCL RPC verification, and real CuBit.UI pixel-buffer
+--  screenshot renderer for Task Manager (tasks.app, APP-001.11).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Calendar; use Ada.Calendar;
@@ -14,9 +15,11 @@ with Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.Keys;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
 with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
 with Tasks_CCL;
 with Tasks_Model;
 with Tasks_View;
@@ -24,19 +27,21 @@ with Tasks_View;
 procedure Tasks_App_Tests is
    use type Ada.Streams.Stream_Element_Offset;
    use type Tasks_Model.Column_Kind, Tasks_Model.Column_Preset;
-   use type Tasks_View.Host_Action, Tasks_CCL.Authority_Action;
+   use type Tasks_View.Host_Action, Tasks_View.Zone_Caption_Ptr, Tasks_CCL.Authority_Action;
    package M renames Tasks_Model;
    package V renames Tasks_View;
    package Keys renames CuBit.Keys;
    package UI renames CuBit.UI;
 
-   WIDTH  : constant := 1_160;
-   HEIGHT : constant := 720;
+   WIDTH        : constant := 1_160;
+   HEIGHT       : constant := 720;
+   NARROW_W     : constant := 860;
+   NARROW_H     : constant := 560;
 
-   type Pixel_Buffer is array (0 .. WIDTH * HEIGHT - 1) of Unsigned_32;
+   type Pixel_Buffer is array (Natural range <>) of Unsigned_32;
    type Pixel_Buffer_Access is access Pixel_Buffer;
 
-   Pixels : constant Pixel_Buffer_Access := new Pixel_Buffer'(others => 16#FF00_0000#);
+   Pixels : constant Pixel_Buffer_Access := new Pixel_Buffer (0 .. WIDTH * HEIGHT - 1);
    Canvas : constant UI.Canvas :=
      (addr => Pixels.all'Address, width => WIDTH, height => HEIGHT, pitch => WIDTH * 4,
       clipEnabled => False, clip => (others => 0), others => <>);
@@ -144,27 +149,35 @@ procedure Tasks_App_Tests is
    procedure Render_Once is
       Req : V.Action_Request;
    begin
-      UI.Controls.Clear (Map.all);
+      UI.State.Begin_Frame (UI_St.all);
       V.Render (View.all, Canvas, UI_St.all, Map.all, Bounds, Bounds, Colors, Req);
+      UI.State.Finish_Frame (UI_St.all);
       pragma Unreferenced (Req);
    end Render_Once;
 
-   procedure Save_PPM (Path : String) is
+   procedure Write_PPM
+     (Path   : String;
+      Buf    : Pixel_Buffer;
+      W, H   : Positive)
+   is
       use Ada.Streams.Stream_IO;
       File   : File_Type;
-      Header : constant String := "P6" & ASCII.LF & "1160 720" & ASCII.LF & "255" & ASCII.LF;
-      Row    : Ada.Streams.Stream_Element_Array (1 .. WIDTH * 3);
+      W_Img  : constant String := Positive'Image (W);
+      H_Img  : constant String := Positive'Image (H);
+      Header : constant String :=
+        "P6" & ASCII.LF & W_Img (W_Img'First + 1 .. W_Img'Last) & " "
+        & H_Img (H_Img'First + 1 .. H_Img'Last) & ASCII.LF & "255" & ASCII.LF;
+      Row    : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (W * 3));
    begin
-      Render_Once;
       Create (File, Out_File, Path);
       for Ch of Header loop
          Ada.Streams.Stream_Element_Array'Write
            (Stream (File), [1 => Ada.Streams.Stream_Element (Character'Pos (Ch))]);
       end loop;
-      for Y in 0 .. HEIGHT - 1 loop
-         for X in 0 .. WIDTH - 1 loop
+      for Y in 0 .. H - 1 loop
+         for X in 0 .. W - 1 loop
             declare
-               P    : constant Unsigned_32 := Pixels (Y * WIDTH + X);
+               P    : constant Unsigned_32 := Buf (Y * W + X);
                Base : constant Ada.Streams.Stream_Element_Offset :=
                  Ada.Streams.Stream_Element_Offset (X * 3);
             begin
@@ -176,46 +189,63 @@ procedure Tasks_App_Tests is
          Ada.Streams.Stream_Element_Array'Write (Stream (File), Row);
       end loop;
       Close (File);
+   end Write_PPM;
+
+   procedure Save_PPM (Path : String) is
+   begin
+      Render_Once;
+      Write_PPM (Path, Pixels.all, WIDTH, HEIGHT);
    end Save_PPM;
+
+   procedure Audit_And_Capture
+     (W, H     : Positive;
+      Theme    : UI.Theme;
+      Label    : String;
+      PPM_Path : String := "")
+   is
+      Buf   : constant Pixel_Buffer_Access := new Pixel_Buffer (0 .. W * H - 1);
+      C     : constant UI.Canvas :=
+        (addr => Buf.all'Address, width => W, height => H, pitch => W * 4,
+         clipEnabled => False, clip => (others => 0), others => <>);
+      R     : constant UI.Rect := (0, 0, W, H);
+      A_UI  : UI.State.UI_State;
+      A_Map : UI.Controls.Control_Map;
+      Tree  : aliased UI.Accessibility.Snapshot;
+      Req   : V.Action_Request;
+      Aud   : UI.Test_Audit.Layout_Audit_Result;
+   begin
+      Buf.all := [others => 16#FF00_0000#];
+      UI.Accessibility.Reset (Tree);
+      UI.Controls.Attach_Accessibility (A_Map, Tree'Unchecked_Access);
+      UI.Reset_Truncation_Audit (Enable => True);
+      UI.State.Begin_Frame (A_UI);
+      V.Render (View.all, C, A_UI, A_Map, R, R, Theme, Req);
+      UI.State.Finish_Frame (A_UI);
+      pragma Unreferenced (Req);
+      Aud := UI.Test_Audit.Audit_Layout (View.Layout, A_Map, Tree);
+      Check
+        (UI.Test_Audit.Healthy (Aud),
+         "Layout_Healthy " & Label & " (" & UI.Test_Audit.Layout_Audit_Summary (Aud) & ")");
+      if PPM_Path'Length > 0 then
+         Write_PPM (PPM_Path, Buf.all, W, H);
+      end if;
+   end Audit_And_Capture;
 
    --  Also render crisp 2x HiDPI screenshot (2320x1440) for review!
    procedure Save_PPM_2x (Path : String) is
-      type Dense_Pixels is array (0 .. 4 * WIDTH * HEIGHT - 1) of Unsigned_32;
-      type Dense_Access is access Dense_Pixels;
-      Dense : constant Dense_Access := new Dense_Pixels'(others => 16#FF00_0000#);
+      Dense    : constant Pixel_Buffer_Access := new Pixel_Buffer (0 .. 4 * WIDTH * HEIGHT - 1);
       D_Canvas : constant UI.Canvas :=
         (addr => Dense.all'Address, width => WIDTH, height => HEIGHT, pitch => 2 * WIDTH * 4,
          densityNumerator => 2, densityDenominator => 1, clipEnabled => False,
          clip => (others => 0), others => <>);
-      Req    : V.Action_Request;
-      use Ada.Streams.Stream_IO;
-      File   : File_Type;
-      Header : constant String := "P6" & ASCII.LF & "2320 1440" & ASCII.LF & "255" & ASCII.LF;
-      Row    : Ada.Streams.Stream_Element_Array (1 .. 2 * WIDTH * 3);
+      Req      : V.Action_Request;
    begin
-      UI.Controls.Clear (Map.all);
+      Dense.all := [others => 16#FF00_0000#];
+      UI.State.Begin_Frame (UI_St.all);
       V.Render (View.all, D_Canvas, UI_St.all, Map.all, Bounds, Bounds, Colors, Req);
+      UI.State.Finish_Frame (UI_St.all);
       pragma Unreferenced (Req);
-      Create (File, Out_File, Path);
-      for Ch of Header loop
-         Ada.Streams.Stream_Element_Array'Write
-           (Stream (File), [1 => Ada.Streams.Stream_Element (Character'Pos (Ch))]);
-      end loop;
-      for Y in 0 .. 2 * HEIGHT - 1 loop
-         for X in 0 .. 2 * WIDTH - 1 loop
-            declare
-               P    : constant Unsigned_32 := Dense (Y * 2 * WIDTH + X);
-               Base : constant Ada.Streams.Stream_Element_Offset :=
-                 Ada.Streams.Stream_Element_Offset (X * 3);
-            begin
-               Row (Base + 1) := Ada.Streams.Stream_Element ((Shift_Right (P, 16)) and 16#FF#);
-               Row (Base + 2) := Ada.Streams.Stream_Element ((Shift_Right (P, 8)) and 16#FF#);
-               Row (Base + 3) := Ada.Streams.Stream_Element (P and 16#FF#);
-            end;
-         end loop;
-         Ada.Streams.Stream_Element_Array'Write (Stream (File), Row);
-      end loop;
-      Close (File);
+      Write_PPM (Path, Dense.all, 2 * WIDTH, 2 * HEIGHT);
    end Save_PPM_2x;
 
    Changed : Boolean := False;
@@ -224,8 +254,11 @@ procedure Tasks_App_Tests is
    Snap    : String (1 .. 512);
    Snap_L  : Natural := 0;
 begin
+   Pixels.all := [others => 16#FF00_0000#];
+
    --  1. Initialize & seed realistic CuBit snapshot.
-   V.Initialize (View.all, Can_Control_Zones => True);
+   V.Initialize (View.all, Can_Control_Zones => True, Can_Reap_Components => True);
+   Check (V.All_Icons_Loaded (View.all), "all cached CuBit Isometric CVIF icons loaded");
    Seed_Realistic_Snapshot (View.Model);
 
    Check (View.Model.Process_Total = 15, "seeded 15 processes");
@@ -236,9 +269,37 @@ begin
    Check (M.Has_Selection (View.Model) and then M.Selected_Process (View.Model).Pid = 42,
           "selected text.app (PID 42) preserved");
 
-   --  2. Render real screenshots for visual review BEFORE mutating state.
-   Save_PPM ("build/tasks-default.ppm");
+   --  2. HIG Layout_Healthy audits & real screenshots across sizes and Light/Dark themes.
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy,      "Light 1160x720 default",  "build/tasks-default.ppm");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy_Dark, "Dark 1160x720 default",   "build/tasks-dark.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy,      "Light 860x560 narrow", "build/tasks-narrow.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Dark 860x560 narrow");
    Save_PPM_2x ("build/tasks-default-2x.ppm");
+   M.Select_By_Pid (View.Model, 14); -- intel-gpu.svc (showcases Stock.Gpu hero + Pause icon)
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy,      "Light 1160x720 gpu svc",  "build/tasks-gpu.ppm");
+   M.Select_By_Pid (View.Model, 42); -- Restore text.app for subsequent checks
+
+   --  Audit On-Demand Component + Metrics scroll in narrow window & custom zone name caption.
+   declare
+      Saved_Proc : constant M.Process_Info := View.Model.Processes (3);
+   begin
+      View.Model.Processes (3).Is_Component := True;
+      View.Model.Processes (3).Comp_Slot := 1;
+      View.Model.Processes (3).Comp_State_Code := 3;
+      View.Model.Processes (3).Comp_Clients := 2;
+      View.Model.Processes (3).Comp_Max_Clients := 8;
+      View.Model.Processes (3).Comp_RAM_Ceiling_MB := 64;
+      M.Set_Component_Contract (View.Model.Processes (3), "cubit.media.image-decode/v1");
+      M.Register_Zone (View.Model, 9, "Finance", Is_System => False, Frozen => False);
+      M.Rebuild_View (View.Model);
+      M.Select_By_Pid (View.Model, 42);
+      Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy, "Light 860x560 component scroll");
+      Check (View.Zone_Captions (View.Model.Zone_Total) /= null
+             and then View.Zone_Captions (View.Model.Zone_Total).all = "Zone: Finance",
+             "custom Trust Zone caption preserves exact name (never Zone: Custom)");
+      View.Model.Processes (3) := Saved_Proc;
+      Seed_Realistic_Snapshot (View.Model);
+   end;
 
    --  3. Verify keyboard navigation, filtering, pause, refresh, copy, and confirm modal.
    V.Handle_Key (View.all, Keys."+" (Keys.Down), UI_St.all, Changed, Req);
@@ -260,7 +321,7 @@ begin
    --  Delete opens Message_Dialogs confirmation for non-System zone (Home).
    V.Handle_Key (View.all, Keys."+" (Keys.Delete), UI_St.all, Changed, Req);
    Check (UI.Message_Dialogs.Is_Open (View.Confirm), "Delete opens Freeze Trust Zone confirm dialog");
-   Save_PPM ("build/tasks-confirm.ppm");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy, "Light 1160x720 confirm modal", "build/tasks-confirm.ppm");
    V.Handle_Key (View.all, Keys."+" (Keys.Enter), UI_St.all, Changed, Req);
    Check (not UI.Message_Dialogs.Is_Open (View.Confirm)
           and then Req.Kind = V.Action_Freeze_Zone
@@ -309,7 +370,7 @@ begin
    Check (Snap_L > 40, "CCL snapshot outlet record formatted cleanly");
    Ada.Text_IO.Put_Line ("CCL snapshot: " & Snap (1 .. Snap_L));
 
-   --  5. Latency stress benchmark: 256 processes + 20 full 1160x720 Alloy frames.
+   --  5. Latency stress benchmark: 256 processes + 10 full 1160x720 Alloy frames.
    declare
       T0, T1 : Time;
       Stress : M.Model_State;

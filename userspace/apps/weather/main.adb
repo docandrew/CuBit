@@ -74,7 +74,7 @@ procedure Main is
    Win      : CuBit.UI.App.Window;
    UI_St    : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
-   View     : V.View_State;
+   View     : aliased V.View_State;
 
    Forecast_Outlet  : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
    Events_Outlet    : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
@@ -309,6 +309,16 @@ procedure Main is
          X := CuBit.UI.Input.Pointer_X (Event);
          Y := CuBit.UI.Input.Pointer_Y (Event);
          V.Handle_Pointer (View, Controls, UI_St, CuBit.UI.Controls.Pointer_Move, X, Y, Consumed, Changed, Act);
+         declare
+            Tip_Dmg : CuBit.UI.Rect;
+         begin
+            V.Pointer_Tooltip (View, Controls, X, Y, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+            if not CuBit.UI.Is_Empty (Tip_Dmg) then
+               Changed := True;
+            end if;
+         end;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
+         V.Handle_Wheel (View, CuBit.UI.App.Pointer_Wheel_Delta (Event), Changed);
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_DOWN then
          X := CuBit.UI.Input.Pointer_X (Event);
          Y := CuBit.UI.Input.Pointer_Y (Event);
@@ -350,15 +360,21 @@ procedure Main is
    --  200ms check while live tls.svc refresh is in flight; gentle 3s poll to
    --  catch external system.location updates from Settings > Region & Time.
    function Next_Deadline return Unsigned_64 is
-      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Now     : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Tip_Due : constant Unsigned_64 := V.Next_Tooltip_Deadline (View);
+      Base    : Unsigned_64;
    begin
       if Pending_Action /= V.Action_None then
          return 1;
       elsif Refresh_Active then
-         return Now + 200;
+         Base := Now + 200;
       else
-         return (if Last_Loc_Poll_Ms = 0 then Now + 3000 else Last_Loc_Poll_Ms + 3000);
+         Base := (if Last_Loc_Poll_Ms = 0 then Now + 3000 else Last_Loc_Poll_Ms + 3000);
       end if;
+      if Tip_Due /= 0 and then Tip_Due < Base then
+         return Tip_Due;
+      end if;
+      return Base;
    end Next_Deadline;
 
    procedure On_Deadline
@@ -371,7 +387,12 @@ procedure Main is
       Done_City : M.City_Weather;
       Ready     : Boolean := False;
       Sys_Chg   : Boolean := False;
+      Tip_Dmg   : CuBit.UI.Rect;
    begin
+      V.Tick_Tooltip (View, Now, Tip_Dmg);
+      if not CuBit.UI.Is_Empty (Tip_Dmg) then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      end if;
       if Pending_Action = V.Action_Close then
          Pending_Action := V.Action_None;
          Running := False;

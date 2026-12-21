@@ -1,6 +1,7 @@
 with Interfaces;
 with CuBit.UI;
 with CuBit.UI.Menus;
+with CuBit.UI.Test_Audit;
 with Calc_Engine;
 with Calc_Format;
 with CCL_Calc_Options;
@@ -90,9 +91,18 @@ package Calc_Shells is
    --  What changed since the last frame (empty: nothing to paint).
    procedure Take_Damage (S : in out Shell; Area : out CuBit.UI.Rect);
    procedure Render (S : in out Shell; C : CuBit.UI.Canvas);
+   --  Full-frame render with structured CuBit.UI.Test_Audit verification
+   --  (Boxes tree fit/overflow, Control_Map integrity & overlaps, label
+   --  truncation, and accessibility naming).
+   procedure Render_Audited
+     (S                 : in out Shell;
+      C                 : CuBit.UI.Canvas;
+      Audit             : out CuBit.UI.Test_Audit.Layout_Audit_Result;
+      Check_Truncations : Boolean := True);
    --  A paste requested by Ctrl+V arrives here (call between events).
    procedure Pump (S : in out Shell);
    function Quit_Requested (S : Shell) return Boolean;
+   function Help_Dialog_Open (S : Shell) return Boolean;
    --  The mode changed since the last call: the window should take Size
    --  (the host asks the desktop; the new bounds come as a resize).
    procedure Take_Size_Request (S : in out Shell; Size : out Window_Size; Wanted : out Boolean);
@@ -131,7 +141,7 @@ package Calc_Shells is
    function Base_Row_Area (S : Shell; Base : Calc.Base_Member) return CuBit.UI.Rect;
 private
    type Shell_State;
-   type Shell_State_Access is access Shell_State;
+   type Shell_State_Access is access all Shell_State;
    type Shell is limited record
       State : Shell_State_Access;
    end record;

@@ -7,7 +7,6 @@ with CuBit.Filesystems; use CuBit.Filesystems;
 with CuBit.Filesystem_Queues;
 with CuBit.Directory_Pages;
 with CuBit.Directory_Paths;
-with CuBit.Filesystem_Events;
 with CuBit.Volume_Descriptions;
 with CuBit.File_Access;
 with CuBit.Filesystem_Places;

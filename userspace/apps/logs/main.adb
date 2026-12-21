@@ -46,8 +46,8 @@ procedure Main is
    --  While records stream in, the window is redrawn at most this often;
    --  records are still taken every POLL_MS.
    STREAM_FRAME_MS : constant := 250;
-   WINDOW_WIDTH : constant := 880;
-   WINDOW_HEIGHT : constant := 600;
+   WINDOW_WIDTH : constant := 1_040;
+   WINDOW_HEIGHT : constant := 640;
 
    Win : CuBit.UI.App.Window;
    UI : CuBit.UI.State.UI_State;
@@ -55,7 +55,7 @@ procedure Main is
    Reader : CuBit.Logging.Reader := CuBit.Logging.Bound_To (Startup.Log_Observer);
    Status : P.Status := P.Unavailable;
    --  About 1.4 MiB of records, on the 16 MiB main stack (no heap here).
-   View : Log_View.View_State;
+   View : aliased Log_View.View_State;
    --  The two forms of a copied record (a record's text is far shorter).
    COPY_CAPACITY : constant := 4_096;
    Copy_Text_Form, Copy_Literal : Clipboard_Text.Builder (COPY_CAPACITY);
@@ -208,6 +208,28 @@ procedure Main is
       Refresh_Kept;
    end Apply_Keep_Request;
 
+   procedure Copy_Selected_Record (Win_Arg : CuBit.UI.App.Window) is
+      Present : Boolean;
+      Result : CuBit.UI.Clipboard.Outcome;
+   begin
+      Log_View.Selected_Copy (View, Copy_Text_Form, Copy_Literal, Present);
+      if Present then
+         CuBit.UI.Clipboard.Copy_Built
+           (CuBit.UI.App.Surface_ID (Win_Arg), Log_View.LOG_ENTRY_TYPE, Copy_Text_Form, Copy_Literal, Result);
+         Log_View.Set_Notice (View, "Copied record to clipboard");
+         debugPrint ("logs: copy record " & CuBit.UI.Clipboard.Image (Result) & ASCII.LF);
+      end if;
+   end Copy_Selected_Record;
+
+   procedure Apply_Copy_Request (Win_Arg : CuBit.UI.App.Window) is
+      Requested : Boolean;
+   begin
+      Log_View.Take_Copy_Request (View, Requested);
+      if Requested then
+         Copy_Selected_Record (Win_Arg);
+      end if;
+   end Apply_Copy_Request;
+
    procedure Render (Win : in out CuBit.UI.App.Window; Damage : Rect) is
    begin
       Log_View.Render (View, CuBit.UI.App.Canvas (Win, Damage), CuBit.UI.App.Full_Rect (Win), UI, Controls);
@@ -262,19 +284,13 @@ procedure Main is
       --  Copy, cut or paste with the table focused: the selected record is
       --  copied as a typed LogEntry; a paste goes to the search field.
       procedure Clipboard_Key is
-         Present : Boolean;
-         Result : CuBit.UI.Clipboard.Outcome;
       begin
          if Log_View.Search_Focused (View) or else Command = Clipboard_Chords.Paste_Command then
             Edit_Search (View, Focus => True);
             Redraw := True;
          elsif Command in Clipboard_Chords.Copy_Command | Clipboard_Chords.Cut_Command then
-            Log_View.Selected_Copy (View, Copy_Text_Form, Copy_Literal, Present);
-            if Present then
-               CuBit.UI.Clipboard.Copy_Built
-                 (CuBit.UI.App.Surface_ID (Win), Log_View.LOG_ENTRY_TYPE, Copy_Text_Form, Copy_Literal, Result);
-               debugPrint ("logs: copy record " & CuBit.UI.Clipboard.Image (Result) & ASCII.LF);
-            end if;
+            Copy_Selected_Record (Win);
+            Redraw := True;
          end if;
       end Clipboard_Key;
    begin
@@ -303,6 +319,18 @@ procedure Main is
       elsif Event.kind in CuBit.UI.Input.INPUT_POINTER_DOWN | CuBit.UI.Input.INPUT_POINTER_UP |
                           CuBit.UI.Input.INPUT_POINTER_MOVE
       then
+         if Event.kind = CuBit.UI.Input.INPUT_POINTER_MOVE then
+            declare
+               Tip_Dmg : Rect;
+            begin
+               Log_View.Handle_Tooltip_Pointer
+                 (View, Controls, CuBit.UI.Input.Pointer_X (Event), CuBit.UI.Input.Pointer_Y (Event),
+                  CuBit.Monotonic.Milliseconds, Tip_Dmg);
+               if not Is_Empty (Tip_Dmg) then
+                  Dirty := CuBit.UI.App.Full_Rect (Win);
+               end if;
+            end;
+         end if;
          --  After App.Run's retained dispatch; the view handles what it means.
          Send ((Kind => Log_View.Pointer_Event,
                 Action => (if Event.kind = CuBit.UI.Input.INPUT_POINTER_DOWN then CuBit.UI.Controls.Pointer_Press
@@ -314,10 +342,18 @@ procedure Main is
                 X => CuBit.UI.Input.Pointer_X (Event), Y => CuBit.UI.Input.Pointer_Y (Event), others => <>));
       end if;
       Apply_Keep_Request;
+      Apply_Copy_Request (Win);
       if Redraw then Dirty := CuBit.UI.App.Full_Rect (Win); end if;
    end Handle_Event;
 
-   function Deadline return Unsigned_64 is (Due);
+   function Deadline return Unsigned_64 is
+      Tip_Due : constant Unsigned_64 := Log_View.Next_Tooltip_Deadline (View);
+   begin
+      if Tip_Due /= 0 and then (Due = 0 or else Tip_Due < Due) then
+         return Tip_Due;
+      end if;
+      return Due;
+   end Deadline;
 
    --  A gap read just before the record it belongs before (Tick).
    Held_Gap : P.Omission := P.No_Omission;
@@ -328,7 +364,12 @@ procedure Main is
       Missing : P.Omission;
       Tally : P.Source_Tally;
       Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Tip_Dmg : Rect;
    begin
+      Log_View.Tick_Tooltip (View, Now, Tip_Dmg);
+      if not Is_Empty (Tip_Dmg) then
+         Dirty := CuBit.UI.App.Full_Rect (Win);
+      end if;
       Due := Now + POLL_MS;
       Log_View.Set_Time (View, Now);
       if Status not in P.OK | P.Empty | P.Gap then

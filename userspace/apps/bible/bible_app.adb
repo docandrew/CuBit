@@ -30,7 +30,7 @@ package body Bible_App is
    Win : CuBit.UI.App.Window;
    UI : CuBit.UI.State.UI_State;
    Map : CuBit.UI.Controls.Control_Map;
-   View : Views.View_State;
+   View : aliased Views.View_State;
    Name : constant String := "bible";
    Reported : Bible_References.Passage := ((Bible_References.Reference'(others => <>)),
                                            (Bible_References.Reference'(others => <>)));

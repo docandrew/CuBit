@@ -1,10 +1,17 @@
 with Interfaces;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
+with CuBit.UI.Boxes;
 with CuBit.UI.Combo_Boxes;
+with CuBit.UI.Context_Help;
 with CuBit.UI.Controls;
 with CuBit.UI.Editor;
+with CuBit.UI.Icons;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
 with CuBit.UI.Tables;
+with CuBit.UI.Test_Audit;
+with CuBit.UI.Tooltips;
 with CuBit.Log_Records;
 with CuBit.Log_Protocol;
 with Clipboard_Text;
@@ -58,6 +65,9 @@ package Log_View is
    CLEAR_ID : constant Controls.Control_ID := 3;
    SCROLL_ID : constant Controls.Control_ID := 4;
    ONLY_ID : constant Controls.Control_ID := 5;
+   COPY_ID : constant Controls.Control_ID := 6;
+   HELP_DETAIL_ID : constant Controls.Control_ID := 7;
+   HELP_RETENTION_ID : constant Controls.Control_ID := 8;
    COLUMNS_BASE : constant CuBit.UI.Tables.Column_ID_Base := 10;
    SERVICE_BASE : constant CuBit.UI.Combo_Boxes.ID_Base := 100;
    TIME_BASE : constant CuBit.UI.Combo_Boxes.ID_Base := 200;
@@ -99,14 +109,37 @@ package Log_View is
    --  Set_Keep_Refused.
    procedure Take_Keep_Request
      (State : in out View_State; Level : out CuBit.Log_Records.Severity; Requested : out Boolean);
+   --  A Copy button click taken once by the platform, which copies the
+   --  selected record via Selected_Copy and reports feedback via Set_Notice.
+   procedure Take_Copy_Request (State : in out View_State; Requested : out Boolean);
+   --  Transient feedback shown in the status bar until the next interaction.
+   procedure Set_Notice (State : in out View_State; Text : String);
+   procedure Clear_Notice (State : in out View_State);
    --  The current monotonic time, for the time window.
    procedure Set_Time (State : in out View_State; Now_Ms : Unsigned_64);
 
    procedure Handle
      (State : in out View_State; Item : Event; Map : in out Controls.Control_Map; Redraw : out Boolean);
    procedure Render
-     (State : in out View_State; C : CuBit.UI.Canvas; Bounds : CuBit.UI.Rect;
-      UI : in out CuBit.UI.State.UI_State; Map : in out Controls.Control_Map);
+     (State : aliased in out View_State; C : CuBit.UI.Canvas; Bounds : CuBit.UI.Rect;
+      UI : in out CuBit.UI.State.UI_State; Map : in out Controls.Control_Map;
+      Colors : CuBit.UI.Theme := CuBit.UI.Current_Theme);
+
+   --  Tooltip and contextual-help modal coordination for the native loop.
+   function Next_Tooltip_Deadline (State : View_State) return Unsigned_64;
+   procedure Tick_Tooltip
+     (State : in out View_State; Now_Ms : Unsigned_64; Damage : out CuBit.UI.Rect);
+   procedure Handle_Tooltip_Pointer
+     (State : in out View_State; Map : Controls.Control_Map;
+      X, Y : Natural; Now_Ms : Unsigned_64; Damage : out CuBit.UI.Rect);
+   function Help_Dialog_Open (State : View_State) return Boolean;
+
+   --  Automated layout & accessibility audit against the arranged Boxes tree.
+   function Audit_Layout
+     (State             : View_State;
+      Map               : Controls.Control_Map;
+      A11y              : CuBit.UI.Accessibility.Snapshot;
+      Check_Truncations : Boolean := True) return CuBit.UI.Test_Audit.Layout_Audit_Result;
 
    --  Advances whenever what the view would draw changes: the platform
    --  redraws only then.
@@ -164,7 +197,13 @@ package Log_View is
    --  Whether Only is on: with a search, only its matches are shown.
    function Only_Matches (State : View_State) return Boolean;
 private
+   package B renames CuBit.UI.Boxes;
    package CB renames CuBit.UI.Combo_Boxes;
+   type Small_Icon_Kind is
+     (Icon_Play, Icon_Pause, Icon_Copy, Icon_Logs, Icon_Info, Icon_Warning, Icon_Fault);
+   type Small_Icon_Array is array (Small_Icon_Kind) of aliased CuBit.UI.Icons.Icon_Object (16);
+   type Hero_Icon_Kind is (Hero_Stream, Hero_Logs, Hero_Info, Hero_Warning, Hero_Fault);
+   type Hero_Icon_Array is array (Hero_Icon_Kind) of aliased CuBit.UI.Icons.Icon_Object (32);
    type Entry_Kind is (Record_Entry, Gap_Entry);
    type Log_Entry is record
       Kind : Entry_Kind := Record_Entry;
@@ -253,5 +292,18 @@ private
       New_Since_Pause : Natural := 0;
       Link : Connection := Connecting;
       Revision : Unsigned_64 := 0;
+      --  Boxes layout tree, cached CuBit Isometric icons, tooltips, and help modal.
+      Layout : B.Tree (Capacity => 160, Text_Capacity => 4_096);
+      Small_Icons : Small_Icon_Array;
+      Hero_Icons : Hero_Icon_Array;
+      Tips : aliased CuBit.UI.Tooltips.Tip_Table;
+      Tip : CuBit.UI.Tooltips.Tooltip;
+      Help_Dialog : aliased CuBit.UI.Message_Dialogs.Dialog;
+      Help_Art : aliased CuBit.UI.Context_Help.Cache;
+      Activate_Help_ID : Controls.Control_ID := Controls.NO_CONTROL;
+      Pressed_Control : Controls.Control_ID := Controls.NO_CONTROL;
+      Copy_Requested : Boolean := False;
+      Notice : String (1 .. 64) := [others => ' '];
+      Notice_Len : Natural range 0 .. 64 := 0;
    end record;
 end Log_View;

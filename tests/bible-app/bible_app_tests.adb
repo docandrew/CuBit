@@ -18,8 +18,10 @@ with Ada.Strings.Unbounded;
 with Ada.Numerics.Elementary_Functions; use Ada.Numerics.Elementary_Functions;
 with CuBit.Reading_Faces;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Combo_Boxes;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
 with Bible_Canon; use Bible_Canon;
 with Bible_References; use Bible_References;
 with Bible_Support;
@@ -118,7 +120,11 @@ procedure Bible_App_Tests is
       Target : constant Controls.Control_ID := Controls.Hit (Map.all, X, Y);
       Visual, Dispatched : Boolean;
    begin
-      CuBit.UI.State.Set_Pointer (UI.all, X, Y, down => Action = Controls.Pointer_Press);
+      CuBit.UI.State.Set_Pointer
+        (UI.all, X, Y,
+         down     => Action = Controls.Pointer_Press,
+         pressed  => Action = Controls.Pointer_Press,
+         released => Action = Controls.Pointer_Release);
       Controls.Dispatch_Pointer (Map.all, Target, Action, X, Y, Visual, Dispatched);
       Handle (State.all, (Kind => Pointer_Event, Action => Action, X => X, Y => Y, others => <>), Map.all, Redraw);
    end Pointer_At;
@@ -150,6 +156,82 @@ procedure Bible_App_Tests is
       Check (not Translations_Open (State.all) and then Current_Translation (State.all) = Which,
              "the list chooses " & Bible_Translations.Abbreviation (Which));
    end Choose;
+
+   procedure Save_Size (Name : String; RW, RH : Positive; Theme_Val : CuBit.UI.Theme := CuBit.UI.CuBit_Alloy) is
+      use Ada.Streams.Stream_IO;
+      Saved_Theme : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      Buf : constant Pixels_Access := new Pixels'(others => 0);
+      C   : constant CuBit.UI.Canvas :=
+        (addr => Buf.all'Address, width => RW, height => RH, pitch => RW * 4,
+         clipEnabled => False, clip => (others => 0), others => <>);
+      R   : constant CuBit.UI.Rect := (0, 0, RW, RH);
+      File : File_Type;
+      W_Img : constant String := Positive'Image (RW);
+      H_Img : constant String := Positive'Image (RH);
+      Header : constant String :=
+        "P6" & ASCII.LF & W_Img (W_Img'First + 1 .. W_Img'Last) & " "
+        & H_Img (H_Img'First + 1 .. H_Img'Last) & ASCII.LF & "255" & ASCII.LF;
+      Row : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (RW * 3));
+      Local_UI : CuBit.UI.State.UI_State;
+      Local_Map : Controls.Control_Map;
+   begin
+      CuBit.UI.Set_Theme (Theme_Val);
+      Handle (State.all, (Kind => Resize, X => RW, Y => RH, others => <>), Local_Map, Redraw);
+      Render (State.all, C, R, Local_UI, Local_Map);
+      Create (File, Out_File, "build/" & Prefix & "-" & Name & ".ppm");
+      for Ch of Header loop
+         Ada.Streams.Stream_Element_Array'Write (Stream (File), [1 => Ada.Streams.Stream_Element (Character'Pos (Ch))]);
+      end loop;
+      for Y in 0 .. RH - 1 loop
+         for X in 0 .. RW - 1 loop
+            declare
+               P : constant Unsigned_32 := Buf (Y * RW + X);
+               Base : constant Ada.Streams.Stream_Element_Offset := Ada.Streams.Stream_Element_Offset (X * 3);
+            begin
+               Row (Base + 1) := Ada.Streams.Stream_Element (Shift_Right (P, 16) and 16#FF#);
+               Row (Base + 2) := Ada.Streams.Stream_Element (Shift_Right (P, 8) and 16#FF#);
+               Row (Base + 3) := Ada.Streams.Stream_Element (P and 16#FF#);
+            end;
+         end loop;
+         Write (File, Row);
+      end loop;
+      Close (File);
+      CuBit.UI.Set_Theme (Saved_Theme);
+      Handle (State.all, (Kind => Resize, X => WIDTH, Y => HEIGHT, others => <>), Map.all, Redraw);
+   end Save_Size;
+
+   procedure Audit_View
+     (RW, RH    : Positive;
+      Theme_Val : CuBit.UI.Theme;
+      Tag       : String)
+   is
+      Saved_Theme : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      Buf : constant Pixels_Access := new Pixels'(others => 0);
+      C   : constant CuBit.UI.Canvas :=
+        (addr => Buf.all'Address, width => RW, height => RH, pitch => RW * 4,
+         clipEnabled => False, clip => (others => 0), others => <>);
+      R   : constant CuBit.UI.Rect := (0, 0, RW, RH);
+      Local_UI : CuBit.UI.State.UI_State;
+      Local_Map : Controls.Control_Map;
+      A11y : aliased CuBit.UI.Accessibility.Snapshot;
+      Res  : CuBit.UI.Test_Audit.Layout_Audit_Result;
+   begin
+      CuBit.UI.Set_Theme (Theme_Val);
+      CuBit.UI.Accessibility.Reset (A11y);
+      Local_Map.a11y := A11y'Unchecked_Access;
+      CuBit.UI.Reset_Truncation_Audit (Enable => True);
+      Handle (State.all, (Kind => Resize, X => RW, Y => RH, others => <>), Local_Map, Redraw);
+      Render (State.all, C, R, Local_UI, Local_Map);
+      Res := Audit_Layout (State.all, Local_Map, A11y);
+      Local_Map.a11y := null;
+      CuBit.UI.Reset_Truncation_Audit (Enable => False);
+      Ada.Text_IO.Put_Line
+        ("  [AUDIT] Bible " & Tag & ": " & CuBit.UI.Test_Audit.Layout_Audit_Summary (Res));
+      Check (CuBit.UI.Test_Audit.Healthy (Res),
+             "Layout_Healthy " & Tag & " (" & CuBit.UI.Test_Audit.Layout_Audit_Summary (Res) & ")");
+      CuBit.UI.Set_Theme (Saved_Theme);
+      Handle (State.all, (Kind => Resize, X => WIDTH, Y => HEIGHT, others => <>), Map.all, Redraw);
+   end Audit_View;
 
    procedure Save (Name : String) is
       use Ada.Streams.Stream_IO;
@@ -239,6 +321,28 @@ begin
    Check (Mode (State.all) = Reading and then Heading (State.all) = "John 3", "Enter opens John 3");
    Check (Shown (State.all) = ((John, 3, 1), (John, 3, 36)), "John 3 is the whole chapter");
    Save ("john-3");
+   Save_Size ("after-dark", WIDTH, HEIGHT, CuBit.UI.CuBit_Alloy_Dark);
+   Save_Size ("after-narrow", 720, 500, CuBit.UI.CuBit_Alloy);
+
+   --  CuBit HIG Layout_Healthy audit: default & narrow, Light & Dark themes.
+   Audit_View (WIDTH, HEIGHT, CuBit.UI.CuBit_Alloy,      "reading-default-light");
+   Audit_View (WIDTH, HEIGHT, CuBit.UI.CuBit_Alloy_Dark, "reading-default-dark");
+   Audit_View (720,   500,    CuBit.UI.CuBit_Alloy,      "reading-narrow-light");
+   Audit_View (720,   500,    CuBit.UI.CuBit_Alloy_Dark, "reading-narrow-dark");
+
+   --  Contextual help bubble opens Help_Dialog modal, passes Layout_Healthy with
+   --  zero background overlap, and closes cleanly on Escape.
+   Click (HELP_SEARCH_ID);
+   Check (Help_Open (State.all), "clicking Search context help opens modal");
+   Save ("help-modal");
+   Audit_View (WIDTH, HEIGHT, CuBit.UI.CuBit_Alloy,      "help-modal-default-light");
+   Audit_View (720,   500,    CuBit.UI.CuBit_Alloy_Dark, "help-modal-narrow-dark");
+   Key (Escape);
+   Check (not Help_Open (State.all), "Escape closes context help modal");
+   Click (HELP_READING_ID);
+   Check (Help_Open (State.all), "clicking Offline Translations context help opens modal");
+   Key (Escape);
+   Check (not Help_Open (State.all), "Escape closes reading help modal");
 
    --  The words of Christ in red (KJV \wj), on by default; F9 turns it off
    --  and on, remembered; the BSB marks none.
@@ -366,6 +470,15 @@ begin
    Type_Text ("John 22");
    Check (Mode (State.all) = Results and then Status_Text (State.all) = "Not a reference", "John 22 is refused");
    Save ("john-22");
+   Audit_View (WIDTH, HEIGHT, CuBit.UI.CuBit_Alloy, "invalid-ref-light");
+   Clear_Field;
+
+   --  Zero search matches shows calm empty state + No Matches badge.
+   Type_Text ("xyzzynonexistent");
+   Check (Mode (State.all) = Results and then Result_Count (State.all) = 0, "nonsense word: 0 results");
+   Save ("no-matches");
+   Audit_View (WIDTH, HEIGHT, CuBit.UI.CuBit_Alloy,      "no-matches-light");
+   Audit_View (720,   500,    CuBit.UI.CuBit_Alloy_Dark, "no-matches-narrow-dark");
    Clear_Field;
 
    --  Words search the index as typed; a result opens its verse.
@@ -568,6 +681,8 @@ begin
    Key (Tab);
    Check (Current_Translation (State.all) = WEB and then Mode (State.all) = Unavailable, "WEB missing: unavailable");
    Save ("web-missing");
+   Audit_View (WIDTH, HEIGHT, CuBit.UI.CuBit_Alloy,      "unavailable-default-light");
+   Audit_View (720,   500,    CuBit.UI.CuBit_Alloy_Dark, "unavailable-narrow-dark");
    Key (Tab);
    Check (Current_Translation (State.all) = VUL and then Mode (State.all) = Reading, "on to the Vulgate");
 

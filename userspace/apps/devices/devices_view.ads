@@ -15,10 +15,12 @@ with CuBit.UI;
 with CuBit.UI.Boxes;
 with CuBit.UI.Context_Help;
 with CuBit.UI.Controls;
+with CuBit.UI.Icon_Catalogs;
 with CuBit.UI.Icons;
 with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
 with CuBit.UI.Tooltips;
+with CuBit.UI.Trees;
 with Devices_Model;
 
 package Devices_View is
@@ -42,13 +44,18 @@ package Devices_View is
 
    type Detail_Icon_Kind is
      (Icon_System,
-      Icon_Server,
+      Icon_Motherboard,
+      Icon_Cpu,
+      Icon_Memory,
       Icon_Devices,
-      Icon_Storage,
+      Icon_Nvme,
+      Icon_Ssd,
       Icon_Network,
-      Icon_Display,
+      Icon_Gpu_Card,
       Icon_Audio,
-      Icon_Input,
+      Icon_Usb_Port,
+      Icon_Usb_Plug,
+      Icon_Mouse,
       Icon_Security,
       Icon_Power);
    type Detail_Icon_Array is array (Detail_Icon_Kind) of aliased CuBit.UI.Icons.Icon_Object (32);
@@ -64,12 +71,14 @@ package Devices_View is
       Layout           : CuBit.UI.Boxes.Tree (Capacity => 220, Text_Capacity => 6_144);
       Toolbar_Icons    : Toolbar_Icon_Array;
       Detail_Icons     : Detail_Icon_Array;
+      Tree_Art         : aliased CuBit.UI.Icon_Catalogs.Context (16);
       Tips             : aliased CuBit.UI.Tooltips.Tip_Table;
       Tip              : CuBit.UI.Tooltips.Tooltip;
       Help_Dialog      : aliased CuBit.UI.Message_Dialogs.Dialog;
       Help_Art         : aliased CuBit.UI.Context_Help.Cache;
       Activate_Help_ID : CuBit.UI.Controls.Control_ID := CuBit.UI.Controls.NO_CONTROL;
       Details_Text     : Clipboard_Text.Builder (DETAILS_TEXT_CAPACITY);
+      Tree             : CuBit.UI.Trees.Tree_State;
       Tree_Focused     : Boolean := True;
       Filter_Focused   : Boolean := False;
       Split_Position   : Natural := 320;
@@ -116,7 +125,14 @@ package Devices_View is
       Map     : in out CuBit.UI.Controls.Control_Map;
       X, Y    : Natural;
       Changed : out Boolean;
-      Action  : out Host_Action);
+      Action  : out Host_Action;
+      Now_Ms  : Unsigned_64 := 0);
+
+   procedure Handle_Wheel
+     (V       : in out View_State;
+      X, Y    : Natural;
+      Delta_Y : Integer;
+      Changed : out Boolean);
 
    function Next_Tooltip_Deadline (V : View_State) return Unsigned_64;
    procedure Tick_Tooltip

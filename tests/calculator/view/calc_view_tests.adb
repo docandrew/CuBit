@@ -13,6 +13,7 @@ with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.Appearance;
 with CuBit.UI;
+with CuBit.UI.Test_Audit;
 with CuBit.UI.Theme_CCL;
 with Calc_Engine;
 with Calc_Host_Memory;
@@ -83,6 +84,46 @@ procedure Calc_View_Tests is
       Set_Bounds (App, (0, 0, W, H));
       Frame;
    end Resize;
+
+   procedure Audit_Current (Label : String; Check_Truncations : Boolean := True) is
+      Aud : CuBit.UI.Test_Audit.Layout_Audit_Result;
+   begin
+      Render_Audited (App, Whole, Aud, Check_Truncations => Check_Truncations);
+      Check
+        (CuBit.UI.Test_Audit.Healthy (Aud),
+         "Layout_Healthy [" & Label & "]: " & CuBit.UI.Test_Audit.Layout_Audit_Summary (Aud));
+   end Audit_Current;
+
+   procedure Audit_Mode_Sizes
+     (Mode              : Calc.Mode_Member;
+      Label             : String;
+      Check_Truncations : Boolean := True)
+   is
+      Saved_W : constant Positive := Width;
+      Saved_H : constant Positive := Height;
+      Sz      : constant Window_Size := Size_Of (Mode);
+   begin
+      --  Default size, Light & Dark.
+      CuBit.UI.Set_Color_Scheme (CuBit.Appearance.Alloy_Light);
+      Resize (Sz.Width, Sz.Height);
+      Audit_Current (Label & " Light default", Check_Truncations);
+
+      CuBit.UI.Set_Color_Scheme (CuBit.Appearance.Alloy_Dark);
+      Handle (App, (Kind => Resize_Event, others => <>));
+      Audit_Current (Label & " Dark default", Check_Truncations);
+
+      --  Minimum / narrow size, Light & Dark.
+      CuBit.UI.Set_Color_Scheme (CuBit.Appearance.Alloy_Light);
+      Resize (Sz.Minimum_Width, Sz.Minimum_Height);
+      Audit_Current (Label & " Light narrow", Check_Truncations);
+
+      CuBit.UI.Set_Color_Scheme (CuBit.Appearance.Alloy_Dark);
+      Handle (App, (Kind => Resize_Event, others => <>));
+      Audit_Current (Label & " Dark narrow", Check_Truncations);
+
+      CuBit.UI.Set_Color_Scheme (CuBit.Appearance.Alloy_Light);
+      Resize (Saved_W, Saved_H);
+   end Audit_Mode_Sizes;
 
    --  The desktop's part of a mode switch: the window takes the mode's size.
    procedure Follow_Mode is
@@ -315,6 +356,7 @@ begin
    Check (Options (App).Mode = Calc.Standard, "nothing remembered: Standard");
    Resize (Width, Height);
    Shots ("empty");
+   Audit_Mode_Sizes (Calc.Standard, "Standard Empty");
    Check (Preview_Text (App) = "0", "an empty calculator shows 0: " & Preview_Text (App));
 
    --  Live preview as it is typed.
@@ -342,6 +384,7 @@ begin
    Type_Text ("1/(3-3)");
    Check (Preview_Failure (App) = Calc_Engine.Division_By_Zero, "1/(3-3) is a division by zero");
    Shot ("error");
+   Audit_Mode_Sizes (Calc.Standard, "Standard Error");
    Press (Enter);
    Check (History_Count (App) = 6 and then Entry_Text (App) = "1/(3-3)", "a failed Enter keeps the entry");
    Press (Escape);
@@ -406,7 +449,21 @@ begin
    Shots ("help");
    Press (Escape);
    Check (not Help_Shown (App), "Esc hides them");
+   --  Contextual help (more-info bubble in toolbar) opens and closes modal.
+   Click_At ((Width - 25, 48, 4, 4));
+   Check (Help_Dialog_Open (App), "more-info bubble opens contextual help dialog");
+   Press (Escape);
+   Check (not Help_Dialog_Open (App), "Esc dismisses contextual help dialog");
    Shots ("history");
+   Audit_Mode_Sizes (Calc.Standard, "Standard History");
+   --  Narrow Light screenshot of Standard mode with history.
+   declare
+      Sz : constant Window_Size := Size_Of (Calc.Standard);
+   begin
+      Resize (Sz.Minimum_Width, Sz.Minimum_Height);
+      Shot ("narrow");
+      Resize (Sz.Width, Sz.Height);
+   end;
 
    --  Long results stay fast to draw and correct to copy.
    Evaluate ("2^100000");
@@ -429,6 +486,7 @@ begin
           and then Preview_Text (App) (1 .. 10) = "0.84147098", "sin(1) radians, approximate: " & Preview_Text (App)
           & " within " & Preview_Bound (App));
    Shots ("scientific");
+   Audit_Mode_Sizes (Calc.Scientific, "Scientific");
    Press (Escape);
    Chip ("DEG");
    Check (Options (App).Angle = Calc.Degrees, "the DEG chip");
@@ -467,6 +525,7 @@ begin
    Type_Text ("0xFF + 1");
    Check (Preview_In (App, Calc.Decimal) = "0" and then Preview_Wrapped (App),
           "0xFF + 1 wraps to 0 in a signed 8-bit word: " & Preview_In (App, Calc.Decimal));
+   Audit_Mode_Sizes (Calc.Programmer, "Programmer Wrapped");
    Press (Escape);
    Type_Text ("-1");
    Check (Preview_In (App, Calc.Hexadecimal) = "FF" and then Preview_In (App, Calc.Binary) = "11111111"
@@ -493,6 +552,7 @@ begin
    Click_At (Bit_Area (App, 3));
    Check (Entry_Text (App) = "13", "clicking bit 3 of 5 gives 13: " & Entry_Text (App));
    Shots ("programmer");
+   Audit_Mode_Sizes (Calc.Programmer, "Programmer");
    Press (Tab);
    Check (Bit_Focus (App), "Tab gives the bit field the keyboard");
    Press (Left);

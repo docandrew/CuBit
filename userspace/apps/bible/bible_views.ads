@@ -16,11 +16,20 @@
 --  Platform-free: events in, frames out. Translations come from Load
 --  (natively the asset package through the filesystem; hosted, files).
 ------------------------------------------------------------------------------
+with Interfaces;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
+with CuBit.UI.Boxes;
 with CuBit.UI.Combo_Boxes;
+with CuBit.UI.Context_Help;
 with CuBit.UI.Controls;
 with CuBit.UI.Editor;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
+with CuBit.UI.Icon_Catalogs;
+with CuBit.UI.Tooltips;
+with CuBit.UI.Trees;
 with Bible_Canon;
 with Bible_References;
 with Bible_Search;
@@ -55,15 +64,19 @@ package Bible_Views is
       Steps : Integer := 0;
    end record;
 
-   BACK_ID       : constant Controls.Control_ID := 1;
-   FORWARD_ID    : constant Controls.Control_ID := 2;
-   SEARCH_ID     : constant Controls.Control_ID := 3;
-   PREVIOUS_ID   : constant Controls.Control_ID := 4;
-   NEXT_ID       : constant Controls.Control_ID := 5;
-   PAGE_SCROLL_ID : constant Controls.Control_ID := 6;
-   TREE_SCROLL_ID : constant Controls.Control_ID := 7;
-   SPLIT_ID      : constant Controls.Control_ID := 8;
-   RED_ID        : constant Controls.Control_ID := 13;
+   BACK_ID         : constant Controls.Control_ID := 1;
+   FORWARD_ID      : constant Controls.Control_ID := 2;
+   SEARCH_ID       : constant Controls.Control_ID := 3;
+   PREVIOUS_ID     : constant Controls.Control_ID := 4;
+   NEXT_ID         : constant Controls.Control_ID := 5;
+   PAGE_SCROLL_ID  : constant Controls.Control_ID := 6;
+   TREE_SCROLL_ID  : constant Controls.Control_ID := 7;
+   SPLIT_ID        : constant Controls.Control_ID := 8;
+   CLEAR_ID        : constant Controls.Control_ID := 9;
+   HELP_SEARCH_ID  : constant Controls.Control_ID := 10;
+   HELP_READING_ID : constant Controls.Control_ID := 11;
+   SWITCH_KJV_ID   : constant Controls.Control_ID := 12;
+   RED_ID          : constant Controls.Control_ID := 13;
    --  The translation and reading-face dropdowns: each reserves
    --  Max_Choices + 2 identifiers (CuBit.UI.Combo_Boxes).
    TRANSLATION_BASE : constant CuBit.UI.Combo_Boxes.ID_Base := 20;
@@ -117,8 +130,22 @@ package Bible_Views is
    procedure Handle
      (State : in out View_State; Item : Event; Map : in out Controls.Control_Map; Redraw : out Boolean);
    procedure Render
-     (State : in out View_State; C : CuBit.UI.Canvas; Bounds : CuBit.UI.Rect;
+     (State : aliased in out View_State; C : CuBit.UI.Canvas; Bounds : CuBit.UI.Rect;
       UI : in out CuBit.UI.State.UI_State; Map : in out Controls.Control_Map);
+
+   --  Contextual help modal & tooltip helpers.
+   function Help_Open (State : View_State) return Boolean;
+   function Next_Tooltip_Deadline (State : View_State) return Interfaces.Unsigned_64;
+   procedure Tick_Tooltip
+     (State : in out View_State; Now_Ms : Interfaces.Unsigned_64; Damage : out CuBit.UI.Rect);
+   procedure Dismiss_Tooltip (State : in out View_State; Damage : out CuBit.UI.Rect);
+
+   --  CuBit HIG layout & accessibility audit over the last rendered Boxes tree.
+   function Audit_Layout
+     (State             : View_State;
+      Map               : Controls.Control_Map;
+      A11y              : CuBit.UI.Accessibility.Snapshot;
+      Check_Truncations : Boolean := True) return CuBit.UI.Test_Audit.Layout_Audit_Result;
 
    --  What the last frame showed, for tests and automation.
    function Mode (State : View_State) return Page_Mode;
@@ -239,6 +266,8 @@ private
       Chapter_Open : Chapter_Count := 0;       --  of Item.From.Book (0: none)
       Nodes : Nodes_Access;
       Node_Count : Natural := 0;
+      Tree : CuBit.UI.Trees.Tree_State;
+      Tree_Art : aliased CuBit.UI.Icon_Catalogs.Context (4);
       Tree_Scroll : Natural := 0;
       Tree_Box : CuBit.UI.Rect := (others => 0);
       Tree_Stale : Boolean := True;
@@ -249,5 +278,13 @@ private
       Width, Height : Natural := 0;
       Hover_X, Hover_Y : Natural := 0;
       Pressed_Link : Natural := 0;
+      --  CuBit.UI.Boxes layout tree, tooltips & contextual help modal.
+      Layout : CuBit.UI.Boxes.Tree (Capacity => 128, Text_Capacity => 4_096);
+      Tips : aliased CuBit.UI.Tooltips.Tip_Table;
+      Tip : CuBit.UI.Tooltips.Tooltip;
+      Help_Dialog : aliased CuBit.UI.Message_Dialogs.Dialog;
+      Help_Art : aliased CuBit.UI.Context_Help.Cache;
+      Pressed_Help_ID : Controls.Control_ID := Controls.NO_CONTROL;
+      Activate_Help_ID : Controls.Control_ID := Controls.NO_CONTROL;
    end record;
 end Bible_Views;

@@ -7,7 +7,9 @@
 --  Hosted tests for Studio Recorder & Live Audio Mixer (audio-mixer.app,
 --  APP-010.9): High-Pass 80 Hz & Noise Gate DSP, -5s Retake punch-in, Chapter
 --  Markers, lossless 48 kHz WAV export (round-trip via CuBit.Audio_Codecs &
---  Python wave), 10 CCL RPC ops, latency benchmark, and Alloy PNG screenshots.
+--  Python wave), 10 CCL RPC ops, CuBit.UI.Test_Audit.Layout_Healthy across
+--  default & narrow sizes in Light & Dark themes, latency benchmark, and
+--  Machined Alloy PNG screenshots.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Real_Time;
@@ -16,8 +18,11 @@ with Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.Audio_Codecs;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
+with CuBit.UI.Icons;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
 with Mixer_CCL;
 with Mixer_Model;
 with Mixer_View;
@@ -30,14 +35,15 @@ procedure Audio_Mixer_Tests is
    package AC  renames CuBit.Audio_Codecs;
    package SIO renames Ada.Streams.Stream_IO;
    package RT  renames Ada.Real_Time;
+   package TA  renames CuBit.UI.Test_Audit;
 
    use type MM.Transport_State, AC.Codec_Status, RT.Time;
    use type Ada.Streams.Stream_Element_Offset;
 
-   W : constant Positive := 1120;
-   H : constant Positive := 700;
+   Max_W : constant Positive := 1120;
+   Max_H : constant Positive := 700;
 
-   type Frame_Buf is array (0 .. W * H - 1) of Unsigned_32;
+   type Frame_Buf is array (0 .. Max_W * Max_H - 1) of Unsigned_32;
    type Frame_Buf_Access is access Frame_Buf;
    FB : constant Frame_Buf_Access := new Frame_Buf'(others => 16#FF00_0000#);
 
@@ -55,7 +61,13 @@ procedure Audio_Mixer_Tests is
       end if;
    end Check;
 
-   function Make_Canvas return UI.Canvas is
+   function Trim_Nat (N : Natural) return String is
+      S : constant String := Natural'Image (N);
+   begin
+      return S (S'First + 1 .. S'Last);
+   end Trim_Nat;
+
+   function Make_Canvas (W, H : Positive) return UI.Canvas is
      ((addr        => FB.all (0)'Address,
        width       => W,
        height      => H,
@@ -64,11 +76,11 @@ procedure Audio_Mixer_Tests is
        clip        => (0, 0, W, H),
        others      => <>));
 
-   procedure Save_PPM (Path : String) is
+   procedure Save_PPM (Path : String; W, H : Positive) is
       F      : SIO.File_Type;
       S      : SIO.Stream_Access;
       Header : constant String :=
-        "P6" & ASCII.LF & "1120 700" & ASCII.LF & "255" & ASCII.LF;
+        "P6" & ASCII.LF & Trim_Nat (W) & " " & Trim_Nat (H) & ASCII.LF & "255" & ASCII.LF;
       Row    : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (W * 3));
    begin
       SIO.Create (F, SIO.Out_File, Path);
@@ -97,7 +109,7 @@ procedure Audio_Mixer_Tests is
    end Save_PPM;
 
    procedure Save_Bytes (Path : String; Buf : AC.Byte_Array; Len : Natural) is
-      F : SIO.File_Type;
+      F     : SIO.File_Type;
       Chunk : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (Len));
    begin
       for I in 1 .. Len loop
@@ -109,23 +121,36 @@ procedure Audio_Mixer_Tests is
       SIO.Close (F);
    end Save_Bytes;
 
-   procedure Render_Once (V : in out MV.View_State; Act : out MV.Host_Action;
-                          Check_Map : Boolean := True) is
-      C      : constant UI.Canvas := Make_Canvas;
+   procedure Render_And_Audit
+     (V        : aliased in out MV.View_State;
+      W, H     : Positive;
+      Colors   : UI.Theme;
+      Label    : String;
+      Act      : out MV.Host_Action;
+      Do_Audit : Boolean := True)
+   is
+      C      : constant UI.Canvas := Make_Canvas (W, H);
       UI_St  : UI.State.UI_State;
       Map    : UI.Controls.Control_Map;
+      Tree   : aliased UI.Accessibility.Snapshot;
       Full   : constant UI.Rect := (0, 0, W, H);
-      Colors : constant UI.Theme := UI.Current_Theme;
+      Aud    : TA.Layout_Audit_Result;
    begin
+      V.Split_Sized := False;
+      UI.Accessibility.Reset (Tree);
+      UI.Controls.Attach_Accessibility (Map, Tree'Unchecked_Access);
+      UI.Reset_Truncation_Audit (Enable => True);
       UI.State.Begin_Frame (UI_St);
       UI.Controls.Clear (Map);
       MV.Render (V, C, UI_St, Map, Full, Full, Colors, Act);
       UI.State.Finish_Frame (UI_St);
-      if Check_Map then
-         Check ("Studio Recorder & Mixer control map valid (zero ID conflicts)",
-                UI.Controls.Is_Valid (Map));
+      if Do_Audit then
+         Aud := TA.Audit_Layout (V.Layout, Map, Tree);
+         Check
+           ("Layout_Healthy " & Label & " (" & TA.Layout_Audit_Summary (Aud) & ")",
+            TA.Healthy (Aud));
       end if;
-   end Render_Once;
+   end Render_And_Audit;
 
    function Contains (Haystack, Needle : String) return Boolean is
    begin
@@ -145,7 +170,7 @@ procedure Audio_Mixer_Tests is
    Dec_PCM : constant MM.PCM_Buf_Access := new AC.PCM_Buffer (0 .. MM.Max_Rec_Frames * 2 - 1);
 
    M    : MM.Model_State;
-   V    : MV.View_State;
+   V    : aliased MV.View_State;
    Act  : MV.Host_Action;
    Res  : MC.RPC_Result;
    WLen : Natural := 0;
@@ -153,17 +178,38 @@ procedure Audio_Mixer_Tests is
 begin
    Ada.Text_IO.Put_Line ("=== Studio Recorder & Mixer (audio-mixer.app, APP-010.9) Hosted Tests ===");
 
-   --  0. Clean startup (Seed_Demo => False): MUST be Rec_Idle, 0 elapsed, 0 VU, valid control map!
+   --  0. Clean startup (Seed_Demo => False): MUST be Rec_Idle, 0 elapsed, 0 VU, valid layout + icons!
    MV.Initialize (V, Seed_Demo => False);
    Check ("Clean default Mixer starts Rec_Idle (NEVER auto-records on launch)",
           V.Model.State = MM.Rec_Idle and then V.Model.Elapsed_Ds = 0
           and then not V.Model.Live_Monitor and then V.Model.Take_Count = 0
           and then V.Model.Channels (1).Peak_Pct = 0
           and then V.Model.Channels (2).Peak_Pct = 0);
+   declare
+      All_Icons : Boolean := UI.Icons.Is_Loaded (V.Empty_Icon);
+   begin
+      for K in MV.Small_Icon_Kind loop
+         if not UI.Icons.Is_Loaded (V.Small_Icons (K)) then
+            All_Icons := False;
+         end if;
+      end loop;
+      for K in MV.Medium_Icon_Kind loop
+         if not UI.Icons.Is_Loaded (V.Medium_Icons (K)) then
+            All_Icons := False;
+         end if;
+      end loop;
+      Check ("Cached CuBit Isometric icons loaded once at Initialize", All_Icons);
+   end;
    MM.Retake_Back_5s (V.Model);
    Check ("Retake_Back_5s while idle/empty stays Rec_Idle (no accidental recording)",
           V.Model.State = MM.Rec_Idle and then V.Model.Elapsed_Ds = 0);
-   Render_Once (V, Act, Check_Map => True);
+
+   --  Audit clean idle empty state across Light/Dark & default/narrow sizes
+   Render_And_Audit (V, 960, 640, UI.CuBit_Alloy,      "Idle Light 960x640", Act);
+   Save_PPM ("build/mixer-idle.ppm", 960, 640);
+   Render_And_Audit (V, 960, 640, UI.CuBit_Alloy_Dark, "Idle Dark 960x640", Act);
+   Render_And_Audit (V, 720, 480, UI.CuBit_Alloy,      "Idle Light 720x480", Act);
+   Render_And_Audit (V, 720, 480, UI.CuBit_Alloy_Dark, "Idle Dark 720x480", Act);
 
    --  1. Studio initialization
    MM.Initialize (M, Seed_Demo => True);
@@ -235,33 +281,56 @@ begin
    MC.Dispatch (M, "audio-mixer.status", "", Res);
    Check ("RPC status returns levels telemetry", Res.OK and then Contains (Res.Body_Text (1 .. Res.Body_Len), "MIXER|IDLE|"));
 
-   --  6. Real CuBit.UI Alloy Rendering + 2 Screenshots + Latency Benchmark
+   --  6. Real CuBit.UI Boxes Rendering + Layout_Healthy Audit (Light & Dark, Default & Narrow) + Screenshots
    MV.Initialize (V, Seed_Demo => True);
-   Render_Once (V, Act);
-   Save_PPM ("build/mixer-recording.ppm");
+   Render_And_Audit (V, 1120, 700, UI.CuBit_Alloy,      "Recording Light 1120x700", Act);
+   Save_PPM ("build/mixer-recording.ppm", 1120, 700);
 
-   --  Second screenshot: Retake -5s + new marker + switched to CCL Stream<Audio48k> inlet!
+   Render_And_Audit (V, 1120, 700, UI.CuBit_Alloy_Dark, "Recording Dark 1120x700", Act);
+   Save_PPM ("build/mixer-recording-dark.ppm", 1120, 700);
+
+   Render_And_Audit (V, 960, 640, UI.CuBit_Alloy,       "Recording Light 960x640", Act);
+   Render_And_Audit (V, 960, 640, UI.CuBit_Alloy_Dark,  "Recording Dark 960x640", Act);
+
+   Render_And_Audit (V, 720, 480, UI.CuBit_Alloy,       "Recording Light 720x480", Act);
+   Save_PPM ("build/mixer-narrow.ppm", 720, 480);
+   Render_And_Audit (V, 720, 480, UI.CuBit_Alloy_Dark,  "Recording Dark 720x480", Act);
+
+   --  Mouse wheel over Master channel strip adjusts volume
+   declare
+      Prev_Vol : constant Natural := V.Model.Channels (1).Volume_Pct;
+      SR       : constant UI.Rect := V.Strip_Bounds (1);
+      Handled  : Boolean := False;
+   begin
+      MV.Handle_Wheel (V, SR.x + SR.w / 2, SR.y + SR.h / 2, 1, Handled, Act);
+      Check ("Mouse wheel over channel strip adjusts fader level",
+             Handled and then V.Model.Channels (1).Volume_Pct = Natural'Min (100, Prev_Vol + 5));
+   end;
+
+   --  Retake -5s + new marker + switched to CCL Stream<Audio48k> inlet + Clipping alert check
+   MV.Initialize (V, Seed_Demo => True);
    V.Model.Input_Src := MM.Src_CCL_Inlet;
    MM.Retake_Back_5s (V.Model);
    MM.Add_Marker (V.Model, "Ch 3: Punch-In");
-   MV.Set_Status (V, "Punched back 5s | Input: CCL Stream<Audio48k> | Marker: Ch 3");
-   Render_Once (V, Act);
-   Save_PPM ("build/mixer-retake.ppm");
+   MV.Set_Status (V, "Punched back 5s · Marker: Ch 3: Punch-In");
+   Render_And_Audit (V, 1120, 700, UI.CuBit_Alloy, "Retake Light 1120x700", Act);
+   Save_PPM ("build/mixer-retake.ppm", 1120, 700);
 
    --  Benchmark 20 full 1120x700 Alloy frames
    MV.Initialize (V, Seed_Demo => True);
-   Render_Once (V, Act);
+   Render_And_Audit (V, 1120, 700, UI.CuBit_Alloy, "Benchmark warmup", Act, Do_Audit => False);
    declare
-      T0 : constant RT.Time := RT.Clock;
-      T1 : RT.Time;
+      T0     : constant RT.Time := RT.Clock;
+      T1     : RT.Time;
       Avg_Us : Natural;
    begin
       for I in 1 .. 20 loop
-         Render_Once (V, Act, Check_Map => False);
+         Render_And_Audit (V, 1120, 700, UI.CuBit_Alloy, "Bench", Act, Do_Audit => False);
       end loop;
       T1 := RT.Clock;
       Avg_Us := Natural (RT.To_Duration (T1 - T0) * 1_000_000.0) / 20;
-      Ada.Text_IO.Put_Line ("  [BENCH] Average 1120x700 Studio Recorder & Mixer render: " & Natural'Image (Avg_Us) & " us");
+      Ada.Text_IO.Put_Line
+        ("  [BENCH] Average 1120x700 Studio Recorder & Mixer render:" & Natural'Image (Avg_Us) & " us");
       Check ("Render latency under 3000 us (hosted software)", Avg_Us < 3000);
    end;
 

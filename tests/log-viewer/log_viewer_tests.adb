@@ -4,9 +4,11 @@ with Ada.Streams.Stream_IO;
 with Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Combo_Boxes;
 with CuBit.UI.Controls;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
 with CuBit.Log_Records;
 with Log_View; use Log_View;
 with Clipboard_Text;
@@ -685,6 +687,118 @@ begin
       Check_Width (619);
       Check_Width (520, "logs-toolbar-520");
       Check_Width (440);
+   end;
+
+   --  CuBit HIG automated Layout_Healthy audits + AFTER screenshots across
+   --  default (1120x680, 960x600) and narrow (820x540) sizes in both Light
+   --  (CuBit_Alloy) and Dark (CuBit_Alloy_Dark) themes, plus Copy button and
+   --  Context_Help modal interactions.
+   declare
+      procedure Audit_And_Capture
+        (W, H      : Positive;
+         Theme_Val : CuBit.UI.Theme;
+         Label     : String;
+         Save_Name : String := "")
+      is
+         type Buf_Array is array (Natural range <>) of Unsigned_32;
+         type Buf_Access is access Buf_Array;
+         Buf   : constant Buf_Access := new Buf_Array (0 .. W * H - 1);
+         C     : constant CuBit.UI.Canvas :=
+           (addr => Buf.all'Address, width => W, height => H, pitch => W * 4,
+            clipEnabled => False, clip => (0, 0, W, H), others => <>);
+         A_UI  : CuBit.UI.State.UI_State;
+         A_Map : Controls.Control_Map;
+         A11y  : aliased CuBit.UI.Accessibility.Snapshot;
+         Aud   : CuBit.UI.Test_Audit.Layout_Audit_Result;
+      begin
+         Handle (State.all, (Kind => Resize, X => W, Y => H, others => <>), A_Map, Redraw);
+         CuBit.UI.Accessibility.Reset (A11y);
+         Controls.Attach_Accessibility (A_Map, A11y'Unchecked_Access);
+         CuBit.UI.Reset_Truncation_Audit (Enable => True);
+         Render (State.all, C, (0, 0, W, H), A_UI, A_Map, Colors => Theme_Val);
+         Aud := Audit_Layout (State.all, A_Map, A11y);
+         Check
+           (CuBit.UI.Test_Audit.Healthy (Aud),
+            Label & " (" & CuBit.UI.Test_Audit.Layout_Audit_Summary (Aud) & ")");
+         if Save_Name'Length > 0 then
+            declare
+               use Ada.Streams.Stream_IO;
+               File : File_Type;
+               Hdr  : constant String := "P6" & ASCII.LF
+                 & W'Image (2 .. W'Image'Last) & " " & H'Image (2 .. H'Image'Last)
+                 & ASCII.LF & "255" & ASCII.LF;
+               Row  : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (W * 3));
+            begin
+               Create (File, Out_File, "build/" & Save_Name & ".ppm");
+               for Ch of Hdr loop
+                  Ada.Streams.Stream_Element_Array'Write
+                    (Stream (File), [1 => Ada.Streams.Stream_Element (Character'Pos (Ch))]);
+               end loop;
+               for Y in 0 .. H - 1 loop
+                  for X in 0 .. W - 1 loop
+                     declare
+                        P   : constant Unsigned_32 := Buf (Y * W + X);
+                        Idx : constant Ada.Streams.Stream_Element_Offset :=
+                          Ada.Streams.Stream_Element_Offset (X * 3);
+                     begin
+                        Row (Idx + 1) := Ada.Streams.Stream_Element (Shift_Right (P, 16) and 16#FF#);
+                        Row (Idx + 2) := Ada.Streams.Stream_Element (Shift_Right (P, 8) and 16#FF#);
+                        Row (Idx + 3) := Ada.Streams.Stream_Element (P and 16#FF#);
+                     end;
+                  end loop;
+                  Ada.Streams.Stream_Element_Array'Write (Stream (File), Row);
+               end loop;
+               Close (File);
+            end;
+         end if;
+      end Audit_And_Capture;
+
+      Copy_Req : Boolean := False;
+   begin
+      --  Populate a representative live dataset (matches logs_before.png).
+      Initialize (State.all);
+      Handle (State.all, (Kind => Resize, X => WIDTH, Y => HEIGHT, others => <>), Map.all, Redraw);
+      Set_Connection (State.all, Connected);
+      Set_Kept (State.all, LR.Information);
+      for I in 1 .. 60 loop
+         Log (Unsigned_64 (I) * 137, (if I mod 3 = 0 then NETSTACK elsif I mod 3 = 1 then FILESYSTEM else DESKTOP),
+              (if I mod 17 = 0 then LR.Error elsif I mod 7 = 0 then LR.Warning
+               elsif I mod 2 = 0 then LR.Debug else LR.Information),
+              "record" & Integer'Image (I) & (if I mod 3 = 0 then " tcp: connection accepted" else " ready"));
+      end loop;
+      Name_Source (State.all, NETSTACK, "netstack.svc");
+      Name_Source (State.all, FILESYSTEM, "filesystem.svc");
+      Name_Source (State.all, DESKTOP, "desktop.svc");
+      Add_Gap (State.all, 12);
+      Log (9_000, NETSTACK, LR.Critical, "dhcp: no lease after 5 attempts");
+      Frame;
+
+      --  Verify Copy button and Context Help modal interactions.
+      Click (COPY_ID);
+      Take_Copy_Request (State.all, Copy_Req);
+      Check (Copy_Req, "Copy button requests clipboard copy");
+      Click (HELP_DETAIL_ID);
+      Check (Help_Dialog_Open (State.all), "Detail context help bubble opens modal");
+      Key (Escape);
+      Check (not Help_Dialog_Open (State.all), "Escape closes context help modal");
+      Click (HELP_RETENTION_ID);
+      Check (Help_Dialog_Open (State.all), "Retention context help bubble opens modal");
+      Key (Escape);
+      Check (not Help_Dialog_Open (State.all), "Escape closes retention help modal");
+
+      --  Audit across default (1120x680, 960x600) and narrow (820x540) in Light & Dark.
+      Audit_And_Capture (960,  600, CuBit.UI.CuBit_Alloy,      "Audit Light 960x600",  "logs-after-light");
+      Audit_And_Capture (960,  600, CuBit.UI.CuBit_Alloy_Dark, "Audit Dark 960x600");
+      Audit_And_Capture (1120, 680, CuBit.UI.CuBit_Alloy,      "Audit Light 1120x680");
+      Audit_And_Capture (1120, 680, CuBit.UI.CuBit_Alloy_Dark, "Audit Dark 1120x680",  "logs-after-dark");
+      Audit_And_Capture (820,  540, CuBit.UI.CuBit_Alloy,      "Audit Light 820x540",  "logs-after-narrow");
+      Audit_And_Capture (820,  540, CuBit.UI.CuBit_Alloy_Dark, "Audit Dark 820x540");
+
+      --  Also audit empty state cleanly in Light & Dark.
+      Initialize (State.all);
+      Set_Connection (State.all, Connected);
+      Audit_And_Capture (1120, 680, CuBit.UI.CuBit_Alloy,      "Audit Empty Light 1120x680");
+      Audit_And_Capture (820,  540, CuBit.UI.CuBit_Alloy_Dark, "Audit Empty Dark 820x540");
    end;
 
    Ada.Text_IO.Put_Line
