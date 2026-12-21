@@ -9,6 +9,7 @@ project Service_Handoff_Tests is
       "secrets_handoff_abi.ads", "secrets_handoff_abi.adb",
       "net_handoff_abi.ads", "net_handoff_abi.adb",
       "root_handoff_abi.ads", "root_handoff_abi.adb",
+      "wifi_handoff_abi.ads", "wifi_handoff_abi.adb",
       "main.adb");
    for Object_Dir use external ("SERVICE_HANDOFF_OBJ", "build/obj");
    for Exec_Dir use "build";

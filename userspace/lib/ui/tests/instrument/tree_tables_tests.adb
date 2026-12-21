@@ -56,6 +56,7 @@ procedure Tree_Tables_Tests is
 
    Down_Code  : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.Down);
    Left_Code  : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.Left);
+   Right_Code : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.Right);
    Enter_Code : constant Unsigned_64 := CuBit.Keys.Wire_Word_Of (CuBit.Keys.Enter);
    W : constant := 600;
    H : constant := 200;
@@ -90,6 +91,72 @@ begin
    Check (Result = Toggle and then Which = 1, "a click on the triangle toggles");
    Table.Draw (C, Area, M, V, "Name|Value|Type", True, P);
    Check (Has (P.Changed_Fill) and then Has (P.Kind_Record) and then Has (P.Selection), "marks, squares, selection");
+
+   --  Regression checks: bounds-clamped wheel, Steps=0 no-op, out-of-bounds click,
+   --  Right on empty expanded branch, double-click toggle, scrollbar drag/release, hover.
+   declare
+      Short_Area : constant Rect := (10, 20, 400, ROW_HEIGHT * 3); -- header + 2 visible rows
+      Chg        : Boolean := False;
+      Empty_M    : Model;
+      Empty_V    : View;
+   begin
+      --  All 5 rows fit in Area (H=200): Wheel must stay clamped at 0 even for Steps=-1 or 0.
+      V.Top := 0;
+      Table.Wheel (V, Area, 0, Chg);
+      Check (not Chg and then V.Top = 0, "Wheel(Steps=0) is a no-op");
+      Table.Wheel (V, Area, -1, Chg);
+      Check (not Chg and then V.Top = 0, "Wheel clamps at 0 when all rows fit");
+
+      --  In Short_Area (2 visible rows, 5 total -> Max_Top = 3): wheel clamps cleanly.
+      Table.Wheel (V, Short_Area, -1, Chg);
+      Check (Chg and then V.Top = 3, "Wheel steps by WHEEL_STEP and clamps at Max_Top");
+      Table.Wheel (V, Short_Area, -1, Chg);
+      Check (not Chg and then V.Top = 3, "Wheel does not scroll past Max_Top into blank space");
+      Table.Wheel (V, Short_Area, 1, Chg);
+      Check (Chg and then V.Top = 0, "Wheel up restores Top=0");
+
+      --  Out-of-bounds click (X outside left/right, Y below body) does not move selection.
+      V.Selected := 2;
+      Table.Click (V, M, Short_Area, 5, Short_Area.y + ROW_HEIGHT + 2, Result, Which);
+      Check (Result = No_Wish and then V.Selected = 2, "Click outside X bounds ignored");
+      Table.Click (V, M, Short_Area, 50, Short_Area.y + Short_Area.h + 4, Result, Which);
+      Check (Result = No_Wish and then V.Selected = 2, "Click below Area.h ignored");
+
+      --  Double-click on row label toggles expandable row without needing the triangle.
+      Table.Click (V, M, Area, 120, ROW_HEIGHT + ROW_HEIGHT / 2, Result, Which, Now_Ms => 1_000);
+      Check (Result = Moved and then Which = 1, "first label click selects");
+      Table.Click (V, M, Area, 120, ROW_HEIGHT + ROW_HEIGHT / 2, Result, Which, Now_Ms => 1_200);
+      Check (Result = Toggle and then Which = 1, "double-click on expandable row toggles");
+
+      --  Scrollbar click + drag + release updates Top and clears Dragging_Scroll.
+      Table.Click (V, M, Short_Area, Short_Area.x + Short_Area.w - 4,
+                   Short_Area.y + Short_Area.h - 2, Result, Which);
+      Check (V.Dragging_Scroll and then V.Top > 0, "scrollbar click starts drag and scrolls");
+      Table.Pointer_Move (V, Short_Area, Short_Area.x + Short_Area.w - 4,
+                          Short_Area.y + ROW_HEIGHT + 2, Chg);
+      Check (Chg and then V.Top = 0, "scrollbar drag moves back to top");
+      Table.Pointer_Release (V);
+      Check (not V.Dragging_Scroll, "Pointer_Release stops scrollbar drag");
+
+      --  Hover sets Hover_Item and clears when pointer leaves Area.
+      Table.Pointer_Move (V, Area, 80, ROW_HEIGHT + ROW_HEIGHT / 2, Chg);
+      Check (Chg and then V.Hover_Item = 1, "Pointer_Move tracks hovered row");
+      Table.Pointer_Move (V, Area, 80, 2, Chg);
+      Check (Chg and then V.Hover_Item = 0, "Pointer_Move clears hover outside rows");
+
+      --  Right arrow on an expanded branch with no deeper child stays put instead of jumping to sibling.
+      Empty_M.I := [(0, True, True, False, False),
+                    (0, False, False, False, False),
+                    (0, False, False, False, False),
+                    (0, False, False, False, False),
+                    (0, False, False, False, False)];
+      Table.Refresh (Empty_V, Empty_M);
+      Empty_V.Selected := 1;
+      Table.Key (Empty_V, Empty_M, Area, Right_Code, Result, Which);
+      Check (Result = No_Wish and then Empty_V.Selected = 1,
+             "Right on empty expanded branch does not jump to sibling");
+   end;
+
    if Failures > 0 then
       Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
    end if;

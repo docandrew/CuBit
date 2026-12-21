@@ -152,8 +152,16 @@ package Devmgr_Launches is
    --  introducer: the caller checked the Introducer_Tag): answered now,
    --  refused now, or kept until Introduce.
    procedure Await (From : Process_ID; Request : CuBit.Messages.Message);
+   --  A child's Refresh_Wifi_Request over its introducer: only children that
+   --  devmgr granted DRIVER_WIFI at launch are admitted; replies Introduced
+   --  with the current live wifi.svc endpoint, or Withdrawn mid-swap.
+   procedure Refresh_Wifi (From : Process_ID; Request : CuBit.Messages.Message);
    --  A child ended: its kept call and decisions go with it.
    procedure Forget_Introductions (Process : Process_ID);
+   --  Retire a stopped child's launch record and close its parent handles
+   --  so repeated live hot-swaps never exhaust Capacity.
+   procedure Release (Item : Child)
+   with Pre => Item /= No_Child;
 
    --  Its decoded .cubit.resources (Count 0 when it has none).
    function Resources_Of (Item : Child) return CCL.Resource_Sections.Section_Plan

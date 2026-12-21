@@ -3380,7 +3380,9 @@ procedure main is
                    outputStates (Output).backend.Kind = Native_GPU) or else
                   (catalogReady and then
                    (Detected.Find (outputCatalog, OD.Intel_Display, OD.Native_Output_Number (Output)) /= 0
-                    or else Detected.Find (outputCatalog, OD.Radeon_Display, OD.Native_Output_Number (Output)) /= 0))
+                    or else Detected.Find (outputCatalog, OD.Radeon_Display, OD.Native_Output_Number (Output)) /= 0)) or else
+                  (gpuDetected and then Output in Output_Index and then
+                   takeoverSource in OD.Intel_Display | OD.Radeon_Display)
             then
                Call := CuBit.Desktop_Messages.From_Wire
                  (DSP.With_Output (OM.Encode_Set_Power (OD.GPU_Backend, Wanted.Value), Output));

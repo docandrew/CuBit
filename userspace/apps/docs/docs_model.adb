@@ -44,6 +44,57 @@ package body Docs_Model is
       Set_Fixed (M.Status_Text, M.Status_Len, Msg);
    end Set_Status;
 
+   function Error_Str (M : Reader_State) return String is
+     (if M.Error_Len = 0 then "" else M.Error_Text (1 .. M.Error_Len));
+
+   procedure Set_Error (M : in out Reader_State; Msg : String) is
+   begin
+      M.Parse_Error := True;
+      Set_Fixed (M.Error_Text, M.Error_Len, Msg);
+   end Set_Error;
+
+   procedure Clear_Error (M : in out Reader_State) is
+   begin
+      M.Parse_Error := False;
+      M.Error_Len := 0;
+      M.Error_Text := [others => ' '];
+   end Clear_Error;
+
+   function Current_Page_Text (M : Reader_State) return String is
+      Buf : String (1 .. 4096) := [others => ' '];
+      Len : Natural := 0;
+
+      procedure Append (S : String) is
+         K : constant Natural := Natural'Min (S'Length, Buf'Length - Len);
+      begin
+         if K > 0 then
+            Buf (Len + 1 .. Len + K) := S (S'First .. S'First + K - 1);
+            Len := Len + K;
+         end if;
+      end Append;
+   begin
+      if M.Doc = null or else M.Current_Page > M.Doc.Page_Count then
+         return "";
+      end if;
+      declare
+         P : CD.Page_Data renames M.Doc.Pages (M.Current_Page);
+      begin
+         for I in 1 .. P.Elem_Count loop
+            declare
+               Txt : constant String := CD.Elem_Text (P.Elems (I));
+            begin
+               if Txt'Length > 0 then
+                  if Len > 0 then
+                     Append ([1 => ASCII.LF]);
+                  end if;
+                  Append (Txt);
+               end if;
+            end;
+         end loop;
+      end;
+      return Buf (1 .. Len);
+   end Current_Page_Text;
+
    function Bookmark_Label (B : Bookmark_Entry) return String is
      (if B.Len = 0 then "" else B.Label (1 .. B.Len));
 
@@ -151,8 +202,10 @@ package body Docs_Model is
    begin
       CD.Load_Document (Data, Filename, New_Doc, Ok);
       if not Ok or else New_Doc = null then
+         Set_Error (M, "Could not parse " & Filename);
          return;
       end if;
+      Clear_Error (M);
       CD.Free_Document (M.Doc);
       M.Doc := New_Doc;
       Set_Fixed (M.Filename, M.Filename_Len, Filename);
@@ -276,6 +329,7 @@ package body Docs_Model is
       M.Search_Len := 0;
       M.Hit_Count := 0;
       M.Current_Hit := 0;
+      Clear_Error (M);
       if Seed_Demo then
          Load_Demo_Doc (M, 0);
          --  Start on Page 2 (SPARK-Proved Confinement) with an example bookmark & search ready!

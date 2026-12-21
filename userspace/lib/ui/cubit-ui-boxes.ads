@@ -112,6 +112,8 @@ package CuBit.UI.Boxes is
    Button_Minimum_Width : constant := 4 * CuBit.UI_Metrics.Base_Em;
    --  Vertical scrollbar track width reserved automatically by Scroll_Box.
    Scrollbar_Track_Width : constant Extent := CuBit.UI_Metrics.Glyph_Box + 2;
+   --  Standard hit target for CuBit.UI.Context_Help.Button (30x30).
+   Context_Help_Target_Size : constant Extent := 30;
 
    --  How a container grows along an axis: as its children say (it expands
    --  when one of them does), never past its preferred size (a sidebar of
@@ -213,6 +215,49 @@ package CuBit.UI.Boxes is
       Divider_Size : Extent := 6;
       Width_Growth : Growth := Fill; Height_Growth : Growth := Fill);
 
+   --  Height-for-width wrapping horizontal container: packs children left-to-
+   --  right (or right-to-left in RTL) and wraps onto new lines cleanly when
+   --  available width is narrower than the row's preferred width. Ideal for
+   --  radio button groups, chip clusters, and responsive action bars.
+   procedure Begin_Flow_Row
+     (T : in out Tree; Id : Widget_Id := No_Id;
+      Spacing : Extent := CuBit.UI_Metrics.Space_M;
+      Row_Spacing : Extent := CuBit.UI_Metrics.Space_XS;
+      Margin : Extent := 0;
+      Align : Alignment := Align_Center;
+      Trailing : Boolean := False;
+      Width_Growth : Growth := Fill;
+      Height_Growth : Growth := From_Content);
+
+   --  Responsive action bar (right-aligned Flow_Row by default) for modal
+   --  footers and explicit Apply/Revert strips.
+   procedure Begin_Action_Bar
+     (T : in out Tree; Id : Widget_Id := No_Id;
+      Spacing : Extent := CuBit.UI_Metrics.Space_S;
+      Row_Spacing : Extent := CuBit.UI_Metrics.Space_XS;
+      Trailing : Boolean := True);
+
+   --  Machined Alloy two-column Precision Form: automatically computes one
+   --  shared label-column spine across all direct Form_Row children so every
+   --  control aligns cleanly without magic pixel offsets or label truncation.
+   procedure Begin_Form
+     (T : in out Tree; Id : Widget_Id := No_Id;
+      Row_Spacing : Extent := CuBit.UI_Metrics.Space_S;
+      Label_Gap : Extent := CuBit.UI_Metrics.Space_L;
+      Min_Label_Width : Extent := 0;
+      Margin : Extent := 0;
+      Width_Growth : Growth := Fill;
+      Height_Growth : Growth := From_Content);
+
+   --  One labeled row inside a Form: places Label in the shared left column
+   --  and lays its child controls (plus optional Add_Context_Help) horizontally
+   --  in the right column.
+   procedure Begin_Form_Row
+     (T : in out Tree; Label : String;
+      Id : Widget_Id := No_Id;
+      Label_Style : Text_Style := Body_Text;
+      Spacing : Extent := CuBit.UI_Metrics.Space_S);
+
    procedure End_Box (T : in out Tree);
 
    --  Leaves.
@@ -253,6 +298,54 @@ package CuBit.UI.Boxes is
    procedure Add_Radio
      (T : in out Tree; Label : String; Selected : Boolean; Id : Widget_Id;
       Enabled : Boolean := True);
+   --  Unified 3D-beveled value spinner (uses consecutive IDs: Id = down, Id + 1 = up).
+   procedure Add_Spinner
+     (T : in out Tree; Value_Text : String; Id : Widget_Id;
+      Can_Down : Boolean := True; Can_Up : Boolean := True;
+      Enabled : Boolean := True;
+      Width : Extent := 148;
+      Accessible_Name : String := "");
+   --  Horizontal slider for continuous or stepped numeric values.
+   procedure Add_Slider
+     (T : in out Tree; Value, Min_Value, Max_Value : Natural; Id : Widget_Id;
+      Enabled : Boolean := True;
+      Min_Width : Extent := 120; Pref_Width : Extent := 180;
+      Fill : Boolean := False;
+      Accessible_Name : String := "");
+   --  Single-line text input field.
+   procedure Add_Text_Field
+     (T : in out Tree; Text : String; Id : Widget_Id;
+      Enabled : Boolean := True;
+      Min_Width : Extent := 120; Pref_Width : Extent := 220;
+      Fill : Boolean := True;
+      Accessible_Name : String := "");
+   --  3D-beveled segmented selector; Options is pipe-separated (e.g. "Fill|Fit|Center")
+   --  and reserves consecutive IDs First_Id .. First_Id + Count - 1.
+   procedure Add_Segmented
+     (T : in out Tree; Options : String; Selected_Index : Natural; First_Id : Widget_Id;
+      Enabled : Boolean := True);
+   --  3D-beveled button carrying a cached CVIF icon slot (rendered via Boxes.Render).
+   procedure Add_Icon_Button
+     (T : in out Tree; Label : String; Id : Widget_Id;
+      Icon_Slot : Natural;
+      Icon_Size : Positive := 16;
+      Use_Tint : Boolean := False;
+      Fill : Boolean := False;
+      Tone : Button_Tone := Button_Normal;
+      Enabled : Boolean := True;
+      Selected : Boolean := False;
+      Shortcut : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
+      Hint_Width : Extent := 0;
+      Accessible_Name : String := "");
+   --  Non-interactive cached CVIF icon slot (optionally reserving Extra_Width for a side badge).
+   procedure Add_Icon
+     (T : in out Tree; Icon_Slot : Natural; Edge : Positive := 24;
+      Id : Widget_Id := No_Id;
+      Extra_Width : Extent := 0);
+   --  Standard blue more-info contextual help bubble (30x30 target). Empty Text is a no-op.
+   procedure Add_Context_Help
+     (T : in out Tree; Id : Widget_Id;
+      Title : String; Text : String);
    --  Etched rule: horizontal in columns/scrolls, vertical in rows/toolbars.
    procedure Add_Separator (T : in out Tree; Id : Widget_Id := No_Id);
    --  Canonical bottom status bar slot (Compact_Row_Height, expanding width).
@@ -345,10 +438,12 @@ private
 
    type Node_Kind is
      (Row_Box, Column_Box, Grid_Box, Scroll_Box, Split_Box,
+      Flow_Row_Box, Form_Box, Form_Row_Box,
       Glue, Gap, Block, Label, Wrapping_Label, Button,
-      Badge, Key_Value, Checkbox, Radio, Separator, Status_Bar);
+      Badge, Key_Value, Checkbox, Radio, Separator, Status_Bar,
+      Spinner, Slider, Text_Field, Segmented, Icon_Button, Icon, Context_Help);
    --  (A tab is a Button node: drawn by the app through Draw_Button's Id.)
-   subtype Container_Kind is Node_Kind range Row_Box .. Split_Box;
+   subtype Container_Kind is Node_Kind range Row_Box .. Form_Row_Box;
 
    type Node is record
       Kind : Node_Kind := Block;
@@ -380,6 +475,14 @@ private
       Activated : Boolean := False;
       Danger : Boolean := False;
       Fill_Text : Boolean := False;
+      Trailing : Boolean := False;
+      Use_Tint : Boolean := False;
+      Icon_Slot : Natural := 0;
+      Icon_Size : Positive := 16;
+      Val_Min : Natural := 0;
+      Val_Max : Natural := 100;
+      Val_Current : Natural := 0;
+      Step_Dir : Integer range -1 .. 1 := 0;
       --  Scroll_Box state.
       Scroll_Y : Natural := 0;
       Min_Scroll_H : Extent := 0;

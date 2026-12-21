@@ -136,7 +136,8 @@ begin
 
    Items := Defaults;
    Check (Items.Count = 8 and then Label_Of (Items.Entries (1)) = "CCL Workbench"
-          and then Items.Entries (7).Kind = Internal_Settings, "built-in list");
+          and then Items.Entries (7).Kind = Launch_Program
+          and then Program_Of (Items.Entries (7)) = "settings.app", "built-in list");
    Check (Items.Entries (4).Group = CCL.Interfaces.Desktop_Launch.Web, "built-in entries have categories");
    Check (Items.Entries (4).Icon = Desktop_Icons.Ladybird, "Ladybird has its own icon in the Web category");
    Check ((for all I in 1 .. Items.Count => Items.Entries (I).Color.Declared), "built-in entries have colours");

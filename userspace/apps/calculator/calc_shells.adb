@@ -1,13 +1,26 @@
-with CuBit.UI_Metrics;
-with CuBit.UI.Keycaps;
+pragma Ada_2022;
 with Ada.Unchecked_Deallocation;
 with System;
 with Client_Canvas_Geometry;
+with CuBit.CVIF.Codec;
 with CuBit.Fonts;
-with CuBit.UI.Controls;
 with CuBit.Keys;
+with CuBit.UI_Metrics;
+with CuBit.UI.Accessibility;
+with CuBit.UI.Boxes;
+with CuBit.UI.Boxes.Render;
+with CuBit.UI.Context_Help;
+with CuBit.UI.Controls;
 with CuBit.UI.Editor;
+with CuBit.UI.Icons;
+with CuBit.UI.Keycaps;
+with CuBit.UI.Message_Dialogs;
+with CuBit.UI.State;
+with CuBit.UI.Status_Lines;
 with CuBit.UI.Surfaces;
+with CuBit.UI.Symbols;
+with CuBit.UI.Tooltips;
+with CuBit.UI.Widgets;
 with Calc_Balls;
 with Calc_History;
 with Calc_Symbols;
@@ -16,13 +29,26 @@ with Calc_Words;
 
 package body Calc_Shells is
    use CuBit.UI;
-   package Menus renames CuBit.UI.Menus;
-   package Keys renames CuBit.Keys;
-   package K renames CuBit.Keys;
-   use type K.Modifier, K.Modifier_Set, K.Key, K.Chord;
+   package A11y     renames CuBit.UI.Accessibility;
+   package B        renames CuBit.UI.Boxes;
+   package BR       renames CuBit.UI.Boxes.Render;
+   package Codec    renames CuBit.CVIF.Codec;
    package Controls renames CuBit.UI.Controls;
-   package Editor renames CuBit.UI.Editor;
+   package Editor   renames CuBit.UI.Editor;
+   package I        renames CuBit.UI.Icons;
+   package K        renames CuBit.Keys;
+   package Keys     renames CuBit.Keys;
+   package M        renames CuBit.UI_Metrics;
+   package MD       renames CuBit.UI.Message_Dialogs;
+   package Menus    renames CuBit.UI.Menus;
+   package SL       renames CuBit.UI.Status_Lines;
+   package TT       renames CuBit.UI.Tooltips;
+   package W        renames CuBit.UI.Widgets;
+
+   use type K.Modifier, K.Modifier_Set, K.Key, K.Chord;
    use type Menus.Text;
+   use type Codec.Decode_Status;
+   use type MD.Answer;
    use type Calc_Engine.Failure_Kind;
    use type Calc_Format.Decimal_Form;
    use type Calc_History.Text_Access;
@@ -33,64 +59,108 @@ package body Calc_Shells is
    use type System.Address;
 
    ---------------------------------------------------------------------------
-   --  Geometry (logical pixels; the desktop scales them to the display).
+   --  Geometry (logical pixels from CuBit.UI_Metrics; Boxes arranges all).
 
-   package M renames CuBit.UI_Metrics;
-   MENU_BAR_HEIGHT : constant := M.Menu_Bar_Height;
-   MENU_ROW_HEIGHT : constant := M.Row_Height;
+   MENU_BAR_HEIGHT    : constant := M.Menu_Bar_Height;
+   MENU_ROW_HEIGHT    : constant := M.Row_Height;
    MENU_MINIMUM_WIDTH : constant := 13 * M.Base_Em;
-   MENU_BASE : constant := 1;
-   STATUS_HEIGHT : constant := M.Compact_Row_Height;
-   MARGIN : constant := 8;
-   GAP : constant := 4;
-   --  A pad button as designed (the pad stretches with the window).
-   BUTTON_WIDTH : constant := 3 * M.Base_Em + M.Space_M;
-   BUTTON_HEIGHT : constant := M.Control_Height + 3;
-   ENTRY_HEIGHT : constant := M.Control_Height;
-   ENTRY_INSET : constant := 6;
-   --  The big result: the UI face at twice its size.
-   BIG_NUMERATOR : constant := 2;
-   BIG_DENOMINATOR : constant := 1;
-   BIG_HEIGHT : constant := BIG_NUMERATOR * M.Line_Height / BIG_DENOMINATOR;
-   --  Digits on the pad: one and a quarter times the UI face.
-   KEY_NUMERATOR : constant := 5;
-   KEY_DENOMINATOR : constant := 4;
-   SECONDARY_HEIGHT : constant := M.Line_Height + 1;
-   --  The chips above the entry (angle unit; word size and sign).
-   STRIP_HEIGHT : constant := M.Dense_Row_Height;
-   CHIP_PADDING : constant := 7;
-   CHIP_GAP : constant := 3;
-   --  Programmer mode: the four bases, then the bit field, 16 bits a row.
-   BASE_ROW_HEIGHT : constant := M.Line_Height;
-   BASE_LABEL_WIDTH : constant := 34;
-   BIT_ROW_HEIGHT : constant := M.Line_Height;
-   BITS_PER_ROW : constant := 16;
-   BITS_PER_NIBBLE : constant := 4;
-   NIBBLE_GAP : constant := 5;
-   BIT_LABEL_WIDTH : constant := 22;
-   --  The bit field of an unbounded word shows its low 64 bits.
-   UNBOUNDED_BITS : constant := 64;
-   BIT_ROWS : constant := UNBOUNDED_BITS / BITS_PER_ROW;
-   ROW_HEIGHT : constant := 2 * M.Line_Height + M.Space_S;
-   ROW_INSET : constant := 8;
-   DOUBLE_CLICK_MS : constant := 400;
-   HELP_WIDTH : constant := 19 * M.Base_Em;
-   HELP_LINE : constant := M.Line_Height + 1;
-   --  Key symbols (Calc_Symbols): their box and stroke, the stroke one and
-   --  a half logical pixels rounded to whole physical pixels.
-   SYMBOL_BOX : constant := 14;
-   WIDE_SYMBOL_BOX : constant := 18;
-   STROKE_NUMERATOR : constant := 3;
-   STROKE_DENOMINATOR : constant := 2;
-   SUBTLE_SHARE : constant := 10;   --  percent of the app colour in a tint
-   TINT_SHARE : constant := 22;
-   MAXIMUM_STATUS : constant := 160;
+   MENU_BASE          : constant := 1;
+   STATUS_HEIGHT      : constant := M.Compact_Row_Height;
 
-   --  The Calculator's identity colour (system.ccl's launcher entry): teal.
-   APP_COLOR : constant Color := 16#12A58F#;
-   WHITE : constant Color := 16#FFFFFF#;
-   ALPHA_SHIFT : constant := 24;
-   RGB_MASK : constant Color := 16#FFFFFF#;
+   SHELL_MARGIN       : constant := M.Space_S;
+   SHELL_SPACING      : constant := M.Space_S;
+   PANEL_PAD          : constant := M.Space_S;
+   TOOLBAR_PAD_X      : constant := M.Space_S + 2;
+   TOOLBAR_PAD_Y      : constant := M.Space_XS + 1;
+   TOOLBAR_HEIGHT     : constant := B.Context_Help_Target_Size + 2 * TOOLBAR_PAD_Y;
+
+   --  Keypad button geometry (grid stretches buttons evenly to fill width).
+   BUTTON_WIDTH       : constant := 3 * M.Base_Em + M.Space_M;
+   BUTTON_HEIGHT      : constant := M.Control_Height + 1;
+   KEY_GAP            : constant := M.Space_S;
+
+   ENTRY_HEIGHT       : constant := M.Control_Height;
+   ENTRY_INSET        : constant := 6;
+   --  The big result readout: 2x UI face.
+   BIG_NUMERATOR      : constant := 2;
+   BIG_DENOMINATOR    : constant := 1;
+   BIG_HEIGHT         : constant := BIG_NUMERATOR * M.Line_Height / BIG_DENOMINATOR;
+   --  Digits on the pad: 1.25x UI face.
+   KEY_NUMERATOR      : constant := 5;
+   KEY_DENOMINATOR    : constant := 4;
+   SECONDARY_HEIGHT   : constant := M.Default_Badge_Height;
+
+   --  Programmer mode: 4 base rows + 4 bit rows (16 bits per row).
+   BASE_ROW_HEIGHT    : constant := M.Line_Height;
+   BASE_LABEL_WIDTH   : constant := 36;
+   BIT_ROW_HEIGHT     : constant := M.Line_Height;
+   BITS_PER_ROW       : constant := 16;
+   BITS_PER_NIBBLE    : constant := 4;
+   NIBBLE_GAP         : constant := 5;
+   BIT_LABEL_WIDTH    : constant := 22;
+   UNBOUNDED_BITS     : constant := 64;
+   BIT_ROWS           : constant := UNBOUNDED_BITS / BITS_PER_ROW;
+
+   --  History tape row geometry.
+   ROW_HEIGHT         : constant := 2 * M.Line_Height + M.Space_XS;
+   ROW_INSET          : constant := M.Space_M;
+   DOUBLE_CLICK_MS    : constant := 400;
+
+   --  F1 full reference modal geometry.
+   HELP_WIDTH         : constant := 21 * M.Base_Em;
+   HELP_LINE          : constant := M.Line_Height;
+
+   --  Key symbols (Calc_Symbols).
+   SYMBOL_BOX         : constant := 14;
+   WIDE_SYMBOL_BOX    : constant := 18;
+   STROKE_NUMERATOR   : constant := 3;
+   STROKE_DENOMINATOR : constant := 2;
+   MAXIMUM_STATUS     : constant := 160;
+
+   --  Calculator identity teal accent (matches system.ccl launcher entry).
+   APP_COLOR          : constant Color := 16#12A58F#;
+   WHITE              : constant Color := 16#FFFFFF#;
+   ALPHA_SHIFT        : constant := 24;
+   RGB_MASK           : constant Color := 16#FFFFFF#;
+
+   ---------------------------------------------------------------------------
+   --  Disjoint Widget / Control IDs (1..80 reserved for Menus).
+
+   Menu_Area_ID       : constant B.Widget_Id := 100;
+   Toolbar_ID         : constant B.Widget_Id := 101;
+   Mode_Seg_ID        : constant B.Widget_Id := 110;  --  110 .. 112 (Std|Sci|Prog)
+   Copy_Btn_ID        : constant B.Widget_Id := 115;
+   Help_Btn_ID        : constant B.Widget_Id := 116;
+   History_Panel_ID   : constant B.Widget_Id := 119;
+   History_Area_ID    : constant B.Widget_Id := 120;
+   Display_Panel_ID   : constant B.Widget_Id := 125;
+   Angle_Seg_ID       : constant B.Widget_Id := 130;  --  130 .. 132 (RAD|DEG|GRAD)
+   Word_Seg_ID        : constant B.Widget_Id := 135;  --  135 .. 139 (8|16|32|64|Unb)
+   Signed_Toggle_ID   : constant B.Widget_Id := 142;
+   Entry_Area_ID      : constant B.Widget_Id := 145;
+   Readout_Panel_ID   : constant B.Widget_Id := 146;
+   Big_Area_ID        : constant B.Widget_Id := 147;
+   Secondary_Area_ID  : constant B.Widget_Id := 148;
+   Bases_Area_ID      : constant B.Widget_Id := 150;
+   Base_Row_Base_ID   : constant Controls.Control_ID := 151;  --  151 .. 154
+   Bits_Area_ID       : constant B.Widget_Id := 160;
+   Pad_Panel_ID       : constant B.Widget_Id := 165;
+   Status_ID          : constant B.Widget_Id := 170;
+   Pad_Key_Base_ID    : constant B.Widget_Id := 200;  --  200 .. 250
+
+   --  Cached CVIF icon slots.
+   Slot_Calc_Icon     : constant Natural := 1;
+   Slot_Copy_Icon     : constant Natural := 2;
+   Slot_Hero_Icon     : constant Natural := 3;
+
+   HELP_DIALOG_TITLE  : constant String := "Calculator";
+   HELP_DIALOG_TEXT   : constant String :=
+     "Exact rational, scientific, and programmer calculator." & ASCII.LF
+     & "Standard computes exact fractions and big integers (try 2/3 + 1/6 or 100!). "
+     & "Scientific displays approximations (~) with guaranteed error bounds. "
+     & "Programmer adds HEX/DEC/OCT/BIN rows and an interactive bit grid (Tab)." & ASCII.LF
+     & "Shortcuts: Ctrl+1/2/3 switch mode, Enter evaluates, Up/Down recall history, "
+     & "Ctrl+C copies exact result, Ctrl+Shift+C copies decimal, F1 opens the full key guide.";
 
    ---------------------------------------------------------------------------
    --  Modes and their options.
@@ -106,14 +176,28 @@ package body Calc_Shells is
      (case Item is
          when Calc.Decimal => "DEC", when Calc.Hexadecimal => "HEX", when Calc.Octal => "OCT",
          when Calc.Binary => "BIN");
+   function Base_Accessible_Name (Item : Calc.Base_Member) return String is
+     (case Item is
+         when Calc.Decimal => "Decimal base", when Calc.Hexadecimal => "Hexadecimal base",
+         when Calc.Octal => "Octal base", when Calc.Binary => "Binary base");
    function Word_Caption (Item : Calc.Word_Member) return String is
      (case Item is
          when Calc.Unbounded => "unbounded", when Calc.Bits_8 => "8-bit", when Calc.Bits_16 => "16-bit",
          when Calc.Bits_32 => "32-bit", when Calc.Bits_64 => "64-bit");
-   function Angle_Caption (Item : Calc.Angle_Member) return String is
+   function Mode_Index (Item : Calc.Mode_Member) return Natural is
      (case Item is
-         when Calc.Radians => "RAD", when Calc.Degrees => "DEG", when Calc.Gradians => "GRAD");
-   --  The base rows, top to bottom.
+         when Calc.Standard => 0, when Calc.Scientific => 1, when Calc.Programmer => 2);
+   function Mode_From_Index (Index : Natural) return Calc.Mode_Member is
+     (case Index is
+         when 0 => Calc.Standard, when 1 => Calc.Scientific, when others => Calc.Programmer);
+   function Angle_Index (Item : Calc.Angle_Member) return Natural is
+     (case Item is
+         when Calc.Radians => 0, when Calc.Degrees => 1, when Calc.Gradians => 2);
+   function Word_Index (Item : Calc.Word_Member) return Natural is
+     (case Item is
+         when Calc.Bits_8 => 0, when Calc.Bits_16 => 1, when Calc.Bits_32 => 2,
+         when Calc.Bits_64 => 3, when Calc.Unbounded => 4);
+
    type Base_Order is array (Positive range <>) of Calc.Base_Member;
    BASE_ROWS : constant Base_Order := [Calc.Hexadecimal, Calc.Decimal, Calc.Octal, Calc.Binary];
 
@@ -232,7 +316,7 @@ package body Calc_Shells is
    type Command_Texts is array (Command) of Menus.Text;
    type Title_Texts is array (Menu_Name) of Menus.Text;
    Captions : Command_Texts := [others => null];
-   Titles : Title_Texts := [others => null];
+   Titles   : Title_Texts   := [others => null];
    Menu_Popup_Width : Positive := MENU_MINIMUM_WIDTH;
 
    function Lower (C : Character) return Character is
@@ -243,11 +327,11 @@ package body Calc_Shells is
       if Titles (Menu_Name'First) /= null then
          return;
       end if;
-      for M in Menu_Name loop
-         Titles (M) := new String'(Title (M));
+      for Item in Menu_Name loop
+         Titles (Item) := new String'(Title (Item));
       end loop;
-      for C in Command range Clear_History_Command .. Command'Last loop
-         Captions (C) := new String'(Caption (C));
+      for Cmd in Command range Clear_History_Command .. Command'Last loop
+         Captions (Cmd) := new String'(Caption (Cmd));
       end loop;
    end Prepare_Menu_Texts;
 
@@ -266,10 +350,12 @@ package body Calc_Shells is
    subtype Bitwise_Pad is Pad_Key range And_Pad .. Rotate_Right_Pad;
    subtype Operator_Pad is Pad_Key with Static_Predicate =>
      Operator_Pad in Divide_Pad | Times_Pad | Minus_Pad | Plus_Pad | Power_Pad | Modulo_Pad;
-   --  Keys whose caption is set in the pad's larger digits.
    subtype Large_Pad is Pad_Key with Static_Predicate =>
      Large_Pad in Digit_Pad | Point_Pad | Open_Pad | Close_Pad | Comma_Pad | Clear_Pad | Power_Pad
                 | Factorial_Pad | Euler_Pad;
+
+   function Pad_Button_ID (K : Pad_Key) return B.Widget_Id is
+     (Pad_Key_Base_ID + Pad_Key'Pos (K));
 
    function Label (K : Pad_Key) return String is
      (case K is
@@ -289,7 +375,7 @@ package body Calc_Shells is
          when And_Pad => "&", when Or_Pad => "|", when Xor_Pad => "xor", when Not_Pad => "~",
          when Shift_Left_Pad => "<<", when Shift_Right_Pad => ">>", when Rotate_Left_Pad => "rotl",
          when Rotate_Right_Pad => "rotr");
-   --  What the key shows when that differs from what it types.
+
    function Caption (K : Pad_Key; Mode : Calc.Mode_Member) return String is
      (case K is
          when Clear_Pad => (if Mode = Calc.Programmer then "AC" else "C"),
@@ -297,7 +383,27 @@ package body Calc_Shells is
          when And_Pad => "AND", when Or_Pad => "OR", when Xor_Pad => "XOR", when Not_Pad => "NOT",
          when Rotate_Left_Pad => "ROL", when Rotate_Right_Pad => "ROR",
          when others => Label (K));
-   --  What a press types (the clear, erase and equals keys act instead).
+
+   function Accessible_Name (K : Pad_Key) return String is
+     (case K is
+         when Clear_Pad => "Clear", when Erase_Pad => "Backspace",
+         when Open_Pad => "Open parenthesis", when Close_Pad => "Close parenthesis",
+         when Comma_Pad => "Comma", when Power_Pad => "Power",
+         when Divide_Pad => "Divide", when Times_Pad => "Multiply",
+         when Minus_Pad => "Subtract", when Plus_Pad => "Add",
+         when Equals_Pad => "Equals", when Root_Pad => "Square root",
+         when Factorial_Pad => "Factorial", when Pi_Pad => "Pi",
+         when Euler_Pad => "Euler's number", when Ans_Pad => "Previous answer",
+         when Point_Pad => "Decimal point", when Modulo_Pad => "Modulo",
+         when Sine_Pad => "Sine", when Cosine_Pad => "Cosine", when Tangent_Pad => "Tangent",
+         when Arcsine_Pad => "Arcsine", when Arccosine_Pad => "Arccosine", when Arctangent_Pad => "Arctangent",
+         when Ln_Pad => "Natural logarithm", when Log_Pad => "Base-10 logarithm", when Exp_Pad => "Exponential",
+         when And_Pad => "Bitwise AND", when Or_Pad => "Bitwise OR", when Xor_Pad => "Bitwise XOR",
+         when Not_Pad => "Bitwise NOT", when Shift_Left_Pad => "Shift left",
+         when Shift_Right_Pad => "Shift right", when Rotate_Left_Pad => "Rotate left",
+         when Rotate_Right_Pad => "Rotate right",
+         when Digit_Pad => Label (K));
+
    function Inserts (K : Pad_Key) return String is
      (case K is
          when Root_Pad | Function_Pad | Rotate_Left_Pad | Rotate_Right_Pad => Label (K) & "(",
@@ -314,7 +420,6 @@ package body Calc_Shells is
          when Erase_Pad => Calc_Symbols.Erase_Symbol, when others => Calc_Symbols.Equals_Symbol);
    function Digit_Value (K : Digit_Pad) return Natural is (Pad_Key'Pos (K) - Pad_Key'Pos (Zero_Pad));
 
-   --  Each mode's pad, rows top to bottom.
    type Key_Grid is array (Natural range <>, Natural range <>) of Pad_Key;
    STANDARD_PAD : constant Key_Grid :=
      [[Clear_Pad, Open_Pad, Close_Pad, Power_Pad, Divide_Pad],
@@ -343,28 +448,49 @@ package body Calc_Shells is
    function Pad_Rows (Mode : Calc.Mode_Member) return Positive is (Grid (Mode)'Length (1));
    function Pad_Columns (Mode : Calc.Mode_Member) return Positive is (Grid (Mode)'Length (2));
 
-   --  Heights of each mode's parts.
-   function Pad_Height (Mode : Calc.Mode_Member) return Positive is
-     (Pad_Rows (Mode) * BUTTON_HEIGHT + (Pad_Rows (Mode) - 1) * GAP + 2 * MARGIN);
-   function Pad_Width (Mode : Calc.Mode_Member) return Positive is
-     (Pad_Columns (Mode) * BUTTON_WIDTH + (Pad_Columns (Mode) - 1) * GAP + 2 * MARGIN);
-   function Display_Height (Mode : Calc.Mode_Member) return Positive is
-     (MARGIN + ENTRY_HEIGHT + GAP + BIG_HEIGHT + SECONDARY_HEIGHT + GAP
-      + (if Mode = Calc.Standard then 0 else STRIP_HEIGHT + GAP)
-      + (if Mode = Calc.Programmer
-         then BASE_ROWS'Length * BASE_ROW_HEIGHT + GAP + BIT_ROWS * BIT_ROW_HEIGHT + MARGIN else 0));
-   --  History rows a mode opens with.
-   function History_Rows (Mode : Calc.Mode_Member) return Positive is (if Mode = Calc.Programmer then 2 else 3);
+   --  Heights derived from the exact Boxes tree metrics so every mode fits
+   --  cleanly at both default and minimum window sizes.
+   function Pad_Panel_Height (Mode : Calc.Mode_Member) return Positive is
+     (Pad_Rows (Mode) * BUTTON_HEIGHT + (Pad_Rows (Mode) - 1) * KEY_GAP + 2 * PANEL_PAD);
+
+   function Display_Panel_Height (Mode : Calc.Mode_Member) return Positive is
+      Readout_H : constant Positive := BIG_HEIGHT + SECONDARY_HEIGHT + 2 * PANEL_PAD;
+      Strip_H   : constant Natural := (if Mode = Calc.Standard then 0 else M.Control_Height + M.Space_XS);
+      Prog_H    : constant Natural :=
+        (if Mode = Calc.Programmer
+         then BASE_ROWS'Length * BASE_ROW_HEIGHT + M.Space_XS
+              + BIT_ROWS * BIT_ROW_HEIGHT + M.Space_XS
+         else 0);
+   begin
+      return 2 * PANEL_PAD + Strip_H + ENTRY_HEIGHT + M.Space_XS + Readout_H + Prog_H;
+   end Display_Panel_Height;
+
+   function History_Rows (Mode : Calc.Mode_Member) return Positive is
+     (if Mode = Calc.Programmer then 2 else 2);
 
    function Size_Of (Mode : Calc.Mode_Member) return Window_Size is
-      Fixed : constant Positive := MENU_BAR_HEIGHT + Display_Height (Mode) + Pad_Height (Mode) + STATUS_HEIGHT;
+      Shell_Chrome : constant Positive :=
+        MENU_BAR_HEIGHT + 2 * SHELL_MARGIN + 3 * SHELL_SPACING + TOOLBAR_HEIGHT
+        + Display_Panel_Height (Mode) + Pad_Panel_Height (Mode) + STATUS_HEIGHT + 2 * M.Space_XS;
+      Min_W : constant Positive :=
+        (case Mode is
+            when Calc.Standard   => 336,
+            when Calc.Scientific => 420,
+            when Calc.Programmer => 408);
+      Pref_W : constant Positive :=
+        (case Mode is
+            when Calc.Standard   => 336,
+            when Calc.Scientific => 456,
+            when Calc.Programmer => 424);
    begin
-      return (Width => Pad_Width (Mode), Height => Fixed + History_Rows (Mode) * ROW_HEIGHT,
-              Minimum_Width => Pad_Width (Mode), Minimum_Height => Fixed + ROW_HEIGHT);
+      return (Width          => Pref_W,
+              Height         => Shell_Chrome + History_Rows (Mode) * ROW_HEIGHT,
+              Minimum_Width  => Min_W,
+              Minimum_Height => Shell_Chrome + ROW_HEIGHT);
    end Size_Of;
 
    ---------------------------------------------------------------------------
-   --  The chips above the entry.
+   --  Mode strip chips (rendered via Machined Alloy Segmented / Toggle widgets).
 
    type Chip is
      (Radians_Chip, Degrees_Chip, Gradians_Chip, Bits_8_Chip, Bits_16_Chip, Bits_32_Chip, Bits_64_Chip,
@@ -378,11 +504,22 @@ package body Calc_Shells is
      (case Item is
          when Bits_8_Chip => Calc.Bits_8, when Bits_16_Chip => Calc.Bits_16, when Bits_32_Chip => Calc.Bits_32,
          when Bits_64_Chip => Calc.Bits_64, when Unbounded_Chip => Calc.Unbounded);
-   SIGNED_TEXT : constant String := "Signed";
+   SIGNED_TEXT   : constant String := "Signed";
    UNSIGNED_TEXT : constant String := "Unsigned";
-   function Strip_Label (Mode : Calc.Mode_Member) return String is
-     (case Mode is
-         when Calc.Scientific => "Angle", when Calc.Programmer => "Bits", when Calc.Standard => "");
+
+   function Segment_Rect (Whole : Rect; Count : Positive; Index : Natural) return Rect is
+      Seg_W : constant Natural := Whole.w / Count;
+      Rem_W : constant Natural := Whole.w mod Count;
+      X     : Natural := Whole.x;
+   begin
+      if Is_Empty (Whole) or else Index >= Count then
+         return (others => 0);
+      end if;
+      for I in 0 .. Index - 1 loop
+         X := X + Seg_W + (if I < Rem_W then 1 else 0);
+      end loop;
+      return (X, Whole.y, Seg_W + (if Index < Rem_W then 1 else 0), Whole.h);
+   end Segment_Rect;
 
    ---------------------------------------------------------------------------
    --  State.
@@ -390,67 +527,116 @@ package body Calc_Shells is
    type Text_Access is access String;
    procedure Release is new Ada.Unchecked_Deallocation (String, Text_Access);
    procedure Set (Into : in out Text_Access; Value : String);
-   --  Display text is cut to this many characters before fitting: a result
-   --  can be far longer than a secondary stack, and no row shows more.
+
    SHOWN_CHARACTERS : constant := 256;
    function Head (Text : String) return String is
      (Text (Text'First .. Text'First + Natural'Min (Text'Length, SHOWN_CHARACTERS) - 1));
-   --  The end of a text instead (numbers: their low digits).
    function Tail (Text : String) return String is
      (Text (Text'Last - Natural'Min (Text'Length, SHOWN_CHARACTERS) + 1 .. Text'Last));
    function Head (Text : Calc_History.Text_Access) return String is (if Text = null then "" else Head (Text.all));
    function Tail (Text : Calc_History.Text_Access) return String is (if Text = null then "" else Tail (Text.all));
    function Length (Text : Calc_History.Text_Access) return Natural is (if Text = null then 0 else Text'Length);
 
-   type Shell_State is record
-      Host : access Host_Type;
-      Config : Settings;
-      Choice : CCL_Calc_Options.Choice;
-      Field : Editor.Edit_State;
-      History : Calc_History.History;
-      Places : Calc_Format.Places_Count := 20;
-      Fraction_First : Boolean := True;
-      --  The live result of the entry (Own: Preview holds it; else the
-      --  newest entry's, for an empty entry).
-      Preview : Calc_History.Texts;
-      Has_Preview, Preview_Own : Boolean := False;
-      Failure : Calc_Engine.Failure_Kind := Calc_Engine.No_Failure;
-      Failure_Column : Natural := 0;
-      --  Up/Down recall: 0 is the entry being typed (Draft holds it).
-      Recall : Natural := 0;
-      Draft : Text_Access;
-      Selected : Natural := 0;
-      Scroll : Natural := 0;
-      Entry_Scroll : Natural := 0;
-      Bounds : Rect := (others => 0);
-      Menu_Area, History_Area, Display_Area, Strip_Area, Entry_Area, Big_Area, Secondary_Area, Bases_Area,
-        Bits_Area, Pad_Area, Status_Area : Rect := (others => 0);
-      Hot_Key, Pressed_Key : Pad_Key := Clear_Pad;
-      Hot, Pressed : Boolean := False;
-      --  Programmer mode: the bit field has the keyboard; its cursor bit.
-      Bit_Focus : Boolean := False;
-      Bit_Cursor : Natural := 0;
-      Map : Controls.Control_Map;
-      Menu_Model : Menus.Model;
-      Menu : Menus.Menu_State;
+   type Shell_State is limited record
+      Host             : access Host_Type;
+      Config           : Settings;
+      Choice           : CCL_Calc_Options.Choice;
+      Field            : Editor.Edit_State;
+      History          : Calc_History.History;
+      Places           : Calc_Format.Places_Count := 20;
+      Fraction_First   : Boolean := True;
+      Preview          : Calc_History.Texts;
+      Has_Preview      : Boolean := False;
+      Preview_Own      : Boolean := False;
+      Failure          : Calc_Engine.Failure_Kind := Calc_Engine.No_Failure;
+      Failure_Column   : Natural := 0;
+      Recall           : Natural := 0;
+      Draft            : Text_Access;
+      Selected         : Natural := 0;
+      Scroll           : Natural := 0;
+      Entry_Scroll     : Natural := 0;
+      Bounds           : Rect := (others => 0);
+      --  Boxes layout tree and arranged region cache.
+      Layout           : B.Tree (Capacity => 192, Text_Capacity => 4_096);
+      Menu_Area, History_Area, Display_Area, Entry_Area, Big_Area, Secondary_Area,
+        Bases_Area, Bits_Area, Pad_Area, Status_Area : Rect := (others => 0);
+      --  Keypad hover / press state.
+      Hot_Key          : Pad_Key := Clear_Pad;
+      Pressed_Key      : Pad_Key := Clear_Pad;
+      Hot              : Boolean := False;
+      Pressed          : Boolean := False;
+      Pressed_Toolbar  : B.Widget_Id := B.No_Id;
+      --  Programmer mode bit field focus.
+      Bit_Focus        : Boolean := False;
+      Bit_Cursor       : Natural := 0;
+      --  Toolkit UI state, controls, menus, tooltips, help modal, and icons.
+      UI               : CuBit.UI.State.UI_State;
+      Map              : Controls.Control_Map;
+      A11y_Snap        : aliased A11y.Snapshot;
+      Menu_Model       : Menus.Model;
+      Menu             : Menus.Menu_State;
       Menu_Block_Release : Boolean := False;
-      Popup_Area : Rect := (others => 0);
-      Status : String (1 .. MAXIMUM_STATUS) := [others => ' '];
-      Status_Length : Natural := 0;
-      --  The status names a failure (it goes once the entry changes).
-      Status_Failure : Boolean := False;
-      Help_On : Boolean := False;
-      Quit : Boolean := False;
-      --  The mode changed: the window should take its size.
-      Size_Wanted : Boolean := False;
-      Dirty : Rect := (others => 0);
-      Last_Click_Ms : Unsigned_64 := 0;
-      Last_Click_Row : Natural := 0;
-      Paste_Pending : Boolean := False;
-      Paste_Buffer : Text_Access;
-      --  The theme last painted: a scheme switch (Settings) repaints all.
-      Theme_Seen : Theme;
+      Popup_Area       : Rect := (others => 0);
+      Calc_Icon        : aliased I.Icon_Object (24);
+      Copy_Icon        : aliased I.Icon_Object (24);
+      Hero_Icon        : aliased I.Icon_Object (32);
+      Tips             : aliased TT.Tip_Table;
+      Tip              : TT.Tooltip;
+      Help_Dialog      : aliased MD.Dialog;
+      Help_Art         : aliased CuBit.UI.Context_Help.Cache;
+      Activate_Help_ID : Controls.Control_ID := Controls.NO_CONTROL;
+      --  Status feedback.
+      Status           : String (1 .. MAXIMUM_STATUS) := [others => ' '];
+      Status_Length    : Natural := 0;
+      Status_Failure   : Boolean := False;
+      Status_Transient : Boolean := False;
+      Help_On          : Boolean := False;
+      Quit             : Boolean := False;
+      Size_Wanted      : Boolean := False;
+      Dirty            : Rect := (others => 0);
+      Last_Click_Ms    : Unsigned_64 := 0;
+      Last_Click_Row   : Natural := 0;
+      Paste_Pending    : Boolean := False;
+      Paste_Buffer     : Text_Access;
+      Theme_Seen       : Theme;
    end record;
+
+   Current_Shell : Shell_State_Access := null;
+
+   function Lookup_Icon (Slot : Natural) return BR.Icon_Object_Access is
+   begin
+      if Current_Shell = null then
+         return null;
+      end if;
+      case Slot is
+         when Slot_Calc_Icon => return Current_Shell.Calc_Icon'Unchecked_Access;
+         when Slot_Copy_Icon => return Current_Shell.Copy_Icon'Unchecked_Access;
+         when Slot_Hero_Icon => return Current_Shell.Hero_Icon'Unchecked_Access;
+         when others         => return null;
+      end case;
+   end Lookup_Icon;
+
+   procedure Load_Isometric_Icons (S : in out Shell_State) is
+      Pack   : Codec.Pack_View;
+      Status : Codec.Decode_Status;
+
+      procedure Load_One (Obj : in out I.Icon_Object; Name : String) is
+         Found : Boolean := False;
+         St    : Codec.Decode_Status;
+      begin
+         if Status = Codec.OK then
+            I.Load_From_Pack_Name (Obj, CuBit.UI.Symbols.Bytes, Pack, Name, Found, St);
+            if not (Found and then St = Codec.OK) then
+               I.Clear (Obj);
+            end if;
+         end if;
+      end Load_One;
+   begin
+      Codec.Inspect_Pack (CuBit.UI.Symbols.Bytes, Pack, Status);
+      Load_One (S.Calc_Icon, "calculator");
+      Load_One (S.Copy_Icon, "clipboard");
+      Load_One (S.Hero_Icon, "calculator");
+   end Load_Isometric_Icons;
 
    procedure Set (Into : in out Text_Access; Value : String) is
    begin
@@ -462,7 +648,6 @@ package body Calc_Shells is
    function Programmer (S : Shell_State) return Boolean is (S.Choice.Mode = Calc.Programmer);
    function Engine_Options (S : Shell_State) return Calc_Engine.Options is
      (CCL_Calc_Options.Engine_Options (S.Choice));
-   --  Bits the bit field shows.
    function View_Bits (S : Shell_State) return Positive is
      (if Calc_Words.Width (Engine_Options (S).Word) = 0 then UNBOUNDED_BITS
       else Calc_Words.Width (Engine_Options (S).Word));
@@ -479,18 +664,24 @@ package body Calc_Shells is
       Damage (S, S.Bounds);
    end Damage_All;
 
-   procedure Say (S : in out Shell_State; Message : String; Failure : Boolean := False) is
-      Length : constant Natural := Natural'Min (Message'Length, MAXIMUM_STATUS);
+   procedure Say
+     (S         : in out Shell_State;
+      Message   : String;
+      Failure   : Boolean := False;
+      Transient : Boolean := True)
+   is
+      Len : constant Natural := Natural'Min (Message'Length, MAXIMUM_STATUS);
    begin
-      S.Status (1 .. Length) := Message (Message'First .. Message'First + Length - 1);
-      S.Status_Length := Length;
+      S.Status (1 .. Len) := Message (Message'First .. Message'First + Len - 1);
+      S.Status_Length := Len;
       S.Status_Failure := Failure;
+      S.Status_Transient := Transient;
       Damage (S, S.Status_Area);
    end Say;
 
    function Ready_Message (S : Shell_State) return String is
      (case Mode (S) is
-         when Calc.Standard => "Enter evaluates, exactly",
+         when Calc.Standard   => "Enter evaluates, exactly",
          when Calc.Scientific => "Every digit shown is guaranteed",
          when Calc.Programmer => "Tab: the bits by keyboard");
 
@@ -505,218 +696,45 @@ package body Calc_Shells is
 
    function Channel (C : Color; Shift : Natural) return Natural is
      (Natural (Shift_Right (C, Shift) and 16#FF#));
-   --  A + (B - A) * Share / 100, per channel.
    function Mix (A, B : Color; Share : Natural) return Color is
       function Part (Shift : Natural) return Color is
         (Color ((Channel (A, Shift) * (100 - Share) + Channel (B, Shift) * Share) / 100));
    begin
       return Shift_Left (Part (16), 16) or Shift_Left (Part (8), 8) or Part (0);
    end Mix;
-   function Luma (C : Color) return Natural is
-     (2126 * Channel (C, 16) + 7152 * Channel (C, 8) + 722 * Channel (C, 0));
-   function Dark (Colors : Theme) return Boolean is (Luma (Colors.field) < Luma (Colors.text));
+   function Dark (Colors : Theme) return Boolean is (Is_Dark_Theme (Colors));
 
    ---------------------------------------------------------------------------
-   --  Layout.
-
-   procedure Layout (S : in out Shell_State) is
-      B : constant Rect := S.Bounds;
-      M : constant Calc.Mode_Member := Mode (S);
-      Bottom : constant Natural := B.y + B.h;
-      Status_Top : constant Natural := (if B.h > STATUS_HEIGHT then Bottom - STATUS_HEIGHT else B.y);
-      Pad_Top : constant Natural :=
-        (if Status_Top > B.y + Pad_Height (M) then Status_Top - Pad_Height (M) else B.y);
-      Display_Top : constant Natural :=
-        (if Pad_Top > B.y + MENU_BAR_HEIGHT + Display_Height (M) then Pad_Top - Display_Height (M)
-         else B.y + MENU_BAR_HEIGHT);
-      Inner : constant Natural := (if B.w > 2 * MARGIN then B.w - 2 * MARGIN else 0);
-      Left : constant Natural := B.x + MARGIN;
-      Y : Natural := Display_Top + MARGIN;
-   begin
-      S.Menu_Area := (B.x, B.y, B.w, MENU_BAR_HEIGHT);
-      S.Status_Area := (B.x, Status_Top, B.w, Bottom - Status_Top);
-      S.Pad_Area := (B.x, Pad_Top, B.w, Status_Top - Pad_Top);
-      S.Display_Area := (B.x, Display_Top, B.w, (if Pad_Top > Display_Top then Pad_Top - Display_Top else 0));
-      S.History_Area := (B.x, B.y + MENU_BAR_HEIGHT, B.w,
-                         (if Display_Top > B.y + MENU_BAR_HEIGHT then Display_Top - B.y - MENU_BAR_HEIGHT else 0));
-      if M = Calc.Standard then
-         S.Strip_Area := (others => 0);
-      else
-         S.Strip_Area := (Left, Y, Inner, STRIP_HEIGHT);
-         Y := Y + STRIP_HEIGHT + GAP;
-      end if;
-      S.Entry_Area := (Left, Y, Inner, ENTRY_HEIGHT);
-      Y := Y + ENTRY_HEIGHT + GAP;
-      S.Big_Area := (Left, Y, Inner, BIG_HEIGHT);
-      Y := Y + BIG_HEIGHT;
-      S.Secondary_Area := (Left, Y, Inner, SECONDARY_HEIGHT);
-      Y := Y + SECONDARY_HEIGHT + GAP;
-      if M = Calc.Programmer then
-         S.Bases_Area := (Left, Y, Inner, BASE_ROWS'Length * BASE_ROW_HEIGHT);
-         Y := Y + S.Bases_Area.h + GAP;
-         S.Bits_Area := (Left, Y, Inner, BIT_ROWS * BIT_ROW_HEIGHT);
-      else
-         S.Bases_Area := (others => 0);
-         S.Bits_Area := (others => 0);
-      end if;
-   end Layout;
-
-   function Key_Area (S : Shell_State; Row, Column : Natural) return Rect is
-      Columns : constant Positive := Pad_Columns (Mode (S));
-      Inner : constant Natural := (if S.Pad_Area.w > 2 * MARGIN + (Columns - 1) * GAP
-                                   then S.Pad_Area.w - 2 * MARGIN - (Columns - 1) * GAP else 0);
-      Width : constant Natural := Inner / Columns;
-      --  The last column takes what division leaves, so the pad is flush.
-      Extra : constant Natural := (if Column = Columns - 1 then Inner - Width * Columns else 0);
-   begin
-      return (S.Pad_Area.x + MARGIN + Column * (Width + GAP), S.Pad_Area.y + MARGIN + Row * (BUTTON_HEIGHT + GAP),
-              Width + Extra, BUTTON_HEIGHT);
-   end Key_Area;
-
-   --  Where K is on this mode's pad (empty when it is not there).
-   function Key_Area (S : Shell_State; K : Pad_Key) return Rect is
-      G : constant Key_Grid := Grid (Mode (S));
-   begin
-      for Row in G'Range (1) loop
-         for Column in G'Range (2) loop
-            if G (Row, Column) = K then
-               return Key_Area (S, Row, Column);
-            end if;
-         end loop;
-      end loop;
-      return (others => 0);
-   end Key_Area;
-
-   function Key_Enabled (S : Shell_State; K : Pad_Key) return Boolean is
-     (if not Programmer (S) then True
-      elsif K in Digit_Pad then Digit_Value (K) < Natural (Base_Of (S.Choice.Base))
-      else True);
-
-   function Chip_Visible (S : Shell_State; Item : Chip) return Boolean is
-     (case Mode (S) is
-         when Calc.Standard => False,
-         when Calc.Scientific => Item in Angle_Chip,
-         when Calc.Programmer => Item not in Angle_Chip);
-   function Chip_Caption (S : Shell_State; Item : Chip) return String is
-     (case Item is
-         when Radians_Chip => "RAD", when Degrees_Chip => "DEG", when Gradians_Chip => "GRAD",
-         when Bits_8_Chip => "8", when Bits_16_Chip => "16", when Bits_32_Chip => "32", when Bits_64_Chip => "64",
-         when Unbounded_Chip => "Unbounded",
-         when Signed_Chip => (if S.Choice.Signed then SIGNED_TEXT else UNSIGNED_TEXT));
-   function Chip_On (S : Shell_State; Item : Chip) return Boolean is
-     (case Item is
-         when Angle_Chip => S.Choice.Angle = Angle_Of (Item),
-         when Word_Chip => S.Choice.Word = Word_Of (Item),
-         when Signed_Chip => S.Choice.Signed);
-
-   function Chip_Area (S : Shell_State; Item : Chip) return Rect is
-      Strip : constant Rect := S.Strip_Area;
-      X : Natural := Strip.x + UI_Text_Width (Strip_Label (Mode (S))) + 2 * CHIP_GAP;
-   begin
-      if Is_Empty (Strip) or else not Chip_Visible (S, Item) then
-         return (others => 0);
-      end if;
-      if Item = Signed_Chip then
-         --  At the strip's right end, as wide as its longer caption.
-         declare
-            W : constant Natural := Natural'Max (UI_Text_Width (SIGNED_TEXT), UI_Text_Width (UNSIGNED_TEXT))
-                                    + 2 * CHIP_PADDING;
-         begin
-            return (Strip.x + (if Strip.w > W then Strip.w - W else 0), Strip.y, Natural'Min (W, Strip.w), Strip.h);
-         end;
-      end if;
-      for Each in Chip loop
-         exit when Each = Item;
-         if Chip_Visible (S, Each) and then Each /= Signed_Chip then
-            X := X + UI_Text_Width (Chip_Caption (S, Each)) + 2 * CHIP_PADDING + CHIP_GAP;
-         end if;
-      end loop;
-      return (X, Strip.y, UI_Text_Width (Chip_Caption (S, Item)) + 2 * CHIP_PADDING, Strip.h);
-   end Chip_Area;
-
-   function Base_Row_Area (S : Shell_State; Base : Calc.Base_Member) return Rect is
-   begin
-      if Is_Empty (S.Bases_Area) then
-         return (others => 0);
-      end if;
-      for Index in BASE_ROWS'Range loop
-         if BASE_ROWS (Index) = Base then
-            return (S.Bases_Area.x, S.Bases_Area.y + (Index - BASE_ROWS'First) * BASE_ROW_HEIGHT, S.Bases_Area.w,
-                    BASE_ROW_HEIGHT);
-         end if;
-      end loop;
-      return (others => 0);
-   end Base_Row_Area;
-
-   function Bit_Cell_Width (S : Shell_State) return Natural is
-     (if S.Bits_Area.w > BIT_LABEL_WIDTH + (BITS_PER_ROW / BITS_PER_NIBBLE - 1) * NIBBLE_GAP
-      then (S.Bits_Area.w - BIT_LABEL_WIDTH - (BITS_PER_ROW / BITS_PER_NIBBLE - 1) * NIBBLE_GAP) / BITS_PER_ROW
-      else 0);
-
-   --  Bit Bit (0 the least significant) of the bit field, highest first.
-   function Bit_Area (S : Shell_State; Bit : Natural) return Rect is
-      Width : constant Positive := View_Bits (S);
-   begin
-      if Is_Empty (S.Bits_Area) or else Bit >= Width then
-         return (others => 0);
-      end if;
-      declare
-         From_Top : constant Natural := Width - 1 - Bit;
-         Row : constant Natural := From_Top / BITS_PER_ROW;
-         Column : constant Natural := From_Top mod BITS_PER_ROW;
-         Cell : constant Natural := Bit_Cell_Width (S);
-      begin
-         return (S.Bits_Area.x + BIT_LABEL_WIDTH + Column * Cell + (Column / BITS_PER_NIBBLE) * NIBBLE_GAP,
-                 S.Bits_Area.y + Row * BIT_ROW_HEIGHT, Cell, BIT_ROW_HEIGHT);
-      end;
-   end Bit_Area;
-
-   function Visible_Rows (S : Shell_State) return Natural is (S.History_Area.h / ROW_HEIGHT);
-
-   function Maximum_Scroll (S : Shell_State) return Natural is
-     (if Calc_History.Count (S.History) > Visible_Rows (S)
-      then Calc_History.Count (S.History) - Visible_Rows (S) else 0);
-
-   --  The history row at Y (1 = newest), 0 for none. Rows stack upward
-   --  from the display: the newest sits just above the entry.
-   function Row_At (S : Shell_State; Y : Natural) return Natural is
-      Bottom : constant Natural := S.History_Area.y + S.History_Area.h;
-   begin
-      if Y < S.History_Area.y or else Y >= Bottom then
-         return 0;
-      end if;
-      declare
-         From_Bottom : constant Natural := (Bottom - 1 - Y) / ROW_HEIGHT;
-         Index : constant Natural := From_Bottom + 1 + S.Scroll;
-      begin
-         return (if Index <= Calc_History.Count (S.History) then Index else 0);
-      end;
-   end Row_At;
-
-   function Row_Area (S : Shell_State; Index : Positive) return Rect is
-      Bottom : constant Integer := S.History_Area.y + S.History_Area.h;
-      Top : constant Integer := Bottom - (Index - S.Scroll) * ROW_HEIGHT;
-   begin
-      if Index <= S.Scroll or else Top < S.History_Area.y then
-         return (others => 0);
-      end if;
-      return (S.History_Area.x, Top, S.History_Area.w, ROW_HEIGHT);
-   end Row_Area;
-
-   ---------------------------------------------------------------------------
-   --  Results and the preview.
+   --  Results & Exception Badges.
 
    NO_TEXTS : constant Calc_History.Texts := (others => <>);
 
-   --  What the display shows: the entry's live result, or for an empty
-   --  entry the newest result.
    function Current (S : Shell_State) return Calc_History.Texts is
      (if S.Has_Preview and then S.Preview_Own then S.Preview
       elsif S.Has_Preview and then Calc_History.Count (S.History) > 0 then Calc_History.Shown (S.History, 1)
       else NO_TEXTS);
 
-   --  An integer's text in Base, as typed back (0xFF, -0b101), no prefix
-   --  when Bare; empty when T is no programmer result.
+   function Incomplete (S : Shell_State) return Boolean is
+     (S.Failure in Calc_Engine.Expected_Operand | Calc_Engine.Unclosed_Parenthesis | Calc_Engine.Empty_Expression);
+
+   function Has_Error_Badge (S : Shell_State) return Boolean is
+     (S.Failure /= Calc_Engine.No_Failure and then not Incomplete (S));
+
+   function Error_Badge_Text (Kind : Calc_Engine.Failure_Kind) return String is
+     (case Kind is
+         when Calc_Engine.Too_Large      => "Overflow",
+         when Calc_Engine.Outside_Domain => "Domain Error",
+         when others                     => "Error");
+
+   function Has_Wrapped_Badge (S : Shell_State) return Boolean is
+     (not Has_Error_Badge (S)
+      and then S.Failure = Calc_Engine.No_Failure
+      and then Programmer (S)
+      and then Current (S).Wrapped);
+
+   function Can_Copy (S : Shell_State) return Boolean is
+     (Editor.Selected_Text (S.Field)'Length > 0 or else Calc_History.Count (S.History) > 0);
+
    function Based_Text (T : Calc_History.Texts; Base : Calc.Base_Member; Bare : Boolean := False) return String is
       Digits_Text : constant Calc_History.Text_Access :=
         (case Base is
@@ -734,8 +752,6 @@ package body Calc_Shells is
       return Prefix (Base) & Shown;
    end Based_Text;
 
-   --  The two texts a result shows: the primary (big, or right in a
-   --  history row) and the other form, each cut for display.
    function Primary_Of (S : Shell_State; T : Calc_History.Texts) return String is
       Rounded : constant Boolean := T.Form in Calc_Format.Rounded | Calc_Format.Scientific_Rounded;
    begin
@@ -760,9 +776,9 @@ package body Calc_Shells is
       if T.Decimal = null then
          return "";
       elsif not T.Exact then
-         return "approximate: error at most " & Head (T.Bound);
+         return "approximate: error <= " & Head (T.Bound);
       elsif T.Programmer and then Programmer (S) then
-         return (if T.Wrapped then "wrapped into the " & Word & " word" else "exact, " & Word);
+         return (if T.Wrapped then Word & " word" else "exact, " & Word);
       elsif T.Whole then
          return "exact integer" & (if Digit_Count (T.Decimal) > SHOWN_CHARACTERS / 8
                                    then ", " & Image (Digit_Count (T.Decimal)) & " digits" else "");
@@ -777,12 +793,272 @@ package body Calc_Shells is
       elsif Current (S).Decimal = null then "0"
       else Primary_Of (S, Current (S)));
 
-   --  The display shows the entry's value as it is typed; for an empty
-   --  entry, the latest result.
+   ---------------------------------------------------------------------------
+   --  Canonical CuBit.UI.Boxes Layout Tree.
+
+   procedure Build_Layout (S : in out Shell_State) is
+      M_Mode   : constant Calc.Mode_Member := Mode (S);
+      G        : constant Key_Grid := Grid (M_Mode);
+      Sign_W   : constant B.Extent :=
+        Natural'Max (W.Toggle_Button_Width (SIGNED_TEXT), W.Toggle_Button_Width (UNSIGNED_TEXT));
+   begin
+      B.Clear (S.Layout);
+      if Is_Empty (S.Bounds) then
+         return;
+      end if;
+
+      B.Begin_Column
+        (S.Layout, Spacing => 0, Margin => 0,
+         Width_Growth => B.Fill, Height_Growth => B.Fill);
+         --  Menu bar block at top (drawn last via Menus.Draw so popups float above all).
+         B.Add_Block
+           (S.Layout, Menu_Area_ID,
+            B.Expand_Hint (Minimum => 200),
+            B.Fixed_Hint (MENU_BAR_HEIGHT));
+
+         --  Main Machined Alloy App Shell.
+         B.Begin_App_Shell (S.Layout, Margin => SHELL_MARGIN, Spacing => SHELL_SPACING);
+            --  1. Top Toolbar: Isometric calculator icon, mode switcher, Copy button, Contextual Help.
+            B.Begin_Toolbar
+              (S.Layout, Id => Toolbar_ID,
+               Spacing => M.Space_S, Pad_X => TOOLBAR_PAD_X, Pad_Y => TOOLBAR_PAD_Y);
+               B.Add_Icon (S.Layout, Slot_Calc_Icon, Edge => 20);
+               B.Add_Segmented (S.Layout, "Std|Sci|Prog", Mode_Index (M_Mode), Mode_Seg_ID);
+               B.Add_Glue (S.Layout);
+               BR.Add_Icon_Button
+                 (S.Layout, "", Copy_Btn_ID,
+                  Icon_Slot       => Slot_Copy_Icon,
+                  Icon_Size       => 16,
+                  Enabled         => Can_Copy (S),
+                  Accessible_Name => "Copy result");
+               B.Add_Context_Help
+                 (S.Layout, Help_Btn_ID,
+                  Title => HELP_DIALOG_TITLE,
+                  Text  => HELP_DIALOG_TEXT);
+            B.End_Box (S.Layout);
+
+            --  2. History Tape (sunken well expanding to take available height).
+            B.Begin_Panel
+              (S.Layout, Id => History_Panel_ID, Sunken => True,
+               Padding => M.Space_XS, Spacing => 0,
+               Width_Growth => B.Fill, Height_Growth => B.Fill);
+               B.Add_Block
+                 (S.Layout, History_Area_ID,
+                  B.Expand_Hint (Minimum => 160),
+                  B.Expand_Hint (Minimum => ROW_HEIGHT),
+                  Scrolls => True);
+            B.End_Box (S.Layout);
+
+            --  3. Display Panel: mode strip, expression input, sunken live readout, bases & bits.
+            B.Begin_Panel
+              (S.Layout, Id => Display_Panel_ID, Sunken => False,
+               Padding => PANEL_PAD, Spacing => M.Space_XS,
+               Width_Growth => B.Fill, Height_Growth => B.From_Content);
+               if M_Mode = Calc.Scientific then
+                  B.Begin_Row (S.Layout, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+                     B.Add_Label (S.Layout, "Angle", B.Muted_Text);
+                     B.Add_Segmented (S.Layout, "RAD|DEG|GRAD", Angle_Index (S.Choice.Angle), Angle_Seg_ID);
+                     B.Add_Glue (S.Layout);
+                  B.End_Box (S.Layout);
+               elsif M_Mode = Calc.Programmer then
+                  B.Begin_Flow_Row
+                    (S.Layout, Spacing => M.Space_S, Row_Spacing => M.Space_XS, Align => B.Align_Center);
+                     B.Add_Label (S.Layout, "Bits", B.Muted_Text);
+                     B.Add_Segmented (S.Layout, "8|16|32|64|Unb", Word_Index (S.Choice.Word), Word_Seg_ID);
+                     B.Add_Block
+                       (S.Layout, Signed_Toggle_ID,
+                        B.Fixed_Hint (Sign_W),
+                        B.Fixed_Hint (M.Control_Height));
+                  B.End_Box (S.Layout);
+               end if;
+
+               B.Add_Block
+                 (S.Layout, Entry_Area_ID,
+                  B.Expand_Hint (Minimum => 160),
+                  B.Fixed_Hint (ENTRY_HEIGHT));
+
+               --  High-contrast sunken readout well.
+               B.Begin_Panel
+                 (S.Layout, Id => Readout_Panel_ID, Sunken => True,
+                  Padding => PANEL_PAD, Spacing => 0,
+                  Width_Growth => B.Fill, Height_Growth => B.From_Content);
+                  B.Add_Block
+                    (S.Layout, Big_Area_ID,
+                     B.Expand_Hint (Minimum => 160),
+                     B.Fixed_Hint (BIG_HEIGHT));
+                  B.Begin_Row (S.Layout, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+                     if Has_Error_Badge (S) then
+                        B.Add_Badge (S.Layout, Error_Badge_Text (S.Failure), B.Badge_Danger);
+                     elsif Has_Wrapped_Badge (S) then
+                        B.Add_Badge (S.Layout, "Wrapped", B.Badge_Danger);
+                     end if;
+                     B.Add_Block
+                       (S.Layout, Secondary_Area_ID,
+                        B.Expand_Hint (Minimum => 80),
+                        B.Fixed_Hint (SECONDARY_HEIGHT));
+                  B.End_Box (S.Layout);
+               B.End_Box (S.Layout);
+
+               if M_Mode = Calc.Programmer then
+                  B.Add_Block
+                    (S.Layout, Bases_Area_ID,
+                     B.Expand_Hint (Minimum => 160),
+                     B.Fixed_Hint (BASE_ROWS'Length * BASE_ROW_HEIGHT));
+                  B.Add_Block
+                    (S.Layout, Bits_Area_ID,
+                     B.Expand_Hint (Minimum => 160),
+                     B.Fixed_Hint (BIT_ROWS * BIT_ROW_HEIGHT));
+               end if;
+            B.End_Box (S.Layout);
+
+            --  4. Machined Alloy 3D Beveled Keypad Grid.
+            B.Begin_Panel
+              (S.Layout, Id => Pad_Panel_ID, Sunken => False,
+               Padding => PANEL_PAD, Spacing => 0,
+               Width_Growth => B.Fill, Height_Growth => B.From_Content);
+               B.Begin_Grid
+                 (S.Layout, Columns => Pad_Columns (M_Mode),
+                  Spacing => KEY_GAP, Row_Spacing => KEY_GAP, Margin => 0,
+                  Width_Growth => B.Fill, Height_Growth => B.From_Content);
+                  for Row in G'Range (1) loop
+                     for Column in G'Range (2) loop
+                        B.Add_Block
+                          (S.Layout, Pad_Button_ID (G (Row, Column)),
+                           B.Expand_Hint (Minimum => 36, Preferred => BUTTON_WIDTH),
+                           B.Fixed_Hint (BUTTON_HEIGHT));
+                     end loop;
+                  end loop;
+               B.End_Box (S.Layout);
+            B.End_Box (S.Layout);
+         B.End_Box (S.Layout);
+
+         --  5. Quiet Status Bar with raised shortcut keycaps.
+         B.Add_Status_Bar (S.Layout, Status_ID);
+      B.End_Box (S.Layout);
+
+      B.Arrange (S.Layout, S.Bounds);
+
+      S.Menu_Area      := B.Bounds (S.Layout, Menu_Area_ID);
+      S.History_Area   := B.Bounds (S.Layout, History_Area_ID);
+      S.Display_Area   := B.Bounds (S.Layout, Display_Panel_ID);
+      S.Entry_Area     := B.Bounds (S.Layout, Entry_Area_ID);
+      S.Big_Area       := B.Bounds (S.Layout, Big_Area_ID);
+      S.Secondary_Area := B.Bounds (S.Layout, Secondary_Area_ID);
+      S.Bases_Area     := (if M_Mode = Calc.Programmer then B.Bounds (S.Layout, Bases_Area_ID) else (others => 0));
+      S.Bits_Area      := (if M_Mode = Calc.Programmer then B.Bounds (S.Layout, Bits_Area_ID) else (others => 0));
+      S.Pad_Area       := B.Bounds (S.Layout, Pad_Panel_ID);
+      S.Status_Area    := B.Bounds (S.Layout, Status_ID);
+   end Build_Layout;
+
+   function Key_Area (S : Shell_State; K : Pad_Key) return Rect is
+     (B.Bounds (S.Layout, Pad_Button_ID (K)));
+
+   function Key_Enabled (S : Shell_State; K : Pad_Key) return Boolean is
+     (if not Programmer (S) then True
+      elsif K in Digit_Pad then Digit_Value (K) < Natural (Base_Of (S.Choice.Base))
+      else True);
+
+   function Chip_Visible (S : Shell_State; Item : Chip) return Boolean is
+     (case Mode (S) is
+         when Calc.Standard => False,
+         when Calc.Scientific => Item in Angle_Chip,
+         when Calc.Programmer => Item not in Angle_Chip);
+
+   function Chip_Caption (S : Shell_State; Item : Chip) return String is
+     (case Item is
+         when Radians_Chip => "RAD", when Degrees_Chip => "DEG", when Gradians_Chip => "GRAD",
+         when Bits_8_Chip => "8", when Bits_16_Chip => "16", when Bits_32_Chip => "32", when Bits_64_Chip => "64",
+         when Unbounded_Chip => "Unbounded",
+         when Signed_Chip => (if S.Choice.Signed then SIGNED_TEXT else UNSIGNED_TEXT));
+
+   function Chip_Area (S : Shell_State; Item : Chip) return Rect is
+   begin
+      if not Chip_Visible (S, Item) then
+         return (others => 0);
+      end if;
+      case Item is
+         when Angle_Chip =>
+            return Segment_Rect (B.Bounds (S.Layout, Angle_Seg_ID), 3, Angle_Index (Angle_Of (Item)));
+         when Word_Chip =>
+            return Segment_Rect (B.Bounds (S.Layout, Word_Seg_ID), 5, Word_Index (Word_Of (Item)));
+         when Signed_Chip =>
+            return B.Bounds (S.Layout, Signed_Toggle_ID);
+      end case;
+   end Chip_Area;
+
+   function Base_Row_Area (S : Shell_State; Base : Calc.Base_Member) return Rect is
+   begin
+      if Is_Empty (S.Bases_Area) then
+         return (others => 0);
+      end if;
+      for Index in BASE_ROWS'Range loop
+         if BASE_ROWS (Index) = Base then
+            return (S.Bases_Area.x, S.Bases_Area.y + (Index - BASE_ROWS'First) * BASE_ROW_HEIGHT, S.Bases_Area.w,
+                    BASE_ROW_HEIGHT);
+         end if;
+      end loop;
+      return (others => 0);
+   end Base_Row_Area;
+
+   function Bit_Cell_Width (S : Shell_State) return Natural is
+     (if S.Bits_Area.w > BIT_LABEL_WIDTH + (BITS_PER_ROW / BITS_PER_NIBBLE - 1) * NIBBLE_GAP
+      then (S.Bits_Area.w - BIT_LABEL_WIDTH - (BITS_PER_ROW / BITS_PER_NIBBLE - 1) * NIBBLE_GAP) / BITS_PER_ROW
+      else 0);
+
+   function Bit_Area (S : Shell_State; Bit : Natural) return Rect is
+      Width : constant Positive := View_Bits (S);
+   begin
+      if Is_Empty (S.Bits_Area) or else Bit >= Width then
+         return (others => 0);
+      end if;
+      declare
+         From_Top : constant Natural := Width - 1 - Bit;
+         Row      : constant Natural := From_Top / BITS_PER_ROW;
+         Column   : constant Natural := From_Top mod BITS_PER_ROW;
+         Cell     : constant Natural := Bit_Cell_Width (S);
+      begin
+         return (S.Bits_Area.x + BIT_LABEL_WIDTH + Column * Cell + (Column / BITS_PER_NIBBLE) * NIBBLE_GAP,
+                 S.Bits_Area.y + Row * BIT_ROW_HEIGHT, Cell, BIT_ROW_HEIGHT);
+      end;
+   end Bit_Area;
+
+   function Visible_Rows (S : Shell_State) return Natural is (S.History_Area.h / ROW_HEIGHT);
+
+   function Maximum_Scroll (S : Shell_State) return Natural is
+     (if Calc_History.Count (S.History) > Visible_Rows (S)
+      then Calc_History.Count (S.History) - Visible_Rows (S) else 0);
+
+   function Row_At (S : Shell_State; Y : Natural) return Natural is
+      Bottom : constant Natural := S.History_Area.y + S.History_Area.h;
+   begin
+      if Y < S.History_Area.y or else Y >= Bottom then
+         return 0;
+      end if;
+      declare
+         From_Bottom : constant Natural := (Bottom - 1 - Y) / ROW_HEIGHT;
+         Index       : constant Natural := From_Bottom + 1 + S.Scroll;
+      begin
+         return (if Index <= Calc_History.Count (S.History) then Index else 0);
+      end;
+   end Row_At;
+
+   function Row_Area (S : Shell_State; Index : Positive) return Rect is
+      Bottom : constant Integer := S.History_Area.y + S.History_Area.h;
+      Top    : constant Integer := Bottom - (Index - S.Scroll) * ROW_HEIGHT;
+   begin
+      if Index <= S.Scroll or else Top < S.History_Area.y then
+         return (others => 0);
+      end if;
+      return (S.History_Area.x, Top, S.History_Area.w, ROW_HEIGHT);
+   end Row_Area;
+
+   ---------------------------------------------------------------------------
+   --  Preview & Editing.
+
    procedure Refresh_Preview (S : in out Shell_State) is
-      Text : constant String := Editor.Content (S.Field);
-      Result : Calc_Balls.Ball;
-      Wrapped : Boolean;
+      Text     : constant String := Editor.Content (S.Field);
+      Result   : Calc_Balls.Ball;
+      Wrapped  : Boolean;
       Position : Calc_Syntax.Column;
    begin
       S.Failure := Calc_Engine.No_Failure;
@@ -792,9 +1068,6 @@ package body Calc_Shells is
       if (for all C of Text => C = ' ') then
          S.Has_Preview := True;
          if Programmer (S) and then Calc_History.Count (S.History) > 0 then
-            --  The newest result in this word and sign (they may have
-            --  changed since): ans, evaluated now. A result that is no
-            --  integer shows as it was.
             Calc_History.Evaluate
               (S.History, Calc_Syntax.PREVIOUS_RESULT_NAME, S.Config.Preview_Budget, Engine_Options (S), Result,
                Wrapped, S.Failure, Position);
@@ -820,16 +1093,11 @@ package body Calc_Shells is
       Damage (S, S.Display_Area);
    end Refresh_Preview;
 
-   --  An incomplete entry (still being typed) is not an error to shout:
-   --  the display waits quietly.
-   function Incomplete (S : Shell_State) return Boolean is
-     (S.Failure in Calc_Engine.Expected_Operand | Calc_Engine.Unclosed_Parenthesis | Calc_Engine.Empty_Expression);
-
    procedure Edited (S : in out Shell_State) is
    begin
       S.Recall := 0;
-      if S.Status_Failure then
-         Say (S, Ready_Message (S));
+      if S.Status_Failure or else S.Status_Transient then
+         Say (S, Ready_Message (S), Failure => False, Transient => False);
       end if;
       Refresh_Preview (S);
    end Edited;
@@ -837,12 +1105,12 @@ package body Calc_Shells is
    procedure Replace_Entry (S : in out Shell_State; Text : String) is
       Accepted : Boolean;
    begin
-      Editor.Initialize (S.Field, Text (Text'First .. Text'First + Natural'Min (Text'Length, Editor.MAX_TEXT_LENGTH) - 1),
-                         Accepted);
+      Editor.Initialize
+        (S.Field, Text (Text'First .. Text'First + Natural'Min (Text'Length, Editor.MAX_TEXT_LENGTH) - 1), Accepted);
       Editor.Move (S.Field, Editor.Move_End);
       S.Entry_Scroll := 0;
       if S.Status_Failure then
-         Say (S, Ready_Message (S));
+         Say (S, Ready_Message (S), Failure => False, Transient => False);
       end if;
       Refresh_Preview (S);
    end Replace_Entry;
@@ -856,15 +1124,11 @@ package body Calc_Shells is
       end if;
    end Insert;
 
-   --  A digit from the pad. In programmer mode with another base than
-   --  decimal, a digit that starts a number brings the base's prefix: the
-   --  expression stays the one language (0xFF), the pad types it.
    procedure Insert_Digit (S : in out Shell_State; Digit : String) is
-      Text : constant String := Editor.Content (S.Field);
-      Before : constant Natural := Natural'Min (Editor.Cursor (S.Field) - 1, Text'Length);
+      Text     : constant String := Editor.Content (S.Field);
+      Before   : constant Natural := Natural'Min (Editor.Cursor (S.Field) - 1, Text'Length);
       Previous : constant Character := (if Before > 0 then Text (Text'First + Before - 1) else ' ');
-      Starts : constant Boolean :=
-        Previous not in '0' .. '9' | 'a' .. 'z' | 'A' .. 'Z' | '_' | '.';
+      Starts   : constant Boolean := Previous not in '0' .. '9' | 'a' .. 'z' | 'A' .. 'Z' | '_' | '.';
    begin
       if Programmer (S) and then S.Choice.Base /= Calc.Decimal and then Starts then
          Insert (S, Prefix (S.Choice.Base) & Digit);
@@ -874,15 +1138,15 @@ package body Calc_Shells is
    end Insert_Digit;
 
    procedure Evaluate_Entry (S : in out Shell_State) is
-      Text : constant String := Editor.Content (S.Field);
-      Based : constant String (1 .. Text'Length) := Text;
-      Terms : Calc_Syntax.Term_Array (1 .. Text'Length);
-      Count : Natural;
-      Error : Calc_Syntax.Syntax_Error;
+      Text     : constant String := Editor.Content (S.Field);
+      Based    : constant String (1 .. Text'Length) := Text;
+      Terms    : Calc_Syntax.Term_Array (1 .. Text'Length);
+      Count    : Natural;
+      Error    : Calc_Syntax.Syntax_Error;
       Position : Calc_Syntax.Column;
       Previous, Result : Calc_Balls.Ball;
-      Wrapped : Boolean;
-      Failure : Calc_Engine.Failure_Kind;
+      Wrapped  : Boolean;
+      Failure  : Calc_Engine.Failure_Kind;
       use type Calc_Syntax.Syntax_Error;
    begin
       if (for all C of Text => C = ' ') then
@@ -913,18 +1177,11 @@ package body Calc_Shells is
       Calc_History.Add (S.History, Based, Terms (1 .. Count), Result, Engine_Options (S), Wrapped, S.Places);
       S.Scroll := 0;
       S.Selected := 0;
-      declare
-         Added : constant Calc_History.Texts := Calc_History.Shown (S.History, 1);
-      begin
-         Say (S, (if not Added.Exact then "Approximate: " elsif Added.Wrapped then "Wrapped: " else "Exact: ")
-                 & Based);
-      end;
+      Say (S, Ready_Message (S), Failure => False, Transient => False);
       Replace_Entry (S, "");
-      Damage (S, S.History_Area);
+      Damage_All (S);
    end Evaluate_Entry;
 
-   --  Up (Older) and Down through earlier expressions; past the newest the
-   --  entry being typed comes back.
    procedure Recall (S : in out Shell_State; Older : Boolean) is
       Count : constant Natural := Calc_History.Count (S.History);
    begin
@@ -949,7 +1206,6 @@ package body Calc_Shells is
          S.Recall := Kept;
          S.Selected := Kept;
          if Kept > 0 then
-            --  Keep the recalled row in view.
             if Kept <= S.Scroll then
                S.Scroll := Kept - 1;
             elsif Kept > S.Scroll + Visible_Rows (S) then
@@ -960,22 +1216,19 @@ package body Calc_Shells is
       end;
    end Recall;
 
-   --  The text Ctrl+C copies: the selection in the entry; else the selected
-   --  row's (or the latest) result, exact (Decimal: as the decimal shown;
-   --  a programmer result: as typed in the base shown).
    procedure Copy_Result (S : in out Shell_State; Decimal : Boolean) is
       Selection : constant String := Editor.Selected_Text (S.Field);
-      Index : constant Natural := (if S.Selected > 0 then S.Selected else 1);
+      Index     : constant Natural := (if S.Selected > 0 then S.Selected else 1);
    begin
       if Selection'Length > 0 and then not Decimal then
          Copy (S.Host.all, Selection);
-         Say (S, "Copied the selection");
+         Say (S, "Copied selection");
       elsif Calc_History.Count (S.History) >= Index then
          declare
-            T : constant Calc_History.Texts := Calc_History.Shown (S.History, Index);
-            Text : constant Calc_History.Text_Access :=
+            T     : constant Calc_History.Texts := Calc_History.Shown (S.History, Index);
+            Text  : constant Calc_History.Text_Access :=
               (if Decimal or else not T.Exact then T.Decimal else T.Fraction);
-            Shown : constant Natural := Natural'Min (Text'Length, 40);
+            Shown : constant Natural := Natural'Min (Text'Length, 32);
          begin
             if T.Programmer and then Programmer (S) and then not Decimal then
                Copy (S.Host.all, Based_Text (T, S.Choice.Base));
@@ -983,7 +1236,7 @@ package body Calc_Shells is
             else
                Copy (S.Host.all, Text.all);
                Say (S, "Copied " & Text (Text'First .. Text'First + Shown - 1)
-                       & (if Text'Length > Shown then "... (" & Image (Text'Length) & " characters)" else ""));
+                       & (if Text'Length > Shown then "..." else ""));
             end if;
          end;
       else
@@ -1000,13 +1253,13 @@ package body Calc_Shells is
       Damage_All (S);
    end Set_Places;
 
-   --  The options changed: remember them, re-evaluate what is shown.
-   procedure Options_Changed (S : in out Shell_State; Message : String) is
+   procedure Options_Changed (S : in out Shell_State; Message : String; Show_Notice : Boolean := False) is
    begin
       Save_Options (S.Host.all, S.Choice);
       S.Bit_Cursor := Natural'Min (S.Bit_Cursor, View_Bits (S) - 1);
       Refresh_Preview (S);
-      Say (S, Message);
+      Build_Layout (S);
+      Say (S, Message, Failure => False, Transient => Show_Notice);
       Damage_All (S);
    end Options_Changed;
 
@@ -1019,52 +1272,43 @@ package body Calc_Shells is
       S.Bit_Focus := False;
       S.Hot := False;
       S.Pressed := False;
-      Layout (S);
       S.Size_Wanted := True;
-      Options_Changed (S, (case Item is
-                              when Calc.Standard => "Standard mode",
-                              when Calc.Scientific => "Scientific mode",
-                              when Calc.Programmer => "Programmer mode"));
+      Options_Changed (S, Ready_Message (S), Show_Notice => False);
    end Set_Mode;
 
    procedure Set_Angle (S : in out Shell_State; Item : Calc.Angle_Member) is
    begin
       S.Choice.Angle := Item;
-      Options_Changed (S, (case Item is
-                              when Calc.Radians => "Angles in radians", when Calc.Degrees => "Angles in degrees",
-                              when Calc.Gradians => "Angles in gradians"));
+      Options_Changed (S, Ready_Message (S), Show_Notice => False);
    end Set_Angle;
 
    procedure Set_Word (S : in out Shell_State; Item : Calc.Word_Member) is
    begin
       S.Choice.Word := Item;
-      Options_Changed (S, (if Item = Calc.Unbounded then "Unbounded integers" else Word_Caption (Item) & " word"));
+      Options_Changed (S, Ready_Message (S), Show_Notice => False);
    end Set_Word;
 
    procedure Set_Signed (S : in out Shell_State; Signed : Boolean) is
    begin
       S.Choice.Signed := Signed;
-      Options_Changed (S, (if Signed then "Signed (two's complement)" else "Unsigned"));
+      Options_Changed (S, Ready_Message (S), Show_Notice => False);
    end Set_Signed;
 
    procedure Set_Base (S : in out Shell_State; Item : Calc.Base_Member) is
    begin
       S.Choice.Base := Item;
-      Options_Changed (S, "Showing " & Base_Caption (Item)
-                          & (if Item = Calc.Decimal then "" else "; the pad types " & Prefix (Item)));
+      Options_Changed (S, Ready_Message (S), Show_Notice => False);
    end Set_Base;
 
-   --  Bit Bit of the shown value flipped: the entry becomes the new value,
-   --  as typed in the base shown.
    procedure Toggle_Bit (S : in out Shell_State; Bit : Natural) is
-      Value : constant String := Based_Text (Current (S), Calc.Hexadecimal);
-      Text : constant String :=
+      Value    : constant String := Based_Text (Current (S), Calc.Hexadecimal);
+      Text     : constant String :=
         (if Value'Length = 0 then "0" else "(" & Value & ")") & " xor (1 << " & Image (Bit) & ")";
-      Result : Calc_Balls.Ball;
-      Wrapped : Boolean;
-      Failure : Calc_Engine.Failure_Kind;
+      Result   : Calc_Balls.Ball;
+      Wrapped  : Boolean;
+      Failure  : Calc_Engine.Failure_Kind;
       Position : Calc_Syntax.Column;
-      Shown : Calc_History.Texts;
+      Shown    : Calc_History.Texts;
    begin
       Calc_History.Evaluate
         (S.History, Text, S.Config.Preview_Budget, Engine_Options (S), Result, Wrapped, Failure, Position);
@@ -1098,7 +1342,7 @@ package body Calc_Shells is
          when Copy_Expression_Command =>
             if Calc_History.Count (S.History) >= Natural'Max (S.Selected, 1) then
                Copy (S.Host.all, Calc_History.Source (S.History, Natural'Max (S.Selected, 1)).all);
-               Say (S, "Copied the expression");
+               Say (S, "Copied expression");
             end if;
          when Paste_Command =>
             Request_Paste (S.Host.all);
@@ -1109,6 +1353,9 @@ package body Calc_Shells is
          when Clear_Entry_Command =>
             Replace_Entry (S, "");
             S.Recall := 0;
+            if S.Status_Transient then
+               Say (S, Ready_Message (S), Failure => False, Transient => False);
+            end if;
          when Mode_Command => Set_Mode (S, Mode_Of (Item));
          when Fraction_First_Command =>
             S.Fraction_First := not S.Fraction_First;
@@ -1148,8 +1395,8 @@ package body Calc_Shells is
    procedure Press_Chip (S : in out Shell_State; Item : Chip) is
    begin
       case Item is
-         when Angle_Chip => Set_Angle (S, Angle_Of (Item));
-         when Word_Chip => Set_Word (S, Word_Of (Item));
+         when Angle_Chip  => Set_Angle (S, Angle_Of (Item));
+         when Word_Chip   => Set_Word (S, Word_Of (Item));
          when Signed_Chip => Set_Signed (S, not S.Choice.Signed);
       end case;
    end Press_Chip;
@@ -1159,7 +1406,7 @@ package body Calc_Shells is
 
    function Build_Menus (S : Shell_State) return Menus.Model is
       Result : Menus.Model;
-      Taken : array (Character range 'a' .. 'z') of Boolean := [others => False];
+      Taken  : array (Character range 'a' .. 'z') of Boolean := [others => False];
       function Mnemonic_Of (Text : String) return Character is
       begin
          for C of Text loop
@@ -1171,34 +1418,34 @@ package body Calc_Shells is
          return ' ';
       end Mnemonic_Of;
    begin
-      for M in Menu_Name loop
+      for Menu in Menu_Name loop
          Taken := [others => False];
          Result.Menu_Count := Result.Menu_Count + 1;
-         Result.Menus (Result.Menu_Count) := (Caption => Titles (M), Mnemonic => Lower (Title (M) (1)));
-         for C in Command range Clear_History_Command .. Command'Last loop
-            if Menu_Of (C) = M and then Result.Item_Count + 2 <= Menus.Max_Items then
-               if Starts_Group (C) then
+         Result.Menus (Result.Menu_Count) := (Caption => Titles (Menu), Mnemonic => Lower (Title (Menu) (1)));
+         for Cmd in Command range Clear_History_Command .. Command'Last loop
+            if Menu_Of (Cmd) = Menu and then Result.Item_Count + 2 <= Menus.Max_Items then
+               if Starts_Group (Cmd) then
                   Result.Item_Count := Result.Item_Count + 1;
                   Result.Items (Result.Item_Count) := (Parent => Result.Menu_Count, Separator => True, others => <>);
                end if;
                Result.Item_Count := Result.Item_Count + 1;
                Result.Items (Result.Item_Count) :=
-                 (Parent => Result.Menu_Count, Caption => Captions (C), Hint => Shortcut (C),
-                  Mnemonic => Mnemonic_Of (Caption (C)), Command => Command'Pos (C),
-                  Enabled => (case C is
+                 (Parent => Result.Menu_Count, Caption => Captions (Cmd), Hint => Shortcut (Cmd),
+                  Mnemonic => Mnemonic_Of (Caption (Cmd)), Command => Command'Pos (Cmd),
+                  Enabled => (case Cmd is
                                  when Copy_Result_Command | Copy_Decimal_Command | Copy_Expression_Command
                                     | Clear_History_Command => Calc_History.Count (S.History) > 0,
                                  when Word_Command | Signed_Command | Base_Command => Programmer (S),
                                  when Places_Command | Fraction_First_Command => not Programmer (S),
                                  when others => True),
-                  Checked => (case C is
-                                 when Mode_Command => Mode (S) = Mode_Of (C),
+                  Checked => (case Cmd is
+                                 when Mode_Command => Mode (S) = Mode_Of (Cmd),
                                  when Fraction_First_Command => S.Fraction_First,
-                                 when Places_Command => S.Places = Places_Of (C),
-                                 when Angle_Command => S.Choice.Angle = Angle_Of (C),
-                                 when Word_Command => S.Choice.Word = Word_Of (C),
+                                 when Places_Command => S.Places = Places_Of (Cmd),
+                                 when Angle_Command => S.Choice.Angle = Angle_Of (Cmd),
+                                 when Word_Command => S.Choice.Word = Word_Of (Cmd),
                                  when Signed_Command => S.Choice.Signed,
-                                 when Base_Command => S.Choice.Base = Base_Of (C),
+                                 when Base_Command => S.Choice.Base = Base_Of (Cmd),
                                  when Help_Command => S.Help_On,
                                  when others => False),
                   Separator => False, Shade => CuBit.UI.Keycaps.Neutral);
@@ -1221,10 +1468,10 @@ package body Calc_Shells is
    end Menu_Changed;
 
    procedure Menu_Key (S : in out Shell_State; Item : Event; Handled : out Boolean) is
-      Was_Open : constant Boolean := Menus.Is_Open (S.Menu);
+      Was_Open  : constant Boolean := Menus.Is_Open (S.Menu);
       Event_Key : Menus.Key := Menus.Mnemonic;
-      Letter : Character := ' ';
-      Chosen : Natural := 0;
+      Letter    : Character := ' ';
+      Chosen    : Natural := 0;
    begin
       Handled := False;
       if Was_Open then
@@ -1243,7 +1490,7 @@ package body Calc_Shells is
                if Item.Typed in 'a' .. 'z' then
                   Letter := Item.Typed;
                else
-                  Handled := True;  --  nothing else reaches the window while a menu is open
+                  Handled := True;
                   return;
                end if;
          end case;
@@ -1265,17 +1512,17 @@ package body Calc_Shells is
    end Menu_Key;
 
    procedure Menu_Pointer (S : in out Shell_State; Item : Event; Handled : out Boolean) is
-      Target : constant Controls.Control_ID := Controls.Hit (S.Map, Item.X, Item.Y);
+      Target   : constant Controls.Control_ID := Controls.Hit (S.Map, Item.X, Item.Y);
       Was_Open : constant Boolean := Menus.Is_Open (S.Menu);
-      Ours : constant Boolean := Menus.Is_Menu_Control (MENU_BASE, Target);
-      Action : constant Controls.Pointer_Action :=
+      Ours     : constant Boolean := Menus.Is_Menu_Control (MENU_BASE, Target);
+      Action   : constant Controls.Pointer_Action :=
         (case Item.Action is
             when Press => Controls.Pointer_Press,
             when Release => Controls.Pointer_Release,
             when Move => Controls.Pointer_Move);
-      Chosen : Natural := 0;
+      Chosen   : Natural := 0;
       Changed, Dispatched : Boolean;
-      Old_Hot : constant Natural := Menus.Hot_Title (S.Menu);
+      Old_Hot  : constant Natural := Menus.Hot_Title (S.Menu);
    begin
       Handled := False;
       if not Was_Open and then not Ours and then not S.Menu_Block_Release
@@ -1307,8 +1554,24 @@ package body Calc_Shells is
    ---------------------------------------------------------------------------
    --  Input.
 
-   --  The bit field's keys (programmer mode, after Tab): arrows move, Space
-   --  or Enter flips, Esc or Tab gives the keyboard back to the entry.
+   function Chord_Of_Event (Item : Event) return Keys.Chord is
+   begin
+      case Item.Pressed is
+         when Enter     => return +K.Enter;
+         when Escape    => return +K.Escape;
+         when Tab       => return (if Item.Shift then K.Shift + K.Tab else +K.Tab);
+         when Left      => return +K.Left;
+         when Right     => return +K.Right;
+         when Up        => return +K.Up;
+         when Down      => return +K.Down;
+         when Backspace => return +K.Backspace;
+         when Delete    => return +K.Delete;
+         when Home      => return +K.Home;
+         when End_Key   => return +K.End_Key;
+         when others    => return K.No_Chord;
+      end case;
+   end Chord_Of_Event;
+
    procedure Bit_Key (S : in out Shell_State; Item : Event; Handled : out Boolean) is
       Width : constant Positive := View_Bits (S);
    begin
@@ -1323,7 +1586,7 @@ package body Calc_Shells is
          when Enter => Toggle_Bit (S, S.Bit_Cursor);
          when Escape | Tab =>
             S.Bit_Focus := False;
-            Say (S, Ready_Message (S));
+            Say (S, Ready_Message (S), Failure => False, Transient => False);
          when others => Handled := False;
       end case;
       Damage (S, S.Bits_Area);
@@ -1333,7 +1596,24 @@ package body Calc_Shells is
    procedure Handle_Key (S : in out Shell_State; Item : Event) is
       Changed : Boolean;
       Handled : Boolean;
+      Tip_Dmg : Rect;
    begin
+      TT.Dismiss (S.Tip, Tip_Dmg);
+      Damage (S, Tip_Dmg);
+
+      if MD.Is_Open (S.Help_Dialog) then
+         declare
+            Ans : MD.Answer := MD.No_Answer;
+         begin
+            MD.Handle_Key (S.Help_Dialog, Chord_Of_Event (Item), Ans);
+            if Ans /= MD.No_Answer then
+               MD.Close (S.Help_Dialog);
+            end if;
+            Damage_All (S);
+         end;
+         return;
+      end if;
+
       Menu_Key (S, Item, Handled);
       if Handled then
          return;
@@ -1440,7 +1720,7 @@ package body Calc_Shells is
       if Point_In_Rect (X, Y, S.Pad_Area) then
          for Row in G'Range (1) loop
             for Column in G'Range (2) loop
-               if Point_In_Rect (X, Y, Key_Area (S, Row, Column)) then
+               if Point_In_Rect (X, Y, Key_Area (S, G (Row, Column))) then
                   Found := True;
                   return G (Row, Column);
                end if;
@@ -1452,8 +1732,47 @@ package body Calc_Shells is
 
    procedure Handle_Pointer (S : in out Shell_State; Item : Event) is
       Menu_Handled, Found : Boolean;
-      K : Pad_Key;
+      K_Hit   : Pad_Key;
+      Tip_Dmg : Rect;
+      Ctl_Act : constant Controls.Pointer_Action :=
+        (case Item.Action is
+            when Press => Controls.Pointer_Press,
+            when Release => Controls.Pointer_Release,
+            when Move => Controls.Pointer_Move);
    begin
+      S.UI.pointer.x := Item.X;
+      S.UI.pointer.y := Item.Y;
+      S.UI.pointer.enabled := True;
+      S.UI.pointer.pressed := False;
+      S.UI.pointer.released := False;
+      if Item.Action = Press then
+         S.UI.pointer.down := True;
+      elsif Item.Action = Release then
+         S.UI.pointer.down := False;
+      end if;
+
+      if MD.Is_Open (S.Help_Dialog) then
+         declare
+            Ans : MD.Answer := MD.No_Answer;
+         begin
+            MD.Layout (S.Help_Dialog, S.Bounds);
+            MD.Handle_Pointer (S.Help_Dialog, Ctl_Act, Item.X, Item.Y, Ans);
+            if Ans /= MD.No_Answer then
+               MD.Close (S.Help_Dialog);
+            end if;
+            Damage_All (S);
+         end;
+         return;
+      end if;
+
+      if Item.Action = Move then
+         TT.Pointer_At (S.Tip, S.Tips, S.Map, Item.X, Item.Y, Item.Time_Ms, Tip_Dmg);
+         Damage (S, Tip_Dmg);
+      else
+         TT.Dismiss (S.Tip, Tip_Dmg);
+         Damage (S, Tip_Dmg);
+      end if;
+
       Menu_Pointer (S, Item, Menu_Handled);
       if Menu_Handled then
          return;
@@ -1463,37 +1782,74 @@ package body Calc_Shells is
          Damage_All (S);
          return;
       end if;
-      K := Key_At (S, Item.X, Item.Y, Found);
-      Found := Found and then Key_Enabled (S, K);
+
+      K_Hit := Key_At (S, Item.X, Item.Y, Found);
+      Found := Found and then Key_Enabled (S, K_Hit);
+
       case Item.Action is
          when Move =>
-            if Found /= S.Hot or else (Found and then K /= S.Hot_Key) then
+            if Found /= S.Hot or else (Found and then K_Hit /= S.Hot_Key) then
                if S.Hot then
                   Damage (S, Key_Area (S, S.Hot_Key));
                end if;
                S.Hot := Found;
-               S.Hot_Key := K;
+               S.Hot_Key := K_Hit;
                if Found then
-                  Damage (S, Key_Area (S, K));
+                  Damage (S, Key_Area (S, K_Hit));
                end if;
             end if;
+            if Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, Toolbar_ID)) then
+               Damage (S, B.Bounds (S.Layout, Toolbar_ID));
+            end if;
+
          when Press =>
-            if Found then
-               S.Pressed := True;
-               S.Pressed_Key := K;
-               Damage (S, Key_Area (S, K));
+            --  Toolbar Mode switcher (Std | Sci | Prog).
+            declare
+               Mode_Box : constant Rect := B.Bounds (S.Layout, Mode_Seg_ID);
+            begin
+               if Point_In_Rect (Item.X, Item.Y, Mode_Box) then
+                  for Idx in 0 .. 2 loop
+                     if Point_In_Rect (Item.X, Item.Y, Segment_Rect (Mode_Box, 3, Idx)) then
+                        Set_Mode (S, Mode_From_Index (Idx));
+                        return;
+                     end if;
+                  end loop;
+               end if;
+            end;
+
+            --  Toolbar Copy & Contextual Help buttons (activate on Release).
+            if Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, Copy_Btn_ID)) and then Can_Copy (S) then
+               S.Pressed_Toolbar := Copy_Btn_ID;
+               Damage (S, B.Bounds (S.Layout, Toolbar_ID));
                return;
             end if;
-            for C in Chip loop
-               if Point_In_Rect (Item.X, Item.Y, Chip_Area (S, C)) then
-                  Press_Chip (S, C);
+            if Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, Help_Btn_ID)) then
+               S.Pressed_Toolbar := Help_Btn_ID;
+               Damage (S, B.Bounds (S.Layout, Toolbar_ID));
+               return;
+            end if;
+
+            --  Keypad press.
+            if Found then
+               S.Pressed := True;
+               S.Pressed_Key := K_Hit;
+               Damage (S, Key_Area (S, K_Hit));
+               return;
+            end if;
+
+            --  Mode strip (Angle / Word / Signed).
+            for C_Item in Chip loop
+               if Point_In_Rect (Item.X, Item.Y, Chip_Area (S, C_Item)) then
+                  Press_Chip (S, C_Item);
                   return;
                end if;
             end loop;
+
+            --  Programmer bases & bits.
             if Programmer (S) then
-               for B of BASE_ROWS loop
-                  if Point_In_Rect (Item.X, Item.Y, Base_Row_Area (S, B)) then
-                     Set_Base (S, B);
+               for B_Item of BASE_ROWS loop
+                  if Point_In_Rect (Item.X, Item.Y, Base_Row_Area (S, B_Item)) then
+                     Set_Base (S, B_Item);
                      return;
                   end if;
                end loop;
@@ -1505,10 +1861,12 @@ package body Calc_Shells is
                   end if;
                end loop;
             end if;
+
+            --  Expression input caret placement.
             if Point_In_Rect (Item.X, Item.Y, S.Entry_Area) then
                declare
-                  Text : constant String := Editor.Content (S.Field);
-                  Offset : constant Integer := Integer (Item.X) - Integer (S.Entry_Area.x + ENTRY_INSET)
+                  Text     : constant String := Editor.Content (S.Field);
+                  Offset   : constant Integer := Integer (Item.X) - Integer (S.Entry_Area.x + ENTRY_INSET)
                     + Integer (S.Entry_Scroll);
                   Boundary : constant Natural :=
                     (if Offset <= 0 then 0 else CuBit.Fonts.Boundary_At (CuBit.Fonts.Sans, Text, Offset));
@@ -1525,9 +1883,8 @@ package body Calc_Shells is
                      if Row = S.Last_Click_Row and then Item.Time_Ms >= S.Last_Click_Ms
                        and then Item.Time_Ms - S.Last_Click_Ms <= DOUBLE_CLICK_MS
                      then
-                        --  Double click: the expression comes back to edit.
                         Replace_Entry (S, Calc_History.Source (S.History, Row).all);
-                        Say (S, "Recalled; Enter evaluates it again");
+                        Say (S, "Recalled; Enter evaluates");
                      end if;
                      S.Selected := Row;
                      S.Last_Click_Row := Row;
@@ -1536,12 +1893,32 @@ package body Calc_Shells is
                   end if;
                end;
             end if;
+
          when Release =>
+            if S.Pressed_Toolbar /= B.No_Id then
+               declare
+                  Target : constant B.Widget_Id := S.Pressed_Toolbar;
+               begin
+                  S.Pressed_Toolbar := B.No_Id;
+                  Damage (S, B.Bounds (S.Layout, Toolbar_ID));
+                  if Target = Copy_Btn_ID
+                    and then Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, Copy_Btn_ID))
+                  then
+                     Run_Command (S, Copy_Result_Command);
+                  elsif Target = Help_Btn_ID
+                    and then Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, Help_Btn_ID))
+                  then
+                     MD.Open (S.Help_Dialog, MD.Alert, HELP_DIALOG_TITLE, HELP_DIALOG_TEXT);
+                     Damage_All (S);
+                  end if;
+               end;
+               return;
+            end if;
             if S.Pressed then
                S.Pressed := False;
                Damage (S, Key_Area (S, S.Pressed_Key));
-               if Found and then K = S.Pressed_Key then
-                  Press_Key (S, K);
+               if Found and then K_Hit = S.Pressed_Key then
+                  Press_Key (S, K_Hit);
                end if;
             end if;
       end case;
@@ -1552,7 +1929,7 @@ package body Calc_Shells is
 
    procedure Initialize (S : in out Shell; Host : not null access Host_Type; Config : Settings) is
       Accepted, Found : Boolean;
-      Remembered : CCL_Calc_Options.Choice;
+      Remembered      : CCL_Calc_Options.Choice;
    begin
       S.State := new Shell_State;
       S.State.Host := Host;
@@ -1565,20 +1942,26 @@ package body Calc_Shells is
       Calc_History.Create (S.State.History, Config.History_Capacity);
       Editor.Initialize (S.State.Field, "", Accepted);
       S.State.Paste_Buffer := new String (1 .. Editor.MAX_TEXT_LENGTH);
+      Load_Isometric_Icons (S.State.all);
+      TT.Clear (S.State.Tips);
       Prepare_Menu_Texts;
       Menu_Popup_Width := Positive'Max (MENU_MINIMUM_WIDTH, Menus.Required_Width (Build_Menus (S.State.all)));
       S.State.Menu_Model := Build_Menus (S.State.all);
-      Say (S.State.all, Ready_Message (S.State.all));
+      Say (S.State.all, Ready_Message (S.State.all), Failure => False, Transient => False);
       Refresh_Preview (S.State.all);
    end Initialize;
 
    procedure Handle (S : in out Shell; Item : Event) is
-      St : Shell_State renames S.State.all;
+      St      : Shell_State renames S.State.all;
+      Tip_Dmg : Rect;
    begin
       case Item.Kind is
          when Key_Event => Handle_Key (St, Item);
          when Text_Event =>
-            if Menus.Is_Open (St.Menu) then
+            if MD.Is_Open (St.Help_Dialog) then
+               MD.Handle_Text (St.Help_Dialog, [1 => Item.Typed]);
+               Damage_All (St);
+            elsif Menus.Is_Open (St.Menu) then
                declare
                   Handled : Boolean;
                begin
@@ -1600,6 +1983,8 @@ package body Calc_Shells is
             end if;
          when Pointer_Event => Handle_Pointer (St, Item);
          when Wheel_Event =>
+            TT.Dismiss (St.Tip, Tip_Dmg);
+            Damage (St, Tip_Dmg);
             if Point_In_Rect (Item.X, Item.Y, St.History_Area) then
                St.Scroll := Natural'Max (0, Natural'Min (Integer (St.Scroll) + Item.Steps, Maximum_Scroll (St)));
                Damage (St, St.History_Area);
@@ -1618,9 +2003,9 @@ package body Calc_Shells is
    end Handle;
 
    procedure Pump (S : in out Shell) is
-      St : Shell_State renames S.State.all;
+      St     : Shell_State renames S.State.all;
       Length : Natural;
-      Ready : Boolean;
+      Ready  : Boolean;
    begin
       if not St.Paste_Pending then
          return;
@@ -1631,7 +2016,6 @@ package body Calc_Shells is
          declare
             Pasted : String := St.Paste_Buffer (1 .. Length);
          begin
-            --  One line of printable text: line breaks become spaces.
             for C of Pasted loop
                if C not in ' ' .. '~' then
                   C := ' ';
@@ -1646,7 +2030,7 @@ package body Calc_Shells is
    begin
       if Bounds /= S.State.Bounds then
          S.State.Bounds := Bounds;
-         Layout (S.State.all);
+         Build_Layout (S.State.all);
          S.State.Scroll := Natural'Min (S.State.Scroll, Maximum_Scroll (S.State.all));
          Damage_All (S.State.all);
       end if;
@@ -1671,6 +2055,7 @@ package body Calc_Shells is
 
    function Options (S : Shell) return CCL_Calc_Options.Choice is (S.State.Choice);
    function Quit_Requested (S : Shell) return Boolean is (S.State.Quit);
+   function Help_Dialog_Open (S : Shell) return Boolean is (MD.Is_Open (S.State.Help_Dialog));
    function Entry_Text (S : Shell) return String is (Editor.Content (S.State.Field));
    function Preview_Text (S : Shell) return String is (Preview_Primary (S.State.all));
    function Preview_Bound (S : Shell) return String is (Head (Current (S.State.all).Bound));
@@ -1705,9 +2090,9 @@ package body Calc_Shells is
 
    function Chip_Area (S : Shell; Caption : String) return Rect is
    begin
-      for C in Chip loop
-         if Chip_Caption (S.State.all, C) = Caption then
-            return Chip_Area (S.State.all, C);
+      for C_Item in Chip loop
+         if Chip_Visible (S.State.all, C_Item) and then Chip_Caption (S.State.all, C_Item) = Caption then
+            return Chip_Area (S.State.all, C_Item);
          end if;
       end loop;
       return (others => 0);
@@ -1718,8 +2103,6 @@ package body Calc_Shells is
    ---------------------------------------------------------------------------
    --  Drawing.
 
-   --  A canvas over Area whose logical pixels are Numerator/Denominator of
-   --  the parent's: the same fonts and fills, larger and still sharp.
    function Scaled (C : Canvas; Area : Rect; Numerator, Denominator : Positive) return Canvas is
       V : Canvas := CuBit.UI.Surfaces.View (C, Area);
       N : constant Natural := V.densityNumerator * Numerator;
@@ -1758,22 +2141,19 @@ package body Calc_Shells is
       return V;
    end Scaled;
 
-   --  A key symbol (Calc_Symbols) centred in Face, rasterized at the
-   --  canvas's physical resolution: its stroke whole physical pixels, its
-   --  box's parity the stroke's, so straight strokes land on pixels.
    procedure Draw_Symbol (C : Canvas; Face : Rect; Item : Calc_Symbols.Symbol; Ink : Color) is
-      N : constant Positive := C.densityNumerator;
-      D : constant Positive := C.densityDenominator;
+      N        : constant Positive := C.densityNumerator;
+      D        : constant Positive := C.densityDenominator;
       Box_Size : constant Positive :=
         (if Item in Calc_Symbols.Erase_Symbol | Calc_Symbols.Root_Symbol then WIDE_SYMBOL_BOX else SYMBOL_BOX);
-      Stroke : constant Positive :=
+      Stroke   : constant Positive :=
         Positive'Max (1, (STROKE_NUMERATOR * N * 2 + STROKE_DENOMINATOR * D) / (2 * STROKE_DENOMINATOR * D));
-      Rounded : constant Positive := Positive'Max (1, (Box_Size * N + D / 2) / D);
-      Edge : constant Calc_Symbols.Edge :=
+      Rounded  : constant Positive := Positive'Max (1, (Box_Size * N + D / 2) / D);
+      Edge     : constant Calc_Symbols.Edge :=
         Natural'Min (Calc_Symbols.MAXIMUM_EDGE, (if (Rounded - Stroke) mod 2 = 0 then Rounded else Rounded + 1));
-      Map : Calc_Symbols.Coverage_Map (0 .. Edge - 1, 0 .. Edge - 1);
-      Pixels : ARGB_Bitmap (0 .. Edge - 1, 0 .. Edge - 1);
-      Box : constant Rect :=
+      Map      : Calc_Symbols.Coverage_Map (0 .. Edge - 1, 0 .. Edge - 1);
+      Pixels   : ARGB_Bitmap (0 .. Edge - 1, 0 .. Edge - 1);
+      Box      : constant Rect :=
         (Face.x + (if Face.w > Box_Size then (Face.w - Box_Size) / 2 else 0),
          Face.y + (if Face.h > Box_Size then (Face.h - Box_Size) / 2 else 0), Box_Size, Box_Size);
    begin
@@ -1787,7 +2167,6 @@ package body Calc_Shells is
       Draw_Bitmap_Native (With_Clip (C, Face), Box, Pixels);
    end Draw_Symbol;
 
-   --  Approximately equal: two tildes, one above the other.
    procedure Draw_Approximately (C : Canvas; X, Y : Natural; Ink : Color) is
    begin
       Draw_UI_Text_Transparent (C, X, (if Y > 3 then Y - 3 else 0), "~", Ink);
@@ -1795,45 +2174,69 @@ package body Calc_Shells is
    end Draw_Approximately;
    APPROXIMATELY_WIDTH : constant := 14;
 
-   procedure Draw_Key (S : Shell_State; C : Canvas; K : Pad_Key; Box : Rect; Colors : Theme) is
+   --  3D beveled Machined Alloy keypad button using Draw_Button_Frame with
+   --  clean semantic visual grouping (Digits, Operators, Functions, Equals, Clear).
+   procedure Draw_Key
+     (S      : in out Shell_State;
+      C      : Canvas;
+      K      : Pad_Key;
+      Box    : Rect;
+      Colors : Theme;
+      Paint  : Boolean)
+   is
+      ID      : constant Controls.Control_ID := Controls.Control_ID (Pad_Button_ID (K));
       Enabled : constant Boolean := Key_Enabled (S, K);
-      Down : constant Boolean := S.Pressed and then S.Pressed_Key = K;
-      Hot : constant Boolean := Enabled and then S.Hot and then S.Hot_Key = K;
-      Night : constant Boolean := Dark (Colors);
-      Base : constant Color :=
-        (if K = Equals_Pad then APP_COLOR
-         elsif K in Operator_Pad then Mix (Colors.face, APP_COLOR, TINT_SHARE)
-         elsif K in Large_Pad then Mix (Colors.field, Colors.face, (if Night then 30 else 35))
-         else Mix (Colors.face, Colors.panel, 50));
-      Lit : constant Color := (if Hot then Mix (Base, WHITE, (if Night then 12 else 30)) else Base);
-      Top : constant Color := (if Down then Mix (Lit, Colors.shadow, 18) else Mix (Lit, WHITE, (if Night then 6 else 28)));
-      Bottom : constant Color := (if Down then Mix (Lit, WHITE, 4) else Mix (Lit, Colors.shadow, 10));
-      Strong : constant Color :=
-        (if K = Equals_Pad then WHITE
-         elsif K = Clear_Pad then Colors.danger
-         elsif K in Operator_Pad then Mix (Colors.text, APP_COLOR, (if Night then 35 else 55))
-         elsif K in Bitwise_Pad | Function_Pad then Mix (Colors.text, APP_COLOR, (if Night then 20 else 30))
-         else Colors.text);
-      Ink : constant Color := (if Enabled then Strong else Mix (Colors.muted, Base, 45));
-      Edge : constant Color := Mix (Colors.edge, Colors.shadow, (if Night then 40 else 25));
-      Text : constant String := Caption (K, Mode (S));
+      Down    : constant Boolean := Enabled and then S.Pressed and then S.Pressed_Key = K;
+      Hot     : constant Boolean := Enabled and then S.Hot and then S.Hot_Key = K;
+      Night   : constant Boolean := Dark (Colors);
+      Style   : constant Button_Style :=
+        (if not Enabled then Button_Disabled
+         elsif Down then Button_Pressed
+         elsif K = Equals_Pad then Button_Active
+         elsif Hot then Button_Hot
+         else Button_Normal);
+      Key_Theme : Theme := Colors;
+      Ink       : Color;
+      Text      : constant String := Caption (K, Mode (S));
    begin
-      if Box.w < 4 or else Box.h < 4 then
+      if Is_Empty (Box) then
          return;
       end if;
-      Fill_Vertical_Gradient (C, Box, Top, Bottom);
-      --  A soft frame: the corners cut, a highlight inside the top edge.
-      Fill_Rect (C, (Box.x + 1, Box.y, Box.w - 2, 1), Edge);
-      Fill_Rect (C, (Box.x + 1, Box.y + Box.h - 1, Box.w - 2, 1), Mix (Edge, Colors.shadow, 30));
-      Fill_Rect (C, (Box.x, Box.y + 1, 1, Box.h - 2), Edge);
-      Fill_Rect (C, (Box.x + Box.w - 1, Box.y + 1, 1, Box.h - 2), Edge);
-      Fill_Rect (C, (Box.x, Box.y, 1, 1), Colors.panel);
-      Fill_Rect (C, (Box.x + Box.w - 1, Box.y, 1, 1), Colors.panel);
-      Fill_Rect (C, (Box.x, Box.y + Box.h - 1, 1, 1), Colors.panel);
-      Fill_Rect (C, (Box.x + Box.w - 1, Box.y + Box.h - 1, 1, 1), Colors.panel);
-      if not Down then
-         Fill_Rect (C, (Box.x + 1, Box.y + 1, Box.w - 2, 1), Mix (Top, WHITE, (if Night then 10 else 45)));
+
+      --  Always register in Control_Map + Accessibility for audit & hit integrity.
+      Controls.Add_Button (S.Map, ID, Box, S.Bounds);
+      Controls.Record_Semantic
+        (S.Map, ID, A11y.Role_Button, Box, Accessible_Name (K),
+         state => (Disabled => not Enabled, others => False));
+
+      if not Paint or else Box.w < 4 or else Box.h < 4 then
+         return;
       end if;
+
+      if K = Equals_Pad then
+         Key_Theme.selection := (if Hot then Scale_Color (APP_COLOR, 110, 100) else APP_COLOR);
+         Ink := WHITE;
+      elsif K in Operator_Pad then
+         Key_Theme.face := Mix (Colors.face, APP_COLOR, (if Night then 24 else 18));
+         Ink := (if Enabled then Mix (Colors.text, APP_COLOR, (if Night then 35 else 55)) else Colors.muted);
+      elsif K in Digit_Pad | Point_Pad then
+         Key_Theme.face :=
+           (if Night then Mix (Colors.face, Colors.highlight, 18)
+            else Mix (Colors.field, Colors.face, 28));
+         Ink := (if Enabled then Colors.text else Colors.muted);
+      elsif K = Clear_Pad then
+         Key_Theme.face := Mix (Colors.face, Colors.danger, (if Night then 14 else 8));
+         Ink := Colors.danger;
+      elsif K in Bitwise_Pad | Function_Pad then
+         Key_Theme.face := Mix (Colors.panel, Colors.face, 40);
+         Ink := (if Enabled then Mix (Colors.text, APP_COLOR, (if Night then 24 else 35)) else Colors.muted);
+      else
+         Key_Theme.face := Mix (Colors.panel, Colors.face, 55);
+         Ink := (if Enabled then Colors.text else Colors.muted);
+      end if;
+
+      Draw_Button_Frame (C, Box, Key_Theme, Style);
+
       declare
          Face : constant Rect := (Box.x, Box.y + (if Down then 1 else 0), Box.w, Box.h);
       begin
@@ -1841,131 +2244,206 @@ package body Calc_Shells is
             Draw_Symbol (C, Face, Symbol_Of (K), Ink);
          elsif K in Large_Pad then
             declare
-               Big : constant Canvas := Scaled (C, Face, KEY_NUMERATOR, KEY_DENOMINATOR);
-               W : constant Natural := UI_Text_Width (Text);
+               Big     : constant Canvas := Scaled (C, Face, KEY_NUMERATOR, KEY_DENOMINATOR);
+               W_Text  : constant Natural := UI_Text_Width (Text);
                Inner_W : constant Natural := Face.w * KEY_DENOMINATOR / KEY_NUMERATOR;
                Inner_H : constant Natural := Face.h * KEY_DENOMINATOR / KEY_NUMERATOR;
             begin
                Draw_UI_Text_Transparent
-                 (Big, (if Inner_W > W then (Inner_W - W) / 2 else 0),
+                 (Big, (if Inner_W > W_Text then (Inner_W - W_Text) / 2 else 0),
                   (if Inner_H > UI_Text_Height then (Inner_H - UI_Text_Height) / 2 else 0), Text, Ink);
             end;
          else
             declare
-               W : constant Natural := UI_Text_Width (Text);
+               W_Text : constant Natural := UI_Text_Width (Text);
             begin
                Draw_UI_Text_Transparent
-                 (C, Face.x + (if Face.w > W then (Face.w - W) / 2 else 0),
+                 (C, Face.x + (if Face.w > W_Text then (Face.w - W_Text) / 2 else 0),
                   Face.y + (if Face.h > UI_Text_Height then (Face.h - UI_Text_Height) / 2 else 0), Text, Ink);
             end;
          end if;
       end;
    end Draw_Key;
 
-   procedure Draw_History (S : Shell_State; C : Canvas; Colors : Theme) is
-      Area : constant Rect := S.History_Area;
+   --  Numeric result elision for arbitrary-precision outputs (which can span
+   --  tens of thousands of digits like 2^100000 or 100!) without falsely
+   --  tripping UI label truncation telemetry.
+   function Elide_Number_Head (Text : String; Max_W : Natural) return String is
+      Dots_W : constant Natural := UI_Text_Width ("...");
+      Lo, Hi, Mid : Natural;
+   begin
+      if Text'Length = 0 or else Max_W = 0 then
+         return "";
+      end if;
+      if UI_Text_Width (Text) <= Max_W then
+         return Text;
+      end if;
+      if Dots_W > Max_W then
+         return "";
+      end if;
+      Lo := 0;
+      Hi := Text'Length;
+      while Lo < Hi loop
+         Mid := (Lo + Hi + 1) / 2;
+         if UI_Text_Width (Text (Text'First .. Text'First + Mid - 1)) + Dots_W <= Max_W then
+            Lo := Mid;
+         else
+            Hi := Mid - 1;
+         end if;
+      end loop;
+      if Lo = 0 then
+         return "...";
+      end if;
+      return Text (Text'First .. Text'First + Lo - 1) & "...";
+   end Elide_Number_Head;
+
+   function Elide_Number_Tail (Text : String; Max_W : Natural) return String is
+      Dots_W : constant Natural := UI_Text_Width ("...");
+      Lo, Hi, Mid : Natural;
+   begin
+      if Text'Length = 0 or else Max_W = 0 then
+         return "";
+      end if;
+      if UI_Text_Width (Text) <= Max_W then
+         return Text;
+      end if;
+      if Dots_W > Max_W then
+         return "";
+      end if;
+      Lo := 0;
+      Hi := Text'Length;
+      while Lo < Hi loop
+         Mid := (Lo + Hi + 1) / 2;
+         if Dots_W + UI_Text_Width (Text (Text'Last - Mid + 1 .. Text'Last)) <= Max_W then
+            Lo := Mid;
+         else
+            Hi := Mid - 1;
+         end if;
+      end loop;
+      if Lo = 0 then
+         return "...";
+      end if;
+      return "..." & Text (Text'Last - Lo + 1 .. Text'Last);
+   end Elide_Number_Tail;
+
+   procedure Draw_History (S : in out Shell_State; C : Canvas; Colors : Theme) is
+      Area  : constant Rect := S.History_Area;
       Night : constant Boolean := Dark (Colors);
       Field : constant Color := Colors.field;
-      Rule : constant Color := Mix (Colors.field, Colors.edge, 45);
+      Rule  : constant Color := Mix (Colors.field, Colors.edge, 45);
    begin
+      if Is_Empty (Area) then
+         return;
+      end if;
       Fill_Rect (C, Area, Field);
       if Calc_History.Count (S.History) = 0 then
          declare
             Hint1 : constant String :=
               (case Mode (S) is
-                  when Calc.Standard => "Exact: 1/3 + 1/6 is 1/2, not 0.4999",
-                  when Calc.Scientific => "Every digit shown is guaranteed",
-                  when Calc.Programmer => "Integers in a machine word");
+                  when Calc.Standard   => "Exact arithmetic: 1/3 + 1/6 = 1/2",
+                  when Calc.Scientific => "Guaranteed precision error bounds",
+                  when Calc.Programmer => "Fixed-width & unbounded integers");
             Hint2 : constant String :=
               (case Mode (S) is
-                  when Calc.Standard => "Try  2^100,  100!,  gcd(12, 18)",
-                  when Calc.Scientific => "Try  sin(30) in DEG,  ln(2),  e^pi",
-                  when Calc.Programmer => "Try  0xFF + 1,  ~0,  1 << 63");
-            Hint3 : constant String :=
-              (if Mode (S) = Calc.Programmer then "Tab: flip bits by keyboard" else "F1 lists every key");
-            Mid : constant Natural := Area.y + Area.h / 2;
+                  when Calc.Standard   => "Try 2^100, 100!, gcd(12, 18)",
+                  when Calc.Scientific => "Try sin(30) in DEG, ln(2), e^pi",
+                  when Calc.Programmer => "Try 0xFF + 1, ~0, 1 << 63");
+            Clip  : constant Canvas := With_Clip (C, Area);
             procedure Centered (Text : String; Y : Natural; Ink : Color) is
-               Shown : constant String := Fit_UI_Text (Text, Area.w);
-               W : constant Natural := UI_Text_Width (Shown);
+               W_T : constant Natural := UI_Text_Width (Text);
             begin
-               Draw_UI_Text_Transparent
-                 (With_Clip (C, Area), Area.x + (if Area.w > W then (Area.w - W) / 2 else 0), Y, Shown, Ink);
+               if W_T <= Area.w then
+                  Draw_UI_Text_Transparent (Clip, Area.x + (Area.w - W_T) / 2, Y, Text, Ink);
+               else
+                  Draw_UI_Text_Transparent (Clip, Area.x, Y, Fit_UI_Text (Text, Area.w), Ink);
+               end if;
             end Centered;
          begin
-            if Area.h > 3 * HELP_LINE then
-               Centered (Hint1, Mid - 3 * HELP_LINE / 2, Colors.muted);
-               Centered (Hint2, Mid - HELP_LINE / 2, Mix (Colors.muted, APP_COLOR, 45));
-               Centered (Hint3, Mid + HELP_LINE / 2, Colors.muted);
-            elsif Area.h > HELP_LINE then
-               Centered (Hint2, Mid - HELP_LINE / 2, Mix (Colors.muted, APP_COLOR, 45));
+            if Area.h >= 78 and then I.Is_Loaded (S.Hero_Icon) then
+               declare
+                  Icon_R : constant Rect := (Area.x + (if Area.w > 32 then (Area.w - 32) / 2 else 0),
+                                             Area.y + (Area.h - 74) / 2, 32, 32);
+                  Text_Y : constant Natural := Icon_R.y + 34;
+               begin
+                  I.Draw_Icon (Clip, Icon_R, S.Hero_Icon, Enabled => True, Use_Tint => False);
+                  Centered (Hint1, Text_Y, Colors.muted);
+                  Centered (Hint2, Text_Y + M.Line_Height, Mix (Colors.muted, APP_COLOR, 45));
+               end;
+            elsif Area.h >= 2 * M.Line_Height + 2 then
+               declare
+                  Top_Y : constant Natural := Area.y + (Area.h - 2 * M.Line_Height) / 2;
+               begin
+                  Centered (Hint1, Top_Y, Colors.muted);
+                  Centered (Hint2, Top_Y + M.Line_Height, Mix (Colors.muted, APP_COLOR, 45));
+               end;
+            elsif Area.h >= M.Line_Height then
+               Centered (Hint2, Area.y + (Area.h - M.Line_Height) / 2, Mix (Colors.muted, APP_COLOR, 45));
             end if;
          end;
          return;
       end if;
+
       for Index in S.Scroll + 1 .. Natural'Min (Calc_History.Count (S.History), S.Scroll + Visible_Rows (S) + 1) loop
          declare
             Row : constant Rect := Row_Area (S, Index);
          begin
             if not Is_Empty (Row) then
                declare
-                  Selected : constant Boolean := Index = S.Selected;
-                  Back : constant Color := (if Selected then Mix (Field, APP_COLOR, (if Night then 28 else 16))
-                                            elsif Index mod 2 = 0 then Mix (Field, Colors.panel, 35) else Field);
-                  Clip : constant Canvas := With_Clip (C, Row);
-                  T : constant Calc_History.Texts := Calc_History.Shown (S.History, Index);
+                  Selected    : constant Boolean := Index = S.Selected;
+                  Back        : constant Color :=
+                    (if Selected then Mix (Field, APP_COLOR, (if Night then 28 else 16))
+                     elsif Index mod 2 = 0 then Mix (Field, Colors.panel, 35)
+                     else Field);
+                  Clip        : constant Canvas := With_Clip (C, Row);
+                  T           : constant Calc_History.Texts := Calc_History.Shown (S.History, Index);
                   Approximate : constant Boolean := not T.Exact;
-                  Based : constant Boolean := T.Programmer and then Programmer (S);
-                  Width : constant Natural := (if Row.w > 2 * ROW_INSET then Row.w - 2 * ROW_INSET else 0);
+                  Based       : constant Boolean := T.Programmer and then Programmer (S);
+                  Width       : constant Natural := (if Row.w > 2 * ROW_INSET then Row.w - 2 * ROW_INSET else 0);
                begin
                   Fill_Rect (C, Row, Back);
                   Fill_Rect (C, (Row.x, Row.y + Row.h - 1, Row.w, 1), Rule);
                   if Selected then
                      Fill_Rect (C, (Row.x, Row.y, 3, Row.h - 1), APP_COLOR);
                   end if;
-                  --  The expression, as typed, then the result right-aligned.
                   Draw_Code_Text_Transparent
-                    (Clip, Row.x + ROW_INSET, Row.y + 4, Fit_Code_Text (Calc_History.Source (S.History, Index).all, Width),
-                     Colors.muted);
+                    (Clip, Row.x + ROW_INSET, Row.y + 3,
+                     Fit_Code_Text (Calc_History.Source (S.History, Index).all, Width), Colors.muted);
                   declare
-                     Room : constant Natural :=
+                     Room  : constant Natural :=
                        (if Width > APPROXIMATELY_WIDTH then Width - APPROXIMATELY_WIDTH else 0);
                      Shown : constant String :=
-                       (if Based then Fit_UI_Text_Tail (Based_Text (T, S.Choice.Base), Room)
-                        else Fit_UI_Text (Primary_Of (S, T), Room));
-                     W : constant Natural := UI_Text_Width (Shown);
-                     X : constant Natural := Row.x + Row.w - ROW_INSET - W;
-                     Y : constant Natural := Row.y + Row.h - UI_Text_Height - 5;
-                     --  The other form; for a long integer, how long it is;
-                     --  for an approximation, its bound.
+                       (if Based then Elide_Number_Tail (Based_Text (T, S.Choice.Base), Room)
+                        else Elide_Number_Head (Primary_Of (S, T), Room));
+                     W_Res : constant Natural := UI_Text_Width (Shown);
+                     X     : constant Natural := Row.x + Row.w - ROW_INSET - W_Res;
+                     Y     : constant Natural := Row.y + Row.h - UI_Text_Height - 3;
                      Other : constant String :=
                        (if Approximate then "within " & Head (T.Bound)
                         elsif Based then (if T.Wrapped then "wrapped" else "")
-                        elsif T.Whole then (if UI_Text_Width (Head (T.Decimal)) > Width or else
-                                               Length (T.Decimal) > SHOWN_CHARACTERS
+                        elsif T.Whole then (if UI_Text_Width (Head (T.Decimal)) > Width
+                                              or else Length (T.Decimal) > SHOWN_CHARACTERS
                                             then Image (Digit_Count (T.Decimal)) & " digits"
                                             else "")
                         else Secondary_Of (S, T));
-                     Left_Room : constant Natural := (if X > Row.x + 2 * ROW_INSET + APPROXIMATELY_WIDTH
-                                                      then X - Row.x - 2 * ROW_INSET - APPROXIMATELY_WIDTH else 0);
+                     Left_Room : constant Natural :=
+                       (if X > Row.x + 2 * ROW_INSET + APPROXIMATELY_WIDTH
+                        then X - Row.x - 2 * ROW_INSET - APPROXIMATELY_WIDTH else 0);
                   begin
                      Draw_UI_Text_Transparent (Clip, X, Y, Shown, Colors.text);
                      if Approximate and then X > APPROXIMATELY_WIDTH then
                         Draw_Approximately (Clip, X - APPROXIMATELY_WIDTH, Y, Mix (Colors.text, APP_COLOR, 60));
                      end if;
                      if (T.Whole and then not Approximate) and then Other'Length > 0 then
-                        --  A long integer's length or a wrap, on the
-                        --  expression's line.
                         Draw_UI_Text_Transparent
-                          (Clip, Row.x + Row.w - ROW_INSET - UI_Text_Width (Other), Row.y + 4, Other,
+                          (Clip, Row.x + Row.w - ROW_INSET - UI_Text_Width (Other), Row.y + 3, Other,
                            Mix (Colors.muted, APP_COLOR, 35));
-                     elsif Other'Length > 0 and then Left_Room > 40 then
+                     elsif Other'Length > 0 and then UI_Text_Width (Other) <= Left_Room then
                         declare
-                           Fitted : constant String := Fit_UI_Text (Other, Left_Room);
-                           OW : constant Natural := UI_Text_Width (Fitted);
+                           OW   : constant Natural := UI_Text_Width (Other);
                            Left : constant Natural :=
                              X - OW - ROW_INSET - (if Approximate then APPROXIMATELY_WIDTH else 0);
                         begin
-                           Draw_UI_Text_Transparent (Clip, Left, Y, Fitted, Mix (Colors.muted, Back, 15));
+                           Draw_UI_Text_Transparent (Clip, Left, Y, Other, Mix (Colors.muted, Back, 15));
                         end;
                      end if;
                   end;
@@ -1973,50 +2451,65 @@ package body Calc_Shells is
             end if;
          end;
       end loop;
-      --  A scroll hint: entries above the top.
+
+      --  Subtle top scroll indicator when older entries sit above viewport.
       if S.Scroll + Visible_Rows (S) < Calc_History.Count (S.History) then
          declare
             Hint : constant String := Image (Calc_History.Count (S.History) - S.Scroll - Visible_Rows (S)) & " more";
-            W : constant Natural := UI_Text_Width (Hint);
-            Left : constant Natural := Area.x + (if Area.w > W then (Area.w - W) / 2 else 0);
+            W_H  : constant Natural := UI_Text_Width (Hint);
+            Left : constant Natural := Area.x + (if Area.w > W_H then (Area.w - W_H) / 2 else 0);
          begin
-            --  Centred on the top edge, clear of each row's texts.
-            Fill_Rect (C, (Left - ROW_INSET, Area.y, W + 2 * ROW_INSET, UI_Text_Height + 2),
-                       Mix (Field, Colors.panel, 60));
+            Fill_Rect (C, (Left - ROW_INSET, Area.y, W_H + 2 * ROW_INSET, UI_Text_Height + 2),
+                       Mix (Field, Colors.panel, 65));
             Draw_UI_Text_Transparent (C, Left, Area.y + 1, Hint, Colors.muted);
          end;
       end if;
    end Draw_History;
 
-   procedure Draw_Entry (S : in out Shell_State; C : Canvas; Colors : Theme) is
-      Box : constant Rect := S.Entry_Area;
-      Text : constant String := Editor.Content (S.Field);
-      Inner : constant Natural := (if Box.w > 2 * ENTRY_INSET then Box.w - 2 * ENTRY_INSET else 0);
-      Caret : constant Natural := CuBit.Fonts.Boundary (CuBit.Fonts.Sans, Text, Editor.Cursor (S.Field) - 1);
-      From : constant Natural := CuBit.Fonts.Boundary (CuBit.Fonts.Sans, Text, Editor.Selection_First (S.Field) - 1);
-      To : constant Natural := CuBit.Fonts.Boundary (CuBit.Fonts.Sans, Text, Editor.Selection_Last (S.Field) - 1);
+   procedure Draw_Entry (S : in out Shell_State; C : Canvas; Colors : Theme; Paint : Boolean) is
+      Box    : constant Rect := S.Entry_Area;
+      Text   : constant String := Editor.Content (S.Field);
+      Inner  : constant Natural := (if Box.w > 2 * ENTRY_INSET then Box.w - 2 * ENTRY_INSET else 0);
+      Caret  : constant Natural := CuBit.Fonts.Boundary (CuBit.Fonts.Sans, Text, Editor.Cursor (S.Field) - 1);
+      From   : constant Natural := CuBit.Fonts.Boundary (CuBit.Fonts.Sans, Text, Editor.Selection_First (S.Field) - 1);
+      To     : constant Natural := CuBit.Fonts.Boundary (CuBit.Fonts.Sans, Text, Editor.Selection_Last (S.Field) - 1);
       Text_Y : constant Natural := Box.y + (if Box.h > UI_Text_Height then (Box.h - UI_Text_Height) / 2 else 0);
-      Frame : constant Color := (if S.Bit_Focus then Mix (Colors.edge, Colors.field, 30) else APP_COLOR);
    begin
-      --  Keep the caret in view.
+      if Is_Empty (Box) then
+         return;
+      end if;
+
+      Controls.Add (S.Map, Controls.Control_ID (Entry_Area_ID), Box, S.Bounds, Pointer_Text);
+      Controls.Record_Semantic
+        (S.Map, Controls.Control_ID (Entry_Area_ID), A11y.Role_Text_Field, Box, "Expression",
+         value => Text, state => (Focused => not S.Bit_Focus, others => False));
+
+      if not Paint then
+         return;
+      end if;
+
       if Caret < S.Entry_Scroll then
          S.Entry_Scroll := Caret;
       elsif Caret > S.Entry_Scroll + Inner then
          S.Entry_Scroll := Caret - Inner;
       end if;
-      Fill_Rect (C, Box, Colors.field);
-      Stroke_Rect (C, Box, Frame, Frame);
+
+      Draw_Sunken_Box (C, Box, Colors.field, Colors);
+      if not S.Bit_Focus and then Box.w > 2 and then Box.h > 2 then
+         Stroke_Rect (C, Box, APP_COLOR, APP_COLOR);
+      end if;
+
       declare
          Area : constant Rect := (Box.x + ENTRY_INSET, Box.y + 2, Inner, (if Box.h > 4 then Box.h - 4 else 0));
          Clip : constant Canvas := With_Clip (C, Area);
-         X0 : constant Integer := Integer (Area.x) - Integer (S.Entry_Scroll);
+         X0   : constant Integer := Integer (Area.x) - Integer (S.Entry_Scroll);
          function At_X (Offset : Natural) return Natural is
            (Natural (Integer'Max (0, X0 + Integer (Offset))));
          Placeholder : constant String :=
            (case Mode (S) is
-               when Calc.Standard => "Type an expression, such as 2/3 + 1/6",
-               when Calc.Scientific => "Type an expression, such as sin(pi/6)",
-               when Calc.Programmer => "Type an expression, such as 0xF0 | 0b1010");
+               when Calc.Standard   => "Expression (e.g. 2/3 + 1/6)",
+               when Calc.Scientific => "Expression (e.g. sin(pi/6))",
+               when Calc.Programmer => "Expression (e.g. 0xF0 | 0b1010)");
       begin
          if From < To then
             Fill_Rect (Clip, (At_X (From), Text_Y, To - From, UI_Text_Height), Mix (Colors.field, APP_COLOR, 30));
@@ -2026,20 +2519,17 @@ package body Calc_Shells is
          elsif X0 >= 0 then
             Draw_UI_Text_Transparent (Clip, Natural (X0), Text_Y, Text, Colors.text);
          else
-            --  Scrolled: draw from the first character that shows.
             declare
                First : constant Natural := CuBit.Fonts.Boundary_At (CuBit.Fonts.Sans, Text, S.Entry_Scroll);
-               Skip : constant Natural := CuBit.Fonts.Boundary (CuBit.Fonts.Sans, Text, First);
+               Skip  : constant Natural := CuBit.Fonts.Boundary (CuBit.Fonts.Sans, Text, First);
             begin
                Draw_UI_Text_Transparent
                  (Clip, At_X (Skip), Text_Y, Text (Text'First + First .. Text'Last), Colors.text);
             end;
          end if;
-         --  The failing column, underlined (not while still typing).
-         if S.Failure /= Calc_Engine.No_Failure and then not Incomplete (S) and then S.Failure_Column in 1 .. Text'Length
-         then
+         if Has_Error_Badge (S) and then S.Failure_Column in 1 .. Text'Length then
             declare
-               Left : constant Natural := CuBit.Fonts.Boundary (CuBit.Fonts.Sans, Text, S.Failure_Column - 1);
+               Left  : constant Natural := CuBit.Fonts.Boundary (CuBit.Fonts.Sans, Text, S.Failure_Column - 1);
                Right : constant Natural := CuBit.Fonts.Boundary (CuBit.Fonts.Sans, Text, S.Failure_Column);
             begin
                Fill_Rect (Clip, (At_X (Left), Text_Y + UI_Text_Height, Natural'Max (Right - Left, 4), 2), Colors.danger);
@@ -2051,76 +2541,122 @@ package body Calc_Shells is
       end;
    end Draw_Entry;
 
-   procedure Draw_Strip (S : Shell_State; C : Canvas; Colors : Theme; Back : Color) is
-      Strip : constant Rect := S.Strip_Area;
-      Label_Text : constant String := Strip_Label (Mode (S));
-      Text_Y : constant Natural := Strip.y + (if Strip.h > UI_Text_Height then (Strip.h - UI_Text_Height) / 2 else 0);
+   procedure Draw_Readout (S : Shell_State; C : Canvas; Colors : Theme) is
+      T       : constant Calc_History.Texts := Current (S);
+      Big     : constant Rect := S.Big_Area;
+      Line    : constant Rect := S.Secondary_Area;
+      Waiting : constant Boolean := S.Failure /= Calc_Engine.No_Failure;
    begin
-      if Is_Empty (Strip) then
+      if not Is_Empty (Big) and then not Waiting then
+         declare
+            View    : constant Canvas := Scaled (C, Big, BIG_NUMERATOR, BIG_DENOMINATOR);
+            Inner_W : constant Natural := Big.w * BIG_DENOMINATOR / BIG_NUMERATOR;
+            Text    : constant String := Preview_Primary (S);
+            Room    : constant Natural :=
+              (if Inner_W > APPROXIMATELY_WIDTH + 2 then Inner_W - APPROXIMATELY_WIDTH - 2 else 0);
+            Based   : constant Boolean := T.Programmer and then Programmer (S);
+            Shown   : constant String :=
+              (if Based then Elide_Number_Tail (Text, Room) else Elide_Number_Head (Text, Room));
+            W_Res   : constant Natural := UI_Text_Width (Shown);
+            Ink     : constant Color :=
+              (if Editor.Length (S.Field) = 0 then Mix (Colors.text, Colors.field, 30) else Colors.text);
+         begin
+            Draw_UI_Text_Transparent (View, (if Inner_W > W_Res then Inner_W - W_Res else 0), 0, Shown, Ink);
+            if T.Decimal /= null and then not T.Exact and then Inner_W >= W_Res + APPROXIMATELY_WIDTH then
+               Draw_Approximately (View, Inner_W - W_Res - APPROXIMATELY_WIDTH, 0, Mix (Ink, APP_COLOR, 60));
+            end if;
+         end;
+      end if;
+
+      if not Is_Empty (Line) then
+         declare
+            Message : constant String :=
+              (if S.Failure = Calc_Engine.No_Failure then Secondary_Of (S, T)
+               elsif Incomplete (S) then "..."
+               else Calc_Engine.Message (S.Failure));
+            Shown   : constant String := Fit_UI_Text (Message, Line.w);
+            W_Msg   : constant Natural := UI_Text_Width (Shown);
+            Text_Y  : constant Natural := Line.y + (if Line.h > UI_Text_Height then (Line.h - UI_Text_Height) / 2 else 0);
+            Ink     : constant Color :=
+              (if Has_Error_Badge (S) then Colors.danger
+               elsif Has_Wrapped_Badge (S) then Mix (Colors.danger, Colors.muted, 40)
+               else Colors.muted);
+         begin
+            Draw_UI_Text_Transparent
+              (With_Clip (C, Line), Line.x + (if Line.w > W_Msg then Line.w - W_Msg else 0), Text_Y, Shown, Ink);
+         end;
+      end if;
+   end Draw_Readout;
+
+   procedure Draw_Bases (S : in out Shell_State; C : Canvas; Colors : Theme; Paint : Boolean) is
+      T    : constant Calc_History.Texts := Current (S);
+      Back : constant Color := Colors.panel;
+   begin
+      if Is_Empty (S.Bases_Area) then
          return;
       end if;
-      Draw_UI_Text_Transparent (C, Strip.x, Text_Y, Label_Text, Colors.muted);
-      for Item in Chip loop
-         if Chip_Visible (S, Item) then
-            declare
-               Box : constant Rect := Chip_Area (S, Item);
-               On : constant Boolean := Chip_On (S, Item);
-               Text : constant String := Chip_Caption (S, Item);
-               Fill : constant Color := (if On then APP_COLOR else Mix (Back, Colors.field, 50));
-               Ink : constant Color := (if On then WHITE else Colors.text);
-               W : constant Natural := UI_Text_Width (Text);
-            begin
-               Fill_Rect (C, Box, Fill);
-               Stroke_Rect (C, Box, Mix (Fill, Colors.edge, 40), Mix (Fill, Colors.edge, 40));
-               Draw_UI_Text_Transparent
-                 (C, Box.x + (if Box.w > W then (Box.w - W) / 2 else 0), Text_Y, Text, Ink);
-            end;
-         end if;
-      end loop;
-   end Draw_Strip;
-
-   procedure Draw_Bases (S : Shell_State; C : Canvas; Colors : Theme; Back : Color) is
-      T : constant Calc_History.Texts := Current (S);
-   begin
-      for B of BASE_ROWS loop
+      for Index in BASE_ROWS'Range loop
          declare
-            Row : constant Rect := Base_Row_Area (S, B);
-            Chosen : constant Boolean := B = S.Choice.Base;
-            Value : constant String := Based_Text (T, B, Bare => True);
-            Room : constant Natural := (if Row.w > BASE_LABEL_WIDTH + ROW_INSET then Row.w - BASE_LABEL_WIDTH - ROW_INSET
-                                        else 0);
-            Shown : constant String := Fit_UI_Text_Tail (Value, Room);
-            W : constant Natural := UI_Text_Width (Shown);
-            Text_Y : constant Natural := Row.y + (if Row.h > UI_Text_Height then (Row.h - UI_Text_Height) / 2 else 0);
+            Base   : constant Calc.Base_Member := BASE_ROWS (Index);
+            Row    : constant Rect := Base_Row_Area (S, Base);
+            ID     : constant Controls.Control_ID := Base_Row_Base_ID + (Index - BASE_ROWS'First);
+            Chosen : constant Boolean := Base = S.Choice.Base;
          begin
-            if Chosen then
-               Fill_Rect (C, Row, Mix (Back, APP_COLOR, 18));
-               Fill_Rect (C, (Row.x, Row.y, 2, Row.h), APP_COLOR);
+            Controls.Add_Button (S.Map, ID, Row, S.Bounds);
+            Controls.Record_Semantic
+              (S.Map, ID, A11y.Role_Button, Row, Base_Accessible_Name (Base),
+               state => (Selected => Chosen, others => False));
+            if Paint then
+               declare
+                  Value  : constant String := Based_Text (T, Base, Bare => True);
+                  Room   : constant Natural :=
+                    (if Row.w > BASE_LABEL_WIDTH + ROW_INSET then Row.w - BASE_LABEL_WIDTH - ROW_INSET else 0);
+                  Shown  : constant String := Elide_Number_Tail (Value, Room);
+                  W_Val  : constant Natural := UI_Text_Width (Shown);
+                  Text_Y : constant Natural := Row.y + (if Row.h > UI_Text_Height then (Row.h - UI_Text_Height) / 2 else 0);
+               begin
+                  if Chosen then
+                     Fill_Rect (C, Row, Mix (Back, APP_COLOR, 18));
+                     Fill_Rect (C, (Row.x, Row.y, 3, Row.h), APP_COLOR);
+                  end if;
+                  Draw_Code_Text_Transparent
+                    (C, Row.x + ROW_INSET / 2 + 2, Text_Y, Base_Caption (Base),
+                     (if Chosen then APP_COLOR else Colors.muted));
+                  Draw_UI_Text_Transparent
+                    (With_Clip (C, Row), Row.x + Row.w - W_Val - ROW_INSET / 2, Text_Y, Shown,
+                     (if Chosen then Colors.text else Mix (Colors.text, Back, 25)));
+               end;
             end if;
-            Draw_Code_Text_Transparent
-              (C, Row.x + ROW_INSET / 2, Text_Y, Base_Caption (B), (if Chosen then APP_COLOR else Colors.muted));
-            Draw_UI_Text_Transparent
-              (With_Clip (C, Row), Row.x + Row.w - W - ROW_INSET / 2, Text_Y, Shown,
-               (if Chosen then Colors.text else Mix (Colors.text, Back, 25)));
          end;
       end loop;
    end Draw_Bases;
 
-   procedure Draw_Bits (S : Shell_State; C : Canvas; Colors : Theme; Back : Color) is
-      T : constant Calc_History.Texts := Current (S);
+   procedure Draw_Bits (S : in out Shell_State; C : Canvas; Colors : Theme; Paint : Boolean) is
+      T     : constant Calc_History.Texts := Current (S);
       Width : constant Positive := View_Bits (S);
-      --  The word's bits, the most significant first (zeros without a
-      --  programmer result). An unbounded value shows its low 64 bits.
-      Bits : constant String := Tail (T.Bits);
-      Live : constant Boolean := T.Programmer and then Bits'Length = Width;
-      One : constant Color := Mix (Back, APP_COLOR, 28);
+      Bits  : constant String := Tail (T.Bits);
+      Live  : constant Boolean := T.Programmer and then Bits'Length = Width;
+      Back  : constant Color := Colors.panel;
+      One   : constant Color := Mix (Back, APP_COLOR, 30);
    begin
+      if Is_Empty (S.Bits_Area) then
+         return;
+      end if;
+      Controls.Add_Button (S.Map, Controls.Control_ID (Bits_Area_ID), S.Bits_Area, S.Bounds);
+      Controls.Record_Semantic
+        (S.Map, Controls.Control_ID (Bits_Area_ID), A11y.Role_Button, S.Bits_Area, "Bit field",
+         state => (Focused => S.Bit_Focus, others => False));
+
+      if not Paint then
+         return;
+      end if;
+
       for Row in 0 .. (Width + BITS_PER_ROW - 1) / BITS_PER_ROW - 1 loop
          declare
-            High : constant Natural := Width - 1 - Row * BITS_PER_ROW;
+            High       : constant Natural := Width - 1 - Row * BITS_PER_ROW;
             Label_Text : constant String := Image (High);
-            First : constant Rect := Bit_Area (S, High);
-            LW : constant Natural := Code_Text_Width (Label_Text);
+            First      : constant Rect := Bit_Area (S, High);
+            LW         : constant Natural := Code_Text_Width (Label_Text);
          begin
             Draw_Code_Text_Transparent
               (C, S.Bits_Area.x + (if BIT_LABEL_WIDTH > LW + 4 then BIT_LABEL_WIDTH - LW - 4 else 0),
@@ -2130,19 +2666,21 @@ package body Calc_Shells is
       end loop;
       for Bit in 0 .. Width - 1 loop
          declare
-            Cell : constant Rect := Bit_Area (S, Bit);
+            Cell    : constant Rect := Bit_Area (S, Bit);
             Set_Bit : constant Boolean := Live and then Bits (Bits'Last - Bit) = '1';
-            Digit : constant String := (if Set_Bit then "1" else "0");
-            W : constant Natural := Code_Text_Width (Digit);
+            Digit   : constant String := (if Set_Bit then "1" else "0");
+            W_Dig   : constant Natural := Code_Text_Width (Digit);
          begin
-            if Set_Bit then
-               Fill_Rect (C, (Cell.x + 1, Cell.y + 1, Natural'Max (Cell.w, 2) - 2, Natural'Max (Cell.h, 2) - 2), One);
+            if Set_Bit and then Cell.w > 2 and then Cell.h > 2 then
+               Fill_Rect (C, (Cell.x + 1, Cell.y + 1, Cell.w - 2, Cell.h - 2), One);
+               Stroke_Rect (C, (Cell.x + 1, Cell.y + 1, Cell.w - 2, Cell.h - 2),
+                            Mix (One, Colors.highlight, 35), Mix (One, Colors.shadow, 35));
             end if;
             if S.Bit_Focus and then Bit = S.Bit_Cursor then
                Stroke_Rect (C, Cell, APP_COLOR, APP_COLOR);
             end if;
             Draw_Code_Text_Transparent
-              (C, Cell.x + (if Cell.w > W then (Cell.w - W) / 2 else 0),
+              (C, Cell.x + (if Cell.w > W_Dig then (Cell.w - W_Dig) / 2 else 0),
                Cell.y + (if Cell.h > Code_Text_Height then (Cell.h - Code_Text_Height) / 2 else 0), Digit,
                (if Set_Bit then Colors.text elsif Live then Mix (Colors.muted, Back, 20)
                 else Mix (Colors.muted, Back, 50)));
@@ -2150,144 +2688,205 @@ package body Calc_Shells is
       end loop;
    end Draw_Bits;
 
-   procedure Draw_Display (S : in out Shell_State; C : Canvas; Colors : Theme) is
-      Area : constant Rect := S.Display_Area;
-      Back : constant Color := Mix (Colors.panel, APP_COLOR, SUBTLE_SHARE / 2);
-      T : constant Calc_History.Texts := Current (S);
-   begin
-      Fill_Rect (C, Area, Back);
-      Fill_Rect (C, (Area.x, Area.y, Area.w, 1), Mix (Colors.edge, APP_COLOR, 30));
-      Draw_Strip (S, C, Colors, Back);
-      Draw_Entry (S, C, Colors);
-      declare
-         Big : constant Rect := S.Big_Area;
-         View : constant Canvas := Scaled (C, Big, BIG_NUMERATOR, BIG_DENOMINATOR);
-         Inner_W : constant Natural := Big.w * BIG_DENOMINATOR / BIG_NUMERATOR;
-         Text : constant String := Preview_Primary (S);
-         Room : constant Natural := (if Inner_W > APPROXIMATELY_WIDTH then Inner_W - APPROXIMATELY_WIDTH else 0);
-         Based : constant Boolean := T.Programmer and then Programmer (S);
-         Shown : constant String := (if Based then Fit_UI_Text_Tail (Text, Room) else Fit_UI_Text (Text, Room));
-         W : constant Natural := UI_Text_Width (Shown);
-         Waiting : constant Boolean := S.Failure /= Calc_Engine.No_Failure;
-         Ink : constant Color := (if Editor.Length (S.Field) = 0 then Mix (Colors.text, Back, 35) else Colors.text);
-      begin
-         if not Waiting then
-            Draw_UI_Text_Transparent (View, (if Inner_W > W then Inner_W - W else 0), 0, Shown, Ink);
-            if T.Decimal /= null and then not T.Exact and then Inner_W > W + APPROXIMATELY_WIDTH then
-               Draw_Approximately (View, Inner_W - W - APPROXIMATELY_WIDTH, 0, Mix (Ink, APP_COLOR, 60));
-            end if;
-         end if;
-      end;
-      declare
-         Line : constant Rect := S.Secondary_Area;
-         Message : constant String :=
-           (if S.Failure = Calc_Engine.No_Failure then Secondary_Of (S, T)
-            elsif Incomplete (S) then "..."
-            else Calc_Engine.Message (S.Failure));
-         Shown : constant String := Fit_UI_Text (Message, Line.w);
-         W : constant Natural := UI_Text_Width (Shown);
-         Ink : constant Color :=
-           (if S.Failure /= Calc_Engine.No_Failure and then not Incomplete (S) then Colors.danger
-            elsif T.Wrapped and then S.Failure = Calc_Engine.No_Failure then Mix (Colors.danger, Colors.muted, 40)
-            else Colors.muted);
-      begin
-         Draw_UI_Text_Transparent (C, Line.x + (if Line.w > W then Line.w - W else 0), Line.y, Shown, Ink);
-      end;
-      if Programmer (S) then
-         Draw_Bases (S, C, Colors, Back);
-         Draw_Bits (S, C, Colors, Back);
-      end if;
-   end Draw_Display;
-
    procedure Draw_Help (S : Shell_State; C : Canvas; Colors : Theme) is
-      LINES : constant := 21;
-      function Line_Text (K : Positive) return String is
-        (case K is
+      LINES : constant := 18;
+      function Line_Text (Row : Positive) return String is
+        (case Row is
             when 1 => "Keys",
             when 2 => "Enter  evaluate      Esc  clear",
-            when 3 => "Up / Down  earlier expressions",
+            when 3 => "Up / Down  recall history",
             when 4 => "Ctrl+C  copy    Ctrl+Shift+C  decimal",
-            when 5 => "Ctrl+1 2 3  Standard, Scientific,",
-            when 6 => "            Programmer",
-            when 7 => "Ctrl+U  angle unit   Ctrl+D  fractions",
-            when 8 => "Ctrl+W  word   Ctrl+B  base   Ctrl+S  sign",
-            when 9 => "Tab  the bit field (Programmer)",
-            when 11 => "Expressions",
-            when 12 => "+ - * / ^ mod ! ( )  ans pi e",
-            when 13 => "sqrt root(x, n) abs floor ceil round",
-            when 14 => "sin cos tan asin acos atan ln log exp",
-            when 15 => "& | xor ~ << >> rotl(x, n) rotr(x, n)",
-            when 16 => "0x1F 0o17 0b101   1.5e-3   -2^2 = -4",
-            when 18 => "Exact unless marked approximate (~);",
-            when 19 => "then every digit shown is within the",
-            when 20 => "stated error bound.",
-            when 21 => "CCL: (calc ""1/3""), calc.evaluate-with",
+            when 5 => "Ctrl+1/2/3  Std / Sci / Prog",
+            when 6 => "Ctrl+U  angle   Ctrl+D  fractions",
+            when 7 => "Ctrl+W  word   Ctrl+B  base   Ctrl+S  sign",
+            when 8 => "Tab  bit field (Programmer)",
+            when 10 => "Expressions",
+            when 11 => "+ - * / ^ mod ! ( )  ans pi e",
+            when 12 => "sqrt root(x,n) abs floor ceil round",
+            when 13 => "sin cos tan asin acos atan ln log exp",
+            when 14 => "& | xor ~ << >> rotl(x,n) rotr(x,n)",
+            when 15 => "0x1F 0o17 0b101   1.5e-3   -2^2 = -4",
+            when 17 => "Exact unless marked (~); all digits",
+            when 18 => "shown stay within the error bound.",
             when others => "");
-      HEADINGS : constant array (1 .. LINES) of Boolean := [1 | 11 => True, others => False];
-      W : constant Natural := Natural'Min (HELP_WIDTH, (if S.Bounds.w > 2 * MARGIN then S.Bounds.w - 2 * MARGIN else 0));
-      H : constant Natural := LINES * HELP_LINE + 2 * MARGIN;
-      Box : constant Rect := (S.Bounds.x + (if S.Bounds.w > W then (S.Bounds.w - W) / 2 else 0),
-                              S.Bounds.y + MENU_BAR_HEIGHT + MARGIN, W, H);
-      Clip : constant Canvas := With_Clip (C, Box);
+      HEADINGS : constant array (1 .. LINES) of Boolean := [1 | 10 => True, others => False];
+      Client   : constant Rect :=
+        (S.Bounds.x,
+         S.Bounds.y + MENU_BAR_HEIGHT,
+         S.Bounds.w,
+         (if S.Bounds.h > MENU_BAR_HEIGHT then S.Bounds.h - MENU_BAR_HEIGHT else 0));
+      Step_Y   : constant Positive := HELP_LINE - 1;
+      Title_H  : constant Positive := M.Title_Bar_Height + M.Space_S;
+      W_Box    : constant Natural :=
+        Natural'Min (HELP_WIDTH, (if Client.w > 2 * M.Space_M then Client.w - 2 * M.Space_M else 0));
+      H_Box    : constant Natural :=
+        Natural'Min
+          (LINES * Step_Y + Title_H + M.Space_M,
+           (if Client.h > 2 * M.Space_S then Client.h - 2 * M.Space_S else Client.h));
+      Frame    : Rect;
    begin
-      Fill_Rect (C, (Box.x + 3, Box.y + 3, Box.w, Box.h), Mix (Colors.shadow, Colors.panel, 40));
-      Fill_Rect (C, Box, Colors.field);
-      Stroke_Rect (C, Box, APP_COLOR, APP_COLOR);
-      Fill_Rect (C, (Box.x, Box.y, Box.w, 3), APP_COLOR);
-      for K in 1 .. LINES loop
-         Draw_UI_Text_Transparent
-           (Clip, Box.x + MARGIN, Box.y + MARGIN + (K - 1) * HELP_LINE,
-            Fit_UI_Text (Line_Text (K), (if Box.w > 2 * MARGIN then Box.w - 2 * MARGIN else 0)),
-            (if HEADINGS (K) then APP_COLOR else Colors.text));
-      end loop;
+      if Is_Empty (Client) then
+         return;
+      end if;
+      Draw_Modal_Frame (C, Client, Colors, W_Box, H_Box, "Keys and Functions", Frame);
+      declare
+         Body_R : constant Rect :=
+           (Frame.x,
+            Frame.y + Title_H,
+            Frame.w,
+            (if Frame.h > Title_H then Frame.h - Title_H else 0));
+         Clip   : constant Canvas := With_Clip (C, Body_R);
+         Inner  : constant Natural := (if Frame.w > 2 * M.Space_M then Frame.w - 2 * M.Space_M else 0);
+      begin
+         for Row in 1 .. LINES loop
+            Draw_UI_Text_Transparent
+              (Clip, Frame.x + M.Space_M, Body_R.y + (Row - 1) * Step_Y,
+               Fit_UI_Text (Line_Text (Row), Inner),
+               (if HEADINGS (Row) then APP_COLOR else Colors.text));
+         end loop;
+      end;
    end Draw_Help;
 
-   function Status_Right (S : Shell_State) return String is
-     (case Mode (S) is
-         when Calc.Standard => Image (S.Places) & " places",
-         when Calc.Scientific => Angle_Caption (S.Choice.Angle) & "  " & Image (S.Places) & " places",
-         when Calc.Programmer =>
-            Word_Caption (S.Choice.Word) & (if S.Choice.Signed then " signed  " else " unsigned  ")
-            & Base_Caption (S.Choice.Base));
+   procedure Draw_Quiet_Status (S : Shell_State; C : Canvas; Colors : Theme) is
+      Hints : SL.Line;
+      Lead  : constant String :=
+        (if S.Status_Failure or else S.Status_Transient then S.Status (1 .. S.Status_Length) else "");
+      Right : constant String :=
+        (case Mode (S) is
+            when Calc.Standard | Calc.Scientific => Image (S.Places) & " dp",
+            when Calc.Programmer => "");
+   begin
+      if Is_Empty (S.Status_Area) then
+         return;
+      end if;
+      SL.Clear (Hints);
+      SL.Add_Hint (Hints, +K.Enter, "Eval");
+      if Programmer (S) then
+         SL.Add_Hint (Hints, +K.Tab, "Bits");
+      end if;
+      SL.Add_Hint (Hints, K.Ctrl + K.C, "Copy");
+      SL.Add_Hint (Hints, +K.Escape, "Clear");
+      SL.Add_Hint (Hints, +K.F1, "Help");
+      SL.Draw (C, S.Status_Area, Colors, Lead, Hints, Right);
+   end Draw_Quiet_Status;
 
-   procedure Render (S : in out Shell; C : Canvas) is
-      St : Shell_State renames S.State.all;
+   procedure Render_Internal
+     (St      : aliased in out Shell_State;
+      C       : Canvas;
+      Audited : Boolean)
+   is
       Colors : constant Theme := Current_Theme;
-      Clip : constant Rect := (if C.clipEnabled then C.clip else St.Bounds);
+      Clip   : constant Rect := (if C.clipEnabled then C.clip else St.Bounds);
       function Touches (Area : Rect) return Boolean is
         (not Is_Empty (Area) and then not Is_Empty (Clip)
          and then Area.x < Clip.x + Clip.w and then Clip.x < Area.x + Area.w
          and then Area.y < Clip.y + Clip.h and then Clip.y < Area.y + Area.h);
+      Modal_Active : constant Boolean := MD.Is_Open (St.Help_Dialog) or else St.Help_On;
+      Idle_UI      : CuBit.UI.State.UI_State;
+      Extras       : constant BR.Render_Extras :=
+        (Icons            => Lookup_Icon'Unrestricted_Access,
+         Badges           => null,
+         Tips             => St.Tips'Unchecked_Access,
+         Dialog           => St.Help_Dialog'Unchecked_Access,
+         Help_Art         => St.Help_Art'Unchecked_Access,
+         Full_Bounds      => St.Bounds,
+         Activate_Help_ID => St.Activate_Help_ID);
    begin
+      Build_Layout (St);
       Controls.Clear (St.Map);
+      TT.Clear (St.Tips);
+      if Audited then
+         A11y.Reset (St.A11y_Snap);
+         Controls.Attach_Accessibility (St.Map, St.A11y_Snap'Unchecked_Access);
+      else
+         Controls.Attach_Accessibility (St.Map, null);
+      end if;
+
+      Fill_Rect (C, St.Bounds, Colors.face);
+
+      --  1. Render entire Boxes tree (toolbar, chrome panels, segmented controls,
+      --     exception badges, isometric icons, contextual help bubble).
+      Current_Shell := St'Unchecked_Access;
+      if Modal_Active then
+         BR.Draw (C, Idle_UI, St.Map, St.Layout, Colors, St.Bounds, Retained_Input => True, Extras => Extras);
+      else
+         BR.Draw (C, St.UI, St.Map, St.Layout, Colors, St.Bounds, Retained_Input => True, Extras => Extras);
+      end if;
+      Current_Shell := null;
+      St.Activate_Help_ID := Controls.NO_CONTROL;
+
+      --  Hover tooltip for Copy icon button.
+      TT.Set (St.Tips, Controls.Control_ID (Copy_Btn_ID), "Copy result", Hint => K.Ctrl + K.C);
+
+      --  2. History tape custom canvas.
       if Touches (St.History_Area) then
          Draw_History (St, C, Colors);
       end if;
-      if Touches (St.Display_Area) then
-         Draw_Display (St, C, Colors);
-      end if;
-      if Touches (St.Pad_Area) then
-         Fill_Rect (C, St.Pad_Area, Colors.panel);
+
+      --  3. Programmer Signed/Unsigned 3D beveled toggle button.
+      if Programmer (St) then
          declare
-            G : constant Key_Grid := Grid (Mode (St));
+            Sign_Box : constant Rect := B.Bounds (St.Layout, Signed_Toggle_ID);
+            Sign_Res : Widget_Result;
+            pragma Warnings (Off, Sign_Res);
          begin
-            for Row in G'Range (1) loop
-               for Column in G'Range (2) loop
-                  if Touches (Key_Area (St, Row, Column)) then
-                     Draw_Key (St, C, G (Row, Column), Key_Area (St, Row, Column), Colors);
-                  end if;
-               end loop;
-            end loop;
+            if not Is_Empty (Sign_Box) then
+               if Modal_Active then
+                  W.Toggle_Button
+                    (C, Idle_UI, St.Map,
+                     Controls.Control_ID (Signed_Toggle_ID), Sign_Box, St.Bounds, Colors,
+                     (if St.Choice.Signed then SIGNED_TEXT else UNSIGNED_TEXT),
+                     active => St.Choice.Signed, result => Sign_Res);
+               else
+                  W.Toggle_Button
+                    (C, St.UI, St.Map,
+                     Controls.Control_ID (Signed_Toggle_ID), Sign_Box, St.Bounds, Colors,
+                     (if St.Choice.Signed then SIGNED_TEXT else UNSIGNED_TEXT),
+                     active => St.Choice.Signed, result => Sign_Res);
+               end if;
+            end if;
          end;
       end if;
-      if Touches (St.Status_Area) then
-         Draw_Status_Bar (C, St.Status_Area, Colors, St.Status (1 .. St.Status_Length), Status_Right (St));
+
+      --  4. Expression entry & sunken readout.
+      Draw_Entry (St, C, Colors, Paint => Touches (St.Entry_Area));
+      if Touches (St.Display_Area) then
+         Draw_Readout (St, C, Colors);
       end if;
+
+      --  5. Programmer bases & bit grid.
+      if Programmer (St) then
+         Draw_Bases (St, C, Colors, Paint => Touches (St.Bases_Area));
+         Draw_Bits (St, C, Colors, Paint => Touches (St.Bits_Area));
+      end if;
+
+      --  6. 3D beveled Machined Alloy keypad grid.
+      declare
+         G : constant Key_Grid := Grid (Mode (St));
+      begin
+         for Row in G'Range (1) loop
+            for Column in G'Range (2) loop
+               declare
+                  K_Item : constant Pad_Key := G (Row, Column);
+                  K_Box  : constant Rect := Key_Area (St, K_Item);
+               begin
+                  Draw_Key (St, C, K_Item, K_Box, Colors, Paint => Touches (K_Box));
+               end;
+            end loop;
+         end loop;
+      end;
+
+      --  7. Quiet status bar with raised shortcut keycaps.
+      if Touches (St.Status_Area) then
+         Draw_Quiet_Status (St, C, Colors);
+      end if;
+
+      --  8. F1 full reference modal (Machined Alloy Draw_Modal_Frame).
       if St.Help_On then
          Draw_Help (St, C, Colors);
       end if;
-      --  The menu bar and its popup, over everything; its controls cover
-      --  the whole window whatever this frame's clip.
+
+      --  9. Top Menu Bar & popup overlay.
       St.Menu_Model := Build_Menus (St);
       declare
          Whole : Canvas := C;
@@ -2298,5 +2897,35 @@ package body Calc_Shells is
                      MENU_ROW_HEIGHT);
       end;
       St.Popup_Area := Popup_Of (St);
+
+      --  10. Contextual help dialog or hover tooltip drawn last.
+      if MD.Is_Open (St.Help_Dialog) then
+         MD.Draw (C, St.Help_Dialog, St.Bounds, Colors, St.UI.pointer.x, St.UI.pointer.y);
+      elsif not Menus.Is_Open (St.Menu) and then not St.Help_On then
+         TT.Draw (C, St.Tip, St.Tips, St.Bounds, Colors);
+      end if;
+
+      if Audited then
+         Controls.Attach_Accessibility (St.Map, null);
+      end if;
+   end Render_Internal;
+
+   procedure Render (S : in out Shell; C : Canvas) is
+   begin
+      Render_Internal (S.State.all, C, Audited => False);
    end Render;
+
+   procedure Render_Audited
+     (S                 : in out Shell;
+      C                 : Canvas;
+      Audit             : out CuBit.UI.Test_Audit.Layout_Audit_Result;
+      Check_Truncations : Boolean := True)
+   is
+   begin
+      Reset_Truncation_Audit (Enable => Check_Truncations);
+      Render_Internal (S.State.all, C, Audited => True);
+      Audit := CuBit.UI.Test_Audit.Audit_Layout
+        (S.State.Layout, S.State.Map, S.State.A11y_Snap, Check_Truncations => Check_Truncations);
+      Reset_Truncation_Audit (Enable => False);
+   end Render_Audited;
 end Calc_Shells;

@@ -338,7 +338,8 @@ package CuBit.UI.Widgets is
        label : String;
        tabIndex : Natural;
        selectedIndex : in out Natural;
-       result : out CuBit.UI.Widget_Result);
+       result : out CuBit.UI.Widget_Result;
+       orientation : CuBit.UI.Tab_Orientation := CuBit.UI.Horizontal);
 
    --  A retained tab header containing arbitrary native child widgets.
    --  Register children after this call, using content.clip as their damage
@@ -383,7 +384,8 @@ package CuBit.UI.Widgets is
        colors : CuBit.UI.Theme;
        minValue, maxValue : Natural;
        value : in out Natural;
-       result : out CuBit.UI.Widget_Result);
+       result : out CuBit.UI.Widget_Result;
+       accessibleName : String := "");
 
    procedure Vertical_Slider
       (c : CuBit.UI.Canvas;
@@ -440,5 +442,26 @@ package CuBit.UI.Widgets is
        damage : CuBit.UI.Rect;
        colors : CuBit.UI.Theme;
        text : String;
-       result : out CuBit.UI.Widget_Result);
+       result : out CuBit.UI.Widget_Result;
+       accessibleName : String := "");
+
+   type Spinner_Step is (Step_None, Step_Down, Step_Up);
+
+   --  Unified 3D-beveled value spinner: sunken readout field paired seamlessly
+   --  with vertically stacked raised up/down arrow buttons on the right
+   --  (uses consecutive Control_IDs: baseID = down, baseID + 1 = up).
+   procedure Spinner
+      (c         : CuBit.UI.Canvas;
+       st        : in out CuBit.UI.State.UI_State;
+       controls  : in out CuBit.UI.Controls.Control_Map;
+       baseID    : CuBit.UI.Controls.Control_ID;
+       bounds    : CuBit.UI.Rect;
+       damage    : CuBit.UI.Rect;
+       colors    : CuBit.UI.Theme;
+       valueText : String;
+       step      : out Spinner_Step;
+       canDown   : Boolean := True;
+       canUp     : Boolean := True;
+       enabled   : Boolean := True;
+       accessibleName : String := "");
 end CuBit.UI.Widgets;

@@ -369,9 +369,13 @@ begin
          for Kind in A.Backdrop_Kind loop
             for Color in A.Solid_Color loop
                declare
+                  use type A.RGB_Color, A.Gradient_Direction;
                   Value : constant A.Preferences :=
                     (Scheme => Scheme, Kind => Kind, Image => A.To_Image_Name ("night-sky"),
-                     Position => Placement, Color => Color);
+                     Position => Placement, Color => Color,
+                     Custom_Primary => (Red => 32, Green => 64, Blue => 88),
+                     Custom_Secondary => (Red => 15, Green => 28, Blue => 46),
+                     Direction => A.Diagonal);
                   Text : constant String := Settings.Encode (Value);
                   Result : CCL.Typed_Settings.Check_Result;
                   Item : A.Preferences;
@@ -382,8 +386,18 @@ begin
                          "canonical " & Text);
                   Settings.Decode (Text, Item, OK);
                   Check (OK and then Item.Scheme = Scheme and then Item.Kind = Kind and then
-                         (if Kind = A.Image then Item.Image = Value.Image and then Item.Position = Placement
-                          else Item.Color = Color), "round trip " & Text);
+                         (case Kind is
+                            when A.Image =>
+                               Item.Image = Value.Image and then Item.Position = Placement,
+                            when A.Solid =>
+                               Item.Color = Color,
+                            when A.Custom_Solid =>
+                               Item.Custom_Primary = Value.Custom_Primary,
+                            when A.Gradient =>
+                               Item.Custom_Primary = Value.Custom_Primary
+                               and then Item.Custom_Secondary = Value.Custom_Secondary
+                               and then Item.Direction = Value.Direction),
+                         "round trip " & Text);
                end;
             end loop;
          end loop;

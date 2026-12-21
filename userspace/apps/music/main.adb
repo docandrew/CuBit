@@ -66,7 +66,7 @@ procedure Main is
    Win      : CuBit.UI.App.Window;
    UI_St    : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
-   View     : MV.View_State;
+   View     : aliased MV.View_State;
 
    Now_Playing_Outlet    : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
    Audio_Stream          : CuBit.Audio.StreamHandle := CuBit.Audio.NULL_STREAM;
@@ -337,6 +337,7 @@ procedure Main is
       Act     : MV.Host_Action := MV.Action_None;
       Handled : Boolean := False;
       Changed : Boolean := False;
+      Tip_Dmg : CuBit.UI.Rect;
    begin
       if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
          Running := False;
@@ -359,6 +360,27 @@ procedure Main is
          end;
          Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
          return;
+      elsif MV.Has_Open_Help (View) then
+         if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+            MV.Handle_Help_Key (View, CuBit.UI.Input.Chord_Of (Event), Handled);
+            Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+         elsif Event.kind in CuBit.UI.App.INPUT_POINTER_MOVE
+                           | CuBit.UI.App.INPUT_POINTER_DOWN
+                           | CuBit.UI.App.INPUT_POINTER_UP
+         then
+            declare
+               PA : constant CuBit.UI.Controls.Pointer_Action :=
+                 (case Event.kind is
+                     when CuBit.UI.App.INPUT_POINTER_DOWN => CuBit.UI.Controls.Pointer_Press,
+                     when CuBit.UI.App.INPUT_POINTER_UP   => CuBit.UI.Controls.Pointer_Release,
+                     when others                          => CuBit.UI.Controls.Pointer_Move);
+            begin
+               MV.Handle_Help_Pointer
+                 (View, PA, CuBit.UI.Input.Pointer_X (Event), CuBit.UI.Input.Pointer_Y (Event), Handled);
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            end;
+         end if;
+         return;
       elsif FB.Is_Open then
          FB.Handle_Input
            (Event, CuBit.UI.App.Width (Win_Arg), CuBit.UI.App.Height (Win_Arg), Handled);
@@ -367,6 +389,10 @@ procedure Main is
          end if;
          return;
       elsif Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+         MV.Dismiss_Tooltip (View, Tip_Dmg);
+         if not CuBit.UI.Is_Empty (Tip_Dmg) then
+            Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
+         end if;
          declare
             Ch : constant CuBit.Keys.Chord := CuBit.UI.Input.Chord_Of (Event);
          begin
@@ -379,6 +405,10 @@ procedure Main is
             if Handled then Changed := True; end if;
          end if;
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
+         MV.Dismiss_Tooltip (View, Tip_Dmg);
+         if not CuBit.UI.Is_Empty (Tip_Dmg) then
+            Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
+         end if;
          declare
             X  : constant Natural := CuBit.UI.Input.Pointer_X (Event);
             Y  : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
@@ -402,6 +432,14 @@ procedure Main is
                   when CuBit.UI.App.INPUT_POINTER_UP   => CuBit.UI.Controls.Pointer_Release,
                   when others                          => CuBit.UI.Controls.Pointer_Move);
          begin
+            if Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
+               MV.Update_Tooltip_Pointer (View, Controls, X, Y, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+            else
+               MV.Dismiss_Tooltip (View, Tip_Dmg);
+            end if;
+            if not CuBit.UI.Is_Empty (Tip_Dmg) then
+               Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
+            end if;
             MV.Handle_Pointer (View, Controls, Hit, PA, Handled, Act);
             if Handled
               or else (Event.kind in CuBit.UI.App.INPUT_POINTER_DOWN | CuBit.UI.App.INPUT_POINTER_UP
@@ -439,18 +477,22 @@ procedure Main is
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
-      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Now     : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Tip_Due : constant Unsigned_64 := MV.Next_Tooltip_Deadline (View);
+      Play_Due : Unsigned_64 := 0;
    begin
       if Pending_Action /= MV.Action_None then
          return 1;
-      elsif View.Model.Status = MM.State_Playing then
-         if Last_Tick_Ms = 0 then
-            return Now + 33;
-         else
-            return Last_Tick_Ms + 33;
-         end if;
+      end if;
+      if View.Model.Status = MM.State_Playing then
+         Play_Due := (if Last_Tick_Ms = 0 then Now + 33 else Last_Tick_Ms + 33);
+      end if;
+      if Play_Due = 0 then
+         return Tip_Due;
+      elsif Tip_Due = 0 then
+         return Play_Due;
       else
-         return 0;  --  0% idle UI CPU when paused or stopped!
+         return Unsigned_64'Min (Play_Due, Tip_Due);
       end if;
    end Next_Deadline;
 
@@ -459,9 +501,14 @@ procedure Main is
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
-      Now    : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-      DeltaM : Positive := 33;
+      Now     : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      DeltaM  : Positive := 33;
+      Tip_Dmg : CuBit.UI.Rect;
    begin
+      MV.Tick_Tooltip (View, Now, Tip_Dmg);
+      if not CuBit.UI.Is_Empty (Tip_Dmg) then
+         Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
+      end if;
       if Pending_Action = MV.Action_Close then
          Pending_Action := MV.Action_None;
          Running := False;
@@ -526,19 +573,10 @@ procedure Main is
                           (View, "Buffering live " & Fmt_S & " (" & Trim_Nat (Buf_Ms) & " ms)...");
                      end;
                   when MS.State_Live =>
-                     if MM.Has_Active (View.Model) then
-                        declare
-                           T : MM.Track_Entry renames View.Model.Tracks (View.Model.Active_Track);
-                        begin
-                           MV.Set_Status
-                             (View,
-                              "LIVE " & AC.Format_Tag (T.Format) & ": "
-                              & AC.Image (T.Artist) & " - " & AC.Image (T.Title)
-                              & "  |  EQ: " & AC.Preset_Name (View.Model.EQ.Preset));
-                        end;
-                     end if;
+                     MV.Clear_Stream_Error (View);
+                     MV.Clear_Status (View);
                   when MS.State_Error =>
-                     MV.Set_Status (View, "Stream error: " & AC.Image (Err_Msg));
+                     MV.Set_Stream_Error (View, "Stream error: " & AC.Image (Err_Msg));
                   when MS.State_Paused | MS.State_Idle =>
                      null;
                end case;

@@ -836,7 +836,12 @@ package body Debugger_View is
 
    procedure Pointer_Move (V : in out View_State; X, Y : Natural; Dirty : in out Rect) is
       Changed : Boolean;
+      Loc_Chg : Boolean := False;
    begin
+      Debugger_Locals.Table.Pointer_Move (V.Locals, Body_Of (V.Panes (Locals_Pane)), X, Y, Loc_Chg);
+      if Loc_Chg then
+         Add (Dirty, V.Panes (Locals_Pane));
+      end if;
       GV.Pointer_Move (V.Graph, X, Y, Changed);
       if Changed then
          Add (Dirty, V.Panes (Graph_Pane));
@@ -849,10 +854,16 @@ package body Debugger_View is
       Found : Boolean;
       Q : constant Pane := Pane_At (V, X, Y, Found);
       Was_Drag : constant Boolean := V.Graph.Dragging and then V.Graph.Drag_Moved;
+      Was_Locals_Scroll : constant Boolean := V.Locals.Dragging_Scroll;
    begin
       Req := (others => <>);
+      Debugger_Locals.Table.Pointer_Release (V.Locals);
       if not Found or else Q /= Graph_Pane then
          V.Graph.Dragging := False;
+      end if;
+      if Was_Locals_Scroll then
+         Add (Dirty, V.Panes (Locals_Pane));
+         return;
       end if;
       if Point_In_Rect (X, Y, V.Regions (Toolbar_Region)) then
          --  Continue/Refresh, then Live (laid out as Draw_Toolbar does).
@@ -897,6 +908,7 @@ package body Debugger_View is
                   use type CuBit.UI.Tree_Tables.Wish;
                begin
                   Debugger_Locals.Table.Click (V.Locals, S, B, X, Y, Wanted, Item);
+                  Debugger_Locals.Table.Pointer_Release (V.Locals);
                   if Wanted = CuBit.UI.Tree_Tables.Toggle then
                      Toggle_Local (V, S, Item, not (S.Locals (Item).Expanded and then S.Locals (Item).Loaded), Req);
                   end if;
@@ -940,7 +952,12 @@ package body Debugger_View is
          when Source_Pane =>
             CuBit.UI.Code_Views.Scroll (V.Code, (if Steps > 0 then -LINES_PER_STEP else LINES_PER_STEP), S.Line_Total);
          when Locals_Pane =>
-            Debugger_Locals.Table.Wheel (V.Locals, Steps);
+            declare
+               Chg : Boolean := False;
+            begin
+               Debugger_Locals.Table.Wheel (V.Locals, Body_Of (V.Panes (Locals_Pane)), Steps, Chg);
+               pragma Unreferenced (Chg);
+            end;
          when Memory_Pane =>
             if Steps > 0 then
                V.Mem_Top := (if V.Mem_Top > 0 then V.Mem_Top - 1 else 0);

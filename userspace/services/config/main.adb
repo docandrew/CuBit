@@ -74,6 +74,7 @@ procedure main is
    type Config_Domain_Meta is record
       Isolated_RW     : Boolean            := False;
       Allow_System_RO : Boolean            := False;
+      Allow_System_RW : Boolean            := False;
       Root_Domain     : DI.Domain_Identity := DI.No_Domain;
    end record;
 
@@ -379,6 +380,7 @@ procedure main is
             if not found then meta := Empty_Config_Domain_Meta; end if;
             meta.Isolated_RW := spec.Isolated_RW;
             meta.Allow_System_RO := spec.Allow_System_RO;
+            meta.Allow_System_RW := spec.Allow_System_RW;
             meta.Root_Domain := (if spec.Has_Parent then spec.Parent_Domain else DI.No_Domain);
             Config_Domain_Partitions.Set_Ceiling (Domain_Policies, spec.Domain, meta, status);
             sendReply (sender,
@@ -656,7 +658,9 @@ procedure main is
             Is_Partitioned := not Dom_Is_System;
             if not Dom_Permitted
               or else (Is_Partitioned and then not Writes_Output
-                       and then (not Dom_Meta.Isolated_RW or else isSystemKey (Key)))
+                       and then ((not Dom_Meta.Isolated_RW and then not Dom_Meta.Allow_System_RW)
+                                 or else isSystemKey (Key)
+                                 or else CCL.Setting_Secrets.Is_Secret (Key)))
             then
                Status := REPLY_ACCESS_DENIED;
             elsif not checkAccess (Sender, Key, (if Writes_Output then ACL_READ else ACL_WRITE))
@@ -673,13 +677,18 @@ procedure main is
             else
                case Op is
                   when Get_Value =>
-                     if Is_Partitioned then
+                     if Is_Partitioned and then not Dom_Meta.Allow_System_RW then
                         Found := False;
                         if Dom_Meta.Isolated_RW then Domain_KV_Read (Caller_Domain, Key, Stored_Value, Found); end if;
                         if not Found and then Root_Is_Readable then
                            Domain_KV_Read (Dom_Meta.Root_Domain, Key, Stored_Value, Found);
                         end if;
                         if not Found and then Dom_Meta.Allow_System_RO and then not CCL.Setting_Secrets.Is_Secret (Key) then
+                           Config_Store.Read (store, Key, Stored_Value, Found);
+                        end if;
+                     elsif Is_Partitioned then
+                        Found := False;
+                        if not CCL.Setting_Secrets.Is_Secret (Key) then
                            Config_Store.Read (store, Key, Stored_Value, Found);
                         end if;
                      else
@@ -699,14 +708,20 @@ procedure main is
                         then
                            Status := REPLY_ERR;
                         else
-                           if Is_Partitioned then Domain_KV_Put (Caller_Domain, Key, Val, Update);
-                           else Config_Store.Put (store, Key, Val, Update); end if;
+                           if Is_Partitioned and then not Dom_Meta.Allow_System_RW then
+                              Domain_KV_Put (Caller_Domain, Key, Val, Update);
+                           else
+                              Config_Store.Put (store, Key, Val, Update);
+                           end if;
                            if Update /= Config_Store.Stored then Status := REPLY_ERR; end if;
                         end if;
                      end;
                   when Delete_Value =>
-                     if Is_Partitioned then Domain_KV_Remove (Caller_Domain, Key, Found);
-                     else Config_Store.Remove (store, Key, Found); end if;
+                     if Is_Partitioned and then not Dom_Meta.Allow_System_RW then
+                        Domain_KV_Remove (Caller_Domain, Key, Found);
+                     else
+                        Config_Store.Remove (store, Key, Found);
+                     end if;
                      if not Found then Status := 16#F060#; end if;
                   when List_Keys =>
                      declare
@@ -729,7 +744,7 @@ procedure main is
                         Full          : Boolean := False;
                         Root_Readable : constant Boolean := Is_Partitioned and then Root_Is_Readable;
                      begin
-                        if Is_Partitioned then
+                        if Is_Partitioned and then not Dom_Meta.Allow_System_RW then
                            if Dom_Meta.Isolated_RW then
                               for I in Domain_KV_Slot loop
                                  if Domain_KV (I).Used and then Domain_KV (I).Domain = Caller_Domain then
@@ -766,6 +781,17 @@ procedure main is
                                  end;
                               end loop;
                            end if;
+                        elsif Is_Partitioned then
+                           for I in Config_Store.Slot loop
+                              declare
+                                 Item : constant Config_Store.Key_Text := Config_Store.Key_At (store, I);
+                                 N    : constant String := Item.Data (1 .. Item.Length);
+                              begin
+                                 if Item.Length > 0 and then not CCL.Setting_Secrets.Is_Secret (N) then
+                                    Emit_Key (N, Full); exit when Full;
+                                 end if;
+                              end;
+                           end loop;
                         else
                            for I in Config_Store.Slot loop
                               declare

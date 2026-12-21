@@ -4,73 +4,103 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  CuBit.UI Alloy View implementation for CuBit Amp (music.app, APP-010.11).
---  Strictly composed from 3D-beveled CuBit.UI widgets including our new
---  CuBit.UI.Widgets.Vertical_Slider for the 10-band WinAmp Graphic Equalizer!
+--  Machined Alloy HIG & CuBit.UI.Boxes view implementation for CuBit Amp
+--  (music.app, APP-010.11).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Interfaces; use Interfaces;
 with CuBit.Audio_Codecs;
-with CuBit.UI.Widgets;
-with CuBit.UI.Layout.Stacks;
+with CuBit.CVIF.Codec;
+with CuBit.UI.Accessibility;
+with CuBit.UI.Boxes.Render;
+with CuBit.UI.Icon_Catalogs;
 with CuBit.UI.Status_Lines;
+with CuBit.UI.Stock_Icons;
+with CuBit.UI.Widgets;
 with CuBit.UI_Metrics;
 
 package body Music_View is
    package UI      renames CuBit.UI;
+   package A11y    renames CuBit.UI.Accessibility;
+   package BR      renames CuBit.UI.Boxes.Render;
+   package Catalog renames CuBit.UI.Icon_Catalogs;
+   package Codec   renames CuBit.CVIF.Codec;
    package State   renames CuBit.UI.State;
    package Ctrls   renames CuBit.UI.Controls;
    package Combo   renames CuBit.UI.Combo_Boxes;
+   package Icons   renames CuBit.UI.Icons;
    package Menus   renames CuBit.UI.Menus;
+   package MD      renames CuBit.UI.Message_Dialogs;
    package Widgets renames CuBit.UI.Widgets;
-   package Stacks  renames CuBit.UI.Layout.Stacks;
    package Tables  renames CuBit.UI.Tables;
    package SL      renames CuBit.UI.Status_Lines;
+   package Stock   renames CuBit.UI.Stock_Icons;
+   package TT      renames CuBit.UI.Tooltips;
    package Metrics renames CuBit.UI_Metrics;
    package Keys    renames CuBit.Keys;
    package MM      renames Music_Model;
    package AC      renames CuBit.Audio_Codecs;
 
-   use type Keys.Key;
+   Stock_Art : Catalog.Context (1);
+
+   use type Keys.Key, Codec.Decode_Status;
    use type MM.Play_Status, MM.Source_Tab, AC.Audio_Format;
-   use type State.Widget_ID;
 
-   --  Control IDs (non-overlapping; Combo_Boxes reserves Base .. Base+66)
-   ID_SEEK_SLIDER  : constant Ctrls.Control_ID := 10;
-   ID_BTN_PREV     : constant Ctrls.Control_ID := 11;
-   ID_BTN_PLAY     : constant Ctrls.Control_ID := 12;
-   ID_BTN_STOP     : constant Ctrls.Control_ID := 13;
-   ID_BTN_NEXT     : constant Ctrls.Control_ID := 14;
-   ID_BTN_SHUFFLE  : constant Ctrls.Control_ID := 15;
-   ID_BTN_REPEAT   : constant Ctrls.Control_ID := 16;
-   ID_BTN_EQ_TOG   : constant Ctrls.Control_ID := 17;
-   ID_BTN_RADIO    : constant Ctrls.Control_ID := 18;
-   ID_VOL_SLIDER   : constant Ctrls.Control_ID := 19;
-   ID_BAL_SLIDER   : constant Ctrls.Control_ID := 20;
-   ID_BTN_PL_TOG   : constant Ctrls.Control_ID := 21;
-   ID_BTN_MINI     : constant Ctrls.Control_ID := 22;
+   --  Control & Widget IDs (strictly disjoint; Combo reserves +0..+66, Menus +0..+72)
+   ID_LCD_BLK       : constant B.Widget_Id      := 1;
+   ID_SEEK_SLIDER   : constant Ctrls.Control_ID := 10;
+   ID_BTN_PREV      : constant Ctrls.Control_ID := 11;
+   ID_BTN_PLAY      : constant Ctrls.Control_ID := 12;
+   ID_BTN_STOP      : constant Ctrls.Control_ID := 13;
+   ID_BTN_NEXT      : constant Ctrls.Control_ID := 14;
+   ID_BTN_SHUFFLE   : constant Ctrls.Control_ID := 15;
+   ID_BTN_REPEAT    : constant Ctrls.Control_ID := 16;
+   ID_BTN_EQ_TOG    : constant Ctrls.Control_ID := 17;
+   ID_BTN_RADIO     : constant Ctrls.Control_ID := 18;
+   ID_VOL_SLIDER    : constant Ctrls.Control_ID := 19;
+   ID_BAL_SLIDER    : constant Ctrls.Control_ID := 20;
+   ID_BTN_PL_TOG    : constant Ctrls.Control_ID := 21;
+   ID_BTN_MINI      : constant Ctrls.Control_ID := 22;
+   ID_BTN_MUTE      : constant Ctrls.Control_ID := 23;
+   ID_HELP_AUDIO    : constant Ctrls.Control_ID := 24;
+   ID_HELP_LIBRARY  : constant Ctrls.Control_ID := 26;
+   ID_STATUS_BAR    : constant B.Widget_Id      := 28;
 
-   ID_SPLIT_LOWER  : constant Ctrls.Control_ID := 30;
-   ID_EQ_ON        : constant Ctrls.Control_ID := 31;
-   ID_EQ_AUTO      : constant Ctrls.Control_ID := 32;
-   ID_EQ_RESET     : constant Ctrls.Control_ID := 33;
-   ID_EQ_PREAMP    : constant Ctrls.Control_ID := 34;
-   ID_EQ_BAND_BASE : constant Ctrls.Control_ID := 40; -- 40..49
+   ID_SPLIT_LOWER   : constant Ctrls.Control_ID := 30;
+   ID_EQ_ON         : constant Ctrls.Control_ID := 31;
+   ID_EQ_AUTO       : constant Ctrls.Control_ID := 32;
+   ID_EQ_RESET      : constant Ctrls.Control_ID := 33;
+   ID_EQ_PREAMP     : constant Ctrls.Control_ID := 34;
+   ID_EQ_PRESET_BLK : constant B.Widget_Id      := 35;
+   ID_EQ_WELL_BLK   : constant B.Widget_Id      := 36;
+   ID_EQ_BAND_BASE  : constant Ctrls.Control_ID := 40; -- 40..49
 
-   ID_SRC_TABS     : constant Ctrls.Control_ID := 60; -- 60..61
-   ID_SRC_SURF     : constant Ctrls.Control_ID := 65;
-   ID_BTN_STA_ADD  : constant Ctrls.Control_ID := 66;
-   ID_BTN_STA_IMP  : constant Ctrls.Control_ID := 67;
-   ID_BTN_STA_DEL  : constant Ctrls.Control_ID := 68;
-   ID_BTN_STA_RST  : constant Ctrls.Control_ID := 69;
+   ID_SRC_SEG_BASE  : constant Ctrls.Control_ID := 60; -- 60..61
+   ID_SRC_LIST_BLK  : constant B.Widget_Id      := 63;
+   ID_SRC_SCROLL    : constant Ctrls.Control_ID := 64;
+   ID_SRC_SURF      : constant Ctrls.Control_ID := 65;
+   ID_BTN_STA_ADD   : constant Ctrls.Control_ID := 66;
+   ID_BTN_STA_IMP   : constant Ctrls.Control_ID := 67;
+   ID_BTN_STA_DEL   : constant Ctrls.Control_ID := 68;
+   ID_BTN_STA_RST   : constant Ctrls.Control_ID := 69;
 
-   ID_FILTER_EDIT  : constant Ctrls.Control_ID := 70;
-   ID_ADD_NAME     : constant Ctrls.Control_ID := 120;
-   ID_ADD_GENRE    : constant Ctrls.Control_ID := 121;
-   ID_ADD_URL      : constant Ctrls.Control_ID := 122;
-   ID_ADD_SAVE     : constant Ctrls.Control_ID := 123;
-   ID_ADD_CANCEL   : constant Ctrls.Control_ID := 124;
-   ID_MENU_BASE    : constant Menus.ID_Base    := 500; -- 500..572
+   ID_FILTER_EDIT   : constant Ctrls.Control_ID := 70;
+   ID_BTN_M3U       : constant Ctrls.Control_ID := 71;
+   ID_BTN_CLEAR     : constant Ctrls.Control_ID := 72;
+   ID_LEFT_SCROLL   : constant B.Widget_Id      := 74;
+
+   ID_PL_TBL_BLK    : constant B.Widget_Id      := 83;
+   ID_PL_SCROLL     : constant Ctrls.Control_ID := 84;
+   ID_PL_SURF       : constant Ctrls.Control_ID := 85;
+   ID_PL_COLS       : constant Ctrls.Control_ID := 100; -- 100..115
+
+   ID_ADD_NAME      : constant Ctrls.Control_ID := 120;
+   ID_ADD_GENRE     : constant Ctrls.Control_ID := 121;
+   ID_ADD_URL       : constant Ctrls.Control_ID := 122;
+   ID_ADD_SAVE      : constant Ctrls.Control_ID := 123;
+   ID_ADD_CANCEL    : constant Ctrls.Control_ID := 124;
+
+   ID_PRESET_COMBO  : constant Combo.ID_Base    := 200; -- 200..266
+   ID_MENU_BASE     : constant Menus.ID_Base    := 500; -- 500..572
 
    MENU_HEIGHT     : constant Positive := 24;
    CMD_ADD_STA     : constant Natural := 3;
@@ -107,6 +137,86 @@ package body Music_View is
    MI_RAD_TXT      : aliased constant String := "Internet Radio";
    CHORD_CLOSE     : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.Q);
 
+   --  Cached CuBit Isometric icon slot mapping for Boxes.Render
+   Slot_Small_Base : constant Natural := 1;
+   Slot_Hero_Base  : constant Natural := 20;
+
+   function Small_Slot (Kind : Small_Icon_Kind) return Natural is
+     (Slot_Small_Base + Small_Icon_Kind'Pos (Kind));
+
+   function Hero_Slot (Kind : Hero_Icon_Kind) return Natural is
+     (Slot_Hero_Base + Hero_Icon_Kind'Pos (Kind));
+
+   type View_Access is access all View_State;
+   Current_View : View_Access := null;
+
+   function Lookup_Icon (Slot : Natural) return BR.Icon_Object_Access is
+   begin
+      if Current_View = null then
+         return null;
+      end if;
+      if Slot >= Slot_Small_Base
+        and then Slot < Slot_Small_Base + Small_Icon_Kind'Pos (Small_Icon_Kind'Last) + 1
+      then
+         declare
+            K_Idx : constant Small_Icon_Kind := Small_Icon_Kind'Val (Slot - Slot_Small_Base);
+         begin
+            return Current_View.Small_Icons (K_Idx)'Unchecked_Access;
+         end;
+      elsif Slot >= Slot_Hero_Base
+        and then Slot < Slot_Hero_Base + Hero_Icon_Kind'Pos (Hero_Icon_Kind'Last) + 1
+      then
+         declare
+            K_Idx : constant Hero_Icon_Kind := Hero_Icon_Kind'Val (Slot - Slot_Hero_Base);
+         begin
+            return Current_View.Hero_Icons (K_Idx)'Unchecked_Access;
+         end;
+      end if;
+      return null;
+   end Lookup_Icon;
+
+   procedure Ensure_Icons_Loaded (V : in out View_State) is
+      procedure Load_Small (Slot : Small_Icon_Kind; Ref : Catalog.Icon_Ref) is
+         St : Codec.Decode_Status;
+      begin
+         Catalog.Load (Stock_Art, Ref, V.Small_Icons (Slot), St);
+         if St /= Codec.OK then
+            Icons.Clear (V.Small_Icons (Slot));
+         end if;
+      end Load_Small;
+
+      procedure Load_Hero (Slot : Hero_Icon_Kind; Ref : Catalog.Icon_Ref) is
+         St : Codec.Decode_Status;
+      begin
+         Catalog.Load (Stock_Art, Ref, V.Hero_Icons (Slot), St);
+         if St /= Codec.OK then
+            Icons.Clear (V.Hero_Icons (Slot));
+         end if;
+      end Load_Hero;
+   begin
+      if V.Icons_Loaded then
+         return;
+      end if;
+      V.Icons_Loaded := True;
+      Load_Small (Icon_Music,        Stock.Music);
+      Load_Small (Icon_Mixer,        Stock.Audio_Mixer);
+      Load_Small (Icon_Volume,       Stock.Volume);
+      Load_Small (Icon_Volume_Muted, Stock.Volume_Muted);
+      Load_Small (Icon_Radio,        Stock.Radio);
+      Load_Small (Icon_Files,        Stock.Files);
+      Load_Small (Icon_Reset,        Stock.Reset);
+      Load_Small (Icon_Save,         Stock.Save);
+      Load_Small (Icon_Spectrum,     Stock.Spectrum);
+      Load_Small (Icon_Media_Prev,   Stock.Media_Prev);
+      Load_Small (Icon_Media_Play,   Stock.Media_Play);
+      Load_Small (Icon_Media_Pause,  Stock.Media_Pause);
+      Load_Small (Icon_Media_Stop,   Stock.Media_Stop);
+      Load_Small (Icon_Media_Next,   Stock.Media_Next);
+      Load_Hero  (Hero_Music,        Stock.Music);
+      Load_Hero  (Hero_Radio,        Stock.Radio);
+      Load_Hero  (Hero_Files,        Stock.Files);
+   end Ensure_Icons_Loaded;
+
    function Build_Menu_Model (V : View_State) return Menus.Model is
       Mdl : Menus.Model;
    begin
@@ -131,14 +241,8 @@ package body Music_View is
       Mdl.Items (14) := (Parent => 3, Caption => MI_RAD_TXT'Access, Mnemonic => 'R', Command => CMD_TOG_RADIO, Checked => (V.Model.Show_EQ and then V.Model.Active_Tab = MM.Tab_Internet_Radio), others => <>);
       return Mdl;
    end Build_Menu_Model;
-   ID_BTN_M3U      : constant Ctrls.Control_ID := 71;
-   ID_BTN_CLEAR    : constant Ctrls.Control_ID := 72;
-   ID_PL_COLS      : constant Ctrls.Control_ID := 100; -- 100..115
-   ID_PL_SURF      : constant Ctrls.Control_ID := 85;
 
-   ID_PRESET_COMBO : constant Combo.ID_Base    := 200; -- 200..266
-
-   --  Static combo & tab captions
+   --  Static combo captions
    P_Flat : aliased constant String := "Flat";
    P_Rock : aliased constant String := "Rock";
    P_Elec : aliased constant String := "Electronic";
@@ -159,17 +263,10 @@ package body Music_View is
       return Def;
    end Preset_Model;
 
-   Tab_Loc : aliased constant String := "Local Library";
-   Tab_Rad : aliased constant String := "Internet Radio";
-   Src_Tab_Titles : constant Widgets.Tab_Title_List (1 .. 2) :=
-     [Tab_Loc'Access, Tab_Rad'Access];
-
-   --  Raised 3D keycaps (classic WinAmp shortcuts!)
+   --  Raised 3D keycaps for quiet status bar
    Chord_Space : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.Space);
    Chord_Z     : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.Z);
    Chord_B     : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.B);
-   Chord_S     : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.S);
-   Chord_R     : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.R);
    Chord_E     : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.E);
    Chord_P     : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.P);
    Chord_W     : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.W);
@@ -191,21 +288,25 @@ package body Music_View is
       V.Status_Len := L;
    end Set_Status;
 
-   procedure Refresh_Default_Status (V : in out View_State) is
+   procedure Clear_Status (V : in out View_State) is
    begin
-      if MM.Has_Active (V.Model) then
-         declare
-            T : MM.Track_Entry renames V.Model.Tracks (V.Model.Active_Track);
-         begin
-            Set_Status
-              (V,
-               (if T.Is_Stream then "Live Radio Stream" else AC.Format_Tag (T.Format) & " Audio")
-               & "  |  EQ: " & (if V.Model.EQ.Enabled then AC.Preset_Name (V.Model.EQ.Preset) else "Off"));
-         end;
-      else
-         Set_Status (V, "Stopped  |  Ready");
+      V.Status_Len := 0;
+   end Clear_Status;
+
+   procedure Set_Stream_Error (V : in out View_State; Msg : String) is
+      L : constant Natural := Natural'Min (Msg'Length, V.Stream_Error'Length);
+   begin
+      V.Stream_Error := [others => ' '];
+      if L > 0 then
+         V.Stream_Error (1 .. L) := Msg (Msg'First .. Msg'First + L - 1);
       end if;
-   end Refresh_Default_Status;
+      V.Stream_Error_Len := L;
+   end Set_Stream_Error;
+
+   procedure Clear_Stream_Error (V : in out View_State) is
+   begin
+      V.Stream_Error_Len := 0;
+   end Clear_Stream_Error;
 
    procedure Set_Add_Err (V : in out View_State; Msg : String) is
       L : constant Natural := Natural'Min (V.Add_Err'Length, Msg'Length);
@@ -242,8 +343,7 @@ package body Music_View is
          V.Add_Open := False;
          V.Model.Active_Tab := MM.Tab_Internet_Radio;
          Set_Add_Err (V, "");
-         Set_Status (V, "Added station & saved to Config: " &
-                     (if Nm_S'Length > 0 then Nm_S else URL_S));
+         Set_Status (V, "Added station: " & (if Nm_S'Length > 0 then Nm_S else URL_S));
          Action := Action_Stations_Changed;
       elsif V.Model.Station_Count >= MM.Max_Stations then
          Set_Add_Err (V, "Station list full (32 max). Remove one first.");
@@ -254,10 +354,14 @@ package body Music_View is
       end if;
    end Submit_Add_Modal;
 
-   procedure Initialize (V : out View_State; Seed_Demo : Boolean := True) is
+   procedure Initialize (V : in out View_State; Seed_Demo : Boolean := True) is
       Acc : Boolean := False;
    begin
       MM.Initialize (V.Model, Seed_Demo => Seed_Demo);
+      Ensure_Icons_Loaded (V);
+      TT.Clear (V.Tips);
+      MD.Close (V.Help_Dialog);
+      V.Activate_Help_ID := Ctrls.NO_CONTROL;
       V.Split_Pos := 0;
       V.Split_Sized := False;
       Combo.Set_Selection (V.Preset_Combo, Preset_Model, AC.EQ_Preset'Pos (V.Model.EQ.Preset) + 1);
@@ -271,24 +375,27 @@ package body Music_View is
       V.Hovered_Sta := 0;
       V.Station_Top := 0;
       V.Station_Rect := (0, 0, 0, 0);
+      V.Playlist_Top := 0;
+      V.Playlist_Rect := (0, 0, 0, 0);
+      V.Left_Scroll_Y := 0;
       V.Add_Open := False;
       V.Add_Focus := Field_Name;
       V.Add_Err_Len := 0;
+      V.Status_Len := 0;
+      V.Stream_Error_Len := 0;
 
       V.PL_Cols := (others => <>);
       V.PL_Cols.Count := 4;
       V.PL_Cols.Flexible := 2;
       V.PL_Cols.Cell_Padding := 7;
       V.PL_Cols.Width (1) := 34;
-      V.PL_Cols.Width (2) := 352;
-      V.PL_Cols.Width (3) := 68;
-      V.PL_Cols.Width (4) := 58;
+      V.PL_Cols.Width (2) := 300;
+      V.PL_Cols.Width (3) := 74;
+      V.PL_Cols.Width (4) := 64;
       V.PL_Cols.Minimum (1) := 30;
-      V.PL_Cols.Minimum (2) := 180;
-      V.PL_Cols.Minimum (3) := 62;
-      V.PL_Cols.Minimum (4) := 48;
-
-      Refresh_Default_Status (V);
+      V.PL_Cols.Minimum (2) := 120;
+      V.PL_Cols.Minimum (3) := 72;
+      V.PL_Cols.Minimum (4) := 62;
    end Initialize;
 
    ----------------------------------------------------------------------------
@@ -301,7 +408,6 @@ package body Music_View is
       Lit   : UI.Color;
       Dim   : UI.Color)
    is
-      --  Segments: A(top), B(tr), C(br), D(bot), E(bl), F(tl), G(mid)
       Mask : constant Unsigned_8 :=
         (case Ch is
             when '0' => 2#0111111#,
@@ -323,11 +429,9 @@ package body Music_View is
          UI.Fill_Rect (C, (X + 2, Y + 21, 3, 3), Lit);
          return;
       end if;
-      --  A (top), D (bot), G (mid)
       UI.Fill_Rect (C, (X + 3, Y,      11, 3), Seg_Col (0));
       UI.Fill_Rect (C, (X + 3, Y + 14, 11, 3), Seg_Col (6));
       UI.Fill_Rect (C, (X + 3, Y + 28, 11, 3), Seg_Col (3));
-      --  F (tl), B (tr), E (bl), C (br)
       UI.Fill_Rect (C, (X,      Y + 3,  3, 11), Seg_Col (5));
       UI.Fill_Rect (C, (X + 14, Y + 3,  3, 11), Seg_Col (1));
       UI.Fill_Rect (C, (X,      Y + 17, 3, 11), Seg_Col (4));
@@ -346,22 +450,25 @@ package body Music_View is
    end Draw_LCD_Time;
 
    ----------------------------------------------------------------------------
-   --  Retro Synthwave / Vinyl Album Cover Art Renderer (zero assets needed)
+   --  Clean Retro Synthwave / Vinyl Album Cover Art (zero pill clutter)
    ----------------------------------------------------------------------------
    procedure Draw_Cover_Art
-     (C       : UI.Canvas;
-      R       : UI.Rect;
-      Style   : Positive;
-      Fmt_Tag : String;
-      Colors  : UI.Theme)
+     (C      : UI.Canvas;
+      R      : UI.Rect;
+      Style  : Positive;
+      Colors : UI.Theme)
    is
-      InR : constant UI.Rect := (R.x + 3, R.y + 3, (if R.w > 6 then R.w - 6 else 0), (if R.h > 6 then R.h - 6 else 0));
+      InR : constant UI.Rect :=
+        (R.x + 3, R.y + 3,
+         (if R.w > 6 then R.w - 6 else 0),
+         (if R.h > 6 then R.h - 6 else 0));
       Mid : constant Natural := InR.y + (InR.h * 58) / 100;
    begin
       UI.Draw_Raised_Box (C, R, Colors);
-      if InR.w < 20 or else InR.h < 20 then return; end if;
+      if InR.w < 20 or else InR.h < 20 then
+         return;
+      end if;
 
-      --  Sky + grid ground palette by album style
       for Y in 0 .. InR.h - 1 loop
          declare
             SY  : constant Natural := InR.y + Y;
@@ -372,22 +479,22 @@ package body Music_View is
                   T : constant Natural := (Y * 100) / Natural'Max (1, Mid - InR.y);
                begin
                   case Style is
-                     when 1 => -- Synthwave violet -> coral sunset
+                     when 1 =>
                         Col := UI.Color (16#FF00_0000#
                                          or Shift_Left (Unsigned_32 (42 + (T * 185) / 100), 16)
                                          or Shift_Left (Unsigned_32 (34 + (T * 64) / 100), 8)
                                          or Unsigned_32 (96 + (T * 38) / 100));
-                     when 2 => -- Deep teal -> seafoam aurora
+                     when 2 =>
                         Col := UI.Color (16#FF00_0000#
                                          or Shift_Left (Unsigned_32 (18 + (T * 40) / 100), 16)
                                          or Shift_Left (Unsigned_32 (62 + (T * 115) / 100), 8)
                                          or Unsigned_32 (92 + (T * 96) / 100));
-                     when 3 => -- Amber industrial gold
+                     when 3 =>
                         Col := UI.Color (16#FF00_0000#
                                          or Shift_Left (Unsigned_32 (52 + (T * 180) / 100), 16)
                                          or Shift_Left (Unsigned_32 (36 + (T * 120) / 100), 8)
                                          or Unsigned_32 (28 + (T * 32) / 100));
-                     when others => -- Deep midnight radio cobalt
+                     when others =>
                         Col := UI.Color (16#FF00_0000#
                                          or Shift_Left (Unsigned_32 (16 + (T * 36) / 100), 16)
                                          or Shift_Left (Unsigned_32 (28 + (T * 74) / 100), 8)
@@ -401,10 +508,9 @@ package body Music_View is
          end;
       end loop;
 
-      --  Glowing retro sun disc with horizontal scanline stripes
       declare
-         CX : constant Integer := Integer (InR.x + InR.w / 2);
-         CY : constant Integer := Integer (Mid) - 10;
+         CX  : constant Integer := Integer (InR.x + InR.w / 2);
+         CY  : constant Integer := Integer (Mid) - 10;
          Rad : constant Integer := Integer'Min (22, Integer (InR.w / 4));
       begin
          for DY in -Rad .. Rad loop
@@ -425,7 +531,6 @@ package body Music_View is
          end loop;
       end;
 
-      --  Neon horizon & perspective grid lines
       UI.Fill_Rect (C, (InR.x, Mid, InR.w, 1), UI.Color (16#FF68_D4E8#));
       for Gy in 1 .. 4 loop
          declare
@@ -436,31 +541,10 @@ package body Music_View is
          end;
       end loop;
 
-      --  Bottom-right format pill (FLAC / MP3 / OGG / LIVE)
-      declare
-         PW : constant Natural := UI.UI_Text_Width (Fmt_Tag) + 10;
-         PH : constant Natural := UI.UI_Text_Height + 2;
-         PR : constant UI.Rect := (InR.x + InR.w - PW - 4, InR.y + InR.h - PH - 4, PW, PH);
-      begin
-         UI.Fill_Rect (C, PR, (if Fmt_Tag = "LIVE" then UI.Color (16#FFB9_1C1C#) else UI.Color (16#FF11_1827#)));
-         UI.Stroke_Rect (C, PR, UI.Color (16#FF64_748B#), UI.Color (16#FF33_4155#));
-         UI.Draw_UI_Text_Transparent (C, PR.x + 5, PR.y + 1, Fmt_Tag, UI.Color (16#FFF8_FAFC#));
-      end;
       UI.Stroke_Rect (C, InR, Colors.edge, Colors.edge);
    end Draw_Cover_Art;
 
-   type Transport_Glyph is
-     (Glyph_Prev, Glyph_Play, Glyph_Pause, Glyph_Stop, Glyph_Next,
-      Glyph_Collapse, Glyph_Expand);
-
-   procedure Draw_Toggle_LED (C : UI.Canvas; R : UI.Rect; Active : Boolean) is
-   begin
-      if R.w >= 14 and then R.h >= 12 then
-         UI.Fill_Rect
-           (C, (R.x + 3, R.y + 3, 3, 3),
-            (if Active then UI.Color (16#FF22_C55E#) else UI.Color (16#FF94_A3B8#)));
-      end if;
-   end Draw_Toggle_LED;
+   type Transport_Glyph is (Glyph_Collapse, Glyph_Expand);
 
    procedure Draw_Transport_Glyph
      (C     : UI.Canvas;
@@ -472,58 +556,90 @@ package body Music_View is
       CY : constant Natural := R.y + R.h / 2;
    begin
       case Kind is
-         when Glyph_Play =>
-            --  Crisp right-pointing 11px tall play triangle
-            for Row in -5 .. 5 loop
-               declare
-                  W : constant Natural := Natural (11 - abs (Row) * 2 + 1) / 2 + 2;
-               begin
-                  UI.Fill_Rect (C, (CX - 3, Natural (Integer (CY) + Row), W, 1), Color);
-               end;
-            end loop;
-         when Glyph_Pause =>
-            --  Twin crisp 3x11 pause bars
-            UI.Fill_Rect (C, (CX - 4, CY - 5, 3, 11), Color);
-            UI.Fill_Rect (C, (CX + 2, CY - 5, 3, 11), Color);
-         when Glyph_Stop =>
-            --  Crisp 9x9 stop square
-            UI.Fill_Rect (C, (CX - 4, CY - 4, 9, 9), Color);
-         when Glyph_Prev =>
-            --  Left bar + left-pointing triangle
-            UI.Fill_Rect (C, (CX - 5, CY - 5, 2, 11), Color);
-            for Row in -5 .. 5 loop
-               declare
-                  W : constant Natural := Natural (10 - abs (Row) * 2) / 2 + 2;
-               begin
-                  UI.Fill_Rect (C, (CX + 5 - W, Natural (Integer (CY) + Row), W, 1), Color);
-               end;
-            end loop;
-         when Glyph_Next =>
-            --  Right-pointing triangle + right bar
-            for Row in -5 .. 5 loop
-               declare
-                  W : constant Natural := Natural (10 - abs (Row) * 2) / 2 + 2;
-               begin
-                  UI.Fill_Rect (C, (CX - 5, Natural (Integer (CY) + Row), W, 1), Color);
-               end;
-            end loop;
-            UI.Fill_Rect (C, (CX + 3, CY - 5, 2, 11), Color);
          when Glyph_Collapse =>
-            --  WinAmp windowshade collapse: top bar + crisp upward chevron
             UI.Fill_Rect (C, (CX - 5, CY - 5, 11, 2), Color);
             for Row in 0 .. 4 loop
-               UI.Fill_Rect
-                 (C, (CX - Row, CY - 1 + Row, Row * 2 + 1, 1), Color);
+               UI.Fill_Rect (C, (CX - Row, CY - 1 + Row, Row * 2 + 1, 1), Color);
             end loop;
          when Glyph_Expand =>
-            --  WinAmp windowshade expand: downward chevron + bottom bar
             for Row in 0 .. 4 loop
-               UI.Fill_Rect
-                 (C, (CX - (4 - Row), CY - 4 + Row, (4 - Row) * 2 + 1, 1), Color);
+               UI.Fill_Rect (C, (CX - (4 - Row), CY - 4 + Row, (4 - Row) * 2 + 1, 1), Color);
             end loop;
             UI.Fill_Rect (C, (CX - 5, CY + 3, 11, 2), Color);
       end case;
    end Draw_Transport_Glyph;
+
+   --  3D beveled transport glyph button with full accessible name & tooltip
+   procedure Draw_Glyph_Button
+     (C               : UI.Canvas;
+      UI_St           : in out State.UI_State;
+      Map             : in out Ctrls.Control_Map;
+      Tips            : in out TT.Tip_Table;
+      ID              : Ctrls.Control_ID;
+      R               : UI.Rect;
+      Damage          : UI.Rect;
+      Colors          : UI.Theme;
+      Kind            : Transport_Glyph;
+      Glyph_Col       : UI.Color;
+      Accessible_Name : String;
+      Tip_Chord       : Keys.Chord := Keys.No_Chord;
+      Activated       : out Boolean)
+   is
+      Res   : UI.Widget_Result;
+      Style : UI.Button_Style;
+   begin
+      Activated := False;
+      if UI.Is_Empty (R) then
+         return;
+      end if;
+      Ctrls.Add_Button (Map, ID, R, Damage);
+      Res := State.Button (UI_St, Ctrls.Bounds (Map, ID), State.Widget_ID (ID));
+      if Res.activated then
+         State.Request_Followup_Render (UI_St);
+      end if;
+      Style :=
+        (if Res.active then UI.Button_Pressed
+         elsif Res.hot then UI.Button_Hot
+         else UI.Button_Normal);
+      UI.Draw_Button_Frame (C, R, Colors, Style);
+      Draw_Transport_Glyph (C, R, Kind, Glyph_Col);
+      Ctrls.Set_Shortcut (Map, ID, Tip_Chord);
+      Ctrls.Record_Semantic
+        (Map, ID, A11y.Role_Button, R, Accessible_Name,
+         state    => (Focused => State.Is_Last_Widget_Focused (UI_St), others => False),
+         shortcut => Tip_Chord);
+      TT.Set (Tips, ID, Accessible_Name, Hint => Tip_Chord);
+      if State.Is_Last_Widget_Focused (UI_St) then
+         UI.Stroke_Rect (C, UI.Inflate_Rect (R, 1), Colors.accent, Colors.accent);
+      end if;
+      Activated := Res.activated;
+   end Draw_Glyph_Button;
+
+   --  3D beveled vertical slider (exact toolkit Draw_Vertical_Slider + named A11y)
+   procedure Named_Vertical_Slider
+     (C               : UI.Canvas;
+      UI_St           : in out State.UI_State;
+      Map             : in out Ctrls.Control_Map;
+      ID              : Ctrls.Control_ID;
+      Bounds          : UI.Rect;
+      Damage          : UI.Rect;
+      Colors          : UI.Theme;
+      Min_V, Max_V    : Natural;
+      Value           : in out Natural;
+      Accessible_Name : String)
+   is
+      Full_Dmg : constant UI.Rect := UI.Union_Rect (Damage, Bounds);
+      Res      : UI.Widget_Result;
+   begin
+      Ctrls.Add (Map, ID, Bounds, Full_Dmg, continuousAction => True);
+      Res := State.Vertical_Slider
+        (UI_St, Ctrls.Bounds (Map, ID), Value, Min_V, Max_V, State.Widget_ID (ID));
+      UI.Draw_Vertical_Slider
+        (C, Bounds, Colors, Min_V, Max_V, Value, Res.hot, Res.active, transparentBg => True);
+      Ctrls.Record_Semantic
+        (Map, ID, A11y.Role_Slider, Bounds, Accessible_Name,
+         hasNumeric => True, numericMin => Min_V, numericVal => Value, numericMax => Max_V);
+   end Named_Vertical_Slider;
 
    procedure Draw_Line_Glow
      (C      : UI.Canvas;
@@ -548,10 +664,536 @@ package body Music_View is
    end Draw_Line_Glow;
 
    ----------------------------------------------------------------------------
-   --  Main Render
+   --  Custom Block 1: Phosphor LCD Display + Live Spectrum + Album Art
+   ----------------------------------------------------------------------------
+   procedure Draw_LCD_Deck_Block
+     (V      : View_State;
+      C      : UI.Canvas;
+      Area   : UI.Rect;
+      Colors : UI.Theme)
+   is
+      Has_T   : constant Boolean := MM.Has_Active (V.Model);
+      Elap_S  : constant Natural := V.Model.Position_Ms / 1000;
+      Is_Live : constant Boolean :=
+        Has_T and then V.Model.Tracks (V.Model.Active_Track).Is_Stream;
+      Art_S   : constant Natural := Natural'Min (92, Area.h);
+      LCD_R   : constant UI.Rect :=
+        (Area.x, Area.y,
+         (if Area.w > Art_S + Metrics.Space_M then Area.w - Art_S - Metrics.Space_M else Area.w),
+         Area.h);
+      Art_R   : constant UI.Rect :=
+        (LCD_R.x + LCD_R.w + Metrics.Space_M, Area.y + (Area.h - Art_S) / 2, Art_S, Art_S);
+   begin
+      if UI.Is_Empty (Area) then
+         return;
+      end if;
+
+      --  Recessed dark-slate phosphor LCD bezel
+      UI.Fill_Rect (C, LCD_R, UI.Color (16#FF12_1920#));
+      UI.Stroke_Rect (C, LCD_R, Colors.edge, Colors.highlight);
+      if LCD_R.w > 4 and then LCD_R.h > 4 then
+         UI.Stroke_Rect
+           (C, (LCD_R.x + 1, LCD_R.y + 1, LCD_R.w - 2, LCD_R.h - 2),
+            UI.Color (16#FF0A_0F14#), UI.Color (16#FF2A_3946#));
+      end if;
+
+      --  7-segment glowing elapsed timer on top-left of LCD
+      Draw_LCD_Time (C, LCD_R.x + 14, LCD_R.y + 10, MM.Format_MMSS (Elap_S));
+
+      --  Live 16-band LED Spectrum Analyzer directly below timer
+      declare
+         Spec_X   : constant Natural := LCD_R.x + 14;
+         Spec_Y   : constant Natural := LCD_R.y + 47;
+         Spec_H   : constant Natural := 38;
+         Bar_W    : constant Natural := 8;
+         Bar_G    : constant Natural := 3;
+         Seg_H    : constant Natural := 3;
+         Seg_G    : constant Natural := 1;
+         Step_Y   : constant Natural := Seg_H + Seg_G;
+         Max_Segs : constant Natural := Spec_H / Step_Y;
+      begin
+         for Band in AC.Spec_Band_Index loop
+            declare
+               BX   : constant Natural := Spec_X + (Band - 1) * (Bar_W + Bar_G);
+               Lvl  : constant Natural := V.Model.Spectrum.Bars (Band);
+               Pk   : constant Natural := V.Model.Spectrum.Peaks (Band);
+               LitN : constant Natural := (Lvl * Max_Segs + 50) / 100;
+               Pk_S : constant Natural := (Pk * Max_Segs + 50) / 100;
+            begin
+               for S in 1 .. Max_Segs loop
+                  declare
+                     SY  : constant Natural := Spec_Y + Spec_H - S * Step_Y;
+                     Col : UI.Color;
+                  begin
+                     if S <= LitN then
+                        if S >= Max_Segs - 1 then
+                           Col := UI.Color (16#FFEF_4444#);
+                        elsif S >= Max_Segs - 4 then
+                           Col := UI.Color (16#FFF5_9E0B#);
+                        else
+                           Col := UI.Color (16#FF3D_D68C#);
+                        end if;
+                     elsif S = Pk_S and then Pk > 4 then
+                        Col := UI.Color (16#FFD6_F8E2#);
+                     else
+                        Col := UI.Color (16#FF1A_252E#);
+                     end if;
+                     UI.Fill_Rect (C, (BX, SY, Bar_W, Seg_H), Col);
+                  end;
+               end loop;
+            end;
+         end loop;
+      end;
+
+      --  Clean track metadata on right of spectrum (NO noisy healthy-state pills!)
+      declare
+         Info_X : constant Natural := LCD_R.x + 202;
+         Room   : constant Natural :=
+           (if LCD_R.x + LCD_R.w > Info_X + 12 then LCD_R.x + LCD_R.w - Info_X - 12 else 0);
+         Clip   : constant UI.Canvas :=
+           UI.With_Clip (C, (Info_X, LCD_R.y + 6, Room, UI.Sub_Clamp (LCD_R.h, 12)));
+         Title_S : constant String :=
+           (if Has_T
+            then AC.Image (V.Model.Tracks (V.Model.Active_Track).Artist) & " - "
+                 & AC.Image (V.Model.Tracks (V.Model.Active_Track).Title)
+            else "CuBit Amp - Select a track or Internet Radio station");
+         Sub_S   : constant String :=
+           (if not Has_T then "Supports FLAC, MP3, Ogg Vorbis, WAV and HTTPS Radio"
+            elsif Is_Live then
+              (if V.Model.Tracks (V.Model.Active_Track).Album.Len > 0
+               then AC.Image (V.Model.Tracks (V.Model.Active_Track).Album) & " · "
+               else "")
+              & AC.Format_Tag (V.Model.Tracks (V.Model.Active_Track).Format) & " · "
+              & Trim_Nat (V.Model.Tracks (V.Model.Active_Track).Bitrate_Kbps) & " kbps · "
+              & Trim_Nat (V.Model.Tracks (V.Model.Active_Track).Sample_Rate / 1000) & "."
+              & Trim_Nat ((V.Model.Tracks (V.Model.Active_Track).Sample_Rate mod 1000) / 100)
+              & " kHz · Live"
+            else
+              AC.Image (V.Model.Tracks (V.Model.Active_Track).Album) & " · "
+              & AC.Format_Tag (V.Model.Tracks (V.Model.Active_Track).Format) & " · "
+              & Trim_Nat (V.Model.Tracks (V.Model.Active_Track).Bitrate_Kbps) & " kbps · "
+              & Trim_Nat (V.Model.Tracks (V.Model.Active_Track).Sample_Rate / 1000) & "."
+              & Trim_Nat ((V.Model.Tracks (V.Model.Active_Track).Sample_Rate mod 1000) / 100)
+              & " kHz");
+         State_Base : constant String :=
+           (case V.Model.Status is
+              when MM.State_Playing => (if Is_Live and then not V.Model.Stream_Live
+                                        then "Buffering live stream"
+                                        else "Playing"),
+              when MM.State_Paused  => "Paused",
+              when MM.State_Stopped => "Stopped");
+         Mode_S : constant String :=
+           State_Base
+           & (if V.Model.EQ.Enabled and then not V.Model.Show_EQ
+              then " · EQ " & AC.Preset_Name (V.Model.EQ.Preset) else "")
+           & (if V.Model.Shuffle then " · Shuffle" else "")
+           & (if V.Model.Repeat then " · Repeat" else "");
+      begin
+         if Room > 24 then
+            UI.Draw_Emphasis_Text_Transparent
+              (Clip, Info_X, LCD_R.y + 13, Title_S, UI.Color (16#FFD8_F8E4#));
+            UI.Draw_UI_Text_Transparent
+              (Clip, Info_X, LCD_R.y + 39, Sub_S, UI.Color (16#FF7E_B8C6#));
+            UI.Draw_UI_Text_Transparent
+              (Clip, Info_X, LCD_R.y + 62, Mode_S, UI.Color (16#FF8E_A6B8#));
+         end if;
+      end;
+
+      if Area.w > Art_S + Metrics.Space_M then
+         Draw_Cover_Art
+           (C, Art_R,
+            (if Has_T then V.Model.Tracks (V.Model.Active_Track).Cover_Style else 1),
+            Colors);
+      end if;
+   end Draw_LCD_Deck_Block;
+
+   ----------------------------------------------------------------------------
+   --  Custom Block 2: 10-Band Graphic Equalizer Well (Preamp + 10 Vertical Sliders)
+   ----------------------------------------------------------------------------
+   procedure Draw_EQ_Well_Block
+     (V      : in out View_State;
+      C      : UI.Canvas;
+      UI_St  : in out State.UI_State;
+      Map    : in out Ctrls.Control_Map;
+      RR     : UI.Rect;
+      Damage : UI.Rect;
+      Colors : UI.Theme)
+   is
+      Scale_W : constant Natural := (if RR.w >= 350 then 46 else 30);
+      Top_P   : constant Natural := 8;
+      Bot_L   : constant Natural := 22;
+      Sl_H    : constant Natural := (if RR.h > Top_P + Bot_L then RR.h - Top_P - Bot_L else 40);
+      Sl_Y    : constant Natural := RR.y + Top_P;
+      Zero_Y  : constant Natural := Sl_Y + Sl_H / 2;
+      Pre_X   : constant Natural := RR.x + Scale_W + 4;
+      Band0_X : constant Natural := Pre_X + 24;
+      Avail_W : constant Natural :=
+        (if RR.x + RR.w > Band0_X + 6 then RR.x + RR.w - Band0_X - 6 else 200);
+      Col_W   : constant Natural := Natural'Max (20, Avail_W / 10);
+      Pre_Val : Natural := V.Model.EQ.Preamp;
+      Pts_X   : array (AC.EQ_Band_Index) of Integer;
+      Pts_Y   : array (AC.EQ_Band_Index) of Integer;
+      Clip    : constant UI.Canvas := UI.With_Clip (C, RR);
+   begin
+      if UI.Is_Empty (RR) then
+         return;
+      end if;
+      UI.Fill_Rect (C, RR, UI.Color (16#FF12_1920#));
+      UI.Stroke_Rect (C, RR, Colors.edge, Colors.highlight);
+      UI.Fill_Rect
+        (C, (RR.x + Scale_W, Zero_Y, UI.Sub_Clamp (RR.w, Scale_W + 6), 1),
+         UI.Color (16#FF24_3442#));
+
+      --  +12 / 0 / -12 dB labels (adapt compactly at narrow width)
+      if Scale_W >= 46 then
+         UI.Draw_UI_Text_Transparent (Clip, RR.x + 5,  Sl_Y,            "+12 dB", UI.Color (16#FF7E_96AA#));
+         UI.Draw_UI_Text_Transparent (Clip, RR.x + 12, Zero_Y - 6,      "0 dB",   UI.Color (16#FF7E_96AA#));
+         UI.Draw_UI_Text_Transparent (Clip, RR.x + 6,  Sl_Y + Sl_H - 13, "-12 dB", UI.Color (16#FF7E_96AA#));
+      else
+         UI.Draw_UI_Text_Transparent (Clip, RR.x + 3, Sl_Y,            "+12", UI.Color (16#FF7E_96AA#));
+         UI.Draw_UI_Text_Transparent (Clip, RR.x + 9, Zero_Y - 6,      "0",   UI.Color (16#FF7E_96AA#));
+         UI.Draw_UI_Text_Transparent (Clip, RR.x + 3, Sl_Y + Sl_H - 13, "-12", UI.Color (16#FF7E_96AA#));
+      end if;
+
+      --  Glowing EQ curve spline behind sliders
+      for Band in AC.EQ_Band_Index loop
+         declare
+            BX : constant Natural := Band0_X + (Band - 1) * Col_W;
+            SR : constant UI.Rect := (BX, Sl_Y, Col_W, Sl_H);
+            LY : constant UI.Vertical_Slider_Layout :=
+              UI.Layout_Vertical_Slider (SR, 0, 24, V.Model.EQ.Bands (Band));
+         begin
+            Pts_X (Band) := Integer (LY.thumb.x + LY.thumb.w / 2);
+            Pts_Y (Band) := Integer (LY.thumb.y + LY.thumb.h / 2);
+         end;
+      end loop;
+      for Band in 1 .. AC.EQ_Band_Count - 1 loop
+         Draw_Line_Glow
+           (Clip, Pts_X (Band), Pts_Y (Band), Pts_X (Band + 1), Pts_Y (Band + 1),
+            (if V.Model.EQ.Enabled then UI.Color (16#FF52_E0A4#) else UI.Color (16#FF3A_4B59#)));
+      end loop;
+
+      --  Preamp Vertical_Slider
+      Named_Vertical_Slider
+        (C, UI_St, Map, ID_EQ_PREAMP, (Pre_X, Sl_Y, 22, Sl_H), Damage, Colors,
+         0, 24, Pre_Val, "Equalizer preamp");
+      if Pre_Val /= V.Model.EQ.Preamp then
+         V.Model.EQ.Preamp := Pre_Val;
+      end if;
+      UI.Draw_UI_Text_Transparent
+        (Clip, Pre_X + 1, Sl_Y + Sl_H + 3, "Pre", UI.Color (16#FF94_A8BA#));
+
+      --  10 Frequency Band Vertical_Sliders (60 Hz .. 16K Hz)
+      for Band in AC.EQ_Band_Index loop
+         declare
+            BX  : constant Natural := Band0_X + (Band - 1) * Col_W;
+            Val : Natural := V.Model.EQ.Bands (Band);
+            Lbl : constant String := AC.Band_Label (Band);
+            LW  : constant Natural := UI.UI_Text_Width (Lbl);
+         begin
+            Named_Vertical_Slider
+              (C, UI_St, Map, ID_EQ_BAND_BASE + Ctrls.Control_ID (Band - 1),
+               (BX, Sl_Y, Col_W, Sl_H), Damage, Colors, 0, 24, Val,
+               "Equalizer " & Lbl & " Hz");
+            if Val /= V.Model.EQ.Bands (Band) then
+               V.Model.EQ.Bands (Band) := Val;
+            end if;
+            if Col_W >= 29 or else (Band mod 2) = 1 then
+               UI.Draw_UI_Text_Transparent
+                 (Clip, BX + (if Col_W > LW then (Col_W - LW) / 2 else 0),
+                  Sl_Y + Sl_H + 3, Lbl, UI.Color (16#FF94_A8BA#));
+            end if;
+         end;
+      end loop;
+   end Draw_EQ_Well_Block;
+
+   ----------------------------------------------------------------------------
+   --  Custom Block 3: Internet Radio Station List (CuBit Isometric icons, zero badges)
+   ----------------------------------------------------------------------------
+   procedure Draw_Stations_Block
+     (V          : in out View_State;
+      C          : UI.Canvas;
+      UI_St      : in out State.UI_State;
+      Map        : in out Ctrls.Control_Map;
+      List_R     : UI.Rect;
+      Damage     : UI.Rect;
+      Colors     : UI.Theme;
+      Popup_Open : Boolean;
+      Action     : in out Host_Action)
+   is
+      Row_H     : constant Positive := Metrics.Compact_Row_Height;
+      Vis_N     : constant Natural := (if List_R.h > 2 then (List_R.h - 2) / Row_H else 0);
+      Need_SB   : constant Boolean := V.Model.Station_Count > Vis_N and then Vis_N > 0 and then List_R.w > 24;
+      View_R    : constant UI.Rect :=
+        (List_R.x + 1, List_R.y + 1,
+         (if Need_SB then List_R.w - 16 else UI.Sub_Clamp (List_R.w, 2)),
+         UI.Sub_Clamp (List_R.h, 2));
+      SB_R      : constant UI.Rect :=
+        (if Need_SB then (List_R.x + List_R.w - 15, List_R.y + 1, 14, UI.Sub_Clamp (List_R.h, 2))
+         else (0, 0, 0, 0));
+      Max_Top   : constant Natural :=
+        (if V.Model.Station_Count > Vis_N then V.Model.Station_Count - Vis_N else 0);
+      SB_Res    : UI.Widget_Result;
+      pragma Warnings (Off, SB_Res);
+   begin
+      V.Station_Rect := List_R;
+      if UI.Is_Empty (List_R) then
+         return;
+      end if;
+
+      if V.Station_Top > Max_Top then
+         V.Station_Top := Max_Top;
+      end if;
+
+      UI.Draw_Sunken_Box (C, List_R, Colors.field, Colors);
+
+      if Need_SB then
+         Widgets.Vertical_Scrollbar
+           (C, UI_St, Map, ID_SRC_SCROLL, SB_R, Damage, Colors,
+            0, V.Model.Station_Count - 1, V.Station_Top, SB_Res,
+            pageSize => Positive'Max (1, Vis_N), wheelArea => List_R);
+         if V.Station_Top > Max_Top then
+            V.Station_Top := Max_Top;
+         end if;
+      end if;
+
+      Ctrls.Add_Surface (Map, ID_SRC_SURF, View_R);
+      V.Hovered_Sta := 0;
+
+      if V.Model.Station_Count = 0 then
+         declare
+            Icon_X : constant Natural := View_R.x + (if View_R.w > 32 then (View_R.w - 32) / 2 else 0);
+            Icon_Y : constant Natural := View_R.y + 10;
+            Msg    : constant String := "No radio stations saved. Click Add or Import.";
+            Msg_W  : constant Natural := UI.UI_Text_Width (Msg);
+            Msg_X  : constant Natural := View_R.x + (if View_R.w > Msg_W then (View_R.w - Msg_W) / 2 else 6);
+         begin
+            if View_R.h >= 62 then
+               Icons.Draw_Icon (C, (Icon_X, Icon_Y, 32, 32), V.Hero_Icons (Hero_Radio));
+               UI.Draw_UI_Text_Transparent
+                 (UI.With_Clip (C, View_R), Msg_X, Icon_Y + 38, Msg, Colors.muted);
+            else
+               UI.Draw_UI_Text_Transparent
+                 (UI.With_Clip (C, View_R), View_R.x + 8, View_R.y + 8, Msg, Colors.muted);
+            end if;
+         end;
+         return;
+      end if;
+
+      for Row_Off in 0 .. Natural'Max (1, Vis_N) - 1 loop
+         declare
+            I : constant Positive := V.Station_Top + Row_Off + 1;
+         begin
+            exit when I > V.Model.Station_Count;
+            exit when Row_Off * Row_H + Row_H > View_R.h;
+            declare
+               S     : MM.Radio_Station renames V.Model.Stations (I);
+               RB    : constant UI.Rect := (View_R.x, View_R.y + Row_Off * Row_H, View_R.w, Row_H);
+               Sel   : constant Boolean := (I = V.Model.Active_Station and then V.Model.ICY_Connected);
+               Hot   : constant Boolean :=
+                 not Popup_Open and then UI_St.pointer.enabled
+                 and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, RB);
+               Fmt_S : constant String :=
+                 (if S.Format = AC.Fmt_FLAC then "FLAC"
+                  else Trim_Nat (S.Bitrate_Kbps) & "k " & AC.Format_Tag (S.Format));
+               Fmt_W : constant Natural := UI.UI_Text_Width (Fmt_S);
+               Name_W : constant Natural :=
+                 (if RB.w > Fmt_W + 38 then RB.w - Fmt_W - 38 else 40);
+               TY    : constant Natural :=
+                 RB.y + (if RB.h > UI.UI_Text_Height then (RB.h - UI.UI_Text_Height) / 2 else 0);
+            begin
+               if Hot then
+                  V.Hovered_Sta := I;
+               end if;
+               if Sel then
+                  UI.Fill_Rect (C, RB, Colors.selection);
+               elsif Hot then
+                  UI.Fill_Rect (C, RB, Colors.panel);
+               end if;
+
+               --  Cached 16px CuBit Isometric radio icon
+               Icons.Draw_Icon
+                 (C, (RB.x + 6, RB.y + (Row_H - 16) / 2, 16, 16), V.Small_Icons (Icon_Radio));
+
+               --  Station name (clipped cleanly; zero truncation audit noise)
+               if Sel then
+                  UI.Draw_Emphasis_Text_Transparent
+                    (UI.With_Clip (C, (RB.x + 26, RB.y, Name_W, RB.h)),
+                     RB.x + 26, TY, AC.Image (S.Name), Colors.selectionText);
+               else
+                  UI.Draw_UI_Text_Transparent
+                    (UI.With_Clip (C, (RB.x + 26, RB.y, Name_W, RB.h)),
+                     RB.x + 26, TY, AC.Image (S.Name), Colors.text);
+               end if;
+
+               --  Calm right-aligned codec text (NO badge pills on static formats!)
+               UI.Draw_UI_Text_Transparent
+                 (UI.With_Clip (C, RB),
+                  RB.x + UI.Sub_Clamp (RB.w, Fmt_W + 8), TY, Fmt_S,
+                  (if Sel then Colors.selectionText else Colors.muted));
+
+               if not Popup_Open and then Hot and then UI_St.pointer.pressed then
+                  MM.Tune_Station (V.Model, I);
+                  Clear_Stream_Error (V);
+                  Set_Status (V, "Tuning " & AC.Image (S.Name) & "...");
+                  Action := Action_Now_Playing_Changed;
+               end if;
+            end;
+         end;
+      end loop;
+   end Draw_Stations_Block;
+
+   ----------------------------------------------------------------------------
+   --  Custom Block 4: Sunken Playlist Table with Scrollbar & Empty State
+   ----------------------------------------------------------------------------
+   procedure Draw_Playlist_Block
+     (V          : in out View_State;
+      C          : UI.Canvas;
+      UI_St      : in out State.UI_State;
+      Map        : in out Ctrls.Control_Map;
+      TR         : UI.Rect;
+      Damage     : UI.Rect;
+      Colors     : UI.Theme;
+      Popup_Open : Boolean;
+      Action     : in out Host_Action)
+   is
+      HeaderH : constant Positive := Metrics.Compact_Row_Height;
+      Row_H   : constant Positive := Metrics.Compact_Row_Height;
+      H_Rect  : constant UI.Rect := (TR.x + 1, TR.y + 1, UI.Sub_Clamp (TR.w, 2), Natural'Min (HeaderH, UI.Sub_Clamp (TR.h, 2)));
+      R_Area  : constant UI.Rect :=
+        (TR.x + 1, TR.y + 1 + H_Rect.h,
+         UI.Sub_Clamp (TR.w, 2),
+         (if TR.h > H_Rect.h + 2 then TR.h - H_Rect.h - 2 else 0));
+      Vis_N   : constant Natural := R_Area.h / Row_H;
+      Need_SB : constant Boolean := V.Model.Visible_Count > Vis_N and then Vis_N > 0 and then R_Area.w > 24;
+      R_View  : constant UI.Rect :=
+        (R_Area.x, R_Area.y,
+         (if Need_SB then R_Area.w - 15 else R_Area.w),
+         R_Area.h);
+      SB_R    : constant UI.Rect :=
+        (if Need_SB then (R_Area.x + R_Area.w - 14, R_Area.y, 14, R_Area.h) else (0, 0, 0, 0));
+      Max_Top : constant Natural :=
+        (if V.Model.Visible_Count > Vis_N then V.Model.Visible_Count - Vis_N else 0);
+      Right_F : constant Tables.Column_Flags := [4 => True, others => False];
+      Hover_S : Boolean := False;
+      SB_Res  : UI.Widget_Result;
+      pragma Warnings (Off, SB_Res);
+
+      function Col_Title (Col : Tables.Column_Index) return String is
+        (case Col is
+            when 1 => "#",
+            when 2 => "Track & Artist",
+            when 3 => "Format",
+            when others => "Time");
+      procedure Draw_Hdr is new Tables.Columns_Header (Col_Title);
+   begin
+      V.Playlist_Rect := R_Area;
+      if UI.Is_Empty (TR) then
+         return;
+      end if;
+
+      if V.Playlist_Top > Max_Top then
+         V.Playlist_Top := Max_Top;
+      end if;
+
+      UI.Draw_Sunken_Box (C, TR, Colors.field, Colors);
+      Draw_Hdr (C, UI_St, Map, ID_PL_COLS, H_Rect, Damage, Colors,
+                V.PL_Cols, Right_Aligned => Right_F);
+
+      if Need_SB then
+         Widgets.Vertical_Scrollbar
+           (C, UI_St, Map, ID_PL_SCROLL, SB_R, Damage, Colors,
+            0, V.Model.Visible_Count - 1, V.Playlist_Top, SB_Res,
+            pageSize => Positive'Max (1, Vis_N), wheelArea => R_Area);
+         if V.Playlist_Top > Max_Top then
+            V.Playlist_Top := Max_Top;
+         end if;
+      end if;
+
+      Ctrls.Add_Surface (Map, ID_PL_SURF, R_View);
+
+      if V.Model.Visible_Count = 0 then
+         declare
+            Icon_X : constant Natural := R_View.x + (if R_View.w > 32 then (R_View.w - 32) / 2 else 0);
+            Icon_Y : constant Natural := R_View.y + 18;
+            Msg    : constant String :=
+              (if Filter_Edits.Content (V.Filter_Edit)'Length > 0
+               then "No tracks match the current filter."
+               else "Playlist is empty. Tune a radio station or open local tracks.");
+            Msg_W  : constant Natural := UI.UI_Text_Width (Msg);
+            Msg_X  : constant Natural := R_View.x + (if R_View.w > Msg_W then (R_View.w - Msg_W) / 2 else 8);
+         begin
+            if R_View.h >= 72 then
+               Icons.Draw_Icon (C, (Icon_X, Icon_Y, 32, 32), V.Hero_Icons (Hero_Music));
+               UI.Draw_UI_Text_Transparent
+                 (UI.With_Clip (C, R_View), Msg_X, Icon_Y + 40, Msg, Colors.muted);
+            else
+               UI.Draw_UI_Text_Transparent
+                 (UI.With_Clip (C, R_View), R_View.x + 8, R_View.y + 8, Msg, Colors.muted);
+            end if;
+         end;
+         return;
+      end if;
+
+      Hover_S := not Popup_Open and then UI_St.pointer.enabled
+                 and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, R_View);
+      V.Hovered_Row := 0;
+      if Hover_S and then R_View.h > 0 and then UI_St.pointer.y >= R_View.y then
+         declare
+            Idx : constant Natural := V.Playlist_Top + ((UI_St.pointer.y - R_View.y) / Row_H) + 1;
+         begin
+            if Idx >= 1 and then Idx <= V.Model.Visible_Count then
+               V.Hovered_Row := Idx;
+               if not Popup_Open and then UI_St.pointer.pressed then
+                  MM.Select_Track (V.Model, V.Model.Visible (Idx), Auto_Play => True);
+                  Clear_Status (V);
+                  Clear_Stream_Error (V);
+                  Action := Action_Now_Playing_Changed;
+               end if;
+            end if;
+         end;
+      end if;
+
+      for Row_Off in 0 .. Natural'Max (1, Vis_N) - 1 loop
+         declare
+            V_I : constant Positive := V.Playlist_Top + Row_Off + 1;
+         begin
+            exit when V_I > V.Model.Visible_Count;
+            exit when Row_Off * Row_H + Row_H > R_View.h;
+            declare
+               T_Idx : constant Positive := V.Model.Visible (V_I);
+               T     : MM.Track_Entry renames V.Model.Tracks (T_Idx);
+               RBox  : constant UI.Rect := (R_View.x, R_View.y + Row_Off * Row_H, R_View.w, Row_H);
+               Sel   : constant Boolean := (T_Idx = V.Model.Active_Track);
+               Num_S : constant String := (if V_I < 10 then "0" else "") & Trim_Nat (V_I);
+
+               function Cell (Col : Tables.Column_Index) return String is
+                 (case Col is
+                     when 1 => Num_S,
+                     when 2 => AC.Image (T.Artist) & " - " & AC.Image (T.Title),
+                     when 3 => AC.Format_Tag (T.Format),
+                     when others => (if T.Is_Stream then "Live" else MM.Format_MMSS (T.Duration_Sec)));
+
+               function Ink (Col : Tables.Column_Index; Default : UI.Color) return UI.Color is
+                 (if Sel then Default
+                  elsif Col = 1 or else Col = 3 then Colors.muted
+                  elsif Col = 4 and then T.Is_Stream then Colors.accent
+                  else Default);
+
+               procedure Draw_Row is new Tables.Draw_Columns_Row (Cell, Ink);
+            begin
+               Draw_Row (UI.With_Clip (C, R_View), RBox, Colors, V.PL_Cols,
+                         Sel, V_I = V.Hovered_Row, Right_Aligned => Right_F);
+            end;
+         end;
+      end loop;
+   end Draw_Playlist_Block;
+
+   ----------------------------------------------------------------------------
+   --  Main Render (CuBit.UI.Boxes + CuBit.UI.Boxes.Render)
    ----------------------------------------------------------------------------
    procedure Render
-     (V      : in out View_State;
+     (V      : aliased in out View_State;
       C      : CuBit.UI.Canvas;
       UI_St  : in out CuBit.UI.State.UI_State;
       Map    : in out CuBit.UI.Controls.Control_Map;
@@ -560,1013 +1202,845 @@ package body Music_View is
       Colors : CuBit.UI.Theme;
       Action : out Host_Action)
    is
-      Pad      : constant Natural := Metrics.Space_M;
-      Status_H : constant Natural := 24;
-      Status_R : constant UI.Rect :=
-        (Full.x,
-         (if Full.h > Status_H then Full.y + Full.h - Status_H else Full.y),
-         Full.w,
-         Natural'Min (Status_H, Full.h));
-      Menu_Rect : constant UI.Rect := (Full.x, Full.y, Full.w, Natural'Min (MENU_HEIGHT, Full.h));
-      Work_R   : constant UI.Rect :=
-        (Full.x + Pad, Full.y + Menu_Rect.h + Metrics.Space_S,
-         (if Full.w > 2 * Pad then Full.w - 2 * Pad else 0),
-         (if Full.h > Status_H + Menu_Rect.h + 2 * Metrics.Space_S
-          then Full.h - Status_H - Menu_Rect.h - 2 * Metrics.Space_S else 0));
-      Root_V   : Stacks.VStack := Stacks.Make_VStack (Stacks.To_Box (Work_R), Gap => Metrics.Space_M);
-      Menu_Def : constant Menus.Model := Build_Menu_Model (V);
-
-      Deck_Box  : Stacks.Box;
-      Lower_Box : Stacks.Box;
-      Deck_In   : UI.Rect;
-      Left_Pane, Right_Pane : UI.Rect;
-
-      Preset_R   : UI.Rect := (0, 0, 0, 0);
+      Menu_Rect  : constant UI.Rect := (Full.x, Full.y, Full.w, Natural'Min (MENU_HEIGHT, Full.h));
+      Shell_Rect : constant UI.Rect :=
+        (Full.x, Full.y + Menu_Rect.h, Full.w, UI.Sub_Clamp (Full.h, Menu_Rect.h));
+      Menu_Def   : constant Menus.Model := Build_Menu_Model (V);
       P_Def      : constant Combo.Model := Preset_Model;
+      Has_T      : constant Boolean := MM.Has_Active (V.Model);
+      Elap_S     : constant Natural := V.Model.Position_Ms / 1000;
+      Dur_S      : constant Natural :=
+        (if Has_T then V.Model.Tracks (V.Model.Active_Track).Duration_Sec else 0);
+      Is_Live    : constant Boolean :=
+        Has_T and then V.Model.Tracks (V.Model.Active_Track).Is_Stream;
+      Is_Mini    : constant Boolean := not V.Model.Show_EQ and then not V.Model.Show_Playlist;
+      Buffering  : constant Boolean :=
+        Is_Live and then V.Model.Status = MM.State_Playing and then not V.Model.Stream_Live;
+      Help_Open  : constant Boolean := MD.Is_Open (V.Help_Dialog);
       Popup_Open : constant Boolean :=
-        V.Add_Open or else Combo.Is_Open (V.Preset_Combo) or else Menus.Is_Open (V.Menu_State);
-      Btn_R      : UI.Widget_Result;
+        V.Add_Open or else Help_Open
+        or else Combo.Is_Open (V.Preset_Combo)
+        or else Menus.Is_Open (V.Menu_State);
+      Max_S      : constant Natural := (if Dur_S > 0 then Dur_S else 100);
+      Cur_S      : constant Natural := (if Is_Live then 100 else Natural'Min (Max_S, Elap_S));
+      Vol_V      : constant Natural := (if V.Model.Muted then 0 else V.Model.Volume_Pct);
+      Bal_V      : constant Natural := V.Model.Balance;
+      Bal_Str    : constant String :=
+        (if Bal_V < 45 then "L" elsif Bal_V > 55 then "R" else "C");
+      Vol_Str    : constant String :=
+        (if V.Model.Muted then "Mute" else Trim_Nat (Vol_V) & "%");
+      Shuf_W     : constant Natural := Widgets.Toggle_Button_Width ("Shuf");
+      Rep_W      : constant Natural := Widgets.Toggle_Button_Width ("Rep");
+      PL_Title   : constant String :=
+        "Playlist - " & Trim_Nat (V.Model.Visible_Count) & " tracks ("
+        & MM.Format_MMSS (MM.Total_Playlist_Sec (V.Model)) & ")";
+      Show_Lower : constant Boolean :=
+        (V.Model.Show_EQ or else V.Model.Show_Playlist) and then Shell_Rect.h >= 340;
+      F_Str      : constant String := Filter_Edits.Content (V.Filter_Edit);
+      Ignored    : Boolean;
    begin
       Action := Action_None;
+      Ensure_Icons_Loaded (V);
+      TT.Clear (V.Tips);
       UI.Fill_Rect (C, Full, Colors.face);
 
-      -------------------------------------------------------------------------
-      --  1. TOP DECK: Classic WinAmp Main Player Rack
-      -------------------------------------------------------------------------
-      Stacks.Take_Top (Root_V, 206, Deck_Box);
-      Widgets.Group_Box
-        (C, Stacks.To_Rect (Deck_Box), Colors, "CuBit Amp Deck", Deck_In, padding => 10);
-      declare
-         DV     : Stacks.VStack := Stacks.Make_VStack (Stacks.To_Box (Deck_In), Gap => 8);
-         LCD_B  : Stacks.Box;
-         Seek_B : Stacks.Box;
-         Ctrl_B : Stacks.Box;
-         Has_T  : constant Boolean := MM.Has_Active (V.Model);
-         Elap_S : constant Natural := V.Model.Position_Ms / 1000;
-         Dur_S  : constant Natural :=
-           (if Has_T then V.Model.Tracks (V.Model.Active_Track).Duration_Sec else 0);
-         Is_Live : constant Boolean :=
-           (Has_T and then V.Model.Tracks (V.Model.Active_Track).Is_Stream);
-      begin
-         --  1A. LCD Display + 3D Album Art Cover
-         Stacks.Take_Top (DV, 96, LCD_B);
-         declare
-            Row_R : constant UI.Rect := Stacks.To_Rect (LCD_B);
-            Art_S : constant Natural := 94;
-            LCD_R : constant UI.Rect :=
-              (Row_R.x, Row_R.y,
-               (if Row_R.w > Art_S + 10 then Row_R.w - Art_S - 10 else Row_R.w),
-               Row_R.h);
-            Art_R : constant UI.Rect :=
-              (LCD_R.x + LCD_R.w + 10, Row_R.y + 1, Art_S, Art_S);
-         begin
-            --  Recessed dark-slate phosphor LCD bezel
-            UI.Fill_Rect (C, LCD_R, UI.Color (16#FF12_1920#));
-            UI.Stroke_Rect (C, LCD_R, Colors.edge, Colors.highlight);
-            UI.Stroke_Rect (C, (LCD_R.x + 1, LCD_R.y + 1, UI.Sub_Clamp (LCD_R.w, 2), UI.Sub_Clamp (LCD_R.h, 2)),
-                            UI.Color (16#FF0A_0F14#), UI.Color (16#FF2A_3946#));
+      if not V.Split_Sized and then Shell_Rect.w > 600 then
+         V.Split_Pos := (Shell_Rect.w * 42) / 100;
+         V.Split_Sized := True;
+      end if;
 
-            --  7-segment glowing elapsed timer on top-left of LCD
-            Draw_LCD_Time (C, LCD_R.x + 14, LCD_R.y + 10, MM.Format_MMSS (Elap_S));
+      -------------------------------------------------------------------------
+      --  1. Build Canonical CuBit.UI.Boxes Layout Tree
+      -------------------------------------------------------------------------
+      B.Clear (V.Layout);
+      B.Begin_App_Shell
+        (V.Layout,
+         Margin  => (if Is_Mini then Metrics.Space_S else Metrics.Space_M),
+         Spacing => Metrics.Space_S);
 
-            --  Live 16-band LED Spectrum Analyzer directly below timer
-            declare
-               Spec_X : constant Natural := LCD_R.x + 14;
-               Spec_Y : constant Natural := LCD_R.y + 48;
-               Spec_H : constant Natural := 38;
-               Bar_W  : constant Natural := 8;
-               Bar_G  : constant Natural := 3;
-               Seg_H  : constant Natural := 3;
-               Seg_G  : constant Natural := 1;
-               Step_Y : constant Natural := Seg_H + Seg_G;
-               Max_Segs : constant Natural := Spec_H / Step_Y;
-            begin
-               for B in AC.Spec_Band_Index loop
-                  declare
-                     BX   : constant Natural := Spec_X + (B - 1) * (Bar_W + Bar_G);
-                     Lvl  : constant Natural := V.Model.Spectrum.Bars (B);
-                     Pk   : constant Natural := V.Model.Spectrum.Peaks (B);
-                     LitN : constant Natural := (Lvl * Max_Segs + 50) / 100;
-                     Pk_S : constant Natural := (Pk * Max_Segs + 50) / 100;
-                  begin
-                     for S in 1 .. Max_Segs loop
-                        declare
-                           SY : constant Natural := Spec_Y + Spec_H - S * Step_Y;
-                           Col : UI.Color;
-                        begin
-                           if S <= LitN then
-                              if S >= Max_Segs - 1 then
-                                 Col := UI.Color (16#FFEF_4444#); -- coral peak
-                              elsif S >= Max_Segs - 4 then
-                                 Col := UI.Color (16#FFF5_9E0B#); -- warm amber
-                              else
-                                 Col := UI.Color (16#FF3D_D68C#); -- phosphor mint
-                              end if;
-                           elsif S = Pk_S and then Pk > 4 then
-                              Col := UI.Color (16#FFD6_F8E2#); -- peak-hold cap
-                           else
-                              Col := UI.Color (16#FF1A_252E#); -- dim unlit LED
+         --  1A. Now Playing / Transport Deck
+         B.Begin_Section
+           (V.Layout, "Now Playing",
+            Padding       => Metrics.Space_S,
+            Spacing       => Metrics.Space_S,
+            Width_Growth  => B.Fill,
+            Height_Growth => B.From_Content);
+
+            --  LCD Display + 16-Band Spectrum + Cover Art Canvas
+            B.Add_Block
+              (V.Layout, ID_LCD_BLK,
+               B.Expand_Hint (Minimum => 300),
+               B.Fixed_Hint (92));
+
+            --  Seek Scrubber + Duration + Exception-Only Badges
+            B.Begin_Row
+              (V.Layout, Spacing => Metrics.Space_S, Align => B.Align_Center,
+               Width_Growth => B.Fill);
+               B.Add_Slider
+                 (V.Layout, Cur_S, 0, Max_S, B.Widget_Id (ID_SEEK_SLIDER),
+                  Enabled         => not Is_Live,
+                  Min_Width       => 140,
+                  Pref_Width      => 400,
+                  Fill            => True,
+                  Accessible_Name => "Playback position");
+               B.Add_Label
+                 (V.Layout,
+                  (if Is_Live then "Live" else MM.Format_MMSS (Dur_S)),
+                  (if Is_Live then B.Heading_Text else B.Muted_Text));
+               if V.Model.Muted then
+                  B.Add_Badge (V.Layout, "Muted", B.Badge_Danger);
+               end if;
+               if Buffering then
+                  B.Add_Badge (V.Layout, "Buffering", B.Badge_Danger);
+               end if;
+               if V.Stream_Error_Len > 0 then
+                  B.Add_Badge (V.Layout, "Stream Error", B.Badge_Danger);
+               end if;
+            B.End_Box (V.Layout);
+
+            --  Transport, Mode Toggles & Volume/Balance Flow Row (wraps cleanly on narrow widths)
+            B.Begin_Flow_Row
+              (V.Layout,
+               Spacing      => Metrics.Space_S,
+               Row_Spacing  => Metrics.Space_XS,
+               Align        => B.Align_Center,
+               Width_Growth => B.Fill);
+
+               --  Transport button cluster (3D beveled cached CVIF stock icon buttons)
+               B.Begin_Row (V.Layout, Spacing => Metrics.Space_XS, Align => B.Align_Center);
+                  BR.Add_Icon_Button
+                    (V.Layout, "", B.Widget_Id (ID_BTN_PREV),
+                     Icon_Slot       => Small_Slot (Icon_Media_Prev),
+                     Icon_Size       => 16,
+                     Accessible_Name => "Previous track");
+                  BR.Add_Icon_Button
+                    (V.Layout, "", B.Widget_Id (ID_BTN_PLAY),
+                     Icon_Slot       => Small_Slot
+                       (if V.Model.Status = MM.State_Playing
+                        then Icon_Media_Pause else Icon_Media_Play),
+                     Icon_Size       => 16,
+                     Selected        => V.Model.Status = MM.State_Playing,
+                     Accessible_Name => (if V.Model.Status = MM.State_Playing
+                                         then "Pause" else "Play"));
+                  BR.Add_Icon_Button
+                    (V.Layout, "", B.Widget_Id (ID_BTN_STOP),
+                     Icon_Slot       => Small_Slot (Icon_Media_Stop),
+                     Icon_Size       => 16,
+                     Accessible_Name => "Stop");
+                  BR.Add_Icon_Button
+                    (V.Layout, "", B.Widget_Id (ID_BTN_NEXT),
+                     Icon_Slot       => Small_Slot (Icon_Media_Next),
+                     Icon_Size       => 16,
+                     Accessible_Name => "Next track");
+               B.End_Box (V.Layout);
+
+               --  Mode toggles: Shuf, Rep (Toggle_Button), EQ, PL, Radio (CuBit Isometric Icon_Buttons), Mini
+               B.Begin_Row (V.Layout, Spacing => Metrics.Space_XS, Align => B.Align_Center);
+                  B.Add_Block (V.Layout, B.Widget_Id (ID_BTN_SHUFFLE), B.Fixed_Hint (Shuf_W), B.Fixed_Hint (Metrics.Control_Height));
+                  B.Add_Block (V.Layout, B.Widget_Id (ID_BTN_REPEAT),  B.Fixed_Hint (Rep_W),  B.Fixed_Hint (Metrics.Control_Height));
+                  BR.Add_Icon_Button
+                    (V.Layout, "EQ", B.Widget_Id (ID_BTN_EQ_TOG),
+                     Icon_Slot       => Small_Slot (Icon_Mixer),
+                     Icon_Size       => 16,
+                     Selected        => V.Model.Show_EQ,
+                     Accessible_Name => "Toggle 10-Band Equalizer");
+                  BR.Add_Icon_Button
+                    (V.Layout, "PL", B.Widget_Id (ID_BTN_PL_TOG),
+                     Icon_Slot       => Small_Slot (Icon_Music),
+                     Icon_Size       => 16,
+                     Selected        => V.Model.Show_Playlist,
+                     Accessible_Name => "Toggle Playlist");
+                  BR.Add_Icon_Button
+                    (V.Layout, "Radio", B.Widget_Id (ID_BTN_RADIO),
+                     Icon_Slot       => Small_Slot (Icon_Radio),
+                     Icon_Size       => 16,
+                     Selected        => (V.Model.ICY_Connected and then Is_Live),
+                     Accessible_Name => "Show Internet Radio");
+                  B.Add_Block (V.Layout, B.Widget_Id (ID_BTN_MINI), B.Fixed_Hint (30), B.Fixed_Hint (Metrics.Control_Height));
+               B.End_Box (V.Layout);
+
+               --  Volume, Mute, Balance & Contextual Help
+               B.Begin_Row (V.Layout, Spacing => Metrics.Space_XS, Align => B.Align_Center);
+                  BR.Add_Icon_Button
+                    (V.Layout, "", B.Widget_Id (ID_BTN_MUTE),
+                     Icon_Slot       => (if V.Model.Muted
+                                         then Small_Slot (Icon_Volume_Muted)
+                                         else Small_Slot (Icon_Volume)),
+                     Icon_Size       => 16,
+                     Tone            => (if V.Model.Muted then B.Button_Normal else B.Button_Quiet),
+                     Accessible_Name => (if V.Model.Muted then "Unmute audio" else "Mute audio"));
+                  B.Add_Slider
+                    (V.Layout, Vol_V, 0, 100, B.Widget_Id (ID_VOL_SLIDER),
+                     Min_Width       => 64,
+                     Pref_Width      => 84,
+                     Accessible_Name => "Volume");
+                  B.Add_Label (V.Layout, Vol_Str, B.Body_Text);
+                  B.Add_Gap (V.Layout, Metrics.Space_XS);
+                  B.Add_Slider
+                    (V.Layout, Bal_V, 0, 100, B.Widget_Id (ID_BAL_SLIDER),
+                     Min_Width       => 44,
+                     Pref_Width      => 54,
+                     Accessible_Name => "Stereo balance");
+                  B.Add_Label (V.Layout, Bal_Str, B.Muted_Text);
+                  B.Add_Context_Help
+                    (V.Layout, B.Widget_Id (ID_HELP_AUDIO),
+                     Title => "Audio Pipeline & Mixer",
+                     Text  => "Lossless 48 kHz stereo playback routed to mixer.svc." & ASCII.LF
+                              & "Local FLAC, MP3, Ogg Vorbis, and WAV files plus HTTPS Internet Radio "
+                              & "streams pass through the 10-band graphic equalizer before mixing. "
+                              & "Use Space to play/pause, M to mute, and W for Mini Player mode.");
+               B.End_Box (V.Layout);
+            B.End_Box (V.Layout);
+         B.End_Box (V.Layout);
+
+         --  1B. Lower Workspace: Resizable Split (EQ + Sources | Playlist) or Single Pane
+         if Show_Lower then
+            if V.Model.Show_EQ and then V.Model.Show_Playlist then
+               B.Begin_Split
+                 (V.Layout, B.Widget_Id (ID_SPLIT_LOWER),
+                  Position     => V.Split_Pos,
+                  Vertical     => True,
+                  Min_First    => 330,
+                  Min_Second   => 340,
+                  Divider_Size => 7);
+            end if;
+
+            if V.Model.Show_EQ then
+               B.Begin_Scroll
+                 (V.Layout, ID_LEFT_SCROLL,
+                  Scroll_Y      => V.Left_Scroll_Y,
+                  Min_Height    => 160,
+                  Padding       => 0,
+                  Spacing       => Metrics.Space_S,
+                  Sunken        => False,
+                  Width_Growth  => B.Fill,
+                  Height_Growth => B.Fill);
+
+                  --  10-Band Graphic Equalizer Section
+                  B.Begin_Section
+                    (V.Layout, "10-Band Equalizer",
+                     Padding       => Metrics.Space_S,
+                     Spacing       => Metrics.Space_S,
+                     Width_Growth  => B.Fill,
+                     Height_Growth => B.From_Content);
+                     B.Begin_Flow_Row
+                       (V.Layout,
+                        Spacing      => Metrics.Space_XS,
+                        Row_Spacing  => Metrics.Space_XS,
+                        Align        => B.Align_Center,
+                        Width_Growth => B.Fill);
+                        B.Add_Checkbox (V.Layout, "On",   V.Model.EQ.Enabled, B.Widget_Id (ID_EQ_ON));
+                        B.Add_Checkbox (V.Layout, "Auto", V.Model.EQ_Auto,    B.Widget_Id (ID_EQ_AUTO));
+                        B.Add_Block
+                          (V.Layout, ID_EQ_PRESET_BLK,
+                           B.Fixed_Hint (108),
+                           B.Fixed_Hint (Metrics.Control_Height));
+                        BR.Add_Icon_Button
+                          (V.Layout, "Reset", B.Widget_Id (ID_EQ_RESET),
+                           Icon_Slot => Small_Slot (Icon_Reset),
+                           Icon_Size => 16);
+                     B.End_Box (V.Layout);
+
+                     B.Add_Block
+                       (V.Layout, ID_EQ_WELL_BLK,
+                        B.Expand_Hint (Minimum => 270),
+                        B.Fixed_Hint (134));
+                  B.End_Box (V.Layout);
+
+                  --  Sources & Internet Radio Section
+                  B.Begin_Section
+                    (V.Layout, "Sources & Internet Radio",
+                     Padding       => Metrics.Space_S,
+                     Spacing       => Metrics.Space_S,
+                     Width_Growth  => B.Fill,
+                     Height_Growth => B.Fill);
+
+                     B.Begin_Row (V.Layout, Spacing => Metrics.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+                        B.Add_Segmented
+                          (V.Layout, "Local Library|Internet Radio",
+                           MM.Source_Tab'Pos (V.Model.Active_Tab),
+                           B.Widget_Id (ID_SRC_SEG_BASE));
+                        B.Add_Glue (V.Layout);
+                        B.Add_Context_Help
+                          (V.Layout, B.Widget_Id (ID_HELP_LIBRARY),
+                           Title => "Sources & Internet Radio",
+                           Text  => "Play local tracks from @home/Music/ or HTTPS radio streams." & ASCII.LF
+                                    & "Supports lossless FLAC, MP3, Ogg Vorbis, and WAV files, plus "
+                                    & "HTTPS Ogg-FLAC and MP3/ICY streams saved in Config. Click any "
+                                    & "station to tune immediately or import .ccl/.m3u/.pls lists.");
+                     B.End_Box (V.Layout);
+
+                     if V.Model.Active_Tab = MM.Tab_Internet_Radio then
+                        B.Add_Block
+                          (V.Layout, ID_SRC_LIST_BLK,
+                           B.Expand_Hint (Minimum => 220),
+                           B.Expand_Hint (Minimum => 104),
+                           Scrolls => True);
+
+                        B.Begin_Flow_Row
+                          (V.Layout,
+                           Spacing      => Metrics.Space_XS,
+                           Row_Spacing  => Metrics.Space_XS,
+                           Align        => B.Align_Center,
+                           Width_Growth => B.Fill);
+                           B.Add_Button (V.Layout, "Add", B.Widget_Id (ID_BTN_STA_ADD));
+                           BR.Add_Icon_Button
+                             (V.Layout, "Import", B.Widget_Id (ID_BTN_STA_IMP),
+                              Icon_Slot => Small_Slot (Icon_Files),
+                              Icon_Size => 16);
+                           if V.Model.Active_Station in 1 .. V.Model.Station_Count then
+                              B.Add_Button
+                                (V.Layout, "Remove", B.Widget_Id (ID_BTN_STA_DEL),
+                                 Tone => B.Button_Danger);
                            end if;
-                           UI.Fill_Rect (C, (BX, SY, Bar_W, Seg_H), Col);
-                        end;
-                     end loop;
+                           BR.Add_Icon_Button
+                             (V.Layout, "Reset", B.Widget_Id (ID_BTN_STA_RST),
+                              Icon_Slot => Small_Slot (Icon_Reset),
+                              Icon_Size => 16);
+                        B.End_Box (V.Layout);
+                     else
+                        B.Begin_Panel
+                          (V.Layout, Sunken => True,
+                           Padding => Metrics.Space_S,
+                           Spacing => Metrics.Space_S,
+                           Width_Growth => B.Fill,
+                           Height_Growth => B.Fill);
+                           B.Begin_Row (V.Layout, Spacing => Metrics.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+                              B.Add_Icon (V.Layout, Hero_Slot (Hero_Files), Edge => 32);
+                              B.Begin_Column (V.Layout, Spacing => Metrics.Space_XS, Width_Growth => B.Fill);
+                                 B.Add_Label (V.Layout, "@home/Music/", B.Heading_Text);
+                                 B.Add_Label (V.Layout, "Local audio library", B.Muted_Text);
+                              B.End_Box (V.Layout);
+                           B.End_Box (V.Layout);
+                           B.Begin_Form (V.Layout, Row_Spacing => Metrics.Space_XS);
+                              B.Begin_Form_Row (V.Layout, "Codecs", Label_Style => B.Muted_Text);
+                                 B.Add_Label (V.Layout, "FLAC, MP3, Ogg Vorbis, WAV", B.Body_Text);
+                              B.End_Box (V.Layout);
+                              B.Begin_Form_Row (V.Layout, "Playlists", Label_Style => B.Muted_Text);
+                                 B.Add_Label (V.Layout, ".m3u and .pls", B.Body_Text);
+                              B.End_Box (V.Layout);
+                              B.Begin_Form_Row (V.Layout, "Output", Label_Style => B.Muted_Text);
+                                 B.Add_Label (V.Layout, "48 kHz Stereo (mixer.svc)", B.Body_Text);
+                              B.End_Box (V.Layout);
+                           B.End_Box (V.Layout);
+                        B.End_Box (V.Layout);
+                     end if;
+                  B.End_Box (V.Layout);
+               B.End_Box (V.Layout);
+            end if;
+
+            if V.Model.Show_Playlist then
+               B.Begin_Section
+                 (V.Layout, PL_Title,
+                  Padding       => Metrics.Space_S,
+                  Spacing       => Metrics.Space_S,
+                  Width_Growth  => B.Fill,
+                  Height_Growth => B.Fill);
+
+                  B.Begin_Row
+                    (V.Layout, Spacing => Metrics.Space_XS, Align => B.Align_Center,
+                     Width_Growth => B.Fill);
+                     B.Add_Block
+                       (V.Layout, B.Widget_Id (ID_FILTER_EDIT),
+                        B.Expand_Hint (Minimum => 120, Preferred => 240),
+                        B.Fixed_Hint (Metrics.Control_Height));
+                     B.Add_Button (V.Layout, "Clear", B.Widget_Id (ID_BTN_CLEAR));
+                     BR.Add_Icon_Button
+                       (V.Layout, "Save .m3u", B.Widget_Id (ID_BTN_M3U),
+                        Icon_Slot => Small_Slot (Icon_Save),
+                        Icon_Size => 16);
+                  B.End_Box (V.Layout);
+
+                  B.Add_Block
+                    (V.Layout, ID_PL_TBL_BLK,
+                     B.Expand_Hint (Minimum => 220),
+                     B.Expand_Hint (Minimum => 80),
+                     Scrolls => True);
+               B.End_Box (V.Layout);
+            end if;
+
+            if V.Model.Show_EQ and then V.Model.Show_Playlist then
+               B.End_Box (V.Layout);
+            end if;
+         else
+            B.Add_Glue (V.Layout);
+         end if;
+
+         --  1C. Quiet Status Bar
+         B.Add_Status_Bar (V.Layout, ID_STATUS_BAR);
+      B.End_Box (V.Layout);
+
+      B.Arrange (V.Layout, Shell_Rect);
+
+      -------------------------------------------------------------------------
+      --  2. Render Boxes Tree & Process Immediate-Mode Control Actions
+      -------------------------------------------------------------------------
+      declare
+         Extras : constant BR.Render_Extras :=
+           (Icons            => Lookup_Icon'Access,
+            Badges           => null,
+            Tips             => V.Tips'Unchecked_Access,
+            Dialog           => V.Help_Dialog'Unchecked_Access,
+            Help_Art         => V.Help_Art'Unchecked_Access,
+            Full_Bounds      => Full,
+            Activate_Help_ID => V.Activate_Help_ID);
+         Idle_St : State.UI_State;
+      begin
+         Current_View := V'Unchecked_Access;
+         if Popup_Open then
+            BR.Draw (C, Idle_St, Map, V.Layout, Colors, Damage, Retained_Input => False, Extras => Extras);
+         else
+            BR.Draw (C, UI_St, Map, V.Layout, Colors, Damage, Retained_Input => False, Extras => Extras);
+         end if;
+         Current_View := null;
+         V.Activate_Help_ID := Ctrls.NO_CONTROL;
+      end;
+
+      --  Sync left-pane scroll offset if active
+      if Show_Lower and then V.Model.Show_EQ then
+         V.Left_Scroll_Y := BR.Scroll_Value_Of (V.Layout, ID_LEFT_SCROLL);
+      end if;
+
+      --  Interactive split sash drag
+      if Show_Lower and then V.Model.Show_EQ and then V.Model.Show_Playlist and then not Popup_Open then
+         declare
+            Div : UI.Rect;
+            Origin, Pos, Min_P, Max_P : Natural;
+            Vert : Boolean;
+            Div_Res : UI.Widget_Result;
+            pragma Warnings (Off, Div_Res);
+         begin
+            B.Split_Info (V.Layout, B.Widget_Id (ID_SPLIT_LOWER), Div, Origin, Pos, Min_P, Max_P, Vert);
+            if not UI.Is_Empty (Div) and then Max_P > Min_P then
+               Div_Res := State.Button (UI_St, Div, State.Widget_ID (ID_SPLIT_LOWER));
+               if State.Is_Last_Widget_Captured (UI_St) then
+                  declare
+                     Raw : constant Natural :=
+                       (if UI_St.pointer.x > Origin then UI_St.pointer.x - Origin else 0);
+                  begin
+                     V.Split_Pos := Natural'Max (Min_P, Natural'Min (Max_P, Raw));
+                     V.Split_Sized := True;
                   end;
-               end loop;
-            end;
+               end if;
+            end if;
+         end;
+      end if;
 
-            --  Right side of LCD: Track Title ticker, codec stats & glowing status pills
+      --  Transport tooltips + seek, volume, balance, and Boxes button activations
+      TT.Set (V.Tips, ID_BTN_PREV, "Previous track", Hint => Chord_Z);
+      TT.Set
+        (V.Tips, ID_BTN_PLAY,
+         (if V.Model.Status = MM.State_Playing then "Pause" else "Play"),
+         Hint => Chord_Space);
+      TT.Set (V.Tips, ID_BTN_STOP, "Stop", Hint => Keys."+" (Keys.V));
+      TT.Set (V.Tips, ID_BTN_NEXT, "Next track", Hint => Chord_B);
+
+      if not Popup_Open then
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_PREV)) then
+            MM.Prev_Track (V.Model);
+            Clear_Status (V);
+            Clear_Stream_Error (V);
+            Action := Action_Now_Playing_Changed;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_PLAY)) then
+            MM.Toggle_Play (V.Model);
+            Clear_Status (V);
+            Action := Action_Now_Playing_Changed;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_STOP)) then
+            MM.Stop (V.Model);
+            Clear_Status (V);
+            Clear_Stream_Error (V);
+            Action := Action_Now_Playing_Changed;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_NEXT)) then
+            MM.Next_Track (V.Model);
+            Clear_Status (V);
+            Clear_Stream_Error (V);
+            Action := Action_Now_Playing_Changed;
+         end if;
+         if not Is_Live and then BR.Activated (V.Layout, B.Widget_Id (ID_SEEK_SLIDER)) then
+            MM.Seek_To_Sec (V.Model, BR.Value_Of (V.Layout, B.Widget_Id (ID_SEEK_SLIDER)));
+            Action := Action_Now_Playing_Changed;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_VOL_SLIDER)) then
             declare
-               Info_X : constant Natural := LCD_R.x + 204;
-               Room   : constant Natural :=
-                 (if LCD_R.x + LCD_R.w > Info_X + 14 then LCD_R.x + LCD_R.w - Info_X - 14 else 100);
-               Title_S : constant String :=
-                 (if Has_T
-                  then AC.Image (V.Model.Tracks (V.Model.Active_Track).Artist) & " - "
-                       & AC.Image (V.Model.Tracks (V.Model.Active_Track).Title)
-                  else "CuBit Amp Ready - Drop FLAC, MP3, OGG, WAV or Radio");
-               Meta_S  : constant String :=
-                 (if Has_T
-                  then "[" & AC.Format_Tag (V.Model.Tracks (V.Model.Active_Track).Format) & " "
-                       & Trim_Nat (V.Model.Tracks (V.Model.Active_Track).Bitrate_Kbps) & " kbps  |  "
-                       & Trim_Nat (V.Model.Tracks (V.Model.Active_Track).Sample_Rate / 1000) & "."
-                       & Trim_Nat ((V.Model.Tracks (V.Model.Active_Track).Sample_Rate mod 1000) / 100)
-                       & " kHz  |  Stereo]"
-                  else "[48.0 kHz  |  Stereo Ready]");
-               Pill_X : Natural := Info_X;
-               Pill_Y : constant Natural := LCD_R.y + 62;
-
-               procedure Draw_LCD_Pill (Lbl : String; Active : Boolean; Accent_Col : UI.Color) is
-                  PW : constant Natural := UI.UI_Text_Width (Lbl) + 12;
-                  PH : constant Natural := UI.UI_Text_Height + 4;
-               begin
-                  UI.Fill_Rect
-                    (C, (Pill_X, Pill_Y, PW, PH),
-                     (if Active then Accent_Col else UI.Color (16#FF1B_252F#)));
-                  UI.Stroke_Rect
-                    (C, (Pill_X, Pill_Y, PW, PH),
-                     UI.Color (16#FF2E_3F4E#), UI.Color (16#FF2E_3F4E#));
-                  UI.Draw_UI_Text_Transparent
-                    (C, Pill_X + 6, Pill_Y + 2, Lbl,
-                     (if Active then UI.Color (16#FFF4_FAF6#) else UI.Color (16#FF5F_7385#)));
-                  Pill_X := Pill_X + PW + 6;
-               end Draw_LCD_Pill;
+               New_Vol : constant Natural := BR.Value_Of (V.Layout, B.Widget_Id (ID_VOL_SLIDER));
             begin
-               UI.Draw_Emphasis_Text_Transparent
-                 (C, Info_X, LCD_R.y + 13, UI.Fit_UI_Text (Title_S, Room),
-                  UI.Color (16#FFD8_F8E4#));
-               UI.Draw_UI_Text_Transparent
-                 (C, Info_X, LCD_R.y + 36, UI.Fit_UI_Text (Meta_S, Room),
-                  UI.Color (16#FF7E_B8C6#));
-               Draw_LCD_Pill ((if V.Model.Status = MM.State_Playing then "PLAY"
-                               elsif V.Model.Status = MM.State_Paused then "PAUSE" else "STOP"),
-                              V.Model.Status = MM.State_Playing, UI.Color (16#FF1E_6B52#));
-               Draw_LCD_Pill ("STEREO", True, UI.Color (16#FF25_6E80#));
-               Draw_LCD_Pill ((if V.Model.EQ.Enabled then "EQ ON" else "EQ OFF"),
-                              V.Model.EQ.Enabled, UI.Color (16#FF25_6E80#));
-               Draw_LCD_Pill ("PL", V.Model.Show_Playlist, UI.Color (16#FF2D_4759#));
-               if Is_Live then
-                  if V.Model.Status = MM.State_Playing and then not V.Model.Stream_Live then
-                     Draw_LCD_Pill ("BUFFERING", True, UI.Color (16#FFD9_7706#));
-                  else
-                     Draw_LCD_Pill
-                       ("LIVE " & (if Has_T
-                                   then AC.Format_Tag (V.Model.Tracks (V.Model.Active_Track).Format)
-                                   else "STREAM"),
-                        True, UI.Color (16#FFB9_1C1C#));
-                  end if;
-               elsif not V.Model.Show_EQ and then not V.Model.Show_Playlist then
-                  Draw_LCD_Pill ("MINI", True, UI.Color (16#FF1E_6B52#));
+               V.Model.Volume_Pct := Natural'Min (100, New_Vol);
+               V.Model.Muted := (V.Model.Volume_Pct = 0);
+               Action := Action_Now_Playing_Changed;
+            end;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BAL_SLIDER)) then
+            V.Model.Balance := Natural'Min (100, BR.Value_Of (V.Layout, B.Widget_Id (ID_BAL_SLIDER)));
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_MUTE)) then
+            V.Model.Muted := not V.Model.Muted;
+            Action := Action_Now_Playing_Changed;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_EQ_TOG)) then
+            V.Model.Show_EQ := not V.Model.Show_EQ;
+            Action := Action_Layout_Changed;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_PL_TOG)) then
+            V.Model.Show_Playlist := not V.Model.Show_Playlist;
+            Action := Action_Layout_Changed;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_RADIO)) then
+            V.Model.Show_EQ := True;
+            V.Model.Active_Tab := MM.Tab_Internet_Radio;
+            Action := Action_Layout_Changed;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_EQ_ON)) then
+            V.Model.EQ.Enabled := not V.Model.EQ.Enabled;
+            Action := Action_Now_Playing_Changed;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_EQ_AUTO)) then
+            V.Model.EQ_Auto := not V.Model.EQ_Auto;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_EQ_RESET)) then
+            AC.Reset_EQ (V.Model.EQ);
+            Combo.Set_Selection (V.Preset_Combo, P_Def, 1);
+            Set_Status (V, "Equalizer reset to Flat");
+            Action := Action_Now_Playing_Changed;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_SRC_SEG_BASE)) then
+            declare
+               Sel : constant Natural := BR.Value_Of (V.Layout, B.Widget_Id (ID_SRC_SEG_BASE));
+            begin
+               if Sel <= 1 then
+                  V.Model.Active_Tab := MM.Source_Tab'Val (Sel);
                end if;
             end;
-
-            --  3D-framed album art cover on right
-            Draw_Cover_Art
-              (C, Art_R,
-               (if Has_T then V.Model.Tracks (V.Model.Active_Track).Cover_Style else 1),
-               (if Is_Live then "LIVE"
-                elsif Has_T then AC.Format_Tag (V.Model.Tracks (V.Model.Active_Track).Format)
-                else "AMP"),
-               Colors);
-         end;
-
-         --  1B. Full-width 3D Seek Scrubber Row
-         Stacks.Take_Top (DV, 22, Seek_B);
-         declare
-            SR   : constant UI.Rect := Stacks.To_Rect (Seek_B);
-            L_S  : constant String := MM.Format_MMSS (Elap_S);
-            R_S  : constant String := (if Is_Live then "LIVE" else MM.Format_MMSS (Dur_S));
-            TW   : constant Natural := 44;
-            BarR : constant UI.Rect :=
-              (SR.x + TW, SR.y + 2,
-               (if SR.w > 2 * TW then SR.w - 2 * TW else 20), 18);
-            Max_S : constant Natural := (if Dur_S > 0 then Dur_S else 100);
-            Cur_S : Natural := (if Is_Live then 100 else Natural'Min (Max_S, Elap_S));
-            Old_S : constant Natural := Cur_S;
-         begin
-            UI.Draw_UI_Text_Transparent (C, SR.x, SR.y + 3, L_S, Colors.text);
-            Widgets.Horizontal_Slider
-              (C, UI_St, Map, ID_SEEK_SLIDER, BarR, Damage, Colors, 0, Max_S, Cur_S, Btn_R);
-            if not Is_Live and then Cur_S /= Old_S then
-               MM.Seek_To_Sec (V.Model, Cur_S);
-               Action := Action_Now_Playing_Changed;
-            end if;
-            UI.Draw_UI_Text_Transparent
-              (C, SR.x + UI.Sub_Clamp (SR.w, UI.UI_Text_Width (R_S)), SR.y + 3, R_S,
-               (if Is_Live then Colors.danger else Colors.muted));
-         end;
-
-         --  1C. Classic WinAmp Transport & Volume/Balance Control Row
-         Stacks.Take_Top (DV, 28, Ctrl_B);
-         declare
-            CR   : constant UI.Rect := Stacks.To_Rect (Ctrl_B);
-            RowH : Stacks.HStack := Stacks.Make_HStack (Stacks.To_Box (CR), Gap => 6);
-            Slot : Stacks.Box;
-            Shuf_W : constant Natural := Widgets.Button_Width ("Shuf");
-            Rep_W  : constant Natural := Widgets.Button_Width ("Rep");
-            EQ_W   : constant Natural := Widgets.Button_Width ("EQ");
-            PL_W   : constant Natural := Widgets.Button_Width ("PL");
-            Rad_W  : constant Natural := Widgets.Button_Width ("Radio");
-            Is_Mini : constant Boolean := not V.Model.Show_EQ and then not V.Model.Show_Playlist;
-            Vol_V  : Natural := (if V.Model.Muted then 0 else V.Model.Volume_Pct);
-            Old_V  : constant Natural := Vol_V;
-            Bal_V  : Natural := V.Model.Balance;
-            Old_B  : constant Natural := Bal_V;
-         begin
-            --  Transport icon buttons: Prev |<, Play/Pause >/||, Stop [], Next >|
-            Stacks.Take_Left (RowH, 38, Slot);
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_STA_ADD)) then
+            Open_Add_Modal (V);
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_STA_IMP)) then
+            Action := Action_Import_Stations;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_STA_DEL))
+           and then V.Model.Active_Station in 1 .. V.Model.Station_Count
+         then
             declare
-               R : constant UI.Rect := Stacks.To_Rect (Slot);
+               Rem_OK : Boolean := False;
             begin
-               Widgets.Button (C, UI_St, Map, ID_BTN_PREV, R, Damage, Colors, "", Btn_R);
-               Draw_Transport_Glyph (C, R, Glyph_Prev, Colors.text);
+               MM.Remove_Station (V.Model, V.Model.Active_Station, Rem_OK);
+               if Rem_OK then
+                  Set_Status (V, "Removed station & updated Config");
+                  Action := Action_Stations_Changed;
+               end if;
             end;
-            if Btn_R.activated then
-               MM.Prev_Track (V.Model);
-               Refresh_Default_Status (V);
-               Action := Action_Now_Playing_Changed;
-            end if;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_STA_RST)) then
+            Action := Action_Reset_Stations;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_M3U)) then
+            Action := Action_Export_M3U;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_CLEAR)) then
+            MM.Clear_Playlist (V.Model);
+            Set_Status (V, "Playlist cleared");
+            Action := Action_Now_Playing_Changed;
+         end if;
+      end if;
 
-            Stacks.Take_Left (RowH, 46, Slot);
-            declare
-               R : constant UI.Rect := Stacks.To_Rect (Slot);
-               Playing : constant Boolean := V.Model.Status = MM.State_Playing;
-            begin
-               Widgets.Button (C, UI_St, Map, ID_BTN_PLAY, R, Damage, Colors, "", Btn_R);
-               Draw_Transport_Glyph
-                 (C, R, (if Playing then Glyph_Pause else Glyph_Play),
-                  (if Playing then Colors.accent else UI.Color (16#FF16_7968#)));
-            end;
-            if Btn_R.activated then
-               MM.Toggle_Play (V.Model);
-               Refresh_Default_Status (V);
-               Action := Action_Now_Playing_Changed;
-            end if;
+      -------------------------------------------------------------------------
+      --  3. Draw Custom Blocks (LCD Deck, Transport/Toggle Buttons, EQ, Lists)
+      -------------------------------------------------------------------------
+      Draw_LCD_Deck_Block (V, C, B.Bounds (V.Layout, ID_LCD_BLK), Colors);
 
-            Stacks.Take_Left (RowH, 38, Slot);
-            declare
-               R : constant UI.Rect := Stacks.To_Rect (Slot);
-            begin
-               Widgets.Button (C, UI_St, Map, ID_BTN_STOP, R, Damage, Colors, "", Btn_R);
-               Draw_Transport_Glyph (C, R, Glyph_Stop, Colors.text);
-            end;
-            if Btn_R.activated then
-               MM.Stop (V.Model);
-               Refresh_Default_Status (V);
-               Action := Action_Now_Playing_Changed;
-            end if;
-
-            Stacks.Take_Left (RowH, 38, Slot);
-            declare
-               R : constant UI.Rect := Stacks.To_Rect (Slot);
-            begin
-               Widgets.Button (C, UI_St, Map, ID_BTN_NEXT, R, Damage, Colors, "", Btn_R);
-               Draw_Transport_Glyph (C, R, Glyph_Next, Colors.text);
-            end;
-            if Btn_R.activated then
-               MM.Next_Track (V.Model);
-               Refresh_Default_Status (V);
-               Action := Action_Now_Playing_Changed;
-            end if;
-
-            Stacks.Take_Left (RowH, 10, Slot); -- subtle visual divider space
-
-            --  WinAmp Mode Toggles: Shuf, Rep, EQ, PL, Radio, Mini (keycaps in status line)
-            Stacks.Take_Left (RowH, Stacks.Layout_Coord (Shuf_W), Slot);
-            declare
-               R : constant UI.Rect := Stacks.To_Rect (Slot);
-            begin
-               Widgets.Button (C, UI_St, Map, ID_BTN_SHUFFLE, R, Damage, Colors,
-                               "Shuf", Btn_R);
-               Draw_Toggle_LED (C, R, V.Model.Shuffle);
-            end;
+      --  Shuf/Rep Toggle_Buttons + Mini collapse/expand button
+      declare
+         Idle_St : State.UI_State;
+         Act_Btn : Boolean := False;
+         Btn_R   : UI.Widget_Result;
+      begin
+         if Popup_Open then
+            Widgets.Toggle_Button
+              (C, Idle_St, Map, ID_BTN_SHUFFLE, B.Bounds (V.Layout, B.Widget_Id (ID_BTN_SHUFFLE)),
+               Damage, Colors, "Shuf", V.Model.Shuffle, Btn_R);
+            Widgets.Toggle_Button
+              (C, Idle_St, Map, ID_BTN_REPEAT, B.Bounds (V.Layout, B.Widget_Id (ID_BTN_REPEAT)),
+               Damage, Colors, "Rep", V.Model.Repeat, Btn_R);
+            Draw_Glyph_Button (C, Idle_St, Map, V.Tips, ID_BTN_MINI, B.Bounds (V.Layout, B.Widget_Id (ID_BTN_MINI)),
+                               Damage, Colors, (if Is_Mini then Glyph_Expand else Glyph_Collapse),
+                               (if Is_Mini then Colors.accent else Colors.text),
+                               (if Is_Mini then "Expand player" else "Mini player"), Chord_W, Act_Btn);
+         else
+            Widgets.Toggle_Button
+              (C, UI_St, Map, ID_BTN_SHUFFLE, B.Bounds (V.Layout, B.Widget_Id (ID_BTN_SHUFFLE)),
+               Damage, Colors, "Shuf", V.Model.Shuffle, Btn_R);
             if Btn_R.activated then
                V.Model.Shuffle := not V.Model.Shuffle;
-               Set_Status (V, (if V.Model.Shuffle then "Shuffle ON" else "Shuffle OFF"));
+               Set_Status (V, (if V.Model.Shuffle then "Shuffle enabled" else "Shuffle disabled"));
             end if;
 
-            Stacks.Take_Left (RowH, Stacks.Layout_Coord (Rep_W), Slot);
-            declare
-               R : constant UI.Rect := Stacks.To_Rect (Slot);
-            begin
-               Widgets.Button (C, UI_St, Map, ID_BTN_REPEAT, R, Damage, Colors,
-                               "Rep", Btn_R);
-               Draw_Toggle_LED (C, R, V.Model.Repeat);
-            end;
+            Widgets.Toggle_Button
+              (C, UI_St, Map, ID_BTN_REPEAT, B.Bounds (V.Layout, B.Widget_Id (ID_BTN_REPEAT)),
+               Damage, Colors, "Rep", V.Model.Repeat, Btn_R);
             if Btn_R.activated then
                V.Model.Repeat := not V.Model.Repeat;
-               Set_Status (V, (if V.Model.Repeat then "Repeat ON" else "Repeat OFF"));
+               Set_Status (V, (if V.Model.Repeat then "Repeat enabled" else "Repeat disabled"));
             end if;
 
-            Stacks.Take_Left (RowH, Stacks.Layout_Coord (EQ_W), Slot);
-            declare
-               R : constant UI.Rect := Stacks.To_Rect (Slot);
-            begin
-               Widgets.Button (C, UI_St, Map, ID_BTN_EQ_TOG, R, Damage, Colors,
-                               "EQ", Btn_R);
-               Draw_Toggle_LED (C, R, V.Model.Show_EQ);
-            end;
-            if Btn_R.activated then
-               V.Model.Show_EQ := not V.Model.Show_EQ;
-               Action := Action_Layout_Changed;
-            end if;
-
-            Stacks.Take_Left (RowH, Stacks.Layout_Coord (PL_W), Slot);
-            declare
-               R : constant UI.Rect := Stacks.To_Rect (Slot);
-            begin
-               Widgets.Button (C, UI_St, Map, ID_BTN_PL_TOG, R, Damage, Colors,
-                               "PL", Btn_R);
-               Draw_Toggle_LED (C, R, V.Model.Show_Playlist);
-            end;
-            if Btn_R.activated then
-               V.Model.Show_Playlist := not V.Model.Show_Playlist;
-               Action := Action_Layout_Changed;
-            end if;
-
-            Stacks.Take_Left (RowH, Stacks.Layout_Coord (Rad_W), Slot);
-            Widgets.Button (C, UI_St, Map, ID_BTN_RADIO, Stacks.To_Rect (Slot), Damage, Colors,
-                            "Radio", Btn_R);
-            if Btn_R.activated then
-               V.Model.Show_EQ := True;
-               V.Model.Active_Tab := MM.Tab_Internet_Radio;
-               Action := Action_Layout_Changed;
-            end if;
-
-            --  WinAmp Windowshade / Mini-Player toggle chevron (collapse/expand both EQ & PL)
-            Stacks.Take_Left (RowH, 30, Slot);
-            declare
-               R : constant UI.Rect := Stacks.To_Rect (Slot);
-            begin
-               Widgets.Button (C, UI_St, Map, ID_BTN_MINI, R, Damage, Colors, "", Btn_R);
-               Draw_Transport_Glyph
-                 (C, R, (if Is_Mini then Glyph_Expand else Glyph_Collapse),
-                  (if Is_Mini then Colors.accent else Colors.text));
-            end;
-            if Btn_R.activated then
+            Draw_Glyph_Button (C, UI_St, Map, V.Tips, ID_BTN_MINI, B.Bounds (V.Layout, B.Widget_Id (ID_BTN_MINI)),
+                               Damage, Colors, (if Is_Mini then Glyph_Expand else Glyph_Collapse),
+                               (if Is_Mini then Colors.accent else Colors.text),
+                               (if Is_Mini then "Expand player" else "Mini player"), Chord_W, Act_Btn);
+            if Act_Btn then
                if Is_Mini then
                   V.Model.Show_EQ := True;
                   V.Model.Show_Playlist := True;
-                  Set_Status (V, "Expanded full CuBit Amp deck");
+                  Clear_Status (V);
                else
                   V.Model.Show_EQ := False;
                   V.Model.Show_Playlist := False;
-                  Set_Status (V, "Mini Player mode  (press W, E, or P to expand)");
+                  Set_Status (V, "Mini Player (press W to expand)");
                end if;
                Action := Action_Layout_Changed;
             end if;
-
-            --  Right side: Balance slider + Volume slider
-            Stacks.Take_Right (RowH, 20, Slot);
-            declare
-               BL : constant UI.Rect := Stacks.To_Rect (Slot);
-               BS : constant String :=
-                 (if Bal_V < 45 then "L" elsif Bal_V > 55 then "R" else "C");
-            begin
-               UI.Draw_UI_Text_Transparent (C, BL.x + 4, BL.y + 6, BS, Colors.muted);
-            end;
-
-            Stacks.Take_Right (RowH, 58, Slot);
-            declare
-               BR : constant UI.Rect := Stacks.To_Rect (Slot);
-            begin
-               Widgets.Horizontal_Slider
-                 (C, UI_St, Map, ID_BAL_SLIDER, (BR.x, BR.y + 5, BR.w, 18), Damage, Colors,
-                  0, 100, Bal_V, Btn_R);
-               if Bal_V /= Old_B then
-                  V.Model.Balance := Bal_V;
-               end if;
-            end;
-
-            Stacks.Take_Right (RowH, 34, Slot);
-            declare
-               VL : constant UI.Rect := Stacks.To_Rect (Slot);
-               VS : constant String := (if V.Model.Muted then "Mute" else Trim_Nat (Vol_V) & "%");
-            begin
-               UI.Draw_UI_Text_Transparent (C, VL.x + 2, VL.y + 6, VS, Colors.text);
-            end;
-
-            Stacks.Take_Right (RowH, 86, Slot);
-            declare
-               VR : constant UI.Rect := Stacks.To_Rect (Slot);
-            begin
-               Widgets.Horizontal_Slider
-                 (C, UI_St, Map, ID_VOL_SLIDER, (VR.x, VR.y + 5, VR.w, 18), Damage, Colors,
-                  0, 100, Vol_V, Btn_R);
-               if Vol_V /= Old_V then
-                  V.Model.Volume_Pct := Vol_V;
-                  V.Model.Muted := (Vol_V = 0);
-                  Action := Action_Now_Playing_Changed;
-               end if;
-            end;
-
-            Stacks.Take_Right (RowH, 26, Slot);
-            declare
-               VR : constant UI.Rect := Stacks.To_Rect (Slot);
-            begin
-               UI.Draw_UI_Text_Transparent (C, VR.x + 2, VR.y + 6, "Vol", Colors.muted);
-            end;
-         end;
-      end;
-
-      -------------------------------------------------------------------------
-      --  2. LOWER WORKSPACE: Left (10-Band EQ + Internet Radio) | Right (Playlist)
-      --     Collapses completely in WinAmp Mini Player mode!
-      -------------------------------------------------------------------------
-      Lower_Box := Stacks.Remaining_V (Root_V);
-      declare
-         Lower_R : constant UI.Rect := Stacks.To_Rect (Lower_Box);
-      begin
-         if V.Model.Show_EQ and then V.Model.Show_Playlist and then Lower_R.h >= 120 then
-            if not V.Split_Sized and then Lower_R.w > 420 then
-               V.Split_Pos := (Lower_R.w * 42) / 100;
-               V.Split_Sized := True;
-            end if;
-            Widgets.Split_Pane
-              (C, UI_St, Map, ID_SPLIT_LOWER, Lower_R, Damage, Colors,
-               vertical => True, position => V.Split_Pos,
-               first => Left_Pane, second => Right_Pane, minFirst => 380, minSecond => 420);
-         elsif V.Model.Show_EQ and then Lower_R.h >= 120 then
-            Left_Pane  := Lower_R;
-            Right_Pane := (0, 0, 0, 0);
-         elsif V.Model.Show_Playlist and then Lower_R.h >= 80 then
-            Left_Pane  := (0, 0, 0, 0);
-            Right_Pane := Lower_R;
-         else
-            Left_Pane  := (0, 0, 0, 0);
-            Right_Pane := (0, 0, 0, 0);
          end if;
       end;
 
-      -------------------------------------------------------------------------
-      --  2A. Left Pane: 10-Band Graphic Equalizer + Sources & Internet Radio
-      -------------------------------------------------------------------------
-      if V.Model.Show_EQ and then Left_Pane.w >= 300 and then Left_Pane.h >= 120 then
-         declare
-            LV      : Stacks.VStack := Stacks.Make_VStack (Stacks.To_Box (Left_Pane), Gap => Metrics.Space_M);
-            EQ_Box  : Stacks.Box;
-            Src_Box : Stacks.Box;
-            EQ_In   : UI.Rect;
-            Src_In  : UI.Rect;
-         begin
-            --  10-Band Graphic Equalizer (using CuBit.UI.Widgets.Vertical_Slider!)
-            Stacks.Take_Top (LV, 224, EQ_Box);
-            Widgets.Group_Box
-              (C, Stacks.To_Rect (EQ_Box), Colors, "10-Band Graphic Equalizer", EQ_In, padding => 8);
+      --  Lower custom blocks: EQ sliders, Radio stations, Playlist filter + table
+      if Show_Lower then
+         if V.Model.Show_EQ then
             declare
-               EV     : Stacks.VStack := Stacks.Make_VStack (Stacks.To_Box (EQ_In), Gap => 6);
-               Bar_B  : Stacks.Box;
-               Rack_B : Stacks.Box;
+               EQ_C  : constant UI.Canvas := BR.Clipped_Canvas (C, V.Layout, ID_EQ_WELL_BLK);
+               EQ_R  : constant UI.Rect   := B.Bounds (V.Layout, ID_EQ_WELL_BLK);
+               Sta_C : constant UI.Canvas := BR.Clipped_Canvas (C, V.Layout, ID_SRC_LIST_BLK);
+               Sta_R : constant UI.Rect   := B.Bounds (V.Layout, ID_SRC_LIST_BLK);
             begin
-               Stacks.Take_Top (EV, 26, Bar_B);
-               declare
-                  BR    : constant UI.Rect := Stacks.To_Rect (Bar_B);
-                  RH    : Stacks.HStack := Stacks.Make_HStack (Stacks.To_Box (BR), Gap => 8);
-                  Slot  : Stacks.Box;
-                  EQ_On : Boolean := V.Model.EQ.Enabled;
-                  EQ_Au : Boolean := V.Model.EQ_Auto;
-                  Res_W : constant Natural := Widgets.Button_Width ("Reset");
-               begin
-                  Stacks.Take_Left (RH, 50, Slot);
-                  Widgets.Checkbox (C, UI_St, Map, ID_EQ_ON, Stacks.To_Rect (Slot), Damage, Colors,
-                                    EQ_On, Btn_R, label => "On");
-                  if EQ_On /= V.Model.EQ.Enabled then
-                     V.Model.EQ.Enabled := EQ_On;
-                     Refresh_Default_Status (V);
-                     Action := Action_Now_Playing_Changed;
-                  end if;
-
-                  Stacks.Take_Left (RH, 68, Slot);
-                  Widgets.Checkbox (C, UI_St, Map, ID_EQ_AUTO, Stacks.To_Rect (Slot), Damage, Colors,
-                                    EQ_Au, Btn_R, label => "Auto");
-                  V.Model.EQ_Auto := EQ_Au;
-
-                  Stacks.Take_Left (RH, 114, Slot);
-                  Preset_R := Stacks.To_Rect (Slot);
-
-                  Stacks.Take_Right (RH, Stacks.Layout_Coord (Res_W), Slot);
-                  Widgets.Button (C, UI_St, Map, ID_EQ_RESET, Stacks.To_Rect (Slot), Damage, Colors,
-                                  "Reset", Btn_R);
-                  if Btn_R.activated then
-                     AC.Reset_EQ (V.Model.EQ);
-                     Combo.Set_Selection (V.Preset_Combo, P_Def, 1);
-                     Refresh_Default_Status (V);
-                     Action := Action_Now_Playing_Changed;
-                  end if;
-               end;
-
-               --  Recessed dark-slate EQ well with Preamp + 10 Vertical_Sliders!
-               Rack_B := Stacks.Remaining_V (EV);
-               declare
-                  RR    : constant UI.Rect := Stacks.To_Rect (Rack_B);
-                  Scale_W : constant Natural := 48;
-                  Top_P : constant Natural := 8;
-                  Bot_L : constant Natural := 24;
-                  Sl_H  : constant Natural := (if RR.h > Top_P + Bot_L then RR.h - Top_P - Bot_L else 40);
-                  Sl_Y  : constant Natural := RR.y + Top_P;
-                  Zero_Y : constant Natural := Sl_Y + Sl_H / 2;
-                  Pre_X : constant Natural := RR.x + Scale_W + 4;
-                  Band0_X : constant Natural := Pre_X + 30;
-                  Avail_W : constant Natural :=
-                    (if RR.x + RR.w > Band0_X + 8 then RR.x + RR.w - Band0_X - 8 else 200);
-                  Col_W : constant Natural := Natural'Max (20, Avail_W / 10);
-                  Pre_Val : Natural := V.Model.EQ.Preamp;
-                  Pts_X : array (AC.EQ_Band_Index) of Integer;
-                  Pts_Y : array (AC.EQ_Band_Index) of Integer;
-               begin
-                  UI.Fill_Rect (C, RR, UI.Color (16#FF12_1920#));
-                  UI.Stroke_Rect (C, RR, Colors.edge, Colors.highlight);
-                  --  Subtle 0 dB center reference line
-                  UI.Fill_Rect (C, (RR.x + Scale_W, Zero_Y, UI.Sub_Clamp (RR.w, Scale_W + 6), 1), UI.Color (16#FF24_3442#));
-
-                  --  +12 / 0 / -12 dB labels
-                  UI.Draw_UI_Text_Transparent (C, RR.x + 5, Sl_Y, "+12 dB", UI.Color (16#FF7E_96AA#));
-                  UI.Draw_UI_Text_Transparent (C, RR.x + 12, Zero_Y - 6, "0 dB", UI.Color (16#FF7E_96AA#));
-                  UI.Draw_UI_Text_Transparent (C, RR.x + 6, Sl_Y + Sl_H - 13, "-12 dB", UI.Color (16#FF7E_96AA#));
-
-                  --  Precompute EQ curve points and draw glowing spline behind sliders
-                  for B in AC.EQ_Band_Index loop
+               if not UI.Is_Empty (EQ_R) then
+                  if Popup_Open then
                      declare
-                        BX : constant Natural := Band0_X + (B - 1) * Col_W;
-                        SR : constant UI.Rect := (BX, Sl_Y, Col_W, Sl_H);
-                        LY : constant UI.Vertical_Slider_Layout :=
-                          UI.Layout_Vertical_Slider (SR, 0, 24, V.Model.EQ.Bands (B));
+                        Idle_St : State.UI_State;
                      begin
-                        Pts_X (B) := Integer (LY.thumb.x + LY.thumb.w / 2);
-                        Pts_Y (B) := Integer (LY.thumb.y + LY.thumb.h / 2);
-                     end;
-                  end loop;
-                  for B in 1 .. AC.EQ_Band_Count - 1 loop
-                     Draw_Line_Glow
-                       (C, Pts_X (B), Pts_Y (B), Pts_X (B + 1), Pts_Y (B + 1),
-                        (if V.Model.EQ.Enabled then UI.Color (16#FF52_E0A4#) else UI.Color (16#FF3A_4B59#)));
-                  end loop;
-
-                  --  Preamp Vertical_Slider
-                  Widgets.Vertical_Slider
-                    (C, UI_St, Map, ID_EQ_PREAMP, (Pre_X, Sl_Y, 22, Sl_H), Damage, Colors,
-                     0, 24, Pre_Val, Btn_R, transparentBg => True);
-                  if Pre_Val /= V.Model.EQ.Preamp then
-                     V.Model.EQ.Preamp := Pre_Val;
-                  end if;
-                  UI.Draw_UI_Text_Transparent (C, Pre_X + 1, Sl_Y + Sl_H + 3, "Pre", UI.Color (16#FF94_A8BA#));
-
-                  --  10 Frequency Band Vertical_Sliders (60 Hz .. 16K Hz)
-                  for B in AC.EQ_Band_Index loop
-                     declare
-                        BX   : constant Natural := Band0_X + (B - 1) * Col_W;
-                        Val  : Natural := V.Model.EQ.Bands (B);
-                        Lbl  : constant String := AC.Band_Label (B);
-                        LW   : constant Natural := UI.UI_Text_Width (Lbl);
-                     begin
-                        Widgets.Vertical_Slider
-                          (C, UI_St, Map, ID_EQ_BAND_BASE + Ctrls.Control_ID (B - 1),
-                           (BX, Sl_Y, Col_W, Sl_H), Damage, Colors, 0, 24, Val, Btn_R,
-                           transparentBg => True);
-                        if Val /= V.Model.EQ.Bands (B) then
-                           V.Model.EQ.Bands (B) := Val;
-                        end if;
-                        UI.Draw_UI_Text_Transparent
-                          (C, BX + (if Col_W > LW then (Col_W - LW) / 2 else 0),
-                           Sl_Y + Sl_H + 3, Lbl, UI.Color (16#FF94_A8BA#));
-                     end;
-                  end loop;
-               end;
-            end;
-
-            --  Bottom Left Group_Box: Sources & Internet Radio (Tab_Panel)
-            Src_Box := Stacks.Remaining_V (LV);
-            Widgets.Group_Box
-              (C, Stacks.To_Rect (Src_Box), Colors, "Sources & Internet Radio", Src_In, padding => 8);
-            declare
-               Tab_I   : Natural := MM.Source_Tab'Pos (V.Model.Active_Tab) + 1;
-               Tab_Chg : Boolean := False;
-               Page_R  : UI.Rect;
-            begin
-               Widgets.Tab_Panel
-                 (C, UI_St, Map, ID_SRC_TABS, Src_In, Damage, Colors,
-                  Src_Tab_Titles, Tab_I, Page_R, Tab_Chg);
-               if Tab_Chg and then Tab_I in 1 .. 2 then
-                  V.Model.Active_Tab := MM.Source_Tab'Val (Tab_I - 1);
-               end if;
-
-               declare
-                  Bar_H  : constant Natural := (if V.Model.Active_Tab = MM.Tab_Internet_Radio then 32 else 0);
-                  List_H : constant Natural :=
-                    (if Page_R.h > 12 + Bar_H then Page_R.h - 12 - Bar_H else 0);
-                  List_R : constant UI.Rect :=
-                    (Page_R.x + 6, Page_R.y + 6,
-                     (if Page_R.w > 12 then Page_R.w - 12 else 0),
-                     List_H);
-                  Row_H  : constant Natural := 26;
-                  Vis_N  : constant Natural := (if List_R.h > 2 then (List_R.h - 2) / Row_H else 0);
-               begin
-                  V.Station_Rect := List_R;
-                  if V.Model.Station_Count <= Vis_N then
-                     V.Station_Top := 0;
-                  elsif V.Station_Top > V.Model.Station_Count - Vis_N then
-                     V.Station_Top := V.Model.Station_Count - Vis_N;
-                  end if;
-
-                  UI.Fill_Rect (C, List_R, Colors.field);
-                  UI.Stroke_Rect (C, List_R, Colors.edge, Colors.highlight);
-                  Ctrls.Add_Surface (Map, ID_SRC_SURF, List_R);
-
-                  if V.Model.Active_Tab = MM.Tab_Internet_Radio then
-                     V.Hovered_Sta := 0;
-                     if V.Model.Station_Count = 0 then
-                        UI.Draw_UI_Text_Transparent
-                          (C, List_R.x + 10, List_R.y + 10,
-                           "No stations yet. Click + Add or Import.", Colors.muted);
-                     else
-                        for Row_Off in 0 .. Natural'Max (1, Vis_N) - 1 loop
-                           declare
-                              I : constant Positive := V.Station_Top + Row_Off + 1;
-                           begin
-                              exit when I > V.Model.Station_Count;
-                              exit when Row_Off * Row_H + Row_H > List_R.h - 2;
-                              declare
-                                 S   : MM.Radio_Station renames V.Model.Stations (I);
-                                 RB  : constant UI.Rect := (List_R.x + 1, List_R.y + 1 + Row_Off * Row_H,
-                                                            (if List_R.w > 2 then List_R.w - 2 else 0), Row_H);
-                                 Sel : constant Boolean := (I = V.Model.Active_Station and then V.Model.ICY_Connected);
-                                 Hot : constant Boolean := UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, RB);
-                                 Badge_S : constant String :=
-                                   (if S.Format = AC.Fmt_FLAC then "FLAC"
-                                    else Trim_Nat (S.Bitrate_Kbps) & "k " & AC.Format_Tag (S.Format));
-                                 BW : constant Natural := Widgets.Badge_Width (Badge_S);
-                              begin
-                                 if Hot then V.Hovered_Sta := I; end if;
-                                 if Sel then
-                                    UI.Fill_Rect (C, RB, Colors.selection);
-                                 elsif Hot then
-                                    UI.Fill_Rect (C, RB, Colors.panel);
-                                 end if;
-                                 UI.Fill_Rect (C, (RB.x + 8, RB.y + 9, 7, 7),
-                                               (if Sel then UI.Color (16#FF52_E0A4#) else Colors.accent));
-                                 UI.Draw_UI_Text_Transparent
-                                   (C, RB.x + 22, RB.y + 5,
-                                    UI.Fit_UI_Text (AC.Image (S.Name), (if RB.w > BW + 34 then RB.w - BW - 34 else 80)),
-                                    (if Sel then Colors.selectionText else Colors.text));
-                                 Widgets.Badge
-                                   (C, (RB.x + RB.w - BW - 6, RB.y + 3, BW, 20), Colors, Badge_S,
-                                    (if Sel then Widgets.Badge_Good else Widgets.Badge_Neutral));
-
-                                 if not Popup_Open and then Hot and then UI_St.pointer.pressed then
-                                    MM.Tune_Station (V.Model, I);
-                                    Set_Status (V, "Tuning live " & AC.Format_Tag (S.Format) & " stream: " & AC.Image (S.Name));
-                                    Action := Action_Now_Playing_Changed;
-                                 end if;
-                              end;
-                           end;
-                        end loop;
-                     end if;
-
-                     --  Compact station management action bar: + Add | Import | Remove | Reset
-                     declare
-                        Bar_R : constant UI.Rect := (Page_R.x + 6, List_R.y + List_R.h + 4, List_R.w, 26);
-                        BH    : Stacks.HStack := Stacks.Make_HStack (Stacks.To_Box (Bar_R), Gap => 6);
-                        Sl    : Stacks.Box;
-                        Add_W : constant Natural := Widgets.Button_Width ("+ Add");
-                        Imp_W : constant Natural := Widgets.Button_Width ("Import");
-                        Del_W : constant Natural := Widgets.Button_Width ("Remove");
-                        Rst_W : constant Natural := Widgets.Button_Width ("Reset");
-                     begin
-                        Stacks.Take_Left (BH, Stacks.Layout_Coord (Add_W), Sl);
-                        Widgets.Button (C, UI_St, Map, ID_BTN_STA_ADD, Stacks.To_Rect (Sl), Damage, Colors, "+ Add", Btn_R);
-                        if not Popup_Open and then Btn_R.activated then
-                           Open_Add_Modal (V);
-                        end if;
-
-                        Stacks.Take_Left (BH, Stacks.Layout_Coord (Imp_W), Sl);
-                        Widgets.Button (C, UI_St, Map, ID_BTN_STA_IMP, Stacks.To_Rect (Sl), Damage, Colors, "Import", Btn_R);
-                        if not Popup_Open and then Btn_R.activated then
-                           Action := Action_Import_Stations;
-                        end if;
-
-                        if V.Model.Active_Station in 1 .. V.Model.Station_Count then
-                           Stacks.Take_Left (BH, Stacks.Layout_Coord (Del_W), Sl);
-                           Widgets.Button (C, UI_St, Map, ID_BTN_STA_DEL, Stacks.To_Rect (Sl), Damage, Colors, "Remove", Btn_R);
-                           if not Popup_Open and then Btn_R.activated then
-                              declare
-                                 Rem_OK : Boolean := False;
-                              begin
-                                 MM.Remove_Station (V.Model, V.Model.Active_Station, Rem_OK);
-                                 if Rem_OK then
-                                    Set_Status (V, "Removed station & updated Config");
-                                    Action := Action_Stations_Changed;
-                                 end if;
-                              end;
-                           end if;
-                        end if;
-
-                        if Stacks.Remaining_H (BH).w >= Stacks.Layout_Coord (Rst_W) then
-                           Stacks.Take_Right (BH, Stacks.Layout_Coord (Rst_W), Sl);
-                           Widgets.Button (C, UI_St, Map, ID_BTN_STA_RST, Stacks.To_Rect (Sl), Damage, Colors, "Reset", Btn_R);
-                           if not Popup_Open and then Btn_R.activated then
-                              Action := Action_Reset_Stations;
-                           end if;
-                        end if;
+                        Draw_EQ_Well_Block (V, EQ_C, Idle_St, Map, EQ_R, Damage, Colors);
                      end;
                   else
-                     --  Local Library folder summary
-                     UI.Draw_Emphasis_Text_Transparent (C, List_R.x + 10, List_R.y + 10,
-                                                        "@home/Music/", Colors.text);
-                     UI.Draw_UI_Text_Transparent (C, List_R.x + 10, List_R.y + 32,
-                                                  "Codecs: FLAC, MP3, Ogg Vorbis, WAV", Colors.muted);
-                     UI.Draw_UI_Text_Transparent (C, List_R.x + 10, List_R.y + 52,
-                                                  "Playlists: .m3u / .pls supported", Colors.muted);
-                     UI.Draw_UI_Text_Transparent (C, List_R.x + 10, List_R.y + 72,
-                                                  "Output: 48 kHz Stereo", Colors.muted);
+                     Draw_EQ_Well_Block (V, EQ_C, UI_St, Map, EQ_R, Damage, Colors);
                   end if;
-               end;
-            end;
-         end;
-      end if;
-
-      -------------------------------------------------------------------------
-      --  2B. Right Pane: WinAmp Playlist Table + Filter + .m3u Export
-      -------------------------------------------------------------------------
-      if V.Model.Show_Playlist and then Right_Pane.w >= 200 and then Right_Pane.h >= 80 then
-         declare
-            PL_Title : constant String :=
-              "Playlist - " & Trim_Nat (V.Model.Visible_Count) & " tracks ("
-              & MM.Format_MMSS (MM.Total_Playlist_Sec (V.Model)) & ")";
-            PL_In    : UI.Rect;
-         begin
-            Widgets.Group_Box (C, Right_Pane, Colors, PL_Title, PL_In, padding => 8);
-         declare
-            PV      : Stacks.VStack := Stacks.Make_VStack (Stacks.To_Box (PL_In), Gap => 6);
-            Bar_B   : Stacks.Box;
-            Tbl_B   : Stacks.Box;
-            F_Str   : constant String := Filter_Edits.Content (V.Filter_Edit);
-         begin
-            Stacks.Take_Top (PV, 28, Bar_B);
-            declare
-               BR   : constant UI.Rect := Stacks.To_Rect (Bar_B);
-               RH   : Stacks.HStack := Stacks.Make_HStack (Stacks.To_Box (BR), Gap => 6);
-               Slot : Stacks.Box;
-               M3U_W : constant Natural := Widgets.Button_Width ("Save .m3u");
-               Clr_W : constant Natural := Widgets.Button_Width ("Clear");
-            begin
-               Stacks.Take_Right (RH, Stacks.Layout_Coord (M3U_W), Slot);
-               Widgets.Button (C, UI_St, Map, ID_BTN_M3U, Stacks.To_Rect (Slot), Damage, Colors,
-                               "Save .m3u", Btn_R);
-               if Btn_R.activated then
-                  Action := Action_Export_M3U;
                end if;
 
-               Stacks.Take_Right (RH, Stacks.Layout_Coord (Clr_W), Slot);
-               Widgets.Button (C, UI_St, Map, ID_BTN_CLEAR, Stacks.To_Rect (Slot), Damage, Colors,
-                               "Clear", Btn_R);
-               if Btn_R.activated then
-                  MM.Clear_Playlist (V.Model);
-                  Set_Status (V, "Playlist cleared");
-                  Action := Action_Now_Playing_Changed;
+               if V.Model.Active_Tab = MM.Tab_Internet_Radio and then not UI.Is_Empty (Sta_R) then
+                  Draw_Stations_Block
+                    (V, Sta_C, UI_St, Map, Sta_R, Damage, Colors, Popup_Open, Action);
                end if;
-
-               Slot := Stacks.Remaining_H (RH);
-               declare
-                  FR   : constant UI.Rect := Stacks.To_Rect (Slot);
-                  Disp : constant String :=
-                    (if F_Str'Length > 0 or else V.Filter_Focus then F_Str
-                     else "Filter playlist... [/]");
-               begin
-                  if V.Filter_Focus then
-                     UI_St.keyboardItem := State.Widget_ID (ID_FILTER_EDIT);
-                     UI_St.textCursor := Filter_Edits.Cursor (V.Filter_Edit) - 1;
-                     UI_St.textSelectionStart := Filter_Edits.Selection_First (V.Filter_Edit) - 1;
-                     UI_St.textSelectionEnd := Filter_Edits.Selection_Last (V.Filter_Edit) - 1;
-                  elsif UI_St.keyboardItem = State.Widget_ID (ID_FILTER_EDIT) then
-                     UI_St.keyboardItem := State.NO_ITEM;
-                  end if;
-                  Widgets.Text_Field (C, UI_St, Map, ID_FILTER_EDIT, FR, Damage, Colors, Disp, Btn_R);
-                  if Btn_R.activated or else (UI_St.pointer.pressed and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, FR)) then
-                     V.Filter_Focus := True;
-                  elsif UI_St.pointer.pressed and then not UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, FR) then
-                     V.Filter_Focus := False;
-                  end if;
-               end;
             end;
+         end if;
 
-            --  Sunken Playlist Table (CuBit.UI.Tables)
-            Tbl_B := Stacks.Remaining_V (PV);
+         if V.Model.Show_Playlist then
+            --  Filter text edit field
             declare
-               TR      : constant UI.Rect := Stacks.To_Rect (Tbl_B);
-               HeaderH : constant Natural := 24;
-               Row_H   : constant Natural := 25;
-               H_Rect  : constant UI.Rect := (TR.x, TR.y, TR.w, Natural'Min (HeaderH, TR.h));
-               R_Area  : constant UI.Rect :=
-                 (TR.x, TR.y + H_Rect.h, TR.w, (if TR.h > H_Rect.h then TR.h - H_Rect.h else 0));
-               Right_F : constant Tables.Column_Flags := [4 => True, others => False];
-               Hover_S : Boolean := False;
-
-               function Col_Title (Col : Tables.Column_Index) return String is
-                 (case Col is
-                     when 1 => "#",
-                     when 2 => "Track & Artist",
-                     when 3 => "Format",
-                     when others => "Time");
-               procedure Draw_Hdr is new Tables.Columns_Header (Col_Title);
+               FR : constant UI.Rect := B.Bounds (V.Layout, B.Widget_Id (ID_FILTER_EDIT));
             begin
-               UI.Fill_Rect (C, TR, Colors.field);
-               UI.Stroke_Rect (C, TR, Colors.edge, Colors.highlight);
-               Draw_Hdr (C, UI_St, Map, ID_PL_COLS, H_Rect, Damage, Colors,
-                         V.PL_Cols, Right_Aligned => Right_F);
-
-               Ctrls.Add_Surface (Map, ID_PL_SURF, R_Area);
-               Hover_S := UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, R_Area);
-               V.Hovered_Row := 0;
-               if Hover_S and then R_Area.h > 0 and then UI_St.pointer.y >= R_Area.y then
-                  declare
-                     Idx : constant Natural := ((UI_St.pointer.y - R_Area.y) / Row_H) + 1;
-                  begin
-                     if Idx >= 1 and then Idx <= V.Model.Visible_Count then
-                        V.Hovered_Row := Idx;
-                        if not Popup_Open and then UI_St.pointer.pressed then
-                           MM.Select_Track (V.Model, V.Model.Visible (Idx), Auto_Play => True);
-                           Refresh_Default_Status (V);
-                           Action := Action_Now_Playing_Changed;
-                        end if;
+               if not UI.Is_Empty (FR) then
+                  Ctrls.Add (Map, ID_FILTER_EDIT, FR, Damage, UI.Pointer_Text);
+                  Ctrls.Record_Semantic
+                    (Map, ID_FILTER_EDIT, A11y.Role_Text_Field, FR, "Filter playlist",
+                     value => F_Str,
+                     state => (Focused => V.Filter_Focus, others => False));
+                  UI.Draw_Text_Edit_Field
+                    (C, FR, Colors, F_Str,
+                     Filter_Edits.Cursor (V.Filter_Edit) - 1,
+                     Filter_Edits.Selection_First (V.Filter_Edit) - 1,
+                     Filter_Edits.Selection_Last (V.Filter_Edit) - 1,
+                     focused     => V.Filter_Focus,
+                     hot         => (not Popup_Open and then UI_St.pointer.enabled
+                                     and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, FR)),
+                     placeholder => "Filter playlist (/)");
+                  if not Popup_Open and then UI_St.pointer.pressed then
+                     if UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, FR) then
+                        V.Filter_Focus := True;
+                     else
+                        V.Filter_Focus := False;
                      end if;
-                  end;
+                  end if;
                end if;
-
-               for V_I in 1 .. V.Model.Visible_Count loop
-                  exit when (V_I - 1) * Row_H + Row_H > R_Area.h;
-                  declare
-                     T_Idx : constant Positive := V.Model.Visible (V_I);
-                     T     : MM.Track_Entry renames V.Model.Tracks (T_Idx);
-                     RBox  : constant UI.Rect := (R_Area.x, R_Area.y + (V_I - 1) * Row_H, R_Area.w, Row_H);
-                     Sel   : constant Boolean := (T_Idx = V.Model.Active_Track);
-                     Num_S : constant String := (if V_I < 10 then "0" else "") & Trim_Nat (V_I);
-                     function Cell (Col : Tables.Column_Index) return String is
-                       (case Col is
-                           when 1 => Num_S,
-                           when 2 => AC.Image (T.Artist) & " - " & AC.Image (T.Title),
-                           when 3 => AC.Format_Tag (T.Format),
-                           when others => (if T.Is_Stream then "LIVE" else MM.Format_MMSS (T.Duration_Sec)));
-                     function Ink (Col : Tables.Column_Index; Default : UI.Color) return UI.Color is
-                       (if Sel then Default
-                        elsif Col = 1 or else Col = 3 then Colors.muted
-                        elsif Col = 4 and then T.Is_Stream then Colors.danger
-                        else Default);
-                     procedure Draw_Row is new Tables.Draw_Columns_Row (Cell, Ink);
-                  begin
-                     Draw_Row (C, RBox, Colors, V.PL_Cols, Sel, V_I = V.Hovered_Row, Right_Aligned => Right_F);
-                  end;
-                  end loop;
-               end;
             end;
-         end;
+
+            Draw_Playlist_Block
+              (V, C, UI_St, Map, B.Bounds (V.Layout, ID_PL_TBL_BLK),
+               Damage, Colors, Popup_Open, Action);
+         end if;
       end if;
 
       -------------------------------------------------------------------------
-      --  3. Bottom Status Line (CuBit.UI.Status_Lines with WinAmp keycaps)
+      --  4. Quiet Bottom Status Bar (Keycaps + App Identity; transient Lead only)
       -------------------------------------------------------------------------
       declare
          Line : SL.Line;
-         Lead : constant String := V.Status_Text (1 .. V.Status_Len);
+         Lead : constant String :=
+           (if V.Stream_Error_Len > 0 then V.Stream_Error (1 .. V.Stream_Error_Len)
+            elsif V.Status_Len > 0 then V.Status_Text (1 .. V.Status_Len)
+            else "");
       begin
          SL.Clear (Line);
-         SL.Add_Hint (Line, Chord_Space, "play/pause");
+         SL.Add_Hint (Line, Chord_Space, "play");
          SL.Add_Hint (Line, Chord_Z, "prev");
          SL.Add_Hint (Line, Chord_B, "next");
          SL.Add_Hint (Line, Chord_E, "eq");
          SL.Add_Hint (Line, Chord_P, "pl");
          SL.Add_Hint (Line, Chord_W, "mini");
          SL.Add_Hint (Line, Chord_M, "mute");
-         SL.Draw (C, Status_R, Colors, Lead, Line, "48 kHz Stereo");
+         SL.Draw (C, B.Bounds (V.Layout, ID_STATUS_BAR), Colors, Lead, Line, "CuBit Amp");
       end;
 
       -------------------------------------------------------------------------
-      --  4. Top-Layer EQ Preset Combo & Menu Bar Overlays
+      --  5. Top-Layer Overlays (EQ Preset Combo, Menu Bar, Add Station Modal, Help)
       -------------------------------------------------------------------------
-      if V.Model.Show_EQ and then Preset_R.w > 0 then
-         Combo.Sync_Selection (V.Preset_Combo, P_Def, AC.EQ_Preset'Pos (V.Model.EQ.Preset) + 1);
-         Combo.Draw (C, Map, V.Preset_Combo, P_Def, ID_PRESET_COMBO, Preset_R, Colors,
-                     Focused => False, Enabled => True);
+      if Show_Lower and then V.Model.Show_EQ then
+         declare
+            Preset_R : constant UI.Rect := B.Bounds (V.Layout, ID_EQ_PRESET_BLK);
+         begin
+            if not UI.Is_Empty (Preset_R) then
+               Combo.Sync_Selection
+                 (V.Preset_Combo, P_Def, AC.EQ_Preset'Pos (V.Model.EQ.Preset) + 1);
+               Combo.Draw
+                 (C, Map, V.Preset_Combo, P_Def, ID_PRESET_COMBO, Preset_R, Colors,
+                  Focused => False, Enabled => not Help_Open and then not V.Add_Open);
+            end if;
+         end;
       end if;
       Menus.Draw
         (C, Map, V.Menu_State, Menu_Def, ID_MENU_BASE, Menu_Rect, Colors,
          Popup_Width => Menus.Required_Width (Menu_Def));
 
-      -------------------------------------------------------------------------
-      --  5. Themed 3D-Beveled "Add Radio Station" Modal Overlay
-      -------------------------------------------------------------------------
-      if V.Add_Open and then Full.w >= 460 and then Full.h >= 280 then
+      --  Auto-sized Add Radio Station Modal (clears Map so background never overlaps)
+      if V.Add_Open then
          declare
-            MW : constant Natural := Natural'Min (520, Full.w - 40);
-            MH : constant Natural := 248;
-            MX : constant Natural := Full.x + (Full.w - MW) / 2;
-            MY : constant Natural := Full.y + (Full.h - MH) / 2;
-            MR : constant UI.Rect := (MX, MY, MW, MH);
-            TH : constant Natural := 28;
-            Y  : Natural := MY + TH + 14;
-            LW : constant Natural := 92;
-            FW : constant Natural := MW - LW - 32;
-            Nm_S : constant String := Name_Edits.Content (V.Add_Name);
-            Gn_S : constant String := Name_Edits.Content (V.Add_Genre);
-            Ur_S : constant String := URL_Edits.Content (V.Add_URL);
-            F1_R : constant UI.Rect := (MX + 14 + LW, Y, FW, 26);
-            F2_R : constant UI.Rect := (MX + 14 + LW, Y + 36, FW, 26);
-            F3_R : constant UI.Rect := (MX + 14 + LW, Y + 72, FW, 26);
-            Save_W : constant Natural := Widgets.Button_Width ("Add Station", Keys."+" (Keys.Enter));
-            Canc_W : constant Natural := Widgets.Button_Width ("Cancel", Keys."+" (Keys.Escape));
+            Modal_Box : UI.Rect;
+            Nm_S      : constant String := Name_Edits.Content (V.Add_Name);
+            Gn_S      : constant String := Name_Edits.Content (V.Add_Genre);
+            Ur_S      : constant String := URL_Edits.Content (V.Add_URL);
          begin
-            --  Drop shadow + 3D raised modal window frame
-            UI.Fill_Rect (C, (MX + 4, MY + 4, MW, MH), UI.Color (16#FF0E_141B#));
-            UI.Draw_Raised_Box (C, MR, Colors);
-            UI.Fill_Rect (C, (MX + 2, MY + 2, MW - 4, TH), Colors.accent);
-            UI.Draw_Emphasis_Text_Transparent (C, MX + 12, MY + 7, "Add Internet Radio Station", Colors.selectionText);
+            Ctrls.Clear (Map);
+            B.Clear (V.Modal_Layout);
+            B.Begin_Modal
+              (V.Modal_Layout, "Add Internet Radio Station",
+               Padding   => Metrics.Space_L,
+               Spacing   => Metrics.Space_M,
+               Min_Width => 460);
+               B.Begin_Form (V.Modal_Layout, Row_Spacing => Metrics.Space_S);
+                  B.Begin_Form_Row (V.Modal_Layout, "Name");
+                     B.Add_Block
+                       (V.Modal_Layout, B.Widget_Id (ID_ADD_NAME),
+                        B.Expand_Hint (Minimum => 240, Preferred => 320),
+                        B.Fixed_Hint (Metrics.Control_Height));
+                  B.End_Box (V.Modal_Layout);
+                  B.Begin_Form_Row (V.Modal_Layout, "Genre");
+                     B.Add_Block
+                       (V.Modal_Layout, B.Widget_Id (ID_ADD_GENRE),
+                        B.Expand_Hint (Minimum => 240, Preferred => 320),
+                        B.Fixed_Hint (Metrics.Control_Height));
+                  B.End_Box (V.Modal_Layout);
+                  B.Begin_Form_Row (V.Modal_Layout, "Stream URL");
+                     B.Add_Block
+                       (V.Modal_Layout, B.Widget_Id (ID_ADD_URL),
+                        B.Expand_Hint (Minimum => 240, Preferred => 320),
+                        B.Fixed_Hint (Metrics.Control_Height));
+                  B.End_Box (V.Modal_Layout);
+               B.End_Box (V.Modal_Layout);
 
-            UI.Draw_UI_Text_Transparent (C, MX + 14, F1_R.y + 5, "Name:", Colors.text);
-            if V.Add_Focus = Field_Name then
-               UI_St.keyboardItem := State.Widget_ID (ID_ADD_NAME);
-               UI_St.textCursor := Name_Edits.Cursor (V.Add_Name) - 1;
-               UI_St.textSelectionStart := Name_Edits.Selection_First (V.Add_Name) - 1;
-               UI_St.textSelectionEnd := Name_Edits.Selection_Last (V.Add_Name) - 1;
-            end if;
-            Widgets.Text_Field
-              (C, UI_St, Map, ID_ADD_NAME, F1_R, Damage, Colors,
-               (if Nm_S'Length > 0 or else V.Add_Focus = Field_Name then Nm_S else "e.g. SomaFM - Lush"),
-               Btn_R);
-            if UI_St.pointer.pressed and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, F1_R) then
-               V.Add_Focus := Field_Name;
-            end if;
+               if V.Add_Err_Len > 0 then
+                  B.Add_Badge
+                    (V.Modal_Layout, V.Add_Err (1 .. V.Add_Err_Len), B.Badge_Danger);
+               else
+                  B.Add_Wrapping_Label
+                    (V.Modal_Layout,
+                     "Supports HTTPS Ogg-FLAC and MP3/ICY streams (saved to Config).",
+                     B.Muted_Text);
+               end if;
 
-            UI.Draw_UI_Text_Transparent (C, MX + 14, F2_R.y + 5, "Genre:", Colors.text);
-            if V.Add_Focus = Field_Genre then
-               UI_St.keyboardItem := State.Widget_ID (ID_ADD_GENRE);
-               UI_St.textCursor := Name_Edits.Cursor (V.Add_Genre) - 1;
-               UI_St.textSelectionStart := Name_Edits.Selection_First (V.Add_Genre) - 1;
-               UI_St.textSelectionEnd := Name_Edits.Selection_Last (V.Add_Genre) - 1;
-            end if;
-            Widgets.Text_Field
-              (C, UI_St, Map, ID_ADD_GENRE, F2_R, Damage, Colors,
-               (if Gn_S'Length > 0 or else V.Add_Focus = Field_Genre then Gn_S else "e.g. Electronic / Ambient"),
-               Btn_R);
-            if UI_St.pointer.pressed and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, F2_R) then
-               V.Add_Focus := Field_Genre;
-            end if;
+               B.Begin_Action_Bar (V.Modal_Layout, Spacing => Metrics.Space_S);
+                  BR.Add_Button
+                    (V.Modal_Layout, "Cancel", B.Widget_Id (ID_ADD_CANCEL),
+                     Shortcut => Keys."+" (Keys.Escape));
+                  BR.Add_Button
+                    (V.Modal_Layout, "Add Station", B.Widget_Id (ID_ADD_SAVE),
+                     Tone     => B.Button_Accent,
+                     Shortcut => Keys."+" (Keys.Enter));
+               B.End_Box (V.Modal_Layout);
+            B.End_Box (V.Modal_Layout);
 
-            UI.Draw_UI_Text_Transparent (C, MX + 14, F3_R.y + 5, "Stream URL:", Colors.text);
-            if V.Add_Focus = Field_URL then
-               UI_St.keyboardItem := State.Widget_ID (ID_ADD_URL);
-               UI_St.textCursor := URL_Edits.Cursor (V.Add_URL) - 1;
-               UI_St.textSelectionStart := URL_Edits.Selection_First (V.Add_URL) - 1;
-               UI_St.textSelectionEnd := URL_Edits.Selection_Last (V.Add_URL) - 1;
-            end if;
-            Widgets.Text_Field (C, UI_St, Map, ID_ADD_URL, F3_R, Damage, Colors, Ur_S, Btn_R);
-            if UI_St.pointer.pressed and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, F3_R) then
-               V.Add_Focus := Field_URL;
-            end if;
+            B.Arrange_Modal (V.Modal_Layout, Full, Modal_Box);
+            pragma Unreferenced (Modal_Box);
 
-            Y := F3_R.y + 34;
-            if V.Add_Err_Len > 0 then
-               UI.Draw_UI_Text_Transparent (C, MX + 14, Y, V.Add_Err (1 .. V.Add_Err_Len), Colors.danger);
-            else
-               UI.Draw_UI_Text_Transparent
-                 (C, MX + 14, Y, "Supports HTTPS Ogg-FLAC and MP3/ICY streams (saved to Config).", Colors.muted);
-            end if;
+            BR.Draw (C, UI_St, Map, V.Modal_Layout, Colors, Damage, Retained_Input => False);
 
-            Widgets.Button
-              (C, UI_St, Map, ID_ADD_SAVE,
-               (MX + MW - Save_W - Canc_W - 22, MY + MH - 40, Save_W, 28),
-               Damage, Colors, "Add Station", Btn_R, hint => Keys."+" (Keys.Enter));
-            if Btn_R.activated then
+            --  Render the 3 modal Line_Edits with real cursors, placeholders & A11y names
+            declare
+               R1 : constant UI.Rect := B.Bounds (V.Modal_Layout, B.Widget_Id (ID_ADD_NAME));
+               R2 : constant UI.Rect := B.Bounds (V.Modal_Layout, B.Widget_Id (ID_ADD_GENRE));
+               R3 : constant UI.Rect := B.Bounds (V.Modal_Layout, B.Widget_Id (ID_ADD_URL));
+            begin
+               Ctrls.Add (Map, ID_ADD_NAME, R1, Damage, UI.Pointer_Text);
+               Ctrls.Record_Semantic
+                 (Map, ID_ADD_NAME, A11y.Role_Text_Field, R1, "Station name", value => Nm_S,
+                  state => (Focused => V.Add_Focus = Field_Name, others => False));
+               UI.Draw_Text_Edit_Field
+                 (C, R1, Colors, Nm_S,
+                  Name_Edits.Cursor (V.Add_Name) - 1,
+                  Name_Edits.Selection_First (V.Add_Name) - 1,
+                  Name_Edits.Selection_Last (V.Add_Name) - 1,
+                  focused     => V.Add_Focus = Field_Name,
+                  hot         => UI_St.pointer.enabled and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, R1),
+                  placeholder => "e.g. SomaFM - Lush");
+               if UI_St.pointer.pressed and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, R1) then
+                  V.Add_Focus := Field_Name;
+               end if;
+
+               Ctrls.Add (Map, ID_ADD_GENRE, R2, Damage, UI.Pointer_Text);
+               Ctrls.Record_Semantic
+                 (Map, ID_ADD_GENRE, A11y.Role_Text_Field, R2, "Station genre", value => Gn_S,
+                  state => (Focused => V.Add_Focus = Field_Genre, others => False));
+               UI.Draw_Text_Edit_Field
+                 (C, R2, Colors, Gn_S,
+                  Name_Edits.Cursor (V.Add_Genre) - 1,
+                  Name_Edits.Selection_First (V.Add_Genre) - 1,
+                  Name_Edits.Selection_Last (V.Add_Genre) - 1,
+                  focused     => V.Add_Focus = Field_Genre,
+                  hot         => UI_St.pointer.enabled and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, R2),
+                  placeholder => "e.g. Electronic / Ambient");
+               if UI_St.pointer.pressed and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, R2) then
+                  V.Add_Focus := Field_Genre;
+               end if;
+
+               Ctrls.Add (Map, ID_ADD_URL, R3, Damage, UI.Pointer_Text);
+               Ctrls.Record_Semantic
+                 (Map, ID_ADD_URL, A11y.Role_Text_Field, R3, "Stream URL", value => Ur_S,
+                  state => (Focused => V.Add_Focus = Field_URL, others => False));
+               UI.Draw_Text_Edit_Field
+                 (C, R3, Colors, Ur_S,
+                  URL_Edits.Cursor (V.Add_URL) - 1,
+                  URL_Edits.Selection_First (V.Add_URL) - 1,
+                  URL_Edits.Selection_Last (V.Add_URL) - 1,
+                  focused     => V.Add_Focus = Field_URL,
+                  hot         => UI_St.pointer.enabled and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, R3),
+                  placeholder => "https://...");
+               if UI_St.pointer.pressed and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, R3) then
+                  V.Add_Focus := Field_URL;
+               end if;
+            end;
+
+            if BR.Activated (V.Modal_Layout, B.Widget_Id (ID_ADD_SAVE)) then
                Submit_Add_Modal (V, Action);
-            end if;
-
-            Widgets.Button
-              (C, UI_St, Map, ID_ADD_CANCEL,
-               (MX + MW - Canc_W - 14, MY + MH - 40, Canc_W, 28),
-               Damage, Colors, "Cancel", Btn_R, hint => Keys."+" (Keys.Escape));
-            if Btn_R.activated then
+            elsif BR.Activated (V.Modal_Layout, B.Widget_Id (ID_ADD_CANCEL)) then
                V.Add_Open := False;
                Set_Add_Err (V, "");
             end if;
          end;
       end if;
+
+      if Help_Open then
+         MD.Draw (C, V.Help_Dialog, Full, Colors, UI_St.pointer.x, UI_St.pointer.y);
+      elsif not V.Add_Open then
+         TT.Draw (C, V.Tip, V.Tips, Full, Colors);
+      end if;
+      pragma Unreferenced (Ignored);
    end Render;
 
    procedure Handle_Pointer
@@ -1584,6 +2058,10 @@ package body Music_View is
       Handled := False;
       Action := Action_None;
 
+      if V.Add_Open or else MD.Is_Open (V.Help_Dialog) then
+         return;
+      end if;
+
       if Menus.Is_Open (V.Menu_State) or else Menus.Is_Menu_Control (ID_MENU_BASE, Target) then
          declare
             M_Def  : constant Menus.Model := Build_Menu_Model (V);
@@ -1597,10 +2075,10 @@ package body Music_View is
                   when CMD_IMP_STA    => Action := Action_Import_Stations;
                   when CMD_SAVE_M3U   => Action := Action_Export_M3U;
                   when CMD_CLOSE      => Action := Action_Close;
-                  when CMD_PLAY_PAUSE => MM.Toggle_Play (V.Model); Refresh_Default_Status (V); Action := Action_Now_Playing_Changed;
-                  when CMD_STOP       => MM.Stop (V.Model); Refresh_Default_Status (V); Action := Action_Now_Playing_Changed;
-                  when CMD_PREV       => MM.Prev_Track (V.Model); Refresh_Default_Status (V); Action := Action_Now_Playing_Changed;
-                  when CMD_NEXT       => MM.Next_Track (V.Model); Refresh_Default_Status (V); Action := Action_Now_Playing_Changed;
+                  when CMD_PLAY_PAUSE => MM.Toggle_Play (V.Model); Clear_Status (V); Action := Action_Now_Playing_Changed;
+                  when CMD_STOP       => MM.Stop (V.Model); Clear_Status (V); Clear_Stream_Error (V); Action := Action_Now_Playing_Changed;
+                  when CMD_PREV       => MM.Prev_Track (V.Model); Clear_Status (V); Clear_Stream_Error (V); Action := Action_Now_Playing_Changed;
+                  when CMD_NEXT       => MM.Next_Track (V.Model); Clear_Status (V); Clear_Stream_Error (V); Action := Action_Now_Playing_Changed;
                   when CMD_SHUFFLE    => V.Model.Shuffle := not V.Model.Shuffle;
                   when CMD_REPEAT     => V.Model.Repeat := not V.Model.Repeat;
                   when CMD_TOG_EQ     => V.Model.Show_EQ := not V.Model.Show_EQ; Action := Action_Layout_Changed;
@@ -1637,12 +2115,14 @@ package body Music_View is
             begin
                if Sel >= 1 and then Sel <= 6 then
                   AC.Load_Preset (V.Model.EQ, AC.EQ_Preset'Val (Sel - 1));
-                  Refresh_Default_Status (V);
+                  Clear_Status (V);
                   Action := Action_Now_Playing_Changed;
                end if;
             end;
          end if;
-         if Hnd then Handled := True; end if;
+         if Hnd then
+            Handled := True;
+         end if;
       end if;
    end Handle_Pointer;
 
@@ -1719,6 +2199,7 @@ package body Music_View is
                pragma Unreferenced (Acc);
             end;
             MM.Set_Search (V.Model, "");
+            V.Playlist_Top := 0;
             Handled := True;
             return;
          elsif Key = Keys.Enter then
@@ -1730,7 +2211,10 @@ package body Music_View is
                Mod_E : Boolean := False;
             begin
                Filter_Edits.Backspace (V.Filter_Edit, Mod_E);
-               if Mod_E then MM.Set_Search (V.Model, Filter_Edits.Content (V.Filter_Edit)); end if;
+               if Mod_E then
+                  MM.Set_Search (V.Model, Filter_Edits.Content (V.Filter_Edit));
+                  V.Playlist_Top := 0;
+               end if;
             end;
             Handled := True;
             return;
@@ -1739,7 +2223,10 @@ package body Music_View is
                Mod_E : Boolean := False;
             begin
                Filter_Edits.Delete_Forward (V.Filter_Edit, Mod_E);
-               if Mod_E then MM.Set_Search (V.Model, Filter_Edits.Content (V.Filter_Edit)); end if;
+               if Mod_E then
+                  MM.Set_Search (V.Model, Filter_Edits.Content (V.Filter_Edit));
+                  V.Playlist_Top := 0;
+               end if;
             end;
             Handled := True;
             return;
@@ -1762,10 +2249,10 @@ package body Music_View is
                   when CMD_IMP_STA    => Action := Action_Import_Stations;
                   when CMD_SAVE_M3U   => Action := Action_Export_M3U;
                   when CMD_CLOSE      => Action := Action_Close;
-                  when CMD_PLAY_PAUSE => MM.Toggle_Play (V.Model); Refresh_Default_Status (V); Action := Action_Now_Playing_Changed;
-                  when CMD_STOP       => MM.Stop (V.Model); Refresh_Default_Status (V); Action := Action_Now_Playing_Changed;
-                  when CMD_PREV       => MM.Prev_Track (V.Model); Refresh_Default_Status (V); Action := Action_Now_Playing_Changed;
-                  when CMD_NEXT       => MM.Next_Track (V.Model); Refresh_Default_Status (V); Action := Action_Now_Playing_Changed;
+                  when CMD_PLAY_PAUSE => MM.Toggle_Play (V.Model); Clear_Status (V); Action := Action_Now_Playing_Changed;
+                  when CMD_STOP       => MM.Stop (V.Model); Clear_Status (V); Clear_Stream_Error (V); Action := Action_Now_Playing_Changed;
+                  when CMD_PREV       => MM.Prev_Track (V.Model); Clear_Status (V); Clear_Stream_Error (V); Action := Action_Now_Playing_Changed;
+                  when CMD_NEXT       => MM.Next_Track (V.Model); Clear_Status (V); Clear_Stream_Error (V); Action := Action_Now_Playing_Changed;
                   when CMD_SHUFFLE    => V.Model.Shuffle := not V.Model.Shuffle;
                   when CMD_REPEAT     => V.Model.Repeat := not V.Model.Repeat;
                   when CMD_TOG_EQ     => V.Model.Show_EQ := not V.Model.Show_EQ; Action := Action_Layout_Changed;
@@ -1792,34 +2279,34 @@ package body Music_View is
          end;
       end if;
 
-      --  Classic WinAmp shortcuts: Z prev, X play, C pause, V stop, B next, Space play/pause!
+      --  Classic WinAmp shortcuts: Z prev, X play, C pause, V stop, B next, Space play/pause
       if Key = Keys.Slash and then not Ctrl then
          V.Filter_Focus := True; Handled := True;
       elsif Key = Keys.Space and then not Ctrl then
-         MM.Toggle_Play (V.Model); Refresh_Default_Status (V);
+         MM.Toggle_Play (V.Model); Clear_Status (V);
          Handled := True; Action := Action_Now_Playing_Changed;
       elsif Key = Keys.Z and then not Ctrl then
-         MM.Prev_Track (V.Model); Refresh_Default_Status (V);
+         MM.Prev_Track (V.Model); Clear_Status (V); Clear_Stream_Error (V);
          Handled := True; Action := Action_Now_Playing_Changed;
       elsif Key = Keys.X and then not Ctrl then
-         MM.Play (V.Model); Refresh_Default_Status (V);
+         MM.Play (V.Model); Clear_Status (V);
          Handled := True; Action := Action_Now_Playing_Changed;
       elsif Key = Keys.C and then not Ctrl then
-         MM.Pause (V.Model); Refresh_Default_Status (V);
+         MM.Pause (V.Model); Clear_Status (V);
          Handled := True; Action := Action_Now_Playing_Changed;
       elsif Key = Keys.V and then not Ctrl then
-         MM.Stop (V.Model); Refresh_Default_Status (V);
+         MM.Stop (V.Model); Clear_Status (V); Clear_Stream_Error (V);
          Handled := True; Action := Action_Now_Playing_Changed;
       elsif Key = Keys.B and then not Ctrl then
-         MM.Next_Track (V.Model); Refresh_Default_Status (V);
+         MM.Next_Track (V.Model); Clear_Status (V); Clear_Stream_Error (V);
          Handled := True; Action := Action_Now_Playing_Changed;
       elsif Key = Keys.S and then not Ctrl then
          V.Model.Shuffle := not V.Model.Shuffle;
-         Set_Status (V, (if V.Model.Shuffle then "Shuffle ON" else "Shuffle OFF"));
+         Set_Status (V, (if V.Model.Shuffle then "Shuffle enabled" else "Shuffle disabled"));
          Handled := True;
       elsif Key = Keys.R and then not Ctrl then
          V.Model.Repeat := not V.Model.Repeat;
-         Set_Status (V, (if V.Model.Repeat then "Repeat ON" else "Repeat OFF"));
+         Set_Status (V, (if V.Model.Repeat then "Repeat enabled" else "Repeat disabled"));
          Handled := True;
       elsif Key = Keys.E and then not Ctrl then
          V.Model.Show_EQ := not V.Model.Show_EQ;
@@ -1831,16 +2318,15 @@ package body Music_View is
          if V.Model.Show_EQ or else V.Model.Show_Playlist then
             V.Model.Show_EQ := False;
             V.Model.Show_Playlist := False;
-            Set_Status (V, "Mini Player mode  (press W, E, or P to expand)");
+            Set_Status (V, "Mini Player (press W to expand)");
          else
             V.Model.Show_EQ := True;
             V.Model.Show_Playlist := True;
-            Set_Status (V, "Expanded full CuBit Amp deck");
+            Clear_Status (V);
          end if;
          Handled := True; Action := Action_Layout_Changed;
       elsif Key = Keys.M and then not Ctrl then
          V.Model.Muted := not V.Model.Muted;
-         Set_Status (V, (if V.Model.Muted then "Audio muted" else "Audio unmuted"));
          Handled := True; Action := Action_Now_Playing_Changed;
       end if;
    end Handle_Key;
@@ -1871,6 +2357,7 @@ package body Music_View is
          Filter_Edits.Insert (V.Filter_Edit, Text, Mod_E);
          if Mod_E then
             MM.Set_Search (V.Model, Filter_Edits.Content (V.Filter_Edit));
+            V.Playlist_Top := 0;
          end if;
          Handled := True;
       end if;
@@ -1884,8 +2371,11 @@ package body Music_View is
    is
    begin
       Handled := False;
-      if not V.Add_Open
-        and then V.Model.Show_EQ
+      if V.Add_Open or else MD.Is_Open (V.Help_Dialog) then
+         return;
+      end if;
+
+      if V.Model.Show_EQ
         and then V.Model.Active_Tab = MM.Tab_Internet_Radio
         and then UI.Point_In_Rect (X, Y, V.Station_Rect)
       then
@@ -1896,6 +2386,96 @@ package body Music_View is
             V.Station_Top := V.Station_Top + 1;
             Handled := True;
          end if;
+      elsif V.Model.Show_Playlist and then UI.Point_In_Rect (X, Y, V.Playlist_Rect) then
+         if Delta_Y > 0 and then V.Playlist_Top > 0 then
+            V.Playlist_Top := V.Playlist_Top - 1;
+            Handled := True;
+         elsif Delta_Y < 0 and then V.Playlist_Top + 1 < V.Model.Visible_Count then
+            V.Playlist_Top := V.Playlist_Top + 1;
+            Handled := True;
+         end if;
+      elsif V.Model.Show_EQ then
+         declare
+            VP, SB : UI.Rect;
+            CH, Max_S, Clamped : Natural;
+            Need_SB : Boolean;
+            Step : constant Natural := 3 * Metrics.Default_Row_Height;
+         begin
+            B.Scroll_Info (V.Layout, ID_LEFT_SCROLL, VP, SB, CH, Max_S, Clamped, Need_SB);
+            if Need_SB and then UI.Point_In_Rect (X, Y, VP) then
+               if Delta_Y > 0 then
+                  V.Left_Scroll_Y := (if V.Left_Scroll_Y > Step then V.Left_Scroll_Y - Step else 0);
+                  Handled := True;
+               elsif Delta_Y < 0 then
+                  V.Left_Scroll_Y := Natural'Min (Max_S, V.Left_Scroll_Y + Step);
+                  Handled := True;
+               end if;
+            end if;
+         end;
       end if;
    end Handle_Wheel;
+
+   function Has_Open_Help (V : View_State) return Boolean is
+     (MD.Is_Open (V.Help_Dialog));
+
+   procedure Handle_Help_Key
+     (V       : in out View_State;
+      Chord   : CuBit.Keys.Chord;
+      Handled : out Boolean)
+   is
+      Ans : MD.Answer;
+      pragma Warnings (Off, Ans);
+   begin
+      if MD.Is_Open (V.Help_Dialog) then
+         MD.Handle_Key (V.Help_Dialog, Chord, Ans);
+         Handled := True;
+      else
+         Handled := False;
+      end if;
+   end Handle_Help_Key;
+
+   procedure Handle_Help_Pointer
+     (V       : in out View_State;
+      PAction : CuBit.UI.Controls.Pointer_Action;
+      X, Y    : Natural;
+      Handled : out Boolean)
+   is
+      Ans : MD.Answer;
+      pragma Warnings (Off, Ans);
+   begin
+      if MD.Is_Open (V.Help_Dialog) then
+         MD.Handle_Pointer (V.Help_Dialog, PAction, X, Y, Ans);
+         Handled := True;
+      else
+         Handled := False;
+      end if;
+   end Handle_Help_Pointer;
+
+   procedure Update_Tooltip_Pointer
+     (V      : in out View_State;
+      Map    : CuBit.UI.Controls.Control_Map;
+      X, Y   : Natural;
+      Now_Ms : Unsigned_64;
+      Damage : out CuBit.UI.Rect)
+   is
+   begin
+      TT.Pointer_At (V.Tip, V.Tips, Map, X, Y, Now_Ms, Damage);
+   end Update_Tooltip_Pointer;
+
+   function Next_Tooltip_Deadline (V : View_State) return Unsigned_64 is
+     (TT.Next_Deadline (V.Tip));
+
+   procedure Tick_Tooltip
+     (V      : in out View_State;
+      Now_Ms : Unsigned_64;
+      Damage : out CuBit.UI.Rect)
+   is
+   begin
+      TT.Tick (V.Tip, V.Tips, Now_Ms, Damage);
+   end Tick_Tooltip;
+
+   procedure Dismiss_Tooltip (V : in out View_State; Damage : out CuBit.UI.Rect) is
+   begin
+      TT.Dismiss (V.Tip, Damage);
+   end Dismiss_Tooltip;
 end Music_View;

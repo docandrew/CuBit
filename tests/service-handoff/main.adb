@@ -11,6 +11,7 @@ with Desktop_Handoff_ABI;
 with Secrets_Handoff_ABI;
 with Net_Handoff_ABI;
 with Root_Handoff_ABI;
+with Wifi_Handoff_ABI;
 
 procedure Main is
    package SHA renames Service_Handoff_ABI;
@@ -469,6 +470,43 @@ begin
              "unique PCI BDF binding accepted");
       Check (not RA.Devmgr_Bindings_Consistent ([1 => B1, 2 => B1]),
              "duplicate PCI BDF binding rejected");
+   end;
+
+   --  10. Wifi_Handoff_ABI codecs & invariants (wifi.svc live hot-swap)
+   declare
+      package WHA renames Wifi_Handoff_ABI;
+      use type WHA.Wifi_State_Record, WHA.Penalty_Record;
+      Buf   : SHA.Byte_Buffer (0 .. 255) := [others => 0];
+      St_In : WHA.Wifi_State_Record :=
+        (Desired => True, Was_Connected => True, Backoffs => 2, SSID_Len => 7, others => <>);
+      St_O  : WHA.Wifi_State_Record;
+      P_In  : constant WHA.Penalty_Record :=
+        (BSSID => [16#AA#, 16#BB#, 16#CC#, 16#11#, 16#22#, 16#33#], Remaining_Ms => 15_000);
+      P_O   : WHA.Penalty_Record;
+      OK    : Boolean;
+   begin
+      St_In.SSID (1 .. 7) := [116, 97, 116, 111, 110, 107, 97];
+      WHA.Encode_State (Buf, 0, St_In);
+      WHA.Decode_State (Buf, 0, St_O, OK);
+      Check (OK and then St_O = St_In, "Wifi_Handoff_ABI state round-trip");
+
+      WHA.Encode_Penalty (Buf, 64, P_In);
+      WHA.Decode_Penalty (Buf, 64, P_O, OK);
+      Check (OK and then P_O = P_In, "Wifi_Handoff_ABI penalty round-trip");
+
+      --  Unknown flags or Was_Connected without Desired rejected fail-closed.
+      Buf (0) := 16#FF#;
+      WHA.Decode_State (Buf, 0, St_O, OK);
+      Check (not OK, "Wifi_Handoff_ABI unknown flags rejected");
+
+      WHA.Encode_State (Buf, 0, (Desired => False, Was_Connected => True, others => <>));
+      WHA.Decode_State (Buf, 0, St_O, OK);
+      Check (not OK, "Wifi_Handoff_ABI Was_Connected without Desired rejected");
+
+      --  Zero or excessive cooldown rejected fail-closed.
+      WHA.Encode_Penalty (Buf, 64, (BSSID => P_In.BSSID, Remaining_Ms => 0));
+      WHA.Decode_Penalty (Buf, 64, P_O, OK);
+      Check (not OK, "Wifi_Handoff_ABI zero penalty cooldown rejected");
    end;
 
    if Failures = 0 then

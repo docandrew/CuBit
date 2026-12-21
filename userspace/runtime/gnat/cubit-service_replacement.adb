@@ -61,4 +61,76 @@ package body CuBit.Service_Replacement with SPARK_Mode is
       return (Admitted => True);
    end Content_Admits;
 
+   procedure Pack_Driver_Name
+     (Name  : String;
+      Words : out Driver_Name_Words;
+      OK    : out Boolean)
+   is
+      Bytes : array (0 .. 23) of Unsigned_8 := [others => 0];
+   begin
+      Words := [others => 0];
+      OK := False;
+      if Name'Length not in 1 .. Max_Generic_Driver_Name then
+         return;
+      end if;
+      for I in Name'Range loop
+         if Character'Pos (Name (I)) not in 33 .. 126 then
+            return;
+         end if;
+      end loop;
+      Bytes (0) := Unsigned_8 (Name'Length);
+      for I in 1 .. Name'Length loop
+         Bytes (I) := Character'Pos (Name (Name'First + (I - 1)));
+      end loop;
+      for W in 1 .. 3 loop
+         declare
+            Acc : Unsigned_64 := 0;
+         begin
+            for B in 0 .. 7 loop
+               Acc := Acc or Shift_Left (Unsigned_64 (Bytes ((W - 1) * 8 + B)), B * 8);
+            end loop;
+            Words (W) := Acc;
+         end;
+      end loop;
+      OK := True;
+   end Pack_Driver_Name;
+
+   procedure Unpack_Driver_Name
+     (Words  : Driver_Name_Words;
+      Name   : out Generic_Name_Text;
+      Length : out Generic_Name_Length;
+      Valid  : out Boolean)
+   is
+      Bytes : array (0 .. 23) of Unsigned_8 := [others => 0];
+      Len   : Unsigned_8;
+   begin
+      Name := [others => ' '];
+      Length := 0;
+      Valid := False;
+      for W in 1 .. 3 loop
+         for B in 0 .. 7 loop
+            Bytes ((W - 1) * 8 + B) :=
+              Unsigned_8 (Shift_Right (Words (W), B * 8) and 16#FF#);
+         end loop;
+      end loop;
+      Len := Bytes (0);
+      if Len not in 1 .. Max_Generic_Driver_Name then
+         return;
+      end if;
+      for I in 1 .. Natural (Len) loop
+         if Bytes (I) not in 33 .. 126 then
+            return;
+         end if;
+         Name (I) := Character'Val (Bytes (I));
+      end loop;
+      for I in Natural (Len) + 1 .. 23 loop
+         if Bytes (I) /= 0 then
+            Name := [others => ' '];
+            return;
+         end if;
+      end loop;
+      Length := Generic_Name_Length (Len);
+      Valid := True;
+   end Unpack_Driver_Name;
+
 end CuBit.Service_Replacement;

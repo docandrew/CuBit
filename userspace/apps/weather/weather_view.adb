@@ -4,41 +4,58 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  Implementation of Weather_View: CuBit Alloy 3D-beveled workstation weather
---  app with CVIF vector icons, 24h temperature/precip/wind charts, decoded
---  NOAA AWC aviation METAR/TAF briefing + live wind compass, and 7-day table.
+--  Machined Alloy HIG-compliant implementation of Weather_View built on
+--  CuBit.UI.Boxes with cached CuBit Isometric symbols, CVIF vector weather
+--  artwork & live wind compass, aligned Precision Forms, theme-aware 24h
+--  charts, decoded NOAA AWC METAR/TAF briefing, 7-day forecast table,
+--  contextual help, and auto-sized Add Location modal.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Interfaces; use Interfaces;
 with Charts_Palette;
 with Charts_Value_Axis;
-with CuBit.UI.Icons;
-with CuBit.UI.Layout.Stacks;
+with CuBit.CVIF.Codec;
+with CuBit.UI.Boxes.Render;
 with CuBit.UI.Status_Lines;
-with CuBit.UI.Widgets;
+with CuBit.UI.Symbols;
 with CuBit.UI_Metrics;
 
 package body Weather_View is
+   package BR      renames CuBit.UI.Boxes.Render;
+   package Codec   renames CuBit.CVIF.Codec;
    package Keys    renames CuBit.Keys;
-   package Widgets renames CuBit.UI.Widgets;
-   package Stacks  renames CuBit.UI.Layout.Stacks;
+   package MD      renames CuBit.UI.Message_Dialogs;
    package SL      renames CuBit.UI.Status_Lines;
+   package TT      renames CuBit.UI.Tooltips;
    package Metrics renames CuBit.UI_Metrics;
-   use type Keys.Key, Controls.Pointer_Action, State.Widget_ID,
+   use type UI.Rect, Keys.Key, Controls.Pointer_Action, State.Widget_ID,
+            Codec.Decode_Status, M.Condition_Kind,
             M.Unit_System, M.Chart_Mode, M.Flight_Category, M.Data_Freshness;
 
-   --  Disjoint Control_IDs.
-   ID_BTN_ADD      : constant Controls.Control_ID := 10;
-   ID_BTN_REFRESH  : constant Controls.Control_ID := 11;
-   ID_SEG_UNITS    : constant Controls.Control_ID := 20; -- 20 .. 21
-   ID_SEG_CHART    : constant Controls.Control_ID := 30; -- 30 .. 33
-   ID_DAY_SURF     : constant Controls.Control_ID := 40;
-   ID_MODAL_EDIT   : constant Controls.Control_ID := 50;
-   ID_MODAL_OK     : constant Controls.Control_ID := 51;
-   ID_MODAL_CANCEL : constant Controls.Control_ID := 52;
-   ID_COL_BASE     : constant Tables.Column_ID_Base := 100; -- 100 .. 115
-   ID_CITY_COMBO   : constant Combo.ID_Base := 200;         -- 200 .. 266
-   ID_MENU_BASE    : constant Menus.ID_Base := 500;         -- 500 .. 572
+   --  Disjoint Control_IDs (ID 11 = Refresh, ID 30..33 = Chart segments kept
+   --  stable for existing hosted regression checks).
+   ID_BTN_ADD       : constant Controls.Control_ID := 10;
+   ID_BTN_REFRESH   : constant Controls.Control_ID := 11;
+   ID_HELP_SOURCES  : constant Controls.Control_ID := 12;
+   ID_HELP_AVIATION : constant Controls.Control_ID := 13;
+   ID_MAIN_SCROLL   : constant Controls.Control_ID := 14;
+   ID_SEG_UNITS     : constant Controls.Control_ID := 20; -- 20 .. 21
+   ID_SEG_CHART     : constant Controls.Control_ID := 30; -- 30 .. 33
+   ID_DAY_SURF      : constant Controls.Control_ID := 40;
+   ID_MODAL_EDIT    : constant Controls.Control_ID := 50;
+   ID_MODAL_OK      : constant Controls.Control_ID := 51;
+   ID_MODAL_CANCEL  : constant Controls.Control_ID := 52;
+
+   --  Non-interactive layout block IDs.
+   ID_COMBO_SLOT    : constant B.Widget_Id := 60;
+   ID_HERO_BLOCK    : constant B.Widget_Id := 61;
+   ID_PLOT_BLOCK    : constant B.Widget_Id := 62;
+   ID_COMPASS_BLOCK : constant B.Widget_Id := 63;
+   ID_DAILY_BLOCK   : constant B.Widget_Id := 64;
+   ID_STATUS_BAR    : constant B.Widget_Id := 65;
+
+   ID_COL_BASE      : constant Tables.Column_ID_Base := 100; -- 100 .. 115
+   ID_CITY_COMBO    : constant Combo.ID_Base := 200;         -- 200 .. 266
+   ID_MENU_BASE     : constant Menus.ID_Base := 500;         -- 500 .. 572
 
    MENU_HEIGHT     : constant Positive := 24;
    CMD_ADD_CITY    : constant Natural := 1;
@@ -56,36 +73,92 @@ package body Weather_View is
    MI_REF_TXT      : aliased constant String := "Refresh Now";
    MI_UNIT_TXT     : aliased constant String := "Switch Units (F / C)";
    MI_CLOSE_TXT    : aliased constant String := "Close";
+
+   CHART_TEMP_TXT  : aliased constant String := "Temperature";
+   CHART_PREC_TXT  : aliased constant String := "Precip %";
+   CHART_WIND_TXT  : aliased constant String := "Wind";
+   CHART_AV_TXT    : aliased constant String := "Aviation";
+
+   Deg_UTF8        : constant String := Character'Val (16#C2#) & Character'Val (16#B0#);
+   Mid_Dot_UTF8    : constant String := " " & Character'Val (16#C2#) & Character'Val (16#B7#) & " ";
+
+   UNIT_OPTIONS    : constant String := Deg_UTF8 & "F|" & Deg_UTF8 & "C";
+   CHART_OPTIONS   : constant String := "Temperature|Precip %|Wind|Aviation";
+
    CHORD_CLOSE     : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.Q);
    CHORD_NEW_CITY  : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.N);
+   CHORD_REFRESH   : constant Keys.Chord := Keys."+" (Keys.R);
+   CHORD_UNITS     : constant Keys.Chord := Keys."+" (Keys.U);
+   CHORD_AV        : constant Keys.Chord := Keys."+" (Keys.A);
+   CHORD_ENTER     : constant Keys.Chord := Keys."+" (Keys.Enter);
+   CHORD_ESC       : constant Keys.Chord := Keys."+" (Keys.Escape);
 
-   Deg_UTF8 : constant String := Character'Val (16#C2#) & Character'Val (16#B0#);
+   CONTROL_HEIGHT  : constant Positive := Metrics.Default_Button_Height;
+   HEADER_HEIGHT   : constant Positive := Metrics.Header_Height;
+   ROW_HEIGHT      : constant Positive := Metrics.Default_Row_Height;
 
-   UNIT_IMP_TXT : aliased constant String := Deg_UTF8 & "F / mph";
-   UNIT_MET_TXT : aliased constant String := Deg_UTF8 & "C / km/h";
-   UNIT_LABELS  : constant Widgets.Tab_Title_List (1 .. 2) :=
-     [UNIT_IMP_TXT'Access, UNIT_MET_TXT'Access];
+   --  Cached CuBit Isometric symbol slot mapping for CuBit.UI.Boxes.Render.
+   Slot_Base : constant Natural := 1;
 
-   CHART_TEMP_TXT : aliased constant String := "Temperature";
-   CHART_PREC_TXT : aliased constant String := "Precip %";
-   CHART_WIND_TXT : aliased constant String := "Wind";
-   CHART_AV_TXT   : aliased constant String := "Aviation";
-   CHART_LABELS   : constant Widgets.Tab_Title_List (1 .. 4) :=
-     [CHART_TEMP_TXT'Access, CHART_PREC_TXT'Access, CHART_WIND_TXT'Access, CHART_AV_TXT'Access];
+   function Sym_Slot (K : Symbol_Kind) return Natural is
+     (Slot_Base + Symbol_Kind'Pos (K));
 
-   CHORD_REFRESH : constant Keys.Chord := Keys."+" (Keys.R);
-   CHORD_UNITS   : constant Keys.Chord := Keys."+" (Keys.U);
-   CHORD_AV      : constant Keys.Chord := Keys."+" (Keys.A);
-   CHORD_ENTER   : constant Keys.Chord := Keys."+" (Keys.Enter);
-   CHORD_ESC     : constant Keys.Chord := Keys."+" (Keys.Escape);
+   type View_Access is access all View_State;
+   Current_View : View_Access := null;
 
-   CONTROL_HEIGHT : constant Positive := Metrics.Default_Button_Height;
-   HEADER_HEIGHT  : constant Positive := Metrics.Header_Height;
-   ROW_HEIGHT     : constant Positive := Metrics.Default_Row_Height;
-   STATUS_HEIGHT  : constant Positive := Metrics.Header_Height;
+   function Lookup_Icon (Slot : Natural) return BR.Icon_Object_Access is
+   begin
+      if Current_View = null then
+         return null;
+      end if;
+      if Slot >= Slot_Base
+        and then Slot <= Slot_Base + Symbol_Kind'Pos (Symbol_Kind'Last)
+      then
+         declare
+            K : constant Symbol_Kind := Symbol_Kind'Val (Slot - Slot_Base);
+         begin
+            if CuBit.UI.Icons.Is_Loaded (Current_View.Symbols (K)) then
+               return Current_View.Symbols (K)'Unchecked_Access;
+            end if;
+         end;
+      end if;
+      return null;
+   end Lookup_Icon;
 
-   --  Static aliased storage for dynamic city ComboBox captions (zero heap,
-   --  nominal subtype String so 'Access matches Combo_Boxes.Text cleanly).
+   procedure Load_Symbols (V : in out View_State) is
+      Pack   : Codec.Pack_View;
+      Status : Codec.Decode_Status;
+
+      procedure Load_One (Kind : Symbol_Kind; Name : String) is
+         Found : Boolean := False;
+         St    : Codec.Decode_Status;
+      begin
+         if Status = Codec.OK then
+            CuBit.UI.Icons.Load_From_Pack_Name
+              (V.Symbols (Kind), CuBit.UI.Symbols.Bytes, Pack, Name, Found, St);
+            if not (Found and then St = Codec.OK) then
+               CuBit.UI.Icons.Clear (V.Symbols (Kind));
+            end if;
+         end if;
+      end Load_One;
+   begin
+      if V.Symbols_Loaded then
+         return;
+      end if;
+      V.Symbols_Loaded := True;
+      Codec.Inspect_Pack (CuBit.UI.Symbols.Bytes, Pack, Status);
+      Load_One (Sym_Refresh,     "sync");
+      Load_One (Sym_Add_City,    "map-pin");
+      Load_One (Sym_Temp,        "temperature");
+      Load_One (Sym_Humidity,    "humidity");
+      Load_One (Sym_Pressure,    "pressure");
+      Load_One (Sym_Wind,        "wind");
+      Load_One (Sym_Air_Quality, "air-quality");
+      Load_One (Sym_Daylight,    "daylight");
+      Load_One (Sym_Warning,     "warning");
+   end Load_Symbols;
+
+   --  Static aliased storage for dynamic city ComboBox captions (zero heap).
    City_Cap_01 : aliased String := [1 .. 24 => ' '];
    City_Cap_02 : aliased String := [1 .. 24 => ' '];
    City_Cap_03 : aliased String := [1 .. 24 => ' '];
@@ -157,6 +230,18 @@ package body Weather_View is
       and then X >= R.x and then X < R.x + R.w
       and then Y >= R.y and then Y < R.y + R.h);
 
+   function Intersect_Rect (A, B_R : UI.Rect) return UI.Rect is
+      X0 : constant Natural := Natural'Max (A.x, B_R.x);
+      Y0 : constant Natural := Natural'Max (A.y, B_R.y);
+      X1 : constant Natural := Natural'Min (A.x + A.w, B_R.x + B_R.w);
+      Y1 : constant Natural := Natural'Min (A.y + A.h, B_R.y + B_R.h);
+   begin
+      if X1 <= X0 or else Y1 <= Y0 then
+         return (0, 0, 0, 0);
+      end if;
+      return (X0, Y0, X1 - X0, Y1 - Y0);
+   end Intersect_Rect;
+
    function Build_Menu_Model (V : View_State) return Menus.Model is
       Mdl : Menus.Model;
    begin
@@ -175,22 +260,48 @@ package body Weather_View is
       return Mdl;
    end Build_Menu_Model;
 
+   procedure Open_Add_Modal (V : in out View_State; UI_St : in out State.UI_State) is
+      Acc : Boolean := False;
+   begin
+      V.Add_Modal := True;
+      V.Add_Err_Len := 0;
+      City_Edits.Initialize (V.Add_Edit, "", Acc);
+      pragma Unreferenced (Acc);
+      UI_St.keyboardItem := State.Widget_ID (ID_MODAL_EDIT);
+   end Open_Add_Modal;
+
+   procedure Commit_Add_Modal
+     (V      : in out View_State;
+      UI_St  : in out State.UI_State;
+      Action : out Host_Action)
+   is
+      Added : Boolean;
+      Idx   : M.City_Index;
+   begin
+      Action := Action_None;
+      M.Add_City_By_Query (V.Model, City_Edits.Content (V.Add_Edit), Added, Idx);
+      if Added then
+         V.Add_Modal := False;
+         UI_St.keyboardItem := State.NO_ITEM;
+         Sync_Combo (V);
+         Action := Action_City_Changed;
+      else
+         V.Add_Error (1 .. 36) := "Enter a ZIP code, city, or ICAO code";
+         V.Add_Err_Len := 36;
+      end if;
+   end Commit_Add_Modal;
+
    procedure Dispatch_Menu_Command
      (V      : in out View_State;
       UI_St  : in out State.UI_State;
       Cmd    : Natural;
       Action : out Host_Action)
    is
-      Acc : Boolean := False;
    begin
       Action := Action_None;
       case Cmd is
          when CMD_ADD_CITY =>
-            V.Add_Modal := True;
-            V.Add_Err_Len := 0;
-            City_Edits.Initialize (V.Add_Edit, "", Acc);
-            pragma Unreferenced (Acc);
-            UI_St.keyboardItem := State.Widget_ID (ID_MODAL_EDIT);
+            Open_Add_Modal (V, UI_St);
             Action := Action_State_Changed;
          when CMD_REFRESH =>
             V.Model.Cities (V.Model.Active_City).Freshness := M.Fresh_Updating;
@@ -234,12 +345,20 @@ package body Weather_View is
       Combo.Sync_Selection (V.City_Combo, Def, V.Model.Active_City);
    end Sync_Combo;
 
-   procedure Initialize (V : out View_State; Seed_Demo : Boolean := False) is
+   procedure Initialize (V : in out View_State; Seed_Demo : Boolean := False) is
       Accepted : Boolean := False;
       Def      : Combo.Model;
    begin
       M.Init_Default (V.Model, Seed_Demo => Seed_Demo);
       V.Icons := (others => <>);
+      Load_Symbols (V);
+      TT.Clear (V.Tips);
+      MD.Close (V.Help_Dialog);
+      V.Activate_Help := Controls.NO_CONTROL;
+      V.Scroll_Y := 0;
+      V.Scroll_Max := 0;
+      V.Scroll_Viewport := (others => 0);
+
       City_Edits.Initialize (V.Add_Edit, "", Accepted);
       pragma Unreferenced (Accepted);
       V.Add_Modal := False;
@@ -253,17 +372,65 @@ package body Weather_View is
       Def := Build_City_Combo_Model (V.Model);
       Combo.Set_Selection (V.City_Combo, Def, V.Model.Active_City);
 
-      --  7-Day Forecast columns: Day, Condition, Low, Week Range, High, Precip, Wind.
+      --  7-Day Forecast columns: Day, Condition, Low, Range, High, Precip, Wind.
+      --  Minimums guarantee zero cell/header truncation down to 720px narrow windows.
       V.Day_Columns.Count := 7;
       V.Day_Columns.Flexible := 4;
-      V.Day_Columns.Cell_Padding := 6;
-      V.Day_Columns.Width (1 .. 7) := [160, 168, 60, 184, 60, 110, 130];
-      V.Day_Columns.Minimum (1 .. 7) := [110, 110, 50, 96, 50, 82, 92];
+      V.Day_Columns.Cell_Padding := 5;
+      V.Day_Columns.Width (1 .. 7) := [162, 144, 50, 200, 50, 88, 102];
+      V.Day_Columns.Minimum (1 .. 7) := [160, 142, 48, 60, 48, 86, 98];
    end Initialize;
 
    ---------------------------------------------------------------------------
-   --  Integer line & dot rasterizers for the 24-hour chart (zero floats)
+   --  Custom Visual Blocks (Hero Condition, 24h Chart, Wind Compass, 7-Day)
    ---------------------------------------------------------------------------
+   procedure Draw_Hero_Visual
+     (V      : in out View_State;
+      C      : UI.Canvas;
+      Area   : UI.Rect;
+      Colors : UI.Theme)
+   is
+      City : M.City_Weather renames V.Model.Cities (V.Model.Active_City);
+   begin
+      if UI.Is_Empty (Area) or else Area.w < 160 or else Area.h < 60 then
+         return;
+      end if;
+
+      Weather_Icons.Draw_Hero_Condition (C, V.Icons, Area.x + 2, Area.y + 2, City.Cond);
+
+      declare
+         Temp_S  : constant String := M.Format_Temp (City.Temp_C10, V.Model.Units);
+         Temp_W  : constant Natural := UI.Styled_Text_Width (Temp_S, UI.Emphasis_Face, UI.Heading_Size);
+         TX      : constant Natural := Area.x + 74;
+         TX2     : constant Natural := TX + Temp_W + 14;
+         Cond_S  : constant String := M.Condition_Label (City.Cond);
+         Sub_S   : constant String :=
+           "Feels " & M.Format_Temp (City.Feels_C10, V.Model.Units)
+           & Mid_Dot_UTF8
+           & "H " & M.Format_Temp (City.Daily (1).High_C10, V.Model.Units, Include_Unit => False)
+           & " / L " & M.Format_Temp (City.Daily (1).Low_C10, V.Model.Units, Include_Unit => False);
+         Avail_W : constant Natural :=
+           (if Area.x + Area.w > TX2 + 2 then Area.x + Area.w - TX2 - 2 else 0);
+      begin
+         UI.Draw_Styled_Text_Transparent
+           (C, TX, Area.y + 13, Temp_S, Colors.text, UI.Emphasis_Face, UI.Heading_Size);
+         if Avail_W >= UI.UI_Text_Width (Sub_S) and then Avail_W >= UI.Emphasis_Text_Width (Cond_S) then
+            UI.Draw_Emphasis_Text_Transparent (C, TX2, Area.y + 13, Cond_S, Colors.text);
+            UI.Draw_UI_Text_Transparent (C, TX2, Area.y + 34, Sub_S, Colors.muted);
+         elsif Avail_W > 0 then
+            UI.Draw_Emphasis_Text_Transparent (C, TX2, Area.y + 6, Cond_S, Colors.text);
+            UI.Draw_UI_Text_Transparent
+              (C, TX2, Area.y + 27,
+               "Feels " & M.Format_Temp (City.Feels_C10, V.Model.Units), Colors.muted);
+            UI.Draw_UI_Text_Transparent
+              (C, TX2, Area.y + 46,
+               "H " & M.Format_Temp (City.Daily (1).High_C10, V.Model.Units, Include_Unit => False)
+               & " / L " & M.Format_Temp (City.Daily (1).Low_C10, V.Model.Units, Include_Unit => False),
+               Colors.muted);
+         end if;
+      end;
+   end Draw_Hero_Visual;
+
    procedure Draw_Thick_Line
      (C : UI.Canvas; X0, Y0, X1, Y1 : Integer; Ink : UI.Color)
    is
@@ -294,7 +461,7 @@ package body Weather_View is
    end Draw_Thick_Line;
 
    procedure Draw_Dot
-     (C : UI.Canvas; CX, CY : Natural; Ink : UI.Color; Highlight : Boolean := False)
+     (C : UI.Canvas; CX, CY : Natural; Ink, Center_Ink : UI.Color; Highlight : Boolean := False)
    is
    begin
       if CX < 4 or else CY < 4 then
@@ -302,7 +469,7 @@ package body Weather_View is
       end if;
       if Highlight then
          UI.Fill_Rect (C, (CX - 4, CY - 4, 9, 9), Ink);
-         UI.Fill_Rect (C, (CX - 2, CY - 2, 5, 5), 16#FFFFFF#);
+         UI.Fill_Rect (C, (CX - 2, CY - 2, 5, 5), Center_Ink);
       else
          UI.Fill_Rect (C, (CX - 3, CY - 2, 7, 5), Ink);
          UI.Fill_Rect (C, (CX - 2, CY - 3, 5, 7), Ink);
@@ -310,14 +477,11 @@ package body Weather_View is
    end Draw_Dot;
 
    function Temp_Band_Color (C10 : Integer) return UI.Color is
-      --  Smooth temperature palette (tenths of C):
-      --  <= -5C icy indigo-blue, 0C frost cyan-blue, 10C cool cobalt/teal,
-      --  18C mild emerald-gold, 26C+ warm amber-orange.
-      C_Ice   : constant UI.Color := 16#3B82F6#; -- <= -5 C (23 F)
-      C_Cold  : constant UI.Color := 16#38BDF8#; --  2 C (36 F)
-      C_Mild  : constant UI.Color := 16#22B583#; -- 12 C (54 F)
-      C_Warm  : constant UI.Color := 16#F59E0B#; -- 21 C (70 F)
-      C_Hot   : constant UI.Color := 16#EA580C#; -- 30 C (86 F)
+      C_Ice  : constant UI.Color := 16#3B82F6#;
+      C_Cold : constant UI.Color := 16#38BDF8#;
+      C_Mild : constant UI.Color := 16#22B583#;
+      C_Warm : constant UI.Color := 16#F59E0B#;
+      C_Hot  : constant UI.Color := 16#EA580C#;
    begin
       if C10 <= -50 then
          return C_Ice;
@@ -344,7 +508,7 @@ package body Weather_View is
       Selected : Boolean;
       Colors   : UI.Theme)
    is
-      Pad_X   : constant Natural := 10;
+      Pad_X   : constant Natural := 8;
       Track_H : constant Natural := 10;
       Span    : constant Integer := Integer'Max (10, Week_Max - Week_Min);
    begin
@@ -352,24 +516,24 @@ package body Weather_View is
          return;
       end if;
       declare
-         TX : constant Natural := Cell_R.x + Pad_X;
-         TY : constant Natural := Cell_R.y + (Cell_R.h - Track_H) / 2;
-         TW : constant Natural := Cell_R.w - Pad_X * 2;
+         TX       : constant Natural := Cell_R.x + Pad_X;
+         TY       : constant Natural := Cell_R.y + (Cell_R.h - Track_H) / 2;
+         TW       : constant Natural := Cell_R.w - Pad_X * 2;
          Track_BG : constant UI.Color :=
            (if Selected
             then UI.Blend (Colors.darkShadow, Colors.selection, 110)
             else UI.Blend (Colors.panel, Colors.field, 140));
-         In_W : constant Natural := (if TW > 2 then TW - 2 else 1);
-         L_Off : constant Natural :=
+         In_W     : constant Natural := (if TW > 2 then TW - 2 else 1);
+         L_Off    : constant Natural :=
            Natural'Min (In_W - 1, Natural (Integer'Max (0, ((Low_C10 - Week_Min) * Integer (In_W)) / Span)));
-         R_Off : constant Natural :=
+         R_Off    : constant Natural :=
            Natural'Min (In_W, Natural'Max (L_Off + 6, Natural (Integer'Max (0, ((High_C10 - Week_Min) * Integer (In_W)) / Span))));
-         Bar_W : constant Natural := (if R_Off > L_Off then R_Off - L_Off else 6);
+         Bar_W    : constant Natural := (if R_Off > L_Off then R_Off - L_Off else 6);
       begin
          UI.Draw_Sunken_Box (C, (TX, TY, TW, Track_H), Track_BG, Colors);
          for DX in 0 .. Bar_W - 1 loop
             declare
-               T_At : constant Integer :=
+               T_At   : constant Integer :=
                  Low_C10 + ((High_C10 - Low_C10) * Integer (DX)) / Integer'Max (1, Integer (Bar_W - 1));
                Base_C : constant UI.Color := Temp_Band_Color (T_At);
                Hi_C   : constant UI.Color := UI.Blend (16#FFFFFF#, Base_C, 90);
@@ -393,25 +557,26 @@ package body Weather_View is
       Selected : Boolean;
       Colors   : UI.Theme)
    is
-      Bar_W : constant Natural := 44;
+      Bar_W : constant Natural := 36;
       Bar_H : constant Natural := 8;
+      Dark  : constant Boolean := UI.Is_Dark_Theme (Colors);
    begin
-      if Cell_R.w < Bar_W + 46 or else Cell_R.h < Bar_H + 4 then
+      if Cell_R.w < Bar_W + 44 or else Cell_R.h < Bar_H + 4 then
          return;
       end if;
       declare
-         BX : constant Natural := Cell_R.x + 8;
-         BY : constant Natural := Cell_R.y + (Cell_R.h - Bar_H) / 2;
+         BX       : constant Natural := Cell_R.x + 6;
+         BY       : constant Natural := Cell_R.y + (Cell_R.h - Bar_H) / 2;
          Track_BG : constant UI.Color :=
            (if Selected
             then UI.Blend (Colors.darkShadow, Colors.selection, 110)
             else UI.Blend (Colors.panel, Colors.field, 140));
-         Fill_W : constant Natural := ((Natural'Min (100, Pct) * (Bar_W - 2)) + 50) / 100;
-         Fill_C : constant UI.Color :=
+         Fill_W   : constant Natural := ((Natural'Min (100, Pct) * (Bar_W - 2)) + 50) / 100;
+         Fill_C   : constant UI.Color :=
            (if Selected then 16#93C5FD#
-            elsif Pct >= 50 then Charts_Palette.Light_Series (1)
-            elsif Pct >= 20 then Charts_Palette.Light_Ramp (5)
-            else Charts_Palette.Light_Ramp (3));
+            elsif Pct >= 50 then (if Dark then Charts_Palette.Dark_Series (1) else Charts_Palette.Light_Series (1))
+            elsif Pct >= 20 then (if Dark then Charts_Palette.Dark_Ramp (6) else Charts_Palette.Light_Ramp (5))
+            else (if Dark then Charts_Palette.Dark_Ramp (4) else Charts_Palette.Light_Ramp (3)));
       begin
          UI.Draw_Sunken_Box (C, (BX, BY, Bar_W, Bar_H), Track_BG, Colors);
          if Fill_W > 0 then
@@ -420,18 +585,6 @@ package body Weather_View is
       end;
    end Draw_Precip_Bar;
 
-   function Flight_Badge_Style (Cat : M.Flight_Category) return Widgets.Badge_Style is
-   begin
-      case Cat is
-         when M.Cat_VFR              => return Widgets.Badge_Good;
-         when M.Cat_MVFR             => return Widgets.Badge_Neutral;
-         when M.Cat_IFR | M.Cat_LIFR => return Widgets.Badge_Danger;
-      end case;
-   end Flight_Badge_Style;
-
-   ---------------------------------------------------------------------------
-   --  24-Hour Curve Renderer (Temperature / Precip % / Wind)
-   ---------------------------------------------------------------------------
    procedure Draw_Hourly_Chart
      (V      : in out View_State;
       C      : UI.Canvas;
@@ -439,22 +592,29 @@ package body Weather_View is
       Colors : UI.Theme)
    is
       City       : M.City_Weather renames V.Model.Cities (V.Model.Active_City);
-      Plot_Pad_L : constant Natural := 54;
-      Plot_Pad_R : constant Natural := 22;
-      Plot_Pad_T : constant Natural := 18;
-      Plot_Pad_B : constant Natural := 32;
+      Dark       : constant Boolean := UI.Is_Dark_Theme (Colors);
+      Plot_Pad_L : constant Natural := 50;
+      Plot_Pad_R : constant Natural := 20;
+      Plot_Pad_T : constant Natural := 16;
+      Plot_Pad_B : constant Natural := 30;
 
       Surface_BG : constant UI.Color := Colors.field;
-      Grid_Color : constant UI.Color := UI.Blend (Colors.edge, Surface_BG, 65);
+      Grid_Color : constant UI.Color := UI.Blend (Colors.edge, Surface_BG, (if Dark then 90 else 65));
       Line_Color : constant UI.Color :=
         (case V.Model.Chart is
-            when M.Chart_Temperature => Charts_Palette.Light_Series (1),
-            when M.Chart_Precip      => Charts_Palette.Light_Series (3),
-            when M.Chart_Wind        => Charts_Palette.Light_Series (2),
-            when M.Chart_Aviation    => Charts_Palette.Light_Series (1));
-      Tint_Top   : constant UI.Color := Charts_Palette.Mix (Line_Color, Surface_BG, 24);
-      Precip_Bar : constant UI.Color := Charts_Palette.Light_Ramp (1);
-      Precip_Cap : constant UI.Color := Charts_Palette.Light_Ramp (3);
+            when M.Chart_Temperature =>
+               (if Dark then Charts_Palette.Dark_Series (1) else Charts_Palette.Light_Series (1)),
+            when M.Chart_Precip =>
+               (if Dark then Charts_Palette.Dark_Series (3) else Charts_Palette.Light_Series (3)),
+            when M.Chart_Wind =>
+               (if Dark then Charts_Palette.Dark_Series (2) else Charts_Palette.Light_Series (2)),
+            when M.Chart_Aviation =>
+               (if Dark then Charts_Palette.Dark_Series (1) else Charts_Palette.Light_Series (1)));
+      Tint_Top   : constant UI.Color := Charts_Palette.Mix (Line_Color, Surface_BG, (if Dark then 28 else 24));
+      Precip_Bar : constant UI.Color :=
+        (if Dark then Charts_Palette.Dark_Ramp (2) else Charts_Palette.Light_Ramp (1));
+      Precip_Cap : constant UI.Color :=
+        (if Dark then Charts_Palette.Dark_Ramp (5) else Charts_Palette.Light_Ramp (3));
 
       Vals   : array (M.Hour_Index) of Integer := [others => 0];
       Min_V  : Integer := Integer'Last;
@@ -463,8 +623,12 @@ package body Weather_View is
       Y_High : Integer := 100;
       Ticks  : constant Positive := 4;
    begin
+      if UI.Is_Empty (Area) then
+         V.Plot_Rect := (others => 0);
+         return;
+      end if;
       UI.Draw_Sunken_Box (C, Area, Surface_BG, Colors);
-      V.Plot_Rect := Area;
+      V.Plot_Rect := Intersect_Rect (Area, V.Scroll_Viewport);
 
       if Area.w <= Plot_Pad_L + Plot_Pad_R + 40 or else Area.h <= Plot_Pad_T + Plot_Pad_B + 32 then
          return;
@@ -556,7 +720,7 @@ package body Weather_View is
                      when M.Chart_Aviation    => "");
                LW : constant Natural := UI.UI_Text_Width (Lbl);
                LX : constant Natural :=
-                 (if Area.x + Plot_Pad_L > LW + 10 then Area.x + Plot_Pad_L - LW - 10 else Area.x + 4);
+                 (if Area.x + Plot_Pad_L > LW + 8 then Area.x + Plot_Pad_L - LW - 8 else Area.x + 4);
             begin
                UI.Fill_Rect (C, (PX, TY, PW, 1), Grid_Color);
                UI.Draw_UI_Text_Transparent
@@ -617,7 +781,7 @@ package body Weather_View is
                              Integer (XS (I + 1)), Integer (YS (I + 1)), Line_Color);
          end loop;
          for I in M.Hour_Index loop
-            Draw_Dot (C, XS (I), YS (I), Line_Color, Highlight => (I = V.Model.Hovered_Hour));
+            Draw_Dot (C, XS (I), YS (I), Line_Color, Surface_BG, Highlight => (I = V.Model.Hovered_Hour));
          end loop;
 
          for I in M.Hour_Index loop
@@ -634,105 +798,157 @@ package body Weather_View is
                      LX := PX + PW - LW;
                   end if;
                   UI.Fill_Rect (C, (XS (I), PY + PH, 1, 4), Colors.edge);
-                  UI.Draw_UI_Text_Transparent (C, LX, PY + PH + 8, Lbl, Colors.muted);
+                  UI.Draw_UI_Text_Transparent (C, LX, PY + PH + 6, Lbl, Colors.muted);
                end;
             end if;
          end loop;
 
          if V.Model.Hovered_Hour in M.Hour_Index then
             declare
-               HI   : constant M.Hour_Index := V.Model.Hovered_Hour;
+               HI : constant M.Hour_Index := V.Model.Hovered_Hour;
             begin
                UI.Fill_Rect (C, (XS (HI), PY, 1, PH), UI.Blend (Line_Color, Surface_BG, 110));
-               Draw_Dot (C, XS (HI), YS (HI), Line_Color, Highlight => True);
+               Draw_Dot (C, XS (HI), YS (HI), Line_Color, Surface_BG, Highlight => True);
             end;
          end if;
       end;
    end Draw_Hourly_Chart;
 
-   ---------------------------------------------------------------------------
-   --  Aviation Weather (METAR / TAF + Live CVIF Wind Compass) Briefing View
-   ---------------------------------------------------------------------------
-   procedure Draw_Aviation_Briefing
-     (V      : in out View_State;
-      C      : UI.Canvas;
-      Area   : UI.Rect;
-      Colors : UI.Theme)
+   procedure Draw_Daily_Table
+     (V        : in out View_State;
+      C        : UI.Canvas;
+      UI_St    : in out State.UI_State;
+      Map      : in out Controls.Control_Map;
+      Area     : UI.Rect;
+      Damage   : UI.Rect;
+      Colors   : UI.Theme;
+      Register : Boolean)
    is
-      City       : M.City_Weather renames V.Model.Cities (V.Model.Active_City);
-      Av         : M.Aviation_Report renames City.Aviation;
-      Inner      : constant UI.Rect :=
-        (Area.x + 12, Area.y + 7,
-         (if Area.w > 24 then Area.w - 24 else 0),
-         (if Area.h > 14 then Area.h - 14 else 0));
-      Comp_Col_W : constant Natural := 104;
-      Detail_X   : constant Natural := Inner.x + Comp_Col_W + 12;
-      Detail_W   : constant Natural := (if Inner.w > Comp_Col_W + 12 then Inner.w - Comp_Col_W - 12 else 0);
-      Col_W      : constant Natural := (if Detail_W > 16 then (Detail_W - 16) / 2 else 0);
-      Row_H      : constant Natural := 20;
-      Strip_Y    : constant Natural := Inner.y + 90;
+      City     : M.City_Weather renames V.Model.Cities (V.Model.Active_City);
+      Dark     : constant Boolean := UI.Is_Dark_Theme (Colors);
+      Right_F  : constant Tables.Column_Flags := [3 | 5 | 6 => True, others => False];
+      Week_Min : Integer := Integer'Last;
+      Week_Max : Integer := Integer'First;
    begin
-      UI.Draw_Sunken_Box (C, Area, Colors.field, Colors);
-      V.Plot_Rect := Area;
-      if Inner.w < 200 or else Inner.h < 90 then
+      V.Table_Rows := (others => 0);
+      if UI.Is_Empty (Area) or else Area.w < 120 or else Area.h < HEADER_HEIGHT + ROW_HEIGHT then
          return;
       end if;
 
-      Weather_Icons.Draw_Wind_Compass
-        (C, V.Icons, Inner.x + 18, Inner.y, Av.Wind_Deg, Av.Flight_Cat);
+      for R in M.Day_Index loop
+         if City.Daily (R).Low_C10 < Week_Min then
+            Week_Min := City.Daily (R).Low_C10;
+         end if;
+         if City.Daily (R).High_C10 > Week_Max then
+            Week_Max := City.Daily (R).High_C10;
+         end if;
+      end loop;
+
       declare
-         Cat_Tag : constant String := Av.ICAO & " " & M.Flight_Cat_Label (Av.Flight_Cat);
-         BW      : constant Natural := Natural'Min (Comp_Col_W, Widgets.Badge_Width (Cat_Tag));
-         BX      : constant Natural := Inner.x + (Comp_Col_W - BW) / 2;
+         In_T   : constant UI.Rect :=
+           (Area.x + 1, Area.y + 1,
+            (if Area.w > 2 then Area.w - 2 else 0),
+            (if Area.h > 2 then Area.h - 2 else 0));
+         H_Rect : constant UI.Rect := (In_T.x, In_T.y, In_T.w, Natural'Min (HEADER_HEIGHT, In_T.h));
+         R_Area : constant UI.Rect :=
+           (In_T.x, In_T.y + H_Rect.h, In_T.w,
+            (if In_T.h > H_Rect.h then In_T.h - H_Rect.h else 0));
+         Vis_H  : constant UI.Rect := Intersect_Rect (H_Rect, V.Scroll_Viewport);
+         Vis_R  : constant UI.Rect := Intersect_Rect (R_Area, V.Scroll_Viewport);
+         Dummy  : Controls.Control_Map;
+
+         function Title (Col : Tables.Column_Index) return String is
+           (case Col is
+               when 1 => "Day",
+               when 2 => "Condition",
+               when 3 => "Low",
+               when 4 => "Range",
+               when 5 => "High",
+               when 6 => "Precip",
+               when others => "Wind");
+         procedure Draw_H is new Tables.Columns_Header (Title);
       begin
-         Widgets.Badge (C, (BX, Inner.y + 62, BW, 19), Colors, Cat_Tag, Flight_Badge_Style (Av.Flight_Cat));
+         V.Table_Rows := Vis_R;
+         UI.Fill_Rect (C, Area, Colors.field);
+         UI.Stroke_Rect (C, Area, Colors.shadow, Colors.highlight);
+
+         if Register and then not UI.Is_Empty (Vis_R) then
+            Controls.Add_Surface (Map, ID_DAY_SURF, Vis_R);
+         end if;
+
+         --  Only register column header drag handles if the full header sits inside viewport.
+         if Register and then Vis_H = H_Rect then
+            Draw_H (C, UI_St, Map, ID_COL_BASE, H_Rect, Damage, Colors,
+                    V.Day_Columns, Right_Aligned => Right_F);
+         else
+            Draw_H (C, UI_St, Dummy, ID_COL_BASE, H_Rect, Damage, Colors,
+                    V.Day_Columns, Right_Aligned => Right_F);
+         end if;
+
+         for R in M.Day_Index loop
+            exit when (R - 1) * ROW_HEIGHT + ROW_HEIGHT > R_Area.h;
+            declare
+               D    : M.Daily_Forecast renames City.Daily (R);
+               RBox : constant UI.Rect := (R_Area.x, R_Area.y + (R - 1) * ROW_HEIGHT, R_Area.w, ROW_HEIGHT);
+               Sel  : constant Boolean := (R = V.Model.Selected_Day);
+
+               function Cell (Col : Tables.Column_Index) return String is
+                 (case Col is
+                     when 1 => D.Day_Label (1 .. D.Day_Len),
+                     when 2 => M.Condition_Label (D.Cond),
+                     when 3 => M.Format_Temp (D.Low_C10, V.Model.Units),
+                     when 4 => "",
+                     when 5 => M.Format_Temp (D.High_C10, V.Model.Units),
+                     when 6 => Int_Img (D.Precip_Pct) & "%",
+                     when others => M.Format_Wind (D.Wind_Kph10, D.Wind_Deg, V.Model.Units));
+
+               function Ink (Col : Tables.Column_Index; Default : UI.Color) return UI.Color is
+                 (if Sel then Default
+                  elsif Col = 3 or else Col = 7 then Colors.muted
+                  elsif Col = 6 and then D.Precip_Pct >= 50 then
+                     (if Dark then Charts_Palette.Dark_Series (1) else Charts_Palette.Light_Series (1))
+                  elsif Col = 6 and then D.Precip_Pct >= 20 then Colors.accent
+                  elsif Col = 6 then Colors.muted
+                  else Default);
+
+               procedure Draw_Accessory
+                 (Col      : Tables.Column_Index;
+                  Cell_C   : UI.Canvas;
+                  Cell_Box : UI.Rect;
+                  Selected : Boolean)
+               is
+               begin
+                  if Col = 2 then
+                     Weather_Icons.Draw_Mini_Condition
+                       (Cell_C, V.Icons, Cell_Box.x + V.Day_Columns.Cell_Padding,
+                        Cell_Box.y + (if Cell_Box.h > Weather_Icons.Mini_Edge
+                                      then (Cell_Box.h - Weather_Icons.Mini_Edge) / 2 else 0),
+                        D.Cond);
+                  elsif Col = 4 then
+                     Draw_Temp_Range_Bar
+                       (Cell_C, Cell_Box,
+                        D.Low_C10, D.High_C10, Week_Min, Week_Max, Selected, Colors);
+                  elsif Col = 6 then
+                     Draw_Precip_Bar (Cell_C, Cell_Box, D.Precip_Pct, Selected, Colors);
+                  end if;
+               end Draw_Accessory;
+
+               Indents : constant Tables.Column_Widths :=
+                 [2 => Weather_Icons.Mini_Edge + 6, others => 0];
+               procedure Draw_R is new Tables.Draw_Columns_Row_Rich (Cell, Ink, Draw_Accessory);
+            begin
+               Draw_R (C, RBox, Colors, V.Day_Columns, Sel, R = V.Hovered_Day,
+                       Right_Aligned => Right_F, Column_Indents => Indents);
+            end;
+         end loop;
       end;
-
-      if Col_W > 80 then
-         declare
-            Wind_Str : constant String :=
-              Int_Img (Av.Wind_Deg) & Deg_UTF8 & " @ " & Int_Img (Av.Wind_Kt) & " kt"
-              & (if Av.Gust_Kt > 0 then " (G" & Int_Img (Av.Gust_Kt) & ")" else "");
-            Vis_Str  : constant String :=
-              Int_Img (Av.Vis_SM10 / 10) & "." & Int_Img (Av.Vis_SM10 mod 10) & " SM";
-            TD_Str   : constant String :=
-              Int_Img (Av.Temp_C) & Deg_UTF8 & "C / " & Int_Img (Av.Dewpoint_C) & Deg_UTF8 & "C";
-            DA_Str   : constant String := Int_Img (Av.Density_Alt_Ft) & " ft (Elev " & Int_Img (Av.Elevation_Ft) & " ft)";
-            Col2_X   : constant Natural := Detail_X + Col_W + 16;
-         begin
-            Widgets.Key_Value (C, (Detail_X, Inner.y + 4,             Col_W, Row_H), Colors, "Station:",    Av.ICAO & " (" & Av.Observed_UTC (1 .. Av.Obs_Len) & ")");
-            Widgets.Key_Value (C, (Detail_X, Inner.y + 4 + Row_H,     Col_W, Row_H), Colors, "Ceiling:",    M.Format_Ceiling (Av));
-            Widgets.Key_Value (C, (Detail_X, Inner.y + 4 + Row_H * 2, Col_W, Row_H), Colors, "Wind:",       Wind_Str);
-
-            Widgets.Key_Value (C, (Col2_X, Inner.y + 4,             Col_W, Row_H), Colors, "Altimeter:",  M.Format_Altimeter (Av.Altimeter_In100));
-            Widgets.Key_Value (C, (Col2_X, Inner.y + 4 + Row_H,     Col_W, Row_H), Colors, "Visibility:", Vis_Str);
-            Widgets.Key_Value (C, (Col2_X, Inner.y + 4 + Row_H * 2, Col_W, Row_H), Colors, "Temp / DA:",  TD_Str & "  |  " & DA_Str);
-         end;
-      end if;
-
-      if Inner.y + Inner.h >= Strip_Y + 24 then
-         declare
-            Max_W  : constant Natural := (if Inner.w > 12 then Inner.w - 12 else 0);
-            M_Line : constant String := "METAR: " & Av.Raw_METAR (1 .. Av.Raw_METAR_Len);
-            T_Line : constant String := "TAF:   " & Av.Raw_TAF (1 .. Av.Raw_TAF_Len);
-         begin
-            UI.Fill_Rect (C, (Inner.x, Strip_Y - 5, Inner.w, 1), UI.Blend (Colors.edge, Colors.field, 90));
-            UI.Draw_Code_Text_Transparent
-              (C, Inner.x + 4, Strip_Y, UI.Fit_Code_Text (M_Line, Max_W), Colors.text);
-            if Av.Raw_TAF_Len > 0 then
-               UI.Draw_Code_Text_Transparent
-                 (C, Inner.x + 4, Strip_Y + UI.Code_Text_Height + 4,
-                  UI.Fit_Code_Text (T_Line, Max_W), Colors.muted);
-            end if;
-         end;
-      end if;
-   end Draw_Aviation_Briefing;
+   end Draw_Daily_Table;
 
    ---------------------------------------------------------------------------
-   --  Main Render
+   --  Main Render (CuBit.UI.Boxes + Boxes.Render)
    ---------------------------------------------------------------------------
    procedure Render
-     (V      : in out View_State;
+     (V      : aliased in out View_State;
       C      : UI.Canvas;
       UI_St  : in out State.UI_State;
       Map    : in out Controls.Control_Map;
@@ -742,531 +958,486 @@ package body Weather_View is
       Action : out Host_Action)
    is
       City        : M.City_Weather renames V.Model.Cities (V.Model.Active_City);
+      Av          : M.Aviation_Report renames City.Aviation;
       Menu_Rect   : constant UI.Rect := (Bounds.x, Bounds.y, Bounds.w, Natural'Min (MENU_HEIGHT, Bounds.h));
       Body_Bounds : constant UI.Rect :=
         (Bounds.x, Bounds.y + Menu_Rect.h, Bounds.w,
          (if Bounds.h > Menu_Rect.h then Bounds.h - Menu_Rect.h else 0));
-      Outer_Box   : constant Stacks.Box := Stacks.To_Box (Body_Bounds);
-      Inner_Box   : constant Stacks.Box := Stacks.Inset (Outer_Box, Widgets.DEFAULT_PADDING, Widgets.DEFAULT_PADDING);
-      Root_V      : Stacks.VStack := Stacks.Make_VStack (Inner_Box, Gap => 10);
+      Narrow      : constant Boolean := Bounds.w < 780;
+      Modal_Open  : constant Boolean := V.Add_Modal or else MD.Is_Open (V.Help_Dialog);
       Menu_Def    : constant Menus.Model := Build_Menu_Model (V);
-
-      Toolbar_B : Stacks.Box;
-      Hero_B    : Stacks.Box;
-      Chart_B   : Stacks.Box;
-      Daily_B   : Stacks.Box;
-      Status_R  : UI.Rect;
-
-      City_Def  : constant Combo.Model := Build_City_Combo_Model (V.Model);
-      Combo_R   : UI.Rect := (others => 0);
+      City_Def    : constant Combo.Model := Build_City_Combo_Model (V.Model);
+      Unit_Idx    : constant Natural := (if V.Model.Units = M.Units_Imperial then 0 else 1);
+      Seg_Idx     : constant Natural := M.Chart_Mode'Pos (V.Model.Chart);
+      Title_S     : constant String :=
+        (if V.Model.Chart = M.Chart_Aviation
+         then "Aviation Weather (METAR / TAF)"
+         else "Next 24 Hours");
+      Fresh_Label : constant String :=
+        (case City.Freshness is
+            when M.Fresh_Live     => "Live " & Int_Img (City.Age_Minutes) & "m",
+            when M.Fresh_Cached   => "Cached " & Int_Img (City.Age_Minutes) & "m",
+            when M.Fresh_Updating => "Updating...",
+            when M.Fresh_Error    => "Offline");
+      Hint_S      : constant String :=
+        (if V.Model.Chart /= M.Chart_Aviation and then V.Model.Hovered_Hour in M.Hour_Index
+         then City.Hourly (V.Model.Hovered_Hour).Hour_Label
+                (1 .. City.Hourly (V.Model.Hovered_Hour).Hour_Len)
+              & Mid_Dot_UTF8 & M.Format_Temp (City.Hourly (V.Model.Hovered_Hour).Temp_C10, V.Model.Units)
+              & Mid_Dot_UTF8 & "Precip " & Int_Img (City.Hourly (V.Model.Hovered_Hour).Precip_Pct) & "%"
+              & Mid_Dot_UTF8 & M.Format_Wind_Speed (City.Hourly (V.Model.Hovered_Hour).Wind_Kph10, V.Model.Units)
+         else (case V.Model.Chart is
+                  when M.Chart_Temperature => "Hover any hour to inspect",
+                  when M.Chart_Precip      => "Hourly rain chance (%)",
+                  when M.Chart_Wind        =>
+                     "Sustained wind (" & (if V.Model.Units = M.Units_Imperial then "mph" else "km/h") & ")",
+                  when M.Chart_Aviation    => "NOAA AWC" & Mid_Dot_UTF8 & Av.ICAO));
+      Hint_Style  : constant B.Text_Style :=
+        (if V.Model.Chart /= M.Chart_Aviation and then V.Model.Hovered_Hour in M.Hour_Index
+         then B.Body_Text else B.Muted_Text);
+      Chart_H     : constant Natural := (if Bounds.h >= 680 then 134 else 128);
+      Table_H     : constant Natural := HEADER_HEIGHT + M.Max_Daily * ROW_HEIGHT + 4;
    begin
       Action := Action_None;
       V.Last_Bounds := Bounds;
+      if not V.Symbols_Loaded then
+         Load_Symbols (V);
+      end if;
 
-      UI.Fill_Rect (C, Bounds, Colors.panel);
-      if Bounds.w < 200 or else Bounds.h < 160 then
+      TT.Clear (V.Tips);
+      UI.Fill_Rect (C, Bounds, Colors.face);
+      if Bounds.w < 240 or else Bounds.h < 180 then
          return;
       end if;
 
-      Status_R :=
-        (x => Bounds.x,
-         y => Bounds.y + UI.Sub_Clamp (Bounds.h, STATUS_HEIGHT),
-         w => Bounds.w,
-         h => Natural'Min (STATUS_HEIGHT, Bounds.h));
-      if Root_V.Bottom_Y > STATUS_HEIGHT + Widgets.DEFAULT_PADDING then
-         Root_V.Bottom_Y := Bounds.y + UI.Sub_Clamp (Bounds.h, STATUS_HEIGHT + Widgets.DEFAULT_PADDING);
-      end if;
-
-      Stacks.Take_Top (Root_V, Stacks.Layout_Coord (CONTROL_HEIGHT + 8), Toolbar_B);
-      Stacks.Take_Top (Root_V, (if Bounds.h < 560 then 122 else 136), Hero_B);
-      Stacks.Take_Top (Root_V, (if Bounds.h <= 660 then 172 else 200), Chart_B);
-      Daily_B := Stacks.Remaining_V (Root_V);
-
       ------------------------------------------------------------------------
-      --  1. Top Single-Row Toolbar
+      --  Build declarative CuBit.UI.Boxes tree for Body_Bounds
       ------------------------------------------------------------------------
-      declare
-         TB_Rect    : constant UI.Rect := Stacks.To_Rect (Toolbar_B);
-         TB_In      : constant Stacks.Box := Stacks.Inset (Toolbar_B, 4, 4);
-         TB_H       : Stacks.HStack := Stacks.Make_HStack (TB_In, Gap => Metrics.Space_S);
-         Add_W      : constant Natural := Widgets.Button_Width ("     Add City");
-         Ref_W      : constant Natural := Widgets.Button_Width ("     Refresh", CHORD_REFRESH);
-         Unit_W     : constant Natural := 168;
-         Status_Txt : constant String :=
-           (case City.Freshness is
-               when M.Fresh_Live     => "Live " & Int_Img (City.Age_Minutes) & "m ago",
-               when M.Fresh_Cached   => "Cached " & Int_Img (City.Age_Minutes) & "m ago",
-               when M.Fresh_Updating => "Updating...",
-               when M.Fresh_Error    => "Offline Cache");
-         Status_Dot : constant UI.Color :=
-           (case City.Freshness is
-               when M.Fresh_Live | M.Fresh_Cached => Colors.good,
-               when M.Fresh_Updating              => Colors.accent,
-               when M.Fresh_Error                 => Colors.danger);
-         Badge_W : constant Natural := Widgets.Metadata_Width (Status_Txt, with_dot => True) + 4;
-         Slot    : Stacks.Box;
-         Add_Res, Ref_Res : UI.Widget_Result;
-         Unit_Idx     : Natural := (if V.Model.Units = M.Units_Imperial then 0 else 1);
-         Unit_Changed : Boolean := False;
-      begin
-         Widgets.Toolbar (C, TB_Rect, Colors);
+      B.Clear (V.Layout);
+      B.Begin_App_Shell (V.Layout, Margin => Metrics.Space_M, Spacing => Metrics.Space_S);
 
-         Stacks.Take_Left (TB_H, 196, Slot);
-         Combo_R := Stacks.To_Rect (Slot);
+         --  1. Top Toolbar
+         B.Begin_Toolbar (V.Layout, Spacing => Metrics.Space_S);
+            B.Add_Block
+              (V.Layout, ID_COMBO_SLOT,
+               B.Expand_Hint (Minimum => 136, Preferred => 188),
+               B.Fixed_Hint (CONTROL_HEIGHT));
+            BR.Add_Icon_Button
+              (V.Layout, "Add City", ID_BTN_ADD,
+               Icon_Slot => Sym_Slot (Sym_Add_City),
+               Icon_Size => 16);
+            BR.Add_Icon_Button
+              (V.Layout, "Refresh", ID_BTN_REFRESH,
+               Icon_Slot => Sym_Slot (Sym_Refresh),
+               Icon_Size => 16,
+               Shortcut  => CHORD_REFRESH);
+            B.Add_Glue (V.Layout);
+            B.Add_Segmented (V.Layout, UNIT_OPTIONS, Unit_Idx, ID_SEG_UNITS);
+            if City.Freshness = M.Fresh_Error then
+               B.Add_Badge (V.Layout, "Offline", B.Badge_Danger);
+            else
+               B.Add_Label (V.Layout, Fresh_Label, B.Muted_Text);
+            end if;
+            B.Add_Context_Help
+              (V.Layout, ID_HELP_SOURCES,
+               Title => "Weather & Location",
+               Text  => "Live forecasts from Open-Meteo and NOAA AWC aviation feeds." & ASCII.LF
+                        & "Your selected location stays synchronized with Settings > Region & Time "
+                        & "and publishes a 7-day forecast to Calendar. Only coordinates and station "
+                        & "codes are requested over TLS.");
+         B.End_Box (V.Layout);
 
-         Stacks.Take_Left (TB_H, Stacks.Layout_Coord (Add_W), Slot);
-         declare
-            AR : constant UI.Rect := Stacks.To_Rect (Slot);
-         begin
-            Widgets.Button (C, UI_St, Map, ID_BTN_ADD, AR,
-                            Damage, Colors, "     Add City", Add_Res);
-            CuBit.UI.Icons.Draw
-              (C, AR.x + 6, AR.y + (if AR.h > 16 then (AR.h - 16) / 2 else 0), CuBit.UI.Icons.Add);
-         end;
+         --  2. Main Scrollable Content
+         B.Begin_Scroll
+           (V.Layout, ID_MAIN_SCROLL,
+            Scroll_Y   => V.Scroll_Y,
+            Min_Height => 120,
+            Padding    => 0,
+            Spacing    => Metrics.Space_S);
 
-         Stacks.Take_Left (TB_H, Stacks.Layout_Coord (Ref_W), Slot);
-         declare
-            RR : constant UI.Rect := Stacks.To_Rect (Slot);
-         begin
-            Widgets.Button (C, UI_St, Map, ID_BTN_REFRESH, RR,
-                            Damage, Colors, "     Refresh", Ref_Res, hint => CHORD_REFRESH);
-            CuBit.UI.Icons.Draw
-              (C, RR.x + 6, RR.y + (if RR.h > 16 then (RR.h - 16) / 2 else 0), CuBit.UI.Icons.Refresh);
-         end;
+            --  2a. Upper Hero: Current Conditions + Atmosphere & Sun
+            if Narrow then
+               B.Begin_Column (V.Layout, Spacing => Metrics.Space_S, Width_Growth => B.Fill);
+            else
+               B.Begin_Row (V.Layout, Spacing => Metrics.Space_M, Align => B.Align_Start, Width_Growth => B.Fill);
+            end if;
 
-         Stacks.Take_Right (TB_H, Stacks.Layout_Coord (Badge_W), Slot);
-         declare
-            B_Rect : constant UI.Rect := Stacks.To_Rect (Slot);
-         begin
-            Widgets.Metadata_Item
-              (C, B_Rect, Colors, Status_Txt,
-               dot_color => Status_Dot, with_dot => True,
-               muted => City.Freshness = M.Fresh_Updating);
-         end;
-
-         Stacks.Take_Right (TB_H, Stacks.Layout_Coord (Unit_W), Slot);
-         Widgets.Segmented_Control
-           (C, UI_St, Map, ID_SEG_UNITS, Stacks.To_Rect (Slot), Damage, Colors,
-            UNIT_LABELS, Unit_Idx, Unit_Changed);
-
-         if Add_Res.activated then
-            V.Add_Modal := True;
-            V.Add_Err_Len := 0;
-            declare
-               Acc : Boolean := False;
-            begin
-               City_Edits.Initialize (V.Add_Edit, "", Acc);
-               pragma Unreferenced (Acc);
-            end;
-            UI_St.keyboardItem := State.Widget_ID (ID_MODAL_EDIT);
-            Action := Action_State_Changed;
-         elsif Ref_Res.activated then
-            V.Model.Cities (V.Model.Active_City).Freshness := M.Fresh_Updating;
-            Action := Action_Refresh_Requested;
-         elsif Unit_Changed then
-            M.Set_Units (V.Model, (if Unit_Idx = 0 then M.Units_Imperial else M.Units_Metric));
-            Action := Action_Units_Changed;
-         end if;
-      end;
-
-      ------------------------------------------------------------------------
-      --  2. Upper Hero Row: Current Conditions + Atmosphere & Sun
-      ------------------------------------------------------------------------
-      declare
-         Hero_H  : Stacks.HStack := Stacks.Make_HStack (Hero_B, Gap => Metrics.Space_M);
-         Left_W  : constant Natural := (Natural (Hero_B.w) * 47) / 100;
-         Left_B  : Stacks.Box;
-         Right_B : Stacks.Box;
-         L_In, R_In : UI.Rect;
-      begin
-         Stacks.Take_Left (Hero_H, Stacks.Layout_Coord (Left_W), Left_B);
-         Right_B := Stacks.Remaining_H (Hero_H);
-
-         Widgets.Group_Box (C, Stacks.To_Rect (Left_B), Colors, "Current Conditions", L_In, padding => 8);
-         if L_In.w > 160 and then L_In.h >= 64 then
-            Weather_Icons.Draw_Hero_Condition (C, V.Icons, L_In.x + 6, L_In.y + 2, City.Cond);
-
-            declare
-               TX      : constant Natural := L_In.x + 80;
-               Temp_S  : constant String := M.Format_Temp (City.Temp_C10, V.Model.Units);
-               Temp_W  : constant Natural := UI.Styled_Text_Width (Temp_S, UI.Emphasis_Face, UI.Heading_Size);
-               TX2     : constant Natural := TX + Temp_W + 16;
-               Avail_W : constant Natural := (if L_In.x + L_In.w > TX2 + 4 then L_In.x + L_In.w - TX2 - 4 else 0);
-               Cond_S  : constant String := M.Condition_Label (City.Cond);
-               Sub_S   : constant String :=
-                 "Feels like " & M.Format_Temp (City.Feels_C10, V.Model.Units)
-                 & "  |  H " & M.Format_Temp (City.Daily (1).High_C10, V.Model.Units, Include_Unit => False)
-                 & " / L " & M.Format_Temp (City.Daily (1).Low_C10, V.Model.Units, Include_Unit => False);
-            begin
-               --  Large temperature vertically centered beside the 64x64 CVIF icon.
-               UI.Draw_Styled_Text_Transparent
-                 (C, TX, L_In.y + 12, Temp_S, Colors.text, UI.Emphasis_Face, UI.Heading_Size);
-
-               --  Condition & feels-like/high-low cleanly paired to the right with generous breathing room.
-               UI.Draw_Emphasis_Text_Transparent
-                 (C, TX2, L_In.y + 13, UI.Fit_UI_Text (Cond_S, Avail_W), Colors.text);
-               UI.Draw_UI_Text_Transparent
-                 (C, TX2, L_In.y + 34, UI.Fit_UI_Text (Sub_S, Avail_W), Colors.muted);
-
-               if L_In.h >= 94 then
-                  declare
-                     Sep_Y : constant Natural := L_In.y + L_In.h - 29;
-                     BX    : Natural := L_In.x + 6;
-                     BY    : constant Natural := L_In.y + L_In.h - 22;
-                     UV_T  : constant String := M.UV_Label (City.UV_Index);
-                     PR_T  : constant String := "Precip " & Int_Img (City.Precip_Pct) & "%";
-                     AQ_T  : constant String := M.AQI_Label (City.AQI);
-                     AV_T  : constant String := City.Aviation.ICAO & " " & M.Flight_Cat_Label (City.Aviation.Flight_Cat);
-                     Av_Danger : constant Boolean :=
-                       Widgets."=" (Flight_Badge_Style (City.Aviation.Flight_Cat), Widgets.Badge_Danger);
-                     W1    : constant Natural := Widgets.Metadata_Width (UV_T);
-                     W2    : constant Natural := Widgets.Metadata_Width (PR_T);
-                     W3    : constant Natural := Widgets.Metadata_Width (AQ_T, with_dot => True);
-                     W4    : constant Natural :=
-                       (if Av_Danger then Widgets.Badge_Width (AV_T)
-                        else Widgets.Metadata_Width (AV_T, with_dot => True));
-                  begin
-                     UI.Fill_Rect (C, (L_In.x + 4, Sep_Y, (if L_In.w > 8 then L_In.w - 8 else 0), 1),
-                                   UI.Blend (Colors.edge, Colors.panel, 95));
-                     if BX + W1 <= L_In.x + L_In.w then
-                        Widgets.Metadata_Item (C, (BX, BY, W1, 20), Colors, UV_T, muted => True);
-                        BX := BX + W1 + 12;
+               B.Begin_Section
+                 (V.Layout, "Current Conditions",
+                  Padding       => Metrics.Space_M,
+                  Spacing       => Metrics.Space_S,
+                  Width_Growth  => B.Fill,
+                  Height_Growth => B.Fill);
+                  B.Add_Block
+                    (V.Layout, ID_HERO_BLOCK,
+                     B.Expand_Hint (Minimum => 240, Preferred => 360),
+                     B.Fixed_Hint (64));
+                  B.Add_Separator (V.Layout);
+                  B.Begin_Flow_Row (V.Layout, Spacing => Metrics.Space_XL, Row_Spacing => Metrics.Space_XS);
+                     if City.UV_Index >= 8 then
+                        B.Add_Badge (V.Layout, M.UV_Label (City.UV_Index), B.Badge_Danger);
+                     else
+                        B.Add_Label (V.Layout, M.UV_Label (City.UV_Index), B.Muted_Text);
                      end if;
-                     if BX + W2 <= L_In.x + L_In.w then
-                        Widgets.Metadata_Item (C, (BX, BY, W2, 20), Colors, PR_T, muted => True);
-                        BX := BX + W2 + 12;
+                     B.Add_Label (V.Layout, "Precip " & Int_Img (City.Precip_Pct) & "%", B.Muted_Text);
+                     if City.AQI >= 101 then
+                        B.Add_Badge (V.Layout, "Poor AQI " & Int_Img (City.AQI), B.Badge_Danger);
+                     else
+                        B.Add_Label (V.Layout, M.AQI_Label (City.AQI), B.Muted_Text);
                      end if;
-                     if BX + W3 <= L_In.x + L_In.w then
-                        Widgets.Metadata_Item
-                          (C, (BX, BY, W3, 20), Colors, AQ_T,
-                           dot_color => Colors.good, with_dot => True, muted => False);
-                        BX := BX + W3 + 12;
+                     if City.Cond = M.Cond_Thunderstorm then
+                        B.Add_Badge (V.Layout, "Storm Alert", B.Badge_Danger);
                      end if;
-                     if BX + W4 <= L_In.x + L_In.w then
-                        if Av_Danger then
-                           Widgets.Badge (C, (BX, BY, W4, 20), Colors, AV_T, Widgets.Badge_Danger);
-                        else
-                           Widgets.Metadata_Item
-                             (C, (BX, BY, W4, 20), Colors, AV_T,
-                              dot_color => Colors.good, with_dot => True, muted => False);
-                        end if;
+                     if Av.Flight_Cat in M.Cat_IFR | M.Cat_LIFR then
+                        B.Add_Badge (V.Layout, Av.ICAO & " " & M.Flight_Cat_Label (Av.Flight_Cat), B.Badge_Danger);
+                     else
+                        B.Add_Label (V.Layout, Av.ICAO & " " & M.Flight_Cat_Label (Av.Flight_Cat), B.Muted_Text);
                      end if;
-                  end;
-               end if;
-            end;
-         end if;
+                  B.End_Box (V.Layout);
+               B.End_Box (V.Layout);
 
-         Widgets.Group_Box (C, Stacks.To_Rect (Right_B), Colors, "Atmosphere & Sun", R_In, padding => 8);
-         if R_In.w > 240 and then R_In.h > 64 then
-            declare
-               Meters_W  : constant Natural := 86;
-               KV_Area_W : constant Natural := (if R_In.w > Meters_W + 8 then R_In.w - Meters_W - 8 else R_In.w);
-               Col1_W    : constant Natural := (if KV_Area_W > 10 then ((KV_Area_W - 10) * 46) / 100 else KV_Area_W);
-               Col2_W    : constant Natural := (if KV_Area_W > Col1_W + 10 then KV_Area_W - Col1_W - 10 else 0);
-               Col2_X    : constant Natural := R_In.x + Col1_W + 10;
-               Row_H     : constant Natural := Natural'Min (29, (if R_In.h > 10 then (R_In.h - 10) / 3 else 22));
-               Wind_Val  : constant String :=
-                 M.Format_Wind (City.Wind_Kph10, City.Wind_Deg, V.Model.Units);
-               Press_Val : constant String := Int_Img (City.Pressure_Hpa) & " hPa";
-               Hum_Tier : constant UI.Activity_Tier :=
-                 (if City.Humidity_Pct >= 80 then UI.Activity_High
-                  elsif City.Humidity_Pct >= 55 then UI.Activity_Moderate
-                  else UI.Activity_Low);
-               Rain_Tier : constant UI.Activity_Tier :=
-                 (if City.Precip_Pct >= 65 then UI.Activity_High
-                  elsif City.Precip_Pct >= 30 then UI.Activity_Moderate
-                  elsif City.Precip_Pct > 0 then UI.Activity_Low
-                  else UI.Activity_Idle);
-               MX : constant Natural := R_In.x + KV_Area_W + 8;
-            begin
-               Widgets.Key_Value (C, (R_In.x, R_In.y + 4,             Col1_W, Row_H), Colors, "Wind:",       Wind_Val);
-               Widgets.Key_Value (C, (R_In.x, R_In.y + 4 + Row_H,     Col1_W, Row_H), Colors, "Dew Point:",  M.Format_Temp (City.Dew_C10, V.Model.Units));
-               Widgets.Key_Value (C, (R_In.x, R_In.y + 4 + Row_H * 2, Col1_W, Row_H), Colors, "Visibility:", M.Format_Visibility (City.Vis_Km10, V.Model.Units));
+               B.Begin_Section
+                 (V.Layout, "Atmosphere & Sun",
+                  Padding       => Metrics.Space_M,
+                  Spacing       => Metrics.Space_S,
+                  Width_Growth  => B.Fill,
+                  Height_Growth => B.Fill);
+                  B.Begin_Row (V.Layout, Spacing => Metrics.Space_L, Align => B.Align_Start, Width_Growth => B.Fill);
+                     B.Begin_Form (V.Layout, Row_Spacing => Metrics.Space_S, Label_Gap => Metrics.Space_M);
+                        B.Begin_Form_Row (V.Layout, "Wind", Label_Style => B.Muted_Text, Spacing => Metrics.Space_S);
+                           B.Add_Icon (V.Layout, Sym_Slot (Sym_Wind), Edge => 16);
+                           B.Add_Label (V.Layout, M.Format_Wind (City.Wind_Kph10, City.Wind_Deg, V.Model.Units), B.Body_Text);
+                        B.End_Box (V.Layout);
+                        B.Begin_Form_Row (V.Layout, "Dew Point", Label_Style => B.Muted_Text, Spacing => Metrics.Space_S);
+                           B.Add_Icon (V.Layout, Sym_Slot (Sym_Temp), Edge => 16);
+                           B.Add_Label (V.Layout, M.Format_Temp (City.Dew_C10, V.Model.Units), B.Body_Text);
+                        B.End_Box (V.Layout);
+                        B.Begin_Form_Row (V.Layout, "Visibility", Label_Style => B.Muted_Text, Spacing => Metrics.Space_S);
+                           B.Add_Icon (V.Layout, Sym_Slot (Sym_Air_Quality), Edge => 16);
+                           B.Add_Label (V.Layout, M.Format_Visibility (City.Vis_Km10, V.Model.Units), B.Body_Text);
+                        B.End_Box (V.Layout);
+                     B.End_Box (V.Layout);
 
-               Widgets.Key_Value (C, (Col2_X, R_In.y + 4,             Col2_W, Row_H), Colors, "Humidity:",   Int_Img (City.Humidity_Pct) & "%");
-               Widgets.Key_Value (C, (Col2_X, R_In.y + 4 + Row_H,     Col2_W, Row_H), Colors, "Pressure:",   Press_Val);
-               Widgets.Key_Value (C, (Col2_X, R_In.y + 4 + Row_H * 2, Col2_W, Row_H), Colors, "Sun:",        City.Sunrise & "-" & City.Sunset);
+                     B.Begin_Form (V.Layout, Row_Spacing => Metrics.Space_S, Label_Gap => Metrics.Space_M);
+                        B.Begin_Form_Row (V.Layout, "Humidity", Label_Style => B.Muted_Text, Spacing => Metrics.Space_S);
+                           B.Add_Icon (V.Layout, Sym_Slot (Sym_Humidity), Edge => 16);
+                           B.Add_Label (V.Layout, Int_Img (City.Humidity_Pct) & "%", B.Body_Text);
+                        B.End_Box (V.Layout);
+                        B.Begin_Form_Row (V.Layout, "Pressure", Label_Style => B.Muted_Text, Spacing => Metrics.Space_S);
+                           B.Add_Icon (V.Layout, Sym_Slot (Sym_Pressure), Edge => 16);
+                           B.Add_Label (V.Layout, Int_Img (City.Pressure_Hpa) & " hPa", B.Body_Text);
+                        B.End_Box (V.Layout);
+                        B.Begin_Form_Row (V.Layout, "Sun", Label_Style => B.Muted_Text, Spacing => Metrics.Space_S);
+                           B.Add_Icon (V.Layout, Sym_Slot (Sym_Daylight), Edge => 16);
+                           B.Add_Label (V.Layout, City.Sunrise & "-" & City.Sunset, B.Body_Text);
+                        B.End_Box (V.Layout);
+                     B.End_Box (V.Layout);
+                  B.End_Box (V.Layout);
+               B.End_Box (V.Layout);
+            B.End_Box (V.Layout);
 
-               Widgets.Level_Meter (C, (MX,      R_In.y + 4, 41, UI.Sub_Clamp (R_In.h, 8)), Colors, City.Humidity_Pct, Hum_Tier,  "Hum");
-               Widgets.Level_Meter (C, (MX + 45, R_In.y + 4, 41, UI.Sub_Clamp (R_In.h, 8)), Colors, City.Precip_Pct,   Rain_Tier, "Rain");
-            end;
-         end if;
-      end;
-
-      ------------------------------------------------------------------------
-      --  3. Middle Section: Next 24 Hours Chart / Aviation METAR & TAF
-      ------------------------------------------------------------------------
-      declare
-         C_Rect  : constant UI.Rect := Stacks.To_Rect (Chart_B);
-         C_In    : UI.Rect;
-         Title_S : constant String :=
-           (if V.Model.Chart = M.Chart_Aviation
-            then "Aviation Weather (METAR / TAF)"
-            else "Next 24 Hours");
-         Seg_W   : constant Natural := 412;
-         Seg_Idx : Natural := M.Chart_Mode'Pos (V.Model.Chart);
-         Seg_Chg : Boolean := False;
-      begin
-         Widgets.Group_Box (C, C_Rect, Colors, Title_S, C_In, padding => 8);
-         if C_In.w > 120 and then C_In.h > 60 then
-            declare
-               Hdr_H  : constant Natural := CONTROL_HEIGHT;
-               Seg_X  : constant Natural := (if C_In.x + C_In.w > Seg_W then C_In.x + C_In.w - Seg_W else C_In.x);
-               Plot_R : constant UI.Rect :=
-                 (C_In.x, C_In.y + Hdr_H + 6, C_In.w,
-                  (if C_In.h > Hdr_H + 6 then C_In.h - Hdr_H - 6 else 0));
-               Hint_S : constant String :=
-                 (if V.Model.Chart /= M.Chart_Aviation and then V.Model.Hovered_Hour in M.Hour_Index
-                  then City.Hourly (V.Model.Hovered_Hour).Hour_Label
-                         (1 .. City.Hourly (V.Model.Hovered_Hour).Hour_Len)
-                       & "  |  " & M.Format_Temp (City.Hourly (V.Model.Hovered_Hour).Temp_C10, V.Model.Units)
-                       & "  |  Precip " & Int_Img (City.Hourly (V.Model.Hovered_Hour).Precip_Pct) & "%"
-                       & "  |  Wind " & M.Format_Wind_Speed (City.Hourly (V.Model.Hovered_Hour).Wind_Kph10, V.Model.Units)
-                  else (case V.Model.Chart is
-                           when M.Chart_Temperature => "Hourly temperature curve (hover any hour)",
-                           when M.Chart_Precip      => "Hourly precipitation probability (%) — hover any hour",
-                           when M.Chart_Wind        => "Hourly sustained wind (" & (if V.Model.Units = M.Units_Imperial then "mph" else "km/h") & ") — hover any hour",
-                           when M.Chart_Aviation    => "NOAA Aviation Weather Center METAR / TAF & live wind compass for " & City.Aviation.ICAO));
-               Hint_Color : constant UI.Color :=
-                 (if V.Model.Chart /= M.Chart_Aviation and then V.Model.Hovered_Hour in M.Hour_Index
-                  then Colors.text else Colors.muted);
-            begin
-               UI.Draw_UI_Text_Transparent
-                 (C, C_In.x + 2, C_In.y + (Hdr_H - UI.UI_Text_Height) / 2,
-                  UI.Fit_UI_Text (Hint_S, (if Seg_X > C_In.x + 12 then Seg_X - C_In.x - 12 else 0)),
-                  Hint_Color);
-
-               Widgets.Segmented_Control
-                 (C, UI_St, Map, ID_SEG_CHART,
-                  (Seg_X, C_In.y, Natural'Min (Seg_W, C_In.w), Hdr_H),
-                  Damage, Colors, CHART_LABELS, Seg_Idx, Seg_Chg);
-
-               if Seg_Chg and then Seg_Idx <= M.Chart_Mode'Pos (M.Chart_Mode'Last) then
-                  M.Set_Chart (V.Model, M.Chart_Mode'Val (Seg_Idx));
-                  Action := Action_State_Changed;
-               end if;
+            --  2b. Middle Section: Next 24 Hours Chart or Aviation METAR/TAF
+            B.Begin_Section
+              (V.Layout, Title_S,
+               Padding      => Metrics.Space_M,
+               Spacing      => Metrics.Space_S,
+               Width_Growth => B.Fill);
+               B.Begin_Flow_Row (V.Layout, Spacing => Metrics.Space_M, Row_Spacing => Metrics.Space_XS);
+                  B.Add_Segmented (V.Layout, CHART_OPTIONS, Seg_Idx, ID_SEG_CHART);
+                  B.Add_Context_Help
+                    (V.Layout, ID_HELP_AVIATION,
+                     Title => "Hourly & Aviation",
+                     Text  => "Switch between 24-hour curves and NOAA AWC aviation briefings." & ASCII.LF
+                              & "Hover any hour to inspect temperature, precipitation probability, and wind. "
+                              & "Aviation mode decodes METAR ceiling, visibility, density altitude, wind compass, and TAF.");
+                  B.Add_Label (V.Layout, Hint_S, Hint_Style);
+               B.End_Box (V.Layout);
 
                if V.Model.Chart = M.Chart_Aviation then
-                  Draw_Aviation_Briefing (V, C, Plot_R, Colors);
+                  declare
+                     Wind_Str : constant String :=
+                       Int_Img (Av.Wind_Deg) & Deg_UTF8 & " @ " & Int_Img (Av.Wind_Kt) & " kt"
+                       & (if Av.Gust_Kt > 0 then " (G" & Int_Img (Av.Gust_Kt) & ")" else "");
+                     Vis_Str  : constant String :=
+                       Int_Img (Av.Vis_SM10 / 10) & "." & Int_Img (Av.Vis_SM10 mod 10) & " SM";
+                     TD_Str   : constant String :=
+                       Int_Img (Av.Temp_C) & Deg_UTF8 & "C / " & Int_Img (Av.Dewpoint_C) & Deg_UTF8 & "C"
+                       & Mid_Dot_UTF8 & "DA " & Int_Img (Av.Density_Alt_Ft) & " ft";
+                     Cat_Tag  : constant String := Av.ICAO & " " & M.Flight_Cat_Label (Av.Flight_Cat);
+                  begin
+                     B.Begin_Panel (V.Layout, Sunken => True, Padding => Metrics.Space_M, Spacing => Metrics.Space_S);
+                        B.Begin_Row (V.Layout, Spacing => Metrics.Space_L, Align => B.Align_Start, Width_Growth => B.Fill);
+                           B.Begin_Column (V.Layout, Spacing => Metrics.Space_XS, Align => B.Align_Center);
+                              B.Add_Block
+                                (V.Layout, ID_COMPASS_BLOCK,
+                                 B.Fixed_Hint (72), B.Fixed_Hint (66));
+                              if Av.Flight_Cat in M.Cat_IFR | M.Cat_LIFR then
+                                 B.Add_Badge (V.Layout, Cat_Tag, B.Badge_Danger);
+                              else
+                                 B.Add_Label (V.Layout, Cat_Tag, B.Heading_Text);
+                              end if;
+                           B.End_Box (V.Layout);
+
+                           if Narrow then
+                              B.Begin_Column (V.Layout, Spacing => Metrics.Space_XS, Width_Growth => B.Fill);
+                           else
+                              B.Begin_Row (V.Layout, Spacing => Metrics.Space_L, Align => B.Align_Start, Width_Growth => B.Fill);
+                           end if;
+                              B.Begin_Form (V.Layout, Row_Spacing => Metrics.Space_XS, Label_Gap => Metrics.Space_M);
+                                 B.Begin_Form_Row (V.Layout, "Station", Label_Style => B.Muted_Text);
+                                    B.Add_Label (V.Layout, Av.ICAO & " (" & Av.Observed_UTC (1 .. Av.Obs_Len) & ")", B.Body_Text);
+                                 B.End_Box (V.Layout);
+                                 B.Begin_Form_Row (V.Layout, "Ceiling", Label_Style => B.Muted_Text);
+                                    B.Add_Label (V.Layout, M.Format_Ceiling (Av), B.Body_Text);
+                                 B.End_Box (V.Layout);
+                                 B.Begin_Form_Row (V.Layout, "Wind", Label_Style => B.Muted_Text);
+                                    B.Add_Label (V.Layout, Wind_Str, B.Body_Text);
+                                 B.End_Box (V.Layout);
+                              B.End_Box (V.Layout);
+
+                              B.Begin_Form (V.Layout, Row_Spacing => Metrics.Space_XS, Label_Gap => Metrics.Space_M);
+                                 B.Begin_Form_Row (V.Layout, "Altimeter", Label_Style => B.Muted_Text);
+                                    B.Add_Label (V.Layout, M.Format_Altimeter (Av.Altimeter_In100), B.Body_Text);
+                                 B.End_Box (V.Layout);
+                                 B.Begin_Form_Row (V.Layout, "Visibility", Label_Style => B.Muted_Text);
+                                    B.Add_Label (V.Layout, Vis_Str, B.Body_Text);
+                                 B.End_Box (V.Layout);
+                                 B.Begin_Form_Row (V.Layout, "Temp / DA", Label_Style => B.Muted_Text);
+                                    B.Add_Label (V.Layout, TD_Str, B.Body_Text);
+                                 B.End_Box (V.Layout);
+                              B.End_Box (V.Layout);
+                           B.End_Box (V.Layout);
+                        B.End_Box (V.Layout);
+
+                        B.Add_Separator (V.Layout);
+                        B.Add_Wrapping_Label
+                          (V.Layout, "METAR: " & Av.Raw_METAR (1 .. Av.Raw_METAR_Len), B.Code_Text);
+                        if Av.Raw_TAF_Len > 0 then
+                           B.Add_Wrapping_Label
+                             (V.Layout, "TAF:   " & Av.Raw_TAF (1 .. Av.Raw_TAF_Len), B.Code_Text);
+                        end if;
+                     B.End_Box (V.Layout);
+                  end;
                else
-                  Draw_Hourly_Chart (V, C, Plot_R, Colors);
+                  B.Add_Block
+                    (V.Layout, ID_PLOT_BLOCK,
+                     B.Expand_Hint (Minimum => 280),
+                     B.Fixed_Hint (Chart_H));
+               end if;
+            B.End_Box (V.Layout);
+
+            --  2c. Bottom Section: 7-Day Forecast Table
+            B.Begin_Section
+              (V.Layout, "7-Day Forecast",
+               Padding      => Metrics.Space_M,
+               Spacing      => Metrics.Space_XS,
+               Width_Growth => B.Fill);
+               B.Add_Block
+                 (V.Layout, ID_DAILY_BLOCK,
+                  B.Expand_Hint (Minimum => 560),
+                  B.Fixed_Hint (Table_H));
+            B.End_Box (V.Layout);
+
+         B.End_Box (V.Layout);
+
+         --  3. Quiet Status Bar
+         B.Add_Status_Bar (V.Layout, ID_STATUS_BAR);
+      B.End_Box (V.Layout);
+
+      B.Arrange (V.Layout, Body_Bounds);
+
+      --  Record clamped scroll geometry for wheel & custom block clipping.
+      declare
+         Bar_R     : UI.Rect;
+         Content_H : Natural;
+         Clamped_S : Natural;
+         Needs_Bar : Boolean;
+      begin
+         B.Scroll_Info
+           (V.Layout, ID_MAIN_SCROLL,
+            V.Scroll_Viewport, Bar_R, Content_H, V.Scroll_Max, Clamped_S, Needs_Bar);
+         V.Scroll_Y := Clamped_S;
+      end;
+
+      --  Draw the Boxes layout tree (idle UI_State if a modal covers the window).
+      declare
+         Extras : constant BR.Render_Extras :=
+           (Icons            => Lookup_Icon'Access,
+            Badges           => null,
+            Tips             => V.Tips'Unchecked_Access,
+            Dialog           => V.Help_Dialog'Unchecked_Access,
+            Help_Art         => V.Help_Art'Unchecked_Access,
+            Full_Bounds      => Bounds,
+            Activate_Help_ID => V.Activate_Help);
+         Idle_St : State.UI_State;
+         Dummy_M : Controls.Control_Map;
+      begin
+         Current_View := V'Unchecked_Access;
+         if Modal_Open then
+            BR.Draw (C, Idle_St, Dummy_M, V.Layout, Colors, Damage, Retained_Input => False, Extras => Extras);
+         else
+            BR.Draw (C, UI_St, Map, V.Layout, Colors, Damage, Retained_Input => False, Extras => Extras);
+            V.Scroll_Y := Natural'Min (V.Scroll_Max, BR.Scroll_Value_Of (V.Layout, ID_MAIN_SCROLL));
+         end if;
+         Current_View := null;
+         V.Activate_Help := Controls.NO_CONTROL;
+      end;
+
+      --  Dispatch immediate-mode Boxes widget activations (only when no modal is open).
+      if not Modal_Open then
+         if BR.Activated (V.Layout, ID_BTN_ADD) then
+            Open_Add_Modal (V, UI_St);
+            Action := Action_State_Changed;
+         elsif BR.Activated (V.Layout, ID_BTN_REFRESH) then
+            V.Model.Cities (V.Model.Active_City).Freshness := M.Fresh_Updating;
+            Action := Action_Refresh_Requested;
+         elsif BR.Activated (V.Layout, ID_SEG_UNITS) then
+            declare
+               New_U : constant Natural := BR.Value_Of (V.Layout, ID_SEG_UNITS);
+            begin
+               M.Set_Units (V.Model, (if New_U = 0 then M.Units_Imperial else M.Units_Metric));
+               Action := Action_Units_Changed;
+            end;
+         elsif BR.Activated (V.Layout, ID_SEG_CHART) then
+            declare
+               New_C : constant Natural := BR.Value_Of (V.Layout, ID_SEG_CHART);
+            begin
+               if New_C <= M.Chart_Mode'Pos (M.Chart_Mode'Last) then
+                  M.Set_Chart (V.Model, M.Chart_Mode'Val (New_C));
+                  Action := Action_State_Changed;
                end if;
             end;
          end if;
-      end;
+      end if;
 
-      ------------------------------------------------------------------------
-      --  4. Bottom Section: 7-Day Forecast Table (CVIF icons + Temp Range Bar)
-      ------------------------------------------------------------------------
-      declare
-         D_Rect  : constant UI.Rect := Stacks.To_Rect (Daily_B);
-         D_In    : UI.Rect;
-         Right_F : constant Tables.Column_Flags := [3 | 5 | 6 => True, others => False];
-         Week_Min : Integer := Integer'Last;
-         Week_Max : Integer := Integer'First;
-      begin
-         for R in M.Day_Index loop
-            if City.Daily (R).Low_C10 < Week_Min then
-               Week_Min := City.Daily (R).Low_C10;
+      --  Draw custom visual blocks clipped cleanly to the scroll viewport.
+      Draw_Hero_Visual
+        (V, BR.Clipped_Canvas (C, V.Layout, ID_HERO_BLOCK),
+         B.Bounds (V.Layout, ID_HERO_BLOCK), Colors);
+
+      if V.Model.Chart = M.Chart_Aviation then
+         declare
+            Comp_R : constant UI.Rect := B.Bounds (V.Layout, ID_COMPASS_BLOCK);
+         begin
+            V.Plot_Rect := (others => 0);
+            if not UI.Is_Empty (Comp_R) then
+               Weather_Icons.Draw_Wind_Compass
+                 (BR.Clipped_Canvas (C, V.Layout, ID_COMPASS_BLOCK),
+                  V.Icons, Comp_R.x + (if Comp_R.w > 64 then (Comp_R.w - 64) / 2 else 0),
+                  Comp_R.y + 1, Av.Wind_Deg, Av.Flight_Cat);
             end if;
-            if City.Daily (R).High_C10 > Week_Max then
-               Week_Max := City.Daily (R).High_C10;
-            end if;
-         end loop;
+         end;
+      else
+         Draw_Hourly_Chart
+           (V, BR.Clipped_Canvas (C, V.Layout, ID_PLOT_BLOCK),
+            B.Bounds (V.Layout, ID_PLOT_BLOCK), Colors);
+      end if;
 
-         Widgets.Group_Box (C, D_Rect, Colors, "7-Day Forecast", D_In, padding => 8);
+      Draw_Daily_Table
+        (V, BR.Clipped_Canvas (C, V.Layout, ID_DAILY_BLOCK),
+         UI_St, Map, B.Bounds (V.Layout, ID_DAILY_BLOCK), Damage, Colors,
+         Register => not Modal_Open);
 
-         if D_In.w > 120 and then D_In.h > HEADER_HEIGHT + ROW_HEIGHT then
-            declare
-               In_T   : constant UI.Rect :=
-                 (D_In.x + 1, D_In.y + 1,
-                  (if D_In.w > 2 then D_In.w - 2 else 0),
-                  (if D_In.h > 2 then D_In.h - 2 else 0));
-               H_Rect : constant UI.Rect := (In_T.x, In_T.y, In_T.w, Natural'Min (HEADER_HEIGHT, In_T.h));
-               R_Area : constant UI.Rect :=
-                 (In_T.x, In_T.y + H_Rect.h, In_T.w,
-                  (if In_T.h > H_Rect.h then In_T.h - H_Rect.h else 0));
-               function Title (Col : Tables.Column_Index) return String is
-                 (case Col is
-                     when 1 => "Day",
-                     when 2 => "Condition",
-                     when 3 => "Low",
-                     when 4 => "Temperature Range",
-                     when 5 => "High",
-                     when 6 => "Precip",
-                     when others => "Wind");
-               procedure Draw_H is new Tables.Columns_Header (Title);
-            begin
-               V.Table_Rows := R_Area;
-
-               UI.Fill_Rect (C, D_In, Colors.field);
-               UI.Stroke_Rect (C, D_In, Colors.shadow, Colors.highlight);
-               Controls.Add_Surface (Map, ID_DAY_SURF, R_Area);
-
-               Draw_H (C, UI_St, Map, ID_COL_BASE, H_Rect, Damage, Colors,
-                       V.Day_Columns, Right_Aligned => Right_F);
-
-               for R in M.Day_Index loop
-                  exit when (R - 1) * ROW_HEIGHT + ROW_HEIGHT > R_Area.h;
-                  declare
-                     D    : M.Daily_Forecast renames City.Daily (R);
-                     RBox : constant UI.Rect := (R_Area.x, R_Area.y + (R - 1) * ROW_HEIGHT, R_Area.w, ROW_HEIGHT);
-                     Sel  : constant Boolean := (R = V.Model.Selected_Day);
-
-                     function Cell (Col : Tables.Column_Index) return String is
-                       (case Col is
-                           when 1 => D.Day_Label (1 .. D.Day_Len),
-                           when 2 => M.Condition_Label (D.Cond),
-                           when 3 => M.Format_Temp (D.Low_C10, V.Model.Units),
-                           when 4 => "",
-                           when 5 => M.Format_Temp (D.High_C10, V.Model.Units),
-                           when 6 => Int_Img (D.Precip_Pct) & "%",
-                           when others => M.Format_Wind (D.Wind_Kph10, D.Wind_Deg, V.Model.Units));
-                     function Ink (Col : Tables.Column_Index; Default : UI.Color) return UI.Color is
-                       (if Sel then Default
-                        elsif Col = 3 or else Col = 7 then Colors.muted
-                        elsif Col = 6 and then D.Precip_Pct >= 50 then Charts_Palette.Light_Series (1)
-                        elsif Col = 6 and then D.Precip_Pct >= 20 then Colors.accent
-                        elsif Col = 6 then Colors.muted
-                        else Default);
-
-                     procedure Draw_Accessory
-                       (Col      : Tables.Column_Index;
-                        Cell_C   : UI.Canvas;
-                        Cell_Box : UI.Rect;
-                        Selected : Boolean)
-                     is
-                     begin
-                        if Col = 2 then
-                           Weather_Icons.Draw_Mini_Condition
-                             (Cell_C, V.Icons, Cell_Box.x + V.Day_Columns.Cell_Padding,
-                              Cell_Box.y + (if Cell_Box.h > Weather_Icons.Mini_Edge
-                                            then (Cell_Box.h - Weather_Icons.Mini_Edge) / 2 else 0),
-                              D.Cond);
-                        elsif Col = 4 then
-                           Draw_Temp_Range_Bar
-                             (Cell_C, Cell_Box,
-                              D.Low_C10, D.High_C10, Week_Min, Week_Max, Selected, Colors);
-                        elsif Col = 6 then
-                           Draw_Precip_Bar (Cell_C, Cell_Box, D.Precip_Pct, Selected, Colors);
-                        end if;
-                     end Draw_Accessory;
-
-                     Indents : constant Tables.Column_Widths :=
-                       [2 => Weather_Icons.Mini_Edge + 6, others => 0];
-                     procedure Draw_R is new Tables.Draw_Columns_Row_Rich (Cell, Ink, Draw_Accessory);
-                  begin
-                     Draw_R (C, RBox, Colors, V.Day_Columns, Sel, R = V.Hovered_Day,
-                             Right_Aligned => Right_F, Column_Indents => Indents);
-                  end;
-               end loop;
-            end;
-         end if;
-      end;
-
-      ------------------------------------------------------------------------
-      --  5. Footer Status Line (with raised 3D shortcut keycaps)
-      ------------------------------------------------------------------------
+      --  Quiet bottom status bar with raised 3D shortcut keycaps.
       declare
          Line    : SL.Line;
          Lead_S  : constant String :=
-           City.Name (1 .. City.Name_Len) & " (" & M.Format_Coords (City.Lat_E2, City.Lon_E2) & ")  |  "
-           & City.Source_Tag (1 .. City.Source_Len);
-         Right_S : constant String := "Synced with Calendar";
+           (case City.Freshness is
+               when M.Fresh_Updating => "Refreshing live forecast...",
+               when M.Fresh_Error    => "Offline" & Mid_Dot_UTF8 & "showing cached forecast",
+               when others           => "");
+         Right_S : constant String :=
+           Av.ICAO & Mid_Dot_UTF8 & M.Format_Coords (City.Lat_E2, City.Lon_E2);
       begin
          SL.Clear (Line);
-         SL.Add_Hint (Line, CHORD_REFRESH, "refresh");
-         SL.Add_Hint (Line, CHORD_UNITS,   "units");
-         SL.Add_Hint (Line, CHORD_AV,      "aviation");
-         SL.Draw (C, Status_R, Colors, Lead_S, Line, Right_S);
+         SL.Add_Hint (Line, CHORD_REFRESH,  "Refresh");
+         SL.Add_Hint (Line, CHORD_UNITS,    "Units");
+         SL.Add_Hint (Line, CHORD_AV,       "Aviation");
+         SL.Add_Hint (Line, CHORD_NEW_CITY, "Add city");
+         SL.Draw (C, B.Bounds (V.Layout, ID_STATUS_BAR), Colors, Lead_S, Line, Right_S);
       end;
 
-      ------------------------------------------------------------------------
-      --  6. Top-Layer Overlays: City ComboBox Dropdown & Add City Modal
-      ------------------------------------------------------------------------
-      Combo.Draw
-        (C, Map, V.City_Combo, City_Def, ID_CITY_COMBO, Combo_R, Colors,
-         Focused => (UI_St.keyboardItem = State.Widget_ID (ID_CITY_COMBO)));
-      Menus.Draw
-        (C, Map, V.Menu_State, Menu_Def, ID_MENU_BASE, Menu_Rect, Colors,
-         Popup_Width => Menus.Required_Width (Menu_Def));
+      --  Top-layer toolbar ComboBox & Menu Bar.
+      declare
+         Combo_R : constant UI.Rect := B.Bounds (V.Layout, ID_COMBO_SLOT);
+         Dummy_M : Controls.Control_Map;
+      begin
+         if Modal_Open then
+            Combo.Draw (C, Dummy_M, V.City_Combo, City_Def, ID_CITY_COMBO, Combo_R, Colors, Focused => False);
+            Menus.Draw (C, Dummy_M, V.Menu_State, Menu_Def, ID_MENU_BASE, Menu_Rect, Colors,
+                        Popup_Width => Menus.Required_Width (Menu_Def));
+         else
+            Combo.Draw
+              (C, Map, V.City_Combo, City_Def, ID_CITY_COMBO, Combo_R, Colors,
+               Focused => (UI_St.keyboardItem = State.Widget_ID (ID_CITY_COMBO)));
+            Menus.Draw
+              (C, Map, V.Menu_State, Menu_Def, ID_MENU_BASE, Menu_Rect, Colors,
+               Popup_Width => Menus.Required_Width (Menu_Def));
+         end if;
+      end;
 
+      --  Auto-sized Add City Modal (clears Map so background controls never overlap).
       if V.Add_Modal then
          declare
-            Frame   : UI.Rect;
-            OK_Res, Can_Res : UI.Widget_Result;
-            Add_W : constant Natural := Widgets.Button_Width ("Add", CHORD_ENTER);
-            Can_W : constant Natural := Widgets.Button_Width ("Cancel", CHORD_ESC);
+            Modal_Box : UI.Rect;
          begin
-            UI.Draw_Modal_Frame (C, Bounds, Colors, 440, 174, "Add ZIP Code, City, or ICAO", Frame);
-            UI.Draw_UI_Text_Transparent
-              (C, Frame.x + 14, Frame.y + 38,
-               "US ZIP code, city, or 4-letter ICAO (e.g. 80202, Seattle, KORD):", Colors.muted);
-
-            declare
-               Edit_R   : constant UI.Rect := (Frame.x + 14, Frame.y + 62, Frame.w - 28, CONTROL_HEIGHT);
-               Edit_Res : UI.Widget_Result;
-            begin
-               UI_St.keyboardItem := State.Widget_ID (ID_MODAL_EDIT);
-               UI_St.textCursor := City_Edits.Cursor (V.Add_Edit) - 1;
-               UI_St.textSelectionStart := City_Edits.Selection_First (V.Add_Edit) - 1;
-               UI_St.textSelectionEnd := City_Edits.Selection_Last (V.Add_Edit) - 1;
-               Widgets.Text_Field
-                 (C, UI_St, Map, ID_MODAL_EDIT, Edit_R, Damage, Colors,
-                  City_Edits.Content (V.Add_Edit), Edit_Res);
-               if Edit_Res.activated then
-                  UI_St.keyboardItem := State.Widget_ID (ID_MODAL_EDIT);
+            Controls.Clear (Map);
+            B.Clear (V.Modal_Layout);
+            B.Begin_Modal
+              (V.Modal_Layout, "Add Location",
+               Padding   => Metrics.Space_L,
+               Spacing   => Metrics.Space_M,
+               Min_Width => 380);
+               B.Add_Wrapping_Label
+                 (V.Modal_Layout,
+                  "Enter a US ZIP code, city name, or 4-letter ICAO code (for example 80202, Seattle, or KORD).",
+                  B.Muted_Text);
+               B.Add_Text_Field
+                 (V.Modal_Layout, City_Edits.Content (V.Add_Edit), ID_MODAL_EDIT,
+                  Min_Width       => 260,
+                  Pref_Width      => 340,
+                  Fill            => True,
+                  Accessible_Name => "Location query");
+               if V.Add_Err_Len > 0 then
+                  B.Add_Badge (V.Modal_Layout, V.Add_Error (1 .. V.Add_Err_Len), B.Badge_Danger);
                end if;
-            end;
+               B.Begin_Action_Bar (V.Modal_Layout, Spacing => Metrics.Space_S);
+                  BR.Add_Button (V.Modal_Layout, "Cancel", ID_MODAL_CANCEL, Shortcut => CHORD_ESC);
+                  BR.Add_Button
+                    (V.Modal_Layout, "Add", ID_MODAL_OK,
+                     Tone     => B.Button_Accent,
+                     Shortcut => CHORD_ENTER);
+               B.End_Box (V.Modal_Layout);
+            B.End_Box (V.Modal_Layout);
 
-            if V.Add_Err_Len > 0 then
-               UI.Draw_UI_Text_Transparent
-                 (C, Frame.x + 14, Frame.y + 98, V.Add_Error (1 .. V.Add_Err_Len), Colors.danger);
-            else
-               UI.Draw_UI_Text_Transparent
-                 (C, Frame.x + 14, Frame.y + 98,
-                  "Pre-loaded offline catalog + live Open-Meteo & NOAA METAR refresh.", Colors.muted);
+            B.Arrange_Modal (V.Modal_Layout, Bounds, Modal_Box);
+            pragma Unreferenced (Modal_Box);
+
+            UI_St.keyboardItem := State.Widget_ID (ID_MODAL_EDIT);
+            UI_St.textCursor := City_Edits.Cursor (V.Add_Edit) - 1;
+            UI_St.textSelectionStart := City_Edits.Selection_First (V.Add_Edit) - 1;
+            UI_St.textSelectionEnd := City_Edits.Selection_Last (V.Add_Edit) - 1;
+
+            BR.Draw (C, UI_St, Map, V.Modal_Layout, Colors, Damage, Retained_Input => False);
+
+            if BR.Activated (V.Modal_Layout, ID_MODAL_CANCEL) then
+               V.Add_Modal := False;
+               UI_St.keyboardItem := State.NO_ITEM;
+               Action := Action_State_Changed;
+            elsif BR.Activated (V.Modal_Layout, ID_MODAL_OK) then
+               Commit_Add_Modal (V, UI_St, Action);
             end if;
-
-            declare
-               BY   : constant Natural := Frame.y + Frame.h - CONTROL_HEIGHT - 12;
-               OK_X : constant Natural := Frame.x + Frame.w - 14 - Add_W;
-               CN_X : constant Natural := OK_X - 8 - Can_W;
-            begin
-               Widgets.Button (C, UI_St, Map, ID_MODAL_CANCEL,
-                               (CN_X, BY, Can_W, CONTROL_HEIGHT), Damage, Colors,
-                               "Cancel", Can_Res, hint => CHORD_ESC);
-               Widgets.Button (C, UI_St, Map, ID_MODAL_OK,
-                               (OK_X, BY, Add_W, CONTROL_HEIGHT), Damage, Colors,
-                               "Add", OK_Res, hint => CHORD_ENTER);
-               if Can_Res.activated then
-                  V.Add_Modal := False;
-                  UI_St.keyboardItem := State.NO_ITEM;
-                  Action := Action_State_Changed;
-               elsif OK_Res.activated then
-                  declare
-                     Added : Boolean;
-                     Idx   : M.City_Index;
-                  begin
-                     M.Add_City_By_Query (V.Model, City_Edits.Content (V.Add_Edit), Added, Idx);
-                     if Added then
-                        V.Add_Modal := False;
-                        UI_St.keyboardItem := State.NO_ITEM;
-                        Sync_Combo (V);
-                        Action := Action_City_Changed;
-                     else
-                        V.Add_Error (1 .. 31) := "Enter a city name or ICAO code.";
-                        V.Add_Err_Len := 31;
-                     end if;
-                  end;
-               end if;
-            end;
          end;
+      elsif MD.Is_Open (V.Help_Dialog) then
+         Controls.Clear (Map);
+         MD.Draw (C, V.Help_Dialog, Bounds, Colors, UI_St.pointer.x, UI_St.pointer.y);
+      else
+         TT.Draw (C, V.Tip, V.Tips, Bounds, Colors);
       end if;
    end Render;
 
    ---------------------------------------------------------------------------
-   --  Keyboard, Text & Pointer Input Handling (instant zero-stall response)
+   --  Keyboard, Text, Pointer, Wheel & Tooltip Handling
    ---------------------------------------------------------------------------
    procedure Handle_Key
      (V       : in out View_State;
@@ -1275,10 +1446,24 @@ package body Weather_View is
       Changed : out Boolean;
       Action  : out Host_Action)
    is
-      K : constant Keys.Key := Pressed.Pressed;
+      K       : constant Keys.Key := Pressed.Pressed;
+      Tip_Dmg : UI.Rect;
    begin
       Changed := False;
       Action := Action_None;
+      TT.Dismiss (V.Tip, Tip_Dmg);
+      pragma Warnings (Off, Tip_Dmg);
+
+      if MD.Is_Open (V.Help_Dialog) then
+         declare
+            Ans : MD.Answer;
+         begin
+            MD.Handle_Key (V.Help_Dialog, Pressed, Ans);
+            pragma Unreferenced (Ans);
+            Changed := True;
+            return;
+         end;
+      end if;
 
       if V.Add_Modal then
          if K = Keys.Escape then
@@ -1287,27 +1472,13 @@ package body Weather_View is
             Changed := True;
             return;
          elsif K = Keys.Enter then
-            declare
-               Added : Boolean;
-               Idx   : M.City_Index;
-            begin
-               M.Add_City_By_Query (V.Model, City_Edits.Content (V.Add_Edit), Added, Idx);
-               if Added then
-                  V.Add_Modal := False;
-                  UI_St.keyboardItem := State.NO_ITEM;
-                  Sync_Combo (V);
-                  Action := Action_City_Changed;
-               else
-                  V.Add_Error (1 .. 31) := "Enter a city name or ICAO code.";
-                  V.Add_Err_Len := 31;
-               end if;
-               Changed := True;
-               return;
-            end;
+            Commit_Add_Modal (V, UI_St, Action);
+            Changed := True;
+            return;
          else
             declare
                Has_Shift : constant Boolean := Pressed.Modifiers (Keys.Shift);
-               Ed : Boolean := False;
+               Ed        : Boolean := False;
             begin
                case K is
                   when Keys.Backspace => City_Edits.Backspace (V.Add_Edit, Ed); Changed := Ed;
@@ -1323,9 +1494,9 @@ package body Weather_View is
 
       if Combo.Is_Open (V.City_Combo) then
          declare
-            Def : constant Combo.Model := Build_City_Combo_Model (V.Model);
+            Def          : constant Combo.Model := Build_City_Combo_Model (V.Model);
             C_Chg, C_Hnd : Boolean := False;
-            CK : Combo.Key := Combo.Cancel;
+            CK           : Combo.Key := Combo.Cancel;
          begin
             case K is
                when Keys.Up     => CK := Combo.Up;
@@ -1399,15 +1570,7 @@ package body Weather_View is
             Action := Action_City_Changed;
             Changed := True;
          when Keys.Equals =>
-            V.Add_Modal := True;
-            V.Add_Err_Len := 0;
-            declare
-               Acc : Boolean := False;
-            begin
-               City_Edits.Initialize (V.Add_Edit, "", Acc);
-               pragma Unreferenced (Acc);
-            end;
-            UI_St.keyboardItem := State.Widget_ID (ID_MODAL_EDIT);
+            Open_Add_Modal (V, UI_St);
             Changed := True;
          when Keys.Up =>
             if V.Model.Selected_Day > 1 then
@@ -1446,6 +1609,11 @@ package body Weather_View is
    begin
       Changed := False;
       Action := Action_None;
+      if MD.Is_Open (V.Help_Dialog) then
+         MD.Handle_Text (V.Help_Dialog, Text);
+         Changed := True;
+         return;
+      end if;
       if V.Add_Modal and then Text'Length > 0 then
          City_Edits.Insert (V.Add_Edit, Text, Inserted);
          Changed := Inserted;
@@ -1462,13 +1630,32 @@ package body Weather_View is
       Changed  : out Boolean;
       Action   : out Host_Action)
    is
-      Target : constant Controls.Control_ID := Controls.Hit (Map, X, Y);
-      Def    : constant Combo.Model := Build_City_Combo_Model (V.Model);
+      Target                   : constant Controls.Control_ID := Controls.Hit (Map, X, Y);
+      Def                      : constant Combo.Model := Build_City_Combo_Model (V.Model);
       Combo_Chg, Combo_Handled : Boolean := False;
+      Tip_Dmg                  : UI.Rect;
    begin
       Consumed := False;
       Changed := False;
       Action := Action_None;
+
+      if Action_P = Controls.Pointer_Press then
+         TT.Dismiss (V.Tip, Tip_Dmg);
+      end if;
+      pragma Warnings (Off, Tip_Dmg);
+
+      if MD.Is_Open (V.Help_Dialog) then
+         declare
+            Ans : MD.Answer;
+         begin
+            MD.Handle_Pointer (V.Help_Dialog, Action_P, X, Y, Ans);
+            pragma Unreferenced (Ans);
+            Consumed := True;
+            Changed := True;
+            return;
+         end;
+      end if;
+
       if not V.Add_Modal and then
         (Menus.Is_Open (V.Menu_State) or else Menus.Is_Menu_Control (ID_MENU_BASE, Target))
       then
@@ -1510,8 +1697,8 @@ package body Weather_View is
         and then Point_In (V.Plot_Rect, X, Y)
       then
          declare
-            Plot_L : constant Natural := V.Plot_Rect.x + 54;
-            Plot_W : constant Natural := (if V.Plot_Rect.w > 76 then V.Plot_Rect.w - 76 else 1);
+            Plot_L : constant Natural := V.Plot_Rect.x + 50;
+            Plot_W : constant Natural := (if V.Plot_Rect.w > 70 then V.Plot_Rect.w - 70 else 1);
             Rel_X  : constant Natural := (if X > Plot_L then X - Plot_L else 0);
             Idx    : constant Natural :=
               Natural'Min (M.Max_Hourly, 1 + (Rel_X * (M.Max_Hourly - 1) + Plot_W / 2) / Plot_W);
@@ -1529,16 +1716,23 @@ package body Weather_View is
       --  7-Day Forecast table hover & row click.
       if not V.Add_Modal and then Point_In (V.Table_Rows, X, Y) then
          declare
-            Row_Hit : constant Natural := 1 + (Y - V.Table_Rows.y) / ROW_HEIGHT;
+            Daily_Box : constant UI.Rect := B.Bounds (V.Layout, ID_DAILY_BLOCK);
+            Rows_Top  : constant Natural := Daily_Box.y + 1 + HEADER_HEIGHT;
          begin
-            if Row_Hit in M.Day_Index then
-               if Action_P = Controls.Pointer_Press then
-                  V.Model.Selected_Day := Row_Hit;
-                  Changed := True;
-               elsif Row_Hit /= V.Hovered_Day then
-                  V.Hovered_Day := Row_Hit;
-                  Changed := True;
-               end if;
+            if Y >= Rows_Top then
+               declare
+                  Row_Hit : constant Natural := 1 + (Y - Rows_Top) / ROW_HEIGHT;
+               begin
+                  if Row_Hit in M.Day_Index then
+                     if Action_P = Controls.Pointer_Press then
+                        V.Model.Selected_Day := Row_Hit;
+                        Changed := True;
+                     elsif Row_Hit /= V.Hovered_Day then
+                        V.Hovered_Day := Row_Hit;
+                        Changed := True;
+                     end if;
+                  end if;
+               end;
             end if;
          end;
       elsif V.Hovered_Day /= 0 and then Action_P = Controls.Pointer_Move then
@@ -1546,4 +1740,66 @@ package body Weather_View is
          Changed := True;
       end if;
    end Handle_Pointer;
+
+   procedure Handle_Wheel
+     (V       : in out View_State;
+      Delta_Y : Integer;
+      Changed : out Boolean)
+   is
+      Step   : constant Integer := 3 * ROW_HEIGHT;
+      Next_Y : Integer;
+      Old_Y  : constant Natural := V.Scroll_Y;
+      Dmg    : UI.Rect;
+   begin
+      Changed := False;
+      if V.Add_Modal or else MD.Is_Open (V.Help_Dialog) or else V.Scroll_Max = 0 then
+         return;
+      end if;
+      TT.Dismiss (V.Tip, Dmg);
+      pragma Warnings (Off, Dmg);
+      Next_Y := Integer (V.Scroll_Y) - Delta_Y * Step;
+      if Next_Y < 0 then
+         V.Scroll_Y := 0;
+      elsif Next_Y > Integer (V.Scroll_Max) then
+         V.Scroll_Y := V.Scroll_Max;
+      else
+         V.Scroll_Y := Natural (Next_Y);
+      end if;
+      Changed := (V.Scroll_Y /= Old_Y);
+   end Handle_Wheel;
+
+   procedure Pointer_Tooltip
+     (V      : in out View_State;
+      Map    : Controls.Control_Map;
+      X, Y   : Natural;
+      Now_Ms : Unsigned_64;
+      Damage : out UI.Rect)
+   is
+   begin
+      if V.Add_Modal or else MD.Is_Open (V.Help_Dialog) then
+         Damage := (others => 0);
+         return;
+      end if;
+      TT.Pointer_At (V.Tip, V.Tips, Map, X, Y, Now_Ms, Damage);
+   end Pointer_Tooltip;
+
+   function Next_Tooltip_Deadline (V : View_State) return Unsigned_64 is
+     (TT.Next_Deadline (V.Tip));
+
+   procedure Tick_Tooltip
+     (V      : in out View_State;
+      Now_Ms : Unsigned_64;
+      Damage : out UI.Rect)
+   is
+   begin
+      TT.Tick (V.Tip, V.Tips, Now_Ms, Damage);
+   end Tick_Tooltip;
+
+   procedure Dismiss_Tooltip
+     (V      : in out View_State;
+      Damage : out UI.Rect)
+   is
+   begin
+      TT.Dismiss (V.Tip, Damage);
+   end Dismiss_Tooltip;
 end Weather_View;

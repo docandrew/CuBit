@@ -108,7 +108,7 @@ package body Desktop_Launch is
       Append (Items, Make ("Ladybird", "ladybird-browser.app", Ladybird, DL.Web, Ladybird_Color));
       Append (Items, Make ("Files", "files.app", Files, DL.Tools, Files_Color));
       Append (Items, Make ("SameBoy", "sameboy.app", Gameboy, DL.Games, SameBoy_Color));
-      Append (Items, Make ("Settings", "", Settings, DL.System, Settings_Color, Kind => Internal_Settings));
+      Append (Items, Make ("Settings", "settings.app", Settings, DL.System, Settings_Color, Single => True));
       Append (Items, Make ("Config Inspector", "config-inspector.app", Inspector, DL.System, Inspector_Color));
       return Items;
    end Defaults;

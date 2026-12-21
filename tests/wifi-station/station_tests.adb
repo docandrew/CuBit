@@ -994,6 +994,86 @@ procedure Station_Tests is
          WF.Note_Failure (P, BSSID_1, M.Authentication_Timeout, False, False, 50_000 + M.Milliseconds (K * 100), Act);
       end loop;
       Check ("failover: stops after Max_Attempts", Act = WF.Give_Up and then not P.Active);
+
+      --  Null-Data keepalive frame builder (IEEE 802.11-2020 ToDS Null Data).
+      declare
+         package DT renames IEEE80211_Data;
+         Null_Frame : DT.Octets (0 .. DT.Header_Bytes - 1);
+         Len : Natural := 0;
+         AP_Addr : constant DT.Address := [for I in DT.Address'Range => BSSID_1 (I)];
+         Own_Addr : constant DT.Address := [for I in DT.Address'Range => BSSID_2 (I)];
+      begin
+         DT.Build_Null_Data (AP_Addr, Own_Addr, Null_Frame, Len);
+         Check ("keepalive: 24-byte ToDS Null-Data frame",
+                Len = DT.Header_Bytes
+                and then Null_Frame (0) = DT.FC_Null_Data
+                and then Null_Frame (1) = DT.Flag_To_DS
+                and then Null_Frame (2) = 0 and then Null_Frame (3) = 0
+                and then (for all I in DT.Address'Range => Null_Frame (DT.Address_1_At + I) = AP_Addr (I))
+                and then (for all I in DT.Address'Range => Null_Frame (DT.Address_2_At + I) = Own_Addr (I))
+                and then (for all I in DT.Address'Range => Null_Frame (DT.Address_3_At + I) = AP_Addr (I))
+                and then Null_Frame (22) = 0 and then Null_Frame (23) = 0);
+      end;
+
+      --  Post-connect automatic reconnect honors user intent with bounded
+      --  exponential backoff until explicit Leave or Cancel.
+      WF.Begin_Join (P, SSID);
+      WF.Note_Connected (P);
+      Check ("reconnect: connected preserves desired intent",
+             not P.Active and then P.Desired and then P.Was_Connected);
+
+      --  Single-AP disassociation (reason 34) schedules 1s backoff.
+      WF.Note_Disconnected (P, BSSID_1, M.Disassociated, Has_Fresh_Candidate => False, Now => 100_000, Action => Act);
+      Check ("reconnect: single-AP disassoc waits 1s",
+             Act = WF.Wait_Backoff and then P.Active and then P.Desired
+             and then P.Backoff_Until = 101_000);
+
+      --  Persistent reconnect keeps retrying past Max_Attempts with backoff capped at 30s.
+      WF.Clear_Backoff (P);
+      WF.Note_Failure (P, BSSID_1, M.Disassociated, True, False, 102_000, Act);
+      Check ("reconnect: 2nd backoff is 2s", Act = WF.Wait_Backoff and then P.Backoff_Until = 104_000);
+      WF.Clear_Backoff (P);
+      WF.Note_Failure (P, BSSID_1, M.Handshake_Timeout, True, False, 105_000, Act);
+      Check ("reconnect: 3rd backoff is 4s", Act = WF.Wait_Backoff and then P.Backoff_Until = 109_000);
+      WF.Clear_Backoff (P);
+      WF.Note_Failure (P, BSSID_1, M.Authentication_Timeout, False, False, 110_000, Act);
+      Check ("reconnect: 4th backoff is 8s", Act = WF.Wait_Backoff and then P.Backoff_Until = 118_000);
+      WF.Clear_Backoff (P);
+      WF.Note_Failure (P, BSSID_1, M.Authentication_Timeout, False, False, 120_000, Act);
+      Check ("reconnect: 5th backoff is 15s", Act = WF.Wait_Backoff and then P.Backoff_Until = 135_000);
+      WF.Clear_Backoff (P);
+      WF.Note_Failure (P, BSSID_1, M.Authentication_Timeout, False, False, 140_000, Act);
+      Check ("reconnect: 6th backoff caps at 30s",
+             Act = WF.Wait_Backoff and then P.Backoff_Until = 140_000 + WF.Max_Reconnect_Backoff_Ms);
+      WF.Clear_Backoff (P);
+      WF.Note_Failure (P, BSSID_1, M.Authentication_Timeout, False, False, 180_000, Act);
+      Check ("reconnect: keeps retrying beyond Max_Attempts at 30s cap",
+             Act = WF.Wait_Backoff and then P.Active and then P.Desired
+             and then P.Backoff_Until = 180_000 + WF.Max_Reconnect_Backoff_Ms);
+
+      --  Missing AP from scan during reconnect schedules backoff instead of cancelling.
+      WF.Clear_Backoff (P);
+      WF.Schedule_Reconnect_Backoff (P, 220_000);
+      Check ("reconnect: missing scan candidate stays active with backoff",
+             P.Active and then P.Desired and then P.Was_Connected
+             and then P.Backoff_Until = 220_000 + WF.Max_Reconnect_Backoff_Ms);
+
+      --  Multi-AP disassoc with fresh alternate BSSID fails over immediately.
+      WF.Note_Connected (P);
+      WF.Note_Disconnected (P, BSSID_1, M.Disassociated, Has_Fresh_Candidate => True, Now => 300_000, Action => Act);
+      Check ("reconnect: fresh alternate BSSID retries immediately",
+             Act = WF.Retry_Now and then P.Active and then P.Backoff_Until = 0);
+
+      --  Explicit Leave or Cancel stops reconnecting.
+      WF.Note_Connected (P);
+      WF.Note_Disconnected (P, BSSID_1, M.Left, Has_Fresh_Candidate => True, Now => 310_000, Action => Act);
+      Check ("reconnect: explicit Left gives up and clears desired",
+             Act = WF.Give_Up and then not P.Active and then not P.Desired);
+      WF.Begin_Join (P, SSID);
+      WF.Note_Connected (P);
+      WF.Cancel (P);
+      Check ("reconnect: Cancel clears desired and Was_Connected",
+             not P.Active and then not P.Desired and then not P.Was_Connected);
    end Failover_Tests;
 
 begin

@@ -4,332 +4,266 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  Implementation of Feeds_View: 3-pane Alloy Daily Brief stream, calm
---  broadsheet Morning Edition Newspaper Reader mode + PDF 1.4 export, and
---  built-in Podcast transport bar (strictly existing CuBit.UI widgets).
+--  Implementation of Feeds_View on CuBit.UI.Boxes + Boxes.Render with cached
+--  CuBit Isometric icons, theme-aware Light/Dark styling, badges strictly for
+--  exceptions, quiet status chrome, contextual help, and auto-sized Subscribe
+--  modal.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.CVIF.Codec;
 with CuBit.Feeds;
-with CuBit.Keys;
-with CuBit.UI.Icons;
+with CuBit.UI.Accessibility;
+with CuBit.UI.Boxes.Render;
+with CuBit.UI.Labels;
 with CuBit.UI.Status_Lines;
+with CuBit.UI.Symbols;
 with CuBit.UI.Widgets;
+with CuBit.UI_Metrics;
 
 package body Feeds_View is
-   package UI  renames CuBit.UI;
-   package W   renames CuBit.UI.Widgets;
-   package Ctl renames CuBit.UI.Controls;
-   package Menus renames CuBit.UI.Menus;
-   package SL  renames CuBit.UI.Status_Lines;
-   package LE  renames Field_Edits;
-   package FM  renames Feeds_Model;
-   package CF  renames CuBit.Feeds;
-   use type Ctl.Pointer_Action;
+   package A11y  renames CuBit.UI.Accessibility;
+   package BR    renames CuBit.UI.Boxes.Render;
+   package CF    renames CuBit.Feeds;
+   package Codec renames CuBit.CVIF.Codec;
+   package Ctl   renames CuBit.UI.Controls;
+   package FM    renames Feeds_Model;
+   package I     renames CuBit.UI.Icons;
+   package K     renames CuBit.Keys;
+   package LE    renames Field_Edits;
+   package M     renames CuBit.UI_Metrics;
+   package MD    renames CuBit.UI.Message_Dialogs;
+   package SL    renames CuBit.UI.Status_Lines;
+   package TT    renames CuBit.UI.Tooltips;
+   package UI    renames CuBit.UI;
+   package W     renames CuBit.UI.Widgets;
+   use type Ctl.Pointer_Action, Codec.Decode_Status;
    use type FM.Nav_Filter, FM.Display_Mode;
    use type CF.Source_Kind, CF.Feedback_State;
 
-   --  Control IDs
-   ID_Btn_Brief     : constant Ctl.Control_ID := 101;
-   ID_Btn_Newspaper : constant Ctl.Control_ID := 102;
-   ID_Btn_ExportPDF : constant Ctl.Control_ID := 103;
-   ID_Btn_Subscribe : constant Ctl.Control_ID := 104;
-   ID_Search_Field  : constant Ctl.Control_ID := 105;
-   ID_Btn_Alerts    : constant Ctl.Control_ID := 106;
-   ID_Btn_Refresh   : constant Ctl.Control_ID := 107;
+   --  Unique Control & Widget IDs
+   ID_Seg_Mode         : constant Ctl.Control_ID := 100; -- 100 .. 101
+   ID_Btn_Subscribe    : constant Ctl.Control_ID := 104;
+   ID_Btn_ExportPDF    : constant Ctl.Control_ID := 105;
+   ID_Search_Field     : constant Ctl.Control_ID := 106;
+   ID_Btn_Clear_Search : constant Ctl.Control_ID := 107;
+   ID_Chk_Alerts       : constant Ctl.Control_ID := 108;
+   ID_Btn_Refresh      : constant Ctl.Control_ID := 109;
+   ID_Help_Shield      : constant Ctl.Control_ID := 110;
+   ID_Help_Ranking     : constant Ctl.Control_ID := 111;
+   ID_Help_OPML        : constant Ctl.Control_ID := 112;
 
-   ID_Nav_Base      : constant Ctl.Control_ID := 200; -- 200 .. 206
-   ID_Item_Base     : constant Ctl.Control_ID := 300; -- 300 .. 323
+   ID_Split_Outer      : constant Ctl.Control_ID := 120;
+   ID_Split_Inner      : constant Ctl.Control_ID := 121;
+   ID_Sidebar_Pane     : constant Ctl.Control_ID := 122;
+   ID_Sidebar_Scroll   : constant Ctl.Control_ID := 123;
+   ID_Stream_List      : constant Ctl.Control_ID := 124;
+   ID_Stream_Scroll    : constant Ctl.Control_ID := 125;
+   ID_Scroll_Reader    : constant Ctl.Control_ID := 126;
+   ID_Scroll_Paper     : constant Ctl.Control_ID := 127;
+   ID_Scroll_Empty     : constant Ctl.Control_ID := 128;
+   ID_Status_Bar       : constant Ctl.Control_ID := 129;
 
-   ID_Btn_Interest  : constant Ctl.Control_ID := 401;
-   ID_Btn_Less      : constant Ctl.Control_ID := 402;
-   ID_Btn_SaveNote  : constant Ctl.Control_ID := 403;
-   ID_Btn_CopyURL   : constant Ctl.Control_ID := 404;
+   ID_Nav_Base         : constant Ctl.Control_ID := 200; -- 200 .. 206
+   ID_Item_Base        : constant Ctl.Control_ID := 300; -- 300 .. 323
 
-   ID_Btn_Pod_Back  : constant Ctl.Control_ID := 501;
-   ID_Btn_Pod_Play  : constant Ctl.Control_ID := 502;
-   ID_Btn_Pod_Fwd   : constant Ctl.Control_ID := 503;
-   ID_Btn_Pod_Speed : constant Ctl.Control_ID := 504;
+   ID_Btn_Interest     : constant Ctl.Control_ID := 401;
+   ID_Btn_Less         : constant Ctl.Control_ID := 402;
+   ID_Btn_SaveNote     : constant Ctl.Control_ID := 403;
+   ID_Btn_CopyURL      : constant Ctl.Control_ID := 404;
 
-   ID_Sub_Title     : constant Ctl.Control_ID := 601;
-   ID_Sub_URL       : constant Ctl.Control_ID := 602;
-   ID_Btn_SubAdd    : constant Ctl.Control_ID := 603;
-   ID_Btn_SubCanc   : constant Ctl.Control_ID := 604;
-   ID_Sug_Base      : constant Ctl.Control_ID := 620; -- 620 .. 627
-   ID_MENU_BASE     : constant Menus.ID_Base  := 700;
+   ID_Btn_Pod_Back     : constant Ctl.Control_ID := 501;
+   ID_Btn_Pod_Play     : constant Ctl.Control_ID := 502;
+   ID_Btn_Pod_Fwd      : constant Ctl.Control_ID := 503;
+   ID_Pod_Progress     : constant Ctl.Control_ID := 504;
+   ID_Btn_Pod_Speed    : constant Ctl.Control_ID := 505;
 
-   MENU_HEIGHT      : constant Positive := 24;
-   CMD_SUB          : constant Natural := 1;
-   CMD_EXPORT_PDF   : constant Natural := 2;
-   CMD_REFRESH      : constant Natural := 3;
-   CMD_CLOSE        : constant Natural := 4;
-   CMD_BRIEF        : constant Natural := 10;
-   CMD_NEWSPAPER    : constant Natural := 11;
-   CMD_ALERTS       : constant Natural := 12;
+   ID_Sub_Title        : constant Ctl.Control_ID := 601;
+   ID_Sub_URL          : constant Ctl.Control_ID := 602;
+   ID_Chk_Sub_Pod      : constant Ctl.Control_ID := 603;
+   ID_Btn_SubAdd       : constant Ctl.Control_ID := 604;
+   ID_Btn_SubCanc      : constant Ctl.Control_ID := 605;
+   ID_Sug_Base         : constant Ctl.Control_ID := 620; -- 620 .. 627
 
-   M_FEEDS_TXT      : aliased constant String := "Daily Brief";
-   M_VIEW_TXT       : aliased constant String := "View";
-   MI_SUB_TXT       : aliased constant String := "Subscribe to Feed...";
-   MI_PDF_TXT       : aliased constant String := "Export Newspaper PDF";
-   MI_REF_TXT       : aliased constant String := "Refresh All";
-   MI_CLOSE_TXT     : aliased constant String := "Close";
-   MI_BRIEF_TXT     : aliased constant String := "Morning Briefing";
-   MI_NEWS_TXT      : aliased constant String := "Newspaper Mode";
-   MI_ALT_TXT       : aliased constant String := "VIP Alerts";
-   CHORD_CLOSE      : constant CuBit.Keys.Chord := CuBit.Keys."+" (CuBit.Keys.Ctrl, CuBit.Keys.Q);
+   Slot_Toolbar_Base : constant Natural := 1;
+   Slot_Hero_Base    : constant Natural := 32;
 
-   function Build_Menu_Model (V : View_State) return Menus.Model is
-      Mdl : Menus.Model;
+   function Toolbar_Slot (Kind : Toolbar_Icon_Kind) return Natural is
+     (Slot_Toolbar_Base + Toolbar_Icon_Kind'Pos (Kind));
+
+   function Hero_Slot (Kind : Hero_Icon_Kind) return Natural is
+     (Slot_Hero_Base + Hero_Icon_Kind'Pos (Kind));
+
+   type View_Access is access all View_State;
+   Current_View : View_Access := null;
+
+   function Lookup_Icon (Slot : Natural) return BR.Icon_Object_Access is
    begin
-      Mdl.Menu_Count := 2;
-      Mdl.Menus (1) := (Caption => M_FEEDS_TXT'Access, Mnemonic => 'D');
-      Mdl.Menus (2) := (Caption => M_VIEW_TXT'Access, Mnemonic => 'V');
-      Mdl.Item_Count := 7;
-      Mdl.Items (1) := (Parent => 1, Caption => MI_SUB_TXT'Access, Hint => CuBit.Keys."+" (CuBit.Keys.N), Mnemonic => 'S', Command => CMD_SUB, others => <>);
-      Mdl.Items (2) := (Parent => 1, Caption => MI_PDF_TXT'Access, Hint => CuBit.Keys."+" (CuBit.Keys.G), Mnemonic => 'E', Command => CMD_EXPORT_PDF, others => <>);
-      Mdl.Items (3) := (Parent => 1, Caption => MI_REF_TXT'Access, Hint => CuBit.Keys."+" (CuBit.Keys.F5), Mnemonic => 'R', Command => CMD_REFRESH, Separator => True, others => <>);
-      Mdl.Items (4) := (Parent => 1, Caption => MI_CLOSE_TXT'Access, Hint => CHORD_CLOSE, Mnemonic => 'Q', Command => CMD_CLOSE, others => <>);
-      Mdl.Items (5) := (Parent => 2, Caption => MI_BRIEF_TXT'Access, Hint => CuBit.Keys."+" (CuBit.Keys.B), Mnemonic => 'B', Command => CMD_BRIEF, Checked => V.Model.Active_Mode = FM.Mode_Stream, others => <>);
-      Mdl.Items (6) := (Parent => 2, Caption => MI_NEWS_TXT'Access, Hint => CuBit.Keys."+" (CuBit.Keys.P), Mnemonic => 'N', Command => CMD_NEWSPAPER, Checked => V.Model.Active_Mode = FM.Mode_Newspaper, Separator => True, others => <>);
-      Mdl.Items (7) := (Parent => 2, Caption => MI_ALT_TXT'Access, Mnemonic => 'A', Command => CMD_ALERTS, Checked => V.Model.VIP_Alerts, others => <>);
-      return Mdl;
-   end Build_Menu_Model;
-
-   --  Alloy semantic palette + warm archival newsprint paper for Newspaper Mode
-   Cobalt_Fill   : constant UI.Color := UI.Color (16#FF_2F5EA8#);
-   Cobalt_Dark   : constant UI.Color := UI.Color (16#FF_21447B#);
-   Paper_White   : constant UI.Color := UI.Color (16#FF_FFFFFF#);
-   Newsprint_Bg  : constant UI.Color := UI.Color (16#FF_FAF7EE#);
-   Newsprint_Box : constant UI.Color := UI.Color (16#FF_F1ECE0#);
-   Newsprint_Ink : constant UI.Color := UI.Color (16#FF_1E222A#);
-   Newsprint_Sub : constant UI.Color := UI.Color (16#FF_565C66#);
-   Newsprint_Rule : constant UI.Color := UI.Color (16#FF_424852#);
-   Header_Tint   : constant UI.Color := UI.Color (16#FF_F4F7FB#);
-   Card_Tint     : constant UI.Color := UI.Color (16#FF_EDF2F8#);
-   Green_Bg      : constant UI.Color := UI.Color (16#FF_DCF4E4#);
-   Green_Text    : constant UI.Color := UI.Color (16#FF_1A6B3A#);
-   Green_Dot     : constant UI.Color := UI.Color (16#FF_2E9E56#);
-   Amber_Bg      : constant UI.Color := UI.Color (16#FF_FCECD2#);
-   Amber_Text    : constant UI.Color := UI.Color (16#FF_96520B#);
-   Cyan_Bg       : constant UI.Color := UI.Color (16#FF_D9EEF8#);
-   Cyan_Text     : constant UI.Color := UI.Color (16#FF_185F82#);
-   Purple_Bg     : constant UI.Color := UI.Color (16#FF_EAE2F8#);
-   Purple_Text   : constant UI.Color := UI.Color (16#FF_5A3696#);
-
-   Chord_B  : constant CuBit.Keys.Chord := (Modifiers => CuBit.Keys.No_Modifiers, Pressed => CuBit.Keys.B);
-   Chord_P  : constant CuBit.Keys.Chord := (Modifiers => CuBit.Keys.No_Modifiers, Pressed => CuBit.Keys.P);
-   Chord_G  : constant CuBit.Keys.Chord := (Modifiers => CuBit.Keys.No_Modifiers, Pressed => CuBit.Keys.G);
-   Chord_N  : constant CuBit.Keys.Chord := (Modifiers => CuBit.Keys.No_Modifiers, Pressed => CuBit.Keys.N);
-   Chord_S  : constant CuBit.Keys.Chord := (Modifiers => CuBit.Keys.No_Modifiers, Pressed => CuBit.Keys.S);
-   Chord_F5 : constant CuBit.Keys.Chord := (Modifiers => CuBit.Keys.No_Modifiers, Pressed => CuBit.Keys.F5);
-   Chord_J  : constant CuBit.Keys.Chord := (Modifiers => CuBit.Keys.No_Modifiers, Pressed => CuBit.Keys.J);
-   Chord_K  : constant CuBit.Keys.Chord := (Modifiers => CuBit.Keys.No_Modifiers, Pressed => CuBit.Keys.K);
+      if Current_View = null then
+         return null;
+      end if;
+      if Slot >= Slot_Toolbar_Base
+        and then Slot <= Slot_Toolbar_Base + Toolbar_Icon_Kind'Pos (Toolbar_Icon_Kind'Last)
+      then
+         declare
+            K_Idx : constant Toolbar_Icon_Kind :=
+              Toolbar_Icon_Kind'Val (Slot - Slot_Toolbar_Base);
+         begin
+            return Current_View.Toolbar_Icons (K_Idx)'Unchecked_Access;
+         end;
+      elsif Slot >= Slot_Hero_Base
+        and then Slot <= Slot_Hero_Base + Hero_Icon_Kind'Pos (Hero_Icon_Kind'Last)
+      then
+         declare
+            K_Idx : constant Hero_Icon_Kind :=
+              Hero_Icon_Kind'Val (Slot - Slot_Hero_Base);
+         begin
+            return Current_View.Hero_Icons (K_Idx)'Unchecked_Access;
+         end;
+      end if;
+      return null;
+   end Lookup_Icon;
 
    function Trim_Img (N : Natural) return String is
       S : constant String := Natural'Image (N);
    begin
-      return (if S'Length > 1 and then S (S'First) = ' ' then S (S'First + 1 .. S'Last) else S);
+      return (if S'Length > 1 and then S (S'First) = ' '
+              then S (S'First + 1 .. S'Last) else S);
    end Trim_Img;
 
-   procedure Draw_Pill
-     (C     : UI.Canvas;
-      X, Y  : Natural;
-      Text  : String;
-      Bg    : UI.Color;
-      Fg    : UI.Color;
-      Edge  : UI.Color;
-      Width : out Natural)
-   is
-      TW     : constant Natural := UI.UI_Text_Width (Text);
-      W_Box  : constant Natural := TW + 14;
-      H_Box  : constant Natural := 22;
-      Text_Y : constant Natural :=
-        (if H_Box > UI.UI_Text_Height then Y + (H_Box - UI.UI_Text_Height) / 2 else Y);
+   function Display_Host (URL : String) return String is
+      Start : Natural := URL'First;
+      Stop  : Natural := URL'Last;
    begin
-      Width := W_Box;
-      UI.Fill_Rect (C, (X, Y, W_Box, H_Box), Bg);
-      UI.Stroke_Rect (C, (X, Y, W_Box, H_Box), Edge, Edge);
-      UI.Draw_UI_Text_Transparent (C, X + 7, Text_Y, Text, Fg);
-   end Draw_Pill;
-
-   procedure Draw_Line_Box
-     (C           : UI.Canvas;
-      Map         : in out Ctl.Control_Map;
-      ID          : Ctl.Control_ID;
-      R           : UI.Rect;
-      Colors      : UI.Theme;
-      Text        : String;
-      Placeholder : String;
-      Focused     : Boolean)
-   is
-      Max_W : constant Natural := (if R.w > 16 then R.w - 16 else 40);
-      Show  : constant String := (if Text'Length > 0 then Text else Placeholder);
-      Col   : constant UI.Color := (if Text'Length > 0 then Colors.text else Colors.muted);
-   begin
-      UI.Draw_Sunken_Box (C, R, Colors.field, Colors);
-      if Focused then
-         UI.Stroke_Rect (C, R, Cobalt_Fill, Cobalt_Fill);
+      if URL'Length > 8 and then URL (URL'First .. URL'First + 7) = "https://" then
+         Start := URL'First + 8;
+      elsif URL'Length > 7 and then URL (URL'First .. URL'First + 6) = "http://" then
+         Start := URL'First + 7;
       end if;
-      Ctl.Add_Surface (Map, ID, R);
-      UI.Draw_UI_Text_Transparent (C, R.x + 8, R.y + 6, UI.Fit_UI_Text (Show, Max_W), Col);
-   end Draw_Line_Box;
-
-   procedure Draw_Wrapped_Text
-     (C      : UI.Canvas;
-      Area   : UI.Rect;
-      Text   : String;
-      Fg     : UI.Color;
-      Line_H : Positive := 20;
-      Bold   : Boolean := False;
-      End_Y  : out Natural)
-   is
-      Y     : Natural := Area.y;
-      Pos   : Natural := Text'First;
-      Max_Y : constant Natural := Area.y + Area.h;
-   begin
-      End_Y := Y;
-      while Pos <= Text'Last and then Y + Line_H <= Max_Y loop
-         if Text (Pos) = ASCII.LF then
-            Y := Y + Line_H / 2 + 4;
-            Pos := Pos + 1;
-         elsif Text (Pos) = ASCII.CR then
-            Pos := Pos + 1;
-         else
-            declare
-               EOL : Natural := Pos;
-            begin
-               while EOL <= Text'Last and then Text (EOL) not in ASCII.LF | ASCII.CR loop
-                  EOL := EOL + 1;
-               end loop;
-               declare
-                  Seg_Start : Natural := Pos;
-                  Seg_End   : constant Natural := EOL - 1;
-               begin
-                  while Seg_Start <= Seg_End and then Y + Line_H <= Max_Y loop
-                     declare
-                        Best_End : Natural := Seg_Start;
-                        Last_Sp  : Natural := 0;
-                        K        : Natural := Seg_Start;
-                     begin
-                        while K <= Seg_End loop
-                           declare
-                              W_Now : constant Natural :=
-                                (if Bold then UI.Emphasis_Text_Width (Text (Seg_Start .. K))
-                                 else UI.UI_Text_Width (Text (Seg_Start .. K)));
-                           begin
-                              exit when W_Now > Area.w and then K > Seg_Start;
-                              Best_End := K;
-                              if Text (K) = ' ' then Last_Sp := K; end if;
-                              K := K + 1;
-                           end;
-                        end loop;
-                        if Best_End < Seg_End and then Last_Sp > Seg_Start then
-                           Best_End := Last_Sp - 1;
-                        end if;
-                        declare
-                           Last_Line : constant Boolean := Y + 2 * Line_H > Max_Y;
-                           More_Text : constant Boolean := Best_End < Seg_End or else EOL <= Text'Last;
-                        begin
-                           if Bold then
-                              UI.Draw_Emphasis_Text_Transparent (C, Area.x, Y, Text (Seg_Start .. Best_End), Fg);
-                           elsif Last_Line and then More_Text then
-                              UI.Draw_UI_Text_Transparent
-                                (C, Area.x, Y, UI.Fit_UI_Text (Text (Seg_Start .. Seg_End), Area.w), Fg);
-                           else
-                              UI.Draw_UI_Text_Transparent (C, Area.x, Y, Text (Seg_Start .. Best_End), Fg);
-                           end if;
-                        end;
-                        Y := Y + Line_H;
-                        if Best_End < Seg_End and then Last_Sp > Seg_Start then
-                           Seg_Start := Last_Sp + 1;
-                        else
-                           Seg_Start := Best_End + 1;
-                        end if;
-                        while Seg_Start <= Seg_End and then Text (Seg_Start) = ' ' loop
-                           Seg_Start := Seg_Start + 1;
-                        end loop;
-                     end;
-                  end loop;
-               end;
-               Pos := EOL;
-               if Pos <= Text'Last and then Text (Pos) = ASCII.LF then Pos := Pos + 1; end if;
-            end;
+      for I in Start .. URL'Last loop
+         if URL (I) = '/' then
+            Stop := I - 1;
+            exit;
          end if;
       end loop;
-      End_Y := Y;
-   end Draw_Wrapped_Text;
+      return (if Stop >= Start then URL (Start .. Stop) else URL);
+   end Display_Host;
 
-   procedure Draw_Podcast_Bar
-     (V        : in out View_State;
-      C        : UI.Canvas;
-      UI_St    : in out UI.State.UI_State;
-      Controls : in out Ctl.Control_Map;
-      R        : UI.Rect;
-      Damage   : UI.Rect;
-      Colors   : UI.Theme;
-      Action   : in out Host_Action)
-   is
-      Res : UI.Widget_Result;
+   function Source_Small_Icon (Kind : CF.Source_Kind) return Toolbar_Icon_Kind is
+     (case Kind is
+         when CF.Src_Mail    => Icon_Mail,
+         when CF.Src_Signal  => Icon_Signal,
+         when CF.Src_Notes   => Icon_Notes,
+         when CF.Src_Podcast => Icon_Podcast,
+         when CF.Src_Weather => Icon_Weather,
+         when CF.Src_RSS     => Icon_Web);
+
+   function Source_Hero_Icon (Kind : CF.Source_Kind) return Hero_Icon_Kind is
+     (case Kind is
+         when CF.Src_Mail    => Hero_Mail,
+         when CF.Src_Signal  => Hero_Signal,
+         when CF.Src_Notes   => Hero_Notes,
+         when CF.Src_Podcast => Hero_Podcast,
+         when CF.Src_Weather => Hero_Feeds,
+         when CF.Src_RSS     => Hero_Web);
+
+   function Nav_Icon (Nav : FM.Nav_Filter) return Toolbar_Icon_Kind is
+     (case Nav is
+         when FM.Nav_Briefing   => Icon_Feeds,
+         when FM.Nav_All_Unread => Icon_Web,
+         when FM.Nav_Podcasts   => Icon_Podcast,
+         when FM.Nav_Saved      => Icon_Bookmark,
+         when FM.Nav_Mail       => Icon_Mail,
+         when FM.Nav_Signal     => Icon_Signal,
+         when FM.Nav_Notes      => Icon_Notes);
+
+   function Short_Nav_Label (Nav : FM.Nav_Filter) return String is
+     (case Nav is
+         when FM.Nav_Briefing   => "Daily Brief",
+         when FM.Nav_All_Unread => "All Unread",
+         when FM.Nav_Podcasts   => "Podcasts",
+         when FM.Nav_Saved      => "Saved",
+         when FM.Nav_Mail       => "Mail VIP",
+         when FM.Nav_Signal     => "Signal",
+         when FM.Nav_Notes      => "Notes");
+
+   procedure Set_Sub_Error (V : in out View_State; Msg : String) is
+      N : constant Natural := Natural'Min (Msg'Length, V.Sub_Error'Length);
    begin
-      if V.Model.Podcast_Idx not in 1 .. V.Model.Item_Count then
+      V.Sub_Error := [others => ' '];
+      V.Sub_Error_Len := N;
+      if N > 0 then
+         V.Sub_Error (1 .. N) := Msg (Msg'First .. Msg'First + N - 1);
+      end if;
+   end Set_Sub_Error;
+
+   procedure Load_Cached_Icons (V : in out View_State) is
+      Pack   : Codec.Pack_View;
+      Status : Codec.Decode_Status;
+      All_OK : Boolean := True;
+
+      procedure Load_TB (Slot : Toolbar_Icon_Kind; Name : String) is
+         Found : Boolean := False;
+         St    : Codec.Decode_Status;
+      begin
+         if Status = Codec.OK then
+            I.Load_From_Pack_Name
+              (V.Toolbar_Icons (Slot), CuBit.UI.Symbols.Bytes, Pack, Name, Found, St);
+            if not (Found and then St = Codec.OK) then
+               I.Clear (V.Toolbar_Icons (Slot));
+               All_OK := False;
+            end if;
+         else
+            All_OK := False;
+         end if;
+      end Load_TB;
+
+      procedure Load_Hero (Slot : Hero_Icon_Kind; Name : String) is
+         Found : Boolean := False;
+         St    : Codec.Decode_Status;
+      begin
+         if Status = Codec.OK then
+            I.Load_From_Pack_Name
+              (V.Hero_Icons (Slot), CuBit.UI.Symbols.Bytes, Pack, Name, Found, St);
+            if not (Found and then St = Codec.OK) then
+               I.Clear (V.Hero_Icons (Slot));
+               All_OK := False;
+            end if;
+         else
+            All_OK := False;
+         end if;
+      end Load_Hero;
+   begin
+      if V.Icons_Loaded then
          return;
       end if;
-      declare
-         Pod     : CF.Feed_Item renames V.Model.Items (V.Model.Podcast_Idx);
-         Dur     : constant Natural := (if Pod.Duration_Secs > 0 then Pod.Duration_Secs else 2895);
-         Pos_S   : constant Natural := Natural'Min (V.Model.Podcast_Pos_S, Dur);
-         Time_S  : constant String := CF.Format_Duration (Pos_S) & " / " & CF.Format_Duration (Dur);
-         Speed_L : constant String := FM.Speed_Label (V.Model.Podcast_Speed);
-         Play_L  : constant String := (if V.Model.Podcast_Playing then "Pause" else "Play");
-         Spd_W   : constant Natural := W.Button_Width (Speed_L);
-         Time_W  : constant Natural := UI.UI_Text_Width (Time_S);
-         B_W     : constant Natural := W.Button_Width ("-15s");
-         P_W     : constant Natural := W.Button_Width (Play_L);
-         F_W     : constant Natural := W.Button_Width ("+30s");
-         Title_S : constant String :=
-           "Podcast: " & Pod.Source_Name (1 .. Pod.Source_Len) & " — " &
-           Pod.Title (1 .. Pod.Title_Len);
-         BY      : constant Natural := R.y + 8;
-         Spd_X   : constant Natural := R.x + R.w - Spd_W - 10;
-         Time_X  : constant Natural := Spd_X - Time_W - 10;
-         Bar_W   : constant Natural := 110;
-         Bar_X   : constant Natural := (if Time_X > Bar_W + 12 then Time_X - Bar_W - 10 else R.x + 280);
-         Fwd_X   : constant Natural := (if Bar_X > F_W + 8 then Bar_X - F_W - 8 else R.x + 200);
-         Play_X  : constant Natural := (if Fwd_X > P_W + 6 then Fwd_X - P_W - 6 else R.x + 140);
-         Back_X  : constant Natural := (if Play_X > B_W + 6 then Play_X - B_W - 6 else R.x + 90);
-         Max_TW  : constant Natural := (if Back_X > R.x + 20 then Back_X - R.x - 20 else 120);
-      begin
-         UI.Draw_Raised_Box (C, R, Colors);
-         UI.Draw_Emphasis_Text_Transparent
-           (C, R.x + 10, R.y + 13, UI.Fit_UI_Text (Title_S, Max_TW), Colors.text);
+      Codec.Inspect_Pack (CuBit.UI.Symbols.Bytes, Pack, Status);
+      Load_TB   (Icon_Feeds,       "feeds");
+      Load_TB   (Icon_Pdf,         "file-pdf");
+      Load_TB   (Icon_Web,         "web");
+      Load_TB   (Icon_Sync,        "sync");
+      Load_TB   (Icon_Clipboard,   "clipboard");
+      Load_TB   (Icon_Notes,       "notes");
+      Load_TB   (Icon_Bookmark,    "bookmark");
+      Load_TB   (Icon_Mail,        "mail");
+      Load_TB   (Icon_Signal,      "signal");
+      Load_TB   (Icon_Podcast,     "podcast");
+      Load_TB   (Icon_Media_Play,  "media-play");
+      Load_TB   (Icon_Media_Pause, "media-pause");
+      Load_TB   (Icon_Lock,        "lock");
+      Load_TB   (Icon_Weather,     "weather");
+      Load_TB   (Icon_Warning,     "warning");
 
-         W.Button (C, UI_St, Controls, ID_Btn_Pod_Back, (Back_X, BY, B_W, 26), Damage, Colors, "-15s", Res);
-         if Res.activated then FM.Skip_Podcast (V.Model, -15); Action := Action_State_Changed; end if;
+      Load_Hero (Hero_Feeds,       "feeds");
+      Load_Hero (Hero_Docs,        "docs");
+      Load_Hero (Hero_Web,         "web");
+      Load_Hero (Hero_Podcast,     "podcast");
+      Load_Hero (Hero_Mail,        "mail");
+      Load_Hero (Hero_Signal,      "signal");
+      Load_Hero (Hero_Notes,       "notes");
+      V.Icons_Loaded := All_OK;
+   end Load_Cached_Icons;
 
-         W.Button (C, UI_St, Controls, ID_Btn_Pod_Play, (Play_X, BY, P_W, 26), Damage, Colors, Play_L, Res);
-         if Res.activated then FM.Toggle_Podcast_Play (V.Model); Action := Action_State_Changed; end if;
-
-         W.Button (C, UI_St, Controls, ID_Btn_Pod_Fwd, (Fwd_X, BY, F_W, 26), Damage, Colors, "+30s", Res);
-         if Res.activated then FM.Skip_Podcast (V.Model, 30); Action := Action_State_Changed; end if;
-
-         --  Sunken progress bar
-         declare
-            PR   : constant UI.Rect := (Bar_X, R.y + 17, Bar_W, 8);
-            Fill : constant Natural := (if Dur > 0 then (PR.w * Pos_S) / Dur else 0);
-         begin
-            UI.Draw_Sunken_Box (C, PR, Colors.field, Colors);
-            if Fill > 2 then
-               UI.Fill_Rect (C, (PR.x + 1, PR.y + 1, Natural'Min (Fill, PR.w - 2), PR.h - 2), Cobalt_Fill);
-            end if;
-         end;
-
-         UI.Draw_UI_Text_Transparent (C, Time_X, R.y + 13, Time_S, Colors.muted);
-
-         W.Button (C, UI_St, Controls, ID_Btn_Pod_Speed, (Spd_X, BY, Spd_W, 26), Damage, Colors, Speed_L, Res);
-         if Res.activated then FM.Cycle_Podcast_Speed (V.Model); Action := Action_State_Changed; end if;
-      end;
-   end Draw_Podcast_Bar;
-
-   procedure Initialize (V : out View_State; Seed_Demo : Boolean := False) is
+   procedure Initialize (V : in out View_State; Seed_Demo : Boolean := False) is
       Acc : Boolean := False;
    begin
       FM.Initialize (V.Model, Seed_Demo => Seed_Demo);
@@ -337,14 +271,554 @@ package body Feeds_View is
       LE.Initialize (V.Sub_Title, "", Acc);
       LE.Initialize (V.Sub_URL, "", Acc);
       pragma Unreferenced (Acc);
+      V.Sub_Is_Podcast := False;
+      V.Sub_Error_Len := 0;
       V.Focus := Focus_None;
+      V.Show_Notice := False;
+      V.Outer_Split := 212;
+      V.Inner_Split := 332;
+      V.Sidebar_Scroll := 0;
+      V.Stream_Scroll := 0;
+      V.Reader_Scroll := 0;
+      V.Paper_Scroll := 0;
+      V.Empty_Scroll := 0;
+      V.Activate_Help_ID := Ctl.NO_CONTROL;
+      TT.Clear (V.Tips);
+      Load_Cached_Icons (V);
+      V.Initialized := True;
    end Initialize;
 
+   function All_Icons_Loaded (V : View_State) return Boolean is
+   begin
+      for K_Idx in Toolbar_Icon_Kind loop
+         if not I.Is_Loaded (V.Toolbar_Icons (K_Idx)) then
+            return False;
+         end if;
+      end loop;
+      for H_Idx in Hero_Icon_Kind loop
+         if not I.Is_Loaded (V.Hero_Icons (H_Idx)) then
+            return False;
+         end if;
+      end loop;
+      return True;
+   end All_Icons_Loaded;
+
+   --  Draw multi-line wrapped text using CuBit.UI.Boxes.Wrap (never calls
+   --  Fit_UI_Text so truncation audit remains clean and lines break naturally).
+   procedure Draw_Wrapped_Lines
+     (C          : UI.Canvas;
+      X, Y       : Natural;
+      Width      : Natural;
+      Max_Lines  : Positive;
+      Text       : String;
+      Style      : B.Text_Style;
+      Fg         : UI.Color;
+      Line_Step  : Positive;
+      Lines_Used : out Natural)
+   is
+      Count : Natural := 0;
+      Clip  : constant UI.Canvas := UI.With_Clip (C, (X, Y, Width, Max_Lines * Line_Step));
+
+      procedure On_Line (First, Last : Natural) is
+      begin
+         if Count >= Max_Lines or else Last < First then
+            return;
+         end if;
+         case Style is
+            when B.Heading_Text =>
+               UI.Draw_Emphasis_Text_Transparent
+                 (Clip, X, Y + Count * Line_Step, Text (First .. Last), Fg);
+            when B.Code_Text =>
+               UI.Draw_Code_Text_Transparent
+                 (Clip, X, Y + Count * Line_Step, Text (First .. Last), Fg);
+            when B.Body_Text | B.Muted_Text =>
+               UI.Draw_UI_Text_Transparent
+                 (Clip, X, Y + Count * Line_Step, Text (First .. Last), Fg);
+         end case;
+         Count := Count + 1;
+      end On_Line;
+
+      procedure Do_Wrap is new B.Wrap (On_Line);
+   begin
+      Lines_Used := 0;
+      if Width < 16 or else Text'Length = 0 then
+         return;
+      end if;
+      Do_Wrap (Text, Style, Width);
+      Lines_Used := Count;
+   end Draw_Wrapped_Lines;
+
+   --  Add multi-paragraph text to a Boxes container as separate Wrapping_Label
+   --  leaves split on ASCII.LF so paragraphs have clean breathing room.
+   procedure Add_Paragraphs (T : in out B.Tree; Text : String; Style : B.Text_Style := B.Body_Text) is
+      Pos : Natural := Text'First;
+   begin
+      while Pos <= Text'Last loop
+         declare
+            EOL : Natural := Pos;
+         begin
+            while EOL <= Text'Last and then Text (EOL) /= ASCII.LF loop
+               EOL := EOL + 1;
+            end loop;
+            if EOL > Pos then
+               B.Add_Wrapping_Label (T, Text (Pos .. EOL - 1), Style);
+            end if;
+            Pos := EOL + 1;
+         end;
+      end loop;
+   end Add_Paragraphs;
+
    ---------------------------------------------------------------------------
-   --  Main Render (3-Pane Stream OR Calm Broadsheet Newspaper Mode)
+   --  Custom Block: Left Sources Sidebar (left-aligned isometric icon rows +
+   --  plain muted unread counts + wrapped subscription list, auto-scrolling).
+   ---------------------------------------------------------------------------
+   procedure Draw_Sidebar_Pane
+     (V      : in out View_State;
+      C      : UI.Canvas;
+      UI_St  : in out UI.State.UI_State;
+      Map    : in out Ctl.Control_Map;
+      Colors : UI.Theme)
+   is
+      Box    : constant UI.Rect := V.Sidebar_Bounds;
+      Inner  : UI.Rect;
+      View_R : UI.Rect;
+      Row_H  : constant Positive := 28;
+      Head_H : constant Positive := 22;
+      Sub_LH : constant Positive := M.Line_Height;
+      Dark   : constant Boolean := UI.Is_Dark_Theme (Colors);
+      Res    : UI.Widget_Result;
+      pragma Warnings (Off, Res);
+
+      --  Precompute total content height so we know whether a scrollbar is needed.
+      function Compute_Height (Avail_W : Natural) return Natural is
+         H_Acc  : Natural := 6 + 4 * (Row_H + 2) + 10 + Head_H + 3 * (Row_H + 2) + 10 + Head_H;
+         Text_W : constant Natural := (if Avail_W > 34 then Avail_W - 34 else 40);
+      begin
+         if V.Model.Sub_Count = 0 then
+            H_Acc := H_Acc + Sub_LH + 8;
+         else
+            for S_Idx in 1 .. V.Model.Sub_Count loop
+               declare
+                  S     : CF.Subscription renames V.Model.Subscriptions (S_Idx);
+                  Lines : constant Natural :=
+                    Natural'Max (1, Natural'Min (2, B.Line_Count (S.Title (1 .. S.Title_Len), B.Body_Text, Text_W)));
+               begin
+                  H_Acc := H_Acc + Lines * Sub_LH + 6;
+               end;
+            end loop;
+         end if;
+         return H_Acc + 8;
+      end Compute_Height;
+
+      Total_H : Natural;
+      Need_SB : Boolean;
+      Scroll  : Natural;
+      Y_Off   : Integer;
+      Clip_C  : UI.Canvas;
+
+      procedure Draw_Nav_Item (Nav : FM.Nav_Filter) is
+         R_Y    : constant Integer := Integer (View_R.y) + Y_Off;
+         Is_Sel : constant Boolean := V.Model.Active_Nav = Nav;
+         Cnt    : constant Natural := FM.Nav_Count (V.Model, Nav);
+         CID    : constant Ctl.Control_ID := ID_Nav_Base + Ctl.Control_ID (FM.Nav_Filter'Pos (Nav));
+         Lbl    : constant String := Short_Nav_Label (Nav);
+         Icon_K : constant Toolbar_Icon_Kind := Nav_Icon (Nav);
+      begin
+         if R_Y + Integer (Row_H) > Integer (View_R.y)
+           and then R_Y < Integer (View_R.y + View_R.h)
+         then
+            declare
+               Vis_Top : constant Natural := Natural'Max (View_R.y, Natural (Integer'Max (0, R_Y)));
+               Vis_Bot : constant Natural := Natural'Min (View_R.y + View_R.h, Natural (R_Y + Integer (Row_H)));
+               Row_R   : constant UI.Rect := (View_R.x + 4, Vis_Top, UI.Sub_Clamp (View_R.w, 8),
+                                              (if Vis_Bot > Vis_Top then Vis_Bot - Vis_Top else 0));
+               Hot     : constant Boolean :=
+                 UI_St.pointer.enabled and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, Row_R);
+               Full_R  : constant UI.Rect := (View_R.x + 4, Natural (Integer'Max (0, R_Y)),
+                                              UI.Sub_Clamp (View_R.w, 8), Row_H);
+               Text_Fg : constant UI.Color := (if Is_Sel then Colors.selectionText else Colors.text);
+               Cnt_Fg  : constant UI.Color :=
+                 (if Is_Sel then Colors.selectionText else Colors.muted);
+               Text_Y  : constant Natural :=
+                 Natural (Integer'Max (0, R_Y + Integer (Row_H - UI.UI_Text_Height) / 2));
+               Icon_Y  : constant Natural := Natural (Integer'Max (0, R_Y + Integer (Row_H - 16) / 2));
+            begin
+               if not UI.Is_Empty (Row_R) and then R_Y >= Integer (View_R.y)
+                 and then R_Y + Integer (Row_H) <= Integer (View_R.y + View_R.h)
+               then
+                  Ctl.Add_Button (Map, CID, Row_R, View_R);
+                  Ctl.Record_Semantic
+                    (Map, CID, A11y.Role_Tab, Row_R, Lbl,
+                     state => (Selected => Is_Sel, others => False));
+               end if;
+               if Is_Sel then
+                  UI.Fill_Rect (Clip_C, Full_R, Colors.selection);
+                  UI.Stroke_Rect (Clip_C, Full_R, Colors.shadow, Colors.highlight);
+               elsif Hot then
+                  UI.Fill_Rect
+                    (Clip_C, Full_R,
+                     UI.Blend (Colors.highlight, Colors.field, (if Dark then 28 else 110)));
+               end if;
+
+               I.Draw_Icon (Clip_C, (Full_R.x + 6, Icon_Y, 16, 16), V.Toolbar_Icons (Icon_K));
+
+               if Is_Sel then
+                  UI.Draw_Emphasis_Text_Transparent (Clip_C, Full_R.x + 28, Text_Y, Lbl, Text_Fg);
+               else
+                  UI.Draw_UI_Text_Transparent (Clip_C, Full_R.x + 28, Text_Y, Lbl, Text_Fg);
+               end if;
+
+               if Cnt > 0 then
+                  declare
+                     Img : constant String := Trim_Img (Cnt);
+                     CW  : constant Natural := UI.UI_Text_Width (Img);
+                  begin
+                     if Full_R.w > CW + 38 then
+                        UI.Draw_UI_Text_Transparent
+                          (Clip_C, Full_R.x + Full_R.w - CW - 8, Text_Y, Img, Cnt_Fg);
+                     end if;
+                  end;
+               end if;
+            end;
+         end if;
+         Y_Off := Y_Off + Integer (Row_H) + 2;
+      end Draw_Nav_Item;
+
+      procedure Draw_Group_Header (Title : String) is
+         R_Y : constant Integer := Integer (View_R.y) + Y_Off;
+      begin
+         if R_Y >= Integer (View_R.y) - 10 and then R_Y < Integer (View_R.y + View_R.h) then
+            UI.Fill_Rect
+              (Clip_C, (View_R.x + 8, Natural (Integer'Max (0, R_Y + 2)),
+                        UI.Sub_Clamp (View_R.w, 16), 1), Colors.edge);
+            UI.Draw_Emphasis_Text_Transparent
+              (Clip_C, View_R.x + 8, Natural (Integer'Max (0, R_Y + 8)), Title, Colors.muted);
+         end if;
+         Y_Off := Y_Off + 10 + Integer (Head_H);
+      end Draw_Group_Header;
+   begin
+      if UI.Is_Empty (Box) or else Box.w < 40 or else Box.h < 40 then
+         return;
+      end if;
+      UI.Draw_Sunken_Box (C, Box, Colors.field, Colors);
+      Inner := (Box.x + 2, Box.y + 2, UI.Sub_Clamp (Box.w, 4), UI.Sub_Clamp (Box.h, 4));
+      Total_H := Compute_Height (Inner.w);
+      Need_SB := Total_H > Inner.h and then Inner.w > 24;
+      if Need_SB then
+         View_R := (Inner.x, Inner.y, Inner.w - 16, Inner.h);
+         Total_H := Compute_Height (View_R.w);
+         V.Sidebar_Max_Scr := (if Total_H > View_R.h then Total_H - View_R.h else 0);
+         V.Sidebar_Scroll := Natural'Min (V.Sidebar_Scroll, V.Sidebar_Max_Scr);
+         W.Vertical_Scrollbar
+           (C, UI_St, Map, ID_Sidebar_Scroll,
+            (Inner.x + Inner.w - 14, Inner.y, 14, Inner.h),
+            Box, Colors, 0, Total_H - 1, V.Sidebar_Scroll, Res, View_R.h,
+            retainedInput => True, wheelArea => Box, wheelStep => 28);
+         V.Sidebar_Scroll := Natural'Min (V.Sidebar_Scroll, V.Sidebar_Max_Scr);
+      else
+         View_R := Inner;
+         V.Sidebar_Max_Scr := 0;
+         V.Sidebar_Scroll := 0;
+      end if;
+
+      Scroll := V.Sidebar_Scroll;
+      Y_Off := 6 - Integer (Scroll);
+      Clip_C := UI.With_Clip (C, View_R);
+
+      Draw_Nav_Item (FM.Nav_Briefing);
+      Draw_Nav_Item (FM.Nav_All_Unread);
+      Draw_Nav_Item (FM.Nav_Podcasts);
+      Draw_Nav_Item (FM.Nav_Saved);
+
+      Draw_Group_Header ("From Your Apps");
+      Draw_Nav_Item (FM.Nav_Mail);
+      Draw_Nav_Item (FM.Nav_Signal);
+      Draw_Nav_Item (FM.Nav_Notes);
+
+      Draw_Group_Header ("Subscriptions");
+      if V.Model.Sub_Count = 0 then
+         declare
+            R_Y : constant Integer := Integer (View_R.y) + Y_Off;
+         begin
+            if R_Y >= Integer (View_R.y) and then R_Y < Integer (View_R.y + View_R.h) then
+               UI.Draw_UI_Text_Transparent (Clip_C, View_R.x + 10, Natural (R_Y), "None yet", Colors.muted);
+            end if;
+         end;
+      else
+         for S_Idx in 1 .. V.Model.Sub_Count loop
+            declare
+               S      : CF.Subscription renames V.Model.Subscriptions (S_Idx);
+               R_Y    : constant Integer := Integer (View_R.y) + Y_Off;
+               Text_W : constant Natural := UI.Sub_Clamp (View_R.w, 34);
+               Lines  : Natural := 1;
+               Icon_K : constant Toolbar_Icon_Kind :=
+                 (if S.Is_Podcast then Icon_Podcast else Icon_Web);
+            begin
+               if R_Y + Integer (2 * Sub_LH) > Integer (View_R.y)
+                 and then R_Y < Integer (View_R.y + View_R.h)
+               then
+                  I.Draw_Icon
+                    (Clip_C,
+                     (View_R.x + 8, Natural (Integer'Max (0, R_Y + 1)), 16, 16),
+                     V.Toolbar_Icons (Icon_K));
+                  Draw_Wrapped_Lines
+                    (Clip_C, View_R.x + 28, Natural (Integer'Max (0, R_Y)),
+                     Text_W, 2, S.Title (1 .. S.Title_Len), B.Body_Text,
+                     Colors.text, Sub_LH, Lines);
+               else
+                  Lines := Natural'Max (1, Natural'Min (2, B.Line_Count (S.Title (1 .. S.Title_Len), B.Body_Text, Text_W)));
+               end if;
+               Y_Off := Y_Off + Integer (Natural'Max (1, Lines) * Sub_LH) + 6;
+            end;
+         end loop;
+      end if;
+   end Draw_Sidebar_Pane;
+
+   ---------------------------------------------------------------------------
+   --  Custom Block: Middle Ranked Story Stream (zero pills, isometric source
+   --  icons, unread dot, 2-line wrapped headlines, theme-aware selection).
+   ---------------------------------------------------------------------------
+   procedure Draw_Stream_Pane
+     (V      : in out View_State;
+      C      : UI.Canvas;
+      UI_St  : in out UI.State.UI_State;
+      Map    : in out Ctl.Control_Map;
+      Colors : UI.Theme)
+   is
+      Box    : constant UI.Rect := V.Stream_Bounds;
+      Inner  : UI.Rect;
+      View_R : UI.Rect;
+      Row_H  : constant Positive := 76;
+      Total_H : constant Natural := V.Model.Visible_Count * Row_H;
+      Need_SB : Boolean;
+      Clip_C  : UI.Canvas;
+      Dark    : constant Boolean := UI.Is_Dark_Theme (Colors);
+      Res     : UI.Widget_Result;
+      pragma Warnings (Off, Res);
+   begin
+      if UI.Is_Empty (Box) or else Box.w < 40 or else Box.h < 40 then
+         return;
+      end if;
+      UI.Draw_Sunken_Box (C, Box, Colors.field, Colors);
+      Inner := (Box.x + 2, Box.y + 2, UI.Sub_Clamp (Box.w, 4), UI.Sub_Clamp (Box.h, 4));
+      Need_SB := Total_H > Inner.h and then Inner.w > 24;
+      if Need_SB then
+         View_R := (Inner.x, Inner.y, Inner.w - 16, Inner.h);
+         V.Stream_Max_Scr := Total_H - View_R.h;
+         V.Stream_Scroll := Natural'Min (V.Stream_Scroll, V.Stream_Max_Scr);
+         W.Vertical_Scrollbar
+           (C, UI_St, Map, ID_Stream_Scroll,
+            (Inner.x + Inner.w - 14, Inner.y, 14, Inner.h),
+            Box, Colors, 0, Total_H - 1, V.Stream_Scroll, Res, View_R.h,
+            retainedInput => True, wheelArea => Box, wheelStep => Row_H);
+         V.Stream_Scroll := Natural'Min (V.Stream_Scroll, V.Stream_Max_Scr);
+      else
+         View_R := Inner;
+         V.Stream_Max_Scr := 0;
+         V.Stream_Scroll := 0;
+      end if;
+
+      Clip_C := UI.With_Clip (C, View_R);
+      for Pos in 1 .. V.Model.Visible_Count loop
+         declare
+            Idx    : constant Positive := V.Model.Visible_IDs (Pos);
+            It     : CF.Feed_Item renames V.Model.Items (Idx);
+            R_Y    : constant Integer := Integer (View_R.y) + (Pos - 1) * Integer (Row_H) - Integer (V.Stream_Scroll);
+            Is_Sel : constant Boolean := V.Model.Selected_Item = Idx;
+            CID    : constant Ctl.Control_ID := ID_Item_Base + Ctl.Control_ID (Pos - 1);
+         begin
+            if R_Y + Integer (Row_H) > Integer (View_R.y)
+              and then R_Y < Integer (View_R.y + View_R.h)
+            then
+               declare
+                  Y0      : constant Natural := Natural (Integer'Max (0, R_Y));
+                  Full_R  : constant UI.Rect := (View_R.x, Y0, View_R.w, Row_H);
+                  Hot     : constant Boolean :=
+                    UI_St.pointer.enabled and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, Full_R);
+                  Fg_Head : constant UI.Color := (if Is_Sel then Colors.selectionText else Colors.text);
+                  Fg_Meta : constant UI.Color :=
+                    (if Is_Sel
+                     then UI.Blend (Colors.selectionText, Colors.selection, 210)
+                     else Colors.muted);
+                  Icon_K  : constant Toolbar_Icon_Kind := Source_Small_Icon (It.Kind);
+                  Src_L   : constant String := It.Source_Name (1 .. It.Source_Len);
+                  Date_S  : constant String :=
+                    (if It.Kind = CF.Src_Podcast and then It.Duration_Secs > 0
+                     then Trim_Img (It.Duration_Secs / 60) & "m"
+                     else It.Date_Text (1 .. It.Date_Len));
+                  Date_W  : constant Natural := UI.UI_Text_Width (Date_S);
+                  Src_W   : constant Natural := UI.Sub_Clamp (View_R.w, 46 + Date_W);
+                  Head_W  : constant Natural := UI.Sub_Clamp (View_R.w, 22);
+                  Lines   : Natural := 0;
+               begin
+                  if R_Y >= Integer (View_R.y)
+                    and then R_Y + Integer (Row_H) <= Integer (View_R.y + View_R.h)
+                  then
+                     Ctl.Add_Button (Map, CID, Full_R, View_R);
+                     Ctl.Record_Semantic
+                       (Map, CID, A11y.Role_List_Item, Full_R,
+                        It.Title (1 .. It.Title_Len),
+                        state => (Selected => Is_Sel, others => False));
+                  end if;
+
+                  if Is_Sel then
+                     UI.Fill_Rect (Clip_C, Full_R, Colors.selection);
+                  elsif Hot then
+                     UI.Fill_Rect
+                       (Clip_C, Full_R,
+                        UI.Blend (Colors.highlight, Colors.field, (if Dark then 24 else 110)));
+                  end if;
+
+                  --  Unread dot indicator (classic quiet feed reader affordance)
+                  if It.Unread then
+                     UI.Fill_Rect
+                       (Clip_C, (View_R.x + 5, Y0 + 13, 5, 5),
+                        (if Is_Sel then Colors.selectionText else Colors.accent));
+                  end if;
+
+                  --  Row 1: 16px isometric source icon + source name + right-aligned date/duration
+                  I.Draw_Icon (Clip_C, (View_R.x + 14, Y0 + 7, 16, 16), V.Toolbar_Icons (Icon_K));
+                  Draw_Wrapped_Lines
+                    (Clip_C, View_R.x + 34, Y0 + 8, Src_W, 1, Src_L,
+                     B.Muted_Text, Fg_Meta, M.Line_Height, Lines);
+                  UI.Draw_UI_Text_Transparent
+                    (Clip_C, View_R.x + UI.Sub_Clamp (View_R.w, Date_W + 8), Y0 + 8,
+                     Date_S, Fg_Meta);
+
+                  --  Row 2-3: 2-line wrapped headline (bold if unread, regular if read)
+                  Draw_Wrapped_Lines
+                    (Clip_C, View_R.x + 14, Y0 + 28, Head_W, 2,
+                     It.Title (1 .. It.Title_Len),
+                     (if It.Unread then B.Heading_Text else B.Body_Text),
+                     Fg_Head, M.Line_Height, Lines);
+                  pragma Unreferenced (Lines);
+
+                  --  Subtle row separator
+                  if not Is_Sel then
+                     UI.Fill_Rect
+                       (Clip_C, (View_R.x + 10, Y0 + Row_H - 1, UI.Sub_Clamp (View_R.w, 20), 1),
+                        UI.Blend (Colors.edge, Colors.field, 140));
+                  end if;
+               end;
+            end if;
+         end;
+      end loop;
+   end Draw_Stream_Pane;
+
+   ---------------------------------------------------------------------------
+   --  Build Subscribe Modal Tree (auto-sized Begin_Modal + Begin_Form)
+   ---------------------------------------------------------------------------
+   procedure Render_Subscribe_Modal
+     (V        : aliased in out View_State;
+      C        : UI.Canvas;
+      UI_St    : in out UI.State.UI_State;
+      Controls : in out Ctl.Control_Map;
+      Bounds   : UI.Rect;
+      Colors   : UI.Theme;
+      Extras   : BR.Render_Extras;
+      Action   : in out Host_Action)
+   is
+      Modal_Box : UI.Rect;
+      Title_Txt : constant String := LE.Content (V.Sub_Title);
+      URL_Txt   : constant String := LE.Content (V.Sub_URL);
+      T_Rect    : UI.Rect;
+      U_Rect    : UI.Rect;
+   begin
+      --  Clear background controls so Audit_Layout sees only the modal controls
+      --  (zero overlap with controls underneath the modal).
+      Ctl.Clear (Controls);
+      TT.Clear (V.Tips);
+
+      B.Clear (V.Modal_Layout);
+      B.Begin_Modal (V.Modal_Layout, "Subscribe to Feed", Min_Width => 440);
+         B.Begin_Row (V.Modal_Layout, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+            B.Add_Icon (V.Modal_Layout, Hero_Slot (Hero_Web), Edge => 32);
+            B.Add_Wrapping_Label
+              (V.Modal_Layout,
+               "Add an RSS 2.0, Atom 1.0, or Podcast XML feed. Content is fetched and sanitized locally with zero tracking.",
+               B.Body_Text);
+         B.End_Box (V.Modal_Layout);
+
+         B.Begin_Form (V.Modal_Layout);
+            B.Begin_Form_Row (V.Modal_Layout, "Name");
+               B.Add_Block
+                 (V.Modal_Layout, ID_Sub_Title,
+                  B.Expand_Hint (Minimum => 200, Preferred => 280),
+                  B.Fixed_Hint (M.Default_Input_Height));
+            B.End_Box (V.Modal_Layout);
+
+            B.Begin_Form_Row (V.Modal_Layout, "Feed URL");
+               B.Add_Block
+                 (V.Modal_Layout, ID_Sub_URL,
+                  B.Expand_Hint (Minimum => 200, Preferred => 280),
+                  B.Fixed_Hint (M.Default_Input_Height));
+               B.Add_Context_Help
+                 (V.Modal_Layout, ID_Help_OPML,
+                  Title => "RSS, Atom & OPML",
+                  Text  => "Supports standard RSS 2.0, Atom 1.0, and podcast enclosure feeds." & ASCII.LF
+                           & "Subscriptions are stored locally under @home/Feeds/ and can be "
+                           & "imported or exported as standard OPML 2.0 XML via feeds.export-opml.");
+            B.End_Box (V.Modal_Layout);
+
+            B.Begin_Form_Row (V.Modal_Layout, "Audio");
+               B.Add_Checkbox
+                 (V.Modal_Layout, "Podcast audio feed",
+                  Checked => V.Sub_Is_Podcast, Id => ID_Chk_Sub_Pod);
+            B.End_Box (V.Modal_Layout);
+         B.End_Box (V.Modal_Layout);
+
+         if V.Sub_Error_Len > 0 then
+            B.Add_Badge (V.Modal_Layout, V.Sub_Error (1 .. V.Sub_Error_Len), B.Badge_Danger);
+         end if;
+
+         B.Begin_Action_Bar (V.Modal_Layout);
+            B.Add_Button (V.Modal_Layout, "Cancel", ID_Btn_SubCanc);
+            B.Add_Button (V.Modal_Layout, "Add Feed", ID_Btn_SubAdd, Tone => B.Button_Accent);
+         B.End_Box (V.Modal_Layout);
+      B.End_Box (V.Modal_Layout);
+
+      B.Arrange_Modal (V.Modal_Layout, Bounds, Modal_Box);
+
+      Current_View := V'Unchecked_Access;
+      BR.Draw (C, UI_St, Controls, V.Modal_Layout, Colors, Bounds, Retained_Input => True, Extras => Extras);
+      Current_View := null;
+
+      T_Rect := B.Bounds (V.Modal_Layout, ID_Sub_Title);
+      if not UI.Is_Empty (T_Rect) then
+         Ctl.Add (Controls, ID_Sub_Title, T_Rect, Bounds, UI.Pointer_Text);
+         Ctl.Record_Semantic (Controls, ID_Sub_Title, A11y.Role_Text_Field, T_Rect, "Feed Name");
+         UI.Draw_Text_Edit_Field
+           (C, T_Rect, Colors, Title_Txt,
+            LE.Cursor (V.Sub_Title) - 1,
+            LE.Selection_First (V.Sub_Title) - 1,
+            LE.Selection_Last (V.Sub_Title) - 1,
+            focused     => (V.Focus = Focus_Sub_Title),
+            hot         => False,
+            placeholder => "e.g. LWN.net / Rust Blog");
+      end if;
+
+      U_Rect := B.Bounds (V.Modal_Layout, ID_Sub_URL);
+      if not UI.Is_Empty (U_Rect) then
+         Ctl.Add (Controls, ID_Sub_URL, U_Rect, Bounds, UI.Pointer_Text);
+         Ctl.Record_Semantic (Controls, ID_Sub_URL, A11y.Role_Text_Field, U_Rect, "Feed URL");
+         UI.Draw_Text_Edit_Field
+           (C, U_Rect, Colors, URL_Txt,
+            LE.Cursor (V.Sub_URL) - 1,
+            LE.Selection_First (V.Sub_URL) - 1,
+            LE.Selection_Last (V.Sub_URL) - 1,
+            focused     => (V.Focus = Focus_Sub_URL),
+            hot         => False,
+            placeholder => "https://example.org/feed.xml");
+      end if;
+
+      pragma Unreferenced (Modal_Box, Action);
+   end Render_Subscribe_Modal;
+
+   ---------------------------------------------------------------------------
+   --  Main Render (Boxes App Shell: Toolbar + Splits + Reader + Podcast Bar)
    ---------------------------------------------------------------------------
    procedure Render
-     (V        : in out View_State;
+     (V        : aliased in out View_State;
       C        : UI.Canvas;
       UI_St    : in out UI.State.UI_State;
       Controls : in out Ctl.Control_Map;
@@ -353,752 +827,614 @@ package body Feeds_View is
       Colors   : UI.Theme;
       Action   : out Host_Action)
    is
-      Menu_Rect : constant UI.Rect := (Bounds.x, Bounds.y, Bounds.w, Natural'Min (MENU_HEIGHT, Bounds.h));
-      Toolbar_H : constant Natural := 44;
-      Status_H  : constant Natural := 28;
-      Body_Y    : constant Natural := Bounds.y + Menu_Rect.h + Toolbar_H;
-      Body_H    : constant Natural :=
-        (if Bounds.h > Menu_Rect.h + Toolbar_H + Status_H
-         then Bounds.h - Menu_Rect.h - Toolbar_H - Status_H else 120);
-      Left_W    : constant Natural := 208;
-      Mid_W     : constant Natural := 332;
-      Res       : UI.Widget_Result;
-      Menu_Def  : constant Menus.Model := Build_Menu_Model (V);
+      pragma Unreferenced (Damage);
+      Ignored      : Boolean;
+      Has_Modal    : constant Boolean :=
+        V.Model.Active_Mode = FM.Mode_Subscribe or else MD.Is_Open (V.Help_Dialog);
+      Search_Txt   : constant String := LE.Content (V.Search_Edit);
+      Has_Search   : constant Boolean := Search_Txt'Length > 0;
+      Has_Pod      : constant Boolean := V.Model.Podcast_Idx in 1 .. V.Model.Item_Count;
+      Is_Paper     : constant Boolean := V.Model.Active_Mode = FM.Mode_Newspaper;
+      Outer_Pos    : Natural;
+      Inner_Pos    : Natural;
+      Right_Est    : Natural;
    begin
       Action := Action_None;
-      UI.Fill_Rect (C, Bounds, Colors.panel);
-      if Bounds.w < 240 or else Bounds.h < 180 then
+      if not V.Initialized then
+         Initialize (V);
+      end if;
+
+      --  Pull any retained drag/scroll values BEFORE clearing Control_Map.
+      Ignored := BR.Pull_Value (Controls, ID_Split_Outer, V.Outer_Split);
+      Ignored := BR.Pull_Value (Controls, ID_Split_Inner, V.Inner_Split);
+      Ignored := BR.Pull_Value (Controls, ID_Sidebar_Scroll, V.Sidebar_Scroll);
+      Ignored := BR.Pull_Value (Controls, ID_Stream_Scroll, V.Stream_Scroll);
+      Ignored := BR.Pull_Value (Controls, ID_Scroll_Reader, V.Reader_Scroll);
+      Ignored := BR.Pull_Value (Controls, ID_Scroll_Paper, V.Paper_Scroll);
+      Ignored := BR.Pull_Value (Controls, ID_Scroll_Empty, V.Empty_Scroll);
+      pragma Unreferenced (Ignored);
+
+      Ctl.Clear (Controls);
+      TT.Clear (V.Tips);
+      UI.Fill_Rect (C, Bounds, Colors.face);
+
+      if Bounds.w < 680 or else Bounds.h < 340 then
+         UI.Labels.Label
+           (C, (16, 16, UI.Sub_Clamp (Bounds.w, 32), M.Default_Label_Height),
+            Colors, "Enlarge this window to read Daily Brief.");
          return;
       end if;
 
-      -----------------------------------------------------------------------
-      --  1. Top 3D Beveled Toolbar
-      -----------------------------------------------------------------------
-      declare
-         TB         : constant UI.Rect := (Bounds.x, Bounds.y + Menu_Rect.h, Bounds.w, Toolbar_H);
-         X          : Natural := Bounds.x + 8;
-         Y          : constant Natural := Bounds.y + Menu_Rect.h + 8;
-         BH         : constant Natural := 28;
-         Right_Edge : constant Natural := Bounds.x + Bounds.w - 8;
-         Ref_W      : constant Natural := W.Button_Width ("     Refresh", Chord_F5);
-         Alert_L    : constant String := (if V.Model.VIP_Alerts then "Alerts: VIP" else "Alerts: Off");
-         Alert_W    : constant Natural := W.Button_Width (Alert_L);
-         News_L     : constant String :=
-           (if V.Model.Active_Mode = FM.Mode_Newspaper then "Stream View" else "Newspaper");
-         BW         : Natural;
-      begin
-         UI.Draw_Raised_Box (C, TB, Colors);
+      Outer_Pos := Natural'Max (180, Natural'Min (V.Outer_Split, Natural'Max (180, Bounds.w * 23 / 100)));
+      Right_Est := UI.Sub_Clamp (Bounds.w, Outer_Pos + 32);
+      Inner_Pos := Natural'Max (228, Natural'Min (V.Inner_Split, Natural'Max (228, Right_Est * 37 / 100)));
 
-         BW := W.Button_Width ("Daily Brief", Chord_B);
-         W.Button (C, UI_St, Controls, ID_Btn_Brief, (X, Y, BW, BH), Damage, Colors,
-                   "Daily Brief", Res, hint => Chord_B);
-         if Res.activated then
-            V.Model.Active_Mode := FM.Mode_Stream;
-            FM.Select_Nav (V.Model, FM.Nav_Briefing);
-            Action := Action_State_Changed;
-         end if;
-         X := X + BW + 6;
-
-         BW := W.Button_Width (News_L, Chord_P);
-         W.Button (C, UI_St, Controls, ID_Btn_Newspaper, (X, Y, BW, BH), Damage, Colors,
-                   News_L, Res, hint => Chord_P);
-         if Res.activated then
-            FM.Toggle_Newspaper_Mode (V.Model);
-            Action := Action_State_Changed;
-         end if;
-         X := X + BW + 6;
-
-         BW := W.Button_Width ("Export PDF", Chord_G);
-         W.Button (C, UI_St, Controls, ID_Btn_ExportPDF, (X, Y, BW, BH), Damage, Colors,
-                   "Export PDF", Res, hint => Chord_G);
-         if Res.activated then
-            Action := Action_Export_PDF;
-         end if;
-         X := X + BW + 6;
-
-         BW := W.Button_Width ("+ Subscribe", Chord_N);
-         W.Button (C, UI_St, Controls, ID_Btn_Subscribe, (X, Y, BW, BH), Damage, Colors,
-                   "+ Subscribe", Res, hint => Chord_N);
-         if Res.activated then
-            V.Model.Active_Mode :=
-              (if V.Model.Active_Mode = FM.Mode_Subscribe then FM.Mode_Stream else FM.Mode_Subscribe);
-            if V.Model.Active_Mode = FM.Mode_Subscribe then V.Focus := Focus_Sub_Title; end if;
-            Action := Action_State_Changed;
-         end if;
-         X := X + BW + 10;
-
-         declare
-            Ref_X    : constant Natural := Right_Edge - Ref_W;
-            Alert_X  : constant Natural := Ref_X - Alert_W - 6;
-            Search_W : constant Natural := (if Alert_X > X + 12 then Alert_X - X - 10 else 120);
-         begin
-            Draw_Line_Box
-              (C, Controls, ID_Search_Field, (X, Y, Search_W, BH), Colors,
-               LE.Content (V.Search_Edit), "Filter feeds, mail, signal, podcasts...",
-               Focused => (V.Focus = Focus_Search));
-
-            W.Button (C, UI_St, Controls, ID_Btn_Alerts, (Alert_X, Y, Alert_W, BH), Damage, Colors,
-                      Alert_L, Res);
-            if Res.activated then
-               FM.Toggle_VIP_Alerts (V.Model);
-               Action := Action_State_Changed;
+      B.Clear (V.Layout);
+      B.Begin_App_Shell (V.Layout, Margin => M.Space_M, Spacing => M.Space_S);
+         --------------------------------------------------------------------
+         --  1. Machined Alloy Top Toolbar
+         --------------------------------------------------------------------
+         B.Begin_Toolbar (V.Layout, Spacing => M.Space_XS + 2, Pad_X => M.Space_S);
+            B.Add_Segmented
+              (V.Layout, "Stream|Newspaper",
+               Selected_Index => (if Is_Paper then 1 else 0),
+               First_Id       => ID_Seg_Mode);
+            BR.Add_Icon_Button
+              (V.Layout, "Subscribe", ID_Btn_Subscribe,
+               Icon_Slot => Toolbar_Slot (Icon_Web),
+               Icon_Size => 16);
+            BR.Add_Icon_Button
+              (V.Layout, "PDF", ID_Btn_ExportPDF,
+               Icon_Slot       => Toolbar_Slot (Icon_Pdf),
+               Icon_Size       => 16,
+               Accessible_Name => "Export Morning Edition PDF");
+            B.Add_Block
+              (V.Layout, ID_Search_Field,
+               B.Expand_Hint (Minimum => 84, Preferred => 220),
+               B.Fixed_Hint (M.Default_Input_Height));
+            if Has_Search then
+               B.Add_Button (V.Layout, "Clear", ID_Btn_Clear_Search);
             end if;
+            B.Add_Checkbox
+              (V.Layout, "VIP Alerts",
+               Checked => V.Model.VIP_Alerts,
+               Id      => ID_Chk_Alerts);
+            BR.Add_Icon_Button
+              (V.Layout, "Refresh", ID_Btn_Refresh,
+               Icon_Slot => Toolbar_Slot (Icon_Sync),
+               Icon_Size => 16);
+            B.Add_Context_Help
+              (V.Layout, ID_Help_Shield,
+               Title => "Reader Shield & Local Privacy",
+               Text  => "Local-only RSS, Atom, and Podcast reader with zero tracking." & ASCII.LF
+                        & "Scripts, styles, and remote tracker pixels are stripped before display. "
+                        & "Daily Brief runs in a zero-exec sandbox (no browser or shell launch) and "
+                        & "exports subscriptions as standard OPML 2.0 XML.");
+         B.End_Box (V.Layout);
 
-            W.Button (C, UI_St, Controls, ID_Btn_Refresh, (Ref_X, Y, Ref_W, BH), Damage, Colors,
-                      "     Refresh", Res, hint => Chord_F5);
-            CuBit.UI.Icons.Draw (C, Ref_X + 6, Y + 6, CuBit.UI.Icons.Refresh);
-            if Res.activated then
-               FM.Recompute_Scores_And_Sort (V.Model);
-               FM.Rebuild_Visible (V.Model);
-               Action := Action_State_Changed;
-            end if;
-         end;
-      end;
+         --------------------------------------------------------------------
+         --  2. Main Content Split: Sources Rail | Stream + Reader / Broadsheet
+         --------------------------------------------------------------------
+         B.Begin_Split
+           (V.Layout, ID_Split_Outer,
+            Position     => Outer_Pos,
+            Min_First    => 180,
+            Min_Second   => 500,
+            Divider_Size => 7);
 
-      -----------------------------------------------------------------------
-      --  2. Left Sidebar: Views, Live OS Outlets, RSS & Podcasts
-      -----------------------------------------------------------------------
-      declare
-         Rail  : constant UI.Rect := (Bounds.x + 6, Body_Y + 6, UI.Sub_Clamp (Left_W, 6), UI.Sub_Clamp (Body_H, 12));
-         RY    : Natural := Rail.y + 6;
-         Row_H : constant Natural := 30;
+            --  Left pane: Sources sidebar
+            B.Begin_Section (V.Layout, "Sources", Padding => M.Space_S, Height_Growth => B.Fill);
+               B.Add_Block
+                 (V.Layout, ID_Sidebar_Pane,
+                  B.Expand_Hint (Minimum => 156),
+                  B.Expand_Hint (Minimum => 120),
+                  Scrolls => True);
+            B.End_Box (V.Layout);
 
-         procedure Draw_Nav_Row (Nav : FM.Nav_Filter; Dot : Boolean := False) is
-            R      : constant UI.Rect := (Rail.x + 4, RY, UI.Sub_Clamp (Rail.w, 8), Row_H);
-            Is_Sel : constant Boolean := V.Model.Active_Nav = Nav;
-            Cnt    : constant Natural := FM.Nav_Count (V.Model, Nav);
-            CID    : constant Ctl.Control_ID := ID_Nav_Base + Ctl.Control_ID (FM.Nav_Filter'Pos (Nav));
-            TX     : constant Natural := (if Dot then R.x + 22 else R.x + 10);
-         begin
-            Ctl.Add_Surface (Controls, CID, R);
-            if Is_Sel then
-               UI.Fill_Rect (C, R, Cobalt_Fill);
-               UI.Stroke_Rect (C, R, Cobalt_Dark, Cobalt_Dark);
-            end if;
-            if Dot then
-               UI.Fill_Rect (C, (R.x + 9, R.y + 11, 7, 7), (if Is_Sel then Paper_White else Green_Dot));
-            end if;
-            declare
-               Max_W : constant Natural := (if R.w > 54 then R.w - 54 else 90);
-            begin
-               if Is_Sel then
-                  UI.Draw_Emphasis_Text_Transparent
-                    (C, TX, R.y + 7, UI.Fit_UI_Text (FM.Nav_Label (Nav), Max_W), Paper_White);
-               else
-                  UI.Draw_UI_Text_Transparent
-                    (C, TX, R.y + 7, UI.Fit_UI_Text (FM.Nav_Label (Nav), Max_W), Colors.text);
-               end if;
-            end;
-            if Cnt > 0 then
-               declare
-                  Img    : constant String := Trim_Img (Cnt);
-                  BW     : constant Natural := UI.UI_Text_Width (Img) + 12;
-                  BX     : constant Natural := R.x + R.w - BW - 6;
-                  BH     : constant Natural := 20;
-                  BY     : constant Natural := R.y + 5;
-                  Text_Y : constant Natural :=
-                    (if BH > UI.UI_Text_Height then BY + (BH - UI.UI_Text_Height) / 2 else BY);
-               begin
-                  UI.Fill_Rect (C, (BX, BY, BW, BH), (if Is_Sel then Paper_White else Colors.field));
-                  UI.Stroke_Rect (C, (BX, BY, BW, BH), Colors.edge, Colors.edge);
-                  UI.Draw_UI_Text_Transparent
-                    (C, BX + 6, Text_Y, Img, (if Is_Sel then Cobalt_Fill else Colors.text));
-               end;
-            end if;
-            RY := RY + Row_H + 2;
-         end Draw_Nav_Row;
-      begin
-         UI.Draw_Sunken_Box (C, Rail, Colors.panel, Colors);
-
-         Draw_Nav_Row (FM.Nav_Briefing);
-         Draw_Nav_Row (FM.Nav_All_Unread);
-         Draw_Nav_Row (FM.Nav_Podcasts);
-         Draw_Nav_Row (FM.Nav_Saved);
-
-         RY := RY + 8;
-         UI.Fill_Rect (C, (Rail.x + 10, RY, UI.Sub_Clamp (Rail.w, 20), 1), Colors.edge);
-         RY := RY + 10;
-         UI.Draw_Emphasis_Text_Transparent (C, Rail.x + 10, RY, "FROM YOUR APPS", Colors.muted);
-         RY := RY + 22;
-
-         Draw_Nav_Row (FM.Nav_Mail,   Dot => True);
-         Draw_Nav_Row (FM.Nav_Signal, Dot => True);
-         Draw_Nav_Row (FM.Nav_Notes,  Dot => True);
-
-         RY := RY + 8;
-         UI.Fill_Rect (C, (Rail.x + 10, RY, UI.Sub_Clamp (Rail.w, 20), 1), Colors.edge);
-         RY := RY + 10;
-         UI.Draw_Emphasis_Text_Transparent (C, Rail.x + 10, RY, "RSS & PODCASTS", Colors.muted);
-         RY := RY + 22;
-
-         for I in 1 .. V.Model.Sub_Count loop
-            exit when RY + 24 > Rail.y + UI.Sub_Clamp (Rail.h, 60);
-            declare
-               S : CF.Subscription renames V.Model.Subscriptions (I);
-            begin
-               UI.Draw_UI_Text_Transparent
-                 (C, Rail.x + 10, RY, UI.Fit_UI_Text (S.Title (1 .. S.Title_Len), UI.Sub_Clamp (Rail.w, 20)), Colors.text);
-               RY := RY + 23;
-            end;
-         end loop;
-
-         --  Bottom Reader Shield card
-         if RY + 54 < Rail.y + Rail.h and then Rail.h >= 60 then
-            declare
-               Card : constant UI.Rect := (Rail.x + 8, Rail.y + UI.Sub_Clamp (Rail.h, 54), UI.Sub_Clamp (Rail.w, 16), 46);
-            begin
-               UI.Fill_Rect (C, Card, Header_Tint);
-               UI.Stroke_Rect (C, Card, Colors.edge, Colors.edge);
-               UI.Draw_Emphasis_Text_Transparent (C, Card.x + 8, Card.y + 6, "Reader Shield", Cobalt_Fill);
-               UI.Draw_UI_Text_Transparent (C, Card.x + 8, Card.y + 24, "Links & scripts blocked", Colors.muted);
-            end;
-         end if;
-      end;
-
-      -----------------------------------------------------------------------
-      --  3A. CALM NEWSPAPER READER MODE ("THE CUBIT DAILY BRIEF" Broadsheet)
-      -----------------------------------------------------------------------
-      if V.Model.Active_Mode = FM.Mode_Newspaper then
-         declare
-            Stage : constant UI.Rect :=
-              (Bounds.x + Left_W + 8, Body_Y + 6,
-               (if Bounds.w > Left_W + 14 then Bounds.w - Left_W - 14 else 400),
-               UI.Sub_Clamp (Body_H, 12));
-            Pod_H : constant Natural := 42;
-            Paper : constant UI.Rect := (Stage.x, Stage.y, Stage.w, UI.Sub_Clamp (Stage.h, Pod_H + 6));
-            Mast   : constant String := "THE CUBIT DAILY BRIEF";
-            Mast_W : constant Natural := UI.Styled_Text_Width (Mast, UI.Emphasis_Face, UI.Heading_Size);
-            CY    : Natural := Paper.y + 14;
-            End_Y : Natural := CY;
-            Col_Gap : constant Natural := 24;
-            Col_W : constant Natural := UI.Sub_Clamp (Paper.w, 48 + Col_Gap) / 2;
-            Left_X : constant Natural := Paper.x + 24;
-            Mid_Rule_X : constant Natural := Left_X + Col_W + Col_Gap / 2;
-            Right_Col_X : constant Natural := Mid_Rule_X + Col_Gap / 2;
-         begin
-            UI.Draw_Sunken_Box (C, Paper, Newsprint_Bg, Colors);
-
-            --  Double horizontal editorial rules + Classic Broadsheet Masthead
-            UI.Fill_Rect (C, (Paper.x + 20, CY, UI.Sub_Clamp (Paper.w, 40), 2), Newsprint_Rule);
-            UI.Fill_Rect (C, (Paper.x + 20, CY + 4, UI.Sub_Clamp (Paper.w, 40), 1), Newsprint_Rule);
-            CY := CY + 12;
-
-            UI.Draw_Styled_Text_Transparent
-              (C, Paper.x + (if Paper.w > Mast_W then (Paper.w - Mast_W) / 2 else 24),
-               CY, Mast, Newsprint_Ink, UI.Emphasis_Face, UI.Heading_Size);
-            CY := CY + 40;
-
-            --  Dateline + Weather + Print/PDF callout
-            declare
-               DL : constant String :=
-                 "Vol. I  |  " & V.Model.Dateline (1 .. V.Model.Dateline_Len) &
-                 "  |  " & V.Model.Weather_Text (1 .. V.Model.Weather_Len) &
-                 "  |  Zero Trackers · Private Local Ranking";
-            begin
-               UI.Draw_UI_Text_Transparent
-                 (C, Paper.x + 24, CY, UI.Fit_UI_Text (DL, UI.Sub_Clamp (Paper.w, 48)), Newsprint_Sub);
-            end;
-            CY := CY + 24;
-            UI.Fill_Rect (C, (Paper.x + 20, CY, UI.Sub_Clamp (Paper.w, 40), 2), Newsprint_Rule);
-            CY := CY + 14;
-
-            --  Shaded "AT A GLANCE" Executive Digest box (airy vertical rhythm)
-            declare
-               Glance : constant UI.Rect := (Paper.x + 24, CY, Paper.w - 48, 102);
-            begin
-               UI.Fill_Rect (C, Glance, Newsprint_Box);
-               UI.Stroke_Rect (C, Glance, Newsprint_Rule, Newsprint_Rule);
-               UI.Draw_Emphasis_Text_Transparent
-                 (C, Glance.x + 14, Glance.y + 10,
-                  (if V.Model.LLM_Brief_Used then "AT A GLANCE — LOCAL LLM MORNING BRIEFING"
-                   else "AT A GLANCE — MORNING EXECUTIVE BRIEFING"),
-                  Cobalt_Dark);
-               UI.Draw_UI_Text_Transparent
-                 (C, Glance.x + 14, Glance.y + 34,
-                  UI.Fit_UI_Text ("• " & V.Model.Bullet_1 (1 .. V.Model.Bullet_1_Len), Glance.w - 28),
-                  Newsprint_Ink);
-               UI.Draw_UI_Text_Transparent
-                 (C, Glance.x + 14, Glance.y + 56,
-                  UI.Fit_UI_Text ("• " & V.Model.Bullet_2 (1 .. V.Model.Bullet_2_Len), Glance.w - 28),
-                  Newsprint_Ink);
-               UI.Draw_UI_Text_Transparent
-                 (C, Glance.x + 14, Glance.y + 78,
-                  UI.Fit_UI_Text ("• " & V.Model.Bullet_3 (1 .. V.Model.Bullet_3_Len), Glance.w - 28),
-                  Newsprint_Ink);
-               CY := CY + 116;
-            end;
-
-            --  Lead Story Hero Block (Item 1)
-            if V.Model.Item_Count >= 1 then
-               declare
-                  Lead : CF.Feed_Item renames V.Model.Items (1);
-               begin
-                  UI.Draw_Emphasis_Text_Transparent
-                    (C, Left_X, CY,
-                     "LEAD STORY  —  " & Lead.Source_Name (1 .. Lead.Source_Len) &
-                     " (" & Trim_Img (Lead.Score_Pct) & "% match)",
-                     Cobalt_Fill);
-                  CY := CY + 24;
-                  UI.Draw_Emphasis_Text_Transparent
-                    (C, Left_X, CY,
-                     UI.Fit_UI_Text (Lead.Title (1 .. Lead.Title_Len), Paper.w - 48),
-                     Newsprint_Ink);
-                  CY := CY + 26;
-                  Draw_Wrapped_Text
-                    (C, (Left_X, CY, Paper.w - 48, 50),
-                     Lead.Body_Text (1 .. Lead.Body_Len), Newsprint_Sub,
-                     Line_H => 23, End_Y => End_Y);
-                  CY := End_Y + 12;
-                  UI.Fill_Rect (C, (Paper.x + 20, CY, Paper.w - 40, 1), Newsprint_Rule);
-                  CY := CY + 14;
-               end;
-            end if;
-
-            --  2-Column Broadsheet Grid (RSS/Advisories Left | Comms/Podcasts/Notes Right)
-            declare
-               Col_Bottom : constant Natural := Paper.y + Paper.h - 14;
-               LY : Natural := CY;
-               RY : Natural := CY;
-            begin
-               if Col_Bottom > CY + 30 then
-                  UI.Fill_Rect (C, (Mid_Rule_X, CY, 1, Col_Bottom - CY), Colors.edge);
-                  UI.Draw_Emphasis_Text_Transparent (C, Left_X, LY, "TOP STORIES & ADVISORIES", Cobalt_Dark);
-                  LY := LY + 28;
-                  UI.Draw_Emphasis_Text_Transparent (C, Right_Col_X, RY, "COMMS, PODCASTS & ACTION", Cobalt_Dark);
-                  RY := RY + 28;
-
-                  for I in 2 .. Natural'Min (V.Model.Item_Count, 7) loop
-                     declare
-                        It : CF.Feed_Item renames V.Model.Items (I);
-                        In_Right : constant Boolean :=
-                          It.Kind in CF.Src_Mail | CF.Src_Signal | CF.Src_Notes | CF.Src_Podcast;
-                        CX : constant Natural := (if In_Right then Right_Col_X else Left_X);
-                        Y0 : Natural := (if In_Right then RY else LY);
-                     begin
-                        if Y0 + 82 <= Col_Bottom then
-                           UI.Draw_UI_Text_Transparent
-                             (C, CX, Y0,
-                              CF.Source_Badge_Label (It.Kind) & " · " &
-                              It.Source_Name (1 .. It.Source_Len) & " (" &
-                              Trim_Img (It.Score_Pct) & "%)",
-                              Newsprint_Sub);
-                           Y0 := Y0 + 21;
-                           UI.Draw_Emphasis_Text_Transparent
-                             (C, CX, Y0, UI.Fit_UI_Text (It.Title (1 .. It.Title_Len), Col_W), Newsprint_Ink);
-                           Y0 := Y0 + 23;
-                           Draw_Wrapped_Text
-                             (C, (CX, Y0, Col_W, Natural'Min (44, Col_Bottom - Y0)),
-                              It.Body_Text (1 .. It.Body_Len), Newsprint_Sub,
-                              Line_H => 22, End_Y => End_Y);
-                           Y0 := End_Y + 18;
-                           if In_Right then RY := Y0; else LY := Y0; end if;
-                        end if;
-                     end;
-                  end loop;
-               end if;
-            end;
-
-            --  Slim Podcast Bar underneath broadsheet
-            Draw_Podcast_Bar
-              (V, C, UI_St, Controls,
-               (Stage.x, Paper.y + Paper.h + 6, Stage.w, Pod_H), Damage, Colors, Action);
-         end;
-
-      -----------------------------------------------------------------------
-      --  3B. STANDARD 3-PANE DAILY BRIEF & FEEDS STREAM (Matches Mockup)
-      -----------------------------------------------------------------------
-      else
-         declare
-            Mid     : constant UI.Rect := (Bounds.x + Left_W + 6, Body_Y + 6, Mid_W, Body_H - 12);
-            Right_X : constant Natural := Bounds.x + Left_W + Mid_W + 12;
-            Right_W : constant Natural :=
-              (if Bounds.w > Left_W + Mid_W + 18 then Bounds.w - Left_W - Mid_W - 18 else 320);
-            Pane    : constant UI.Rect := (Right_X, Body_Y + 6, Right_W, Body_H - 12);
-            MY      : Natural := Mid.y + 8;
-         begin
-            --  Middle ranked stream list
-            UI.Draw_Sunken_Box (C, Mid, Paper_White, Colors);
-            declare
-               Head_Base : constant String :=
-                 (if V.Model.Dateline_Len > 0
-                  then V.Model.Dateline (1 .. V.Model.Dateline_Len)
-                  else "Daily Brief");
-               Edition : constant String :=
-                 UI.Fit_UI_Text
-                   ((if V.Model.Weather_Len > 0
-                     then Head_Base & "  ·  " & V.Model.Weather_Text (1 .. V.Model.Weather_Len)
-                     else Head_Base),
-                    (if Mid.w > 36 then Mid.w - 36 else 180));
-               Dummy_W : Natural := 0;
-            begin
-               Draw_Pill (C, Mid.x + 10, MY, Edition, Header_Tint, Colors.text, Colors.edge, Dummy_W);
-               pragma Unreferenced (Dummy_W);
-               MY := MY + 30;
-               UI.Fill_Rect (C, (Mid.x + 4, MY, Mid.w - 8, 1), Colors.edge);
-               MY := MY + 6;
-            end;
-
-            if V.Model.Visible_Count = 0 then
-               UI.Draw_Emphasis_Text_Transparent
-                 (C, Mid.x + 14, MY + 14, "No stories yet", Colors.text);
-               declare
-                  End_Y : Natural := MY + 36;
-               begin
-                  Draw_Wrapped_Text
-                    (C, (Mid.x + 14, MY + 38, Mid.w - 28, 120),
-                     (if V.Model.Sub_Count = 0
-                      then "Subscribe to one of the real RSS, Atom, or Podcast feeds on the right, or click + Subscribe to enter any feed URL."
-                      else "Subscribed to " & Trim_Img (V.Model.Sub_Count) &
-                           " feed(s). Click Refresh [F5] to fetch the latest stories."),
-                     Colors.muted, Line_H => 20, End_Y => End_Y);
-                  pragma Unreferenced (End_Y);
-               end;
-            end if;
-
-            for Pos in 1 .. V.Model.Visible_Count loop
-               exit when MY + 82 > Mid.y + Mid.h - 4;
-               declare
-                  Idx : constant Positive := V.Model.Visible_IDs (Pos);
-                  It  : CF.Feed_Item renames V.Model.Items (Idx);
-                  R   : constant UI.Rect := (Mid.x + 4, MY, Mid.w - 8, 78);
-                  Sel : constant Boolean := V.Model.Selected_Item = Idx;
-                  Fg_Main : constant UI.Color := (if Sel then Paper_White else Colors.text);
-                  Fg_Sub  : constant UI.Color := (if Sel then Header_Tint else Colors.muted);
-                  PX  : Natural := R.x + 10;
-                  W1, W2 : Natural := 0;
-               begin
-                  Ctl.Add_Surface (Controls, ID_Item_Base + Ctl.Control_ID (Pos - 1), R);
-                  if Sel then
-                     UI.Fill_Rect (C, R, Cobalt_Fill);
-                     UI.Stroke_Rect (C, R, Cobalt_Dark, Cobalt_Dark);
-                  end if;
-
-                  --  Row 1: Source badge + Match/Duration/VIP pill
-                  Draw_Pill (C, PX, R.y + 6, CF.Source_Badge_Label (It.Kind),
-                             (if Sel then Paper_White else Card_Tint),
-                             (if Sel then Cobalt_Fill else Colors.text),
-                             Colors.edge, W1);
-                  PX := PX + W1 + 6;
-
-                  if It.Kind = CF.Src_Podcast and then It.Duration_Secs > 0 then
-                     Draw_Pill (C, PX, R.y + 6, Trim_Img (It.Duration_Secs / 60) & " min",
-                                Purple_Bg, Purple_Text, Purple_Text, W2);
-                  elsif It.Is_VIP and then It.Kind = CF.Src_Signal then
-                     Draw_Pill (C, PX, R.y + 6, "VIP", Cyan_Bg, Cyan_Text, Cyan_Text, W2);
-                  elsif It.Score_Pct >= 90 then
-                     Draw_Pill (C, PX, R.y + 6, Trim_Img (It.Score_Pct) & "% match",
-                                Green_Bg, Green_Text, Green_Text, W2);
-                  else
-                     Draw_Pill (C, PX, R.y + 6, Trim_Img (It.Score_Pct) & "%",
-                                Amber_Bg, Amber_Text, Amber_Text, W2);
-                  end if;
-                  pragma Unreferenced (W2);
-
-                  --  Row 2: Bold headline
-                  UI.Draw_Emphasis_Text_Transparent
-                    (C, R.x + 10, R.y + 32, UI.Fit_UI_Text (It.Title (1 .. It.Title_Len), R.w - 20), Fg_Main);
-
-                  --  Row 3: Date + Source subline
-                  declare
-                     Sub : constant String :=
-                       It.Date_Text (1 .. It.Date_Len) & " · " & It.Source_Name (1 .. It.Source_Len);
-                  begin
-                     UI.Draw_UI_Text_Transparent
-                       (C, R.x + 10, R.y + 54, UI.Fit_UI_Text (Sub, R.w - 20), Fg_Sub);
-                  end;
-
-                  UI.Fill_Rect (C, (Mid.x + 8, R.y + R.h + 1, Mid.w - 16, 1), Colors.edge);
-                  MY := MY + 80;
-               end;
-            end loop;
-
-            --  Right pane: Subscribe Form OR Morning Briefing + Clean Reader + Podcast Bar
-            if V.Model.Active_Mode = FM.Mode_Subscribe then
-               UI.Draw_Sunken_Box (C, Pane, Header_Tint, Colors);
-               declare
-                  Y  : Natural := Pane.y + 18;
-                  FW : constant Natural := Pane.w - 120;
-               begin
-                  UI.Draw_Emphasis_Text_Transparent (C, Pane.x + 16, Y, "Subscribe to RSS 2.0 / Atom / Podcast Feed", Colors.text);
-                  Y := Y + 36;
-                  UI.Draw_UI_Text_Transparent (C, Pane.x + 16, Y + 6, "Feed Name:", Colors.muted);
-                  Draw_Line_Box (C, Controls, ID_Sub_Title, (Pane.x + 104, Y, FW, 28), Colors,
-                                 LE.Content (V.Sub_Title), "e.g. Lobsters / Rust Blog",
-                                 Focused => (V.Focus = Focus_Sub_Title));
-                  Y := Y + 40;
-                  UI.Draw_UI_Text_Transparent (C, Pane.x + 16, Y + 6, "Feed URL:", Colors.muted);
-                  Draw_Line_Box (C, Controls, ID_Sub_URL, (Pane.x + 104, Y, FW, 28), Colors,
-                                 LE.Content (V.Sub_URL), "https://example.org/feed.xml",
-                                 Focused => (V.Focus = Focus_Sub_URL));
-                  Y := Y + 46;
-                  W.Button (C, UI_St, Controls, ID_Btn_SubAdd, (Pane.x + 104, Y, 128, 28), Damage, Colors,
-                            "Add Feed", Res);
-                  if Res.activated then
-                     declare
-                        Added, Acc : Boolean := False;
-                     begin
-                        FM.Subscribe (V.Model, LE.Content (V.Sub_Title), LE.Content (V.Sub_URL), False, Added);
-                        if Added then
-                           LE.Initialize (V.Sub_Title, "", Acc);
-                           LE.Initialize (V.Sub_URL, "", Acc);
-                           if Acc then V.Model.Active_Mode := FM.Mode_Stream; end if;
-                           Action := Action_State_Changed;
-                        end if;
-                     end;
-                  end if;
-                  W.Button (C, UI_St, Controls, ID_Btn_SubCanc, (Pane.x + 240, Y, 90, 28), Damage, Colors,
-                            "Cancel", Res);
-                  if Res.activated then V.Model.Active_Mode := FM.Mode_Stream; end if;
-               end;
-            else
-               declare
-                  Has_Pod  : constant Boolean := V.Model.Podcast_Idx in 1 .. V.Model.Item_Count;
-                  Pod_H    : constant Natural := (if Has_Pod then 42 else 0);
-                  Brief_H  : constant Natural := 152;
-                  Brief_R  : constant UI.Rect := (Pane.x, Pane.y, Pane.w, Brief_H);
-                  Art_Y    : constant Natural := Pane.y + Brief_H + 8;
-                  Art_H    : constant Natural :=
-                    (if Pane.h > Brief_H + Pod_H + (if Has_Pod then 22 else 8)
-                     then Pane.h - Brief_H - Pod_H - (if Has_Pod then 14 else 8)
-                     else 160);
-                  Art_R    : constant UI.Rect := (Pane.x, Art_Y, Pane.w, Art_H);
-                  W_P1, W_P2 : Natural := 0;
-                  PX_R     : Natural := Brief_R.x + Brief_R.w - 12;
-               begin
-                  --  Top Morning Briefing Masthead + At a Glance card
-                  UI.Draw_Raised_Box (C, Brief_R, Colors);
-                  UI.Fill_Rect (C, (Brief_R.x + 2, Brief_R.y + 2, Brief_R.w - 4, Brief_R.h - 4), Header_Tint);
-
-                  UI.Draw_Emphasis_Text_Transparent
-                    (C, Brief_R.x + 14, Brief_R.y + 12,
-                     (if V.Model.Dateline_Len > 0
-                      then V.Model.Dateline (1 .. V.Model.Dateline_Len)
-                      else "Daily Brief"),
-                     Colors.text);
-
-                  declare
-                     Engine_L : constant String :=
-                       (if V.Model.LLM_Brief_Used then "Local LLM Briefing (Private)"
-                        else "Private Ranking");
-                     W_Text : constant String := V.Model.Weather_Text (1 .. V.Model.Weather_Len);
-                  begin
-                     PX_R := PX_R - (UI.UI_Text_Width (Engine_L) + 14);
-                     Draw_Pill (C, PX_R, Brief_R.y + 8, Engine_L, Card_Tint, Colors.muted, Colors.edge, W_P1);
-                     if W_Text'Length > 0 then
-                        PX_R := PX_R - (UI.UI_Text_Width (W_Text) + 20);
-                        Draw_Pill (C, PX_R, Brief_R.y + 8, W_Text, Cyan_Bg, Cyan_Text, Cyan_Text, W_P2);
-                     end if;
-                  end;
-                  pragma Unreferenced (W_P1, W_P2);
-
-                  declare
-                     Glance : constant UI.Rect :=
-                       (Brief_R.x + 12, Brief_R.y + 38, Brief_R.w - 24, 102);
-                  begin
-                     UI.Draw_Sunken_Box (C, Glance, Card_Tint, Colors);
-                     UI.Draw_Emphasis_Text_Transparent (C, Glance.x + 12, Glance.y + 9, "At a Glance", Colors.text);
-                     UI.Draw_UI_Text_Transparent
-                       (C, Glance.x + 12, Glance.y + 32,
-                        UI.Fit_UI_Text ("• " & V.Model.Bullet_1 (1 .. V.Model.Bullet_1_Len), Glance.w - 24),
-                        Colors.text);
-                     UI.Draw_UI_Text_Transparent
-                       (C, Glance.x + 12, Glance.y + 54,
-                        UI.Fit_UI_Text ("• " & V.Model.Bullet_2 (1 .. V.Model.Bullet_2_Len), Glance.w - 24),
-                        Colors.text);
-                     UI.Draw_UI_Text_Transparent
-                       (C, Glance.x + 12, Glance.y + 76,
-                        UI.Fit_UI_Text ("• " & V.Model.Bullet_3 (1 .. V.Model.Bullet_3_Len), Glance.w - 24),
-                        Colors.text);
-                  end;
-
-                  --  Ad-free Article Reader + Interest Training Controls
-                  UI.Draw_Sunken_Box (C, Art_R, Paper_White, Colors);
-                  if V.Model.Selected_Item in 1 .. V.Model.Item_Count then
-                     declare
-                        It : CF.Feed_Item renames V.Model.Items (V.Model.Selected_Item);
-                        AY : Natural := Art_R.y + 14;
-                        BX : Natural := Art_R.x + 14;
-                        BW : Natural;
-                        End_Y : Natural := AY;
-                        Sub : constant String :=
-                          It.Source_Name (1 .. It.Source_Len) & " · " &
-                          It.Date_Text (1 .. It.Date_Len) & " · " &
-                          Trim_Img (It.Score_Pct) & "% match · " &
-                          (if It.Blocked_Trackers > 0
-                           then Trim_Img (It.Blocked_Trackers) & " tracker blocked"
-                           else "Zero trackers");
-                     begin
-                        UI.Draw_Emphasis_Text_Transparent
-                          (C, Art_R.x + 14, AY, UI.Fit_UI_Text (It.Title (1 .. It.Title_Len), Art_R.w - 28), Colors.text);
-                        AY := AY + 22;
-                        UI.Draw_UI_Text_Transparent
-                          (C, Art_R.x + 14, AY, UI.Fit_UI_Text (Sub, Art_R.w - 28), Colors.muted);
-                        AY := AY + 26;
-
-                        --  Interest training + Notes + Copy URL strip
-                        declare
-                           Int_L : constant String :=
-                             (if It.Vote = CF.Vote_Interesting then "More *" else "More");
-                           Less_L : constant String :=
-                             (if It.Vote = CF.Vote_Less then "Less *" else "Less");
-                           Save_L : constant String :=
-                             (if It.Saved then "Saved" else "Save");
-                        begin
-                           BW := W.Button_Width (Int_L);
-                           W.Button (C, UI_St, Controls, ID_Btn_Interest, (BX, AY, BW, 26), Damage, Colors, Int_L, Res);
-                           if Res.activated then FM.Vote_Selected (V.Model, CF.Vote_Interesting); Action := Action_State_Changed; end if;
-                           BX := BX + BW + 6;
-
-                           BW := W.Button_Width (Less_L);
-                           W.Button (C, UI_St, Controls, ID_Btn_Less, (BX, AY, BW, 26), Damage, Colors, Less_L, Res);
-                           if Res.activated then FM.Vote_Selected (V.Model, CF.Vote_Less); Action := Action_State_Changed; end if;
-                           BX := BX + BW + 6;
-
-                           BW := W.Button_Width (Save_L, Chord_S);
-                           W.Button (C, UI_St, Controls, ID_Btn_SaveNote, (BX, AY, BW, 26), Damage, Colors,
-                                     Save_L, Res, hint => Chord_S);
-                           if Res.activated then FM.Save_Selected_To_Notes (V.Model); Action := Action_State_Changed; end if;
-                           BX := BX + BW + 6;
-
-                           if It.Link_Len > 0 then
-                              BW := W.Button_Width ("Copy URL");
-                              if BX + BW <= Art_R.x + Art_R.w - 8 then
-                                 W.Button (C, UI_St, Controls, ID_Btn_CopyURL, (BX, AY, BW, 26), Damage, Colors, "Copy URL", Res);
-                                 if Res.activated then FM.Copy_Selected_URL (V.Model); Action := Action_State_Changed; end if;
-                              end if;
-                           end if;
-                        end;
-
-                        AY := AY + 42;
-                        Draw_Wrapped_Text
-                          (C, (Art_R.x + 14, AY, Art_R.w - 28,
-                               (if Art_R.y + Art_R.h > AY + 48 then Art_R.y + Art_R.h - AY - 48 else 60)),
-                           It.Body_Text (1 .. It.Body_Len), Colors.text, Line_H => 24, End_Y => End_Y);
-                        pragma Unreferenced (End_Y);
-
-                        --  Learned Affinities footer inside article reader
-                        declare
-                           Aff_R : constant UI.Rect :=
-                             (Art_R.x + 12, Art_R.y + Art_R.h - 34, Art_R.w - 24, 24);
-                           Aff_S : constant String :=
-                             "Learned affinities: " & CF.Format_Top_Affinities (V.Model.Profile);
-                        begin
-                           UI.Fill_Rect (C, Aff_R, Header_Tint);
-                           UI.Stroke_Rect (C, Aff_R, Colors.edge, Colors.edge);
-                           UI.Draw_UI_Text_Transparent
-                             (C, Aff_R.x + 10, Aff_R.y + 4, UI.Fit_UI_Text (Aff_S, Aff_R.w - 20), Colors.muted);
-                        end;
-                     end;
-                  else
-                     --  Starter Suggested Real Feeds Catalog (compact rows so all 8 fit at 640px)
-                     declare
-                        SY   : Natural := Art_R.y + 10;
-                        RowH : constant Natural := 36;
-                        BtnW : constant Natural := W.Button_Width ("+ Subscribe");
-                     begin
-                        UI.Draw_Emphasis_Text_Transparent
-                          (C, Art_R.x + 14, SY, "Suggested Feeds — Choose What to Follow", Colors.text);
-                        SY := SY + 20;
-                        UI.Draw_UI_Text_Transparent
-                          (C, Art_R.x + 14, SY,
-                           UI.Fit_UI_Text
-                             ("Click + Subscribe on any feed below, or use + Subscribe above for a custom URL.",
-                              Art_R.w - 28),
-                           Colors.muted);
-                        SY := SY + 22;
-                        UI.Fill_Rect (C, (Art_R.x + 12, SY, Art_R.w - 24, 1), Colors.edge);
-                        SY := SY + 6;
-
-                        for S_Idx in FM.Suggested_Feed_Index loop
-                           exit when SY + RowH > Art_R.y + Art_R.h - 4;
+            --  Right side: Newspaper Broadsheet OR 2-Pane Stream + Reader
+            if Is_Paper then
+               B.Begin_Section (V.Layout, "Morning Edition", Padding => M.Space_S, Height_Growth => B.Fill);
+                  B.Begin_Scroll
+                    (V.Layout, ID_Scroll_Paper,
+                     Scroll_Y => V.Paper_Scroll,
+                     Padding  => M.Space_M,
+                     Spacing  => M.Space_S,
+                     Sunken   => True);
+                     --  Broadsheet Masthead
+                     B.Begin_Row (V.Layout, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+                        B.Add_Icon (V.Layout, Hero_Slot (Hero_Docs), Edge => 32);
+                        B.Begin_Column (V.Layout, Spacing => M.Space_XS, Width_Growth => B.Fill);
+                           B.Add_Wrapping_Label (V.Layout, "THE CUBIT DAILY BRIEF", B.Heading_Text);
                            declare
-                              Title_S : constant String := FM.Suggested_Title (S_Idx);
-                              URL_S   : constant String := FM.Suggested_URL (S_Idx);
-                              Cat_S   : constant String := FM.Suggested_Category (S_Idx);
-                              Subbed  : constant Boolean := FM.Is_Subscribed_URL (V.Model, URL_S);
-                              Cat_W   : Natural := 0;
-                              Title_W : constant Natural := UI.UI_Text_Width (Title_S);
-                              Btn_X   : constant Natural :=
-                                (if Art_R.w > BtnW + 24 then Art_R.x + Art_R.w - BtnW - 14 else Art_R.x + 260);
-                              Text_W  : constant Natural :=
-                                (if Btn_X > Art_R.x + 26 then Btn_X - Art_R.x - 24 else 140);
-                              Added   : Boolean := False;
+                              DL : constant String :=
+                                V.Model.Dateline (1 .. V.Model.Dateline_Len)
+                                & (if V.Model.Weather_Len > 0
+                                   then "  ·  " & V.Model.Weather_Text (1 .. V.Model.Weather_Len)
+                                   else "")
+                                & "  ·  Zero Trackers";
                            begin
-                              UI.Draw_Emphasis_Text_Transparent
-                                (C, Art_R.x + 14, SY + 2, UI.Fit_UI_Text (Title_S, Text_W), Colors.text);
-                              if Title_W + 100 < Text_W then
-                                 Draw_Pill
-                                   (C, Art_R.x + 22 + Title_W, SY + 1, Cat_S,
-                                    (if FM.Suggested_Is_Podcast (S_Idx) then Purple_Bg else Header_Tint),
-                                    (if FM.Suggested_Is_Podcast (S_Idx) then Purple_Text else Colors.muted),
-                                    Colors.edge, Cat_W);
-                              end if;
-                              pragma Unreferenced (Cat_W);
-                              UI.Draw_UI_Text_Transparent
-                                (C, Art_R.x + 14, SY + 18, UI.Fit_UI_Text (URL_S, Text_W), Colors.muted);
+                              B.Add_Wrapping_Label (V.Layout, DL, B.Muted_Text);
+                           end;
+                        B.End_Box (V.Layout);
+                     B.End_Box (V.Layout);
 
-                              if Subbed then
-                                 declare
-                                    SW : Natural := 0;
-                                 begin
-                                    Draw_Pill (C, Btn_X + 10, SY + 6, "Subscribed", Green_Bg, Green_Text, Green_Text, SW);
-                                    pragma Unreferenced (SW);
-                                 end;
-                              else
-                                 W.Button
-                                   (C, UI_St, Controls,
-                                    ID_Sug_Base + Ctl.Control_ID (FM.Suggested_Feed_Index'Pos (S_Idx) - 1),
-                                    (Btn_X, SY + 4, BtnW, 26), Damage, Colors, "+ Subscribe", Res);
-                                 if Res.activated then
-                                    FM.Subscribe_Suggested (V.Model, S_Idx, Added);
-                                    if Added then
-                                       Action := Action_State_Changed;
-                                    end if;
-                                 end if;
-                              end if;
+                     B.Add_Separator (V.Layout);
 
-                              UI.Fill_Rect (C, (Art_R.x + 14, SY + RowH - 2, Art_R.w - 28, 1), Colors.edge);
-                              SY := SY + RowH;
+                     --  At a Glance Card
+                     B.Begin_Card (V.Layout, Padding => M.Space_S, Spacing => M.Space_XS);
+                        B.Add_Wrapping_Label
+                          (V.Layout,
+                           (if V.Model.LLM_Brief_Used
+                            then "At a Glance — Local LLM Briefing"
+                            else "At a Glance"),
+                           B.Heading_Text);
+                        if V.Model.Bullet_1_Len > 0 then
+                           B.Add_Wrapping_Label (V.Layout, "• " & V.Model.Bullet_1 (1 .. V.Model.Bullet_1_Len), B.Body_Text);
+                        end if;
+                        if V.Model.Bullet_2_Len > 0 then
+                           B.Add_Wrapping_Label (V.Layout, "• " & V.Model.Bullet_2 (1 .. V.Model.Bullet_2_Len), B.Body_Text);
+                        end if;
+                        if V.Model.Bullet_3_Len > 0 then
+                           B.Add_Wrapping_Label (V.Layout, "• " & V.Model.Bullet_3 (1 .. V.Model.Bullet_3_Len), B.Body_Text);
+                        end if;
+                     B.End_Box (V.Layout);
+
+                     if V.Model.Item_Count = 0 then
+                        B.Add_Wrapping_Label
+                          (V.Layout,
+                           "No stories for today's edition yet. Switch to Stream view to follow feeds.",
+                           B.Muted_Text);
+                     else
+                        for Idx in 1 .. Natural'Min (V.Model.Item_Count, 8) loop
+                           declare
+                              It : CF.Feed_Item renames V.Model.Items (Idx);
+                           begin
+                              B.Add_Separator (V.Layout);
+                              B.Begin_Row (V.Layout, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+                                 B.Add_Icon (V.Layout, Toolbar_Slot (Source_Small_Icon (It.Kind)), Edge => 16);
+                                 B.Add_Wrapping_Label
+                                   (V.Layout,
+                                    (if Idx = 1 then "Lead Story · " else "")
+                                    & It.Source_Name (1 .. It.Source_Len)
+                                    & " · " & It.Date_Text (1 .. It.Date_Len)
+                                    & " · " & Trim_Img (It.Score_Pct) & "% match",
+                                    B.Muted_Text);
+                              B.End_Box (V.Layout);
+                              B.Add_Wrapping_Label (V.Layout, It.Title (1 .. It.Title_Len), B.Heading_Text);
+                              Add_Paragraphs (V.Layout, It.Body_Text (1 .. It.Body_Len), B.Body_Text);
                            end;
                         end loop;
-                     end;
-                  end if;
+                     end if;
+                  B.End_Box (V.Layout);
+               B.End_Box (V.Layout);
+            else
+               B.Begin_Split
+                 (V.Layout, ID_Split_Inner,
+                  Position     => Inner_Pos,
+                  Min_First    => 228,
+                  Min_Second   => 272,
+                  Divider_Size => 7);
 
-                  --  Slim Podcast Transport Bar (only when an episode is available)
-                  if Has_Pod then
-                     Draw_Podcast_Bar
-                       (V, C, UI_St, Controls,
-                        (Pane.x, Art_R.y + Art_R.h + 6, Pane.w, Pod_H), Damage, Colors, Action);
-                  end if;
+                  --  Middle Pane: Story Stream List
+                  B.Begin_Section
+                    (V.Layout, FM.Nav_Label (V.Model.Active_Nav),
+                     Padding => M.Space_S, Height_Growth => B.Fill);
+                     if V.Model.Visible_Count = 0 then
+                        B.Begin_Scroll
+                          (V.Layout, ID_Scroll_Empty,
+                           Scroll_Y => V.Empty_Scroll,
+                           Padding  => M.Space_S,
+                           Spacing  => M.Space_S,
+                           Sunken   => True);
+                           B.Begin_Row (V.Layout, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+                              B.Add_Icon (V.Layout, Hero_Slot (Hero_Feeds), Edge => 32);
+                              B.Add_Label (V.Layout, "No stories yet", B.Heading_Text);
+                           B.End_Box (V.Layout);
+                           B.Add_Wrapping_Label
+                             (V.Layout,
+                              (if Has_Search
+                               then "No stories match the current filter. Clear the filter to see all stories."
+                               elsif V.Model.Sub_Count = 0
+                               then "Follow a feed from Suggested Feeds on the right, or click Subscribe to add any RSS, Atom, or Podcast URL."
+                               else "Subscribed to " & Trim_Img (V.Model.Sub_Count)
+                                    & " feed(s). Click Refresh to fetch the latest stories."),
+                              B.Muted_Text);
+                        B.End_Box (V.Layout);
+                     else
+                        B.Add_Block
+                          (V.Layout, ID_Stream_List,
+                           B.Expand_Hint (Minimum => 196),
+                           B.Expand_Hint (Minimum => 120),
+                           Scrolls => True);
+                     end if;
+                  B.End_Box (V.Layout);
+
+                  --  Right Pane: Morning Briefing + Article Reader OR Suggested Feeds
+                  B.Begin_Section
+                    (V.Layout,
+                     (if V.Model.Selected_Item in 1 .. V.Model.Item_Count
+                      then "Reader" else "Suggested Feeds"),
+                     Padding => M.Space_S, Height_Growth => B.Fill);
+                     B.Begin_Scroll
+                       (V.Layout, ID_Scroll_Reader,
+                        Scroll_Y => V.Reader_Scroll,
+                        Padding  => M.Space_M,
+                        Spacing  => M.Space_S,
+                        Sunken   => True);
+
+                        --  At a Glance Morning Briefing card (on Briefing view or empty welcome)
+                        if V.Model.Active_Nav = FM.Nav_Briefing or else V.Model.Selected_Item = 0 then
+                           B.Begin_Card (V.Layout, Padding => M.Space_S, Spacing => M.Space_XS);
+                              B.Begin_Row (V.Layout, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+                                 B.Add_Icon (V.Layout, Toolbar_Slot (Icon_Feeds), Edge => 16);
+                                 B.Add_Wrapping_Label
+                                   (V.Layout,
+                                    (if V.Model.Dateline_Len > 0
+                                     then V.Model.Dateline (1 .. V.Model.Dateline_Len)
+                                     else "Daily Brief"),
+                                    B.Heading_Text);
+                                 B.Add_Context_Help
+                                   (V.Layout, ID_Help_Ranking,
+                                    Title => "Private Local Ranking",
+                                    Text  => "Stories are ranked on-device with zero cloud uploads." & ASCII.LF
+                                             & "Use More or Less on any story to train your local topic weights. "
+                                             & "When a local LLM provider updates feeds.set-briefing, At a Glance "
+                                             & "bullets are synthesized entirely on this machine.");
+                              B.End_Box (V.Layout);
+
+                              if V.Model.Weather_Len > 0 then
+                                 B.Begin_Row (V.Layout, Spacing => M.Space_XS, Align => B.Align_Center, Width_Growth => B.Fill);
+                                    B.Add_Icon (V.Layout, Toolbar_Slot (Icon_Weather), Edge => 16);
+                                    B.Add_Wrapping_Label
+                                      (V.Layout, V.Model.Weather_Text (1 .. V.Model.Weather_Len), B.Muted_Text);
+                                 B.End_Box (V.Layout);
+                              end if;
+
+                              if V.Model.Bullet_1_Len > 0 then
+                                 B.Add_Wrapping_Label (V.Layout, "• " & V.Model.Bullet_1 (1 .. V.Model.Bullet_1_Len), B.Body_Text);
+                              end if;
+                              if V.Model.Bullet_2_Len > 0 then
+                                 B.Add_Wrapping_Label (V.Layout, "• " & V.Model.Bullet_2 (1 .. V.Model.Bullet_2_Len), B.Body_Text);
+                              end if;
+                              if V.Model.Bullet_3_Len > 0 then
+                                 B.Add_Wrapping_Label (V.Layout, "• " & V.Model.Bullet_3 (1 .. V.Model.Bullet_3_Len), B.Body_Text);
+                              end if;
+                           B.End_Box (V.Layout);
+                        end if;
+
+                        if V.Model.Selected_Item in 1 .. V.Model.Item_Count then
+                           declare
+                              It     : CF.Feed_Item renames V.Model.Items (V.Model.Selected_Item);
+                              Byline : constant String :=
+                                It.Source_Name (1 .. It.Source_Len)
+                                & " · " & It.Date_Text (1 .. It.Date_Len)
+                                & " · " & Trim_Img (It.Score_Pct) & "% match"
+                                & (if It.Blocked_Trackers = 1 then " · 1 tracker stripped"
+                                   elsif It.Blocked_Trackers > 1
+                                   then " · " & Trim_Img (It.Blocked_Trackers) & " trackers stripped"
+                                   else "");
+                              Int_L  : constant String :=
+                                (if It.Vote = CF.Vote_Interesting then "More *" else "More");
+                              Less_L : constant String :=
+                                (if It.Vote = CF.Vote_Less then "Less *" else "Less");
+                              Save_L : constant String :=
+                                (if It.Saved then "Saved" else "Save");
+                           begin
+                              --  Article Hero Header with 32px CuBit Isometric source icon
+                              B.Begin_Row (V.Layout, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+                                 B.Add_Icon (V.Layout, Hero_Slot (Source_Hero_Icon (It.Kind)), Edge => 32);
+                                 B.Begin_Column (V.Layout, Spacing => M.Space_XS, Width_Growth => B.Fill);
+                                    B.Add_Wrapping_Label (V.Layout, It.Title (1 .. It.Title_Len), B.Heading_Text);
+                                    B.Add_Wrapping_Label (V.Layout, Byline, B.Muted_Text);
+                                 B.End_Box (V.Layout);
+                              B.End_Box (V.Layout);
+
+                              --  Direct Action Row (wraps cleanly on narrow windows)
+                              B.Begin_Flow_Row (V.Layout, Spacing => M.Space_S, Row_Spacing => M.Space_XS);
+                                 B.Add_Button
+                                   (V.Layout, Int_L, ID_Btn_Interest,
+                                    Tone => (if It.Vote = CF.Vote_Interesting then B.Button_Accent else B.Button_Normal));
+                                 B.Add_Button
+                                   (V.Layout, Less_L, ID_Btn_Less,
+                                    Tone => (if It.Vote = CF.Vote_Less then B.Button_Danger else B.Button_Normal));
+                                 BR.Add_Icon_Button
+                                   (V.Layout, Save_L, ID_Btn_SaveNote,
+                                    Icon_Slot => Toolbar_Slot (Icon_Bookmark),
+                                    Icon_Size => 16,
+                                    Selected  => It.Saved);
+                                 if It.Link_Len > 0 then
+                                    BR.Add_Icon_Button
+                                      (V.Layout, "Copy URL", ID_Btn_CopyURL,
+                                       Icon_Slot => Toolbar_Slot (Icon_Clipboard),
+                                       Icon_Size => 16);
+                                 end if;
+                              B.End_Box (V.Layout);
+
+                              B.Add_Separator (V.Layout);
+                              Add_Paragraphs (V.Layout, It.Body_Text (1 .. It.Body_Len), B.Body_Text);
+                              B.Add_Separator (V.Layout);
+
+                              B.Add_Wrapping_Label
+                                (V.Layout,
+                                 "Learned affinities: " & CF.Format_Top_Affinities (V.Model.Profile),
+                                 B.Muted_Text);
+                           end;
+                        else
+                           --  Calm Suggested Feeds Catalog (zero category or "Subscribed" pills)
+                           B.Begin_Row (V.Layout, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+                              B.Add_Icon (V.Layout, Hero_Slot (Hero_Web), Edge => 32);
+                              B.Begin_Column (V.Layout, Spacing => M.Space_XS, Width_Growth => B.Fill);
+                                 B.Add_Wrapping_Label (V.Layout, "Choose Feeds to Follow", B.Heading_Text);
+                                 B.Add_Wrapping_Label
+                                   (V.Layout,
+                                    "Follow any curated feed below, or use Subscribe in the toolbar for a custom URL.",
+                                    B.Muted_Text);
+                              B.End_Box (V.Layout);
+                           B.End_Box (V.Layout);
+
+                           for S_Idx in FM.Suggested_Feed_Index loop
+                              declare
+                                 Title_S : constant String := FM.Suggested_Title (S_Idx);
+                                 URL_S   : constant String := FM.Suggested_URL (S_Idx);
+                                 Cat_S   : constant String := FM.Suggested_Category (S_Idx);
+                                 Subbed  : constant Boolean := FM.Is_Subscribed_URL (V.Model, URL_S);
+                                 Icon_K  : constant Toolbar_Icon_Kind :=
+                                   (if FM.Suggested_Is_Podcast (S_Idx) then Icon_Podcast else Icon_Web);
+                              begin
+                                 B.Begin_Card (V.Layout, Padding => M.Space_S, Spacing => M.Space_XS);
+                                    B.Begin_Row (V.Layout, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+                                       B.Add_Icon (V.Layout, Toolbar_Slot (Icon_K), Edge => 16);
+                                       B.Add_Wrapping_Label (V.Layout, Title_S, B.Heading_Text);
+                                    B.End_Box (V.Layout);
+                                    B.Add_Wrapping_Label (V.Layout, Display_Host (URL_S), B.Muted_Text);
+                                    B.Begin_Row (V.Layout, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+                                       B.Add_Label (V.Layout, Cat_S, B.Muted_Text);
+                                       B.Add_Glue (V.Layout);
+                                       if Subbed then
+                                          B.Add_Label (V.Layout, "Following", B.Muted_Text);
+                                       else
+                                          B.Add_Button
+                                            (V.Layout, "Follow",
+                                             ID_Sug_Base + Ctl.Control_ID (FM.Suggested_Feed_Index'Pos (S_Idx) - 1));
+                                       end if;
+                                    B.End_Box (V.Layout);
+                                 B.End_Box (V.Layout);
+                              end;
+                           end loop;
+                        end if;
+                     B.End_Box (V.Layout);
+                  B.End_Box (V.Layout);
+               B.End_Box (V.Layout);
+            end if;
+         B.End_Box (V.Layout);
+
+         --------------------------------------------------------------------
+         --  3. Slim Full-Width Podcast Transport Bar (only when available)
+         --------------------------------------------------------------------
+         if Has_Pod then
+            declare
+               Pod     : CF.Feed_Item renames V.Model.Items (V.Model.Podcast_Idx);
+               Dur     : constant Natural := (if Pod.Duration_Secs > 0 then Pod.Duration_Secs else 2895);
+               Pos_S   : constant Natural := Natural'Min (V.Model.Podcast_Pos_S, Dur);
+               Time_S  : constant String := CF.Format_Duration (Pos_S) & " / " & CF.Format_Duration (Dur);
+               Play_L  : constant String := (if V.Model.Podcast_Playing then "Pause" else "Play");
+               Speed_L : constant String := FM.Speed_Label (V.Model.Podcast_Speed);
+               Title_S : constant String :=
+                 Pod.Source_Name (1 .. Pod.Source_Len) & " — " & Pod.Title (1 .. Pod.Title_Len);
+            begin
+               B.Begin_Panel (V.Layout, Padding => M.Space_XS + 2, Spacing => M.Space_XS);
+                  B.Begin_Row (V.Layout, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+                     B.Add_Icon (V.Layout, Toolbar_Slot (Icon_Podcast), Edge => 16);
+                     B.Add_Wrapping_Label (V.Layout, Title_S, B.Body_Text);
+                     B.Add_Button (V.Layout, "-15s", ID_Btn_Pod_Back);
+                     BR.Add_Icon_Button
+                       (V.Layout, Play_L, ID_Btn_Pod_Play,
+                        Icon_Slot => Toolbar_Slot
+                          (if V.Model.Podcast_Playing then Icon_Media_Pause else Icon_Media_Play),
+                        Icon_Size => 16,
+                        Tone => (if V.Model.Podcast_Playing then B.Button_Accent else B.Button_Normal));
+                     B.Add_Button (V.Layout, "+30s", ID_Btn_Pod_Fwd);
+                     B.Add_Block (V.Layout, ID_Pod_Progress, B.Fixed_Hint (84), B.Fixed_Hint (10));
+                     B.Add_Label (V.Layout, Time_S, B.Muted_Text);
+                     B.Add_Button (V.Layout, Speed_L, ID_Btn_Pod_Speed);
+                  B.End_Box (V.Layout);
+               B.End_Box (V.Layout);
+            end;
+         end if;
+
+         --------------------------------------------------------------------
+         --  4. Quiet Bottom Status Bar
+         --------------------------------------------------------------------
+         B.Add_Status_Bar (V.Layout, ID_Status_Bar);
+      B.End_Box (V.Layout);
+
+      B.Arrange (V.Layout, Bounds);
+      BR.Clamp_Scroll (V.Layout, ID_Scroll_Reader, V.Reader_Scroll);
+      BR.Clamp_Scroll (V.Layout, ID_Scroll_Paper, V.Paper_Scroll);
+      BR.Clamp_Scroll (V.Layout, ID_Scroll_Empty, V.Empty_Scroll);
+
+      declare
+         Extras  : constant BR.Render_Extras :=
+           (Icons            => Lookup_Icon'Access,
+            Badges           => null,
+            Tips             => V.Tips'Unchecked_Access,
+            Dialog           => V.Help_Dialog'Unchecked_Access,
+            Help_Art         => V.Help_Art'Unchecked_Access,
+            Full_Bounds      => Bounds,
+            Activate_Help_ID => V.Activate_Help_ID);
+         Idle_St : UI.State.UI_State;
+      begin
+         Current_View := V'Unchecked_Access;
+         if Has_Modal then
+            BR.Draw (C, Idle_St, Controls, V.Layout, Colors, Bounds, Retained_Input => True, Extras => Extras);
+         else
+            BR.Draw (C, UI_St, Controls, V.Layout, Colors, Bounds, Retained_Input => True, Extras => Extras);
+         end if;
+         Current_View := null;
+         V.Activate_Help_ID := Ctl.NO_CONTROL;
+
+         --  Handle immediate-mode toolbar activations (Segmented & Icon_Button).
+         if not Has_Modal then
+            if BR.Activated (V.Layout, ID_Seg_Mode) then
+               declare
+                  Sel : constant Natural := BR.Value_Of (V.Layout, ID_Seg_Mode);
+               begin
+                  V.Model.Active_Mode := (if Sel = 1 then FM.Mode_Newspaper else FM.Mode_Stream);
+                  V.Show_Notice := True;
+                  Action := Action_State_Changed;
                end;
+            elsif BR.Activated (V.Layout, ID_Btn_Subscribe) then
+               V.Model.Active_Mode := FM.Mode_Subscribe;
+               V.Focus := Focus_Sub_Title;
+               V.Sub_Error_Len := 0;
+               Action := Action_State_Changed;
+            elsif BR.Activated (V.Layout, ID_Btn_ExportPDF) then
+               V.Show_Notice := True;
+               Action := Action_Export_PDF;
+            elsif BR.Activated (V.Layout, ID_Btn_Refresh) then
+               FM.Recompute_Scores_And_Sort (V.Model);
+               FM.Rebuild_Visible (V.Model);
+               V.Show_Notice := True;
+               Action := Action_State_Changed;
+            elsif BR.Activated (V.Layout, ID_Btn_SaveNote) then
+               FM.Save_Selected_To_Notes (V.Model);
+               V.Show_Notice := True;
+               Action := Action_State_Changed;
+            elsif BR.Activated (V.Layout, ID_Btn_CopyURL) then
+               FM.Copy_Selected_URL (V.Model);
+               V.Show_Notice := True;
+               Action := Action_State_Changed;
+            elsif BR.Activated (V.Layout, ID_Btn_Pod_Play) then
+               FM.Toggle_Podcast_Play (V.Model);
+               V.Show_Notice := True;
+               Action := Action_State_Changed;
+            end if;
+         end if;
+
+         --  Toolbar live search field
+         declare
+            FR : constant UI.Rect := B.Bounds (V.Layout, ID_Search_Field);
+         begin
+            if not UI.Is_Empty (FR) then
+               Ctl.Add (Controls, ID_Search_Field, FR, Bounds, UI.Pointer_Text);
+               Ctl.Record_Semantic (Controls, ID_Search_Field, A11y.Role_Text_Field, FR, "Filter feeds");
+               UI.Draw_Text_Edit_Field
+                 (C, FR, Colors, Search_Txt,
+                  LE.Cursor (V.Search_Edit) - 1,
+                  LE.Selection_First (V.Search_Edit) - 1,
+                  LE.Selection_Last (V.Search_Edit) - 1,
+                  focused     => (V.Focus = Focus_Search and then not Has_Modal),
+                  hot         => False,
+                  placeholder => "Filter...");
             end if;
          end;
-      end if;
 
-      -----------------------------------------------------------------------
-      --  4. Bottom Alloy Status Line
-      -----------------------------------------------------------------------
-      declare
-         SR   : constant UI.Rect := (Bounds.x, Bounds.y + Bounds.h - Status_H, Bounds.w, Status_H);
-         Line : SL.Line;
-         Right_S : constant String :=
-           "OPML ready | " & Trim_Img (FM.Total_Unread (V.Model)) & " unread";
-      begin
-         SL.Clear (Line);
-         SL.Add_Hint (Line, Chord_J, "next");
-         SL.Add_Hint (Line, Chord_K, "prev");
-         SL.Add_Hint (Line, Chord_P, "newspaper");
-         SL.Add_Hint (Line, Chord_G, "pdf");
-         SL.Draw (C, SR, Colors, V.Model.Status_Note (1 .. V.Model.Status_Len), Line, Right_S);
+         --  Custom panes (Sources rail & Story list)
+         V.Sidebar_Bounds := B.Bounds (V.Layout, ID_Sidebar_Pane);
+         if Has_Modal then
+            Draw_Sidebar_Pane (V, C, Idle_St, Controls, Colors);
+         else
+            Draw_Sidebar_Pane (V, C, UI_St, Controls, Colors);
+         end if;
+
+         if not Is_Paper and then V.Model.Visible_Count > 0 then
+            V.Stream_Bounds := B.Bounds (V.Layout, ID_Stream_List);
+            if Has_Modal then
+               Draw_Stream_Pane (V, C, Idle_St, Controls, Colors);
+            else
+               Draw_Stream_Pane (V, C, UI_St, Controls, Colors);
+            end if;
+         else
+            V.Stream_Bounds := (others => 0);
+         end if;
+
+         --  Podcast progress bar block
+         if Has_Pod then
+            declare
+               PR    : constant UI.Rect := B.Bounds (V.Layout, ID_Pod_Progress);
+               Pod   : CF.Feed_Item renames V.Model.Items (V.Model.Podcast_Idx);
+               Dur   : constant Natural := (if Pod.Duration_Secs > 0 then Pod.Duration_Secs else 2895);
+               Pos_S : constant Natural := Natural'Min (V.Model.Podcast_Pos_S, Dur);
+               Fill  : constant Natural := (if Dur > 0 and then PR.w > 2 then (PR.w * Pos_S) / Dur else 0);
+            begin
+               if not UI.Is_Empty (PR) then
+                  UI.Draw_Sunken_Box (C, PR, Colors.field, Colors);
+                  if Fill > 2 then
+                     UI.Fill_Rect
+                       (C, (PR.x + 1, PR.y + 1, Natural'Min (Fill, PR.w - 2), UI.Sub_Clamp (PR.h, 2)),
+                        Colors.accent);
+                  end if;
+               end if;
+            end;
+         end if;
+
+         --  Quiet Status Bar (raised keycaps + count; transient notice only after user action)
+         declare
+            Hints : SL.Line;
+            Lead  : constant String :=
+              (if V.Show_Notice and then V.Model.Status_Len > 0
+               then V.Model.Status_Note (1 .. V.Model.Status_Len)
+               else "");
+            Right : constant String :=
+              Trim_Img (V.Model.Sub_Count)
+              & (if V.Model.Sub_Count = 1 then " feed · " else " feeds · ")
+              & Trim_Img (FM.Total_Unread (V.Model)) & " unread";
+         begin
+            SL.Clear (Hints);
+            SL.Add_Hint (Hints, K."+" (K.J), "next");
+            SL.Add_Hint (Hints, K."+" (K.K), "prev");
+            SL.Add_Hint (Hints, K."+" (K.P), "paper");
+            SL.Add_Hint (Hints, K."+" (K.G), "pdf");
+            SL.Add_Hint (Hints, K."+" (K.F5), "refresh");
+            SL.Draw (C, B.Bounds (V.Layout, ID_Status_Bar), Colors, Lead, Hints, Right);
+         end;
+
+         --  Overlay Subscribe Modal OR Contextual Help Dialog / Tooltip
+         if V.Model.Active_Mode = FM.Mode_Subscribe and then not MD.Is_Open (V.Help_Dialog) then
+            Render_Subscribe_Modal (V, C, UI_St, Controls, Bounds, Colors, Extras, Action);
+         end if;
+
+         if MD.Is_Open (V.Help_Dialog) then
+            Ctl.Clear (Controls);
+            MD.Draw (C, V.Help_Dialog, Bounds, Colors, UI_St.pointer.x, UI_St.pointer.y);
+         else
+            TT.Draw (C, V.Tip, V.Tips, Bounds, Colors);
+         end if;
       end;
-
-      Menus.Draw
-        (C, Controls, V.Menu_State, Menu_Def, ID_MENU_BASE, Menu_Rect, Colors,
-         Popup_Width => Menus.Required_Width (Menu_Def));
    end Render;
 
    ---------------------------------------------------------------------------
-   --  Keyboard & Pointer Handling
+   --  Subscribe Modal Submission Helper
+   ---------------------------------------------------------------------------
+   procedure Submit_Subscribe (V : in out View_State; Action : out Host_Action) is
+      Added : Boolean := False;
+      Acc   : Boolean := False;
+      Title : constant String := LE.Content (V.Sub_Title);
+      URL   : constant String := LE.Content (V.Sub_URL);
+   begin
+      Action := Action_None;
+      if Title'Length = 0 or else URL'Length = 0 then
+         Set_Sub_Error (V, "Enter both a feed name and URL");
+         return;
+      end if;
+      FM.Subscribe (V.Model, Title, URL, V.Sub_Is_Podcast, Added);
+      if Added then
+         LE.Initialize (V.Sub_Title, "", Acc);
+         LE.Initialize (V.Sub_URL, "", Acc);
+         pragma Unreferenced (Acc);
+         V.Sub_Is_Podcast := False;
+         V.Sub_Error_Len := 0;
+         V.Model.Active_Mode := FM.Mode_Stream;
+         V.Focus := Focus_None;
+         V.Show_Notice := True;
+         Action := Action_State_Changed;
+      else
+         Set_Sub_Error (V, "Subscription limit reached");
+      end if;
+   end Submit_Subscribe;
+
+   ---------------------------------------------------------------------------
+   --  Keyboard, Text, Pointer, Wheel & Tooltip Handling
    ---------------------------------------------------------------------------
    procedure Handle_Key
      (V       : in out View_State;
@@ -1107,102 +1443,186 @@ package body Feeds_View is
       Handled : out Boolean;
       Action  : out Host_Action)
    is
-      Chg : Boolean := False;
-      K   : constant CuBit.Keys.Key := Key;
+      Chg     : Boolean := False;
+      Tip_Dmg : UI.Rect;
       use type CuBit.Keys.Key;
    begin
       Handled := False;
       Action := Action_None;
+      TT.Dismiss (V.Tip, Tip_Dmg);
+      pragma Unreferenced (Tip_Dmg);
 
-      if Mods (CuBit.Keys.Ctrl) and then not Mods (CuBit.Keys.Alt)
-        and then not Mods (CuBit.Keys.Shift) and then K = CuBit.Keys.Q
-      then
+      if MD.Is_Open (V.Help_Dialog) then
+         declare
+            Ans : MD.Answer;
+         begin
+            MD.Handle_Key (V.Help_Dialog, (Pressed => Key, Modifiers => Mods), Ans);
+            pragma Unreferenced (Ans);
+            Handled := True;
+            return;
+         end;
+      end if;
+
+      if Mods (K.Ctrl) and then not Mods (K.Alt) and then not Mods (K.Shift) and then Key = K.Q then
          Action := Action_Close;
          Handled := True;
          return;
       end if;
 
-      if V.Focus = Focus_None then
-         declare
-            M_Def  : constant Menus.Model := Build_Menu_Model (V);
-            Cmd    : Natural := 0;
-            M_Hand : Boolean := False;
-         begin
-            Menus.Handle_Chord (V.Menu_State, M_Def, (Pressed => K, Modifiers => Mods), Cmd, M_Hand);
-            if M_Hand then
-               case Cmd is
-                  when CMD_SUB        =>
-                     V.Model.Active_Mode :=
-                       (if V.Model.Active_Mode = FM.Mode_Subscribe then FM.Mode_Stream else FM.Mode_Subscribe);
-                     if V.Model.Active_Mode = FM.Mode_Subscribe then V.Focus := Focus_Sub_Title; end if;
-                     Action := Action_State_Changed;
-                  when CMD_EXPORT_PDF => Action := Action_Export_PDF;
-                  when CMD_REFRESH    => FM.Recompute_Scores_And_Sort (V.Model); FM.Rebuild_Visible (V.Model); Action := Action_State_Changed;
-                  when CMD_CLOSE      => Action := Action_Close;
-                  when CMD_BRIEF      => V.Model.Active_Mode := FM.Mode_Stream; FM.Select_Nav (V.Model, FM.Nav_Briefing); Action := Action_State_Changed;
-                  when CMD_NEWSPAPER  => FM.Toggle_Newspaper_Mode (V.Model); Action := Action_State_Changed;
-                  when CMD_ALERTS     => FM.Toggle_VIP_Alerts (V.Model); Action := Action_State_Changed;
-                  when others         => null;
-               end case;
-               Handled := True;
-               return;
-            end if;
-         end;
+      if Mods (K.Ctrl) and then not Mods (K.Alt) and then Key = K.F
+        and then V.Model.Active_Mode /= FM.Mode_Subscribe
+      then
+         V.Focus := Focus_Search;
+         LE.Select_All (V.Search_Edit);
+         Handled := True;
+         return;
       end if;
 
-      if K = CuBit.Keys.Escape then
-         if V.Focus /= Focus_None then
-            V.Focus := Focus_None; Handled := True; return;
-         elsif V.Model.Active_Mode /= FM.Mode_Stream then
-            V.Model.Active_Mode := FM.Mode_Stream; Handled := True; Action := Action_State_Changed; return;
+      if Key = K.Escape then
+         if V.Model.Active_Mode = FM.Mode_Subscribe then
+            V.Model.Active_Mode := FM.Mode_Stream;
+            V.Focus := Focus_None;
+            V.Sub_Error_Len := 0;
+            Handled := True;
+            Action := Action_State_Changed;
+            return;
+         elsif V.Focus /= Focus_None then
+            V.Focus := Focus_None;
+            Handled := True;
+            return;
+         elsif V.Model.Active_Mode = FM.Mode_Newspaper then
+            V.Model.Active_Mode := FM.Mode_Stream;
+            V.Show_Notice := False;
+            Handled := True;
+            Action := Action_State_Changed;
+            return;
+         elsif V.Show_Notice then
+            V.Show_Notice := False;
+            Handled := True;
+            return;
          end if;
       end if;
 
-      if (K = CuBit.Keys.Backspace or else K = CuBit.Keys.Delete) and then V.Focus /= Focus_None then
-         case V.Focus is
-            when Focus_Search =>
-               if K = CuBit.Keys.Backspace then LE.Backspace (V.Search_Edit, Chg);
-               else LE.Delete_Forward (V.Search_Edit, Chg); end if;
-               if Chg then FM.Set_Search (V.Model, LE.Content (V.Search_Edit)); end if;
-            when Focus_Sub_Title =>
-               if K = CuBit.Keys.Backspace then LE.Backspace (V.Sub_Title, Chg);
-               else LE.Delete_Forward (V.Sub_Title, Chg); end if;
-            when Focus_Sub_URL =>
-               if K = CuBit.Keys.Backspace then LE.Backspace (V.Sub_URL, Chg);
-               else LE.Delete_Forward (V.Sub_URL, Chg); end if;
-            when Focus_None =>
-               null;
-         end case;
-         Handled := True;
-         if Chg then Action := Action_State_Changed; end if;
-         return;
+      if V.Model.Active_Mode = FM.Mode_Subscribe then
+         if Key = K.Tab then
+            V.Focus := (if V.Focus = Focus_Sub_Title then Focus_Sub_URL else Focus_Sub_Title);
+            Handled := True;
+            return;
+         elsif Key = K.Enter then
+            Submit_Subscribe (V, Action);
+            Handled := True;
+            return;
+         end if;
       end if;
 
-      if K = CuBit.Keys.Tab and then V.Model.Active_Mode = FM.Mode_Subscribe then
-         V.Focus := (if V.Focus = Focus_Sub_Title then Focus_Sub_URL else Focus_Sub_Title);
-         Handled := True;
-         return;
+      if V.Focus /= Focus_None then
+         if Key = K.Backspace or else Key = K.Delete then
+            case V.Focus is
+               when Focus_Search =>
+                  if Key = K.Backspace then LE.Backspace (V.Search_Edit, Chg);
+                  else LE.Delete_Forward (V.Search_Edit, Chg); end if;
+                  if Chg then FM.Set_Search (V.Model, LE.Content (V.Search_Edit)); end if;
+               when Focus_Sub_Title =>
+                  if Key = K.Backspace then LE.Backspace (V.Sub_Title, Chg);
+                  else LE.Delete_Forward (V.Sub_Title, Chg); end if;
+                  V.Sub_Error_Len := 0;
+               when Focus_Sub_URL =>
+                  if Key = K.Backspace then LE.Backspace (V.Sub_URL, Chg);
+                  else LE.Delete_Forward (V.Sub_URL, Chg); end if;
+                  V.Sub_Error_Len := 0;
+               when Focus_None =>
+                  null;
+            end case;
+            Handled := True;
+            if Chg then Action := Action_State_Changed; end if;
+            return;
+         elsif Key = K.Left or else Key = K.Right then
+            case V.Focus is
+               when Focus_Search =>
+                  LE.Move (V.Search_Edit, (if Key = K.Left then LE.Move_Left else LE.Move_Right),
+                           Extend_Selection => Mods (K.Shift));
+               when Focus_Sub_Title =>
+                  LE.Move (V.Sub_Title, (if Key = K.Left then LE.Move_Left else LE.Move_Right),
+                           Extend_Selection => Mods (K.Shift));
+               when Focus_Sub_URL =>
+                  LE.Move (V.Sub_URL, (if Key = K.Left then LE.Move_Left else LE.Move_Right),
+                           Extend_Selection => Mods (K.Shift));
+               when Focus_None =>
+                  null;
+            end case;
+            Handled := True;
+            return;
+         elsif Key = K.Enter and then V.Focus = Focus_Search then
+            V.Focus := Focus_None;
+            Handled := True;
+            return;
+         end if;
       end if;
 
-      if V.Focus = Focus_None and then not Mods (CuBit.Keys.Ctrl) and then not Mods (CuBit.Keys.Alt) then
-         if K = CuBit.Keys.J then
-            FM.Step_Item (V.Model, 1); Handled := True; Action := Action_State_Changed;
-         elsif K = CuBit.Keys.K then
-            FM.Step_Item (V.Model, -1); Handled := True; Action := Action_State_Changed;
-         elsif K = CuBit.Keys.P then
-            FM.Toggle_Newspaper_Mode (V.Model); Handled := True; Action := Action_State_Changed;
-         elsif K = CuBit.Keys.G then
-            Handled := True; Action := Action_Export_PDF;
-         elsif K = CuBit.Keys.Equals then
-            FM.Vote_Selected (V.Model, CF.Vote_Interesting); Handled := True; Action := Action_State_Changed;
-         elsif K = CuBit.Keys.Minus then
-            FM.Vote_Selected (V.Model, CF.Vote_Less); Handled := True; Action := Action_State_Changed;
-         elsif K = CuBit.Keys.S then
-            FM.Save_Selected_To_Notes (V.Model); Handled := True; Action := Action_State_Changed;
-         elsif K = CuBit.Keys.Space then
-            FM.Toggle_Podcast_Play (V.Model); Handled := True; Action := Action_State_Changed;
-         elsif K = CuBit.Keys.Slash then
-            V.Focus := Focus_Search; Handled := True;
+      if V.Focus = Focus_None and then not Mods (K.Ctrl) and then not Mods (K.Alt) then
+         if Key = K.J or else Key = K.Down then
+            FM.Step_Item (V.Model, 1);
+            V.Reader_Scroll := 0;
+            V.Show_Notice := False;
+            Handled := True;
+            Action := Action_State_Changed;
+         elsif Key = K.K or else Key = K.Up then
+            FM.Step_Item (V.Model, -1);
+            V.Reader_Scroll := 0;
+            V.Show_Notice := False;
+            Handled := True;
+            Action := Action_State_Changed;
+         elsif Key = K.B then
+            V.Model.Active_Mode := FM.Mode_Stream;
+            FM.Select_Nav (V.Model, FM.Nav_Briefing);
+            V.Show_Notice := False;
+            Handled := True;
+            Action := Action_State_Changed;
+         elsif Key = K.P then
+            FM.Toggle_Newspaper_Mode (V.Model);
+            V.Paper_Scroll := 0;
+            V.Show_Notice := True;
+            Handled := True;
+            Action := Action_State_Changed;
+         elsif Key = K.G then
+            V.Show_Notice := True;
+            Handled := True;
+            Action := Action_Export_PDF;
+         elsif Key = K.N then
+            V.Model.Active_Mode := FM.Mode_Subscribe;
+            V.Focus := Focus_Sub_Title;
+            V.Sub_Error_Len := 0;
+            Handled := True;
+            Action := Action_State_Changed;
+         elsif Key = K.F5 then
+            FM.Recompute_Scores_And_Sort (V.Model);
+            FM.Rebuild_Visible (V.Model);
+            V.Show_Notice := True;
+            Handled := True;
+            Action := Action_State_Changed;
+         elsif Key = K.Equals then
+            FM.Vote_Selected (V.Model, CF.Vote_Interesting);
+            V.Show_Notice := True;
+            Handled := True;
+            Action := Action_State_Changed;
+         elsif Key = K.Minus then
+            FM.Vote_Selected (V.Model, CF.Vote_Less);
+            V.Show_Notice := True;
+            Handled := True;
+            Action := Action_State_Changed;
+         elsif Key = K.S then
+            FM.Save_Selected_To_Notes (V.Model);
+            V.Show_Notice := True;
+            Handled := True;
+            Action := Action_State_Changed;
+         elsif Key = K.Space then
+            FM.Toggle_Podcast_Play (V.Model);
+            V.Show_Notice := True;
+            Handled := True;
+            Action := Action_State_Changed;
+         elsif Key = K.Slash then
+            V.Focus := Focus_Search;
+            Handled := True;
          end if;
       end if;
    end Handle_Key;
@@ -1220,8 +1640,10 @@ package body Feeds_View is
             if Chg then FM.Set_Search (V.Model, LE.Content (V.Search_Edit)); end if;
          when Focus_Sub_Title =>
             LE.Insert (V.Sub_Title, [1 => Ch], Chg);
+            if Chg then V.Sub_Error_Len := 0; end if;
          when Focus_Sub_URL =>
             LE.Insert (V.Sub_URL, [1 => Ch], Chg);
+            if Chg then V.Sub_Error_Len := 0; end if;
          when Focus_None =>
             null;
       end case;
@@ -1235,66 +1657,219 @@ package body Feeds_View is
       Act      : Ctl.Pointer_Action;
       X, Y     : Natural;
       Handled  : out Boolean;
-      Host_Act : out Host_Action)
+      Host_Act : out Host_Action;
+      Now_Ms   : Unsigned_64 := 0)
    is
-      pragma Unreferenced (X, Y);
+      Tip_Dmg : UI.Rect;
    begin
       Handled := False;
       Host_Act := Action_None;
 
-      if Menus.Is_Open (V.Menu_State) or else Menus.Is_Menu_Control (ID_MENU_BASE, Hit) then
+      if MD.Is_Open (V.Help_Dialog) then
          declare
-            M_Def  : constant Menus.Model := Build_Menu_Model (V);
-            Cmd    : Natural := 0;
-            M_Hand : Boolean := False;
+            Ans : MD.Answer;
          begin
-            Menus.Handle_Pointer (V.Menu_State, M_Def, Controls, ID_MENU_BASE, Hit, Act, Cmd, M_Hand);
-            if M_Hand then
-               case Cmd is
-                  when CMD_SUB        =>
-                     V.Model.Active_Mode :=
-                       (if V.Model.Active_Mode = FM.Mode_Subscribe then FM.Mode_Stream else FM.Mode_Subscribe);
-                     if V.Model.Active_Mode = FM.Mode_Subscribe then V.Focus := Focus_Sub_Title; end if;
-                     Host_Act := Action_State_Changed;
-                  when CMD_EXPORT_PDF => Host_Act := Action_Export_PDF;
-                  when CMD_REFRESH    => FM.Recompute_Scores_And_Sort (V.Model); FM.Rebuild_Visible (V.Model); Host_Act := Action_State_Changed;
-                  when CMD_CLOSE      => Host_Act := Action_Close;
-                  when CMD_BRIEF      => V.Model.Active_Mode := FM.Mode_Stream; FM.Select_Nav (V.Model, FM.Nav_Briefing); Host_Act := Action_State_Changed;
-                  when CMD_NEWSPAPER  => FM.Toggle_Newspaper_Mode (V.Model); Host_Act := Action_State_Changed;
-                  when CMD_ALERTS     => FM.Toggle_VIP_Alerts (V.Model); Host_Act := Action_State_Changed;
-                  when others         => null;
-               end case;
-               Handled := True;
-               return;
-            end if;
+            MD.Handle_Pointer (V.Help_Dialog, Act, X, Y, Ans);
+            pragma Unreferenced (Ans);
+            Handled := True;
+            return;
          end;
       end if;
 
-      if Act /= Ctl.Pointer_Press then return; end if;
+      if Act = Ctl.Pointer_Move then
+         TT.Pointer_At (V.Tip, V.Tips, Controls, X, Y, Now_Ms, Tip_Dmg);
+         if not UI.Is_Empty (Tip_Dmg) then
+            Handled := True;
+         end if;
+         return;
+      end if;
 
-      if Hit = ID_Search_Field then
-         V.Focus := Focus_Search; Handled := True;
-      elsif Hit = ID_Sub_Title then
-         V.Focus := Focus_Sub_Title; Handled := True;
-      elsif Hit = ID_Sub_URL then
-         V.Focus := Focus_Sub_URL; Handled := True;
-      elsif Hit in ID_Nav_Base .. ID_Nav_Base + 6 then
-         V.Focus := Focus_None;
-         FM.Select_Nav (V.Model, FM.Nav_Filter'Val (Natural (Hit - ID_Nav_Base)));
-         Handled := True;
-         Host_Act := Action_State_Changed;
-      elsif Hit in ID_Item_Base .. ID_Item_Base + Ctl.Control_ID (FM.Max_Items - 1) then
-         declare
-            Pos : constant Positive := Positive (Hit - ID_Item_Base) + 1;
-         begin
-            if Pos <= V.Model.Visible_Count then
+      if Act = Ctl.Pointer_Press then
+         TT.Dismiss (V.Tip, Tip_Dmg);
+         if Hit = ID_Search_Field then
+            V.Focus := Focus_Search;
+            Handled := True;
+         elsif Hit = ID_Sub_Title then
+            V.Focus := Focus_Sub_Title;
+            Handled := True;
+         elsif Hit = ID_Sub_URL then
+            V.Focus := Focus_Sub_URL;
+            Handled := True;
+         else
+            if V.Focus /= Focus_None then
                V.Focus := Focus_None;
-               FM.Select_Item (V.Model, V.Model.Visible_IDs (Pos));
+               Handled := True;
+            end if;
+         end if;
+         return;
+      end if;
+
+      --  Pointer_Release: consume retained button/checkbox/list activations.
+      if Act = Ctl.Pointer_Release and then Ctl.Take_Activated (Controls, Hit) then
+         if Hit = ID_Help_Shield or else Hit = ID_Help_Ranking or else Hit = ID_Help_OPML then
+            V.Activate_Help_ID := Hit;
+            Handled := True;
+         elsif Hit = ID_Btn_Clear_Search then
+            declare
+               Acc : Boolean := False;
+            begin
+               LE.Initialize (V.Search_Edit, "", Acc);
+               pragma Unreferenced (Acc);
+               FM.Set_Search (V.Model, "");
+               V.Focus := Focus_None;
                Handled := True;
                Host_Act := Action_State_Changed;
-            end if;
-         end;
+            end;
+         elsif Hit = ID_Chk_Alerts then
+            FM.Toggle_VIP_Alerts (V.Model);
+            V.Show_Notice := True;
+            Handled := True;
+            Host_Act := Action_State_Changed;
+         elsif Hit = ID_Chk_Sub_Pod then
+            V.Sub_Is_Podcast := not V.Sub_Is_Podcast;
+            Handled := True;
+         elsif Hit = ID_Btn_SubAdd then
+            Submit_Subscribe (V, Host_Act);
+            Handled := True;
+         elsif Hit = ID_Btn_SubCanc then
+            V.Model.Active_Mode := FM.Mode_Stream;
+            V.Focus := Focus_None;
+            V.Sub_Error_Len := 0;
+            Handled := True;
+            Host_Act := Action_State_Changed;
+         elsif Hit = ID_Btn_Interest then
+            FM.Vote_Selected (V.Model, CF.Vote_Interesting);
+            V.Show_Notice := True;
+            Handled := True;
+            Host_Act := Action_State_Changed;
+         elsif Hit = ID_Btn_Less then
+            FM.Vote_Selected (V.Model, CF.Vote_Less);
+            V.Show_Notice := True;
+            Handled := True;
+            Host_Act := Action_State_Changed;
+         elsif Hit = ID_Btn_Pod_Back then
+            FM.Skip_Podcast (V.Model, -15);
+            Handled := True;
+            Host_Act := Action_State_Changed;
+         elsif Hit = ID_Btn_Pod_Play then
+            FM.Toggle_Podcast_Play (V.Model);
+            V.Show_Notice := True;
+            Handled := True;
+            Host_Act := Action_State_Changed;
+         elsif Hit = ID_Btn_Pod_Fwd then
+            FM.Skip_Podcast (V.Model, 30);
+            Handled := True;
+            Host_Act := Action_State_Changed;
+         elsif Hit = ID_Btn_Pod_Speed then
+            FM.Cycle_Podcast_Speed (V.Model);
+            V.Show_Notice := True;
+            Handled := True;
+            Host_Act := Action_State_Changed;
+         elsif Hit in ID_Nav_Base .. ID_Nav_Base + 6 then
+            V.Focus := Focus_None;
+            V.Stream_Scroll := 0;
+            V.Reader_Scroll := 0;
+            V.Show_Notice := False;
+            FM.Select_Nav (V.Model, FM.Nav_Filter'Val (Natural (Hit - ID_Nav_Base)));
+            Handled := True;
+            Host_Act := Action_State_Changed;
+         elsif Hit in ID_Item_Base .. ID_Item_Base + Ctl.Control_ID (FM.Max_Items - 1) then
+            declare
+               Pos : constant Positive := Positive (Hit - ID_Item_Base) + 1;
+            begin
+               if Pos <= V.Model.Visible_Count then
+                  V.Focus := Focus_None;
+                  V.Reader_Scroll := 0;
+                  V.Show_Notice := False;
+                  FM.Select_Item (V.Model, V.Model.Visible_IDs (Pos));
+                  Handled := True;
+                  Host_Act := Action_State_Changed;
+               end if;
+            end;
+         elsif Hit in ID_Sug_Base .. ID_Sug_Base + Ctl.Control_ID (FM.Suggested_Feed_Count - 1) then
+            declare
+               S_Idx : constant FM.Suggested_Feed_Index :=
+                 FM.Suggested_Feed_Index (Natural (Hit - ID_Sug_Base) + 1);
+               Added : Boolean := False;
+            begin
+               FM.Subscribe_Suggested (V.Model, S_Idx, Added);
+               if Added then
+                  V.Show_Notice := True;
+                  Handled := True;
+                  Host_Act := Action_State_Changed;
+               end if;
+            end;
+         end if;
       end if;
    end Handle_Pointer;
+
+   procedure Handle_Wheel
+     (V       : in out View_State;
+      X, Y    : Natural;
+      Delta_Y : Integer;
+      Handled : out Boolean)
+   is
+      Target : constant B.Widget_Id := B.Scroll_Target (V.Layout, X, Y);
+      Step   : constant Natural := 48;
+
+      procedure Adjust (Scroll : in out Natural; Max_S : Natural) is
+         Old : constant Natural := Scroll;
+      begin
+         if Delta_Y > 0 then
+            Scroll := (if Scroll > Step then Scroll - Step else 0);
+         elsif Delta_Y < 0 then
+            Scroll := Natural'Min (Max_S, Scroll + Step);
+         end if;
+         Handled := Scroll /= Old;
+      end Adjust;
+
+      procedure Adjust_Box (Id : B.Widget_Id; Scroll : in out Natural) is
+         VP, SB : UI.Rect;
+         CH, Max_S, Clamped : Natural;
+         Needs : Boolean;
+      begin
+         B.Scroll_Info (V.Layout, Id, VP, SB, CH, Max_S, Clamped, Needs);
+         pragma Unreferenced (VP, SB, CH, Clamped);
+         if Needs then
+            Adjust (Scroll, Max_S);
+         end if;
+      end Adjust_Box;
+   begin
+      Handled := False;
+      if V.Model.Active_Mode = FM.Mode_Subscribe or else MD.Is_Open (V.Help_Dialog) then
+         return;
+      end if;
+      if Target = ID_Sidebar_Pane then
+         Adjust (V.Sidebar_Scroll, V.Sidebar_Max_Scr);
+      elsif Target = ID_Stream_List then
+         Adjust (V.Stream_Scroll, V.Stream_Max_Scr);
+      elsif Target = ID_Scroll_Reader then
+         Adjust_Box (ID_Scroll_Reader, V.Reader_Scroll);
+      elsif Target = ID_Scroll_Paper then
+         Adjust_Box (ID_Scroll_Paper, V.Paper_Scroll);
+      elsif Target = ID_Scroll_Empty then
+         Adjust_Box (ID_Scroll_Empty, V.Empty_Scroll);
+      end if;
+   end Handle_Wheel;
+
+   function Next_Tooltip_Deadline (V : View_State) return Unsigned_64 is
+     (TT.Next_Deadline (V.Tip));
+
+   procedure Tick_Tooltip
+     (V      : in out View_State;
+      Now_Ms : Unsigned_64;
+      Damage : out UI.Rect)
+   is
+   begin
+      TT.Tick (V.Tip, V.Tips, Now_Ms, Damage);
+   end Tick_Tooltip;
+
+   procedure Dismiss_Tooltip
+     (V      : in out View_State;
+      Damage : out UI.Rect)
+   is
+   begin
+      TT.Dismiss (V.Tip, Damage);
+   end Dismiss_Tooltip;
 
 end Feeds_View;

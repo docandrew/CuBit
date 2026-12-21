@@ -8,6 +8,7 @@ with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Notifications;
 with CuBit.Handles.Startup;
+with CuBit.Introductions;
 with CuBit.Kernel_ABI;
 with CuBit.Memory_Loans;
 with CuBit.Messages;
@@ -17,7 +18,7 @@ with CuBit.Startup_Tables;
 with Desktop_Endpoints;
 with Desktop_Status_Machines;
 
-package body Desktop_Network_Refresh is
+package body Desktop_Network_Refresh with SPARK_Mode => On is
    use Interfaces;
    use CuBit.Messages;
    package AW   renames Desktop_Async_Worker;
@@ -38,7 +39,10 @@ package body Desktop_Network_Refresh is
 
    type Wifi_Words is array (WR.Word_Index) of Unsigned_32 with Volatile_Components;
 
-   function Request (Label : Unsigned_32; Length : Natural; W0, W1, W2, W3 : Unsigned_64 := 0)
+   subtype Request_Word_Count is Natural range 0 .. 4;
+
+   function Request (Label : Unsigned_32; Length : Request_Word_Count;
+                     W0, W1, W2, W3 : Unsigned_64 := 0)
      return Message is
      ((tag => (label => Label, length => Unsigned_8 (Length), protocol => 0, ipc => <>, reserved => 0),
        authorityTag => 0, words => [W0, W1, W2, W3], senderDomain => <>));
@@ -83,12 +87,127 @@ package body Desktop_Network_Refresh is
    Net_Cmd_Req  : Pending_Net_Cmd;
    Net_Done     : Net_Result;
 
-   function Wifi_Endpoint return CuBit.Handles.Endpoint is (Desktop_Endpoints.Wifi_Service);
-   function Net_Endpoint return CuBit.Handles.Endpoint is (Desktop_Endpoints.Net_Manager);
-   function Wifi_Granted return Boolean is (CuBit.Handles.Valid (Wifi_Endpoint));
+   function Initial_Wifi_Endpoint return CuBit.Handles.Endpoint;
+   function Initial_Wifi_Endpoint return CuBit.Handles.Endpoint
+   with SPARK_Mode => Off
+   is
+   begin
+      return Desktop_Endpoints.Wifi_Service;
+   end Initial_Wifi_Endpoint;
+
+   function Net_Endpoint return CuBit.Handles.Endpoint;
+   function Net_Endpoint return CuBit.Handles.Endpoint
+   with SPARK_Mode => Off
+   is
+   begin
+      return Desktop_Endpoints.Net_Manager;
+   end Net_Endpoint;
+
+   Wifi_Handle       : CuBit.Handles.Endpoint := Initial_Wifi_Endpoint;
+   Wifi_Handle_Owned : Boolean := False;
+
+   --  Locked accessors: GNATprove enforces AW.Lock_Held at every call site.
+   function Wifi_Endpoint_Locked return CuBit.Handles.Endpoint is (Wifi_Handle)
+   with Pre => AW.Lock_Held;
+   function Wifi_Granted_Locked return Boolean is (CuBit.Handles.Valid (Wifi_Handle))
+   with Pre => AW.Lock_Held;
+
+   --  Unlocked accessors: GNATprove forbids calling these while AW.Lock_Held.
+   procedure Get_Wifi_Endpoint (EP : out CuBit.Handles.Endpoint)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held;
+
+   procedure Get_Wifi_Endpoint (EP : out CuBit.Handles.Endpoint) is
+   begin
+      AW.Lock;
+      EP := Wifi_Handle;
+      AW.Unlock;
+   end Get_Wifi_Endpoint;
+
+   function Wifi_Granted return Boolean
+   with SPARK_Mode => Off
+   is
+      EP : CuBit.Handles.Endpoint;
+   begin
+      Get_Wifi_Endpoint (EP);
+      return CuBit.Handles.Valid (EP);
+   end Wifi_Granted;
+
+   function Net_Granted_Locked return Boolean is (CuBit.Handles.Valid (Net_Endpoint))
+   with Pre => AW.Lock_Held;
+
    function Net_Granted return Boolean is (CuBit.Handles.Valid (Net_Endpoint));
 
-   function Has_Ready return Boolean is
+   procedure Refresh_Wifi_Handle_IPC
+     (Refreshed : out Boolean;
+      New_Ep    : out CuBit.Handles.Endpoint)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held,
+        Always_Terminates;
+
+   procedure Refresh_Wifi_Handle_IPC
+     (Refreshed : out Boolean;
+      New_Ep    : out CuBit.Handles.Endpoint)
+   with SPARK_Mode => Off
+   is
+      Ref : constant CuBit.Introductions.Result :=
+        CuBit.Introductions.Refresh_Wifi (Timeout_Ms => 500);
+      use type CuBit.Introductions.Outcome;
+   begin
+      Refreshed := False;
+      New_Ep := CuBit.Handles.No_Endpoint;
+      if Ref.Kind = CuBit.Introductions.Introduced then
+         Refreshed := True;
+         New_Ep := Ref.Value;
+      end if;
+   end Refresh_Wifi_Handle_IPC;
+
+   procedure Close_Endpoint_IPC (EP : CuBit.Handles.Endpoint)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held,
+        Always_Terminates;
+
+   procedure Close_Endpoint_IPC (EP : CuBit.Handles.Endpoint)
+   with SPARK_Mode => Off
+   is
+      Ignore_Cl : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_Cl);
+   begin
+      Ignore_Cl := HIPC.Close (EP);
+   end Close_Endpoint_IPC;
+
+   procedure Try_Refresh_Wifi_Endpoint (Refreshed : out Boolean)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held;
+
+   procedure Try_Refresh_Wifi_Endpoint (Refreshed : out Boolean) is
+      New_Ep     : CuBit.Handles.Endpoint;
+      Old_Handle : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
+      Close_Old  : Boolean := False;
+   begin
+      Refresh_Wifi_Handle_IPC (Refreshed, New_Ep);
+      if not Refreshed then
+         return;
+      end if;
+      AW.Lock;
+      if Wifi_Handle_Owned and then CuBit.Handles.Valid (Wifi_Handle) then
+         Old_Handle := Wifi_Handle;
+         Close_Old := True;
+      end if;
+      Wifi_Handle := New_Ep;
+      Wifi_Handle_Owned := True;
+      Wifi_Watch.Seen := 0;
+      Wifi_Watch.Armed := False;
+      Wifi_Watch.Retry_At := 0;
+      AW.Unlock;
+      if Close_Old then
+         Close_Endpoint_IPC (Old_Handle);
+      end if;
+   end Try_Refresh_Wifi_Endpoint;
+
+   function Has_Ready return Boolean
+   with SPARK_Mode => Off
+   is
       Result : Boolean;
    begin
       AW.Lock;
@@ -100,10 +219,21 @@ package body Desktop_Network_Refresh is
       return Result;
    end Has_Ready;
 
-   function Read_Wifi_Loan
+   procedure Read_Wifi_Loan
      (Buf      : CuBit.Memory_Loans.Buffer;
       Item_Out : out WR.Report;
-      New_Seen : out Unsigned_32) return Boolean
+      New_Seen : out Unsigned_32;
+      Valid    : out Boolean)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held,
+        Always_Terminates;
+
+   procedure Read_Wifi_Loan
+     (Buf      : CuBit.Memory_Loans.Buffer;
+      Item_Out : out WR.Report;
+      New_Seen : out Unsigned_32;
+      Valid    : out Boolean)
+   with SPARK_Mode => Off
    is
       Words : Wifi_Words with Import, Address => Buf.Base;
       Copy  : WR.Words;
@@ -121,14 +251,25 @@ package body Desktop_Network_Refresh is
             Item_Out := (others => <>);
             New_Seen := 0;
          end if;
-         return D.Valid;
+         Valid := D.Valid;
       end;
    end Read_Wifi_Loan;
 
-   function Read_Net_Loan
+   procedure Read_Net_Loan
      (Buf      : CuBit.Memory_Loans.Buffer;
       Item_Out : out NMR.Report;
-      New_Seen : out Unsigned_32) return Boolean
+      New_Seen : out Unsigned_32;
+      Valid    : out Boolean)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held,
+        Always_Terminates;
+
+   procedure Read_Net_Loan
+     (Buf      : CuBit.Memory_Loans.Buffer;
+      Item_Out : out NMR.Report;
+      New_Seen : out Unsigned_32;
+      Valid    : out Boolean)
+   with SPARK_Mode => Off
    is
       Words : NMR.Words with Import, Volatile, Address => Buf.Base;
       Copy  : constant NMR.Words := Words;
@@ -141,17 +282,32 @@ package body Desktop_Network_Refresh is
          Item_Out := (others => <>);
          New_Seen := 0;
       end if;
-      return D.Valid;
+      Valid := D.Valid;
    end Read_Net_Loan;
 
-   procedure Run_Poll_Watch
-     (Is_Wifi     : Boolean;
-      Service     : CuBit.Handles.Endpoint;
-      Label       : Unsigned_32;
-      Notif       : N.Waitable;
-      Buf         : in out CuBit.Memory_Loans.Buffer;
-      Seen_In     : Unsigned_32;
-      Notify_Main : out Boolean)
+   type Watch_IPC_Outcome is (Loan_Failed, Waker_Failed, Call_Failed, Reply_Err_Status, Unchanged, Updated);
+
+   procedure Call_Watch_IPC
+     (Service    : CuBit.Handles.Endpoint;
+      Label      : Unsigned_32;
+      Notif      : N.Waitable;
+      Buf        : in out CuBit.Memory_Loans.Buffer;
+      Local_Seen : in out Unsigned_32;
+      Outcome    : out Watch_IPC_Outcome;
+      Now_Ms     : out Unsigned_64)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held,
+        Always_Terminates;
+
+   procedure Call_Watch_IPC
+     (Service    : CuBit.Handles.Endpoint;
+      Label      : Unsigned_32;
+      Notif      : N.Waitable;
+      Buf        : in out CuBit.Memory_Loans.Buffer;
+      Local_Seen : in out Unsigned_32;
+      Outcome    : out Watch_IPC_Outcome;
+      Now_Ms     : out Unsigned_64)
+   with SPARK_Mode => Off
    is
       Waker        : N.Waker := N.No_Waker;
       Msg          : Message;
@@ -159,17 +315,91 @@ package body Desktop_Network_Refresh is
       Created      : Boolean;
       Ignore_Close : Boolean;
       pragma Unreferenced (Ignore_Close);
-      Local_Seen   : Unsigned_32 := Seen_In;
-      Now_Ms       : Unsigned_64;
+   begin
+      Outcome := Call_Failed;
+      begin
+         if not CuBit.Memory_Loans.Ready (Buf) then
+            CuBit.Memory_Loans.Create_Mapped (1, Buf, Created);
+            if not Created then
+               Now_Ms := CuBit.Monotonic.Milliseconds;
+               Outcome := Loan_Failed;
+               return;
+            end if;
+            Local_Seen := 0;
+         end if;
+         if not N.Valid (Notif)
+           or else N.Mint_Waker (Notif, 1, Grant => False, Result => Waker) /= N.ABI.Ok
+         then
+            Now_Ms := CuBit.Monotonic.Milliseconds;
+            Outcome := Waker_Failed;
+            return;
+         end if;
+         Msg := Request (Label, 2, 0, Unsigned_64 (Local_Seen));
+         Res := HIPC.Call_With
+           (Service, Msg, Deadline_After (1_000),
+            [1 => HIPC.Moved (Waker), 2 => CuBit.Memory_Loans.Lend (Buf, Writable => True)], 0);
+         if not Res.Sent_Taken then
+            Ignore_Close := N.Close (Waker);
+         end if;
+         Now_Ms := CuBit.Monotonic.Milliseconds;
+         if not Res.Answered then
+            Outcome := Call_Failed;
+         elsif Res.Tag.label /= Reply_OK then
+            Outcome := Reply_Err_Status;
+         elsif Msg.words (0) /= Unsigned_64 (Local_Seen) then
+            Outcome := Updated;
+         else
+            Outcome := Unchanged;
+         end if;
+      exception
+         when E : others =>
+            Now_Ms := CuBit.Monotonic.Milliseconds;
+            Outcome := Call_Failed;
+            begin
+               debugPrint
+                 ("desktop: network watch step exception: " &
+                  Ada.Exceptions.Exception_Information (E) & ASCII.LF);
+            exception
+               when others =>
+                  null;
+            end;
+      end;
+   end Call_Watch_IPC;
+
+   procedure Run_Poll_Watch
+     (Is_Wifi     : Boolean;
+      Service     : CuBit.Handles.Endpoint;
+      Label       : Unsigned_32;
+      Notif       : N.Waitable;
+      Buf_In      : CuBit.Memory_Loans.Buffer;
+      Seen_In     : Unsigned_32;
+      Notify_Main : out Boolean)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held;
+
+   procedure Run_Poll_Watch
+     (Is_Wifi     : Boolean;
+      Service     : CuBit.Handles.Endpoint;
+      Label       : Unsigned_32;
+      Notif       : N.Waitable;
+      Buf_In      : CuBit.Memory_Loans.Buffer;
+      Seen_In     : Unsigned_32;
+      Notify_Main : out Boolean)
+   is
+      Buf        : CuBit.Memory_Loans.Buffer := Buf_In;
+      Local_Seen : Unsigned_32 := Seen_In;
+      Outcome    : Watch_IPC_Outcome;
+      Now_Ms     : Unsigned_64;
    begin
       Notify_Main := False;
       if not CuBit.Handles.Valid (Service) then
          return;
       end if;
-      if not CuBit.Memory_Loans.Ready (Buf) then
-         CuBit.Memory_Loans.Create_Mapped (1, Buf, Created);
-         if not Created then
-            Now_Ms := CuBit.Monotonic.Milliseconds;
+
+      Call_Watch_IPC (Service, Label, Notif, Buf, Local_Seen, Outcome, Now_Ms);
+
+      case Outcome is
+         when Loan_Failed =>
             AW.Lock;
             if Is_Wifi then
                Wifi_Watch.Retry_At := Now_Ms + SM.Retry_Ms;
@@ -177,121 +407,121 @@ package body Desktop_Network_Refresh is
                Net_Watch.Retry_At := Now_Ms + SM.Retry_Ms;
             end if;
             AW.Unlock;
-            return;
-         end if;
-         Local_Seen := 0;
-      end if;
-      if not N.Valid (Notif)
-        or else N.Mint_Waker (Notif, 1, Grant => False, Result => Waker) /= N.ABI.Ok
-      then
-         Now_Ms := CuBit.Monotonic.Milliseconds;
-         AW.Lock;
-         if Is_Wifi then
-            Wifi_Watch.Buf := Buf;
-            Wifi_Watch.Seen := Local_Seen;
-            Wifi_Watch.Retry_At := Now_Ms + SM.Retry_Ms;
-         else
-            Net_Watch.Buf := Buf;
-            Net_Watch.Seen := Local_Seen;
-            Net_Watch.Retry_At := Now_Ms + SM.Retry_Ms;
-         end if;
-         AW.Unlock;
-         return;
-      end if;
 
-      Msg := Request (Label, 2, 0, Unsigned_64 (Local_Seen));
-      Res := HIPC.Call_With
-        (Service, Msg, Deadline_After (1_000),
-         [1 => HIPC.Moved (Waker), 2 => CuBit.Memory_Loans.Lend (Buf, Writable => True)], 0);
-      if not Res.Sent_Taken then
-         Ignore_Close := N.Close (Waker);
-      end if;
-
-      Now_Ms := CuBit.Monotonic.Milliseconds;
-      if not Res.Answered or else Res.Tag.label /= Reply_OK then
-         AW.Lock;
-         if Is_Wifi then
-            Wifi_Watch.Buf := Buf;
-            Wifi_Watch.Seen := Local_Seen;
-            if Wifi_Watch.Shown then
-               Wifi_Watch.Shown := False;
-               Wifi_Watch.Fresh := True;
-               Notify_Main := True;
-            end if;
-            Wifi_Watch.Retry_At := Now_Ms + SM.Retry_Ms;
-         else
-            Net_Watch.Buf := Buf;
-            Net_Watch.Seen := Local_Seen;
-            if Net_Watch.Shown then
-               Net_Watch.Shown := False;
-               Net_Watch.Fresh := True;
-               Notify_Main := True;
-            end if;
-            Net_Watch.Retry_At := Now_Ms + SM.Retry_Ms;
-         end if;
-         AW.Set_Ready_Locked (AW.Job_Network_Watch, Wifi_Watch.Fresh or else Net_Watch.Fresh);
-         AW.Unlock;
-         return;
-      end if;
-
-      if Msg.words (0) /= Unsigned_64 (Local_Seen) then
-         if Is_Wifi then
-            declare
-               New_Val  : WR.Report;
-               New_Seen : Unsigned_32;
-               Valid    : constant Boolean := Read_Wifi_Loan (Buf, New_Val, New_Seen);
-            begin
-               AW.Lock;
+         when Waker_Failed =>
+            AW.Lock;
+            if Is_Wifi then
                Wifi_Watch.Buf := Buf;
+               Wifi_Watch.Seen := Local_Seen;
+               Wifi_Watch.Retry_At := Now_Ms + SM.Retry_Ms;
+            else
+               Net_Watch.Buf := Buf;
+               Net_Watch.Seen := Local_Seen;
+               Net_Watch.Retry_At := Now_Ms + SM.Retry_Ms;
+            end if;
+            AW.Unlock;
+
+         when Call_Failed | Reply_Err_Status =>
+            declare
+               Refreshed : Boolean := False;
+            begin
+               if Is_Wifi and then Outcome = Call_Failed then
+                  Try_Refresh_Wifi_Endpoint (Refreshed);
+               end if;
+               AW.Lock;
+               if Is_Wifi then
+                  Wifi_Watch.Buf := Buf;
+                  if Refreshed then
+                     Wifi_Watch.Seen := 0;
+                     Wifi_Watch.Retry_At := Now_Ms + 50;
+                  else
+                     Wifi_Watch.Seen := Local_Seen;
+                     if Wifi_Watch.Shown then
+                        Wifi_Watch.Shown := False;
+                        Wifi_Watch.Fresh := True;
+                        Notify_Main := True;
+                     end if;
+                     Wifi_Watch.Retry_At := Now_Ms + SM.Retry_Ms;
+                  end if;
+               else
+                  Net_Watch.Buf := Buf;
+                  Net_Watch.Seen := Local_Seen;
+                  if Net_Watch.Shown then
+                     Net_Watch.Shown := False;
+                     Net_Watch.Fresh := True;
+                     Notify_Main := True;
+                  end if;
+                  Net_Watch.Retry_At := Now_Ms + SM.Retry_Ms;
+               end if;
+               AW.Set_Ready_Locked (AW.Job_Network_Watch, Wifi_Watch.Fresh or else Net_Watch.Fresh);
+               AW.Unlock;
+            end;
+
+         when Updated =>
+            if Is_Wifi then
+               declare
+                  New_Val  : WR.Report;
+                  New_Seen : Unsigned_32;
+                  Valid    : Boolean;
+               begin
+                  Read_Wifi_Loan (Buf, New_Val, New_Seen, Valid);
+                  AW.Lock;
+                  Wifi_Watch.Buf := Buf;
+                  Wifi_Watch.Armed := True;
+                  Wifi_Watch.Retry_At := 0;
+                  if Valid then
+                     Wifi_Value := New_Val;
+                     Wifi_Watch.Seen := New_Seen;
+                     Wifi_Watch.Shown := True;
+                     Wifi_Watch.Fresh := True;
+                     Notify_Main := True;
+                  end if;
+                  AW.Set_Ready_Locked (AW.Job_Network_Watch, Wifi_Watch.Fresh or else Net_Watch.Fresh);
+                  AW.Unlock;
+               end;
+            else
+               declare
+                  New_Val  : NMR.Report;
+                  New_Seen : Unsigned_32;
+                  Valid    : Boolean;
+               begin
+                  Read_Net_Loan (Buf, New_Val, New_Seen, Valid);
+                  AW.Lock;
+                  Net_Watch.Buf := Buf;
+                  Net_Watch.Armed := True;
+                  Net_Watch.Retry_At := 0;
+                  if Valid then
+                     Net_Value := New_Val;
+                     Net_Watch.Seen := New_Seen;
+                     Net_Watch.Shown := True;
+                     Net_Watch.Fresh := True;
+                     Notify_Main := True;
+                  end if;
+                  AW.Set_Ready_Locked (AW.Job_Network_Watch, Wifi_Watch.Fresh or else Net_Watch.Fresh);
+                  AW.Unlock;
+               end;
+            end if;
+
+         when Unchanged =>
+            AW.Lock;
+            if Is_Wifi then
+               Wifi_Watch.Buf := Buf;
+               Wifi_Watch.Seen := Local_Seen;
                Wifi_Watch.Armed := True;
                Wifi_Watch.Retry_At := 0;
-               if Valid then
-                  Wifi_Value := New_Val;
-                  Wifi_Watch.Seen := New_Seen;
-                  Wifi_Watch.Shown := True;
-                  Wifi_Watch.Fresh := True;
-                  Notify_Main := True;
-               end if;
-               AW.Set_Ready_Locked (AW.Job_Network_Watch, Wifi_Watch.Fresh or else Net_Watch.Fresh);
-               AW.Unlock;
-            end;
-         else
-            declare
-               New_Val  : NMR.Report;
-               New_Seen : Unsigned_32;
-               Valid    : constant Boolean := Read_Net_Loan (Buf, New_Val, New_Seen);
-            begin
-               AW.Lock;
+            else
                Net_Watch.Buf := Buf;
+               Net_Watch.Seen := Local_Seen;
                Net_Watch.Armed := True;
                Net_Watch.Retry_At := 0;
-               if Valid then
-                  Net_Value := New_Val;
-                  Net_Watch.Seen := New_Seen;
-                  Net_Watch.Shown := True;
-                  Net_Watch.Fresh := True;
-                  Notify_Main := True;
-               end if;
-               AW.Set_Ready_Locked (AW.Job_Network_Watch, Wifi_Watch.Fresh or else Net_Watch.Fresh);
-               AW.Unlock;
-            end;
-         end if;
-      else
-         AW.Lock;
-         if Is_Wifi then
-            Wifi_Watch.Buf := Buf;
-            Wifi_Watch.Seen := Local_Seen;
-            Wifi_Watch.Armed := True;
-            Wifi_Watch.Retry_At := 0;
-         else
-            Net_Watch.Buf := Buf;
-            Net_Watch.Seen := Local_Seen;
-            Net_Watch.Armed := True;
-            Net_Watch.Retry_At := 0;
-         end if;
-         AW.Unlock;
-      end if;
+            end if;
+            AW.Unlock;
+      end case;
    end Run_Poll_Watch;
+
+   procedure Step_Network_Watch (More_Work : out Boolean; Notify_Main : out Boolean)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held;
 
    procedure Step_Network_Watch (More_Work : out Boolean; Notify_Main : out Boolean) is
       Do_Wifi : Boolean := False;
@@ -299,6 +529,7 @@ package body Desktop_Network_Refresh is
       W_Notif : N.Waitable := N.No_Waitable;
       W_Buf   : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       W_Seen  : Unsigned_32 := 0;
+      EP      : CuBit.Handles.Endpoint;
    begin
       More_Work := False;
       Notify_Main := False;
@@ -320,46 +551,33 @@ package body Desktop_Network_Refresh is
       end if;
       AW.Unlock;
 
-      begin
-         if Do_Wifi then
-            Run_Poll_Watch (True, Wifi_Endpoint, C.Label (C.Watch), W_Notif, W_Buf, W_Seen, Notify_Main);
-         elsif Do_Net then
-            Run_Poll_Watch (False, Net_Endpoint, NMC.Label (NMC.Watch), W_Notif, W_Buf, W_Seen, Notify_Main);
-         end if;
-      exception
-         when E : others =>
-            begin
-               debugPrint
-                 ("desktop: network watch step exception: " &
-                  Ada.Exceptions.Exception_Information (E) & ASCII.LF);
-            exception
-               when others =>
-                  null;
-            end;
-      end;
+      if Do_Wifi then
+         Get_Wifi_Endpoint (EP);
+         Run_Poll_Watch (True, EP, C.Label (C.Watch), W_Notif, W_Buf, W_Seen, Notify_Main);
+      elsif Do_Net then
+         Run_Poll_Watch (False, Net_Endpoint, NMC.Label (NMC.Watch), W_Notif, W_Buf, W_Seen, Notify_Main);
+      end if;
    end Step_Network_Watch;
 
-   procedure Step_Wifi_Cmd (More_Work : out Boolean; Notify_Main : out Boolean) is
-      Cmd     : Pending_Wifi_Cmd;
-      Res_Val : Wifi_Result;
-      Msg     : Message;
-      Tag     : MessageTag;
+   procedure Execute_Wifi_Cmd_IPC
+     (Cmd     : in out Pending_Wifi_Cmd;
+      Service : CuBit.Handles.Endpoint;
+      Res_Val : out Wifi_Result)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held,
+        Always_Terminates;
+
+   procedure Execute_Wifi_Cmd_IPC
+     (Cmd     : in out Pending_Wifi_Cmd;
+      Service : CuBit.Handles.Endpoint;
+      Res_Val : out Wifi_Result)
+   with SPARK_Mode => Off
+   is
+      Msg           : Message;
+      Tag           : MessageTag;
       Delivered, OK : Boolean;
+      Valid_EP      : constant Boolean := CuBit.Handles.Valid (Service);
    begin
-      More_Work := False;
-      Notify_Main := False;
-
-      AW.Lock;
-      if Wifi_Cmd_Req.Kind = None then
-         AW.Unlock;
-         return;
-      end if;
-      Cmd := Wifi_Cmd_Req;
-      Wifi_Cmd_Req.Pass_Buf := [others => ASCII.NUL];
-      Wifi_Cmd_Req.Kind := None;
-      Wifi_Cmd_Req.Pass_Len := 0;
-      AW.Unlock;
-
       Res_Val := (Done => Cmd.Kind, Delivered => False, OK => False, Why_Not => C.Malformed);
       begin
          case Cmd.Kind is
@@ -371,7 +589,7 @@ package body Desktop_Network_Refresh is
                   Buf  : CuBit.Memory_Loans.Buffer;
                   Lent : Boolean := False;
                begin
-                  if Wifi_Granted and then Len in C.Passphrase_Length and then C.Normal (Cmd.Name) then
+                  if Valid_EP and then Len in C.Passphrase_Length and then C.Normal (Cmd.Name) then
                      CuBit.Memory_Loans.Create_Mapped (1, Buf, Lent);
                      if Lent then
                         declare
@@ -387,7 +605,7 @@ package body Desktop_Network_Refresh is
                            Msg := Request (C.Label (C.Set_Passphrase), 3, 0, 0,
                                            C.Lengths_Word (Cmd.Name.Length, Len));
                            Tag := CuBit.Memory_Loans.Call_Lending
-                             (Wifi_Endpoint, Msg, Buf, Writable => False,
+                             (Service, Msg, Buf, Writable => False,
                               Deadline => Deadline_After (2_000));
                            Text := [others => ASCII.NUL];
                            pragma Inspection_Point (Text);
@@ -407,14 +625,14 @@ package body Desktop_Network_Refresh is
                   Cmd.Pass_Len := 0;
                end;
             when Join | Forget =>
-               if Wifi_Granted and then C.Normal (Cmd.Name) then
+               if Valid_EP and then C.Normal (Cmd.Name) then
                   declare
                      W   : constant C.Words4 := C.Encode (Cmd.Name);
                      Lbl : constant Unsigned_32 :=
                        (if Cmd.Kind = Join then C.Label (C.Join) else C.Label (C.Forget));
                   begin
                      Msg := Request (Lbl, C.SSID_Words, W (0), W (1), W (2), W (3));
-                     Tag := capCall (Wifi_Endpoint, Msg, Deadline_After (2_000));
+                     Tag := capCall (Service, Msg, Deadline_After (2_000));
                      Delivered := Tag /= NULL_TAG;
                      OK := Delivered and then Tag.label = Reply_OK;
                      Res_Val :=
@@ -426,9 +644,9 @@ package body Desktop_Network_Refresh is
                   end;
                end if;
             when Refresh =>
-               if Wifi_Granted then
+               if Valid_EP then
                   Msg := Request (C.Label (C.Refresh), 0);
-                  Tag := capCall (Wifi_Endpoint, Msg, Deadline_After (2_000));
+                  Tag := capCall (Service, Msg, Deadline_After (2_000));
                   Delivered := Tag /= NULL_TAG;
                   OK := Delivered and then Tag.label = Reply_OK;
                   Res_Val :=
@@ -451,6 +669,39 @@ package body Desktop_Network_Refresh is
                   null;
             end;
       end;
+   end Execute_Wifi_Cmd_IPC;
+
+   procedure Step_Wifi_Cmd (More_Work : out Boolean; Notify_Main : out Boolean)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held;
+
+   procedure Step_Wifi_Cmd (More_Work : out Boolean; Notify_Main : out Boolean) is
+      Cmd       : Pending_Wifi_Cmd;
+      Service   : CuBit.Handles.Endpoint;
+      Res_Val   : Wifi_Result;
+      Refreshed : Boolean;
+   begin
+      More_Work := False;
+      Notify_Main := False;
+
+      AW.Lock;
+      if Wifi_Cmd_Req.Kind = None then
+         AW.Unlock;
+         return;
+      end if;
+      Cmd := Wifi_Cmd_Req;
+      Wifi_Cmd_Req.Pass_Buf := [others => ASCII.NUL];
+      Wifi_Cmd_Req.Kind := None;
+      Wifi_Cmd_Req.Pass_Len := 0;
+      Service := Wifi_Endpoint_Locked;
+      AW.Unlock;
+
+      Execute_Wifi_Cmd_IPC (Cmd, Service, Res_Val);
+
+      if Cmd.Kind /= None and then not Res_Val.Delivered then
+         Try_Refresh_Wifi_Endpoint (Refreshed);
+         pragma Unreferenced (Refreshed);
+      end if;
 
       AW.Lock;
       Wifi_Done := Res_Val;
@@ -460,26 +711,27 @@ package body Desktop_Network_Refresh is
       Notify_Main := True;
    end Step_Wifi_Cmd;
 
-   procedure Step_Net_Apply_Cmd (More_Work : out Boolean; Notify_Main : out Boolean) is
-      Cmd           : Pending_Net_Cmd;
-      Buf           : CuBit.Memory_Loans.Buffer;
-      Lent          : Boolean := False;
-      Msg           : Message;
-      Tag           : MessageTag;
-      Delivered, OK : Boolean := False;
+   procedure Execute_Net_Apply_IPC
+     (Cmd       : Pending_Net_Cmd;
+      Delivered : out Boolean;
+      OK        : out Boolean)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held,
+        Always_Terminates;
+
+   procedure Execute_Net_Apply_IPC
+     (Cmd       : Pending_Net_Cmd;
+      Delivered : out Boolean;
+      OK        : out Boolean)
+   with SPARK_Mode => Off
+   is
+      Buf  : CuBit.Memory_Loans.Buffer;
+      Lent : Boolean := False;
+      Msg  : Message;
+      Tag  : MessageTag;
    begin
-      More_Work := False;
-      Notify_Main := False;
-
-      AW.Lock;
-      if not Net_Cmd_Req.Active then
-         AW.Unlock;
-         return;
-      end if;
-      Cmd := Net_Cmd_Req;
-      Net_Cmd_Req.Active := False;
-      AW.Unlock;
-
+      Delivered := False;
+      OK := False;
       begin
          if Net_Granted and then Cmd.Name_Len in 1 .. 16 and then Cmd.Source_Len in 1 .. 1_024 then
             CuBit.Memory_Loans.Create_Mapped (1, Buf, Lent);
@@ -524,6 +776,29 @@ package body Desktop_Network_Refresh is
                   null;
             end;
       end;
+   end Execute_Net_Apply_IPC;
+
+   procedure Step_Net_Apply_Cmd (More_Work : out Boolean; Notify_Main : out Boolean)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held;
+
+   procedure Step_Net_Apply_Cmd (More_Work : out Boolean; Notify_Main : out Boolean) is
+      Cmd           : Pending_Net_Cmd;
+      Delivered, OK : Boolean;
+   begin
+      More_Work := False;
+      Notify_Main := False;
+
+      AW.Lock;
+      if not Net_Cmd_Req.Active then
+         AW.Unlock;
+         return;
+      end if;
+      Cmd := Net_Cmd_Req;
+      Net_Cmd_Req.Active := False;
+      AW.Unlock;
+
+      Execute_Net_Apply_IPC (Cmd, Delivered, OK);
 
       AW.Lock;
       Net_Done := (Fresh => True, Delivered => Delivered, OK => OK);
@@ -533,22 +808,21 @@ package body Desktop_Network_Refresh is
       Notify_Main := True;
    end Step_Net_Apply_Cmd;
 
-   procedure Ensure_Registered is
+   procedure Init_Network_Workers_Locked
+   with Pre  => AW.Lock_Held,
+        Post => AW.Lock_Held,
+        Always_Terminates;
+
+   procedure Init_Network_Workers_Locked
+   with SPARK_Mode => Off
+   is
       Self_Proc    : CuBit.Handles.Process;
       Ignore_Close : Boolean;
       pragma Unreferenced (Ignore_Close);
    begin
-      AW.Start;
-      AW.Lock;
-      if Registered then
-         AW.Unlock;
-         return;
-      end if;
-      Registered := True;
-
       Self_Proc := CuBit.Handles.Startup.Process_Named (CuBit.Startup_Tables.Self_Process_Text);
       if CuBit.Handles.Valid (Self_Proc) then
-         if Wifi_Granted and then not N.Valid (Wifi_Watch.Notif) then
+         if Wifi_Granted_Locked and then not N.Valid (Wifi_Watch.Notif) then
             if N.Create (Self_Proc, Wifi_Watch.Notif) = N.ABI.Ok then
                if N.Bind_Leaf_To_Thread (Wifi_Watch.Notif, 16#20#) /= N.ABI.Ok then
                   Ignore_Close := N.Close (Wifi_Watch.Notif);
@@ -557,7 +831,7 @@ package body Desktop_Network_Refresh is
             end if;
          end if;
 
-         if Net_Granted and then not N.Valid (Net_Watch.Notif) then
+         if Net_Granted_Locked and then not N.Valid (Net_Watch.Notif) then
             if N.Create (Self_Proc, Net_Watch.Notif) = N.ABI.Ok then
                if N.Bind_Leaf_To_Thread (Net_Watch.Notif, 16#40#) /= N.ABI.Ok then
                   Ignore_Close := N.Close (Net_Watch.Notif);
@@ -570,8 +844,42 @@ package body Desktop_Network_Refresh is
       AW.Register_Handler_Locked (AW.Job_Net_Wifi_Cmd, Step_Wifi_Cmd'Access);
       AW.Register_Handler_Locked (AW.Job_Net_Apply_Cmd, Step_Net_Apply_Cmd'Access);
       AW.Register_Handler_Locked (AW.Job_Network_Watch, Step_Network_Watch'Access);
+   end Init_Network_Workers_Locked;
+
+   procedure Ensure_Registered
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held;
+
+   procedure Ensure_Registered is
+   begin
+      AW.Start;
+      AW.Lock;
+      if Registered then
+         AW.Unlock;
+         return;
+      end if;
+      Registered := True;
+      Init_Network_Workers_Locked;
       AW.Unlock;
    end Ensure_Registered;
+
+   function Notif_Fired_Locked (Notif : N.Waitable) return Boolean
+   with Pre => AW.Lock_Held;
+
+   function Notif_Fired_Locked (Notif : N.Waitable) return Boolean
+   with SPARK_Mode => Off
+   is
+   begin
+      return N.Valid (Notif) and then N.Wait (Notif, N.Now) /= 0;
+   end Notif_Fired_Locked;
+
+   procedure Check_Watch_Locked
+     (W       : in out Watch;
+      Service : CuBit.Handles.Endpoint;
+      Now     : Unsigned_64;
+      Queued  : out Boolean)
+   with Pre  => AW.Lock_Held,
+        Post => AW.Lock_Held;
 
    procedure Check_Watch_Locked
      (W       : in out Watch;
@@ -590,7 +898,7 @@ package body Desktop_Network_Refresh is
       elsif W.Retry_At /= 0 and then Now >= W.Retry_At then
          W.Pending := True;
          Queued := True;
-      elsif N.Valid (W.Notif) and then N.Wait (W.Notif, N.Now) /= 0 then
+      elsif Notif_Fired_Locked (W.Notif) then
          W.Pending := True;
          Queued := True;
       end if;
@@ -598,11 +906,11 @@ package body Desktop_Network_Refresh is
 
    procedure Start (Now : Unsigned_64; Sequence : in out Unsigned_64) is
       pragma Unreferenced (Sequence);
-      Q1, Q2 : Boolean := False;
+      Q1, Q2 : Boolean;
    begin
       Ensure_Registered;
       AW.Lock;
-      Check_Watch_Locked (Wifi_Watch, Wifi_Endpoint, Now, Q1);
+      Check_Watch_Locked (Wifi_Watch, Wifi_Endpoint_Locked, Now, Q1);
       Check_Watch_Locked (Net_Watch, Net_Endpoint, Now, Q2);
       if Q1 or else Q2 then
          AW.Set_Pending_Locked (AW.Job_Network_Watch, True);
@@ -610,7 +918,9 @@ package body Desktop_Network_Refresh is
       AW.Unlock;
    end Start;
 
-   function Wifi_Free return Boolean is
+   function Wifi_Free return Boolean
+   with SPARK_Mode => Off
+   is
       Result : Boolean;
    begin
       if not Wifi_Granted then
@@ -628,17 +938,18 @@ package body Desktop_Network_Refresh is
       Sequence : in out Unsigned_64)
    is
       pragma Unreferenced (Sequence);
-      Length   : constant Natural := TF.Length (Field);
+      Raw      : constant String := TF.Content (Field);
+      Length   : constant Natural := Raw'Length;
       Pass_Tmp : String (1 .. C.Passphrase_Length'Last) := [others => ASCII.NUL];
    begin
       if Length in C.Passphrase_Length then
-         Pass_Tmp (1 .. Length) := TF.Content (Field);
+         Pass_Tmp (1 .. Length) := Raw;
       end if;
       TF.Wipe (Field);
 
       Ensure_Registered;
       AW.Lock;
-      if not Wifi_Granted
+      if not Wifi_Granted_Locked
         or else Wifi_Cmd_Busy
         or else Length not in C.Passphrase_Length
         or else not C.Normal (Name)
@@ -659,11 +970,15 @@ package body Desktop_Network_Refresh is
       AW.Unlock;
    end Store_Passphrase;
 
+   procedure Enqueue_Named (What : Wifi_Command; Name : C.SSID)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held;
+
    procedure Enqueue_Named (What : Wifi_Command; Name : C.SSID) is
    begin
       Ensure_Registered;
       AW.Lock;
-      if not Wifi_Granted or else Wifi_Cmd_Busy or else not C.Normal (Name) then
+      if not Wifi_Granted_Locked or else Wifi_Cmd_Busy or else not C.Normal (Name) then
          Wifi_Done := (Done => What, Delivered => False, OK => False, Why_Not => C.Malformed);
          AW.Set_Ready_Locked (AW.Job_Net_Wifi_Cmd, True);
          AW.Unlock;
@@ -694,7 +1009,7 @@ package body Desktop_Network_Refresh is
    begin
       Ensure_Registered;
       AW.Lock;
-      if Wifi_Granted and then not Wifi_Cmd_Busy then
+      if Wifi_Granted_Locked and then not Wifi_Cmd_Busy then
          Wifi_Cmd_Busy := True;
          Wifi_Cmd_Req.Kind := Refresh;
          Wifi_Cmd_Req.Pass_Len := 0;
@@ -712,7 +1027,9 @@ package body Desktop_Network_Refresh is
       AW.Unlock;
    end Take_Wifi_Result;
 
-   function Net_Free return Boolean is
+   function Net_Free return Boolean
+   with SPARK_Mode => Off
+   is
       Result : Boolean;
    begin
       if not Net_Granted then
@@ -734,7 +1051,7 @@ package body Desktop_Network_Refresh is
    begin
       Ensure_Registered;
       AW.Lock;
-      if not Net_Granted or else Net_Cmd_Busy then
+      if not Net_Granted_Locked or else Net_Cmd_Busy then
          Net_Done := (Fresh => True, Delivered => False, OK => False);
          AW.Set_Ready_Locked (AW.Job_Net_Apply_Cmd, True);
          AW.Unlock;

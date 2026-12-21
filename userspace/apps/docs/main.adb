@@ -32,6 +32,7 @@ with CuBit.Process_Calls;
 with CuBit.Streams;
 with CuBit.UI;
 with CuBit.UI.App;
+with CuBit.UI.Clipboard;
 with CuBit.UI.Controls;
 with CuBit.UI.File_Browser;
 with CuBit.UI.Input;
@@ -71,7 +72,7 @@ procedure Main is
    Win      : CuBit.UI.App.Window;
    UI_St    : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
-   View     : DV.View_State;
+   View     : aliased DV.View_State;
 
    Reading_Outlet : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
    Pending_Action : DV.Host_Action := DV.Action_None;
@@ -99,6 +100,24 @@ procedure Main is
                Default_Folder => "@home/Documents/",
                Kind_Label     => "Document",
                Empty_Label    => "No documents in this folder.");
+         when DV.Action_Copy_Page =>
+            declare
+               Page_Txt : constant String := DM.Current_Page_Text (View.Model);
+               Copy_Res : CuBit.UI.Clipboard.Outcome;
+            begin
+               if Page_Txt'Length > 0 then
+                  CuBit.UI.Clipboard.Copy_Text
+                    (CuBit.UI.App.Surface_ID (Win),
+                     Page_Txt,
+                     CuBit.UI.Clipboard.Ordinary,
+                     Copy_Res);
+                  DV.Set_Notice
+                    (View,
+                     (if Copy_Res in CuBit.UI.Clipboard.Done
+                      then "Copied page text to clipboard"
+                      else "Press Ctrl+C to copy page text"));
+               end if;
+            end;
          when DV.Action_Reading_Changed =>
             Publish_Reading;
       end case;
@@ -144,9 +163,9 @@ procedure Main is
       Act    : DV.Host_Action := DV.Action_None;
    begin
       CuBit.UI.State.Begin_Frame (UI_St);
-      CuBit.UI.Controls.Clear (Controls);
       DV.Render (View, C, UI_St, Controls, Bounds, Bounds, Colors, Act);
       if FB.Is_Open then
+         CuBit.UI.Controls.Clear (Controls);
          FB.Draw (C, Colors);
       end if;
       CuBit.UI.State.Finish_Frame (UI_St);
@@ -207,9 +226,19 @@ procedure Main is
                   when CuBit.UI.App.INPUT_POINTER_UP   => CuBit.UI.Controls.Pointer_Release,
                   when others                          => CuBit.UI.Controls.Pointer_Move);
          begin
-            DV.Handle_Pointer (View, Controls, Hit, PA, X, Y, Handled, Act);
+            DV.Handle_Pointer
+              (View, Controls, Hit, PA, X, Y, Handled, Act,
+               Now_Ms => CuBit.Monotonic.Milliseconds);
             if Handled then Changed := True; end if;
          end;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
+         DV.Handle_Wheel
+           (View,
+            CuBit.UI.Input.Pointer_X (Event),
+            CuBit.UI.Input.Pointer_Y (Event),
+            CuBit.UI.App.Pointer_Wheel_Delta (Event),
+            Handled, Act);
+         if Handled then Changed := True; end if;
       end if;
 
       if Act = DV.Action_Close or else Pending_Action = DV.Action_Close then
@@ -234,13 +263,20 @@ procedure Main is
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
-     (if Pending_Action /= DV.Action_None then 1 else 0); -- 0% idle CPU!
+      Tip_Due : constant Unsigned_64 := DV.Next_Tooltip_Deadline (View);
+   begin
+      if Pending_Action /= DV.Action_None then
+         return 1;
+      end if;
+      return Tip_Due;
+   end Next_Deadline;
 
    procedure On_Deadline
      (Win_Arg : in out CuBit.UI.App.Window;
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
+      Tip_Dmg : CuBit.UI.Rect;
    begin
       if Pending_Action = DV.Action_Close then
          Pending_Action := DV.Action_None;
@@ -254,6 +290,11 @@ procedure Main is
             Execute_Action (P);
             Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
          end;
+      else
+         DV.Tick_Tooltip (View, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+         if not CuBit.UI.Is_Empty (Tip_Dmg) then
+            Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+         end if;
       end if;
    end On_Deadline;
 

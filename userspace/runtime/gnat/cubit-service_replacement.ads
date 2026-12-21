@@ -85,7 +85,29 @@ package CuBit.Service_Replacement with SPARK_Mode, Pure is
    Handoff_Swap_Devmgr_Service_Operation : constant := 16#0F5F#;
    Handoff_Swap_Radeon_GPU_Operation     : constant := 16#0F60#;
    Handoff_Swap_Intel_GPU_Operation      : constant := 16#0F61#;
+   Handoff_Swap_Wifi_Operation           : constant := 16#0F62#;
+   Handoff_Swap_Generic_PCI_Operation    : constant := 16#0F63#;
    Request_Words               : constant := 4;
+
+   --  Short driver executable name packed into 3 message words (byte 0 =
+   --  length 1 .. 23, bytes 1 .. 23 = printable ASCII name) for
+   --  Handoff_Swap_Generic_PCI_Operation.
+   Max_Generic_Driver_Name : constant := 23;
+   subtype Generic_Name_Length is Natural range 0 .. Max_Generic_Driver_Name;
+   subtype Generic_Name_Text is String (1 .. Max_Generic_Driver_Name);
+   type Driver_Name_Words is array (1 .. 3) of Unsigned_64;
+
+   procedure Pack_Driver_Name
+     (Name  : String;
+      Words : out Driver_Name_Words;
+      OK    : out Boolean);
+
+   procedure Unpack_Driver_Name
+     (Words  : Driver_Name_Words;
+      Name   : out Generic_Name_Text;
+      Length : out Generic_Name_Length;
+      Valid  : out Boolean)
+   with Post => (if Valid then Length in 1 .. Max_Generic_Driver_Name else Length = 0);
 
    --  The startup plan's executable names (CCL.Configurations.Executable_Text).
    Maximum_Service_Name_Bytes : constant := 64;

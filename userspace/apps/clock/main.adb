@@ -53,10 +53,12 @@ procedure Main is
    Render_Series : constant CuBit.Metrics.Series :=
      CuBit.Metrics.Series_Named ("clock-app.render_us", CuBit.Metrics.Distribution, CuBit.Metrics.Microseconds);
 
+   type View_Access is access V.View_State;
+
    Win      : CuBit.UI.App.Window;
    UI_St    : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
-   View     : V.View_State;
+   View     : constant View_Access := new V.View_State;
 
    Clock_EP            : H.Endpoint := H.No_Endpoint;
    Events_Outlet       : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
@@ -206,7 +208,7 @@ procedure Main is
       end if;
       M.Tick (View.Model, CuBit.Monotonic.Microseconds, UTC, Fired);
       if Fired.Kind /= M.Event_None then
-         V.Notify_Event (View, Fired);
+         V.Notify_Event (View.all, Fired);
          Emit_CCL_Event (Fired);
       end if;
    end Sync_Wall_And_Tick;
@@ -226,7 +228,7 @@ procedure Main is
                CuBit.UI.Clipboard.Copy_Text
                  (CuBit.UI.App.Surface_ID (Win), Clip, CuBit.UI.Clipboard.Ordinary, Clip_Res);
                V.Set_Notice
-                 (View,
+                 (View.all,
                   (if Clip_Res = CuBit.UI.Clipboard.Done
                    then "Copied to clipboard: " & Clip
                    else "Clipboard copy " & CuBit.UI.Clipboard.Image (Clip_Res) & "."));
@@ -245,8 +247,7 @@ procedure Main is
       Act      : V.Host_Action := V.Action_None;
    begin
       CuBit.UI.State.Begin_Frame (UI_St);
-      CuBit.UI.Controls.Clear (Controls);
-      V.Render (View, Canvas, UI_St, Controls, Full, Full, Colors, Act);
+      V.Render (View.all, Canvas, UI_St, Controls, Full, Full, Colors, Act);
       CuBit.UI.State.Finish_Frame (UI_St);
       if Act /= V.Action_None then
          Pending_Action := Act;
@@ -269,19 +270,31 @@ procedure Main is
          Running := False;
          return;
       elsif Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
-         V.Handle_Key (View, CuBit.UI.Input.Chord_Of (Event), Changed, Act);
+         V.Handle_Key (View.all, CuBit.UI.Input.Chord_Of (Event), Changed, Act);
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
-         X := CuBit.UI.Input.Pointer_X (Event);
-         Y := CuBit.UI.Input.Pointer_Y (Event);
-         V.Handle_Pointer (View, Controls, CuBit.UI.Controls.Pointer_Move, X, Y, Consumed, Changed, Act);
+         declare
+            Tip_Dmg : CuBit.UI.Rect;
+         begin
+            X := CuBit.UI.Input.Pointer_X (Event);
+            Y := CuBit.UI.Input.Pointer_Y (Event);
+            V.Handle_Pointer (View.all, Controls, CuBit.UI.Controls.Pointer_Move, X, Y, Consumed, Changed, Act);
+            V.Pointer_Moved (View.all, Controls, X, Y, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+            if not CuBit.UI.Is_Empty (Tip_Dmg) then
+               Changed := True;
+            end if;
+         end;
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_DOWN then
          X := CuBit.UI.Input.Pointer_X (Event);
          Y := CuBit.UI.Input.Pointer_Y (Event);
-         V.Handle_Pointer (View, Controls, CuBit.UI.Controls.Pointer_Press, X, Y, Consumed, Changed, Act);
+         V.Handle_Pointer (View.all, Controls, CuBit.UI.Controls.Pointer_Press, X, Y, Consumed, Changed, Act);
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_UP then
          X := CuBit.UI.Input.Pointer_X (Event);
          Y := CuBit.UI.Input.Pointer_Y (Event);
-         V.Handle_Pointer (View, Controls, CuBit.UI.Controls.Pointer_Release, X, Y, Consumed, Changed, Act);
+         V.Handle_Pointer (View.all, Controls, CuBit.UI.Controls.Pointer_Release, X, Y, Consumed, Changed, Act);
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
+         X := CuBit.UI.Input.Pointer_X (Event);
+         Y := CuBit.UI.Input.Pointer_Y (Event);
+         V.Handle_Wheel (View.all, X, Y, CuBit.UI.Input.Pointer_Wheel_Delta (Event), Changed);
       end if;
 
       if Act = V.Action_Close then
@@ -311,15 +324,29 @@ procedure Main is
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
-     (if Pending_Action /= V.Action_None then 1 else Next_Tick_Ms);
+      Tip_Ms : constant Unsigned_64 := V.Next_Tooltip_Deadline (View.all);
+   begin
+      if Pending_Action /= V.Action_None then
+         return 1;
+      elsif Tip_Ms > 0 and then (Next_Tick_Ms = 0 or else Tip_Ms < Next_Tick_Ms) then
+         return Tip_Ms;
+      else
+         return Next_Tick_Ms;
+      end if;
+   end Next_Deadline;
 
    procedure On_Deadline
      (Win_Arg : in out CuBit.UI.App.Window;
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
-      Now_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Now_Ms  : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Tip_Dmg : CuBit.UI.Rect;
    begin
+      V.Tick_Tooltip (View.all, Now_Ms, Tip_Dmg);
+      if not CuBit.UI.Is_Empty (Tip_Dmg) then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      end if;
       if Pending_Action = V.Action_Close then
          Pending_Action := V.Action_None;
          Running := False;
@@ -374,7 +401,7 @@ begin
    Clock_EP := Unwrap_Endpoint (H.Startup.Optional_Endpoint_Named ("clock"));
    Events_Outlet := CuBit.Streams.Open_Outlet ("com.cubit-os.clock.events");
 
-   V.Initialize (View);
+   V.Initialize (View.all);
    Load_Config;
    Sync_Wall_And_Tick;
    Emit_CCL_Event ((others => <>));

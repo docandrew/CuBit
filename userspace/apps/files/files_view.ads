@@ -1,5 +1,6 @@
 with Interfaces;
 with CuBit.UI;
+with CuBit.UI.Boxes;
 with CuBit.UI.Controls;
 with CuBit.UI.Icons;
 with CuBit.Keys;
@@ -67,6 +68,9 @@ package Files_View is
    DIVIDER_FIRST : constant Controls.Control_ID := 180;
    FUNCTION_KEY_FIRST : constant Controls.Control_ID := 60;
    TOOL_FIRST : constant Controls.Control_ID := 70;
+   EJECT_TOOL_ID : constant Controls.Control_ID := 85;
+   HELP_TOOLS_ID : constant Controls.Control_ID := 86;
+   HELP_PLACES_ID : constant Controls.Control_ID := 87;
    SEARCH_ID : constant Controls.Control_ID := 90;
    DRAWER_ID : constant Controls.Control_ID := 91;
    DRAWER_EDGE_ID : constant Controls.Control_ID := 92;
@@ -74,6 +78,8 @@ package Files_View is
    --  A prompt's buttons and its name-conflict policy buttons.
    DIALOG_FIRST : constant Controls.Control_ID := 110;
    POLICY_FIRST : constant Controls.Control_ID := 120;
+   DIALOG_INPUT_ID : constant Controls.Control_ID := 126;
+   ALIASES_LIST_ID : constant Controls.Control_ID := 127;
 
    --  The toolbar's buttons, left to right.
    type Tool is
@@ -194,7 +200,15 @@ package Files_View is
    function Drawer_Open (State : View_State) return Boolean;
    --  The drawer's rows: captions ("" for none), for tests.
    function Drawer_Row (State : View_State; Row : Positive) return String;
+   function Drawer_Row_Area (State : View_State; Row : Positive) return CuBit.UI.Rect;
    function Bookmarked (State : View_State; Pane : Side) return Boolean;
+   --  CuBit HIG layout audit, cached CVIF isometric icons, and contextual help.
+   type Layout_Tree_Access is access constant CuBit.UI.Boxes.Tree;
+   function Active_Layout (State : View_State) return Layout_Tree_Access;
+   function All_Icons_Loaded (State : View_State) return Boolean;
+   function Help_Dialog_Open (State : View_State) return Boolean;
+   procedure Open_Tools_Help (State : in out View_State);
+   procedure Open_Places_Help (State : in out View_State);
    --  The pane's columns, by title: "Name|Size|Modified|".
    function Column_Titles (State : View_State; Pane : Side) return String;
    --  Panes open and shown; tabs of a pane and the current one.

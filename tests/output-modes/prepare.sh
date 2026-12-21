@@ -12,5 +12,6 @@ cp "$ROOT"/userspace/runtime/gnat/cubit.ads \
    "$ROOT"/userspace/lib/display/cubit-display_geometry.ad? \
    "$ROOT"/userspace/lib/display/cubit-display_layouts.ad? \
    "$ROOT"/userspace/lib/display/cubit-display_scenes.ad? \
+   "$ROOT"/userspace/lib/display/cubit-screen_power.ad? \
    "$ROOT"/userspace/lib/compositor/compositor_layout_resize.ad? \
    "$HERE/build/source/"

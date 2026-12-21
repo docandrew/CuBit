@@ -4,10 +4,11 @@
 --  SPDX-License-Identifier: AGPL-3.0-only
 --
 --  @summary
---  Hosted test suite for CuBit Signal Messenger (signal.app, APP-010.15):
+--  Hosted test suite & CuBit HIG Layout_Healthy audit for CuBit Signal
+--  Messenger (signal.app, APP-010.15):
 --  official libsignal PQXDH (ML-KEM-1024) + Double Ratchet + 60-digit Safety
 --  Numbers + AES-256-GCM vault + toggleable Desktop Notifications + CCL RPC +
---  clean 2-pane Alloy UI screenshot verification.
+--  Boxes + CuBit Isometric icons + Light/Dark x Default/Narrow Layout_Healthy.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Real_Time;
@@ -15,24 +16,32 @@ with Ada.Streams.Stream_IO;
 with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.Desktop_Protocol;
+with CuBit.Keys;
 with CuBit.Signal;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
 with Signal_CCL;
 with Signal_Model;
 with Signal_View;
 
 procedure Signal_Tests is
-   package CS  renames CuBit.Signal;
-   package DP  renames CuBit.Desktop_Protocol;
-   package SM  renames Signal_Model;
-   package SV  renames Signal_View;
-   package UI  renames CuBit.UI;
-   package SIO renames Ada.Streams.Stream_IO;
+   package CS   renames CuBit.Signal;
+   package DP   renames CuBit.Desktop_Protocol;
+   package Keys renames CuBit.Keys;
+   package MD   renames CuBit.UI.Message_Dialogs;
+   package SM   renames Signal_Model;
+   package SV   renames Signal_View;
+   package TA   renames CuBit.UI.Test_Audit;
+   package UI   renames CuBit.UI;
+   package SIO  renames Ada.Streams.Stream_IO;
    use type Ada.Streams.Stream_Element_Offset, DP.Notification_Urgency;
 
    type Pixel_Array is array (Natural range <>) of Unsigned_32;
+   type Pixel_Buf_Ptr is access Pixel_Array;
 
    Passed : Natural := 0;
    Failed : Natural := 0;
@@ -87,35 +96,73 @@ procedure Signal_Tests is
       SIO.Close (F);
    end Write_PPM;
 
-   W : constant Positive := 1120;
-   H : constant Positive := 700;
-   type Pixel_Buf_Ptr is access Pixel_Array (0 .. W * H - 1);
+   W        : constant Positive := 1120;
+   H        : constant Positive := 700;
+   NARROW_W : constant Positive := 720;
+   NARROW_H : constant Positive := 480;
+
    Pixels : constant Pixel_Buf_Ptr := new Pixel_Array (0 .. W * H - 1);
    Canvas : constant UI.Canvas :=
      (addr => Pixels.all'Address, width => W, height => H, pitch => W * 4,
       clipEnabled => False, clip => (0, 0, W, H), others => <>);
-   Colors : constant UI.Theme := UI.Current_Theme;
+   Colors : constant UI.Theme := UI.CuBit_Alloy;
 
-   V      : SV.View_State;
+   V      : aliased SV.View_State;
    UI_St  : UI.State.UI_State;
    Map    : UI.Controls.Control_Map;
    Act    : SV.Host_Action := SV.Action_None;
+
+   procedure Audit_And_Capture
+     (Width, Height : Positive;
+      Theme         : UI.Theme;
+      Label         : String;
+      PPM_Path      : String := "")
+   is
+      Buf   : constant Pixel_Buf_Ptr := new Pixel_Array (0 .. Width * Height - 1);
+      C     : constant UI.Canvas :=
+        (addr => Buf.all'Address, width => Width, height => Height, pitch => Width * 4,
+         clipEnabled => False, clip => (0, 0, Width, Height), others => <>);
+      R     : constant UI.Rect := (0, 0, Width, Height);
+      A_UI  : UI.State.UI_State;
+      A_Map : UI.Controls.Control_Map;
+      Tree  : aliased UI.Accessibility.Snapshot;
+      A_Act : SV.Host_Action := SV.Action_None;
+      Aud   : TA.Layout_Audit_Result;
+   begin
+      Buf.all := [others => 16#FF00_0000#];
+      UI.Accessibility.Reset (Tree);
+      UI.Controls.Attach_Accessibility (A_Map, Tree'Unchecked_Access);
+      UI.Reset_Truncation_Audit (Enable => True);
+      UI.State.Begin_Frame (A_UI);
+      SV.Render (V, C, A_UI, A_Map, R, R, Theme, A_Act);
+      UI.State.Finish_Frame (A_UI);
+      pragma Unreferenced (A_Act);
+      Aud := TA.Audit_Layout (V.Layout, A_Map, Tree);
+      Check
+        (TA.Healthy (Aud),
+         "Layout_Healthy " & Label & " (" & TA.Layout_Audit_Summary (Aud) & ")");
+      if PPM_Path'Length > 0 then
+         Write_PPM (PPM_Path, Width, Height, Buf.all);
+      end if;
+   end Audit_And_Capture;
 begin
    Put_Line ("=== CuBit Signal Messenger (signal.app, APP-010.15) Hosted Tests ===");
 
-   --  0. Clean default state (0 fake conversations, ready to link device)
+   --  0. Clean default state (0 fake conversations, ready to link device) + cached Isometric icons
    SV.Initialize (V, Seed_Demo => False);
+   Check (SV.All_Icons_Loaded (V),
+          "All cached CuBit Isometric CVIF icons loaded once in Initialize");
    Check (V.Model.Chat_Count = 0 and then not V.Model.Drawer_Open,
           "Clean default starts with 0 fake conversations and welcome empty state");
-   UI.Controls.Clear (Map);
-   SV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
-   Check (UI.Controls.Is_Valid (Map), "Empty Signal control map valid (zero ID conflicts)");
-   Write_PPM ("build/signal-default.ppm", W, H, Pixels.all);
-   --  Opening About drawer while empty (Chat_Count = 0) must not crash or corrupt control map!
+
+   Audit_And_Capture (W, H, UI.CuBit_Alloy, "Empty Light 1120x700", "build/signal-default.ppm");
+   Audit_And_Capture (W, H, UI.CuBit_Alloy_Dark, "Empty Dark 1120x700");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy, "Empty Light 720x480");
+
+   --  Opening Inspector while empty (Chat_Count = 0) must not crash or violate Layout_Healthy!
    V.Model.Drawer_Open := True;
-   UI.Controls.Clear (Map);
-   SV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
-   Check (UI.Controls.Is_Valid (Map), "Empty Signal + About Drawer control map valid (no Chats(1) crash)");
+   Audit_And_Capture (W, H, UI.CuBit_Alloy, "Empty + Inspector Light 1120x700");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Empty + Inspector Dark 720x480");
    V.Model.Drawer_Open := False;
 
    --  1. Official libsignal v0.99.4 version & live PQXDH/Double Ratchet fixture
@@ -126,7 +173,7 @@ begin
    Check (V.Model.Chat_Count = 5 and then V.Model.Chats (1).PQXDH_Active
           and then V.Model.Total_Encrypted >= 8 and then V.Model.Total_Decrypted >= 8
           and then not V.Model.Drawer_Open,
-          "5 chats initialized with live PQXDH sessions, clean 2-pane default (About drawer hidden)");
+          "5 chats initialized with live PQXDH sessions, clean 2-pane default (Inspector hidden)");
 
    Check (V.Model.Vault_Sealed and then V.Model.Vault_Bytes > 16,
           "FIPS-approved AES-256-GCM local vault seal/open roundtrip verified");
@@ -143,7 +190,7 @@ begin
    begin
       CS.Vault_Seal (Key, Nonce, "signal-aad", "Top-secret ratchet state", CT, CT_Len, Ok);
       Check (Ok and then CT_Len = 24 + 16, "AES-256-GCM vault seals payload with 16-byte tag");
-      CT (3) := CT (3) xor 16#01#; -- flip 1 bit
+      CT (3) := CT (3) xor 16#01#;
       CS.Vault_Open (Key, Nonce, "signal-aad", CT (1 .. CT_Len), Out_S, Out_L, Ok);
       Check (not Ok, "AES-256-GCM vault rejects tampered ciphertext fail-closed");
    end;
@@ -161,34 +208,68 @@ begin
              and then Dec.Value.Text (Dec.Value.Title_Len + 1 .. Dec.Value.Title_Len + Dec.Value.Detail_Len)
                       = "New PQXDH msg!",
              "Desktop_Protocol Post_Notification encodes/decodes title, detail & urgency cleanly");
-      Bad_Wire.Words (0) := 16#00FF_FFFF#; -- invalid urgency/lengths
+      Bad_Wire.Words (0) := 16#00FF_FFFF#;
       Check (not DP.Decode_Notification (Bad_Wire).Valid,
              "Desktop_Protocol Decode_Notification rejects out-of-range fields cleanly");
    end;
 
-   --  4. Warm render on fixture view (default screenshot captured clean empty state above)
-   UI.Controls.Clear (Map);
-   SV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+   --  4. Full HIG Layout_Healthy matrix (2-pane active chat x Default/Narrow x Light/Dark)
+   Audit_And_Capture (W, H, UI.CuBit_Alloy, "Active 2-Pane Light 1120x700", "build/signal-active-light.ppm");
+   Audit_And_Capture (W, H, UI.CuBit_Alloy_Dark, "Active 2-Pane Dark 1120x700");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy, "Active 2-Pane Light 720x480", "build/signal-after-narrow.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Active 2-Pane Dark 720x480");
 
-   --  5. Screenshot 2: About drawer opened on Security (real 60-digit libsignal Safety Number!)
+   --  5. Inspector Security tab (60-digit Safety Number + Precision Form) in Light/Dark/Narrow
    SM.Toggle_About_Drawer (V.Model, SM.Tab_Security);
-   UI.Controls.Clear (Map);
-   SV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
-   Write_PPM ("build/signal-about-security.ppm", W, H, Pixels.all);
+   Audit_And_Capture (W, H, UI.CuBit_Alloy, "Security Inspector Light 1120x700", "build/signal-about-security.ppm");
+   Audit_And_Capture (W, H, UI.CuBit_Alloy_Dark, "Security Inspector Dark 1120x700", "build/signal-after-dark.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy, "Security Inspector Light 720x480");
 
-   --  6. Screenshot 3: About drawer switched to Link QR (sgnl://linkdevice?... QR code!)
+   --  6. Unverified contact (Mom) exception badge audit
+   SM.Select_Chat (V.Model, 4);
+   Audit_And_Capture (W, H, UI.CuBit_Alloy, "Unverified Contact Light 1120x700", "build/signal-unverified.ppm");
+   SM.Select_Chat (V.Model, 1);
+
+   --  7. Inspector Link QR & About tabs audit
    V.Model.Drawer_Active := SM.Tab_Link_QR;
-   UI.Controls.Clear (Map);
-   SV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
-   Write_PPM ("build/signal-link-qr.ppm", W, H, Pixels.all);
+   Audit_And_Capture (W, H, UI.CuBit_Alloy, "Link QR Light 1120x700", "build/signal-link-qr.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Link QR Dark 720x480");
+
+   V.Model.Drawer_Active := SM.Tab_About;
+   Audit_And_Capture (W, H, UI.CuBit_Alloy, "About Inspector Light 1120x700");
    V.Model.Drawer_Open := False;
 
-   --  7. Toggleable Desktop Notifications (Alerts: On -> posts; Alerts: Off -> silenced; Mute -> silenced)
+   --  8. Contextual help modal open must clear background Map (0 overlaps in Audit_Layout!)
+   MD.Open (V.Help_Dialog, MD.Alert, "End-to-End Encryption",
+            "Messages use Signal PQXDH (ML-KEM-1024) and Double Ratchet.");
+   Audit_And_Capture (W, H, UI.CuBit_Alloy, "Help Dialog Modal Light 1120x700");
+   declare
+      Handled : Boolean := False;
+   begin
+      SV.Handle_Key (V, Keys.Escape, Keys.No_Modifiers, Handled, Act);
+      Check (Handled and then not MD.Is_Open (V.Help_Dialog),
+             "Escape dismisses contextual help dialog cleanly");
+   end;
+
+   --  9. Keyboard navigation & Ctrl+I toggle verification
+   declare
+      Handled : Boolean := False;
+   begin
+      SV.Handle_Key (V, Keys.Down, Keys.No_Modifiers, Handled, Act);
+      Check (Handled and then V.Model.Selected_Chat = 2, "Down arrow moves to next conversation");
+      SV.Handle_Key (V, Keys.Up, Keys.No_Modifiers, Handled, Act);
+      Check (Handled and then V.Model.Selected_Chat = 1, "Up arrow returns to first conversation");
+      SV.Handle_Key (V, Keys.I, [Keys.Ctrl => True, others => False], Handled, Act);
+      Check (Handled and then V.Model.Drawer_Open, "Ctrl+I opens Security Inspector");
+      SV.Handle_Key (V, Keys.Escape, Keys.No_Modifiers, Handled, Act);
+      Check (Handled and then not V.Model.Drawer_Open, "Escape closes Security Inspector");
+   end;
+
+   --  10. Toggleable Desktop Notifications (Alerts: On -> posts; Alerts: Off -> silenced; Mute -> silenced)
    declare
       Ok    : Boolean := False;
       Alert : SM.Pending_Alert;
    begin
-      --  (a) Alerts ON + unmuted chat -> posts real Desktop notification!
       SM.Receive_Peer_Message (V.Model, 3, "Dinner at 6:30 confirmed!", "18:02", Ok);
       SM.Consume_Pending_Alert (V.Model, Alert);
       Check (Ok and then Alert.Ready
@@ -197,14 +278,12 @@ begin
              and then V.Model.Alerts_Posted = 1,
              "Desktop notification emitted when Alerts: On and chat unmuted");
 
-      --  (b) Alerts OFF -> incoming message still decrypts, ZERO desktop toast!
       SM.Set_Desktop_Alerts (V.Model, False);
       SM.Receive_Peer_Message (V.Model, 3, "Bring a jacket, it is chilly.", "18:03", Ok);
       SM.Consume_Pending_Alert (V.Model, Alert);
       Check (Ok and then not Alert.Ready and then V.Model.Alerts_Posted = 1,
              "Desktop notification suppressed when Alerts: Off");
 
-      --  (c) Alerts back ON, chat MUTED -> ZERO desktop toast for muted chat!
       SM.Set_Desktop_Alerts (V.Model, True);
       SM.Select_Chat (V.Model, 3);
       SM.Toggle_Chat_Mute (V.Model);
@@ -216,7 +295,7 @@ begin
       SM.Select_Chat (V.Model, 1);
    end;
 
-   --  8. Live send + CCL RPC suite
+   --  11. Live send + CCL RPC suite
    declare
       Resp : String (1 .. 2048);
       Len  : Natural := 0;
@@ -252,12 +331,13 @@ begin
              "RPC signal.status emits com.cubit-os.signal.messages telemetry");
    end;
 
-   --  9. Full 1120x700 Alloy UI render benchmark (20 frames)
+   --  12. Full 1120x700 Alloy UI render benchmark (20 frames)
    declare
       use Ada.Real_Time;
       T0, T1 : Time;
       Avg_Us : Natural;
    begin
+      UI.Reset_Truncation_Audit (Enable => False);
       T0 := Clock;
       for Frame in 1 .. 20 loop
          UI.Controls.Clear (Map);

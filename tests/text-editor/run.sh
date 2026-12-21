@@ -15,7 +15,7 @@ root="$(cd "$here/../.." && pwd)"
 shots="${TEXT_SCREENSHOTS:-/home/doc/cubit-build-tmp/text-editor/screenshots}"
 mkdir -p "$here/build/source" "$shots"
 # Runtime specs the toolkit names (read-only copies; never rebuilt there).
-for unit in cubit.ads cubit-filesystems.ads cubit-filesystems.adb cubit-directory_paths.ads \
+for unit in cubit.ads cubit-locale.ads cubit-locale.adb cubit-filesystems.ads cubit-filesystems.adb cubit-directory_paths.ads \
             cubit-directory_paths.adb \
             cubit-messages.ads cubit-messages.adb cubit-process_ids.ads cubit-process_ids.adb \
             cubit-handles.ads cubit-kernel_abi.ads cubit-filesystem_queues.ads \

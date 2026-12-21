@@ -206,28 +206,39 @@ package body Desktop_Network_Model with SPARK_Mode is
          when C.Connected =>
             if not Ours then
                J := (others => <>);
-            elsif Address /= 0 then
-               J.Current := Connected;
-               J.Why := None;
+            else
+               --  The 4-way handshake already succeeded; any subsequent drop
+               --  is a disconnect, never a bad passphrase.
+               J.Seen_Handshake := False;
+               J.Was_Connected := True;
                J.Stored_Now := False;
-            elsif J.Current /= Waiting_Address then
-               J.Current := Waiting_Address;
-               J.Since := Now;
+               if Address /= 0 then
+                  J.Current := Connected;
+                  J.Why := None;
+               elsif J.Current /= Waiting_Address then
+                  J.Current := Waiting_Address;
+                  J.Since := Now;
+               end if;
             end if;
          when C.Idle =>
             --  Only classify deauth/disassoc as Wrong_Passphrase if the 4-way
-            --  handshake actually began (NET-005.1); Open Auth/Assoc refusal
-            --  or pre-handshake deauth must never wipe a stored passphrase.
-            J.Why := Failure_From (R.Failure, J.Seen_Handshake);
-            if J.Why = Wrong_Passphrase and then J.Stored_Now then
-               --  Do not remember a passphrase the network refused.
-               J.Current := Entering_Passphrase;
-               J.Stored_Now := False;
-               Next := Forget;
-            elsif J.Why = Wrong_Passphrase then
-               J.Current := Entering_Passphrase;
-            else
+            --  handshake actually began on an initial join (NET-005.1); a
+            --  post-connect drop never invalidates a working passphrase.
+            if J.Was_Connected then
+               J.Why := Disconnected;
                J.Current := Failed;
+            else
+               J.Why := Failure_From (R.Failure, J.Seen_Handshake);
+               if J.Why = Wrong_Passphrase and then J.Stored_Now then
+                  --  Do not remember a passphrase the network refused.
+                  J.Current := Entering_Passphrase;
+                  J.Stored_Now := False;
+                  Next := Forget;
+               elsif J.Why = Wrong_Passphrase then
+                  J.Current := Entering_Passphrase;
+               else
+                  J.Current := Failed;
+               end if;
             end if;
       end case;
    end Observe;
@@ -247,7 +258,8 @@ package body Desktop_Network_Model with SPARK_Mode is
          when Entering_Passphrase =>
            (if J.Why = None then "Passphrase, then Enter" else Failure_Text (J.Why)),
          when Storing => "Saving passphrase",
-         when Starting | Joining => "Joining",
+         when Starting => "Joining",
+         when Joining => (if J.Was_Connected then "Reconnecting" else "Joining"),
          when Waiting_Address =>
            (if J.Why = No_Address then Failure_Text (No_Address) else "Getting an address"),
          when Connected => "Connected",

@@ -13,6 +13,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with CuBit.Clocks;
 with CuBit.Console_Route;
 with CuBit.Handles;
 with CuBit.Handles.Startup;
@@ -33,8 +34,11 @@ with CuBit.UI.App;
 with CuBit.UI.Controls;
 with CuBit.UI.Input;
 with CuBit.UI.State;
+with Desktop_Config_Notify;
 with Desktop_Display_Scale_Settings;
+with CuBit.Display_Layouts;
 with CuBit.Display_Scenes;
+with CuBit.Screen_Power;
 with Key_Repeat;
 with Settings_Model;
 with Settings_View;
@@ -51,7 +55,7 @@ procedure Main is
    package IA  renames CuBit.Interface_Activation;
    package ABI renames CuBit.Kernel_ABI;
    use all type CuBit.Settings.Outcome, CuBit.Settings.Change_Outcome;
-   use type V.Host_Action, SW.Job_Kind, CuBit.UI.App.Open_Result, M.Page_Kind;
+   use type V.Host_Action, SW.Job_Kind, CuBit.UI.App.Open_Result, M.Page_Kind, M.Scale_Preset;
 
    Query_Catalog_Entry      : constant Unsigned_64 := 3;
    Query_Activation_Metrics : constant Unsigned_64 := 4;
@@ -68,11 +72,30 @@ procedure Main is
    Win            : CuBit.UI.App.Window;
    UI_St          : CuBit.UI.State.UI_State;
    Controls       : CuBit.UI.Controls.Control_Map;
-   View           : V.View_State;
+   View           : aliased V.View_State;
    Pending_Action : V.Host_Action := V.Action_None;
    Procmgr_EP     : H.Endpoint := H.No_Endpoint;
    If_Loan_Buf    : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    If_Loan_Ready  : Boolean := False;
+
+   function Current_Scene_Timestamp return CuBit.Display_Scenes.Scene_Timestamp is
+      Snap : CuBit.Clocks.Snapshot;
+      OK   : Boolean := False;
+   begin
+      if Startup.Clock.Present and then H.Valid (Startup.Clock.Value) then
+         CuBit.Clocks.Read (Startup.Clock.Value, 100, Snap, OK);
+         if OK and then CuBit.Clocks.Is_Valid_Wall_Time (Snap.Quality) then
+            return
+              (Valid  => True,
+               Year   => Snap.Year,
+               Month  => Snap.Month,
+               Day    => Snap.Day,
+               Hour   => Snap.Hour,
+               Minute => Snap.Minute);
+         end if;
+      end if;
+      return CuBit.Display_Scenes.No_Timestamp;
+   end Current_Scene_Timestamp;
 
    function Unwrap (Opt : H.Startup.Optional_Endpoint) return H.Endpoint is
      (if Opt.Present then Opt.Value else H.No_Endpoint);
@@ -82,6 +105,138 @@ procedure Main is
    begin
       return S (S'First + 1 .. S'Last);
    end Img;
+
+   --  Wake desktop.svc's async config sync immediately after persisting a
+   --  desktop/display/power setting so changes apply in milliseconds rather
+   --  than waiting for desktop.svc's 10-second status poll.
+   procedure Notify_Desktop_Config_Changed is
+      Msg : Message := NULL_MESSAGE;
+      Tag : MessageTag;
+   begin
+      if not H.Valid (Startup.Desktop) then
+         return;
+      end if;
+      Msg.tag :=
+        (label    => Desktop_Config_Notify.Notify_Config_Changed_Label,
+         length   => 0,
+         protocol => 0,
+         ipc      => <>,
+         reserved => 0);
+      Tag := capCall (Startup.Desktop, Msg, Deadline_After (200));
+      pragma Unreferenced (Tag);
+   end Notify_Desktop_Config_Changed;
+
+   procedure Refresh_Live_Display_Layout is
+      package DCN renames Desktop_Config_Notify;
+      package DL  renames CuBit.Display_Layouts;
+      package DS  renames CuBit.Display_Scenes;
+      Msg     : Message := NULL_MESSAGE;
+      Tag     : MessageTag;
+      W       : DCN.Wire_Words;
+      Summary : DCN.Display_Summary;
+      Valid   : Boolean := False;
+      Layout  : DL.Layout;
+      Keys    : DS.Monitor_Key_Array := [others => DS.Unknown_Monitor];
+      Key_Cnt : DS.Scene_Output_Count := 0;
+   begin
+      if not H.Valid (Startup.Desktop) then
+         return;
+      end if;
+
+      Msg.tag :=
+        (label    => DCN.Get_Display_Layout_Label,
+         length   => 1,
+         protocol => 0,
+         ipc      => <>,
+         reserved => 0);
+      Msg.words (0) := DCN.Query_Summary_Selector;
+      Tag := capCall (Startup.Desktop, Msg, Deadline_After (200));
+      if Ending_Of (Tag) /= Call_Answered
+        or else Tag.label /= DCN.Get_Display_Layout_Label
+        or else Tag.length /= 4
+      then
+         return;
+      end if;
+      for K in 0 .. 3 loop
+         W (K) := Msg.words (K);
+      end loop;
+      DCN.Decode_Summary (W, Summary, Valid);
+      if not Valid or else Summary.Active_Count = 0 then
+         return;
+      end if;
+
+      for I in 1 .. Summary.Active_Count loop
+         Msg := NULL_MESSAGE;
+         Msg.tag :=
+           (label    => DCN.Get_Display_Layout_Label,
+            length   => 1,
+            protocol => 0,
+            ipc      => <>,
+            reserved => 0);
+         Msg.words (0) := Unsigned_64 (I);
+         Tag := capCall (Startup.Desktop, Msg, Deadline_After (200));
+         if Ending_Of (Tag) /= Call_Answered
+           or else Tag.label /= DCN.Get_Display_Layout_Label
+           or else Tag.length /= 4
+         then
+            return;
+         end if;
+         for K in 0 .. 3 loop
+            W (K) := Msg.words (K);
+         end loop;
+         declare
+            Item : DCN.Output_Geometry_Snapshot;
+            OK   : Boolean := False;
+         begin
+            DCN.Decode_Output_Geometry (W, Item, OK);
+            if not OK then
+               return;
+            end if;
+            Layout.Count := Layout.Count + 1;
+            Layout.Items (Layout.Count) :=
+              (Display => Item.Display, Geometry => Item.Geometry);
+         end;
+      end loop;
+
+      for I in 1 .. Summary.Connected_Count loop
+         Msg := NULL_MESSAGE;
+         Msg.tag :=
+           (label    => DCN.Get_Display_Layout_Label,
+            length   => 1,
+            protocol => 0,
+            ipc      => <>,
+            reserved => 0);
+         Msg.words (0) := DCN.Query_Key_Base + Unsigned_64 (I);
+         Tag := capCall (Startup.Desktop, Msg, Deadline_After (200));
+         if Ending_Of (Tag) = Call_Answered
+           and then Tag.label = DCN.Get_Display_Layout_Label
+           and then Tag.length = 4
+         then
+            for K in 0 .. 3 loop
+               W (K) := Msg.words (K);
+            end loop;
+            declare
+               MK : DS.Monitor_Key;
+               OK : Boolean := False;
+            begin
+               DCN.Decode_Monitor_Key (W, MK, OK);
+               if OK then
+                  Key_Cnt := Key_Cnt + 1;
+                  Keys (Key_Cnt) := MK;
+               end if;
+            end;
+         end if;
+      end loop;
+
+      M.Set_Live_Display_Layout
+        (M               => View.Model,
+         Layout          => Layout,
+         Primary         => Summary.Primary_Display,
+         Mirror_Active   => Summary.Mirror_Active,
+         Has_Secondary   => Summary.Has_Secondary,
+         Monitor_Keys    => Keys,
+         Connected_Count => Key_Cnt);
+   end Refresh_Live_Display_Layout;
 
    procedure Refresh_Display_Scenes is
       Outcome : CuBit.Settings.Outcome;
@@ -125,6 +280,7 @@ procedure Main is
          end if;
       end;
       Refresh_Display_Scenes;
+      Refresh_Live_Display_Layout;
 
       --  3. Input (desktop.input.*)
       declare
@@ -240,14 +396,35 @@ procedure Main is
          end if;
       end;
 
-      --  5. Power profile (power.profile)
+      --  5. Power profile (power.profile) & Screen Power (desktop.display.power)
       declare
-         P_R : constant Startup.Settings.Power_Profile.Reading :=
+         package SP renames CuBit.Screen_Power;
+         P_R    : constant Startup.Settings.Power_Profile.Reading :=
            Startup.Settings.Power_Profile.Read;
+         Disp_R : constant Startup.Settings.Power_Display.Reading :=
+           Startup.Settings.Power_Display.Read ("policy");
+         Act_R  : constant Startup.Settings.Power_Display.Reading :=
+           Startup.Settings.Power_Display.Read ("action");
+         Pol    : SP.Policy;
+         Trig   : SP.Trigger_Request;
+         OK     : Boolean := False;
       begin
          if P_R.Kind = Present then
             View.Model.Pending_Profile := M.Parse_Profile (CuBit.Settings.Image (P_R.Item));
             View.Model.Applied_Profile := View.Model.Pending_Profile;
+         end if;
+         if Disp_R.Kind = Present then
+            SP.Decode_Policy (CuBit.Settings.Image (Disp_R.Item), Pol, OK);
+            if OK then
+               View.Model.Pending_Screen_Power := Pol;
+               View.Model.Applied_Screen_Power := Pol;
+            end if;
+         end if;
+         if Act_R.Kind = Present then
+            SP.Decode_Trigger (CuBit.Settings.Image (Act_R.Item), Trig, OK);
+            if OK then
+               View.Model.Power_Trigger_Seq := Trig.Sequence;
+            end if;
          end if;
       end;
    end Load_Initial_Settings;
@@ -267,6 +444,7 @@ procedure Main is
         (CuBit.Settings.To_Text (CuBit.Locale.Keyboard_Tag (View.Model.Pending_Keyboard)), O5);
       if O1 = Done and then O2 = Done and then O3 = Done and then O4 = Done and then O5 = Done then
          View.Model.Applied_Location := View.Model.Pending_Location;
+         View.Model.Applied_Auto_Location := View.Model.Pending_Auto_Location;
          View.Model.Applied_Auto_TZ := View.Model.Pending_Auto_TZ;
          View.Model.Applied_Zone := View.Model.Pending_Zone;
          View.Model.Applied_Locale := View.Model.Pending_Locale;
@@ -286,22 +464,67 @@ procedure Main is
             Startup.Settings.Desktop_Appearance_V2.Write (View.Model.Pending_Appearance, Out1);
             if Out1 = Done then
                View.Model.Applied_Appearance := View.Model.Pending_Appearance;
-               M.Set_Status (View.Model, "Appearance saved — Desktop syncing live");
+               Notify_Desktop_Config_Changed;
+               M.Set_Status (View.Model, "Appearance saved -- Desktop syncing live");
             else
                M.Set_Status (View.Model, "Could not save desktop.appearance.v2", Is_Error => True);
             end if;
 
          when M.Page_Display =>
             declare
-               Pref : constant Desktop_Display_Scale_Settings.Preference :=
+               package DS renames CuBit.Display_Scenes;
+               Pref        : constant Desktop_Display_Scale_Settings.Preference :=
                  M.To_Scale_Pref (View.Model.Pending_Scale);
+               Save_Scene  : constant Boolean :=
+                 View.Model.Display_Live_Available
+                 and then View.Model.Active_Scene_Key.Len > 0
+                 and then (M.Arrangement_Dirty (View.Model)
+                           or else View.Model.Pending_Scale /= View.Model.Applied_Scale);
+               Scene_OK    : Boolean := True;
             begin
                Startup.Settings.Desktop_Display_Scale.Write (Pref, Out1);
                if Out1 = Done then
                   View.Model.Applied_Scale := View.Model.Pending_Scale;
-                  M.Set_Status (View.Model, "Display scale saved (" & M.Scale_Label (View.Model.Applied_Scale) & ")");
-               else
+               end if;
+
+               if Save_Scene then
+                  declare
+                     Sc   : DS.Scene := M.Build_Pending_Scene (View.Model);
+                     Buf  : DS.Encoded_Buffer;
+                     Last : Natural := 0;
+                  begin
+                     Sc.Saved_At := Current_Scene_Timestamp;
+                     DS.Encode (Sc, Buf, Last);
+                     if Last > 0 then
+                        Startup.Settings.Desktop_Display_Scene.Write
+                          (DS.Key_Text (View.Model.Active_Scene_Key),
+                           CuBit.Settings.To_Text (Buf (1 .. Last)),
+                           Out2);
+                        if Out2 = Done then
+                           View.Model.Applied_Layout  := View.Model.Pending_Layout;
+                           View.Model.Applied_Primary := View.Model.Pending_Primary;
+                           View.Model.Applied_Mirror  := View.Model.Pending_Mirror;
+                           Refresh_Display_Scenes;
+                        else
+                           Scene_OK := False;
+                        end if;
+                     else
+                        Scene_OK := False;
+                     end if;
+                  end;
+               end if;
+
+               if Out1 = Done and then Scene_OK then
+                  Notify_Desktop_Config_Changed;
+                  if Save_Scene then
+                     M.Set_Status (View.Model, "Display arrangement & scale saved -- Desktop syncing live");
+                  else
+                     M.Set_Status (View.Model, "Display scale saved (" & M.Scale_Label (View.Model.Applied_Scale) & ")");
+                  end if;
+               elsif Out1 /= Done then
                   M.Set_Status (View.Model, "Could not save desktop.display.scale", Is_Error => True);
+               else
+                  M.Set_Status (View.Model, "Could not save desktop.display.scene.*", Is_Error => True);
                end if;
             end;
 
@@ -320,7 +543,8 @@ procedure Main is
                Startup.Settings.Desktop_Input_Key_Repeat.Write (KR, Out5);
                if Out1 = Done and then Out2 = Done and then Out3 = Done and then Out4 = Done and then Out5 = Done then
                   View.Model.Applied_Input := View.Model.Pending_Input;
-                  M.Set_Status (View.Model, "Input preferences saved — Desktop syncing live");
+                  Notify_Desktop_Config_Changed;
+                  M.Set_Status (View.Model, "Input preferences saved -- Desktop syncing live");
                else
                   M.Set_Status (View.Model, "Could not save all Input preferences", Is_Error => True);
                end if;
@@ -336,7 +560,9 @@ procedure Main is
                   else CuBit.Location.Name_Text (View.Model.Pending_Location));
                OK : Boolean;
             begin
-               if Typed'Length > 0 and then Typed /= Cur_P then
+               if not View.Model.Pending_Auto_Location
+                 and then Typed'Length > 0 and then Typed /= Cur_P
+               then
                   M.Resolve_Location_Query (View.Model, OK);
                   pragma Unreferenced (OK);
                end if;
@@ -344,17 +570,40 @@ procedure Main is
             Persist_Region_Settings;
 
          when M.Page_Power =>
-            Startup.Settings.Power_Profile.Write
-              (CuBit.Settings.To_Text (M.Profile_Tag (View.Model.Pending_Profile)), Out1);
-            if Out1 = Done then
-               View.Model.Applied_Profile := View.Model.Pending_Profile;
-            end if;
-            View.Model.Power_Busy := True;
-            SW.Submit ((Kind => SW.Job_Set_Power_Profile, Profile => View.Model.Pending_Profile, others => <>), Accepted);
-            if not Accepted then
-               View.Model.Power_Busy := False;
-               M.Set_Status (View.Model, "Saved power profile to Config");
-            end if;
+            declare
+               package SP renames CuBit.Screen_Power;
+               use type M.Power_Profile;
+               Buf  : SP.Encoded_Buffer;
+               Last : Natural := 0;
+               Out2 : CuBit.Settings.Change_Outcome;
+               Profile_Changed : constant Boolean :=
+                 View.Model.Pending_Profile /= View.Model.Applied_Profile;
+            begin
+               SP.Encode_Policy (View.Model.Pending_Screen_Power, Buf, Last);
+               Startup.Settings.Power_Display.Write
+                 ("policy", CuBit.Settings.To_Text (Buf (1 .. Last)), Out2);
+               if Out2 = Done then
+                  View.Model.Applied_Screen_Power := View.Model.Pending_Screen_Power;
+                  Notify_Desktop_Config_Changed;
+               end if;
+               if Profile_Changed then
+                  Startup.Settings.Power_Profile.Write
+                    (CuBit.Settings.To_Text (M.Profile_Tag (View.Model.Pending_Profile)), Out1);
+                  if Out1 = Done then
+                     View.Model.Applied_Profile := View.Model.Pending_Profile;
+                  end if;
+                  View.Model.Power_Busy := True;
+                  SW.Submit ((Kind => SW.Job_Set_Power_Profile, Profile => View.Model.Pending_Profile, others => <>), Accepted);
+                  if not Accepted then
+                     View.Model.Power_Busy := False;
+                     M.Set_Status (View.Model, "Saved power & display settings to Config");
+                  end if;
+               elsif Out2 = Done then
+                  M.Set_Status (View.Model, "Saved screensaver & DPMS settings (power.display.policy)");
+               else
+                  M.Set_Status (View.Model, "Could not save power.display.policy", Is_Error => True);
+               end if;
+            end;
 
          when M.Page_System | M.Page_Interfaces =>
             null;
@@ -561,9 +810,6 @@ procedure Main is
             if not Accepted then
                View.Model.Snap_Busy := False;
             end if;
-         when V.Action_Init_Builder_Key =>
-            SW.Submit ((Kind => SW.Job_Init_Builder_Key, others => <>), Accepted);
-            pragma Unreferenced (Accepted);
          when V.Action_Refresh_Interfaces =>
             Refresh_Interfaces (Force_Rescan => False);
          when V.Action_Rescan_Interfaces =>
@@ -572,7 +818,8 @@ procedure Main is
             Set_Default_Selected_Provider;
          when V.Action_Refresh_Scenes =>
             Refresh_Display_Scenes;
-            M.Set_Status (View.Model, "Refreshed saved display scenes (" & Img (View.Model.Scene_Total) & ")");
+            Refresh_Live_Display_Layout;
+            M.Set_Status (View.Model, "Refreshed live displays & saved scenes (" & Img (View.Model.Scene_Total) & ")");
          when V.Action_Toggle_Scene_Topology =>
             if View.Model.Scene_Selected in 1 .. View.Model.Scene_Total then
                declare
@@ -585,12 +832,26 @@ procedure Main is
                begin
                   Row.Scene.Topology :=
                     (if Row.Scene.Topology = DS.Mirror then DS.Extend else DS.Mirror);
+                  declare
+                     Ts : constant DS.Scene_Timestamp := Current_Scene_Timestamp;
+                  begin
+                     if Ts.Valid then
+                        Row.Scene.Saved_At := Ts;
+                     end if;
+                  end;
                   DS.Encode (Row.Scene, Buf, Last);
                   if Last > 0 then
                      Startup.Settings.Desktop_Display_Scene.Write
                        (DS.Key_Text (Row.Key), CuBit.Settings.To_Text (Buf (1 .. Last)), Out1);
                      if Out1 = Done then
                         View.Model.Scene_Rows (View.Model.Scene_Selected) := Row;
+                        if View.Model.Display_Live_Available
+                          and then DS.Same_Key (Row.Key, View.Model.Active_Scene_Key)
+                        then
+                           View.Model.Pending_Mirror := Row.Scene.Topology = DS.Mirror;
+                           View.Model.Applied_Mirror := View.Model.Pending_Mirror;
+                        end if;
+                        Notify_Desktop_Config_Changed;
                         M.Set_Status
                           (View.Model,
                            "Scene topology set to " &
@@ -618,6 +879,50 @@ procedure Main is
                   end if;
                end;
             end if;
+         when V.Action_Preview_Screensaver | V.Action_Blank_Now | V.Action_Retrain_Displays =>
+            declare
+               package SP renames CuBit.Screen_Power;
+               use type SP.Trigger_Sequence;
+               Kind : constant SP.Trigger_Kind :=
+                 (case Act is
+                    when V.Action_Preview_Screensaver => SP.Trigger_Preview,
+                    when V.Action_Blank_Now           => SP.Trigger_Blank_Now,
+                    when others                       => SP.Trigger_Retrain_Now);
+               Buf  : SP.Encoded_Buffer;
+               Last : Natural := 0;
+               Out1 : CuBit.Settings.Change_Outcome;
+            begin
+               --  On Preview, persist pending screensaver style first so the
+               --  compositor previews the user's selected style immediately.
+               if Act = V.Action_Preview_Screensaver then
+                  SP.Encode_Policy (View.Model.Pending_Screen_Power, Buf, Last);
+                  Startup.Settings.Power_Display.Write
+                    ("policy", CuBit.Settings.To_Text (Buf (1 .. Last)), Out1);
+                  if Out1 = Done then
+                     View.Model.Applied_Screen_Power := View.Model.Pending_Screen_Power;
+                  end if;
+               end if;
+               if View.Model.Power_Trigger_Seq < SP.Trigger_Sequence'Last then
+                  View.Model.Power_Trigger_Seq := View.Model.Power_Trigger_Seq + 1;
+               else
+                  View.Model.Power_Trigger_Seq := 1;
+               end if;
+               SP.Encode_Trigger
+                 ((Sequence => View.Model.Power_Trigger_Seq, Kind => Kind), Buf, Last);
+               Startup.Settings.Power_Display.Write
+                 ("action", CuBit.Settings.To_Text (Buf (1 .. Last)), Out1);
+               if Out1 = Done then
+                  Notify_Desktop_Config_Changed;
+                  M.Set_Status
+                    (View.Model,
+                     (case Act is
+                        when V.Action_Preview_Screensaver => "Requested screensaver preview",
+                        when V.Action_Blank_Now           => "Requested immediate screen blank (DPMS)",
+                        when others                       => "Requested display link retrain"));
+               else
+                  M.Set_Status (View.Model, "Could not send display power action", Is_Error => True);
+               end if;
+            end;
       end case;
    end Dispatch_Action;
 
@@ -699,8 +1004,12 @@ procedure Main is
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
-      Handled : Boolean := False;
-      Act     : V.Host_Action := V.Action_None;
+      Handled  : Boolean := False;
+      Act      : V.Host_Action := V.Action_None;
+      Tip_Dmg  : CuBit.UI.Rect := (others => 0);
+      Was_Open : constant Boolean := V.Dialog_Open (View);
+      Now_Ms   : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      use type CuBit.UI.State.Widget_ID;
    begin
       if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
          Running := False;
@@ -709,12 +1018,30 @@ procedure Main is
          declare
             Ch : constant CuBit.Keys.Chord := CuBit.UI.Input.Chord_Of (Event);
          begin
-            V.Handle_Key (View, Ch.Pressed, Ch.Modifiers, Handled, Act);
-            if Act /= V.Action_None then
-               Dispatch_Action (Act, Running);
-            end if;
-            if Handled then
+            V.Dismiss_Tooltips (View, Tip_Dmg);
+            Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
+            if Was_Open then
+               V.Handle_Key (View, Ch.Pressed, Ch.Modifiers, Handled, Act);
                Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            elsif Ch.Pressed in CuBit.Keys.Enter | CuBit.Keys.Space
+              and then UI_St.keyboardItem /= 0
+              and then V.Is_Help_Control (CuBit.UI.Controls.Control_ID (UI_St.keyboardItem))
+            then
+               V.Request_Help_Activate (View, CuBit.UI.Controls.Control_ID (UI_St.keyboardItem));
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            else
+               V.Handle_Key (View, Ch.Pressed, Ch.Modifiers, Handled, Act);
+               if Act /= V.Action_None then
+                  Dispatch_Action (Act, Running);
+               end if;
+               if Handled then
+                  Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+               elsif UI_St.keyboardItem /= 0 then
+                  V.Handle_Focus_Change
+                    (View, Controls, CuBit.UI.Controls.Control_ID (UI_St.keyboardItem),
+                     Now_Ms, Tip_Dmg);
+                  Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
+               end if;
             end if;
          end;
       elsif Event.kind = CuBit.UI.App.INPUT_TEXT then
@@ -724,27 +1051,65 @@ procedure Main is
                Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
             end if;
          end if;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
+         declare
+            X : constant Natural := CuBit.UI.Input.Pointer_X (Event);
+            Y : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
+         begin
+            V.Handle_Pointer_Move (View, Controls, X, Y, Now_Ms, Tip_Dmg);
+            Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
+         end;
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_DOWN then
          declare
-            X   : constant Natural := CuBit.UI.Input.Pointer_X (Event);
-            Y   : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
-            Hit : constant CuBit.UI.Controls.Control_ID :=
-              CuBit.UI.Controls.Hit (Controls, X, Y);
+            X : constant Natural := CuBit.UI.Input.Pointer_X (Event);
+            Y : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
          begin
-            if Hit = 0 then
-               View.Text_Focus := V.Focus_None;
-               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            V.Handle_Pointer_Button (View, Pressed => True, X => X, Y => Y,
+                                     Handled => Handled, Damage => Tip_Dmg);
+            Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
+            if Handled then
+               if Was_Open and then not V.Dialog_Open (View) then
+                  Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+               end if;
+            else
+               declare
+                  Hit : constant CuBit.UI.Controls.Control_ID :=
+                    CuBit.UI.Controls.Hit (Controls, X, Y);
+               begin
+                  if Hit = 0 then
+                     View.Text_Focus := V.Focus_None;
+                     Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  end if;
+               end;
             end if;
          end;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_UP then
+         declare
+            X : constant Natural := CuBit.UI.Input.Pointer_X (Event);
+            Y : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
+         begin
+            if Was_Open then
+               V.Handle_Pointer_Button (View, Pressed => False, X => X, Y => Y,
+                                        Handled => Handled, Damage => Tip_Dmg);
+               Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
+               if not V.Dialog_Open (View) then
+                  Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+               end if;
+            end if;
+         end;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
+         V.Dismiss_Tooltips (View, Tip_Dmg);
+         Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
       end if;
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
+      Tip_Due : constant Unsigned_64 := V.Next_Tooltip_Deadline (View);
    begin
       if Pending_Action /= V.Action_None then
          return 1;
       end if;
-      return 0;
+      return Tip_Due;
    end Next_Deadline;
 
    procedure On_Work
@@ -752,7 +1117,8 @@ procedure Main is
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
-      Redraw : Boolean := False;
+      Redraw  : Boolean := False;
+      Tip_Dmg : CuBit.UI.Rect := (others => 0);
    begin
       if Pending_Action /= V.Action_None then
          declare
@@ -763,6 +1129,9 @@ procedure Main is
             Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
          end;
       end if;
+
+      V.Tick_Tooltips (View, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+      Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
 
       Drain_Worker_Results (Redraw);
       if Redraw then

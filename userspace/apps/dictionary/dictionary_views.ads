@@ -9,11 +9,19 @@
 --  same Lexicon_Answers pages every face of the lexicon uses: natively the
 --  lexicon service's channel (Lexicon_Client), hosted the image file.
 ------------------------------------------------------------------------------
+pragma Ada_2022;
 with Interfaces;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
+with CuBit.UI.Boxes;
+with CuBit.UI.Context_Help;
 with CuBit.UI.Controls;
 with CuBit.UI.Editor;
+with CuBit.UI.Icons;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
+with CuBit.UI.Tooltips;
 with Lexicon_Answers;
 with Lexicon_Wire;
 
@@ -34,7 +42,8 @@ package Dictionary_Views is
      (case Value is when Dictionary_Mode => "Dictionary", when Thesaurus_Mode => "Thesaurus");
 
    type Key_Name is
-     (No_Key, Up, Down, Left, Right, Page_Up, Page_Down, Home, End_Key, Enter, Escape, Backspace, Delete, Tab);
+     (No_Key, Up, Down, Left, Right, Page_Up, Page_Down, Home, End_Key,
+      Enter, Escape, Backspace, Delete, Tab, Space);
    type Event_Kind is (Key_Event, Text_Event, Pointer_Event, Wheel, Resize);
    type Event is record
       Kind : Event_Kind := Key_Event;
@@ -52,6 +61,8 @@ package Dictionary_Views is
    DICTIONARY_ID : constant Controls.Control_ID := 4;
    THESAURUS_ID  : constant Controls.Control_ID := 5;
    SCROLL_ID     : constant Controls.Control_ID := 6;
+   CLEAR_ID      : constant Controls.Control_ID := 7;
+   HELP_ID       : constant Controls.Control_ID := 8;
 
    type Lookup_Status is
      (Idle,          --  nothing asked yet
@@ -72,6 +83,28 @@ package Dictionary_Views is
    procedure Render
      (State : in out View_State; C : CuBit.UI.Canvas; Bounds : CuBit.UI.Rect;
       UI : in out CuBit.UI.State.UI_State; Map : in out Controls.Control_Map);
+
+   --  Tooltip and contextual help modal support.
+   function Help_Open (State : View_State) return Boolean;
+   procedure Pointer_Moved
+     (State  : in out View_State;
+      Map    : Controls.Control_Map;
+      X, Y   : Natural;
+      Now_Ms : Interfaces.Unsigned_64;
+      Damage : out CuBit.UI.Rect);
+   function Next_Tooltip_Deadline (State : View_State) return Interfaces.Unsigned_64;
+   procedure Tick_Tooltip
+     (State  : in out View_State;
+      Now_Ms : Interfaces.Unsigned_64;
+      Damage : out CuBit.UI.Rect);
+   procedure Dismiss_Tooltip (State : in out View_State; Damage : out CuBit.UI.Rect);
+
+   --  HIG layout & accessibility audit of the last rendered frame.
+   function Audit_Layout
+     (State             : View_State;
+      Map               : Controls.Control_Map;
+      A11y              : CuBit.UI.Accessibility.Snapshot;
+      Check_Truncations : Boolean := True) return CuBit.UI.Test_Audit.Layout_Audit_Result;
 
    --  What the last frame showed, for tests and automation.
    function Status (State : View_State) return Lookup_Status;
@@ -102,28 +135,40 @@ private
    --  dropped), in one heap buffer that grows as entries need.
    type Store_Access is access Lexicon_Wire.Answer_Bytes;
 
-   --  The laid-out page: one operation per run of text or link, in content
-   --  coordinates; rebuilt when the entry or the width changes.
-   type Op_Kind is (Text_Op, Link_Op, Rule_Op);
+   --  Cached CuBit Isometric artwork (loaded once in Initialize).
+   type Toolbar_Icon_Kind is (Icon_Dictionary, Icon_Thesaurus, Icon_Arrow_Back, Icon_Arrow_Fwd);
+   type Toolbar_Icon_Array is array (Toolbar_Icon_Kind) of aliased CuBit.UI.Icons.Icon_Object (16);
+
+   type Header_Icon_Kind is (Header_Dictionary, Header_Thesaurus);
+   type Header_Icon_Array is array (Header_Icon_Kind) of aliased CuBit.UI.Icons.Icon_Object (24);
+
+   type Hero_Icon_Kind is (Hero_Dictionary, Hero_Thesaurus, Hero_Not_Found, Hero_Unavailable);
+   type Hero_Icon_Array is array (Hero_Icon_Kind) of aliased CuBit.UI.Icons.Icon_Object (48);
+
+   --  The laid-out page: one operation per run of text, link, icon, or badge,
+   --  in content coordinates; rebuilt when the entry or the viewport changes.
+   type Op_Kind is (Text_Op, Static_Op, Link_Op, Rule_Op, Icon_Op, Badge_Op);
    type Op_Style is
      (Headword_Style, Count_Style, Part_Style, Number_Style, Body_Style, Muted_Body_Style,
       Example_Style, Label_Style, Link_Style, Missing_Style);
    type Label_Name is
      (No_Label, Senses_Label, Synonyms_Label, Antonyms_Label, Related_Label, Broader_Label,
       Narrower_Label, Also_Label, Suggestions_Label, Missing_Label, Welcome_Label, Welcome_Thesaurus_Label,
-      Try_Label,
+      Welcome_Title_Dict_Label, Welcome_Title_Thes_Label, Try_Label,
       Unavailable_Label, Unavailable_Hint_Label, Not_A_Word_Label, Separator_Label,
+      Not_Found_Badge_Label, Unavailable_Badge_Label,
       Noun_Label, Verb_Label, Adjective_Label, Adverb_Label);
    type Op is record
-      Kind   : Op_Kind := Text_Op;
-      Style  : Op_Style := Body_Style;
-      X, Y, W : Natural := 0;
-      --  The text: Length bytes of the store from First, else Label (with
-      --  Number before it when Number > 0).
-      First  : Natural := 0;
-      Length : Natural := 0;
-      Label  : Label_Name := No_Label;
-      Number : Natural := 0;
+      Kind      : Op_Kind := Text_Op;
+      Style     : Op_Style := Body_Style;
+      X, Y, W   : Natural := 0;
+      --  The text: Length bytes of the store (Text_Op/Link_Op) or Scratch
+      --  (Static_Op) from First, else Label (with Number when Number > 0).
+      First     : Natural := 0;
+      Length    : Natural := 0;
+      Label     : Label_Name := No_Label;
+      Number    : Natural := 0;
+      Icon_Slot : Natural := 0;
       Open_Quote, Close_Quote : Boolean := False;
    end record;
    type Op_Array is array (Positive range <>) of Op;
@@ -143,12 +188,29 @@ private
       History_At : History_Count := 0;   --  the entry shown (0: none)
       Ops : Ops_Access;
       Op_Count : Natural := 0;
+      Scratch : String (1 .. 1_024) := [others => ' '];
+      Scratch_Used : Natural := 0;
       Laid_Out_Width : Natural := 0;     --  0: the layout is stale
+      Laid_Out_Height : Natural := 0;
+      Needs_Scrollbar : Boolean := False;
       Content_Height : Natural := 0;
       Scroll : Natural := 0;
       Content : CuBit.UI.Rect := (others => 0);   --  the page's area, last frame
       Width, Height : Natural := 0;
       Hover_X, Hover_Y : Natural := 0;
       Pressed_Link : Natural := 0;
+      Pressed_Control : Controls.Control_ID := Controls.NO_CONTROL;
+
+      --  CuBit.UI.Boxes layout tree, cached isometric icons, tooltips & help modal.
+      Layout           : CuBit.UI.Boxes.Tree (Capacity => 48, Text_Capacity => 2_048);
+      Toolbar_Icons    : Toolbar_Icon_Array;
+      Header_Icons     : Header_Icon_Array;
+      Hero_Icons       : Hero_Icon_Array;
+      Icons_Loaded     : Boolean := False;
+      Tips             : aliased CuBit.UI.Tooltips.Tip_Table;
+      Tip              : CuBit.UI.Tooltips.Tooltip;
+      Help_Dialog      : aliased CuBit.UI.Message_Dialogs.Dialog;
+      Help_Art         : aliased CuBit.UI.Context_Help.Cache;
+      Activate_Help_ID : Controls.Control_ID := Controls.NO_CONTROL;
    end record;
 end Dictionary_Views;

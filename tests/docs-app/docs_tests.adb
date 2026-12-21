@@ -5,8 +5,9 @@
 --
 --  @summary
 --  Hosted tests, Python PDF/EPUB interop, hostile input safety, CCL RPC tests,
---  and Alloy UI screenshot renderer for Document & PDF Viewer (docs.app,
---  APP-010.13).
+--  HIG Layout_Healthy audits (Light/Dark, Default/Narrow, Empty/Info/Bookmarks/
+--  Modal), and Alloy UI screenshot renderer for Document & PDF Viewer
+--  (docs.app, APP-010.13).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Real_Time;
@@ -15,8 +16,11 @@ with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.Document;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
 with Docs_CCL;
 with Docs_Model;
 with Docs_View;
@@ -26,10 +30,12 @@ procedure Docs_Tests is
    package DM  renames Docs_Model;
    package DV  renames Docs_View;
    package UI  renames CuBit.UI;
+   package MD  renames CuBit.UI.Message_Dialogs;
    package SIO renames Ada.Streams.Stream_IO;
    use type CD.Doc_Format, CD.Document_Ptr, Ada.Streams.Stream_Element_Offset;
 
    type Pixel_Array is array (Natural range <>) of Unsigned_32;
+   type Pixel_Buf_Ptr is access Pixel_Array;
 
    Passed : Natural := 0;
    Failed : Natural := 0;
@@ -47,8 +53,12 @@ procedure Docs_Tests is
 
    function Contains (Hay, Needle : String) return Boolean is
    begin
-      if Needle'Length = 0 then return True; end if;
-      if Needle'Length > Hay'Length then return False; end if;
+      if Needle'Length = 0 then
+         return True;
+      end if;
+      if Needle'Length > Hay'Length then
+         return False;
+      end if;
       for I in Hay'First .. Hay'Last - Needle'Length + 1 loop
          if Hay (I .. I + Needle'Length - 1) = Needle then
             return True;
@@ -102,27 +112,70 @@ procedure Docs_Tests is
       SIO.Close (F);
    end Write_PPM;
 
-   W : constant Positive := 1120;
-   H : constant Positive := 700;
-   type Pixel_Buf_Ptr is access Pixel_Array (0 .. W * H - 1);
+   W        : constant Positive := 1120;
+   H        : constant Positive := 700;
+   NARROW_W : constant Positive := 720;
+   NARROW_H : constant Positive := 480;
+
    Pixels : constant Pixel_Buf_Ptr := new Pixel_Array (0 .. W * H - 1);
    Canvas : constant UI.Canvas :=
      (addr => Pixels.all'Address, width => W, height => H, pitch => W * 4,
       clipEnabled => False, clip => (0, 0, W, H), others => <>);
-   Colors : constant UI.Theme := UI.Current_Theme;
+   Colors : constant UI.Theme := UI.CuBit_Alloy;
 
-   V      : DV.View_State;
+   V      : aliased DV.View_State;
    UI_St  : UI.State.UI_State;
    Map    : UI.Controls.Control_Map;
    Act    : DV.Host_Action := DV.Action_None;
+
+   procedure Audit_And_Capture
+     (Width    : Positive;
+      Height   : Positive;
+      Theme    : UI.Theme;
+      Label    : String;
+      PPM_Path : String := "")
+   is
+      Buf   : constant Pixel_Buf_Ptr := new Pixel_Array (0 .. Width * Height - 1);
+      C     : constant UI.Canvas :=
+        (addr => Buf.all'Address, width => Width, height => Height, pitch => Width * 4,
+         clipEnabled => False, clip => (0, 0, Width, Height), others => <>);
+      R     : constant UI.Rect := (0, 0, Width, Height);
+      A_UI  : UI.State.UI_State;
+      A_Map : UI.Controls.Control_Map;
+      Tree  : aliased UI.Accessibility.Snapshot;
+      Req   : DV.Host_Action := DV.Action_None;
+      Aud   : UI.Test_Audit.Layout_Audit_Result;
+   begin
+      Buf.all := [others => 16#FF00_0000#];
+      UI.Accessibility.Reset (Tree);
+      UI.Controls.Attach_Accessibility (A_Map, Tree'Unchecked_Access);
+      UI.Reset_Truncation_Audit (Enable => True);
+      UI.State.Begin_Frame (A_UI);
+      DV.Render (V, C, A_UI, A_Map, R, R, Theme, Req);
+      UI.State.Finish_Frame (A_UI);
+      pragma Unreferenced (Req);
+      Aud := UI.Test_Audit.Audit_Layout (V.Layout, A_Map, Tree);
+      Check
+        (UI.Test_Audit.Healthy (Aud),
+         "Layout_Healthy " & Label & " (" & UI.Test_Audit.Layout_Audit_Summary (Aud) & ")");
+      if PPM_Path'Length > 0 then
+         Write_PPM (PPM_Path, Width, Height, Buf.all);
+      end if;
+   end Audit_And_Capture;
+
 begin
    Put_Line ("=== Document & PDF Viewer (docs.app, APP-010.13) Hosted Tests ===");
 
-   --  0. Clean empty Document Viewer control map check
+   --  0. Clean empty Document Viewer + cached CuBit Isometric icons + Layout_Healthy audit
    DV.Initialize (V, Seed_Demo => False);
+   Check (DV.All_Icons_Loaded (V), "All cached CuBit Isometric CVIF icons loaded");
    UI.Controls.Clear (Map);
    DV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
    Check (UI.Controls.Is_Valid (Map), "Empty Document Viewer control map valid (zero ID conflicts)");
+   Audit_And_Capture (960, 640, UI.CuBit_Alloy,      "Empty Light 960x640", "build/docs-empty.ppm");
+   Audit_And_Capture (960, 640, UI.CuBit_Alloy_Dark, "Empty Dark 960x640");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy,      "Empty Light 720x480 narrow");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Empty Dark 720x480 narrow");
 
    --  1. Demo multi-page zlib /FlateDecode PDF 1.7 + search + neighbor prefetch
    DV.Initialize (V, Seed_Demo => True);
@@ -137,11 +190,40 @@ begin
    Check (V.Model.Hit_Count >= 4 and then V.Model.Current_Page = 2,
           "Full-text search locates 'Confined' across all 4 PDF pages");
 
-   --  Screenshot 1: PDF Page 2 with amber 'Confined' highlight + diagram + table + Outline TOC
-   UI.Controls.Clear (Map);
-   DV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
-   Check (UI.Controls.Is_Valid (Map), "Populated Document Viewer control map valid");
-   Write_PPM ("build/docs-pdf-search.ppm", W, H, Pixels.all);
+   --  HIG Layout_Healthy audits & screenshots across default/narrow & Light/Dark themes
+   Audit_And_Capture (W, H, UI.CuBit_Alloy,      "PDF Search Light 1120x700 default", "build/docs-pdf-search.ppm");
+   Audit_And_Capture (W, H, UI.CuBit_Alloy_Dark, "PDF Search Dark 1120x700 default",  "build/docs-after-dark.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy,      "PDF Search Light 720x480 narrow", "build/docs-after-narrow.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "PDF Search Dark 720x480 narrow");
+
+   --  Sidebar Info tab (full Precision Form inspector) & Bookmarks tab audits
+   V.Model.Sidebar_Tab := DM.Side_Info;
+   Audit_And_Capture (W, H, UI.CuBit_Alloy,      "Info Tab Light 1120x700", "build/docs-info.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Info Tab Dark 720x480 narrow");
+
+   V.Model.Sidebar_Tab := DM.Side_Bookmarks;
+   Audit_And_Capture (W, H, UI.CuBit_Alloy,      "Saved Tab Light 1120x700");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Saved Tab Dark 720x480 narrow");
+
+   --  Exception badge state: "No Matches" when search yields 0 hits
+   V.Model.Sidebar_Tab := DM.Side_Outline;
+   DM.Set_Search (V.Model, "zzzz-no-match");
+   Audit_And_Capture (W, H, UI.CuBit_Alloy,      "No Matches Badge Light 1120x700");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "No Matches Badge Dark 720x480 narrow");
+   DM.Set_Search (V.Model, "Confined");
+
+   --  Open Help_Dialog modal: ensure background controls never overlap modal in Audit_Layout
+   MD.Open
+     (V.Help_Dialog,
+      Kind    => MD.Alert,
+      Title   => "Read-Only Confinement",
+      Message => "Bounded pure-Ada document parser with zero write authority.");
+   Audit_And_Capture (W, H, UI.CuBit_Alloy, "Help Dialog Modal Light 1120x700");
+   MD.Close (V.Help_Dialog);
+
+   --  Current_Page_Text extraction for Copy
+   Check (Contains (DM.Current_Page_Text (V.Model), "SPARK-Proved Confinement"),
+          "Current_Page_Text extracts active page content for clipboard copy");
 
    --  2. Independent Python zlib-compressed PDF interop
    declare
@@ -195,14 +277,12 @@ begin
       Check (not Ok and then Doc = null, "Hostile/truncated PDF rejected safely");
    end;
 
-   --  5. Screenshot 2: EPUB 3 Reader view (built via hardened CuBit.Archive)
+   --  5. Screenshot: EPUB 3 Reader view (built via hardened CuBit.Archive)
    DM.Load_Demo_Doc (V.Model, 1);
    Check (V.Model.Doc /= null and then V.Model.Doc.Format = CD.Fmt_EPUB and then V.Model.Doc.Page_Count = 2,
           "Built-in EPUB 3 loads cleanly with 2 chapters and outline");
    DM.Toggle_Bookmark (V.Model);
-   UI.Controls.Clear (Map);
-   DV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
-   Write_PPM ("build/docs-epub-reader.ppm", W, H, Pixels.all);
+   Audit_And_Capture (W, H, UI.CuBit_Alloy, "EPUB 3 Reader Light 1120x700", "build/docs-epub-reader.ppm");
 
    --  6. CCL RPC operations (com.cubit-os.docs)
    declare

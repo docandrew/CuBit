@@ -70,6 +70,7 @@ package Video_Model is
       Ok   : out Boolean);
 
    procedure Toggle_Play (M : in out Player_State);
+   procedure Stop_Playback (M : in out Player_State);
    procedure Seek_Ms (M : in out Player_State; Target_Ms : Interfaces.Unsigned_64);
    procedure Seek_Relative_Sec (M : in out Player_State; Delta_Sec : Integer);
    procedure Step_Single_Frame (M : in out Player_State);
@@ -94,6 +95,7 @@ package Video_Model is
    function Filename_Str (M : Player_State) return String;
    function Status_Str (M : Player_State) return String;
    procedure Set_Status (M : in out Player_State; Msg : String);
+   procedure Clear_Status (M : in out Player_State);
    function Speed_Pct (S : Speed_Preset) return Positive;
    function Speed_Label (S : Speed_Preset) return String;
    function Chapter_Title (C : CuBit.Video.Chapter_Entry) return String;

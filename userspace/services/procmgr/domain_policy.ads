@@ -492,6 +492,21 @@ is
      (Target_Spec.Envelope.Storage.Allow_System_RO
       and then Can_Delegate_Admin_Roles (Target_Kind, Target_Spec, Auth_Floor));
 
+   --  Whether a root Trust Domain may update machine-wide settings in System's
+   --  Config store (still strictly bounded per process by signed manifest
+   --  config scopes in config.svc, and hard-denying system/*, clock.boot-*,
+   --  and Secret settings). Standard_User, Autonomous_Agent, Ephemeral_Guest,
+   --  shielded zones, and zones without Allow_System_RO stay strictly isolated
+   --  in their per-domain KV partition.
+   function Can_Write_System_Config
+     (Target_Kind : Principal_Kind;
+      Target_Spec : Domain_Spec;
+      Auth_Floor  : Admin_Auth_Policy) return Boolean
+   is
+     (not Target_Spec.Shielded
+      and then Target_Spec.Envelope.Storage.Allow_System_RO
+      and then Can_Delegate_Admin_Roles (Target_Kind, Target_Spec, Auth_Floor));
+
    --  Role-number-blind Trust-Domain session & boot admission (CTX-002):
    --  * Tier comes dynamically from the service's signed manifest / catalog
    --    (supporting dynamically installed hardware drivers & services);

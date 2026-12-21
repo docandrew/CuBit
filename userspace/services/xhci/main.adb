@@ -186,6 +186,29 @@ procedure main is
 
    --  Serial statistics once a second while reports flow (the QEMU HID
    --  regressions read them), and the replaceable snapshot for devmgr.
+   procedure Flush_USB_Inventory is
+      Has_Rep    : Boolean;
+      W0, W1, W2 : Unsigned_64;
+      Publish    : Message;
+   begin
+      loop
+         XHCI.Take_USB_Device_Report (Has_Rep, W0, W1, W2);
+         exit when not Has_Rep;
+         Publish :=
+           (tag => (label => CuBit.Devices.OP_PUBLISH_USB_DEVICE,
+                    length => 3, protocol => 0, ipc => <>, reserved => 0),
+            authorityTag => 0,
+            words => [0 => W0, 1 => W1, 2 => W2, 3 => 0],
+            senderDomain => <>);
+         if CuBit.Handles.IPC."/="
+           (CuBit.Handles.IPC.Send_One_Way (Startup.Ready, Publish, Deadline => 0),
+            CuBit.Handles.IPC.Taken)
+         then
+            exit;
+         end if;
+      end loop;
+   end Flush_USB_Inventory;
+
    procedure Maybe_Print_Diagnostics is
       now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
       publish : Message;
@@ -533,6 +556,7 @@ begin
          not irqAvailable and then not serviceProgress
       then
          --  Flush the last statistics of a burst before sleeping.
+         Flush_USB_Inventory;
          Maybe_Print_Diagnostics;
          declare
             Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;

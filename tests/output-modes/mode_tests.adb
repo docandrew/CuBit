@@ -10,6 +10,7 @@ with CuBit.Output_Discovery;
 with CuBit.Output_Modes;
 with CuBit.Display_Layouts;
 with CuBit.Display_Scenes;
+with CuBit.Screen_Power;
 with Compositor_Layout_Resize;
 
 procedure Mode_Tests is
@@ -370,7 +371,8 @@ procedure Mode_Tests is
       K_LG    : constant DS.Monitor_Key := DS.Make_Monitor_Key (LG_ID);
       S_Key_1 : constant DS.Scene_Key := DS.Make_Scene_Key ([K_Panel, K_LG, DS.Unknown_Monitor, DS.Unknown_Monitor], 2);
       S_Key_2 : constant DS.Scene_Key := DS.Make_Scene_Key ([K_LG, K_Panel, DS.Unknown_Monitor, DS.Unknown_Monitor], 2);
-      Scene_In : DS.Scene := (Topology => DS.Extend, Count => 2, Outputs => [others => <>]);
+      Scene_In : DS.Scene :=
+        (Topology => DS.Extend, Count => 2, Outputs => [others => <>], Saved_At => DS.No_Timestamp);
       Scene_Out : DS.Scene;
       Buf : DS.Encoded_Buffer;
       Last : Natural;
@@ -478,10 +480,134 @@ procedure Mode_Tests is
                 "secondary converged when matching");
       end;
    end Display_Scenes_Tests;
+
+   procedure Screen_Power_Tests is
+      package SP renames CuBit.Screen_Power;
+      use type SP.Monotonic_Millis, SP.Timeout_Seconds, SP.Screensaver_Kind,
+               SP.Power_Phase, SP.Output_Power_Command,
+               SP.Trigger_Kind, SP.Trigger_Sequence, SP.Policy;
+      S        : SP.State;
+      Cfg      : SP.Policy :=
+        (Saver               => SP.Saver_Starfield,
+         Saver_Delay         => 60,
+         Blank_Delay         => 180,
+         Retrain_On_KVM_Wake => True,
+         Motion_Threshold    => 6);
+      Cmd      : SP.Output_Power_Command := SP.Cmd_None;
+      Follow   : SP.Output_Power_Command := SP.Cmd_None;
+      Swallow  : Boolean := False;
+      Buf      : SP.Encoded_Buffer;
+      Last     : Natural := 0;
+      Dec_Pol  : SP.Policy;
+      Dec_Trig : SP.Trigger_Request;
+      OK       : Boolean := False;
+   begin
+      SP.Init (S, 10_000);
+      Check (S.Phase = SP.Phase_Active, "screen_power starts active");
+      Check (SP.Next_Deadline_Ms (S, Cfg, 10_000) = 70_000, "next deadline hits saver delay");
+
+      --  Small optical mouse jitter (< threshold) does not reset idle timer.
+      SP.Observe_Input (S, Cfg, SP.Input_Pointer_Motion, 3, 50_000, Swallow, Cmd);
+      Check (not Swallow and then Cmd = SP.Cmd_None and then S.Last_Input_Ms = 10_000,
+             "sub-threshold pointer jitter ignored");
+
+      --  Idle reaches saver delay (10s + 60s = 70s) -> Phase_Screensaver.
+      SP.Tick (S, Cfg, 70_000, Cmd);
+      Check (S.Phase = SP.Phase_Screensaver and then Cmd = SP.Cmd_None,
+             "idle enters screensaver");
+      Check (SP.Should_Render_Screensaver (S) and then SP.Cursor_Hidden (S),
+             "screensaver renders and hides cursor");
+      Check (SP.Next_Deadline_Ms (S, Cfg, 70_000) = 190_000,
+             "next deadline advances to blank delay");
+
+      --  Idle reaches blank delay (10s + 180s = 190s) -> Phase_Blanked + Cmd_Power_Off.
+      SP.Tick (S, Cfg, 190_000, Cmd);
+      Check (S.Phase = SP.Phase_Blanked and then Cmd = SP.Cmd_Power_Off,
+             "idle enters blanked and issues power_off");
+      SP.Record_Power_Result (S, Cfg, SP.Cmd_Power_Off, True, True, 190_000, Follow);
+      Check (S.Hardware_Blanked and then SP.Should_Pause_Flips (S) and then Follow = SP.Cmd_None,
+             "hardware blank pauses flips");
+
+      --  Key release and tiny pointer jitter do NOT wake blanked display.
+      SP.Observe_Input (S, Cfg, SP.Input_Key_Release, 0, 200_000, Swallow, Cmd);
+      Check (Swallow and then Cmd = SP.Cmd_None and then S.Phase = SP.Phase_Blanked,
+             "key release swallowed while blanked");
+      SP.Observe_Input (S, Cfg, SP.Input_Pointer_Motion, 2, 201_000, Swallow, Cmd);
+      Check (Swallow and then Cmd = SP.Cmd_None and then S.Phase = SP.Phase_Blanked,
+             "tiny motion does not wake blanked display");
+
+      --  Real keypress wakes blanked display, swallows the key, issues Power_On.
+      SP.Observe_Input (S, Cfg, SP.Input_Key_Press, 0, 210_000, Swallow, Cmd);
+      Check (Swallow and then Cmd = SP.Cmd_Power_On and then S.Phase = SP.Phase_Waking,
+             "keypress wakes blanked display and is swallowed");
+
+      --  KVM resilience: Power_On failure immediately escalates to Power_Retrain!
+      SP.Record_Power_Result (S, Cfg, SP.Cmd_Power_On, False, True, 210_100, Follow);
+      Check (Follow = SP.Cmd_Power_Retrain and then S.Phase = SP.Phase_Waking,
+             "KVM failed Power_On escalates immediately to Power_Retrain");
+
+      --  Impatient click while Waking is swallowed so it never hits an invisible app.
+      SP.Observe_Input (S, Cfg, SP.Input_Pointer_Button, 0, 210_200, Swallow, Cmd);
+      Check (Swallow and then Cmd = SP.Cmd_None and then S.Phase = SP.Phase_Waking,
+             "button click swallowed during KVM wake");
+
+      --  Retrain succeeds -> Active.
+      SP.Record_Power_Result (S, Cfg, SP.Cmd_Power_Retrain, True, False, 210_500, Follow);
+      Check (S.Phase = SP.Phase_Active and then not S.Hardware_Blanked and then Follow = SP.Cmd_None,
+             "KVM retrain success returns to active");
+
+      --  Inhibit blocks idle transitions.
+      SP.Add_Inhibit (S);
+      SP.Tick (S, Cfg, 999_000, Cmd);
+      Check (S.Phase = SP.Phase_Active and then Cmd = SP.Cmd_None,
+             "inhibit blocks screensaver and blanking");
+      SP.Release_Inhibit (S);
+
+      --  Software-black fallback (e.g. QEMU/GOP where hardware DPMS is unsupported).
+      SP.Apply_Trigger (S, Cfg, (Sequence => 1, Kind => SP.Trigger_Blank_Now), 1_000_000, Cmd);
+      Check (S.Phase = SP.Phase_Blanked and then Cmd = SP.Cmd_Power_Off,
+             "blank_now trigger blanks immediately");
+      SP.Record_Power_Result (S, Cfg, SP.Cmd_Power_Off, False, False, 1_000_050, Follow);
+      Check (not S.Hardware_Blanked and then not SP.Should_Pause_Flips (S),
+             "software blank waits for black frame paint before pausing flips");
+      SP.Note_Software_Blank_Painted (S);
+      Check (SP.Should_Pause_Flips (S), "software blank pauses flips once painted");
+      --  Grace window protects against button release / jitter right after clicking Blank Now.
+      SP.Observe_Input (S, Cfg, SP.Input_Pointer_Motion, 20, 1_000_500, Swallow, Cmd);
+      Check (S.Phase = SP.Phase_Blanked and then Swallow, "blank_now grace window absorbs settle motion");
+      SP.Observe_Input (S, Cfg, SP.Input_Key_Press, 0, 1_002_000, Swallow, Cmd);
+      Check (S.Phase = SP.Phase_Active and then Swallow and then Cmd = SP.Cmd_None,
+             "software blank wakes immediately to active");
+
+      --  Duplicate trigger sequence is ignored.
+      SP.Apply_Trigger (S, Cfg, (Sequence => 1, Kind => SP.Trigger_Preview), 1_003_000, Cmd);
+      Check (S.Phase = SP.Phase_Active, "duplicate trigger sequence ignored");
+      SP.Apply_Trigger (S, Cfg, (Sequence => 2, Kind => SP.Trigger_Preview), 1_003_000, Cmd);
+      Check (S.Phase = SP.Phase_Screensaver and then S.Preview_Active, "preview trigger starts screensaver");
+
+      --  Policy and trigger ASCII codec round-trip.
+      for K in SP.Screensaver_Kind loop
+         Cfg.Saver := K;
+         Cfg.Retrain_On_KVM_Wake := (K /= SP.Saver_Blank);
+         SP.Encode_Policy (Cfg, Buf, Last);
+         SP.Decode_Policy (Buf (1 .. Last), Dec_Pol, OK);
+         Check (OK and then Dec_Pol = Cfg, "policy codec round-trip " & SP.Saver_Tag (K));
+      end loop;
+      SP.Decode_Policy ("v1 saver=bogus saver_s=60 blank_s=120 kvm_retrain=1", Dec_Pol, OK);
+      Check (not OK, "invalid saver tag rejected");
+
+      SP.Encode_Trigger ((Sequence => 42, Kind => SP.Trigger_Retrain_Now), Buf, Last);
+      SP.Decode_Trigger (Buf (1 .. Last), Dec_Trig, OK);
+      Check (OK and then Dec_Trig.Sequence = 42 and then Dec_Trig.Kind = SP.Trigger_Retrain_Now,
+             "trigger codec round-trip");
+      SP.Decode_Trigger ("v1 42 bogus", Dec_Trig, OK);
+      Check (not OK, "invalid trigger kind rejected");
+   end Screen_Power_Tests;
 begin
    Codecs;
    Power_Codecs;
    Display_Scenes_Tests;
+   Screen_Power_Tests;
    Identities;
    Ordering;
    Fitting;

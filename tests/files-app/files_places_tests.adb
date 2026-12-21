@@ -138,16 +138,16 @@ package body Files_Places_Tests is
    procedure Test_Captions is
       use Files_Places;
    begin
-      Check (Caption ("@nvme:0/") = "NVMe volume 0", "NVMe caption");
-      Check (Caption ("@mem:0/") = "Live workspace", "live workspace caption");
-      Check (Caption ("@mem:1/") = "Live workspace 1", "a second memory volume");
-      Check (Caption ("@ata:0/") = "ATA disk 0", "ATA caption");
-      Check (Caption ("@cd:0/") = "Optical disc", "optical caption");
+      Check (Caption ("@nvme:0/") = "NVMe 0 (@nvme:0)", "NVMe caption");
+      Check (Caption ("@mem:0/") = "Live workspace (@mem:0)", "live workspace caption");
+      Check (Caption ("@mem:1/") = "Live workspace 1 (@mem:1)", "a second memory volume");
+      Check (Caption ("@ata:0/") = "ATA disk 0 (@ata:0)", "ATA caption");
+      Check (Caption ("@cd:0/") = "Optical disc (@cd:0)", "optical caption");
       --  FS-034: USB sticks, the volumes that can be ejected.
-      Check (Caption ("@usb:0/") = "USB stick" and then Caption ("@usb:1/") = "USB stick 1", "USB captions");
+      Check (Caption ("@usb:0/") = "USB stick (@usb:0)" and then Caption ("@usb:1/") = "USB stick 1 (@usb:1)", "USB captions");
       Check (Ejectable ("@usb:0/") and then Ejectable ("@usb:2") and then not Ejectable ("@usb:0/dir")
              and then not Ejectable ("@nvme:0/") and then not Ejectable ("@cd:0/"), "only USB roots eject");
-      Check (Caption ("@boot/") = "Boot image", "boot archive caption");
+      Check (Caption ("@boot/") = "Boot archive (@boot)", "boot archive caption");
       Check (Caption ("@nvme:0/home/doc/") = "@nvme:0/home/doc/", "a scope below a root keeps its path");
       Check (Caption ("@host:0/") = "@host:0/", "an unknown volume keeps its root");
       Check (Kind_Of ("@nvme:0/") = NVMe_Volume and then Kind_Of ("@mem:0/") = Live_Workspace
@@ -191,7 +191,7 @@ package body Files_Places_Tests is
       for Code in FS.REPLY_OK .. FS.REPLY_VOLUME_UNAVAILABLE loop
          Check (Kind_Of (Code) /= Unexpected, "label" & Unsigned_32'Image (Code) & " is known");
       end loop;
-      Check (Kind_Of (FS.REPLY_VOLUME_UNAVAILABLE + 1) = Unexpected and then Kind_Of (0) = Unexpected,
+      Check (Kind_Of (FS.REPLY_VOLUME_GONE + 1) = Unexpected and then Kind_Of (0) = Unexpected,
              "an unknown label is Unexpected");
       Check (Listing_Text (Kind_Of (FS.REPLY_VOLUME_UNAVAILABLE)) = "This volume is not available.",
              "an absent volume: " & Listing_Text (Kind_Of (FS.REPLY_VOLUME_UNAVAILABLE)));

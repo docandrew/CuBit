@@ -57,6 +57,18 @@ package body IEEE80211_Data with SPARK_Mode is
       Frame (SNAP_At + 7) := Unsigned_8 (Ether_Type and Byte_Mask);
    end Build_Header;
 
+   procedure Build_Null_Data
+     (BSSID, Own : Address; Frame : out Octets; Length : out Natural) is
+   begin
+      Frame := [others => 0];
+      Frame (0) := FC_Null_Data;
+      Frame (1) := Flag_To_DS;
+      Put_Address (Frame, Address_1_At, BSSID);
+      Put_Address (Frame, Address_2_At, Own);
+      Put_Address (Frame, Address_3_At, BSSID);
+      Length := Header_Bytes;
+   end Build_Null_Data;
+
    procedure Decode (Frame : Octets; BSSID, Own : Address; Protected_Link : Boolean;
                      Item : out Received)
    is

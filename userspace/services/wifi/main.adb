@@ -46,8 +46,13 @@ with CuBit.Wifi_Control;
 with CuBit.Wifi_Scan;
 with CuBit.Wifi_Report;
 with SPARKNaCl;
+with SPARKTLSCrypto.Hashing.SHA384;
+with Domain_Identities;
+with Service_Handoff_ABI;
+with Wifi_Handoff_ABI;
 with WiFi_Crypto.Legacy_WPA2;
 with Wifi_MLME;
+with IEEE80211_Data;
 with Wifi_EAPOL;
 with Wifi_Handshake;
 with Wifi_Station;
@@ -62,6 +67,8 @@ procedure Main is
    package WR renames CuBit.Wifi_Report;
    package ST renames Wifi_Station;
    package WF renames Wifi_Failover;
+   package SHA renames Service_Handoff_ABI;
+   package WHA renames Wifi_Handoff_ABI;
    package M renames Wifi_MLME;
    package H renames Wifi_Handshake;
    package E renames Wifi_EAPOL;
@@ -89,6 +96,7 @@ procedure Main is
    Join_Limits : constant M.Limits :=
      (Frame_Timeout => 200, Frame_Attempts => 3, Handshake_Timeout => 3_000);
    Beacon_Timeout : constant M.Milliseconds := 2_000;
+   Keepalive_Interval_Ms : constant M.Milliseconds := 25_000;
 
    procedure Say (Text : String; Warn : Boolean := False) is
    begin
@@ -160,6 +168,7 @@ procedure Main is
         when 15 => "4-way handshake timeout",
         when 16 => "group key handshake timeout",
         when 23 => "802.1X auth failed",
+        when 34 => "disassoc low ack / QoS",
         when others => "reason");
 
    function Mgmt_Detail (Cts : ST.Statistics) return String is
@@ -345,6 +354,35 @@ procedure Main is
    Joined_SSID : C.SSID;
    Failover : WF.Policy := WF.Initial;
    Reached_Handshake : Boolean := False;
+   Keepalive_Due : M.Milliseconds := 0;
+   Last_Driver_Check : M.Milliseconds := 0;
+
+   --  Stateful live hot-swap handoff (Service_Handoff_ABI / Wifi_Handoff_ABI).
+   Handoff_Phase : SHA.Handoff_Phase := SHA.Phase_Running;
+   Handoff_Gen   : Unsigned_64 := 0;
+   Handoff_Cap   : CuBit.Handles.Memory_Objects.Memory :=
+     CuBit.Handles.Memory_Objects.No_Memory;
+   Handoff_Exit  : Boolean := False;
+
+   procedure Send_Null_Keepalive (BSSID : NL.Hardware_Address) is
+      package DT renames IEEE80211_Data;
+      Null_Frame : DT.Octets (0 .. DT.Header_Bytes - 1);
+      Length : Natural;
+      Buf : ST.Frame_Buffer := [others => 0];
+   begin
+      if Driver_PID = No_Process or else Grant_Base = System.Null_Address then
+         return;
+      end if;
+      DT.Build_Null_Data
+        (BSSID => [for I in DT.Address'Range => BSSID (I)],
+         Own   => [for I in DT.Address'Range => Own_Address (I)],
+         Frame => Null_Frame, Length => Length);
+      for I in 0 .. Length - 1 loop
+         Buf (I) := Null_Frame (I);
+      end loop;
+      Send_Frame (D.Management, Buf, Length);
+      Wake_Driver;
+   end Send_Null_Keepalive;
 
    function Effective_State return C.State is
      (if Driver_PID = No_Process then C.No_Radio
@@ -525,21 +563,96 @@ procedure Main is
       Started : Boolean;
       T : constant WS.BSS_Entry := ST.Target_Of (Station);
       Now_Ms : constant M.Milliseconds := Now;
+
+      function Scan_Has_Fresh return Boolean is
+      begin
+         Read_Scan (Scan, Valid);
+         if Valid and then WS.Normal (Scan) then
+            for I in 1 .. Scan.Summary.Count loop
+               if WF.Matches (Scan.Entries (I), Failover.Target)
+                 and then Scan.Entries (I).BSSID /= T.BSSID
+                 and then not WF.Is_Penalized (Failover, Scan.Entries (I).BSSID, Now_Ms)
+               then
+                  return True;
+               end if;
+            end loop;
+         end if;
+         return False;
+      end Scan_Has_Fresh;
+
+      procedure Handle_Unstarted (Reason : C.Refusal) is
+         use type C.Refusal;
+      begin
+         if Failover.Desired and then Failover.Was_Connected
+           and then Reason not in C.No_Passphrase | C.Not_Joinable
+         then
+            WF.Schedule_Reconnect_Backoff (Failover, Now_Ms);
+            Say ("wifi: """ & SSID_Text (Failover.Target)
+                 & """ unavailable (" & C.Refusal'Image (Reason)
+                 & "), retrying in "
+                 & Image (Failover.Backoff_Until - Now_Ms) & " ms");
+         else
+            WF.Cancel (Failover);
+         end if;
+      end Handle_Unstarted;
    begin
+      if Cur_State = C.No_Radio then
+         Keepalive_Due := 0;
+         return;
+      end if;
       if Cur_State = C.Handshaking then
          Reached_Handshake := True;
       elsif Cur_State = C.Connected then
          WF.Note_Connected (Failover);
+         if Keepalive_Due = 0 then
+            Keepalive_Due := Now_Ms + Keepalive_Interval_Ms;
+         elsif Now_Ms >= Keepalive_Due then
+            Send_Null_Keepalive (T.BSSID);
+            Keepalive_Due := Now_Ms + Keepalive_Interval_Ms;
+         end if;
          return;
       end if;
+
+      Keepalive_Due := 0;
 
       --  A scheduled backoff timer elapsed: attempt the next candidate now.
       if Cur_State = C.Idle and then WF.Backoff_Ready (Failover, Now_Ms) then
          WF.Clear_Backoff (Failover);
          Join_Candidate (Failover.Target, Why, Started);
          if not Started then
-            WF.Cancel (Failover);
+            Handle_Unstarted (Why);
          end if;
+         return;
+      end if;
+
+      --  A previously-connected network dropped unexpectedly (for example AP
+      --  inactivity/QoS disassociation or AP reboot): honor user intent and
+      --  automatically reconnect until the user leaves, forgets, or switches.
+      if Cur_State = C.Idle and then not Failover.Active
+        and then Failover.Desired and then Failover.Was_Connected
+        and then ST.Last_Failure (Station) not in M.None | M.Left
+      then
+         Say ("wifi: connection lost on bssid=" & BSSID_Text (T.BSSID)
+              & " ch=" & Image (Unsigned_64 (T.Channel))
+              & " failure=" & M.Failure'Image (ST.Last_Failure (Station))
+              & Mgmt_Detail (ST.Counts (Station))
+              & "; reconnecting to """ & SSID_Text (Failover.Target) & """",
+              Warn => True);
+         Has_Fresh := Scan_Has_Fresh;
+         WF.Note_Disconnected
+           (Failover, T.BSSID, ST.Last_Failure (Station), Has_Fresh, Now_Ms, Action);
+         case Action is
+            when WF.Retry_Now =>
+               Join_Candidate (Failover.Target, Why, Started);
+               if not Started then
+                  Handle_Unstarted (Why);
+               end if;
+            when WF.Wait_Backoff =>
+               Say ("wifi: reconnecting to """ & SSID_Text (Failover.Target)
+                    & """ in " & Image (Failover.Backoff_Until - Now_Ms) & " ms");
+            when WF.Give_Up =>
+               null;
+         end case;
          return;
       end if;
 
@@ -552,18 +665,7 @@ procedure Main is
               & " failure=" & M.Failure'Image (ST.Last_Failure (Station))
               & Mgmt_Detail (ST.Counts (Station)),
               Warn => True);
-         Read_Scan (Scan, Valid);
-         if Valid and then WS.Normal (Scan) then
-            for I in 1 .. Scan.Summary.Count loop
-               if WF.Matches (Scan.Entries (I), Failover.Target)
-                 and then Scan.Entries (I).BSSID /= T.BSSID
-                 and then not WF.Is_Penalized (Failover, Scan.Entries (I).BSSID, Now_Ms)
-               then
-                  Has_Fresh := True;
-                  exit;
-               end if;
-            end loop;
-         end if;
+         Has_Fresh := Scan_Has_Fresh;
          WF.Note_Failure
            (Failover, T.BSSID, ST.Last_Failure (Station),
             Reached_Handshake, Has_Fresh, Now_Ms, Action);
@@ -573,12 +675,15 @@ procedure Main is
                     & SSID_Text (Failover.Target) & """");
                Join_Candidate (Failover.Target, Why, Started);
                if not Started then
-                  WF.Cancel (Failover);
+                  Handle_Unstarted (Why);
                end if;
             when WF.Wait_Backoff =>
-               Say ("wifi: backing off before retry "
-                    & Image (Unsigned_64 (Failover.Attempts)) & "/"
-                    & Image (Unsigned_64 (WF.Max_Attempts))
+               Say ("wifi: backing off "
+                    & Image (Failover.Backoff_Until - Now_Ms)
+                    & " ms before "
+                    & (if Failover.Was_Connected then "reconnect" else "retry "
+                       & Image (Unsigned_64 (Failover.Attempts)) & "/"
+                       & Image (Unsigned_64 (WF.Max_Attempts)))
                     & " for """ & SSID_Text (Failover.Target) & """");
             when WF.Give_Up =>
                null;
@@ -722,12 +827,21 @@ procedure Main is
      (if Grant_Base = System.Null_Address then 0
       else Load32 (D.Scan_At + WS.Generation_Word * WS.Word_Bytes));
 
-   --  A newer, settled scan advances the report.
+   --  A newer, settled scan advances the report; if we are waiting to
+   --  reconnect to a previously-connected SSID after a hot-swap or drop,
+   --  wake reconnect promptly so we join on the very first fresh scan pass.
    procedure Look_At_Scan is
       G : constant Unsigned_32 := Scan_Generation;
+      Now_Ms : constant M.Milliseconds := Now;
    begin
       if G /= Reported_Scan and then G mod 2 = 0 then
          Reported_Scan := G;
+         if Failover.Active and then Failover.Desired and then Failover.Was_Connected
+           and then ST.State_Of (Station) = C.Idle
+           and then Failover.Backoff_Until > Now_Ms
+         then
+            Failover.Backoff_Until := Now_Ms;
+         end if;
          Advance;
       end if;
    end Look_At_Scan;
@@ -825,7 +939,8 @@ procedure Main is
                                  then " bssid=" & BSSID_Text (T.BSSID) & " ch="
                                       & Image (Unsigned_64 (T.Channel)) & Mgmt_Detail (ST.Counts (Station))
                                  else ""),
-                            when C.Joining => "joining",
+                            when C.Joining =>
+                              (if Failover.Was_Connected then "reconnecting" else "joining"),
                             when C.Handshaking => "4-way handshake",
                             when C.Connected => "connected to """ & SSID_Text (Joined_SSID) & """ bssid="
                               & BSSID_Text (T.BSSID) & " ch=" & Image (Unsigned_64 (T.Channel))),
@@ -901,6 +1016,60 @@ procedure Main is
 
    Grant_Pages : constant := D.Grant_Pages;
 
+   procedure Detach_Driver is
+      package N renames CuBit.Handles.Notifications;
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore_Close);
+   begin
+      if Driver_PID = No_Process then
+         return;
+      end if;
+      if N.Valid (Driver_Waker) then
+         Ignore_Close := N.Close (Driver_Waker);
+         Driver_Waker := N.No_Waker;
+      end if;
+      CuBit.Memory_Loans.Close (Radio_Buf);
+      Grant_Base := System.Null_Address;
+      Driver_PID := No_Process;
+      Own_Address := NL.No_Address;
+      Receiving := Ring.New_Consumer;
+      Sending := Ring.New_Producer;
+      Queued := 0;
+      Frames_Waiting := False;
+      Keepalive_Due := 0;
+      Reported_Scan := 0;
+      Reached_Handshake := False;
+      ST.Reset (Station, NL.No_Address, Join_Limits, Beacon_Timeout);
+      if Failover.Desired and then Failover.Was_Connected then
+         Failover.Active := True;
+         Failover.Backoff_Until := Now + 500;
+      end if;
+      Say ("wifi: radio detached");
+      Advance;
+   end Detach_Driver;
+
+   procedure Check_Driver_Detached (Force : Boolean := False) is
+      package MO renames CuBit.Handles.Memory_Objects;
+      package MA renames Memory_Object_ABI;
+      use type MA.Outcome;
+      Now_Ms : constant M.Milliseconds := Now;
+      Desc   : MO.Description;
+   begin
+      if Driver_PID = No_Process then
+         return;
+      end if;
+      if not Force and then Now_Ms < Last_Driver_Check + 50 then
+         return;
+      end if;
+      Last_Driver_Check := Now_Ms;
+      if not CuBit.Memory_Loans.Ready (Radio_Buf)
+        or else MO.Describe (Radio_Buf.Mem, MA.Counts_View, Desc) /= MA.Done
+        or else (Desc.Value and (2 ** MA.Half_Bits - 1)) <= 1
+      then
+         Detach_Driver;
+      end if;
+   end Check_Driver_Detached;
+
    procedure Attach (From : Process_ID; Msg : Message) is
       package HIPC renames CuBit.Handles.IPC;
       package N renames CuBit.Handles.Notifications;
@@ -914,6 +1083,9 @@ procedure Main is
       use type N.ABI.Outcome;
       use type HIPC.Reply_Outcome;
    begin
+      if Driver_PID /= No_Process then
+         Check_Driver_Detached (Force => True);
+      end if;
       if Driver_PID /= No_Process or else not NL.Valid_Address_Word (Msg.words (0)) then
          if Offered.Count >= 1 then
             declare
@@ -961,8 +1133,17 @@ procedure Main is
       Receiving := Ring.New_Consumer;
       Sending := Ring.New_Producer;
       ST.Reset (Station, Own_Address, Join_Limits, Beacon_Timeout);
-      WF.Cancel (Failover);
+      if Failover.Desired and then Failover.Was_Connected then
+         Failover.Active := True;
+         Failover.Backoffs := 0;
+         Failover.Backoff_Until := Now + 250;
+         Joined_SSID := Failover.Target;
+      else
+         WF.Cancel (Failover);
+      end if;
       Reached_Handshake := False;
+      Keepalive_Due := 0;
+      Reported_Scan := 0;
       Reply_Msg := (tag => (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0),
                     authorityTag => 0,
                     words => [The_Handle, 0, 0, 0], senderDomain => <>);
@@ -1007,6 +1188,7 @@ procedure Main is
                Say ("wifi: driver refused command 0x" & Image (Msg.words (1)) & " outcome "
                     & Image (Msg.words (2)), Warn => True);
                WF.Cancel (Failover);
+               Keepalive_Due := 0;
                ST.Radio_Fault (Station, Now, L);
                Perform (L);
             end if;
@@ -1197,6 +1379,345 @@ procedure Main is
       end;
    end Park_Watch;
 
+   procedure Close_Handoff_Capsule (Revoke_Object : Boolean) is
+      package MO renames CuBit.Handles.Memory_Objects;
+      package MA renames Memory_Object_ABI;
+      Ignore_MO : MA.Outcome;
+      Ignore_Cl : Boolean;
+      pragma Unreferenced (Ignore_MO, Ignore_Cl);
+   begin
+      if MO.Valid (Handoff_Cap) then
+         if Revoke_Object then
+            Ignore_MO := MO.Revoke (Handoff_Cap);
+         end if;
+         Ignore_Cl := MO.Close (Handoff_Cap);
+         Handoff_Cap := MO.No_Memory;
+      end if;
+   end Close_Handoff_Capsule;
+
+   procedure Handle_Handoff (Sender : Process_ID; Req : Message; Handled : out Boolean) is
+      package MO   renames CuBit.Handles.Memory_Objects;
+      package MA   renames Memory_Object_ABI;
+      package HIPC renames CuBit.Handles.IPC;
+      package Hdl  renames CuBit.Handles;
+      use type MA.Outcome, SHA.Decode_Status, HIPC.Reply_Outcome;
+
+      procedure Reply_H (OK : Boolean; W0, W1, W2 : Unsigned_64 := 0) is
+         Ans : Message := NULL_MESSAGE;
+         Ign : Unsigned_64;
+         pragma Unreferenced (Ign);
+      begin
+         Ans.tag := (label => (if OK then REPLY_OK else REPLY_ERR), length => 3,
+                     protocol => 0, ipc => <>, reserved => 0);
+         Ans.words := [0 => W0, 1 => W1, 2 => W2, 3 => 0];
+         Ign := reply (Sender, Ans);
+      end Reply_H;
+   begin
+      Handled := False;
+      if Req.tag.label not in SHA.Op_Handoff_Export | SHA.Op_Handoff_Adopt |
+                              SHA.Op_Handoff_Resume | SHA.Op_Handoff_Commit
+      then
+         return;
+      end if;
+      Handled := True;
+
+      if Sender = No_Process
+        or else Domain_Identities."/=" (Req.senderDomain, Domain_Identities.System_Domain)
+        or else (Sender /= Registered_Driver (DRIVER_PROCMGR)
+                 and then Sender /= Registered_Driver (DRIVER_DEVMGR))
+      then
+         Reply_H (False);
+         return;
+      end if;
+
+      if Req.tag.label = SHA.Op_Handoff_Export then
+         declare
+            Quiesced    : Boolean := False;
+            Now_Ms      : constant M.Milliseconds := Now;
+            Pen_Cnt     : Natural := 0;
+            Off_State   : constant Natural := SHA.Header_Bytes + 2 * SHA.Section_Entry_Bytes;
+            State_Len   : constant Natural := WHA.State_Record_Bytes;
+            Off_Pen     : constant Natural := Off_State + ((State_Len + 7) / 8) * 8;
+            Pen_Len     : Natural := 0;
+            Total_Bytes : Natural := 0;
+            Pages_Need  : MA.Page_Count := 1;
+            Cap         : MO.Memory := MO.No_Memory;
+            Map_Addr    : System.Address := System.Null_Address;
+            MO_St       : MA.Outcome;
+            Ignore_MO   : MA.Outcome;
+            Ignore_Cl   : Boolean;
+            pragma Unreferenced (Ignore_MO, Ignore_Cl);
+         begin
+            if not SHA.Admits_Mutations (Handoff_Phase) then
+               Reply_H (False);
+               return;
+            end if;
+            SHA.Enter_Quiesced_Standby (Handoff_Phase, Quiesced);
+            if not Quiesced then
+               Reply_H (False);
+               return;
+            end if;
+            Close_Handoff_Capsule (Revoke_Object => True);
+
+            for I in WF.Penalty_Index loop
+               if Failover.Penalties (I).Used and then Now_Ms < Failover.Penalties (I).Until_Ms
+                 and then Pen_Cnt < WHA.Max_Penalties
+               then
+                  Pen_Cnt := Pen_Cnt + 1;
+               end if;
+            end loop;
+
+            Pen_Len     := Pen_Cnt * WHA.Penalty_Record_Bytes;
+            Total_Bytes := Off_Pen + ((Pen_Len + 7) / 8) * 8;
+            Pages_Need  := MA.Page_Count ((Total_Bytes + 4095) / 4096);
+            MO_St := MO.Create (MO.Own_Process, Pages_Need, Writable => True, Item => Cap, Grant => True);
+            if MO_St /= MA.Done then
+               SHA.Resume_From_Standby (Handoff_Phase, Quiesced);
+               Reply_H (False);
+               return;
+            end if;
+            MO_St := MO.Map (Cap, Writable => True, Address => Map_Addr);
+            if MO_St /= MA.Done or else Map_Addr = System.Null_Address then
+               Ignore_Cl := MO.Close (Cap);
+               SHA.Resume_From_Standby (Handoff_Phase, Quiesced);
+               Reply_H (False);
+               return;
+            end if;
+
+            declare
+               Buf   : SHA.Byte_Buffer (0 .. Total_Bytes - 1) with Import, Address => Map_Addr;
+               Hdr   : SHA.Capsule_Header :=
+                 (Magic         => SHA.Capsule_Magic,
+                  ABI_Major_Ver => SHA.ABI_Major,
+                  ABI_Minor_Ver => SHA.ABI_Minor,
+                  Service_Kind  => SHA.Service_Wifi,
+                  Digest_Alg    => SHA.Digest_Alg_SHA384,
+                  Flags         => 0,
+                  Generation    => Handoff_Gen + 1,
+                  Total_Bytes   => Unsigned_64 (Total_Bytes),
+                  Section_Count => 2,
+                  Dir_Offset    => SHA.Header_Bytes,
+                  Source_PID    => 0,
+                  Timestamp_Ms  => Now_Ms,
+                  Digest        => SHA.Zero_Digest);
+               St    : WHA.Wifi_State_Record :=
+                 (Desired       => Failover.Desired and then Failover.Target.Length in 1 .. WHA.Max_SSID_Bytes,
+                  Was_Connected => Failover.Was_Connected and then Failover.Desired
+                                   and then Failover.Target.Length in 1 .. WHA.Max_SSID_Bytes,
+                  Backoffs      => Unsigned_8 (Failover.Backoffs),
+                  SSID_Len      => (if Failover.Desired then WHA.SSID_Length (Failover.Target.Length) else 0),
+                  SSID          => [others => 0]);
+               W_Pen : Natural := 0;
+               Copy  : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_Bytes - 1));
+               Dig   : SPARKTLSCrypto.Hashing.SHA384.Digest;
+            begin
+               Buf := [others => 0];
+               for K in 1 .. St.SSID_Len loop
+                  St.SSID (K) := Failover.Target.Octets (K);
+               end loop;
+               SHA.Encode_Section_Entry
+                 (Buf, 0, (Kind => WHA.Sec_Wifi_State, Version => WHA.Section_Version_V1, Flags => 0,
+                           Offset => Unsigned_64 (Off_State), Length => Unsigned_64 (State_Len)));
+               SHA.Encode_Section_Entry
+                 (Buf, 1, (Kind => WHA.Sec_Wifi_Penalties, Version => WHA.Section_Version_V1, Flags => 0,
+                           Offset => Unsigned_64 (Off_Pen), Length => Unsigned_64 (Pen_Len)));
+               WHA.Encode_State (Buf, Off_State, St);
+               for I in WF.Penalty_Index loop
+                  exit when W_Pen >= Pen_Cnt;
+                  if Failover.Penalties (I).Used and then Now_Ms < Failover.Penalties (I).Until_Ms then
+                     declare
+                        Rec : WHA.Penalty_Record :=
+                          (BSSID        => [for K in WHA.BSSID_Bytes'Range => Failover.Penalties (I).BSSID (K)],
+                           Remaining_Ms => Unsigned_64'Min (600_000, Failover.Penalties (I).Until_Ms - Now_Ms));
+                     begin
+                        WHA.Encode_Penalty (Buf, Off_Pen + W_Pen * WHA.Penalty_Record_Bytes, Rec);
+                        W_Pen := W_Pen + 1;
+                     end;
+                  end if;
+               end loop;
+               SHA.Encode_Header (Buf, Hdr);
+               for I in 0 .. Total_Bytes - 1 loop
+                  Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+               end loop;
+               SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy);
+               for I in SHA.Digest_Index loop
+                  Hdr.Digest (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+               end loop;
+               SHA.Encode_Header (Buf, Hdr);
+            end;
+
+            Ignore_MO := MO.Unmap (Cap);
+            Handoff_Cap := Cap;
+            Handoff_Gen := Handoff_Gen + 1;
+
+            declare
+               Ans : Message := NULL_MESSAGE;
+               Sent : HIPC.Reply_Result;
+            begin
+               Ans.tag := (label => REPLY_OK, length => 3, protocol => 0, ipc => <>, reserved => 0);
+               Ans.words := [0 => Unsigned_64 (Total_Bytes), 1 => 0, 2 => Handoff_Gen, 3 => 0];
+               Sent := HIPC.Reply_With
+                 (Sender, Ans,
+                  [1 => HIPC.Copied (MO.Copy (Cap, (Read => True, Grant => True, others => False)))]);
+               if Sent.Outcome /= HIPC.Transferred then
+                  Close_Handoff_Capsule (Revoke_Object => True);
+                  SHA.Resume_From_Standby (Handoff_Phase, Quiesced);
+                  Reply_H (False);
+               end if;
+            end;
+         end;
+
+      elsif Req.tag.label = SHA.Op_Handoff_Adopt then
+         declare
+            Cap_Bytes : constant Unsigned_64 := Req.words (0);
+            Rec       : constant HIPC.Received_Handles := HIPC.Take_Offered (Sender, 1);
+            Acc       : HIPC.Accepted_Memory;
+            Cap       : MO.Memory := MO.No_Memory;
+            Map_Addr  : System.Address := System.Null_Address;
+            MO_St     : MA.Outcome;
+            Ignore_MO : MA.Outcome;
+            Ignore_Cl : Boolean;
+            Adopted   : Boolean := False;
+            pragma Unreferenced (Ignore_MO, Ignore_Cl);
+         begin
+            if Rec.Count = 1 and then Cap_Bytes >= SHA.Header_Bytes and then Cap_Bytes <= 65_536 then
+               Acc := HIPC.Accept_Memory (HIPC.Carried_At (Rec, 1));
+               if Acc.OK then
+                  Cap := Acc.Value;
+                  MO_St := MO.Map (Cap, Writable => False, Address => Map_Addr);
+                  if MO_St = MA.Done and then Map_Addr /= System.Null_Address then
+                     declare
+                        Total_N : constant Natural := Natural (Cap_Bytes);
+                        Buf     : SHA.Byte_Buffer (0 .. Total_N - 1) with Import, Address => Map_Addr;
+                        Hdr     : SHA.Capsule_Header;
+                        Dir     : SHA.Section_Directory;
+                        St_Dec  : SHA.Decode_Status;
+                        Copy    : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_N - 1));
+                        Dig     : SPARKTLSCrypto.Hashing.SHA384.Digest;
+                        Calc    : SHA.Digest_Bytes;
+                        W_St    : WHA.Wifi_State_Record;
+                        Have_St : Boolean := False;
+                        Pens    : WHA.Penalty_Array (1 .. WHA.Max_Penalties) := [others => <>];
+                        Pen_N   : Natural := 0;
+                        Dec_All : Boolean := True;
+                     begin
+                        SHA.Decode_Header (Buf, Hdr, St_Dec);
+                        if St_Dec = SHA.Status_OK and then Hdr.Service_Kind = SHA.Service_Wifi
+                          and then Hdr.Total_Bytes = Cap_Bytes
+                        then
+                           for I in 0 .. Total_N - 1 loop
+                              if I in SHA.Digest_Field_Offset .. SHA.Digest_Field_End then
+                                 Copy (SPARKNaCl.N32 (I)) := 0;
+                              else
+                                 Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+                              end if;
+                           end loop;
+                           SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy);
+                           for I in SHA.Digest_Index loop
+                              Calc (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+                           end loop;
+                           if SHA.Digests_Equal (Hdr.Digest, Calc) then
+                              SHA.Decode_And_Validate_Directory (Buf, Hdr, Dir, St_Dec);
+                              if St_Dec = SHA.Status_OK then
+                                 for S_I in 0 .. Natural (Hdr.Section_Count) - 1 loop
+                                    declare
+                                       Ent  : SHA.Section_Entry renames Dir (S_I);
+                                       Off  : constant Natural := Natural (Ent.Offset);
+                                       Len  : constant Natural := Natural (Ent.Length);
+                                       OK_I : Boolean;
+                                    begin
+                                       if Ent.Kind = WHA.Sec_Wifi_State and then Len >= WHA.State_Record_Bytes then
+                                          WHA.Decode_State (Buf, Off, W_St, OK_I);
+                                          if OK_I then
+                                             Have_St := True;
+                                          else
+                                             Dec_All := False;
+                                          end if;
+                                       elsif Ent.Kind = WHA.Sec_Wifi_Penalties then
+                                          Pen_N := Natural'Min (Len / WHA.Penalty_Record_Bytes, WHA.Max_Penalties);
+                                          for K in 1 .. Pen_N loop
+                                             WHA.Decode_Penalty
+                                               (Buf, Off + (K - 1) * WHA.Penalty_Record_Bytes, Pens (K), OK_I);
+                                             if not OK_I then Dec_All := False; end if;
+                                          end loop;
+                                       end if;
+                                    end;
+                                 end loop;
+                                 if Dec_All and then Have_St then
+                                    declare
+                                       Now_Ms : constant M.Milliseconds := Now;
+                                    begin
+                                       WF.Cancel (Failover);
+                                       if W_St.Desired then
+                                          Failover.Desired := True;
+                                          Failover.Was_Connected := W_St.Was_Connected;
+                                          Failover.Target.Length := W_St.SSID_Len;
+                                          for K in 1 .. W_St.SSID_Len loop
+                                             Failover.Target.Octets (K) := W_St.SSID (K);
+                                          end loop;
+                                          Failover.Backoffs := 0;
+                                          Joined_SSID := Failover.Target;
+                                          if Failover.Was_Connected then
+                                             Failover.Active := True;
+                                             Failover.Backoff_Until := Now_Ms + 250;
+                                          end if;
+                                       end if;
+                                       for K in 1 .. Pen_N loop
+                                          declare
+                                             B : constant NL.Hardware_Address :=
+                                               [for J in NL.Octet_Index => Pens (K).BSSID (J)];
+                                             Exp : constant M.Milliseconds :=
+                                               (if Pens (K).Remaining_Ms > M.Milliseconds'Last - Now_Ms
+                                                then M.Milliseconds'Last
+                                                else Now_Ms + Pens (K).Remaining_Ms);
+                                          begin
+                                             Failover.Penalties (K) := (Used => True, BSSID => B, Until_Ms => Exp);
+                                          end;
+                                       end loop;
+                                       Handoff_Gen := Hdr.Generation;
+                                       Handoff_Phase := SHA.Phase_Running;
+                                       Adopted := True;
+                                       Say ("wifi: adopted SHA-384 handoff capsule"
+                                            & (if Failover.Desired then " desired=""" & SSID_Text (Failover.Target) & """"
+                                               else " idle"));
+                                       Advance;
+                                    end;
+                                 end if;
+                              end if;
+                           end if;
+                        end if;
+                     end;
+                     Ignore_MO := MO.Unmap (Cap);
+                  end if;
+                  Ignore_Cl := MO.Close (Cap);
+               end if;
+            end if;
+            Reply_H (Adopted, Handoff_Gen, 0, 0);
+         end;
+
+      elsif Req.tag.label = SHA.Op_Handoff_Resume then
+         declare
+            OK : Boolean := False;
+         begin
+            SHA.Resume_From_Standby (Handoff_Phase, OK);
+            Close_Handoff_Capsule (Revoke_Object => False);
+            Reply_H (OK, Handoff_Gen, 0, 0);
+         end;
+
+      elsif Req.tag.label = SHA.Op_Handoff_Commit then
+         declare
+            OK : Boolean := False;
+         begin
+            SHA.Commit_Cutover (Handoff_Phase, OK);
+            Close_Handoff_Capsule (Revoke_Object => False);
+            if OK then
+               Handoff_Exit := True;
+            end if;
+            Reply_H (OK, Handoff_Gen, 0, 0);
+         end;
+      end if;
+   end Handle_Handoff;
+
    procedure Control_Request (From : Process_ID; Msg : Message) is
       L : ST.Outputs;
    begin
@@ -1220,6 +1741,7 @@ procedure Main is
             end;
          when C.Leave =>
             WF.Cancel (Failover);
+            Keepalive_Due := 0;
             ST.Leave (Station, Now, L);
             Perform (L);
             Answer (From, REPLY_OK);
@@ -1256,7 +1778,9 @@ procedure Main is
                end if;
                Startup.Settings.Wifi_Secret.Delete (SSID_Hex (S.Item), Result);
                if Result in Done | Not_Present then
-                  if Failover.Active and then Same_SSID (Failover.Target, S.Item) then
+                  if (Failover.Active or else Failover.Desired)
+                    and then Same_SSID (Failover.Target, S.Item)
+                  then
                      WF.Cancel (Failover);
                   end if;
                   Note_Remembered (S.Item, False);
@@ -1293,27 +1817,39 @@ begin
       declare
          St_Due : constant M.Milliseconds := ST.Deadline (Station);
          Fo_Due : constant M.Milliseconds :=
-           (if Failover.Active then Failover.Backoff_Until else 0);
-         Due : constant M.Milliseconds :=
+           (if Driver_PID /= No_Process and then Failover.Active then Failover.Backoff_Until else 0);
+         Ka_Due : constant M.Milliseconds :=
+           (if Driver_PID /= No_Process and then ST.State_Of (Station) = C.Connected
+            then Keepalive_Due else 0);
+         Due_1 : constant M.Milliseconds :=
            (if St_Due = 0 then Fo_Due
             elsif Fo_Due = 0 then St_Due
             else M.Milliseconds'Min (St_Due, Fo_Due));
+         Due : constant M.Milliseconds :=
+           (if Due_1 = 0 then Ka_Due
+            elsif Ka_Due = 0 then Due_1
+            else M.Milliseconds'Min (Due_1, Ka_Due));
          Activity : constant Activity_Result :=
            Wait_For_Activity_Until (if Due = 0 then Wait_Forever else Due);
          Sender : Process_ID;
          Request : Message;
          Found : Boolean;
+         Handoff_Handled : Boolean;
          L : ST.Outputs;
       begin
          exit when Activity = Unavailable;
          --  Kernel notices (a Stop among them) are read, not left to wake
          --  the wait again at once.
          CuBit.Process_Events.Serve_Defaults;
+         Check_Driver_Detached (Force => False);
          Drain_Receive;
          loop
             Poll_Service_Request (Sender, Request, Found);
             exit when not Found;
-            if D.Is_Operation (Request.tag.label) then
+            Handle_Handoff (Sender, Request, Handoff_Handled);
+            if Handoff_Handled then
+               null;
+            elsif D.Is_Operation (Request.tag.label) then
                Driver_Request (Sender, Request);
             elsif C.Is_Operation (Request.tag.label) then
                Control_Request (Sender, Request);
@@ -1321,17 +1857,22 @@ begin
                Answer (Sender, REPLY_ERR);
             end if;
          end loop;
+         exit when Handoff_Exit;
          if ST.Deadline (Station) /= 0 and then Now >= ST.Deadline (Station) then
             ST.Tick (Station, Now, L);
             Perform (L);
          end if;
+         Look_At_Scan;
          Handle_Failover;
          Report_State;
          if Watched then
-            Look_At_Scan;
             Answer_Watchers;
          end if;
       end;
    end loop;
-   Say ("wifi: activity wait unavailable", Warn => True);
+   if Handoff_Exit then
+      Say ("wifi: handoff cutover committed, retiring");
+   else
+      Say ("wifi: activity wait unavailable", Warn => True);
+   end if;
 end Main;

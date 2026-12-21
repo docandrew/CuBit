@@ -16,11 +16,25 @@ package CCL.Setting_Codecs.Appearance with SPARK_Mode, Pure is
       placement : Placement_Value := Placement_Value'First;
    end record;
    type Solid_Color_Value is (Slate, Ocean);
-   type Backdrop_Choice is (Image, Solid);
+   type Color_Channel_Value is range 0 .. 255;
+   type RGB_Color_Value is record
+      red : Color_Channel_Value := Color_Channel_Value'First;
+      green : Color_Channel_Value := Color_Channel_Value'First;
+      blue : Color_Channel_Value := Color_Channel_Value'First;
+   end record;
+   type Gradient_Direction_Value is (Vertical, Horizontal, Diagonal);
+   type Gradient_Choice_Value is record
+      primary : RGB_Color_Value := (others => <>);
+      secondary : RGB_Color_Value := (others => <>);
+      direction : Gradient_Direction_Value := Gradient_Direction_Value'First;
+   end record;
+   type Backdrop_Choice is (Image, Solid, Color, Gradient);
    type Backdrop_Value is record
       Choice : Backdrop_Choice := Backdrop_Choice'First;
       Image_Payload : Wallpaper_Choice_Value := (others => <>);
       Solid_Payload : Solid_Color_Value := Solid_Color_Value'First;
+      Color_Payload : RGB_Color_Value := (others => <>);
+      Gradient_Payload : Gradient_Choice_Value := (others => <>);
    end record;
    type Appearance_Value is record
       scheme : Color_Scheme_Value := Color_Scheme_Value'First;

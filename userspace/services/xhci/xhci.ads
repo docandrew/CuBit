@@ -312,4 +312,10 @@ package XHCI is
    --  bit 1 = Caps, bit 2 = Scroll) on the active keyboard interface, if any.
    procedure Set_Keyboard_LEDs (Mask : Unsigned_8);
 
+   --  Pop one dirty USB device attach/detach report packed for
+   --  CuBit.Devices.OP_PUBLISH_USB_DEVICE (lsusb inventory in devmgr.svc).
+   procedure Take_USB_Device_Report
+     (Has_Report : out Boolean;
+      W0, W1, W2 : out Unsigned_64);
+
 end XHCI;

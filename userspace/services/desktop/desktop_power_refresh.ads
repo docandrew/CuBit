@@ -12,28 +12,42 @@ with Interfaces;
 with CuBit.Power_Sources;
 with Desktop_Async_Worker;
 
-package Desktop_Power_Refresh is
+package Desktop_Power_Refresh with SPARK_Mode => On is
    use type Interfaces.Unsigned_64;
    Worker_Wake_Badge : constant Interfaces.Unsigned_64 :=
      Desktop_Async_Worker.Worker_Wake_Badge;
 
-   function Granted return Boolean;
+   function Granted return Boolean
+   with Global => (Input => Desktop_Async_Worker.Lock_Held),
+        Pre    => not Desktop_Async_Worker.Lock_Held;
 
    --  Arm the waker watch and poll whenever the leaf notification fires
    --  (or Next_Due retry expires). Non-blocking on the main loop.
-   procedure Start (Now : Interfaces.Unsigned_64; Sequence : in out Interfaces.Unsigned_64);
+   procedure Start (Now : Interfaces.Unsigned_64; Sequence : in out Interfaces.Unsigned_64)
+   with Pre  => not Desktop_Async_Worker.Lock_Held,
+        Post => not Desktop_Async_Worker.Lock_Held;
 
    --  The panel opened: enqueue an asynchronous source read.
-   procedure Read_Now (Sequence : in out Interfaces.Unsigned_64);
+   procedure Read_Now (Sequence : in out Interfaces.Unsigned_64)
+   with Pre  => not Desktop_Async_Worker.Lock_Held,
+        Post => not Desktop_Async_Worker.Lock_Held;
 
-   function Has_Ready return Boolean;
+   function Has_Ready return Boolean
+   with Global => (Input => Desktop_Async_Worker.Lock_Held),
+        Pre    => not Desktop_Async_Worker.Lock_Held;
 
    --  The newest summary. Have: one was decoded and power.svc still
    --  answers; Fresh is cleared by Take.
-   procedure Take (Value : out CuBit.Power_Sources.Summary; Have, Fresh : out Boolean);
+   procedure Take (Value : out CuBit.Power_Sources.Summary; Have, Fresh : out Boolean)
+   with Pre  => not Desktop_Async_Worker.Lock_Held,
+        Post => not Desktop_Async_Worker.Lock_Held;
 
    --  When Start must run again for a retry (0: nothing due).
-   function Next_Due return Interfaces.Unsigned_64;
+   function Next_Due return Interfaces.Unsigned_64
+   with Global => (Input => Desktop_Async_Worker.Lock_Held),
+        Pre    => not Desktop_Async_Worker.Lock_Held;
 
-   procedure Stop;
+   procedure Stop
+   with Pre  => not Desktop_Async_Worker.Lock_Held,
+        Post => not Desktop_Async_Worker.Lock_Held;
 end Desktop_Power_Refresh;

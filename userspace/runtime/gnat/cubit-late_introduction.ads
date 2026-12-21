@@ -54,6 +54,15 @@ package CuBit.Late_Introduction with Pure, SPARK_Mode is
    Refresh_Desktop_Request : constant Unsigned_32 := 16#0264#;
    Refresh_Desktop_Words   : constant := 0;
 
+   --  Refresh a previously granted Wi-Fi endpoint after wifi.svc restarts or
+   --  hot-swaps. procmgr (for user/system clients like desktop.svc) and
+   --  devmgr (for Wi-Fi drivers like rtw89.drv) check their launch records
+   --  (fail-closed: only processes granted DRIVER_WIFI at launch) and reply
+   --  Introduced with the live endpoint, or Withdrawn while wifi.svc is
+   --  mid-restart.
+   Refresh_Wifi_Request : constant Unsigned_32 := 16#0265#;
+   Refresh_Wifi_Words   : constant := 0;
+
    --  The answers. Introduced carries the endpoint.
    Introduced   : constant Unsigned_32 := 16#F000#;
    --  procmgr kept no decision for this caller and index.

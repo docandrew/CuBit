@@ -52,4 +52,8 @@ package CuBit.Introductions is
    --  live Desktop endpoint after a compositor or GPU driver hot-swap.
    function Refresh_Desktop (Timeout_Ms : Natural := 2_000) return Result;
 
+   --  Ask our introducer (procmgr or devmgr) for the current live wifi.svc
+   --  endpoint after a wifi.svc hot-swap.
+   function Refresh_Wifi (Timeout_Ms : Natural := 2_000) return Result;
+
 end CuBit.Introductions;

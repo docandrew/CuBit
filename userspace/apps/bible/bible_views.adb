@@ -1,54 +1,57 @@
 with Ada.Unchecked_Deallocation;
-with Interfaces;
+with CuBit.Keys;
 with CuBit.UI_Metrics;
-with CuBit.UI.Boxes;
-with CuBit.UI.Icon_Catalogs;
+with CuBit.UI.Boxes.Render;
+with CuBit.UI.Icons;
 with CuBit.UI.Stock_Icons;
-with CuBit.UI.Trees;
+with CuBit.UI.Status_Lines;
 with CuBit.UI.Widgets;
 with CuBit.Reading_Faces;
 with Bible_Images;
 with Bible_Parser;
 with Bible_Text;
 with Bible_Versification;
+with Bible_View_Icons;
 
 package body Bible_Views is
    package Stock renames CuBit.UI.Stock_Icons;
-   Tree_Art : aliased CuBit.UI.Icon_Catalogs.Context (1);
    use CuBit.UI;
    use type Controls.Pointer_Action;
+   use type CuBit.UI.State.Widget_ID;
    use type Bible_Translations.Load_Status;
    use type Bible_Images.Segment_Kind;
    use type Bible_Parser.Status;
    use type Bible_Search.Normalize_Status;
    use type Bible_Search.Search_Status;
    use type Bible_Translations.Translation;
-   package Ed renames CuBit.UI.Editor;
-   package CB renames CuBit.UI.Combo_Boxes;
+   package A11y   renames CuBit.UI.Accessibility;
+   package B      renames CuBit.UI.Boxes;
+   package BR     renames CuBit.UI.Boxes.Render;
+   use type BR.Icon_Object_Access;
+   package CB     renames CuBit.UI.Combo_Boxes;
+   package Ed     renames CuBit.UI.Editor;
+   package Icons  renames Bible_View_Icons;
    package Images renames Bible_Images;
-   package M renames CuBit.UI_Metrics;
+   package K      renames CuBit.Keys;
+   package M      renames CuBit.UI_Metrics;
+   package MD     renames CuBit.UI.Message_Dialogs;
+   package SL     renames CuBit.UI.Status_Lines;
+   package TT     renames CuBit.UI.Tooltips;
 
    ---------------------------------------------------------------------------
    --  Geometry (logical pixels).
    ---------------------------------------------------------------------------
    CONTROL_HEIGHT  : constant := M.Control_Height;
-   NAV_WIDTH       : constant := CONTROL_HEIGHT + M.Space_S;
-   GAP             : constant := 6;
-   --  The translation list: wide enough for the longest caption, at most.
-   PICKER_MAXIMUM  : constant := 24 * M.Base_Em;
-   PICKER_ARROW    : constant := CONTROL_HEIGHT + M.Space_M;
-   --  The search field's narrowest before the chapter buttons give way.
-   FIELD_MINIMUM   : constant := 16 * M.Base_Em;
-   CHAPTER_BUTTON_WIDTH : constant := 5 * M.Base_Em;
-   FACE_BUTTON_WIDTH : constant := 9 * M.Base_Em;
-   RED_WIDTH : constant := 7 * M.Base_Em;          --  its checkbox and label
+   NAV_WIDTH       : constant := CONTROL_HEIGHT + 2;
+   GAP             : constant := M.Space_S;
+   FACE_BUTTON_WIDTH : constant := 8 * M.Base_Em;
    SCROLLBAR_WIDTH : constant := CuBit.UI.Boxes.Scrollbar_Track_Width;
-   PLACEHOLDER_INSET : constant := 6;
    --  The sidebar: its default width and the narrowest each part may get.
    SIDEBAR_WIDTH   : constant := 15 * M.Base_Em;
-   SIDEBAR_MINIMUM : constant := 10 * M.Base_Em;
-   PAGE_MINIMUM    : constant := 20 * M.Base_Em;
-   SPLITTER        : constant := 6;
+   SIDEBAR_MINIMUM : constant := 11 * M.Base_Em;
+   PAGE_MINIMUM    : constant := 18 * M.Base_Em;
+   SPLITTER        : constant := 7;
+   SINGLE_ROW_MIN  : constant := 1_060;
    --  The reading column: at most READING_MEASURE wide (about 66 characters of
    --  the reading face, a book's measure), centred, with at least
    --  SIDE_MARGIN either side.
@@ -1091,6 +1094,12 @@ package body Bible_Views is
       Saved_Translation : constant String := Saved (Bible_Translations.Translation_Preference);
       Saved_Red : constant String := Saved (Bible_Translations.Red_Letters_Preference);
    begin
+      B.Clear (State.Layout);
+      TT.Clear (State.Tips);
+      MD.Close (State.Help_Dialog);
+      State.Pressed_Help_ID := Controls.NO_CONTROL;
+      State.Activate_Help_ID := Controls.NO_CONTROL;
+      Icons.Ensure_Loaded;
       State.Red := Saved_Red /= Bible_Translations.RED_LETTERS_OFF;
       --  The reader's remembered face, where still offered.
       if CuBit.Reading_Faces.Find (Saved_Face) > 0 then
@@ -1149,307 +1158,558 @@ package body Bible_Views is
       return Shift_Left (Mix (16), 16) or Shift_Left (Mix (8), 8) or Mix (0);
    end Tint;
 
+   procedure Draw_Nav_Button
+     (C       : Canvas;
+      UI      : CuBit.UI.State.UI_State;
+      Map     : in out Controls.Control_Map;
+      Tips    : in out TT.Tip_Table;
+      ID      : Controls.Control_ID;
+      R       : Rect;
+      Damage  : Rect;
+      Colors  : Theme;
+      Forward : Boolean;
+      Enabled : Boolean;
+      Name    : String;
+      Tip     : String)
+   is
+      Hot : constant Boolean :=
+        Enabled and then UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, R);
+      Act : Boolean := False;
+      PC  : constant Canvas := With_Clip (C, R);
+      Obj : constant BR.Icon_Object_Access :=
+        Icons.Lookup (if Forward then Icons.Slot_Arrow_Fwd else Icons.Slot_Arrow_Back);
+      AX, AY : Natural;
+   begin
+      if Is_Empty (R) then
+         return;
+      end if;
+      if Enabled then
+         Controls.Add_Button (Map, ID, R, Damage);
+         Act := Controls.Is_Active (Map, ID);
+         Controls.Record_Semantic
+           (Map, ID, A11y.Role_Button, R, Name,
+            shortcut => (if Forward then K."+" (K.Alt, K.Right) else K."+" (K.Alt, K.Left)));
+         Draw_Button
+           (PC, R, Colors,
+            (if Act then Button_Pressed elsif Hot then Button_Hot else Button_Normal), "");
+      else
+         Draw_Button (PC, R, Colors, Button_Disabled, "");
+      end if;
+      TT.Set_Region (Tips, R, Tip);
+      if R.w < 16 or else R.h < 16 or else Obj = null then
+         return;
+      end if;
+      AX := R.x + (R.w - 16) / 2;
+      AY := R.y + (R.h - 16) / 2 + (if Act then 1 else 0);
+      CuBit.UI.Icons.Draw_Icon (PC, (AX, AY, 16, 16), Obj.all, Enabled => Enabled, Use_Tint => False);
+   end Draw_Nav_Button;
+
    procedure Render
-     (State : in out View_State; C : CuBit.UI.Canvas; Bounds : CuBit.UI.Rect;
+     (State : aliased in out View_State; C : CuBit.UI.Canvas; Bounds : CuBit.UI.Rect;
       UI : in out CuBit.UI.State.UI_State; Map : in out Controls.Control_Map)
    is
-      package B renames CuBit.UI.Boxes;
-      T : B.Tree (Capacity => 32, Text_Capacity => 32);
-      TB_ID      : constant B.Widget_Id := 1;
-      NAV_B_ID   : constant B.Widget_Id := 2;
-      NAV_F_ID   : constant B.Widget_Id := 3;
-      FIELD_ID   : constant B.Widget_Id := 4;
-      PREV_B_ID  : constant B.Widget_Id := 5;
-      NEXT_B_ID  : constant B.Widget_Id := 6;
-      RED_B_ID   : constant B.Widget_Id := 7;
-      FACE_B_ID  : constant B.Widget_Id := 8;
-      TRANS_B_ID : constant B.Widget_Id := 9;
-      BODY_B_ID  : constant B.Widget_Id := 10;
-      STATUS_ID  : constant B.Widget_Id := 11;
+      NAV_B_ID     : constant B.Widget_Id := 501;
+      NAV_F_ID     : constant B.Widget_Id := 502;
+      FIELD_ID     : constant B.Widget_Id := 503;
+      FACE_B_ID    : constant B.Widget_Id := 504;
+      TRANS_B_ID   : constant B.Widget_Id := 505;
+      TREE_AREA_ID : constant B.Widget_Id := 506;
+      PAGE_AREA_ID : constant B.Widget_Id := 507;
+      STATUS_ID    : constant B.Widget_Id := 508;
 
       Colors : constant Theme := Current_Theme;
-      function Widest_Caption return Natural is
-         Widest : Natural := 0;
-      begin
-         for Tr in Translation loop
-            Widest := Natural'Max (Widest, UI_Text_Width (CAPTIONS (Tr).all));
-         end loop;
-         return Widest;
-      end Widest_Caption;
-      Tabs_Width : constant Natural :=
-        Natural'Min (PICKER_MAXIMUM, Widest_Caption + 2 * PLACEHOLDER_INSET + PICKER_ARROW);
+      Tabs_Width : constant Natural := CB.Preferred_Width (State.Picker_Model);
       Face_Width : constant Natural :=
         (if CuBit.Reading_Faces.Count > 1
          then Natural'Min (14 * M.Base_Em, CB.Preferred_Width (State.Face_Model, FACE_BUTTON_WIDTH))
          else 0);
       Show_Face : constant Boolean := Face_Width > 0 and then State.Face_Model.Count > 1;
-      Right_Fixed : constant Natural :=
-        Tabs_Width + (if Show_Face then Face_Width + GAP else 0) + RED_WIDTH + 2 * GAP;
-      Left_Fixed : constant Natural := 2 * NAV_WIDTH + 3 * GAP;
-      Show_Chapter_Btns : constant Boolean :=
-        Bounds.w > Left_Fixed + FIELD_MINIMUM + 2 * CHAPTER_BUTTON_WIDTH + 3 * GAP + Right_Fixed;
-      Toolbar, Back_R, Fwd_R, Field, Prev_R, Next_R, Red_R, Face_R, Tabs_R : Rect;
-      Body_Box, Status_Bar, Sidebar, Page_Box : Rect;
+      Single_Row : constant Boolean := Bounds.w >= SINGLE_ROW_MIN;
+      Text : constant String := Ed.Content (State.Search);
+      Has_Query : constant Boolean := Text'Length > 0;
+      Invalid_Ref : constant Boolean :=
+        State.Current = Results and then not State.Reference_Hint and then not State.Searched;
+      Zero_Matches : constant Boolean :=
+        State.Current = Results and then not State.Reference_Hint
+        and then State.Searched and then State.Total = 0;
+      Show_Page_Canvas : constant Boolean :=
+        Ready (State) and then not Invalid_Ref and then not Zero_Matches;
+      Right_Title : constant String :=
+        (if not Ready (State) then "Translation Unavailable"
+         elsif State.Current = Results and then State.Reference_Hint then "Passage Lookup"
+         elsif State.Current = Results then "Search Results"
+         else "Scripture");
+      Search_Help_Text : constant String :=
+        "Jump to a passage or search every word offline." & ASCII.LF
+        & "Type a reference like John 3:16, Jn 3, or Ps 23 and press Enter to open it." & ASCII.LF
+        & "Type two or more letters to search live; press Enter for whole-word matches or Esc to clear.";
+      Reading_Help_Text : constant String :=
+        "Public-domain translations stored locally offline." & ASCII.LF
+        & "Switching translations keeps your place across versification differences "
+        & "(the Vulgate's Psalm 22 maps to English Psalm 23)." & ASCII.LF
+        & "Red letters highlight the words of Christ where marked (KJV and WEB).";
+
+      Eff_Split : Natural;
+      Ignored_Split : Boolean;
+      Back_R, Fwd_R, Field, Face_R, Tabs_R, Tree_Box, Page_Box, Status_Bar : Rect;
       Result : Widget_Result;
       Hovered : constant Natural := Over_Link (State, State.Hover_X, State.Hover_Y);
-      Text : constant String := Ed.Content (State.Search);
+      Idle_UI : CuBit.UI.State.UI_State;
    begin
-      B.Clear (T);
-      B.Begin_Column (T, Spacing => 0, Width_Growth => B.Fill, Height_Growth => B.Fill);
-         B.Begin_Toolbar (T, Id => TB_ID, Spacing => GAP, Pad_X => GAP, Pad_Y => M.Space_M);
-            B.Add_Block (T, NAV_B_ID, B.Fixed_Hint (NAV_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
-            B.Add_Block (T, NAV_F_ID, B.Fixed_Hint (NAV_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
-            B.Add_Block (T, FIELD_ID, B.Expand_Hint (Minimum => 80), B.Fixed_Hint (CONTROL_HEIGHT));
-            if Show_Chapter_Btns then
-               B.Add_Block (T, PREV_B_ID, B.Fixed_Hint (CHAPTER_BUTTON_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
-               B.Add_Block (T, NEXT_B_ID, B.Fixed_Hint (CHAPTER_BUTTON_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
-            end if;
-            B.Add_Block (T, RED_B_ID, B.Fixed_Hint (RED_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
-            if Show_Face then
-               B.Add_Block (T, FACE_B_ID, B.Fixed_Hint (Face_Width), B.Fixed_Hint (CONTROL_HEIGHT));
-            end if;
-            B.Add_Block (T, TRANS_B_ID, B.Fixed_Hint (Tabs_Width), B.Fixed_Hint (CONTROL_HEIGHT));
-         B.End_Box (T);
-         B.Add_Block (T, BODY_B_ID, B.Expand_Hint (Minimum => 1), B.Expand_Hint (Minimum => 1));
-         B.Add_Status_Bar (T, STATUS_ID);
-      B.End_Box (T);
-      B.Arrange (T, Bounds);
+      Icons.Ensure_Loaded;
 
-      Toolbar    := B.Bounds (T, TB_ID);
-      Back_R     := B.Bounds (T, NAV_B_ID);
-      Fwd_R      := B.Bounds (T, NAV_F_ID);
-      Field      := B.Bounds (T, FIELD_ID);
-      Prev_R     := B.Bounds (T, PREV_B_ID);
-      Next_R     := B.Bounds (T, NEXT_B_ID);
-      Red_R      := B.Bounds (T, RED_B_ID);
-      Face_R     := B.Bounds (T, FACE_B_ID);
-      Tabs_R     := B.Bounds (T, TRANS_B_ID);
-      Body_Box   := B.Bounds (T, BODY_B_ID);
-      Status_Bar := B.Bounds (T, STATUS_ID);
-
-      CuBit.UI.State.Begin_Frame (UI);
-      Controls.Clear (Map);
+      Ignored_Split := BR.Pull_Value (Map, SPLIT_ID, State.Split);
       if State.Split = 0 then
          State.Split := SIDEBAR_WIDTH;
       end if;
+      Eff_Split :=
+        Natural'Max
+          (SIDEBAR_MINIMUM,
+           Natural'Min (State.Split, Natural'Max (SIDEBAR_MINIMUM, Bounds.w * 35 / 100)));
 
-      --  The body: the sidebar and the page, split.
-      CuBit.UI.Widgets.Split_Pane
-        (C, UI, Map, SPLIT_ID, Body_Box, Body_Box, Colors, vertical => True, position => State.Split,
-         first => Sidebar, second => Page_Box, splitterSize => SPLITTER, minFirst => SIDEBAR_MINIMUM,
-         minSecond => PAGE_MINIMUM, retainedInput => True);
+      CuBit.UI.State.Begin_Frame (UI);
+      --  The search / passage field holds keyboard focus unless another control
+      --  explicitly claimed it, so toolbar Context_Help bubbles do not steal
+      --  an unwanted duplicate focus outline on startup.
+      if UI.keyboardItem = CuBit.UI.State.NO_ITEM then
+         UI.keyboardItem := CuBit.UI.State.Widget_ID (SEARCH_ID);
+         UI.keyboardScope := CuBit.UI.State.NO_SCOPE;
+      end if;
+      if UI.keyboardItem = CuBit.UI.State.Widget_ID (SEARCH_ID) then
+         UI.keyboardHeartbeat := True;
+      end if;
+      Controls.Clear (Map);
+      TT.Clear (State.Tips);
+      Fill_Rect (C, Bounds, Colors.face);
 
-      --  The reading pane and its vertical scrollbar.
-      declare
-         Page : constant Rect :=
-           (Page_Box.x, Page_Box.y, (if Page_Box.w > SCROLLBAR_WIDTH then Page_Box.w - SCROLLBAR_WIDTH else 1),
-            Page_Box.h);
-         Scroll_R : constant Rect := (Page.x + Page.w, Page.y, SCROLLBAR_WIDTH, Page.h);
-         Page_Max : Natural;
-      begin
-         State.Content := Page;
-         if State.Laid_Out_Width /= Page.w then
-            Lay_Out (State, Page.w);
-         end if;
-         State.Scroll := Natural'Min (State.Scroll, Max_Scroll (State));
-         Page_Max := (if State.Content_Height > 0 then State.Content_Height - 1 else 0);
-         Fill_Rect (C, Scroll_R, Colors.field);
-         CuBit.UI.Widgets.Vertical_Scrollbar
-           (C, UI, Map, PAGE_SCROLL_ID, Scroll_R, Page_Box, Colors,
-            0, Page_Max, State.Scroll, Result, Positive'Max (1, Page.h), retainedInput => True,
-            wheelArea => (if CB.Is_Open (State.Picker) or else CB.Is_Open (State.Face_Picker)
-                          then (others => 0) else Page),
-            wheelStep => WHEEL_LINES * READING_LINE);
-         State.Scroll := Natural'Min (State.Scroll, Max_Scroll (State));
-         Fill_Rect (C, Page, Colors.field);
-         declare
-            PC : constant Canvas := With_Clip (C, Page);
-            Tint_Color : constant Color := Tint (Colors);
-         begin
-            --  Tints first, then everything over them.
-            for Pass in 1 .. 2 loop
-               for I in 1 .. State.Op_Count loop
-                  declare
-                     O : Op renames State.Ops (I);
-                     Top : constant Integer := Page.y + O.Y - State.Scroll;
-                     X : constant Natural := Page.x + O.X;
-                     Height : constant Natural :=
-                       (case O.Kind is
-                           when Text_Op | Link_Op => Styled_Line_Height (Face_Of (O.Style), Size_Of (O.Style)),
-                           when Rule_Op | Tint_Op => O.H);
-                  begin
-                     if Top + Integer (Height) > Page.y and then Top < Page.y + Page.h then
-                        declare
-                           Y : constant Natural := Natural (Integer'Max (0, Top));
-                        begin
-                           case O.Kind is
-                              when Tint_Op =>
-                                 if Pass = 1 then
-                                    Fill_Rect (PC, (Natural'Max (Page.x, X - TINT_PAD), Y, O.W + 2 * TINT_PAD, O.H),
-                                               Tint_Color);
-                                 end if;
-                              when Rule_Op =>
-                                 if Pass = 2 and then Top >= Page.y then
-                                    Fill_Rect (PC, (X, Y, O.W, 1), Colors.edge);
-                                 end if;
-                              when Text_Op | Link_Op =>
-                                 if Pass = 2 then
-                                    Draw_Styled_Text_Transparent
-                                      (PC, X, Y, Op_Text (State, O),
-                                       (case O.Style is
-                                           when Body_Style | Heading_Style | Section_Style => Colors.text,
-                           when Red_Style => Red_Letter_Color (Colors.field),
-                                           when Reference_Style => Colors.accent,
-                                           when Verse_Number_Style | Caption_Style | Title_Style | Muted_Style |
-                                                Note_Style => Colors.muted),
-                                       Face_Of (O.Style), Size_Of (O.Style));
-                                    if O.Kind = Link_Op and then I = Hovered then
-                                       Fill_Rect (PC, (X, Y + Styled_Line_Height (Face_Of (O.Style)), O.W, 1),
-                                                  Colors.accent);
-                                    end if;
-                                 end if;
-                           end case;
-                        end;
-                     end if;
-                  end;
-               end loop;
-            end loop;
-         end;
-      end;
-
-      --  The sidebar.
-      declare
-         Frame_Content : Rect;
-         Rows_Box : Rect;
-         Row_Height : constant Positive := CuBit.UI.Trees.TREE_ROW_HEIGHT;
-         Visible : Natural;
-         Selected : Natural := Selected_Key (State);
-         Branches : Interfaces.Unsigned_64;
-         Drawn : Natural := 0;
-         use type Interfaces.Unsigned_64;
-         type Continues is array (0 .. 4) of Boolean;
-         Continue_At : Continues := [others => False];
-      begin
-         if State.Tree_Stale then
-            Rebuild_Nodes (State);
-         end if;
-         CuBit.UI.Trees.View_Frame (C, Sidebar, Colors, False, Frame_Content);
-         Rows_Box := (Frame_Content.x, Frame_Content.y,
-                      (if Frame_Content.w > SCROLLBAR_WIDTH then Frame_Content.w - SCROLLBAR_WIDTH else 1),
-                      Frame_Content.h);
-         State.Tree_Box := Rows_Box;
-         Visible := Rows_Box.h / Row_Height;
-         --  After a move, scroll the passage's row into the middle of view.
-         if State.Tree_Follow and then Visible > 0 then
-            State.Tree_Follow := False;
-            for I in 1 .. State.Node_Count loop
-               if Node_Key (State.Nodes (I)) = Selected then
-                  if I <= State.Tree_Scroll or else I > State.Tree_Scroll + Visible then
-                     State.Tree_Scroll := (if I > Visible / 2 then I - Visible / 2 else 0);
-                  end if;
-                  exit;
+      --  Build full CuBit.UI.Boxes layout tree (App_Shell -> Toolbar(s) -> Split -> Sections -> Status).
+      B.Clear (State.Layout);
+      B.Begin_App_Shell (State.Layout, Margin => M.Space_M, Spacing => M.Space_S);
+         if Single_Row then
+            B.Begin_Toolbar (State.Layout, Spacing => GAP, Pad_X => M.Space_S, Pad_Y => M.Space_S);
+               B.Add_Icon (State.Layout, Icons.Slot_Brand, Edge => 24);
+               B.Add_Block (State.Layout, NAV_B_ID, B.Fixed_Hint (NAV_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
+               B.Add_Block (State.Layout, NAV_F_ID, B.Fixed_Hint (NAV_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
+               B.Add_Block (State.Layout, FIELD_ID, B.Expand_Hint (Minimum => 120), B.Fixed_Hint (CONTROL_HEIGHT));
+               if Has_Query then
+                  B.Add_Button (State.Layout, "Clear", CLEAR_ID);
                end if;
-            end loop;
-         end if;
-         if State.Node_Count > Visible then
-            State.Tree_Scroll := Natural'Min (State.Tree_Scroll, State.Node_Count - Visible);
+               B.Add_Context_Help (State.Layout, HELP_SEARCH_ID, "Search & References", Search_Help_Text);
+               B.Add_Button (State.Layout, "Previous", PREVIOUS_ID, Enabled => Ready (State));
+               B.Add_Button (State.Layout, "Next", NEXT_ID, Enabled => Ready (State));
+               B.Add_Separator (State.Layout);
+               B.Add_Checkbox
+                 (State.Layout, "Red letters", Checked => State.Red, Id => RED_ID,
+                  Enabled => Red_Letters_Available (State));
+               if Show_Face then
+                  B.Add_Block (State.Layout, FACE_B_ID, B.Fixed_Hint (Face_Width), B.Fixed_Hint (CONTROL_HEIGHT));
+               end if;
+               B.Add_Block (State.Layout, TRANS_B_ID, B.Fixed_Hint (Tabs_Width), B.Fixed_Hint (CONTROL_HEIGHT));
+               B.Add_Context_Help (State.Layout, HELP_READING_ID, "Offline Translations", Reading_Help_Text);
+            B.End_Box (State.Layout);
          else
-            State.Tree_Scroll := 0;
+            B.Begin_Toolbar (State.Layout, Spacing => GAP, Pad_X => M.Space_S, Pad_Y => M.Space_XS + 2);
+               B.Add_Icon (State.Layout, Icons.Slot_Brand, Edge => 24);
+               B.Add_Block (State.Layout, NAV_B_ID, B.Fixed_Hint (NAV_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
+               B.Add_Block (State.Layout, NAV_F_ID, B.Fixed_Hint (NAV_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
+               B.Add_Block (State.Layout, FIELD_ID, B.Expand_Hint (Minimum => 100), B.Fixed_Hint (CONTROL_HEIGHT));
+               if Has_Query then
+                  B.Add_Button (State.Layout, "Clear", CLEAR_ID);
+               end if;
+               B.Add_Context_Help (State.Layout, HELP_SEARCH_ID, "Search & References", Search_Help_Text);
+               B.Add_Button (State.Layout, "Previous", PREVIOUS_ID, Enabled => Ready (State));
+               B.Add_Button (State.Layout, "Next", NEXT_ID, Enabled => Ready (State));
+            B.End_Box (State.Layout);
+
+            B.Begin_Toolbar (State.Layout, Spacing => GAP, Pad_X => M.Space_S, Pad_Y => M.Space_XS + 2);
+               B.Add_Checkbox
+                 (State.Layout, "Red letters", Checked => State.Red, Id => RED_ID,
+                  Enabled => Red_Letters_Available (State));
+               if Show_Face then
+                  B.Add_Block (State.Layout, FACE_B_ID, B.Fixed_Hint (Face_Width), B.Fixed_Hint (CONTROL_HEIGHT));
+               end if;
+               B.Add_Block (State.Layout, TRANS_B_ID, B.Fixed_Hint (Tabs_Width), B.Fixed_Hint (CONTROL_HEIGHT));
+               B.Add_Glue (State.Layout);
+               B.Add_Context_Help (State.Layout, HELP_READING_ID, "Offline Translations", Reading_Help_Text);
+            B.End_Box (State.Layout);
          end if;
-         Fill_Rect (C, Frame_Content, Colors.field);
-         CuBit.UI.Widgets.Vertical_Scrollbar
-           (C, UI, Map, TREE_SCROLL_ID,
-            (Frame_Content.x + Rows_Box.w, Frame_Content.y, SCROLLBAR_WIDTH, Frame_Content.h),
-            Frame_Content, Colors,
-            0, (if State.Node_Count > 0 then State.Node_Count - 1 else 0), State.Tree_Scroll, Result,
-            Positive'Max (1, Visible), retainedInput => True,
-            wheelArea => (if CB.Is_Open (State.Picker) or else CB.Is_Open (State.Face_Picker)
-                          then (others => 0) else Rows_Box),
-            wheelStep => WHEEL_LINES);
-         for I in 1 .. State.Node_Count loop
-            declare
-               N : Node renames State.Nodes (I);
-            begin
-               --  Branch lines of the ancestors still to continue.
-               --  Bit L: the ancestor at depth L + 1 has a sibling below.
-               Branches := 0;
-               if N.Depth >= 2 then
-                  for Level in 0 .. Natural'Min (N.Depth, Continues'Last) - 2 loop
-                     if Continue_At (Level + 1) then
-                        Branches := Branches or Interfaces.Shift_Left (1, Level);
-                     end if;
-                  end loop;
+
+         B.Begin_Split
+           (State.Layout, SPLIT_ID,
+            Position => Eff_Split, Vertical => True,
+            Min_First => SIDEBAR_MINIMUM, Min_Second => PAGE_MINIMUM,
+            Divider_Size => SPLITTER);
+            B.Begin_Section (State.Layout, "Canon", Padding => M.Space_S, Spacing => M.Space_XS,
+                             Height_Growth => B.Fill);
+               if Ready (State) then
+                  B.Add_Block
+                    (State.Layout, TREE_AREA_ID,
+                     B.Expand_Hint (Minimum => 120), B.Expand_Hint (Minimum => 100),
+                     Scrolls => True);
+               else
+                  B.Add_Wrapping_Label
+                    (State.Layout, "Canon unavailable while this translation is not installed.",
+                     B.Muted_Text);
+                  B.Add_Glue (State.Layout);
                end if;
-               if I > State.Tree_Scroll and then Drawn < Visible then
+            B.End_Box (State.Layout);
+
+            B.Begin_Section (State.Layout, Right_Title, Padding => M.Space_S, Spacing => M.Space_S,
+                             Height_Growth => B.Fill);
+               if not Ready (State) then
+                  B.Begin_Row (State.Layout, Spacing => M.Space_M, Align => B.Align_Center, Width_Growth => B.Fill);
+                     B.Add_Icon (State.Layout, Icons.Slot_Warning_Large, Edge => 48);
+                     B.Begin_Column (State.Layout, Spacing => M.Space_XS, Width_Growth => B.Fill);
+                        B.Add_Wrapping_Label (State.Layout, Bible_Translations.Title (State.Which), B.Heading_Text);
+                        B.Add_Badge (State.Layout, "Unavailable", B.Badge_Danger);
+                     B.End_Box (State.Layout);
+                  B.End_Box (State.Layout);
+                  B.Add_Separator (State.Layout);
+                  B.Begin_Form (State.Layout);
+                     B.Begin_Form_Row (State.Layout, "Reason", Label_Style => B.Muted_Text);
+                        B.Add_Wrapping_Label
+                          (State.Layout, Bible_Translations.Describe (Edition (State).Status), B.Body_Text);
+                     B.End_Box (State.Layout);
+                     B.Begin_Form_Row (State.Layout, "Asset path", Label_Style => B.Muted_Text);
+                        B.Add_Wrapping_Label
+                          (State.Layout,
+                           "Assets/" & Bible_Translations.PACKAGE_DIRECTORY
+                           & Bible_Translations.File_Name (State.Which),
+                           B.Code_Text);
+                     B.End_Box (State.Layout);
+                  B.End_Box (State.Layout);
+                  B.Add_Glue (State.Layout);
+                  if State.Which /= Bible_Translations.DEFAULT then
+                     B.Begin_Action_Bar (State.Layout);
+                        B.Add_Button
+                          (State.Layout, "Open King James Version", SWITCH_KJV_ID,
+                           Tone => B.Button_Accent);
+                     B.End_Box (State.Layout);
+                  end if;
+               elsif Invalid_Ref then
                   declare
-                     Row : constant Rect := (Rows_Box.x, Rows_Box.y + Drawn * Row_Height, Rows_Box.w, Row_Height);
+                     Query_Str : constant String := State.Query_Text (1 .. State.Query_Length);
+                     Parsed    : Bible_Parser.Result;
                   begin
-                     CuBit.UI.Trees.Tree_Item
-                       (C, UI, Map, FIRST_ROW_ID + Drawn, Row, Rows_Box, Colors, Node_Label (N), Node_Key (N),
-                        Selected, N.Depth, N.Expanded, N.Has_Children,
-                        (case N.Kind is
-                            when Testament_Node | Section_Node => Stock.Files,
-                            when others => CuBit.UI.Icon_Catalogs.No_Icon),
-                        True, N.Last_Sibling, Branches, Result, retainedInput => True, Art => Tree_Art'Access);
+                     Bible_Parser.Parse (Query_Str, Table (State), Parsed);
+                     B.Begin_Row (State.Layout, Spacing => M.Space_M, Align => B.Align_Center, Width_Growth => B.Fill);
+                        B.Add_Icon (State.Layout, Icons.Slot_Reference, Edge => 24);
+                        B.Begin_Column (State.Layout, Spacing => M.Space_XS, Width_Growth => B.Fill);
+                           B.Add_Wrapping_Label (State.Layout, "Reference not found", B.Heading_Text);
+                           B.Add_Badge (State.Layout, "Not Found", B.Badge_Danger);
+                        B.End_Box (State.Layout);
+                     B.End_Box (State.Layout);
+                     B.Add_Separator (State.Layout);
+                     B.Add_Wrapping_Label (State.Layout, Bible_Parser.Describe (Query_Str, Parsed), B.Body_Text);
+                     B.Add_Glue (State.Layout);
                   end;
-                  Drawn := Drawn + 1;
+               elsif Zero_Matches then
+                  declare
+                     Query_Str : constant String := State.Query_Text (1 .. State.Query_Length);
+                  begin
+                     B.Begin_Row (State.Layout, Spacing => M.Space_M, Align => B.Align_Center, Width_Growth => B.Fill);
+                        B.Add_Icon (State.Layout, Icons.Slot_Bible_Large, Edge => 48);
+                        B.Begin_Column (State.Layout, Spacing => M.Space_XS, Width_Growth => B.Fill);
+                           B.Add_Wrapping_Label (State.Layout, "No matching verses", B.Heading_Text);
+                           B.Add_Badge (State.Layout, "No Matches", B.Badge_Danger);
+                        B.End_Box (State.Layout);
+                     B.End_Box (State.Layout);
+                     B.Add_Separator (State.Layout);
+                     B.Add_Wrapping_Label
+                       (State.Layout,
+                        "No verse in the " & Bible_Translations.Title (State.Which)
+                        & " has every word of """ & Query_Str & """.",
+                        B.Body_Text);
+                     B.Add_Glue (State.Layout);
+                  end;
+               else
+                  B.Add_Block
+                    (State.Layout, PAGE_AREA_ID,
+                     B.Expand_Hint (Minimum => 180), B.Expand_Hint (Minimum => 100),
+                     Scrolls => True);
                end if;
-               if N.Depth <= Continues'Last then
-                  Continue_At (N.Depth) := not N.Last_Sibling;
-               end if;
-            end;
-         end loop;
+            B.End_Box (State.Layout);
+         B.End_Box (State.Layout);
+
+         B.Add_Status_Bar (State.Layout, STATUS_ID);
+      B.End_Box (State.Layout);
+      B.Arrange (State.Layout, Bounds);
+
+      --  Render all Boxes chrome, icons, buttons, checkboxes, badges, forms & context-help bubbles.
+      declare
+         Extras : constant BR.Render_Extras :=
+           (Icons            => Icons.Lookup'Access,
+            Badges           => null,
+            Tips             => State.Tips'Unchecked_Access,
+            Dialog           => State.Help_Dialog'Unchecked_Access,
+            Help_Art         => State.Help_Art'Unchecked_Access,
+            Full_Bounds      => Bounds,
+            Activate_Help_ID => State.Activate_Help_ID);
+      begin
+         if MD.Is_Open (State.Help_Dialog) then
+            BR.Draw (C, Idle_UI, Map, State.Layout, Colors, Bounds, Retained_Input => True, Extras => Extras);
+         else
+            BR.Draw (C, UI, Map, State.Layout, Colors, Bounds, Retained_Input => True, Extras => Extras);
+         end if;
+         State.Activate_Help_ID := Controls.NO_CONTROL;
       end;
 
-      --  The toolbar: back, forward, the field, the chapter steps, the
-      --  translations.
-      CuBit.UI.Widgets.Toolbar (C, Toolbar, Colors);
-      CuBit.UI.Widgets.Navigation_Button
-        (C, UI, Map, BACK_ID, Back_R, Toolbar, Colors,
-         CuBit.UI.Widgets.Navigate_Back, "Back", State.History_At > 1, Result);
-      CuBit.UI.Widgets.Navigation_Button
-        (C, UI, Map, FORWARD_ID, Fwd_R, Toolbar,
-         Colors, CuBit.UI.Widgets.Navigate_Forward, "Forward", State.History_At < State.History_Used, Result);
-      Controls.Add (Map, SEARCH_ID, Field, Toolbar, Pointer_Text);
-      Draw_Text_Edit_Field
-        (C, Field, Colors, Text, Ed.Cursor (State.Search) - 1,
-         Ed.Selection_First (State.Search) - 1, Ed.Selection_Last (State.Search) - 1, True, False,
-         placeholder => "Go to a passage (John 3:16) or search for words");
-      if Show_Chapter_Btns then
-         CuBit.UI.Widgets.Button
-           (C, UI, Map, PREVIOUS_ID, Prev_R, Toolbar, Colors,
-            "Previous", Result, retainedInput => True, quiet => True);
-         CuBit.UI.Widgets.Button
-           (C, UI, Map, NEXT_ID, Next_R, Toolbar, Colors,
-            "Next", Result, retainedInput => True, quiet => True);
-      end if;
-      --  The words of Christ in red: a single labeled checkbox (entire row clickable).
-      if not Is_Empty (Red_R) then
+      Back_R     := B.Bounds (State.Layout, NAV_B_ID);
+      Fwd_R      := B.Bounds (State.Layout, NAV_F_ID);
+      Field      := B.Bounds (State.Layout, FIELD_ID);
+      Face_R     := B.Bounds (State.Layout, FACE_B_ID);
+      Tabs_R     := B.Bounds (State.Layout, TRANS_B_ID);
+      Tree_Box   := B.Bounds (State.Layout, TREE_AREA_ID);
+      Page_Box   := B.Bounds (State.Layout, PAGE_AREA_ID);
+      Status_Bar := B.Bounds (State.Layout, STATUS_ID);
+
+      --  Toolbar navigation buttons (machined arrows with accessible names & tooltips).
+      Draw_Nav_Button
+        (C, (if MD.Is_Open (State.Help_Dialog) then Idle_UI else UI), Map, State.Tips,
+         BACK_ID, Back_R, Bounds, Colors,
+         Forward => False, Enabled => State.History_At > 1,
+         Name => "Back", Tip => "Back (Alt+Left)");
+      Draw_Nav_Button
+        (C, (if MD.Is_Open (State.Help_Dialog) then Idle_UI else UI), Map, State.Tips,
+         FORWARD_ID, Fwd_R, Bounds, Colors,
+         Forward => True, Enabled => State.History_At < State.History_Used,
+         Name => "Forward", Tip => "Forward (Alt+Right)");
+
+      --  Toolbar search / reference field with responsive non-truncating placeholder.
+      if not Is_Empty (Field) then
          declare
-            Checked : Boolean := State.Red;
-            Available : constant Boolean := Red_Letters_Available (State);
+            Long_Hint  : constant String := "Passage or search (John 3:16)";
+            Short_Hint : constant String := "Passage or search";
+            Hint_Text  : constant String :=
+              (if Field.w >= UI_Text_Width (Long_Hint) + 20 then Long_Hint
+               elsif Field.w >= UI_Text_Width (Short_Hint) + 20 then Short_Hint
+               else "Search");
          begin
-            --  Greyed where the translation marks no words of Christ.
-            CuBit.UI.Widgets.Checkbox (C, UI, Map, RED_ID, Red_R, Toolbar, Colors, Checked, Result,
-                                       enabled => Available, label => "Red letters");
-            if Checked /= State.Red then
-               Set_Red_Letters (State, Checked);
-               CuBit.UI.State.Request_Followup_Render (UI);
-            end if;
+            Controls.Add (Map, SEARCH_ID, Field, Bounds, Pointer_Text);
+            Controls.Record_Semantic
+              (Map, SEARCH_ID, A11y.Role_Text_Field, Field, "Passage or search",
+               value => Text,
+               state => (Focused => not MD.Is_Open (State.Help_Dialog), others => False));
+            Draw_Text_Edit_Field
+              (C, Field, Colors, Text, Ed.Cursor (State.Search) - 1,
+               Ed.Selection_First (State.Search) - 1, Ed.Selection_Last (State.Search) - 1,
+               focused => not MD.Is_Open (State.Help_Dialog), hot => False,
+               placeholder => Hint_Text);
          end;
       end if;
-      Draw_Status_Bar (C, Status_Bar, Colors, Status_Text (State),
-                       (if Ready (State) then Bible_Translations.Title (State.Which) & "  |  Public Domain"
-                        else ""));
-      --  Toolbar dropdowns last: whichever list is open paints over the page and
-      --  above the other closed combo box.
+
+      --  The reading / results pane and its vertical scrollbar inside a sunken paper well.
+      if Show_Page_Canvas and then not Is_Empty (Page_Box) then
+         declare
+            Frame_Page : Rect;
+            Page       : Rect;
+            Scroll_R   : Rect;
+            Page_Max   : Natural;
+         begin
+            CuBit.UI.Trees.View_Frame (C, Page_Box, Colors, False, Frame_Page);
+            Page :=
+              (Frame_Page.x, Frame_Page.y,
+               (if Frame_Page.w > SCROLLBAR_WIDTH then Frame_Page.w - SCROLLBAR_WIDTH else 1),
+               Frame_Page.h);
+            Scroll_R := (Page.x + Page.w, Page.y, SCROLLBAR_WIDTH, Page.h);
+            State.Content := Page;
+            if State.Laid_Out_Width /= Page.w then
+               Lay_Out (State, Page.w);
+            end if;
+            State.Scroll := Natural'Min (State.Scroll, Max_Scroll (State));
+            Page_Max := (if State.Content_Height > 0 then State.Content_Height - 1 else 0);
+            Fill_Rect (C, Scroll_R, Colors.field);
+            CuBit.UI.Widgets.Vertical_Scrollbar
+              (C, UI, Map, PAGE_SCROLL_ID, Scroll_R, Frame_Page, Colors,
+               0, Page_Max, State.Scroll, Result, Positive'Max (1, Page.h), retainedInput => True,
+               wheelArea => (if CB.Is_Open (State.Picker) or else CB.Is_Open (State.Face_Picker)
+                               or else MD.Is_Open (State.Help_Dialog)
+                             then (others => 0) else Page),
+               wheelStep => WHEEL_LINES * READING_LINE);
+            State.Scroll := Natural'Min (State.Scroll, Max_Scroll (State));
+            Fill_Rect (C, Page, Colors.field);
+            declare
+               PC : constant Canvas := With_Clip (C, Page);
+               Tint_Color : constant Color := Tint (Colors);
+            begin
+               for Pass in 1 .. 2 loop
+                  for I in 1 .. State.Op_Count loop
+                     declare
+                        O : Op renames State.Ops (I);
+                        Top : constant Integer := Page.y + O.Y - State.Scroll;
+                        X : constant Natural := Page.x + O.X;
+                        Height : constant Natural :=
+                          (case O.Kind is
+                              when Text_Op | Link_Op => Styled_Line_Height (Face_Of (O.Style), Size_Of (O.Style)),
+                              when Rule_Op | Tint_Op => O.H);
+                     begin
+                        if Top + Integer (Height) > Page.y and then Top < Page.y + Page.h then
+                           declare
+                              Y : constant Natural := Natural (Integer'Max (0, Top));
+                           begin
+                              case O.Kind is
+                                 when Tint_Op =>
+                                    if Pass = 1 then
+                                       Fill_Rect (PC, (Natural'Max (Page.x, X - TINT_PAD), Y, O.W + 2 * TINT_PAD, O.H),
+                                                  Tint_Color);
+                                    end if;
+                                 when Rule_Op =>
+                                    if Pass = 2 and then Top >= Page.y then
+                                       Fill_Rect (PC, (X, Y, O.W, 1), Colors.edge);
+                                    end if;
+                                 when Text_Op | Link_Op =>
+                                    if Pass = 2 then
+                                       Draw_Styled_Text_Transparent
+                                         (PC, X, Y, Op_Text (State, O),
+                                          (case O.Style is
+                                              when Body_Style | Heading_Style | Section_Style => Colors.text,
+                                              when Red_Style => Red_Letter_Color (Colors.field),
+                                              when Reference_Style => Colors.accent,
+                                              when Verse_Number_Style | Caption_Style | Title_Style | Muted_Style |
+                                                   Note_Style => Colors.muted),
+                                          Face_Of (O.Style), Size_Of (O.Style));
+                                       if O.Kind = Link_Op and then I = Hovered then
+                                          Fill_Rect (PC, (X, Y + Styled_Line_Height (Face_Of (O.Style)), O.W, 1),
+                                                     Colors.accent);
+                                       end if;
+                                    end if;
+                              end case;
+                           end;
+                        end if;
+                     end;
+                  end loop;
+               end loop;
+            end;
+         end;
+      else
+         State.Content := (others => 0);
+      end if;
+
+      --  The canon sidebar tree (via CuBit.UI.Trees.Tree_State).
+      if Ready (State) and then not Is_Empty (Tree_Box) then
+         declare
+            Selected : Natural := Selected_Key (State);
+            Branches : Interfaces.Unsigned_64;
+            use type Interfaces.Unsigned_64;
+            type Continues is array (0 .. 4) of Boolean;
+            Continue_At : Continues := [others => False];
+         begin
+            if State.Tree_Stale then
+               Rebuild_Nodes (State);
+            end if;
+            State.Tree.Focused := True;
+            State.Tree.Scroll := State.Tree_Scroll;
+            CuBit.UI.Trees.Begin_Tree
+              (T             => State.Tree,
+               C             => C,
+               St            => UI,
+               Controls      => Map,
+               Bounds        => Tree_Box,
+               Colors        => Colors,
+               Total_Rows    => State.Node_Count,
+               Scroll_ID     => TREE_SCROLL_ID,
+               Wheel_Enabled => False);
+            if State.Tree_Follow and then State.Tree.Visible_Rows > 0 then
+               State.Tree_Follow := False;
+               for I in 1 .. State.Node_Count loop
+                  if Node_Key (State.Nodes (I)) = Selected then
+                     CuBit.UI.Trees.Reveal_Ordinal (State.Tree, I, Center => True);
+                     exit;
+                  end if;
+               end loop;
+            end if;
+            State.Tree_Box := State.Tree.Viewport;
+            State.Tree_Scroll := State.Tree.Scroll;
+
+            for I in 1 .. State.Node_Count loop
+               declare
+                  N : Node renames State.Nodes (I);
+               begin
+                  Branches := 0;
+                  if N.Depth >= 2 then
+                     for Level in 0 .. Natural'Min (N.Depth, Continues'Last) - 2 loop
+                        if Continue_At (Level + 1) then
+                           Branches := Branches or Interfaces.Shift_Left (1, Level);
+                        end if;
+                     end loop;
+                  end if;
+                  CuBit.UI.Trees.Draw_Row
+                    (T            => State.Tree,
+                     C            => C,
+                     St           => UI,
+                     Controls     => Map,
+                     Row_ID_Base  => FIRST_ROW_ID,
+                     Row_Ordinal  => I,
+                     Item_Key     => Node_Key (N),
+                     Label        => Node_Label (N),
+                     Selected_Key => Selected,
+                     Depth        => N.Depth,
+                     Expanded     => N.Expanded,
+                     Has_Children => N.Has_Children,
+                     Icon         =>
+                       (case N.Kind is
+                           when Testament_Node | Section_Node => Stock.Files,
+                           when others => CuBit.UI.Icon_Catalogs.No_Icon),
+                     Last_Sibling => N.Last_Sibling,
+                     Ancestors    => Branches,
+                     Colors       => Colors,
+                     Tips         => State.Tips'Unchecked_Access,
+                     Art          => State.Tree_Art'Unchecked_Access);
+                  if N.Depth <= Continues'Last then
+                     Continue_At (N.Depth) := not N.Last_Sibling;
+                  end if;
+               end;
+            end loop;
+         end;
+      else
+         State.Tree_Box := (others => 0);
+      end if;
+
+      --  Quiet status bar with raised shortcut keycaps (CuBit.UI.Status_Lines).
+      declare
+         Hints : SL.Line;
+         Lead  : constant String :=
+           (if State.Current = Reading then "" else Status_Text (State));
+         Right : constant String :=
+           (if Ready (State) then Bible_Translations.Title (State.Which) & " · Public Domain"
+            else "");
+      begin
+         SL.Clear (Hints);
+         if State.Current = Results then
+            if State.Reference_Hint then
+               SL.Add_Hint (Hints, K."+" (K.Enter), "Open");
+            elsif State.Searched and then State.Total > 0 and then not State.Whole_Words then
+               SL.Add_Hint (Hints, K."+" (K.Enter), "Whole words");
+            end if;
+            SL.Add_Hint (Hints, K."+" (K.Escape), "Clear");
+            SL.Add_Hint (Hints, K."+" (K.F4), "Translation");
+         elsif State.Current = Unavailable then
+            SL.Add_Hint (Hints, K."+" (K.F4), "Translation");
+            SL.Add_Hint (Hints, K."+" (K.Tab), "Switch");
+         else
+            SL.Add_Hint (Hints, K."+" (K.Ctrl, K.Page_Down), "Next ch.");
+            SL.Add_Hint (Hints, K."+" (K.F4), "Translation");
+            SL.Add_Hint (Hints, K."+" (K.F8), "Font");
+            if Red_Letters_Available (State) then
+               SL.Add_Hint (Hints, K."+" (K.F9), "Red letters");
+            end if;
+            SL.Add_Hint (Hints, K."+" (K.Alt, K.Left), "Back");
+         end if;
+         SL.Draw (C, Status_Bar, Colors, Lead, Hints, Right);
+      end;
+
+      --  Toolbar dropdowns last so open popups paint above the reading pane.
       declare
          procedure Draw_Face_Picker is
          begin
             if Show_Face and then not Is_Empty (Face_R) then
                CB.Draw (C, Map, State.Face_Picker, State.Face_Model, FACE_BASE,
                         Face_R, Colors,
-                        Visible_Rows => State.Face_Model.Count);
+                        Visible_Rows => State.Face_Model.Count,
+                        Tips => State.Tips'Unchecked_Access);
+               Controls.Record_Semantic
+                 (Map, FACE_BASE, A11y.Role_Button, Face_R, "Reading face",
+                  value => Face_Name, shortcut => K."+" (K.F8));
             end if;
          end Draw_Face_Picker;
          procedure Draw_Translation_Picker is
@@ -1457,7 +1717,11 @@ package body Bible_Views is
             if not Is_Empty (Tabs_R) then
                CB.Draw (C, Map, State.Picker, State.Picker_Model, TRANSLATION_BASE,
                         Tabs_R, Colors,
-                        Visible_Rows => State.Picker_Model.Count);
+                        Visible_Rows => State.Picker_Model.Count,
+                        Tips => State.Tips'Unchecked_Access);
+               Controls.Record_Semantic
+                 (Map, TRANSLATION_BASE, A11y.Role_Button, Tabs_R, "Translation",
+                  value => Bible_Translations.Title (State.Which), shortcut => K."+" (K.F4));
             end if;
          end Draw_Translation_Picker;
       begin
@@ -1469,6 +1733,15 @@ package body Bible_Views is
             Draw_Translation_Picker;
          end if;
       end;
+
+      --  Modal help dialog or hover tooltip overlay last.
+      --  Clear Map while the modal is open so background controls never overlap it in Audit_Layout.
+      if MD.Is_Open (State.Help_Dialog) then
+         Controls.Clear (Map);
+         MD.Draw (C, State.Help_Dialog, Bounds, Colors, UI.pointer.x, UI.pointer.y);
+      else
+         TT.Draw (C, State.Tip, State.Tips, Bounds, Colors);
+      end if;
       CuBit.UI.State.Finish_Frame (UI);
    end Render;
 
@@ -1562,6 +1835,71 @@ package body Bible_Views is
       end Face_Picker_Key;
    begin
       Redraw := True;
+      --  While the contextual help modal is open, route all input to it first.
+      if MD.Is_Open (State.Help_Dialog) then
+         declare
+            Ans : MD.Answer;
+            use type MD.Answer;
+         begin
+            case Item.Kind is
+               when Resize =>
+                  State.Width := Item.X;
+                  State.Height := Item.Y;
+                  State.Laid_Out_Width := 0;
+               when Key_Event =>
+                  declare
+                     Key_Val : constant K.Key :=
+                       (case Item.Key is
+                           when Enter     => K.Enter,
+                           when Escape    => K.Escape,
+                           when Tab       => K.Tab,
+                           when Left      => K.Left,
+                           when Right     => K.Right,
+                           when Up        => K.Up,
+                           when Down      => K.Down,
+                           when Backspace => K.Backspace,
+                           when Delete    => K.Delete,
+                           when Home      => K.Home,
+                           when End_Key   => K.End_Key,
+                           when others    => K.Unknown);
+                     Chord : K.Chord := K."+" (Key_Val);
+                  begin
+                     if Item.Shift then
+                        Chord := K."+" (K.Shift, Chord);
+                     end if;
+                     if Item.Control then
+                        Chord := K."+" (K.Ctrl, Chord);
+                     end if;
+                     if Item.Alt then
+                        Chord := K."+" (K.Alt, Chord);
+                     end if;
+                     MD.Handle_Key (State.Help_Dialog, Chord, Ans);
+                     if Ans /= MD.No_Answer then
+                        MD.Close (State.Help_Dialog);
+                     end if;
+                  end;
+               when Text_Event =>
+                  if Item.Character_Value = ' ' then
+                     MD.Handle_Key (State.Help_Dialog, K."+" (K.Space), Ans);
+                     if Ans /= MD.No_Answer then
+                        MD.Close (State.Help_Dialog);
+                     end if;
+                  else
+                     Redraw := False;
+                  end if;
+               when Pointer_Event =>
+                  State.Hover_X := Item.X;
+                  State.Hover_Y := Item.Y;
+                  MD.Handle_Pointer (State.Help_Dialog, Item.Action, Item.X, Item.Y, Ans);
+                  if Ans /= MD.No_Answer then
+                     MD.Close (State.Help_Dialog);
+                  end if;
+               when Wheel =>
+                  Redraw := False;
+            end case;
+            return;
+         end;
+      end if;
       --  An open toolbar dropdown takes the keyboard.
       if CB.Is_Open (State.Picker) and then Item.Kind in Key_Event | Text_Event then
          if Item.Kind = Text_Event then
@@ -1601,6 +1939,7 @@ package body Bible_Views is
             State.Width := Item.X;
             State.Height := Item.Y;
             State.Laid_Out_Width := 0;
+            State.Tree_Follow := True;
          when Text_Event =>
             if Item.Character_Value in ' ' .. '~' then
                Ed.Insert (State.Search, [1 => Item.Character_Value], Changed);
@@ -1671,8 +2010,16 @@ package body Bible_Views is
                begin
                   CB.Handle_Wheel (State.Face_Picker, State.Face_Model, Item.Steps, Handled);
                end;
-            elsif Point_In_Rect (State.Hover_X, State.Hover_Y, State.Tree_Box) then
-               State.Tree_Scroll := Natural (Integer'Max (0, Integer (State.Tree_Scroll) - Item.Steps * WHEEL_LINES));
+            elsif Point_In_Rect (State.Hover_X, State.Hover_Y, State.Tree.Bounds) then
+               declare
+                  Tree_Chg : Boolean := False;
+               begin
+                  State.Tree.Scroll := State.Tree_Scroll;
+                  CuBit.UI.Trees.Handle_Wheel
+                    (State.Tree, State.Hover_X, State.Hover_Y, Item.Steps, Tree_Chg, Lines => WHEEL_LINES);
+                  State.Tree_Scroll := State.Tree.Scroll;
+                  Redraw := Tree_Chg;
+               end;
             else
                Scroll_By (-(Item.Steps * WHEEL_LINES * READING_LINE));
             end if;
@@ -1715,17 +2062,37 @@ package body Bible_Views is
                case Item.Action is
                   when Controls.Pointer_Press =>
                      State.Pressed_Link := Link;
+                     State.Pressed_Help_ID :=
+                       (if Target in HELP_SEARCH_ID | HELP_READING_ID then Target else Controls.NO_CONTROL);
                   when Controls.Pointer_Release =>
                      if Target = BACK_ID and then Controls.Take_Activated (Map, Target) then
                         Back;
                      elsif Target = FORWARD_ID and then Controls.Take_Activated (Map, Target) then
                         Forward;
+                     elsif Target = CLEAR_ID and then Controls.Take_Activated (Map, Target) then
+                        Clear_Field (State);
                      elsif Target = PREVIOUS_ID and then Controls.Take_Activated (Map, Target) then
                         Step_Chapter (State, Forward => False);
                      elsif Target = NEXT_ID and then Controls.Take_Activated (Map, Target) then
                         Step_Chapter (State, Forward => True);
-                     elsif Target >= FIRST_ROW_ID and then Controls.Take_Activated (Map, Target) then
-                        Activate_Node (State, State.Tree_Scroll + Natural (Target - FIRST_ROW_ID) + 1);
+                     elsif Target = RED_ID and then Controls.Take_Activated (Map, Target) then
+                        Set_Red_Letters (State, not State.Red);
+                     elsif Target = SWITCH_KJV_ID and then Controls.Take_Activated (Map, Target) then
+                        Set_Translation (State, Bible_Translations.DEFAULT);
+                     elsif Target in HELP_SEARCH_ID | HELP_READING_ID
+                       and then Target = State.Pressed_Help_ID
+                     then
+                        State.Activate_Help_ID := Target;
+                     elsif Target >= FIRST_ROW_ID then
+                        declare
+                           Hit_Found : Boolean := False;
+                           Ordinal   : Natural := 0;
+                        begin
+                           CuBit.UI.Trees.Hit_Ordinal (State.Tree, Map, FIRST_ROW_ID, Item.X, Item.Y, Hit_Found, Ordinal);
+                           if Hit_Found and then Ordinal in 1 .. State.Node_Count then
+                              Activate_Node (State, Ordinal);
+                           end if;
+                        end;
                      elsif Link > 0 and then Link = State.Pressed_Link then
                         declare
                            O : constant Op := State.Ops (Link);
@@ -1752,11 +2119,13 @@ package body Bible_Views is
                         end;
                      end if;
                      State.Pressed_Link := 0;
+                     State.Pressed_Help_ID := Controls.NO_CONTROL;
                   when Controls.Pointer_Move =>
                      Redraw := Link /= Was or else Target in PAGE_SCROLL_ID | TREE_SCROLL_ID | SPLIT_ID
                        or else Target >= FIRST_ROW_ID;
                   when Controls.Pointer_Cancel =>
                      State.Pressed_Link := 0;
+                     State.Pressed_Help_ID := Controls.NO_CONTROL;
                end case;
             end;
       end case;
@@ -1836,6 +2205,35 @@ package body Bible_Views is
    function Verse_Any_Red (State : View_State; Verse : Verse_Number) return Boolean is
      (for some I in 1 .. State.Op_Count =>
         State.Ops (I).Kind = Text_Op and then State.Ops (I).Verse = Verse and then State.Ops (I).Style = Red_Style);
+   function Help_Open (State : View_State) return Boolean is
+     (MD.Is_Open (State.Help_Dialog));
+
+   function Next_Tooltip_Deadline (State : View_State) return Interfaces.Unsigned_64 is
+     (TT.Next_Deadline (State.Tip));
+
+   procedure Tick_Tooltip
+     (State : in out View_State; Now_Ms : Interfaces.Unsigned_64; Damage : out CuBit.UI.Rect)
+   is
+   begin
+      TT.Tick (State.Tip, State.Tips, Now_Ms, Damage);
+   end Tick_Tooltip;
+
+   procedure Dismiss_Tooltip (State : in out View_State; Damage : out CuBit.UI.Rect) is
+   begin
+      TT.Dismiss (State.Tip, Damage);
+   end Dismiss_Tooltip;
+
+   function Audit_Layout
+     (State             : View_State;
+      Map               : Controls.Control_Map;
+      A11y              : CuBit.UI.Accessibility.Snapshot;
+      Check_Truncations : Boolean := True) return CuBit.UI.Test_Audit.Layout_Audit_Result
+   is
+   begin
+      return CuBit.UI.Test_Audit.Audit_Layout
+        (State.Layout, Map, A11y, Check_Truncations => Check_Truncations);
+   end Audit_Layout;
+
    function Verse_All_Red (State : View_State; Verse : Verse_Number) return Boolean is
      (Verse_Any_Red (State, Verse)
       and then (for all I in 1 .. State.Op_Count =>

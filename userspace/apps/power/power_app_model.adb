@@ -283,11 +283,28 @@ package body Power_App_Model is
       return Source_Kind_Name (S.Kind);
    end Node_Title;
 
+   function Format_Short_Runtime (R : PS.Runtime) return String is
+      Total_Min : Natural;
+      Hours     : Natural;
+      Minutes   : Natural;
+   begin
+      if R.Kind = PS.Unknown then
+         return "";
+      end if;
+      Total_Min := Natural (R.Seconds / 60);
+      Hours     := Total_Min / 60;
+      Minutes   := Total_Min mod 60;
+      if Hours > 0 then
+         return Format_Natural (Hours) & "h " & Format_Natural (Minutes) & "m";
+      end if;
+      return Format_Natural (Minutes) & "m";
+   end Format_Short_Runtime;
+
    function Node_Subtitle (S : PS.Source) return String is
       Base : constant String := Source_State_Name (S.State);
    begin
       if S.Left.Kind /= PS.Unknown then
-         return Base & " · " & Format_Runtime (S.Left);
+         return Base & " · " & Format_Short_Runtime (S.Left);
       elsif S.Rate.Known and then S.Rate.Value > 0 then
          return Base & " · " & Format_Watts (S.Rate);
       elsif S.Fresh = PS.Stale then
@@ -381,11 +398,11 @@ package body Power_App_Model is
 
       declare
          Sub : constant String :=
-           (if Perf_Available and then Perf.Effective_MHz > 0
-            then Profile_Label (Perf.Profile) & " · " & Format_Natural (Natural (Perf.Effective_MHz)) & " MHz"
-            elsif Perf_Available
-            then Profile_Label (Perf.Profile) & " · " & Supply_Name (Summary.Runs_On)
-            else "Supply: " & Supply_Name (Summary.Runs_On));
+           (if Perf_Available and then Natural (Perf.Online_CPUs) > 0
+            then Format_Natural (Natural (Perf.Online_CPUs)) & " CPUs"
+            elsif Perf_Available and then Perf.Effective_MHz > 0
+            then Format_Natural (Natural (Perf.Effective_MHz)) & " MHz"
+            else "System");
       begin
          Host_Sub_Len := Natural'Min (Sub'Length, Host_Subtitle'Length);
          Host_Subtitle (1 .. Host_Sub_Len) := Sub (Sub'First .. Sub'First + Host_Sub_Len - 1);
@@ -441,12 +458,28 @@ package body Power_App_Model is
          end;
       end loop;
 
-      --  Connect UPS devices -> Host (or -> Batteries if present).
+      --  Connect UPS devices -> Batteries (if present) or directly -> Host.
       for U in 1 .. UPS_Count loop
          declare
-            U_Idx : constant PT.Node_Index := UPS_Indices (U);
+            U_Idx   : constant PT.Node_Index := UPS_Indices (U);
+            U_State : constant PT.Flow_State := Graph.Nodes (U_Idx).State;
          begin
-            PT.Add_Edge (Graph, U_Idx, Host_Idx, Graph.Nodes (U_Idx).State);
+            if Batt_Count > 0 then
+               for B in 1 .. Batt_Count loop
+                  declare
+                     B_Idx  : constant PT.Node_Index := Batt_Indices (B);
+                     B_Src  : constant PS.Source := Sources (Graph.Nodes (B_Idx).Source_Index);
+                     Edge_S : constant PT.Flow_State :=
+                       (if U_State = PT.Offline then PT.Offline
+                        elsif B_Src.State = PS.Charging then PT.Charging
+                        else U_State);
+                  begin
+                     PT.Add_Edge (Graph, U_Idx, B_Idx, Edge_S);
+                  end;
+               end loop;
+            else
+               PT.Add_Edge (Graph, U_Idx, Host_Idx, U_State);
+            end if;
          end;
       end loop;
 

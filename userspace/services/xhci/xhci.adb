@@ -16,6 +16,7 @@ with CuBit.Monotonic;
 with CuBit.Benchmark_Clock;
 with CuBit.Handles.Devices;
 with Boot_Log;
+with CuBit.Devices;
 with Startup;
 with USB_Configurations;
 with USB_Device_Roles;
@@ -475,6 +476,128 @@ package body XHCI is
    ep0State : array (Device_Index) of Control_State;
    slotPort    : array (Device_Index) of Port_Or_None := [others => 0];
    slotRetired : array (Device_Index) of Boolean := [others => False];
+
+   --  Read-only lsusb inventory snapshot per slot, published to devmgr.svc
+   --  via CuBit.Devices.OP_PUBLISH_USB_DEVICE on attach/detach.
+   type USB_Slot_Snapshot is record
+      Present       : Boolean := False;
+      Dirty         : Boolean := False;
+      Port          : Unsigned_8 := 0;
+      Parent_Slot   : Unsigned_8 := 0;
+      Speed         : CuBit.Devices.USB_Speed := CuBit.Devices.USB_Speed_Unknown;
+      Role          : CuBit.Devices.USB_Role := CuBit.Devices.USB_Role_Unknown;
+      Vendor_ID     : Unsigned_16 := 0;
+      Product_ID    : Unsigned_16 := 0;
+      BCD_USB       : Unsigned_16 := 0;
+      BCD_Device    : Unsigned_16 := 0;
+      Dev_Class     : Unsigned_8 := 0;
+      Dev_Sub_Class : Unsigned_8 := 0;
+      Dev_Protocol  : Unsigned_8 := 0;
+      Max_Packet    : Unsigned_16 := 0;
+      Iface_Mask    : Unsigned_64 := 0;
+   end record;
+   slotInventory : array (Device_Index) of USB_Slot_Snapshot;
+
+   function To_USB_Speed (S : XHCI_Topology.Speed) return CuBit.Devices.USB_Speed is
+     (case S is
+        when XHCI_Topology.Full_Speed  => CuBit.Devices.USB_Full_Speed,
+        when XHCI_Topology.Low_Speed   => CuBit.Devices.USB_Low_Speed,
+        when XHCI_Topology.High_Speed  => CuBit.Devices.USB_High_Speed,
+        when XHCI_Topology.Super_Speed => CuBit.Devices.USB_Super_Speed);
+
+   function To_USB_Role (R : USB_Device_Roles.Role) return CuBit.Devices.USB_Role is
+     (case R is
+        when USB_Device_Roles.Hub_Role        => CuBit.Devices.USB_Role_Hub,
+        when USB_Device_Roles.HID_Role        => CuBit.Devices.USB_Role_HID,
+        when USB_Device_Roles.Storage_Role    => CuBit.Devices.USB_Role_Storage,
+        when USB_Device_Roles.CCID_Role       => CuBit.Devices.USB_Role_CCID,
+        when USB_Device_Roles.Audio_MIDI_Role => CuBit.Devices.USB_Role_Audio_MIDI,
+        when USB_Device_Roles.HID_Power_Role  => CuBit.Devices.USB_Role_HID_Power,
+        when USB_Device_Roles.Unsupported     => CuBit.Devices.USB_Role_Unknown);
+
+   function Iface_Mask_Of (Cfg : USB_Configurations.Configuration) return Unsigned_64 is
+     ((if Cfg.Hub.Present       then CuBit.Devices.USB_IF_HUB       else 0) or
+      (if Cfg.Mouse.Present     then CuBit.Devices.USB_IF_MOUSE     else 0) or
+      (if Cfg.Keyboard.Present  then CuBit.Devices.USB_IF_KEYBOARD  else 0) or
+      (if Cfg.Storage.Present   then CuBit.Devices.USB_IF_STORAGE   else 0) or
+      (if Cfg.CCID.Present      then CuBit.Devices.USB_IF_CCID      else 0) or
+      (if Cfg.FIDO.Present      then CuBit.Devices.USB_IF_FIDO      else 0) or
+      (if Cfg.Audio.Present     then CuBit.Devices.USB_IF_AUDIO     else 0) or
+      (if Cfg.MIDI.Present      then CuBit.Devices.USB_IF_MIDI      else 0) or
+      (if Cfg.HID_Raw.Present   then CuBit.Devices.USB_IF_HID_POWER else 0));
+
+   procedure Record_Slot_Device_Desc
+     (Slot        : Device_Index;
+      Path        : XHCI_Topology.Path;
+      Parent_Slot : Natural := 0)
+   is
+      B : Byte_Array renames deviceDMA (Slot).descriptorBytes;
+   begin
+      slotInventory (Slot).Port          := Unsigned_8 (XHCI_Topology.Root_Port (Path));
+      slotInventory (Slot).Parent_Slot   := Unsigned_8 (Natural'Min (255, Parent_Slot));
+      slotInventory (Slot).Speed         := To_USB_Speed (XHCI_Topology.Device_Speed (Path));
+      slotInventory (Slot).BCD_USB       := Unsigned_16 (B (2)) or Shift_Left (Unsigned_16 (B (3)), 8);
+      slotInventory (Slot).Dev_Class     := B (4);
+      slotInventory (Slot).Dev_Sub_Class := B (5);
+      slotInventory (Slot).Dev_Protocol  := B (6);
+      slotInventory (Slot).Max_Packet    :=
+        (if XHCI_Topology.Device_Speed (Path) = XHCI_Topology.Super_Speed
+           and then B (7) <= 10
+         then Shift_Left (Unsigned_16 (1), Natural (B (7)))
+         else Unsigned_16 (B (7)));
+      slotInventory (Slot).Vendor_ID     := Unsigned_16 (B (8)) or Shift_Left (Unsigned_16 (B (9)), 8);
+      slotInventory (Slot).Product_ID    := Unsigned_16 (B (10)) or Shift_Left (Unsigned_16 (B (11)), 8);
+      slotInventory (Slot).BCD_Device    := Unsigned_16 (B (12)) or Shift_Left (Unsigned_16 (B (13)), 8);
+   end Record_Slot_Device_Desc;
+
+   procedure Mark_Slot_Published
+     (Slot  : Device_Index;
+      Roles : USB_Device_Roles.Selection;
+      Cfg   : USB_Configurations.Configuration)
+   is
+   begin
+      slotInventory (Slot).Role       := To_USB_Role (Roles.Kind);
+      slotInventory (Slot).Iface_Mask := Iface_Mask_Of (Cfg);
+      slotInventory (Slot).Present    := True;
+      slotInventory (Slot).Dirty      := True;
+   end Mark_Slot_Published;
+
+   procedure Take_USB_Device_Report
+     (Has_Report : out Boolean;
+      W0, W1, W2 : out Unsigned_64)
+   is
+   begin
+      Has_Report := False;
+      W0 := 0;
+      W1 := 0;
+      W2 := 0;
+      for Slot in 1 .. enabledSlots loop
+         if slotInventory (Slot).Dirty then
+            declare
+               S : USB_Slot_Snapshot renames slotInventory (Slot);
+            begin
+               S.Dirty := False;
+               Has_Report := True;
+               W0 := Unsigned_64 (Slot) or
+                 Shift_Left (Unsigned_64 (S.Port), 8) or
+                 Shift_Left (Unsigned_64 (CuBit.Devices.USB_Speed'Enum_Rep (S.Speed)), 16) or
+                 Shift_Left (Unsigned_64 (CuBit.Devices.USB_Role'Enum_Rep (S.Role)), 24) or
+                 (if S.Present then 2 ** 32 else 0) or
+                 Shift_Left (Unsigned_64 (S.Parent_Slot), 40) or
+                 Shift_Left (Unsigned_64 (S.Max_Packet), 48);
+               W1 := Unsigned_64 (S.Vendor_ID) or
+                 Shift_Left (Unsigned_64 (S.Product_ID), 16) or
+                 Shift_Left (Unsigned_64 (S.BCD_USB), 32) or
+                 Shift_Left (Unsigned_64 (S.BCD_Device), 48);
+               W2 := Unsigned_64 (S.Dev_Class) or
+                 Shift_Left (Unsigned_64 (S.Dev_Sub_Class), 8) or
+                 Shift_Left (Unsigned_64 (S.Dev_Protocol), 16) or
+                 Shift_Left (S.Iface_Mask and 16#FFFF#, 24);
+               return;
+            end;
+         end if;
+      end loop;
+   end Take_USB_Device_Report;
    ports : array (Root_Port_Number) of PM.Port_State;
    portResetStarted : array (Root_Port_Number) of Unsigned_64 := [others => 0];
 
@@ -3427,6 +3550,10 @@ package body XHCI is
 
    procedure Free_Slot (Slot : Device_Index) is
    begin
+      if slotInventory (Slot).Present then
+         slotInventory (Slot).Present := False;
+         slotInventory (Slot).Dirty   := True;
+      end if;
       dcbaa (Slot) := 0;
       ep0State (Slot) := (others => <>);
       slotPort (Slot) := 0;
@@ -4708,6 +4835,7 @@ package body XHCI is
         Shift_Left (Unsigned_16 (deviceDMA (Slot).descriptorBytes (9)), 8);
       Product_ID := Unsigned_16 (deviceDMA (Slot).descriptorBytes (10)) or
         Shift_Left (Unsigned_16 (deviceDMA (Slot).descriptorBytes (11)), 8);
+      Record_Slot_Device_Desc (Slot, Path, 0);
       Log ("slot " & D (Natural (Slot)) & " device ok id=" &
            H8 (deviceDMA (Slot).descriptorBytes (9)) & H8 (deviceDMA (Slot).descriptorBytes (8)) & ":" &
            H8 (deviceDMA (Slot).descriptorBytes (11)) & H8 (deviceDMA (Slot).descriptorBytes (10)) &
@@ -4793,6 +4921,7 @@ package body XHCI is
          end loop;
          Disable_Slot_Now (Slot);
       elsif Result = INIT_OK then
+         Mark_Slot_Published (Slot, Roles, Configuration);
          Allocated_Slot := Slot;
       end if;
    end Enumerate_Device;
@@ -5724,6 +5853,7 @@ package body XHCI is
                  Shift_Left (Unsigned_16 (deviceDMA (engine.Slot).descriptorBytes (9)), 8);
                engine.Product_ID := Unsigned_16 (deviceDMA (engine.Slot).descriptorBytes (10)) or
                  Shift_Left (Unsigned_16 (deviceDMA (engine.Slot).descriptorBytes (11)), 8);
+               Record_Slot_Device_Desc (engine.Slot, engine.Path, 0);
                Log ("slot " & D (Natural (engine.Slot)) & " device ok id=" &
                     H8 (deviceDMA (engine.Slot).descriptorBytes (9)) &
                     H8 (deviceDMA (engine.Slot).descriptorBytes (8)) & ":" &
@@ -5797,6 +5927,7 @@ package body XHCI is
                   Engine_Done (False, "config fail unsupported on hotplug (no free role)");
                   return;
                end if;
+               Mark_Slot_Published (engine.Slot, engine.Roles, engine.Configuration);
                Engine_Next (Engine_Set_Config);
             end if;
 

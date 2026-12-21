@@ -1,0 +1,39 @@
+--  GNATprove Level 2 lock-protocol proof project for real desktop.svc
+--  asynchronous refresh units (Desktop_Async_Worker, Desktop_Network_Refresh,
+--  Desktop_Power_Refresh).
+--
+--  Proves at compile/proof time (zero runtime cost):
+--    1. No recursive AW.Lock (self-deadlock impossible)
+--    2. No AW.Unlock without holding AW.Lock
+--    3. No leaked AW.Lock across any normal or early-return path
+--    4. No *_Locked helper called without AW.Lock_Held
+--    5. No blocking IPC called while AW.Lock_Held
+project Desktop_Lock_Proof is
+   for Languages use ("Ada");
+   for Source_Dirs use
+     ("build/runtime_specs",
+      "../../userspace/services/desktop",
+      "../../userspace/services/desktop/build/generated",
+      "../../userspace/lib/ui",
+      "../../userspace/lib/theme",
+      "../../userspace/lib/input",
+      "../../userspace/lib/desktop-settings",
+      "../../userspace/lib/compositor",
+      "../../userspace/lib/display",
+      "../../userspace/ccl/src",
+      "../../shared/capabilities",
+      "../../shared/time",
+      "../../shared/trust",
+      "../../shared/handoff");
+   for Object_Dir use "build/obj";
+   for Excluded_Source_Files use
+     ("main.adb",
+      "desktop_async_worker.adb",
+      "desktop_endpoints.adb");
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-I-");
+   end Compiler;
+   package Prove is
+      for Proof_Switches ("Ada") use ("--level=2", "--checks-as-errors=on", "--report=fail");
+   end Prove;
+end Desktop_Lock_Proof;

@@ -198,11 +198,12 @@ is
       Global => null,
       Post   => (if Valid then Is_Restricted_Domain (Spec.Domain));
 
-   --  3d. Config Op_Set_Domain_Ceiling (isolated RW, System RO, Tier-2 parent)
+   --  3d. Config Op_Set_Domain_Ceiling (isolated RW, System RO, scoped System RW, Tier-2 parent)
    type Config_Ceiling_Spec is record
       Domain          : DI.Domain_Identity := DI.No_Domain;
       Isolated_RW     : Boolean            := False;
       Allow_System_RO : Boolean            := False;
+      Allow_System_RW : Boolean            := False;
       Has_Parent      : Boolean            := False;
       Parent_Domain   : DI.Domain_Identity := DI.No_Domain;
    end record;
@@ -670,7 +671,9 @@ private
 
    Bit_Cfg_Isolated  : constant Unsigned_64 := 1;
    Bit_Cfg_System_RO : constant Unsigned_64 := 2;
-   Mask_Cfg_Valid    : constant Unsigned_64 := Bit_Cfg_Isolated or Bit_Cfg_System_RO;
+   Bit_Cfg_System_RW : constant Unsigned_64 := 4;
+   Mask_Cfg_Valid    : constant Unsigned_64 :=
+     Bit_Cfg_Isolated or Bit_Cfg_System_RO or Bit_Cfg_System_RW;
 
    Bit_Mod_Shielded  : constant Unsigned_64 := 1;
    Bit_Mod_Network   : constant Unsigned_64 := 2;
@@ -783,7 +786,8 @@ private
        Words  =>
          [0 => DI.To_Word (Spec.Domain),
           1 => (if Spec.Isolated_RW then Bit_Cfg_Isolated else 0)
-               or (if Spec.Allow_System_RO then Bit_Cfg_System_RO else 0),
+               or (if Spec.Allow_System_RO then Bit_Cfg_System_RO else 0)
+               or (if Spec.Allow_System_RW then Bit_Cfg_System_RW else 0),
           2 => (if Spec.Has_Parent then DI.To_Word (Spec.Parent_Domain) else 0),
           3 => 0]));
 

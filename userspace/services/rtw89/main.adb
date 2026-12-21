@@ -180,6 +180,19 @@ procedure Main is
       end if;
    end Power_Down;
 
+   --  Graceful quiesce on Stop (hot-swap or shutdown): mask interrupts,
+   --  power off the RTL8852BE MAC & PCIe DMA, and flush logs before exit.
+   procedure Stop_Quiesce is
+      Drained : Boolean;
+   begin
+      Line ("stop received; quiescing radio and DMA");
+      if RTW89_MMIO.Attached then
+         RTW89_Bringup.Mask_Interrupts;
+      end if;
+      Power_Down;
+      CuBit.Logging.Flush (Log, Drained);
+   end Stop_Quiesce;
+
    --  Summary, MAC off, logs flushed, exit.
    procedure Finish is
       Drained : Boolean;
@@ -323,6 +336,23 @@ procedure Main is
            (Sender, (tag => (label => CuBit.Kernel_ABI.Reply_Error, length => 0, protocol => 0, ipc => <>, reserved => 0),
                      authorityTag => 0, words => [others => 0], senderDomain => <>));
       end loop;
+      if not RTW89_Wifi_Link.Is_Attached then
+         declare
+            Reattached : Boolean;
+            Leave_Res  : CuBit.Wifi_Driver.Outcome;
+            pragma Unreferenced (Leave_Res);
+         begin
+            RTW89_Wifi_Link.Try_Reattach (Reattached);
+            if Reattached then
+               if RTW89_Station.Joined then
+                  RTW89_Station.Command
+                    (DMA, Board, CuBit.Wifi_Driver.Label (CuBit.Wifi_Driver.Leave),
+                     [others => 0], Leave_Res);
+               end if;
+               Line ("reattached to wifi.svc");
+            end if;
+         end;
+      end if;
       RTW89_Station.Send_Queued (DMA);
       loop
          declare
@@ -366,7 +396,24 @@ procedure Main is
                         else ""),
                      Warning => Result /= CuBit.Wifi_Driver.Done, Serial_Only => False);
             end if;
-            RTW89_Station.Send_Queued (DMA);
+            if not RTW89_Wifi_Link.Is_Attached then
+         declare
+            Reattached : Boolean;
+            Leave_Res  : CuBit.Wifi_Driver.Outcome;
+            pragma Unreferenced (Leave_Res);
+         begin
+            RTW89_Wifi_Link.Try_Reattach (Reattached);
+            if Reattached then
+               if RTW89_Station.Joined then
+                  RTW89_Station.Command
+                    (DMA, Board, CuBit.Wifi_Driver.Label (CuBit.Wifi_Driver.Leave),
+                     [others => 0], Leave_Res);
+               end if;
+               Line ("reattached to wifi.svc");
+            end if;
+         end;
+      end if;
+      RTW89_Station.Send_Queued (DMA);
          end;
       end loop;
       RTW89_Link.Park;
@@ -546,9 +593,9 @@ procedure Main is
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
-   --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
-   --  the process when a receive returns it (CuBit.Messages).
-   CuBit.Messages.Exit_On_Stop;
+   --  Stop (devmgr's, on hot-swap or shutdown): cleanly mask interrupts and
+   --  power off the MAC/PCIe DMA before exiting.
+   CuBit.Messages.On_Stop (Stop_Quiesce'Unrestricted_Access);
    --  Startup's elaboration already checked the capability table.
    ---------------------------------------------------------------------------
    --  probe: launch resources, register window, sanity read, identity

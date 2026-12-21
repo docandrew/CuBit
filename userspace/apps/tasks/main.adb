@@ -92,7 +92,8 @@ procedure Main is
    Win      : CuBit.UI.App.Window;
    UI_St    : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
-   View     : V.View_State;
+   type View_Access is access V.View_State;
+   View     : constant View_Access := new V.View_State;
 
    --  Optional service endpoints (fail-closed when absent).
    Proc_Observer_EP  : H.Endpoint := H.No_Endpoint;
@@ -559,7 +560,7 @@ procedure Main is
             null;
          when V.Action_Refresh_Now =>
             Refresh_All;
-            V.Set_Notice (View, "Refreshed live process & telemetry snapshot.");
+            V.Set_Notice (View.all, "Refreshed live process & telemetry snapshot.");
          when V.Action_Copy_Selected =>
             if M.Has_Selection (View.Model) then
                declare
@@ -570,7 +571,7 @@ procedure Main is
                   CuBit.UI.Clipboard.Copy_Text
                     (CuBit.UI.App.Surface_ID (Win), Clip, CuBit.UI.Clipboard.Ordinary, Clip_Res);
                   V.Set_Notice
-                    (View,
+                    (View.all,
                      (if Clip_Res = CuBit.UI.Clipboard.Done
                       then "Copied process details to clipboard."
                       else "Clipboard copy " & CuBit.UI.Clipboard.Image (Clip_Res) & "."));
@@ -578,7 +579,7 @@ procedure Main is
             end if;
          when V.Action_Freeze_Zone | V.Action_Thaw_Zone =>
             if not H.Valid (Domain_Control_EP) then
-               V.Set_Notice (View, "Authority denied: domain-control role not granted.");
+               V.Set_Notice (View.all, "Authority denied: domain-control role not granted.");
                return;
             end if;
             declare
@@ -592,18 +593,18 @@ procedure Main is
             begin
                if Ending_Of (Tag) = Call_Answered and then Tag.label = DCA.Reply_Broker_OK then
                   V.Set_Notice
-                    (View,
+                    (View.all,
                      (if Req.Kind = V.Action_Freeze_Zone
                       then "Trust Zone frozen by procmgr."
                       else "Trust Zone thawed by procmgr."));
                   Refresh_All;
                else
-                  V.Set_Notice (View, "procmgr refused Trust Zone control request.");
+                  V.Set_Notice (View.all, "procmgr refused Trust Zone control request.");
                end if;
             end;
          when V.Action_Force_Reap =>
             if not H.Valid (Procmgr_EP) then
-               V.Set_Notice (View, "Authority denied: procmgr control handle not granted.");
+               V.Set_Notice (View.all, "Authority denied: procmgr control handle not granted.");
                return;
             end if;
             declare
@@ -615,10 +616,10 @@ procedure Main is
                Msg.words (0) := Req.Target_Pid;
                Tag := capCall (Procmgr_EP, Msg, Deadline_After (1_000));
                if Ending_Of (Tag) = Call_Answered and then Tag.label = ABI.Reply_OK then
-                  V.Set_Notice (View, "On-demand component force-reaped by procmgr.");
+                  V.Set_Notice (View.all, "On-demand component force-reaped by procmgr.");
                   Refresh_All;
                else
-                  V.Set_Notice (View, "procmgr refused Force Reap request.");
+                  V.Set_Notice (View.all, "procmgr refused Force Reap request.");
                end if;
             end;
          when V.Action_Close =>
@@ -641,8 +642,7 @@ procedure Main is
       Req      : V.Action_Request;
    begin
       CuBit.UI.State.Begin_Frame (UI_St);
-      CuBit.UI.Controls.Clear (Controls);
-      V.Render (View, Canvas, UI_St, Controls, Full, Full, Colors, Req);
+      V.Render (View.all, Canvas, UI_St, Controls, Full, Full, Colors, Req);
       CuBit.UI.State.Finish_Frame (UI_St);
       if Req.Kind /= V.Action_None then
          Pending_Action := Req;
@@ -668,32 +668,40 @@ procedure Main is
          declare
             Chord : constant CuBit.Keys.Chord := CuBit.UI.Input.Chord_Of (Event);
          begin
-            V.Handle_Key (View, Chord, UI_St, Changed, Req);
+            V.Handle_Key (View.all, Chord, UI_St, Changed, Req);
          end;
       elsif Event.kind = CuBit.UI.App.INPUT_TEXT then
          declare
             Code : constant Unsigned_64 := Event.payload0;
          begin
             if Code in 32 .. 126 then
-               V.Handle_Text (View, [1 => Character'Val (Natural (Code))], Changed);
+               V.Handle_Text (View.all, [1 => Character'Val (Natural (Code))], Changed);
             end if;
          end;
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
-         X := CuBit.UI.Input.Pointer_X (Event);
-         Y := CuBit.UI.Input.Pointer_Y (Event);
-         V.Handle_Pointer (View, Controls, UI_St, CuBit.UI.Controls.Pointer_Move, X, Y, Consumed, Changed, Req);
+         declare
+            Tip_Dmg : CuBit.UI.Rect;
+         begin
+            X := CuBit.UI.Input.Pointer_X (Event);
+            Y := CuBit.UI.Input.Pointer_Y (Event);
+            V.Handle_Pointer (View.all, Controls, UI_St, CuBit.UI.Controls.Pointer_Move, X, Y, Consumed, Changed, Req);
+            V.Pointer_Moved (View.all, Controls, X, Y, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+            if not CuBit.UI.Is_Empty (Tip_Dmg) then
+               Changed := True;
+            end if;
+         end;
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_DOWN then
          X := CuBit.UI.Input.Pointer_X (Event);
          Y := CuBit.UI.Input.Pointer_Y (Event);
-         V.Handle_Pointer (View, Controls, UI_St, CuBit.UI.Controls.Pointer_Press, X, Y, Consumed, Changed, Req);
+         V.Handle_Pointer (View.all, Controls, UI_St, CuBit.UI.Controls.Pointer_Press, X, Y, Consumed, Changed, Req);
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_UP then
          X := CuBit.UI.Input.Pointer_X (Event);
          Y := CuBit.UI.Input.Pointer_Y (Event);
-         V.Handle_Pointer (View, Controls, UI_St, CuBit.UI.Controls.Pointer_Release, X, Y, Consumed, Changed, Req);
+         V.Handle_Pointer (View.all, Controls, UI_St, CuBit.UI.Controls.Pointer_Release, X, Y, Consumed, Changed, Req);
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
          X := CuBit.UI.Input.Pointer_X (Event);
          Y := CuBit.UI.Input.Pointer_Y (Event);
-         V.Handle_Wheel (View, X, Y, CuBit.UI.Input.Pointer_Wheel_Delta (Event), Changed);
+         V.Handle_Wheel (View.all, X, Y, CuBit.UI.Input.Pointer_Wheel_Delta (Event), Changed);
       end if;
 
       if Req.Kind = V.Action_Close then
@@ -722,17 +730,30 @@ procedure Main is
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
-     (if Pending_Action.Kind /= V.Action_None then 1
-      elsif View.Model.Paused then 0
-      else Next_Poll_Ms);
+      Tip_Ms  : constant Unsigned_64 := V.Next_Tooltip_Deadline (View.all);
+      Poll_Ms : constant Unsigned_64 := (if View.Model.Paused then 0 else Next_Poll_Ms);
+   begin
+      if Pending_Action.Kind /= V.Action_None then
+         return 1;
+      elsif Tip_Ms > 0 and then (Poll_Ms = 0 or else Tip_Ms < Poll_Ms) then
+         return Tip_Ms;
+      else
+         return Poll_Ms;
+      end if;
+   end Next_Deadline;
 
    procedure On_Deadline
      (Win_Arg : in out CuBit.UI.App.Window;
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
-      Now_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Now_Ms  : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Tip_Dmg : CuBit.UI.Rect;
    begin
+      V.Tick_Tooltip (View.all, Now_Ms, Tip_Dmg);
+      if not CuBit.UI.Is_Empty (Tip_Dmg) then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      end if;
       if Pending_Action.Kind = V.Action_Close then
          Pending_Action := (others => <>);
          Running := False;
@@ -787,7 +808,7 @@ begin
    CuBit.Memory_Loans.Create_Mapped (1, Loan_Buf, Loan_Ready);
 
    V.Initialize
-     (View,
+     (View.all,
       Can_Control_Zones   => H.Valid (Domain_Control_EP),
       Can_Reap_Components => H.Valid (Procmgr_EP));
    Refresh_All;

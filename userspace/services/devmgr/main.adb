@@ -326,12 +326,28 @@ procedure main is
       left.bus = right.bus and then left.slot = right.slot and then
       left.func = right.func);
 
+   type BAR_Snapshot is record
+      Base  : Unsigned_64 := 0;
+      Size  : Unsigned_64 := 0;
+      Flags : Unsigned_64 := 0;
+   end record;
+   type BAR_Snapshot_Array is array (0 .. 5) of BAR_Snapshot;
+
    type Inventory_Device is record
       location       : PCIDeviceInfo;
       vendorID       : Unsigned_16 := 0;
       deviceID       : Unsigned_16 := 0;
       classCode      : Unsigned_16 := 0;
       progIf         : Unsigned_8 := 0;
+      revisionID     : Unsigned_8 := 0;
+      headerType     : Unsigned_8 := 0;
+      subVendorID    : Unsigned_16 := 0;
+      subDeviceID    : Unsigned_16 := 0;
+      commandReg     : Unsigned_16 := 0;
+      statusReg      : Unsigned_16 := 0;
+      irqLine        : Unsigned_8 := 0;
+      irqPin         : Unsigned_8 := 0;
+      bars           : BAR_Snapshot_Array := [others => (others => <>)];
       kind           : CuBit.Devices.Device_Kind := CuBit.Devices.Other_Device;
       --  Its MSI and MSI-X capabilities (the capability walk at scan time).
       interrupts     : PCI_Capabilities.Interrupt_Facts;
@@ -348,6 +364,15 @@ procedure main is
    inventory : Inventory_Array := [others => (others => <>)];
    inventoryCount : Natural range 0 .. CuBit.Devices.MAX_PCI_DEVICES := 0;
    inventoryOverflow : Boolean := False;
+
+   type USB_Inventory_Entry is record
+      Used           : Boolean := False;
+      Controller_Idx : Natural := 0;
+      Slot           : Unsigned_8 := 0;
+      W0, W1, W2     : Unsigned_64 := 0;
+   end record;
+   usbInventory : array (1 .. CuBit.Devices.MAX_USB_DEVICES) of USB_Inventory_Entry :=
+     [others => (others => <>)];
 
    type XHCI_Diagnostic_Snapshot is record
       valid             : Boolean := False;
@@ -1346,6 +1371,16 @@ procedure main is
                                   Index => Index, Wide => Wide, Low => Low, High => High,
                                   others => 0);
                Count := Count + 1;
+            elsif BX.Kind_Of (Low) = BX.IO_Space
+              and then (Low and not Unsigned_32 (16#3#)) /= 0
+              and then Index in BAR_Snapshot_Array'Range
+              and then inventoryCount > 0
+              and then Same_Location (inventory (inventoryCount).location, Location)
+            then
+               inventory (inventoryCount).bars (Index) :=
+                 (Base  => Unsigned_64 (Low and not Unsigned_32 (16#3#)),
+                  Size  => 0,
+                  Flags => CuBit.Devices.BAR_FLAG_PRESENT or CuBit.Devices.BAR_FLAG_IO_SPACE);
             end if;
             Index := Index + (if Wide then 2 else 1);
          end loop;
@@ -1391,13 +1426,26 @@ procedure main is
          for K in 0 .. Count - 1 loop
             declare
                P : constant Probe := Probes (K);
+               Base_Addr : constant Unsigned_64 := BX.Base_Of (P.Low, P.High);
+               Bar_Size  : constant Unsigned_64 :=
+                 BX.Size_Of (BX.Address_Mask (P.Low_Probe, P.High_Probe, P.Wide));
             begin
+               if P.Index in BAR_Snapshot_Array'Range
+                 and then inventoryCount > 0
+                 and then Same_Location (inventory (inventoryCount).location, Location)
+               then
+                  inventory (inventoryCount).bars (P.Index) :=
+                    (Base  => Base_Addr,
+                     Size  => Bar_Size,
+                     Flags => CuBit.Devices.BAR_FLAG_PRESENT
+                              or (if P.Wide then CuBit.Devices.BAR_FLAG_64BIT else 0)
+                              or (if BX.Prefetchable (P.Low) then CuBit.Devices.BAR_FLAG_PREFETCHABLE else 0));
+               end if;
                Claim_Extent
                  (Location, BAR_Extent, P.Index,
                   (if P.Wide then " 64-bit" else "") &
                     (if BX.Prefetchable (P.Low) then " prefetchable" else ""),
-                  BX.Extent_Of (BX.Base_Of (P.Low, P.High),
-                                BX.Size_Of (BX.Address_Mask (P.Low_Probe, P.High_Probe, P.Wide))));
+                  BX.Extent_Of (Base_Addr, Bar_Size));
             end;
          end loop;
          if Has_ROM then
@@ -1747,16 +1795,29 @@ procedure main is
          end case;
 
          if inventoryCount < inventory'Length then
-            inventoryCount := inventoryCount + 1;
-            inventory (inventoryCount) :=
-              (location  => location,
-               vendorID  => vendorID,
-               deviceID  => deviceID,
-               classCode => classCode,
-               progIf    => progIf,
-               kind      => observedKind,
-               interrupts => Interrupt_Facts_Of (location),
-               others    => <>);
+            declare
+               Hdr : constant Unsigned_8 := pciReadConfig8 (bus, pSlot, func, PCI_HEADER_TYPE);
+               Is_Gen : constant Boolean := (Hdr and 16#7F#) = 0;
+            begin
+               inventoryCount := inventoryCount + 1;
+               inventory (inventoryCount) :=
+                 (location    => location,
+                  vendorID    => vendorID,
+                  deviceID    => deviceID,
+                  classCode   => classCode,
+                  progIf      => progIf,
+                  revisionID  => pciReadConfig8 (bus, pSlot, func, 16#08#),
+                  headerType  => Hdr,
+                  subVendorID => (if Is_Gen then pciReadConfig16 (bus, pSlot, func, 16#2C#) else 0),
+                  subDeviceID => (if Is_Gen then pciReadConfig16 (bus, pSlot, func, 16#2E#) else 0),
+                  commandReg  => pciReadConfig16 (bus, pSlot, func, PCI_COMMAND),
+                  statusReg   => pciReadConfig16 (bus, pSlot, func, 16#06#),
+                  irqLine     => pciReadConfig8 (bus, pSlot, func, 16#3C#),
+                  irqPin      => pciReadConfig8 (bus, pSlot, func, 16#3D#),
+                  kind        => observedKind,
+                  interrupts  => Interrupt_Facts_Of (location),
+                  others      => <>);
+            end;
          else
             inventoryOverflow := True;
          end if;
@@ -1994,7 +2055,12 @@ procedure main is
                isPlatformMMIO => True,
                platformPhys   => Base_Phys,
                platformSize   => Pages * PAGE_BYTES,
-               dmaNonCoherent => not Coherent);
+               dmaNonCoherent => not Coherent,
+               bars           =>
+                 [0 => (Base => Base_Phys, Size => Pages * PAGE_BYTES,
+                        Flags => CuBit.Devices.BAR_FLAG_PRESENT or CuBit.Devices.BAR_FLAG_64BIT),
+                  others => (others => <>)],
+               others         => <>);
             debugPrint ("devmgr: ACPI PNP0D10 xHCI uid=" & Unsigned_8'Image (UID) &
                         " base=" & Devmgr_Bindings.Hex (Base_Phys, 16) &
                         " size=" & Devmgr_Bindings.Hex (Pages * PAGE_BYTES, 8) &
@@ -2902,6 +2968,10 @@ procedure main is
          --  A child's introduction thread (the driver awaited may be the
          --  one asking): never its ready message.
          DL.Await (sender, msg);
+      elsif msg.tag.label = CuBit.Late_Introduction.Refresh_Wifi_Request
+        and then msg.authorityTag = CuBit.Late_Introduction.Introducer_Tag
+      then
+         DL.Refresh_Wifi (sender, msg);
       elsif XHCI_Report (sender, msg) then
          null;
       elsif msg.tag.label = CuBit.Disk_Presence.Report_Label then
@@ -5937,6 +6007,8 @@ procedure main is
       Launched   : DL.Child := DL.No_Child;
       Interrupts : Message_Function;
       Device     : Inventory_Device;
+      Name       : String (1 .. 64) := [others => ' '];
+      Name_Len   : Natural range 0 .. 64 := 0;
       Waiting    : Boolean := False;
       --  It reported OP_READY: it serves its device on its endpoint.
       Serving    : Boolean := False;
@@ -5950,7 +6022,15 @@ procedure main is
    Launch_Deferred : Boolean := False;
    Waiting_For_Windows : array (Inventory_Index) of Boolean := [others => False];
 
-   procedure Launch_Generic_PCI (Item : Inventory_Device; Name : String) is
+   procedure Launch_Generic_PCI_Ex
+     (Item       : Inventory_Device;
+      Name       : String;
+      Use_ELF    : Boolean;
+      ELF_Addr   : System.Address;
+      ELF_Size   : Unsigned_64;
+      Reuse_Slot : Natural;
+      Launched   : out Boolean)
+   is
       package RS renames CCL.Resource_Sections;
       use type RS.Resource_Kind;
       use type RS.Basis_Kind;
@@ -5971,8 +6051,30 @@ procedure main is
          Failed := True;
       end Refuse;
    begin
+      Launched := False;
       Launch_Deferred := False;
-      Child := spawnFromBootStorage (Name);
+      if Use_ELF then
+         Child := DL.Spawn (Name, ELF_Addr, ELF_Size);
+         if Child /= DL.No_Child then
+            declare
+               Driver : constant CCL.Device_Index.Driver_Count :=
+                 Devmgr_Bindings.Driver_Named (Name);
+               Own : constant CCL.Device_Sections.Match_Table := DL.Devices_Of (Child);
+            begin
+               if (if Driver = 0 then Own.Count > 0
+                   else not Devmgr_Bindings.Agrees (Driver, Own))
+               then
+                  Warnings.Warn ("devmgr: hot-swap " & Name & " .cubit.devices mismatch; refused");
+                  DL.Abandon (Child);
+                  DL.Release (Child);
+                  return;
+               end if;
+            end;
+            Sources.Started (DL.PID (Child), "", Name);
+         end if;
+      else
+         Child := spawnFromBootStorage (Name);
+      end if;
       if Child = DL.No_Child then
          Warnings.Warn ("devmgr: " & Name & " bound to " & Location_Text (dev) & " but not spawned");
          return;
@@ -6142,17 +6244,45 @@ procedure main is
             Close_Message_Interrupts (Interrupts);
          end if;
          DL.Abandon (Child);
+         DL.Release (Child);
          return;
       end if;
       --  It reports OP_READY or OP_NOT_PRESENT to the service loop
       --  (Generic_Report), which then unmasks or releases its vectors.
-      if Generic_Total < Generic_Capacity then
-         Generic_Total := Generic_Total + 1;
-         Generic_Children (Generic_Total) :=
-           (PID => PID, Launched => Child, Interrupts => Interrupts, Device => Item,
-            Waiting => True, Serving => False);
-      end if;
-      Warnings.Inform ("devmgr: " & Name & " launched for " & Device_Text (Item) & " (generic launch)");
+      declare
+         Slot : Natural := Reuse_Slot;
+         N_Len : constant Natural := Natural'Min (Name'Length, 64);
+      begin
+         if Slot not in 1 .. Generic_Total then
+            if Generic_Total < Generic_Capacity then
+               Generic_Total := Generic_Total + 1;
+               Slot := Generic_Total;
+            else
+               Slot := 0;
+            end if;
+         end if;
+         if Slot in 1 .. Generic_Capacity then
+            Generic_Children (Slot) :=
+              (PID => PID, Launched => Child, Interrupts => Interrupts, Device => Item,
+               Name => [others => ' '], Name_Len => N_Len,
+               Waiting => True, Serving => False);
+            Generic_Children (Slot).Name (1 .. N_Len) :=
+              Name (Name'First .. Name'First + N_Len - 1);
+         end if;
+      end;
+      Launched := True;
+      Warnings.Inform ("devmgr: " & Name & " launched for " & Device_Text (Item) &
+                       (if Reuse_Slot /= 0 then " (hot-swap)" else " (generic launch)"));
+   end Launch_Generic_PCI_Ex;
+
+   procedure Launch_Generic_PCI (Item : Inventory_Device; Name : String) is
+      Ignore_Launched : Boolean;
+   begin
+      Launch_Generic_PCI_Ex
+        (Item => Item, Name => Name, Use_ELF => False,
+         ELF_Addr => System.Null_Address, ELF_Size => 0,
+         Reuse_Slot => 0, Launched => Ignore_Launched);
+      pragma Unreferenced (Ignore_Launched);
    end Launch_Generic_PCI;
 
    --  Generic child I's place among the storage controllers' drivers (the
@@ -11239,6 +11369,12 @@ begin
          --  A child started before a service it declared optional asks to
          --  be introduced to it (CuBit.Late_Introduction).
          DL.Await (from, msg);
+      elsif msg.tag.label = CuBit.Late_Introduction.Refresh_Wifi_Request
+        and then msg.authorityTag = CuBit.Late_Introduction.Introducer_Tag
+      then
+         --  A Wi-Fi driver launched by devmgr asks for the current live
+         --  wifi.svc endpoint after a live wifi.svc hot-swap.
+         DL.Refresh_Wifi (from, msg);
       elsif msg.tag.label in CuBit.Channel_Protocol.OP_OPEN_PRODUCING | CuBit.Channel_Protocol.OP_OPEN_CONSUMING then
          --  devmgr accepts no channel (acpi.svc's host bridges are pulled,
          --  Pump_ACPI).
@@ -13269,6 +13405,708 @@ begin
                   ret := reply (from, Ans);
                end if;
             end;
+         end;
+      elsif msg.tag.label = CuBit.Service_Replacement.Handoff_Swap_Wifi_Operation then
+         --  Live wifi.svc hot-swap with FIPS 180-4 SHA-384 Wifi_Handoff_ABI
+         --  capsule (System-domain procmgr-only):
+         --  words(0) = ELF byte length (0 => respawn boot storage binary for rollback);
+         --  when words(0) > 0, carries 1 read-only CAP_MEMORY handle with the
+         --  SIGN-001-verified candidate ELF64.
+         declare
+            package MO  renames CuBit.Handles.Memory_Objects;
+            package SHA renames Service_Handoff_ABI;
+            use type Memory_Object_ABI.Outcome;
+            ELF_Bytes    : constant Unsigned_64 := msg.words (0);
+            Saved_Rep    : constant IPC.Saved_Reply := IPC.Save_Reply;
+            Taken        : constant IPC.Received_Handles :=
+              (if ELF_Bytes > 0 then IPC.Take_Offered (from, 1)
+               else (Count => 0, others => <>));
+            ELF_Mem      : MO.Memory := MO.No_Memory;
+            ELF_Addr     : System.Address := System.Null_Address;
+            ELF_Mapped   : Boolean := False;
+            Old_Child    : constant DL.Child := wifiChild;
+            Old_PID      : constant Process_ID := wifiPID;
+            New_Child    : DL.Child := DL.No_Child;
+            New_PID      : Process_ID := No_Process;
+            Cap          : MO.Memory := MO.No_Memory;
+            Cap_Bytes    : Unsigned_64 := 0;
+            Cap_Adopted  : Boolean := False;
+            Swapped      : Boolean := False;
+            No_Handles   : constant IPC.Sent_Handles (1 .. 0) := [others => <>];
+            Ignore_MO    : Memory_Object_ABI.Outcome;
+            Ignore_Close : Boolean;
+            Ignore_Sleep : Unsigned_64;
+            pragma Unreferenced (Ignore_MO, Ignore_Close, Ignore_Sleep);
+         begin
+            if procmgrPID /= No_Process and then from = procmgrPID
+              and then msg.senderDomain = Domain_Identities.System_Domain
+            then
+               if ELF_Bytes > 0 and then ELF_Bytes <= Boot_Buffer_Bytes and then Taken.Count = 1 then
+                  declare
+                     Acc    : constant IPC.Accepted_Memory :=
+                       IPC.Accept_Memory (IPC.Carried_At (Taken, 1));
+                     Needed : constant Unsigned_64 := CuBit.Owned_Reservations.Page_Round (ELF_Bytes);
+                  begin
+                     if Acc.OK and then Needed > 0 and then Needed <= Boot_Buffer_Bytes then
+                        ELF_Mem := Acc.Value;
+                        if MO.Map (ELF_Mem, Writable => False, Address => ELF_Addr) = Memory_Object_ABI.Done
+                          and then ELF_Addr /= System.Null_Address
+                        then
+                           if Boot_Spawn_Base = 0 then
+                              Boot_Spawn_Base := CuBit.Owned_Reservations.Reserve (Boot_Buffer_Bytes);
+                           end if;
+                           if Boot_Spawn_Base /= 0 then
+                              if Needed <= Boot_Spawn_Committed
+                                or else CuBit.Owned_Reservations.Change
+                                  (Boot_Spawn_Base + Boot_Spawn_Committed,
+                                   Needed - Boot_Spawn_Committed,
+                                   CuBit.Owned_Reservations.Commit)
+                              then
+                                 if Needed > Boot_Spawn_Committed then
+                                    Boot_Spawn_Committed := Needed;
+                                 end if;
+                                 declare
+                                    type Byte_Buf is array (1 .. Natural (ELF_Bytes)) of Unsigned_8;
+                                    Src : Byte_Buf with Import, Address => ELF_Addr;
+                                    Dst : Byte_Buf with Import, Address => To_Address (Integer_Address (Boot_Spawn_Base));
+                                 begin
+                                    Dst := Src;
+                                 end;
+                                 ELF_Mapped := True;
+                              end if;
+                           end if;
+                           Ignore_MO := MO.Unmap (ELF_Mem);
+                        end if;
+                        Ignore_Close := MO.Close (ELF_Mem);
+                        ELF_Mem := MO.No_Memory;
+                     end if;
+                  end;
+               end if;
+
+               if ELF_Bytes = 0 or else ELF_Mapped then
+                  --  1. Export SHA-384 Wifi_Handoff_ABI capsule from live wifi.svc (if running).
+                  if Old_Child /= DL.No_Child and then Old_PID /= No_Process then
+                     declare
+                        Exp_Req : Message :=
+                          (tag => (label => SHA.Op_Handoff_Export, length => 1,
+                                   protocol => 0, ipc => <>, reserved => 0),
+                           authorityTag => 0, words => [0 => 1, others => 0], senderDomain => <>);
+                        Exp_Res : constant IPC.Call_Result :=
+                          IPC.Call_With (DL.Mailbox (Old_Child), Exp_Req,
+                                         CuBit.Monotonic.Milliseconds + 3_000, No_Handles, 1);
+                     begin
+                        if Exp_Res.Answered and then Exp_Res.Tag.label = REPLY_OK
+                          and then Exp_Res.Received.Count = 1
+                        then
+                           Cap_Bytes := Exp_Req.words (0);
+                           declare
+                              Acc : constant IPC.Accepted_Memory :=
+                                IPC.Accept_Memory (IPC.Carried_At (Exp_Res.Received, 1));
+                           begin
+                              if Acc.OK then
+                                 Cap := Acc.Value;
+                                 if MO.Adopt (Cap) = Memory_Object_ABI.Done then
+                                    Cap_Adopted := True;
+                                 end if;
+                              end if;
+                           end;
+                        end if;
+                     end;
+
+                     --  Withdraw DRIVER_WIFI during cutover so drivers/clients retry cleanly.
+                     DL.Provide (Unsigned_32 (DRIVER_WIFI), H.No_Endpoint);
+
+                     --  2. Commit & retire old wifi.svc cleanly.
+                     if Cap_Adopted then
+                        declare
+                           Com_Req : Message :=
+                             (tag => (label => SHA.Op_Handoff_Commit, length => 0,
+                                      protocol => 0, ipc => <>, reserved => 0),
+                              authorityTag => 0, words => [others => 0], senderDomain => <>);
+                           Com_Tag : MessageTag;
+                           pragma Unreferenced (Com_Tag);
+                        begin
+                           Com_Tag := capCall (DL.Mailbox (Old_Child), Com_Req,
+                                               CuBit.Monotonic.Milliseconds + 2_000);
+                        end;
+                     else
+                        Ignore_Sleep := HC.Send_Control
+                          (Old_PID,
+                           CuBit.Control_Events.Control_Kind'Enum_Rep (CuBit.Control_Events.Stop),
+                           DL.Control (Old_Child));
+                     end if;
+
+                     for Wait_Try in 1 .. 150 loop
+                        exit when Registered_Driver (DRIVER_WIFI) /= Old_PID;
+                        Ignore_Sleep := CuBit.Waits.Sleep_For (10);
+                     end loop;
+                     if Registered_Driver (DRIVER_WIFI) = Old_PID then
+                        DL.Abandon (Old_Child);
+                        for Wait_Try in 1 .. 50 loop
+                           exit when Registered_Driver (DRIVER_WIFI) /= Old_PID;
+                           Ignore_Sleep := CuBit.Waits.Sleep_For (10);
+                        end loop;
+                     end if;
+                     DL.Release (Old_Child);
+                     wifiChild := DL.No_Child;
+                     wifiPID := No_Process;
+                     Ignore_Sleep := CuBit.Waits.Sleep_For (25);
+                  end if;
+
+                  --  3. Spawn successor wifi.svc with identical Config scopes & logstore.
+                  if ELF_Bytes > 0 then
+                     New_Child := DL.Spawn
+                       ("wifi.svc", To_Address (Integer_Address (Boot_Spawn_Base)), ELF_Bytes);
+                     if New_Child /= DL.No_Child then
+                        Sources.Started (DL.PID (New_Child), "", "wifi.svc");
+                     end if;
+                  else
+                     New_Child := spawnFromBootStorage ("wifi.svc");
+                  end if;
+                  New_PID := PID_Of (New_Child);
+                  if New_PID /= No_Process then
+                     sendDeclaredConfigScopes (New_Child, "wifi.svc");
+                     Give_Logstore (New_Child, Wifi_Log_Issuance);
+                     if DL.Start (New_Child) then
+                        declare
+                           Rdy_Deadline : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + 3_000;
+                           Rdy_OK       : Boolean := False;
+                           Got_Msg      : Boolean := False;
+                           R_Sender     : Process_ID;
+                           R_Msg        : Message;
+                           Ignore_R     : Unsigned_64;
+                           pragma Unreferenced (Ignore_R);
+                        begin
+                           while CuBit.Monotonic.Milliseconds < Rdy_Deadline loop
+                              Poll_Service_Request (R_Sender, R_Msg, Got_Msg);
+                              if Got_Msg then
+                                 if R_Sender = New_PID
+                                   and then not
+                                     (R_Msg.tag.label in CuBit.Late_Introduction.Await_Request |
+                                                         CuBit.Late_Introduction.Refresh_Wifi_Request
+                                      and then R_Msg.authorityTag = CuBit.Late_Introduction.Introducer_Tag)
+                                 then
+                                    Ignore_R := reply (R_Sender, NULL_MESSAGE);
+                                    Rdy_OK := R_Msg.tag.label = OP_READY;
+                                    exit;
+                                 else
+                                    Answer_Startup_Message (R_Sender, R_Msg);
+                                 end if;
+                              else
+                                 Ignore_Sleep := CuBit.Waits.Sleep_For (10);
+                              end if;
+                           end loop;
+
+                           if Rdy_OK then
+                              if Cap_Adopted then
+                                 declare
+                                    Adp_Req : Message :=
+                                      (tag => (label => SHA.Op_Handoff_Adopt, length => 1,
+                                               protocol => 0, ipc => <>, reserved => 0),
+                                       authorityTag => 0,
+                                       words => [0 => Cap_Bytes, others => 0],
+                                       senderDomain => <>);
+                                    Adp_Res : constant IPC.Call_Result :=
+                                      IPC.Call_With
+                                        (DL.Mailbox (New_Child), Adp_Req,
+                                         CuBit.Monotonic.Milliseconds + 3_000,
+                                         [1 => IPC.Copied (MO.Copy (Cap, H.Read_Only))], 0);
+                                 begin
+                                    if not (Adp_Res.Answered and then Adp_Res.Tag.label = REPLY_OK) then
+                                       Warnings.Warn ("devmgr: wifi.svc successor declined SHA-384 handoff capsule");
+                                    end if;
+                                 end;
+                              end if;
+                              DL.Provide (Unsigned_32 (DRIVER_WIFI), DL.Mailbox (New_Child));
+                              wifiChild := New_Child;
+                              wifiPID := New_PID;
+                              Swapped := True;
+                              Warnings.Inform
+                                ("devmgr: LIVE wifi.svc hot-swap complete (old pid=" &
+                                 Decimal (Natural (To_Word (Old_PID) and 16#FFFF_FFFF#)) &
+                                 ", new pid=" &
+                                 Decimal (Natural (To_Word (New_PID) and 16#FFFF_FFFF#)) & ")");
+                           else
+                              DL.Abandon (New_Child);
+                              DL.Release (New_Child);
+                              New_PID := No_Process;
+                           end if;
+                        end;
+                     else
+                        DL.Release (New_Child);
+                        New_PID := No_Process;
+                     end if;
+                  end if;
+               end if;
+            end if;
+
+            if MO.Valid (Cap) then
+               if Cap_Adopted then
+                  Ignore_MO := MO.Unadopt (Cap);
+               end if;
+               Ignore_Close := MO.Close (Cap);
+            end if;
+            if MO.Valid (ELF_Mem) then
+               Ignore_Close := MO.Close (ELF_Mem);
+            end if;
+
+            declare
+               Ans : constant Message :=
+                 (tag => (label => (if Swapped then REPLY_OK else CuBit.Devices.REPLY_ERROR),
+                          length => 2, protocol => 0, ipc => <>, reserved => 0),
+                  authorityTag => 0,
+                  words => [0 => To_Word (New_PID), 1 => To_Word (Old_PID), others => 0],
+                  senderDomain => <>);
+            begin
+               if Saved_Rep.Saved then
+                  declare
+                     Answered_OK : constant Boolean := IPC.Answer (Saved_Rep.Handle, Ans);
+                     pragma Unreferenced (Answered_OK);
+                  begin
+                     null;
+                  end;
+               else
+                  ret := reply (from, Ans);
+               end if;
+            end;
+         end;
+      elsif msg.tag.label = CuBit.Service_Replacement.Handoff_Swap_Generic_PCI_Operation then
+         --  Live hot-swap for any generic PCI driver (e.g. rtw89.drv, igc.drv):
+         --  words(0) = ELF byte length (0 => respawn boot storage binary for rollback),
+         --  words(1..3) = packed driver executable name (Pack_Driver_Name).
+         declare
+            package MO renames CuBit.Handles.Memory_Objects;
+            package SR renames CuBit.Service_Replacement;
+            use type Memory_Object_ABI.Outcome;
+            ELF_Bytes    : constant Unsigned_64 := msg.words (0);
+            Saved_Rep    : constant IPC.Saved_Reply := IPC.Save_Reply;
+            Taken        : constant IPC.Received_Handles :=
+              (if ELF_Bytes > 0 then IPC.Take_Offered (from, 1)
+               else (Count => 0, others => <>));
+            Name_Text    : SR.Generic_Name_Text;
+            Name_Len     : SR.Generic_Name_Length := 0;
+            Name_Valid   : Boolean := False;
+            Slot         : Natural := 0;
+            ELF_Mem      : MO.Memory := MO.No_Memory;
+            ELF_Addr     : System.Address := System.Null_Address;
+            ELF_Mapped   : Boolean := False;
+            Old_PID      : Process_ID := No_Process;
+            New_PID      : Process_ID := No_Process;
+            Swapped      : Boolean := False;
+            Ignore_MO    : Memory_Object_ABI.Outcome;
+            Ignore_Close : Boolean;
+            Ignore_Sleep : Unsigned_64;
+            pragma Unreferenced (Ignore_MO, Ignore_Close, Ignore_Sleep);
+         begin
+            SR.Unpack_Driver_Name ([msg.words (1), msg.words (2), msg.words (3)],
+                                   Name_Text, Name_Len, Name_Valid);
+            if procmgrPID /= No_Process and then from = procmgrPID
+              and then msg.senderDomain = Domain_Identities.System_Domain
+              and then Name_Valid
+            then
+               for I in 1 .. Generic_Total loop
+                  if Generic_Children (I).Name_Len = Name_Len
+                    and then Generic_Children (I).Name (1 .. Name_Len) = Name_Text (1 .. Name_Len)
+                  then
+                     Slot := I;
+                     exit;
+                  end if;
+               end loop;
+
+               if Slot /= 0 then
+                  if ELF_Bytes > 0 and then ELF_Bytes <= Boot_Buffer_Bytes and then Taken.Count = 1 then
+                     declare
+                        Acc    : constant IPC.Accepted_Memory :=
+                          IPC.Accept_Memory (IPC.Carried_At (Taken, 1));
+                        Needed : constant Unsigned_64 := CuBit.Owned_Reservations.Page_Round (ELF_Bytes);
+                     begin
+                        if Acc.OK and then Needed > 0 and then Needed <= Boot_Buffer_Bytes then
+                           ELF_Mem := Acc.Value;
+                           if MO.Map (ELF_Mem, Writable => False, Address => ELF_Addr) = Memory_Object_ABI.Done
+                             and then ELF_Addr /= System.Null_Address
+                           then
+                              if Boot_Spawn_Base = 0 then
+                                 Boot_Spawn_Base := CuBit.Owned_Reservations.Reserve (Boot_Buffer_Bytes);
+                              end if;
+                              if Boot_Spawn_Base /= 0 then
+                                 if Needed <= Boot_Spawn_Committed
+                                   or else CuBit.Owned_Reservations.Change
+                                     (Boot_Spawn_Base + Boot_Spawn_Committed,
+                                      Needed - Boot_Spawn_Committed,
+                                      CuBit.Owned_Reservations.Commit)
+                                 then
+                                    if Needed > Boot_Spawn_Committed then
+                                       Boot_Spawn_Committed := Needed;
+                                    end if;
+                                    declare
+                                       type Byte_Buf is array (1 .. Natural (ELF_Bytes)) of Unsigned_8;
+                                       Src : Byte_Buf with Import, Address => ELF_Addr;
+                                       Dst : Byte_Buf with Import, Address => To_Address (Integer_Address (Boot_Spawn_Base));
+                                    begin
+                                       Dst := Src;
+                                    end;
+                                    ELF_Mapped := True;
+                                 end if;
+                              end if;
+                              Ignore_MO := MO.Unmap (ELF_Mem);
+                           end if;
+                           Ignore_Close := MO.Close (ELF_Mem);
+                           ELF_Mem := MO.No_Memory;
+                        end if;
+                     end;
+                  end if;
+
+                  if ELF_Bytes = 0 or else ELF_Mapped then
+                     declare
+                        Old_Child  : constant DL.Child := Generic_Children (Slot).Launched;
+                        Old_Device : constant Inventory_Device := Generic_Children (Slot).Device;
+                        Driver_Str : constant String := Name_Text (1 .. Name_Len);
+                        Exited     : Boolean := False;
+                        Exit_Rep   : CuBit.Child_Exits.Report;
+                        Reclaimed  : Unsigned_64;
+                        Launched   : Boolean := False;
+                     begin
+                        Old_PID := Generic_Children (Slot).PID;
+                        --  1. Gracefully Stop & quiesce the live generic PCI driver.
+                        if Old_Child /= DL.No_Child and then Old_PID /= No_Process then
+                           Ignore_Sleep := HC.Send_Control
+                             (Old_PID,
+                              CuBit.Control_Events.Control_Kind'Enum_Rep (CuBit.Control_Events.Stop),
+                              DL.Control (Old_Child));
+                           for Wait_Try in 1 .. 250 loop
+                              CuBit.Process_Events.Take_Exit (Old_PID, Exited, Exit_Rep);
+                              exit when Exited;
+                              Ignore_Sleep := CuBit.Waits.Sleep_For (10);
+                           end loop;
+                           if not Exited then
+                              DL.Abandon (Old_Child);
+                              for Wait_Try in 1 .. 50 loop
+                                 CuBit.Process_Events.Take_Exit (Old_PID, Exited, Exit_Rep);
+                                 exit when Exited;
+                                 Ignore_Sleep := CuBit.Waits.Sleep_For (10);
+                              end loop;
+                           end if;
+                           Close_Message_Interrupts (Generic_Children (Slot).Interrupts);
+                           Reclaimed := HC.Release_Quiesced_DMA (Old_PID, DL.Control (Old_Child));
+                           if Reclaimed /= Unsigned_64'Last and then Reclaimed > 0 then
+                              Warnings.Inform ("devmgr: reclaimed" & Reclaimed'Image &
+                                               " quiesced DMA block(s) from " & Driver_Str);
+                           end if;
+                           DL.Release (Old_Child);
+                        end if;
+                        Generic_Children (Slot).PID := No_Process;
+                        Generic_Children (Slot).Launched := DL.No_Child;
+                        Generic_Children (Slot).Waiting := False;
+                        Generic_Children (Slot).Serving := False;
+                        Ignore_Sleep := CuBit.Waits.Sleep_For (25);
+
+                        --  2. Spawn successor generic PCI driver on the same PCI device.
+                        Launch_Generic_PCI_Ex
+                          (Item       => Old_Device,
+                           Name       => Driver_Str,
+                           Use_ELF    => ELF_Bytes > 0,
+                           ELF_Addr   => (if ELF_Bytes > 0
+                                          then To_Address (Integer_Address (Boot_Spawn_Base))
+                                          else System.Null_Address),
+                           ELF_Size   => ELF_Bytes,
+                           Reuse_Slot => Slot,
+                           Launched   => Launched);
+
+                        if Launched then
+                           New_PID := Generic_Children (Slot).PID;
+                           declare
+                              Rdy_Deadline : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + 3_000;
+                              Got_Msg      : Boolean := False;
+                              R_Sender     : Process_ID;
+                              R_Msg        : Message;
+                           begin
+                              while CuBit.Monotonic.Milliseconds < Rdy_Deadline loop
+                                 exit when Generic_Children (Slot).Serving
+                                   or else not Generic_Children (Slot).Waiting;
+                                 Poll_Service_Request (R_Sender, R_Msg, Got_Msg);
+                                 if Got_Msg then
+                                    if not Generic_Report (R_Sender, R_Msg) then
+                                       Answer_Startup_Message (R_Sender, R_Msg);
+                                    end if;
+                                 else
+                                    Ignore_Sleep := CuBit.Waits.Sleep_For (10);
+                                 end if;
+                              end loop;
+                           end;
+                           Swapped := Generic_Children (Slot).Serving;
+                           if Swapped then
+                              Warnings.Inform
+                                ("devmgr: LIVE " & Driver_Str & " hot-swap complete (old pid=" &
+                                 Decimal (Natural (To_Word (Old_PID) and 16#FFFF_FFFF#)) &
+                                 ", new pid=" &
+                                 Decimal (Natural (To_Word (New_PID) and 16#FFFF_FFFF#)) & ")");
+                           end if;
+                        end if;
+                     end;
+                  end if;
+               end if;
+            end if;
+
+            if MO.Valid (ELF_Mem) then
+               Ignore_Close := MO.Close (ELF_Mem);
+            end if;
+
+            declare
+               Ans : constant Message :=
+                 (tag => (label => (if Swapped then REPLY_OK else CuBit.Devices.REPLY_ERROR),
+                          length => 2, protocol => 0, ipc => <>, reserved => 0),
+                  authorityTag => 0,
+                  words => [0 => To_Word (New_PID), 1 => To_Word (Old_PID), others => 0],
+                  senderDomain => <>);
+            begin
+               if Saved_Rep.Saved then
+                  declare
+                     Answered_OK : constant Boolean := IPC.Answer (Saved_Rep.Handle, Ans);
+                     pragma Unreferenced (Answered_OK);
+                  begin
+                     null;
+                  end;
+               else
+                  ret := reply (from, Ans);
+               end if;
+            end;
+         end;
+      elsif msg.tag.label = CuBit.Devices.OP_PCI_EXTENDED and then
+            msg.tag.length >= 1 and then msg.words (0) >= 1 and then
+            msg.words (0) <= Unsigned_64 (inventoryCount)
+      then
+         declare
+            Idx  : constant Inventory_Index := Inventory_Index (msg.words (0));
+            Item : Inventory_Device renames inventory (Idx);
+            function Pack_Name (S : String) return Unsigned_64 is
+               Acc : Unsigned_64 := 0;
+               N   : constant Natural := Natural'Min (8, S'Length);
+            begin
+               for K in 0 .. N - 1 loop
+                  Acc := Acc or Shift_Left (Unsigned_64 (Character'Pos (S (S'First + K))), K * 8);
+               end loop;
+               return Acc;
+            end Pack_Name;
+            Drv_Word : Unsigned_64 := 0;
+            Cap_Flags : Unsigned_64 := 0;
+            Bar_Mask : Unsigned_64 := 0;
+            W0, W1, W3 : Unsigned_64;
+            use type PCI_Capabilities.Entry_Reference;
+         begin
+            if deviceBindings (Idx).Kind = DI.Bound
+              and then deviceBindings (Idx).Driver in 1 .. Devmgr_Bindings.Index.Count
+            then
+               Drv_Word := Pack_Name (Devmgr_Bindings.Name_Of (deviceBindings (Idx).Driver));
+            elsif Same_Location (Item.location, ataDev) and then ataPID /= No_Process then
+               Drv_Word := Pack_Name ("ata.drv");
+            elsif Same_Location (Item.location, gpuDev) and then virtioGpuPID /= No_Process then
+               Drv_Word := Pack_Name ("virtgpu");
+            elsif Same_Location (Item.location, intelDev) and then Intel_Inspection_PID /= No_Process then
+               Drv_Word := Pack_Name ("intelgpu");
+            elsif Same_Location (Item.location, radeonDev) and then Radeon_PID /= No_Process then
+               Drv_Word := Pack_Name ("radeon");
+            end if;
+            if Item.interrupts.MSI /= PCI_Capabilities.No_Entry then
+               Cap_Flags := Cap_Flags or CuBit.Devices.PCI_CAP_MSI;
+            end if;
+            if Item.interrupts.MSIX /= PCI_Capabilities.No_Entry then
+               Cap_Flags := Cap_Flags or CuBit.Devices.PCI_CAP_MSIX;
+            end if;
+            if Item.isPlatformMMIO then
+               Cap_Flags := Cap_Flags or CuBit.Devices.PCI_CAP_PLATFORM_MMIO;
+            end if;
+            if Item.dmaNonCoherent then
+               Cap_Flags := Cap_Flags or CuBit.Devices.PCI_CAP_DMA_NONCOHERENT;
+            end if;
+            for B in BAR_Snapshot_Array'Range loop
+               if (Item.bars (B).Flags and CuBit.Devices.BAR_FLAG_PRESENT) /= 0 then
+                  Bar_Mask := Bar_Mask or Shift_Left (Unsigned_64 (1), B);
+               end if;
+            end loop;
+            W0 := Unsigned_64 (Item.revisionID) or
+              Shift_Left (Unsigned_64 (Item.headerType), 8) or
+              Shift_Left (Unsigned_64 (Item.irqLine), 16) or
+              Shift_Left (Unsigned_64 (Item.irqPin), 24) or
+              Shift_Left (Unsigned_64 (Item.subVendorID), 32) or
+              Shift_Left (Unsigned_64 (Item.subDeviceID), 48);
+            W1 := Unsigned_64 (Item.commandReg) or
+              Shift_Left (Unsigned_64 (Item.statusReg), 16) or
+              Shift_Left (Cap_Flags and 16#FFFF#, 32) or
+              Shift_Left (Unsigned_64 (Natural'Min (255, Natural (Item.interrupts.MSI_Vectors))), 48) or
+              Shift_Left (Unsigned_64 (Item.interrupts.MSIX_Vectors) and 16#FF#, 56);
+            W3 := Bar_Mask or
+              Shift_Left (Shift_Right (Unsigned_64 (Item.interrupts.MSIX_Vectors), 8) and 16#FF#, 8);
+            ret := reply
+              (from,
+               (tag => (label => CuBit.Devices.REPLY_OK,
+                        length => 4, protocol => 0, ipc => <>, reserved => 0),
+                authorityTag => 0,
+                words => [0 => W0, 1 => W1, 2 => Drv_Word, 3 => W3],
+                senderDomain => <>));
+         end;
+      elsif msg.tag.label = CuBit.Devices.OP_PCI_BAR and then
+            msg.tag.length >= 2 and then msg.words (0) >= 1 and then
+            msg.words (0) <= Unsigned_64 (inventoryCount) and then
+            msg.words (1) <= 5
+      then
+         declare
+            Idx : constant Inventory_Index := Inventory_Index (msg.words (0));
+            B   : constant Natural := Natural (msg.words (1));
+            Bar : BAR_Snapshot renames inventory (Idx).bars (B);
+         begin
+            ret := reply
+              (from,
+               (tag => (label => CuBit.Devices.REPLY_OK,
+                        length => 3, protocol => 0, ipc => <>, reserved => 0),
+                authorityTag => 0,
+                words => [0 => Bar.Base, 1 => Bar.Size, 2 => Bar.Flags, 3 => 0],
+                senderDomain => <>));
+         end;
+      elsif msg.tag.label = CuBit.Devices.OP_PUBLISH_USB_DEVICE and then
+            Instance_Of (from, "xhci.drv") /= 0 and then msg.tag.length >= 3
+      then
+         declare
+            Ctrl    : constant Natural := Instance_Of (from, "xhci.drv");
+            Slot_ID : constant Unsigned_8 := Unsigned_8 (msg.words (0) and 16#FF#);
+            Present : constant Boolean := (Shift_Right (msg.words (0), 32) and 1) /= 0;
+            Found   : Natural := 0;
+            Free_Ix : Natural := 0;
+         begin
+            for I in usbInventory'Range loop
+               if usbInventory (I).Used
+                 and then usbInventory (I).Controller_Idx = Ctrl
+                 and then usbInventory (I).Slot = Slot_ID
+               then
+                  Found := I;
+                  exit;
+               elsif not usbInventory (I).Used and then Free_Ix = 0 then
+                  Free_Ix := I;
+               end if;
+            end loop;
+            if Present then
+               declare
+                  Target : constant Natural := (if Found > 0 then Found else Free_Ix);
+               begin
+                  if Target > 0 then
+                     usbInventory (Target) :=
+                       (Used => True, Controller_Idx => Ctrl, Slot => Slot_ID,
+                        W0 => msg.words (0), W1 => msg.words (1), W2 => msg.words (2));
+                  end if;
+               end;
+            elsif Found > 0 then
+               usbInventory (Found) := (others => <>);
+            end if;
+         end;
+      elsif msg.tag.label = CuBit.Devices.OP_USB_COUNT then
+         declare
+            Cnt : Natural := 0;
+         begin
+            for I in usbInventory'Range loop
+               if usbInventory (I).Used then
+                  Cnt := Cnt + 1;
+               end if;
+            end loop;
+            ret := reply
+              (from,
+               (tag => (label => CuBit.Devices.REPLY_OK,
+                        length => 1, protocol => 0, ipc => <>, reserved => 0),
+                authorityTag => 0,
+                words => [0 => Unsigned_64 (Cnt), others => 0],
+                senderDomain => <>));
+         end;
+      elsif msg.tag.label = CuBit.Devices.OP_USB_ITEM and then
+            msg.tag.length >= 1 and then msg.words (0) >= 1
+      then
+         declare
+            Want : constant Natural := Natural (Unsigned_64'Min (Unsigned_64 (CuBit.Devices.MAX_USB_DEVICES), msg.words (0)));
+            Seen : Natural := 0;
+            Hit  : Natural := 0;
+         begin
+            for I in usbInventory'Range loop
+               if usbInventory (I).Used then
+                  Seen := Seen + 1;
+                  if Seen = Want then
+                     Hit := I;
+                     exit;
+                  end if;
+               end if;
+            end loop;
+            if Hit > 0 then
+               ret := reply
+                 (from,
+                  (tag => (label => CuBit.Devices.REPLY_OK,
+                           length => 4, protocol => 0, ipc => <>, reserved => 0),
+                   authorityTag => 0,
+                   words => [0 => usbInventory (Hit).W0,
+                             1 => usbInventory (Hit).W1,
+                             2 => usbInventory (Hit).W2,
+                             3 => Unsigned_64 (usbInventory (Hit).Controller_Idx)],
+                   senderDomain => <>));
+            else
+               ret := reply
+                 (from,
+                  (tag => (label => CuBit.Devices.REPLY_ERROR,
+                           length => 0, protocol => 0, ipc => <>, reserved => 0),
+                   authorityTag => 0, words => [others => 0], senderDomain => <>));
+            end if;
+         end;
+      elsif msg.tag.label = CuBit.Devices.OP_ACPI_COUNT then
+         ret := reply
+           (from,
+            (tag => (label => CuBit.Devices.REPLY_OK,
+                     length => 1, protocol => 0, ipc => <>, reserved => 0),
+             authorityTag => 0,
+             words => [0 => Unsigned_64 (Natural'Min (CuBit.Devices.MAX_ACPI_DEVICES,
+                                                      ACPI_Device_Store.Length (ACPI_Devices))),
+                       others => 0],
+             senderDomain => <>));
+      elsif msg.tag.label = CuBit.Devices.OP_ACPI_ITEM and then
+            msg.tag.length >= 1 and then msg.words (0) >= 1 and then
+            msg.words (0) <= Unsigned_64 (ACPI_Device_Store.Length (ACPI_Devices))
+      then
+         declare
+            A_Dev : constant ACPI_Device := ACPI_Device_Store.Element_At (ACPI_Devices, Natural (msg.words (0)));
+            HID   : constant String := HID_Text (A_Dev.Observed);
+            Path  : constant String := ACPI_Path_Text (A_Dev.Observed);
+            function Pack8 (S : String) return Unsigned_64 is
+               Acc : Unsigned_64 := 0;
+               N   : constant Natural := Natural'Min (8, S'Length);
+            begin
+               for K in 0 .. N - 1 loop
+                  Acc := Acc or Shift_Left (Unsigned_64 (Character'Pos (S (S'First + K))), K * 8);
+               end loop;
+               return Acc;
+            end Pack8;
+            Tail : constant String :=
+              (if Path'Length > 8 then Path (Path'Last - 7 .. Path'Last) else Path);
+            Span0_Base : constant Unsigned_64 :=
+              (if A_Dev.Spans.Count > 0 then A_Dev.Spans.Items (1).Base else 0);
+            Span0_Size : constant Unsigned_64 :=
+              (if A_Dev.Spans.Count > 0 then Unsigned_64'Min (16#FFFF_FFFF#, A_Dev.Spans.Items (1).Length) else 0);
+            A_St : constant CuBit.Devices.ACPI_State :=
+              (case A_Dev.State is
+                 when Awaiting_Initialization => CuBit.Devices.ACPI_Awaiting_Init,
+                 when Launch_Pending          => CuBit.Devices.ACPI_Launch_Pending,
+                 when Driver_Launched         => CuBit.Devices.ACPI_Driver_Active,
+                 when Not_Launched            => CuBit.Devices.ACPI_Not_Launched);
+            Ver_Code : constant Unsigned_64 :=
+              (case A_Dev.Verified is
+                 when Spans_Admitted   => 0,
+                 when P2SB_Communities => 1);
+            W3 : constant Unsigned_64 :=
+              Span0_Size or
+              Shift_Left (Unsigned_64 (A_Dev.Spans.Count), 32) or
+              Shift_Left (Unsigned_64 (CuBit.Devices.ACPI_State'Enum_Rep (A_St)), 40) or
+              Shift_Left (Ver_Code, 44) or
+              Shift_Left (To_Word (A_Dev.PID) and 16#FFFF#, 48);
+         begin
+            ret := reply
+              (from,
+               (tag => (label => CuBit.Devices.REPLY_OK,
+                        length => 4, protocol => 0, ipc => <>, reserved => 0),
+                authorityTag => 0,
+                words => [0 => Pack8 (HID), 1 => Pack8 (Tail), 2 => Span0_Base, 3 => W3],
+                senderDomain => <>));
          end;
       elsif msg.tag.label = CuBit.Devices.OP_XHCI_DIAGNOSTICS then
          declare

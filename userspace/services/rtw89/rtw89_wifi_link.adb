@@ -11,7 +11,9 @@ with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Notifications;
 with CuBit.Handles.Memory_Objects;
+with CuBit.Introductions;
 with CuBit.Memory_Loans;
+with CuBit.Monotonic;
 with Startup;
 
 package body RTW89_Wifi_Link is
@@ -27,13 +29,22 @@ package body RTW89_Wifi_Link is
    Attach_Deadline_MS : constant Unsigned_64 := 2_000;
 
    Service    : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
+   Owns_Service : Boolean := False;
    Wifi_Waker : N.Waker := N.No_Waker;
+   Wifi_Mem   : CuBit.Handles.Memory_Objects.Memory :=
+     CuBit.Handles.Memory_Objects.No_Memory;
    Handle     : Unsigned_64 := 0;
    Grant_Base : System.Address := System.Null_Address;
    Scan_Generation : NL.Generation := NL.Never_Reported;
    Receiving_Out : Ring.Producer := Ring.New_Producer;    --  our frames to wifi.svc
    Sending_In    : Ring.Consumer := Ring.New_Consumer;    --  wifi.svc's frames to us
    Counted : Statistics;
+   Own_Addr : NL.Hardware_Address := NL.No_Address;
+   Have_Own_Addr : Boolean := False;
+   Last_Scan : WS.Scan_Result;
+   Have_Last_Scan : Boolean := False;
+   Need_Reattach : Boolean := False;
+   Next_Reattach_Ms : Unsigned_64 := 0;
 
    function Is_Attached return Boolean is (Grant_Base /= System.Null_Address);
 
@@ -69,7 +80,34 @@ package body RTW89_Wifi_Link is
       end if;
    end Ring_Doorbell;
 
-   procedure Attach (Address : NL.Hardware_Address; Status : out Attach_Status) is
+   procedure Detach is
+      Ignore_B : Boolean;
+      Ignore_E : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_B, Ignore_E);
+   begin
+      if N.Valid (Wifi_Waker) then
+         Ignore_B := N.Close (Wifi_Waker);
+         Wifi_Waker := N.No_Waker;
+      end if;
+      if CuBit.Handles.Memory_Objects.Valid (Wifi_Mem) then
+         CuBit.Memory_Loans.Close_Mapped (Wifi_Mem);
+         Wifi_Mem := CuBit.Handles.Memory_Objects.No_Memory;
+      end if;
+      Grant_Base := System.Null_Address;
+      Handle := 0;
+      Scan_Generation := NL.Never_Reported;
+      Receiving_Out := Ring.New_Producer;
+      Sending_In := Ring.New_Consumer;
+      if Owns_Service and then CuBit.Handles.Valid (Service) then
+         Ignore_E := HIPC.Close (Service);
+      end if;
+      Service := CuBit.Handles.No_Endpoint;
+      Owns_Service := False;
+      Need_Reattach := Have_Own_Addr;
+      Next_Reattach_Ms := 0;
+   end Detach;
+
+   procedure Attach_Current (Address : NL.Hardware_Address; Status : out Attach_Status) is
       Call : Message :=
         (tag => (label => D.Label (D.Attach), length => 1, protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0, words => [NL.Address_Word (Address), 0, 0, 0], senderDomain => <>);
@@ -79,7 +117,7 @@ package body RTW89_Wifi_Link is
       Result    : HIPC.Call_Result;
       Ignore_Close : Boolean;
       use type N.ABI.Outcome;
-      Wifi_Mem : CuBit.Handles.Memory_Objects.Memory :=
+      New_Mem : CuBit.Handles.Memory_Objects.Memory :=
         CuBit.Handles.Memory_Objects.No_Memory;
       Mem_Carried : HIPC.Carried;
       Has_Mem : Boolean := False;
@@ -87,11 +125,10 @@ package body RTW89_Wifi_Link is
       Mapped_Bytes : Unsigned_64;
       OK : Boolean;
    begin
-      if not Startup.Wifi.Present then
+      if not CuBit.Handles.Valid (Service) then
          Status := No_Wifi_Service;
          return;
       end if;
-      Service := Startup.Wifi.Value;
       Waker_Out := N.Mint_Thread_Waker (Badge => 4, Grant => False, Result => Own_Waker);
       if Waker_Out = N.ABI.Ok then
          Result := HIPC.Call_With
@@ -146,19 +183,74 @@ package body RTW89_Wifi_Link is
       Handle := Call.words (0);
       CuBit.Memory_Loans.Map_Carried
         (Mem_Carried, D.Grant_Bytes, Writable => True,
-         Mem => Wifi_Mem, Base => Mapped, Mapped_Bytes => Mapped_Bytes, OK => OK);
+         Mem => New_Mem, Base => Mapped, Mapped_Bytes => Mapped_Bytes, OK => OK);
       if not OK then
          Status := Grant_Refused;
          return;
       end if;
-      pragma Unreferenced (Wifi_Mem);
+      Wifi_Mem := New_Mem;
       Grant_Base := Mapped;
+      Receiving_Out := Ring.New_Producer;
+      Sending_In := Ring.New_Consumer;
+      Scan_Generation := NL.Never_Reported;
+      Need_Reattach := False;
       Status := Attached;
+   end Attach_Current;
+
+   procedure Attach (Address : NL.Hardware_Address; Status : out Attach_Status) is
+   begin
+      Own_Addr := Address;
+      Have_Own_Addr := True;
+      if not Startup.Wifi.Present then
+         Need_Reattach := True;
+         Status := No_Wifi_Service;
+         return;
+      end if;
+      Service := Startup.Wifi.Value;
+      Owns_Service := False;
+      Attach_Current (Address, Status);
+      if Status /= Attached then
+         Need_Reattach := True;
+      end if;
    end Attach;
+
+   procedure Try_Reattach (Reattached : out Boolean) is
+      Now_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Ref    : CuBit.Introductions.Result;
+      St     : Attach_Status;
+      use type CuBit.Introductions.Outcome;
+   begin
+      Reattached := False;
+      if Is_Attached or else not Need_Reattach or else not Have_Own_Addr then
+         return;
+      end if;
+      if Now_Ms < Next_Reattach_Ms then
+         return;
+      end if;
+      Next_Reattach_Ms := Now_Ms + 250;
+      Ref := CuBit.Introductions.Refresh_Wifi (Timeout_Ms => 500);
+      if Ref.Kind /= CuBit.Introductions.Introduced then
+         return;
+      end if;
+      Service := Ref.Value;
+      Owns_Service := True;
+      Attach_Current (Own_Addr, St);
+      if St = Attached then
+         if Have_Last_Scan and then WS.Normal (Last_Scan) then
+            Publish (Last_Scan);
+         end if;
+         Reattached := True;
+      else
+         Detach;
+         Next_Reattach_Ms := Now_Ms + 250;
+      end if;
+   end Try_Reattach;
 
    procedure Publish (Result : WS.Scan_Result) is
       Block : WS.Block;
    begin
+      Last_Scan := Result;
+      Have_Last_Scan := True;
       if not Is_Attached then
          return;
       end if;
@@ -256,6 +348,10 @@ package body RTW89_Wifi_Link is
          return (others => <>);
       end if;
       Answer := capCall (Service, M, Deadline_After (Attach_Deadline_MS));
+      if Answer = NULL_TAG then
+         Detach;
+         return (others => <>);
+      end if;
       if D.Is_Command (Answer.label) then
          return (Present => True, Label => Answer.label, Words => M.words);
       end if;
@@ -267,12 +363,15 @@ package body RTW89_Wifi_Link is
         (tag => (label => D.Label (D.Command_Done), length => 3, protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
          words => [Handle, Unsigned_64 (Label), Unsigned_64 (D.Outcome'Enum_Rep (Result)), 0], senderDomain => <>);
-      Ignore : MessageTag;
+      Answer : MessageTag;
    begin
       if not Is_Attached then
          return;
       end if;
-      Ignore := capCall (Service, M, Deadline_After (Attach_Deadline_MS));
+      Answer := capCall (Service, M, Deadline_After (Attach_Deadline_MS));
+      if Answer = NULL_TAG then
+         Detach;
+      end if;
    end Done;
 
    function Counts return Statistics is (Counted);

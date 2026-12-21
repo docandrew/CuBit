@@ -4,9 +4,10 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  Hosted tests, System_Snapshots.Diff & secret-free GitOps export tests,
---  Storehouse GC accounting, CCL RPC tests, and 3-tab Alloy UI screenshot
---  renderer for Storage, Snapshots & Storehouse (storage.app, APP-010.12).
+--  Hosted tests, HIG Layout_Healthy audits (default & narrow, Light & Dark),
+--  System_Snapshots.Diff & secret-free GitOps export tests, Storehouse GC
+--  accounting, CCL RPC tests, and Machined Alloy UI screenshot renderer for
+--  Storage, Snapshots & Storehouse (storage.app, APP-010.12).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Real_Time;
@@ -14,8 +15,10 @@ with Ada.Streams.Stream_IO;
 with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
 with System_Snapshots.Diff;
 with Storage_CCL;
 with Storage_Model;
@@ -28,6 +31,7 @@ procedure Storage_Tests is
    package SSD renames System_Snapshots.Diff;
    package SIO renames Ada.Streams.Stream_IO;
    use type Ada.Streams.Stream_Element_Offset;
+   use type SV.Active_Modal_Kind;
 
    type Pixel_Array is array (Natural range <>) of Unsigned_32;
 
@@ -86,17 +90,67 @@ procedure Storage_Tests is
 
    W : constant Positive := 1120;
    H : constant Positive := 700;
-   type Pixel_Buf_Ptr is access Pixel_Array (0 .. W * H - 1);
+   type Pixel_Buf_Ptr is access Pixel_Array;
    Pixels : constant Pixel_Buf_Ptr := new Pixel_Array (0 .. W * H - 1);
    Canvas : constant UI.Canvas :=
      (addr => Pixels.all'Address, width => W, height => H, pitch => W * 4,
       clipEnabled => False, clip => (0, 0, W, H), others => <>);
-   Colors : constant UI.Theme := UI.Current_Theme;
+   Colors : constant UI.Theme := UI.CuBit_Alloy;
 
-   V      : SV.View_State;
+   V      : aliased SV.View_State;
    UI_St  : UI.State.UI_State;
    Map    : UI.Controls.Control_Map;
    Act    : SV.Host_Action := SV.Action_None;
+
+   procedure Audit_View
+     (Tab         : SM.Active_Tab;
+      AW, AH      : Positive;
+      Thm         : UI.Theme;
+      Label       : String;
+      Save_Path   : String := "";
+      Modal       : SV.Active_Modal_Kind := SV.Modal_None)
+   is
+      Buf    : constant Pixel_Buf_Ptr := new Pixel_Array (0 .. AW * AH - 1);
+      C      : constant UI.Canvas :=
+        (addr => Buf.all'Address, width => AW, height => AH, pitch => AW * 4,
+         clipEnabled => False, clip => (0, 0, AW, AH), others => <>);
+      St     : UI.State.UI_State;
+      M      : UI.Controls.Control_Map;
+      Tree   : aliased UI.Accessibility.Snapshot;
+      Aud    : UI.Test_Audit.Layout_Audit_Result;
+      Out_A  : SV.Host_Action := SV.Action_None;
+   begin
+      V.Model.Tab := Tab;
+      V.Active_Modal := Modal;
+      V.Disk_Sized := False;
+      V.Snap_Sized := False;
+      V.Store_Sized := False;
+      V.Disk_Scroll := 0;
+      V.Store_Scroll := 0;
+
+      UI.Accessibility.Reset (Tree);
+      UI.Controls.Attach_Accessibility (M, Tree'Unchecked_Access);
+      UI.Reset_Truncation_Audit (Enable => True);
+      UI.State.Begin_Frame (St);
+      SV.Render (V, C, St, M, (0, 0, AW, AH), (0, 0, AW, AH), Thm, Out_A);
+      UI.State.Finish_Frame (St);
+      pragma Unreferenced (Out_A);
+
+      if Modal /= SV.Modal_None then
+         Aud := UI.Test_Audit.Audit_Layout (V.Modal_Tree, M, Tree);
+      else
+         Aud := UI.Test_Audit.Audit_Layout (V.Layout, M, Tree);
+      end if;
+
+      Check
+        (UI.Test_Audit.Healthy (Aud),
+         "Layout_Healthy " & Label & " (" & UI.Test_Audit.Layout_Audit_Summary (Aud) & ")");
+
+      if Save_Path'Length > 0 then
+         Write_PPM (Save_Path, AW, AH, Buf.all);
+      end if;
+      V.Active_Modal := SV.Modal_None;
+   end Audit_View;
 begin
    Put_Line ("=== Storage, Snapshots & Storehouse (storage.app, APP-010.12) Hosted Tests ===");
 
@@ -106,11 +160,25 @@ begin
    Check (SM.Reclaimable_MB (V.Model) = 6_349 and then SM.Reclaimable_Count (V.Model) = 4,
           "Storehouse identifies 6.2 GB (6349 MB, 4 objects) reclaimable by GC");
 
-   --  Screenshot 1: Tab 1 (Disk Usage — Volume Allocation bar + Directory Breakdown Tree-Table)
+   --  Screenshot 1: Tab 1 (Disk Usage — Volume Allocation bar + Directory Breakdown + Inspector)
    UI.Controls.Clear (Map);
    SV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
    Check (UI.Controls.Is_Valid (Map), "Storage Tab 1 (Disk Usage) control map valid");
    Write_PPM ("build/storage-disk-usage.ppm", W, H, Pixels.all);
+
+   --  HIG Layout_Healthy audits across default (1120x700) & narrow (860x560) in Light & Dark
+   Audit_View (SM.Tab_Disk_Usage, 1120, 700, UI.CuBit_Alloy,      "Disk Usage Light 1120x700");
+   Audit_View (SM.Tab_Disk_Usage, 1120, 700, UI.CuBit_Alloy_Dark, "Disk Usage Dark 1120x700",
+               Save_Path => "build/storage-after-dark.ppm");
+   Audit_View (SM.Tab_Disk_Usage,  860, 560, UI.CuBit_Alloy,      "Disk Usage Light 860x560",
+               Save_Path => "build/storage-after-narrow.ppm");
+   Audit_View (SM.Tab_Disk_Usage,  860, 560, UI.CuBit_Alloy_Dark, "Disk Usage Dark 860x560");
+
+   --  Audit destructive confirmation modal (Clean Unused Space)
+   Audit_View (SM.Tab_Disk_Usage, 1120, 700, UI.CuBit_Alloy,      "Confirm GC Modal Light 1120x700",
+               Modal => SV.Modal_Confirm_GC);
+   Audit_View (SM.Tab_Disk_Usage,  860, 560, UI.CuBit_Alloy_Dark, "Confirm GC Modal Dark 860x560",
+               Modal => SV.Modal_Confirm_GC);
 
    --  Real System_Snapshots.Diff + Secret-Free GitOps Declarative_System export
    declare
@@ -126,14 +194,20 @@ begin
              "Export_Declarative emits valid GitOps CCL with ZERO secrets_vault / config_db");
    end;
 
-   --  Screenshot 2: Tab 2 (System Snapshots with Try-It 60s countdown + live Structured Diff!)
+   --  Screenshot 2: Tab 2 (System Snapshots with Try-It countdown + live Structured Diff!)
    V.Model.Tab := SM.Tab_Snapshots;
    SM.Start_Try_It (V.Model, 4, Seconds => 52);
    V.Model.Selected_Snap := 6; -- Compare Try-It #4 against #6 in live Diff panel!
-   UI.Controls.Clear (Map);
-   SV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
-   Check (UI.Controls.Is_Valid (Map), "Storage Tab 2 (Snapshots) control map valid");
-   Write_PPM ("build/storage-snapshots.ppm", W, H, Pixels.all);
+   Audit_View (SM.Tab_Snapshots, 1120, 700, UI.CuBit_Alloy,      "Snapshots Try-It Light 1120x700",
+               Save_Path => "build/storage-snapshots.ppm");
+   Audit_View (SM.Tab_Snapshots, 1120, 700, UI.CuBit_Alloy_Dark, "Snapshots Try-It Dark 1120x700");
+   Audit_View (SM.Tab_Snapshots,  860, 560, UI.CuBit_Alloy,      "Snapshots Try-It Light 860x560");
+   Audit_View (SM.Tab_Snapshots,  860, 560, UI.CuBit_Alloy_Dark, "Snapshots Try-It Dark 860x560");
+
+   --  Audit Switch Snapshot confirmation modal
+   V.Pending_Switch := 4;
+   Audit_View (SM.Tab_Snapshots, 1120, 700, UI.CuBit_Alloy,      "Confirm Switch Modal Light 1120x700",
+               Modal => SV.Modal_Confirm_Switch);
 
    --  Verify Try-It watchdog auto-reverts when countdown hits 0
    SM.Tick_Try_It (V.Model, 52);
@@ -143,14 +217,15 @@ begin
    --  Screenshot 3: Tab 3 (Storehouse & Packages with SIGN-001 SHA-256 inspector!)
    V.Model.Tab := SM.Tab_Storehouse;
    V.Model.Selected_Pkg := 5; -- music.app (Active Pin)
-   UI.Controls.Clear (Map);
-   SV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
-   Check (UI.Controls.Is_Valid (Map), "Storage Tab 3 (Storehouse) control map valid");
-   Write_PPM ("build/storage-storehouse.ppm", W, H, Pixels.all);
+   Audit_View (SM.Tab_Storehouse, 1120, 700, UI.CuBit_Alloy,      "Storehouse Light 1120x700",
+               Save_Path => "build/storage-storehouse.ppm");
+   Audit_View (SM.Tab_Storehouse, 1120, 700, UI.CuBit_Alloy_Dark, "Storehouse Dark 1120x700");
+   Audit_View (SM.Tab_Storehouse,  860, 560, UI.CuBit_Alloy,      "Storehouse Light 860x560");
+   Audit_View (SM.Tab_Storehouse,  860, 560, UI.CuBit_Alloy_Dark, "Storehouse Dark 860x560");
 
    --  Test Storehouse GC frees 6349 MB and immediately updates Tab 1 free space!
    declare
-      Free_Before : constant Natural := SM.Free_MB (V.Model);
+      Free_Before  : constant Natural := SM.Free_MB (V.Model);
       Freed, Rem_N : Natural := 0;
    begin
       SM.Run_Storehouse_GC (V.Model, Freed, Rem_N);
@@ -206,11 +281,11 @@ begin
    --  Interactive tab switching under partial-damage hover + 1-px mouse jitter
    declare
       use type SM.Active_Tab;
-      Full     : constant UI.Rect := (0, 0, W, H);
-      Scan_R   : UI.Rect;
-      Tab1_R   : UI.Rect;
-      Tab2_R   : UI.Rect;
-      Tab3_R   : UI.Rect;
+      Full   : constant UI.Rect := (0, 0, W, H);
+      Scan_R : UI.Rect;
+      Tab1_R : UI.Rect;
+      Tab2_R : UI.Rect;
+      Tab3_R : UI.Rect;
       procedure Click_At (X, Y : Natural) is
       begin
          UI.State.Set_Pointer (UI_St, X, Y, down => True, pressed => True);
@@ -229,10 +304,10 @@ begin
       SV.Render (V, Canvas, UI_St, Map, Full, Full, Colors, Act);
       UI.State.Finish_Frame (UI_St);
 
-      Scan_R := UI.Controls.Bounds (Map, 10);
-      Tab1_R := UI.Controls.Bounds (Map, 15);
-      Tab2_R := UI.Controls.Bounds (Map, 16);
-      Tab3_R := UI.Controls.Bounds (Map, 17);
+      Scan_R := UI.Controls.Bounds (Map, SV.ID_BTN_SCAN);
+      Tab1_R := UI.Controls.Bounds (Map, SV.ID_TABS_MAIN);
+      Tab2_R := UI.Controls.Bounds (Map, SV.ID_TABS_MAIN + 1);
+      Tab3_R := UI.Controls.Bounds (Map, SV.ID_TABS_MAIN + 2);
 
       --  Partial-damage hover over Scan button must preserve all 3 tab hitboxes!
       UI.State.Set_Pointer (UI_St, Scan_R.x + 8, Scan_R.y + 8, down => False);
@@ -240,9 +315,9 @@ begin
       UI.Controls.Clear (Map);
       SV.Render (V, UI.With_Repair_Clip (Canvas, Scan_R), UI_St, Map, Full, Full, Colors, Act);
       UI.State.Finish_Frame (UI_St);
-      Check (not UI.Is_Empty (UI.Controls.Bounds (Map, 15))
-             and then not UI.Is_Empty (UI.Controls.Bounds (Map, 16))
-             and then not UI.Is_Empty (UI.Controls.Bounds (Map, 17)),
+      Check (not UI.Is_Empty (UI.Controls.Bounds (Map, SV.ID_TABS_MAIN))
+             and then not UI.Is_Empty (UI.Controls.Bounds (Map, SV.ID_TABS_MAIN + 1))
+             and then not UI.Is_Empty (UI.Controls.Bounds (Map, SV.ID_TABS_MAIN + 2)),
              "Partial-damage hover on Scan preserves all 3 Storage tab hitboxes");
 
       --  Click Tab 2 (Snapshots), then Tab 3 (Storehouse), then Tab 1 (Disk Usage)

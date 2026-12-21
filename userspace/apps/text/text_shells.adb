@@ -1,15 +1,18 @@
 with CuBit.UI_Metrics;
 with CuBit.Appearance;
 with CuBit.UI; use CuBit.UI;
-with CuBit.UI.Controls;
+with CuBit.UI.Boxes.Render;
+with CuBit.UI.Context_Help;
 with CuBit.UI.Editor;
 with CuBit.UI.File_Dialogs;
-with CuBit.UI.Icons;
 with CuBit.UI.Keycaps;
+with CuBit.UI.Message_Dialogs;
+with CuBit.UI.State;
+with CuBit.UI.Status_Lines;
 with CuBit.Keys;
 with CuBit.UI.Tooltips;
-with CuBit.UI.Widgets;
 with Text_Cursors;
+with Text_Icons;
 with Text_Layout;
 with Text_Modal;
 with Text_Search;
@@ -19,15 +22,22 @@ package body Text_Shells is
    use Text_Commands;
    use Text_Documents;
    use type Text_Hosts.File_Status;
+   use type CuBit.UI.Controls.Accessibility_Sink;
    use type CuBit.UI.Editor.Movement;
    use type CuBit.UI.File_Dialogs.Dialog_Action;
    use type CuBit.UI.File_Dialogs.Dialog_Mode;
+   use type CuBit.UI.Message_Dialogs.Answer;
    use type Text_Syntax.Language;
    use type Text_Search.Options;
 
+   package A11y renames CuBit.UI.Accessibility;
+   package B renames CuBit.UI.Boxes;
+   package BR renames CuBit.UI.Boxes.Render;
    package Controls renames CuBit.UI.Controls;
    package Dialogs renames CuBit.UI.File_Dialogs;
+   package MD renames CuBit.UI.Message_Dialogs;
    package Menus renames CuBit.UI.Menus;
+   package SL renames CuBit.UI.Status_Lines;
    package Tooltips renames CuBit.UI.Tooltips;
    package UI_Keys renames CuBit.Keys;
 
@@ -74,23 +84,16 @@ package body Text_Shells is
    MENU_BAR_HEIGHT : constant := M.Menu_Bar_Height;
    MENU_ROW_HEIGHT : constant := M.Row_Height;
    MENU_MINIMUM_WIDTH : constant := 14 * M.Base_Em;
-   TOOL_SIZE : constant := M.Control_Height;
-   TOOLBAR_HEIGHT : constant := TOOL_SIZE + M.Space_M;
-   TOOL_GAP : constant := M.Space_XS;
-   TOOL_GROUP_GAP : constant := M.Space_M + M.Space_XS;
    MARGIN : constant := M.Space_S;
    TAB_HEIGHT : constant := M.Compact_Row_Height;
    MAXIMUM_TAB_WIDTH : constant := 14 * M.Base_Em;
-   FIELD_HEIGHT : constant := M.Compact_Row_Height;
-   FIND_HEIGHT : constant := FIELD_HEIGHT + M.Space_M;
-   FIELD_WIDTH : constant := 16 * M.Base_Em;
-   OPTION_WIDTH : constant := 2 * M.Base_Em;
-   STATUS_HEIGHT : constant := M.Compact_Row_Height;
+   FIELD_HEIGHT : constant := M.Control_Height;
+   FIND_FIELD_WIDTH : constant := 12 * M.Base_Em;
    PALETTE_WIDTH : constant := 45 * M.Base_Em;
-   PALETTE_TOP : constant := 60;
+   PALETTE_TOP : constant := 48;
    PALETTE_SHOWN : constant := 14;
    PALETTE_ROW_HEIGHT : constant := M.Compact_Row_Height;
-   SPLIT_GAP : constant := 3;
+   SPLIT_DIVIDER_WIDTH : constant := 7;
    PANE_HEADER_HEIGHT : constant := M.Dense_Row_Height;
    --  Work per pump.
    CHUNK_BYTES : constant := 1_048_576;
@@ -115,6 +118,30 @@ package body Text_Shells is
    --  Control IDs (the menu bar reserves MENU_BASE .. MENU_BASE + 72).
    MENU_BASE : constant := 1;
    TOOL_BASE : constant := 100;
+   HELP_ID : constant Controls.Control_ID := 120;
+   EMPTY_NEW_ID : constant Controls.Control_ID := 121;
+   EMPTY_OPEN_ID : constant Controls.Control_ID := 122;
+   SPLIT_ID : constant Controls.Control_ID := 130;
+   FIND_FIELD_ID : constant Controls.Control_ID := 140;
+   REPLACE_FIELD_ID : constant Controls.Control_ID := 141;
+   FIND_PREV_ID : constant Controls.Control_ID := 142;
+   FIND_NEXT_ID : constant Controls.Control_ID := 143;
+   FIND_CASE_ID : constant Controls.Control_ID := 144;
+   FIND_WORD_ID : constant Controls.Control_ID := 145;
+   FIND_REGEX_ID : constant Controls.Control_ID := 146;
+   FIND_REPLACE_ONE_ID : constant Controls.Control_ID := 147;
+   FIND_REPLACE_ALL_ID : constant Controls.Control_ID := 148;
+   FIND_CLOSE_ID : constant Controls.Control_ID := 149;
+   --  Layout-only Boxes node IDs (not registered in Control_Map).
+   MENU_BAR_SLOT_ID : constant B.Widget_Id := 300;
+   TOOLBAR_SLOT_ID : constant B.Widget_Id := 301;
+   TABS_SLOT_ID : constant B.Widget_Id := 302;
+   EDITOR_1_ID : constant B.Widget_Id := 303;
+   EDITOR_2_ID : constant B.Widget_Id := 304;
+   PANE_HEADER_1_ID : constant B.Widget_Id := 305;
+   PANE_HEADER_2_ID : constant B.Widget_Id := 306;
+   FIND_BAR_SLOT_ID : constant B.Widget_Id := 307;
+   STATUS_SLOT_ID : constant B.Widget_Id := 308;
 
    type Tool is
      (Tool_New, Tool_Open, Tool_Save, Tool_Undo, Tool_Redo, Tool_Find, Tool_Palette, Tool_Split, Tool_Wrap,
@@ -123,12 +150,6 @@ package body Text_Shells is
      [Tool_New => New_Document, Tool_Open => Open, Tool_Save => Save, Tool_Undo => Undo, Tool_Redo => Redo,
       Tool_Find => Find, Tool_Palette => Command_Palette, Tool_Split => Split_View, Tool_Wrap => Toggle_Wrap,
       Tool_Minimap => Toggle_Minimap];
-   Tool_Icon : constant array (Tool) of CuBit.UI.Icons.Icon :=
-     [Tool_New => CuBit.UI.Icons.New_Tab, Tool_Open => CuBit.UI.Icons.Folder,
-      Tool_Save => CuBit.UI.Icons.Document_File, Tool_Undo => CuBit.UI.Icons.Go_Back,
-      Tool_Redo => CuBit.UI.Icons.Go_Forward, Tool_Find => CuBit.UI.Icons.Search,
-      Tool_Palette => CuBit.UI.Icons.Properties, Tool_Split => CuBit.UI.Icons.Add_Pane,
-      Tool_Wrap => CuBit.UI.Icons.Columns, Tool_Minimap => CuBit.UI.Icons.Drawer];
    function Tool_ID (T : Tool) return Controls.Control_ID is (TOOL_BASE + Tool'Pos (T));
 
    --  The menu bar's text, made once from the command table (Text_Commands):
@@ -203,13 +224,22 @@ package body Text_Shells is
       Menu_Hash, Toolbar_Hash, Tabs_Hash, Status_Hash, Find_Hash, Palette_Hash : Unsigned_64 := 0;
       Drawn_Menu, Drawn_Toolbar, Drawn_Tabs, Drawn_Status, Drawn_Find, Drawn_Palette : Unsigned_64 := 1;
       --  The menu bar (from the command table), its state, and the frame's
-      --  controls: menu titles and items, toolbar buttons (hits, tooltips).
+      --  controls: menu titles and items, toolbar/find Boxes controls, tooltips,
+      --  contextual help dialog, and cached CuBit Isometric CVIF icons.
+      Layout : B.Tree (Capacity => 160, Text_Capacity => 4_096);
+      UI_St : CuBit.UI.State.UI_State;
       Menu_Model : Menus.Model;
       Menu : Menus.Menu_State;
       Menu_Block_Release : Boolean := False;
       Map : Controls.Control_Map;
-      Tips : Tooltips.Tip_Table;
+      A11y_Sink : Controls.Accessibility_Sink := null;
+      Tips : aliased Tooltips.Tip_Table;
       Tip : Tooltips.Tooltip;
+      Help_Dialog : aliased MD.Dialog;
+      Help_Art : aliased CuBit.UI.Context_Help.Cache;
+      Activate_Help_ID : Controls.Control_ID := Controls.NO_CONTROL;
+      Split_Pos : Natural := 0;
+      Hot_Control : Controls.Control_ID := Controls.NO_CONTROL;
       Prepared : Boolean := False;
       Message : String (1 .. MAXIMUM_MESSAGE) := [others => ' '];
       Message_Length : Natural := 0;
@@ -251,7 +281,6 @@ package body Text_Shells is
       Last_Press_X, Last_Press_Y : Natural := 0;
       Clicks : Positive := 1;
       Pressed_Editor : Natural := 0;
-      Hot_Tool : Natural := 0;
       --  Background work.
       Load_Tab : Tab_Count := 0;
       Save_Tab : Tab_Count := 0;
@@ -380,6 +409,7 @@ package body Text_Shells is
       S.State.Editors (2) := Text_Editors.Create;
       S.State.Paste_Buffer := new String (1 .. PASTE_CAPACITY);
       S.State.Chunk := new String (1 .. CHUNK_BYTES);
+      Text_Icons.Ensure_Loaded;
       Prepare_Menu_Texts;
       Set_Dark (S, Dark);
       Menu_Popup_Width :=
@@ -2135,6 +2165,20 @@ package body Text_Shells is
       Ok : Boolean;
       Menu_Handled : Boolean;
    begin
+      if MD.Is_Open (S.Help_Dialog) then
+         declare
+            Ans : MD.Answer;
+         begin
+            MD.Handle_Key (S.Help_Dialog, To_Keys (Pressed), Ans);
+            if Ans /= MD.No_Answer then
+               MD.Close (S.Help_Dialog);
+               S.Everything := True;
+            else
+               S.Dirty := Union_Rect (S.Dirty, MD.Area (S.Help_Dialog));
+            end if;
+         end;
+         return;
+      end if;
       if Dialogs.Is_Open (S.File_Dialog) then
          Dialog_Key (S, Pressed);
          return;
@@ -2224,6 +2268,10 @@ package body Text_Shells is
    procedure Handle_Text (S : in out Shell_State; Text : String) is
       Changed : Boolean;
    begin
+      if MD.Is_Open (S.Help_Dialog) then
+         MD.Handle_Text (S.Help_Dialog, Text);
+         return;
+      end if;
       if Dialogs.Is_Open (S.File_Dialog) then
          Dialog_Text (S, Text);
          return;
@@ -2299,27 +2347,12 @@ package body Text_Shells is
       end if;
    end Handle_Text;
 
-   function Tool_Box (S : Shell_State; T : Tool) return Rect is
-      X : Natural := S.Toolbar_Area.x + MARGIN;
-   begin
-      for Each in Tool'First .. T loop
-         if Each = T then
-            return (X, S.Toolbar_Area.y + (TOOLBAR_HEIGHT - TOOL_SIZE) / 2, TOOL_SIZE, TOOL_SIZE);
-         end if;
-         X := X + TOOL_SIZE + TOOL_GAP + (if Each in Tool_Save | Tool_Redo | Tool_Palette then TOOL_GROUP_GAP else 0);
-      end loop;
-      return (others => 0);
-   end Tool_Box;
-
    function Tab_Box (S : Shell_State; T : Tab_Index) return Rect is
       Width : constant Natural :=
         (if S.Count = 0 then 0 else Natural'Min (MAXIMUM_TAB_WIDTH, S.Tabs_Area.w / Natural'Max (1, S.Count)));
    begin
       return (S.Tabs_Area.x + (T - 1) * Width, S.Tabs_Area.y, Width, S.Tabs_Area.h);
    end Tab_Box;
-
-   function Option_Box (S : Shell_State; K : Positive) return Rect is
-     (S.Find_Box.x + S.Find_Box.w + MARGIN + (K - 1) * (OPTION_WIDTH + 2), S.Find_Box.y, OPTION_WIDTH, FIELD_HEIGHT);
 
    --  The menu bar's share of a pointer event (CuBit.UI.Menus protocol):
    --  moves always (hot titles), presses and releases on menu controls or
@@ -2367,7 +2400,36 @@ package body Text_Shells is
    procedure Handle_Pointer (S : in out Shell_State; Item : Event) is
       Ok : Boolean;
       Menu_Handled : Boolean;
+      Ptr_Action : constant Controls.Pointer_Action :=
+        (case Item.Action is
+            when Press => Controls.Pointer_Press,
+            when Release => Controls.Pointer_Release,
+            when Move => Controls.Pointer_Move);
    begin
+      S.UI_St.pointer.x := Item.X;
+      S.UI_St.pointer.y := Item.Y;
+      S.UI_St.pointer.enabled := True;
+      if Item.Action = Press then
+         S.UI_St.pointer.down := True;
+      elsif Item.Action = Release then
+         S.UI_St.pointer.down := False;
+      end if;
+
+      if MD.Is_Open (S.Help_Dialog) then
+         declare
+            Ans : MD.Answer;
+         begin
+            MD.Layout (S.Help_Dialog, S.Bounds);
+            MD.Handle_Pointer (S.Help_Dialog, Ptr_Action, Item.X, Item.Y, Ans);
+            if Ans /= MD.No_Answer then
+               MD.Close (S.Help_Dialog);
+               S.Everything := True;
+            else
+               S.Dirty := Union_Rect (S.Dirty, MD.Area (S.Help_Dialog));
+            end if;
+         end;
+         return;
+      end if;
       if Dialogs.Is_Open (S.File_Dialog) then
          Dialog_Pointer (S, Item);
          return;
@@ -2377,6 +2439,23 @@ package body Text_Shells is
          if Menu_Handled then
             return;
          end if;
+      end if;
+      --  Resizable split sash drag via CuBit.UI.Controls retained drag.
+      if S.Split_On and then not S.Palette_On then
+         declare
+            Hit_ID : constant Controls.Control_ID := Controls.Hit (S.Map, Item.X, Item.Y);
+            Changed, Dispatched : Boolean;
+         begin
+            if Hit_ID = SPLIT_ID or else Controls.Is_Active (S.Map, SPLIT_ID) then
+               Controls.Dispatch_Pointer (S.Map, Hit_ID, Ptr_Action, Item.X, Item.Y, Changed, Dispatched);
+               if BR.Pull_Value (S.Map, SPLIT_ID, S.Split_Pos) then
+                  S.Everything := True;
+               end if;
+               if Changed or else Dispatched then
+                  return;
+               end if;
+            end if;
+         end;
       end if;
       case Item.Action is
          when Press =>
@@ -2415,13 +2494,28 @@ package body Text_Shells is
             S.Last_Press_Ms := Item.Time_Ms;
             S.Last_Press_X := Item.X;
             S.Last_Press_Y := Item.Y;
+            if Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, HELP_ID)) then
+               S.Activate_Help_ID := HELP_ID;
+               S.Everything := True;
+               return;
+            end if;
             for T in Tool loop
-               if Point_In_Rect (Item.X, Item.Y, Tool_Box (S, T)) then
-                  S.Hot_Tool := Tool'Pos (T) + 1;
-                  Do_Execute (S, Tool_Command (T), 0, "", Ok);
+               if Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, Tool_ID (T))) then
+                  if Command_Enabled (S, Tool_Command (T)) then
+                     Do_Execute (S, Tool_Command (T), 0, "", Ok);
+                  end if;
                   return;
                end if;
             end loop;
+            if Doc (S) = null then
+               if Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, EMPTY_NEW_ID)) then
+                  Do_Execute (S, New_Document, 0, "", Ok);
+                  return;
+               elsif Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, EMPTY_OPEN_ID)) then
+                  Do_Execute (S, Open, 0, "", Ok);
+                  return;
+               end if;
+            end if;
             for T in 1 .. S.Count loop
                if Point_In_Rect (Item.X, Item.Y, Tab_Box (S, T)) then
                   Show_Tab (S, T);
@@ -2435,18 +2529,41 @@ package body Text_Shells is
                elsif S.Replace_Visible and then Point_In_Rect (Item.X, Item.Y, S.Replace_Box) then
                   S.Focus := Replace_Focus;
                   return;
+               elsif Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, FIND_PREV_ID)) then
+                  Run_Find (S, False);
+                  return;
+               elsif Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, FIND_NEXT_ID)) then
+                  Run_Find (S, True);
+                  return;
+               elsif Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, FIND_CASE_ID)) then
+                  S.Options.Case_Sensitive := not S.Options.Case_Sensitive;
+                  Apply_Search (S);
+                  return;
+               elsif Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, FIND_WORD_ID)) then
+                  S.Options.Whole_Word := not S.Options.Whole_Word;
+                  Apply_Search (S);
+                  return;
+               elsif Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, FIND_REGEX_ID)) then
+                  S.Options.Regular := not S.Options.Regular;
+                  Apply_Search (S);
+                  return;
+               elsif S.Replace_Visible
+                 and then Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, FIND_REPLACE_ONE_ID))
+               then
+                  Do_Execute (S, Replace, 0, "", Ok);
+                  return;
+               elsif S.Replace_Visible
+                 and then Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, FIND_REPLACE_ALL_ID))
+               then
+                  Do_Execute (S, Replace_All, 0, "", Ok);
+                  return;
+               elsif Point_In_Rect (Item.X, Item.Y, B.Bounds (S.Layout, FIND_CLOSE_ID)) then
+                  S.Find_Visible := False;
+                  S.Replace_Visible := False;
+                  S.Focus := Editor_Focus;
+                  S.Everything := True;
+                  return;
                end if;
-               for K in 1 .. 3 loop
-                  if Point_In_Rect (Item.X, Item.Y, Option_Box (S, K)) then
-                     case K is
-                        when 1 => S.Options.Case_Sensitive := not S.Options.Case_Sensitive;
-                        when 2 => S.Options.Whole_Word := not S.Options.Whole_Word;
-                        when others => S.Options.Regular := not S.Options.Regular;
-                     end case;
-                     Apply_Search (S);
-                     return;
-                  end if;
-               end loop;
             end if;
             for K in 1 .. (if S.Split_On then 2 else 1) loop
                if Doc (S) /= null and then Point_In_Rect (Item.X, Item.Y, S.Editor_Areas (K)) then
@@ -2463,16 +2580,7 @@ package body Text_Shells is
                end if;
             end loop;
          when Move =>
-            declare
-               Hot : Natural := 0;
-            begin
-               for T in Tool loop
-                  if Point_In_Rect (Item.X, Item.Y, Tool_Box (S, T)) then
-                     Hot := Tool'Pos (T) + 1;
-                  end if;
-               end loop;
-               S.Hot_Tool := Hot;
-            end;
+            S.Hot_Control := Controls.Hit (S.Map, Item.X, Item.Y);
             if S.Pressed_Editor > 0 then
                Text_Editors.Pointer_Drag (S.Editors (S.Pressed_Editor).all, Item.X, Item.Y);
             end if;
@@ -2518,6 +2626,7 @@ package body Text_Shells is
       begin
          if Item.Kind = Pointer_Event and then Item.Action = Move and then not Menus.Is_Open (St.Menu)
            and then not St.Palette_On and then not Dialogs.Is_Open (St.File_Dialog)
+           and then not MD.Is_Open (St.Help_Dialog)
          then
             Tooltips.Pointer_At (St.Tip, St.Tips, St.Map, Item.X, Item.Y, St.Now / MICROSECONDS_PER_MILLISECOND,
                                  Tip_Damage);
@@ -2534,7 +2643,9 @@ package body Text_Shells is
          when Text_Event => Handle_Text (St, Item.Text (1 .. Item.Text_Length));
          when Pointer_Event => Handle_Pointer (St, Item);
          when Wheel_Event =>
-            if Dialogs.Is_Open (St.File_Dialog) then
+            if MD.Is_Open (St.Help_Dialog) then
+               null;
+            elsif Dialogs.Is_Open (St.File_Dialog) then
                Dialog_Wheel (St, Item);
             elsif St.Palette_On then
                null;
@@ -2727,12 +2838,11 @@ package body Text_Shells is
            else "");
    end Tab_Label;
 
-   function Status_Text (S : Shell_State) return String is
+   function Status_Lead_Text (S : Shell_State) return String is
       D : constant Document_Access := Doc (S);
    begin
       if D = null then
-         return (if S.Message_Length > 0 then S.Message (1 .. S.Message_Length) else "Ctrl+N new   Ctrl+O open   Ctrl+Shift+P commands")
-           & "|";
+         return (if S.Message_Length > 0 then S.Message (1 .. S.Message_Length) else "");
       end if;
       declare
          P : constant Text_Cursors.Selection := Primary (D.all);
@@ -2744,32 +2854,49 @@ package body Text_Shells is
                                         Text_Editors.Settings (Editor (S).all).Tab) + 1
             else Natural (P.Head - Start) + 1);
          Selected : constant Byte_Count := Text_Cursors.Last_Of (P) - Text_Cursors.First_Of (P);
-         Left : constant String :=
+         Pos_Part : constant String :=
            "Ln" & Line_Number'Image (L) & ", Col" & Natural'Image (Column)
-           & (if Selection_Count (D.all) > 1 then "   " & Image (Long_Long_Integer (Selection_Count (D.all))) & " cursors"
-              elsif Selected > 0 then "   " & Image (Long_Long_Integer (Selected)) & " selected" else "")
-           & (if S.Message_Length > 0 then "   " & S.Message (1 .. S.Message_Length) else "");
-         Right : constant String :=
-           (if S.Overlay then "frame" & Unsigned_64'Image (S.Last_Render_Us) & " us, worst"
-                & Unsigned_64'Image (S.Worst_Render_Us) & " us, pump" & Unsigned_64'Image (S.Last_Pump_Us)
-                & " us, rows" & Natural'Image (S.Painted) & ", pieces" & Natural'Image (Pieces_Used (D.all)) & "   "
-            else "")
-           & (if S.Modal then Text_Modal.Mode_Name (S.Modal_State) & "   " else "")
-           & (if Text_Editors.Wrap_On (Editor (S).all) then "Wrap   " else "")
-           & Text_Syntax.Name_Of (Language (D.all)) & "   UTF-8   " & (if Uses_CRLF (D.all) then "CRLF" else "LF")
-           & "   " & (if S.Phase /= Idle then "Saving..." elsif Loading (D.all) then "Opening..."
-                     elsif Modified (D.all) then "Modified" else "Saved");
+           & (if Selection_Count (D.all) > 1 then "  " & Image (Long_Long_Integer (Selection_Count (D.all))) & " cursors"
+              elsif Selected > 0 then "  " & Image (Long_Long_Integer (Selected)) & " selected" else "");
       begin
-         return Left & "|" & Right;
+         if S.Message_Length > 0 then
+            return Pos_Part & "   " & S.Message (1 .. S.Message_Length);
+         else
+            return Pos_Part;
+         end if;
       end;
-   end Status_Text;
+   end Status_Lead_Text;
+
+   function Status_Right_Text (S : Shell_State) return String is
+      D : constant Document_Access := Doc (S);
+   begin
+      if D = null then
+         return "";
+      end if;
+      return
+        (if S.Overlay then "frame" & Unsigned_64'Image (S.Last_Render_Us) & " us, worst"
+             & Unsigned_64'Image (S.Worst_Render_Us) & " us, pump" & Unsigned_64'Image (S.Last_Pump_Us)
+             & " us, rows" & Natural'Image (S.Painted) & ", pieces" & Natural'Image (Pieces_Used (D.all)) & "   "
+         else "")
+        & (if S.Modal then Text_Modal.Mode_Name (S.Modal_State) & "   " else "")
+        & (if Text_Editors.Wrap_On (Editor (S).all) then "Wrap   " else "")
+        & Text_Syntax.Name_Of (Language (D.all)) & "   UTF-8   " & (if Uses_CRLF (D.all) then "CRLF" else "LF")
+        & (if S.Phase /= Idle then "   Saving..."
+           elsif Loading (D.all) then "   Opening..."
+           elsif Modified (D.all) then "   Modified"
+           else "");
+   end Status_Right_Text;
+
+   function Status_Text (S : Shell_State) return String is
+     (Status_Lead_Text (S) & "|" & Status_Right_Text (S));
 
    function Find_Text (S : Shell_State) return String is
      (Field_Text (S.Find_Field) & "|" & Field_Text (S.Replace_Field) & "|" & Boolean'Image (S.Replace_Visible)
       & Boolean'Image (S.Options.Case_Sensitive) & Boolean'Image (S.Options.Whole_Word)
       & Boolean'Image (S.Options.Regular) & Natural'Image (Focus_Kind'Pos (S.Focus)) & Natural'Image (S.Match_Total)
       & Boolean'Image (S.Count_Done) & Boolean'Image (S.Search_Bad)
-      & Natural'Image (CuBit.UI.Editor.Cursor (S.Find_Field)) & Natural'Image (CuBit.UI.Editor.Cursor (S.Replace_Field)));
+      & Natural'Image (CuBit.UI.Editor.Cursor (S.Find_Field)) & Natural'Image (CuBit.UI.Editor.Cursor (S.Replace_Field))
+      & Controls.Control_ID'Image (S.Hot_Control));
 
    function Palette_Text (S : Shell_State) return String is
       H : Unsigned_64 := FNV_OFFSET;
@@ -2783,42 +2910,280 @@ package body Text_Shells is
    end Palette_Text;
 
    procedure Layout (S : in out Shell_State; Bounds : Rect) is
+      D : constant Document_Access := Doc (S);
       Changed_Bounds : constant Boolean := Bounds /= S.Bounds;
-      Find_H : constant Natural := (if S.Find_Visible then FIND_HEIGHT else 0);
-      Top : constant Natural := Bounds.y + MENU_BAR_HEIGHT + TOOLBAR_HEIGHT + TAB_HEIGHT;
-      Bottom : constant Natural := Natural'Max (Top, Integer (Bounds.y + Bounds.h) - STATUS_HEIGHT - Find_H);
-      Middle : constant Rect := (Bounds.x, Top, Bounds.w, Bottom - Top);
+      Old_Menu : constant Rect := S.Menu_Area;
+      Old_Toolbar : constant Rect := S.Toolbar_Area;
+      Old_Tabs : constant Rect := S.Tabs_Area;
+      Old_Find : constant Rect := S.Find_Area;
+      Old_Status : constant Rect := S.Status_Area;
+      Old_Ed_1 : constant Rect := S.Editor_Areas (1);
+      Old_Ed_2 : constant Rect := S.Editor_Areas (2);
+      Has_Doc : constant Boolean := D /= null;
+      Wrap_On : constant Boolean := Has_Doc and then Text_Editors.Wrap_On (Editor (S).all);
+      Minimap_On : constant Boolean := Has_Doc and then Text_Editors.Minimap_On (S.Editors (1).all);
+      Can_Do_Undo : constant Boolean := Has_Doc and then Can_Undo (D.all);
+      Can_Do_Redo : constant Boolean := Has_Doc and then Can_Redo (D.all);
+      Is_Modified : constant Boolean := Has_Doc and then Modified (D.all);
+      Is_Loading : constant Boolean := Has_Doc and then Loading (D.all);
+      Is_Saving : constant Boolean := S.Phase /= Idle;
+      Find_Pattern : constant String := Field_Text (S.Find_Field);
+      Ignored_Split : Boolean;
    begin
       if Changed_Bounds then
          S.Everything := True;
+         if Bounds.w > SPLIT_DIVIDER_WIDTH then
+            S.Split_Pos := (Bounds.w - SPLIT_DIVIDER_WIDTH) / 2;
+         end if;
+      end if;
+      Ignored_Split := BR.Pull_Value (S.Map, SPLIT_ID, S.Split_Pos);
+      if S.Split_Pos = 0 and then Bounds.w > SPLIT_DIVIDER_WIDTH then
+         S.Split_Pos := (Bounds.w - SPLIT_DIVIDER_WIDTH) / 2;
       end if;
       S.Bounds := Bounds;
-      S.Menu_Area := (Bounds.x, Bounds.y, Bounds.w, MENU_BAR_HEIGHT);
-      S.Toolbar_Area := (Bounds.x, Bounds.y + MENU_BAR_HEIGHT, Bounds.w, TOOLBAR_HEIGHT);
-      S.Tabs_Area := (Bounds.x, S.Toolbar_Area.y + TOOLBAR_HEIGHT, Bounds.w, TAB_HEIGHT);
-      S.Find_Area := (Bounds.x, Bottom, Bounds.w, Find_H);
-      S.Status_Area := (Bounds.x, Natural'Max (Bounds.y, Integer (Bounds.y + Bounds.h) - STATUS_HEIGHT), Bounds.w,
-                        STATUS_HEIGHT);
-      S.Find_Box := (Bounds.x + MARGIN + 60, Bottom + (FIND_HEIGHT - FIELD_HEIGHT) / 2, FIELD_WIDTH, FIELD_HEIGHT);
-      S.Replace_Box := (S.Find_Box.x + FIELD_WIDTH + 3 * (OPTION_WIDTH + 2) + 3 * MARGIN + 70, S.Find_Box.y,
-                        FIELD_WIDTH, FIELD_HEIGHT);
-      if S.Split_On then
-         declare
-            Half : constant Natural := (if Middle.w > SPLIT_GAP then (Middle.w - SPLIT_GAP) / 2 else 0);
-            Body_H : constant Natural := Natural'Max (0, Middle.h - PANE_HEADER_HEIGHT);
-         begin
-            S.Header_Areas (1) := (Middle.x, Middle.y, Half, PANE_HEADER_HEIGHT);
-            S.Header_Areas (2) := (Middle.x + Half + SPLIT_GAP, Middle.y, Natural'Max (0, Middle.w - Half - SPLIT_GAP),
-                                   PANE_HEADER_HEIGHT);
-            S.Editor_Areas (1) := (Middle.x, Middle.y + PANE_HEADER_HEIGHT, Half, Body_H);
-            S.Editor_Areas (2) := (Middle.x + Half + SPLIT_GAP, Middle.y + PANE_HEADER_HEIGHT,
-                                   Natural'Max (0, Middle.w - Half - SPLIT_GAP), Body_H);
-         end;
+
+      B.Clear (S.Layout);
+      if Bounds.w > 0 and then Bounds.h > 0 then
+         B.Begin_App_Shell (S.Layout, Margin => 0, Spacing => 0);
+            --  1. Menu bar slot (drawn by CuBit.UI.Menus).
+            B.Add_Block
+              (S.Layout, MENU_BAR_SLOT_ID,
+               B.Expand_Hint (Minimum => 120),
+               B.Fixed_Hint (MENU_BAR_HEIGHT));
+
+            --  2. Responsive Machined Alloy toolbar with CuBit Isometric icons & Flow_Row wrapping.
+            B.Begin_Toolbar
+              (S.Layout, Id => TOOLBAR_SLOT_ID,
+               Spacing => M.Space_S, Pad_X => M.Space_S, Pad_Y => M.Space_S);
+               B.Begin_Flow_Row
+                 (S.Layout, Spacing => M.Space_S, Row_Spacing => M.Space_XS,
+                  Align => B.Align_Center, Width_Growth => B.Fill);
+                  BR.Add_Icon_Button
+                    (S.Layout, "New", Tool_ID (Tool_New),
+                     Icon_Slot => Text_Icons.Toolbar_Slot (Text_Icons.Icon_New), Icon_Size => 16,
+                     Accessible_Name => "New");
+                  BR.Add_Icon_Button
+                    (S.Layout, "Open", Tool_ID (Tool_Open),
+                     Icon_Slot => Text_Icons.Toolbar_Slot (Text_Icons.Icon_Open), Icon_Size => 16,
+                     Accessible_Name => "Open");
+                  BR.Add_Icon_Button
+                    (S.Layout, "Save", Tool_ID (Tool_Save),
+                     Icon_Slot => Text_Icons.Toolbar_Slot (Text_Icons.Icon_Save), Icon_Size => 16,
+                     Enabled => Has_Doc and then not Is_Loading and then not Is_Saving,
+                     Accessible_Name => "Save");
+                  BR.Add_Icon_Button
+                    (S.Layout, "Undo", Tool_ID (Tool_Undo),
+                     Icon_Slot => Text_Icons.Toolbar_Slot (Text_Icons.Icon_Undo), Icon_Size => 16,
+                     Enabled => Can_Do_Undo,
+                     Accessible_Name => "Undo");
+                  BR.Add_Icon_Button
+                    (S.Layout, "Redo", Tool_ID (Tool_Redo),
+                     Icon_Slot => Text_Icons.Toolbar_Slot (Text_Icons.Icon_Redo), Icon_Size => 16,
+                     Enabled => Can_Do_Redo,
+                     Accessible_Name => "Redo");
+                  BR.Add_Icon_Button
+                    (S.Layout, "Find", Tool_ID (Tool_Find),
+                     Icon_Slot => Text_Icons.Toolbar_Slot (Text_Icons.Icon_Find), Icon_Size => 16,
+                     Enabled => Has_Doc,
+                     Selected => S.Find_Visible,
+                     Accessible_Name => "Find");
+                  BR.Add_Icon_Button
+                    (S.Layout, "Commands", Tool_ID (Tool_Palette),
+                     Icon_Slot => Text_Icons.Toolbar_Slot (Text_Icons.Icon_Commands), Icon_Size => 16,
+                     Accessible_Name => "Commands");
+                  B.Add_Checkbox (S.Layout, "Split", S.Split_On, Tool_ID (Tool_Split), Enabled => Has_Doc);
+                  B.Add_Checkbox (S.Layout, "Wrap", Wrap_On, Tool_ID (Tool_Wrap), Enabled => Has_Doc);
+                  B.Add_Checkbox (S.Layout, "Minimap", Minimap_On, Tool_ID (Tool_Minimap), Enabled => Has_Doc);
+                  --  Exception-only badges (HIG: never put badges on healthy/saved state).
+                  if Is_Saving then
+                     B.Add_Badge (S.Layout, "Saving", B.Badge_Neutral);
+                  elsif Is_Loading then
+                     B.Add_Badge (S.Layout, "Opening", B.Badge_Neutral);
+                  elsif Is_Modified then
+                     B.Add_Badge (S.Layout, "Modified", B.Badge_Danger);
+                  end if;
+                  if S.Modal then
+                     B.Add_Badge (S.Layout, "Modal: " & Text_Modal.Mode_Name (S.Modal_State), B.Badge_Neutral);
+                  end if;
+                  B.Add_Context_Help
+                    (S.Layout, HELP_ID,
+                     Title => "CuBit Text",
+                     Text  => "Quick editor guide and keyboard shortcuts." & ASCII.LF
+                              & "Ctrl+P opens Go to Anything (files, :line, @symbol). "
+                              & "Ctrl+Shift+P opens the Command Palette. "
+                              & "Ctrl+F finds text, Ctrl+H opens Replace, Alt+Shift+Up/Down adds "
+                              & "multiple cursors, and F9 toggles modal editing.");
+               B.End_Box (S.Layout);
+            B.End_Box (S.Layout);
+
+            --  3. Document tab strip (when documents are open).
+            if S.Count > 0 then
+               B.Add_Block
+                 (S.Layout, TABS_SLOT_ID,
+                  B.Expand_Hint (Minimum => 120),
+                  B.Fixed_Hint (TAB_HEIGHT));
+            end if;
+
+            --  4. Document editor canvas, resizable split view, or calm CuBit Isometric empty state.
+            if not Has_Doc then
+               B.Begin_Panel
+                 (S.Layout, Sunken => False, Padding => M.Space_XL, Spacing => M.Space_M,
+                  Width_Growth => B.Fill, Height_Growth => B.Fill);
+                  B.Add_Glue (S.Layout);
+                  B.Begin_Column
+                    (S.Layout, Spacing => M.Space_S, Align => B.Align_Center,
+                     Width_Growth => B.Fill);
+                     B.Add_Icon (S.Layout, Text_Icons.SLOT_HERO_TEXT, Edge => 48);
+                     B.Add_Label (S.Layout, "No Document Open", B.Heading_Text);
+                     B.Add_Label
+                       (S.Layout,
+                        "Create a new document or open a file.",
+                        B.Muted_Text);
+                     B.Begin_Flow_Row
+                       (S.Layout, Spacing => M.Space_S, Row_Spacing => M.Space_XS,
+                        Align => B.Align_Center, Width_Growth => B.Shrink_Wrap);
+                        BR.Add_Icon_Button
+                          (S.Layout, "New Document", EMPTY_NEW_ID,
+                           Icon_Slot => Text_Icons.Toolbar_Slot (Text_Icons.Icon_New), Icon_Size => 16,
+                           Tone => B.Button_Accent,
+                           Shortcut => UI_Keys."+" (UI_Keys.Ctrl, UI_Keys.N));
+                        BR.Add_Icon_Button
+                          (S.Layout, "Open File", EMPTY_OPEN_ID,
+                           Icon_Slot => Text_Icons.Toolbar_Slot (Text_Icons.Icon_Open), Icon_Size => 16,
+                           Shortcut => UI_Keys."+" (UI_Keys.Ctrl, UI_Keys.O));
+                     B.End_Box (S.Layout);
+                  B.End_Box (S.Layout);
+                  B.Add_Glue (S.Layout);
+               B.End_Box (S.Layout);
+            elsif S.Split_On then
+               declare
+                  Min_Pane : constant B.Extent :=
+                    (if Bounds.w >= 400 then 160 else Natural'Max (80, (Bounds.w - SPLIT_DIVIDER_WIDTH) / 3));
+                  Clamped_Pos : constant Natural :=
+                    Natural'Max
+                      (Min_Pane,
+                       Natural'Min
+                         (S.Split_Pos,
+                          Natural'Max (Min_Pane, Bounds.w - Min_Pane - SPLIT_DIVIDER_WIDTH)));
+               begin
+                  B.Begin_Split
+                    (S.Layout, SPLIT_ID,
+                     Position => Clamped_Pos,
+                     Vertical => True,
+                     Min_First => Min_Pane,
+                     Min_Second => Min_Pane,
+                     Divider_Size => SPLIT_DIVIDER_WIDTH);
+                     B.Begin_Column (S.Layout, Spacing => 0, Width_Growth => B.Fill, Height_Growth => B.Fill);
+                        B.Add_Block
+                          (S.Layout, PANE_HEADER_1_ID,
+                           B.Expand_Hint (Minimum => 80), B.Fixed_Hint (PANE_HEADER_HEIGHT));
+                        B.Add_Block
+                          (S.Layout, EDITOR_1_ID,
+                           B.Expand_Hint (Minimum => 80), B.Expand_Hint (Minimum => 48), Scrolls => True);
+                     B.End_Box (S.Layout);
+                     B.Begin_Column (S.Layout, Spacing => 0, Width_Growth => B.Fill, Height_Growth => B.Fill);
+                        B.Add_Block
+                          (S.Layout, PANE_HEADER_2_ID,
+                           B.Expand_Hint (Minimum => 80), B.Fixed_Hint (PANE_HEADER_HEIGHT));
+                        B.Add_Block
+                          (S.Layout, EDITOR_2_ID,
+                           B.Expand_Hint (Minimum => 80), B.Expand_Hint (Minimum => 48), Scrolls => True);
+                     B.End_Box (S.Layout);
+                  B.End_Box (S.Layout);
+               end;
+            else
+               B.Add_Block
+                 (S.Layout, EDITOR_1_ID,
+                  B.Expand_Hint (Minimum => 120),
+                  B.Expand_Hint (Minimum => 48),
+                  Scrolls => True);
+            end if;
+
+            --  5. Responsive Find / Replace bar (wraps cleanly via Begin_Flow_Row on narrow windows).
+            if S.Find_Visible then
+               B.Begin_Panel
+                 (S.Layout, Id => FIND_BAR_SLOT_ID, Sunken => False,
+                  Padding => M.Space_S, Spacing => M.Space_XS);
+                  B.Begin_Flow_Row
+                    (S.Layout, Spacing => M.Space_S, Row_Spacing => M.Space_XS,
+                     Align => B.Align_Center, Width_Growth => B.Fill);
+                     B.Add_Label (S.Layout, "Find", B.Body_Text);
+                     B.Add_Block
+                       (S.Layout, FIND_FIELD_ID,
+                        B.Fixed_Hint (FIND_FIELD_WIDTH),
+                        B.Fixed_Hint (FIELD_HEIGHT));
+                     B.Add_Button (S.Layout, "Prev", FIND_PREV_ID);
+                     B.Add_Button (S.Layout, "Next", FIND_NEXT_ID);
+                     B.Add_Checkbox (S.Layout, "Case", S.Options.Case_Sensitive, FIND_CASE_ID);
+                     B.Add_Checkbox (S.Layout, "Whole word", S.Options.Whole_Word, FIND_WORD_ID);
+                     B.Add_Checkbox (S.Layout, "Regex", S.Options.Regular, FIND_REGEX_ID);
+                     if S.Replace_Visible then
+                        B.Add_Gap (S.Layout, M.Space_M);
+                        B.Add_Label (S.Layout, "Replace", B.Body_Text);
+                        B.Add_Block
+                          (S.Layout, REPLACE_FIELD_ID,
+                           B.Fixed_Hint (FIND_FIELD_WIDTH),
+                           B.Fixed_Hint (FIELD_HEIGHT));
+                        B.Add_Button (S.Layout, "Replace", FIND_REPLACE_ONE_ID);
+                        B.Add_Button (S.Layout, "All", FIND_REPLACE_ALL_ID);
+                     end if;
+                     if S.Search_Bad then
+                        B.Add_Badge (S.Layout, "Invalid Pattern", B.Badge_Danger);
+                     elsif Find_Pattern'Length > 0 and then S.Count_Done and then S.Match_Total = 0 then
+                        B.Add_Badge (S.Layout, "No Matches", B.Badge_Danger);
+                     elsif Find_Pattern'Length > 0 then
+                        declare
+                           Msg : constant String :=
+                             Image (Long_Long_Integer (S.Match_Total))
+                             & (if S.Match_Total = 1 then " match" else " matches")
+                             & (if S.Count_Done then "" else "...");
+                        begin
+                           B.Add_Label (S.Layout, Msg, B.Muted_Text);
+                        end;
+                     end if;
+                     B.Add_Button (S.Layout, "Close", FIND_CLOSE_ID, Tone => B.Button_Quiet);
+                  B.End_Box (S.Layout);
+               B.End_Box (S.Layout);
+            end if;
+
+            --  6. Quiet status bar with raised shortcut keycaps.
+            B.Add_Status_Bar (S.Layout, STATUS_SLOT_ID);
+         B.End_Box (S.Layout);
+
+         B.Arrange (S.Layout, Bounds);
+      end if;
+
+      S.Menu_Area := B.Bounds (S.Layout, MENU_BAR_SLOT_ID);
+      S.Toolbar_Area := B.Bounds (S.Layout, TOOLBAR_SLOT_ID);
+      S.Tabs_Area := (if S.Count > 0 then B.Bounds (S.Layout, TABS_SLOT_ID) else (others => 0));
+      S.Find_Area := (if S.Find_Visible then B.Bounds (S.Layout, FIND_BAR_SLOT_ID) else (others => 0));
+      S.Status_Area := B.Bounds (S.Layout, STATUS_SLOT_ID);
+      S.Find_Box := (if S.Find_Visible then B.Bounds (S.Layout, FIND_FIELD_ID) else (others => 0));
+      S.Replace_Box :=
+        (if S.Find_Visible and then S.Replace_Visible then B.Bounds (S.Layout, REPLACE_FIELD_ID) else (others => 0));
+      if Has_Doc then
+         S.Editor_Areas (1) := B.Bounds (S.Layout, EDITOR_1_ID);
+         if S.Split_On then
+            S.Editor_Areas (2) := B.Bounds (S.Layout, EDITOR_2_ID);
+            S.Header_Areas (1) := B.Bounds (S.Layout, PANE_HEADER_1_ID);
+            S.Header_Areas (2) := B.Bounds (S.Layout, PANE_HEADER_2_ID);
+         else
+            S.Editor_Areas (2) := (others => 0);
+            S.Header_Areas := [others => (others => 0)];
+         end if;
       else
-         S.Editor_Areas (1) := Middle;
-         S.Editor_Areas (2) := (others => 0);
+         S.Editor_Areas := [others => (others => 0)];
          S.Header_Areas := [others => (others => 0)];
       end if;
+
+      if S.Menu_Area /= Old_Menu or else S.Toolbar_Area /= Old_Toolbar
+        or else S.Tabs_Area /= Old_Tabs or else S.Find_Area /= Old_Find
+        or else S.Status_Area /= Old_Status or else S.Editor_Areas (1) /= Old_Ed_1
+        or else S.Editor_Areas (2) /= Old_Ed_2
+      then
+         S.Everything := True;
+      end if;
+
       S.Palette_Area :=
         (Bounds.x + (if Bounds.w > PALETTE_WIDTH then (Bounds.w - PALETTE_WIDTH) / 2 else 0),
          S.Toolbar_Area.y + PALETTE_TOP,
@@ -2852,7 +3217,8 @@ package body Text_Shells is
                Text_Editors.Set_Show_Matches (St.Editors (K).all, St.Find_Visible);
                Text_Editors.Prepare (St.Editors (K).all, St.Colors, St.Focus = Editor_Focus and then K = St.Active
                                                                     and then not St.Palette_On
-                                                                    and then not Dialogs.Is_Open (St.File_Dialog),
+                                                                    and then not Dialogs.Is_Open (St.File_Dialog)
+                                                                    and then not MD.Is_Open (St.Help_Dialog),
                                      Damage);
                Result := Union_Rect (Result, Damage);
             end;
@@ -2860,12 +3226,19 @@ package body Text_Shells is
       end if;
       St.Menu_Model := Build_Menus (St);
       St.Menu_Hash := Mix (FNV_OFFSET, Menu_Text (St));
-      St.Toolbar_Hash := Mix (FNV_OFFSET, Natural'Image (St.Hot_Tool) & Boolean'Image (St.Split_On)
+      St.Toolbar_Hash := Mix (FNV_OFFSET, Controls.Control_ID'Image (St.Hot_Control)
+                                          & Boolean'Image (St.Split_On)
                                           & Boolean'Image (Doc (St) /= null and then Can_Undo (Doc (St).all))
                                           & Boolean'Image (Doc (St) /= null and then Can_Redo (Doc (St).all))
+                                          & Boolean'Image (Doc (St) /= null and then Modified (Doc (St).all))
+                                          & Boolean'Image (Doc (St) /= null and then Loading (Doc (St).all))
+                                          & Boolean'Image (St.Phase /= Idle)
+                                          & Boolean'Image (St.Modal)
+                                          & (if St.Modal then Text_Modal.Mode_Name (St.Modal_State) else "")
                                           & Boolean'Image (St.Find_Visible)
                                           & Boolean'Image (Text_Editors.Wrap_On (Editor (St).all))
-                                          & Boolean'Image (Text_Editors.Minimap_On (St.Editors (1).all)));
+                                          & Boolean'Image (Text_Editors.Minimap_On (St.Editors (1).all))
+                                          & Boolean'Image (MD.Is_Open (St.Help_Dialog)));
       declare
          Tabs : Unsigned_64 := Mix (FNV_OFFSET, Natural'Image (St.Current) & Natural'Image (St.Active)
                                                & Boolean'Image (St.Split_On) & Natural'Image (Focus_Kind'Pos (St.Focus)));
@@ -2927,49 +3300,17 @@ package body Text_Shells is
                end if;
             end;
          end if;
+         if MD.Is_Open (St.Help_Dialog) then
+            MD.Layout (St.Help_Dialog, St.Bounds);
+            if Intersects (Result, MD.Area (St.Help_Dialog)) then
+               Result := Union_Rect (Result, MD.Area (St.Help_Dialog));
+            end if;
+         end if;
       end if;
       St.Dirty := (others => 0);
       St.Prepared := True;
       Area := Result;
    end Take_Damage;
-
-   procedure Draw_Toolbar (S : Shell_State; C : Canvas) is
-      Colors : constant Theme := Current_Theme;
-      D : constant Document_Access := Doc (S);
-   begin
-      CuBit.UI.Widgets.Toolbar (C, S.Toolbar_Area, Colors);
-      for T in Tool loop
-         declare
-            Box : constant Rect := Tool_Box (S, T);
-            Enabled : constant Boolean :=
-              (case T is
-                  when Tool_New | Tool_Open | Tool_Palette => True,
-                  when Tool_Undo => D /= null and then Can_Undo (D.all),
-                  when Tool_Redo => D /= null and then Can_Redo (D.all),
-                  when others => D /= null);
-         begin
-            CuBit.UI.Icons.Draw_Tool_Button
-              (C, Box, Colors, Tool_Icon (T), Enabled, Hot => S.Hot_Tool = Tool'Pos (T) + 1, Pressed => False,
-               Checked => (T = Tool_Split and then S.Split_On) or else (T = Tool_Find and then S.Find_Visible)
-                          or else (T = Tool_Wrap and then Text_Editors.Wrap_On (Editor (S).all))
-                          or else (T = Tool_Minimap and then Text_Editors.Minimap_On (S.Editors (1).all)));
-            if T in Tool_Save | Tool_Redo | Tool_Palette then
-               CuBit.UI.Widgets.Toolbar_Separator
-                 (C, (Box.x + TOOL_SIZE + TOOL_GAP, S.Toolbar_Area.y + 4, TOOL_GROUP_GAP, TOOLBAR_HEIGHT - 8), Colors);
-            end if;
-         end;
-      end loop;
-      --  The app's name, right-aligned, quiet.
-      declare
-         Title : constant String := "CuBit Text";
-         Width : constant Natural := UI_Text_Width (Title);
-      begin
-         if S.Toolbar_Area.w > Width + 2 * MARGIN + 400 then
-            Draw_UI_Text_Transparent (C, S.Toolbar_Area.x + S.Toolbar_Area.w - Width - 3 * MARGIN,
-                                      S.Toolbar_Area.y + (TOOLBAR_HEIGHT - UI_Text_Height) / 2, Title, Colors.muted);
-         end if;
-      end;
-   end Draw_Toolbar;
 
    procedure Draw_Tabs (S : Shell_State; C : Canvas) is
       Colors : constant Theme := Current_Theme;
@@ -2981,78 +3322,54 @@ package body Text_Shells is
       end loop;
    end Draw_Tabs;
 
-   procedure Draw_Find (S : Shell_State; C : Canvas) is
+   procedure Draw_Find_Fields (S : in out Shell_State; C : Canvas; Bounds : Rect) is
       Colors : constant Theme := Current_Theme;
       FC : constant Canvas := With_Clip (C, S.Find_Area);
-      Dark : constant Boolean := CuBit.UI.Is_Dark_Theme (Colors);
-      Top_C : constant Color := CuBit.UI.Blend (Colors.highlight, Colors.panel, (if Dark then 20 else 105));
-      Bot_C : constant Color := CuBit.UI.Blend (Colors.shadow, Colors.panel, (if Dark then 24 else 18));
-      Text_Y : constant Natural := S.Find_Area.y + (FIND_HEIGHT - UI_Text_Height) / 2;
-      Cap_Y  : constant Natural :=
-        S.Find_Area.y + (if FIND_HEIGHT > CuBit.UI.Keycaps.Height then (FIND_HEIGHT - CuBit.UI.Keycaps.Height) / 2 else 0);
-      procedure Field (F : CuBit.UI.Editor.Edit_State; Box : Rect; Focused : Boolean) is
-      begin
-         Draw_Text_Edit_Field (FC, Box, Colors, CuBit.UI.Editor.Content (F), CuBit.UI.Editor.Cursor (F) - 1,
-                               CuBit.UI.Editor.Selection_First (F) - 1, CuBit.UI.Editor.Selection_Last (F) - 1,
-                               Focused, False);
-      end Field;
-      function Option_Label (K : Positive) return String is
-        (case K is when 1 => "Aa", when 2 => "W", when others => ".*");
-      States : constant array (1 .. 3) of Boolean :=
-        [S.Options.Case_Sensitive, S.Options.Whole_Word, S.Options.Regular];
    begin
-      Fill_Vertical_Gradient (FC, S.Find_Area, Top_C, Bot_C);
-      Fill_Rect (FC, (S.Find_Area.x, S.Find_Area.y, S.Find_Area.w, 1), Colors.edge);
-      Draw_UI_Text_Transparent (FC, S.Find_Area.x + MARGIN + 6, Text_Y, "Find", Colors.text);
-      Field (S.Find_Field, S.Find_Box, S.Focus = Find_Focus);
-      for K in 1 .. 3 loop
-         Draw_Button (FC, Option_Box (S, K), Colors, (if States (K) then Button_Active else Button_Normal), Option_Label (K));
-      end loop;
-      declare
-         X : Natural := Option_Box (S, 3).x + OPTION_WIDTH + 3 * MARGIN;
-         Right_End : constant Natural := S.Find_Area.x + S.Find_Area.w - MARGIN;
-      begin
-         if S.Replace_Visible then
-            Draw_UI_Text_Transparent (FC, X, Text_Y, "Replace", Colors.text);
-            Field (S.Replace_Field, S.Replace_Box, S.Focus = Replace_Focus);
-            X := S.Replace_Box.x + S.Replace_Box.w + 2 * MARGIN;
+      if not Is_Empty (S.Find_Box) then
+         Controls.Add (S.Map, FIND_FIELD_ID, S.Find_Box, Bounds, Pointer_Text);
+         Controls.Record_Semantic (S.Map, FIND_FIELD_ID, A11y.Role_Text_Field, S.Find_Box, "Find");
+         Draw_Text_Edit_Field
+           (FC, S.Find_Box, Colors, CuBit.UI.Editor.Content (S.Find_Field),
+            CuBit.UI.Editor.Cursor (S.Find_Field) - 1,
+            CuBit.UI.Editor.Selection_First (S.Find_Field) - 1,
+            CuBit.UI.Editor.Selection_Last (S.Find_Field) - 1,
+            focused => S.Focus = Find_Focus, hot => False, placeholder => "Find...");
+      end if;
+      if S.Replace_Visible and then not Is_Empty (S.Replace_Box) then
+         Controls.Add (S.Map, REPLACE_FIELD_ID, S.Replace_Box, Bounds, Pointer_Text);
+         Controls.Record_Semantic (S.Map, REPLACE_FIELD_ID, A11y.Role_Text_Field, S.Replace_Box, "Replace");
+         Draw_Text_Edit_Field
+           (FC, S.Replace_Box, Colors, CuBit.UI.Editor.Content (S.Replace_Field),
+            CuBit.UI.Editor.Cursor (S.Replace_Field) - 1,
+            CuBit.UI.Editor.Selection_First (S.Replace_Field) - 1,
+            CuBit.UI.Editor.Selection_Last (S.Replace_Field) - 1,
+            focused => S.Focus = Replace_Focus, hot => False, placeholder => "Replace...");
+      end if;
+   end Draw_Find_Fields;
+
+   procedure Draw_Status (S : Shell_State; C : Canvas) is
+      Colors : constant Theme := Current_Theme;
+      Hints : SL.Line;
+      D : constant Document_Access := Doc (S);
+      Lead : constant String := Status_Lead_Text (S);
+      Right : constant String := Status_Right_Text (S);
+   begin
+      SL.Clear (Hints);
+      if S.Message_Length = 0 then
+         if D /= null then
+            SL.Add_Hint (Hints, UI_Keys."+" (UI_Keys.Ctrl, UI_Keys.S), "Save");
+            SL.Add_Hint (Hints, UI_Keys."+" (UI_Keys.Ctrl, UI_Keys.F), "Find");
+            SL.Add_Hint (Hints, UI_Keys."+" (UI_Keys.Ctrl, UI_Keys.P), "Go to");
+            SL.Add_Hint (Hints, UI_Keys."+" (UI_Keys."+" (UI_Keys.Ctrl, UI_Keys.Shift), UI_Keys.P), "Commands");
+         else
+            SL.Add_Hint (Hints, UI_Keys."+" (UI_Keys.Ctrl, UI_Keys.N), "New");
+            SL.Add_Hint (Hints, UI_Keys."+" (UI_Keys.Ctrl, UI_Keys.O), "Open");
+            SL.Add_Hint (Hints, UI_Keys."+" (UI_Keys."+" (UI_Keys.Ctrl, UI_Keys.Shift), UI_Keys.P), "Commands");
          end if;
-         if X < Right_End then
-            if S.Search_Bad or else Field_Text (S.Find_Field)'Length > 0 then
-               declare
-                  Msg : constant String :=
-                    (if S.Search_Bad then "not a valid pattern"
-                     else Natural'Image (S.Match_Total) & (if S.Match_Total = 1 then " match" else " matches")
-                          & (if S.Count_Done then "" else "..."));
-               begin
-                  Draw_UI_Text_Transparent
-                    (FC, X, Text_Y, Fit_UI_Text (Msg, Right_End - X),
-                     (if S.Search_Bad then Colors.danger else Colors.muted));
-               end;
-            else
-               --  Raised keycaps for Find navigation (next / previous / all).
-               declare
-                  Pen : Natural := X;
-                  procedure Draw_Pair (Chord : UI_Keys.Chord; Desc : String) is
-                     CW : constant Natural := CuBit.UI.Keycaps.Width (Chord);
-                     DW : constant Natural := UI_Text_Width (Desc);
-                  begin
-                     if Pen + CW + 4 + DW <= Right_End then
-                        CuBit.UI.Keycaps.Draw (FC, Pen, Cap_Y, Chord, Colors);
-                        Pen := Pen + CW + 4;
-                        Draw_UI_Text_Transparent (FC, Pen, Text_Y, Desc, Colors.muted);
-                        Pen := Pen + DW + 12;
-                     end if;
-                  end Draw_Pair;
-               begin
-                  Draw_Pair (UI_Keys."+" (UI_Keys.Enter), "next");
-                  Draw_Pair (UI_Keys."+" (UI_Keys.Shift, UI_Keys.Enter), "prev");
-                  Draw_Pair (UI_Keys."+" (UI_Keys.Alt, UI_Keys.Enter), "all");
-               end;
-            end if;
-         end if;
-      end;
-   end Draw_Find;
+      end if;
+      SL.Draw (C, S.Status_Area, Colors, Lead, Hints, Right);
+   end Draw_Status;
 
    procedure Draw_Palette (S : Shell_State; C : Canvas) is
       Colors : constant Theme := Current_Theme;
@@ -3193,6 +3510,8 @@ package body Text_Shells is
       St : Shell_State renames S.State.all;
       Clip : Rect;
       Colors : constant Theme := Current_Theme;
+      Modal_Open : constant Boolean :=
+        MD.Is_Open (St.Help_Dialog) or else Dialogs.Is_Open (St.File_Dialog) or else St.Palette_On;
    begin
       if Bounds /= St.Bounds or else not St.Prepared then
          St.Bounds := Bounds;
@@ -3207,42 +3526,63 @@ package body Text_Shells is
          Text_Editors.Invalidate (St.Editors (1).all);
          Text_Editors.Invalidate (St.Editors (2).all);
       end if;
-      --  The frame's controls (whatever the clip paints): toolbar buttons
-      --  with their tooltips, then the menu bar's (Draw, below).
+
       Controls.Clear (St.Map);
+      if St.A11y_Sink /= null then
+         A11y.Reset (St.A11y_Sink.all);
+         Controls.Attach_Accessibility (St.Map, St.A11y_Sink);
+      end if;
       Tooltips.Clear (St.Tips);
+
+      --  1. Render the CuBit.UI.Boxes layout tree (Toolbar, Flow_Row, Split sash,
+      --     Empty State, Find/Replace panel, Context Help bubble).
+      --     Keep paint clipping in C.clip while setting inputClip to Bounds so
+      --     partial-damage repaints still register full control hit boxes.
+      declare
+         Whole : Canvas := C;
+         Extras : constant BR.Render_Extras :=
+           (Icons            => Text_Icons.Lookup'Access,
+            Badges           => null,
+            Tips             => St.Tips'Unchecked_Access,
+            Dialog           => St.Help_Dialog'Unchecked_Access,
+            Help_Art         => St.Help_Art'Unchecked_Access,
+            Full_Bounds      => Bounds,
+            Activate_Help_ID => St.Activate_Help_ID);
+         Idle_St : CuBit.UI.State.UI_State;
+         Draw_UI : CuBit.UI.State.UI_State := (if Modal_Open then Idle_St else St.UI_St);
+      begin
+         Whole.inputClipEnabled := True;
+         Whole.inputClip := Bounds;
+         if Doc (St) /= null or else Modal_Open then
+            Draw_UI.keyboardItem := CuBit.UI.State.Widget_ID (EDITOR_1_ID);
+         else
+            Draw_UI.keyboardItem := CuBit.UI.State.Widget_ID (EMPTY_NEW_ID);
+         end if;
+         BR.Draw (Whole, Draw_UI, St.Map, St.Layout, Colors, Bounds, Retained_Input => True, Extras => Extras);
+         St.Activate_Help_ID := Controls.NO_CONTROL;
+      end;
+
+      --  Register toolbar tooltips (matching command captions and shortcuts).
       for T in Tool loop
          declare
-            Box : constant Rect := Tool_Box (St, T);
             Full : constant String := Caption (Tool_Command (T));
-            --  "Open..." asks for more in a menu; a tooltip just names it.
             Name : constant String :=
-              (if Full'Length > 3 and then Full (Full'Last - 2 .. Full'Last) = "..." then Full (Full'First .. Full'Last - 3)
+              (if Full'Length > 3 and then Full (Full'Last - 2 .. Full'Last) = "..."
+               then Full (Full'First .. Full'Last - 3)
                else Full);
          begin
-            Controls.Add_Button (St.Map, Tool_ID (T), Box, Box);
             Tooltips.Set (St.Tips, Tool_ID (T), Name, To_Keys (Binding (Tool_Command (T))));
          end;
       end loop;
-      if Intersects (Clip, St.Toolbar_Area) then
-         Draw_Toolbar (St, C);
-      end if;
-      if Intersects (Clip, St.Tabs_Area) then
+
+      --  2. Document tabs strip.
+      if St.Count > 0 and then Intersects (Clip, St.Tabs_Area) then
          Draw_Tabs (St, C);
       end if;
+
+      --  3. Document editor canvas(es) and split pane headers.
       St.Painted := 0;
-      if Doc (St) = null then
-         declare
-            Area : constant Rect := St.Editor_Areas (1);
-            Hint : constant String := "No document.  Ctrl+N: new   Ctrl+O: open   Ctrl+P: go to anything   Ctrl+Shift+P: every command";
-         begin
-            if Intersects (Clip, Area) then
-               Fill_Rect (C, Area, Colors.face);
-               Draw_UI_Text_Transparent (C, Area.x + (if Area.w > UI_Text_Width (Hint) then (Area.w - UI_Text_Width (Hint)) / 2 else 0),
-                                         Area.y + Area.h / 3, Hint, Colors.muted);
-            end if;
-         end;
-      else
+      if Doc (St) /= null then
          for K in 1 .. (if St.Split_On then 2 else 1) loop
             if Intersects (Clip, St.Editor_Areas (K)) then
                Text_Editors.Draw (St.Editors (K).all, C);
@@ -3250,8 +3590,6 @@ package body Text_Shells is
             end if;
          end loop;
          if St.Split_On then
-            Fill_Rect (C, (St.Header_Areas (1).x + St.Header_Areas (1).w, St.Header_Areas (1).y, SPLIT_GAP,
-                           St.Editor_Areas (1).h + PANE_HEADER_HEIGHT), Colors.edge);
             for K in 1 .. 2 loop
                if Intersects (Clip, St.Header_Areas (K)) then
                   declare
@@ -3272,26 +3610,26 @@ package body Text_Shells is
             end loop;
          end if;
       end if;
-      if St.Find_Visible and then Intersects (Clip, St.Find_Area) then
-         Draw_Find (St, C);
+
+      --  4. Find / Replace text edit fields inside their Boxes slots.
+      if St.Find_Visible then
+         Draw_Find_Fields (St, C, Bounds);
       end if;
+
+      --  5. Quiet status bar with raised shortcut keycaps.
       if Intersects (Clip, St.Status_Area) then
-         declare
-            Text : constant String := Status_Text (St);
-            Bar : Natural := Text'First;
-         begin
-            while Bar <= Text'Last and then Text (Bar) /= '|' loop
-               Bar := Bar + 1;
-            end loop;
-            Draw_Status_Bar (C, St.Status_Area, Colors, Text (Text'First .. Bar - 1),
-                             (if Bar < Text'Last then Text (Bar + 1 .. Text'Last) else ""));
-         end;
+         Draw_Status (St, C);
       end if;
-      if St.Palette_On and then Intersects (Clip, St.Palette_Area) then
-         Draw_Palette (St, C);
+
+      --  6. Menu bar and popup (if a menu popup is open, clear underlying controls so
+      --     popup items never overlap background controls in Audit_Layout).
+      if Menus.Is_Open (St.Menu) then
+         Controls.Clear (St.Map);
+         if St.A11y_Sink /= null then
+            A11y.Reset (St.A11y_Sink.all);
+            Controls.Attach_Accessibility (St.Map, St.A11y_Sink);
+         end if;
       end if;
-      --  The menu bar and its popup, over everything; its controls cover
-      --  the whole window whatever this frame's clip.
       declare
          Whole : Canvas := C;
       begin
@@ -3300,10 +3638,26 @@ package body Text_Shells is
          Menus.Draw (Whole, St.Map, St.Menu, St.Menu_Model, MENU_BASE, St.Menu_Area, Colors, Menu_Popup_Width,
                      MENU_ROW_HEIGHT);
       end;
-      if not Menus.Is_Open (St.Menu) and then not St.Palette_On and then not Dialogs.Is_Open (St.File_Dialog) then
-         Tooltips.Draw (C, St.Tip, St.Tips, Bounds, Colors);
+
+      --  7. Modals & overlays: clear Control_Map before drawing any active modal so
+      --     background controls do not overlap modal dialogs in Audit_Layout.
+      if St.Palette_On then
+         Controls.Clear (St.Map);
+         if St.A11y_Sink /= null then
+            A11y.Reset (St.A11y_Sink.all);
+            Controls.Attach_Accessibility (St.Map, St.A11y_Sink);
+         end if;
+         if Intersects (Clip, St.Palette_Area) then
+            Draw_Palette (St, C);
+         end if;
       end if;
+
       if Dialogs.Is_Open (St.File_Dialog) then
+         Controls.Clear (St.Map);
+         if St.A11y_Sink /= null then
+            A11y.Reset (St.A11y_Sink.all);
+            Controls.Attach_Accessibility (St.Map, St.A11y_Sink);
+         end if;
          declare
             Dialog_Box : constant Rect := Dialogs.Bounds (St.File_Dialog, Bounds.w, Bounds.h);
          begin
@@ -3312,6 +3666,18 @@ package body Text_Shells is
             end if;
          end;
       end if;
+
+      if MD.Is_Open (St.Help_Dialog) then
+         Controls.Clear (St.Map);
+         if St.A11y_Sink /= null then
+            A11y.Reset (St.A11y_Sink.all);
+            Controls.Attach_Accessibility (St.Map, St.A11y_Sink);
+         end if;
+         MD.Draw (C, St.Help_Dialog, Bounds, Colors, St.UI_St.pointer.x, St.UI_St.pointer.y);
+      elsif not Menus.Is_Open (St.Menu) and then not St.Palette_On and then not Dialogs.Is_Open (St.File_Dialog) then
+         Tooltips.Draw (C, St.Tip, St.Tips, Bounds, Colors);
+      end if;
+
       St.Drawn_Menu := St.Menu_Hash;
       St.Drawn_Toolbar := St.Toolbar_Hash;
       St.Drawn_Tabs := St.Tabs_Hash;
@@ -3361,4 +3727,21 @@ package body Text_Shells is
    function Loading (S : Shell) return Boolean is (S.State.Load_Tab /= 0);
    function Saving (S : Shell) return Boolean is (S.State.Phase /= Idle);
    function Rows_Painted (S : Shell) return Natural is (S.State.Painted);
+   function Help_Dialog_Open (S : Shell) return Boolean is (MD.Is_Open (S.State.Help_Dialog));
+   function All_Icons_Loaded (S : Shell) return Boolean is
+      pragma Unreferenced (S);
+   begin
+      return Text_Icons.All_Loaded;
+   end All_Icons_Loaded;
+   function Layout_Bounds (S : Shell; Id : CuBit.UI.Boxes.Widget_Id) return CuBit.UI.Rect is
+     (B.Bounds (S.State.Layout, Id));
+   procedure Attach_Accessibility (S : in out Shell; Sink : CuBit.UI.Controls.Accessibility_Sink) is
+   begin
+      S.State.A11y_Sink := Sink;
+   end Attach_Accessibility;
+   function Audit_Layout
+     (S : Shell; A11y : CuBit.UI.Accessibility.Snapshot)
+      return CuBit.UI.Test_Audit.Layout_Audit_Result
+   is
+     (CuBit.UI.Test_Audit.Audit_Layout (S.State.Layout, S.State.Map, A11y));
 end Text_Shells;

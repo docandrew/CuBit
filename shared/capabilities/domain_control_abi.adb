@@ -100,6 +100,7 @@ is
      ((Domain          => DI.From_Word (Words (0)),
        Isolated_RW     => (Words (1) and Bit_Cfg_Isolated) /= 0,
        Allow_System_RO => (Words (1) and Bit_Cfg_System_RO) /= 0,
+       Allow_System_RW => (Words (1) and Bit_Cfg_System_RW) /= 0,
        Has_Parent      => Length >= 3 and then DI.From_Word (Words (2)) /= DI.No_Domain,
        Parent_Domain   => (if Length >= 3 and then DI.From_Word (Words (2)) /= DI.No_Domain
                            then DI.From_Word (Words (2)) else DI.No_Domain)));

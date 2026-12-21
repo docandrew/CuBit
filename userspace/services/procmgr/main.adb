@@ -803,6 +803,10 @@ procedure main is
       --  its introducer endpoint after a desktop.svc or GPU hot-swap.
       Desktop_Client   : Boolean := False;
       Desktop_Rights   : Unsigned_64 := 0;
+      --  Process was granted an untagged DRIVER_WIFI endpoint at launch, so
+      --  it may call LI.Refresh_Wifi_Request after a live wifi.svc hot-swap.
+      Wifi_Client      : Boolean := False;
+      Wifi_Rights      : Unsigned_64 := 0;
       --  COMP-001: transitive-authority summary & on-demand activation depth.
       Has_Network      : Boolean := False;
       Activation_Depth : Natural := 0;
@@ -955,6 +959,8 @@ procedure main is
                              Domain_Counted => False,
                              Desktop_Client => False,
                              Desktop_Rights => 0,
+                             Wifi_Client => False,
+                             Wifi_Rights => 0,
                              Has_Network => False,
                              Activation_Depth => 0);
       if Next_Launch_Sequence < Unsigned_64'Last then
@@ -3828,6 +3834,55 @@ procedure main is
       end;
    end handleRefreshDesktop;
 
+   --  A running client (such as desktop.svc or ccl-console) whose wifi.svc
+   --  endpoint died during a live wifi.svc hot-swap asks over its badged
+   --  introducer endpoint for the current DRIVER_WIFI endpoint. Only
+   --  processes granted an untagged DRIVER_WIFI endpoint at launch are
+   --  admitted; while wifi.svc is mid-swap, procmgr answers LI.Withdrawn.
+   procedure handleRefreshWifi (Sender : Process_ID; Request : Message) is
+      use type HIPC.Reply_Outcome;
+      Known     : constant Records.Index := Records.Find (Sender);
+      Service   : CuBit.Handles.Endpoint;
+      Broker_OK : Boolean := True;
+      Ignore    : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if Request.tag.length /= LI.Refresh_Wifi_Words
+        or else Sender = No_Process
+        or else Known = 0
+        or else not Records.Values (Known).Valid
+        or else not Records.Values (Known).Wifi_Client
+      then
+         Ignore := reply (Sender, lateAnswer (LI.Not_Declared));
+         return;
+      end if;
+      Service := providerFor (DRIVER_WIFI);
+      if Registered_Driver (DRIVER_WIFI) = No_Process
+        or else not Valid (Service)
+      then
+         Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+         return;
+      end if;
+      if Domain_Identities."/=" (Records.Values (Known).Domain, Domain_Identities.System_Domain)
+        and then H.Valid (PH.Domain_Authority)
+      then
+         Ensure_System_Broker_Endpoint (Service, "wifi refresh", Broker_OK);
+         if not Broker_OK then
+            Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+            return;
+         end if;
+      end if;
+      declare
+         Kept : constant H.Rights := Manifest_Rights (Records.Values (Known).Wifi_Rights);
+         Sent : constant HIPC.Reply_Result :=
+           HIPC.Reply_With (Sender, lateAnswer (LI.Introduced), [HIPC.Copied (Copy (Service, Kept))]);
+      begin
+         if Sent.Outcome = HIPC.Refused then
+            Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+         end if;
+      end;
+   end handleRefreshWifi;
+
    --  Resolve logical "@home" / "@home/<subpath>" manifest scopes against the
    --  target Trust Domain's canonical home root (CTX-003.1/2). Only
    --  System_Domain maps @home to @system; any non-System domain with an empty
@@ -4937,6 +4992,8 @@ procedure main is
       --  so it also gets the introducer endpoint for live desktop reconnect.
       Desktop_Client_Granted : Boolean := False;
       Desktop_Client_Rights  : Unsigned_64 := 0;
+      Wifi_Client_Granted    : Boolean := False;
+      Wifi_Client_Rights     : Unsigned_64 := 0;
       --  Declared requests a launched child does not get: optional ones its
       --  launcher does not hold (Launch_Attenuation.Withheld).
       Withheld : array (ST.Entry_Index) of Boolean := [others => False];
@@ -5638,6 +5695,9 @@ procedure main is
             if Provider_Role = DRIVER_DESKTOP and then Issued_Tag = 0 then
                Desktop_Client_Granted := True;
                Desktop_Client_Rights  := Unsigned_64 (R.Rights);
+            elsif Provider_Role = DRIVER_WIFI and then Issued_Tag = 0 then
+               Wifi_Client_Granted := True;
+               Wifi_Client_Rights  := Unsigned_64 (R.Rights);
             end if;
             if Supervisor_Badged then
                debugPrint ("procmgr: " & name & ": " & String (Item.Label.Text (1 .. Item.Label.Length)) &
@@ -7923,7 +7983,7 @@ procedure main is
          --  badged, when a decision was kept for a late introduction. Its
          --  name is never a declared one; without room it is left out (the
          --  program runs without the optional services, as before).
-         if Late_Kept or else Desktop_Client_Granted then
+         if Late_Kept or else Desktop_Client_Granted or else Wifi_Client_Granted then
             declare
                Label    : constant ST.Name := ST.To_Name (LI.Binding);
                Handle   : Unsigned_64;
@@ -8208,6 +8268,8 @@ procedure main is
             Records.Values (Known).Domain := Eff_Domain;
             Records.Values (Known).Desktop_Client := Desktop_Client_Granted;
             Records.Values (Known).Desktop_Rights := Desktop_Client_Rights;
+            Records.Values (Known).Wifi_Client := Wifi_Client_Granted;
+            Records.Values (Known).Wifi_Rights := Wifi_Client_Rights;
             Records.Values (Known).Has_Network := View.Has_Network and then not pendingStripNetwork;
             Records.Values (Known).Activation_Depth := pendingActivationDepth;
             if not pendingHold then
@@ -13209,6 +13271,12 @@ procedure main is
                               else
                                  sendReply (P_Sender, REPLY_ERR, 0);
                               end if;
+                           when LI.Refresh_Wifi_Request =>
+                              if P_Msg.authorityTag = LI.Introducer_Tag then
+                                 handleRefreshWifi (P_Sender, P_Msg);
+                              else
+                                 sendReply (P_Sender, REPLY_ERR, 0);
+                              end if;
                            when others =>
                               sendReply (P_Sender, REPLY_ERR, 0);
                         end case;
@@ -13306,6 +13374,19 @@ procedure main is
                --  Poll_Service_Request (Receive_Request overwrites the thread's
                --  implicit current reply slot, which previously caused the final
                --  reply(sender, R_Reply) to miss the caller -> refused Malformed).
+               declare
+                  Saved : constant HIPC.Saved_Reply := HIPC.Save_Reply;
+               begin
+                  if not Saved.Saved then
+                     if ELF_OK then
+                        CuBit.Memory_Loans.Close (ELF_Buf);
+                     end if;
+                     Refuse (SR.Busy, Service & " reply could not be kept");
+                     return;
+                  end if;
+                  Swap_Reply := Saved.Handle;
+               end;
+
                declare
                   Saved : constant HIPC.Saved_Reply := HIPC.Save_Reply;
                begin
@@ -13490,6 +13571,338 @@ procedure main is
                   else SR.Rollback_Failed);
                R_Reply.words (1) := SR.Health_Failure'Enum_Rep
                  (if GPU_Ready then SR.Healthy else SR.Not_Registered);
+               R_Reply.words (2) := To_Word (Final_PID);
+               if H.Valid (Swap_Reply) then
+                  Ignore_B := HIPC.Answer (Swap_Reply, R_Reply);
+               end if;
+               return;
+            end;
+         elsif Service = "wifi.svc" then
+            if Stage then
+               Refuse (SR.Not_Replaceable, Service & " uses live hot-swap, not boot staging");
+               return;
+            end if;
+            declare
+               use type SR.Signature_Verdict;
+               package MO renames CuBit.Handles.Memory_Objects;
+               Req_Stages : constant Boolean :=
+                 admitLaunch (Launcher, Staging_Probe) in Staged | Staged_Switch_Off
+                 and then (Program'Length = 0 or else launcherReads (Launcher, Program));
+               Allow_Switch : constant Boolean :=
+                 Staged_Launches_Allowed or else Launcher.Signed_Staged_Without_Switch;
+               Sig_Verdict : SR.Signature_Verdict := SR.Unsigned;
+               Sig_Detail  : String (1 .. 128) := [others => ' '];
+               Sig_Det_Len : Natural := 0;
+               ELF_Bytes   : Unsigned_64 := 0;
+               ELF_Buf     : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+               ELF_OK      : Boolean := False;
+               Swap_Msg    : Message := NULL_MESSAGE;
+               Swap_Res    : HIPC.Call_Result;
+               New_PID     : Process_ID := No_Process;
+               Final_PID   : Process_ID := No_Process;
+               Healthy_OK  : Boolean := False;
+               Rolled_Back : Boolean := False;
+               Swap_Reply  : H.Reply := H.No_Reply;
+               R_Reply     : Message := NULL_MESSAGE;
+               Ignore_Ep   : H.Endpoint;
+               Ignore_U    : Unsigned_64;
+               Ignore_B    : Boolean;
+               pragma Unreferenced (Ignore_Ep, Ignore_U, Ignore_B);
+            begin
+               if not H.Valid (PH.Device_Manager) then
+                  Refuse (SR.Not_Granted, "devmgr endpoint unavailable");
+                  return;
+               end if;
+               if not Req_Stages then
+                  Refuse (SR.Not_Granted, Service & " -> " & Program);
+                  return;
+               end if;
+               if not Allow_Switch then
+                  Refuse (SR.Switch_Off, Service & " (turn on Allow app replacement in Desktop)");
+                  return;
+               end if;
+               if SS.Active (Switch) or else Plan_Running then
+                  Refuse (SR.Busy, Service);
+                  return;
+               end if;
+
+               if Program'Length > 0 then
+                  loadTrustList;
+                  ELF_Bytes := readFileFromFS (Program, File_Request_Deadline_Ms);
+                  if ELF_Bytes < 64 or else ELF_Bytes > Unsigned_64 (Natural'Last / 4) then
+                     Refuse (SR.Program_Unreadable, Service & " -> " & Program);
+                     return;
+                  end if;
+                  declare
+                     Sig_Fail : CuBit.Launch_Arguments.Launch_Failure;
+                     pragma Unreferenced (Sig_Fail);
+                  begin
+                     verifyProgramInBuffer
+                       (ELF_Bytes, Is_Service => True, Verdict => Sig_Verdict,
+                        Sig_Failure => Sig_Fail,
+                        Detail_Text => Sig_Detail, Detail_Len => Sig_Det_Len);
+                  end;
+                  if Sig_Verdict /= SR.Signed_Valid then
+                     Refuse (SR.Unsigned_Refused,
+                             Service & " (SIGN-001: " & Sig_Detail (1 .. Sig_Det_Len) & ")");
+                     return;
+                  end if;
+                  CuBit.Memory_Loans.Create_Mapped ((ELF_Bytes + 4095) / 4096, ELF_Buf, ELF_OK);
+                  if not ELF_OK then
+                     Refuse (SR.Busy, "out of memory staging wifi.svc ELF");
+                     return;
+                  end if;
+                  declare
+                     type Byte_Arr is array (1 .. Natural (ELF_Bytes)) of Unsigned_8;
+                     Src : Byte_Arr with Import, Address => imageBuf;
+                     Dst : Byte_Arr with Import, Address => ELF_Buf.Base;
+                  begin
+                     Dst := Src;
+                  end;
+               end if;
+
+               declare
+                  Saved : constant HIPC.Saved_Reply := HIPC.Save_Reply;
+               begin
+                  if not Saved.Saved then
+                     if ELF_OK then
+                        CuBit.Memory_Loans.Close (ELF_Buf);
+                     end if;
+                     Refuse (SR.Busy, Service & " reply could not be kept");
+                     return;
+                  end if;
+                  Swap_Reply := Saved.Handle;
+               end;
+
+               Warnings.Inform ("procmgr: live hot-swap wifi.svc -> " &
+                                (if Program'Length = 0 then "boot image" else Program));
+               Swap_Msg.tag := (label => SR.Handoff_Swap_Wifi_Operation, length => 1,
+                                protocol => 0, ipc => <>, reserved => 0);
+               Swap_Msg.words (0) := ELF_Bytes;
+               if ELF_OK then
+                  Swap_Res := HIPC.Call_With
+                    (PH.Device_Manager, Swap_Msg, CuBit.Monotonic.Milliseconds + 15_000,
+                     [1 => HIPC.Copied (MO.Copy (ELF_Buf.Mem, H.Read_Only))], 0);
+                  CuBit.Memory_Loans.Close (ELF_Buf);
+               else
+                  declare
+                     No_H : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+                  begin
+                     Swap_Res := HIPC.Call_With
+                       (PH.Device_Manager, Swap_Msg, CuBit.Monotonic.Milliseconds + 15_000,
+                        No_H, 0);
+                  end;
+               end if;
+
+               if Swap_Res.Answered and then Swap_Res.Tag.label = REPLY_OK then
+                  New_PID := From_Word (Swap_Msg.words (0));
+                  Final_PID := New_PID;
+                  declare
+                     Check_End : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + Health;
+                  begin
+                     Healthy_OK := New_PID /= No_Process;
+                     while Healthy_OK and then CuBit.Monotonic.Milliseconds < Check_End loop
+                        if Registered_Driver (DRIVER_WIFI) /= New_PID then
+                           Healthy_OK := False;
+                           exit;
+                        end if;
+                        Ignore_U := CuBit.Waits.Sleep_For (25);
+                     end loop;
+                  end;
+               end if;
+
+               if not Healthy_OK and then Program'Length > 0 then
+                  Warnings.Warn ("procmgr: wifi.svc live swap unhealthy; rolling back to boot image");
+                  declare
+                     RB_Msg : Message := NULL_MESSAGE;
+                     RB_Res : HIPC.Call_Result;
+                     No_H   : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+                  begin
+                     RB_Msg.tag := (label => SR.Handoff_Swap_Wifi_Operation, length => 1,
+                                    protocol => 0, ipc => <>, reserved => 0);
+                     RB_Msg.words (0) := 0;
+                     RB_Res := HIPC.Call_With
+                       (PH.Device_Manager, RB_Msg, CuBit.Monotonic.Milliseconds + 15_000, No_H, 0);
+                     if RB_Res.Answered and then RB_Res.Tag.label = REPLY_OK then
+                        Final_PID := From_Word (RB_Msg.words (0));
+                        Rolled_Back := Final_PID /= No_Process;
+                     end if;
+                  end;
+               end if;
+
+               --  Refresh procmgr's cached DRIVER_WIFI provider immediately.
+               Ignore_Ep := providerFor (DRIVER_WIFI);
+
+               R_Reply.tag := (label => REPLY_OK, length => 3, protocol => 0, ipc => <>, reserved => 0);
+               R_Reply.words (0) := SR.Outcome'Enum_Rep
+                 (if Healthy_OK then SR.Switched
+                  elsif Rolled_Back then SR.Rolled_Back
+                  else SR.Rollback_Failed);
+               R_Reply.words (1) := SR.Health_Failure'Enum_Rep
+                 (if Healthy_OK then SR.Healthy else SR.Exited_Early);
+               R_Reply.words (2) := To_Word (Final_PID);
+               if H.Valid (Swap_Reply) then
+                  Ignore_B := HIPC.Answer (Swap_Reply, R_Reply);
+               end if;
+               return;
+            end;
+         elsif Service = "rtw89.drv" or else Service = "igc.drv" then
+            if Stage then
+               Refuse (SR.Not_Replaceable, Service & " uses live hot-swap, not boot staging");
+               return;
+            end if;
+            declare
+               use type SR.Signature_Verdict;
+               package MO renames CuBit.Handles.Memory_Objects;
+               Req_Stages : constant Boolean :=
+                 admitLaunch (Launcher, Staging_Probe) in Staged | Staged_Switch_Off
+                 and then (Program'Length = 0 or else launcherReads (Launcher, Program));
+               Allow_Switch : constant Boolean :=
+                 Staged_Launches_Allowed or else Launcher.Signed_Staged_Without_Switch;
+               Sig_Verdict : SR.Signature_Verdict := SR.Unsigned;
+               Sig_Detail  : String (1 .. 128) := [others => ' '];
+               Sig_Det_Len : Natural := 0;
+               ELF_Bytes   : Unsigned_64 := 0;
+               ELF_Buf     : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+               ELF_OK      : Boolean := False;
+               Name_Words  : SR.Driver_Name_Words := [others => 0];
+               Name_OK     : Boolean := False;
+               Swap_Msg    : Message := NULL_MESSAGE;
+               Swap_Res    : HIPC.Call_Result;
+               New_PID     : Process_ID := No_Process;
+               Final_PID   : Process_ID := No_Process;
+               Swapped_OK  : Boolean := False;
+               Rolled_Back : Boolean := False;
+               Swap_Reply  : H.Reply := H.No_Reply;
+               R_Reply     : Message := NULL_MESSAGE;
+               Ignore_U    : Unsigned_64;
+               Ignore_B    : Boolean;
+               pragma Unreferenced (Ignore_U, Ignore_B);
+            begin
+               if not H.Valid (PH.Device_Manager) then
+                  Refuse (SR.Not_Granted, "devmgr endpoint unavailable");
+                  return;
+               end if;
+               if not Req_Stages then
+                  Refuse (SR.Not_Granted, Service & " -> " & Program);
+                  return;
+               end if;
+               if not Allow_Switch then
+                  Refuse (SR.Switch_Off, Service & " (turn on Allow app replacement in Desktop)");
+                  return;
+               end if;
+               if SS.Active (Switch) or else Plan_Running then
+                  Refuse (SR.Busy, Service);
+                  return;
+               end if;
+               SR.Pack_Driver_Name (Service, Name_Words, Name_OK);
+               if not Name_OK then
+                  Refuse (SR.Malformed, Service);
+                  return;
+               end if;
+
+               if Program'Length > 0 then
+                  loadTrustList;
+                  ELF_Bytes := readFileFromFS (Program, File_Request_Deadline_Ms);
+                  if ELF_Bytes < 64 or else ELF_Bytes > Unsigned_64 (Natural'Last / 4) then
+                     Refuse (SR.Program_Unreadable, Service & " -> " & Program);
+                     return;
+                  end if;
+                  declare
+                     Sig_Fail : CuBit.Launch_Arguments.Launch_Failure;
+                     pragma Unreferenced (Sig_Fail);
+                  begin
+                     verifyProgramInBuffer
+                       (ELF_Bytes, Is_Service => True, Verdict => Sig_Verdict,
+                        Sig_Failure => Sig_Fail,
+                        Detail_Text => Sig_Detail, Detail_Len => Sig_Det_Len);
+                  end;
+                  if Sig_Verdict /= SR.Signed_Valid then
+                     Refuse (SR.Unsigned_Refused,
+                             Service & " (SIGN-001: " & Sig_Detail (1 .. Sig_Det_Len) & ")");
+                     return;
+                  end if;
+                  CuBit.Memory_Loans.Create_Mapped ((ELF_Bytes + 4095) / 4096, ELF_Buf, ELF_OK);
+                  if not ELF_OK then
+                     Refuse (SR.Busy, "out of memory staging " & Service & " ELF");
+                     return;
+                  end if;
+                  declare
+                     type Byte_Arr is array (1 .. Natural (ELF_Bytes)) of Unsigned_8;
+                     Src : Byte_Arr with Import, Address => imageBuf;
+                     Dst : Byte_Arr with Import, Address => ELF_Buf.Base;
+                  begin
+                     Dst := Src;
+                  end;
+               end if;
+
+               declare
+                  Saved : constant HIPC.Saved_Reply := HIPC.Save_Reply;
+               begin
+                  if not Saved.Saved then
+                     if ELF_OK then
+                        CuBit.Memory_Loans.Close (ELF_Buf);
+                     end if;
+                     Refuse (SR.Busy, Service & " reply could not be kept");
+                     return;
+                  end if;
+                  Swap_Reply := Saved.Handle;
+               end;
+
+               Warnings.Inform ("procmgr: live hot-swap " & Service & " -> " &
+                                (if Program'Length = 0 then "boot image" else Program));
+               Swap_Msg.tag := (label => SR.Handoff_Swap_Generic_PCI_Operation, length => 4,
+                                protocol => 0, ipc => <>, reserved => 0);
+               Swap_Msg.words := [0 => ELF_Bytes, 1 => Name_Words (1),
+                                  2 => Name_Words (2), 3 => Name_Words (3)];
+               if ELF_OK then
+                  Swap_Res := HIPC.Call_With
+                    (PH.Device_Manager, Swap_Msg, CuBit.Monotonic.Milliseconds + 20_000,
+                     [1 => HIPC.Copied (MO.Copy (ELF_Buf.Mem, H.Read_Only))], 0);
+                  CuBit.Memory_Loans.Close (ELF_Buf);
+               else
+                  declare
+                     No_H : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+                  begin
+                     Swap_Res := HIPC.Call_With
+                       (PH.Device_Manager, Swap_Msg, CuBit.Monotonic.Milliseconds + 20_000,
+                        No_H, 0);
+                  end;
+               end if;
+
+               if Swap_Res.Answered and then Swap_Res.Tag.label = REPLY_OK then
+                  New_PID := From_Word (Swap_Msg.words (0));
+                  Final_PID := New_PID;
+                  Swapped_OK := New_PID /= No_Process;
+               end if;
+
+               if not Swapped_OK and then Program'Length > 0 then
+                  Warnings.Warn ("procmgr: " & Service & " live swap failed; rolling back to boot image");
+                  declare
+                     RB_Msg : Message := NULL_MESSAGE;
+                     RB_Res : HIPC.Call_Result;
+                     No_H   : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+                  begin
+                     RB_Msg.tag := (label => SR.Handoff_Swap_Generic_PCI_Operation, length => 4,
+                                    protocol => 0, ipc => <>, reserved => 0);
+                     RB_Msg.words := [0 => 0, 1 => Name_Words (1),
+                                      2 => Name_Words (2), 3 => Name_Words (3)];
+                     RB_Res := HIPC.Call_With
+                       (PH.Device_Manager, RB_Msg, CuBit.Monotonic.Milliseconds + 20_000, No_H, 0);
+                     if RB_Res.Answered and then RB_Res.Tag.label = REPLY_OK then
+                        Final_PID := From_Word (RB_Msg.words (0));
+                        Rolled_Back := Final_PID /= No_Process;
+                     end if;
+                  end;
+               end if;
+
+               R_Reply.tag := (label => REPLY_OK, length => 3, protocol => 0, ipc => <>, reserved => 0);
+               R_Reply.words (0) := SR.Outcome'Enum_Rep
+                 (if Swapped_OK then SR.Switched
+                  elsif Rolled_Back then SR.Rolled_Back
+                  else SR.Rollback_Failed);
+               R_Reply.words (1) := SR.Health_Failure'Enum_Rep
+                 (if Swapped_OK then SR.Healthy else SR.Start_Refused);
                R_Reply.words (2) := To_Word (Final_PID);
                if H.Valid (Swap_Reply) then
                   Ignore_B := HIPC.Answer (Swap_Reply, R_Reply);
@@ -15516,22 +15929,29 @@ procedure main is
          Ignore := capCall (PH.Network_Policy, Req, Deadline_After (500));
       end if;
 
-      --  3. Config broker_partitioned ceiling (with 3-tier Principal_Root word)
+      --  3. Config broker_partitioned ceiling (with 3-tier Principal_Root word
+      --     and scoped System Config RW for eligible Owner/Admin root zones)
       if Valid (PH.Config) then
          declare
-            Dom_Found : Boolean;
-            Dom_Rec   : DR.Domain_Record;
-            Root_Id   : DI.Domain_Identity := DI.No_Domain;
+            Dom_Found    : Boolean;
+            Dom_Rec      : DR.Domain_Record;
+            Root_Id      : DI.Domain_Identity := DI.No_Domain;
+            Allow_Sys_RW : Boolean := False;
          begin
             DR.Lookup (Domains_State, Id, Dom_Found, Dom_Rec);
             if Dom_Found then
                Root_Id := Dom_Rec.Root_Domain;
+               Allow_Sys_RW :=
+                 Dom_Rec.Depth = 0
+                 and then Root_Id = Id
+                 and then DP.Can_Write_System_Config (Dom_Rec.Kind, Spec, System_Auth_Floor);
             end if;
             Req := DCI.To_Message
               (DCA.Encode_Config_Ceiling
                  ((Domain          => Id,
                    Isolated_RW     => True,
                    Allow_System_RO => Spec.Envelope.Storage.Allow_System_RO,
+                   Allow_System_RW => Allow_Sys_RW,
                    Has_Parent      => Root_Id /= DI.No_Domain,
                    Parent_Domain   => Root_Id)));
             Ignore := capCall (PH.Config, Req, Deadline_After (500));
@@ -18814,6 +19234,12 @@ begin
             when LI.Refresh_Desktop_Request =>
                if msg.authorityTag = LI.Introducer_Tag then
                   handleRefreshDesktop (sender, msg);
+               else
+                  sendReply (sender, REPLY_ERR, 0);
+               end if;
+            when LI.Refresh_Wifi_Request =>
+               if msg.authorityTag = LI.Introducer_Tag then
+                  handleRefreshWifi (sender, msg);
                else
                   sendReply (sender, REPLY_ERR, 0);
                end if;

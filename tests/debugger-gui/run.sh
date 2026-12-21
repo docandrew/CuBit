@@ -8,6 +8,9 @@
 # (TIME: lines) at 1080p and 2160p; writes build/debugger-*.ppm.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+mkdir -p "$here/build/host"
+cp "$here/../../userspace/ccl/runtime-shared/cubit-locale.ads" "$here/build/host/"
+cp "$here/../../userspace/ccl/runtime-shared/cubit-locale.adb" "$here/build/host/"
 cd "$here/../../kernel"
 alr exec -- gprbuild -p -q -j4 -P "$here/debugger_gui.gpr"
 cd "$here" && build/debugger_gui_tests "${1:-20}"

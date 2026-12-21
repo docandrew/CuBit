@@ -4,91 +4,203 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  CuBit.UI Alloy View implementation for screenshot.app (APP-010.5).
---  Strictly composed from CuBit.UI widgets (Toolbar, Segmented_Control,
---  Combo_Boxes, Button with Keycaps, Split_Pane, Group_Box, Key_Value,
---  Tables, Status_Lines) with zero per-frame allocations.
+--  CuBit.UI.Boxes Machined Alloy HIG-compliant View implementation for
+--  screenshot.app (APP-010.5): declarative Boxes layout, cached CuBit
+--  Isometric CVIF icons, Precision Form options, contextual help bubbles,
+--  exception-only badges, non-destructive vector markup, Tier-A smart
+--  background cutout, and quiet status bar with raised shortcut keycaps.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
 with System.Storage_Elements;
-with CuBit.UI.Icons;
-with CuBit.UI.Widgets;
-with CuBit.UI.Layout.Stacks;
+with CuBit.CVIF.Codec;
+with CuBit.UI.Accessibility;
+with CuBit.UI.Boxes.Render;
+with CuBit.UI.Icon_Catalogs;
 with CuBit.UI.Status_Lines;
+with CuBit.UI.Stock_Icons;
+with CuBit.UI.Widgets;
 with CuBit.UI_Metrics;
 
 package body Screenshot_View is
-   package UI      renames CuBit.UI;
+   package A11y    renames CuBit.UI.Accessibility;
+   package B       renames CuBit.UI.Boxes;
+   package BR      renames CuBit.UI.Boxes.Render;
+   package Catalog renames CuBit.UI.Icon_Catalogs;
+   package Codec   renames CuBit.CVIF.Codec;
    package Ctrls   renames CuBit.UI.Controls;
-   package Widgets renames CuBit.UI.Widgets;
-   package Stacks  renames CuBit.UI.Layout.Stacks;
-   package Combo   renames CuBit.UI.Combo_Boxes;
-   package Menus   renames CuBit.UI.Menus;
-   package Tables  renames CuBit.UI.Tables;
-   package SL      renames CuBit.UI.Status_Lines;
-   package Metrics renames CuBit.UI_Metrics;
+   package Icons   renames CuBit.UI.Icons;
    package Keys    renames CuBit.Keys;
+   package MD      renames CuBit.UI.Message_Dialogs;
+   package Menus   renames CuBit.UI.Menus;
+   package Metrics renames CuBit.UI_Metrics;
+   package SL      renames CuBit.UI.Status_Lines;
    package SM      renames Screenshot_Model;
+   package Stock   renames CuBit.UI.Stock_Icons;
+   package Tables  renames CuBit.UI.Tables;
+   package TT      renames CuBit.UI.Tooltips;
+   package UI      renames CuBit.UI;
+   package Widgets renames CuBit.UI.Widgets;
 
-   use type Keys.Key;
-   use type System.Address;
-   use type System.Storage_Elements.Storage_Offset;
-   use type SM.Markup_Tool, SM.Zoom_Mode, SM.Annotation_Kind, SM.Ink_Color;
+   Stock_Art : Catalog.Context (1);
 
-   --  Control IDs (non-overlapping ranges; Combo_Boxes reserves Base .. Base+66)
-   ID_MODE_BASE    : constant Ctrls.Control_ID := 10;  --  10..12
-   ID_BTN_CAPTURE  : constant Ctrls.Control_ID := 21;
-   ID_BTN_COPY     : constant Ctrls.Control_ID := 22;
-   ID_BTN_SAVE     : constant Ctrls.Control_ID := 23;
+   use type Codec.Decode_Status, Keys.Key, System.Address,
+            System.Storage_Elements.Storage_Offset,
+            SM.Markup_Tool, SM.Zoom_Mode, SM.Annotation_Kind, SM.Ink_Color,
+            Widgets.Spinner_Step;
 
-   ID_TOOL_BASE    : constant Ctrls.Control_ID := 30;  --  30..35
-   ID_BTN_UNDO     : constant Ctrls.Control_ID := 42;
-   ID_BTN_CLEAR    : constant Ctrls.Control_ID := 43;
-   ID_BTN_INK      : constant Ctrls.Control_ID := 44;
-   ID_ZOOM_BASE    : constant Ctrls.Control_ID := 50;  --  50..52
+   --  Non-overlapping Control & Widget ID ranges
+   ID_BTN_CAPTURE      : constant Ctrls.Control_ID := 10;
+   ID_BTN_COPY         : constant Ctrls.Control_ID := 11;
+   ID_BTN_SAVE         : constant Ctrls.Control_ID := 12;
+   ID_HELP_CAPTURE     : constant Ctrls.Control_ID := 13;
 
-   ID_SPLIT_MAIN   : constant Ctrls.Control_ID := 60;
-   ID_CANVAS_SURF  : constant Ctrls.Control_ID := 61;
-   ID_INS_AUTO_BG  : constant Ctrls.Control_ID := 62;
-   ID_INS_CROP     : constant Ctrls.Control_ID := 63;
+   ID_MODE_BASE        : constant Ctrls.Control_ID := 20;  --  20..22
+   ID_ZOOM_BASE        : constant Ctrls.Control_ID := 25;  --  25..27
+   ID_TOOL_BASE        : constant Ctrls.Control_ID := 30;  --  30..35
+   ID_BTN_UNDO         : constant Ctrls.Control_ID := 40;
+   ID_BTN_CLEAR        : constant Ctrls.Control_ID := 41;
 
-   ID_HIST_COL     : constant Ctrls.Control_ID := 100; --  100..115
-   ID_HIST_SURF    : constant Ctrls.Control_ID := 75;
+   ID_SPLIT_MAIN       : constant Ctrls.Control_ID := 50;
+   ID_CANVAS_AREA      : constant B.Widget_Id      := 51;
+   ID_CANVAS_SURF      : constant Ctrls.Control_ID := 52;
+   ID_INSPECTOR_SCROLL : constant Ctrls.Control_ID := 55;
 
-   ID_DELAY_COMBO  : constant Combo.ID_Base := 200;    --  200..266
-   ID_INK_COMBO    : constant Combo.ID_Base := 300;    --  300..366
-   ID_MENU_BASE    : constant Menus.ID_Base := 500;    --  500..572
+   ID_DELAY_SPIN       : constant Ctrls.Control_ID := 60;  --  60..61 (down/up)
+   ID_HELP_DELAY       : constant Ctrls.Control_ID := 62;
+   ID_HELP_POLICY      : constant Ctrls.Control_ID := 63;
 
-   MENU_HEIGHT     : constant Positive := 24;
-   CMD_CAPTURE     : constant Natural := 1;
-   CMD_COPY        : constant Natural := 2;
-   CMD_SAVE        : constant Natural := 3;
-   CMD_CLOSE       : constant Natural := 4;
-   CMD_UNDO        : constant Natural := 10;
-   CMD_CLEAR       : constant Natural := 11;
-   CMD_CUTOUT      : constant Natural := 12;
-   CMD_CROP        : constant Natural := 13;
-   CMD_Z_FIT       : constant Natural := 20;
-   CMD_Z_100       : constant Natural := 21;
-   CMD_Z_200       : constant Natural := 22;
+   ID_INK_BASE         : constant Ctrls.Control_ID := 70;  --  70..74
+   ID_INS_AUTO_BG      : constant Ctrls.Control_ID := 80;
+   ID_INS_CROP         : constant Ctrls.Control_ID := 81;
 
-   M_FILE_TXT      : aliased constant String := "File";
-   M_EDIT_TXT      : aliased constant String := "Edit";
-   M_VIEW_TXT      : aliased constant String := "View";
-   MI_CAP_TXT      : aliased constant String := "Capture";
-   MI_COPY_TXT     : aliased constant String := "Copy to Clipboard";
-   MI_SAVE_TXT     : aliased constant String := "Save Image...";
-   MI_CLOSE_TXT    : aliased constant String := "Close";
-   MI_UNDO_TXT     : aliased constant String := "Undo Annotation";
-   MI_CLEAR_TXT    : aliased constant String := "Clear Annotations";
-   MI_CUT_TXT      : aliased constant String := "Auto Cutout / Restore Background";
-   MI_CROP_TXT     : aliased constant String := "Apply Crop";
-   MI_FIT_TXT      : aliased constant String := "Zoom to Fit";
-   MI_100_TXT      : aliased constant String := "Actual Size (100%)";
-   MI_200_TXT      : aliased constant String := "Zoom 200%";
-   CHORD_CLOSE     : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.Q);
+   ID_HIST_AREA        : constant B.Widget_Id      := 85;
+   ID_HIST_SURF        : constant Ctrls.Control_ID := 86;
+   ID_STATUS_BAR       : constant B.Widget_Id      := 90;
+
+   ID_HIST_COL         : constant Ctrls.Control_ID := 100; --  100..115
+   ID_MENU_BASE        : constant Menus.ID_Base    := 500; --  500..572
+
+   MENU_HEIGHT : constant Positive := 24;
+
+   --  Menu command IDs
+   CMD_CAPTURE : constant Natural := 1;
+   CMD_COPY    : constant Natural := 2;
+   CMD_SAVE    : constant Natural := 3;
+   CMD_CLOSE   : constant Natural := 4;
+   CMD_UNDO    : constant Natural := 10;
+   CMD_CLEAR   : constant Natural := 11;
+   CMD_CUTOUT  : constant Natural := 12;
+   CMD_CROP    : constant Natural := 13;
+   CMD_Z_FIT   : constant Natural := 20;
+   CMD_Z_100   : constant Natural := 21;
+   CMD_Z_200   : constant Natural := 22;
+
+   M_FILE_TXT   : aliased constant String := "File";
+   M_EDIT_TXT   : aliased constant String := "Edit";
+   M_VIEW_TXT   : aliased constant String := "View";
+   MI_CAP_TXT   : aliased constant String := "Capture";
+   MI_COPY_TXT  : aliased constant String := "Copy to Clipboard";
+   MI_SAVE_TXT  : aliased constant String := "Save Image...";
+   MI_CLOSE_TXT : aliased constant String := "Close";
+   MI_UNDO_TXT  : aliased constant String := "Undo Annotation";
+   MI_CLEAR_TXT : aliased constant String := "Clear Annotations";
+   MI_CUT_TXT   : aliased constant String := "Auto Cutout / Restore Background";
+   MI_CROP_TXT  : aliased constant String := "Apply Crop";
+   MI_FIT_TXT   : aliased constant String := "Zoom to Fit";
+   MI_100_TXT   : aliased constant String := "Actual Size (100%)";
+   MI_200_TXT   : aliased constant String := "Zoom 200%";
+
+   Chord_Space  : constant Keys.Chord := Keys."+" (Keys.Space);
+   Chord_Ctrl_C : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.C);
+   Chord_Ctrl_S : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.S);
+   Chord_Ctrl_Z : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.Z);
+   Chord_Close  : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.Q);
+
+   --  Icon slot lookup for CuBit.UI.Boxes.Render
+   Slot_Toolbar_Base : constant Natural := 1;
+   Slot_Hero_Base    : constant Natural := 20;
+
+   function Toolbar_Slot (Kind : Toolbar_Icon_Kind) return Natural is
+     (Slot_Toolbar_Base + Toolbar_Icon_Kind'Pos (Kind));
+
+   function Hero_Slot (Kind : Hero_Icon_Kind) return Natural is
+     (Slot_Hero_Base + Hero_Icon_Kind'Pos (Kind));
+
+   type View_Access is access all View_State;
+   Current_View : View_Access := null;
+
+   function Lookup_Icon (Slot : Natural) return BR.Icon_Object_Access is
+   begin
+      if Current_View = null then
+         return null;
+      end if;
+      if Slot >= Slot_Toolbar_Base
+        and then Slot <= Slot_Toolbar_Base + Toolbar_Icon_Kind'Pos (Toolbar_Icon_Kind'Last)
+      then
+         declare
+            K : constant Toolbar_Icon_Kind :=
+              Toolbar_Icon_Kind'Val (Slot - Slot_Toolbar_Base);
+         begin
+            return Current_View.Toolbar_Icons (K)'Unchecked_Access;
+         end;
+      elsif Slot >= Slot_Hero_Base
+        and then Slot <= Slot_Hero_Base + Hero_Icon_Kind'Pos (Hero_Icon_Kind'Last)
+      then
+         declare
+            K : constant Hero_Icon_Kind :=
+              Hero_Icon_Kind'Val (Slot - Slot_Hero_Base);
+         begin
+            return Current_View.Hero_Icons (K)'Unchecked_Access;
+         end;
+      end if;
+      return null;
+   end Lookup_Icon;
+
+   function Trim_Nat (N : Natural) return String is
+      S : constant String := Natural'Image (N);
+   begin
+      return S (S'First + 1 .. S'Last);
+   end Trim_Nat;
+
+   function Delay_Label (Sec : Natural) return String is
+     (case Sec is
+         when 3      => "3 s",
+         when 5      => "5 s",
+         when 10     => "10 s",
+         when others => "Off");
+
+   function Step_Delay (Sec : Natural; Dir : Widgets.Spinner_Step) return Natural is
+   begin
+      case Dir is
+         when Widgets.Step_Up =>
+            return (case Sec is
+                       when 0      => 3,
+                       when 3      => 5,
+                       when 5      => 10,
+                       when others => 10);
+         when Widgets.Step_Down =>
+            return (case Sec is
+                       when 10     => 5,
+                       when 5      => 3,
+                       when others => 0);
+         when Widgets.Step_None =>
+            return Sec;
+      end case;
+   end Step_Delay;
+
+   function Intersect_Rect (A, B_R : UI.Rect) return UI.Rect is
+      X0 : constant Natural := Natural'Max (A.x, B_R.x);
+      Y0 : constant Natural := Natural'Max (A.y, B_R.y);
+      X1 : constant Natural := Natural'Min (A.x + A.w, B_R.x + B_R.w);
+      Y1 : constant Natural := Natural'Min (A.y + A.h, B_R.y + B_R.h);
+   begin
+      if X1 <= X0 or else Y1 <= Y0 then
+         return (0, 0, 0, 0);
+      end if;
+      return (X0, Y0, X1 - X0, Y1 - Y0);
+   end Intersect_Rect;
 
    function Build_Menu_Model (V : View_State) return Menus.Model is
       Mdl : Menus.Model;
@@ -98,12 +210,12 @@ package body Screenshot_View is
       Mdl.Menus (2) := (Caption => M_EDIT_TXT'Access, Mnemonic => 'E');
       Mdl.Menus (3) := (Caption => M_VIEW_TXT'Access, Mnemonic => 'V');
       Mdl.Item_Count := 11;
-      Mdl.Items (1) := (Parent => 1, Caption => MI_CAP_TXT'Access, Hint => Keys."+" (Keys.Space), Mnemonic => 'C', Command => CMD_CAPTURE, others => <>);
-      Mdl.Items (2) := (Parent => 1, Caption => MI_COPY_TXT'Access, Hint => Keys."+" (Keys.Ctrl, Keys.C), Mnemonic => 'o', Command => CMD_COPY, others => <>);
-      Mdl.Items (3) := (Parent => 1, Caption => MI_SAVE_TXT'Access, Hint => Keys."+" (Keys.Ctrl, Keys.S), Mnemonic => 'S', Command => CMD_SAVE, Separator => True, others => <>);
-      Mdl.Items (4) := (Parent => 1, Caption => MI_CLOSE_TXT'Access, Hint => CHORD_CLOSE, Mnemonic => 'Q', Command => CMD_CLOSE, others => <>);
-      Mdl.Items (5) := (Parent => 2, Caption => MI_UNDO_TXT'Access, Hint => Keys."+" (Keys.Ctrl, Keys.Z), Mnemonic => 'U', Command => CMD_UNDO, others => <>);
-      Mdl.Items (6) := (Parent => 2, Caption => MI_CLEAR_TXT'Access, Mnemonic => 'l', Command => CMD_CLEAR, Separator => True, others => <>);
+      Mdl.Items (1) := (Parent => 1, Caption => MI_CAP_TXT'Access, Hint => Chord_Space, Mnemonic => 'C', Command => CMD_CAPTURE, others => <>);
+      Mdl.Items (2) := (Parent => 1, Caption => MI_COPY_TXT'Access, Hint => Chord_Ctrl_C, Mnemonic => 'o', Command => CMD_COPY, others => <>);
+      Mdl.Items (3) := (Parent => 1, Caption => MI_SAVE_TXT'Access, Hint => Chord_Ctrl_S, Mnemonic => 'S', Command => CMD_SAVE, Separator => True, others => <>);
+      Mdl.Items (4) := (Parent => 1, Caption => MI_CLOSE_TXT'Access, Hint => Chord_Close, Mnemonic => 'Q', Command => CMD_CLOSE, others => <>);
+      Mdl.Items (5) := (Parent => 2, Caption => MI_UNDO_TXT'Access, Hint => Chord_Ctrl_Z, Mnemonic => 'U', Command => CMD_UNDO, Enabled => V.Model.Ann_Count > 0, others => <>);
+      Mdl.Items (6) := (Parent => 2, Caption => MI_CLEAR_TXT'Access, Mnemonic => 'l', Command => CMD_CLEAR, Enabled => V.Model.Ann_Count > 0, Separator => True, others => <>);
       Mdl.Items (7) := (Parent => 2, Caption => MI_CUT_TXT'Access, Hint => Keys."+" (Keys.B), Mnemonic => 'B', Command => CMD_CUTOUT, others => <>);
       Mdl.Items (8) := (Parent => 2, Caption => MI_CROP_TXT'Access, Mnemonic => 'A', Command => CMD_CROP, Enabled => V.Model.Has_Crop, others => <>);
       Mdl.Items (9) := (Parent => 3, Caption => MI_FIT_TXT'Access, Mnemonic => 'F', Command => CMD_Z_FIT, Checked => V.Model.Zoom = SM.Zoom_Fit, others => <>);
@@ -112,90 +224,59 @@ package body Screenshot_View is
       return Mdl;
    end Build_Menu_Model;
 
-   M_Reg : aliased constant String := "Region";
-   M_Win : aliased constant String := "Window";
-   M_Ful : aliased constant String := "Full";
-   Mode_Labels : constant Widgets.Tab_Title_List (1 .. 3) :=
-     [M_Reg'Access, M_Win'Access, M_Ful'Access];
+   procedure Load_Icons (V : in out View_State) is
+      procedure Load_TB (Slot : Toolbar_Icon_Kind; Ref : Catalog.Icon_Ref) is
+         St : Codec.Decode_Status;
+      begin
+         Catalog.Load (Stock_Art, Ref, V.Toolbar_Icons (Slot), St);
+         if St /= Codec.OK then
+            Icons.Clear (V.Toolbar_Icons (Slot));
+         end if;
+      end Load_TB;
 
-   T_Crp : aliased constant String := "Crop";
-   T_Arr : aliased constant String := "Arrow";
-   T_Box : aliased constant String := "Box";
-   T_Hlt : aliased constant String := "Highlight";
-   T_Red : aliased constant String := "Redact";
-   T_Cut : aliased constant String := "Cutout BG";
-   Tool_Labels : constant Widgets.Tab_Title_List (1 .. 6) :=
-     [T_Crp'Access, T_Arr'Access, T_Box'Access, T_Hlt'Access, T_Red'Access, T_Cut'Access];
-
-   Z_Fit : aliased constant String := "Fit";
-   Z_100 : aliased constant String := "100%";
-   Z_200 : aliased constant String := "200%";
-   Zoom_Labels : constant Widgets.Tab_Title_List (1 .. 3) :=
-     [Z_Fit'Access, Z_100'Access, Z_200'Access];
-
-   --  Standalone aliased combo captions (nominal unconstrained String)
-   D_0  : aliased constant String := "No Delay";
-   D_3  : aliased constant String := "3s Delay";
-   D_5  : aliased constant String := "5s Delay";
-   D_10 : aliased constant String := "10s Delay";
-
-   K_Red     : aliased constant String := "   Red";
-   K_Amber   : aliased constant String := "   Amber";
-   K_Cobalt  : aliased constant String := "   Cobalt";
-   K_Emerald : aliased constant String := "   Emerald";
-   K_Black   : aliased constant String := "   Black";
-
-   function Delay_Model return Combo.Model is
-      Def : Combo.Model;
+      procedure Load_Hero (Slot : Hero_Icon_Kind; Ref : Catalog.Icon_Ref) is
+         St : Codec.Decode_Status;
+      begin
+         Catalog.Load (Stock_Art, Ref, V.Hero_Icons (Slot), St);
+         if St /= Codec.OK then
+            Icons.Clear (V.Hero_Icons (Slot));
+         end if;
+      end Load_Hero;
    begin
-      Def.Count := 4;
-      Def.Choices (1) := (Caption => D_0'Access, Enabled => True);
-      Def.Choices (2) := (Caption => D_3'Access, Enabled => True);
-      Def.Choices (3) := (Caption => D_5'Access, Enabled => True);
-      Def.Choices (4) := (Caption => D_10'Access, Enabled => True);
-      return Def;
-   end Delay_Model;
+      if V.Icons_Loaded then
+         return;
+      end if;
+      Load_TB   (Icon_Capture,      Stock.Screenshot);
+      Load_TB   (Icon_Copy,         Stock.Clipboard);
+      Load_TB   (Icon_Save,         Stock.Save);
+      Load_TB   (Icon_Undo,         Stock.Rollback);
+      Load_TB   (Icon_Cutout,       Stock.Clip_Mask);
+      Load_TB   (Icon_Timer,        Stock.Timer);
+      Load_TB   (Icon_Crop,         Stock.Crop);
+      Load_TB   (Icon_Annot_Arrow,  Stock.Annot_Arrow);
+      Load_TB   (Icon_Redact,       Stock.Redact);
+      Load_TB   (Icon_Trash,        Stock.Trash);
+      Load_Hero (Icon_Hero_Photo,   Stock.Photos);
+      Load_Hero (Icon_Hero_Capture, Stock.Screenshot);
+      Load_Hero (Icon_Hero_Shield,  Stock.Lock);
+      Load_Hero (Icon_Hero_Warning, Stock.Warning);
+      V.Icons_Loaded := True;
+   end Load_Icons;
 
-   function Ink_Model return Combo.Model is
-      Def : Combo.Model;
+   function All_Icons_Loaded (V : View_State) return Boolean is
    begin
-      Def.Count := 5;
-      Def.Choices (1) := (Caption => K_Red'Access, Enabled => True);
-      Def.Choices (2) := (Caption => K_Amber'Access, Enabled => True);
-      Def.Choices (3) := (Caption => K_Cobalt'Access, Enabled => True);
-      Def.Choices (4) := (Caption => K_Emerald'Access, Enabled => True);
-      Def.Choices (5) := (Caption => K_Black'Access, Enabled => True);
-      return Def;
-   end Ink_Model;
-
-   --  Key chords for raised 3D Keycaps on buttons & status line
-   Chord_Space  : constant Keys.Chord := (Modifiers => Keys.No_Modifiers, Pressed => Keys.Space);
-   Chord_Ctrl_C : constant Keys.Chord :=
-     (Modifiers => [Keys.Ctrl => True, others => False], Pressed => Keys.C);
-   Chord_Ctrl_S : constant Keys.Chord :=
-     (Modifiers => [Keys.Ctrl => True, others => False], Pressed => Keys.S);
-   Chord_Ctrl_Z : constant Keys.Chord :=
-     (Modifiers => [Keys.Ctrl => True, others => False], Pressed => Keys.Z);
-
-   function Trim_Nat (N : Natural) return String is
-      S : constant String := Natural'Image (N);
-   begin
-      return S (S'First + 1 .. S'Last);
-   end Trim_Nat;
-
-   function Delay_Index (Sec : Natural) return Positive is
-     (case Sec is
-         when 3  => 2,
-         when 5  => 3,
-         when 10 => 4,
-         when others => 1);
-
-   function Index_Delay (Idx : Positive) return Natural is
-     (case Idx is
-         when 2 => 3,
-         when 3 => 5,
-         when 4 => 10,
-         when others => 0);
+      for K in Toolbar_Icon_Kind loop
+         if not Icons.Is_Loaded (V.Toolbar_Icons (K)) then
+            return False;
+         end if;
+      end loop;
+      for K in Hero_Icon_Kind loop
+         if not Icons.Is_Loaded (V.Hero_Icons (K)) then
+            return False;
+         end if;
+      end loop;
+      return True;
+   end All_Icons_Loaded;
 
    procedure Set_Status (V : in out View_State; Msg : String) is
       L : constant Natural := Natural'Min (Msg'Length, V.Status_Text'Length);
@@ -207,28 +288,43 @@ package body Screenshot_View is
       V.Status_Len := L;
    end Set_Status;
 
-   procedure Initialize (V : out View_State; Seed_Demo : Boolean := True) is
-      D_Def : constant Combo.Model := Delay_Model;
-      I_Def : constant Combo.Model := Ink_Model;
+   procedure Clear_Status (V : in out View_State) is
+   begin
+      V.Status_Len := 0;
+   end Clear_Status;
+
+   procedure Initialize (V : in out View_State; Seed_Demo : Boolean := True) is
    begin
       SM.Initialize (V.Model, Seed_Demo => Seed_Demo);
+      Menus.Dismiss (V.Menu_State);
       V.Split_Pos := 0;
       V.Split_Sized := False;
-      Combo.Set_Selection (V.Delay_State, D_Def, Delay_Index (V.Model.Delay_Sec));
-      Combo.Set_Selection (V.Ink_State, I_Def, SM.Ink_Color'Pos (V.Model.Ink) + 1);
+      V.Inspector_Scroll := 0;
       V.Hovered_Row := 0;
+      V.Canvas_Rect := (0, 0, 0, 0);
+      V.Img_Draw_Rect := (0, 0, 0, 0);
       V.Dragging := False;
+      V.Delay_Armed := False;
+      V.Capture_Denied := False;
+      V.Capture_Error := False;
+      V.Activate_Help_ID := Ctrls.NO_CONTROL;
+      TT.Clear (V.Tips);
+      MD.Close (V.Help_Dialog);
+
       V.Hist_Cols := (others => <>);
       V.Hist_Cols.Count := 3;
       V.Hist_Cols.Flexible := 3;
       V.Hist_Cols.Cell_Padding := 6;
-      V.Hist_Cols.Width (1) := 56;
+      V.Hist_Cols.Width (1) := 62;
       V.Hist_Cols.Width (2) := 72;
-      V.Hist_Cols.Width (3) := 92;
-      V.Hist_Cols.Minimum (1) := 46;
-      V.Hist_Cols.Minimum (2) := 58;
-      V.Hist_Cols.Minimum (3) := 72;
-      Set_Status (V, "Global: PrtSc / Super+Shift+4 / Super+Shift+S");
+      V.Hist_Cols.Width (3) := 88;
+      V.Hist_Cols.Minimum (1) := 58;
+      V.Hist_Cols.Minimum (2) := 64;
+      V.Hist_Cols.Minimum (3) := 74;
+
+      --  Quiet status bar at rest (HIG §3).
+      Clear_Status (V);
+      Load_Icons (V);
    end Initialize;
 
    ----------------------------------------------------------------------------
@@ -253,9 +349,9 @@ package body Screenshot_View is
             FB  : constant Unsigned_32 := Fg and 16#FF#;
             R   : constant Unsigned_32 := (FR * A + BR * Inv) / 255;
             G   : constant Unsigned_32 := (FGc * A + BGc * Inv) / 255;
-            B   : constant Unsigned_32 := (FB * A + BB * Inv) / 255;
+            B_C : constant Unsigned_32 := (FB * A + BB * Inv) / 255;
          begin
-            return 16#FF00_0000# or Shift_Left (R, 16) or Shift_Left (G, 8) or B;
+            return 16#FF00_0000# or Shift_Left (R, 16) or Shift_Left (G, 8) or B_C;
          end;
       end if;
    end Blend_Over;
@@ -266,10 +362,10 @@ package body Screenshot_View is
       Color : Unsigned_32;
       Alpha : Unsigned_8)
    is
-      X0 : constant Natural := Rect.x;
-      Y0 : constant Natural := Rect.y;
-      X1 : constant Natural := Natural'Min (C.width, Rect.x + Rect.w);
-      Y1 : constant Natural := Natural'Min (C.height, Rect.y + Rect.h);
+      X0   : constant Natural := Rect.x;
+      Y0   : constant Natural := Rect.y;
+      X1   : constant Natural := Natural'Min (C.width, Rect.x + Rect.w);
+      Y1   : constant Natural := Natural'Min (C.height, Rect.y + Rect.h);
       Fill : constant UI.Color := UI.Color (Color);
    begin
       if Alpha = 0 or else X0 >= X1 or else Y0 >= Y1 then
@@ -318,13 +414,13 @@ package body Screenshot_View is
       X1, Y1 : Integer;
       Col    : UI.Color)
    is
-      DX   : constant Integer := X1 - X0;
-      DY   : constant Integer := Y1 - Y0;
-      Dist : constant Integer := Integer'Max (1, abs (DX) + abs (DY));
-      UX   : constant Integer := (DX * 100) / Dist;
-      UY   : constant Integer := (DY * 100) / Dist;
-      PX   : constant Integer := -UY;
-      PY   : constant Integer := UX;
+      DX       : constant Integer := X1 - X0;
+      DY       : constant Integer := Y1 - Y0;
+      Dist     : constant Integer := Integer'Max (1, abs (DX) + abs (DY));
+      UX       : constant Integer := (DX * 100) / Dist;
+      UY       : constant Integer := (DY * 100) / Dist;
+      PX       : constant Integer := -UY;
+      PY       : constant Integer := UX;
       Head_Len : constant Integer := 18;
       Head_W   : constant Integer := 10;
       Base_X   : constant Integer := X1 - (UX * Head_Len) / 100;
@@ -346,9 +442,9 @@ package body Screenshot_View is
    end Draw_Arrow_Vector;
 
    procedure Draw_Dashed_Rect
-     (C    : UI.Canvas;
-      R    : UI.Rect;
-      Col  : UI.Color)
+     (C   : UI.Canvas;
+      R   : UI.Rect;
+      Col : UI.Color)
    is
       Dash : constant Natural := 6;
       Gap  : constant Natural := 5;
@@ -377,10 +473,9 @@ package body Screenshot_View is
          end;
          Y := Y + Step;
       end loop;
-      --  4 crisp corner handles (7x7 white square with dark rim)
       declare
-         HS   : constant Natural := 7;
-         Half : constant Natural := 3;
+         HS      : constant Natural := 7;
+         Half    : constant Natural := 3;
          Corners : constant array (1 .. 4, 1 .. 2) of Natural :=
            [[R.x, R.y],
             [R.x + R.w - 1, R.y],
@@ -483,12 +578,603 @@ package body Screenshot_View is
       end case;
    end Draw_Annotation_Overlay;
 
+   procedure Draw_Tool_Glyph
+     (C    : UI.Canvas;
+      V    : in out View_State;
+      Tool : SM.Markup_Tool;
+      R    : UI.Rect;
+      Ink  : UI.Color)
+   is
+      CX : constant Natural := R.x + (if R.w > 16 then (R.w - 16) / 2 else 0);
+      CY : constant Natural := R.y + (if R.h > 16 then (R.h - 16) / 2 else 0);
+   begin
+      case Tool is
+         when SM.Tool_Crop =>
+            Icons.Draw_Icon (C, (CX, CY, 16, 16), V.Toolbar_Icons (Icon_Crop));
+         when SM.Tool_Arrow =>
+            Icons.Draw_Icon (C, (CX, CY, 16, 16), V.Toolbar_Icons (Icon_Annot_Arrow));
+         when SM.Tool_Box =>
+            UI.Stroke_Rect (C, (CX + 1, CY + 3, 14, 10), Ink, Ink);
+            UI.Stroke_Rect (C, (CX + 2, CY + 4, 12, 8), Ink, Ink);
+         when SM.Tool_Highlight =>
+            UI.Fill_Rect (C, (CX + 1, CY + 4, 14, 8), UI.Color (16#FFF5_9E0B#));
+            UI.Stroke_Rect (C, (CX + 1, CY + 4, 14, 8), Ink, Ink);
+         when SM.Tool_Redact =>
+            Icons.Draw_Icon (C, (CX, CY, 16, 16), V.Toolbar_Icons (Icon_Redact));
+         when SM.Tool_Cutout_BG =>
+            Icons.Draw_Icon (C, (CX, CY, 16, 16), V.Toolbar_Icons (Icon_Cutout));
+      end case;
+   end Draw_Tool_Glyph;
+
+   function Tool_Name (T : SM.Markup_Tool) return String is
+     (case T is
+         when SM.Tool_Crop      => "Crop tool",
+         when SM.Tool_Arrow     => "Arrow tool",
+         when SM.Tool_Box       => "Box outline tool",
+         when SM.Tool_Highlight => "Highlight tool",
+         when SM.Tool_Redact    => "Redact tool",
+         when SM.Tool_Cutout_BG => "Background cutout tool");
+
+   function Tool_Tip (T : SM.Markup_Tool) return String is
+     (case T is
+         when SM.Tool_Crop      => "Crop [1] — drag area, Enter to apply",
+         when SM.Tool_Arrow     => "Arrow [2] — drag on canvas to point",
+         when SM.Tool_Box       => "Box [3] — drag to outline a region",
+         when SM.Tool_Highlight => "Highlight [4] — drag amber highlight",
+         when SM.Tool_Redact    => "Redact [5] — permanent black redaction",
+         when SM.Tool_Cutout_BG => "Cutout BG [6] — click background to cut");
+
+   function Has_Redaction_Markup (V : View_State) return Boolean is
+   begin
+      for I in 1 .. V.Model.Ann_Count loop
+         if V.Model.Annotations (I).Active
+           and then V.Model.Annotations (I).Kind = SM.Ann_Redact
+         then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Has_Redaction_Markup;
+
    ----------------------------------------------------------------------------
-   --  Main Render
+   --  Custom Block Renderers: Tool Rail, Preview Canvas, Recent Captures Table
+   ----------------------------------------------------------------------------
+
+   procedure Draw_Tool_Rail_Buttons
+     (V          : in out View_State;
+      C          : UI.Canvas;
+      UI_St      : UI.State.UI_State;
+      Map        : in out Ctrls.Control_Map;
+      Colors     : UI.Theme;
+      Popup_Open : Boolean)
+   is
+      procedure Draw_Rail_Btn
+        (ID       : Ctrls.Control_ID;
+         Selected : Boolean;
+         Enabled  : Boolean;
+         Name     : String;
+         Tip      : String;
+         R        : out UI.Rect)
+      is
+         Hot : Boolean := False;
+         Act : Boolean := False;
+         St  : UI.Button_Style;
+      begin
+         R := B.Bounds (V.Layout, B.Widget_Id (ID));
+         if UI.Is_Empty (R) then
+            return;
+         end if;
+         if Enabled then
+            Ctrls.Add_Button (Map, ID, R, R);
+            Ctrls.Record_Semantic
+              (Map, ID, A11y.Role_Button, R, Name,
+               state => (Selected => Selected, others => False));
+            TT.Set (V.Tips, ID, Tip);
+            Hot := not Popup_Open and then UI_St.pointer.enabled
+                   and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, R);
+            Act := Ctrls.Is_Active (Map, ID);
+            St := (if Act or else Selected then UI.Button_Pressed
+                   elsif Hot then UI.Button_Hot
+                   else UI.Button_Normal);
+         else
+            St := UI.Button_Disabled;
+         end if;
+         UI.Draw_Button_Frame (C, R, Colors, St);
+         if Selected and then Enabled and then R.h > 6 then
+            UI.Fill_Rect (C, (R.x + 2, R.y + 3, 3, R.h - 6), Colors.accent);
+         end if;
+      end Draw_Rail_Btn;
+
+      R : UI.Rect;
+   begin
+      for T in SM.Markup_Tool loop
+         declare
+            ID : constant Ctrls.Control_ID := ID_TOOL_BASE + Ctrls.Control_ID (SM.Markup_Tool'Pos (T));
+         begin
+            Draw_Rail_Btn (ID, V.Model.Tool = T, True, Tool_Name (T), Tool_Tip (T), R);
+            if not UI.Is_Empty (R) then
+               Draw_Tool_Glyph
+                 (C, V, T, R, (if V.Model.Tool = T then Colors.accent else Colors.text));
+            end if;
+         end;
+      end loop;
+
+      --  Undo last annotation (cached CuBit Isometric "rollback")
+      Draw_Rail_Btn
+        (ID_BTN_UNDO, False, V.Model.Ann_Count > 0,
+         "Undo annotation", "Undo last annotation [Ctrl+Z]", R);
+      if not UI.Is_Empty (R) then
+         declare
+            IX : constant Natural := R.x + (if R.w > 16 then (R.w - 16) / 2 else 0);
+            IY : constant Natural := R.y + (if R.h > 16 then (R.h - 16) / 2 else 0);
+         begin
+            Icons.Draw_Icon
+              (C, (IX, IY, 16, 16), V.Toolbar_Icons (Icon_Undo),
+               Enabled => V.Model.Ann_Count > 0);
+         end;
+      end if;
+
+      --  Clear all annotations (cached CuBit Isometric "trash")
+      Draw_Rail_Btn
+        (ID_BTN_CLEAR, False, V.Model.Ann_Count > 0,
+         "Clear annotations", "Clear all annotations", R);
+      if not UI.Is_Empty (R) then
+         declare
+            IX : constant Natural := R.x + (if R.w > 16 then (R.w - 16) / 2 else 0);
+            IY : constant Natural := R.y + (if R.h > 16 then (R.h - 16) / 2 else 0);
+         begin
+            Icons.Draw_Icon
+              (C, (IX, IY, 16, 16), V.Toolbar_Icons (Icon_Trash),
+               Enabled => V.Model.Ann_Count > 0);
+         end;
+      end if;
+   end Draw_Tool_Rail_Buttons;
+
+   procedure Draw_Preview_Canvas
+     (V          : in out View_State;
+      C          : UI.Canvas;
+      UI_St      : UI.State.UI_State;
+      Map        : in out Ctrls.Control_Map;
+      Colors     : UI.Theme;
+      Popup_Open : Boolean;
+      Action     : in out View_Action)
+   is
+      Well_R : constant UI.Rect := B.Bounds (V.Layout, ID_CANVAS_AREA);
+      Inner  : constant UI.Rect :=
+        (Well_R.x + 2, Well_R.y + 2,
+         (if Well_R.w > 4 then Well_R.w - 4 else 0),
+         (if Well_R.h > 4 then Well_R.h - 4 else 0));
+      Dark       : constant Boolean := UI.Is_Dark_Theme (Colors);
+      Stage_Bg   : constant UI.Color :=
+        (if Dark then UI.Color (16#FF16_1B22#) else UI.Color (16#FF2A_323C#));
+      Stage_Edge : constant UI.Color :=
+        (if Dark then UI.Color (16#FF0D_1117#) else UI.Color (16#FF1C_222A#));
+      Stage_Hi   : constant UI.Color :=
+        (if Dark then UI.Color (16#FF2D_3642#) else UI.Color (16#FF43_4E5C#));
+      Surf_Hover : Boolean := False;
+   begin
+      V.Canvas_Rect := Inner;
+      V.Img_Draw_Rect := (0, 0, 0, 0);
+      if UI.Is_Empty (Well_R) then
+         return;
+      end if;
+
+      UI.Fill_Rect (C, Well_R, Stage_Bg);
+      UI.Stroke_Rect (C, Well_R, Colors.edge, Colors.highlight);
+      if Inner.w > 4 and then Inner.h > 4 then
+         UI.Stroke_Rect
+           (C, (Well_R.x + 1, Well_R.y + 1, Well_R.w - 2, Well_R.h - 2),
+            Stage_Edge, Stage_Hi);
+      end if;
+
+      if not V.Model.Has_Image or else V.Model.Img_W = 0 or else V.Model.Img_H = 0 then
+         --  Calm empty state with 48px CuBit Isometric screenshot icon (HIG §6).
+         if Inner.w > 80 and then Inner.h > 80 then
+            declare
+               Icon_Edge : constant Natural := 48;
+               Msg       : constant String := "Press Space or click Capture";
+               Msg_W     : constant Natural := UI.UI_Text_Width (Msg);
+               Total_H   : constant Natural := Icon_Edge + Metrics.Space_M + UI.UI_Text_Height;
+               Top_Y     : constant Natural :=
+                 Inner.y + (if Inner.h > Total_H then (Inner.h - Total_H) / 2 else 0);
+               Icon_X    : constant Natural :=
+                 Inner.x + (if Inner.w > Icon_Edge then (Inner.w - Icon_Edge) / 2 else 0);
+               Text_X    : constant Natural :=
+                 Inner.x + (if Inner.w > Msg_W then (Inner.w - Msg_W) / 2 else 0);
+            begin
+               if Icons.Is_Loaded (V.Hero_Icons (Icon_Hero_Capture)) then
+                  Icons.Draw_Icon
+                    (C, (Icon_X, Top_Y, Icon_Edge, Icon_Edge),
+                     V.Hero_Icons (Icon_Hero_Capture));
+               end if;
+               UI.Draw_UI_Text_Transparent
+                 (UI.With_Clip (C, Inner), Text_X, Top_Y + Icon_Edge + Metrics.Space_M,
+                  Msg, UI.Color (16#FFB8_C4D4#));
+            end;
+         end if;
+         return;
+      end if;
+
+      if Inner.w <= 24 or else Inner.h <= 24 then
+         return;
+      end if;
+
+      declare
+         Pad_C  : constant Natural := 16;
+         AvailW : constant Natural := Inner.w - 2 * Pad_C;
+         AvailH : constant Natural := Inner.h - 2 * Pad_C;
+         Draw_W : Natural := V.Model.Img_W;
+         Draw_H : Natural := V.Model.Img_H;
+         DX, DY : Natural;
+         Img_R  : UI.Rect;
+         Clip_C : constant UI.Canvas := UI.With_Clip (C, Inner);
+      begin
+         case V.Model.Zoom is
+            when SM.Zoom_Fit =>
+               if Draw_W * AvailH > AvailW * Draw_H then
+                  Draw_W := AvailW;
+                  Draw_H := Natural'Max (1, (V.Model.Img_H * AvailW) / V.Model.Img_W);
+               else
+                  Draw_H := AvailH;
+                  Draw_W := Natural'Max (1, (V.Model.Img_W * AvailH) / V.Model.Img_H);
+               end if;
+            when SM.Zoom_100 =>
+               Draw_W := Natural'Min (AvailW, V.Model.Img_W);
+               Draw_H := Natural'Min (AvailH, V.Model.Img_H);
+            when SM.Zoom_200 =>
+               Draw_W := Natural'Min (AvailW, V.Model.Img_W * 2);
+               Draw_H := Natural'Min (AvailH, V.Model.Img_H * 2);
+         end case;
+         DX := Inner.x + (Inner.w - Draw_W) / 2;
+         DY := Inner.y + (Inner.h - Draw_H) / 2;
+         Img_R := (DX, DY, Draw_W, Draw_H);
+         V.Img_Draw_Rect := Img_R;
+
+         UI.Fill_Rect
+           (C, (DX - 2, DY - 2, Draw_W + 4, Draw_H + 4),
+            UI.Color (16#FF12_171E#));
+
+         --  Fast scanline blit with fixed-point scaling & checkerboard alpha
+         declare
+            Fast_Direct : constant Boolean :=
+              C.addr /= System.Null_Address
+              and then C.densityNumerator = 1
+              and then C.densityDenominator = 1
+              and then C.originX = 0
+              and then C.originY = 0
+              and then DX + Draw_W <= C.width
+              and then DY + Draw_H <= C.height
+              and then not C.clipEnabled;
+            Step_X : constant Unsigned_32 :=
+              Shift_Left (Unsigned_32 (V.Model.Img_W), 16) / Unsigned_32 (Draw_W);
+            Step_Y : constant Unsigned_32 :=
+              Shift_Left (Unsigned_32 (V.Model.Img_H), 16) / Unsigned_32 (Draw_H);
+            Src_Y_FP : Unsigned_32 := 0;
+         begin
+            if Fast_Direct then
+               for SY in 0 .. Draw_H - 1 loop
+                  declare
+                     IY       : constant Natural :=
+                       Natural'Min (V.Model.Img_H - 1, Natural (Shift_Right (Src_Y_FP, 16)));
+                     Row_Off  : constant Natural := IY * V.Model.Img_W;
+                     Chk_Y    : constant Natural := (SY / 8) mod 2;
+                     Row_Addr : constant System.Address :=
+                       C.addr + System.Storage_Elements.Storage_Offset ((DY + SY) * C.pitch + DX * 4);
+                     type Scanline is array (0 .. Draw_W - 1) of Unsigned_32;
+                     Dst : Scanline with Import, Address => Row_Addr;
+                     Src_X_FP : Unsigned_32 := 0;
+                  begin
+                     if not V.Model.BG_Cutout_Done then
+                        for SX in 0 .. Draw_W - 1 loop
+                           Dst (SX) := V.Model.Pixels (Row_Off + Natural (Shift_Right (Src_X_FP, 16)));
+                           Src_X_FP := Src_X_FP + Step_X;
+                        end loop;
+                     else
+                        for SX in 0 .. Draw_W - 1 loop
+                           declare
+                              Pix : constant Unsigned_32 :=
+                                V.Model.Pixels (Row_Off + Natural (Shift_Right (Src_X_FP, 16)));
+                              A   : constant Unsigned_32 := Shift_Right (Pix, 24) and 16#FF#;
+                           begin
+                              if A = 255 then
+                                 Dst (SX) := Pix;
+                              else
+                                 declare
+                                    Chk : constant Unsigned_32 :=
+                                      (if ((SX / 8) + Chk_Y) mod 2 = 0
+                                       then 16#FFD8_DFE7# else 16#FFBC_C6D2#);
+                                 begin
+                                    Dst (SX) := (if A = 0 then Chk else Blend_Over (Chk, Pix));
+                                 end;
+                              end if;
+                           end;
+                           Src_X_FP := Src_X_FP + Step_X;
+                        end loop;
+                     end if;
+                  end;
+                  Src_Y_FP := Src_Y_FP + Step_Y;
+               end loop;
+            else
+               for SY in 0 .. Draw_H - 1 loop
+                  declare
+                     IY      : constant Natural :=
+                       Natural'Min (V.Model.Img_H - 1, (SY * V.Model.Img_H) / Draw_H);
+                     Row_Off : constant Natural := IY * V.Model.Img_W;
+                     Chk_Y   : constant Natural := (SY / 8) mod 2;
+                     Scr_Y   : constant Natural := DY + SY;
+                  begin
+                     for SX in 0 .. Draw_W - 1 loop
+                        declare
+                           IX      : constant Natural :=
+                             Natural'Min (V.Model.Img_W - 1, (SX * V.Model.Img_W) / Draw_W);
+                           Pix     : constant Unsigned_32 := V.Model.Pixels (Row_Off + IX);
+                           A       : constant Unsigned_32 := Shift_Right (Pix, 24) and 16#FF#;
+                           Out_Pix : Unsigned_32;
+                        begin
+                           if A = 255 then
+                              Out_Pix := Pix;
+                           else
+                              declare
+                                 Chk : constant Unsigned_32 :=
+                                   (if ((SX / 8) + Chk_Y) mod 2 = 0
+                                    then 16#FFD8_DFE7# else 16#FFBC_C6D2#);
+                              begin
+                                 Out_Pix := (if A = 0 then Chk else Blend_Over (Chk, Pix));
+                              end;
+                           end if;
+                           UI.Set_Pixel (C, DX + SX, Scr_Y, UI.Color (Out_Pix));
+                        end;
+                     end loop;
+                  end;
+               end loop;
+            end if;
+         end;
+
+         --  Non-destructive annotations overlay
+         for I in 1 .. V.Model.Ann_Count loop
+            declare
+               A : SM.Annotation renames V.Model.Annotations (I);
+            begin
+               if A.Active then
+                  Draw_Annotation_Overlay
+                    (Clip_C, Img_R, V.Model.Img_W, V.Model.Img_H,
+                     A.Kind, A.Ink, A.X0, A.Y0, A.X1, A.Y1);
+               end if;
+            end;
+         end loop;
+
+         --  Live drag rubber-band preview
+         if V.Dragging then
+            case V.Model.Tool is
+               when SM.Tool_Arrow =>
+                  Draw_Annotation_Overlay
+                    (Clip_C, Img_R, V.Model.Img_W, V.Model.Img_H,
+                     SM.Ann_Arrow, V.Model.Ink,
+                     V.Drag_Start_X, V.Drag_Start_Y, V.Drag_Cur_X, V.Drag_Cur_Y);
+               when SM.Tool_Box =>
+                  Draw_Annotation_Overlay
+                    (Clip_C, Img_R, V.Model.Img_W, V.Model.Img_H,
+                     SM.Ann_Box, V.Model.Ink,
+                     V.Drag_Start_X, V.Drag_Start_Y, V.Drag_Cur_X, V.Drag_Cur_Y);
+               when SM.Tool_Highlight =>
+                  Draw_Annotation_Overlay
+                    (Clip_C, Img_R, V.Model.Img_W, V.Model.Img_H,
+                     SM.Ann_Highlight, V.Model.Ink,
+                     V.Drag_Start_X, V.Drag_Start_Y, V.Drag_Cur_X, V.Drag_Cur_Y);
+               when SM.Tool_Redact =>
+                  Draw_Annotation_Overlay
+                    (Clip_C, Img_R, V.Model.Img_W, V.Model.Img_H,
+                     SM.Ann_Redact, V.Model.Ink,
+                     V.Drag_Start_X, V.Drag_Start_Y, V.Drag_Cur_X, V.Drag_Cur_Y);
+               when SM.Tool_Crop | SM.Tool_Cutout_BG =>
+                  null;
+            end case;
+         end if;
+
+         --  Active dashed crop selection frame + dimension readout
+         if V.Model.Has_Crop and then V.Model.Crop.W >= 8 and then V.Model.Crop.H >= 8 then
+            declare
+               CX0 : constant Natural := Img_To_Scr_X (Img_R, V.Model.Img_W, V.Model.Crop.X);
+               CY0 : constant Natural := Img_To_Scr_Y (Img_R, V.Model.Img_H, V.Model.Crop.Y);
+               CX1 : constant Natural :=
+                 Img_To_Scr_X (Img_R, V.Model.Img_W, V.Model.Crop.X + V.Model.Crop.W);
+               CY1 : constant Natural :=
+                 Img_To_Scr_Y (Img_R, V.Model.Img_H, V.Model.Crop.Y + V.Model.Crop.H);
+               CR  : constant UI.Rect :=
+                 (CX0, CY0, Natural'Max (4, CX1 - CX0), Natural'Max (4, CY1 - CY0));
+               Dim_Str : constant String :=
+                 Trim_Nat (V.Model.Crop.W) & " x " & Trim_Nat (V.Model.Crop.H) & " px";
+               Pill_W  : constant Natural := UI.UI_Text_Width (Dim_Str) + 14;
+               Pill_H  : constant Natural := UI.UI_Text_Height + 6;
+               Pill_Y  : constant Natural :=
+                 (if CY0 > Inner.y + Pill_H + 8 then CY0 - Pill_H - 8 else CY0 + 6);
+            begin
+               Draw_Dashed_Rect (Clip_C, CR, UI.Color (16#FFF2_F6FA#));
+               UI.Fill_Rect (Clip_C, (CX0, Pill_Y, Pill_W, Pill_H), UI.Color (16#FFF4_F7FA#));
+               UI.Stroke_Rect (Clip_C, (CX0, Pill_Y, Pill_W, Pill_H),
+                               UI.Color (16#FF94_A3B8#), UI.Color (16#FF47_5569#));
+               UI.Draw_UI_Text_Transparent
+                 (Clip_C, CX0 + 7, Pill_Y + 3, Dim_Str, UI.Color (16#FF1E_293B#));
+            end;
+         end if;
+
+         --  Interactive pointer surface for drawing / magic wand
+         Ctrls.Add_Surface (Map, ID_CANVAS_SURF, Img_R);
+         Surf_Hover := UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, Img_R);
+         if not Popup_Open then
+            declare
+               IX : constant Natural := Scr_To_Img_X (Img_R, V.Model.Img_W, UI_St.pointer.x);
+               IY : constant Natural := Scr_To_Img_Y (Img_R, V.Model.Img_H, UI_St.pointer.y);
+            begin
+               if Surf_Hover and then UI_St.pointer.pressed then
+                  if V.Model.Tool = SM.Tool_Cutout_BG then
+                     declare
+                        Pct : Natural := 0;
+                     begin
+                        SM.Magic_Wand_Remove_At (V.Model, IX, IY, Pct);
+                        Set_Status (V, "Magic wand cutout: " & Trim_Nat (Pct) & "% transparent");
+                        Action := Action_Publish_Outlet;
+                     end;
+                  else
+                     V.Dragging := True;
+                     V.Drag_Start_X := IX;
+                     V.Drag_Start_Y := IY;
+                     V.Drag_Cur_X := IX;
+                     V.Drag_Cur_Y := IY;
+                  end if;
+               elsif V.Dragging and then UI_St.pointer.down then
+                  V.Drag_Cur_X := IX;
+                  V.Drag_Cur_Y := IY;
+                  if V.Model.Tool = SM.Tool_Crop then
+                     declare
+                        X0 : constant Natural := Natural'Min (V.Drag_Start_X, V.Drag_Cur_X);
+                        Y0 : constant Natural := Natural'Min (V.Drag_Start_Y, V.Drag_Cur_Y);
+                        W  : constant Natural := Natural'Max (V.Drag_Start_X, V.Drag_Cur_X) - X0;
+                        H  : constant Natural := Natural'Max (V.Drag_Start_Y, V.Drag_Cur_Y) - Y0;
+                     begin
+                        if W >= 16 and then H >= 16 then
+                           SM.Set_Crop (V.Model, (X0, Y0, W, H));
+                        end if;
+                     end;
+                  end if;
+               elsif V.Dragging and then UI_St.pointer.released then
+                  V.Dragging := False;
+                  case V.Model.Tool is
+                     when SM.Tool_Arrow =>
+                        SM.Add_Annotation (V.Model, SM.Ann_Arrow, V.Model.Ink,
+                                           V.Drag_Start_X, V.Drag_Start_Y, IX, IY);
+                     when SM.Tool_Box =>
+                        SM.Add_Annotation (V.Model, SM.Ann_Box, V.Model.Ink,
+                                           V.Drag_Start_X, V.Drag_Start_Y, IX, IY);
+                     when SM.Tool_Highlight =>
+                        SM.Add_Annotation (V.Model, SM.Ann_Highlight, V.Model.Ink,
+                                           V.Drag_Start_X, V.Drag_Start_Y, IX, IY);
+                     when SM.Tool_Redact =>
+                        SM.Add_Annotation (V.Model, SM.Ann_Redact, V.Model.Ink,
+                                           V.Drag_Start_X, V.Drag_Start_Y, IX, IY);
+                     when SM.Tool_Crop | SM.Tool_Cutout_BG =>
+                        null;
+                  end case;
+               end if;
+            end;
+         end if;
+      end;
+   end Draw_Preview_Canvas;
+
+   procedure Draw_History_Table
+     (V          : aliased in out View_State;
+      C          : UI.Canvas;
+      UI_St      : in out UI.State.UI_State;
+      Map        : in out Ctrls.Control_Map;
+      Colors     : UI.Theme;
+      Popup_Open : Boolean)
+   is
+      Hist_R    : constant UI.Rect := B.Bounds (V.Layout, ID_HIST_AREA);
+      Scroll_Vp : UI.Rect;
+      Scroll_SB : UI.Rect;
+      C_H, M_S, Cl_S : Natural;
+      Needs_B   : Boolean;
+      Vis_R     : UI.Rect;
+      Clip_C    : UI.Canvas;
+      Header_H  : constant Natural := 24;
+      Row_H     : constant Natural := 26;
+      H_Rect    : UI.Rect;
+      R_Area    : UI.Rect;
+      Vis_H     : UI.Rect;
+      Vis_Rows  : UI.Rect;
+      Right_F   : constant Tables.Column_Flags := [3 => True, others => False];
+
+      function Col_Title (Col : Tables.Column_Index) return String is
+        (case Col is when 1 => "Time", when 2 => "Mode", when others => "Size");
+      procedure Draw_Hdr is new Tables.Columns_Header (Col_Title);
+   begin
+      V.Hovered_Row := 0;
+      if UI.Is_Empty (Hist_R) then
+         return;
+      end if;
+      B.Scroll_Info (V.Layout, ID_INSPECTOR_SCROLL, Scroll_Vp, Scroll_SB, C_H, M_S, Cl_S, Needs_B);
+      Vis_R := Intersect_Rect (Hist_R, Scroll_Vp);
+      if UI.Is_Empty (Vis_R) then
+         return;
+      end if;
+
+      Clip_C := BR.Clipped_Canvas (C, V.Layout, ID_HIST_AREA);
+      UI.Fill_Rect (Clip_C, Hist_R, Colors.field);
+      UI.Stroke_Rect (Clip_C, Hist_R, Colors.edge, Colors.highlight);
+
+      H_Rect := (Hist_R.x, Hist_R.y, Hist_R.w, Natural'Min (Header_H, Hist_R.h));
+      R_Area := (Hist_R.x, Hist_R.y + H_Rect.h, Hist_R.w,
+                 (if Hist_R.h > H_Rect.h then Hist_R.h - H_Rect.h else 0));
+      Vis_H := Intersect_Rect (H_Rect, Scroll_Vp);
+      Vis_Rows := Intersect_Rect (R_Area, Scroll_Vp);
+
+      if not UI.Is_Empty (Vis_H) and then Vis_H.h >= Header_H / 2 then
+         Draw_Hdr (Clip_C, UI_St, Map, ID_HIST_COL, H_Rect, Vis_H, Colors,
+                   V.Hist_Cols, Right_Aligned => Right_F);
+      end if;
+
+      if V.Model.History_Count = 0 then
+         if not UI.Is_Empty (Vis_Rows) and then R_Area.w > 16 then
+            UI.Draw_UI_Text_Transparent
+              (Clip_C, R_Area.x + 8, R_Area.y + 8,
+               "No captures yet.", Colors.muted);
+         end if;
+         return;
+      end if;
+
+      if not UI.Is_Empty (Vis_Rows) then
+         Ctrls.Add_Surface (Map, ID_HIST_SURF, Vis_Rows);
+         if UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, Vis_Rows)
+           and then UI_St.pointer.y >= R_Area.y
+         then
+            declare
+               Idx : constant Natural := ((UI_St.pointer.y - R_Area.y) / Row_H) + 1;
+            begin
+               if Idx >= 1 and then Idx <= V.Model.History_Count then
+                  V.Hovered_Row := Idx;
+                  if UI_St.pointer.pressed and then not Popup_Open then
+                     V.Model.Selected_Hist := Idx;
+                     V.Model.Mode := V.Model.History (Idx).Mode;
+                     Set_Status
+                       (V,
+                        "Capture #" & Trim_Nat (V.Model.History (Idx).Id)
+                        & " (" & SM.Mode_Label (V.Model.History (Idx).Mode) & ")");
+                  end if;
+               end if;
+            end;
+         end if;
+      end if;
+
+      for I in 1 .. V.Model.History_Count loop
+         exit when (I - 1) * Row_H + Row_H > R_Area.h;
+         declare
+            H    : SM.History_Entry renames V.Model.History (I);
+            RBox : constant UI.Rect := (R_Area.x, R_Area.y + (I - 1) * Row_H, R_Area.w, Row_H);
+            Sel  : constant Boolean := (I = V.Model.Selected_Hist);
+            function Cell (Col : Tables.Column_Index) return String is
+              (case Col is
+                  when 1 => H.Time_Str (1 .. H.Time_Len),
+                  when 2 => (if H.BG_Removed then "Cutout" else SM.Mode_Label (H.Mode)),
+                  when others => Trim_Nat (H.Width) & "x" & Trim_Nat (H.Height));
+            function Ink (Col : Tables.Column_Index; Default : UI.Color) return UI.Color is
+              (if Sel then Default
+               elsif Col = 1 then Colors.muted
+               else Default);
+            procedure Draw_Row is new Tables.Draw_Columns_Row (Cell, Ink);
+         begin
+            Draw_Row
+              (Clip_C, RBox, Colors, V.Hist_Cols, Sel, I = V.Hovered_Row,
+               Right_Aligned => Right_F, Tips => V.Tips'Unchecked_Access);
+         end;
+      end loop;
+   end Draw_History_Table;
+
+   ----------------------------------------------------------------------------
+   --  Main Declarative Boxes Render
    ----------------------------------------------------------------------------
 
    procedure Render
-     (V      : in out View_State;
+     (V      : aliased in out View_State;
       C      : CuBit.UI.Canvas;
       UI_St  : in out CuBit.UI.State.UI_State;
       Map    : in out CuBit.UI.Controls.Control_Map;
@@ -497,824 +1183,504 @@ package body Screenshot_View is
       Colors : CuBit.UI.Theme;
       Action : out View_Action)
    is
-      Pad        : constant Natural := Metrics.Space_M;
-      Bar_H      : constant Natural := 38;
-      Status_H   : constant Natural := 24;
-      Status_R   : constant UI.Rect :=
-        (Full.x,
-         (if Full.h > Status_H then Full.y + Full.h - Status_H else Full.y),
-         Full.w,
-         Natural'Min (Status_H, Full.h));
-      Menu_Rect  : constant UI.Rect := (Full.x, Full.y, Full.w, Natural'Min (MENU_HEIGHT, Full.h));
-      Work_H     : constant Natural :=
-        (if Full.h > Status_H + Menu_Rect.h then Full.h - Status_H - Menu_Rect.h else 0);
-      Root_V     : Stacks.VStack :=
-        Stacks.Make_VStack ((X => Stacks.Layout_Coord (Full.x),
-                             Y => Stacks.Layout_Coord (Full.y + Menu_Rect.h),
-                             W => Stacks.Layout_Coord (Full.w),
-                             H => Stacks.Layout_Coord (Work_H)),
-                            Gap => 0);
-      Menu_Def   : constant Menus.Model := Build_Menu_Model (V);
-
-      Top_Bar_Box   : Stacks.Box;
-      Body_Box      : Stacks.Box;
-      Delay_Rect    : UI.Rect := (0, 0, 0, 0);
-      Hover_Hint    : String (1 .. 96) := [others => ' '];
-      Hover_Len     : Natural := 0;
-
-      D_Def         : constant Combo.Model := Delay_Model;
-      Popup_Open    : constant Boolean :=
-        Combo.Is_Open (V.Delay_State) or else Menus.Is_Open (V.Menu_State);
-
-      Left_Pane, Right_Pane : UI.Rect;
-      Btn_R         : UI.Widget_Result;
-      Active_Dam    : constant UI.Rect := Damage;
-
-      procedure Note_Hint (Msg : String) is
-         N : constant Natural := Natural'Min (Msg'Length, Hover_Hint'Length);
-      begin
-         Hover_Hint := [others => ' '];
-         if N > 0 then
-            Hover_Hint (1 .. N) := Msg (Msg'First .. Msg'First + N - 1);
-         end if;
-         Hover_Len := N;
-      end Note_Hint;
-
-      procedure Draw_Camera_Glyph (R : UI.Rect; Ink : UI.Color) is
-         CX : constant Natural := R.x + (if R.w > 16 then (R.w - 16) / 2 else 0);
-         CY : constant Natural := R.y + (if R.h > 12 then (R.h - 12) / 2 else 0);
-      begin
-         UI.Fill_Rect (C, (CX + 5, CY, 6, 2), Ink);
-         UI.Stroke_Rect (C, (CX + 1, CY + 2, 14, 10), Ink, Ink);
-         UI.Stroke_Rect (C, (CX + 5, CY + 4, 6, 6), Ink, Ink);
-         UI.Fill_Rect (C, (CX + 7, CY + 6, 2, 2), Ink);
-      end Draw_Camera_Glyph;
-
-      procedure Draw_Save_Glyph (R : UI.Rect; Ink : UI.Color) is
-         CX : constant Natural := R.x + (if R.w > 14 then (R.w - 14) / 2 else 0);
-         CY : constant Natural := R.y + (if R.h > 14 then (R.h - 14) / 2 else 0);
-      begin
-         UI.Stroke_Rect (C, (CX, CY, 14, 14), Ink, Ink);
-         UI.Fill_Rect (C, (CX + 3, CY + 1, 7, 5), Ink);
-         UI.Stroke_Rect (C, (CX + 3, CY + 8, 8, 5), Ink, Ink);
-      end Draw_Save_Glyph;
-
-      procedure Draw_Tool_Glyph (Tool : SM.Markup_Tool; R : UI.Rect; Ink : UI.Color) is
-         CX : constant Natural := R.x + (if R.w > 16 then (R.w - 16) / 2 else 0);
-         CY : constant Natural := R.y + (if R.h > 16 then (R.h - 16) / 2 else 0);
-      begin
-         case Tool is
-            when SM.Tool_Crop =>
-               UI.Fill_Rect (C, (CX + 4, CY + 1, 2, 11), Ink);
-               UI.Fill_Rect (C, (CX + 1, CY + 4, 11, 2), Ink);
-               UI.Fill_Rect (C, (CX + 10, CY + 4, 2, 11), Ink);
-               UI.Fill_Rect (C, (CX + 4, CY + 10, 11, 2), Ink);
-            when SM.Tool_Arrow =>
-               Draw_Thick_Line (C, Integer (CX + 2), Integer (CY + 13),
-                                Integer (CX + 13), Integer (CY + 2), 2, Ink);
-               UI.Fill_Rect (C, (CX + 7, CY + 2, 7, 2), Ink);
-               UI.Fill_Rect (C, (CX + 12, CY + 2, 2, 7), Ink);
-            when SM.Tool_Box =>
-               UI.Stroke_Rect (C, (CX + 1, CY + 3, 14, 10), Ink, Ink);
-               UI.Stroke_Rect (C, (CX + 2, CY + 4, 12, 8), Ink, Ink);
-            when SM.Tool_Highlight =>
-               UI.Fill_Rect (C, (CX + 1, CY + 4, 14, 8), UI.Color (16#FFF5_9E0B#));
-               UI.Stroke_Rect (C, (CX + 1, CY + 4, 14, 8), Ink, Ink);
-            when SM.Tool_Redact =>
-               UI.Fill_Rect (C, (CX + 1, CY + 3, 14, 10), UI.Color (16#FF14_181F#));
-               UI.Fill_Rect (C, (CX + 3, CY + 7, 10, 2), UI.Color (16#FFE2_E8F0#));
-            when SM.Tool_Cutout_BG =>
-               UI.Fill_Rect (C, (CX + 2, CY + 2, 6, 6), Ink);
-               UI.Fill_Rect (C, (CX + 8, CY + 8, 6, 6), Ink);
-               UI.Stroke_Rect (C, (CX + 2, CY + 2, 12, 12), Ink, Ink);
-         end case;
-      end Draw_Tool_Glyph;
-
-      procedure Icon_Button
-        (ID       : Ctrls.Control_ID;
-         Rect     : UI.Rect;
-         Selected : Boolean;
-         Hint     : String;
-         Clicked  : out Boolean)
-      is
-         Hot : constant Boolean :=
-           not Popup_Open and then UI_St.pointer.enabled
-           and then UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, Rect);
-         Act : Boolean := False;
-         St  : UI.Button_Style;
-      begin
-         Ctrls.Add_Button (Map, ID, Rect, Active_Dam);
-         Act := Ctrls.Is_Active (Map, ID);
-         Clicked := not Popup_Open and then Ctrls.Take_Activated (Map, ID);
-         if Hot then
-            Note_Hint (Hint);
-         end if;
-         St := (if Act or else Selected then UI.Button_Pressed
-                elsif Hot then UI.Button_Hot
-                else UI.Button_Normal);
-         UI.Draw_Button_Frame (C, Rect, Colors, St);
-         if Selected and then Rect.h > 6 then
-            UI.Fill_Rect (C, (Rect.x + 2, Rect.y + 3, 3, Rect.h - 6), Colors.accent);
-         end if;
-      end Icon_Button;
+      Menu_Rect   : constant UI.Rect :=
+        (Full.x, Full.y, Full.w, Natural'Min (MENU_HEIGHT, Full.h));
+      Body_Bounds : constant UI.Rect :=
+        (Full.x, Full.y + Menu_Rect.h, Full.w,
+         (if Full.h > Menu_Rect.h then Full.h - Menu_Rect.h else 0));
+      Menu_Def    : constant Menus.Model := Build_Menu_Model (V);
+      Popup_Open  : constant Boolean :=
+        Menus.Is_Open (V.Menu_State) or else MD.Is_Open (V.Help_Dialog);
+      Split_Avail : constant Natural :=
+        (if Body_Bounds.w > 2 * Metrics.Space_M then Body_Bounds.w - 2 * Metrics.Space_M else 0);
+      Min_Left    : constant Natural := 360;
+      Min_Right   : constant Natural := 260;
+      Split_Pos   : Natural;
+      Ignored_B   : Boolean;
    begin
       Action := Action_None;
-      UI.Fill_Rect (C, Full, Colors.face);
+      V.Pointer_X := UI_St.pointer.x;
+      V.Pointer_Y := UI_St.pointer.y;
 
-      -------------------------------------------------------------------------
-      --  1. Single Clean Top Toolbar (Capture, Mode, Delay | Zoom, Copy, Save)
-      -------------------------------------------------------------------------
-      Stacks.Take_Top (Root_V, Stacks.Layout_Coord (Bar_H), Top_Bar_Box);
-      declare
-         Bar_R   : constant UI.Rect := Stacks.To_Rect (Top_Bar_Box);
-         Inner   : constant UI.Rect :=
-           (Bar_R.x + Pad, Bar_R.y + 5,
-            (if Bar_R.w > 2 * Pad then Bar_R.w - 2 * Pad else 0), 28);
-         Row_H   : Stacks.HStack := Stacks.Make_HStack (Stacks.To_Box (Inner), Gap => Metrics.Space_S);
-         Slot    : Stacks.Box;
-         Mode_I  : Natural := SM.Capture_Mode'Pos (V.Model.Mode);
-         Mode_C  : Boolean := False;
-         Zoom_I  : Natural := SM.Zoom_Mode'Pos (V.Model.Zoom);
-         Zoom_C  : Boolean := False;
-         Delay_W : constant Natural := Combo.Preferred_Width (D_Def, Min_Width => 88);
-         Cap_W   : constant Natural := Widgets.Button_Width ("     Capture", Chord_Space) + 4;
-         Icon_W  : constant Natural := 34;
-         Hit_Btn : Boolean := False;
-      begin
-         Widgets.Toolbar (C, Bar_R, Colors);
+      if not V.Icons_Loaded then
+         Load_Icons (V);
+      end if;
 
-         --  Primary Capture action with camera glyph
-         Stacks.Take_Left (Row_H, Stacks.Layout_Coord (Cap_W), Slot);
-         declare
-            CR : constant UI.Rect := Stacks.To_Rect (Slot);
-         begin
-            Widgets.Button
-              (C, UI_St, Map, ID_BTN_CAPTURE, CR, Active_Dam, Colors,
-               "     Capture", Btn_R, hint => Chord_Space);
-            Draw_Camera_Glyph ((CR.x + 6, CR.y, 16, CR.h), Colors.accent);
-            if Btn_R.activated then
-               Action := Action_Capture;
+      --  1. Pull retained interactions from previous frame BEFORE clearing Map.
+      if BR.Pull_Value (Map, ID_SPLIT_MAIN, V.Split_Pos) then
+         V.Split_Sized := True;
+      end if;
+      Ignored_B := BR.Pull_Value (Map, ID_INSPECTOR_SCROLL, V.Inspector_Scroll);
+      pragma Unreferenced (Ignored_B);
+
+      if not Popup_Open then
+         for T in SM.Markup_Tool loop
+            if BR.Was_Clicked (Map, ID_TOOL_BASE + Ctrls.Control_ID (SM.Markup_Tool'Pos (T))) then
+               V.Model.Tool := T;
+               Set_Status (V, Tool_Tip (T));
             end if;
-         end;
+         end loop;
 
-         Stacks.Take_Left (Row_H, 210, Slot);
-         Widgets.Segmented_Control
-           (C, UI_St, Map, ID_MODE_BASE, Stacks.To_Rect (Slot), Active_Dam, Colors,
-            Mode_Labels, Mode_I, Mode_C);
-         if Mode_C and then Mode_I <= 2 then
-            V.Model.Mode := SM.Capture_Mode'Val (Mode_I);
-            Set_Status (V, "Capture mode: " & SM.Mode_Label (V.Model.Mode));
+         if BR.Was_Clicked (Map, ID_BTN_UNDO) then
+            declare
+               Undone : Boolean := False;
+            begin
+               SM.Undo_Annotation (V.Model, Undone);
+               Set_Status (V, (if Undone then "Undid last annotation" else "Nothing to undo"));
+            end;
          end if;
 
-         Stacks.Take_Left (Row_H, Stacks.Layout_Coord (Delay_W), Slot);
-         Delay_Rect := Stacks.To_Rect (Slot);
+         if BR.Was_Clicked (Map, ID_BTN_CLEAR) then
+            SM.Clear_Annotations (V.Model);
+            Set_Status (V, "Cleared all annotations");
+         end if;
 
-         --  Right actions: crisp 3D icon buttons for Save & Copy + Zoom
-         Stacks.Take_Right (Row_H, Stacks.Layout_Coord (Icon_W), Slot);
-         declare
-            SR : constant UI.Rect := Stacks.To_Rect (Slot);
-         begin
-            Icon_Button (ID_BTN_SAVE, SR, False, "Save QOI image [Ctrl+S]", Hit_Btn);
-            Draw_Save_Glyph (SR, Colors.text);
-            if Hit_Btn then
-               Action := Action_Save_QOI;
+         for Ink in SM.Ink_Color loop
+            if BR.Was_Clicked (Map, ID_INK_BASE + Ctrls.Control_ID (SM.Ink_Color'Pos (Ink))) then
+               V.Model.Ink := Ink;
+               Set_Status (V, "Markup ink: " & SM.Ink_Label (Ink));
             end if;
-         end;
+         end loop;
 
-         Stacks.Take_Right (Row_H, Stacks.Layout_Coord (Icon_W), Slot);
-         declare
-            CR : constant UI.Rect := Stacks.To_Rect (Slot);
-         begin
-            Icon_Button (ID_BTN_COPY, CR, False, "Copy flattened frame to clipboard [Ctrl+C]", Hit_Btn);
-            CuBit.UI.Icons.Draw
-              (C, CR.x + (if CR.w > 16 then (CR.w - 16) / 2 else 0),
-               CR.y + (if CR.h > 16 then (CR.h - 16) / 2 else 0),
-               CuBit.UI.Icons.Copy);
-            if Hit_Btn then
-               Action := Action_Copy_Clipboard;
-            end if;
-         end;
-
-         Stacks.Take_Right (Row_H, 168, Slot);
-         Widgets.Segmented_Control
-           (C, UI_St, Map, ID_ZOOM_BASE, Stacks.To_Rect (Slot), Active_Dam, Colors,
-            Zoom_Labels, Zoom_I, Zoom_C);
-         if Zoom_C and then Zoom_I <= 2 then
-            V.Model.Zoom := SM.Zoom_Mode'Val (Zoom_I);
-         end if;
-      end;
-
-      -------------------------------------------------------------------------
-      --  2. Main Workspace: Compact Left Icon Tool Strip + Preview & Inspector
-      -------------------------------------------------------------------------
-      Body_Box := Stacks.Remaining_V (Root_V);
-      declare
-         Body_R     : constant UI.Rect := Stacks.To_Rect (Body_Box);
-         Work_H_Box : Stacks.HStack :=
-           Stacks.Make_HStack
-             ((X => Stacks.Layout_Coord (Body_R.x + Pad),
-               Y => Stacks.Layout_Coord (Body_R.y + Metrics.Space_S),
-               W => Stacks.Layout_Coord (if Body_R.w > 2 * Pad then Body_R.w - 2 * Pad else 0),
-               H => Stacks.Layout_Coord (if Body_R.h > 2 * Metrics.Space_S then Body_R.h - 2 * Metrics.Space_S else 0)),
-              Gap => Metrics.Space_S);
-         Rail_Box   : Stacks.Box;
-         Main_Box   : Stacks.Box;
-         Main_R     : UI.Rect;
-      begin
-         Stacks.Take_Left (Work_H_Box, 44, Rail_Box);
-         declare
-            Rail_R  : constant UI.Rect := Stacks.To_Rect (Rail_Box);
-            Rail_In : UI.Rect;
-            Rail_V  : Stacks.VStack;
-            Btn_B   : Stacks.Box;
-            Hit_B   : Boolean := False;
-            type Tool_Hint_List is array (SM.Markup_Tool) of access constant String;
-            H_Crop : aliased constant String := "Crop [1] — drag to select area, Enter to apply";
-            H_Arr  : aliased constant String := "Arrow [2] — drag on canvas to point";
-            H_Box  : aliased constant String := "Box [3] — drag to outline a region";
-            H_Hlt  : aliased constant String := "Highlight [4] — drag translucent amber highlight";
-            H_Red  : aliased constant String := "Redact [5] — drag permanent black redaction block";
-            H_Cut  : aliased constant String := "Cutout BG [6] — click canvas background to make transparent";
-            Hints  : constant Tool_Hint_List :=
-              [SM.Tool_Crop      => H_Crop'Access,
-               SM.Tool_Arrow     => H_Arr'Access,
-               SM.Tool_Box       => H_Box'Access,
-               SM.Tool_Highlight => H_Hlt'Access,
-               SM.Tool_Redact    => H_Red'Access,
-               SM.Tool_Cutout_BG => H_Cut'Access];
-         begin
-            Widgets.Panel (C, Rail_R, Colors, Rail_In, padding => 4);
-            Rail_V := Stacks.Make_VStack (Stacks.To_Box (Rail_In), Gap => 5);
-
-            for T in SM.Markup_Tool loop
-               Stacks.Take_Top (Rail_V, 30, Btn_B);
-               declare
-                  BR : constant UI.Rect := Stacks.To_Rect (Btn_B);
-                  ID : constant Ctrls.Control_ID := ID_TOOL_BASE + Ctrls.Control_ID (SM.Markup_Tool'Pos (T));
-               begin
-                  Icon_Button (ID, BR, V.Model.Tool = T, Hints (T).all, Hit_B);
-                  Draw_Tool_Glyph (T, BR, (if V.Model.Tool = T then Colors.accent else Colors.text));
-                  if Hit_B then
-                     V.Model.Tool := T;
-                     Set_Status (V, Hints (T).all);
-                  end if;
-               end;
-            end loop;
-
-            --  Separator before Ink Swatch / Undo / Clear
-            Stacks.Take_Top (Rail_V, 6, Btn_B);
+         if BR.Was_Clicked (Map, ID_INS_CROP) and then V.Model.Has_Crop then
             declare
-               Sep_R : constant UI.Rect := Stacks.To_Rect (Btn_B);
+               OK : Boolean := False;
             begin
-               UI.Fill_Rect (C, (Sep_R.x + 2, Sep_R.y + 3, (if Sep_R.w > 4 then Sep_R.w - 4 else 0), 1), Colors.shadow);
-            end;
-
-            --  Ink color swatch cycler button
-            Stacks.Take_Top (Rail_V, 28, Btn_B);
-            declare
-               BR : constant UI.Rect := Stacks.To_Rect (Btn_B);
-               SW : constant UI.Rect :=
-                 (BR.x + 7, BR.y + 6,
-                  (if BR.w > 14 then BR.w - 14 else 4),
-                  (if BR.h > 12 then BR.h - 12 else 4));
-            begin
-               Icon_Button
-                 (ID_BTN_INK, BR, False,
-                  "Markup ink: " & SM.Ink_Label (V.Model.Ink) & " (click to cycle color)", Hit_B);
-               UI.Fill_Rect (C, SW, UI.Color (SM.Ink_RGB (V.Model.Ink)));
-               UI.Stroke_Rect (C, SW, Colors.darkShadow, Colors.highlight);
-               if Hit_B then
-                  V.Model.Ink :=
-                    (if V.Model.Ink = SM.Ink_Color'Last then SM.Ink_Color'First
-                     else SM.Ink_Color'Succ (V.Model.Ink));
-                  Set_Status (V, "Markup ink: " & SM.Ink_Label (V.Model.Ink));
-               end if;
-            end;
-
-            --  Undo icon button
-            Stacks.Take_Top (Rail_V, 28, Btn_B);
-            declare
-               BR : constant UI.Rect := Stacks.To_Rect (Btn_B);
-            begin
-               Icon_Button (ID_BTN_UNDO, BR, False, "Undo last annotation [Ctrl+Z]", Hit_B);
-               CuBit.UI.Icons.Draw
-                 (C, BR.x + (if BR.w > 16 then (BR.w - 16) / 2 else 0),
-                  BR.y + (if BR.h > 16 then (BR.h - 16) / 2 else 0),
-                  CuBit.UI.Icons.Go_Back);
-               if Hit_B then
-                  declare
-                     Undone : Boolean := False;
-                  begin
-                     SM.Undo_Annotation (V.Model, Undone);
-                     Set_Status (V, (if Undone then "Undid last annotation" else "Nothing to undo"));
-                  end;
-               end if;
-            end;
-
-            --  Clear all annotations icon button
-            Stacks.Take_Top (Rail_V, 28, Btn_B);
-            declare
-               BR : constant UI.Rect := Stacks.To_Rect (Btn_B);
-            begin
-               Icon_Button (ID_BTN_CLEAR, BR, False, "Clear all annotations", Hit_B);
-               CuBit.UI.Icons.Draw
-                 (C, BR.x + (if BR.w > 16 then (BR.w - 16) / 2 else 0),
-                  BR.y + (if BR.h > 16 then (BR.h - 16) / 2 else 0),
-                  CuBit.UI.Icons.Trash);
-               if Hit_B then
-                  SM.Clear_Annotations (V.Model);
-                  Set_Status (V, "Cleared all annotations");
-               end if;
-            end;
-         end;
-
-         Main_Box := Stacks.Remaining_H (Work_H_Box);
-         Main_R := Stacks.To_Rect (Main_Box);
-         if not V.Split_Sized and then Main_R.w > 400 then
-            V.Split_Pos := (Main_R.w * 72) / 100;
-            V.Split_Sized := True;
-         end if;
-         Widgets.Split_Pane
-           (C, UI_St, Map, ID_SPLIT_MAIN, Main_R, Active_Dam, Colors,
-            vertical => True, position => V.Split_Pos,
-            first => Left_Pane, second => Right_Pane, minFirst => 420, minSecond => 240);
-      end;
-
-      -------------------------------------------------------------------------
-      --  3A. Left Pane: Dark-Slate Preview & Markup Canvas
-      -------------------------------------------------------------------------
-      declare
-         Well_R : constant UI.Rect := Left_Pane;
-         Inner  : constant UI.Rect :=
-           (Well_R.x + 2, Well_R.y + 2,
-            (if Well_R.w > 4 then Well_R.w - 4 else 0),
-            (if Well_R.h > 4 then Well_R.h - 4 else 0));
-         Surf_Hover : Boolean := False;
-      begin
-         V.Canvas_Rect := Inner;
-         UI.Fill_Rect (C, Well_R, UI.Color (16#FF2A_323C#));
-         UI.Stroke_Rect (C, Well_R, Colors.edge, Colors.highlight);
-         if Inner.w > 4 and then Inner.h > 4 then
-            UI.Stroke_Rect (C, (Well_R.x + 1, Well_R.y + 1, Well_R.w - 2, Well_R.h - 2),
-                            UI.Color (16#FF1C_222A#), UI.Color (16#FF43_4E5C#));
-         end if;
-
-         if V.Model.Has_Image and then V.Model.Img_W > 0 and then V.Model.Img_H > 0
-           and then Inner.w > 24 and then Inner.h > 24
-         then
-            declare
-               Pad_C  : constant Natural := 18;
-               AvailW : constant Natural := Inner.w - 2 * Pad_C;
-               AvailH : constant Natural := Inner.h - 2 * Pad_C;
-               Draw_W : Natural := V.Model.Img_W;
-               Draw_H : Natural := V.Model.Img_H;
-               DX, DY : Natural;
-               Img_R  : UI.Rect;
-            begin
-               case V.Model.Zoom is
-                  when SM.Zoom_Fit =>
-                     if Draw_W * AvailH > AvailW * Draw_H then
-                        Draw_W := AvailW;
-                        Draw_H := Natural'Max (1, (V.Model.Img_H * AvailW) / V.Model.Img_W);
-                     else
-                        Draw_H := AvailH;
-                        Draw_W := Natural'Max (1, (V.Model.Img_W * AvailH) / V.Model.Img_H);
-                     end if;
-                  when SM.Zoom_100 =>
-                     Draw_W := Natural'Min (AvailW, V.Model.Img_W);
-                     Draw_H := Natural'Min (AvailH, V.Model.Img_H);
-                  when SM.Zoom_200 =>
-                     Draw_W := Natural'Min (AvailW, V.Model.Img_W * 2);
-                     Draw_H := Natural'Min (AvailH, V.Model.Img_H * 2);
-               end case;
-               DX := Inner.x + (Inner.w - Draw_W) / 2;
-               DY := Inner.y + (Inner.h - Draw_H) / 2;
-               Img_R := (DX, DY, Draw_W, Draw_H);
-               V.Img_Draw_Rect := Img_R;
-
-               UI.Fill_Rect
-                 (C, (DX - 2, DY - 2, Draw_W + 4, Draw_H + 4),
-                  UI.Color (16#FF1A_2028#));
-
-               --  Ultra-fast scanline blit with fixed-point scaling & checkerboard alpha
-               declare
-                  Fast_Direct : constant Boolean :=
-                    C.addr /= System.Null_Address
-                    and then C.densityNumerator = 1
-                    and then C.densityDenominator = 1
-                    and then C.originX = 0
-                    and then C.originY = 0
-                    and then DX + Draw_W <= C.width
-                    and then DY + Draw_H <= C.height
-                    and then not C.clipEnabled;
-                  Step_X : constant Unsigned_32 :=
-                    Shift_Left (Unsigned_32 (V.Model.Img_W), 16) / Unsigned_32 (Draw_W);
-                  Step_Y : constant Unsigned_32 :=
-                    Shift_Left (Unsigned_32 (V.Model.Img_H), 16) / Unsigned_32 (Draw_H);
-                  Src_Y_FP : Unsigned_32 := 0;
-               begin
-                  if Fast_Direct then
-                     for SY in 0 .. Draw_H - 1 loop
-                        declare
-                           IY      : constant Natural :=
-                             Natural'Min (V.Model.Img_H - 1, Natural (Shift_Right (Src_Y_FP, 16)));
-                           Row_Off : constant Natural := IY * V.Model.Img_W;
-                           Chk_Y   : constant Natural := (SY / 8) mod 2;
-                           Row_Addr : constant System.Address :=
-                             C.addr + System.Storage_Elements.Storage_Offset ((DY + SY) * C.pitch + DX * 4);
-                           type Scanline is array (0 .. Draw_W - 1) of Unsigned_32;
-                           Dst : Scanline with Import, Address => Row_Addr;
-                           Src_X_FP : Unsigned_32 := 0;
-                        begin
-                           if not V.Model.BG_Cutout_Done then
-                              for SX in 0 .. Draw_W - 1 loop
-                                 Dst (SX) := V.Model.Pixels (Row_Off + Natural (Shift_Right (Src_X_FP, 16)));
-                                 Src_X_FP := Src_X_FP + Step_X;
-                              end loop;
-                           else
-                              for SX in 0 .. Draw_W - 1 loop
-                                 declare
-                                    Pix : constant Unsigned_32 :=
-                                      V.Model.Pixels (Row_Off + Natural (Shift_Right (Src_X_FP, 16)));
-                                    A   : constant Unsigned_32 := Shift_Right (Pix, 24) and 16#FF#;
-                                 begin
-                                    if A = 255 then
-                                       Dst (SX) := Pix;
-                                    else
-                                       declare
-                                          Chk : constant Unsigned_32 :=
-                                            (if ((SX / 8) + Chk_Y) mod 2 = 0
-                                             then 16#FFD8_DFE7# else 16#FFBC_C6D2#);
-                                       begin
-                                          Dst (SX) := (if A = 0 then Chk else Blend_Over (Chk, Pix));
-                                       end;
-                                    end if;
-                                 end;
-                                 Src_X_FP := Src_X_FP + Step_X;
-                              end loop;
-                           end if;
-                        end;
-                        Src_Y_FP := Src_Y_FP + Step_Y;
-                     end loop;
-                  else
-                     for SY in 0 .. Draw_H - 1 loop
-                        declare
-                           IY      : constant Natural :=
-                             Natural'Min (V.Model.Img_H - 1, (SY * V.Model.Img_H) / Draw_H);
-                           Row_Off : constant Natural := IY * V.Model.Img_W;
-                           Chk_Y   : constant Natural := (SY / 8) mod 2;
-                           Scr_Y   : constant Natural := DY + SY;
-                        begin
-                           for SX in 0 .. Draw_W - 1 loop
-                              declare
-                                 IX      : constant Natural :=
-                                   Natural'Min (V.Model.Img_W - 1, (SX * V.Model.Img_W) / Draw_W);
-                                 Pix     : constant Unsigned_32 := V.Model.Pixels (Row_Off + IX);
-                                 A       : constant Unsigned_32 := Shift_Right (Pix, 24) and 16#FF#;
-                                 Out_Pix : Unsigned_32;
-                              begin
-                                 if A = 255 then
-                                    Out_Pix := Pix;
-                                 else
-                                    declare
-                                       Chk : constant Unsigned_32 :=
-                                         (if ((SX / 8) + Chk_Y) mod 2 = 0
-                                          then 16#FFD8_DFE7# else 16#FFBC_C6D2#);
-                                    begin
-                                       Out_Pix := (if A = 0 then Chk else Blend_Over (Chk, Pix));
-                                    end;
-                                 end if;
-                                 UI.Set_Pixel (C, DX + SX, Scr_Y, UI.Color (Out_Pix));
-                              end;
-                           end loop;
-                        end;
-                     end loop;
-                  end if;
-               end;
-
-               --  Non-destructive annotations overlay
-               for I in 1 .. V.Model.Ann_Count loop
-                  declare
-                     A : SM.Annotation renames V.Model.Annotations (I);
-                  begin
-                     if A.Active then
-                        Draw_Annotation_Overlay
-                          (C, Img_R, V.Model.Img_W, V.Model.Img_H,
-                           A.Kind, A.Ink, A.X0, A.Y0, A.X1, A.Y1);
-                     end if;
-                  end;
-               end loop;
-
-               --  Live drag rubber-band preview
-               if V.Dragging then
-                  case V.Model.Tool is
-                     when SM.Tool_Arrow =>
-                        Draw_Annotation_Overlay
-                          (C, Img_R, V.Model.Img_W, V.Model.Img_H,
-                           SM.Ann_Arrow, V.Model.Ink,
-                           V.Drag_Start_X, V.Drag_Start_Y, V.Drag_Cur_X, V.Drag_Cur_Y);
-                     when SM.Tool_Box =>
-                        Draw_Annotation_Overlay
-                          (C, Img_R, V.Model.Img_W, V.Model.Img_H,
-                           SM.Ann_Box, V.Model.Ink,
-                           V.Drag_Start_X, V.Drag_Start_Y, V.Drag_Cur_X, V.Drag_Cur_Y);
-                     when SM.Tool_Highlight =>
-                        Draw_Annotation_Overlay
-                          (C, Img_R, V.Model.Img_W, V.Model.Img_H,
-                           SM.Ann_Highlight, V.Model.Ink,
-                           V.Drag_Start_X, V.Drag_Start_Y, V.Drag_Cur_X, V.Drag_Cur_Y);
-                     when SM.Tool_Redact =>
-                        Draw_Annotation_Overlay
-                          (C, Img_R, V.Model.Img_W, V.Model.Img_H,
-                           SM.Ann_Redact, V.Model.Ink,
-                           V.Drag_Start_X, V.Drag_Start_Y, V.Drag_Cur_X, V.Drag_Cur_Y);
-                     when SM.Tool_Crop | SM.Tool_Cutout_BG =>
-                        null;
-                  end case;
-               end if;
-
-               --  Active dashed crop selection frame + dimension pill badge
-               if V.Model.Has_Crop and then V.Model.Crop.W >= 8 and then V.Model.Crop.H >= 8 then
-                  declare
-                     CX0 : constant Natural := Img_To_Scr_X (Img_R, V.Model.Img_W, V.Model.Crop.X);
-                     CY0 : constant Natural := Img_To_Scr_Y (Img_R, V.Model.Img_H, V.Model.Crop.Y);
-                     CX1 : constant Natural :=
-                       Img_To_Scr_X (Img_R, V.Model.Img_W, V.Model.Crop.X + V.Model.Crop.W);
-                     CY1 : constant Natural :=
-                       Img_To_Scr_Y (Img_R, V.Model.Img_H, V.Model.Crop.Y + V.Model.Crop.H);
-                     CR  : constant UI.Rect :=
-                       (CX0, CY0, Natural'Max (4, CX1 - CX0), Natural'Max (4, CY1 - CY0));
-                     Dim_Str : constant String :=
-                       Trim_Nat (V.Model.Crop.W) & " x " & Trim_Nat (V.Model.Crop.H) & " px";
-                     Pill_W  : constant Natural := UI.UI_Text_Width (Dim_Str) + 14;
-                     Pill_H  : constant Natural := UI.UI_Text_Height + 6;
-                     Pill_Y  : constant Natural :=
-                       (if CY0 > Inner.y + Pill_H + 8 then CY0 - Pill_H - 8 else CY0 + 6);
-                  begin
-                     Draw_Dashed_Rect (C, CR, UI.Color (16#FFF2_F6FA#));
-                     UI.Fill_Rect (C, (CX0, Pill_Y, Pill_W, Pill_H), UI.Color (16#FFF4_F7FA#));
-                     UI.Stroke_Rect (C, (CX0, Pill_Y, Pill_W, Pill_H),
-                                     UI.Color (16#FF94_A3B8#), UI.Color (16#FF47_5569#));
-                     UI.Draw_UI_Text_Transparent
-                       (C, CX0 + 7, Pill_Y + 3, Dim_Str, UI.Color (16#FF1E_293B#));
-                  end;
-               end if;
-
-               --  Interactive pointer surface for drawing / magic wand
-               Ctrls.Add_Surface (Map, ID_CANVAS_SURF, Img_R);
-               Surf_Hover := UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, Img_R);
-               if not Popup_Open then
-                  declare
-                     IX : constant Natural := Scr_To_Img_X (Img_R, V.Model.Img_W, UI_St.pointer.x);
-                     IY : constant Natural := Scr_To_Img_Y (Img_R, V.Model.Img_H, UI_St.pointer.y);
-                  begin
-                     if Surf_Hover and then UI_St.pointer.pressed then
-                        if V.Model.Tool = SM.Tool_Cutout_BG then
-                           declare
-                              Pct : Natural := 0;
-                           begin
-                              SM.Magic_Wand_Remove_At (V.Model, IX, IY, Pct);
-                              Set_Status (V, "Magic wand cutout: " & Trim_Nat (Pct) & "% transparent");
-                              Action := Action_Publish_Outlet;
-                           end;
-                        else
-                           V.Dragging := True;
-                           V.Drag_Start_X := IX;
-                           V.Drag_Start_Y := IY;
-                           V.Drag_Cur_X := IX;
-                           V.Drag_Cur_Y := IY;
-                        end if;
-                     elsif V.Dragging and then UI_St.pointer.down then
-                        V.Drag_Cur_X := IX;
-                        V.Drag_Cur_Y := IY;
-                        if V.Model.Tool = SM.Tool_Crop then
-                           declare
-                              X0 : constant Natural := Natural'Min (V.Drag_Start_X, V.Drag_Cur_X);
-                              Y0 : constant Natural := Natural'Min (V.Drag_Start_Y, V.Drag_Cur_Y);
-                              W  : constant Natural := Natural'Max (V.Drag_Start_X, V.Drag_Cur_X) - X0;
-                              H  : constant Natural := Natural'Max (V.Drag_Start_Y, V.Drag_Cur_Y) - Y0;
-                           begin
-                              if W >= 16 and then H >= 16 then
-                                 SM.Set_Crop (V.Model, (X0, Y0, W, H));
-                              end if;
-                           end;
-                        end if;
-                     elsif V.Dragging and then UI_St.pointer.released then
-                        V.Dragging := False;
-                        case V.Model.Tool is
-                           when SM.Tool_Arrow =>
-                              SM.Add_Annotation (V.Model, SM.Ann_Arrow, V.Model.Ink,
-                                                 V.Drag_Start_X, V.Drag_Start_Y, IX, IY);
-                           when SM.Tool_Box =>
-                              SM.Add_Annotation (V.Model, SM.Ann_Box, V.Model.Ink,
-                                                 V.Drag_Start_X, V.Drag_Start_Y, IX, IY);
-                           when SM.Tool_Highlight =>
-                              SM.Add_Annotation (V.Model, SM.Ann_Highlight, V.Model.Ink,
-                                                 V.Drag_Start_X, V.Drag_Start_Y, IX, IY);
-                           when SM.Tool_Redact =>
-                              SM.Add_Annotation (V.Model, SM.Ann_Redact, V.Model.Ink,
-                                                 V.Drag_Start_X, V.Drag_Start_Y, IX, IY);
-                           when SM.Tool_Crop | SM.Tool_Cutout_BG =>
-                              null;
-                        end case;
-                     end if;
-                  end;
-               end if;
-            end;
-         end if;
-      end;
-
-      -------------------------------------------------------------------------
-      --  3B. Right Pane: Capture Details + Recent Captures Inspector
-      -------------------------------------------------------------------------
-      declare
-         Side_V   : Stacks.VStack :=
-           Stacks.Make_VStack (Stacks.To_Box (Right_Pane), Gap => Metrics.Space_M);
-         Det_Box  : Stacks.Box;
-         Hist_Box : Stacks.Box;
-         Det_In   : UI.Rect;
-         Hist_In  : UI.Rect;
-      begin
-         Stacks.Take_Top (Side_V, 214, Det_Box);
-         Widgets.Group_Box
-           (C, Stacks.To_Rect (Det_Box), Colors, "Capture Details", Det_In, padding => 10);
-         declare
-            DV     : Stacks.VStack :=
-              Stacks.Make_VStack (Stacks.To_Box (Det_In), Gap => 6);
-            Row    : Stacks.Box;
-            Row_H  : constant Natural := 20;
-            Dim_S  : constant String :=
-              Trim_Nat (V.Model.Img_W) & " x " & Trim_Nat (V.Model.Img_H) & " px";
-            Ann_S  : constant String :=
-              (if V.Model.Ann_Count = 0 then "None"
-               else Trim_Nat (V.Model.Ann_Count) & " active (vector)");
-            BG_S   : constant String :=
-              (if V.Model.BG_Cutout_Done
-               then "Cutout (" & Trim_Nat (V.Model.Transparent_Pct) & "%)"
-               else "Opaque");
-            Pol_S  : constant String :=
-              (if V.Model.Shielded_Policy then "Redacted" else "Standard");
-         begin
-            Stacks.Take_Top (DV, Stacks.Layout_Coord (Row_H), Row);
-            Widgets.Key_Value (C, Stacks.To_Rect (Row), Colors, "Dimensions:", Dim_S);
-
-            Stacks.Take_Top (DV, Stacks.Layout_Coord (Row_H), Row);
-            Widgets.Key_Value (C, Stacks.To_Rect (Row), Colors, "Mode:",
-                               SM.Mode_Label (V.Model.Mode) & " Capture");
-
-            Stacks.Take_Top (DV, Stacks.Layout_Coord (Row_H), Row);
-            Widgets.Key_Value (C, Stacks.To_Rect (Row), Colors, "Annotations:", Ann_S);
-
-            Stacks.Take_Top (DV, Stacks.Layout_Coord (Row_H), Row);
-            Widgets.Key_Value (C, Stacks.To_Rect (Row), Colors, "Background:", BG_S);
-
-            Stacks.Take_Top (DV, Stacks.Layout_Coord (Row_H), Row);
-            Widgets.Key_Value (C, Stacks.To_Rect (Row), Colors, "Trust Policy:", Pol_S);
-
-            Stacks.Take_Top (DV, 6, Row);
-            Stacks.Take_Top (DV, 30, Row);
-            declare
-               BR   : constant UI.Rect := Stacks.To_Rect (Row);
-               Half : constant Natural := (if BR.w > 8 then (BR.w - 8) / 2 else BR.w);
-               B1   : constant UI.Rect := (BR.x, BR.y, Half, BR.h);
-               B2   : constant UI.Rect := (BR.x + Half + 8, BR.y, BR.w - Half - 8, BR.h);
-               BG_L : constant String :=
-                 (if V.Model.BG_Cutout_Done then "Restore BG" else "Auto Cutout BG");
-            begin
-               Widgets.Button (C, UI_St, Map, ID_INS_AUTO_BG, B1, Active_Dam, Colors, BG_L, Btn_R);
-               if Btn_R.activated then
-                  if V.Model.BG_Cutout_Done then
-                     SM.Restore_Background (V.Model);
-                     Set_Status (V, "Restored original opaque background");
-                  else
-                     declare
-                        Pct : Natural := 0;
-                     begin
-                        SM.Auto_Remove_Background (V.Model, Pct);
-                        Set_Status (V, "Smart background cutout: " & Trim_Nat (Pct) & "% transparent alpha");
-                     end;
-                  end if;
+               SM.Apply_Crop (V.Model, OK);
+               if OK then
+                  Set_Status
+                    (V,
+                     "Cropped to " & Trim_Nat (V.Model.Img_W) & " x "
+                     & Trim_Nat (V.Model.Img_H) & " px");
                   Action := Action_Publish_Outlet;
                end if;
-
-               if V.Model.Has_Crop then
-                  Widgets.Button (C, UI_St, Map, ID_INS_CROP, B2, Active_Dam, Colors, "Apply Crop", Btn_R);
-                  if Btn_R.activated then
-                     declare
-                        OK : Boolean := False;
-                     begin
-                        SM.Apply_Crop (V.Model, OK);
-                        if OK then
-                           Set_Status (V, "Cropped to " & Trim_Nat (V.Model.Img_W) & " x "
-                                       & Trim_Nat (V.Model.Img_H) & " px");
-                           Action := Action_Publish_Outlet;
-                        end if;
-                     end;
-                  end if;
-               else
-                  Widgets.Disabled_Button (C, B2, Colors, "Apply Crop");
-               end if;
             end;
-         end;
+         end if;
+      end if;
 
-         --  Bottom Group_Box: Recent Captures (CuBit.UI.Tables)
-         Hist_Box := Stacks.Remaining_V (Side_V);
-         Widgets.Group_Box
-           (C, Stacks.To_Rect (Hist_Box), Colors, "Recent Captures", Hist_In, padding => 8);
-         declare
-            Header_H : constant Natural := 24;
-            Row_H    : constant Natural := 26;
-            H_Rect   : constant UI.Rect :=
-              (Hist_In.x, Hist_In.y, Hist_In.w, Natural'Min (Header_H, Hist_In.h));
-            R_Area   : constant UI.Rect :=
-              (Hist_In.x, Hist_In.y + H_Rect.h, Hist_In.w,
-               (if Hist_In.h > H_Rect.h then Hist_In.h - H_Rect.h else 0));
-            Right_F  : constant Tables.Column_Flags := [3 => True, others => False];
-            Hover_S  : Boolean := False;
+      Ctrls.Clear (Map);
+      TT.Clear (V.Tips);
+      UI.Fill_Rect (C, Full, Colors.face);
 
-            function Col_Title (Col : Tables.Column_Index) return String is
-              (case Col is when 1 => "Time", when 2 => "Mode", when others => "Size");
-            procedure Draw_Hdr is new Tables.Columns_Header (Col_Title);
-         begin
-            UI.Fill_Rect (C, Hist_In, Colors.field);
-            UI.Stroke_Rect (C, Hist_In, Colors.edge, Colors.highlight);
+      if Full.w < 480 or else Full.h < 300 then
+         return;
+      end if;
 
-            Draw_Hdr (C, UI_St, Map, ID_HIST_COL, H_Rect, Active_Dam, Colors,
-                      V.Hist_Cols, Right_Aligned => Right_F);
-
-            Ctrls.Add_Surface (Map, ID_HIST_SURF, R_Area);
-            Hover_S := UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, R_Area);
-            V.Hovered_Row := 0;
-            if Hover_S and then R_Area.h > 0 and then UI_St.pointer.y >= R_Area.y then
-               declare
-                  Idx : constant Natural := ((UI_St.pointer.y - R_Area.y) / Row_H) + 1;
-               begin
-                  if Idx >= 1 and then Idx <= V.Model.History_Count then
-                     V.Hovered_Row := Idx;
-                     if UI_St.pointer.pressed and then not Popup_Open then
-                        V.Model.Selected_Hist := Idx;
-                        V.Model.Mode := V.Model.History (Idx).Mode;
-                        Set_Status
-                          (V,
-                           "Selected history #" & Trim_Nat (V.Model.History (Idx).Id)
-                           & " (" & SM.Mode_Label (V.Model.History (Idx).Mode) & ")");
-                     end if;
-                  end if;
-               end;
-            end if;
-
-            for I in 1 .. V.Model.History_Count loop
-               exit when (I - 1) * Row_H + Row_H > R_Area.h;
-               declare
-                  H    : SM.History_Entry renames V.Model.History (I);
-                  RBox : constant UI.Rect := (R_Area.x, R_Area.y + (I - 1) * Row_H, R_Area.w, Row_H);
-                  Sel  : constant Boolean := (I = V.Model.Selected_Hist);
-                  function Cell (Col : Tables.Column_Index) return String is
-                    (case Col is
-                        when 1 => H.Time_Str (1 .. H.Time_Len),
-                        when 2 => (if H.BG_Removed then "Cutout" else SM.Mode_Label (H.Mode)),
-                        when others => Trim_Nat (H.Width) & "x" & Trim_Nat (H.Height));
-                  function Ink (Col : Tables.Column_Index; Default : UI.Color) return UI.Color is
-                    (if Sel then Default
-                     elsif Col = 1 then Colors.muted
-                     else Default);
-                  procedure Draw_Row is new Tables.Draw_Columns_Row (Cell, Ink);
-               begin
-                  Draw_Row (C, RBox, Colors, V.Hist_Cols, Sel, I = V.Hovered_Row, Right_Aligned => Right_F);
-               end;
-            end loop;
-         end;
-      end;
+      --  Compute balanced split position for current window width.
+      if not V.Split_Sized then
+         Split_Pos := (Split_Avail * 66) / 100;
+      else
+         Split_Pos := V.Split_Pos;
+      end if;
+      if Split_Avail > Min_Right + 7 then
+         Split_Pos := Natural'Max (Min_Left, Natural'Min (Split_Pos, Split_Avail - Min_Right - 7));
+      end if;
 
       -------------------------------------------------------------------------
-      --  4. Bottom Status Line (CuBit.UI.Status_Lines with raised keycaps)
+      --  2. Declarative CuBit.UI.Boxes Layout Tree
       -------------------------------------------------------------------------
       declare
-         Line : SL.Line;
-         Lead : constant String :=
-           (if Hover_Len > 0 then Hover_Hint (1 .. Hover_Len)
-            else V.Status_Text (1 .. V.Status_Len));
+         Hero_Kind : constant Hero_Icon_Kind :=
+           (if V.Capture_Denied or else V.Capture_Error then Icon_Hero_Warning
+            elsif not V.Model.Has_Image then Icon_Hero_Capture
+            else Icon_Hero_Photo);
+         Hero_Title : constant String :=
+           (if V.Model.Has_Image
+            then Trim_Nat (V.Model.Img_W) & " x " & Trim_Nat (V.Model.Img_H) & " px"
+            else "No capture");
+         Hero_Sub : constant String :=
+           (if not V.Model.Has_Image then "Waiting for frame"
+            elsif V.Model.BG_Cutout_Done
+            then "Cutout (" & Trim_Nat (V.Model.Transparent_Pct) & "% alpha)"
+            else "Opaque RGBA");
+         --  HIG Badges-for-Exceptions rule: reserve Add_Badge strictly for
+         --  alert / restricted / fault states (never normal static nouns).
+         Has_Ex_Badge : constant Boolean :=
+           V.Capture_Denied
+           or else V.Capture_Error
+           or else V.Delay_Armed
+           or else (V.Model.Has_Image and then (V.Model.Shielded_Policy or else Has_Redaction_Markup (V)));
+         Ex_Badge_Text : constant String :=
+           (if V.Capture_Denied then "Denied"
+            elsif V.Capture_Error then "Error"
+            elsif V.Delay_Armed then "Delay Active"
+            else "Redacted");
+         BG_Btn_Lbl : constant String :=
+           (if V.Model.BG_Cutout_Done then "Restore BG" else "Auto Cutout");
+         Hist_Rows_H : constant Natural :=
+           24 + Natural'Max (2, Natural'Min (V.Model.History_Count, 6)) * 26 + 4;
+      begin
+         B.Clear (V.Layout);
+         B.Begin_App_Shell (V.Layout, Margin => Metrics.Space_M, Spacing => Metrics.Space_S);
+
+            --  Top Responsive Toolbar (single row at default width, wraps cleanly at narrow width)
+            B.Begin_Toolbar
+              (V.Layout, Spacing => Metrics.Space_S,
+               Pad_X => Metrics.Space_S, Pad_Y => Metrics.Space_XS + 1);
+               B.Begin_Flow_Row
+                 (V.Layout, Spacing => Metrics.Space_S, Row_Spacing => Metrics.Space_XS,
+                  Align => B.Align_Center, Width_Growth => B.Fill);
+                  BR.Add_Icon_Button
+                    (V.Layout, "Capture", B.Widget_Id (ID_BTN_CAPTURE),
+                     Icon_Slot => Toolbar_Slot (Icon_Capture),
+                     Icon_Size => 16,
+                     Tone      => B.Button_Accent,
+                     Shortcut  => Chord_Space);
+                  B.Add_Segmented
+                    (V.Layout, "Region|Window|Full",
+                     SM.Capture_Mode'Pos (V.Model.Mode),
+                     B.Widget_Id (ID_MODE_BASE));
+                  B.Add_Segmented
+                    (V.Layout, "Fit|100%|200%",
+                     SM.Zoom_Mode'Pos (V.Model.Zoom),
+                     B.Widget_Id (ID_ZOOM_BASE));
+                  BR.Add_Icon_Button
+                    (V.Layout, "Copy", B.Widget_Id (ID_BTN_COPY),
+                     Icon_Slot       => Toolbar_Slot (Icon_Copy),
+                     Icon_Size       => 16,
+                     Enabled         => V.Model.Has_Image,
+                     Accessible_Name => "Copy flattened image to clipboard");
+                  BR.Add_Icon_Button
+                    (V.Layout, "Save", B.Widget_Id (ID_BTN_SAVE),
+                     Icon_Slot       => Toolbar_Slot (Icon_Save),
+                     Icon_Size       => 16,
+                     Enabled         => V.Model.Has_Image,
+                     Accessible_Name => "Save lossless QOI image");
+                  B.Add_Context_Help
+                    (V.Layout, B.Widget_Id (ID_HELP_CAPTURE),
+                     Title => "Screen Capture & Privacy",
+                     Text  => "How CuBit captures and protects your screen." & ASCII.LF
+                              & "Captures request explicit compositor consent under Desktop Capture Policy. "
+                              & "Protected surfaces (such as Vault secrets) are automatically redacted "
+                              & "before frames reach this app. Copy and Save bake Redact blocks into "
+                              & "lossless RGBA QOI output. Global shortcuts: PrtSc, Super+Shift+4, Super+Shift+S.");
+               B.End_Box (V.Layout);
+            B.End_Box (V.Layout);
+
+            --  Main Resizable Split: [Markup Rail + Preview Canvas] | [Scrollable Inspector]
+            B.Begin_Split
+              (V.Layout, B.Widget_Id (ID_SPLIT_MAIN),
+               Position     => Split_Pos,
+               Vertical     => True,
+               Min_First    => Min_Left,
+               Min_Second   => Min_Right,
+               Divider_Size => 7);
+
+               --  Left Pane: Compact Markup Tool Rail + Dark-Slate Preview Canvas
+               B.Begin_Row
+                 (V.Layout, Spacing => Metrics.Space_XS, Align => B.Align_Start,
+                  Width_Growth => B.Fill, Height_Growth => B.Fill);
+                  B.Begin_Panel
+                    (V.Layout, Padding => 4, Spacing => 3,
+                     Width_Growth => B.Shrink_Wrap, Height_Growth => B.Fill);
+                     for T in SM.Markup_Tool loop
+                        B.Add_Block
+                          (V.Layout,
+                           B.Widget_Id (ID_TOOL_BASE + Ctrls.Control_ID (SM.Markup_Tool'Pos (T))),
+                           B.Fixed_Hint (30), B.Fixed_Hint (28));
+                     end loop;
+                     B.Add_Separator (V.Layout);
+                     B.Add_Block
+                       (V.Layout, B.Widget_Id (ID_BTN_UNDO),
+                        B.Fixed_Hint (30), B.Fixed_Hint (28));
+                     B.Add_Block
+                       (V.Layout, B.Widget_Id (ID_BTN_CLEAR),
+                        B.Fixed_Hint (30), B.Fixed_Hint (28));
+                  B.End_Box (V.Layout);
+
+                  B.Add_Block
+                    (V.Layout, ID_CANVAS_AREA,
+                     B.Expand_Hint (Minimum => 260),
+                     B.Expand_Hint (Minimum => 180));
+               B.End_Box (V.Layout);
+
+               --  Right Pane: Scrollable Precision Form Inspector + Recent Captures
+               B.Begin_Scroll
+                 (V.Layout, B.Widget_Id (ID_INSPECTOR_SCROLL),
+                  Scroll_Y      => V.Inspector_Scroll,
+                  Min_Height    => 160,
+                  Padding       => Metrics.Space_XS,
+                  Spacing       => Metrics.Space_S,
+                  Width_Growth  => B.Fill,
+                  Height_Growth => B.Fill);
+
+                  B.Begin_Section
+                    (V.Layout, "Capture",
+                     Padding => Metrics.Space_S, Spacing => Metrics.Space_S);
+                     --  Hero Header with 32px CuBit Isometric icon + exception badge only
+                     B.Begin_Row
+                       (V.Layout, Spacing => Metrics.Space_S, Align => B.Align_Center,
+                        Width_Growth => B.Fill);
+                        B.Add_Icon (V.Layout, Hero_Slot (Hero_Kind), Edge => 32);
+                        B.Begin_Column (V.Layout, Spacing => 4, Width_Growth => B.Fill);
+                           B.Add_Label (V.Layout, Hero_Title, B.Heading_Text);
+                           B.Add_Label (V.Layout, Hero_Sub, B.Muted_Text);
+                           if Has_Ex_Badge then
+                              B.Add_Badge (V.Layout, Ex_Badge_Text, B.Badge_Danger);
+                           end if;
+                        B.End_Box (V.Layout);
+                     B.End_Box (V.Layout);
+
+                     B.Add_Separator (V.Layout);
+
+                     --  Aligned Precision Form (shared label spine, concise labels)
+                     B.Begin_Form (V.Layout, Row_Spacing => Metrics.Space_S, Label_Gap => Metrics.Space_M);
+                        B.Begin_Form_Row (V.Layout, "Delay");
+                           B.Add_Spinner
+                             (V.Layout, Delay_Label (V.Model.Delay_Sec),
+                              B.Widget_Id (ID_DELAY_SPIN),
+                              Can_Down        => V.Model.Delay_Sec > 0,
+                              Can_Up          => V.Model.Delay_Sec < 10,
+                              Width           => 96,
+                              Accessible_Name => "Capture delay");
+                           B.Add_Context_Help
+                             (V.Layout, B.Widget_Id (ID_HELP_DELAY),
+                              Title => "Capture Delay",
+                              Text  => "Wait before capturing the screen." & ASCII.LF
+                                       & "Choose 3, 5, or 10 seconds to open menus, hover tooltips, "
+                                       & "or switch windows before the frame is grabbed.");
+                        B.End_Box (V.Layout);
+
+                        B.Begin_Form_Row (V.Layout, "Ink");
+                           B.Begin_Flow_Row
+                             (V.Layout, Spacing => Metrics.Space_S, Row_Spacing => Metrics.Space_XS,
+                              Align => B.Align_Center, Width_Growth => B.Fill);
+                              for Ink in SM.Ink_Color loop
+                                 B.Add_Radio
+                                   (V.Layout, SM.Ink_Label (Ink),
+                                    Selected => V.Model.Ink = Ink,
+                                    Id       => B.Widget_Id
+                                      (ID_INK_BASE + Ctrls.Control_ID (SM.Ink_Color'Pos (Ink))));
+                              end loop;
+                           B.End_Box (V.Layout);
+                        B.End_Box (V.Layout);
+
+                        B.Begin_Form_Row (V.Layout, "Policy");
+                           B.Add_Label
+                             (V.Layout,
+                              (if V.Model.Shielded_Policy then "Shielded" else "Standard"),
+                              B.Body_Text);
+                           B.Add_Context_Help
+                             (V.Layout, B.Widget_Id (ID_HELP_POLICY),
+                              Title => "Desktop Capture Policy",
+                              Text  => "Protected windows are redacted by the compositor." & ASCII.LF
+                                       & "Shielded surfaces such as Secrets Vault and credential dialogs "
+                                       & "are blanked before frames reach screenshot.app. Manual Redact "
+                                       & "blocks are baked into solid black pixels on Copy or Save.");
+                        B.End_Box (V.Layout);
+                     B.End_Box (V.Layout);
+
+                     --  Direct frame actions (responsive Action Bar)
+                     B.Begin_Action_Bar
+                       (V.Layout, Spacing => Metrics.Space_S,
+                        Row_Spacing => Metrics.Space_XS, Trailing => False);
+                        BR.Add_Icon_Button
+                          (V.Layout, BG_Btn_Lbl, B.Widget_Id (ID_INS_AUTO_BG),
+                           Icon_Slot => Toolbar_Slot (Icon_Cutout),
+                           Icon_Size => 16,
+                           Enabled   => V.Model.Has_Image);
+                        B.Add_Button
+                          (V.Layout, "Apply Crop", B.Widget_Id (ID_INS_CROP),
+                           Tone    => (if V.Model.Has_Crop then B.Button_Accent else B.Button_Normal),
+                           Enabled => V.Model.Has_Crop);
+                     B.End_Box (V.Layout);
+                  B.End_Box (V.Layout);
+
+                  B.Begin_Section
+                    (V.Layout, "Recent Captures",
+                     Padding => Metrics.Space_S, Spacing => Metrics.Space_XS);
+                     B.Add_Block
+                       (V.Layout, ID_HIST_AREA,
+                        B.Expand_Hint (Minimum => 180),
+                        B.Fixed_Hint (Hist_Rows_H));
+                  B.End_Box (V.Layout);
+
+               B.End_Box (V.Layout);
+            B.End_Box (V.Layout);
+
+            --  Quiet Status Bar with Raised Shortcut Keycaps
+            B.Add_Status_Bar (V.Layout, ID_STATUS_BAR);
+         B.End_Box (V.Layout);
+      end;
+
+      B.Arrange (V.Layout, Body_Bounds);
+      BR.Clamp_Scroll (V.Layout, B.Widget_Id (ID_INSPECTOR_SCROLL), V.Inspector_Scroll);
+
+      -------------------------------------------------------------------------
+      --  3. Draw Declarative Tree + Handle Immediate-Mode Widget Activations
+      -------------------------------------------------------------------------
+      declare
+         Extras : constant BR.Render_Extras :=
+           (Icons            => Lookup_Icon'Access,
+            Badges           => null,
+            Tips             => V.Tips'Unchecked_Access,
+            Dialog           => V.Help_Dialog'Unchecked_Access,
+            Help_Art         => V.Help_Art'Unchecked_Access,
+            Full_Bounds      => Full,
+            Activate_Help_ID => V.Activate_Help_ID);
+         Idle_St : UI.State.UI_State;
+      begin
+         Current_View := V'Unchecked_Access;
+         if Popup_Open then
+            BR.Draw (C, Idle_St, Map, V.Layout, Colors, Full, Retained_Input => True, Extras => Extras);
+         else
+            BR.Draw (C, UI_St, Map, V.Layout, Colors, Full, Retained_Input => True, Extras => Extras);
+         end if;
+         Current_View := null;
+         V.Activate_Help_ID := Ctrls.NO_CONTROL;
+      end;
+
+      if not Popup_Open then
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_CAPTURE)) then
+            Action := Action_Capture;
+         elsif BR.Activated (V.Layout, B.Widget_Id (ID_BTN_COPY)) then
+            Action := Action_Copy_Clipboard;
+         elsif BR.Activated (V.Layout, B.Widget_Id (ID_BTN_SAVE)) then
+            Action := Action_Save_QOI;
+         end if;
+
+         if BR.Activated (V.Layout, B.Widget_Id (ID_MODE_BASE)) then
+            declare
+               Val : constant Natural := BR.Value_Of (V.Layout, B.Widget_Id (ID_MODE_BASE));
+            begin
+               if Val <= SM.Capture_Mode'Pos (SM.Capture_Mode'Last) then
+                  V.Model.Mode := SM.Capture_Mode'Val (Val);
+                  Set_Status (V, "Capture mode: " & SM.Mode_Label (V.Model.Mode));
+               end if;
+            end;
+         end if;
+
+         if BR.Activated (V.Layout, B.Widget_Id (ID_ZOOM_BASE)) then
+            declare
+               Val : constant Natural := BR.Value_Of (V.Layout, B.Widget_Id (ID_ZOOM_BASE));
+            begin
+               if Val <= SM.Zoom_Mode'Pos (SM.Zoom_Mode'Last) then
+                  V.Model.Zoom := SM.Zoom_Mode'Val (Val);
+               end if;
+            end;
+         end if;
+
+         if BR.Activated (V.Layout, B.Widget_Id (ID_DELAY_SPIN)) then
+            V.Model.Delay_Sec :=
+              Step_Delay (V.Model.Delay_Sec, BR.Spinner_Step_Of (V.Layout, B.Widget_Id (ID_DELAY_SPIN)));
+            Set_Status (V, "Capture delay: " & Delay_Label (V.Model.Delay_Sec));
+         end if;
+
+         if BR.Activated (V.Layout, B.Widget_Id (ID_INS_AUTO_BG)) then
+            if V.Model.BG_Cutout_Done then
+               SM.Restore_Background (V.Model);
+               Set_Status (V, "Restored original opaque background");
+            else
+               declare
+                  Pct : Natural := 0;
+               begin
+                  SM.Auto_Remove_Background (V.Model, Pct);
+                  Set_Status (V, "Smart background cutout: " & Trim_Nat (Pct) & "% transparent");
+               end;
+            end if;
+            Action := Action_Publish_Outlet;
+         end if;
+      end if;
+
+      -------------------------------------------------------------------------
+      --  4. Draw Custom Blocks (Tool Rail, Preview Canvas, History Table)
+      -------------------------------------------------------------------------
+      Draw_Tool_Rail_Buttons (V, C, UI_St, Map, Colors, Popup_Open);
+      Draw_Preview_Canvas (V, C, UI_St, Map, Colors, Popup_Open, Action);
+      Draw_History_Table (V, C, UI_St, Map, Colors, Popup_Open);
+
+      -------------------------------------------------------------------------
+      --  5. Quiet Status Bar with Raised Keycaps (no duplicated dimensions)
+      -------------------------------------------------------------------------
+      declare
+         Line      : SL.Line;
+         Lead_Txt  : constant String :=
+           (if V.Status_Len > 0 then V.Status_Text (1 .. V.Status_Len) else "");
+         Right_Txt : constant String :=
+           SM.Tool_Label (V.Model.Tool)
+           & (if V.Model.Ann_Count > 0
+              then " · " & Trim_Nat (V.Model.Ann_Count)
+                   & (if V.Model.Ann_Count = 1 then " markup" else " markups")
+              else "");
       begin
          SL.Clear (Line);
-         SL.Add_Hint (Line, Chord_Space, "capture");
-         SL.Add_Hint (Line, Chord_Ctrl_C, "copy");
-         SL.Add_Hint (Line, Chord_Ctrl_S, "save");
-         SL.Add_Hint (Line, Chord_Ctrl_Z, "undo");
-         SL.Draw (C, Status_R, Colors, Lead, Line,
-                  Trim_Nat (V.Model.Img_W) & " x " & Trim_Nat (V.Model.Img_H) & " px");
+         SL.Add_Hint (Line, Chord_Space, "Capture");
+         SL.Add_Hint (Line, Chord_Ctrl_C, "Copy");
+         SL.Add_Hint (Line, Chord_Ctrl_S, "Save");
+         SL.Add_Hint (Line, Chord_Ctrl_Z, "Undo");
+         SL.Draw (C, B.Bounds (V.Layout, ID_STATUS_BAR), Colors, Lead_Txt, Line, Right_Txt);
       end;
 
       -------------------------------------------------------------------------
-      --  5. Overlays (drawn last so Combo_Boxes & Menu popups float cleanly above)
+      --  6. Overlays (Menu bar, then modal dialog with Map cleared, else tooltip)
       -------------------------------------------------------------------------
-      Combo.Draw
-        (C, Map, V.Delay_State, D_Def, ID_DELAY_COMBO, Delay_Rect, Colors,
-         Focused => False, Enabled => True);
-
       Menus.Draw
         (C, Map, V.Menu_State, Menu_Def, ID_MENU_BASE, Menu_Rect, Colors,
          Popup_Width => Menus.Required_Width (Menu_Def));
+
+      if MD.Is_Open (V.Help_Dialog) then
+         Ctrls.Clear (Map);
+         MD.Draw (C, V.Help_Dialog, Full, Colors, V.Pointer_X, V.Pointer_Y);
+      else
+         TT.Draw (C, V.Tip, V.Tips, Full, Colors);
+      end if;
+
+      pragma Unreferenced (Damage);
    end Render;
+
+   procedure Execute_Menu_Command
+     (V      : in out View_State;
+      Cmd    : Natural;
+      Action : out View_Action)
+   is
+      Undone : Boolean := False;
+      OK     : Boolean := False;
+      Pct    : Natural := 0;
+   begin
+      Action := Action_None;
+      case Cmd is
+         when CMD_CAPTURE =>
+            Action := Action_Capture;
+         when CMD_COPY =>
+            Action := Action_Copy_Clipboard;
+         when CMD_SAVE =>
+            Action := Action_Save_QOI;
+         when CMD_CLOSE =>
+            Action := Action_Close;
+         when CMD_UNDO =>
+            SM.Undo_Annotation (V.Model, Undone);
+            Set_Status (V, (if Undone then "Undid last annotation" else "Nothing to undo"));
+         when CMD_CLEAR =>
+            SM.Clear_Annotations (V.Model);
+            Set_Status (V, "Cleared all annotations");
+         when CMD_CUTOUT =>
+            if V.Model.BG_Cutout_Done then
+               SM.Restore_Background (V.Model);
+               Set_Status (V, "Restored original opaque background");
+            else
+               SM.Auto_Remove_Background (V.Model, Pct);
+               Set_Status (V, "Smart background cutout: " & Trim_Nat (Pct) & "% transparent");
+            end if;
+            Action := Action_Publish_Outlet;
+         when CMD_CROP =>
+            SM.Apply_Crop (V.Model, OK);
+            if OK then
+               Set_Status
+                 (V,
+                  "Cropped to " & Trim_Nat (V.Model.Img_W) & " x "
+                  & Trim_Nat (V.Model.Img_H) & " px");
+               Action := Action_Publish_Outlet;
+            end if;
+         when CMD_Z_FIT =>
+            V.Model.Zoom := SM.Zoom_Fit;
+         when CMD_Z_100 =>
+            V.Model.Zoom := SM.Zoom_100;
+         when CMD_Z_200 =>
+            V.Model.Zoom := SM.Zoom_200;
+         when others =>
+            null;
+      end case;
+   end Execute_Menu_Command;
 
    procedure Handle_Pointer
      (V       : in out View_State;
@@ -1324,82 +1690,34 @@ package body Screenshot_View is
       Handled : out Boolean;
       Action  : out View_Action)
    is
-      D_Def : constant Combo.Model := Delay_Model;
-      I_Def : constant Combo.Model := Ink_Model;
-      Chg   : Boolean := False;
-      Hnd   : Boolean := False;
    begin
       Handled := False;
       Action := Action_None;
+
+      if MD.Is_Open (V.Help_Dialog) then
+         declare
+            Ans : MD.Answer;
+         begin
+            MD.Handle_Pointer (V.Help_Dialog, PAction, V.Pointer_X, V.Pointer_Y, Ans);
+            pragma Unreferenced (Ans);
+            Handled := True;
+            return;
+         end;
+      end if;
 
       if Menus.Is_Open (V.Menu_State) or else Menus.Is_Menu_Control (ID_MENU_BASE, Target) then
          declare
             M_Def  : constant Menus.Model := Build_Menu_Model (V);
             Cmd    : Natural := 0;
             M_Hand : Boolean := False;
-            Undone : Boolean := False;
-            OK     : Boolean := False;
-            Pct    : Natural := 0;
          begin
             Menus.Handle_Pointer (V.Menu_State, M_Def, Map, ID_MENU_BASE, Target, PAction, Cmd, M_Hand);
             if M_Hand then
-               case Cmd is
-                  when CMD_CAPTURE => Action := Action_Capture;
-                  when CMD_COPY    => Action := Action_Copy_Clipboard;
-                  when CMD_SAVE    => Action := Action_Save_QOI;
-                  when CMD_CLOSE   => Action := Action_Close;
-                  when CMD_UNDO    => SM.Undo_Annotation (V.Model, Undone);
-                  when CMD_CLEAR   => SM.Clear_Annotations (V.Model); Set_Status (V, "Cleared annotations");
-                  when CMD_CUTOUT  =>
-                     if V.Model.BG_Cutout_Done then SM.Restore_Background (V.Model);
-                     else SM.Auto_Remove_Background (V.Model, Pct); end if;
-                     Action := Action_Publish_Outlet;
-                  when CMD_CROP    => SM.Apply_Crop (V.Model, OK);
-                  when CMD_Z_FIT   => V.Model.Zoom := SM.Zoom_Fit;
-                  when CMD_Z_100   => V.Model.Zoom := SM.Zoom_100;
-                  when CMD_Z_200   => V.Model.Zoom := SM.Zoom_200;
-                  when others      => null;
-               end case;
+               Execute_Menu_Command (V, Cmd, Action);
                Handled := True;
                return;
             end if;
          end;
-      end if;
-
-      if Combo.Is_Open (V.Delay_State) or else Combo.Is_Combo_Control (ID_DELAY_COMBO, Target) then
-         Combo.Handle_Pointer (V.Delay_State, D_Def, Map, ID_DELAY_COMBO, Target, PAction, Chg, Hnd);
-         if Chg then
-            declare
-               Sel : constant Natural := Combo.Selection (V.Delay_State);
-            begin
-               if Sel >= 1 and then Sel <= 4 then
-                  V.Model.Delay_Sec := Index_Delay (Sel);
-                  Set_Status (V, "Capture timer: " & D_Def.Choices (Sel).Caption.all);
-               end if;
-            end;
-         end if;
-         if Hnd then
-            Handled := True;
-            return;
-         end if;
-      end if;
-
-      if Combo.Is_Open (V.Ink_State) or else Combo.Is_Combo_Control (ID_INK_COMBO, Target) then
-         Combo.Handle_Pointer (V.Ink_State, I_Def, Map, ID_INK_COMBO, Target, PAction, Chg, Hnd);
-         if Chg then
-            declare
-               Sel : constant Natural := Combo.Selection (V.Ink_State);
-            begin
-               if Sel >= 1 and then Sel <= 5 then
-                  V.Model.Ink := SM.Ink_Color'Val (Sel - 1);
-                  Set_Status (V, "Markup ink: " & SM.Ink_Label (V.Model.Ink));
-               end if;
-            end;
-         end if;
-         if Hnd then
-            Handled := True;
-            return;
-         end if;
       end if;
    end Handle_Pointer;
 
@@ -1415,6 +1733,17 @@ package body Screenshot_View is
       Handled := False;
       Action := Action_None;
 
+      if MD.Is_Open (V.Help_Dialog) then
+         declare
+            Ans : MD.Answer;
+         begin
+            MD.Handle_Key (V.Help_Dialog, (Pressed => Key, Modifiers => Mods), Ans);
+            pragma Unreferenced (Ans);
+            Handled := True;
+            return;
+         end;
+      end if;
+
       if Ctrl and then not Mods (Keys.Alt) and then not Mods (Keys.Shift) and then Key = Keys.Q then
          Action := Action_Close;
          Handled := True;
@@ -1425,29 +1754,10 @@ package body Screenshot_View is
          M_Def  : constant Menus.Model := Build_Menu_Model (V);
          Cmd    : Natural := 0;
          M_Hand : Boolean := False;
-         Undone : Boolean := False;
-         OK     : Boolean := False;
-         Pct    : Natural := 0;
       begin
          Menus.Handle_Chord (V.Menu_State, M_Def, (Pressed => Key, Modifiers => Mods), Cmd, M_Hand);
          if M_Hand then
-            case Cmd is
-               when CMD_CAPTURE => Action := Action_Capture;
-               when CMD_COPY    => Action := Action_Copy_Clipboard;
-               when CMD_SAVE    => Action := Action_Save_QOI;
-               when CMD_CLOSE   => Action := Action_Close;
-               when CMD_UNDO    => SM.Undo_Annotation (V.Model, Undone);
-               when CMD_CLEAR   => SM.Clear_Annotations (V.Model);
-               when CMD_CUTOUT  =>
-                  if V.Model.BG_Cutout_Done then SM.Restore_Background (V.Model);
-                  else SM.Auto_Remove_Background (V.Model, Pct); end if;
-                  Action := Action_Publish_Outlet;
-               when CMD_CROP    => SM.Apply_Crop (V.Model, OK);
-               when CMD_Z_FIT   => V.Model.Zoom := SM.Zoom_Fit;
-               when CMD_Z_100   => V.Model.Zoom := SM.Zoom_100;
-               when CMD_Z_200   => V.Model.Zoom := SM.Zoom_200;
-               when others      => null;
-            end case;
+            Execute_Menu_Command (V, Cmd, Action);
             Handled := True;
             return;
          end if;
@@ -1479,7 +1789,7 @@ package body Screenshot_View is
                Pct : Natural := 0;
             begin
                SM.Auto_Remove_Background (V.Model, Pct);
-               Set_Status (V, "Smart background cutout: " & Trim_Nat (Pct) & "% transparent alpha");
+               Set_Status (V, "Smart background cutout: " & Trim_Nat (Pct) & "% transparent");
             end;
          end if;
          Action := Action_Publish_Outlet;
@@ -1490,8 +1800,10 @@ package body Screenshot_View is
          begin
             SM.Apply_Crop (V.Model, OK);
             if OK then
-               Set_Status (V, "Cropped to " & Trim_Nat (V.Model.Img_W) & " x "
-                           & Trim_Nat (V.Model.Img_H) & " px");
+               Set_Status
+                 (V,
+                  "Cropped to " & Trim_Nat (V.Model.Img_W) & " x "
+                  & Trim_Nat (V.Model.Img_H) & " px");
                Action := Action_Publish_Outlet;
             end if;
          end;
@@ -1510,4 +1822,64 @@ package body Screenshot_View is
          V.Model.Tool := SM.Tool_Cutout_BG; Handled := True;
       end if;
    end Handle_Key;
+
+   procedure Handle_Wheel
+     (V       : in out View_State;
+      X, Y    : Natural;
+      Delta_Y : Integer;
+      Handled : out Boolean)
+   is
+      Target    : constant B.Widget_Id := B.Scroll_Target (V.Layout, X, Y);
+      Vp, Sb    : UI.Rect;
+      C_H, MaxS, Clamped : Natural;
+      Needs_Bar : Boolean;
+      Step      : constant Natural := 3 * Metrics.Default_Row_Height;
+   begin
+      Handled := False;
+      if Target = B.Widget_Id (ID_INSPECTOR_SCROLL) then
+         B.Scroll_Info (V.Layout, Target, Vp, Sb, C_H, MaxS, Clamped, Needs_Bar);
+         if Needs_Bar and then MaxS > 0 then
+            if Delta_Y > 0 then
+               V.Inspector_Scroll :=
+                 (if V.Inspector_Scroll > Step then V.Inspector_Scroll - Step else 0);
+            elsif Delta_Y < 0 then
+               V.Inspector_Scroll := Natural'Min (MaxS, V.Inspector_Scroll + Step);
+            end if;
+            Handled := True;
+         end if;
+      end if;
+   end Handle_Wheel;
+
+   function Next_Tooltip_Deadline (V : View_State) return Unsigned_64 is
+     (TT.Next_Deadline (V.Tip));
+
+   procedure Tick_Tooltip
+     (V      : in out View_State;
+      Now_Ms : Unsigned_64;
+      Damage : out UI.Rect)
+   is
+   begin
+      TT.Tick (V.Tip, V.Tips, Now_Ms, Damage);
+   end Tick_Tooltip;
+
+   procedure Dismiss_Tooltip
+     (V      : in out View_State;
+      Damage : out UI.Rect)
+   is
+   begin
+      TT.Dismiss (V.Tip, Damage);
+   end Dismiss_Tooltip;
+
+   procedure Pointer_Move_Tooltip
+     (V      : in out View_State;
+      Map    : Ctrls.Control_Map;
+      X, Y   : Natural;
+      Now_Ms : Unsigned_64;
+      Damage : out UI.Rect)
+   is
+   begin
+      V.Pointer_X := X;
+      V.Pointer_Y := Y;
+      TT.Pointer_At (V.Tip, V.Tips, Map, X, Y, Now_Ms, Damage);
+   end Pointer_Move_Tooltip;
 end Screenshot_View;

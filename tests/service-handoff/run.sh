@@ -10,6 +10,7 @@ if [[ ${1:-} == --prove ]]; then
     alr exec -- gnatprove -P "$here/service_handoff_tests.gpr" \
       -u service_handoff_abi.adb -u fs_handoff_abi.adb -u desktop_handoff_abi.adb \
       -u secrets_handoff_abi.adb -u net_handoff_abi.adb -u root_handoff_abi.adb \
+      -u wifi_handoff_abi.adb \
       --level=2 -j4 --checks-as-errors=on --report=fail
     cat "$here/build/obj/gnatprove/gnatprove.out"
 fi

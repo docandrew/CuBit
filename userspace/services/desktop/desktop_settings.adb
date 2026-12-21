@@ -2275,7 +2275,8 @@ package body Desktop_Settings is
                                  Kind     => A.Image,
                                  Color    => View.Pending.Color,
                                  Image    => WC_Catalog.Name (Idx),
-                                 Position => A.Fill);
+                                 Position => A.Fill,
+                                 others   => <>);
                               Lbl       : constant String := Wallpaper_Label (Idx);
                               Lbl_W     : constant Natural := UI_Text_Width (Lbl);
                               Lbl_X     : constant Natural :=

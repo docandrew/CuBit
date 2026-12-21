@@ -4,9 +4,11 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.Display_Arrangement;
 
-package body Settings_Model is
+package body Settings_Model with SPARK_Mode => On is
    use type CuBit.Appearance.Preferences, CuBit.Appearance.Backdrop_Kind,
+            CuBit.Display_Layouts.Layout, CuBit.Display_Layouts.Named_Display_ID,
             CuBit.Location.Location_Record,
             CuBit.Locale.Locale_ID, CuBit.Locale.Keyboard_Layout,
             Time_Zones.Time_Zone;
@@ -17,10 +19,28 @@ package body Settings_Model is
    begin
       Res.Len := N;
       if N > 0 then
-         Res.Data (1 .. N) := S (S'First .. S'First + N - 1);
+         Res.Data (1 .. N) := S (S'First .. S'First + (N - 1));
       end if;
       return Res;
    end Make_Line;
+
+   function Make_Prefixed_Line (Prefix, Suffix : String) return Short_Line
+     with Pre => Prefix'Length <= Max_Text_Len
+   is
+      Res  : Short_Line;
+      P_N  : constant Natural := Prefix'Length;
+      Rem_N : constant Natural := Max_Text_Len - P_N;
+      S_N  : constant Natural := Natural'Min (Suffix'Length, Rem_N);
+   begin
+      if P_N > 0 then
+         Res.Data (1 .. P_N) := Prefix;
+      end if;
+      if S_N > 0 then
+         Res.Data (P_N + 1 .. P_N + S_N) := Suffix (Suffix'First .. Suffix'First + (S_N - 1));
+      end if;
+      Res.Len := P_N + S_N;
+      return Res;
+   end Make_Prefixed_Line;
 
    function Wallpaper_Slug (Idx : Wallpaper_Index) return String is
      (case Idx is
@@ -114,10 +134,15 @@ package body Settings_Model is
          return Default;
       end if;
       for Ch of Raw loop
+         pragma Loop_Invariant (Val <= 10_009);
          if Ch not in '0' .. '9' then
             return Default;
          end if;
-         Val := Val * 10 + (Character'Pos (Ch) - Character'Pos ('0'));
+         if Val <= 1_000 then
+            Val := Val * 10 + (Character'Pos (Ch) - Character'Pos ('0'));
+         else
+            return Default;
+         end if;
       end loop;
       if Val in Sensitivity_Percent then
          return Sensitivity_Percent (Val);
@@ -160,8 +185,34 @@ package body Settings_Model is
          M.Location_Query (1 .. M.Location_Q_Len) := Seed (Seed'First .. Seed'First + M.Location_Q_Len - 1);
       end if;
       M.Builder_Status := Make_Line ("Checking builder key...");
-      M.Status_Message := Make_Line ("Ready — changes save to Config and sync live to Desktop");
+      M.Status_Message := Make_Line ("");
    end Init;
+
+   function Trim_Image (N : Natural) return String
+     with Post => Trim_Image'Result'First = 1 and then Trim_Image'Result'Length in 1 .. 10
+   is
+      Buf : String (1 .. 10) := [others => '0'];
+      Pos : Positive range 1 .. 10 := 10;
+      V   : Natural := N;
+   begin
+      if V = 0 then
+         return "0";
+      end if;
+      while V > 0 loop
+         pragma Loop_Variant (Decreases => V);
+         Buf (Pos) := Character'Val (Character'Pos ('0') + (V mod 10));
+         V := V / 10;
+         exit when V = 0 or else Pos = 1;
+         Pos := Pos - 1;
+      end loop;
+      declare
+         Len : constant Positive range 1 .. 10 := 11 - Pos;
+         Out_S : String (1 .. Len);
+      begin
+         Out_S := Buf (Pos .. 10);
+         return Out_S;
+      end;
+   end Trim_Image;
 
    function Page_Title (P : Page_Kind) return String is
      (case P is
@@ -171,11 +222,10 @@ package body Settings_Model is
         when Page_Region     => "Region & Time",
         when Page_Power      => "Power",
         when Page_System     => "System & Snapshots",
-        when Page_Interfaces => "Interfaces");
+        when Page_Interfaces => "Default Services");
 
    function Activation_Label (Act, Idle_S : Natural) return String is
-      Img_S : constant String := Natural'Image (Idle_S);
-      Secs  : constant String := Img_S (Img_S'First + 1 .. Img_S'Last);
+      Secs : constant String := Trim_Image (Idle_S);
    begin
       case Act is
          when 0      => return "Eager";
@@ -192,7 +242,7 @@ package body Settings_Model is
          when 1 => return "Domain Local";
          when 2 =>
             if Zone_Off then
-               return "Read-Only Feed (Offline — TLS Stripped)";
+               return "Read-Only Feed (Offline -- TLS Stripped)";
             elsif Has_Net then
                return "Read-Only Feed (Networked)";
             else
@@ -207,23 +257,29 @@ package body Settings_Model is
    begin
       case Purity is
          when 0 =>
-            return "Zero external capabilities — pure computation only";
+            return "Zero external capabilities -- pure computation only";
          when 1 =>
-            return "Scoped to active Trust Domain — zero outbound network";
+            return "Scoped to active Trust Domain -- zero outbound network";
          when 2 =>
             if Zone_Off then
-               return "Offline zone policy — network/TLS stripped by procmgr";
+               return "Offline zone policy -- network/TLS stripped by procmgr";
             elsif Has_Net then
-               return "Fixed upstream feed only — no caller-controlled URLs";
+               return "Fixed upstream feed only -- no caller-controlled URLs";
             else
-               return "Local read-only feed — no outbound network";
+               return "Local read-only feed -- no outbound network";
             end if;
          when 3 =>
-            return "Parameterized external proxy — requires explicit approval";
+            return "Parameterized external proxy -- requires explicit approval";
          when others =>
             return "Unclassified provider authority";
       end case;
    end Authority_Diff_Summary;
+
+   function Arrangement_Dirty (M : Model_State) return Boolean is
+     (M.Display_Live_Available
+      and then (M.Pending_Layout /= M.Applied_Layout
+                or else M.Pending_Primary /= M.Applied_Primary
+                or else M.Pending_Mirror /= M.Applied_Mirror));
 
    function Page_Dirty (M : Model_State; P : Page_Kind) return Boolean is
    begin
@@ -231,17 +287,24 @@ package body Settings_Model is
          when Page_Appearance =>
             return M.Pending_Appearance /= M.Applied_Appearance;
          when Page_Display =>
-            return M.Pending_Scale /= M.Applied_Scale;
+            return M.Pending_Scale /= M.Applied_Scale
+              or else Arrangement_Dirty (M);
          when Page_Input =>
             return M.Pending_Input /= M.Applied_Input;
          when Page_Region =>
             return M.Pending_Location /= M.Applied_Location
+              or else M.Pending_Auto_Location /= M.Applied_Auto_Location
               or else M.Pending_Auto_TZ /= M.Applied_Auto_TZ
               or else M.Pending_Zone /= M.Applied_Zone
               or else M.Pending_Locale /= M.Applied_Locale
               or else M.Pending_Keyboard /= M.Applied_Keyboard;
          when Page_Power =>
-            return M.Pending_Profile /= M.Applied_Profile;
+            declare
+               use type CuBit.Screen_Power.Policy;
+            begin
+               return M.Pending_Profile /= M.Applied_Profile
+                 or else M.Pending_Screen_Power /= M.Applied_Screen_Power;
+            end;
          when Page_System | Page_Interfaces =>
             return False;
       end case;
@@ -263,7 +326,10 @@ package body Settings_Model is
          when Page_Appearance =>
             M.Pending_Appearance := M.Applied_Appearance;
          when Page_Display =>
-            M.Pending_Scale := M.Applied_Scale;
+            M.Pending_Scale   := M.Applied_Scale;
+            M.Pending_Layout  := M.Applied_Layout;
+            M.Pending_Primary := M.Applied_Primary;
+            M.Pending_Mirror  := M.Applied_Mirror;
          when Page_Input =>
             M.Pending_Input := M.Applied_Input;
          when Page_Region =>
@@ -277,7 +343,8 @@ package body Settings_Model is
                Set_Location_From_Config (M, Saved_Loc, Saved_ATZ);
             end;
          when Page_Power =>
-            M.Pending_Profile := M.Applied_Profile;
+            M.Pending_Profile      := M.Applied_Profile;
+            M.Pending_Screen_Power := M.Applied_Screen_Power;
          when Page_System | Page_Interfaces =>
             null;
       end case;
@@ -296,6 +363,32 @@ package body Settings_Model is
       M.Pending_Appearance.Color := Color;
    end Select_Solid;
 
+   procedure Select_Custom_Solid (M : in out Model_State; Color : CuBit.Appearance.RGB_Color) is
+   begin
+      M.Pending_Appearance.Kind := CuBit.Appearance.Custom_Solid;
+      M.Pending_Appearance.Custom_Primary := Color;
+   end Select_Custom_Solid;
+
+   procedure Select_Gradient
+     (M         : in out Model_State;
+      Primary   : CuBit.Appearance.RGB_Color;
+      Secondary : CuBit.Appearance.RGB_Color;
+      Direction : CuBit.Appearance.Gradient_Direction)
+   is
+   begin
+      M.Pending_Appearance.Kind := CuBit.Appearance.Gradient;
+      M.Pending_Appearance.Custom_Primary := Primary;
+      M.Pending_Appearance.Custom_Secondary := Secondary;
+      M.Pending_Appearance.Direction := Direction;
+   end Select_Gradient;
+
+   procedure Swap_Gradient_Colors (M : in out Model_State) is
+      Tmp : constant CuBit.Appearance.RGB_Color := M.Pending_Appearance.Custom_Primary;
+   begin
+      M.Pending_Appearance.Custom_Primary := M.Pending_Appearance.Custom_Secondary;
+      M.Pending_Appearance.Custom_Secondary := Tmp;
+   end Swap_Gradient_Colors;
+
    function Selected_Wallpaper_Index (M : Model_State) return Natural is
    begin
       if M.Pending_Appearance.Kind /= CuBit.Appearance.Image then
@@ -304,18 +397,211 @@ package body Settings_Model is
       return Find_Wallpaper (CuBit.Appearance.Name (M.Pending_Appearance.Image));
    end Selected_Wallpaper_Index;
 
+   procedure Set_Live_Display_Layout
+     (M               : in out Model_State;
+      Layout          : CuBit.Display_Layouts.Layout;
+      Primary         : CuBit.Display_Layouts.Named_Display_ID;
+      Mirror_Active   : Boolean;
+      Has_Secondary   : Boolean;
+      Monitor_Keys    : CuBit.Display_Scenes.Monitor_Key_Array;
+      Connected_Count : CuBit.Display_Scenes.Scene_Output_Count)
+   is
+      package DS renames CuBit.Display_Scenes;
+   begin
+      M.Display_Live_Available := Layout.Count > 0;
+      M.Pending_Layout         := Layout;
+      M.Applied_Layout         := Layout;
+      M.Pending_Primary        := Primary;
+      M.Applied_Primary        := Primary;
+      M.Pending_Mirror         := Mirror_Active;
+      M.Applied_Mirror         := Mirror_Active;
+      M.Has_Secondary_Display  := Has_Secondary;
+      M.Display_Monitor_Keys   := Monitor_Keys;
+      M.Display_Connected_Cnt  := Connected_Count;
+      M.Active_Scene_Key       := DS.Make_Scene_Key (Monitor_Keys, Connected_Count);
+      if Layout.Count = 0 then
+         M.Selected_Display := 0;
+      elsif M.Selected_Display = 0 or else M.Selected_Display > Layout.Count then
+         M.Selected_Display := 1;
+      end if;
+   end Set_Live_Display_Layout;
+
+   procedure Select_Display
+     (M   : in out Model_State;
+      Idx : CuBit.Display_Layouts.Viewport_Index)
+   is
+   begin
+      if Idx <= M.Pending_Layout.Count then
+         M.Selected_Display := Idx;
+      end if;
+   end Select_Display;
+
+   procedure Make_Selected_Primary (M : in out Model_State) is
+   begin
+      if M.Selected_Display in 1 .. M.Pending_Layout.Count then
+         M.Pending_Primary := M.Pending_Layout.Items (M.Selected_Display).Display;
+      end if;
+   end Make_Selected_Primary;
+
+   procedure Set_Display_Mirror
+     (M      : in out Model_State;
+      Mirror : Boolean)
+   is
+   begin
+      if M.Has_Secondary_Display then
+         M.Pending_Mirror := Mirror;
+      else
+         M.Pending_Mirror := False;
+      end if;
+   end Set_Display_Mirror;
+
+   procedure Move_Display_To
+     (M        : in out Model_State;
+      Base     : CuBit.Display_Layouts.Layout;
+      Moving   : CuBit.Display_Layouts.Viewport_Index;
+      X, Y     : CuBit.Display_Geometry.Output_Origin;
+      Accepted : out Boolean)
+   is
+      Candidate : CuBit.Display_Layouts.Layout;
+   begin
+      Accepted := False;
+      if Moving > Base.Count or else Base.Count < 2 or else M.Pending_Mirror then
+         return;
+      end if;
+      CuBit.Display_Arrangement.Move (Base, Moving, X, Y, Candidate, Accepted);
+      if Accepted then
+         M.Pending_Layout := Candidate;
+      end if;
+   end Move_Display_To;
+
+   function Build_Pending_Scene (M : Model_State) return CuBit.Display_Scenes.Scene is
+      package DS renames CuBit.Display_Scenes;
+      package DG renames CuBit.Display_Geometry;
+      Res   : DS.Scene :=
+        (Topology => (if M.Pending_Mirror then DS.Mirror else DS.Extend),
+         Count    => 0,
+         Outputs  => [others => <>],
+         Saved_At => DS.No_Timestamp);
+      Pref  : constant Desktop_Display_Scale_Settings.Preference :=
+        To_Scale_Pref (M.Pending_Scale);
+   begin
+      --  When switching Mirror -> Extend while desktopLayout currently has 1
+      --  output, preserve the previously saved multi-output coordinates if any.
+      if not M.Pending_Mirror and then M.Applied_Mirror
+        and then M.Pending_Layout.Count < M.Display_Connected_Cnt
+      then
+         for I in 1 .. M.Scene_Total loop
+            if DS.Same_Key (M.Scene_Rows (I).Key, M.Active_Scene_Key)
+              and then M.Scene_Rows (I).Scene.Count = M.Display_Connected_Cnt
+            then
+               Res := M.Scene_Rows (I).Scene;
+               Res.Topology := DS.Extend;
+               return Res;
+            end if;
+         end loop;
+      end if;
+
+      for I in 1 .. Natural'Min (M.Pending_Layout.Count, DS.Max_Scene_Outputs) loop
+         pragma Loop_Invariant (Res.Count = I - 1);
+         declare
+            G  : DG.Output renames M.Pending_Layout.Items (I).Geometry;
+            SN : constant DS.Scale_Num_Value :=
+              (if not Pref.Auto then DS.Scale_Num_Value (Positive'Min (8, Positive (Pref.Scale.Numerator)))
+               else DS.Scale_Num_Value (Positive'Min (8, Positive (G.Scale.Numerator))));
+            SD : constant DS.Scale_Den_Value :=
+              (if not Pref.Auto then DS.Scale_Den_Value (Positive'Min (4, Positive (Pref.Scale.Denominator)))
+               else DS.Scale_Den_Value (Positive'Min (4, Positive (G.Scale.Denominator))));
+            CX : constant DS.Coord_Value :=
+              DS.Coord_Value (Integer'Max (-32_768, Integer'Min (32_767, Integer (G.X))));
+            CY : constant DS.Coord_Value :=
+              DS.Coord_Value (Integer'Max (-32_768, Integer'Min (32_767, Integer (G.Y))));
+            MK : constant DS.Monitor_Key :=
+              (if I <= M.Display_Connected_Cnt then M.Display_Monitor_Keys (I)
+               else DS.Slot_Monitor_Key (I - 1));
+         begin
+            Res.Count := Res.Count + 1;
+            Res.Outputs (Res.Count) :=
+              (Key       => MK,
+               X         => CX,
+               Y         => CY,
+               Primary   => M.Pending_Layout.Items (I).Display = M.Pending_Primary,
+               Scale_Num => SN,
+               Scale_Den => SD);
+         end;
+      end loop;
+
+      --  If a secondary monitor is connected (e.g. mirrored), ensure the scene
+      --  still lists all connected monitors so Mirror -> Extend restores cleanly.
+      if Res.Count < M.Display_Connected_Cnt and then Res.Count > 0 then
+         declare
+            First_B   : constant DG.Logical_Rectangle :=
+              DG.Bounds (M.Pending_Layout.Items (1).Geometry);
+            Step_W    : constant Long_Long_Integer :=
+              Long_Long_Integer'Max
+                (0, Long_Long_Integer (First_B.Right) - Long_Long_Integer (First_B.Left));
+            Next_X    : Long_Long_Integer :=
+              Long_Long_Integer'Max (0, Long_Long_Integer'Min (32_767, Long_Long_Integer (First_B.Right)));
+            Start_Cnt : constant DS.Scene_Output_Count := Res.Count;
+         begin
+            for I in Start_Cnt + 1 .. M.Display_Connected_Cnt loop
+               pragma Loop_Invariant (Res.Count = I - 1 and then Next_X in 0 .. 32_767);
+               Res.Count := Res.Count + 1;
+               Res.Outputs (Res.Count) :=
+                 (Key       => M.Display_Monitor_Keys (I),
+                  X         => DS.Coord_Value (Next_X),
+                  Y         => 0,
+                  Primary   => False,
+                  Scale_Num => Res.Outputs (1).Scale_Num,
+                  Scale_Den => Res.Outputs (1).Scale_Den);
+               Next_X := Long_Long_Integer'Min (32_767, Next_X + Long_Long_Integer'Min (32_767, Step_W));
+            end loop;
+         end;
+      end if;
+      return Res;
+   end Build_Pending_Scene;
+
+   function Selected_Display_Summary (M : Model_State) return String is
+   begin
+      if not M.Display_Live_Available or else M.Pending_Layout.Count = 0 then
+         return "Live display layout unavailable";
+      end if;
+      if M.Pending_Mirror and then M.Has_Secondary_Display then
+         declare
+            G : CuBit.Display_Geometry.Output renames M.Pending_Layout.Items (1).Geometry;
+         begin
+            return "Display 1 + 2 (" & Trim_Image (Natural (G.Width)) & "x"
+              & Trim_Image (Natural (G.Height)) & ", Mirrored)";
+         end;
+      end if;
+      declare
+         Idx : constant CuBit.Display_Layouts.Viewport_Index :=
+           (if M.Selected_Display in 1 .. M.Pending_Layout.Count
+            then M.Selected_Display else 1);
+         G   : CuBit.Display_Geometry.Output renames M.Pending_Layout.Items (Idx).Geometry;
+         Is_P : constant Boolean := M.Pending_Layout.Items (Idx).Display = M.Pending_Primary;
+      begin
+         return "Display " & Trim_Image (Idx) & " ("
+           & Trim_Image (Natural (G.Width)) & "x" & Trim_Image (Natural (G.Height))
+           & (if Is_P then ", Primary)" else ")");
+      end;
+   end Selected_Display_Summary;
+
    procedure Set_Location_From_Config
      (M       : in out Model_State;
       Loc     : CuBit.Location.Location_Record;
       Auto_TZ : Boolean)
    is
+      use type CuBit.Location.Location_Source;
       Seed : constant String :=
         (if Loc.Postal_Len > 0 then CuBit.Location.Postal_Text (Loc)
          else CuBit.Location.Name_Text (Loc));
       N : constant Natural := Natural'Min (Seed'Length, Max_Query_Len);
+      Auto_Loc : constant Boolean := Loc.Source = CuBit.Location.Source_GeoIP;
    begin
       M.Pending_Location := Loc;
       M.Applied_Location := Loc;
+      M.Pending_Auto_Location := Auto_Loc;
+      M.Applied_Auto_Location := Auto_Loc;
       M.Pending_Auto_TZ := Auto_TZ;
       M.Applied_Auto_TZ := Auto_TZ;
       M.Location_Query := [others => ' '];
@@ -328,7 +614,7 @@ package body Settings_Model is
 
    procedure Sync_Zone_To_Location (M : in out Model_State) is
       Matched : Time_Zones.Time_Zone;
-      Found   : Boolean := False;
+      Found   : Boolean;
    begin
       if not M.Pending_Auto_TZ then
          return;
@@ -352,7 +638,7 @@ package body Settings_Model is
       if OK then
          M.Pending_Location := Loc;
          Sync_Zone_To_Location (M);
-         M.Location_Status := Make_Line ("Resolved: " & CuBit.Location.Summary (Loc));
+         M.Location_Status := Make_Prefixed_Line ("Resolved: ", CuBit.Location.Summary (Loc));
       else
          M.Location_Status := Make_Line ("Could not resolve '" & Query & "' - try a ZIP or major city");
       end if;
@@ -367,6 +653,7 @@ package body Settings_Model is
       M.GeoIP_Busy := False;
       if OK then
          M.Pending_Location := Loc;
+         M.Pending_Auto_Location := True;
          declare
             Seed : constant String :=
               (if Loc.Postal_Len > 0 then CuBit.Location.Postal_Text (Loc)
@@ -380,13 +667,22 @@ package body Settings_Model is
             M.Location_Q_Len := N;
          end;
          Sync_Zone_To_Location (M);
-         M.Location_Status := Make_Line ("Geo-IP detected: " & CuBit.Location.Summary (Loc));
+         M.Location_Status := Make_Prefixed_Line ("Geo-IP detected: ", CuBit.Location.Summary (Loc));
          Set_Status (M, "Detected " & CuBit.Location.Name_Text (Loc) & " via Geo-IP");
       else
-         M.Location_Status := Make_Line ("Geo-IP unavailable (offline) - enter a ZIP code or city");
+         M.Location_Status := Make_Line ("Geo-IP unavailable (offline) - uncheck automatic location to enter a ZIP");
          Set_Status (M, "Geo-IP lookup unavailable (offline)", Is_Error => True);
       end if;
    end Apply_GeoIP_Result;
+
+   procedure Set_Auto_Location (M : in out Model_State; Enabled : Boolean) is
+      use type CuBit.Location.Location_Source;
+   begin
+      M.Pending_Auto_Location := Enabled;
+      if not Enabled and then M.Pending_Location.Source = CuBit.Location.Source_GeoIP then
+         M.Pending_Location.Source := CuBit.Location.Source_Manual;
+      end if;
+   end Set_Auto_Location;
 
    procedure Set_Auto_TZ (M : in out Model_State; Enabled : Boolean) is
    begin
@@ -437,6 +733,7 @@ package body Settings_Model is
          return Zone_Total;
       end if;
       for Z in Time_Zones.Time_Zone loop
+         pragma Loop_Invariant (Count <= Time_Zones.Time_Zone'Pos (Z));
          if Zone_Matches_Filter (Z, Filter) then
             Count := Count + 1;
          end if;
@@ -455,6 +752,7 @@ package body Settings_Model is
          return Time_Zones.Zone_UTC;
       end if;
       for Z in Time_Zones.Time_Zone loop
+         pragma Loop_Invariant (Seen <= Time_Zones.Time_Zone'Pos (Z));
          if Zone_Matches_Filter (Z, Filter) then
             Seen := Seen + 1;
             if Seen = Position then
@@ -473,6 +771,7 @@ package body Settings_Model is
          return Time_Zones.Time_Zone'Pos (Zone) + 1;
       end if;
       for Z in Time_Zones.Time_Zone loop
+         pragma Loop_Invariant (Seen <= Time_Zones.Time_Zone'Pos (Z));
          if Zone_Matches_Filter (Z, Filter) then
             Seen := Seen + 1;
             if Z = Zone then
@@ -488,51 +787,128 @@ package body Settings_Model is
       Listing : String;
       Current : Natural)
    is
-      Pos   : Natural := Listing'First;
+      Pos   : Positive;
+      Done  : Boolean := False;
       Count : Snap_Count := 0;
    begin
       M.Snap_Current := Current;
       M.Snap_Total := 0;
-      while Pos <= Listing'Last and then Count < Max_Snapshots loop
+      if Listing'Length = 0 then
+         M.Snap_Selected := 0;
+         M.Snap_Scroll := 0;
+         return;
+      end if;
+      Pos := Listing'First;
+      while not Done and then Count < Max_Snapshots loop
+         pragma Loop_Invariant (Pos in Listing'Range);
+         pragma Loop_Variant (Decreases => (if Done then 0 else 1), Increases => Pos);
          declare
-            Line_Start : constant Natural := Pos;
-            Line_End   : Natural := Pos;
+            Line_Start : constant Positive := Pos;
+            Line_Last  : Natural := 0;
+            Cur        : Positive := Pos;
          begin
-            while Line_End <= Listing'Last
-              and then Listing (Line_End) /= ASCII.LF
-              and then Listing (Line_End) /= ASCII.CR
             loop
-               Line_End := Line_End + 1;
+               pragma Loop_Invariant
+                 (Cur in Line_Start .. Listing'Last
+                  and then (Line_Last = 0 or else Line_Last in Line_Start .. Cur));
+               pragma Loop_Variant (Increases => Cur);
+               if Listing (Cur) = ASCII.LF or else Listing (Cur) = ASCII.CR then
+                  exit;
+               end if;
+               Line_Last := Cur;
+               if Cur = Listing'Last then
+                  Done := True;
+                  exit;
+               end if;
+               Cur := Cur + 1;
             end loop;
 
-            if Line_End > Line_Start then
+            if Line_Last >= Line_Start then
                declare
-                  Line : constant String := Listing (Line_Start .. Line_End - 1);
+                  Line : constant String := Listing (Line_Start .. Line_Last);
                   Num  : Natural := 0;
-                  I    : Natural := Line'First;
+                  I    : Positive := Line'First;
+                  Have : Boolean := True;
                begin
-                  while I <= Line'Last and then Line (I) in ' ' | '#' loop
-                     I := I + 1;
-                  end loop;
-                  while I <= Line'Last and then Line (I) in '0' .. '9' loop
-                     if Num < 100_000 then
-                        Num := Num * 10 + (Character'Pos (Line (I)) - Character'Pos ('0'));
+                  loop
+                     pragma Loop_Invariant (I in Line'Range);
+                     pragma Loop_Variant (Increases => I);
+                     exit when Line (I) not in ' ' | '#';
+                     if I = Line'Last then
+                        Have := False;
+                        exit;
                      end if;
                      I := I + 1;
                   end loop;
+                  if Have then
+                     loop
+                        pragma Loop_Invariant (I in Line'Range and then Num <= 1_000_000);
+                        pragma Loop_Variant (Increases => I);
+                        exit when Line (I) not in '0' .. '9';
+                        if Num < 100_000 then
+                           Num := Num * 10 + (Character'Pos (Line (I)) - Character'Pos ('0'));
+                        end if;
+                        exit when I = Line'Last;
+                        I := I + 1;
+                     end loop;
+                  end if;
                   if Num > 0 then
-                     Count := Count + 1;
-                     M.Snap_Rows (Count) := (Number => Num, Label => Make_Line (Line));
+                     declare
+                        Is_Starred : Boolean := False;
+                        Rest_Start : Natural := I;
+                        Clean      : String (1 .. Max_Text_Len) := [others => ' '];
+                        Clean_Len  : Natural := 0;
+
+                        procedure Append_Clean (S : String) is
+                           K : constant Natural := Natural'Min (S'Length, Clean'Length - Clean_Len);
+                        begin
+                           if K > 0 then
+                              Clean (Clean_Len + 1 .. Clean_Len + K) := S (S'First .. S'First + K - 1);
+                              Clean_Len := Clean_Len + K;
+                           end if;
+                        end Append_Clean;
+                     begin
+                        if I <= Line'Last and then Line (I) in '0' .. '9' then
+                           Rest_Start := I + 1;
+                        end if;
+                        while Rest_Start <= Line'Last and then Line (Rest_Start) = ' ' loop
+                           Rest_Start := Rest_Start + 1;
+                        end loop;
+                        if Rest_Start <= Line'Last and then Line (Rest_Start) = '*'
+                          and then (Rest_Start = Line'Last or else Line (Rest_Start + 1) = ' ')
+                        then
+                           Is_Starred := True;
+                           Rest_Start := Rest_Start + 1;
+                           while Rest_Start <= Line'Last and then Line (Rest_Start) = ' ' loop
+                              Rest_Start := Rest_Start + 1;
+                           end loop;
+                        end if;
+                        Append_Clean ("#" & Trim_Image (Num));
+                        if Rest_Start <= Line'Last then
+                           Append_Clean ("  " & Line (Rest_Start .. Line'Last));
+                        end if;
+                        Count := Count + 1;
+                        M.Snap_Rows (Count) :=
+                          (Number  => Num,
+                           Starred => Is_Starred,
+                           Label   => Make_Line (Clean (1 .. Clean_Len)));
+                     end;
                   end if;
                end;
             end if;
 
-            Pos := Line_End;
-            while Pos <= Listing'Last
-              and then (Listing (Pos) = ASCII.LF or else Listing (Pos) = ASCII.CR)
-            loop
-               Pos := Pos + 1;
-            end loop;
+            if not Done then
+               Pos := Cur;
+               while Listing (Pos) = ASCII.LF or else Listing (Pos) = ASCII.CR loop
+                  pragma Loop_Invariant (Pos in Cur .. Listing'Last);
+                  pragma Loop_Variant (Increases => Pos);
+                  if Pos = Listing'Last then
+                     Done := True;
+                     exit;
+                  end if;
+                  Pos := Pos + 1;
+               end loop;
+            end if;
          end;
       end loop;
 
@@ -562,10 +938,10 @@ package body Settings_Model is
    begin
       Loc := CuBit.Location.Default_Location;
       OK := False;
-      if Response'Length < 4 then
+      if Response'Length < 5 then
          return;
       end if;
-      for I in Response'First .. Response'Last - 3 loop
+      for I in Response'First .. Response'Last - 4 loop
          if Response (I) = ASCII.CR and then Response (I + 1) = ASCII.LF
            and then Response (I + 2) = ASCII.CR and then Response (I + 3) = ASCII.LF
          then
@@ -573,7 +949,7 @@ package body Settings_Model is
             exit;
          end if;
       end loop;
-      if Start > 0 and then Start <= Response'Last then
+      if Start >= Response'First and then Start <= Response'Last then
          CuBit.Location.Parse_GeoIP_JSON (Response (Start .. Response'Last), Loc, OK);
       end if;
    end Parse_GeoIP_HTTP_Response;
@@ -598,7 +974,7 @@ package body Settings_Model is
    is
       package DS renames CuBit.Display_Scenes;
       Parsed : DS.Scene;
-      Valid  : Boolean := False;
+      Valid  : Boolean;
       K      : DS.Scene_Key := DS.Empty_Scene_Key;
    begin
       if M.Scene_Total = Max_Display_Scenes
@@ -623,23 +999,53 @@ package body Settings_Model is
    function Scene_Row_Label (Row : Display_Scene_Row) return String is
       package DS renames CuBit.Display_Scenes;
       use type DS.Topology_Kind;
-      Cnt_Img : constant String := Natural'Image (Row.Scene.Count);
-      Cnt_Str : constant String := Cnt_Img (Cnt_Img'First + 1 .. Cnt_Img'Last);
-      Topo    : constant String := (if Row.Scene.Topology = DS.Mirror then "Mirror" else "Extend");
-      Prim_Ix : Natural := 0;
+      Topo : constant String := (if Row.Scene.Topology = DS.Mirror then "Mirror" else "Extend");
    begin
-      for I in 1 .. Row.Scene.Count loop
-         if Row.Scene.Outputs (I).Primary then
-            Prim_Ix := I;
-            exit;
-         end if;
-      end loop;
-      declare
-         Prim_Img : constant String := Natural'Image (Prim_Ix);
-         Prim_Str : constant String :=
-           (if Prim_Ix > 0 then " | Primary #" & Prim_Img (Prim_Img'First + 1 .. Prim_Img'Last) else "");
-      begin
-         return Cnt_Str & " disp | " & Topo & Prim_Str & " | " & DS.Key_Text (Row.Key);
-      end;
+      if Row.Scene.Saved_At.Valid then
+         return DS.Format_Timestamp (Row.Scene.Saved_At) & "  (" & Topo & ")";
+      else
+         return Trim_Image (Row.Scene.Count)
+           & (if Row.Scene.Count = 1 then " display (" else " displays (")
+           & Topo & ")";
+      end if;
    end Scene_Row_Label;
+
+   type Timeout_Preset_Array is array (Positive range <>) of CuBit.Screen_Power.Timeout_Seconds;
+   Timeout_Presets : constant Timeout_Preset_Array :=
+     [0, 30, 60, 120, 300, 600, 900, 1_800, 3_600];
+
+   function Step_Timeout
+     (Current : CuBit.Screen_Power.Timeout_Seconds;
+      Forward : Boolean) return CuBit.Screen_Power.Timeout_Seconds
+   is
+      use type CuBit.Screen_Power.Timeout_Seconds;
+   begin
+      if Forward then
+         for Preset of Timeout_Presets loop
+            if Preset > Current then
+               return Preset;
+            end if;
+         end loop;
+         return Timeout_Presets (Timeout_Presets'Last);
+      else
+         for I in reverse Timeout_Presets'Range loop
+            if Timeout_Presets (I) < Current then
+               return Timeout_Presets (I);
+            end if;
+         end loop;
+         return Timeout_Presets (Timeout_Presets'First);
+      end if;
+   end Step_Timeout;
+
+   function Timeout_Label (Seconds : CuBit.Screen_Power.Timeout_Seconds) return String is
+      use type CuBit.Screen_Power.Timeout_Seconds;
+   begin
+      if Seconds = 0 then
+         return "Never";
+      elsif Seconds < 60 then
+         return Trim_Image (Natural (Seconds)) & " sec";
+      else
+         return Trim_Image (Natural (Seconds) / 60) & " min";
+      end if;
+   end Timeout_Label;
 end Settings_Model;

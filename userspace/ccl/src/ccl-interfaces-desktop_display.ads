@@ -57,8 +57,14 @@ package CCL.Interfaces.Desktop_Display with SPARK_Mode, Pure is
      "(type Color_Scheme (enum Alloy_Light Alloy_Dark)) " &
      "(type Solid_Color (enum Slate Ocean)) " &
      "(type Placement (enum Fill Fit Center)) " &
+     "(type Color_Channel (range 0 255)) " &
+     "(type RGB_Color (record (red Color_Channel) (green Color_Channel) (blue Color_Channel))) " &
+     "(type Gradient_Direction (enum Vertical Horizontal Diagonal)) " &
+     "(type Gradient_Choice (record (primary RGB_Color) (secondary RGB_Color) " &
+     "(direction Gradient_Direction Gradient_Direction.Vertical))) " &
      "(type Wallpaper_Choice (record (name String) (placement Placement Placement.Fill))) " &
-     "(type Backdrop (variant (Image Wallpaper_Choice) (Solid Solid_Color))) " &
+     "(type Backdrop (variant (Image Wallpaper_Choice) (Solid Solid_Color) " &
+     "(Color RGB_Color) (Gradient Gradient_Choice))) " &
      "(type Appearance (record (scheme Color_Scheme Color_Scheme.Alloy_Light) (backdrop Backdrop)))";
    APPEARANCE_ROOT_TYPE_NAME : constant String := "Appearance";
 end CCL.Interfaces.Desktop_Display;

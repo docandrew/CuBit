@@ -32,13 +32,30 @@ package CuBit.UI.Tree_Tables.Rows is
      (C : Canvas; Area : Rect; M : Model; V : View; Headings : String; Focused : Boolean;
       Colors : CuBit.UI.Instrument.Palette);
    --  Up, Down, Home, End, Page Up/Down move (Moved); Right expands or
-   --  steps into the children; Left collapses or steps to the parent;
+   --  steps into the first child; Left collapses or steps to the parent;
    --  Enter and Space toggle (on a pager: Next_Page). Item: the wish's item.
    procedure Key (V : in out View; M : Model; Area : Rect; Code : Interfaces.Unsigned_64;
                   Result : out Wish; Item : out Item_Index);
    procedure Key (V : in out View; M : Model; Area : Rect; Pressed : CuBit.Keys.Key;
                   Result : out Wish; Item : out Item_Index);
-   --  A click selects (Moved); on a disclosure triangle it toggles.
-   procedure Click (V : in out View; M : Model; Area : Rect; X, Y : Natural; Result : out Wish; Item : out Item_Index);
+   --  A click selects (Moved); clicking a disclosure triangle or double-clicking
+   --  an expandable row toggles (Toggle); clicking the scrollbar scrolls (Moved).
+   procedure Click
+     (V      : in out View;
+      M      : Model;
+      Area   : Rect;
+      X, Y   : Natural;
+      Result : out Wish;
+      Item   : out Item_Index;
+      Now_Ms : Interfaces.Unsigned_64 := 0);
+   --  Hover tracking & live scrollbar thumb drag.
+   procedure Pointer_Move
+     (V       : in out View;
+      Area    : Rect;
+      X, Y    : Natural;
+      Changed : out Boolean);
+   procedure Pointer_Release (V : in out View);
+   --  Bounds-clamped mouse-wheel scrolling.
    procedure Wheel (V : in out View; Steps : Integer);
+   procedure Wheel (V : in out View; Area : Rect; Steps : Integer; Changed : out Boolean);
 end CuBit.UI.Tree_Tables.Rows;

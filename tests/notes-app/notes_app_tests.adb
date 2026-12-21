@@ -4,8 +4,10 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  Hosted tests, latency benchmark, CCL RPC / To-Do outlet verification, and
---  real CuBit.UI pixel-buffer screenshot renderer for Notes (notes.app).
+--  Hosted tests, CuBit HIG Layout_Healthy audits (Light/Dark, Default/Narrow,
+--  editing, To-Dos, empty state, and modal), latency benchmark, CCL RPC /
+--  To-Do outlet verification, and real CuBit.UI PNG screenshot renderer for
+--  Notes (notes.app).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Calendar; use Ada.Calendar;
@@ -14,7 +16,9 @@ with Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit.Keys;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
 with CuBit.UI.Test_Audit;
 with Notes_CCL;
@@ -29,13 +33,16 @@ procedure Notes_App_Tests is
    package Keys renames CuBit.Keys;
    package UI renames CuBit.UI;
 
-   WIDTH  : constant := 1_060;
-   HEIGHT : constant := 680;
+   WIDTH    : constant := 1_060;
+   HEIGHT   : constant := 680;
+   NARROW_W : constant := 720;
+   NARROW_H : constant := 480;
 
-   type Pixel_Buffer is array (0 .. WIDTH * HEIGHT - 1) of Unsigned_32;
+   type Pixel_Buffer is array (Natural range <>) of Unsigned_32;
    type Pixel_Buffer_Access is access Pixel_Buffer;
 
-   Pixels : constant Pixel_Buffer_Access := new Pixel_Buffer'(others => 16#FF00_0000#);
+   Pixels : constant Pixel_Buffer_Access :=
+     new Pixel_Buffer (0 .. WIDTH * HEIGHT - 1);
    Canvas : constant UI.Canvas :=
      (addr => Pixels.all'Address, width => WIDTH, height => HEIGHT, pitch => WIDTH * 4,
       clipEnabled => False, clip => (others => 0), others => <>);
@@ -66,27 +73,38 @@ procedure Notes_App_Tests is
    procedure Render_Once is
       Act : V.Host_Action;
    begin
+      UI.State.Begin_Frame (UI_St.all);
       UI.Controls.Clear (Map.all);
       V.Render (View.all, Canvas, UI_St.all, Map.all, Bounds, Bounds, Colors, Act);
+      UI.State.Finish_Frame (UI_St.all);
       pragma Unreferenced (Act);
    end Render_Once;
 
-   procedure Save_PPM (Path : String) is
+   procedure Write_PPM
+     (Path : String;
+      Buf  : Pixel_Buffer;
+      W, H : Positive)
+   is
       use Ada.Streams.Stream_IO;
       File   : File_Type;
-      Header : constant String := "P6" & ASCII.LF & "1060 680" & ASCII.LF & "255" & ASCII.LF;
-      Row    : Ada.Streams.Stream_Element_Array (1 .. WIDTH * 3);
+      W_Img  : constant String := Positive'Image (W);
+      H_Img  : constant String := Positive'Image (H);
+      Header : constant String :=
+        "P6" & ASCII.LF
+        & W_Img (W_Img'First + 1 .. W_Img'Last) & " "
+        & H_Img (H_Img'First + 1 .. H_Img'Last) & ASCII.LF
+        & "255" & ASCII.LF;
+      Row    : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (W * 3));
    begin
-      Render_Once;
       Create (File, Out_File, Path);
       for Ch of Header loop
          Ada.Streams.Stream_Element_Array'Write
            (Stream (File), [1 => Ada.Streams.Stream_Element (Character'Pos (Ch))]);
       end loop;
-      for Y in 0 .. HEIGHT - 1 loop
-         for X in 0 .. WIDTH - 1 loop
+      for Y in 0 .. H - 1 loop
+         for X in 0 .. W - 1 loop
             declare
-               P    : constant Unsigned_32 := Pixels (Y * WIDTH + X);
+               P    : constant Unsigned_32 := Buf (Y * W + X);
                Base : constant Ada.Streams.Stream_Element_Offset :=
                  Ada.Streams.Stream_Element_Offset (X * 3);
             begin
@@ -98,33 +116,96 @@ procedure Notes_App_Tests is
          Ada.Streams.Stream_Element_Array'Write (Stream (File), Row);
       end loop;
       Close (File);
-   end Save_PPM;
+   end Write_PPM;
 
-   Changed : Boolean := False;
-   Act     : V.Host_Action := V.Action_None;
-   Reply   : Notes_CCL.RPC_Reply;
-   Buf     : String (1 .. 4_096);
-   Len     : Natural := 0;
+   procedure Audit_And_Capture
+     (W, H     : Positive;
+      Theme    : UI.Theme;
+      Label    : String;
+      PPM_Path : String := "")
+   is
+      Buf   : constant Pixel_Buffer_Access := new Pixel_Buffer (0 .. W * H - 1);
+      C     : constant UI.Canvas :=
+        (addr => Buf.all'Address, width => W, height => H, pitch => W * 4,
+         clipEnabled => False, clip => (others => 0), others => <>);
+      R     : constant UI.Rect := (0, 0, W, H);
+      A_UI  : UI.State.UI_State;
+      A_Map : UI.Controls.Control_Map;
+      Tree  : aliased UI.Accessibility.Snapshot;
+      Act   : V.Host_Action;
+      Aud   : UI.Test_Audit.Layout_Audit_Result;
+   begin
+      Buf.all := [others => 16#FF00_0000#];
+      View.Split_Sized := False;
+      UI.Accessibility.Reset (Tree);
+      UI.Controls.Attach_Accessibility (A_Map, Tree'Unchecked_Access);
+      UI.Reset_Truncation_Audit (Enable => True);
+      UI.State.Begin_Frame (A_UI);
+      V.Render (View.all, C, A_UI, A_Map, R, R, Theme, Act);
+      UI.State.Finish_Frame (A_UI);
+      pragma Unreferenced (Act);
+      Aud := UI.Test_Audit.Audit_Layout (View.Layout, A_Map, Tree);
+      declare
+         Summary : constant String := UI.Test_Audit.Layout_Audit_Summary (Aud);
+      begin
+         UI.Reset_Truncation_Audit (Enable => False);
+         Ada.Text_IO.Put_Line ("  [AUDIT] Notes " & Label & ": " & Summary);
+         Check
+           (UI.Test_Audit.Healthy (Aud),
+            "Layout_Healthy " & Label & " (" & Summary & ")");
+      end;
+      if PPM_Path'Length > 0 then
+         Write_PPM (PPM_Path, Buf.all, W, H);
+      end if;
+   end Audit_And_Capture;
+
+   Changed     : Boolean := False;
+   Act         : V.Host_Action := V.Action_None;
+   Reply       : Notes_CCL.RPC_Reply;
+   Buf         : String (1 .. 4_096);
+   Len         : Natural := 0;
    Before_Open : Natural;
 begin
-   --  1. Initialize with the single starter example note and verify To-Do extraction.
+   Pixels.all := [others => 16#FF00_0000#];
+
+   --  1. Initialize with the single starter example note and verify To-Do extraction + icons.
    V.Initialize (View.all, Seed_Examples => True);
+   Check (V.All_Icons_Loaded (View.all), "all cached CuBit Isometric CVIF icons loaded");
    Check (View.Model.Note_Total = 1, "single default starter note loaded");
    Check (View.Model.Open_Todo_Total = 1, "1 starter checkbox auto-extracted");
    Check (M.Block_Due (View.Model.Notes (1).Blocks (3)) = "Today",
           "parsed @due(Today) cleanly from Markdown checkbox");
 
-   --  2. Render calm default screenshot, direct-editing screenshot, and To-Dos sidebar screenshot!
-   Save_PPM ("build/notes-default.ppm");
+   --  2. HIG Layout_Healthy audits & screenshots across default/narrow and Light/Dark themes!
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy,      "Light 1060x680 default", "build/notes-default.ppm");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy_Dark, "Dark 1060x680 default",  "build/notes-dark.ppm");
+   Audit_And_Capture (960, 640, UI.CuBit_Alloy,           "Light 960x640 default");
+   Audit_And_Capture (960, 640, UI.CuBit_Alloy_Dark,      "Dark 960x640 default");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy,      "Light 720x480 narrow", "build/notes-narrow.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Dark 720x480 narrow");
 
    View.Block_Editing := True;
    V.Sync_Block_Editor (View.all);
-   Save_PPM ("build/notes-editing.ppm");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy, "Light 1060x680 editing", "build/notes-editing.ppm");
    View.Block_Editing := False;
 
    View.Model.Sidebar := M.Mode_Todos;
-   Save_PPM ("build/notes-todos-sidebar.ppm");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy, "Light 1060x680 to-dos sidebar", "build/notes-todos-sidebar.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Dark 720x480 to-dos sidebar");
    View.Model.Sidebar := M.Mode_Notes;
+
+   --  Audit empty state (filter matches no notes) and open confirmation modal.
+   M.Set_Filter (View.Model, "zzz-no-match-xyz");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy, "Light 1060x680 empty state");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Dark 720x480 empty state");
+   M.Set_Filter (View.Model, "");
+
+   UI.Message_Dialogs.Open
+     (View.Confirm_Delete, UI.Message_Dialogs.Confirm,
+      "Delete Note?", "Delete 'Welcome to CuBit Notes' and remove its tasks from To-Dos?");
+   UI.Message_Dialogs.Layout (View.Confirm_Delete, Bounds);
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy, "Light 1060x680 delete confirm modal");
+   UI.Message_Dialogs.Close (View.Confirm_Delete);
 
    --  3. Verify Markdown serialization round-trip preserves checkboxes & @due tags.
    M.Serialize_Markdown (View.Model.Notes (1), Buf, Len);
@@ -181,9 +262,10 @@ begin
           "CCL notes.from-template meal-plan creates calendar-synced meal plan");
    View.Block_Editing := False;
    View.Model.Sidebar := M.Mode_Notes;
-   --  Check one meal item so Clear Done button appears in the screenshot!
+   --  Check one meal item so Clear Done button + Unsaved badge appear in the screenshot!
    M.Toggle_Block_Checked (View.Model, M.Selected_Note_Slot (View.Model), 3);
-   Save_PPM ("build/notes-meal-plan.ppm");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy, "Light 1060x680 meal plan", "build/notes-meal-plan.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy, "Light 720x480 meal plan narrow");
 
    declare
       Checked_Before : constant Natural := M.Note_Checked_Todos (View.Model.Notes (M.Selected_Note_Slot (View.Model)));
@@ -198,7 +280,7 @@ begin
    Check (Reply.OK and then Reply.Todos_Dirty,
           "CCL notes.from-template grocery creates aisle-grouped grocery checklist");
 
-   --  5b. Natural due-date parsing, anchoring, + Due setter, and long-note scrolling.
+   --  5c. Natural due-date parsing, anchoring, + Due setter, and long-note scrolling.
    declare
       Note_Slot : M.Note_Count;
       Added     : Boolean := False;
@@ -265,38 +347,17 @@ begin
          Check (Diff_Px > 1_000, "scrolling note visibly changes >1000 viewport pixels");
       end;
 
-      --  Layer 1 viewport-matrix & truncation audit at startup 960x640 and min 720x480.
+      --  Verify non-blank content + Layout_Healthy on long scrolling Work note!
+      Audit_And_Capture (960, 640, UI.CuBit_Alloy, "long note 960x640");
+      Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy, "long note 720x480");
       declare
-         procedure Audit_Size (AW, AH : Positive; Tag : String) is
-            Bnd   : constant UI.Rect := (0, 0, AW, AH);
-            C     : constant UI.Canvas :=
-              (addr => Pixels.all'Address, width => AW, height => AH, pitch => WIDTH * 4, others => <>);
-            A_Out : V.Host_Action;
-            Cols  : Natural;
-         begin
-            Pixels.all := [others => 0];
-            View.Split_Sized := False;
-            UI.Reset_Truncation_Audit (Enable => True);
-            UI.State.Begin_Frame (UI_St.all);
-            UI.Controls.Clear (Map.all);
-            V.Render (View.all, C, UI_St.all, Map.all, Bnd, Bnd, UI.CuBit_Alloy, A_Out);
-            UI.State.Finish_Frame (UI_St.all);
-            UI.Reset_Truncation_Audit (Enable => False);
-            pragma Unreferenced (A_Out);
-            Cols := UI.Test_Audit.Region_Distinct_Colors
-              (Pixels.all'Address, WIDTH * 4, AW, AH, View.Doc_Viewport);
-            Ada.Text_IO.Put_Line
-              ("  [AUDIT] Notes " & Tag & ": doc_colors=" & Natural'Image (Cols)
-               & " truncations=" & Natural'Image (UI.Truncation_Count)
-               & " (" & UI.Test_Audit.Truncation_Summary & ")");
-            Check (UI.Test_Audit.Controls_Healthy (Map.all), "Notes " & Tag & " control map healthy");
-            Check (Cols >= 6, "Notes " & Tag & " document canvas renders non-blank content");
-         end Audit_Size;
+         Cols : constant Natural :=
+           UI.Test_Audit.Region_Distinct_Colors
+             (Pixels.all'Address, WIDTH * 4, WIDTH, HEIGHT, View.Doc_Viewport);
       begin
-         Audit_Size (960, 640, "default 960x640");
-         Audit_Size (720, 480, "min 720x480");
-         View.Split_Sized := False;
+         Check (Cols >= 6, "long note document canvas renders non-blank content");
       end;
+      View.Split_Sized := False;
    end;
 
    --  6. Latency benchmark: 10 full 1060x680 Alloy frames.

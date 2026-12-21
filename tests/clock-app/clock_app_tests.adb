@@ -4,8 +4,10 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  Hosted tests, latency benchmark, CCL RPC verification, and real CuBit.UI
---  pixel-buffer screenshot renderer for Clock (clock.app, APP-010.1).
+--  Hosted tests, HIG Layout_Healthy audits (all 4 tabs, Light/Dark,
+--  Default/Narrow, empty & modal states), latency benchmark, CCL RPC
+--  verification, and real CuBit.UI pixel-buffer screenshot renderer for
+--  Clock (clock.app, APP-010.1).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Calendar; use Ada.Calendar;
@@ -17,6 +19,7 @@ with Clock_Model;
 with Clock_View;
 with CuBit.Keys;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
 with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
@@ -32,13 +35,15 @@ procedure Clock_App_Tests is
    package Keys renames CuBit.Keys;
    package UI renames CuBit.UI;
 
-   WIDTH  : constant := 980;
-   HEIGHT : constant := 640;
+   WIDTH    : constant := 980;
+   HEIGHT   : constant := 640;
+   NARROW_W : constant := 720;
+   NARROW_H : constant := 480;
 
-   type Pixel_Buffer is array (0 .. WIDTH * HEIGHT - 1) of Unsigned_32;
+   type Pixel_Buffer is array (Natural range <>) of Unsigned_32;
    type Pixel_Buffer_Access is access Pixel_Buffer;
 
-   Pixels : constant Pixel_Buffer_Access := new Pixel_Buffer'(others => 16#FF00_0000#);
+   Pixels : constant Pixel_Buffer_Access := new Pixel_Buffer (0 .. WIDTH * HEIGHT - 1);
    Canvas : constant UI.Canvas :=
      (addr => Pixels.all'Address, width => WIDTH, height => HEIGHT, pitch => WIDTH * 4,
       clipEnabled => False, clip => (others => 0), others => <>);
@@ -69,27 +74,35 @@ procedure Clock_App_Tests is
    procedure Render_Once is
       Act : V.Host_Action;
    begin
-      UI.Controls.Clear (Map.all);
+      UI.State.Begin_Frame (UI_St.all);
       V.Render (View.all, Canvas, UI_St.all, Map.all, Bounds, Bounds, Colors, Act);
+      UI.State.Finish_Frame (UI_St.all);
       pragma Unreferenced (Act);
    end Render_Once;
 
-   procedure Save_PPM (Path : String) is
+   procedure Write_PPM
+     (Path : String;
+      Buf  : Pixel_Buffer;
+      W, H : Positive)
+   is
       use Ada.Streams.Stream_IO;
       File   : File_Type;
-      Header : constant String := "P6" & ASCII.LF & "980 640" & ASCII.LF & "255" & ASCII.LF;
-      Row    : Ada.Streams.Stream_Element_Array (1 .. WIDTH * 3);
+      W_Img  : constant String := Positive'Image (W);
+      H_Img  : constant String := Positive'Image (H);
+      Header : constant String :=
+        "P6" & ASCII.LF & W_Img (W_Img'First + 1 .. W_Img'Last) & " "
+        & H_Img (H_Img'First + 1 .. H_Img'Last) & ASCII.LF & "255" & ASCII.LF;
+      Row    : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (W * 3));
    begin
-      Render_Once;
       Create (File, Out_File, Path);
       for Ch of Header loop
          Ada.Streams.Stream_Element_Array'Write
            (Stream (File), [1 => Ada.Streams.Stream_Element (Character'Pos (Ch))]);
       end loop;
-      for Y in 0 .. HEIGHT - 1 loop
-         for X in 0 .. WIDTH - 1 loop
+      for Y in 0 .. H - 1 loop
+         for X in 0 .. W - 1 loop
             declare
-               P    : constant Unsigned_32 := Pixels (Y * WIDTH + X);
+               P    : constant Unsigned_32 := Buf (Y * W + X);
                Base : constant Ada.Streams.Stream_Element_Offset :=
                  Ada.Streams.Stream_Element_Offset (X * 3);
             begin
@@ -101,7 +114,42 @@ procedure Clock_App_Tests is
          Ada.Streams.Stream_Element_Array'Write (Stream (File), Row);
       end loop;
       Close (File);
-   end Save_PPM;
+   end Write_PPM;
+
+   procedure Audit_And_Capture
+     (W, H     : Positive;
+      Theme    : UI.Theme;
+      Label    : String;
+      PPM_Path : String := "")
+   is
+      Buf   : constant Pixel_Buffer_Access := new Pixel_Buffer (0 .. W * H - 1);
+      C     : constant UI.Canvas :=
+        (addr => Buf.all'Address, width => W, height => H, pitch => W * 4,
+         clipEnabled => False, clip => (others => 0), others => <>);
+      R     : constant UI.Rect := (0, 0, W, H);
+      A_UI  : UI.State.UI_State;
+      A_Map : UI.Controls.Control_Map;
+      Tree  : aliased UI.Accessibility.Snapshot;
+      Act   : V.Host_Action;
+      Aud   : UI.Test_Audit.Layout_Audit_Result;
+   begin
+      Buf.all := [others => 16#FF00_0000#];
+      UI.Accessibility.Reset (Tree);
+      UI.Controls.Attach_Accessibility (A_Map, Tree'Unchecked_Access);
+      UI.Reset_Truncation_Audit (Enable => True);
+      UI.State.Begin_Frame (A_UI);
+      V.Render (View.all, C, A_UI, A_Map, R, R, Theme, Act);
+      UI.State.Finish_Frame (A_UI);
+      UI.Reset_Truncation_Audit (Enable => False);
+      pragma Unreferenced (Act);
+      Aud := UI.Test_Audit.Audit_Layout (View.Layout, A_Map, Tree);
+      Check
+        (UI.Test_Audit.Healthy (Aud),
+         "Layout_Healthy " & Label & " (" & UI.Test_Audit.Layout_Audit_Summary (Aud) & ")");
+      if PPM_Path'Length > 0 then
+         Write_PPM (PPM_Path, Buf.all, W, H);
+      end if;
+   end Audit_And_Capture;
 
    Denver  : Time_Zones.Time_Zone;
    Found_Z : Boolean := False;
@@ -113,11 +161,17 @@ procedure Clock_App_Tests is
    Evt_Len : Natural := 0;
    Idx_T   : M.Timer_Count;
 begin
-   --  0. Clean default state (local time only, 0 fake timers/alarms)
+   Pixels.all := [others => 16#FF00_0000#];
+
+   --  0. Clean default state (local time only, 0 fake timers/alarms) + icons loaded.
    V.Initialize (View.all, Seed_Demo => False);
+   Check (V.All_Icons_Loaded (View.all), "all cached CuBit Isometric CVIF icons loaded");
    Check (View.Model.City_Total = 1 and then View.Model.Timer_Total = 0 and then View.Model.Alarm_Total = 0,
           "clean default starts with only local city and 0 fake timers/alarms");
-   Render_Once;
+   View.Model.Active_Tab := M.Tab_Timers;
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy, "Empty Timers Light 980x640");
+   View.Model.Active_Tab := M.Tab_Alarms;
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Empty Alarms Dark 720x480");
 
    --  1. Initialize with America/Denver, 2026-12-16 10:14:28 MST (17:14:28 UTC), NTS Verified.
    V.Initialize (View.all, Seed_Demo => True);
@@ -130,7 +184,7 @@ begin
       Quality    => M.Quality_NTS_Verified,
       Seed_Demo  => True);
 
-   --  Seed active timers matching the approved mockup.
+   --  Seed active timers matching realistic usage.
    View.Model.Timers (1).State := M.Timer_Running;
    View.Model.Timers (1).Remaining_Ms := 18 * 60_000 + 42_000;
    View.Model.Timers (3).State := M.Timer_Paused;
@@ -148,12 +202,18 @@ begin
    Check (M.Armed_Alarm_Count (View.Model) = 2, "2 alarms armed");
    Check (M.Timer_Progress_Percent (View.Model.Timers (1)) = 25, "Pomodoro at 25% progress");
 
-   --  2. Render real CuBit.UI PNG screenshots of all 4 tabs!
+   --  2. Full HIG Layout_Healthy matrix (all 4 tabs x Default/Narrow x Light/Dark) + screenshots.
    View.Model.Active_Tab := M.Tab_Timers;
-   Save_PPM ("build/clock-timers.ppm");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy,      "Timers Light 980x640",  "build/clock-timers.ppm");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy_Dark, "Timers Dark 980x640",   "build/clock-timers-dark.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy,      "Timers Light 720x480", "build/clock-timers-narrow.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Timers Dark 720x480");
 
    View.Model.Active_Tab := M.Tab_World;
-   Save_PPM ("build/clock-world.ppm");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy,      "World Light 980x640",   "build/clock-world.ppm");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy_Dark, "World Dark 980x640");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy,      "World Light 720x480");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "World Dark 720x480");
 
    View.Model.Active_Tab := M.Tab_Stopwatch;
    View.Model.Stopwatch.Running := True;
@@ -164,12 +224,26 @@ begin
    View.Model.Stopwatch.Elapsed_Us := 36_420_000;
    M.Stopwatch_Lap (View.Model);
    View.Model.Stopwatch.Elapsed_Us := 45_180_000;
-   Save_PPM ("build/clock-stopwatch.ppm");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy,      "Stopwatch Light 980x640", "build/clock-stopwatch.ppm");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy_Dark, "Stopwatch Dark 980x640");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy,      "Stopwatch Light 720x480");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Stopwatch Dark 720x480");
 
    View.Model.Active_Tab := M.Tab_Alarms;
-   Save_PPM ("build/clock-alarms.ppm");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy,      "Alarms Light 980x640", "build/clock-alarms.ppm");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy_Dark, "Alarms Dark 980x640");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy,      "Alarms Light 720x480");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Alarms Dark 720x480");
 
-   --  3. Interactive keyboard & monotonic tick verification.
+   --  Also verify exception badge rendering (Unsynced wall clock + Paused timer).
+   View.Model.Active_Tab := M.Tab_Timers;
+   View.Model.Selected_Timer := 3;
+   View.Model.Quality := M.Quality_Unknown;
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy, "Exception Badges Light 980x640");
+   View.Model.Quality := M.Quality_NTS_Verified;
+   View.Model.Selected_Timer := 1;
+
+   --  3. Interactive keyboard & monotonic tick verification + open modal audit.
    V.Handle_Key (View.all, Keys."+" (Keys.Digit_2), Changed, Act);
    Check (Changed and then View.Model.Active_Tab = M.Tab_Timers, "Key 2 switches to Timers tab");
 
@@ -180,6 +254,7 @@ begin
    Check (Fired.Kind = M.Event_Timer_Done, "2s timer fires Event_Timer_Done after 2.5s");
    V.Notify_Event (View.all, Fired);
    Check (UI.Message_Dialogs.Is_Open (View.Alert), "Timer completion opens CuBit.UI.Message_Dialogs alert");
+   Audit_And_Capture (WIDTH, HEIGHT, UI.CuBit_Alloy, "Alert Modal Light 980x640");
    V.Handle_Key (View.all, Keys."+" (Keys.Enter), Changed, Act);
    Check (not UI.Message_Dialogs.Is_Open (View.Alert), "Enter dismisses alert dialog cleanly");
 
@@ -205,41 +280,6 @@ begin
 
    Clock_CCL.Execute_Command (View.Model, "clock-app.format-24h true", Reply);
    Check (Reply.OK and then View.Model.Use_24h, "CCL format-24h switches to 24h");
-
-   --  4b. Layer 1 viewport-matrix & truncation audit (default 960x640 & min 720x480).
-   declare
-      procedure Audit_Size (AW, AH : Positive; Tag : String; Expect_Zero_Trunc : Boolean) is
-         Bnd  : constant UI.Rect := (0, 0, AW, AH);
-         C    : constant UI.Canvas :=
-           (addr => Pixels.all'Address, width => AW, height => AH, pitch => WIDTH * 4, others => <>);
-         Act  : V.Host_Action;
-         Cols : Natural;
-      begin
-         Pixels.all := [others => 0];
-         View.Model.Active_Tab := M.Tab_World;
-         UI.Reset_Truncation_Audit (Enable => True);
-         UI.State.Begin_Frame (UI_St.all);
-         UI.Controls.Clear (Map.all);
-         V.Render (View.all, C, UI_St.all, Map.all, Bnd, Bnd, UI.CuBit_Alloy, Act);
-         UI.State.Finish_Frame (UI_St.all);
-         UI.Reset_Truncation_Audit (Enable => False);
-         pragma Unreferenced (Act);
-         Cols := UI.Test_Audit.Region_Distinct_Colors
-           (Pixels.all'Address, WIDTH * 4, AW, AH, (12, 32, AW - 24, 72));
-         Ada.Text_IO.Put_Line
-           ("  [AUDIT] Clock " & Tag & ": distinct_hero_colors=" & Natural'Image (Cols)
-            & " truncations=" & Natural'Image (UI.Truncation_Count)
-            & " (" & UI.Test_Audit.Truncation_Summary & ")");
-         Check (UI.Test_Audit.Controls_Healthy (Map.all), "Clock " & Tag & " control map healthy");
-         Check (Cols >= 8, "Clock " & Tag & " hero banner renders non-blank content");
-         if Expect_Zero_Trunc then
-            Check (UI.Truncation_Count = 0, "Clock " & Tag & " has zero unexpected text truncation");
-         end if;
-      end Audit_Size;
-   begin
-      Audit_Size (960, 640, "default 960x640", Expect_Zero_Trunc => True);
-      Audit_Size (720, 480, "min 720x480", Expect_Zero_Trunc => False);
-   end;
 
    --  5. Latency benchmark: 10 full 980x640 Alloy frames.
    declare

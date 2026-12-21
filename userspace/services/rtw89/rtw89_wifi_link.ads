@@ -34,6 +34,11 @@ package RTW89_Wifi_Link is
    procedure Attach (Address : CuBit.Net_Link.Hardware_Address; Status : out Attach_Status);
    function Is_Attached return Boolean;
 
+   --  After wifi.svc dies or hot-swaps, poll our devmgr introducer for the
+   --  new wifi.svc endpoint, re-attach with our MAC address, and re-publish
+   --  the last scan result immediately so wifi.svc can auto-reconnect.
+   procedure Try_Reattach (Reattached : out Boolean);
+
    --  The scan block, as for netstack.
    procedure Publish (Result : CuBit.Wifi_Scan.Scan_Result)
      with Pre => CuBit.Wifi_Scan.Normal (Result);

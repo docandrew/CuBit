@@ -18,8 +18,11 @@ with CuBit.Audio_Codecs;
 with CuBit.Audio_Codecs.MP3;
 with CuBit.Keys;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
+with CuBit.UI.Icons;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
 with CuBit.UI.Widgets;
 with Music_CCL;
 with Music_Model;
@@ -111,7 +114,12 @@ procedure Music_App_Tests is
       Save_PPM_Sized (Path, W, H);
    end Save_PPM;
 
-   procedure Render_Sized (V : in out MV.View_State; RW, RH : Positive; Act : out MV.Host_Action) is
+   procedure Render_Sized
+     (V      : aliased in out MV.View_State;
+      RW, RH : Positive;
+      Act    : out MV.Host_Action;
+      Colors : UI.Theme := UI.Current_Theme)
+   is
       C      : constant UI.Canvas :=
         (addr        => FB.all (0)'Address,
          width       => RW,
@@ -123,7 +131,6 @@ procedure Music_App_Tests is
       UI_St  : UI.State.UI_State;
       Map    : UI.Controls.Control_Map;
       Full   : constant UI.Rect := (0, 0, RW, RH);
-      Colors : constant UI.Theme := UI.Current_Theme;
    begin
       UI.State.Begin_Frame (UI_St);
       UI.Controls.Clear (Map);
@@ -131,10 +138,57 @@ procedure Music_App_Tests is
       UI.State.Finish_Frame (UI_St);
    end Render_Sized;
 
-   procedure Render_Once (V : in out MV.View_State; Act : out MV.Host_Action) is
+   procedure Render_Once
+     (V      : aliased in out MV.View_State;
+      Act    : out MV.Host_Action;
+      Colors : UI.Theme := UI.Current_Theme)
+   is
    begin
-      Render_Sized (V, W, H, Act);
+      Render_Sized (V, W, H, Act, Colors);
    end Render_Once;
+
+   procedure Audit_View
+     (V         : aliased in out MV.View_State;
+      RW, RH    : Positive;
+      Colors    : UI.Theme;
+      Tag       : String;
+      Use_Modal : Boolean := False)
+   is
+      C      : constant UI.Canvas :=
+        (addr        => FB.all (0)'Address,
+         width       => RW,
+         height      => RH,
+         pitch       => W * 4,
+         clipEnabled => False,
+         clip        => (0, 0, RW, RH),
+         others      => <>);
+      UI_St  : UI.State.UI_State;
+      Map    : UI.Controls.Control_Map;
+      A11y   : aliased UI.Accessibility.Snapshot;
+      Full   : constant UI.Rect := (0, 0, RW, RH);
+      Act    : MV.Host_Action;
+      Res    : UI.Test_Audit.Layout_Audit_Result;
+      pragma Warnings (Off, Act);
+   begin
+      UI.Accessibility.Reset (A11y);
+      Map.a11y := A11y'Unchecked_Access;
+      UI.Reset_Truncation_Audit (Enable => True);
+      UI.State.Begin_Frame (UI_St);
+      UI.Controls.Clear (Map);
+      MV.Render (V, C, UI_St, Map, Full, Full, Colors, Act);
+      UI.State.Finish_Frame (UI_St);
+      if Use_Modal then
+         Res := UI.Test_Audit.Audit_Layout (V.Modal_Layout, Map, A11y);
+      else
+         Res := UI.Test_Audit.Audit_Layout (V.Layout, Map, A11y);
+      end if;
+      Map.a11y := null;
+      Ada.Text_IO.Put_Line
+        ("  [AUDIT] Music " & Tag & ": " & UI.Test_Audit.Layout_Audit_Summary (Res));
+      UI.Reset_Truncation_Audit (Enable => False);
+      Check ("Layout_Healthy " & Tag & " (" & UI.Test_Audit.Layout_Audit_Summary (Res) & ")",
+             UI.Test_Audit.Healthy (Res));
+   end Audit_View;
 
    function Contains (Haystack, Needle : String) return Boolean is
    begin
@@ -150,7 +204,7 @@ procedure Music_App_Tests is
    end Contains;
 
    M      : MM.Model_State;
-   V      : MV.View_State;
+   V      : aliased MV.View_State;
    Act    : MV.Host_Action;
    Res    : MC.RPC_Result;
    PCM    : AC.PCM_Buffer (0 .. 1023);
@@ -254,21 +308,57 @@ begin
    MC.Dispatch (M, "music.stop", "", Res);
    Check ("RPC music.stop stops playback", Res.OK and then M.Status = MM.State_Stopped);
 
-   --  5. Real CuBit.UI Alloy Rendering + 3 Screenshots + Render Latency Benchmark
+   --  5. Real CuBit.UI Alloy Rendering + HIG Layout_Healthy Audits + Screenshots
    MV.Initialize (V, Seed_Demo => True);
-   Render_Once (V, Act);
+   declare
+      All_Icons : Boolean := True;
+   begin
+      for K in MV.Small_Icon_Kind loop
+         if not UI.Icons.Is_Loaded (V.Small_Icons (K)) then
+            All_Icons := False;
+         end if;
+      end loop;
+      for K in MV.Hero_Icon_Kind loop
+         if not UI.Icons.Is_Loaded (V.Hero_Icons (K)) then
+            All_Icons := False;
+         end if;
+      end loop;
+      Check ("All cached CuBit Isometric stock icons loaded once at Initialize", All_Icons);
+   end;
+   Audit_View (V, W, H, UI.CuBit_Alloy, "default 1080x710 Light");
    Save_PPM ("build/music-playing.ppm");
 
+   Audit_View (V, W, H, UI.CuBit_Alloy_Dark, "default 1080x710 Dark");
+   Save_PPM ("build/music-dark.ppm");
+
+   --  Narrow viewport audit (Light & Dark)
+   V.Split_Sized := False;
+   Audit_View (V, 760, 560, UI.CuBit_Alloy, "narrow 760x560 Light");
+   Save_PPM_Sized ("build/music-narrow.ppm", 760, 560);
+   Audit_View (V, 760, 560, UI.CuBit_Alloy_Dark, "narrow 760x560 Dark");
+
+   --  Local Library tab audit (Light default & Dark narrow)
+   V.Model.Active_Tab := MM.Tab_Local_Library;
+   V.Split_Sized := False;
+   Audit_View (V, W, H, UI.CuBit_Alloy, "local-library 1080x710 Light");
+   V.Split_Sized := False;
+   Audit_View (V, 760, 560, UI.CuBit_Alloy_Dark, "local-library 760x560 Dark");
+
+   --  Muted exception badge audit
+   MV.Initialize (V, Seed_Demo => True);
+   V.Model.Muted := True;
+   Audit_View (V, W, H, UI.CuBit_Alloy, "muted-badge 1080x710 Light");
+
    --  Live Internet Radio screenshot (Radio Paradise Main Mix + Electronic EQ + LIVE FLAC)
+   MV.Initialize (V, Seed_Demo => True);
    MM.Tune_Station (V.Model, 1);
    V.Model.Stream_Live := True;
-   MM.Apply_Stream_Metadata (V.Model, "Radio Paradise — Main Mix", "Khruangbin - Time (You and I)");
+   MM.Apply_Stream_Metadata (V.Model, "Khruangbin", "Time (You and I)");
    AC.Load_Preset (V.Model.EQ, AC.Preset_Electronic);
    for K in 1 .. 4 loop
       MM.Step_Audio (V.Model, 33, PCM, Frames);
    end loop;
-   MV.Set_Status (V, "LIVE FLAC: Radio Paradise — Main Mix (1441k FLAC)  |  EQ: Electronic");
-   Render_Once (V, Act);
+   Audit_View (V, W, H, UI.CuBit_Alloy, "radio-live 1080x710 Light");
    Save_PPM ("build/music-radio.ppm");
 
    --  WinAmp hotkeys 'E', 'P', and 'W' (Windowshade / Mini Player)!
@@ -281,16 +371,17 @@ begin
       Check ("WinAmp hotkey 'E' toggles EQ panel cleanly",
              Hnd and then not V.Model.Show_EQ and then V.Model.Show_Playlist
              and then KAct = MV.Action_Layout_Changed);
-      Render_Once (V, Act);
+      Audit_View (V, W, H, UI.CuBit_Alloy, "compact-no-eq 1080x710 Light");
       Save_PPM ("build/music-compact.ppm");
 
-      --  Toggle Playlist off too -> WinAmp Mini Player (880x274)!
+      --  Toggle Playlist off too -> WinAmp Mini Player (900x274)!
       MV.Handle_Key (V, CuBit.Keys.P, CuBit.Keys.No_Modifiers, Hnd, KAct);
       Check ("WinAmp hotkey 'P' toggles Playlist off for Mini Player mode",
              Hnd and then not V.Model.Show_EQ and then not V.Model.Show_Playlist
              and then KAct = MV.Action_Layout_Changed);
-      Render_Sized (V, MV.MINI_WIDTH, MV.MINI_HEIGHT, Act);
+      Audit_View (V, MV.MINI_WIDTH, MV.MINI_HEIGHT, UI.CuBit_Alloy, "mini 900x274 Light");
       Save_PPM_Sized ("build/music-mini.ppm", MV.MINI_WIDTH, MV.MINI_HEIGHT);
+      Audit_View (V, MV.MINI_WIDTH, MV.MINI_HEIGHT, UI.CuBit_Alloy_Dark, "mini 900x274 Dark");
 
       --  Hotkey 'W' expands right back from Mini Player to full deck!
       MV.Handle_Key (V, CuBit.Keys.W, CuBit.Keys.No_Modifiers, Hnd, KAct);
@@ -430,13 +521,16 @@ begin
       MV.Initialize (V, Seed_Demo => True);
       V.Add_Open := True;
       V.Add_Focus := MV.Field_Name;
+      Audit_View (V, W, H, UI.CuBit_Alloy, "add-station-modal 1080x710 Light", Use_Modal => True);
+      Save_PPM ("build/music-add-station.ppm");
+      Audit_View (V, 760, 560, UI.CuBit_Alloy_Dark, "add-station-modal 760x560 Dark", Use_Modal => True);
+
       UI.State.Begin_Frame (UI_St);
       UI.Controls.Clear (Map);
       MV.Render (V, C, UI_St, Map, Full, Full, Colors, MAct);
       UI.State.Finish_Frame (UI_St);
       Check ("Add Radio Station modal renders with valid control map (zero ID conflicts)",
              UI.Controls.Is_Valid (Map));
-      Save_PPM ("build/music-add-station.ppm");
 
       MV.Handle_Text (V, "SomaFM - Lush", Hnd, MAct);
       MV.Handle_Key (V, CuBit.Keys.Tab, CuBit.Keys.No_Modifiers, Hnd, MAct);

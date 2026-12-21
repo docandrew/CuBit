@@ -1,3 +1,4 @@
+with CuBit.CVIF.Codec;
 with CuBit.Keys.Labels;
 with CuBit.UI_Metrics;
 with Ada.Unchecked_Deallocation;
@@ -9,13 +10,19 @@ with CuBit.Filesystem_Places;
 with CuBit.Volume_Descriptions;
 with CuBit.Volume_Ejection;
 with Files_Ejections;
+with CuBit.UI.Accessibility;
+with CuBit.UI.Boxes.Render;
 with CuBit.UI.Button_Bars;
+with CuBit.UI.Context_Help;
 with CuBit.UI.Drawers;
+with CuBit.UI.Icon_Catalogs;
 with CuBit.UI.Keycaps;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.Modifier_Reveal;
 with CuBit.UI.Popup_Menus;
 with CuBit.UI.Standard_Keys;
 with CuBit.UI.Status_Lines;
+with CuBit.UI.Stock_Icons;
 with CuBit.UI.Tables;
 with CuBit.UI.Tooltips;
 with CuBit.UI.Widgets;
@@ -42,14 +49,183 @@ package body Files_View is
    use type CuBit.UI.Tables.Sort_Order;
    use type Files_Ejections.Phase, CuBit.Volume_Ejection.Outcome;
    use type Controls.Pointer_Action;
+   use type CuBit.CVIF.Codec.Decode_Status;
+   use type Files_Places.Place_Kind;
+   function Center_Y (R : Rect) return Natural is
+     (R.y + (if R.h > UI_Text_Height then (R.h - UI_Text_Height) / 2 else 0));
+   package A11y renames CuBit.UI.Accessibility;
+   package B renames CuBit.UI.Boxes;
+   package BR renames CuBit.UI.Boxes.Render;
+   package Codec renames CuBit.CVIF.Codec;
    package DP renames CuBit.Directory_Paths;
    package FS renames CuBit.Filesystems;
    package FE renames CuBit.Filesystem_Events;
    package FA renames CuBit.File_Access;
+   package IC renames CuBit.UI.Icons;
+   package Catalogs renames CuBit.UI.Icon_Catalogs;
+   package Stock renames CuBit.UI.Stock_Icons;
+   package MD renames CuBit.UI.Message_Dialogs;
    package VD renames CuBit.Volume_Descriptions;
    package FQ renames Files_Queue.FQ;
    package Tables renames CuBit.UI.Tables;
    package VP renames Files_Viewport;
+
+   --  Non-control Boxes layout widget IDs.
+   TOOLBAR_FLOW_ID       : constant B.Widget_Id := 400;
+   DRAWER_PANEL_ID       : constant B.Widget_Id := 401;
+   PANES_BLOCK_ID        : constant B.Widget_Id := 402;
+   STATUS_BAR_ID         : constant B.Widget_Id := 403;
+   KEY_BAR_BLOCK_ID      : constant B.Widget_Id := 404;
+   ALIASES_LIST_BLOCK_ID : constant B.Widget_Id := 405;
+   DIALOG_INPUT_BLOCK_ID : constant B.Widget_Id := 406;
+
+   --  Cached CuBit Isometric CVIF icons (loaded once in Initialize).
+   type Small_Icon_Kind is
+     (SI_Folder, SI_Home, SI_Drive, SI_Workspace, SI_USB, SI_Network, SI_Bookmark, SI_Recent, SI_Aliases,
+      SI_Back, SI_Forward, SI_Up, SI_Refresh, SI_New_Folder, SI_Copy, SI_Move, SI_Delete,
+      SI_Drawer, SI_Columns, SI_Viewer, SI_New_Tab, SI_Add_Pane, SI_Single_Pane, SI_Eject, SI_Search,
+      SI_File_Generic, SI_File_Txt, SI_File_Md, SI_File_Pdf,
+      SI_File_Ada, SI_File_Ccl, SI_File_Log, SI_File_Json, SI_File_Code,
+      SI_File_Png, SI_File_Jpeg, SI_File_Image,
+      SI_File_Audio, SI_File_Video,
+      SI_File_Zip, SI_File_Tar, SI_File_Archive,
+      SI_File_Bin, SI_File_Exec);
+   type Hero_Icon_Kind is
+     (HI_Empty_Folder, HI_No_Volume, HI_Error, HI_Aliases, HI_Delete, HI_Copy, HI_Search_Empty);
+
+   Icon_Catalog : Catalogs.Context (1);
+   Small_Icons  : array (Small_Icon_Kind) of aliased IC.Icon_Object (24);
+   Hero_Icons   : array (Hero_Icon_Kind) of aliased IC.Icon_Object (48);
+   Icons_Ready  : Boolean := False;
+   Icons_All_OK : Boolean := False;
+
+   Slot_Small_Base : constant Natural := 1;
+   Slot_Hero_Base  : constant Natural := 100;
+
+   function Small_Slot (Kind : Small_Icon_Kind) return Natural is
+     (Slot_Small_Base + Small_Icon_Kind'Pos (Kind));
+
+   function Hero_Slot (Kind : Hero_Icon_Kind) return Natural is
+     (Slot_Hero_Base + Hero_Icon_Kind'Pos (Kind));
+
+   function Tool_Small_Icon (Item : Tool) return Small_Icon_Kind is
+     (case Item is
+         when Tool_Back        => SI_Back,
+         when Tool_Forward     => SI_Forward,
+         when Tool_Up          => SI_Up,
+         when Tool_Refresh     => SI_Refresh,
+         when Tool_New_Folder  => SI_New_Folder,
+         when Tool_Copy        => SI_Copy,
+         when Tool_Move        => SI_Move,
+         when Tool_Delete      => SI_Delete,
+         when Tool_Drawer      => SI_Drawer,
+         when Tool_Columns     => SI_Columns,
+         when Tool_Viewer      => SI_Viewer,
+         when Tool_New_Tab     => SI_New_Tab,
+         when Tool_Add_Pane    => SI_Add_Pane,
+         when Tool_Single_Pane => SI_Single_Pane);
+
+   function Lookup_Icon (Slot : Natural) return BR.Icon_Object_Access is
+   begin
+      if Slot >= Slot_Small_Base
+        and then Slot < Slot_Small_Base + Small_Icon_Kind'Pos (Small_Icon_Kind'Last) + 1
+      then
+         return Small_Icons (Small_Icon_Kind'Val (Slot - Slot_Small_Base))'Access;
+      elsif Slot >= Slot_Hero_Base
+        and then Slot < Slot_Hero_Base + Hero_Icon_Kind'Pos (Hero_Icon_Kind'Last) + 1
+      then
+         return Hero_Icons (Hero_Icon_Kind'Val (Slot - Slot_Hero_Base))'Access;
+      end if;
+      return null;
+   end Lookup_Icon;
+
+   procedure Load_Icons is
+      All_OK : Boolean := True;
+
+      procedure Load_S (Kind : Small_Icon_Kind; Ref : Catalogs.Icon_Ref) is
+         St : Codec.Decode_Status;
+      begin
+         Catalogs.Load (Icon_Catalog, Ref, Small_Icons (Kind), St);
+         if St /= Codec.OK then
+            IC.Clear (Small_Icons (Kind));
+            All_OK := False;
+         end if;
+      end Load_S;
+
+      procedure Load_H (Kind : Hero_Icon_Kind; Ref : Catalogs.Icon_Ref) is
+         St : Codec.Decode_Status;
+      begin
+         Catalogs.Load (Icon_Catalog, Ref, Hero_Icons (Kind), St);
+         if St /= Codec.OK then
+            IC.Clear (Hero_Icons (Kind));
+            All_OK := False;
+         end if;
+      end Load_H;
+   begin
+      if Icons_Ready then
+         return;
+      end if;
+      Icons_Ready := True;
+      Load_S (SI_Folder,       Stock.Files);
+      Load_S (SI_Home,         Stock.House);
+      Load_S (SI_Drive,        Stock.Storage);
+      Load_S (SI_Workspace,    Stock.File_Store);
+      Load_S (SI_USB,          Stock.Block_Store);
+      Load_S (SI_Network,      Stock.Network);
+      Load_S (SI_Bookmark,     Stock.Pin);
+      Load_S (SI_Recent,       Stock.Clock);
+      Load_S (SI_Aliases,      Stock.Zones);
+      Load_S (SI_Back,         Stock.Arrow_Back);
+      Load_S (SI_Forward,      Stock.Arrow_Fwd);
+      Load_S (SI_Up,           Stock.Arrow_Up);
+      Load_S (SI_Refresh,      Stock.Sync);
+      Load_S (SI_New_Folder,   Stock.Folder_New);
+      Load_S (SI_Copy,         Stock.Clipboard);
+      Load_S (SI_Move,         Stock.Forklift);
+      Load_S (SI_Delete,       Stock.Trash);
+      Load_S (SI_Drawer,       Stock.Sidebar);
+      Load_S (SI_Columns,      Stock.Settings);
+      Load_S (SI_Viewer,       Stock.Docs);
+      Load_S (SI_New_Tab,      Stock.Notes);
+      Load_S (SI_Add_Pane,     Stock.Split_Pane);
+      Load_S (SI_Single_Pane,  Stock.System);
+      Load_S (SI_Eject,        Stock.Eject);
+      Load_S (SI_Search,       Stock.Filter);
+      Load_S (SI_File_Generic, Stock.File_Generic);
+      Load_S (SI_File_Txt,     Stock.File_Txt);
+      Load_S (SI_File_Md,      Stock.File_Md);
+      Load_S (SI_File_Pdf,     Stock.File_Pdf);
+      Load_S (SI_File_Ada,     Stock.File_Ada);
+      Load_S (SI_File_Ccl,     Stock.File_Ccl);
+      Load_S (SI_File_Log,     Stock.File_Log);
+      Load_S (SI_File_Json,    Stock.File_Json);
+      Load_S (SI_File_Code,    Stock.Source);
+      Load_S (SI_File_Png,     Stock.File_Png);
+      Load_S (SI_File_Jpeg,    Stock.File_Jpeg);
+      Load_S (SI_File_Image,   Stock.Photos);
+      Load_S (SI_File_Audio,   Stock.File_Audio);
+      Load_S (SI_File_Video,   Stock.File_Video);
+      Load_S (SI_File_Zip,     Stock.File_Zip);
+      Load_S (SI_File_Tar,     Stock.File_Tar);
+      Load_S (SI_File_Archive, Stock.Archive);
+      Load_S (SI_File_Bin,     Stock.File_Bin);
+      Load_S (SI_File_Exec,    Stock.Executable);
+      Load_H (HI_Empty_Folder, Stock.Files);
+      Load_H (HI_No_Volume,    Stock.Storage);
+      Load_H (HI_Error,        Stock.Warning);
+      Load_H (HI_Aliases,      Stock.Zones);
+      Load_H (HI_Delete,       Stock.Warning);
+      Load_H (HI_Copy,         Stock.Clipboard);
+      Load_H (HI_Search_Empty, Stock.Search);
+      Icons_All_OK := All_OK;
+   end Load_Icons;
+
+   Main_Layout      : aliased B.Tree (Capacity => 256, Text_Capacity => 6_144);
+   Modal_Layout     : aliased B.Tree (Capacity => 128, Text_Capacity => 4_096);
+   Help_Dialog      : aliased MD.Dialog;
+   Help_Art         : aliased CuBit.UI.Context_Help.Cache;
+   Activate_Help_ID : Controls.Control_ID := Controls.NO_CONTROL;
+   Tool_Pressed     : Controls.Control_ID := Controls.NO_CONTROL;
 
    --  Layout (logical pixels).
    --  From the UI em (CuBit.UI_Metrics): dense rows in the panes.
@@ -57,7 +233,6 @@ package body Files_View is
    MARGIN : constant := M.Space_S;
    PATH_HEIGHT : constant := M.Compact_Row_Height;
    ROW_HEIGHT : constant := M.Dense_Row_Height;
-   STATUS_HEIGHT : constant := M.Compact_Row_Height;
    SCROLLBAR_WIDTH : constant := 14;
    TEXT_INSET : constant := M.Text_Inset;
    MARK_BAR_WIDTH : constant := 3;
@@ -95,9 +270,6 @@ package body Files_View is
    PLACES_REFRESH_US : constant := 2_000_000;
    --  Change records taken per pump, at most (the rest wait for the next).
    EVENTS_PER_PUMP : constant := 1_024;
-   DIALOG_WIDTH : constant := 560;
-   DIALOG_HEIGHT : constant := 11 * M.Base_Em + M.Space_M;
-   DIALOG_INSET : constant := M.Space_M;
    PROGRESS_WIDTH : constant := 240;
    --  How long a viewer read may take before it is reported as timed out,
    --  and how long a status message stays (explicit, docs/files-app.md).
@@ -116,8 +288,6 @@ package body Files_View is
    TAB_CLOSE_INSET : constant := 4;
    PANE_MINIMUM : constant := 220;
    MAXIMUM_CLOSED_TABS : constant := 8;
-   SEARCH_WIDTH : constant := 260;
-   SEARCH_HEIGHT : constant := M.Compact_Row_Height;
    MAXIMUM_PLACES : constant := 64;
    MAXIMUM_BOOKMARKS : constant := 16;
    MAXIMUM_RECENT : constant := 8;
@@ -352,9 +522,9 @@ package body Files_View is
    package Bars is new CuBit.UI.Button_Bars
      (Files_Keymaps.Map, Files_Commands.Caption, Files_Commands.Description, Enabled, Checked,
       Files_Commands.Shade, Files_Commands.Picture);
-   --  The function-key bar (F1 .. F10, clusters as on a keyboard), the
-   --  toolbar (icon-only buttons) and a prompt's buttons.
-   Key_Bar, Tool_Bar, Dialog_Bar, Policy_Bar : Bars.Bar;
+   --  The function-key bar (F1 .. F10, clusters as on a keyboard) and the
+   --  toolbar metadata bar (tracks command reveal predicates).
+   Key_Bar, Tool_Bar : Bars.Bar;
    --  Toggle_Key_Bar (Ctrl+F12) hides and shows the key bar.
    Key_Bar_Shown : Boolean := True;
    --  Held modifiers reveal their hints (CuBit.UI.Modifier_Reveal), and
@@ -1734,7 +1904,12 @@ package body Files_View is
       Opened : Boolean;
    begin
       Files_Queue.Open (ARENA_PAGES, Opened);
+      Load_Icons;
       Load_Keys;
+      MD.Close (Help_Dialog);
+      Activate_Help_ID := Controls.NO_CONTROL;
+      Tool_Pressed := Controls.NO_CONTROL;
+      Prompt := No_Prompt;
       State.Current := Left_Pane;
       State.Dirty := (others => 0);
       State.Bounds := (others => 0);
@@ -1767,7 +1942,7 @@ package body Files_View is
       Zone_Home_Index := 0;
       Aliases_Count := 0;
       Aliases_Cursor := 1;
-      Drawer.Width := 17 * M.Base_Em;
+      Drawer.Width := 15 * M.Base_Em;
       Places_Slot := (others => <>);
       Places_Known := False;
       Has_First_Place := False;
@@ -2510,14 +2685,34 @@ package body Files_View is
                end if;
             end;
          end if;
-         --  The dialog's buttons do what their keys do.
-         Bars.Take_Chosen (Dialog_Bar, Map, Prompt_Map, Found, Chosen);
-         if Found and then Enabled (Chosen) then
-            Run_Prompt (State, Chosen);
+         --  The Boxes modal buttons and conflict policy radios do what their keys do.
+         if Prompt in Confirm_Copy | Confirm_Move then
+            if BR.Was_Clicked (Map, POLICY_FIRST) then
+               Run_Prompt (State, Skip_Existing);
+            elsif BR.Was_Clicked (Map, POLICY_FIRST + 1) then
+               Run_Prompt (State, Overwrite_Existing);
+            elsif BR.Was_Clicked (Map, POLICY_FIRST + 2) then
+               Run_Prompt (State, Keep_Both);
+            elsif BR.Was_Clicked (Map, POLICY_FIRST + 3) then
+               Run_Prompt (State, Ask_Each);
+            end if;
          end if;
-         Bars.Take_Chosen (Policy_Bar, Map, Prompt_Map, Found, Chosen);
-         if Found and then Enabled (Chosen) then
-            Run_Prompt (State, Chosen);
+         if Prompt = Ask_Conflict then
+            if BR.Was_Clicked (Map, DIALOG_FIRST) then
+               Run_Prompt (State, Skip_Existing);
+            elsif BR.Was_Clicked (Map, DIALOG_FIRST + 1) then
+               Run_Prompt (State, Overwrite_Existing);
+            elsif BR.Was_Clicked (Map, DIALOG_FIRST + 2) then
+               Run_Prompt (State, Keep_Both);
+            elsif BR.Was_Clicked (Map, DIALOG_FIRST + 3) then
+               Run_Prompt (State, Prompt_Cancel);
+            end if;
+         else
+            if BR.Was_Clicked (Map, DIALOG_FIRST) and then Enabled (Prompt_Accept) then
+               Run_Prompt (State, Prompt_Accept);
+            elsif BR.Was_Clicked (Map, DIALOG_FIRST + 1) and then Enabled (Prompt_Cancel) then
+               Run_Prompt (State, Prompt_Cancel);
+            end if;
          end if;
       elsif Item.Kind = Resize then
          Used := False;
@@ -2616,15 +2811,15 @@ package body Files_View is
          Add (PM.ROOT, "Mark all", Mark_All);
          PM.Add_Separator (Menu, PM.ROOT);
          Add (PM.ROOT, "Bookmark this folder", Bookmark_Folder, Icon => True);
+         Add (PM.ROOT, (if Drawer.Open then "Hide Places" else "Show Places"), Toggle_Drawer, Icon => True);
+         Add (PM.ROOT, "Aliases & volumes...", Show_Aliases, Icon => True);
          if Files_Places.Ejectable (Root_Of (P)) then
-            --  FS-034: a USB stick: make it safe to pull out.
+            --  FS-034: a USB stick: make it safe to pull out (kept at the bottom).
             PM.Add_Separator (Menu, PM.ROOT);
             Add (PM.ROOT, "Eject " & Files_Places.Caption (Root_Of (P)), Eject_Volume, not Eject_Slot.Busy,
                  Icon => True);
             Add (PM.ROOT, "Eject, closing open files", Eject_Closing_Files, not Eject_Slot.Busy);
          end if;
-         Add (PM.ROOT, (if Drawer.Open then "Hide the drawer" else "Show the drawer"), Toggle_Drawer, Icon => True);
-         Add (PM.ROOT, "Aliases & volumes...", Show_Aliases, Icon => True);
       end if;
       PM.Open (Popup, Menu, X, Y, State.Bounds);
       Dirty (State, PM.Covered (Popup));
@@ -3155,7 +3350,7 @@ package body Files_View is
             end;
          when Columns_Menu =>
             declare
-               Box : constant Rect := Bars.Button_Area (Tool_Bar, Tool'Pos (Tool_Columns) + 1);
+               Box : constant Rect := B.Bounds (Main_Layout, Tool_ID (Tool_Columns));
             begin
                Open_Columns_Menu (State, Which, Box.x, Box.y + Box.h);
             end;
@@ -3203,9 +3398,8 @@ package body Files_View is
    begin
       if Now /= Shown_Reveal then
          Dirty (State, Bars.Area_Of (Key_Bar));
-         Dirty (State, Bars.Area_Of (Tool_Bar));
+         Dirty (State, Toolbar_Area);
          Dirty (State, Reveal_Damage);
-         Dirty (State, Bars.Reveal_Area (Tool_Bar, Panes_Map, Now, State.Bounds));
          --  The key bar's height may follow its layer.
          if Key_Bar_Shown then
             Dirty_All (State);
@@ -3245,6 +3439,30 @@ package body Files_View is
          Tooltips.Dismiss (Tip, Tip_Damage);
       end if;
       Dirty (State, Tip_Damage);
+      --  An open contextual help modal takes all input until dismissed.
+      if MD.Is_Open (Help_Dialog) then
+         declare
+            Ans : MD.Answer := MD.No_Answer;
+            use type MD.Answer;
+         begin
+            case Item.Kind is
+               when Key_Event =>
+                  MD.Handle_Key (Help_Dialog, Chord_Of (Item), Ans);
+               when Text_Event =>
+                  MD.Handle_Text (Help_Dialog, [1 => Item.Character_Value]);
+               when Pointer_Event =>
+                  MD.Handle_Pointer (Help_Dialog, Item.Action, Item.X, Item.Y, Ans);
+               when Wheel | Resize | Key_Release =>
+                  null;
+            end case;
+            if Ans /= MD.No_Answer then
+               MD.Close (Help_Dialog);
+            end if;
+            Dirty_All (State);
+            Redraw := True;
+            return;
+         end;
+      end if;
       --  An open context menu takes all input until it closes.
       if PM.Is_Open (Popup) then
          declare
@@ -3454,6 +3672,13 @@ package body Files_View is
                declare
                   Target : constant Controls.Control_ID := Controls.Hit (Map, Item.X, Item.Y);
                begin
+                  if (Target >= Tool_ID (Tool'First) and then Target <= Tool_ID (Tool'Last))
+                    or else Target = EJECT_TOOL_ID
+                  then
+                     Tool_Pressed := Target;
+                  else
+                     Tool_Pressed := Controls.NO_CONTROL;
+                  end if;
                   for W in Side range 1 .. State.Count loop
                      State.Panes (W).Header_Press := 0;
                      if Target >= COLUMNS_BASE (W) + Tables.MAX_COLUMNS
@@ -3577,15 +3802,32 @@ package body Files_View is
                         Dirty_All (State);
                      end if;
                   end loop;
-                  --  A clicked key bar cell or toolbar button runs its command.
+                  --  A clicked key bar cell or Boxes toolbar button runs its command.
                   Bars.Take_Chosen (Key_Bar, Map, Panes_Map, Found, Chosen_Command);
                   if Found and then Enabled (Chosen_Command) then
                      Run (State, Chosen_Command, Map);
                   end if;
-                  Bars.Take_Chosen (Tool_Bar, Map, Panes_Map, Found, Chosen_Command);
-                  if Found and then Enabled (Chosen_Command) then
-                     Run (State, Chosen_Command, Map);
-                     Dirty_All (State);
+                  if Tool_Pressed /= Controls.NO_CONTROL then
+                     if Target = Tool_Pressed then
+                        if Target = EJECT_TOOL_ID then
+                           if Files_Places.Ejectable (Root_Of (State.Panes (State.Current).all))
+                             and then not Eject_Slot.Busy
+                           then
+                              Start_Eject (State, State.Current, Closing => False);
+                           end if;
+                        elsif Target >= Tool_ID (Tool'First) and then Target <= Tool_ID (Tool'Last) then
+                           declare
+                              Cmd : constant Command :=
+                                TOOL_COMMANDS (Tool'Val (Target - TOOL_FIRST));
+                           begin
+                              if Enabled (Cmd) then
+                                 Run (State, Cmd, Map);
+                                 Dirty_All (State);
+                              end if;
+                           end;
+                        end if;
+                     end if;
+                     Tool_Pressed := Controls.NO_CONTROL;
                   end if;
                end;
             end if;
@@ -3672,39 +3914,231 @@ package body Files_View is
       return Result;
    end Mode_Text;
 
-   --  A file's icon by its extension (folders are drawn as folders).
-   function Icon_For (Name : String; Extension_At : Natural) return CuBit.UI.Icons.Icon is
+   --  A file's cached CuBit Isometric icon by its extension (folders draw as folders).
+   function File_Small_Icon (Name : String; Extension_At : Natural) return Small_Icon_Kind is
       function Lower (C : Character) return Character is
         (if C in 'A' .. 'Z' then Character'Val (Character'Pos (C) + 32) else C);
       Raw : constant String :=
-        (if Extension_At = 0 or else Extension_At > Name'Length then "" else Name (Name'First + Extension_At - 1 .. Name'Last));
+        (if Extension_At = 0 or else Extension_At > Name'Length then ""
+         else Name (Name'First + Extension_At - 1 .. Name'Last));
       Ext : String (1 .. Raw'Length);
       function Has (Text : String) return Boolean is (Ext = Text);
    begin
       for K in Raw'Range loop
          Ext (K - Raw'First + 1) := Lower (Raw (K));
       end loop;
-      if Has ("png") or else Has ("jpg") or else Has ("jpeg") or else Has ("gif") or else Has ("bmp") or else Has ("svg")
-        or else Has ("webp") or else Has ("ppm") or else Has ("ico")
+      if Has ("png") then
+         return SI_File_Png;
+      elsif Has ("jpg") or else Has ("jpeg") then
+         return SI_File_Jpeg;
+      elsif Has ("gif") or else Has ("bmp") or else Has ("svg") or else Has ("webp")
+        or else Has ("ppm") or else Has ("ico")
       then
-         return CuBit.UI.Icons.Image_File;
-      elsif Has ("zip") or else Has ("tar") or else Has ("gz") or else Has ("xz") or else Has ("bz2") or else Has ("7z")
-        or else Has ("zst") or else Has ("iso") or else Has ("img")
+         return SI_File_Image;
+      elsif Has ("mp3") or else Has ("wav") or else Has ("ogg") or else Has ("flac") or else Has ("opus")
+        or else Has ("m4a") or else Has ("aac")
       then
-         return CuBit.UI.Icons.Archive_File;
-      elsif Has ("app") or else Has ("elf") or else Has ("exe") or else Has ("svc") or else Has ("so") or else Has ("a")
-        or else Has ("o")
+         return SI_File_Audio;
+      elsif Has ("mp4") or else Has ("mkv") or else Has ("webm") or else Has ("avi") or else Has ("mov") then
+         return SI_File_Video;
+      elsif Has ("zip") or else Has ("7z") then
+         return SI_File_Zip;
+      elsif Has ("tar") or else Has ("gz") or else Has ("tgz") or else Has ("xz")
+        or else Has ("bz2") or else Has ("zst")
       then
-         return CuBit.UI.Icons.Program_File;
-      elsif Has ("txt") or else Has ("md") or else Has ("adb") or else Has ("ads") or else Has ("c") or else Has ("h")
-        or else Has ("py") or else Has ("rs") or else Has ("toml") or else Has ("json") or else Has ("ccl")
-        or else Has ("gpr") or else Has ("pdf") or else Has ("html") or else Has ("sh") or else Has ("nix")
-        or else Has ("log") or else Has ("yaml") or else Has ("xml") or else Has ("ld") or else Has ("s")
+         return SI_File_Tar;
+      elsif Has ("iso") or else Has ("img") then
+         return SI_File_Archive;
+      elsif Has ("app") or else Has ("elf") or else Has ("exe") or else Has ("svc") then
+         return SI_File_Exec;
+      elsif Has ("bin") or else Has ("so") or else Has ("a") or else Has ("o") then
+         return SI_File_Bin;
+      elsif Has ("adb") or else Has ("ads") or else Has ("gpr") then
+         return SI_File_Ada;
+      elsif Has ("ccl") then
+         return SI_File_Ccl;
+      elsif Has ("json") then
+         return SI_File_Json;
+      elsif Has ("c") or else Has ("h") or else Has ("py") or else Has ("rs") or else Has ("toml")
+        or else Has ("sh") or else Has ("nix") or else Has ("yaml") or else Has ("xml")
+        or else Has ("ld") or else Has ("s")
       then
-         return CuBit.UI.Icons.Document_File;
+         return SI_File_Code;
+      elsif Has ("txt") then
+         return SI_File_Txt;
+      elsif Has ("md") then
+         return SI_File_Md;
+      elsif Has ("pdf") then
+         return SI_File_Pdf;
+      elsif Has ("log") then
+         return SI_File_Log;
+      elsif Has ("html") or else Has ("htm") then
+         return SI_File_Txt;
       end if;
-      return CuBit.UI.Icons.File;
-   end Icon_For;
+      return SI_File_Generic;
+   end File_Small_Icon;
+
+   --  Cached CuBit Isometric icon for a Places sidebar row.
+   function Drawer_Row_Icon (Row : CuBit.UI.Drawers.Row) return Small_Icon_Kind is
+      use type IC.Icon;
+   begin
+      if Row.Value = ALIASES_ACTION_VALUE then
+         return SI_Aliases;
+      elsif Row.Value > RECENT_VALUE then
+         return SI_Recent;
+      elsif Row.Value > BOOKMARK_VALUE then
+         return SI_Bookmark;
+      elsif Row.Value in ZONE_SUB_VALUE + 1 .. ZONE_SUB_VALUE + 2 then
+         return SI_Folder;
+      elsif Row.Value in PLACE_VALUE + 1 .. PLACE_VALUE + Place_Count then
+         declare
+            Idx : constant Positive := Row.Value - PLACE_VALUE;
+            P   : constant String := DP.Value (Places (Idx).Where);
+         begin
+            if Places (Idx).Picture = IC.Home_Folder then
+               return SI_Home;
+            elsif Places (Idx).Picture = IC.Network then
+               return SI_Network;
+            elsif Files_Places.Ejectable (P) then
+               return SI_USB;
+            elsif Files_Places.Is_Root (P) then
+               case Files_Places.Kind_Of (P) is
+                  when Files_Places.Live_Workspace => return SI_Workspace;
+                  when Files_Places.Boot_Image     => return SI_File_Archive;
+                  when Files_Places.USB_Volume     => return SI_USB;
+                  when others                      => return SI_Drive;
+               end case;
+            else
+               return SI_Folder;
+            end if;
+         end;
+      end if;
+      return (case Row.Picture is
+                when IC.Home_Folder | IC.Home => SI_Home,
+                when IC.Folder                => SI_Folder,
+                when IC.Network               => SI_Network,
+                when IC.Favorites             => SI_Bookmark,
+                when IC.Recent                => SI_Recent,
+                when IC.Archive_File          => SI_File_Archive,
+                when others                   => SI_Drive);
+   end Drawer_Row_Icon;
+
+   function Drawer_Row_Matches_Path (Row : CuBit.UI.Drawers.Row; Active_Path : String) return Boolean is
+   begin
+      if Row.Section or else Active_Path'Length = 0 then
+         return False;
+      elsif Row.Value in PLACE_VALUE + 1 .. PLACE_VALUE + Place_Count then
+         return DP.Value (Places (Row.Value - PLACE_VALUE).Where) = Active_Path;
+      elsif Row.Value in BOOKMARK_VALUE + 1 .. BOOKMARK_VALUE + Bookmark_Count then
+         return DP.Value (Bookmarks (Row.Value - BOOKMARK_VALUE).Where) = Active_Path;
+      elsif Row.Value in RECENT_VALUE + 1 .. RECENT_VALUE + Recent_Count then
+         return DP.Value (Recent (Row.Value - RECENT_VALUE).Where) = Active_Path;
+      elsif Row.Value in ZONE_SUB_VALUE + 1 .. ZONE_SUB_VALUE + 2 and then Zone_Home_Index in 1 .. Place_Count then
+         declare
+            Sub : constant String := (if Row.Value = ZONE_SUB_VALUE + 1 then "/Documents" else "/Downloads");
+         begin
+            return DP.Value (Places (Zone_Home_Index).Where) & Sub = Active_Path;
+         end;
+      end if;
+      return False;
+   end Drawer_Row_Matches_Path;
+
+   --  Machined Alloy Places sidebar list using cached 16px CuBit Isometric icons.
+   procedure Draw_Places_Sidebar
+     (State : View_State; C : Canvas; Area : Rect; UI : CuBit.UI.State.UI_State;
+      Map : in out Controls.Control_Map; Colors : Theme)
+   is
+      Clipped     : constant Canvas := With_Clip (C, Area);
+      Active_Path : constant String := Full_Path (State.Panes (State.Current).all);
+      Hot         : constant Natural :=
+        (if UI.pointer.enabled then CuBit.UI.Drawers.Row_At (Shortcuts, Area, UI.pointer.x, UI.pointer.y) else 0);
+      Icon_Gap    : constant Natural := M.Space_S;
+      Below       : Natural := Area.y;
+      Highlighted : Boolean := False;
+   begin
+      if Is_Empty (Area) then
+         return;
+      end if;
+      Controls.Add_Surface (Map, DRAWER_ID, Area);
+      Fill_Rect (Clipped, Area, Colors.panel);
+      for K in 1 .. Shortcuts.Count loop
+         declare
+            Item   : CuBit.UI.Drawers.Row renames Shortcuts.Rows (K);
+            Box    : constant Rect := CuBit.UI.Drawers.Row_Area (Shortcuts, Area, K);
+            Chosen : constant Boolean := not Highlighted and then Drawer_Row_Matches_Path (Item, Active_Path);
+            Is_Hot : constant Boolean := not Item.Section and then K = Hot;
+            Back   : constant Color :=
+              (if Item.Section then Colors.panel
+               elsif Chosen then Colors.selection
+               elsif Is_Hot then Colors.face
+               else Colors.panel);
+            Ink    : constant Color :=
+              (if Item.Section then Colors.muted
+               elsif Chosen then Colors.selectionText
+               else Colors.text);
+         begin
+            if Chosen then
+               Highlighted := True;
+            end if;
+            exit when Box.y >= Area.y + Area.h;
+            Fill_Rect (Clipped, Box, Back);
+            if Item.Section then
+               Draw_Emphasis_Text_Transparent
+                 (Clipped, Box.x + M.Space_S, Box.y + (Box.h - UI_Text_Height) - 3,
+                  Item.Caption (1 .. Item.Length), Ink);
+               if Box.w > 2 * M.Space_S then
+                  Fill_Rect (Clipped, (Box.x + M.Space_S, Box.y + Box.h - 1, Box.w - 2 * M.Space_S, 1), Colors.edge);
+               end if;
+            else
+               if Chosen and then Box.w > 3 and then Box.h > 4 then
+                  Fill_Rect (Clipped, (Box.x, Box.y + 2, 3, Box.h - 4), Colors.accent);
+               elsif Is_Hot and then Box.w > 2 and then Box.h > 2 then
+                  Stroke_Rect (Clipped, Box, Colors.edge, Colors.edge);
+               end if;
+               declare
+                  function Elide_Place (Text : String; Max_W : Natural) return String is
+                     Ellipsis : constant String := "...";
+                     Ell_W    : constant Natural := UI_Text_Width (Ellipsis);
+                     Keep     : Natural := Text'Length;
+                  begin
+                     if Text'Length = 0 or else UI_Text_Width (Text) <= Max_W then
+                        return Text;
+                     elsif Max_W <= Ell_W then
+                        return "";
+                     end if;
+                     while Keep > 0
+                       and then UI_Text_Width (Text (Text'First .. Text'First + Keep - 1)) + Ell_W > Max_W
+                     loop
+                        Keep := Keep - 1;
+                     end loop;
+                     return Text (Text'First .. Text'First + Keep - 1) & Ellipsis;
+                  end Elide_Place;
+
+                  IK    : constant Small_Icon_Kind := Drawer_Row_Icon (Item);
+                  Ix    : constant Natural := Box.x + M.Space_XS + 2;
+                  Iy    : constant Natural := Box.y + (if Box.h > 16 then (Box.h - 16) / 2 else 0);
+                  Txt_X : constant Natural := Ix + 16 + Icon_Gap;
+               begin
+                  IC.Draw_Icon (Clipped, (Ix, Iy, 16, 16), Small_Icons (IK), Use_Tint => False);
+                  if Box.x + Box.w > Txt_X + 4 then
+                     declare
+                        Room : constant Natural := Box.x + Box.w - Txt_X - 4;
+                     begin
+                        Draw_UI_Text_Transparent
+                          (With_Clip (Clipped, (Txt_X, Box.y, Room, Box.h)),
+                           Txt_X, Center_Y (Box),
+                           Elide_Place (Item.Caption (1 .. Item.Length), Room), Ink);
+                     end;
+                  end if;
+               end;
+            end if;
+            Below := Box.y + Box.h;
+         end;
+      end loop;
+      if Below < Area.y + Area.h then
+         Fill_Rect (Clipped, (Area.x, Below, Area.w, Area.y + Area.h - Below), Colors.panel);
+      end if;
+   end Draw_Places_Sidebar;
    function Intersects (A, B : Rect) return Boolean is
      (not Is_Empty (A) and then not Is_Empty (B) and then A.x < B.x + B.w and then B.x < A.x + A.w
       and then A.y < B.y + B.h and then B.y < A.y + A.h);
@@ -3746,10 +4180,28 @@ package body Files_View is
         (if Scrolls and then Regions.Rows.w > SCROLLBAR_WIDTH + 1 then Regions.Rows.w - SCROLLBAR_WIDTH - 1
          else Regions.Rows.w);
       Rows_Box : constant Rect := (Regions.Rows.x, Regions.Rows.y, Row_Width, Regions.Rows.h);
+      Draw_Cols : Tables.Column_Layout := P.Columns;
       Widget : Widget_Result;
       function Title (Column : Tables.Column_Index) return String is (COLUMN_CAPTIONS (P.Kinds (Column)).all);
       procedure Header is new Tables.Columns_Header (Title);
    begin
+      --  Responsive narrow-pane column projection: drop trailing secondary
+      --  columns for drawing only when the pane is too narrow to show them
+      --  beside a readable Name column (never mutating P.Columns).
+      while Draw_Cols.Count > 1 loop
+         declare
+            Fixed_W : Natural := 0;
+         begin
+            for Col in 2 .. Draw_Cols.Count loop
+               Fixed_W := Fixed_W + Draw_Cols.Width (Col);
+            end loop;
+            exit when Row_Width >= Fixed_W + NAME_COLUMN_MINIMUM + 48;
+            Draw_Cols.Count := Draw_Cols.Count - 1;
+            if Draw_Cols.Sort_Column > Draw_Cols.Count then
+               Draw_Cols.Sort_Column := 0;
+            end if;
+         end;
+      end loop;
       P.Path_Area := Path_Bar;
       P.Rows_Area := Rows_Box;
       P.Header_Area := Regions.Header;
@@ -3828,9 +4280,12 @@ package body Files_View is
          Draw_Table_Viewport_Frame (C, Table, Colors);
       end if;
       --  The header's columns line up with the rows' (left of the scrollbar).
-      Header (C, UI, Map, COLUMNS_BASE (Which), Regions.Header, Table, Colors, P.Columns,
+      Header (C, UI, Map, COLUMNS_BASE (Which), Regions.Header, Table, Colors, Draw_Cols,
               Scrollbar_Room => Regions.Rows.w - Row_Width,
               Right_Aligned => Right_Columns (P));
+      if Draw_Cols.Count = P.Columns.Count then
+         P.Columns := Draw_Cols;
+      end if;
       if Scrolls then
          declare
             Value : Natural := P.View.Top;
@@ -3899,14 +4354,21 @@ package body Files_View is
                      else Default);
                   procedure Draw_Row is new Tables.Draw_Columns_Row (Cell, Ink);
                begin
-                  Draw_Row (C, Box, Colors, P.Columns, Cursor_Here and then Is_Active, False,
+                  Draw_Row (C, Box, Colors, Draw_Cols, Cursor_Here and then Is_Active, False,
                             Right_Aligned => Right_Columns (P), First_Indent => ICON_INDENT,
                             Tips => Tips'Access);
-                  CuBit.UI.Icons.Draw
-                    (With_Clip (C, Box), Box.x + P.Columns.Cell_Padding, Box.y + (ROW_HEIGHT - CuBit.UI.Icons.ICON_SIZE) / 2,
-                     (if Id = 0 then CuBit.UI.Icons.Go_Up
-                      elsif Folder then CuBit.UI.Icons.Folder
-                      else Icon_For (Files_Listing.Name (P.Listing, Id), Files_Listing.Extension_At (P.Listing, Id))));
+                  declare
+                     Row_IK : constant Small_Icon_Kind :=
+                       (if Id = 0 then SI_Up
+                        elsif Folder then SI_Folder
+                        else File_Small_Icon (Files_Listing.Name (P.Listing, Id),
+                                              Files_Listing.Extension_At (P.Listing, Id)));
+                     Ix     : constant Natural := Box.x + P.Columns.Cell_Padding;
+                     Iy     : constant Natural := Box.y + (ROW_HEIGHT - IC.ICON_SIZE) / 2;
+                  begin
+                     IC.Draw_Icon (With_Clip (C, Box), (Ix, Iy, IC.ICON_SIZE, IC.ICON_SIZE),
+                                   Small_Icons (Row_IK), Use_Tint => False);
+                  end;
                   if Marked then
                      Fill_Rect (C, (Box.x, Box.y, MARK_BAR_WIDTH, ROW_HEIGHT - 1), Colors.danger);
                   end if;
@@ -3937,23 +4399,70 @@ package body Files_View is
             if P.Load = Failed then
                --  Why, in words (Files_Status): muted when it is expected
                --  (a volume this machine lacks, a folder that is gone), the
-               --  danger ink only for a genuine error.
+               --  danger ink only for a genuine error, with a calm isometric icon.
                declare
                   use type Files_Status.Severity;
-                  Kind : constant Files_Status.Status_Kind := Pane_Failure (P);
+                  Kind   : constant Files_Status.Status_Kind := Pane_Failure (P);
+                  Msg    : constant String :=
+                    (if Full_Path (P)'Length = 0 then "No volume granted to Files is available."
+                     else Files_Status.Listing_Text (Kind));
+                  Is_Err : constant Boolean := Files_Status.Severity_Of (Kind) /= Files_Status.Expected;
+                  Ink    : constant Color := (if Is_Err then Colors.danger else Colors.muted);
+                  Hero   : constant Hero_Icon_Kind := (if Is_Err then HI_Error else HI_No_Volume);
                begin
-                  Draw_UI_Text_Fitted
-                    (C, (Rest.x, Rest.y, (if Rest.w > TEXT_INSET then Rest.w - TEXT_INSET else 0), Rest.h),
-                     Rest.x + TEXT_INSET, Rest.y + TEXT_INSET,
-                     (if Full_Path (P)'Length = 0 then "No volume granted to Files is available."
-                      else Files_Status.Listing_Text (Kind)),
-                     (if Files_Status.Severity_Of (Kind) = Files_Status.Expected then Colors.muted
-                      else Colors.danger),
-                     Colors.field);
+                  if Rest.w >= 180 and then Rest.h >= 96 then
+                     declare
+                        Icon_Edge : constant Positive := 48;
+                        Total_H   : constant Natural := Icon_Edge + M.Space_M + UI_Text_Height;
+                        Top_Y     : constant Natural := Rest.y + (Rest.h - Total_H) / 2;
+                        Icon_X    : constant Natural := Rest.x + (Rest.w - Icon_Edge) / 2;
+                        Msg_W     : constant Natural := UI_Text_Width (Msg);
+                        Msg_X     : constant Natural :=
+                          Rest.x + (if Rest.w > Msg_W then (Rest.w - Msg_W) / 2 else TEXT_INSET);
+                     begin
+                        IC.Draw_Icon (With_Clip (C, Rest), (Icon_X, Top_Y, Icon_Edge, Icon_Edge),
+                                      Hero_Icons (Hero), Use_Tint => False);
+                        Draw_UI_Text_Transparent
+                          (With_Clip (C, Rest), Msg_X, Top_Y + Icon_Edge + M.Space_M, Msg, Ink);
+                     end;
+                  else
+                     Draw_UI_Text_Transparent
+                       (With_Clip (C, Rest), Rest.x + TEXT_INSET, Rest.y + TEXT_INSET, Msg, Ink);
+                  end if;
                end;
             elsif P.Load in Opening | Reading and then Row_Total (P) = 0 then
                Draw_UI_Text (With_Clip (C, Rest), Rest.x + TEXT_INSET, Rest.y + TEXT_INSET, "Listing...",
                              Colors.muted, Colors.field);
+            elsif P.Load = Loaded and then Shown_Count (P) = 0
+              and then Rest.w >= 180 and then Rest.h >= 110
+            then
+               --  CuBit HIG empty-folder / empty-filter state with calm 48px isometric artwork.
+               declare
+                  Filtered : constant Boolean := Files_Filter.Active (P.Filter);
+                  Hero     : constant Hero_Icon_Kind := (if Filtered then HI_Search_Empty else HI_Empty_Folder);
+                  Title    : constant String :=
+                    (if Filtered then "No matching files" else "This folder is empty");
+                  Hint_Msg : constant String :=
+                    (if Filtered then "Press Esc to clear the filter." else "Press F7 to create a new folder.");
+                  Icon_E   : constant Positive := 48;
+                  Total_H  : constant Natural := Icon_E + M.Space_M + UI_Text_Height + M.Space_XS + UI_Text_Height;
+                  Top_Y    : constant Natural := Rest.y + (Rest.h - Total_H) / 2;
+                  Icon_X   : constant Natural := Rest.x + (Rest.w - Icon_E) / 2;
+                  Title_W  : constant Natural := Emphasis_Text_Width (Title);
+                  Title_X  : constant Natural :=
+                    Rest.x + (if Rest.w > Title_W then (Rest.w - Title_W) / 2 else TEXT_INSET);
+                  Hint_W   : constant Natural := UI_Text_Width (Hint_Msg);
+                  Hint_X   : constant Natural :=
+                    Rest.x + (if Rest.w > Hint_W then (Rest.w - Hint_W) / 2 else TEXT_INSET);
+               begin
+                  IC.Draw_Icon (With_Clip (C, Rest), (Icon_X, Top_Y, Icon_E, Icon_E),
+                                Hero_Icons (Hero), Use_Tint => False);
+                  Draw_Emphasis_Text_Transparent
+                    (With_Clip (C, Rest), Title_X, Top_Y + Icon_E + M.Space_M, Title, Colors.text);
+                  Draw_UI_Text_Transparent
+                    (With_Clip (C, Rest), Hint_X, Top_Y + Icon_E + M.Space_M + UI_Text_Height + M.Space_XS,
+                     Hint_Msg, Colors.muted);
+               end;
             end if;
          end if;
       end;
@@ -4004,273 +4513,287 @@ package body Files_View is
    function Quoted (Text : String) return String is ('"' & Text & '"');
 
    procedure Draw_Aliases_Dialog
-     (C : Canvas; Bounds : Rect; UI : CuBit.UI.State.UI_State; Map : in out Controls.Control_Map)
+     (C : Canvas; Bounds : Rect; UI : in out CuBit.UI.State.UI_State; Map : in out Controls.Control_Map)
    is
-      Colors : constant Theme := Current_Theme;
-      Line_H : constant Natural := UI_Text_Height + 6;
-      Alias_Box_H : constant Natural := 2 * Line_H + 12;
-      List_Rows : constant Natural := Natural'Max (1, Natural'Min (Aliases_Count, 10));
-      List_Box_H : constant Natural := List_Rows * ALIASES_ROW_HEIGHT + 4;
-      Btn_Row_H : Natural := M.Control_Height;
-      Want_W : constant Natural := Natural'Min (640, (if Bounds.w > 24 then Bounds.w - 24 else Bounds.w));
-      Want_H : constant Natural :=
-        PATH_HEIGHT + 12
-        + Line_H + Alias_Box_H + 12
-        + Line_H + List_Box_H + 10
-        + Line_H + 8
-        + Btn_Row_H + 2 * DIALOG_INSET;
-      Box_H : constant Natural := Natural'Min (Want_H, (if Bounds.h > 24 then Bounds.h - 24 else Bounds.h));
-      Box : constant Rect :=
-        (Bounds.x + (if Bounds.w > Want_W then (Bounds.w - Want_W) / 2 else 0),
-         Bounds.y + (if Bounds.h > Box_H then (Bounds.h - Box_H) / 2 else 0),
-         Want_W, Box_H);
-      Title_Bar : constant Rect := (Box.x + 2, Box.y + 2, (if Box.w > 4 then Box.w - 4 else 0), PATH_HEIGHT);
-      Inner : constant Canvas := With_Clip (C, Box);
-      Pad : constant Natural := 16;
-      Content_W : constant Natural := (if Box.w > 2 * Pad then Box.w - 2 * Pad else 0);
-      Y : Natural := Title_Bar.y + Title_Bar.h + 10;
+      Colors      : constant Theme := Current_Theme;
+      List_Rows   : constant Natural := Natural'Max (1, Natural'Min (Aliases_Count, 8));
+      List_Box_H  : constant Natural := List_Rows * ALIASES_ROW_HEIGHT + 6;
       Zone_Target : constant String :=
         (if Zone_Home_Index in 1 .. Place_Count then DP.Value (Places (Zone_Home_Index).Where)
-         else "(none in this Zone)");
-      Sys_Target : constant String :=
+         else "(none in this Trust Domain)");
+      Sys_Target  : constant String :=
         (if System_Volume_Len > 0 then "@" & System_Volume_Name (1 .. System_Volume_Len)
          else "(resolving...)");
+      Extras      : constant BR.Render_Extras :=
+        (Icons       => Lookup_Icon'Access,
+         Tips        => Tips'Access,
+         Full_Bounds => Bounds,
+         others      => <>);
    begin
-      Dialog_Area := Box;
-      Fill_Rect (C, Box, Colors.face);
-      Stroke_Rect (C, Box, Colors.darkShadow, Colors.darkShadow);
-      if Box.w > 2 and then Box.h > 2 then
-         Stroke_Rect (C, (Box.x + 1, Box.y + 1, Box.w - 2, Box.h - 2), Colors.highlight, Colors.edge);
-      end if;
-      Fill_Vertical_Gradient (C, Title_Bar, Colors.activeTitleTop, Colors.activeTitleBottom);
-      Draw_UI_Text_Transparent (Inner, Title_Bar.x + TEXT_INSET, Title_Bar.y + (Title_Bar.h - UI_Text_Height) / 2,
-                                "Aliases & Volumes", Colors.selectionText);
+      B.Clear (Modal_Layout);
+      B.Begin_Modal (Modal_Layout, "Aliases & Volumes", Min_Width => 460);
+         B.Begin_Row (Modal_Layout, Spacing => M.Space_M, Align => B.Align_Center, Width_Growth => B.Fill);
+            B.Add_Icon (Modal_Layout, Hero_Slot (HI_Aliases), Edge => 32);
+            B.Begin_Column (Modal_Layout, Spacing => M.Space_XS, Width_Growth => B.Fill);
+               B.Add_Label (Modal_Layout, "Trust Domain Storage", B.Heading_Text);
+               B.Add_Wrapping_Label
+                 (Modal_Layout, "Path aliases and volumes granted to this session.", B.Muted_Text);
+            B.End_Box (Modal_Layout);
+         B.End_Box (Modal_Layout);
 
-      --  Section 1: Path Aliases (3D sunken well)
-      Draw_UI_Text_Transparent (Inner, Box.x + Pad, Y, "Path Aliases", Colors.text);
-      Y := Y + Line_H;
+         B.Begin_Section (Modal_Layout, "Path Aliases", Padding => M.Space_S, Spacing => M.Space_XS);
+            B.Begin_Form (Modal_Layout);
+               B.Begin_Form_Row (Modal_Layout, "@home", Label_Style => B.Code_Text);
+                  B.Add_Wrapping_Label (Modal_Layout, Zone_Target, B.Code_Text);
+               B.End_Box (Modal_Layout);
+               B.Begin_Form_Row (Modal_Layout, "@system", Label_Style => B.Code_Text);
+                  B.Add_Wrapping_Label (Modal_Layout, Sys_Target, B.Code_Text);
+               B.End_Box (Modal_Layout);
+            B.End_Box (Modal_Layout);
+         B.End_Box (Modal_Layout);
+
+         B.Begin_Section (Modal_Layout, "Accessible Places & Volumes", Padding => M.Space_S, Spacing => M.Space_XS);
+            B.Add_Block
+              (Modal_Layout, ALIASES_LIST_BLOCK_ID,
+               B.Expand_Hint (Minimum => 320, Preferred => 480),
+               B.Fixed_Hint (List_Box_H));
+         B.End_Box (Modal_Layout);
+
+         B.Add_Wrapping_Label
+           (Modal_Layout,
+            "Protected: @system/secrets and other Trust Domains remain isolated even when @system is read-only.",
+            B.Muted_Text);
+
+         B.Begin_Action_Bar (Modal_Layout);
+            if Aliases_Count > 0 then
+               BR.Add_Button
+                 (Modal_Layout, "Open", DIALOG_FIRST,
+                  Tone     => B.Button_Accent,
+                  Shortcut => Maps.Hint (Prompt_Map, Prompt_Accept));
+            end if;
+            BR.Add_Button
+              (Modal_Layout, "Cancel", DIALOG_FIRST + 1,
+               Shortcut => Maps.Hint (Prompt_Map, Prompt_Cancel));
+         B.End_Box (Modal_Layout);
+      B.End_Box (Modal_Layout);
+
+      B.Arrange_Modal (Modal_Layout, Bounds, Dialog_Area);
+      Controls.Clear (Map);
+      BR.Draw (C, UI, Map, Modal_Layout, Colors, Bounds, Retained_Input => True, Extras => Extras);
+
       declare
-         Well : constant Rect := (Box.x + Pad, Y, Content_W, Alias_Box_H);
-         Row_Y : Natural := Well.y + 6;
+         List_Rect : constant Rect := B.Bounds (Modal_Layout, ALIASES_LIST_BLOCK_ID);
+         Inner     : constant Canvas := With_Clip (C, List_Rect);
       begin
-         Fill_Rect (Inner, Well, Colors.field);
-         Stroke_Rect (Inner, Well, Colors.shadow, Colors.highlight);
-         if Well.w > 2 and then Well.h > 2 then
-            Stroke_Rect (Inner, (Well.x + 1, Well.y + 1, Well.w - 2, Well.h - 2), Colors.darkShadow, Colors.edge);
-         end if;
-         Draw_UI_Text_Transparent (Inner, Well.x + 10, Row_Y, "@home", Colors.accent);
-         Draw_UI_Text_Transparent (Inner, Well.x + 100, Row_Y, "->  " & Zone_Target, Colors.text);
-         Row_Y := Row_Y + Line_H;
-         Draw_UI_Text_Transparent (Inner, Well.x + 10, Row_Y, "@system", Colors.accent);
-         Draw_UI_Text_Transparent (Inner, Well.x + 100, Row_Y, "->  " & Sys_Target, Colors.text);
-      end;
-      Y := Y + Alias_Box_H + 12;
-
-      --  Section 2: Accessible Places & Volumes (selectable 3D sunken list)
-      Draw_UI_Text_Transparent (Inner, Box.x + Pad, Y, "Accessible Places & Volumes  (Up/Down, Enter to open)",
-                                Colors.text);
-      Y := Y + Line_H;
-      declare
-         List_Rect : constant Rect := (Box.x + Pad, Y, Content_W, List_Box_H);
-      begin
-         Aliases_List_Area := (List_Rect.x + 2, List_Rect.y + 2,
-                               (if List_Rect.w > 4 then List_Rect.w - 4 else 0),
-                               (if List_Rect.h > 4 then List_Rect.h - 4 else 0));
-         Fill_Rect (Inner, List_Rect, Colors.field);
-         Stroke_Rect (Inner, List_Rect, Colors.shadow, Colors.highlight);
-         if List_Rect.w > 2 and then List_Rect.h > 2 then
-            Stroke_Rect (Inner, (List_Rect.x + 1, List_Rect.y + 1, List_Rect.w - 2, List_Rect.h - 2),
-                         Colors.darkShadow, Colors.edge);
-         end if;
-         if Aliases_Count = 0 then
-            Draw_UI_Text_Transparent (Inner, List_Rect.x + 10, List_Rect.y + 6,
-                                      "(no accessible places in this Zone)", Colors.muted);
-         else
-            for Row in 1 .. Natural'Min (Aliases_Count, List_Rows) loop
-               declare
-                  Idx : constant Positive := Aliases_Indices (Row);
-                  Selected : constant Boolean := Row = Aliases_Cursor;
-                  Row_R : constant Rect :=
-                    (Aliases_List_Area.x, Aliases_List_Area.y + (Row - 1) * ALIASES_ROW_HEIGHT,
-                     Aliases_List_Area.w, ALIASES_ROW_HEIGHT);
-                  Text_Y : constant Natural := Row_R.y + (Row_R.h - UI_Text_Height) / 2;
-                  RW : constant Boolean :=
-                    not Places (Idx).Rights_Known or else (Places (Idx).Effective_Rights and 2) /= 0;
-                  Badge : constant String := (if RW then "RW" else "RO");
-                  Path_Str : constant String := DP.Value (Places (Idx).Where);
-                  Cap_Str : constant String := Effective_Place_Caption (Idx);
-                  FG : constant Color := (if Selected then Colors.selectionText else Colors.text);
-                  Mute_FG : constant Color := (if Selected then Colors.selectionText else Colors.muted);
-                  Badge_FG : constant Color :=
-                    (if Selected then Colors.selectionText
-                     elsif RW then Colors.accent
-                     else Colors.muted);
-               begin
-                  if Selected then
-                     Fill_Rect (Inner, Row_R, Colors.selection);
-                  elsif Row mod 2 = 0 then
-                     Fill_Rect (Inner, Row_R, Colors.panel);
-                  end if;
-                  Draw_UI_Text_Transparent (Inner, Row_R.x + 8, Text_Y, Badge, Badge_FG);
-                  Draw_UI_Text_Transparent (Inner, Row_R.x + 42, Text_Y, Path_Str, FG);
-                  if Row_R.w > 300 then
-                     Draw_UI_Text_Transparent (Inner, Row_R.x + 270, Text_Y, Cap_Str, Mute_FG);
-                  end if;
-               end;
-            end loop;
+         Aliases_List_Area :=
+           (List_Rect.x + 2, List_Rect.y + 2,
+            (if List_Rect.w > 4 then List_Rect.w - 4 else 0),
+            (if List_Rect.h > 4 then List_Rect.h - 4 else 0));
+         if not Is_Empty (List_Rect) then
+            Controls.Add_Surface (Map, ALIASES_LIST_ID, List_Rect);
+            Draw_Sunken_Box (C, List_Rect, Colors.field, Colors);
+            if Aliases_Count = 0 then
+               Draw_UI_Text_Transparent
+                 (Inner, List_Rect.x + 10, List_Rect.y + 8,
+                  "No accessible places in this Trust Domain.", Colors.muted);
+            else
+               for Row in 1 .. Natural'Min (Aliases_Count, List_Rows) loop
+                  declare
+                     Idx      : constant Positive := Aliases_Indices (Row);
+                     Selected : constant Boolean := Row = Aliases_Cursor;
+                     Row_R    : constant Rect :=
+                       (Aliases_List_Area.x, Aliases_List_Area.y + (Row - 1) * ALIASES_ROW_HEIGHT,
+                        Aliases_List_Area.w, ALIASES_ROW_HEIGHT);
+                     Text_Y   : constant Natural := Center_Y (Row_R);
+                     RW       : constant Boolean :=
+                       not Places (Idx).Rights_Known or else (Places (Idx).Effective_Rights and 2) /= 0;
+                     Path_Str : constant String := DP.Value (Places (Idx).Where);
+                     Cap_Str  : constant String := Effective_Place_Caption (Idx);
+                     FG       : constant Color := (if Selected then Colors.selectionText else Colors.text);
+                     Mute_FG  : constant Color := (if Selected then Colors.selectionText else Colors.muted);
+                     IK       : constant Small_Icon_Kind :=
+                       (if Files_Places.Ejectable (Path_Str) then SI_USB
+                        elsif Files_Places.Is_Root (Path_Str) then
+                          (if Files_Places.Kind_Of (Path_Str) = Files_Places.Live_Workspace
+                           then SI_Workspace else SI_Drive)
+                        else SI_Home);
+                  begin
+                     if Selected then
+                        Fill_Rect (Inner, Row_R, Colors.selection);
+                     elsif Row mod 2 = 0 then
+                        Fill_Rect (Inner, Row_R, Colors.panel);
+                     end if;
+                     IC.Draw_Icon
+                       (Inner,
+                        (Row_R.x + 6, Row_R.y + (if Row_R.h > 16 then (Row_R.h - 16) / 2 else 0), 16, 16),
+                        Small_Icons (IK), Use_Tint => False);
+                     Draw_Code_Text_Transparent
+                       (With_Clip (Inner, (Row_R.x + 28, Row_R.y, Natural'Min (192, (if Row_R.w > 28 then Row_R.w - 28 else 0)), Row_R.h)),
+                        Row_R.x + 28, Text_Y, Path_Str, FG);
+                     if Row_R.w > 280 and then Cap_Str /= Path_Str and then Cap_Str /= Path_Str & " (RO)" then
+                        Draw_UI_Text_Transparent (Inner, Row_R.x + 228, Text_Y, Cap_Str, Mute_FG);
+                     end if;
+                     if not RW and then Row_R.w > 320 then
+                        declare
+                           RO_W : constant Natural := UI_Text_Width ("Read-Only");
+                        begin
+                           Draw_UI_Text_Transparent
+                             (Inner, Row_R.x + Row_R.w - RO_W - 8, Text_Y, "Read-Only", Mute_FG);
+                        end;
+                     end if;
+                  end;
+               end loop;
+            end if;
          end if;
       end;
-      Y := Y + List_Box_H + 8;
-
-      Draw_UI_Text_Transparent
-        (Inner, Box.x + Pad, Y,
-         "Protected: @system/secrets and other Zones are isolated even when @system is read-only.",
-         Colors.muted);
-
-      Bars.Clear (Dialog_Bar, DIALOG_FIRST, Bars.Plain_Style, Bars.Align_Right);
-      if Aliases_Count > 0 then
-         Bars.Add_Command (Dialog_Bar, Prompt_Accept);
-      end if;
-      Bars.Add_Command (Dialog_Bar, Prompt_Cancel);
-      Btn_Row_H := Bars.Height (Dialog_Bar, Prompt_Map, Box.w - 2 * DIALOG_INSET, Revealed_Now);
-      Bars.Draw (Inner, Map, Tips, Dialog_Bar, Prompt_Map,
-                 (Box.x + DIALOG_INSET, Box.y + Box.h - Btn_Row_H - DIALOG_INSET,
-                  Box.w - 2 * DIALOG_INSET, Btn_Row_H),
-                 Colors, UI.pointer, Revealed_Now, Now_Ms);
    end Draw_Aliases_Dialog;
 
    procedure Draw_Dialog
-     (State : View_State; C : Canvas; Bounds : Rect; UI : CuBit.UI.State.UI_State; Map : in out Controls.Control_Map)
+     (State : View_State; C : Canvas; Bounds : Rect; UI : in out CuBit.UI.State.UI_State;
+      Map : in out Controls.Control_Map)
    is
-      Colors : constant Theme := Current_Theme;
-      Box_W  : constant Natural := Natural'Min (DIALOG_WIDTH, (if Bounds.w > 24 then Bounds.w - 24 else Bounds.w));
-      P : Pane_State renames State.Panes (Prompt_Side).all;
-      Count : constant Natural := Source_Count (P);
-      What : constant String :=
+      Colors      : constant Theme := Current_Theme;
+      P           : Pane_State renames State.Panes (Prompt_Side).all;
+      Count       : constant Natural := Source_Count (P);
+      What        : constant String :=
         (if Count = 1 and then Files_Marks.Count (P.Marks) = 0 and then P.View.Cursor > 0
            and then Entry_Of (P, P.View.Cursor) > 0
          then Quoted (Files_Listing.Name (P.Listing, Entry_Of (P, P.View.Cursor)))
          else Thousands (Unsigned_64 (Count)) & " items");
       Destination : constant String := Full_Path (State.Panes (Other (State, Prompt_Side)).all);
-      Title : constant String :=
+      Title       : constant String :=
         (case Prompt is
-            when Confirm_Copy => "Copy", when Confirm_Move => "Move", when Confirm_Delete => "Delete",
-            when Ask_Folder_Name => "New folder", when Ask_New_Name => "Rename",
-            when Ask_Conflict => "Name conflict", when Show_Aliases => "Aliases & Volumes",
-            when No_Prompt => "");
-      Line_1 : constant String :=
+            when Confirm_Copy    => "Copy Items",
+            when Confirm_Move    => "Move Items",
+            when Confirm_Delete  => "Delete Items",
+            when Ask_Folder_Name => "New Folder",
+            when Ask_New_Name    => "Rename Item",
+            when Ask_Conflict    => "Name Conflict",
+            when Show_Aliases    => "Aliases & Volumes",
+            when No_Prompt       => "");
+      Accept_Verb : constant String :=
         (case Prompt is
-            when Confirm_Copy => "Copy " & What & " to",
-            when Confirm_Move => "Move " & What & " to",
-            when Confirm_Delete => "Delete " & What & " from " & Full_Path (P) & "?",
-            when Ask_Folder_Name => "Name of the new folder in " & Full_Path (P) & ":",
-            when Ask_New_Name => "New name:",
-            when Ask_Conflict => Quoted (Files_Operations.Current) & " exists in the target.",
+            when Confirm_Copy    => "Copy",
+            when Confirm_Move    => "Move",
+            when Confirm_Delete  => "Delete",
+            when Ask_Folder_Name => "Create Folder",
+            when Ask_New_Name    => "Rename",
+            when others          => "OK");
+      Line_1      : constant String :=
+        (case Prompt is
+            when Confirm_Copy    => "Copy " & What & " to:",
+            when Confirm_Move    => "Move " & What & " to:",
+            when Confirm_Delete  => "Delete " & What & " from " & Full_Path (P) & "?",
+            when Ask_Folder_Name => "Folder name in " & Full_Path (P) & ":",
+            when Ask_New_Name    => "New name for " & Quoted (Renaming (1 .. Renaming_Length)) & ":",
+            when Ask_Conflict    => Quoted (Files_Operations.Current) & " already exists in the destination.",
             when Show_Aliases | No_Prompt => "");
-      Line_2 : constant String :=
+      Hero_Kind   : constant Hero_Icon_Kind :=
         (case Prompt is
-            when Confirm_Copy | Confirm_Move => Destination,
-            when Confirm_Delete => "This cannot be undone.",
-            when Ask_Conflict => "Hold Shift with a choice for every name that exists.",
-            when others => "");
-      Line_3 : constant String :=
-        (case Prompt is
-            when Confirm_Copy | Confirm_Move => "If a name exists:",
-            when others => "");
-      Line_Height : constant Natural := UI_Text_Height + 6;
-      Dialog_Row_H : Natural;
-      Policy_Row_H : Natural := 0;
-      Body_H : Natural;
-      Box_H : Natural;
-      Box : Rect;
-      Inner : Canvas;
-      Text_W : Natural;
-      Y : Natural;
+            when Confirm_Delete | Ask_Conflict => HI_Delete,
+            when Confirm_Copy | Confirm_Move   => HI_Copy,
+            when others                        => HI_Empty_Folder);
+      Extras      : constant BR.Render_Extras :=
+        (Icons       => Lookup_Icon'Access,
+         Tips        => Tips'Access,
+         Full_Bounds => Bounds,
+         others      => <>);
    begin
       if Prompt = Show_Aliases then
          Draw_Aliases_Dialog (C, Bounds, UI, Map);
          return;
       end if;
-      --  Prepare button bars first so the modal dynamically resizes to fit wrapped rows.
-      Bars.Clear (Dialog_Bar, DIALOG_FIRST, Bars.Plain_Style, Bars.Align_Right);
-      if Prompt = Ask_Conflict then
-         Bars.Add_Command (Dialog_Bar, Skip_Existing);
-         Bars.Add_Command (Dialog_Bar, Overwrite_Existing);
-         Bars.Add_Command (Dialog_Bar, Keep_Both);
-      else
-         Bars.Add_Command (Dialog_Bar, Prompt_Accept);
-      end if;
-      Bars.Add_Command (Dialog_Bar, Prompt_Cancel);
-      Dialog_Row_H := Bars.Height (Dialog_Bar, Prompt_Map,
-        (if Box_W > 2 * DIALOG_INSET then Box_W - 2 * DIALOG_INSET else Box_W), Revealed_Now);
 
-      if Prompt in Confirm_Copy | Confirm_Move then
-         Bars.Clear (Policy_Bar, POLICY_FIRST, Bars.Plain_Style, Bars.Align_Left);
-         Bars.Add_Command (Policy_Bar, Skip_Existing);
-         Bars.Add_Command (Policy_Bar, Overwrite_Existing);
-         Bars.Add_Command (Policy_Bar, Keep_Both);
-         Bars.Add_Command (Policy_Bar, Ask_Each);
-         declare
-            Policy_Left_Rel : constant Natural := 16 + UI_Text_Width (Line_3) + M.Space_S;
-            Policy_W : constant Natural := (if Box_W > Policy_Left_Rel + 16 then Box_W - Policy_Left_Rel - 16 else 120);
-         begin
-            Policy_Row_H := Bars.Height (Policy_Bar, Prompt_Map, Policy_W, Revealed_Now);
-         end;
-         Body_H := Line_Height * 2 + Natural'Max (Line_Height, Policy_Row_H + 6);
-      elsif Prompt in Ask_Folder_Name | Ask_New_Name then
-         Body_H := Line_Height + SEARCH_HEIGHT + 10;
-      else
-         Body_H := Line_Height * 2 + 8;
-      end if;
+      B.Clear (Modal_Layout);
+      B.Begin_Modal (Modal_Layout, Title, Danger => Prompt = Confirm_Delete, Min_Width => 420);
+         B.Begin_Row (Modal_Layout, Spacing => M.Space_M, Align => B.Align_Start, Width_Growth => B.Fill);
+            B.Add_Icon (Modal_Layout, Hero_Slot (Hero_Kind), Edge => 32);
+            B.Begin_Column (Modal_Layout, Spacing => M.Space_XS, Width_Growth => B.Fill);
+               B.Add_Wrapping_Label (Modal_Layout, Line_1, B.Body_Text);
+               if Prompt in Confirm_Copy | Confirm_Move then
+                  B.Add_Wrapping_Label (Modal_Layout, Destination, B.Code_Text);
+               elsif Prompt = Confirm_Delete then
+                  B.Add_Wrapping_Label (Modal_Layout, "This action cannot be undone.", B.Muted_Text);
+               elsif Prompt = Ask_Conflict then
+                  B.Add_Wrapping_Label
+                    (Modal_Layout, "Hold Shift with a choice to apply it to all remaining conflicts.", B.Muted_Text);
+               end if;
+            B.End_Box (Modal_Layout);
+         B.End_Box (Modal_Layout);
 
-      Box_H := Natural'Min
-        ((if Bounds.h > 24 then Bounds.h - 24 else Bounds.h),
-         Natural'Max (DIALOG_HEIGHT, 44 + Body_H + Dialog_Row_H + 2 * DIALOG_INSET));
-      Draw_Modal_Frame (C, Bounds, Colors, Box_W, Box_H, Title, Box, Danger => Prompt = Confirm_Delete);
-      Dialog_Area := Box;
-      Inner := With_Clip (C, Box);
-      Text_W := (if Box.w > 32 then Box.w - 32 else 0);
-      Y := Box.y + 40;
-
-      Draw_UI_Text_Transparent (Inner, Box.x + 16, Y, Fit_UI_Text_Tail (Line_1, Text_W), Colors.text);
-      Y := Y + Line_Height;
-      if Prompt in Ask_Folder_Name | Ask_New_Name then
-         Draw_Text_Edit_Field (Inner, (Box.x + 16, Y, Text_W, SEARCH_HEIGHT), Colors, Input (1 .. Input_Length),
-                               Input_Length, Input_Length, Input_Length, True, False);
-      elsif Prompt = Ask_Conflict then
-         declare
-            Shift_Mod : constant CuBit.Keys.Modifier_Set :=
-              [CuBit.Keys.Shift => True, others => False];
-            Cap_W : constant Natural := CuBit.UI.Keycaps.Modifiers_Width (Shift_Mod);
-            Cap_Y : constant Natural :=
-              Y + (if UI_Text_Height > CuBit.UI.Keycaps.Height then (UI_Text_Height - CuBit.UI.Keycaps.Height) / 2 else 0);
-            Rest_X : constant Natural := Box.x + 16 + Cap_W + 6;
-            Rest_W : constant Natural := (if Box.x + Box.w > Rest_X + 16 then Box.x + Box.w - Rest_X - 16 else 0);
-         begin
-            CuBit.UI.Keycaps.Draw_Modifiers (Inner, Box.x + 16, Cap_Y, Shift_Mod, Colors);
-            Draw_UI_Text_Transparent (Inner, Rest_X, Y,
-                                      Fit_UI_Text ("with a choice: apply to every name that exists.", Rest_W), Colors.muted);
-         end;
-      else
-         Draw_UI_Text_Transparent (Inner, Box.x + 16, Y, Fit_UI_Text_Tail (Line_2, Text_W),
-                                   (if Prompt = Confirm_Delete then Colors.danger else Colors.text));
-         Y := Y + Line_Height;
-         if Line_3'Length > 0 then
-            Draw_UI_Text_Transparent (Inner, Box.x + 16, Y, Line_3, Colors.muted);
+         if Prompt in Ask_Folder_Name | Ask_New_Name then
+            B.Add_Block
+              (Modal_Layout, DIALOG_INPUT_BLOCK_ID,
+               B.Expand_Hint (Minimum => 240, Preferred => 400),
+               B.Fixed_Hint (M.Default_Input_Height));
+         elsif Prompt in Confirm_Copy | Confirm_Move then
+            B.Begin_Form (Modal_Layout);
+               B.Begin_Form_Row (Modal_Layout, "If name exists");
+                  B.Begin_Flow_Row (Modal_Layout, Spacing => M.Space_M, Row_Spacing => M.Space_XS);
+                     B.Add_Radio
+                       (Modal_Layout, "Skip", Prompt_Policy = Files_Operations.Skip_Existing, POLICY_FIRST);
+                     B.Add_Radio
+                       (Modal_Layout, "Overwrite", Prompt_Policy = Files_Operations.Overwrite_Existing, POLICY_FIRST + 1);
+                     B.Add_Radio
+                       (Modal_Layout, "Keep both", Prompt_Policy = Files_Operations.Keep_Both, POLICY_FIRST + 2);
+                     B.Add_Radio
+                       (Modal_Layout, "Ask", Prompt_Policy = Files_Operations.Ask, POLICY_FIRST + 3);
+                  B.End_Box (Modal_Layout);
+               B.End_Box (Modal_Layout);
+            B.End_Box (Modal_Layout);
          end if;
-      end if;
 
-      Bars.Draw (Inner, Map, Tips, Dialog_Bar, Prompt_Map,
-                 (Box.x + DIALOG_INSET, Box.y + Box.h - Dialog_Row_H - DIALOG_INSET,
-                  (if Box.w > 2 * DIALOG_INSET then Box.w - 2 * DIALOG_INSET else Box.w), Dialog_Row_H),
-                 Colors, UI.pointer, Revealed_Now, Now_Ms);
-      if Prompt in Confirm_Copy | Confirm_Move then
+         B.Begin_Action_Bar (Modal_Layout);
+            if Prompt = Ask_Conflict then
+               BR.Add_Button
+                 (Modal_Layout, "Skip", DIALOG_FIRST,
+                  Shortcut => Maps.Hint (Prompt_Map, Skip_Existing));
+               BR.Add_Button
+                 (Modal_Layout, "Overwrite", DIALOG_FIRST + 1,
+                  Tone     => B.Button_Danger,
+                  Shortcut => Maps.Hint (Prompt_Map, Overwrite_Existing));
+               BR.Add_Button
+                 (Modal_Layout, "Keep both", DIALOG_FIRST + 2,
+                  Tone     => B.Button_Accent,
+                  Shortcut => Maps.Hint (Prompt_Map, Keep_Both));
+               BR.Add_Button
+                 (Modal_Layout, "Cancel", DIALOG_FIRST + 3,
+                  Shortcut => Maps.Hint (Prompt_Map, Prompt_Cancel));
+            elsif Prompt = Confirm_Delete then
+               BR.Add_Button
+                 (Modal_Layout, "Cancel", DIALOG_FIRST + 1,
+                  Shortcut => Maps.Hint (Prompt_Map, Prompt_Cancel));
+               BR.Add_Button
+                 (Modal_Layout, Accept_Verb, DIALOG_FIRST,
+                  Tone     => B.Button_Danger,
+                  Shortcut => Maps.Hint (Prompt_Map, Prompt_Accept));
+            else
+               BR.Add_Button
+                 (Modal_Layout, "Cancel", DIALOG_FIRST + 1,
+                  Shortcut => Maps.Hint (Prompt_Map, Prompt_Cancel));
+               BR.Add_Button
+                 (Modal_Layout, Accept_Verb, DIALOG_FIRST,
+                  Tone     => B.Button_Accent,
+                  Shortcut => Maps.Hint (Prompt_Map, Prompt_Accept));
+            end if;
+         B.End_Box (Modal_Layout);
+      B.End_Box (Modal_Layout);
+
+      B.Arrange_Modal (Modal_Layout, Bounds, Dialog_Area);
+      Controls.Clear (Map);
+      BR.Draw (C, UI, Map, Modal_Layout, Colors, Bounds, Retained_Input => True, Extras => Extras);
+
+      if Prompt in Ask_Folder_Name | Ask_New_Name then
          declare
-            Left : constant Natural := Box.x + 16 + UI_Text_Width (Line_3) + M.Space_S;
-            Avail : constant Natural := (if Box.x + Box.w > Left + 16 then Box.x + Box.w - Left - 16 else 0);
+            Field_R : constant Rect := B.Bounds (Modal_Layout, DIALOG_INPUT_BLOCK_ID);
          begin
-            Bars.Draw (Inner, Map, Tips, Policy_Bar, Prompt_Map,
-                       (Left, Y, Avail, Policy_Row_H), Colors, UI.pointer, Revealed_Now, Now_Ms);
+            if not Is_Empty (Field_R) then
+               Controls.Add (Map, DIALOG_INPUT_ID, Field_R, Dialog_Area, Pointer_Text);
+               Controls.Record_Semantic (Map, DIALOG_INPUT_ID, A11y.Role_Text_Field, Field_R, Title);
+               Draw_Text_Edit_Field
+                 (C, Field_R, Colors, Input (1 .. Input_Length),
+                  Input_Length, Input_Length, Input_Length, True, False);
+            end if;
          end;
       end if;
    end Draw_Dialog;
@@ -4308,60 +4831,6 @@ package body Files_View is
       Put ("frames " & Thousands (State.Frames));
    end Draw_Overlay;
 
-
-   procedure Draw_Toolbar
-     (State : View_State; C : Canvas; Bar, Damage : Rect; UI : CuBit.UI.State.UI_State;
-      Map : in out Controls.Control_Map)
-   is
-      Colors : constant Theme := Current_Theme;
-      P : Pane_State renames State.Panes (State.Current).all;
-      --  Shrink Search gracefully on narrow windows and give Tool_Bar only the
-      --  non-overlapping strip to the left so buttons never collide with Search.
-      Search_W : constant Natural :=
-        (if Bar.w >= 760 then SEARCH_WIDTH
-         elsif Bar.w >= 540 then Natural'Max (150, Bar.w - 500)
-         else Natural'Min (140, Bar.w / 3));
-      Search : constant Rect :=
-        (Bar.x + (if Bar.w > Search_W + MARGIN then Bar.w - Search_W - MARGIN else 0),
-         Bar.y + (TOOLBAR_HEIGHT - SEARCH_HEIGHT) / 2, Search_W, SEARCH_HEIGHT);
-      Buttons_W : constant Natural :=
-        (if Search.x > Bar.x + MARGIN then Search.x - Bar.x - MARGIN else 0);
-      Buttons_Bar : constant Rect := (Bar.x, Bar.y, Buttons_W, Bar.h);
-      Drawn : constant Boolean := Intersects (Bar, Damage);
-   begin
-      if Drawn then
-         CuBit.UI.Widgets.Toolbar (C, Bar, Colors);
-      end if;
-      --  The toolbar is a button bar of icon-only buttons (UI-051): their
-      --  shortcuts show in the tooltips, under them while Alt is held and
-      --  as their controls' accessibility data.
-      if Buttons_W > 0 then
-         Bars.Draw (With_Clip (C, Buttons_Bar), Map, Tips, Tool_Bar, Panes_Map,
-                    Buttons_Bar, Colors, UI.pointer, Revealed_Now, Now_Ms);
-      end if;
-      Controls.Add (Map, SEARCH_ID, Search, Search, Pointer_Text);
-      if Drawn and then Intersects (Search, Damage) then
-         declare
-            Query : constant String := Files_Filter.Query (P.Filter);
-            Icon_Sz : constant Natural := CuBit.UI.Icons.ICON_SIZE;
-         begin
-            Draw_Text_Edit_Field (C, Search, Colors, Query, Query'Length, Query'Length, Query'Length,
-                                  Files_Filter.Active (P.Filter),
-                                  UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Search));
-            if Query'Length = 0 then
-               CuBit.UI.Icons.Draw (With_Clip (C, Search), Search.x + 6, Search.y + (SEARCH_HEIGHT - Icon_Sz) / 2,
-                                    CuBit.UI.Icons.Search);
-               Draw_UI_Text_Transparent
-                 (With_Clip (C, Search), Search.x + 12 + Icon_Sz,
-                  Search.y + (if SEARCH_HEIGHT > UI_Text_Height then (SEARCH_HEIGHT - UI_Text_Height) / 2 else 0),
-                  Fit_UI_Text ("Filter: type anywhere",
-                               (if Search.w > Icon_Sz + 18 then Search.w - Icon_Sz - 18 else 0)),
-                  Colors.muted);
-            end if;
-         end;
-      end if;
-   end Draw_Toolbar;
-
    function Shown_Panes (State : View_State) return CuBit.UI.Splits.Part_Count is
       Result : CuBit.UI.Splits.Part_Count := 0;
    begin
@@ -4373,97 +4842,340 @@ package body Files_View is
       return Result;
    end Shown_Panes;
 
+   --  Draw held-modifier keycap hints over toolbar icon buttons (UI-052).
+   procedure Draw_Toolbar_Reveal
+     (State : View_State; C : Canvas; Colors : Theme; Bounds : Rect; Area : out Rect)
+   is
+      pragma Unreferenced (State);
+      Covered : Rect := (others => 0);
+   begin
+      Area := (others => 0);
+      if Keys.Is_Empty (Shown_Reveal) then
+         return;
+      end if;
+      for Item in Tool loop
+         if Bars.Revealed_At (Tool_Bar, Panes_Map, Tool'Pos (Item) + 1, Shown_Reveal) then
+            declare
+               Btn : constant Rect := B.Bounds (Main_Layout, Tool_ID (Item));
+               Ch  : constant Keys.Chord := Maps.Hint (Panes_Map, TOOL_COMMANDS (Item));
+            begin
+               if not Is_Empty (Btn) and then Keys.Is_Chord (Ch) then
+                  declare
+                     Cap_W : constant Natural := CuBit.UI.Keycaps.Width (Ch);
+                     Cap_H : constant Natural := CuBit.UI.Keycaps.Height;
+                     Tag_W : constant Natural := Cap_W + 6;
+                     Tag_H : constant Natural := Cap_H + 4;
+                     X     : constant Natural :=
+                       Natural'Min
+                         ((if Bounds.x + Bounds.w > Tag_W then Bounds.x + Bounds.w - Tag_W else Bounds.x),
+                          Natural'Max (Bounds.x, Btn.x + (if Btn.w > Tag_W then (Btn.w - Tag_W) / 2 else 0)));
+                     Y     : constant Natural :=
+                       Natural'Min
+                         ((if Bounds.y + Bounds.h > Tag_H then Bounds.y + Bounds.h - Tag_H else Bounds.y),
+                          Btn.y + Btn.h + 2);
+                     Tag   : constant Rect := (X, Y, Tag_W, Tag_H);
+                  begin
+                     Fill_Rect (C, Tag, Colors.panel);
+                     Stroke_Rect (C, Tag, Colors.edge, Colors.edge);
+                     CuBit.UI.Keycaps.Draw (C, Tag.x + 3, Tag.y + 2, Ch, Colors, Files_Commands.Shade (TOOL_COMMANDS (Item)));
+                     Covered := (if Is_Empty (Covered) then Tag else Union_Rect (Covered, Tag));
+                  end;
+               end if;
+            end;
+         end if;
+      end loop;
+      Area := Covered;
+   end Draw_Toolbar_Reveal;
+
    procedure Render
      (State : in out View_State; C : Canvas; Bounds : Rect; UI : in out CuBit.UI.State.UI_State;
       Map : in out Controls.Control_Map)
    is
-      Colors : constant Theme := Current_Theme;
-      Damage : constant Rect := (if C.clipEnabled then C.clip else Bounds);
-      Key_Area : constant Rect :=
-        (Bounds.x, Bounds.y + Bounds.h - Key_Bar_Height (Bounds.w), Bounds.w, Key_Bar_Height (Bounds.w));
-      Status : constant Rect :=
-        (Bounds.x + MARGIN, Key_Area.y - STATUS_HEIGHT, (if Bounds.w > 2 * MARGIN then Bounds.w - 2 * MARGIN else 0),
-         STATUS_HEIGHT);
-      Bar : constant Rect := (Bounds.x, Bounds.y, Bounds.w, TOOLBAR_HEIGHT);
-      Middle_Top : constant Natural := Bar.y + TOOLBAR_HEIGHT + MARGIN;
-      Middle : constant Rect :=
-        (Bounds.x, Middle_Top, Bounds.w, (if Status.y > Middle_Top + MARGIN then Status.y - Middle_Top - MARGIN else 0));
-      Drawer_Box, Content, Edge : Rect;
+      Colors        : constant Theme := Current_Theme;
+      Damage        : constant Rect := (if C.clipEnabled then C.clip else Bounds);
+      Cur_P         : Pane_State renames State.Panes (State.Current).all;
+      Inner_W       : constant Natural := (if Bounds.w > 2 * MARGIN then Bounds.w - 2 * MARGIN else Bounds.w);
+      Key_H         : constant Natural := Key_Bar_Height (Inner_W);
+      Can_Eject     : constant Boolean := Files_Places.Ejectable (Root_Of (Cur_P));
+      Is_Read_Only  : constant Boolean := Volume_Known and then Volume_Read_Only;
+      Is_Filtered   : constant Boolean := Files_Filter.Active (Cur_P.Filter);
+      Modal_Active  : constant Boolean := Prompt /= No_Prompt or else MD.Is_Open (Help_Dialog);
+      Ignored_Split : Boolean;
+
+      procedure Add_Tool (Item : Tool) is
+         Cmd : constant Command := TOOL_COMMANDS (Item);
+      begin
+         BR.Add_Icon_Button
+           (Main_Layout,
+            Label           => "",
+            Id              => Tool_ID (Item),
+            Icon_Slot       => Small_Slot (Tool_Small_Icon (Item)),
+            Icon_Size       => 16,
+            Use_Tint        => False,
+            Tone            => B.Button_Quiet,
+            Enabled         => Enabled (Cmd),
+            Selected        => Checked (Cmd),
+            Accessible_Name => Files_Commands.Caption (Cmd));
+      end Add_Tool;
    begin
+      if not Icons_Ready then
+         Load_Icons;
+      end if;
+
       State.Bounds := Bounds;
       Note_State (State);
-      Status_Area := Status;
-      Toolbar_Area := Bar;
+      Ignored_Split := BR.Pull_Value (Map, DRAWER_EDGE_ID, Drawer.Width);
       CuBit.UI.State.Begin_Frame (UI);
       Controls.Clear (Map);
       Tooltips.Clear (Tips);
-      CuBit.UI.Drawers.Track_Edge (Drawer, Map, Middle, DRAWER_EDGE_ID);
-      CuBit.UI.Drawers.Layout (Drawer, Middle, Drawer_Box, Content, Edge);
-      Drawer_Area := Drawer_Box;
-      declare
-         Panes_Top : constant Natural := Middle.y;
-         Panes_Height : constant Natural := Middle.h;
-         Panes_Box : constant Rect :=
-           (Content.x + MARGIN, Panes_Top, (if Content.w > 2 * MARGIN then Content.w - 2 * MARGIN else 0), Panes_Height);
-         Shown_Count : constant Natural := Natural (Shown_Panes (State));
-         Parts, Dividers : CuBit.UI.Splits.Rect_Table;
-      begin
-      CuBit.UI.Splits.Track (Map, Panes_Box, Shown_Count, State.Shares, PANE_MINIMUM, DIVIDER_FIRST, Parts, Dividers);
-      Draw_Toolbar (State, C, Bar, Damage, UI, Map);
-      --  The margins and gaps; every section paints its own pixels.
+
       if Intersects (Damage, Bounds) then
-         Fill_Rect (C, (Bounds.x, Bar.y + TOOLBAR_HEIGHT, Bounds.w, MARGIN), Colors.face);
-         Fill_Rect (C, (Content.x, Panes_Top, MARGIN, Panes_Height), Colors.face);
-         Fill_Rect (C, (Panes_Box.x + Panes_Box.w, Panes_Top,
-                        (if Bounds.x + Bounds.w > Panes_Box.x + Panes_Box.w
-                         then Bounds.x + Bounds.w - Panes_Box.x - Panes_Box.w else 0), Panes_Height), Colors.face);
-         Fill_Rect (C, (Bounds.x, Panes_Top + Panes_Height,
-                        Bounds.w, (if Status.y > Panes_Top + Panes_Height then Status.y - Panes_Top - Panes_Height
-                                   else 0)), Colors.face);
-         Fill_Rect (C, (Bounds.x, Status.y, MARGIN, STATUS_HEIGHT), Colors.face);
-         Fill_Rect (C, (Status.x + Status.w, Status.y, MARGIN, STATUS_HEIGHT), Colors.face);
+         Fill_Rect (C, Bounds, Colors.face);
       end if;
-      if Intersects (Damage, Drawer_Box) or else Intersects (Damage, Edge) then
-         declare
-            Hot : constant Natural :=
-              (if UI.pointer.enabled then CuBit.UI.Drawers.Row_At (Shortcuts, Drawer_Box, UI.pointer.x, UI.pointer.y)
-               else 0);
-         begin
-            CuBit.UI.Drawers.Draw (C, Map, Drawer_Box, Edge, Shortcuts, 0, Hot, Colors, DRAWER_ID,
-                                   Controls.Is_Active (Map, DRAWER_EDGE_ID));
-         end;
-      elsif not Is_Empty (Drawer_Box) then
-         Controls.Add_Surface (Map, DRAWER_ID, Drawer_Box);
-      end if;
-      if Viewing then
-         Draw_Viewer (C, Panes_Box, Damage);
-      else
-         declare
-            Part : Natural := 0;
-         begin
-            for W in Side range 1 .. State.Count loop
-               if State.Shown (W) then
-                  Part := Part + 1;
-                  Draw_Pane (State, W, C, Parts (Part), Damage, UI, Map);
-               else
-                  State.Panes (W).Rows_Area := (others => 0);
-                  State.Panes (W).Path_Area := (others => 0);
-                  State.Panes (W).Header_Area := (others => 0);
-                  State.Panes (W).Tabs_Area := (others => 0);
+
+      --  Build full CuBit.UI.Boxes application shell.
+      B.Clear (Main_Layout);
+      B.Begin_App_Shell (Main_Layout, Margin => MARGIN, Spacing => M.Space_S);
+         --  1. Top Machined Alloy Toolbar with responsive clustered Flow_Row.
+         B.Begin_Toolbar (Main_Layout, Spacing => M.Space_XS, Pad_X => M.Space_S, Pad_Y => M.Space_XS + 1);
+            B.Begin_Flow_Row
+              (Main_Layout, Id => TOOLBAR_FLOW_ID,
+               Spacing => M.Space_M, Row_Spacing => M.Space_XS,
+               Align => B.Align_Center, Width_Growth => B.Fill);
+               --  Navigation cluster
+               B.Begin_Row (Main_Layout, Spacing => M.Space_XS, Align => B.Align_Center);
+                  Add_Tool (Tool_Back);
+                  Add_Tool (Tool_Forward);
+                  Add_Tool (Tool_Up);
+                  Add_Tool (Tool_Refresh);
+               B.End_Box (Main_Layout);
+
+               --  File operations cluster
+               B.Begin_Row (Main_Layout, Spacing => M.Space_XS, Align => B.Align_Center);
+                  Add_Tool (Tool_New_Folder);
+                  Add_Tool (Tool_Copy);
+                  Add_Tool (Tool_Move);
+                  Add_Tool (Tool_Delete);
+               B.End_Box (Main_Layout);
+
+               --  Layout & view cluster
+               B.Begin_Row (Main_Layout, Spacing => M.Space_XS, Align => B.Align_Center);
+                  Add_Tool (Tool_Drawer);
+                  Add_Tool (Tool_Columns);
+                  Add_Tool (Tool_Viewer);
+                  Add_Tool (Tool_New_Tab);
+                  Add_Tool (Tool_Add_Pane);
+                  Add_Tool (Tool_Single_Pane);
+               B.End_Box (Main_Layout);
+
+               --  Removable drive action (only shown on ejectable media)
+               if Can_Eject then
+                  BR.Add_Icon_Button
+                    (Main_Layout,
+                     Label           => "Eject",
+                     Id              => EJECT_TOOL_ID,
+                     Icon_Slot       => Small_Slot (SI_Eject),
+                     Icon_Size       => 16,
+                     Use_Tint        => False,
+                     Enabled         => not Eject_Slot.Busy,
+                     Accessible_Name => "Eject volume");
                end if;
-            end loop;
+
+               --  Filter field + exception-only badges + contextual help
+               B.Begin_Row (Main_Layout, Spacing => M.Space_S, Align => B.Align_Center);
+                  B.Add_Block
+                    (Main_Layout, SEARCH_ID,
+                     B.Expand_Hint (Minimum => 120, Preferred => 200),
+                     B.Fixed_Hint (M.Default_Input_Height));
+                  if Eject_Slot.Busy then
+                     B.Add_Badge (Main_Layout, "Ejecting", B.Badge_Danger);
+                  end if;
+                  if Is_Filtered then
+                     B.Add_Badge (Main_Layout, "Filtered", B.Badge_Neutral);
+                  end if;
+                  if Is_Read_Only then
+                     B.Add_Badge (Main_Layout, "Read-Only", B.Badge_Neutral);
+                  end if;
+                  B.Add_Context_Help
+                    (Main_Layout, HELP_TOOLS_ID,
+                     Title => "Files & Trust Domains",
+                     Text  => "Dual-pane file manager scoped to your Trust Domain." & ASCII.LF
+                              & "Only volumes and folders granted to this session appear in Places. "
+                              & "Type anywhere in a pane to filter live, or press Ctrl+L to inspect "
+                              & "@home and @system path aliases.");
+               B.End_Box (Main_Layout);
+            B.End_Box (Main_Layout);
+         B.End_Box (Main_Layout);
+
+         --  2. Resizable Places Sidebar + Multi-Pane Workspace (or full-width Panes).
+         if Drawer.Open then
+            B.Begin_Split
+              (Main_Layout, DRAWER_EDGE_ID,
+               Position     => Natural'Min (Natural'Max (Drawer.Width, 150), Natural'Max (150, Inner_W / 3)),
+               Min_First    => 150,
+               Min_Second   => 240,
+               Divider_Size => 6);
+               B.Begin_Panel
+                 (Main_Layout, Id => DRAWER_PANEL_ID,
+                  Padding => M.Space_XS, Spacing => M.Space_XS, Height_Growth => B.Fill);
+                  B.Begin_Row (Main_Layout, Spacing => M.Space_XS, Align => B.Align_Center, Width_Growth => B.Fill);
+                     B.Add_Label (Main_Layout, "Places", B.Heading_Text);
+                     B.Add_Glue (Main_Layout);
+                     B.Add_Context_Help
+                       (Main_Layout, HELP_PLACES_ID,
+                        Title => "Places & Safe Eject",
+                        Text  => "Granted volumes, Zone folders, bookmarks, and recent locations." & ASCII.LF
+                                 & "Always eject removable USB drives before unplugging so pending writes "
+                                 & "flush safely. Use the Eject toolbar button or right-click inside the drive.");
+                  B.End_Box (Main_Layout);
+                  B.Add_Block
+                    (Main_Layout, DRAWER_ID,
+                     B.Expand_Hint (Minimum => 120),
+                     B.Expand_Hint (Minimum => 100),
+                     Scrolls => True);
+               B.End_Box (Main_Layout);
+
+               B.Add_Block
+                 (Main_Layout, PANES_BLOCK_ID,
+                  B.Expand_Hint (Minimum => 240),
+                  B.Expand_Hint (Minimum => 120));
+            B.End_Box (Main_Layout);
+         else
+            B.Add_Block
+              (Main_Layout, PANES_BLOCK_ID,
+               B.Expand_Hint (Minimum => 240),
+               B.Expand_Hint (Minimum => 120));
+         end if;
+
+         --  3. Quiet Status Bar.
+         B.Add_Status_Bar (Main_Layout, STATUS_BAR_ID);
+
+         --  4. Optional Function-Key Bar (F1..F10, wraps cleanly on narrow windows).
+         if Key_Bar_Shown and then Key_H > 0 then
+            B.Add_Block
+              (Main_Layout, KEY_BAR_BLOCK_ID,
+               B.Expand_Hint (Minimum => 200),
+               B.Fixed_Hint (Key_H));
+         end if;
+      B.End_Box (Main_Layout);
+
+      B.Arrange (Main_Layout, Bounds);
+
+      declare
+         Extras : constant BR.Render_Extras :=
+           (Icons            => Lookup_Icon'Access,
+            Badges           => null,
+            Tips             => Tips'Access,
+            Dialog           => Help_Dialog'Access,
+            Help_Art         => Help_Art'Access,
+            Full_Bounds      => Bounds,
+            Activate_Help_ID => Activate_Help_ID);
+         Idle_UI : CuBit.UI.State.UI_State;
+      begin
+         if Modal_Active then
+            BR.Draw (C, Idle_UI, Map, Main_Layout, Colors, Damage, Retained_Input => True, Extras => Extras);
+         else
+            BR.Draw (C, UI, Map, Main_Layout, Colors, Damage, Retained_Input => True, Extras => Extras);
+         end if;
+         Activate_Help_ID := Controls.NO_CONTROL;
+      end;
+
+      Toolbar_Area := B.Bounds (Main_Layout, TOOLBAR_FLOW_ID);
+      Status_Area  := B.Bounds (Main_Layout, STATUS_BAR_ID);
+      Drawer_Area  := (if Drawer.Open then B.Bounds (Main_Layout, DRAWER_ID) else (others => 0));
+
+      --  Register toolbar tooltips with live keymap hints.
+      for Item in Tool loop
+         declare
+            Cmd : constant Command := TOOL_COMMANDS (Item);
+         begin
+            Tooltips.Set (Tips, Tool_ID (Item), Files_Commands.Description (Cmd),
+                          Maps.Hint (Panes_Map, Cmd), Files_Commands.Shade (Cmd));
          end;
-         if Intersects (Damage, Panes_Box) then
-            CuBit.UI.Splits.Draw_Dividers (C, Map, Shown_Count, Dividers, Colors, DIVIDER_FIRST,
-                                           UI.pointer.x, UI.pointer.y, UI.pointer.enabled);
+      end loop;
+      if Can_Eject then
+         Tooltips.Set (Tips, EJECT_TOOL_ID, Files_Commands.Description (Eject_Volume),
+                       Maps.Hint (Panes_Map, Eject_Volume), Files_Commands.Shade (Eject_Volume));
+      end if;
+
+      --  Toolbar live filter field.
+      declare
+         Search : constant Rect := B.Bounds (Main_Layout, SEARCH_ID);
+      begin
+         if not Is_Empty (Search) then
+            Controls.Add (Map, SEARCH_ID, Search, Search, Pointer_Text);
+            Controls.Record_Semantic (Map, SEARCH_ID, A11y.Role_Text_Field, Search, "Filter files");
+            if Intersects (Search, Damage) then
+               declare
+                  Query   : constant String := Files_Filter.Query (Cur_P.Filter);
+                  Icon_Sz : constant Natural := IC.ICON_SIZE;
+               begin
+                  Draw_Text_Edit_Field
+                    (C, Search, Colors, Query, Query'Length, Query'Length, Query'Length,
+                     Is_Filtered,
+                     not Modal_Active and then UI.pointer.enabled
+                     and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Search));
+                  if Query'Length = 0 then
+                     IC.Draw_Icon
+                       (With_Clip (C, Search),
+                        (Search.x + 6, Search.y + (Search.h - Icon_Sz) / 2, Icon_Sz, Icon_Sz),
+                        Small_Icons (SI_Search), Use_Tint => False);
+                     Draw_UI_Text_Transparent
+                       (With_Clip (C, Search), Search.x + 10 + Icon_Sz, Center_Y (Search),
+                        "Filter...", Colors.muted);
+                  end if;
+               end;
+            end if;
+         end if;
+      end;
+
+      --  Places sidebar with cached CuBit Isometric icons.
+      if Drawer.Open and then not Is_Empty (Drawer_Area) then
+         if Intersects (Drawer_Area, Damage) then
+            Draw_Places_Sidebar (State, C, Drawer_Area, UI, Map, Colors);
+         else
+            Controls.Add_Surface (Map, DRAWER_ID, Drawer_Area);
          end if;
       end if;
 
-      if Intersects (Status, Damage) then
+      --  Multi-pane workspace (or Quick Viewer).
+      declare
+         Panes_Box       : constant Rect := B.Bounds (Main_Layout, PANES_BLOCK_ID);
+         Shown_Count     : constant Natural := Natural (Shown_Panes (State));
+         Parts, Dividers : CuBit.UI.Splits.Rect_Table;
+      begin
+         CuBit.UI.Splits.Track (Map, Panes_Box, Shown_Count, State.Shares, PANE_MINIMUM, DIVIDER_FIRST, Parts, Dividers);
+         if Viewing then
+            Draw_Viewer (C, Panes_Box, Damage);
+         else
+            declare
+               Part : Natural := 0;
+            begin
+               for W in Side range 1 .. State.Count loop
+                  if State.Shown (W) then
+                     Part := Part + 1;
+                     Draw_Pane (State, W, C, Parts (Part), Damage, UI, Map);
+                  else
+                     State.Panes (W).Rows_Area := (others => 0);
+                     State.Panes (W).Path_Area := (others => 0);
+                     State.Panes (W).Header_Area := (others => 0);
+                     State.Panes (W).Tabs_Area := (others => 0);
+                  end if;
+               end loop;
+            end;
+            if Intersects (Damage, Panes_Box) then
+               CuBit.UI.Splits.Draw_Dividers (C, Map, Shown_Count, Dividers, Colors, DIVIDER_FIRST,
+                                              UI.pointer.x, UI.pointer.y, UI.pointer.enabled);
+            end if;
+         end if;
+      end;
+
+      --  Quiet status bar with raised shortcut keycaps.
+      if Intersects (Status_Area, Damage) and then not Is_Empty (Status_Area) then
          declare
-            P : Pane_State renames State.Panes (State.Current).all;
-            Rule : constant Files_Order.Sort_Rule := Files_Order.Rule (P.Order);
-            Left_Text : constant String :=
+            P          : Pane_State renames State.Panes (State.Current).all;
+            Rule       : constant Files_Order.Sort_Rule := Files_Order.Rule (P.Order);
+            Left_Text  : constant String :=
               (if Files_Marks.Count (P.Marks) > 0 then
                  Thousands (Unsigned_64 (Files_Marks.Count (P.Marks))) & " marked, "
                  & Size_Text (Files_Marks.Bytes (P.Marks)) & "   "
@@ -4472,16 +5184,17 @@ package body Files_View is
                    & (if Files_Filter.Complete (P.Filter) then "" else " ...") & "   "
                  else "")
               & (if Message_Length > 0 then Message (1 .. Message_Length) else "");
-            --  The key hints (UI-051): keycaps from the keymaps, so a
-            --  remap shows here too; lowest priority last.
-            Hints : CuBit.UI.Status_Lines.Line;
+            Hints      : CuBit.UI.Status_Lines.Line;
             package SL renames CuBit.UI.Status_Lines;
-            Root : constant String := Root_Of (P);
+            Root       : constant String := Root_Of (P);
+            Space_Txt  : constant String := (if Is_Read_Only then "" else Volume_Text (Root));
             Right_Text : constant String :=
-              Volume_Text (Root) & (if Volume_Text (Root)'Length > 0 then "   " else "")
+              Space_Txt & (if Space_Txt'Length > 0 then "   " else "")
               & "by " & (case Rule.Key is
-                          when Files_Order.By_Name => "name", when Files_Order.By_Extension => "extension",
-                          when Files_Order.By_Modified => "modified", when Files_Order.By_Size => "size")
+                          when Files_Order.By_Name      => "name",
+                          when Files_Order.By_Extension => "extension",
+                          when Files_Order.By_Modified  => "modified",
+                          when Files_Order.By_Size      => "size")
               & (if Rule.Direction = Files_Order.Ascending then " up" else " down")
               & (if Files_Order.Busy (P.Order, P.Listing) then " (sorting)" else "");
          begin
@@ -4499,9 +5212,7 @@ package body Files_View is
                SL.Add_Hint (Hints, Maps.Hint (Panes_Map, Open_Entry), "open");
                SL.Add_Hint (Hints, Maps.Hint (Panes_Map, Erase_Or_Parent), "up");
                SL.Add_Hint (Hints, Maps.Hint (Panes_Map, Mark_And_Next), "mark");
-               SL.Add_Text (Hints, "type to filter");
                SL.Add_Hint (Hints, Maps.Hint (Panes_Map, View), "view");
-               SL.Add_Hint (Hints, Maps.Hint (Panes_Map, Toggle_Overlay), "timing");
             end if;
             if Files_Operations.Busy then
                declare
@@ -4510,54 +5221,72 @@ package body Files_View is
                     (if Phase = Scanning then "Counting"
                      elsif Phase = Cancelling then "Cancelling"
                      else (case Kind is
-                              when Copy_Operation => "Copying", when Move_Operation => "Moving",
-                              when Delete_Operation => "Deleting", when Make_Folder_Operation => "Making",
-                              when Rename_Operation => "Renaming"));
+                              when Copy_Operation        => "Copying",
+                              when Move_Operation        => "Moving",
+                              when Delete_Operation      => "Deleting",
+                              when Make_Folder_Operation => "Making",
+                              when Rename_Operation      => "Renaming"));
                   Text : constant String :=
                     Verb & Natural'Image (Items_Done) & " /" & Natural'Image (Items_Total) & " items, "
                     & Size_Text (Bytes_Done) & " / " & Size_Text (Bytes_Total) & "   " & Current;
-                  Bar : constant Rect :=
-                    (Status.x + (if Status.w > PROGRESS_WIDTH + MARGIN then Status.w - PROGRESS_WIDTH - MARGIN else 0),
-                     Status.y + 4, Natural'Min (PROGRESS_WIDTH, Status.w), STATUS_HEIGHT - 8);
+                  Bar  : constant Rect :=
+                    (Status_Area.x + (if Status_Area.w > PROGRESS_WIDTH + MARGIN
+                                      then Status_Area.w - PROGRESS_WIDTH - MARGIN else 0),
+                     Status_Area.y + 4, Natural'Min (PROGRESS_WIDTH, Status_Area.w), Status_Area.h - 8);
                begin
-                  SL.Draw (C, Status, Colors, Text, Hints, "");
+                  SL.Draw (C, Status_Area, Colors, Text, Hints, "");
                   Draw_Progress_Bar
                     (C, Bar, Colors, 0, 100,
                      Files_Plan.Percent ((if Bytes_Total > 0 then Bytes_Done else Unsigned_64 (Items_Done)),
-                                   (if Bytes_Total > 0 then Bytes_Total else Unsigned_64 (Items_Total))));
+                                         (if Bytes_Total > 0 then Bytes_Total else Unsigned_64 (Items_Total))));
                end;
             else
-               SL.Draw (C, Status, Colors, Left_Text, Hints, Right_Text);
+               SL.Draw (C, Status_Area, Colors, Left_Text, Hints, Right_Text);
             end if;
          end;
       end if;
 
       --  The function-key bar (UI-051): toolkit buttons sized to their
-      --  captions, wrapping when narrow, showing the held layer's keys.
-      if Key_Bar_Shown then
-         Bars.Draw (C, Map, Tips, Key_Bar, Bar_Map, Key_Area, Colors, UI.pointer, Revealed_Now, Now_Ms);
+      --  captions, wrapping cleanly inside KEY_BAR_BLOCK_ID.
+      if Key_Bar_Shown and then Key_H > 0 then
+         declare
+            Key_Area : constant Rect := B.Bounds (Main_Layout, KEY_BAR_BLOCK_ID);
+         begin
+            if not Is_Empty (Key_Area) and then Key_Area.h >= Key_Bar_Height (Key_Area.w) then
+               Bars.Draw (C, Map, Tips, Key_Bar, Bar_Map, Key_Area, Colors, UI.pointer, Revealed_Now, Now_Ms);
+            end if;
+         end;
       end if;
+
       if State.Overlay then
          Draw_Overlay (State, C, Bounds);
       end if;
+
+      --  Modals clear Map before rendering so background controls never overlap
+      --  open modals in CuBit.UI.Test_Audit.Audit_Layout.
       if Prompt /= No_Prompt then
          Draw_Dialog (State, C, Bounds, UI, Map);
       else
          Dialog_Area := (others => 0);
       end if;
-      CuBit.UI.Popup_Menus.Draw (C, Map, Popup, Menu, Colors, POPUP_BASE);
-      if not CuBit.UI.Popup_Menus.Is_Open (Popup) then
-         Tooltips.Draw (C, Tip, Tips, Bounds, Colors);
+
+      if MD.Is_Open (Help_Dialog) then
+         Controls.Clear (Map);
+         MD.Draw (C, Help_Dialog, Bounds, Colors, UI.pointer.x, UI.pointer.y);
+      else
+         CuBit.UI.Popup_Menus.Draw (C, Map, Popup, Menu, Colors, POPUP_BASE);
+         if not CuBit.UI.Popup_Menus.Is_Open (Popup) and then Prompt = No_Prompt then
+            Tooltips.Draw (C, Tip, Tips, Bounds, Colors);
+         end if;
       end if;
+
       --  Held modifiers' reveal labels, over everything.
       Shown_Reveal := Revealed_Now;
-      if Prompt = No_Prompt and then not CuBit.UI.Popup_Menus.Is_Open (Popup) then
-         Bars.Draw_Reveal (C, Tool_Bar, Panes_Map, Colors, Shown_Reveal, Bounds);
-         Reveal_Damage := Bars.Reveal_Area (Tool_Bar, Panes_Map, Shown_Reveal, Bounds);
+      if not Modal_Active and then not CuBit.UI.Popup_Menus.Is_Open (Popup) then
+         Draw_Toolbar_Reveal (State, C, Colors, Bounds, Reveal_Damage);
       else
          Reveal_Damage := (others => 0);
       end if;
-      end;
       State.Frames := State.Frames + 1;
       CuBit.UI.State.Finish_Frame (UI);
    end Render;
@@ -4756,6 +5485,39 @@ package body Files_View is
    function Drawer_Row (State : View_State; Row : Positive) return String is
      (if Row > Shortcuts.Count then ""
       else Shortcuts.Rows (Row).Caption (1 .. Shortcuts.Rows (Row).Length));
+   function Drawer_Row_Area (State : View_State; Row : Positive) return Rect is
+      pragma Unreferenced (State);
+   begin
+      if not Drawer.Open or else Row > Shortcuts.Count or else Is_Empty (Drawer_Area) then
+         return (others => 0);
+      end if;
+      return CuBit.UI.Drawers.Row_Area (Shortcuts, Drawer_Area, Row);
+   end Drawer_Row_Area;
+   function Active_Layout (State : View_State) return Layout_Tree_Access is
+      pragma Unreferenced (State);
+   begin
+      return (if Prompt /= No_Prompt then Modal_Layout'Access else Main_Layout'Access);
+   end Active_Layout;
+   function All_Icons_Loaded (State : View_State) return Boolean is
+      pragma Unreferenced (State);
+   begin
+      return Icons_Ready and then Icons_All_OK;
+   end All_Icons_Loaded;
+   function Help_Dialog_Open (State : View_State) return Boolean is
+      pragma Unreferenced (State);
+   begin
+      return MD.Is_Open (Help_Dialog);
+   end Help_Dialog_Open;
+   procedure Open_Tools_Help (State : in out View_State) is
+   begin
+      Activate_Help_ID := HELP_TOOLS_ID;
+      Dirty_All (State);
+   end Open_Tools_Help;
+   procedure Open_Places_Help (State : in out View_State) is
+   begin
+      Activate_Help_ID := HELP_PLACES_ID;
+      Dirty_All (State);
+   end Open_Places_Help;
    function Pane_Count (State : View_State) return Side is (State.Count);
    function Pane_Shown (State : View_State; Pane : Side) return Boolean is
      (Pane <= State.Count and then State.Shown (Pane));

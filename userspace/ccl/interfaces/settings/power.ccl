@@ -7,4 +7,5 @@
   (Setting "power.protection.low-percent" Shape.Key Value.Text Class.Application_State "")
   (Setting "power.protection.auto-efficiency" Shape.Key Value.Text Class.Application_State "")
   (Setting "power.protection.efficiency-percent" Shape.Key Value.Text Class.Application_State "")
-  (Setting "power.protection.restore-percent" Shape.Key Value.Text Class.Application_State "")])
+  (Setting "power.protection.restore-percent" Shape.Key Value.Text Class.Application_State "")
+  (Setting "power.display." Shape.Family Value.Text Class.Application_State "")])

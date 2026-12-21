@@ -9,6 +9,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.UI.Controls;
+with CuBit.UI.Icons;
 
 package CuBit.UI.Power_Topology is
 
@@ -34,6 +35,9 @@ package CuBit.UI.Power_Topology is
       Internal_Battery,
       External_Battery,
       Host);
+
+   type Icon_Object_Access is access all CuBit.UI.Icons.Icon_Object;
+   type Node_Icon_Lookup is access function (Kind : Node_Kind) return Icon_Object_Access;
 
    type Flow_State is
      (Online,
@@ -111,7 +115,8 @@ package CuBit.UI.Power_Topology is
       Selected : Natural;
       Hovered  : Natural;
       Focused  : Boolean;
-      Rects    : out Node_Rects);
+      Rects    : out Node_Rects;
+      Icons    : Node_Icon_Lookup := null);
 
    procedure Register_Controls
      (Controls : in out CuBit.UI.Controls.Control_Map;

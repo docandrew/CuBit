@@ -1,7 +1,11 @@
 with Interfaces;
 with CuBit.File_Selection;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
+with CuBit.UI.Boxes;
+with CuBit.UI.Controls;
 with CuBit.UI.Menus;
+with CuBit.UI.Test_Audit;
 with Text_Limits; use Text_Limits;
 with Text_Commands;
 with Text_Documents;
@@ -146,6 +150,14 @@ package Text_Shells is
    function Saving (S : Shell) return Boolean;
    --  Rows the editors repainted in the last frame.
    function Rows_Painted (S : Shell) return Natural;
+   --  Contextual help dialog state, icon cache verification, and HIG layout audit hooks.
+   function Help_Dialog_Open (S : Shell) return Boolean;
+   function All_Icons_Loaded (S : Shell) return Boolean;
+   function Layout_Bounds (S : Shell; Id : CuBit.UI.Boxes.Widget_Id) return CuBit.UI.Rect;
+   procedure Attach_Accessibility (S : in out Shell; Sink : CuBit.UI.Controls.Accessibility_Sink);
+   function Audit_Layout
+     (S : Shell; A11y : CuBit.UI.Accessibility.Snapshot)
+      return CuBit.UI.Test_Audit.Layout_Audit_Result;
 private
    type Shell_State;
    type Shell_State_Access is access Shell_State;

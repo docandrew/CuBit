@@ -73,7 +73,7 @@ procedure Main is
    Win      : CuBit.UI.App.Window;
    UI_St    : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
-   View     : V.View_State;
+   View     : aliased V.View_State;
 
    Reminders_Outlet  : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
    Events_Outlet     : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
@@ -550,7 +550,22 @@ procedure Main is
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
          X := CuBit.UI.Input.Pointer_X (Event);
          Y := CuBit.UI.Input.Pointer_Y (Event);
-         V.Handle_Pointer (View, Controls, UI_St, CuBit.UI.Controls.Pointer_Move, X, Y, Consumed, Changed, Act);
+         declare
+            Tip_Dmg     : CuBit.UI.Rect;
+            Tip_Changed : Boolean := False;
+         begin
+            V.Pointer_Moved (View, Controls, X, Y, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+            Tip_Changed := not CuBit.UI.Is_Empty (Tip_Dmg);
+            V.Handle_Pointer
+              (View, Controls, UI_St, CuBit.UI.Controls.Pointer_Move, X, Y, Consumed, Changed, Act);
+            if Tip_Changed then
+               Changed := True;
+            end if;
+         end;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
+         X := CuBit.UI.Input.Pointer_X (Event);
+         Y := CuBit.UI.Input.Pointer_Y (Event);
+         V.Handle_Wheel (View, X, Y, -CuBit.UI.App.Pointer_Wheel_Delta (Event), Changed);
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_DOWN then
          X := CuBit.UI.Input.Pointer_X (Event);
          Y := CuBit.UI.Input.Pointer_Y (Event);
@@ -590,15 +605,21 @@ procedure Main is
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
-      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Now     : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Tip_Due : constant Unsigned_64 := V.Next_Tooltip_Deadline (View);
+      Base    : Unsigned_64;
    begin
       if Pending_Action /= V.Action_None then
          return 1;
       elsif not Initial_Sync_Done then
-         return Now + 200;
+         Base := Now + 200;
       else
-         return (if Last_Sync_Ms = 0 then Now + 3000 else Last_Sync_Ms + 5000);
+         Base := (if Last_Sync_Ms = 0 then Now + 3000 else Last_Sync_Ms + 5000);
       end if;
+      if Tip_Due > 0 and then Tip_Due < Base then
+         return Tip_Due;
+      end if;
+      return Base;
    end Next_Deadline;
 
    procedure On_Deadline
@@ -608,7 +629,12 @@ procedure Main is
    is
       Now     : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
       Sys_Chg : Boolean := False;
+      Tip_Dmg : CuBit.UI.Rect;
    begin
+      V.Tick_Tooltip (View, Now, Tip_Dmg);
+      if not CuBit.UI.Is_Empty (Tip_Dmg) then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      end if;
       if Pending_Action = V.Action_Close then
          Pending_Action := V.Action_None;
          Running := False;

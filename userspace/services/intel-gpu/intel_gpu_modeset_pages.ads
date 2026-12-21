@@ -20,7 +20,7 @@ package Intel_GPU_Modeset_Pages with SPARK_Mode, Pure is
    Page_Bytes : constant := 4_096;
    type Page is (GMBUS, Transcoder_A, Transcoder_B, Transcoder_C, Transcoder_D, PLL_Configuration,
                  South_Hotplug, HIP_Index, Dekel_TC1, Dekel_TC2, Dekel_TC3, Dekel_TC4,
-                 FIA1, FIA2);
+                 FIA1, FIA2, South_Panel, South_Backlight);
    subtype Transcoder_Page is Page range Transcoder_A .. Transcoder_D;
    subtype Dekel_Page is Page range Dekel_TC1 .. Dekel_TC4;
    GMBUS_Offset : constant := 16#C_5000#;
@@ -30,6 +30,8 @@ package Intel_GPU_Modeset_Pages with SPARK_Mode, Pure is
    Dekel_TC1_Offset : constant := 16#16_8000#;
    FIA1_Offset : constant := 16#16_3000#;
    FIA2_Offset : constant := 16#16_E000#;
+   South_Panel_Offset : constant := 16#C_7000#;
+   South_Backlight_Offset : constant := 16#C_8000#;
    function Offset (Item : Page) return Unsigned_64 is
      (case Item is
         when GMBUS => GMBUS_Offset,
@@ -41,7 +43,9 @@ package Intel_GPU_Modeset_Pages with SPARK_Mode, Pure is
         when Dekel_TC1 .. Dekel_TC4 =>
           Dekel_TC1_Offset + 16#1000# * Unsigned_64 (Page'Pos (Item) - Page'Pos (Dekel_TC1)),
         when FIA1 => FIA1_Offset,
-        when FIA2 => FIA2_Offset)
+        when FIA2 => FIA2_Offset,
+        when South_Panel => South_Panel_Offset,
+        when South_Backlight => South_Backlight_Offset)
      with Post => Offset'Result mod Page_Bytes = 0 and Offset'Result < 16#20_0000#;
    function Address (Item : Page) return Unsigned_64 is
      (Virtual_Base + Page_Bytes * Unsigned_64 (Page'Pos (Item)));

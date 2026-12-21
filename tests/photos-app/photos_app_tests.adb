@@ -5,8 +5,9 @@
 --
 --  @summary
 --  Hosted unit, neighbor prefetch, tag/EXIF search, real JPEG/PNG ingest,
---  lossless rotation & PNG export, CCL RPC, render latency benchmark, and
---  real CuBit.UI Alloy PNG screenshot generator for photos.app (APP-010.7).
+--  lossless rotation & PNG export, CCL RPC, HIG Layout_Healthy audit across
+--  default/narrow + Light/Dark themes, render latency benchmark, and real
+--  CuBit.UI Alloy PNG screenshot generator for photos.app (APP-010.7).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Real_Time;
@@ -16,8 +17,12 @@ with Interfaces; use Interfaces;
 with CuBit.Image;
 with CuBit.Keys;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
+with CuBit.UI.Icons;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
 with Photos_CCL;
 with Photos_Model;
 with Photos_Stock_Assets;
@@ -55,33 +60,37 @@ procedure Photos_App_Tests is
       end if;
    end Check;
 
-   function Make_Canvas return UI.Canvas is
+   function Make_Canvas (RW : Positive := W; RH : Positive := H) return UI.Canvas is
      ((addr        => FB.all (0)'Address,
-       width       => W,
-       height      => H,
+       width       => RW,
+       height      => RH,
        pitch       => W * 4,
        clipEnabled => False,
-       clip        => (0, 0, W, H),
+       clip        => (0, 0, RW, RH),
        others      => <>));
 
-   procedure Save_PPM (Path : String) is
+   procedure Save_PPM_Sized (Path : String; Out_W, Out_H : Positive) is
       package SIO renames Ada.Streams.Stream_IO;
       F      : SIO.File_Type;
       S      : SIO.Stream_Access;
+      W_Img  : constant String := Positive'Image (Out_W);
+      H_Img  : constant String := Positive'Image (Out_H);
       Header : constant String :=
-        "P6" & ASCII.LF & "1180 720" & ASCII.LF & "255" & ASCII.LF;
-      Row    : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (W * 3));
+        "P6" & ASCII.LF
+        & W_Img (W_Img'First + 1 .. W_Img'Last) & " "
+        & H_Img (H_Img'First + 1 .. H_Img'Last) & ASCII.LF & "255" & ASCII.LF;
+      Row    : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (Out_W * 3));
    begin
       SIO.Create (F, SIO.Out_File, Path);
       S := SIO.Stream (F);
       for Ch of Header loop
          Ada.Streams.Stream_Element'Write (S, Ada.Streams.Stream_Element (Character'Pos (Ch)));
       end loop;
-      for Y in 0 .. H - 1 loop
+      for Y in 0 .. Out_H - 1 loop
          declare
             O : Ada.Streams.Stream_Element_Offset := 1;
          begin
-            for X in 0 .. W - 1 loop
+            for X in 0 .. Out_W - 1 loop
                declare
                   P : constant Unsigned_32 := FB (Y * W + X);
                begin
@@ -95,20 +104,59 @@ procedure Photos_App_Tests is
          end;
       end loop;
       SIO.Close (F);
+   end Save_PPM_Sized;
+
+   procedure Save_PPM (Path : String) is
+   begin
+      Save_PPM_Sized (Path, W, H);
    end Save_PPM;
 
-   procedure Render_Once (V : in out PV.View_State; Act : out PV.Host_Action) is
+   procedure Render_Once
+     (V      : aliased in out PV.View_State;
+      Act    : out PV.Host_Action;
+      Colors : UI.Theme := UI.Current_Theme)
+   is
       C      : constant UI.Canvas := Make_Canvas;
       UI_St  : UI.State.UI_State;
       Map    : UI.Controls.Control_Map;
       Full   : constant UI.Rect := (0, 0, W, H);
-      Colors : constant UI.Theme := UI.Current_Theme;
    begin
       UI.State.Begin_Frame (UI_St);
       UI.Controls.Clear (Map);
       PV.Render (V, C, UI_St, Map, Full, Full, Colors, Act);
       UI.State.Finish_Frame (UI_St);
    end Render_Once;
+
+   procedure Audit_View
+     (V      : aliased in out PV.View_State;
+      RW, RH : Positive;
+      Colors : UI.Theme;
+      Tag    : String)
+   is
+      C      : constant UI.Canvas := Make_Canvas (RW, RH);
+      UI_St  : UI.State.UI_State;
+      Map    : UI.Controls.Control_Map;
+      A11y   : aliased UI.Accessibility.Snapshot;
+      Full   : constant UI.Rect := (0, 0, RW, RH);
+      Act    : PV.Host_Action;
+      Res    : UI.Test_Audit.Layout_Audit_Result;
+      pragma Warnings (Off, Act);
+   begin
+      UI.Accessibility.Reset (A11y);
+      Map.a11y := A11y'Unchecked_Access;
+      UI.Reset_Truncation_Audit (Enable => True);
+      UI.State.Begin_Frame (UI_St);
+      UI.Controls.Clear (Map);
+      PV.Render (V, C, UI_St, Map, Full, Full, Colors, Act);
+      UI.State.Finish_Frame (UI_St);
+      Res := UI.Test_Audit.Audit_Layout (V.Layout, Map, A11y);
+      Map.a11y := null;
+      Ada.Text_IO.Put_Line
+        ("  [AUDIT] Photos " & Tag & ": " & UI.Test_Audit.Layout_Audit_Summary (Res));
+      UI.Reset_Truncation_Audit (Enable => False);
+      Check ("Layout_Healthy " & Tag & " (" & UI.Test_Audit.Layout_Audit_Summary (Res) & ")",
+             UI.Test_Audit.Healthy (Res));
+   end Audit_View;
 
    function Contains (Haystack, Needle : String) return Boolean is
    begin
@@ -127,7 +175,7 @@ procedure Photos_App_Tests is
    PNG_Out : constant PNG_Buf_Access := new Img.Byte_Array (1 .. 2_097_152);
 
    M   : PM.Model_State;
-   V   : PV.View_State;
+   V   : aliased PV.View_State;
    Act : PV.Host_Action;
    Res : PC.RPC_Result;
    Len : Natural := 0;
@@ -135,7 +183,7 @@ procedure Photos_App_Tests is
 begin
    Ada.Text_IO.Put_Line ("=== Photos & Media Folder Viewer (photos.app, APP-010.7) Hosted Tests ===");
 
-   --  1. Folder init & neighbor prefetch cache (sorted Newest EXIF date first!)
+   --  1. Folder init & neighbor prefetch cache (sorted Newest EXIF first!)
    PM.Initialize (M, Seed_Demo => True);
    Check ("Demo folder loaded & sorted Newest EXIF first (Winter_Cabin_Snow.jpg = 2026-12-03)",
           M.Total_Count = 8 and then M.Visible_Count = 8 and then M.Selected_Pos = 1
@@ -240,12 +288,40 @@ begin
              OLen > 0 and then Contains (OBuf (1 .. OLen), "PHOTO|"));
    end;
 
-   --  6. Real CuBit.UI Alloy Rendering + 3 Screenshots + Render Latency Benchmark
+   --  6. Cached CuBit Isometric Icons + HIG Layout_Healthy Audits + Screenshots
    PV.Initialize (V, Seed_Demo => True);
-   Render_Once (V, Act);
+   declare
+      All_Icons : Boolean := UI.Icons.Is_Loaded (V.Empty_Icon);
+   begin
+      for K in PV.Small_Icon_Kind loop
+         if not UI.Icons.Is_Loaded (V.Small_Icons (K)) then
+            All_Icons := False;
+         end if;
+      end loop;
+      for K in PV.Hero_Icon_Kind loop
+         if not UI.Icons.Is_Loaded (V.Hero_Icons (K)) then
+            All_Icons := False;
+         end if;
+      end loop;
+      Check ("All cached CuBit Isometric icons decoded from CuBit.UI.Symbols", All_Icons);
+   end;
+
+   --  Default 1180x720 Light & Dark
+   Audit_View (V, W, H, UI.CuBit_Alloy, "default 1180x720 Light");
    Save_PPM ("build/photos-viewer.ppm");
 
-   --  Toggle Grid preview via 'G' key
+   Audit_View (V, W, H, UI.CuBit_Alloy_Dark, "default 1180x720 Dark");
+   Save_PPM ("build/photos-dark.ppm");
+
+   --  Narrow 720x540 Light & Dark
+   V.Split_Sized := False;
+   Audit_View (V, 720, 540, UI.CuBit_Alloy, "narrow 720x540 Light");
+   Save_PPM_Sized ("build/photos-narrow.ppm", 720, 540);
+
+   Audit_View (V, 720, 540, UI.CuBit_Alloy_Dark, "narrow 720x540 Dark");
+
+   --  Reset split for default-size Grid, Search, Empty, and Help Modal audits
+   V.Split_Sized := False;
    declare
       Handled : Boolean := False;
       KAct    : PV.Host_Action := PV.Action_None;
@@ -253,7 +329,7 @@ begin
       PV.Handle_Key (V, CuBit.Keys.G, CuBit.Keys.No_Modifiers, Handled, KAct);
       Check ("Keyboard 'G' toggles Grid preview mode", Handled and then V.Model.Mode = PM.Mode_Grid);
    end;
-   Render_Once (V, Act);
+   Audit_View (V, W, H, UI.CuBit_Alloy, "grid 1180x720 Light");
    Save_PPM ("build/photos-grid.ppm");
 
    --  Live EXIF date search filter ("2026-10") in Grid view -> instant 4-item October grid!
@@ -264,9 +340,30 @@ begin
       pragma Unreferenced (Acc);
    end;
    PM.Set_Search (V.Model, "2026-10");
-   PV.Set_Status (V, "EXIF date '2026-10'  |  4 of 8 items (Newest first)");
-   Render_Once (V, Act);
+   Audit_View (V, W, H, UI.CuBit_Alloy, "search 1180x720 Light");
    Save_PPM ("build/photos-search.ppm");
+
+   --  Empty search state audit (48px photos icon calm empty state)
+   declare
+      Acc : Boolean := False;
+   begin
+      PV.Search_Edits.Initialize (V.Search_Edit, "no-such-photo", Acc);
+      pragma Unreferenced (Acc);
+   end;
+   PM.Set_Search (V.Model, "no-such-photo");
+   V.Model.Mode := PM.Mode_Photo;
+   Audit_View (V, W, H, UI.CuBit_Alloy, "empty 1180x720 Light");
+   Save_PPM ("build/photos-empty.ppm");
+
+   --  Contextual Help Dialog open audit (verifies zero background overlaps!)
+   PV.Initialize (V, Seed_Demo => True);
+   V.Activate_Help_ID := 23;
+   Render_Once (V, Act, UI.CuBit_Alloy);
+   Check ("Contextual Help modal opened via Activate_Help_ID",
+          UI.Message_Dialogs.Is_Open (V.Help_Dialog));
+   Audit_View (V, W, H, UI.CuBit_Alloy, "help-modal 1180x720 Light");
+   Save_PPM ("build/photos-help.ppm");
+   UI.Message_Dialogs.Close (V.Help_Dialog);
 
    --  6b. Stock Baseline JPEG decoding integrity (all 8 full + 8 thumb JPEGs)
    declare

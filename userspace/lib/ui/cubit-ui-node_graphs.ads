@@ -24,6 +24,7 @@
 --  immediate-mode rendering on CuBit software and GPU canvases.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.UI.Icons;
 
 package CuBit.UI.Node_Graphs is
 
@@ -216,7 +217,8 @@ package CuBit.UI.Node_Graphs is
       Hovered         : Boolean := False;
       Right_Reserve   : Natural := 0;
       Metrics         : out Node_Metrics;
-      Accent_Override : Color := 0);
+      Accent_Override : Color := 0;
+      Custom_Icon     : access CuBit.UI.Icons.Icon_Object := null);
 
    ---------------------------------------------------------------------------
    --  Layered topological DAG Auto_Layout (variable node sizes)

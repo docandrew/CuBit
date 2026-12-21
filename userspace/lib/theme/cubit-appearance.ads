@@ -5,9 +5,20 @@
 --  (desktop.appearance.v2, CCL.Interfaces.Desktop_Appearance).
 package CuBit.Appearance with SPARK_Mode, Pure is
    type Color_Scheme is (Alloy_Light, Alloy_Dark);
-   type Backdrop_Kind is (Image, Solid);
+   type Backdrop_Kind is (Image, Solid, Custom_Solid, Gradient);
    type Solid_Color is (Slate, Ocean);
    type Placement is (Fill, Fit, Center);
+   type Gradient_Direction is (Vertical, Horizontal, Diagonal);
+
+   subtype Color_Channel is Natural range 0 .. 255;
+   type RGB_Color is record
+      Red   : Color_Channel := 16#20#;
+      Green : Color_Channel := 16#40#;
+      Blue  : Color_Channel := 16#58#;
+   end record;
+
+   Default_Primary_Color   : constant RGB_Color := (Red => 16#20#, Green => 16#40#, Blue => 16#58#);
+   Default_Secondary_Color : constant RGB_Color := (Red => 16#0F#, Green => 16#1C#, Blue => 16#2E#);
 
    --  A wallpaper's catalog name (CCL.Interfaces.Wallpapers.MAXIMUM_NAME):
    --  an identifier, so a named ceiling rather than content-sized.
@@ -40,9 +51,13 @@ package CuBit.Appearance with SPARK_Mode, Pure is
       --  Kind = Image: which wallpaper, and how it is placed.
       Image : Image_Name := Default_Image;
       Position : Placement := Fill;
-      --  Kind = Solid: which colour. Kept while an image is shown, so
+      --  Kind = Solid: built-in preset colour. Kept while an image is shown, so
       --  switching back and forth in Settings keeps both choices.
       Color : Solid_Color := Slate;
+      --  Kind = Custom_Solid or Gradient: user-picked RGB colors & direction.
+      Custom_Primary   : RGB_Color := Default_Primary_Color;
+      Custom_Secondary : RGB_Color := Default_Secondary_Color;
+      Direction        : Gradient_Direction := Vertical;
    end record;
    Default : constant Preferences := (others => <>);
 end CuBit.Appearance;

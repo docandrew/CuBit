@@ -5,18 +5,22 @@
 --
 --  @summary
 --  Hosted test suite, security verification (zip-slip, zip-bomb, bad CRC),
---  Python interop round-trip, CCL RPC tests, and Alloy UI screenshot renderer
---  for Archive Manager (archives.app, APP-010.8).
+--  Python interop round-trip, CCL RPC tests, HIG Layout_Healthy audits
+--  (Light/Dark, Default/Narrow, Empty, Modal, Busy), and Alloy UI screenshot
+--  renderer for Archive Manager (archives.app, APP-010.8).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Real_Time;
 with Ada.Streams.Stream_IO;
 with Ada.Text_IO; use Ada.Text_IO;
+with Ada.Unchecked_Deallocation;
 with Interfaces; use Interfaces;
 with CuBit.Archive;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
 with Archives_CCL;
 with Archives_Model;
 with Archives_View;
@@ -26,11 +30,14 @@ procedure Archives_Tests is
    package AM renames Archives_Model;
    package AV renames Archives_View;
    package UI renames CuBit.UI;
+   package TA renames CuBit.UI.Test_Audit;
    package SIO renames Ada.Streams.Stream_IO;
    use type CA.Archive_Format, CA.Entry_Safety, CA.Compression_Method;
    use type Ada.Streams.Stream_Element_Offset;
 
    type Pixel_Array is array (Natural range <>) of Unsigned_32;
+   type Pixel_Buf_Ptr is access Pixel_Array;
+   procedure Free_Pixels is new Ada.Unchecked_Deallocation (Pixel_Array, Pixel_Buf_Ptr);
 
    Passed : Natural := 0;
    Failed : Natural := 0;
@@ -115,16 +122,56 @@ procedure Archives_Tests is
       SIO.Close (F);
    end Write_PPM;
 
-   W : constant Positive := 1120;
-   H : constant Positive := 700;
-   type Pixel_Buf_Ptr is access Pixel_Array (0 .. W * H - 1);
-   Pixels : constant Pixel_Buf_Ptr := new Pixel_Array (0 .. W * H - 1);
+   W        : constant Positive := 1120;
+   H        : constant Positive := 700;
+   NARROW_W : constant Positive := 760;
+   NARROW_H : constant Positive := 520;
+   MIN_W    : constant Positive := 720;
+   MIN_H    : constant Positive := 480;
+
+   V        : aliased AV.View_State;
+
+   procedure Audit_And_Capture
+     (Width, Height : Positive;
+      Theme         : UI.Theme;
+      Label         : String;
+      PPM_Path      : String := "")
+   is
+      Buf   : Pixel_Buf_Ptr := new Pixel_Array (0 .. Width * Height - 1);
+      C     : constant UI.Canvas :=
+        (addr => Buf.all'Address, width => Width, height => Height, pitch => Width * 4,
+         clipEnabled => False, clip => (0, 0, Width, Height), others => <>);
+      R     : constant UI.Rect := (0, 0, Width, Height);
+      A_UI  : UI.State.UI_State;
+      A_Map : UI.Controls.Control_Map;
+      Tree  : aliased UI.Accessibility.Snapshot;
+      Act   : AV.Host_Action := AV.Action_None;
+      Aud   : TA.Layout_Audit_Result;
+   begin
+      Buf.all := [others => 16#FF00_0000#];
+      UI.Accessibility.Reset (Tree);
+      UI.Controls.Attach_Accessibility (A_Map, Tree'Unchecked_Access);
+      UI.Reset_Truncation_Audit (Enable => True);
+      UI.State.Begin_Frame (A_UI);
+      AV.Render (V, C, A_UI, A_Map, R, R, Theme, Act);
+      UI.State.Finish_Frame (A_UI);
+      pragma Unreferenced (Act);
+      Aud := TA.Audit_Layout (V.Layout, A_Map, Tree);
+      Check
+        (TA.Healthy (Aud),
+         "Layout_Healthy " & Label & " (" & TA.Layout_Audit_Summary (Aud) & ")");
+      if PPM_Path'Length > 0 then
+         Write_PPM (PPM_Path, Width, Height, Buf.all);
+      end if;
+      Free_Pixels (Buf);
+   end Audit_And_Capture;
+
+   Pixels : Pixel_Buf_Ptr := new Pixel_Array (0 .. W * H - 1);
    Canvas : constant UI.Canvas :=
      (addr => Pixels.all'Address, width => W, height => H, pitch => W * 4,
       clipEnabled => False, clip => (0, 0, W, H), others => <>);
-   Colors : constant UI.Theme := UI.Current_Theme;
+   Colors : constant UI.Theme := UI.CuBit_Alloy;
 
-   V      : AV.View_State;
    UI_St  : UI.State.UI_State;
    Map    : UI.Controls.Control_Map;
    Act    : AV.Host_Action := AV.Action_None;
@@ -139,23 +186,34 @@ begin
    Check (not CA.Is_Path_Safe ("/etc/passwd"), "Is_Path_Safe blocks absolute /path");
    Check (not CA.Is_Path_Safe ("win\backslash.txt"), "Is_Path_Safe blocks backslash separator");
 
-   --  1b. Clean empty Archive Manager control map check
+   --  1b. Clean empty Archive Manager control map, icons & Layout_Healthy checks
    AV.Initialize (V, Seed_Demo => False);
-   UI.Controls.Clear (Map);
-   AV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
-   Check (UI.Controls.Is_Valid (Map), "Empty Archive Manager control map valid (zero ID conflicts)");
+   Check (AV.All_Icons_Loaded (V), "All cached CuBit Isometric CVIF icons loaded");
+   Audit_And_Capture (W, H, UI.CuBit_Alloy,      "Empty Light 1120x700", "build/archives-empty.ppm");
+   Audit_And_Capture (MIN_W, MIN_H, UI.CuBit_Alloy_Dark, "Empty Dark 720x480");
 
    --  2. Demo TAR.GZ archive initialization & blocked traversal verification
    AV.Initialize (V, Seed_Demo => True);
-   UI.Controls.Clear (Map);
-   AV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
-   Check (UI.Controls.Is_Valid (Map), "Populated Archive Manager control map valid");
+   Audit_And_Capture (W, H, UI.CuBit_Alloy,           "Light 1120x700 default", "build/archives-default.ppm");
+   Audit_And_Capture (W, H, UI.CuBit_Alloy_Dark,      "Dark 1120x700 default",  "build/archives-dark.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy,      "Light 760x520 narrow", "build/archives-narrow.ppm");
+   Audit_And_Capture (NARROW_W, NARROW_H, UI.CuBit_Alloy_Dark, "Dark 760x520 narrow");
+   Audit_And_Capture (MIN_W, MIN_H, UI.CuBit_Alloy,      "Light 720x480 minimum");
+   Audit_And_Capture (MIN_W, MIN_H, UI.CuBit_Alloy_Dark, "Dark 720x480 minimum");
+
    Check (V.Model.Index.Format = CA.Fmt_TAR_GZ
           and then V.Model.Index.Entry_Count = 10
           and then V.Model.Index.Blocked_Count = 1,
           "Demo TAR.GZ parsed via real codec (10 entries, 1 ../escape.sh blocked)");
    Check (Contains (AM.Selected_Preview (V.Model), "CuBit.Archive.Verify_All"),
           "Quick Preview extracts live Ada code for selected src/main.adb");
+
+   --  2b. Contextual Help modal opens cleanly and passes Layout_Healthy (zero modal overlap)
+   AV.Open_Safety_Help (V);
+   Audit_And_Capture (W, H, UI.CuBit_Alloy, "Help modal open Light 1120x700", "build/archives-help-modal.ppm");
+   Check (AV.Help_Dialog_Open (V), "Contextual Help modal opened via Context_Help button");
+   --  Dismiss modal by re-initializing demo state for subsequent tests
+   AV.Initialize (V, Seed_Demo => True);
 
    --  Verify Extract_Entry refuses the blocked ../escape.sh entry (entry 10)
    declare
@@ -168,11 +226,6 @@ begin
       Check (not Ok and then St = CA.Blocked_Traversal and then Out_L = 0,
              "Extract_Entry refuses zip-slip ../escape.sh with Blocked_Traversal");
    end;
-
-   --  3. Screenshot 1: Default TAR.GZ view (main.adb preview + ../escape.sh BLOCKED)
-   UI.Controls.Clear (Map);
-   AV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
-   Write_PPM ("build/archives-default.ppm", W, H, Pixels.all);
 
    --  4. Cross-interop: inspect & extract Python-created DEFLATE ZIP and TAR.GZ
    declare
@@ -287,9 +340,7 @@ begin
              "Incremental chunked extraction advances progress non-blockingly");
    end;
    V.Now_Ms := 420;
-   UI.Controls.Clear (Map);
-   AV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
-   Write_PPM ("build/archives-zstd-extracting.ppm", W, H, Pixels.all);
+   Audit_And_Capture (W, H, UI.CuBit_Alloy, "Busy extracting Light 1120x700", "build/archives-zstd-extracting.ppm");
 
    --  8. Render latency benchmark (20 frames)
    declare
@@ -299,7 +350,6 @@ begin
    begin
       T0 := Clock;
       for Frame in 1 .. 20 loop
-         UI.Controls.Clear (Map);
          AV.Render (V, Canvas, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
       end loop;
       T1 := Clock;
@@ -307,6 +357,8 @@ begin
       Put_Line ("  [BENCH] Average 1120x700 Archive Manager render:" & Natural'Image (Avg_Us) & " us");
       Check (Avg_Us < 3000, "Render latency under 3000 us (hosted software)");
    end;
+
+   Free_Pixels (Pixels);
 
    Put_Line ("Result:" & Natural'Image (Passed) & " passed," & Natural'Image (Failed) & " failed.");
    if Failed > 0 then

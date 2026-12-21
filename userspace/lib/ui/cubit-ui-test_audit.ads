@@ -11,6 +11,8 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with System;
+with CuBit.UI.Accessibility;
+with CuBit.UI.Boxes;
 with CuBit.UI.Controls;
 
 package CuBit.UI.Test_Audit is
@@ -41,4 +43,52 @@ package CuBit.UI.Test_Audit is
 
    --  Concatenate up to 4 recorded truncation samples into a short diagnostic string.
    function Truncation_Summary return String;
+
+   --  Structured layout & accessibility quality gate (CuBit HIG):
+   --  verifies zero tree overflows, minimum-size fit, healthy control map,
+   --  zero sibling control overlaps, zero unexpected label truncations, and
+   --  non-empty accessible names on every interactive control.
+   type Layout_Audit_Result is record
+      Tree_Overflowed    : Boolean := False;
+      Tree_Fits          : Boolean := True;
+      Controls_OK        : Boolean := True;
+      Overlap_Count      : Natural := 0;
+      First_Overlap_A    : CuBit.UI.Controls.Control_ID := CuBit.UI.Controls.NO_CONTROL;
+      First_Overlap_B    : CuBit.UI.Controls.Control_ID := CuBit.UI.Controls.NO_CONTROL;
+      Truncation_Total   : Natural := 0;
+      Unnamed_A11y_Count : Natural := 0;
+      First_Unnamed_ID   : CuBit.UI.Controls.Control_ID := CuBit.UI.Controls.NO_CONTROL;
+   end record;
+
+   function Healthy (R : Layout_Audit_Result) return Boolean is
+     (not R.Tree_Overflowed
+      and then R.Tree_Fits
+      and then R.Controls_OK
+      and then R.Overlap_Count = 0
+      and then R.Truncation_Total = 0
+      and then R.Unnamed_A11y_Count = 0);
+
+   function Audit_Controls_And_A11y
+     (Map               : CuBit.UI.Controls.Control_Map;
+      A11y              : CuBit.UI.Accessibility.Snapshot;
+      Check_Truncations : Boolean := True;
+      Allow_Containment : Boolean := True) return Layout_Audit_Result;
+
+   function Audit_Layout
+     (T                 : CuBit.UI.Boxes.Tree;
+      Map               : CuBit.UI.Controls.Control_Map;
+      A11y              : CuBit.UI.Accessibility.Snapshot;
+      Check_Truncations : Boolean := True;
+      Allow_Containment : Boolean := True) return Layout_Audit_Result;
+
+   function Layout_Healthy
+     (T                 : CuBit.UI.Boxes.Tree;
+      Map               : CuBit.UI.Controls.Control_Map;
+      A11y              : CuBit.UI.Accessibility.Snapshot;
+      Check_Truncations : Boolean := True;
+      Allow_Containment : Boolean := True) return Boolean is
+     (Healthy (Audit_Layout (T, Map, A11y, Check_Truncations, Allow_Containment)));
+
+   --  Concise human-readable summary of any audit failures ("ok" when Healthy).
+   function Layout_Audit_Summary (R : Layout_Audit_Result) return String;
 end CuBit.UI.Test_Audit;

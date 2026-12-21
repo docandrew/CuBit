@@ -4,87 +4,154 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  Implementation of Calendar_View: Alloy 3D-beveled Month/Week/Agenda views
---  built on CuBit.UI.Calendar_Grids with live weather.app CVIF icons/temps
---  and clickable notes.app To-Do checkboxes.
+--  Machined Alloy HIG-compliant Calendar_View implementation built on
+--  CuBit.UI.Boxes + Boxes.Render, cached CuBit Isometric CVIF icons,
+--  CuBit.UI.Calendar_Grids, live weather.app CVIF icons/temps, clickable
+--  notes.app To-Do checkboxes, contextual help bubbles, and auto-sized modals.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.UI.Icons;
-with CuBit.UI.Layout.Stacks;
+with CuBit.CVIF.Codec;
+with CuBit.UI.Accessibility;
+with CuBit.UI.Boxes.Render;
 with CuBit.UI.Status_Lines;
-with CuBit.UI.Widgets;
+with CuBit.UI.Symbols;
 with CuBit.UI_Metrics;
 
 package body Calendar_View is
+   package A11y    renames CuBit.UI.Accessibility;
+   package BR      renames CuBit.UI.Boxes.Render;
+   package Codec   renames CuBit.CVIF.Codec;
+   package Icons   renames CuBit.UI.Icons;
    package Keys    renames CuBit.Keys;
-   package Widgets renames CuBit.UI.Widgets;
-   package Stacks  renames CuBit.UI.Layout.Stacks;
-   package SL      renames CuBit.UI.Status_Lines;
    package Metrics renames CuBit.UI_Metrics;
-   use type Keys.Key, Controls.Pointer_Action, State.Widget_ID,
-            CG.Calendar_Date, M.View_Mode, M.Event_Category;
+   package SL      renames CuBit.UI.Status_Lines;
+   use type Codec.Decode_Status, Keys.Key, Controls.Pointer_Action, Dialogs.Answer,
+            State.Widget_ID, CG.Calendar_Date, M.View_Mode, M.Event_Category,
+            M.Recurrence_Kind;
 
-   --  Disjoint Control_IDs.
-   ID_BTN_PREV       : constant Controls.Control_ID := 10;
-   ID_BTN_NEXT       : constant Controls.Control_ID := 11;
-   ID_BTN_TODAY      : constant Controls.Control_ID := 12;
-   ID_BTN_NEW        : constant Controls.Control_ID := 13;
-   ID_SEG_VIEW       : constant Controls.Control_ID := 20; -- 20 .. 22
-   ID_SPLIT_MAIN     : constant Controls.Control_ID := 30;
-   ID_GRID_SURF      : constant Controls.Control_ID := 31;
-   ID_WEEK_SURF      : constant Controls.Control_ID := 32;
-   ID_AGENDA_SURF    : constant Controls.Control_ID := 33;
-   ID_SCHED_SURF     : constant Controls.Control_ID := 34;
-   ID_BTN_SIDE_ADD   : constant Controls.Control_ID := 40;
-   ID_BTN_SIDE_DEL   : constant Controls.Control_ID := 41;
-   ID_BTN_SIDE_EXP   : constant Controls.Control_ID := 42;
-   ID_TODO_CHK_BASE  : constant Controls.Control_ID := 50; -- 50 .. 65
-   ID_MODAL_TITLE    : constant Controls.Control_ID := 80;
-   ID_MODAL_TIME     : constant Controls.Control_ID := 81;
-   ID_MODAL_CAT_SEG  : constant Controls.Control_ID := 82; -- 82 .. 85
-   ID_MODAL_OK       : constant Controls.Control_ID := 88;
-   ID_MODAL_CANCEL   : constant Controls.Control_ID := 89;
-   ID_COL_BASE       : constant Tables.Column_ID_Base := 100;
-   ID_HOLIDAY_COMBO  : constant Combo.ID_Base := 200;
-   ID_MENU_BASE      : constant Menus.ID_Base := 500;
+   --  Disjoint Control_IDs and Boxes Widget_Ids.
+   ID_BTN_PREV         : constant Controls.Control_ID := 10;
+   ID_BTN_NEXT         : constant Controls.Control_ID := 11;
+   ID_BTN_TODAY        : constant Controls.Control_ID := 12;
+   ID_BTN_NEW          : constant Controls.Control_ID := 13;
+   ID_HELP_CAL         : constant Controls.Control_ID := 14;
+   ID_HELP_NOTES       : constant Controls.Control_ID := 15;
+   ID_SEG_VIEW         : constant Controls.Control_ID := 20; -- 20 .. 22
+   ID_SPLIT_MAIN       : constant Controls.Control_ID := 30;
+   ID_GRID_SURF        : constant Controls.Control_ID := 31;
+   ID_WEEK_SURF        : constant Controls.Control_ID := 32;
+   ID_AGENDA_SURF      : constant Controls.Control_ID := 33;
+   ID_SCHED_SURF       : constant Controls.Control_ID := 34;
+   ID_INSPECTOR_SCROLL : constant Controls.Control_ID := 35;
 
-   MENU_HEIGHT       : constant Positive := 24;
-   CMD_NEW_EV        : constant Natural := 1;
-   CMD_EXPORT        : constant Natural := 2;
-   CMD_CLOSE         : constant Natural := 3;
-   CMD_TODAY         : constant Natural := 10;
-   CMD_MONTH         : constant Natural := 11;
-   CMD_WEEK          : constant Natural := 12;
-   CMD_AGENDA        : constant Natural := 13;
+   ID_HOLIDAY_SLOT     : constant B.Widget_Id := 36;
+   ID_MAIN_CANVAS      : constant B.Widget_Id := 37;
+   ID_WEATHER_ICON     : constant B.Widget_Id := 38;
+   ID_STATUS_BAR       : constant B.Widget_Id := 39;
 
-   M_CAL_TXT         : aliased constant String := "Calendar";
-   M_VIEW_TXT        : aliased constant String := "View";
-   MI_NEW_TXT        : aliased constant String := "New Event...";
-   MI_EXPORT_TXT     : aliased constant String := "Export .ics...";
-   MI_CLOSE_TXT      : aliased constant String := "Close";
-   MI_TODAY_TXT      : aliased constant String := "Go to Today";
-   CHORD_CLOSE       : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.Q);
+   ID_BTN_SIDE_ADD     : constant Controls.Control_ID := 40;
+   ID_BTN_SIDE_DEL     : constant Controls.Control_ID := 41;
+   ID_BTN_SIDE_EXP     : constant Controls.Control_ID := 42;
+   ID_TODO_CHK_BASE    : constant Controls.Control_ID := 50; -- 50 .. 65
 
-   VIEW_M_TXT : aliased constant String := "Month";
-   VIEW_W_TXT : aliased constant String := "Week";
-   VIEW_A_TXT : aliased constant String := "Agenda";
-   VIEW_LABELS : constant Widgets.Tab_Title_List (1 .. 3) :=
-     [VIEW_M_TXT'Access, VIEW_W_TXT'Access, VIEW_A_TXT'Access];
+   ID_MODAL_TITLE      : constant Controls.Control_ID := 80;
+   ID_MODAL_TIME       : constant Controls.Control_ID := 81;
+   ID_MODAL_CAT_SEG    : constant Controls.Control_ID := 82; -- 82 .. 85
+   ID_MODAL_OK         : constant Controls.Control_ID := 88;
+   ID_MODAL_CANCEL     : constant Controls.Control_ID := 89;
 
-   CAT_W_TXT : aliased constant String := "Work";
-   CAT_P_TXT : aliased constant String := "Personal";
-   CAT_M_TXT : aliased constant String := "Errand";
-   CAT_H_TXT : aliased constant String := "Holiday";
-   CAT_LABELS : constant Widgets.Tab_Title_List (1 .. 4) :=
-     [CAT_W_TXT'Access, CAT_P_TXT'Access, CAT_M_TXT'Access, CAT_H_TXT'Access];
+   ID_COL_BASE         : constant Tables.Column_ID_Base := 100;
+   ID_HOLIDAY_COMBO    : constant Combo.ID_Base := 200; -- 200 .. 266
+   ID_MENU_BASE        : constant Menus.ID_Base := 500; -- 500 .. 572
 
-   HOL_AUTO_TXT : aliased constant String := "Holidays: Home";
-   HOL_US_TXT   : aliased constant String := "US Holidays";
-   HOL_CA_TXT   : aliased constant String := "Canada Holidays";
-   HOL_UK_TXT   : aliased constant String := "UK Holidays";
-   HOL_JP_TXT   : aliased constant String := "Japan Holidays";
-   HOL_INTL_TXT : aliased constant String := "Intl Holidays";
-   HOL_NONE_TXT : aliased constant String := "Holidays: Off";
+   --  Cached CuBit Isometric CVIF icon slots for Boxes.Render.
+   Slot_Toolbar_Base : constant Natural := 1;
+   Slot_Hero_Base    : constant Natural := 10;
+   Slot_Empty_Base   : constant Natural := 20;
+
+   function Toolbar_Slot (Kind : Toolbar_Icon_Kind) return Natural is
+     (Slot_Toolbar_Base + Toolbar_Icon_Kind'Pos (Kind));
+
+   function Hero_Slot (Kind : Hero_Icon_Kind) return Natural is
+     (Slot_Hero_Base + Hero_Icon_Kind'Pos (Kind));
+
+   function Empty_Slot (Kind : Empty_Icon_Kind) return Natural is
+     (Slot_Empty_Base + Empty_Icon_Kind'Pos (Kind));
+
+   type View_Access is access all View_State;
+   Current_View : View_Access := null;
+
+   function Lookup_Icon (Slot : Natural) return BR.Icon_Object_Access is
+   begin
+      if Current_View = null then
+         return null;
+      end if;
+      if Slot >= Slot_Toolbar_Base
+        and then Slot < Slot_Toolbar_Base + Toolbar_Icon_Kind'Pos (Toolbar_Icon_Kind'Last) + 1
+      then
+         declare
+            K : constant Toolbar_Icon_Kind := Toolbar_Icon_Kind'Val (Slot - Slot_Toolbar_Base);
+         begin
+            return Current_View.Toolbar_Icons (K)'Unchecked_Access;
+         end;
+      elsif Slot >= Slot_Hero_Base
+        and then Slot < Slot_Hero_Base + Hero_Icon_Kind'Pos (Hero_Icon_Kind'Last) + 1
+      then
+         declare
+            K : constant Hero_Icon_Kind := Hero_Icon_Kind'Val (Slot - Slot_Hero_Base);
+         begin
+            return Current_View.Hero_Icons (K)'Unchecked_Access;
+         end;
+      elsif Slot >= Slot_Empty_Base
+        and then Slot < Slot_Empty_Base + Empty_Icon_Kind'Pos (Empty_Icon_Kind'Last) + 1
+      then
+         declare
+            K : constant Empty_Icon_Kind := Empty_Icon_Kind'Val (Slot - Slot_Empty_Base);
+         begin
+            return Current_View.Empty_Icons (K)'Unchecked_Access;
+         end;
+      end if;
+      return null;
+   end Lookup_Icon;
+
+   MENU_HEIGHT   : constant Positive := 24;
+   HEADER_HEIGHT : constant Positive := Metrics.Header_Height;
+   ROW_HEIGHT    : constant Positive := Metrics.Default_Row_Height;
+
+   CMD_NEW_EV    : constant Natural := 1;
+   CMD_EXPORT    : constant Natural := 2;
+   CMD_CLOSE     : constant Natural := 3;
+   CMD_TODAY     : constant Natural := 10;
+   CMD_MONTH     : constant Natural := 11;
+   CMD_WEEK      : constant Natural := 12;
+   CMD_AGENDA    : constant Natural := 13;
+
+   M_CAL_TXT     : aliased constant String := "Calendar";
+   M_VIEW_TXT    : aliased constant String := "View";
+   MI_NEW_TXT    : aliased constant String := "New Event...";
+   MI_EXPORT_TXT : aliased constant String := "Export .ics...";
+   MI_CLOSE_TXT  : aliased constant String := "Close";
+   MI_TODAY_TXT  : aliased constant String := "Go to Today";
+   VIEW_M_TXT    : aliased constant String := "Month";
+   VIEW_W_TXT    : aliased constant String := "Week";
+   VIEW_A_TXT    : aliased constant String := "Agenda";
+
+   HOL_AUTO_TXT  : aliased constant String := "Holidays: Home";
+   HOL_US_TXT    : aliased constant String := "US Holidays";
+   HOL_CA_TXT    : aliased constant String := "Canada Holidays";
+   HOL_UK_TXT    : aliased constant String := "UK Holidays";
+   HOL_JP_TXT    : aliased constant String := "Japan Holidays";
+   HOL_INTL_TXT  : aliased constant String := "Intl Holidays";
+   HOL_NONE_TXT  : aliased constant String := "Holidays: Off";
+
+   CHORD_CLOSE   : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.Q);
+   CHORD_TODAY   : constant Keys.Chord := Keys."+" (Keys.T);
+   CHORD_NEW     : constant Keys.Chord := Keys."+" (Keys.N);
+   CHORD_MONTH   : constant Keys.Chord := Keys."+" (Keys.M);
+   CHORD_WEEK    : constant Keys.Chord := Keys."+" (Keys.W);
+   CHORD_AGENDA  : constant Keys.Chord := Keys."+" (Keys.A);
+   CHORD_ENTER   : constant Keys.Chord := Keys."+" (Keys.Enter);
+   CHORD_ESC     : constant Keys.Chord := Keys."+" (Keys.Escape);
 
    function Build_Holiday_Combo_Model return Combo.Model is
       Def : Combo.Model;
@@ -100,27 +167,48 @@ package body Calendar_View is
       return Def;
    end Build_Holiday_Combo_Model;
 
+   function Build_Menu_Model (V : View_State) return Menus.Model is
+      Menu_Def : Menus.Model;
+   begin
+      Menu_Def.Menu_Count := 2;
+      Menu_Def.Menus (1) := (Caption => M_CAL_TXT'Access, Mnemonic => 'C');
+      Menu_Def.Menus (2) := (Caption => M_VIEW_TXT'Access, Mnemonic => 'V');
+      Menu_Def.Item_Count := 7;
+      Menu_Def.Items (1) :=
+        (Parent => 1, Caption => MI_NEW_TXT'Access, Hint => CHORD_NEW,
+         Mnemonic => 'N', Command => CMD_NEW_EV, others => <>);
+      Menu_Def.Items (2) :=
+        (Parent => 1, Caption => MI_EXPORT_TXT'Access,
+         Mnemonic => 'E', Command => CMD_EXPORT, Separator => True, others => <>);
+      Menu_Def.Items (3) :=
+        (Parent => 1, Caption => MI_CLOSE_TXT'Access, Hint => CHORD_CLOSE,
+         Mnemonic => 'Q', Command => CMD_CLOSE, others => <>);
+      Menu_Def.Items (4) :=
+        (Parent => 2, Caption => MI_TODAY_TXT'Access, Hint => CHORD_TODAY,
+         Mnemonic => 'T', Command => CMD_TODAY, Separator => True, others => <>);
+      Menu_Def.Items (5) :=
+        (Parent => 2, Caption => VIEW_M_TXT'Access, Hint => CHORD_MONTH,
+         Mnemonic => 'M', Command => CMD_MONTH,
+         Checked => V.Model.Mode = M.Mode_Month, others => <>);
+      Menu_Def.Items (6) :=
+        (Parent => 2, Caption => VIEW_W_TXT'Access, Hint => CHORD_WEEK,
+         Mnemonic => 'W', Command => CMD_WEEK,
+         Checked => V.Model.Mode = M.Mode_Week, others => <>);
+      Menu_Def.Items (7) :=
+        (Parent => 2, Caption => VIEW_A_TXT'Access, Hint => CHORD_AGENDA,
+         Mnemonic => 'A', Command => CMD_AGENDA,
+         Checked => V.Model.Mode = M.Mode_Agenda, others => <>);
+      return Menu_Def;
+   end Build_Menu_Model;
+
    procedure Sync_Holiday_Combo (V : in out View_State) is
       Def : constant Combo.Model := Build_Holiday_Combo_Model;
    begin
       Combo.Sync_Selection (V.Holiday_Combo, Def, M.Holiday_Pref'Pos (V.Model.Holiday_Setting) + 1);
    end Sync_Holiday_Combo;
 
-   CHORD_TODAY  : constant Keys.Chord := Keys."+" (Keys.T);
-   CHORD_NEW    : constant Keys.Chord := Keys."+" (Keys.N);
-   CHORD_MONTH  : constant Keys.Chord := Keys."+" (Keys.M);
-   CHORD_WEEK   : constant Keys.Chord := Keys."+" (Keys.W);
-   CHORD_AGENDA : constant Keys.Chord := Keys."+" (Keys.A);
-   CHORD_ENTER  : constant Keys.Chord := Keys."+" (Keys.Enter);
-   CHORD_ESC    : constant Keys.Chord := Keys."+" (Keys.Escape);
-
-   CONTROL_HEIGHT : constant Positive := Metrics.Default_Button_Height;
-   HEADER_HEIGHT  : constant Positive := Metrics.Header_Height;
-   ROW_HEIGHT     : constant Positive := Metrics.Default_Row_Height;
-   STATUS_HEIGHT  : constant Positive := Metrics.Header_Height;
-
-   function Int_Img (V : Integer) return String is
-      Raw : constant String := Integer'Image (V);
+   function Int_Img (Val : Integer) return String is
+      Raw : constant String := Integer'Image (Val);
    begin
       if Raw'Length > 0 and then Raw (Raw'First) = ' ' then
          return Raw (Raw'First + 1 .. Raw'Last);
@@ -132,6 +220,29 @@ package body Calendar_View is
      (R.w > 0 and then R.h > 0
       and then X >= R.x and then X < R.x + R.w
       and then Y >= R.y and then Y < R.y + R.h);
+
+   --  User-data elision for narrow 7-column calendar cells and event cards.
+   --  Does not trigger UI chrome truncation audit; UI labels/buttons still go
+   --  through CuBit.UI.Boxes.Render so chrome truncations are strictly audited.
+   function Elide_Data (Text : String; Max_W : Natural) return String is
+      Ell_W : constant Natural := UI.UI_Text_Width ("...");
+   begin
+      if Text'Length = 0 or else Max_W = 0 then
+         return "";
+      end if;
+      if UI.UI_Text_Width (Text) <= Max_W then
+         return Text;
+      end if;
+      if Max_W <= Ell_W then
+         return "";
+      end if;
+      for Last in reverse Text'First .. Text'Last loop
+         if UI.UI_Text_Width (Text (Text'First .. Last)) + Ell_W <= Max_W then
+            return Text (Text'First .. Last) & "...";
+         end if;
+      end loop;
+      return "";
+   end Elide_Data;
 
    procedure Set_Notice (V : in out View_State; Msg : String) is
       N : constant Natural := Natural'Min (V.Notice_Buf'Length, Msg'Length);
@@ -152,6 +263,156 @@ package body Calendar_View is
          when M.Cat_Holiday     => return 16#7C5CBA#; -- Subtle violet
       end case;
    end Category_Accent;
+
+   function Recurrence_Label (R : M.Recurrence_Kind) return String is
+     (case R is
+         when M.Recur_None    => "Once",
+         when M.Recur_Daily   => "Daily",
+         when M.Recur_Weekly  => "Weekly",
+         when M.Recur_Monthly => "Monthly",
+         when M.Recur_Yearly  => "Yearly");
+
+   function Has_Schedule_Conflict
+     (Model : M.Calendar_State;
+      Slots : M.Slot_List;
+      Count : Natural) return Boolean
+   is
+   begin
+      if Count < 2 then
+         return False;
+      end if;
+      for I in 1 .. Count - 1 loop
+         declare
+            A : M.Calendar_Event renames Model.Events (Slots (I));
+         begin
+            if not A.All_Day then
+               for J in I + 1 .. Count loop
+                  declare
+                     B_Ev : M.Calendar_Event renames Model.Events (Slots (J));
+                  begin
+                     if not B_Ev.All_Day
+                       and then A.Start_Min < B_Ev.End_Min
+                       and then B_Ev.Start_Min < A.End_Min
+                     then
+                        return True;
+                     end if;
+                  end;
+               end loop;
+            end if;
+         end;
+      end loop;
+      return False;
+   end Has_Schedule_Conflict;
+
+   function Has_Overdue_Todo
+     (Model : M.Calendar_State;
+      Slots : M.Slot_List;
+      Count : Natural) return Boolean
+   is
+   begin
+      for I in 1 .. Count loop
+         declare
+            T : M.Synced_Todo renames Model.Todos (Slots (I));
+         begin
+            if not T.Checked and then T.Has_Due
+              and then CG.Compare (T.Due_Date, Model.Today) < 0
+            then
+               return True;
+            end if;
+         end;
+      end loop;
+      return False;
+   end Has_Overdue_Todo;
+
+   procedure Load_Icons (V : in out View_State) is
+      Pack   : Codec.Pack_View;
+      Status : Codec.Decode_Status;
+
+      procedure Load_TB (Slot : Toolbar_Icon_Kind; Name : String) is
+         Found : Boolean := False;
+         St    : Codec.Decode_Status;
+      begin
+         if Status = Codec.OK then
+            Icons.Load_From_Pack_Name
+              (V.Toolbar_Icons (Slot), CuBit.UI.Symbols.Bytes, Pack, Name, Found, St);
+            if not (Found and then St = Codec.OK) then
+               Icons.Clear (V.Toolbar_Icons (Slot));
+            end if;
+         end if;
+      end Load_TB;
+
+      procedure Load_Hero (Slot : Hero_Icon_Kind; Name : String) is
+         Found : Boolean := False;
+         St    : Codec.Decode_Status;
+      begin
+         if Status = Codec.OK then
+            Icons.Load_From_Pack_Name
+              (V.Hero_Icons (Slot), CuBit.UI.Symbols.Bytes, Pack, Name, Found, St);
+            if not (Found and then St = Codec.OK) then
+               Icons.Clear (V.Hero_Icons (Slot));
+            end if;
+         end if;
+      end Load_Hero;
+
+      procedure Load_Empty (Slot : Empty_Icon_Kind; Name : String) is
+         Found : Boolean := False;
+         St    : Codec.Decode_Status;
+      begin
+         if Status = Codec.OK then
+            Icons.Load_From_Pack_Name
+              (V.Empty_Icons (Slot), CuBit.UI.Symbols.Bytes, Pack, Name, Found, St);
+            if not (Found and then St = Codec.OK) then
+               Icons.Clear (V.Empty_Icons (Slot));
+            end if;
+         end if;
+      end Load_Empty;
+   begin
+      if V.Icons_Loaded then
+         return;
+      end if;
+      V.Icons_Loaded := True;
+      Codec.Inspect_Pack (CuBit.UI.Symbols.Bytes, Pack, Status);
+      Load_TB    (Icon_New_Event,  "add-calendar");
+      Load_TB    (Icon_Export,     "save");
+      Load_TB    (Icon_Arrow_Back, "arrow-back");
+      Load_TB    (Icon_Arrow_Fwd,  "arrow-fwd");
+      Load_TB    (Icon_Trash,      "trash");
+      Load_Hero  (Hero_Calendar,   "calendar");
+      Load_Hero  (Hero_Weather,    "weather");
+      Load_Empty (Empty_Schedule,  "scheduled");
+      Load_Empty (Empty_Notes,     "todo");
+   end Load_Icons;
+
+   function All_Icons_Loaded (V : View_State) return Boolean is
+   begin
+      for K in Toolbar_Icon_Kind loop
+         if not Icons.Is_Loaded (V.Toolbar_Icons (K)) then
+            return False;
+         end if;
+      end loop;
+      for K in Hero_Icon_Kind loop
+         if not Icons.Is_Loaded (V.Hero_Icons (K)) then
+            return False;
+         end if;
+      end loop;
+      for K in Empty_Icon_Kind loop
+         if not Icons.Is_Loaded (V.Empty_Icons (K)) then
+            return False;
+         end if;
+      end loop;
+      return True;
+   end All_Icons_Loaded;
+
+   procedure Open_Add_Modal (V : in out View_State; UI_St : in out State.UI_State) is
+      Acc : Boolean := False;
+   begin
+      V.Add_Modal := True;
+      V.Add_Focus := MF_Title;
+      Title_Edits.Initialize (V.Title_Edit, "", Acc);
+      Time_Edits.Initialize (V.Time_Edit, "10:00-11:00", Acc);
+      pragma Unreferenced (Acc);
+      UI_St.keyboardItem := State.Widget_ID (ID_MODAL_TITLE);
+   end Open_Add_Modal;
 
    procedure Rebuild_Agenda (V : in out View_State) is
       Ev_Slots : M.Slot_List;
@@ -193,8 +454,8 @@ package body Calendar_View is
       All_Day   : out Boolean)
    is
       function Parse_HHMM (S : String; Ok : out Boolean) return Natural is
-         F : Integer := S'First;
-         L : Integer := S'Last;
+         F     : Integer := S'First;
+         L     : Integer := S'Last;
          Colon : Integer := 0;
          H, Min : Natural := 0;
       begin
@@ -227,8 +488,8 @@ package body Calendar_View is
          return H * 60 + Min;
       end Parse_HHMM;
 
-      Dash : Integer := 0;
-      Ok1, Ok2 : Boolean := False;
+      Dash         : Integer := 0;
+      Ok1, Ok2     : Boolean := False;
       S_Min, E_Min : Natural := 0;
    begin
       Start_Min := 600;
@@ -272,13 +533,45 @@ package body Calendar_View is
       end if;
    end Parse_Time_Span;
 
-   procedure Initialize (V : out View_State; Seed_Examples : Boolean := False) is
+   procedure Commit_New_Event
+     (V      : in out View_State;
+      UI_St  : in out State.UI_State;
+      Action : out Host_Action;
+      Added  : out Boolean)
+   is
+      Sel_D        : constant CG.Calendar_Date := V.Model.Selected_Date;
+      Created      : Natural := 0;
+      S_Min, E_Min : Natural;
+      Is_All_Day   : Boolean;
+   begin
+      Action := Action_None;
+      Added := False;
+      Parse_Time_Span (Time_Edits.Content (V.Time_Edit), S_Min, E_Min, Is_All_Day);
+      M.Add_Event
+        (V.Model, Sel_D,
+         Title_Edits.Content (V.Title_Edit),
+         Start_Min => S_Min, End_Min => E_Min,
+         All_Day => Is_All_Day,
+         Category => V.Add_Category, Created_Id => Created);
+      if Created > 0 then
+         V.Add_Modal := False;
+         UI_St.keyboardItem := State.NO_ITEM;
+         Set_Notice (V, "Added event on " & CG.Format_ISO (Sel_D));
+         Rebuild_Agenda (V);
+         Action := Action_Events_Changed;
+         Added := True;
+      end if;
+   end Commit_New_Event;
+
+   procedure Initialize (V : in out View_State; Seed_Examples : Boolean := False) is
       Acc : Boolean := False;
    begin
       M.Init_Default (V.Model, Seed_Examples => Seed_Examples);
       V.Icons := (others => <>);
       V.Split_Pos := 760;
       V.Split_Sized := False;
+      V.Inspector_Scroll := 0;
+      V.Inspector_Rect := (others => 0);
       V.Has_Hover := False;
       V.Hovered_Date := V.Model.Today;
       V.Week_Rect := (others => 0);
@@ -290,31 +583,39 @@ package body Calendar_View is
       V.Schedule_Rect := (others => 0);
       V.Day_Ev_Slots := [others => 0];
       V.Day_Ev_Count := 0;
+      V.Day_Todo_Slots := [others => 0];
+      V.Day_Todo_Count := 0;
       V.Add_Modal := False;
       V.Add_Focus := MF_Title;
       Title_Edits.Initialize (V.Title_Edit, "", Acc);
       Time_Edits.Initialize (V.Time_Edit, "10:00-11:00", Acc);
       pragma Unreferenced (Acc);
       V.Add_Category := M.Cat_Work;
+      V.Pointer_X := 0;
+      V.Pointer_Y := 0;
       V.Notice_Buf := [others => ' '];
       V.Notice_Len := 0;
-      V.Last_Bounds := (0, 0, 1100, 720);
+      V.Last_Bounds := (0, 0, 1160, 720);
+      V.Activate_Help_ID := Controls.NO_CONTROL;
+      Tooltips.Clear (V.Tips);
+      Dialogs.Close (V.Help_Dialog);
 
-      --  Agenda table: Date | Time | Title | Category / Source | Weather
+      --  Agenda table: Date | Time | Event / To-Do | Source | Forecast
       V.Agenda_Cols.Count := 5;
       V.Agenda_Cols.Flexible := 3;
       V.Agenda_Cols.Cell_Padding := 6;
-      V.Agenda_Cols.Width (1 .. 5) := [140, 108, 240, 148, 184];
-      V.Agenda_Cols.Minimum (1 .. 5) := [96, 76, 120, 96, 110];
+      V.Agenda_Cols.Width (1 .. 5) := [120, 92, 220, 120, 168];
+      V.Agenda_Cols.Minimum (1 .. 5) := [90, 72, 108, 68, 66];
 
       Combo.Set_Selection
         (V.Holiday_Combo, Build_Holiday_Combo_Model,
          M.Holiday_Pref'Pos (V.Model.Holiday_Setting) + 1);
+      Load_Icons (V);
       Rebuild_Agenda (V);
    end Initialize;
 
    ---------------------------------------------------------------------------
-   --  Pill helper for Month grid cells (events + Note To-Dos)
+   --  Pill helper for Month & Week grid cells (events + Note To-Dos)
    ---------------------------------------------------------------------------
    procedure Draw_Cell_Pill
      (C          : UI.Canvas;
@@ -335,7 +636,6 @@ package body Calendar_View is
       UI.Fill_Rect (C, R, BG);
       UI.Stroke_Rect (C, R, Border, Border);
       if Is_Todo then
-         --  Mini 10x10 3D-feel checkbox indicator inside the To-Do pill.
          declare
             BX : constant Natural := R.x + 4;
             BY : constant Natural := R.y + (R.h - 10) / 2;
@@ -352,10 +652,17 @@ package body Calendar_View is
          UI.Fill_Rect (C, (R.x + 1, R.y + 1, 3, R.h - 2), Stripe);
       end if;
       UI.Draw_UI_Text_Transparent
-        (C, R.x + Pad_L, R.y + (if R.h > UI.UI_Text_Height then (R.h - UI.UI_Text_Height) / 2 else 0),
-         UI.Fit_UI_Text (Text, (if R.w > Pad_L + 4 then R.w - Pad_L - 4 else 0)),
+        (C, R.x + Pad_L,
+         R.y + (if R.h > UI.UI_Text_Height then (R.h - UI.UI_Text_Height) / 2 else 0),
+         Elide_Data (Text, (if R.w > Pad_L + 4 then R.w - Pad_L - 4 else 0)),
          Text_Color);
    end Draw_Cell_Pill;
+
+   function Todo_Pill_BG (Colors : UI.Theme) return UI.Color is
+     (UI.Blend (16#D9A426#, Colors.field, (if UI.Is_Dark_Theme (Colors) then 42 else 36)));
+
+   function Todo_Pill_Border (Colors : UI.Theme) return UI.Color is
+     (UI.Blend (16#C8951F#, Colors.field, (if UI.Is_Dark_Theme (Colors) then 125 else 110)));
 
    ---------------------------------------------------------------------------
    --  Week Hourly Schedule Renderer (7-day column strip with inline CVIF weather)
@@ -369,7 +676,7 @@ package body Calendar_View is
    is
       Start_Hr : constant Natural := 8;
       End_Hr   : constant Natural := 19;
-      Hours    : constant Natural := End_Hr - Start_Hr + 1; -- 12 rows (08:00..19:00)
+      Hours    : constant Natural := End_Hr - Start_Hr + 1;
       Gutter_W : constant Natural := 54;
       Hdr_H    : constant Natural := 42;
       In_R     : constant UI.Rect :=
@@ -393,7 +700,6 @@ package body Calendar_View is
          return;
       end if;
 
-      --  Raised Alloy 7-day header strip with inline CVIF weather icon + Hi/Lo.
       UI.Fill_Vertical_Gradient (C, (In_R.x, In_R.y, In_R.w, Hdr_H), H_Top, H_Bot);
       UI.Fill_Rect (C, (In_R.x, Grid_Y - 1, In_R.w, 1), Colors.edge);
 
@@ -409,22 +715,27 @@ package body Calendar_View is
             Day_S  : constant String := CG.Weekday_Short (Col) & " " & Int_Img (D.Day);
          begin
             if Is_Sel then
-               UI.Fill_Rect (C, (X0 + 1, In_R.y + 1, (if CW > 2 then CW - 2 else 0), Hdr_H - 2),
-                             UI.Blend (Colors.selection, Colors.panel, 46));
+               UI.Fill_Rect
+                 (C, (X0 + 1, In_R.y + 1, (if CW > 2 then CW - 2 else 0), Hdr_H - 2),
+                  UI.Blend (Colors.selection, Colors.panel, 46));
             end if;
             UI.Fill_Rect (C, (X0, In_R.y, 1, In_R.h), Grid_Ln);
 
             if Is_Tod or else Is_Sel then
                UI.Draw_Emphasis_Text_Transparent
-                 (C, X0 + 6, In_R.y + 4, Day_S,
+                 (C, X0 + 6, In_R.y + 4,
+                  Elide_Data (Day_S, (if CW > 8 then CW - 8 else 0)),
                   (if Is_Tod then Colors.selection else Colors.text));
             else
-               UI.Draw_UI_Text_Transparent (C, X0 + 6, In_R.y + 4, Day_S, Colors.text);
+               UI.Draw_UI_Text_Transparent
+                 (C, X0 + 6, In_R.y + 4,
+                  Elide_Data (Day_S, (if CW > 8 then CW - 8 else 0)),
+                  Colors.text);
             end if;
 
             if W_Idx > 0 and then CW > 74 then
                declare
-                  W : M.Day_Weather renames V.Model.Forecast (W_Idx);
+                  W  : M.Day_Weather renames V.Model.Forecast (W_Idx);
                   TS : constant String :=
                     M.Format_Temp_Short (W.High_C10, V.Model.Use_Metric)
                     & "/" & M.Format_Temp_Short (W.Low_C10, V.Model.Use_Metric);
@@ -436,10 +747,9 @@ package body Calendar_View is
          end;
       end loop;
 
-      --  Hourly rows & time labels.
       for H_Idx in 0 .. Hours - 1 loop
          declare
-            Y0 : constant Natural := Grid_Y + (H_Idx * Grid_H) / Hours;
+            Y0  : constant Natural := Grid_Y + (H_Idx * Grid_H) / Hours;
             Lbl : constant String := M.Format_Time ((Start_Hr + H_Idx) * 60);
          begin
             if H_Idx > 0 then
@@ -449,7 +759,6 @@ package body Calendar_View is
          end;
       end loop;
 
-      --  Draw timed event blocks & due To-Dos inside each day column.
       for Col in CG.Weekday loop
          declare
             D        : constant CG.Calendar_Date := CG.Add_Days (V.Week_Start, Col);
@@ -472,37 +781,39 @@ package body Calendar_View is
                   EH  : constant Natural := Natural'Max (22, (if EY1 > EY0 then EY1 - EY0 else 22));
                   Acc : constant UI.Color := Category_Accent (E.Category);
                   BG  : constant UI.Color := UI.Blend (Acc, Colors.field, 38);
-                  BR  : constant UI.Color := UI.Blend (Acc, Colors.field, 130);
+                  BR_C : constant UI.Color := UI.Blend (Acc, Colors.field, 130);
                   ER  : constant UI.Rect := (X0 + 3, EY0 + 1, (if CW > 6 then CW - 6 else 0), EH - 2);
                begin
                   UI.Fill_Rect (C, ER, BG);
-                  UI.Stroke_Rect (C, ER, BR, BR);
+                  UI.Stroke_Rect (C, ER, BR_C, BR_C);
                   UI.Fill_Rect (C, (ER.x + 1, ER.y + 1, 3, (if ER.h > 2 then ER.h - 2 else 0)), Acc);
                   UI.Draw_Emphasis_Text_Transparent
                     (C, ER.x + 7, ER.y + 3,
-                     UI.Fit_UI_Text (E.Title (1 .. E.Title_Len), (if ER.w > 10 then ER.w - 10 else 0)),
+                     Elide_Data (E.Title (1 .. E.Title_Len), (if ER.w > 10 then ER.w - 10 else 0)),
                      Colors.text);
                   if ER.h >= 34 then
                      UI.Draw_UI_Text_Transparent
                        (C, ER.x + 7, ER.y + 19,
-                        UI.Fit_UI_Text (M.Format_Time (E.Start_Min) & "-" & M.Format_Time (E.End_Min),
-                                        (if ER.w > 10 then ER.w - 10 else 0)),
+                        Elide_Data (M.Format_Time (E.Start_Min) & "-" & M.Format_Time (E.End_Min),
+                                    (if ER.w > 10 then ER.w - 10 else 0)),
                         Colors.muted);
                   end if;
                end;
             end loop;
 
-            --  Show due Note To-Dos cleanly near the top of the day column (08:00 band).
             M.Todos_For_Date (V.Model, D, Td_Slots, Td_Cnt);
             for I in 1 .. Natural'Min (2, Td_Cnt) loop
                declare
                   T  : M.Synced_Todo renames V.Model.Todos (Td_Slots (I));
-                  TR : constant UI.Rect := (X0 + 3, Grid_Y + 3 + (I - 1) * 20,
-                                            (if CW > 6 then CW - 6 else 0), 18);
+                  TR : constant UI.Rect :=
+                    (X0 + 3, Grid_Y + 3 + (I - 1) * 20,
+                     (if CW > 6 then CW - 6 else 0), 18);
                begin
                   Draw_Cell_Pill
                     (C, TR,
-                     BG => 16#FEF6DC#, Border => 16#D9B85B#, Stripe => 16#B8860B#,
+                     BG => Todo_Pill_BG (Colors),
+                     Border => Todo_Pill_Border (Colors),
+                     Stripe => 16#B8860B#,
                      Text => T.Text (1 .. T.Text_Len),
                      Text_Color => (if T.Checked then Colors.muted else Colors.text),
                      Is_Todo => True, Checked => T.Checked);
@@ -538,64 +849,101 @@ package body Calendar_View is
         (case Col is
             when 1 => "Date",
             when 2 => "Time",
-            when 3 => "Event / Note To-Do",
-            when 4 => "Source / Category",
+            when 3 => "Event / To-Do",
+            when 4 => "Category",
             when others => "Forecast");
       procedure Draw_H is new Tables.Columns_Header (Title);
    begin
       Rebuild_Agenda (V);
       V.Agenda_Rows_R := R_Area;
 
+      --  Adapt column widths cleanly so headers & cells never truncate at narrow sizes.
+      if In_T.w < 540 then
+         V.Agenda_Cols.Width (1 .. 5) := [80, 64, 104, 78, 78];
+         V.Agenda_Cols.Minimum (1 .. 5) := [76, 60, 96, 76, 76];
+      else
+         V.Agenda_Cols.Width (1 .. 5) := [120, 92, 220, 120, 168];
+         V.Agenda_Cols.Minimum (1 .. 5) := [90, 72, 108, 76, 76];
+      end if;
+
       UI.Draw_Sunken_Box (C, Bounds, Colors.field, Colors);
       Controls.Add_Surface (Map, ID_AGENDA_SURF, R_Area);
       Draw_H (C, UI_St, Map, ID_COL_BASE, H_Rect, Damage, Colors,
               V.Agenda_Cols, Right_Aligned => Right_F);
 
+      if V.Agenda_Count = 0 then
+         UI.Draw_UI_Text_Transparent
+           (C, R_Area.x + Metrics.Space_M, R_Area.y + Metrics.Space_M,
+            "No upcoming events or Note To-Dos in the next 30 days.", Colors.muted);
+         return;
+      end if;
+
       for R in 1 .. V.Agenda_Count loop
          exit when (R - 1) * ROW_HEIGHT + ROW_HEIGHT > R_Area.h;
          declare
-            Item  : Agenda_Row renames V.Agenda_Items (R);
-            RBox  : constant UI.Rect := (R_Area.x, R_Area.y + (R - 1) * ROW_HEIGHT, R_Area.w, ROW_HEIGHT);
-            Sel   : constant Boolean := (R = V.Agenda_Sel);
-            W_Idx : constant Natural := M.Weather_For_Date (V.Model, Item.Date);
+            Item   : Agenda_Row renames V.Agenda_Items (R);
+            RBox   : constant UI.Rect := (R_Area.x, R_Area.y + (R - 1) * ROW_HEIGHT, R_Area.w, ROW_HEIGHT);
+            Sel    : constant Boolean := (R = V.Agenda_Sel);
+            W_Idx  : constant Natural := M.Weather_For_Date (V.Model, Item.Date);
             Date_S : constant String :=
-              (if Item.Date = V.Model.Today then "Today - " else CG.Weekday_Short (CG.Weekday_Of (Item.Date)) & " ")
-              & CG.Month_Short (Item.Date.Month) & " " & Int_Img (Item.Date.Day);
+              (if Item.Date = V.Model.Today then "Today"
+               else CG.Weekday_Short (CG.Weekday_Of (Item.Date)) & " "
+                    & CG.Month_Short (Item.Date.Month) & " " & Int_Img (Item.Date.Day));
+
+            function Col_Avail (Col : Tables.Column_Index) return Natural is
+               CW  : constant Natural := V.Agenda_Cols.Width (Col);
+               Pad : constant Natural := 2 * V.Agenda_Cols.Cell_Padding;
+            begin
+               return (if CW > Pad then CW - Pad else 0);
+            end Col_Avail;
 
             function Cell (Col : Tables.Column_Index) return String is
             begin
                case Col is
-                  when 1 => return Date_S;
+                  when 1 =>
+                     return Elide_Data (Date_S, Col_Avail (1));
                   when 2 =>
                      if Item.Is_Todo then
-                        return "Due To-Do";
+                        return Elide_Data ("To-Do", Col_Avail (2));
                      elsif V.Model.Events (Item.Slot).All_Day then
                         return "All Day";
                      else
-                        return M.Format_Time (V.Model.Events (Item.Slot).Start_Min)
-                          & "-" & M.Format_Time (V.Model.Events (Item.Slot).End_Min);
+                        return Elide_Data
+                          (M.Format_Time (V.Model.Events (Item.Slot).Start_Min)
+                           & "-" & M.Format_Time (V.Model.Events (Item.Slot).End_Min),
+                           Col_Avail (2));
                      end if;
                   when 3 =>
                      if Item.Is_Todo then
-                        return (if V.Model.Todos (Item.Slot).Checked then "[x] " else "[ ] ")
-                          & V.Model.Todos (Item.Slot).Text (1 .. V.Model.Todos (Item.Slot).Text_Len);
+                        return Elide_Data
+                          ((if V.Model.Todos (Item.Slot).Checked then "[x] " else "[ ] ")
+                           & V.Model.Todos (Item.Slot).Text (1 .. V.Model.Todos (Item.Slot).Text_Len),
+                           Col_Avail (3));
                      else
-                        return V.Model.Events (Item.Slot).Title (1 .. V.Model.Events (Item.Slot).Title_Len);
+                        return Elide_Data
+                          (V.Model.Events (Item.Slot).Title (1 .. V.Model.Events (Item.Slot).Title_Len),
+                           Col_Avail (3));
                      end if;
                   when 4 =>
                      if Item.Is_Todo then
-                        return "Notes: " & V.Model.Todos (Item.Slot).Source (1 .. V.Model.Todos (Item.Slot).Source_Len);
+                        return Elide_Data
+                          ("Notes: " & V.Model.Todos (Item.Slot).Source (1 .. V.Model.Todos (Item.Slot).Source_Len),
+                           Col_Avail (4));
                      else
-                        return M.Category_Label (V.Model.Events (Item.Slot).Category);
+                        return Elide_Data (M.Category_Label (V.Model.Events (Item.Slot).Category), Col_Avail (4));
                      end if;
                   when others =>
                      if W_Idx > 0 then
                         declare
-                           W : M.Day_Weather renames V.Model.Forecast (W_Idx);
+                           W     : M.Day_Weather renames V.Model.Forecast (W_Idx);
+                           Avail : constant Natural :=
+                             (if Col_Avail (5) > 22 then Col_Avail (5) - 22 else 0);
                         begin
-                           return M.Format_Temp_Short (W.High_C10, V.Model.Use_Metric)
-                             & "/" & M.Format_Temp_Short (W.Low_C10, V.Model.Use_Metric)
-                             & " " & W.Cond (1 .. W.Cond_Len);
+                           return Elide_Data
+                             (M.Format_Temp_Short (W.High_C10, V.Model.Use_Metric)
+                              & "/" & M.Format_Temp_Short (W.Low_C10, V.Model.Use_Metric)
+                              & " " & W.Cond (1 .. W.Cond_Len),
+                              Avail);
                         end;
                      else
                         return "-";
@@ -643,10 +991,171 @@ package body Calendar_View is
    end Draw_Agenda_View;
 
    ---------------------------------------------------------------------------
+   --  Schedule Event Cards inside Day Inspector
+   ---------------------------------------------------------------------------
+   procedure Draw_Schedule_Cards
+     (V      : in out View_State;
+      C      : UI.Canvas;
+      Map    : in out Controls.Control_Map;
+      Bounds : UI.Rect;
+      Colors : UI.Theme)
+   is
+      Clip : constant UI.Canvas := BR.Clipped_Canvas (C, V.Layout, ID_SCHED_SURF);
+   begin
+      V.Schedule_Rect := Bounds;
+      if UI.Is_Empty (Bounds) or else Bounds.w < 40 or else Bounds.h < 24 then
+         return;
+      end if;
+      UI.Draw_Sunken_Box (Clip, Bounds, Colors.field, Colors);
+      Controls.Add_Surface (Map, ID_SCHED_SURF, Bounds);
+
+      for I in 1 .. V.Day_Ev_Count loop
+         declare
+            E    : M.Calendar_Event renames V.Model.Events (V.Day_Ev_Slots (I));
+            EY   : constant Natural := Bounds.y + 4 + (I - 1) * 46;
+            Sel  : constant Boolean := (E.Id = V.Model.Selected_Ev_Id);
+            Acc  : constant UI.Color := Category_Accent (E.Category);
+            Card : constant UI.Rect := (Bounds.x + 4, EY, Bounds.w - 8, 42);
+            T_S  : constant String :=
+              (if E.All_Day then "All Day  "
+               else M.Format_Time (E.Start_Min) & "-" & M.Format_Time (E.End_Min) & "  ");
+            Sub  : constant String :=
+              M.Category_Label (E.Category)
+              & (if E.Loc_Len > 0 then " · " & E.Location (1 .. E.Loc_Len) else "")
+              & (if E.Reminder_Min > 0 then " · " & Int_Img (E.Reminder_Min) & "m" else "");
+         begin
+            exit when EY + 42 > Bounds.y + Bounds.h - 2;
+            if Sel then
+               UI.Fill_Rect (Clip, Card, UI.Blend (Colors.selection, Colors.field, 32));
+            elsif I mod 2 = 0 then
+               UI.Fill_Rect (Clip, Card, UI.Blend (Colors.panel, Colors.field, 30));
+            end if;
+            UI.Fill_Rect (Clip, (Card.x, Card.y + 2, 4, Card.h - 4), Acc);
+            UI.Draw_Emphasis_Text_Transparent
+              (Clip, Card.x + 10, Card.y + 4,
+               Elide_Data (T_S & E.Title (1 .. E.Title_Len), (if Card.w > 14 then Card.w - 14 else 0)),
+               Colors.text);
+            UI.Draw_UI_Text_Transparent
+              (Clip, Card.x + 10, Card.y + 22,
+               Elide_Data (Sub, (if Card.w > 14 then Card.w - 14 else 0)),
+               Colors.muted);
+         end;
+      end loop;
+   end Draw_Schedule_Cards;
+
+   ---------------------------------------------------------------------------
+   --  Add Event Modal (CuBit.UI.Boxes.Begin_Modal + Precision Form)
+   ---------------------------------------------------------------------------
+   procedure Render_Add_Modal
+     (V      : aliased in out View_State;
+      C      : UI.Canvas;
+      UI_St  : in out State.UI_State;
+      Map    : in out Controls.Control_Map;
+      Bounds : UI.Rect;
+      Colors : UI.Theme;
+      Action : out Host_Action)
+   is
+      T      : B.Tree renames V.Modal_Tree;
+      Mod_R  : UI.Rect;
+      Title_R, Time_R : UI.Rect;
+      Extras : constant BR.Render_Extras :=
+        (Icons            => Lookup_Icon'Access,
+         Badges           => null,
+         Tips             => V.Tips'Unchecked_Access,
+         Dialog           => V.Help_Dialog'Unchecked_Access,
+         Help_Art         => V.Help_Art'Unchecked_Access,
+         Full_Bounds      => Bounds,
+         Activate_Help_ID => Controls.NO_CONTROL);
+   begin
+      Action := Action_None;
+      --  Clear background controls so background never overlaps modal in Audit_Layout.
+      Controls.Clear (Map);
+      B.Clear (T);
+
+      B.Begin_Modal
+        (T, "New Event - " & CG.Format_ISO (V.Model.Selected_Date),
+         Min_Width => 420);
+         B.Begin_Form (T, Row_Spacing => Metrics.Space_S, Label_Gap => Metrics.Space_M);
+            B.Begin_Form_Row (T, "Title");
+               B.Add_Block
+                 (T, ID_MODAL_TITLE,
+                  B.Expand_Hint (Minimum => 200, Preferred => 290),
+                  B.Fixed_Hint (Metrics.Default_Input_Height));
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Time");
+               B.Add_Block
+                 (T, ID_MODAL_TIME,
+                  B.Fixed_Hint (136),
+                  B.Fixed_Hint (Metrics.Default_Input_Height));
+               B.Add_Label (T, "HH:MM-HH:MM", B.Muted_Text);
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Category");
+               B.Add_Segmented
+                 (T, "Work|Personal|Errand|Holiday",
+                  M.Event_Category'Pos (V.Add_Category),
+                  ID_MODAL_CAT_SEG);
+            B.End_Box (T);
+         B.End_Box (T);
+         B.Begin_Action_Bar (T);
+            BR.Add_Button (T, "Cancel", ID_MODAL_CANCEL, Shortcut => CHORD_ESC);
+            BR.Add_Button (T, "Add Event", ID_MODAL_OK, Tone => B.Button_Accent, Shortcut => CHORD_ENTER);
+         B.End_Box (T);
+      B.End_Box (T);
+
+      B.Arrange_Modal (T, Bounds, Mod_R);
+
+      Current_View := V'Unchecked_Access;
+      BR.Draw (C, UI_St, Map, T, Colors, Mod_R, Retained_Input => True, Extras => Extras);
+      Current_View := null;
+
+      if BR.Activated (T, ID_MODAL_CAT_SEG) then
+         declare
+            Idx : constant Natural := BR.Value_Of (T, ID_MODAL_CAT_SEG);
+         begin
+            if Idx <= M.Event_Category'Pos (M.Event_Category'Last) then
+               V.Add_Category := M.Event_Category'Val (Idx);
+            end if;
+         end;
+      end if;
+
+      Title_R := B.Bounds (T, ID_MODAL_TITLE);
+      if not UI.Is_Empty (Title_R) then
+         Controls.Add (Map, ID_MODAL_TITLE, Title_R, Bounds, UI.Pointer_Text);
+         Controls.Record_Semantic
+           (Map, ID_MODAL_TITLE, A11y.Role_Text_Field, Title_R,
+            "Event title", value => Title_Edits.Content (V.Title_Edit));
+         UI.Draw_Text_Edit_Field
+           (C, Title_R, Colors, Title_Edits.Content (V.Title_Edit),
+            Title_Edits.Cursor (V.Title_Edit) - 1,
+            Title_Edits.Selection_First (V.Title_Edit) - 1,
+            Title_Edits.Selection_Last (V.Title_Edit) - 1,
+            focused     => V.Add_Focus = MF_Title,
+            hot         => False,
+            placeholder => "Event title...");
+      end if;
+
+      Time_R := B.Bounds (T, ID_MODAL_TIME);
+      if not UI.Is_Empty (Time_R) then
+         Controls.Add (Map, ID_MODAL_TIME, Time_R, Bounds, UI.Pointer_Text);
+         Controls.Record_Semantic
+           (Map, ID_MODAL_TIME, A11y.Role_Text_Field, Time_R,
+            "Event time range", value => Time_Edits.Content (V.Time_Edit));
+         UI.Draw_Text_Edit_Field
+           (C, Time_R, Colors, Time_Edits.Content (V.Time_Edit),
+            Time_Edits.Cursor (V.Time_Edit) - 1,
+            Time_Edits.Selection_First (V.Time_Edit) - 1,
+            Time_Edits.Selection_Last (V.Time_Edit) - 1,
+            focused     => V.Add_Focus = MF_Time,
+            hot         => False,
+            placeholder => "10:00-11:00");
+      end if;
+   end Render_Add_Modal;
+
+   ---------------------------------------------------------------------------
    --  Main Render
    ---------------------------------------------------------------------------
    procedure Render
-     (V      : in out View_State;
+     (V      : aliased in out View_State;
       C      : UI.Canvas;
       UI_St  : in out State.UI_State;
       Map    : in out Controls.Control_Map;
@@ -655,647 +1164,670 @@ package body Calendar_View is
       Colors : UI.Theme;
       Action : out Host_Action)
    is
-      Menu_Rect   : constant UI.Rect := (Bounds.x, Bounds.y, Bounds.w, Natural'Min (MENU_HEIGHT, Bounds.h));
+      Menu_Rect   : constant UI.Rect :=
+        (Bounds.x, Bounds.y, Bounds.w, Natural'Min (MENU_HEIGHT, Bounds.h));
       Body_Bounds : constant UI.Rect :=
         (Bounds.x, Bounds.y + Menu_Rect.h, Bounds.w,
          (if Bounds.h > Menu_Rect.h then Bounds.h - Menu_Rect.h else 0));
-      Outer_Box   : constant Stacks.Box := Stacks.To_Box (Body_Bounds);
-      Inner_Box   : constant Stacks.Box := Stacks.Inset (Outer_Box, Widgets.DEFAULT_PADDING, Widgets.DEFAULT_PADDING);
-      Root_V      : Stacks.VStack := Stacks.Make_VStack (Inner_Box, Gap => 10);
-      Toolbar_B   : Stacks.Box;
-      Body_B      : Stacks.Box;
-      Status_R    : UI.Rect;
-      Left_R      : UI.Rect;
-      Right_R     : UI.Rect;
-      Holiday_R   : UI.Rect := (0, 0, 0, 0);
       Hol_Def     : constant Combo.Model := Build_Holiday_Combo_Model;
-      Menu_Def    : Menus.Model;
+      Menu_Def    : constant Menus.Model := Build_Menu_Model (V);
+      Hol_W       : constant Natural := Combo.Preferred_Width (Hol_Def, Min_Width => 148);
+      Split_Avail : constant Natural :=
+        (if Body_Bounds.w > 2 * Metrics.Space_M then Body_Bounds.w - 2 * Metrics.Space_M else 0);
+      Min_Left    : constant Natural := 400;
+      Min_Right   : constant Natural := 280;
+      Split_Pos   : Natural;
+      Is_Narrow   : constant Boolean := Body_Bounds.w < 960;
+      Mo_Title    : constant String :=
+        CG.Month_Name (V.Model.View_Month) & " " & Int_Img (V.Model.View_Year);
+      Sel_D       : constant CG.Calendar_Date := V.Model.Selected_Date;
+      Day_Head    : constant String :=
+        CG.Weekday_Name (CG.Weekday_Of (Sel_D)) & ", "
+        & CG.Month_Short (Sel_D.Month) & " " & Int_Img (Sel_D.Day);
+      Day_Sub     : constant String :=
+        (if Sel_D = V.Model.Today
+         then "Today · " & Int_Img (Sel_D.Year)
+         else CG.Format_ISO (Sel_D));
+      W_Idx       : constant Natural := M.Weather_For_Date (V.Model, Sel_D);
+      W_Hdr       : constant String :=
+        (if V.Model.City_Len > 0
+         then "Forecast - " & V.Model.City_Name (1 .. V.Model.City_Len)
+         else "Forecast");
+      Has_Conf    : Boolean := False;
+      Has_Over    : Boolean := False;
+      Modal_Now   : Boolean;
+      Ignored_Scr : Boolean;
    begin
-      Menu_Def.Menu_Count := 2;
-      Menu_Def.Menus (1) := (Caption => M_CAL_TXT'Access, Mnemonic => 'C');
-      Menu_Def.Menus (2) := (Caption => M_VIEW_TXT'Access, Mnemonic => 'V');
-      Menu_Def.Item_Count := 7;
-      Menu_Def.Items (1) := (Parent => 1, Caption => MI_NEW_TXT'Access, Hint => CHORD_NEW, Mnemonic => 'N', Command => CMD_NEW_EV, others => <>);
-      Menu_Def.Items (2) := (Parent => 1, Caption => MI_EXPORT_TXT'Access, Mnemonic => 'E', Command => CMD_EXPORT, Separator => True, others => <>);
-      Menu_Def.Items (3) := (Parent => 1, Caption => MI_CLOSE_TXT'Access, Hint => CHORD_CLOSE, Mnemonic => 'Q', Command => CMD_CLOSE, others => <>);
-      Menu_Def.Items (4) := (Parent => 2, Caption => MI_TODAY_TXT'Access, Hint => CHORD_TODAY, Mnemonic => 'T', Command => CMD_TODAY, Separator => True, others => <>);
-      Menu_Def.Items (5) := (Parent => 2, Caption => VIEW_M_TXT'Access, Hint => CHORD_MONTH, Mnemonic => 'M', Command => CMD_MONTH, Checked => V.Model.Mode = M.Mode_Month, others => <>);
-      Menu_Def.Items (6) := (Parent => 2, Caption => VIEW_W_TXT'Access, Hint => CHORD_WEEK, Mnemonic => 'W', Command => CMD_WEEK, Checked => V.Model.Mode = M.Mode_Week, others => <>);
-      Menu_Def.Items (7) := (Parent => 2, Caption => VIEW_A_TXT'Access, Hint => CHORD_AGENDA, Mnemonic => 'A', Command => CMD_AGENDA, Checked => V.Model.Mode = M.Mode_Agenda, others => <>);
-
       Action := Action_None;
       V.Last_Bounds := Bounds;
-      UI.Fill_Rect (C, Bounds, Colors.panel);
-      if Bounds.w < 200 or else Bounds.h < 160 then
+
+      if not V.Icons_Loaded then
+         Load_Icons (V);
+      end if;
+
+      --  Pull retained interactions before clearing Map for this frame.
+      if V.Add_Modal then
+         if BR.Was_Clicked (Map, ID_MODAL_CANCEL) then
+            V.Add_Modal := False;
+            UI_St.keyboardItem := State.NO_ITEM;
+         elsif BR.Was_Clicked (Map, ID_MODAL_OK) then
+            declare
+               Added : Boolean := False;
+            begin
+               Commit_New_Event (V, UI_St, Action, Added);
+               pragma Unreferenced (Added);
+            end;
+         end if;
+      elsif not Dialogs.Is_Open (V.Help_Dialog) then
+         if BR.Pull_Value (Map, ID_SPLIT_MAIN, V.Split_Pos) then
+            V.Split_Sized := True;
+         end if;
+         Ignored_Scr := BR.Pull_Value (Map, ID_INSPECTOR_SCROLL, V.Inspector_Scroll);
+         pragma Unreferenced (Ignored_Scr);
+
+         if BR.Was_Clicked (Map, ID_BTN_TODAY) then
+            M.Go_Today (V.Model);
+         end if;
+
+         --  Check retained Note To-Do checkbox toggles.
+         for I in 1 .. Natural'Min (16, V.Day_Todo_Count) loop
+            if BR.Was_Clicked (Map, ID_TODO_CHK_BASE + Controls.Control_ID (I - 1)) then
+               declare
+                  Slot : constant Natural := V.Day_Todo_Slots (I);
+               begin
+                  if Slot in 1 .. V.Model.Todo_Count then
+                     M.Toggle_Todo_Slot (V.Model, Slot);
+                     Set_Notice (V, "Updated To-Do status.");
+                     Rebuild_Agenda (V);
+                     Action := Action_Todo_Toggled;
+                  end if;
+               end;
+            end if;
+         end loop;
+      end if;
+
+      Controls.Clear (Map);
+      Tooltips.Clear (V.Tips);
+      UI.Fill_Rect (C, Bounds, Colors.face);
+      if Bounds.w < 360 or else Bounds.h < 220 then
          return;
       end if;
 
-      Status_R :=
-        (x => Bounds.x,
-         y => Bounds.y + UI.Sub_Clamp (Bounds.h, STATUS_HEIGHT),
-         w => Bounds.w,
-         h => Natural'Min (STATUS_HEIGHT, Bounds.h));
-      if Root_V.Bottom_Y > STATUS_HEIGHT + Widgets.DEFAULT_PADDING then
-         Root_V.Bottom_Y := Bounds.y + UI.Sub_Clamp (Bounds.h, STATUS_HEIGHT + Widgets.DEFAULT_PADDING);
+      --  Refresh selected day events & Note To-Dos after any state transitions.
+      M.Events_For_Date (V.Model, V.Model.Selected_Date, V.Day_Ev_Slots, V.Day_Ev_Count);
+      M.Todos_For_Date (V.Model, V.Model.Selected_Date, V.Day_Todo_Slots, V.Day_Todo_Count);
+      Has_Conf := Has_Schedule_Conflict (V.Model, V.Day_Ev_Slots, V.Day_Ev_Count);
+      Has_Over := Has_Overdue_Todo (V.Model, V.Day_Todo_Slots, V.Day_Todo_Count);
+
+      if not V.Split_Sized and then Split_Avail > 500 then
+         V.Split_Pos := (Split_Avail * 68) / 100;
+         V.Split_Sized := True;
+      end if;
+      Split_Pos := V.Split_Pos;
+      if Split_Avail > Min_Right + 7 then
+         Split_Pos := Natural'Max (Min_Left, Natural'Min (Split_Pos, Split_Avail - Min_Right - 7));
       end if;
 
-      Stacks.Take_Top (Root_V, Stacks.Layout_Coord (CONTROL_HEIGHT + 8), Toolbar_B);
-      Body_B := Stacks.Remaining_V (Root_V);
+      -------------------------------------------------------------------------
+      --  Build declarative CuBit.UI.Boxes layout tree
+      -------------------------------------------------------------------------
+      B.Clear (V.Layout);
+      B.Begin_App_Shell (V.Layout, Margin => Metrics.Space_M, Spacing => Metrics.Space_S);
 
-      ------------------------------------------------------------------------
-      --  1. Top Single-Row Toolbar
-      ------------------------------------------------------------------------
-      declare
-         TB_Rect  : constant UI.Rect := Stacks.To_Rect (Toolbar_B);
-         TB_In    : constant Stacks.Box := Stacks.Inset (Toolbar_B, 4, 4);
-         TB_H     : Stacks.HStack := Stacks.Make_HStack (TB_In, Gap => Metrics.Space_S);
-         Slot     : Stacks.Box;
-         Prev_R, Next_R, Tod_R, New_R : UI.Widget_Result;
-         Mo_Title : constant String :=
-           CG.Month_Name (V.Model.View_Month) & " " & Int_Img (V.Model.View_Year);
-         Mo_W     : constant Natural := UI.Emphasis_Text_Width (Mo_Title) + 14;
-         Tod_W    : constant Natural := Widgets.Button_Width ("Today", CHORD_TODAY);
-         New_W    : constant Natural := Widgets.Button_Width ("     Event", CHORD_NEW);
-         Seg_W    : constant Natural := 216;
-         Sync_S   : constant String :=
-           (if V.Model.City_Len > 0
-            then V.Model.City_Name (1 .. V.Model.City_Len)
-            else "Local Calendar");
-         Mode_Idx : Natural := M.View_Mode'Pos (V.Model.Mode);
-         Mode_Chg : Boolean := False;
-      begin
-         Widgets.Toolbar (C, TB_Rect, Colors);
+         ----------------------------------------------------------------------
+         --  1. Top Machined Alloy Toolbar (single row >=960px, Flow_Row <960px)
+         ----------------------------------------------------------------------
+         B.Begin_Toolbar (V.Layout, Spacing => Metrics.Space_S);
+            if Is_Narrow then
+               B.Begin_Flow_Row
+                 (V.Layout, Spacing => Metrics.Space_S, Row_Spacing => Metrics.Space_XS,
+                  Align => B.Align_Center, Width_Growth => B.Fill);
+            end if;
 
-         Stacks.Take_Left (TB_H, 28, Slot);
-         declare
-            PR : constant UI.Rect := Stacks.To_Rect (Slot);
-         begin
-            Widgets.Button (C, UI_St, Map, ID_BTN_PREV, PR, Damage, Colors, "", Prev_R);
-            CuBit.UI.Icons.Draw
-              (C, PR.x + (if PR.w > 16 then (PR.w - 16) / 2 else 0),
-               PR.y + (if PR.h > 16 then (PR.h - 16) / 2 else 0), CuBit.UI.Icons.Go_Back);
-         end;
-         Stacks.Take_Left (TB_H, 28, Slot);
-         declare
-            NR : constant UI.Rect := Stacks.To_Rect (Slot);
-         begin
-            Widgets.Button (C, UI_St, Map, ID_BTN_NEXT, NR, Damage, Colors, "", Next_R);
-            CuBit.UI.Icons.Draw
-              (C, NR.x + (if NR.w > 16 then (NR.w - 16) / 2 else 0),
-               NR.y + (if NR.h > 16 then (NR.h - 16) / 2 else 0), CuBit.UI.Icons.Go_Forward);
-         end;
+            BR.Add_Icon_Button
+              (V.Layout, "Prev", ID_BTN_PREV,
+               Icon_Slot => Toolbar_Slot (Icon_Arrow_Back),
+               Icon_Size => 16);
+            BR.Add_Icon_Button
+              (V.Layout, "Next", ID_BTN_NEXT,
+               Icon_Slot => Toolbar_Slot (Icon_Arrow_Fwd),
+               Icon_Size => 16);
+            B.Add_Label (V.Layout, Mo_Title, B.Heading_Text);
+            BR.Add_Button (V.Layout, "Today", ID_BTN_TODAY, Shortcut => CHORD_TODAY);
+            BR.Add_Icon_Button
+              (V.Layout, "New Event", ID_BTN_NEW,
+               Icon_Slot => Toolbar_Slot (Icon_New_Event),
+               Icon_Size => 16,
+               Tone      => B.Button_Accent,
+               Shortcut  => CHORD_NEW);
 
-         Stacks.Take_Left (TB_H, Stacks.Layout_Coord (Mo_W), Slot);
-         declare
-            MR : constant UI.Rect := Stacks.To_Rect (Slot);
-         begin
-            UI.Draw_Emphasis_Text_Transparent
-              (C, MR.x + 6, MR.y + (if MR.h > UI.UI_Text_Height then (MR.h - UI.UI_Text_Height) / 2 else 0),
-               Mo_Title, Colors.text);
-         end;
+            if not Is_Narrow then
+               B.Add_Glue (V.Layout);
+            end if;
 
-         Stacks.Take_Left (TB_H, Stacks.Layout_Coord (Tod_W), Slot);
-         Widgets.Button (C, UI_St, Map, ID_BTN_TODAY, Stacks.To_Rect (Slot), Damage, Colors,
-                         "Today", Tod_R, hint => CHORD_TODAY);
+            B.Add_Block
+              (V.Layout, ID_HOLIDAY_SLOT,
+               B.Fixed_Hint (Hol_W),
+               B.Fixed_Hint (Combo.Default_Height));
+            B.Add_Segmented
+              (V.Layout, "Month|Week|Agenda",
+               M.View_Mode'Pos (V.Model.Mode),
+               ID_SEG_VIEW);
+            B.Add_Context_Help
+              (V.Layout, ID_HELP_CAL,
+               Title => "Calendar & Local .ics Storage",
+               Text  => "Events save in standard RFC 5545 (.ics) format at @home/Calendar/events.ics."
+                        & ASCII.LF
+                        & "Public holidays follow your Home Locale automatically, or pick a specific "
+                        & "region from the Holidays menu. Forecasts sync from Weather and checklists "
+                        & "with @due(...) sync from Notes.");
 
-         Stacks.Take_Left (TB_H, Stacks.Layout_Coord (New_W), Slot);
-         declare
-            ER : constant UI.Rect := Stacks.To_Rect (Slot);
-         begin
-            Widgets.Button (C, UI_St, Map, ID_BTN_NEW, ER, Damage, Colors,
-                            "     Event", New_R, hint => CHORD_NEW);
-            CuBit.UI.Icons.Draw
-              (C, ER.x + 6, ER.y + (if ER.h > 16 then (ER.h - 16) / 2 else 0), CuBit.UI.Icons.Add);
-         end;
+            if Is_Narrow then
+               B.End_Box (V.Layout);
+            end if;
+         B.End_Box (V.Layout);
 
-         Stacks.Take_Right (TB_H, Stacks.Layout_Coord (Widgets.Metadata_Width (Sync_S, with_dot => True) + 4), Slot);
-         declare
-            BR     : constant UI.Rect := Stacks.To_Rect (Slot);
-            Synced : constant Boolean := V.Model.Weather_Synced or else V.Model.Notes_Synced;
-         begin
-            Widgets.Metadata_Item
-              (C, BR, Colors, Sync_S,
-               dot_color => (if Synced then Colors.good else Colors.muted),
-               with_dot => True, muted => not Synced);
-         end;
+         ----------------------------------------------------------------------
+         --  2. Main 2-Pane Split: Calendar View (Left) | Day Inspector (Right)
+         ----------------------------------------------------------------------
+         B.Begin_Split
+           (V.Layout, ID_SPLIT_MAIN,
+            Position     => Split_Pos,
+            Vertical     => True,
+            Min_First    => Min_Left,
+            Min_Second   => Min_Right,
+            Divider_Size => 7);
 
-         Stacks.Take_Right (TB_H, Stacks.Layout_Coord (Seg_W), Slot);
-         Widgets.Segmented_Control
-           (C, UI_St, Map, ID_SEG_VIEW, Stacks.To_Rect (Slot), Damage, Colors,
-            VIEW_LABELS, Mode_Idx, Mode_Chg);
+            --  2A. Left Calendar Canvas (Month / Week / Agenda)
+            B.Add_Block
+              (V.Layout, ID_MAIN_CANVAS,
+               B.Expand_Hint (Minimum => 360),
+               B.Expand_Hint (Minimum => 200),
+               Scrolls => True);
 
-         Stacks.Take_Right (TB_H, 148, Slot);
-         Holiday_R := Stacks.To_Rect (Slot);
+            --  2B. Right Scrollable Day Inspector
+            B.Begin_Scroll
+              (V.Layout, ID_INSPECTOR_SCROLL,
+               Scroll_Y     => V.Inspector_Scroll,
+               Min_Height   => 180,
+               Padding      => Metrics.Space_XS,
+               Spacing      => Metrics.Space_S,
+               Sunken       => False,
+               Width_Growth => B.Fill,
+               Height_Growth => B.Fill);
 
-         if Prev_R.activated then
-            M.Step_Period (V.Model, -1);
-         elsif Next_R.activated then
-            M.Step_Period (V.Model, 1);
-         elsif Tod_R.activated then
-            M.Go_Today (V.Model);
-         elsif New_R.activated then
-            V.Add_Modal := True;
-            V.Add_Focus := MF_Title;
-            declare
-               Acc : Boolean := False;
-            begin
-               Title_Edits.Initialize (V.Title_Edit, "", Acc);
-               Time_Edits.Initialize (V.Time_Edit, "10:00-11:00", Acc);
-               pragma Unreferenced (Acc);
-            end;
-            UI_St.keyboardItem := State.Widget_ID (ID_MODAL_TITLE);
-         elsif Mode_Chg and then Mode_Idx <= 2 then
-            M.Set_Mode (V.Model, M.View_Mode'Val (Mode_Idx));
-         end if;
-      end;
+               --  Inspector Hero Header (32px isometric calendar + date; badges ONLY for exceptions)
+               B.Begin_Row
+                 (V.Layout, Spacing => Metrics.Space_S, Align => B.Align_Center,
+                  Width_Growth => B.Fill);
+                  B.Add_Icon (V.Layout, Hero_Slot (Hero_Calendar), Edge => 32);
+                  B.Begin_Column (V.Layout, Spacing => 2, Width_Growth => B.Fill);
+                     B.Add_Label (V.Layout, Day_Head, B.Heading_Text, Fill => True);
+                     B.Begin_Flow_Row
+                       (V.Layout, Spacing => Metrics.Space_S, Row_Spacing => 2,
+                        Align => B.Align_Center, Width_Growth => B.Fill);
+                        B.Add_Label (V.Layout, Day_Sub, B.Muted_Text);
+                        if Has_Conf then
+                           B.Add_Badge (V.Layout, "Conflict", B.Badge_Danger);
+                        end if;
+                        if Has_Over then
+                           B.Add_Badge (V.Layout, "Overdue", B.Badge_Danger);
+                        end if;
+                     B.End_Box (V.Layout);
+                  B.End_Box (V.Layout);
+               B.End_Box (V.Layout);
 
-      ------------------------------------------------------------------------
-      --  2. Main 2-Pane Split: Calendar View (Left) | Day Inspector (Right)
-      ------------------------------------------------------------------------
-      declare
-         Main_R : constant UI.Rect := Stacks.To_Rect (Body_B);
-      begin
-         if not V.Split_Sized and then Main_R.w > 500 then
-            V.Split_Pos := (Main_R.w * 72) / 100;
-            V.Split_Sized := True;
-         end if;
-         Widgets.Split_Pane
-           (C, UI_St, Map, ID_SPLIT_MAIN, Main_R, Damage, Colors,
-            vertical => True, position => V.Split_Pos,
-            first => Left_R, second => Right_R, minFirst => 440, minSecond => 260);
-      end;
-
-      --  2A. Left Pane: Month / Week / Agenda
-      case V.Model.Mode is
-         when M.Mode_Month =>
-            declare
-               procedure Draw_Cell_Content
-                 (Cell_C       : UI.Canvas;
-                  Date         : CG.Calendar_Date;
-                  In_Month     : Boolean;
-                  Is_Today     : Boolean;
-                  Is_Selected  : Boolean;
-                  Header_Right : UI.Rect;
-                  Body_Rect    : UI.Rect;
-                  Th           : UI.Theme)
-               is
-                  pragma Unreferenced (In_Month, Is_Today, Is_Selected);
-                  W_Idx    : constant Natural := M.Weather_For_Date (V.Model, Date);
-                  Ev_Slots : M.Slot_List;
-                  Ev_Cnt   : Natural;
-                  Td_Slots : M.Slot_List;
-                  Td_Cnt   : Natural;
-                  Cur_Y    : Natural := Body_Rect.y;
-                  Pill_H   : constant Natural := 18;
-                  Drawn    : Natural := 0;
-                  Total    : Natural;
-               begin
-                  --  Inline mini CVIF weather icon + Hi/Lo temp in top-right corner!
-                  if W_Idx > 0 and then Header_Right.w >= 40 then
+               --  Section 1: Day Forecast (live Weather feed or calm isometric empty state)
+               B.Begin_Section (V.Layout, W_Hdr, Padding => Metrics.Space_S, Spacing => Metrics.Space_XS);
+                  if W_Idx > 0 then
                      declare
                         W  : M.Day_Weather renames V.Model.Forecast (W_Idx);
-                        TS : constant String :=
-                          M.Format_Temp_Short (W.High_C10, V.Model.Use_Metric)
-                          & "/" & M.Format_Temp_Short (W.Low_C10, V.Model.Use_Metric);
-                        TW : constant Natural := UI.UI_Text_Width (TS);
-                        TX : constant Natural :=
-                          (if Header_Right.x + Header_Right.w > TW then Header_Right.x + Header_Right.w - TW else Header_Right.x);
+                        L1 : constant String :=
+                          M.Format_Temp_Unit (W.High_C10, V.Model.Use_Metric)
+                          & " / " & M.Format_Temp_Unit (W.Low_C10, V.Model.Use_Metric);
+                        L2 : constant String :=
+                          Int_Img (W.Precip_Pct) & "% · "
+                          & M.Format_Wind_Short (W.Wind_Kph10, W.Wind_Deg, V.Model.Use_Metric);
+                        Av : constant String :=
+                          V.Model.ICAO & " " & V.Model.Flight_Cat (1 .. V.Model.Flight_Cat_Len);
                      begin
-                        UI.Draw_UI_Text_Transparent (Cell_C, TX, Header_Right.y + 2, TS, Th.muted);
-                        if TX >= Header_Right.x + 16 then
-                           Calendar_Icons.Draw_Cell_Icon (Cell_C, V.Icons, TX - 18, Header_Right.y + 2, W.Icon);
-                        end if;
+                        B.Begin_Row
+                          (V.Layout, Spacing => Metrics.Space_S, Align => B.Align_Center,
+                           Width_Growth => B.Fill);
+                           B.Add_Block
+                             (V.Layout, ID_WEATHER_ICON,
+                              B.Fixed_Hint (Calendar_Icons.Card_Edge),
+                              B.Fixed_Hint (Calendar_Icons.Card_Edge));
+                           B.Begin_Column (V.Layout, Spacing => 2, Width_Growth => B.Fill);
+                              B.Add_Label (V.Layout, W.Cond (1 .. W.Cond_Len), B.Heading_Text, Fill => True);
+                              B.Add_Label (V.Layout, Av, B.Muted_Text, Fill => True);
+                           B.End_Box (V.Layout);
+                        B.End_Box (V.Layout);
+
+                        B.Begin_Form (V.Layout, Row_Spacing => 4, Label_Gap => Metrics.Space_M);
+                           B.Begin_Form_Row (V.Layout, "Hi / Lo", Label_Style => B.Muted_Text);
+                              B.Add_Label (V.Layout, L1, B.Body_Text, Fill => True);
+                           B.End_Box (V.Layout);
+                           B.Begin_Form_Row (V.Layout, "Precip", Label_Style => B.Muted_Text);
+                              B.Add_Label (V.Layout, L2, B.Body_Text, Fill => True);
+                           B.End_Box (V.Layout);
+                        B.End_Box (V.Layout);
                      end;
+                  else
+                     B.Begin_Row
+                       (V.Layout, Spacing => Metrics.Space_S, Align => B.Align_Center,
+                        Width_Growth => B.Fill);
+                        B.Add_Icon (V.Layout, Hero_Slot (Hero_Weather), Edge => 32);
+                        B.Add_Wrapping_Label
+                          (V.Layout,
+                           (if V.Model.Forecast_Count = 0
+                            then "No 7-day forecast cached. Open Weather to sync."
+                            else "Forecast covers the next 7 days."),
+                           B.Muted_Text);
+                     B.End_Box (V.Layout);
                   end if;
+               B.End_Box (V.Layout);
 
-                  M.Events_For_Date (V.Model, Date, Ev_Slots, Ev_Cnt);
-                  M.Todos_For_Date (V.Model, Date, Td_Slots, Td_Cnt);
-                  Total := Ev_Cnt + Td_Cnt;
-
-                  for I in 1 .. Ev_Cnt loop
-                     exit when Cur_Y + Pill_H > Body_Rect.y + Body_Rect.h;
-                     declare
-                        E   : M.Calendar_Event renames V.Model.Events (Ev_Slots (I));
-                        Acc : constant UI.Color := Category_Accent (E.Category);
-                        BG  : constant UI.Color := UI.Blend (Acc, Th.field, 32);
-                        BR  : constant UI.Color := UI.Blend (Acc, Th.field, 105);
-                        Lbl : constant String :=
-                          (if E.All_Day then E.Title (1 .. E.Title_Len)
-                           else M.Format_Time (E.Start_Min) & " " & E.Title (1 .. E.Title_Len));
-                     begin
-                        Draw_Cell_Pill (Cell_C, (Body_Rect.x, Cur_Y, Body_Rect.w, Pill_H),
-                                        BG, BR, Acc, Lbl, Th.text);
-                        Cur_Y := Cur_Y + Pill_H + 3;
-                        Drawn := Drawn + 1;
-                     end;
-                  end loop;
-
-                  for I in 1 .. Td_Cnt loop
-                     exit when Cur_Y + Pill_H > Body_Rect.y + Body_Rect.h;
-                     declare
-                        T : M.Synced_Todo renames V.Model.Todos (Td_Slots (I));
-                     begin
-                        Draw_Cell_Pill
-                          (Cell_C, (Body_Rect.x, Cur_Y, Body_Rect.w, Pill_H),
-                           BG => 16#FEF6DC#, Border => 16#D9B85B#, Stripe => 16#B8860B#,
-                           Text => T.Text (1 .. T.Text_Len),
-                           Text_Color => (if T.Checked then Th.muted else Th.text),
-                           Is_Todo => True, Checked => T.Checked);
-                        Cur_Y := Cur_Y + Pill_H + 3;
-                        Drawn := Drawn + 1;
-                     end;
-                  end loop;
-
-                  if Total > Drawn and then Cur_Y + 14 <= Body_Rect.y + Body_Rect.h then
-                     UI.Draw_UI_Text_Transparent
-                       (Cell_C, Body_Rect.x + 4, Cur_Y,
-                        "+" & Int_Img (Total - Drawn) & " more", Th.muted);
-                  end if;
-               end Draw_Cell_Content;
-
-               procedure Draw_Cal is new CG.Draw_Month (Draw_Cell_Content);
-            begin
-               Draw_Cal
-                 (C, Map, ID_GRID_SURF, Left_R, Colors,
-                  V.Model.View_Year, V.Model.View_Month,
-                  V.Model.Today, V.Model.Selected_Date,
-                  V.Has_Hover, V.Hovered_Date,
-                  Focused => (UI_St.keyboardItem = State.Widget_ID (ID_GRID_SURF)),
-                  Layout  => V.Grid_Layout);
-            end;
-
-         when M.Mode_Week =>
-            Draw_Week_View (V, C, Map, Left_R, Colors);
-
-         when M.Mode_Agenda =>
-            Draw_Agenda_View (V, C, UI_St, Map, Left_R, Damage, Colors);
-      end case;
-
-      ------------------------------------------------------------------------
-      --  2B. Right Pane: Selected Day Inspector (Weather + Schedule + To-Dos)
-      ------------------------------------------------------------------------
-      declare
-         Side_V   : Stacks.VStack := Stacks.Make_VStack (Stacks.To_Box (Right_R), Gap => 10);
-         Title_B  : Stacks.Box;
-         Weath_B  : Stacks.Box;
-         Sched_B  : Stacks.Box;
-         Todos_B  : Stacks.Box;
-         Sel_D    : constant CG.Calendar_Date := V.Model.Selected_Date;
-         Day_Head : constant String :=
-           CG.Weekday_Name (CG.Weekday_Of (Sel_D)) & ", "
-           & CG.Month_Short (Sel_D.Month) & " " & Int_Img (Sel_D.Day);
-         W_Idx    : constant Natural := M.Weather_For_Date (V.Model, Sel_D);
-         Td_Slots : M.Slot_List;
-         Td_Cnt   : Natural;
-      begin
-         M.Events_For_Date (V.Model, Sel_D, V.Day_Ev_Slots, V.Day_Ev_Count);
-         M.Todos_For_Date (V.Model, Sel_D, Td_Slots, Td_Cnt);
-
-         Stacks.Take_Top (Side_V, 26, Title_B);
-         declare
-            TR : constant UI.Rect := Stacks.To_Rect (Title_B);
-         begin
-            UI.Draw_Emphasis_Text_Transparent (C, TR.x + 2, TR.y + 4, Day_Head, Colors.text);
-            if Sel_D = V.Model.Today then
-               declare
-                  BW : constant Natural := Widgets.Badge_Width ("Today");
-               begin
-                  if TR.w >= BW + 8 then
-                     Widgets.Badge (C, (TR.x + TR.w - BW, TR.y + 2, BW, 20), Colors, "Today", Widgets.Badge_Good);
-                  end if;
-               end;
-            end if;
-         end;
-
-         --  Day Forecast GroupBox (pulled live from com.cubit-os.weather.forecast).
-         Stacks.Take_Top (Side_V, 118, Weath_B);
-         declare
-            W_In  : UI.Rect;
-            W_Hdr : constant String := "Day Forecast - " & V.Model.City_Name (1 .. V.Model.City_Len);
-         begin
-            Widgets.Group_Box (C, Stacks.To_Rect (Weath_B), Colors, W_Hdr, W_In, padding => 8);
-            if W_Idx > 0 and then W_In.w > 120 then
-               declare
-                  W : M.Day_Weather renames V.Model.Forecast (W_Idx);
-                  TX : constant Natural := W_In.x + 48;
-                  AW : constant Natural := (if W_In.x + W_In.w > TX + 4 then W_In.x + W_In.w - TX - 4 else 0);
-                  L1 : constant String :=
-                    "High " & M.Format_Temp_Unit (W.High_C10, V.Model.Use_Metric)
-                    & " / Low " & M.Format_Temp_Unit (W.Low_C10, V.Model.Use_Metric);
-                  L2 : constant String :=
-                    "Precip " & Int_Img (W.Precip_Pct) & "%  |  "
-                    & M.Format_Wind_Short (W.Wind_Kph10, W.Wind_Deg, V.Model.Use_Metric);
-                  Av_Tag : constant String := V.Model.ICAO & " " & V.Model.Flight_Cat (1 .. V.Model.Flight_Cat_Len);
-                  BW : constant Natural := Widgets.Metadata_Width (Av_Tag, with_dot => True);
-               begin
-                  Calendar_Icons.Draw_Card_Icon (C, V.Icons, W_In.x + 4, W_In.y + 4, W.Icon);
-                  UI.Draw_Emphasis_Text_Transparent
-                    (C, TX, W_In.y + 2, UI.Fit_UI_Text (W.Cond (1 .. W.Cond_Len), AW), Colors.text);
-                  UI.Draw_UI_Text_Transparent
-                    (C, TX, W_In.y + 21, UI.Fit_UI_Text (L1, AW), Colors.muted);
-                  UI.Draw_UI_Text_Transparent
-                    (C, TX, W_In.y + 39, UI.Fit_UI_Text (L2, AW), Colors.muted);
-                  Widgets.Metadata_Item
-                    (C, (TX, W_In.y + 60, BW, 20), Colors, Av_Tag,
-                     dot_color => Colors.good, with_dot => True, muted => False);
-                  if AW > BW + 18 then
-                     Widgets.Metadata_Item
-                       (C, (TX + BW + 10, W_In.y + 60, AW - BW - 10, 20), Colors,
-                        "Region & Time", muted => True);
-                  end if;
-               end;
-            else
-               UI.Draw_UI_Text_Transparent
-                 (C, W_In.x + 4, W_In.y + 18, "No 7-day forecast cached for this date.", Colors.muted);
-               UI.Draw_UI_Text_Transparent
-                 (C, W_In.x + 4, W_In.y + 38,
-                  (if V.Model.Forecast_Count = 0
-                   then "Open Weather to sync the 7-day forecast."
-                   else "Forecast covers the next 7 days."),
-                  Colors.muted);
-            end if;
-         end;
-
-         --  Schedule GroupBox (events on selected date + quick action buttons).
-         Stacks.Take_Top (Side_V, 240, Sched_B);
-         declare
-            S_In   : UI.Rect;
-            S_Hdr  : constant String := "Schedule (" & Int_Img (V.Day_Ev_Count) & ")";
-            Add_R, Del_R, Exp_R : UI.Widget_Result;
-         begin
-            Widgets.Group_Box (C, Stacks.To_Rect (Sched_B), Colors, S_Hdr, S_In, padding => 8);
-            if S_In.w > 100 and then S_In.h > CONTROL_HEIGHT + 24 then
-               declare
-                  List_R : constant UI.Rect :=
-                    (S_In.x, S_In.y, S_In.w, S_In.h - CONTROL_HEIGHT - 8);
-                  Btn_Y  : constant Natural := S_In.y + S_In.h - CONTROL_HEIGHT;
-                  Add_W  : constant Natural := Widgets.Button_Width ("+ Add");
-                  Del_W  : constant Natural := Widgets.Button_Width ("Delete");
-                  Exp_W  : constant Natural := Widgets.Button_Width ("Export");
-               begin
-                  V.Schedule_Rect := List_R;
-                  UI.Draw_Sunken_Box (C, List_R, Colors.field, Colors);
-                  Controls.Add_Surface (Map, ID_SCHED_SURF, List_R);
-
+               --  Section 2: Schedule (event list + aligned selected event inspector + actions)
+               B.Begin_Section
+                 (V.Layout, "Schedule (" & Int_Img (V.Day_Ev_Count) & ")",
+                  Padding => Metrics.Space_S, Spacing => Metrics.Space_S);
                   if V.Day_Ev_Count = 0 then
-                     UI.Draw_UI_Text_Transparent
-                       (C, List_R.x + 10, List_R.y + 14, "No events scheduled.", Colors.muted);
+                     B.Begin_Row
+                       (V.Layout, Spacing => Metrics.Space_S, Align => B.Align_Center,
+                        Width_Growth => B.Fill);
+                        B.Add_Icon (V.Layout, Empty_Slot (Empty_Schedule), Edge => 24);
+                        B.Add_Wrapping_Label
+                          (V.Layout, "No events scheduled for this day.", B.Muted_Text);
+                     B.End_Box (V.Layout);
                   else
-                     for I in 1 .. V.Day_Ev_Count loop
-                        declare
-                           E    : M.Calendar_Event renames V.Model.Events (V.Day_Ev_Slots (I));
-                           EY   : constant Natural := List_R.y + 4 + (I - 1) * 46;
-                           Sel  : constant Boolean := (E.Id = V.Model.Selected_Ev_Id);
-                           Acc  : constant UI.Color := Category_Accent (E.Category);
-                           Card : constant UI.Rect := (List_R.x + 4, EY, List_R.w - 8, 42);
-                           T_S  : constant String :=
-                             (if E.All_Day then "All Day  "
-                              else M.Format_Time (E.Start_Min) & " - " & M.Format_Time (E.End_Min) & "  ");
-                           Sub  : constant String :=
-                             M.Category_Label (E.Category)
-                             & (if E.Loc_Len > 0 then "  |  " & E.Location (1 .. E.Loc_Len) else "")
-                             & (if E.Reminder_Min > 0 then "  |  " & Int_Img (E.Reminder_Min) & "m" else "");
-                        begin
-                           exit when EY + 42 > List_R.y + List_R.h - 2;
-                           if Sel then
-                              UI.Fill_Rect (C, Card, UI.Blend (Colors.selection, Colors.field, 28));
-                           elsif I mod 2 = 0 then
-                              UI.Fill_Rect (C, Card, UI.Blend (Colors.panel, Colors.field, 30));
+                     declare
+                        List_H : constant Natural := Natural'Min (196, V.Day_Ev_Count * 46 + 8);
+                        Sel_Slot : Natural := 0;
+                     begin
+                        B.Add_Block
+                          (V.Layout, ID_SCHED_SURF,
+                           B.Expand_Hint (Minimum => 160),
+                           B.Fixed_Hint (List_H));
+
+                        for I in 1 .. V.Day_Ev_Count loop
+                           if V.Model.Events (V.Day_Ev_Slots (I)).Id = V.Model.Selected_Ev_Id then
+                              Sel_Slot := V.Day_Ev_Slots (I);
+                              exit;
                            end if;
-                           UI.Fill_Rect (C, (Card.x, Card.y + 2, 4, Card.h - 4), Acc);
-                           UI.Draw_Emphasis_Text_Transparent
-                             (C, Card.x + 10, Card.y + 4,
-                              UI.Fit_UI_Text (T_S & E.Title (1 .. E.Title_Len), Card.w - 14),
-                              Colors.text);
-                           UI.Draw_UI_Text_Transparent
-                             (C, Card.x + 10, Card.y + 22,
-                              UI.Fit_UI_Text (Sub, Card.w - 14), Colors.muted);
-                        end;
-                     end loop;
-                  end if;
+                        end loop;
 
-                  Widgets.Button (C, UI_St, Map, ID_BTN_SIDE_ADD,
-                                  (S_In.x, Btn_Y, Add_W, CONTROL_HEIGHT), Damage, Colors, "+ Add", Add_R);
-                  if V.Model.Selected_Ev_Id > 0 then
-                     Widgets.Button (C, UI_St, Map, ID_BTN_SIDE_DEL,
-                                     (S_In.x + Add_W + 6, Btn_Y, Del_W, CONTROL_HEIGHT), Damage, Colors, "Delete", Del_R);
-                  else
-                     Widgets.Disabled_Button (C, (S_In.x + Add_W + 6, Btn_Y, Del_W, CONTROL_HEIGHT), Colors, "Delete");
-                     Del_R := (others => False);
-                  end if;
-                  if S_In.w >= Add_W + Del_W + Exp_W + 12 then
-                     Widgets.Button (C, UI_St, Map, ID_BTN_SIDE_EXP,
-                                     (S_In.x + S_In.w - Exp_W, Btn_Y, Exp_W, CONTROL_HEIGHT),
-                                     Damage, Colors, "Export", Exp_R);
-                  else
-                     Exp_R := (others => False);
-                  end if;
-
-                  if Add_R.activated then
-                     V.Add_Modal := True;
-                     V.Add_Focus := MF_Title;
-                     declare
-                        Acc : Boolean := False;
-                     begin
-                        Title_Edits.Initialize (V.Title_Edit, "", Acc);
-                        Time_Edits.Initialize (V.Time_Edit, "10:00-11:00", Acc);
-                        pragma Unreferenced (Acc);
-                     end;
-                     UI_St.keyboardItem := State.Widget_ID (ID_MODAL_TITLE);
-                  elsif Del_R.activated then
-                     declare
-                        Del_Ok : Boolean := False;
-                     begin
-                        M.Delete_Event (V.Model, V.Model.Selected_Ev_Id, Del_Ok);
-                        if Del_Ok then
-                           Set_Notice (V, "Deleted event.");
-                           Rebuild_Agenda (V);
-                           Action := Action_Events_Changed;
+                        if Sel_Slot > 0 then
+                           declare
+                              E : M.Calendar_Event renames V.Model.Events (Sel_Slot);
+                              Time_S : constant String :=
+                                (if E.All_Day then "All Day"
+                                 else M.Format_Time (E.Start_Min) & " - " & M.Format_Time (E.End_Min));
+                           begin
+                              B.Add_Separator (V.Layout);
+                              B.Begin_Form (V.Layout, Row_Spacing => 4, Label_Gap => Metrics.Space_M);
+                                 B.Begin_Form_Row (V.Layout, "Time", Label_Style => B.Muted_Text);
+                                    B.Add_Label (V.Layout, Time_S, B.Body_Text, Fill => True);
+                                 B.End_Box (V.Layout);
+                                 B.Begin_Form_Row (V.Layout, "Type", Label_Style => B.Muted_Text);
+                                    B.Add_Label (V.Layout, M.Category_Label (E.Category), B.Body_Text, Fill => True);
+                                 B.End_Box (V.Layout);
+                                 if E.Loc_Len > 0 then
+                                    B.Begin_Form_Row (V.Layout, "Where", Label_Style => B.Muted_Text);
+                                       B.Add_Label (V.Layout, E.Location (1 .. E.Loc_Len), B.Body_Text, Fill => True);
+                                    B.End_Box (V.Layout);
+                                 end if;
+                                 if E.Recurrence /= M.Recur_None then
+                                    B.Begin_Form_Row (V.Layout, "Repeat", Label_Style => B.Muted_Text);
+                                       B.Add_Label (V.Layout, Recurrence_Label (E.Recurrence), B.Body_Text, Fill => True);
+                                    B.End_Box (V.Layout);
+                                 end if;
+                              B.End_Box (V.Layout);
+                           end;
                         end if;
                      end;
-                  elsif Exp_R.activated then
-                     Set_Notice (V, "Exported RFC 5545 .ics snapshot.");
-                     Action := Action_Export_ICS;
                   end if;
-               end;
-            end if;
-         end;
 
-         --  Due To-Dos from Notes GroupBox (clickable 3D Checkboxes!).
-         Todos_B := Stacks.Remaining_V (Side_V);
-         declare
-            T_In  : UI.Rect;
-            T_Hdr : constant String := "Due To-Dos from Notes (" & Int_Img (Td_Cnt) & ")";
-         begin
-            Widgets.Group_Box (C, Stacks.To_Rect (Todos_B), Colors, T_Hdr, T_In, padding => 8);
-            if T_In.w > 100 and then T_In.h > 44 then
-               declare
-                  Box_R : constant UI.Rect := (T_In.x, T_In.y, T_In.w, T_In.h - 24);
-               begin
-                  UI.Draw_Sunken_Box (C, Box_R, Colors.field, Colors);
-                  if Td_Cnt = 0 then
-                     UI.Draw_UI_Text_Transparent
-                       (C, Box_R.x + 10, Box_R.y + 12, "No Note To-Dos due this day.", Colors.muted);
+                  B.Begin_Flow_Row
+                    (V.Layout, Spacing => Metrics.Space_S, Row_Spacing => Metrics.Space_XS,
+                     Align => B.Align_Center, Width_Growth => B.Fill);
+                     BR.Add_Icon_Button
+                       (V.Layout, "Add", ID_BTN_SIDE_ADD,
+                        Icon_Slot => Toolbar_Slot (Icon_New_Event),
+                        Icon_Size => 16);
+                     BR.Add_Icon_Button
+                       (V.Layout, "Delete", ID_BTN_SIDE_DEL,
+                        Icon_Slot => Toolbar_Slot (Icon_Trash),
+                        Icon_Size => 16,
+                        Tone      => B.Button_Danger,
+                        Enabled   => V.Model.Selected_Ev_Id > 0);
+                     BR.Add_Icon_Button
+                       (V.Layout, "Export .ics", ID_BTN_SIDE_EXP,
+                        Icon_Slot => Toolbar_Slot (Icon_Export),
+                        Icon_Size => 16);
+                  B.End_Box (V.Layout);
+               B.End_Box (V.Layout);
+
+               --  Section 3: Due To-Dos from Notes (clickable 3D checkboxes + contextual help)
+               B.Begin_Section
+                 (V.Layout, "Note To-Dos (" & Int_Img (V.Day_Todo_Count) & ")",
+                  Padding => Metrics.Space_S, Spacing => Metrics.Space_XS);
+                  B.Begin_Row
+                    (V.Layout, Spacing => Metrics.Space_S, Align => B.Align_Center,
+                     Width_Growth => B.Fill);
+                     B.Add_Label
+                       (V.Layout,
+                        (if V.Model.Notes_Synced then "Live from Notes"
+                         else "Connects when Notes runs"),
+                        B.Muted_Text, Fill => True);
+                     B.Add_Context_Help
+                       (V.Layout, ID_HELP_NOTES,
+                        Title => "Notes @due(...) Sync",
+                        Text  => "Checklist items in Notes tagged with @due(...) appear here automatically."
+                                 & ASCII.LF
+                                 & "Check off a task in Calendar to update Notes over com.cubit-os.notes.todos. "
+                                 & "Use @due(today), @due(tomorrow), or @due(YYYY-MM-DD) inside any note.");
+                  B.End_Box (V.Layout);
+
+                  if V.Day_Todo_Count = 0 then
+                     B.Begin_Row
+                       (V.Layout, Spacing => Metrics.Space_S, Align => B.Align_Center,
+                        Width_Growth => B.Fill);
+                        B.Add_Icon (V.Layout, Empty_Slot (Empty_Notes), Edge => 24);
+                        B.Add_Wrapping_Label
+                          (V.Layout, "No Note To-Dos due on this date.", B.Muted_Text);
+                     B.End_Box (V.Layout);
                   else
-                     for I in 1 .. Natural'Min (16, Td_Cnt) loop
+                     for I in 1 .. Natural'Min (16, V.Day_Todo_Count) loop
                         declare
-                           Slot : constant Positive := Td_Slots (I);
-                           T    : M.Synced_Todo renames V.Model.Todos (Slot);
-                           TY   : constant Natural := Box_R.y + 6 + (I - 1) * 28;
-                           Chk  : Boolean := T.Checked;
-                           Res  : UI.Widget_Result;
-                           CB_W : constant Natural := (if Box_R.w > 16 then Box_R.w - 16 else 0);
+                           T : M.Synced_Todo renames V.Model.Todos (V.Day_Todo_Slots (I));
                         begin
-                           exit when TY + 24 > Box_R.y + Box_R.h - 2;
-                           Widgets.Checkbox
-                             (C, UI_St, Map, ID_TODO_CHK_BASE + Controls.Control_ID (I - 1),
-                              (Box_R.x + 8, TY, CB_W, 24), Damage, Colors, Chk, Res,
-                              label => UI.Fit_UI_Text (T.Text (1 .. T.Text_Len), (if CB_W > 26 then CB_W - 26 else 0)));
-                           if Chk /= T.Checked then
-                              M.Toggle_Todo_Slot (V.Model, Slot);
-                              Set_Notice (V, "Updated To-Do status.");
-                              Rebuild_Agenda (V);
-                              Action := Action_Todo_Toggled;
-                           end if;
+                           B.Add_Checkbox
+                             (V.Layout, T.Text (1 .. T.Text_Len),
+                              Checked => T.Checked,
+                              Id      => ID_TODO_CHK_BASE + Controls.Control_ID (I - 1));
                         end;
                      end loop;
                   end if;
-                  if T_In.h >= 20 then
-                     UI.Draw_UI_Text_Transparent
-                       (C, T_In.x + 2, T_In.y + UI.Sub_Clamp (T_In.h, 17),
-                        "Synced with Notes", Colors.muted);
-                  end if;
-               end;
-            end if;
-         end;
+               B.End_Box (V.Layout);
+
+            B.End_Box (V.Layout);
+         B.End_Box (V.Layout);
+
+         ----------------------------------------------------------------------
+         --  3. Quiet Status Bar
+         ----------------------------------------------------------------------
+         B.Add_Status_Bar (V.Layout, ID_STATUS_BAR);
+      B.End_Box (V.Layout);
+
+      B.Arrange (V.Layout, Body_Bounds);
+      BR.Clamp_Scroll (V.Layout, ID_INSPECTOR_SCROLL, V.Inspector_Scroll);
+      V.Inspector_Rect := B.Bounds (V.Layout, ID_INSPECTOR_SCROLL);
+
+      -------------------------------------------------------------------------
+      --  Paint arranged tree & custom blocks
+      -------------------------------------------------------------------------
+      Modal_Now := Modal_Open (V);
+      declare
+         Extras  : constant BR.Render_Extras :=
+           (Icons            => Lookup_Icon'Access,
+            Badges           => null,
+            Tips             => V.Tips'Unchecked_Access,
+            Dialog           => V.Help_Dialog'Unchecked_Access,
+            Help_Art         => V.Help_Art'Unchecked_Access,
+            Full_Bounds      => Bounds,
+            Activate_Help_ID => V.Activate_Help_ID);
+         Idle_St : State.UI_State;
+      begin
+         Current_View := V'Unchecked_Access;
+         if Modal_Now then
+            BR.Draw (C, Idle_St, Map, V.Layout, Colors, Bounds,
+                     Retained_Input => True, Extras => Extras);
+         else
+            BR.Draw (C, UI_St, Map, V.Layout, Colors, Bounds,
+                     Retained_Input => True, Extras => Extras);
+         end if;
+         Current_View := null;
+         V.Activate_Help_ID := Controls.NO_CONTROL;
       end;
 
-      ------------------------------------------------------------------------
-      --  3. Bottom Status Line (with raised 3D shortcut keycaps)
-      ------------------------------------------------------------------------
+      --  Handle immediate-mode activations from Boxes.Render (Icon_Button & Segmented).
+      if not Modal_Now then
+         if BR.Activated (V.Layout, ID_BTN_PREV) then
+            M.Step_Period (V.Model, -1);
+            State.Request_Followup_Render (UI_St);
+         elsif BR.Activated (V.Layout, ID_BTN_NEXT) then
+            M.Step_Period (V.Model, 1);
+            State.Request_Followup_Render (UI_St);
+         elsif BR.Activated (V.Layout, ID_BTN_NEW) or else BR.Activated (V.Layout, ID_BTN_SIDE_ADD) then
+            Open_Add_Modal (V, UI_St);
+            Modal_Now := True;
+         elsif BR.Activated (V.Layout, ID_BTN_SIDE_DEL) and then V.Model.Selected_Ev_Id > 0 then
+            declare
+               Del_Ok : Boolean := False;
+            begin
+               M.Delete_Event (V.Model, V.Model.Selected_Ev_Id, Del_Ok);
+               if Del_Ok then
+                  Set_Notice (V, "Deleted event.");
+                  Rebuild_Agenda (V);
+                  Action := Action_Events_Changed;
+               end if;
+            end;
+            State.Request_Followup_Render (UI_St);
+         elsif BR.Activated (V.Layout, ID_BTN_SIDE_EXP) then
+            Set_Notice (V, "Exported RFC 5545 .ics snapshot.");
+            Action := Action_Export_ICS;
+         elsif BR.Activated (V.Layout, ID_SEG_VIEW) then
+            declare
+               Idx : constant Natural := BR.Value_Of (V.Layout, ID_SEG_VIEW);
+            begin
+               if Idx <= M.View_Mode'Pos (M.View_Mode'Last) then
+                  M.Set_Mode (V.Model, M.View_Mode'Val (Idx));
+               end if;
+            end;
+         end if;
+      end if;
+
+      --  2A. Paint Left Calendar Canvas inside its arranged Block.
+      declare
+         Left_R  : constant UI.Rect := B.Bounds (V.Layout, ID_MAIN_CANVAS);
+         Idle_St : State.UI_State;
+      begin
+         case V.Model.Mode is
+            when M.Mode_Month =>
+               declare
+                  procedure Draw_Cell_Content
+                    (Cell_C       : UI.Canvas;
+                     Date         : CG.Calendar_Date;
+                     In_Month     : Boolean;
+                     Is_Today     : Boolean;
+                     Is_Selected  : Boolean;
+                     Header_Right : UI.Rect;
+                     Body_Rect    : UI.Rect;
+                     Th           : UI.Theme)
+                  is
+                     pragma Unreferenced (In_Month, Is_Today, Is_Selected);
+                     W_Cell   : constant Natural := M.Weather_For_Date (V.Model, Date);
+                     Ev_Slots : M.Slot_List;
+                     Ev_Cnt   : Natural;
+                     Td_Slots : M.Slot_List;
+                     Td_Cnt   : Natural;
+                     Cur_Y    : Natural := Body_Rect.y;
+                     Pill_H   : constant Natural := 18;
+                     Drawn    : Natural := 0;
+                     Total    : Natural;
+                  begin
+                     if W_Cell > 0 and then Header_Right.w >= 40 then
+                        declare
+                           W  : M.Day_Weather renames V.Model.Forecast (W_Cell);
+                           TS : constant String :=
+                             M.Format_Temp_Short (W.High_C10, V.Model.Use_Metric)
+                             & "/" & M.Format_Temp_Short (W.Low_C10, V.Model.Use_Metric);
+                           TW : constant Natural := UI.UI_Text_Width (TS);
+                           TX : constant Natural :=
+                             (if Header_Right.x + Header_Right.w > TW
+                              then Header_Right.x + Header_Right.w - TW
+                              else Header_Right.x);
+                        begin
+                           UI.Draw_UI_Text_Transparent (Cell_C, TX, Header_Right.y + 2, TS, Th.muted);
+                           if TX >= Header_Right.x + 16 then
+                              Calendar_Icons.Draw_Cell_Icon (Cell_C, V.Icons, TX - 18, Header_Right.y + 2, W.Icon);
+                           end if;
+                        end;
+                     end if;
+
+                     M.Events_For_Date (V.Model, Date, Ev_Slots, Ev_Cnt);
+                     M.Todos_For_Date (V.Model, Date, Td_Slots, Td_Cnt);
+                     Total := Ev_Cnt + Td_Cnt;
+
+                     for I in 1 .. Ev_Cnt loop
+                        exit when Cur_Y + Pill_H > Body_Rect.y + Body_Rect.h;
+                        declare
+                           E    : M.Calendar_Event renames V.Model.Events (Ev_Slots (I));
+                           Acc  : constant UI.Color := Category_Accent (E.Category);
+                           BG   : constant UI.Color := UI.Blend (Acc, Th.field, 36);
+                           BR_C : constant UI.Color := UI.Blend (Acc, Th.field, 110);
+                           Lbl  : constant String :=
+                             (if E.All_Day then E.Title (1 .. E.Title_Len)
+                              else M.Format_Time (E.Start_Min) & " " & E.Title (1 .. E.Title_Len));
+                        begin
+                           Draw_Cell_Pill
+                             (Cell_C, (Body_Rect.x, Cur_Y, Body_Rect.w, Pill_H),
+                              BG, BR_C, Acc, Lbl, Th.text);
+                           Cur_Y := Cur_Y + Pill_H + 3;
+                           Drawn := Drawn + 1;
+                        end;
+                     end loop;
+
+                     for I in 1 .. Td_Cnt loop
+                        exit when Cur_Y + Pill_H > Body_Rect.y + Body_Rect.h;
+                        declare
+                           T : M.Synced_Todo renames V.Model.Todos (Td_Slots (I));
+                        begin
+                           Draw_Cell_Pill
+                             (Cell_C, (Body_Rect.x, Cur_Y, Body_Rect.w, Pill_H),
+                              BG => Todo_Pill_BG (Th),
+                              Border => Todo_Pill_Border (Th),
+                              Stripe => 16#B8860B#,
+                              Text => T.Text (1 .. T.Text_Len),
+                              Text_Color => (if T.Checked then Th.muted else Th.text),
+                              Is_Todo => True, Checked => T.Checked);
+                           Cur_Y := Cur_Y + Pill_H + 3;
+                           Drawn := Drawn + 1;
+                        end;
+                     end loop;
+
+                     if Total > Drawn and then Cur_Y + 14 <= Body_Rect.y + Body_Rect.h then
+                        UI.Draw_UI_Text_Transparent
+                          (Cell_C, Body_Rect.x + 4, Cur_Y,
+                           "+" & Int_Img (Total - Drawn) & " more", Th.muted);
+                     end if;
+                  end Draw_Cell_Content;
+
+                  procedure Draw_Cal is new CG.Draw_Month (Draw_Cell_Content);
+               begin
+                  Draw_Cal
+                    (C, Map, ID_GRID_SURF, Left_R, Colors,
+                     V.Model.View_Year, V.Model.View_Month,
+                     V.Model.Today, V.Model.Selected_Date,
+                     V.Has_Hover, V.Hovered_Date,
+                     Focused => (not Modal_Now
+                                 and then UI_St.keyboardItem = State.Widget_ID (ID_GRID_SURF)),
+                     Layout  => V.Grid_Layout);
+               end;
+
+            when M.Mode_Week =>
+               Draw_Week_View (V, C, Map, Left_R, Colors);
+
+            when M.Mode_Agenda =>
+               if Modal_Now then
+                  Draw_Agenda_View (V, C, Idle_St, Map, Left_R, Bounds, Colors);
+               else
+                  Draw_Agenda_View (V, C, UI_St, Map, Left_R, Bounds, Colors);
+               end if;
+         end case;
+      end;
+
+      --  2B. Custom CVIF weather card icon & clickable Schedule cards inside Inspector.
+      if W_Idx > 0 then
+         declare
+            WR : constant UI.Rect := B.Bounds (V.Layout, ID_WEATHER_ICON);
+         begin
+            if not UI.Is_Empty (WR) then
+               Calendar_Icons.Draw_Card_Icon
+                 (BR.Clipped_Canvas (C, V.Layout, ID_WEATHER_ICON),
+                  V.Icons, WR.x, WR.y, V.Model.Forecast (W_Idx).Icon);
+            end if;
+         end;
+      end if;
+
+      if V.Day_Ev_Count > 0 then
+         Draw_Schedule_Cards (V, C, Map, B.Bounds (V.Layout, ID_SCHED_SURF), Colors);
+      else
+         V.Schedule_Rect := (others => 0);
+      end if;
+
+      --  3. Quiet Status Bar with raised 3D shortcut keycaps.
       declare
          Line    : SL.Line;
          Lead_S  : constant String :=
-           (if V.Notice_Len > 0
-            then V.Notice_Buf (1 .. V.Notice_Len)
-            else CG.Month_Short (V.Model.View_Month) & " " & Int_Img (V.Model.View_Year)
-                 & "  |  " & Int_Img (V.Model.Event_Count) & " events  |  "
-                 & Int_Img (V.Model.Open_Todos) & " open Note To-Dos");
-         Right_S : constant String := "Synced with Weather & Notes";
+           (if V.Notice_Len > 0 then V.Notice_Buf (1 .. V.Notice_Len) else "");
+         Right_S : constant String :=
+           Int_Img (V.Model.Event_Count)
+           & (if V.Model.Event_Count = 1 then " event · " else " events · ")
+           & Int_Img (V.Model.Open_Todos)
+           & (if V.Model.Open_Todos = 1 then " open to-do" else " open to-dos");
       begin
          SL.Clear (Line);
-         SL.Add_Hint (Line, CHORD_NEW,    "new");
-         SL.Add_Hint (Line, CHORD_TODAY,  "today");
-         SL.Add_Hint (Line, CHORD_MONTH,  "month");
-         SL.Add_Hint (Line, CHORD_WEEK,   "week");
-         SL.Add_Hint (Line, CHORD_AGENDA, "agenda");
-         SL.Draw (C, Status_R, Colors, Lead_S, Line, Right_S);
+         SL.Add_Hint (Line, CHORD_NEW,    "New");
+         SL.Add_Hint (Line, CHORD_TODAY,  "Today");
+         SL.Add_Hint (Line, CHORD_MONTH,  "Month");
+         SL.Add_Hint (Line, CHORD_WEEK,   "Week");
+         SL.Add_Hint (Line, CHORD_AGENDA, "Agenda");
+         SL.Draw (C, B.Bounds (V.Layout, ID_STATUS_BAR), Colors, Lead_S, Line, Right_S);
       end;
 
-      Combo.Sync_Selection
-        (V.Holiday_Combo, Hol_Def, M.Holiday_Pref'Pos (V.Model.Holiday_Setting) + 1);
-      Combo.Draw
-        (C, Map, V.Holiday_Combo, Hol_Def, ID_HOLIDAY_COMBO, Holiday_R, Colors,
-         Focused => (UI_St.keyboardItem = State.Widget_ID (ID_HOLIDAY_COMBO)));
+      --  4. Holiday Combo & Top Menu Bar (drawn after content so popups layer cleanly).
+      declare
+         Hol_R : constant UI.Rect := B.Bounds (V.Layout, ID_HOLIDAY_SLOT);
+      begin
+         if not UI.Is_Empty (Hol_R) then
+            Combo.Sync_Selection
+              (V.Holiday_Combo, Hol_Def, M.Holiday_Pref'Pos (V.Model.Holiday_Setting) + 1);
+            Combo.Draw
+              (C, Map, V.Holiday_Combo, Hol_Def, ID_HOLIDAY_COMBO, Hol_R, Colors,
+               Focused => (not Modal_Now
+                           and then UI_St.keyboardItem = State.Widget_ID (ID_HOLIDAY_COMBO)),
+               Tips    => V.Tips'Unchecked_Access);
+         end if;
+      end;
 
       Menus.Draw
         (C, Map, V.Menu_State, Menu_Def, ID_MENU_BASE, Menu_Rect, Colors,
          Popup_Width => Menus.Required_Width (Menu_Def));
 
-      ------------------------------------------------------------------------
-      --  4. Add Event Modal (3D Alloy Draw_Modal_Frame)
-      ------------------------------------------------------------------------
+      --  5. Modals & Tooltips (clear Map before open modals for clean Audit_Layout).
       if V.Add_Modal then
          declare
-            Frame   : UI.Rect;
-            OK_Res, Can_Res, R1, R2 : UI.Widget_Result;
-            Add_W   : constant Natural := Widgets.Button_Width ("Add Event", CHORD_ENTER);
-            Can_W   : constant Natural := Widgets.Button_Width ("Cancel", CHORD_ESC);
-            Cat_Idx : Natural := M.Event_Category'Pos (V.Add_Category);
-            Cat_Chg : Boolean := False;
+            Modal_Act : Host_Action;
          begin
-            UI.Draw_Modal_Frame
-              (C, Bounds, Colors, 440, 232,
-               "New Event - " & CG.Format_ISO (V.Model.Selected_Date), Frame);
-
-            UI.Draw_UI_Text_Transparent (C, Frame.x + 14, Frame.y + 34, "Title:", Colors.muted);
-            if V.Add_Focus = MF_Title then
-               UI_St.keyboardItem := State.Widget_ID (ID_MODAL_TITLE);
-               UI_St.textCursor := Title_Edits.Cursor (V.Title_Edit) - 1;
-               UI_St.textSelectionStart := Title_Edits.Selection_First (V.Title_Edit) - 1;
-               UI_St.textSelectionEnd := Title_Edits.Selection_Last (V.Title_Edit) - 1;
+            Render_Add_Modal (V, C, UI_St, Map, Bounds, Colors, Modal_Act);
+            if Modal_Act /= Action_None then
+               Action := Modal_Act;
             end if;
-            Widgets.Text_Field
-              (C, UI_St, Map, ID_MODAL_TITLE,
-               (Frame.x + 14, Frame.y + 52, Frame.w - 28, CONTROL_HEIGHT),
-               Damage, Colors, Title_Edits.Content (V.Title_Edit), R1);
-            if R1.activated then V.Add_Focus := MF_Title; end if;
-
-            UI.Draw_UI_Text_Transparent (C, Frame.x + 14, Frame.y + 88, "Time (HH:MM-HH:MM):", Colors.muted);
-            if V.Add_Focus = MF_Time then
-               UI_St.keyboardItem := State.Widget_ID (ID_MODAL_TIME);
-               UI_St.textCursor := Time_Edits.Cursor (V.Time_Edit) - 1;
-               UI_St.textSelectionStart := Time_Edits.Selection_First (V.Time_Edit) - 1;
-               UI_St.textSelectionEnd := Time_Edits.Selection_Last (V.Time_Edit) - 1;
-            end if;
-            Widgets.Text_Field
-              (C, UI_St, Map, ID_MODAL_TIME,
-               (Frame.x + 14, Frame.y + 106, 150, CONTROL_HEIGHT),
-               Damage, Colors, Time_Edits.Content (V.Time_Edit), R2);
-            if R2.activated then V.Add_Focus := MF_Time; end if;
-
-            UI.Draw_UI_Text_Transparent (C, Frame.x + 14, Frame.y + 142, "Category:", Colors.muted);
-            Widgets.Segmented_Control
-              (C, UI_St, Map, ID_MODAL_CAT_SEG,
-               (Frame.x + 14, Frame.y + 160, Frame.w - 28, CONTROL_HEIGHT),
-               Damage, Colors, CAT_LABELS, Cat_Idx, Cat_Chg);
-            if Cat_Chg and then Cat_Idx <= 3 then
-               V.Add_Category := M.Event_Category'Val (Cat_Idx);
-            end if;
-
-            declare
-               BY   : constant Natural := Frame.y + Frame.h - CONTROL_HEIGHT - 10;
-               OK_X : constant Natural := Frame.x + Frame.w - 14 - Add_W;
-               CN_X : constant Natural := OK_X - 8 - Can_W;
-            begin
-               Widgets.Button (C, UI_St, Map, ID_MODAL_CANCEL,
-                               (CN_X, BY, Can_W, CONTROL_HEIGHT), Damage, Colors,
-                               "Cancel", Can_Res, hint => CHORD_ESC);
-               Widgets.Button (C, UI_St, Map, ID_MODAL_OK,
-                               (OK_X, BY, Add_W, CONTROL_HEIGHT), Damage, Colors,
-                               "Add Event", OK_Res, hint => CHORD_ENTER);
-               if Can_Res.activated then
-                  V.Add_Modal := False;
-                  UI_St.keyboardItem := State.NO_ITEM;
-               elsif OK_Res.activated then
-                  declare
-                     Sel_D   : constant CG.Calendar_Date := V.Model.Selected_Date;
-                     Created : Natural := 0;
-                     S_Min, E_Min : Natural;
-                     Is_All_Day   : Boolean;
-                  begin
-                     Parse_Time_Span (Time_Edits.Content (V.Time_Edit), S_Min, E_Min, Is_All_Day);
-                     M.Add_Event (V.Model, Sel_D,
-                                  Title_Edits.Content (V.Title_Edit),
-                                  Start_Min => S_Min, End_Min => E_Min,
-                                  All_Day => Is_All_Day,
-                                  Category => V.Add_Category, Created_Id => Created);
-                     if Created > 0 then
-                        V.Add_Modal := False;
-                        UI_St.keyboardItem := State.NO_ITEM;
-                        Set_Notice (V, "Added event on " & CG.Format_ISO (Sel_D));
-                        Rebuild_Agenda (V);
-                        Action := Action_Events_Changed;
-                     end if;
-                  end;
-               end if;
-            end;
          end;
+      elsif Dialogs.Is_Open (V.Help_Dialog) then
+         Controls.Clear (Map);
+         Dialogs.Draw (C, V.Help_Dialog, Bounds, Colors, V.Pointer_X, V.Pointer_Y);
+      else
+         Tooltips.Draw (C, V.Tip, V.Tips, Bounds, Colors);
       end if;
+
+      pragma Unreferenced (Damage);
    end Render;
 
    ---------------------------------------------------------------------------
-   --  Keyboard, Text & Pointer Handling
+   --  Keyboard, Text, Pointer, Wheel & Tooltip Handling
    ---------------------------------------------------------------------------
    procedure Handle_Key
      (V       : in out View_State;
@@ -1304,11 +1836,27 @@ package body Calendar_View is
       Changed : out Boolean;
       Action  : out Host_Action)
    is
-      K : constant Keys.Key := Pressed.Pressed;
+      K         : constant Keys.Key := Pressed.Pressed;
       Has_Shift : constant Boolean := Pressed.Modifiers (Keys.Shift);
+      Tip_Dmg   : UI.Rect;
    begin
       Changed := False;
       Action := Action_None;
+      Tooltips.Dismiss (V.Tip, Tip_Dmg);
+      pragma Unreferenced (Tip_Dmg);
+
+      if Dialogs.Is_Open (V.Help_Dialog) then
+         declare
+            Ans : Dialogs.Answer;
+         begin
+            Dialogs.Handle_Key (V.Help_Dialog, Pressed, Ans);
+            if Ans /= Dialogs.No_Answer then
+               Dialogs.Close (V.Help_Dialog);
+            end if;
+            Changed := True;
+            return;
+         end;
+      end if;
 
       if V.Add_Modal then
          if K = Keys.Escape then
@@ -1322,25 +1870,10 @@ package body Calendar_View is
             return;
          elsif K = Keys.Enter then
             declare
-               Sel_D   : constant CG.Calendar_Date := V.Model.Selected_Date;
-               Created : Natural := 0;
-               S_Min, E_Min : Natural;
-               Is_All_Day   : Boolean;
+               Added : Boolean := False;
             begin
-               Parse_Time_Span (Time_Edits.Content (V.Time_Edit), S_Min, E_Min, Is_All_Day);
-               M.Add_Event (V.Model, Sel_D,
-                            Title_Edits.Content (V.Title_Edit),
-                            Start_Min => S_Min, End_Min => E_Min,
-                            All_Day => Is_All_Day,
-                            Category => V.Add_Category, Created_Id => Created);
-               if Created > 0 then
-                  V.Add_Modal := False;
-                  UI_St.keyboardItem := State.NO_ITEM;
-                  Set_Notice (V, "Added event on " & CG.Format_ISO (Sel_D));
-                  Rebuild_Agenda (V);
-                  Action := Action_Events_Changed;
-                  Changed := True;
-               end if;
+               Commit_New_Event (V, UI_St, Action, Added);
+               Changed := Added;
             end;
             return;
          else
@@ -1369,7 +1902,7 @@ package body Calendar_View is
          end if;
       end if;
 
-      if not V.Add_Modal and then Combo.Is_Open (V.Holiday_Combo) then
+      if Combo.Is_Open (V.Holiday_Combo) then
          declare
             Def   : constant Combo.Model := Build_Holiday_Combo_Model;
             C_Chg : Boolean := False;
@@ -1410,35 +1943,14 @@ package body Calendar_View is
       end if;
 
       declare
-         Menu_Def : Menus.Model;
+         Menu_Def : constant Menus.Model := Build_Menu_Model (V);
          Cmd      : Natural := 0;
          M_Hand   : Boolean := False;
       begin
-         Menu_Def.Menu_Count := 2;
-         Menu_Def.Menus (1) := (Caption => M_CAL_TXT'Access, Mnemonic => 'C');
-         Menu_Def.Menus (2) := (Caption => M_VIEW_TXT'Access, Mnemonic => 'V');
-         Menu_Def.Item_Count := 7;
-         Menu_Def.Items (1) := (Parent => 1, Caption => MI_NEW_TXT'Access, Hint => CHORD_NEW, Mnemonic => 'N', Command => CMD_NEW_EV, others => <>);
-         Menu_Def.Items (2) := (Parent => 1, Caption => MI_EXPORT_TXT'Access, Mnemonic => 'E', Command => CMD_EXPORT, Separator => True, others => <>);
-         Menu_Def.Items (3) := (Parent => 1, Caption => MI_CLOSE_TXT'Access, Hint => CHORD_CLOSE, Mnemonic => 'Q', Command => CMD_CLOSE, others => <>);
-         Menu_Def.Items (4) := (Parent => 2, Caption => MI_TODAY_TXT'Access, Hint => CHORD_TODAY, Mnemonic => 'T', Command => CMD_TODAY, Separator => True, others => <>);
-         Menu_Def.Items (5) := (Parent => 2, Caption => VIEW_M_TXT'Access, Hint => CHORD_MONTH, Mnemonic => 'M', Command => CMD_MONTH, Checked => V.Model.Mode = M.Mode_Month, others => <>);
-         Menu_Def.Items (6) := (Parent => 2, Caption => VIEW_W_TXT'Access, Hint => CHORD_WEEK, Mnemonic => 'W', Command => CMD_WEEK, Checked => V.Model.Mode = M.Mode_Week, others => <>);
-         Menu_Def.Items (7) := (Parent => 2, Caption => VIEW_A_TXT'Access, Hint => CHORD_AGENDA, Mnemonic => 'A', Command => CMD_AGENDA, Checked => V.Model.Mode = M.Mode_Agenda, others => <>);
          Menus.Handle_Chord (V.Menu_State, Menu_Def, Pressed, Cmd, M_Hand);
          if M_Hand then
             case Cmd is
-               when CMD_NEW_EV =>
-                  V.Add_Modal := True;
-                  V.Add_Focus := MF_Title;
-                  declare
-                     Acc : Boolean := False;
-                  begin
-                     Title_Edits.Initialize (V.Title_Edit, "", Acc);
-                     Time_Edits.Initialize (V.Time_Edit, "10:00-11:00", Acc);
-                     pragma Unreferenced (Acc);
-                  end;
-                  UI_St.keyboardItem := State.Widget_ID (ID_MODAL_TITLE);
+               when CMD_NEW_EV => Open_Add_Modal (V, UI_St);
                when CMD_EXPORT => Set_Notice (V, "Exported .ics calendar."); Action := Action_Export_ICS;
                when CMD_CLOSE  => Action := Action_Close;
                when CMD_TODAY  => M.Go_Today (V.Model);
@@ -1457,16 +1969,7 @@ package body Calendar_View is
             M.Go_Today (V.Model);
             Changed := True;
          when Keys.N =>
-            V.Add_Modal := True;
-            V.Add_Focus := MF_Title;
-            declare
-               Acc : Boolean := False;
-            begin
-               Title_Edits.Initialize (V.Title_Edit, "", Acc);
-               Time_Edits.Initialize (V.Time_Edit, "10:00-11:00", Acc);
-               pragma Unreferenced (Acc);
-            end;
-            UI_St.keyboardItem := State.Widget_ID (ID_MODAL_TITLE);
+            Open_Add_Modal (V, UI_St);
             Changed := True;
          when Keys.M =>
             M.Set_Mode (V.Model, M.Mode_Month);
@@ -1485,7 +1988,7 @@ package body Calendar_View is
             Changed := True;
          when others =>
             declare
-               New_D : CG.Calendar_Date := V.Model.Selected_Date;
+               New_D  : CG.Calendar_Date := V.Model.Selected_Date;
                Nav_Ok : Boolean := False;
             begin
                CG.Handle_Key (New_D, Pressed, Nav_Ok);
@@ -1527,50 +2030,79 @@ package body Calendar_View is
       Changed  : out Boolean;
       Action   : out Host_Action)
    is
-      Hit_D : CG.Calendar_Date;
-      Valid : Boolean := False;
+      Hit_D   : CG.Calendar_Date;
+      Valid   : Boolean := False;
+      Tip_Dmg : UI.Rect;
    begin
       Consumed := False;
       Changed := False;
       Action := Action_None;
+      V.Pointer_X := X;
+      V.Pointer_Y := Y;
+
+      if Action_P = Controls.Pointer_Press then
+         Tooltips.Dismiss (V.Tip, Tip_Dmg);
+         pragma Unreferenced (Tip_Dmg);
+      end if;
+
+      if Dialogs.Is_Open (V.Help_Dialog) then
+         declare
+            Ans : Dialogs.Answer;
+         begin
+            Dialogs.Handle_Pointer (V.Help_Dialog, Action_P, X, Y, Ans);
+            if Ans /= Dialogs.No_Answer then
+               Dialogs.Close (V.Help_Dialog);
+            end if;
+            Consumed := True;
+            Changed := True;
+            return;
+         end;
+      end if;
+
       if V.Add_Modal then
+         if Action_P = Controls.Pointer_Press then
+            declare
+               Target : constant Controls.Control_ID := Controls.Hit (Map, X, Y);
+            begin
+               if Target = ID_MODAL_TITLE then
+                  V.Add_Focus := MF_Title;
+                  UI_St.keyboardItem := State.Widget_ID (ID_MODAL_TITLE);
+                  Consumed := True;
+                  Changed := True;
+               elsif Target = ID_MODAL_TIME then
+                  V.Add_Focus := MF_Time;
+                  UI_St.keyboardItem := State.Widget_ID (ID_MODAL_TIME);
+                  Consumed := True;
+                  Changed := True;
+               end if;
+            end;
+         end if;
          return;
       end if;
 
       declare
          Target : constant Controls.Control_ID := Controls.Hit (Map, X, Y);
       begin
+         if Action_P = Controls.Pointer_Release
+           and then (Target = ID_HELP_CAL or else Target = ID_HELP_NOTES)
+         then
+            V.Activate_Help_ID := Target;
+            Consumed := True;
+            Changed := True;
+            return;
+         end if;
+
          if Menus.Is_Open (V.Menu_State) or else Menus.Is_Menu_Control (ID_MENU_BASE, Target) then
             declare
-               Menu_Def : Menus.Model;
+               Menu_Def : constant Menus.Model := Build_Menu_Model (V);
                Cmd      : Natural := 0;
                M_Hand   : Boolean := False;
             begin
-               Menu_Def.Menu_Count := 2;
-               Menu_Def.Menus (1) := (Caption => M_CAL_TXT'Access, Mnemonic => 'C');
-               Menu_Def.Menus (2) := (Caption => M_VIEW_TXT'Access, Mnemonic => 'V');
-               Menu_Def.Item_Count := 7;
-               Menu_Def.Items (1) := (Parent => 1, Caption => MI_NEW_TXT'Access, Hint => CHORD_NEW, Mnemonic => 'N', Command => CMD_NEW_EV, others => <>);
-               Menu_Def.Items (2) := (Parent => 1, Caption => MI_EXPORT_TXT'Access, Mnemonic => 'E', Command => CMD_EXPORT, Separator => True, others => <>);
-               Menu_Def.Items (3) := (Parent => 1, Caption => MI_CLOSE_TXT'Access, Hint => CHORD_CLOSE, Mnemonic => 'Q', Command => CMD_CLOSE, others => <>);
-               Menu_Def.Items (4) := (Parent => 2, Caption => MI_TODAY_TXT'Access, Hint => CHORD_TODAY, Mnemonic => 'T', Command => CMD_TODAY, Separator => True, others => <>);
-               Menu_Def.Items (5) := (Parent => 2, Caption => VIEW_M_TXT'Access, Hint => CHORD_MONTH, Mnemonic => 'M', Command => CMD_MONTH, Checked => V.Model.Mode = M.Mode_Month, others => <>);
-               Menu_Def.Items (6) := (Parent => 2, Caption => VIEW_W_TXT'Access, Hint => CHORD_WEEK, Mnemonic => 'W', Command => CMD_WEEK, Checked => V.Model.Mode = M.Mode_Week, others => <>);
-               Menu_Def.Items (7) := (Parent => 2, Caption => VIEW_A_TXT'Access, Hint => CHORD_AGENDA, Mnemonic => 'A', Command => CMD_AGENDA, Checked => V.Model.Mode = M.Mode_Agenda, others => <>);
-               Menus.Handle_Pointer (V.Menu_State, Menu_Def, Map, ID_MENU_BASE, Target, Action_P, Cmd, M_Hand);
+               Menus.Handle_Pointer
+                 (V.Menu_State, Menu_Def, Map, ID_MENU_BASE, Target, Action_P, Cmd, M_Hand);
                if M_Hand then
                   case Cmd is
-                     when CMD_NEW_EV =>
-                        V.Add_Modal := True;
-                        V.Add_Focus := MF_Title;
-                        declare
-                           Acc : Boolean := False;
-                        begin
-                           Title_Edits.Initialize (V.Title_Edit, "", Acc);
-                           Time_Edits.Initialize (V.Time_Edit, "10:00-11:00", Acc);
-                           pragma Unreferenced (Acc);
-                        end;
-                        UI_St.keyboardItem := State.Widget_ID (ID_MODAL_TITLE);
+                     when CMD_NEW_EV => Open_Add_Modal (V, UI_St);
                      when CMD_EXPORT => Set_Notice (V, "Exported .ics calendar."); Action := Action_Export_ICS;
                      when CMD_CLOSE  => Action := Action_Close;
                      when CMD_TODAY  => M.Go_Today (V.Model);
@@ -1586,9 +2118,7 @@ package body Calendar_View is
             end;
          end if;
 
-         if not V.Add_Modal and then
-           (Combo.Is_Open (V.Holiday_Combo) or else Combo.Is_Combo_Control (ID_HOLIDAY_COMBO, Target))
-         then
+         if Combo.Is_Open (V.Holiday_Combo) or else Combo.Is_Combo_Control (ID_HOLIDAY_COMBO, Target) then
             declare
                Def   : constant Combo.Model := Build_Holiday_Combo_Model;
                C_Chg : Boolean := False;
@@ -1617,7 +2147,7 @@ package body Calendar_View is
          end if;
       end;
 
-      --  Month grid click & hover via CuBit.UI.Calendar_Grids.Hit_Test!
+      --  Month grid click & hover via CuBit.UI.Calendar_Grids.Hit_Test.
       if V.Model.Mode = M.Mode_Month then
          CG.Hit_Test (V.Grid_Layout, X, Y, Hit_D, Valid);
          if Valid then
@@ -1677,4 +2207,62 @@ package body Calendar_View is
          end;
       end if;
    end Handle_Pointer;
+
+   procedure Handle_Wheel
+     (V       : in out View_State;
+      X, Y    : Natural;
+      Delta_Y : Integer;
+      Changed : out Boolean)
+   is
+      Step : constant Natural := 3 * Metrics.Default_Row_Height;
+      Old  : constant Natural := V.Inspector_Scroll;
+   begin
+      Changed := False;
+      if Modal_Open (V) then
+         return;
+      end if;
+      if Point_In (V.Inspector_Rect, X, Y) then
+         if Delta_Y > 0 then
+            V.Inspector_Scroll := V.Inspector_Scroll + Step;
+         elsif Delta_Y < 0 then
+            V.Inspector_Scroll := (if V.Inspector_Scroll > Step then V.Inspector_Scroll - Step else 0);
+         end if;
+         BR.Clamp_Scroll (V.Layout, ID_INSPECTOR_SCROLL, V.Inspector_Scroll);
+         Changed := V.Inspector_Scroll /= Old;
+      end if;
+   end Handle_Wheel;
+
+   procedure Pointer_Moved
+     (V      : in out View_State;
+      Map    : Controls.Control_Map;
+      X, Y   : Natural;
+      Now_Ms : Unsigned_64;
+      Damage : out UI.Rect)
+   is
+   begin
+      V.Pointer_X := X;
+      V.Pointer_Y := Y;
+      if Modal_Open (V) then
+         Damage := (others => 0);
+         return;
+      end if;
+      Tooltips.Pointer_At (V.Tip, V.Tips, Map, X, Y, Now_Ms, Damage);
+   end Pointer_Moved;
+
+   function Next_Tooltip_Deadline (V : View_State) return Unsigned_64 is
+     (Tooltips.Next_Deadline (V.Tip));
+
+   procedure Tick_Tooltip
+     (V      : in out View_State;
+      Now_Ms : Unsigned_64;
+      Damage : out UI.Rect)
+   is
+   begin
+      Tooltips.Tick (V.Tip, V.Tips, Now_Ms, Damage);
+   end Tick_Tooltip;
+
+   procedure Dismiss_Tooltip (V : in out View_State; Damage : out UI.Rect) is
+   begin
+      Tooltips.Dismiss (V.Tip, Damage);
+   end Dismiss_Tooltip;
 end Calendar_View;

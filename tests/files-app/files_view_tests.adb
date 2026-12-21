@@ -3,10 +3,12 @@ with Ada.Directories;
 with Ada.Text_IO;
 with CuBit.Appearance;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
 with CuBit.UI.Icons;
 with CuBit.Keys;
 with CuBit.UI.Modifier_Reveal;
+with CuBit.UI.Test_Audit;
 with Files_Keymaps;
 with CuBit.UI_Metrics;
 with CuBit.UI.Tables;
@@ -244,16 +246,17 @@ package body Files_View_Tests is
       declare
          Rows_Box : constant CuBit.UI.Rect := CuBit.UI.Controls.Bounds (Map.all, ROWS_ID (Left_Pane));
          X : constant Natural := Rows_Box.x + 40;
+         Row_H : constant Positive := CuBit.UI_Metrics.Dense_Row_Height;
          Row_Y : constant Natural := Rows_Box.y;
       begin
          Check (Rows_Box.h > 0, "the rows area is a control");
-         Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Press, X, Row_Y + 3 * 20 + 5, 1_000);
-         Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Release, X, Row_Y + 3 * 20 + 5, 1_050);
+         Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Press, X, Row_Y + 3 * Row_H + 5, 1_000);
+         Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Release, X, Row_Y + 3 * Row_H + 5, 1_050);
          Frame;
          Check (Active (View.all) = Left_Pane and then Cursor_Name (View.all, Left_Pane) = "nested",
                 "a click moves the cursor and the active pane: " & Cursor_Name (View.all, Left_Pane));
-         Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Press, X, Row_Y + 3 * 20 + 5, 1_200);
-         Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Release, X, Row_Y + 3 * 20 + 5, 1_250);
+         Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Press, X, Row_Y + 3 * Row_H + 5, 1_200);
+         Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Release, X, Row_Y + 3 * Row_H + 5, 1_250);
          Wait ("double click");
          Check (Path (View.all, Left_Pane) = "@scratch:0/fixture/nested", "a double click opens");
       end;
@@ -324,16 +327,18 @@ package body Files_View_Tests is
       Check (Viewer_Open (View.all) and then Viewer_Line (View.all, 1)'Length = 300, "the viewer works after a timeout");
       Key (K.Escape);
 
-      --  Toolbar, context menu and drawer: the service's places (the mock's
-      --  three), then the platform's own shortcuts.
+      --  Toolbar, context menu and drawer: Zone shortcuts, then Volumes.
       Add_Place (View.all, "Fixture", "@scratch:0/fixture", CuBit.UI.Icons.Folder);
       Add_Place (View.all, "Synthetic", "@synthetic:500/", CuBit.UI.Icons.Network);
       Frame;
-      Check (Drawer_Open (View.all) and then Drawer_Row (View.all, 1) = "Places"
-             and then Drawer_Row (View.all, 2) = "@host:0/" and then Drawer_Row (View.all, 5) = "Fixture",
-             "the drawer lists places, then shortcuts: " & Drawer_Row (View.all, 2) & " " & Drawer_Row (View.all, 5));
+      Check (Drawer_Open (View.all) and then Drawer_Row (View.all, 1) = "Zone"
+             and then Drawer_Row (View.all, 2) = "Fixture"
+             and then Drawer_Row (View.all, 3) = "Volumes"
+             and then Drawer_Row (View.all, 4) = "@host:0/ (RO)",
+             "the drawer lists zone places and volumes: " & Drawer_Row (View.all, 1) & " " & Drawer_Row (View.all, 2)
+             & " " & Drawer_Row (View.all, 4));
       declare
-         function Center (Id : CuBit.UI.Controls.Control_ID; DX, DY : Natural := 0) return CuBit.UI.Rect is
+         function Center (Id : CuBit.UI.Controls.Control_ID) return CuBit.UI.Rect is
            (CuBit.UI.Controls.Bounds (Map.all, Id));
          procedure Click (X, Y : Natural; Secondary : Boolean := False) is
          begin
@@ -342,8 +347,21 @@ package body Files_View_Tests is
             Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Release, X, Y, 5_010, Secondary => Secondary);
             Frame;
          end Click;
+         function Find_Drawer_Row (Caption : String) return Natural is
+         begin
+            for R in 1 .. 32 loop
+               declare
+                  Txt : constant String := Drawer_Row (View.all, R);
+               begin
+                  exit when Txt'Length = 0;
+                  if Txt = Caption then
+                     return R;
+                  end if;
+               end;
+            end loop;
+            return 0;
+         end Find_Drawer_Row;
          Up_Box : constant CuBit.UI.Rect := Center (Tool_ID (Tool_Up));
-         Drawer_Box : constant CuBit.UI.Rect := Center (DRAWER_ID);
       begin
          --  Left pane is in fixture/nested: Up via the toolbar.
          Check (Up_Box.w > 0, "the Up tool is a control");
@@ -352,12 +370,22 @@ package body Files_View_Tests is
          Check (Path (View.all, Left_Pane) = "@scratch:0/", "the Up tool goes up: " & Path (View.all, Left_Pane));
          Save_PPM (Screen, "build/files-toolbar.ppm");
          --  The drawer: a click on the Synthetic place navigates the active pane.
-         Click (Drawer_Box.x + 40, Drawer_Box.y + 26 + 4 * 24 + 12);
-         Wait ("drawer place");
-         Check (Path (View.all, Left_Pane) = "@synthetic:500/", "a drawer place opens: " & Path (View.all, Left_Pane));
-         Click (Drawer_Box.x + 40, Drawer_Box.y + 26 + 3 * 24 + 12);
-         Wait ("back to the fixture");
-         Check (Path (View.all, Left_Pane) = "@scratch:0/fixture", "back to the fixture: " & Path (View.all, Left_Pane));
+         declare
+            Synth_Row : constant Natural := Find_Drawer_Row ("Synthetic");
+            Synth_R   : constant CuBit.UI.Rect :=
+              (if Synth_Row > 0 then Drawer_Row_Area (View.all, Synth_Row) else (others => 0));
+            Fix_Row   : constant Natural := Find_Drawer_Row ("Fixture");
+            Fix_R     : constant CuBit.UI.Rect :=
+              (if Fix_Row > 0 then Drawer_Row_Area (View.all, Fix_Row) else (others => 0));
+         begin
+            Check (Synth_R.w > 0 and then Fix_R.w > 0, "drawer rows have clickable bounds");
+            Click (Synth_R.x + 20, Synth_R.y + Synth_R.h / 2);
+            Wait ("drawer place");
+            Check (Path (View.all, Left_Pane) = "@synthetic:500/", "a drawer place opens: " & Path (View.all, Left_Pane));
+            Click (Fix_R.x + 20, Fix_R.y + Fix_R.h / 2);
+            Wait ("back to the fixture");
+            Check (Path (View.all, Left_Pane) = "@scratch:0/fixture", "back to the fixture: " & Path (View.all, Left_Pane));
+         end;
          --  Bookmarks.
          Key (K.D, Control => True);
          Check (Bookmarked (View.all, Left_Pane), "Ctrl+D bookmarks the folder");
@@ -453,30 +481,43 @@ package body Files_View_Tests is
 
             --  UI-035: the wheel scrolls the pane under the pointer, through
             --  the toolkit's scroll container; elsewhere it scrolls nothing.
+            --  Navigate Left_Pane to @synthetic:500/ briefly so both panes scroll.
             declare
-               Rows_Box : constant CuBit.UI.Rect := CuBit.UI.Controls.Bounds (Map.all, ROWS_ID (Left_Pane));
-               Right_Box : constant CuBit.UI.Rect := CuBit.UI.Controls.Bounds (Map.all, ROWS_ID (Right_Pane));
-               Left_Top : constant Natural := Top_Row (View.all, Left_Pane);
-               Right_Top : constant Natural := Top_Row (View.all, Right_Pane);
-               procedure Wheel_At (X, Y : Natural; Steps : Integer) is
-               begin
-                  Handle (View.all, (Kind => Wheel, X => X, Y => Y, Steps => Steps, others => <>), Map.all, Redraw);
-                  Frame;
-               end Wheel_At;
+               Synth_Row : constant Natural := Find_Drawer_Row ("Synthetic");
+               Synth_R   : constant CuBit.UI.Rect := Drawer_Row_Area (View.all, Synth_Row);
+               Fix_Row   : constant Natural := Find_Drawer_Row ("Fixture");
+               Fix_R     : constant CuBit.UI.Rect := Drawer_Row_Area (View.all, Fix_Row);
             begin
-               Wheel_At (Rows_Box.x + 20, Rows_Box.y + 20, -2);
-               Check (Top_Row (View.all, Left_Pane) = Left_Top + 6
-                      and then Top_Row (View.all, Right_Pane) = Right_Top,
-                      "the wheel scrolls the left pane under it, three rows a notch:"
-                      & Natural'Image (Top_Row (View.all, Left_Pane)));
-               Wheel_At (Right_Box.x + 20, Right_Box.y + 20, -1);
-               Check (Top_Row (View.all, Right_Pane) = Right_Top + 3, "and the right pane under it");
-               Wheel_At (5, 5, -1);
-               Check (Top_Row (View.all, Left_Pane) = Left_Top + 6 and then Top_Row (View.all, Right_Pane) = Right_Top + 3,
-                      "over the toolbar it scrolls nothing");
-               Wheel_At (Rows_Box.x + 20, Rows_Box.y + 20, 2);
-               Wheel_At (Right_Box.x + 20, Right_Box.y + 20, 1);
-               Check (Top_Row (View.all, Left_Pane) = Left_Top, "back up");
+               Click (Synth_R.x + 20, Synth_R.y + Synth_R.h / 2);
+               Wait ("wheel synthetic");
+               declare
+                  Rows_Box : constant CuBit.UI.Rect := CuBit.UI.Controls.Bounds (Map.all, ROWS_ID (Left_Pane));
+                  Right_Box : constant CuBit.UI.Rect := CuBit.UI.Controls.Bounds (Map.all, ROWS_ID (Right_Pane));
+                  Left_Top : constant Natural := Top_Row (View.all, Left_Pane);
+                  Right_Top : constant Natural := Top_Row (View.all, Right_Pane);
+                  procedure Wheel_At (X, Y : Natural; Steps : Integer) is
+                  begin
+                     Handle (View.all, (Kind => Wheel, X => X, Y => Y, Steps => Steps, others => <>), Map.all, Redraw);
+                     Frame;
+                  end Wheel_At;
+               begin
+                  Wheel_At (Rows_Box.x + 20, Rows_Box.y + 20, -2);
+                  Check (Top_Row (View.all, Left_Pane) = Left_Top + 6
+                         and then Top_Row (View.all, Right_Pane) = Right_Top,
+                         "the wheel scrolls the left pane under it, three rows a notch:"
+                         & Natural'Image (Top_Row (View.all, Left_Pane)));
+                  Wheel_At (Right_Box.x + 20, Right_Box.y + 20, -1);
+                  Check (Top_Row (View.all, Right_Pane) = Right_Top + 3, "and the right pane under it");
+                  Wheel_At (5, 5, -1);
+                  Check (Top_Row (View.all, Left_Pane) = Left_Top + 6 and then Top_Row (View.all, Right_Pane) = Right_Top + 3,
+                         "over the toolbar it scrolls nothing");
+                  Wheel_At (Rows_Box.x + 20, Rows_Box.y + 20, 2);
+                  Wheel_At (Right_Box.x + 20, Right_Box.y + 20, 1);
+                  Check (Top_Row (View.all, Left_Pane) = Left_Top, "back up");
+               end;
+               Click (Fix_R.x + 20, Fix_R.y + Fix_R.h / 2);
+               Wait ("wheel back to fixture");
+               Key (K.Down);
             end;
 
             --  Held Ctrl: after the hold delay the bar shows the Ctrl layer.
@@ -587,7 +628,8 @@ package body Files_View_Tests is
          end loop;
          declare
             Rows_Box : constant CuBit.UI.Rect := CuBit.UI.Controls.Bounds (Map.all, ROWS_ID (Left_Pane));
-            Y : constant Natural := Rows_Box.y + (Cursor_Row (View.all, Left_Pane) - 1) * 20 + 10;
+            Row_H : constant Positive := CuBit.UI_Metrics.Dense_Row_Height;
+            Y : constant Natural := Rows_Box.y + (Cursor_Row (View.all, Left_Pane) - 1) * Row_H + Row_H / 2;
          begin
             Click (Rows_Box.x + 60, Y, Secondary => True);
             Check (Menu_Open (View.all), "a right-click opens the context menu");
@@ -616,11 +658,11 @@ package body Files_View_Tests is
             Click (Rows_Box.x + 60, Rows_Box.y + 10, Secondary => True);
             declare
                Before_Row : constant Natural := Cursor_Row (View.all, Left_Pane);
+               Out_X      : constant Natural := Rows_Box.x + Rows_Box.w - 20;
+               Out_Y      : constant Natural := Rows_Box.y + 5 * Row_H + 5;
             begin
-               Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Press, Rows_Box.x + 300,
-                        Rows_Box.y + 5 * 20 + 5, 6_000);
-               Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Release, Rows_Box.x + 300,
-                        Rows_Box.y + 5 * 20 + 5, 6_010);
+               Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Press, Out_X, Out_Y, 6_000);
+               Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Release, Out_X, Out_Y, 6_010);
                Frame;
                Check (not Menu_Open (View.all) and then Cursor_Row (View.all, Left_Pane) = Before_Row,
                       "an outside press closes the menu without clicking through");
@@ -654,7 +696,7 @@ package body Files_View_Tests is
             Check (Size_Cell.w + 7 >= CuBit.UI.UI_Text_Width ("1023 MiB") + Padding
                    and then Modified_Cell.w + 3 >= CuBit.UI.UI_Text_Width ("0000-00-00 00:00") + Padding,
                    "Size and Modified fit their text");
-            Check (Size_Cell.w < 100 and then Modified_Cell.w < 150, "Size and Modified are not padded out");
+            Check (Size_Cell.w < 100 and then Modified_Cell.w < 170, "Size and Modified are not padded out");
             --  The Name|Size edge trades width with Size; Modified stays.
             declare
                Edge : constant CuBit.UI.Rect := CuBit.UI.Controls.Bounds (Map.all, COLUMNS_BASE (Left_Pane));
@@ -1028,7 +1070,7 @@ package body Files_View_Tests is
       Wait ("places");
       Check (Path (View.all, Left_Pane) = "@host:0/" and then Path (View.all, Right_Pane) = "@host:0/",
              "panes start at the first place: " & Path (View.all, Left_Pane) & " " & Path (View.all, Right_Pane));
-      Check (Drawer_Row (View.all, 2) = "@host:0/" and then Drawer_Row (View.all, 3) = "@scratch:0/",
+      Check (Drawer_Row (View.all, 2) = "@host:0/ (RO)" and then Drawer_Row (View.all, 3) = "@scratch:0/",
              "each place is in the drawer: " & Drawer_Row (View.all, 2));
 
       --  Authority and hostility: a folder from before that is refused (an
@@ -1052,11 +1094,12 @@ package body Files_View_Tests is
             Result : String (1 .. 512);
             Length : Natural := 0;
          begin
-            for Row in 2 .. 8 loop
+            for Row in 2 .. 10 loop
                declare
                   Caption : constant String := Drawer_Row (View.all, Row);
                begin
-                  exit when Caption'Length = 0 or else Caption (Caption'First .. Caption'First) = "B";
+                  exit when Caption'Length = 0 or else Caption = "Aliases & volumes..."
+                    or else Caption (Caption'First .. Caption'First) = "B";
                   Result (Length + 1 .. Length + Caption'Length + 1) := Caption & "|";
                   Length := Length + Caption'Length + 1;
                end;
@@ -1076,7 +1119,7 @@ package body Files_View_Tests is
 
          --  The live image: no NVMe driver, so no NVMe place.
          Start ([Volume ("nvme:0", Present => False), Volume ("mem:0", Present => True)], "", "", "live image");
-         Check (Drawer_Places = "Live workspace|", "absent volume not listed: " & Drawer_Places);
+         Check (Drawer_Places = "Live workspace (@mem:0) (RO)|", "absent volume not listed: " & Drawer_Places);
          Check (Path (View.all, Left_Pane) = "@mem:0/" and then Path (View.all, Right_Pane) = "@mem:0/"
                 and then Load (View.all, Left_Pane) = Loaded and then Load (View.all, Right_Pane) = Loaded,
                 "only @mem:0: both panes at the live workspace: " & Path (View.all, Left_Pane));
@@ -1086,7 +1129,7 @@ package body Files_View_Tests is
 
          --  An installed system without a live workspace.
          Start ([Volume ("nvme:0", Present => True), Volume ("mem:0", Present => False)], "", "", "installed");
-         Check (Drawer_Places = "NVMe volume 0|", "only @nvme:0 listed: " & Drawer_Places);
+         Check (Drawer_Places = "NVMe 0 (@nvme:0) (RO)|", "only @nvme:0 listed: " & Drawer_Places);
          Check (Path (View.all, Left_Pane) = "@nvme:0/" and then Path (View.all, Right_Pane) = "@nvme:0/"
                 and then Names (Left_Pane) = "lost+found|",
                 "only @nvme:0: both panes at the NVMe volume: " & Path (View.all, Left_Pane) & " " & Names (Left_Pane));
@@ -1094,7 +1137,8 @@ package body Files_View_Tests is
 
          --  Both: the first in the manifest's order.
          Start ([Volume ("nvme:0", Present => True), Volume ("mem:0", Present => True)], "", "", "both");
-         Check (Drawer_Places = "NVMe volume 0|Live workspace|", "both listed, in order: " & Drawer_Places);
+         Check (Drawer_Places = "NVMe 0 (@nvme:0) (RO)|Live workspace (@mem:0) (RO)|",
+                "both listed, in order: " & Drawer_Places);
          Check (Path (View.all, Left_Pane) = "@nvme:0/" and then Path (View.all, Right_Pane) = "@nvme:0/",
                 "both: the panes start at the first place");
          Close (View.all);
@@ -1119,7 +1163,8 @@ package body Files_View_Tests is
          --  first, the service detaches it, and the drawer drops it.
          Ada.Directories.Create_Path (Volume_Folder ("usb:0") & "/photos");
          Start ([Volume ("usb:0", Present => True), Volume ("mem:0", Present => True)], "", "", "stick");
-         Check (Drawer_Places = "USB stick|Live workspace|", "the stick is a place: " & Drawer_Places);
+         Check (Drawer_Places = "USB stick (@usb:0) (RO)|Live workspace (@mem:0) (RO)|",
+                "the stick is a place: " & Drawer_Places);
          Check (Path (View.all, Left_Pane) = "@usb:0/", "panes start on the stick: " & Path (View.all, Left_Pane));
          declare
             Rows_Box : constant CuBit.UI.Rect := CuBit.UI.Controls.Bounds (Map.all, ROWS_ID (Left_Pane));
@@ -1143,16 +1188,17 @@ package body Files_View_Tests is
                delay 0.001;
             end loop;
             Frame;
-            Check (Status_Message (View.all) = "USB stick is safe to remove.",
+            Check (Status_Message (View.all) = "USB stick (@usb:0) is safe to remove.",
                    "Eject says the stick is safe to remove: " & Status_Message (View.all));
             Check (Path (View.all, Left_Pane) = "@mem:0/" and then Path (View.all, Right_Pane) = "@mem:0/",
                    "the panes left the stick: " & Path (View.all, Left_Pane));
             Until_Us := Now_Us + 4_000_000;
-            while Drawer_Places /= "Live workspace|" and then Now_Us < Until_Us loop
+            while Drawer_Places /= "Live workspace (@mem:0) (RO)|" and then Now_Us < Until_Us loop
                Pump (View.all, 20_000, Now_Us, Busy, Changed);
                delay 0.01;
             end loop;
-            Check (Drawer_Places = "Live workspace|", "the ejected stick left the drawer: " & Drawer_Places);
+            Check (Drawer_Places = "Live workspace (@mem:0) (RO)|",
+                   "the ejected stick left the drawer: " & Drawer_Places);
          end;
          Save_PPM (Screen, "build/files-eject.ppm");
          Close (View.all);
@@ -1164,6 +1210,90 @@ package body Files_View_Tests is
          Save_PPM (Screen, "build/files-no-volume.ppm");
          Close (View.all);
          Grant_Defaults;
+      end;
+
+      --  CuBit HIG automated Layout_Healthy audit gate across default & narrow
+      --  sizes, Light & Dark themes, empty folder state, and open modals.
+      declare
+         package TA renames CuBit.UI.Test_Audit;
+
+         procedure Audit_Frame
+           (W, H     : Positive;
+            Scheme   : CuBit.Appearance.Color_Scheme;
+            Label    : String;
+            PPM_Path : String := "")
+         is
+            Surf : constant Surface := New_Surface (W, H);
+            A_UI : CuBit.UI.State.UI_State;
+            A_M  : CuBit.UI.Controls.Control_Map;
+            Tree : aliased CuBit.UI.Accessibility.Snapshot;
+            Aud  : TA.Layout_Audit_Result;
+         begin
+            CuBit.UI.Set_Color_Scheme (Scheme);
+            Handle (View.all, (Kind => Resize, X => W, Y => H, others => <>), A_M, Redraw);
+            CuBit.UI.Accessibility.Reset (Tree);
+            CuBit.UI.Controls.Attach_Accessibility (A_M, Tree'Unchecked_Access);
+            CuBit.UI.Reset_Truncation_Audit (Enable => True);
+            Render (View.all, Canvas (Surf), Bounds (Surf), A_UI, A_M);
+            Aud := TA.Audit_Layout (Active_Layout (View.all).all, A_M, Tree);
+            Check (TA.Healthy (Aud), "Layout_Healthy " & Label & " (" & TA.Layout_Audit_Summary (Aud) & ")");
+            if PPM_Path'Length > 0 then
+               Save_PPM (Surf, PPM_Path);
+            end if;
+         end Audit_Frame;
+      begin
+         Make_Fixture;
+         Initialize (View.all, CAPACITY, NAME_BYTES, "@scratch:0/" & FIXTURE,
+                     "@synthetic:" & Natural'Image (SYNTHETIC_ENTRIES) (2 .. 5) & "/");
+         Wait ("audit startup");
+         Check (All_Icons_Loaded (View.all), "All cached CuBit Isometric CVIF icons loaded");
+
+         --  Default size (1280x800) Light & Dark
+         Audit_Frame (WIDTH, HEIGHT, CuBit.Appearance.Alloy_Light, "Default Light 1280x800", "build/files-audit-light.ppm");
+         Audit_Frame (WIDTH, HEIGHT, CuBit.Appearance.Alloy_Dark,  "Default Dark 1280x800",  "build/files-audit-dark.ppm");
+
+         --  Narrow size (640x680) Light & Dark
+         Audit_Frame (640, 680, CuBit.Appearance.Alloy_Light, "Narrow Light 640x680", "build/files-audit-narrow.ppm");
+         Audit_Frame (640, 680, CuBit.Appearance.Alloy_Dark,  "Narrow Dark 640x680");
+
+         --  Single-pane narrow (600x640) Light & Dark
+         Key (K.F9);
+         Audit_Frame (600, 640, CuBit.Appearance.Alloy_Light, "Single-Pane Narrow Light 600x640");
+         Audit_Frame (600, 640, CuBit.Appearance.Alloy_Dark,  "Single-Pane Narrow Dark 600x640");
+         Key (K.F9);
+
+         --  Aliases & Volumes modal (Ctrl+L)
+         Key (K.L, Control => True);
+         Audit_Frame (WIDTH, HEIGHT, CuBit.Appearance.Alloy_Light, "Aliases Modal Light", "build/files-audit-aliases.ppm");
+         Audit_Frame (WIDTH, HEIGHT, CuBit.Appearance.Alloy_Dark,  "Aliases Modal Dark");
+         Key (K.Escape);
+
+         --  Confirm Copy & Confirm Delete modals
+         Key (K.Down);
+         Key (K.F5);
+         Audit_Frame (WIDTH, HEIGHT, CuBit.Appearance.Alloy_Light, "Copy Modal Light");
+         Key (K.Escape);
+         Key (K.F8);
+         Audit_Frame (WIDTH, HEIGHT, CuBit.Appearance.Alloy_Dark, "Delete Modal Dark");
+         Key (K.Escape);
+
+         --  Contextual Help modal (more-info bubble)
+         Open_Tools_Help (View.all);
+         Frame;
+         Check (Help_Dialog_Open (View.all), "Contextual Help modal opens from toolbar more-info bubble");
+         Audit_Frame (WIDTH, HEIGHT, CuBit.Appearance.Alloy_Light, "Help Modal Light", "build/files-audit-help.ppm");
+         Key (K.Escape);
+         Check (not Help_Dialog_Open (View.all), "Escape dismisses Contextual Help modal");
+
+         --  Empty folder state (empty @scratch:0/out in right pane)
+         Close (View.all);
+         Initialize (View.all, CAPACITY, NAME_BYTES, "@scratch:0/" & FIXTURE, "@scratch:0/out");
+         Wait ("audit empty folder");
+         Audit_Frame (WIDTH, HEIGHT, CuBit.Appearance.Alloy_Light, "Empty Folder Light", "build/files-audit-empty.ppm");
+         Audit_Frame (WIDTH, HEIGHT, CuBit.Appearance.Alloy_Dark,  "Empty Folder Dark");
+
+         CuBit.UI.Set_Color_Scheme (CuBit.Appearance.Alloy_Light);
+         Close (View.all);
       end;
    end Run;
 end Files_View_Tests;

@@ -404,6 +404,50 @@ procedure Main is
       Check (Next = M.Forget and then J.Current = M.Entering_Passphrase
              and then M.Status_Text (J) = "Wrong passphrase", "wrong passphrase forgotten, asked again");
 
+      --  Secured network that completes the 4-way handshake and connects:
+      --  later disassociation is Disconnected (NEVER Wrong_Passphrase / Forget),
+      --  and wifi.svc auto-reconnect shows "Reconnecting" -> "Connected".
+      R := Sample_Report;
+      R.Remembered := WR.Nothing_Remembered;
+      M.Build_List (R, List, Count);
+      J := (others => <>);
+      M.Choose (J, List (1), Next);
+      M.Passphrase_Entered (J, 12, Next);
+      M.Finished (J, M.Store_Passphrase, True, True, C.Malformed, Next);
+      M.Finished (J, M.Join, True, True, C.Malformed, Next);
+      R.State := C.Handshaking;
+      R.Target_Valid := True;
+      R.Target := R.Scan.Entries (3);
+      M.Observe (J, R, 0, 1_000, Next);
+      Check (J.Seen_Handshake and then not J.Was_Connected, "initial handshake in progress");
+      R.State := C.Connected;
+      M.Observe (J, R, 0, 1_100, Next);
+      Check (J.Current = M.Waiting_Address and then J.Was_Connected
+             and then not J.Seen_Handshake and then not J.Stored_Now,
+             "handshake succeeded clears Seen_Handshake and Stored_Now");
+      M.Observe (J, R, DNA.Word_Of (192, 168, 1, 205), 1_200, Next);
+      Check (J.Current = M.Connected and then M.Status_Text (J) = "Connected", "secured connected");
+      --  Auto-reconnect cycle while staying connected to same SSID.
+      R.State := C.Joining;
+      M.Observe (J, R, 0, 91_000, Next);
+      Check (J.Current = M.Joining and then J.Was_Connected
+             and then M.Status_Text (J) = "Reconnecting", "auto-reconnect shows Reconnecting");
+      R.State := C.Handshaking;
+      M.Observe (J, R, 0, 91_200, Next);
+      Check (J.Current = M.Joining and then J.Was_Connected
+             and then M.Status_Text (J) = "Reconnecting", "re-handshaking still shows Reconnecting");
+      R.State := C.Connected;
+      M.Observe (J, R, DNA.Word_Of (192, 168, 1, 205), 91_400, Next);
+      Check (J.Current = M.Connected and then M.Status_Text (J) = "Connected", "reconnected cleanly");
+      --  If it ever drops to Idle after having been connected, never claim Wrong_Passphrase.
+      R.State := C.Idle;
+      R.Failure := C.Disassociated;
+      R.Target_Valid := False;
+      R.Target := WS.No_Entry;
+      M.Observe (J, R, 0, 95_000, Next);
+      Check (Next = M.Nothing and then J.Current = M.Failed and then J.Why = M.Disconnected,
+             "post-connect disassoc is Disconnected, never Wrong_Passphrase or Forget");
+
       --  Remembered: joined without asking.
       R := Sample_Report;
       M.Build_List (R, List, Count);

@@ -37,6 +37,7 @@ package body CuBit.Channel_Rings with SPARK_Mode is
      Post => ((Base + (Mask + 1)) and Mask) = (Base and Mask);
 
    procedure Prove_Mask_Wrap (Base, Mask : Index) is
+      pragma Unreferenced (Base, Mask);
    begin
       null;
    end Prove_Mask_Wrap;
@@ -101,6 +102,7 @@ package body CuBit.Channel_Rings with SPARK_Mode is
      Post => ((Base + ((Mask + 1) - (Base and Mask))) and Mask) = 0;
 
    procedure Prove_Mask_To_End (Base, Mask : Index) is
+      pragma Unreferenced (Base, Mask);
    begin
       null;
    end Prove_Mask_To_End;
