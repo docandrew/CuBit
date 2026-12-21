@@ -557,11 +557,15 @@ is
             Rel_Nat : Natural;
             Abs_Off : Natural;
          begin
-            if Rel > Unsigned_64 (Max_Lo) then
+            if Rel > Unsigned_64 (Max_Buffer_Bytes) then
                Status := Err_Tensor_Out_Of_Bounds;
                return;
             end if;
             Rel_Nat := Natural (Rel);
+            if Rel_Nat > Max_Lo then
+               Status := Err_Tensor_Out_Of_Bounds;
+               return;
+            end if;
             Abs_Off := Data_Offset + Rel_Nat;
             if Tensors (I).Byte_Size > Buf_Len - Abs_Off then
                Status := Err_Tensor_Out_Of_Bounds;

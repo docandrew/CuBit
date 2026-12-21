@@ -43,14 +43,14 @@
 #include "elem_ops_sg_spv.h"
 #include "lds_scrub_spv.h"
 
-#define MVK_MAX_SLABS         64u
+#define MVK_MAX_SLABS         256u
 #define MVK_SLAB_BYTES        (32u * 1024u * 1024u) /* Respects Intel 32 MiB & Radeon 64 MiB BO caps */
 #define MVK_STAGING_BYTES     (8u * 1024u * 1024u)  /* 8 MiB coherent staging for fast batched uploads */
 #define MVK_MAX_STAGE_OPS     128u
-#define MVK_MAX_SHARDS        16u
+#define MVK_MAX_SHARDS        32u
 #define MVK_MAX_LAYERS        128u
 #define MVK_ALIGN_256(x)      (((x) + 255u) & ~255u)
-#define MVK_FENCE_TIMEOUT_NS  10000000000ULL        /* 10s */
+#define MVK_FENCE_TIMEOUT_NS  60000000000ULL        /* 60s for large model uploads / long prefills */
 
 struct mvk_buf {
    VkBuffer       buf;
@@ -737,7 +737,7 @@ int32_t models_vk_init(uint64_t render_handle) {
 
    g.fn.GetPhysicalDeviceMemoryProperties(g.dev.physical, &g.mem_props);
 
-   /* Compute conservative GPU memory budget (70% of largest DEVICE_LOCAL heap, capped at 2 GiB). */
+   /* Compute conservative GPU memory budget (70% of largest DEVICE_LOCAL heap, capped at 8 GiB). */
    uint64_t best_heap = 0;
    for (uint32_t i = 0; i < g.mem_props.memoryHeapCount; ++i) {
       if ((g.mem_props.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
@@ -746,10 +746,10 @@ int32_t models_vk_init(uint64_t render_handle) {
       }
    }
    if (best_heap == 0 && g.mem_props.memoryHeapCount > 0)
-      best_heap = g.mem_props.memoryHeaps[0].size;
+      best_heap = g.mem_props.memoryHeapCount > 0 ? g.mem_props.memoryHeaps[0].size : 0ULL;
    g.vram_budget_bytes = (best_heap / 10ULL) * 7ULL;
-   if (g.vram_budget_bytes > (2048ULL * 1024ULL * 1024ULL))
-      g.vram_budget_bytes = 2048ULL * 1024ULL * 1024ULL;
+   if (g.vram_budget_bytes > (8192ULL * 1024ULL * 1024ULL))
+      g.vram_budget_bytes = 8192ULL * 1024ULL * 1024ULL;
    if (g.vram_budget_bytes < (64ULL * 1024ULL * 1024ULL))
       g.vram_budget_bytes = 64ULL * 1024ULL * 1024ULL;
 

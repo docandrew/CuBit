@@ -526,6 +526,10 @@ package body Models_Async_Worker is
                Run_Local_Job (Bound_Job.all);
             when Job_Stream_Cloud | Job_Sync_Cloud_Gen =>
                Run_Cloud_Job (Bound_Job.all);
+            when Job_Sync_Load_GGUF =>
+               if Bound_Job.Load_Runner /= null then
+                  Bound_Job.Load_Runner.all;
+               end if;
             when Job_None =>
                null;
          end case;

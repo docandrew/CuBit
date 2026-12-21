@@ -27,14 +27,14 @@ package Models.GGUF with
 is
    GGUF_Magic : constant Unsigned_32 := 16#4655_4747#; --  "GGUF" little-endian
 
-   Max_Tensors         : constant := 1_024;
+   Max_Tensors         : constant := 2_048;
    Max_Metadata_KV     : constant := 256;
    Max_Tensor_Name_Len : constant := 64;
    Max_Arch_Name_Len   : constant := 32;
    Max_Dim_Count       : constant := 4;
    Max_Dim_Extent      : constant := 1_048_576;       --  1M per axis
    Max_Tensor_Elements : constant := 536_870_912;     --  512M elements / tensor
-   Max_Buffer_Bytes    : constant := 1_800_000_000;   --  ~1.67 GiB (< Natural'Last)
+   Max_Buffer_Bytes    : constant := 2_100_000_000;   --  ~1.96 GiB (< Natural'Last)
 
    --  IEEE-754 bit defaults (kept as Unsigned_32 so SPARK stays integer-pure).
    Default_Rope_Base_Bits : constant Unsigned_32 := 16#461C_4000#; -- 10000.0

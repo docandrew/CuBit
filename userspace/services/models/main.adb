@@ -158,6 +158,11 @@ procedure Main is
       Ext_Sess_Owner : DI.Domain_Identity := DI.No_Domain;
       Ext_Prompt_Ids : Tok.Int_Array (0 .. 2047) := [others => 0];
       Ext_Token_Ids  : TC.Token_Id_Array (0 .. 2047) := [others => 0];
+      Load_Req_Name  : String (1 .. 128) := [others => ' '];
+      Load_Req_Len   : Natural := 0;
+      Load_Succeeded : Boolean := False;
+      Load_Rep_Img   : CCL.Objects.Image;
+      Load_Raw_Reply : CCL.IPC.Wire.Reply_Envelope;
    end record;
 
    type Service_State_Access is access Service_State;
@@ -230,7 +235,7 @@ procedure Main is
               (if Startup.Llm.Present then P.Remote_Cloud else P.Local_Standard),
             Cost_Ceiling             =>
               (if Startup.Llm.Present then Models.Unlimited_Cost else 0),
-            Ram_Ceiling_MiB          => 4096,
+            Ram_Ceiling_MiB          => 16_384,
             Allow_Open_Text_To_Agent => True);
       else
          Env := Domain_Policies.Ceiling_Of (Vetted);
@@ -974,7 +979,7 @@ procedure Main is
                end if;
 
                CuBit.Log.Info ("models: loading external GGUF '" & Name_Copy & "'");
-               GGUF_Loader.Load_From_FS (Name_Copy, 60_000, State.Ext_GGUF, St);
+               GGUF_Loader.Load_From_FS (Name_Copy, 0, State.Ext_GGUF, St);
                if St /= GGUF_Loader.Load_Ok then
                   Reply_Load_Err ("load-gguf failed: " & GGUF_Loader.Load_Status'Image (St));
                   return;
@@ -1826,6 +1831,235 @@ procedure Main is
       J.Kind           := AW.Job_None;
    end Finalize_Sync_Text_Job;
 
+   procedure Execute_Async_Load_GGUF is
+      State     : Service_State renames Svc.all;
+      Name_Copy : constant String := State.Load_Req_Name (1 .. State.Load_Req_Len);
+      Keep_N    : constant Natural := Natural'Min (Name_Copy'Length, State.Ext_Name'Length);
+      St        : GGUF_Loader.Load_Status;
+      Comp_Ok   : Boolean := False;
+      Tok_Ok    : Boolean := False;
+      Enc_Ok    : Boolean := False;
+
+      procedure Set_Load_Err (Msg : String) is
+      begin
+         Codec.Encode_Load_Result
+           (State.IPC_Bindings, False, Name_Copy, 0, "", 0, 0, 0, "",
+            False, False, 0, 0, Msg, State.Load_Rep_Img, Enc_Ok);
+         if Enc_Ok then
+            State.Load_Raw_Reply := CCL.IPC.Wire.Ok_Object_Reply
+              (State.Load_Rep_Img, CCL.Objects.Identity (State.IPC_Bindings.Load_Result_Bind));
+         else
+            State.Load_Raw_Reply := CCL.IPC.Wire.Invalid_Request_Reply (Msg);
+         end if;
+      end Set_Load_Err;
+   begin
+      State.Load_Succeeded := False;
+      if State.Ext_Model.Ready then
+         Models_GPU_Backend.Unload_Model;
+         TC.Destroy_Session (State.Ext_Sess.all);
+         TC.Free_Model (State.Ext_Model.all);
+         Tok.Free (State.Ext_Tok.all);
+         GGUF_Loader.Release (State.Ext_GGUF);
+      end if;
+
+      CuBit.Log.Info ("models: loading external GGUF '" & Name_Copy & "'");
+      GGUF_Loader.Load_From_FS (Name_Copy, 0, State.Ext_GGUF, St);
+      if St /= GGUF_Loader.Load_Ok then
+         Set_Load_Err ("load-gguf failed: " & GGUF_Loader.Load_Status'Image (St));
+         return;
+      end if;
+
+      declare
+         Pin_St : constant Cat.Pin_Check_Result :=
+           Cat.Verify_GGUF_Pin (Name_Copy, State.Ext_GGUF.Digest);
+      begin
+         if Pin_St = Cat.Pin_Mismatch then
+            GGUF_Loader.Release (State.Ext_GGUF);
+            Set_Load_Err ("catalog sha256 pin mismatch");
+            return;
+         end if;
+
+         TC.Compile
+           (Weights_Addr => State.Ext_GGUF.RO_Address,
+            Weights_Len  => State.Ext_GGUF.Byte_Len,
+            Parsed       => State.Ext_GGUF.Parsed.all,
+            Max_Ctx      => 2048,
+            Model        => State.Ext_Model.all,
+            Ok           => Comp_Ok);
+         if not Comp_Ok then
+            GGUF_Loader.Release (State.Ext_GGUF);
+            Set_Load_Err ("transformer compile failed");
+            return;
+         end if;
+
+         declare
+            RO_Data : Models.Byte_Array (0 .. State.Ext_GGUF.Byte_Len - 1)
+              with Import, Address => State.Ext_GGUF.RO_Address;
+         begin
+            Tok.Load (State.Ext_Tok.all, RO_Data, State.Ext_GGUF.Parsed.all, Tok_Ok);
+         end;
+         if not Tok_Ok then
+            TC.Free_Model (State.Ext_Model.all);
+            GGUF_Loader.Release (State.Ext_GGUF);
+            Set_Load_Err ("BPE tokenizer load failed");
+            return;
+         end if;
+
+         TC.Create_Session
+           (State.Ext_Model.all, State.Ext_Sess.all, Cubit_MatVec_Pool.Dispatch'Access);
+         State.Ext_Name := [others => ' '];
+         if Keep_N > 0 then
+            State.Ext_Name (1 .. Keep_N) :=
+              Name_Copy (Name_Copy'First .. Name_Copy'First + Keep_N - 1);
+         end if;
+         State.Ext_Name_Len   := Keep_N;
+         State.Load_Succeeded := True;
+
+         declare
+            Arch   : constant String :=
+              State.Ext_GGUF.Parsed.Meta.Arch (1 .. State.Ext_GGUF.Parsed.Meta.Arch_Len);
+            Sha_S  : constant String := GGUF_Loader.Digest_Prefix_Hex (State.Ext_GGUF.Digest);
+            Pin_Ok : constant Boolean := (Pin_St = Cat.Pin_Verified);
+            GPU_Up : Boolean := False;
+         begin
+            Models_GPU_Backend.Upload_Model (State.Ext_Model.all, GPU_Up);
+            CuBit.Log.Info
+              ("models: loaded " & State.Ext_Name (1 .. State.Ext_Name_Len) &
+               " bytes=" & Trim_Img (State.Ext_GGUF.Byte_Len) &
+               " sha256=" & Sha_S &
+               " pin=" & (if Pin_Ok then "verified" else "uncataloged") &
+               " ro=true threads=" & Trim_Img (Cubit_MatVec_Pool.Thread_Count) &
+               " gpu=" & (if GPU_Up then Models_GPU_Backend.Backend_Tag else "cpu") &
+               " ms=" & Trim_Img (Natural (State.Ext_GGUF.Elapsed_Ms)));
+            Codec.Encode_Load_Result
+              (State.IPC_Bindings, True, State.Ext_Name (1 .. State.Ext_Name_Len),
+               State.Ext_GGUF.Byte_Len, Arch, State.Ext_Model.N_Layers,
+               State.Ext_Model.Dim, State.Ext_Model.Vocab_Size, Sha_S,
+               Pin_Ok, True, Cubit_MatVec_Pool.Thread_Count,
+               Natural (State.Ext_GGUF.Elapsed_Ms),
+               (if GPU_Up then "ok (" & Models_GPU_Backend.Backend_Tag & ")" else "ok"),
+               State.Load_Rep_Img, Enc_Ok);
+            if Enc_Ok then
+               State.Load_Raw_Reply := CCL.IPC.Wire.Ok_Object_Reply
+                 (State.Load_Rep_Img, CCL.Objects.Identity (State.IPC_Bindings.Load_Result_Bind));
+            else
+               State.Load_Raw_Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Load_Result failed");
+            end if;
+         end;
+      end;
+   end Execute_Async_Load_GGUF;
+
+   procedure Finalize_Sync_Load_Job is
+      J       : AW.Job_State renames Svc.Job.all;
+      Ver_Rep : CCL.IPC.Wire.Reply_Envelope;
+      Ok_Msg  : constant Message :=
+        (tag          => (label => REPLY_OK, length => 0, protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words        => [others => 0],
+         senderDomain => <>);
+      Ignore  : Boolean;
+      pragma Unreferenced (Ignore);
+   begin
+      if Svc.Load_Succeeded then
+         Svc.Ext_Loaded   := True;
+         Svc.Artifacts_Ok := Svc.Artifacts_Ok + 1;
+      end if;
+      CCL.IPC.Server.Verify_Reply
+        (CCL_Srv.all, J.Sync_Role, J.Sync_Ordinal, Svc.Load_Raw_Reply, Ver_Rep);
+
+      if System."/=" (J.Sync_Loan_Base, System.Null_Address) then
+         declare
+            Rep_View : CCL.IPC.Wire.Reply_Envelope
+              with Import, Address => J.Sync_Loan_Base;
+         begin
+            Rep_View := Ver_Rep;
+         end;
+      end if;
+      if MO.Valid (J.Sync_Loan_Mem) then
+         CuBit.Memory_Loans.Close_Mapped (J.Sync_Loan_Mem);
+      end if;
+      J.Sync_Loan_Base := System.Null_Address;
+      Ignore := HIPC.Answer (J.Sync_Reply, Ok_Msg);
+      J.Sync_Reply     := H.No_Reply;
+      J.Active         := False;
+      J.Kind           := AW.Job_None;
+   end Finalize_Sync_Load_Job;
+
+   procedure Try_Start_Sync_Load_Op
+     (Role       : CCL.IPC.Role_Index;
+      Ordinal    : CCL.IPC.Op_Ordinal;
+      From       : Process_ID;
+      Sender_Dom : DI.Domain_Identity;
+      Request    : CCL.IPC.Wire.Request_Envelope;
+      Loan_Mem   : in out MO.Memory;
+      Loan_Base  : System.Address;
+      Deferred   : out Boolean;
+      Sync_Reply : out CCL.IPC.Wire.Reply_Envelope)
+   is
+      Dom_Ok : Boolean := False;
+      Caller : P.Caller_Envelope := Restrictive_Default_Envelope;
+      Enc_Ok : Boolean := False;
+      Arg_S  : constant String :=
+        (if Request.Text_Length > 0
+         then Request.Text_Arg (1 .. Natural (Request.Text_Length))
+         else "");
+
+      procedure Reply_Load_Err (Msg : String) is
+      begin
+         Codec.Encode_Load_Result
+           (Svc.IPC_Bindings, False, Arg_S, 0, "", 0, 0, 0, "",
+            False, False, 0, 0, Msg, Svc.Reply_Img, Enc_Ok);
+         if Enc_Ok then
+            Sync_Reply := CCL.IPC.Wire.Ok_Object_Reply
+              (Svc.Reply_Img, CCL.Objects.Identity (Svc.IPC_Bindings.Load_Result_Bind));
+         else
+            Sync_Reply := CCL.IPC.Wire.Invalid_Request_Reply (Msg);
+         end if;
+      end Reply_Load_Err;
+   begin
+      Deferred   := False;
+      Sync_Reply := CCL.IPC.Wire.Unsupported_Op_Reply;
+
+      Admit_Caller_Envelope (Svc.all, Sender_Dom, Dom_Ok, Caller);
+      if not Dom_Ok then
+         B.Record_Policy_Denial (Svc.Broker);
+         Sync_Reply := CCL.IPC.Wire.Access_Denied_Reply ("trust domain not admitted or frozen");
+         return;
+      end if;
+
+      if Svc.Job.Active then
+         Reply_Load_Err ("cannot reload GGUF while worker is active");
+         return;
+      end if;
+
+      declare
+         Saved : constant HIPC.Saved_Reply := HIPC.Save_Reply;
+         J     : AW.Job_State renames Svc.Job.all;
+      begin
+         if not Saved.Saved then
+            Reply_Load_Err ("cannot save IPC reply for async load");
+            return;
+         end if;
+         Svc.Ext_Loaded     := False;
+         Svc.Ext_Sess_Owner := DI.No_Domain;
+         Svc.Load_Succeeded := False;
+         AW.Copy_Bounded (Svc.Load_Req_Name, Svc.Load_Req_Len, Arg_S);
+         J.Kind           := AW.Job_Sync_Load_GGUF;
+         J.Stream_Id      := 0;
+         J.Owner_PID      := From;
+         J.Owner_Dom      := Sender_Dom;
+         J.Caller_Env     := Caller;
+         J.Sync_Role      := Role;
+         J.Sync_Ordinal   := Ordinal;
+         J.Sync_Reply     := Saved.Handle;
+         J.Sync_Loan_Mem  := Loan_Mem;
+         J.Sync_Loan_Base := Loan_Base;
+         Loan_Mem         := MO.No_Memory;
+         Kick_Async_Job;
+         Deferred := True;
+      end;
+   end Try_Start_Sync_Load_Op;
+
    procedure Service_Pending_Replies is
       J : AW.Job_State renames Svc.Job.all;
    begin
@@ -1836,6 +2070,11 @@ procedure Main is
       case J.Kind is
          when AW.Job_None =>
             J.Active := False;
+
+         when AW.Job_Sync_Load_GGUF =>
+            if AW.Current_State (J) = AW.Worker_Done then
+               Finalize_Sync_Load_Job;
+            end if;
 
          when AW.Job_Sync_Local_Gen | AW.Job_Sync_Cloud_Gen =>
             if AW.Current_State (J) = AW.Worker_Done then
@@ -2516,7 +2755,10 @@ procedure Main is
       --  If an async generation/stream is running for Target, abort it
       --  cooperatively and wait up to 200 ms (well inside procmgr's 500 ms
       --  Domain_Control_ABI deadline) for the worker to stop and zeroize!
-      if Svc.Job.Active and then Svc.Job.Owner_Dom = Target then
+      if Svc.Job.Active
+        and then Svc.Job.Kind /= AW.Job_Sync_Load_GGUF
+        and then Svc.Job.Owner_Dom = Target
+      then
          AW.Request_Abort (Svc.Job.all, Reason);
          for Wait_Ms in 1 .. 200 loop
             exit when AW.Current_State (Svc.Job.all) = AW.Worker_Done;
@@ -2687,7 +2929,16 @@ procedure Main is
                     (CCL_Srv.all, Msg.senderDomain, Msg.authorityTag,
                      Ctrl_Req, Role, Ordinal, Ctrl_Rep, Allowed);
                   if Allowed then
-                     if (Role = Svc.Role_Summarize or else Role = Svc.Role_Generate)
+                     if Role = Svc.Role_Control and then Ordinal = 7 then
+                        Try_Start_Sync_Load_Op
+                          (Role, Ordinal, From, Msg.senderDomain, Ctrl_Req,
+                           Loan_Mem, Loan_Base, Deferred, Raw_Rep);
+                        if Deferred then
+                           return;
+                        end if;
+                        CCL.IPC.Server.Verify_Reply
+                          (CCL_Srv.all, Role, Ordinal, Raw_Rep, Ctrl_Rep);
+                     elsif (Role = Svc.Role_Summarize or else Role = Svc.Role_Generate)
                        and then Ordinal = 1
                      then
                         Try_Start_Sync_Text_Op
@@ -2811,8 +3062,9 @@ begin
    CuBit.Log.Info ("models: starting (multi-role least-privilege CCL.IPC + pure-Ada engine)");
 
    Svc := new Service_State;
-   Svc.Job       := new AW.Job_State;
-   Svc.Ext_Model := new TC.Compiled_Model;
+   Svc.Job             := new AW.Job_State;
+   Svc.Job.Load_Runner := Execute_Async_Load_GGUF'Unrestricted_Access;
+   Svc.Ext_Model       := new TC.Compiled_Model;
    Svc.Ext_Tok   := new Tok.BPE_Tokenizer;
    Svc.Ext_Sess  := new TC.Runtime_Session;
    Ad.Init_Default_Registry (Svc.Adapters);

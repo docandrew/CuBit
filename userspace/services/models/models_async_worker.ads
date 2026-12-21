@@ -37,7 +37,10 @@ package Models_Async_Worker is
       Job_Stream_Local,
       Job_Stream_Cloud,
       Job_Sync_Local_Gen,
-      Job_Sync_Cloud_Gen);
+      Job_Sync_Cloud_Gen,
+      Job_Sync_Load_GGUF);
+
+   type Load_Runner_Proc is access procedure;
 
    Worker_Idle    : constant Unsigned_32 := 0;
    Worker_Running : constant Unsigned_32 := 1;
@@ -106,6 +109,7 @@ package Models_Async_Worker is
       Sync_Out_Text    : String (1 .. 384) := [others => ' '];
       Sync_Out_Len     : Natural := 0;
       Sync_Succeeded   : Boolean := False;
+      Load_Runner      : Load_Runner_Proc := null;
    end record;
 
    type Job_State_Access is access all Job_State;

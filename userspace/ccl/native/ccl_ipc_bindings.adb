@@ -185,15 +185,17 @@ package body CCL_IPC_Bindings is
    end Ensure_Loan;
 
    procedure Round_Trip
-     (Target  : CuBit.Handles.Endpoint;
-      Request : CCL.IPC.Wire.Request_Envelope;
-      Reply   : out CCL.IPC.Wire.Reply_Envelope)
+     (Target     : CuBit.Handles.Endpoint;
+      Request    : CCL.IPC.Wire.Request_Envelope;
+      Reply      : out CCL.IPC.Wire.Reply_Envelope;
+      No_Timeout : Boolean := False)
    is
-      Loan_Ok : Boolean;
-      Call_Ok : Boolean;
-      Msg     : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
-      Rep_Msg : CuBit.Messages.Message;
-      Now_Ms  : Unsigned_64;
+      Loan_Ok  : Boolean;
+      Call_Ok  : Boolean;
+      Msg      : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Rep_Msg  : CuBit.Messages.Message;
+      Now_Ms   : Unsigned_64;
+      Deadline : Unsigned_64;
    begin
       Reply := CCL.IPC.Wire.Failed_Reply
         (CuBit.Failures.Failed (CuBit.Failures.Unavailable, "ipc service unavailable"));
@@ -224,7 +226,15 @@ package body CCL_IPC_Bindings is
          reserved => 0);
       Msg.words (0) := CuBit.Protocols.CCL_IPC_VERSION;
 
-      Now_Ms := CuBit.Monotonic.Milliseconds;
+      if No_Timeout then
+         Deadline := CuBit.Messages.Wait_Forever;
+      else
+         Now_Ms := CuBit.Monotonic.Milliseconds;
+         Deadline := (if Now_Ms <= Unsigned_64'Last - CALL_TIMEOUT_MS
+                      then Now_Ms + CALL_TIMEOUT_MS
+                      else Unsigned_64'Last);
+      end if;
+
       CuBit.Memory_Loans.Call_Lending
         (Target   => Target,
          Item     => Loan,
@@ -232,9 +242,7 @@ package body CCL_IPC_Bindings is
          Request  => Msg,
          Reply    => Rep_Msg,
          OK       => Call_Ok,
-         Deadline => (if Now_Ms <= Unsigned_64'Last - CALL_TIMEOUT_MS
-                      then Now_Ms + CALL_TIMEOUT_MS
-                      else Unsigned_64'Last));
+         Deadline => Deadline);
       CuBit.Memory_Loans.Revoke_Peers (Loan);
 
       if not Call_Ok or else Rep_Msg.tag.label /= 16#F000# then
@@ -249,6 +257,13 @@ package body CCL_IPC_Bindings is
       end;
    end Round_Trip;
 
+   function Is_Model_Endpoint (EP_Name : String) return Boolean is
+     (EP_Name = "models"
+      or else EP_Name = "email-spam-classifier"
+      or else EP_Name = "email-urgency"
+      or else EP_Name = "text-summarizer"
+      or else EP_Name = "generate");
+
    type Native_Transport_Context is null record;
 
    procedure Invoke_Slot
@@ -258,8 +273,11 @@ package body CCL_IPC_Bindings is
       Reply   : out CCL.IPC.Wire.Reply_Envelope)
    is
       pragma Unreferenced (Context);
+      EP_Name : constant String := CCL.IPC.Image (Registry.Slots (Slot).Endpoint.Name);
    begin
-      Round_Trip (Endpoints (Slot), Request, Reply);
+      Round_Trip
+        (Endpoints (Slot), Request, Reply,
+         No_Timeout => Is_Model_Endpoint (EP_Name));
    end Invoke_Slot;
 
    procedure Splice_Slot
