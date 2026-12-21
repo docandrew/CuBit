@@ -217,6 +217,7 @@ with Desktop_Appearance_Settings;
 with Desktop_Backdrop_Style;
 with Desktop_Display_Modeset_Settings;
 with Desktop_Display_Mode_Settings;
+with Desktop_Mode_Trial;
 with Desktop_Auto_Scale;
 with Desktop_GPU_Power_Settings;
 with Client_Popup_Layout;
@@ -638,6 +639,22 @@ procedure main is
    wantedModes : array (Output_Index) of Wanted_Mode;
    actedPreference : array (Output_Index) of OM.Mode;
    modeChangePending : Boolean := False;
+   --  Settings > Display > Resolution & Refresh (DISP-005 / DISP-016):
+   --  per-output mode switching with 10 s hardware-safe auto-revert.
+   type Mode_Switch_Kind is (No_Switch, Trial_Switch, Revert_Switch);
+   type Mode_Switch_State is record
+      Kind     : Mode_Switch_Kind := No_Switch;
+      Output   : Output_Index     := 0;
+      Previous : OM.Mode_Request  := (OM.Best_Rate, (1, 1));
+      Trial    : OM.Mode_Request  := (OM.Best_Rate, (1, 1));
+      Auto     : Boolean          := False;
+      Accepted : Boolean          := False;
+   end record;
+   modeSwitch              : Mode_Switch_State;
+   modeTrial               : Desktop_Mode_Trial.State;
+   modeTrialStatus         : Desktop_Config_Notify.Mode_Trial_Status :=
+     Desktop_Config_Notify.Trial_Idle;
+   modeSwitchReopenPending : Boolean := False;
    topologyReloadPending : Boolean := False;
    mirrorActive : Boolean := False;
    hasSecondaryMonitor : Boolean := False;
@@ -2228,6 +2245,10 @@ procedure main is
    function keyForNative (Native : DSP.Output_Number) return DS.Monitor_Key;
    function currentConnectedSceneKey return DS.Scene_Key;
    procedure refreshSceneSummary;
+   procedure handleGetOutputModes (From : Process_ID; Req : Message);
+   procedure handleSetOutputMode (From : Process_ID; Req : Message);
+   procedure handleModeTrialDecision (From : Process_ID; Req : Message);
+   procedure pumpModeTrial;
 
    procedure recordFrameTrace (Value : FT.Record_Value) is
    begin
@@ -10564,7 +10585,7 @@ procedure main is
                     (UC, r.x, r.y, launchItemRect (launchRestartRow),
                      LM.Restart_Enabled and then launchMenuState.Row = launchRestartRow
                        and then not launchMenuState.In_Submenu,
-                     Desktop_Icons.Power, "Restart...", (if LM.Restart_Enabled then C_TEXT else C_MUTED), False);
+                     Desktop_Icons.Reset, "Restart...", (if LM.Restart_Enabled then C_TEXT else C_MUTED), False);
                   drawRow
                     (UC, r.x, r.y, launchItemRect (launchShutDownRow),
                      launchMenuState.Row = launchShutDownRow and then not launchMenuState.In_Submenu,
@@ -17020,6 +17041,18 @@ procedure main is
             ignore := reply (from, replyMsg);
             return;
          end;
+      end if;
+      if request.tag.label = Desktop_Config_Notify.Get_Output_Modes_Label then
+         handleGetOutputModes (from, request);
+         return;
+      end if;
+      if request.tag.label = Desktop_Config_Notify.Set_Output_Mode_Label then
+         handleSetOutputMode (from, request);
+         return;
+      end if;
+      if request.tag.label = Desktop_Config_Notify.Mode_Trial_Decision_Label then
+         handleModeTrialDecision (from, request);
+         return;
       end if;
       if request.tag.label = OP_CONFIGURE_LAYER then
          declare
@@ -24664,6 +24697,433 @@ procedure main is
       end loop;
    end reconcileDisplayState;
 
+   --  Per-output mode list cache (sorted largest-first, fastest-first via OM.Before)
+   --  for standalone settings.app (DISP-005 / DISP-016).
+   Max_Listed_Modes : constant := 64;
+   type Listed_Mode_Array is array (1 .. Max_Listed_Modes) of OM.Listed_Mode;
+
+   function targetNativeOutput (Slot : Desktop_Config_Notify.Output_Slot) return DSP.Output_Number is
+      use type Desktop_Config_Notify.Output_Slot;
+   begin
+      if Slot = Desktop_Config_Notify.Secondary_Output
+        and then hasSecondaryMonitor and then secondaryNativeNum /= 0
+      then
+         return secondaryNativeNum;
+      end if;
+      return 0;
+   end targetNativeOutput;
+
+   procedure loadSortedModes
+     (Target_Out : DSP.Output_Number;
+      Modes      : out Listed_Mode_Array;
+      Count      : out OM.Mode_Count)
+   is
+      use type OM.Mode_Count;
+      package OD renames CuBit.Output_Discovery;
+      function Listed (Index : OM.Mode_Index) return OM.Listing_Decoding is
+        (OM.Decode_Listing (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire
+           (callDisplay (OM.Code (OD.Display_Broker, OM.List_Mode), Unsigned_64 (Index),
+                         Output => Target_Out))));
+      First  : constant OM.Listing_Decoding := Listed (1);
+      Total  : OM.Mode_Count := 0;
+      Filled : Natural := 0;
+   begin
+      Modes := [others => (Size => (1, 1), others => <>)];
+      Count := 0;
+      if not First.Valid or else First.Value.Count = 0 then
+         return;
+      end if;
+      Total := First.Value.Count;
+      for Index in 1 .. Total loop
+         declare
+            L   : constant OM.Listing_Decoding := Listed (Index);
+            Pos : Natural;
+         begin
+            exit when not L.Valid or else L.Value.Count /= Total;
+            if Filled < Max_Listed_Modes then
+               Pos := Filled + 1;
+               while Pos > 1 and then OM.Before (L.Value.Item, Modes (Pos - 1)) loop
+                  Modes (Pos) := Modes (Pos - 1);
+                  Pos := Pos - 1;
+               end loop;
+               Modes (Pos) := L.Value.Item;
+               Filled := Filled + 1;
+            end if;
+         end;
+      end loop;
+      Count := OM.Mode_Count (Filled);
+   end loadSortedModes;
+
+   procedure storeModeChoice (Output : Output_Index; Auto : Boolean; Trial : OM.Mode_Request) is
+      package S renames Desktop_Display_Mode_Settings;
+      use all type CuBit.Settings.Change_Outcome;
+      Monitor : constant OM.Identity_Decoding := monitorIdentity (Output);
+      Status  : CuBit.Settings.Change_Outcome;
+   begin
+      modeTrialStatus := Desktop_Config_Notify.Trial_Kept;
+      if not Monitor.Valid then
+         return;
+      end if;
+      if not Auto and then Trial.Rate /= OM.Exact_Rate then
+         modeTrialStatus := Desktop_Config_Notify.Trial_Session_Only;
+         return;
+      end if;
+      declare
+         Choice : constant S.Preference :=
+           (if Auto then S.Default
+            else (Auto => False, Size => Trial.Size, Refresh => Trial.Refresh));
+         Text   : constant String := S.Encode (Choice);
+         Member : constant String := S.Member_For (Monitor.Value);
+      begin
+         Startup.Settings.Desktop_Display_Mode.Write (Member, Choice, Status);
+         if Status /= Done then
+            modeTrialStatus := Desktop_Config_Notify.Trial_Session_Only;
+         end if;
+         debugPrint ("desktop: display mode " & Startup.Settings.Desktop_Display_Mode.Setting_Prefix &
+           Member & " " & Text &
+           (if Status = Done then " saved" else " refused by Config") & LF);
+      end;
+   end storeModeChoice;
+
+   procedure switchOutputMode (Output : Output_Index; Request : OM.Mode_Request) is
+   begin
+      wantedModes (Output) := (True, Request);
+      modeChangePending := True;
+      modeSwitchReopenPending := True;
+      releaseDisplayBuffer;
+   end switchOutputMode;
+
+   procedure revertModeTrial (Why : Desktop_Config_Notify.Mode_Trial_Status) is
+      use type Desktop_Config_Notify.Mode_Trial_Status;
+      Back : constant OM.Mode_Request := modeTrial.Previous;
+   begin
+      debugPrint ("desktop: display mode trial " &
+        (if Why = Desktop_Config_Notify.Trial_Timed_Out then "timed out" else "reverted") &
+        "; back to " & Request_Text (Back) & LF);
+      modeSwitch := (Revert_Switch, modeSwitch.Output, modeTrial.Trial, Back, False, False);
+      modeTrial := (Current => Desktop_Mode_Trial.Idle);
+      modeTrialStatus := Why;
+      switchOutputMode (modeSwitch.Output, Back);
+   end revertModeTrial;
+
+   procedure pumpModeTrial is
+      use type Desktop_Mode_Trial.Phase, Desktop_Mode_Trial.Time;
+      Now : constant Desktop_Mode_Trial.Time := Desktop_Mode_Trial.Time_Of (nowMs);
+   begin
+      if modeSwitch.Kind /= No_Switch and then modeSwitchReopenPending
+        and then backBufferReady and then not outputDrainRequested and then not outputReopenPending
+      then
+         modeSwitchReopenPending := False;
+         if modeSwitch.Kind = Trial_Switch then
+            if modeSwitch.Accepted
+              and then Now <= Desktop_Mode_Trial.Time'Last - Desktop_Mode_Trial.Confirmation_Window
+            then
+               modeTrial :=
+                 Desktop_Mode_Trial.Start (modeSwitch.Previous, modeSwitch.Trial, modeSwitch.Auto, Now);
+               modeTrialStatus := Desktop_Config_Notify.Trial_Asking;
+               debugPrint ("desktop: keep this display mode? (" & Request_Text (modeSwitch.Trial) & ")" & LF);
+            else
+               modeTrialStatus := Desktop_Config_Notify.Trial_Refused;
+               debugPrint ("desktop: Settings mode refused" & LF);
+            end if;
+         end if;
+         modeSwitch.Kind := No_Switch;
+      end if;
+      if modeTrial.Current = Desktop_Mode_Trial.Asking
+        and then Desktop_Mode_Trial.Expired (modeTrial, Now)
+      then
+         revertModeTrial (Desktop_Config_Notify.Trial_Timed_Out);
+      end if;
+   end pumpModeTrial;
+
+   procedure handleGetOutputModes (From : Process_ID; Req : Message) is
+      package DCN renames Desktop_Config_Notify;
+      package OD  renames CuBit.Output_Discovery;
+      package S   renames Desktop_Display_Mode_Settings;
+      use type OM.Mode_Count, Desktop_Mode_Trial.Phase;
+      Slot_Raw   : constant Unsigned_64 := Req.words (0);
+      Query_Idx  : constant Unsigned_64 := Req.words (1);
+      Reply_Msg  : Message := NULL_MESSAGE;
+      Ignore     : Unsigned_64;
+   begin
+      if Slot_Raw > 1 then
+         Reply_Msg.tag := (label => DCN.Get_Output_Modes_Label, length => 1,
+                           protocol => 0, ipc => <>, reserved => 0);
+         Reply_Msg.words (0) := DP.Status_Code'Enum_Rep (DP.Invalid_Request);
+         Ignore := reply (From, Reply_Msg);
+         return;
+      end if;
+      declare
+         Slot       : constant DCN.Output_Slot :=
+           (if Slot_Raw = 0 then DCN.Primary_Output else DCN.Secondary_Output);
+         Target_Out : constant DSP.Output_Number := targetNativeOutput (Slot);
+         Modes      : Listed_Mode_Array;
+         Count      : OM.Mode_Count := 0;
+      begin
+         if Slot_Raw = 1 and then (not hasSecondaryMonitor or else secondaryNativeNum = 0) then
+            Count := 0;
+         else
+            loadSortedModes (Target_Out, Modes, Count);
+         end if;
+
+         if Query_Idx = DCN.Query_Modes_Summary then
+            declare
+               Monitor : constant OM.Identity_Decoding :=
+                 OM.Decode_Identity (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire
+                   (callDisplay (OM.Code (OD.Display_Broker, OM.Identify), Output => Target_Out)));
+               Cur_Row    : OM.Mode_Count := 0;
+               Saved_Row  : OM.Mode_Count := 0;
+               Saved_Auto : Boolean := True;
+               Now        : constant Desktop_Mode_Trial.Time := Desktop_Mode_Trial.Time_Of (nowMs);
+               Secs       : DCN.Trial_Countdown := 0;
+               W          : DCN.Wire_Words;
+            begin
+               for I in 1 .. Natural (Count) loop
+                  if Modes (I).Current then
+                     Cur_Row := OM.Mode_Count (I);
+                     exit;
+                  end if;
+               end loop;
+               if Monitor.Valid then
+                  declare
+                     Saved : constant S.Preference := savedMode (Monitor.Value);
+                  begin
+                     Saved_Auto := Saved.Auto;
+                     if not Saved.Auto then
+                        for I in 1 .. Natural (Count) loop
+                           if OM.Names (S.Request_Of (Saved), Modes (I)) then
+                              Saved_Row := OM.Mode_Count (I);
+                              exit;
+                           end if;
+                        end loop;
+                     end if;
+                  end;
+               end if;
+               if modeTrial.Current = Desktop_Mode_Trial.Asking then
+                  Secs := DCN.Trial_Countdown (Desktop_Mode_Trial.Seconds_Left (modeTrial, Now));
+               end if;
+               W := DCN.Encode_Modes_Summary
+                 ((Mode_Count    => Count,
+                   Current_Row   => Cur_Row,
+                   Saved_Row     => Saved_Row,
+                   Saved_Auto    => Saved_Auto,
+                   Identified    => Monitor.Valid,
+                   Modeset_Auto  => displayModeset,
+                   Trial_Status  => modeTrialStatus,
+                   Trial_Seconds => Secs));
+               Reply_Msg.tag := (label => DCN.Get_Output_Modes_Label, length => 4,
+                                 protocol => 0, ipc => <>, reserved => 0);
+               for K in 0 .. 3 loop
+                  Reply_Msg.words (K) := W (K);
+               end loop;
+            end;
+         elsif Query_Idx >= 1 and then Query_Idx <= Unsigned_64 (Count) then
+            declare
+               Idx  : constant OM.Mode_Index := OM.Mode_Index (Query_Idx);
+               Wire : constant DP.Wire_Message :=
+                 OM.Encode_Listing (OD.Display_Broker,
+                                    (Index => Idx, Count => Count, Item => Modes (Natural (Idx))));
+            begin
+               Reply_Msg.tag := (label => DCN.Get_Output_Modes_Label, length => 4,
+                                 protocol => 0, ipc => <>, reserved => 0);
+               for K in 0 .. 3 loop
+                  Reply_Msg.words (K) := Wire.Words (K);
+               end loop;
+            end;
+         else
+            Reply_Msg.tag := (label => DCN.Get_Output_Modes_Label, length => 1,
+                              protocol => 0, ipc => <>, reserved => 0);
+            Reply_Msg.words (0) := DP.Status_Code'Enum_Rep (DP.Invalid_Request);
+         end if;
+         Ignore := reply (From, Reply_Msg);
+      end;
+   end handleGetOutputModes;
+
+   procedure handleSetOutputMode (From : Process_ID; Req : Message) is
+      package DCN renames Desktop_Config_Notify;
+      package OD  renames CuBit.Output_Discovery;
+      package S   renames Desktop_Display_Mode_Settings;
+      use type OM.Mode_Count, OM.Admission, Desktop_Mode_Trial.Phase, DCN.Output_Slot;
+      use all type CuBit.Settings.Change_Outcome;
+      W         : DCN.Wire_Words;
+      Cmd       : DCN.Output_Mode_Command;
+      Valid     : Boolean := False;
+      Reply_Msg : Message := NULL_MESSAGE;
+      Ignore    : Unsigned_64;
+
+      procedure Answer (Code : DP.Status_Code) is
+      begin
+         Reply_Msg.tag := (label => DCN.Set_Output_Mode_Label, length => 2,
+                           protocol => 0, ipc => <>, reserved => 0);
+         Reply_Msg.words (0) := DP.Status_Code'Enum_Rep (Code);
+         Reply_Msg.words (1) := DCN.Mode_Trial_Status'Enum_Rep (modeTrialStatus);
+         Ignore := reply (From, Reply_Msg);
+      end Answer;
+   begin
+      for K in 0 .. 3 loop
+         W (K) := Req.words (K);
+      end loop;
+      DCN.Decode_Mode_Command (W, Cmd, Valid);
+      if not Valid then
+         Answer (DP.Invalid_Request);
+         return;
+      end if;
+      if modeSwitch.Kind /= No_Switch or else modeTrial.Current = Desktop_Mode_Trial.Asking then
+         Answer (DP.Bad_State);
+         return;
+      end if;
+      if Cmd.Target = DCN.Secondary_Output
+        and then (not hasSecondaryMonitor or else secondaryNativeNum = 0)
+      then
+         Answer (DP.Invalid_Request);
+         return;
+      end if;
+
+      declare
+         Target_Out : constant DSP.Output_Number := targetNativeOutput (Cmd.Target);
+         Modes      : Listed_Mode_Array;
+         Count      : OM.Mode_Count := 0;
+         Running    : Natural := 0;
+         Target_Row : Natural := 0;
+      begin
+         loadSortedModes (Target_Out, Modes, Count);
+         if Count = 0 then
+            modeTrialStatus := DCN.Trial_Refused;
+            Answer (DP.Unsupported);
+            return;
+         end if;
+         for I in 1 .. Natural (Count) loop
+            if Modes (I).Current then
+               Running := I;
+               exit;
+            end if;
+         end loop;
+         if Cmd.Auto then
+            for I in 1 .. Natural (Count) loop
+               if Modes (I).Verdict = OM.Admitted then
+                  if Modes (I).Preferred then
+                     Target_Row := I;
+                     exit;
+                  elsif Target_Row = 0 then
+                     Target_Row := I;
+                  end if;
+               end if;
+            end loop;
+         else
+            for I in 1 .. Natural (Count) loop
+               if Modes (I).Verdict = OM.Admitted and then OM.Names (Cmd.Request, Modes (I)) then
+                  Target_Row := I;
+                  exit;
+               end if;
+            end loop;
+         end if;
+         if Target_Row = 0 then
+            modeTrialStatus := DCN.Trial_Refused;
+            Answer (DP.Invalid_Request);
+            return;
+         end if;
+
+         declare
+            Target_Req : constant OM.Mode_Request := OM.Request_For (Modes (Target_Row));
+         begin
+            --  Secondary output: retrain directly via OM.Set_Power and persist.
+            if Target_Out /= 0 then
+               declare
+                  PW : constant DP.Wire_Message :=
+                    OM.Encode_Set_Power (OD.Display_Broker,
+                                         (With_Mode => True, Action => OM.Power_Retrain, Target => Target_Req));
+                  PR : constant Message :=
+                    callDisplay (PW.Label, PW.Words (0), PW.Words (1), PW.Words (2), PW.Words (3),
+                                 Output => Target_Out);
+                  Dec : constant OM.Power_Result_Decoding :=
+                    OM.Decode_Power_Result (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire (PR));
+                  Mon : constant OM.Identity_Decoding :=
+                    OM.Decode_Identity (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire
+                      (callDisplay (OM.Code (OD.Display_Broker, OM.Identify), Output => Target_Out)));
+                  Status : CuBit.Settings.Change_Outcome;
+               begin
+                  if Dec.Valid and then Dec.Value.Status = DP.Success then
+                     externalPoweredOff := False;
+                     modeTrialStatus := DCN.Trial_Kept;
+                     if Mon.Valid and then (Cmd.Auto or else Target_Req.Rate = OM.Exact_Rate) then
+                        declare
+                           Pref : constant S.Preference :=
+                             (if Cmd.Auto then S.Default
+                              else (Auto => False, Size => Target_Req.Size, Refresh => Target_Req.Refresh));
+                        begin
+                           Startup.Settings.Desktop_Display_Mode.Write (S.Member_For (Mon.Value), Pref, Status);
+                           if Status /= Done then
+                              modeTrialStatus := DCN.Trial_Session_Only;
+                           end if;
+                        end;
+                     end if;
+                     outputChangeNoticed := True;
+                     debugPrint ("desktop: external display mode switched to " & Request_Text (Target_Req) & LF);
+                     Answer (DP.Success);
+                  else
+                     modeTrialStatus := DCN.Trial_Refused;
+                     debugPrint ("desktop: external display mode refused " & Request_Text (Target_Req) & LF);
+                     Answer (DP.Bad_State);
+                  end if;
+               end;
+               return;
+            end if;
+
+            --  Primary output: already running that exact mode -> persist directly.
+            if Target_Row = Running then
+               storeModeChoice (0, Cmd.Auto, Target_Req);
+               Answer (DP.Success);
+               return;
+            end if;
+
+            declare
+               Previous : constant OM.Mode_Request :=
+                 (if Running /= 0 then OM.Request_For (Modes (Running))
+                  else (OM.Best_Rate, (OD.Extent (presentations (0).Geometry.Width),
+                                       OD.Extent (presentations (0).Geometry.Height))));
+            begin
+               modeSwitch := (Trial_Switch, 0, Previous, Target_Req, Cmd.Auto, False);
+               modeTrialStatus := DCN.Trial_Switching;
+               debugPrint ("desktop: Settings mode " & Request_Text (Target_Req) &
+                 (if Cmd.Auto then " (Auto)" else "") & " from " & Request_Text (Previous) & LF);
+               switchOutputMode (0, Target_Req);
+               Answer (DP.Success);
+            end;
+         end;
+      end;
+   end handleSetOutputMode;
+
+   procedure handleModeTrialDecision (From : Process_ID; Req : Message) is
+      package DCN renames Desktop_Config_Notify;
+      use type Desktop_Mode_Trial.Phase;
+      Decision  : constant Unsigned_64 := Req.words (0);
+      Reply_Msg : Message := NULL_MESSAGE;
+      Ignore    : Unsigned_64;
+   begin
+      if modeTrial.Current /= Desktop_Mode_Trial.Asking or else Decision > 1 then
+         Reply_Msg.tag := (label => DCN.Mode_Trial_Decision_Label, length => 2,
+                           protocol => 0, ipc => <>, reserved => 0);
+         Reply_Msg.words (0) := DP.Status_Code'Enum_Rep (DP.Bad_State);
+         Reply_Msg.words (1) := DCN.Mode_Trial_Status'Enum_Rep (modeTrialStatus);
+         Ignore := reply (From, Reply_Msg);
+         return;
+      end if;
+
+      if Decision = DCN.Mode_Trial_Action'Enum_Rep (DCN.Keep_Mode) then
+         debugPrint ("desktop: display mode kept " & Request_Text (modeTrial.Trial) & LF);
+         storeModeChoice (modeSwitch.Output, modeTrial.Auto, modeTrial.Trial);
+         modeTrial := (Current => Desktop_Mode_Trial.Idle);
+      else
+         revertModeTrial (DCN.Trial_Reverted);
+      end if;
+
+      Reply_Msg.tag := (label => DCN.Mode_Trial_Decision_Label, length => 2,
+                        protocol => 0, ipc => <>, reserved => 0);
+      Reply_Msg.words (0) := DP.Status_Code'Enum_Rep (DP.Success);
+      Reply_Msg.words (1) := DCN.Mode_Trial_Status'Enum_Rep (modeTrialStatus);
+      Ignore := reply (From, Reply_Msg);
+   end handleModeTrialDecision;
+
    --  Before reopening: switch each output that wants a new mode. A refusal
    --  (or a fitted mode) is fine: the reopen uses whatever the output has.
    procedure applyWantedModes is
@@ -24682,6 +25142,9 @@ procedure main is
             Answer := OM.Decode_Result (CuBit.Output_Discovery.Display_Broker,
                                         CuBit.Desktop_Messages.To_Wire (Call));
             if Answer.Valid then
+               if modeSwitch.Kind /= No_Switch and then Output = modeSwitch.Output then
+                  modeSwitch.Accepted := Answer.Value.Status = DP.Success;
+               end if;
                debugPrint ("desktop: output" & Output'Image & " mode " &
                  Request_Text (wantedModes (Output).Mode) & " -> " &
                  Dimensions (Answer.Value.Current.Width, Answer.Value.Current.Height) &
@@ -25807,6 +26270,7 @@ begin
          end if;
          refreshStatus;
          pumpScreenPower (nowMs);
+         pumpModeTrial;
          phaseMark (Phase_Status);
          if framePending then refreshPublicationConfigurations; end if;
          if not outputDrainRequested and then directOutput and then RP.Preparation_Required
@@ -25967,6 +26431,7 @@ begin
               MR.Next_Deadline (superReveal, nowMs) = MR.NEVER and then
               not KR.Armed (keyRepeat) and then
               saverFrameDueMs = 0 and then
+              not (modeTrial.Current in Desktop_Mode_Trial.Asking) and then
               SPW.Next_Deadline_Ms (screenPower, screenPowerPolicy, SPW.Monotonic_Millis (nowMs)) = SPW.No_Deadline and then
               not renderingPending and then
               not sourceRetirementPending and then not outputDrainRequested and then not outputReopenPending
@@ -26000,6 +26465,17 @@ begin
                   if ringlessReapDueMs /= 0 and then
                     (nextDueMs = 0 or else ringlessReapDueMs < nextDueMs)
                   then nextDueMs := ringlessReapDueMs; end if;
+                  if modeTrial.Current in Desktop_Mode_Trial.Asking then
+                     declare
+                        Trial_Due : constant Unsigned_64 :=
+                          Unsigned_64 (Desktop_Mode_Trial.Next_Due
+                            (modeTrial, Desktop_Mode_Trial.Time_Of (now)));
+                     begin
+                        if nextDueMs = 0 or else Trial_Due < nextDueMs then
+                           nextDueMs := Trial_Due;
+                        end if;
+                     end;
+                  end if;
                   --  A launch's answer is waited for only so long.
                   declare
                      launchDue : constant Unsigned_64 := earliestLaunchDue;

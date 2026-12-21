@@ -13,9 +13,11 @@ with CuBit.Appearance;
 with CuBit.Display_Geometry;
 with CuBit.Display_Layouts;
 with CuBit.Display_Scenes;
+with CuBit.Output_Modes;
 with CuBit.Screen_Power;
 with CuBit.Locale;
 with CuBit.Location;
+with Desktop_Config_Notify;
 with Desktop_Display_Scale_Settings;
 with Key_Repeat;
 with Time_Zones;
@@ -62,6 +64,13 @@ package Settings_Model with SPARK_Mode => On is
    end record;
 
    type Display_Scene_Array is array (Display_Scene_Index) of Display_Scene_Row;
+
+   --  Per-output hardware display modes (CuBit.Output_Modes, DISP-005/016).
+   --  Row 0 represents Auto (Best Admitted); 1 .. Mode_Total are sorted EDID modes.
+   Max_Output_Modes : constant := 64;
+   subtype Mode_Row_Count is Natural range 0 .. Max_Output_Modes;
+   subtype Mode_Row_Index is Positive range 1 .. Max_Output_Modes;
+   type Output_Mode_Array is array (Mode_Row_Index) of CuBit.Output_Modes.Listed_Mode;
 
    --  Input bounds matching Desktop.
    Sensitivity_Min      : constant := 25;
@@ -211,6 +220,23 @@ package Settings_Model with SPARK_Mode => On is
       Scene_Total            : Display_Scene_Count := 0;
       Scene_Selected         : Display_Scene_Count := 0;
       Scene_Scroll           : Natural := 0;
+
+      --  Per-output hardware resolution & refresh modes (CuBit.Output_Modes)
+      Mode_Target            : Desktop_Config_Notify.Output_Slot :=
+        Desktop_Config_Notify.Primary_Output;
+      Mode_Rows              : Output_Mode_Array :=
+        [others => (Size => (1, 1), others => <>)];
+      Mode_Total             : Mode_Row_Count := 0;
+      Mode_Selected          : Mode_Row_Count := 0; -- 0 = Auto (Best Admitted)
+      Mode_Current           : Mode_Row_Count := 0;
+      Mode_Saved             : Mode_Row_Count := 0;
+      Mode_Saved_Auto        : Boolean := True;
+      Mode_Identified        : Boolean := False;
+      Mode_Modeset_Auto      : Boolean := False;
+      Mode_Scroll            : Natural := 0;
+      Mode_Trial_Status      : Desktop_Config_Notify.Mode_Trial_Status :=
+        Desktop_Config_Notify.Trial_Idle;
+      Mode_Trial_Seconds     : Desktop_Config_Notify.Trial_Countdown := 0;
 
       --  Page 3: Input
       Pending_Input : Input_Prefs := (others => <>);
@@ -370,6 +396,22 @@ package Settings_Model with SPARK_Mode => On is
       Key   : String;
       Value : String);
    function Scene_Row_Label (Row : Display_Scene_Row) return String;
+
+   --  Per-output hardware mode helpers (CuBit.Output_Modes)
+   procedure Clear_Output_Modes (M : in out Model_State);
+   procedure Set_Output_Modes_Header
+     (M       : in out Model_State;
+      Summary : Desktop_Config_Notify.Output_Modes_Summary;
+      Reset_Selection : Boolean := True);
+   procedure Add_Output_Mode
+     (M    : in out Model_State;
+      Item : CuBit.Output_Modes.Listed_Mode);
+   function Mode_Row_Selectable (M : Model_State; Row : Mode_Row_Count) return Boolean;
+   function Auto_Mode_Label (M : Model_State) return String;
+   function Mode_Row_Label
+     (Row      : CuBit.Output_Modes.Listed_Mode;
+      Is_Saved : Boolean) return String;
+   function Trial_Status_Text (M : Model_State) return String;
 
    --  Screen Saver & DPMS timeout preset helpers.
    function Step_Timeout

@@ -39,6 +39,7 @@ ICONS = (
     ("Mesa", "mesa", "Mesa demos"),
     ("Boot", "boot", "Boot Diagnostics"),
     ("Power", "power", "Power"),
+    ("Reset", "reset", "Restart"),
     ("Category_System", "system", "System category"),
     ("Category_Development", "development", "Development category"),
     ("Category_Web", "web", "Web category"),

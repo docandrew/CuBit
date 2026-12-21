@@ -20,16 +20,23 @@ with Interfaces;
 with CuBit.Display_Geometry;
 with CuBit.Display_Layouts;
 with CuBit.Display_Scenes;
+with CuBit.Output_Discovery;
+with CuBit.Output_Modes;
 
 package Desktop_Config_Notify with SPARK_Mode, Pure is
    package DG renames CuBit.Display_Geometry;
    package DL renames CuBit.Display_Layouts;
    package DS renames CuBit.Display_Scenes;
+   package OD renames CuBit.Output_Discovery;
+   package OM renames CuBit.Output_Modes;
 
    --  Adjacent to CuBit.Desktop_Protocol.Get_Appearance (16#0850#) and
    --  Post_Notification (16#0851#).
    Notify_Config_Changed_Label : constant Interfaces.Unsigned_32 := 16#0852#;
    Get_Display_Layout_Label    : constant Interfaces.Unsigned_32 := 16#0853#;
+   Get_Output_Modes_Label      : constant Interfaces.Unsigned_32 := 16#0854#;
+   Set_Output_Mode_Label       : constant Interfaces.Unsigned_32 := 16#0855#;
+   Mode_Trial_Decision_Label   : constant Interfaces.Unsigned_32 := 16#0856#;
 
    type Wire_Words is array (0 .. 3) of Interfaces.Unsigned_64;
 
@@ -72,5 +79,70 @@ package Desktop_Config_Notify with SPARK_Mode, Pure is
    procedure Decode_Monitor_Key
      (Words : Wire_Words;
       Key   : out DS.Monitor_Key;
+      Valid : out Boolean);
+
+   ---------------------------------------------------------------------------
+   --  Per-output hardware modes (CuBit.Output_Modes) and 10s trial revert
+   --  control (DISP-005 / DISP-016).
+   ---------------------------------------------------------------------------
+   type Output_Slot is (Primary_Output, Secondary_Output);
+   for Output_Slot use (Primary_Output => 0, Secondary_Output => 1);
+
+   type Mode_Trial_Status is
+     (Trial_Idle,
+      Trial_Switching,
+      Trial_Asking,
+      Trial_Kept,
+      Trial_Refused,
+      Trial_Reverted,
+      Trial_Timed_Out,
+      Trial_Session_Only);
+   for Mode_Trial_Status use
+     (Trial_Idle         => 0,
+      Trial_Switching    => 1,
+      Trial_Asking       => 2,
+      Trial_Kept         => 3,
+      Trial_Refused      => 4,
+      Trial_Reverted     => 5,
+      Trial_Timed_Out    => 6,
+      Trial_Session_Only => 7);
+
+   type Mode_Trial_Action is (Keep_Mode, Revert_Mode);
+   for Mode_Trial_Action use (Keep_Mode => 0, Revert_Mode => 1);
+
+   subtype Trial_Countdown is Natural range 0 .. 15;
+
+   --  Query words for Get_Output_Modes_Label:
+   --    words(0) = Output_Slot'Enum_Rep (Target)
+   --    words(1) = 0 for Output_Modes_Summary, or 1 .. Mode_Count for Listing I.
+   Query_Modes_Summary : constant Interfaces.Unsigned_64 := 0;
+
+   type Output_Modes_Summary is record
+      Mode_Count    : OM.Mode_Count     := 0;
+      Current_Row   : OM.Mode_Count     := 0;
+      Saved_Row     : OM.Mode_Count     := 0;
+      Saved_Auto    : Boolean           := True;
+      Identified    : Boolean           := False;
+      Modeset_Auto  : Boolean           := False;
+      Trial_Status  : Mode_Trial_Status := Trial_Idle;
+      Trial_Seconds : Trial_Countdown   := 0;
+   end record;
+
+   function Encode_Modes_Summary (Info : Output_Modes_Summary) return Wire_Words;
+   procedure Decode_Modes_Summary
+     (Words : Wire_Words;
+      Info  : out Output_Modes_Summary;
+      Valid : out Boolean);
+
+   type Output_Mode_Command is record
+      Target  : Output_Slot     := Primary_Output;
+      Auto    : Boolean         := True;
+      Request : OM.Mode_Request := (OM.Best_Rate, (1, 1));
+   end record;
+
+   function Encode_Mode_Command (Cmd : Output_Mode_Command) return Wire_Words;
+   procedure Decode_Mode_Command
+     (Words : Wire_Words;
+      Cmd   : out Output_Mode_Command;
       Valid : out Boolean);
 end Desktop_Config_Notify;

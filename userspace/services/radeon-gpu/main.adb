@@ -6403,7 +6403,14 @@ procedure Main is
 
    procedure Handle_Monitor_Disconnect (Pin : DDC.HPD_Index) is
    begin
-      if Live_Mode_Idx in 1 .. Mode_List.Count then
+      --  Only snapshot Live_Mode_Idx into Desired_* when the link is actually
+      --  lit (or when no desired mode was recorded yet). During a DPMS/HPD wake
+      --  retry, Refresh_EDID_Catalog temporarily binds Live_Mode_Idx to the
+      --  legacy firmware clock (e.g. 30 Hz); overwriting Desired_Refresh_mHz
+      --  here would permanently downgrade 4K@120Hz FRL4 down to 30 Hz on wake.
+      if Live_Mode_Idx in 1 .. Mode_List.Count
+        and then (Link_Recovery.Phase = DDC.Link_Lit or else Desired_Refresh_mHz = 0)
+      then
          Desired_Width       := Natural (Mode_List.Items (Live_Mode_Idx).Timing.Width);
          Desired_Height      := Natural (Mode_List.Items (Live_Mode_Idx).Timing.Height);
          Desired_Refresh_mHz := Mode_Plans (Live_Mode_Idx).Refresh_mHz;
