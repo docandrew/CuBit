@@ -1,9 +1,39 @@
+with CuBit.UI.Icon_Targets;
 with System.Storage_Elements; use System.Storage_Elements;
 package body CuBit.UI.Icon_Effects is
    function Hit (Obj : Icons.Icon_Object; X, Y : Integer) return Boolean is
-     (Obj.Loaded and then not Obj.Dirty and then Obj.Cached_Edge <= Obj.Max_Edge
-      and then X in 0 .. Obj.Cached_Edge - 1 and then Y in 0 .. Obj.Cached_Edge - 1
-      and then Shift_Right (Obj.Cache (Y + 1, X + 1), 24) >= 64);
+      N : constant Natural := (if Obj.Hit_Dense then Obj.Dense_Edge else Obj.Cached_Edge);
+      function Sample (V : Natural) return Natural is
+        ((2 * V + 1) * N / (2 * Obj.Hit_Edge));
+      function Opaque (Image : ARGB_Bitmap) return Boolean is
+        (Shift_Right (Image (Sample (Y) + 1, Sample (X) + 1), 24) >= 64);
+      function Scaled (Storage : ARGB_Bitmap) return Boolean is
+         --  Draw_Dense packs rows at the active physical edge.
+         Image : ARGB_Bitmap (1 .. N, 1 .. N) with Import, Address => Storage'Address;
+      begin
+         return Opaque (Image);
+      end Scaled;
+   begin
+      if not Obj.Loaded or else Obj.Hit_Edge not in Icons.Cache_Edge
+        or else X not in 0 .. Obj.Hit_Edge - 1 or else Y not in 0 .. Obj.Hit_Edge - 1
+        or else N not in Icons.Cache_Edge
+      then
+         return False;
+      end if;
+      if not Obj.Hit_Dense then
+         return not Obj.Dirty and then N <= Obj.Max_Edge and then Opaque (Obj.Cache);
+      end if;
+      if N > 2 * Obj.Max_Edge then return False; end if;
+      case Obj.Max_Edge is
+         when 1 .. 16 => return Scaled (Obj.Pixels_32);
+         when 17 .. 24 => return Scaled (Obj.Pixels_48);
+         when 25 .. 32 => return Scaled (Obj.Pixels_64);
+         when 33 .. 40 => return Scaled (Obj.Pixels_80);
+         when 41 .. 48 => return Scaled (Obj.Pixels_96);
+         when 49 .. 127 => return Scaled (Obj.Pixels_128);
+         when 128 => return False;
+      end case;
+   end Hit;
 
    function Rim (Edge : Positive) return Positive is (1 + Edge / 48);
    function Blur (Edge : Positive) return Positive is (2 + Edge / 13);
@@ -346,7 +376,6 @@ package body CuBit.UI.Icon_Effects is
       R : constant Rect := (X, Y, N, N);
       Clip : constant Rect := Clamp_Rect (C, R);
       First, Final : Natural;
-      Extra : Natural;
    begin
       if C.addr = System.Null_Address or else C.pitch mod 4 /= 0
         or else C.width > Client_Canvas_Geometry.Logical_Edge'Last - C.originX
@@ -363,14 +392,10 @@ package body CuBit.UI.Icon_Effects is
       if C.densityNumerator /= C.densityDenominator
         or else To_Integer (C.addr) mod Color'Alignment /= 0
       then
-         Extra := Icon_Badges.Extra_Width (Badge, N);
-         Icons.Draw_Icon (C, (X, Y, N + Extra, N), Obj,
-                          Use_Tint => Obj.Cached_Use_Tint, Tint => Obj.Cached_Tint,
-                          Badge => Badge, Ribbon => Ribbon);
-         return;
-      end if;
-
-      if not Is_Empty (Clip) then
+         --  Paint consumes an explicitly prepared snapshot. Re-entering
+         --  Draw_Icon here would change Cached_Edge behind the mask.
+         Draw_Bitmap_Region (C, X, Y, Obj.Cache, N, N);
+      elsif not Is_Empty (Clip) then
          First := Clip.x - X + 1;
          Final := First + Clip.w - 1;
          for Row in Clip.y .. Clip.y + Clip.h - 1 loop
@@ -393,6 +418,8 @@ package body CuBit.UI.Icon_Effects is
             end;
          end loop;
       end if;
+      Obj.Hit_Edge := N;
+      Obj.Hit_Dense := False;
       Icon_Ribbons.Draw (C, R, Ribbon, Obj.Legend);
       if Badge.Form /= Icon_Badges.None then
          Icon_Badges.Draw (C, R, Badge, Obj.Mark);
@@ -404,18 +431,28 @@ package body CuBit.UI.Icon_Effects is
       Ribbon : Icon_Ribbons.Ribbon := Icon_Ribbons.No_Ribbon;
       Use_Tint : Boolean := False; Tint : Color := 0)
    is
-      Edge : constant Natural := Natural'Min (Icons.Cache_Edge'Last, Natural'Min (Bounds.w, Bounds.h));
-      Extra : constant Natural := Icon_Badges.Extra_Width (Badge, Edge);
-      Fits : constant Boolean := Bounds.w - Edge >= Extra;
+      T : constant Icon_Targets.Target := Icon_Targets.Resolve
+        (C, Bounds, Badge, Positive'Min (2 * Obj.Max_Edge, Icons.Cache_Edge'Last));
+      procedure Underlay (Image : ARGB_Bitmap) is
+      begin
+         if Effect.Mode /= None and then Effect.Opacity /= 0 then
+            Ensure (M, Image, T.Square.w);
+            Draw (T.Surface, T.Square.x, T.Square.y, M, Effect);
+         end if;
+      end Underlay;
+      procedure Draw_Scaled is new Icon_Targets.Draw_Dense (Underlay);
    begin
-      if not Obj.Loaded or else Edge = 0
-        or else Bounds.x > Natural'Last - Bounds.w or else Bounds.y > Natural'Last - Bounds.h
-      then
-         return;
+      if not Obj.Loaded or else Is_Empty (T.Square) then return; end if;
+      if T.Square.w > Obj.Max_Edge then
+         Draw_Scaled (T, Obj, True, Use_Tint, Tint);
+         Icon_Ribbons.Draw (T.Surface, T.Square, Ribbon, Obj.Legend);
+      else
+         Icons.Prepare (Obj, T.Square.w, Use_Tint, Tint);
+         Paint (T.Surface, T.Square.x, T.Square.y, Obj, M, Effect, Ribbon => Ribbon);
+         Obj.Hit_Edge := T.Logical.w;
       end if;
-      Icons.Prepare (Obj, Edge, Use_Tint, Tint);
-      Paint (C, Bounds.x + (Bounds.w - Edge - (if Fits then Extra else 0)) / 2,
-             Bounds.y + (Bounds.h - Edge) / 2, Obj, M, Effect,
-             (if Fits then Badge else Icon_Badges.No_Badge), Ribbon);
+      if T.Show_Badge then
+         Icon_Badges.Draw (C, T.Logical, Badge, Obj.Mark);
+      end if;
    end Draw_Icon;
 end CuBit.UI.Icon_Effects;

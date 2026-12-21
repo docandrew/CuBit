@@ -5,6 +5,8 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.UI.Accessibility;
+with CuBit.UI.Icon_Targets;
+with CuBit.UI.Vector_Icons;
 with CuBit.UI.Icons.Atlas;
 with CuBit.UI_Metrics;
 with Icon_Edge_Choice;
@@ -55,6 +57,9 @@ package body CuBit.UI.Icons is
       Obj.Program := CuBit.CVIF.Empty_Program;
       Obj.Dirty := True;
       Obj.Cached_Edge := 0;
+      Obj.Dense_Edge := 0;
+      Obj.Hit_Edge := 0;
+      Obj.Hit_Dense := False;
       Obj.Cached_Use_Tint := False;
       Obj.Cached_Tint := 0;
       Obj.Cache := [others => [others => 0]];
@@ -64,6 +69,9 @@ package body CuBit.UI.Icons is
    begin
       Obj.Dirty := True;
       Obj.Cached_Edge := 0;
+      Obj.Dense_Edge := 0;
+      Obj.Hit_Edge := 0;
+      Obj.Hit_Dense := False;
    end Invalidate;
 
    procedure Load_Program
@@ -163,6 +171,20 @@ package body CuBit.UI.Icons is
       Load_From_Pack_Index (Obj, Pack_Bytes, Pack, Idx, Status);
    end Load_From_Pack_Codepoint;
 
+   procedure Raster
+     (Program : CuBit.CVIF.Icon_Program; Pixels : in out ARGB_Bitmap;
+      Edge : Cache_Edge; Use_Tint : Boolean; Tint : Color)
+   is
+      Flat : CuBit.CVIF.Flat_Pixels (0 .. Edge * Edge - 1);
+   begin
+      CuBit.CVIF.Rasterize_Flat (Program, Edge, Flat, Use_Tint => Use_Tint, Tint => Tint);
+      for PY in 0 .. Edge - 1 loop
+         for PX in 0 .. Edge - 1 loop
+            Pixels (PY + 1, PX + 1) := Flat (PY * Edge + PX);
+         end loop;
+      end loop;
+   end Raster;
+
    procedure Prepare
      (Obj : in out Icon_Object; Edge : Cache_Edge;
       Use_Tint : Boolean := False; Tint : Color := 0)
@@ -173,23 +195,15 @@ package body CuBit.UI.Icons is
         or else Obj.Cached_Use_Tint /= Use_Tint
         or else (Use_Tint and then Obj.Cached_Tint /= Tint)
       then
-         declare
-            Grid : CuBit.CVIF.Pixel_Grid (0 .. Edge - 1, 0 .. Edge - 1);
-         begin
-            CuBit.CVIF.Rasterize_Grid
-              (Obj.Program, Edge, Grid, Use_Tint => Use_Tint, Tint => Tint);
-            for PY in 0 .. Edge - 1 loop
-               for PX in 0 .. Edge - 1 loop
-                  Obj.Cache (PY + 1, PX + 1) := Grid (PY, PX);
-               end loop;
-            end loop;
-         end;
+         Raster (Obj.Program, Obj.Cache, Edge, Use_Tint, Tint);
          if Obj.Base_Builds < Natural'Last then Obj.Base_Builds := Obj.Base_Builds + 1; end if;
          Obj.Dirty := False;
          Obj.Cached_Edge := Edge;
          Obj.Cached_Use_Tint := Use_Tint;
          Obj.Cached_Tint := Tint;
       end if;
+      Obj.Hit_Edge := Edge;
+      Obj.Hit_Dense := False;
    end Prepare;
 
    procedure Draw_Icon
@@ -202,41 +216,31 @@ package body CuBit.UI.Icons is
       Badge    : Icon_Badges.Badge := Icon_Badges.No_Badge;
       Ribbon   : Icon_Ribbons.Ribbon := Icon_Ribbons.No_Ribbon)
    is
-      Edge : constant Natural := Natural'Min (CuBit.CVIF.Max_Render_Edge, Natural'Min (R.w, R.h));
-      use type Icon_Badges.Kind;
-      Extra : constant Natural := Icon_Badges.Extra_Width (Badge, Edge);
-      Fits  : constant Boolean := R.w - Edge >= Extra;
-      DX   : Natural;
-      DY   : Natural;
+      T : constant Icon_Targets.Target := Icon_Targets.Resolve (C, R, Badge);
+      Edge : constant Natural := T.Square.w;
+      procedure Draw_Scaled is new Icon_Targets.Draw_Dense;
    begin
-      if not Obj.Loaded or else Edge = 0 then
-         return;
-      end if;
-      DX := R.x + (R.w - Edge - (if Fits then Extra else 0)) / 2;
-      DY := R.y + (R.h - Edge) / 2;
-
+      if not Obj.Loaded or else Edge = 0 then return; end if;
       if Edge <= Obj.Max_Edge then
          Prepare (Obj, Edge, Use_Tint, Tint);
-         Draw_Bitmap_Region (C, DX, DY, Obj.Cache, Edge, Edge, Enabled);
+         Obj.Hit_Edge := T.Logical.w;
+         Draw_Bitmap_Region (T.Surface, T.Square.x, T.Square.y, Obj.Cache, Edge, Edge, Enabled);
+      elsif Edge <= 2 * Obj.Max_Edge then
+         Draw_Scaled (T, Obj, Enabled, Use_Tint, Tint);
       else
          declare
-            Grid : CuBit.CVIF.Pixel_Grid (0 .. Edge - 1, 0 .. Edge - 1);
-            Img  : ARGB_Bitmap (0 .. Edge - 1, 0 .. Edge - 1);
+            --  One contiguous ARGB buffer, including at the 128px limit.
+            Img : ARGB_Bitmap (0 .. Edge - 1, 0 .. Edge - 1);
          begin
-            CuBit.CVIF.Rasterize_Grid
-              (Obj.Program, Edge, Grid, Use_Tint => Use_Tint, Tint => Tint);
-            for PY in 0 .. Edge - 1 loop
-               for PX in 0 .. Edge - 1 loop
-                  Img (PY, PX) := Grid (PY, PX);
-               end loop;
-            end loop;
+            Obj.Hit_Edge := 0;
+            Vector_Icons.Rasterize (Obj.Program, Edge, Img, Use_Tint => Use_Tint, Tint => Tint);
             if Obj.Base_Builds < Natural'Last then Obj.Base_Builds := Obj.Base_Builds + 1; end if;
-            Draw_Bitmap (C, DX, DY, Img, enabled => Enabled);
+            Draw_Bitmap (T.Surface, T.Square.x, T.Square.y, Img, enabled => Enabled);
          end;
       end if;
-      Icon_Ribbons.Draw (C, (DX, DY, Edge, Edge), Ribbon, Obj.Legend);
-      if Badge.Form /= Icon_Badges.None and then Fits then
-         Icon_Badges.Draw (C, (DX, DY, Edge, Edge), Badge, Obj.Mark);
+      Icon_Ribbons.Draw (T.Surface, T.Square, Ribbon, Obj.Legend);
+      if T.Show_Badge then
+         Icon_Badges.Draw (C, T.Logical, Badge, Obj.Mark);
       end if;
    end Draw_Icon;
 

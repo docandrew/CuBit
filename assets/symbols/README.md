@@ -10,8 +10,27 @@ remains separate. A name in the catalog does not add an application.
 
 Keep a bounded context with the view. Choose its capacity for the number of
 distinct icon, size and tint combinations visible together. Each slot holds
-one decoded program and a bitmap up to 40 px. Larger sizes reuse the decoded
-program and render pixels on demand. Badges are drawn separately. The [selection effects guide](../desktop-icons/badges.md#selection-effects)
+one decoded program and caches artwork through 96 physical pixels. A
+separate slot caches the last larger preview through 128 px.
+
+Pass logical bounds to `Art.Draw`, `Icons.Draw_Icon` and
+`Icon_Effects.Draw_Icon`. Use the largest logical edge for a standalone
+`Icon_Object`. A 48-unit icon at 200% retains its 96 px raster without any
+caller scaling. Objects keep a prepared bitmap and one scaled raster through
+2x, up to CVIF's 128 px limit. Larger requests within this limit can still
+render on demand. At the limit the toolkit preserves layout. The caches
+are fixed-size and owned by the view. Dispose of the view to release them.
+Badges use logical bounds so compact side labels retain their position.
+
+For procedural artwork, keep a `Vector_Icons.Raster_Cache
+(Vector_Icons.Cache_Size (Logical_Edge))` per distinct image. Instantiate
+`Vector_Icons.Draw_Cached` with a procedure that fills a zero-based square
+bitmap at the supplied pixel edge. Call `Vector_Icons.Invalidate` when the
+content changes (for example, a compass heading). The library handles
+density, clipping, and reuse. The optional `Hinted_Edge` is for procedural
+symbols with explicit physical stroke alignment, as in Calculator.
+
+The [selection effects guide](../desktop-icons/badges.md#selection-effects)
 covers outline, aura, shadow, hit testing and warming the raster cache.
 
 ```ada

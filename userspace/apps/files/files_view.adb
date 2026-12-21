@@ -4499,7 +4499,7 @@ package body Files_View is
       return False;
    end Drawer_Row_Matches_Path;
 
-   --  Machined Alloy Places sidebar list using cached 16px CuBit Isometric icons.
+   --  Machined Alloy Places sidebar list using cached 16-unit CuBit Isometric icons.
    procedure Draw_Places_Sidebar
      (State : View_State; C : Canvas; Area : Rect; UI : CuBit.UI.State.UI_State;
       Map : in out Controls.Control_Map; Colors : Theme)

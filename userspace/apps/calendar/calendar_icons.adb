@@ -7,10 +7,8 @@
 --  CVIF native vector weather icon rasterizer & cache for calendar.app.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.UI.Vector_Icons;
 
 package body Calendar_Icons is
-   package VI renames CuBit.UI.Vector_Icons;
    use Calendar_Model;
 
    function U (N : Integer) return VI.Coord is (VI.Coord (N * 8));
@@ -150,12 +148,13 @@ package body Calendar_Icons is
       X, Y  : Natural;
       Kind  : Calendar_Model.Weather_Icon_Kind)
    is
+      procedure Render (Edge : Positive; Pixels : out CuBit.UI.ARGB_Bitmap) is
+      begin
+         Rasterize_Kind (Kind, Edge, Pixels);
+      end Render;
+      procedure Draw is new VI.Draw_Cached (Render);
    begin
-      if not Cache.Cell_Ready (Kind) then
-         Rasterize_Kind (Kind, Cell_Edge, Cache.Cell_Pix (Kind));
-         Cache.Cell_Ready (Kind) := True;
-      end if;
-      CuBit.UI.Draw_Bitmap (C, X, Y, Cache.Cell_Pix (Kind));
+      Draw (C, (X, Y, Cell_Edge, Cell_Edge), Cache.Cells (Kind));
    end Draw_Cell_Icon;
 
    procedure Draw_Card_Icon
@@ -164,11 +163,12 @@ package body Calendar_Icons is
       X, Y  : Natural;
       Kind  : Calendar_Model.Weather_Icon_Kind)
    is
+      procedure Render (Edge : Positive; Pixels : out CuBit.UI.ARGB_Bitmap) is
+      begin
+         Rasterize_Kind (Kind, Edge, Pixels);
+      end Render;
+      procedure Draw is new VI.Draw_Cached (Render);
    begin
-      if not Cache.Card_Ready (Kind) then
-         Rasterize_Kind (Kind, Card_Edge, Cache.Card_Pix (Kind));
-         Cache.Card_Ready (Kind) := True;
-      end if;
-      CuBit.UI.Draw_Bitmap (C, X, Y, Cache.Card_Pix (Kind));
+      Draw (C, (X, Y, Card_Edge, Card_Edge), Cache.Cards (Kind));
    end Draw_Card_Icon;
 end Calendar_Icons;

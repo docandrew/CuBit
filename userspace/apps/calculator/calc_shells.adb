@@ -20,6 +20,7 @@ with CuBit.UI.Status_Lines;
 with CuBit.UI.Surfaces;
 with CuBit.UI.Symbols;
 with CuBit.UI.Tooltips;
+with CuBit.UI.Vector_Icons;
 with CuBit.UI.Widgets;
 with Calc_Balls;
 with Calc_History;
@@ -43,6 +44,7 @@ package body Calc_Shells is
    package Menus    renames CuBit.UI.Menus;
    package SL       renames CuBit.UI.Status_Lines;
    package TT       renames CuBit.UI.Tooltips;
+   package VI       renames CuBit.UI.Vector_Icons;
    package W        renames CuBit.UI.Widgets;
 
    use type K.Modifier, K.Modifier_Set, K.Key, K.Chord;
@@ -537,7 +539,15 @@ package body Calc_Shells is
    function Tail (Text : Calc_History.Text_Access) return String is (if Text = null then "" else Tail (Text.all));
    function Length (Text : Calc_History.Text_Access) return Natural is (if Text = null then 0 else Text'Length);
 
+   type Key_Artwork is record
+      Ink    : Color := 0;
+      Stroke : Natural := 0;
+      Image  : VI.Raster_Cache (VI.Cache_Size (WIDE_SYMBOL_BOX + 1));
+   end record;
+   type Key_Art_Array is array (Calc_Symbols.Symbol) of Key_Artwork;
+
    type Shell_State is limited record
+      Key_Art          : Key_Art_Array;
       Host             : access Host_Type;
       Config           : Settings;
       Choice           : CCL_Calc_Options.Choice;
@@ -2141,7 +2151,10 @@ package body Calc_Shells is
       return V;
    end Scaled;
 
-   procedure Draw_Symbol (C : Canvas; Face : Rect; Item : Calc_Symbols.Symbol; Ink : Color) is
+   procedure Draw_Symbol
+     (S : in out Shell_State; C : Canvas; Face : Rect; Item : Calc_Symbols.Symbol; Ink : Color)
+   is
+      Art : Key_Artwork renames S.Key_Art (Item);
       N        : constant Positive := C.densityNumerator;
       D        : constant Positive := C.densityDenominator;
       Box_Size : constant Positive :=
@@ -2151,20 +2164,29 @@ package body Calc_Shells is
       Rounded  : constant Positive := Positive'Max (1, (Box_Size * N + D / 2) / D);
       Edge     : constant Calc_Symbols.Edge :=
         Natural'Min (Calc_Symbols.MAXIMUM_EDGE, (if (Rounded - Stroke) mod 2 = 0 then Rounded else Rounded + 1));
-      Map      : Calc_Symbols.Coverage_Map (0 .. Edge - 1, 0 .. Edge - 1);
-      Pixels   : ARGB_Bitmap (0 .. Edge - 1, 0 .. Edge - 1);
       Box      : constant Rect :=
         (Face.x + (if Face.w > Box_Size then (Face.w - Box_Size) / 2 else 0),
          Face.y + (if Face.h > Box_Size then (Face.h - Box_Size) / 2 else 0), Box_Size, Box_Size);
-   begin
-      Calc_Symbols.Rasterize
-        (Item, Natural'Min (Calc_Symbols.Stroke_Width'Last, Stroke * Calc_Symbols.SUBPIXEL), Map);
-      for Row in Map'Range (1) loop
-         for Column in Map'Range (2) loop
-            Pixels (Row, Column) := Shift_Left (Color (Map (Row, Column)), ALPHA_SHIFT) or (Ink and RGB_MASK);
+      --  Preserve pixel parity and the same stroke weight as the key font.
+      procedure Render (Size : Positive; Pixels : out ARGB_Bitmap) is
+         Map : Calc_Symbols.Coverage_Map (0 .. Size - 1, 0 .. Size - 1);
+      begin
+         Calc_Symbols.Rasterize
+           (Item, Natural'Min (Calc_Symbols.Stroke_Width'Last, Stroke * Calc_Symbols.SUBPIXEL), Map);
+         for Row in Map'Range (1) loop
+            for Column in Map'Range (2) loop
+               Pixels (Row, Column) := Shift_Left (Color (Map (Row, Column)), ALPHA_SHIFT) or (Ink and RGB_MASK);
+            end loop;
          end loop;
-      end loop;
-      Draw_Bitmap_Native (With_Clip (C, Face), Box, Pixels);
+      end Render;
+      procedure Draw is new VI.Draw_Cached (Render);
+   begin
+      if Art.Stroke /= Stroke or else Art.Ink /= Ink then
+         VI.Invalidate (Art.Image);
+         Art.Stroke := Stroke;
+         Art.Ink := Ink;
+      end if;
+      Draw (With_Clip (C, Face), Box, Art.Image, Hinted_Edge => Edge);
    end Draw_Symbol;
 
    procedure Draw_Approximately (C : Canvas; X, Y : Natural; Ink : Color) is
@@ -2241,7 +2263,7 @@ package body Calc_Shells is
          Face : constant Rect := (Box.x, Box.y + (if Down then 1 else 0), Box.w, Box.h);
       begin
          if Has_Symbol (K) then
-            Draw_Symbol (C, Face, Symbol_Of (K), Ink);
+            Draw_Symbol (S, C, Face, Symbol_Of (K), Ink);
          elsif K in Large_Pad then
             declare
                Big     : constant Canvas := Scaled (C, Face, KEY_NUMERATOR, KEY_DENOMINATOR);

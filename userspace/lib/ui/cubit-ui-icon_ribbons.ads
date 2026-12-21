@@ -28,7 +28,16 @@ private
    type Stamp (Max_Edge : Positive) is record
       Key : Ribbon;
       Edge, Builds : Natural := 0;
-      Pixels : ARGB_Bitmap (1 .. Max_Edge, 1 .. Max_Edge);
+      --  Bounds uses at most 90% width and 44% height (rounded).
+      --  Reserve just that band for a 2x raster, capped at 128 px.
+      case Max_Edge is
+         when 1 .. 16 => Small : ARGB_Bitmap (1 .. 14, 1 .. 29);
+         when 17 .. 24 => Row : ARGB_Bitmap (1 .. 21, 1 .. 43);
+         when 25 .. 32 => Tile : ARGB_Bitmap (1 .. 28, 1 .. 58);
+         when 33 .. 40 => Card : ARGB_Bitmap (1 .. 35, 1 .. 72);
+         when 41 .. 48 => Hero : ARGB_Bitmap (1 .. 42, 1 .. 86);
+         when others => Preview : ARGB_Bitmap (1 .. 56, 1 .. 115);
+      end case;
    end record;
    function Raster_Count (Store : Stamp) return Natural is (Store.Builds);
    type Tile is record

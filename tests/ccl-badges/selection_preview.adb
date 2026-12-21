@@ -207,7 +207,19 @@ procedure Selection_Preview is
                FX.Paint (V, X, Y, Art, M, Styles (Mode));
                Ref.Draw (W, X, Y, Old,
                          (Ref.Kind'Val (FX.Kind'Pos (Mode)), Styles (Mode).Ink, Styles (Mode).Opacity));
-               I.Draw_Icon (W, (X, Y, N, N), Art);
+               --  Compare the synthetic pixels themselves, independently
+               --  of the vector program loaded before this sweep.
+               pragma Assert (Art.Cached_Edge = N);
+               declare
+                  Reference : ARGB_Bitmap (1 .. N, 1 .. N);
+               begin
+                  for Row in 1 .. N loop
+                     for Col in 1 .. N loop
+                        Reference (Row, Col) := Art.Cache (Row, Col);
+                     end loop;
+                  end loop;
+                  Draw_Bitmap (W, X, Y, Reference);
+               end;
                pragma Assert (A = B1);
                Trials := Trials + 1;
             end loop;

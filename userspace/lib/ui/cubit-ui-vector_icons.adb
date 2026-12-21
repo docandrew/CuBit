@@ -4,6 +4,8 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.UI.Icon_Badges;
+with CuBit.UI.Icon_Targets;
 
 package body CuBit.UI.Vector_Icons is
 
@@ -13,14 +15,11 @@ package body CuBit.UI.Vector_Icons is
       Pixels   : out ARGB_Bitmap;
       Ink      : Color := Default_Ink)
    is
-      Grid : CuBit.CVIF.Pixel_Grid (0 .. Edge - 1, 0 .. Edge - 1);
+      --  Both views are contiguous, row-major Unsigned_32 pixels.
+      Grid : CuBit.CVIF.Pixel_Grid (0 .. Edge - 1, 0 .. Edge - 1)
+        with Import, Address => Pixels'Address;
    begin
       CuBit.CVIF.Rasterize_Commands_Grid (Commands, Edge, Grid, Ink => Ink);
-      for Y in 0 .. Edge - 1 loop
-         for X in 0 .. Edge - 1 loop
-            Pixels (Y, X) := Grid (Y, X);
-         end loop;
-      end loop;
    end Rasterize;
 
    procedure Rasterize
@@ -30,14 +29,10 @@ package body CuBit.UI.Vector_Icons is
       Use_Tint : Boolean := False;
       Tint     : Color   := 0)
    is
-      Grid : CuBit.CVIF.Pixel_Grid (0 .. Edge - 1, 0 .. Edge - 1);
+      Flat : CuBit.CVIF.Flat_Pixels (0 .. Edge * Edge - 1)
+        with Import, Address => Pixels'Address;
    begin
-      CuBit.CVIF.Rasterize_Grid (Program, Edge, Grid, Use_Tint => Use_Tint, Tint => Tint);
-      for Y in 0 .. Edge - 1 loop
-         for X in 0 .. Edge - 1 loop
-            Pixels (Y, X) := Grid (Y, X);
-         end loop;
-      end loop;
+      CuBit.CVIF.Rasterize_Flat (Program, Edge, Flat, Use_Tint => Use_Tint, Tint => Tint);
    end Rasterize;
 
    procedure Draw_Icon
@@ -47,7 +42,8 @@ package body CuBit.UI.Vector_Icons is
       Enabled  : Boolean := True;
       Ink      : Color := Default_Ink)
    is
-      Edge : constant Natural := Natural'Min (Max_Render_Edge, Natural'Min (R.w, R.h));
+      T : constant Icon_Targets.Target := Icon_Targets.Resolve (C, R, Icon_Badges.No_Badge);
+      Edge : constant Natural := T.Square.w;
    begin
       if Edge = 0 then
          return;
@@ -56,12 +52,7 @@ package body CuBit.UI.Vector_Icons is
          Img : ARGB_Bitmap (0 .. Edge - 1, 0 .. Edge - 1);
       begin
          Rasterize (Commands, Edge, Img, Ink);
-         Draw_Bitmap
-           (C,
-            R.x + (R.w - Edge) / 2,
-            R.y + (R.h - Edge) / 2,
-            Img,
-            enabled => Enabled);
+         Draw_Bitmap (T.Surface, T.Square.x, T.Square.y, Img, enabled => Enabled);
       end;
    end Draw_Icon;
 
@@ -73,7 +64,8 @@ package body CuBit.UI.Vector_Icons is
       Use_Tint : Boolean := False;
       Tint     : Color   := 0)
    is
-      Edge : constant Natural := Natural'Min (Max_Render_Edge, Natural'Min (R.w, R.h));
+      T : constant Icon_Targets.Target := Icon_Targets.Resolve (C, R, Icon_Badges.No_Badge);
+      Edge : constant Natural := T.Square.w;
    begin
       if Edge = 0 then
          return;
@@ -82,12 +74,52 @@ package body CuBit.UI.Vector_Icons is
          Img : ARGB_Bitmap (0 .. Edge - 1, 0 .. Edge - 1);
       begin
          Rasterize (Program, Edge, Img, Use_Tint => Use_Tint, Tint => Tint);
-         Draw_Bitmap
-           (C,
-            R.x + (R.w - Edge) / 2,
-            R.y + (R.h - Edge) / 2,
-            Img,
-            enabled => Enabled);
+         Draw_Bitmap (T.Surface, T.Square.x, T.Square.y, Img, enabled => Enabled);
       end;
    end Draw_Icon;
+
+   procedure Invalidate (Store : in out Raster_Cache) is
+   begin
+      Store.Edge := 0;
+   end Invalidate;
+
+   procedure Draw_Cached
+     (C : Canvas; R : Rect; Store : in out Raster_Cache; Hinted_Edge : Hinted_Size := 0)
+   is
+      T : constant Icon_Targets.Target := Icon_Targets.Resolve (C, R, Icon_Badges.No_Badge);
+      N : constant Natural := (if Hinted_Edge = 0 then T.Square.w else Hinted_Edge);
+      procedure Blit (Image : ARGB_Bitmap) is
+      begin
+         if Hinted_Edge = 0 then
+            Draw_Bitmap (T.Surface, T.Square.x, T.Square.y, Image);
+         else
+            Draw_Bitmap_Native (C, R, Image);
+         end if;
+      end Blit;
+   begin
+      if N = 0 or else Is_Empty (T.Square)
+        or else (Hinted_Edge = 0 and then Is_Empty (Clamp_Rect (T.Surface, T.Square)))
+      then
+         return;
+      end if;
+      if N <= Store.Capacity then
+         declare
+            Image : ARGB_Bitmap (0 .. N - 1, 0 .. N - 1)
+              with Import, Address => Store.Pixels'Address;
+         begin
+            if Store.Edge /= N then
+               Render (N, Image);
+               Store.Edge := N;
+            end if;
+            Blit (Image);
+         end;
+      else
+         declare
+            Image : ARGB_Bitmap (0 .. N - 1, 0 .. N - 1);
+         begin
+            Render (N, Image);
+            Blit (Image);
+         end;
+      end if;
+   end Draw_Cached;
 end CuBit.UI.Vector_Icons;

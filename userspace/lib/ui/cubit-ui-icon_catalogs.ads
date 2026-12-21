@@ -18,7 +18,7 @@ package CuBit.UI.Icon_Catalogs is
    type Pack_Access is access constant Codec.Byte_Array;
 
    --  One per renderer. Custom packs must outlive their registration.
-   --  Capacity counts normal slots (up to 40 px). One separate slot retains
+   --  Capacity counts normal slots (up to 96 physical px). One separate slot retains
    --  the most recent larger preview, through CVIF's 128 px maximum.
    type Context (Capacity : Positive) is limited private;
    --  Optional app-owned exact-size rasters for frequently drawn stock
@@ -44,8 +44,7 @@ package CuBit.UI.Icon_Catalogs is
       Use_Tint : Boolean := False; Tint : Color := 0;
       Ribbon : Icon_Ribbons.Ribbon := Icon_Ribbons.No_Ribbon;
       Effect : Icon_Effects.Style := Icon_Effects.No_Effect);
-   --  Rasterize at the canvas density. Clip the result without resizing
-   --  partially visible icons. Reuses the ordinary context and atlas.
+   --  Plain-icon shorthand with the same density and clipping as Draw.
    procedure Draw_Native
      (Ctx : in out Context; C : Canvas; Bounds : Rect; Ref : Icon_Ref);
    function Decode_Count (Ctx : Context) return Natural;
@@ -70,7 +69,7 @@ private
       Ref : Icon_Ref := No_Icon;
       Image : Icons.Icon_Object (Max_Edge);
    end record;
-   type Cache is array (Positive range <>) of Cached_Icon (40);
+   type Cache is array (Positive range <>) of Cached_Icon (48);
    type Context (Capacity : Positive) is limited record
       Atlas : Atlas_Lookup := null;
       Ribbons : Icon_Ribbons.Cache (16);

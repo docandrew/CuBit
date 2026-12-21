@@ -68,5 +68,21 @@ begin
    pragma Assert (Art.Battery (Power) = Stock.Bat_095);
    Power.State := PS.Charging;
    pragma Assert (Art.Battery (Power) = Stock.Bat_095_Ac);
-   Ada.Text_IO.Put_Line ("PASS Deskbar Wi-Fi, charge states, rounding and 24 px paint bounds");
+   --  The same status button and panel painter run on a density-aware
+   --  Desktop_Layer. Compare the full frame, including untouched margins.
+   declare
+      type Frame is array (0 .. 124 * 64 - 1) of Color;
+      Actual, Expected : aliased Frame := [others => 16#1B2732#];
+      Scaled : constant Canvas := (addr => Actual'Address, width => 62, height => 32,
+        pitch => 124 * 4, densityNumerator => 2, others => <>);
+      Native : constant Canvas := (addr => Expected'Address, width => 124, height => 64,
+        pitch => 124 * 4, others => <>);
+   begin
+      Art.Draw (Scaled, 3, 4, Art.Wifi (3));
+      Art.Draw (Scaled, 34, 4, Art.Battery (Power));
+      Cat.Draw (Ctx, Native, (6, 8, 48, 48), Stock.Wifi_3);
+      Cat.Draw (Ctx, Native, (68, 8, 48, 48), Stock.Bat_095_Ac);
+      pragma Assert (Actual = Expected);
+   end;
+   Ada.Text_IO.Put_Line ("PASS Deskbar Wi-Fi, charge states, rounding and 1x/2x paint bounds");
 end Deskbar_Art_Tests;

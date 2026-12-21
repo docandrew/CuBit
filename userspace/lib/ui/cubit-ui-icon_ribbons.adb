@@ -166,16 +166,30 @@ package body CuBit.UI.Icon_Ribbons is
    procedure Draw (C : Canvas; Icon : Rect; Item : Ribbon; Store : in out Stamp) is
       R : constant Rect := Bounds (Icon, Item);
       Edge : constant Natural := Natural'Min (Icon.w, Icon.h);
+      procedure Blit (Pixels : in out ARGB_Bitmap) is
+      begin
+         if R.w > Pixels'Length (2) or else R.h > Pixels'Length (1) then
+            Draw (C, Icon, Item);
+            return;
+         end if;
+         if Store.Edge /= Edge or else Store.Key /= Item then
+            Prepare (Pixels, R, Item);
+            Store.Edge := Edge;
+            Store.Key := Item;
+            if Store.Builds < Natural'Last then Store.Builds := Store.Builds + 1; end if;
+         end if;
+         Draw_Bitmap_Region (C, R.x, R.y, Pixels, R.w, R.h);
+      end Blit;
    begin
       if Is_Empty (Clamp_Rect (C, R)) then return; end if;
-      if Edge > Store.Max_Edge then Draw (C, Icon, Item); return; end if;
-      if Store.Edge /= Edge or else Store.Key /= Item then
-         Prepare (Store.Pixels, R, Item);
-         Store.Edge := Edge;
-         Store.Key := Item;
-         if Store.Builds < Natural'Last then Store.Builds := Store.Builds + 1; end if;
-      end if;
-      Draw_Bitmap_Region (C, R.x, R.y, Store.Pixels, R.w, R.h);
+      case Store.Max_Edge is
+         when 1 .. 16 => Blit (Store.Small);
+         when 17 .. 24 => Blit (Store.Row);
+         when 25 .. 32 => Blit (Store.Tile);
+         when 33 .. 40 => Blit (Store.Card);
+         when 41 .. 48 => Blit (Store.Hero);
+         when others => Blit (Store.Preview);
+      end case;
    end Draw;
 
    procedure Draw (C : Canvas; Icon : Rect; Item : Ribbon; Store : in out Cache) is

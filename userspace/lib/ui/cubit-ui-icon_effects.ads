@@ -45,7 +45,7 @@ package CuBit.UI.Icon_Effects is
       Effect : Style; Badge : Icon_Badges.Badge := Icon_Badges.No_Badge;
       Ribbon : Icon_Ribbons.Ribbon := Icon_Ribbons.No_Ribbon;
       Use_Tint : Boolean := False; Tint : Color := 0)
-     with Pre => Natural'Min (Bounds.w, Bounds.h) <= Obj.Max_Edge
+     with Pre => Natural'Min (Bounds.w, Bounds.h) <= 2 * Obj.Max_Edge
         or else Obj.Max_Edge = Icons.Cache_Edge'Last;
    function Padding (Edge : Icons.Cache_Edge; Mode : Kind) return Natural;
    --  Local pixel coordinates. Neither the effect nor the badge is clickable.
