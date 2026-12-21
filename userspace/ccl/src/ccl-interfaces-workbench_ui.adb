@@ -1,3 +1,5 @@
+with CCL.UI_Help;
+with CCL.UI_Icons;
 with CCL.UI_Labels;
 with CCL.UI_Buttons;
 with CCL.UI_Outputs;
@@ -12,7 +14,7 @@ package body CCL.Interfaces.Workbench_UI with SPARK_Mode is
       Descriptor : CCL.Catalog.Interface_Descriptor;
       Operation : CCL.Catalog.Operation_Descriptor;
    begin
-      CCL.Catalog.Define_Interface ("ui", 1, 3, Descriptor_Digest, Descriptor, Error);
+      CCL.Catalog.Define_Interface ("ui", 1, 5, Descriptor_Digest, Descriptor, Error);
       if Error /= CCL.Catalog.Catalog_Valid then return; end if;
       for Op in CCL.UI_Labels.Operation loop
          if Op = CCL.UI_Labels.Set_Text then
@@ -69,6 +71,31 @@ package body CCL.Interfaces.Workbench_UI with SPARK_Mode is
             if Error /= CCL.Catalog.Catalog_Valid then return; end if;
          end;
       end loop;
+      for Op in CCL.UI_Icons.Operation loop
+         declare
+            use type CCL.Host_Values.Value_Kind;
+            Kind : constant CCL.Host_Values.Value_Kind := CCL.UI_Icons.Argument_Kind (Op);
+         begin
+            CCL.Catalog.Define_Host_Operation
+              (CCL.UI_Icons.Name (Op), (if CCL.UI_Icons.No_Argument (Op) then 0 else 1),
+               (Argument => Kind, Argument_Text_Limit =>
+                  (if Kind = CCL.Host_Values.Text_Value then CCL.Host_Values.Maximum_Text_Length else 0),
+                Result => CCL.Host_Values.Boolean_Value, Authority => CCL.VM.Control_Authority, others => <>),
+               Operation, Error);
+            if Error /= CCL.Catalog.Catalog_Valid then return; end if;
+            CCL.Catalog.Add_Operation (Descriptor, Operation, Error);
+            if Error /= CCL.Catalog.Catalog_Valid then return; end if;
+         end;
+      end loop;
+      CCL.Catalog.Define_Host_Operation
+        (CCL.UI_Help.Name, 1,
+         (Argument => CCL.Host_Values.Text_Value,
+          Argument_Text_Limit => CCL.Host_Values.Maximum_Text_Length,
+          Result => CCL.Host_Values.Boolean_Value, Authority => CCL.VM.Control_Authority, others => <>),
+         Operation, Error);
+      if Error /= CCL.Catalog.Catalog_Valid then return; end if;
+      CCL.Catalog.Add_Operation (Descriptor, Operation, Error);
+      if Error /= CCL.Catalog.Catalog_Valid then return; end if;
       CCL.Catalog.Publish (Item, Descriptor, Error);
    end Publish;
 end CCL.Interfaces.Workbench_UI;

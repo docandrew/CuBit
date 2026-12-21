@@ -1,0 +1,1 @@
+(ui.more-info "Polling interval\nHow often CuBit reads the sensor. A shorter interval uses more power.")

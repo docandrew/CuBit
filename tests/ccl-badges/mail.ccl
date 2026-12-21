@@ -1,0 +1,3 @@
+(let ((ok (ui.icon "mail")))
+  (let ((big (ui.icon-size 64)))
+    (ui.badge-count 42)))

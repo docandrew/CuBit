@@ -63,6 +63,45 @@ int SDL_WaitEvent(SDL_Event *event)
     static const char filename[] = "clock.ccl";
     memset(event, 0, sizeof(*event));
     event->type = SDL_KEYDOWN;
+    const char *help = getenv("CCL_TEST_MORE_INFO");
+    if (help != NULL) {
+        unsigned n = (unsigned)strlen(help);
+        if (stage == 0) {
+            event->key.keysym.sym = SDLK_a;
+            event->key.keysym.mod = KMOD_CTRL;
+        } else if (stage <= n) {
+            event->type = SDL_TEXTINPUT;
+            event->text.text[0] = help[stage - 1];
+        } else {
+            unsigned action = stage - n - 1;
+            switch (action) {
+            case 0: event->key.keysym.sym = SDLK_F5; break;
+            case 1: case 8:
+                /* Let Workbench's own tooltip deadline wake the loop. */
+                event->type = SDL_MOUSEMOTION;
+                event->motion.x = action == 1 ? 1178 : 350;
+                event->motion.y = 65;
+                break;
+            case 2: case 3: case 5: case 6:
+                event->type = (action == 2 || action == 5) ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+                event->button.button = SDL_BUTTON_LEFT;
+                event->button.x = action < 5 ? 1178 : 12;
+                event->button.y = 65;
+                break;
+            case 4:
+                event->type = SDL_TEXTINPUT;
+                event->text.text[0] = 'X';
+                break;
+            case 7: case 13: event->key.keysym.sym = SDLK_ESCAPE; break;
+            case 9: case 11: event->key.keysym.sym = SDLK_TAB; break;
+            case 10: case 12: event->key.keysym.sym = SDLK_RETURN; break;
+            default: event->type = SDL_QUIT; break;
+            }
+        }
+        ++stage;
+        generated_event = 1;
+        return 1;
+    }
     const char *syntax_source = getenv("CCL_TEST_SYNTAX");
     const char *button_source = getenv("CCL_TEST_BUTTON");
     const char *unsaved = getenv("CCL_TEST_UNSAVED");
@@ -207,7 +246,8 @@ int SDL_WaitEvent(SDL_Event *event)
                     event->button.button = SDL_BUTTON_LEFT;
                     event->button.x = action == 3 || action == 5 ? 910 :
                         action == 6 || action == 7 ? 890 : 300;
-                    event->button.y = action == 3 ? 560 : action == 5 ? 535 :
+                    /* After the wheel step the Output thumb spans y=570..595. */
+                    event->button.y = action == 3 ? 580 : action == 5 ? 555 :
                         action == 6 || action == 7 ? 503 : 530;
                 } else if (action == 2) {
                     event->type = SDL_MOUSEWHEEL;
@@ -216,7 +256,7 @@ int SDL_WaitEvent(SDL_Event *event)
                     event->type = SDL_MOUSEMOTION;
                     event->motion.state = SDL_BUTTON_LMASK;
                     event->motion.x = 910;
-                    event->motion.y = 535;
+                    event->motion.y = 555;
                 } else if (action == 10) {
                     event->type = SDL_TEXTINPUT;
                     event->text.text[0] = 'X';

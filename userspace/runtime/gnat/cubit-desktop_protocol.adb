@@ -18,6 +18,53 @@ package body CuBit.Desktop_Protocol with SPARK_Mode is
        and Wire.Reserved = 0)
      with Annotate => (GNATprove, Inline_For_Proof);
 
+   function Encode_Taskbar (Item : Taskbar_Request) return Wire_Message is
+      W : Payload := [others => 0];
+   begin
+      W (0) := Unsigned_64 (Item.Surface);
+      for J in 0 .. 11 loop
+         W (1 + J / 8) := W (1 + J / 8) or
+           Shift_Left (Character'Pos (Item.Name (J + 1)), 8 * (J mod 8));
+      end loop;
+      W (2) := W (2) or Shift_Left (Unsigned_64 (Item.Value), 32);
+      W (3) := Unsigned_64 (Item.Fill) or Shift_Left (Unsigned_64 (Item.Ink), 24)
+        or Shift_Left (Taskbar_Kind'Pos (Item.Kind), 48)
+        or Shift_Left (Unsigned_64 (Item.Anchor), 51)
+        or Shift_Left (Unsigned_64 (Item.Limit), 54)
+        or Shift_Left (Boolean'Pos (Item.Omit), 61);
+      return (Label => Code (Set_Taskbar_Item), Length => 4, Words => W, others => <>);
+   end Encode_Taskbar;
+
+   function Decode_Taskbar (Wire : Wire_Message) return Taskbar_Decoding is
+      W : Payload renames Wire.Words;
+      Form : constant Natural := Natural (Shift_Right (W (3), 48) and 7);
+      Anchor : constant Natural := Natural (Shift_Right (W (3), 51) and 7);
+      Limit : constant Natural := Natural (Shift_Right (W (3), 54) and 127);
+      N : constant Unsigned_64 := Shift_Right (W (2), 32);
+      Item : Taskbar_Request;
+   begin
+      if not Header (Wire, Set_Taskbar_Item) or else W (0) = 0
+        or else Shift_Right (W (3), 62) /= 0 or else N > Unsigned_64 (Natural'Last)
+        or else Form > Taskbar_Kind'Pos (Taskbar_Kind'Last) or else Anchor > 4
+        or else Limit not in 1 .. 99
+      then
+         return (Valid => False);
+      end if;
+      Item.Surface := Live_Surface_Name (W (0));
+      for J in 0 .. 11 loop
+         Item.Name (J + 1) := Character'Val (Shift_Right (W (1 + J / 8), 8 * (J mod 8)) and 255);
+         if Item.Name (J + 1) /= ASCII.NUL then Item.Length := J + 1; end if;
+      end loop;
+      Item.Kind := Taskbar_Kind'Val (Form);
+      Item.Anchor := Anchor;
+      Item.Limit := Limit;
+      Item.Omit := (W (3) and 2 ** 61) /= 0;
+      Item.Fill := RGB24 (W (3) and 16#FF_FFFF#);
+      Item.Ink := RGB24 (Shift_Right (W (3), 24) and 16#FF_FFFF#);
+      Item.Value := Natural (N);
+      return (if Valid_Taskbar (Item) then (True, Item) else (Valid => False));
+   end Decode_Taskbar;
+
    function Decode_Status (Wire : Wire_Message; Expected : Operation)
       return Status_Code is
    begin

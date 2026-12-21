@@ -1,0 +1,6 @@
+project Badge_Tests extends "../../userspace/ccl/ccl_ui_preview.gpr" is
+   for Source_Dirs use (".");
+   for Object_Dir use "build/obj";
+   for Exec_Dir use "build";
+   for Main use ("badge_tests.adb", "taskbar_tests.adb", "help_tests.adb", "symbol_preview.adb");
+end Badge_Tests;

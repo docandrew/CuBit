@@ -169,16 +169,20 @@ package body CuBit.UI.Icons is
       Obj      : in out Icon_Object;
       Enabled  : Boolean := True;
       Use_Tint : Boolean := False;
-      Tint     : Color   := 0)
+      Tint     : Color   := 0;
+      Badge    : Icon_Badges.Badge := Icon_Badges.No_Badge)
    is
       Edge : constant Natural := Natural'Min (CuBit.CVIF.Max_Render_Edge, Natural'Min (R.w, R.h));
+      use type Icon_Badges.Kind;
+      Extra : constant Natural := Icon_Badges.Extra_Width (Badge, Edge);
+      Fits  : constant Boolean := R.w - Edge >= Extra;
       DX   : Natural;
       DY   : Natural;
    begin
       if not Obj.Loaded or else Edge = 0 then
          return;
       end if;
-      DX := R.x + (R.w - Edge) / 2;
+      DX := R.x + (R.w - Edge - (if Fits then Extra else 0)) / 2;
       DY := R.y + (R.h - Edge) / 2;
 
       if Edge <= Obj.Max_Edge then
@@ -227,6 +231,9 @@ package body CuBit.UI.Icons is
             end loop;
             Draw_Bitmap (C, DX, DY, Img, enabled => Enabled);
          end;
+      end if;
+      if Badge.Form /= Icon_Badges.None and then Fits then
+         Icon_Badges.Draw (C, (DX, DY, Edge, Edge), Badge);
       end if;
    end Draw_Icon;
 
@@ -296,7 +303,8 @@ package body CuBit.UI.Icons is
       Use_Tint  : Boolean               := True;
       Tint      : Color                 := 0;
       Hint      : CuBit.Keys.Chord      := CuBit.Keys.No_Chord;
-      Shade     : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral)
+      Shade     : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral;
+      Accessible_Name : String := "")
    is
       PC       : constant Canvas := With_Clip (C, Damage);
       Style    : Button_Style;
@@ -390,7 +398,8 @@ package body CuBit.UI.Icons is
 
       CuBit.UI.Controls.Set_Shortcut (Controls, ID, Hint);
       CuBit.UI.Controls.Record_Semantic
-        (Controls, ID, CuBit.UI.Accessibility.Role_Button, Bounds, Label,
+        (Controls, ID, CuBit.UI.Accessibility.Role_Button, Bounds,
+         (if Accessible_Name = "" then Label else Accessible_Name),
          state => (Focused => CuBit.UI.State.Is_Last_Widget_Focused (St),
                    Checked => Active,
                    Disabled => not Enabled,

@@ -39,3 +39,8 @@ geometry checks in `combo_tests`.
 `tree_preview` renders the existing native tree (branches, disclosure boxes,
 selection and icons) with the 26-pixel combo box and full-width scrollbar
 thumbs to `/tmp/cubit-tree-preview.ppm`. It does not change the tree renderer.
+
+Run `nix develop -c tests/ui-polish/build/icon_badge_tests` after building
+the project to check adaptive icon badges. This covers compact and full
+labels, CVIF cache reuse, the larger uncached path, fixed-width battery
+readings and clipped repaints across five densities.
