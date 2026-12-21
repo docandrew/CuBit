@@ -569,14 +569,24 @@ package body Log_Fanout with SPARK_Mode is
       Result := Denied;
       if Caller = No_Process or else not May_Invoke (Authority_Tag, Subscribe) then return; end if;
       Result := Exhausted;
-      --  One subscription per process/issued authority; retries do not reset
-      --  its cursor or occupy more slots.
+      --  One subscription per process/issued authority; retries reuse the
+      --  slot, and a new With_Tallies replay (e.g. cubit-remote logs) resets
+      --  the replay cursor and tally iterator so it never stalls waiting for
+      --  a tally that an earlier query already consumed.
       for Client of Item.Clients loop
          if Client.Owner = Caller and then Client.Authority_Tag = Authority_Tag then
             Handle := Client.Handle;
             Client.Last_Use := Item.Now_Ms;
             Client.Minimum := Minimum;
             Client.Source := Source;
+            if Report = With_Tallies then
+               Client.Pending.Head := 0;
+               Client.Pending.Used := 0;
+               Client.Pending.Lost := 0;
+               Client.Replay_Next := First_Order;
+               Client.Replay_End := Item.Next_Order;
+               Client.Tally_Next := Source_Slot'First;
+            end if;
             Result := OK;
             return;
          end if;

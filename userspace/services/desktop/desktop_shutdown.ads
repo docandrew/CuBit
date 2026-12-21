@@ -10,6 +10,9 @@
 --  power.svc answers at once; Desktop then says "Shutting down..." or
 --  "Restarting..." until procmgr stops it with the rest. Cancel sends nothing.
 ------------------------------------------------------------------------------
+with Interfaces;
+with CuBit.Power_Requests;
+
 package Desktop_Shutdown is
    type Phase is
      (Closed,         --  no dialog
@@ -19,8 +22,12 @@ package Desktop_Shutdown is
 
    type Mode is (Shut_Down, Restart);
 
+   type Step_Status is (Step_Done, Step_Active, Step_Pending);
+   subtype Step_Index is Positive range 1 .. 4;
+
    function Current return Phase;
    function Current_Mode return Mode;
+   function Current_Stage return CuBit.Power_Requests.Stop_Stage;
    function Note return String;
 
    --  The menu's Shut Down... or Restart...: open the confirmation dialog.
@@ -33,6 +40,16 @@ package Desktop_Shutdown is
    procedure Confirm;
    --  Dismiss a refusal.
    procedure Dismiss;
+
+   --  Poll power.svc for live shutdown/restart stage and elapsed time while
+   --  Current = Shutting_Down. Non-blocking / bounded to 200 ms.
+   procedure Poll_Status (Now_Ms : Interfaces.Unsigned_64; Changed : out Boolean);
+   function Next_Poll_Ms return Interfaces.Unsigned_64;
+
+   function Progress_Percent return Natural;
+   function Step_Label (Idx : Step_Index) return String;
+   function Step_State (Idx : Step_Index) return Step_Status;
+   function Elapsed_Text return String;
 
    function Title_Text return String;
    function Progress_Title_Text return String;

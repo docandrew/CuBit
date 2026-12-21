@@ -7206,6 +7206,7 @@ procedure main is
    Layer_Gatekeeper_Base   : constant Unsigned_64 := 16#4C59_0F00_0000_0000#;
    Layer_Force_Quit_Base   : constant Unsigned_64 := 16#4C59_0F80_0000_0000#;
    Layer_Screensaver_Base  : constant Unsigned_64 := 16#4C59_0FC0_0000_0000#;
+   Layer_Startup_Card_Base : constant Unsigned_64 := 16#4C59_0FE0_0000_0000#;
    Layer_Super_Hint_Base   : constant Unsigned_64 := 16#4C59_1000_0000_0000#;
    Layer_Super_Hint_Stride : constant Unsigned_64 := 16#0000_0100_0000_0000#;
 
@@ -7228,6 +7229,7 @@ procedure main is
    gatekeeperLayer   : Desktop_Layer.Layer;
    forceQuitLayer    : Desktop_Layer.Layer;
    saverPlaqueLayer  : Desktop_Layer.Layer;
+   startupCardLayer  : Desktop_Layer.Layer;
    superHintLayers   : array (SK.Command) of Desktop_Layer.Layer;
 
    procedure initDesktopLayers is
@@ -7251,6 +7253,7 @@ procedure main is
       Desktop_Layer.Initialize (gatekeeperLayer, Layer_Gatekeeper_Base);
       Desktop_Layer.Initialize (forceQuitLayer, Layer_Force_Quit_Base);
       Desktop_Layer.Initialize (saverPlaqueLayer, Layer_Screensaver_Base);
+      Desktop_Layer.Initialize (startupCardLayer, Layer_Startup_Card_Base);
       for Cmd in SK.Command loop
          Desktop_Layer.Initialize
            (superHintLayers (Cmd),
@@ -8219,10 +8222,13 @@ procedure main is
             when others =>
                0);
       Need_W    : constant Natural :=
-        Natural'Max (360, Natural'Max (Natural'Max (Title_W, Body_W), Btns_W));
+        Natural'Max
+          ((if Desktop_Shutdown.Current = Desktop_Shutdown.Shutting_Down then 450 else 360),
+           Natural'Max (Natural'Max (Title_W, Body_W), Btns_W));
+      Step_H    : constant Natural := Natural'Max (22, Line_H + 4);
       Need_H    : constant Natural :=
         (if Desktop_Shutdown.Current = Desktop_Shutdown.Shutting_Down
-         then SHUTDOWN_BODY_Y + (Line_H + 14) + 18
+         then SHUTDOWN_BODY_Y + Line_H + 10 + 22 + 12 + 4 * Step_H + 14 + Line_H + 16
          else SHUTDOWN_BODY_Y + Line_H + 30 + SHUTDOWN_BTN_H + 18);
       W, H      : Natural;
    begin
@@ -8375,6 +8381,172 @@ procedure main is
       CuBit.UI.Fill_Rect (C, (x + 1, y + 1, w - 2, 1), hi);
    end drawCanvasDomainPillBox;
 
+   procedure drawCanvasProgressBar
+     (C : CuBit.UI.Canvas; R : CuBit.UI.Rect; Pct : Natural; Th : CuBit.UI.Theme)
+   is
+      Clamped : constant Natural := Natural'Min (Pct, 100);
+      Inner_W : constant Natural := (if R.w > 4 then R.w - 4 else 1);
+      Fill_W  : constant Natural := (Inner_W * Clamped) / 100;
+      Pct_S   : constant String := Decimal (Unsigned_64 (Clamped)) & "%";
+      Pct_W   : constant Natural := CuBit.UI.UI_Text_Width (Pct_S);
+      Line_H  : constant Natural := CuBit.Fonts.Line_Height;
+      Txt_Col : constant CuBit.UI.Color :=
+        (if Fill_W >= Inner_W / 2 then Th.selectionText else Th.text);
+   begin
+      CuBit.UI.Draw_Sunken_Box (C, R, Th.panel, Th);
+      if Fill_W > 0 and then R.h > 4 then
+         declare
+            Fill_R : constant CuBit.UI.Rect := (R.x + 2, R.y + 2, Fill_W, R.h - 4);
+         begin
+            CuBit.UI.Fill_Vertical_Gradient (C, Fill_R, Th.activeTitleTop, Th.activeTitleBottom);
+            CuBit.UI.Stroke_Rect (C, Fill_R, Th.highlight, Th.darkShadow);
+         end;
+      end if;
+      CuBit.UI.Draw_Emphasis_Text_Transparent
+        (C, R.x + (if R.w > Pct_W then (R.w - Pct_W) / 2 else 4),
+         R.y + (if R.h > Line_H then (R.h - Line_H) / 2 else 1),
+         Pct_S, Txt_Col);
+   end drawCanvasProgressBar;
+
+   procedure drawCanvasStepIndicator
+     (C     : CuBit.UI.Canvas;
+      X, Y  : Natural;
+      State : Desktop_Shutdown.Step_Status;
+      Th    : CuBit.UI.Theme)
+   is
+      Box : constant CuBit.UI.Rect := (X, Y, 16, 16);
+      use type Desktop_Shutdown.Step_Status;
+   begin
+      case State is
+         when Desktop_Shutdown.Step_Done =>
+            CuBit.UI.Fill_Vertical_Gradient (C, Box, 16#3B9B6E#, 16#26734F#);
+            CuBit.UI.Stroke_Rect (C, Box, Th.highlight, Th.darkShadow);
+            --  Crisp white checkmark strokes inside the 16x16 raised badge.
+            for K in 0 .. 2 loop
+               CuBit.UI.Fill_Rect (C, (X + 3 + K, Y + 8 + K, 2, 2), 16#FFFFFF#);
+            end loop;
+            for K in 0 .. 5 loop
+               CuBit.UI.Fill_Rect (C, (X + 6 + K, Y + 10 - K, 2, 2), 16#FFFFFF#);
+            end loop;
+         when Desktop_Shutdown.Step_Active =>
+            CuBit.UI.Fill_Vertical_Gradient (C, Box, Th.activeTitleTop, Th.activeTitleBottom);
+            CuBit.UI.Stroke_Rect (C, Box, Th.highlight, Th.darkShadow);
+            --  Crisp white forward arrow inside the 16x16 raised badge.
+            CuBit.UI.Fill_Rect (C, (X + 3, Y + 7, 7, 2), 16#FFFFFF#);
+            CuBit.UI.Fill_Rect (C, (X + 8, Y + 5, 2, 6), 16#FFFFFF#);
+            CuBit.UI.Fill_Rect (C, (X + 10, Y + 6, 2, 4), 16#FFFFFF#);
+            CuBit.UI.Fill_Rect (C, (X + 12, Y + 7, 1, 2), 16#FFFFFF#);
+         when Desktop_Shutdown.Step_Pending =>
+            CuBit.UI.Draw_Sunken_Box (C, Box, Th.panel, Th);
+            CuBit.UI.Fill_Rect (C, (X + 6, Y + 6, 4, 4), Th.muted);
+      end case;
+   end drawCanvasStepIndicator;
+
+   procedure drawStartupProgressCard is
+      B       : constant Rect := primaryBounds;
+      Th      : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      Line_H  : constant Natural := CuBit.Fonts.Line_Height;
+      Scale   : constant DG.UI_Scale := currentLayerScale;
+      Step_H  : constant Natural := Natural'Max (22, Line_H + 4);
+      W       : constant Natural := Natural'Min ((if B.w > 48 then B.w - 48 else B.w), 440);
+      H       : constant Natural :=
+        SHUTDOWN_BODY_Y + Line_H + 10 + 22 + 12 + 3 * Step_H + 14 + Line_H + 16;
+      X       : constant Natural := B.x + (if B.w > W then (B.w - W) / 2 else 0);
+      Y       : constant Natural := B.y + (if B.h > H then (B.h - H) / 3 else 0);
+      Stage   : constant Desktop_Breadcrumbs.Stage := Desktop_Startup_Progress.Current;
+      Pct     : constant Natural :=
+        (case Stage is
+            when Desktop_Breadcrumbs.Entered        => 25,
+            when Desktop_Breadcrumbs.Init_Before    => 40,
+            when Desktop_Breadcrumbs.Init_After     => 52,
+            when Desktop_Breadcrumbs.Health_Before  => 58,
+            when Desktop_Breadcrumbs.Health_After   => 64,
+            when Desktop_Breadcrumbs.Targets_Before => 70,
+            when Desktop_Breadcrumbs.Targets_After  => 76,
+            when Desktop_Breadcrumbs.Pipeline_Before => 82,
+            when Desktop_Breadcrumbs.Pipeline_After => 88,
+            when Desktop_Breadcrumbs.Upload_Before  => 92,
+            when Desktop_Breadcrumbs.Upload_After |
+                 Desktop_Breadcrumbs.Readback_Before |
+                 Desktop_Breadcrumbs.Readback_After => 96,
+            when others                             => 100);
+      Task_S  : constant String :=
+        (case Stage is
+            when Desktop_Breadcrumbs.Entered        => "Connecting display & graphics driver...",
+            when Desktop_Breadcrumbs.Init_Before |
+                 Desktop_Breadcrumbs.Init_After     => "Initializing GPU render session...",
+            when Desktop_Breadcrumbs.Health_Before |
+                 Desktop_Breadcrumbs.Health_After   => "Checking GPU health...",
+            when Desktop_Breadcrumbs.Targets_Before |
+                 Desktop_Breadcrumbs.Targets_After  => "Preparing display scanout buffers...",
+            when Desktop_Breadcrumbs.Pipeline_Before |
+                 Desktop_Breadcrumbs.Pipeline_After => "Compiling graphics pipelines...",
+            when Desktop_Breadcrumbs.Upload_Before |
+                 Desktop_Breadcrumbs.Upload_After |
+                 Desktop_Breadcrumbs.Readback_Before |
+                 Desktop_Breadcrumbs.Readback_After => "Allocating GPU upload buffers...",
+            when others                             => "Starting desktop session...");
+      UC      : CuBit.UI.Canvas;
+      OK      : Boolean;
+      CY      : Natural;
+   begin
+      if not Bootstrap_CPU or else W < 200 then
+         if Desktop_Layer.Ready (startupCardLayer) then
+            releaseLayer (startupCardLayer);
+         end if;
+         return;
+      end if;
+      Desktop_Layer.Begin_Draw (startupCardLayer, W, H, Scale, UC, OK);
+      if OK then
+         drawCanvasRaisedPanel (UC, (0, 0, W, H), Th);
+         CuBit.UI.Fill_Vertical_Gradient
+           (UC, (2, 2, W - 4, SHUTDOWN_TITLE_H - 2),
+            Th.activeTitleTop, Th.activeTitleBottom);
+         Desktop_Canvas_Icons.Draw
+           (UC, Desktop_Icons.Start, 8, (SHUTDOWN_TITLE_H - Desktop_Icons.ICON_SIZE) / 2,
+            Th.activeTitleTop);
+         CuBit.UI.Draw_Emphasis_Text_Transparent
+           (UC, 36, (SHUTDOWN_TITLE_H - Line_H) / 2, "Starting CuBitOS...", Th.selectionText);
+
+         CY := SHUTDOWN_BODY_Y;
+         CuBit.UI.Draw_Emphasis_Text_Transparent (UC, SHUTDOWN_PAD_X, CY, Task_S, Th.text);
+         CY := CY + Line_H + 10;
+
+         drawCanvasProgressBar (UC, (SHUTDOWN_PAD_X, CY, W - 2 * SHUTDOWN_PAD_X, 22), Pct, Th);
+         CY := CY + 22 + 12;
+
+         drawCanvasStepIndicator (UC, SHUTDOWN_PAD_X + 2, CY + (Step_H - 16) / 2,
+                                  Desktop_Shutdown.Step_Done, Th);
+         CuBit.UI.Draw_UI_Text_Transparent
+           (UC, SHUTDOWN_PAD_X + 26, CY + (Step_H - Line_H) / 2,
+            "Display & compositor connected", Th.text);
+         CY := CY + Step_H;
+
+         drawCanvasStepIndicator (UC, SHUTDOWN_PAD_X + 2, CY + (Step_H - 16) / 2,
+                                  Desktop_Shutdown.Step_Active, Th);
+         CuBit.UI.Draw_Emphasis_Text_Transparent
+           (UC, SHUTDOWN_PAD_X + 26, CY + (Step_H - Line_H) / 2,
+            "Initializing GPU & graphics pipeline", Th.text);
+         CY := CY + Step_H;
+
+         drawCanvasStepIndicator (UC, SHUTDOWN_PAD_X + 2, CY + (Step_H - 16) / 2,
+                                  Desktop_Shutdown.Step_Pending, Th);
+         CuBit.UI.Draw_UI_Text_Transparent
+           (UC, SHUTDOWN_PAD_X + 26, CY + (Step_H - Line_H) / 2,
+            "Starting desktop session & services", Th.muted);
+         CY := CY + Step_H + 10;
+
+         CuBit.UI.Fill_Rect (UC, (SHUTDOWN_PAD_X, CY, W - 2 * SHUTDOWN_PAD_X, 1), Th.shadow);
+         CuBit.UI.Fill_Rect (UC, (SHUTDOWN_PAD_X, CY + 1, W - 2 * SHUTDOWN_PAD_X, 1), Th.highlight);
+         CuBit.UI.Draw_UI_Text_Transparent
+           (UC, SHUTDOWN_PAD_X, CY + 6,
+            "Waiting for hardware initialization to finish...", Th.muted);
+         commitLayer (startupCardLayer);
+      end if;
+      drawSoftShadow (X, Y, W, H);
+      drawLayer (startupCardLayer, X, Y);
+   end drawStartupProgressCard;
+
    procedure drawShutdownDialog is
       D      : constant Rect := shutdownDialogRect;
       Th     : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
@@ -8448,14 +8620,52 @@ procedure main is
             case Desktop_Shutdown.Current is
                when Desktop_Shutdown.Shutting_Down =>
                   declare
-                     Well : constant CuBit.UI.Rect :=
-                       (SHUTDOWN_PAD_X, SHUTDOWN_BODY_Y,
-                        D.w - 2 * SHUTDOWN_PAD_X, Line_H + 14);
+                     Step_H  : constant Natural := Natural'Max (22, Line_H + 4);
+                     CY      : Natural := SHUTDOWN_BODY_Y;
+                     El_Txt  : constant String := Desktop_Shutdown.Elapsed_Text;
+                     El_W    : constant Natural := CuBit.UI.UI_Text_Width (El_Txt);
+                     use type Desktop_Shutdown.Step_Status;
                   begin
-                     CuBit.UI.Draw_Sunken_Box (UC, Well, Th.face, Th);
                      CuBit.UI.Draw_Emphasis_Text_Transparent
-                       (UC, Well.x + 12, Well.y + (Well.h - Line_H) / 2,
-                        Desktop_Shutdown.Progress_Text, Th.text);
+                       (UC, SHUTDOWN_PAD_X, CY, Desktop_Shutdown.Progress_Text, Th.text);
+                     CY := CY + Line_H + 10;
+
+                     drawCanvasProgressBar
+                       (UC, (SHUTDOWN_PAD_X, CY, D.w - 2 * SHUTDOWN_PAD_X, 22),
+                        Desktop_Shutdown.Progress_Percent, Th);
+                     CY := CY + 22 + 12;
+
+                     for Idx in Desktop_Shutdown.Step_Index loop
+                        declare
+                           St : constant Desktop_Shutdown.Step_Status :=
+                             Desktop_Shutdown.Step_State (Idx);
+                        begin
+                           drawCanvasStepIndicator
+                             (UC, SHUTDOWN_PAD_X + 2, CY + (Step_H - 16) / 2, St, Th);
+                           if St = Desktop_Shutdown.Step_Active then
+                              CuBit.UI.Draw_Emphasis_Text_Transparent
+                                (UC, SHUTDOWN_PAD_X + 26, CY + (Step_H - Line_H) / 2,
+                                 Desktop_Shutdown.Step_Label (Idx), Th.text);
+                           else
+                              CuBit.UI.Draw_UI_Text_Transparent
+                                (UC, SHUTDOWN_PAD_X + 26, CY + (Step_H - Line_H) / 2,
+                                 Desktop_Shutdown.Step_Label (Idx),
+                                 (if St = Desktop_Shutdown.Step_Done then Th.text else Th.muted));
+                           end if;
+                        end;
+                        CY := CY + Step_H;
+                     end loop;
+
+                     CY := CY + 8;
+                     CuBit.UI.Fill_Rect
+                       (UC, (SHUTDOWN_PAD_X, CY, D.w - 2 * SHUTDOWN_PAD_X, 1), Th.shadow);
+                     CuBit.UI.Fill_Rect
+                       (UC, (SHUTDOWN_PAD_X, CY + 1, D.w - 2 * SHUTDOWN_PAD_X, 1), Th.highlight);
+                     CuBit.UI.Draw_UI_Text_Transparent
+                       (UC, SHUTDOWN_PAD_X, CY + 6,
+                        "Unsaved work saved to recovery.", Th.muted);
+                     CuBit.UI.Draw_UI_Text_Transparent
+                       (UC, D.w - SHUTDOWN_PAD_X - El_W, CY + 6, El_Txt, Th.muted);
                   end;
                when Desktop_Shutdown.Refused =>
                   CuBit.UI.Draw_UI_Text_Transparent
@@ -12601,6 +12811,7 @@ procedure main is
       drawClipboardMenu;
       drawDesktopContextMenu;
       drawLayerRole (CLS.Input_Method_Layer);
+      drawStartupProgressCard;
       drawShutdownDialog;
       drawForceQuitDialog;
       drawAgentConsentCard;
@@ -26384,6 +26595,16 @@ begin
          --  housekeeping (the period boundary, then report text) comes
          --  last, and only while nothing is pending. A turn that did work is
          --  one Loop_Turn sample, housekeeping included.
+         if Desktop_Shutdown.Current = Desktop_Shutdown.Shutting_Down then
+            declare
+               Shutdown_Changed : Boolean := False;
+            begin
+               Desktop_Shutdown.Poll_Status (nowMs, Shutdown_Changed);
+               if Shutdown_Changed then
+                  scheduleRedrawRect (inflateRect (shutdownDialogRect, 12));
+               end if;
+            end;
+         end if;
          if not framePending and then not cursorPresentPending then
             --  Nothing left to show: input that changed no pixels is not
             --  carried into a later, unrelated frame's latency.
@@ -26465,6 +26686,15 @@ begin
                   if ringlessReapDueMs /= 0 and then
                     (nextDueMs = 0 or else ringlessReapDueMs < nextDueMs)
                   then nextDueMs := ringlessReapDueMs; end if;
+                  if Desktop_Shutdown.Current = Desktop_Shutdown.Shutting_Down then
+                     declare
+                        Shut_Due : constant Unsigned_64 := Desktop_Shutdown.Next_Poll_Ms;
+                     begin
+                        if Shut_Due /= 0 and then (nextDueMs = 0 or else Shut_Due < nextDueMs) then
+                           nextDueMs := Shut_Due;
+                        end if;
+                     end;
+                  end if;
                   if modeTrial.Current in Desktop_Mode_Trial.Asking then
                      declare
                         Trial_Due : constant Unsigned_64 :=

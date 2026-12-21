@@ -92,6 +92,8 @@ procedure Main is
    Main_Waker : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
 
    State : PD.Phase := PD.Idle;
+   Current_Stage : PR.Stop_Stage := PR.Stage_Idle;
+   Stop_Started_Ms : Unsigned_64 := 0;
    Registered : Boolean := False;
    Asked : PR.Action := PR.Power_Off;
    Preferred_Profile      : CP.CPU_Profile := CP.ABI.Balanced;
@@ -117,6 +119,7 @@ procedure Main is
    procedure Halt (Why : String) is
    begin
       State := PD.Halted;
+      Current_Stage := PR.Stage_Halted;
       CuBit.Log.Warning ("power: halted (" & Why & "): every program is stopped and the storage is " &
                          "committed; it is safe to switch the machine off");
    end Halt;
@@ -155,6 +158,8 @@ procedure Main is
    begin
       Asked := Action;
       State := PD.Stopping;
+      Current_Stage := PR.Stage_Stopping_Apps;
+      Stop_Started_Ms := CuBit.Monotonic.Milliseconds;
       CuBit.Log.Info ("power: " & PR.Name (Action) & " requested by " & PR.Name (By) &
                       "; asking procmgr to stop the system (undeclared grace" &
                       Unsigned_64'Image (Unsigned_64 (P.undeclared_grace_ms)) & " ms, storage" &
@@ -165,6 +170,8 @@ procedure Main is
       if not Submit_Stop (STP.Stop_Apps_Operation, Stop_Apps_Id, Apps => True) then
          --  Nothing was stopped: power.svc cannot do the stop itself.
          State := PD.Idle;
+         Current_Stage := PR.Stage_Idle;
+         Stop_Started_Ms := 0;
          CuBit.Log.Error ("power: the stop could not be submitted to procmgr; nothing was stopped");
       end if;
    end Begin_Stop;
@@ -178,6 +185,7 @@ procedure Main is
       if not PD.Needs_Firmware (Asked, Firmware.Present) then
          return;
       end if;
+      Current_Stage := PR.Stage_Preparing_Firmware;
       CuBit.Log.Info ("power: asking acpi.svc to prepare to sleep (S5)");
       Request.tag := (label => PE.Prepare_To_Sleep, length => PE.Sleep_Request_Words,
                       protocol => 0, ipc => <>, reserved => 0);
@@ -212,6 +220,7 @@ procedure Main is
    begin
       if Asked = PR.Restart then
          State := PD.Final;
+         Current_Stage := PR.Stage_Final_Power;
          CuBit.Log.Info ("power: requesting platform reset via Platform_Power (FADT reset register)");
          CuBit.Log.Flush;
          declare
@@ -231,6 +240,7 @@ procedure Main is
          return;
       end if;
       State := PD.Final;
+      Current_Stage := PR.Stage_Final_Power;
       CuBit.Log.Info ("power: asking acpi.svc to enter S5");
       --  Routed lines reach serial through logstore (ABI-002): hand them
       --  over before the machine goes off (the kernel drains only its own
@@ -311,6 +321,7 @@ procedure Main is
       then
          CuBit.Log.Info ("power: procmgr stopped the apps");
          Prepare;
+         Current_Stage := PR.Stage_Stopping_Services;
          if not Submit_Stop (STP.Stop_Operation, Stop_Id, Apps => False) then
             Halt ("the rest of the stop could not be submitted to procmgr");
          end if;
@@ -330,6 +341,8 @@ procedure Main is
       then
          --  Refused at once: nothing was stopped.
          State := PD.Idle;
+         Current_Stage := PR.Stage_Idle;
+         Stop_Started_Ms := 0;
          CuBit.Log.Error ("power: procmgr refused the stop: " &
                           STP.Name (STP.Stop_Result'Enum_Val (M.words (STP.Result_Word))) &
                           "; nothing was stopped");
@@ -528,6 +541,22 @@ procedure Main is
       Verdict : PR.Answer;
       Ignore : Unsigned_64;
    begin
+      if Request.tag.label = PR.Status_Label then
+         declare
+            Now_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+            Elapsed : constant Unsigned_64 :=
+              (if Stop_Started_Ms = 0 or else Now_Ms < Stop_Started_Ms then 0
+               else Now_Ms - Stop_Started_Ms);
+         begin
+            Answer.tag := (label => PR.Status_Label, length => PR.Status_Reply_Words,
+                           protocol => 0, ipc => <>, reserved => 0);
+            Answer.words (PR.Status_Stage_Word)   := PR.Stop_Stage'Enum_Rep (Current_Stage);
+            Answer.words (PR.Status_Action_Word)  := PR.Action'Enum_Rep (Asked);
+            Answer.words (PR.Status_Elapsed_Word) := Elapsed;
+            Ignore := reply (From, Answer);
+         end;
+         return;
+      end if;
       Answer.tag := (label => Request.tag.label, length => PR.Reply_Words, protocol => 0, ipc => <>, reserved => 0);
       Answer.words (PR.Reply_Request_Word) := Request.words (PR.Request_Word);
       if Request.tag.label /= PR.Request_Label then

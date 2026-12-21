@@ -21,6 +21,7 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Console_Route;
+with CuBit.CVIF.Codec;
 with CuBit.Device_Identities;
 with CuBit.Hardware_Random;
 with CuBit.Installer_Protocol;
@@ -35,10 +36,12 @@ with CuBit.Secrets_Protocol;
 with CuBit.UI;
 with CuBit.UI.App;
 with CuBit.UI.Controls;
+with CuBit.UI.Icons;
 with CuBit.UI.Input;
 with CuBit.UI.Keycaps;
 with CuBit.UI.Line_Edits;
 with CuBit.UI.State;
+with CuBit.UI.Symbols;
 with CuBit.UI.Widgets;
 with CuBit.UI_Metrics;
 with Install_Wizard_Model;
@@ -52,9 +55,12 @@ procedure Main is
    package M     renames Install_Wizard_Model;
    package Keys  renames CuBit.Keys;
    package Pass_Edits is new CuBit.UI.Line_Edits (MAX_TEXT_LENGTH => 128);
+   package Codec renames CuBit.CVIF.Codec;
+   package Icons renames CuBit.UI.Icons;
    use type IP.Install_State, IP.Install_Step, IP.Install_Outcome, IP.Start_Result,
             IP.Identity_Proof, IP.Machine_Profile;
    use type M.Wizard_Step, M.Install_Mode, M.Boot_Splash_Mode, M.Secure_Boot_Policy;
+   use type Codec.Decode_Status;
 
    INITIAL_WIDTH    : constant Positive := 920;
    INITIAL_HEIGHT   : constant Positive := 560;
@@ -102,6 +108,43 @@ procedure Main is
    Win      : CuBit.UI.App.Window;
    UI       : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
+
+   --  Cached CuBit Isometric status icons decoded once from CuBit.UI.Symbols.
+   Icon_Done        : Icons.Icon_Object (24);
+   Icon_Active      : Icons.Icon_Object (24);
+   Icon_Pending     : Icons.Icon_Object (24);
+   Icon_Failed      : Icons.Icon_Object (24);
+   Icon_Result_Done : Icons.Icon_Object (24);
+   Icon_Result_Fail : Icons.Icon_Object (24);
+   Icons_Loaded     : Boolean := False;
+
+   procedure Load_Status_Icons is
+      Pack   : Codec.Pack_View;
+      Status : Codec.Decode_Status;
+
+      procedure Load_One (Slot : in out Icons.Icon_Object; Name : String) is
+         Found : Boolean := False;
+         St    : Codec.Decode_Status;
+      begin
+         Icons.Load_From_Pack_Name (Slot, CuBit.UI.Symbols.Bytes, Pack, Name, Found, St);
+         if not (Found and then St = Codec.OK) then
+            Icons.Clear (Slot);
+         end if;
+      end Load_One;
+   begin
+      Codec.Inspect_Pack (CuBit.UI.Symbols.Bytes, Pack, Status);
+      if Status = Codec.OK then
+         Load_One (Icon_Done, "ready");
+         Load_One (Icon_Active, "arrow-fwd");
+         Load_One (Icon_Pending, "queued");
+         Load_One (Icon_Failed, "fault");
+         Load_One (Icon_Result_Done, "ready");
+         Load_One (Icon_Result_Fail, "fault");
+         Icons_Loaded := True;
+      else
+         Icons_Loaded := False;
+      end if;
+   end Load_Status_Icons;
 
    State         : M.Wizard_State := (others => <>);
    Progress      : IP.Install_Progress := (others => <>);
@@ -573,11 +616,15 @@ procedure Main is
                CuBit.UI.Draw_UI_Text_Transparent
                  (C, Text_X, Row_R.y + 4, Step_Name_Only (Step), Colors.selectionText);
             elsif Is_Done then
-               CuBit.UI.Fill_Rect (C, Pill_R, COLOR_DONE_BG);
-               CuBit.UI.Stroke_Rect (C, Pill_R, Colors.highlight, Colors.darkShadow);
-               CuBit.UI.Draw_UI_Text
-                 (C, Pill_R.x + (Pill_S - Num_W) / 2, Pill_R.y,
-                  Num_S, COLOR_WHITE, COLOR_DONE_BG);
+               if Icons_Loaded and then Icons.Is_Loaded (Icon_Done) then
+                  Icons.Draw_Icon (C, Pill_R, Icon_Done);
+               else
+                  CuBit.UI.Fill_Rect (C, Pill_R, COLOR_DONE_BG);
+                  CuBit.UI.Stroke_Rect (C, Pill_R, Colors.highlight, Colors.darkShadow);
+                  CuBit.UI.Draw_UI_Text
+                    (C, Pill_R.x + (Pill_S - Num_W) / 2, Pill_R.y,
+                     Num_S, COLOR_WHITE, COLOR_DONE_BG);
+               end if;
                CuBit.UI.Widgets.Label
                  (C, (x => Text_X, y => Row_R.y + 3, w => Row_R.w - 38, h => 20),
                   Colors, Step_Name_Only (Step), muted => False);
@@ -1309,21 +1356,44 @@ procedure Main is
          & "  (" & Format_Size (Progress.Bytes_Done / (1024 * 1024))
          & " / " & Format_Size (Progress.Bytes / (1024 * 1024)) & ")");
 
-      Y := In_P.y + 92;
+      Y := In_P.y + 88;
       for Step in IP.Install_Step loop
-         if Y + 21 <= In_P.y + In_P.h then
+         if Y + 22 <= In_P.y + In_P.h then
             declare
-               Mark : constant String :=
-                 (if Step < Progress.Step then "[x] "
-                  elsif Step = Progress.Step then "> "
-                  else "    ");
+               Icon_Size : constant Natural := 18;
+               Icon_R    : constant CuBit.UI.Rect :=
+                 (x => In_P.x + 8, y => Y + 2, w => Icon_Size, h => Icon_Size);
+               Label_X   : constant Natural := In_P.x + 8 + Icon_Size + 8;
+               Label_W   : constant Natural := (if In_P.w > 42 then In_P.w - 42 else 100);
+               Is_Done   : constant Boolean :=
+                 Step < Progress.Step
+                 or else (Step = Progress.Step
+                          and then Progress.State = IP.Finished
+                          and then Progress.Outcome = IP.Installed);
+               Is_Failed : constant Boolean :=
+                 Step = Progress.Step
+                 and then Progress.State = IP.Finished
+                 and then Progress.Outcome /= IP.Installed;
+               Is_Active : constant Boolean :=
+                 Step = Progress.Step and then not Is_Done and then not Is_Failed;
             begin
+               if Icons_Loaded then
+                  if Is_Done and then Icons.Is_Loaded (Icon_Done) then
+                     Icons.Draw_Icon (C, Icon_R, Icon_Done);
+                  elsif Is_Failed and then Icons.Is_Loaded (Icon_Failed) then
+                     Icons.Draw_Icon (C, Icon_R, Icon_Failed);
+                  elsif Is_Active and then Icons.Is_Loaded (Icon_Active) then
+                     Icons.Draw_Icon (C, Icon_R, Icon_Active);
+                  elsif Icons.Is_Loaded (Icon_Pending) then
+                     Icons.Draw_Icon (C, Icon_R, Icon_Pending);
+                  end if;
+               end if;
                CuBit.UI.Widgets.Label
-                 (C, (x => In_P.x + 8, y => Y, w => In_P.w - 16, h => 20),
-                  Colors, Mark & M.Install_Step_Label (Step),
+                 (C, (x => Label_X, y => Y + 1, w => Label_W, h => 20),
+                  Colors, M.Install_Step_Label (Step),
                   muted => Step > Progress.Step);
             end;
-            Y := Y + 21;
+            Y := Y + 22;
          end if;
       end loop;
    end Render_Step_Installing;
@@ -1339,9 +1409,16 @@ procedure Main is
       CuBit.UI.Widgets.Group_Box (C, Area, Colors, "Installation Result", In_C, 12);
       Y := In_C.y;
       if State.Install_Succeeded then
-         CuBit.UI.Widgets.Badge
-           (C, (x => In_C.x, y => Y, w => 180, h => 26),
-            Colors, "Installed Cleanly", CuBit.UI.Widgets.Badge_Good);
+         if Icons_Loaded and then Icons.Is_Loaded (Icon_Result_Done) then
+            Icons.Draw_Icon (C, (x => In_C.x, y => Y + 1, w => 24, h => 24), Icon_Result_Done);
+            CuBit.UI.Widgets.Badge
+              (C, (x => In_C.x + 32, y => Y, w => 180, h => 26),
+               Colors, "Installed Cleanly", CuBit.UI.Widgets.Badge_Good);
+         else
+            CuBit.UI.Widgets.Badge
+              (C, (x => In_C.x, y => Y, w => 180, h => 26),
+               Colors, "Installed Cleanly", CuBit.UI.Widgets.Badge_Good);
+         end if;
          Y := Y + 36;
          CuBit.UI.Widgets.Label
            (C, (x => In_C.x, y => Y, w => In_C.w, h => 24),
@@ -1372,16 +1449,23 @@ procedure Main is
             Y := Y + 24;
             CuBit.UI.Widgets.Label
               (C, (x => In_C.x + 8, y => Y, w => In_C.w - 16, h => 22),
-               Colors, "3. Save & Exit: cubit-boot prompts to enroll your CuBit CA and reboots with Secure Boot ON.", muted => True);
+               Colors, "3. Save & Exit: cubit-boot enrolls your CuBit CA and reboots with Secure Boot ON.", muted => True);
          else
             CuBit.UI.Widgets.Label
               (C, (x => In_C.x + 8, y => Y, w => In_C.w - 16, h => 22),
                Colors, "2. Your system will boot directly into CuBitOS Snapshot 1 via cubit-boot.", muted => True);
          end if;
       else
-         CuBit.UI.Widgets.Badge
-           (C, (x => In_C.x, y => Y, w => 180, h => 26),
-            Colors, "Install Failed", CuBit.UI.Widgets.Badge_Danger);
+         if Icons_Loaded and then Icons.Is_Loaded (Icon_Result_Fail) then
+            Icons.Draw_Icon (C, (x => In_C.x, y => Y + 1, w => 24, h => 24), Icon_Result_Fail);
+            CuBit.UI.Widgets.Badge
+              (C, (x => In_C.x + 32, y => Y, w => 180, h => 26),
+               Colors, "Install Failed", CuBit.UI.Widgets.Badge_Danger);
+         else
+            CuBit.UI.Widgets.Badge
+              (C, (x => In_C.x, y => Y, w => 180, h => 26),
+               Colors, "Install Failed", CuBit.UI.Widgets.Badge_Danger);
+         end if;
          Y := Y + 36;
          CuBit.UI.Widgets.Key_Value
            (C, (x => In_C.x, y => Y, w => In_C.w, h => 24),
@@ -1749,6 +1833,7 @@ begin
       Pass_Edits.Initialize (Confirm_Input, "", Init_OK, Kind => Pass_Edits.Sensitive);
    end;
    Regenerate_Recovery_Kit;
+   Load_Status_Icons;
    Scan_Disks;
 
    CuBit.UI.App.Open
