@@ -26,10 +26,17 @@ SHADERS = [
     ("rmsnorm",          "rmsnorm.comp",       []),
     ("rmsnorm_sg",       "rmsnorm.comp",       ["-DUSE_SUBGROUP=1"]),
     ("rope_kv_store",    "rope_kv_store.comp", []),
+    ("rope_kv_store_sg", "rope_kv_store.comp", ["-DUSE_SUBGROUP=1"]),
     ("gqa_attention",    "gqa_attention.comp", []),
     ("gqa_attention_sg", "gqa_attention.comp", ["-DUSE_SUBGROUP=1"]),
     ("elem_ops",         "elem_ops.comp",      []),
     ("elem_ops_sg",      "elem_ops.comp",      ["-DUSE_SUBGROUP=1"]),
+    ("inkling_ops",      "inkling_ops.comp",   []),
+    ("inkling_ops_sg",   "inkling_ops.comp",   ["-DUSE_SUBGROUP=1"]),
+    ("inkling_attn",     "inkling_attn.comp",  []),
+    ("inkling_attn_sg",  "inkling_attn.comp",  ["-DUSE_SUBGROUP=1"]),
+    ("matvec_moe",       "matvec_moe.comp",    []),
+    ("matvec_moe_sg",    "matvec_moe.comp",    ["-DUSE_SUBGROUP=1"]),
     ("lds_scrub",        "lds_scrub.comp",     []),
 ]
 

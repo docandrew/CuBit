@@ -1,0 +1,122 @@
+#version 450
+#ifdef USE_SUBGROUP
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_KHR_shader_subgroup_ballot : enable
+#endif
+/*
+ * CuBit Models Vulkan 1.1 Compute — Inkling 2 Relative-Bias + Sink + SWA Attention
+ *
+ * Online FlashAttention-style causal softmax initialized with zero-value sink:
+ *   m = sink[h], l = 1.0, o = 0.0
+ * One workgroup (128 threads) per query head; fuses Q*K/sqrt(d) + R*rel_bias[dist]
+ * into a single workgroup reduction per KV position with zero max_ctx shared memory.
+ */
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) buffer ActBuf { float act[]; };
+layout(set = 0, binding = 1) buffer KVBuf { uint kv_u32[]; };
+layout(set = 0, binding = 2) readonly buffer NormBuf { float norm_w[]; };
+layout(set = 0, binding = 3) buffer OutBuf { uint out_u32[]; };
+
+layout(push_constant) uniform PC {
+    uint q_off;
+    uint r_off;
+    uint sinks_off;
+    uint out_off;
+    uint rel_bias_off;
+    uint kv_layer_k_u32;
+    uint kv_layer_v_u32;
+    uint pos;
+    uint t_start;
+    uint extent;
+    uint kv_dim;
+    uint packed_cfg; /* head_size | (kv_mul << 8) | (rel_len << 16) */
+    uint inv_sqrt_bits;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+} pc;
+
+shared float s_red[128];
+shared float s_r[32];
+
+float wg_sum(float v) {
+#ifdef USE_SUBGROUP
+    float s = subgroupAdd(v);
+    if (subgroupElect()) {
+        s_red[gl_SubgroupID] = s;
+    }
+    barrier();
+    if (gl_LocalInvocationID.x == 0u) {
+        float tot = 0.0;
+        for (uint i = 0u; i < gl_NumSubgroups; ++i) {
+            tot += s_red[i];
+        }
+        s_red[0] = tot;
+    }
+    barrier();
+    return s_red[0];
+#else
+    uint tid = gl_LocalInvocationID.x;
+    s_red[tid] = v;
+    barrier();
+    for (uint st = 64u; st > 0u; st >>= 1) {
+        if (tid < st) {
+            s_red[tid] += s_red[tid + st];
+        }
+        barrier();
+    }
+    return s_red[0];
+#endif
+}
+
+float read_fp16(uint base_u32, uint elem_idx) {
+    vec2 pair = unpackHalf2x16(kv_u32[base_u32 + (elem_idx >> 1)]);
+    return ((elem_idx & 1u) == 0u) ? pair.x : pair.y;
+}
+
+void main() {
+    uint h         = gl_WorkGroupID.x;
+    uint tid       = gl_LocalInvocationID.x;
+    uint head_size = pc.packed_cfg & 0xFFu;
+    uint kv_mul    = (pc.packed_cfg >> 8) & 0xFFu;
+    uint rel_len   = (pc.packed_cfg >> 16) & 0xFFu;
+    uint kv_h_off  = (h / kv_mul) * head_size;
+    float inv_sq   = uintBitsToFloat(pc.inv_sqrt_bits);
+
+    float q_d = (tid < head_size) ? act[pc.q_off + h * head_size + tid] : 0.0;
+    if (tid < rel_len) {
+        s_r[tid] = act[pc.r_off + h * rel_len + tid];
+    }
+    barrier();
+
+    float m_val = act[pc.sinks_off + h];
+    float l_val = 1.0;
+    float acc_d = 0.0;
+
+    for (uint t = pc.t_start; t <= pc.pos; ++t) {
+        uint kv_idx = t * pc.kv_dim + kv_h_off + tid;
+        float term = 0.0;
+        if (tid < head_size) {
+            term = q_d * read_fp16(pc.kv_layer_k_u32, kv_idx) * inv_sq;
+        }
+        uint dist = pc.pos - t;
+        if (tid < rel_len && dist < pc.extent) {
+            term += s_r[tid] * norm_w[pc.rel_bias_off + dist * rel_len + tid];
+        }
+        float score = wg_sum(term);
+        float m_new = max(m_val, score);
+        float alpha = exp(m_val - m_new);
+        float beta  = exp(score - m_new);
+        l_val = l_val * alpha + beta;
+        if (tid < head_size) {
+            float v_d = read_fp16(pc.kv_layer_v_u32, kv_idx);
+            acc_d = acc_d * alpha + beta * v_d;
+        }
+        m_val = m_new;
+    }
+
+    if (tid < head_size) {
+        act[pc.out_off + h * head_size + tid] = acc_d / l_val;
+    }
+}

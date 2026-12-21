@@ -30,23 +30,27 @@ package body Models.Broker is
    end Copy_Label;
 
    function Compute_SHA256 (Data : Byte_Array) return Digest_256 is
-      Result : Digest_256 := Zero_Digest;
-      Digest : SPARKTLSCrypto.Hashing.SHA256.Digest;
+      Result      : Digest_256 := Zero_Digest;
+      Digest      : SPARKTLSCrypto.Hashing.SHA256.Digest;
+      Ctx         : SPARKTLSCrypto.Hashing.SHA256.Context;
+      Chunk_Bytes : constant Byte_Offset := 1_048_576; --  1 MiB chunks (< N32'Last)
+      Pos         : Byte_Offset := Data'First;
+      Rem_Bytes   : Byte_Offset := Data'Length;
    begin
-      if Data'Length = 0 then
+      SPARKTLSCrypto.Hashing.SHA256.Init (Ctx);
+      while Rem_Bytes > 0 loop
          declare
-            Empty : constant SPARKNaCl.Byte_Seq (0 .. -1) := [others => 0];
+            Take : constant Byte_Offset :=
+              (if Rem_Bytes < Chunk_Bytes then Rem_Bytes else Chunk_Bytes);
+            Msg  : constant SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Take) - 1)
+              with Import, Address => Data (Pos)'Address;
          begin
-            SPARKTLSCrypto.Hashing.SHA256.Hash (Digest, Empty);
+            SPARKTLSCrypto.Hashing.SHA256.Update (Ctx, Msg);
+            Pos       := Pos + Take;
+            Rem_Bytes := Rem_Bytes - Take;
          end;
-      else
-         declare
-            Msg : constant SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Data'Length) - 1)
-              with Import, Address => Data'Address;
-         begin
-            SPARKTLSCrypto.Hashing.SHA256.Hash (Digest, Msg);
-         end;
-      end if;
+      end loop;
+      SPARKTLSCrypto.Hashing.SHA256.Final (Ctx, Digest);
 
       for I in Result'Range loop
          Result (I) := Digest (SPARKNaCl.Index_32 (I));

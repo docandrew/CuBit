@@ -1,9 +1,13 @@
 #version 450
+#ifdef USE_SUBGROUP
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
 /*
- * CuBit Models Vulkan Compute — RoPE (Standard & NeoX) + FP16 KV-Cache Store
+ * CuBit Models Vulkan Compute — Optional Per-Head QK-RMSNorm + RoPE (Standard & NeoX)
+ * + FP16 KV-Cache Store
  * Dispatched with 1 workgroup per head (gl_WorkGroupID.x = h, up to n_heads),
- * local_size_x = 128, so every head's RoPE pairs and FP16 KV packing stay
- * 100% within one workgroup (supports any even head_size up to 256).
+ * local_size_x = 128, so every head's optional QK-RMSNorm, RoPE pairs, and
+ * FP16 KV packing stay 100% within one workgroup (supports even head_size <= 254).
  */
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
@@ -21,7 +25,47 @@ layout(push_constant) uniform PC {
     uint kv_cache_k_u32; /* uint32 offset into kv_packed for K_Cache[layer, pos, 0] */
     uint kv_cache_v_u32; /* uint32 offset into kv_packed for V_Cache[layer, pos, 0] */
     uint packed_dims;    /* bits 0..11: n_heads, 12..23: n_kv_heads, 24..30: half_head, 31: use_neox */
+    uint q_norm_byte_off;/* byte offset in norm_words, or 0xFFFFFFFFu if absent */
+    uint k_norm_byte_off;/* byte offset in norm_words, or 0xFFFFFFFFu if absent */
+    uint eps_bits;       /* RMSNorm epsilon as uint32 float bits */
+    uint norm_flags;     /* bit 0: q_norm is F16, bit 1: k_norm is F16 */
 } pc;
+
+#ifdef USE_SUBGROUP
+shared float s_sg[32];
+#else
+shared float s_red[128];
+#endif
+
+float wg_reduce_sum(float val, uint tid) {
+#ifdef USE_SUBGROUP
+    float s = subgroupAdd(val);
+    if (gl_SubgroupInvocationID == 0u) {
+        s_sg[gl_SubgroupID] = s;
+    }
+    barrier();
+    if (gl_SubgroupID == 0u) {
+        float acc = 0.0;
+        for (uint i = gl_SubgroupInvocationID; i < gl_NumSubgroups; i += gl_SubgroupSize) {
+            acc += s_sg[i];
+        }
+        float total = subgroupAdd(acc);
+        if (gl_SubgroupInvocationID == 0u) {
+            s_sg[0] = total;
+        }
+    }
+    barrier();
+    return s_sg[0];
+#else
+    s_red[tid] = val;
+    barrier();
+    for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) s_red[tid] += s_red[tid + stride];
+        barrier();
+    }
+    return s_red[0];
+#endif
+}
 
 void main() {
     uint h          = gl_WorkGroupID.x;
@@ -32,13 +76,68 @@ void main() {
     uint half_head  = (pc.packed_dims >> 24) & 0x7Fu;
     uint use_neox   = (pc.packed_dims >> 31) & 1u;
     uint head_size  = half_head * 2u;
-    uint dim        = n_heads * head_size;
+    uint q_dim      = n_heads * head_size;
     uint kv_dim     = n_kv_heads * head_size;
     uint kv_tok_u32 = n_kv_heads * half_head;
-    uint q_tok      = pc.q_off + b * dim;
+    uint q_tok      = pc.q_off + b * q_dim;
     uint k_tok      = pc.k_off + b * kv_dim;
     uint v_tok      = pc.v_off + b * kv_dim;
     uint rope_b     = b * half_head;
+    float eps       = uintBitsToFloat(pc.eps_bits);
+
+    /* Optional per-head Q-RMSNorm (e.g. Qwen3, Gemma3) applied BEFORE RoPE */
+    if (pc.q_norm_byte_off != 0xFFFFFFFFu && h < n_heads) {
+        uint q_base = q_tok + h * head_size;
+        float v0 = 0.0;
+        float v1 = 0.0;
+        if (p < half_head) {
+            v0 = act[q_base + p * 2u];
+            v1 = act[q_base + p * 2u + 1u];
+        }
+        float ss = wg_reduce_sum(v0 * v0 + v1 * v1, p);
+        float inv = inversesqrt(ss / float(head_size) + eps);
+        if (p < half_head) {
+            vec2 w;
+            if ((pc.norm_flags & 1u) != 0u) {
+                w = unpackHalf2x16(norm_words[(pc.q_norm_byte_off >> 2) + p]);
+            } else {
+                uint wb = (pc.q_norm_byte_off >> 2) + p * 2u;
+                w = vec2(uintBitsToFloat(norm_words[wb]),
+                         uintBitsToFloat(norm_words[wb + 1u]));
+            }
+            act[q_base + p * 2u]      = (v0 * inv) * w.x;
+            act[q_base + p * 2u + 1u] = (v1 * inv) * w.y;
+        }
+        memoryBarrierBuffer();
+        barrier();
+    }
+
+    /* Optional per-head K-RMSNorm applied BEFORE RoPE */
+    if (pc.k_norm_byte_off != 0xFFFFFFFFu && h < n_kv_heads) {
+        uint k_base = k_tok + h * head_size;
+        float v0 = 0.0;
+        float v1 = 0.0;
+        if (p < half_head) {
+            v0 = act[k_base + p * 2u];
+            v1 = act[k_base + p * 2u + 1u];
+        }
+        float ss = wg_reduce_sum(v0 * v0 + v1 * v1, p);
+        float inv = inversesqrt(ss / float(head_size) + eps);
+        if (p < half_head) {
+            vec2 w;
+            if ((pc.norm_flags & 2u) != 0u) {
+                w = unpackHalf2x16(norm_words[(pc.k_norm_byte_off >> 2) + p]);
+            } else {
+                uint wb = (pc.k_norm_byte_off >> 2) + p * 2u;
+                w = vec2(uintBitsToFloat(norm_words[wb]),
+                         uintBitsToFloat(norm_words[wb + 1u]));
+            }
+            act[k_base + p * 2u]      = (v0 * inv) * w.x;
+            act[k_base + p * 2u + 1u] = (v1 * inv) * w.y;
+        }
+        memoryBarrierBuffer();
+        barrier();
+    }
 
     if (h < n_heads && p < half_head) {
         float c = act[pc.rope_cos_off + rope_b + p];
@@ -64,6 +163,7 @@ void main() {
         act[i1] = k0 * s + k1 * c;
     }
 
+    memoryBarrierBuffer();
     barrier();
 
     if (h < n_kv_heads && p < half_head) {

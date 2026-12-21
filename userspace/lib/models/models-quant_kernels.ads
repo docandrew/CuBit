@@ -80,13 +80,14 @@ package Models.Quant_Kernels with SPARK_Mode => On is
      Inline_Always;
 
    --  Byte stride of one row of Cols elements in quantization Q.
+   subtype Row_Stride_Bytes is Byte_Offset range 0 .. Max_Cols * 4;
+
    function Row_Byte_Stride
      (Q    : Models.GGUF.GGML_Quant_Type;
-      Cols : Positive) return Natural
+      Cols : Positive) return Row_Stride_Bytes
    with
      Pre  => Cols <= Max_Cols
              and then Cols mod Models.GGUF.Block_Elements_Of (Q) = 0,
-     Post => Row_Byte_Stride'Result <= Max_Cols * 4,
      Inline;
 
    --  Returns which activation representation MatVec/MatMat uses for format Q.
@@ -173,13 +174,13 @@ package Models.Quant_Kernels with SPARK_Mode => On is
    --  Decode one row of Cols elements from any of the 13 GGUF formats into F32.
    procedure Read_Row
      (Data    : Byte_Array;
-      Row_Off : Natural;
+      Row_Off : Byte_Offset;
       Quant   : Models.GGUF.GGML_Quant_Type;
       Cols    : Positive;
       Out_Vec : in out Float_Array;
       Out_Off : Natural := 0)
    with
-     Pre => Data'First = 0 and then Data'Last < Natural'Last
+     Pre => Data'First = 0 and then Data'Last < Byte_Offset'Last
             and then Cols <= Max_Cols
             and then Cols mod Models.GGUF.Block_Elements_Of (Quant) = 0
             and then Row_Off <= Data'Length
@@ -192,9 +193,9 @@ package Models.Quant_Kernels with SPARK_Mode => On is
    --  for any of the 13 GGUF formats.
    procedure Compute_MatVec_Range
      (Data      : Byte_Array;
-      Base_Off  : Natural;
+      Base_Off  : Byte_Offset;
       Quant     : Models.GGUF.GGML_Quant_Type;
-      Stride    : Natural;
+      Stride    : Row_Stride_Bytes;
       Cols      : Positive;
       Row_First : Natural;
       Row_Last  : Natural;
@@ -203,14 +204,13 @@ package Models.Quant_Kernels with SPARK_Mode => On is
       X_Q8K     : Q8K_Act_Array;
       Y         : in out Float_Array)
    with
-     Pre => Data'First = 0 and then Data'Last < Natural'Last
+     Pre => Data'First = 0 and then Data'Last < Byte_Offset'Last
             and then Cols <= Max_Cols
             and then Cols mod Models.GGUF.Block_Elements_Of (Quant) = 0
             and then Stride = Row_Byte_Stride (Quant, Cols)
             and then Row_Last < Max_Rows
             and then Base_Off <= Data'Length
-            and then Long_Long_Integer (Row_Last + 1) * Long_Long_Integer (Stride)
-                       <= Long_Long_Integer (Data'Length - Base_Off)
+            and then Byte_Offset (Row_Last + 1) * Stride <= Data'Length - Base_Off
             and then X_F32'First = 0 and then X_F32'Last < Natural'Last
             and then (if Activation_Kind_Of (Quant) = Act_F32 then X_F32'Length >= Cols)
             and then X_Q8'First = 0 and then X_Q8'Last < Natural'Last
@@ -226,9 +226,9 @@ package Models.Quant_Kernels with SPARK_Mode => On is
    --  unpacks it once across all B_Count tokens.
    procedure Compute_MatMat_Range
      (Data      : Byte_Array;
-      Base_Off  : Natural;
+      Base_Off  : Byte_Offset;
       Quant     : Models.GGUF.GGML_Quant_Type;
-      Stride    : Natural;
+      Stride    : Row_Stride_Bytes;
       Cols      : Positive;
       Row_First : Natural;
       Row_Last  : Natural;
@@ -239,7 +239,7 @@ package Models.Quant_Kernels with SPARK_Mode => On is
       Y_Stride  : Positive;
       Y         : in out Float_Array)
    with
-     Pre => Data'First = 0 and then Data'Last < Natural'Last
+     Pre => Data'First = 0 and then Data'Last < Byte_Offset'Last
             and then Cols <= Max_Cols
             and then Cols mod Models.GGUF.Block_Elements_Of (Quant) = 0
             and then Stride = Row_Byte_Stride (Quant, Cols)
@@ -247,8 +247,7 @@ package Models.Quant_Kernels with SPARK_Mode => On is
             and then Y_Stride <= Max_Rows
             and then Row_Last < Y_Stride
             and then Base_Off <= Data'Length
-            and then Long_Long_Integer (Row_Last + 1) * Long_Long_Integer (Stride)
-                       <= Long_Long_Integer (Data'Length - Base_Off)
+            and then Byte_Offset (Row_Last + 1) * Stride <= Data'Length - Base_Off
             and then X_F32'First = 0 and then X_F32'Last < Natural'Last
             and then (if Activation_Kind_Of (Quant) = Act_F32
                       then X_F32'Length >= B_Count * Cols)

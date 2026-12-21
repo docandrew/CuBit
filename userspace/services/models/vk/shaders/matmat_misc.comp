@@ -1,6 +1,6 @@
 #version 450
 /*
- * CuBit Models Vulkan Compute — LDS.128 Vectorized Tiled F32 / F16 / Q4_0 MatMat GEMM
+ * CuBit Models Vulkan Compute — LDS.128 Vectorized Tiled F32 / F16 / Q4_0 / Q5_0 MatMat GEMM
  * Tile geometry: BM = 32 rows, BN = 32 tokens, BK = 32 cols, (8, 8, 1) = 64 threads.
  */
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -77,7 +77,7 @@ void main() {
                                              ? unpackHalf2x16(load_u16_aligned(row_off + j * 2u)).x
                                              : 0.0;
                 }
-            } else {
+            } else if (pc.mode == 2u) {
                 uint n_blocks = pc.cols >> 5;
                 uint boff     = pc.w_byte_off + g_row * (n_blocks * 18u) + b * 18u;
                 float d       = unpackHalf2x16(load_u16_aligned(boff)).x;
@@ -89,6 +89,22 @@ void main() {
                     s_W[k + 1u][vr][vc] = d * float(int((qw >> ( 8u + nib_sh)) & 0x0Fu) - 8);
                     s_W[k + 2u][vr][vc] = d * float(int((qw >> (16u + nib_sh)) & 0x0Fu) - 8);
                     s_W[k + 3u][vr][vc] = d * float(int((qw >> (24u + nib_sh)) & 0x0Fu) - 8);
+                }
+            } else {
+                /* Q5_0: 22 bytes / 32 elems */
+                uint n_blocks = pc.cols >> 5;
+                uint boff     = pc.w_byte_off + g_row * (n_blocks * 22u) + b * 22u;
+                float d       = unpackHalf2x16(load_u16_aligned(boff)).x;
+                uint qh       = load_u32_2b(boff + 2u) >> h_off;
+                uint nib_sh   = w_h << 2;
+                for (uint j = 0u; j < 4u; ++j) {
+                    uint qw = load_u32_2b(boff + 6u + (j << 2));
+                    uint hb = qh >> (j << 2);
+                    uint k  = h_off + (j << 2);
+                    s_W[k     ][vr][vc] = d * float(int(((qw >> ( 0u + nib_sh)) & 0x0Fu) | ((hb & 1u) << 4)) - 16);
+                    s_W[k + 1u][vr][vc] = d * float(int(((qw >> ( 8u + nib_sh)) & 0x0Fu) | (((hb >> 1) & 1u) << 4)) - 16);
+                    s_W[k + 2u][vr][vc] = d * float(int(((qw >> (16u + nib_sh)) & 0x0Fu) | (((hb >> 2) & 1u) << 4)) - 16);
+                    s_W[k + 3u][vr][vc] = d * float(int(((qw >> (24u + nib_sh)) & 0x0Fu) | (((hb >> 3) & 1u) << 4)) - 16);
                 }
             }
         } else {

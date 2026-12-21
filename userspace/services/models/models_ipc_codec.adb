@@ -321,15 +321,24 @@ package body Models_IPC_Codec is
       end if;
    end Append_Enum;
 
+   procedure Append_Int64
+     (Img  : in out CCL.Objects.Image;
+      Val  : Integer_64;
+      Step : in out CCL.Objects.Build_Result)
+   is
+   begin
+      if Step = CCL.Objects.Added then
+         CCL.Objects.Append (Img, CCL.Objects.Integer_Cell (Val), Step);
+      end if;
+   end Append_Int64;
+
    procedure Append_Int
      (Img  : in out CCL.Objects.Image;
       Val  : Natural;
       Step : in out CCL.Objects.Build_Result)
    is
    begin
-      if Step = CCL.Objects.Added then
-         CCL.Objects.Append (Img, CCL.Objects.Integer_Cell (Integer_64 (Val)), Step);
-      end if;
+      Append_Int64 (Img, Integer_64 (Val), Step);
    end Append_Int;
 
    procedure Append_Str
@@ -690,7 +699,7 @@ package body Models_IPC_Codec is
      (B            : Type_Bindings;
       Loaded       : Boolean;
       Name         : String;
-      Bytes        : Natural;
+      Bytes        : Models.Byte_Offset;
       Arch         : String;
       Layers       : Natural;
       Dim          : Natural;
@@ -710,7 +719,7 @@ package body Models_IPC_Codec is
       Append_Prod (Img, 13, Step);
       Append_Bool (Img, Loaded, Step);
       Append_Str (Img, Name, Step);
-      Append_Int (Img, Bytes, Step);
+      Append_Int64 (Img, Integer_64 (Bytes), Step);
       Append_Str (Img, Arch, Step);
       Append_Int (Img, Layers, Step);
       Append_Int (Img, Dim, Step);

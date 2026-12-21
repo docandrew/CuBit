@@ -12,11 +12,13 @@ pragma Ada_2022;
 with Interfaces;
 with CuBit.Handles;
 with Models.GPU_Shield;
+with Models.Inkling2_Core;
 with Models.Transformer_Core;
 
 package Models_GPU_Backend is
    package GS renames Models.GPU_Shield;
    package H  renames CuBit.Handles;
+   package I2 renames Models.Inkling2_Core;
    package TC renames Models.Transformer_Core;
 
    type Worker_Entry_Proc is access procedure (Arg : Interfaces.Unsigned_64)
@@ -54,6 +56,11 @@ package Models_GPU_Backend is
      (Model : TC.Compiled_Model;
       OK    : out Boolean);
 
+   --  Upload compiled Inkling 2 / Inkling 2 Loop MoE model weights to Vulkan GPU.
+   procedure Upload_Inkling2
+     (Model : I2.Compiled_Model;
+      OK    : out Boolean);
+
    procedure Unload_Model;
 
    --  Consult SPARK-proved Models.GPU_Shield and, for Local_Shielded domains,
@@ -84,10 +91,25 @@ package Models_GPU_Backend is
       Argmax_Token        : out Natural;
       OK                  : out Boolean);
 
+   --  Run one token forward pass on GPU for an uploaded Inkling 2 MoE model.
+   procedure Forward_Inkling2_Token
+     (Model          : I2.Compiled_Model;
+      Sess           : in out I2.Runtime_Session;
+      Token          : Natural;
+      Pos            : Natural;
+      Compute_Logits : Boolean;
+      Argmax_Token   : out Natural;
+      OK             : out Boolean);
+
    --  Read back computed logits into Sess.Logits (used by Score_Token_Choices).
    procedure Read_Logits
      (Model : TC.Compiled_Model;
       Sess  : in out TC.Runtime_Session;
+      OK    : out Boolean);
+
+   procedure Read_Inkling2_Logits
+     (Model : I2.Compiled_Model;
+      Sess  : in out I2.Runtime_Session;
       OK    : out Boolean);
 
    --  Complete GPU inference:

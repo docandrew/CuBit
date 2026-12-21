@@ -44,6 +44,10 @@ package Models.Transformer_Fast is
       Attn_Q_Bias : Models.GGUF.Tensor_Info;
       Attn_K_Bias : Models.GGUF.Tensor_Info;
       Attn_V_Bias : Models.GGUF.Tensor_Info;
+      Has_Q_Norm  : Boolean := False;
+      Has_K_Norm  : Boolean := False;
+      Attn_Q_Norm : Models.GGUF.Tensor_Info;
+      Attn_K_Norm : Models.GGUF.Tensor_Info;
       Attn_Output : Models.GGUF.Tensor_Info;
       FFN_Norm    : Models.GGUF.Tensor_Info;
       FFN_Gate    : Models.GGUF.Tensor_Info;
@@ -58,6 +62,7 @@ package Models.Transformer_Fast is
       Ready         : Boolean                 := False;
       Weights       : Byte_Array_Const_Access := null;
       Dim           : Natural                 := 0;
+      Q_Dim         : Natural                 := 0;
       N_Layers      : Natural                 := 0;
       N_Heads       : Natural                 := 0;
       N_KV_Heads    : Natural                 := 0;
@@ -161,9 +166,9 @@ private
       Tensor     : Models.GGUF.Tensor_Info;
       Tensor2    : Models.GGUF.Tensor_Info;
       Tensor3    : Models.GGUF.Tensor_Info;
-      Row_Step   : Natural                 := 0;
-      Row_Step2  : Natural                 := 0;
-      Row_Step3  : Natural                 := 0;
+      Row_Step   : QK.Row_Stride_Bytes     := 0;
+      Row_Step2  : QK.Row_Stride_Bytes     := 0;
+      Row_Step3  : QK.Row_Stride_Bytes     := 0;
       Cols       : Natural                 := 0;
       Rows       : Natural                 := 0;
       Rows2      : Natural                 := 0;

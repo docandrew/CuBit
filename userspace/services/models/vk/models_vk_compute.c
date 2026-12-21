@@ -37,13 +37,22 @@
 #include "rmsnorm_spv.h"
 #include "rmsnorm_sg_spv.h"
 #include "rope_kv_store_spv.h"
+#include "rope_kv_store_sg_spv.h"
 #include "gqa_attention_spv.h"
 #include "gqa_attention_sg_spv.h"
 #include "elem_ops_spv.h"
 #include "elem_ops_sg_spv.h"
+#include "inkling_ops_spv.h"
+#include "inkling_ops_sg_spv.h"
+#include "inkling_attn_spv.h"
+#include "inkling_attn_sg_spv.h"
+#include "matvec_moe_spv.h"
+#include "matvec_moe_sg_spv.h"
 #include "lds_scrub_spv.h"
 
-#define MVK_MAX_SLABS         256u
+#define MVK_MAX_SLABS         768u                  /* Up to 24 GiB across 32 MiB slabs */
+#define MVK_MAX_INK_LAYERS    64u
+#define MVK_MAX_INK_LOOPS     32u
 #define MVK_SLAB_BYTES        (32u * 1024u * 1024u) /* Respects Intel 32 MiB & Radeon 64 MiB BO caps */
 #define MVK_STAGING_BYTES     (8u * 1024u * 1024u)  /* 8 MiB coherent staging for fast batched uploads */
 #define MVK_MAX_STAGE_OPS     128u
@@ -88,6 +97,8 @@ struct mvk_layer_gpu {
    struct mvk_norm_ref attn_q_bias;
    struct mvk_norm_ref attn_k_bias;
    struct mvk_norm_ref attn_v_bias;
+   struct mvk_norm_ref attn_q_norm;
+   struct mvk_norm_ref attn_k_norm;
    struct mvk_mat      attn_output;
    struct mvk_norm_ref ffn_norm;
    struct mvk_mat      ffn_gate;
@@ -128,6 +139,10 @@ struct mvk_rope_pc {
    uint32_t kv_cache_k_u32;
    uint32_t kv_cache_v_u32;
    uint32_t packed_dims;
+   uint32_t q_norm_byte_off;
+   uint32_t k_norm_byte_off;
+   uint32_t eps_bits;
+   uint32_t norm_flags;
 };
 
 struct mvk_attn_pc {
@@ -146,6 +161,88 @@ struct mvk_elem_pc {
    uint32_t a_off;
    uint32_t b_off;
    uint32_t count;
+};
+
+struct mvk_ink_ops_pc {
+   uint32_t op;
+   uint32_t p[15];
+};
+
+struct mvk_ink_attn_pc {
+   uint32_t q_off;
+   uint32_t r_off;
+   uint32_t sinks_off;
+   uint32_t out_off;
+   uint32_t rel_bias_off;
+   uint32_t kv_layer_k_u32;
+   uint32_t kv_layer_v_u32;
+   uint32_t pos;
+   uint32_t t_start;
+   uint32_t extent;
+   uint32_t kv_dim;
+   uint32_t packed_cfg;
+   uint32_t inv_sqrt_bits;
+   uint32_t pad0;
+   uint32_t pad1;
+   uint32_t pad2;
+};
+
+struct mvk_moe_pc {
+   uint32_t exp_byte_stride;
+   uint32_t x_float_off;
+   uint32_t x_stride;
+   uint32_t y_float_off;
+   uint32_t top_ids_off;
+   uint32_t rows;
+   uint32_t cols;
+   uint32_t mode;
+   uint32_t pad0;
+   uint32_t pad1;
+};
+
+struct mvk_ink_ctrl_gpu {
+   struct mvk_mat down;
+   struct mvk_mat gain;
+   struct mvk_mat forget;
+};
+
+struct mvk_ink_loop_gpu {
+   struct mvk_norm_ref     msg_query;
+   struct mvk_ink_ctrl_gpu ctrl[4];
+};
+
+struct mvk_ink_layer_gpu {
+   uint32_t            is_swa;
+   uint32_t            has_attn_res;
+   struct mvk_norm_ref attn_norm;
+   struct mvk_norm_ref attn_q_inp_norm;
+   struct mvk_norm_ref attn_k_inp_norm;
+   struct mvk_norm_ref attn_v_inp_norm;
+   struct mvk_mat      attn_k_conv_proj;
+   struct mvk_mat      attn_v_conv_proj;
+   struct mvk_norm_ref attn_res_query;
+   struct mvk_mat      attn_q;
+   struct mvk_mat      attn_k;
+   struct mvk_mat      attn_v;
+   struct mvk_mat      attn_output;
+   struct mvk_mat      attn_gate;
+   struct mvk_norm_ref attn_q_clip;
+   struct mvk_mat      attn_sink_proj;
+   struct mvk_mat      attn_rel;
+   struct mvk_norm_ref attn_rel_bias;
+   struct mvk_norm_ref attn_rel_clip;
+   struct mvk_norm_ref attn_k_conv;
+   struct mvk_norm_ref attn_v_conv;
+   struct mvk_norm_ref attn_post_conv;
+   struct mvk_norm_ref ffn_res_query;
+   struct mvk_norm_ref ffn_norm;
+   struct mvk_mat      ffn_gate_inp;
+   struct mvk_norm_ref exp_probs_b;
+   struct mvk_norm_ref ffn_post_conv;
+   uint32_t            gu_mode;
+   uint32_t            gu_exp_stride;
+   uint32_t            dn_mode;
+   uint32_t            dn_exp_stride;
 };
 
 struct mvk_vk_fns {
@@ -206,6 +303,7 @@ static struct {
    int                                has_sg_arith;
    int                                has_sg_cluster32;
    uint32_t                           subgroup_size;
+   uint64_t                           max_storage_buffer_range;
    struct cubit_mesa_service         *svc;
    struct cubit_mesa_service_device   dev;
    VkPhysicalDeviceMemoryProperties   mem_props;
@@ -229,6 +327,9 @@ static struct {
    VkPipeline                         pipe_rope;
    VkPipeline                         pipe_attn;
    VkPipeline                         pipe_elem;
+   VkPipeline                         pipe_ink_ops;
+   VkPipeline                         pipe_ink_attn;
+   VkPipeline                         pipe_moe;
 
    VkDescriptorSetLayout              scrub_dsl;
    VkPipelineLayout                   scrub_layout;
@@ -254,6 +355,7 @@ static struct {
 
    /* Model hyperparameters & Activation/KV layout (in float / uint32 elements) */
    uint32_t                           dim;
+   uint32_t                           q_dim;
    uint32_t                           n_layers;
    uint32_t                           n_heads;
    uint32_t                           n_kv_heads;
@@ -285,6 +387,71 @@ static struct {
    struct mvk_norm_ref                output_norm;
    struct mvk_mat                     output_proj;
    struct mvk_layer_gpu               layers[MVK_MAX_LAYERS];
+
+   /* Inkling 2 / Inkling 2 Loop MoE state */
+   int                                is_inkling2;
+   uint32_t                           ink_n_phys;
+   uint32_t                           ink_n_slots;
+   uint32_t                           ink_expert_count;
+   uint32_t                           ink_expert_used;
+   uint32_t                           ink_expert_ffn;
+   uint32_t                           ink_w_scale_bits;
+   uint32_t                           ink_situ_beta_bits;
+   uint32_t                           ink_situ_lb_bits;
+   uint32_t                           ink_logit_cap_bits;
+   float                              ink_logit_cap;
+   uint32_t                           ink_swa_window;
+   uint32_t                           ink_l_cache;
+   uint32_t                           ink_block_size;
+   uint32_t                           ink_rel_length;
+   uint32_t                           ink_rel_extent;
+   uint32_t                           ink_qk_clip_bits;
+   uint32_t                           ink_rel_clip_bits;
+   uint32_t                           ink_log_scale_floor;
+   float                              ink_log_scale_alpha;
+   uint32_t                           ink_loop_start;
+   uint32_t                           ink_loop_end;
+   uint32_t                           ink_loop_count;
+   uint32_t                           ink_loop_gate_rank;
+   uint32_t                           ink_sconv_channels;
+   uint32_t                           ink_hist_base_u32;
+   struct mvk_norm_ref                ink_tok_embd_norm;
+   struct mvk_norm_ref                ink_out_res_query;
+   struct mvk_ink_layer_gpu           ink_layers[MVK_MAX_INK_LAYERS];
+   struct mvk_ink_loop_gpu            ink_loops[MVK_MAX_INK_LOOPS];
+   struct mvk_buf                     ink_gu_buf[MVK_MAX_INK_LAYERS];
+   struct mvk_buf                     ink_dn_buf[MVK_MAX_INK_LAYERS];
+   VkDescriptorSet                    ink_gu_ds[MVK_MAX_INK_LAYERS];
+   VkDescriptorSet                    ink_dn_ds[MVK_MAX_INK_LAYERS];
+
+   /* Inkling 2 activation offsets (in floats) */
+   uint32_t                           ink_off_cur;
+   uint32_t                           ink_off_inp_sa;
+   uint32_t                           ink_off_ffn_inp;
+   uint32_t                           ink_off_inp_qkv; /* 3 * dim contiguous */
+   uint32_t                           ink_off_msgs;    /* 4 * dim */
+   uint32_t                           ink_off_gate_in; /* 2 * dim */
+   uint32_t                           ink_off_ctrl_h;
+   uint32_t                           ink_off_ctrl_gain;
+   uint32_t                           ink_off_ctrl_forget;
+   uint32_t                           ink_off_q;
+   uint32_t                           ink_off_k;
+   uint32_t                           ink_off_v;
+   uint32_t                           ink_off_r;
+   uint32_t                           ink_off_sinks;
+   uint32_t                           ink_off_dyn_taps;
+   uint32_t                           ink_off_attn_out;
+   uint32_t                           ink_off_attn_gate;
+   uint32_t                           ink_off_attn_proj;
+   uint32_t                           ink_off_router_logits;
+   uint32_t                           ink_off_top_ids;
+   uint32_t                           ink_off_top_w;
+   uint32_t                           ink_off_exp_gu;
+   uint32_t                           ink_off_exp_act;
+   uint32_t                           ink_off_exp_out;
+   uint32_t                           ink_off_blocks_norm; /* 17 * dim */
+   uint32_t                           ink_off_bank_norm;   /* 17 * dim */
+   uint32_t                           ink_off_prelude;     /* dim */
 } g;
 
 static uint32_t float_to_u32(float v) {
@@ -600,7 +767,7 @@ static int uploader_copy(struct mvk_uploader *up,
 
 static int qtype_supported_for_matvec(uint32_t qt) {
    return qt == MVK_QT_Q8_0 || qt == MVK_QT_Q4_K || qt == MVK_QT_Q6_K ||
-          qt == MVK_QT_Q4_0 || qt == MVK_QT_F16  || qt == MVK_QT_F32;
+          qt == MVK_QT_Q4_0 || qt == MVK_QT_Q5_0 || qt == MVK_QT_F16  || qt == MVK_QT_F32;
 }
 
 static uint32_t qtype_row_stride(uint32_t qt, uint32_t cols) {
@@ -608,6 +775,7 @@ static uint32_t qtype_row_stride(uint32_t qt, uint32_t cols) {
    case MVK_QT_F32:  return cols * 4u;
    case MVK_QT_F16:  return cols * 2u;
    case MVK_QT_Q4_0: return (cols / 32u) * 18u;
+   case MVK_QT_Q5_0: return (cols / 32u) * 22u;
    case MVK_QT_Q8_0: return (cols / 32u) * 34u;
    case MVK_QT_Q4_K: return (cols / 256u) * 144u;
    case MVK_QT_Q6_K: return (cols / 256u) * 210u;
@@ -619,16 +787,15 @@ static uint32_t qtype_row_stride(uint32_t qt, uint32_t cols) {
 /* Initialization                                                             */
 /* ------------------------------------------------------------------------- */
 
-int32_t models_vk_init(uint64_t render_handle) {
+int32_t models_vk_init(cubit_endpoint render) {
    if (g.initialized)
       return g.quarantined ? MVK_ERR_DEVICE_LOST : MVK_OK;
 
    memset(&g, 0, sizeof(g));
-   cubit_endpoint ep = { .opaque = render_handle };
-   if (!cubit_endpoint_present(ep))
+   if (!cubit_endpoint_present(render))
       return MVK_ERR_UNAVAILABLE;
 
-   VkResult r = cubit_mesa_service_start(ep, &g.svc);
+   VkResult r = cubit_mesa_service_start(render, &g.svc);
    if (r != VK_SUCCESS || !g.svc) {
       if (g.svc)
          (void)cubit_mesa_service_close(g.svc);
@@ -703,6 +870,7 @@ int32_t models_vk_init(uint64_t render_handle) {
    strncpy(g.device_name, props.deviceName, sizeof(g.device_name) - 1);
    g.device_name[sizeof(g.device_name) - 1] = '\0';
    g.is_discrete = (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+   g.max_storage_buffer_range = (uint64_t)props.limits.maxStorageBufferRange;
 
    if (strstr(g.device_name, "Venus") != NULL || props.vendorID == 0x1AF4u)
       g.backend_kind = MVK_BACKEND_VENUS;
@@ -737,7 +905,8 @@ int32_t models_vk_init(uint64_t render_handle) {
 
    g.fn.GetPhysicalDeviceMemoryProperties(g.dev.physical, &g.mem_props);
 
-   /* Compute conservative GPU memory budget (70% of largest DEVICE_LOCAL heap, capped at 8 GiB). */
+   /* Compute GPU memory budget (85% of largest DEVICE_LOCAL heap on discrete GPUs,
+    * 70% on iGPUs, capped at 22 GiB to fit 24 GiB cards with headroom for Inkling 2 Mini). */
    uint64_t best_heap = 0;
    for (uint32_t i = 0; i < g.mem_props.memoryHeapCount; ++i) {
       if ((g.mem_props.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
@@ -747,9 +916,11 @@ int32_t models_vk_init(uint64_t render_handle) {
    }
    if (best_heap == 0 && g.mem_props.memoryHeapCount > 0)
       best_heap = g.mem_props.memoryHeapCount > 0 ? g.mem_props.memoryHeaps[0].size : 0ULL;
-   g.vram_budget_bytes = (best_heap / 10ULL) * 7ULL;
-   if (g.vram_budget_bytes > (8192ULL * 1024ULL * 1024ULL))
-      g.vram_budget_bytes = 8192ULL * 1024ULL * 1024ULL;
+   g.vram_budget_bytes = g.is_discrete
+      ? ((best_heap / 20ULL) * 17ULL)
+      : ((best_heap / 10ULL) * 7ULL);
+   if (g.vram_budget_bytes > (22528ULL * 1024ULL * 1024ULL))
+      g.vram_budget_bytes = 22528ULL * 1024ULL * 1024ULL;
    if (g.vram_budget_bytes < (64ULL * 1024ULL * 1024ULL))
       g.vram_budget_bytes = 64ULL * 1024ULL * 1024ULL;
 
@@ -808,7 +979,7 @@ int32_t models_vk_init(uint64_t render_handle) {
       const VkPushConstantRange pcr = {
          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
          .offset = 0,
-         .size = 32u,
+         .size = sizeof(struct mvk_ink_ops_pc),
       };
       const VkPipelineLayoutCreateInfo plci = {
          .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
@@ -859,7 +1030,7 @@ int32_t models_vk_init(uint64_t render_handle) {
        create_compute_pipe(matmat_q6_k_spv,   sizeof(matmat_q6_k_spv),   g.mv_layout,    &g.pipe_mm_q6_k) != MVK_OK ||
        create_compute_pipe(matmat_misc_spv,   sizeof(matmat_misc_spv),   g.mv_layout,    &g.pipe_mm_misc) != MVK_OK ||
        !BUILD_OPT_PIPE(g.has_sg_arith, rmsnorm_sg_spv, rmsnorm_spv, g.act_layout, &g.pipe_rmsnorm) ||
-       create_compute_pipe(rope_kv_store_spv, sizeof(rope_kv_store_spv), g.act_layout,   &g.pipe_rope)    != MVK_OK ||
+       !BUILD_OPT_PIPE(g.has_sg_arith, rope_kv_store_sg_spv, rope_kv_store_spv, g.act_layout, &g.pipe_rope) ||
        !BUILD_OPT_PIPE(g.has_sg_arith, gqa_attention_sg_spv, gqa_attention_spv, g.act_layout, &g.pipe_attn) ||
        !BUILD_OPT_PIPE(g.has_sg_arith, elem_ops_sg_spv, elem_ops_spv, g.act_layout, &g.pipe_elem) ||
        create_compute_pipe(lds_scrub_spv,     sizeof(lds_scrub_spv),     g.scrub_layout, &g.pipe_scrub)   != MVK_OK) {
@@ -1036,7 +1207,7 @@ static int plan_norm(uint32_t *norm_cursor,
    memset(out_ref, 0, sizeof(*out_ref));
    if (!td->data || td->bytes == 0)
       return required ? MVK_ERR_BAD_ARG : MVK_OK;
-   if (td->qtype != MVK_QT_F32 && (!required || td->qtype != MVK_QT_F16))
+   if (td->qtype != MVK_QT_F32 && td->qtype != MVK_QT_F16)
       return MVK_ERR_UNSUPPORTED_QT;
 
    uint32_t off = MVK_ALIGN_256(*norm_cursor);
@@ -1063,6 +1234,14 @@ void models_vk_unload_model(void) {
       g.slab_ds[i] = VK_NULL_HANDLE;
    }
    g.num_slabs = 0;
+   for (uint32_t i = 0; i < MVK_MAX_INK_LAYERS; ++i) {
+      destroy_buf(&g.ink_gu_buf[i]);
+      destroy_buf(&g.ink_dn_buf[i]);
+      g.ink_gu_ds[i] = VK_NULL_HANDLE;
+      g.ink_dn_ds[i] = VK_NULL_HANDLE;
+   }
+   g.ink_n_phys = 0;
+   g.is_inkling2 = 0;
    destroy_buf(&g.norm_buf);
    destroy_buf(&g.act_buf);
    destroy_buf(&g.kv_buf);
@@ -1096,6 +1275,8 @@ int32_t models_vk_upload_model(const struct mvk_model_desc *desc) {
       if ((rc = plan_norm(&norm_cursor, &ld->attn_q_bias, 0, &lg->attn_q_bias)) != MVK_OK) return rc;
       if ((rc = plan_norm(&norm_cursor, &ld->attn_k_bias, 0, &lg->attn_k_bias)) != MVK_OK) return rc;
       if ((rc = plan_norm(&norm_cursor, &ld->attn_v_bias, 0, &lg->attn_v_bias)) != MVK_OK) return rc;
+      if ((rc = plan_norm(&norm_cursor, &ld->attn_q_norm, 0, &lg->attn_q_norm)) != MVK_OK) return rc;
+      if ((rc = plan_norm(&norm_cursor, &ld->attn_k_norm, 0, &lg->attn_k_norm)) != MVK_OK) return rc;
       if ((rc = plan_norm(&norm_cursor, &ld->ffn_norm,    1, &lg->ffn_norm))    != MVK_OK) return rc;
 
       if ((rc = plan_matrix(&sp, &ld->attn_q,      &lg->attn_q))      != MVK_OK) return rc;
@@ -1111,10 +1292,15 @@ int32_t models_vk_upload_model(const struct mvk_model_desc *desc) {
    if ((rc = plan_norm(&norm_cursor, &desc->output_norm, 1, &g.output_norm)) != MVK_OK) return rc;
    if ((rc = plan_matrix(&sp, &desc->output_proj, &g.output_proj)) != MVK_OK) return rc;
 
+   uint32_t q_dim  = desc->q_dim ? desc->q_dim : (desc->n_heads * desc->head_size);
+   uint32_t xb_dim = (q_dim > desc->dim) ? q_dim : desc->dim;
+
    /* Choose adaptive max_batch (up to 64) keeping act_buf <= 24 MiB (safe for 32 MiB BO cap). */
    uint32_t max_batch = 64u;
    while (max_batch > 1u) {
-      uint64_t per_tok = (uint64_t)desc->dim * 4ULL
+      uint64_t per_tok = (uint64_t)desc->dim * 2ULL
+                       + (uint64_t)xb_dim
+                       + (uint64_t)q_dim
                        + (uint64_t)desc->kv_dim * 2ULL
                        + (uint64_t)desc->hidden_dim * 2ULL;
       uint64_t est = (per_tok * (uint64_t)max_batch
@@ -1129,9 +1315,9 @@ int32_t models_vk_upload_model(const struct mvk_model_desc *desc) {
    /* Layout activation buffer: mutable batched vectors first, static RoPE tables at tail! */
    uint32_t fcur = 0;
    g.off_x      = fcur; fcur += MVK_ALIGN_256(desc->dim * max_batch);
-   g.off_xb     = fcur; fcur += MVK_ALIGN_256(desc->dim * max_batch);
+   g.off_xb     = fcur; fcur += MVK_ALIGN_256(xb_dim * max_batch);
    g.off_xb2    = fcur; fcur += MVK_ALIGN_256(desc->dim * max_batch);
-   g.off_q      = fcur; fcur += MVK_ALIGN_256(desc->dim * max_batch);
+   g.off_q      = fcur; fcur += MVK_ALIGN_256(q_dim * max_batch);
    g.off_k      = fcur; fcur += MVK_ALIGN_256(desc->kv_dim * max_batch);
    g.off_v      = fcur; fcur += MVK_ALIGN_256(desc->kv_dim * max_batch);
    g.off_hb     = fcur; fcur += MVK_ALIGN_256(desc->hidden_dim * max_batch);
@@ -1188,6 +1374,10 @@ int32_t models_vk_upload_model(const struct mvk_model_desc *desc) {
              (rc = uploader_copy(&up, g.norm_buf.buf, lg->attn_k_bias.byte_off, ld->attn_k_bias.data, ld->attn_k_bias.bytes)) != MVK_OK) goto oom;
          if (lg->attn_v_bias.present &&
              (rc = uploader_copy(&up, g.norm_buf.buf, lg->attn_v_bias.byte_off, ld->attn_v_bias.data, ld->attn_v_bias.bytes)) != MVK_OK) goto oom;
+         if (lg->attn_q_norm.present &&
+             (rc = uploader_copy(&up, g.norm_buf.buf, lg->attn_q_norm.byte_off, ld->attn_q_norm.data, ld->attn_q_norm.bytes)) != MVK_OK) goto oom;
+         if (lg->attn_k_norm.present &&
+             (rc = uploader_copy(&up, g.norm_buf.buf, lg->attn_k_norm.byte_off, ld->attn_k_norm.data, ld->attn_k_norm.bytes)) != MVK_OK) goto oom;
          if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->ffn_norm.byte_off, ld->ffn_norm.data, ld->ffn_norm.bytes)) != MVK_OK) goto oom;
 
          if ((rc = upload_matrix(&up, &ld->attn_q,      &lg->attn_q))      != MVK_OK) goto oom;
@@ -1311,6 +1501,7 @@ int32_t models_vk_upload_model(const struct mvk_model_desc *desc) {
    }
 
    g.dim           = desc->dim;
+   g.q_dim         = q_dim;
    g.n_layers      = desc->n_layers;
    g.n_heads       = desc->n_heads;
    g.n_kv_heads    = desc->n_kv_heads;
@@ -1349,6 +1540,7 @@ static void record_matvec(const struct mvk_mat *mat,
    case MVK_QT_F32:  pipe = g.pipe_misc; mode = 0u; break;
    case MVK_QT_F16:  pipe = g.pipe_misc; mode = 1u; break;
    case MVK_QT_Q4_0: pipe = g.pipe_misc; mode = 2u; break;
+   case MVK_QT_Q5_0: pipe = g.pipe_misc; mode = 3u; break;
    default: return;
    }
 
@@ -1390,6 +1582,7 @@ static void record_matmat(const struct mvk_mat *mat,
    case MVK_QT_F32:  pipe = g.pipe_mm_misc; mode = 0u; break;
    case MVK_QT_F16:  pipe = g.pipe_mm_misc; mode = 1u; break;
    case MVK_QT_Q4_0: pipe = g.pipe_mm_misc; mode = 2u; break;
+   case MVK_QT_Q5_0: pipe = g.pipe_mm_misc; mode = 3u; break;
    default: return;
    }
 
@@ -1496,14 +1689,19 @@ static void record_token_layers(uint64_t staging_src_off,
       g.fn.CmdBindDescriptorSets(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE,
                                  g.act_layout, 0, 1, &g.act_ds, 0, NULL);
       const struct mvk_rope_pc rope_pc = {
-         .q_off          = g.off_q,
-         .k_off          = g.off_k,
-         .v_off          = g.off_v,
-         .rope_cos_off   = g.off_rope_cos + rope_pos_off,
-         .rope_sin_off   = g.off_rope_sin + rope_pos_off,
-         .kv_cache_k_u32 = layer_k_base + pos * kv_token_u32,
-         .kv_cache_v_u32 = layer_v_base + pos * kv_token_u32,
-         .packed_dims    = packed_dims,
+         .q_off           = g.off_q,
+         .k_off           = g.off_k,
+         .v_off           = g.off_v,
+         .rope_cos_off    = g.off_rope_cos + rope_pos_off,
+         .rope_sin_off    = g.off_rope_sin + rope_pos_off,
+         .kv_cache_k_u32  = layer_k_base + pos * kv_token_u32,
+         .kv_cache_v_u32  = layer_v_base + pos * kv_token_u32,
+         .packed_dims     = packed_dims,
+         .q_norm_byte_off = lg->attn_q_norm.present ? lg->attn_q_norm.byte_off : 0xFFFFFFFFu,
+         .k_norm_byte_off = lg->attn_k_norm.present ? lg->attn_k_norm.byte_off : 0xFFFFFFFFu,
+         .eps_bits        = g.eps_bits,
+         .norm_flags      = (lg->attn_q_norm.is_f16 ? 1u : 0u)
+                          | (lg->attn_k_norm.is_f16 ? 2u : 0u),
       };
       g.fn.CmdPushConstants(g.cmd_buf, g.act_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                             0, sizeof(rope_pc), &rope_pc);
@@ -1604,14 +1802,19 @@ static void record_batch_layers(uint64_t staging_src_off,
       g.fn.CmdBindDescriptorSets(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE,
                                  g.act_layout, 0, 1, &g.act_ds, 0, NULL);
       const struct mvk_rope_pc rope_pc = {
-         .q_off          = g.off_q,
-         .k_off          = g.off_k,
-         .v_off          = g.off_v,
-         .rope_cos_off   = g.off_rope_cos + rope_pos_off,
-         .rope_sin_off   = g.off_rope_sin + rope_pos_off,
-         .kv_cache_k_u32 = layer_k_base + start_pos * kv_token_u32,
-         .kv_cache_v_u32 = layer_v_base + start_pos * kv_token_u32,
-         .packed_dims    = packed_dims,
+         .q_off           = g.off_q,
+         .k_off           = g.off_k,
+         .v_off           = g.off_v,
+         .rope_cos_off    = g.off_rope_cos + rope_pos_off,
+         .rope_sin_off    = g.off_rope_sin + rope_pos_off,
+         .kv_cache_k_u32  = layer_k_base + start_pos * kv_token_u32,
+         .kv_cache_v_u32  = layer_v_base + start_pos * kv_token_u32,
+         .packed_dims     = packed_dims,
+         .q_norm_byte_off = lg->attn_q_norm.present ? lg->attn_q_norm.byte_off : 0xFFFFFFFFu,
+         .k_norm_byte_off = lg->attn_k_norm.present ? lg->attn_k_norm.byte_off : 0xFFFFFFFFu,
+         .eps_bits        = g.eps_bits,
+         .norm_flags      = (lg->attn_q_norm.is_f16 ? 1u : 0u)
+                          | (lg->attn_k_norm.is_f16 ? 2u : 0u),
       };
       g.fn.CmdPushConstants(g.cmd_buf, g.act_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                             0, sizeof(rope_pc), &rope_pc);
@@ -1780,6 +1983,927 @@ int32_t models_vk_forward_tokens(const float *x_embeds,
    return MVK_OK;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Inkling 2 / Inkling 2 Loop (Sparse MoE + ShortConv + RelAttn + Loop) GPU  */
+/* ------------------------------------------------------------------------- */
+
+static float approx_logf(float x) {
+   /* Freestanding IEEE-754 ln(x) for x >= 1.0 (zero libm dependency). */
+   if (x <= 1.0f) return 0.0f;
+   uint32_t bits = float_to_u32(x);
+   int exp2 = (int)((bits >> 23) & 0xFFu) - 127;
+   uint32_t m_bits = (bits & 0x007FFFFFu) | 0x3F800000u;
+   float m = 1.0f;
+   memcpy(&m, &m_bits, sizeof(m));
+   if (m > 1.41421356f) {
+      m *= 0.5f;
+      exp2 += 1;
+   }
+   float y = (m - 1.0f) / (m + 1.0f);
+   float y2 = y * y;
+   float ln_m = 2.0f * y * (1.0f + y2 * (0.33333333f + y2 * (0.2f + y2 * 0.14285714f)));
+   return (float)exp2 * 0.69314718f + ln_m;
+}
+
+static int moe_mode_of_qtype(uint32_t qtype, uint32_t *out_mode) {
+   switch (qtype) {
+   case MVK_QT_Q4_K: *out_mode = 0u; return MVK_OK;
+   case MVK_QT_Q8_0: *out_mode = 1u; return MVK_OK;
+   case MVK_QT_Q5_0: *out_mode = 2u; return MVK_OK;
+   default:          return MVK_ERR_UNSUPPORTED_QT;
+   }
+}
+
+static void record_ink_op(uint32_t op, uint32_t wg_x,
+                          uint32_t p0, uint32_t p1, uint32_t p2, uint32_t p3,
+                          uint32_t p4, uint32_t p5, uint32_t p6, uint32_t p7) {
+   g.fn.CmdBindPipeline(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipe_ink_ops);
+   g.fn.CmdBindDescriptorSets(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE,
+                              g.act_layout, 0, 1, &g.act_ds, 0, NULL);
+   struct mvk_ink_ops_pc pc;
+   memset(&pc, 0, sizeof(pc));
+   pc.op   = op;
+   pc.p[0] = p0; pc.p[1] = p1; pc.p[2] = p2; pc.p[3] = p3;
+   pc.p[4] = p4; pc.p[5] = p5; pc.p[6] = p6; pc.p[7] = p7;
+   g.fn.CmdPushConstants(g.cmd_buf, g.act_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                         0, sizeof(pc), &pc);
+   g.fn.CmdDispatch(g.cmd_buf, wg_x, 1, 1);
+}
+
+static void record_moe_matvec(VkDescriptorSet exp_ds,
+                              uint32_t exp_byte_stride,
+                              uint32_t x_off,
+                              uint32_t x_stride,
+                              uint32_t y_off,
+                              uint32_t rows,
+                              uint32_t cols,
+                              uint32_t mode) {
+   g.fn.CmdBindPipeline(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipe_moe);
+   g.fn.CmdBindDescriptorSets(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE,
+                              g.mv_layout, 0, 1, &exp_ds, 0, NULL);
+   const struct mvk_moe_pc pc = {
+      .exp_byte_stride = exp_byte_stride,
+      .x_float_off     = x_off,
+      .x_stride        = x_stride,
+      .y_float_off     = y_off,
+      .top_ids_off     = g.ink_off_top_ids,
+      .rows            = rows,
+      .cols            = cols,
+      .mode            = mode,
+      .pad0            = 0u,
+      .pad1            = 0u,
+   };
+   g.fn.CmdPushConstants(g.cmd_buf, g.mv_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                         0, sizeof(pc), &pc);
+   g.fn.CmdDispatch(g.cmd_buf, (rows + 3u) / 4u, g.ink_expert_used, 1);
+}
+
+static void record_ink_loop_ctrl_qkv(const struct mvk_ink_loop_gpu *lp,
+                                     uint32_t inp_qkv_off,
+                                     uint32_t msgs_off) {
+   uint32_t eps_1e6 = float_to_u32(1.0e-6f);
+   uint32_t rank = g.ink_loop_gate_rank > 0 ? g.ink_loop_gate_rank : 64u;
+   for (uint32_t c = 0; c < 3u; ++c) {
+      uint32_t v_off = inp_qkv_off + c * g.dim;
+      uint32_t m_off = msgs_off + c * g.dim;
+      uint32_t gi    = g.ink_off_gate_in + c * 2u * g.dim;
+      record_ink_op(0u, 1u, v_off, gi, g.dim, eps_1e6, 0, 0, 0, 0);
+      record_ink_op(0u, 1u, m_off, gi + g.dim, g.dim, eps_1e6, 0, 0, 0, 0);
+   }
+   barrier_compute_to_compute();
+
+   for (uint32_t c = 0; c < 3u; ++c) {
+      record_matvec(&lp->ctrl[c].down,
+                    g.ink_off_gate_in + c * 2u * g.dim,
+                    g.ink_off_ctrl_h + c * rank, NULL);
+   }
+   barrier_compute_to_compute();
+
+   for (uint32_t c = 0; c < 3u; ++c) {
+      record_matvec(&lp->ctrl[c].gain,   g.ink_off_ctrl_h + c * rank, g.ink_off_ctrl_gain + c * g.dim,   NULL);
+      record_matvec(&lp->ctrl[c].forget, g.ink_off_ctrl_h + c * rank, g.ink_off_ctrl_forget + c * g.dim, NULL);
+   }
+   barrier_compute_to_compute();
+
+   for (uint32_t c = 0; c < 3u; ++c) {
+      record_ink_op(2u, (g.dim + 127u) / 128u,
+                    inp_qkv_off + c * g.dim,
+                    msgs_off + c * g.dim,
+                    g.ink_off_ctrl_gain + c * g.dim,
+                    g.ink_off_ctrl_forget + c * g.dim, g.dim,
+                    0, 0, 0);
+   }
+   barrier_compute_to_compute();
+}
+
+static void record_ink_loop_ctrl(const struct mvk_ink_loop_gpu *lp,
+                                 uint32_t ctrl_idx,
+                                 uint32_t vec_off,
+                                 uint32_t msg_off) {
+   uint32_t eps_1e6 = float_to_u32(1.0e-6f);
+   record_ink_op(0u, 1u, vec_off, g.ink_off_gate_in, g.dim, eps_1e6, 0, 0, 0, 0);
+   record_ink_op(0u, 1u, msg_off, g.ink_off_gate_in + g.dim, g.dim, eps_1e6, 0, 0, 0, 0);
+   barrier_compute_to_compute();
+
+   record_matvec(&lp->ctrl[ctrl_idx].down, g.ink_off_gate_in, g.ink_off_ctrl_h, NULL);
+   barrier_compute_to_compute();
+
+   record_matvec(&lp->ctrl[ctrl_idx].gain,   g.ink_off_ctrl_h, g.ink_off_ctrl_gain,   NULL);
+   record_matvec(&lp->ctrl[ctrl_idx].forget, g.ink_off_ctrl_h, g.ink_off_ctrl_forget, NULL);
+   barrier_compute_to_compute();
+
+   record_ink_op(2u, (g.dim + 127u) / 128u,
+                 vec_off, msg_off, g.ink_off_ctrl_gain, g.ink_off_ctrl_forget, g.dim,
+                 0, 0, 0);
+   barrier_compute_to_compute();
+}
+
+static void record_ink_layer(uint32_t il,
+                             uint32_t ip,
+                             uint32_t pos,
+                             uint32_t tau_bits,
+                             uint32_t *n_blocks_io,
+                             int has_loop,
+                             uint32_t loop_idx,
+                             uint32_t bank_sz) {
+   const struct mvk_ink_layer_gpu *lg = &g.ink_layers[ip];
+   const uint32_t dim    = g.dim;
+   const uint32_t q_dim  = g.q_dim;
+   const uint32_t kv_dim = g.kv_dim;
+   const uint32_t eps_1e6 = float_to_u32(1.0e-6f);
+   const uint32_t one_bits = float_to_u32(1.0f);
+   const uint32_t inp_q  = g.ink_off_inp_qkv;
+   const uint32_t inp_k  = g.ink_off_inp_qkv + dim;
+   const uint32_t inp_v  = g.ink_off_inp_qkv + 2u * dim;
+   const uint32_t hist_slot_base = g.ink_hist_base_u32 + il * 3u * g.ink_sconv_channels;
+   uint32_t n_blocks = *n_blocks_io;
+
+   /* If looped pass > 0, compute 4 cross-pass messages from previous pass bank */
+   if (has_loop) {
+      const struct mvk_ink_loop_gpu *lp = &g.ink_loops[loop_idx];
+      record_ink_op(1u, 4u, g.ink_off_bank_norm, bank_sz,
+                    lp->msg_query.byte_off >> 2, dim, g.ink_off_msgs, 0, 0, 0);
+      barrier_compute_to_compute();
+   }
+
+   /* Save inp_sa = cur */
+   record_ink_op(11u, (dim + 127u) / 128u, g.ink_off_cur, g.ink_off_inp_sa, dim, 0, 0, 0, 0, 0);
+
+   /* 1. Attention inputs via Block Attention Residuals */
+   if (lg->has_attn_res) {
+      record_ink_op(0u, 1u, g.ink_off_cur, g.ink_off_blocks_norm + n_blocks * dim,
+                    dim, eps_1e6, 0, 0, 0, 0);
+      barrier_compute_to_compute();
+      if (lg->is_swa) {
+         record_ink_op(1u, 1u, g.ink_off_blocks_norm, n_blocks + 1u,
+                       lg->attn_res_query.byte_off >> 2, dim, inp_q, 0, 0, 0);
+         barrier_compute_to_compute();
+         if (has_loop) {
+            record_ink_op(11u, (dim + 127u) / 128u, inp_q, inp_k, dim, 0, 0, 0, 0, 0);
+            record_ink_op(11u, (dim + 127u) / 128u, inp_q, inp_v, dim, 0, 0, 0, 0, 0);
+            barrier_compute_to_compute();
+         }
+      } else {
+         record_ink_op(1u, 3u, g.ink_off_blocks_norm, n_blocks + 1u,
+                       lg->attn_res_query.byte_off >> 2, dim, inp_q, 0, 0, 0);
+         barrier_compute_to_compute();
+      }
+   } else {
+      record_ink_op(11u, (dim + 127u) / 128u, g.ink_off_cur, inp_q, dim, 0, 0, 0, 0, 0);
+      if (!lg->is_swa || has_loop) {
+         record_ink_op(11u, (dim + 127u) / 128u, g.ink_off_cur, inp_k, dim, 0, 0, 0, 0, 0);
+         record_ink_op(11u, (dim + 127u) / 128u, g.ink_off_cur, inp_v, dim, 0, 0, 0, 0, 0);
+      }
+      barrier_compute_to_compute();
+   }
+
+   /* 2. Loop controllers on Q, K, V inputs (pass > 0, all 3 in parallel!) */
+   if (has_loop) {
+      record_ink_loop_ctrl_qkv(&g.ink_loops[loop_idx], g.ink_off_inp_qkv, g.ink_off_msgs);
+   }
+
+   /* 3. Attention input RMSNorms */
+   uint32_t k_in = inp_k;
+   uint32_t v_in = inp_v;
+   if (lg->is_swa && has_loop) {
+      record_rmsnorm(inp_q, inp_q, &lg->attn_norm, 1u);
+      record_rmsnorm(inp_k, inp_k, &lg->attn_norm, 1u);
+      record_rmsnorm(inp_v, inp_v, &lg->attn_norm, 1u);
+   } else if (lg->is_swa) {
+      record_rmsnorm(inp_q, inp_q, &lg->attn_norm, 1u);
+      k_in = inp_q;
+      v_in = inp_q;
+   } else {
+      record_rmsnorm(inp_q, inp_q, &lg->attn_q_inp_norm, 1u);
+      record_rmsnorm(inp_k, inp_k, &lg->attn_k_inp_norm, 1u);
+      record_rmsnorm(inp_v, inp_v, &lg->attn_v_inp_norm, 1u);
+   }
+   barrier_compute_to_compute();
+
+   /* 4. Q, K, V, R, Sinks, Attn_Gate projections */
+   record_matvec(&lg->attn_q,         inp_q, g.ink_off_q,         NULL);
+   record_matvec(&lg->attn_rel,       inp_q, g.ink_off_r,         NULL);
+   record_matvec(&lg->attn_sink_proj, inp_q, g.ink_off_sinks,     NULL);
+   record_matvec(&lg->attn_gate,      inp_q, g.ink_off_attn_gate, NULL);
+   record_matvec(&lg->attn_k,         k_in,  g.ink_off_k,         NULL);
+   record_matvec(&lg->attn_v,         v_in,  g.ink_off_v,         NULL);
+   if (!lg->is_swa) {
+      record_matvec(&lg->attn_k_conv_proj, k_in, g.ink_off_dyn_taps, NULL);
+   }
+   barrier_compute_to_compute();
+
+   /* 5. ShortConv on K (with optional dynamic taps), then V */
+   record_ink_op(3u, (kv_dim + 127u) / 128u,
+                 g.ink_off_k, kv_dim, hist_slot_base, 0u, g.ink_sconv_channels,
+                 lg->attn_k_conv.byte_off >> 2,
+                 lg->is_swa ? 0xFFFFFFFFu : g.ink_off_dyn_taps,
+                 g.head_size);
+   if (!lg->is_swa) {
+      barrier_compute_to_compute();
+      record_matvec(&lg->attn_v_conv_proj, v_in, g.ink_off_dyn_taps, NULL);
+      barrier_compute_to_compute();
+   }
+   record_ink_op(3u, (kv_dim + 127u) / 128u,
+                 g.ink_off_v, kv_dim, hist_slot_base, kv_dim, g.ink_sconv_channels,
+                 lg->attn_v_conv.byte_off >> 2,
+                 lg->is_swa ? 0xFFFFFFFFu : g.ink_off_dyn_taps,
+                 g.head_size);
+   barrier_compute_to_compute();
+
+   /* 6. Per-head Clip (Q, K, R) + full-attn tau scaling, V RMSNorm + FP16 KV store */
+   uint32_t qr_mul = lg->is_swa ? one_bits : tau_bits;
+   record_ink_op(4u, g.n_heads,
+                 g.ink_off_q, g.head_size, lg->attn_q_clip.byte_off >> 2,
+                 g.ink_qk_clip_bits, qr_mul, 0, 0, 0);
+   record_ink_op(4u, g.n_kv_heads,
+                 g.ink_off_k, g.head_size, 0xFFFFFFFFu,
+                 g.ink_qk_clip_bits, one_bits, 0, 0, 0);
+   record_ink_op(4u, g.n_heads,
+                 g.ink_off_r, g.ink_rel_length, lg->attn_rel_clip.byte_off >> 2,
+                 g.ink_rel_clip_bits, qr_mul, 0, 0, 0);
+   barrier_compute_to_compute();
+
+   uint32_t kv_tok_u32   = kv_dim >> 1;
+   uint32_t kv_layer_u32 = g.max_ctx * kv_tok_u32;
+   uint32_t slot_k_base  = il * kv_layer_u32;
+   uint32_t slot_v_base  = g.kv_v_base_u32 + slot_k_base;
+
+   record_ink_op(5u, g.n_kv_heads,
+                 g.ink_off_k, g.ink_off_v,
+                 slot_k_base + pos * kv_tok_u32,
+                 slot_v_base + pos * kv_tok_u32,
+                 g.head_size, g.eps_bits, 0, 0);
+   barrier_compute_to_compute();
+
+   /* 7. Relative-Bias + Sink + SWA Attention */
+   {
+      uint32_t t_start = (lg->is_swa && pos >= g.ink_swa_window)
+                         ? (pos - g.ink_swa_window + 1u) : 0u;
+      uint32_t extent  = lg->is_swa ? g.ink_swa_window : g.ink_rel_extent;
+      g.fn.CmdBindPipeline(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipe_ink_attn);
+      g.fn.CmdBindDescriptorSets(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                 g.act_layout, 0, 1, &g.act_ds, 0, NULL);
+      const struct mvk_ink_attn_pc apc = {
+         .q_off          = g.ink_off_q,
+         .r_off          = g.ink_off_r,
+         .sinks_off      = g.ink_off_sinks,
+         .out_off        = g.ink_off_attn_out,
+         .rel_bias_off   = lg->attn_rel_bias.byte_off >> 2,
+         .kv_layer_k_u32 = slot_k_base,
+         .kv_layer_v_u32 = slot_v_base,
+         .pos            = pos,
+         .t_start        = t_start,
+         .extent         = extent,
+         .kv_dim         = kv_dim,
+         .packed_cfg     = (g.head_size & 0xFFu)
+                         | ((g.kv_mul & 0xFFu) << 8)
+                         | ((g.ink_rel_length & 0xFFu) << 16),
+         .inv_sqrt_bits  = g.inv_sqrt_bits,
+         .pad0 = 0u, .pad1 = 0u, .pad2 = 0u,
+      };
+      g.fn.CmdPushConstants(g.cmd_buf, g.act_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                            0, sizeof(apc), &apc);
+      g.fn.CmdDispatch(g.cmd_buf, g.n_heads, 1, 1);
+      barrier_compute_to_compute();
+   }
+
+   /* 8. Output gate, O projection, post-attention ShortConv */
+   record_ink_op(6u, (q_dim + 127u) / 128u,
+                 g.ink_off_attn_out, g.ink_off_attn_gate, q_dim, 0, 0, 0, 0, 0);
+   barrier_compute_to_compute();
+
+   record_matvec(&lg->attn_output, g.ink_off_attn_out, g.ink_off_attn_proj, NULL);
+   barrier_compute_to_compute();
+
+   record_ink_op(3u, (dim + 127u) / 128u,
+                 g.ink_off_attn_proj, dim, hist_slot_base, 2u * kv_dim, g.ink_sconv_channels,
+                 lg->attn_post_conv.byte_off >> 2, 0xFFFFFFFFu, 1u);
+   barrier_compute_to_compute();
+
+   /* 9. Block residual push vs intra-block add */
+   if ((ip % g.ink_block_size) == 0u) {
+      record_ink_op(0u, 1u, g.ink_off_inp_sa, g.ink_off_blocks_norm + n_blocks * dim,
+                    dim, eps_1e6, 0, 0, 0, 0);
+      record_ink_op(11u, (dim + 127u) / 128u, g.ink_off_attn_proj, g.ink_off_cur, dim,
+                    0, 0, 0, 0, 0);
+      n_blocks++;
+      *n_blocks_io = n_blocks;
+   } else {
+      record_ink_op(12u, (dim + 127u) / 128u, g.ink_off_inp_sa, g.ink_off_attn_proj, g.ink_off_cur,
+                    dim, 0, 0, 0, 0);
+   }
+   barrier_compute_to_compute();
+
+   /* 10. Sparse MoE FFN */
+   record_ink_op(11u, (dim + 127u) / 128u, g.ink_off_cur, g.ink_off_ffn_inp, dim, 0, 0, 0, 0, 0);
+   record_ink_op(0u, 1u, g.ink_off_cur, g.ink_off_blocks_norm + n_blocks * dim,
+                 dim, eps_1e6, 0, 0, 0, 0);
+   barrier_compute_to_compute();
+
+   record_ink_op(1u, 1u, g.ink_off_blocks_norm, n_blocks + 1u,
+                 lg->ffn_res_query.byte_off >> 2, dim, inp_q, 0, 0, 0);
+   barrier_compute_to_compute();
+
+   if (has_loop) {
+      record_ink_loop_ctrl(&g.ink_loops[loop_idx], 3u, inp_q, g.ink_off_msgs + 3u * dim);
+   }
+
+   record_rmsnorm(inp_q, inp_q, &lg->ffn_norm, 1u);
+   barrier_compute_to_compute();
+
+   /* Router -> Top-K expert IDs & normalized scaled weights */
+   record_matvec(&lg->ffn_gate_inp, inp_q, g.ink_off_router_logits, NULL);
+   barrier_compute_to_compute();
+
+   record_ink_op(7u, 1u,
+                 g.ink_off_router_logits,
+                 lg->exp_probs_b.present ? (lg->exp_probs_b.byte_off >> 2) : 0xFFFFFFFFu,
+                 g.ink_expert_count, g.ink_expert_used,
+                 g.ink_off_top_ids, g.ink_off_top_w, g.ink_w_scale_bits, 0u);
+   barrier_compute_to_compute();
+
+   /* Batched 8-expert Gate+Up -> SiTU -> Down -> Weighted Sum (ZERO CPU sync!) */
+   record_moe_matvec(g.ink_gu_ds[ip], lg->gu_exp_stride,
+                     inp_q, 0u, g.ink_off_exp_gu,
+                     2u * g.ink_expert_ffn, dim, lg->gu_mode);
+   barrier_compute_to_compute();
+
+   record_ink_op(8u, (g.ink_expert_used * g.ink_expert_ffn + 127u) / 128u,
+                 g.ink_off_exp_gu, g.ink_off_exp_act,
+                 g.ink_expert_used, g.ink_expert_ffn,
+                 g.ink_situ_beta_bits, g.ink_situ_lb_bits, 0u, 0u);
+   barrier_compute_to_compute();
+
+   record_moe_matvec(g.ink_dn_ds[ip], lg->dn_exp_stride,
+                     g.ink_off_exp_act, g.ink_expert_ffn, g.ink_off_exp_out,
+                     dim, g.ink_expert_ffn, lg->dn_mode);
+   barrier_compute_to_compute();
+
+   record_ink_op(9u, (dim + 127u) / 128u,
+                 g.ink_off_exp_out, g.ink_off_top_w, g.ink_off_attn_proj,
+                 g.ink_expert_used, dim, 0u, 0u, 0u);
+   barrier_compute_to_compute();
+
+   /* FFN post-conv + residual add */
+   record_ink_op(3u, (dim + 127u) / 128u,
+                 g.ink_off_attn_proj, dim, hist_slot_base, 2u * kv_dim + dim, g.ink_sconv_channels,
+                 lg->ffn_post_conv.byte_off >> 2, 0xFFFFFFFFu, 1u);
+   barrier_compute_to_compute();
+
+   record_ink_op(12u, (dim + 127u) / 128u, g.ink_off_ffn_inp, g.ink_off_attn_proj, g.ink_off_cur,
+                 dim, 0, 0, 0, 0);
+   barrier_compute_to_compute();
+}
+
+int32_t models_vk_upload_inkling2(const struct mvk_inkling2_model_desc *desc) {
+   if (!g.initialized || g.quarantined)
+      return MVK_ERR_UNAVAILABLE;
+   if (!desc || !desc->layers || desc->n_phys == 0 || desc->n_phys > MVK_MAX_INK_LAYERS)
+      return MVK_ERR_BAD_ARG;
+   if (desc->head_size == 0 || desc->head_size > 128u || (desc->head_size & 1u) != 0u)
+      return MVK_ERR_BAD_ARG;
+   if (desc->l_cache != 4u || desc->expert_count == 0 || desc->expert_count > 256u ||
+       desc->expert_used == 0 || desc->expert_used > 16u || desc->block_size == 0)
+      return MVK_ERR_BAD_ARG;
+   if (desc->loop_count >= 2u) {
+      if (!desc->loop_layers || desc->loop_start >= desc->loop_end ||
+          desc->loop_end > desc->n_phys ||
+          (desc->loop_end - desc->loop_start) > MVK_MAX_INK_LOOPS)
+         return MVK_ERR_BAD_ARG;
+   }
+
+   models_vk_unload_model();
+
+   /* Lazily compile Inkling 2 MoE/Loop pipelines on first Inkling 2 upload
+    * so dense Transformer startup stays fast on software/Venus drivers. */
+   if (!g.pipe_ink_ops) {
+      if (!((g.has_sg_arith &&
+             create_compute_pipe(inkling_ops_sg_spv, sizeof(inkling_ops_sg_spv),
+                                 g.act_layout, &g.pipe_ink_ops) == MVK_OK) ||
+            create_compute_pipe(inkling_ops_spv, sizeof(inkling_ops_spv),
+                                g.act_layout, &g.pipe_ink_ops) == MVK_OK))
+         return MVK_ERR_INIT_FAILED;
+   }
+   if (!g.pipe_ink_attn) {
+      if (!((g.has_sg_arith &&
+             create_compute_pipe(inkling_attn_sg_spv, sizeof(inkling_attn_sg_spv),
+                                 g.act_layout, &g.pipe_ink_attn) == MVK_OK) ||
+            create_compute_pipe(inkling_attn_spv, sizeof(inkling_attn_spv),
+                                g.act_layout, &g.pipe_ink_attn) == MVK_OK))
+         return MVK_ERR_INIT_FAILED;
+   }
+   if (!g.pipe_moe) {
+      if (!((g.has_sg_cluster32 &&
+             create_compute_pipe(matvec_moe_sg_spv, sizeof(matvec_moe_sg_spv),
+                                 g.mv_layout, &g.pipe_moe) == MVK_OK) ||
+            create_compute_pipe(matvec_moe_spv, sizeof(matvec_moe_spv),
+                                g.mv_layout, &g.pipe_moe) == MVK_OK))
+         return MVK_ERR_INIT_FAILED;
+   }
+
+   struct slab_plan sp;
+   memset(&sp, 0, sizeof(sp));
+   uint32_t norm_cursor = 0;
+   int rc;
+
+   if ((rc = plan_norm(&norm_cursor, &desc->token_embd_norm,  1, &g.ink_tok_embd_norm)) != MVK_OK) return rc;
+   if ((rc = plan_norm(&norm_cursor, &desc->output_norm,      1, &g.output_norm))       != MVK_OK) return rc;
+   if ((rc = plan_norm(&norm_cursor, &desc->output_res_query, 1, &g.ink_out_res_query)) != MVK_OK) return rc;
+   if ((rc = plan_matrix(&sp, &desc->output_proj, &g.output_proj)) != MVK_OK) return rc;
+
+   for (uint32_t l = 0; l < desc->n_phys; ++l) {
+      const struct mvk_inkling2_layer_desc *ld = &desc->layers[l];
+      struct mvk_ink_layer_gpu *lg = &g.ink_layers[l];
+      memset(lg, 0, sizeof(*lg));
+      lg->is_swa       = ld->is_swa ? 1u : 0u;
+      lg->has_attn_res = ld->has_attn_res ? 1u : 0u;
+
+      if (ld->ffn_gate_up_exps.bytes > g.max_storage_buffer_range ||
+          ld->ffn_down_exps.bytes    > g.max_storage_buffer_range)
+         return MVK_ERR_OOM;
+
+      if ((rc = moe_mode_of_qtype(ld->ffn_gate_up_exps.qtype, &lg->gu_mode)) != MVK_OK) return rc;
+      if ((rc = moe_mode_of_qtype(ld->ffn_down_exps.qtype,    &lg->dn_mode)) != MVK_OK) return rc;
+      lg->gu_exp_stride = qtype_row_stride(ld->ffn_gate_up_exps.qtype, desc->dim) * (2u * desc->expert_ffn);
+      lg->dn_exp_stride = qtype_row_stride(ld->ffn_down_exps.qtype,    desc->expert_ffn) * desc->dim;
+      if (lg->gu_exp_stride == 0 || lg->dn_exp_stride == 0)
+         return MVK_ERR_BAD_ARG;
+
+      if (lg->is_swa) {
+         if ((rc = plan_norm(&norm_cursor, &ld->attn_norm, 1, &lg->attn_norm)) != MVK_OK) return rc;
+      } else {
+         if ((rc = plan_norm(&norm_cursor, &ld->attn_q_inp_norm, 1, &lg->attn_q_inp_norm)) != MVK_OK) return rc;
+         if ((rc = plan_norm(&norm_cursor, &ld->attn_k_inp_norm, 1, &lg->attn_k_inp_norm)) != MVK_OK) return rc;
+         if ((rc = plan_norm(&norm_cursor, &ld->attn_v_inp_norm, 1, &lg->attn_v_inp_norm)) != MVK_OK) return rc;
+         if ((rc = plan_matrix(&sp, &ld->attn_k_conv_proj, &lg->attn_k_conv_proj)) != MVK_OK) return rc;
+         if ((rc = plan_matrix(&sp, &ld->attn_v_conv_proj, &lg->attn_v_conv_proj)) != MVK_OK) return rc;
+      }
+      if (lg->has_attn_res) {
+         if ((rc = plan_norm(&norm_cursor, &ld->attn_res_query, 1, &lg->attn_res_query)) != MVK_OK) return rc;
+      }
+      if ((rc = plan_norm(&norm_cursor, &ld->attn_q_clip,    1, &lg->attn_q_clip))    != MVK_OK) return rc;
+      if ((rc = plan_norm(&norm_cursor, &ld->attn_rel_bias,  1, &lg->attn_rel_bias))  != MVK_OK) return rc;
+      if ((rc = plan_norm(&norm_cursor, &ld->attn_rel_clip,  1, &lg->attn_rel_clip))  != MVK_OK) return rc;
+      if ((rc = plan_norm(&norm_cursor, &ld->attn_k_conv,    1, &lg->attn_k_conv))    != MVK_OK) return rc;
+      if ((rc = plan_norm(&norm_cursor, &ld->attn_v_conv,    1, &lg->attn_v_conv))    != MVK_OK) return rc;
+      if ((rc = plan_norm(&norm_cursor, &ld->attn_post_conv, 1, &lg->attn_post_conv)) != MVK_OK) return rc;
+      if ((rc = plan_norm(&norm_cursor, &ld->ffn_res_query,  1, &lg->ffn_res_query))  != MVK_OK) return rc;
+      if ((rc = plan_norm(&norm_cursor, &ld->ffn_norm,       1, &lg->ffn_norm))       != MVK_OK) return rc;
+      if ((rc = plan_norm(&norm_cursor, &ld->exp_probs_b,    0, &lg->exp_probs_b))    != MVK_OK) return rc;
+      if ((rc = plan_norm(&norm_cursor, &ld->ffn_post_conv,  1, &lg->ffn_post_conv))  != MVK_OK) return rc;
+
+      if ((rc = plan_matrix(&sp, &ld->attn_q,         &lg->attn_q))         != MVK_OK) return rc;
+      if ((rc = plan_matrix(&sp, &ld->attn_k,         &lg->attn_k))         != MVK_OK) return rc;
+      if ((rc = plan_matrix(&sp, &ld->attn_v,         &lg->attn_v))         != MVK_OK) return rc;
+      if ((rc = plan_matrix(&sp, &ld->attn_output,    &lg->attn_output))    != MVK_OK) return rc;
+      if ((rc = plan_matrix(&sp, &ld->attn_gate,      &lg->attn_gate))      != MVK_OK) return rc;
+      if ((rc = plan_matrix(&sp, &ld->attn_sink_proj, &lg->attn_sink_proj)) != MVK_OK) return rc;
+      if ((rc = plan_matrix(&sp, &ld->attn_rel,       &lg->attn_rel))       != MVK_OK) return rc;
+      if ((rc = plan_matrix(&sp, &ld->ffn_gate_inp,   &lg->ffn_gate_inp))   != MVK_OK) return rc;
+   }
+
+   uint32_t n_loops = (desc->loop_count >= 2u) ? (desc->loop_end - desc->loop_start) : 0u;
+   for (uint32_t lp = 0; lp < n_loops; ++lp) {
+      const struct mvk_inkling2_loop_desc *ld = &desc->loop_layers[lp];
+      struct mvk_ink_loop_gpu *lg = &g.ink_loops[lp];
+      memset(lg, 0, sizeof(*lg));
+      if ((rc = plan_norm(&norm_cursor, &ld->msg_query, 1, &lg->msg_query)) != MVK_OK) return rc;
+      for (uint32_t c = 0; c < 4u; ++c) {
+         if ((rc = plan_matrix(&sp, &ld->ctrl[c].down,   &lg->ctrl[c].down))   != MVK_OK) return rc;
+         if ((rc = plan_matrix(&sp, &ld->ctrl[c].gain,   &lg->ctrl[c].gain))   != MVK_OK) return rc;
+         if ((rc = plan_matrix(&sp, &ld->ctrl[c].forget, &lg->ctrl[c].forget)) != MVK_OK) return rc;
+      }
+   }
+
+   /* Layout activation buffer */
+   uint32_t fcur = 0;
+   g.ink_off_cur           = fcur; fcur += MVK_ALIGN_256(desc->dim);
+   g.ink_off_inp_sa        = fcur; fcur += MVK_ALIGN_256(desc->dim);
+   g.ink_off_ffn_inp       = fcur; fcur += MVK_ALIGN_256(desc->dim);
+   g.ink_off_inp_qkv       = fcur; fcur += MVK_ALIGN_256(3u * desc->dim);
+   g.ink_off_msgs          = fcur; fcur += MVK_ALIGN_256(4u * desc->dim);
+   g.ink_off_gate_in       = fcur; fcur += MVK_ALIGN_256(6u * desc->dim);
+   g.ink_off_ctrl_h        = fcur; fcur += MVK_ALIGN_256(3u * (desc->loop_gate_rank > 0 ? desc->loop_gate_rank : 64u));
+   g.ink_off_ctrl_gain     = fcur; fcur += MVK_ALIGN_256(3u * desc->dim);
+   g.ink_off_ctrl_forget   = fcur; fcur += MVK_ALIGN_256(3u * desc->dim);
+   g.ink_off_q             = fcur; fcur += MVK_ALIGN_256(desc->q_dim);
+   g.ink_off_k             = fcur; fcur += MVK_ALIGN_256(desc->kv_dim);
+   g.ink_off_v             = fcur; fcur += MVK_ALIGN_256(desc->kv_dim);
+   g.ink_off_r             = fcur; fcur += MVK_ALIGN_256(desc->n_heads * desc->rel_length);
+   g.ink_off_sinks         = fcur; fcur += MVK_ALIGN_256(desc->n_heads);
+   g.ink_off_dyn_taps      = fcur; fcur += MVK_ALIGN_256(desc->l_cache * desc->n_kv_heads);
+   g.ink_off_attn_out      = fcur; fcur += MVK_ALIGN_256(desc->q_dim);
+   g.ink_off_attn_gate     = fcur; fcur += MVK_ALIGN_256(desc->q_dim);
+   g.ink_off_attn_proj     = fcur; fcur += MVK_ALIGN_256(desc->dim);
+   g.ink_off_router_logits = fcur; fcur += MVK_ALIGN_256(desc->expert_count);
+   g.ink_off_top_ids       = fcur; fcur += MVK_ALIGN_256(desc->expert_used);
+   g.ink_off_top_w         = fcur; fcur += MVK_ALIGN_256(desc->expert_used);
+   g.ink_off_exp_gu        = fcur; fcur += MVK_ALIGN_256(desc->expert_used * 2u * desc->expert_ffn);
+   g.ink_off_exp_act       = fcur; fcur += MVK_ALIGN_256(desc->expert_used * desc->expert_ffn);
+   g.ink_off_exp_out       = fcur; fcur += MVK_ALIGN_256(desc->expert_used * desc->dim);
+   g.ink_off_blocks_norm   = fcur; fcur += MVK_ALIGN_256(17u * desc->dim);
+   g.ink_off_bank_norm     = fcur; fcur += MVK_ALIGN_256(17u * desc->dim);
+   g.ink_off_prelude       = fcur; fcur += MVK_ALIGN_256(desc->dim);
+   g.off_logits            = fcur; fcur += MVK_ALIGN_256(desc->vocab_unpadded);
+   g.act_mutable_bytes     = fcur * 4u;
+
+   /* Layout KV-cache + ShortConv history in g.kv_buf */
+   uint32_t sconv_ch = 2u * desc->kv_dim + 2u * desc->dim;
+   uint64_t kv_half_u32 = (uint64_t)desc->n_slots * (uint64_t)desc->max_ctx * (uint64_t)(desc->kv_dim >> 1);
+   uint64_t hist_u32    = (uint64_t)desc->n_slots * 3ULL * (uint64_t)sconv_ch;
+   g.kv_v_base_u32      = (uint32_t)kv_half_u32;
+   g.ink_hist_base_u32  = (uint32_t)(kv_half_u32 * 2ULL);
+   uint64_t kv_total_bytes = (kv_half_u32 * 2ULL + hist_u32) * 4ULL;
+
+   /* Allocate dense slabs, norm_buf, act_buf, kv_buf, and per-layer MoE expert buffers */
+   g.num_slabs  = sp.num_slabs;
+   g.ink_n_phys = desc->n_phys;
+   for (uint32_t s = 0; s < g.num_slabs; ++s) {
+      rc = create_buf(&g.slabs[s], (uint64_t)sp.used[s] + 4ULL,
+                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0);
+      if (rc != MVK_OK) goto oom;
+   }
+   for (uint32_t l = 0; l < desc->n_phys; ++l) {
+      rc = create_buf(&g.ink_gu_buf[l], desc->layers[l].ffn_gate_up_exps.bytes + 4ULL,
+                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0);
+      if (rc != MVK_OK) goto oom;
+      rc = create_buf(&g.ink_dn_buf[l], desc->layers[l].ffn_down_exps.bytes + 4ULL,
+                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0);
+      if (rc != MVK_OK) goto oom;
+   }
+   rc = create_buf(&g.norm_buf, norm_cursor < 256u ? 256u : norm_cursor,
+                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0);
+   if (rc != MVK_OK) goto oom;
+   rc = create_buf(&g.act_buf, (uint64_t)g.act_mutable_bytes,
+                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                   VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0);
+   if (rc != MVK_OK) goto oom;
+   rc = create_buf(&g.kv_buf, kv_total_bytes,
+                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0);
+   if (rc != MVK_OK) goto oom;
+
+   /* Stream-upload all dense weights, norms/F32 tables, and MoE expert buffers */
+   {
+      struct mvk_uploader up;
+      memset(&up, 0, sizeof(up));
+      if ((rc = uploader_copy(&up, g.norm_buf.buf, g.ink_tok_embd_norm.byte_off, desc->token_embd_norm.data, desc->token_embd_norm.bytes)) != MVK_OK) goto oom;
+      if ((rc = uploader_copy(&up, g.norm_buf.buf, g.output_norm.byte_off,       desc->output_norm.data,       desc->output_norm.bytes))       != MVK_OK) goto oom;
+      if ((rc = uploader_copy(&up, g.norm_buf.buf, g.ink_out_res_query.byte_off, desc->output_res_query.data,  desc->output_res_query.bytes))  != MVK_OK) goto oom;
+      if ((rc = upload_matrix(&up, &desc->output_proj, &g.output_proj)) != MVK_OK) goto oom;
+
+      for (uint32_t l = 0; l < desc->n_phys; ++l) {
+         const struct mvk_inkling2_layer_desc *ld = &desc->layers[l];
+         const struct mvk_ink_layer_gpu       *lg = &g.ink_layers[l];
+         if (lg->is_swa) {
+            if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->attn_norm.byte_off, ld->attn_norm.data, ld->attn_norm.bytes)) != MVK_OK) goto oom;
+         } else {
+            if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->attn_q_inp_norm.byte_off, ld->attn_q_inp_norm.data, ld->attn_q_inp_norm.bytes)) != MVK_OK) goto oom;
+            if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->attn_k_inp_norm.byte_off, ld->attn_k_inp_norm.data, ld->attn_k_inp_norm.bytes)) != MVK_OK) goto oom;
+            if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->attn_v_inp_norm.byte_off, ld->attn_v_inp_norm.data, ld->attn_v_inp_norm.bytes)) != MVK_OK) goto oom;
+            if ((rc = upload_matrix(&up, &ld->attn_k_conv_proj, &lg->attn_k_conv_proj)) != MVK_OK) goto oom;
+            if ((rc = upload_matrix(&up, &ld->attn_v_conv_proj, &lg->attn_v_conv_proj)) != MVK_OK) goto oom;
+         }
+         if (lg->has_attn_res) {
+            if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->attn_res_query.byte_off, ld->attn_res_query.data, ld->attn_res_query.bytes)) != MVK_OK) goto oom;
+         }
+         if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->attn_q_clip.byte_off,    ld->attn_q_clip.data,    ld->attn_q_clip.bytes))    != MVK_OK) goto oom;
+         if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->attn_rel_bias.byte_off,  ld->attn_rel_bias.data,  ld->attn_rel_bias.bytes))  != MVK_OK) goto oom;
+         if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->attn_rel_clip.byte_off,  ld->attn_rel_clip.data,  ld->attn_rel_clip.bytes))  != MVK_OK) goto oom;
+         if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->attn_k_conv.byte_off,    ld->attn_k_conv.data,    ld->attn_k_conv.bytes))    != MVK_OK) goto oom;
+         if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->attn_v_conv.byte_off,    ld->attn_v_conv.data,    ld->attn_v_conv.bytes))    != MVK_OK) goto oom;
+         if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->attn_post_conv.byte_off, ld->attn_post_conv.data, ld->attn_post_conv.bytes)) != MVK_OK) goto oom;
+         if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->ffn_res_query.byte_off,  ld->ffn_res_query.data,  ld->ffn_res_query.bytes))  != MVK_OK) goto oom;
+         if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->ffn_norm.byte_off,       ld->ffn_norm.data,       ld->ffn_norm.bytes))       != MVK_OK) goto oom;
+         if (lg->exp_probs_b.present) {
+            if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->exp_probs_b.byte_off, ld->exp_probs_b.data, ld->exp_probs_b.bytes)) != MVK_OK) goto oom;
+         }
+         if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->ffn_post_conv.byte_off,  ld->ffn_post_conv.data,  ld->ffn_post_conv.bytes))  != MVK_OK) goto oom;
+
+         if ((rc = upload_matrix(&up, &ld->attn_q,         &lg->attn_q))         != MVK_OK) goto oom;
+         if ((rc = upload_matrix(&up, &ld->attn_k,         &lg->attn_k))         != MVK_OK) goto oom;
+         if ((rc = upload_matrix(&up, &ld->attn_v,         &lg->attn_v))         != MVK_OK) goto oom;
+         if ((rc = upload_matrix(&up, &ld->attn_output,    &lg->attn_output))    != MVK_OK) goto oom;
+         if ((rc = upload_matrix(&up, &ld->attn_gate,      &lg->attn_gate))      != MVK_OK) goto oom;
+         if ((rc = upload_matrix(&up, &ld->attn_sink_proj, &lg->attn_sink_proj)) != MVK_OK) goto oom;
+         if ((rc = upload_matrix(&up, &ld->attn_rel,       &lg->attn_rel))       != MVK_OK) goto oom;
+         if ((rc = upload_matrix(&up, &ld->ffn_gate_inp,   &lg->ffn_gate_inp))   != MVK_OK) goto oom;
+
+         if ((rc = uploader_copy(&up, g.ink_gu_buf[l].buf, 0ULL, ld->ffn_gate_up_exps.data, ld->ffn_gate_up_exps.bytes)) != MVK_OK) goto oom;
+         if ((rc = uploader_copy(&up, g.ink_dn_buf[l].buf, 0ULL, ld->ffn_down_exps.data,    ld->ffn_down_exps.bytes))    != MVK_OK) goto oom;
+      }
+
+      for (uint32_t lp = 0; lp < n_loops; ++lp) {
+         const struct mvk_inkling2_loop_desc *ld = &desc->loop_layers[lp];
+         const struct mvk_ink_loop_gpu       *lg = &g.ink_loops[lp];
+         if ((rc = uploader_copy(&up, g.norm_buf.buf, lg->msg_query.byte_off, ld->msg_query.data, ld->msg_query.bytes)) != MVK_OK) goto oom;
+         for (uint32_t c = 0; c < 4u; ++c) {
+            if ((rc = upload_matrix(&up, &ld->ctrl[c].down,   &lg->ctrl[c].down))   != MVK_OK) goto oom;
+            if ((rc = upload_matrix(&up, &ld->ctrl[c].gain,   &lg->ctrl[c].gain))   != MVK_OK) goto oom;
+            if ((rc = upload_matrix(&up, &ld->ctrl[c].forget, &lg->ctrl[c].forget)) != MVK_OK) goto oom;
+         }
+      }
+      if ((rc = uploader_flush(&up)) != MVK_OK) goto oom;
+   }
+
+   /* Allocate descriptor sets: slabs + 2*n_phys MoE buffers + act + scrub */
+   {
+      uint32_t mv_sets    = g.num_slabs + 2u * desc->n_phys;
+      uint32_t total_sets = mv_sets + 2u;
+      const VkDescriptorPoolSize dps = {
+         .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .descriptorCount = mv_sets * 3u + 4u + 1u,
+      };
+      const VkDescriptorPoolCreateInfo dpci = {
+         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+         .maxSets = total_sets,
+         .poolSizeCount = 1,
+         .pPoolSizes = &dps,
+      };
+      if (g.fn.CreateDescriptorPool(g.dev.device, &dpci, NULL, &g.desc_pool) != VK_SUCCESS)
+         goto oom;
+
+      for (uint32_t s = 0; s < g.num_slabs; ++s) {
+         const VkDescriptorSetAllocateInfo dsai = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            .descriptorPool = g.desc_pool,
+            .descriptorSetCount = 1,
+            .pSetLayouts = &g.mv_dsl,
+         };
+         if (g.fn.AllocateDescriptorSets(g.dev.device, &dsai, &g.slab_ds[s]) != VK_SUCCESS)
+            goto oom;
+         const VkDescriptorBufferInfo dbi[3] = {
+            { .buffer = g.slabs[s].buf, .offset = 0, .range = VK_WHOLE_SIZE },
+            { .buffer = g.act_buf.buf,  .offset = 0, .range = VK_WHOLE_SIZE },
+            { .buffer = g.norm_buf.buf, .offset = 0, .range = VK_WHOLE_SIZE },
+         };
+         VkWriteDescriptorSet w[3];
+         for (uint32_t i = 0; i < 3; ++i) {
+            w[i] = (VkWriteDescriptorSet){
+               .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+               .dstSet = g.slab_ds[s], .dstBinding = i, .descriptorCount = 1,
+               .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &dbi[i],
+            };
+         }
+         g.fn.UpdateDescriptorSets(g.dev.device, 3, w, 0, NULL);
+      }
+
+      for (uint32_t l = 0; l < desc->n_phys; ++l) {
+         VkBuffer bufs[2] = { g.ink_gu_buf[l].buf, g.ink_dn_buf[l].buf };
+         VkDescriptorSet *dsts[2] = { &g.ink_gu_ds[l], &g.ink_dn_ds[l] };
+         for (uint32_t p = 0; p < 2u; ++p) {
+            const VkDescriptorSetAllocateInfo dsai = {
+               .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+               .descriptorPool = g.desc_pool,
+               .descriptorSetCount = 1,
+               .pSetLayouts = &g.mv_dsl,
+            };
+            if (g.fn.AllocateDescriptorSets(g.dev.device, &dsai, dsts[p]) != VK_SUCCESS)
+               goto oom;
+            const VkDescriptorBufferInfo dbi[3] = {
+               { .buffer = bufs[p],        .offset = 0, .range = VK_WHOLE_SIZE },
+               { .buffer = g.act_buf.buf,  .offset = 0, .range = VK_WHOLE_SIZE },
+               { .buffer = g.norm_buf.buf, .offset = 0, .range = VK_WHOLE_SIZE },
+            };
+            VkWriteDescriptorSet w[3];
+            for (uint32_t i = 0; i < 3; ++i) {
+               w[i] = (VkWriteDescriptorSet){
+                  .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                  .dstSet = *dsts[p], .dstBinding = i, .descriptorCount = 1,
+                  .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &dbi[i],
+               };
+            }
+            g.fn.UpdateDescriptorSets(g.dev.device, 3, w, 0, NULL);
+         }
+      }
+
+      {
+         const VkDescriptorSetAllocateInfo dsai = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            .descriptorPool = g.desc_pool, .descriptorSetCount = 1, .pSetLayouts = &g.act_dsl,
+         };
+         if (g.fn.AllocateDescriptorSets(g.dev.device, &dsai, &g.act_ds) != VK_SUCCESS) goto oom;
+         const VkDescriptorBufferInfo dbi[4] = {
+            { .buffer = g.act_buf.buf,  .offset = 0, .range = VK_WHOLE_SIZE },
+            { .buffer = g.kv_buf.buf,   .offset = 0, .range = VK_WHOLE_SIZE },
+            { .buffer = g.norm_buf.buf, .offset = 0, .range = VK_WHOLE_SIZE },
+            { .buffer = g.out_buf.buf,  .offset = 0, .range = VK_WHOLE_SIZE },
+         };
+         VkWriteDescriptorSet w[4];
+         for (uint32_t i = 0; i < 4; ++i) {
+            w[i] = (VkWriteDescriptorSet){
+               .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+               .dstSet = g.act_ds, .dstBinding = i, .descriptorCount = 1,
+               .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &dbi[i],
+            };
+         }
+         g.fn.UpdateDescriptorSets(g.dev.device, 4, w, 0, NULL);
+      }
+      {
+         const VkDescriptorSetAllocateInfo dsai = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            .descriptorPool = g.desc_pool, .descriptorSetCount = 1, .pSetLayouts = &g.scrub_dsl,
+         };
+         if (g.fn.AllocateDescriptorSets(g.dev.device, &dsai, &g.scrub_ds) != VK_SUCCESS) goto oom;
+         const VkDescriptorBufferInfo dbi = {
+            .buffer = g.out_buf.buf, .offset = 0, .range = VK_WHOLE_SIZE,
+         };
+         const VkWriteDescriptorSet w = {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = g.scrub_ds, .dstBinding = 0, .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &dbi,
+         };
+         g.fn.UpdateDescriptorSets(g.dev.device, 1, &w, 0, NULL);
+      }
+   }
+
+   g.dim                 = desc->dim;
+   g.q_dim               = desc->q_dim;
+   g.n_layers            = desc->n_slots;
+   g.n_heads             = desc->n_heads;
+   g.n_kv_heads          = desc->n_kv_heads;
+   g.head_size           = desc->head_size;
+   g.kv_dim              = desc->kv_dim;
+   g.kv_mul              = desc->kv_mul;
+   g.vocab_size          = desc->vocab_unpadded;
+   g.max_ctx             = desc->max_ctx;
+   g.eps_bits            = float_to_u32(desc->rms_eps);
+   g.inv_sqrt_bits       = float_to_u32(approx_inv_sqrt_u32(desc->head_size));
+
+   g.ink_n_phys          = desc->n_phys;
+   g.ink_n_slots         = desc->n_slots;
+   g.ink_expert_count    = desc->expert_count;
+   g.ink_expert_used     = desc->expert_used;
+   g.ink_expert_ffn      = desc->expert_ffn;
+   g.ink_w_scale_bits    = float_to_u32(desc->expert_w_scale);
+   g.ink_situ_beta_bits  = float_to_u32(desc->situ_beta);
+   g.ink_situ_lb_bits    = float_to_u32(desc->situ_linear_beta);
+   g.ink_logit_cap       = desc->final_logit_cap;
+   g.ink_logit_cap_bits  = float_to_u32(desc->final_logit_cap);
+   g.ink_swa_window      = desc->swa_window;
+   g.ink_l_cache         = desc->l_cache;
+   g.ink_block_size      = desc->block_size;
+   g.ink_rel_length      = desc->rel_length;
+   g.ink_rel_extent      = desc->rel_extent;
+   g.ink_qk_clip_bits    = float_to_u32(desc->qk_clip);
+   g.ink_rel_clip_bits   = float_to_u32(desc->rel_clip);
+   g.ink_log_scale_floor = desc->log_scale_floor ? desc->log_scale_floor : 8192u;
+   g.ink_log_scale_alpha = desc->log_scale_alpha;
+   g.ink_loop_start      = desc->loop_start;
+   g.ink_loop_end        = desc->loop_end;
+   g.ink_loop_count      = desc->loop_count;
+   g.ink_loop_gate_rank  = desc->loop_gate_rank;
+   g.ink_sconv_channels  = sconv_ch;
+   g.is_inkling2         = 1;
+   g.model_loaded        = 1;
+
+   /* Zero KV-cache & ShortConv history before first inference */
+   rc = models_vk_zeroize_and_scrub();
+   if (rc != MVK_OK) goto oom;
+   return MVK_OK;
+
+oom:
+   models_vk_unload_model();
+   return (rc == MVK_OK) ? MVK_ERR_OOM : rc;
+}
+
+int32_t models_vk_forward_inkling2_token(const float *x_embed,
+                                         uint32_t     pos,
+                                         uint32_t     compute_logits,
+                                         uint32_t    *out_argmax) {
+   if (!g.initialized || !g.model_loaded || !g.is_inkling2 || g.quarantined)
+      return MVK_ERR_UNAVAILABLE;
+   if (!x_embed || pos >= g.max_ctx)
+      return MVK_ERR_BAD_ARG;
+
+   float ratio = (float)(pos + 1u) / (float)g.ink_log_scale_floor;
+   float tau   = 1.0f + g.ink_log_scale_alpha * approx_logf(ratio > 1.0f ? ratio : 1.0f);
+   uint32_t tau_bits = float_to_u32(tau);
+   uint32_t eps_1e6  = float_to_u32(1.0e-6f);
+
+   uint64_t embed_bytes = (uint64_t)g.dim * 4ULL;
+   memcpy(g.staging.mapped, x_embed, (size_t)embed_bytes);
+
+   int rc = begin_cmd();
+   if (rc != MVK_OK) return rc;
+
+   const VkBufferCopy copy_x = {
+      .srcOffset = 0ULL,
+      .dstOffset = (uint64_t)g.ink_off_cur * 4ULL,
+      .size      = embed_bytes,
+   };
+   g.fn.CmdCopyBuffer(g.cmd_buf, g.staging.buf, g.act_buf.buf, 1, &copy_x);
+   barrier_transfer_to_compute();
+
+   /* Embedding RMSNorm */
+   record_rmsnorm(g.ink_off_cur, g.ink_off_cur, &g.ink_tok_embd_norm, 1u);
+   barrier_compute_to_compute();
+
+   uint32_t n_blocks = 0u;
+   if (g.ink_loop_count >= 2u) {
+      uint32_t ls = g.ink_loop_start;
+      uint32_t le = g.ink_loop_end;
+      for (uint32_t il = 0; il < ls; ++il) {
+         record_ink_layer(il, il, pos, tau_bits, &n_blocks, 0, 0u, 0u);
+      }
+
+      /* Save prelude output */
+      record_ink_op(11u, (g.dim + 127u) / 128u,
+                    g.ink_off_cur, g.ink_off_prelude, g.dim, 0, 0, 0, 0, 0);
+      barrier_compute_to_compute();
+      uint32_t pre_blk = n_blocks;
+      uint32_t bank_sz = 0u;
+
+      for (uint32_t pass = 0; pass < g.ink_loop_count; ++pass) {
+         if (pass > 0u) {
+            /* Build bank = blocks[pre_blk + 1 .. n_blocks - 1] + norm(cur) */
+            bank_sz = 0u;
+            for (uint32_t b = pre_blk + 1u; b < n_blocks; ++b) {
+               record_ink_op(11u, (g.dim + 127u) / 128u,
+                             g.ink_off_blocks_norm + b * g.dim,
+                             g.ink_off_bank_norm + bank_sz * g.dim,
+                             g.dim, 0, 0, 0, 0, 0);
+               bank_sz++;
+            }
+            record_ink_op(0u, 1u, g.ink_off_cur, g.ink_off_bank_norm + bank_sz * g.dim,
+                          g.dim, eps_1e6, 0, 0, 0, 0);
+            bank_sz++;
+            /* Reset stream to prelude */
+            record_ink_op(11u, (g.dim + 127u) / 128u,
+                          g.ink_off_prelude, g.ink_off_cur, g.dim, 0, 0, 0, 0, 0);
+            barrier_compute_to_compute();
+            n_blocks = pre_blk;
+         }
+
+         for (uint32_t ip = ls; ip < le; ++ip) {
+            uint32_t il = (pass == 0u)
+                          ? ip
+                          : (g.ink_n_phys + (pass - 1u) * (le - ls) + (ip - ls));
+            record_ink_layer(il, ip, pos, tau_bits, &n_blocks,
+                             pass > 0u ? 1 : 0, ip - ls, bank_sz);
+         }
+      }
+
+      for (uint32_t il = le; il < g.ink_n_phys; ++il) {
+         record_ink_layer(il, il, pos, tau_bits, &n_blocks, 0, 0u, 0u);
+      }
+   } else {
+      for (uint32_t il = 0; il < g.ink_n_phys; ++il) {
+         record_ink_layer(il, il, pos, tau_bits, &n_blocks, 0, 0u, 0u);
+      }
+   }
+
+   if (compute_logits) {
+      record_ink_op(0u, 1u, g.ink_off_cur, g.ink_off_blocks_norm + n_blocks * g.dim,
+                    g.dim, eps_1e6, 0, 0, 0, 0);
+      barrier_compute_to_compute();
+      record_ink_op(1u, 1u, g.ink_off_blocks_norm, n_blocks + 1u,
+                    g.ink_out_res_query.byte_off >> 2, g.dim, g.ink_off_inp_qkv, 0, 0, 0);
+      barrier_compute_to_compute();
+      record_rmsnorm(g.ink_off_inp_qkv, g.ink_off_inp_qkv, &g.output_norm, 1u);
+      barrier_compute_to_compute();
+
+      record_matvec(&g.output_proj, g.ink_off_inp_qkv, g.off_logits, NULL);
+      barrier_compute_to_compute();
+
+      if (g.ink_logit_cap > 0.0f) {
+         record_ink_op(10u, (g.vocab_size + 127u) / 128u,
+                       g.off_logits, g.vocab_size, g.ink_logit_cap_bits, 0, 0, 0, 0, 0);
+         barrier_compute_to_compute();
+      }
+      record_elem(2u, g.off_logits, 0u, g.vocab_size);
+      barrier_compute_to_host();
+   }
+
+   rc = submit_and_wait();
+   if (rc != MVK_OK) return rc;
+
+   if (compute_logits && out_argmax) {
+      const volatile uint32_t *out_p = (const volatile uint32_t *)g.out_buf.mapped;
+      *out_argmax = out_p[0];
+   }
+   return MVK_OK;
+}
+
 int32_t models_vk_read_logits(float *out_logits, uint32_t vocab_size) {
    if (!g.initialized || !g.model_loaded || g.quarantined)
       return MVK_ERR_UNAVAILABLE;
@@ -1922,6 +3046,9 @@ void models_vk_shutdown(void) {
       if (g.pipe_rope)     { g.fn.DestroyPipeline(g.dev.device, g.pipe_rope, NULL); g.pipe_rope = VK_NULL_HANDLE; }
       if (g.pipe_attn)     { g.fn.DestroyPipeline(g.dev.device, g.pipe_attn, NULL); g.pipe_attn = VK_NULL_HANDLE; }
       if (g.pipe_elem)     { g.fn.DestroyPipeline(g.dev.device, g.pipe_elem, NULL); g.pipe_elem = VK_NULL_HANDLE; }
+      if (g.pipe_ink_ops)  { g.fn.DestroyPipeline(g.dev.device, g.pipe_ink_ops, NULL); g.pipe_ink_ops = VK_NULL_HANDLE; }
+      if (g.pipe_ink_attn) { g.fn.DestroyPipeline(g.dev.device, g.pipe_ink_attn, NULL); g.pipe_ink_attn = VK_NULL_HANDLE; }
+      if (g.pipe_moe)      { g.fn.DestroyPipeline(g.dev.device, g.pipe_moe, NULL); g.pipe_moe = VK_NULL_HANDLE; }
       if (g.pipe_scrub)    { g.fn.DestroyPipeline(g.dev.device, g.pipe_scrub, NULL); g.pipe_scrub = VK_NULL_HANDLE; }
       if (g.mv_layout)     { g.fn.DestroyPipelineLayout(g.dev.device, g.mv_layout, NULL); g.mv_layout = VK_NULL_HANDLE; }
       if (g.act_layout)    { g.fn.DestroyPipelineLayout(g.dev.device, g.act_layout, NULL); g.act_layout = VK_NULL_HANDLE; }

@@ -41,7 +41,7 @@ is
    Raw_GGML_Q6_K : constant Unsigned_32 := 14;
    Raw_GGML_BF16 : constant Unsigned_32 := 30;
 
-   Max_Array_Items : constant := 262_144;
+   Max_Array_Items : constant := 1_048_576;
 
    type Rel_Offset_Array is array (Tensor_Index) of Unsigned_64;
 
@@ -68,7 +68,7 @@ is
 
    procedure Read_U32
      (Data : Byte_Array;
-      Pos  : in out Natural;
+      Pos  : in out Byte_Offset;
       Val  : out Unsigned_32;
       Ok   : out Boolean)
    with
@@ -93,7 +93,7 @@ is
 
    procedure Read_U64
      (Data : Byte_Array;
-      Pos  : in out Natural;
+      Pos  : in out Byte_Offset;
       Val  : out Unsigned_64;
       Ok   : out Boolean)
    with
@@ -122,7 +122,7 @@ is
 
    procedure Skip_Bytes
      (Data  : Byte_Array;
-      Pos   : in out Natural;
+      Pos   : in out Byte_Offset;
       Count : Unsigned_64;
       Ok    : out Boolean)
    with
@@ -131,24 +131,24 @@ is
               and then Pos <= Data'Length,
       Post => Pos <= Data'Length and then Pos >= Pos'Old
    is
-      Count_Nat : Natural;
+      Count_Off : Byte_Offset;
    begin
       if Count > Unsigned_64 (Max_Buffer_Bytes) then
          Ok := False;
          return;
       end if;
-      Count_Nat := Natural (Count);
-      if Count_Nat > Data'Length - Pos then
+      Count_Off := Byte_Offset (Count);
+      if Count_Off > Data'Length - Pos then
          Ok := False;
          return;
       end if;
-      Pos := Pos + Count_Nat;
+      Pos := Pos + Count_Off;
       Ok := True;
    end Skip_Bytes;
 
    procedure Read_String_Bounded
      (Data    : Byte_Array;
-      Pos     : in out Natural;
+      Pos     : in out Byte_Offset;
       Dst     : out String;
       Out_Len : out Natural;
       Ok      : out Boolean)
@@ -164,7 +164,7 @@ is
    is
       Raw_Len : Unsigned_64;
       Len_Ok  : Boolean;
-      Str_Nat : Natural;
+      Str_Off : Byte_Offset;
       Copy_N  : Natural;
    begin
       Dst := [others => ' '];
@@ -174,24 +174,27 @@ is
          Ok := False;
          return;
       end if;
-      Str_Nat := Natural (Raw_Len);
-      if Str_Nat > Data'Length - Pos then
+      Str_Off := Byte_Offset (Raw_Len);
+      if Str_Off > Data'Length - Pos then
          Ok := False;
          return;
       end if;
-      Copy_N := Natural'Min (Str_Nat, Dst'Length);
+      Copy_N := (if Str_Off < Byte_Offset (Dst'Length)
+                 then Natural (Str_Off)
+                 else Dst'Length);
       for I in 1 .. Copy_N loop
-         pragma Loop_Invariant (I <= Str_Nat and then Str_Nat <= Data'Length - Pos);
-         Dst (I) := Character'Val (Data (Pos + I - 1));
+         pragma Loop_Invariant
+           (Byte_Offset (I) <= Str_Off and then Str_Off <= Data'Length - Pos);
+         Dst (I) := Character'Val (Data (Pos + Byte_Offset (I - 1)));
       end loop;
       Out_Len := Copy_N;
-      Pos := Pos + Str_Nat;
+      Pos := Pos + Str_Off;
       Ok := True;
    end Read_String_Bounded;
 
    procedure Skip_Scalar_Value
      (Data     : Byte_Array;
-      Pos      : in out Natural;
+      Pos      : in out Byte_Offset;
       Val_Type : Unsigned_32;
       Status   : out Parse_Status)
    with
@@ -231,7 +234,7 @@ is
 
    procedure Parse_Metadata_Section
      (Data     : Byte_Array;
-      Pos      : in out Natural;
+      Pos      : in out Byte_Offset;
       KV_Count : Natural;
       Meta     : out Model_Meta;
       Status   : out Parse_Status)
@@ -249,11 +252,13 @@ is
       Key_Len     : Natural;
       Val_Type    : Unsigned_32;
       U32_Val     : Unsigned_32;
+      First_U32   : Unsigned_32;
+      Bool_Mask   : Unsigned_64;
       Str_Val     : String (1 .. Max_Arch_Name_Len);
       Str_Val_Len : Natural;
       Elem_Type   : Unsigned_32;
       Arr_Len     : Unsigned_64;
-      Arr_Start   : Natural;
+      Arr_Start   : Byte_Offset;
       Skip_Status : Parse_Status;
       Ok          : Boolean;
    begin
@@ -295,7 +300,7 @@ is
                end if;
             end if;
 
-         elsif Val_Type = Meta_Uint32 then
+         elsif Val_Type = Meta_Uint32 or else Val_Type = Meta_Int32 then
             Read_U32 (Data, Pos, U32_Val, Ok);
             if not Ok then
                Status := Err_Truncated;
@@ -317,12 +322,42 @@ is
                   Meta.N_Heads := Natural (U32_Val);
                elsif Suffix_Matches (Key_Buf, Key_Len, ".attention.head_count_kv") then
                   Meta.N_KV_Heads := Natural (U32_Val);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".attention.key_length") then
+                  Meta.Head_Size := Natural (U32_Val);
                elsif Suffix_Matches (Key_Buf, Key_Len, ".feed_forward_length") then
                   Meta.Hidden_Dim := Natural (U32_Val);
                elsif Suffix_Matches (Key_Buf, Key_Len, ".vocab_size") then
                   Meta.Vocab_Size := Natural (U32_Val);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".vocab_size_unpadded") then
+                  Meta.Vocab_Unpadded := Natural (U32_Val);
                elsif Suffix_Matches (Key_Buf, Key_Len, ".context_length") then
                   Meta.Context_Len := Natural (U32_Val);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".expert_count") then
+                  Meta.Expert_Count := Natural (U32_Val);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".expert_used_count") then
+                  Meta.Expert_Used := Natural (U32_Val);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".expert_feed_forward_length") then
+                  Meta.Expert_FFN_Dim := Natural (U32_Val);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".attention.sliding_window") then
+                  Meta.SWA_Window := Natural (U32_Val);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".shortconv.l_cache") then
+                  Meta.ShortConv_L_Cache := Natural (U32_Val);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".attn_res.block_size") then
+                  Meta.Attn_Res_Block_Size := Natural (U32_Val);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".attention.relative_length") then
+                  Meta.Rel_Length := Natural (U32_Val);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".attention.relative_extent") then
+                  Meta.Rel_Extent := Natural (U32_Val);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".attention.log_scale_floor") then
+                  Meta.Log_Scale_Floor := Natural (U32_Val);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".loop.start") then
+                  Meta.Loop_Start := Natural (U32_Val);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".loop.end") then
+                  Meta.Loop_End := Natural (U32_Val);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".loop.count") then
+                  Meta.Loop_Count := Natural (U32_Val);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".loop.gate_rank") then
+                  Meta.Loop_Gate_Rank := Natural (U32_Val);
                elsif Key_Len = 27 and then Key_Buf (1 .. 27) = "tokenizer.ggml.bos_token_id" then
                   Meta.BOS_Token_Id := Natural (U32_Val);
                elsif Key_Len = 27 and then Key_Buf (1 .. 27) = "tokenizer.ggml.eos_token_id" then
@@ -340,6 +375,20 @@ is
                Meta.Rope_Freq_Base_Bits := U32_Val;
             elsif Suffix_Matches (Key_Buf, Key_Len, ".layer_norm_rms_epsilon") then
                Meta.RMS_Eps_Bits := U32_Val;
+            elsif Suffix_Matches (Key_Buf, Key_Len, ".expert_weights_scale") then
+               Meta.Expert_Weight_Scale_Bits := U32_Val;
+            elsif Suffix_Matches (Key_Buf, Key_Len, ".activation.situ_beta") then
+               Meta.Situ_Beta_Bits := U32_Val;
+            elsif Suffix_Matches (Key_Buf, Key_Len, ".activation.situ_linear_beta") then
+               Meta.Situ_Linear_Beta_Bits := U32_Val;
+            elsif Suffix_Matches (Key_Buf, Key_Len, ".final_logit_softcapping") then
+               Meta.Final_Logit_Cap_Bits := U32_Val;
+            elsif Suffix_Matches (Key_Buf, Key_Len, ".attention.qk_clip") then
+               Meta.QK_Clip_Bits := U32_Val;
+            elsif Suffix_Matches (Key_Buf, Key_Len, ".attention.relative_clip") then
+               Meta.Rel_Clip_Bits := U32_Val;
+            elsif Suffix_Matches (Key_Buf, Key_Len, ".attention.log_scale_alpha") then
+               Meta.Log_Scale_Alpha_Bits := U32_Val;
             end if;
 
          elsif Val_Type = Meta_Array then
@@ -362,12 +411,31 @@ is
                return;
             end if;
             Arr_Start := Pos;
+            First_U32 := 0;
+            Bool_Mask := 0;
             for J in 1 .. Natural (Arr_Len) loop
                pragma Loop_Invariant (Pos <= Data'Length and then Pos >= Arr_Start);
-               Skip_Scalar_Value (Data, Pos, Elem_Type, Skip_Status);
-               if Skip_Status /= Parse_Ok then
-                  Status := Skip_Status;
-                  return;
+               if J = 1 and then (Elem_Type = Meta_Uint32 or else Elem_Type = Meta_Int32) then
+                  Read_U32 (Data, Pos, First_U32, Ok);
+                  if not Ok then
+                     Status := Err_Truncated;
+                     return;
+                  end if;
+               elsif Elem_Type = Meta_Bool and then J <= 64 then
+                  if Pos >= Data'Length then
+                     Status := Err_Truncated;
+                     return;
+                  end if;
+                  if Data (Pos) /= 0 then
+                     Bool_Mask := Bool_Mask or Shift_Left (Unsigned_64 (1), J - 1);
+                  end if;
+                  Pos := Pos + 1;
+               else
+                  Skip_Scalar_Value (Data, Pos, Elem_Type, Skip_Status);
+                  if Skip_Status /= Parse_Ok then
+                     Status := Skip_Status;
+                     return;
+                  end if;
                end if;
             end loop;
 
@@ -385,6 +453,21 @@ is
                      Byte_Len  => Pos - Arr_Start,
                      Count     => Natural (Arr_Len));
                end if;
+            elsif (Elem_Type = Meta_Uint32 or else Elem_Type = Meta_Int32)
+              and then Arr_Len > 0
+              and then First_U32 <= Unsigned_32 (Max_Dim_Extent)
+            then
+               if Suffix_Matches (Key_Buf, Key_Len, ".attention.head_count") then
+                  Meta.N_Heads := Natural (First_U32);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".attention.head_count_kv") then
+                  Meta.N_KV_Heads := Natural (First_U32);
+               elsif Suffix_Matches (Key_Buf, Key_Len, ".expert_feed_forward_length") then
+                  Meta.Expert_FFN_Dim := Natural (First_U32);
+               end if;
+            elsif Elem_Type = Meta_Bool
+              and then Suffix_Matches (Key_Buf, Key_Len, ".attention.sliding_window_pattern")
+            then
+               Meta.SWA_Mask := Bool_Mask;
             end if;
 
          else
@@ -399,7 +482,7 @@ is
 
    procedure Parse_One_Tensor
      (Data    : Byte_Array;
-      Pos     : in out Natural;
+      Pos     : in out Byte_Offset;
       Info    : out Tensor_Info;
       Rel_Off : out Unsigned_64;
       Status  : out Parse_Status)
@@ -520,14 +603,14 @@ is
          return;
       end if;
 
-      Info.Elem_Count := Natural (Elems);
+      Info.Elem_Count := Byte_Offset (Elems);
       Info.Quant      := Quant_Kind;
-      Info.Byte_Size  := Natural (T_Bytes);
+      Info.Byte_Size  := Byte_Offset (T_Bytes);
    end Parse_One_Tensor;
 
    procedure Verify_Tensor_Bounds
-     (Buf_Len     : Natural;
-      Data_Offset : Natural;
+     (Buf_Len     : Byte_Offset;
+      Data_Offset : Byte_Offset;
       Count       : Tensor_Count_Range;
       Rel_Offsets : Rel_Offset_Array;
       Tensors     : in out Tensor_Array;
@@ -541,7 +624,7 @@ is
                      and then Tensors (I).Byte_Size <=
                        Buf_Len - Tensors (I).Abs_Offset))
    is
-      Max_Lo : constant Natural := Buf_Len - Data_Offset;
+      Max_Lo : constant Byte_Offset := Buf_Len - Data_Offset;
    begin
       Status := Parse_Ok;
       for I in 1 .. Count loop
@@ -554,19 +637,19 @@ is
 
          declare
             Rel     : constant Unsigned_64 := Rel_Offsets (I);
-            Rel_Nat : Natural;
-            Abs_Off : Natural;
+            Rel_Off : Byte_Offset;
+            Abs_Off : Byte_Offset;
          begin
             if Rel > Unsigned_64 (Max_Buffer_Bytes) then
                Status := Err_Tensor_Out_Of_Bounds;
                return;
             end if;
-            Rel_Nat := Natural (Rel);
-            if Rel_Nat > Max_Lo then
+            Rel_Off := Byte_Offset (Rel);
+            if Rel_Off > Max_Lo then
                Status := Err_Tensor_Out_Of_Bounds;
                return;
             end if;
-            Abs_Off := Data_Offset + Rel_Nat;
+            Abs_Off := Data_Offset + Rel_Off;
             if Tensors (I).Byte_Size > Buf_Len - Abs_Off then
                Status := Err_Tensor_Out_Of_Bounds;
                return;
@@ -581,16 +664,16 @@ is
       Parsed : out Parsed_GGUF;
       Status : out Parse_Status)
    is
-      Pos          : Natural := 0;
+      Pos          : Byte_Offset := 0;
       Magic        : Unsigned_32;
       Ver          : Unsigned_32;
       Raw_Tensors  : Unsigned_64;
       Raw_KV       : Unsigned_64;
       Ok           : Boolean;
       Sub_Status   : Parse_Status;
-      Align_Nat    : Positive;
-      Rem_Align    : Natural;
-      Data_Off_LL  : Long_Long_Integer;
+      Align_Off    : Byte_Offset;
+      Rem_Align    : Byte_Offset;
+      Data_Off     : Byte_Offset;
       Rel_Offsets  : Rel_Offset_Array := [others => 0];
    begin
       Parsed.Valid        := False;
@@ -672,19 +755,19 @@ is
       end loop;
 
       --  4. Compute aligned Data_Offset.
-      Align_Nat := Parsed.Meta.Alignment;
-      Rem_Align := Pos mod Align_Nat;
+      Align_Off := Byte_Offset (Parsed.Meta.Alignment);
+      Rem_Align := Pos mod Align_Off;
       if Rem_Align = 0 then
-         Data_Off_LL := Long_Long_Integer (Pos);
+         Data_Off := Pos;
       else
-         Data_Off_LL := Long_Long_Integer (Pos) + Long_Long_Integer (Align_Nat - Rem_Align);
+         Data_Off := Pos + (Align_Off - Rem_Align);
       end if;
 
-      if Data_Off_LL > Long_Long_Integer (Data'Length) then
+      if Data_Off > Data'Length then
          Status := Err_Truncated;
          return;
       end if;
-      Parsed.Data_Offset := Natural (Data_Off_LL);
+      Parsed.Data_Offset := Data_Off;
 
       --  5. Verify every tensor's absolute byte range lies within Data.
       Verify_Tensor_Bounds

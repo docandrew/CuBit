@@ -41,9 +41,9 @@ package body GGUF_Builder is
    end F32_To_F16;
 
    --  Simple dynamic byte builder for test GGUF blobs.
-   type Buffer_Builder (Max_Idx : Positive) is record
+   type Buffer_Builder (Max_Idx : Byte_Offset) is record
       Data : Byte_Array (0 .. Max_Idx) := [others => 0];
-      Len  : Natural := 0;
+      Len  : Byte_Offset := 0;
    end record;
 
    procedure Put_Byte (B : in out Buffer_Builder; V : Byte) is
@@ -101,7 +101,7 @@ package body GGUF_Builder is
 
    procedure Align_To (B : in out Buffer_Builder; Alignment : Positive) is
    begin
-      while B.Len mod Alignment /= 0 loop
+      while B.Len mod Byte_Offset (Alignment) /= 0 loop
          Put_Byte (B, 0);
       end loop;
    end Align_To;

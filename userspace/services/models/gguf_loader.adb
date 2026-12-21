@@ -26,6 +26,7 @@ package body GGUF_Loader is
    use type FS.Token;
    use type FS.Wait_Result;
    use type MABI.Outcome;
+   use type Models.Byte_Offset;
    use type Models.GGUF.Parse_Status;
 
    ARENA_PAGES : constant := 256;
@@ -155,8 +156,8 @@ package body GGUF_Loader is
       MO_Res        : MABI.Outcome;
       Ignore_B      : Boolean;
       pragma Unreferenced (Ignore_B);
-      At_Byte       : Natural := 0;
-      Next_Log_Byte : Natural := 256 * 1024 * 1024;
+      At_Byte       : Models.Byte_Offset := 0;
+      Next_Log_Byte : Models.Byte_Offset := 256 * 1024 * 1024;
       Count         : Unsigned_64 := 0;
       Read_St       : Unsigned_32;
       Parse_Res     : Models.GGUF.Parse_Status;
@@ -293,10 +294,11 @@ package body GGUF_Loader is
 
          --  3. Stream 1 MiB chunks directly from filesystem arena into backing storage.
          declare
-            Dst : Models.Byte_Array (0 .. Natural (File_Bytes) - 1)
+            File_Off : constant Models.Byte_Offset := Models.Byte_Offset (File_Bytes);
+            Dst      : Models.Byte_Array (0 .. File_Off - 1)
               with Import, Address => RW_Addr;
          begin
-            while At_Byte < Natural (File_Bytes) loop
+            while At_Byte < File_Off loop
                Read_St := Call
                  (Sess,
                   (Operation => FQ.Queue_Read_At, Handle => Handle,
@@ -313,23 +315,19 @@ package body GGUF_Loader is
                end if;
                exit when Count = 0;
                declare
-                  Take : constant Natural :=
-                    Natural'Min (Natural (Count), Natural (File_Bytes) - At_Byte);
+                  Take : constant Models.Byte_Offset :=
+                    Models.Byte_Offset'Min (Models.Byte_Offset (Count), File_Off - At_Byte);
                   Src  : Models.Byte_Array (0 .. Take - 1)
                     with Import, Address => FS.Arena (Sess) + Storage_Offset (DATA_AT);
                begin
                   Dst (At_Byte .. At_Byte + Take - 1) := Src;
                   At_Byte := At_Byte + Take;
-                  if At_Byte >= Next_Log_Byte and then At_Byte < Natural (File_Bytes) then
+                  if At_Byte >= Next_Log_Byte and then At_Byte < File_Off then
                      CuBit.Log.Info
                        ("models: reading '" & Name & "'" &
-                        Natural'Image (At_Byte / (1024 * 1024)) & " /" &
-                        Natural'Image (Natural (File_Bytes / (1024 * 1024))) & " MiB");
-                     if Next_Log_Byte <= Natural'Last - (256 * 1024 * 1024) then
-                        Next_Log_Byte := Next_Log_Byte + 256 * 1024 * 1024;
-                     else
-                        Next_Log_Byte := Natural'Last;
-                     end if;
+                        Models.Byte_Offset'Image (At_Byte / (1024 * 1024)) & " /" &
+                        Models.Byte_Offset'Image (File_Off / (1024 * 1024)) & " MiB");
+                     Next_Log_Byte := Next_Log_Byte + 256 * 1024 * 1024;
                   end if;
                end;
             end loop;
@@ -339,7 +337,7 @@ package body GGUF_Loader is
                             Op_Deadline, Ignore_U);
          FS.Close (Sess);
 
-         if At_Byte /= Natural (File_Bytes) then
+         if At_Byte /= Models.Byte_Offset (File_Bytes) then
             Cleanup_Backing;
             Status := Err_Read_Failed;
             return;
@@ -376,7 +374,7 @@ package body GGUF_Loader is
             Item.Mem_Obj          := MO_Obj;
          end if;
 
-         Item.Byte_Len := Natural (File_Bytes);
+         Item.Byte_Len := Models.Byte_Offset (File_Bytes);
 
          --  5. FIPS 140-3 approved SHA-256 + SPARK-proved Models.GGUF.Parse
          --     directly over the hardware read-only sealed pages!

@@ -34,7 +34,7 @@ package body Models.Transformer_Fast is
    procedure Free_Control is new Ada.Unchecked_Deallocation (Worker_Control, Worker_Control_Access);
    procedure Free_Worker  is new Ada.Unchecked_Deallocation (MatVec_Worker, MatVec_Worker_Access);
 
-   function Read_F32_LE (Data : Byte_Array; Off : Natural) return Float is
+   function Read_F32_LE (Data : Byte_Array; Off : Byte_Offset) return Float is
      (U32_To_Float
         (Unsigned_32 (Data (Off))
          or Shift_Left (Unsigned_32 (Data (Off + 1)), 8)
@@ -525,7 +525,7 @@ package body Models.Transformer_Fast is
       Cols     : Positive;
       Reuse_Q8 : Boolean := False)
    is
-      Stride : constant Natural := QK.Row_Byte_Stride (Tensor.Quant, Cols);
+      Stride : constant QK.Row_Stride_Bytes := QK.Row_Byte_Stride (Tensor.Quant, Cols);
    begin
       if not Reuse_Q8 then
          Quantize_For_Kind (Sess, QK.Activation_Kind_Of (Tensor.Quant), X.all, Cols);
@@ -571,10 +571,10 @@ package body Models.Transformer_Fast is
    begin
       if Bias_T.Quant = G.Quant_F32 then
          declare
-            Base : constant Natural := Bias_T.Abs_Offset;
+            Base : constant Byte_Offset := Bias_T.Abs_Offset;
          begin
             for I in 0 .. Len - 1 loop
-               Vec (V_Off + I) := Vec (V_Off + I) + Read_F32_LE (Data, Base + I * 4);
+               Vec (V_Off + I) := Vec (V_Off + I) + Read_F32_LE (Data, Base + Byte_Offset (I) * 4);
             end loop;
          end;
       else
@@ -609,10 +609,11 @@ package body Models.Transformer_Fast is
 
       if Norm_T.Quant = G.Quant_F32 then
          declare
-            Base : constant Natural := Norm_T.Abs_Offset;
+            Base : constant Byte_Offset := Norm_T.Abs_Offset;
          begin
             for I in 0 .. Dim - 1 loop
-               Out_V (O_Off + I) := Read_F32_LE (Data, Base + I * 4) * (Inv * In_V (I_Off + I));
+               Out_V (O_Off + I) :=
+                 Read_F32_LE (Data, Base + Byte_Offset (I) * 4) * (Inv * In_V (I_Off + I));
             end loop;
          end;
       else
@@ -626,6 +627,43 @@ package body Models.Transformer_Fast is
          end;
       end if;
    end RMS_Norm_At;
+
+   procedure RMS_Norm_InPlace_At
+     (Vec    : in out Float_Array;
+      V_Off  : Natural;
+      Data   : Byte_Array;
+      Norm_T : G.Tensor_Info;
+      Dim    : Positive;
+      Eps    : Float)
+   with Inline is
+      SS  : Float := 0.0;
+      Inv : Float;
+   begin
+      for I in 0 .. Dim - 1 loop
+         SS := SS + Vec (V_Off + I) * Vec (V_Off + I);
+      end loop;
+      Inv := 1.0 / Sqrt (SS / Float (Dim) + Eps);
+
+      if Norm_T.Quant = G.Quant_F32 then
+         declare
+            Base : constant Byte_Offset := Norm_T.Abs_Offset;
+         begin
+            for I in 0 .. Dim - 1 loop
+               Vec (V_Off + I) :=
+                 Read_F32_LE (Data, Base + Byte_Offset (I) * 4) * (Inv * Vec (V_Off + I));
+            end loop;
+         end;
+      else
+         declare
+            W : Float_Array (0 .. Dim - 1) := [others => 0.0];
+         begin
+            QK.Read_Row (Data, Norm_T.Abs_Offset, Norm_T.Quant, Dim, W);
+            for I in 0 .. Dim - 1 loop
+               Vec (V_Off + I) := W (I) * (Inv * Vec (V_Off + I));
+            end loop;
+         end;
+      end if;
+   end RMS_Norm_InPlace_At;
 
    function Layer_Tensor_Name (L : Natural; Suffix : String) return String is
       Img : constant String := Natural'Image (L);
@@ -649,6 +687,7 @@ package body Models.Transformer_Fast is
       Out_Idx   : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, "output.weight");
       Eff_Ctx   : Natural;
       KV_Heads  : Natural;
+      Head_Sz   : Natural;
       Half_Head : Natural;
    begin
       Model.Ready := False;
@@ -662,7 +701,15 @@ package body Models.Transformer_Fast is
       end if;
 
       KV_Heads := (if Meta.N_KV_Heads > 0 then Meta.N_KV_Heads else Meta.N_Heads);
-      if Meta.Dim mod Meta.N_Heads /= 0 or else Meta.N_Heads mod KV_Heads /= 0 then
+      if Meta.Head_Size > 0 then
+         Head_Sz := Meta.Head_Size;
+      else
+         if Meta.Dim mod Meta.N_Heads /= 0 then
+            return;
+         end if;
+         Head_Sz := Meta.Dim / Meta.N_Heads;
+      end if;
+      if Head_Sz < 2 or else Head_Sz mod 2 /= 0 or else Meta.N_Heads mod KV_Heads /= 0 then
          return;
       end if;
 
@@ -670,11 +717,12 @@ package body Models.Transformer_Fast is
 
       Model.Weights       := Weights;
       Model.Dim           := Meta.Dim;
+      Model.Q_Dim         := Meta.N_Heads * Head_Sz;
       Model.N_Layers      := Meta.N_Layers;
       Model.N_Heads       := Meta.N_Heads;
       Model.N_KV_Heads    := KV_Heads;
-      Model.Head_Size     := Meta.Dim / Meta.N_Heads;
-      Model.KV_Dim        := (Meta.Dim * KV_Heads) / Meta.N_Heads;
+      Model.Head_Size     := Head_Sz;
+      Model.KV_Dim        := KV_Heads * Head_Sz;
       Model.KV_Mul        := Meta.N_Heads / KV_Heads;
       Model.Hidden_Dim    := Meta.Hidden_Dim;
       Model.Vocab_Size    :=
@@ -705,6 +753,8 @@ package body Models.Transformer_Fast is
             BQ : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_q.bias"));
             BK : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_k.bias"));
             BV : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_v.bias"));
+            QN : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_q_norm.weight"));
+            KN : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_k_norm.weight"));
             WO : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "attn_output.weight"));
             FN : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "ffn_norm.weight"));
             WG : constant G.Tensor_Count_Range := G.Find_Tensor (Parsed, Layer_Tensor_Name (L, "ffn_gate.weight"));
@@ -728,6 +778,10 @@ package body Models.Transformer_Fast is
                Attn_Q_Bias => (if BQ /= 0 then Parsed.Tensors (BQ) else (others => <>)),
                Attn_K_Bias => (if BK /= 0 then Parsed.Tensors (BK) else (others => <>)),
                Attn_V_Bias => (if BV /= 0 then Parsed.Tensors (BV) else (others => <>)),
+               Has_Q_Norm  => QN /= 0,
+               Has_K_Norm  => KN /= 0,
+               Attn_Q_Norm => (if QN /= 0 then Parsed.Tensors (QN) else (others => <>)),
+               Attn_K_Norm => (if KN /= 0 then Parsed.Tensors (KN) else (others => <>)),
                Attn_Output => Parsed.Tensors (WO),
                FFN_Norm    => Parsed.Tensors (FN),
                FFN_Gate    => Parsed.Tensors (WG),
@@ -777,7 +831,8 @@ package body Models.Transformer_Fast is
       Sess      : in out Runtime_Session)
    is
       KV_Total : constant Natural := Model.N_Layers * Model.Max_Ctx * Model.KV_Dim;
-      Max_Cols : constant Natural := Natural'Max (Model.Dim, Model.Hidden_Dim);
+      XB_Dim   : constant Natural := Natural'Max (Model.Dim, Model.Q_Dim);
+      Max_Cols : constant Natural := Natural'Max (XB_Dim, Model.Hidden_Dim);
       B_Max    : constant Natural := QK.Max_MatMat_Batch;
    begin
       Destroy_Session (Sess);
@@ -791,9 +846,9 @@ package body Models.Transformer_Fast is
       Sess.Vocab          := Model.Vocab_Size;
       Sess.High_Water_Pos := Model.Max_Ctx;
       Sess.X              := new Float_Array (0 .. Model.Dim - 1);
-      Sess.XB             := new Float_Array (0 .. Model.Dim - 1);
+      Sess.XB             := new Float_Array (0 .. XB_Dim - 1);
       Sess.XB2            := new Float_Array (0 .. Model.Dim - 1);
-      Sess.Q              := new Float_Array (0 .. Model.Dim - 1);
+      Sess.Q              := new Float_Array (0 .. Model.Q_Dim - 1);
       Sess.K              := new Float_Array (0 .. Model.KV_Dim - 1);
       Sess.V              := new Float_Array (0 .. Model.KV_Dim - 1);
       Sess.HB             := new Float_Array (0 .. Model.Hidden_Dim - 1);
@@ -805,9 +860,9 @@ package body Models.Transformer_Fast is
       Sess.X_Q8           := new QK.Q8_Act_Array (0 .. B_Max * ((Max_Cols / 32) + 4) - 1);
       Sess.X_Q8K          := new QK.Q8K_Act_Array (0 .. B_Max * ((Max_Cols / 256) + 2) - 1);
       Sess.BX             := new Float_Array (0 .. B_Max * Model.Dim - 1);
-      Sess.BXB            := new Float_Array (0 .. B_Max * Model.Dim - 1);
+      Sess.BXB            := new Float_Array (0 .. B_Max * XB_Dim - 1);
       Sess.BXB2           := new Float_Array (0 .. B_Max * Model.Dim - 1);
-      Sess.BQ             := new Float_Array (0 .. B_Max * Model.Dim - 1);
+      Sess.BQ             := new Float_Array (0 .. B_Max * Model.Q_Dim - 1);
       Sess.BK             := new Float_Array (0 .. B_Max * Model.KV_Dim - 1);
       Sess.BV             := new Float_Array (0 .. B_Max * Model.KV_Dim - 1);
       Sess.BHB            := new Float_Array (0 .. B_Max * Model.Hidden_Dim - 1);
@@ -1007,6 +1062,7 @@ package body Models.Transformer_Fast is
    is
       Data       : Byte_Array renames Model.Weights.all;
       Dim        : constant Positive := Model.Dim;
+      Q_Dim      : constant Positive := Model.Q_Dim;
       KV_Dim     : constant Positive := Model.KV_Dim;
       Hidden_Dim : constant Positive := Model.Hidden_Dim;
       Head_Size  : constant Positive := Model.Head_Size;
@@ -1015,13 +1071,13 @@ package body Models.Transformer_Fast is
       KV_Mul     : constant Positive := Model.KV_Mul;
       Inv_Sqrt_H : constant Float := 1.0 / Sqrt (Float (Head_Size));
       Rope_Base  : constant Natural := Pos * Half_Head;
-      Emb_Stride : constant Natural := QK.Row_Byte_Stride (Model.Token_Embd.Quant, Dim);
+      Emb_Stride : constant QK.Row_Stride_Bytes := QK.Row_Byte_Stride (Model.Token_Embd.Quant, Dim);
    begin
       if Pos + 1 > Sess.High_Water_Pos then
          Sess.High_Water_Pos := Pos + 1;
       end if;
 
-      QK.Read_Row (Data, Model.Token_Embd.Abs_Offset + Token * Emb_Stride,
+      QK.Read_Row (Data, Model.Token_Embd.Abs_Offset + Byte_Offset (Token) * Emb_Stride,
                    Model.Token_Embd.Quant, Dim, Sess.X.all);
 
       for L in 0 .. Model.N_Layers - 1 loop
@@ -1057,7 +1113,7 @@ package body Models.Transformer_Fast is
                 Row_Step2 => QK.Row_Byte_Stride (LT.Attn_K.Quant, Dim),
                 Row_Step3 => QK.Row_Byte_Stride (LT.Attn_V.Quant, Dim),
                 Cols      => Dim,
-                Rows      => Dim,
+                Rows      => Q_Dim,
                 Rows2     => KV_Dim,
                 Rows3     => KV_Dim,
                 X_F32     => Sess.XB,
@@ -1068,9 +1124,22 @@ package body Models.Transformer_Fast is
                 Y_Out3    => Sess.V,
                 others    => <>));
 
-            if LT.Has_Q_Bias then Add_Bias_At (Sess.Q.all, 0, Data, LT.Attn_Q_Bias, Dim); end if;
+            if LT.Has_Q_Bias then Add_Bias_At (Sess.Q.all, 0, Data, LT.Attn_Q_Bias, Q_Dim); end if;
             if LT.Has_K_Bias then Add_Bias_At (Sess.K.all, 0, Data, LT.Attn_K_Bias, KV_Dim); end if;
             if LT.Has_V_Bias then Add_Bias_At (Sess.V.all, 0, Data, LT.Attn_V_Bias, KV_Dim); end if;
+
+            if LT.Has_Q_Norm then
+               for H in 0 .. N_Heads - 1 loop
+                  RMS_Norm_InPlace_At
+                    (Sess.Q.all, H * Head_Size, Data, LT.Attn_Q_Norm, Head_Size, Model.RMS_Eps);
+               end loop;
+            end if;
+            if LT.Has_K_Norm then
+               for H in 0 .. Model.N_KV_Heads - 1 loop
+                  RMS_Norm_InPlace_At
+                    (Sess.K.all, H * Head_Size, Data, LT.Attn_K_Norm, Head_Size, Model.RMS_Eps);
+               end loop;
+            end if;
 
             Apply_RoPE_Heads_At
               (Sess.Q.all, 0, N_Heads, Head_Size, Half_Head, Rope_Base,
@@ -1112,7 +1181,7 @@ package body Models.Transformer_Fast is
             end;
 
             --  3. Attention output projection + residual.
-            Run_MatVec (Model, Sess, LT.Attn_Output, Sess.XB, Sess.XB2, Dim, Dim);
+            Run_MatVec (Model, Sess, LT.Attn_Output, Sess.XB, Sess.XB2, Dim, Q_Dim);
             for D in 0 .. Dim - 1 loop
                Sess.X (D) := Sess.X (D) + Sess.XB2 (D);
             end loop;
@@ -1167,6 +1236,7 @@ package body Models.Transformer_Fast is
    is
       Data       : Byte_Array renames Model.Weights.all;
       Dim        : constant Positive := Model.Dim;
+      Q_Dim      : constant Positive := Model.Q_Dim;
       KV_Dim     : constant Positive := Model.KV_Dim;
       Hidden_Dim : constant Positive := Model.Hidden_Dim;
       Head_Size  : constant Positive := Model.Head_Size;
@@ -1174,7 +1244,7 @@ package body Models.Transformer_Fast is
       N_Heads    : constant Positive := Model.N_Heads;
       KV_Mul     : constant Positive := Model.KV_Mul;
       Inv_Sqrt_H : constant Float := 1.0 / Sqrt (Float (Head_Size));
-      Emb_Stride : constant Natural := QK.Row_Byte_Stride (Model.Token_Embd.Quant, Dim);
+      Emb_Stride : constant QK.Row_Stride_Bytes := QK.Row_Byte_Stride (Model.Token_Embd.Quant, Dim);
       Total      : constant Natural := Tokens'Length;
       Offset     : Natural := 0;
    begin
@@ -1202,7 +1272,8 @@ package body Models.Transformer_Fast is
             for T in 0 .. B_Cnt - 1 loop
                QK.Read_Row
                  (Data,
-                  Model.Token_Embd.Abs_Offset + Tokens (Tokens'First + Offset + T) * Emb_Stride,
+                  Model.Token_Embd.Abs_Offset
+                    + Byte_Offset (Tokens (Tokens'First + Offset + T)) * Emb_Stride,
                   Model.Token_Embd.Quant, Dim, Sess.BX.all, T * Dim);
             end loop;
 
@@ -1244,7 +1315,7 @@ package body Models.Transformer_Fast is
                       Row_Step2 => QK.Row_Byte_Stride (LT.Attn_K.Quant, Dim),
                       Row_Step3 => QK.Row_Byte_Stride (LT.Attn_V.Quant, Dim),
                       Cols      => Dim,
-                      Rows      => Dim,
+                      Rows      => Q_Dim,
                       Rows2     => KV_Dim,
                       Rows3     => KV_Dim,
                       B_Count   => B_Cnt,
@@ -1256,20 +1327,36 @@ package body Models.Transformer_Fast is
                       Y_Out3    => Sess.BV,
                       others    => <>));
 
-                  --  Biases + RoPE + FP16 KV-cache stores for all B_Cnt tokens.
+                  --  Biases + optional per-head QK-RMSNorm + RoPE + FP16 KV-cache stores.
                   for T in 0 .. B_Cnt - 1 loop
                      declare
                         Pos        : constant Natural := B_Pos + T;
                         Rope_Base  : constant Natural := Pos * Half_Head;
                         Pos_KV_Off : constant Natural := Layer_Base + Pos * KV_Dim;
+                        Q_Base     : constant Natural := T * Q_Dim;
                         K_Base     : constant Natural := T * KV_Dim;
                      begin
-                        if LT.Has_Q_Bias then Add_Bias_At (Sess.BQ.all, T * Dim, Data, LT.Attn_Q_Bias, Dim); end if;
+                        if LT.Has_Q_Bias then Add_Bias_At (Sess.BQ.all, Q_Base, Data, LT.Attn_Q_Bias, Q_Dim); end if;
                         if LT.Has_K_Bias then Add_Bias_At (Sess.BK.all, K_Base, Data, LT.Attn_K_Bias, KV_Dim); end if;
                         if LT.Has_V_Bias then Add_Bias_At (Sess.BV.all, K_Base, Data, LT.Attn_V_Bias, KV_Dim); end if;
 
+                        if LT.Has_Q_Norm then
+                           for H in 0 .. N_Heads - 1 loop
+                              RMS_Norm_InPlace_At
+                                (Sess.BQ.all, Q_Base + H * Head_Size,
+                                 Data, LT.Attn_Q_Norm, Head_Size, Model.RMS_Eps);
+                           end loop;
+                        end if;
+                        if LT.Has_K_Norm then
+                           for H in 0 .. Model.N_KV_Heads - 1 loop
+                              RMS_Norm_InPlace_At
+                                (Sess.BK.all, K_Base + H * Head_Size,
+                                 Data, LT.Attn_K_Norm, Head_Size, Model.RMS_Eps);
+                           end loop;
+                        end if;
+
                         Apply_RoPE_Heads_At
-                          (Sess.BQ.all, T * Dim, N_Heads, Head_Size, Half_Head, Rope_Base,
+                          (Sess.BQ.all, Q_Base, N_Heads, Head_Size, Half_Head, Rope_Base,
                            Model.Rope_Cos.all, Model.Rope_Sin.all, Model.Use_Neox_Rope);
                         Apply_RoPE_Heads_At
                           (Sess.BK.all, K_Base, Model.N_KV_Heads, Head_Size, Half_Head, Rope_Base,
@@ -1286,7 +1373,7 @@ package body Models.Transformer_Fast is
                   Dispatch_Job
                     (Sess,
                      (Kind       => Job_Attention_Batch,
-                      Cols       => Dim,
+                      Cols       => Q_Dim,
                       B_Count    => B_Cnt,
                       X_F32      => Sess.BQ,
                       Y_Out      => Sess.BXB,
@@ -1304,14 +1391,14 @@ package body Models.Transformer_Fast is
                       others     => <>));
 
                   --  Batched Attention Output projection + residual.
-                  Quantize_For_Kind (Sess, O_Kind, Sess.BXB.all, Dim, B_Cnt);
+                  Quantize_For_Kind (Sess, O_Kind, Sess.BXB.all, Q_Dim, B_Cnt);
                   Dispatch_Job
                     (Sess,
                      (Kind     => Job_MatMat,
                       Weights  => Model.Weights,
                       Tensor   => LT.Attn_Output,
-                      Row_Step => QK.Row_Byte_Stride (LT.Attn_Output.Quant, Dim),
-                      Cols     => Dim,
+                      Row_Step => QK.Row_Byte_Stride (LT.Attn_Output.Quant, Q_Dim),
+                      Cols     => Q_Dim,
                       Rows     => Dim,
                       B_Count  => B_Cnt,
                       X_F32    => Sess.BXB,
@@ -1423,7 +1510,7 @@ package body Models.Transformer_Fast is
    is
       Data   : Byte_Array renames Model.Weights.all;
       Dim    : constant Positive := Model.Dim;
-      Stride : constant Natural := QK.Row_Byte_Stride (Model.Output_Proj.Quant, Dim);
+      Stride : constant QK.Row_Stride_Bytes := QK.Row_Byte_Stride (Model.Output_Proj.Quant, Dim);
       Raw    : Float_Array (0 .. Choices'Length - 1);
    begin
       RMS_Norm_At (Sess.XB.all, 0, Sess.X.all, 0, Data, Model.Output_Norm, Dim, Model.RMS_Eps);
@@ -1439,7 +1526,7 @@ package body Models.Transformer_Fast is
             end if;
             QK.Compute_MatVec_Range
               (Data      => Data,
-               Base_Off  => Model.Output_Proj.Abs_Offset + Row_Id * Stride,
+               Base_Off  => Model.Output_Proj.Abs_Offset + Byte_Offset (Row_Id) * Stride,
                Quant     => Model.Output_Proj.Quant,
                Stride    => Stride,
                Cols      => Dim,

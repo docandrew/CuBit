@@ -10,9 +10,12 @@
 --  barriers and zero-syscall spin-burst / 0%-CPU futex parking.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
+with System;
+with Models.Inkling2_Core;
 with Models.Transformer_Core;
 
 package Cubit_MatVec_Pool is
+   package I2 renames Models.Inkling2_Core;
    package TC renames Models.Transformer_Core;
 
    Max_Threads : constant := 16;
@@ -32,5 +35,10 @@ package Cubit_MatVec_Pool is
 
    --  Matches Models.Transformer_Core.Parallel_Dispatch_Proc.
    procedure Dispatch (Job : TC.Parallel_Job);
+
+   --  Matches Models.Inkling2_Core.Parallel_Run_Proc.
+   procedure Run_Parallel
+     (Ctx : System.Address;
+      Fn  : I2.Worker_Slice_Proc);
 
 end Cubit_MatVec_Pool;

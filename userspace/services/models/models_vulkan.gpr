@@ -28,6 +28,7 @@ project Models_Vulkan is
       for Switches ("models-math.adb")             use Compute_Kernel_Switches;
       for Switches ("models-quant_kernels.adb")    use Compute_Kernel_Switches;
       for Switches ("models-transformer_core.adb") use Compute_Kernel_Switches;
+      for Switches ("models-inkling2_core.adb")    use Compute_Kernel_Switches;
       for Switches ("cubit_matvec_pool.adb")       use Compute_Kernel_Switches;
    end Compiler;
 

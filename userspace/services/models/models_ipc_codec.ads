@@ -187,7 +187,7 @@ package Models_IPC_Codec is
      (B            : Type_Bindings;
       Loaded       : Boolean;
       Name         : String;
-      Bytes        : Natural;
+      Bytes        : Models.Byte_Offset;
       Arch         : String;
       Layers       : Natural;
       Dim          : Natural;

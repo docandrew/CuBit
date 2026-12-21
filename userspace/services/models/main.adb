@@ -52,6 +52,7 @@ with Models.Builtin_Weights;
 with Models.Catalog;
 with Models.GGUF;
 with Models.GPU_Shield;
+with Models.Inkling2_Core;
 with Models.Math;
 with Models.Policy;
 with Models.Tokenizer;
@@ -75,6 +76,7 @@ procedure Main is
    package GS    renames Models.GPU_Shield;
    package H     renames CuBit.Handles;
    package HIPC  renames CuBit.Handles.IPC;
+   package I2    renames Models.Inkling2_Core;
    package MC    renames CCL.IPC.Models_Contract;
    package MO    renames CuBit.Handles.Memory_Objects;
    package P     renames Models.Policy;
@@ -92,6 +94,7 @@ procedure Main is
    use type HIPC.Reply_Outcome;
    use type Llm_Client.Exchange_Status;
    use type MC.Stream_Stop_Reason;
+   use type Models.Byte_Offset;
    use type Models.Classification_Status;
    use type Models.Provider_Index;
    use type P.Admission_Verdict;
@@ -149,12 +152,15 @@ procedure Main is
       --  External real GGUF LLM loaded from read-only @system/models/ into a
       --  hardware-sealed read-only CuBit Memory Object.
       Ext_Loaded     : Boolean := False;
+      Ext_Is_Inkling2 : Boolean := False;
       Ext_Name       : String (1 .. 64) := [others => ' '];
       Ext_Name_Len   : Natural := 0;
       Ext_GGUF       : GGUF_Loader.Loaded_GGUF;
       Ext_Model      : AW.Compiled_Model_Access := null;
+      Ext_Ink_Model  : AW.Inkling2_Model_Access := null;
       Ext_Tok        : AW.Tokenizer_Access := null;
       Ext_Sess       : AW.Session_Access := null;
+      Ext_Ink_Sess   : AW.Inkling2_Session_Access := null;
       Ext_Sess_Owner : DI.Domain_Identity := DI.No_Domain;
       Ext_Prompt_Ids : Tok.Int_Array (0 .. 2047) := [others => 0];
       Ext_Token_Ids  : TC.Token_Id_Array (0 .. 2047) := [others => 0];
@@ -254,8 +260,10 @@ procedure Main is
    function Ext_GGUF_Ram_MiB (State : Service_State) return Models.MiB_Count is
      (if State.Ext_Loaded
       then Models.MiB_Count
-        (Natural'Max (1, State.Ext_GGUF.Byte_Len / (1024 * 1024))
-         + Natural (TC.Session_Ram_MiB (State.Ext_Model.all)))
+        (Natural'Max (1, Natural (State.Ext_GGUF.Byte_Len / (1024 * 1024)))
+         + Natural (if State.Ext_Is_Inkling2
+                    then I2.Session_Ram_MiB (State.Ext_Ink_Model.all)
+                    else TC.Session_Ram_MiB (State.Ext_Model.all)))
       else 1);
 
    function Active_Spam_Label (State : Service_State) return String is
@@ -584,109 +592,161 @@ procedure Main is
             end loop;
 
             Tok.Encode (State.Ext_Tok.all, User_Text, State.Ext_Prompt_Ids, P_Cnt);
-            if P_Cnt = 0 then
-               State.Ext_Prompt_Ids (0) := State.Ext_Model.BOS_Id;
-               P_Cnt := 1;
-            end if;
-            if P_Cnt >= State.Ext_Model.Max_Ctx then
-               P_Cnt := Natural'Max (1, State.Ext_Model.Max_Ctx - 1);
-            end if;
-            for I in 0 .. P_Cnt - 1 loop
-               State.Ext_Token_Ids (I) := State.Ext_Prompt_Ids (I);
-            end loop;
-
-            T0 := CuBit.Monotonic.Milliseconds;
             declare
-               use type GS.GPU_Access_Mode;
-               GPU_Mode  : GS.GPU_Access_Mode := GS.CPU_Only;
-               GPU_OK    : Boolean := False;
-               GPU_Scrub : Boolean := False;
-               Dummy_Tok : Natural := 0;
+               M_BOS   : constant Natural :=
+                 (if State.Ext_Is_Inkling2 then State.Ext_Ink_Model.BOS_Id else State.Ext_Model.BOS_Id);
+               M_Ctx   : constant Natural :=
+                 (if State.Ext_Is_Inkling2 then State.Ext_Ink_Model.Max_Ctx else State.Ext_Model.Max_Ctx);
+               M_Vocab : constant Natural :=
+                 (if State.Ext_Is_Inkling2 then State.Ext_Ink_Model.Vocab_Unpadded else State.Ext_Model.Vocab_Size);
             begin
-               Models_GPU_Backend.Begin_Inference
-                 (Mode_Shielded or else Caller.Shielded, GPU_Mode);
-               if GPU_Mode /= GS.CPU_Only then
-                  Models_GPU_Backend.Forward_Tokens
-                    (Model               => State.Ext_Model.all,
-                     Sess                => State.Ext_Sess.all,
-                     Tokens              => State.Ext_Token_Ids (0 .. P_Cnt - 1),
-                     Start_Pos           => 0,
-                     Compute_Last_Logits => True,
-                     Argmax_Token        => Dummy_Tok,
-                     OK                  => GPU_OK);
-                  if GPU_OK then
-                     Models_GPU_Backend.Read_Logits
-                       (State.Ext_Model.all, State.Ext_Sess.all, GPU_OK);
-                  end if;
-                  Models_GPU_Backend.End_Inference
-                    (Active_Mode   => GPU_Mode,
-                     Force_Zeroize => Mode_Shielded or else Caller.Shielded or else not GPU_OK,
-                     Scrubbed      => GPU_Scrub);
-                  if GPU_OK then
-                     --  Compute softmax probabilities over the K choice tokens from GPU logits.
-                     declare
-                        Max_L : Float := -1.0e30;
-                        Sum_E : Float := 0.0;
-                     begin
-                        for I in 0 .. K - 1 loop
-                           declare
-                              Lv : constant Float := State.Ext_Sess.Logits (Choices (I));
-                           begin
-                              if Lv > Max_L then
-                                 Max_L := Lv;
-                              end if;
-                           end;
+               if P_Cnt = 0 then
+                  State.Ext_Prompt_Ids (0) := M_BOS;
+                  P_Cnt := 1;
+               end if;
+               if P_Cnt >= M_Ctx then
+                  P_Cnt := Natural'Max (1, M_Ctx - 1);
+               end if;
+               for I in 0 .. P_Cnt - 1 loop
+                  State.Ext_Token_Ids (I) := State.Ext_Prompt_Ids (I);
+               end loop;
+
+               T0 := CuBit.Monotonic.Milliseconds;
+               declare
+                  use type GS.GPU_Access_Mode;
+                  GPU_Mode  : GS.GPU_Access_Mode := GS.CPU_Only;
+                  GPU_OK    : Boolean := False;
+                  GPU_Scrub : Boolean := False;
+                  Dummy_Tok : Natural := 0;
+               begin
+                  Models_GPU_Backend.Begin_Inference
+                    (Mode_Shielded or else Caller.Shielded, GPU_Mode);
+                  if GPU_Mode /= GS.CPU_Only then
+                     if State.Ext_Is_Inkling2 then
+                        GPU_OK := True;
+                        for I in 0 .. P_Cnt - 1 loop
+                           Models_GPU_Backend.Forward_Inkling2_Token
+                             (Model          => State.Ext_Ink_Model.all,
+                              Sess           => State.Ext_Ink_Sess.all,
+                              Token          => State.Ext_Token_Ids (I),
+                              Pos            => I,
+                              Compute_Logits => (I = P_Cnt - 1),
+                              Argmax_Token   => Dummy_Tok,
+                              OK             => GPU_OK);
+                           exit when not GPU_OK;
                         end loop;
-                        for I in 0 .. K - 1 loop
-                           Probs (I) := Models.Math.Exp (State.Ext_Sess.Logits (Choices (I)) - Max_L);
-                           Sum_E := Sum_E + Probs (I);
-                        end loop;
-                        if Sum_E > 0.0 then
-                           for I in 0 .. K - 1 loop
-                              Probs (I) := Probs (I) / Sum_E;
-                           end loop;
+                        if GPU_OK then
+                           Models_GPU_Backend.Read_Inkling2_Logits
+                             (State.Ext_Ink_Model.all, State.Ext_Ink_Sess.all, GPU_OK);
                         end if;
-                     end;
+                     else
+                        Models_GPU_Backend.Forward_Tokens
+                          (Model               => State.Ext_Model.all,
+                           Sess                => State.Ext_Sess.all,
+                           Tokens              => State.Ext_Token_Ids (0 .. P_Cnt - 1),
+                           Start_Pos           => 0,
+                           Compute_Last_Logits => True,
+                           Argmax_Token        => Dummy_Tok,
+                           OK                  => GPU_OK);
+                        if GPU_OK then
+                           Models_GPU_Backend.Read_Logits
+                             (State.Ext_Model.all, State.Ext_Sess.all, GPU_OK);
+                        end if;
+                     end if;
+                     Models_GPU_Backend.End_Inference
+                       (Active_Mode   => GPU_Mode,
+                        Force_Zeroize => Mode_Shielded or else Caller.Shielded or else not GPU_OK,
+                        Scrubbed      => GPU_Scrub);
+                     if GPU_OK then
+                        declare
+                           Max_L : Float := -1.0e30;
+                           Sum_E : Float := 0.0;
+                           Logits_Ref : constant TC.Float_Array_Access :=
+                             (if State.Ext_Is_Inkling2
+                              then State.Ext_Ink_Sess.Logits
+                              else State.Ext_Sess.Logits);
+                        begin
+                           for I in 0 .. K - 1 loop
+                              declare
+                                 Lv : constant Float := Logits_Ref (Choices (I));
+                              begin
+                                 if Lv > Max_L then
+                                    Max_L := Lv;
+                                 end if;
+                              end;
+                           end loop;
+                           for I in 0 .. K - 1 loop
+                              Probs (I) := Models.Math.Exp (Logits_Ref (Choices (I)) - Max_L);
+                              Sum_E := Sum_E + Probs (I);
+                           end loop;
+                           if Sum_E > 0.0 then
+                              for I in 0 .. K - 1 loop
+                                 Probs (I) := Probs (I) / Sum_E;
+                              end loop;
+                           end if;
+                        end;
+                     end if;
+                     if GPU_Scrub then
+                        B.Record_Zeroize (State.Broker);
+                     end if;
                   end if;
-                  if GPU_Scrub then
-                     B.Record_Zeroize (State.Broker);
+                  if not GPU_OK then
+                     Cubit_MatVec_Pool.Begin_Burst;
+                     if State.Ext_Is_Inkling2 then
+                        for I in 0 .. P_Cnt - 1 loop
+                           I2.Forward_Token
+                             (State.Ext_Ink_Model.all, State.Ext_Ink_Sess.all,
+                              State.Ext_Token_Ids (I), I, Compute_Logits => False);
+                        end loop;
+                        declare
+                           I2_Choices : I2.Token_Id_Array (0 .. K - 1);
+                        begin
+                           for I in 0 .. K - 1 loop
+                              I2_Choices (I) := Choices (I);
+                           end loop;
+                           I2.Score_Token_Choices
+                             (State.Ext_Ink_Model.all, State.Ext_Ink_Sess.all, I2_Choices, Probs);
+                        end;
+                     else
+                        TC.Forward_Tokens
+                          (Model               => State.Ext_Model.all,
+                           Sess                => State.Ext_Sess.all,
+                           Tokens              => State.Ext_Token_Ids (0 .. P_Cnt - 1),
+                           Start_Pos           => 0,
+                           Compute_Last_Logits => False);
+                        TC.Score_Token_Choices (State.Ext_Model.all, State.Ext_Sess.all, Choices, Probs);
+                     end if;
+                     Cubit_MatVec_Pool.End_Burst;
                   end if;
+               end;
+               T1 := CuBit.Monotonic.Milliseconds;
+
+               if Mode_Shielded or else Caller.Shielded then
+                  if State.Ext_Is_Inkling2 then
+                     I2.Zeroize_Session (State.Ext_Ink_Sess.all);
+                  else
+                     TC.Zeroize_Session (State.Ext_Sess.all);
+                  end if;
+                  B.Record_Zeroize (State.Broker);
+                  State.Ext_Sess_Owner := DI.No_Domain;
+               else
+                  State.Ext_Sess_Owner := State.Caller_Domain;
                end if;
-               if not GPU_OK then
-                  Cubit_MatVec_Pool.Begin_Burst;
-                  TC.Forward_Tokens
-                    (Model               => State.Ext_Model.all,
-                     Sess                => State.Ext_Sess.all,
-                     Tokens              => State.Ext_Token_Ids (0 .. P_Cnt - 1),
-                     Start_Pos           => 0,
-                     Compute_Last_Logits => False);
-                  TC.Score_Token_Choices (State.Ext_Model.all, State.Ext_Sess.all, Choices, Probs);
-                  Cubit_MatVec_Pool.End_Burst;
-               end if;
+
+               for I in 0 .. K - 1 loop
+                  if Probs (I) > Best_P then
+                     Best_P := Probs (I);
+                     Best_I := I;
+                  end if;
+               end loop;
+
+               Ok          := True;
+               Variant_Idx := Best_I + 1;
+               Confidence  := Natural (Float'Rounding (Best_P * 100.0));
+               Rows_Scored := K;
+               Vocab_Size  := M_Vocab;
+               Elapsed_Ms  := Natural (Unsigned_64'Max (1, T1 - T0));
             end;
-            T1 := CuBit.Monotonic.Milliseconds;
-
-            if Mode_Shielded or else Caller.Shielded then
-               TC.Zeroize_Session (State.Ext_Sess.all);
-               B.Record_Zeroize (State.Broker);
-               State.Ext_Sess_Owner := DI.No_Domain;
-            else
-               State.Ext_Sess_Owner := State.Caller_Domain;
-            end if;
-
-            for I in 0 .. K - 1 loop
-               if Probs (I) > Best_P then
-                  Best_P := Probs (I);
-                  Best_I := I;
-               end if;
-            end loop;
-
-            Ok          := True;
-            Variant_Idx := Best_I + 1;
-            Confidence  := Natural (Float'Rounding (Best_P * 100.0));
-            Rows_Scored := K;
-            Vocab_Size  := State.Ext_Model.Vocab_Size;
-            Elapsed_Ms  := Natural (Unsigned_64'Max (1, T1 - T0));
          end;
       end;
    end Run_Constrained_Enum_Recipe;
@@ -817,7 +877,8 @@ procedure Main is
                Ext_Str : constant String :=
                  (if State.Ext_Loaded then State.Ext_Name (1 .. State.Ext_Name_Len) else "");
                Ext_MiB : constant Natural :=
-                 (if State.Ext_Loaded then Natural'Max (1, State.Ext_GGUF.Byte_Len / (1024 * 1024))
+                 (if State.Ext_Loaded
+                  then Natural'Max (1, Natural (State.Ext_GGUF.Byte_Len / (1024 * 1024)))
                   else 0);
                Enc_Ok  : Boolean := False;
             begin
@@ -970,12 +1031,18 @@ procedure Main is
                end if;
                if State.Ext_Loaded then
                   Models_GPU_Backend.Unload_Model;
-                  TC.Destroy_Session (State.Ext_Sess.all);
-                  TC.Free_Model (State.Ext_Model.all);
+                  if State.Ext_Is_Inkling2 then
+                     I2.Destroy_Session (State.Ext_Ink_Sess.all);
+                     I2.Free_Model (State.Ext_Ink_Model.all);
+                  else
+                     TC.Destroy_Session (State.Ext_Sess.all);
+                     TC.Free_Model (State.Ext_Model.all);
+                  end if;
                   Tok.Free (State.Ext_Tok.all);
                   GGUF_Loader.Release (State.Ext_GGUF);
-                  State.Ext_Loaded     := False;
-                  State.Ext_Sess_Owner := DI.No_Domain;
+                  State.Ext_Loaded      := False;
+                  State.Ext_Is_Inkling2 := False;
+                  State.Ext_Sess_Owner  := DI.No_Domain;
                end if;
 
                CuBit.Log.Info ("models: loading external GGUF '" & Name_Copy & "'");
@@ -988,6 +1055,9 @@ procedure Main is
                declare
                   Pin_St : constant Cat.Pin_Check_Result :=
                     Cat.Verify_GGUF_Pin (Name_Copy, State.Ext_GGUF.Digest);
+                  Is_Ink : constant Boolean :=
+                    G.Arch_Equals (State.Ext_GGUF.Parsed.all, "inkling2_loop")
+                    or else G.Arch_Equals (State.Ext_GGUF.Parsed.all, "inkling2");
                begin
                   if Pin_St = Cat.Pin_Mismatch then
                      GGUF_Loader.Release (State.Ext_GGUF);
@@ -995,13 +1065,23 @@ procedure Main is
                      return;
                   end if;
 
-                  TC.Compile
-                    (Weights_Addr => State.Ext_GGUF.RO_Address,
-                     Weights_Len  => State.Ext_GGUF.Byte_Len,
-                     Parsed       => State.Ext_GGUF.Parsed.all,
-                     Max_Ctx      => 2048,
-                     Model        => State.Ext_Model.all,
-                     Ok           => Comp_Ok);
+                  if Is_Ink then
+                     I2.Compile
+                       (Weights_Addr => State.Ext_GGUF.RO_Address,
+                        Weights_Len  => State.Ext_GGUF.Byte_Len,
+                        Parsed       => State.Ext_GGUF.Parsed.all,
+                        Max_Ctx      => 1024,
+                        Model        => State.Ext_Ink_Model.all,
+                        Ok           => Comp_Ok);
+                  else
+                     TC.Compile
+                       (Weights_Addr => State.Ext_GGUF.RO_Address,
+                        Weights_Len  => State.Ext_GGUF.Byte_Len,
+                        Parsed       => State.Ext_GGUF.Parsed.all,
+                        Max_Ctx      => 2048,
+                        Model        => State.Ext_Model.all,
+                        Ok           => Comp_Ok);
+                  end if;
                   if not Comp_Ok then
                      GGUF_Loader.Release (State.Ext_GGUF);
                      Reply_Load_Err ("transformer compile failed");
@@ -1015,13 +1095,26 @@ procedure Main is
                      Tok.Load (State.Ext_Tok.all, RO_Data, State.Ext_GGUF.Parsed.all, Tok_Ok);
                   end;
                   if not Tok_Ok then
-                     TC.Free_Model (State.Ext_Model.all);
+                     if Is_Ink then
+                        I2.Free_Model (State.Ext_Ink_Model.all);
+                     else
+                        TC.Free_Model (State.Ext_Model.all);
+                     end if;
                      GGUF_Loader.Release (State.Ext_GGUF);
                      Reply_Load_Err ("BPE tokenizer load failed");
                      return;
                   end if;
 
-                  TC.Create_Session (State.Ext_Model.all, State.Ext_Sess.all, Cubit_MatVec_Pool.Dispatch'Access);
+                  if Is_Ink then
+                     I2.Create_Session
+                       (State.Ext_Ink_Model.all, State.Ext_Ink_Sess.all,
+                        Cubit_MatVec_Pool.Run_Parallel'Access);
+                  else
+                     TC.Create_Session
+                       (State.Ext_Model.all, State.Ext_Sess.all,
+                        Cubit_MatVec_Pool.Dispatch'Access);
+                  end if;
+                  State.Ext_Is_Inkling2 := Is_Ink;
                   State.Ext_Name := [others => ' '];
                   if Keep_N > 0 then
                      State.Ext_Name (1 .. Keep_N) :=
@@ -1032,16 +1125,26 @@ procedure Main is
                   State.Artifacts_Ok := State.Artifacts_Ok + 1;
 
                   declare
-                     Arch   : constant String :=
+                     Arch    : constant String :=
                        State.Ext_GGUF.Parsed.Meta.Arch (1 .. State.Ext_GGUF.Parsed.Meta.Arch_Len);
-                     Sha_S  : constant String := GGUF_Loader.Digest_Prefix_Hex (State.Ext_GGUF.Digest);
-                     Pin_Ok : constant Boolean := (Pin_St = Cat.Pin_Verified);
-                     GPU_Up : Boolean := False;
+                     Sha_S   : constant String := GGUF_Loader.Digest_Prefix_Hex (State.Ext_GGUF.Digest);
+                     Pin_Ok  : constant Boolean := (Pin_St = Cat.Pin_Verified);
+                     GPU_Up  : Boolean := False;
+                     R_Layer : constant Natural :=
+                       (if Is_Ink then State.Ext_Ink_Model.N_Slots else State.Ext_Model.N_Layers);
+                     R_Dim   : constant Natural :=
+                       (if Is_Ink then State.Ext_Ink_Model.Dim else State.Ext_Model.Dim);
+                     R_Vocab : constant Natural :=
+                       (if Is_Ink then State.Ext_Ink_Model.Vocab_Unpadded else State.Ext_Model.Vocab_Size);
                   begin
-                     Models_GPU_Backend.Upload_Model (State.Ext_Model.all, GPU_Up);
+                     if Is_Ink then
+                        Models_GPU_Backend.Upload_Inkling2 (State.Ext_Ink_Model.all, GPU_Up);
+                     else
+                        Models_GPU_Backend.Upload_Model (State.Ext_Model.all, GPU_Up);
+                     end if;
                      CuBit.Log.Info
                        ("models: loaded " & State.Ext_Name (1 .. State.Ext_Name_Len) &
-                        " bytes=" & Trim_Img (State.Ext_GGUF.Byte_Len) &
+                        " bytes=" & Models.Byte_Offset'Image (State.Ext_GGUF.Byte_Len) &
                         " sha256=" & Sha_S &
                         " pin=" & (if Pin_Ok then "verified" else "uncataloged") &
                         " ro=true threads=" & Trim_Img (Cubit_MatVec_Pool.Thread_Count) &
@@ -1049,8 +1152,8 @@ procedure Main is
                         " ms=" & Trim_Img (Natural (State.Ext_GGUF.Elapsed_Ms)));
                      Codec.Encode_Load_Result
                        (State.IPC_Bindings, True, State.Ext_Name (1 .. State.Ext_Name_Len),
-                        State.Ext_GGUF.Byte_Len, Arch, State.Ext_Model.N_Layers,
-                        State.Ext_Model.Dim, State.Ext_Model.Vocab_Size, Sha_S,
+                        State.Ext_GGUF.Byte_Len, Arch, R_Layer,
+                        R_Dim, R_Vocab, Sha_S,
                         Pin_Ok, True, Cubit_MatVec_Pool.Thread_Count,
                         Natural (State.Ext_GGUF.Elapsed_Ms),
                         (if GPU_Up then "ok (" & Models_GPU_Backend.Backend_Tag & ")" else "ok"),
@@ -1707,14 +1810,21 @@ procedure Main is
         and then Svc.Ext_Sess_Owner /= DI.No_Domain
         and then Svc.Ext_Sess_Owner /= J.Owner_Dom
       then
-         TC.Zeroize_Session (Svc.Ext_Sess.all);
+         if Svc.Ext_Is_Inkling2 then
+            I2.Zeroize_Session (Svc.Ext_Ink_Sess.all);
+         else
+            TC.Zeroize_Session (Svc.Ext_Sess.all);
+         end if;
          B.Record_Zeroize (Svc.Broker);
          Svc.Ext_Sess_Owner := DI.No_Domain;
       end if;
 
-      J.Ext_Model    := Svc.Ext_Model;
-      J.Ext_Tok      := Svc.Ext_Tok;
-      J.Ext_Sess     := Svc.Ext_Sess;
+      J.Is_Inkling2   := Svc.Ext_Is_Inkling2;
+      J.Ext_Model     := Svc.Ext_Model;
+      J.Ext_Ink_Model := Svc.Ext_Ink_Model;
+      J.Ext_Tok       := Svc.Ext_Tok;
+      J.Ext_Sess      := Svc.Ext_Sess;
+      J.Ext_Ink_Sess  := Svc.Ext_Ink_Sess;
       J.Llm_Endpoint := (if Startup.Llm.Present then Startup.Llm.Value else H.No_Endpoint);
       AW.Wake (J);
    end Kick_Async_Job;
@@ -1854,12 +1964,18 @@ procedure Main is
       end Set_Load_Err;
    begin
       State.Load_Succeeded := False;
-      if State.Ext_Model.Ready then
+      if State.Ext_Model.Ready or else State.Ext_Ink_Model.Ready then
          Models_GPU_Backend.Unload_Model;
-         TC.Destroy_Session (State.Ext_Sess.all);
-         TC.Free_Model (State.Ext_Model.all);
+         if State.Ext_Is_Inkling2 then
+            I2.Destroy_Session (State.Ext_Ink_Sess.all);
+            I2.Free_Model (State.Ext_Ink_Model.all);
+         else
+            TC.Destroy_Session (State.Ext_Sess.all);
+            TC.Free_Model (State.Ext_Model.all);
+         end if;
          Tok.Free (State.Ext_Tok.all);
          GGUF_Loader.Release (State.Ext_GGUF);
+         State.Ext_Is_Inkling2 := False;
       end if;
 
       CuBit.Log.Info ("models: loading external GGUF '" & Name_Copy & "'");
@@ -1872,6 +1988,9 @@ procedure Main is
       declare
          Pin_St : constant Cat.Pin_Check_Result :=
            Cat.Verify_GGUF_Pin (Name_Copy, State.Ext_GGUF.Digest);
+         Is_Ink : constant Boolean :=
+           G.Arch_Equals (State.Ext_GGUF.Parsed.all, "inkling2_loop")
+           or else G.Arch_Equals (State.Ext_GGUF.Parsed.all, "inkling2");
       begin
          if Pin_St = Cat.Pin_Mismatch then
             GGUF_Loader.Release (State.Ext_GGUF);
@@ -1879,13 +1998,23 @@ procedure Main is
             return;
          end if;
 
-         TC.Compile
-           (Weights_Addr => State.Ext_GGUF.RO_Address,
-            Weights_Len  => State.Ext_GGUF.Byte_Len,
-            Parsed       => State.Ext_GGUF.Parsed.all,
-            Max_Ctx      => 2048,
-            Model        => State.Ext_Model.all,
-            Ok           => Comp_Ok);
+         if Is_Ink then
+            I2.Compile
+              (Weights_Addr => State.Ext_GGUF.RO_Address,
+               Weights_Len  => State.Ext_GGUF.Byte_Len,
+               Parsed       => State.Ext_GGUF.Parsed.all,
+               Max_Ctx      => 1024,
+               Model        => State.Ext_Ink_Model.all,
+               Ok           => Comp_Ok);
+         else
+            TC.Compile
+              (Weights_Addr => State.Ext_GGUF.RO_Address,
+               Weights_Len  => State.Ext_GGUF.Byte_Len,
+               Parsed       => State.Ext_GGUF.Parsed.all,
+               Max_Ctx      => 2048,
+               Model        => State.Ext_Model.all,
+               Ok           => Comp_Ok);
+         end if;
          if not Comp_Ok then
             GGUF_Loader.Release (State.Ext_GGUF);
             Set_Load_Err ("transformer compile failed");
@@ -1899,14 +2028,26 @@ procedure Main is
             Tok.Load (State.Ext_Tok.all, RO_Data, State.Ext_GGUF.Parsed.all, Tok_Ok);
          end;
          if not Tok_Ok then
-            TC.Free_Model (State.Ext_Model.all);
+            if Is_Ink then
+               I2.Free_Model (State.Ext_Ink_Model.all);
+            else
+               TC.Free_Model (State.Ext_Model.all);
+            end if;
             GGUF_Loader.Release (State.Ext_GGUF);
             Set_Load_Err ("BPE tokenizer load failed");
             return;
          end if;
 
-         TC.Create_Session
-           (State.Ext_Model.all, State.Ext_Sess.all, Cubit_MatVec_Pool.Dispatch'Access);
+         if Is_Ink then
+            I2.Create_Session
+              (State.Ext_Ink_Model.all, State.Ext_Ink_Sess.all,
+               Cubit_MatVec_Pool.Run_Parallel'Access);
+         else
+            TC.Create_Session
+              (State.Ext_Model.all, State.Ext_Sess.all,
+               Cubit_MatVec_Pool.Dispatch'Access);
+         end if;
+         State.Ext_Is_Inkling2 := Is_Ink;
          State.Ext_Name := [others => ' '];
          if Keep_N > 0 then
             State.Ext_Name (1 .. Keep_N) :=
@@ -1916,16 +2057,26 @@ procedure Main is
          State.Load_Succeeded := True;
 
          declare
-            Arch   : constant String :=
+            Arch    : constant String :=
               State.Ext_GGUF.Parsed.Meta.Arch (1 .. State.Ext_GGUF.Parsed.Meta.Arch_Len);
-            Sha_S  : constant String := GGUF_Loader.Digest_Prefix_Hex (State.Ext_GGUF.Digest);
-            Pin_Ok : constant Boolean := (Pin_St = Cat.Pin_Verified);
-            GPU_Up : Boolean := False;
+            Sha_S   : constant String := GGUF_Loader.Digest_Prefix_Hex (State.Ext_GGUF.Digest);
+            Pin_Ok  : constant Boolean := (Pin_St = Cat.Pin_Verified);
+            GPU_Up  : Boolean := False;
+            R_Layer : constant Natural :=
+              (if Is_Ink then State.Ext_Ink_Model.N_Slots else State.Ext_Model.N_Layers);
+            R_Dim   : constant Natural :=
+              (if Is_Ink then State.Ext_Ink_Model.Dim else State.Ext_Model.Dim);
+            R_Vocab : constant Natural :=
+              (if Is_Ink then State.Ext_Ink_Model.Vocab_Unpadded else State.Ext_Model.Vocab_Size);
          begin
-            Models_GPU_Backend.Upload_Model (State.Ext_Model.all, GPU_Up);
+            if Is_Ink then
+               Models_GPU_Backend.Upload_Inkling2 (State.Ext_Ink_Model.all, GPU_Up);
+            else
+               Models_GPU_Backend.Upload_Model (State.Ext_Model.all, GPU_Up);
+            end if;
             CuBit.Log.Info
               ("models: loaded " & State.Ext_Name (1 .. State.Ext_Name_Len) &
-               " bytes=" & Trim_Img (State.Ext_GGUF.Byte_Len) &
+               " bytes=" & Models.Byte_Offset'Image (State.Ext_GGUF.Byte_Len) &
                " sha256=" & Sha_S &
                " pin=" & (if Pin_Ok then "verified" else "uncataloged") &
                " ro=true threads=" & Trim_Img (Cubit_MatVec_Pool.Thread_Count) &
@@ -1933,8 +2084,8 @@ procedure Main is
                " ms=" & Trim_Img (Natural (State.Ext_GGUF.Elapsed_Ms)));
             Codec.Encode_Load_Result
               (State.IPC_Bindings, True, State.Ext_Name (1 .. State.Ext_Name_Len),
-               State.Ext_GGUF.Byte_Len, Arch, State.Ext_Model.N_Layers,
-               State.Ext_Model.Dim, State.Ext_Model.Vocab_Size, Sha_S,
+               State.Ext_GGUF.Byte_Len, Arch, R_Layer,
+               R_Dim, R_Vocab, Sha_S,
                Pin_Ok, True, Cubit_MatVec_Pool.Thread_Count,
                Natural (State.Ext_GGUF.Elapsed_Ms),
                (if GPU_Up then "ok (" & Models_GPU_Backend.Backend_Tag & ")" else "ok"),
@@ -2770,7 +2921,11 @@ procedure Main is
       end if;
 
       if Svc.Ext_Loaded and then Svc.Ext_Sess_Owner = Target and then not Svc.Job.Active then
-         TC.Zeroize_Session (Svc.Ext_Sess.all);
+         if Svc.Ext_Is_Inkling2 then
+            I2.Zeroize_Session (Svc.Ext_Ink_Sess.all);
+         else
+            TC.Zeroize_Session (Svc.Ext_Sess.all);
+         end if;
          B.Record_Zeroize (Svc.Broker);
          Svc.Ext_Sess_Owner := DI.No_Domain;
       end if;
@@ -3064,9 +3219,11 @@ begin
    Svc := new Service_State;
    Svc.Job             := new AW.Job_State;
    Svc.Job.Load_Runner := Execute_Async_Load_GGUF'Unrestricted_Access;
-   Svc.Ext_Model       := new TC.Compiled_Model;
-   Svc.Ext_Tok   := new Tok.BPE_Tokenizer;
-   Svc.Ext_Sess  := new TC.Runtime_Session;
+   Svc.Ext_Model     := new TC.Compiled_Model;
+   Svc.Ext_Ink_Model := new I2.Compiled_Model;
+   Svc.Ext_Tok       := new Tok.BPE_Tokenizer;
+   Svc.Ext_Sess      := new TC.Runtime_Session;
+   Svc.Ext_Ink_Sess  := new I2.Runtime_Session;
    Ad.Init_Default_Registry (Svc.Adapters);
    Codec.Init_Bindings (Svc.IPC_Bindings, Bind_Ok);
    if not Bind_Ok then

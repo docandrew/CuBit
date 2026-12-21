@@ -32,12 +32,12 @@ procedure Ada_Chat is
    type Byte_Array_Mut_Access is access Byte_Array;
 
    function Read_File (Path : String) return F.Byte_Array_Const_Access is
-      File_Size : constant Natural := Natural (Ada.Directories.Size (Path));
+      File_Size : constant Byte_Offset := Byte_Offset (Ada.Directories.Size (Path));
       Buf       : constant Byte_Array_Mut_Access := new Byte_Array (0 .. File_Size - 1);
       File      : SIO.File_Type;
-      Chunk     : Ada.Streams.Stream_Element_Array (1 .. 65_536);
+      Chunk     : Ada.Streams.Stream_Element_Array (1 .. 262_144);
       Last      : Ada.Streams.Stream_Element_Offset;
-      Pos       : Natural := 0;
+      Pos       : Byte_Offset := 0;
    begin
       SIO.Open (File, SIO.In_File, Path);
       while Pos < File_Size loop

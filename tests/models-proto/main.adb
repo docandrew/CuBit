@@ -278,15 +278,15 @@ begin
    begin
       G.Parse (Lin_Blob.all, Parsed, St);
       Check (St = G.Parse_Ok and then Parsed.Tensor_Count = 2,
-             "Valid classical GGUF v3 parsed (" & Natural'Image (Lin_Blob'Length) & " bytes)");
+             "Valid classical GGUF v3 parsed (" & Byte_Offset'Image (Lin_Blob'Length) & " bytes)");
 
       G.Parse (TrQ8_Blob.all, Parsed, St);
       Check (St = G.Parse_Ok and then Parsed.Tensor_Count = 21 and then Parsed.Meta.N_Layers = 2,
-             "Valid Q8_0 2-layer GQA Transformer GGUF parsed (" & Natural'Image (TrQ8_Blob'Length) & " bytes)");
+             "Valid Q8_0 2-layer GQA Transformer GGUF parsed (" & Byte_Offset'Image (TrQ8_Blob'Length) & " bytes)");
 
       G.Parse (TrQ4_Blob.all, Parsed, St);
       Check (St = G.Parse_Ok and then Parsed.Tensor_Count = 21,
-             "Valid Q4_0 2-layer GQA Transformer GGUF parsed (" & Natural'Image (TrQ4_Blob'Length) & " bytes)");
+             "Valid Q4_0 2-layer GQA Transformer GGUF parsed (" & Byte_Offset'Image (TrQ4_Blob'Length) & " bytes)");
 
       --  Adversarial 1: Bad magic (e.g. Python pickle file disguised as weights!)
       declare
@@ -598,8 +598,8 @@ begin
       Row_W : QK.Float_Array (0 .. Cols - 1);
 
       procedure Test_One_Quant (Q : G.GGML_Quant_Type) is
-         Stride   : constant Natural := QK.Row_Byte_Stride (Q, Cols);
-         Raw_W    : Byte_Array (0 .. Rows * Stride - 1) := [others => 0];
+         Stride   : constant QK.Row_Stride_Bytes := QK.Row_Byte_Stride (Q, Cols);
+         Raw_W    : Byte_Array (0 .. Byte_Offset (Rows) * Stride - 1) := [others => 0];
          Seed     : Unsigned_32 := 16#1234_5678# + Unsigned_32 (G.GGML_Quant_Type'Pos (Q)) * 997;
          Max_Rel  : Float := 0.0;
          All_Fin  : Boolean := True;
@@ -611,7 +611,7 @@ begin
          end Next_Byte;
 
          --  Set safe small normal F16 scale (0x3400 = 0.25) at byte offset Off.
-         procedure Put_Safe_F16 (Off : Natural; Val_Bits : Unsigned_16 := 16#3400#) is
+         procedure Put_Safe_F16 (Off : Byte_Offset; Val_Bits : Unsigned_16 := 16#3400#) is
          begin
             Raw_W (Off)     := Byte (Val_Bits and 16#FF#);
             Raw_W (Off + 1) := Byte (Shift_Right (Val_Bits, 8));
@@ -625,14 +625,14 @@ begin
 
          for R in 0 .. Rows - 1 loop
             declare
-               R_Off : constant Natural := R * Stride;
+               R_Off : constant Byte_Offset := Byte_Offset (R) * Stride;
                Blk_E : constant Positive := G.Block_Elements_Of (Q);
                Blk_B : constant Positive := G.Block_Bytes_Of (Q);
                N_Blk : constant Natural := Cols / Blk_E;
             begin
                for Blk in 0 .. N_Blk - 1 loop
                   declare
-                     B_Off : constant Natural := R_Off + Blk * Blk_B;
+                     B_Off : constant Byte_Offset := R_Off + Byte_Offset (Blk * Blk_B);
                   begin
                      case Q is
                         when G.Quant_F32 =>
@@ -680,7 +680,7 @@ begin
             Y         => Y);
 
          for R in 0 .. Rows - 1 loop
-            QK.Read_Row (Raw_W, R * Stride, Q, Cols, Row_W);
+            QK.Read_Row (Raw_W, Byte_Offset (R) * Stride, Q, Cols, Row_W);
             declare
                Ref_F32 : Float := 0.0;
                Ref_Q8  : Float := 0.0;

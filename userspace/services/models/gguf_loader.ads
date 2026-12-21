@@ -39,7 +39,7 @@ package GGUF_Loader is
       Use_Owned_Region : Boolean            := False;
       Owned_Bytes      : Unsigned_64        := 0;
       RO_Address       : System.Address     := System.Null_Address;
-      Byte_Len         : Natural            := 0;
+      Byte_Len         : Models.Byte_Offset := 0;
       Digest           : Models.Digest_256  := Models.Zero_Digest;
       Parsed           : Parsed_GGUF_Access := null;
       Elapsed_Ms       : Unsigned_64        := 0;

@@ -19,6 +19,7 @@ with CuBit.Handles.Memory_Objects;
 with CuBit.Messages;
 with Domain_Identities;
 with Llm_Client;
+with Models.Inkling2_Core;
 with Models.Policy;
 with Models.Tokenizer;
 with Models.Transformer_Core;
@@ -26,6 +27,7 @@ with Models.Transformer_Core;
 package Models_Async_Worker is
    package DI renames Domain_Identities;
    package H  renames CuBit.Handles;
+   package I2 renames Models.Inkling2_Core;
    package MC renames CCL.IPC.Models_Contract;
    package MO renames CuBit.Handles.Memory_Objects;
    package P  renames Models.Policy;
@@ -51,8 +53,10 @@ package Models_Async_Worker is
 
    type Prompt_Ids_Buf is array (0 .. 2047) of Natural;
    type Compiled_Model_Access is access all TC.Compiled_Model;
+   type Inkling2_Model_Access is access all I2.Compiled_Model;
    type Tokenizer_Access is access all Tok.BPE_Tokenizer;
    type Session_Access is access all TC.Runtime_Session;
+   type Inkling2_Session_Access is access all I2.Runtime_Session;
 
    type Job_State is limited record
       Active           : Boolean := False;
@@ -71,9 +75,12 @@ package Models_Async_Worker is
       Adapter_Hint     : String (1 .. 64) := [others => ' '];
       Adapter_Hint_Len : Natural := 0;
       --  External model references & heap-owned scratch (keeps worker stack <4 KiB).
+      Is_Inkling2      : Boolean := False;
       Ext_Model        : Compiled_Model_Access := null;
+      Ext_Ink_Model    : Inkling2_Model_Access := null;
       Ext_Tok          : Tokenizer_Access := null;
       Ext_Sess         : Session_Access := null;
+      Ext_Ink_Sess     : Inkling2_Session_Access := null;
       Llm_Endpoint     : H.Endpoint := H.No_Endpoint;
       Prompt_Ids       : Tok.Int_Array (0 .. 2047) := [others => 0];
       Token_Ids        : TC.Token_Id_Array (0 .. 2047) := [others => 0];

@@ -15,7 +15,13 @@ package Models with
    Pure
 is
    subtype Byte is Unsigned_8;
-   type Byte_Array is array (Natural range <>) of Byte;
+   --  Strong 64-bit byte offset/size type (up to 256 TiB) so GGUF weight
+   --  buffers > 2 GiB (Qwen3-4B/8B, Inkling 2 Mini, 70B+) never overflow
+   --  32-bit Natural indexing, while keeping Byte_Offset + Byte_Offset
+   --  overflow-free in 64-bit signed arithmetic for SPARK proofs.
+   type Byte_Offset is range 0 .. 2 ** 48 - 1;
+   subtype Positive_Byte_Offset is Byte_Offset range 1 .. Byte_Offset'Last;
+   type Byte_Array is array (Byte_Offset range <>) of Byte;
 
    --  FIPS 140-3 SHA-256 digest of an immutable, data-only weight artifact.
    type Digest_256 is array (0 .. 31) of Byte;

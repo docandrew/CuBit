@@ -45,15 +45,15 @@ package Models.Transformer_Core is
    --  Pure value descriptor for any parallelized Transformer stage.
    --  Dispatched by Cubit_MatVec_Pool across native CuBit.Threads workers.
    type Parallel_Job is record
-      Kind         : Job_Kind           := Job_MatVec;
-      Weights_Addr : System.Address     := System.Null_Address;
-      Weights_Len  : Positive           := 1;
+      Kind         : Job_Kind             := Job_MatVec;
+      Weights_Addr : System.Address       := System.Null_Address;
+      Weights_Len  : Positive_Byte_Offset := 1;
       Tensor       : Models.GGUF.Tensor_Info;
       Tensor2      : Models.GGUF.Tensor_Info;
       Tensor3      : Models.GGUF.Tensor_Info;
-      Row_Step     : Natural            := 0;
-      Row_Step2    : Natural            := 0;
-      Row_Step3    : Natural            := 0;
+      Row_Step     : QK.Row_Stride_Bytes  := 0;
+      Row_Step2    : QK.Row_Stride_Bytes  := 0;
+      Row_Step3    : QK.Row_Stride_Bytes  := 0;
       Cols         : Positive           := 1;
       Rows         : Positive           := 1;
       Rows2        : Positive           := 1;
@@ -99,6 +99,10 @@ package Models.Transformer_Core is
       Attn_Q_Bias : Models.GGUF.Tensor_Info;
       Attn_K_Bias : Models.GGUF.Tensor_Info;
       Attn_V_Bias : Models.GGUF.Tensor_Info;
+      Has_Q_Norm  : Boolean := False;
+      Has_K_Norm  : Boolean := False;
+      Attn_Q_Norm : Models.GGUF.Tensor_Info;
+      Attn_K_Norm : Models.GGUF.Tensor_Info;
       Attn_Output : Models.GGUF.Tensor_Info;
       FFN_Norm    : Models.GGUF.Tensor_Info;
       FFN_Gate    : Models.GGUF.Tensor_Info;
@@ -112,8 +116,9 @@ package Models.Transformer_Core is
    type Compiled_Model is limited record
       Ready         : Boolean              := False;
       Weights_Addr  : System.Address       := System.Null_Address;
-      Weights_Len   : Natural              := 0;
+      Weights_Len   : Byte_Offset          := 0;
       Dim           : Natural              := 0;
+      Q_Dim         : Natural              := 0;
       N_Layers      : Natural              := 0;
       N_Heads       : Natural              := 0;
       N_KV_Heads    : Natural              := 0;
@@ -173,7 +178,7 @@ package Models.Transformer_Core is
    --  Compile a SPARK-verified GGUF model mapped at Weights_Addr (Weights_Len bytes).
    procedure Compile
      (Weights_Addr : System.Address;
-      Weights_Len  : Positive;
+      Weights_Len  : Positive_Byte_Offset;
       Parsed       : Models.GGUF.Parsed_GGUF;
       Max_Ctx      : Positive := 2048;
       Model        : out Compiled_Model;

@@ -24,7 +24,10 @@ package body Cubit_MatVec_Pool is
    Initialized : Boolean  := False;
    In_Burst    : aliased Unsigned_32 := 0;
    Sleeping    : aliased Unsigned_32 := 0;
+   Use_Generic : Boolean  := False;
    Cur_Job     : TC.Parallel_Job;
+   Cur_Ctx     : System.Address := System.Null_Address;
+   Cur_Fn      : I2.Worker_Slice_Proc := null;
    Epoch_CL    : Cache_Line_Atomic;
    Done        : array (1 .. Max_Threads - 1) of Cache_Line_Atomic;
    Wake_Event  : CuBit.Futex_Locks.Event;
@@ -74,7 +77,11 @@ package body Cubit_MatVec_Pool is
             Cur_Epoch := CuBit.Atomics.Load_Acquire_32 (Epoch_CL.Val'Address);
          end loop;
 
-         TC.Execute_Job_Slice (Cur_Job, Id, N_Threads);
+         if Use_Generic then
+            Cur_Fn (Cur_Ctx, Id, N_Threads);
+         else
+            TC.Execute_Job_Slice (Cur_Job, Id, N_Threads);
+         end if;
 
          Last_Epoch := Cur_Epoch;
          CuBit.Atomics.Store_Release_32 (Done (Id).Val'Address, Cur_Epoch);
@@ -143,7 +150,8 @@ package body Cubit_MatVec_Pool is
          Next_Ep : constant Unsigned_32 :=
            CuBit.Atomics.Load_32 (Epoch_CL.Val'Address, CuBit.Atomics.Relaxed) + 1;
       begin
-         Cur_Job := Job;
+         Use_Generic := False;
+         Cur_Job     := Job;
          --  Release-publish Cur_Job & Next_Ep, then wake futex ONLY if any
          --  worker actually parked (zero syscalls during active bursts!).
          CuBit.Atomics.Store_Release_32 (Epoch_CL.Val'Address, Next_Ep);
@@ -161,5 +169,38 @@ package body Cubit_MatVec_Pool is
          end loop;
       end;
    end Dispatch;
+
+   procedure Run_Parallel
+     (Ctx : System.Address;
+      Fn  : I2.Worker_Slice_Proc)
+   is
+   begin
+      if N_Threads = 1 then
+         Fn (Ctx, 0, 1);
+         return;
+      end if;
+
+      declare
+         Next_Ep : constant Unsigned_32 :=
+           CuBit.Atomics.Load_32 (Epoch_CL.Val'Address, CuBit.Atomics.Relaxed) + 1;
+      begin
+         Use_Generic := True;
+         Cur_Ctx     := Ctx;
+         Cur_Fn      := Fn;
+         CuBit.Atomics.Store_Release_32 (Epoch_CL.Val'Address, Next_Ep);
+         CuBit.Atomics.Fence (CuBit.Atomics.Seq_Cst);
+         if CuBit.Atomics.Load_32 (Sleeping'Address, CuBit.Atomics.Acquire) /= 0 then
+            CuBit.Futex_Locks.Signal (Wake_Event);
+         end if;
+
+         Fn (Ctx, 0, N_Threads);
+
+         for W in 1 .. N_Threads - 1 loop
+            while CuBit.Atomics.Load_Acquire_32 (Done (W).Val'Address) /= Next_Ep loop
+               CuBit.Barriers.Pause;
+            end loop;
+         end loop;
+      end;
+   end Run_Parallel;
 
 end Cubit_MatVec_Pool;

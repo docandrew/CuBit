@@ -161,6 +161,228 @@ package body Models_Async_Worker is
       Total_Len := Pos;
    end Assemble_Chat_Prompt;
 
+   procedure Run_Local_Inkling2_Job (J : in out Job_State) is
+      Is_Stream  : constant Boolean := (J.Kind = Job_Stream_Local);
+      Model      : I2.Compiled_Model renames J.Ext_Ink_Model.all;
+      Tokenizer  : Tok.BPE_Tokenizer renames J.Ext_Tok.all;
+      Sess       : I2.Runtime_Session renames J.Ext_Ink_Sess.all;
+      End_Msg    : constant Natural := Tok.Find_Exact (Tokenizer, "<|end_message|>");
+      Chat_Len   : Natural := 0;
+      P_Count    : Natural := 0;
+      Max_Gen    : Natural := J.Max_New;
+      Next_Tok   : Natural := 0;
+      Pos        : Natural := 0;
+      Gen_Count  : Natural := 0;
+      T0, T1     : Unsigned_64;
+      Aborted    : Boolean := False;
+      Hit_EOS    : Boolean := False;
+      GPU_Mode   : GS.GPU_Access_Mode := GS.CPU_Only;
+      GPU_OK     : Boolean := False;
+      GPU_Scrub  : Boolean := False;
+
+      procedure Append_S (S : String) is
+         Room : constant Natural := J.Chat_Buf'Length - Chat_Len;
+         Take : constant Natural := Natural'Min (S'Length, Room);
+      begin
+         if Take > 0 then
+            J.Chat_Buf (Chat_Len + 1 .. Chat_Len + Take) := S (S'First .. S'First + Take - 1);
+            Chat_Len := Chat_Len + Take;
+         end if;
+      end Append_S;
+   begin
+      J.Sync_Out_Text  := [others => ' '];
+      J.Sync_Out_Len   := 0;
+      J.Sync_Succeeded := False;
+      J.Zeroized       := False;
+      J.Stop_Reason    := MC.Stop_Running;
+      Copy_Bounded (J.Detail, J.Detail_Len, "ok");
+
+      if End_Msg /= Natural'Last then
+         Append_S ("<|message_system|><|content_text|>Thinking effort level: 0");
+         if J.Sys_Len > 0 then
+            Append_S ([1 => ASCII.LF]);
+            Append_S (J.Sys_Prompt (1 .. J.Sys_Len));
+         end if;
+         Append_S ("<|end_message|><|message_user|><|content_text|>");
+         Append_S (J.User_Prompt (1 .. J.User_Len));
+         Append_S ("<|end_message|><|message_model|><|content_text|>");
+      else
+         Append_S (J.User_Prompt (1 .. J.User_Len));
+      end if;
+
+      Tok.Encode (Tokenizer, J.Chat_Buf (1 .. Chat_Len), J.Prompt_Ids, P_Count);
+      if P_Count = 0 then
+         J.Prompt_Ids (0) := Model.BOS_Id;
+         P_Count := 1;
+      end if;
+      if Max_Gen >= Model.Max_Ctx then
+         Max_Gen := (if Model.Max_Ctx > 1 then Model.Max_Ctx - 1 else 1);
+      end if;
+      if P_Count + Max_Gen >= Model.Max_Ctx then
+         P_Count := Natural'Max (1, Model.Max_Ctx - Max_Gen - 1);
+      end if;
+
+      T0 := CuBit.Monotonic.Milliseconds;
+      Models_GPU_Backend.Begin_Inference (J.Mode_Shielded, GPU_Mode);
+
+      if GPU_Mode /= GS.CPU_Only then
+         Copy_Bounded
+           (J.Detail, J.Detail_Len,
+            (if GPU_Mode = GS.Exclusive_Shielded_GPU
+             then Models_GPU_Backend.Backend_Tag & "-shielded"
+             else Models_GPU_Backend.Backend_Tag));
+         for I in 0 .. P_Count - 1 loop
+            if Abort_Pending (J) then
+               Aborted := True;
+               exit;
+            end if;
+            Models_GPU_Backend.Forward_Inkling2_Token
+              (Model          => Model,
+               Sess           => Sess,
+               Token          => J.Prompt_Ids (I),
+               Pos            => I,
+               Compute_Logits => (I = P_Count - 1),
+               Argmax_Token   => Next_Tok,
+               OK             => GPU_OK);
+            if not GPU_OK then
+               Aborted := True;
+               exit;
+            end if;
+         end loop;
+
+         if not Aborted and then GPU_OK then
+            Pos := P_Count;
+            for Step in 1 .. Max_Gen loop
+               if Abort_Pending (J) then
+                  Aborted := True;
+                  exit;
+               end if;
+               if Next_Tok = Model.EOS_Id
+                 or else (End_Msg /= Natural'Last and then Next_Tok = End_Msg)
+               then
+                  Hit_EOS := True;
+                  exit;
+               end if;
+               Gen_Count := Gen_Count + 1;
+               declare
+                  Piece : constant String := Tok.Decode_Token (Tokenizer, Next_Tok);
+               begin
+                  if Is_Stream then
+                     Push_Ring_Text (J, Piece, Allow_LF => True);
+                  else
+                     for C of Piece loop
+                        exit when J.Sync_Out_Len >= J.Sync_Out_Text'Length;
+                        J.Sync_Out_Len := J.Sync_Out_Len + 1;
+                        J.Sync_Out_Text (J.Sync_Out_Len) := (if C in ' ' .. '~' then C else ' ');
+                     end loop;
+                  end if;
+               end;
+               T1 := CuBit.Monotonic.Milliseconds;
+               CuBit.Atomics.Store_Release_32 (J.Gen_Tokens'Address, Unsigned_32 (Gen_Count));
+               CuBit.Atomics.Store_Release_32
+                 (J.Elapsed_Ms'Address, Unsigned_32 (Unsigned_64'Max (1, T1 - T0)));
+               exit when Step = Max_Gen or else Pos >= Model.Max_Ctx - 1;
+               if Abort_Pending (J) then
+                  Aborted := True;
+                  exit;
+               end if;
+               Models_GPU_Backend.Forward_Inkling2_Token
+                 (Model          => Model,
+                  Sess           => Sess,
+                  Token          => Next_Tok,
+                  Pos            => Pos,
+                  Compute_Logits => True,
+                  Argmax_Token   => Next_Tok,
+                  OK             => GPU_OK);
+               if not GPU_OK then
+                  Aborted := True;
+                  exit;
+               end if;
+               Pos := Pos + 1;
+            end loop;
+         end if;
+
+         Models_GPU_Backend.End_Inference
+           (Active_Mode   => GPU_Mode,
+            Force_Zeroize => J.Mode_Shielded or else Aborted,
+            Scrubbed      => GPU_Scrub);
+      else
+         Cubit_MatVec_Pool.Begin_Burst;
+         for I in 0 .. P_Count - 1 loop
+            if Abort_Pending (J) then
+               Aborted := True;
+               exit;
+            end if;
+            I2.Forward_Token (Model, Sess, J.Prompt_Ids (I), I, Compute_Logits => (I = P_Count - 1));
+         end loop;
+         if not Aborted then
+            Next_Tok := I2.Argmax_Logit (Model, Sess);
+            Pos      := P_Count;
+            for Step in 1 .. Max_Gen loop
+               if Abort_Pending (J) then
+                  Aborted := True;
+                  exit;
+               end if;
+               if Next_Tok = Model.EOS_Id
+                 or else (End_Msg /= Natural'Last and then Next_Tok = End_Msg)
+               then
+                  Hit_EOS := True;
+                  exit;
+               end if;
+               Gen_Count := Gen_Count + 1;
+               declare
+                  Piece : constant String := Tok.Decode_Token (Tokenizer, Next_Tok);
+               begin
+                  if Is_Stream then
+                     Push_Ring_Text (J, Piece, Allow_LF => True);
+                  else
+                     for C of Piece loop
+                        exit when J.Sync_Out_Len >= J.Sync_Out_Text'Length;
+                        J.Sync_Out_Len := J.Sync_Out_Len + 1;
+                        J.Sync_Out_Text (J.Sync_Out_Len) := (if C in ' ' .. '~' then C else ' ');
+                     end loop;
+                  end if;
+               end;
+               T1 := CuBit.Monotonic.Milliseconds;
+               CuBit.Atomics.Store_Release_32 (J.Gen_Tokens'Address, Unsigned_32 (Gen_Count));
+               CuBit.Atomics.Store_Release_32
+                 (J.Elapsed_Ms'Address, Unsigned_32 (Unsigned_64'Max (1, T1 - T0)));
+               exit when Step = Max_Gen or else Pos >= Model.Max_Ctx - 1;
+               if Abort_Pending (J) then
+                  Aborted := True;
+                  exit;
+               end if;
+               I2.Forward_Token (Model, Sess, Next_Tok, Pos, Compute_Logits => True);
+               Next_Tok := I2.Argmax_Logit (Model, Sess);
+               Pos      := Pos + 1;
+            end loop;
+         end if;
+         Cubit_MatVec_Pool.End_Burst;
+      end if;
+
+      T1 := CuBit.Monotonic.Milliseconds;
+      CuBit.Atomics.Store_Release_32 (J.Gen_Tokens'Address, Unsigned_32 (Gen_Count));
+      CuBit.Atomics.Store_Release_32
+        (J.Elapsed_Ms'Address, Unsigned_32 (Unsigned_64'Max (1, T1 - T0)));
+
+      if Aborted then
+         J.Stop_Reason := (if Abort_Pending (J) then Abort_Reason (J) else MC.Stop_Error);
+         Copy_Bounded (J.Detail, J.Detail_Len, MC.Stop_Reason_Name (J.Stop_Reason));
+      elsif Hit_EOS then
+         J.Stop_Reason    := MC.Stop_Completed;
+         J.Sync_Succeeded := True;
+      else
+         J.Stop_Reason    := MC.Stop_Max_Tokens;
+         J.Sync_Succeeded := True;
+      end if;
+
+      J.Chat_Buf := [others => ' '];
+      if J.Mode_Shielded or else Aborted or else GPU_Scrub then
+         I2.Zeroize_Session (Sess);
+         J.Zeroized := True;
+      end if;
+   end Run_Local_Inkling2_Job;
+
    procedure Run_Local_Job (J : in out Job_State) is
       Is_Stream  : constant Boolean := (J.Kind = Job_Stream_Local);
       Model      : TC.Compiled_Model renames J.Ext_Model.all;
@@ -523,7 +745,11 @@ package body Models_Async_Worker is
 
          case Bound_Job.Kind is
             when Job_Stream_Local | Job_Sync_Local_Gen =>
-               Run_Local_Job (Bound_Job.all);
+               if Bound_Job.Is_Inkling2 then
+                  Run_Local_Inkling2_Job (Bound_Job.all);
+               else
+                  Run_Local_Job (Bound_Job.all);
+               end if;
             when Job_Stream_Cloud | Job_Sync_Cloud_Gen =>
                Run_Cloud_Job (Bound_Job.all);
             when Job_Sync_Load_GGUF =>

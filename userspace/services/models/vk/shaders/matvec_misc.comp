@@ -4,10 +4,11 @@
 #extension GL_KHR_shader_subgroup_clustered : enable
 #endif
 /*
- * CuBit Models Vulkan Compute — F32 / F16 / Q4_0 MatVec
+ * CuBit Models Vulkan Compute — F32 / F16 / Q4_0 / Q5_0 MatVec
  *   mode == 0: F32 (4 bytes/elem)
  *   mode == 1: F16 (2 bytes/elem)
  *   mode == 2: Q4_0 (18 bytes/32 elems)
+ *   mode == 3: Q5_0 (22 bytes/32 elems)
  */
 layout(local_size_x = 32, local_size_y = 4, local_size_z = 1) in;
 
@@ -41,6 +42,12 @@ uint read_u16(uint byte_off) {
     return read_u8(byte_off) | (read_u8(byte_off + 1u) << 8);
 }
 
+uint read_u32_2b(uint byte_off) {
+    uint wi = byte_off >> 2;
+    uint w0 = w_words[wi];
+    return ((byte_off & 2u) == 0u) ? w0 : ((w0 >> 16) | (w_words[wi + 1u] << 16));
+}
+
 void main() {
     uint lane = gl_LocalInvocationID.x;
     uint sub  = gl_LocalInvocationID.y;
@@ -61,7 +68,7 @@ void main() {
                 float w = unpackHalf2x16(read_u16(row_off + c * 2u)).x;
                 acc += w * act[pc.x_float_off + c];
             }
-        } else {
+        } else if (pc.mode == 2u) {
             /* Q4_0: 18 bytes / 32 elems */
             uint n_blocks = pc.cols >> 5;
             uint row_off  = pc.w_byte_off + row * (n_blocks * 18u);
@@ -74,6 +81,26 @@ void main() {
                     uint p  = read_u8(boff + 2u + j);
                     float q0 = float(int(p & 0x0Fu) - 8);
                     float q1 = float(int(p >> 4)    - 8);
+                    bsum += q0 * act[xb + j] + q1 * act[xb + 16u + j];
+                }
+                acc += d * bsum;
+            }
+        } else {
+            /* Q5_0: 22 bytes / 32 elems (d:f16, qh:u32, qs[16]) */
+            uint n_blocks = pc.cols >> 5;
+            uint row_off  = pc.w_byte_off + row * (n_blocks * 22u);
+            for (uint b = lane; b < n_blocks; b += 32u) {
+                uint boff = row_off + b * 22u;
+                float d   = unpackHalf2x16(read_u16(boff)).x;
+                uint qh   = read_u32_2b(boff + 2u);
+                uint xb   = pc.x_float_off + (b << 5);
+                float bsum = 0.0;
+                for (uint j = 0u; j < 16u; ++j) {
+                    uint p   = read_u8(boff + 6u + j);
+                    uint xh0 = ((qh >> j) & 1u) << 4;
+                    uint xh1 = (qh >> (j + 12u)) & 0x10u;
+                    float q0 = float(int((p & 0x0Fu) | xh0) - 16);
+                    float q1 = float(int((p >> 4)    | xh1) - 16);
                     bsum += q0 * act[xb + j] + q1 * act[xb + 16u + j];
                 }
                 acc += d * bsum;

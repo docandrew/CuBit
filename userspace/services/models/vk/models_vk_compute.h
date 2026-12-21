@@ -12,6 +12,7 @@
 #define MODELS_VK_COMPUTE_H
 
 #include <stdint.h>
+#include "anv/cubit_handles.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -31,6 +32,7 @@ extern "C" {
 #define MVK_QT_F32    0u
 #define MVK_QT_F16    1u
 #define MVK_QT_Q4_0   2u
+#define MVK_QT_Q5_0   6u
 #define MVK_QT_Q8_0   8u
 #define MVK_QT_Q4_K  12u
 #define MVK_QT_Q6_K  14u
@@ -57,6 +59,8 @@ struct mvk_layer_desc {
    struct mvk_tensor_desc attn_q_bias; /* data == NULL if absent */
    struct mvk_tensor_desc attn_k_bias;
    struct mvk_tensor_desc attn_v_bias;
+   struct mvk_tensor_desc attn_q_norm; /* data == NULL if absent (Qwen3/Gemma3 per-head Q-norm) */
+   struct mvk_tensor_desc attn_k_norm; /* data == NULL if absent (Qwen3/Gemma3 per-head K-norm) */
    struct mvk_tensor_desc attn_output;
    struct mvk_tensor_desc ffn_norm;
    struct mvk_tensor_desc ffn_gate;
@@ -66,6 +70,7 @@ struct mvk_layer_desc {
 
 struct mvk_model_desc {
    uint32_t dim;
+   uint32_t q_dim; /* n_heads * head_size (0 => n_heads * head_size) */
    uint32_t n_layers;
    uint32_t n_heads;
    uint32_t n_kv_heads;
@@ -84,11 +89,96 @@ struct mvk_model_desc {
    const struct mvk_layer_desc *layers; /* n_layers entries */
 };
 
+/* Inkling 2 / Inkling 2 Loop (Sparse MoE + ShortConv + Relative Attn + Loop) */
+struct mvk_inkling2_ctrl_desc {
+   struct mvk_tensor_desc down;
+   struct mvk_tensor_desc gain;
+   struct mvk_tensor_desc forget;
+};
+
+struct mvk_inkling2_loop_desc {
+   struct mvk_tensor_desc        msg_query;
+   struct mvk_inkling2_ctrl_desc ctrl[4]; /* Q, K, V, FFN */
+};
+
+struct mvk_inkling2_layer_desc {
+   uint32_t               is_swa;
+   uint32_t               has_attn_res;
+   struct mvk_tensor_desc attn_norm;        /* SWA only */
+   struct mvk_tensor_desc attn_q_inp_norm;  /* Full attn only */
+   struct mvk_tensor_desc attn_k_inp_norm;  /* Full attn only */
+   struct mvk_tensor_desc attn_v_inp_norm;  /* Full attn only */
+   struct mvk_tensor_desc attn_k_conv_proj; /* Full attn only */
+   struct mvk_tensor_desc attn_v_conv_proj; /* Full attn only */
+   struct mvk_tensor_desc attn_res_query;   /* ip > 0 */
+   struct mvk_tensor_desc attn_q;
+   struct mvk_tensor_desc attn_k;
+   struct mvk_tensor_desc attn_v;
+   struct mvk_tensor_desc attn_output;
+   struct mvk_tensor_desc attn_gate;
+   struct mvk_tensor_desc attn_q_clip;
+   struct mvk_tensor_desc attn_sink_proj;
+   struct mvk_tensor_desc attn_rel;
+   struct mvk_tensor_desc attn_rel_bias;
+   struct mvk_tensor_desc attn_rel_clip;
+   struct mvk_tensor_desc attn_k_conv;
+   struct mvk_tensor_desc attn_v_conv;
+   struct mvk_tensor_desc attn_post_conv;
+   struct mvk_tensor_desc ffn_res_query;
+   struct mvk_tensor_desc ffn_norm;
+   struct mvk_tensor_desc ffn_gate_inp;
+   struct mvk_tensor_desc exp_probs_b;      /* data == NULL if absent */
+   struct mvk_tensor_desc ffn_gate_up_exps; /* [dim, 2*expert_ffn, expert_count] */
+   struct mvk_tensor_desc ffn_down_exps;    /* [expert_ffn, dim, expert_count] */
+   struct mvk_tensor_desc ffn_post_conv;
+};
+
+struct mvk_inkling2_model_desc {
+   uint32_t dim;
+   uint32_t n_phys;
+   uint32_t n_slots;
+   uint32_t n_heads;
+   uint32_t n_kv_heads;
+   uint32_t head_size;
+   uint32_t q_dim;
+   uint32_t kv_dim;
+   uint32_t kv_mul;
+   uint32_t vocab_unpadded;
+   uint32_t max_ctx;
+   uint32_t expert_count;
+   uint32_t expert_used;
+   uint32_t expert_ffn;
+   float    expert_w_scale;
+   float    situ_beta;
+   float    situ_linear_beta;
+   float    final_logit_cap;
+   float    rms_eps;
+   uint32_t swa_window;
+   uint32_t l_cache;
+   uint32_t block_size;
+   uint32_t rel_length;
+   uint32_t rel_extent;
+   float    qk_clip;
+   float    rel_clip;
+   uint32_t log_scale_floor;
+   float    log_scale_alpha;
+   uint32_t loop_start;
+   uint32_t loop_end;
+   uint32_t loop_count;
+   uint32_t loop_gate_rank;
+   struct mvk_tensor_desc token_embd_norm;
+   struct mvk_tensor_desc output_norm;
+   struct mvk_tensor_desc output_res_query;
+   struct mvk_tensor_desc output_proj;      /* rows = vocab_unpadded, cols = dim */
+   const struct mvk_inkling2_layer_desc *layers;      /* n_phys entries */
+   const struct mvk_inkling2_loop_desc  *loop_layers; /* loop_end - loop_start entries (or NULL) */
+};
+
 /*
  * Initialize Vulkan compute engine from CuBit's admitted "render" endpoint.
- * render_handle is the raw CuBit endpoint capability handle (C_Endpoint).
+ * render is the CuBit endpoint capability handle (CuBit.Handles.C_ABI.C_Endpoint).
  */
-int32_t models_vk_init(uint64_t render_handle);
+int32_t models_vk_init(cubit_endpoint render);
 
 /* Query active device name (NUL-terminated) and backend kind. */
 uint32_t models_vk_backend_kind(void);
@@ -100,6 +190,15 @@ int32_t models_vk_health(void);
 
 /* Upload a compiled GGUF model's weights into <= 32 MiB DEVICE_LOCAL slabs. */
 int32_t models_vk_upload_model(const struct mvk_model_desc *desc);
+
+/* Upload a compiled Inkling 2 / Inkling 2 Loop MoE model to Vulkan GPU. */
+int32_t models_vk_upload_inkling2(const struct mvk_inkling2_model_desc *desc);
+
+/* Execute a single token forward pass on GPU for an uploaded Inkling 2 model. */
+int32_t models_vk_forward_inkling2_token(const float *x_embed,
+                                         uint32_t     pos,
+                                         uint32_t     compute_logits,
+                                         uint32_t    *out_argmax);
 
 /* Free uploaded model buffers (keeps Vulkan device/pipelines alive). */
 void models_vk_unload_model(void);
