@@ -52,7 +52,7 @@
     (Launch_Entry label => "SameBoy" action => (Launch_Action.Program "sameboy.app") icon => (Launch_Icon "Gameboy") category => App_Category.Games
       color => (App_Color.RGB (RGB_Color red => 116 green => 116 blue => 154))))
   (setting "desktop.launch.70-settings"
-    (Launch_Entry label => "Settings" action => Launch_Action.Settings icon => (Launch_Icon "Settings") category => App_Category.System
+    (Launch_Entry label => "Settings" action => (Launch_Action.Program "settings.app") icon => (Launch_Icon "Settings") category => App_Category.System single_instance => true
       color => (App_Color.RGB (RGB_Color red => 61 green => 124 blue => 201))))
   (setting "desktop.launch.80-config-inspector"
     (Launch_Entry label => "Config Inspector" action => (Launch_Action.Program "config-inspector.app") icon => (Launch_Icon "Inspector") category => App_Category.System

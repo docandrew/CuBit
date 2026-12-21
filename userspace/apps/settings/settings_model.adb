@@ -185,7 +185,7 @@ package body Settings_Model with SPARK_Mode => On is
          M.Location_Query (1 .. M.Location_Q_Len) := Seed (Seed'First .. Seed'First + M.Location_Q_Len - 1);
       end if;
       M.Builder_Status := Make_Line ("Checking builder key...");
-      M.Status_Message := Make_Line ("Ready -- changes save to Config and sync live to Desktop");
+      M.Status_Message := Make_Line ("");
    end Init;
 
    function Trim_Image (N : Natural) return String
@@ -222,7 +222,7 @@ package body Settings_Model with SPARK_Mode => On is
         when Page_Region     => "Region & Time",
         when Page_Power      => "Power",
         when Page_System     => "System & Snapshots",
-        when Page_Interfaces => "Interfaces");
+        when Page_Interfaces => "Default Services");
 
    function Activation_Label (Act, Idle_S : Natural) return String is
       Secs : constant String := Trim_Image (Idle_S);
@@ -293,6 +293,7 @@ package body Settings_Model with SPARK_Mode => On is
             return M.Pending_Input /= M.Applied_Input;
          when Page_Region =>
             return M.Pending_Location /= M.Applied_Location
+              or else M.Pending_Auto_Location /= M.Applied_Auto_Location
               or else M.Pending_Auto_TZ /= M.Applied_Auto_TZ
               or else M.Pending_Zone /= M.Applied_Zone
               or else M.Pending_Locale /= M.Applied_Locale
@@ -361,6 +362,32 @@ package body Settings_Model with SPARK_Mode => On is
       M.Pending_Appearance.Kind := CuBit.Appearance.Solid;
       M.Pending_Appearance.Color := Color;
    end Select_Solid;
+
+   procedure Select_Custom_Solid (M : in out Model_State; Color : CuBit.Appearance.RGB_Color) is
+   begin
+      M.Pending_Appearance.Kind := CuBit.Appearance.Custom_Solid;
+      M.Pending_Appearance.Custom_Primary := Color;
+   end Select_Custom_Solid;
+
+   procedure Select_Gradient
+     (M         : in out Model_State;
+      Primary   : CuBit.Appearance.RGB_Color;
+      Secondary : CuBit.Appearance.RGB_Color;
+      Direction : CuBit.Appearance.Gradient_Direction)
+   is
+   begin
+      M.Pending_Appearance.Kind := CuBit.Appearance.Gradient;
+      M.Pending_Appearance.Custom_Primary := Primary;
+      M.Pending_Appearance.Custom_Secondary := Secondary;
+      M.Pending_Appearance.Direction := Direction;
+   end Select_Gradient;
+
+   procedure Swap_Gradient_Colors (M : in out Model_State) is
+      Tmp : constant CuBit.Appearance.RGB_Color := M.Pending_Appearance.Custom_Primary;
+   begin
+      M.Pending_Appearance.Custom_Primary := M.Pending_Appearance.Custom_Secondary;
+      M.Pending_Appearance.Custom_Secondary := Tmp;
+   end Swap_Gradient_Colors;
 
    function Selected_Wallpaper_Index (M : Model_State) return Natural is
    begin
@@ -453,7 +480,8 @@ package body Settings_Model with SPARK_Mode => On is
       Res   : DS.Scene :=
         (Topology => (if M.Pending_Mirror then DS.Mirror else DS.Extend),
          Count    => 0,
-         Outputs  => [others => <>]);
+         Outputs  => [others => <>],
+         Saved_At => DS.No_Timestamp);
       Pref  : constant Desktop_Display_Scale_Settings.Preference :=
         To_Scale_Pref (M.Pending_Scale);
    begin
@@ -563,13 +591,17 @@ package body Settings_Model with SPARK_Mode => On is
       Loc     : CuBit.Location.Location_Record;
       Auto_TZ : Boolean)
    is
+      use type CuBit.Location.Location_Source;
       Seed : constant String :=
         (if Loc.Postal_Len > 0 then CuBit.Location.Postal_Text (Loc)
          else CuBit.Location.Name_Text (Loc));
       N : constant Natural := Natural'Min (Seed'Length, Max_Query_Len);
+      Auto_Loc : constant Boolean := Loc.Source = CuBit.Location.Source_GeoIP;
    begin
       M.Pending_Location := Loc;
       M.Applied_Location := Loc;
+      M.Pending_Auto_Location := Auto_Loc;
+      M.Applied_Auto_Location := Auto_Loc;
       M.Pending_Auto_TZ := Auto_TZ;
       M.Applied_Auto_TZ := Auto_TZ;
       M.Location_Query := [others => ' '];
@@ -621,6 +653,7 @@ package body Settings_Model with SPARK_Mode => On is
       M.GeoIP_Busy := False;
       if OK then
          M.Pending_Location := Loc;
+         M.Pending_Auto_Location := True;
          declare
             Seed : constant String :=
               (if Loc.Postal_Len > 0 then CuBit.Location.Postal_Text (Loc)
@@ -637,10 +670,19 @@ package body Settings_Model with SPARK_Mode => On is
          M.Location_Status := Make_Prefixed_Line ("Geo-IP detected: ", CuBit.Location.Summary (Loc));
          Set_Status (M, "Detected " & CuBit.Location.Name_Text (Loc) & " via Geo-IP");
       else
-         M.Location_Status := Make_Line ("Geo-IP unavailable (offline) - enter a ZIP code or city");
+         M.Location_Status := Make_Line ("Geo-IP unavailable (offline) - uncheck automatic location to enter a ZIP");
          Set_Status (M, "Geo-IP lookup unavailable (offline)", Is_Error => True);
       end if;
    end Apply_GeoIP_Result;
+
+   procedure Set_Auto_Location (M : in out Model_State; Enabled : Boolean) is
+      use type CuBit.Location.Location_Source;
+   begin
+      M.Pending_Auto_Location := Enabled;
+      if not Enabled and then M.Pending_Location.Source = CuBit.Location.Source_GeoIP then
+         M.Pending_Location.Source := CuBit.Location.Source_Manual;
+      end if;
+   end Set_Auto_Location;
 
    procedure Set_Auto_TZ (M : in out Model_State; Enabled : Boolean) is
    begin
@@ -811,8 +853,46 @@ package body Settings_Model with SPARK_Mode => On is
                      end loop;
                   end if;
                   if Num > 0 then
-                     Count := Count + 1;
-                     M.Snap_Rows (Count) := (Number => Num, Label => Make_Line (Line));
+                     declare
+                        Is_Starred : Boolean := False;
+                        Rest_Start : Natural := I;
+                        Clean      : String (1 .. Max_Text_Len) := [others => ' '];
+                        Clean_Len  : Natural := 0;
+
+                        procedure Append_Clean (S : String) is
+                           K : constant Natural := Natural'Min (S'Length, Clean'Length - Clean_Len);
+                        begin
+                           if K > 0 then
+                              Clean (Clean_Len + 1 .. Clean_Len + K) := S (S'First .. S'First + K - 1);
+                              Clean_Len := Clean_Len + K;
+                           end if;
+                        end Append_Clean;
+                     begin
+                        if I <= Line'Last and then Line (I) in '0' .. '9' then
+                           Rest_Start := I + 1;
+                        end if;
+                        while Rest_Start <= Line'Last and then Line (Rest_Start) = ' ' loop
+                           Rest_Start := Rest_Start + 1;
+                        end loop;
+                        if Rest_Start <= Line'Last and then Line (Rest_Start) = '*'
+                          and then (Rest_Start = Line'Last or else Line (Rest_Start + 1) = ' ')
+                        then
+                           Is_Starred := True;
+                           Rest_Start := Rest_Start + 1;
+                           while Rest_Start <= Line'Last and then Line (Rest_Start) = ' ' loop
+                              Rest_Start := Rest_Start + 1;
+                           end loop;
+                        end if;
+                        Append_Clean ("#" & Trim_Image (Num));
+                        if Rest_Start <= Line'Last then
+                           Append_Clean ("  " & Line (Rest_Start .. Line'Last));
+                        end if;
+                        Count := Count + 1;
+                        M.Snap_Rows (Count) :=
+                          (Number  => Num,
+                           Starred => Is_Starred,
+                           Label   => Make_Line (Clean (1 .. Clean_Len)));
+                     end;
                   end if;
                end;
             end if;
@@ -919,22 +999,15 @@ package body Settings_Model with SPARK_Mode => On is
    function Scene_Row_Label (Row : Display_Scene_Row) return String is
       package DS renames CuBit.Display_Scenes;
       use type DS.Topology_Kind;
-      Cnt_Str : constant String := Trim_Image (Row.Scene.Count);
-      Topo    : constant String := (if Row.Scene.Topology = DS.Mirror then "Mirror" else "Extend");
-      Prim_Ix : Natural := 0;
+      Topo : constant String := (if Row.Scene.Topology = DS.Mirror then "Mirror" else "Extend");
    begin
-      for I in 1 .. Row.Scene.Count loop
-         if Row.Scene.Outputs (I).Primary then
-            Prim_Ix := I;
-            exit;
-         end if;
-      end loop;
-      declare
-         Prim_Str : constant String :=
-           (if Prim_Ix > 0 then " | Primary #" & Trim_Image (Prim_Ix) else "");
-      begin
-         return Cnt_Str & " disp | " & Topo & Prim_Str & " | " & DS.Key_Text (Row.Key);
-      end;
+      if Row.Scene.Saved_At.Valid then
+         return DS.Format_Timestamp (Row.Scene.Saved_At) & "  (" & Topo & ")";
+      else
+         return Trim_Image (Row.Scene.Count)
+           & (if Row.Scene.Count = 1 then " display (" else " displays (")
+           & Topo & ")";
+      end if;
    end Scene_Row_Label;
 
    type Timeout_Preset_Array is array (Positive range <>) of CuBit.Screen_Power.Timeout_Seconds;

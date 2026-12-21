@@ -11,7 +11,7 @@ with CuBit.Handles.Notifications;
 with CuBit.Messages;
 with CuBit.Threads;
 
-package body Desktop_Async_Worker is
+package body Desktop_Async_Worker with SPARK_Mode => Off is
    package N renames CuBit.Handles.Notifications;
    use type N.ABI.Outcome;
 
@@ -207,10 +207,12 @@ package body Desktop_Async_Worker is
    procedure Lock is
    begin
       CuBit.Futex_Locks.Lock (Queue_Lock);
+      Lock_Held := True;
    end Lock;
 
    procedure Unlock is
    begin
+      Lock_Held := False;
       CuBit.Futex_Locks.Unlock (Queue_Lock);
    end Unlock;
 

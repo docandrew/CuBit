@@ -85,7 +85,16 @@ package body CuBit.Introductions is
               else (Kind => Failed));
    end Await;
 
-   function Refresh_Desktop (Timeout_Ms : Natural := 2_000) return Result is
+   function Refresh_Role
+     (Label      : Unsigned_32;
+      Words      : Unsigned_8;
+      Timeout_Ms : Natural) return Result;
+
+   function Refresh_Role
+     (Label      : Unsigned_32;
+      Words      : Unsigned_8;
+      Timeout_Ms : Natural) return Result
+   is
       Via : constant CuBit.Handles.Startup.Optional_Endpoint := Introducer;
       Request : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
       Received : HIPC.Carried;
@@ -94,7 +103,7 @@ package body CuBit.Introductions is
       if not Via.Present then
          return (Kind => No_Introducer);
       end if;
-      Request.tag := (label => LI.Refresh_Desktop_Request, length => LI.Refresh_Desktop_Words,
+      Request.tag := (label => Label, length => Words,
                       protocol => 0, ipc => <>, reserved => 0);
       Tag := HIPC.Call_Accepting
         (Via.Value, Request, CuBit.Messages.Deadline_After (Unsigned_64 (Timeout_Ms)), Received);
@@ -117,7 +126,13 @@ package body CuBit.Introductions is
       return (if Tag.label = LI.Not_Declared then (Kind => Not_Declared)
               elsif Tag.label = LI.Withdrawn then (Kind => Withdrawn)
               else (Kind => Failed));
-   end Refresh_Desktop;
+   end Refresh_Role;
+
+   function Refresh_Desktop (Timeout_Ms : Natural := 2_000) return Result is
+     (Refresh_Role (LI.Refresh_Desktop_Request, LI.Refresh_Desktop_Words, Timeout_Ms));
+
+   function Refresh_Wifi (Timeout_Ms : Natural := 2_000) return Result is
+     (Refresh_Role (LI.Refresh_Wifi_Request, LI.Refresh_Wifi_Words, Timeout_Ms));
 
    ---------------------------------------------------------------------------
    --  Background waits: one thread each, on a primary stack of its own

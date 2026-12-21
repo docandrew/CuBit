@@ -193,6 +193,133 @@ package body CuBit.Display_Scenes with SPARK_Mode is
       end loop;
    end Append_Int;
 
+   function Digit_Char (V : Natural) return Character is
+     (Character'Val (Character'Pos ('0') + V))
+     with Pre => V <= 9;
+
+   function Format_Timestamp (Item : Scene_Timestamp) return String is
+   begin
+      if not Item.Valid then
+         return "";
+      end if;
+      return
+        [1  => Digit_Char ((Item.Year / 1_000) mod 10),
+         2  => Digit_Char ((Item.Year / 100) mod 10),
+         3  => Digit_Char ((Item.Year / 10) mod 10),
+         4  => Digit_Char (Item.Year mod 10),
+         5  => '-',
+         6  => Digit_Char (Item.Month / 10),
+         7  => Digit_Char (Item.Month mod 10),
+         8  => '-',
+         9  => Digit_Char (Item.Day / 10),
+         10 => Digit_Char (Item.Day mod 10),
+         11 => ' ',
+         12 => Digit_Char (Item.Hour / 10),
+         13 => Digit_Char (Item.Hour mod 10),
+         14 => ':',
+         15 => Digit_Char (Item.Minute / 10),
+         16 => Digit_Char (Item.Minute mod 10)];
+   end Format_Timestamp;
+
+   procedure Append_Timestamp
+     (Buf  : in out Encoded_Buffer;
+      Last : in out Natural;
+      Ts   : Scene_Timestamp)
+     with Pre => Last <= Max_Encoded_Length,
+          Post => Last <= Max_Encoded_Length
+   is
+      S : constant String := Format_Timestamp (Ts);
+   begin
+      if Ts.Valid and then S'Length = 16 then
+         Append_Str (Buf, Last, " @");
+         for I in S'Range loop
+            pragma Loop_Invariant (Last <= Max_Encoded_Length);
+            Append_Char (Buf, Last, (if S (I) = ' ' then '_' else S (I)));
+         end loop;
+      end if;
+   end Append_Timestamp;
+
+   procedure Parse_Optional_Timestamp
+     (Source    : String;
+      Last_Used : Positive;
+      Ts        : out Scene_Timestamp;
+      OK        : out Boolean)
+     with Pre => Source'Length > 0 and then Last_Used in Source'Range
+   is
+      function Is_Digit (C : Character) return Boolean is (C in '0' .. '9');
+      function Dig (C : Character) return Natural is
+        (Character'Pos (C) - Character'Pos ('0'))
+        with Pre => C in '0' .. '9';
+      Start : Positive;
+   begin
+      Ts := No_Timestamp;
+      if Last_Used = Source'Last then
+         OK := True;
+         return;
+      end if;
+      --  Optional trailing " @YYYY-MM-DD_HH:MM" (exactly 18 chars after Last_Used).
+      if Source'Last - Last_Used /= 18 then
+         OK := False;
+         return;
+      end if;
+      Start := Last_Used + 1;
+      if Source (Start) /= ' '
+        or else Source (Start + 1) /= '@'
+        or else Source (Start + 6) /= '-'
+        or else Source (Start + 9) /= '-'
+        or else Source (Start + 12) /= '_'
+        or else Source (Start + 15) /= ':'
+      then
+         OK := False;
+         return;
+      end if;
+      if not (Is_Digit (Source (Start + 2))
+              and then Is_Digit (Source (Start + 3))
+              and then Is_Digit (Source (Start + 4))
+              and then Is_Digit (Source (Start + 5))
+              and then Is_Digit (Source (Start + 7))
+              and then Is_Digit (Source (Start + 8))
+              and then Is_Digit (Source (Start + 10))
+              and then Is_Digit (Source (Start + 11))
+              and then Is_Digit (Source (Start + 13))
+              and then Is_Digit (Source (Start + 14))
+              and then Is_Digit (Source (Start + 16))
+              and then Is_Digit (Source (Start + 17)))
+      then
+         OK := False;
+         return;
+      end if;
+      declare
+         Y : constant Natural :=
+           Dig (Source (Start + 2)) * 1_000
+           + Dig (Source (Start + 3)) * 100
+           + Dig (Source (Start + 4)) * 10
+           + Dig (Source (Start + 5));
+         Mo : constant Natural := Dig (Source (Start + 7)) * 10 + Dig (Source (Start + 8));
+         D  : constant Natural := Dig (Source (Start + 10)) * 10 + Dig (Source (Start + 11));
+         H  : constant Natural := Dig (Source (Start + 13)) * 10 + Dig (Source (Start + 14));
+         Mi : constant Natural := Dig (Source (Start + 16)) * 10 + Dig (Source (Start + 17));
+      begin
+         if Y not in Timestamp_Year
+           or else Mo not in Timestamp_Month
+           or else D not in Timestamp_Day
+           or else H not in Timestamp_Hour
+           or else Mi not in Timestamp_Minute
+         then
+            OK := False;
+            return;
+         end if;
+         Ts :=
+           (Valid  => True,
+            Year   => Y,
+            Month  => Mo,
+            Day    => D,
+            Hour   => H,
+            Minute => Mi);
+         OK := True;
+      end;
+   end Parse_Optional_Timestamp;
+
    procedure Encode
      (Item   : Scene;
       Buffer : out Encoded_Buffer;
@@ -232,6 +359,7 @@ package body CuBit.Display_Scenes with SPARK_Mode is
             Append_Char (Buffer, Last, Character'Val (Character'Pos ('0') + O.Scale_Den));
          end;
       end loop;
+      Append_Timestamp (Buffer, Last, Item.Saved_At);
    end Encode;
 
    function Is_Key_Char (Ch : Character) return Boolean is
@@ -305,7 +433,7 @@ package body CuBit.Display_Scenes with SPARK_Mode is
       Pos   : Positive;
       Count : Scene_Output_Count;
    begin
-      Item := (Topology => Extend, Count => 0, Outputs => [others => <>]);
+      Item := (Topology => Extend, Count => 0, Outputs => [others => <>], Saved_At => No_Timestamp);
       Valid := False;
       if Source'Length < 11 or else Source'Length > Max_Encoded_Length then
          return;
@@ -333,7 +461,16 @@ package body CuBit.Display_Scenes with SPARK_Mode is
       Count := Character'Pos (Source (Pos)) - Character'Pos ('0');
       Item.Count := Count;
       if Count = 0 then
-         Valid := Pos = Source'Last;
+         declare
+            Ts    : Scene_Timestamp;
+            Ts_OK : Boolean;
+         begin
+            Parse_Optional_Timestamp (Source, Pos, Ts, Ts_OK);
+            if Ts_OK then
+               Item.Saved_At := Ts;
+               Valid := True;
+            end if;
+         end;
          return;
       end if;
       if Source'Last - Pos < 2 or else Source (Pos + 1) /= ' ' then
@@ -401,7 +538,16 @@ package body CuBit.Display_Scenes with SPARK_Mode is
             O.Scale_Den := Character'Pos (Source (Pos + 4)) - Character'Pos ('0');
             Item.Outputs (I) := O;
             if I = Count then
-               Valid := Pos + 4 = Source'Last;
+               declare
+                  Ts    : Scene_Timestamp;
+                  Ts_OK : Boolean;
+               begin
+                  Parse_Optional_Timestamp (Source, Pos + 4, Ts, Ts_OK);
+                  if Ts_OK then
+                     Item.Saved_At := Ts;
+                     Valid := True;
+                  end if;
+               end;
                return;
             end if;
             if Source'Last - Pos < 5 then
@@ -442,7 +588,7 @@ package body CuBit.Display_Scenes with SPARK_Mode is
       Found : out Boolean)
    is
    begin
-      Value := (Topology => Extend, Count => 0, Outputs => [others => <>]);
+      Value := (Topology => Extend, Count => 0, Outputs => [others => <>], Saved_At => No_Timestamp);
       Found := False;
       if Key.Len = 0 then
          return;

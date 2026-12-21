@@ -10,6 +10,7 @@
 pragma Ada_2022;
 with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
+with Client_Tooltip_Policy;
 with CuBit.Appearance;
 with CuBit.Display_Geometry;
 with CuBit.Display_Layouts;
@@ -17,8 +18,12 @@ with CuBit.Display_Scenes;
 with CuBit.Keys;
 with CuBit.Location;
 with CuBit.UI;
+with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
+with CuBit.UI.Icons;
 with CuBit.UI.State;
+with CuBit.UI.Test_Audit;
+with CuBit.UI.Tooltips;
 with Desktop_Appearance_Settings;
 with Desktop_Config_Notify;
 with CuBit.Screen_Power;
@@ -52,7 +57,7 @@ procedure Settings_App_Tests is
    end Check;
 
    State : M.Model_State;
-   View  : V.View_State;
+   View  : aliased V.View_State;
    OK    : Boolean;
 begin
    --  1. Initial state & dirty tracking
@@ -76,6 +81,39 @@ begin
    Check (State.Pending_Appearance.Kind = CuBit.Appearance.Solid
           and then State.Pending_Appearance.Color = CuBit.Appearance.Ocean,
           "solid Ocean backdrop selection");
+   M.Select_Custom_Solid (State, (Red => 16#1B#, Green => 16#43#, Blue => 16#32#));
+   declare
+      Enc     : constant String := Desktop_Appearance_Settings.Encode (State.Pending_Appearance);
+      Decoded : CuBit.Appearance.Preferences;
+   begin
+      Desktop_Appearance_Settings.Decode (Enc, Decoded, OK);
+      Check (OK and then Decoded.Kind = CuBit.Appearance.Custom_Solid
+             and then Decoded.Custom_Primary.Red = 16#1B#
+             and then Decoded.Custom_Primary.Green = 16#43#
+             and then Decoded.Custom_Primary.Blue = 16#32#,
+             "desktop.appearance.v2 custom solid RGB codec round-trip");
+   end;
+   M.Select_Gradient
+     (State,
+      Primary   => (Red => 16#20#, Green => 16#40#, Blue => 16#58#),
+      Secondary => (Red => 16#5C#, Green => 16#2C#, Blue => 16#35#),
+      Direction => CuBit.Appearance.Diagonal);
+   declare
+      use type CuBit.Appearance.Gradient_Direction;
+      Enc     : constant String := Desktop_Appearance_Settings.Encode (State.Pending_Appearance);
+      Decoded : CuBit.Appearance.Preferences;
+   begin
+      Desktop_Appearance_Settings.Decode (Enc, Decoded, OK);
+      Check (OK and then Decoded.Kind = CuBit.Appearance.Gradient
+             and then Decoded.Direction = CuBit.Appearance.Diagonal
+             and then Decoded.Custom_Primary.Red = 16#20#
+             and then Decoded.Custom_Secondary.Red = 16#5C#,
+             "desktop.appearance.v2 2-color gradient codec round-trip");
+   end;
+   M.Swap_Gradient_Colors (State);
+   Check (State.Pending_Appearance.Custom_Primary.Red = 16#5C#
+          and then State.Pending_Appearance.Custom_Secondary.Red = 16#20#,
+          "Swap_Gradient_Colors swaps primary and secondary stops");
    M.Revert_Page (State, M.Page_Appearance);
    Check (not M.Page_Dirty (State, M.Page_Appearance), "Appearance clean after revert");
 
@@ -180,6 +218,12 @@ begin
       Current => 12);
    Check (State.Snap_Total = 2, "parsed 2 snapshot rows");
    Check (M.Selected_Snapshot_Number (State) = 12, "selected snapshot #12");
+   Check (State.Snap_Rows (1).Starred and then not State.Snap_Rows (2).Starred,
+          "snapshot starred flag parsed cleanly for star column");
+   Check (M.Line_Text (State.Snap_Rows (1).Label) = "#12  [ACTIVE] ""baseline""",
+          "snapshot label strips ASCII star once shown in star column");
+   Check (M.Line_Text (State.Snap_Rows (2).Label) = "#11  ""before-update""",
+          "unstarred snapshot label normalizes spacing");
 
    --  9. View keyboard navigation & headless software canvas render of all 6 pages
    V.Initialize (View);
@@ -212,14 +256,20 @@ begin
    M.Add_Display_Scene
      (View.Model,
       "BOE-0A2F-00000000+GSM-5C4F-00012345",
-      "v1 extend 2 BOE-0A2F-00000000,0,0,0,1/1;GSM-5C4F-00012345,1920,0,1,1/1");
+      "v1 extend 2 BOE-0A2F-00000000,0,0,0,1/1;GSM-5C4F-00012345,1920,0,1,1/1 @2026-12-20_20:33");
+   M.Add_Display_Scene
+     (View.Model,
+      "BOE-0A2F-00000000",
+      "v1 mirror 1 BOE-0A2F-00000000,0,0,1,1/1");
    M.Add_Display_Scene (View.Model, "BAD-KEY", "garbage-payload");
-   Check (View.Model.Scene_Total = 1, "valid display scene added; invalid rejected");
+   Check (View.Model.Scene_Total = 2, "valid display scenes added; invalid rejected");
    Check (View.Model.Scene_Selected = 1, "first display scene auto-selected");
    Check
-     (M.Scene_Row_Label (View.Model.Scene_Rows (1)) =
-        "2 disp | Extend | Primary #2 | BOE-0A2F-00000000+GSM-5C4F-00012345",
-      "display scene row label formatted cleanly");
+     (M.Scene_Row_Label (View.Model.Scene_Rows (1)) = "2026-12-20 20:33  (Extend)",
+      "timestamped display scene row label is concise");
+   Check
+     (M.Scene_Row_Label (View.Model.Scene_Rows (2)) = "1 display (Mirror)",
+      "legacy display scene row label without timestamp omits raw EDID");
 
    --  Screen Saver & DPMS controls on Page_Power
    declare
@@ -417,17 +467,308 @@ begin
                 and then View.Model.Pending_Layout.Items (2).Geometry.X = 0,
                 "pointer release commits dragged display position");
 
-         --  Render all 7 pages at minimum window size (720x500) -> zero Constraint_Error
-         for P in M.Page_Kind loop
-            View.Model.Active_Page := P;
+         --  Clicking the in-tile "Make Primary" button on Display 2 switches primary cleanly
+         declare
+            package A renames CuBit.UI.Accessibility;
+            Tree   : aliased A.Snapshot;
+            Btn_R  : CuBit.UI.Rect := (others => 0);
+            Found  : Boolean := False;
+         begin
+            CuBit.UI.Controls.Attach_Accessibility (Map, Tree'Unchecked_Access);
+            A.Reset (Tree);
             CuBit.UI.State.Set_Pointer (UI_St, 0, 0, down => False);
             CuBit.UI.State.Begin_Frame (UI_St);
             CuBit.UI.Controls.Clear (Map);
-            V.Render (View, C, UI_St, Map, (0, 0, 720, 500), (0, 0, 720, 500), Colors, Act);
+            V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
             CuBit.UI.State.Finish_Frame (UI_St);
-            Check (CuBit.UI.Controls.Is_Valid (Map),
-                   "min-size 720x500 render valid on page " & M.Page_Title (P));
+            for Idx in 1 .. Tree.Count loop
+               if A.Name_Of (Tree, Idx) = "Make Primary" then
+                  Btn_R := Tree.Nodes (Idx).Bounds;
+                  Found := True;
+                  exit;
+               end if;
+            end loop;
+            Check (Found, "in-tile Make Primary button present on non-primary display");
+            if Found then
+               CuBit.UI.State.Set_Pointer (UI_St, Btn_R.x + 8, Btn_R.y + 8, down => True, pressed => True);
+               CuBit.UI.State.Begin_Frame (UI_St);
+               CuBit.UI.Controls.Clear (Map);
+               V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+               CuBit.UI.State.Finish_Frame (UI_St);
+               Check (not View.Dragging_Display, "clicking Make Primary does not start tile drag");
+
+               CuBit.UI.State.Set_Pointer (UI_St, Btn_R.x + 8, Btn_R.y + 8, down => False, released => True);
+               CuBit.UI.State.Begin_Frame (UI_St);
+               CuBit.UI.Controls.Clear (Map);
+               V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+               CuBit.UI.State.Finish_Frame (UI_St);
+               Check (View.Model.Pending_Primary = 2,
+                      "in-tile Make Primary button switches primary to Display 2");
+            end if;
+            CuBit.UI.Controls.Attach_Accessibility (Map, null);
+         end;
+
+         --  Audit all 7 pages at default (920x640) and minimum (720x500) window
+         --  sizes in both Light and Dark themes via CuBit.UI.Test_Audit.Audit_Layout.
+         declare
+            package A renames CuBit.UI.Accessibility;
+            package TA renames CuBit.UI.Test_Audit;
+            Tree : aliased A.Snapshot;
+            type Size_Pair is record
+               W, H : Positive;
+            end record;
+            Sizes : constant array (1 .. 2) of Size_Pair := [(920, 640), (720, 500)];
+            Themes : constant array (1 .. 2) of CuBit.UI.Theme :=
+              [CuBit.UI.CuBit_Alloy, CuBit.UI.CuBit_Alloy_Dark];
+            Theme_Names : constant array (1 .. 2) of String (1 .. 5) := ["light", "dark "];
+            Audit : TA.Layout_Audit_Result;
+         begin
+            CuBit.UI.Controls.Attach_Accessibility (Map, Tree'Unchecked_Access);
+            for P in M.Page_Kind loop
+               View.Model.Active_Page := P;
+               for S_Idx in Sizes'Range loop
+                  for T_Idx in Themes'Range loop
+                     A.Reset (Tree);
+                     CuBit.UI.Reset_Truncation_Audit (Enable => True);
+                     CuBit.UI.State.Set_Pointer (UI_St, 0, 0, down => False);
+                     CuBit.UI.State.Begin_Frame (UI_St);
+                     CuBit.UI.Controls.Clear (Map);
+                     V.Render
+                       (View, C, UI_St, Map,
+                        (0, 0, Sizes (S_Idx).W, Sizes (S_Idx).H),
+                        (0, 0, Sizes (S_Idx).W, Sizes (S_Idx).H),
+                        Themes (T_Idx), Act);
+                     CuBit.UI.State.Finish_Frame (UI_St);
+                     Audit := TA.Audit_Layout (View.Layout_Tree, Map, Tree);
+                     Check
+                       (TA.Healthy (Audit),
+                        "Layout_Healthy " & M.Page_Title (P)
+                        & " (" & Positive'Image (Sizes (S_Idx).W) & "x"
+                        & Positive'Image (Sizes (S_Idx).H) & " " & Theme_Names (T_Idx)
+                        & "): " & TA.Layout_Audit_Summary (Audit));
+                  end loop;
+               end loop;
+            end loop;
+
+            --  Also audit Appearance in Solid Color and 2-Color Gradient modes
+            View.Model.Active_Page := M.Page_Appearance;
+            for Mode in 1 .. 2 loop
+               if Mode = 1 then
+                  M.Select_Custom_Solid (View.Model, (Red => 16#20#, Green => 16#40#, Blue => 16#58#));
+               else
+                  M.Select_Gradient
+                    (View.Model,
+                     Primary   => (Red => 16#20#, Green => 16#40#, Blue => 16#58#),
+                     Secondary => (Red => 16#3B#, Green => 16#2F#, Blue => 16#5C#),
+                     Direction => CuBit.Appearance.Diagonal);
+               end if;
+               for S_Idx in Sizes'Range loop
+                  for T_Idx in Themes'Range loop
+                     A.Reset (Tree);
+                     CuBit.UI.Reset_Truncation_Audit (Enable => True);
+                     CuBit.UI.State.Set_Pointer (UI_St, 0, 0, down => False);
+                     CuBit.UI.State.Begin_Frame (UI_St);
+                     CuBit.UI.Controls.Clear (Map);
+                     V.Render
+                       (View, C, UI_St, Map,
+                        (0, 0, Sizes (S_Idx).W, Sizes (S_Idx).H),
+                        (0, 0, Sizes (S_Idx).W, Sizes (S_Idx).H),
+                        Themes (T_Idx), Act);
+                     CuBit.UI.State.Finish_Frame (UI_St);
+                     Audit := TA.Audit_Layout (View.Layout_Tree, Map, Tree);
+                     Check
+                       (TA.Healthy (Audit),
+                        "Layout_Healthy Appearance mode" & Mode'Image
+                        & " (" & Positive'Image (Sizes (S_Idx).W) & "x"
+                        & Positive'Image (Sizes (S_Idx).H) & " " & Theme_Names (T_Idx)
+                        & "): " & TA.Layout_Audit_Summary (Audit));
+                  end loop;
+               end loop;
+            end loop;
+            M.Select_Wallpaper (View.Model, 1);
+            CuBit.UI.Controls.Attach_Accessibility (Map, null);
+         end;
+
+         --  Instant-apply check: toggling KVM Retraining on Page_Power emits Action_Apply_Page
+         declare
+            package A renames CuBit.UI.Accessibility;
+            Tree   : aliased A.Snapshot;
+            KVM_R  : CuBit.UI.Rect := (others => 0);
+            Found  : Boolean := False;
+            Before : constant Boolean := View.Model.Pending_Screen_Power.Retrain_On_KVM_Wake;
+         begin
+            View.Model.Active_Page := M.Page_Power;
+            CuBit.UI.Controls.Attach_Accessibility (Map, Tree'Unchecked_Access);
+            A.Reset (Tree);
+            CuBit.UI.State.Set_Pointer (UI_St, 0, 0, down => False);
+            CuBit.UI.State.Begin_Frame (UI_St);
+            CuBit.UI.Controls.Clear (Map);
+            V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+            CuBit.UI.State.Finish_Frame (UI_St);
+            for Idx in 1 .. Tree.Count loop
+               if A.Name_Of (Tree, Idx) = "Enabled" then
+                  KVM_R := Tree.Nodes (Idx).Bounds;
+                  Found := True;
+                  exit;
+               end if;
+            end loop;
+            Check (Found, "located KVM Retraining checkbox via accessibility snapshot");
+            if Found then
+               CuBit.UI.State.Set_Pointer (UI_St, KVM_R.x + 8, KVM_R.y + 8, down => True, pressed => True);
+               CuBit.UI.State.Begin_Frame (UI_St);
+               CuBit.UI.Controls.Clear (Map);
+               V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+               CuBit.UI.State.Finish_Frame (UI_St);
+
+               CuBit.UI.State.Set_Pointer (UI_St, KVM_R.x + 8, KVM_R.y + 8, down => False, released => True);
+               CuBit.UI.State.Begin_Frame (UI_St);
+               CuBit.UI.Controls.Clear (Map);
+               V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+               CuBit.UI.State.Finish_Frame (UI_St);
+               Check (View.Model.Pending_Screen_Power.Retrain_On_KVM_Wake /= Before
+                      and then Act = V.Action_Apply_Page,
+                      "Power page checkbox instant-applies without footer Apply click");
+            end if;
+
+            --  Region & Time: toggling "Detect location automatically" triggers Geo-IP
+            --  and disables (grays out) ZIP / City field and Set button.
+            View.Model.Active_Page := M.Page_Region;
+            M.Set_Auto_Location (View.Model, False);
+            View.Model.GeoIP_Busy := False;
+            A.Reset (Tree);
+            CuBit.UI.State.Set_Pointer (UI_St, 0, 0, down => False);
+            CuBit.UI.State.Begin_Frame (UI_St);
+            CuBit.UI.Controls.Clear (Map);
+            V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+            CuBit.UI.State.Finish_Frame (UI_St);
+            declare
+               Auto_R    : CuBit.UI.Rect := (others => 0);
+               Found_Loc : Boolean := False;
+               Has_Zip   : Boolean := False;
+            begin
+               for Idx in 1 .. Tree.Count loop
+                  if A.Name_Of (Tree, Idx) = "Detect location automatically" then
+                     Auto_R := Tree.Nodes (Idx).Bounds;
+                     Found_Loc := True;
+                  elsif A.Name_Of (Tree, Idx) = "ZIP / City" then
+                     Has_Zip := True;
+                  end if;
+               end loop;
+               Check (Found_Loc and then Has_Zip,
+                      "Region shows Detect location automatically checkbox and active ZIP field");
+               if Found_Loc then
+                  CuBit.UI.State.Set_Pointer (UI_St, Auto_R.x + 8, Auto_R.y + 8, down => True, pressed => True);
+                  CuBit.UI.State.Begin_Frame (UI_St);
+                  CuBit.UI.Controls.Clear (Map);
+                  V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+                  CuBit.UI.State.Finish_Frame (UI_St);
+
+                  CuBit.UI.State.Set_Pointer (UI_St, Auto_R.x + 8, Auto_R.y + 8, down => False, released => True);
+                  CuBit.UI.State.Begin_Frame (UI_St);
+                  CuBit.UI.Controls.Clear (Map);
+                  V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+                  CuBit.UI.State.Finish_Frame (UI_St);
+                  Check (View.Model.Pending_Auto_Location and then Act = V.Action_Detect_GeoIP,
+                         "checking Detect location automatically triggers Geo-IP lookup");
+
+                  --  Re-render with Auto_Location enabled -> ZIP / City & Set disabled (not interactive)
+                  View.Model.GeoIP_Busy := False;
+                  A.Reset (Tree);
+                  CuBit.UI.State.Set_Pointer (UI_St, 0, 0, down => False);
+                  CuBit.UI.State.Begin_Frame (UI_St);
+                  CuBit.UI.Controls.Clear (Map);
+                  V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+                  CuBit.UI.State.Finish_Frame (UI_St);
+                  Has_Zip := False;
+                  for Idx in 1 .. Tree.Count loop
+                     if A.Name_Of (Tree, Idx) = "ZIP / City" or else A.Name_Of (Tree, Idx) = "Set" then
+                        Has_Zip := True;
+                     end if;
+                  end loop;
+                  Check (not Has_Zip,
+                         "ZIP / City field and Set button are disabled when Detect location automatically is on");
+               end if;
+            end;
+            M.Set_Auto_Location (View.Model, False);
+            CuBit.UI.Controls.Attach_Accessibility (Map, null);
+         end;
+
+         --  Verify embedded CuBit Isometric CVIF icons loaded and cache stays warm across badge updates
+         Check (View.Icons_Loaded and then CuBit.UI.Icons.Is_Loaded (View.Settings_Icon),
+                "embedded CVIF symbols and Settings icon loaded once at init");
+         for P in M.Page_Kind loop
+            Check (CuBit.UI.Icons.Is_Loaded (View.Page_Icons (P)),
+                   "page icon loaded for " & M.Page_Title (P));
          end loop;
+         View.Model.Active_Page := M.Page_System;
+         View.Model.Snap_Total := 2;
+         CuBit.UI.State.Begin_Frame (UI_St);
+         CuBit.UI.Controls.Clear (Map);
+         V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+         CuBit.UI.State.Finish_Frame (UI_St);
+         Check (not View.Page_Icons (M.Page_System).Dirty
+                and then View.Page_Icons (M.Page_System).Cached_Edge = 28,
+                "system page icon rasterized into 28px cache");
+         View.Model.Snap_Total := 5;
+         CuBit.UI.State.Begin_Frame (UI_St);
+         CuBit.UI.Controls.Clear (Map);
+         V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+         CuBit.UI.State.Finish_Frame (UI_St);
+         Check (not View.Page_Icons (M.Page_System).Dirty
+                and then View.Page_Icons (M.Page_System).Cached_Edge = 28,
+                "adaptive badge count update reuses cached 28px base artwork");
+
+         --  Verify CuBit.UI.Context_Help bubble accessibility, hover tooltip, modal open & Escape close
+         declare
+            package A renames CuBit.UI.Accessibility;
+            package TT renames CuBit.UI.Tooltips;
+            Tree     : aliased A.Snapshot;
+            Help_ID  : CuBit.UI.Controls.Control_ID := 0;
+            Help_Box : CuBit.UI.Rect := (others => 0);
+            Dmg      : CuBit.UI.Rect := (others => 0);
+            Handled  : Boolean := False;
+            Key_Act  : V.Host_Action := V.Action_None;
+            Found_KVM_Name : Boolean := False;
+         begin
+            View.Model.Active_Page := M.Page_Power;
+            CuBit.UI.Controls.Attach_Accessibility (Map, Tree'Unchecked_Access);
+            CuBit.UI.State.Set_Pointer (UI_St, 0, 0, down => False);
+            CuBit.UI.State.Begin_Frame (UI_St);
+            CuBit.UI.Controls.Clear (Map);
+            V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+            CuBit.UI.State.Finish_Frame (UI_St);
+            for Idx in 1 .. Tree.Count loop
+               if A.Name_Of (Tree, Idx) = "KVM Retraining" then
+                  Found_KVM_Name := True;
+                  Help_ID := CuBit.UI.Controls.Control_ID (Tree.Nodes (Idx).ID);
+                  Help_Box := Tree.Nodes (Idx).Bounds;
+                  exit;
+               end if;
+            end loop;
+            Check (Found_KVM_Name and then V.Is_Help_Control (Help_ID)
+                   and then Help_Box.w = 30 and then Help_Box.h = 30,
+                   "KVM Retraining contextual help bubble registered with accessible name and 30x30 target");
+
+            --  Hover shows first-line tooltip after SHOW_DELAY_MS
+            V.Handle_Pointer_Move (View, Map, Help_Box.x + 10, Help_Box.y + 10, 0, Dmg);
+            V.Tick_Tooltips (View, Client_Tooltip_Policy.SHOW_DELAY_MS, Dmg);
+            Check (TT.Visible (View.Tip)
+                   and then TT.Text (View.Tip, View.Tips) = "Re-trains HDMI/DisplayPort links on wake.",
+                   "KVM Retraining help bubble hover tooltip shows concise first-line summary");
+
+            --  Keyboard activation opens contextual help modal; Escape closes it
+            V.Request_Help_Activate (View, Help_ID);
+            CuBit.UI.State.Begin_Frame (UI_St);
+            CuBit.UI.Controls.Clear (Map);
+            V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+            CuBit.UI.State.Finish_Frame (UI_St);
+            Check (V.Dialog_Open (View), "contextual help modal opens on keyboard activation");
+            V.Handle_Key (View, K.Escape, K.No_Modifiers, Handled, Key_Act);
+            Check (Handled and then not V.Dialog_Open (View),
+                   "Escape closes contextual help modal cleanly");
+            CuBit.UI.Controls.Attach_Accessibility (Map, null);
+         end;
+
          View.Model.Active_Page := M.Page_Display;
 
          --  Escape cancels an in-progress drag

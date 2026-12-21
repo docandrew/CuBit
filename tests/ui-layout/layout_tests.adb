@@ -587,10 +587,120 @@ procedure Layout_Tests is
          B.Set_Direction (T, CuBit.Locale.Direction_LTR);
       end;
    end Container_Kit_Tests;
+
+   procedure Form_And_Flow_Tests is
+      T : B.Tree (128, 4096);
+      Form_ID    : constant B.Widget_Id := 400;
+      Row1_ID    : constant B.Widget_Id := 401;
+      Row2_ID    : constant B.Widget_Id := 402;
+      Row3_ID    : constant B.Widget_Id := 403;
+      Spin_ID    : constant B.Widget_Id := 410;
+      Help_ID    : constant B.Widget_Id := 412;
+      Slider_ID  : constant B.Widget_Id := 413;
+      Field_ID   : constant B.Widget_Id := 414;
+      Seg_ID     : constant B.Widget_Id := 415;
+      Icon_B_ID  : constant B.Widget_Id := 420;
+      Icon_ID    : constant B.Widget_Id := 421;
+      Radio_Base : constant B.Widget_Id := 430;
+      Bar_Btn1   : constant B.Widget_Id := 440;
+      Bar_Btn2   : constant B.Widget_Id := 441;
+
+      function Overlaps (A, C : Rect) return Boolean is
+        (not Is_Empty (A) and then not Is_Empty (C)
+         and then A.x < C.x + C.w and then C.x < A.x + A.w
+         and then A.y < C.y + C.h and then C.y < A.y + A.h);
+   begin
+      --  1. Flow_Row wraps on narrow width and fits on one line when wide
+      B.Clear (T);
+      B.Begin_Column (T, Margin => 10, Width_Growth => B.Fill, Height_Growth => B.Fill);
+         B.Begin_Flow_Row (T, Spacing => 8, Row_Spacing => 6);
+            B.Add_Radio (T, "None", False, Radio_Base + 0);
+            B.Add_Radio (T, "Clock", True, Radio_Base + 1);
+            B.Add_Radio (T, "Starfield", False, Radio_Base + 2);
+            B.Add_Radio (T, "Plasma", False, Radio_Base + 3);
+            B.Add_Radio (T, "Bouncing Logo", False, Radio_Base + 4);
+            B.Add_Radio (T, "Matrix Rain", False, Radio_Base + 5);
+         B.End_Box (T);
+      B.End_Box (T);
+      Check (not B.Overflowed (T), "flow row tree fits capacity");
+
+      --  Wide: all 6 radios fit on 1 line
+      B.Arrange (T, (0, 0, 760, 200));
+      Check (B.Fits (T), "flow row fits wide");
+      for I in 1 .. 5 loop
+         Check (B.Bounds (T, Radio_Base + I).y = B.Bounds (T, Radio_Base).y,
+                "wide flow row keeps radios on one line");
+      end loop;
+
+      --  Narrow: radios wrap cleanly onto >= 2 lines with zero overlaps
+      B.Arrange (T, (0, 0, 280, 200));
+      Check (B.Fits (T), "flow row fits narrow by wrapping");
+      Check (B.Bounds (T, Radio_Base + 5).y > B.Bounds (T, Radio_Base).y,
+             "narrow flow row wraps last radio onto a lower line");
+      for I in 0 .. 5 loop
+         declare
+            RI : constant Rect := B.Bounds (T, Radio_Base + I);
+         begin
+            Check (Inside (RI, (0, 0, 280, 200)), "wrapped radio inside bounds");
+            for J in I + 1 .. 5 loop
+               Check (not Overlaps (RI, B.Bounds (T, Radio_Base + J)),
+                      "wrapped radios never overlap");
+            end loop;
+         end;
+      end loop;
+
+      --  2. Form + Form_Row shared label spine + new leaves + Action_Bar
+      B.Clear (T);
+      B.Begin_Column (T, Margin => 12, Spacing => 10, Width_Growth => B.Fill, Height_Growth => B.Fill);
+         B.Begin_Form (T, Id => Form_ID);
+            B.Begin_Form_Row (T, "Theme", Id => Row1_ID);
+               B.Add_Segmented (T, "Light|Dark", 0, Seg_ID);
+               B.Add_Context_Help (T, Help_ID, "Theme", "Choose Light or Dark.");
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Interface Scale", Id => Row2_ID);
+               B.Add_Spinner (T, "100%", Spin_ID, Width => 120);
+               B.Add_Slider (T, 50, 0, 100, Slider_ID, Min_Width => 100, Pref_Width => 140);
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Host", Id => Row3_ID);
+               B.Add_Text_Field (T, "cubit-box", Field_ID, Min_Width => 100, Pref_Width => 180);
+               B.Add_Icon (T, Icon_Slot => 1, Edge => 20, Id => Icon_ID);
+            B.End_Box (T);
+         B.End_Box (T);
+         B.Begin_Action_Bar (T, Spacing => 8, Trailing => True);
+            B.Add_Icon_Button (T, "Preview", Icon_B_ID, Icon_Slot => 2, Icon_Size => 16);
+            B.Add_Button (T, "Revert", Bar_Btn1);
+            B.Add_Button (T, "Apply", Bar_Btn2, Tone => B.Button_Accent);
+         B.End_Box (T);
+      B.End_Box (T);
+      Check (not B.Overflowed (T), "form tree fits capacity");
+
+      B.Arrange (T, (0, 0, 640, 320));
+      Check (B.Fits (T), "form fits 640x320");
+      --  All 3 form rows share the exact same control-column X spine!
+      Check (B.Bounds (T, Seg_ID).x = B.Bounds (T, Spin_ID).x
+             and then B.Bounds (T, Spin_ID).x = B.Bounds (T, Field_ID).x,
+             "form rows align controls on one shared label spine");
+      Check (B.Bounds (T, Seg_ID).x >= 12 + B.Text_Width ("Interface Scale", B.Body_Text) + M.Space_L,
+             "form spine reserves full width of widest label");
+      Check (B.Bounds (T, Help_ID).x = B.Bounds (T, Seg_ID).x + B.Bounds (T, Seg_ID).w + M.Space_S,
+             "context help bubble sits right beside its control");
+      Check (B.Bounds (T, Help_ID).w = B.Context_Help_Target_Size
+             and then B.Bounds (T, Help_ID).h = B.Context_Help_Target_Size,
+             "context help has 30x30 target size");
+      Check (B.Bounds (T, Bar_Btn2).x + B.Bounds (T, Bar_Btn2).w = 640 - 12,
+             "trailing action bar aligns flush to right margin");
+      Check (B.Hit (T, B.Bounds (T, Spin_ID).x + 4, B.Bounds (T, Spin_ID).y + 4) = Spin_ID,
+             "spinner hit by identity");
+      Check (B.Hit (T, B.Bounds (T, Help_ID).x + 4, B.Bounds (T, Help_ID).y + 4) = Help_ID,
+             "context help hit by identity");
+      Check (B.Hit (T, B.Bounds (T, Icon_B_ID).x + 4, B.Bounds (T, Icon_B_ID).y + 4) = Icon_B_ID,
+             "icon button hit by identity");
+   end Form_And_Flow_Tests;
 begin
    Random_Distributions;
    Boxes_Tests;
    Container_Kit_Tests;
+   Form_And_Flow_Tests;
    Text_View_Tests;
    Text_View_Repaint_Tests;
    Ada.Text_IO.Put_Line ("PASS layout containers (UI-033):" & Checks'Image & " checks");

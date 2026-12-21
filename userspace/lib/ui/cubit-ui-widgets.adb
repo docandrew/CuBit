@@ -1182,6 +1182,11 @@ package body CuBit.UI.Widgets is
       CuBit.UI.Draw_Tab
         (pc, bounds, colors, selectedIndex = tabIndex,
          result.hot, result.active, label, orientation);
+      CuBit.UI.Controls.Record_Semantic
+        (controls, id, CuBit.UI.Accessibility.Role_Tab, bounds, label,
+         state => (Selected => selectedIndex = tabIndex,
+                   Focused  => CuBit.UI.State.Is_Last_Widget_Focused (st),
+                   others   => False));
    end Tab;
 
    procedure Tab
@@ -1307,7 +1312,8 @@ package body CuBit.UI.Widgets is
        colors : CuBit.UI.Theme;
        minValue, maxValue : Natural;
        value : in out Natural;
-       result : out CuBit.UI.Widget_Result)
+       result : out CuBit.UI.Widget_Result;
+       accessibleName : String := "")
    is
       fullDamage : constant CuBit.UI.Rect := CuBit.UI.Union_Rect (damage, bounds);
       pc : constant CuBit.UI.Canvas := Parent_Canvas (c, fullDamage);
@@ -1323,7 +1329,7 @@ package body CuBit.UI.Widgets is
         (pc, bounds, colors, minValue, maxValue, value,
          result.hot, result.active);
       CuBit.UI.Controls.Record_Semantic
-        (controls, id, CuBit.UI.Accessibility.Role_Slider, bounds, "",
+        (controls, id, CuBit.UI.Accessibility.Role_Slider, bounds, accessibleName,
          hasNumeric => True, numericMin => minValue, numericVal => value, numericMax => maxValue);
    end Horizontal_Slider;
 
@@ -1469,7 +1475,8 @@ package body CuBit.UI.Widgets is
        damage : CuBit.UI.Rect;
        colors : CuBit.UI.Theme;
        text : String;
-       result : out CuBit.UI.Widget_Result)
+       result : out CuBit.UI.Widget_Result;
+       accessibleName : String := "")
    is
       pc : constant CuBit.UI.Canvas := Parent_Canvas (c, damage);
    begin
@@ -1489,7 +1496,7 @@ package body CuBit.UI.Widgets is
          Is_Focused : constant Boolean := CuBit.UI.State.Is_Last_Widget_Focused (st);
       begin
          CuBit.UI.Controls.Record_Semantic
-           (controls, id, CuBit.UI.Accessibility.Role_Text_Field, bounds, "",
+           (controls, id, CuBit.UI.Accessibility.Role_Text_Field, bounds, accessibleName,
             value     => text,
             state     => (Focused => Is_Focused, others => False),
             inputHint => CuBit.UI.Accessibility.Hint_Plain_Text);
@@ -1513,7 +1520,8 @@ package body CuBit.UI.Widgets is
        step      : out Spinner_Step;
        canDown   : Boolean := True;
        canUp     : Boolean := True;
-       enabled   : Boolean := True)
+       enabled   : Boolean := True;
+       accessibleName : String := "")
    is
       pc      : constant CuBit.UI.Canvas := Parent_Canvas (c, damage);
       Btn_W   : constant Natural := 22;
@@ -1624,5 +1632,21 @@ package body CuBit.UI.Widgets is
                      Hot => Up_Res.hot, Pressed => Up_Res.active);
       Draw_Step_Cap (Down_R, Up => False, Cap_En => enabled and then canDown,
                      Hot => Dn_Res.hot, Pressed => Dn_Res.active);
+
+      declare
+         Base_Name : constant String :=
+           (if accessibleName'Length > 0 then accessibleName else valueText);
+      begin
+         if enabled and then canUp then
+            CuBit.UI.Controls.Record_Semantic
+              (controls, Up_ID, CuBit.UI.Accessibility.Role_Button, Up_R,
+               Base_Name & " (increase)", value => valueText);
+         end if;
+         if enabled and then canDown then
+            CuBit.UI.Controls.Record_Semantic
+              (controls, Down_ID, CuBit.UI.Accessibility.Role_Button, Down_R,
+               Base_Name & " (decrease)", value => valueText);
+         end if;
+      end;
    end Spinner;
 end CuBit.UI.Widgets;

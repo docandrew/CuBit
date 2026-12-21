@@ -2,6 +2,7 @@
 --  ccl-manifest --setting-codecs (CAP-003); do not edit. Regenerate with
 --  make -C kernel setting-kinds after changing the catalog or a type.
 pragma Ada_2022;
+with Interfaces;
 
 package body CCL.Setting_Codecs.Appearance with SPARK_Mode is
    package R renames CuBit.Canonical_Readers;
@@ -87,6 +88,76 @@ package body CCL.Setting_Codecs.Appearance with SPARK_Mode is
       end if;
    end Read_Solid_Color;
 
+   procedure Read_Color_Channel
+     (Source : String; Position : in out Positive; OK : in out Boolean; Item : out Color_Channel_Value)
+   with Always_Terminates,
+     Pre => R.In_Source (Source, Position),
+     Post => R.In_Source (Source, Position) and then Position >= Position'Old
+   is
+      Value : Interfaces.Integer_64;
+   begin
+      R.Read_Integer (Source, Position, OK, Interfaces.Integer_64 (Color_Channel_Value'First), Interfaces.Integer_64 (Color_Channel_Value'Last), Value);
+      Item := Color_Channel_Value (Value);
+   end Read_Color_Channel;
+
+   procedure Read_RGB_Color
+     (Source : String; Position : in out Positive; OK : in out Boolean; Item : out RGB_Color_Value)
+   with Always_Terminates,
+     Pre => R.In_Source (Source, Position),
+     Post => R.In_Source (Source, Position) and then Position >= Position'Old
+   is
+   begin
+      R.Expect (Source, Position, OK, "(RGB_Color");
+      R.Expect (Source, Position, OK, " red => ");
+      Read_Color_Channel (Source, Position, OK, Item.red);
+      R.Expect (Source, Position, OK, " green => ");
+      Read_Color_Channel (Source, Position, OK, Item.green);
+      R.Expect (Source, Position, OK, " blue => ");
+      Read_Color_Channel (Source, Position, OK, Item.blue);
+      R.Expect (Source, Position, OK, ")");
+   end Read_RGB_Color;
+
+   procedure Read_Gradient_Direction
+     (Source : String; Position : in out Positive; OK : in out Boolean; Item : out Gradient_Direction_Value)
+   with Always_Terminates,
+     Pre => R.In_Source (Source, Position),
+     Post => R.In_Source (Source, Position) and then Position >= Position'Old
+   is
+   begin
+      Item := Gradient_Direction_Value'First;
+      if not OK then
+         return;
+      elsif R.Next_Is_Word (Source, Position, "Gradient_Direction.Vertical") then
+         R.Expect_Word (Source, Position, OK, "Gradient_Direction.Vertical");
+         Item := Vertical;
+      elsif R.Next_Is_Word (Source, Position, "Gradient_Direction.Horizontal") then
+         R.Expect_Word (Source, Position, OK, "Gradient_Direction.Horizontal");
+         Item := Horizontal;
+      elsif R.Next_Is_Word (Source, Position, "Gradient_Direction.Diagonal") then
+         R.Expect_Word (Source, Position, OK, "Gradient_Direction.Diagonal");
+         Item := Diagonal;
+      else
+         OK := False;
+      end if;
+   end Read_Gradient_Direction;
+
+   procedure Read_Gradient_Choice
+     (Source : String; Position : in out Positive; OK : in out Boolean; Item : out Gradient_Choice_Value)
+   with Always_Terminates,
+     Pre => R.In_Source (Source, Position),
+     Post => R.In_Source (Source, Position) and then Position >= Position'Old
+   is
+   begin
+      R.Expect (Source, Position, OK, "(Gradient_Choice");
+      R.Expect (Source, Position, OK, " primary => ");
+      Read_RGB_Color (Source, Position, OK, Item.primary);
+      R.Expect (Source, Position, OK, " secondary => ");
+      Read_RGB_Color (Source, Position, OK, Item.secondary);
+      R.Expect (Source, Position, OK, " direction => ");
+      Read_Gradient_Direction (Source, Position, OK, Item.direction);
+      R.Expect (Source, Position, OK, ")");
+   end Read_Gradient_Choice;
+
    procedure Read_Backdrop
      (Source : String; Position : in out Positive; OK : in out Boolean; Item : out Backdrop_Value)
    with Always_Terminates,
@@ -107,6 +178,16 @@ package body CCL.Setting_Codecs.Appearance with SPARK_Mode is
          Read_Solid_Color (Source, Position, OK, Item.Solid_Payload);
          R.Expect (Source, Position, OK, ")");
          Item.Choice := Solid;
+      elsif R.Next_Is (Source, Position, "(Backdrop.Color ") then
+         R.Expect (Source, Position, OK, "(Backdrop.Color ");
+         Read_RGB_Color (Source, Position, OK, Item.Color_Payload);
+         R.Expect (Source, Position, OK, ")");
+         Item.Choice := Color;
+      elsif R.Next_Is (Source, Position, "(Backdrop.Gradient ") then
+         R.Expect (Source, Position, OK, "(Backdrop.Gradient ");
+         Read_Gradient_Choice (Source, Position, OK, Item.Gradient_Payload);
+         R.Expect (Source, Position, OK, ")");
+         Item.Choice := Gradient;
       else
          OK := False;
       end if;

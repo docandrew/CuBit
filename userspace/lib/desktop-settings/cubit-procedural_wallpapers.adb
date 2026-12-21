@@ -1544,4 +1544,87 @@ package body CuBit.Procedural_Wallpapers with SPARK_Mode => On is
             Render_Daylight_Meridian;
       end case;
    end Render_Rect;
+
+   procedure Render_Gradient_Rect
+     (Target         : System.Address;
+      Pitch          : Positive;
+      Origin_X, Origin_Y : Natural;
+      CW, CH         : Positive;
+      Clip_X, Clip_Y, Clip_W, Clip_H : Natural;
+      Primary_ARGB   : Interfaces.Unsigned_32;
+      Secondary_ARGB : Interfaces.Unsigned_32;
+      Direction      : CuBit.Appearance.Gradient_Direction)
+     with SPARK_Mode => Off
+   is
+      R1 : constant Integer := Integer (Shift_Right (Primary_ARGB, 16) and 255);
+      G1 : constant Integer := Integer (Shift_Right (Primary_ARGB, 8) and 255);
+      B1 : constant Integer := Integer (Primary_ARGB and 255);
+      R2 : constant Integer := Integer (Shift_Right (Secondary_ARGB, 16) and 255);
+      G2 : constant Integer := Integer (Shift_Right (Secondary_ARGB, 8) and 255);
+      B2 : constant Integer := Integer (Secondary_ARGB and 255);
+
+      function Lerp_ARGB (T256 : Natural) return Unsigned_32 is
+         F : constant Integer := Integer'Min (256, T256);
+         R : constant Unsigned_32 := Unsigned_32 (R1 + ((R2 - R1) * F + 128) / 256);
+         G : constant Unsigned_32 := Unsigned_32 (G1 + ((G2 - G1) * F + 128) / 256);
+         B : constant Unsigned_32 := Unsigned_32 (B1 + ((B2 - B1) * F + 128) / 256);
+      begin
+         return 16#FF00_0000# or Shift_Left (R, 16) or Shift_Left (G, 8) or B;
+      end Lerp_ARGB;
+
+      X_Max : constant Natural := Natural'Min (CW, Clip_X + Clip_W);
+      Y_Max : constant Natural := Natural'Min (CH, Clip_Y + Clip_H);
+      W_Den : constant Positive := Positive'Max (1, CW - 1);
+      H_Den : constant Positive := Positive'Max (1, CH - 1);
+   begin
+      if Clip_W = 0 or else Clip_H = 0 or else Clip_X >= X_Max or else Clip_Y >= Y_Max then
+         return;
+      end if;
+
+      case Direction is
+         when CuBit.Appearance.Vertical =>
+            for Y in Clip_Y .. Y_Max - 1 loop
+               declare
+                  T   : constant Natural := (if CH > 1 then (Y * 256) / H_Den else 0);
+                  Col : constant Unsigned_32 := Lerp_ARGB (T);
+                  Row : array (0 .. X_Max - Clip_X - 1) of Unsigned_32
+                    with Import,
+                         Address => Target + Storage_Offset ((Origin_Y + Y) * Pitch + (Origin_X + Clip_X) * 4);
+               begin
+                  Row := [others => Col];
+               end;
+            end loop;
+
+         when CuBit.Appearance.Horizontal =>
+            for Y in Clip_Y .. Y_Max - 1 loop
+               declare
+                  Row : array (0 .. X_Max - Clip_X - 1) of Unsigned_32
+                    with Import,
+                         Address => Target + Storage_Offset ((Origin_Y + Y) * Pitch + (Origin_X + Clip_X) * 4);
+               begin
+                  for X in Clip_X .. X_Max - 1 loop
+                     Row (X - Clip_X) := Lerp_ARGB ((if CW > 1 then (X * 256) / W_Den else 0));
+                  end loop;
+               end;
+            end loop;
+
+         when CuBit.Appearance.Diagonal =>
+            for Y in Clip_Y .. Y_Max - 1 loop
+               declare
+                  TY  : constant Natural := (if CH > 1 then (Y * 256) / H_Den else 0);
+                  Row : array (0 .. X_Max - Clip_X - 1) of Unsigned_32
+                    with Import,
+                         Address => Target + Storage_Offset ((Origin_Y + Y) * Pitch + (Origin_X + Clip_X) * 4);
+               begin
+                  for X in Clip_X .. X_Max - 1 loop
+                     declare
+                        TX : constant Natural := (if CW > 1 then (X * 256) / W_Den else 0);
+                     begin
+                        Row (X - Clip_X) := Lerp_ARGB ((TX + TY) / 2);
+                     end;
+                  end loop;
+               end;
+            end loop;
+      end case;
+   end Render_Gradient_Rect;
 end CuBit.Procedural_Wallpapers;

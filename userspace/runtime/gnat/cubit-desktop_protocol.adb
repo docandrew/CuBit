@@ -53,7 +53,9 @@ package body CuBit.Desktop_Protocol with SPARK_Mode is
       Item.Surface := Live_Surface_Name (W (0));
       for J in 0 .. 11 loop
          Item.Name (J + 1) := Character'Val (Shift_Right (W (1 + J / 8), 8 * (J mod 8)) and 255);
-         if Item.Name (J + 1) /= ASCII.NUL then Item.Length := J + 1; end if;
+         if Item.Name (J + 1) /= ASCII.NUL then
+            Item.Length := J + 1;
+         end if;
       end loop;
       Item.Kind := Taskbar_Kind'Val (Form);
       Item.Anchor := Anchor;

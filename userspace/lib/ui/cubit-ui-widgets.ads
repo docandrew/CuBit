@@ -384,7 +384,8 @@ package CuBit.UI.Widgets is
        colors : CuBit.UI.Theme;
        minValue, maxValue : Natural;
        value : in out Natural;
-       result : out CuBit.UI.Widget_Result);
+       result : out CuBit.UI.Widget_Result;
+       accessibleName : String := "");
 
    procedure Vertical_Slider
       (c : CuBit.UI.Canvas;
@@ -441,7 +442,8 @@ package CuBit.UI.Widgets is
        damage : CuBit.UI.Rect;
        colors : CuBit.UI.Theme;
        text : String;
-       result : out CuBit.UI.Widget_Result);
+       result : out CuBit.UI.Widget_Result;
+       accessibleName : String := "");
 
    type Spinner_Step is (Step_None, Step_Down, Step_Up);
 
@@ -460,5 +462,6 @@ package CuBit.UI.Widgets is
        step      : out Spinner_Step;
        canDown   : Boolean := True;
        canUp     : Boolean := True;
-       enabled   : Boolean := True);
+       enabled   : Boolean := True;
+       accessibleName : String := "");
 end CuBit.UI.Widgets;

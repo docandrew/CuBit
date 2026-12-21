@@ -385,6 +385,76 @@ package body CuBit.UI.Boxes is
       end if;
    end Begin_Split;
 
+   procedure Begin_Flow_Row
+     (T : in out Tree; Id : Widget_Id := No_Id;
+      Spacing : Extent := CuBit.UI_Metrics.Space_M;
+      Row_Spacing : Extent := CuBit.UI_Metrics.Space_XS;
+      Margin : Extent := 0;
+      Align : Alignment := Align_Center;
+      Trailing : Boolean := False;
+      Width_Growth : Growth := Fill;
+      Height_Growth : Growth := From_Content)
+   is
+      N : Node_Ref;
+   begin
+      Begin_Container (T, Flow_Row_Box, Id, Spacing, Row_Spacing, Margin, Margin, Margin, Margin,
+                       1, Align, Width_Growth, Height_Growth, No_Chrome, N);
+      if N /= No_Node then
+         T.Nodes (N).Trailing := Trailing;
+      end if;
+   end Begin_Flow_Row;
+
+   procedure Begin_Action_Bar
+     (T : in out Tree; Id : Widget_Id := No_Id;
+      Spacing : Extent := CuBit.UI_Metrics.Space_S;
+      Row_Spacing : Extent := CuBit.UI_Metrics.Space_XS;
+      Trailing : Boolean := True)
+   is
+   begin
+      Begin_Flow_Row
+        (T, Id => Id, Spacing => Spacing, Row_Spacing => Row_Spacing,
+         Margin => 0, Align => Align_Center, Trailing => Trailing,
+         Width_Growth => Fill, Height_Growth => From_Content);
+   end Begin_Action_Bar;
+
+   procedure Begin_Form
+     (T : in out Tree; Id : Widget_Id := No_Id;
+      Row_Spacing : Extent := CuBit.UI_Metrics.Space_S;
+      Label_Gap : Extent := CuBit.UI_Metrics.Space_L;
+      Min_Label_Width : Extent := 0;
+      Margin : Extent := 0;
+      Width_Growth : Growth := Fill;
+      Height_Growth : Growth := From_Content)
+   is
+      N : Node_Ref;
+   begin
+      Begin_Container (T, Form_Box, Id, Row_Spacing, Label_Gap, Margin, Margin, Margin, Margin,
+                       1, Align_Start, Width_Growth, Height_Growth, No_Chrome, N);
+      if N /= No_Node then
+         T.Nodes (N).Key_Width := Min_Label_Width;
+      end if;
+   end Begin_Form;
+
+   procedure Begin_Form_Row
+     (T : in out Tree; Label : String;
+      Id : Widget_Id := No_Id;
+      Label_Style : Text_Style := Body_Text;
+      Spacing : Extent := CuBit.UI_Metrics.Space_S)
+   is
+      Parent_Gap : constant Extent :=
+        (if T.Open /= No_Node and then T.Nodes (T.Open).Kind = Form_Box
+         then T.Nodes (T.Open).Row_Spacing
+         else M.Space_L);
+      N : Node_Ref;
+   begin
+      Begin_Container (T, Form_Row_Box, Id, Spacing, Parent_Gap, 0, 0, 0, 0,
+                       1, Align_Center, Fill, From_Content, No_Chrome, N);
+      if N /= No_Node then
+         Store (T, N, Label);
+         T.Nodes (N).Style := Label_Style;
+      end if;
+   end Begin_Form_Row;
+
    procedure End_Box (T : in out Tree) is
    begin
       if T.Open = No_Node then
@@ -556,6 +626,201 @@ package body CuBit.UI.Boxes is
       end if;
    end Add_Radio;
 
+   procedure Add_Spinner
+     (T : in out Tree; Value_Text : String; Id : Widget_Id;
+      Can_Down : Boolean := True; Can_Up : Boolean := True;
+      Enabled : Boolean := True;
+      Width : Extent := 148;
+      Accessible_Name : String := "")
+   is
+      N : Node_Ref;
+   begin
+      Add_Node (T, Spinner, Id, N);
+      if N /= No_Node then
+         Store (T, N, Value_Text);
+         Store2 (T, N, Accessible_Name);
+         T.Nodes (N).Checked := Can_Down;
+         T.Nodes (N).Selected := Can_Up;
+         T.Nodes (N).Enabled := Enabled;
+         T.Nodes (N).Step_Dir := 0;
+         declare
+            W : constant Extent :=
+              To_Extent (Natural'Max (Width, UI_Text_Width (Value_Text) + 42));
+         begin
+            T.Nodes (N).Width := BD.Fixed_Hint (W);
+            T.Nodes (N).Height := BD.Fixed_Hint (M.Control_Height);
+         end;
+      end if;
+   end Add_Spinner;
+
+   procedure Add_Slider
+     (T : in out Tree; Value, Min_Value, Max_Value : Natural; Id : Widget_Id;
+      Enabled : Boolean := True;
+      Min_Width : Extent := 120; Pref_Width : Extent := 180;
+      Fill : Boolean := False;
+      Accessible_Name : String := "")
+   is
+      N : Node_Ref;
+   begin
+      Add_Node (T, Slider, Id, N);
+      if N /= No_Node then
+         Store2 (T, N, Accessible_Name);
+         T.Nodes (N).Val_Min := Min_Value;
+         T.Nodes (N).Val_Max := Natural'Max (Min_Value, Max_Value);
+         T.Nodes (N).Val_Current := Natural'Max (Min_Value, Natural'Min (T.Nodes (N).Val_Max, Value));
+         T.Nodes (N).Enabled := Enabled;
+         T.Nodes (N).Width :=
+           (Min_Width, Natural'Max (Min_Width, Pref_Width),
+            (if Fill then Expanding else Preferred), 1);
+         T.Nodes (N).Height := BD.Fixed_Hint (M.Control_Height);
+      end if;
+   end Add_Slider;
+
+   procedure Add_Text_Field
+     (T : in out Tree; Text : String; Id : Widget_Id;
+      Enabled : Boolean := True;
+      Min_Width : Extent := 120; Pref_Width : Extent := 220;
+      Fill : Boolean := True;
+      Accessible_Name : String := "")
+   is
+      N : Node_Ref;
+   begin
+      Add_Node (T, Text_Field, Id, N);
+      if N /= No_Node then
+         Store (T, N, Text);
+         Store2 (T, N, Accessible_Name);
+         T.Nodes (N).Enabled := Enabled;
+         T.Nodes (N).Width :=
+           (Min_Width, Natural'Max (Min_Width, Pref_Width),
+            (if Fill then Expanding else Preferred), 1);
+         T.Nodes (N).Height := BD.Fixed_Hint (M.Control_Height);
+      end if;
+   end Add_Text_Field;
+
+   procedure Add_Segmented
+     (T : in out Tree; Options : String; Selected_Index : Natural; First_Id : Widget_Id;
+      Enabled : Boolean := True)
+   is
+      N : Node_Ref;
+      Count : Natural := 0;
+      Max_Label_W : Natural := 0;
+      Start : Positive := Options'First;
+   begin
+      if Options'Length = 0 then
+         return;
+      end if;
+      for I in Options'Range loop
+         if Options (I) = '|' or else I = Options'Last then
+            declare
+               Last : constant Natural := (if Options (I) = '|' then I - 1 else I);
+               W : constant Natural :=
+                 (if Last >= Start then UI_Text_Width (Options (Start .. Last)) else 0);
+            begin
+               Count := Count + 1;
+               Max_Label_W := Natural'Max (Max_Label_W, W);
+            end;
+            if I < Options'Last then
+               Start := I + 1;
+            end if;
+         end if;
+      end loop;
+      Add_Node (T, Segmented, First_Id, N);
+      if N /= No_Node then
+         Store (T, N, Options);
+         T.Nodes (N).Val_Current := Selected_Index;
+         T.Nodes (N).Val_Max := (if Count > 0 then Count - 1 else 0);
+         T.Nodes (N).Enabled := Enabled;
+         declare
+            Seg_W : constant Natural := Natural'Max (48, Max_Label_W + 2 * BUTTON_TEXT_INSET + 4);
+            Total_W : constant Extent := To_Extent (Natural'Max (1, Count) * Seg_W);
+         begin
+            T.Nodes (N).Width := BD.Fixed_Hint (Total_W);
+            T.Nodes (N).Height := BD.Fixed_Hint (M.Control_Height);
+         end;
+      end if;
+   end Add_Segmented;
+
+   procedure Add_Icon_Button
+     (T : in out Tree; Label : String; Id : Widget_Id;
+      Icon_Slot : Natural;
+      Icon_Size : Positive := 16;
+      Use_Tint : Boolean := False;
+      Fill : Boolean := False;
+      Tone : Button_Tone := Button_Normal;
+      Enabled : Boolean := True;
+      Selected : Boolean := False;
+      Shortcut : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
+      Hint_Width : Extent := 0;
+      Accessible_Name : String := "")
+   is
+      N : Node_Ref;
+      Pad : constant Natural := 8;
+      Gap : constant Natural := M.Space_S;
+      W : Natural := 2 * Pad + Icon_Size;
+   begin
+      if Label'Length > 0 then
+         W := W + Gap + UI_Text_Width (Label);
+      end if;
+      if Hint_Width > 0 then
+         W := W + Gap + Hint_Width;
+      end if;
+      Add_Node (T, Icon_Button, Id, N);
+      if N /= No_Node then
+         Store (T, N, Label);
+         Store2 (T, N, Accessible_Name);
+         T.Nodes (N).Icon_Slot := Icon_Slot;
+         T.Nodes (N).Icon_Size := Icon_Size;
+         T.Nodes (N).Use_Tint := Use_Tint;
+         T.Nodes (N).Btn_Tone := Tone;
+         T.Nodes (N).Enabled := Enabled;
+         T.Nodes (N).Selected := Selected;
+         T.Nodes (N).Shortcut := Shortcut;
+         declare
+            Width : constant Extent :=
+              To_Extent (Natural'Max (W, (if Label'Length > 0 then Button_Minimum_Width else Icon_Size + 12)));
+            Height : constant Extent :=
+              To_Extent (Natural'Max (M.Control_Height, Icon_Size + 10));
+         begin
+            T.Nodes (N).Width := (Width, Width, (if Fill then Expanding else Fixed), 1);
+            T.Nodes (N).Height := BD.Fixed_Hint (Height);
+         end;
+      end if;
+   end Add_Icon_Button;
+
+   procedure Add_Icon
+     (T : in out Tree; Icon_Slot : Natural; Edge : Positive := 24;
+      Id : Widget_Id := No_Id;
+      Extra_Width : Extent := 0)
+   is
+      N : Node_Ref;
+   begin
+      Add_Node (T, Icon, Id, N);
+      if N /= No_Node then
+         T.Nodes (N).Icon_Slot := Icon_Slot;
+         T.Nodes (N).Icon_Size := Edge;
+         T.Nodes (N).Width := BD.Fixed_Hint (Plus (To_Extent (Edge), Extra_Width));
+         T.Nodes (N).Height := BD.Fixed_Hint (To_Extent (Edge));
+      end if;
+   end Add_Icon;
+
+   procedure Add_Context_Help
+     (T : in out Tree; Id : Widget_Id;
+      Title : String; Text : String)
+   is
+      N : Node_Ref;
+   begin
+      if Text'Length = 0 then
+         return;
+      end if;
+      Add_Node (T, Context_Help, Id, N);
+      if N /= No_Node then
+         Store (T, N, Text);
+         Store2 (T, N, Title);
+         T.Nodes (N).Width := BD.Fixed_Hint (Context_Help_Target_Size);
+         T.Nodes (N).Height := BD.Fixed_Hint (Context_Help_Target_Size);
+      end if;
+   end Add_Context_Help;
+
    procedure Add_Separator (T : in out Tree; Id : Widget_Id := No_Id) is
       N : Node_Ref;
       In_Row : constant Boolean := T.Open /= No_Node and then T.Nodes (T.Open).Kind = Row_Box;
@@ -598,7 +863,8 @@ package body CuBit.UI.Boxes is
 
    procedure Add_Glue (T : in out Tree; Stretch : BD.Stretch_Factor := 1) is
       N : Node_Ref;
-      Along_Row : constant Boolean := T.Open /= No_Node and then T.Nodes (T.Open).Kind = Row_Box;
+      Along_Row : constant Boolean :=
+        T.Open /= No_Node and then T.Nodes (T.Open).Kind in Row_Box | Form_Row_Box;
       Grows : constant Size_Hint := (0, 0, Expanding, Stretch);
       Still : constant Size_Hint := (0, 0, Preferred, 1);
    begin
@@ -735,6 +1001,45 @@ package body CuBit.UI.Boxes is
       end if;
    end Set_Hint;
 
+   --  Child width when packed inside a Flow_Row_Box of inner width Inner_W.
+   function Flow_Child_Width (T : Tree; C : Node_Ref; Inner_W : Extent) return Extent is
+      Pref : constant Extent := T.Nodes (C).Width.Preferred;
+      Min : constant Extent := T.Nodes (C).Width.Minimum;
+   begin
+      if Pref <= Inner_W then
+         return Pref;
+      elsif Min <= Inner_W then
+         return Inner_W;
+      else
+         return Min;
+      end if;
+   end Flow_Child_Width;
+
+   --  Refresh a Form_Row_Box's horizontal Size_Hint from its Key_Width and children.
+   procedure Update_Form_Row_Width (T : in out Tree; N : Node_Ref) is
+      Pads : constant Extent := Pad_Sum (T, N, Horizontal);
+      LW : constant Extent := T.Nodes (N).Key_Width;
+      Gap : constant Extent :=
+        (if LW > 0 and then T.Nodes (N).Children > 0 then T.Nodes (N).Row_Spacing else 0);
+      Prefix : constant Extent := Plus (LW, Gap);
+   begin
+      if T.Nodes (N).Children = 0 then
+         Set_Hint (T, N, Horizontal, BD.Fixed_Hint (Plus (Prefix, Pads)));
+      else
+         declare
+            Hints : BD.Hint_Array (1 .. T.Nodes (N).Children);
+            CH : Size_Hint;
+            Min_W, Pref_W : Extent;
+         begin
+            Child_Hints (T, N, Horizontal, Hints);
+            CH := Sum_Hint (Hints, T.Nodes (N).Spacing, 0);
+            Min_W := Plus (Prefix, Plus (CH.Minimum, Pads));
+            Pref_W := Plus (Prefix, Plus (CH.Preferred, Pads));
+            Set_Hint (T, N, Horizontal, (Min_W, Natural'Max (Min_W, Pref_W), Expanding, 1));
+         end;
+      end if;
+   end Update_Form_Row_Width;
+
    --  Post-order: a node's hint along the axis from its children's. Leaf
    --  widths come from their text; heights need the arranged width.
    procedure Measure_Axis (T : in out Tree; N : Node_Ref; Along : Axis) is
@@ -773,8 +1078,183 @@ package body CuBit.UI.Boxes is
                     (To_Extent (Line_Count (Text, Item.Style, Item.Box.w) * M.Line_Height));
                end if;
             end;
-         when Button | Block | Glue | Gap | Badge | Key_Value | Checkbox | Radio | Separator | Status_Bar =>
+         when Button | Block | Glue | Gap | Badge | Key_Value | Checkbox | Radio | Separator | Status_Bar
+            | Spinner | Slider | Text_Field | Segmented | Icon_Button | Icon | Context_Help =>
             null;
+         when Flow_Row_Box =>
+            declare
+               C : Node_Ref := Item.First_Child;
+            begin
+               while C /= No_Node loop
+                  Measure_Axis (T, C, Along);
+                  C := T.Nodes (C).Next;
+               end loop;
+            end;
+            declare
+               Pads : constant Extent := Pad_Sum (T, N, Along);
+            begin
+               if Item.Children = 0 then
+                  Set_Hint (T, N, Along, BD.Fixed_Hint (Pads));
+               elsif Along = Horizontal then
+                  declare
+                     Hints : BD.Hint_Array (1 .. Item.Children);
+                     Max_Min : Extent := 0;
+                     Sum_Pref : Extent := Pads;
+                  begin
+                     Child_Hints (T, N, Horizontal, Hints);
+                     for I in Hints'Range loop
+                        Max_Min := Natural'Max (Max_Min, Hints (I).Minimum);
+                        if I > Hints'First then
+                           Sum_Pref := Plus (Sum_Pref, Item.Spacing);
+                        end if;
+                        Sum_Pref := Plus (Sum_Pref, Hints (I).Preferred);
+                     end loop;
+                     declare
+                        Min_W : constant Extent := Plus (Max_Min, Pads);
+                        Pref_W : constant Extent := Natural'Max (Min_W, Sum_Pref);
+                     begin
+                        Set_Hint (T, N, Horizontal,
+                          (Min_W, Pref_W, (if Min_W = Pref_W then Fixed else Preferred), 1));
+                     end;
+                  end;
+               else
+                  declare
+                     Inner_W : constant Extent :=
+                       Minus (Item.Box.w, Pad_Sum (T, N, Horizontal));
+                     C : Node_Ref := Item.First_Child;
+                     Line_W : Extent := 0;
+                     Line_H : Extent := 0;
+                     Total_H : Extent := 0;
+                     Line_Num : Natural := 0;
+                  begin
+                     while C /= No_Node loop
+                        declare
+                           CW : constant Extent := Flow_Child_Width (T, C, Inner_W);
+                           CH : constant Extent := T.Nodes (C).Height.Preferred;
+                        begin
+                           if Line_W > 0 and then Plus (Line_W, Plus (Item.Spacing, CW)) > Inner_W then
+                              Line_Num := Line_Num + 1;
+                              if Line_Num > 1 then
+                                 Total_H := Plus (Total_H, Item.Row_Spacing);
+                              end if;
+                              Total_H := Plus (Total_H, Line_H);
+                              Line_W := CW;
+                              Line_H := CH;
+                           else
+                              if Line_W > 0 then
+                                 Line_W := Plus (Line_W, Plus (Item.Spacing, CW));
+                              else
+                                 Line_W := CW;
+                              end if;
+                              Line_H := Natural'Max (Line_H, CH);
+                           end if;
+                        end;
+                        C := T.Nodes (C).Next;
+                     end loop;
+                     if Line_W > 0 or else Line_H > 0 then
+                        Line_Num := Line_Num + 1;
+                        if Line_Num > 1 then
+                           Total_H := Plus (Total_H, Item.Row_Spacing);
+                        end if;
+                        Total_H := Plus (Total_H, Line_H);
+                     end if;
+                     Set_Hint (T, N, Vertical, BD.Fixed_Hint (Plus (Total_H, Pads)));
+                  end;
+               end if;
+            end;
+         when Form_Box =>
+            declare
+               C : Node_Ref := Item.First_Child;
+            begin
+               while C /= No_Node loop
+                  Measure_Axis (T, C, Along);
+                  C := T.Nodes (C).Next;
+               end loop;
+            end;
+            declare
+               Pads : constant Extent := Pad_Sum (T, N, Along);
+            begin
+               if Along = Horizontal then
+                  declare
+                     Shared_W : Extent := Item.Key_Width;
+                     C : Node_Ref := Item.First_Child;
+                  begin
+                     while C /= No_Node loop
+                        if T.Nodes (C).Kind = Form_Row_Box then
+                           declare
+                              LW : constant Extent :=
+                                To_Extent (Text_Width (Text_Of (T, C), T.Nodes (C).Style));
+                           begin
+                              Shared_W := Natural'Max (Shared_W, LW);
+                           end;
+                        end if;
+                        C := T.Nodes (C).Next;
+                     end loop;
+                     C := Item.First_Child;
+                     while C /= No_Node loop
+                        if T.Nodes (C).Kind = Form_Row_Box then
+                           T.Nodes (C).Key_Width := Shared_W;
+                           T.Nodes (C).Row_Spacing := Item.Row_Spacing;
+                           Update_Form_Row_Width (T, C);
+                        end if;
+                        C := T.Nodes (C).Next;
+                     end loop;
+                  end;
+                  declare
+                     Hints : BD.Hint_Array (1 .. Item.Children);
+                  begin
+                     Child_Hints (T, N, Horizontal, Hints);
+                     Set_Hint (T, N, Horizontal, Max_Hint (Hints, Pads));
+                  end;
+               else
+                  declare
+                     Hints : BD.Hint_Array (1 .. Item.Children);
+                  begin
+                     Child_Hints (T, N, Vertical, Hints);
+                     Set_Hint (T, N, Vertical, Sum_Hint (Hints, Item.Spacing, Pads));
+                  end;
+               end if;
+            end;
+         when Form_Row_Box =>
+            declare
+               C : Node_Ref := Item.First_Child;
+            begin
+               while C /= No_Node loop
+                  Measure_Axis (T, C, Along);
+                  C := T.Nodes (C).Next;
+               end loop;
+            end;
+            if Along = Horizontal then
+               declare
+                  Self_W : constant Extent :=
+                    To_Extent (Text_Width (Text_Of (T, N), Item.Style));
+               begin
+                  T.Nodes (N).Key_Width := Natural'Max (T.Nodes (N).Key_Width, Self_W);
+               end;
+               Update_Form_Row_Width (T, N);
+            else
+               declare
+                  Pads : constant Extent := Pad_Sum (T, N, Vertical);
+                  Min_H : Extent := M.Line_Height;
+                  Pref_H : Extent := M.Line_Height;
+               begin
+                  if Item.Children > 0 then
+                     declare
+                        Hints : BD.Hint_Array (1 .. Item.Children);
+                        MH : Size_Hint;
+                     begin
+                        Child_Hints (T, N, Vertical, Hints);
+                        MH := Max_Hint (Hints, 0);
+                        Min_H := Natural'Max (Min_H, MH.Minimum);
+                        Pref_H := Natural'Max (Min_H, MH.Preferred);
+                     end;
+                  end if;
+                  Min_H := Plus (Min_H, Pads);
+                  Pref_H := Plus (Pref_H, Pads);
+                  Set_Hint (T, N, Vertical,
+                    (Min_H, Pref_H, (if Min_H = Pref_H then Fixed else Preferred), 1));
+               end;
+            end if;
          when Row_Box | Column_Box | Grid_Box =>
             declare
                C : Node_Ref := Item.First_Child;
@@ -950,7 +1430,7 @@ package body CuBit.UI.Boxes is
          if T.Nodes (N).Aux_Box.y >= Delta_Y then
             T.Nodes (N).Aux_Box.y := T.Nodes (N).Aux_Box.y - Delta_Y;
          end if;
-      elsif T.Nodes (N).Kind = Split_Box then
+      elsif T.Nodes (N).Kind in Split_Box | Form_Row_Box then
          if T.Nodes (N).Aux_Box.y >= Delta_Y then
             T.Nodes (N).Aux_Box.y := T.Nodes (N).Aux_Box.y - Delta_Y;
          end if;
@@ -1078,6 +1558,70 @@ package body CuBit.UI.Boxes is
          end if;
       end if;
 
+      if Kind = Form_Row_Box then
+         if Along = Horizontal then
+            declare
+               use type CuBit.Locale.Writing_Direction;
+               RTL : constant Boolean := T.Direction = CuBit.Locale.Direction_RTL;
+               LW : constant Extent := Natural'Min (Inner, T.Nodes (N).Key_Width);
+               Gap : constant Extent :=
+                 (if LW > 0 then Natural'Min (Minus (Inner, LW), T.Nodes (N).Row_Spacing) else 0);
+               Ctrl_W : constant Extent := Minus (Inner, Plus (LW, Gap));
+               Label_X : constant Natural := (if RTL then Start + Inner - LW else Start);
+               Ctrl_X : constant Natural := (if RTL then Start else Start + LW + Gap);
+            begin
+               T.Nodes (N).Aux_Box.x := Label_X;
+               T.Nodes (N).Aux_Box.w := LW;
+               if T.Nodes (N).Children > 0 then
+                  declare
+                     Hints : BD.Hint_Array (1 .. T.Nodes (N).Children);
+                     Spans : BD.Span_Array (Hints'Range);
+                     Status : BD.Fit;
+                     C : Node_Ref := T.Nodes (N).First_Child;
+                  begin
+                     Child_Hints (T, N, Horizontal, Hints);
+                     BD.Distribute (Hints, To_Extent (Ctrl_X), Ctrl_W, T.Nodes (N).Spacing, Spans, Status);
+                     if Status = BD.Too_Small then
+                        T.Short := True;
+                     end if;
+                     for I in Spans'Range loop
+                        declare
+                           Off : Natural := Spans (I).Offset;
+                        begin
+                           if RTL then
+                              declare
+                                 Rel_End : constant Natural := Minus (Spans (I).Offset, Ctrl_X) + Spans (I).Length;
+                              begin
+                                 Off := (if Rel_End <= Ctrl_W then Ctrl_X + (Ctrl_W - Rel_End) else Ctrl_X);
+                              end;
+                           end if;
+                           Place (T, C, Horizontal, Off, Spans (I).Length);
+                        end;
+                        Arrange_Axis (T, C, Horizontal);
+                        C := T.Nodes (C).Next;
+                     end loop;
+                  end;
+               end if;
+            end;
+         else
+            declare
+               Label_H : constant Extent := Natural'Min (Inner, M.Control_Height);
+               Row_V_Align : constant Alignment :=
+                 (if Inner > Context_Help_Target_Size then Align_Start else Align_Center);
+               C : Node_Ref := T.Nodes (N).First_Child;
+            begin
+               T.Nodes (N).Aux_Box.y := Start;
+               T.Nodes (N).Aux_Box.h := Label_H;
+               while C /= No_Node loop
+                  Place_Across (T, C, Vertical, Start, Inner, Row_V_Align);
+                  Arrange_Axis (T, C, Vertical);
+                  C := T.Nodes (C).Next;
+               end loop;
+            end;
+         end if;
+         return;
+      end if;
+
       if T.Nodes (N).Children = 0 then
          return;
       end if;
@@ -1148,6 +1692,86 @@ package body CuBit.UI.Boxes is
                   Arrange_Axis (T, Second, Along);
                end if;
             end if;
+         end;
+         return;
+      end if;
+
+      if Kind = Flow_Row_Box then
+         declare
+            use type CuBit.Locale.Writing_Direction;
+            Inner_W : constant Extent :=
+              Minus (T.Nodes (N).Box.w, Pad_Sum (T, N, Horizontal));
+            Spacing : constant Extent := T.Nodes (N).Spacing;
+            Row_Gap : constant Extent := T.Nodes (N).Row_Spacing;
+            RTL : constant Boolean := T.Direction = CuBit.Locale.Direction_RTL;
+            Align_Right : constant Boolean :=
+              (if RTL then not T.Nodes (N).Trailing else T.Nodes (N).Trailing);
+            C : Node_Ref := T.Nodes (N).First_Child;
+            Cur_Y : Natural := Start;
+         begin
+            while C /= No_Node loop
+               declare
+                  Line_First : constant Node_Ref := C;
+                  Line_Last : Node_Ref := C;
+                  CW : Extent := Flow_Child_Width (T, C, Inner_W);
+                  Line_W : Extent := CW;
+                  Line_H : Extent := T.Nodes (C).Height.Preferred;
+                  Next_C : Node_Ref := T.Nodes (C).Next;
+               begin
+                  if Along = Horizontal and then CW > Inner_W then
+                     T.Short := True;
+                  end if;
+                  while Next_C /= No_Node loop
+                     declare
+                        Next_W : constant Extent := Flow_Child_Width (T, Next_C, Inner_W);
+                     begin
+                        exit when Plus (Line_W, Plus (Spacing, Next_W)) > Inner_W;
+                        Line_W := Plus (Line_W, Plus (Spacing, Next_W));
+                        Line_H := Natural'Max (Line_H, T.Nodes (Next_C).Height.Preferred);
+                        Line_Last := Next_C;
+                        Next_C := T.Nodes (Next_C).Next;
+                     end;
+                  end loop;
+
+                  if Along = Horizontal then
+                     declare
+                        Slack : constant Natural := Minus (Inner_W, Line_W);
+                        Line_X : constant Natural := Start + (if Align_Right then Slack else 0);
+                        Cur : Node_Ref := Line_First;
+                        Pos : Natural := (if RTL then Line_X + Line_W else Line_X);
+                     begin
+                        loop
+                           CW := Flow_Child_Width (T, Cur, Inner_W);
+                           if RTL then
+                              Pos := Minus (Pos, CW);
+                              Place (T, Cur, Horizontal, Pos, CW);
+                              Arrange_Axis (T, Cur, Horizontal);
+                              Pos := Minus (Pos, Spacing);
+                           else
+                              Place (T, Cur, Horizontal, Pos, CW);
+                              Arrange_Axis (T, Cur, Horizontal);
+                              Pos := Pos + CW + Spacing;
+                           end if;
+                           exit when Cur = Line_Last;
+                           Cur := T.Nodes (Cur).Next;
+                        end loop;
+                     end;
+                  else
+                     declare
+                        Cur : Node_Ref := Line_First;
+                     begin
+                        loop
+                           Place_Across (T, Cur, Vertical, Cur_Y, Line_H, T.Nodes (N).Align);
+                           Arrange_Axis (T, Cur, Vertical);
+                           exit when Cur = Line_Last;
+                           Cur := T.Nodes (Cur).Next;
+                        end loop;
+                     end;
+                     Cur_Y := Cur_Y + Line_H + Row_Gap;
+                  end if;
+                  C := T.Nodes (Line_Last).Next;
+               end;
+            end loop;
          end;
          return;
       end if;
@@ -1410,7 +2034,8 @@ package body CuBit.UI.Boxes is
             Item : Node renames T.Nodes (N);
          begin
             if Item.Id /= No_Id and then not Item.Clipped_Out
-              and then (Item.Kind in Button | Block | Checkbox | Radio
+              and then (Item.Kind in Button | Block | Checkbox | Radio | Spinner | Slider
+                                   | Text_Field | Segmented | Icon_Button | Context_Help
                         or else (Item.Kind = Column_Box and then Item.Chrome = Card_Chrome))
               and then Point_In_Rect (X, Y, Item.Box)
               and then Point_Visible_In_Ancestors (T, N, X, Y)

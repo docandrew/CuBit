@@ -91,10 +91,34 @@ package CuBit.Display_Scenes with SPARK_Mode, Pure is
 
    type Placement_Array is array (Scene_Output_Index) of Output_Placement;
 
+   subtype Timestamp_Year   is Natural range 0 .. 9_999;
+   subtype Timestamp_Month  is Positive range 1 .. 12;
+   subtype Timestamp_Day    is Positive range 1 .. 31;
+   subtype Timestamp_Hour   is Natural range 0 .. 23;
+   subtype Timestamp_Minute is Natural range 0 .. 59;
+
+   type Scene_Timestamp is record
+      Valid  : Boolean          := False;
+      Year   : Timestamp_Year   := 0;
+      Month  : Timestamp_Month  := 1;
+      Day    : Timestamp_Day    := 1;
+      Hour   : Timestamp_Hour   := 0;
+      Minute : Timestamp_Minute := 0;
+   end record;
+
+   No_Timestamp : constant Scene_Timestamp := (others => <>);
+
+   --  Human-readable "YYYY-MM-DD HH:MM" (16 chars) when Valid, or "" otherwise.
+   function Format_Timestamp (Item : Scene_Timestamp) return String
+     with Post =>
+       (if Item.Valid then Format_Timestamp'Result'Length = 16
+        else Format_Timestamp'Result'Length = 0);
+
    type Scene is record
       Topology : Topology_Kind      := Extend;
       Count    : Scene_Output_Count := 0;
       Outputs  : Placement_Array    := [others => <>];
+      Saved_At : Scene_Timestamp    := No_Timestamp;
    end record;
 
    function Find_Output

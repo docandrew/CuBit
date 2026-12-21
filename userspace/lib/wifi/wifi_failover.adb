@@ -9,6 +9,21 @@ package body Wifi_Failover with SPARK_Mode is
    function Later (Now, Span : M.Milliseconds) return M.Milliseconds is
      (if Span > M.Milliseconds'Last - Now then M.Milliseconds'Last else Now + Span);
 
+   function Backoff_Span (Count : Attempt_Count; Persistent : Boolean) return M.Milliseconds is
+     (if Persistent then
+        (case Count is
+           when 0 => Base_Backoff_Ms,
+           when 1 => 2 * Base_Backoff_Ms,
+           when 2 => 4 * Base_Backoff_Ms,
+           when 3 => 8 * Base_Backoff_Ms,
+           when 4 => 15 * Base_Backoff_Ms,
+           when others => Max_Reconnect_Backoff_Ms)
+      else
+        (case Count is
+           when 0 => Base_Backoff_Ms,
+           when 1 => 2 * Base_Backoff_Ms,
+           when others => 4 * Base_Backoff_Ms));
+
    function Is_Penalized (P : Policy; BSSID : NL.Hardware_Address; Now : M.Milliseconds)
      return Boolean is
    begin
@@ -26,6 +41,8 @@ package body Wifi_Failover with SPARK_Mode is
    procedure Begin_Join (P : in out Policy; SSID : C.SSID) is
    begin
       P.Active := True;
+      P.Desired := True;
+      P.Was_Connected := False;
       P.Target := SSID;
       P.Attempts := 1;
       P.Backoffs := 0;
@@ -35,6 +52,8 @@ package body Wifi_Failover with SPARK_Mode is
    procedure Note_Connected (P : in out Policy) is
    begin
       P.Active := False;
+      P.Desired := True;
+      P.Was_Connected := True;
       P.Attempts := 0;
       P.Backoffs := 0;
       P.Backoff_Until := 0;
@@ -43,6 +62,8 @@ package body Wifi_Failover with SPARK_Mode is
    procedure Cancel (P : in out Policy) is
    begin
       P.Active := False;
+      P.Desired := False;
+      P.Was_Connected := False;
       P.Attempts := 0;
       P.Backoffs := 0;
       P.Backoff_Until := 0;
@@ -120,6 +141,60 @@ package body Wifi_Failover with SPARK_Mode is
       end if;
    end Select_Candidate;
 
+   procedure Note_Disconnected
+     (P                   : in out Policy;
+      Failed_BSSID        : NL.Hardware_Address;
+      Reason              : M.Failure;
+      Has_Fresh_Candidate : Boolean;
+      Now                 : M.Milliseconds;
+      Action              : out Next_Action)
+   is
+      Delay_Ms : M.Milliseconds;
+   begin
+      if not P.Desired or else Reason = M.Left then
+         P.Active := False;
+         P.Desired := False;
+         P.Was_Connected := False;
+         P.Backoff_Until := 0;
+         Action := Give_Up;
+         return;
+      end if;
+
+      Penalize (P, Failed_BSSID, Now);
+      P.Active := True;
+      P.Attempts := 1;
+      if Has_Fresh_Candidate then
+         P.Backoff_Until := 0;
+         Action := Retry_Now;
+      else
+         Delay_Ms := Backoff_Span (P.Backoffs, Persistent => True);
+         if P.Backoffs < Max_Attempts then
+            P.Backoffs := P.Backoffs + 1;
+         end if;
+         P.Backoff_Until := Later (Now, Delay_Ms);
+         if P.Backoff_Until = 0 then
+            P.Backoff_Until := 1;
+         end if;
+         Action := Wait_Backoff;
+      end if;
+   end Note_Disconnected;
+
+   procedure Schedule_Reconnect_Backoff
+     (P   : in out Policy;
+      Now : M.Milliseconds)
+   is
+      Delay_Ms : constant M.Milliseconds := Backoff_Span (P.Backoffs, Persistent => True);
+   begin
+      P.Active := True;
+      if P.Backoffs < Max_Attempts then
+         P.Backoffs := P.Backoffs + 1;
+      end if;
+      P.Backoff_Until := Later (Now, Delay_Ms);
+      if P.Backoff_Until = 0 then
+         P.Backoff_Until := 1;
+      end if;
+   end Schedule_Reconnect_Backoff;
+
    procedure Note_Failure
      (P                   : in out Policy;
       Failed_BSSID        : NL.Hardware_Address;
@@ -133,11 +208,36 @@ package body Wifi_Failover with SPARK_Mode is
    begin
       Penalize (P, Failed_BSSID, Now);
 
+      --  A previously-connected network keeps reconnecting automatically with
+      --  bounded backoff until the user explicitly leaves, forgets, or joins
+      --  another network.
+      if P.Active and then P.Desired and then P.Was_Connected and then Reason /= M.Left then
+         if P.Attempts < Max_Attempts then
+            P.Attempts := P.Attempts + 1;
+         end if;
+         if Has_Fresh_Candidate then
+            P.Backoff_Until := 0;
+            Action := Retry_Now;
+         else
+            Delay_Ms := Backoff_Span (P.Backoffs, Persistent => True);
+            if P.Backoffs < Max_Attempts then
+               P.Backoffs := P.Backoffs + 1;
+            end if;
+            P.Backoff_Until := Later (Now, Delay_Ms);
+            if P.Backoff_Until = 0 then
+               P.Backoff_Until := 1;
+            end if;
+            Action := Wait_Backoff;
+         end if;
+         return;
+      end if;
+
       if not P.Active
         or else not Retryable (Reason, Reached_Handshake)
         or else P.Attempts = Max_Attempts
       then
          P.Active := False;
+         P.Desired := False;
          P.Backoff_Until := 0;
          Action := Give_Up;
          return;
@@ -149,11 +249,7 @@ package body Wifi_Failover with SPARK_Mode is
          Action := Retry_Now;
       else
          --  Bounded exponential backoff: 1 s, 2 s, 4 s.
-         Delay_Ms :=
-           (case P.Backoffs is
-              when 0 => Base_Backoff_Ms,
-              when 1 => 2 * Base_Backoff_Ms,
-              when others => 4 * Base_Backoff_Ms);
+         Delay_Ms := Backoff_Span (P.Backoffs, Persistent => False);
          if P.Backoffs < Max_Attempts then
             P.Backoffs := P.Backoffs + 1;
          end if;

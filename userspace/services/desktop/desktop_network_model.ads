@@ -118,12 +118,13 @@ package Desktop_Network_Model with SPARK_Mode is
    Address_Wait_Ms : constant := 15_000;
 
    type Join_State is record
-      Current    : Phase := Idle;
-      Target     : C.SSID;
-      Why        : Failure := None;
-      Stored_Now : Boolean := False;   --  this attempt stored its passphrase
-      Seen_Handshake : Boolean := False; --  wifi.svc reported its 4-way handshake
-      Since      : Unsigned_64 := 0;   --  when Waiting_Address began (ms)
+      Current        : Phase := Idle;
+      Target         : C.SSID;
+      Why            : Failure := None;
+      Stored_Now     : Boolean := False;   --  this attempt stored its passphrase
+      Seen_Handshake : Boolean := False;   --  wifi.svc reported its 4-way handshake
+      Was_Connected  : Boolean := False;   --  this join already reached Connected
+      Since          : Unsigned_64 := 0;   --  when Waiting_Address began (ms)
    end record;
 
    function Busy (J : Join_State) return Boolean is

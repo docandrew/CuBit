@@ -335,6 +335,27 @@ begin
              "boot generation: only a record that read applies; a named but unusable one is drift");
    end;
 
+   --  Generic PCI driver name packing for Handoff_Swap_Generic_PCI_Operation.
+   declare
+      W     : SR.Driver_Name_Words;
+      Name  : SR.Generic_Name_Text;
+      Len   : SR.Generic_Name_Length;
+      OK    : Boolean;
+      Valid : Boolean;
+   begin
+      SR.Pack_Driver_Name ("rtw89.drv", W, OK);
+      SR.Unpack_Driver_Name (W, Name, Len, Valid);
+      Check (OK and then Valid and then Len = 9 and then Name (1 .. Len) = "rtw89.drv",
+             "generic driver name pack/unpack round-trip");
+      SR.Pack_Driver_Name ("", W, OK);
+      Check (not OK, "empty generic driver name refused");
+      SR.Pack_Driver_Name ("rtw89 .drv", W, OK);
+      Check (not OK, "whitespace in generic driver name refused");
+      W := [1 => 16#0000_0000_0000_0001#, 2 => 0, 3 => 16#0100_0000_0000_0000#];
+      SR.Unpack_Driver_Name (W, Name, Len, Valid);
+      Check (not Valid and then Len = 0, "nonzero trailing bytes in packed driver name refused");
+   end;
+
    if Failures = 0 then
       Put_Line ("SERVICE-SWITCH: PASS");
    else

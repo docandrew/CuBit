@@ -132,8 +132,9 @@ package Settings_Model with SPARK_Mode => On is
    subtype Snap_Index is Positive range 1 .. Max_Snapshots;
 
    type Snap_Row is record
-      Number : Natural := 0;
-      Label  : Short_Line;
+      Number  : Natural := 0;
+      Starred : Boolean := False;
+      Label   : Short_Line;
    end record;
    type Snap_Array is array (Snap_Index) of Snap_Row;
 
@@ -216,10 +217,12 @@ package Settings_Model with SPARK_Mode => On is
       Applied_Input : Input_Prefs := (others => <>);
 
       --  Page 4: Region & Time
-      Pending_Location : CuBit.Location.Location_Record := CuBit.Location.Default_Location;
-      Applied_Location : CuBit.Location.Location_Record := CuBit.Location.Default_Location;
-      Pending_Auto_TZ  : Boolean := True;
-      Applied_Auto_TZ  : Boolean := True;
+      Pending_Location      : CuBit.Location.Location_Record := CuBit.Location.Default_Location;
+      Applied_Location      : CuBit.Location.Location_Record := CuBit.Location.Default_Location;
+      Pending_Auto_Location : Boolean := False;
+      Applied_Auto_Location : Boolean := False;
+      Pending_Auto_TZ       : Boolean := True;
+      Applied_Auto_TZ       : Boolean := True;
       Location_Query   : String (1 .. Max_Query_Len) := [others => ' '];
       Location_Q_Len   : Natural range 0 .. Max_Query_Len := 0;
       GeoIP_Busy       : Boolean := False;
@@ -281,6 +284,13 @@ package Settings_Model with SPARK_Mode => On is
    --  Appearance helpers
    procedure Select_Wallpaper (M : in out Model_State; Idx : Wallpaper_Index);
    procedure Select_Solid (M : in out Model_State; Color : CuBit.Appearance.Solid_Color);
+   procedure Select_Custom_Solid (M : in out Model_State; Color : CuBit.Appearance.RGB_Color);
+   procedure Select_Gradient
+     (M         : in out Model_State;
+      Primary   : CuBit.Appearance.RGB_Color;
+      Secondary : CuBit.Appearance.RGB_Color;
+      Direction : CuBit.Appearance.Gradient_Direction);
+   procedure Swap_Gradient_Colors (M : in out Model_State);
    function Selected_Wallpaper_Index (M : Model_State) return Natural;
 
    --  Display arrangement helpers
@@ -329,6 +339,7 @@ package Settings_Model with SPARK_Mode => On is
       Loc : CuBit.Location.Location_Record;
       OK  : Boolean);
 
+   procedure Set_Auto_Location (M : in out Model_State; Enabled : Boolean);
    procedure Set_Auto_TZ (M : in out Model_State; Enabled : Boolean);
 
    --  Filtered IANA time zones (case-insensitive substring match on Zone_Filter).

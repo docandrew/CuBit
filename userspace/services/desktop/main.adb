@@ -152,13 +152,6 @@ with Desktop_Window_Placement;
 with Desktop_Settings;
 with Desktop_Config_Notify;
 with Desktop_Config_Sync;
-with Desktop_Snapshots;
-with Desktop_Locale_Setting;
-with CuBit.Location;
-with Desktop_Location_Setting;
-with Desktop_Time_Zone_Setting;
-with CuBit.Locale;
-with Time_Zones;
 with Desktop_Launch;
 with Desktop_Launch_Notice;
 with Desktop_Launch_Request;
@@ -215,7 +208,6 @@ with Desktop_Appearance_Settings;
 with Desktop_Backdrop_Style;
 with Desktop_Display_Modeset_Settings;
 with Desktop_Display_Mode_Settings;
-with Desktop_Mode_Trial;
 with Desktop_Auto_Scale;
 with Desktop_GPU_Power_Settings;
 with Client_Popup_Layout;
@@ -235,7 +227,6 @@ with CCL.Interfaces.Desktop_Launch;
 with CuBit.Appearance;
 with CuBit.Settings;
 with CuBit.UI;
-with CuBit.UI.Boxes;
 with CuBit.UI.Theme_CCL;
 with CuBit.UI.Theme_Data;
 with CuBit.Desktop_Protocol;
@@ -277,7 +268,6 @@ procedure main is
    use type DSP.Output_Number, DL.Admission_Status;
    use type DG.Pixel_Edge;
    use type DG.Logical_Coordinate;
-   use type Desktop_Settings.Page;
    package GM renames CuBit.Graphics_Metrics;
    stagingCopies : GM.Counter;
    stagingReporter : CuBit.Graphics_Metrics_IO.Reporter;
@@ -621,8 +611,7 @@ procedure main is
    --  last acted on is remembered, so a mode the backend could only
    --  approximate (OM.Fit) is not requested again and again.
    package OM renames CuBit.Output_Modes;
-   use type OM.Mode, OM.Mode_Count, OM.Rate_Choice, Desktop_Mode_Trial.Phase, Desktop_Mode_Trial.Time,
-     Desktop_Settings.Monitor_Mode_List, Desktop_Settings.Mode_Status;
+   use type OM.Mode, OM.Rate_Choice;
    MODE_CALL_DEADLINE_MS : constant := 15_000;
    outputRevisionSeen : OM.Revision := 1;
    outputWatchNotif : CuBit.Handles.Notifications.Waitable :=
@@ -638,32 +627,12 @@ procedure main is
       Mode : OM.Mode_Request;
    end record;
    wantedModes : array (Output_Index) of Wanted_Mode;
-   --  Settings > Monitor (DISP-016): a chosen mode on its way to the
-   --  primary output (Switching: asked for, the outputs reopening), then on
-   --  trial until the user keeps it or the question times out
-   --  (Desktop_Mode_Trial). Revert_Switch: going back, no question.
-   type Switch_Kind is (No_Switch, Trial_Switch, Revert_Switch);
-   type Mode_Switch is record
-      Kind : Switch_Kind := No_Switch;
-      Output : Output_Index := 0;
-      Previous, Trial : OM.Mode_Request;
-      Auto : Boolean := False;
-      Accepted : Boolean := False;
-   end record;
-   modeSwitch : Mode_Switch;
-   modeTrial : Desktop_Mode_Trial.State;
-   --  The countdown Settings shows (redrawn when it changes).
-   trialSecondsShown : Natural := 0;
-   --  The Monitor page needs re-reading once the outputs reopen.
-   monitorRefreshPending : Boolean := False;
-   --  DISP-009: Display's catalog changed (a monitor attached or removed):
-   --  an open Monitor page re-reads its attached-monitor lines.
-   catalogRefreshPending : Boolean := False;
    actedPreference : array (Output_Index) of OM.Mode;
    modeChangePending : Boolean := False;
    topologyReloadPending : Boolean := False;
    mirrorActive : Boolean := False;
    hasSecondaryMonitor : Boolean := False;
+   externalPoweredOff : Boolean := False;
    secondaryNativeNum : DSP.Output_Number := 0;
    displayScenes : DS.Scene_Store;
    type Output_Monitor_Key_Array is array (Output_Index) of DS.Monitor_Key;
@@ -772,8 +741,6 @@ procedure main is
       return False;
    end frameDamageIntersects;
 
-   dragMoveSuppressSettingsRedraw : Boolean := False;
-
    desktopLayout : DL.Layout;
    --  Desktop preference, not a property of the display/GPU service. Config
    --  publication and named-monitor matching will replace this initial value.
@@ -830,9 +797,9 @@ procedure main is
       Convention => C,
       External_Name => "memcpy";
 
-   type App_Kind is (APP_CLIENT, APP_DOOM, APP_SETTINGS);
+   type App_Kind is (APP_CLIENT, APP_DOOM);
    for App_Kind use
-     (APP_CLIENT => 0, APP_DOOM => 1, APP_SETTINGS => 2);
+     (APP_CLIENT => 0, APP_DOOM => 1);
    for App_Kind'Size use 8;
 
    type Pointer_Cursor_Style is
@@ -1601,9 +1568,6 @@ procedure main is
    cursorSaveRect  : Rect;
 
    appearance : CuBit.Appearance.Preferences := CuBit.Appearance.Default;
-   settingsView : Desktop_Settings.State;
-   --  The Settings window's layout sizes (client area), measured when it opens.
-   settingsMinimum, settingsNatural : CuBit.UI.Boxes.Size;
    themeRevision : Unsigned_64 := 1;
    chromePalette : Window_Chrome.Palette := Window_Chrome.Alloy_Light;
    --  The window button under the pointer (hover feedback), if any.
@@ -1624,15 +1588,12 @@ procedure main is
    --  (assignApp sets it; pumpDescribe asks).
    describePending : Boolean := False;
 
-   --  A window's launcher entry: the one that started its owner (or the
-   --  Settings entry for the built-in Settings window); 0 for none.
+   --  A window's launcher entry: the one that started its owner; 0 for none.
    function launchEntryOf (Owner : Process_ID; Kind : App_Kind) return Natural is
-      use type Desktop_Launch.Entry_Kind;
+      pragma Unreferenced (Kind);
    begin
       for I in 1 .. launchMenu.Count loop
-         if (Kind = APP_SETTINGS and then launchMenu.Entries (I).Kind = Desktop_Launch.Internal_Settings)
-           or else (Owner /= No_Process and then launchPidOf (I) = Owner)
-         then
+         if Owner /= No_Process and then launchPidOf (I) = Owner then
             return I;
          end if;
       end loop;
@@ -2254,15 +2215,9 @@ procedure main is
       return CuBit.Display_Arrangement.Factor (Desktop_Auto_Scale.Choose (Width, Height));
    end startupScale;
 
-   --  The Settings Monitor page's contents (body after callDisplay).
-   function monitorInfo return Desktop_Settings.Monitor_Info;
    function keyForNative (Native : DSP.Output_Number) return DS.Monitor_Key;
    function currentConnectedSceneKey return DS.Scene_Key;
    procedure refreshSceneSummary;
-   --  Settings > Monitor: switch the primary output to the chosen row
-   --  (then ask "Keep this display mode?"), and take the answer.
-   procedure applyMonitorChoice;
-   procedure pumpModeTrial;
 
    procedure recordFrameTrace (Value : FT.Record_Value) is
    begin
@@ -4711,8 +4666,6 @@ procedure main is
    procedure scheduleRedrawRect (dirty : Rect);
 
    gatekeeperModal : Desktop_Gatekeeper.State;
-   gatekeeperSnapSurface : SurfaceIndex := 0;
-   gatekeeperSnapAction  : Desktop_Settings.Snapshot_Action := Desktop_Settings.Snap_No_Action;
 
    --  Live launched child handles (CAP-012): Desktop holds Stop/Observe only
    --  for children it launched through procmgr, enabling Force Quit on hung
@@ -6827,9 +6780,8 @@ procedure main is
    function surfaceTitle (s : Surface) return String is
       Base : constant String :=
         (case s.appKind is
-            when APP_DOOM     => "DOOM",
-            when APP_SETTINGS => "Settings",
-            when others       =>
+            when APP_DOOM => "DOOM",
+            when others   =>
               (if s.titleLen > 0 then surfaceRawTitle (s) else "Application"));
    begin
       return (if s.notResponding then Base & " (Not Responding)" else Base);
@@ -7138,7 +7090,6 @@ procedure main is
    --  Super hints) renders onto its own HiDPI CuBit.UI.Canvas via the real
    --  CuBit.UI toolkit and composites through drawClientBuffer.
    ---------------------------------------------------------------------------
-   Layer_Settings_Base     : constant Unsigned_64 := 16#4C59_0100_0000_0000#;
    Layer_Deskbar_Base      : constant Unsigned_64 := 16#4C59_0200_0000_0000#;
    Layer_Launch_Base       : constant Unsigned_64 := 16#4C59_0300_0000_0000#;
    Layer_Launch_Sub_Base   : constant Unsigned_64 := 16#4C59_0400_0000_0000#;
@@ -7158,7 +7109,6 @@ procedure main is
    Layer_Super_Hint_Base   : constant Unsigned_64 := 16#4C59_1000_0000_0000#;
    Layer_Super_Hint_Stride : constant Unsigned_64 := 16#0000_0100_0000_0000#;
 
-   settingsLayer     : Desktop_Layer.Layer;
    deskbarLayer      : Desktop_Layer.Layer;
    launchLayer       : Desktop_Layer.Layer;
    launchSubLayer    : Desktop_Layer.Layer;
@@ -7179,7 +7129,6 @@ procedure main is
 
    procedure initDesktopLayers is
    begin
-      Desktop_Layer.Initialize (settingsLayer, Layer_Settings_Base);
       Desktop_Layer.Initialize (deskbarLayer, Layer_Deskbar_Base);
       Desktop_Layer.Initialize (launchLayer, Layer_Launch_Base);
       Desktop_Layer.Initialize (launchSubLayer, Layer_Launch_Sub_Base);
@@ -7637,36 +7586,6 @@ procedure main is
       return False;
    end tryFastClientRedraw;
 
-   procedure drawSettingsCanvas is new Desktop_Settings.Draw_Canvas
-     (Desktop_Wallpaper_Assets.Resolve);
-
-   --  UI-033: tests address Settings' widgets by identity. When its page,
-   --  question or place changes, its layout goes to the log, one line per
-   --  widget ("desktop: Settings layout APPLY x y w h", logical desktop
-   --  coordinates; Desktop_Settings.Publish_Layout).
-   settingsPublished : Rect := (others => 0);
-   settingsPublishedPage : Desktop_Settings.Page := Desktop_Settings.Appearance;
-   settingsPublishedTrial : Boolean := False;
-   settingsPublishedSnapTry : Boolean := False;
-   procedure settingsLogLine (Line : String) is
-   begin
-      debugPrint ("desktop: " & Line & LF);
-   end settingsLogLine;
-   procedure publishSettingsLayout is new Desktop_Settings.Publish_Layout (settingsLogLine);
-   procedure noteSettingsLayout (Bounds : Rect) is
-   begin
-      if Bounds /= settingsPublished or else settingsView.Current_Page /= settingsPublishedPage
-        or else settingsView.Trial_Open /= settingsPublishedTrial
-        or else settingsView.Snap_Try_Active /= settingsPublishedSnapTry
-      then
-         publishSettingsLayout (settingsView, (Bounds.x, Bounds.y, Bounds.w, Bounds.h));
-         settingsPublished := Bounds;
-         settingsPublishedPage := settingsView.Current_Page;
-         settingsPublishedTrial := settingsView.Trial_Open;
-         settingsPublishedSnapTry := settingsView.Snap_Try_Active;
-      end if;
-   end noteSettingsLayout;
-
    --  One window button: a square, bordered tile with a Glyph_Size stroke
    --  glyph, all solid fills (Window_Chrome geometry and palette).
    type Button_Glyph is (Minimize_Glyph, Maximize_Glyph, Restore_Glyph, Close_Glyph);
@@ -7803,10 +7722,7 @@ procedure main is
       inner := w - 2 * Window_Chrome.Border_Width;
 
       --  Nothing of the window (frame, shadow, client) in this pass: skip it.
-      --  Settings is drawn regardless (its layout is noted while drawing).
-      if s.appKind /= APP_SETTINGS and then
-        not passSees (inflateRect ((x, y, w, h), WINDOW_VISUAL_MARGIN))
-      then
+      if not passSees (inflateRect ((x, y, w, h), WINDOW_VISUAL_MARGIN)) then
          return;
       end if;
 
@@ -7889,7 +7805,7 @@ procedure main is
 
       --  Before the first client buffer, the client area keeps the neutral
       --  window fill; afterwards the buffer covers it (see below).
-      if s.appKind /= APP_SETTINGS and then not s.bufferAttached then
+      if not s.bufferAttached then
          declare
             c : constant Rect := clientRect (frame);
          begin
@@ -7897,48 +7813,20 @@ procedure main is
          end;
       end if;
 
-      case s.appKind is
-         when APP_SETTINGS =>
-            declare
-               bounds : constant Rect := clientRect (frame);
-               Scale  : constant DG.UI_Scale := currentLayerScale;
-               C      : CuBit.UI.Canvas;
-               OK     : Boolean;
-            begin
-               noteSettingsLayout (bounds);
-               if not passSees (bounds) then
-                  return;
-               end if;
-               if not Desktop_Layer.Matches (settingsLayer, bounds.w, bounds.h, Scale)
-                 or else (dragMode /= DRAG_MOVE
-                          and then not dragMoveSuppressSettingsRedraw
-                          and then Desktop_Layer.Draw_Epoch (settingsLayer) /= sceneDrawEpoch
-                          and then frameDamageIntersects (bounds))
+      if s.bufferAttached then
+         declare
+            c : constant Rect := clientRect (frame);
+         begin
+            if not isEmpty (c) then
+               if (if S.publicationMode then S.bufferLogicalW else S.bufferW) < C.w or else
+                 (if S.publicationMode then S.bufferLogicalH else S.bufferH) < C.h
                then
-                  Desktop_Layer.Begin_Draw (settingsLayer, bounds.w, bounds.h, Scale, C, OK);
-                  if OK then
-                     drawSettingsCanvas (settingsView, C, (0, 0, bounds.w, bounds.h));
-                     commitLayer (settingsLayer);
-                  end if;
+                  fillRect (c.x, c.y, c.w, c.h, C_WIN);
                end if;
-               drawLayer (settingsLayer, bounds.x, bounds.y);
-            end;
-         when others =>
-            if s.bufferAttached then
-               declare
-                  c : constant Rect := clientRect (frame);
-               begin
-                  if not isEmpty (c) then
-                     if (if S.publicationMode then S.bufferLogicalW else S.bufferW) < C.w or else
-                       (if S.publicationMode then S.bufferLogicalH else S.bufferH) < C.h
-                     then
-                        fillRect (c.x, c.y, c.w, c.h, C_WIN);
-                     end if;
-                     drawClientBuffer (s, c.x, c.y, c.w, c.h);
-                  end if;
-               end;
+               drawClientBuffer (s, c.x, c.y, c.w, c.h);
             end if;
-      end case;
+         end;
+      end if;
    end drawWindow;
 
    --  Machined Alloy button box on a CuBit.UI.Canvas (Deskbar tasks, Apps
@@ -9249,10 +9137,6 @@ procedure main is
       osSealPairOpen := False;
       osSealPairHover := 0;
       osSealPairPressing := 0;
-      settingsView.OS_Seal_Paired := Desktop_Trust_Domains.OS_Verify_Paired;
-      settingsView.HWKey_Status :=
-        Desktop_Settings.Line_Of
-          (Desktop_Trust_Domains.HWKey_Status_Text, Desktop_Trust_Domains.HWKey_Detected);
    end closeOSSealPair;
 
    OS_Seal_Title_Text   : constant String := "Pair OS Verification Seal";
@@ -10233,25 +10117,12 @@ procedure main is
 
    procedure resolveGatekeeperAction (Act : Desktop_Gatekeeper.Action) is
       use type Desktop_Gatekeeper.Action;
-      use type Desktop_Settings.Snapshot_Action;
-      Snap_Changed : Boolean := False;
    begin
       case Act is
-         when Desktop_Gatekeeper.Act_None =>
+         when Desktop_Gatekeeper.Act_None |
+              Desktop_Gatekeeper.Act_Cancel |
+              Desktop_Gatekeeper.Act_Confirm_Switch =>
             return;
-         when Desktop_Gatekeeper.Act_Cancel =>
-            gatekeeperSnapAction := Desktop_Settings.Snap_No_Action;
-         when Desktop_Gatekeeper.Act_Confirm_Switch =>
-            if gatekeeperSnapAction /= Desktop_Settings.Snap_No_Action then
-               settingsView.Pending_Snap_Action := gatekeeperSnapAction;
-               gatekeeperSnapAction := Desktop_Settings.Snap_No_Action;
-               Desktop_Snapshots.Handle_Action (settingsView, Snap_Changed);
-               if Snap_Changed and then gatekeeperSnapSurface /= 0
-                 and then store.Surfaces (gatekeeperSnapSurface).used
-               then
-                  scheduleRedrawRect (surfaceRect (store.Surfaces (gatekeeperSnapSurface)));
-               end if;
-            end if;
          when Desktop_Gatekeeper.Act_Run_Sandboxed =>
             declare
                App_N  : constant String := gatekeeperModal.App_ID (1 .. gatekeeperModal.App_ID_Len);
@@ -11830,7 +11701,6 @@ procedure main is
       drawLayerRole (CLS.Assistive_Overlay_Layer);
       Desktop_Path_Timing.Leave;
       if Timed then noteTiming (Shell_Overlays, Started); end if;
-      dragMoveSuppressSettingsRedraw := False;
    end drawDesktopShell;
 
    procedure drawScreensaverScene is
@@ -12708,9 +12578,6 @@ procedure main is
       dragPreviewValid := False;
       dragPresentedValid := False;
       dragBaseReady := False;
-      if dragMode = DRAG_MOVE then
-         dragMoveSuppressSettingsRedraw := True;
-      end if;
       dragMode := DRAG_NONE;
       dragSurfaceId := 0;
    end endDrag;
@@ -13338,9 +13205,6 @@ procedure main is
       if S.id /= 0 then
          Desktop_Compositor.Retire_Source (Compositor_Source_Content.Source_Key (S.id));
       end if;
-      if S.appKind = APP_SETTINGS then
-         releaseLayer (settingsLayer);
-      end if;
    end retireSurfaceSource;
 
    procedure releaseSurfaceBuffer (S : in out Surface) is
@@ -13643,156 +13507,12 @@ procedure main is
       return "AC / no battery reported";
    end currentPowerSourceText;
 
-   procedure refreshCPUPower (Sync_Pending : Boolean := False) is
+   procedure refreshCPUPower is
       Info : Desktop_Settings.Power_Info;
    begin
       Desktop_CPU_Power.Query (currentPowerSourceText, Info);
       cpuPowerInfo := Info;
-      Desktop_Settings.Set_Power (settingsView, Info, Sync_Pending => Sync_Pending);
    end refreshCPUPower;
-
-   procedure openInternalApp (appKind : App_Kind; damage : in out Rect) is
-      existing : Integer := -1;
-      id       : Unsigned_64 := 0;
-      winX     : Natural := 96;
-      winY     : Natural := 72;
-      winW     : Natural := 420;
-      winH     : Natural := 240;
-      Work_Area : constant Rect := windowWorkArea (primaryBounds);
-   begin
-      for i in store.Surfaces'Range loop
-         if store.Surfaces (i).used and then
-            store.Surfaces (i).owner = No_Process and then
-            store.Surfaces (i).appKind = appKind
-         then
-            existing := Integer (i);
-            exit;
-         end if;
-      end loop;
-
-      if existing >= 0 then
-         restoreSurface (SurfaceIndex (existing), damage);
-         existing := findSurface (store.Surfaces (SurfaceIndex (existing)).id);
-         if existing >= 0 then
-            focusAndRaiseSurface (SurfaceIndex (existing), damage);
-         end if;
-         return;
-      end if;
-
-      case appKind is
-         when APP_SETTINGS =>
-            declare
-               Zone : Time_Zones.Time_Zone;
-               Known : Boolean;
-               Loc : CuBit.Locale.Locale_ID;
-               KB : CuBit.Locale.Keyboard_Layout;
-               Loc_Known : Boolean;
-               Sys_Loc : CuBit.Location.Location_Record;
-               Auto_TZ : Boolean;
-               Sys_Loc_Known : Boolean;
-            begin
-               Desktop_Time_Zone_Setting.Load (Zone, Known);
-               if not Known then
-                  debugPrint ("desktop: clock.time-zone is not in the bundled database; Settings shows UTC" & LF);
-               end if;
-               Desktop_Locale_Setting.Load (Loc, KB, Loc_Known);
-               if not Loc_Known then
-                  debugPrint ("desktop: system.locale/keyboard-layout unknown; Settings shows defaults" & LF);
-               end if;
-               Desktop_Location_Setting.Load (Sys_Loc, Auto_TZ, Sys_Loc_Known);
-               if not Sys_Loc_Known then
-                  debugPrint ("desktop: system.location unavailable; Settings shows default" & LF);
-               end if;
-               Desktop_Settings.Open (settingsView, appearance, desktopLayout,
-                 desktopLayout.Items (Natural (primaryOutput) + 1).Display, displayScale.Auto, Zone);
-               Desktop_Settings.Set_Location (settingsView, Sys_Loc, Auto_TZ);
-               settingsView.Has_Secondary_Monitor := hasSecondaryMonitor;
-               settingsView.Applied_Mirror := mirrorActive;
-               settingsView.Pending_Mirror := mirrorActive;
-               settingsView.Monitor_Target := 1;
-               refreshSceneSummary;
-               settingsView.Pending_Locale := Loc;
-               settingsView.Applied_Locale := Loc;
-               settingsView.Pending_Keyboard := KB;
-               settingsView.Applied_Keyboard := KB;
-               Desktop_Settings.Set_Monitor (settingsView, monitorInfo);
-               Desktop_Settings.Set_Input (settingsView, inputPrefs);
-               refreshCPUPower (Sync_Pending => True);
-               Desktop_Trust_Domains.Refresh (nowMonotonic, Force => True);
-               settingsView.OS_Seal_Paired := Desktop_Trust_Domains.OS_Verify_Paired;
-               settingsView.HWKey_Status :=
-                 Desktop_Settings.Line_Of
-                   (Desktop_Trust_Domains.HWKey_Status_Text, Desktop_Trust_Domains.HWKey_Detected);
-               Desktop_Snapshots.Refresh (settingsView);
-               Desktop_Snapshots.Refresh_Builder_Key (settingsView);
-               --  UI-033: the window opens at the size its pages prefer
-               --  and keeps at least the size they need (frame included).
-               Desktop_Settings.Measure (settingsView, settingsMinimum, settingsNatural);
-               --  A new window: its layout is published again.
-               settingsPublished := (others => 0);
-               winW := settingsNatural.Width + 2 * CLIENT_INSET_X;
-               winH := settingsNatural.Height + CLIENT_INSET_TOP + CLIENT_INSET_BOTTOM;
-            end;
-         when others =>
-            null;
-      end case;
-
-      if winW <= primaryBounds.w then
-         winX := Natural'Min (winX, primaryBounds.w - winW);
-      elsif winX + winW > primaryBounds.w then
-         winW := Natural'Max (MIN_WIN_W, primaryBounds.w - winX);
-      end if;
-      if winH <= Work_Area.h then
-         winY := Natural'Min (winY, Work_Area.h - winH);
-      elsif winY + winH > Work_Area.h then
-         winH := Natural'Max (MIN_WIN_H, Work_Area.h - Natural'Min (winY, Work_Area.h));
-      end if;
-      winX := winX + primaryBounds.x;
-      winY := winY + primaryBounds.y;
-
-      createInternalSurface
-        (SURFACE_FLAG_WINDOW, winX, winY, winW, winH, appKind, id);
-      if id = 0 then
-         noteWindowRefused
-           (No_Process, appKind,
-            (if store.Last + 1 >= MAX_SURFACES then Table_Full else Out_Of_Memory));
-      end if;
-
-      if id /= 0 then
-         declare
-            idx : constant Integer := findSurface (id);
-         begin
-            if idx >= 0 then
-               focusAndRaiseSurface (SurfaceIndex (idx), damage);
-            else
-               setFocusSurface (id);
-            end if;
-         end;
-         damage := unionRect
-           (damage,
-            inflateRect ((x => winX, y => winY, w => winW, h => winH), 4));
-         damage := unionRect
-           (damage,
-            inflateRect (taskbarRect, 2));
-      end if;
-   end openInternalApp;
-
-   procedure openSettingsPage (Page : Desktop_Settings.Page; damage : in out Rect) is
-      alreadyOnPage : constant Boolean := settingsView.Current_Page = Page;
-   begin
-      openInternalApp (APP_SETTINGS, damage);
-      refreshCPUPower (Sync_Pending => not alreadyOnPage);
-      Desktop_Settings.Select_Page (settingsView, Page);
-      for i in store.Surfaces'Range loop
-         if store.Surfaces (i).used and then
-            store.Surfaces (i).owner = No_Process and then
-            store.Surfaces (i).appKind = APP_SETTINGS
-         then
-            damage := unionRect (damage, surfaceRect (store.Surfaces (i)));
-            exit;
-         end if;
-      end loop;
-   end openSettingsPage;
 
    procedure createInternalSurface
       (flags : Unsigned_64;
@@ -13827,12 +13547,8 @@ procedure main is
          restoreY => y,
          restoreW => w,
          restoreH => h,
-         --  Settings: resizable down to its layout's minimum (UI-033).
-         minW => (if appKind = APP_SETTINGS
-                  then Natural'Max (MIN_WIN_W, settingsMinimum.Width + 2 * CLIENT_INSET_X) else MIN_WIN_W),
-         minH => (if appKind = APP_SETTINGS
-                  then Natural'Max (MIN_WIN_H, settingsMinimum.Height + CLIENT_INSET_TOP + CLIENT_INSET_BOTTOM)
-                  else MIN_WIN_H),
+         minW => MIN_WIN_W,
+         minH => MIN_WIN_H,
          maxW => 0,
          maxH => 0,
          windowFlags => WINDOW_FLAGS_DEFAULT,
@@ -14786,7 +14502,6 @@ procedure main is
    procedure setupDisplayBuffer (ok : out Boolean; Wait_For_Owner : Boolean := True);
    procedure releaseDisplayBuffer;
    procedure saveCurrentScene (Forced_Mirror : Boolean);
-   procedure forgetCurrentScene;
    procedure activateInternalSession (ok : out Boolean);
 
    function currentPublicationConfiguration
@@ -17888,8 +17603,12 @@ procedure main is
         " program=" & name & LF);
    end trySpawnApplication;
 
-   procedure Apply_Arrangement (damage : in out Rect) is
-      Candidate : constant DL.Layout := settingsView.Pending_Layout;
+   procedure Apply_Arrangement
+     (Candidate      : DL.Layout;
+      Target_Primary : DL.Named_Display_ID;
+      Want_Auto      : Boolean;
+      damage         : in out Rect)
+   is
       Width, Height : Natural := 0;
       Layout : DP.Buffer_Layout;
       Pointer : DL.Pointer_Position;
@@ -17904,31 +17623,14 @@ procedure main is
            Integer (Value) - Integer (Old_Origin) + Low)));
       end Translate;
    begin
-      settingsView.Layout_Status := Desktop_Settings.Rejected;
-      --  Multi-display Extend <-> hardware Mirror switch: update desired state,
-      --  persist the scene, and let reconcileDisplayState converge hardware.
-      if settingsView.Pending_Mirror /= settingsView.Applied_Mirror then
-         if hasSecondaryMonitor and then secondaryNativeNum /= 0 then
-            desiredDisplay.Has_Scene := True;
-            desiredDisplay.Key := observedDisplay.Key;
-            desiredDisplay.Topology :=
-              (if settingsView.Pending_Mirror then DS.Mirror else DS.Extend);
-            desiredDisplay.Modified := True;
-            saveCurrentScene (Forced_Mirror => settingsView.Pending_Mirror);
-            settingsView.Layout_Status := Desktop_Settings.Session_Only;
-            displayDrift := True;
-            scheduleRedraw;
-         end if;
-         return;
-      end if;
       -- Logical layout changes do not write or resize the retained targets.
       -- Keep accepting them while draining; reopening restores this layout.
       if not backBufferReady or else Candidate.Count /= desktopLayout.Count or else
         Candidate.Count = 0 or else DL.Validate (Candidate).Status /= DL.Accepted
       then return; end if;
       Choice := DL.Select_Primary
-        (Candidate, settingsView.Pending_Primary, Policy => DL.Apply_Primary_Preference);
-      if not Choice.Available or else Choice.Display /= settingsView.Pending_Primary then
+        (Candidate, Target_Primary, Policy => DL.Apply_Primary_Preference);
+      if not Choice.Available or else Choice.Display /= Target_Primary then
          return;
       end if;
       -- Mode/identity/rotation are unchanged. Scale affects logical composition,
@@ -18061,26 +17763,17 @@ procedure main is
       deskbarPanelOpen := False;
       groupListOpen := False;
       clipboardMenuOpen := False;
-      settingsView.Applied_Layout := Candidate;
-      settingsView.Applied_Primary := Choice.Display;
-      settingsView.Dragging := False;
-      settingsView.Layout_Status := Desktop_Settings.Session_Only;
       --  desktop.display.scale: Auto, or the user's choice (the primary
       --  output's scale), for the next session too.
       declare
-         use all type CuBit.Settings.Change_Outcome;
          Wanted : constant Desktop_Display_Scale_Settings.Preference :=
-           (if settingsView.Pending_Auto then Desktop_Display_Scale_Settings.Default
+           (if Want_Auto then Desktop_Display_Scale_Settings.Default
             else (Auto => False, Scale => Candidate.Items (Choice.Index).Geometry.Scale));
          Text : constant String := Desktop_Display_Scale_Settings.Encode (Wanted);
          Status : CuBit.Settings.Change_Outcome;
       begin
          Startup.Settings.Desktop_Display_Scale.Write (Wanted, Status);
          displayScale := Wanted;
-         settingsView.Applied_Auto := settingsView.Pending_Auto;
-         if Status = Done then
-            settingsView.Layout_Status := Desktop_Settings.Saved_In_Config;
-         end if;
          debugPrint ("desktop: display scale " & Text & LF);
       end;
       saveCurrentScene (Forced_Mirror => False);
@@ -18097,329 +17790,24 @@ procedure main is
       end loop;
    end Apply_Arrangement;
 
-   procedure Apply_Appearance (damage : in out Rect) is
-      Text : constant String := Desktop_Appearance_Settings.Encode (settingsView.Pending);
-      Status : CuBit.Settings.Change_Outcome;
-      use all type CuBit.Settings.Change_Outcome;
+   procedure launchStandaloneSettings
+     (targetDomain : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain)
+   is
    begin
-      if themeRevision = Unsigned_64'Last then return; end if;
-      appearance := settingsView.Pending;
-      Load_Theme;
-      themeRevision := themeRevision + 1;
-      Startup.Settings.Desktop_Appearance_V2.Write (settingsView.Pending, Status);
-      settingsView.Applied := appearance;
-      settingsView.Status := (if Status = Done then Desktop_Settings.Saved_In_Config
-                              else Desktop_Settings.Session_Only);
-      dragBaseReady := False;
-      damage := (0, 0, fbWidth, fbHeight);
-      for S of store.Surfaces loop
-         if S.used and then S.owner /= No_Process then
-            queueConfigure (S.id, Unsigned_64 (S.w), Unsigned_64 (S.h));
+      for I in 1 .. launchMenu.Count loop
+         if Desktop_Launch.Program_Of (launchMenu.Entries (I)) = "settings.app" then
+            if targetDomain = Domain_Identities.No_Domain
+              and then launchPidOf (I) /= No_Process
+              and then processAlive (launchPidOf (I))
+            then
+               debugPrint ("desktop: Settings is already running" & LF);
+               return;
+            end if;
+            exit;
          end if;
       end loop;
-      debugPrint ("desktop: appearance applied " & Text & LF);
-   end Apply_Appearance;
-
-   --  Settings > Region & Time: system.location, system.location.auto-tz,
-   --  clock.time-zone, system.locale, and desktop.input.keyboard-layout.
-   procedure Apply_Time_Zone is
-      Zone_Saved, Locale_Saved, Loc_Saved : Boolean;
-   begin
-      --  If user typed a new ZIP/city and pressed Apply directly, resolve it first!
-      declare
-         Typed : constant String :=
-           settingsView.Location_Query (1 .. settingsView.Location_Query_Len);
-         Cur_P : constant String :=
-           (if settingsView.Pending_Location.Postal_Len > 0
-            then CuBit.Location.Postal_Text (settingsView.Pending_Location)
-            else CuBit.Location.Name_Text (settingsView.Pending_Location));
-      begin
-         if Typed'Length > 0 and then Typed /= Cur_P then
-            Desktop_Settings.Resolve_Pending_Location_Input (settingsView);
-         end if;
-      end;
-
-      Desktop_Time_Zone_Setting.Store (settingsView.Pending_Zone, Zone_Saved);
-      if Zone_Saved then
-         settingsView.Applied_Zone := settingsView.Pending_Zone;
-      end if;
-      Desktop_Location_Setting.Store
-        (settingsView.Pending_Location, settingsView.Pending_Auto_TZ, Loc_Saved);
-      if Loc_Saved then
-         settingsView.Applied_Location := settingsView.Pending_Location;
-         settingsView.Applied_Auto_TZ := settingsView.Pending_Auto_TZ;
-      end if;
-      Desktop_Locale_Setting.Store
-        (settingsView.Pending_Locale, settingsView.Pending_Keyboard, Locale_Saved);
-      if Locale_Saved then
-         settingsView.Applied_Locale := settingsView.Pending_Locale;
-         settingsView.Applied_Keyboard := settingsView.Pending_Keyboard;
-      end if;
-      settingsView.Zone_Status :=
-        (if Zone_Saved and then Locale_Saved and then Loc_Saved
-         then Desktop_Settings.Saved_In_Config
-         else Desktop_Settings.Rejected);
-      debugPrint ("desktop: region saved loc=" & CuBit.Location.Summary (settingsView.Pending_Location) &
-                  " auto_tz=" & (if settingsView.Pending_Auto_TZ then "true" else "false") &
-                  " tz=" & Time_Zones.Name (settingsView.Pending_Zone) &
-                  " locale=" & CuBit.Locale.Tag (settingsView.Pending_Locale) &
-                  " kb=" & CuBit.Locale.Keyboard_Tag (settingsView.Pending_Keyboard) &
-                  (if Zone_Saved and then Locale_Saved and then Loc_Saved then " (ok)" else " (refused)") & LF);
-   end Apply_Time_Zone;
-
-   --  Settings > Power: apply the selected CPU performance profile via power.svc
-   --  and persist power.profile in config.svc so power.svc restores it at boot.
-   procedure Apply_Power_Profile is
-      Status : Desktop_Settings.Power_Save_Status;
-      Save_Outcome : CuBit.Settings.Change_Outcome;
-      use type Desktop_Settings.Power_Save_Status;
-      Profile_Text : constant String :=
-        (case settingsView.Pending_Profile is
-           when Desktop_Settings.Efficiency  => "efficiency",
-           when Desktop_Settings.Balanced    => "balanced",
-           when Desktop_Settings.Performance => "performance");
-   begin
-      Desktop_CPU_Power.Set_Profile (settingsView.Pending_Profile, Status);
-      settingsView.Power_Status := Status;
-      if Status = Desktop_Settings.Power_Applied then
-         settingsView.Applied_Profile := settingsView.Pending_Profile;
-      end if;
-      if Status in Desktop_Settings.Power_Applied | Desktop_Settings.Power_Unavailable then
-         Startup.Settings.Power_Profile.Write
-           (CuBit.Settings.To_Text (Profile_Text), Save_Outcome);
-      end if;
-      refreshCPUPower (Sync_Pending => (Status = Desktop_Settings.Power_Applied));
-   end Apply_Power_Profile;
-
-   --  Settings > Input: apply mouse/touchpad sensitivity, scroll direction,
-   --  two-finger touchpad scrolling, and keyboard auto-repeat live, and
-   --  persist each preference in config.svc.
-   procedure Apply_Input_Settings is
-      use all type CuBit.Settings.Change_Outcome;
-      O1, O2, O3, O4, O5 : CuBit.Settings.Change_Outcome;
-      All_Saved : Boolean;
-   begin
-      inputPrefs := settingsView.Pending_Input;
-      mouseRemX := 0;
-      mouseRemY := 0;
-      touchpadRemX := 0;
-      touchpadRemY := 0;
-      keyRepeatSettings :=
-        (Enabled       => inputPrefs.Key_Repeat_Enabled,
-         Initial_Delay => KR.Delay_Ms (inputPrefs.Key_Repeat_Delay_Ms),
-         Rate          => KR.Rate_Hz (inputPrefs.Key_Repeat_Rate_Hz));
-      if not keyRepeatSettings.Enabled then
-         KR.Cancel (keyRepeat);
-      end if;
-      Startup.Settings.Desktop_Input_Mouse_Sensitivity.Write
-        (CuBit.Settings.To_Text (Decimal (Unsigned_64 (inputPrefs.Mouse_Sensitivity))), O1);
-      Startup.Settings.Desktop_Input_Touchpad_Sensitivity.Write
-        (CuBit.Settings.To_Text (Decimal (Unsigned_64 (inputPrefs.Touchpad_Sensitivity))), O2);
-      Startup.Settings.Desktop_Input_Invert_Scroll.Write
-        (CuBit.Settings.To_Text ((if inputPrefs.Invert_Scroll then "true" else "false")), O3);
-      Startup.Settings.Desktop_Input_Two_Finger_Scroll.Write
-        (CuBit.Settings.To_Text ((if inputPrefs.Two_Finger_Scroll then "true" else "false")), O4);
-      Startup.Settings.Desktop_Input_Key_Repeat.Write (keyRepeatSettings, O5);
-      All_Saved := O1 = Done and then O2 = Done and then O3 = Done and then O4 = Done and then O5 = Done;
-      settingsView.Applied_Input := inputPrefs;
-      settingsView.Input_Status :=
-        (if All_Saved then Desktop_Settings.Saved_In_Config else Desktop_Settings.Session_Only);
-      debugPrint ("desktop: input applied mouse=" & Decimal (Unsigned_64 (inputPrefs.Mouse_Sensitivity)) &
-                  "% touchpad=" & Decimal (Unsigned_64 (inputPrefs.Touchpad_Sensitivity)) &
-                  "% invert_scroll=" & (if inputPrefs.Invert_Scroll then "on" else "off") &
-                  " two_finger_scroll=" & (if inputPrefs.Two_Finger_Scroll then "on" else "off") &
-                  " key_repeat=" & (if inputPrefs.Key_Repeat_Enabled then "on" else "off") &
-                  " delay_ms=" & Decimal (Unsigned_64 (inputPrefs.Key_Repeat_Delay_Ms)) &
-                  " rate_hz=" & Decimal (Unsigned_64 (inputPrefs.Key_Repeat_Rate_Hz)) & LF);
-   end Apply_Input_Settings;
-
-   --  Apply the Settings page on show (Index: the Settings window).
-   procedure Apply_Settings_Page (Index : SurfaceIndex; damage : in out Rect) is
-   begin
-      case settingsView.Current_Page is
-         when Desktop_Settings.Appearance => Apply_Appearance (damage);
-         when Desktop_Settings.Displays =>
-            declare
-               use type Desktop_Settings.Display_Action, Desktop_Settings.Displays_Subtab;
-               Act : constant Desktop_Settings.Display_Action := settingsView.Pending_Display_Action;
-            begin
-               settingsView.Pending_Display_Action := Desktop_Settings.Disp_No_Action;
-               case Act is
-                  when Desktop_Settings.Disp_Action_Select_Target =>
-                     Desktop_Settings.Set_Monitor (settingsView, monitorInfo);
-                     damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
-                  when Desktop_Settings.Disp_Action_Forget_Scene =>
-                     forgetCurrentScene;
-                     damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
-                  when Desktop_Settings.Disp_Action_Retrain_Link |
-                       Desktop_Settings.Disp_Action_Power_Off |
-                       Desktop_Settings.Disp_Action_Power_On =>
-                     if hasSecondaryMonitor and then secondaryNativeNum /= 0 then
-                        declare
-                           P_Act : constant OM.Power_Action :=
-                             (case Act is
-                                when Desktop_Settings.Disp_Action_Power_Off => OM.Power_Off,
-                                when Desktop_Settings.Disp_Action_Power_On  => OM.Power_On,
-                                when others => OM.Power_Retrain);
-                           W : constant DP.Wire_Message :=
-                             OM.Encode_Set_Power (CuBit.Output_Discovery.Display_Broker,
-                                                  (With_Mode => False, Action => P_Act));
-                           Reply : constant Message :=
-                             callDisplay (W.Label, W.Words (0), W.Words (1), W.Words (2), W.Words (3),
-                                          Output => secondaryNativeNum);
-                           Dec : constant OM.Power_Result_Decoding :=
-                             OM.Decode_Power_Result (CuBit.Output_Discovery.Display_Broker,
-                                                     CuBit.Desktop_Messages.To_Wire (Reply));
-                        begin
-                           if Dec.Valid and then Dec.Value.Status = DP.Success then
-                              settingsView.External_Powered_Off := (Act = Desktop_Settings.Disp_Action_Power_Off);
-                              outputChangeNoticed := True;
-                              debugPrint ("desktop: external display power action " &
-                                OM.Power_Action'Image (P_Act) & " ok" & LF);
-                           else
-                              debugPrint ("desktop: external display power action refused" & LF);
-                           end if;
-                        end;
-                     end if;
-                     damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
-                  when Desktop_Settings.Disp_No_Action =>
-                     if settingsView.Displays_Sub = Desktop_Settings.Monitor_Subtab then
-                        applyMonitorChoice;
-                        damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
-                     else
-                        Apply_Arrangement (damage);
-                     end if;
-               end case;
-            end;
-         when Desktop_Settings.Input =>
-            Apply_Input_Settings;
-            damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
-         when Desktop_Settings.Date_Time =>
-            Apply_Time_Zone;
-            damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
-         when Desktop_Settings.Power =>
-            Apply_Power_Profile;
-            damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
-         when Desktop_Settings.Security =>
-            declare
-               Act : constant Desktop_Settings.Security_Action := settingsView.Pending_Security_Action;
-            begin
-               settingsView.Pending_Security_Action := Desktop_Settings.Sec_No_Action;
-               case Act is
-                  when Desktop_Settings.Sec_Init_Builder_Key =>
-                     Desktop_Snapshots.Init_Builder_Key (settingsView);
-                     damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
-                  when Desktop_Settings.Sec_Pair_OS_Seal | Desktop_Settings.Sec_No_Action =>
-                     openOSSealPair;
-                     damage := unionRect (damage, primaryBounds);
-               end case;
-            end;
-         when Desktop_Settings.Snapshots =>
-            declare
-               use type Desktop_Settings.Snapshot_Action;
-               Snap_Act     : constant Desktop_Settings.Snapshot_Action := settingsView.Pending_Snap_Action;
-               Snap_Changed : Boolean := False;
-            begin
-               if Snap_Act in Desktop_Settings.Snap_Action_Switch | Desktop_Settings.Snap_Action_Rollback then
-                  --  TRUST-001.2: require OS-to-User Reverse-TOTP confirmation
-                  --  before switching or rolling back the live system snapshot.
-                  settingsView.Pending_Snap_Action := Desktop_Settings.Snap_No_Action;
-                  gatekeeperSnapSurface := Index;
-                  gatekeeperSnapAction := Snap_Act;
-                  Desktop_Trust_Domains.Refresh_OS_Verify (nowMonotonic, Force => True);
-                  Desktop_Gatekeeper.Open_System_Switch
-                    (S        => gatekeeperModal,
-                     Title    => (if Snap_Act = Desktop_Settings.Snap_Action_Rollback
-                                  then "Confirm System Rollback"
-                                  else "Confirm System Snapshot Switch"),
-                     Subtitle => "Verify this 6-digit OS code matches your authenticator before switching.",
-                     Chain    => settingsView.Trust_Chain);
-                  damage := unionRect (damage, primaryBounds);
-               else
-                  Desktop_Snapshots.Handle_Action (settingsView, Snap_Changed);
-                  if Snap_Changed then
-                     damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
-                  end if;
-               end if;
-            end;
-      end case;
-   end Apply_Settings_Page;
-
-   --  UI-035: the wheel over Settings scrolls the list under the pointer.
-   procedure Settings_Wheel (Index : SurfaceIndex; Notches : Integer; damage : in out Rect) is
-      Bounds : constant Rect := clientRect (store.Surfaces (Index));
-      Before : constant Desktop_Settings.State := settingsView;
-      use type Desktop_Settings.State;
-   begin
-      Desktop_Settings.Wheel (settingsView, (Bounds.x, Bounds.y, Bounds.w, Bounds.h), cursorX, cursorY, Notches);
-      if Before /= settingsView then
-         damage := unionRect (damage, Bounds);
-      end if;
-   end Settings_Wheel;
-
-   procedure Settings_Pointer (Index : SurfaceIndex; Down, Pressed, Released : Boolean;
-                               damage : in out Rect) is
-      Bounds : constant Rect := clientRect (store.Surfaces (Index));
-      Before : constant Desktop_Settings.State := settingsView;
-      Apply : Boolean;
-      use type Desktop_Settings.State;
-   begin
-      Desktop_Settings.Pointer (settingsView, (Bounds.x, Bounds.y, Bounds.w, Bounds.h),
-        (cursorX, cursorY, Down, Pressed, Released, True), Apply);
-      if Before.Current_Page /= Desktop_Settings.Power
-        and then settingsView.Current_Page = Desktop_Settings.Power
-      then
-         refreshCPUPower (Sync_Pending => True);
-      end if;
-      if Apply then
-         Apply_Settings_Page (Index, damage);
-      elsif Before /= settingsView then damage := unionRect (damage, Bounds);
-      end if;
-   end Settings_Pointer;
-
-   function handleInternalKey
-     (key : UIK.Key; release : Boolean; damage : in out Rect)
-      return Boolean
-   is
-      idx : constant Integer := findSurface (focusSurface);
-   begin
-      if idx < 0 then
-         return False;
-      end if;
-
-      if store.Surfaces (SurfaceIndex (idx)).owner /= No_Process then
-         return False;
-      end if;
-
-      case store.Surfaces (SurfaceIndex (idx)).appKind is
-         when APP_SETTINGS =>
-            if not release then
-               declare
-                  Apply : Boolean;
-                  Prev_Page : constant Desktop_Settings.Page := settingsView.Current_Page;
-               begin
-                  declare
-                     Client : constant Rect := clientRect (store.Surfaces (SurfaceIndex (idx)));
-                  begin
-                     --  Keys page by the rows the window's lists show now.
-                     Desktop_Settings.Place (settingsView, (Client.x, Client.y, Client.w, Client.h));
-                  end;
-                  Desktop_Settings.Key (settingsView, key, desktopShiftDown, Apply);
-                  if Prev_Page /= Desktop_Settings.Power
-                    and then settingsView.Current_Page = Desktop_Settings.Power
-                  then
-                     refreshCPUPower (Sync_Pending => True);
-                  end if;
-                  if Apply then
-                     Apply_Settings_Page (SurfaceIndex (idx), damage);
-                  else damage := unionRect (damage, surfaceRect (store.Surfaces (SurfaceIndex (idx)))); end if;
-               end;
-            end if;
-            return True;
-         when others =>
-            return False;
-      end case;
-   end handleInternalKey;
+      trySpawnApplication ("settings.app", "Settings", targetDomain);
+   end launchStandaloneSettings;
 
    function categoryConfigName
      (Group : Desktop_Launch.Category) return String
@@ -18461,6 +17849,7 @@ procedure main is
        damage         : in out Rect;
        overrideDomain : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain)
    is
+      pragma Unreferenced (damage);
    begin
       if action not in 1 .. launchMenu.Count then
          return;
@@ -18475,7 +17864,8 @@ procedure main is
       begin
          case item.Kind is
             when Desktop_Launch.Internal_Settings =>
-               openInternalApp (APP_SETTINGS, damage);
+               --  Legacy Launch_Action.Settings entries always launch standalone settings.app.
+               launchStandaloneSettings (dest);
             when Desktop_Launch.Internal_Remote_Access =>
                if Desktop_Capture.Remote_Available then
                   Desktop_Capture.Request_Show_Window;
@@ -18697,13 +18087,12 @@ procedure main is
          debugPrint ("desktop: status memory bar " & countText (used) & "% used" & LF);
       end if;
       declare
-         use type DLB.Activity_Tier, Desktop_Settings.Power_Info;
+         use type DLB.Activity_Tier;
          tiersChanged : Boolean := (newCount /= cpuCount) or else (newAll.Known /= cpuAll.Known);
          statusChanged : Boolean;
          panelChanged : constant Boolean :=
            newCount /= cpuCount or else newAll /= cpuAll or else newLoads /= cpuLoads
            or else usedKnown /= memoryKnown or else used /= memoryUsed;
-         powerPageOpen : Boolean := False;
       begin
          if not tiersChanged then
             for C in 0 .. Natural'Min (newCount, DLB.Maximum_Grid_CPUs) - 1 loop
@@ -18735,26 +18124,9 @@ procedure main is
             panelDirty := True;
             scheduleRedrawRect (unionRect (oldPanel, panelRect));
          end if;
-         for S of store.Surfaces loop
-            if S.used and then S.appKind = APP_SETTINGS then
-               powerPageOpen := (settingsView.Current_Page = Desktop_Settings.Power);
-               exit;
-            end if;
-         end loop;
-         if powerPageOpen or else now >= cpuPowerNextRefreshMs then
-            declare
-               prevPower : constant Desktop_Settings.Power_Info := cpuPowerInfo;
-            begin
-               cpuPowerNextRefreshMs := now + CPU_Power_Idle_Refresh_Ms;
-               refreshCPUPower (Sync_Pending => False);
-               if powerPageOpen and then cpuPowerInfo /= prevPower then
-                  for S of store.Surfaces loop
-                     if S.used and then S.appKind = APP_SETTINGS then
-                        scheduleRedrawRect (surfaceRect (S));
-                     end if;
-                  end loop;
-               end if;
-            end;
+         if now >= cpuPowerNextRefreshMs then
+            cpuPowerNextRefreshMs := now + CPU_Power_Idle_Refresh_Ms;
+            refreshCPUPower;
          end if;
       end;
    end refreshLoad;
@@ -19240,7 +18612,7 @@ procedure main is
          if deskbarPanelOpen then
             closeDeskbarPanel (damage);
          end if;
-         openSettingsPage (Desktop_Settings.Power, damage);
+         launchStandaloneSettings;
       elsif pointInRect (x, y, statusRect) then
          toggleDeskbarPanel (damage);
       elsif deskbarPanelOpen then
@@ -20892,13 +20264,6 @@ procedure main is
       end if;
 
       if pointerSurfaceId /= 0 then
-         idx := findSurface (pointerSurfaceId);
-         if idx >= 0 and then store.Surfaces (SurfaceIndex (idx)).appKind = APP_SETTINGS then
-            declare Before : constant Rect := damage; begin
-               Settings_Pointer (SurfaceIndex (idx), leftDown, False, not leftDown and leftWasDown, damage);
-               sceneDamage := sceneDamage or damage /= Before;
-            end;
-         end if;
          if deliverMove then
             queuePointer (INPUT_POINTER_MOVE,
                           pointerSurfaceId,
@@ -20962,11 +20327,7 @@ procedure main is
          end if;
          if focusSurface /= 0 and then dz /= 0 then
             wheelIdx := hitSurface (cursorX, cursorY);
-            if wheelIdx >= 0 and then store.Surfaces (SurfaceIndex (wheelIdx)).owner = No_Process
-              and then store.Surfaces (SurfaceIndex (wheelIdx)).appKind = APP_SETTINGS
-            then
-               Settings_Wheel (SurfaceIndex (wheelIdx), dz, damage);
-            elsif wheelIdx >= 0 then
+            if wheelIdx >= 0 then
                queuePointerWheel
                  (store.Surfaces (SurfaceIndex (wheelIdx)).id,
                   cursorX,
@@ -21265,9 +20626,6 @@ procedure main is
                         null;
                      elsif dragMode = DRAG_NONE then
                         pointerSurfaceId := clickedId;
-                        if store.Surfaces (SurfaceIndex (idx)).appKind = APP_SETTINGS then
-                           Settings_Pointer (SurfaceIndex (idx), True, True, False, damage);
-                        end if;
                         queuePointerIfClient (INPUT_POINTER_DOWN,
                                               clickedId,
                                               cursorX,
@@ -22038,11 +21396,7 @@ procedure main is
             cycleFocus (damage);
             scheduleRedrawRect (inflateRect (damage, 2));
          when KR.Focused_Surface =>
-            if handleInternalKey (key, release, damage) then
-               scheduleRedrawRect (inflateRect (damage, 2));
-            else
-               queueKey (key, release, ch, repeat);
-            end if;
+            queueKey (key, release, ch, repeat);
          when KR.Exit_Key =>
             debugPrint ("desktop: exit key" & LF);
             running := False;
@@ -22146,14 +21500,14 @@ procedure main is
          begin
             if Cmd = SPW.Cmd_Power_Off then
                screenPowerBlankedSec :=
-                 hasSecondaryMonitor and then not settingsView.External_Powered_Off;
+                 hasSecondaryMonitor and then not externalPoweredOff;
                screenPowerSecOutput :=
                  (if secondaryNativeNum /= 0 then secondaryNativeNum else 1);
                Had_Sec := screenPowerBlankedSec;
                Sec_Out := screenPowerSecOutput;
             else
                Had_Sec := screenPowerBlankedSec
-                 or else (hasSecondaryMonitor and then not settingsView.External_Powered_Off);
+                 or else (hasSecondaryMonitor and then not externalPoweredOff);
                Sec_Out := (if secondaryNativeNum /= 0 then secondaryNativeNum
                            elsif screenPowerSecOutput /= 0 then screenPowerSecOutput
                            else 1);
@@ -23304,39 +22658,8 @@ procedure main is
    end loadScene;
 
    procedure refreshSceneSummary is
-      Key : constant DS.Scene_Key := currentConnectedSceneKey;
-      Saved : DS.Scene;
-      Found, From_Cfg : Boolean := False;
-      use type DS.Topology_Kind;
    begin
-      Desktop_Config_Sync.Set_Active_Scene_Key (Key);
-      if Key.Len = 0 then
-         settingsView.Scene_Saved := False;
-         settingsView.Scene_In_Config := False;
-         settingsView.Scene_Summary := Desktop_Settings.Line_Of ("No display EDID identity detected");
-         return;
-      end if;
-      loadScene (Key, Saved, Found, From_Cfg);
-      settingsView.Scene_Saved := Found;
-      if From_Cfg then
-         settingsView.Scene_In_Config := True;
-      elsif not Found then
-         settingsView.Scene_In_Config := False;
-      end if;
-      declare
-         Topo : constant String :=
-           (if Found then (if Saved.Topology = DS.Mirror then "Mirror" else "Extend")
-            elsif mirrorActive then "Mirror" else "Extend");
-      begin
-         if Found then
-            settingsView.Scene_Summary := Desktop_Settings.Line_Of
-              ("Saved (" & Topo & (if settingsView.Scene_In_Config then ", Config" else ", session") &
-               "): " & DS.Key_Text (Key));
-         else
-            settingsView.Scene_Summary := Desktop_Settings.Line_Of
-              ("Active (" & Topo & ", unsaved): " & DS.Key_Text (Key));
-         end if;
-      end;
+      Desktop_Config_Sync.Set_Active_Scene_Key (currentConnectedSceneKey);
    end refreshSceneSummary;
 
    procedure saveCurrentScene (Forced_Mirror : Boolean) is
@@ -23345,7 +22668,8 @@ procedure main is
       Scene : DS.Scene :=
         (Topology => (if Forced_Mirror then DS.Mirror else DS.Extend),
          Count    => 0,
-         Outputs  => [others => <>]);
+         Outputs  => [others => <>],
+         Saved_At => DS.No_Timestamp);
       Buf    : DS.Encoded_Buffer;
       Last   : Natural := 0;
       Status : CuBit.Settings.Change_Outcome;
@@ -23374,40 +22698,24 @@ procedure main is
             end;
          end if;
       end loop;
+      if CuBit.Clocks.Is_Valid_Wall_Time (clockQuality) then
+         Scene.Saved_At :=
+           (Valid  => True,
+            Year   => clockDate.Year,
+            Month  => clockDate.Month,
+            Day    => clockDate.Day,
+            Hour   => clockDate.Hour,
+            Minute => clockDate.Minute);
+      end if;
       DS.Save (displayScenes, Key, Scene);
       DS.Encode (Scene, Buf, Last);
       Startup.Settings.Desktop_Display_Scene.Write
         (DS.Key_Text (Key), CuBit.Settings.To_Text (Buf (1 .. Last)), Status);
-      settingsView.Scene_Saved := True;
-      settingsView.Scene_In_Config := (Status = Done);
-      if Status = Done then
-         settingsView.Layout_Status := Desktop_Settings.Saved_In_Config;
-      end if;
       refreshSceneSummary;
       debugPrint ("desktop: display scene saved key=" & DS.Key_Text (Key) &
         " topology=" & (if Forced_Mirror then "mirror" else "extend") &
         " config=" & (if Status = Done then "saved" else "session-only") & LF);
    end saveCurrentScene;
-
-   procedure forgetCurrentScene is
-      Key : constant DS.Scene_Key := currentConnectedSceneKey;
-      Status : CuBit.Settings.Change_Outcome;
-   begin
-      if Key.Len = 0 then
-         return;
-      end if;
-      DS.Delete (displayScenes, Key);
-      Startup.Settings.Desktop_Display_Scene.Delete (DS.Key_Text (Key), Status);
-      desiredDisplay.Has_Scene := False;
-      desiredDisplay.Modified := False;
-      displayDrift := True;
-      settingsView.Scene_Saved := False;
-      settingsView.Scene_In_Config := False;
-      settingsView.Layout_Status := Desktop_Settings.Unchanged;
-      refreshSceneSummary;
-      debugPrint ("desktop: display scene forgotten key=" & DS.Key_Text (Key) &
-        " config=" & CuBit.Settings.Change_Outcome'Image (Status) & LF);
-   end forgetCurrentScene;
 
    procedure relayoutAfterModeChange (Old : DL.Layout) is
       function Translate (Value : Natural; Old_Origin, New_Origin : DG.Output_Origin;
@@ -23578,18 +22886,6 @@ procedure main is
       launchMenuOpen := False;
       deskbarPanelOpen := False;
       groupListOpen := False;
-      settingsView.Applied_Layout := desktopLayout;
-      settingsView.Pending_Layout := desktopLayout;
-      if desktopLayout.Count > 0 then
-         settingsView.Applied_Primary := desktopLayout.Items (Natural (primaryOutput) + 1).Display;
-         settingsView.Pending_Primary := settingsView.Applied_Primary;
-         if settingsView.Selected > desktopLayout.Count or else settingsView.Selected = 0 then
-            settingsView.Selected := 1;
-         end if;
-      end if;
-      settingsView.Has_Secondary_Monitor := hasSecondaryMonitor;
-      settingsView.Applied_Mirror := mirrorActive;
-      settingsView.Pending_Mirror := mirrorActive;
       for I in 1 .. desktopLayout.Count loop
          declare
             B : constant Rect := logicalBounds (desktopLayout.Items (I).Geometry);
@@ -24037,14 +23333,8 @@ procedure main is
       mirrorActive := (not Has_Sec_Active) and then Passive_Is_Mirrored;
       secondaryNativeNum :=
         (if Has_Sec_Active then 1 elsif Has_Passive_Sec then Passive_Native else 0);
-      settingsView.Has_Secondary_Monitor := hasSecondaryMonitor;
-      settingsView.Applied_Mirror := mirrorActive;
-      settingsView.Pending_Mirror := mirrorActive;
-      settingsView.External_Powered_Off :=
+      externalPoweredOff :=
         Has_Passive_Sec and then not Passive_Is_Mirrored and then not Has_Sec_Active;
-      if not hasSecondaryMonitor then
-         settingsView.Monitor_Target := 1;
-      end if;
 
       observedDisplay :=
         (Key                   => DS.Make_Scene_Key (Conn_Keys, Conn_Count),
@@ -24053,12 +23343,11 @@ procedure main is
          Secondary_Connected   => hasSecondaryMonitor,
          Secondary_Active      => Has_Sec_Active,
          Secondary_Mirrored    => mirrorActive,
-         Secondary_Powered_Off => settingsView.External_Powered_Off,
+         Secondary_Powered_Off => externalPoweredOff,
          Compositor_Has_Two    => presentations (1).Enabled,
          Mode_Change_Pending   => modeChangePending);
       displayDrift := True;
       firstOutputPass := False;
-      catalogRefreshPending := True;
       refreshSceneSummary;
    end handleOutputChange;
 
@@ -24141,459 +23430,6 @@ procedure main is
       end loop;
    end reconcileDisplayState;
 
-   function selectedMonitorOutput return DSP.Output_Number is
-   begin
-      if settingsView.Monitor_Target = 2 and then hasSecondaryMonitor and then secondaryNativeNum /= 0 then
-         return secondaryNativeNum;
-      end if;
-      return 0;
-   end selectedMonitorOutput;
-
-   --  DISP-005/016: the selected monitor (Display 1 or Display 2) from
-   --  display.svc's catalog (EDID size, best admitted mode, Identify name)
-   --  and its modes with the GPU's verdicts (List_Mode), sorted for
-   --  Settings > Displays > Resolution & Refresh, with the saved choice.
-   function monitorInfo return Desktop_Settings.Monitor_Info is
-      package OD renames CuBit.Output_Discovery;
-      package S renames Desktop_Display_Mode_Settings;
-      use type OD.Output_Role;
-      Target_Out : constant DSP.Output_Number := selectedMonitorOutput;
-      Info : Desktop_Settings.Monitor_Info;
-      Summary : OD.Summary_Decoding;
-      Item : OD.Description_Decoding;
-      Monitor : constant OM.Identity_Decoding :=
-        OM.Decode_Identity (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire
-          (callDisplay (OM.Code (OD.Display_Broker, OM.Identify), Output => Target_Out)));
-      Count : OM.Mode_Count := 0;
-      function Img (Value : Natural) return String is
-         T : constant String := Value'Image;
-      begin
-         return T (T'First + 1 .. T'Last);
-      end Img;
-      --  Integer square root (the diagonal in millimetres).
-      function Root (Value : Natural) return Natural is
-         R : Natural := 0;
-      begin
-         while (R + 1) * (R + 1) <= Value loop
-            R := R + 1;
-         end loop;
-         return R;
-      end Root;
-      function Name return String is
-         Text : String (1 .. (if Monitor.Valid then Monitor.Value.Name_Last else 0));
-      begin
-         for I in Text'Range loop
-            Text (I) := Monitor.Value.Name (I);
-         end loop;
-         return (if Text'Length = 0 then "" else Text & ": ");
-      end Name;
-      function Listed (Index : OM.Mode_Index) return OM.Listing_Decoding is
-        (OM.Decode_Listing (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire
-           (callDisplay (OM.Code (OD.Display_Broker, OM.List_Mode), Unsigned_64 (Index),
-                         Output => Target_Out))));
-   begin
-      Info.Summary := Desktop_Settings.Line_Of ("No monitor information (firmware output without EDID)");
-      Summary := OD.Decode_Summary (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire
-        (callDisplay (OD.Code (OD.Display_Broker, OD.Get_Catalog))));
-      if Summary.Valid then
-         for Index in 1 .. Summary.Value.Count loop
-            Item := OD.Decode_Description (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire
-              (callDisplay (OD.Code (OD.Display_Broker, OD.Get_Description),
-                            Summary.Value.Revision, Unsigned_64 (Index))));
-            exit when not Item.Valid;
-            declare
-               D : constant OD.Description := Item.Value.Item;
-               use type OD.Connection_State;
-            begin
-               --  DISP-009/010: a monitor attached where no independent desktop
-               --  pipe drives it (either Connected_Not_Lit or hardware-mirrored).
-               if D.Role = OD.Detected_Only and then
-                 D.Connection in OD.Connected_Not_Lit | OD.Lit and then
-                 Info.Attached_Used < Desktop_Settings.Attached_Lines
-               then
-                  declare
-                     Attached : constant OM.Identity_Decoding :=
-                       OM.Decode_Identity (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire
-                         (callDisplay (OM.Code (OD.Display_Broker, OM.Identify),
-                                       Output => DSP.Output_Number (D.Native_Number))));
-                     Text : String (1 .. (if Attached.Valid then Attached.Value.Name_Last else 0));
-                  begin
-                     for I in Text'Range loop
-                        Text (I) := Attached.Value.Name (I);
-                     end loop;
-                     Info.Attached_Used := Info.Attached_Used + 1;
-                     Info.Attached (Info.Attached_Used) := Desktop_Settings.Describe_Attached (D, Text);
-                     declare
-                        Row : Desktop_Settings.Attached_Monitor renames Info.Attached (Info.Attached_Used);
-                     begin
-                        debugPrint ("desktop: Settings also connected: " &
-                          Row.Connector.Text (1 .. Row.Connector.Length) & " " & Row.Name.Text (1 .. Row.Name.Length) &
-                          " " & Row.Best.Text (1 .. Row.Best.Length) & LF);
-                     end;
-                  end;
-               end if;
-               if D.Native_Number = Natural (Target_Out) and then
-                 (if Target_Out = 0 then D.Role /= OD.Detected_Only else True)
-               then
-                  declare
-                     Cur_W : constant Natural :=
-                       (if D.Role = OD.Detected_Only then D.Advertised_Width else D.Current_Width);
-                     Cur_H : constant Natural :=
-                       (if D.Role = OD.Detected_Only then D.Advertised_Height else D.Current_Height);
-                  begin
-                     if D.Width_MM /= 0 and then D.Height_MM /= 0 then
-                        declare
-                           Diagonal_MM : constant Natural := Root (D.Width_MM * D.Width_MM + D.Height_MM * D.Height_MM);
-                           Diagonal_Tenths : constant Natural := (Diagonal_MM * 100 + 127) / 254;
-                           DPI : constant Natural :=
-                             (Cur_W * 254 + D.Width_MM * 5) / (D.Width_MM * 10);
-                        begin
-                           Info.Summary := Desktop_Settings.Line_Of
-                             (Name & Img (D.Width_MM) & " x " & Img (D.Height_MM) & " mm (" &
-                              Img (Diagonal_Tenths / 10) & "." & Img (Diagonal_Tenths mod 10) & " in), " &
-                              Img (DPI) & " dpi at " & Img (Cur_W) & " x " & Img (Cur_H));
-                        end;
-                     else
-                        Info.Summary := Desktop_Settings.Line_Of (Name & "size not stated by its EDID");
-                     end if;
-                     Info.Detail := Desktop_Settings.Line_Of
-                       ("Best mode " & Img (D.Advertised_Width) & " x " & Img (D.Advertised_Height) &
-                        (if Target_Out /= 0
-                         then (if mirrorActive then "; currently hardware-mirrored"
-                               elsif settingsView.External_Powered_Off then "; currently powered off"
-                               else "; external extended display")
-                         elsif OD.Native_GPU_Display (D.Source)
-                         then (if displayModeset then "; Auto applies it at startup (desktop.display.modeset on)"
-                               else "; Auto keeps the firmware mode at startup (desktop.display.modeset off)")
-                         else ""));
-                  end;
-               end if;
-            end;
-         end loop;
-      end if;
-      declare
-         First : constant OM.Listing_Decoding := Listed (1);
-      begin
-         if First.Valid then
-            Count := First.Value.Count;
-         end if;
-      end;
-      if Count > 0 then
-         Info.Modes := new Desktop_Settings.Monitor_Modes (1 .. Natural (Count));
-         declare
-            Modes : Desktop_Settings.Monitor_Modes renames Info.Modes.all;
-            Filled : Natural := 0;
-         begin
-            for Index in 1 .. Count loop
-               declare
-                  L : constant OM.Listing_Decoding := Listed (Index);
-                  Position : Natural;
-               begin
-                  exit when not L.Valid or else L.Value.Count /= Count;
-                  --  Insertion keeps the monitor's order among equal modes.
-                  Position := Filled + 1;
-                  while Position > 1 and then OM.Before (L.Value.Item, Modes (Position - 1)) loop
-                     Modes (Position) := Modes (Position - 1);
-                     Position := Position - 1;
-                  end loop;
-                  Modes (Position) := L.Value.Item;
-                  Filled := Filled + 1;
-               end;
-            end loop;
-            if Filled < Natural (Count) then
-               --  The list changed while it was read: show none rather than
-               --  a mix (Settings re-reads it after the next change).
-               debugPrint ("desktop: mode list changed while read" & LF);
-               Desktop_Settings.Free (Info.Modes);
-            end if;
-         end;
-      end if;
-      Info.Identified := Monitor.Valid;
-      if Monitor.Valid then
-         declare
-            Saved : constant S.Preference := savedMode (Monitor.Value);
-         begin
-            Info.Saved_Auto := Saved.Auto;
-            if not Saved.Auto and then Info.Modes /= null then
-               for Row in Info.Modes'Range loop
-                  if OM.Names (S.Request_Of (Saved), Info.Modes (Row)) then
-                     Info.Saved_Row := Row;
-                     exit;
-                  end if;
-               end loop;
-            end if;
-         end;
-      end if;
-      return Info;
-   end monitorInfo;
-
-   function settingsOpen return Boolean is
-     (for some S of store.Surfaces => S.used and then S.appKind = APP_SETTINGS);
-   procedure damageSettings is
-   begin
-      dragMoveSuppressSettingsRedraw := False;
-      for S of store.Surfaces loop
-         if S.used and then S.appKind = APP_SETTINGS then
-            scheduleRedrawRect (surfaceRect (S));
-         end if;
-      end loop;
-   end damageSettings;
-
-   --  The Monitor page's rows: the one the output runs, and Auto's (the
-   --  monitor's preferred admitted mode, else the first admitted one: the
-   --  largest, fastest). Auto_Row when none.
-   function currentRow (Info : Desktop_Settings.Monitor_Info) return Desktop_Settings.Mode_Row is
-   begin
-      if Info.Modes /= null then
-         for Row in Info.Modes'Range loop
-            if Info.Modes (Row).Current then return Row; end if;
-         end loop;
-      end if;
-      return Desktop_Settings.Auto_Row;
-   end currentRow;
-   function bestRow (Info : Desktop_Settings.Monitor_Info) return Desktop_Settings.Mode_Row is
-      use type OM.Admission;
-      First : Desktop_Settings.Mode_Row := Desktop_Settings.Auto_Row;
-   begin
-      if Info.Modes /= null then
-         for Row in Info.Modes'Range loop
-            if Info.Modes (Row).Verdict = OM.Admitted then
-               if Info.Modes (Row).Preferred then return Row; end if;
-               if First = Desktop_Settings.Auto_Row then First := Row; end if;
-            end if;
-         end loop;
-      end if;
-      return First;
-   end bestRow;
-
-   --  Save the kept choice for the primary output's monitor.
-   procedure storeModeChoice (Auto : Boolean; Trial : OM.Mode_Request) is
-      package S renames Desktop_Display_Mode_Settings;
-      use all type CuBit.Settings.Change_Outcome;
-      Monitor : constant OM.Identity_Decoding := monitorIdentity (modeSwitch.Output);
-      Status : CuBit.Settings.Change_Outcome;
-   begin
-      settingsView.Monitor_Status := Desktop_Settings.Mode_Kept;
-      if not Monitor.Valid then
-         return;
-      end if;
-      if not Auto and then Trial.Rate /= OM.Exact_Rate then
-         settingsView.Monitor_Status := Desktop_Settings.Mode_Saved_Session_Only;
-         return;
-      end if;
-      declare
-         Choice : constant S.Preference :=
-           (if Auto then S.Default
-            else (Auto => False, Size => Trial.Size, Refresh => Trial.Refresh));
-         Text : constant String := S.Encode (Choice);
-         Member : constant String := S.Member_For (Monitor.Value);
-      begin
-         Startup.Settings.Desktop_Display_Mode.Write (Member, Choice, Status);
-         if Status /= Done then
-            settingsView.Monitor_Status := Desktop_Settings.Mode_Saved_Session_Only;
-         end if;
-         debugPrint ("desktop: display mode " & Startup.Settings.Desktop_Display_Mode.Setting_Prefix &
-           Member & " " & Text &
-           (if Status = Done then " saved" else " refused by Config") & LF);
-      end;
-   end storeModeChoice;
-
-   --  Ask for Request on Output: the outputs drain, switch and reopen
-   --  (applyWantedModes, then setupDisplayBuffer in the main loop).
-   procedure switchMode (Output : Output_Index; Request : OM.Mode_Request) is
-   begin
-      wantedModes (Output) := (True, Request);
-      modeChangePending := True;
-      monitorRefreshPending := True;
-      releaseDisplayBuffer;
-   end switchMode;
-
-   procedure applyMonitorChoice is
-      Target_Out : constant DSP.Output_Number := selectedMonitorOutput;
-      Info : Desktop_Settings.Monitor_Info renames settingsView.Monitor_View;
-      Choice : constant Desktop_Settings.Mode_Row := settingsView.Mode_Choice;
-      Auto : constant Boolean := Choice = Desktop_Settings.Auto_Row;
-      Target : constant Desktop_Settings.Mode_Row := (if Auto then bestRow (Info) else Choice);
-      Running : constant Desktop_Settings.Mode_Row := currentRow (Info);
-      Previous : constant OM.Mode_Request :=
-        (if Running /= Desktop_Settings.Auto_Row then OM.Request_For (Info.Modes (Running))
-         else (OM.Best_Rate, (CuBit.Output_Discovery.Extent (presentations (0).Geometry.Width),
-                              CuBit.Output_Discovery.Extent (presentations (0).Geometry.Height))));
-   begin
-      if modeSwitch.Kind /= No_Switch or else modeTrial.Current = Desktop_Mode_Trial.Asking or else
-        Info.Modes = null or else Target = Desktop_Settings.Auto_Row or else Target > Info.Modes'Last
-      then
-         return;
-      end if;
-      --  External secondary display: retrain link directly to the chosen mode
-      --  via OM.Set_Power and persist per-monitor preference in Config.
-      if Target_Out /= 0 then
-         declare
-            package S renames Desktop_Display_Mode_Settings;
-            use all type CuBit.Settings.Change_Outcome;
-            Req : constant OM.Mode_Request := OM.Request_For (Info.Modes (Target));
-            W : constant DP.Wire_Message :=
-              OM.Encode_Set_Power (CuBit.Output_Discovery.Display_Broker,
-                                   (With_Mode => True, Action => OM.Power_Retrain, Target => Req));
-            Reply : constant Message :=
-              callDisplay (W.Label, W.Words (0), W.Words (1), W.Words (2), W.Words (3),
-                           Output => Target_Out);
-            Dec : constant OM.Power_Result_Decoding :=
-              OM.Decode_Power_Result (CuBit.Output_Discovery.Display_Broker,
-                                      CuBit.Desktop_Messages.To_Wire (Reply));
-            Mon : constant OM.Identity_Decoding :=
-              OM.Decode_Identity (CuBit.Output_Discovery.Display_Broker, CuBit.Desktop_Messages.To_Wire
-                (callDisplay (OM.Code (CuBit.Output_Discovery.Display_Broker, OM.Identify),
-                              Output => Target_Out)));
-            Status : CuBit.Settings.Change_Outcome;
-         begin
-            if Dec.Valid and then Dec.Value.Status = DP.Success then
-               settingsView.External_Powered_Off := False;
-               settingsView.Monitor_Status := Desktop_Settings.Mode_Kept;
-               if Mon.Valid and then (Auto or else Req.Rate = OM.Exact_Rate) then
-                  declare
-                     Pref : constant S.Preference :=
-                       (if Auto then S.Default
-                        else (Auto => False, Size => Req.Size, Refresh => Req.Refresh));
-                  begin
-                     Startup.Settings.Desktop_Display_Mode.Write (S.Member_For (Mon.Value), Pref, Status);
-                     if Status /= Done then
-                        settingsView.Monitor_Status := Desktop_Settings.Mode_Saved_Session_Only;
-                     end if;
-                  end;
-               end if;
-               outputChangeNoticed := True;
-               Desktop_Settings.Set_Monitor (settingsView, monitorInfo);
-               debugPrint ("desktop: external display mode switched to " & Request_Text (Req) & LF);
-            else
-               settingsView.Monitor_Status := Desktop_Settings.Mode_Refused;
-               debugPrint ("desktop: external display mode refused " & Request_Text (Req) & LF);
-            end if;
-            damageSettings;
-         end;
-         return;
-      end if;
-      modeSwitch := (Trial_Switch, 0, Previous, OM.Request_For (Info.Modes (Target)), Auto, False);
-      if Target = Running then
-         --  Already there: nothing to try, only the choice to keep.
-         storeModeChoice (Auto, modeSwitch.Trial);
-         modeSwitch.Kind := No_Switch;
-         Desktop_Settings.Set_Monitor (settingsView, monitorInfo);
-         damageSettings;
-         return;
-      end if;
-      debugPrint ("desktop: Settings mode " & Request_Text (modeSwitch.Trial) &
-        (if Auto then " (Auto)" else "") & " from " & Request_Text (Previous) & LF);
-      settingsView.Monitor_Status := Desktop_Settings.Mode_Switching;
-      damageSettings;
-      switchMode (0, modeSwitch.Trial);
-   end applyMonitorChoice;
-
-   --  Go back to the mode before the trial (Revert, or no answer in time).
-   procedure revertTrial (Why : Desktop_Settings.Mode_Status) is
-      Back : constant OM.Mode_Request := modeTrial.Previous;
-   begin
-      debugPrint ("desktop: display mode trial " &
-        (if Why = Desktop_Settings.Mode_Timed_Out then "timed out" else "reverted") & "; back to " &
-        Request_Text (Back) & LF);
-      modeSwitch := (Revert_Switch, modeSwitch.Output, modeTrial.Trial, Back, False, False);
-      modeTrial := (Current => Desktop_Mode_Trial.Idle);
-      settingsView.Trial_Open := False;
-      settingsView.Focused := Desktop_Settings.Mode_List;
-      settingsView.Monitor_Status := Why;
-      damageSettings;
-      switchMode (modeSwitch.Output, Back);
-   end revertTrial;
-
-   --  Each turn: the user's answer, the deadline, the countdown; and, once
-   --  the outputs have reopened after a switch, the question or the outcome.
-   procedure pumpModeTrial is
-      Now : constant Desktop_Mode_Trial.Time := Desktop_Mode_Trial.Time_Of (nowMs);
-   begin
-      if catalogRefreshPending and then modeSwitch.Kind = No_Switch then
-         catalogRefreshPending := False;
-         if settingsOpen and then modeTrial.Current /= Desktop_Mode_Trial.Asking then
-            declare
-               Status : constant Desktop_Settings.Mode_Status := settingsView.Monitor_Status;
-            begin
-               Desktop_Settings.Set_Monitor (settingsView, monitorInfo);
-               settingsView.Monitor_Status := Status;
-            end;
-            damageSettings;
-         end if;
-      end if;
-      if modeSwitch.Kind /= No_Switch and then monitorRefreshPending and then backBufferReady and then
-        not outputDrainRequested and then not outputReopenPending
-      then
-         monitorRefreshPending := False;
-         if modeSwitch.Kind = Trial_Switch then
-            if modeSwitch.Accepted and then
-              Now <= Desktop_Mode_Trial.Time'Last - Desktop_Mode_Trial.Confirmation_Window
-            then
-               modeTrial := Desktop_Mode_Trial.Start (modeSwitch.Previous, modeSwitch.Trial, modeSwitch.Auto, Now);
-               settingsView.Trial_Open := True;
-               settingsView.Trial_Seconds := Desktop_Mode_Trial.Seconds_Left (modeTrial, Now);
-               trialSecondsShown := settingsView.Trial_Seconds;
-               --  Focus Revert by default so Enter/Space/Escape on a blank
-               --  screen recovers immediately rather than keeping a bad mode.
-               settingsView.Focused := Desktop_Settings.Revert_Mode;
-               settingsView.Monitor_Status := Desktop_Settings.Mode_Ready;
-               debugPrint ("desktop: keep this display mode? (" & Request_Text (modeSwitch.Trial) & ")" & LF);
-            else
-               settingsView.Monitor_Status := Desktop_Settings.Mode_Refused;
-               debugPrint ("desktop: Settings mode refused" & LF);
-            end if;
-         end if;
-         modeSwitch.Kind := No_Switch;
-         if settingsOpen then
-            declare
-               Status : constant Desktop_Settings.Mode_Status := settingsView.Monitor_Status;
-            begin
-               Desktop_Settings.Set_Monitor (settingsView, monitorInfo);
-               settingsView.Monitor_Status := Status;
-               if modeTrial.Current = Desktop_Mode_Trial.Asking then
-                  --  The list shows the mode on trial chosen.
-                  Desktop_Settings.Choose_Mode (settingsView, currentRow (settingsView.Monitor_View));
-               end if;
-            end;
-            damageSettings;
-         end if;
-      end if;
-      if modeTrial.Current /= Desktop_Mode_Trial.Asking then
-         settingsView.Answer := Desktop_Settings.No_Response;
-         return;
-      end if;
-      case settingsView.Answer is
-         when Desktop_Settings.Keep_Response =>
-            settingsView.Answer := Desktop_Settings.No_Response;
-            debugPrint ("desktop: display mode kept " & Request_Text (modeTrial.Trial) & LF);
-            storeModeChoice (modeTrial.Auto, modeTrial.Trial);
-            modeTrial := (Current => Desktop_Mode_Trial.Idle);
-            settingsView.Trial_Open := False;
-            settingsView.Focused := Desktop_Settings.Mode_List;
-            declare
-               Status : constant Desktop_Settings.Mode_Status := settingsView.Monitor_Status;
-            begin
-               Desktop_Settings.Set_Monitor (settingsView, monitorInfo);
-               settingsView.Monitor_Status := Status;
-            end;
-            damageSettings;
-            return;
-         when Desktop_Settings.Revert_Response =>
-            settingsView.Answer := Desktop_Settings.No_Response;
-            revertTrial (Desktop_Settings.Mode_Reverted);
-            return;
-         when Desktop_Settings.No_Response => null;
-      end case;
-      if Desktop_Mode_Trial.Expired (modeTrial, Now) then
-         revertTrial (Desktop_Settings.Mode_Timed_Out);
-      elsif Desktop_Mode_Trial.Seconds_Left (modeTrial, Now) /= trialSecondsShown then
-         trialSecondsShown := Desktop_Mode_Trial.Seconds_Left (modeTrial, Now);
-         settingsView.Trial_Seconds := trialSecondsShown;
-         damageSettings;
-      end if;
-   end pumpModeTrial;
-
    --  Before reopening: switch each output that wants a new mode. A refusal
    --  (or a fitted mode) is fine: the reopen uses whatever the output has.
    procedure applyWantedModes is
@@ -24618,9 +23454,6 @@ procedure main is
                  (if Answer.Value.Status = DP.Success then "" else " (refused)") & LF);
             else
                debugPrint ("desktop: output" & Output'Image & " mode change refused" & LF);
-            end if;
-            if modeSwitch.Kind /= No_Switch and then Output = modeSwitch.Output then
-               modeSwitch.Accepted := Answer.Valid and then Answer.Value.Status = DP.Success;
             end if;
          end if;
       end loop;
@@ -24931,8 +23764,7 @@ begin
    Load_Screen_Power;
    Load_Display_Modeset;
    Desktop_Launch_Refresh.Initialize;
-   Desktop_Snapshots.Initialize
-     (Startup.Snapshots_Observer, Startup.Snapshots_Control, Startup.Secrets);
+   Desktop_Launch_Refresh.Request;
 
    --  Real-time compositor & input-path urgency (SCHED-001): admitting Desktop
    --  in LATENCY_REALTIME keeps input drains, hardware-cursor moves, and CPU
@@ -25013,7 +23845,6 @@ begin
           else Desktop_Procmgr_Worker.Has_Ready
             or else Desktop_Power_Refresh.Has_Ready
             or else Desktop_Network_Refresh.Has_Ready
-            or else Desktop_Snapshots.Has_Ready
             or else Desktop_Trust_Domains.Has_Ready
             or else Desktop_Config_Sync.Has_Ready));
    begin
@@ -25213,16 +24044,6 @@ begin
                end if;
             end;
          end if;
-         if Desktop_Snapshots.Has_Ready then
-            declare
-               Snap_Changed : Boolean := False;
-            begin
-               Desktop_Snapshots.Apply_Ready (settingsView, Snap_Changed);
-               if Snap_Changed and then settingsOpen then
-                  damageSettings;
-               end if;
-            end;
-         end if;
          if Desktop_Trust_Domains.Query_Authority_Ready then
             declare
                Snap : Desktop_Trust_Domains.DCA.Authority_Snapshot;
@@ -25306,13 +24127,6 @@ begin
                   osSealPairOpen := False;
                   osSealPairHover := 0;
                   osSealPairPressing := 0;
-                  settingsView.OS_Seal_Paired := Desktop_Trust_Domains.OS_Verify_Paired;
-                  settingsView.HWKey_Status :=
-                    Desktop_Settings.Line_Of
-                      (Desktop_Trust_Domains.HWKey_Status_Text, Desktop_Trust_Domains.HWKey_Detected);
-                  if settingsOpen then
-                     damageSettings;
-                  end if;
                   scheduleRedrawRect (primaryBounds);
                end if;
             end;
@@ -25327,7 +24141,7 @@ begin
                         Desktop_Display_Scale_Settings.Preference;
             begin
                Desktop_Config_Sync.Take (Synced, Ready);
-               if Ready and then not settingsOpen then
+               if Ready then
                   if Synced.Has_Appearance and then Synced.Appearance /= appearance then
                      if themeRevision < Unsigned_64'Last then
                         appearance := Synced.Appearance;
@@ -25480,12 +24294,7 @@ begin
                            end if;
 
                            if Need_Apply then
-                              settingsView.Pending_Layout := Candidate;
-                              settingsView.Pending_Primary := New_Primary;
-                              settingsView.Pending_Auto := Want_Auto;
-                              settingsView.Pending_Mirror := mirrorActive;
-                              settingsView.Applied_Mirror := mirrorActive;
-                              Apply_Arrangement (Sync_Damage);
+                              Apply_Arrangement (Candidate, New_Primary, Want_Auto, Sync_Damage);
                               if not isEmpty (Sync_Damage) then
                                  scheduleRedrawRect (Sync_Damage);
                               end if;
@@ -25535,13 +24344,6 @@ begin
             end;
          end if;
          if Desktop_Trust_Domains.Take_Update then
-            if settingsOpen then
-               settingsView.OS_Seal_Paired := Desktop_Trust_Domains.OS_Verify_Paired;
-               settingsView.HWKey_Status :=
-                 Desktop_Settings.Line_Of
-                   (Desktop_Trust_Domains.HWKey_Status_Text, Desktop_Trust_Domains.HWKey_Detected);
-               damageSettings;
-            end if;
             if Desktop_Trust_Domains.Is_Locked
               or else osSealPairOpen
               or else Desktop_Agent_Consent.Prompt_Visible
@@ -25706,17 +24508,6 @@ begin
          refreshStatus;
          pumpScreenPower (nowMs);
          phaseMark (Phase_Status);
-         pumpModeTrial;
-         if settingsOpen and then settingsView.Snap_Try_Active then
-            declare
-               Snap_Ticked : Boolean := False;
-            begin
-               Desktop_Snapshots.Tick_Try_Countdown (settingsView, nowMs, Snap_Ticked);
-               if Snap_Ticked then
-                  damageSettings;
-               end if;
-            end;
-         end if;
          if framePending then refreshPublicationConfigurations; end if;
          if not outputDrainRequested and then directOutput and then RP.Preparation_Required
            (presentations (primaryOutput).Repaint,
@@ -25874,7 +24665,6 @@ begin
               not Desktop_Capture.Marked and then
               TTP.Next_Deadline (tipState) = TTP.NEVER and then
               MR.Next_Deadline (superReveal, nowMs) = MR.NEVER and then
-              modeTrial.Current = Desktop_Mode_Trial.Idle and then
               not KR.Armed (keyRepeat) and then
               saverFrameDueMs = 0 and then
               SPW.Next_Deadline_Ms (screenPower, screenPowerPolicy, SPW.Monotonic_Millis (nowMs)) = SPW.No_Deadline and then
@@ -25971,15 +24761,6 @@ begin
                   if cardDueMs /= 0 and then
                     (nextDueMs = 0 or else cardDueMs < nextDueMs)
                   then nextDueMs := cardDueMs; end if;
-                  --  "Keep this display mode?": its countdown and deadline.
-                  if modeTrial.Current = Desktop_Mode_Trial.Asking then
-                     declare
-                        trialDue : constant Unsigned_64 := Unsigned_64
-                          (Desktop_Mode_Trial.Next_Due (modeTrial, Desktop_Mode_Trial.Time_Of (now)));
-                     begin
-                        if nextDueMs = 0 or else trialDue < nextDueMs then nextDueMs := trialDue; end if;
-                     end;
-                  end if;
                   --  The next auto-repeat (Key_Repeat; same clock as GETTIME).
                   if KR.Armed (keyRepeat) and then
                     (nextDueMs = 0 or else KR.Next_Due (keyRepeat) < nextDueMs)
@@ -26083,7 +24864,6 @@ begin
    Desktop_Launch_Refresh.Stop;
    Desktop_Power_Refresh.Stop;
    Desktop_Network_Refresh.Stop;
-   Desktop_Snapshots.Stop;
    Desktop_Config_Sync.Stop;
    Desktop_Procmgr_Worker.Stop;
    Desktop_Async_Worker.Stop;

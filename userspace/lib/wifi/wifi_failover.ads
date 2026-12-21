@@ -28,13 +28,15 @@ package Wifi_Failover with Pure, SPARK_Mode is
    package M  renames Wifi_MLME;
 
    use type NL.Hardware_Address;
+   use type C.SSID;
    use type WS.Signal_dBm;
    use type M.Failure;
 
-   Max_Penalties   : constant := 16;
-   Max_Attempts    : constant := 6;
-   Cooldown_Ms     : constant M.Milliseconds := 20_000;
-   Base_Backoff_Ms : constant M.Milliseconds := 1_000;
+   Max_Penalties            : constant := 16;
+   Max_Attempts             : constant := 6;
+   Cooldown_Ms              : constant M.Milliseconds := 20_000;
+   Base_Backoff_Ms          : constant M.Milliseconds := 1_000;
+   Max_Reconnect_Backoff_Ms : constant M.Milliseconds := 30_000;
 
    subtype Penalty_Count is Natural range 0 .. Max_Penalties;
    subtype Penalty_Index is Positive range 1 .. Max_Penalties;
@@ -50,6 +52,8 @@ package Wifi_Failover with Pure, SPARK_Mode is
 
    type Policy is record
       Active        : Boolean := False;
+      Desired       : Boolean := False;
+      Was_Connected : Boolean := False;
       Target        : C.SSID;
       Attempts      : Attempt_Count := 0;
       Backoffs      : Attempt_Count := 0;
@@ -75,15 +79,50 @@ package Wifi_Failover with Pure, SPARK_Mode is
      return Boolean;
 
    procedure Begin_Join (P : in out Policy; SSID : C.SSID)
-   with Post => P.Active and then P.Attempts = 1 and then P.Backoffs = 0 and then P.Backoff_Until = 0;
+   with Post => P.Active and then P.Desired and then not P.Was_Connected
+                and then P.Attempts = 1 and then P.Backoffs = 0 and then P.Backoff_Until = 0;
 
    procedure Note_Connected (P : in out Policy)
-   with Post => not P.Active and then P.Attempts = 0 and then P.Backoff_Until = 0;
+   with Post => not P.Active and then P.Desired and then P.Was_Connected
+                and then P.Attempts = 0 and then P.Backoff_Until = 0;
 
    procedure Cancel (P : in out Policy)
-   with Post => not P.Active and then P.Attempts = 0 and then P.Backoff_Until = 0;
+   with Post => not P.Active and then not P.Desired and then not P.Was_Connected
+                and then P.Attempts = 0 and then P.Backoff_Until = 0;
 
-   procedure Penalize (P : in out Policy; BSSID : NL.Hardware_Address; Now : M.Milliseconds);
+   --  A previously-connected station dropped unexpectedly (e.g. AP
+   --  disassociation / deauthentication): keep honoring the user's wish to
+   --  stay connected unless Reason = Left or Desired is cleared.
+   procedure Note_Disconnected
+     (P                   : in out Policy;
+      Failed_BSSID        : NL.Hardware_Address;
+      Reason              : M.Failure;
+      Has_Fresh_Candidate : Boolean;
+      Now                 : M.Milliseconds;
+      Action              : out Next_Action)
+   with Post =>
+     (if not P'Old.Desired or else Reason = M.Left
+      then Action = Give_Up and then not P.Active and then not P.Desired
+      elsif Action = Retry_Now then P.Active and then P.Backoff_Until = 0 and then P.Desired
+      elsif Action = Wait_Backoff then P.Active and then P.Backoff_Until > 0 and then P.Desired);
+
+   --  Schedule a bounded exponential reconnect backoff when a desired
+   --  previously-connected SSID is temporarily absent from the scan table.
+   procedure Schedule_Reconnect_Backoff
+     (P   : in out Policy;
+      Now : M.Milliseconds)
+   with Pre  => P.Desired and then P.Was_Connected,
+        Post => P.Active and then P.Desired and then P.Was_Connected
+                and then P.Backoff_Until > 0;
+
+   procedure Penalize (P : in out Policy; BSSID : NL.Hardware_Address; Now : M.Milliseconds)
+   with Post => P.Active = P'Old.Active
+                and then P.Desired = P'Old.Desired
+                and then P.Was_Connected = P'Old.Was_Connected
+                and then P.Target = P'Old.Target
+                and then P.Attempts = P'Old.Attempts
+                and then P.Backoffs = P'Old.Backoffs
+                and then P.Backoff_Until = P'Old.Backoff_Until;
 
    --  Pick the strongest matching BSSID in Scan for SSID, preferring one not
    --  currently penalized. If all matching BSSIDs are penalized, falls back to

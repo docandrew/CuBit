@@ -9,11 +9,18 @@
 --  CuBit.UI.Status_Lines, and CuBit.UI.Keycaps.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with Interfaces;
 with CuBit.Display_Layouts;
 with CuBit.Keys;
 with CuBit.UI;
+with CuBit.UI.Boxes;
+with CuBit.UI.Color_Wheel;
+with CuBit.UI.Context_Help;
 with CuBit.UI.Controls;
+with CuBit.UI.Icons;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
+with CuBit.UI.Tooltips;
 with Settings_Model;
 
 package Settings_View is
@@ -26,7 +33,6 @@ package Settings_View is
       Action_Snapshot_Record,
       Action_Snapshot_Star,
       Action_Snapshot_GC,
-      Action_Init_Builder_Key,
       Action_Refresh_Interfaces,
       Action_Rescan_Interfaces,
       Action_Set_Default_Provider,
@@ -46,21 +52,99 @@ package Settings_View is
       Divisor              : Positive := 1;
    end record;
 
-   type View_State is record
+   type Action_Icon_Kind is
+     (Icon_Refresh,
+      Icon_Backup,
+      Icon_Reconnect,
+      Icon_Preview_Saver,
+      Icon_Blank_Screen,
+      Icon_GeoIP,
+      Icon_Online,
+      Icon_Offline,
+      Icon_Metrics);
+
+   type Page_Icon_Array is array (Settings_Model.Page_Kind) of aliased CuBit.UI.Icons.Icon_Object (32);
+   type Action_Icon_Array is array (Action_Icon_Kind) of aliased CuBit.UI.Icons.Icon_Object (24);
+   type Page_Scroll_Array is array (Settings_Model.Page_Kind) of Natural;
+
+   type View_State is limited record
       Model            : Settings_Model.Model_State;
+      Layout_Tree      : CuBit.UI.Boxes.Tree (Capacity => 256, Text_Capacity => 8_192);
+      Page_Scroll      : Page_Scroll_Array := [others => 0];
       Text_Focus       : Text_Focus_Kind := Focus_None;
-      Show_KVM_Help    : Boolean := False;
       Dragging_Display : Boolean := False;
       Drag_Original    : CuBit.Display_Layouts.Layout;
       Drag_Transform   : Stage_Transform;
       Drag_Start_X     : Integer := 0;
       Drag_Start_Y     : Integer := 0;
+      --  Color wheel state for Solid Color & 2-Color Gradient backdrops
+      Editing_Stop     : Positive range 1 .. 2 := 1;
+      Wheel_Part       : CuBit.UI.Color_Wheel.Picker_Part := CuBit.UI.Color_Wheel.Part_None;
+      Wheel_H          : CuBit.UI.Color_Wheel.Hue_Degree := 206;
+      Wheel_S          : CuBit.UI.Color_Wheel.Byte_Level := 162;
+      Wheel_V          : CuBit.UI.Color_Wheel.Byte_Level := 88;
+      Wheel_Synced_RGB : CuBit.UI.Color := 16#204058#;
+      --  Cached full-color CuBit Isometric CVIF artwork (decoded once in Initialize)
+      Icons_Loaded     : Boolean := False;
+      Settings_Icon    : aliased CuBit.UI.Icons.Icon_Object (24);
+      Page_Icons       : Page_Icon_Array;
+      Action_Icons     : Action_Icon_Array;
+      Empty_Snap_Icon  : aliased CuBit.UI.Icons.Icon_Object (32);
+      Empty_If_Icon    : aliased CuBit.UI.Icons.Icon_Object (32);
+      --  Shared contextual help artwork, tooltips, and modal dialog
+      Help_Art         : aliased CuBit.UI.Context_Help.Cache;
+      Tips             : aliased CuBit.UI.Tooltips.Tip_Table;
+      Tip              : CuBit.UI.Tooltips.Tooltip;
+      Help_Dialog      : aliased CuBit.UI.Message_Dialogs.Dialog;
+      Activate_Help_ID : CuBit.UI.Controls.Control_ID := CuBit.UI.Controls.NO_CONTROL;
+      Last_Pointer_X   : Natural := 0;
+      Last_Pointer_Y   : Natural := 0;
    end record;
 
    procedure Initialize (V : in out View_State);
 
-   procedure Render
+   function Is_Help_Control (ID : CuBit.UI.Controls.Control_ID) return Boolean;
+
+   function Dialog_Open (V : View_State) return Boolean;
+
+   function Next_Tooltip_Deadline (V : View_State) return Interfaces.Unsigned_64;
+
+   procedure Tick_Tooltips
      (V      : in out View_State;
+      Now_Ms : Interfaces.Unsigned_64;
+      Damage : out CuBit.UI.Rect);
+
+   procedure Handle_Pointer_Move
+     (V      : in out View_State;
+      Map    : CuBit.UI.Controls.Control_Map;
+      X, Y   : Natural;
+      Now_Ms : Interfaces.Unsigned_64;
+      Damage : out CuBit.UI.Rect);
+
+   procedure Handle_Pointer_Button
+     (V       : in out View_State;
+      Pressed : Boolean;
+      X, Y    : Natural;
+      Handled : out Boolean;
+      Damage  : out CuBit.UI.Rect);
+
+   procedure Handle_Focus_Change
+     (V      : in out View_State;
+      Map    : CuBit.UI.Controls.Control_Map;
+      ID     : CuBit.UI.Controls.Control_ID;
+      Now_Ms : Interfaces.Unsigned_64;
+      Damage : out CuBit.UI.Rect);
+
+   procedure Dismiss_Tooltips
+     (V      : in out View_State;
+      Damage : out CuBit.UI.Rect);
+
+   procedure Request_Help_Activate
+     (V  : in out View_State;
+      ID : CuBit.UI.Controls.Control_ID);
+
+   procedure Render
+     (V      : aliased in out View_State;
       C      : CuBit.UI.Canvas;
       UI_St  : in out CuBit.UI.State.UI_State;
       Map    : in out CuBit.UI.Controls.Control_Map;

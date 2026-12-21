@@ -10,7 +10,7 @@ with CuBit.Startup_Tables;
 with Desktop_Endpoints;
 with Desktop_Status_Machines;
 
-package body Desktop_Power_Refresh is
+package body Desktop_Power_Refresh with SPARK_Mode => On is
    use Interfaces;
    use CuBit.Messages;
    package AW   renames Desktop_Async_Worker;
@@ -31,9 +31,16 @@ package body Desktop_Power_Refresh is
    Retry_At      : Unsigned_64 := 0;
    Next_Id       : Unsigned_64 := 1;
 
-   function Granted return Boolean is (CuBit.Handles.Valid (Desktop_Endpoints.Power_Sources));
+   function Granted return Boolean
+   with SPARK_Mode => Off
+   is
+   begin
+      return CuBit.Handles.Valid (Desktop_Endpoints.Power_Sources);
+   end Granted;
 
-   function Next_Due return Unsigned_64 is
+   function Next_Due return Unsigned_64
+   with SPARK_Mode => Off
+   is
       Result : Unsigned_64;
    begin
       AW.Lock;
@@ -42,7 +49,9 @@ package body Desktop_Power_Refresh is
       return Result;
    end Next_Due;
 
-   function Has_Ready return Boolean is
+   function Has_Ready return Boolean
+   with SPARK_Mode => Off
+   is
       Result : Boolean;
    begin
       AW.Lock;
@@ -51,13 +60,21 @@ package body Desktop_Power_Refresh is
       return Result;
    end Has_Ready;
 
-   function Decode_Locked (Reply : Message) return Boolean is
+   procedure Decode_Locked (Reply : Message; Decoded : out Boolean)
+   with Pre  => AW.Lock_Held,
+        Post => AW.Lock_Held,
+        Always_Terminates;
+
+   procedure Decode_Locked (Reply : Message; Decoded : out Boolean)
+   with SPARK_Mode => Off
+   is
    begin
+      Decoded := False;
       if Reply.tag.label /= PS.Summary_Label or else Reply.tag.length /= PS.Reply_Words
         or else Reply.words (PS.Generation_Word) = 0
         or else not PS.Valid_Summary (Reply.words (PS.Payload_Word), Reply.words (PS.Payload_Word + 1))
       then
-         return False;
+         return;
       end if;
       if Reply.words (PS.Generation_Word) >= Seen then
          declare
@@ -72,15 +89,126 @@ package body Desktop_Power_Refresh is
             Seen := Reply.words (PS.Generation_Word);
          end;
       end if;
-      return True;
+      Decoded := True;
    end Decode_Locked;
+
+   procedure Call_Power_Watch_IPC
+     (Local_Req   : Unsigned_64;
+      Local_Seen  : Unsigned_64;
+      Local_Notif : N.Waitable;
+      Waker_OK    : out Boolean;
+      Answered    : out Boolean;
+      Msg_Out     : out Message;
+      Now_Ms      : out Unsigned_64)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held,
+        Always_Terminates;
+
+   procedure Call_Power_Watch_IPC
+     (Local_Req   : Unsigned_64;
+      Local_Seen  : Unsigned_64;
+      Local_Notif : N.Waitable;
+      Waker_OK    : out Boolean;
+      Answered    : out Boolean;
+      Msg_Out     : out Message;
+      Now_Ms      : out Unsigned_64)
+   with SPARK_Mode => Off
+   is
+      Waker        : N.Waker := N.No_Waker;
+      Res          : HIPC.Call_Result;
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore_Close);
+   begin
+      Waker_OK := False;
+      Answered := False;
+      Msg_Out := NULL_MESSAGE;
+      begin
+         if N.Valid (Local_Notif)
+           and then N.Mint_Waker (Local_Notif, 1, Grant => False, Result => Waker) = N.ABI.Ok
+         then
+            Waker_OK := True;
+         end if;
+         if Waker_OK then
+            Msg_Out.tag := (label => PS.Summary_Label, length => PS.Summary_Request_Words,
+                            protocol => 0, ipc => <>, reserved => 0);
+            Msg_Out.words (PS.Request_Word) := Local_Req;
+            Msg_Out.words (PS.Seen_Word) := Local_Seen;
+            Msg_Out.words (PS.Mode_Word) := PS.Summary_Mode'Enum_Rep (PS.Watch);
+            Res := HIPC.Call_With
+              (Desktop_Endpoints.Power_Sources, Msg_Out, Deadline_After (1_000),
+               [1 => HIPC.Moved (Waker)], 0);
+            if not Res.Sent_Taken then
+               Ignore_Close := N.Close (Waker);
+            end if;
+            Answered := Res.Answered;
+         end if;
+      exception
+         when E : others =>
+            Answered := False;
+            begin
+               CuBit.Messages.debugPrint
+                 ("desktop: power watch ipc exception: " &
+                  Ada.Exceptions.Exception_Information (E) & ASCII.LF);
+            exception
+               when others =>
+                  null;
+            end;
+      end;
+      Now_Ms := CuBit.Monotonic.Milliseconds;
+   end Call_Power_Watch_IPC;
+
+   procedure Call_Power_Read_IPC
+     (Local_Req  : Unsigned_64;
+      Local_Seen : Unsigned_64;
+      Answered   : out Boolean;
+      Msg_Out    : out Message)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held,
+        Always_Terminates;
+
+   procedure Call_Power_Read_IPC
+     (Local_Req  : Unsigned_64;
+      Local_Seen : Unsigned_64;
+      Answered   : out Boolean;
+      Msg_Out    : out Message)
+   with SPARK_Mode => Off
+   is
+      Tag : MessageTag;
+   begin
+      Answered := False;
+      Msg_Out := NULL_MESSAGE;
+      begin
+         Msg_Out.tag := (label => PS.Summary_Label, length => PS.Summary_Request_Words,
+                         protocol => 0, ipc => <>, reserved => 0);
+         Msg_Out.words (PS.Request_Word) := Local_Req;
+         Msg_Out.words (PS.Seen_Word) := Local_Seen;
+         Msg_Out.words (PS.Mode_Word) := PS.Summary_Mode'Enum_Rep (PS.Read_Now);
+         Tag := capCall (Desktop_Endpoints.Power_Sources, Msg_Out, Deadline_After (1_000));
+         Answered := Tag /= NULL_TAG;
+      exception
+         when E : others =>
+            Answered := False;
+            begin
+               CuBit.Messages.debugPrint
+                 ("desktop: power read ipc exception: " &
+                  Ada.Exceptions.Exception_Information (E) & ASCII.LF);
+            exception
+               when others =>
+                  null;
+            end;
+      end;
+   end Call_Power_Read_IPC;
+
+   procedure Step_Power_Refresh (More_Work : out Boolean; Notify_Main : out Boolean)
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held;
 
    procedure Step_Power_Refresh (More_Work : out Boolean; Notify_Main : out Boolean) is
       Do_Watch    : Boolean := False;
       Do_Read     : Boolean := False;
       Local_Req   : Unsigned_64 := 0;
-      Local_Seen  : Unsigned_64 := 0;
-      Local_Notif : N.Waitable := N.No_Waitable;
+      Local_Seen  : Unsigned_64;
+      Local_Notif : N.Waitable;
    begin
       More_Work := False;
       Notify_Main := False;
@@ -102,103 +230,67 @@ package body Desktop_Power_Refresh is
       end if;
       AW.Unlock;
 
-      begin
-         if Do_Watch and then Local_Req /= 0 and then Granted then
-            declare
-               Msg          : Message := NULL_MESSAGE;
-               Waker        : N.Waker := N.No_Waker;
-               Res          : HIPC.Call_Result;
-               Ignore_Close : Boolean;
-               pragma Unreferenced (Ignore_Close);
-               Waker_OK     : Boolean := False;
-               Now_Ms       : Unsigned_64;
-            begin
-               if N.Valid (Local_Notif)
-                 and then N.Mint_Waker (Local_Notif, 1, Grant => False, Result => Waker) = N.ABI.Ok
-               then
-                  Waker_OK := True;
+      if Do_Watch and then Local_Req /= 0 and then Granted then
+         declare
+            Waker_OK : Boolean;
+            Answered : Boolean;
+            Decoded  : Boolean;
+            Msg      : Message;
+            Now_Ms   : Unsigned_64;
+         begin
+            Call_Power_Watch_IPC (Local_Req, Local_Seen, Local_Notif, Waker_OK, Answered, Msg, Now_Ms);
+            AW.Lock;
+            if not Waker_OK then
+               Retry_At := Now_Ms + Desktop_Status_Machines.Retry_Ms;
+            elsif not Answered then
+               if Have_Value then
+                  Have_Value := False;
+                  Fresh_Value := True;
+                  Notify_Main := True;
                end if;
-
-               if Waker_OK then
-                  Msg.tag := (label => PS.Summary_Label, length => PS.Summary_Request_Words,
-                              protocol => 0, ipc => <>, reserved => 0);
-                  Msg.words (PS.Request_Word) := Local_Req;
-                  Msg.words (PS.Seen_Word) := Local_Seen;
-                  Msg.words (PS.Mode_Word) := PS.Summary_Mode'Enum_Rep (PS.Watch);
-                  Res := HIPC.Call_With
-                    (Desktop_Endpoints.Power_Sources, Msg, Deadline_After (1_000),
-                     [1 => HIPC.Moved (Waker)], 0);
-                  if not Res.Sent_Taken then
-                     Ignore_Close := N.Close (Waker);
-                  end if;
-               end if;
-
-               Now_Ms := CuBit.Monotonic.Milliseconds;
-               AW.Lock;
-               if not Waker_OK then
-                  Retry_At := Now_Ms + Desktop_Status_Machines.Retry_Ms;
-               elsif not Res.Answered then
-                  if Have_Value then
-                     Have_Value := False;
-                     Fresh_Value := True;
-                     Notify_Main := True;
-                  end if;
-                  Retry_At := Now_Ms + Desktop_Status_Machines.Retry_Ms;
-               elsif not Decode_Locked (Msg) then
+               Retry_At := Now_Ms + Desktop_Status_Machines.Retry_Ms;
+            else
+               Decode_Locked (Msg, Decoded);
+               if not Decoded then
                   Retry_At := Now_Ms + Desktop_Status_Machines.Retry_Ms;
                else
                   Retry_At := 0;
                   Notify_Main := Fresh_Value;
                end if;
+            end if;
+            AW.Set_Ready_Locked (AW.Job_Power_Refresh, Fresh_Value);
+            AW.Unlock;
+         end;
+      elsif Do_Read and then Local_Req /= 0 and then Granted then
+         declare
+            Answered : Boolean;
+            Msg      : Message;
+            Decoded  : Boolean;
+         begin
+            Call_Power_Read_IPC (Local_Req, Local_Seen, Answered, Msg);
+            if Answered then
+               AW.Lock;
+               Decode_Locked (Msg, Decoded);
+               Notify_Main := Decoded and then Fresh_Value;
                AW.Set_Ready_Locked (AW.Job_Power_Refresh, Fresh_Value);
                AW.Unlock;
-            end;
-         elsif Do_Read and then Local_Req /= 0 and then Granted then
-            declare
-               Msg     : Message := NULL_MESSAGE;
-               Tag     : MessageTag;
-               Decoded : Boolean := False;
-            begin
-               Msg.tag := (label => PS.Summary_Label, length => PS.Summary_Request_Words,
-                           protocol => 0, ipc => <>, reserved => 0);
-               Msg.words (PS.Request_Word) := Local_Req;
-               Msg.words (PS.Seen_Word) := Local_Seen;
-               Msg.words (PS.Mode_Word) := PS.Summary_Mode'Enum_Rep (PS.Read_Now);
-               Tag := capCall (Desktop_Endpoints.Power_Sources, Msg, Deadline_After (1_000));
-               if Tag /= NULL_TAG then
-                  AW.Lock;
-                  Decoded := Decode_Locked (Msg);
-                  Notify_Main := Decoded and then Fresh_Value;
-                  AW.Set_Ready_Locked (AW.Job_Power_Refresh, Fresh_Value);
-                  AW.Unlock;
-               end if;
-            end;
-         end if;
-      exception
-         when E : others =>
-            begin
-               CuBit.Messages.debugPrint
-                 ("desktop: power refresh step exception: " &
-                  Ada.Exceptions.Exception_Information (E) & ASCII.LF);
-            exception
-               when others =>
-                  null;
-            end;
-      end;
+            end if;
+         end;
+      end if;
    end Step_Power_Refresh;
 
-   procedure Ensure_Registered is
+   procedure Init_Power_Worker_Locked
+   with Pre  => AW.Lock_Held,
+        Post => AW.Lock_Held,
+        Always_Terminates;
+
+   procedure Init_Power_Worker_Locked
+   with SPARK_Mode => Off
+   is
       Self_Proc : CuBit.Handles.Process;
       Ignored   : Boolean;
       pragma Unreferenced (Ignored);
    begin
-      AW.Start;
-      AW.Lock;
-      if Registered then
-         AW.Unlock;
-         return;
-      end if;
-      Registered := True;
       Self_Proc := CuBit.Handles.Startup.Process_Named (CuBit.Startup_Tables.Self_Process_Text);
       if CuBit.Handles.Valid (Self_Proc) and then not N.Valid (Watch_Notif) then
          if N.Create (Self_Proc, Watch_Notif) = N.ABI.Ok then
@@ -209,6 +301,32 @@ package body Desktop_Power_Refresh is
          end if;
       end if;
       AW.Register_Handler_Locked (AW.Job_Power_Refresh, Step_Power_Refresh'Access);
+   end Init_Power_Worker_Locked;
+
+   function Watch_Notif_Fired_Locked return Boolean
+   with Pre => AW.Lock_Held;
+
+   function Watch_Notif_Fired_Locked return Boolean
+   with SPARK_Mode => Off
+   is
+   begin
+      return N.Valid (Watch_Notif) and then N.Wait (Watch_Notif, N.Now) /= 0;
+   end Watch_Notif_Fired_Locked;
+
+   procedure Ensure_Registered
+   with Pre  => not AW.Lock_Held,
+        Post => not AW.Lock_Held;
+
+   procedure Ensure_Registered is
+   begin
+      AW.Start;
+      AW.Lock;
+      if Registered then
+         AW.Unlock;
+         return;
+      end if;
+      Registered := True;
+      Init_Power_Worker_Locked;
       AW.Unlock;
    end Ensure_Registered;
 
@@ -228,7 +346,7 @@ package body Desktop_Power_Refresh is
          Retry_At := 0;
          Want_Watch := True;
          AW.Set_Pending_Locked (AW.Job_Power_Refresh, True);
-      elsif N.Valid (Watch_Notif) and then N.Wait (Watch_Notif, N.Now) /= 0 then
+      elsif Watch_Notif_Fired_Locked then
          Want_Watch := True;
          AW.Set_Pending_Locked (AW.Job_Power_Refresh, True);
       end if;

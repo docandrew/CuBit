@@ -153,7 +153,17 @@ package body Devmgr_Launches is
       Later       : Boolean := False;
       --  A decision was kept: it gets the introducer endpoint.
       Late_Kept   : Boolean := False;
+      --  Granted DRIVER_WIFI at launch: gets the introducer so it may call
+      --  Refresh_Wifi_Request after a live wifi.svc hot-swap.
+      Wifi_Granted : Boolean := False;
    end record;
+
+   type Wifi_Client_Entry is record
+      Used   : Boolean := False;
+      Holder : Unsigned_64 := 0;
+      Rights : H.Rights := H.Read_Write;
+   end record;
+   Wifi_Clients : array (1 .. Capacity) of Wifi_Client_Entry;
 
    Launches : array (Child range 1 .. Child'Last) of Launch;
 
@@ -475,6 +485,67 @@ package body Devmgr_Launches is
       end;
    end Await;
 
+   procedure Remember_Wifi_Client (Process : Process_ID; Rights : H.Rights) is
+      Word : constant Unsigned_64 := CuBit.Process_IDs.To_Word (Process);
+   begin
+      if Word = 0 then
+         return;
+      end if;
+      for E of Wifi_Clients loop
+         if E.Used and then E.Holder = Word then
+            E.Rights := Rights;
+            return;
+         end if;
+      end loop;
+      for E of Wifi_Clients loop
+         if not E.Used then
+            E := (Used => True, Holder => Word, Rights => Rights);
+            return;
+         end if;
+      end loop;
+   end Remember_Wifi_Client;
+
+   procedure Refresh_Wifi (From : Process_ID; Request : CuBit.Messages.Message) is
+      Word    : constant Unsigned_64 := CuBit.Process_IDs.To_Word (From);
+      Allowed : Boolean := False;
+      Rights  : H.Rights := H.Read_Write;
+      Service : H.Endpoint;
+      Ignore  : Unsigned_64;
+      use type CuBit.Process_IDs.Process_ID, IPC.Reply_Outcome;
+      pragma Unreferenced (Ignore);
+   begin
+      if Request.tag.length /= LI.Refresh_Wifi_Words or else Word = 0 then
+         Ignore := CuBit.Messages.reply (From, Answer (LI.Not_Declared));
+         return;
+      end if;
+      for E of Wifi_Clients loop
+         if E.Used and then E.Holder = Word then
+            Allowed := True;
+            Rights := E.Rights;
+            exit;
+         end if;
+      end loop;
+      if not Allowed then
+         Ignore := CuBit.Messages.reply (From, Answer (LI.Not_Declared));
+         return;
+      end if;
+      Service := Service_Of (Unsigned_32 (CuBit.Messages.DRIVER_WIFI));
+      if CuBit.Messages.Registered_Driver (CuBit.Messages.DRIVER_WIFI) = CuBit.Process_IDs.No_Process
+        or else not H.Valid (Service)
+      then
+         Ignore := CuBit.Messages.reply (From, Answer (LI.Withdrawn));
+         return;
+      end if;
+      declare
+         Sent : constant IPC.Reply_Result :=
+           IPC.Reply_With (From, Answer (LI.Introduced), [IPC.Copied (H.Copy (Service, Rights))]);
+      begin
+         if Sent.Outcome = IPC.Refused then
+            Ignore := CuBit.Messages.reply (From, Answer (LI.Withdrawn));
+         end if;
+      end;
+   end Refresh_Wifi;
+
    procedure Forget_Introductions (Process : Process_ID) is
       Word : constant Unsigned_64 := CuBit.Process_IDs.To_Word (Process);
       Ignore : IPC.Close_Result;
@@ -482,6 +553,11 @@ package body Devmgr_Launches is
       if Word = LIL.No_Holder then
          return;
       end if;
+      for E of Wifi_Clients loop
+         if E.Used and then E.Holder = Word then
+            E := (others => <>);
+         end if;
+      end loop;
       for S in LIL.Slot loop
          if LIL.Used (Late (S)) and then Late (S).Holder = Word and then H.Valid (Late_Replies (S)) then
             Ignore := IPC.Close (Late_Replies (S));
@@ -621,6 +697,7 @@ package body Devmgr_Launches is
       Origin : constant Driver_Manifests.Source := Driver_Manifests.Source_Of (L.Manifest, Index);
       use type Driver_Manifests.Source_Kind;
       use type ST.Need;
+      use type SB.Mint_Outcome;
    begin
       Handle := 0;
       Outcome := SB.Not_Available;
@@ -657,6 +734,12 @@ package body Devmgr_Launches is
                   Install_Copy (Into.Item,
                     H.Copy (Service_Of (Request.Service), Rights_Of (Request.Rights)),
                     Handle, Outcome);
+                  if Outcome = SB.Granted
+                    and then Request.Service = Unsigned_32 (CuBit.Messages.DRIVER_WIFI)
+                  then
+                     L.Wifi_Granted := True;
+                     Remember_Wifi_Client (PID (Into.Item), Rights_Of (Request.Rights));
+                  end if;
                elsif L.Later and then Request.Service = L.Later_Role
                  and then Item.Requirement = ST.Optional
                then
@@ -753,8 +836,10 @@ package body Devmgr_Launches is
             return False;
          end if;
          --  The introducer (CuBit.Late_Introduction): devmgr's endpoint,
-         --  badged, after the declared entries, when a decision was kept.
-         if L.Late_Kept then
+         --  badged, after the declared entries, when a decision was kept or
+         --  when a child was granted DRIVER_WIFI (so it may refresh after
+         --  a live wifi.svc hot-swap).
+         if L.Late_Kept or else L.Wifi_Granted then
             declare
                Label : constant ST.Name := ST.To_Name (LI.Binding);
                Handle : Unsigned_64;
@@ -856,6 +941,28 @@ package body Devmgr_Launches is
       Forget_Introductions (PID (Item));
       Ignore := HC.Kill (L.Spawned.Child, L.Spawned.Control);
    end Abandon;
+
+   procedure Release (Item : Child) is
+      L : Launch renames Launches (Item);
+      Ignore_Ep : IPC.Close_Result;
+      pragma Unreferenced (Ignore_Ep);
+   begin
+      if not L.Used then
+         return;
+      end if;
+      HC.Close_Bootstrap (L.Bootstrap_Words, L.Bootstrap_Count);
+      L.Bootstrap_Count := 0;
+      HC.Close_Envelope_Memory (L.Envelope_Mem);
+      L.Envelope_Bytes := 0;
+      Forget_Introductions (PID (Item));
+      if H.Valid (L.Spawned.Mailbox) then
+         Ignore_Ep := IPC.Close (L.Spawned.Mailbox);
+      end if;
+      if H.Valid (L.Spawned.Control) then
+         Ignore_Ep := IPC.Close (L.Spawned.Control);
+      end if;
+      L := (others => <>);
+   end Release;
 
    function Start (Item : Child) return Boolean is
    begin

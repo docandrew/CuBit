@@ -13,13 +13,21 @@
   edits. Native builds/ISO generation/headless tests use the shared build lock.
 - Always build CuBit UI — across both client apps and compositor modals/chrome —
   with the CuBit widget toolkit for a consistent look and feel (`CuBit.UI`,
-  `CuBit.UI.Widgets`, `CuBit.UI.Message_Dialogs`, `CuBit.UI.Control_Renderer`,
+  `CuBit.UI.Boxes`, `CuBit.UI.Boxes.Render`, `CuBit.UI.Widgets`,
+  `CuBit.UI.Message_Dialogs`, `CuBit.UI.Control_Renderer`,
   `CuBit.UI.Keycaps` / `CuBit.UI.Keycap_Renderer`), never hand-rolled flat
-  boxes or ad-hoc buttons. CuBit UX is NOT a "flat" style: use themed 3D
-  beveled widgets (raised/sunken bevels, gradients, focus rings, hover/pressed
-  states) and raised shortcut keycaps rather than flat colored boxes or
-  plain-text shortcut hints. Modals must dynamically resize to fit their
-  widgets and support keyboard navigation (arrow keys / Tab / Enter).
+  boxes, ad-hoc buttons, or manual pixel coordinate math for ordinary controls.
+  CuBit UX is NOT a "flat" style: use themed 3D beveled widgets (raised/sunken
+  bevels, gradients, focus rings, hover/pressed states) and raised shortcut
+  keycaps rather than flat colored boxes or plain-text shortcut hints. Follow
+  the [CuBit Human Interface Guidelines](userspace/lib/ui/HIG.md): lay out forms
+  with `Begin_Scroll`, `Begin_Section`, `Begin_Form` / `Begin_Form_Row`,
+  `Begin_Flow_Row`, and `Begin_Action_Bar`; instant-apply ordinary preferences
+  (reserve `Revert`/`Apply` footers for risky display or destructive changes);
+  and verify views with `CuBit.UI.Test_Audit.Layout_Healthy` across default and
+  minimum window sizes in both Light and Dark themes. Modals must dynamically
+  resize to fit their widgets and support keyboard navigation (arrow keys /
+  Tab / Enter).
 - Use unique, strong Ada types wherever possible (distinct derived scalar/modular
   types, tight range subtypes, enumerations, and discriminated records for
   physical units, identifiers, handles, and protocol values — e.g., `Kilohertz`,

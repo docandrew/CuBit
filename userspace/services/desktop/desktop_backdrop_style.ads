@@ -55,8 +55,13 @@ package Desktop_Backdrop_Style with SPARK_Mode, Pure is
       --  The image's size, from its QOI header (Desktop_Wallpaper_Store).
       Width, Height : S.Extent := 1;
       Position : A.Placement := A.Fill;
-      --  Without an image: which solid colour.
-      Color : A.Solid_Color := A.Slate;
+      --  Without an image: preset or custom solid colour / 2-color gradient.
+      Color          : A.Solid_Color := A.Slate;
+      Custom_Color   : Boolean := False;
+      Primary_ARGB   : Interfaces.Unsigned_32 := 16#FF20_4058#;
+      Secondary_ARGB : Interfaces.Unsigned_32 := 16#FF0F_1C2E#;
+      Has_Gradient   : Boolean := False;
+      Direction      : A.Gradient_Direction := A.Vertical;
       --  When /= None, rendered procedurally at exact target resolution.
       Procedural : Procedural_Kind := None;
       Clock : Procedural_Clock := Default_Clock;
@@ -72,7 +77,8 @@ package Desktop_Backdrop_Style with SPARK_Mode, Pure is
    Slate_Light_Color : constant := 16#FF54_5D63#;
 
    function Has_Image (Style : Backdrop) return Boolean is (Style.Image /= No_Image);
-   function Has_Procedural (Style : Backdrop) return Boolean is (Style.Procedural /= None);
+   function Has_Procedural (Style : Backdrop) return Boolean is
+     (Style.Procedural /= None or else Style.Has_Gradient);
    --  Canonicalize Clock to only the fields Kind actually depends on, so
    --  Desktop_Wallpaper_Layers never rebuilds a static or coarse-grained style
    --  when unrelated clock fields tick.
@@ -139,7 +145,8 @@ package Desktop_Backdrop_Style with SPARK_Mode, Pure is
    --  The fill under (and around a Fit or Center) image, or the whole
    --  backdrop without one.
    function Color (Style : Backdrop) return Interfaces.Unsigned_32 is
-     (if not Has_Image (Style) and then Style.Color = A.Ocean then Ocean_Color
+     (if not Has_Image (Style) and then Style.Custom_Color then Style.Primary_ARGB
+      elsif not Has_Image (Style) and then Style.Color = A.Ocean then Ocean_Color
       elsif Style.Scheme = A.Alloy_Dark then Slate_Dark_Color else Slate_Light_Color);
    function Placement (Value : A.Placement) return S.Placement is
      (case Value is when A.Fill => S.Fill, when A.Fit => S.Fit,

@@ -1,13 +1,23 @@
+with Interfaces;
 with Desktop_Wallpaper_Store;
 package body Desktop_Wallpaper_Choice is
    package Store renames Desktop_Wallpaper_Store;
+
+   function To_ARGB (C : A.RGB_Color) return Interfaces.Unsigned_32 is
+      use Interfaces;
+   begin
+      return 16#FF00_0000#
+        or Shift_Left (Unsigned_32 (C.Red), 16)
+        or Shift_Left (Unsigned_32 (C.Green), 8)
+        or Unsigned_32 (C.Blue);
+   end To_ARGB;
 
    procedure Choose
      (Requested : A.Preferences; Index : out Catalog.Wallpaper_Count; Result : out Outcome) is
    begin
       Index := Catalog.No_Wallpaper;
       Result := Kept;
-      if Requested.Kind = A.Solid then
+      if Requested.Kind /= A.Image then
          return;
       elsif Catalog.Count = 0 then
          Result := No_Catalog;
@@ -51,16 +61,23 @@ package body Desktop_Wallpaper_Choice is
      return Desktop_Backdrop_Style.Backdrop
    is
       Result : Desktop_Backdrop_Style.Backdrop :=
-        (Scheme => Requested.Scheme, Position => Requested.Position,
-         Color => (if Requested.Kind = A.Solid then Requested.Color else A.Slate),
-         others => <>);
+        (Scheme         => Requested.Scheme,
+         Position       => Requested.Position,
+         Color          => (if Requested.Kind = A.Solid then Requested.Color else A.Slate),
+         Custom_Color   => Requested.Kind in A.Custom_Solid | A.Gradient,
+         Primary_ARGB   => To_ARGB (Requested.Custom_Primary),
+         Secondary_ARGB => To_ARGB (Requested.Custom_Secondary),
+         Has_Gradient   => Requested.Kind = A.Gradient,
+         Direction      => Requested.Direction,
+         others         => <>);
    begin
-      if Index /= Catalog.No_Wallpaper and then Index <= Catalog.Count and then
-        Catalog.Procedural (Index) /= Desktop_Backdrop_Style.None
+      if Requested.Kind = A.Image
+        and then Index /= Catalog.No_Wallpaper and then Index <= Catalog.Count
+        and then Catalog.Procedural (Index) /= Desktop_Backdrop_Style.None
       then
          Result.Procedural := Catalog.Procedural (Index);
          Result.Clock := Desktop_Backdrop_Style.Effective_Clock (Result.Procedural, Clock);
-      elsif Store.Ready (Index) then
+      elsif Requested.Kind = A.Image and then Store.Ready (Index) then
          Result.Image := Index;
          Result.Width := Store.Width (Index);
          Result.Height := Store.Height (Index);

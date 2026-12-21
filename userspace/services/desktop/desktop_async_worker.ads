@@ -13,8 +13,15 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 
-package Desktop_Async_Worker is
+package Desktop_Async_Worker with SPARK_Mode => On is
    Worker_Wake_Badge : constant Unsigned_64 := 16#0100#;
+
+   --  Ghost lock-protocol state for Queue_Lock (zero runtime cost in -gnatp):
+   --  GNATprove verifies every SPARK caller obeys strict non-reentrant lock
+   --  discipline: no recursive Lock (self-deadlock), no Unlock without Lock,
+   --  no leaked Lock across early returns, no *_Locked call without holding
+   --  Queue_Lock, and no blocking IPC while Queue_Lock is held.
+   Lock_Held : Boolean := False with Ghost;
 
    type Priority_Lane is (Lane_Control, Lane_Interactive, Lane_Background);
 
@@ -42,28 +49,77 @@ package Desktop_Async_Worker is
      (More_Work   : out Boolean;
       Notify_Main : out Boolean);
 
-   procedure Start;
-   procedure Stop;
-   function Ready return Boolean;
+   procedure Start
+   with Global => (Input => Lock_Held),
+        Pre    => not Lock_Held,
+        Post   => not Lock_Held,
+        Always_Terminates;
+
+   procedure Stop
+   with Global => (Input => Lock_Held),
+        Pre    => not Lock_Held,
+        Post   => not Lock_Held,
+        Always_Terminates;
+
+   function Ready return Boolean
+   with Global => (Input => Lock_Held),
+        Pre    => not Lock_Held;
 
    procedure Register_Handler
      (Job  : Job_ID;
-      Step : not null Step_Procedure);
+      Step : not null Step_Procedure)
+   with Global => (Input => Lock_Held),
+        Pre    => not Lock_Held,
+        Post   => not Lock_Held,
+        Always_Terminates;
+
    procedure Register_Handler_Locked
      (Job  : Job_ID;
-      Step : not null Step_Procedure);
+      Step : not null Step_Procedure)
+   with Global => (Input => Lock_Held),
+        Pre    => Lock_Held,
+        Post   => Lock_Held,
+        Always_Terminates;
 
-   procedure Lock;
-   procedure Unlock;
-   procedure Signal_Work;
+   procedure Lock
+   with Global => (In_Out => Lock_Held),
+        Pre    => not Lock_Held,
+        Post   => Lock_Held,
+        Always_Terminates;
 
-   procedure Set_Pending_Locked (Job : Job_ID; Pending : Boolean := True);
-   procedure Set_Ready_Locked (Job : Job_ID; Is_Ready : Boolean);
+   procedure Unlock
+   with Global => (In_Out => Lock_Held),
+        Pre    => Lock_Held,
+        Post   => not Lock_Held,
+        Always_Terminates;
+
+   procedure Signal_Work
+   with Global => null,
+        Always_Terminates;
+
+   procedure Set_Pending_Locked (Job : Job_ID; Pending : Boolean := True)
+   with Global => (Input => Lock_Held),
+        Pre    => Lock_Held,
+        Post   => Lock_Held,
+        Always_Terminates;
+
+   procedure Set_Ready_Locked (Job : Job_ID; Is_Ready : Boolean)
+   with Global => (Input => Lock_Held),
+        Pre    => Lock_Held,
+        Post   => Lock_Held,
+        Always_Terminates;
 
    --  Non-blocking check under Queue_Lock of all pending completions across
    --  all subsystems.
-   function Has_Ready return Boolean;
+   function Has_Ready return Boolean
+   with Global => (Input => Lock_Held),
+        Pre    => not Lock_Held;
 
-   function Higher_Priority_Pending (Above_Lane : Priority_Lane) return Boolean;
-   procedure Wake_Main;
+   function Higher_Priority_Pending (Above_Lane : Priority_Lane) return Boolean
+   with Global => (Input => Lock_Held),
+        Pre    => not Lock_Held;
+
+   procedure Wake_Main
+   with Global => null,
+        Always_Terminates;
 end Desktop_Async_Worker;

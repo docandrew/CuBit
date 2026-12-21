@@ -371,7 +371,8 @@ procedure Mode_Tests is
       K_LG    : constant DS.Monitor_Key := DS.Make_Monitor_Key (LG_ID);
       S_Key_1 : constant DS.Scene_Key := DS.Make_Scene_Key ([K_Panel, K_LG, DS.Unknown_Monitor, DS.Unknown_Monitor], 2);
       S_Key_2 : constant DS.Scene_Key := DS.Make_Scene_Key ([K_LG, K_Panel, DS.Unknown_Monitor, DS.Unknown_Monitor], 2);
-      Scene_In : DS.Scene := (Topology => DS.Extend, Count => 2, Outputs => [others => <>]);
+      Scene_In : DS.Scene :=
+        (Topology => DS.Extend, Count => 2, Outputs => [others => <>], Saved_At => DS.No_Timestamp);
       Scene_Out : DS.Scene;
       Buf : DS.Encoded_Buffer;
       Last : Natural;

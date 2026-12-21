@@ -13,6 +13,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with CuBit.Clocks;
 with CuBit.Console_Route;
 with CuBit.Handles;
 with CuBit.Handles.Startup;
@@ -71,11 +72,30 @@ procedure Main is
    Win            : CuBit.UI.App.Window;
    UI_St          : CuBit.UI.State.UI_State;
    Controls       : CuBit.UI.Controls.Control_Map;
-   View           : V.View_State;
+   View           : aliased V.View_State;
    Pending_Action : V.Host_Action := V.Action_None;
    Procmgr_EP     : H.Endpoint := H.No_Endpoint;
    If_Loan_Buf    : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    If_Loan_Ready  : Boolean := False;
+
+   function Current_Scene_Timestamp return CuBit.Display_Scenes.Scene_Timestamp is
+      Snap : CuBit.Clocks.Snapshot;
+      OK   : Boolean := False;
+   begin
+      if Startup.Clock.Present and then H.Valid (Startup.Clock.Value) then
+         CuBit.Clocks.Read (Startup.Clock.Value, 100, Snap, OK);
+         if OK and then CuBit.Clocks.Is_Valid_Wall_Time (Snap.Quality) then
+            return
+              (Valid  => True,
+               Year   => Snap.Year,
+               Month  => Snap.Month,
+               Day    => Snap.Day,
+               Hour   => Snap.Hour,
+               Minute => Snap.Minute);
+         end if;
+      end if;
+      return CuBit.Display_Scenes.No_Timestamp;
+   end Current_Scene_Timestamp;
 
    function Unwrap (Opt : H.Startup.Optional_Endpoint) return H.Endpoint is
      (if Opt.Present then Opt.Value else H.No_Endpoint);
@@ -424,6 +444,7 @@ procedure Main is
         (CuBit.Settings.To_Text (CuBit.Locale.Keyboard_Tag (View.Model.Pending_Keyboard)), O5);
       if O1 = Done and then O2 = Done and then O3 = Done and then O4 = Done and then O5 = Done then
          View.Model.Applied_Location := View.Model.Pending_Location;
+         View.Model.Applied_Auto_Location := View.Model.Pending_Auto_Location;
          View.Model.Applied_Auto_TZ := View.Model.Pending_Auto_TZ;
          View.Model.Applied_Zone := View.Model.Pending_Zone;
          View.Model.Applied_Locale := View.Model.Pending_Locale;
@@ -468,10 +489,11 @@ procedure Main is
 
                if Save_Scene then
                   declare
-                     Sc   : constant DS.Scene := M.Build_Pending_Scene (View.Model);
+                     Sc   : DS.Scene := M.Build_Pending_Scene (View.Model);
                      Buf  : DS.Encoded_Buffer;
                      Last : Natural := 0;
                   begin
+                     Sc.Saved_At := Current_Scene_Timestamp;
                      DS.Encode (Sc, Buf, Last);
                      if Last > 0 then
                         Startup.Settings.Desktop_Display_Scene.Write
@@ -538,7 +560,9 @@ procedure Main is
                   else CuBit.Location.Name_Text (View.Model.Pending_Location));
                OK : Boolean;
             begin
-               if Typed'Length > 0 and then Typed /= Cur_P then
+               if not View.Model.Pending_Auto_Location
+                 and then Typed'Length > 0 and then Typed /= Cur_P
+               then
                   M.Resolve_Location_Query (View.Model, OK);
                   pragma Unreferenced (OK);
                end if;
@@ -786,9 +810,6 @@ procedure Main is
             if not Accepted then
                View.Model.Snap_Busy := False;
             end if;
-         when V.Action_Init_Builder_Key =>
-            SW.Submit ((Kind => SW.Job_Init_Builder_Key, others => <>), Accepted);
-            pragma Unreferenced (Accepted);
          when V.Action_Refresh_Interfaces =>
             Refresh_Interfaces (Force_Rescan => False);
          when V.Action_Rescan_Interfaces =>
@@ -811,6 +832,13 @@ procedure Main is
                begin
                   Row.Scene.Topology :=
                     (if Row.Scene.Topology = DS.Mirror then DS.Extend else DS.Mirror);
+                  declare
+                     Ts : constant DS.Scene_Timestamp := Current_Scene_Timestamp;
+                  begin
+                     if Ts.Valid then
+                        Row.Scene.Saved_At := Ts;
+                     end if;
+                  end;
                   DS.Encode (Row.Scene, Buf, Last);
                   if Last > 0 then
                      Startup.Settings.Desktop_Display_Scene.Write
@@ -976,8 +1004,12 @@ procedure Main is
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
-      Handled : Boolean := False;
-      Act     : V.Host_Action := V.Action_None;
+      Handled  : Boolean := False;
+      Act      : V.Host_Action := V.Action_None;
+      Tip_Dmg  : CuBit.UI.Rect := (others => 0);
+      Was_Open : constant Boolean := V.Dialog_Open (View);
+      Now_Ms   : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      use type CuBit.UI.State.Widget_ID;
    begin
       if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
          Running := False;
@@ -986,12 +1018,30 @@ procedure Main is
          declare
             Ch : constant CuBit.Keys.Chord := CuBit.UI.Input.Chord_Of (Event);
          begin
-            V.Handle_Key (View, Ch.Pressed, Ch.Modifiers, Handled, Act);
-            if Act /= V.Action_None then
-               Dispatch_Action (Act, Running);
-            end if;
-            if Handled then
+            V.Dismiss_Tooltips (View, Tip_Dmg);
+            Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
+            if Was_Open then
+               V.Handle_Key (View, Ch.Pressed, Ch.Modifiers, Handled, Act);
                Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            elsif Ch.Pressed in CuBit.Keys.Enter | CuBit.Keys.Space
+              and then UI_St.keyboardItem /= 0
+              and then V.Is_Help_Control (CuBit.UI.Controls.Control_ID (UI_St.keyboardItem))
+            then
+               V.Request_Help_Activate (View, CuBit.UI.Controls.Control_ID (UI_St.keyboardItem));
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            else
+               V.Handle_Key (View, Ch.Pressed, Ch.Modifiers, Handled, Act);
+               if Act /= V.Action_None then
+                  Dispatch_Action (Act, Running);
+               end if;
+               if Handled then
+                  Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+               elsif UI_St.keyboardItem /= 0 then
+                  V.Handle_Focus_Change
+                    (View, Controls, CuBit.UI.Controls.Control_ID (UI_St.keyboardItem),
+                     Now_Ms, Tip_Dmg);
+                  Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
+               end if;
             end if;
          end;
       elsif Event.kind = CuBit.UI.App.INPUT_TEXT then
@@ -1001,27 +1051,65 @@ procedure Main is
                Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
             end if;
          end if;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
+         declare
+            X : constant Natural := CuBit.UI.Input.Pointer_X (Event);
+            Y : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
+         begin
+            V.Handle_Pointer_Move (View, Controls, X, Y, Now_Ms, Tip_Dmg);
+            Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
+         end;
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_DOWN then
          declare
-            X   : constant Natural := CuBit.UI.Input.Pointer_X (Event);
-            Y   : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
-            Hit : constant CuBit.UI.Controls.Control_ID :=
-              CuBit.UI.Controls.Hit (Controls, X, Y);
+            X : constant Natural := CuBit.UI.Input.Pointer_X (Event);
+            Y : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
          begin
-            if Hit = 0 then
-               View.Text_Focus := V.Focus_None;
-               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            V.Handle_Pointer_Button (View, Pressed => True, X => X, Y => Y,
+                                     Handled => Handled, Damage => Tip_Dmg);
+            Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
+            if Handled then
+               if Was_Open and then not V.Dialog_Open (View) then
+                  Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+               end if;
+            else
+               declare
+                  Hit : constant CuBit.UI.Controls.Control_ID :=
+                    CuBit.UI.Controls.Hit (Controls, X, Y);
+               begin
+                  if Hit = 0 then
+                     View.Text_Focus := V.Focus_None;
+                     Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  end if;
+               end;
             end if;
          end;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_UP then
+         declare
+            X : constant Natural := CuBit.UI.Input.Pointer_X (Event);
+            Y : constant Natural := CuBit.UI.Input.Pointer_Y (Event);
+         begin
+            if Was_Open then
+               V.Handle_Pointer_Button (View, Pressed => False, X => X, Y => Y,
+                                        Handled => Handled, Damage => Tip_Dmg);
+               Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
+               if not V.Dialog_Open (View) then
+                  Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+               end if;
+            end if;
+         end;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
+         V.Dismiss_Tooltips (View, Tip_Dmg);
+         Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
       end if;
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
+      Tip_Due : constant Unsigned_64 := V.Next_Tooltip_Deadline (View);
    begin
       if Pending_Action /= V.Action_None then
          return 1;
       end if;
-      return 0;
+      return Tip_Due;
    end Next_Deadline;
 
    procedure On_Work
@@ -1029,7 +1117,8 @@ procedure Main is
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
-      Redraw : Boolean := False;
+      Redraw  : Boolean := False;
+      Tip_Dmg : CuBit.UI.Rect := (others => 0);
    begin
       if Pending_Action /= V.Action_None then
          declare
@@ -1040,6 +1129,9 @@ procedure Main is
             Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
          end;
       end if;
+
+      V.Tick_Tooltips (View, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+      Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
 
       Drain_Worker_Results (Redraw);
       if Redraw then

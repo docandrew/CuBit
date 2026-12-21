@@ -37,6 +37,7 @@ package IEEE80211_Data with Pure, SPARK_Mode is
 
    --  Frame Control (9.2.4.1): octet 0 type/subtype, octet 1 flags.
    FC_Data      : constant Unsigned_8 := 16#08#;   --  type 2, subtype 0
+   FC_Null_Data : constant Unsigned_8 := 16#48#;   --  type 2, subtype 4
    FC_QoS_Data  : constant Unsigned_8 := 16#88#;   --  type 2, subtype 8
    Type_Mask    : constant Unsigned_8 := 16#0C#;
    Type_Data    : constant Unsigned_8 := 16#08#;
@@ -97,6 +98,13 @@ package IEEE80211_Data with Pure, SPARK_Mode is
      (BSSID, Own, Destination : Address; Ether_Type : Unsigned_16; Sequence : Sequence_Number;
       P : Protection; Frame : in out Octets)
    with Pre  => Frame'First = 0 and then Frame'Length >= Maximum_Header;
+
+   --  A 24-octet ToDS Null-Data keepalive frame (type Data, subtype Null,
+   --  unprotected, awake) to refresh AP station liveness while idle.
+   procedure Build_Null_Data
+     (BSSID, Own : Address; Frame : out Octets; Length : out Natural)
+   with Pre  => Frame'First = 0 and then Frame'Length >= Header_Bytes,
+        Post => Length = Header_Bytes;
 
    ---------------------------------------------------------------------------
    --  Receive

@@ -89,9 +89,6 @@
   (setting "desktop.launch.80-settings"
     (Launch_Entry label => "Settings" action => (Launch_Action.Program "settings.app") icon => (Launch_Icon "Settings") category => App_Category.System single_instance => true
       color => (App_Color.RGB (RGB_Color red => 61 green => 124 blue => 201))))
-  (setting "desktop.launch.81-display-setup"
-    (Launch_Entry label => "Display Setup" action => Launch_Action.Settings icon => (Launch_Icon "Settings") category => App_Category.System
-      color => (App_Color.RGB (RGB_Color red => 52 green => 112 blue => 184))))
   # Neon Blast (APP-008): the musical vaporwave arena shooter. It shows
   # the Games category icon until its own icon is approved.
   (setting "desktop.launch.22-neon-blast"

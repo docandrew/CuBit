@@ -2,6 +2,12 @@
 --  CuBit
 --  Copyright (C) 2026 Jon Andrew
 --  SPDX-License-Identifier: GPL-3.0-or-later
+--
+--  @summary
+--  Machined Alloy reference implementation of CuBit System Settings built on
+--  CuBit.UI.Boxes + CuBit.UI.Boxes.Render (Precision Forms, Flow_Row wrapping,
+--  Scroll_Box page bodies, CuBit Isometric CVIF artwork, Context_Help bubbles,
+--  and instant-apply across ordinary preferences).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
@@ -9,13 +15,19 @@ with System;
 with System.Storage_Elements; use System.Storage_Elements;
 with Client_Canvas_Geometry;
 with CuBit.Appearance;
+with CuBit.CVIF.Codec;
 with CuBit.Display_Geometry;
 with CuBit.Procedural_Wallpapers;
 with CuBit.Screen_Power;
 with CuBit.Locale;
 with CuBit.Location;
+with CuBit.UI.Accessibility;
+with CuBit.UI.Boxes.Render;
+with CuBit.UI.Desktop_Vector_Icons;
+with CuBit.UI.Icon_Badges;
 with CuBit.UI.Keycaps;
 with CuBit.UI.Status_Lines;
+with CuBit.UI.Symbols;
 with CuBit.UI.Widgets;
 with CuBit.UI.Window_Chrome;
 with CuBit.UI_Metrics;
@@ -23,59 +35,87 @@ with Time_Zones;
 
 package body Settings_View is
    package M  renames Settings_Model;
+   package B  renames CuBit.UI.Boxes;
+   package BR renames CuBit.UI.Boxes.Render;
    package W  renames CuBit.UI.Widgets;
    package SL renames CuBit.UI.Status_Lines;
    package K  renames CuBit.Keys;
    package UM renames CuBit.UI_Metrics;
    package A  renames CuBit.Appearance;
+   package CW renames CuBit.UI.Color_Wheel;
+   package I  renames CuBit.UI.Icons;
+   package IB renames CuBit.UI.Icon_Badges;
+   package TT renames CuBit.UI.Tooltips;
+   package MD renames CuBit.UI.Message_Dialogs;
+   package A11y renames CuBit.UI.Accessibility;
+   package Codec renames CuBit.CVIF.Codec;
    use type K.Key, M.Page_Kind,
-            A.Color_Scheme, A.Backdrop_Kind, A.Solid_Color,
-            CuBit.Locale.Locale_ID, CuBit.Locale.Keyboard_Layout;
+            A.Color_Scheme, A.Backdrop_Kind, A.Solid_Color, A.Gradient_Direction,
+            CW.Picker_Part,
+            CuBit.Locale.Locale_ID, CuBit.Locale.Keyboard_Layout,
+            Codec.Decode_Status, MD.Answer, W.Spinner_Step;
 
    --  Strictly disjoint Control_ID ranges.
-   ID_SIDEBAR_FIRST    : constant CuBit.UI.Controls.Control_ID := 10;  -- 10..15
-   ID_BTN_APPLY        : constant CuBit.UI.Controls.Control_ID := 20;
-   ID_BTN_REVERT       : constant CuBit.UI.Controls.Control_ID := 21;
+   ID_SIDEBAR_FIRST     : constant CuBit.UI.Controls.Control_ID := 10;  -- 10..16
+   ID_BTN_APPLY         : constant CuBit.UI.Controls.Control_ID := 20;
+   ID_BTN_REVERT        : constant CuBit.UI.Controls.Control_ID := 21;
+   ID_PAGE_SCROLL       : constant CuBit.UI.Controls.Control_ID := 22;
 
    --  Appearance controls
-   ID_SCHEME_FIRST     : constant CuBit.UI.Controls.Control_ID := 30;  -- 30..31
-   ID_SOLID_SLATE      : constant CuBit.UI.Controls.Control_ID := 35;
-   ID_SOLID_OCEAN      : constant CuBit.UI.Controls.Control_ID := 36;
-   ID_PLACEMENT_FIRST  : constant CuBit.UI.Controls.Control_ID := 40;  -- 40..42
-   ID_WP_SCROLL        : constant CuBit.UI.Controls.Control_ID := 45;
-   ID_WP_ITEM_FIRST    : constant CuBit.UI.Controls.Control_ID := 50;  -- 50..69
+   ID_SCHEME_FIRST      : constant CuBit.UI.Controls.Control_ID := 30;  -- 30..31
+   ID_BG_TYPE_FIRST     : constant CuBit.UI.Controls.Control_ID := 32;  -- 32..34
+   ID_GRAD_DIR_FIRST    : constant CuBit.UI.Controls.Control_ID := 35;  -- 35..37
+   ID_APPEARANCE_PREV   : constant CuBit.UI.Controls.Control_ID := 38;
+   ID_WP_GALLERY        : constant CuBit.UI.Controls.Control_ID := 39;
+   ID_PLACEMENT_FIRST   : constant CuBit.UI.Controls.Control_ID := 40;  -- 40..42
+   ID_GRAD_STOP_1       : constant CuBit.UI.Controls.Control_ID := 43;
+   ID_GRAD_STOP_2       : constant CuBit.UI.Controls.Control_ID := 44;
+   ID_WP_SCROLL         : constant CuBit.UI.Controls.Control_ID := 45;
+   ID_GRAD_SWAP         : constant CuBit.UI.Controls.Control_ID := 46;
+   ID_GRAD_BAR          : constant CuBit.UI.Controls.Control_ID := 47;
+   ID_COLOR_WHEEL       : constant CuBit.UI.Controls.Control_ID := 48;
+   ID_WP_ITEM_FIRST     : constant CuBit.UI.Controls.Control_ID := 50;  -- 50..69
+
+   Backdrop_Presets : constant CW.Preset_Array :=
+     [1 => 16#545D63#,   --  Alloy Slate
+      2 => 16#204058#,   --  Deep Ocean
+      3 => 16#0F1C2E#,   --  Midnight Navy
+      4 => 16#1B4332#,   --  Pine Slate
+      5 => 16#3B2F5C#,   --  Dusk Indigo
+      6 => 16#5C2C35#];  --  Warm Burgundy
 
    --  Display Arrangement & Scale controls (Spinner reserves baseID and baseID + 1)
-   ID_SCALE_SPIN       : constant CuBit.UI.Controls.Control_ID := 80; -- 80..81
+   ID_SCALE_SPIN        : constant CuBit.UI.Controls.Control_ID := 80;  -- 80..81
    ID_ARRANGEMENT_STAGE : constant CuBit.UI.Controls.Control_ID := 82;
-   ID_DISP_MODE_EXTEND : constant CuBit.UI.Controls.Control_ID := 83;
-   ID_DISP_MODE_MIRROR : constant CuBit.UI.Controls.Control_ID := 84;
-   ID_DISP_MAKE_PRIM   : constant CuBit.UI.Controls.Control_ID := 85;
+   ID_DISP_MODE_EXTEND  : constant CuBit.UI.Controls.Control_ID := 83;
+   ID_DISP_MODE_MIRROR  : constant CuBit.UI.Controls.Control_ID := 84;
+   ID_DISP_MAKE_PRIM    : constant CuBit.UI.Controls.Control_ID := 85;  -- 85..88
+   ID_SCENE_LIST_BLOCK  : constant CuBit.UI.Controls.Control_ID := 90;
 
    --  Input controls (Spinners reserve baseID and baseID + 1)
-   ID_MOUSE_SPIN       : constant CuBit.UI.Controls.Control_ID := 100; -- 100..101
-   ID_PAD_SPIN         : constant CuBit.UI.Controls.Control_ID := 102; -- 102..103
-   ID_CHK_INVERT       : constant CuBit.UI.Controls.Control_ID := 104;
-   ID_CHK_TWOFINGER    : constant CuBit.UI.Controls.Control_ID := 105;
-   ID_CHK_REPEAT       : constant CuBit.UI.Controls.Control_ID := 106;
-   ID_DELAY_SPIN       : constant CuBit.UI.Controls.Control_ID := 107; -- 107..108
-   ID_RATE_SPIN        : constant CuBit.UI.Controls.Control_ID := 109; -- 109..110
+   ID_MOUSE_SPIN        : constant CuBit.UI.Controls.Control_ID := 100; -- 100..101
+   ID_PAD_SPIN          : constant CuBit.UI.Controls.Control_ID := 102; -- 102..103
+   ID_CHK_INVERT        : constant CuBit.UI.Controls.Control_ID := 104;
+   ID_CHK_TWOFINGER     : constant CuBit.UI.Controls.Control_ID := 105;
+   ID_CHK_REPEAT        : constant CuBit.UI.Controls.Control_ID := 106;
+   ID_DELAY_SPIN        : constant CuBit.UI.Controls.Control_ID := 107; -- 107..108
+   ID_RATE_SPIN         : constant CuBit.UI.Controls.Control_ID := 109; -- 109..110
 
    --  Region & Time controls (Spinners reserve baseID and baseID + 1)
-   ID_LOC_FIELD        : constant CuBit.UI.Controls.Control_ID := 130;
-   ID_LOC_SET          : constant CuBit.UI.Controls.Control_ID := 131;
-   ID_LOC_GEOIP        : constant CuBit.UI.Controls.Control_ID := 132;
-   ID_CHK_AUTOTZ       : constant CuBit.UI.Controls.Control_ID := 133;
-   ID_ZONE_FILTER      : constant CuBit.UI.Controls.Control_ID := 134;
-   ID_ZONE_CLEAR       : constant CuBit.UI.Controls.Control_ID := 135;
-   ID_ZONE_SCROLL      : constant CuBit.UI.Controls.Control_ID := 136;
-   ID_LOCALE_SPIN      : constant CuBit.UI.Controls.Control_ID := 137; -- 137..138
-   ID_KB_SPIN          : constant CuBit.UI.Controls.Control_ID := 139; -- 139..140
-   ID_ZONE_ITEM_FIRST  : constant CuBit.UI.Controls.Control_ID := 150; -- 150..189
+   ID_LOC_FIELD         : constant CuBit.UI.Controls.Control_ID := 130;
+   ID_LOC_SET           : constant CuBit.UI.Controls.Control_ID := 131;
+   ID_LOC_GEOIP         : constant CuBit.UI.Controls.Control_ID := 132;
+   ID_CHK_AUTOTZ        : constant CuBit.UI.Controls.Control_ID := 133;
+   ID_ZONE_FILTER       : constant CuBit.UI.Controls.Control_ID := 134;
+   ID_ZONE_CLEAR        : constant CuBit.UI.Controls.Control_ID := 135;
+   ID_ZONE_SCROLL       : constant CuBit.UI.Controls.Control_ID := 136;
+   ID_LOCALE_SPIN       : constant CuBit.UI.Controls.Control_ID := 137; -- 137..138
+   ID_KB_SPIN           : constant CuBit.UI.Controls.Control_ID := 139; -- 139..140
+   ID_ZONE_LIST_BLOCK   : constant CuBit.UI.Controls.Control_ID := 141;
+   ID_ZONE_ITEM_FIRST   : constant CuBit.UI.Controls.Control_ID := 150; -- 150..189
 
    --  Power controls (Spinners reserve baseID and baseID + 1)
    ID_POWER_PROF_FIRST  : constant CuBit.UI.Controls.Control_ID := 200; -- 200..202
-   ID_POWER_REFRESH     : constant CuBit.UI.Controls.Control_ID := 205;
    ID_SAVER_KIND_FIRST  : constant CuBit.UI.Controls.Control_ID := 206; -- 206..210
    ID_SAVER_DELAY_SPIN  : constant CuBit.UI.Controls.Control_ID := 211; -- 211..212
    ID_BLANK_DELAY_SPIN  : constant CuBit.UI.Controls.Control_ID := 213; -- 213..214
@@ -83,40 +123,75 @@ package body Settings_View is
    ID_BTN_SAVER_PREVIEW : constant CuBit.UI.Controls.Control_ID := 216;
    ID_BTN_BLANK_NOW     : constant CuBit.UI.Controls.Control_ID := 217;
    ID_BTN_RETRAIN_DISP  : constant CuBit.UI.Controls.Control_ID := 218;
-   ID_BTN_KVM_HELP      : constant CuBit.UI.Controls.Control_ID := 219;
 
    --  System & Snapshots controls
-   ID_SNAP_REFRESH     : constant CuBit.UI.Controls.Control_ID := 220;
-   ID_SNAP_RECORD      : constant CuBit.UI.Controls.Control_ID := 221;
-   ID_SNAP_STAR        : constant CuBit.UI.Controls.Control_ID := 222;
-   ID_SNAP_GC          : constant CuBit.UI.Controls.Control_ID := 223;
-   ID_BUILDER_INIT     : constant CuBit.UI.Controls.Control_ID := 224;
-   ID_SNAP_SCROLL      : constant CuBit.UI.Controls.Control_ID := 225;
-   ID_SNAP_ITEM_FIRST  : constant CuBit.UI.Controls.Control_ID := 230; -- 230..259
+   ID_SNAP_REFRESH      : constant CuBit.UI.Controls.Control_ID := 220;
+   ID_SNAP_RECORD       : constant CuBit.UI.Controls.Control_ID := 221;
+   ID_SNAP_GC           : constant CuBit.UI.Controls.Control_ID := 223;
+   ID_SNAP_SCROLL       : constant CuBit.UI.Controls.Control_ID := 225;
+   ID_SNAP_LIST_BLOCK   : constant CuBit.UI.Controls.Control_ID := 226;
+   ID_SNAP_ITEM_FIRST   : constant CuBit.UI.Controls.Control_ID := 230; -- 230..259
+   ID_SNAP_STAR_FIRST   : constant CuBit.UI.Controls.Control_ID := 400; -- 400..423
 
    --  Interfaces & On-Demand Providers controls (COMP-001.4)
-   ID_IF_REFRESH       : constant CuBit.UI.Controls.Control_ID := 270;
-   ID_IF_RESCAN        : constant CuBit.UI.Controls.Control_ID := 271;
-   ID_IF_SET_DEFAULT   : constant CuBit.UI.Controls.Control_ID := 272;
-   ID_IF_SCROLL        : constant CuBit.UI.Controls.Control_ID := 273;
-   ID_IF_ITEM_FIRST    : constant CuBit.UI.Controls.Control_ID := 280; -- 280..311
+   ID_IF_REFRESH        : constant CuBit.UI.Controls.Control_ID := 270;
+   ID_IF_RESCAN         : constant CuBit.UI.Controls.Control_ID := 271;
+   ID_IF_SET_DEFAULT    : constant CuBit.UI.Controls.Control_ID := 272;
+   ID_IF_SCROLL         : constant CuBit.UI.Controls.Control_ID := 273;
+   ID_IF_LIST_BLOCK     : constant CuBit.UI.Controls.Control_ID := 274;
+   ID_IF_ITEM_FIRST     : constant CuBit.UI.Controls.Control_ID := 280; -- 280..311
 
    --  Saved Display Scenes controls (desktop.display.scene.*)
-   ID_SCENE_REFRESH    : constant CuBit.UI.Controls.Control_ID := 320;
-   ID_SCENE_TOGGLE     : constant CuBit.UI.Controls.Control_ID := 321;
-   ID_SCENE_FORGET     : constant CuBit.UI.Controls.Control_ID := 322;
-   ID_SCENE_SCROLL     : constant CuBit.UI.Controls.Control_ID := 323;
-   ID_SCENE_ITEM_FIRST : constant CuBit.UI.Controls.Control_ID := 330; -- 330..345
+   ID_SCENE_REFRESH     : constant CuBit.UI.Controls.Control_ID := 320;
+   ID_SCENE_TOGGLE      : constant CuBit.UI.Controls.Control_ID := 321;
+   ID_SCENE_FORGET      : constant CuBit.UI.Controls.Control_ID := 322;
+   ID_SCENE_SCROLL      : constant CuBit.UI.Controls.Control_ID := 323;
+   ID_SCENE_ITEM_FIRST  : constant CuBit.UI.Controls.Control_ID := 330; -- 330..345
 
-   --  Static labels for Segmented_Control.
-   LBL_FILL     : aliased constant String := "Fill";
-   LBL_FIT      : aliased constant String := "Fit";
-   LBL_CENTER   : aliased constant String := "Center";
-   PLACE_TABS   : constant W.Tab_Title_List (1 .. 3) :=
-     [LBL_FILL'Access, LBL_FIT'Access, LBL_CENTER'Access];
+   --  Contextual help bubbles (CuBit.UI.Context_Help.Button, 360..367)
+   ID_HELP_DISPLAY_SCALE     : constant CuBit.UI.Controls.Control_ID := 360;
+   ID_HELP_DISPLAY_SCENES    : constant CuBit.UI.Controls.Control_ID := 361;
+   ID_HELP_REGION_GEOIP      : constant CuBit.UI.Controls.Control_ID := 362;
+   ID_HELP_KVM_RETRAIN       : constant CuBit.UI.Controls.Control_ID := 363;
+   ID_HELP_SNAPSHOTS         : constant CuBit.UI.Controls.Control_ID := 365;
+   ID_HELP_INTERFACES_POOL   : constant CuBit.UI.Controls.Control_ID := 366;
+   ID_HELP_SERVICE_TECH      : constant CuBit.UI.Controls.Control_ID := 367;
 
-   CHORD_APPLY  : constant K.Chord := K."+" (K.Ctrl, K.S);
-   CHORD_CLOSE  : constant K.Chord := K."+" (K.Ctrl, K.Q);
+   --  Icon slot indices for Boxes.Render.Render_Extras.Icons
+   Slot_Action_Base : constant Natural := 1;   -- 1 .. Action_Icon_Kind'Length
+   Slot_Empty_Snap  : constant Natural := 40;
+   Slot_Empty_If    : constant Natural := 41;
+
+   function Action_Slot (Kind : Action_Icon_Kind) return Natural is
+     (Slot_Action_Base + Action_Icon_Kind'Pos (Kind));
+
+   --  Active View_State pointer bound only during Render for Boxes.Render icon lookup.
+   type View_Access is access all View_State;
+   Current_View : View_Access := null;
+
+   function Lookup_Icon (Slot : Natural) return BR.Icon_Object_Access is
+   begin
+      if Current_View = null then
+         return null;
+      end if;
+      if Slot >= Slot_Action_Base
+        and then Slot < Slot_Action_Base + Action_Icon_Kind'Pos (Action_Icon_Kind'Last) + 1
+      then
+         declare
+            K_Idx : constant Action_Icon_Kind := Action_Icon_Kind'Val (Slot - Slot_Action_Base);
+         begin
+            return Current_View.Action_Icons (K_Idx)'Unchecked_Access;
+         end;
+      elsif Slot = Slot_Empty_Snap then
+         return Current_View.Empty_Snap_Icon'Unchecked_Access;
+      elsif Slot = Slot_Empty_If then
+         return Current_View.Empty_If_Icon'Unchecked_Access;
+      end if;
+      return null;
+   end Lookup_Icon;
+
+   CHORD_APPLY : constant K.Chord := K."+" (K.Ctrl, K.S);
+   CHORD_CLOSE : constant K.Chord := K."+" (K.Ctrl, K.Q);
 
    function Img (N : Natural) return String is
       S : constant String := Natural'Image (N);
@@ -130,22 +205,8 @@ package body Settings_View is
       return R.y + (if R.h > H then (R.h - H) / 2 else 0);
    end Center_Y;
 
-   procedure Initialize (V : in out View_State) is
-   begin
-      M.Init (V.Model);
-      V.Text_Focus := Focus_None;
-      V.Show_KVM_Help := False;
-      V.Dragging_Display := False;
-   end Initialize;
-
-   ---------------------------------------------------------------------------
-   --  Machined Alloy section card & palette helpers (matching Desktop_Settings)
-   ---------------------------------------------------------------------------
    function Is_Dark_Theme (Colors : CuBit.UI.Theme) return Boolean is
      ((Unsigned_32 (Colors.panel) / 65_536) mod 256 < 128);
-
-   function Card_Bg_Color (Colors : CuBit.UI.Theme) return CuBit.UI.Color is
-     (if Is_Dark_Theme (Colors) then 16#28303B# else 16#FAFBFD#);
 
    function Card_Edge_Color (Colors : CuBit.UI.Theme) return CuBit.UI.Color is
      (if Is_Dark_Theme (Colors) then 16#3A4656# else 16#C2CCD8#);
@@ -156,40 +217,196 @@ package body Settings_View is
    function Seam_Color (Colors : CuBit.UI.Theme) return CuBit.UI.Color is
      (if Is_Dark_Theme (Colors) then 16#3D495A# else 16#B5C0CE#);
 
-   --  Elevated machined section card matching Desktop_Settings' Draw_Section_Card
-   --  with a crisp Colors.accent heading and padded interior rectangle.
-   procedure Draw_Section_Card
-     (C       : CuBit.UI.Canvas;
-      Bounds  : CuBit.UI.Rect;
-      Colors  : CuBit.UI.Theme;
-      Title   : String;
-      Inner   : out CuBit.UI.Rect;
-      Padding : Natural := 10)
-   is
-      Top_H : constant Natural := (if Title'Length > 0 then 28 else Padding);
+   procedure Initialize (V : in out View_State) is
+      Pack   : Codec.Pack_View;
+      Status : Codec.Decode_Status;
+
+      procedure Load_Page_Symbol (P : M.Page_Kind; Name : String) is
+         Found : Boolean := False;
+         St    : Codec.Decode_Status;
+      begin
+         if Status = Codec.OK then
+            I.Load_From_Pack_Name
+              (V.Page_Icons (P), CuBit.UI.Symbols.Bytes, Pack, Name, Found, St);
+            if not (Found and then St = Codec.OK) then
+               I.Clear (V.Page_Icons (P));
+            end if;
+         end if;
+      end Load_Page_Symbol;
+
+      procedure Load_Action_Symbol (Kind : Action_Icon_Kind; Name : String) is
+         Found : Boolean := False;
+         St    : Codec.Decode_Status;
+      begin
+         if Status = Codec.OK then
+            I.Load_From_Pack_Name
+              (V.Action_Icons (Kind), CuBit.UI.Symbols.Bytes, Pack, Name, Found, St);
+            if not (Found and then St = Codec.OK) then
+               I.Clear (V.Action_Icons (Kind));
+            end if;
+         end if;
+      end Load_Action_Symbol;
    begin
-      Inner := (others => 0);
-      if Bounds.w < 8 or else Bounds.h < 8 then
+      M.Init (V.Model);
+      B.Clear (V.Layout_Tree);
+      V.Page_Scroll := [others => 0];
+      V.Text_Focus := Focus_None;
+      V.Dragging_Display := False;
+      V.Activate_Help_ID := CuBit.UI.Controls.NO_CONTROL;
+      MD.Close (V.Help_Dialog);
+      TT.Clear (V.Tips);
+
+      --  Decode embedded CuBit Isometric CVIF artwork once at startup and
+      --  reuse the cached Icon_Object bitmaps across every subsequent paint.
+      I.Load_Commands (V.Settings_Icon, CuBit.UI.Desktop_Vector_Icons.Icon_Settings);
+      I.Load_Commands (V.Page_Icons (M.Page_Input), CuBit.UI.Desktop_Vector_Icons.Icon_Osk);
+      I.Load_Commands (V.Page_Icons (M.Page_Region), CuBit.UI.Desktop_Vector_Icons.Icon_Clock);
+
+      Codec.Inspect_Pack (CuBit.UI.Symbols.Bytes, Pack, Status);
+      if Status = Codec.OK then
+         Load_Page_Symbol (M.Page_Appearance, "daylight");
+         Load_Page_Symbol (M.Page_Display, "snmp-monitor");
+         Load_Page_Symbol (M.Page_Power, "power-meter");
+         Load_Page_Symbol (M.Page_System, "snapshot");
+         Load_Page_Symbol (M.Page_Interfaces, "package");
+
+         Load_Action_Symbol (Icon_Refresh, "sync");
+         Load_Action_Symbol (Icon_Backup, "backup");
+         Load_Action_Symbol (Icon_Reconnect, "reconnect");
+         Load_Action_Symbol (Icon_Preview_Saver, "light");
+         Load_Action_Symbol (Icon_Blank_Screen, "plug");
+         Load_Action_Symbol (Icon_GeoIP, "network");
+         Load_Action_Symbol (Icon_Online, "online");
+         Load_Action_Symbol (Icon_Offline, "offline");
+         Load_Action_Symbol (Icon_Metrics, "metrics");
+         declare
+            Found : Boolean := False;
+            St    : Codec.Decode_Status;
+         begin
+            I.Load_From_Pack_Name
+              (V.Empty_Snap_Icon, CuBit.UI.Symbols.Bytes, Pack, "snapshot", Found, St);
+            if not (Found and then St = Codec.OK) then
+               I.Clear (V.Empty_Snap_Icon);
+            end if;
+            I.Load_From_Pack_Name
+              (V.Empty_If_Icon, CuBit.UI.Symbols.Bytes, Pack, "package", Found, St);
+            if not (Found and then St = Codec.OK) then
+               I.Clear (V.Empty_If_Icon);
+            end if;
+         end;
+         V.Icons_Loaded := True;
+      else
+         V.Icons_Loaded := False;
+      end if;
+   end Initialize;
+
+   function Is_Help_Control (ID : CuBit.UI.Controls.Control_ID) return Boolean is
+     (ID in ID_HELP_DISPLAY_SCALE .. ID_HELP_SERVICE_TECH);
+
+   function Dialog_Open (V : View_State) return Boolean is
+     (MD.Is_Open (V.Help_Dialog));
+
+   function Next_Tooltip_Deadline (V : View_State) return Unsigned_64 is
+   begin
+      if MD.Is_Open (V.Help_Dialog) then
+         return 0;
+      end if;
+      return TT.Next_Deadline (V.Tip);
+   end Next_Tooltip_Deadline;
+
+   procedure Tick_Tooltips
+     (V      : in out View_State;
+      Now_Ms : Unsigned_64;
+      Damage : out CuBit.UI.Rect)
+   is
+   begin
+      if MD.Is_Open (V.Help_Dialog) then
+         Damage := (others => 0);
          return;
       end if;
-      CuBit.UI.Fill_Rect (C, Bounds, Card_Bg_Color (Colors));
-      CuBit.UI.Stroke_Rect (C, Bounds, Card_Edge_Color (Colors), Card_Edge_Color (Colors));
-      if Bounds.w > 2 and then Bounds.h > 2 then
-         CuBit.UI.Fill_Rect (C, (Bounds.x + 1, Bounds.y + 1, Bounds.w - 2, 1), Card_Highlight_Color (Colors));
+      TT.Tick (V.Tip, V.Tips, Now_Ms, Damage);
+   end Tick_Tooltips;
+
+   procedure Handle_Pointer_Move
+     (V      : in out View_State;
+      Map    : CuBit.UI.Controls.Control_Map;
+      X, Y   : Natural;
+      Now_Ms : Unsigned_64;
+      Damage : out CuBit.UI.Rect)
+   is
+      Ans : MD.Answer;
+   begin
+      V.Last_Pointer_X := X;
+      V.Last_Pointer_Y := Y;
+      if MD.Is_Open (V.Help_Dialog) then
+         MD.Handle_Pointer (V.Help_Dialog, CuBit.UI.Controls.Pointer_Move, X, Y, Ans);
+         pragma Unreferenced (Ans);
+         Damage := MD.Area (V.Help_Dialog);
+         return;
       end if;
-      if Title'Length > 0 and then Bounds.w > 2 * Padding and then Bounds.h >= Top_H then
-         CuBit.UI.Draw_Emphasis_Text_Transparent
-           (CuBit.UI.With_Clip (C, (Bounds.x + Padding, Bounds.y + 4, Bounds.w - 2 * Padding, 22)),
-            Bounds.x + Padding, Bounds.y + 7, Title, Colors.accent);
+      TT.Pointer_At (V.Tip, V.Tips, Map, X, Y, Now_Ms, Damage);
+   end Handle_Pointer_Move;
+
+   procedure Handle_Pointer_Button
+     (V       : in out View_State;
+      Pressed : Boolean;
+      X, Y    : Natural;
+      Handled : out Boolean;
+      Damage  : out CuBit.UI.Rect)
+   is
+      Ans  : MD.Answer;
+      Prev : CuBit.UI.Rect;
+   begin
+      V.Last_Pointer_X := X;
+      V.Last_Pointer_Y := Y;
+      Handled := False;
+      Damage := (others => 0);
+      if MD.Is_Open (V.Help_Dialog) then
+         Prev := MD.Area (V.Help_Dialog);
+         MD.Handle_Pointer
+           (V.Help_Dialog,
+            (if Pressed then CuBit.UI.Controls.Pointer_Press else CuBit.UI.Controls.Pointer_Release),
+            X, Y, Ans);
+         Handled := True;
+         Damage := (if Ans /= MD.No_Answer or else not MD.Is_Open (V.Help_Dialog)
+                    then Prev else MD.Area (V.Help_Dialog));
+      else
+         TT.Dismiss (V.Tip, Damage);
       end if;
-      if Bounds.w > 2 * Padding and then Bounds.h > Top_H + Padding then
-         Inner :=
-           (x => Bounds.x + Padding,
-            y => Bounds.y + Top_H,
-            w => Bounds.w - 2 * Padding,
-            h => Bounds.h - Top_H - Padding);
+   end Handle_Pointer_Button;
+
+   procedure Handle_Focus_Change
+     (V      : in out View_State;
+      Map    : CuBit.UI.Controls.Control_Map;
+      ID     : CuBit.UI.Controls.Control_ID;
+      Now_Ms : Unsigned_64;
+      Damage : out CuBit.UI.Rect)
+   is
+   begin
+      if MD.Is_Open (V.Help_Dialog) then
+         Damage := (others => 0);
+         return;
       end if;
-   end Draw_Section_Card;
+      TT.Focus_On (V.Tip, V.Tips, Map, ID, Now_Ms, Damage);
+   end Handle_Focus_Change;
+
+   procedure Dismiss_Tooltips
+     (V      : in out View_State;
+      Damage : out CuBit.UI.Rect)
+   is
+   begin
+      TT.Dismiss (V.Tip, Damage);
+   end Dismiss_Tooltips;
+
+   procedure Request_Help_Activate
+     (V  : in out View_State;
+      ID : CuBit.UI.Controls.Control_ID)
+   is
+   begin
+      if Is_Help_Control (ID) then
+         V.Activate_Help_ID := ID;
+      end if;
+   end Request_Help_Activate;
 
    ---------------------------------------------------------------------------
    --  Procedural wallpaper thumbnail cache & live canvas painter
@@ -342,6 +559,86 @@ package body Settings_View is
       end;
    end Blit_Cached_Thumbnail;
 
+   function RGB_To_Color (C : A.RGB_Color) return CuBit.UI.Color is
+     (CuBit.UI.Color (Unsigned_32 (C.Red) * 65_536 + Unsigned_32 (C.Green) * 256 + Unsigned_32 (C.Blue)));
+
+   function RGB_To_ARGB (C : A.RGB_Color) return Unsigned_32 is
+     (16#FF00_0000# or Shift_Left (Unsigned_32 (C.Red), 16)
+      or Shift_Left (Unsigned_32 (C.Green), 8) or Unsigned_32 (C.Blue));
+
+   function Color_To_RGB (C : CuBit.UI.Color) return A.RGB_Color is
+      Raw : constant Unsigned_32 := Unsigned_32 (C);
+   begin
+      return
+        (Red   => A.Color_Channel ((Shift_Right (Raw, 16)) and 255),
+         Green => A.Color_Channel ((Shift_Right (Raw, 8)) and 255),
+         Blue  => A.Color_Channel (Raw and 255));
+   end Color_To_RGB;
+
+   function Preset_Solid_RGB (Prefs : A.Preferences) return A.RGB_Color is
+      package PW renames CuBit.Procedural_Wallpapers;
+      Raw : constant Unsigned_32 :=
+        (if Prefs.Color = A.Ocean then PW.Ocean_Color
+         elsif Prefs.Scheme = A.Alloy_Dark then PW.Slate_Dark_Color
+         else PW.Slate_Light_Color);
+   begin
+      return Color_To_RGB (CuBit.UI.Color (Raw and 16#00FF_FFFF#));
+   end Preset_Solid_RGB;
+
+   procedure Paint_Gradient_To_Canvas
+     (C              : CuBit.UI.Canvas;
+      Bounds         : CuBit.UI.Rect;
+      Primary_ARGB   : Unsigned_32;
+      Secondary_ARGB : Unsigned_32;
+      Direction      : A.Gradient_Direction)
+   is
+      use type System.Address;
+      package CG renames Client_Canvas_Geometry;
+      P   : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (C, Bounds);
+      Num : constant CG.Component := C.densityNumerator;
+      Den : constant CG.Component := C.densityDenominator;
+      BX0, BY0, BX1, BY1, PX0, PY0, PX1, PY1 : Natural;
+   begin
+      if C.addr = System.Null_Address or else C.pitch = 0
+        or else CuBit.UI.Is_Empty (P) or else Bounds.w = 0 or else Bounds.h = 0
+      then
+         return;
+      end if;
+      if C.originX > CG.Logical_Edge'Last - (Bounds.x + Bounds.w)
+        or else C.originY > CG.Logical_Edge'Last - (Bounds.y + Bounds.h)
+      then
+         return;
+      end if;
+      BX0 := CG.Relative (C.originX, Bounds.x, Num, Den);
+      BY0 := CG.Relative (C.originY, Bounds.y, Num, Den);
+      BX1 := CG.Relative (C.originX, Bounds.x + Bounds.w, Num, Den);
+      BY1 := CG.Relative (C.originY, Bounds.y + Bounds.h, Num, Den);
+      PX0 := CG.Relative (C.originX, P.x, Num, Den);
+      PY0 := CG.Relative (C.originY, P.y, Num, Den);
+      PX1 := CG.Relative (C.originX, P.x + P.w, Num, Den);
+      PY1 := CG.Relative (C.originY, P.y + P.h, Num, Den);
+      if BX1 <= BX0 or else BY1 <= BY0 or else PX1 <= PX0 or else PY1 <= PY0
+        or else PX0 < BX0 or else PY0 < BY0
+        or else PX1 > C.pitch / 4
+      then
+         return;
+      end if;
+      CuBit.Procedural_Wallpapers.Render_Gradient_Rect
+        (Target         => C.addr + Storage_Offset (BY0 * C.pitch + BX0 * 4),
+         Pitch          => C.pitch,
+         Origin_X       => 0,
+         Origin_Y       => 0,
+         CW             => BX1 - BX0,
+         CH             => BY1 - BY0,
+         Clip_X         => PX0 - BX0,
+         Clip_Y         => PY0 - BY0,
+         Clip_W         => PX1 - PX0,
+         Clip_H         => PY1 - PY0,
+         Primary_ARGB   => Primary_ARGB,
+         Secondary_ARGB => Secondary_ARGB,
+         Direction      => Direction);
+   end Paint_Gradient_To_Canvas;
+
    procedure Paint_Backdrop_Preview
      (C      : CuBit.UI.Canvas;
       Bounds : CuBit.UI.Rect;
@@ -349,28 +646,29 @@ package body Settings_View is
    is
       package PW renames CuBit.Procedural_Wallpapers;
       use type PW.Wallpaper_Kind;
-      Flat_Col : CuBit.UI.Color;
    begin
-      if Prefs.Kind = A.Solid then
-         if Prefs.Color = A.Ocean then
-            Flat_Col := CuBit.UI.Color (PW.Ocean_Color and 16#00FF_FFFF#);
-         elsif Prefs.Scheme = A.Alloy_Dark then
-            Flat_Col := CuBit.UI.Color (PW.Slate_Dark_Color and 16#00FF_FFFF#);
-         else
-            Flat_Col := CuBit.UI.Color (PW.Slate_Light_Color and 16#00FF_FFFF#);
-         end if;
-         CuBit.UI.Fill_Rect (C, Bounds, Flat_Col);
-      else
-         declare
-            Slug : constant String := A.Name (Prefs.Image);
-            Kind : PW.Wallpaper_Kind := PW.For_Slug (Slug);
-         begin
-            if Kind = PW.None then
-               Kind := PW.Alloy_Blueprint;
-            end if;
-            Paint_Procedural_To_Canvas (C, Bounds, Kind);
-         end;
-      end if;
+      case Prefs.Kind is
+         when A.Solid =>
+            CuBit.UI.Fill_Rect (C, Bounds, RGB_To_Color (Preset_Solid_RGB (Prefs)));
+         when A.Custom_Solid =>
+            CuBit.UI.Fill_Rect (C, Bounds, RGB_To_Color (Prefs.Custom_Primary));
+         when A.Gradient =>
+            Paint_Gradient_To_Canvas
+              (C, Bounds,
+               RGB_To_ARGB (Prefs.Custom_Primary),
+               RGB_To_ARGB (Prefs.Custom_Secondary),
+               Prefs.Direction);
+         when A.Image =>
+            declare
+               Slug : constant String := A.Name (Prefs.Image);
+               Kind : PW.Wallpaper_Kind := PW.For_Slug (Slug);
+            begin
+               if Kind = PW.None then
+                  Kind := PW.Alloy_Blueprint;
+               end if;
+               Paint_Procedural_To_Canvas (C, Bounds, Kind);
+            end;
+      end case;
    end Paint_Backdrop_Preview;
 
    procedure Draw_Appearance_Preview
@@ -397,10 +695,8 @@ package body Settings_View is
       if Bounds.w < 40 or else Bounds.h < 40 then
          return;
       end if;
-
       Paint_Backdrop_Preview (C, Bounds, Prefs);
       CuBit.UI.Stroke_Rect (C, Bounds, Colors.shadow, Colors.highlight);
-
       if Win_W >= 60 and then Win_H >= WC.Client_Top + UM.Control_Height + UM.Space_S then
          CuBit.UI.Fill_Rect (C, Win_R, Preview_Colors.face);
          CuBit.UI.Stroke_Rect (C, Win_R, Chrome.Active_Border, Chrome.Active_Border);
@@ -430,264 +726,8 @@ package body Settings_View is
       end if;
    end Draw_Appearance_Preview;
 
-   procedure Render_Appearance
-     (V      : in out View_State;
-      C      : CuBit.UI.Canvas;
-      UI_St  : in out CuBit.UI.State.UI_State;
-      Map    : in out CuBit.UI.Controls.Control_Map;
-      Area   : CuBit.UI.Rect;
-      Damage : CuBit.UI.Rect;
-      Colors : CuBit.UI.Theme)
-   is
-      Top_H     : constant Natural := 136;
-      Top_R     : constant CuBit.UI.Rect := (Area.x, Area.y, Area.w, Natural'Min (Top_H, Area.h));
-      Bot_Y     : constant Natural := Top_R.y + Top_R.h + 10;
-      Bot_H     : constant Natural := (if Area.y + Area.h > Bot_Y then Area.y + Area.h - Bot_Y else 0);
-      Bot_R     : constant CuBit.UI.Rect := (Area.x, Bot_Y, Area.w, Bot_H);
-      Inner     : CuBit.UI.Rect;
-      Scheme_Ix : Natural := (if V.Model.Pending_Appearance.Scheme = A.Alloy_Dark then 1 else 0);
-      Pl_Ix     : Natural := A.Placement'Pos (V.Model.Pending_Appearance.Position);
-      Changed   : Boolean := False;
-      Res       : CuBit.UI.Widget_Result;
-      Is_Dark   : constant Boolean := Is_Dark_Theme (Colors);
-      Card_Bg   : constant CuBit.UI.Color := (if Is_Dark then 16#232B35# else 16#F2F5F9#);
-      Card_Hot  : constant CuBit.UI.Color := (if Is_Dark then 16#2E3845# else 16#FFFFFF#);
-      Edge_Col  : constant CuBit.UI.Color := Card_Edge_Color (Colors);
-   begin
-      --  Section 1: Live Preview & Alloy Theme (matching Desktop_Settings)
-      Draw_Section_Card (C, Top_R, Colors, "", Inner, Padding => 12);
-      if Inner.w > 220 and then Inner.h >= 96 then
-         declare
-            Prev_W  : constant Natural := 172;
-            Prev_H  : constant Natural := Natural'Min (96, Inner.h - 18);
-            Prev_R  : constant CuBit.UI.Rect := (Inner.x, Inner.y, Prev_W, Prev_H);
-            Right_X : constant Natural := Inner.x + Prev_W + 20;
-            Right_W : constant Natural := (if Inner.w > Prev_W + 20 then Inner.w - Prev_W - 20 else 0);
-         begin
-            Draw_Appearance_Preview (C, Prev_R, V.Model.Pending_Appearance, Colors);
-            W.Label (C, (Inner.x, Inner.y + Prev_H + 3, Prev_W, 18), Colors,
-                     "Live preview", Muted => True);
-
-            if Right_W >= 180 then
-               CuBit.UI.Draw_Emphasis_Text_Transparent
-                 (C, Right_X, Inner.y, "Theme", Colors.accent);
-               declare
-                  Light_W : constant Natural := 26 + CuBit.UI.UI_Text_Width ("Light") + 12;
-                  Dark_W  : constant Natural := 26 + CuBit.UI.UI_Text_Width ("Dark") + 12;
-               begin
-                  W.Label (C, (Right_X, Inner.y + 27, 54, 20), Colors, "Theme:");
-                  W.Radio_Button
-                    (C, UI_St, Map, ID_SCHEME_FIRST,
-                     (Right_X + 58, Inner.y + 25, Light_W, 22), Damage, Colors,
-                     "Light", SelectedValue => 0, Value => Scheme_Ix, Result => Res);
-                  W.Radio_Button
-                    (C, UI_St, Map,
-                     CuBit.UI.Controls.Control_ID (Natural (ID_SCHEME_FIRST) + 1),
-                     (Right_X + 58 + Light_W + 10, Inner.y + 25, Dark_W, 22), Damage, Colors,
-                     "Dark", SelectedValue => 1, Value => Scheme_Ix, Result => Res);
-                  V.Model.Pending_Appearance.Scheme :=
-                    (if Scheme_Ix = 1 then A.Alloy_Dark else A.Alloy_Light);
-               end;
-               W.Label (C, (Right_X, Inner.y + 58, Right_W, 20), Colors,
-                        "Applies to desktop chrome and shared-toolkit apps immediately.",
-                        Muted => True);
-            end if;
-         end;
-      end if;
-
-      --  Section 2: Desktop Background & Scrollable Procedural Wallpaper Gallery
-      if Bot_H >= 140 then
-         Draw_Section_Card (C, Bot_R, Colors, "", Inner, Padding => 12);
-         if Inner.w > 220 and then Inner.h >= 110 then
-            declare
-               Ocean_W  : constant Natural := W.Button_Width ("Ocean");
-               Slate_W  : constant Natural := W.Button_Width ("Slate");
-               Ocean_X  : constant Natural := Inner.x + Inner.w - Ocean_W;
-               Slate_X  : constant Natural := (if Ocean_X > Slate_W + 6 then Ocean_X - Slate_W - 6 else Inner.x);
-               Solid_LX : constant Natural := (if Slate_X > 70 then Slate_X - 70 else Inner.x);
-               Gal_Y    : constant Natural := Inner.y + 30;
-               Bot_Bar_H : constant Natural := 30;
-               Gal_H    : constant Natural :=
-                 (if Inner.h > 30 + Bot_Bar_H + 8 then Inner.h - 30 - Bot_Bar_H - 8 else 0);
-               Gal_R    : constant CuBit.UI.Rect := (Inner.x, Gal_Y, Inner.w, Gal_H);
-               SB_W     : constant Positive := 16;
-               Pad      : constant Positive := 8;
-               Gap      : constant Positive := 8;
-               Thumb_H  : constant Positive := 64;
-               Foot_H   : constant Positive := 22;
-               Card_H   : constant Positive := Thumb_H + Foot_H + 4;
-               Row_Pitch : constant Positive := Card_H + Gap;
-               Sel_Idx  : Natural := M.Selected_Wallpaper_Index (V.Model);
-               Slate_Sel : constant Boolean :=
-                 V.Model.Pending_Appearance.Kind = A.Solid
-                 and then V.Model.Pending_Appearance.Color = A.Slate;
-               Ocean_Sel : constant Boolean :=
-                 V.Model.Pending_Appearance.Kind = A.Solid
-                 and then V.Model.Pending_Appearance.Color = A.Ocean;
-            begin
-               --  Top header row: "Desktop background" + Solid fill Slate / Ocean buttons
-               CuBit.UI.Draw_Emphasis_Text_Transparent
-                 (C, Inner.x, Inner.y + 3, "Desktop background", Colors.accent);
-               if Solid_LX > Inner.x + 150 then
-                  W.Label (C, (Solid_LX, Inner.y + 3, 66, 20), Colors, "Solid fill", Muted => True);
-               end if;
-               W.Button (C, UI_St, Map, ID_SOLID_SLATE, (Slate_X, Inner.y, Slate_W, 24),
-                         Damage, Colors, (if Slate_Sel then "* Slate" else "Slate"), Res);
-               if Res.activated then
-                  M.Select_Solid (V.Model, A.Slate);
-                  Sel_Idx := 0;
-               end if;
-               W.Button (C, UI_St, Map, ID_SOLID_OCEAN, (Ocean_X, Inner.y, Ocean_W, 24),
-                         Damage, Colors, (if Ocean_Sel then "* Ocean" else "Ocean"), Res);
-               if Res.activated then
-                  M.Select_Solid (V.Model, A.Ocean);
-                  Sel_Idx := 0;
-               end if;
-
-               --  Sunken 3-column procedural wallpaper thumbnail gallery
-               if Gal_H >= Card_H + Pad then
-                  declare
-                     Cols       : constant Positive := (if Gal_R.w >= 480 then 3 else 2);
-                     Total_Rows : constant Positive := (M.Wallpaper_Count + Cols - 1) / Cols;
-                     Vis_Rows   : constant Positive :=
-                       Positive (Integer'Max (1, (Integer (Gal_H) - 2 * Pad + Gap) / Row_Pitch));
-                     Need_SB    : constant Boolean := Total_Rows > Vis_Rows;
-                     Max_Top    : constant Natural :=
-                       (if Total_Rows > Vis_Rows then Total_Rows - Vis_Rows else 0);
-                     View_W     : constant Natural :=
-                       (if Need_SB and then Gal_R.w > SB_W + 4 then Gal_R.w - SB_W - 2 else Gal_R.w);
-                     View_R     : constant CuBit.UI.Rect := (Gal_R.x, Gal_R.y, View_W, Gal_R.h);
-                     Card_W     : constant Natural :=
-                       (if View_W > 2 * Pad + (Cols - 1) * Gap
-                        then (View_W - 2 * Pad - (Cols - 1) * Gap) / Cols
-                        else 80);
-                     Gal_Clip   : constant CuBit.UI.Canvas :=
-                       CuBit.UI.With_Clip (C, (View_R.x + 1, View_R.y + 1,
-                                               (if View_R.w > 2 then View_R.w - 2 else 0),
-                                               (if View_R.h > 2 then View_R.h - 2 else 0)));
-                     PC         : constant CuBit.UI.Canvas :=
-                       CuBit.UI.With_Repair_Clip (C, Damage);
-                  begin
-                     if V.Model.Wallpaper_Scroll > Max_Top then
-                        V.Model.Wallpaper_Scroll := Max_Top;
-                     end if;
-                     CuBit.UI.Fill_Rect (C, Gal_R, Colors.field);
-
-                     for Row_Off in 0 .. Vis_Rows loop
-                        declare
-                           Grid_Row : constant Natural := V.Model.Wallpaper_Scroll + Row_Off;
-                           Card_Y   : constant Natural := Gal_R.y + Pad + Row_Off * Row_Pitch;
-                        begin
-                           exit when Grid_Row >= Total_Rows;
-                           exit when Row_Off > 0 and then Card_Y >= Gal_R.y + Gal_R.h - 4;
-                           for Col in 0 .. Cols - 1 loop
-                              declare
-                                 Idx : constant Natural := Grid_Row * Cols + Col + 1;
-                                 Card_X : constant Natural := Gal_R.x + Pad + Col * (Card_W + Gap);
-                                 Card_R : constant CuBit.UI.Rect := (Card_X, Card_Y, Card_W, Card_H);
-                                 Vis_Card : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (Gal_Clip, Card_R);
-                                 Thumb_R : constant CuBit.UI.Rect :=
-                                   (Card_X + 2, Card_Y + 2,
-                                    (if Card_W > 4 then Card_W - 4 else 0), Thumb_H);
-                                 Foot_R : constant CuBit.UI.Rect :=
-                                   (Card_X + 1, Card_Y + 2 + Thumb_H,
-                                    (if Card_W > 2 then Card_W - 2 else 0),
-                                    (if Card_H > Thumb_H + 3 then Card_H - Thumb_H - 3 else 0));
-                                 CID : CuBit.UI.Controls.Control_ID;
-                                 Card_Res : CuBit.UI.Widget_Result;
-                                 Is_Chosen : Boolean;
-                                 Rim_Col, Foot_Bg, Foot_Ink : CuBit.UI.Color;
-                                 Lbl_X, Lbl_Y, Lbl_W : Natural;
-                              begin
-                                 exit when Idx > M.Wallpaper_Count;
-                                 CID := CuBit.UI.Controls.Control_ID
-                                   (Natural (ID_WP_ITEM_FIRST) + Idx - 1);
-                                 CuBit.UI.Controls.Add (Map, CID, CuBit.UI.Input_Rect (PC, Vis_Card), Damage);
-                                 Card_Res := CuBit.UI.State.Button
-                                   (UI_St, CuBit.UI.Controls.Bounds (Map, CID),
-                                    CuBit.UI.State.Widget_ID (CID));
-                                 if Card_Res.activated then
-                                    CuBit.UI.State.Request_Followup_Render (UI_St);
-                                    M.Select_Wallpaper (V.Model, M.Wallpaper_Index (Idx));
-                                    Sel_Idx := Idx;
-                                 end if;
-
-                                 Is_Chosen := (Idx = Sel_Idx);
-                                 Rim_Col :=
-                                   (if Is_Chosen then Colors.accent
-                                    elsif Card_Res.hot then Colors.highlight
-                                    else Edge_Col);
-                                 Foot_Bg :=
-                                   (if Is_Chosen then Colors.selection
-                                    elsif Card_Res.hot then Card_Hot
-                                    else Card_Bg);
-                                 Foot_Ink :=
-                                   (if Is_Chosen then Colors.selectionText else Colors.text);
-
-                                 CuBit.UI.Fill_Rect
-                                   (Gal_Clip, Card_R, (if Card_Res.hot then Card_Hot else Card_Bg));
-                                 if Thumb_R.w > 0 and then Thumb_R.h > 0 then
-                                    Blit_Cached_Thumbnail (Gal_Clip, Thumb_R, M.Wallpaper_Index (Idx));
-                                    CuBit.UI.Stroke_Rect (Gal_Clip, Thumb_R, Edge_Col, Edge_Col);
-                                 end if;
-                                 if Foot_R.w > 0 and then Foot_R.h > 0 then
-                                    declare
-                                       Lbl : constant String := M.Wallpaper_Label (M.Wallpaper_Index (Idx));
-                                    begin
-                                       Lbl_W := CuBit.UI.UI_Text_Width (Lbl);
-                                       Lbl_X := Foot_R.x + (if Foot_R.w > Lbl_W + 8 then (Foot_R.w - Lbl_W) / 2 else 4);
-                                       Lbl_Y := Center_Y (Foot_R);
-                                       CuBit.UI.Fill_Rect (Gal_Clip, Foot_R, Foot_Bg);
-                                       CuBit.UI.Draw_UI_Text_Transparent
-                                         (CuBit.UI.With_Clip (Gal_Clip, Foot_R), Lbl_X, Lbl_Y, Lbl, Foot_Ink);
-                                    end;
-                                 end if;
-                                 CuBit.UI.Stroke_Rect (Gal_Clip, Card_R, Rim_Col, Rim_Col);
-                                 if Is_Chosen and then Card_R.w > 4 and then Card_R.h > 4 then
-                                    CuBit.UI.Stroke_Rect
-                                      (Gal_Clip, (Card_R.x + 1, Card_R.y + 1, Card_R.w - 2, Card_R.h - 2),
-                                       Colors.accent, Colors.accent);
-                                 end if;
-                              end;
-                           end loop;
-                        end;
-                     end loop;
-
-                     if Need_SB then
-                        W.Vertical_Scrollbar
-                          (C, UI_St, Map, ID_WP_SCROLL,
-                           (Gal_R.x + Gal_R.w - SB_W - 1, Gal_R.y + 1, SB_W, Gal_R.h - 2),
-                           Damage, Colors, 0, Max_Top, V.Model.Wallpaper_Scroll, Res,
-                           PageSize => Vis_Rows, WheelArea => Gal_R, WheelStep => 1);
-                     end if;
-                     CuBit.UI.Stroke_Rect (C, Gal_R, Colors.shadow, Colors.highlight);
-                  end;
-               end if;
-
-               --  Bottom row: Placement (Fill / Fit / Center)
-               declare
-                  Pl_Y : constant Natural := Gal_Y + Gal_H + 8;
-                  Pl_W : constant Natural := Natural'Min (240, Inner.w - 90);
-               begin
-                  if Pl_Y + 26 <= Inner.y + Inner.h then
-                     W.Label (C, (Inner.x, Pl_Y + 3, 86, 20), Colors, "Placement", Muted => True);
-                     W.Segmented_Control
-                       (C, UI_St, Map, ID_PLACEMENT_FIRST,
-                        (Inner.x + Inner.w - Pl_W, Pl_Y, Pl_W, 26),
-                        Damage, Colors, PLACE_TABS, Pl_Ix, Changed,
-                        Enabled => V.Model.Pending_Appearance.Kind = A.Image);
-                     if Changed then
-                        V.Model.Pending_Appearance.Position := A.Placement'Val (Pl_Ix);
-                     end if;
-                  end if;
-               end;
-            end;
-         end if;
-      end if;
-   end Render_Appearance;
-
    ---------------------------------------------------------------------------
-   --  Display Arrangement Stage projection & tile geometry (matching Desktop)
+   --  Display Arrangement Stage projection & tile geometry
    ---------------------------------------------------------------------------
    Stage_Margin       : constant := 14;
    Primary_Bar_Inset  : constant := 5;
@@ -757,7 +797,6 @@ package body Settings_View is
       if V.Dragging_Display and then V.Model.Pending_Layout.Count > 1
         and then V.Model.Selected_Display in 1 .. V.Model.Pending_Layout.Count
       then
-         --  Normalization moves the desktop origin, not the stationary tile.
          declare
             Anchor : constant DL.Viewport_Index :=
               (if V.Model.Selected_Display = 1 then 2 else 1);
@@ -777,80 +816,1032 @@ package body Settings_View is
          h => Natural (Integer'Max (1, Integer (R.Bottom - R.Top) / T.Divisor)));
    end Tile_Rect;
 
-   procedure Render_Display
+   ---------------------------------------------------------------------------
+   --  Declarative Boxes.Tree builders (one per Settings page)
+   ---------------------------------------------------------------------------
+   procedure Build_Appearance_Tree (V : in out View_State) is
+      T        : B.Tree renames V.Layout_Tree;
+      Prefs    : A.Preferences renames V.Model.Pending_Appearance;
+      Is_Dark  : constant Boolean := Prefs.Scheme = A.Alloy_Dark;
+      Is_Img   : constant Boolean := Prefs.Kind = A.Image;
+      Is_Solid : constant Boolean := Prefs.Kind in A.Solid | A.Custom_Solid;
+      Is_Grad  : constant Boolean := Prefs.Kind = A.Gradient;
+      Pl_Ix    : constant Natural := A.Placement'Pos (Prefs.Position);
+      Dir_Ix   : constant Natural := A.Gradient_Direction'Pos (Prefs.Direction);
+      C1_Hex   : constant String := CW.Format_Hex (RGB_To_Color (Prefs.Custom_Primary));
+      C2_Hex   : constant String := CW.Format_Hex (RGB_To_Color (Prefs.Custom_Secondary));
+   begin
+      B.Begin_Section (T, "Theme & Preview");
+         B.Begin_Row (T, Spacing => UM.Space_L, Align => B.Align_Center, Width_Growth => B.Fill);
+            B.Begin_Column (T, Spacing => UM.Space_XS, Align => B.Align_Center);
+               B.Add_Block (T, ID_APPEARANCE_PREV, B.Fixed_Hint (172), B.Fixed_Hint (96));
+               B.Add_Label (T, "Live preview", B.Muted_Text);
+            B.End_Box (T);
+            B.Begin_Form (T);
+               B.Begin_Form_Row (T, "Theme");
+                  B.Begin_Flow_Row (T, Spacing => UM.Space_M);
+                     B.Add_Radio (T, "Light", not Is_Dark, ID_SCHEME_FIRST);
+                     B.Add_Radio (T, "Dark", Is_Dark, ID_SCHEME_FIRST + 1);
+                  B.End_Box (T);
+               B.End_Box (T);
+            B.End_Box (T);
+         B.End_Box (T);
+      B.End_Box (T);
+
+      B.Begin_Section (T, "Desktop Background");
+         if Is_Grad then
+            B.Begin_Form (T);
+               B.Begin_Form_Row (T, "Style");
+                  B.Begin_Flow_Row (T, Spacing => UM.Space_M);
+                     B.Add_Radio (T, "Wallpaper", Is_Img, ID_BG_TYPE_FIRST);
+                     B.Add_Radio (T, "Solid Color", Is_Solid, ID_BG_TYPE_FIRST + 1);
+                     B.Add_Radio (T, "Gradient", Is_Grad, ID_BG_TYPE_FIRST + 2);
+                  B.End_Box (T);
+               B.End_Box (T);
+               B.Begin_Form_Row (T, "Direction");
+                  B.Begin_Flow_Row (T, Spacing => UM.Space_M);
+                     B.Add_Radio (T, "Vertical", Dir_Ix = 0, ID_GRAD_DIR_FIRST);
+                     B.Add_Radio (T, "Horizontal", Dir_Ix = 1, ID_GRAD_DIR_FIRST + 1);
+                     B.Add_Radio (T, "Diagonal", Dir_Ix = 2, ID_GRAD_DIR_FIRST + 2);
+                  B.End_Box (T);
+               B.End_Box (T);
+               B.Begin_Form_Row (T, "Gradient stops");
+                  B.Begin_Flow_Row (T, Spacing => UM.Space_M);
+                     B.Add_Radio
+                       (T, "Color 1 (" & C1_Hex & ")",
+                        V.Editing_Stop = 1, ID_GRAD_STOP_1);
+                     B.Add_Radio
+                       (T, "Color 2 (" & C2_Hex & ")",
+                        V.Editing_Stop = 2, ID_GRAD_STOP_2);
+                     B.Add_Button (T, "Swap", ID_GRAD_SWAP);
+                  B.End_Box (T);
+               B.End_Box (T);
+            B.End_Box (T);
+            B.Add_Block
+              (T, ID_GRAD_BAR,
+               Width  => B.Expand_Hint (Minimum => 240, Preferred => 480),
+               Height => B.Fixed_Hint (24));
+            B.Add_Block
+              (T, ID_COLOR_WHEEL,
+               Width  => B.Expand_Hint (Minimum => 260, Preferred => 480),
+               Height => B.Fixed_Hint (152));
+         else
+            B.Begin_Form (T);
+               B.Begin_Form_Row (T, "Style");
+                  B.Begin_Flow_Row (T, Spacing => UM.Space_M);
+                     B.Add_Radio (T, "Wallpaper", Is_Img, ID_BG_TYPE_FIRST);
+                     B.Add_Radio (T, "Solid Color", Is_Solid, ID_BG_TYPE_FIRST + 1);
+                     B.Add_Radio (T, "Gradient", Is_Grad, ID_BG_TYPE_FIRST + 2);
+                  B.End_Box (T);
+               B.End_Box (T);
+            B.End_Box (T);
+
+            if Is_Img then
+               B.Add_Block
+                 (T, ID_WP_GALLERY,
+                  Width   => B.Expand_Hint (Minimum => 240, Preferred => 480),
+                  Height  => B.Fixed_Hint (254),
+                  Scrolls => True);
+               B.Begin_Form (T);
+                  B.Begin_Form_Row (T, "Placement");
+                     B.Begin_Flow_Row (T, Spacing => UM.Space_M);
+                        B.Add_Radio (T, "Fill", Pl_Ix = 0, ID_PLACEMENT_FIRST);
+                        B.Add_Radio (T, "Fit", Pl_Ix = 1, ID_PLACEMENT_FIRST + 1);
+                        B.Add_Radio (T, "Center", Pl_Ix = 2, ID_PLACEMENT_FIRST + 2);
+                     B.End_Box (T);
+                  B.End_Box (T);
+               B.End_Box (T);
+            else
+               B.Add_Block
+                 (T, ID_COLOR_WHEEL,
+                  Width  => B.Expand_Hint (Minimum => 260, Preferred => 480),
+                  Height => B.Fixed_Hint (164));
+            end if;
+         end if;
+      B.End_Box (T);
+   end Build_Appearance_Tree;
+
+   procedure Build_Display_Tree (V : in out View_State) is
+      use type M.Scale_Preset;
+      T       : B.Tree renames V.Layout_Tree;
+      Has_Sel : constant Boolean := V.Model.Scene_Selected in 1 .. V.Model.Scene_Total;
+   begin
+      B.Begin_Section (T, "Display Arrangement");
+         B.Add_Block
+           (T, ID_ARRANGEMENT_STAGE,
+            Width  => B.Expand_Hint (Minimum => 240, Preferred => 480),
+            Height => B.Fixed_Hint (164));
+         B.Begin_Form (T);
+            B.Begin_Form_Row (T, "Display mode");
+               if V.Model.Has_Secondary_Display then
+                  B.Begin_Flow_Row (T, Spacing => UM.Space_M);
+                     B.Add_Radio (T, "Extend", not V.Model.Pending_Mirror, ID_DISP_MODE_EXTEND);
+                     B.Add_Radio (T, "Mirror", V.Model.Pending_Mirror, ID_DISP_MODE_MIRROR);
+                  B.End_Box (T);
+               else
+                  B.Add_Label (T, "Single display connected", B.Muted_Text);
+               end if;
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Interface scale");
+               B.Add_Spinner
+                 (T, M.Scale_Label (V.Model.Pending_Scale), ID_SCALE_SPIN,
+                  Can_Down => V.Model.Pending_Scale > M.Scale_Preset'First,
+                  Can_Up   => V.Model.Pending_Scale < M.Scale_Preset'Last,
+                  Width    => 148);
+               B.Add_Context_Help
+                 (T, ID_HELP_DISPLAY_SCALE,
+                  Title => "Interface scale",
+                  Text  => "Logical UI scale for desktop chrome and apps." & ASCII.LF
+                           & "Auto picks a scale from each monitor's physical DPI. "
+                           & "Custom scales apply immediately when you click Apply.");
+            B.End_Box (T);
+         B.End_Box (T);
+         if V.Model.Pending_Layout.Count > 1 and then not V.Model.Pending_Mirror then
+            B.Add_Label (T, "Drag monitor tiles above to arrange, then click Apply.", B.Muted_Text);
+         end if;
+      B.End_Box (T);
+
+      B.Begin_Section (T, "Saved Display Scenes");
+         if V.Model.Scene_Total = 0 then
+            B.Add_Label (T, "No saved scenes yet.", B.Muted_Text);
+         else
+            declare
+               List_H : constant B.Extent :=
+                 B.Extent (Natural'Min (104, V.Model.Scene_Total * 26 + 4));
+            begin
+               B.Add_Block
+                 (T, ID_SCENE_LIST_BLOCK,
+                  Width   => B.Expand_Hint (Minimum => 200, Preferred => 480),
+                  Height  => B.Fixed_Hint (List_H),
+                  Scrolls => True);
+            end;
+         end if;
+         B.Begin_Flow_Row (T, Spacing => UM.Space_S);
+            B.Add_Button (T, "Toggle Extend / Mirror", ID_SCENE_TOGGLE, Enabled => Has_Sel);
+            B.Add_Button (T, "Forget Scene", ID_SCENE_FORGET, Enabled => Has_Sel);
+            BR.Add_Icon_Button (T, "Refresh", ID_SCENE_REFRESH,
+                                Icon_Slot => Action_Slot (Icon_Refresh), Icon_Size => 16);
+            B.Add_Context_Help
+              (T, ID_HELP_DISPLAY_SCENES,
+               Title => "Saved Display Scenes",
+               Text  => "Remembers multi-monitor layouts by EDID." & ASCII.LF
+                        & "CuBit saves Extend/Mirror topology, positions, primary screen, "
+                        & "and scale automatically when you click Apply.");
+         B.End_Box (T);
+      B.End_Box (T);
+   end Build_Display_Tree;
+
+   procedure Build_Input_Tree (V : in out View_State) is
+      T  : B.Tree renames V.Layout_Tree;
+      IP : M.Input_Prefs renames V.Model.Pending_Input;
+   begin
+      B.Begin_Section (T, "Pointer & Touchpad");
+         B.Begin_Form (T);
+            B.Begin_Form_Row (T, "Mouse sensitivity");
+               B.Add_Spinner
+                 (T, Img (IP.Mouse_Sensitivity) & "%", ID_MOUSE_SPIN,
+                  Can_Down => IP.Mouse_Sensitivity >= M.Sensitivity_Min + M.Sensitivity_Step,
+                  Can_Up   => IP.Mouse_Sensitivity <= M.Sensitivity_Max - M.Sensitivity_Step,
+                  Width    => 144);
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Touchpad sensitivity");
+               B.Add_Spinner
+                 (T, Img (IP.Touchpad_Sensitivity) & "%", ID_PAD_SPIN,
+                  Can_Down => IP.Touchpad_Sensitivity >= M.Sensitivity_Min + M.Sensitivity_Step,
+                  Can_Up   => IP.Touchpad_Sensitivity <= M.Sensitivity_Max - M.Sensitivity_Step,
+                  Width    => 144);
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Scroll direction");
+               B.Add_Checkbox (T, "Natural (inverted) scroll", IP.Invert_Scroll, ID_CHK_INVERT);
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Touchpad gestures");
+               B.Add_Checkbox (T, "Two-finger scrolling", IP.Two_Finger_Scroll, ID_CHK_TWOFINGER);
+            B.End_Box (T);
+         B.End_Box (T);
+      B.End_Box (T);
+
+      B.Begin_Section (T, "Keyboard Auto-Repeat");
+         B.Begin_Form (T);
+            B.Begin_Form_Row (T, "Auto-repeat");
+               B.Add_Checkbox (T, "Repeat keys while held down", IP.Key_Repeat_Enabled, ID_CHK_REPEAT);
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Repeat delay");
+               B.Add_Spinner
+                 (T, Img (IP.Key_Repeat_Delay_Ms) & " ms", ID_DELAY_SPIN,
+                  Can_Down => IP.Key_Repeat_Delay_Ms >= M.Repeat_Delay_Min + M.Repeat_Delay_Step,
+                  Can_Up   => IP.Key_Repeat_Delay_Ms <= M.Repeat_Delay_Max - M.Repeat_Delay_Step,
+                  Enabled  => IP.Key_Repeat_Enabled,
+                  Width    => 144);
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Repeat rate");
+               B.Add_Spinner
+                 (T, Img (IP.Key_Repeat_Rate_Hz) & " Hz", ID_RATE_SPIN,
+                  Can_Down => IP.Key_Repeat_Rate_Hz >= M.Repeat_Rate_Min + M.Repeat_Rate_Step,
+                  Can_Up   => IP.Key_Repeat_Rate_Hz <= M.Repeat_Rate_Max - M.Repeat_Rate_Step,
+                  Enabled  => IP.Key_Repeat_Enabled,
+                  Width    => 144);
+            B.End_Box (T);
+         B.End_Box (T);
+      B.End_Box (T);
+   end Build_Input_Tree;
+
+   procedure Build_Region_Tree (V : in out View_State) is
+      T        : B.Tree renames V.Layout_Tree;
+      Auto_Loc : constant Boolean := V.Model.Pending_Auto_Location;
+      Q_Text   : constant String :=
+        V.Model.Location_Query (1 .. V.Model.Location_Q_Len)
+        & (if not Auto_Loc and then V.Text_Focus = Focus_Location_Query then "_" else "");
+      Filt_Txt : constant String :=
+        V.Model.Zone_Filter (1 .. V.Model.Zone_Filter_Len)
+        & (if V.Text_Focus = Focus_Zone_Filter then "_" else "");
+      Loc_Info : constant String :=
+        (if V.Model.GeoIP_Busy then "Detecting location via Geo-IP..."
+         elsif V.Model.Location_Status.Len > 0 then M.Line_Text (V.Model.Location_Status)
+         else CuBit.Location.Summary (V.Model.Pending_Location));
+   begin
+      B.Begin_Section (T, "Location & Travel Time Zone");
+         B.Begin_Form (T);
+            B.Begin_Form_Row (T, "Automatic location");
+               B.Add_Checkbox
+                 (T, "Detect location automatically", Auto_Loc, ID_LOC_GEOIP,
+                  Enabled => not V.Model.GeoIP_Busy);
+               B.Add_Context_Help
+                 (T, ID_HELP_REGION_GEOIP,
+                  Title => "Automatic location",
+                  Text  => "Detects your city and time zone via Geo-IP." & ASCII.LF
+                           & "Sends one read-only HTTPS request to get.geojs.io:443 "
+                           & "from settings.app only; the compositor has zero network access.");
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Automatic time zone");
+               B.Add_Checkbox
+                 (T, "Update time zone automatically", V.Model.Pending_Auto_TZ, ID_CHK_AUTOTZ);
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "ZIP / City");
+               B.Add_Text_Field
+                 (T, Q_Text, ID_LOC_FIELD,
+                  Enabled    => not Auto_Loc,
+                  Min_Width  => 120,
+                  Pref_Width => 200,
+                  Fill       => True);
+               B.Add_Button (T, "Set", ID_LOC_SET, Enabled => not Auto_Loc);
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Active location", Label_Style => B.Muted_Text);
+               B.Add_Wrapping_Label (T, Loc_Info, B.Muted_Text);
+            B.End_Box (T);
+         B.End_Box (T);
+      B.End_Box (T);
+
+      B.Begin_Section (T, "Time Zone (" & Time_Zones.Name (V.Model.Pending_Zone) & ")");
+         B.Begin_Form (T);
+            B.Begin_Form_Row (T, "Filter");
+               B.Add_Text_Field (T, Filt_Txt, ID_ZONE_FILTER, Min_Width => 120, Pref_Width => 220, Fill => True);
+               B.Add_Button (T, "Clear", ID_ZONE_CLEAR);
+            B.End_Box (T);
+         B.End_Box (T);
+         B.Add_Block
+           (T, ID_ZONE_LIST_BLOCK,
+            Width   => B.Expand_Hint (Minimum => 200, Preferred => 480),
+            Height  => B.Fixed_Hint (136),
+            Scrolls => True);
+      B.End_Box (T);
+
+      B.Begin_Section (T, "Home Locale & Keyboard");
+         B.Begin_Form (T);
+            B.Begin_Form_Row (T, "Home locale");
+               B.Add_Spinner
+                 (T, CuBit.Locale.Tag (V.Model.Pending_Locale) & " - "
+                     & CuBit.Locale.Display_Name (V.Model.Pending_Locale),
+                  ID_LOCALE_SPIN, Width => 240);
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Keyboard layout");
+               B.Add_Spinner
+                 (T, CuBit.Locale.Keyboard_Tag (V.Model.Pending_Keyboard),
+                  ID_KB_SPIN, Width => 180);
+            B.End_Box (T);
+         B.End_Box (T);
+      B.End_Box (T);
+   end Build_Region_Tree;
+
+   procedure Build_Power_Tree (V : in out View_State) is
+      package SP renames CuBit.Screen_Power;
+      use type M.Power_Profile, SP.Screensaver_Kind, SP.Timeout_Seconds;
+      T : B.Tree renames V.Layout_Tree;
+
+      function Saver_Label (K : SP.Screensaver_Kind) return String is
+        (case K is
+           when SP.Saver_Off       => "Off",
+           when SP.Saver_Blank     => "Blank",
+           when SP.Saver_Clock     => "Clock",
+           when SP.Saver_Starfield => "Starfield",
+           when SP.Saver_Emblem    => "Emblem");
+   begin
+      B.Begin_Section (T, "CPU Performance Profile");
+         B.Begin_Form (T);
+            B.Begin_Form_Row (T, "Performance mode");
+               B.Begin_Flow_Row (T, Spacing => UM.Space_M);
+                  for Prof in M.Power_Profile loop
+                     B.Add_Radio
+                       (T, M.Profile_Label (Prof),
+                        Selected => V.Model.Pending_Profile = Prof,
+                        Id       => ID_POWER_PROF_FIRST + M.Power_Profile'Pos (Prof));
+                  end loop;
+               B.End_Box (T);
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Active profile", Label_Style => B.Muted_Text);
+               B.Add_Label (T, M.Profile_Label (V.Model.Applied_Profile));
+            B.End_Box (T);
+         B.End_Box (T);
+      B.End_Box (T);
+
+      B.Begin_Section (T, "Screen Saver & Display Power");
+         B.Begin_Form (T);
+            B.Begin_Form_Row (T, "Screensaver");
+               B.Begin_Flow_Row (T, Spacing => UM.Space_M, Row_Spacing => UM.Space_XS);
+                  for Kind in SP.Screensaver_Kind loop
+                     B.Add_Radio
+                       (T, Saver_Label (Kind),
+                        Selected => V.Model.Pending_Screen_Power.Saver = Kind,
+                        Id       => ID_SAVER_KIND_FIRST + SP.Screensaver_Kind'Pos (Kind));
+                  end loop;
+               B.End_Box (T);
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Start after");
+               B.Add_Spinner
+                 (T, M.Timeout_Label (V.Model.Pending_Screen_Power.Saver_Delay),
+                  ID_SAVER_DELAY_SPIN,
+                  Can_Down => V.Model.Pending_Screen_Power.Saver_Delay > 0,
+                  Can_Up   => V.Model.Pending_Screen_Power.Saver_Delay < 3600,
+                  Width    => 148);
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Turn off after");
+               B.Add_Spinner
+                 (T, M.Timeout_Label (V.Model.Pending_Screen_Power.Blank_Delay),
+                  ID_BLANK_DELAY_SPIN,
+                  Can_Down => V.Model.Pending_Screen_Power.Blank_Delay > 0,
+                  Can_Up   => V.Model.Pending_Screen_Power.Blank_Delay < 3600,
+                  Width    => 148);
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "KVM Retraining");
+               B.Add_Checkbox
+                 (T, "Enabled", V.Model.Pending_Screen_Power.Retrain_On_KVM_Wake,
+                  ID_CHK_KVM_RETRAIN);
+               B.Add_Context_Help
+                 (T, ID_HELP_KVM_RETRAIN,
+                  Title => "KVM Retraining",
+                  Text  => "Re-trains HDMI/DisplayPort links on wake." & ASCII.LF
+                           & "Enable this if an external monitor does not wake "
+                           & "from sleep when connected through a KVM switch or dock.");
+            B.End_Box (T);
+            B.Add_Separator (T);
+            B.Begin_Form_Row (T, "Display actions", Label_Style => B.Muted_Text);
+               B.Begin_Flow_Row (T, Spacing => UM.Space_S, Row_Spacing => UM.Space_XS);
+                  BR.Add_Icon_Button
+                    (T, "Preview", ID_BTN_SAVER_PREVIEW,
+                     Icon_Slot => Action_Slot (Icon_Preview_Saver), Icon_Size => 16,
+                     Accessible_Name => "Preview Screensaver");
+                  BR.Add_Icon_Button
+                    (T, "Blank Screen", ID_BTN_BLANK_NOW,
+                     Icon_Slot => Action_Slot (Icon_Blank_Screen), Icon_Size => 16);
+                  BR.Add_Icon_Button
+                    (T, "Reconnect Displays", ID_BTN_RETRAIN_DISP,
+                     Icon_Slot => Action_Slot (Icon_Reconnect), Icon_Size => 16);
+               B.End_Box (T);
+            B.End_Box (T);
+         B.End_Box (T);
+      B.End_Box (T);
+
+      B.Begin_Section (T, "Processor & Power Telemetry");
+         if V.Model.Power_Info.Available then
+            B.Begin_Form (T);
+               B.Begin_Form_Row (T, "Online CPUs", Label_Style => B.Muted_Text);
+                  B.Add_Label (T, Img (V.Model.Power_Info.Online_CPUs));
+               B.End_Box (T);
+               B.Begin_Form_Row (T, "CPU frequency", Label_Style => B.Muted_Text);
+                  B.Add_Wrapping_Label
+                    (T, Img (V.Model.Power_Info.Effective_MHz) & " MHz (base "
+                        & Img (V.Model.Power_Info.Base_MHz) & ", max "
+                        & Img (V.Model.Power_Info.Max_MHz) & " MHz)");
+               B.End_Box (T);
+               B.Begin_Form_Row (T, "Hardware P-States", Label_Style => B.Muted_Text);
+                  B.Add_Label
+                    (T, (if V.Model.Power_Info.HWP_Active then "Active" else "Inactive")
+                        & " / "
+                        & (if V.Model.Power_Info.Turbo_Enabled then "Turbo On" else "Turbo Off"));
+               B.End_Box (T);
+               if V.Model.Power_Info.Source_Summary.Len > 0 then
+                  B.Begin_Form_Row (T, "Power source", Label_Style => B.Muted_Text);
+                     B.Add_Wrapping_Label (T, M.Line_Text (V.Model.Power_Info.Source_Summary));
+                  B.End_Box (T);
+               end if;
+            B.End_Box (T);
+         else
+            B.Add_Wrapping_Label
+              (T, "power.svc telemetry unavailable on this platform.", B.Muted_Text);
+         end if;
+      B.End_Box (T);
+   end Build_Power_Tree;
+
+   procedure Build_System_Tree (V : in out View_State) is
+      T : B.Tree renames V.Layout_Tree;
+   begin
+      B.Begin_Section (T, "System Snapshots");
+         B.Begin_Flow_Row (T, Spacing => UM.Space_S);
+            BR.Add_Icon_Button (T, "Refresh", ID_SNAP_REFRESH,
+                                Icon_Slot => Action_Slot (Icon_Refresh), Icon_Size => 16);
+            if V.Model.Snap_Control then
+               BR.Add_Icon_Button (T, "Record Now", ID_SNAP_RECORD,
+                                   Icon_Slot => Action_Slot (Icon_Backup), Icon_Size => 16);
+               B.Add_Button (T, "Prune Old", ID_SNAP_GC);
+            end if;
+            B.Add_Context_Help
+              (T, ID_HELP_SNAPSHOTS,
+               Title => "System Snapshots",
+               Text  => "Atomic bootable generations managed by snapshots.svc." & ASCII.LF
+                        & "Click the star beside any snapshot to protect it from pruning.");
+         B.End_Box (T);
+
+         if not V.Model.Snap_Available then
+            B.Begin_Row (T, Spacing => UM.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+               B.Add_Icon (T, Slot_Empty_Snap, Edge => 32);
+               B.Add_Wrapping_Label
+                 (T, "snapshots.svc not active on this boot profile.", B.Muted_Text);
+            B.End_Box (T);
+         elsif V.Model.Snap_Total = 0 then
+            B.Begin_Row (T, Spacing => UM.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+               B.Add_Icon (T, Slot_Empty_Snap, Edge => 32);
+               B.Add_Wrapping_Label (T, "No system snapshots recorded yet.", B.Muted_Text);
+            B.End_Box (T);
+         else
+            B.Add_Block
+              (T, ID_SNAP_LIST_BLOCK,
+               Width   => B.Expand_Hint (Minimum => 200, Preferred => 480),
+               Height  => B.Fixed_Hint (340),
+               Scrolls => True);
+         end if;
+      B.End_Box (T);
+   end Build_System_Tree;
+
+   function Friendly_Title_Case (Raw : String) return String is
+      Buf       : String (1 .. 64) := [others => ' '];
+      Len       : Natural := 0;
+      New_Word  : Boolean := True;
+      Ch        : Character;
+   begin
+      for C of Raw loop
+         exit when Len = Buf'Length;
+         if C = '-' or else C = '_' or else C = '.' or else C = '/' then
+            if Len > 0 and then Buf (Len) /= ' ' then
+               Len := Len + 1;
+               Buf (Len) := ' ';
+            end if;
+            New_Word := True;
+         else
+            Ch := C;
+            if New_Word and then Ch in 'a' .. 'z' then
+               Ch := Character'Val (Character'Pos (Ch) - 32);
+            end if;
+            Len := Len + 1;
+            Buf (Len) := Ch;
+            New_Word := False;
+         end if;
+      end loop;
+      while Len > 0 and then Buf (Len) = ' ' loop
+         Len := Len - 1;
+      end loop;
+      return Buf (1 .. Len);
+   end Friendly_Title_Case;
+
+   function Friendly_Task_Name (Contract : String) return String is
+      First : Positive := Contract'First;
+      Last  : Natural := Contract'Last;
+   begin
+      if Contract = "cubit.media.image-decode/v1" then
+         return "Image Decoding";
+      elsif Contract = "cubit.net.geoip/v1" then
+         return "Location Lookup";
+      end if;
+      --  Strip leading "cubit." and trailing "/v*" version segment.
+      if Contract'Length > 6 and then Contract (First .. First + 5) = "cubit." then
+         First := First + 6;
+      end if;
+      for I in reverse First .. Last loop
+         if Contract (I) = '/' then
+            Last := I - 1;
+            exit;
+         end if;
+      end loop;
+      --  Prefer the final dot-separated segment when present (e.g. "media.image-decode" -> "Image Decode").
+      for I in reverse First .. Last loop
+         if Contract (I) = '.' and then I < Last then
+            First := I + 1;
+            exit;
+         end if;
+      end loop;
+      if Last < First then
+         return Contract;
+      end if;
+      return Friendly_Title_Case (Contract (First .. Last));
+   end Friendly_Task_Name;
+
+   function Friendly_Handler_Name (Program : String) return String is
+      Last : Natural := Program'Last;
+   begin
+      if Program = "image-codec.svc" then
+         return "Image Codec";
+      elsif Program = "geoip-worker.svc" then
+         return "Geo-IP Worker";
+      end if;
+      if Program'Length > 4
+        and then (Program (Last - 3 .. Last) = ".svc"
+                  or else Program (Last - 3 .. Last) = ".app")
+      then
+         Last := Last - 4;
+      end if;
+      if Last < Program'First then
+         return Program;
+      end if;
+      return Friendly_Title_Case (Program (Program'First .. Last));
+   end Friendly_Handler_Name;
+
+   function Friendly_Startup_Label (Activation : Natural) return String is
+     (case Activation is
+        when 0      => "Always running",
+        when 1      => "Starts on demand",
+        when 2      => "Isolated per app",
+        when others => "Managed automatically");
+
+   function Friendly_Access_Label
+     (Purity : Natural; Has_Net, Zone_Off : Boolean) return String is
+   begin
+      case Purity is
+         when 0 =>
+            return "Offline (no network or file access)";
+         when 1 =>
+            return "Local workspace only (no network)";
+         when 2 =>
+            if Zone_Off then
+               return "Offline (network disabled in this zone)";
+            elsif Has_Net then
+               return "Read-only internet lookup";
+            else
+               return "Read-only local data";
+            end if;
+         when 3 =>
+            return "External service (asks permission)";
+         when others =>
+            return "Standard sandboxed service";
+      end case;
+   end Friendly_Access_Label;
+
+   procedure Build_Interfaces_Tree (V : in out View_State) is
+      T : B.Tree renames V.Layout_Tree;
+   begin
+      B.Begin_Section (T, "Service Handlers");
+         B.Begin_Flow_Row (T, Spacing => UM.Space_S);
+            BR.Add_Icon_Button (T, "Refresh", ID_IF_REFRESH,
+                                Icon_Slot => Action_Slot (Icon_Refresh), Icon_Size => 16);
+            BR.Add_Icon_Button (T, "Scan for Services", ID_IF_RESCAN,
+                                Icon_Slot => Action_Slot (Icon_Refresh), Icon_Size => 16);
+            B.Add_Context_Help
+              (T, ID_HELP_INTERFACES_POOL,
+               Title => "Default Services",
+               Text  => "Choose which app or background service handles each system task." & ASCII.LF
+                        & "Background services start automatically when needed and stop "
+                        & "when idle so unused features consume zero memory.");
+         B.End_Box (T);
+
+         if not V.Model.If_Available then
+            B.Begin_Row (T, Spacing => UM.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+               B.Add_Icon (T, Slot_Empty_If, Edge => 32);
+               B.Add_Wrapping_Label
+                 (T, "Service catalog unavailable in this session.", B.Muted_Text);
+            B.End_Box (T);
+         elsif V.Model.If_Total = 0 then
+            B.Begin_Row (T, Spacing => UM.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+               B.Add_Icon (T, Slot_Empty_If, Edge => 32);
+               B.Add_Wrapping_Label
+                 (T, "No optional service handlers installed yet. Click Scan for Services.", B.Muted_Text);
+            B.End_Box (T);
+         else
+            B.Add_Block
+              (T, ID_IF_LIST_BLOCK,
+               Width   => B.Expand_Hint (Minimum => 200, Preferred => 480),
+               Height  => B.Fixed_Hint (180),
+               Scrolls => True);
+         end if;
+      B.End_Box (T);
+
+      B.Begin_Section (T, "Selected Service");
+         if V.Model.If_Selected not in 1 .. V.Model.If_Total then
+            B.Add_Wrapping_Label
+              (T, "Select a service handler above to view its permissions or set it as default.",
+               B.Muted_Text);
+         else
+            declare
+               R       : M.Interface_Offer_Row renames V.Model.If_Rows (V.Model.If_Selected);
+               Task_N  : constant String := Friendly_Task_Name (M.Line_Text (R.Contract));
+               Hand_N  : constant String := Friendly_Handler_Name (M.Line_Text (R.Program));
+               Btn_Lbl : constant String :=
+                 (if R.Is_Default then "Default Handler" else "Use as Default");
+            begin
+               B.Begin_Form (T);
+                  B.Begin_Form_Row (T, "Task");
+                     B.Add_Label (T, Task_N);
+                     B.Add_Context_Help
+                       (T, ID_HELP_SERVICE_TECH,
+                        Title => Task_N,
+                        Text  => "Handled by " & M.Line_Text (R.Program) & "." & ASCII.LF
+                                 & "Contract: " & M.Line_Text (R.Contract) & ASCII.LF
+                                 & "Identity: " & M.Line_Text (R.Identity)
+                                 & " (limit " & Img (R.RAM_Ceiling_MB) & " MiB)");
+                  B.End_Box (T);
+                  B.Begin_Form_Row (T, "Handler");
+                     B.Add_Icon
+                       (T, Action_Slot ((if R.Is_Active then Icon_Online else Icon_Offline)), Edge => 20);
+                     B.Add_Label (T, Hand_N);
+                     B.Add_Badge
+                       (T, (if R.Is_Active then "Running" else "Idle"),
+                        Tone => (if R.Is_Active then B.Badge_Good else B.Badge_Neutral));
+                  B.End_Box (T);
+                  B.Begin_Form_Row (T, "Starts", Label_Style => B.Muted_Text);
+                     B.Add_Label (T, Friendly_Startup_Label (R.Activation));
+                  B.End_Box (T);
+                  B.Begin_Form_Row (T, "Permissions", Label_Style => B.Muted_Text);
+                     B.Add_Wrapping_Label
+                       (T, Friendly_Access_Label (R.Purity, R.Has_Network, R.Zone_Offline));
+                  B.End_Box (T);
+               B.End_Box (T);
+               B.Begin_Action_Bar (T, Trailing => False);
+                  B.Add_Button (T, Btn_Lbl, ID_IF_SET_DEFAULT, Enabled => not R.Is_Default);
+               B.End_Box (T);
+            end;
+         end if;
+      B.End_Box (T);
+   end Build_Interfaces_Tree;
+
+   ---------------------------------------------------------------------------
+   --  Custom block painters (wallpaper gallery, display stage, scrollable lists)
+   ---------------------------------------------------------------------------
+   procedure Paint_Appearance_Blocks
      (V      : in out View_State;
       C      : CuBit.UI.Canvas;
       UI_St  : in out CuBit.UI.State.UI_State;
       Map    : in out CuBit.UI.Controls.Control_Map;
       Full   : CuBit.UI.Rect;
-      Area   : CuBit.UI.Rect;
       Damage : CuBit.UI.Rect;
       Colors : CuBit.UI.Theme;
       Action : in out Host_Action)
    is
+      Prev_R   : constant CuBit.UI.Rect := B.Bounds (V.Layout_Tree, ID_APPEARANCE_PREV);
+      Gal_R    : constant CuBit.UI.Rect := B.Bounds (V.Layout_Tree, ID_WP_GALLERY);
+      Bar_R    : constant CuBit.UI.Rect := B.Bounds (V.Layout_Tree, ID_GRAD_BAR);
+      Wheel_R  : constant CuBit.UI.Rect := B.Bounds (V.Layout_Tree, ID_COLOR_WHEEL);
+      Is_Dark  : constant Boolean := Is_Dark_Theme (Colors);
+      Card_Bg  : constant CuBit.UI.Color := (if Is_Dark then 16#232B35# else 16#F2F5F9#);
+      Card_Hot : constant CuBit.UI.Color := (if Is_Dark then 16#2E3845# else 16#FFFFFF#);
+      Edge_Col : constant CuBit.UI.Color := Card_Edge_Color (Colors);
+      Res      : CuBit.UI.Widget_Result;
+
+      procedure Apply_Stop_Color (Col : CuBit.UI.Color) is
+         RGB : constant A.RGB_Color := Color_To_RGB (Col);
+      begin
+         V.Wheel_Synced_RGB := Col;
+         if V.Model.Pending_Appearance.Kind = A.Gradient then
+            if V.Editing_Stop = 2 then
+               V.Model.Pending_Appearance.Custom_Secondary := RGB;
+            else
+               V.Model.Pending_Appearance.Custom_Primary := RGB;
+            end if;
+         else
+            M.Select_Custom_Solid (V.Model, RGB);
+         end if;
+      end Apply_Stop_Color;
+   begin
+      if not CuBit.UI.Is_Empty (Wheel_R) then
+         declare
+            Block_C   : constant CuBit.UI.Canvas :=
+              BR.Clipped_Canvas (C, V.Layout_Tree, ID_COLOR_WHEEL);
+            Vis_Wheel : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (Block_C, Wheel_R);
+            Active_RGB : constant A.RGB_Color :=
+              (if V.Model.Pending_Appearance.Kind = A.Gradient and then V.Editing_Stop = 2
+               then V.Model.Pending_Appearance.Custom_Secondary
+               elsif V.Model.Pending_Appearance.Kind = A.Solid
+               then Preset_Solid_RGB (V.Model.Pending_Appearance)
+               else V.Model.Pending_Appearance.Custom_Primary);
+            Active_Col : constant CuBit.UI.Color := RGB_To_Color (Active_RGB);
+         begin
+            --  Sync HSV from the active stop whenever external state or stop selection changed.
+            if V.Wheel_Part = CW.Part_None and then Active_Col /= V.Wheel_Synced_RGB then
+               CW.RGB_To_HSV (Active_Col, V.Wheel_H, V.Wheel_S, V.Wheel_V);
+               V.Wheel_Synced_RGB := Active_Col;
+            end if;
+
+            if not CuBit.UI.Is_Empty (Vis_Wheel) then
+               CuBit.UI.Controls.Add
+                 (Map, ID_COLOR_WHEEL, Vis_Wheel,
+                  actionDamage     => Full,
+                  cursor           => CuBit.UI.Pointer_Default,
+                  continuousAction => True);
+               CuBit.UI.Controls.Record_Semantic
+                 (Map, ID_COLOR_WHEEL, A11y.Role_Region, Vis_Wheel, "Color Picker");
+            end if;
+
+            if UI_St.pointer.pressed
+              and then CuBit.UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, Vis_Wheel)
+            then
+               declare
+                  Part       : CW.Picker_Part;
+                  Swatch_Idx : Natural;
+                  Changed    : Boolean := False;
+               begin
+                  CW.Hit_Test (Wheel_R, UI_St.pointer.x, UI_St.pointer.y, Part, Swatch_Idx);
+                  if Part = CW.Part_Swatch and then Swatch_Idx in Backdrop_Presets'Range then
+                     declare
+                        Picked : constant CuBit.UI.Color := Backdrop_Presets (Swatch_Idx);
+                     begin
+                        CW.RGB_To_HSV (Picked, V.Wheel_H, V.Wheel_S, V.Wheel_V);
+                        Apply_Stop_Color (Picked);
+                        V.Wheel_Part := CW.Part_None;
+                        Action := Action_Apply_Page;
+                     end;
+                  elsif Part in CW.Part_Wheel | CW.Part_Value_Bar then
+                     V.Wheel_Part := Part;
+                     CW.Apply_Pointer
+                       (Wheel_R, Part, UI_St.pointer.x, UI_St.pointer.y,
+                        V.Wheel_H, V.Wheel_S, V.Wheel_V, Changed);
+                     if Changed then
+                        Apply_Stop_Color (CW.HSV_To_RGB (V.Wheel_H, V.Wheel_S, V.Wheel_V));
+                     end if;
+                  end if;
+               end;
+            elsif V.Wheel_Part /= CW.Part_None then
+               if UI_St.pointer.down then
+                  declare
+                     Changed : Boolean := False;
+                  begin
+                     CW.Apply_Pointer
+                       (Wheel_R, V.Wheel_Part, UI_St.pointer.x, UI_St.pointer.y,
+                        V.Wheel_H, V.Wheel_S, V.Wheel_V, Changed);
+                     if Changed then
+                        Apply_Stop_Color (CW.HSV_To_RGB (V.Wheel_H, V.Wheel_S, V.Wheel_V));
+                     end if;
+                  end;
+               end if;
+               if UI_St.pointer.released or else not UI_St.pointer.down then
+                  V.Wheel_Part := CW.Part_None;
+                  Action := Action_Apply_Page;
+               end if;
+            end if;
+
+            CW.Draw (Block_C, Wheel_R, Colors, V.Wheel_H, V.Wheel_S, V.Wheel_V, Backdrop_Presets);
+         end;
+      else
+         V.Wheel_Part := CW.Part_None;
+      end if;
+
+      if not CuBit.UI.Is_Empty (Bar_R) and then Bar_R.w > 4 and then Bar_R.h > 4 then
+         declare
+            Block_C : constant CuBit.UI.Canvas :=
+              BR.Clipped_Canvas (C, V.Layout_Tree, ID_GRAD_BAR);
+            Inner_B : constant CuBit.UI.Rect := (Bar_R.x + 1, Bar_R.y + 1, Bar_R.w - 2, Bar_R.h - 2);
+         begin
+            Paint_Gradient_To_Canvas
+              (Block_C, Inner_B,
+               RGB_To_ARGB (V.Model.Pending_Appearance.Custom_Primary),
+               RGB_To_ARGB (V.Model.Pending_Appearance.Custom_Secondary),
+               V.Model.Pending_Appearance.Direction);
+            CuBit.UI.Stroke_Rect (Block_C, Bar_R, Colors.shadow, Colors.highlight);
+         end;
+      end if;
+
+      --  Paint live mini-window preview AFTER wheel input so drags reflect with zero lag.
+      if not CuBit.UI.Is_Empty (Prev_R) then
+         Draw_Appearance_Preview
+           (BR.Clipped_Canvas (C, V.Layout_Tree, ID_APPEARANCE_PREV),
+            Prev_R, V.Model.Pending_Appearance, Colors);
+      end if;
+
+      if not CuBit.UI.Is_Empty (Gal_R) and then Gal_R.w >= 140 and then Gal_R.h >= 96 then
+         declare
+            Block_C    : constant CuBit.UI.Canvas :=
+              BR.Clipped_Canvas (C, V.Layout_Tree, ID_WP_GALLERY);
+            SB_W       : constant Positive := 16;
+            Pad        : constant Positive := 6;
+            Gap        : constant Positive := 6;
+            Thumb_H    : constant Positive := 52;
+            Foot_H     : constant Positive := 20;
+            Card_H     : constant Positive := Thumb_H + Foot_H + 4;
+            Row_Pitch  : constant Positive := Card_H + Gap;
+            Cols       : constant Positive := (if Gal_R.w >= 460 then 3 else 2);
+            Total_Rows : constant Positive := (M.Wallpaper_Count + Cols - 1) / Cols;
+            Vis_Rows   : constant Positive :=
+              Positive (Integer'Max (1, (Integer (Gal_R.h) - 2 * Pad + Gap) / Row_Pitch));
+            Need_SB    : constant Boolean := Total_Rows > Vis_Rows;
+            Max_Top    : constant Natural :=
+              (if Total_Rows > Vis_Rows then Total_Rows - Vis_Rows else 0);
+            View_W     : constant Natural :=
+              (if Need_SB and then Gal_R.w > SB_W + 4 then Gal_R.w - SB_W - 2 else Gal_R.w);
+            View_R     : constant CuBit.UI.Rect := (Gal_R.x, Gal_R.y, View_W, Gal_R.h);
+            Card_W     : constant Natural :=
+              (if View_W > 2 * Pad + (Cols - 1) * Gap
+               then (View_W - 2 * Pad - (Cols - 1) * Gap) / Cols
+               else 80);
+            Gal_Clip   : constant CuBit.UI.Canvas :=
+              CuBit.UI.With_Clip (Block_C, (View_R.x + 1, View_R.y + 1,
+                                            (if View_R.w > 2 then View_R.w - 2 else 0),
+                                            (if View_R.h > 2 then View_R.h - 2 else 0)));
+            Sel_Idx    : Natural := M.Selected_Wallpaper_Index (V.Model);
+         begin
+            if V.Model.Wallpaper_Scroll > Max_Top then
+               V.Model.Wallpaper_Scroll := Max_Top;
+            end if;
+            CuBit.UI.Fill_Rect (Block_C, Gal_R, Colors.field);
+
+            for Row_Off in 0 .. Vis_Rows loop
+               declare
+                  Grid_Row : constant Natural := V.Model.Wallpaper_Scroll + Row_Off;
+                  Card_Y   : constant Natural := Gal_R.y + Pad + Row_Off * Row_Pitch;
+               begin
+                  exit when Grid_Row >= Total_Rows;
+                  exit when Row_Off > 0 and then Card_Y >= Gal_R.y + Gal_R.h - 4;
+                  for Col in 0 .. Cols - 1 loop
+                     declare
+                        Idx       : constant Natural := Grid_Row * Cols + Col + 1;
+                        Card_X    : constant Natural := Gal_R.x + Pad + Col * (Card_W + Gap);
+                        Card_R    : constant CuBit.UI.Rect := (Card_X, Card_Y, Card_W, Card_H);
+                        Vis_Card  : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (Gal_Clip, Card_R);
+                        Thumb_R   : constant CuBit.UI.Rect :=
+                          (Card_X + 2, Card_Y + 2,
+                           (if Card_W > 4 then Card_W - 4 else 0), Thumb_H);
+                        Foot_R    : constant CuBit.UI.Rect :=
+                          (Card_X + 1, Card_Y + 2 + Thumb_H,
+                           (if Card_W > 2 then Card_W - 2 else 0),
+                           (if Card_H > Thumb_H + 3 then Card_H - Thumb_H - 3 else 0));
+                        CID       : CuBit.UI.Controls.Control_ID;
+                        Card_Res  : CuBit.UI.Widget_Result;
+                        Is_Chosen : Boolean;
+                        Rim_Col, Foot_Bg, Foot_Ink : CuBit.UI.Color;
+                     begin
+                        exit when Idx > M.Wallpaper_Count;
+                        declare
+                           Lbl : constant String := M.Wallpaper_Label (M.Wallpaper_Index (Idx));
+                        begin
+                           CID := CuBit.UI.Controls.Control_ID
+                             (Natural (ID_WP_ITEM_FIRST) + Idx - 1);
+                           if not CuBit.UI.Is_Empty (Vis_Card) then
+                              CuBit.UI.Controls.Add (Map, CID, Vis_Card, Damage);
+                              Card_Res := CuBit.UI.State.Button
+                                (UI_St, CuBit.UI.Controls.Bounds (Map, CID),
+                                 CuBit.UI.State.Widget_ID (CID));
+                              if Card_Res.activated then
+                                 CuBit.UI.State.Request_Followup_Render (UI_St);
+                                 M.Select_Wallpaper (V.Model, M.Wallpaper_Index (Idx));
+                                 Sel_Idx := Idx;
+                                 Action := Action_Apply_Page;
+                              end if;
+                              CuBit.UI.Controls.Record_Semantic
+                                (Map, CID, A11y.Role_Button, Vis_Card, Lbl,
+                                 state => (Selected => Idx = Sel_Idx, others => False));
+                           else
+                              Card_Res := (others => False);
+                           end if;
+
+                           Is_Chosen := (Idx = Sel_Idx);
+                           Rim_Col :=
+                             (if Is_Chosen then Colors.accent
+                              elsif Card_Res.hot then Colors.highlight
+                              else Edge_Col);
+                           Foot_Bg :=
+                             (if Is_Chosen then Colors.selection
+                              elsif Card_Res.hot then Card_Hot
+                              else Card_Bg);
+                           Foot_Ink :=
+                             (if Is_Chosen then Colors.selectionText else Colors.text);
+
+                           CuBit.UI.Fill_Rect
+                             (Gal_Clip, Card_R, (if Card_Res.hot then Card_Hot else Card_Bg));
+                           if Thumb_R.w > 0 and then Thumb_R.h > 0 then
+                              Blit_Cached_Thumbnail (Gal_Clip, Thumb_R, M.Wallpaper_Index (Idx));
+                              CuBit.UI.Stroke_Rect (Gal_Clip, Thumb_R, Edge_Col, Edge_Col);
+                           end if;
+                           if Foot_R.w > 0 and then Foot_R.h > 0 then
+                              declare
+                                 Lbl_W : constant Natural := CuBit.UI.UI_Text_Width (Lbl);
+                                 Lbl_X : constant Natural :=
+                                   Foot_R.x + (if Foot_R.w > Lbl_W + 8 then (Foot_R.w - Lbl_W) / 2 else 4);
+                                 Lbl_Y : constant Natural := Center_Y (Foot_R);
+                              begin
+                                 CuBit.UI.Fill_Rect (Gal_Clip, Foot_R, Foot_Bg);
+                                 CuBit.UI.Draw_UI_Text_Transparent
+                                   (CuBit.UI.With_Clip (Gal_Clip, Foot_R), Lbl_X, Lbl_Y, Lbl, Foot_Ink);
+                              end;
+                           end if;
+                           CuBit.UI.Stroke_Rect (Gal_Clip, Card_R, Rim_Col, Rim_Col);
+                           if Is_Chosen and then Card_R.w > 4 and then Card_R.h > 4 then
+                              CuBit.UI.Stroke_Rect
+                                (Gal_Clip, (Card_R.x + 1, Card_R.y + 1, Card_R.w - 2, Card_R.h - 2),
+                                 Colors.accent, Colors.accent);
+                           end if;
+                        end;
+                     end;
+                  end loop;
+               end;
+            end loop;
+
+            if Need_SB then
+               W.Vertical_Scrollbar
+                 (Block_C, UI_St, Map, ID_WP_SCROLL,
+                  (Gal_R.x + Gal_R.w - SB_W - 1, Gal_R.y + 1, SB_W, Gal_R.h - 2),
+                  Damage, Colors, 0, Max_Top, V.Model.Wallpaper_Scroll, Res,
+                  PageSize => Vis_Rows, WheelArea => Gal_R, WheelStep => 1);
+            end if;
+            CuBit.UI.Stroke_Rect (Block_C, Gal_R, Colors.shadow, Colors.highlight);
+         end;
+      end if;
+   end Paint_Appearance_Blocks;
+
+   procedure Paint_Display_Blocks
+     (V      : in out View_State;
+      C      : CuBit.UI.Canvas;
+      UI_St  : in out CuBit.UI.State.UI_State;
+      Map    : in out CuBit.UI.Controls.Control_Map;
+      Full   : CuBit.UI.Rect;
+      Damage : CuBit.UI.Rect;
+      Colors : CuBit.UI.Theme)
+   is
       package DG renames CuBit.Display_Geometry;
       package DL renames CuBit.Display_Layouts;
-      use type W.Spinner_Step, M.Scale_Preset, DL.Named_Display_ID;
-      Is_Dark   : constant Boolean := Is_Dark_Theme (Colors);
-      Edge_Col  : constant CuBit.UI.Color := Card_Edge_Color (Colors);
-      Hi_Col    : constant CuBit.UI.Color := Card_Highlight_Color (Colors);
-      Stage_Bg  : constant CuBit.UI.Color := (if Is_Dark then 16#141A22# else 16#D4DCE6#);
-      Idle_Top  : constant CuBit.UI.Color := (if Is_Dark then 16#3A485B# else 16#6B7E94#);
-      Idle_Bot  : constant CuBit.UI.Color := (if Is_Dark then 16#2A3646# else 16#526478#);
-      Lbl_W     : constant Natural := 148;
-      Val_Off   : constant Natural := 156;
-      Stage_H   : constant Natural :=
-        Natural'Min (162, Natural'Max (102, (if Area.h > 286 then Area.h - 286 else 102)));
-      Box1_H    : constant Natural := Natural'Min (Area.h, Stage_H + 146);
-      Box1      : constant CuBit.UI.Rect := (Area.x, Area.y, Area.w, Box1_H);
-      Box2      : constant CuBit.UI.Rect :=
-        (Area.x, Area.y + Box1_H + 10, Area.w,
-         (if Area.h > Box1_H + 14 then Area.h - Box1_H - 10 else 0));
-      Inner     : CuBit.UI.Rect;
-      Step      : W.Spinner_Step;
-      Res       : CuBit.UI.Widget_Result;
-   begin
-      Draw_Section_Card (C, Box1, Colors, "Display Arrangement", Inner, Padding => 12);
-      if Inner.w > 260 and then Inner.h >= Stage_H + 88 then
-         declare
-            Stage_R  : constant CuBit.UI.Rect := (Inner.x, Inner.y, Inner.w, Stage_H);
-            Clip     : constant CuBit.UI.Canvas := CuBit.UI.With_Clip (C, Stage_R);
-            Y        : Natural := Stage_R.y + Stage_R.h + 10;
-            Cur_Mode : Natural := (if V.Model.Pending_Mirror then 1 else 0);
-            Has_Live : constant Boolean :=
-              V.Model.Display_Live_Available and then V.Model.Pending_Layout.Count > 0;
-            Can_Prim : constant Boolean :=
-              Has_Live
-              and then not V.Model.Pending_Mirror
-              and then V.Model.Pending_Layout.Count > 1
-              and then V.Model.Selected_Display in 1 .. V.Model.Pending_Layout.Count
-              and then V.Model.Pending_Layout.Items (V.Model.Selected_Display).Display
-                       /= V.Model.Pending_Primary;
-         begin
-            --  Register the arrangement stage for continuous drag repaints.
-            CuBit.UI.Controls.Add
-              (Map, ID_ARRANGEMENT_STAGE, Stage_R,
-               actionDamage     => Full,
-               cursor           => CuBit.UI.Pointer_Default,
-               continuousAction => True);
+      use type DL.Named_Display_ID;
+      Stage_R  : constant CuBit.UI.Rect := B.Bounds (V.Layout_Tree, ID_ARRANGEMENT_STAGE);
+      List_R   : constant CuBit.UI.Rect := B.Bounds (V.Layout_Tree, ID_SCENE_LIST_BLOCK);
+      Is_Dark  : constant Boolean := Is_Dark_Theme (Colors);
+      Edge_Col : constant CuBit.UI.Color := Card_Edge_Color (Colors);
+      Hi_Col   : constant CuBit.UI.Color := Card_Highlight_Color (Colors);
+      Stage_Bg : constant CuBit.UI.Color := (if Is_Dark then 16#141A22# else 16#D4DCE6#);
+      Idle_Top : constant CuBit.UI.Color := (if Is_Dark then 16#3A485B# else 16#6B7E94#);
+      Idle_Bot : constant CuBit.UI.Color := (if Is_Dark then 16#2A3646# else 16#526478#);
+      Has_Live : constant Boolean :=
+        V.Model.Display_Live_Available and then V.Model.Pending_Layout.Count > 0;
+      Res      : CuBit.UI.Widget_Result;
 
-            --  Process pointer select / drag before painting so tiles move with zero lag.
+      function Make_Primary_Btn_Rect (Tile : CuBit.UI.Rect) return CuBit.UI.Rect is
+         BW : constant Natural := W.Button_Width ("Make Primary");
+         BH : constant Natural := UM.Compact_Row_Height;
+      begin
+         if Tile.w < BW + 8 or else Tile.h < BH + 38 then
+            return (0, 0, 0, 0);
+         end if;
+         return (x => Tile.x + 6, y => Tile.y + Tile.h - BH - 5, w => BW, h => BH);
+      end Make_Primary_Btn_Rect;
+   begin
+      if not CuBit.UI.Is_Empty (Stage_R) then
+         declare
+            Clip      : constant CuBit.UI.Canvas :=
+              BR.Clipped_Canvas (C, V.Layout_Tree, ID_ARRANGEMENT_STAGE);
+            Vis_Stage : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (Clip, Stage_R);
+         begin
+            if not CuBit.UI.Is_Empty (Vis_Stage) then
+               CuBit.UI.Controls.Add
+                 (Map, ID_ARRANGEMENT_STAGE, Vis_Stage,
+                  actionDamage     => Full,
+                  cursor           => CuBit.UI.Pointer_Default,
+                  continuousAction => True);
+               CuBit.UI.Controls.Record_Semantic
+                 (Map, ID_ARRANGEMENT_STAGE, A11y.Role_Region, Vis_Stage,
+                  "Display Arrangement Stage");
+            end if;
+
             if Has_Live and then not V.Model.Pending_Mirror then
                if UI_St.pointer.pressed
-                 and then CuBit.UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, Stage_R)
+                 and then CuBit.UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, Vis_Stage)
                then
                   for I in 1 .. V.Model.Pending_Layout.Count loop
-                     if CuBit.UI.Point_In_Rect
-                          (UI_St.pointer.x, UI_St.pointer.y, Tile_Rect (V, Stage_R, I))
-                     then
-                        M.Select_Display (V.Model, I);
-                        V.Drag_Original    := V.Model.Pending_Layout;
-                        V.Drag_Transform   := Project_Layout (V.Model.Pending_Layout, Stage_R);
-                        V.Drag_Start_X     := Integer (UI_St.pointer.x);
-                        V.Drag_Start_Y     := Integer (UI_St.pointer.y);
-                        V.Dragging_Display := V.Model.Pending_Layout.Count > 1;
-                        exit;
-                     end if;
+                     declare
+                        TR   : constant CuBit.UI.Rect := Tile_Rect (V, Stage_R, I);
+                        Is_P : constant Boolean :=
+                          V.Model.Pending_Layout.Items (I).Display = V.Model.Pending_Primary;
+                        BR_R : constant CuBit.UI.Rect :=
+                          (if not Is_P and then V.Model.Pending_Layout.Count > 1
+                           then Make_Primary_Btn_Rect (TR)
+                           else (0, 0, 0, 0));
+                     begin
+                        if not CuBit.UI.Is_Empty (BR_R)
+                          and then CuBit.UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, BR_R)
+                        then
+                           --  Let the in-tile "Make Primary" button take this click cleanly.
+                           M.Select_Display (V.Model, I);
+                           V.Dragging_Display := False;
+                           exit;
+                        elsif CuBit.UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, TR) then
+                           M.Select_Display (V.Model, I);
+                           V.Drag_Original    := V.Model.Pending_Layout;
+                           V.Drag_Transform   := Project_Layout (V.Model.Pending_Layout, Stage_R);
+                           V.Drag_Start_X     := Integer (UI_St.pointer.x);
+                           V.Drag_Start_Y     := Integer (UI_St.pointer.y);
+                           V.Dragging_Display := V.Model.Pending_Layout.Count > 1;
+                           exit;
+                        end if;
+                     end;
                   end loop;
                elsif V.Dragging_Display then
                   if V.Model.Selected_Display in 1 .. V.Drag_Original.Count then
@@ -885,9 +1876,8 @@ package body Settings_View is
                V.Dragging_Display := False;
             end if;
 
-            --  Recessed machined arrangement stage
-            CuBit.UI.Fill_Rect (C, Stage_R, Stage_Bg);
-            CuBit.UI.Stroke_Rect (C, Stage_R, Edge_Col, Hi_Col);
+            CuBit.UI.Fill_Rect (Clip, Stage_R, Stage_Bg);
+            CuBit.UI.Stroke_Rect (Clip, Stage_R, Edge_Col, Hi_Col);
 
             if not Has_Live then
                declare
@@ -901,15 +1891,13 @@ package body Settings_View is
                     (Clip, MX, Center_Y (Stage_R), Msg, Colors.muted);
                end;
             elsif V.Model.Pending_Mirror and then V.Model.Has_Secondary_Display then
-               --  Stacked mirrored monitor tile preview
                declare
-                  R   : constant CuBit.UI.Rect := Tile_Rect (V, Stage_R, 1);
-                  G1  : DG.Output renames V.Model.Pending_Layout.Items (1).Geometry;
-                  T1  : constant String := "Display 1 + 2";
-                  T2  : constant String :=
+                  R      : constant CuBit.UI.Rect := Tile_Rect (V, Stage_R, 1);
+                  G1     : DG.Output renames V.Model.Pending_Layout.Items (1).Geometry;
+                  T1     : constant String := "Display 1 + 2";
+                  T2     : constant String :=
                     "Mirrored (" & Img (Natural (G1.Width)) & "x" & Img (Natural (G1.Height)) & ")";
-                  Back_R : constant CuBit.UI.Rect :=
-                    (R.x + 6, R.y + 6, R.w, R.h);
+                  Back_R : constant CuBit.UI.Rect := (R.x + 6, R.y + 6, R.w, R.h);
                begin
                   CuBit.UI.Fill_Vertical_Gradient (Clip, Back_R, Idle_Top, Idle_Bot);
                   CuBit.UI.Stroke_Rect (Clip, Back_R, Colors.face, Colors.shadow);
@@ -927,11 +1915,9 @@ package body Settings_View is
                      TClip : constant CuBit.UI.Canvas := CuBit.UI.With_Clip (Clip, R);
                      TY    : constant Natural := R.y + Primary_Bar_Inset + Primary_Bar_Height + 6;
                   begin
-                     CuBit.UI.Draw_Emphasis_Text_Transparent
-                       (TClip, R.x + 8, TY, T1, Colors.selectionText);
+                     CuBit.UI.Draw_Emphasis_Text_Transparent (TClip, R.x + 8, TY, T1, Colors.selectionText);
                      if R.h >= 46 then
-                        CuBit.UI.Draw_UI_Text_Transparent
-                          (TClip, R.x + 8, TY + 18, T2, Colors.selectionText);
+                        CuBit.UI.Draw_UI_Text_Transparent (TClip, R.x + 8, TY + 18, T2, Colors.selectionText);
                      end if;
                   end;
                end;
@@ -948,15 +1934,16 @@ package body Settings_View is
                        (if Chosen then Colors.activeTitleTop else Idle_Top);
                      Bot_C  : constant CuBit.UI.Color :=
                        (if Chosen then Colors.activeTitleBottom else Idle_Bot);
-                     TY     : constant Natural := R.y + Primary_Bar_Inset + Primary_Bar_Height + 6;
+                     TY     : constant Natural :=
+                       (if Is_P then R.y + Primary_Bar_Inset + Primary_Bar_Height + 6
+                        else R.y + 6);
                   begin
                      CuBit.UI.Fill_Vertical_Gradient (Clip, R, Top_C, Bot_C);
                      CuBit.UI.Stroke_Rect
                        (Clip, R, (if Chosen then Colors.highlight else Colors.face), Colors.shadow);
                      if Chosen and then R.w > 4 and then R.h > 4 then
                         CuBit.UI.Stroke_Rect
-                          (Clip, (R.x + 1, R.y + 1, R.w - 2, R.h - 2),
-                           Colors.accent, Colors.accent);
+                          (Clip, (R.x + 1, R.y + 1, R.w - 2, R.h - 2), Colors.accent, Colors.accent);
                      end if;
                      if Is_P and then R.w > 2 * Primary_Bar_Inset
                        and then R.h > Primary_Bar_Inset + Primary_Bar_Height
@@ -978,1090 +1965,725 @@ package body Settings_View is
                      if Is_P and then R.h >= 66 then
                         CuBit.UI.Draw_UI_Text_Transparent
                           (TClip, R.x + 8, TY + 34, "Primary", Colors.selectionText);
+                     elsif not Is_P and then V.Model.Pending_Layout.Count > 1
+                       and then not V.Dragging_Display
+                     then
+                        declare
+                           Btn_R   : constant CuBit.UI.Rect := Make_Primary_Btn_Rect (R);
+                           Btn_Vis : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (Clip, Btn_R);
+                           Btn_Res : CuBit.UI.Widget_Result;
+                        begin
+                           if not CuBit.UI.Is_Empty (Btn_Vis) and then I <= 4 then
+                              W.Button
+                                (Clip, UI_St, Map,
+                                 CuBit.UI.Controls.Control_ID (Natural (ID_DISP_MAKE_PRIM) + I - 1),
+                                 Btn_R, Damage, Colors, "Make Primary", Btn_Res);
+                              if Btn_Res.activated then
+                                 M.Select_Display (V.Model, I);
+                                 M.Make_Selected_Primary (V.Model);
+                              end if;
+                           end if;
+                        end;
                      end if;
                   end;
                end loop;
             end if;
-
-            --  Row 1: Display mode (Extend / Mirror radio buttons)
-            W.Label (C, (Inner.x, Y + 2, Lbl_W, 20), Colors, "Display mode");
-            if V.Model.Has_Secondary_Display then
-               W.Radio_Button
-                 (C, UI_St, Map, ID_DISP_MODE_EXTEND,
-                  (Inner.x + Val_Off, Y, 96, 22), Damage, Colors,
-                  "Extend", SelectedValue => 0, Value => Cur_Mode, Result => Res);
-               W.Radio_Button
-                 (C, UI_St, Map, ID_DISP_MODE_MIRROR,
-                  (Inner.x + Val_Off + 104, Y, 96, 22), Damage, Colors,
-                  "Mirror", SelectedValue => 1, Value => Cur_Mode, Result => Res);
-               M.Set_Display_Mirror (V.Model, Cur_Mode = 1);
-            else
-               W.Label (C, (Inner.x + Val_Off, Y + 2, Inner.w - Val_Off, 20), Colors,
-                        "Single display connected", Muted => True);
-            end if;
-
-            --  Row 2: Selected display + Make Primary
-            Y := Y + 28;
-            W.Label (C, (Inner.x, Y + 4, Lbl_W, 20), Colors, "Selected display");
-            declare
-               MP_W  : constant Natural := W.Button_Width ("Make Primary");
-               MP_X  : constant Natural := Inner.x + Inner.w - MP_W;
-               Sum_W : constant Natural :=
-                 (if MP_X > Inner.x + Val_Off + 8 then MP_X - (Inner.x + Val_Off) - 8 else 80);
-            begin
-               W.Label (C, (Inner.x + Val_Off, Y + 4, Sum_W, 20), Colors,
-                        M.Selected_Display_Summary (V.Model));
-               if Can_Prim then
-                  W.Button (C, UI_St, Map, ID_DISP_MAKE_PRIM, (MP_X, Y, MP_W, 26),
-                            Damage, Colors, "Make Primary", Res);
-                  if Res.activated then
-                     M.Make_Selected_Primary (V.Model);
-                  end if;
-               else
-                  W.Disabled_Button (C, (MP_X, Y, MP_W, 26), Colors, "Make Primary");
-               end if;
-            end;
-
-            --  Row 3: Interface scale (Spinner) + inline drag hint
-            Y := Y + 32;
-            W.Label (C, (Inner.x, Y + 4, Lbl_W, 20), Colors, "Interface scale");
-            W.Spinner
-              (C, UI_St, Map, ID_SCALE_SPIN,
-               (Inner.x + Val_Off, Y, 148, 26), Damage, Colors,
-               M.Scale_Label (V.Model.Pending_Scale), Step,
-               canDown => V.Model.Pending_Scale > M.Scale_Preset'First,
-               canUp   => V.Model.Pending_Scale < M.Scale_Preset'Last);
-            if Step = W.Step_Down then
-               V.Model.Pending_Scale := M.Scale_Preset'Pred (V.Model.Pending_Scale);
-            elsif Step = W.Step_Up then
-               V.Model.Pending_Scale := M.Scale_Preset'Succ (V.Model.Pending_Scale);
-            end if;
-            if Inner.w > Val_Off + 164 then
-               W.Label
-                 (C, (Inner.x + Val_Off + 160, Y + 4, Inner.w - Val_Off - 160, 20), Colors,
-                  (if V.Model.Pending_Layout.Count > 1 and then not V.Model.Pending_Mirror
-                   then "Drag tiles above to arrange"
-                   else "Auto follows physical DPI"),
-                  Muted => True);
-            end if;
          end;
       end if;
 
-      if Box2.h >= 112 then
-         Draw_Section_Card (C, Box2, Colors, "Saved Display Scenes", Inner, Padding => 10);
-         if Inner.w > 140 and then Inner.h >= 72 then
-            declare
-               Btn_Row_H : constant Natural := 30;
-               List_H    : constant Natural :=
-                 (if Inner.h > Btn_Row_H + 8 then Inner.h - Btn_Row_H - 8 else 26);
-               Row_H     : constant Natural := 24;
-               Vis_Rows  : constant Natural := Natural'Max (1, List_H / Row_H);
-               Max_Top   : constant Natural :=
-                 (if V.Model.Scene_Total > Vis_Rows then V.Model.Scene_Total - Vis_Rows else 0);
-               Has_Sel   : constant Boolean :=
-                 V.Model.Scene_Selected in 1 .. V.Model.Scene_Total;
-               Need_SB   : constant Boolean := V.Model.Scene_Total > Vis_Rows;
-               SB_W      : constant Natural := (if Need_SB then 16 else 0);
-               List_W    : constant Natural := (if Inner.w > SB_W + 4 then Inner.w - SB_W - 2 else Inner.w);
-               List_R    : constant CuBit.UI.Rect := (Inner.x, Inner.y, List_W, List_H);
-               Btn_Y     : constant Natural := Inner.y + List_H + 6;
-               BX        : Natural := Inner.x;
-               BW        : Natural;
-            begin
-               if V.Model.Scene_Scroll > Max_Top then
-                  V.Model.Scene_Scroll := Max_Top;
-               end if;
-               if V.Model.Scene_Total = 0 then
-                  W.Label (C, (Inner.x, Inner.y + 4, Inner.w, 22), Colors,
-                           "No saved multi-monitor scenes yet. Arrange displays above and click Apply to save one.",
-                           Muted => True);
-               else
-                  for Row in 0 .. Vis_Rows - 1 loop
-                     declare
-                        Idx     : constant Natural := V.Model.Scene_Scroll + Row + 1;
-                        RY      : constant Natural := Inner.y + Row * Row_H;
-                        Cur_Sel : Natural :=
-                          (if V.Model.Scene_Selected > 0 then V.Model.Scene_Selected - 1 else Natural'Last);
-                     begin
-                        exit when Idx > V.Model.Scene_Total or else RY + Row_H > Inner.y + List_H;
-                        W.List_Item
-                          (C, UI_St, Map,
-                           CuBit.UI.Controls.Control_ID (Natural (ID_SCENE_ITEM_FIRST) + Row),
-                           (Inner.x, RY, List_W, Row_H - 2), Damage, Colors,
-                           M.Scene_Row_Label (V.Model.Scene_Rows (Idx)),
-                           ItemIndex => Idx - 1,
-                           SelectedIndex => Cur_Sel,
-                           Result => Res);
-                        if Res.activated then
-                           V.Model.Scene_Selected := Idx;
-                        end if;
-                     end;
-                  end loop;
-                  if Need_SB then
-                     W.Vertical_Scrollbar
-                       (C, UI_St, Map, ID_SCENE_SCROLL,
-                        (Inner.x + List_W + 2, Inner.y, SB_W - 2, List_H),
-                        Damage, Colors, 0, Max_Top, V.Model.Scene_Scroll, Res,
-                        PageSize => Vis_Rows, WheelArea => List_R, WheelStep => 1);
+      if not CuBit.UI.Is_Empty (List_R) and then V.Model.Scene_Total > 0 then
+         declare
+            Block_C  : constant CuBit.UI.Canvas :=
+              BR.Clipped_Canvas (C, V.Layout_Tree, ID_SCENE_LIST_BLOCK);
+            Row_H    : constant Positive := 24;
+            Inner_R  : constant CuBit.UI.Rect :=
+              (List_R.x + 1, List_R.y + 1,
+               (if List_R.w > 2 then List_R.w - 2 else 0),
+               (if List_R.h > 2 then List_R.h - 2 else 0));
+            Vis_Rows : constant Positive := Positive (Integer'Max (1, Inner_R.h / Row_H));
+            Max_Top  : constant Natural :=
+              (if V.Model.Scene_Total > Vis_Rows then V.Model.Scene_Total - Vis_Rows else 0);
+            Need_SB  : constant Boolean := V.Model.Scene_Total > Vis_Rows;
+            SB_W     : constant Natural := (if Need_SB then 16 else 0);
+            List_W   : constant Natural := (if Inner_R.w > SB_W + 2 then Inner_R.w - SB_W else Inner_R.w);
+         begin
+            CuBit.UI.Draw_Sunken_Box (Block_C, List_R, Colors.field, Colors);
+            if V.Model.Scene_Scroll > Max_Top then
+               V.Model.Scene_Scroll := Max_Top;
+            end if;
+            for Row in 0 .. Vis_Rows - 1 loop
+               declare
+                  Idx     : constant Natural := V.Model.Scene_Scroll + Row + 1;
+                  RY      : constant Natural := Inner_R.y + Row * Row_H;
+                  Row_R   : constant CuBit.UI.Rect := (Inner_R.x, RY, List_W, Row_H);
+                  Vis_Row : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (Block_C, Row_R);
+                  Cur_Sel : Natural :=
+                    (if V.Model.Scene_Selected > 0 then V.Model.Scene_Selected - 1 else Natural'Last);
+               begin
+                  exit when Idx > V.Model.Scene_Total or else RY + Row_H > Inner_R.y + Inner_R.h;
+                  if not CuBit.UI.Is_Empty (Vis_Row) then
+                     W.List_Item
+                       (Block_C, UI_St, Map,
+                        CuBit.UI.Controls.Control_ID (Natural (ID_SCENE_ITEM_FIRST) + Row),
+                        Row_R, Damage, Colors,
+                        M.Scene_Row_Label (V.Model.Scene_Rows (Idx)),
+                        ItemIndex => Idx - 1, SelectedIndex => Cur_Sel, Result => Res);
+                     if Res.activated then
+                        V.Model.Scene_Selected := Idx;
+                     end if;
                   end if;
-               end if;
-
-               BW := W.Button_Width ("Toggle Extend / Mirror");
-               if Has_Sel then
-                  W.Button (C, UI_St, Map, ID_SCENE_TOGGLE, (BX, Btn_Y, BW, 26),
-                            Damage, Colors, "Toggle Extend / Mirror", Res);
-                  if Res.activated then
-                     Action := Action_Toggle_Scene_Topology;
-                  end if;
-               else
-                  W.Disabled_Button (C, (BX, Btn_Y, BW, 26), Colors, "Toggle Extend / Mirror");
-               end if;
-               BX := BX + BW + UM.Space_S;
-
-               BW := W.Button_Width ("Forget Scene");
-               if Has_Sel then
-                  W.Button (C, UI_St, Map, ID_SCENE_FORGET, (BX, Btn_Y, BW, 26),
-                            Damage, Colors, "Forget Scene", Res);
-                  if Res.activated then
-                     Action := Action_Forget_Scene;
-                  end if;
-               else
-                  W.Disabled_Button (C, (BX, Btn_Y, BW, 26), Colors, "Forget Scene");
-               end if;
-               BX := BX + BW + UM.Space_S;
-
-               BW := W.Button_Width ("Refresh");
-               W.Button (C, UI_St, Map, ID_SCENE_REFRESH, (BX, Btn_Y, BW, 26),
-                         Damage, Colors, "Refresh", Res);
-               if Res.activated then
-                  Action := Action_Refresh_Scenes;
-               end if;
-            end;
-         end if;
+               end;
+            end loop;
+            if Need_SB then
+               W.Vertical_Scrollbar
+                 (Block_C, UI_St, Map, ID_SCENE_SCROLL,
+                  (Inner_R.x + List_W, Inner_R.y, SB_W, Inner_R.h),
+                  Damage, Colors, 0, Max_Top, V.Model.Scene_Scroll, Res,
+                  PageSize => Vis_Rows, WheelArea => List_R, WheelStep => 1);
+            end if;
+         end;
       end if;
-   end Render_Display;
+   end Paint_Display_Blocks;
 
-   procedure Render_Input
+   procedure Paint_Region_Blocks
      (V      : in out View_State;
       C      : CuBit.UI.Canvas;
       UI_St  : in out CuBit.UI.State.UI_State;
       Map    : in out CuBit.UI.Controls.Control_Map;
-      Area   : CuBit.UI.Rect;
-      Damage : CuBit.UI.Rect;
-      Colors : CuBit.UI.Theme)
-   is
-      use type W.Spinner_Step;
-      Ptr_Box : constant CuBit.UI.Rect := (Area.x, Area.y, Area.w, 174);
-      Kbd_Box : constant CuBit.UI.Rect :=
-        (Area.x, Area.y + 184, Area.w, (if Area.h > 188 then Area.h - 184 else 0));
-      Inner   : CuBit.UI.Rect;
-      Res     : CuBit.UI.Widget_Result;
-      Step    : W.Spinner_Step;
-      Y       : Natural;
-      Lbl_W   : constant Natural := 172;
-      Val_Off : constant Natural := 180;
-   begin
-      Draw_Section_Card (C, Ptr_Box, Colors, "Pointer & Touchpad", Inner, Padding => 12);
-      if Inner.w > 280 and then Inner.h >= 120 then
-         Y := Inner.y;
-         W.Label (C, (Inner.x, Y + 3, Lbl_W, 20), Colors, "Mouse sensitivity");
-         W.Spinner
-           (C, UI_St, Map, ID_MOUSE_SPIN, (Inner.x + Val_Off, Y, 136, 26), Damage, Colors,
-            Img (V.Model.Pending_Input.Mouse_Sensitivity) & "%", Step,
-            canDown => V.Model.Pending_Input.Mouse_Sensitivity >= M.Sensitivity_Min + M.Sensitivity_Step,
-            canUp   => V.Model.Pending_Input.Mouse_Sensitivity <= M.Sensitivity_Max - M.Sensitivity_Step);
-         if Step = W.Step_Down then
-            V.Model.Pending_Input.Mouse_Sensitivity :=
-              V.Model.Pending_Input.Mouse_Sensitivity - M.Sensitivity_Step;
-         elsif Step = W.Step_Up then
-            V.Model.Pending_Input.Mouse_Sensitivity :=
-              V.Model.Pending_Input.Mouse_Sensitivity + M.Sensitivity_Step;
-         end if;
-
-         Y := Y + 32;
-         W.Label (C, (Inner.x, Y + 3, Lbl_W, 20), Colors, "Touchpad sensitivity");
-         W.Spinner
-           (C, UI_St, Map, ID_PAD_SPIN, (Inner.x + Val_Off, Y, 136, 26), Damage, Colors,
-            Img (V.Model.Pending_Input.Touchpad_Sensitivity) & "%", Step,
-            canDown => V.Model.Pending_Input.Touchpad_Sensitivity >= M.Sensitivity_Min + M.Sensitivity_Step,
-            canUp   => V.Model.Pending_Input.Touchpad_Sensitivity <= M.Sensitivity_Max - M.Sensitivity_Step);
-         if Step = W.Step_Down then
-            V.Model.Pending_Input.Touchpad_Sensitivity :=
-              V.Model.Pending_Input.Touchpad_Sensitivity - M.Sensitivity_Step;
-         elsif Step = W.Step_Up then
-            V.Model.Pending_Input.Touchpad_Sensitivity :=
-              V.Model.Pending_Input.Touchpad_Sensitivity + M.Sensitivity_Step;
-         end if;
-
-         Y := Y + 36;
-         W.Label (C, (Inner.x, Y + 2, Lbl_W, 20), Colors, "Scroll direction");
-         W.Checkbox (C, UI_St, Map, ID_CHK_INVERT,
-                     (Inner.x + Val_Off, Y, Natural'Max (120, Inner.w - Val_Off), 22), Damage, Colors,
-                     V.Model.Pending_Input.Invert_Scroll, Res,
-                     Label => "Natural (inverted) scroll direction");
-
-         Y := Y + 28;
-         W.Label (C, (Inner.x, Y + 2, Lbl_W, 20), Colors, "Touchpad gestures");
-         W.Checkbox (C, UI_St, Map, ID_CHK_TWOFINGER,
-                     (Inner.x + Val_Off, Y, Natural'Max (120, Inner.w - Val_Off), 22), Damage, Colors,
-                     V.Model.Pending_Input.Two_Finger_Scroll, Res,
-                     Label => "Two-finger touchpad scrolling");
-      end if;
-
-      if Kbd_Box.h >= 120 then
-         Draw_Section_Card (C, Kbd_Box, Colors, "Keyboard Auto-Repeat", Inner, Padding => 12);
-         if Inner.w > 280 and then Inner.h >= 90 then
-            Y := Inner.y;
-            W.Label (C, (Inner.x, Y + 2, Lbl_W, 20), Colors, "Auto-repeat");
-            W.Checkbox (C, UI_St, Map, ID_CHK_REPEAT,
-                        (Inner.x + Val_Off, Y, Natural'Max (120, Inner.w - Val_Off), 22), Damage, Colors,
-                        V.Model.Pending_Input.Key_Repeat_Enabled, Res,
-                        Label => "Repeat keys while held down");
-
-            Y := Y + 32;
-            W.Label (C, (Inner.x, Y + 3, Lbl_W, 20), Colors, "Repeat delay");
-            W.Spinner
-              (C, UI_St, Map, ID_DELAY_SPIN, (Inner.x + Val_Off, Y, 136, 26), Damage, Colors,
-               Img (V.Model.Pending_Input.Key_Repeat_Delay_Ms) & " ms", Step,
-               canDown => V.Model.Pending_Input.Key_Repeat_Delay_Ms >= M.Repeat_Delay_Min + M.Repeat_Delay_Step,
-               canUp   => V.Model.Pending_Input.Key_Repeat_Delay_Ms <= M.Repeat_Delay_Max - M.Repeat_Delay_Step,
-               enabled => V.Model.Pending_Input.Key_Repeat_Enabled);
-            if Step = W.Step_Down then
-               V.Model.Pending_Input.Key_Repeat_Delay_Ms :=
-                 V.Model.Pending_Input.Key_Repeat_Delay_Ms - M.Repeat_Delay_Step;
-            elsif Step = W.Step_Up then
-               V.Model.Pending_Input.Key_Repeat_Delay_Ms :=
-                 V.Model.Pending_Input.Key_Repeat_Delay_Ms + M.Repeat_Delay_Step;
-            end if;
-
-            Y := Y + 32;
-            W.Label (C, (Inner.x, Y + 3, Lbl_W, 20), Colors, "Repeat rate");
-            W.Spinner
-              (C, UI_St, Map, ID_RATE_SPIN, (Inner.x + Val_Off, Y, 136, 26), Damage, Colors,
-               Img (V.Model.Pending_Input.Key_Repeat_Rate_Hz) & " Hz", Step,
-               canDown => V.Model.Pending_Input.Key_Repeat_Rate_Hz >= M.Repeat_Rate_Min + M.Repeat_Rate_Step,
-               canUp   => V.Model.Pending_Input.Key_Repeat_Rate_Hz <= M.Repeat_Rate_Max - M.Repeat_Rate_Step,
-               enabled => V.Model.Pending_Input.Key_Repeat_Enabled);
-            if Step = W.Step_Down then
-               V.Model.Pending_Input.Key_Repeat_Rate_Hz :=
-                 V.Model.Pending_Input.Key_Repeat_Rate_Hz - M.Repeat_Rate_Step;
-            elsif Step = W.Step_Up then
-               V.Model.Pending_Input.Key_Repeat_Rate_Hz :=
-                 V.Model.Pending_Input.Key_Repeat_Rate_Hz + M.Repeat_Rate_Step;
-            end if;
-         end if;
-      end if;
-   end Render_Input;
-
-   procedure Render_Region
-     (V      : in out View_State;
-      C      : CuBit.UI.Canvas;
-      UI_St  : in out CuBit.UI.State.UI_State;
-      Map    : in out CuBit.UI.Controls.Control_Map;
-      Area   : CuBit.UI.Rect;
       Damage : CuBit.UI.Rect;
       Colors : CuBit.UI.Theme;
       Action : in out Host_Action)
    is
-      Loc_H   : constant Natural := 118;
-      Loc_Box : constant CuBit.UI.Rect := (Area.x, Area.y, Area.w, Natural'Min (Loc_H, Area.h));
-      Bot_H   : constant Natural := 92;
-      TZ_Y    : constant Natural := Loc_Box.y + Loc_Box.h + 8;
-      TZ_H    : constant Natural :=
-        (if Area.y + Area.h > TZ_Y + Bot_H + 8 then Area.y + Area.h - TZ_Y - Bot_H - 8 else 0);
-      TZ_Box  : constant CuBit.UI.Rect := (Area.x, TZ_Y, Area.w, TZ_H);
-      Lcl_Box : constant CuBit.UI.Rect := (Area.x, TZ_Y + TZ_H + 8, Area.w, Bot_H);
-      Inner   : CuBit.UI.Rect;
-      Res     : CuBit.UI.Widget_Result;
-      Auto_TZ : Boolean := V.Model.Pending_Auto_TZ;
+      List_R : constant CuBit.UI.Rect := B.Bounds (V.Layout_Tree, ID_ZONE_LIST_BLOCK);
+      Res    : CuBit.UI.Widget_Result;
    begin
-      --  1. Location & Geo-IP
-      Draw_Section_Card (C, Loc_Box, Colors, "Current Location (Weather & Travel Time Zone)", Inner, Padding => 10);
-      if Inner.w > 260 and then Inner.h >= 78 then
-         declare
-            Field_W : constant Natural :=
-              Natural (Integer'Min (220, Integer'Max (100, Integer (Inner.w) - 310)));
-            Set_X   : constant Natural := Inner.x + 84 + Field_W + 6;
-            Geo_X   : constant Natural := Set_X + 66;
-            Q_Text  : constant String :=
-              V.Model.Location_Query (1 .. V.Model.Location_Q_Len)
-              & (if V.Text_Focus = Focus_Location_Query then "_" else "");
-         begin
-            W.Label (C, (Inner.x, Inner.y + 4, 80, 22), Colors, "ZIP / City:");
-            W.Text_Field (C, UI_St, Map, ID_LOC_FIELD, (Inner.x + 84, Inner.y, Field_W, 24),
-                          Damage, Colors, Q_Text, Res);
-            if Res.activated then
-               V.Text_Focus := Focus_Location_Query;
-            end if;
-
-            W.Button (C, UI_St, Map, ID_LOC_SET, (Set_X, Inner.y, 60, 24), Damage, Colors, "Set", Res);
-            if Res.activated then
+      if CuBit.UI.Is_Empty (List_R) then
+         return;
+      end if;
+      declare
+         Block_C  : constant CuBit.UI.Canvas :=
+           BR.Clipped_Canvas (C, V.Layout_Tree, ID_ZONE_LIST_BLOCK);
+         Row_H    : constant Positive := 22;
+         Inner_R  : constant CuBit.UI.Rect :=
+           (List_R.x + 1, List_R.y + 1,
+            (if List_R.w > 2 then List_R.w - 2 else 0),
+            (if List_R.h > 2 then List_R.h - 2 else 0));
+         SB_W     : constant Positive := 16;
+         Total    : constant Natural := M.Filtered_Zone_Count (V.Model);
+         Vis_Rows : constant Positive := Positive (Integer'Max (1, Inner_R.h / Row_H));
+         Max_Top  : constant Natural := (if Total > Vis_Rows then Total - Vis_Rows else 0);
+         Sel_Pos  : constant Natural := M.Filtered_Zone_Position (V.Model, V.Model.Pending_Zone);
+      begin
+         CuBit.UI.Draw_Sunken_Box (Block_C, List_R, Colors.field, Colors);
+         if V.Model.Zone_Scroll > Max_Top then
+            V.Model.Zone_Scroll := Max_Top;
+         end if;
+         if Total = 0 then
+            W.Label (Block_C, (Inner_R.x + 6, Inner_R.y + 4, (if Inner_R.w > 12 then Inner_R.w - 12 else 0), 22), Colors,
+                     "No matching IANA time zones", Muted => True);
+         else
+            for Line in 0 .. Vis_Rows - 1 loop
                declare
-                  OK : Boolean;
+                  Pos_Idx : constant Natural := V.Model.Zone_Scroll + Line + 1;
+                  Row_R   : constant CuBit.UI.Rect :=
+                    (Inner_R.x, Inner_R.y + Line * Row_H,
+                     (if Inner_R.w > SB_W then Inner_R.w - SB_W else Inner_R.w), Row_H);
+                  Vis_Row : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (Block_C, Row_R);
+                  Cur_Sel : Natural := (if Sel_Pos > 0 then Sel_Pos - 1 else Natural'Last);
+                  Zone    : Time_Zones.Time_Zone;
                begin
-                  M.Resolve_Location_Query (V.Model, OK);
-                  pragma Unreferenced (OK);
+                  exit when Pos_Idx > Total or else Line >= 32;
+                  if not CuBit.UI.Is_Empty (Vis_Row) then
+                     Zone := M.Filtered_Zone_At (V.Model, Pos_Idx);
+                     W.List_Item
+                       (Block_C, UI_St, Map,
+                        CuBit.UI.Controls.Control_ID (Natural (ID_ZONE_ITEM_FIRST) + Line),
+                        Row_R, Damage, Colors,
+                        Time_Zones.Name (Zone),
+                        ItemIndex => Pos_Idx - 1, SelectedIndex => Cur_Sel, Result => Res);
+                     if Res.activated then
+                        V.Model.Pending_Zone := Zone;
+                        Action := Action_Apply_Page;
+                     end if;
+                  end if;
+               end;
+            end loop;
+            if Inner_R.w > SB_W + 2 then
+               W.Vertical_Scrollbar
+                 (Block_C, UI_St, Map, ID_ZONE_SCROLL,
+                  (Inner_R.x + Inner_R.w - SB_W, Inner_R.y, SB_W, Inner_R.h),
+                  Damage, Colors, 0, Max_Top, V.Model.Zone_Scroll, Res,
+                  PageSize => Vis_Rows, WheelArea => List_R, WheelStep => 3);
+            end if;
+         end if;
+      end;
+   end Paint_Region_Blocks;
+
+   procedure Draw_Star_Glyph
+     (C       : CuBit.UI.Canvas;
+      Cell    : CuBit.UI.Rect;
+      Starred : Boolean;
+      Hovered : Boolean;
+      On_Sel  : Boolean;
+      Colors  : CuBit.UI.Theme)
+   is
+      type Star_Row_Str is new String (1 .. 13);
+      type Star_Mask_Array is array (0 .. 12) of Star_Row_Str;
+      Mask : constant Star_Mask_Array :=
+        [0  => "......X......",
+         1  => ".....XXX.....",
+         2  => ".....XXX.....",
+         3  => "....XXXXX....",
+         4  => "XXXXXXXXXXXXX",
+         5  => ".XXXXXXXXXXX.",
+         6  => "..XXXXXXXXX..",
+         7  => "...XXXXXXX...",
+         8  => "...XXXXXXX...",
+         9  => "..XXXX.XXXX..",
+         10 => "..XXX...XXX..",
+         11 => ".XX.......XX.",
+         12 => ".X.........X."];
+
+      function Filled (X, Y : Integer) return Boolean is
+        (X in 0 .. 12 and then Y in 0 .. 12 and then Mask (Y) (X + 1) = 'X');
+
+      OX : constant Natural := Cell.x + (if Cell.w > 13 then (Cell.w - 13) / 2 else 0);
+      OY : constant Natural := Cell.y + (if Cell.h > 13 then (Cell.h - 13) / 2 else 0);
+      Is_Dark : constant Boolean := Is_Dark_Theme (Colors);
+
+      Border_Col : constant CuBit.UI.Color :=
+        (if Starred then (if Is_Dark then 16#B87A08# else 16#9A6500#)
+         elsif Hovered then (if On_Sel then 16#FFE38A# else 16#C28F1A#)
+         elsif On_Sel then 16#9AC2D1#
+         elsif Is_Dark then 16#5E6B7B#
+         else 16#A0ACB8#);
+      Fill_Top   : constant CuBit.UI.Color :=
+        (if Starred then 16#FFD24D#
+         elsif Hovered then (if Is_Dark then 16#4B4330# else 16#F5E7BC#)
+         elsif On_Sel then Colors.selection
+         elsif Is_Dark then 16#2A323C#
+         else 16#E4E9EF#);
+      Fill_Bot   : constant CuBit.UI.Color :=
+        (if Starred then 16#E6A212#
+         else Fill_Top);
+   begin
+      for Y in 0 .. 12 loop
+         for X in 0 .. 12 loop
+            if Filled (X, Y) then
+               declare
+                  Is_Edge : constant Boolean :=
+                    not Filled (X - 1, Y) or else not Filled (X + 1, Y)
+                    or else not Filled (X, Y - 1) or else not Filled (X, Y + 1);
+                  Col     : constant CuBit.UI.Color :=
+                    (if Is_Edge then Border_Col
+                     elsif Y <= 5 then Fill_Top
+                     else Fill_Bot);
+               begin
+                  CuBit.UI.Fill_Rect (C, (OX + X, OY + Y, 1, 1), Col);
                end;
             end if;
+         end loop;
+      end loop;
+   end Draw_Star_Glyph;
 
-            if V.Model.GeoIP_Busy then
-               W.Disabled_Button (C, (Geo_X, Inner.y, 148, 24), Colors, "Detecting...");
-            else
-               W.Button (C, UI_St, Map, ID_LOC_GEOIP, (Geo_X, Inner.y, 148, 24), Damage, Colors,
-                         "Detect via Geo-IP", Res);
-               if Res.activated then
-                  V.Model.GeoIP_Busy := True;
-                  V.Model.Location_Status := M.Make_Line ("Querying get.geojs.io over tls.svc...");
-                  Action := Action_Detect_GeoIP;
-               end if;
-            end if;
-
-            W.Checkbox (C, UI_St, Map, ID_CHK_AUTOTZ, (Inner.x, Inner.y + 32, 340, 22),
-                        Damage, Colors, Auto_TZ, Res,
-                        Label => "Automatically update time zone when location changes");
-            if Res.activated then
-               M.Set_Auto_TZ (V.Model, Auto_TZ);
-            end if;
-
-            if V.Model.Location_Status.Len > 0 then
-               W.Label (C, (Inner.x, Inner.y + 58, Inner.w, 20), Colors,
-                        M.Line_Text (V.Model.Location_Status), Muted => True);
-            else
-               W.Label (C, (Inner.x, Inner.y + 58, Inner.w, 20), Colors,
-                        "Active: " & CuBit.Location.Summary (V.Model.Pending_Location), Muted => True);
-            end if;
-         end;
+   procedure Paint_System_Blocks
+     (V      : in out View_State;
+      C      : CuBit.UI.Canvas;
+      UI_St  : in out CuBit.UI.State.UI_State;
+      Map    : in out CuBit.UI.Controls.Control_Map;
+      Damage : CuBit.UI.Rect;
+      Colors : CuBit.UI.Theme;
+      Action : in out Host_Action)
+   is
+      List_R : constant CuBit.UI.Rect := B.Bounds (V.Layout_Tree, ID_SNAP_LIST_BLOCK);
+      Res    : CuBit.UI.Widget_Result;
+   begin
+      if CuBit.UI.Is_Empty (List_R) or else not V.Model.Snap_Available or else V.Model.Snap_Total = 0 then
+         return;
       end if;
-
-      --  2. Time Zone Picker
-      if TZ_Box.h >= 96 then
-         Draw_Section_Card
-           (C, TZ_Box, Colors,
-            "Time Zone (Selected: " & Time_Zones.Name (V.Model.Pending_Zone) & ")",
-            Inner, Padding => 10);
-         if Inner.w > 180 and then Inner.h >= 64 then
+      declare
+         Block_C    : constant CuBit.UI.Canvas :=
+           BR.Clipped_Canvas (C, V.Layout_Tree, ID_SNAP_LIST_BLOCK);
+         Row_H      : constant Positive := 24;
+         Star_Col_W : constant Positive := 28;
+         Inner_R    : constant CuBit.UI.Rect :=
+           (List_R.x + 1, List_R.y + 1,
+            (if List_R.w > 2 then List_R.w - 2 else 0),
+            (if List_R.h > 2 then List_R.h - 2 else 0));
+         SB_W       : constant Positive := 16;
+         Content_W  : constant Natural :=
+           (if Inner_R.w > SB_W then Inner_R.w - SB_W else Inner_R.w);
+         Label_W    : constant Natural :=
+           (if Content_W > Star_Col_W then Content_W - Star_Col_W else 0);
+         Vis_Rows   : constant Positive := Positive (Integer'Max (1, Inner_R.h / Row_H));
+         Max_Top    : constant Natural :=
+           (if V.Model.Snap_Total > Vis_Rows then V.Model.Snap_Total - Vis_Rows else 0);
+      begin
+         CuBit.UI.Draw_Sunken_Box (Block_C, List_R, Colors.field, Colors);
+         if V.Model.Snap_Scroll > Max_Top then
+            V.Model.Snap_Scroll := Max_Top;
+         end if;
+         for Line in 0 .. Vis_Rows - 1 loop
             declare
-               Filt_W   : constant Natural := Natural'Min (260, Inner.w - 130);
-               Filt_Txt : constant String :=
-                 V.Model.Zone_Filter (1 .. V.Model.Zone_Filter_Len)
-                 & (if V.Text_Focus = Focus_Zone_Filter then "_" else "");
-               List_Y   : constant Natural := Inner.y + 30;
-               List_H   : constant Natural := (if Inner.y + Inner.h > List_Y then Inner.y + Inner.h - List_Y else 0);
-               Row_H    : constant Positive := 22;
-               SB_W     : constant Positive := 16;
-               Total    : constant Natural := M.Filtered_Zone_Count (V.Model);
-               Vis_Rows : Positive;
-               Max_Top  : Natural;
-               Sel_Pos  : constant Natural := M.Filtered_Zone_Position (V.Model, V.Model.Pending_Zone);
+               Idx      : constant Natural := V.Model.Snap_Scroll + Line + 1;
+               RY       : constant Natural := Inner_R.y + Line * Row_H;
+               Star_R   : constant CuBit.UI.Rect := (Inner_R.x, RY, Star_Col_W, Row_H);
+               Vis_Star : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (Block_C, Star_R);
+               Label_R  : constant CuBit.UI.Rect := (Inner_R.x + Star_Col_W, RY, Label_W, Row_H);
+               Vis_Lbl  : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (Block_C, Label_R);
+               Is_Sel   : constant Boolean := V.Model.Snap_Selected = Idx;
+               Cur_Sel  : Natural :=
+                 (if V.Model.Snap_Selected > 0 then V.Model.Snap_Selected - 1 else Natural'Last);
+               Star_ID  : constant CuBit.UI.Controls.Control_ID :=
+                 CuBit.UI.Controls.Control_ID (Natural (ID_SNAP_STAR_FIRST) + Line);
+               Star_Res : CuBit.UI.Widget_Result := (others => False);
             begin
-               W.Label (C, (Inner.x, Inner.y + 4, 52, 22), Colors, "Filter:");
-               W.Text_Field (C, UI_St, Map, ID_ZONE_FILTER, (Inner.x + 56, Inner.y, Filt_W, 24),
-                             Damage, Colors, Filt_Txt, Res);
-               if Res.activated then
-                  V.Text_Focus := Focus_Zone_Filter;
+               exit when Idx > V.Model.Snap_Total or else Line >= 24;
+               if not CuBit.UI.Is_Empty (Vis_Star) then
+                  declare
+                     Row : M.Snap_Row renames V.Model.Snap_Rows (Idx);
+                     A11y_Name : constant String :=
+                       (if Row.Starred then "Unstar snapshot #" else "Star snapshot #")
+                       & Img (Row.Number);
+                  begin
+                     if V.Model.Snap_Control then
+                        CuBit.UI.Controls.Add (Map, Star_ID, Vis_Star, Damage);
+                        Star_Res := CuBit.UI.State.Button
+                          (UI_St, CuBit.UI.Controls.Bounds (Map, Star_ID),
+                           CuBit.UI.State.Widget_ID (Star_ID));
+                        CuBit.UI.Controls.Record_Semantic
+                          (Map, Star_ID, A11y.Role_Button, Vis_Star, A11y_Name,
+                           state => (Selected => Row.Starred, others => False));
+                        TT.Set
+                          (V.Tips, Star_ID,
+                           (if Row.Starred then "Unstar snapshot"
+                            else "Star snapshot to protect from pruning"));
+                        if Star_Res.activated then
+                           CuBit.UI.State.Request_Followup_Render (UI_St);
+                           V.Model.Snap_Selected := Idx;
+                           V.Model.Snap_Busy := True;
+                           Action := Action_Snapshot_Star;
+                        end if;
+                     end if;
+                     CuBit.UI.Fill_Rect
+                       (Block_C, Star_R,
+                        (if Is_Sel then Colors.selection
+                         elsif Star_Res.hot then Colors.panel
+                         else Colors.field));
+                     Draw_Star_Glyph
+                       (Block_C, Star_R,
+                        Starred => Row.Starred,
+                        Hovered => Star_Res.hot,
+                        On_Sel  => Is_Sel,
+                        Colors  => Colors);
+                  end;
                end if;
-               W.Button (C, UI_St, Map, ID_ZONE_CLEAR, (Inner.x + 62 + Filt_W, Inner.y, 60, 24),
-                         Damage, Colors, "Clear", Res);
-               if Res.activated then
-                  V.Model.Zone_Filter := [others => ' '];
-                  V.Model.Zone_Filter_Len := 0;
-                  V.Model.Zone_Scroll := 0;
-               end if;
-
-               if List_H >= Row_H then
-                  Vis_Rows := Positive (Integer'Max (1, List_H / Row_H));
-                  Max_Top := (if Total > Vis_Rows then Total - Vis_Rows else 0);
-                  if V.Model.Zone_Scroll > Max_Top then
-                     V.Model.Zone_Scroll := Max_Top;
-                  end if;
-
-                  if Total = 0 then
-                     W.Label (C, (Inner.x + 6, List_Y + 4, Inner.w - 12, 22), Colors,
-                              "No matching IANA time zones", Muted => True);
-                  else
-                     for Line in 0 .. Vis_Rows - 1 loop
-                        declare
-                           Pos_Idx : constant Natural := V.Model.Zone_Scroll + Line + 1;
-                           Row_R   : constant CuBit.UI.Rect :=
-                             (Inner.x, List_Y + Line * Row_H, Inner.w - SB_W - 2, Row_H);
-                           Cur_Sel : Natural := (if Sel_Pos > 0 then Sel_Pos - 1 else Natural'Last);
-                           Zone    : Time_Zones.Time_Zone;
-                        begin
-                           exit when Pos_Idx > Total or else Line >= 32;
-                           Zone := M.Filtered_Zone_At (V.Model, Pos_Idx);
-                           W.List_Item
-                             (C, UI_St, Map,
-                              CuBit.UI.Controls.Control_ID (Natural (ID_ZONE_ITEM_FIRST) + Line),
-                              Row_R, Damage, Colors,
-                              Time_Zones.Name (Zone),
-                              ItemIndex => Pos_Idx - 1,
-                              SelectedIndex => Cur_Sel,
-                              Result => Res);
-                           if Res.activated then
-                              V.Model.Pending_Zone := Zone;
-                           end if;
-                        end;
-                     end loop;
-
-                     W.Vertical_Scrollbar
-                       (C, UI_St, Map, ID_ZONE_SCROLL,
-                        (Inner.x + Inner.w - SB_W, List_Y, SB_W, List_H),
-                        Damage, Colors, 0, Max_Top, V.Model.Zone_Scroll, Res,
-                        PageSize => Vis_Rows,
-                        WheelArea => (Inner.x, List_Y, Inner.w, List_H),
-                        WheelStep => 3);
+               if not CuBit.UI.Is_Empty (Vis_Lbl) and then Label_W > 0 then
+                  W.List_Item
+                    (Block_C, UI_St, Map,
+                     CuBit.UI.Controls.Control_ID (Natural (ID_SNAP_ITEM_FIRST) + Line),
+                     Label_R, Damage, Colors,
+                     M.Line_Text (V.Model.Snap_Rows (Idx).Label),
+                     ItemIndex => Idx - 1, SelectedIndex => Cur_Sel, Result => Res);
+                  if Res.activated then
+                     V.Model.Snap_Selected := Idx;
                   end if;
                end if;
             end;
+         end loop;
+         if Inner_R.w > SB_W + 2 then
+            W.Vertical_Scrollbar
+              (Block_C, UI_St, Map, ID_SNAP_SCROLL,
+               (Inner_R.x + Inner_R.w - SB_W, Inner_R.y, SB_W, Inner_R.h),
+               Damage, Colors, 0, Max_Top, V.Model.Snap_Scroll, Res,
+               PageSize => Vis_Rows, WheelArea => List_R, WheelStep => 3);
          end if;
-      end if;
+      end;
+   end Paint_System_Blocks;
 
-      --  3. Home Locale & Keyboard Layout
-      if Lcl_Box.y + Lcl_Box.h <= Area.y + Area.h then
-         Draw_Section_Card (C, Lcl_Box, Colors, "Home Locale (Holidays & Units) & Keyboard", Inner, Padding => 10);
-         if Inner.w > 280 and then Inner.h >= 54 then
+   procedure Paint_Interfaces_Blocks
+     (V      : in out View_State;
+      C      : CuBit.UI.Canvas;
+      UI_St  : in out CuBit.UI.State.UI_State;
+      Map    : in out CuBit.UI.Controls.Control_Map;
+      Damage : CuBit.UI.Rect;
+      Colors : CuBit.UI.Theme)
+   is
+      List_R : constant CuBit.UI.Rect := B.Bounds (V.Layout_Tree, ID_IF_LIST_BLOCK);
+      Res    : CuBit.UI.Widget_Result;
+   begin
+      if CuBit.UI.Is_Empty (List_R) or else not V.Model.If_Available or else V.Model.If_Total = 0 then
+         return;
+      end if;
+      declare
+         Block_C  : constant CuBit.UI.Canvas :=
+           BR.Clipped_Canvas (C, V.Layout_Tree, ID_IF_LIST_BLOCK);
+         Row_H    : constant Positive := 24;
+         Inner_R  : constant CuBit.UI.Rect :=
+           (List_R.x + 1, List_R.y + 1,
+            (if List_R.w > 2 then List_R.w - 2 else 0),
+            (if List_R.h > 2 then List_R.h - 2 else 0));
+         SB_W     : constant Positive := 16;
+         Vis_Rows : constant Positive := Positive (Integer'Max (1, Inner_R.h / Row_H));
+         Max_Top  : constant Natural :=
+           (if V.Model.If_Total > Vis_Rows then V.Model.If_Total - Vis_Rows else 0);
+      begin
+         CuBit.UI.Draw_Sunken_Box (Block_C, List_R, Colors.field, Colors);
+         if V.Model.If_Scroll > Max_Top then
+            V.Model.If_Scroll := Max_Top;
+         end if;
+         for Line in 0 .. Vis_Rows - 1 loop
             declare
-               use type W.Spinner_Step;
-               Step : W.Spinner_Step;
-               Spin_W : constant Natural := Natural'Min (260, Inner.w - 140);
+               Idx     : constant Natural := V.Model.If_Scroll + Line + 1;
+               Row_R   : constant CuBit.UI.Rect :=
+                 (Inner_R.x, Inner_R.y + Line * Row_H,
+                  (if Inner_R.w > SB_W then Inner_R.w - SB_W else Inner_R.w), Row_H);
+               Vis_Row : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (Block_C, Row_R);
+               Cur_Sel : Natural :=
+                 (if V.Model.If_Selected > 0 then V.Model.If_Selected - 1 else Natural'Last);
             begin
-               W.Label (C, (Inner.x, Inner.y + 3, 132, 20), Colors, "Home locale");
-               W.Spinner
-                 (C, UI_St, Map, ID_LOCALE_SPIN, (Inner.x + 136, Inner.y, Spin_W, 24), Damage, Colors,
-                  CuBit.Locale.Tag (V.Model.Pending_Locale) & " - "
-                  & CuBit.Locale.Display_Name (V.Model.Pending_Locale), Step);
-               if Step = W.Step_Down then
+               exit when Idx > V.Model.If_Total or else Line >= 32;
+               if not CuBit.UI.Is_Empty (Vis_Row) then
+                  declare
+                     R      : M.Interface_Offer_Row renames V.Model.If_Rows (Idx);
+                     Task_N : constant String := Friendly_Task_Name (M.Line_Text (R.Contract));
+                     Hand_N : constant String := Friendly_Handler_Name (M.Line_Text (R.Program));
+                     Tag_S  : constant String := (if R.Is_Default then "  [Default]" else "");
+                     Row_T  : constant String := Task_N & "  --  " & Hand_N & Tag_S;
+                  begin
+                     W.List_Item
+                       (Block_C, UI_St, Map,
+                        CuBit.UI.Controls.Control_ID (Natural (ID_IF_ITEM_FIRST) + Line),
+                        Row_R, Damage, Colors, Row_T,
+                        ItemIndex => Idx - 1, SelectedIndex => Cur_Sel, Result => Res);
+                     if Res.activated then
+                        V.Model.If_Selected := Idx;
+                     end if;
+                  end;
+               end if;
+            end;
+         end loop;
+         if Inner_R.w > SB_W + 2 then
+            W.Vertical_Scrollbar
+              (Block_C, UI_St, Map, ID_IF_SCROLL,
+               (Inner_R.x + Inner_R.w - SB_W, Inner_R.y, SB_W, Inner_R.h),
+               Damage, Colors, 0, Max_Top, V.Model.If_Scroll, Res,
+               PageSize => Vis_Rows, WheelArea => List_R, WheelStep => 2);
+         end if;
+      end;
+   end Paint_Interfaces_Blocks;
+
+   ---------------------------------------------------------------------------
+   --  Handle interactive Boxes.Render outcomes (Instant-Apply on 6 of 7 pages)
+   ---------------------------------------------------------------------------
+   procedure Process_Page_Interactions
+     (V      : in out View_State;
+      Action : in out Host_Action)
+   is
+      T : B.Tree renames V.Layout_Tree;
+   begin
+      case V.Model.Active_Page is
+         when M.Page_Appearance =>
+            if BR.Activated (T, ID_SCHEME_FIRST)
+              and then V.Model.Pending_Appearance.Scheme /= A.Alloy_Light
+            then
+               V.Model.Pending_Appearance.Scheme := A.Alloy_Light;
+               Action := Action_Apply_Page;
+            elsif BR.Activated (T, ID_SCHEME_FIRST + 1)
+              and then V.Model.Pending_Appearance.Scheme /= A.Alloy_Dark
+            then
+               V.Model.Pending_Appearance.Scheme := A.Alloy_Dark;
+               Action := Action_Apply_Page;
+            elsif BR.Activated (T, ID_BG_TYPE_FIRST)
+              and then V.Model.Pending_Appearance.Kind /= A.Image
+            then
+               V.Model.Pending_Appearance.Kind := A.Image;
+               if V.Model.Pending_Appearance.Image.Length = 0 then
+                  M.Select_Wallpaper (V.Model, 1);
+               end if;
+               Action := Action_Apply_Page;
+            elsif BR.Activated (T, ID_BG_TYPE_FIRST + 1)
+              and then V.Model.Pending_Appearance.Kind /= A.Custom_Solid
+            then
+               declare
+                  Prim : constant A.RGB_Color :=
+                    (if V.Model.Pending_Appearance.Kind = A.Solid
+                     then Preset_Solid_RGB (V.Model.Pending_Appearance)
+                     else V.Model.Pending_Appearance.Custom_Primary);
+               begin
+                  M.Select_Custom_Solid (V.Model, Prim);
+               end;
+               V.Editing_Stop := 1;
+               Action := Action_Apply_Page;
+            elsif BR.Activated (T, ID_BG_TYPE_FIRST + 2)
+              and then V.Model.Pending_Appearance.Kind /= A.Gradient
+            then
+               declare
+                  Prim : constant A.RGB_Color := V.Model.Pending_Appearance.Custom_Primary;
+                  Sec  : constant A.RGB_Color := V.Model.Pending_Appearance.Custom_Secondary;
+                  Dir  : constant A.Gradient_Direction := V.Model.Pending_Appearance.Direction;
+               begin
+                  M.Select_Gradient (V.Model, Prim, Sec, Dir);
+               end;
+               Action := Action_Apply_Page;
+            elsif BR.Activated (T, ID_GRAD_DIR_FIRST)
+              and then V.Model.Pending_Appearance.Direction /= A.Vertical
+            then
+               V.Model.Pending_Appearance.Direction := A.Vertical;
+               Action := Action_Apply_Page;
+            elsif BR.Activated (T, ID_GRAD_DIR_FIRST + 1)
+              and then V.Model.Pending_Appearance.Direction /= A.Horizontal
+            then
+               V.Model.Pending_Appearance.Direction := A.Horizontal;
+               Action := Action_Apply_Page;
+            elsif BR.Activated (T, ID_GRAD_DIR_FIRST + 2)
+              and then V.Model.Pending_Appearance.Direction /= A.Diagonal
+            then
+               V.Model.Pending_Appearance.Direction := A.Diagonal;
+               Action := Action_Apply_Page;
+            elsif BR.Activated (T, ID_GRAD_STOP_1) then
+               V.Editing_Stop := 1;
+            elsif BR.Activated (T, ID_GRAD_STOP_2) then
+               V.Editing_Stop := 2;
+            elsif BR.Activated (T, ID_GRAD_SWAP) then
+               M.Swap_Gradient_Colors (V.Model);
+               Action := Action_Apply_Page;
+            elsif BR.Activated (T, ID_PLACEMENT_FIRST) then
+               V.Model.Pending_Appearance.Position := A.Placement'Val (0);
+               Action := Action_Apply_Page;
+            elsif BR.Activated (T, ID_PLACEMENT_FIRST + 1) then
+               V.Model.Pending_Appearance.Position := A.Placement'Val (1);
+               Action := Action_Apply_Page;
+            elsif BR.Activated (T, ID_PLACEMENT_FIRST + 2) then
+               V.Model.Pending_Appearance.Position := A.Placement'Val (2);
+               Action := Action_Apply_Page;
+            end if;
+
+         when M.Page_Display =>
+            declare
+               use type M.Scale_Preset;
+               Step : constant W.Spinner_Step := BR.Spinner_Step_Of (T, ID_SCALE_SPIN);
+            begin
+               if BR.Activated (T, ID_DISP_MODE_EXTEND) then
+                  M.Set_Display_Mirror (V.Model, False);
+               elsif BR.Activated (T, ID_DISP_MODE_MIRROR) then
+                  M.Set_Display_Mirror (V.Model, True);
+               elsif Step = W.Step_Down and then V.Model.Pending_Scale > M.Scale_Preset'First then
+                  V.Model.Pending_Scale := M.Scale_Preset'Pred (V.Model.Pending_Scale);
+               elsif Step = W.Step_Up and then V.Model.Pending_Scale < M.Scale_Preset'Last then
+                  V.Model.Pending_Scale := M.Scale_Preset'Succ (V.Model.Pending_Scale);
+               elsif BR.Activated (T, ID_SCENE_TOGGLE) then
+                  Action := Action_Toggle_Scene_Topology;
+               elsif BR.Activated (T, ID_SCENE_FORGET) then
+                  Action := Action_Forget_Scene;
+               elsif BR.Activated (T, ID_SCENE_REFRESH) then
+                  Action := Action_Refresh_Scenes;
+               end if;
+            end;
+
+         when M.Page_Input =>
+            declare
+               IP      : M.Input_Prefs renames V.Model.Pending_Input;
+               M_Step  : constant W.Spinner_Step := BR.Spinner_Step_Of (T, ID_MOUSE_SPIN);
+               P_Step  : constant W.Spinner_Step := BR.Spinner_Step_Of (T, ID_PAD_SPIN);
+               D_Step  : constant W.Spinner_Step := BR.Spinner_Step_Of (T, ID_DELAY_SPIN);
+               R_Step  : constant W.Spinner_Step := BR.Spinner_Step_Of (T, ID_RATE_SPIN);
+               Changed : Boolean := False;
+            begin
+               if M_Step = W.Step_Down and then IP.Mouse_Sensitivity >= M.Sensitivity_Min + M.Sensitivity_Step then
+                  IP.Mouse_Sensitivity := IP.Mouse_Sensitivity - M.Sensitivity_Step;
+                  Changed := True;
+               elsif M_Step = W.Step_Up and then IP.Mouse_Sensitivity <= M.Sensitivity_Max - M.Sensitivity_Step then
+                  IP.Mouse_Sensitivity := IP.Mouse_Sensitivity + M.Sensitivity_Step;
+                  Changed := True;
+               elsif P_Step = W.Step_Down and then IP.Touchpad_Sensitivity >= M.Sensitivity_Min + M.Sensitivity_Step then
+                  IP.Touchpad_Sensitivity := IP.Touchpad_Sensitivity - M.Sensitivity_Step;
+                  Changed := True;
+               elsif P_Step = W.Step_Up and then IP.Touchpad_Sensitivity <= M.Sensitivity_Max - M.Sensitivity_Step then
+                  IP.Touchpad_Sensitivity := IP.Touchpad_Sensitivity + M.Sensitivity_Step;
+                  Changed := True;
+               elsif BR.Activated (T, ID_CHK_INVERT) then
+                  IP.Invert_Scroll := not IP.Invert_Scroll;
+                  Changed := True;
+               elsif BR.Activated (T, ID_CHK_TWOFINGER) then
+                  IP.Two_Finger_Scroll := not IP.Two_Finger_Scroll;
+                  Changed := True;
+               elsif BR.Activated (T, ID_CHK_REPEAT) then
+                  IP.Key_Repeat_Enabled := not IP.Key_Repeat_Enabled;
+                  Changed := True;
+               elsif D_Step = W.Step_Down and then IP.Key_Repeat_Delay_Ms >= M.Repeat_Delay_Min + M.Repeat_Delay_Step then
+                  IP.Key_Repeat_Delay_Ms := IP.Key_Repeat_Delay_Ms - M.Repeat_Delay_Step;
+                  Changed := True;
+               elsif D_Step = W.Step_Up and then IP.Key_Repeat_Delay_Ms <= M.Repeat_Delay_Max - M.Repeat_Delay_Step then
+                  IP.Key_Repeat_Delay_Ms := IP.Key_Repeat_Delay_Ms + M.Repeat_Delay_Step;
+                  Changed := True;
+               elsif R_Step = W.Step_Down and then IP.Key_Repeat_Rate_Hz >= M.Repeat_Rate_Min + M.Repeat_Rate_Step then
+                  IP.Key_Repeat_Rate_Hz := IP.Key_Repeat_Rate_Hz - M.Repeat_Rate_Step;
+                  Changed := True;
+               elsif R_Step = W.Step_Up and then IP.Key_Repeat_Rate_Hz <= M.Repeat_Rate_Max - M.Repeat_Rate_Step then
+                  IP.Key_Repeat_Rate_Hz := IP.Key_Repeat_Rate_Hz + M.Repeat_Rate_Step;
+                  Changed := True;
+               end if;
+               if Changed then
+                  Action := Action_Apply_Page;
+               end if;
+            end;
+
+         when M.Page_Region =>
+            declare
+               L_Step : constant W.Spinner_Step := BR.Spinner_Step_Of (T, ID_LOCALE_SPIN);
+               K_Step : constant W.Spinner_Step := BR.Spinner_Step_Of (T, ID_KB_SPIN);
+            begin
+               if BR.Activated (T, ID_LOC_FIELD) then
+                  V.Text_Focus := Focus_Location_Query;
+               elsif BR.Activated (T, ID_ZONE_FILTER) then
+                  V.Text_Focus := Focus_Zone_Filter;
+               elsif BR.Activated (T, ID_ZONE_CLEAR) then
+                  V.Model.Zone_Filter := [others => ' '];
+                  V.Model.Zone_Filter_Len := 0;
+                  V.Model.Zone_Scroll := 0;
+               elsif BR.Activated (T, ID_LOC_SET) then
+                  declare
+                     OK : Boolean;
+                  begin
+                     M.Resolve_Location_Query (V.Model, OK);
+                     if OK then
+                        Action := Action_Apply_Page;
+                     end if;
+                  end;
+               elsif BR.Activated (T, ID_LOC_GEOIP) then
+                  declare
+                     Enable_Auto : constant Boolean := not V.Model.Pending_Auto_Location;
+                  begin
+                     M.Set_Auto_Location (V.Model, Enable_Auto);
+                     if Enable_Auto then
+                        if V.Text_Focus = Focus_Location_Query then
+                           V.Text_Focus := Focus_None;
+                        end if;
+                        V.Model.GeoIP_Busy := True;
+                        V.Model.Location_Status := M.Make_Line ("Detecting location via Geo-IP...");
+                        Action := Action_Detect_GeoIP;
+                     else
+                        V.Model.Location_Status := M.Make_Line ("");
+                        Action := Action_Apply_Page;
+                     end if;
+                  end;
+               elsif BR.Activated (T, ID_CHK_AUTOTZ) then
+                  M.Set_Auto_TZ (V.Model, not V.Model.Pending_Auto_TZ);
+                  Action := Action_Apply_Page;
+               elsif L_Step = W.Step_Down then
                   if V.Model.Pending_Locale = CuBit.Locale.Locale_ID'First then
                      V.Model.Pending_Locale := CuBit.Locale.Locale_ID'Last;
                   else
                      V.Model.Pending_Locale := CuBit.Locale.Locale_ID'Pred (V.Model.Pending_Locale);
                   end if;
-               elsif Step = W.Step_Up then
+                  Action := Action_Apply_Page;
+               elsif L_Step = W.Step_Up then
                   if V.Model.Pending_Locale = CuBit.Locale.Locale_ID'Last then
                      V.Model.Pending_Locale := CuBit.Locale.Locale_ID'First;
                   else
                      V.Model.Pending_Locale := CuBit.Locale.Locale_ID'Succ (V.Model.Pending_Locale);
                   end if;
-               end if;
-
-               W.Label (C, (Inner.x, Inner.y + 31, 132, 20), Colors, "Keyboard layout");
-               W.Spinner
-                 (C, UI_St, Map, ID_KB_SPIN, (Inner.x + 136, Inner.y + 28, Spin_W, 24), Damage, Colors,
-                  CuBit.Locale.Keyboard_Tag (V.Model.Pending_Keyboard), Step);
-               if Step = W.Step_Down then
+                  Action := Action_Apply_Page;
+               elsif K_Step = W.Step_Down then
                   if V.Model.Pending_Keyboard = CuBit.Locale.Keyboard_Layout'First then
                      V.Model.Pending_Keyboard := CuBit.Locale.Keyboard_Layout'Last;
                   else
                      V.Model.Pending_Keyboard := CuBit.Locale.Keyboard_Layout'Pred (V.Model.Pending_Keyboard);
                   end if;
-               elsif Step = W.Step_Up then
+                  Action := Action_Apply_Page;
+               elsif K_Step = W.Step_Up then
                   if V.Model.Pending_Keyboard = CuBit.Locale.Keyboard_Layout'Last then
                      V.Model.Pending_Keyboard := CuBit.Locale.Keyboard_Layout'First;
                   else
                      V.Model.Pending_Keyboard := CuBit.Locale.Keyboard_Layout'Succ (V.Model.Pending_Keyboard);
                   end if;
+                  Action := Action_Apply_Page;
                end if;
             end;
-         end if;
-      end if;
-   end Render_Region;
 
-   procedure Render_Power
-     (V      : in out View_State;
-      C      : CuBit.UI.Canvas;
-      UI_St  : in out CuBit.UI.State.UI_State;
-      Map    : in out CuBit.UI.Controls.Control_Map;
-      Area   : CuBit.UI.Rect;
-      Damage : CuBit.UI.Rect;
-      Colors : CuBit.UI.Theme;
-      Action : in out Host_Action)
-   is
-      package SP renames CuBit.Screen_Power;
-      use type W.Spinner_Step, SP.Timeout_Seconds;
-      Lbl_W    : constant Natural := 168;
-      Val_Off  : constant Natural := 176;
-      Prof_Box : constant CuBit.UI.Rect := (Area.x, Area.y, Area.w, 94);
-      Disp_Y   : constant Natural := Area.y + 104;
-      Disp_H   : constant Natural := (if V.Show_KVM_Help then 244 else 210);
-      Disp_Box : constant CuBit.UI.Rect :=
-        (Area.x, Disp_Y, Area.w, (if Area.y + Area.h > Disp_Y then Natural'Min (Disp_H, Area.y + Area.h - Disp_Y) else 0));
-      Info_Y   : constant Natural := Disp_Y + Disp_Box.h + 10;
-      Info_Box : constant CuBit.UI.Rect :=
-        (Area.x, Info_Y, Area.w, (if Area.y + Area.h > Info_Y then Area.y + Area.h - Info_Y else 0));
-      Inner    : CuBit.UI.Rect;
-      P_Ix     : Natural := M.Power_Profile'Pos (V.Model.Pending_Profile);
-      S_Ix     : Natural := SP.Screensaver_Kind'Pos (V.Model.Pending_Screen_Power.Saver);
-      Res      : CuBit.UI.Widget_Result;
-      Step     : W.Spinner_Step;
-
-      function Radio_W (Text : String) return Natural is
-        (26 + CuBit.UI.UI_Text_Width (Text) + 12);
-   begin
-      --  1. CPU Performance Profile (3D beveled radio buttons)
-      Draw_Section_Card (C, Prof_Box, Colors, "CPU Performance Profile", Inner, Padding => 12);
-      if Inner.w > 280 and then Inner.h >= 50 then
-         W.Label (C, (Inner.x, Inner.y + 2, Lbl_W, 20), Colors, "Performance mode");
-         declare
-            RX : Natural := Inner.x + Val_Off;
-            RW : Natural;
-         begin
-            for Prof in M.Power_Profile loop
-               declare
-                  Idx : constant Natural := M.Power_Profile'Pos (Prof);
-                  Lbl : constant String := M.Profile_Label (Prof);
-               begin
-                  RW := Radio_W (Lbl);
-                  exit when RX + RW > Inner.x + Inner.w + 4;
-                  W.Radio_Button
-                    (C, UI_St, Map,
-                     CuBit.UI.Controls.Control_ID (Natural (ID_POWER_PROF_FIRST) + Idx),
-                     (RX, Inner.y, RW, 22), Damage, Colors, Lbl,
-                     SelectedValue => Idx, Value => P_Ix, Result => Res);
-                  RX := RX + RW + 8;
-               end;
-            end loop;
-            V.Model.Pending_Profile := M.Power_Profile'Val (P_Ix);
-         end;
-         W.Label (C, (Inner.x, Inner.y + 30, Lbl_W, 20), Colors, "Active profile", Muted => True);
-         W.Label (C, (Inner.x + Val_Off, Inner.y + 30, Inner.w - Val_Off, 20), Colors,
-                  M.Profile_Label (V.Model.Applied_Profile));
-      end if;
-
-      --  2. Screen Saver & Display Power (aligned linear Option -> Value rows)
-      if Disp_Box.h >= 160 then
-         Draw_Section_Card (C, Disp_Box, Colors, "Screen Saver & Display Power", Inner, Padding => 12);
-         if Inner.w > 300 and then Inner.h >= 140 then
+         when M.Page_Power =>
             declare
-               Val_X   : constant Natural := Inner.x + Val_Off;
-               Val_W   : constant Natural := (if Inner.w > Val_Off then Inner.w - Val_Off else 0);
-               Y       : Natural := Inner.y;
-               Help_W  : constant Natural := W.Button_Width (if V.Show_KVM_Help then "Hide help" else "What is this?");
-               Prev_W  : constant Natural := W.Button_Width ("Preview Screensaver");
-               Blk_W   : constant Natural := W.Button_Width ("Blank Screen");
-               Ret_W   : constant Natural := W.Button_Width ("Reconnect Displays");
-
-               function Saver_Label (K : SP.Screensaver_Kind) return String is
-                 (case K is
-                    when SP.Saver_Off       => "Off",
-                    when SP.Saver_Blank     => "Blank",
-                    when SP.Saver_Clock     => "Clock",
-                    when SP.Saver_Starfield => "Starfield",
-                    when SP.Saver_Emblem    => "Emblem");
+               package SP renames CuBit.Screen_Power;
+               use type M.Power_Profile, SP.Screensaver_Kind, SP.Timeout_Seconds;
+               S_Step  : constant W.Spinner_Step := BR.Spinner_Step_Of (T, ID_SAVER_DELAY_SPIN);
+               B_Step  : constant W.Spinner_Step := BR.Spinner_Step_Of (T, ID_BLANK_DELAY_SPIN);
+               Changed : Boolean := False;
             begin
-               --  Option 1: Screensaver style (3D beveled radio buttons)
-               W.Label (C, (Inner.x, Y + 2, Lbl_W, 20), Colors, "Screensaver");
-               declare
-                  RX : Natural := Val_X;
-                  RW : Natural;
-               begin
-                  for Kind in SP.Screensaver_Kind loop
-                     declare
-                        Idx : constant Natural := SP.Screensaver_Kind'Pos (Kind);
-                        Lbl : constant String := Saver_Label (Kind);
-                     begin
-                        RW := Radio_W (Lbl);
-                        exit when RX + RW > Inner.x + Inner.w + 4;
-                        W.Radio_Button
-                          (C, UI_St, Map,
-                           CuBit.UI.Controls.Control_ID (Natural (ID_SAVER_KIND_FIRST) + Idx),
-                           (RX, Y, RW, 22), Damage, Colors, Lbl,
-                           SelectedValue => Idx, Value => S_Ix, Result => Res);
-                        RX := RX + RW + 6;
-                     end;
-                  end loop;
-                  V.Model.Pending_Screen_Power.Saver := SP.Screensaver_Kind'Val (S_Ix);
-               end;
-
-               --  Option 2: Start screensaver after (3D Spinner)
-               Y := Y + 32;
-               W.Label (C, (Inner.x, Y + 3, Lbl_W, 20), Colors, "Start screensaver after");
-               W.Spinner
-                 (C, UI_St, Map, ID_SAVER_DELAY_SPIN,
-                  (Val_X, Y, 148, 26), Damage, Colors,
-                  M.Timeout_Label (V.Model.Pending_Screen_Power.Saver_Delay), Step,
-                  canDown => V.Model.Pending_Screen_Power.Saver_Delay > 0,
-                  canUp   => V.Model.Pending_Screen_Power.Saver_Delay < 3600);
-               if Step = W.Step_Down then
+               for Prof in M.Power_Profile loop
+                  if BR.Activated (T, ID_POWER_PROF_FIRST + M.Power_Profile'Pos (Prof))
+                    and then V.Model.Pending_Profile /= Prof
+                  then
+                     V.Model.Pending_Profile := Prof;
+                     Changed := True;
+                  end if;
+               end loop;
+               for Kind in SP.Screensaver_Kind loop
+                  if BR.Activated (T, ID_SAVER_KIND_FIRST + SP.Screensaver_Kind'Pos (Kind))
+                    and then V.Model.Pending_Screen_Power.Saver /= Kind
+                  then
+                     V.Model.Pending_Screen_Power.Saver := Kind;
+                     Changed := True;
+                  end if;
+               end loop;
+               if S_Step = W.Step_Down and then V.Model.Pending_Screen_Power.Saver_Delay > 0 then
                   V.Model.Pending_Screen_Power.Saver_Delay :=
                     M.Step_Timeout (V.Model.Pending_Screen_Power.Saver_Delay, Forward => False);
-               elsif Step = W.Step_Up then
+                  Changed := True;
+               elsif S_Step = W.Step_Up and then V.Model.Pending_Screen_Power.Saver_Delay < 3600 then
                   V.Model.Pending_Screen_Power.Saver_Delay :=
                     M.Step_Timeout (V.Model.Pending_Screen_Power.Saver_Delay, Forward => True);
-               end if;
-
-               --  Option 3: Turn off display after (3D Spinner)
-               Y := Y + 32;
-               W.Label (C, (Inner.x, Y + 3, Lbl_W, 20), Colors, "Turn off display after");
-               W.Spinner
-                 (C, UI_St, Map, ID_BLANK_DELAY_SPIN,
-                  (Val_X, Y, 148, 26), Damage, Colors,
-                  M.Timeout_Label (V.Model.Pending_Screen_Power.Blank_Delay), Step,
-                  canDown => V.Model.Pending_Screen_Power.Blank_Delay > 0,
-                  canUp   => V.Model.Pending_Screen_Power.Blank_Delay < 3600);
-               if Step = W.Step_Down then
+                  Changed := True;
+               elsif B_Step = W.Step_Down and then V.Model.Pending_Screen_Power.Blank_Delay > 0 then
                   V.Model.Pending_Screen_Power.Blank_Delay :=
                     M.Step_Timeout (V.Model.Pending_Screen_Power.Blank_Delay, Forward => False);
-               elsif Step = W.Step_Up then
+                  Changed := True;
+               elsif B_Step = W.Step_Up and then V.Model.Pending_Screen_Power.Blank_Delay < 3600 then
                   V.Model.Pending_Screen_Power.Blank_Delay :=
                     M.Step_Timeout (V.Model.Pending_Screen_Power.Blank_Delay, Forward => True);
+                  Changed := True;
+               elsif BR.Activated (T, ID_CHK_KVM_RETRAIN) then
+                  V.Model.Pending_Screen_Power.Retrain_On_KVM_Wake :=
+                    not V.Model.Pending_Screen_Power.Retrain_On_KVM_Wake;
+                  Changed := True;
                end if;
 
-               --  Option 4: KVM Retraining + [What is this?] disclosure
-               Y := Y + 32;
-               W.Label (C, (Inner.x, Y + 2, Lbl_W, 20), Colors, "KVM Retraining");
-               W.Checkbox
-                 (C, UI_St, Map, ID_CHK_KVM_RETRAIN,
-                  (Val_X, Y, 118, 22), Damage, Colors,
-                  V.Model.Pending_Screen_Power.Retrain_On_KVM_Wake, Res,
-                  Label => "Enabled");
-               if Val_W >= 126 + Help_W then
-                  W.Button
-                    (C, UI_St, Map, ID_BTN_KVM_HELP,
-                     (Val_X + 126, Y - 1, Help_W, 24), Damage, Colors,
-                     (if V.Show_KVM_Help then "Hide help" else "What is this?"), Res);
-                  if Res.activated then
-                     V.Show_KVM_Help := not V.Show_KVM_Help;
-                  end if;
-               end if;
-
-               if V.Show_KVM_Help then
-                  Y := Y + 28;
-                  declare
-                     Help_R : constant CuBit.UI.Rect := (Val_X, Y, Val_W, 26);
-                  begin
-                     CuBit.UI.Fill_Rect (C, Help_R, Colors.panel);
-                     CuBit.UI.Stroke_Rect (C, Help_R, Card_Edge_Color (Colors), Card_Edge_Color (Colors));
-                     W.Label
-                       (C, (Help_R.x + 8, Help_R.y + 3, Natural (Integer'Max (40, Integer (Help_R.w) - 16)), 20), Colors,
-                        "May be necessary if a screen does not wake from sleep when behind a KVM switch.",
-                        Muted => True);
-                  end;
-                  Y := Y + 34;
-               else
-                  Y := Y + 30;
-               end if;
-
-               --  Divider + aligned action buttons
-               if Y + 30 <= Inner.y + Inner.h then
-                  CuBit.UI.Fill_Rect (C, (Inner.x, Y, Inner.w, 1), Card_Edge_Color (Colors));
-                  Y := Y + 8;
-                  W.Label (C, (Inner.x, Y + 3, Lbl_W, 20), Colors, "Display actions", Muted => True);
-                  W.Button (C, UI_St, Map, ID_BTN_SAVER_PREVIEW,
-                            (Val_X, Y, Prev_W, 26), Damage, Colors,
-                            "Preview Screensaver", Res);
-                  if Res.activated then
-                     Action := Action_Preview_Screensaver;
-                  end if;
-                  if Val_X + Prev_W + 8 + Blk_W <= Inner.x + Inner.w then
-                     W.Button (C, UI_St, Map, ID_BTN_BLANK_NOW,
-                               (Val_X + Prev_W + 8, Y, Blk_W, 26), Damage, Colors,
-                               "Blank Screen", Res);
-                     if Res.activated then
-                        Action := Action_Blank_Now;
-                     end if;
-                  end if;
-                  if Val_X + Prev_W + 8 + Blk_W + 8 + Ret_W <= Inner.x + Inner.w then
-                     W.Button (C, UI_St, Map, ID_BTN_RETRAIN_DISP,
-                               (Val_X + Prev_W + 8 + Blk_W + 8, Y, Ret_W, 26),
-                               Damage, Colors, "Reconnect Displays", Res);
-                     if Res.activated then
-                        Action := Action_Retrain_Displays;
-                     end if;
-                  end if;
+               if Changed then
+                  Action := Action_Apply_Page;
+               elsif BR.Activated (T, ID_BTN_SAVER_PREVIEW) then
+                  Action := Action_Preview_Screensaver;
+               elsif BR.Activated (T, ID_BTN_BLANK_NOW) then
+                  Action := Action_Blank_Now;
+               elsif BR.Activated (T, ID_BTN_RETRAIN_DISP) then
+                  Action := Action_Retrain_Displays;
                end if;
             end;
-         end if;
-      end if;
 
-      --  3. Processor & Power Telemetry (aligned Option -> Value rows)
-      if Info_Box.h >= 90 then
-         Draw_Section_Card (C, Info_Box, Colors, "Processor & Power Telemetry", Inner, Padding => 12);
-         if Inner.w > 260 and then Inner.h >= 54 then
-            declare
-               Val_X : constant Natural := Inner.x + Val_Off;
-               Val_W : constant Natural := (if Inner.w > Val_Off then Inner.w - Val_Off else 0);
-               Ref_W : constant Natural := W.Button_Width (if V.Model.Power_Busy then "Refreshing..." else "Refresh");
-            begin
-               if V.Model.Power_Info.Available then
-                  W.Label (C, (Inner.x, Inner.y, Lbl_W, 20), Colors, "Online CPUs", Muted => True);
-                  W.Label (C, (Val_X, Inner.y, Val_W, 20), Colors, Img (V.Model.Power_Info.Online_CPUs));
-                  W.Label (C, (Inner.x, Inner.y + 22, Lbl_W, 20), Colors, "CPU frequency", Muted => True);
-                  W.Label (C, (Val_X, Inner.y + 22, Val_W, 20), Colors,
-                           Img (V.Model.Power_Info.Effective_MHz) & " MHz (base "
-                           & Img (V.Model.Power_Info.Base_MHz) & ", max "
-                           & Img (V.Model.Power_Info.Max_MHz) & " MHz)");
-                  if Inner.h >= 64 then
-                     W.Label (C, (Inner.x, Inner.y + 44, Lbl_W, 20), Colors, "Hardware P-States", Muted => True);
-                     W.Label (C, (Val_X, Inner.y + 44, Val_W, 20), Colors,
-                              (if V.Model.Power_Info.HWP_Active then "Active" else "Inactive")
-                              & " / "
-                              & (if V.Model.Power_Info.Turbo_Enabled then "Turbo On" else "Turbo Off"));
-                  end if;
-                  if V.Model.Power_Info.Source_Summary.Len > 0 and then Inner.h >= 86 then
-                     W.Label (C, (Inner.x, Inner.y + 66, Lbl_W, 20), Colors, "Power source", Muted => True);
-                     W.Label (C, (Val_X, Inner.y + 66, Val_W, 20), Colors,
-                              M.Line_Text (V.Model.Power_Info.Source_Summary));
-                  end if;
-               else
-                  W.Label (C, (Inner.x, Inner.y, Inner.w, 20), Colors,
-                           "power.svc telemetry unavailable on this platform.", Muted => True);
-               end if;
-
-               if Inner.h >= 94 then
-                  declare
-                     Ref_Y : constant Natural := Inner.y + Inner.h - 26;
-                  begin
-                     if V.Model.Power_Busy then
-                        W.Disabled_Button (C, (Val_X, Ref_Y, Ref_W, 26), Colors, "Refreshing...");
-                     else
-                        W.Button (C, UI_St, Map, ID_POWER_REFRESH, (Val_X, Ref_Y, Ref_W, 26),
-                                  Damage, Colors, "Refresh", Res);
-                        if Res.activated then
-                           V.Model.Power_Busy := True;
-                           Action := Action_Refresh_Power;
-                        end if;
-                     end if;
-                  end;
-               end if;
-            end;
-         end if;
-      end if;
-   end Render_Power;
-
-   procedure Render_System
-     (V      : in out View_State;
-      C      : CuBit.UI.Canvas;
-      UI_St  : in out CuBit.UI.State.UI_State;
-      Map    : in out CuBit.UI.Controls.Control_Map;
-      Area   : CuBit.UI.Rect;
-      Damage : CuBit.UI.Rect;
-      Colors : CuBit.UI.Theme;
-      Action : in out Host_Action)
-   is
-      Sec_H    : constant Natural := 112;
-      Sec_Box  : constant CuBit.UI.Rect := (Area.x, Area.y, Area.w, Natural'Min (Sec_H, Area.h));
-      Snap_Y   : constant Natural := Sec_Box.y + Sec_Box.h + 8;
-      Snap_Box : constant CuBit.UI.Rect :=
-        (Area.x, Snap_Y, Area.w, (if Area.y + Area.h > Snap_Y then Area.y + Area.h - Snap_Y else 0));
-      Inner    : CuBit.UI.Rect;
-      Res      : CuBit.UI.Widget_Result;
-   begin
-      Draw_Section_Card (C, Sec_Box, Colors, "Security & Isolation", Inner, Padding => 10);
-      if Inner.w > 220 and then Inner.h >= 66 then
-         W.Key_Value (C, (Inner.x, Inner.y, Inner.w, 22), Colors,
-                      "Capability boundary:",
-                      "Geo-IP TLS (get.geojs.io:443) isolated here; compositor has zero TLS");
-         W.Key_Value (C, (Inner.x, Inner.y + 24, Natural'Max (100, Inner.w - 170), 22), Colors,
-                      "Builder key:", M.Line_Text (V.Model.Builder_Status));
-         if V.Model.Builder_Available and then not V.Model.Builder_Ready then
-            W.Button (C, UI_St, Map, ID_BUILDER_INIT,
-                      (Inner.x + Inner.w - 160, Inner.y + 22, 160, 24),
-                      Damage, Colors, "Init Builder Key", Res);
-            if Res.activated then
-               Action := Action_Init_Builder_Key;
+         when M.Page_System =>
+            if BR.Activated (T, ID_SNAP_REFRESH) then
+               V.Model.Snap_Busy := True;
+               Action := Action_Refresh_Snapshots;
+            elsif BR.Activated (T, ID_SNAP_RECORD) then
+               V.Model.Snap_Busy := True;
+               Action := Action_Snapshot_Record;
+            elsif BR.Activated (T, ID_SNAP_GC) then
+               V.Model.Snap_Busy := True;
+               Action := Action_Snapshot_GC;
             end if;
-         end if;
-      end if;
 
-      if Snap_Box.h >= 120 then
-         Draw_Section_Card (C, Snap_Box, Colors, "System Snapshots (snapshots.svc)", Inner, Padding => 10);
-         if Inner.w > 220 and then Inner.h >= 84 then
-            declare
-               Btn_Y    : constant Natural := Inner.y;
-               List_Y   : constant Natural := Inner.y + 32;
-               List_H   : constant Natural :=
-                 (if Inner.y + Inner.h > List_Y then Inner.y + Inner.h - List_Y else 0);
-               Row_H    : constant Positive := 24;
-               SB_W     : constant Positive := 16;
-               Vis_Rows : Positive;
-               Max_Top  : Natural;
-            begin
-               W.Button (C, UI_St, Map, ID_SNAP_REFRESH, (Inner.x, Btn_Y, 84, 24), Damage, Colors, "Refresh", Res);
-               if Res.activated then
-                  V.Model.Snap_Busy := True;
-                  Action := Action_Refresh_Snapshots;
-               end if;
-               if V.Model.Snap_Control then
-                  W.Button (C, UI_St, Map, ID_SNAP_RECORD, (Inner.x + 92, Btn_Y, 102, 24),
-                            Damage, Colors, "Record Now", Res);
-                  if Res.activated then
-                     V.Model.Snap_Busy := True;
-                     Action := Action_Snapshot_Record;
-                  end if;
-                  W.Button (C, UI_St, Map, ID_SNAP_STAR, (Inner.x + 202, Btn_Y, 72, 24),
-                            Damage, Colors, "Star", Res);
-                  if Res.activated and then M.Selected_Snapshot_Number (V.Model) > 0 then
-                     V.Model.Snap_Busy := True;
-                     Action := Action_Snapshot_Star;
-                  end if;
-                  W.Button (C, UI_St, Map, ID_SNAP_GC, (Inner.x + 282, Btn_Y, 96, 24),
-                            Damage, Colors, "Prune Old", Res);
-                  if Res.activated then
-                     V.Model.Snap_Busy := True;
-                     Action := Action_Snapshot_GC;
-                  end if;
-               end if;
-
-               if List_H >= Row_H then
-                  if not V.Model.Snap_Available then
-                     W.Label (C, (Inner.x + 4, List_Y + 4, Inner.w - 8, 22), Colors,
-                              "snapshots.svc not active on this boot profile.", Muted => True);
-                  elsif V.Model.Snap_Total = 0 then
-                     W.Label (C, (Inner.x + 4, List_Y + 4, Inner.w - 8, 22), Colors,
-                              "No system snapshots recorded yet.", Muted => True);
-                  else
-                     Vis_Rows := Positive (Integer'Max (1, List_H / Row_H));
-                     Max_Top :=
-                       (if V.Model.Snap_Total > Vis_Rows then V.Model.Snap_Total - Vis_Rows else 0);
-                     if V.Model.Snap_Scroll > Max_Top then
-                        V.Model.Snap_Scroll := Max_Top;
-                     end if;
-
-                     for Line in 0 .. Vis_Rows - 1 loop
-                        declare
-                           Idx     : constant Natural := V.Model.Snap_Scroll + Line + 1;
-                           Row_R   : constant CuBit.UI.Rect :=
-                             (Inner.x, List_Y + Line * Row_H, Inner.w - SB_W - 2, Row_H);
-                           Cur_Sel : Natural :=
-                             (if V.Model.Snap_Selected > 0 then V.Model.Snap_Selected - 1 else Natural'Last);
-                        begin
-                           exit when Idx > V.Model.Snap_Total or else Line >= 24;
-                           W.List_Item
-                             (C, UI_St, Map,
-                              CuBit.UI.Controls.Control_ID (Natural (ID_SNAP_ITEM_FIRST) + Line),
-                              Row_R, Damage, Colors,
-                              M.Line_Text (V.Model.Snap_Rows (Idx).Label),
-                              ItemIndex => Idx - 1,
-                              SelectedIndex => Cur_Sel,
-                              Result => Res);
-                           if Res.activated then
-                              V.Model.Snap_Selected := Idx;
-                           end if;
-                        end;
-                     end loop;
-
-                     W.Vertical_Scrollbar
-                       (C, UI_St, Map, ID_SNAP_SCROLL,
-                        (Inner.x + Inner.w - SB_W, List_Y, SB_W, List_H),
-                        Damage, Colors, 0, Max_Top, V.Model.Snap_Scroll, Res,
-                        PageSize => Vis_Rows,
-                        WheelArea => (Inner.x, List_Y, Inner.w, List_H),
-                        WheelStep => 3);
-                  end if;
-               end if;
-            end;
-         end if;
-      end if;
-   end Render_System;
-
-   procedure Render_Interfaces
-     (V      : in out View_State;
-      C      : CuBit.UI.Canvas;
-      UI_St  : in out CuBit.UI.State.UI_State;
-      Map    : in out CuBit.UI.Controls.Control_Map;
-      Area   : CuBit.UI.Rect;
-      Damage : CuBit.UI.Rect;
-      Colors : CuBit.UI.Theme;
-      Action : in out Host_Action)
-   is
-      Pool_H   : constant Natural := 126;
-      Pool_Box : constant CuBit.UI.Rect := (Area.x, Area.y, Area.w, Natural'Min (Pool_H, Area.h));
-      List_Y   : constant Natural := Pool_Box.y + Pool_Box.h + 8;
-      Det_H    : constant Natural := 184;
-      List_H   : constant Natural :=
-        (if Area.y + Area.h > List_Y + Det_H + 8
-         then Area.y + Area.h - List_Y - Det_H - 8
-         else 0);
-      List_Box : constant CuBit.UI.Rect := (Area.x, List_Y, Area.w, List_H);
-      Det_Y    : constant Natural := List_Box.y + List_Box.h + 8;
-      Det_Box  : constant CuBit.UI.Rect :=
-        (Area.x, Det_Y, Area.w,
-         (if Area.y + Area.h > Det_Y then Area.y + Area.h - Det_Y else 0));
-      Inner    : CuBit.UI.Rect;
-      Res      : CuBit.UI.Widget_Result;
-      Met      : M.Interface_Metrics renames V.Model.If_Metrics;
-   begin
-      --  1. On-Demand Component Pool & Telemetry
-      Draw_Section_Card (C, Pool_Box, Colors, "On-Demand Component Pool & Telemetry", Inner, Padding => 10);
-      if Inner.w > 240 and then Inner.h >= 84 then
-         declare
-            Rescan_W  : constant Natural := W.Button_Width ("Rescan Catalog");
-            Refresh_W : constant Natural := W.Button_Width ("Refresh");
-            Rescan_X  : constant Natural := Inner.x + Inner.w - Rescan_W;
-            Refresh_X : constant Natural := (if Rescan_X > Refresh_W + 6 then Rescan_X - Refresh_W - 6 else Inner.x);
-            Left_W    : constant Natural := (if Refresh_X > Inner.x + 8 then Refresh_X - Inner.x - 8 else Inner.w);
-         begin
-            W.Key_Value
-              (C, (Inner.x, Inner.y + 2, Left_W, 20), Colors,
-               "Active pool:",
-               Img (Met.Pool_Active) & " active | " &
-               Img (Met.Pool_Reserved_MB) & " / " & Img (Met.Pool_Budget_MB) & " MiB reserved");
-            W.Button
-              (C, UI_St, Map, ID_IF_REFRESH, (Refresh_X, Inner.y, Refresh_W, 24),
-               Damage, Colors, "Refresh", Res);
-            if Res.activated then
+         when M.Page_Interfaces =>
+            if BR.Activated (T, ID_IF_REFRESH) then
                Action := Action_Refresh_Interfaces;
-            end if;
-            W.Button
-              (C, UI_St, Map, ID_IF_RESCAN, (Rescan_X, Inner.y, Rescan_W, 24),
-               Damage, Colors, "Rescan Catalog", Res);
-            if Res.activated then
+            elsif BR.Activated (T, ID_IF_RESCAN) then
                Action := Action_Rescan_Interfaces;
+            elsif BR.Activated (T, ID_IF_SET_DEFAULT) then
+               Action := Action_Set_Default_Provider;
             end if;
-
-            W.Key_Value
-              (C, (Inner.x, Inner.y + 28, Inner.w, 20), Colors,
-               "Catalog:",
-               Img (Met.Catalog_Count) & " providers (" & Img (V.Model.If_Total) & " interface offers)");
-            W.Key_Value
-              (C, (Inner.x, Inner.y + 52, Inner.w, 20), Colors,
-               "Lifecycle:",
-               "Spawns " & Img (Met.Spawns) &
-               " | Promotions " & Img (Met.Promotions) &
-               " | Demotions " & Img (Met.Demotions) &
-               " | Idle Reaps " & Img (Met.Idle_Reaps));
-            W.Key_Value
-              (C, (Inner.x, Inner.y + 76, Inner.w, 20), Colors,
-               "Containment:",
-               "Force Reaps " & Img (Met.Force_Reaps) &
-               " | Evictions " & Img (Met.Evictions) &
-               " | Faults " & Img (Met.Faults));
-         end;
-      end if;
-
-      --  2. Installed CCL Interface Providers List
-      if List_Box.h >= 72 then
-         Draw_Section_Card (C, List_Box, Colors, "Installed CCL Interface Providers", Inner, Padding => 8);
-         if Inner.w > 120 and then Inner.h >= 24 then
-            if not V.Model.If_Available then
-               W.Label (C, (Inner.x + 4, Inner.y + 4, Inner.w - 8, 22), Colors,
-                        "procmgr interface catalog handle not granted to this session.", Muted => True);
-            elsif V.Model.If_Total = 0 then
-               W.Label (C, (Inner.x + 4, Inner.y + 4, Inner.w - 8, 22), Colors,
-                        "No CCL interface providers indexed yet. Click Rescan Catalog.", Muted => True);
-            else
-               declare
-                  Row_H    : constant Positive := 24;
-                  SB_W     : constant Positive := 16;
-                  Vis_Rows : constant Positive := Positive (Integer'Max (1, Inner.h / Row_H));
-                  Max_Top  : constant Natural :=
-                    (if V.Model.If_Total > Vis_Rows then V.Model.If_Total - Vis_Rows else 0);
-               begin
-                  if V.Model.If_Scroll > Max_Top then
-                     V.Model.If_Scroll := Max_Top;
-                  end if;
-                  for Line in 0 .. Vis_Rows - 1 loop
-                     declare
-                        Idx     : constant Natural := V.Model.If_Scroll + Line + 1;
-                        Row_R   : constant CuBit.UI.Rect :=
-                          (Inner.x, Inner.y + Line * Row_H, Inner.w - SB_W - 2, Row_H);
-                        Cur_Sel : Natural :=
-                          (if V.Model.If_Selected > 0 then V.Model.If_Selected - 1 else Natural'Last);
-                     begin
-                        exit when Idx > V.Model.If_Total or else Line >= 32;
-                        declare
-                           R     : M.Interface_Offer_Row renames V.Model.If_Rows (Idx);
-                           Tag_S : constant String := (if R.Is_Default then "[Default] " else "          ");
-                           Act_S : constant String := (if R.Is_Active then "  (Active)" else "  (Dormant)");
-                           Row_T : constant String :=
-                             Tag_S & M.Line_Text (R.Contract) & "  ->  " & M.Line_Text (R.Program) & Act_S;
-                        begin
-                           W.List_Item
-                             (C, UI_St, Map,
-                              CuBit.UI.Controls.Control_ID (Natural (ID_IF_ITEM_FIRST) + Line),
-                              Row_R, Damage, Colors,
-                              Row_T,
-                              ItemIndex => Idx - 1,
-                              SelectedIndex => Cur_Sel,
-                              Result => Res);
-                           if Res.activated then
-                              V.Model.If_Selected := Idx;
-                           end if;
-                        end;
-                     end;
-                  end loop;
-
-                  W.Vertical_Scrollbar
-                    (C, UI_St, Map, ID_IF_SCROLL,
-                     (Inner.x + Inner.w - SB_W, Inner.y, SB_W, Inner.h),
-                     Damage, Colors, 0, Max_Top, V.Model.If_Scroll, Res,
-                     PageSize => Vis_Rows,
-                     WheelArea => Inner,
-                     WheelStep => 2);
-               end;
-            end if;
-         end if;
-      end if;
-
-      --  3. Selected Provider & Transitive Authority Policy
-      if Det_Box.h >= 120 then
-         Draw_Section_Card
-           (C, Det_Box, Colors, "Selected Provider & Transitive Authority Policy", Inner, Padding => 10);
-         if Inner.w > 220 and then Inner.h >= 84 then
-            if V.Model.If_Selected not in 1 .. V.Model.If_Total then
-               W.Label (C, (Inner.x, Inner.y + 4, Inner.w, 22), Colors,
-                        "Select an interface provider above to inspect purity policy and switch defaults.",
-                        Muted => True);
-            else
-               declare
-                  R        : M.Interface_Offer_Row renames V.Model.If_Rows (V.Model.If_Selected);
-                  Def_Lbl  : constant String := (if R.Is_Default then "Default Provider" else "Alternate");
-                  Act_Lbl  : constant String := (if R.Is_Active then "Active" else "Dormant");
-                  Def_BW   : constant Natural := W.Metadata_Width (Def_Lbl);
-                  Act_BW   : constant Natural := W.Metadata_Width (Act_Lbl, with_dot => True);
-                  Act_BX   : constant Natural := Inner.x + Inner.w - Act_BW;
-                  Def_BX   : constant Natural := (if Act_BX > Def_BW + 10 then Act_BX - Def_BW - 10 else Inner.x);
-                  Title_W  : constant Natural := (if Def_BX > Inner.x + 8 then Def_BX - Inner.x - 8 else Inner.w);
-                  Btn_Lbl  : constant String :=
-                    (if R.Is_Default then "Current Default Provider" else "Set as Default Provider");
-                  Btn_W    : constant Natural := W.Button_Width (Btn_Lbl);
-               begin
-                  W.Label (C, (Inner.x, Inner.y + 2, Title_W, 20), Colors,
-                           M.Line_Text (R.Program) & "  (" & M.Line_Text (R.Identity) & ")");
-                  W.Metadata_Item (C, (Def_BX, Inner.y + 2, Def_BW, 20), Colors, Def_Lbl,
-                                   muted => not R.Is_Default);
-                  W.Metadata_Item (C, (Act_BX, Inner.y + 2, Act_BW, 20), Colors, Act_Lbl,
-                                   dot_color => (if R.Is_Active then Colors.good else Colors.muted),
-                                   with_dot => True, muted => not R.Is_Active);
-
-                  W.Key_Value (C, (Inner.x, Inner.y + 26, Inner.w, 20), Colors,
-                               "Contract:", M.Line_Text (R.Contract));
-                  W.Key_Value
-                    (C, (Inner.x, Inner.y + 48, Inner.w, 20), Colors,
-                     "Activation:",
-                     M.Activation_Label (R.Activation, R.Idle_Seconds) &
-                     " | Max " & Img (R.Max_Clients) & " clients | " &
-                     Img (R.RAM_Ceiling_MB) & " MiB ceiling");
-                  W.Key_Value
-                    (C, (Inner.x, Inner.y + 70, Inner.w, 20), Colors,
-                     "Purity tier:",
-                     M.Purity_Label (R.Purity, R.Has_Network, R.Zone_Offline));
-                  W.Key_Value
-                    (C, (Inner.x, Inner.y + 92, Inner.w, 20), Colors,
-                     "Authority diff:",
-                     M.Authority_Diff_Summary (R.Purity, R.Has_Network, R.Zone_Offline));
-
-                  if Inner.h >= 144 then
-                     if R.Is_Default then
-                        W.Disabled_Button
-                          (C, (Inner.x, Inner.y + 118, Btn_W, 26), Colors, Btn_Lbl);
-                     else
-                        W.Button
-                          (C, UI_St, Map, ID_IF_SET_DEFAULT,
-                           (Inner.x, Inner.y + 118, Btn_W, 26), Damage, Colors, Btn_Lbl, Res);
-                        if Res.activated then
-                           Action := Action_Set_Default_Provider;
-                        end if;
-                     end if;
-                  end if;
-               end;
-            end if;
-         end if;
-      end if;
-   end Render_Interfaces;
+      end case;
+   end Process_Page_Interactions;
 
    procedure Render
-     (V      : in out View_State;
+     (V      : aliased in out View_State;
       C      : CuBit.UI.Canvas;
       UI_St  : in out CuBit.UI.State.UI_State;
       Map    : in out CuBit.UI.Controls.Control_Map;
@@ -2070,27 +2692,31 @@ package body Settings_View is
       Colors : CuBit.UI.Theme;
       Action : out Host_Action)
    is
-      Status_H  : constant Positive := 24;
-      Footer_H  : constant Positive := 40;
-      Side_W    : constant Positive := 188;
-      Body_H    : constant Natural := (if Full.h > Status_H then Full.h - Status_H else 0);
-      Side_R    : constant CuBit.UI.Rect := (Full.x, Full.y, Natural'Min (Side_W, Full.w), Body_H);
-      Main_X    : constant Natural := Side_R.x + Side_R.w;
-      Main_W    : constant Natural := (if Full.w > Side_R.w then Full.w - Side_R.w else 0);
-      Header_H  : constant Positive := 38;
-      Work_H    : constant Natural :=
-        (if Body_H > Header_H + Footer_H + 20 then Body_H - Header_H - Footer_H - 20 else 0);
-      Work_R    : constant CuBit.UI.Rect :=
-        (Main_X + 16, Full.y + Header_H + 10, (if Main_W > 32 then Main_W - 32 else 0), Work_H);
-      Footer_R  : constant CuBit.UI.Rect :=
+      Status_H     : constant Positive := 24;
+      Has_Footer   : constant Boolean := V.Model.Active_Page = M.Page_Display;
+      Footer_H     : constant Natural := (if Has_Footer then 40 else 0);
+      Side_W       : constant Positive := 188;
+      Body_H       : constant Natural := (if Full.h > Status_H then Full.h - Status_H else 0);
+      Side_R       : constant CuBit.UI.Rect := (Full.x, Full.y, Natural'Min (Side_W, Full.w), Body_H);
+      Main_X       : constant Natural := Side_R.x + Side_R.w;
+      Main_W       : constant Natural := (if Full.w > Side_R.w then Full.w - Side_R.w else 0);
+      Header_H     : constant Positive := 38;
+      Work_H       : constant Natural :=
+        (if Body_H > Header_H + Footer_H + 16 then Body_H - Header_H - Footer_H - 16 else 0);
+      Work_R       : constant CuBit.UI.Rect :=
+        (Main_X + 12, Full.y + Header_H + 8, (if Main_W > 24 then Main_W - 24 else 0), Work_H);
+      Footer_R     : constant CuBit.UI.Rect :=
         (Main_X + 16, Full.y + Body_H - Footer_H, (if Main_W > 32 then Main_W - 32 else 0), Footer_H);
-      Status_R  : constant CuBit.UI.Rect := (Full.x, Full.y + Body_H, Full.w, Status_H);
-      Edge_Col  : constant CuBit.UI.Color := Card_Edge_Color (Colors);
-      Res       : CuBit.UI.Widget_Result;
-      Dirty     : constant Boolean := M.Page_Dirty (V.Model, V.Model.Active_Page);
-      Hints     : SL.Line;
+      Status_R     : constant CuBit.UI.Rect := (Full.x, Full.y + Body_H, Full.w, Status_H);
+      Edge_Col     : constant CuBit.UI.Color := Card_Edge_Color (Colors);
+      Res          : CuBit.UI.Widget_Result;
+      Display_Dirty : constant Boolean :=
+        Has_Footer and then M.Page_Dirty (V.Model, M.Page_Display);
+      Hints        : SL.Line;
    begin
       Action := Action_None;
+      TT.Clear (V.Tips);
+
       --  Alloy face main canvas + recessed sidebar rail + full-height vertical seam
       CuBit.UI.Fill_Rect (C, Full, Colors.face);
       CuBit.UI.Fill_Rect (C, Side_R, Colors.panel);
@@ -2098,11 +2724,12 @@ package body Settings_View is
          CuBit.UI.Fill_Rect (C, (Side_R.x + Side_R.w - 1, Side_R.y, 1, Body_H), Seam_Color (Colors));
       end if;
 
-      --  1. Flush Vertical Notebook Sidebar (matching Desktop_Settings)
+      --  1. Flush Vertical Notebook Sidebar with CuBit Isometric Settings icon
       if Side_R.w > 48 and then Side_R.h > 48 then
+         I.Draw_Icon (C, (Side_R.x + 10, Side_R.y + 7, 22, 22), V.Settings_Icon);
          CuBit.UI.Draw_Emphasis_Text_Transparent
-           (CuBit.UI.With_Clip (C, (Side_R.x + 12, Side_R.y + 8, Side_R.w - 20, 24)),
-            Side_R.x + 12, Side_R.y + 11, "Settings", Colors.text);
+           (CuBit.UI.With_Clip (C, (Side_R.x + 38, Side_R.y + 8, Side_R.w - 44, 24)),
+            Side_R.x + 38, Side_R.y + 11, "Settings", Colors.text);
          CuBit.UI.Fill_Rect
            (C, (Side_R.x + 8, Side_R.y + 34, Side_R.w - 14, 1), Edge_Col);
 
@@ -2112,11 +2739,11 @@ package body Settings_View is
             for P in M.Page_Kind loop
                declare
                   Idx       : constant Natural := M.Page_Kind'Pos (P);
-                  --  Flush right edge touches Main_X so active tab opens directly into Colors.face
                   Tab_R     : constant CuBit.UI.Rect :=
                     (Side_R.x + 8, Side_R.y + 42 + Idx * 30, Side_R.w - 8, 28);
                   Label_Txt : constant String :=
-                    M.Page_Title (P) & (if M.Page_Dirty (V.Model, P) then " *" else "");
+                    M.Page_Title (P)
+                    & (if P = M.Page_Display and then M.Page_Dirty (V.Model, P) then " *" else "");
                begin
                   W.Tab
                     (C, UI_St, Map,
@@ -2135,6 +2762,12 @@ package body Settings_View is
                         Action := Action_Refresh_Interfaces;
                      elsif P = M.Page_Display then
                         Action := Action_Refresh_Scenes;
+                     elsif P = M.Page_Power and then not V.Model.Power_Busy then
+                        V.Model.Power_Busy := True;
+                        Action := Action_Refresh_Power;
+                     elsif P = M.Page_System and then not V.Model.Snap_Busy then
+                        V.Model.Snap_Busy := True;
+                        Action := Action_Refresh_Snapshots;
                      end if;
                   end if;
                end;
@@ -2142,21 +2775,52 @@ package body Settings_View is
          end;
       end if;
 
-      --  2. Page Header with precision rule & accent bar
+      --  2. Page Header with full-color CuBit Isometric icon + adaptive badge
       if Main_W > 80 then
-         CuBit.UI.Draw_Emphasis_Text_Transparent
-           (C, Main_X + 16,
-            Center_Y ((Main_X + 16, Full.y + 2, Main_W - 32, Header_H - 4)),
-            M.Page_Title (V.Model.Active_Page),
-            Colors.text);
+         declare
+            Header_Badge : constant IB.Badge :=
+              (case V.Model.Active_Page is
+                 when M.Page_Display =>
+                   (Form     => IB.Count,
+                    Position => IB.Top_Right,
+                    Fill     => Colors.accent,
+                    Ink      => 16#FFFFFF#,
+                    Value    => V.Model.Applied_Layout.Count,
+                    Limit    => 99),
+                 when M.Page_System =>
+                   (Form     => IB.Count,
+                    Position => IB.Top_Right,
+                    Fill     => Colors.accent,
+                    Ink      => 16#FFFFFF#,
+                    Value    => V.Model.Snap_Total,
+                    Limit    => 99),
+                 when M.Page_Interfaces =>
+                   (Form     => IB.Count,
+                    Position => IB.Top_Right,
+                    Fill     => Colors.accent,
+                    Ink      => 16#FFFFFF#,
+                    Value    => V.Model.If_Total,
+                    Limit    => 99),
+                 when others => IB.No_Badge);
+         begin
+            I.Draw_Icon
+              (C, (Main_X + 16, Full.y + 5, 28, 28),
+               V.Page_Icons (V.Model.Active_Page),
+               Badge => Header_Badge);
+            CuBit.UI.Draw_Emphasis_Text_Transparent
+              (C, Main_X + 52,
+               Center_Y ((Main_X + 52, Full.y + 2, Main_W - 68, Header_H - 4)),
+               M.Page_Title (V.Model.Active_Page),
+               Colors.text);
+         end;
          declare
             Meta_Txt : constant String :=
-              (if V.Model.Active_Page = M.Page_Interfaces then "Synced with procmgr"
-               elsif Dirty then "Unsaved changes"
-               else "Synced with Config");
+              (if Display_Dirty then "Unsaved changes"
+               elsif Has_Footer then "Synced with Config"
+               else "Changes apply automatically");
             Meta_W   : constant Natural := W.Metadata_Width (Meta_Txt, With_Dot => True);
             Dot_Col  : constant CuBit.UI.Color :=
-              (if Dirty then 16#D97706# else 16#16A34A#);
+              (if Display_Dirty then 16#D97706# else 16#16A34A#);
          begin
             if Main_W > Meta_W + 180 then
                W.Metadata_Item
@@ -2169,33 +2833,87 @@ package body Settings_View is
            (C, (Main_X + 16, Full.y + Header_H - 2, Natural'Min (32, Main_W - 32), 2), Colors.accent);
       end if;
 
-      --  3. Active Page Content
+      --  3. Active Page Body built & rendered with CuBit.UI.Boxes + Boxes.Render
       if Work_R.w > 80 and then Work_R.h > 80 then
+         B.Clear (V.Layout_Tree);
+         B.Begin_Scroll
+           (V.Layout_Tree,
+            Id       => ID_PAGE_SCROLL,
+            Scroll_Y => V.Page_Scroll (V.Model.Active_Page),
+            Padding  => UM.Space_XS,
+            Spacing  => UM.Space_M);
          case V.Model.Active_Page is
-            when M.Page_Appearance =>
-               Render_Appearance (V, C, UI_St, Map, Work_R, Damage, Colors);
-            when M.Page_Display =>
-               Render_Display (V, C, UI_St, Map, Full, Work_R, Damage, Colors, Action);
-            when M.Page_Input =>
-               Render_Input (V, C, UI_St, Map, Work_R, Damage, Colors);
-            when M.Page_Region =>
-               Render_Region (V, C, UI_St, Map, Work_R, Damage, Colors, Action);
-            when M.Page_Power =>
-               Render_Power (V, C, UI_St, Map, Work_R, Damage, Colors, Action);
-            when M.Page_System =>
-               Render_System (V, C, UI_St, Map, Work_R, Damage, Colors, Action);
-            when M.Page_Interfaces =>
-               Render_Interfaces (V, C, UI_St, Map, Work_R, Damage, Colors, Action);
+            when M.Page_Appearance => Build_Appearance_Tree (V);
+            when M.Page_Display    => Build_Display_Tree (V);
+            when M.Page_Input      => Build_Input_Tree (V);
+            when M.Page_Region     => Build_Region_Tree (V);
+            when M.Page_Power      => Build_Power_Tree (V);
+            when M.Page_System     => Build_System_Tree (V);
+            when M.Page_Interfaces => Build_Interfaces_Tree (V);
          end case;
+         B.End_Box (V.Layout_Tree);
+         B.Arrange (V.Layout_Tree, Work_R);
+
+         declare
+            Extras : constant BR.Render_Extras :=
+              (Icons            => Lookup_Icon'Access,
+               Badges           => null,
+               Tips             => V.Tips'Unchecked_Access,
+               Dialog           => V.Help_Dialog'Unchecked_Access,
+               Help_Art         => V.Help_Art'Unchecked_Access,
+               Full_Bounds      => Full,
+               Activate_Help_ID => V.Activate_Help_ID);
+            Idle_St : CuBit.UI.State.UI_State;
+         begin
+            Current_View := V'Unchecked_Access;
+            if MD.Is_Open (V.Help_Dialog) then
+               BR.Draw
+                 (C, Idle_St, Map, V.Layout_Tree, Colors, Damage,
+                  Retained_Input => False, Extras => Extras);
+               case V.Model.Active_Page is
+                  when M.Page_Appearance =>
+                     Paint_Appearance_Blocks (V, C, Idle_St, Map, Full, Damage, Colors, Action);
+                  when M.Page_Display =>
+                     Paint_Display_Blocks (V, C, Idle_St, Map, Full, Damage, Colors);
+                  when M.Page_Region =>
+                     Paint_Region_Blocks (V, C, Idle_St, Map, Damage, Colors, Action);
+                  when M.Page_System =>
+                     Paint_System_Blocks (V, C, Idle_St, Map, Damage, Colors, Action);
+                  when M.Page_Interfaces =>
+                     Paint_Interfaces_Blocks (V, C, Idle_St, Map, Damage, Colors);
+                  when M.Page_Input | M.Page_Power =>
+                     null;
+               end case;
+            else
+               BR.Draw
+                 (C, UI_St, Map, V.Layout_Tree, Colors, Damage,
+                  Retained_Input => False, Extras => Extras);
+               V.Page_Scroll (V.Model.Active_Page) :=
+                 BR.Scroll_Value_Of (V.Layout_Tree, ID_PAGE_SCROLL);
+               Process_Page_Interactions (V, Action);
+               case V.Model.Active_Page is
+                  when M.Page_Appearance =>
+                     Paint_Appearance_Blocks (V, C, UI_St, Map, Full, Damage, Colors, Action);
+                  when M.Page_Display =>
+                     Paint_Display_Blocks (V, C, UI_St, Map, Full, Damage, Colors);
+                  when M.Page_Region =>
+                     Paint_Region_Blocks (V, C, UI_St, Map, Damage, Colors, Action);
+                  when M.Page_System =>
+                     Paint_System_Blocks (V, C, UI_St, Map, Damage, Colors, Action);
+                  when M.Page_Interfaces =>
+                     Paint_Interfaces_Blocks (V, C, UI_St, Map, Damage, Colors);
+                  when M.Page_Input | M.Page_Power =>
+                     null;
+               end case;
+            end if;
+            Current_View := null;
+         end;
       end if;
 
-      --  4. Action Footer (Apply / Revert)
-      if Footer_R.w > 180
-        and then V.Model.Active_Page /= M.Page_System
-        and then V.Model.Active_Page /= M.Page_Interfaces
-      then
+      --  4. Explicit Revert / Apply Footer ONLY on Page_Display
+      if Has_Footer and then Footer_R.w > 180 then
          declare
-            Footer_Dirty : constant Boolean := M.Page_Dirty (V.Model, V.Model.Active_Page);
+            Footer_Dirty : constant Boolean := M.Page_Dirty (V.Model, M.Page_Display);
             Apply_W  : constant Natural := W.Button_Width ("Apply", Hint => CHORD_APPLY);
             Revert_W : constant Natural := W.Button_Width ("Revert");
             Apply_X  : constant Natural := Footer_R.x + Footer_R.w - Apply_W;
@@ -2208,32 +2926,37 @@ package body Settings_View is
                          Damage, Colors, "Revert", Res);
                if Res.activated then
                   V.Dragging_Display := False;
-                  M.Revert_Page (V.Model, V.Model.Active_Page);
-               end if;
-               W.Button (C, UI_St, Map, ID_BTN_APPLY, (Apply_X, Btn_Y, Apply_W, 26),
-                         Damage, Colors, "Apply", Res,
-                         Hint => CHORD_APPLY, Shade => CuBit.UI.Keycaps.Neutral);
-               if Res.activated then
-                  Action := Action_Apply_Page;
+                  M.Revert_Page (V.Model, M.Page_Display);
                end if;
             else
                W.Disabled_Button (C, (Revert_X, Btn_Y, Revert_W, 26), Colors, "Revert");
-               W.Button (C, UI_St, Map, ID_BTN_APPLY, (Apply_X, Btn_Y, Apply_W, 26),
-                         Damage, Colors, "Apply", Res,
-                         Hint => CHORD_APPLY, Shade => CuBit.UI.Keycaps.Neutral);
-               if Res.activated then
-                  Action := Action_Apply_Page;
-               end if;
+            end if;
+            W.Button (C, UI_St, Map, ID_BTN_APPLY, (Apply_X, Btn_Y, Apply_W, 26),
+                      Damage, Colors, "Apply", Res,
+                      Hint => CHORD_APPLY, Shade => CuBit.UI.Keycaps.Neutral);
+            if Res.activated then
+               Action := Action_Apply_Page;
             end if;
          end;
       end if;
 
       --  5. Status Line with Raised Keycaps
       SL.Clear (Hints);
-      SL.Add_Hint (Hints, CHORD_APPLY, "Apply");
+      if Has_Footer then
+         SL.Add_Hint (Hints, CHORD_APPLY, "Apply");
+      end if;
       SL.Add_Hint (Hints, CHORD_CLOSE, "Close");
       SL.Draw (C, Status_R, Colors, M.Line_Text (V.Model.Status_Message), Hints,
                "settings.app");
+
+      V.Activate_Help_ID := CuBit.UI.Controls.NO_CONTROL;
+
+      --  6. Active contextual help modal or hover/focus tooltip painted last
+      if MD.Is_Open (V.Help_Dialog) then
+         MD.Draw (C, V.Help_Dialog, Full, Colors, V.Last_Pointer_X, V.Last_Pointer_Y);
+      else
+         TT.Draw (C, V.Tip, V.Tips, Full, Colors);
+      end if;
    end Render;
 
    procedure Handle_Key
@@ -2247,6 +2970,17 @@ package body Settings_View is
    begin
       Handled := False;
       Action := Action_None;
+
+      if MD.Is_Open (V.Help_Dialog) then
+         declare
+            Ans : MD.Answer;
+         begin
+            MD.Handle_Key (V.Help_Dialog, (Pressed => Key, Modifiers => Mods), Ans);
+            pragma Unreferenced (Ans);
+            Handled := True;
+            return;
+         end;
+      end if;
 
       if Ctrl then
          if Key = K.Q then
@@ -2268,6 +3002,12 @@ package body Settings_View is
                   Action := Action_Refresh_Interfaces;
                elsif V.Model.Active_Page = M.Page_Display then
                   Action := Action_Refresh_Scenes;
+               elsif V.Model.Active_Page = M.Page_Power and then not V.Model.Power_Busy then
+                  V.Model.Power_Busy := True;
+                  Action := Action_Refresh_Power;
+               elsif V.Model.Active_Page = M.Page_System and then not V.Model.Snap_Busy then
+                  V.Model.Snap_Busy := True;
+                  Action := Action_Refresh_Snapshots;
                end if;
                Handled := True;
                return;
@@ -2300,7 +3040,9 @@ package body Settings_View is
                OK : Boolean;
             begin
                M.Resolve_Location_Query (V.Model, OK);
-               pragma Unreferenced (OK);
+               if OK then
+                  Action := Action_Apply_Page;
+               end if;
             end;
             Handled := True;
          end if;
@@ -2342,6 +3084,11 @@ package body Settings_View is
    is
    begin
       Handled := False;
+      if MD.Is_Open (V.Help_Dialog) then
+         MD.Handle_Text (V.Help_Dialog, [1 => Ch]);
+         Handled := True;
+         return;
+      end if;
       if Character'Pos (Ch) < 32 or else Character'Pos (Ch) > 126 then
          return;
       end if;

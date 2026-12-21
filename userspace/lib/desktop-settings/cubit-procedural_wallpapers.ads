@@ -12,6 +12,7 @@
 pragma Ada_2022;
 with Interfaces;
 with System;
+with CuBit.Appearance;
 
 package CuBit.Procedural_Wallpapers with SPARK_Mode => On is
    type Wallpaper_Kind is
@@ -74,5 +75,19 @@ package CuBit.Procedural_Wallpapers with SPARK_Mode => On is
       Clip_X, Clip_Y, Clip_W, Clip_H : Natural;
       Kind   : Wallpaper_Kind;
       Clock  : Procedural_Clock := Default_Clock)
+     with SPARK_Mode => Off;
+
+   --  Render a smooth 2-color linear gradient (Vertical, Horizontal, or
+   --  Diagonal) over logical canvas [0 .. CW-1] x [0 .. CH-1], clipped to
+   --  Clip_X/Y/W/H, in pure integer arithmetic.
+   procedure Render_Gradient_Rect
+     (Target         : System.Address;
+      Pitch          : Positive;
+      Origin_X, Origin_Y : Natural;
+      CW, CH         : Positive;
+      Clip_X, Clip_Y, Clip_W, Clip_H : Natural;
+      Primary_ARGB   : Interfaces.Unsigned_32;
+      Secondary_ARGB : Interfaces.Unsigned_32;
+      Direction      : CuBit.Appearance.Gradient_Direction)
      with SPARK_Mode => Off;
 end CuBit.Procedural_Wallpapers;

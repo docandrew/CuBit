@@ -69,6 +69,13 @@ package body Desktop_Wallpaper is
          Lunar_Step  => Style.Clock.Lunar_Step,
          Season      => PW.Season_Kind'Val (Style_Of.Season_Kind'Pos (Style.Clock.Season)));
    begin
+      if Style.Has_Gradient then
+         PW.Render_Gradient_Rect
+           (Target, Pitch, Origin_X, Origin_Y, CW, CH,
+            Clip_X, Clip_Y, Clip_W, Clip_H,
+            Style.Primary_ARGB, Style.Secondary_ARGB, Style.Direction);
+         return;
+      end if;
       PW.Render_Rect
         (Target, Pitch, Origin_X, Origin_Y, CW, CH,
          Clip_X, Clip_Y, Clip_W, Clip_H, Kind, Clock);
