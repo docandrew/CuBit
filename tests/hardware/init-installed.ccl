@@ -54,7 +54,7 @@
   # named in (hello) and its start log line). A release strips that block.
   (start "ccl-remote.app" (network approve-declared) (display-capture approve-declared)
     (arguments (Remote_Parameters listen => Remote_Listen.Off
-      display => Pairing_Display.Window work => "@ufs:0/work"
+      display => Pairing_Display.Window work => "@system/work"
       files => false builds => false mail => false)))
   # IdeaPad precision touchpad (SUP-001 / INPUT-001.2): same calibrated HID-over-I2C
   # policy as the live medium so the installed SSD works identically out of the box.

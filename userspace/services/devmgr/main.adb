@@ -3199,12 +3199,17 @@ procedure main is
    pragma Compile_Time_Error
      (CuBit.Devices.MAX_PCI_DEVICES > Fs_Attachments.Maximum_Ordinal + 1,
       "a device ordinal must fit Fs_Attachments.Device_Ordinal");
-   --  storage.system-volume (system.ccl): "ufs:0" makes UFS disk 0 the
-   --  installed system's root, which the filesystem may write.
-   System_Volume_Key : constant String := "storage.system-volume";
+   --  storage.system-volume (system.ccl): "ufs:0", "nvme:0", or "system"
+   --  marks the installed system's root so devmgr lets the filesystem write
+   --  it and launches any generic storage driver (UFS) before procmgr.
+   System_Volume_Key       : constant String := "storage.system-volume";
    --  The value as CCL text (a string literal), or its contents.
-   System_Volume_UFS : constant String := """ufs:0""";
-   System_Volume_Text : constant String := "ufs:0";
+   System_Volume_UFS       : constant String := """ufs:0""";
+   System_Volume_Text      : constant String := "ufs:0";
+   System_Volume_NVMe      : constant String := """nvme:0""";
+   System_Volume_NVMe_Text : constant String := "nvme:0";
+   System_Volume_Any       : constant String := """system""";
+   System_Volume_Any_Text  : constant String := "system";
    System_Disk_Writable : Boolean := False;
 
    function Attach_Storage
@@ -6505,17 +6510,19 @@ procedure main is
    end Generic_Report;
 
    --  The installer's Open_Disk (CuBit.Disk_Install), in the service loop.
-   --  The disks are the generic drivers of storage controllers that
-   --  reported ready, in launch (PCI location) order. Only a request
-   --  through the disk-install badge is answered with a capability:
-   --  Read_Only gives the driver's endpoint as it is, Read_Write one badged
-   --  with the block write grant. Every grant is logged.
+   --  Installable internal disks are the ready generic storage drivers
+   --  (e.g. UFS) in launch order, followed by ready NVMe controllers in PCI
+   --  location order. Only a request through the disk-install badge is
+   --  answered with a capability: Read_Only gives the driver's endpoint as
+   --  it is, Read_Write one badged with the block write grant. Every grant
+   --  is logged.
    procedure Open_Install_Disk (From : Process_ID; Msg : Message) is
       package DI renames CuBit.Disk_Install;
       Request : DI.Open_Request;
       Valid : Boolean;
       Seen : Natural := 0;
-      Found : Natural := 0;
+      Found_Generic : Natural := 0;
+      Found_NVMe : Natural := 0;
    begin
       if Msg.authorityTag /= DI.Authority_Tag then
          Warnings.Warn ("devmgr: disk open refused: no disk-install authority");
@@ -6530,20 +6537,46 @@ procedure main is
               and then Generic_Children (I).Device.kind = CuBit.Devices.Storage_Controller
             then
                if Seen = Natural (Request.Disk) then
-                  Found := I;
+                  Found_Generic := I;
                   exit;
                end if;
                Seen := Seen + 1;
             end if;
          end loop;
+         if Found_Generic = 0 then
+            --  Expose NVMe drives when running from a live RAM root
+            --  (ramdiskPID /= No_Process), or for secondary NVMe drives
+            --  (Ordinal > 0). Never expose the running @nvme:0 boot/system
+            --  root disk as an install target.
+            for I in 1 .. inventoryCount loop
+               if Bound_To (I, "nvme.drv")
+                 and then instances (I).PID /= No_Process
+                 and then instances (I).Child /= DL.No_Child
+                 and then (ramdiskPID /= No_Process or else Ordinal_Of (I, "nvme.drv") > 0)
+               then
+                  if Seen = Natural (Request.Disk) then
+                     Found_NVMe := I;
+                     exit;
+                  end if;
+                  Seen := Seen + 1;
+               end if;
+            end loop;
+         end if;
       end if;
-      if Found = 0 then
+      if Found_Generic = 0 and then Found_NVMe = 0 then
          Warnings.Inform ("devmgr: disk open refused: no such disk");
          Refuse (From, Answered => False);
          return;
       end if;
       declare
-         Driver : constant H.Endpoint := DL.Mailbox (Generic_Children (Found).Launched);
+         Driver : constant H.Endpoint :=
+           (if Found_Generic /= 0
+            then DL.Mailbox (Generic_Children (Found_Generic).Launched)
+            else DL.Mailbox (instances (Found_NVMe).Child));
+         Label : constant String :=
+           (if Found_Generic /= 0
+            then Device_Text (Generic_Children (Found_Generic).Device)
+            else Device_Text (inventory (Found_NVMe)));
          Disk_Words : constant MessageWords := [Unsigned_64 (Request.Disk), 0, 0, 0];
          Given : constant Boolean :=
            Answer_With
@@ -6556,7 +6589,7 @@ procedure main is
          if Given then
             Warnings.Inform
               ("devmgr: disk" & DI.Disk_Ordinal'Image (Request.Disk) & " (" &
-               Device_Text (Generic_Children (Found).Device) & ") opened " &
+               Label & ") opened " &
                (case Request.Mode is
                   when DI.Read_Only => "read-only",
                   when DI.Read_Write => "read-write") & " for install");
@@ -10373,14 +10406,25 @@ begin
 
                --  storage.system-volume: an installed system's root (SYS-001)
                --  is the volume the filesystem may write. Read here, before
-               --  any disk attaches; absent, every UFS disk attaches read-only.
+               --  generic storage (UFS) attaches; absent, every UFS disk
+               --  attaches read-only. "system" accepts whichever internal
+               --  root attaches (@ufs:0 if a UFS controller is present, else
+               --  @nvme:0 attached in Phase 2).
                for Item of Plan.Plan.Settings (1 .. Plan.Plan.Setting_Count) loop
-                  if Item.Key.Data (1 .. Item.Key.Length) = System_Volume_Key
-                    and then (Item.Value.Data (1 .. Item.Value.Length) = System_Volume_UFS
-                              or else Item.Value.Data (1 .. Item.Value.Length) = System_Volume_Text)
-                  then
-                     System_Disk_Writable := True;
-                     Warnings.Inform ("devmgr: the system volume is @ufs:0 (writable)");
+                  if Item.Key.Data (1 .. Item.Key.Length) = System_Volume_Key then
+                     declare
+                        Val : constant String := Item.Value.Data (1 .. Item.Value.Length);
+                     begin
+                        if Val = System_Volume_UFS or else Val = System_Volume_Text then
+                           System_Disk_Writable := True;
+                           Warnings.Inform ("devmgr: the system volume is @ufs:0 (writable)");
+                        elsif Val = System_Volume_Any or else Val = System_Volume_Any_Text then
+                           System_Disk_Writable := True;
+                           Warnings.Inform ("devmgr: the system volume is @system (writable)");
+                        elsif Val = System_Volume_NVMe or else Val = System_Volume_NVMe_Text then
+                           Warnings.Inform ("devmgr: the system volume is @nvme:0 (writable)");
+                        end if;
+                     end;
                   end if;
                end loop;
 

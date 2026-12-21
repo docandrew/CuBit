@@ -9,6 +9,7 @@
 ------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
 with System;
+with CuBit.Device_Identities;
 with CuBit.Device_Interrupts;
 with CuBit.Handles;
 with NVMe_Layout;
@@ -61,8 +62,13 @@ package NVMe is
    --  Read/Write CDW12 Force Unit Access: the write is durable at completion.
    CDW12_FUA : constant Unsigned_32 := Shift_Left (1, 30);
 
-   --  Identify Controller: Volatile Write Cache byte and its Present bit.
-   IDENTIFY_VWC_OFFSET : constant := 525;
+   --  Identify Controller: Serial Number (SN, bytes 4..23), Model Number
+   --  (MN, bytes 24..63), and Volatile Write Cache byte (byte 525).
+   IDENTIFY_SERIAL_OFFSET : constant := 4;
+   IDENTIFY_SERIAL_BYTES  : constant := 20;
+   IDENTIFY_MODEL_OFFSET  : constant := 24;
+   IDENTIFY_MODEL_BYTES   : constant := 40;
+   IDENTIFY_VWC_OFFSET    : constant := 525;
    VWC_PRESENT : constant Unsigned_8 := 16#01#;
 
    ---------------------------------------------------------------------------
@@ -238,5 +244,11 @@ package NVMe is
    --  Identify Controller VWC: completed writes may sit in a volatile cache
    --  until a Flush. Assumed present until Identify says otherwise.
    volatileWriteCache : Boolean := True;
+
+   --  Controller hardware identity (Model and Serial from Identify Controller
+   --  CNS=1, bytes 24..63 and 4..23), exposed via OP_IDENTIFY_DEVICE for the
+   --  installer's confirmation check (SYS-001).
+   controllerIdentity : CuBit.Device_Identities.Identity :=
+     CuBit.Device_Identities.No_Identity;
 
 end NVMe;

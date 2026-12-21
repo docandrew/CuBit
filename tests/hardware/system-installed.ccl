@@ -10,8 +10,9 @@
   # laptop image has none; Desktop then draws the flat theme colour.
   (setting "system.assets.root" "@system/Assets/")
   # The installed root: devmgr lets the filesystem write it, logstore
-  # persists the log to it (@system/logstore.log).
-  (setting "storage.system-volume" "ufs:0")
+  # persists the log to it (@system/logstore.log). Works on both NVMe
+  # (@nvme:0) and UFS (@ufs:0) internal drives.
+  (setting "storage.system-volume" "system")
   # Keyboard auto-repeat (Desktop, docs/development-backlog.md UI-022): the
   # delay before a held key's first repeat and the repeats per second. The
   # CCL type Key_Repeat (CCL.Interfaces.Desktop_Input) bounds both.
