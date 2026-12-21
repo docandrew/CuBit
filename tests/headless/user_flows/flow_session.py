@@ -49,6 +49,7 @@ RESPONSIVE_ACTIVITY_RE = re.compile(r'desktop: (?:apps menu row|surface\s+\d+|ab
 # label: (category, starting_marker, window_marker, program_name)
 APP_CATALOG = {
     'Settings': ('System', 'settings-app: starting System Settings', 'ui-app: protected frame published', 'settings.app'),
+    'Secrets': ('System', 'procmgr: bound com.cubit.secrets-app', 'secrets.app: ui-app: protected frame published', 'secrets.app'),
     'Task Manager': ('System', 'tasks-app: starting Task Manager', 'tasks-app: window ready', 'tasks.app'),
     'CuBit Amp': ('Multimedia', 'music-app: starting CuBit Amp', 'ui-app: protected frame published', 'music.app'),
     'Weather': ('Tools', ('weather-app: starting Weather', 'weather-app: received OP_ATTACH_UI; promoting to GUI'), 'ui-app: protected frame published', 'weather.app'),

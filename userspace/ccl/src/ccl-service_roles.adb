@@ -177,6 +177,9 @@ package body CCL.Service_Roles with SPARK_Mode is
       elsif Name = "models" then
          ID := 62;
          Tier := Standard_Role;
+      elsif Name = "tpm" then
+         ID := 63;
+         Tier := TCB_Hardware;
       else
          Found := False;
       end if;

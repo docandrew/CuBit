@@ -135,8 +135,9 @@ package body Install_Sources is
       First : Index_Position := 1;
       Last  : Index_Position := 0;
       --  Generated: 1..2 = generation records, 3 = FWSETUP.REQ,
-      --  4 = install-region.ccl, 5 = machine-profile.ccl.
-      Text  : Natural range 0 .. 5 := 0;
+      --  4 = install-region.ccl, 5 = machine-profile.ccl,
+      --  6 = opaque sealed CBVT v2 Tier_Vault seed (SEC-029.3).
+      Text  : Natural range 0 .. 6 := 0;
    end record;
    type Source_Table is array (Disk_Layout.Install_Volume, Install_Tree.Entry_Index) of File_Source;
    Sources : Source_Table;
@@ -159,6 +160,18 @@ package body Install_Sources is
    Maximum_Profile_Text : constant := 8_192;
    Profile_Text   : String (1 .. Maximum_Profile_Text) := [others => ' '];
    Profile_Length : Natural range 0 .. Maximum_Profile_Text := 0;
+   Vault_Seed_Buf : Disk_Layout.Bytes (1 .. 4_096) := [others => 0];
+   Vault_Seed_Len : Natural range 0 .. 4_096 := 0;
+
+   procedure Set_Vault_Seed (Blob : Disk_Layout.Bytes) is
+   begin
+      Vault_Seed_Buf := [others => 0];
+      Vault_Seed_Len := 0;
+      if Blob'Length in 1 .. 4_096 then
+         Vault_Seed_Buf (1 .. Blob'Length) := Blob;
+         Vault_Seed_Len := Blob'Length;
+      end if;
+   end Set_Vault_Seed;
 
    --  The medium's root: the source directory's volume ("@cd:0").
    function Medium return String is
@@ -725,6 +738,29 @@ package body Install_Sources is
       end if;
    end Add_Machine_Profile;
 
+   procedure Add_Vault_Seed (Result : in out Walk_Result) is
+      Sec_Dir : Install_Tree.Parent_Index := Install_Tree.Volume_Root;
+   begin
+      if Vault_Seed_Len = 0 then
+         return;
+      end if;
+      Directory (Disk_Layout.Root_Volume, Install_Tree.Volume_Root, "secrets", Sec_Dir, Result);
+      if Result = Walked
+        and then Child (Disk_Layout.Root_Volume, Sec_Dir, "tier-vlt-0000000000000000.cbvt") = 0
+      then
+         File (Disk_Layout.Root_Volume, Sec_Dir, "tier-vlt-0000000000000000.cbvt",
+               Unsigned_64 (Vault_Seed_Len), (Kind => Generated, First => 1, Last => 0, Text => 6),
+               Executable => False, Result => Result);
+      end if;
+      if Result = Walked
+        and then Child (Disk_Layout.Root_Volume, Sec_Dir, "tier-vlt-0000000000000000.cbvt.bak") = 0
+      then
+         File (Disk_Layout.Root_Volume, Sec_Dir, "tier-vlt-0000000000000000.cbvt.bak",
+               Unsigned_64 (Vault_Seed_Len), (Kind => Generated, First => 1, Last => 0, Text => 6),
+               Executable => False, Result => Result);
+      end if;
+   end Add_Vault_Seed;
+
    procedure Walk
      (Source         : String;
       Result         : out Walk_Result;
@@ -780,6 +816,9 @@ package body Install_Sources is
       end if;
       if Result = Walked then
          Add_Machine_Profile (Profile, Result);
+      end if;
+      if Result = Walked then
+         Add_Vault_Seed (Result);
       end if;
       if Result = Walked then
          Add_Generation (Result);
@@ -851,6 +890,13 @@ package body Install_Sources is
             end if;
             for I in Data'Range loop
                Data (I) := Character'Pos (Profile_Text (Natural (Offset) + I - Data'First + 1));
+            end loop;
+         elsif Item.Text = 6 then
+            if Offset + Unsigned_64 (Data'Length) > Unsigned_64 (Vault_Seed_Len) then
+               return;
+            end if;
+            for I in Data'Range loop
+               Data (I) := Vault_Seed_Buf (Natural (Offset) + I - Data'First + 1);
             end loop;
          elsif Item.Text not in Generated_Texts'Range
            or else Offset + Unsigned_64 (Data'Length) > Unsigned_64 (Generated_Texts (Item.Text).Length)

@@ -4,6 +4,7 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.Secure_Zero;
 with SPARKNaCl.AES;
 with SPARKTLSCrypto.AES_GCM;
 with SPARKTLSCrypto.Hashing.SHA256;
@@ -22,7 +23,9 @@ package body Secrets_Vault with SPARK_Mode => On is
 
    Flag_Hardware_Only   : constant Byte := 1;
    Flag_Builder_Payload : constant Byte := 2;
-   Known_Header_Flags   : constant Byte := Flag_Hardware_Only or Flag_Builder_Payload;
+   Flag_Backup_Payload  : constant Byte := 4;
+   Known_Header_Flags   : constant Byte :=
+     Flag_Hardware_Only or Flag_Builder_Payload or Flag_Backup_Payload;
 
    procedure Put_U16_LE (Buf : in out Byte_Seq; Offset : N32; Val : Unsigned_16)
    with Pre => Buf'First = 0 and then Buf'Last >= 1 and then Offset <= Buf'Last - 1 is
@@ -96,13 +99,10 @@ package body Secrets_Vault with SPARK_Mode => On is
             Iterations = 0);
 
    procedure Zeroize (Buf : out Byte_Seq) with SPARK_Mode => Off is
-      type Volatile_Byte is mod 2 ** 8 with Volatile;
-      type Volatile_Overlay is array (Buf'Range) of Volatile_Byte;
-      Target : Volatile_Overlay with Import, Address => Buf'Address;
    begin
-      for I in Target'Range loop
-         Target (I) := 0;
-      end loop;
+      if Buf'Length > 0 then
+         CuBit.Secure_Zero.Wipe_Span (Buf'Address, Natural (Buf'Length));
+      end if;
       pragma Inspection_Point (Buf);
    end Zeroize;
 
@@ -135,6 +135,7 @@ package body Secrets_Vault with SPARK_Mode => On is
 
    procedure Clear_Slots (Slots : out Key_Slot_Array) is
    begin
+      Slots := [others => <>];
       Clear_Slot (Slots (1));
       Clear_Slot (Slots (2));
       Clear_Slot (Slots (3));
@@ -251,13 +252,10 @@ package body Secrets_Vault with SPARK_Mode => On is
 
    procedure Zeroize_OKM384 (Buf : out SPARKTLSCrypto.HKDF384.OKM384_Seq)
    with SPARK_Mode => Off is
-      type Volatile_Byte is mod 2 ** 8 with Volatile;
-      type Volatile_Overlay is array (Buf'Range) of Volatile_Byte;
-      Target : Volatile_Overlay with Import, Address => Buf'Address;
    begin
-      for I in Target'Range loop
-         Target (I) := 0;
-      end loop;
+      if Buf'Length > 0 then
+         CuBit.Secure_Zero.Wipe_Span (Buf'Address, Natural (Buf'Length));
+      end if;
       pragma Inspection_Point (Buf);
    end Zeroize_OKM384;
 
@@ -267,13 +265,10 @@ package body Secrets_Vault with SPARK_Mode => On is
 
    procedure Zeroize_OKM (Buf : out SPARKTLSCrypto.HKDF.OKM_Seq)
    with SPARK_Mode => Off is
-      type Volatile_Byte is mod 2 ** 8 with Volatile;
-      type Volatile_Overlay is array (Buf'Range) of Volatile_Byte;
-      Target : Volatile_Overlay with Import, Address => Buf'Address;
    begin
-      for I in Target'Range loop
-         Target (I) := 0;
-      end loop;
+      if Buf'Length > 0 then
+         CuBit.Secure_Zero.Wipe_Span (Buf'Address, Natural (Buf'Length));
+      end if;
       pragma Inspection_Point (Buf);
    end Zeroize_OKM;
 
@@ -527,7 +522,10 @@ package body Secrets_Vault with SPARK_Mode => On is
       Total_Need : constant N32 := AAD_Len + Plain_Len + Tag_Bytes;
       Flags_Byte : constant Byte :=
         (if Require_Hardware_Only then Flag_Hardware_Only else 0)
-        or (if Kind = Payload_Builder_Key then Flag_Builder_Payload else 0);
+        or (case Kind is
+               when Payload_Vault_Table    => 0,
+               when Payload_Builder_Key    => Flag_Builder_Payload,
+               when Payload_Backup_Archive => Flag_Backup_Payload);
       Ctx        : SPARKTLSCrypto.AES_GCM.Prepared_Key;
       Tag        : Bytes_16;
       Written    : Slot_Count := 0;
@@ -673,11 +671,20 @@ package body Secrets_Vault with SPARK_Mode => On is
          Status := Malformed_Blob;
          return;
       end if;
+      if (Raw_Flags and Flag_Builder_Payload) /= 0
+        and then (Raw_Flags and Flag_Backup_Payload) /= 0
+      then
+         Status := Malformed_Blob;
+         return;
+      end if;
       Header.Require_Hardware_Only := (Raw_Flags and Flag_Hardware_Only) /= 0;
       Header.Kind :=
-        (if (Raw_Flags and Flag_Builder_Payload) /= 0
-         then Payload_Builder_Key
-         else Payload_Vault_Table);
+        (if (Raw_Flags and Flag_Builder_Payload) /= 0 then
+            Payload_Builder_Key
+         elsif (Raw_Flags and Flag_Backup_Payload) /= 0 then
+            Payload_Backup_Archive
+         else
+            Payload_Vault_Table);
       if Header.Require_Hardware_Only and then S_Count < 2 then
          Status := Malformed_Blob;
          return;
@@ -900,6 +907,50 @@ package body Secrets_Vault with SPARK_Mode => On is
          T.Total_Successes := T.Total_Successes + 1;
       end if;
    end Record_Unlock_Success;
+
+   function Evaluate_Passphrase_Strength (Pass : Byte_Seq) return Passphrase_Strength is
+      Has_Lower  : Boolean := False;
+      Has_Upper  : Boolean := False;
+      Has_Digit  : Boolean := False;
+      Has_Symbol : Boolean := False;
+      Classes    : Natural;
+      Len        : constant Natural := Pass'Length;
+   begin
+      if Len < 8 then
+         return Pass_Too_Short;
+      end if;
+      for I in Pass'Range loop
+         declare
+            B : constant Byte := Pass (I);
+         begin
+            if B in Character'Pos ('a') .. Character'Pos ('z') then
+               Has_Lower := True;
+            elsif B in Character'Pos ('A') .. Character'Pos ('Z') then
+               Has_Upper := True;
+            elsif B in Character'Pos ('0') .. Character'Pos ('9') then
+               Has_Digit := True;
+            else
+               Has_Symbol := True;
+            end if;
+         end;
+      end loop;
+      Classes :=
+        (if Has_Lower then 1 else 0)
+        + (if Has_Upper then 1 else 0)
+        + (if Has_Digit then 1 else 0)
+        + (if Has_Symbol then 1 else 0);
+      if Len >= 16 and then Classes >= 2 then
+         return Pass_Strong;
+      elsif Len >= 12 and then Classes >= 3 then
+         return Pass_Strong;
+      elsif Len >= 10 and then Classes >= 2 then
+         return Pass_Fair;
+      elsif Len >= 12 then
+         return Pass_Fair;
+      else
+         return Pass_Weak;
+      end if;
+   end Evaluate_Passphrase_Strength;
 
    ---------------------------------------------------------------------------
    --  6. Strong-Typed Admission Permits (SEC-027.3)

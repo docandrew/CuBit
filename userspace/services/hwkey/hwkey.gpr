@@ -43,6 +43,8 @@ project HWKey is
       "piv.adb",
       "piv-ccid.ads",
       "piv-ccid.adb",
+      "piv-mgmt_crypto.ads",
+      "piv-mgmt_crypto.adb",
       "domain_policy.ads",
       "domain_policy.adb",
       "launch_attenuation.ads",
@@ -62,7 +64,8 @@ project HWKey is
 
    package Compiler is
       for Default_Switches ("Ada") use
-        ("-O2", "-gnat2022", "-fstack-usage") &
+        ("-O2", "-gnat2022", "-fstack-usage",
+         "-fzero-call-used-regs=used", "-fstrub=all") &
         CuBit_Arch.Compiler_Switches & ("-fno-tree-vrp");
    end Compiler;
 

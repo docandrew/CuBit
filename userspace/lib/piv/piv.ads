@@ -52,6 +52,20 @@ is
    --  RSA-3072, RSA-4096 and Ed25519 (algorithm E0) need YubiKey firmware
    --  5.7 or later.
 
+   --  PIV Slot 9B management key algorithms (NIST SP 800-73-4 Table 5).
+   --  YubiKey 5.4.2+ defaults to FIPS AES-192 (0x0A); legacy YubiKey NEO / 4
+   --  defaults to 3DES (0x03).
+   type Mgmt_Algorithm is (Mgmt_AES192, Mgmt_3DES);
+
+   --  Single-block ECB cipher callback supplied by the caller for Slot 9B
+   --  management key mutual authentication (16-byte block for AES-192,
+   --  8-byte block for 3DES).
+   type Block_Cipher_Fn is access procedure
+     (Block   : in  Bytes;
+      Output  : out Bytes;
+      Encrypt : in  Boolean;
+      OK      : out Boolean);
+
    type Status is
      (Success,
       Transport_Failure,       --  Transmit reported failure
@@ -119,6 +133,74 @@ is
              and then Sig'First = 0 and then Sig'Length >= 1 and then Sig'Length <= 1024,
      Post => Sig_Len <= Sig'Length and then (if Result /= Success then Sig_Len = 0);
 
+   --  SEC-029.4: NIST SP 800-73-4 Part 2 GENERAL AUTHENTICATE ECDH Key Agreement
+   --  using Slot_9D_Key_Management (Key Management key on PIV token, PIN-gated).
+   --  Sends Dynamic Authentication Template 7C { 82 00, 85 <Peer_Pub> } where
+   --  Peer_Pub is an uncompressed NIST ECC point (04 || X || Y: 65B for P-256,
+   --  97B for P-384), and receives the raw X-coordinate shared secret (32B for
+   --  P-256, 48B for P-384). Zeroes Shared and scrubs internal buffers on error.
+   procedure Key_Agreement_ECDH
+     (Transmit   : Transmit_Fn;
+      S          : Slot;
+      Alg        : Algorithm;
+      Peer_Pub   : Bytes;
+      Shared     : out Bytes;
+      Shared_Len : out Index;
+      Result     : out Status)
+   with
+     Pre  => Transmit /= null
+             and then Alg in ECC_P256 | ECC_P384
+             and then Peer_Pub'First = 0
+             and then Peer_Pub'Length = (if Alg = ECC_P256 then 65 else 97)
+             and then Peer_Pub (0) = 16#04#
+             and then Shared'First = 0
+             and then Shared'Length >= (if Alg = ECC_P256 then 32 else 48)
+             and then Shared'Length <= 128,
+     Post => (if Result = Success then
+                Shared_Len = (if Alg = ECC_P256 then 32 else 48)
+              else
+                Shared_Len = 0
+                and then (for all I in Shared'Range => Shared (I) = 0));
+
+   --  NIST SP 800-73-4 Part 2 §3.2.4: Two-APDU mutual authentication against
+   --  Slot 9B (Card Management Key) using GENERAL AUTHENTICATE (00 87 <alg> 9B).
+   --  Required before on-card key generation (Generate_Key).
+   procedure Authenticate_Management_Key
+     (Transmit  : Transmit_Fn;
+      Alg       : Mgmt_Algorithm;
+      Cipher    : Block_Cipher_Fn;
+      Challenge : Bytes;
+      Result    : out Status)
+   with
+     Pre => Transmit /= null
+            and then Cipher /= null
+            and then Challenge'First = 0
+            and then Challenge'Length = (if Alg = Mgmt_AES192 then 16 else 8);
+
+   --  NIST SP 800-73-4 Part 2 §3.3.2: GENERATE ASYMMETRIC KEY PAIR
+   --  (00 47 00 <slot> 05 AC 03 80 01 <alg> 00). Generates an ECC P-256 or
+   --  P-384 private key directly inside the hardware token's secure element
+   --  (private key never leaves the chip) and returns the uncompressed public
+   --  key point (04 || X || Y: 65 B for P-256, 97 B for P-384).
+   procedure Generate_Key
+     (Transmit : Transmit_Fn;
+      S        : Slot;
+      Alg      : Algorithm;
+      Pub_Key  : out Bytes;
+      Pub_Len  : out Index;
+      Result   : out Status)
+   with
+     Pre  => Transmit /= null
+             and then Alg in ECC_P256 | ECC_P384
+             and then Pub_Key'First = 0
+             and then Pub_Key'Length >= (if Alg = ECC_P256 then 65 else 97)
+             and then Pub_Key'Length <= 256,
+     Post => (if Result = Success then
+                Pub_Len = (if Alg = ECC_P256 then 65 else 97)
+                and then Pub_Key (0) = 16#04#
+              else
+                Pub_Len = 0);
+
 private
 
    PIV_AID : constant Bytes (0 .. 4) := [16#A0#, 16#00#, 16#00#, 16#03#, 16#08#];
@@ -146,5 +228,10 @@ private
          when RSA_3072 => 16#05#,
          when RSA_4096 => 16#16#,
          when Ed25519  => 16#E0#);
+
+   function Mgmt_Alg_Byte (A : Mgmt_Algorithm) return Byte
+   is (case A is
+         when Mgmt_AES192 => 16#0A#,
+         when Mgmt_3DES   => 16#03#);
 
 end PIV;

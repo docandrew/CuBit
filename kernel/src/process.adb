@@ -18,6 +18,7 @@
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 with Debug_Sessions;
+with System.Machine_Code;
 with Ada.Unchecked_Conversion;
 with Address_Space_Tags;
 with TLB_Context;
@@ -989,9 +990,37 @@ package body Process is
         ok := True;
     end allocGuardedKernelStack;
 
+    --  SEC-029.6: Volatile 64-bit zeroization with compiler barrier so -O2
+    --  cannot dead-store-eliminate scrubbing of XSAVE/FPU state, kernel stacks,
+    --  or retiring user physical frames before returning memory to BuddyAllocator.
+    procedure Scrub_Volatile_Words (Addr : System.Address; Word_Count : Natural) is
+       type Word_Buf is array (0 .. Word_Count - 1) of Unsigned_64
+         with Volatile_Components;
+       Buf : Word_Buf with Import, Address => Addr;
+    begin
+       if Addr = System.Null_Address or else Word_Count = 0 then
+          return;
+       end if;
+       for I in Buf'Range loop
+          Buf (I) := 0;
+       end loop;
+       System.Machine_Code.Asm
+         ("", Clobber => "memory", Volatile => True);
+    end Scrub_Volatile_Words;
+
     -- Release a kernel stack from allocGuardedKernelStack.
     procedure freeGuardedKernelStack (tid : ThreadID) is
     begin
+        --  Zeroize XSAVE/FPU save area (AES-NI XMM/YMM registers) and kernel
+        --  stack BEFORE returning pages to the buddy allocator.
+        if threadtab (tid).fpu /= System.Null_Address then
+            Scrub_Volatile_Words (threadtab (tid).fpu, XSAVE_AREA_BYTES / 8);
+        end if;
+        if threadtab (tid).kernelStack /= null then
+            Scrub_Volatile_Words
+              (threadtab (tid).kernelStack.all'Address,
+               (ProcessKernelStack'Size / 8) / 8);
+        end if;
         if threadtab (tid).guardPage /= 0 then
             Mem_mgr.removeGuardPage (threadtab (tid).guardPage);
             BuddyAllocator.free (KERNEL_BLOCK_ORDER, Virtmem.P2Va (threadtab (tid).guardPage));
@@ -2425,7 +2454,12 @@ package body Process is
                 -- No lock held now: a large process's frames take
                 -- milliseconds to free, so this CPU's interrupts get windows.
                 while retiring.length > 0 loop
-                    BuddyAllocator.freeFrame (FrameLists.front (retiring));
+                    declare
+                        F : constant Virtmem.PhysAddress := FrameLists.front (retiring);
+                    begin
+                        Kernel_Window.Zero (Process_Frames.Make (Unsigned_64 (F)));
+                        BuddyAllocator.freeFrame (F);
+                    end;
                     FrameLists.popFront (retiring);
                     Interrupt_Windows.Point (pace);
                 end loop;

@@ -1,0 +1,33 @@
+# End-to-end live KVM verification app for per-protocol Login Helpers
+# (imap-login.app, smtp-login.app, http-auth.app, SEC-029.7).
+# Holds ZERO Secret_Right.Read and ZERO Secret_Right.Admin: may only write
+# initial test values and delegate each secret to its EXACT single protocol.
+(Executable_Manifest
+  identity => "com.cubit.login-helpers-check"
+  version => "0.1.0"
+  requests => [
+    (service "logstore" "logstore")
+    (service "process-manager" "procmgr")
+    (service "tls" "tls")
+    (service "secrets" "secrets")
+    (Request.Service (Service_Request
+      service => "com.cubit-os.login-helper.imap@1"
+      binding => "imap-login"
+      tier => Role_Tier.Interface))
+    (Request.Service (Service_Request
+      service => "com.cubit-os.login-helper.smtp@1"
+      binding => "smtp-login"
+      tier => Role_Tier.Interface))
+    (Request.Service (Service_Request
+      service => "com.cubit-os.login-helper.http@1"
+      binding => "http-auth"
+      tier => Role_Tier.Interface))]
+  optional => ["imap-login" "smtp-login" "http-auth"]
+  scopes => [
+    (tls "tls-test.cubit.internal:18470")
+    (tls "tls-test.cubit.internal:18471")
+    (tls "tls-test.cubit.internal:18472")
+    (Scope.Secrets (Secret_Scope [Secret_Right.Write_Only] "e2e/*"))
+    (Scope.Login_Helper (Login_Helper_Scope [Login_Protocol.IMAP_Login] "e2e/imap"))
+    (Scope.Login_Helper (Login_Helper_Scope [Login_Protocol.SMTP_Auth_Plain] "e2e/smtp"))
+    (Scope.Login_Helper (Login_Helper_Scope [Login_Protocol.HTTP_Bearer] "e2e/http"))])

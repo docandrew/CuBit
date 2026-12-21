@@ -11,16 +11,27 @@
 - When sharing this checkout with another agent, follow `coordination/README.md`,
   maintain your own ownership note, and check the other notes before shared
   edits. Native builds/ISO generation/headless tests use the shared build lock.
-- Always build CuBit UI — across both client apps and compositor modals/chrome —
-  with the CuBit widget toolkit for a consistent look and feel (`CuBit.UI`,
-  `CuBit.UI.Boxes`, `CuBit.UI.Boxes.Render`, `CuBit.UI.Widgets`,
-  `CuBit.UI.Message_Dialogs`, `CuBit.UI.Control_Renderer`,
-  `CuBit.UI.Keycaps` / `CuBit.UI.Keycap_Renderer`), never hand-rolled flat
-  boxes, ad-hoc buttons, or manual pixel coordinate math for ordinary controls.
-  CuBit UX is NOT a "flat" style: use themed 3D beveled widgets (raised/sunken
-  bevels, gradients, focus rings, hover/pressed states) and raised shortcut
-  keycaps rather than flat colored boxes or plain-text shortcut hints. Follow
-  the [CuBit Human Interface Guidelines](userspace/lib/ui/HIG.md): lay out forms
+- **NEVER hand-roll UI widgets.** Always inspect `userspace/lib/ui/` first and
+  build CuBit UI — across both client apps and compositor modals/chrome — with
+  the standard `CuBit.UI.*` widget toolkit (`CuBit.UI`, `CuBit.UI.Boxes`,
+  `CuBit.UI.Boxes.Render`, `CuBit.UI.Widgets`, `CuBit.UI.Tables`,
+  `CuBit.UI.Lists`, `CuBit.UI.Trees`, `CuBit.UI.Tree_Tables`,
+  `CuBit.UI.Editor` / `CuBit.UI.Editor_Clipboard`, `CuBit.UI.Tab_Strips`,
+  `CuBit.UI.Menus`, `CuBit.UI.Tooltips`, `CuBit.UI.Context_Help`,
+  `CuBit.UI.File_Dialogs`, `CuBit.UI.Message_Dialogs`,
+  `CuBit.UI.Control_Renderer`, `CuBit.UI.Keycaps` / `CuBit.UI.Keycap_Renderer`,
+  `CuBit.UI.Icons`, `CuBit.UI.Icon_Catalogs`, `CuBit.UI.Stock_Icons`,
+  `CuBit.UI.Icon_Badges`). Never hand-roll tables, text inputs, buttons, tabs,
+  lists, scrollbars, info chips, or flat colored boxes in apps — hand-rolled
+  widgets silently drop standard behavior like draggable column dividers,
+  truncated-text hover tooltips, cursor/selection/clipboard editing, focus
+  rings, and keyboard navigation. If a toolkit widget lacks a feature you need,
+  extend the toolkit widget in `userspace/lib/ui/` so every app benefits rather
+  than building a one-off copy. CuBit UX is NOT a "flat" style: use themed 3D
+  beveled widgets (raised/sunken bevels, gradients, focus rings, hover/pressed
+  states) and raised shortcut keycaps rather than flat colored boxes or
+  plain-text shortcut hints. Follow the
+  [CuBit Human Interface Guidelines](userspace/lib/ui/HIG.md): lay out forms
   with `Begin_Scroll`, `Begin_Section`, `Begin_Form` / `Begin_Form_Row`,
   `Begin_Flow_Row`, and `Begin_Action_Bar`; instant-apply ordinary preferences
   (reserve `Revert`/`Apply` footers for risky display or destructive changes);

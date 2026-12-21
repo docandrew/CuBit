@@ -126,7 +126,8 @@ package CuBit.UI.Tables is
        colors : CuBit.UI.Theme;
        Layout : in out Column_Layout;
        Scrollbar_Room : Natural := 0;
-       Right_Aligned : Column_Flags := NO_COLUMNS);
+       Right_Aligned : Column_Flags := NO_COLUMNS;
+       Tips : access CuBit.UI.Tooltips.Tip_Table := null);
 
    --  One row: Cell gives each column's text, Ink its color given the
    --  row's ordinary text color (selected rows pass the selection text).

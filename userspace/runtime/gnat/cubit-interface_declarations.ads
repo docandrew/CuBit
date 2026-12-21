@@ -20,11 +20,13 @@
 --      0  u8   interface name length (1 .. Maximum_Name_Bytes)
 --      1  u8   activation kind (0 = Eager, 1 = On_Demand, 2 = Per_Caller)
 --      2  u8   purity class (0 = Pure_Worker, 1 = Domain_Local,
---                            2 = Read_Only_Feed, 3 = Parameterized_Proxy)
+--                            2 = Read_Only_Feed, 3 = Parameterized_Proxy,
+--                            4 = Login_Helper)
 --      3  u8   max_clients (1 .. Maximum_Clients; must be 1 for Per_Caller)
 --      4  u16  idle_seconds (1 .. Maximum_Idle_Seconds for On_Demand, else 0)
 --      6  u16  ram_ceiling_mb (1 .. Maximum_RAM_Ceiling_MB)
---      8  8 x u8 reserved, zero
+--      8  u16  login_protocol_mask (nonzero iff Login_Helper, else 0)
+--     10  6 x u8 reserved, zero
 --     16  64 bytes interface name, zero padded
 --     needs (Need_Bytes = 144 each)
 --      0  u8   interface name length (1 .. Maximum_Name_Bytes)
@@ -74,15 +76,18 @@ package CuBit.Interface_Declarations with Pure, SPARK_Mode is
    Need_Count_Offset  : constant := 7;
 
    --  Offer entry offsets.
-   Offer_Len_Offset      : constant := 0;
-   Offer_Act_Offset      : constant := 1;
-   Offer_Purity_Offset   : constant := 2;
-   Offer_Clients_Offset  : constant := 3;
-   Offer_Idle_Offset     : constant := 4;
-   Offer_RAM_Offset      : constant := 6;
-   Offer_Reserved_First  : constant := 8;
-   Offer_Reserved_Bytes  : constant := 8;
-   Offer_Contract_Offset : constant := Offer_Fixed_Bytes;
+   Offer_Len_Offset        : constant := 0;
+   Offer_Act_Offset        : constant := 1;
+   Offer_Purity_Offset     : constant := 2;
+   Offer_Clients_Offset    : constant := 3;
+   Offer_Idle_Offset       : constant := 4;
+   Offer_RAM_Offset        : constant := 6;
+   Offer_Proto_Mask_Offset : constant := 8;
+   Offer_Reserved_First    : constant := 10;
+   Offer_Reserved_Bytes    : constant := 6;
+   Offer_Contract_Offset   : constant := Offer_Fixed_Bytes;
+
+   Valid_Login_Protocol_Mask : constant Unsigned_16 := 16#001F#;
 
    --  Need entry offsets.
    Need_Contract_Len_Offset : constant := 0;
@@ -98,12 +103,13 @@ package CuBit.Interface_Declarations with Pure, SPARK_Mode is
    for Activation_Kind use (Eager => 0, On_Demand => 1, Per_Caller => 2);
 
    type Purity_Class is
-     (Pure_Worker, Domain_Local, Read_Only_Feed, Parameterized_Proxy);
+     (Pure_Worker, Domain_Local, Read_Only_Feed, Parameterized_Proxy, Login_Helper);
    for Purity_Class use
      (Pure_Worker         => 0,
       Domain_Local        => 1,
       Read_Only_Feed      => 2,
-      Parameterized_Proxy => 3);
+      Parameterized_Proxy => 3,
+      Login_Helper        => 4);
 
    subtype Name_Length is Natural range 0 .. Maximum_Name_Bytes;
    subtype Name_Index  is Positive range 1 .. Maximum_Name_Bytes;
@@ -147,11 +153,18 @@ package CuBit.Interface_Declarations with Pure, SPARK_Mode is
       Idle_Seconds   : Idle_Seconds_Count := 60;
       RAM_Ceiling_MB : RAM_Ceiling_Count  := 32;
       Max_Clients    : Client_Limit_Count := 8;
+      Protocol_Mask  : Unsigned_16        := 0;
    end record;
 
    function Consistent_Offer (Item : Offer) return Boolean is
      (Item.RAM_Ceiling_MB in 1 .. Maximum_RAM_Ceiling_MB
       and then Item.Max_Clients in 1 .. Maximum_Clients
+      and then (if Item.Purity = Login_Helper then
+                  Item.Protocol_Mask /= 0
+                  and then (Item.Protocol_Mask and not Valid_Login_Protocol_Mask) = 0
+                  and then Item.Activation /= Eager
+                else
+                  Item.Protocol_Mask = 0)
       and then (case Item.Activation is
                    when On_Demand  => Item.Idle_Seconds in 1 .. Maximum_Idle_Seconds,
                    when Eager      => Item.Idle_Seconds = 0,
@@ -195,7 +208,13 @@ package CuBit.Interface_Declarations with Pure, SPARK_Mode is
                         and then T.Needs (I).Binding /= T.Needs (J).Binding)))
       and then (for all I in 1 .. T.Offer_Total =>
                   (for all J in 1 .. T.Need_Total =>
-                     T.Offers (I).Contract /= T.Needs (J).Contract)));
+                     T.Offers (I).Contract /= T.Needs (J).Contract))
+      and then (if (for some I in 1 .. T.Offer_Total =>
+                      T.Offers (I).Purity = Login_Helper)
+                then
+                  (for all I in 1 .. T.Offer_Total =>
+                     T.Offers (I).Purity = Login_Helper)
+                  and then T.Need_Total = 0));
 
    subtype Table_Length is Natural range 0 .. Maximum_Table_Bytes;
    subtype Byte_Index   is Positive range 1 .. Maximum_Table_Bytes;

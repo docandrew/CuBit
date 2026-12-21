@@ -31,4 +31,7 @@
     # The session record (agent-agent-app.session) and the files a
     # Diagnose mission may read.
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/work")
-    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@mem:0/work")])
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@mem:0/work")
+    # Masked API key entry: Store and Status on anthropic-api-key only
+    # (never Read, never Login_Helper, never "*").
+    (Scope.Secrets (Secret_Scope [Secret_Right.Write_Only Secret_Right.Admin] "anthropic-api-key"))])

@@ -21,6 +21,7 @@ with CCL.Setting_Codecs.ACPI_Firmware_Profile;
 --  its launch block before it first runs.
 ------------------------------------------------------------------------------
 with CuBit.Waits;
+with CuBit.Secure_Zero;
 with CuBit.Memory_Loans;
 with CuBit.Introduction_Ledgers;
 with CuBit.Late_Introduction;
@@ -84,6 +85,8 @@ with CuBit.Installer_Protocol;
 with CuBit.TLS_Protocol;
 with CuBit.Llm_Protocol;
 with CuBit.Secrets_Protocol;
+with CuBit.Login_Helper_Protocol;
+with CuBit.TPM_Protocol;
 with CuBit.Snapshot_Protocol;
 with CuBit.File_Picker_Protocol;
 with CuBit.TLS_Scopes;
@@ -354,6 +357,9 @@ procedure main is
    --  in metrics.svc (CuBit.Metric_Protocol.Set_Scopes), as TLS scopes in
    --  tls.svc.
    SERVICE_METRICS : constant Unsigned_8 := CuBit.Launch_Authority.Metrics_Service;
+   --  A secrets scope (SEC-029.1): secret-name pattern & rights installed in
+   --  secrets.svc (CuBit.Secrets_Protocol.Set_Process_Identity_Operation).
+   SERVICE_SECRETS : constant Unsigned_8 := CuBit.Launch_Authority.Secrets_Service;
 
    --  The launch buffer. Its first INITIAL_BUF_PAGES are the exchange pages
    --  lent for as long as procmgr runs (paths and delegated scopes to the
@@ -400,6 +406,11 @@ procedure main is
    Metrics_Policy_PID : Process_ID := No_Process;
    Metrics_Scope_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    Metrics_Policy_Ready : Boolean := False;
+   --  The same for secrets.svc's package-identity & Scope.Secrets policy (SEC-029.1).
+   Secrets_Policy : CuBit.Handles.Endpoint := H.No_Endpoint;
+   Secrets_Policy_PID : Process_ID := No_Process;
+   Secrets_Scope_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+   Secrets_Policy_Ready : Boolean := False;
 
    --  OP_LAUNCH: the validated launch block of the request being served
    --  (procmgr's own copy, never the requester's grant), installed into
@@ -461,7 +472,7 @@ procedure main is
    package LAuth renames CuBit.Launch_Authority;
    package LAtt renames Launch_Attenuation;
    type Held_Scope is record
-      Service, Rights : Unsigned_8 := 0;
+      Service, Rights, Proto_Mask : Unsigned_8 := 0;
       Length : Natural range 0 .. LAuth.Maximum_Prefix_Bytes := 0;
       Prefix : String (1 .. LAuth.Maximum_Prefix_Bytes) := [others => ' '];
       --  Delegated by its launcher (CuBit.Launch_Grants), not its manifest.
@@ -756,6 +767,7 @@ procedure main is
    package PO renames CuBit.Process_Observer;
    type Process_Record is record
       Valid : Boolean := False;
+      PID : Process_ID := No_Process;
       Identity : String (1 .. PO.Identity_Bytes) := [others => ' '];
       Identity_Length : Natural range 0 .. PO.Identity_Bytes := 0;
       --  The app's name for people from the same signed section (UI-061,
@@ -808,8 +820,13 @@ procedure main is
       Wifi_Client      : Boolean := False;
       Wifi_Rights      : Unsigned_64 := 0;
       --  COMP-001: transitive-authority summary & on-demand activation depth.
-      Has_Network      : Boolean := False;
-      Activation_Depth : Natural := 0;
+      Has_Network         : Boolean := False;
+      Activation_Depth    : Natural := 0;
+      --  SEC-029.7 C2 & H4: Login Helper manifest protocol mask & declared Needs.
+      Login_Proto_Mask    : CuBit.Login_Helper_Protocol.Protocol_Mask := 0;
+      Declared_Need_Total : CuBit.Interface_Declarations.Need_Count := 0;
+      Declared_Needs      : CuBit.Interface_Declarations.Need_Array :=
+        [others => (others => <>)];
    end record;
    Empty_Process_Record : constant Process_Record := (others => <>);
    package Records is new CuBit.Identity_Tables
@@ -948,7 +965,7 @@ procedure main is
       I : constant Records.Index := Records.Ensure (pid);
    begin
       if I = 0 then return; end if;
-      Records.Values (I) := (Valid => True, Identity => [others => ' '], Identity_Length => Length,
+      Records.Values (I) := (Valid => True, PID => pid, Identity => [others => ' '], Identity_Length => Length,
                              App_Name => [others => ' '], App_Name_Length => Name_Length,
                              Launcher => launcher, Started => CuBit.Monotonic.Milliseconds,
                              Control => Control, Mailbox => Mailbox, Resumed => False, Held => False,
@@ -962,7 +979,10 @@ procedure main is
                              Wifi_Client => False,
                              Wifi_Rights => 0,
                              Has_Network => False,
-                             Activation_Depth => 0);
+                             Activation_Depth => 0,
+                             Login_Proto_Mask => 0,
+                             Declared_Need_Total => 0,
+                             Declared_Needs => [others => (others => <>)]);
       if Next_Launch_Sequence < Unsigned_64'Last then
          Next_Launch_Sequence := Next_Launch_Sequence + 1;
       end if;
@@ -3178,6 +3198,9 @@ procedure main is
       elsif Role = Unsigned_64 (Domain_Policy.Role_Models) then
          --  Typed model broker & pure-Ada neural engine (models.svc), System-domain startup only.
          return systemStartup and then Identity = "com.cubit.models";
+      elsif Role = CuBit.TPM_Protocol.Service_Role then
+         --  SEC-029.4: Ring-3 TPM 2.0 sealing & NV anti-rollback driver.
+         return Identity = "com.cubit-os.tpm";
       end if;
       return False;
    end registrationAllowed;
@@ -3301,6 +3324,228 @@ procedure main is
    end ensureMetricsPolicy;
 
    ---------------------------------------------------------------------------
+   --  ensureSecretsPolicy: kernel-badged Policy_Tag endpoint to secrets.svc
+   --  for attested signed package identities and Scope.Secrets (SEC-029.1).
+   ---------------------------------------------------------------------------
+   function ensureSecretsPolicy return Boolean is
+      Sec_PID : constant Process_ID :=
+        Registered_Driver (CuBit.Secrets_Protocol.Service_Role);
+      Service : CuBit.Handles.Endpoint;
+   begin
+      if Secrets_Policy_Ready then
+         if Sec_PID = Secrets_Policy_PID then
+            return True;
+         end if;
+         if Valid (Secrets_Policy) then
+            declare
+               Ignore_Close : constant HIPC.Close_Result := HIPC.Close (Secrets_Policy);
+               pragma Unreferenced (Ignore_Close);
+            begin
+               Secrets_Policy := H.No_Endpoint;
+            end;
+         end if;
+         Secrets_Policy_Ready := False;
+         Secrets_Policy_PID := No_Process;
+      end if;
+      if Sec_PID = No_Process then
+         return False;
+      end if;
+      Service := mailboxOf (Sec_PID);
+      if Valid (Service) and then not Valid (Secrets_Policy) then
+         Secrets_Policy := HC.Derive
+           (Badged (Service, H.Read_Write, CuBit.Secrets_Protocol.Policy_Tag));
+      end if;
+      if not Valid (Secrets_Policy) then
+         debugPrint ("procmgr: secrets policy endpoint unavailable" & LF);
+         return False;
+      end if;
+      if not CuBit.Memory_Loans.Ready (Secrets_Scope_Buf) then
+         CuBit.Memory_Loans.Create_Mapped (1, Secrets_Scope_Buf, Secrets_Policy_Ready);
+      else
+         Secrets_Policy_Ready := True;
+      end if;
+      if Secrets_Policy_Ready then
+         Secrets_Policy_PID := Sec_PID;
+      else
+         debugPrint ("procmgr: secrets policy buffer allocation failed" & LF);
+      end if;
+      return Secrets_Policy_Ready;
+   end ensureSecretsPolicy;
+
+   Attest_Key_Synced_TLS_PID     : Process_ID := No_Process;
+   Attest_Key_Synced_Secrets_PID : Process_ID := No_Process;
+   Secrets_Identities_Synced_PID : Process_ID := No_Process;
+
+   procedure Sync_Secrets_Identities_If_Ready;
+
+   --  SEC-029.7 C1: Sync the per-boot 256-bit FIPS DRBG Login Attestation Key
+   --  from secrets.svc (Policy_Tag) into tls.svc (Policy_Tag), keeping ZERO
+   --  direct capability between secrets.svc and tls.svc. Re-syncs automatically
+   --  if either service restarts under a new PID.
+   procedure Sync_Login_Attestation_Key_If_Ready is
+      package LHP renames CuBit.Login_Helper_Protocol;
+      package SP  renames CuBit.Secrets_Protocol;
+      package TP  renames CuBit.TLS_Protocol;
+      Msg : Message := NULL_MESSAGE;
+      Tag : MessageTag;
+   begin
+      if not ensureSecretsPolicy or else not ensureTLSPolicy then
+         return;
+      end if;
+      Sync_Secrets_Identities_If_Ready;
+      if TLS_Policy_PID = Attest_Key_Synced_TLS_PID
+        and then Secrets_Policy_PID = Attest_Key_Synced_Secrets_PID
+      then
+         return;
+      end if;
+
+      declare
+         type Key_Page is array (0 .. 4_095) of Unsigned_8;
+         Sec_Page : Key_Page with Import, Address => Secrets_Scope_Buf.Base;
+         TLS_Page : Key_Page with Import, Address => TLS_Scope_Buf.Base;
+      begin
+         Sec_Page (0 .. LHP.Attest_Key_Bytes - 1) := [others => 0];
+         TLS_Page (0 .. LHP.Attest_Key_Bytes - 1) := [others => 0];
+
+         Msg.tag :=
+           (label => SP.Export_Login_Attestation_Key_Operation,
+            length => 0, protocol => 0, ipc => <>, reserved => 0);
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Secrets_Policy, Msg, Secrets_Scope_Buf, Writable => True,
+            Deadline => Deadline_After (1_000));
+         if Tag.label /= REPLY_OK then
+            CuBit.Secure_Zero.Wipe_Span (Secrets_Scope_Buf.Base, LHP.Attest_Key_Bytes);
+            debugPrint ("procmgr: secrets login attestation key export failed" & LF);
+            return;
+         end if;
+
+         TLS_Page (0 .. LHP.Attest_Key_Bytes - 1) :=
+           Sec_Page (0 .. LHP.Attest_Key_Bytes - 1);
+         CuBit.Secure_Zero.Wipe_Span (Secrets_Scope_Buf.Base, LHP.Attest_Key_Bytes);
+
+         Msg := NULL_MESSAGE;
+         Msg.tag :=
+           (label => TP.Set_Login_Attestation_Key_Operation,
+            length => 0, protocol => 0, ipc => <>, reserved => 0);
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (TLS_Policy, Msg, TLS_Scope_Buf, Writable => False,
+            Deadline => Deadline_After (1_000));
+         CuBit.Secure_Zero.Wipe_Span (TLS_Scope_Buf.Base, LHP.Attest_Key_Bytes);
+
+         if Tag.label = REPLY_OK then
+            Attest_Key_Synced_TLS_PID     := TLS_Policy_PID;
+            Attest_Key_Synced_Secrets_PID := Secrets_Policy_PID;
+            Warnings.Inform ("procmgr: synced FIPS login loan attestation key (secrets.svc -> tls.svc)");
+         else
+            debugPrint ("procmgr: tls login attestation key install failed" & LF);
+         end if;
+      end;
+   end Sync_Login_Attestation_Key_If_Ready;
+
+   procedure Push_Process_Secrets_Identity
+     (PID               : Process_ID;
+      Domain            : Domain_Identities.Domain_Identity;
+      Pkg_ID            : String;
+      Helper_Proto_Mask : CuBit.Login_Helper_Protocol.Protocol_Mask := 0)
+   is
+      LIdx : constant Natural := launchIndex (PID);
+      Sc_Cnt : Natural := 0;
+      Msg : Message := NULL_MESSAGE;
+      Tag : MessageTag;
+   begin
+      if PID = No_Process
+        or else Pkg_ID'Length not in 1 .. CuBit.Secrets_Protocol.Maximum_Identity_Bytes
+        or else not CuBit.Secrets_Protocol.Valid_Identity (Pkg_ID)
+        or else not ensureSecretsPolicy
+      then
+         return;
+      end if;
+      declare
+         Page : array (0 .. 4_095) of Unsigned_8
+           with Import, Address => Secrets_Scope_Buf.Base;
+      begin
+         Page := [others => 0];
+         for I in 0 .. Pkg_ID'Length - 1 loop
+            Page (I) := Unsigned_8 (Character'Pos (Pkg_ID (Pkg_ID'First + I)));
+         end loop;
+         --  SEC-029.7 C5(1): Login Helpers NEVER receive Scope.Secrets entries.
+         if LIdx /= 0 and then CuBit.Login_Helper_Protocol."=" (Helper_Proto_Mask, 0) then
+            declare
+               Held : Launch_State renames Launches.Values (LIdx);
+            begin
+               for H_I in 1 .. Held.Scope_Count loop
+                  if Held.Scopes (H_I).Service = SERVICE_SECRETS
+                    and then Sc_Cnt < CuBit.Secrets_Protocol.Maximum_Scopes_Per_Process
+                    and then Held.Scopes (H_I).Length in 1 .. CuBit.Secrets_Protocol.Maximum_Name_Bytes
+                  then
+                     declare
+                        Base : constant Natural :=
+                          CuBit.Secrets_Protocol.Policy_Identity_Bytes
+                          + Sc_Cnt * CuBit.Secrets_Protocol.Policy_Scope_Entry_Bytes;
+                     begin
+                        Page (Base) := Held.Scopes (H_I).Rights;
+                        Page (Base + 1) := Unsigned_8 (Held.Scopes (H_I).Length);
+                        Page (Base + 2) := Held.Scopes (H_I).Proto_Mask;
+                        for K in 0 .. Held.Scopes (H_I).Length - 1 loop
+                           Page (Base + 8 + K) :=
+                             Unsigned_8 (Character'Pos (Held.Scopes (H_I).Prefix (1 + K)));
+                        end loop;
+                        Sc_Cnt := Sc_Cnt + 1;
+                     end;
+                  end if;
+               end loop;
+            end;
+         end if;
+         Msg.tag :=
+           (label => CuBit.Secrets_Protocol.Set_Process_Identity_Operation,
+            length => 4, protocol => 0, ipc => <>, reserved => 0);
+         Msg.words :=
+           [To_Word (PID),
+            Domain_Identities.To_Word (Domain),
+            Unsigned_64 (Pkg_ID'Length)
+              or Shift_Left (Unsigned_64 (Helper_Proto_Mask), 8),
+            Unsigned_64 (Sc_Cnt)];
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Secrets_Policy, Msg, Secrets_Scope_Buf, Writable => False,
+            Deadline => Deadline_After (500));
+         if Tag.label /= REPLY_OK then
+            debugPrint ("procmgr: secrets identity/scope install rejected for " & Pkg_ID & LF);
+         end if;
+      end;
+   end Push_Process_Secrets_Identity;
+
+   --  SEC-029.1 / SEC-029.7: Replay attested package identities and held
+   --  Scope.Secrets / Scope.Login_Helper entries for all active processes
+   --  whenever secrets.svc registers (or restarts under a new PID), including
+   --  services like llm.svc that hold Scope.Login_Helper without a direct
+   --  secrets.svc handle and therefore may launch before secrets.svc is ready.
+   procedure Sync_Secrets_Identities_If_Ready is
+   begin
+      if Registrants (CuBit.Secrets_Protocol.Service_Role) = No_Process then
+         return;
+      end if;
+      if not ensureSecretsPolicy then
+         return;
+      end if;
+      if Secrets_Identities_Synced_PID = Secrets_Policy_PID then
+         return;
+      end if;
+      Secrets_Identities_Synced_PID := Secrets_Policy_PID;
+      for Slot in Records.Values'Range loop
+         if Records.Values (Slot).Valid
+           and then Records.Values (Slot).PID /= No_Process
+           and then Records.Values (Slot).Identity_Length > 0
+         then
+            Push_Process_Secrets_Identity
+              (Records.Values (Slot).PID,
+               Records.Values (Slot).Domain,
+               Records.Values (Slot).Identity
+                 (1 .. Records.Values (Slot).Identity_Length));
+         end if;
+      end loop;
+   end Sync_Secrets_Identities_If_Ready;
+
+   ---------------------------------------------------------------------------
    --  Delegated places (CuBit.Launch_Grants): how many the launch carries,
    --  and placing them into an OP_SET_ACL batch (72-byte entries: rights,
    --  prefix length, then the prefix: FS_ENTRY_BYTES each) from entry idx. Each must
@@ -3365,7 +3610,7 @@ procedure main is
                   prefix (1 .. name'Length) := name;
                   Add_Held_Scope
                     (Held,
-                     (Service => SERVICE_FS, Rights => rights,
+                     (Service => SERVICE_FS, Rights => rights, Proto_Mask => 0,
                       Length => name'Length, Prefix => prefix,
                       Delegated => True));
                end;
@@ -3419,6 +3664,8 @@ procedure main is
    pendingStripNetwork       : Boolean := False;
    pendingHeadlessActivation : Boolean := False;
    pendingPureWorker         : Boolean := False;
+   pendingLoginHelper        : Boolean := False;
+   pendingLoginProtoMask     : CuBit.Login_Helper_Protocol.Protocol_Mask := 0;
    pendingActivationDepth    : Natural := 0;
 
    type Provider_Program_Name is record
@@ -4128,6 +4375,7 @@ procedure main is
                            rights    : Unsigned_8;
                            prefixLen : Unsigned_8;
                            service   : Unsigned_8;
+                           protoMask : Unsigned_8;
                            prefix    : String (1 .. 128);
                         end record;
                         locals : array (0 .. Natural (count) - 1)
@@ -4148,12 +4396,14 @@ procedure main is
                               readU8 (entBase + 1);
                            locals (j).service :=
                               readU8 (entBase + 2);
+                           locals (j).protoMask :=
+                              readU8 (entBase + 3);
                            pLen := Natural (locals (j).prefixLen);
                            if pLen > 64 then
                               goto No_Access_Policy;
                            end if;
                            if locals (j).service not in
-                             SERVICE_FS | SERVICE_CONFIG | SERVICE_TLS | SERVICE_METRICS
+                             SERVICE_FS | SERVICE_CONFIG | SERVICE_TLS | SERVICE_METRICS | SERVICE_SECRETS
                            then
                               goto No_Access_Policy;
                            end if;
@@ -4202,6 +4452,20 @@ procedure main is
                                  end if;
                               end;
                            end if;
+                           if locals (j).service = SERVICE_SECRETS and then
+                             (locals (j).rights = 0
+                              or else (locals (j).rights and not CuBit.Secrets_Protocol.Valid_Rights_Mask) /= 0
+                              or else not CuBit.Secrets_Protocol.Valid_Scope_Pattern
+                                            (locals (j).prefix (1 .. pLen))
+                              or else ((locals (j).rights and CuBit.Secrets_Protocol.Right_Login_Helper) /= 0
+                                       and then (not CuBit.Login_Helper_Protocol.Valid_Explicit_Protocol_Mask
+                                                       (CuBit.Login_Helper_Protocol.Protocol_Mask (locals (j).protoMask))
+                                                 or else (pLen = 1 and then locals (j).prefix (1) = '*')))
+                              or else ((locals (j).rights and CuBit.Secrets_Protocol.Right_Login_Helper) = 0
+                                       and then locals (j).protoMask /= 0))
+                           then
+                              goto No_Access_Policy;
+                           end if;
                         end loop;
 
                         --  Sandbox rewrite: set prefix on wildcard FS
@@ -4225,9 +4489,25 @@ procedure main is
                            end loop;
                         end if;
 
+                        --  SEC-029.7 C5(1): Dedicated Login_Helper binaries
+                        --  must NEVER carry any .cubit.access scopes or
+                        --  delegated places (fail closed!). Dual-mode
+                        --  Pure_Worker apps (like docs.app) may have scopes
+                        --  in their ELF for GUI mode, which are stripped below
+                        --  (zero Add_Held_Scope, zero FS/Config/TLS/Metrics/Secrets).
+                        if pendingLoginHelper
+                          and then (count > 0 or else delegatedCount > 0)
+                        then
+                           debugPrint ("procmgr: " & binaryName &
+                                       ": non-empty access scopes refused for Login_Helper" & LF);
+                           policyReady := False;
+                           return;
+                        end if;
+
                         --  A launched child's scopes must each be covered by
                         --  one its launcher holds; record what this process
                         --  holds for the children it may start.
+                        if not pendingPureWorker and then not pendingLoginHelper then
                         for j in 0 .. Natural (count) - 1 loop
                            --  A Launch-into-S child gets its declared scopes
                            --  (the user session narrows none yet: CTX-001);
@@ -4239,14 +4519,19 @@ procedure main is
                                  Covered : Boolean := False;
                               begin
                                  for h in 1 .. Launcher.Scope_Count loop
-                                    Covered := Covered or else LAuth.Scope_Covered
-                                      (Launcher.Scopes (h).Service,
-                                       Launcher.Scopes (h).Rights,
-                                       Launcher.Scopes (h).Prefix
-                                         (1 .. Launcher.Scopes (h).Length),
-                                       locals (j).service, locals (j).rights,
-                                       locals (j).prefix
-                                         (1 .. Natural (locals (j).prefixLen)));
+                                    Covered := Covered or else
+                                      (LAuth.Scope_Covered
+                                         (Launcher.Scopes (h).Service,
+                                          Launcher.Scopes (h).Rights,
+                                          Launcher.Scopes (h).Prefix
+                                            (1 .. Launcher.Scopes (h).Length),
+                                          locals (j).service, locals (j).rights,
+                                          locals (j).prefix
+                                            (1 .. Natural (locals (j).prefixLen)))
+                                       and then
+                                         (locals (j).service /= SERVICE_SECRETS
+                                          or else (Launcher.Scopes (h).Proto_Mask and locals (j).protoMask)
+                                                    = locals (j).protoMask));
                                  end loop;
                                  if not Covered then
                                     --  Withheld (Launch_Attenuation): the
@@ -4269,6 +4554,7 @@ procedure main is
                                    (Held,
                                     (Service => locals (j).service,
                                      Rights => locals (j).rights,
+                                     Proto_Mask => locals (j).protoMask,
                                      Length => Natural (locals (j).prefixLen),
                                      --  A manifest prefix (up to 128 bytes
                                      --  after @home expansion), padded.
@@ -4279,10 +4565,12 @@ procedure main is
                               end;
                            end if;
                         end loop;
+                        end if;
 
-                        --  Count entries per service (Pure_Worker gets zero
-                        --  filesystem, config, or TLS scopes).
-                        if not pendingPureWorker then
+                        --  Count entries per service (Pure_Worker and
+                        --  Login_Helper get zero filesystem, config, TLS,
+                        --  or metrics scopes).
+                        if not pendingPureWorker and then not pendingLoginHelper then
                            for j in 0 .. Natural (count) - 1 loop
                               if locals (j).service = SERVICE_CONFIG then
                                  configCount := configCount + 1;
@@ -5122,6 +5410,19 @@ procedure main is
                end;
             end if;
          end loop;
+         if ensureSecretsPolicy then
+            declare
+               Sec_Clean : Message := NULL_MESSAGE;
+               Ignore_S  : MessageTag;
+               pragma Unreferenced (Ignore_S);
+            begin
+               Sec_Clean.tag :=
+                 (label => CuBit.Secrets_Protocol.Revoke_Process_Operation,
+                  length => 1, protocol => 0, ipc => <>, reserved => 0);
+               Sec_Clean.words (0) := To_Word (newPID);
+               Ignore_S := capCall (Secrets_Policy, Sec_Clean, Deadline_After (200));
+            end;
+         end if;
          Stop_Suspended_Child;
       end Discard_Authorized_Child;
 
@@ -5404,6 +5705,33 @@ procedure main is
            and then pkgIdLen > 0
            and then (pkgId (1 .. pkgIdLen) = "com.cubit.desktop"
                      or else pkgId (1 .. pkgIdLen) = "com.cubit.ccl-build");
+         --  Vault-wide admins (secrets-app, installer, install) hold wildcard
+         --  Scope.Secrets [Admin] "*"; credential-entry UIs (ccl-console, agent)
+         --  hold single-secret Scope.Secrets [Write_Only Admin] "anthropic-api-key"
+         --  only, so secrets.svc strictly refuses vault-wide admin ops, target
+         --  repinning, reads, and all other secrets for them.
+         Admin_Secrets : constant Boolean :=
+           Role = CuBit.Secrets_Protocol.Service_Role
+           and then pkgIdLen > 0
+           and then (pkgId (1 .. pkgIdLen) = "com.cubit.secrets-app"
+                     or else pkgId (1 .. pkgIdLen) = "com.cubit.installer"
+                     or else pkgId (1 .. pkgIdLen) = "com.cubit.install"
+                     or else pkgId (1 .. pkgIdLen) = "com.cubit.ccl-console"
+                     or else pkgId (1 .. pkgIdLen) = "com.cubit.agent");
+         Login_Helper_TLS : constant Boolean :=
+           pendingLoginHelper
+           and then Role = CuBit.TLS_Protocol.Service_Role;
+         Login_Helper_Secrets : constant Boolean :=
+           pendingLoginHelper
+           and then Role = CuBit.Secrets_Protocol.Service_Role;
+         TPM_Vault_Caller : constant Boolean :=
+           Role = CuBit.TPM_Protocol.Service_Role
+           and then pkgIdLen > 0
+           and then pkgId (1 .. pkgIdLen) = "com.cubit.secrets";
+         HWKey_Vault_Caller : constant Boolean :=
+           Role = 54
+           and then pkgIdLen > 0
+           and then pkgId (1 .. pkgIdLen) = "com.cubit.secrets";
          --  The role whose service answers this one.
          Provider_Role : constant Unsigned_64 := Provider_Role_Of (Role);
          Kept : constant H.Rights := Manifest_Rights (Unsigned_64 (R.Rights));
@@ -5432,6 +5760,10 @@ procedure main is
          --  never Grant (the child cannot pass it on). None for a child the
          --  boot plan starts (it has no launcher).
          if Role = CuBit.Launcher_Endpoints.Service_Role then
+            if pendingPureWorker or else pendingLoginHelper then
+               Outcome := SB.Refused_By_Policy;
+               return;
+            end if;
             declare
                Launcher : constant CuBit.Handles.Endpoint := mailboxOf (requester);
                Rights : constant H.Rights := (Read => Kept.Read, Write => Kept.Write, others => False);
@@ -5462,20 +5794,36 @@ procedure main is
             Outcome := SB.Not_Available;
             return;
          end if;
-         --  COMP-001.5: Pure_Worker activation strips EVERY service except
-         --  procmgr and logstore (zero desktop, filesystem, mixer, config,
-         --  secrets, netstack, tls) so untrusted parsers execute zero-cap.
+         --  COMP-001.5 & SEC-029.7 C5(3): Filter on EXACT Role (NOT Provider_Role!)
+         --  so privileged procmgr/logstore sub-roles (launch=45, launch-remote=46,
+         --  debug-session=48, domain-control=58, log-observer, log-control,
+         --  process-observer) can NEVER bypass Pure_Worker or Login_Helper confinement!
          if pendingPureWorker
-           and then Provider_Role /= DRIVER_PROCMGR
-           and then Provider_Role /= DRIVER_LOGSTORE
+           and then Role /= DRIVER_PROCMGR
+           and then Role /= DRIVER_LOGSTORE
          then
             Outcome := SB.Not_Available;
             recordAuthority
               (newPID, Index, AUTH_SOURCE_CONFIG_POLICY, AUTH_REASON_MANIFEST_REQUEST,
                CAP_TYPE_ENDPOINT, True, False, Mask (Kept), Role, 0);
             debugPrint ("procmgr: " & name & ": service role" &
-                        Unsigned_64'Image (Provider_Role) &
+                        Unsigned_64'Image (Role) &
                         " stripped for Pure_Worker activation" & LF);
+            return;
+         end if;
+         if pendingLoginHelper
+           and then Role /= DRIVER_PROCMGR
+           and then Role /= DRIVER_LOGSTORE
+           and then Role /= CuBit.TLS_Protocol.Service_Role
+           and then Role /= CuBit.Secrets_Protocol.Service_Role
+         then
+            Outcome := SB.Not_Available;
+            recordAuthority
+              (newPID, Index, AUTH_SOURCE_CONFIG_POLICY, AUTH_REASON_MANIFEST_REQUEST,
+               CAP_TYPE_ENDPOINT, True, False, Mask (Kept), Role, 0);
+            debugPrint ("procmgr: " & name & ": service role" &
+                        Unsigned_64'Image (Role) &
+                        " stripped for Login_Helper activation" & LF);
             return;
          end if;
          --  COMP-001: Headless activation withholds desktop until Attach_UI;
@@ -5577,6 +5925,17 @@ procedure main is
             Issued_Tag := CuBit.Clock_Control.Authority_Tag;
          elsif isDiskInstall then
             Issued_Tag := CuBit.Disk_Install.Authority_Tag;
+         elsif Login_Helper_TLS then
+            --  SEC-029.7 C5(4): Unconditionally badge Login_Helper tls/secrets
+            --  BEFORE Late_Introduction (elsif not Valid (Service)) and
+            --  BEFORE Builder_Secrets / Admin_Secrets / pendingBindings!
+            Issued_Tag := CuBit.Login_Helper_Protocol.TLS_Login_Helper_Tag;
+         elsif Login_Helper_Secrets then
+            Issued_Tag := CuBit.Login_Helper_Protocol.Secrets_Login_Helper_Tag;
+         elsif TPM_Vault_Caller and then Issued_Tag = 0 then
+            Issued_Tag := CuBit.TPM_Protocol.TPM_Vault_Tag;
+         elsif HWKey_Vault_Caller and then Issued_Tag = 0 then
+            Issued_Tag := 16#4857_564B#;  --  HWKey_Protocol.HWKey_Vault_Tag
          elsif (isLogObserver or isLogPublisher or isLogControl)
            and then Next_Log_Issuance /= 0
          then
@@ -5680,8 +6039,14 @@ procedure main is
                Sync_Models_Broker_If_Ready;
             end if;
          end if;
-         if Builder_Secrets and then Issued_Tag = 0 then
+         if Login_Helper_TLS then
+            Issued_Tag := CuBit.Login_Helper_Protocol.TLS_Login_Helper_Tag;
+         elsif Login_Helper_Secrets then
+            Issued_Tag := CuBit.Login_Helper_Protocol.Secrets_Login_Helper_Tag;
+         elsif Builder_Secrets and then Issued_Tag = 0 then
             Issued_Tag := CuBit.Secrets_Protocol.Builder_Authority_Tag;
+         elsif Admin_Secrets and then Issued_Tag = 0 then
+            Issued_Tag := CuBit.Secrets_Protocol.Secrets_Admin_Tag;
          end if;
          Install ((if Issued_Tag /= 0 then Badged (Service, Kept, Issued_Tag)
                    else Copy (Service, Kept)), Handle, Outcome);
@@ -6804,6 +7169,19 @@ procedure main is
             return;
          end if;
          R := View.Caps (View.Request_Of (Index));
+         --  SEC-029.7 C5(2): Pure_Worker and Login_Helper may ONLY receive
+         --  allowed Service endpoints (never Notifications, Framebuffer, Render,
+         --  Network, Firmware_Snapshot, Platform_Power, Trace, VM_Create, ACPI,
+         --  Publication, Self_Offer, or nested Interface binds).
+         if (pendingPureWorker or else pendingLoginHelper)
+           and then (Item.Kind /= ST.Endpoint or else R.Kind /= REQ_SERVICE)
+         then
+            Outcome :=
+              (if pendingLoginHelper or else ST."=" (Item.Requirement, ST.Required)
+               then SB.Refused_By_Policy
+               else SB.Not_Available);
+            return;
+         end if;
          case Item.Kind is
             when ST.Endpoint     =>
                if R.Kind = CuBit.Self_Offers.Manifest_Request then
@@ -7453,6 +7831,8 @@ procedure main is
          --  now as read-only CAP_MEMORY copies so their pending handle words
          --  go in the trailer below (the startup table, built later, reports
          --  them in Mint_Publication so Bootstrap_Client resolves them once).
+         --  SEC-029.7 C5(2): Pure_Worker and Login_Helper get zero publications.
+         if not pendingPureWorker and then not pendingLoginHelper then
          for I in 1 .. View.Declared.Count loop
             if View.Declared.Entries (I).Kind = ST.Publication and then View.Request_Of (I) /= 0
               and then CuBit.Service_Publication_Catalog.Known (View.Caps (View.Request_Of (I)).Param0)
@@ -7482,6 +7862,7 @@ procedure main is
                end;
             end if;
          end loop;
+         end if;
          if Description_Length > 0 or else Parameter_Length > 0
            or else Derived_Publication_Count > 0 or else pendingRings.Count > 0
          then
@@ -7546,6 +7927,38 @@ procedure main is
       end;
       resetLaunchState (newPID);
       loadLaunchTable (elfSize, newPID);
+      --  SEC-029.7 C4(1) & C5(5): Enforce strict Login_Helper activation parity.
+      --  A Login_Helper ELF can NEVER be spawned via direct OP_LAUNCH (must be
+      --  activated exclusively via handleInterfaceBind / spawnOnDemandProvider),
+      --  and pendingLoginHelper can ONLY spawn an authentic Login_Helper ELF
+      --  with zero .cubit.launch entries!
+      declare
+         Is_Login_Helper_ELF : Boolean := False;
+      begin
+         if View.Interfaces_Found and then View.Interfaces.Offer_Total > 0 then
+            for OI in 1 .. View.Interfaces.Offer_Total loop
+               if ID."=" (View.Interfaces.Offers (OI).Purity, ID.Login_Helper) then
+                  Is_Login_Helper_ELF := True;
+                  exit;
+               end if;
+            end loop;
+         end if;
+         if Is_Login_Helper_ELF /= pendingLoginHelper then
+            debugPrint ("procmgr: " & name & ": Login_Helper direct launch / mismatch refused" & LF);
+            Stop_Suspended_Child;
+            Failure := LA.Not_Granted;
+            return No_Process;
+         end if;
+         if pendingLoginHelper
+           and then launchIndex (newPID) /= 0
+           and then Launches.Values (launchIndex (newPID)).Table /= null
+         then
+            debugPrint ("procmgr: " & name & ": Login_Helper with .cubit.launch refused" & LF);
+            Stop_Suspended_Child;
+            Failure := LA.Not_Granted;
+            return No_Process;
+         end if;
+      end;
       if launchIndex (newPID) /= 0 and then pkgIdLen > 0 then
          Launches.Values (launchIndex (newPID)).Signed_Staged_Without_Switch :=
            (pkgId (1 .. pkgIdLen) = "com.cubit.ccl-console"
@@ -7574,6 +7987,18 @@ procedure main is
                    Child.Control, Child.Mailbox);
       Sources.Started (newPID, pkgId (1 .. pkgIdLen), name);
       Recorded := Records.Find (newPID) /= 0;
+      if Recorded then
+         declare
+            Rec_Idx : constant Natural := Records.Find (newPID);
+         begin
+            Records.Values (Rec_Idx).Login_Proto_Mask :=
+              (if pendingLoginHelper then pendingLoginProtoMask else 0);
+            if View.Interfaces_Found then
+               Records.Values (Rec_Idx).Declared_Need_Total := View.Interfaces.Need_Total;
+               Records.Values (Rec_Idx).Declared_Needs      := View.Interfaces.Needs;
+            end if;
+         end;
+      end if;
       --  Only a program that declares the metric outlet publishes metrics;
       --  only its identity is metrics.svc's to know.
       if Recorded and then
@@ -7755,6 +8180,23 @@ procedure main is
                end if;
             end;
          end if;
+         --  SEC-029.1: Reset secrets.svc identity/scopes before resuming child.
+         if ensureSecretsPolicy then
+            declare
+               Sec_Reset : Message := NULL_MESSAGE;
+            begin
+               Sec_Reset.tag :=
+                 (label => CuBit.Secrets_Protocol.Revoke_Process_Operation, length => 1,
+                  protocol => 0, ipc => <>, reserved => 0);
+               Sec_Reset.words (0) := To_Word (newPID);
+               resetTag := capCall (Secrets_Policy, Sec_Reset, Deadline_After (500));
+               if resetTag.label /= REPLY_OK then
+                  debugPrint ("procmgr: secrets policy reset failed" & LF);
+                  Stop_Suspended_Child;
+                  return No_Process;
+               end if;
+            end;
+         end if;
       end;
 
       --  Parse .cubit.access and install only its validated scopes.
@@ -7781,6 +8223,14 @@ procedure main is
                else LA.Capability_Denied);
             Discard_Authorized_Child;
             return No_Process;
+         end if;
+         if pkgIdLen > 0 then
+            Push_Process_Secrets_Identity
+              (newPID, Target_Domain, pkgId (1 .. pkgIdLen),
+               Helper_Proto_Mask => (if pendingLoginHelper then pendingLoginProtoMask else 0));
+         end if;
+         if pendingLoginHelper then
+            Sync_Login_Attestation_Key_If_Ready;
          end if;
       end;
 
@@ -8838,6 +9288,8 @@ procedure main is
         or else Is_Identity ("com.cubit.secrets")
         or else Target = Registrants (54)
         or else Is_Identity ("com.cubit.hwkey")
+        or else Target = Registrants (CuBit.TPM_Protocol.Service_Role)
+        or else Is_Identity ("com.cubit-os.tpm")
       then
          return HA.Secrets_Service;
       elsif Target = Registrants (DRIVER_DESKTOP) or else Is_Identity ("com.cubit.desktop") then
@@ -9500,8 +9952,22 @@ procedure main is
             declare
                Comp_Idx : constant IC.Component_Index := On_Demand_Pool.Slots (S).Provider_Comp;
                PLen     : constant Natural := Provider_Programs (Comp_Idx).Length;
+               --  SEC-029.7 C4(2): NEVER warm-promote a Login_Helper or
+               --  Pure_Worker to Ready_GUI (never hand Desktop_EP to them!).
+               Confined_Helper : Boolean := False;
             begin
-               if PLen = Program_Name'Length
+               for OI in 1 .. On_Demand_Catalog.Items (Comp_Idx).Decls.Offer_Total loop
+                  if ID."=" (On_Demand_Catalog.Items (Comp_Idx).Decls.Offers (OI).Purity,
+                             ID.Login_Helper)
+                    or else ID."=" (On_Demand_Catalog.Items (Comp_Idx).Decls.Offers (OI).Purity,
+                                    ID.Pure_Worker)
+                  then
+                     Confined_Helper := True;
+                     exit;
+                  end if;
+               end loop;
+               if not Confined_Helper
+                 and then PLen = Program_Name'Length
                  and then Provider_Programs (Comp_Idx).Text (1 .. PLen) = Program_Name
                then
                   declare
@@ -15693,6 +16159,9 @@ procedure main is
               (Domains_State.Slots (I).Identity, Domains_State.Slots (I).Spec);
          end if;
       end loop;
+      --  SEC-029.1: Replay attested package identities and held Scope.Secrets
+      --  for all active processes spawned before secrets.svc registered.
+      Sync_Secrets_Identities_If_Ready;
       Secrets_Synced := True;
    end Sync_Secrets_Broker_If_Ready;
 
@@ -17921,11 +18390,13 @@ procedure main is
    end answerWaitersForSlot;
 
    function spawnOnDemandProvider
-     (Program_Name : String;
-      Target_Dom   : DI.Domain_Identity;
-      Strip_Net    : Boolean;
-      Depth        : Natural;
-      Pure_Worker  : Boolean := False) return Process_ID
+     (Program_Name     : String;
+      Target_Dom       : DI.Domain_Identity;
+      Strip_Net        : Boolean;
+      Depth            : Natural;
+      Pure_Worker      : Boolean := False;
+      Login_Helper     : Boolean := False;
+      Login_Proto_Mask : CuBit.Login_Helper_Protocol.Protocol_Mask := 0) return Process_ID
    is
       Waits   : Awaited_Access := null;
       Failure : CuBit.Launch_Arguments.Launch_Failure := CuBit.Launch_Arguments.Spawn_Failed;
@@ -17951,12 +18422,15 @@ procedure main is
       pendingStripNetwork       := Strip_Net or else Pure_Worker;
       pendingHeadlessActivation := True;
       pendingPureWorker         := Pure_Worker;
+      pendingLoginHelper        := Login_Helper;
+      pendingLoginProtoMask     := (if Login_Helper then Login_Proto_Mask else 0);
       pendingActivationDepth    := Depth;
 
       New_PID := spawnByName
         (name            => Program_Name,
          requester       => No_Process,
-         approveNetwork  => (if Strip_Net or else Pure_Worker then No_Network else Declared_Network),
+         approveNetwork  => (if Strip_Net or else Pure_Worker or else Login_Helper
+                             then No_Network else Declared_Network),
          approveRender   => False,
          systemStartup   => False,
          readyDeadlineMs => Unplanned_Ready_Deadline,
@@ -17969,6 +18443,8 @@ procedure main is
       pendingStripNetwork       := False;
       pendingHeadlessActivation := False;
       pendingPureWorker         := False;
+      pendingLoginHelper        := False;
+      pendingLoginProtoMask     := 0;
       pendingActivationDepth    := 0;
       if Waits /= null then
          Free (Waits);
@@ -18569,6 +19045,30 @@ procedure main is
       begin
          Caller_Comp.Has_Network :=
            (Known /= 0 and then Records.Values (Known).Valid and then Records.Values (Known).Has_Network);
+         --  SEC-029.7 H4: Binding a Login_Helper strictly requires that the
+         --  caller's signed manifest declared a Need for this exact contract!
+         if ID."=" (Offer.Purity, ID.Login_Helper) then
+            declare
+               Has_Need : Boolean := False;
+            begin
+               if Known /= 0 and then Records.Values (Known).Valid then
+                  for NI in 1 .. Records.Values (Known).Declared_Need_Total loop
+                     if ID."=" (Records.Values (Known).Declared_Needs (NI).Contract, Contract) then
+                        Has_Need := True;
+                        exit;
+                     end if;
+                  end loop;
+               end if;
+               if not Has_Need then
+                  Warnings.Warn ("procmgr: Login_Helper bind denied (undeclared manifest Need) for " &
+                                 String (Contract.Text (1 .. Contract.Length)));
+                  sendReply (sender, REPLY_ERR,
+                             IA.Activation_Status'Enum_Rep (IA.Status_Denied_Authority_Amplification));
+                  return;
+               end if;
+               Sync_Login_Attestation_Key_If_Ready;
+            end;
+         end if;
          Decision := IC.Evaluate_Bind
            (Caller                  => Caller_Comp,
             Provider                => Prov_Entry,
@@ -18643,11 +19143,14 @@ procedure main is
                begin
                   if Prog_Len > 0 then
                      Prov_PID := spawnOnDemandProvider
-                       (Program_Name => Provider_Programs (Prov_Comp).Text (1 .. Prog_Len),
-                        Target_Dom   => Caller_Dom,
-                        Strip_Net    => Decision.Strip_Network,
-                        Depth        => Caller_Depth + 1,
-                        Pure_Worker  => ID."=" (Offer.Purity, ID.Pure_Worker));
+                       (Program_Name     => Provider_Programs (Prov_Comp).Text (1 .. Prog_Len),
+                        Target_Dom       => Caller_Dom,
+                        Strip_Net        => Decision.Strip_Network,
+                        Depth            => Caller_Depth + 1,
+                        Pure_Worker      => ID."=" (Offer.Purity, ID.Pure_Worker),
+                        Login_Helper     => ID."=" (Offer.Purity, ID.Login_Helper),
+                        Login_Proto_Mask =>
+                          CuBit.Login_Helper_Protocol.Protocol_Mask (Offer.Protocol_Mask and 16#FF#));
                   end if;
                   if Prov_PID = No_Process then
                      --  Roll back slot cleanly by clearing via Note_Provider_Exit fallback.
@@ -19412,6 +19915,18 @@ begin
                      end if;
                      if not Valid (Secrets_Endpoint) then
                         Secrets_Synced := False;
+                     elsif ensureSecretsPolicy then
+                        declare
+                           Sec_Clean : Message := NULL_MESSAGE;
+                           Ignore_ST : MessageTag;
+                           pragma Unreferenced (Ignore_ST);
+                        begin
+                           Sec_Clean.tag :=
+                             (label => CuBit.Secrets_Protocol.Revoke_Process_Operation,
+                              length => 1, protocol => 0, ipc => <>, reserved => 0);
+                           Sec_Clean.words (0) := To_Word (Exited);
+                           Ignore_ST := capCall (Secrets_Policy, Sec_Clean, Deadline_After (200));
+                        end;
                      end if;
                      if not Valid (Models_Endpoint) then
                         Models_Synced := False;
@@ -19449,6 +19964,7 @@ begin
          --  After this pass's Warnings.Pump: procmgr's registrar is open.
          introduceRegistered;
       end if;
+      Sync_Secrets_Identities_If_Ready;
       if Plan_Awaits_Logstore and then not Introduce_When_Registered (DRIVER_LOGSTORE) then
          --  logstore registered and was introduced (or will not be): the
          --  plan goes on.

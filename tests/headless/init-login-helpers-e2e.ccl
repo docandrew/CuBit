@@ -1,0 +1,23 @@
+# End-to-end live 4-CPU KVM regression for per-protocol Login Helpers
+# (imap-login.app, smtp-login.app, http-auth.app, SEC-029.7).
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "clock.svc")
+  (start "tls.svc" (network approve-declared))
+  (start "secrets.svc"
+    (arguments (Secrets_Parameters
+      grant => (Secret_Grant
+        secret => "e2e/imap"
+        holder => Secret_Holder.Login_Check
+        target => "tls-test.cubit.internal:18470"
+        protocol => Secret_Protocol.IMAP_Login)
+      grant2_secret => "e2e/smtp"
+      grant2_holder => Secret_Holder.Login_Check
+      grant2_target => "tls-test.cubit.internal:18471"
+      grant2_proto => Secret_Protocol.SMTP_Auth_Plain
+      grant3_secret => "e2e/http"
+      grant3_holder => Secret_Holder.Login_Check
+      grant3_target => "tls-test.cubit.internal:18472"
+      grant3_proto => Secret_Protocol.HTTP_Bearer)))
+  (start "login-helpers-check.app" (network approve-declared))
+)

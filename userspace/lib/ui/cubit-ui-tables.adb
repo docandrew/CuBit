@@ -308,7 +308,8 @@ package body CuBit.UI.Tables is
        colors : CuBit.UI.Theme;
        Layout : in out Column_Layout;
        Scrollbar_Room : Natural := 0;
-       Right_Aligned : Column_Flags := NO_COLUMNS)
+       Right_Aligned : Column_Flags := NO_COLUMNS;
+       Tips : access CuBit.UI.Tooltips.Tip_Table := null)
    is
       --  The columns' part of the header; the rest is plain.
       Area : constant CuBit.UI.Rect :=
@@ -457,6 +458,11 @@ package body CuBit.UI.Tables is
                CuBit.UI.Draw_UI_Text_Transparent
                  (CuBit.UI.With_Clip (c, Text_Area), Text_X,
                   CuBit.UI.Center_Text_Y (Label_Area), Shown, colors.text);
+               if Tips /= null and then Title (Column)'Length > 0
+                 and then CuBit.UI.UI_Text_Width (Title (Column)) > Text_Area.w
+               then
+                  CuBit.UI.Tooltips.Set_Region (Tips.all, Cell, Title (Column));
+               end if;
             end;
             if Sorted and then Width > Mark_Room then
                Draw_Sort_Mark

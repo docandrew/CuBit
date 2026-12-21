@@ -56,6 +56,9 @@ package System_Install is
 
    procedure Initialize (Through : Endpoints);
 
+   --  SEC-029.3: Stage opaque sealed CBVT v2 Tier_Vault seed for the install.
+   procedure Set_Vault_Seed (Blob : IP.Byte_Array);
+
    --  Opens disk Number read-only and describes and identifies it.
    procedure Look
      (Number : IP.Disk_Ordinal; Found : out Boolean;

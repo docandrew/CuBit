@@ -14,6 +14,7 @@ package body Install_Wizard_Model with SPARK_Mode is
      (case Step is
          when Step_Region     => "Region, Language & Keyboard",
          when Step_Profile    => "Machine Profile & Trust Zones",
+         when Step_Security   => "Vault Passphrase & Recovery Kit",
          when Step_Disk       => "Target Disk & Partition Layout",
          when Step_Boot       => "Bootloader & Secure Boot Setup",
          when Step_Review     => "Review & Confirm Installation",
@@ -24,11 +25,12 @@ package body Install_Wizard_Model with SPARK_Mode is
      (case Step is
          when Step_Region     => "1. Region & Keyboard",
          when Step_Profile    => "2. Machine Profile",
-         when Step_Disk       => "3. Disk & Layout",
-         when Step_Boot       => "4. Boot & Security",
-         when Step_Review     => "5. Review & Confirm",
-         when Step_Installing => "6. Installing",
-         when Step_Complete   => "7. Complete");
+         when Step_Security   => "3. Vault Security",
+         when Step_Disk       => "4. Disk & Layout",
+         when Step_Boot       => "5. Boot & Security",
+         when Step_Review     => "6. Review & Confirm",
+         when Step_Installing => "7. Installing",
+         when Step_Complete   => "8. Complete");
 
    function Locale_Of (Idx : Language_Index) return CuBit.Locale.Locale_ID is
      (CuBit.Locale.Locale_ID'Val (Idx - 1));
@@ -178,6 +180,8 @@ package body Install_Wizard_Model with SPARK_Mode is
          when Step_Region =>
             S.Step := Step_Profile;
          when Step_Profile =>
+            S.Step := Step_Security;
+         when Step_Security =>
             S.Step := Step_Disk;
          when Step_Disk =>
             S.Step := Step_Boot;
@@ -198,8 +202,10 @@ package body Install_Wizard_Model with SPARK_Mode is
       case S.Step is
          when Step_Profile =>
             S.Step := Step_Region;
-         when Step_Disk =>
+         when Step_Security =>
             S.Step := Step_Profile;
+         when Step_Disk =>
+            S.Step := Step_Security;
          when Step_Boot =>
             S.Step := Step_Disk;
          when Step_Review =>

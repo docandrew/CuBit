@@ -11,6 +11,8 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Deadlines;
 with CuBit.Futex_Locks;
+with CuBit.Login_Helper_Client;
+with CuBit.Login_Helper_Protocol;
 with CuBit.Mail;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
@@ -20,11 +22,14 @@ with CuBit.UI.Async_Worker;
 
 package body Mail_Net is
    use ASCII;
-   package H  renames CuBit.Handles;
-   package TP renames CuBit.TLS_Protocol;
-   package CM renames CuBit.Mail;
-   package MM renames Mail_Model;
+   package H    renames CuBit.Handles;
+   package LHC  renames CuBit.Login_Helper_Client;
+   package LHP  renames CuBit.Login_Helper_Protocol;
+   package TP   renames CuBit.TLS_Protocol;
+   package CM   renames CuBit.Mail;
+   package MM   renames Mail_Model;
    use type H.Endpoint;
+   use type LHP.Login_Outcome;
 
    LOAN_PAGES     : constant := 4;  --  16 KiB shared loan buffer for tls.svc
    LOAN_BYTES     : constant := LOAN_PAGES * 4096;
@@ -43,8 +48,8 @@ package body Mail_Net is
       From_Len    : Natural range 0 .. 64 := 0;
       Username    : String (1 .. 64) := [others => ' '];
       User_Len    : Natural range 0 .. 64 := 0;
-      Password    : String (1 .. 128) := [others => ' '];
-      Pass_Len    : Natural range 0 .. 128 := 0;
+      Secret_Key  : String (1 .. 64) := [others => ' '];
+      Secret_Len  : Natural range 0 .. 64 := 0;
       To_Addr     : String (1 .. 128) := [others => ' '];
       To_Len      : Natural range 0 .. 128 := 0;
       Subject     : String (1 .. 160) := [others => ' '];
@@ -70,7 +75,8 @@ package body Mail_Net is
    Synced_Head  : Positive range 1 .. MAX_SYNC_BATCH := 1;
    Synced_Count : Natural range 0 .. MAX_SYNC_BATCH := 0;
 
-   TLS_EP : H.Endpoint := H.No_Endpoint;
+   TLS_EP     : H.Endpoint := H.No_Endpoint;
+   Procmgr_EP : H.Endpoint := H.No_Endpoint;
 
    function Trim_Img (N : Natural) return String is
       S : constant String := Natural'Image (N);
@@ -423,14 +429,15 @@ package body Mail_Net is
    --  IMAP Sync & SMTP Send Execution
    ---------------------------------------------------------------------------
    procedure Run_IMAP_Sync (Job : Mail_Job; Res : out Net_Result) is
-      Conn     : TLS_Conn;
-      OK       : Boolean := False;
-      Line     : String (1 .. 512);
-      LLen     : Natural := 0;
-      Resp     : String (1 .. 16_384);
-      RLen     : Natural := 0;
-      Exists_N : Natural := 0;
-      Fetched  : Natural := 0;
+      Conn      : TLS_Conn;
+      OK        : Boolean := False;
+      Login_Res : LHP.Login_Outcome := LHP.Helper_Unavailable;
+      Line      : String (1 .. 512);
+      LLen      : Natural := 0;
+      Resp      : String (1 .. 16_384);
+      RLen      : Natural := 0;
+      Exists_N  : Natural := 0;
+      Fetched   : Natural := 0;
    begin
       Res := (Kind => Job_Sync_Inbox, Account_Idx => Job.Account_Idx, others => <>);
 
@@ -440,32 +447,17 @@ package body Mail_Net is
          return;
       end if;
 
-      --  1. Banner
-      Read_Line (Conn, Line, LLen, OK);
-      if not OK then
-         Set_Str (Res.Summary, Res.Summary_Len, "IMAPS server closed before greeting");
-         Close_TLS (Conn);
-         return;
-      end if;
-
-      --  2. LOGIN
-      declare
-         Cmd : constant String :=
-           CM.Format_IMAP_Command
-             ("A001", "LOGIN",
-              CM.Quote_IMAP_String (Job.Username (1 .. Job.User_Len)) & " " &
-              CM.Quote_IMAP_String (Job.Password (1 .. Job.Pass_Len)));
-      begin
-         Write_All (Conn, Cmd, OK);
-      end;
-      if not OK then
-         Set_Str (Res.Summary, Res.Summary_Len, "IMAPS write failed on LOGIN");
-         Close_TLS (Conn);
-         return;
-      end if;
-      Read_IMAP_Response (Conn, "A001", Resp, RLen, OK);
-      if not OK then
-         Set_Str (Res.Summary, Res.Summary_Len, "IMAPS authentication rejected");
+      --  1. Lend untouched TLS connection to imap-login.app via Login_Helper_Client.
+      LHC.Authenticate_IMAP
+        (Procmgr_EP  => Procmgr_EP,
+         TLS_EP      => TLS_EP,
+         Connection  => LHP.Connection_ID (Conn.Channel),
+         Secret_Name => Job.Secret_Key (1 .. Job.Secret_Len),
+         Username    => Job.Username (1 .. Job.User_Len),
+         IMAP_Tag    => "A001",
+         Outcome     => Login_Res);
+      if Login_Res /= LHP.Authenticated then
+         Set_Str (Res.Summary, Res.Summary_Len, "IMAPS login: " & LHP.Outcome_Name (Login_Res));
          Close_TLS (Conn);
          return;
       end if;
@@ -589,13 +581,12 @@ package body Mail_Net is
    end Run_IMAP_Sync;
 
    procedure Run_SMTP_Send (Job : Mail_Job; Res : out Net_Result) is
-      Conn : TLS_Conn;
-      OK   : Boolean := False;
-      Code : Natural := 0;
-      Auth : String (1 .. 384);
-      ALen : Natural := 0;
-      Body_Buf : String (1 .. 3072);
-      Body_Len : Natural := 0;
+      Conn      : TLS_Conn;
+      OK        : Boolean := False;
+      Login_Res : LHP.Login_Outcome := LHP.Helper_Unavailable;
+      Code      : Natural := 0;
+      Body_Buf  : String (1 .. 3072);
+      Body_Len  : Natural := 0;
    begin
       Res := (Kind => Job_Send_SMTP, Account_Idx => Job.Account_Idx, others => <>);
 
@@ -605,31 +596,16 @@ package body Mail_Net is
          return;
       end if;
 
-      --  1. 220 Greeting
-      Read_SMTP_Reply (Conn, Code, OK);
-      if not OK or else Code /= 220 then
-         Set_Str (Res.Summary, Res.Summary_Len, "SMTPS server greeting failed");
-         Close_TLS (Conn);
-         return;
-      end if;
-
-      --  2. EHLO
-      Write_All (Conn, "EHLO cubit-mail.local" & CR & LF, OK);
-      if OK then Read_SMTP_Reply (Conn, Code, OK); end if;
-      if not OK or else Code /= 250 then
-         Set_Str (Res.Summary, Res.Summary_Len, "SMTPS EHLO rejected");
-         Close_TLS (Conn);
-         return;
-      end if;
-
-      --  3. AUTH PLAIN
-      CM.Format_SMTP_Auth_Plain
-        (Job.Username (1 .. Job.User_Len), Job.Password (1 .. Job.Pass_Len), Auth, ALen);
-      Write_All (Conn, Auth (1 .. ALen), OK);
-      Auth := [others => ' '];
-      if OK then Read_SMTP_Reply (Conn, Code, OK); end if;
-      if not OK or else Code /= 235 then
-         Set_Str (Res.Summary, Res.Summary_Len, "SMTPS authentication rejected");
+      --  1. Lend untouched TLS connection to smtp-login.app via Login_Helper_Client.
+      LHC.Authenticate_SMTP_Plain
+        (Procmgr_EP  => Procmgr_EP,
+         TLS_EP      => TLS_EP,
+         Connection  => LHP.Connection_ID (Conn.Channel),
+         Secret_Name => Job.Secret_Key (1 .. Job.Secret_Len),
+         Username    => Job.Username (1 .. Job.User_Len),
+         Outcome     => Login_Res);
+      if Login_Res /= LHP.Authenticated then
+         Set_Str (Res.Summary, Res.Summary_Len, "SMTPS login: " & LHP.Outcome_Name (Login_Res));
          Close_TLS (Conn);
          return;
       end if;
@@ -705,9 +681,14 @@ package body Mail_Net is
       Execute        => Execute_Job,
       Queue_Capacity => 8);
 
-   procedure Start (TLS_Endpoint : H.Endpoint; Started : out Boolean) is
+   procedure Start
+     (TLS_Endpoint     : H.Endpoint;
+      Procmgr_Endpoint : H.Endpoint;
+      Started          : out Boolean)
+   is
    begin
-      TLS_EP := TLS_Endpoint;
+      TLS_EP     := TLS_Endpoint;
+      Procmgr_EP := Procmgr_Endpoint;
       Worker.Start (Started);
    end Start;
 
@@ -724,7 +705,10 @@ package body Mail_Net is
       J : Mail_Job;
    begin
       Accepted := False;
-      if TLS_EP = H.No_Endpoint or else Acc.IMAP_Len = 0 or else Acc.Pass_Len = 0 then
+      if TLS_EP = H.No_Endpoint or else Procmgr_EP = H.No_Endpoint
+        or else Acc.IMAP_Len = 0 or else Acc.Secret_Len = 0
+        or else not Acc.Password_Enrolled
+      then
          return;
       end if;
       J.Kind := Job_Sync_Inbox;
@@ -732,9 +716,8 @@ package body Mail_Net is
       Set_Str (J.Host, J.Host_Len, Acc.IMAP_Host (1 .. Acc.IMAP_Len));
       J.Port := Acc.IMAP_Port;
       Set_Str (J.Username, J.User_Len, Acc.Username (1 .. Acc.User_Len));
-      Set_Str (J.Password, J.Pass_Len, Acc.Password (1 .. Acc.Pass_Len));
+      Set_Str (J.Secret_Key, J.Secret_Len, Acc.Secret_Key (1 .. Acc.Secret_Len));
       Worker.Submit (J, Accepted);
-      J.Password := [others => ' '];
    end Request_Sync;
 
    procedure Request_Send
@@ -748,7 +731,10 @@ package body Mail_Net is
       J : Mail_Job;
    begin
       Accepted := False;
-      if TLS_EP = H.No_Endpoint or else Acc.SMTP_Len = 0 or else Acc.Pass_Len = 0 then
+      if TLS_EP = H.No_Endpoint or else Procmgr_EP = H.No_Endpoint
+        or else Acc.SMTP_Len = 0 or else Acc.Secret_Len = 0
+        or else not Acc.Password_Enrolled
+      then
          return;
       end if;
       J.Kind := Job_Send_SMTP;
@@ -758,12 +744,11 @@ package body Mail_Net is
       Set_Str (J.From_Name, J.Name_Len, Acc.Display_Name (1 .. Acc.Name_Len));
       Set_Str (J.From_Addr, J.From_Len, Acc.Address (1 .. Acc.Addr_Len));
       Set_Str (J.Username, J.User_Len, Acc.Username (1 .. Acc.User_Len));
-      Set_Str (J.Password, J.Pass_Len, Acc.Password (1 .. Acc.Pass_Len));
+      Set_Str (J.Secret_Key, J.Secret_Len, Acc.Secret_Key (1 .. Acc.Secret_Len));
       Set_Str (J.To_Addr, J.To_Len, To_Addr);
       Set_Str (J.Subject, J.Subj_Len, Subject);
       Set_Str (J.Body_Text, J.Body_Len, Body_Text);
       Worker.Submit (J, Accepted);
-      J.Password := [others => ' '];
    end Request_Send;
 
    procedure Poll_Result (Result : out Net_Result; Available : out Boolean) is

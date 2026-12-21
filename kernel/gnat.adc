@@ -25,5 +25,6 @@ pragma Restrictions (No_Implicit_Heap_Allocations);
 pragma Restrictions (No_IO);
 pragma Restrictions (No_Protected_Types);
 pragma Restrictions (No_Tasking);
-
-pragma Default_Storage_Pool (null);
+-- Note: kernel/runtime provides no System.Pool_Global (and No_Implicit_Heap_Allocations
+-- is enforced above); pragma Default_Storage_Pool (null) is omitted because GNAT 15
+-- rejects it on generic SPARK packages (SPARKTLSCrypto.Hashing.SHA512_Family_G).

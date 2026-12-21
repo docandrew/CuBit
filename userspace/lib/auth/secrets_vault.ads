@@ -79,8 +79,9 @@ package Secrets_Vault with SPARK_Mode => On is
    Maximum_PBKDF2_Iterations        : constant Unsigned_32 := 2_000_000;
 
    --  Payload discriminator bound into CBVT v2 header flags & AAD so a sealed
-   --  builder-key blob can never be replayed as a vault table or vice versa.
-   type Payload_Kind is (Payload_Vault_Table, Payload_Builder_Key);
+   --  builder-key blob or backup archive can never be replayed as a live vault
+   --  table or vice versa (SEC-029.3).
+   type Payload_Kind is (Payload_Vault_Table, Payload_Builder_Key, Payload_Backup_Archive);
 
    type KDF_Algorithm is
      (PBKDF2_HMAC_SHA256,
@@ -307,6 +308,63 @@ package Secrets_Vault with SPARK_Mode => On is
          when others    => 300_000)
    with Global => null;
 
+   ---------------------------------------------------------------------------
+   --  4b. Missing-File Tamper Detection Against TPM NV Anti-Rollback Floor
+   ---------------------------------------------------------------------------
+   --  If a tier's .cbvt and .cbvt.bak are BOTH absent from disk while the
+   --  hardware TPM NV counter floor is > 0, an offline attacker deleted the
+   --  vault files to force a silent downgrade to an unlocked ephemeral RAM
+   --  vault or fresh generation-0 creation. SPARK proves we ALWAYS refuse.
+   type Startup_Lock_Decision is
+     (Startup_Ephemeral_Unlocked,
+      Startup_Persisted_Locked,
+      Startup_Missing_Blob_Tamper);
+
+   function Evaluate_Persistence_Startup
+     (Blob_Present : Boolean;
+      TPM_NV_Floor : Unsigned_64) return Startup_Lock_Decision
+   is
+     (if Blob_Present then Startup_Persisted_Locked
+      elsif TPM_NV_Floor > 0 then Startup_Missing_Blob_Tamper
+      else Startup_Ephemeral_Unlocked)
+   with Global => null,
+        Post   =>
+          (if not Blob_Present and then TPM_NV_Floor > 0 then
+             Evaluate_Persistence_Startup'Result = Startup_Missing_Blob_Tamper)
+          and then
+          (if Evaluate_Persistence_Startup'Result = Startup_Ephemeral_Unlocked then
+             not Blob_Present and then TPM_NV_Floor = 0);
+
+   function Allow_Fresh_Vault_Creation
+     (Any_Blob_Present : Boolean;
+      TPM_NV_Floor     : Unsigned_64) return Boolean
+   is (not Any_Blob_Present and then TPM_NV_Floor = 0)
+   with Global => null,
+        Post   =>
+          (if TPM_NV_Floor > 0 then not Allow_Fresh_Vault_Creation'Result);
+
+   ---------------------------------------------------------------------------
+   --  4c. Pure SPARK Passphrase Strength Evaluation (SEC-029.6 Wave 5)
+   ---------------------------------------------------------------------------
+   --  Mitigates offline GPU brute-force against FIPS PBKDF2-HMAC-SHA384 (600k)
+   --  by guiding users toward >= 12-char multi-class passphrases or HW factors.
+   type Passphrase_Strength is
+     (Pass_Too_Short,
+      Pass_Weak,
+      Pass_Fair,
+      Pass_Strong);
+
+   function Evaluate_Passphrase_Strength (Pass : Byte_Seq) return Passphrase_Strength
+   with Global => null,
+        Pre    => Pass'Last < N32'Last
+                  and then Pass'Length <= Maximum_Passphrase_Bytes,
+        Post   =>
+          (if Pass'Length < 8 then
+             Evaluate_Passphrase_Strength'Result = Pass_Too_Short)
+          and then
+          (if Evaluate_Passphrase_Strength'Result = Pass_Strong then
+             Pass'Length >= 12);
+
    function Is_Rate_Limited
      (T      : Unlock_Throttle;
       Now_Ms : Unsigned_64) return Boolean is
@@ -372,6 +430,44 @@ package Secrets_Vault with SPARK_Mode => On is
          and then (not C.Require_Step_Up or else C.Confirmed_Recently)
          and then C.Current_Auth >= C.Min_Auth))
    with Global => null;
+
+   --  During an explicit vault unlock by an authorized Secrets_Admin_Tag UI
+   --  holding Right_Admin (secrets.app), the cryptographic factor being
+   --  verified supplies Presented_Auth (1 for passphrase/recovery, 2 for
+   --  hardware key) toward Min_Auth, while strictly preserving Domain_Permitted,
+   --  Require_Local => Local_Present, and Require_Step_Up => Confirmed_Recently.
+   --  Non-admin callers NEVER receive Presented_Auth elevation.
+   function Effective_Unlock_Claims
+     (Base             : Caller_Claims;
+      Admin_Authorized : Boolean;
+      Presented_Auth   : Unsigned_8) return Caller_Claims
+   is
+     ((Is_System          => Base.Is_System,
+       Domain_Permitted   => Base.Domain_Permitted,
+       Require_Local      => Base.Require_Local,
+       Require_Step_Up    => Base.Require_Step_Up,
+       Min_Auth           => Base.Min_Auth,
+       Current_Auth       =>
+         (if Admin_Authorized and then Presented_Auth > Base.Current_Auth
+          then Presented_Auth else Base.Current_Auth),
+       Local_Present      => Base.Local_Present,
+       Confirmed_Recently => Base.Confirmed_Recently))
+   with Global => null,
+        Post   =>
+          (if not Admin_Authorized then
+             Effective_Unlock_Claims'Result = Base)
+          and then
+          (if Base.Require_Local and then not Base.Local_Present
+              and then not Base.Is_System
+           then not Claims_Satisfied (Effective_Unlock_Claims'Result))
+          and then
+          (if Base.Require_Step_Up and then not Base.Confirmed_Recently
+              and then not Base.Is_System
+           then not Claims_Satisfied (Effective_Unlock_Claims'Result))
+          and then
+          (if not Base.Is_System and then Base.Current_Auth < Base.Min_Auth
+              and then Presented_Auth < Base.Min_Auth
+           then not Claims_Satisfied (Effective_Unlock_Claims'Result));
 
    type Builder_Permit is private;
 

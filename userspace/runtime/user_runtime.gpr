@@ -42,6 +42,9 @@ library project user_runtime is
         --  The same for the unwinder's strlen (CuBit.Unwinder_Support).
         for Switches ("cubit-unwinder_support.adb") use
           Compiler'Default_Switches ("Ada") & ("-fno-tree-loop-distribute-patterns");
+        --  SEC-028.2 / SEC-029.5: never lower volatile zeroization loops to memset.
+        for Switches ("cubit-secure_zero.adb") use
+          Compiler'Default_Switches ("Ada") & ("-fno-tree-loop-distribute-patterns");
 
         --  Upstream: System.Traceback's Call_Chain must keep its own frame
         --  (the frames it skips are counted from it).

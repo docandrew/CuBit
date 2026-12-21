@@ -29,6 +29,7 @@ package Mail_View is
       Action_State_Changed,
       Action_Sync,
       Action_Save_Account,
+      Action_Enroll_Password,
       Action_Save_State,
       Action_Send_Pending,
       Action_Copy_URL,
@@ -49,7 +50,6 @@ package Mail_View is
       Focus_Acc_IMAP_Port,
       Focus_Acc_SMTP_Host,
       Focus_Acc_SMTP_Port,
-      Focus_Acc_Pass,
       --  Add contact modal fields
       Focus_Ctc_Name,
       Focus_Ctc_Email,
@@ -121,7 +121,6 @@ package Mail_View is
       Acc_IPort_Edit    : Port_Edits.Edit_State;
       Acc_SMTP_Edit     : Field_Edits.Edit_State;
       Acc_SPort_Edit    : Port_Edits.Edit_State;
-      Acc_Pass_Edit     : Field_Edits.Edit_State;
 
       --  Add Contact modal fields
       Ctc_Name_Edit     : Field_Edits.Edit_State;

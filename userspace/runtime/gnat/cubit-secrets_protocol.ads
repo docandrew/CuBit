@@ -57,11 +57,102 @@ package CuBit.Secrets_Protocol with Pure, SPARK_Mode is
    Init_Builder_Key_Operation  : constant Unsigned_32 := 16#0D28#;
    Get_Builder_Certs_Operation : constant Unsigned_32 := 16#0D29#;
    Sign_Program_Operation      : constant Unsigned_32 := 16#0D2A#;
-   --  Kernel-badged authority tag for the builder administration endpoint.
-   --  procmgr badges only the trusted local signing callers (desktop.svc and
-   --  ccl-build) with this tag; an ordinary secrets endpoint cannot invoke
-   --  Init/Get/Sign/Enroll builder operations.
+   --  Kernel-badged authority tags minted exclusively by procmgr:
+   --  - Builder_Authority_Tag: trusted local signing callers (desktop / ccl-build)
+   --  - Policy_Tag: procmgr process identity & secret-scope installation/revocation
+   --  - Secrets_Admin_Tag: trusted secrets.app & installer.svc vault administration
    Builder_Authority_Tag       : constant Unsigned_64 := 16#5343_4252#;
+   Policy_Tag                  : constant Unsigned_64 := 16#5343_504F#;
+   Secrets_Admin_Tag           : constant Unsigned_64 := 16#5343_4144#;
+
+   --  SEC-029.1: procmgr process identity & manifest secret-scope policy ops
+   --  (Policy_Tag only):
+   --  Set_Process_Identity:
+   --    words = [client_pid, domain_word,
+   --             pkg_id_len (bits 0..7) | helper_proto_mask (bits 8..15),
+   --             scope_count (0..16)]
+   --    read-only 4 KiB loan:
+   --      bytes 0..63: pkg_id (UTF-8/ASCII, zero-padded)
+   --      bytes 64 + i*72: [rights: u8][pattern_len: u8][reserved: 6B][pattern: 64B]
+   --  Revoke_Process:
+   --    words = [client_pid, 0, 0, 0]
+   --  Export_Login_Attestation_Key (Policy_Tag + System_Domain only, SEC-029.7 C1):
+   --    writable 4 KiB loan receives 32-byte FIPS DRBG per-boot HMAC-SHA384 key
+   --    that procmgr installs into tls.svc (zero direct secrets->tls capability).
+   Set_Process_Identity_Operation       : constant Unsigned_32 := 16#0D31#;
+   Revoke_Process_Operation             : constant Unsigned_32 := 16#0D32#;
+   Export_Login_Attestation_Key_Operation : constant Unsigned_32 := 16#0D3F#;
+
+   --  SEC-029.2 / SEC-029.7: Pinned egress target administration:
+   --  Set_Egress_Targets_Operation (Secrets_Admin_Tag + Right_Admin ONLY):
+   --    words = [tier (0..2), name_len (1..64), target_count (0..4), 0]
+   --    read-only 4 KiB loan:
+   --      [0..63] secret_name
+   --      [64 + i*72] = [transport_role: u32 LE][port: u16 LE][peer_len: u8]
+   --                    [proto_mask: u8][peer: 64B]
+   --    Strictly gated on Secrets_Admin_Tag + Right_Admin (no app self-repinning!).
+   --  SEC-029.3: Server-side 30 s step-up escape hatches, backup/restore,
+   --  Live-ISO install vault seeding, and trusted Enrollment Sheet storage:
+   Step_Up_Authenticate_Operation : constant Unsigned_32 := 16#0D34#;
+   Reveal_Once_Operation          : constant Unsigned_32 := 16#0D35#;
+   Export_Backup_Operation        : constant Unsigned_32 := 16#0D36#;
+   Import_Backup_Operation        : constant Unsigned_32 := 16#0D37#;
+   Export_Install_Seed_Operation  : constant Unsigned_32 := 16#0D38#;
+   Set_Egress_Targets_Operation   : constant Unsigned_32 := 16#0D39#;
+   Store_For_App_Operation        : constant Unsigned_32 := 16#0D3A#;
+   --  Identify_Process_Operation (Secrets_Admin_Tag ONLY):
+   --    words (0) = target_pid; writable 4 KiB loan receives procmgr-attested
+   --    signed package identity string. Reply OK: [id_len, domain_word, 0, 0].
+   Identify_Process_Operation     : constant Unsigned_32 := 16#0D3B#;
+   --  SEC-029.4: Direct secrets.svc -> hwkey.svc / tpm.drv hardware factor
+   --  enrollment & unlock (raw FIDO2 hmac-secret / PIV 9D ECDH / TPM2 sealed
+   --  KEK IKM never crosses secrets.app!).
+   Enroll_HW_Factor_Operation     : constant Unsigned_32 := 16#0D3C#;
+   Unlock_HW_Factor_Operation     : constant Unsigned_32 := 16#0D3D#;
+
+   --  Hardware factor kind codes (word 1 of Enroll_HW_Factor / Unlock_HW_Factor)
+   HW_Factor_FIDO2_HMAC : constant Unsigned_64 := 1;
+   HW_Factor_PIV_ECDH   : constant Unsigned_64 := 2;
+   HW_Factor_TPM2_Seal  : constant Unsigned_64 := 3;
+
+   --  Store_For_App_Operation fixed loan layout:
+   --    [0..63]      holder_id (ASCII, 1..64)
+   --    [64]         holder_len (1..64)
+   --    [65..71]     reserved (0)
+   --    [72..135]    secret_name (64 bytes)
+   --    [136..391]   secret_value (256 bytes)
+   --    [392 + i*72] 0..4 pinned Egress_Targets (Target_Wire_Entry_Bytes each)
+   Store_App_Off_Holder  : constant := 0;
+   Store_App_Off_HLen    : constant := 64;
+   Store_App_Off_Name    : constant := 72;
+   Store_App_Off_Value   : constant := 136;
+   Store_App_Off_Targets : constant := 392;
+
+   --  List_Metadata_Operation v2 magic (LE: 16#02#, 16#CB#) so secrets.app
+   --  decodes full package Holder_ID and pinned Egress_Targets cleanly.
+   Metadata_V2_Magic_Lo : constant Unsigned_8 := 16#02#;
+   Metadata_V2_Magic_Hi : constant Unsigned_8 := 16#CB#;
+
+   --  Backup loan size (64 KiB = 16 pages, fits Maximum_Blob_Bytes + passphrase).
+   Backup_Loan_Pages : constant := 16;
+   Backup_Loan_Bytes : constant := Backup_Loan_Pages * 4_096;
+
+   Target_List_Name_Bytes  : constant := 64;
+   Target_Wire_Entry_Bytes : constant := 72;
+
+   --  SEC-029.1 / SEC-029.7 manifest secret rights bitmask (aligned with
+   --  .cubit.access Access_Right bits 0..3 for Access_Domain.Secrets_Domain => 4).
+   --  Right_Login_Helper is granted exclusively by Scope.Login_Helper and always
+   --  carries an explicit non-zero Login_Protocol bitmask in byte +2 of each
+   --  Policy_Scope_Entry_Bytes record (byte +3 in .cubit.access).
+   Right_Read         : constant Unsigned_8 := 1;
+   Right_Write_Only   : constant Unsigned_8 := 2;
+   Right_Login_Helper : constant Unsigned_8 := 4;
+   Right_Admin        : constant Unsigned_8 := 8;
+   Valid_Rights_Mask  : constant Unsigned_8 := 16#0F#;
+
+   Policy_Identity_Bytes   : constant := 64;
+   Policy_Scope_Entry_Bytes : constant := 72;
 
    --  CTX-002.2 3-tier Safe Deposit Box inspection & multi-keyslot management:
    Vault_Info_Operation    : constant Unsigned_32 := 16#0D2B#;
@@ -99,9 +190,16 @@ package CuBit.Secrets_Protocol with Pure, SPARK_Mode is
    Tier_All     : constant Unsigned_64 := 16#FF#;
 
    --  Vault_Info flags bitmask (word 0 of Vault_Info Reply_OK).
-   Info_Flag_Persistence   : constant Unsigned_64 := 1;
-   Info_Flag_Locked        : constant Unsigned_64 := 2;
-   Info_Flag_Hardware_Only : constant Unsigned_64 := 4;
+   Info_Flag_Persistence       : constant Unsigned_64 := 1;
+   Info_Flag_Locked            : constant Unsigned_64 := 2;
+   Info_Flag_Hardware_Only     : constant Unsigned_64 := 4;
+   Info_Flag_TPM_Anti_Rollback : constant Unsigned_64 := 8;
+   Info_Flag_TPM_Sealed           : constant Unsigned_64 := 16;
+   Info_Flag_FIDO2_Enrolled       : constant Unsigned_64 := 32;
+   Info_Flag_PIV_ECDH_Enrolled    : constant Unsigned_64 := 64;
+   Info_Flag_PCR_Policy_Bound     : constant Unsigned_64 := 128;
+   Info_Flag_Vault_Missing_Tamper : constant Unsigned_64 := 256;
+   Info_Flag_IOMMU_Active         : constant Unsigned_64 := 512;
 
    --  Slot kind wire codes (matching Secrets_Vault.Slot_Kind).
    Slot_Kind_Auto         : constant Unsigned_64 := 0;
@@ -160,7 +258,7 @@ package CuBit.Secrets_Protocol with Pure, SPARK_Mode is
    type Refusal is
      (Malformed_Request, Bad_Name, Bad_Value, Not_Stored, Not_Granted, Full,
       Vault_Locked, Auth_Failed, Storage_Failed, Signing_Failed, Unsupported_Suite,
-      Rate_Limited, Tier_Denied, Anti_Lockout_Denied, Slot_Full);
+      Rate_Limited, Tier_Denied, Anti_Lockout_Denied, Slot_Full, Egress_Failed);
    for Refusal use
      (Malformed_Request   => 1,
       Bad_Name            => 2,
@@ -176,7 +274,8 @@ package CuBit.Secrets_Protocol with Pure, SPARK_Mode is
       Rate_Limited        => 12,
       Tier_Denied         => 13,
       Anti_Lockout_Denied => 14,
-      Slot_Full           => 15);
+      Slot_Full           => 15,
+      Egress_Failed       => 16);
 
    function Name (Value : Refusal) return String is
      (case Value is
@@ -194,10 +293,15 @@ package CuBit.Secrets_Protocol with Pure, SPARK_Mode is
          when Rate_Limited => "vault unlock is temporarily rate-limited after failed attempts",
          when Tier_Denied => "this Trust Domain cannot access the requested secret tier",
          when Anti_Lockout_Denied => "cannot remove the final unlock factor or arm hardware-only without a backup slot",
-         when Slot_Full => "all 4 vault KEK slots are already enrolled");
+         when Slot_Full => "all 4 vault KEK slots are already enrolled",
+         when Egress_Failed => "egress transport refused or failed delegated secret splice");
 
-   Maximum_Name_Bytes : constant := 64;
-   Maximum_Value_Bytes : constant := 256;
+   Maximum_Name_Bytes         : constant := 64;
+   Maximum_Value_Bytes        : constant := 256;
+   Maximum_Identity_Bytes     : constant := 64;
+   Maximum_Peer_Bytes         : constant := 64;
+   Maximum_Scopes_Per_Process : constant := 16;
+   Maximum_Targets_Per_Secret : constant := 4;
 
    function Valid_Name_Char (C : Character) return Boolean is
      (C in 'a' .. 'z' | '0' .. '9' | '-' | '/');
@@ -213,4 +317,33 @@ package CuBit.Secrets_Protocol with Pure, SPARK_Mode is
    function Valid_Value (Value : String) return Boolean is
      (Value'Length in 1 .. Maximum_Value_Bytes and then
       (for all C of Value => C in ' ' .. '~'));
+
+   function Valid_Identity_Char (C : Character) return Boolean is
+     (C in 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '.' | '-' | '_' | ':');
+
+   function Valid_Identity (Id : String) return Boolean is
+     (Id'Length in 1 .. Maximum_Identity_Bytes
+      and then (for all C of Id => Valid_Identity_Char (C)));
+
+   function Valid_Scope_Pattern (Pattern : String) return Boolean is
+     (Pattern'Length in 1 .. Maximum_Name_Bytes
+      and then
+        (if Pattern'Length = 1 and then Pattern (Pattern'First) = '*' then
+            True
+         elsif Pattern (Pattern'Last) = '*' then
+            Pattern'Length >= 2
+            and then Pattern (Pattern'First) /= '/'
+            and then (for all I in Pattern'First .. Pattern'Last - 1 =>
+                        Valid_Name_Char (Pattern (I)))
+            and then (for all I in Pattern'First .. Pattern'Last - 2 =>
+                        not (Pattern (I) = '/' and then Pattern (I + 1) = '/'))
+         else
+            Valid_Name (Pattern)));
+
+   function Valid_Peer_Char (C : Character) return Boolean is
+     (C in 'a' .. 'z' | '0' .. '9' | '.' | '-' | ':');
+
+   function Valid_Peer (Peer : String) return Boolean is
+     (Peer'Length in 1 .. Maximum_Peer_Bytes
+      and then (for all C of Peer => Valid_Peer_Char (C)));
 end CuBit.Secrets_Protocol;

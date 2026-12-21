@@ -62,11 +62,18 @@ begin
          Ratio              => 262_144,
          ESP_Size           => 512,
          Next_Boot          => IP.Firmware_Setup,
+         Mode               => IP.Fresh_Install,
          Profile            => IP.Profile_Workstation,
          Length             => 13,
          Source             => [1 => '@', 2 => 'c', 3 => 'd', 4 => ':', 5 => '0', 6 => '/',
                                 7 => 'i', 8 => 'n', 9 => 's', 10 => 't', 11 => 'a', 12 => 'l',
-                                13 => 'l', others => ' ']);
+                                13 => 'l', others => ' '],
+         Locale_Length      => 0,
+         Locale             => [others => ' '],
+         Keyboard_Length    => 0,
+         Keyboard           => [others => ' '],
+         Timezone_Length    => 0,
+         Timezone           => [others => ' ']);
       Encoded : constant IP.Page := IP.Encode_Install (Req_In);
       Req_Out : IP.Install_Request;
       Dec_OK  : Boolean;
@@ -75,6 +82,22 @@ begin
       Check (Dec_OK and then Req_Out.Profile = IP.Profile_Workstation,
              "Installer_Protocol preserves Machine_Profile across Encode/Decode");
    end;
+
+   M.Advance (S);
+   Check (S.Step = M.Step_Security, "advanced to Step_Security");
+   Check (M.Can_Go_Back (S), "can go back from Step_Security");
+   Check (not M.Can_Advance (S), "Step_Security blocks until passphrase valid + recovery saved");
+   S.Vault_Pass_Valid := True;
+   Check (not M.Can_Advance (S), "Step_Security still blocks without Recovery_Confirmed");
+   S.Recovery_Confirmed := True;
+   Check (M.Can_Advance (S), "Step_Security allows advance with valid passphrase + recovery confirmed");
+   S.Vault_Pass_Valid := False;
+   S.Recovery_Confirmed := False;
+   S.Vault_Setup_Enabled := False;
+   Check (M.Can_Advance (S), "Step_Security allows advance when Vault setup skipped");
+   S.Vault_Setup_Enabled := True;
+   S.Vault_Pass_Valid := True;
+   S.Recovery_Confirmed := True;
 
    M.Advance (S);
    Check (S.Step = M.Step_Disk, "advanced to Step_Disk");

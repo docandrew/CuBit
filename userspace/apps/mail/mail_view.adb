@@ -95,7 +95,7 @@ package body Mail_View is
    ID_Acc_IPort       : constant Ctl.Control_ID := 824;
    ID_Acc_SMTP        : constant Ctl.Control_ID := 825;
    ID_Acc_SPort       : constant Ctl.Control_ID := 826;
-   ID_Acc_Pass        : constant Ctl.Control_ID := 827;
+   ID_Btn_Enroll_Pass : constant Ctl.Control_ID := 827;
    ID_Btn_Acc_Save    : constant Ctl.Control_ID := 828;
    ID_Btn_Acc_Remove  : constant Ctl.Control_ID := 829;
    ID_Btn_Acc_Cancel  : constant Ctl.Control_ID := 830;
@@ -573,12 +573,12 @@ package body Mail_View is
    end Delete_Compose_Body;
 
    procedure Apply_Account_Preset (V : in out View_State; Preset : MM.Provider_Preset) is
-      IH, SH, DU, DP : String (1 .. 64);
-      IL, SL_N, UL, PL : Natural := 0;
+      IH, SH, DU : String (1 .. 64);
+      IL, SL_N, UL : Natural := 0;
       IP, SP : MM.Port_Number := 993;
       Acc : Boolean := False;
    begin
-      MM.Preset_Defaults (Preset, IH, IL, IP, SH, SL_N, SP, DU, UL, DP, PL);
+      MM.Preset_Defaults (Preset, IH, IL, IP, SH, SL_N, SP, DU, UL);
       LE.Initialize (V.Acc_IMAP_Edit, IH (1 .. IL), Acc);
       PE.Initialize (V.Acc_IPort_Edit, Trim_Img (Natural (IP)), Acc);
       LE.Initialize (V.Acc_SMTP_Edit, SH (1 .. SL_N), Acc);
@@ -589,9 +589,6 @@ package body Mail_View is
          if LE.Content (V.Acc_Name_Edit)'Length = 0 then
             LE.Initialize (V.Acc_Name_Edit, "Doc", Acc);
          end if;
-      end if;
-      if PL > 0 then
-         LE.Initialize (V.Acc_Pass_Edit, DP (1 .. PL), Acc);
       end if;
       pragma Unreferenced (Acc);
    end Apply_Account_Preset;
@@ -616,14 +613,12 @@ package body Mail_View is
             PE.Initialize (V.Acc_IPort_Edit, Trim_Img (Natural (A.IMAP_Port)), Acc);
             LE.Initialize (V.Acc_SMTP_Edit, A.SMTP_Host (1 .. A.SMTP_Len), Acc);
             PE.Initialize (V.Acc_SPort_Edit, Trim_Img (Natural (A.SMTP_Port)), Acc);
-            LE.Initialize (V.Acc_Pass_Edit, A.Password (1 .. A.Pass_Len), Acc);
          end;
-         V.Focus := Focus_Acc_Pass;
+         V.Focus := Focus_Acc_Addr;
       else
          LE.Initialize (V.Acc_Name_Edit, "", Acc);
          LE.Initialize (V.Acc_Addr_Edit, "", Acc);
          LE.Initialize (V.Acc_User_Edit, "", Acc);
-         LE.Initialize (V.Acc_Pass_Edit, "", Acc);
          Apply_Account_Preset (V, MM.Preset_Fastmail);
          V.Focus := Focus_Acc_Addr;
       end if;
@@ -716,16 +711,9 @@ package body Mail_View is
          IMAP_Port    => Parse_Port (PE.Content (V.Acc_IPort_Edit), 993),
          SMTP_Host    => LE.Content (V.Acc_SMTP_Edit),
          SMTP_Port    => Parse_Port (PE.Content (V.Acc_SPort_Edit), 465),
-         Password     => LE.Content (V.Acc_Pass_Edit),
          Slot_Out     => Slot,
          OK           => OK);
       if OK then
-         declare
-            Acc : Boolean := False;
-         begin
-            LE.Initialize (V.Acc_Pass_Edit, "", Acc);
-            pragma Unreferenced (Acc);
-         end;
          V.Last_Saved_Slot := Slot;
          V.Active_Modal := Modal_None;
          V.Focus := Focus_None;
@@ -769,7 +757,6 @@ package body Mail_View is
       PE.Initialize (V.Acc_IPort_Edit, "993", Acc);
       LE.Initialize (V.Acc_SMTP_Edit, "", Acc);
       PE.Initialize (V.Acc_SPort_Edit, "465", Acc);
-      LE.Initialize (V.Acc_Pass_Edit, "", Acc);
       LE.Initialize (V.Ctc_Name_Edit, "", Acc);
       LE.Initialize (V.Ctc_Email_Edit, "", Acc);
       LE.Initialize (V.Ctc_Org_Edit, "", Acc);
@@ -877,18 +864,34 @@ package body Mail_View is
       Y := Y + 34;
 
       UI.Draw_UI_Text_Transparent (C, MR.x + 16, Y + 6, "App Password:", Colors.muted);
-      Draw_Line_Box (C, Controls, ID_Acc_Pass, (Field_X, Y, Field_W, 28), Colors,
-                     LE.Content (V.Acc_Pass_Edit), "App password (stored in secrets.svc)",
-                     V.Focus = Focus_Acc_Pass, Masked => True);
+      declare
+         Enrolled  : constant Boolean :=
+           V.Edit_Account_Idx in 1 .. V.Model.Account_Count
+           and then V.Model.Accounts (V.Edit_Account_Idx).Password_Enrolled;
+         Btn_Label : constant String :=
+           (if Enrolled then "Update Password in Secrets..."
+            else "Set Password in Secrets...");
+         Btn_W     : constant Natural :=
+           Natural'Min (Field_W, W.Button_Width (Btn_Label) + 12);
+      begin
+         W.Button (C, UI_St, Controls, ID_Btn_Enroll_Pass, (Field_X, Y, Btn_W, 28),
+                   Damage, Colors, Btn_Label, Res);
+         if Res.activated then
+            Action := Action_Enroll_Password;
+         end if;
+         if Enrolled and then Field_W > Btn_W + 84 then
+            UI.Draw_UI_Text_Transparent (C, Field_X + Btn_W + 10, Y + 6, "Vault-sealed", Colors.accent);
+         end if;
+      end;
       Y := Y + 36;
 
-      --  Helpful TLS + App Password guidance
+      --  Helpful TLS + zero-knowledge Secrets guidance
       declare
          Dummy_H, Dummy_E : Natural := 0;
       begin
          Draw_Wrapped_Scrolled
            (C, (MR.x + 16, Y, UI.Sub_Clamp (MR.w, 32), 56),
-            "All connections use implicit TLS (SPARKTLS via tls.svc). Fastmail, Gmail, and iCloud require an App Password. Use Local Test with tools/mail-test-server.py to test locally first.",
+            "Zero-knowledge auth: Mail never sees your App Password. Credentials are enrolled in the Trusted Secrets Vault and injected directly into SPARKTLS (tls.svc) only for your pinned IMAP/SMTP servers.",
             Colors.muted, Line_H => 18, Total_H => Dummy_H, End_Y => Dummy_E);
          pragma Unreferenced (Dummy_H, Dummy_E);
       end;
@@ -2446,7 +2449,7 @@ package body Mail_View is
                if Mods (CuBit.Keys.Shift) then
                   V.Focus :=
                     (case V.Focus is
-                        when Focus_Acc_Name      => Focus_Acc_Pass,
+                        when Focus_Acc_Name      => Focus_Acc_SMTP_Port,
                         when Focus_Acc_Addr      => Focus_Acc_Name,
                         when Focus_Acc_User      => Focus_Acc_Addr,
                         when Focus_Acc_IMAP_Host => Focus_Acc_User,
@@ -2463,7 +2466,7 @@ package body Mail_View is
                         when Focus_Acc_IMAP_Host => Focus_Acc_IMAP_Port,
                         when Focus_Acc_IMAP_Port => Focus_Acc_SMTP_Host,
                         when Focus_Acc_SMTP_Host => Focus_Acc_SMTP_Port,
-                        when Focus_Acc_SMTP_Port => Focus_Acc_Pass,
+                        when Focus_Acc_SMTP_Port => Focus_Acc_Name,
                         when others              => Focus_Acc_Name);
                end if;
                Handled := True;
@@ -2495,9 +2498,6 @@ package body Mail_View is
                   when Focus_Acc_SMTP_Port =>
                      if K = CuBit.Keys.Backspace then PE.Backspace (V.Acc_SPort_Edit, Chg);
                      else PE.Delete_Forward (V.Acc_SPort_Edit, Chg); end if;
-                  when Focus_Acc_Pass =>
-                     if K = CuBit.Keys.Backspace then LE.Backspace (V.Acc_Pass_Edit, Chg);
-                     else LE.Delete_Forward (V.Acc_Pass_Edit, Chg); end if;
                   when others => null;
                end case;
                Handled := True;
@@ -2770,8 +2770,6 @@ package body Mail_View is
             LE.Insert (V.Acc_SMTP_Edit, [1 => Ch], Chg);
          when Focus_Acc_SMTP_Port =>
             if Ch in '0' .. '9' then PE.Insert (V.Acc_SPort_Edit, [1 => Ch], Chg); end if;
-         when Focus_Acc_Pass =>
-            LE.Insert (V.Acc_Pass_Edit, [1 => Ch], Chg);
          when Focus_Ctc_Name =>
             LE.Insert (V.Ctc_Name_Edit, [1 => Ch], Chg);
          when Focus_Ctc_Email =>
@@ -2879,7 +2877,6 @@ package body Mail_View is
             when ID_Acc_IPort => V.Focus := Focus_Acc_IMAP_Port; Handled := True;
             when ID_Acc_SMTP  => V.Focus := Focus_Acc_SMTP_Host; Handled := True;
             when ID_Acc_SPort => V.Focus := Focus_Acc_SMTP_Port; Handled := True;
-            when ID_Acc_Pass  => V.Focus := Focus_Acc_Pass;      Handled := True;
             when ID_Ctc_Name  => V.Focus := Focus_Ctc_Name;      Handled := True;
             when ID_Ctc_Email => V.Focus := Focus_Ctc_Email;     Handled := True;
             when ID_Ctc_Org   => V.Focus := Focus_Ctc_Org;       Handled := True;

@@ -522,11 +522,12 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
 
    type Window_Feature is
      (Decorated, Resizable, Minimizable, Maximizable, Closeable,
-      Fullscreenable, Pointer_Capture, Fixed_Size, Graceful_Close);
+      Fullscreenable, Pointer_Capture, Fixed_Size, Graceful_Close,
+      Capture_Protected);
    for Window_Feature use
      (Decorated => 1, Resizable => 2, Minimizable => 4, Maximizable => 8,
       Closeable => 16, Fullscreenable => 32, Pointer_Capture => 64,
-      Fixed_Size => 128, Graceful_Close => 256);
+      Fixed_Size => 128, Graceful_Close => 256, Capture_Protected => 512);
    type Window_Features is array (Window_Feature) of Boolean;
    function Feature_Bits (Features : Window_Features) return Unsigned_64;
    type Window_Bounds is record

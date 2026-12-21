@@ -41,6 +41,9 @@ with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Notifications;
+with CuBit.Handles.Services;
+with CuBit.Login_Helper_Client;
+with CuBit.Login_Helper_Protocol;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Memory_Loans;
 with CuBit.Canonical_Readers;
@@ -56,17 +59,21 @@ with Startup;
 with CuBit.Monotonic;
 
 procedure Main is
-   package P renames CuBit.Llm_Protocol;
-   package T renames CuBit.TLS_Protocol;
-   package R renames Llm_Responses;
+   package P    renames CuBit.Llm_Protocol;
+   package T    renames CuBit.TLS_Protocol;
+   package R    renames Llm_Responses;
    package HIPC renames CuBit.Handles.IPC;
-   package N renames CuBit.Handles.Notifications;
+   package N    renames CuBit.Handles.Notifications;
+   package LHC  renames CuBit.Login_Helper_Client;
+   package LHP  renames CuBit.Login_Helper_Protocol;
    use type CuBit.Handles.Reply;
    use type P.Ceiling_Kind;
    use type P.Stop_Reason;
+   use type LHP.Login_Outcome;
 
    TLS_Service : constant CuBit.Handles.Endpoint := Startup.Tls;
-   Secrets_Service : constant CuBit.Handles.Endpoint := Startup.Secrets;
+   Procmgr_EP  : constant CuBit.Handles.Endpoint :=
+     CuBit.Handles.Services.Process_Manager.Handle (Startup.Procmgr);
    package S_P renames CuBit.Secrets_Protocol;
 
    subtype Byte is Unsigned_8;
@@ -99,11 +106,14 @@ procedure Main is
         and then Endpoint_Text (Colon + 1 .. Endpoint_Text'Last) = HTTPS_Port
       then Endpoint_Text (Endpoint_Text'First .. Colon - 1) else Endpoint_Text);
 
-   --  The page secrets.svc writes the key's value into (Use), wiped as
-   --  soon as the value is copied into the exchange that needs it.
-   type Key_Page_Array is array (0 .. Page_Bytes - 1) of Byte;
-   Key_Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
-   Key_Page_Lent : Boolean := False;
+   function Trim_Natural (V : Natural) return String is
+      Img : constant String := Natural'Image (V);
+   begin
+      if Img'Length > 0 and then Img (Img'First) = ' ' then
+         return Img (Img'First + 1 .. Img'Last);
+      end if;
+      return Img;
+   end Trim_Natural;
 
    ---------------------------------------------------------------------------
    --  Exchanges. Each slot owns one page-aligned transfer buffer lent to
@@ -186,10 +196,6 @@ procedure Main is
       Mission : String (1 .. P.Maximum_Mission_Bytes) := [others => ' '];
       Mission_Length : Natural range 0 .. P.Maximum_Mission_Bytes := 0;
       Ended_Ms : Unsigned_64 := 0;
-      --  The key's value, for this exchange's header and to redact what
-      --  the server sends back; wiped when the exchange ends.
-      Key : String (1 .. P.Maximum_Key_Bytes) := [others => ' '];
-      Key_Length : Natural range 0 .. P.Maximum_Key_Bytes := 0;
       Detail : String (1 .. P.Maximum_Detail_Bytes) := [others => ' '];
       Detail_Length : Natural range 0 .. P.Maximum_Detail_Bytes := 0;
    end record;
@@ -423,7 +429,7 @@ procedure Main is
              Tool_Calls => R.Tool_Calls_Of (D)),
             E.Mission (1 .. E.Mission_Length),
             (if Model'Length > 0 then Model else E.Model (1 .. E.Model_Length)),
-            E.Key (1 .. E.Key_Length)));
+            ""));
    end Log_End;
 
    --  The decoder finished: close the channel, log, and tell a waiting
@@ -449,14 +455,12 @@ procedure Main is
       Log_End (Slot);
       declare
          Detail : constant String :=
-           Llm_Reports.Redact (R.Detail_Of (E.Decoder.all), E.Key (1 .. E.Key_Length));
+           Llm_Reports.Redact (R.Detail_Of (E.Decoder.all), "");
          Shown : constant Natural := Natural'Min (Detail'Length, P.Maximum_Detail_Bytes);
       begin
          E.Detail (1 .. Shown) := Detail (Detail'First .. Detail'First + Shown - 1);
          E.Detail_Length := Shown;
       end;
-      E.Key := [others => ' '];
-      E.Key_Length := 0;
       Serve_Pull (Slot);
       if Exchanges (Slot).Phase = Ended then
          Wake_Client (Slot);
@@ -545,8 +549,37 @@ procedure Main is
                Tag := capCall (TLS_Service, Msg, Deadline_After (1_000));
                if Tag.label = T.Reply_OK then
                   Any_Progress := True;
-                  E.Phase := Writing;
-                  Write_Request (S);
+                  --  SEC-029.7: Lend untouched TLS channel to http-auth.app to
+                  --  write the authenticated HTTP/1.1 head (x-api-key) without
+                  --  llm.svc ever reading or holding the API key.
+                  declare
+                     CRLF       : constant String := ASCII.CR & ASCII.LF;
+                     Extra_Hdrs : constant String :=
+                       "content-type: application/json" & CRLF &
+                       "accept: text/event-stream" & CRLF &
+                       "anthropic-version: " & Llm_Requests.Api_Version & CRLF &
+                       "user-agent: " & Llm_Requests.User_Agent & CRLF &
+                       "content-length: " & Trim_Natural (E.Request_Length) & CRLF;
+                     Login_Res  : LHP.Login_Outcome := LHP.Helper_Unavailable;
+                  begin
+                     LHC.Authenticate_HTTP_API_Key
+                       (Procmgr_EP    => Procmgr_EP,
+                        TLS_EP        => TLS_Service,
+                        Connection    => LHP.Connection_ID (E.Channel),
+                        Secret_Name   => Key_Secret,
+                        Header_Name   => "x-api-key",
+                        Method        => LHP.HTTP_POST,
+                        Path          => Llm_Requests.Messages_Path,
+                        Extra_Headers => Extra_Hdrs,
+                        Outcome       => Login_Res);
+                     if Login_Res /= LHP.Authenticated then
+                        CuBit.Log.Warning ("llm: http-auth failed: " & LHP.Outcome_Name (Login_Res));
+                        Stop_Exchange (S, P.Connect_Failed);
+                     else
+                        E.Phase := Writing;
+                        Write_Request (S);
+                     end if;
+                  end;
                elsif Tag.label = T.Reply_Error
                  and then Msg.words (0) = Unsigned_64 (T.Failure'Enum_Rep (T.Busy))
                then
@@ -620,51 +653,6 @@ procedure Main is
       end loop;
       return -1;
    end Find;
-
-   --  The key's value from secrets.svc, through llm.svc's use grant.
-   procedure Fetch_Key
-     (Into : out String; Length : out Natural; Why : out P.Refusal; Fetched : out Boolean)
-   is
-      Msg : Message;
-      Tag : MessageTag;
-   begin
-      Into := [others => ' '];
-      Length := 0;
-      Fetched := False;
-      Why := P.Service_Failure;
-      if not Key_Page_Lent then
-         return;
-      end if;
-      declare
-         Key_Page : Key_Page_Array with Import, Address => Key_Loan.Base;
-         Name : String (1 .. Key_Secret'Length) with Import, Address => Key_Loan.Base;
-      begin
-         Name := Key_Secret;
-         Msg := Message_Of (S_P.Use_Operation, 3, 0, 0,
-                            Unsigned_64 (Key_Secret'Length));
-         Tag := CuBit.Memory_Loans.Call_Lending
-           (Secrets_Service, Msg, Key_Loan, Writable => True,
-            Deadline => Deadline_After (1_000));
-         if Tag.label = S_P.Reply_OK and then Msg.words (0) in 1 .. P.Maximum_Key_Bytes then
-            declare
-               Value : String (1 .. Natural (Msg.words (0))) with Import, Address => Key_Loan.Base;
-            begin
-               if Llm_Requests.Valid_Key (Value) and then Value'Length <= Into'Length then
-                  Into (Into'First .. Into'First + Value'Length - 1) := Value;
-                  Length := Value'Length;
-                  Fetched := True;
-               else
-                  Why := P.Key_Rejected;
-               end if;
-            end;
-         elsif Tag.label = S_P.Reply_Error and then Msg.words (0) = Unsigned_64 (S_P.Refusal'Enum_Rep (S_P.Not_Stored)) then
-            Why := P.No_Key;
-         elsif Tag.label = S_P.Reply_Error and then Msg.words (0) = Unsigned_64 (S_P.Refusal'Enum_Rep (S_P.Not_Granted)) then
-            Why := P.Key_Not_Granted;
-         end if;
-         Key_Page := [others => 0];
-      end;
-   end Fetch_Key;
 
    procedure Handle_Ask (From : Process_ID; Request : Message) is
       Ask_Bytes : constant Unsigned_64 := Request.words (2);
@@ -824,55 +812,32 @@ procedure Main is
                return;
             end if;
             declare
-               S : constant Slot_Index := Free_Slot;
-               E : Exchange renames Exchanges (S);
-               Key_Value : String (1 .. P.Maximum_Key_Bytes);
-               Key_Length : Natural;
-               Why : P.Refusal;
-               Fetched : Boolean;
-            begin
-               Fetch_Key (Key_Value, Key_Length, Why, Fetched);
-               if not Fetched then
-                  Give_Back (Why);
-                  return;
-               end if;
-               E := (others => <>);
-               E.Key := Key_Value;
-               E.Key_Length := Key_Length;
-               Key_Value := [others => ' '];
-               pragma Inspection_Point (Key_Value);
-            end;
-            declare
                Body_Length : constant Natural := Llm_Requests.Body_Length
                  (Model, P.Output_Tokens (Max_Tokens), System_Text, Tools, Conversation, Cache);
                S : constant Slot_Index := Free_Slot;
                E : Exchange renames Exchanges (S);
-               Header_Length : constant Natural := Llm_Requests.Header_Length
-                 (Host_Header, E.Key (1 .. E.Key_Length), Body_Length);
                Buffer_Address : constant System.Address := Net_Loans (S).Base;
                Rendered : Unsigned_64 := 0;
             begin
-               if Header_Length + Body_Length > Maximum_Request_Bytes then
+               E := (others => <>);
+               if Body_Length > Maximum_Request_Bytes then
                   E := (others => <>);
                   Give_Back (P.Request_Too_Large);
                   return;
                end if;
-               Rendered := Heap_Allocate (Unsigned_64 (Header_Length + Body_Length), Heap_Alignment);
+               Rendered := Heap_Allocate (Unsigned_64 (Body_Length), Heap_Alignment);
                if Rendered = 0 then
                   E := (others => <>);
                   CuBit.Log.Warning ("llm: no memory for a request of" &
-                                     Natural'Image (Header_Length + Body_Length) & " bytes");
+                                     Natural'Image (Body_Length) & " bytes");
                   Give_Back (P.Request_Too_Large);
                   return;
                end if;
                E.Request := Rendered;
                declare
-                  Header : String (1 .. Header_Length)
-                    with Import, Address => To_Address (Integer_Address (Rendered));
                   Body_Text : String (1 .. Body_Length)
-                    with Import, Address => To_Address (Integer_Address (Rendered)) + Storage_Offset (Header_Length);
+                    with Import, Address => To_Address (Integer_Address (Rendered));
                begin
-                  Llm_Requests.Write_Header (Host_Header, E.Key (1 .. E.Key_Length), Body_Length, Header);
                   Llm_Requests.Write_Body
                     (Model, P.Output_Tokens (Max_Tokens), System_Text, Tools, Conversation, Cache, Body_Text);
                end;
@@ -888,7 +853,7 @@ procedure Main is
                Client_Waker := N.No_Waker;
                E.Started_Ms := Now;
                E.Deadline_Ms := E.Started_Ms + Deadline;
-               E.Request_Length := Header_Length + Body_Length;
+               E.Request_Length := Body_Length;
                E.Model (1 .. Model'Length) := Model;
                E.Model_Length := Model'Length;
                E.Mission (1 .. Mission'Length) := Mission;
@@ -1091,12 +1056,9 @@ begin
    for S in Slot_Index loop
       CuBit.Memory_Loans.Create_Mapped (Net_Buffer_Pages, Net_Loans (S), Net_Lent (S));
    end loop;
-   CuBit.Memory_Loans.Create_Mapped (1, Key_Loan, Key_Page_Lent);
    if not S_P.Valid_Name (Key_Secret) then
       CuBit.Log.Warning ("llm: the api_key_secret parameter is not a secret name; exiting");
       return;
-   elsif not Key_Page_Lent then
-      CuBit.Log.Warning ("llm: secrets.svc unavailable; asks will be refused");
    end if;
    if not (for some L of Net_Lent => L) then
       CuBit.Log.Warning ("llm: tls.svc buffers unavailable; exiting");

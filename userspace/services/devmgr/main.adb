@@ -147,6 +147,7 @@ with XHCI_Bring_Up_Report;
 with XHCI_Controller_Identity;
 with Domain_Identities;
 with USB_CCID_Protocol;
+with CuBit.TPM_Protocol;
 with USB_Music_Protocol;
 with USB_HID_Raw_Protocol;
 with Intel_GPU_Probe;
@@ -12433,6 +12434,43 @@ begin
                end if;
             end if;
          end;
+      elsif msg.tag.label = CuBit.TPM_Protocol.Op_Devmgr_Get_TPM_MMIO then
+         if msg.senderDomain /= Domain_Identities.System_Domain
+           or else from /= procmgrPID or else procmgrPID = No_Process
+         then
+            ret := reply
+                 (from,
+                  (tag => (label => CuBit.Devices.REPLY_ERROR,
+                           length => 1, protocol => 0, ipc => <>, reserved => 0),
+                   authorityTag => 0,
+                   words => [0 => CuBit.TPM_Protocol.Err_Unauthorized, others => 0],
+                   senderDomain => <>));
+         elsif Devmgr_Authority.Covered
+                 (CuBit.TPM_Protocol.TPM_MMIO_Base, CuBit.TPM_Protocol.TPM_MMIO_Bytes)
+         then
+            declare
+               Sent_OK : constant Boolean := Answer_With
+                 (from,
+                  [0 => CuBit.TPM_Protocol.TPM_MMIO_Base,
+                   1 => CuBit.TPM_Protocol.TPM_MMIO_Bytes, others => 0],
+                  2,
+                  Devmgr_Authority.Device_Copy
+                    (CuBit.TPM_Protocol.TPM_MMIO_Base,
+                     CuBit.TPM_Protocol.TPM_MMIO_Bytes,
+                     Read_Write_Grant));
+               pragma Unreferenced (Sent_OK);
+            begin
+               null;
+            end;
+         else
+            ret := reply
+                 (from,
+                  (tag => (label => CuBit.Devices.REPLY_ERROR,
+                           length => 1, protocol => 0, ipc => <>, reserved => 0),
+                   authorityTag => 0,
+                   words => [0 => CuBit.TPM_Protocol.Err_No_TPM, others => 0],
+                   senderDomain => <>));
+         end if;
       elsif msg.tag.label = CuBit.Service_Replacement.Handoff_Swap_NVMe_Operation then
          --  HOTSWAP-001.3: Live stateful NVMe block-driver hot-swap + zero-handle-loss
          --  filesystem.svc endpoint rebind (System-domain procmgr-only).

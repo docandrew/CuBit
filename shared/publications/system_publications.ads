@@ -80,6 +80,7 @@ package System_Publications with Pure, SPARK_Mode is
    Boot_Sec_Anchor_Locked    : constant Unsigned_64 := 16#10#;
    Boot_Sec_PreBoot_DMA_Prot : constant Unsigned_64 := 16#20#;
    Boot_Sec_TPM2_Present     : constant Unsigned_64 := 16#40#;
+   Boot_Sec_IOMMU_Active     : constant Unsigned_64 := 16#80#;
 
    type Kernel_Identity_Facts is record
       Version_Packed      : Unsigned_64 := 0; -- (Major << 32) | (Minor << 16) | Patch

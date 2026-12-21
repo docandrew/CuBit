@@ -4,6 +4,7 @@ with BuddyAllocator;
 with Physical_Range_Map;
 with Physical_Ranges;
 with Process_Identities;
+with Kernel_Crypto;
 with Publication_Pages;
 with Spinlocks;
 with TextIO; use TextIO;
@@ -216,6 +217,9 @@ package body Device_Memory_Diagnostics with SPARK_Mode => Off is
       end if;
       println;
       IOMMU_Word := Word;
+      Kernel_Crypto.Set_IOMMU_Active
+        (Status = Unsigned_64 (Pub.IOMMU_Status'Pos (Pub.Active)));
+      Publication_Pages.Refresh_Boot_Security_Flags;
       if Frame /= 0 then
          declare
             Page : Pub.Diagnostics_Page with

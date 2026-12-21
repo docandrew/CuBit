@@ -9,5 +9,6 @@
   requests => [
     (service "logstore" "logstore")
     (service "desktop" "desktop")
-    (service "installer" "installer")]
-  optional => ["logstore" "installer"])
+    (service "installer" "installer")
+    (service "secrets" "secrets")]
+  optional => ["logstore" "installer" "secrets"])

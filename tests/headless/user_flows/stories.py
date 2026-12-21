@@ -640,6 +640,158 @@ def story_comp001_adversary_torture(sess: FlowSession):
     )
 
 
+def story_secrets_manager(sess: FlowSession):
+    """Story (SEC-029.3 / SEC-029.4): Launch Secrets (secrets.app) on live CuBit
+    desktop and exercise all 3 tabs, first-time Personal Safe creation (passphrase
+    + confirm passphrase -> PBKDF2-HMAC-SHA384 + AES-256-GCM CBVT v2 on disk),
+    saving a secret, locking, re-unlocking the existing Personal Safe, and
+    Technical Details [D].
+    """
+    win = sess.launch_app('Secrets')
+    time.sleep(0.8)
+
+    # 1. Tab 1: Saved Secrets (default view)
+    f_tab1 = sess.capture_screen('secrets-tab1-saved')
+    body_rect = (win.x + 236, win.y + TITLEBAR_H + 40, win.w - 252, win.h - TITLEBAR_H - 72)
+    tab1_colors = sess.assert_region_not_blank(
+        f_tab1, body_rect, 'Secrets Tab 1 (Saved Secrets)', min_colors=10
+    )
+
+    # Tab strip geometry on 944x664 window (win.x=80, win.y=64):
+    tab_y = win.y + 174
+    tab1_x = win.x + 360
+    tab2_x = win.x + 565
+    tab3_x = win.x + 779
+
+    # 2. Tab 2: Sign-In & Hardware (3D machined cards + TPM anti-rollback strip)
+    sess.click(tab2_x, tab_y)
+    time.sleep(0.5)
+    f_tab2 = sess.capture_screen('secrets-tab2-signin-hw')
+    sess.assert_region_changed(f_tab1, f_tab2, body_rect, 'Switch to Sign-In & Hardware tab')
+
+    # 3. Tab 3: Zone Locks & Backup
+    sess.click(tab3_x, tab_y)
+    time.sleep(0.5)
+    f_tab3 = sess.capture_screen('secrets-tab3-zones-backup')
+    sess.assert_region_changed(f_tab2, f_tab3, body_rect, 'Switch to Zone Locks & Backup tab')
+
+    # Switch back to Tab 1 (Saved Secrets) and select Personal Safe in sidebar
+    sess.click(tab1_x, tab_y)
+    time.sleep(0.3)
+    sess.click(win.x + 110, win.y + 135)
+    time.sleep(0.4)
+
+    # 4. Explicit 3-step "Create Vault" wizard:
+    #    Step 1: "How do you want to unlock your vault?" (Passphrase / HW Key / Biometrics)
+    #    Step 2: Set & confirm passphrase -> AES-256-GCM CBVT v2 created on disk
+    #    Step 3: "Recommended: Set Up a Recovery Key" -> Generate -> Save & Finish
+    create_mark = len(sess.serial_text())
+    sess.key('u')
+    time.sleep(0.5)
+    f_wiz1 = sess.capture_screen('secrets-wizard-step1-method')
+    sess.assert_region_changed(f_tab3, f_wiz1, body_rect, 'Open Create Vault wizard Step 1')
+
+    sess.key('ret')
+    time.sleep(0.4)
+    f_wiz2 = sess.capture_screen('secrets-wizard-step2-passphrase')
+    sess.assert_region_changed(f_wiz1, f_wiz2, body_rect, 'Advance to Create Vault wizard Step 2')
+
+    sess.type_text('CuBitTest2026')
+    sess.key('tab')
+    sess.type_text('CuBitTest2026')
+    sess.key('ret')
+    sess.wait_serial(
+        r'secrets: AUDIT created vault domain=',
+        'secrets.svc created Personal Safe vault on disk',
+        create_mark,
+        25,
+    )
+    sess.wait_serial(
+        r'secrets\.app: created Tier_Vault',
+        'secrets.app confirmed Tier_Vault creation',
+        create_mark,
+        10,
+    )
+    time.sleep(0.5)
+    f_wiz3a = sess.capture_screen('secrets-wizard-step3-recovery-offer')
+    sess.assert_region_changed(f_wiz2, f_wiz3a, body_rect, 'Advance to Step 3 (Recommended Recovery Key)')
+
+    # Generate and enroll the 256-bit offline Recovery Key (Slot 2)
+    sess.key('ret')
+    sess.wait_serial(
+        r'secrets\.app: enrolled recovery key for Tier_Vault',
+        'secrets.app enrolled 256-bit recovery key',
+        create_mark,
+        15,
+    )
+    time.sleep(0.5)
+    f_wiz3b = sess.capture_screen('secrets-wizard-step3-recovery-key')
+    sess.assert_region_changed(f_wiz3a, f_wiz3b, body_rect, 'Display generated 256-bit recovery key')
+
+    # Finish wizard -> Personal Safe is unlocked with 2 unlock keys active!
+    sess.key('ret')
+    time.sleep(0.5)
+    f_created = sess.capture_screen('secrets-vault-created')
+    sess.assert_region_changed(f_wiz3b, f_created, body_rect, 'Finish Create Vault wizard')
+
+    # 5. Save a secret into the newly created Personal Safe
+    sess.key('s')
+    time.sleep(0.4)
+    sess.type_text('wifi/home')
+    sess.key('tab')
+    sess.type_text('SecretWiFi2026')
+    sess.key('ret')
+    time.sleep(0.8)
+    f_saved = sess.capture_screen('secrets-secret-saved')
+    sess.assert_region_changed(f_created, f_saved, body_rect, 'Saved wifi/home secret in Personal Safe')
+
+    # 6. Lock Personal Safe -> reopen Unlock modal (now existing-vault Unlock Personal Safe)
+    lock_mark = len(sess.serial_text())
+    sess.key('l')
+    sess.wait_serial(
+        r'secrets: AUDIT locked & zeroized domain ',
+        'secrets.svc locked Personal Safe',
+        lock_mark,
+        10,
+    )
+    time.sleep(0.4)
+
+    unlock_mark = len(sess.serial_text())
+    sess.key('u')
+    time.sleep(0.5)
+    f_unlock = sess.capture_screen('secrets-modal-unlock')
+    sess.assert_region_changed(f_saved, f_unlock, body_rect, 'Open Unlock Personal Safe modal')
+    sess.type_text('CuBitTest2026')
+    sess.key('ret')
+    sess.wait_serial(
+        r'secrets: AUDIT unlocked vault domain=',
+        'secrets.svc re-unlocked Personal Safe from disk',
+        unlock_mark,
+        25,
+    )
+    sess.wait_serial(
+        r'secrets\.app: unlocked Tier_Vault',
+        'secrets.app confirmed Tier_Vault unlock',
+        unlock_mark,
+        10,
+    )
+    time.sleep(0.5)
+    f_reunlocked = sess.capture_screen('secrets-vault-reunlocked')
+    sess.assert_region_changed(f_unlock, f_reunlocked, body_rect, 'Personal Safe re-unlocked')
+
+    # 7. Technical Details modal (key 'd' -> FIPS 140-3 CBVT v2 & service status)
+    sess.key('d')
+    time.sleep(0.5)
+    f_details = sess.capture_screen('secrets-modal-details')
+    sess.assert_region_changed(f_reunlocked, f_details, body_rect, 'Open Technical Details modal')
+    sess.key('esc')
+    time.sleep(0.4)
+
+    sess.close_window(win)
+    sess.verify_desktop_responsive('after secrets_manager')
+    sess.note(f'PASS story secrets_manager (tab1_colors={tab1_colors})')
+
+
 # Default stories exercise apps exposed in system.ccl's Apps menu.
 DEFAULT_STORIES = [
     ('on_demand_weather', story_on_demand_weather),
@@ -656,6 +808,7 @@ OPTIONAL_STORIES = [
     ('comp001_adversary_torture', story_comp001_adversary_torture),
     ('amp_resize', story_amp_resize),
     ('screenshot_capture', story_screenshot_capture),
+    ('secrets_manager', story_secrets_manager),
 ]
 
 ALL_STORIES = DEFAULT_STORIES + OPTIONAL_STORIES

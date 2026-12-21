@@ -262,7 +262,8 @@ package body CCL.Manifests.Encoding with SPARK_Mode => On is
             end;
             Append (Result.Access_Scopes, Unsigned_64 (Item.Path.Length), 1);
             Append (Result.Access_Scopes, Unsigned_64 (Access_Domain'Enum_Rep (Item.Domain)), 1);
-            Append (Result.Access_Scopes, 0, 5);
+            Append (Result.Access_Scopes, Unsigned_64 (Item.Proto_Mask), 1);
+            Append (Result.Access_Scopes, 0, 4);
             Write_Text (Result.Access_Scopes, Item.Path.Data (1 .. Item.Path.Length));
             for I in Item.Path.Length + 1 .. 64 loop Append (Result.Access_Scopes, 0, 1); end loop;
             Append (Result.Access_Scopes, 0, 8);

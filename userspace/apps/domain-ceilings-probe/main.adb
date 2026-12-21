@@ -38,6 +38,7 @@ with CuBit.Launch_Arguments;
 with CuBit.Launch_Envelopes;
 with CuBit.Memory_Loans;
 with CuBit.Messages;
+with Login_Loan_Attestation;
 with CuBit.Monotonic;
 with CuBit.Net_Address;
 with CuBit.Network_Authority;
@@ -45,9 +46,17 @@ with CuBit.Parameter_Sections;
 with CuBit.Parameter_Signatures;
 with CuBit.Process_IDs;
 with CuBit.Secrets_Protocol;
+with CuBit.Login_Helper_Protocol;
+with CuBit.TLS_Protocol;
+with CuBit.TPM_Protocol;
 with CuBit.Startup_Tables;
+with CuBit.System_Facts;
 with CuBit.Waits;
 with HWKey_Protocol;
+with SPARKNaCl;
+with SPARKTLSCrypto.Hashing.SHA256;
+with SPARKTLSCrypto.P256.ECDSA;
+with SPARKTLSCrypto.P256.Point;
 
 procedure Main is
    package DA   renames Domain_ABI;
@@ -66,8 +75,11 @@ procedure Main is
    package NA   renames CuBit.Network_Authority;
    package Addr renames CuBit.Net_Address;
    package PS   renames CuBit.Parameter_Sections;
-   package SP   renames CuBit.Secrets_Protocol;
-   package ST   renames CuBit.Startup_Tables;
+   package SP    renames CuBit.Secrets_Protocol;
+   package LHP   renames CuBit.Login_Helper_Protocol;
+   package TP    renames CuBit.TLS_Protocol;
+   package TPM_P renames CuBit.TPM_Protocol;
+   package ST    renames CuBit.Startup_Tables;
    package HKP  renames HWKey_Protocol;
 
    use type DA.Outcome;
@@ -93,7 +105,11 @@ procedure Main is
    Cmd_Sec_Use        : constant Unsigned_32 := 16#610A#;
    Cmd_Sec_Forget     : constant Unsigned_32 := 16#610B#;
    Cmd_Try_Set_Ceil   : constant Unsigned_32 := 16#610C#;
-   Cmd_Sec_Vault_Op   : constant Unsigned_32 := 16#610D#;
+   Cmd_Sec_Vault_Op    : constant Unsigned_32 := 16#610D#;
+   Cmd_Sec_Set_Targets  : constant Unsigned_32 := 16#610E#;
+   Cmd_Sec_Login_Fetch  : constant Unsigned_32 := 16#610F#;
+   Cmd_TOCTOU_Attack    : constant Unsigned_32 := 16#6111#;
+   Cmd_Try_Debug_Mint  : constant Unsigned_32 := 16#6112#;
 
    OP_CONFIG_SET_ACL  : constant Unsigned_32 := 16#0080#;
    REPLY_OK           : constant Unsigned_32 := 16#F000#;
@@ -457,6 +473,7 @@ procedure Main is
      (Domain          : DI.Domain_Identity;
       Isolated_RW     : Boolean;
       Allow_System_RO : Boolean := False;
+      Allow_System_RW : Boolean := False;
       Parent_Domain   : DI.Domain_Identity := DI.No_Domain) return Boolean
    is
       Msg : M.Message := DCI.To_Message
@@ -464,6 +481,7 @@ procedure Main is
            ((Domain          => Domain,
              Isolated_RW     => Isolated_RW,
              Allow_System_RO => Allow_System_RO,
+             Allow_System_RW => Allow_System_RW,
              Has_Parent      => Parent_Domain /= DI.No_Domain,
              Parent_Domain   => Parent_Domain)));
       Tag : M.MessageTag;
@@ -513,8 +531,188 @@ procedure Main is
    ---------------------------------------------------------------------------
    --  Spawn live secrets.svc in System_Domain with valid Secrets_Parameters
    ---------------------------------------------------------------------------
-   Secrets_Ep : Endpoint := No_Endpoint;
-   HWKey_Ep   : Endpoint := No_Endpoint;
+   Secrets_Ep        : Endpoint := No_Endpoint;
+   Secrets_Policy_Ep : Endpoint := No_Endpoint;
+   Secrets_Admin_Ep  : Endpoint := No_Endpoint;
+   HWKey_Ep          : Endpoint := No_Endpoint;
+   TPM_Ep            : Endpoint := No_Endpoint;
+
+   function Spawn_TPM_Driver return Boolean is
+      Req_Msg   : M.Message := M.NULL_MESSAGE;
+      Req_Tag   : M.MessageTag;
+      Received  : IPC.Carried;
+      Acc_Dev   : IPC.Accepted_Device_Memory;
+      TPM_Mem   : Device_Memory := No_Device_Memory;
+      SR        : HC.Spawn_Result;
+      Child     : HC.Spawned_Child;
+      Mem_Der   : HC.Derive_Result;
+      Reg_Der   : HC.Derive_Result;
+      Words     : HC.Bootstrap_Words (1 .. 2) := [others => Capability_ABI.No_Handle];
+      T         : ST.Table := ST.Empty_Table;
+      Table_Buf : ST.Bytes (1 .. ST.Maximum_Table_Bytes) := [others => 0];
+      Table_Len : ST.Table_Length := 0;
+      Fits      : Boolean := False;
+      Block     : LE.Block (1 .. 4_096) := [others => 0];
+      Block_Len : LE.Block_Length := 0;
+      Env_Mem   : Unsigned_64 := Capability_ABI.No_Handle;
+      Mem_OK    : Boolean := False;
+      Deliv_OK  : Boolean := False;
+   begin
+      Req_Msg.tag := (label => TPM_P.Op_Devmgr_Get_TPM_MMIO, length => 0,
+                      protocol => 0, ipc => <>, reserved => 0);
+      Req_Tag := IPC.Call_Accepting
+        (Target   => Roots.Device_Inspection,
+         Msg      => Req_Msg,
+         Deadline => Deadline_Ms (3_000),
+         Received => Received);
+      if M.Ending_Of (Req_Tag) /= M.Call_Answered or else Req_Tag.label /= REPLY_OK then
+         return False;
+      end if;
+      Acc_Dev := IPC.Accept_Device_Memory (Received);
+      if not Acc_Dev.OK then
+         return False;
+      end if;
+      TPM_Mem := Acc_Dev.Value;
+
+      SR := HC.Spawn (Roots.Process_Root, Secrets_Storage'Address, Secrets_Size, "tpm",
+                      CuBit.Process_IDs.No_Process, (Kind => ST.Standard_Limit));
+      if not SR.Spawned then
+         return False;
+      end if;
+      Child := SR.Value;
+
+      --  Strip Grant right before handing the narrowed 20 KiB TPM MMIO capability to tpm.drv!
+      Mem_Der := HC.Derive_Handle (Copy (TPM_Mem, Read_Write_No_Grant));
+      if not Mem_Der.Derived then
+         return False;
+      end if;
+      Reg_Der := HC.Derive_Handle
+        (Narrowed (Roots.Notifications, Read_Write_No_Grant, TPM_P.Service_Role, 1));
+      if not Reg_Der.Derived then
+         return False;
+      end if;
+      Words (1) := Mem_Der.Word;
+      Words (2) := Reg_Der.Word;
+
+      T.Count := 7;
+      T.Entries (1) :=
+        (Label => ST.To_Name (ST.Self_Text), Kind => ST.Endpoint,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => HC.Table_Word (Child.Child_Self));
+      T.Entries (2) :=
+        (Label => ST.To_Name (ST.Self_Process_Text), Kind => ST.Process,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => HC.Table_Word (Child.Child_Self_Process));
+      T.Entries (3) :=
+        (Label => ST.To_Name (ST.Self_Recv_Text), Kind => ST.Endpoint_Recv,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => HC.Table_Word (Child.Child_Self_Recv));
+      T.Entries (4) :=
+        (Label => ST.To_Name ("logstore"), Kind => ST.Endpoint,
+         Requirement => ST.Optional, State => ST.Absent,
+         Handle => 0);
+      T.Entries (5) :=
+        (Label => ST.To_Name ("registration"), Kind => ST.Notification,
+         Requirement => ST.Required, State => ST.Granted,
+         Handle => Bootstrap_ABI.Pending_Word (2));
+      T.Entries (6) :=
+        (Label => ST.To_Name ("ready"), Kind => ST.Endpoint,
+         Requirement => ST.Optional, State => ST.Absent,
+         Handle => 0);
+      T.Entries (7) :=
+        (Label => ST.To_Name ("tpm-mmio"), Kind => ST.Device_Memory,
+         Requirement => ST.Optional, State => ST.Granted,
+         Handle => Bootstrap_ABI.Pending_Word (1));
+
+      ST.Encode (T, Table_Buf, Table_Len);
+      Block (1) := Unsigned_8 (Unsigned_16 (LA.Format_Version) and 16#FF#);
+      Block (2) := Unsigned_8 (Shift_Right (Unsigned_16 (LA.Format_Version), 8) and 16#FF#);
+      Block_Len := LA.Header_Bytes;
+      LE.Append (Block, Block_Len, Table_Buf (1 .. Table_Len), Fits);
+      if not Fits then
+         HC.Close_Bootstrap (Words, 2);
+         return False;
+      end if;
+      HC.Make_Envelope_Memory (Block'Address, Unsigned_64 (Block_Len), Env_Mem, Mem_OK);
+      if not Mem_OK then
+         HC.Close_Bootstrap (Words, 2);
+         return False;
+      end if;
+      if not HC.Resume (Child.Child, Child.Control, 0, 0, Expect_Envelope => True) then
+         HC.Close_Envelope_Memory (Env_Mem);
+         HC.Close_Bootstrap (Words, 2);
+         return False;
+      end if;
+      Deliv_OK := HC.Deliver_Bootstrap
+        (Target          => Child.Mailbox,
+         Words           => Words,
+         Count           => 2,
+         Deadline_Ms     => Deadline_Ms (5_000),
+         Envelope_Mem    => Env_Mem,
+         Envelope_Bytes  => Unsigned_64 (Block_Len),
+         Expect_Envelope => True);
+      HC.Close_Envelope_Memory (Env_Mem);
+      if not Deliv_OK then
+         return False;
+      end if;
+
+      for Attempt in 1 .. 100 loop
+         if M.Registered_Driver (TPM_P.Service_Role) /= M.No_Process then
+            TPM_Ep := Child.Mailbox;
+            return Valid (TPM_Ep);
+         end if;
+         declare
+            Ignore : constant Unsigned_64 := CuBit.Waits.Sleep_For (20);
+            pragma Unreferenced (Ignore);
+         begin
+            null;
+         end;
+      end loop;
+      return False;
+   end Spawn_TPM_Driver;
+
+   function Sec_Set_Process_Identity
+     (PID               : M.Process_ID;
+      Domain            : DI.Domain_Identity;
+      Pkg_ID            : String;
+      Rights            : Unsigned_8;
+      Pattern           : String;
+      Helper_Proto_Mask : LHP.Protocol_Mask := 0;
+      Scope_Proto_Mask  : LHP.Protocol_Mask := 0) return Boolean
+   is
+      Buf : array (0 .. 4_095) of Unsigned_8 with Import, Address => IO_Buf.Base;
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+      Cnt : constant Unsigned_64 := (if Rights = 0 then 0 else 1);
+   begin
+      if not Valid (Secrets_Policy_Ep) then
+         return False;
+      end if;
+      Buf := [others => 0];
+      for I in 0 .. Pkg_ID'Length - 1 loop
+         Buf (I) := Unsigned_8 (Character'Pos (Pkg_ID (Pkg_ID'First + I)));
+      end loop;
+      if Rights /= 0 then
+         Buf (SP.Policy_Identity_Bytes)     := Rights;
+         Buf (SP.Policy_Identity_Bytes + 1) := Unsigned_8 (Pattern'Length);
+         Buf (SP.Policy_Identity_Bytes + 2) := Unsigned_8 (Scope_Proto_Mask);
+         for I in 0 .. Pattern'Length - 1 loop
+            Buf (SP.Policy_Identity_Bytes + 8 + I) :=
+              Unsigned_8 (Character'Pos (Pattern (Pattern'First + I)));
+         end loop;
+      end if;
+      Msg.tag := (label => SP.Set_Process_Identity_Operation, length => 4,
+                  protocol => 0, ipc => <>, reserved => 0);
+      Msg.words :=
+        [M.To_Word (PID), DI.To_Word (Domain),
+         Unsigned_64 (Pkg_ID'Length)
+           or Shift_Left (Unsigned_64 (Helper_Proto_Mask), 8),
+         Cnt];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Secrets_Policy_Ep, Msg, IO_Buf, Writable => False,
+         Deadline => Deadline_Ms (3_000));
+      return M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_OK;
+   end Sec_Set_Process_Identity;
 
    function Spawn_HWKey_Service return Boolean is
       SR        : HC.Spawn_Result;
@@ -635,12 +833,17 @@ procedure Main is
    function Spawn_Secrets_Service return Boolean is
       --  SHA-256 signature identity matching userspace/services/secrets/manifest.ccl
       Sig_Identity : constant CuBit.Parameter_Signatures.Identity :=
-        [16#3E#, 16#15#, 16#B1#, 16#FF#, 16#57#, 16#A7#, 16#35#, 16#82#,
-         16#97#, 16#1E#, 16#99#, 16#A3#, 16#F3#, 16#A4#, 16#DC#, 16#1E#,
-         16#EA#, 16#07#, 16#EC#, 16#AB#, 16#1C#, 16#1F#, 16#0B#, 16#14#,
-         16#54#, 16#CE#, 16#BF#, 16#47#, 16#53#, 16#61#, 16#0F#, 16#9C#];
+        [16#53#, 16#54#, 16#A1#, 16#68#, 16#4D#, 16#C1#, 16#B7#, 16#22#,
+         16#22#, 16#40#, 16#99#, 16#E7#, 16#72#, 16#48#, 16#75#, 16#0E#,
+         16#7C#, 16#A5#, 16#2F#, 16#10#, 16#AF#, 16#DF#, 16#65#, 16#7C#,
+         16#DD#, 16#7A#, 16#B9#, 16#92#, 16#2D#, 16#53#, 16#DB#, 16#66#];
       Param_Text : constant String :=
-        "(Secrets_Parameters grant => (Secret_Grant secret => ""llm-key"" holder => Secret_Holder.Llm_Service))";
+        "(Secrets_Parameters grant => (Secret_Grant secret => ""llm-key"" holder => Secret_Holder.Llm_Service"
+        & " target => ""api.anthropic.com:443"" protocol => Secret_Protocol.HTTP_API_Key)"
+        & " grant2_secret => """" grant2_holder => Secret_Holder.Login_Check"
+        & " grant2_target => """" grant2_proto => Secret_Protocol.SMTP_Auth_Plain"
+        & " grant3_secret => """" grant3_holder => Secret_Holder.Login_Check"
+        & " grant3_target => """" grant3_proto => Secret_Protocol.HTTP_Bearer)";
       Sec_Bytes  : PS.Bytes (1 .. PS.Maximum_Section_Bytes) := [others => 0];
       Sec_Len    : PS.Section_Length := 0;
       Sec_OK     : Boolean := False;
@@ -649,7 +852,12 @@ procedure Main is
       Log_Der    : HC.Derive_Result;
       Reg_Der    : HC.Derive_Result;
       FS_Der     : HC.Derive_Result;
-      Words      : HC.Bootstrap_Words (1 .. 3) := [others => Capability_ABI.No_Handle];
+      TPM_Der    : HC.Derive_Result;
+      HW_Der     : HC.Derive_Result;
+      Words      : HC.Bootstrap_Words (1 .. 5) := [others => Capability_ABI.No_Handle];
+      Word_Cnt   : Natural := 3;
+      TPM_Slot   : Natural := 0;
+      HW_Slot    : Natural := 0;
       T          : ST.Table := ST.Empty_Table;
       Table_Buf  : ST.Bytes (1 .. ST.Maximum_Table_Bytes) := [others => 0];
       Table_Len  : ST.Table_Length := 0;
@@ -689,6 +897,26 @@ procedure Main is
       Words (1) := Log_Der.Word;
       Words (2) := Reg_Der.Word;
       Words (3) := FS_Der.Word;
+      if Valid (TPM_Ep) then
+         TPM_Der := HC.Derive_Handle
+           (Badged (TPM_Ep, Read_Write_No_Grant, TPM_P.TPM_Vault_Tag));
+         if not TPM_Der.Derived then
+            return False;
+         end if;
+         Word_Cnt := Word_Cnt + 1;
+         Words (Word_Cnt) := TPM_Der.Word;
+         TPM_Slot := Word_Cnt;
+      end if;
+      if Valid (HWKey_Ep) then
+         HW_Der := HC.Derive_Handle
+           (Badged (HWKey_Ep, Read_Write_No_Grant, HKP.HWKey_Vault_Tag));
+         if not HW_Der.Derived then
+            return False;
+         end if;
+         Word_Cnt := Word_Cnt + 1;
+         Words (Word_Cnt) := HW_Der.Word;
+         HW_Slot := Word_Cnt;
+      end if;
 
       --  Grant secrets.svc filesystem ACL so CTX-002.2 CBVT v2 vaults persist
       --  on live NVMe under @system/secrets/!
@@ -696,7 +924,7 @@ procedure Main is
          return False;
       end if;
 
-      T.Count := 6;
+      T.Count := 8;
       T.Entries (1) :=
         (Label => ST.To_Name (ST.Self_Text), Kind => ST.Endpoint,
          Requirement => ST.Required, State => ST.Granted,
@@ -721,6 +949,16 @@ procedure Main is
         (Label => ST.To_Name ("filesystem"), Kind => ST.Endpoint,
          Requirement => ST.Optional, State => ST.Granted,
          Handle => Bootstrap_ABI.Pending_Word (3));
+      T.Entries (7) :=
+        (Label => ST.To_Name ("tpm"), Kind => ST.Endpoint,
+         Requirement => ST.Optional,
+         State => (if TPM_Slot /= 0 then ST.Granted else ST.Absent),
+         Handle => (if TPM_Slot /= 0 then Bootstrap_ABI.Pending_Word (Unsigned_64 (TPM_Slot)) else 0));
+      T.Entries (8) :=
+        (Label => ST.To_Name ("hwkey"), Kind => ST.Endpoint,
+         Requirement => ST.Optional,
+         State => (if HW_Slot /= 0 then ST.Granted else ST.Absent),
+         Handle => (if HW_Slot /= 0 then Bootstrap_ABI.Pending_Word (Unsigned_64 (HW_Slot)) else 0));
 
       ST.Encode (T, Table_Buf, Table_Len);
 
@@ -734,26 +972,26 @@ procedure Main is
 
       LE.Append (Block, Block_Len, Table_Buf (1 .. Table_Len), Fits);
       if not Fits then
-         HC.Close_Bootstrap (Words, 3);
+         HC.Close_Bootstrap (Words, Word_Cnt);
          return False;
       end if;
 
       HC.Make_Envelope_Memory (Block'Address, Unsigned_64 (Block_Len), Env_Mem, Mem_OK);
       if not Mem_OK then
-         HC.Close_Bootstrap (Words, 3);
+         HC.Close_Bootstrap (Words, Word_Cnt);
          return False;
       end if;
 
       if not HC.Resume (Child.Child, Child.Control, 0, 0, Expect_Envelope => True) then
          HC.Close_Envelope_Memory (Env_Mem);
-         HC.Close_Bootstrap (Words, 3);
+         HC.Close_Bootstrap (Words, Word_Cnt);
          return False;
       end if;
 
       Deliv_OK := HC.Deliver_Bootstrap
         (Target          => Child.Mailbox,
          Words           => Words,
-         Count           => 3,
+         Count           => Word_Cnt,
          Deadline_Ms     => Deadline_Ms (5_000),
          Envelope_Mem    => Env_Mem,
          Envelope_Bytes  => Unsigned_64 (Block_Len),
@@ -785,7 +1023,10 @@ procedure Main is
          end;
          if M.Registered_Driver (SP.Service_Role) /= M.No_Process then
             Secrets_Ep := Child.Mailbox;
-            return Dom.Mark_Broker (Roots.Domain_Authority, Secrets_Ep) = DA.Done;
+            Secrets_Policy_Ep := HC.Derive (Badged (Secrets_Ep, Read_Write_No_Grant, SP.Policy_Tag));
+            Secrets_Admin_Ep  := HC.Derive (Badged (Secrets_Ep, Read_Write_No_Grant, SP.Secrets_Admin_Tag));
+            return Valid (Secrets_Policy_Ep) and then Valid (Secrets_Admin_Ep)
+              and then Dom.Mark_Broker (Roots.Domain_Authority, Secrets_Ep) = DA.Done;
          end if;
          declare
             Ignore : constant Unsigned_64 := CuBit.Waits.Sleep_For (25);
@@ -820,7 +1061,15 @@ procedure Main is
       OK := Res.Answered and then M.Ending_Of (Res.Tag) = M.Call_Answered and then Msg.words (0) = 1;
    end Send_Worker_Endpoint;
 
-   function Spawn_Worker (Name : String; Target_Domain : DI.Domain_Identity) return Worker_Info is
+   function Spawn_Worker
+     (Name              : String;
+      Target_Domain     : DI.Domain_Identity;
+      Pkg_ID            : String            := "";
+      Sec_Rights        : Unsigned_8        := SP.Right_Read or SP.Right_Write_Only;
+      Sec_Pattern       : String            := "*";
+      Sec_Tag           : Unsigned_64       := 0;
+      Helper_Proto_Mask : LHP.Protocol_Mask := 0;
+      Scope_Proto_Mask  : LHP.Protocol_Mask := 0) return Worker_Info is
       Result    : Worker_Info;
       SR        : HC.Spawn_Result;
       Child     : HC.Spawned_Child;
@@ -883,6 +1132,18 @@ procedure Main is
       if not Net_Install_Wildcard_Scope (Child.Child, Net_Tag) then
          return Result;
       end if;
+      declare
+         Effective_Pkg : constant String :=
+           (if Pkg_ID'Length > 0 then Pkg_ID else "com.cubit.test." & Name);
+      begin
+         if not Sec_Set_Process_Identity
+                  (Child.Child, Target_Domain, Effective_Pkg, Sec_Rights, Sec_Pattern,
+                   Helper_Proto_Mask => Helper_Proto_Mask,
+                   Scope_Proto_Mask  => Scope_Proto_Mask)
+         then
+            return Result;
+         end if;
+      end;
 
       HC.Make_Envelope_Memory (Block'Address, Unsigned_64 (Block_Len), Env_Mem, Mem_OK);
       if not Mem_OK then
@@ -921,7 +1182,11 @@ procedure Main is
       if not OK_Step then
          return Result;
       end if;
-      Send_Worker_Endpoint (Result, 4, Copy (Secrets_Ep, Read_Write_No_Grant), OK_Step);
+      if Sec_Tag /= 0 then
+         Send_Worker_Endpoint (Result, 4, Badged (Secrets_Ep, Read_Write_No_Grant, Sec_Tag), OK_Step);
+      else
+         Send_Worker_Endpoint (Result, 4, Copy (Secrets_Ep, Read_Write_No_Grant), OK_Step);
+      end if;
       if not OK_Step then
          return Result;
       end if;
@@ -1129,6 +1394,177 @@ procedure Main is
       end if;
    end W_Sec_Vault_Op;
 
+   function W_Sec_Pin_Two_Targets
+     (W     : Worker_Info;
+      Name  : String;
+      Role1 : Unsigned_32; Peer1 : String; Port1 : Unsigned_16; Mask1 : LHP.Protocol_Mask;
+      Role2 : Unsigned_32; Peer2 : String; Port2 : Unsigned_16; Mask2 : LHP.Protocol_Mask;
+      Tier  : Unsigned_64 := SP.Tier_Domain) return Boolean
+   is
+      Buf  : array (0 .. 4_095) of Unsigned_8 with Import, Address => IO_Buf.Base;
+      Need : constant Unsigned_64 :=
+        Unsigned_64 (SP.Target_List_Name_Bytes + 2 * SP.Target_Wire_Entry_Bytes);
+      Msg  : M.Message := M.NULL_MESSAGE;
+      Tag  : M.MessageTag;
+
+      procedure Put_Target
+        (Slot : Natural; R : Unsigned_32; P : String; Prt : Unsigned_16; Mk : LHP.Protocol_Mask)
+      is
+         Base : constant Natural := SP.Target_List_Name_Bytes + Slot * SP.Target_Wire_Entry_Bytes;
+      begin
+         Buf (Base)     := Unsigned_8 (R and 16#FF#);
+         Buf (Base + 1) := Unsigned_8 (Shift_Right (R, 8) and 16#FF#);
+         Buf (Base + 2) := Unsigned_8 (Shift_Right (R, 16) and 16#FF#);
+         Buf (Base + 3) := Unsigned_8 (Shift_Right (R, 24) and 16#FF#);
+         Buf (Base + 4) := Unsigned_8 (Prt and 16#FF#);
+         Buf (Base + 5) := Unsigned_8 (Shift_Right (Prt, 8) and 16#FF#);
+         Buf (Base + 6) := Unsigned_8 (P'Length);
+         Buf (Base + 7) := Unsigned_8 (Mk);
+         for I in 0 .. P'Length - 1 loop
+            Buf (Base + 8 + I) := Unsigned_8 (Character'Pos (P (P'First + I)));
+         end loop;
+      end Put_Target;
+   begin
+      Buf := [others => 0];
+      for I in 0 .. Name'Length - 1 loop
+         Buf (I) := Unsigned_8 (Character'Pos (Name (Name'First + I)));
+      end loop;
+      Put_Target (0, Role1, Peer1, Port1, Mask1);
+      Put_Target (1, Role2, Peer2, Port2, Mask2);
+      Msg.tag := (label => Cmd_Sec_Set_Targets, length => 4, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [Tier, Unsigned_64 (Name'Length), 2, Need];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (W.Mailbox, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (4_000));
+      return M.Ending_Of (Tag) = M.Call_Answered
+        and then Msg.words (0) = Unsigned_64 (SP.Reply_OK);
+   end W_Sec_Pin_Two_Targets;
+
+   function W_Sec_Set_Target
+     (W    : Worker_Info;
+      Name : String;
+      Role : Unsigned_32;
+      Peer : String;
+      Port : Unsigned_16;
+      Mask : LHP.Protocol_Mask := LHP.Proto_Bit_IMAP_Login;
+      Tier : Unsigned_64 := SP.Tier_Domain) return Boolean
+   is
+      Buf  : array (0 .. 4_095) of Unsigned_8 with Import, Address => IO_Buf.Base;
+      Need : constant Unsigned_64 :=
+        Unsigned_64 (SP.Target_List_Name_Bytes + SP.Target_Wire_Entry_Bytes);
+      Base : constant Natural := SP.Target_List_Name_Bytes;
+      Msg  : M.Message := M.NULL_MESSAGE;
+      Tag  : M.MessageTag;
+   begin
+      Buf := [others => 0];
+      for I in 0 .. Name'Length - 1 loop
+         Buf (I) := Unsigned_8 (Character'Pos (Name (Name'First + I)));
+      end loop;
+      Buf (Base)     := Unsigned_8 (Role and 16#FF#);
+      Buf (Base + 1) := Unsigned_8 (Shift_Right (Role, 8) and 16#FF#);
+      Buf (Base + 2) := Unsigned_8 (Shift_Right (Role, 16) and 16#FF#);
+      Buf (Base + 3) := Unsigned_8 (Shift_Right (Role, 24) and 16#FF#);
+      Buf (Base + 4) := Unsigned_8 (Port and 16#FF#);
+      Buf (Base + 5) := Unsigned_8 (Shift_Right (Port, 8) and 16#FF#);
+      Buf (Base + 6) := Unsigned_8 (Peer'Length);
+      Buf (Base + 7) := Unsigned_8 (Mask);
+      for I in 0 .. Peer'Length - 1 loop
+         Buf (Base + 8 + I) := Unsigned_8 (Character'Pos (Peer (Peer'First + I)));
+      end loop;
+      Msg.tag := (label => Cmd_Sec_Set_Targets, length => 4, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [Tier, Unsigned_64 (Name'Length), 1, Need];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (W.Mailbox, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (4_000));
+      return M.Ending_Of (Tag) = M.Call_Answered
+        and then Msg.words (0) = Unsigned_64 (SP.Reply_OK);
+   end W_Sec_Set_Target;
+
+   procedure W_Sec_Login_Fetch
+     (W          : Worker_Info;
+      Owner_PID  : M.Process_ID;
+      Name       : String;
+      Peer       : String;
+      Port       : Unsigned_16;
+      Proto      : LHP.Login_Protocol;
+      Attest_Key : Login_Loan_Attestation.Attest_Key;
+      Nonce_Seq  : Unsigned_64;
+      Reply_Lbl  : out Unsigned_64;
+      Reply_W0   : out Unsigned_64;
+      Secret_Out : out String;
+      Secret_Len : out Natural;
+      Tier       : Unsigned_64 := SP.Tier_Domain;
+      Tamper_MAC : Boolean     := False)
+   is
+      Buf      : array (0 .. 4_095) of Unsigned_8 with Import, Address => IO_Buf.Base;
+      Msg      : M.Message := M.NULL_MESSAGE;
+      Tag      : M.MessageTag;
+      Chan_ID  : constant Unsigned_64 := 16#C000_0000_0000_0000# or Nonce_Seq;
+      DL_Ms    : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + 10_000;
+      Nonce    : Login_Loan_Attestation.Attest_Nonce := [others => 0];
+      MAC      : Login_Loan_Attestation.Attest_MAC   := Login_Loan_Attestation.Zero_MAC;
+   begin
+      Reply_Lbl := 0; Reply_W0 := 0;
+      Secret_Out := [others => ' ']; Secret_Len := 0;
+      for I in 0 .. 7 loop
+         Nonce (SPARKNaCl.N32 (I)) :=
+           SPARKNaCl.Byte (Shift_Right (Nonce_Seq, I * 8) and 16#FF#);
+      end loop;
+      Nonce (15) := 16#A5#;
+      Login_Loan_Attestation.Compute_Ticket_MAC
+        (Key         => Attest_Key,
+         Helper_PID  => M.To_Word (W.PID),
+         Owner_PID   => M.To_Word (Owner_PID),
+         Channel_ID  => Chan_ID,
+         Port        => Port,
+         Deadline_Ms => DL_Ms,
+         Nonce       => Nonce,
+         Peer        => Peer,
+         MAC         => MAC);
+      if Tamper_MAC then
+         MAC (0) := MAC (0) xor 16#FF#;
+      end if;
+
+      Buf := [others => 0];
+      Buf (LHP.Fetch_Off_Name_Len) := Unsigned_8 (Name'Length);
+      Buf (LHP.Fetch_Off_Peer_Len) := Unsigned_8 (Peer'Length);
+      for I in 0 .. Name'Length - 1 loop
+         Buf (LHP.Fetch_Off_Name + I) := Unsigned_8 (Character'Pos (Name (Name'First + I)));
+      end loop;
+      for I in 0 .. Peer'Length - 1 loop
+         Buf (LHP.Fetch_Off_Peer + I) := Unsigned_8 (Character'Pos (Peer (Peer'First + I)));
+      end loop;
+      for I in 0 .. 7 loop
+         Buf (LHP.Fetch_Off_Channel_ID + I) := Unsigned_8 (Shift_Right (Chan_ID, I * 8) and 16#FF#);
+         Buf (LHP.Fetch_Off_Deadline + I)   := Unsigned_8 (Shift_Right (DL_Ms, I * 8) and 16#FF#);
+      end loop;
+      for I in 0 .. LHP.Attest_Nonce_Bytes - 1 loop
+         Buf (LHP.Fetch_Off_Nonce + I) := Unsigned_8 (Nonce (SPARKNaCl.N32 (I)));
+      end loop;
+      for I in 0 .. LHP.Attest_MAC_Bytes - 1 loop
+         Buf (LHP.Fetch_Off_MAC + I) := Unsigned_8 (MAC (SPARKNaCl.N32 (I)));
+      end loop;
+      Msg.tag := (label => Cmd_Sec_Login_Fetch, length => 4, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words :=
+        [Tier, M.To_Word (Owner_PID), Unsigned_64 (Port),
+         Unsigned_64 (LHP.Login_Protocol'Enum_Rep (Proto))];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (W.Mailbox, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (4_000));
+      if M.Ending_Of (Tag) = M.Call_Answered then
+         Reply_Lbl := Msg.words (0);
+         Reply_W0  := Msg.words (1);
+         if Reply_Lbl = Unsigned_64 (SP.Reply_OK) and then Reply_W0 in 1 .. 256 then
+            declare
+               N : constant Natural := Natural'Min (Natural (Reply_W0), Secret_Out'Length);
+            begin
+               Secret_Len := N;
+               for I in 0 .. N - 1 loop
+                  Secret_Out (Secret_Out'First + I) :=
+                    Character'Val (Buf (LHP.Fetch_Reply_Off_Secret + I));
+               end loop;
+            end;
+         end if;
+      end if;
+   end W_Sec_Login_Fetch;
+
    ---------------------------------------------------------------------------
    --  Main test sequence
    ---------------------------------------------------------------------------
@@ -1177,9 +1613,16 @@ begin
           and then Dom.Mark_Broker (Roots.Domain_Authority, Roots.Config) = DA.Done,
           "Mark filesystem, netstack, config as kernel Broker_Endpoints");
 
-   --  Load worker & secrets ELFs from filesystem.
+   --  Load worker, tpm.drv, hwkey.svc, and secrets.svc ELFs from filesystem.
    Check (Load_ELF ("/domain-ceilings-worker.app", Worker_Storage, Worker_Size),
           "Load domain-ceilings-worker.app from filesystem");
+   Check (Load_ELF ("/tpm.drv", Secrets_Storage, Secrets_Size)
+          and then Spawn_TPM_Driver,
+          "SEC-029.4: Ring-3 tpm.drv spawned with narrowed 20 KiB TPM MMIO capability");
+   Check (Load_ELF ("/hwkey.svc", Secrets_Storage, Secrets_Size),
+          "Slice C: Load hwkey.svc from filesystem");
+   Check (Spawn_HWKey_Service,
+          "Slice C: Spawn live hwkey.svc in System_Domain (role 54)");
    Check (Load_ELF ("/secrets.svc", Secrets_Storage, Secrets_Size),
           "Load secrets.svc from filesystem");
    Check (Spawn_Secrets_Service,
@@ -1495,7 +1938,10 @@ begin
                 Local_Present => False),
              "Multi-root: install independent Alice (Hardware_Key) and Agent (Unattended) claims");
 
-      Alice_W := Spawn_Worker ("alice-worker", Alice_Dom.Domain);
+      Alice_W := Spawn_Worker
+        ("alice-worker", Alice_Dom.Domain,
+         Sec_Rights => SP.Right_Read or SP.Right_Write_Only or SP.Right_Admin,
+         Sec_Tag    => SP.Secrets_Admin_Tag);
       Agent_W := Spawn_Worker ("agent-worker", Agent_Dom.Domain);
       Check (Alice_W.OK and then Agent_W.OK,
              "Multi-root: spawn simultaneous Alice and Agent workers");
@@ -1755,9 +2201,535 @@ begin
                Check (RL = Unsigned_64 (SP.Reply_OK),
                       "CTX-002.2: Remaining Recovery Key recovers cleanly after second primary corruption");
             end;
+
+            --  ===============================================================
+            --  SEC-029.1: Live Package-Identity Binding, Sibling Isolation &
+            --  Fail-Closed Boot-Locked Tier_Domain on NVMe
+            --  ===============================================================
+            declare
+               Mail_W1    : Worker_Info;
+               Mail_W2    : Worker_Info;
+               Sibling_W  : Worker_Info;
+               Dom_IKM    : constant String := "domain-tier-persistence-key-0001";
+               D_OK       : Boolean;
+               D_Buf      : String (1 .. 64);
+               D_Len      : Natural;
+            begin
+               Mail_W1 := Spawn_Worker
+                 ("mail-1", Alice_Dom.Domain,
+                  Pkg_ID      => "com.cubit-os.mail",
+                  Sec_Rights  => SP.Right_Write_Only or SP.Right_Read,
+                  Sec_Pattern => "mail/*");
+               Sibling_W := Spawn_Worker
+                 ("feeds-1", Alice_Dom.Domain,
+                  Pkg_ID      => "com.cubit-os.feeds",
+                  Sec_Rights  => SP.Right_Write_Only or SP.Right_Read,
+                  Sec_Pattern => "feeds/*");
+               Check (Mail_W1.OK and then Sibling_W.OK,
+                      "SEC-029.1: Spawn mail-1 and sibling feeds-1 in same Alice Trust Domain");
+
+               if Mail_W1.OK and then Sibling_W.OK then
+                  --  Persist Alice Tier_Domain on NVMe and store mail/acc-1 as com.cubit-os.mail.
+                  W_Sec_Vault_Op
+                    (Mail_W1, SP.Unlock_Vault_Operation, SP.Tier_Domain,
+                     SP.Slot_Kind_Hardware_Key, Dom_IKM, SP.KDF_Mode_HKDF_SHA384, RL, R0, R1, R3);
+                  Check (RL = Unsigned_64 (SP.Reply_OK),
+                         "SEC-029.1: Unlock & persist Alice Tier_Domain CBVT v2 on NVMe");
+                  Check (W_Sec_Store (Mail_W1, "mail/acc-1", "imap-secret-2026", Tier => SP.Tier_Domain),
+                         "SEC-029.1: mail-1 stores mail/acc-1 bound to com.cubit-os.mail");
+
+                  --  Sibling app in SAME Trust Domain gets Not_Granted on Use!
+                  W_Sec_Use (Sibling_W, "mail/acc-1", D_OK, D_Buf, D_Len, Tier => SP.Tier_Domain);
+                  Check (not D_OK,
+                         "SEC-029.1: Sibling com.cubit-os.feeds in same domain refused mail/acc-1");
+
+                  --  Relaunched mail-2 (NEW PID, SAME package identity) accesses mail/acc-1!
+                  Mail_W2 := Spawn_Worker
+                    ("mail-2", Alice_Dom.Domain,
+                     Pkg_ID      => "com.cubit-os.mail",
+                     Sec_Rights  => SP.Right_Write_Only or SP.Right_Read,
+                     Sec_Pattern => "mail/*");
+                  Check (Mail_W2.OK, "SEC-029.1: Spawn relaunched mail-2 with new PID");
+                  if Mail_W2.OK then
+                     W_Sec_Use (Mail_W2, "mail/acc-1", D_OK, D_Buf, D_Len, Tier => SP.Tier_Domain);
+                     Check (D_OK and then D_Len = 16 and then D_Buf (1 .. 16) = "imap-secret-2026",
+                            "SEC-029.1: Relaunched com.cubit-os.mail (new PID) reads own saved secret");
+
+                     --  Simulate reboot/re-attach of Alice_Dom: Tier_Domain MUST boot strictly Locked
+                     --  because tier-dom-*.cbvt exists on NVMe (zero silent RAM-only overwrite)!
+                     Check (Broker_Lifecycle (Secrets_Ep, DCA.Op_Revoke_Domain, Alice_Dom.Domain)
+                            and then Sec_Set_Domain_Ceiling
+                                       (Secrets_Ep, Alice_Dom.Domain,
+                                        Require_Local => True, Min_Auth => DCA.Auth_Hardware_Key,
+                                        Current_Auth => DCA.Auth_Hardware_Key, Local_Present => True,
+                                        Confirmed_Recently => True),
+                            "SEC-029.1: Re-register Alice_Dom on secrets.svc after disk persistence");
+                     W_Sec_Vault_Op (Mail_W2, SP.Vault_Info_Operation, SP.Tier_Domain, 0, "", 0, RL, R0, R1, R3);
+                     Check (RL = Unsigned_64 (SP.Reply_OK) and then (R0 and SP.Info_Flag_Locked) /= 0,
+                            "SEC-029.1: Persisted Tier_Domain boots strictly Locked on re-attach");
+                     Check (not W_Sec_Store (Mail_W2, "mail/acc-2", "blocked-while-locked", Tier => SP.Tier_Domain),
+                            "SEC-029.1: Locked persisted Tier_Domain refuses Store before unlock");
+                     W_Sec_Vault_Op
+                       (Mail_W2, SP.Unlock_Vault_Operation, SP.Tier_Domain,
+                        SP.Slot_Kind_Hardware_Key, Dom_IKM, SP.KDF_Mode_HKDF_SHA384, RL, R0, R1, R3);
+                     Check (RL = Unsigned_64 (SP.Reply_OK),
+                            "SEC-029.1: Unlock re-attached Tier_Domain from NVMe");
+                     W_Sec_Use (Mail_W2, "mail/acc-1", D_OK, D_Buf, D_Len, Tier => SP.Tier_Domain);
+                     Check (D_OK and then D_Len = 16 and then D_Buf (1 .. 16) = "imap-secret-2026",
+                            "SEC-029.1: Persisted package-bound secret survives re-attach + unlock");
+
+                     --  SEC-029.7 live 4-CPU KVM Login Helper + Admin-only target pinning tests!
+                     declare
+                        Alice_Admin : Worker_Info;
+                        Mail_Egr    : Worker_Info;
+                        Login_Hlp   : Worker_Info;
+                        E_Lbl, E_W0 : Unsigned_64;
+                        S_Sec       : String (1 .. 64);
+                        S_SLen      : Natural;
+                     begin
+                        --  Non-admin Write_Only app MUST be REFUSED self-repinning targets!
+                        Check (not W_Sec_Pin_Two_Targets
+                                 (Mail_W2, "mail/acc-1",
+                                  Unsigned_32 (TP.Service_Role), "evil.example.com", 993, LHP.Proto_Bit_IMAP_Login,
+                                  Unsigned_32 (TP.Service_Role), "smtp.fastmail.com", 465, LHP.Proto_Bit_SMTP_Auth_Plain),
+                               "SEC-029.7: Non-admin Write_Only app REFUSED self-repinning egress targets");
+
+                        --  Trusted Secrets Admin (Secrets_Admin_Tag + Right_Admin) pins IMAP & SMTP with protocol masks!
+                        Alice_Admin := Spawn_Worker
+                          ("alice-sec-admin", Alice_Dom.Domain,
+                           Pkg_ID      => "com.cubit.secrets-app",
+                           Sec_Rights  => SP.Right_Admin or SP.Right_Write_Only,
+                           Sec_Pattern => "*",
+                           Sec_Tag     => SP.Secrets_Admin_Tag);
+                        Check (Alice_Admin.OK
+                               and then W_Sec_Pin_Two_Targets
+                                 (Alice_Admin, "mail/acc-1",
+                                  Unsigned_32 (TP.Service_Role), "imap.fastmail.com", 993, LHP.Proto_Bit_IMAP_Login,
+                                  Unsigned_32 (TP.Service_Role), "smtp.fastmail.com", 465, LHP.Proto_Bit_SMTP_Auth_Plain),
+                               "SEC-029.7: Admin pins IMAP (993/IMAP_Login) and SMTP (465/SMTP_Auth_Plain) targets");
+
+                        --  SEC-029.7 C1: Fetch live per-boot FIPS DRBG Login
+                        --  Attestation Key via Policy_Tag (unbadged REFUSED!).
+                        declare
+                           Attest_Key  : Login_Loan_Attestation.Attest_Key :=
+                             Login_Loan_Attestation.Zero_Key;
+                           Exp_Msg     : M.Message := M.NULL_MESSAGE;
+                           Exp_Tag     : M.MessageTag;
+                           Narrow_Hlp  : Worker_Info;
+                           RL_T, R0_T, R1_T, R3_T : Unsigned_64 := 0;
+                           Page_K      : array (0 .. LHP.Attest_Key_Bytes - 1) of Unsigned_8
+                             with Import, Address => IO_Buf.Base;
+                        begin
+                           Exp_Msg.tag :=
+                             (label => SP.Export_Login_Attestation_Key_Operation,
+                              length => 0, protocol => 0, ipc => <>, reserved => 0);
+                           Exp_Tag := CuBit.Memory_Loans.Call_Lending
+                             (Secrets_Ep, Exp_Msg, IO_Buf, Writable => True,
+                              Deadline => Deadline_Ms (3_000));
+                           Check (M.Ending_Of (Exp_Tag) = M.Call_Answered
+                                  and then Exp_Tag.label = SP.Reply_Error,
+                                  "SEC-029.7 C1: Untagged caller REFUSED Export_Login_Attestation_Key");
+
+                           Exp_Msg := M.NULL_MESSAGE;
+                           Exp_Msg.tag :=
+                             (label => SP.Export_Login_Attestation_Key_Operation,
+                              length => 0, protocol => 0, ipc => <>, reserved => 0);
+                           Exp_Tag := CuBit.Memory_Loans.Call_Lending
+                             (Secrets_Policy_Ep, Exp_Msg, IO_Buf, Writable => True,
+                              Deadline => Deadline_Ms (3_000));
+                           Check (M.Ending_Of (Exp_Tag) = M.Call_Answered
+                                  and then Exp_Tag.label = SP.Reply_OK,
+                                  "SEC-029.7 C1: Policy_Tag exports 256-bit FIPS Login Attestation Key");
+                           for I in 0 .. LHP.Attest_Key_Bytes - 1 loop
+                              Attest_Key (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Page_K (I));
+                           end loop;
+
+                           --  Spawn real mail.app-profile worker holding STRICTLY Scope.Login_Helper
+                           --  on mail/acc-* for [IMAP_Login, SMTP_Auth_Plain] (ZERO Read, ZERO Write_Only)
+                           --  and two badged Login Helpers:
+                           --    - Login_Hlp: authorized for IMAP_Login + SMTP_Auth_Plain
+                           --    - Narrow_Hlp: authorized for IMAP_Login ONLY (tests C2!)
+                           Mail_Egr := Spawn_Worker
+                             ("mail-egress", Alice_Dom.Domain,
+                              Pkg_ID           => "com.cubit-os.mail",
+                              Sec_Rights       => SP.Right_Login_Helper,
+                              Sec_Pattern      => "mail/acc-*",
+                              Scope_Proto_Mask => LHP."or" (LHP.Proto_Bit_IMAP_Login, LHP.Proto_Bit_SMTP_Auth_Plain));
+                           Login_Hlp := Spawn_Worker
+                             ("mail-login-hlp", Alice_Dom.Domain,
+                              Pkg_ID            => "com.cubit-os.login-helper.mail",
+                              Sec_Rights        => 0,
+                              Sec_Pattern       => "",
+                              Sec_Tag           => LHP.Secrets_Login_Helper_Tag,
+                              Helper_Proto_Mask => LHP."or" (LHP.Proto_Bit_IMAP_Login, LHP.Proto_Bit_SMTP_Auth_Plain));
+                           Narrow_Hlp := Spawn_Worker
+                             ("imap-only-hlp", Alice_Dom.Domain,
+                              Pkg_ID            => "com.cubit-os.login-helper.imap",
+                              Sec_Rights        => 0,
+                              Sec_Pattern       => "",
+                              Sec_Tag           => LHP.Secrets_Login_Helper_Tag,
+                              Helper_Proto_Mask => LHP.Proto_Bit_IMAP_Login);
+                           Check (Mail_Egr.OK and then Login_Hlp.OK and then Narrow_Hlp.OK,
+                                  "SEC-029.7: Spawn Login_Helper-only mail.app and badged Login Helpers");
+                           if Mail_Egr.OK and then Login_Hlp.OK and then Narrow_Hlp.OK then
+                              W_Sec_Use (Mail_Egr, "mail/acc-1", D_OK, D_Buf, D_Len, Tier => SP.Tier_Domain);
+                              Check (not D_OK,
+                                     "SEC-029.7: Login_Helper-only mail.app REFUSED plaintext Use");
+
+                              --  SEC-029.7 C3: Non-admin app & Login Helper REFUSED Lock_Vault & Enroll_Slot!
+                              W_Sec_Vault_Op (Mail_Egr, SP.Lock_Vault_Operation, SP.Tier_Domain, 0, "", 0, RL_T, R0_T, R1_T, R3_T);
+                              Check (RL_T = Unsigned_64 (SP.Reply_Error)
+                                     and then R0_T = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7 C3: Non-admin app REFUSED Lock_Vault");
+                              W_Sec_Vault_Op (Login_Hlp, SP.Vault_Info_Operation, SP.Tier_Domain, 0, "", 0, RL_T, R0_T, R1_T, R3_T);
+                              Check (RL_T = Unsigned_64 (SP.Reply_Error)
+                                     and then R0_T = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7 C3: Secrets_Login_Helper_Tag REFUSED non-Fetch Vault_Info");
+
+                              --  Untagged mail.app calling Fetch_Secret_For_Login directly MUST be REFUSED!
+                              W_Sec_Login_Fetch
+                                (Mail_Egr, Mail_Egr.PID, "mail/acc-1", "imap.fastmail.com", 993,
+                                 LHP.IMAP_Login, Attest_Key, 1, E_Lbl, E_W0, S_Sec, S_SLen);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
+                                     and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7: Untagged app REFUSED Fetch_Secret_For_Login_Operation");
+
+                              --  SEC-029.7 C1: Forged HMAC-SHA384 attestation ticket MUST be REFUSED!
+                              W_Sec_Login_Fetch
+                                (Login_Hlp, Mail_Egr.PID, "mail/acc-1", "imap.fastmail.com", 993,
+                                 LHP.IMAP_Login, Attest_Key, 2, E_Lbl, E_W0, S_Sec, S_SLen,
+                                 Tamper_MAC => True);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
+                                     and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7 C1: Forged HMAC-SHA384 Loan Attestation Ticket REFUSED");
+
+                              --  SEC-029.7 M4: Fetch targeting Safe Deposit Box Tier_Vault REFUSED!
+                              W_Sec_Login_Fetch
+                                (Login_Hlp, Mail_Egr.PID, "mail/acc-1", "imap.fastmail.com", 993,
+                                 LHP.IMAP_Login, Attest_Key, 3, E_Lbl, E_W0, S_Sec, S_SLen,
+                                 Tier => SP.Tier_Vault);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
+                                     and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Tier_Denied)),
+                                     "SEC-029.7 M4: Login Helper REFUSED Tier_Vault Safe Deposit Box");
+
+                              --  Unpinned peer REFUSED!
+                              W_Sec_Login_Fetch
+                                (Login_Hlp, Mail_Egr.PID, "mail/acc-1", "evil.example.com", 993,
+                                 LHP.IMAP_Login, Attest_Key, 4, E_Lbl, E_W0, S_Sec, S_SLen);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
+                                     and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7: Login Helper REFUSED unpinned evil.example.com");
+
+                              --  Cross-protocol confusion (SMTP_Auth_Plain on IMAP-only 993 target) REFUSED!
+                              W_Sec_Login_Fetch
+                                (Login_Hlp, Mail_Egr.PID, "mail/acc-1", "imap.fastmail.com", 993,
+                                 LHP.SMTP_Auth_Plain, Attest_Key, 5, E_Lbl, E_W0, S_Sec, S_SLen);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
+                                     and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7: Cross-protocol SMTP_Auth_Plain on IMAP-pinned target REFUSED");
+
+                              --  SEC-029.7 C2: Narrow IMAP-only Login Helper REFUSED SMTP_Auth_Plain even with valid ticket!
+                              W_Sec_Login_Fetch
+                                (Narrow_Hlp, Mail_Egr.PID, "mail/acc-1", "smtp.fastmail.com", 465,
+                                 LHP.SMTP_Auth_Plain, Attest_Key, 6, E_Lbl, E_W0, S_Sec, S_SLen);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
+                                     and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7 C2: Narrow IMAP-only Login Helper REFUSED SMTP_Auth_Plain");
+
+                              --  Pinned IMAP Login Helper fetch with valid HMAC-SHA384 ticket SUCCEEDS!
+                              W_Sec_Login_Fetch
+                                (Login_Hlp, Mail_Egr.PID, "mail/acc-1", "imap.fastmail.com", 993,
+                                 LHP.IMAP_Login, Attest_Key, 7, E_Lbl, E_W0, S_Sec, S_SLen);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_OK)
+                                     and then S_SLen = 16
+                                     and then S_Sec (1 .. 16) = "imap-secret-2026",
+                                     "SEC-029.7: Badged Login Helper fetches pinned IMAP secret for mail.app");
+
+                              --  SEC-029.7 C1: Replaying exact same valid ticket (Nonce_Seq = 7) REFUSED!
+                              W_Sec_Login_Fetch
+                                (Login_Hlp, Mail_Egr.PID, "mail/acc-1", "imap.fastmail.com", 993,
+                                 LHP.IMAP_Login, Attest_Key, 7, E_Lbl, E_W0, S_Sec, S_SLen);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_Error)
+                                     and then E_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                                     "SEC-029.7 C1: One-shot Loan Attestation Ticket replay REFUSED");
+
+                              --  Pinned SMTP Login Helper fetch with fresh ticket (Nonce_Seq = 8) SUCCEEDS!
+                              W_Sec_Login_Fetch
+                                (Login_Hlp, Mail_Egr.PID, "mail/acc-1", "smtp.fastmail.com", 465,
+                                 LHP.SMTP_Auth_Plain, Attest_Key, 8, E_Lbl, E_W0, S_Sec, S_SLen);
+                              Check (E_Lbl = Unsigned_64 (SP.Reply_OK)
+                                     and then S_SLen = 16
+                                     and then S_Sec (1 .. 16) = "imap-secret-2026",
+                                     "SEC-029.7: Badged Login Helper fetches pinned SMTP secret for mail.app");
+                           end if;
+                        end;
+                     end;
+                  end if;
+               end if;
+            end;
          end;
       end if;
    end;
+
+   ---------------------------------------------------------------------------
+   --  7b. SEC-029.3: Trusted Admin Escape Hatches, Enrollment Storage,
+   --      Step-Up Reveal, CBVT v2 Backup/Restore, and Live-ISO Vault Seeding
+   ---------------------------------------------------------------------------
+   if Valid (Secrets_Admin_Ep) then
+      declare
+         type Page_U8 is array (0 .. 4_095) of Unsigned_8;
+         type Bkp_U8  is array (0 .. SP.Backup_Loan_Bytes - 1) of Unsigned_8;
+         Bkp_Buf   : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+         Bkp_OK    : Boolean := False;
+         Msg       : M.Message := M.NULL_MESSAGE;
+         Tag       : M.MessageTag;
+         Saved_Len : Natural := 0;
+         Saved_Bkp : array (0 .. 8_191) of Unsigned_8 := [others => 0];
+
+         procedure Clear_IO is
+            P : Page_U8 with Import, Address => IO_Buf.Base;
+         begin
+            P := [others => 0];
+         end Clear_IO;
+      begin
+         Check (Sec_Set_Process_Identity
+                  (M.Own_Process, DI.System_Domain, "com.cubit.secrets-app",
+                   SP.Right_Admin or SP.Right_Read or SP.Right_Write_Only, "*"),
+                "SEC-029.3: Register probe as com.cubit.secrets-app admin in System_Domain");
+
+         --  1. Identify_Process: refused without Secrets_Admin_Tag, allowed with it.
+         Clear_IO;
+         Msg := M.NULL_MESSAGE;
+         Msg.tag := (label => SP.Identify_Process_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
+         Msg.words := [M.To_Word (M.Own_Process), 0, 0, 0];
+         Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+         Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_Error
+                and then Msg.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                "SEC-029.3: Identify_Process REFUSED without Secrets_Admin_Tag");
+
+         Clear_IO;
+         Msg := M.NULL_MESSAGE;
+         Msg.tag := (label => SP.Identify_Process_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
+         Msg.words := [M.To_Word (M.Own_Process), 0, 0, 0];
+         Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+         declare
+            ID_Len : constant Natural := Natural (Unsigned_64'Min (Msg.words (0), 64));
+            Str_P  : constant String (1 .. 64) with Import, Address => IO_Buf.Base;
+         begin
+            Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_OK
+                   and then ID_Len = 21 and then Str_P (1 .. 21) = "com.cubit.secrets-app",
+                   "SEC-029.3: Identify_Process returns procmgr-attested signed package ID");
+         end;
+
+         --  2. Store_For_App: atomically store secret under Holder_ID = com.cubit-os.mail + pinned target.
+         declare
+            H_S   : constant String := "com.cubit-os.mail";
+            N_S   : constant String := "mail/acc-enroll";
+            V_S   : constant String := "enrolled-secret-42";
+            P_S   : constant String := "imap.example.com";
+            P     : Page_U8 with Import, Address => IO_Buf.Base;
+            Base  : constant Natural := SP.Store_App_Off_Targets;
+         begin
+            P := [others => 0];
+            for I in 1 .. H_S'Length loop P (SP.Store_App_Off_Holder + I - 1) := Unsigned_8 (Character'Pos (H_S (I))); end loop;
+            P (SP.Store_App_Off_HLen) := Unsigned_8 (H_S'Length);
+            for I in 1 .. N_S'Length loop P (SP.Store_App_Off_Name + I - 1) := Unsigned_8 (Character'Pos (N_S (I))); end loop;
+            for I in 1 .. V_S'Length loop P (SP.Store_App_Off_Value + I - 1) := Unsigned_8 (Character'Pos (V_S (I))); end loop;
+            P (Base) := 23;  --  tls.svc role
+            P (Base + 4) := Unsigned_8 (Unsigned_16 (993) and 16#FF#);
+            P (Base + 5) := Unsigned_8 (Shift_Right (Unsigned_16 (993), 8));
+            P (Base + 6) := Unsigned_8 (P_S'Length);
+            P (Base + 7) := Unsigned_8 (LHP.Proto_Bit_IMAP_Login);
+            for I in 1 .. P_S'Length loop P (Base + 8 + I - 1) := Unsigned_8 (Character'Pos (P_S (I))); end loop;
+            Msg := M.NULL_MESSAGE;
+            Msg.tag := (label => SP.Store_For_App_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg.words := [SP.Tier_System, Unsigned_64 (N_S'Length), Unsigned_64 (V_S'Length), 1];
+            Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+            Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_OK and then Msg.words (0) = 1,
+                   "SEC-029.3: Store_For_App stores pinned secret for com.cubit-os.mail");
+         end;
+
+         --  3. List_Metadata v2 returns magic 0xCB02 and entry count >= 1.
+         Clear_IO;
+         Msg := M.NULL_MESSAGE;
+         Msg.tag := (label => SP.List_Metadata_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
+         Msg.words := [SP.Tier_System, 0, 0, 0];
+         Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+         declare
+            P : constant Page_U8 with Import, Address => IO_Buf.Base;
+         begin
+            Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_OK
+                   and then Msg.words (0) >= 1
+                   and then P (0) = SP.Metadata_V2_Magic_Lo and then P (1) = SP.Metadata_V2_Magic_Hi,
+                   "SEC-029.3: List_Metadata returns v2 format with full Holder_ID + pinned targets");
+         end;
+
+         --  4. Reveal_Once REFUSED before Step_Up_Authenticate.
+         declare
+            N_S : constant String := "mail/acc-enroll";
+            Str : String (1 .. 64) with Import, Address => IO_Buf.Base;
+         begin
+            Clear_IO;
+            Str (1 .. N_S'Length) := N_S;
+            Msg := M.NULL_MESSAGE;
+            Msg.tag := (label => SP.Reveal_Once_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg.words := [SP.Tier_System, 0, Unsigned_64 (N_S'Length), 0];
+            Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+            Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_Error
+                   and then Msg.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                   "SEC-029.3: Reveal_Once REFUSED before Step_Up_Authenticate");
+         end;
+
+         --  5. Step_Up_Authenticate grants 30 s server-side window, then Reveal_Once succeeds.
+         declare
+            Pass_S : constant String := "StepUpPassphrase2026!";
+            Str    : String (1 .. 64) with Import, Address => IO_Buf.Base;
+         begin
+            Clear_IO;
+            Str (1 .. Pass_S'Length) := Pass_S;
+            Msg := M.NULL_MESSAGE;
+            Msg.tag := (label => SP.Step_Up_Authenticate_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg.words := [SP.Tier_System, SP.Slot_Kind_Auto, Unsigned_64 (Pass_S'Length), SP.KDF_Mode_PBKDF2_SHA384];
+            Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+            Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_OK
+                   and then Msg.words (0) = 30_000,
+                   "SEC-029.3: Step_Up_Authenticate grants 30 s server-side permit");
+         end;
+
+         declare
+            N_S : constant String := "mail/acc-enroll";
+            Str : String (1 .. 64) with Import, Address => IO_Buf.Base;
+         begin
+            Clear_IO;
+            Str (1 .. N_S'Length) := N_S;
+            Msg := M.NULL_MESSAGE;
+            Msg.tag := (label => SP.Reveal_Once_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg.words := [SP.Tier_System, 0, Unsigned_64 (N_S'Length), 0];
+            Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+            Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_OK
+                   and then Msg.words (0) = 18 and then Str (1 .. 18) = "enrolled-secret-42",
+                   "SEC-029.3: Reveal_Once returns exact secret after Step_Up_Authenticate");
+         end;
+
+         --  6. Export_Backup -> Forget -> wrong-passphrase Import REFUSED -> right-passphrase Import restores!
+         CuBit.Memory_Loans.Create_Mapped (SP.Backup_Loan_Pages, Bkp_Buf, Bkp_OK);
+         if Bkp_OK then
+            declare
+               BPass : constant String := "BackupPassphrase2026!";
+               BP    : Bkp_U8 with Import, Address => Bkp_Buf.Base;
+            begin
+               BP := [others => 0];
+               for I in 1 .. BPass'Length loop BP (I - 1) := Unsigned_8 (Character'Pos (BPass (I))); end loop;
+               Msg := M.NULL_MESSAGE;
+               Msg.tag := (label => SP.Export_Backup_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+               Msg.words := [SP.Tier_System, Unsigned_64 (BPass'Length), SP.KDF_Mode_PBKDF2_SHA384, 0];
+               Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg, Bkp_Buf, Writable => True, Deadline => Deadline_Ms (10_000));
+               Saved_Len := Natural (Unsigned_64'Min (Msg.words (0), Saved_Bkp'Length));
+               if Saved_Len > 0 then
+                  for I in 0 .. Saved_Len - 1 loop Saved_Bkp (I) := BP (I); end loop;
+               end if;
+               --  CBVT v2 header: bytes 0..3="CBVT", byte 4=2 (version), byte 5=tier, byte 6=slots, byte 7=4 (Flag_Backup_Payload)
+               Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_OK
+                      and then Saved_Len >= 128
+                      and then Saved_Bkp (0) = Character'Pos ('C') and then Saved_Bkp (1) = Character'Pos ('B')
+                      and then Saved_Bkp (2) = Character'Pos ('V') and then Saved_Bkp (3) = Character'Pos ('T')
+                      and then Saved_Bkp (4) = 2 and then (Saved_Bkp (7) and 4) /= 0,
+                      "SEC-029.3: Export_Backup produces CBVT v2 Payload_Backup_Archive blob");
+
+               --  Forget mail/acc-enroll
+               declare
+                  N_S : constant String := "mail/acc-enroll";
+                  Str : String (1 .. 64) with Import, Address => IO_Buf.Base;
+               begin
+                  Clear_IO;
+                  Str (1 .. N_S'Length) := N_S;
+                  Msg := M.NULL_MESSAGE;
+                  Msg.tag := (label => SP.Forget_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+                  Msg.words := [SP.Tier_System, 0, Unsigned_64 (N_S'Length), 0];
+                  Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+                  Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_OK,
+                         "SEC-029.3: Forget removes mail/acc-enroll before backup restore check");
+               end;
+
+               --  Wrong passphrase Import_Backup REFUSED
+               declare
+                  WPass : constant String := "WrongBackupPass2026!";
+               begin
+                  BP := [others => 0];
+                  for I in 1 .. WPass'Length loop BP (I - 1) := Unsigned_8 (Character'Pos (WPass (I))); end loop;
+                  for I in 0 .. Saved_Len - 1 loop BP (WPass'Length + I) := Saved_Bkp (I); end loop;
+                  Msg := M.NULL_MESSAGE;
+                  Msg.tag := (label => SP.Import_Backup_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+                  Msg.words := [SP.Tier_System, Unsigned_64 (WPass'Length), Unsigned_64 (Saved_Len), 0];
+                  Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg, Bkp_Buf, Writable => True, Deadline => Deadline_Ms (10_000));
+                  Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_Error
+                         and then Msg.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Auth_Failed)),
+                         "SEC-029.3: Import_Backup REFUSES wrong backup passphrase");
+               end;
+
+               --  Right passphrase Import_Backup restores mail/acc-enroll
+               BP := [others => 0];
+               for I in 1 .. BPass'Length loop BP (I - 1) := Unsigned_8 (Character'Pos (BPass (I))); end loop;
+               for I in 0 .. Saved_Len - 1 loop BP (BPass'Length + I) := Saved_Bkp (I); end loop;
+               Msg := M.NULL_MESSAGE;
+               Msg.tag := (label => SP.Import_Backup_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+               Msg.words := [SP.Tier_System, Unsigned_64 (BPass'Length), Unsigned_64 (Saved_Len), 0];
+               Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg, Bkp_Buf, Writable => True, Deadline => Deadline_Ms (10_000));
+               Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_OK and then Msg.words (0) >= 1,
+                      "SEC-029.3: Import_Backup restores Payload_Backup_Archive cleanly");
+
+               --  Verify restored secret reads back identically via Reveal_Once
+               declare
+                  N_S : constant String := "mail/acc-enroll";
+                  Str : String (1 .. 64) with Import, Address => IO_Buf.Base;
+               begin
+                  Clear_IO;
+                  Str (1 .. N_S'Length) := N_S;
+                  Msg := M.NULL_MESSAGE;
+                  Msg.tag := (label => SP.Reveal_Once_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+                  Msg.words := [SP.Tier_System, 0, Unsigned_64 (N_S'Length), 0];
+                  Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+                  Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_OK
+                         and then Msg.words (0) = 18 and then Str (1 .. 18) = "enrolled-secret-42",
+                         "SEC-029.3: Restored secret decrypts identically after Import_Backup");
+               end;
+            end;
+            CuBit.Memory_Loans.Close (Bkp_Buf);
+         end if;
+
+         --  7. Export_Install_Seed: refused without Secrets_Admin_Tag, returns valid Tier_Vault CBVT v2 with 2 slots.
+         declare
+            IPass : constant String := "InstallVaultPass2026!";
+            P     : Page_U8 with Import, Address => IO_Buf.Base;
+         begin
+            P := [others => 0];
+            for I in 1 .. IPass'Length loop P (I - 1) := Unsigned_8 (Character'Pos (IPass (I))); end loop;
+            for I in 0 .. 31 loop P (IPass'Length + I) := Unsigned_8 (16#A0# + I); end loop;
+            Msg := M.NULL_MESSAGE;
+            Msg.tag := (label => SP.Export_Install_Seed_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg.words := [Unsigned_64 (IPass'Length), 32, 0, 0];
+            Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+            Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_Error
+                   and then Msg.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted)),
+                   "SEC-029.3: Export_Install_Seed REFUSED without Secrets_Admin_Tag");
+
+            P := [others => 0];
+            for I in 1 .. IPass'Length loop P (I - 1) := Unsigned_8 (Character'Pos (IPass (I))); end loop;
+            for I in 0 .. 31 loop P (IPass'Length + I) := Unsigned_8 (16#A0# + I); end loop;
+            Msg := M.NULL_MESSAGE;
+            Msg.tag := (label => SP.Export_Install_Seed_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg.words := [Unsigned_64 (IPass'Length), 32, 0, 0];
+            Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (10_000));
+            --  CBVT v2 header: bytes 0..3="CBVT", byte 4=2 (ver), byte 5=2 (Tier_Vault), byte 6=2 (slots), byte 7=0 (vault table)
+            Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_OK
+                   and then Msg.words (0) >= 128 and then Msg.words (0) <= 1_024
+                   and then P (0) = Character'Pos ('C') and then P (1) = Character'Pos ('B')
+                   and then P (2) = Character'Pos ('V') and then P (3) = Character'Pos ('T')
+                   and then P (4) = 2 and then P (5) = 2 and then P (6) = 2 and then P (7) = 0,
+                   "SEC-029.3: Export_Install_Seed produces opaque Tier_Vault CBVT v2 blob (Passphrase + Recovery slots)");
+         end;
+      end;
+   end if;
 
    ---------------------------------------------------------------------------
    --  8. Slice C: Live USB CCID (QEMU usb-ccid -> xhci.drv -> devmgr ->
@@ -1777,11 +2749,6 @@ begin
       H_Tag : M.MessageTag;
       Found_USB_CCID : Boolean := False;
    begin
-      Check (Load_ELF ("/hwkey.svc", Secrets_Storage, Secrets_Size),
-             "Slice C: Load hwkey.svc from filesystem");
-      Check (Spawn_HWKey_Service,
-             "Slice C: Spawn live hwkey.svc in System_Domain (role 54)");
-
       if Valid (HWKey_Ep) then
          for Try in 1 .. 30 loop
             H_Msg := M.NULL_MESSAGE;
@@ -1915,6 +2882,993 @@ begin
                 "Slice C: PIV unplug fires Evaluate_Key_Removal (BYOD lock/freeze)");
       end if;
    end;
+
+   ---------------------------------------------------------------------------
+   --  9. SEC-029.4: Live Ring-3 tpm.drv CRB MMIO, TPM2 Seal/Unseal, TPM NV
+   --     Anti-Rollback Rejection on NVMe, and Direct PIV Slot 9D P-256 ECDH
+   ---------------------------------------------------------------------------
+   if Valid (TPM_Ep) and then Valid (Secrets_Admin_Ep) and then Valid (HWKey_Ep) then
+      declare
+         type Raw_Page is array (0 .. 8_191) of Unsigned_8;
+         T_Msg, T_Msg2 : M.Message;
+         T_Tag, T_Tag2 : M.MessageTag;
+         Snap_Old      : array (0 .. 8_191) of Unsigned_8 := [others => 0];
+         Snap_Old_Len  : Natural := 0;
+         Snap_New      : array (0 .. 8_191) of Unsigned_8 := [others => 0];
+         Snap_New_Len  : Natural := 0;
+
+         function Read_CBVT_File
+           (Path : String; Out_Buf : out Raw_Page; Out_Len : out Natural) return Boolean
+         is
+            Msg : M.Message := FS.Open_Request
+              (FS.Nonempty_Path_Byte_Count (Path'Length), options => FS.OPEN_READ_ONLY);
+            Tag : M.MessageTag;
+            FD  : FS.File_Handle;
+            Got : Natural := 0;
+            P   : Raw_Page with Import, Address => IO_Buf.Base;
+         begin
+            Out_Buf := [others => 0]; Out_Len := 0;
+            Write_Buf_String (Path);
+            Tag := CuBit.Memory_Loans.Call_Lending
+              (Roots.Filesystem, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (3_000));
+            if M.Ending_Of (Tag) /= M.Call_Answered or else Tag.label /= FS.REPLY_OK then
+               return False;
+            end if;
+            FD := FS.File_Handle (Msg.words (0));
+            Msg := FS.Read_Request (FD, 8_192);
+            Tag := CuBit.Memory_Loans.Call_Lending
+              (Roots.Filesystem, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+            if M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = FS.REPLY_OK then
+               Got := Natural (Unsigned_64'Min (Msg.words (0), 8_192));
+               Out_Buf (0 .. Got - 1) := P (0 .. Got - 1);
+               Out_Len := Got;
+            end if;
+            declare
+               Cl : M.Message := FS.Close_Request (FD);
+               Ig : M.MessageTag;
+               pragma Unreferenced (Ig);
+            begin
+               Ig := IPC.Call (Roots.Filesystem, Cl, Deadline_Ms (2_000));
+            end;
+            return Out_Len >= 128;
+         end Read_CBVT_File;
+
+         function Write_CBVT_File (Path : String; Data : Raw_Page; Len : Natural) return Boolean is
+            Msg : M.Message := FS.Open_Request
+              (FS.Nonempty_Path_Byte_Count (Path'Length),
+               options => FS.OPEN_WRITE_ONLY or FS.OPEN_CREATE or FS.OPEN_TRUNCATE);
+            Tag : M.MessageTag;
+            FD  : FS.File_Handle;
+            OK  : Boolean;
+            P   : Raw_Page with Import, Address => IO_Buf.Base;
+         begin
+            Write_Buf_String (Path);
+            Tag := CuBit.Memory_Loans.Call_Lending
+              (Roots.Filesystem, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (3_000));
+            if M.Ending_Of (Tag) /= M.Call_Answered or else Tag.label /= FS.REPLY_OK then
+               return False;
+            end if;
+            FD := FS.File_Handle (Msg.words (0));
+            P (0 .. Len - 1) := Data (0 .. Len - 1);
+            Msg := FS.Write_Request (FD, Unsigned_64 (Len));
+            Tag := CuBit.Memory_Loans.Call_Lending
+              (Roots.Filesystem, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (3_000));
+            OK := M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = FS.REPLY_OK
+                  and then Msg.words (0) = Unsigned_64 (Len);
+            declare
+               Fl : M.Message := FS.Flush_Request (FD);
+               Cl : M.Message := FS.Close_Request (FD);
+               Ig : M.MessageTag;
+               pragma Unreferenced (Ig);
+            begin
+               Ig := IPC.Call (Roots.Filesystem, Fl, Deadline_Ms (2_000));
+               Ig := IPC.Call (Roots.Filesystem, Cl, Deadline_Ms (2_000));
+            end;
+            return OK;
+         end Write_CBVT_File;
+
+         Snap_Old_RP : Raw_Page := [others => 0];
+         Snap_New_RP : Raw_Page := [others => 0];
+         pragma Unreferenced (Snap_Old, Snap_New);
+      begin
+         --  9a. Direct Ring-3 tpm.drv CRB MMIO status + untagged refusal
+         T_Msg := M.NULL_MESSAGE;
+         T_Msg.tag := (label => TPM_P.Op_Status, length => 0, protocol => 0, ipc => <>, reserved => 0);
+         T_Tag := IPC.Call (TPM_Ep, T_Msg, Deadline_Ms (3_000));
+         Check (M.Ending_Of (T_Tag) = M.Call_Answered and then T_Tag.label = TPM_P.Reply_OK
+                and then (T_Msg.words (0) and (TPM_P.Flag_Present or TPM_P.Flag_CRB or TPM_P.Flag_NV_Ready))
+                         = (TPM_P.Flag_Present or TPM_P.Flag_CRB or TPM_P.Flag_NV_Ready),
+                "SEC-029.4: tpm.drv live CRB MMIO Op_Status reports Present + CRB + NV_Ready");
+
+         T_Msg := M.NULL_MESSAGE;
+         T_Msg.tag := (label => TPM_P.Op_Seal_Secret, length => 1, protocol => 0, ipc => <>, reserved => 0);
+         T_Tag := CuBit.Memory_Loans.Call_Lending (TPM_Ep, T_Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+         T_Msg2 := M.NULL_MESSAGE;
+         T_Msg2.tag := (label => TPM_P.Op_NV_Increment_Counter, length => 1, protocol => 0, ipc => <>, reserved => 0);
+         T_Tag2 := IPC.Call (TPM_Ep, T_Msg2, Deadline_Ms (3_000));
+         Check (M.Ending_Of (T_Tag) = M.Call_Answered and then T_Tag.label = TPM_P.Reply_Error
+                and then T_Msg.words (0) = TPM_P.Err_Unauthorized
+                and then M.Ending_Of (T_Tag2) = M.Call_Answered and then T_Tag2.label = TPM_P.Reply_Error
+                and then T_Msg2.words (0) = TPM_P.Err_Unauthorized,
+                "SEC-029.4: tpm.drv REFUSES untagged Op_Seal_Secret and Op_NV_Increment_Counter");
+
+         --  9b. secrets.svc Vault_Info reports TPM Anti-Rollback Active
+         T_Msg := M.NULL_MESSAGE;
+         T_Msg.tag := (label => SP.Vault_Info_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
+         T_Msg.words (0) := SP.Tier_Vault;
+         T_Tag := IPC.Call (Secrets_Admin_Ep, T_Msg, Deadline_Ms (3_000));
+         Check (M.Ending_Of (T_Tag) = M.Call_Answered and then T_Tag.label = SP.Reply_OK
+                and then (T_Msg.words (0) and SP.Info_Flag_TPM_Anti_Rollback) /= 0,
+                "SEC-029.4: secrets.svc Vault_Info reports TPM Anti-Rollback Active");
+
+         --  9c. Initialize System Tier_Vault, store a secret, enroll TPM2_Seal, lock, and unlock via TPM2_Seal!
+         declare
+            Pass : constant String := "TPMVaultPass2026!";
+         begin
+            Write_Buf_String (Pass);
+            T_Msg := M.NULL_MESSAGE;
+            T_Msg.tag := (label => SP.Unlock_Vault_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            T_Msg.words := [SP.Tier_Vault, SP.Slot_Kind_Passphrase, Unsigned_64 (Pass'Length), SP.KDF_Mode_PBKDF2_SHA384];
+            T_Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, T_Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (15_000));
+         end;
+
+         Write_Buf_String ("tpm-secret", 0);
+         Write_Buf_String ("hw-sealed-value-77", 10);
+         T_Msg := M.NULL_MESSAGE;
+         T_Msg.tag := (label => SP.Store_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         T_Msg.words := [SP.Tier_Vault, 0, 10, 18];
+         T_Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, T_Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+
+         T_Msg := M.NULL_MESSAGE;
+         T_Msg.tag := (label => SP.Enroll_HW_Factor_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         T_Msg.words := [SP.Tier_Vault, SP.HW_Factor_TPM2_Seal, 0, 0];
+         T_Tag := IPC.Call (Secrets_Admin_Ep, T_Msg, Deadline_Ms (10_000));
+         Check (M.Ending_Of (T_Tag) = M.Call_Answered and then T_Tag.label = SP.Reply_OK,
+                "SEC-029.4: Enroll_HW_Factor (TPM2_Seal) seals vault KEK via Ring-3 tpm.drv CRB MMIO");
+
+         --  Lock Tier_Vault and unlock directly via TPM2_Seal (zero passphrase!)
+         T_Msg := M.NULL_MESSAGE;
+         T_Msg.tag := (label => SP.Lock_Vault_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
+         T_Msg.words (0) := SP.Tier_Vault;
+         T_Tag := IPC.Call (Secrets_Admin_Ep, T_Msg, Deadline_Ms (3_000));
+
+         T_Msg := M.NULL_MESSAGE;
+         T_Msg.tag := (label => SP.Unlock_HW_Factor_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         T_Msg.words := [SP.Tier_Vault, SP.HW_Factor_TPM2_Seal, 0, 0];
+         T_Tag := IPC.Call (Secrets_Admin_Ep, T_Msg, Deadline_Ms (10_000));
+         declare
+            Unsealed_OK : constant Boolean :=
+              M.Ending_Of (T_Tag) = M.Call_Answered and then T_Tag.label = SP.Reply_OK;
+         begin
+            Write_Buf_String ("tpm-secret", 0);
+            T_Msg2 := M.NULL_MESSAGE;
+            T_Msg2.tag := (label => SP.Use_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            T_Msg2.words := [SP.Tier_Vault, 0, 10, 0];
+            T_Tag2 := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, T_Msg2, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+            Check (Unsealed_OK and then M.Ending_Of (T_Tag2) = M.Call_Answered
+                   and then T_Tag2.label = SP.Reply_OK and then T_Msg2.words (0) = 18
+                   and then Read_Buf_String (18) = "hw-sealed-value-77",
+                   "SEC-029.4: Unlock_HW_Factor (TPM2_Seal) unseals via tpm.drv & restores secret");
+         end;
+
+         --  9d. Live NVMe Rollback Attack: snapshot gen G1, advance vault + TPM NV to G2,
+         --      overwrite BOTH .cbvt and .cbvt.bak with G1, verify TPM NV floor refuses rollback!
+         declare
+            P_Main : constant String := "@system/secrets/tier-vlt-0000000000000000.cbvt";
+            P_Bak  : constant String := "@system/secrets/tier-vlt-0000000000000000.cbvt.bak";
+            R1_OK, R2_OK, W1_OK, W2_OK : Boolean := False;
+         begin
+            R1_OK := Read_CBVT_File (P_Main, Snap_Old_RP, Snap_Old_Len);
+            --  Advance generation + TPM NV counter by storing a second secret
+            Write_Buf_String ("tpm-gen2", 0);
+            Write_Buf_String ("newer-generation-val", 8);
+            T_Msg := M.NULL_MESSAGE;
+            T_Msg.tag := (label => SP.Store_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            T_Msg.words := [SP.Tier_Vault, 0, 8, 20];
+            T_Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, T_Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+            R2_OK := Read_CBVT_File (P_Main, Snap_New_RP, Snap_New_Len);
+
+            --  Lock Tier_Vault, replace both .cbvt and .cbvt.bak with the older G1 blob!
+            T_Msg := M.NULL_MESSAGE;
+            T_Msg.tag := (label => SP.Lock_Vault_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
+            T_Msg.words (0) := SP.Tier_Vault;
+            T_Tag := IPC.Call (Secrets_Admin_Ep, T_Msg, Deadline_Ms (3_000));
+
+            W1_OK := R1_OK and then Write_CBVT_File (P_Main, Snap_Old_RP, Snap_Old_Len)
+                     and then Write_CBVT_File (P_Bak, Snap_Old_RP, Snap_Old_Len);
+            T_Msg := M.NULL_MESSAGE;
+            T_Msg.tag := (label => SP.Unlock_HW_Factor_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            T_Msg.words := [SP.Tier_Vault, SP.HW_Factor_TPM2_Seal, 0, 0];
+            T_Tag := IPC.Call (Secrets_Admin_Ep, T_Msg, Deadline_Ms (10_000));
+            Check (W1_OK and then M.Ending_Of (T_Tag) = M.Call_Answered
+                   and then T_Tag.label = SP.Reply_Error
+                   and then T_Msg.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Auth_Failed)),
+                   "SEC-029.4: TPM NV anti-rollback REFUSES rolled-back .cbvt + .cbvt.bak on NVMe");
+
+            --  Restore G2 blob and confirm unlock succeeds cleanly again
+            W2_OK := R2_OK and then Write_CBVT_File (P_Main, Snap_New_RP, Snap_New_Len)
+                     and then Write_CBVT_File (P_Bak, Snap_New_RP, Snap_New_Len);
+            T_Msg := M.NULL_MESSAGE;
+            T_Msg.tag := (label => SP.Unlock_HW_Factor_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            T_Msg.words := [SP.Tier_Vault, SP.HW_Factor_TPM2_Seal, 0, 0];
+            T_Tag := IPC.Call (Secrets_Admin_Ep, T_Msg, Deadline_Ms (10_000));
+            Check (W2_OK and then M.Ending_Of (T_Tag) = M.Call_Answered and then T_Tag.label = SP.Reply_OK,
+                   "SEC-029.4: Restoring current-generation .cbvt unlocks cleanly again");
+         end;
+
+         --  9e. Direct secrets.svc -> hwkey.svc PIV Slot 9D P-256 ECDH KEK wrap & unlock!
+         --      First verify untagged caller is refused Err_Unauthorized on Op_PIV_ECDH_Derive.
+         T_Msg := M.NULL_MESSAGE;
+         T_Msg.tag := (label => HKP.Op_Test_Control, length => 1, protocol => 0, ipc => <>, reserved => 0);
+         T_Msg.words (0) := HKP.Test_Attach_Mock_PIV;
+         T_Tag := IPC.Call (HWKey_Ep, T_Msg, Deadline_Ms (2_000));
+
+         T_Msg := M.NULL_MESSAGE;
+         T_Msg.tag := (label => HKP.Op_PIV_ECDH_Derive, length => 0, protocol => 0, ipc => <>, reserved => 0);
+         T_Tag := CuBit.Memory_Loans.Call_Lending (HWKey_Ep, T_Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+         Check (M.Ending_Of (T_Tag) = M.Call_Answered and then T_Tag.label = HKP.Reply_Error
+                and then T_Msg.words (0) = HKP.Err_Unauthorized,
+                "SEC-029.4: hwkey.svc REFUSES untagged Op_PIV_ECDH_Derive (HWKey_Vault_Tag required)");
+
+         Write_Buf_String ("123456");
+         T_Msg := M.NULL_MESSAGE;
+         T_Msg.tag := (label => SP.Enroll_HW_Factor_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         T_Msg.words := [SP.Tier_Vault, SP.HW_Factor_PIV_ECDH, 6, 0];
+         T_Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, T_Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (10_000));
+         Check (M.Ending_Of (T_Tag) = M.Call_Answered and then T_Tag.label = SP.Reply_OK,
+                "SEC-029.4: Enroll_HW_Factor (PIV_ECDH) wraps KEK via Slot 9D P-256 ECDH");
+
+         --  Lock Tier_Vault, verify wrong PIN refused, then unlock with real PIV Slot 9D ECDH!
+         T_Msg := M.NULL_MESSAGE;
+         T_Msg.tag := (label => SP.Lock_Vault_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
+         T_Msg.words (0) := SP.Tier_Vault;
+         T_Tag := IPC.Call (Secrets_Admin_Ep, T_Msg, Deadline_Ms (3_000));
+
+         Write_Buf_String ("000000");
+         T_Msg := M.NULL_MESSAGE;
+         T_Msg.tag := (label => SP.Unlock_HW_Factor_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         T_Msg.words := [SP.Tier_Vault, SP.HW_Factor_PIV_ECDH, 6, 0];
+         T_Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, T_Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (10_000));
+         Check (M.Ending_Of (T_Tag) = M.Call_Answered and then T_Tag.label = SP.Reply_Error
+                and then T_Msg.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Auth_Failed)),
+                "SEC-029.4: Unlock_HW_Factor (PIV_ECDH) REFUSES wrong PIV PIN");
+
+         Write_Buf_String ("123456");
+         T_Msg := M.NULL_MESSAGE;
+         T_Msg.tag := (label => SP.Unlock_HW_Factor_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         T_Msg.words := [SP.Tier_Vault, SP.HW_Factor_PIV_ECDH, 6, 0];
+         T_Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, T_Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (10_000));
+         Check (M.Ending_Of (T_Tag) = M.Call_Answered and then T_Tag.label = SP.Reply_OK,
+                "SEC-029.4: Unlock_HW_Factor (PIV_ECDH) unlocks vault deterministically via Slot 9D ECDH");
+
+         ----------------------------------------------------------------------
+         --  10. SEC-029.6: Live 4-CPU KVM Adversarial Attack Suite
+         ----------------------------------------------------------------------
+         --  10a. Multi-CPU Concurrent TOCTOU Shared-Loan Mutation Attack against Login Fetch!
+         declare
+            Work_Admin : Worker_Info;
+            Work_Hlp   : Worker_Info;
+            TOCTOU_OK  : Boolean := False;
+            Acc_N, Bad_N, Flips_N, Tot_N : Unsigned_64 := 0;
+            Msg_T      : M.Message := M.NULL_MESSAGE;
+            Tag_T      : M.MessageTag;
+         begin
+            Work_Admin := Spawn_Worker
+              ("work-sec-admin", Work_Dom.Domain,
+               Pkg_ID      => "com.cubit.secrets-app",
+               Sec_Rights  => SP.Right_Admin or SP.Right_Write_Only,
+               Sec_Pattern => "*",
+               Sec_Tag     => SP.Secrets_Admin_Tag);
+            Work_Hlp := Spawn_Worker
+              ("work-login-hlp", Work_Dom.Domain,
+               Pkg_ID            => "com.cubit-os.login-helper.mail",
+               Sec_Rights        => 0,
+               Sec_Pattern       => "",
+               Sec_Tag           => LHP.Secrets_Login_Helper_Tag,
+               Helper_Proto_Mask => LHP.Proto_Bit_IMAP_Login);
+
+            TOCTOU_OK :=
+              Work_Admin.OK and then Work_Hlp.OK
+              and then Sec_Set_Process_Identity
+                (Work_W.PID, Work_Dom.Domain, "com.cubit.test.work-worker",
+                 SP.Right_Read or SP.Right_Write_Only or SP.Right_Login_Helper, "mail/*",
+                 Scope_Proto_Mask => LHP.Proto_Bit_IMAP_Login)
+              and then W_Sec_Store (Work_W, "mail/imap", "toctou-secret-val")
+              and then W_Sec_Set_Target
+                (Work_Admin, "mail/imap", Unsigned_32 (TP.Service_Role),
+                 "mail.example.com", 993, LHP.Proto_Bit_IMAP_Login);
+
+            if TOCTOU_OK then
+               Msg_T.tag := (label => Cmd_TOCTOU_Attack, length => 3, protocol => 0, ipc => <>, reserved => 0);
+               Msg_T.words := [SP.Tier_Domain, M.To_Word (Work_W.PID), 30, 0];
+               Tag_T := IPC.Call (Work_Hlp.Mailbox, Msg_T, Deadline_Ms (15_000));
+               if M.Ending_Of (Tag_T) = M.Call_Answered then
+                  Tot_N   := Msg_T.words (0);
+                  Acc_N   := Msg_T.words (1);
+                  Bad_N   := Msg_T.words (2);
+                  Flips_N := Msg_T.words (3);
+               end if;
+            end if;
+            pragma Unreferenced (Acc_N);
+
+            Check (TOCTOU_OK and then Tot_N = 30 and then Flips_N > 0 and then Bad_N = 0,
+                   "SEC-029.6: Multi-CPU TOCTOU Login_Fetch loan-mutation race (30 calls) leaks 0 unpinned/malformed fetches");
+         end;
+
+         --  10b. Malformed Fetch_Secret_For_Login (reserved byte, uppercase peer, invalid protocol, untagged caller)
+         declare
+            type Page_U8 is array (0 .. 4_095) of Unsigned_8;
+            Buf       : Page_U8 with Import, Address => IO_Buf.Base;
+            Sys_Hlp   : constant Endpoint :=
+              HC.Derive (Badged (Secrets_Ep, Read_Write_No_Grant, LHP.Secrets_Login_Helper_Tag));
+            Nm        : constant String := "mail/imap";
+            Pr        : constant String := "mail.example.com";
+            Own_PID   : constant M.Process_ID := M.Registered_Driver (M.DRIVER_PROCMGR);
+            Msg_E     : M.Message;
+            Tag_E     : M.MessageTag;
+            Res_Refused, Upper_Refused, Proto_Refused, Untagged_Refused : Boolean := False;
+
+            procedure Fill_Base_Fetch is
+            begin
+               Buf := [others => 0];
+               Buf (LHP.Fetch_Off_Name_Len) := Unsigned_8 (Nm'Length);
+               Buf (LHP.Fetch_Off_Peer_Len) := Unsigned_8 (Pr'Length);
+               for I in 1 .. Nm'Length loop Buf (LHP.Fetch_Off_Name + I - 1) := Unsigned_8 (Character'Pos (Nm (I))); end loop;
+               for I in 1 .. Pr'Length loop Buf (LHP.Fetch_Off_Peer + I - 1) := Unsigned_8 (Character'Pos (Pr (I))); end loop;
+            end Fill_Base_Fetch;
+         begin
+            --  Non-zero reserved byte
+            Fill_Base_Fetch;
+            Buf (LHP.Fetch_Off_Reserved + 2) := 1;
+            Msg_E := M.NULL_MESSAGE;
+            Msg_E.tag := (label => LHP.Fetch_Secret_For_Login_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg_E.words := [SP.Tier_System, M.To_Word (Own_PID) + 999, 993, 0];
+            Tag_E := CuBit.Memory_Loans.Call_Lending (Sys_Hlp, Msg_E, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+            Res_Refused := M.Ending_Of (Tag_E) = M.Call_Answered and then Tag_E.label = SP.Reply_Error
+              and then Msg_E.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Malformed_Request));
+
+            --  Uppercase peer rejected by Valid_Peer
+            Fill_Base_Fetch;
+            Buf (LHP.Fetch_Off_Peer) := Unsigned_8 (Character'Pos ('M'));
+            Msg_E := M.NULL_MESSAGE;
+            Msg_E.tag := (label => LHP.Fetch_Secret_For_Login_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg_E.words := [SP.Tier_System, M.To_Word (Own_PID) + 999, 993, 0];
+            Tag_E := CuBit.Memory_Loans.Call_Lending (Sys_Hlp, Msg_E, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+            Upper_Refused := M.Ending_Of (Tag_E) = M.Call_Answered and then Tag_E.label = SP.Reply_Error
+              and then Msg_E.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Malformed_Request));
+
+            --  Invalid Login_Protocol byte (99) rejected
+            Fill_Base_Fetch;
+            Msg_E := M.NULL_MESSAGE;
+            Msg_E.tag := (label => LHP.Fetch_Secret_For_Login_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg_E.words := [SP.Tier_System, M.To_Word (Own_PID) + 999, 993, 99];
+            Tag_E := CuBit.Memory_Loans.Call_Lending (Sys_Hlp, Msg_E, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+            Proto_Refused := M.Ending_Of (Tag_E) = M.Call_Answered and then Tag_E.label = SP.Reply_Error
+              and then Msg_E.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Malformed_Request));
+
+            --  Untagged caller (no Secrets_Login_Helper_Tag) rejected
+            Fill_Base_Fetch;
+            Msg_E := M.NULL_MESSAGE;
+            Msg_E.tag := (label => LHP.Fetch_Secret_For_Login_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg_E.words := [SP.Tier_System, M.To_Word (Own_PID) + 999, 993, 0];
+            Tag_E := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg_E, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+            Untagged_Refused := M.Ending_Of (Tag_E) = M.Call_Answered and then Tag_E.label = SP.Reply_Error
+              and then Msg_E.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted));
+
+            Check (Res_Refused and then Upper_Refused and then Proto_Refused and then Untagged_Refused,
+                   "SEC-029.7: Login_Fetch reserved byte, uppercase peer, bad protocol & untagged caller ALL refused");
+         end;
+
+         --  10c. Cross-App Spoofing inside SAME Trust Domain (com.evil.spoof vs work-worker)
+         declare
+            Evil_W : constant Worker_Info :=
+              Spawn_Worker ("evil-spoof", Work_Dom.Domain, "com.evil.spoof",
+                            SP.Right_Read or SP.Right_Write_Only or SP.Right_Login_Helper, "mail/*",
+                            Scope_Proto_Mask => LHP.Proto_Bit_IMAP_Login);
+            E_OK   : Boolean := False;
+            E_Buf  : String (1 .. 64);
+            E_Len  : Natural := 0;
+            E_Use, E_Store, E_Forget, E_SetTgt : Boolean := True;
+         begin
+            if Evil_W.OK then
+               W_Sec_Use (Evil_W, "mail/imap", E_OK, E_Buf, E_Len);
+               E_Use    := E_OK;
+               E_Store  := W_Sec_Store (Evil_W, "mail/imap", "overwritten-by-evil");
+               E_Forget := W_Sec_Forget (Evil_W, "mail/imap");
+               E_SetTgt := W_Sec_Set_Target
+                 (Evil_W, "mail/imap", Unsigned_32 (TP.Service_Role), "evil.com", 443);
+            end if;
+            Check (Evil_W.OK and then not E_Use and then not E_Store
+                   and then not E_Forget and then not E_SetTgt,
+                   "SEC-029.6: Same-domain spoofed app (com.evil.spoof) REFUSED Use/Store/Forget/Set_Targets");
+         end;
+
+         --  10d. Step-Up Wrong-Passphrase Invalidation & Process-Revocation Invalidation
+         declare
+            Good_P : constant String := "TPMVaultPass2026!";
+            Bad_P  : constant String := "WrongStepUpPass99";
+            Msg_S  : M.Message;
+            Tag_S  : M.MessageTag;
+            SU1_OK, Bad_Invalidated, Rev_Invalidated : Boolean := False;
+            Own_PID : constant M.Process_ID := M.Registered_Driver (M.DRIVER_PROCMGR);
+         begin
+            --  1. Grant step-up on System Tier_Vault with valid passphrase
+            Write_Buf_String (Good_P);
+            Msg_S := M.NULL_MESSAGE;
+            Msg_S.tag := (label => SP.Step_Up_Authenticate_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg_S.words := [SP.Tier_Vault, SP.Slot_Kind_Passphrase, Unsigned_64 (Good_P'Length), SP.KDF_Mode_PBKDF2_SHA384];
+            Tag_S := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg_S, IO_Buf, Writable => True, Deadline => Deadline_Ms (15_000));
+            SU1_OK := M.Ending_Of (Tag_S) = M.Call_Answered and then Tag_S.label = SP.Reply_OK;
+
+            --  2. Failed step-up MUST immediately clear Active_Step_Up!
+            Write_Buf_String (Bad_P);
+            Msg_S := M.NULL_MESSAGE;
+            Msg_S.tag := (label => SP.Step_Up_Authenticate_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg_S.words := [SP.Tier_Vault, SP.Slot_Kind_Passphrase, Unsigned_64 (Bad_P'Length), SP.KDF_Mode_PBKDF2_SHA384];
+            Tag_S := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg_S, IO_Buf, Writable => True, Deadline => Deadline_Ms (15_000));
+            if M.Ending_Of (Tag_S) = M.Call_Answered and then Tag_S.label = SP.Reply_Error then
+               Write_Buf_String ("tpm-secret");
+               Msg_S := M.NULL_MESSAGE;
+               Msg_S.tag := (label => SP.Reveal_Once_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+               Msg_S.words := [SP.Tier_Vault, 0, 10, 0];
+               Tag_S := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg_S, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+               Bad_Invalidated := M.Ending_Of (Tag_S) = M.Call_Answered and then Tag_S.label = SP.Reply_Error
+                 and then Msg_S.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted));
+            end if;
+
+            --  3. Re-grant step-up, then Revoke_Process on our PID -> MUST clear Active_Step_Up!
+            Write_Buf_String (Good_P);
+            Msg_S := M.NULL_MESSAGE;
+            Msg_S.tag := (label => SP.Step_Up_Authenticate_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg_S.words := [SP.Tier_Vault, SP.Slot_Kind_Passphrase, Unsigned_64 (Good_P'Length), SP.KDF_Mode_PBKDF2_SHA384];
+            Tag_S := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg_S, IO_Buf, Writable => True, Deadline => Deadline_Ms (15_000));
+
+            Msg_S := M.NULL_MESSAGE;
+            Msg_S.tag := (label => SP.Revoke_Process_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
+            Msg_S.words := [M.To_Word (Own_PID), 0, 0, 0];
+            Tag_S := IPC.Call (Secrets_Policy_Ep, Msg_S, Deadline_Ms (3_000));
+
+            Write_Buf_String ("tpm-secret");
+            Msg_S := M.NULL_MESSAGE;
+            Msg_S.tag := (label => SP.Reveal_Once_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg_S.words := [SP.Tier_Vault, 0, 10, 0];
+            Tag_S := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg_S, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
+            Rev_Invalidated := M.Ending_Of (Tag_S) = M.Call_Answered and then Tag_S.label = SP.Reply_Error
+              and then Msg_S.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Granted));
+
+            --  Restore probe admin identity for Backup-as-Vault test below
+            declare
+               Re_OK : constant Boolean :=
+                 Sec_Set_Process_Identity
+                   (Own_PID, DI.System_Domain, "com.cubit.secrets-app",
+                    SP.Right_Admin or SP.Right_Read or SP.Right_Write_Only, "*");
+               pragma Unreferenced (Re_OK);
+            begin
+               null;
+            end;
+
+            Check (SU1_OK and then Bad_Invalidated and then Rev_Invalidated,
+                   "SEC-029.6: Failed step-up and Revoke_Process immediately invalidate Active_Step_Up");
+         end;
+
+         --  10e. Backup-as-Vault Replay & Vault-as-Backup Confusion Attack (live NVMe!)
+         declare
+            P_Main   : constant String := "@system/secrets/tier-vlt-0000000000000000.cbvt";
+            P_Bak    : constant String := "@system/secrets/tier-vlt-0000000000000000.cbvt.bak";
+            Good_P   : constant String := "TPMVaultPass2026!";
+            Bkp_P    : constant String := "AdvBackupPass2026!";
+            Bkp_Buf  : CuBit.Memory_Loans.Buffer;
+            Bkp_OK   : Boolean := False;
+            Bkp_Raw  : Raw_Page := [others => 0];
+            Bkp_Len  : Natural := 0;
+            Vlt_Raw  : Raw_Page := [others => 0];
+            Vlt_Len  : Natural := 0;
+            B_As_V_Refused, V_As_B_Refused : Boolean := False;
+            Msg_B    : M.Message;
+            Tag_B    : M.MessageTag;
+         begin
+            --  Re-grant step-up on Tier_Vault so Export_Backup / Import_Backup are permitted
+            Write_Buf_String (Good_P);
+            Msg_B := M.NULL_MESSAGE;
+            Msg_B.tag := (label => SP.Step_Up_Authenticate_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg_B.words := [SP.Tier_Vault, SP.Slot_Kind_Passphrase, Unsigned_64 (Good_P'Length), SP.KDF_Mode_PBKDF2_SHA384];
+            Tag_B := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg_B, IO_Buf, Writable => True, Deadline => Deadline_Ms (15_000));
+
+            CuBit.Memory_Loans.Create_Mapped (SP.Backup_Loan_Pages, Bkp_Buf, Bkp_OK);
+            if Bkp_OK and then Read_CBVT_File (P_Main, Vlt_Raw, Vlt_Len) then
+               declare
+                  type Big_U8 is array (0 .. SP.Backup_Loan_Bytes - 1) of Unsigned_8;
+                  BP : Big_U8 with Import, Address => Bkp_Buf.Base;
+               begin
+                  --  Export genuine Payload_Backup_Archive
+                  BP := [others => 0];
+                  for I in 1 .. Bkp_P'Length loop BP (I - 1) := Unsigned_8 (Character'Pos (Bkp_P (I))); end loop;
+                  Msg_B := M.NULL_MESSAGE;
+                  Msg_B.tag := (label => SP.Export_Backup_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+                  Msg_B.words := [SP.Tier_Vault, Unsigned_64 (Bkp_P'Length), SP.KDF_Mode_PBKDF2_SHA384, 0];
+                  Tag_B := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg_B, Bkp_Buf, Writable => True, Deadline => Deadline_Ms (15_000));
+                  if M.Ending_Of (Tag_B) = M.Call_Answered and then Tag_B.label = SP.Reply_OK
+                    and then Msg_B.words (0) in 128 .. 8_192
+                  then
+                     Bkp_Len := Natural (Msg_B.words (0));
+                     for I in 0 .. Bkp_Len - 1 loop Bkp_Raw (I) := BP (I); end loop;
+
+                     --  Attack 1: Feed raw Vault .cbvt into Import_Backup -> MUST refuse!
+                     BP := [others => 0];
+                     for I in 1 .. Good_P'Length loop BP (I - 1) := Unsigned_8 (Character'Pos (Good_P (I))); end loop;
+                     for I in 0 .. Vlt_Len - 1 loop BP (Good_P'Length + I) := Vlt_Raw (I); end loop;
+                     Msg_B := M.NULL_MESSAGE;
+                     Msg_B.tag := (label => SP.Import_Backup_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+                     Msg_B.words := [SP.Tier_Vault, Unsigned_64 (Good_P'Length), Unsigned_64 (Vlt_Len), 0];
+                     Tag_B := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg_B, Bkp_Buf, Writable => True, Deadline => Deadline_Ms (15_000));
+                     V_As_B_Refused := M.Ending_Of (Tag_B) = M.Call_Answered and then Tag_B.label = SP.Reply_Error
+                       and then Msg_B.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Auth_Failed));
+
+                     --  Attack 2: Replace live NVMe vault .cbvt + .bak with Backup archive & try Unlock_Vault!
+                     Msg_B := M.NULL_MESSAGE;
+                     Msg_B.tag := (label => SP.Lock_Vault_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
+                     Msg_B.words (0) := SP.Tier_Vault;
+                     Tag_B := IPC.Call (Secrets_Admin_Ep, Msg_B, Deadline_Ms (3_000));
+
+                     if Write_CBVT_File (P_Main, Bkp_Raw, Bkp_Len)
+                       and then Write_CBVT_File (P_Bak, Bkp_Raw, Bkp_Len)
+                     then
+                        Write_Buf_String (Bkp_P);
+                        Msg_B := M.NULL_MESSAGE;
+                        Msg_B.tag := (label => SP.Unlock_Vault_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+                        Msg_B.words := [SP.Tier_Vault, SP.Slot_Kind_Passphrase, Unsigned_64 (Bkp_P'Length), SP.KDF_Mode_PBKDF2_SHA384];
+                        Tag_B := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg_B, IO_Buf, Writable => True, Deadline => Deadline_Ms (15_000));
+                        B_As_V_Refused := M.Ending_Of (Tag_B) = M.Call_Answered and then Tag_B.label = SP.Reply_Error
+                          and then Msg_B.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Auth_Failed));
+                     end if;
+
+                     --  Restore genuine vault .cbvt + .cbvt.bak
+                     declare
+                        Rest_OK : constant Boolean :=
+                          Write_CBVT_File (P_Main, Vlt_Raw, Vlt_Len)
+                          and then Write_CBVT_File (P_Bak, Vlt_Raw, Vlt_Len);
+                        pragma Unreferenced (Rest_OK);
+                     begin
+                        null;
+                     end;
+                  end if;
+               end;
+               CuBit.Memory_Loans.Close (Bkp_Buf);
+            end if;
+            Check (B_As_V_Refused and then V_As_B_Refused,
+                   "SEC-029.6: Backup-as-Vault replay & Vault-as-Backup confusion BOTH REFUSED");
+         end;
+
+         --  10f. Unauthorized Kernel Debug.Mint against secrets.svc, tpm.drv, hwkey.svc REFUSED!
+         declare
+            Sec_PID : constant M.Process_ID := M.Registered_Driver (SP.Service_Role);
+            TPM_PID : constant M.Process_ID := M.Registered_Driver (TPM_P.Service_Role);
+            HWK_PID : constant M.Process_ID := M.Registered_Driver (Unsigned_64 (HKP.Service_Role));
+
+            function Worker_Debug_Refused (Target : M.Process_ID) return Boolean is
+               Msg_D : M.Message := M.NULL_MESSAGE;
+               Tag_D : M.MessageTag;
+            begin
+               if Target = M.No_Process then
+                  return False;
+               end if;
+               Msg_D.tag := (label => Cmd_Try_Debug_Mint, length => 1, protocol => 0, ipc => <>, reserved => 0);
+               Msg_D.words := [M.To_Word (Target), 0, 0, 0];
+               Tag_D := IPC.Call (Work_W.Mailbox, Msg_D, Deadline_Ms (3_000));
+               return M.Ending_Of (Tag_D) = M.Call_Answered and then Msg_D.words (0) = 0;
+            end Worker_Debug_Refused;
+         begin
+            Check (Worker_Debug_Refused (Sec_PID)
+                   and then Worker_Debug_Refused (TPM_PID)
+                   and then Worker_Debug_Refused (HWK_PID),
+                   "SEC-029.6: Kernel Debug.Mint REFUSED against secrets.svc, tpm.drv, and hwkey.svc");
+         end;
+
+         --  10g. Missing-File Tamper Detection Against TPM NV Floor (live NVMe!)
+         declare
+            P_Main   : constant String := "@system/secrets/tier-vlt-0000000000000000.cbvt";
+            P_Bak    : constant String := "@system/secrets/tier-vlt-0000000000000000.cbvt.bak";
+            Good_P   : constant String := "TPMVaultPass2026!";
+            Vlt_Raw  : Raw_Page := [others => 0];
+            Vlt_Len  : Natural := 0;
+            Unlink_1, Unlink_2, Refused_Fresh, Flag_Set, Restored_Clean : Boolean := False;
+            Msg_M    : M.Message;
+            Tag_M    : M.MessageTag;
+
+            function Unlink_File (Path : String) return Boolean is
+               U_Msg : M.Message := M.NULL_MESSAGE;
+               U_Tag : M.MessageTag;
+            begin
+               Write_Buf_String (Path);
+               U_Msg.tag := (label => FS.OP_UNLINK, length => 4,
+                             protocol => 0, ipc => <>, reserved => 0);
+               U_Msg.words := [0 => 0, 1 => Unsigned_64 (Path'Length), 2 => 0, 3 => 0];
+               U_Tag := CuBit.Memory_Loans.Call_Lending
+                 (Roots.Filesystem, U_Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (3_000));
+               return M.Ending_Of (U_Tag) = M.Call_Answered and then U_Tag.label = FS.REPLY_OK;
+            end Unlink_File;
+         begin
+            if Read_CBVT_File (P_Main, Vlt_Raw, Vlt_Len) then
+               Msg_M := M.NULL_MESSAGE;
+               Msg_M.tag := (label => SP.Lock_Vault_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
+               Msg_M.words (0) := SP.Tier_Vault;
+               Tag_M := IPC.Call (Secrets_Admin_Ep, Msg_M, Deadline_Ms (3_000));
+
+               Unlink_1 := Unlink_File (P_Main);
+               Unlink_2 := Unlink_File (P_Bak);
+               if Unlink_1 and then Unlink_2 then
+                  --  Attempt to silently create a fresh blank vault while TPM NV floor > 0 -> MUST REFUSE!
+                  Write_Buf_String ("AttackerFreshPass2026!");
+                  Msg_M := M.NULL_MESSAGE;
+                  Msg_M.tag := (label => SP.Unlock_Vault_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+                  Msg_M.words := [SP.Tier_Vault, SP.Slot_Kind_Passphrase, 22, SP.KDF_Mode_PBKDF2_SHA384];
+                  Tag_M := CuBit.Memory_Loans.Call_Lending
+                    (Secrets_Admin_Ep, Msg_M, IO_Buf, Writable => True, Deadline => Deadline_Ms (15_000));
+                  Refused_Fresh := M.Ending_Of (Tag_M) = M.Call_Answered and then Tag_M.label = SP.Reply_Error
+                    and then Msg_M.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Auth_Failed));
+
+                  --  Vault_Info MUST report Info_Flag_Vault_Missing_Tamper + Info_Flag_PCR_Policy_Bound!
+                  Msg_M := M.NULL_MESSAGE;
+                  Msg_M.tag := (label => SP.Vault_Info_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
+                  Msg_M.words (0) := SP.Tier_Vault;
+                  Tag_M := IPC.Call (Secrets_Admin_Ep, Msg_M, Deadline_Ms (3_000));
+                  Flag_Set := M.Ending_Of (Tag_M) = M.Call_Answered and then Tag_M.label = SP.Reply_OK
+                    and then (Msg_M.words (0) and SP.Info_Flag_Vault_Missing_Tamper) /= 0
+                    and then (Msg_M.words (0) and SP.Info_Flag_PCR_Policy_Bound) /= 0;
+               end if;
+
+               --  Restore genuine vault files and verify clean unlock clears tamper flag
+               if Write_CBVT_File (P_Main, Vlt_Raw, Vlt_Len)
+                 and then Write_CBVT_File (P_Bak, Vlt_Raw, Vlt_Len)
+               then
+                  Write_Buf_String (Good_P);
+                  Msg_M := M.NULL_MESSAGE;
+                  Msg_M.tag := (label => SP.Unlock_Vault_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+                  Msg_M.words := [SP.Tier_Vault, SP.Slot_Kind_Passphrase, Unsigned_64 (Good_P'Length), SP.KDF_Mode_PBKDF2_SHA384];
+                  Tag_M := CuBit.Memory_Loans.Call_Lending
+                    (Secrets_Admin_Ep, Msg_M, IO_Buf, Writable => True, Deadline => Deadline_Ms (15_000));
+                  if M.Ending_Of (Tag_M) = M.Call_Answered and then Tag_M.label = SP.Reply_OK then
+                     Msg_M := M.NULL_MESSAGE;
+                     Msg_M.tag := (label => SP.Vault_Info_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
+                     Msg_M.words (0) := SP.Tier_Vault;
+                     Tag_M := IPC.Call (Secrets_Admin_Ep, Msg_M, Deadline_Ms (3_000));
+                     Restored_Clean := M.Ending_Of (Tag_M) = M.Call_Answered and then Tag_M.label = SP.Reply_OK
+                       and then (Msg_M.words (0) and SP.Info_Flag_Vault_Missing_Tamper) = 0;
+                  end if;
+               end if;
+            end if;
+            Check (Refused_Fresh and then Flag_Set and then Restored_Clean,
+                   "SEC-029.6: Missing .cbvt/.bak with TPM NV floor > 0 REFUSES fresh create & sets tamper flag");
+         end;
+
+         --  10h. Evil-Maid Measured-Boot PCR Tamper Refusal on TPM2_Unseal AND TPM2_NV_Increment!
+         declare
+            TPM_V_Ep  : constant Endpoint :=
+              HC.Derive (Badged (TPM_Ep, Read_Write_No_Grant, TPM_P.TPM_Vault_Tag));
+            Msg_P     : M.Message;
+            Tag_P     : M.MessageTag;
+            P         : Raw_Page with Import, Address => IO_Buf.Base;
+            Priv_L, Pub_L : Unsigned_64 := 0;
+            Priv_Copy : array (0 .. 511) of Unsigned_8 := [others => 0];
+            Pub_Copy  : array (0 .. 511) of Unsigned_8 := [others => 0];
+            Status_PCR, Clean_Unseal, PCR4_Extended, Unseal_Refused, NV_Refused : Boolean := False;
+         begin
+            if Valid (TPM_V_Ep) then
+               --  1. Verify Op_Status advertises Flag_PCR_Policy_Bound AND Flag_Session_Encrypted (Wave 3)
+               Msg_P := M.NULL_MESSAGE;
+               Msg_P.tag := (label => TPM_P.Op_Status, length => 0, protocol => 0, ipc => <>, reserved => 0);
+               Tag_P := IPC.Call (TPM_V_Ep, Msg_P, Deadline_Ms (3_000));
+               Status_PCR := M.Ending_Of (Tag_P) = M.Call_Answered and then Tag_P.label = TPM_P.Reply_OK
+                 and then (Msg_P.words (0) and TPM_P.Flag_PCR_Policy_Bound) /= 0
+                 and then (Msg_P.words (0) and TPM_P.Flag_Session_Encrypted) /= 0;
+
+               --  2. Seal 32-byte KEK under Boot_PCR_Mask (PCRs 0,2,4,7,11) & verify clean Unseal succeeds
+               P (0 .. 31) := [for I in 0 .. 31 => Unsigned_8 (16#C0# + (I mod 16))];
+               Msg_P := M.NULL_MESSAGE;
+               Msg_P.tag := (label => TPM_P.Op_Seal_Secret, length => 1, protocol => 0, ipc => <>, reserved => 0);
+               Msg_P.words := [1, 0, 0, 0];
+               Tag_P := CuBit.Memory_Loans.Call_Lending
+                 (TPM_V_Ep, Msg_P, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+               if M.Ending_Of (Tag_P) = M.Call_Answered and then Tag_P.label = TPM_P.Reply_OK
+                 and then Msg_P.words (0) in 1 .. 512 and then Msg_P.words (1) in 1 .. 512
+               then
+                  Priv_L := Msg_P.words (0);
+                  Pub_L  := Msg_P.words (1);
+                  for I in 0 .. Natural (Priv_L) - 1 loop Priv_Copy (I) := P (4 + I); end loop;
+                  for I in 0 .. Natural (Pub_L) - 1 loop Pub_Copy (I) := P (4 + Natural (Priv_L) + I); end loop;
+
+                  for I in 0 .. Natural (Priv_L) - 1 loop P (I) := Priv_Copy (I); end loop;
+                  for I in 0 .. Natural (Pub_L) - 1 loop P (Natural (Priv_L) + I) := Pub_Copy (I); end loop;
+                  Msg_P := M.NULL_MESSAGE;
+                  Msg_P.tag := (label => TPM_P.Op_Unseal_Secret, length => 2, protocol => 0, ipc => <>, reserved => 0);
+                  Msg_P.words := [Priv_L, Pub_L, 0, 0];
+                  Tag_P := CuBit.Memory_Loans.Call_Lending
+                    (TPM_V_Ep, Msg_P, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+                  Clean_Unseal := M.Ending_Of (Tag_P) = M.Call_Answered and then Tag_P.label = TPM_P.Reply_OK
+                    and then Msg_P.words (0) = 32 and then P (0) = 16#C0#;
+
+                  --  3. Simulate Evil-Maid boot tamper: extend PCR 4 (bootloader/kernel measurement)!
+                  P (0 .. 31) := [others => 16#EE#];
+                  Msg_P := M.NULL_MESSAGE;
+                  Msg_P.tag := (label => TPM_P.Op_Extend_PCR, length => 1, protocol => 0, ipc => <>, reserved => 0);
+                  Msg_P.words := [4, 0, 0, 0];
+                  Tag_P := CuBit.Memory_Loans.Call_Lending
+                    (TPM_V_Ep, Msg_P, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+                  PCR4_Extended := M.Ending_Of (Tag_P) = M.Call_Answered and then Tag_P.label = TPM_P.Reply_OK;
+
+                  --  4. Unseal MUST fail with Err_Policy_Failed (TPM_RC_POLICY_FAIL)!
+                  for I in 0 .. Natural (Priv_L) - 1 loop P (I) := Priv_Copy (I); end loop;
+                  for I in 0 .. Natural (Pub_L) - 1 loop P (Natural (Priv_L) + I) := Pub_Copy (I); end loop;
+                  Msg_P := M.NULL_MESSAGE;
+                  Msg_P.tag := (label => TPM_P.Op_Unseal_Secret, length => 2, protocol => 0, ipc => <>, reserved => 0);
+                  Msg_P.words := [Priv_L, Pub_L, 0, 0];
+                  Tag_P := CuBit.Memory_Loans.Call_Lending
+                    (TPM_V_Ep, Msg_P, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+                  Unseal_Refused := M.Ending_Of (Tag_P) = M.Call_Answered and then Tag_P.label = TPM_P.Reply_Error
+                    and then Msg_P.words (0) = TPM_P.Err_Policy_Failed;
+
+                  --  5. NV_Increment on existing Tier_Vault slot 1 MUST ALSO fail with Err_Policy_Failed!
+                  Msg_P := M.NULL_MESSAGE;
+                  Msg_P.tag := (label => TPM_P.Op_NV_Increment_Counter, length => 1, protocol => 0, ipc => <>, reserved => 0);
+                  Msg_P.words := [1, 0, 0, 0];
+                  Tag_P := IPC.Call (TPM_V_Ep, Msg_P, Deadline_Ms (5_000));
+                  NV_Refused := M.Ending_Of (Tag_P) = M.Call_Answered and then Tag_P.label = TPM_P.Reply_Error
+                    and then Msg_P.words (0) = TPM_P.Err_Policy_Failed;
+               end if;
+            end if;
+            Check (Status_PCR and then Clean_Unseal and then PCR4_Extended
+                   and then Unseal_Refused and then NV_Refused,
+                   "SEC-029.6: Evil-Maid PCR-4 tamper REFUSES both TPM2_Unseal and TPM2_NV_Increment (AES-128-CFB bus encrypted)");
+         end;
+
+         --  10i. Wave 2 + Wave 3: Upgrade-Resilient Signed TPM2 PolicyAuthorize!
+         --  Verifies:
+         --    (a) Forged ECDSA P-256 policy approval is REFUSED (Err_Policy_Failed)
+         --    (b) Valid signed PolicyAuthorize activates Flag_Policy_Authorize
+         --    (c) Authority key swap is REFUSED (pinned immutable authority key)
+         --    (d) Signed OS upgrade (PCR-4 extend + signed Policy_Hash_V2 rotation)
+         --        seamlessly preserves BOTH Op_Unseal_Secret AND Op_NV_Increment_Counter!
+         --    (e) Unsigned Evil-Maid PCR-4 tamper REFUSES both Unseal & NV_Increment!
+         declare
+            use type SPARKNaCl.Byte_Seq;
+            TPM_V_Ep : constant Endpoint :=
+              HC.Derive (Badged (TPM_Ep, Read_Write_No_Grant, TPM_P.TPM_Vault_Tag));
+            P        : Raw_Page with Import, Address => IO_Buf.Base;
+            D1       : constant SPARKTLSCrypto.P256.ECDSA.ECDSA_Sig_Half :=
+              [0 => 16#12#, 1 => 16#34#, 31 => 16#7F#, others => 16#55#];
+            D2       : constant SPARKTLSCrypto.P256.ECDSA.ECDSA_Sig_Half :=
+              [0 => 16#22#, 1 => 16#44#, 31 => 16#6F#, others => 16#33#];
+            K1       : constant SPARKTLSCrypto.P256.ECDSA.ECDSA_Sig_Half :=
+              [0 => 16#21#, 1 => 16#43#, 31 => 16#33#, others => 16#66#];
+            K2       : constant SPARKTLSCrypto.P256.ECDSA.ECDSA_Sig_Half :=
+              [0 => 16#31#, 1 => 16#53#, 31 => 16#23#, others => 16#77#];
+            B40      : constant SPARKNaCl.Byte_Seq (0 .. 39) :=
+              [for I in 0 .. 39 => SPARKNaCl.Byte (I + 5)];
+            Pub1, Pub2 : SPARKNaCl.Byte_Seq (0 .. 64) := [others => 0];
+            Jac        : SPARKTLSCrypto.P256.Point.P256_Jacobian;
+            R_Sig, S_Sig : SPARKTLSCrypto.P256.ECDSA.ECDSA_Sig_Half := [others => 0];
+            Pol_V1, Pol_V2 : SPARKNaCl.Bytes_32 := [others => 0];
+            Hash_Pol : SPARKTLSCrypto.Hashing.SHA256.Digest := [others => 0];
+            Sign_OK  : Boolean := False;
+            Msg_A    : M.Message;
+            Tag_A    : M.MessageTag;
+            Priv_L, Pub_L : Unsigned_64 := 0;
+            Priv_C   : array (0 .. 511) of Unsigned_8 := [others => 0];
+            Pub_C    : array (0 .. 511) of Unsigned_8 := [others => 0];
+            Forged_Refused, Auth_Installed, Swap_Refused : Boolean := False;
+            V1_Sealed, V1_NV_OK, Upgrade_Rotated : Boolean := False;
+            V2_Unseal_OK, V2_NV_OK : Boolean := False;
+            Evil_Unseal_Refused, Evil_NV_Refused : Boolean := False;
+
+            procedure Write_Bundle
+              (Pub65 : SPARKNaCl.Byte_Seq;
+               Pol   : SPARKNaCl.Bytes_32;
+               R_S   : SPARKTLSCrypto.P256.ECDSA.ECDSA_Sig_Half;
+               S_S   : SPARKTLSCrypto.P256.ECDSA.ECDSA_Sig_Half)
+            is
+            begin
+               for I in 0 .. 31 loop
+                  P (I)       := Unsigned_8 (Pub65 (SPARKNaCl.N32 (1 + I)));
+                  P (32 + I)  := Unsigned_8 (Pub65 (SPARKNaCl.N32 (33 + I)));
+                  P (64 + I)  := Unsigned_8 (Pol (SPARKNaCl.N32 (I)));
+                  P (96 + I)  := Unsigned_8 (R_S (SPARKNaCl.N32 (I)));
+                  P (128 + I) := Unsigned_8 (S_S (SPARKNaCl.N32 (I)));
+               end loop;
+            end Write_Bundle;
+         begin
+            if Valid (TPM_V_Ep) then
+               SPARKTLSCrypto.P256.Point.P256_Mulgen_Blinded (Jac, D1, B40);
+               SPARKTLSCrypto.P256.Point.P256_To_Affine (Jac);
+               SPARKTLSCrypto.P256.Point.P256_Encode (Pub1, Jac);
+
+               SPARKTLSCrypto.P256.Point.P256_Mulgen_Blinded (Jac, D2, B40);
+               SPARKTLSCrypto.P256.Point.P256_To_Affine (Jac);
+               SPARKTLSCrypto.P256.Point.P256_Encode (Pub2, Jac);
+
+               --  Read current PolicyPCR digest (V1)
+               Msg_A := M.NULL_MESSAGE;
+               Msg_A.tag := (label => TPM_P.Op_Get_Boot_Policy_Hash, length => 0, protocol => 0, ipc => <>, reserved => 0);
+               Tag_A := CuBit.Memory_Loans.Call_Lending (TPM_V_Ep, Msg_A, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+               if M.Ending_Of (Tag_A) = M.Call_Answered and then Tag_A.label = TPM_P.Reply_OK and then Msg_A.words (0) = 32 then
+                  for I in 0 .. 31 loop Pol_V1 (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (P (I)); end loop;
+                  SPARKTLSCrypto.Hashing.SHA256.Hash (Hash_Pol, Pol_V1);
+                  SPARKTLSCrypto.P256.ECDSA.Sign (Hash_Pol, D1, K1, B40, R_Sig, S_Sig, Sign_OK);
+
+                  if Sign_OK then
+                     --  (a) Forged signature MUST be refused!
+                     Write_Bundle (Pub1, Pol_V1, R_Sig, S_Sig);
+                     P (159) := P (159) xor 16#01#;
+                     Msg_A := M.NULL_MESSAGE;
+                     Msg_A.tag := (label => TPM_P.Op_Set_Boot_Policy, length => 0, protocol => 0, ipc => <>, reserved => 0);
+                     Tag_A := CuBit.Memory_Loans.Call_Lending (TPM_V_Ep, Msg_A, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+                     Forged_Refused := M.Ending_Of (Tag_A) = M.Call_Answered and then Tag_A.label = TPM_P.Reply_Error
+                       and then Msg_A.words (0) = TPM_P.Err_Policy_Failed;
+
+                     --  (b) Install valid PolicyAuthorize V1 + verify Flag_Policy_Authorize
+                     Write_Bundle (Pub1, Pol_V1, R_Sig, S_Sig);
+                     Msg_A := M.NULL_MESSAGE;
+                     Msg_A.tag := (label => TPM_P.Op_Set_Boot_Policy, length => 0, protocol => 0, ipc => <>, reserved => 0);
+                     Tag_A := CuBit.Memory_Loans.Call_Lending (TPM_V_Ep, Msg_A, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+                     if M.Ending_Of (Tag_A) = M.Call_Answered and then Tag_A.label = TPM_P.Reply_OK then
+                        Msg_A := M.NULL_MESSAGE;
+                        Msg_A.tag := (label => TPM_P.Op_Status, length => 0, protocol => 0, ipc => <>, reserved => 0);
+                        Tag_A := IPC.Call (TPM_V_Ep, Msg_A, Deadline_Ms (3_000));
+                        Auth_Installed := M.Ending_Of (Tag_A) = M.Call_Answered and then Tag_A.label = TPM_P.Reply_OK
+                          and then (Msg_A.words (0) and TPM_P.Flag_Policy_Authorize) /= 0;
+                     end if;
+
+                     --  (c) Authority key swap (valid sig from D2) MUST be refused!
+                     declare
+                        R2, S2 : SPARKTLSCrypto.P256.ECDSA.ECDSA_Sig_Half := [others => 0];
+                        S2_OK  : Boolean := False;
+                     begin
+                        SPARKTLSCrypto.P256.ECDSA.Sign (Hash_Pol, D2, K1, B40, R2, S2, S2_OK);
+                        if S2_OK then
+                           Write_Bundle (Pub2, Pol_V1, R2, S2);
+                           Msg_A := M.NULL_MESSAGE;
+                           Msg_A.tag := (label => TPM_P.Op_Set_Boot_Policy, length => 0, protocol => 0, ipc => <>, reserved => 0);
+                           Tag_A := CuBit.Memory_Loans.Call_Lending (TPM_V_Ep, Msg_A, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+                           Swap_Refused := M.Ending_Of (Tag_A) = M.Call_Answered and then Tag_A.label = TPM_P.Reply_Error
+                             and then Msg_A.words (0) = TPM_P.Err_Policy_Failed;
+                        end if;
+                     end;
+
+                     --  (d) Seal KEK + create PolicyAuthorize NV slot 5 under V1
+                     P (0 .. 31) := [for I in 0 .. 31 => Unsigned_8 (16#70# + (I mod 16))];
+                     Msg_A := M.NULL_MESSAGE;
+                     Msg_A.tag := (label => TPM_P.Op_Seal_Secret, length => 1, protocol => 0, ipc => <>, reserved => 0);
+                     Msg_A.words := [1, 0, 0, 0];
+                     Tag_A := CuBit.Memory_Loans.Call_Lending (TPM_V_Ep, Msg_A, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+                     if M.Ending_Of (Tag_A) = M.Call_Answered and then Tag_A.label = TPM_P.Reply_OK
+                       and then Msg_A.words (0) in 1 .. 512 and then Msg_A.words (1) in 1 .. 512
+                     then
+                        Priv_L := Msg_A.words (0);
+                        Pub_L  := Msg_A.words (1);
+                        for I in 0 .. Natural (Priv_L) - 1 loop Priv_C (I) := P (4 + I); end loop;
+                        for I in 0 .. Natural (Pub_L) - 1 loop Pub_C (I) := P (4 + Natural (Priv_L) + I); end loop;
+                        V1_Sealed := True;
+                     end if;
+
+                     Msg_A := M.NULL_MESSAGE;
+                     Msg_A.tag := (label => TPM_P.Op_NV_Increment_Counter, length => 1, protocol => 0, ipc => <>, reserved => 0);
+                     Msg_A.words := [5, 0, 0, 0];
+                     Tag_A := IPC.Call (TPM_V_Ep, Msg_A, Deadline_Ms (5_000));
+                     V1_NV_OK := M.Ending_Of (Tag_A) = M.Call_Answered and then Tag_A.label = TPM_P.Reply_OK and then Msg_A.words (0) = 1;
+
+                     --  Simulate legitimate signed OS upgrade: extend PCR 4 -> sign Policy_Hash_V2 -> rotate!
+                     P (0 .. 31) := [others => 16#AA#];
+                     Msg_A := M.NULL_MESSAGE;
+                     Msg_A.tag := (label => TPM_P.Op_Extend_PCR, length => 1, protocol => 0, ipc => <>, reserved => 0);
+                     Msg_A.words := [4, 0, 0, 0];
+                     Tag_A := CuBit.Memory_Loans.Call_Lending (TPM_V_Ep, Msg_A, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+
+                     Msg_A := M.NULL_MESSAGE;
+                     Msg_A.tag := (label => TPM_P.Op_Get_Boot_Policy_Hash, length => 0, protocol => 0, ipc => <>, reserved => 0);
+                     Tag_A := CuBit.Memory_Loans.Call_Lending (TPM_V_Ep, Msg_A, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+                     if M.Ending_Of (Tag_A) = M.Call_Answered and then Tag_A.label = TPM_P.Reply_OK and then Msg_A.words (0) = 32 then
+                        for I in 0 .. 31 loop Pol_V2 (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (P (I)); end loop;
+                        SPARKTLSCrypto.Hashing.SHA256.Hash (Hash_Pol, Pol_V2);
+                        SPARKTLSCrypto.P256.ECDSA.Sign (Hash_Pol, D1, K2, B40, R_Sig, S_Sig, Sign_OK);
+                        if Sign_OK and then Pol_V2 /= Pol_V1 then
+                           Write_Bundle (Pub1, Pol_V2, R_Sig, S_Sig);
+                           Msg_A := M.NULL_MESSAGE;
+                           Msg_A.tag := (label => TPM_P.Op_Set_Boot_Policy, length => 0, protocol => 0, ipc => <>, reserved => 0);
+                           Tag_A := CuBit.Memory_Loans.Call_Lending (TPM_V_Ep, Msg_A, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+                           Upgrade_Rotated := M.Ending_Of (Tag_A) = M.Call_Answered and then Tag_A.label = TPM_P.Reply_OK;
+                        end if;
+                     end if;
+
+                     --  BOTH V1-sealed KEK Unseal AND NV slot 5 Increment MUST SUCCEED after signed upgrade!
+                     if V1_Sealed and then Upgrade_Rotated then
+                        for I in 0 .. Natural (Priv_L) - 1 loop P (I) := Priv_C (I); end loop;
+                        for I in 0 .. Natural (Pub_L) - 1 loop P (Natural (Priv_L) + I) := Pub_C (I); end loop;
+                        Msg_A := M.NULL_MESSAGE;
+                        Msg_A.tag := (label => TPM_P.Op_Unseal_Secret, length => 2, protocol => 0, ipc => <>, reserved => 0);
+                        Msg_A.words := [Priv_L, Pub_L, 0, 0];
+                        Tag_A := CuBit.Memory_Loans.Call_Lending (TPM_V_Ep, Msg_A, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+                        V2_Unseal_OK := M.Ending_Of (Tag_A) = M.Call_Answered and then Tag_A.label = TPM_P.Reply_OK
+                          and then Msg_A.words (0) = 32 and then P (0) = 16#70#;
+
+                        Msg_A := M.NULL_MESSAGE;
+                        Msg_A.tag := (label => TPM_P.Op_NV_Increment_Counter, length => 1, protocol => 0, ipc => <>, reserved => 0);
+                        Msg_A.words := [5, 0, 0, 0];
+                        Tag_A := IPC.Call (TPM_V_Ep, Msg_A, Deadline_Ms (5_000));
+                        V2_NV_OK := M.Ending_Of (Tag_A) = M.Call_Answered and then Tag_A.label = TPM_P.Reply_OK and then Msg_A.words (0) = 2;
+
+                        --  (e) Unsigned Evil-Maid PCR-4 extend (no rotation!) -> BOTH MUST FAIL!
+                        P (0 .. 31) := [others => 16#BB#];
+                        Msg_A := M.NULL_MESSAGE;
+                        Msg_A.tag := (label => TPM_P.Op_Extend_PCR, length => 1, protocol => 0, ipc => <>, reserved => 0);
+                        Msg_A.words := [4, 0, 0, 0];
+                        Tag_A := CuBit.Memory_Loans.Call_Lending (TPM_V_Ep, Msg_A, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+
+                        for I in 0 .. Natural (Priv_L) - 1 loop P (I) := Priv_C (I); end loop;
+                        for I in 0 .. Natural (Pub_L) - 1 loop P (Natural (Priv_L) + I) := Pub_C (I); end loop;
+                        Msg_A := M.NULL_MESSAGE;
+                        Msg_A.tag := (label => TPM_P.Op_Unseal_Secret, length => 2, protocol => 0, ipc => <>, reserved => 0);
+                        Msg_A.words := [Priv_L, Pub_L, 0, 0];
+                        Tag_A := CuBit.Memory_Loans.Call_Lending (TPM_V_Ep, Msg_A, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+                        Evil_Unseal_Refused := M.Ending_Of (Tag_A) = M.Call_Answered and then Tag_A.label = TPM_P.Reply_Error
+                          and then Msg_A.words (0) = TPM_P.Err_Policy_Failed;
+
+                        Msg_A := M.NULL_MESSAGE;
+                        Msg_A.tag := (label => TPM_P.Op_NV_Increment_Counter, length => 1, protocol => 0, ipc => <>, reserved => 0);
+                        Msg_A.words := [5, 0, 0, 0];
+                        Tag_A := IPC.Call (TPM_V_Ep, Msg_A, Deadline_Ms (5_000));
+                        Evil_NV_Refused := M.Ending_Of (Tag_A) = M.Call_Answered and then Tag_A.label = TPM_P.Reply_Error
+                          and then Msg_A.words (0) = TPM_P.Err_Policy_Failed;
+                     end if;
+                  end if;
+               end if;
+            end if;
+            Check (Forged_Refused and then Auth_Installed and then Swap_Refused
+                   and then V1_Sealed and then V1_NV_OK and then Upgrade_Rotated
+                   and then V2_Unseal_OK and then V2_NV_OK
+                   and then Evil_Unseal_Refused and then Evil_NV_Refused,
+                   "SEC-029.6 Wave 2: Signed PolicyAuthorize survives PCR-4 OS upgrade & REFUSES forged/swapped/unsigned Evil-Maid");
+         end;
+
+         --  10j. Wave 1: Kernel IOMMU status propagated cleanly through System_Facts -> secrets.svc
+         declare
+            Sys_IOMMU : constant Boolean := CuBit.System_Facts.IOMMU_Active;
+            Msg_I     : M.Message := M.NULL_MESSAGE;
+            Tag_I     : M.MessageTag;
+            Info_OK   : Boolean := False;
+         begin
+            Msg_I.tag := (label => SP.Vault_Info_Operation, length => 1, protocol => 0, ipc => <>, reserved => 0);
+            Msg_I.words (0) := SP.Tier_Vault;
+            Tag_I := IPC.Call (Secrets_Admin_Ep, Msg_I, Deadline_Ms (3_000));
+            Info_OK := M.Ending_Of (Tag_I) = M.Call_Answered and then Tag_I.label = SP.Reply_OK
+              and then (((Msg_I.words (0) and SP.Info_Flag_IOMMU_Active) /= 0) = Sys_IOMMU);
+            Check (Info_OK, "SEC-029.6 Wave 1: secrets.svc Info_Flag_IOMMU_Active matches kernel System_Facts.IOMMU_Active");
+         end;
+
+         --  10k. SEC-029.7: Self-impersonation (Login Helper passes Owner_PID = itself) REFUSED!
+         declare
+            Self_Hlp : constant Worker_Info := Spawn_Worker
+              ("self-impersonate-hlp", Work_Dom.Domain,
+               Pkg_ID            => "com.cubit-os.login-helper.mail",
+               Sec_Rights        => 0,
+               Sec_Pattern       => "",
+               Sec_Tag           => LHP.Secrets_Login_Helper_Tag,
+               Helper_Proto_Mask => LHP.Proto_Bit_IMAP_Login);
+            Bad_Lbl, Bad_W0 : Unsigned_64 := 0;
+            Dummy_S : String (1 .. 64);
+            Dummy_L : Natural := 0;
+         begin
+            if Self_Hlp.OK then
+               W_Sec_Login_Fetch
+                 (Self_Hlp, Self_Hlp.PID, "mail/imap", "mail.example.com", 993,
+                  LHP.IMAP_Login, Login_Loan_Attestation.Zero_Key, 99,
+                  Bad_Lbl, Bad_W0, Dummy_S, Dummy_L);
+            end if;
+            Check (Self_Hlp.OK
+                   and then Bad_Lbl = Unsigned_64 (SP.Reply_Error)
+                   and then Bad_W0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Malformed_Request)),
+                   "SEC-029.7: Login Helper self-impersonation (Owner_PID = Helper_PID) REFUSED");
+         end;
+      end;
+   end if;
 
    if Passed then
       Say ("done PASS");

@@ -1,3 +1,4 @@
 (Component name => "domain-ceilings-probe" kind => Kind.Application
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/lib/auth"])))
+    sources => ["userspace/lib/auth" "userspace/lib/tls/cubit"]
+    libraries => ["sparknacl" "sparktlscrypto"])))

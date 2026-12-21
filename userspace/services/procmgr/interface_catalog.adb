@@ -211,6 +211,20 @@ package body Interface_Catalog with SPARK_Mode is
                        Strip_Network      => False,
                        Authority_Expanded => not Caller.Has_Network and then Provider.Has_Network);
             end if;
+         when ID.Login_Helper =>
+            if Zone_Offline then
+               return (Outcome            => Denied_Offline_Zone,
+                       Strip_Network      => False,
+                       Authority_Expanded => False);
+            elsif not Caller.Has_Network then
+               return (Outcome            => Denied_Authority_Amplification,
+                       Strip_Network      => False,
+                       Authority_Expanded => True);
+            else
+               return (Outcome            => Allowed,
+                       Strip_Network      => False,
+                       Authority_Expanded => False);
+            end if;
          when ID.Parameterized_Proxy =>
             if Zone_Offline then
                return (Outcome            => Denied_Offline_Zone,

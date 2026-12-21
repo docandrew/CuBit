@@ -39,9 +39,14 @@ package CuBit.Installer_Protocol with Pure, SPARK_Mode is
    --  The catalog's installer role (userspace/ccl/catalogs).
    Service_Role : constant := 31;
 
-   Disk_Info : constant Unsigned_32 := 16#0260#;
-   Install   : constant Unsigned_32 := 16#0261#;
+   Disk_Info      : constant Unsigned_32 := 16#0260#;
+   Install        : constant Unsigned_32 := 16#0261#;
    Install_Status : constant Unsigned_32 := 16#0262#;
+   --  SEC-029.3: Stage an opaque sealed CBVT v2 Tier_Vault ciphertext blob
+   --  (produced by secrets.svc:Export_Install_Seed_Operation) to be written
+   --  into /secrets/tier-vlt-0000000000000000.cbvt (+ .bak) on the installed
+   --  root volume. words (0) = blob_len (0 clears; 128..4096 stages).
+   Seed_Vault     : constant Unsigned_32 := 16#0263#;
    Request_Words : constant := 4;
    Reply_OK        : constant Unsigned_32 := 16#F000#;
    Reply_Error     : constant Unsigned_32 := 16#F001#;

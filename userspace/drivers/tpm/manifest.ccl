@@ -1,0 +1,14 @@
+# SEC-029.4: Ring-3 TPM 2.0 CRB/TIS hardware sealing & NV anti-rollback driver.
+# Holds strictly the narrowed 20 KiB TPM MMIO capability (0xFED40000); never
+# accesses network, filesystem, or user data. Locality 0 is relinquished on
+# every command exit path.
+(Executable_Manifest
+  identity => "com.cubit-os.tpm"
+  version => "0.1.0"
+  drives => [(Device_Match.ACPI_ID "MSFT0101")]
+  requests => [
+    (device-memory "tpm-mmio" 0 20480 Access.Read_Write)
+    (notification "tpm" Notify_Access.Manage "registration")
+    (service "device-manager" "ready")
+    (service "logstore" "logstore")]
+  optional => ["tpm-mmio" "ready" "logstore"])

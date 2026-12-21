@@ -25,6 +25,7 @@ package Install_Wizard_Model with Pure, SPARK_Mode is
    type Wizard_Step is
      (Step_Region,
       Step_Profile,
+      Step_Security,
       Step_Disk,
       Step_Boot,
       Step_Review,
@@ -83,9 +84,12 @@ package Install_Wizard_Model with Pure, SPARK_Mode is
       Disks              : Disk_Array         := [others => <>];
       Num_Disks          : Disk_Count         := 0;
       Selected_Disk      : Disk_Index         := 1;
-      Confirm_Erase      : Boolean            := False;
-      Installer_Online   : Boolean            := False;
-      Install_Succeeded  : Boolean            := False;
+      Confirm_Erase       : Boolean            := False;
+      Vault_Setup_Enabled : Boolean            := True;
+      Vault_Pass_Valid    : Boolean            := False;
+      Recovery_Confirmed  : Boolean            := False;
+      Installer_Online    : Boolean            := False;
+      Install_Succeeded   : Boolean            := False;
    end record;
 
    function Valid (S : Wizard_State) return Boolean is
@@ -131,6 +135,8 @@ package Install_Wizard_Model with Pure, SPARK_Mode is
      (case S.Step is
          when Step_Region     => True,
          when Step_Profile    => True,
+         when Step_Security   => (not S.Vault_Setup_Enabled)
+                                 or else (S.Vault_Pass_Valid and then S.Recovery_Confirmed),
          when Step_Disk       => S.Num_Disks > 0
                                  and then S.Selected_Disk <= S.Num_Disks,
          when Step_Boot       => True,

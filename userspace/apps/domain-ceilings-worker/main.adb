@@ -12,13 +12,17 @@ with Interfaces; use Interfaces;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 
+with Debug_ABI;
 with Domain_Control_ABI;
 with Domain_Identities;
 with CuBit.Config_Protocol;
+with CuBit.Deadlines;
 with CuBit.Filesystems;
 with CuBit.Handles; use CuBit.Handles;
+with CuBit.Handles.Debug;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
+with CuBit.Handles.Startup;
 with CuBit.Launch_Block;
 pragma Unreferenced (CuBit.Launch_Block);
 with CuBit.Memory_Loans;
@@ -27,10 +31,13 @@ with CuBit.Monotonic;
 with CuBit.Net_Channel_Layout;
 with CuBit.Process_IDs;
 with CuBit.Secrets_Protocol;
+with CuBit.Login_Helper_Protocol;
+with CuBit.Secure_Zero;
+with CuBit.Startup_Tables;
+with CuBit.Threads;
 
 procedure Main is
    package DCA renames Domain_Control_ABI;
-   package DI  renames Domain_Identities;
    package CP  renames CuBit.Config_Protocol;
    package FS  renames CuBit.Filesystems;
    package IPC renames CuBit.Handles.IPC;
@@ -38,6 +45,7 @@ procedure Main is
    package M   renames CuBit.Messages;
    package NL  renames CuBit.Net_Channel_Layout;
    package SP  renames CuBit.Secrets_Protocol;
+   package LHP renames CuBit.Login_Helper_Protocol;
    use type FS.Open_Options;
    use type M.Call_Ending;
 
@@ -55,6 +63,40 @@ procedure Main is
    Cmd_Sec_Forget     : constant Unsigned_32 := 16#610B#;
    Cmd_Try_Set_Ceil   : constant Unsigned_32 := 16#610C#;
    Cmd_Sec_Vault_Op   : constant Unsigned_32 := 16#610D#;
+   Cmd_Sec_Set_Targets  : constant Unsigned_32 := 16#610E#;
+   Cmd_Sec_Login_Fetch  : constant Unsigned_32 := 16#610F#;
+   Cmd_TOCTOU_Attack    : constant Unsigned_32 := 16#6111#;
+   Cmd_Try_Debug_Mint   : constant Unsigned_32 := 16#6112#;
+
+   --  SEC-029.6 / SEC-029.7 multi-CPU TOCTOU shared-loan mutator thread state.
+   TOCTOU_Stop  : Boolean := True with Atomic;
+   TOCTOU_Flips : Unsigned_64 := 0 with Atomic;
+   TOCTOU_Addr  : System.Address := System.Null_Address;
+
+   procedure TOCTOU_Mutator (Arg : Unsigned_64) is
+      pragma Unreferenced (Arg);
+      type Wire_U8 is array (0 .. LHP.Fetch_Request_Bytes - 1) of Unsigned_8;
+      Good_Peer : constant String := "mail.example.com";
+      Evil_Peer : constant String := "evil.attacker.xy";
+      Phase     : Boolean := False;
+      Buf       : Wire_U8 with Import, Volatile, Address => TOCTOU_Addr;
+   begin
+      while not TOCTOU_Stop loop
+         if Phase then
+            Buf (LHP.Fetch_Off_Reserved) := 0;
+            for I in 1 .. Good_Peer'Length loop
+               Buf (LHP.Fetch_Off_Peer + I - 1) := Unsigned_8 (Character'Pos (Good_Peer (I)));
+            end loop;
+         else
+            Buf (LHP.Fetch_Off_Reserved) := 1;
+            for I in 1 .. Evil_Peer'Length loop
+               Buf (LHP.Fetch_Off_Peer + I - 1) := Unsigned_8 (Character'Pos (Evil_Peer (I)));
+            end loop;
+         end if;
+         Phase := not Phase;
+         TOCTOU_Flips := TOCTOU_Flips + 1;
+      end loop;
+   end TOCTOU_Mutator;
 
    OP_NET_OPEN : constant Unsigned_32 := 16#0420#;
    REPLY_OK    : constant Unsigned_32 := 16#F000#;
@@ -140,7 +182,7 @@ begin
       case Req.tag.label is
          when Cmd_Ping =>
             Rep.words (0) := 16#504F_4E47#;
-            Rep.words (1) := DI.To_Word (Req.senderDomain);
+            Rep.words (1) := Domain_Identities.To_Word (Req.senderDomain);
             Sent := IPC.Answer_Current (Who, Rep);
 
          when Cmd_Store_Endpoint =>
@@ -536,6 +578,175 @@ begin
                      Tag := IPC.Call (Saved_Eps (4), Sub, Deadline_Ms (4_000));
                      Rep.words := [Unsigned_64 (Tag.label), Sub.words (0), Sub.words (1), Sub.words (3)];
                   end if;
+               end if;
+            end;
+            Sent := IPC.Answer_Current (Who, Rep);
+
+         --  SEC-029.2: Forward Set_Egress_Targets_Operation to secrets.svc.
+         --  Req.words = [tier, name_len, target_count, need_bytes]
+         when Cmd_Sec_Set_Targets =>
+            declare
+               Need : constant Unsigned_64 := Req.words (3);
+               Loan : MO.Memory := MO.No_Memory;
+               Src_A : System.Address;
+               Mapped : Unsigned_64;
+               Got_Mem : Boolean := False;
+               Sub : M.Message := M.NULL_MESSAGE;
+               Tag : M.MessageTag;
+            begin
+               if Work_Buf_OK and then Valid (Saved_Eps (4)) and then Need in 1 .. 4_096 then
+                  CuBit.Memory_Loans.Map_Offered
+                    (Who, 4_096, Writable => False, Mem => Loan, Base => Src_A,
+                     Mapped_Bytes => Mapped, OK => Got_Mem);
+                  if Got_Mem then
+                     declare
+                        Src : Storage_Array (1 .. Storage_Offset (Need)) with Import, Address => Src_A;
+                        Dst : Storage_Array (1 .. Storage_Offset (Need)) with Import, Address => Work_Buf.Base;
+                     begin
+                        Dst := Src;
+                     end;
+                     CuBit.Memory_Loans.Close_Mapped (Loan);
+                     Sub.tag := (label => SP.Set_Egress_Targets_Operation, length => 4,
+                                 protocol => 0, ipc => <>, reserved => 0);
+                     Sub.words := [Req.words (0), Req.words (1), Req.words (2), 0];
+                     Tag := CuBit.Memory_Loans.Call_Lending
+                       (Saved_Eps (4), Sub, Work_Buf, Writable => False,
+                        Deadline => Deadline_Ms (3_000));
+                     Rep.words := [Unsigned_64 (Tag.label), Sub.words (0), 0, 0];
+                  end if;
+               end if;
+            end;
+            Sent := IPC.Answer_Current (Who, Rep);
+
+         --  SEC-029.7: Forward Fetch_Secret_For_Login_Operation to secrets.svc.
+         --  Req.words = [tier, owner_pid, port, proto_code]
+         when Cmd_Sec_Login_Fetch =>
+            declare
+               Loan    : MO.Memory := MO.No_Memory;
+               Src_A   : System.Address;
+               Mapped  : Unsigned_64;
+               Got_Mem : Boolean := False;
+               Sub     : M.Message := M.NULL_MESSAGE;
+               Tag     : M.MessageTag;
+            begin
+               if Work_Buf_OK and then Valid (Saved_Eps (4)) then
+                  CuBit.Memory_Loans.Map_Offered
+                    (Who, 4_096, Writable => True, Mem => Loan, Base => Src_A,
+                     Mapped_Bytes => Mapped, OK => Got_Mem);
+                  if Got_Mem then
+                     declare
+                        Src : Storage_Array (0 .. LHP.Fetch_Request_Bytes - 1)
+                          with Import, Address => Src_A;
+                        Dst : Storage_Array (0 .. LHP.Fetch_Request_Bytes - 1)
+                          with Import, Address => Work_Buf.Base;
+                     begin
+                        CuBit.Secure_Zero.Wipe_Span (Work_Buf.Base, 4_096);
+                        Dst := Src;
+                     end;
+                     Sub.tag := (label => LHP.Fetch_Secret_For_Login_Operation, length => 4,
+                                 protocol => 0, ipc => <>, reserved => 0);
+                     Sub.words := [Req.words (0), Req.words (1), Req.words (2), Req.words (3)];
+                     Tag := CuBit.Memory_Loans.Call_Lending
+                       (Saved_Eps (4), Sub, Work_Buf, Writable => True,
+                        Deadline => Deadline_Ms (3_000));
+                     if M.Ending_Of (Tag) = M.Call_Answered then
+                        Rep.words := [Unsigned_64 (Tag.label), Sub.words (0), 0, 0];
+                        if Tag.label = SP.Reply_OK and then Sub.words (0) in 1 .. 256 then
+                           declare
+                              Out_Src : Storage_Array (0 .. 257) with Import, Address => Work_Buf.Base;
+                              Out_Dst : Storage_Array (0 .. 257) with Import, Address => Src_A;
+                           begin
+                              Out_Dst := Out_Src;
+                           end;
+                        end if;
+                     end if;
+                     CuBit.Secure_Zero.Wipe_Span (Work_Buf.Base, 4_096);
+                     CuBit.Memory_Loans.Close_Mapped (Loan);
+                  end if;
+               end if;
+            end;
+            Sent := IPC.Answer_Current (Who, Rep);
+
+         --  SEC-029.6 / SEC-029.7: Multi-CPU concurrent TOCTOU shared-loan
+         --  mutation attack against Fetch_Secret_For_Login_Operation.
+         --  words(0) = tier, words(1) = owner_pid, words(2) = iterations (<= 40).
+         when Cmd_TOCTOU_Attack =>
+            declare
+               Tier_W    : constant Unsigned_64 := Req.words (0);
+               Owner_PID : constant Unsigned_64 := Req.words (1);
+               Iters     : constant Natural := Natural (Unsigned_64'Min (Req.words (2), 40));
+               type Wire_U8 is array (0 .. LHP.Fetch_Request_Bytes - 1) of Unsigned_8;
+               Buf       : Wire_U8 with Import, Address => Work_Buf.Base;
+               Nm        : constant String := "mail/imap";
+               Pr        : constant String := "mail.example.com";
+               TH        : CuBit.Threads.Thread_Handle := CuBit.Threads.No_Thread;
+               Started, Exited : Boolean := False;
+               Acc_Cnt, Ref_Cnt, Bad_Cnt : Unsigned_64 := 0;
+               Sub       : M.Message;
+               Tag       : M.MessageTag;
+            begin
+               if Work_Buf_OK and then Valid (Saved_Eps (4)) and then Iters > 0 then
+                  TOCTOU_Addr  := Work_Buf.Base;
+                  TOCTOU_Flips := 0;
+                  TOCTOU_Stop  := False;
+                  CuBit.Threads.Start_Managed (TOCTOU_Mutator'Unrestricted_Access, 0, TH, Started);
+
+                  for K in 0 .. Iters - 1 loop
+                     pragma Unreferenced (K);
+                     Buf := [others => 0];
+                     Buf (LHP.Fetch_Off_Name_Len) := Unsigned_8 (Nm'Length);
+                     Buf (LHP.Fetch_Off_Peer_Len) := Unsigned_8 (Pr'Length);
+                     for I in 1 .. Nm'Length loop
+                        Buf (LHP.Fetch_Off_Name + I - 1) := Unsigned_8 (Character'Pos (Nm (I)));
+                     end loop;
+                     for I in 1 .. Pr'Length loop
+                        Buf (LHP.Fetch_Off_Peer + I - 1) := Unsigned_8 (Character'Pos (Pr (I)));
+                     end loop;
+                     Sub := M.NULL_MESSAGE;
+                     Sub.tag := (label => LHP.Fetch_Secret_For_Login_Operation, length => 4,
+                                 protocol => 0, ipc => <>, reserved => 0);
+                     Sub.words :=
+                       [Tier_W, Owner_PID, 993,
+                        Unsigned_64 (LHP.Login_Protocol'Enum_Rep (LHP.IMAP_Login))];
+                     Tag := CuBit.Memory_Loans.Call_Lending
+                       (Saved_Eps (4), Sub, Work_Buf, Writable => True,
+                        Deadline => Deadline_Ms (3_000));
+                     if M.Ending_Of (Tag) = M.Call_Answered then
+                        if Tag.label = SP.Reply_OK then
+                           Acc_Cnt := Acc_Cnt + 1;
+                           if Sub.words (0) /= 17 then
+                              Bad_Cnt := Bad_Cnt + 1;
+                           end if;
+                        else
+                           Ref_Cnt := Ref_Cnt + 1;
+                        end if;
+                     end if;
+                  end loop;
+
+                  TOCTOU_Stop := True;
+                  if Started then
+                     CuBit.Threads.Join
+                       (TH, CuBit.Deadlines.At_Monotonic (Deadline_Ms (3_000)), Exited);
+                  end if;
+                  CuBit.Secure_Zero.Wipe_Span (Work_Buf.Base, 4_096);
+                  Rep.words := [Acc_Cnt + Ref_Cnt, Acc_Cnt, Bad_Cnt, TOCTOU_Flips];
+               end if;
+            end;
+            Sent := IPC.Answer_Current (Who, Rep);
+
+         --  SEC-029.6: Attempt unauthorized kernel Debug.Mint targeting another PID.
+         when Cmd_Try_Debug_Mint =>
+            declare
+               Self_P : constant Process :=
+                 CuBit.Handles.Startup.Process_Named (CuBit.Startup_Tables.Self_Process_Text);
+               Tgt    : constant CuBit.Process_IDs.Process_ID :=
+                 CuBit.Process_IDs.From_Word (Req.words (0));
+               Res    : constant CuBit.Handles.Debug.Mint_Result :=
+                 CuBit.Handles.Debug.Mint (Self_P, Debug_ABI.Observe, Tgt);
+            begin
+               Rep.words (0) := (if Res.Minted then 1 else 0);
+               if not Res.Minted then
+                  Rep.words (1) := Res.Why_Word;
                end if;
             end;
             Sent := IPC.Answer_Current (Who, Rep);

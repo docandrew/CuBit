@@ -173,6 +173,20 @@ package body CuBit.Launch_Authority with SPARK_Mode is
       elsif Service = Config_Service and then Held_Prefix'Length = 0 then
          --  config-all (Everything: no prefix) covers every key prefix.
          return True;
+      elsif Service = Secrets_Service then
+         if Held_Prefix'Length = 1 and then Held_Prefix (Held_Prefix'First) = '*' then
+            return Prefix'Length > 0;
+         elsif Held_Prefix'Length >= 2 and then Held_Prefix (Held_Prefix'Last) = '*' then
+            declare
+               Base_Len : constant Natural := Held_Prefix'Length - 1;
+            begin
+               return Prefix'Length >= Base_Len
+                 and then (for all I in 0 .. Base_Len - 1 =>
+                             Prefix (Prefix'First + I) = Held_Prefix (Held_Prefix'First + I));
+            end;
+         else
+            return Held_Prefix = Prefix;
+         end if;
       else
          return Held_Prefix = Prefix;
       end if;

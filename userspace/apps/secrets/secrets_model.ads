@@ -19,10 +19,14 @@ package Secrets_Model with
    SPARK_Mode => On,
    Pure
 is
-   Max_Entries   : constant := 64;
-   Max_Rooms     : constant := 16;
-   Max_Name_Len  : constant := 64;
-   Max_Label_Len : constant := 24;
+   Max_Entries     : constant := 64;
+   Max_Rooms       : constant := 16;
+   Max_Name_Len    : constant := 64;
+   Max_Holder_Len  : constant := 64;
+   Max_Summary_Len : constant := 96;
+   Max_Label_Len   : constant := 24;
+
+   type Main_Tab is (Tab_Secrets, Tab_SignIn, Tab_Zones_Backup);
 
    subtype Entry_Count is Natural range 0 .. Max_Entries;
    subtype Entry_Index is Positive range 1 .. Max_Entries;
@@ -43,6 +47,13 @@ is
       Persistence_Enabled : Boolean     := False;
       Locked              : Boolean     := True;
       Hardware_Only       : Boolean     := False;
+      TPM_Anti_Rollback    : Boolean     := False;
+      TPM_Sealed           : Boolean     := False;
+      PCR_Policy_Bound     : Boolean     := False;
+      Vault_Missing_Tamper : Boolean     := False;
+      IOMMU_Active         : Boolean     := False;
+      FIDO2_Enrolled       : Boolean     := False;
+      PIV_ECDH_Enrolled    : Boolean     := False;
       Slot_Mask           : Unsigned_32 := 0;
       Generation          : Unsigned_64 := 0;
       Total_Failures      : Unsigned_64 := 0;
@@ -52,10 +63,14 @@ is
 
    --  Write-only secret metadata row (ZERO value field by design!).
    type Secret_Entry is record
-      Name        : String (1 .. Max_Name_Len) := [others => ' '];
-      Name_Len    : Natural range 0 .. Max_Name_Len := 0;
-      Holder_Role : Unsigned_64 := 0;
-      Use_Revoked : Boolean := False;
+      Name            : String (1 .. Max_Name_Len) := [others => ' '];
+      Name_Len        : Natural range 0 .. Max_Name_Len := 0;
+      Holder_ID       : String (1 .. Max_Holder_Len) := [others => ' '];
+      Holder_Len      : Natural range 0 .. Max_Holder_Len := 0;
+      Target_Count    : Natural range 0 .. 4 := 0;
+      Targets_Summary : String (1 .. Max_Summary_Len) := [others => ' '];
+      Summary_Len     : Natural range 0 .. Max_Summary_Len := 0;
+      Use_Revoked     : Boolean := False;
    end record;
 
    type Secret_Entry_Array is array (Entry_Index) of Secret_Entry;
@@ -143,6 +158,17 @@ is
    function Holder_Label (Role : Unsigned_64) return String
    with Global => null;
 
+   --  Plain-English app label for a signed package ID (e.g. "com.cubit.mail"
+   --  -> "Mail", "com.cubit.secrets" -> "Saved manually"). Full package ID is
+   --  kept available for hover tooltips and audit details.
+   function Friendly_App_Name (Holder_ID : String) return String
+   with Global => null;
+
+   --  True when the secret was saved manually by the user rather than enrolled
+   --  by an external app (used to disable the per-app Enabled checkbox).
+   function Is_Personal_Secret (Holder_ID : String) return Boolean
+   with Global => null;
+
    --  Human-readable Room Lock Rule summary for a configured Trust Zone.
    function Lock_Rule_Summary (R : Room_Lock_Rule) return String
    with Global => null;
@@ -152,5 +178,26 @@ is
    with Global => null,
         Pre    => Num <= 512 and then Den <= 512,
         Post   => Scale_RGB'Result <= 16#FFFFFF#;
+
+   --  SEC-029.6 Wave 5: Pure SPARK passphrase strength indicator for vault
+   --  creation and encrypted backup export modals.
+   type Passphrase_Strength is
+     (Pass_Too_Short,
+      Pass_Weak,
+      Pass_Fair,
+      Pass_Strong);
+
+   function Evaluate_Passphrase_Strength (Pass : String) return Passphrase_Strength
+   with Global => null,
+        Pre    => Pass'Length <= 256,
+        Post   =>
+          (if Pass'Length < 8 then
+             Evaluate_Passphrase_Strength'Result = Pass_Too_Short)
+          and then
+          (if Evaluate_Passphrase_Strength'Result = Pass_Strong then
+             Pass'Length >= 12);
+
+   function Strength_Label (S : Passphrase_Strength) return String
+   with Global => null;
 
 end Secrets_Model;

@@ -71,7 +71,17 @@
 # Metrics: the series a reader may read from metrics.svc (MET-002), read
 # only, by name prefix, (Scope.Metrics (Scope_Place.Under "desktop.")), or
 # all of them, (Scope.Metrics Scope_Place.Everything).
-(type Scope (variant (Filesystem Access_Scope) (Config Access_Scope) (TLS String) (Metrics Scope_Place)))
+# Secrets: manifest-declared secret scopes enforced by secrets.svc (SEC-029.1),
+# e.g. (Scope.Secrets (Secret_Scope [Secret_Right.Read] "mail/cache-key")).
+# Login Helpers are authorized separately via Scope.Login_Helper naming the
+# exact allowed Login_Protocol(s) and non-wildcard secret name/pattern, e.g.
+#   (Scope.Login_Helper (Login_Helper_Scope [Login_Protocol.IMAP_Login] "mail/acc-*")).
+(type Login_Protocol (enum IMAP_Login SMTP_Auth_Plain HTTP_Bearer HTTP_Basic HTTP_API_Key))
+(type Secret_Right (enum Read Write_Only Admin))
+(type Secret_Scope (record (rights (List Secret_Right)) (pattern String)))
+(type Login_Helper_Scope (record (protocols (List Login_Protocol)) (pattern String)))
+(type Scope (variant (Filesystem Access_Scope) (Config Access_Scope) (TLS String)
+  (Metrics Scope_Place) (Secrets Secret_Scope) (Login_Helper Login_Helper_Scope)))
 # A program's inlets and outlets (docs/ccl-launch-parameters.md, "Inlets and
 # outlets, not stdio"): any number, each with a fully qualified name
 # (unix.stderr, com.cubit.stdlog), an element type, a signal kind and its
@@ -166,6 +176,23 @@
   (activation Activation_Mode)
   (ram_ceiling_mb Integer 32)
   (max_clients Integer 1)))
+# First-class Login Helper offer (SEC-029.7):
+# A tiny, zero-filesystem, zero-UI, zero-outbound-network helper that borrows
+# an untouched WebPKI-verified TLS connection (Bytes_Tx = 0, Bytes_Rx = 0)
+# from an app, runs a single protocol login handshake using a secret
+# authorized by secrets.svc for that app and verified peer, scrubs memory,
+# and returns the authenticated connection.
+# Enforced statically by ccl-manifest & procmgr:
+#   - ZERO filesystem, config, TLS, metrics, or secrets scopes
+#   - ZERO may_launch authority
+#   - May ONLY request: logstore, process-manager, tls, secrets
+#   - Compiles onto .cubit.interfaces with Purity_Class.Login_Helper
+(type Login_Helper_Offer (record
+  (interface String)
+  (protocols (List Login_Protocol))
+  (activation Activation_Mode)
+  (ram_ceiling_mb Integer 16)
+  (max_clients Integer 8)))
 (type Zone_Isolation (enum None Shielded_Web Shielded_Offline))
 (type App_Presentation (record
   (name String)
@@ -175,7 +202,8 @@
   (Undeclared)
   (Declared App_Presentation)
   (Headless (List Interface_Offer))
-  (Model_Function (List Model_Function_Offer))))
+  (Model_Function (List Model_Function_Offer))
+  (Login_Helper (List Login_Helper_Offer))))
 (type Executable_Manifest (record
   (identity String) (version String)
   (requests (List Request) []) (scopes (List Scope) [])

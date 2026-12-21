@@ -542,6 +542,102 @@ begin
       Check (not QR_OK, "Auth_QR rejects payloads exceeding Version 6-L capacity (134 bytes)");
    end;
 
+   ---------------------------------------------------------------------------
+   --  7. SEC-029.4: PIV Slot 9D ECDH Key Agreement (P-256 & P-384 + Negative)
+   ---------------------------------------------------------------------------
+   declare
+      use type PIV.Status, PIV.Index, PIV.Byte;
+      Mock_Mode : Natural := 0;
+
+      procedure Mock_ECDH_Transmit
+        (Cmd      : in     PIV.Bytes;
+         Resp     :    out PIV.Bytes;
+         Resp_Len :    out PIV.Index;
+         OK       :    out Boolean)
+      is
+      begin
+         Resp := [others => 0];
+         Resp_Len := 0;
+         OK := True;
+         --  Verify GENERAL AUTHENTICATE (00 87 <alg> 9D) with tag 7C { 82 00, 85 <pub> }
+         if Cmd'Length < 11
+           or else Cmd (Cmd'First) /= 16#00# or else Cmd (Cmd'First + 1) /= 16#87#
+           or else Cmd (Cmd'First + 3) /= 16#9D#
+           or else Cmd (Cmd'First + 5) /= 16#7C#
+           or else Cmd (Cmd'First + 9) /= 16#85#
+         then
+            Resp (Resp'First) := 16#6A#;
+            Resp (Resp'First + 1) := 16#80#;
+            Resp_Len := 2;
+            return;
+         end if;
+         if Mock_Mode = 1 and then Cmd (Cmd'First + 2) = 16#11# then
+            --  P-256 valid 32B shared secret: 7C 22 82 20 <32 bytes> 90 00
+            Resp (Resp'First + 0) := 16#7C#;
+            Resp (Resp'First + 1) := 34;
+            Resp (Resp'First + 2) := 16#82#;
+            Resp (Resp'First + 3) := 32;
+            for I in PIV.Index range 0 .. 31 loop
+               Resp (Resp'First + 4 + I) := PIV.Byte (16#A0# + Natural (I));
+            end loop;
+            Resp (Resp'First + 36) := 16#90#;
+            Resp (Resp'First + 37) := 16#00#;
+            Resp_Len := 38;
+         elsif Mock_Mode = 2 and then Cmd (Cmd'First + 2) = 16#14# then
+            --  P-384 valid 48B shared secret: 7C 32 82 30 <48 bytes> 90 00
+            Resp (Resp'First + 0) := 16#7C#;
+            Resp (Resp'First + 1) := 50;
+            Resp (Resp'First + 2) := 16#82#;
+            Resp (Resp'First + 3) := 48;
+            for I in PIV.Index range 0 .. 47 loop
+               Resp (Resp'First + 4 + I) := PIV.Byte (16#B0# + Natural (I));
+            end loop;
+            Resp (Resp'First + 52) := 16#90#;
+            Resp (Resp'First + 53) := 16#00#;
+            Resp_Len := 54;
+         else
+            --  Truncated (16B) shared secret -> must be rejected as Malformed_Response
+            Resp (Resp'First + 0) := 16#7C#;
+            Resp (Resp'First + 1) := 18;
+            Resp (Resp'First + 2) := 16#82#;
+            Resp (Resp'First + 3) := 16;
+            Resp (Resp'First + 20) := 16#90#;
+            Resp (Resp'First + 21) := 16#00#;
+            Resp_Len := 22;
+         end if;
+      end Mock_ECDH_Transmit;
+
+      Pub256  : PIV.Bytes (0 .. 64) := [0 => 16#04#, others => 16#55#];
+      Pub384  : PIV.Bytes (0 .. 96) := [0 => 16#04#, others => 16#77#];
+      Sec_Out : PIV.Bytes (0 .. 47) := [others => 0];
+      Sec_Len : PIV.Index := 0;
+      St      : PIV.Status;
+   begin
+      Mock_Mode := 1;
+      PIV.Key_Agreement_ECDH
+        (Mock_ECDH_Transmit'Unrestricted_Access, PIV.Slot_9D_Key_Management,
+         PIV.ECC_P256, Pub256, Sec_Out, Sec_Len, St);
+      Check (St = PIV.Success and then Sec_Len = 32
+             and then Sec_Out (0) = 16#A0# and then Sec_Out (31) = 16#BF#,
+             "SEC-029.4: PIV Slot 9D ECDH P-256 parses exact 32-byte shared secret");
+
+      Mock_Mode := 2;
+      PIV.Key_Agreement_ECDH
+        (Mock_ECDH_Transmit'Unrestricted_Access, PIV.Slot_9D_Key_Management,
+         PIV.ECC_P384, Pub384, Sec_Out, Sec_Len, St);
+      Check (St = PIV.Success and then Sec_Len = 48
+             and then Sec_Out (0) = 16#B0# and then Sec_Out (47) = 16#DF#,
+             "SEC-029.4: PIV Slot 9D ECDH P-384 parses exact 48-byte shared secret");
+
+      Mock_Mode := 3;
+      PIV.Key_Agreement_ECDH
+        (Mock_ECDH_Transmit'Unrestricted_Access, PIV.Slot_9D_Key_Management,
+         PIV.ECC_P256, Pub256, Sec_Out, Sec_Len, St);
+      Check (St = PIV.Malformed_Response and then Sec_Len = 0
+             and then (for all B of Sec_Out => B = 0),
+             "SEC-029.4: PIV Slot 9D ECDH rejects wrong-length response and zeroes output");
+   end;
+
    Put_Line ("auth-hwkey:" & Checks'Image & " checks," & Failed'Image & " failed");
    if Failed /= 0 then
       raise Program_Error with "auth-hwkey test failed";

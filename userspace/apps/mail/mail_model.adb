@@ -176,12 +176,10 @@ package body Mail_Model is
      (Preset    : Provider_Preset;
       IMAP_Host : out String; IMAP_Len : out Natural; IMAP_Port : out Port_Number;
       SMTP_Host : out String; SMTP_Len : out Natural; SMTP_Port : out Port_Number;
-      Def_User  : out String; User_Len : out Natural;
-      Def_Pass  : out String; Pass_Len : out Natural)
+      Def_User  : out String; User_Len : out Natural)
    is
    begin
       Set_Bounded (Def_User, User_Len, "");
-      Set_Bounded (Def_Pass, Pass_Len, "");
       case Preset is
          when Preset_Test_Server =>
             Set_Bounded (IMAP_Host, IMAP_Len, "mail-test.cubit.internal");
@@ -189,7 +187,6 @@ package body Mail_Model is
             Set_Bounded (SMTP_Host, SMTP_Len, "mail-test.cubit.internal");
             SMTP_Port := 1465;
             Set_Bounded (Def_User, User_Len, "doc@cubit-test.local");
-            Set_Bounded (Def_Pass, Pass_Len, "test-app-password");
          when Preset_Fastmail =>
             Set_Bounded (IMAP_Host, IMAP_Len, "imap.fastmail.com");
             IMAP_Port := 993;
@@ -258,7 +255,6 @@ package body Mail_Model is
       IMAP_Port    : Port_Number;
       SMTP_Host    : String;
       SMTP_Port    : Port_Number;
-      Password     : String;
       Slot_Out     : out Account_Count_Type;
       OK           : out Boolean)
    is
@@ -291,8 +287,7 @@ package body Mail_Model is
 
       declare
          A : Account_Info renames M.Accounts (Slot);
-         Prev_Pass     : constant String := A.Password;
-         Prev_Pass_Len : constant Natural := A.Pass_Len;
+         Prev_Enrolled : constant Boolean := (Edit_Idx = Slot and then A.Password_Enrolled);
       begin
          Set_Bounded (A.Display_Name, A.Name_Len, Clean_Name);
          Set_Bounded (A.Address, A.Addr_Len, Clean_Addr);
@@ -303,14 +298,7 @@ package body Mail_Model is
          A.SMTP_Port := SMTP_Port;
          Set_Bounded (A.Protocol, A.Proto_Len, "IMAPS");
          Set_Bounded (A.Secret_Key, A.Secret_Len, "mail/acc-" & Trim_Img (Natural (Slot)));
-         if Password'Length > 0 then
-            Set_Bounded (A.Password, A.Pass_Len, Password);
-         elsif Edit_Idx = Slot and then Prev_Pass_Len > 0 then
-            Set_Bounded (A.Password, A.Pass_Len, Prev_Pass (1 .. Prev_Pass_Len));
-         else
-            A.Password := [others => ' '];
-            A.Pass_Len := 0;
-         end if;
+         A.Password_Enrolled := Prev_Enrolled;
          A.Connected := False;
          A.Err_Len := 0;
       end;
@@ -326,8 +314,6 @@ package body Mail_Model is
       if Idx > M.Account_Count then
          return;
       end if;
-      M.Accounts (Idx).Password := [others => ' '];
-      M.Accounts (Idx).Pass_Len := 0;
       for I in Idx .. M.Account_Count - 1 loop
          M.Accounts (I) := M.Accounts (I + 1);
          Set_Bounded (M.Accounts (I).Secret_Key, M.Accounts (I).Secret_Len,
@@ -341,20 +327,12 @@ package body Mail_Model is
       Set_Status (M, "Removed mail account");
    end Remove_Account;
 
-   procedure Set_Account_Password (M : in out App_State; Idx : Account_Index; Password : String) is
+   procedure Set_Password_Enrolled (M : in out App_State; Idx : Account_Index; Enrolled : Boolean) is
    begin
       if Idx <= M.Account_Count then
-         Set_Bounded (M.Accounts (Idx).Password, M.Accounts (Idx).Pass_Len, Password);
+         M.Accounts (Idx).Password_Enrolled := Enrolled;
       end if;
-   end Set_Account_Password;
-
-   procedure Wipe_Passwords (M : in out App_State) is
-   begin
-      for I in Account_Index loop
-         M.Accounts (I).Password := [others => ' '];
-         M.Accounts (I).Pass_Len := 0;
-      end loop;
-   end Wipe_Passwords;
+   end Set_Password_Enrolled;
 
    procedure Add_VCard_Contact (M : in out App_State; VCard : String) is
       C  : CuBit.Mail.Contact_Record;
@@ -1046,7 +1024,7 @@ package body Mail_Model is
       Has_Live_SMTP : constant Boolean :=
         M.Account_Count > 0
         and then M.Accounts (Acc_Idx).SMTP_Len > 0
-        and then M.Accounts (Acc_Idx).Pass_Len > 0;
+        and then M.Accounts (Acc_Idx).Password_Enrolled;
       Raw : constant String :=
         "From: " & Active_From_Header (M) & CRLF &
         "To: " & Clean_To & CRLF &
@@ -1367,7 +1345,6 @@ package body Mail_Model is
                            IMAP_Port    => Port_Number (IP_Val),
                            SMTP_Host    => S_Host,
                            SMTP_Port    => Port_Number (SP_Val),
-                           Password     => "",
                            Slot_Out     => Slot,
                            OK           => Added_OK);
                         if Added_OK and then BCnt >= 7 and then Slot in 1 .. M.Account_Count then
