@@ -22,7 +22,7 @@ is
    --  may launch, the front end's own) fits. 41 with power.* (PWR-004) and
    --  net.*, archive.*, git.* (SELF-003) together; 48 leaves a little room.
    MAX_INTERFACES  : constant := 64;
-   MAX_OPERATIONS  : constant := 24;
+   MAX_OPERATIONS  : constant := 31;
 
    subtype Parameter_Count is Natural range 0 .. 1;
    -- Ordinary data arguments, excluding an optional owned receiver. A source

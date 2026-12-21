@@ -1,4 +1,39 @@
-# CuBit status symbols
+# CuBit default icon catalog
+
+[default.cvif](default.cvif), `CuBit.UI.Symbols.Bytes` and
+[`CuBit.UI.Stock_Icons`](../../userspace/lib/ui/cubit-ui-stock_icons.ads) are
+generated together. The 661 entries include desktop and alternate artwork,
+Deskbar states, Mail actions and file types. Desktop's application launch list
+remains separate. A name in the catalog does not add an application.
+
+## Using the catalog in Ada
+
+Keep a bounded context with the view. Choose its capacity for the number of
+distinct icon, size and tint combinations visible together. Each slot holds
+one decoded program and a bitmap up to 40 px. Larger sizes reuse the decoded
+program and render pixels on demand. Badges are drawn separately. The [selection effects guide](../desktop-icons/badges.md#selection-effects)
+covers outline, aura, shadow, hit testing and warming the raster cache.
+
+```ada
+package Art renames CuBit.UI.Icon_Catalogs;
+package Stock renames CuBit.UI.Stock_Icons;
+Ctx : Art.Context (8);
+--  In the drawing routine
+Art.Draw (Ctx, C, Bounds, Stock.File_Md);
+Art.Draw (Ctx, C, Bounds, Stock.Sheet_Photo,
+          Ribbon => CuBit.UI.Icon_Ribbons.Make ("JPG", 16#DC4688#));
+Art.Draw (Ctx, C, Bounds, Art.Lookup (Ctx, "pump"));
+```
+
+Use `Register` for immutable application-owned pack bytes with a lifetime
+covering registration. IDs 1 through 16 are local to a context. Zero is
+reserved for stock. Look up custom artwork with `Art.Lookup (Ctx, Name, ID)`.
+Missing names yield `No_Icon`. Unloading or replacing the pack invalidates its
+old references. Retain names in saved diagrams and IPC. Resolve them again
+in the receiving context. A reference is a local handle whose index can
+change on regeneration.
+
+## Using the catalog in CCL
 
 In CCL Workbench, use the exact names below with `ui.icon`. For example,
 this shows the number of scheduled jobs next to Output.
@@ -15,6 +50,28 @@ source for real measurements and status.
 
 | Category | Names |
 | --- | --- |
+| Playback | `media-prev`, `media-play`, `media-pause`, `media-stop`, `media-record`, `media-next` |
+| File actions | `save`, `search`, `new-file`, `folder-new`, `eject`, `trash`, `sweep`, `prune` |
+| Navigation and layout | `arrow-back`, `arrow-fwd`, `arrow-up`, `redo`, `split-pane`, `sidebar`, `filter` |
+| Reading and favorites | `dictionary`, `thesaurus`, `bookmark`, `star`, `pin`, `clip-pin` |
+| Audio and messaging | `microphone`, `headphones`, `podcast`, `send`, `attach`, `qr-code` |
+| Image editing | `rotate-ccw`, `rotate-cw`, `crop`, `annot-arrow`, `redact` |
+| Locations, timing and graphics | `globe`, `map-pin`, `stopwatch`, `gpu` |
+| Models | `ai`, `neural-net`, `llm-dense`, `llm-moe`, `classifier`, `model-file`, `cloud-ai` |
+| AI tasks | `spam-filter`, `mail-urgent`, `summarize`, `chat-ai`, `embed-vec`, `vision-ai`, `speech-ai` |
+| Computer hardware | `cpu`, `memory-dimm`, `gpu-card`, `usb-plug`, `usb-port`, `motherboard`, `kvm` |
+| Pointing devices and keyboard | `mouse`, `touchpad`, `trackball`, `trackpoint`, `osk` |
+| PC cooling and lighting | `case-fan`, `cpu-cooler`, `rgb-fan`, `rgb-control` |
+| Video plugs | `hdmi-plug`, `dp-plug`, `dvi-plug`, `vga-plug`, `usb-c-plug` |
+| Video sockets | `hdmi-port`, `dp-port`, `dvi-port`, `vga-port`, `usb-c-port` |
+| PC storage | `cdrom`, `disk-cloner`, `nvme`, `ssd`, `hdd` |
+| Execution and privacy | `gpu-compute`, `cpu-engine`, `gpu-shield`, `zeroize`, `ai-tasks` |
+| Blank sheets for ribbons | `sheet-lines`, `sheet-md`, `sheet-grid`, `sheet-code`, `sheet-term`, `sheet-photo`, `sheet-path`, `sheet-audio`, `sheet-play`, `sheet-zip` |
+| Documents | `file-txt`, `file-md`, `file-pdf`, `file-doc`, `file-log`, `file-csv`, `file-generic` |
+| Source and data | `file-ccl`, `file-ada`, `file-py`, `file-sh`, `file-json`, `file-xml`, `file-html`, `file-css`, `file-bin` |
+| Images and media | `file-jpeg`, `file-png`, `file-gif`, `file-svg`, `file-cvif`, `file-audio`, `file-video` |
+| Archives | `file-zip`, `file-tar` |
+| Mail | `compose`, `reply`, `reply-all`, `forward`, `mail-archive`, `delete`, `alerts`, `alerts-off`, `contacts`, `sync`, `star-off`, `star-on`, `todo`, `add-calendar`, `quarantine` |
 | Alerts & states | `warning`, `alarm`, `fault`, `stop`, `ready`, `info` |
 | Contextual help | `more-info`, `help`, `question` |
 | Sensors & readings | `sensor`, `temperature`, `remote-temp`, `temp-probe`, `humidity`, `pressure`, `level`, `flow` |
@@ -103,7 +160,7 @@ Workbench provides one bubble at the right of the live label. The first
 line is the tooltip. Activating the bubble opens the message in a modal.
 Use `(ui.more-info "")` to remove it. Changing the text updates the next
 opening and leaves an open dialog stable. The operation uses the Workbench
-`ui` 1.5 control grant. It accepts one string of up to 1,024 bytes and
+`ui` control grant. It accepts one string of up to 1,024 bytes and
 returns a Boolean. See the [runnable example](../../tests/ccl-badges/more-info.ccl).
 
 ### In a native CuBit window
@@ -284,11 +341,74 @@ or [instruments.py](../desktop-icons/instruments.py). The sync arrows live in
 [make.py](../desktop-icons/make.py). Keep names unique
 across both catalogs and within the taskbar protocol's 12-byte name field.
 
-Regenerate the standalone files and shared pack from the repository root.
+Use `ai` for a provider-neutral AI feature. The same purple hexagon identifies
+`cloud-ai`, `chat-ai` and `ai-tasks`. Use `neural-net` for a model or its
+architecture.
+
+## Regeneration and previews
+
+Edit [file_symbols.py](../desktop-icons/file_symbols.py) for file sheets,
+[model_symbols.py](../desktop-icons/model_symbols.py) for Models, or
+[action_symbols.py](../desktop-icons/action_symbols.py) for Mail. The names
+`archive` and `wifi` still select the desktop art. The Mail tray is
+`mail-archive`. See [Deskbar states](../deskbar-icons/README.md) for the
+compact network, battery and audio names.
+
+[Toolbar actions](../desktop-icons/toolbar_symbols.py) use short stock names
+that fit the 12-byte taskbar field. Use `arrow-fwd` for forward navigation,
+`forward` to forward a message and `annot-arrow` to draw an arrow on an image.
+Use `media-stop` for playback and reserve `stop` and `e-stop` for equipment.
+Use `sweep` (broom) for general cleanup and `prune` (shears) for trimming
+old items or branches. The glossy pushpin from Clipboard is `clip-pin`.
+The simpler `pin` fits compact toolbar buttons. Use `map-pin` for locations.
+The single-fan `gpu` works at toolbar sizes. The isometric `gpu-card` and
+`gpu-compute` depict hardware and compute backends.
+
+The single `star` marks favorites. Use the matching `star-on` and `star-off`
+pair for a toggle. The `qr-code` pictogram contains no encoded data.
+
+For custom file artwork, choose a sheet and supply a literal
+[ribbon](../desktop-icons/badges.md#ribbons). The caller decides which
+label to display. Static `file-*` icons remain available for name-only clients.
+
+Run these commands from the repository root in the Nix development shell.
 
 ```sh
-nix develop -c python3 -B assets/desktop-icons/make.py
+python3 -B assets/desktop-icons/make.py
+make -C userspace/rust fonts-host
+gprbuild -p -P tests/ccl-badges/badge_tests.gpr file_preview.adb
+tests/ccl-badges/build/file_preview /tmp/cubit-file-icons.ppm
 ```
+
+### Tree icons
+
+Pass an `Icon_Ref` and its owning catalog to `CuBit.UI.Trees.Tree_Item`.
+The application chooses the artwork. Keep the catalog with the view and
+reuse it across rows and frames.
+
+```ada
+package Art renames CuBit.UI.Icon_Catalogs;
+package Stock renames CuBit.UI.Stock_Icons;
+Catalog : aliased Art.Context (12);
+
+--  In the drawing routine
+CuBit.UI.Trees.Tree_Item
+  (C, UI, Controls, ID, Row, Damage, Colors, "Processors", Index, Selected,
+   icon => Stock.Cpu, Art => Catalog'Access, result => Result);
+```
+
+For a registered custom pack, resolve `Art.Lookup (Catalog, "pump", 1)`
+when loading the model and pass the resulting reference in `icon`. Resolve
+again after replacing the pack. Omit both parameters for a text-only row.
+Missing or expired references reserve no space.
+
+The widget reserves 20 logical pixels plus a four-pixel gap for a valid
+icon. `Art.Draw_Native` renders at physical density and clips partial rows.
+The same cache covers 20 px at 100% through 40 px at 200%. Size the context
+for the distinct icons visible together. The hosted `tree_preview` target
+in `tests/ui-polish/polish.gpr` draws both Alloy themes.
+
+### Isometric models
 
 The aerospace, ground operations, maritime, rail, city and road symbols have 3D models.
 To export GLB files with their icon cameras, run this from the repository

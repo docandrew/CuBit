@@ -11,13 +11,12 @@
 --  previews, and Contacts CRUD.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF;
 with CuBit.CVIF.Codec;
 with CuBit.Mail;
 with CuBit.UI.Status_Lines;
 with CuBit.UI.Widgets;
 with CuBit.UI_Metrics;
-with Mail_Toolbar_Icons;
+with CuBit.UI.Symbols;
 
 package body Mail_View is
    package UI    renames CuBit.UI;
@@ -31,10 +30,9 @@ package body Mail_View is
    package PE    renames Port_Edits;
    package MM    renames Mail_Model;
    package CM    renames CuBit.Mail;
-   package CV    renames CuBit.CVIF;
    package CVC   renames CuBit.CVIF.Codec;
    use type Ctl.Pointer_Action;
-   use type CV.Color, CVC.Decode_Status;
+   use type CVC.Decode_Status;
    use type MM.Mailbox_Kind, MM.View_Mode, MM.Email_Count, MM.Visible_Count_Type,
             MM.Account_Count_Type, MM.Contact_Count_Type, MM.Link_Count_Type;
    use type CM.Security_Verdict, CM.Link_Risk, CM.Auth_Status;
@@ -207,70 +205,7 @@ package body Mail_View is
          when CM.Auth_None => "None");
 
    ---------------------------------------------------------------------------
-   --  CVIF v1 full-color vector icons (toolbar pack + matching message actions)
-   ---------------------------------------------------------------------------
-   Icon_Ink : constant CV.Color := 16#172841#;
-
-   function U (Units : Integer) return CV.Coord is (CV.Coord (Units * CV.Unit_Scale));
-   function Pt (X, Y : Integer) return CV.Point is ((X => U (X), Y => U (Y)));
-
-   type Point_List is array (Positive range <>) of CV.Point;
-
-   function Poly_Cmd
-     (Pts  : Point_List;
-      C0   : CV.Color;
-      C1   : CV.Color := 0;
-      Axis : CV.Gradient_Axis := CV.Solid;
-      Sil  : Natural := 0) return CV.Command
-   is
-      Cmd : CV.Command :=
-        (Kind => CV.Shape_Polygon, Count => Pts'Length,
-         C0 => C0, C1 => (if C1 = 0 then C0 else C1), Axis => Axis,
-         Silhouette => CV.Stroke_Width (Sil * CV.Unit_Scale), others => <>);
-   begin
-      for I in Pts'Range loop
-         Cmd.Verts (I - Pts'First + 1) := Pts (I);
-      end loop;
-      return Cmd;
-   end Poly_Cmd;
-
-   function Line_Cmd
-     (Pts     : Point_List;
-      W_Units : Positive := 4;
-      C0      : CV.Color := Icon_Ink) return CV.Command
-   is
-      Cmd : CV.Command :=
-        (Kind => CV.Shape_Polyline, Count => Pts'Length,
-         Width => CV.Stroke_Width (W_Units * CV.Unit_Scale),
-         C0 => C0, C1 => C0, others => <>);
-   begin
-      for I in Pts'Range loop
-         Cmd.Verts (I - Pts'First + 1) := Pts (I);
-      end loop;
-      return Cmd;
-   end Line_Cmd;
-
-   function RRect_Cmd
-     (X, Y, W, H : Integer;
-      C0   : CV.Color;
-      C1   : CV.Color := 0;
-      Axis : CV.Gradient_Axis := CV.Solid;
-      R    : Natural := 2;
-      Sil  : Natural := 0) return CV.Command
-   is
-     (Kind => CV.Shape_RRect, X => U (X), Y => U (Y), W => U (W), H => U (H),
-      Radius => CV.Radius_Value (R * CV.Unit_Scale),
-      C0 => C0, C1 => (if C1 = 0 then C0 else C1), Axis => Axis,
-      Silhouette => CV.Stroke_Width (Sil * CV.Unit_Scale), others => <>);
-
-   function Circle_Cmd
-     (CX, CY : Integer;
-      R  : Natural;
-      C0 : CV.Color) return CV.Command
-   is
-     (Kind => CV.Shape_Circle, X => U (CX), Y => U (CY),
-      Radius => CV.Radius_Value (R * CV.Unit_Scale), C0 => C0, C1 => C0, others => <>);
-
+   --  Resolve the shared default artwork once per view.
    procedure Init_Mail_Icons (V : in out View_State) is
       Pack   : CVC.Pack_View;
       Status : CVC.Decode_Status := CVC.OK;
@@ -281,67 +216,31 @@ package body Mail_View is
       begin
          Ico.Clear (Obj);
          if Status = CVC.OK then
-            Ico.Load_From_Pack_Name (Obj, Mail_Toolbar_Icons.Pack, Pack, Name, Found, St);
+            Ico.Load_From_Pack_Name (Obj, CuBit.UI.Symbols.Bytes, Pack, Name, Found, St);
             if not Found or else St /= CVC.OK then
                Ico.Clear (Obj);
             end if;
          end if;
       end Load_Pack_Icon;
 
-      Star_Pts : constant Point_List :=
-        [Pt (24, 5), Pt (29, 17), Pt (42, 18), Pt (32, 27), Pt (35, 41),
-         Pt (24, 33), Pt (13, 41), Pt (16, 27), Pt (6, 18), Pt (19, 17)];
-      Shield_Pts : constant Point_List :=
-        [Pt (24, 5), Pt (40, 11), Pt (38, 28), Pt (24, 43), Pt (10, 28), Pt (8, 11)];
    begin
-      CVC.Inspect_Pack (Mail_Toolbar_Icons.Pack, Pack, Status);
+      CVC.Inspect_Pack (CuBit.UI.Symbols.Bytes, Pack, Status);
       Load_Pack_Icon (V.Ico_Compose,    "compose");
       Load_Pack_Icon (V.Ico_Reply,      "reply");
       Load_Pack_Icon (V.Ico_Reply_All,  "reply-all");
       Load_Pack_Icon (V.Ico_Forward,    "forward");
-      Load_Pack_Icon (V.Ico_Archive,    "archive");
+      Load_Pack_Icon (V.Ico_Archive,    "mail-archive");
       Load_Pack_Icon (V.Ico_Delete,     "delete");
       Load_Pack_Icon (V.Ico_Alerts,     "alerts");
       Load_Pack_Icon (V.Ico_Alerts_Off, "alerts-off");
       Load_Pack_Icon (V.Ico_Contacts,   "contacts");
       Load_Pack_Icon (V.Ico_Sync,       "sync");
 
-      --  Full-color message-only icons styled to match the Mail CVIF pack
-      Ico.Load_Commands
-        (V.Ico_Star_Off,
-         [Poly_Cmd (Star_Pts, C0 => 16#E9EEF4#, C1 => 16#B8C4D4#, Axis => CV.Vertical, Sil => 4)],
-         Ink => Icon_Ink, Tintable => False);
-
-      Ico.Load_Commands
-        (V.Ico_Star_On,
-         [Poly_Cmd (Star_Pts, C0 => 16#FFE95C#, C1 => 16#F59E0B#, Axis => CV.Vertical, Sil => 4),
-          Line_Cmd ([Pt (24, 11), Pt (27, 18)], 2, 16#FFFBE0#)],
-         Ink => Icon_Ink, Tintable => False);
-
-      Ico.Load_Commands
-        (V.Ico_Todo,
-         [RRect_Cmd (7, 7, 34, 34, C0 => 16#4ADE80#, C1 => 16#15803D#, Axis => CV.Vertical, R => 6, Sil => 4),
-          Line_Cmd ([Pt (14, 24), Pt (21, 32), Pt (34, 16)], 5, 16#FFFFFF#)],
-         Ink => Icon_Ink, Tintable => False);
-
-      Ico.Load_Commands
-        (V.Ico_Calendar,
-         [RRect_Cmd (7, 10, 34, 32, C0 => 16#FFFFFF#, C1 => 16#E2ECF5#, Axis => CV.Vertical, R => 4, Sil => 4),
-          RRect_Cmd (7, 10, 34, 10, C0 => 16#FF6B6B#, C1 => 16#DC2626#, Axis => CV.Vertical, R => 3),
-          RRect_Cmd (14, 5, 4, 8, C0 => 16#64748B#, R => 2, Sil => 2),
-          RRect_Cmd (30, 5, 4, 8, C0 => 16#64748B#, R => 2, Sil => 2),
-          RRect_Cmd (13, 25, 7, 6, C0 => 16#3B82F6#, R => 1),
-          RRect_Cmd (26, 25, 7, 6, C0 => 16#94A3B8#, R => 1),
-          RRect_Cmd (13, 33, 7, 5, C0 => 16#94A3B8#, R => 1),
-          RRect_Cmd (26, 33, 7, 5, C0 => 16#94A3B8#, R => 1)],
-         Ink => Icon_Ink, Tintable => False);
-
-      Ico.Load_Commands
-        (V.Ico_Quarantine,
-         [Poly_Cmd (Shield_Pts, C0 => 16#FF6B5A#, C1 => 16#C81E1E#, Axis => CV.Vertical, Sil => 4),
-          Line_Cmd ([Pt (24, 14), Pt (24, 26)], 5, 16#FFFFFF#),
-          Circle_Cmd (24, 33, 3, 16#FFFFFF#)],
-         Ink => Icon_Ink, Tintable => False);
+      Load_Pack_Icon (V.Ico_Star_Off,   "star-off");
+      Load_Pack_Icon (V.Ico_Star_On,    "star-on");
+      Load_Pack_Icon (V.Ico_Todo,       "todo");
+      Load_Pack_Icon (V.Ico_Calendar,   "add-calendar");
+      Load_Pack_Icon (V.Ico_Quarantine, "quarantine");
    end Init_Mail_Icons;
 
    function Control_Offset (Hit, Base : Ctl.Control_ID) return Natural is

@@ -6,10 +6,14 @@ with CuBit.UI.Menus;
 with CuBit.UI.State;
 with CuBit.UI.Tables;
 with CuBit.UI.Tooltips;
+with CuBit.UI.Icon_Catalogs;
+with CuBit.UI.Stock_Icons;
 with CuBit.UI.Trees;
 with CuBit.UI.Widgets;
 
 procedure Popup_And_Overflow_Tests is
+   package Stock renames CuBit.UI.Stock_Icons;
+   Tree_Art : aliased CuBit.UI.Icon_Catalogs.Context (1);
    use type Color;
    use type CuBit.UI.Controls.Control_ID;
 
@@ -169,8 +173,8 @@ begin
       Pixels := [others => [others => Sentinel]];
       CuBit.UI.Trees.Tree_Item
         (C, UI, Map, 200, R_Long, R_Long, CuBit_Alloy, Long_Node, 1, Sel,
-         depth => 1, hasChildren => True, icon => CuBit.UI.Trees.Folder_Icon,
-         result => WR, tips => Tips'Unchecked_Access);
+         depth => 1, hasChildren => True, icon => Stock.Files,
+         result => WR, tips => Tips'Unchecked_Access, Art => Tree_Art'Access);
       Assert_Clean_Outside (R_Long, "Tree_Item long");
       CuBit.UI.Trees.Tree_Item
         (C, UI, Map, 201, R_Short, R_Short, CuBit_Alloy, Short_Node, 2, Sel,

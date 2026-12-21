@@ -30,11 +30,15 @@ with CuBit.UI.Controls;
 with CuBit.UI.Labels;
 with CuBit.UI.State;
 with CuBit.UI.Status_Lines;
+with CuBit.UI.Icon_Catalogs;
+with CuBit.UI.Stock_Icons;
 with CuBit.UI.Trees;
 with CuBit.UI.Widgets;
 with CuBit.UI_Metrics;
 
 procedure main is
+   package Stock renames CuBit.UI.Stock_Icons;
+   Tree_Art : aliased CuBit.UI.Icon_Catalogs.Context (12);
    use ASCII;
    use type CuBit.Devices.Device_Kind;
    use type CuBit.Devices.Driver_State;
@@ -172,22 +176,22 @@ procedure main is
 
    function Kind_Icon
       (kind : CuBit.Devices.Device_Kind)
-       return CuBit.UI.Trees.Tree_Item_Icon
+       return CuBit.UI.Icon_Catalogs.Icon_Ref
    is
    begin
       case kind is
          when CuBit.Devices.Storage_Controller =>
-            return CuBit.UI.Trees.Storage_Icon;
+            return Stock.Ssd;
          when CuBit.Devices.Network_Controller =>
-            return CuBit.UI.Trees.Network_Icon;
+            return Stock.Ethernet;
          when CuBit.Devices.Display_Controller =>
-            return CuBit.UI.Trees.Display_Icon;
+            return Stock.Gpu_Card;
          when CuBit.Devices.Audio_Controller =>
-            return CuBit.UI.Trees.Audio_Icon;
+            return Stock.Volume_High;
          when CuBit.Devices.USB_Controller =>
-            return CuBit.UI.Trees.Input_Icon;
+            return Stock.Usb_Port;
          when CuBit.Devices.Other_Device =>
-            return CuBit.UI.Trees.Device_Icon;
+            return Stock.Devices;
       end case;
    end Kind_Icon;
 
@@ -674,7 +678,7 @@ procedure main is
       procedure Item
          (key : Natural; label : String; depth : Natural;
           hasChildren, expanded : Boolean;
-          icon : CuBit.UI.Trees.Tree_Item_Icon;
+          icon : CuBit.UI.Icon_Catalogs.Icon_Ref;
           lastSibling : Boolean := False;
           ancestors : Unsigned_64 := 0)
       is
@@ -690,7 +694,7 @@ procedure main is
               (c, ui, controls, CONTROL_TREE_FIRST + drawnRows,
                row, row, colors, label, key, selectedNode,
                depth, expanded, hasChildren, icon, treeFocused,
-               lastSibling, ancestors, itemResult, retainedInput => True);
+               lastSibling, ancestors, itemResult, retainedInput => True, Art => Tree_Art'Access);
             drawnRows := drawnRows + 1;
          end if;
       end Item;
@@ -762,19 +766,19 @@ procedure main is
             wheelArea => treeContent);
       end if;
       Item (NODE_COMPUTER, "This computer", 0, True, computerExpanded,
-            CuBit.UI.Trees.Computer_Icon);
+            Stock.System);
       if computerExpanded then
          Item (NODE_PLATFORM, "Platform", 1, True, platformExpanded,
-               CuBit.UI.Trees.Bus_Icon, ancestors => 1);
+               Stock.Motherboard, ancestors => 1);
          if platformExpanded then
             Item (NODE_CPU, "Processors", 2, False, False,
-                  CuBit.UI.Trees.Device_Icon, ancestors => 3);
+                  Stock.Cpu, ancestors => 3);
             Item (NODE_MEMORY, "Physical memory", 2, False, False,
-                  CuBit.UI.Trees.Device_Icon, True, ancestors => 1);
+                  Stock.Memory_Dimm, True, ancestors => 1);
          end if;
          Item (NODE_PCI,
                "PCI bus (" & Decimal (Unsigned_64 (deviceCount)) & ")",
-               1, True, pciExpanded, CuBit.UI.Trees.Bus_Icon,
+               1, True, pciExpanded, Stock.Motherboard,
                ancestors => 1);
          if pciExpanded then
             for index in 1 .. deviceCount loop
@@ -790,16 +794,16 @@ procedure main is
                   diagnostic.valid and then xhciExpanded
                then
                   Item (NODE_USB_MOUSE, "USB boot mouse", 3, False, False,
-                        CuBit.UI.Trees.Input_Icon, True,
+                        Stock.Mouse, True,
                         ancestors => (if index = deviceCount then 1 else 3));
                end if;
             end loop;
          end if;
          Item (NODE_INPUT, "Legacy input", 1, True, inputExpanded,
-               CuBit.UI.Trees.Input_Icon, True);
+               Stock.Mouse, True);
          if inputExpanded then
             Item (NODE_PS2, "PS/2 controller", 2, False, False,
-                  CuBit.UI.Trees.Input_Icon, True);
+                  Stock.Mouse, True);
          end if;
       end if;
 

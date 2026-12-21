@@ -5,7 +5,6 @@
 --  @summary
 --  Tree controls
 ------------------------------------------------------------------------------
-with CuBit.UI.Widgets;
 package body CuBit.UI.Trees is
    procedure View_Frame
       (c : CuBit.UI.Canvas;
@@ -55,113 +54,6 @@ package body CuBit.UI.Trees is
       end if;
    end Draw_Disclosure;
 
-   procedure Draw_Item_Icon
-      (c : CuBit.UI.Canvas;
-       x, y : Natural;
-       colors : CuBit.UI.Theme;
-       icon : Tree_Item_Icon;
-       bg : CuBit.UI.Color)
-   is
-      pragma Unreferenced (bg);
-      dark : constant Boolean := CuBit.UI.Is_Dark_Theme (colors);
-      rim  : constant CuBit.UI.Color :=
-        (if dark then colors.darkShadow else colors.shadow);
-      hi   : constant CuBit.UI.Color :=
-        CuBit.UI.Blend (colors.highlight, colors.face, (if dark then 75 else 185));
-      fill : constant CuBit.UI.Color :=
-        CuBit.UI.Blend (colors.face, colors.panel, (if dark then 155 else 130));
-      mid  : constant CuBit.UI.Color := colors.muted;
-      acc  : constant CuBit.UI.Color := colors.accent;
-   begin
-      case icon is
-         when No_Icon =>
-            return;
-         when Computer_Icon =>
-            --  Machined workstation display + stand
-            CuBit.UI.Fill_Rect (c, (x, y + 1, 12, 8), rim);
-            CuBit.UI.Fill_Rect (c, (x + 1, y + 2, 10, 6), hi);
-            CuBit.UI.Fill_Rect (c, (x + 2, y + 3, 8, 4), acc);
-            CuBit.UI.Fill_Rect (c, (x + 5, y + 9, 2, 2), rim);
-            CuBit.UI.Fill_Rect (c, (x + 3, y + 11, 6, 1), rim);
-         when Bus_Icon =>
-            --  PCI / system bus rail with 3 contact lanes
-            CuBit.UI.Fill_Rect (c, (x + 1, y + 3, 10, 6), fill);
-            CuBit.UI.Stroke_Rect (c, (x + 1, y + 3, 10, 6), rim, rim);
-            CuBit.UI.Fill_Rect (c, (x + 2, y + 4, 8, 1), hi);
-            CuBit.UI.Fill_Rect (c, (x + 3, y + 1, 1, 2), mid);
-            CuBit.UI.Fill_Rect (c, (x + 6, y + 1, 1, 2), mid);
-            CuBit.UI.Fill_Rect (c, (x + 9, y + 1, 1, 2), mid);
-            CuBit.UI.Fill_Rect (c, (x + 3, y + 9, 1, 2), mid);
-            CuBit.UI.Fill_Rect (c, (x + 6, y + 9, 1, 2), mid);
-            CuBit.UI.Fill_Rect (c, (x + 9, y + 9, 1, 2), mid);
-         when Device_Icon =>
-            --  Silicon IC package with pins
-            CuBit.UI.Fill_Rect (c, (x + 2, y + 2, 8, 8), fill);
-            CuBit.UI.Stroke_Rect (c, (x + 2, y + 2, 8, 8), rim, rim);
-            CuBit.UI.Fill_Rect (c, (x + 3, y + 3, 6, 1), hi);
-            CuBit.UI.Fill_Rect (c, (x + 4, y + 5, 4, 3), mid);
-            CuBit.UI.Fill_Rect (c, (x, y + 4, 2, 1), mid);
-            CuBit.UI.Fill_Rect (c, (x, y + 7, 2, 1), mid);
-            CuBit.UI.Fill_Rect (c, (x + 10, y + 4, 2, 1), mid);
-            CuBit.UI.Fill_Rect (c, (x + 10, y + 7, 2, 1), mid);
-         when Input_Icon =>
-            --  Precision input / HID pointer & deck
-            CuBit.UI.Fill_Rect (c, (x + 1, y + 3, 10, 7), fill);
-            CuBit.UI.Stroke_Rect (c, (x + 1, y + 3, 10, 7), rim, rim);
-            CuBit.UI.Fill_Rect (c, (x + 2, y + 4, 8, 1), hi);
-            CuBit.UI.Fill_Rect (c, (x + 3, y + 6, 2, 1), acc);
-            CuBit.UI.Fill_Rect (c, (x + 6, y + 6, 3, 1), mid);
-            CuBit.UI.Fill_Rect (c, (x + 3, y + 8, 6, 1), mid);
-         when Storage_Icon =>
-            --  Machined NVMe / drive enclosure with activity LED
-            CuBit.UI.Fill_Rect (c, (x + 1, y + 2, 10, 8), fill);
-            CuBit.UI.Stroke_Rect (c, (x + 1, y + 2, 10, 8), rim, rim);
-            CuBit.UI.Fill_Rect (c, (x + 2, y + 3, 8, 1), hi);
-            CuBit.UI.Fill_Rect (c, (x + 2, y + 7, 8, 1), rim);
-            CuBit.UI.Fill_Rect (c, (x + 8, y + 8, 2, 1), colors.good);
-         when Network_Icon =>
-            --  Machined RJ45 / link port with emerald status LED
-            CuBit.UI.Fill_Rect (c, (x + 1, y + 2, 10, 8), fill);
-            CuBit.UI.Stroke_Rect (c, (x + 1, y + 2, 10, 8), rim, rim);
-            CuBit.UI.Fill_Rect (c, (x + 3, y + 4, 6, 4), rim);
-            CuBit.UI.Fill_Rect (c, (x + 4, y + 4, 1, 2), acc);
-            CuBit.UI.Fill_Rect (c, (x + 6, y + 4, 1, 2), acc);
-            CuBit.UI.Fill_Rect (c, (x + 8, y + 4, 1, 2), acc);
-            CuBit.UI.Fill_Rect (c, (x + 2, y + 8, 2, 1), colors.good);
-         when Display_Icon =>
-            --  GPU / monitor panel with calibrated teal viewport
-            CuBit.UI.Fill_Rect (c, (x, y + 2, 12, 7), fill);
-            CuBit.UI.Stroke_Rect (c, (x, y + 2, 12, 7), rim, rim);
-            CuBit.UI.Fill_Rect (c, (x + 2, y + 4, 8, 3), acc);
-            CuBit.UI.Fill_Rect (c, (x + 4, y + 9, 4, 1), rim);
-            CuBit.UI.Fill_Rect (c, (x + 3, y + 10, 6, 1), mid);
-         when Audio_Icon =>
-            --  Machined speaker cone + sound arc
-            CuBit.UI.Fill_Rect (c, (x + 1, y + 4, 3, 4), mid);
-            CuBit.UI.Fill_Rect (c, (x + 4, y + 3, 2, 6), rim);
-            CuBit.UI.Fill_Rect (c, (x + 6, y + 2, 1, 8), rim);
-            CuBit.UI.Fill_Rect (c, (x + 8, y + 4, 1, 4), acc);
-            CuBit.UI.Fill_Rect (c, (x + 10, y + 3, 1, 6), acc);
-         when Service_Icon =>
-            --  Service hub square with teal core
-            CuBit.UI.Fill_Rect (c, (x + 1, y + 1, 10, 10), fill);
-            CuBit.UI.Stroke_Rect (c, (x + 1, y + 1, 10, 10), rim, rim);
-            CuBit.UI.Fill_Rect (c, (x + 2, y + 2, 8, 1), hi);
-            CuBit.UI.Fill_Rect (c, (x + 4, y + 4, 4, 4), acc);
-         when Warning_Icon =>
-            --  High-contrast danger emblem
-            CuBit.UI.Fill_Rect (c, (x + 1, y + 1, 10, 10), colors.danger);
-            CuBit.UI.Stroke_Rect (c, (x + 1, y + 1, 10, 10), rim, rim);
-            CuBit.UI.Fill_Rect (c, (x + 5, y + 3, 2, 4), colors.selectionText);
-            CuBit.UI.Fill_Rect (c, (x + 5, y + 8, 2, 2), colors.selectionText);
-         when Folder_Icon | Setting_Icon =>
-            CuBit.UI.Widgets.Draw_Stock_Icon
-              (c, x, y,
-               (if icon = Folder_Icon then CuBit.UI.Widgets.Open_Document
-                else CuBit.UI.Widgets.Compile_Program));
-      end case;
-   end Draw_Item_Icon;
-
    procedure Tree_Item
       (c : CuBit.UI.Canvas;
        st : in out CuBit.UI.State.UI_State;
@@ -176,13 +68,14 @@ package body CuBit.UI.Trees is
        depth : Natural := 0;
        expanded : Boolean := False;
        hasChildren : Boolean := False;
-       icon : Tree_Item_Icon := No_Icon;
+       icon : Icon_Catalogs.Icon_Ref := Icon_Catalogs.No_Icon;
        focused : Boolean := True;
        lastSibling : Boolean := False;
        ancestorBranches : Unsigned_64 := 0;
        result : out CuBit.UI.Widget_Result;
        retainedInput : Boolean := False;
-       tips : access CuBit.UI.Tooltips.Tip_Table := null)
+       tips : access CuBit.UI.Tooltips.Tip_Table := null;
+       Art : access Icon_Catalogs.Context := null)
    is
       bg : CuBit.UI.Color := colors.field;
       fg : CuBit.UI.Color := colors.text;
@@ -191,8 +84,6 @@ package body CuBit.UI.Trees is
       centerY : constant Natural := bounds.y + bounds.h / 2;
       iconX : Natural;
       textX : Natural;
-      iconHeight : constant Positive :=
-        (if icon in Folder_Icon | Setting_Icon then CuBit.UI.Widgets.STOCK_ICON_SIZE else 12);
       clipped : constant CuBit.UI.Canvas := CuBit.UI.With_Clip (c, bounds);
    begin
       if retainedInput then
@@ -261,14 +152,15 @@ package body CuBit.UI.Trees is
 
       --  Only branches reserve space for a disclosure box.
       iconX := bounds.x + indent + (if hasChildren then 17 else 4);
-      if icon /= No_Icon then
-         Draw_Item_Icon
-           (clipped, iconX,
-            bounds.y + (if bounds.h >= iconHeight then (bounds.h - iconHeight) / 2 else 0),
-            colors, icon, bg);
-         textX := iconX + 20;
-      else
-         textX := iconX;
+      textX := iconX;
+      if icon /= Icon_Catalogs.No_Icon and then Art /= null
+        and then Icon_Catalogs.Valid (Art.all, icon)
+      then
+         Icon_Catalogs.Draw_Native
+           (Art.all, clipped,
+            (iconX, bounds.y + (if bounds.h >= TREE_ICON_SIZE then (bounds.h - TREE_ICON_SIZE) / 2 else 0),
+             TREE_ICON_SIZE, TREE_ICON_SIZE), icon);
+         textX := iconX + TREE_ICON_SIZE + 4;
       end if;
       declare
          textAvailW : constant Natural :=

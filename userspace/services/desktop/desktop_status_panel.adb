@@ -17,6 +17,7 @@ with Desktop_Canvas_Icons;
 with Desktop_Load_Bars;
 with Desktop_Net_Address;
 with Desktop_Network_Glyphs;
+with Desktop_Status_Art;
 
 package body Desktop_Status_Panel is
    use Interfaces;
@@ -174,6 +175,7 @@ package body Desktop_Status_Panel is
      renames Desktop_Canvas_Icons.Draw;
 
    package NG renames Desktop_Network_Glyphs;
+   package DSA renames Desktop_Status_Art;
    Glyph_Size : constant := Desktop_Icons.ICON_SIZE;
    Lock_Width : constant := NG.Lock_Width;
 
@@ -185,13 +187,6 @@ package body Desktop_Status_Panel is
          Fill_Rect (C, (X + P.X, Y + P.Y, P.W, P.H), Ink);
       end if;
    end Draw_Part;
-
-   procedure Draw_Signal (C : Canvas; X, Y : Natural; Bars : DNM.Signal_Bars; Ink, Faint : Color) is
-   begin
-      for B in NG.Bar_Index loop
-         Draw_Part (C, X, Y, NG.Bar (B), (if B <= Natural (Bars) then Ink else Faint));
-      end loop;
-   end Draw_Signal;
 
    procedure Draw_Port (C : Canvas; X, Y : Natural; Up : Boolean; Ink, Faint : Color) is
    begin
@@ -452,7 +447,8 @@ package body Desktop_Status_Panel is
          Section (C, Row_Rect (DBS.Panel_Section), "Power", Colors);
          Y := Y + DBS.Panel_Section;
          R := Row_Rect (DBS.Panel_Row);
-         Draw_UI_Text_Transparent (C, Pad, Text_Y (R), "Battery", Colors.text);
+         DSA.Draw (C, Pad, R.y + (R.h - Glyph_Size) / 2, V.Power_Icon);
+         Draw_UI_Text_Transparent (C, Pad + Glyph_Size + DBS.Icon_Label_Gap, Text_Y (R), "Battery", Colors.text);
          Draw_UI_Text_Transparent (C, Pad + Label_W, Text_Y (R), Image (V.Power_Row), Colors.text);
          Y := Y + DBS.Panel_Row;
       end Power_Section;
@@ -590,7 +586,8 @@ package body Desktop_Status_Panel is
                if Row_Pressed (R, ID) and then Row.Index /= 0 then
                   Add (Acts, (Kind => Toggle_Editor, Index => Row.Index, others => <>));
                end if;
-               Draw_Signal (C, Left, Glyph_Y, V.Wifi_Bars, Colors.text, Colors.edge);
+               DSA.Draw (C, Left, Glyph_Y,
+                         DSA.Wifi (Natural (V.Wifi_Bars), V.Wifi_State = CuBit.Wifi_Control.Connected));
                Draw_Emphasis_Text_Transparent (C, Text_X, Text_Y (R), "Wi-Fi", Colors.text);
                Right_Text ((if V.Wifi_State = CuBit.Wifi_Control.Connected
                             then Image (V.Joined)
@@ -626,7 +623,7 @@ package body Desktop_Status_Panel is
                   then
                      Add (Acts, (Kind => Choose_Network, Index => Row.Index, others => <>));
                   end if;
-                  Draw_Signal (C, X, Glyph_Y, DNM.Bars_Of (N.Signal), Colors.text, Colors.edge);
+                  DSA.Draw (C, X, Glyph_Y, DSA.Wifi (Natural (DNM.Bars_Of (N.Signal))));
                   if N.Current then
                      Draw_Emphasis_Text_Transparent (C, Name_X, Text_Y (R), Name, Colors.text);
                   else

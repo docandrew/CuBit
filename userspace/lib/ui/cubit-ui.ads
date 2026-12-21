@@ -679,6 +679,23 @@ package CuBit.UI is
    --  Centered 11x11 precomputed AA micro-glyph blitter (indices match Machined_LUTs).
    procedure Draw_Chevron_Glyph (c : Canvas; r : Rect; direction : Arrow_Direction; ink : Color);
 private
+   --  Blit the top-left portion of a larger cache tile without copying it.
+   procedure Draw_Bitmap_Region
+     (c : Canvas; x, y : Natural; pixels : ARGB_Bitmap;
+      width, height : Natural; enabled : Boolean := True)
+     with Pre => width <= pixels'Length (2) and then height <= pixels'Length (1);
+
+   --  Relative positions for short badge labels. The font cache owns
+   --  raster masks, including distinct phases at fractional densities.
+   type Short_Glyph is record
+      Code : Unsigned_32;
+      Pen : Natural;
+   end record;
+   type Short_Run is array (1 .. 4) of Short_Glyph;
+   procedure Prepare_Run (Run : out Short_Run; Text : String; Face : Text_Face; Size : Text_Size)
+     with Pre => Text'Length <= Run'Length;
+   procedure Draw_Run (C : Canvas; X, Y : Natural; Run : Short_Run; Ink : Color;
+                       Face : Text_Face; Size : Text_Size);
    --  Shared with the child control packages (CuBit.UI.Tables, Popup_Menus, Combo_Boxes).
    function Content_Rect (R : Rect; X_Pad, Y_Pad : Natural) return Rect;
    function Control_Edge (Colors : Theme) return Color;

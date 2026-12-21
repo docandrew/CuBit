@@ -1,0 +1,297 @@
+with System.Storage_Elements; use System.Storage_Elements;
+package body CuBit.UI.Icon_Effects is
+   function Hit (Obj : Icons.Icon_Object; X, Y : Integer) return Boolean is
+     (Obj.Loaded and then not Obj.Dirty and then Obj.Cached_Edge <= Obj.Max_Edge
+      and then X in 0 .. Obj.Cached_Edge - 1 and then Y in 0 .. Obj.Cached_Edge - 1
+      and then Shift_Right (Obj.Cache (Y + 1, X + 1), 24) >= 64);
+
+   function Rim (Edge : Positive) return Positive is (1 + Edge / 48);
+   function Blur (Edge : Positive) return Positive is (2 + Edge / 13);
+   function Shift (Edge : Positive) return Positive is (1 + Edge / 22);
+   function Padding (Edge : Icons.Cache_Edge; Mode : Kind) return Natural is
+     (case Mode is
+        when None => 0, when Outline => Rim (Edge) + 1, when Aura => Blur (Edge) + 1,
+        when Shadow => Shift (Edge) + Blur (Edge) / 2 + 1);
+
+   procedure Build (M : in out Mask; Image : ARGB_Bitmap; N : Icons.Cache_Edge) is
+      B : constant Positive := Blur (N) + 2;
+      L : constant Positive := N + 2 * B - 1;
+      A : Natural;
+      D : Grid renames M.D;
+      --  Two chamfer sweeps. Units are thirds of a pixel. Saturate far
+      --  outside the widest falloff to avoid byte wrap on empty pixels.
+      function Near (P, Q, R, S, T : Unsigned_8) return Unsigned_8 is
+         function Min (A, B : Unsigned_8) return Unsigned_8 is (Unsigned_8'Min (A, B));
+      begin
+         return Min (P, Min (Min (Q, R) + 3, Min (S, T) + 4));
+      end Near;
+   begin
+      M.Edge := N;
+      if M.Builds < Natural'Last then M.Builds := M.Builds + 1; end if;
+      for Y in 0 .. L loop
+         for X in 0 .. L loop
+            D (Y, X) := 100;
+         end loop;
+      end loop;
+      for Y in 1 .. N loop
+         for X in 1 .. N loop
+            A := Natural (Shift_Right (Image (Image'First (1) + (Y - 1), Image'First (2) + (X - 1)), 24));
+            M.Source (Y, X) := Unsigned_8 (A);
+            if A > 0 then
+               D (Y + B - 1, X + B - 1) := Unsigned_8 ((3 * (255 - A) + 127) / 255);
+            end if;
+         end loop;
+      end loop;
+      for Y in 1 .. L - 1 loop
+         for X in 1 .. L - 1 loop
+            D (Y, X) := Near (D (Y, X), D (Y - 1, X), D (Y, X - 1),
+                              D (Y - 1, X - 1), D (Y - 1, X + 1));
+         end loop;
+      end loop;
+      for Y in reverse 1 .. L - 1 loop
+         for X in reverse 1 .. L - 1 loop
+            D (Y, X) := Near (D (Y, X), D (Y + 1, X), D (Y, X + 1),
+                              D (Y + 1, X - 1), D (Y + 1, X + 1));
+         end loop;
+      end loop;
+      --  Outline and aura use the same silhouette. Shadow pixels are
+      --  sampled at an offset, so their visibility differs.
+      for Drop in Boolean loop
+         declare
+            DY : constant Natural := (if Drop then Shift (N) else 0);
+            DX : constant Natural := DY / 2;
+            Limit : constant Unsigned_8 := Unsigned_8
+              (if Drop then 3 * Blur (N) / 2 else 3 * Blur (N));
+         begin
+            for Y in 1 .. L - 1 loop
+               declare
+                  S : Scan renames M.Visible (Drop, Y);
+                  Open : Boolean := False;
+               begin
+                  S.Count := 0;
+                  for X in 1 .. L - 1 loop
+                     if D (Y, X) < Limit
+                       and then (Y + DY > L or else X + DX > L or else D (Y + DY, X + DX) /= 0)
+                     then
+                        if not Open then
+                           if S.Count = Spans'Last then
+                              --  Signal the slow path with a zero first column.
+                              S.Count := 1;
+                              S.Runs (1) := (0, Unsigned_8 (L - 1));
+                              exit;
+                           end if;
+                           S.Count := S.Count + 1;
+                           S.Runs (S.Count).Lo := Unsigned_8 (X);
+                           Open := True;
+                        end if;
+                        S.Runs (S.Count).Hi := Unsigned_8 (X);
+                     else
+                        Open := False;
+                     end if;
+                  end loop;
+               end;
+            end loop;
+         end;
+      end loop;
+   end Build;
+
+   procedure Prepare (M : in out Mask; Obj : Icons.Icon_Object) is
+   begin
+      Build (M, Obj.Cache, Obj.Cached_Edge);
+   end Prepare;
+
+   procedure Ensure (M : in out Mask; Image : ARGB_Bitmap; Edge : Icons.Cache_Edge) is
+   begin
+      --  Compare coverage, not object addresses. Reusing an object or an
+      --  atlas slot for different art of the same size must be safe.
+      if M.Edge = Edge then
+         for Y in 1 .. Edge loop
+            for X in 1 .. Edge loop
+               if M.Source (Y, X) /= Unsigned_8
+                 (Shift_Right (Image (Image'First (1) + (Y - 1), Image'First (2) + (X - 1)), 24))
+               then
+                  Build (M, Image, Edge);
+                  return;
+               end if;
+            end loop;
+         end loop;
+      else
+         Build (M, Image, Edge);
+      end if;
+   end Ensure;
+
+   procedure Draw (C : Canvas; X, Y : Natural; M : Mask; Effect : Style) is
+      N : constant Natural := M.Edge;
+      Table : array (Unsigned_8 range 0 .. 100) of Unsigned_8 := [others => 0];
+      DX, DY, B, Spread, Core, A, K : Natural;
+      use type System.Address;
+      Clip : constant Rect := Clamp_Rect (C, (0, 0, C.width, C.height));
+      Direct : constant Boolean := C.densityNumerator = C.densityDenominator
+        and then C.pitch mod 4 = 0 and then C.pitch / 4 >= C.width
+        and then To_Integer (C.addr) mod Color'Alignment = 0;
+      Left, Top, Lo, Hi : Integer;
+      Alpha : Unsigned_8;
+   begin
+      if N = 0 or else Is_Empty (Clip) or else C.addr = System.Null_Address
+        or else C.width > Client_Canvas_Geometry.Logical_Edge'Last - C.originX
+        or else C.height > Client_Canvas_Geometry.Logical_Edge'Last - C.originY
+        or else Effect.Mode = None or else Effect.Opacity = 0
+        or else X > Natural'Last - N - 32 or else Y > Natural'Last - N - 32
+      then
+         return;
+      end if;
+      B := Blur (N) + 2;
+      DY := (if Effect.Mode = Shadow then Shift (N) else 0);
+      DX := DY / 2;
+      Core := 3 * Rim (N);
+      Spread := 3 * Blur (N);
+      for I in 0 .. Spread loop
+         case Effect.Mode is
+            when None => return;
+            when Outline =>
+               A := Natural'Min (255, Sub_Clamp (Core + 2, I) * 85);
+            when Aura =>
+               K := Sub_Clamp (I, Core);
+               A := 255 * (Spread - Core - K) ** 2 / (Spread - Core) ** 2;
+            when Shadow =>
+               A := 255 * Sub_Clamp (Spread / 2, I) / (Spread / 2);
+         end case;
+         Table (Unsigned_8 (I)) := Unsigned_8 ((A * Natural (Effect.Opacity) + 127) / 255);
+      end loop;
+      Left := X - B + DX;
+      Top := Y - B + DY;
+      Lo := Integer'Max (1, Clip.x - Left);
+      Hi := Integer'Min (N + 2 * B - 2, Clip.x + Clip.w - 1 - Left);
+      if Hi < Lo then
+         return;
+      end if;
+      for Row in Integer'Max (1, Clip.y - Top) ..
+        Integer'Min (N + 2 * B - 2, Clip.y + Clip.h - 1 - Top)
+      loop
+         declare
+            S : Scan renames M.Visible (Effect.Mode = Shadow, Row);
+         begin
+            for I in 1 .. S.Count loop
+               declare
+                  First : constant Integer := Integer'Max (Lo, Integer (S.Runs (I).Lo));
+                  Final : constant Integer := Integer'Min (Hi, Integer (S.Runs (I).Hi));
+               begin
+                  if Direct and then S.Runs (I).Lo /= 0 and then First <= Final then
+                     --  A clipped, aligned 1:1 scanline. The general canvas
+                     --  routine below still handles scaled views.
+                     declare
+                        type Pixels is array (Integer range <>) of Color;
+                        Line : Pixels (First .. Final) with Import, Address => C.addr
+                          + Storage_Offset (Top + Row) * Storage_Offset (C.pitch)
+                          + Storage_Offset (Left + First) * 4;
+                     begin
+                        for Col in First .. Final loop
+                           Alpha := Table (M.D (Row, Col));
+                           if Alpha = 255 then
+                              Line (Col) := Effect.Ink and 16#FFFFFF#;
+                           elsif Alpha > 0 then
+                              Line (Col) := Blend (Effect.Ink, Line (Col), Alpha);
+                           end if;
+                        end loop;
+                     end;
+                  else
+                     for Col in First .. Final loop
+                        Alpha := Table (M.D (Row, Col));
+                        if Alpha > 0 and then
+                          (Row + DY >= N + 2 * B or else Col + DX >= N + 2 * B
+                           or else M.D (Row + DY, Col + DX) /= 0)
+                        then
+                           Blend_Pixel (C, Left + Col, Top + Row, Effect.Ink, Alpha);
+                        end if;
+                     end loop;
+                  end if;
+               end;
+            end loop;
+         end;
+      end loop;
+   end Draw;
+
+   procedure Paint
+     (C : Canvas; X, Y : Natural; Obj : in out Icons.Icon_Object; M : in out Mask;
+      Effect : Style; Badge : Icon_Badges.Badge := Icon_Badges.No_Badge;
+      Ribbon : Icon_Ribbons.Ribbon := Icon_Ribbons.No_Ribbon)
+   is
+      use type System.Address;
+      use type Icon_Badges.Kind;
+      N : constant Positive := Obj.Cached_Edge;
+      R : constant Rect := (X, Y, N, N);
+      Clip : constant Rect := Clamp_Rect (C, R);
+      First, Final : Natural;
+      Extra : Natural;
+   begin
+      if C.addr = System.Null_Address or else C.pitch mod 4 /= 0
+        or else C.width > Client_Canvas_Geometry.Logical_Edge'Last - C.originX
+        or else C.height > Client_Canvas_Geometry.Logical_Edge'Last - C.originY
+        or else X > Natural'Last - N - 256 or else Y > Natural'Last - N - 256
+        or else (C.densityNumerator = C.densityDenominator and then C.pitch / 4 < C.width)
+      then
+         return;
+      end if;
+      if Effect.Mode /= None and then Effect.Opacity /= 0 then
+         Ensure (M, Obj.Cache, N);
+         Draw (C, X, Y, M, Effect);
+      end if;
+      if C.densityNumerator /= C.densityDenominator
+        or else To_Integer (C.addr) mod Color'Alignment /= 0
+      then
+         Extra := Icon_Badges.Extra_Width (Badge, N);
+         Icons.Draw_Icon (C, (X, Y, N + Extra, N), Obj,
+                          Use_Tint => Obj.Cached_Use_Tint, Tint => Obj.Cached_Tint,
+                          Badge => Badge, Ribbon => Ribbon);
+         return;
+      end if;
+
+      if not Is_Empty (Clip) then
+         First := Clip.x - X + 1;
+         Final := First + Clip.w - 1;
+         for Row in Clip.y .. Clip.y + Clip.h - 1 loop
+            declare
+               type Pixels is array (Positive range <>) of Color;
+               Line : Pixels (First .. Final) with Import, Address => C.addr
+                 + Storage_Offset (Row) * Storage_Offset (C.pitch) + Storage_Offset (Clip.x) * 4;
+               Source : Color;
+               A : Unsigned_8;
+            begin
+               for Col in First .. Final loop
+                  Source := Obj.Cache (Row - Y + 1, Col);
+                  A := Unsigned_8 (Shift_Right (Source, 24));
+                  if A = 255 then
+                     Line (Col) := Source and 16#FFFFFF#;
+                  elsif A > 0 then
+                     Line (Col) := Blend (Source, Line (Col), A);
+                  end if;
+               end loop;
+            end;
+         end loop;
+      end if;
+      Icon_Ribbons.Draw (C, R, Ribbon, Obj.Legend);
+      if Badge.Form /= Icon_Badges.None then
+         Icon_Badges.Draw (C, R, Badge, Obj.Mark);
+      end if;
+   end Paint;
+   procedure Draw_Icon
+     (C : Canvas; Bounds : Rect; Obj : in out Icons.Icon_Object; M : in out Mask;
+      Effect : Style; Badge : Icon_Badges.Badge := Icon_Badges.No_Badge;
+      Ribbon : Icon_Ribbons.Ribbon := Icon_Ribbons.No_Ribbon;
+      Use_Tint : Boolean := False; Tint : Color := 0)
+   is
+      Edge : constant Natural := Natural'Min (Icons.Cache_Edge'Last, Natural'Min (Bounds.w, Bounds.h));
+      Extra : constant Natural := Icon_Badges.Extra_Width (Badge, Edge);
+      Fits : constant Boolean := Bounds.w - Edge >= Extra;
+   begin
+      if not Obj.Loaded or else Edge = 0
+        or else Bounds.x > Natural'Last - Bounds.w or else Bounds.y > Natural'Last - Bounds.h
+      then
+         return;
+      end if;
+      Icons.Prepare (Obj, Edge, Use_Tint, Tint);
+      Paint (C, Bounds.x + (Bounds.w - Edge - (if Fits then Extra else 0)) / 2,
+             Bounds.y + (Bounds.h - Edge) / 2, Obj, M, Effect,
+             (if Fits then Badge else Icon_Badges.No_Badge), Ribbon);
+   end Draw_Icon;
+end CuBit.UI.Icon_Effects;

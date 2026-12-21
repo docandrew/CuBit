@@ -28,6 +28,7 @@ with System;
 with CuBit.Display_Geometry;
 with CuBit.Keys;
 with CuBit.UI.Editor;
+with CuBit.UI.Icon_Catalogs;
 with CuBit.CPU_Load;
 with CuBit.Net_Manager_Report;
 with CuBit.Wifi_Control;
@@ -97,6 +98,7 @@ package Desktop_Status_Panel is
       --  The Power section (PWR-004): shown while power.svc reports a
       --  battery; its row says charge, state and runtime in words.
       Power_Shown : Boolean := False;
+      Power_Icon  : CuBit.UI.Icon_Catalogs.Icon_Ref := CuBit.UI.Icon_Catalogs.No_Icon;
       Power_Row   : Row_Text;
    end record;
 

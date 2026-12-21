@@ -83,6 +83,36 @@ package body CCL_Icon_View is
             if N not in 1 .. 99 then return; end if;
             Next.Limit := Natural (N);
             if Next.Mark.Form = B.Count then Next.Mark.Limit := Next.Limit; end if;
+         when Set_Effect =>
+            if Text = "none" then Next.Effect.Mode := FX.None;
+            elsif Text = "outline" then Next.Effect.Mode := FX.Outline;
+            elsif Text = "aura" then Next.Effect.Mode := FX.Aura;
+            elsif Text = "shadow" then Next.Effect.Mode := FX.Shadow;
+            else return;
+            end if;
+         when Set_Effect_Ink =>
+            if N not in 0 .. 16#FF_FFFF# then return; end if;
+            Next.Effect.Ink := CuBit.UI.Color (N);
+         when Set_Effect_Opacity =>
+            if N not in 0 .. 255 then return; end if;
+            Next.Effect.Opacity := Unsigned_8 (N);
+         when Set_Ribbon =>
+            if not R.Valid (Text) then return; end if;
+            Next.Legend := [others => ' '];
+            Next.Length := Text'Length;
+            Next.Legend (1 .. Next.Length) := Text;
+         when Set_Ribbon_Fill =>
+            if N not in 0 .. 16#FF_FFFF# then return; end if;
+            Next.Ribbon_Fill := CuBit.UI.Color (N);
+         when Set_Ribbon_Position =>
+            if Text = "top" then Next.Placement := R.Top;
+            elsif Text = "middle" then Next.Placement := R.Middle;
+            elsif Text = "bottom" then Next.Placement := R.Bottom;
+            else return;
+            end if;
+         when Clear_Ribbon =>
+            Next.Length := 0;
+            Next.Legend := [others => ' '];
          when Set_Fill | Set_Ink | Set_Side_Ink =>
             if N not in 0 .. 16#FF_FFFF# then return; end if;
             if Op = Set_Fill then Next.Mark.Fill := CuBit.UI.Color (N);
@@ -99,11 +129,12 @@ package body CCL_Icon_View is
       end if;
    end Apply;
 
-   Padding : constant := CuBit.UI_Metrics.Space_M;
+   function Padding (Item : Model) return Natural is
+     (Natural'Max (CuBit.UI_Metrics.Space_M, FX.Padding (Item.Current.Edge, Item.Current.Effect.Mode)));
 
    function Width (Item : Model) return Natural is
      (if Item.Current.Index = 0 then 0 else
-        2 * Padding + Item.Current.Edge + B.Extra_Width (Item.Current.Mark, Item.Current.Edge));
+        2 * Padding (Item) + Item.Current.Edge + B.Extra_Width (Item.Current.Mark, Item.Current.Edge));
 
    procedure Draw
      (Item : in out Model; C : CuBit.UI.Canvas; Bounds : CuBit.UI.Rect; Colors : CuBit.UI.Theme)
@@ -129,10 +160,11 @@ package body CCL_Icon_View is
       if Mark.Form = B.Percentage then
          Mark.Side_Ink := (if State.Custom_Ink then State.Side_Ink else Colors.text);
       end if;
-      Icons.Draw_Icon
+      FX.Draw_Icon
         (CuBit.UI.With_Clip (C, Bounds),
-         (Bounds.x + Padding, Bounds.y + (Bounds.h - State.Edge) / 2,
+         (Bounds.x + Padding (Item), Bounds.y + (Bounds.h - State.Edge) / 2,
           State.Edge + B.Extra_Width (Mark, State.Edge), State.Edge),
-         Item.Icon, Badge => Mark);
+         Item.Icon, Item.Selection, State.Effect, Badge => Mark,
+         Ribbon => R.Make (State.Legend (1 .. State.Length), State.Ribbon_Fill, State.Placement));
    end Draw;
 end CCL_Icon_View;

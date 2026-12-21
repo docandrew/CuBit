@@ -18,6 +18,8 @@ with CuBit.UI.Controls;
 with CuBit.UI.Labels;
 with CuBit.UI.State;
 with CuBit.UI.Status_Lines;
+with CuBit.UI.Icon_Catalogs;
+with CuBit.UI.Stock_Icons;
 with CuBit.UI.Trees;
 with CuBit.UI.Widgets;
 with CuBit.UI_Metrics;
@@ -25,6 +27,8 @@ with Config_Tree;
 with Startup;
 
 procedure Main is
+   package Stock renames CuBit.UI.Stock_Icons;
+   Tree_Art : aliased CuBit.UI.Icon_Catalogs.Context (3);
    package T renames Config_Tree;
    package P renames CuBit.Config_Inspection;
    package M renames CuBit.UI_Metrics;
@@ -250,11 +254,11 @@ procedure Main is
               (C, UI, Controls, First_Row_ID + ID, R, R,
                Colors, T.Label (Model, ID), ID, Selected,
                N.Depth, N.Expanded, N.Child /= 0,
-               (if ID = 1 then CuBit.UI.Trees.Computer_Icon
-                elsif N.Child /= 0 or not N.Has_Value then CuBit.UI.Trees.Folder_Icon
-                else CuBit.UI.Trees.Setting_Icon), Focused, N.Next = 0,
+               (if ID = 1 then Stock.System
+                elsif N.Child /= 0 or not N.Has_Value then Stock.Files
+                else Stock.Settings), Focused, N.Next = 0,
                ancestorBranches => Anc,
-               result => Result, retainedInput => True);
+               result => Result, retainedInput => True, Art => Tree_Art'Access);
          end;
       end loop;
 

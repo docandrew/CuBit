@@ -2,6 +2,8 @@ with Ada.Unchecked_Deallocation;
 with Interfaces;
 with CuBit.UI_Metrics;
 with CuBit.UI.Boxes;
+with CuBit.UI.Icon_Catalogs;
+with CuBit.UI.Stock_Icons;
 with CuBit.UI.Trees;
 with CuBit.UI.Widgets;
 with CuBit.Reading_Faces;
@@ -11,6 +13,8 @@ with Bible_Text;
 with Bible_Versification;
 
 package body Bible_Views is
+   package Stock renames CuBit.UI.Stock_Icons;
+   Tree_Art : aliased CuBit.UI.Icon_Catalogs.Context (1);
    use CuBit.UI;
    use type Controls.Pointer_Action;
    use type Bible_Translations.Load_Status;
@@ -1384,9 +1388,9 @@ package body Bible_Views is
                        (C, UI, Map, FIRST_ROW_ID + Drawn, Row, Rows_Box, Colors, Node_Label (N), Node_Key (N),
                         Selected, N.Depth, N.Expanded, N.Has_Children,
                         (case N.Kind is
-                            when Testament_Node | Section_Node => CuBit.UI.Trees.Folder_Icon,
-                            when others => CuBit.UI.Trees.No_Icon),
-                        True, N.Last_Sibling, Branches, Result, retainedInput => True);
+                            when Testament_Node | Section_Node => Stock.Files,
+                            when others => CuBit.UI.Icon_Catalogs.No_Icon),
+                        True, N.Last_Sibling, Branches, Result, retainedInput => True, Art => Tree_Art'Access);
                   end;
                   Drawn := Drawn + 1;
                end if;

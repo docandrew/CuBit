@@ -7,6 +7,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../../kernel"
 alr exec -- gprbuild -p -q -P "$here/deskbar_tests.gpr"
 "$here/build/main"
+if [[ ${1:-} == --art ]]; then
+    make ui-fonts-host
+    alr exec -- gprbuild -p -q -P "$here/deskbar_art.gpr"
+    "$here/build/deskbar_art_tests"
+fi
 if [[ ${1:-} == --prove ]]; then
     alr exec -- gnatprove -P "$here/deskbar_tests.gpr" \
         -u desktop_notifications.adb -u desktop_task_groups.adb \

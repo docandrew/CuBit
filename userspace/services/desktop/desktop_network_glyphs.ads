@@ -3,9 +3,8 @@
 --  Copyright (C) 2026 Jon Andrew
 --
 --  @summary
---  The network items' glyphs (UI-027) as square parts within a 24-pixel
---  icon box: signal bars (Wi-Fi), a wired port, a padlock. One geometry for
---  the status button (Desktop's renderer) and the panel (the toolkit).
+--  The status panel's wired port and padlock. Wireless signal levels
+--  use the stock CVIF symbols selected by Desktop_Status_Art.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 
@@ -14,20 +13,6 @@ package Desktop_Network_Glyphs with SPARK_Mode, Pure is
       X, Y, W, H : Natural := 0;   --  from the box's top left
       Outline    : Boolean := False;
    end record;
-
-   Bars : constant := 4;
-   subtype Bar_Index is Positive range 1 .. Bars;
-   Bar_Width : constant := 4;
-   Bar_Gap   : constant := 1;
-   Bar_Step  : constant := 4;
-   Bar_Base  : constant := 5;
-   Bottom    : constant := 21;
-   Left      : constant := 2;
-
-   function Bar (B : Bar_Index) return Part is
-     ((X => Left + (B - 1) * (Bar_Width + Bar_Gap),
-       Y => Bottom - (Bar_Base + (B - 1) * Bar_Step),
-       W => Bar_Width, H => Bar_Base + (B - 1) * Bar_Step, Outline => False));
 
    --  The port: outline, latch notch, three contacts.
    Port_Parts : constant := 5;
