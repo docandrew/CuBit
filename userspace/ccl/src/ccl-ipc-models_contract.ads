@@ -148,7 +148,9 @@ is
      "(type Model_Status (record (ready Boolean) (verified_ggufs Integer) " &
      "  (spam_provider String) (spam_mode Binding_Mode) (summ_provider String) " &
      "  (ext_loaded Boolean) (ext_model String) (pool_hits Integer) " &
-     "  (pool_misses Integer) (zeroizes Integer) (denials Integer))) " &
+     "  (pool_misses Integer) (zeroizes Integer) (denials Integer) " &
+     "  (gpu_ready Boolean) (gpu_backend String) (gpu_device String) " &
+     "  (gpu_shield_exclusive Boolean))) " &
      "(type Model_Info (record (name String) (mode Binding_Mode) " &
      "  (locality Model_Locality) (quant String) (ram_mib Integer) (read_only Boolean))) " &
      "(type Catalog_Entry (record (id String) (display_name String) " &

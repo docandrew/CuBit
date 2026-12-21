@@ -47,9 +47,13 @@ package Models_Client is
       Ext_Loaded     : Boolean := False;
       Ext_Model      : Bounded_Str;
       Pool_Hits      : Natural := 0;
-      Pool_Misses    : Natural := 0;
-      Zeroizes       : Natural := 0;
-      Denials        : Natural := 0;
+      Pool_Misses          : Natural := 0;
+      Zeroizes             : Natural := 0;
+      Denials              : Natural := 0;
+      GPU_Ready            : Boolean := False;
+      GPU_Backend          : Bounded_Str;
+      GPU_Device           : Bounded_Str;
+      GPU_Shield_Exclusive : Boolean := False;
    end record;
 
    type Model_Item is record
@@ -81,7 +85,7 @@ package Models_Client is
       Downloaded   : Boolean := False;
    end record;
 
-   type Catalog_List is array (1 .. 8) of Catalog_Item;
+   type Catalog_List is array (1 .. 16) of Catalog_Item;
 
    type Adapter_Item is record
       Iface            : Bounded_Str;

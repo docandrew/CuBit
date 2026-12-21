@@ -496,25 +496,29 @@ package body Models_IPC_Codec is
    end Encode_Admission_Verdict;
 
    procedure Encode_Model_Status
-     (B              : Type_Bindings;
-      Ready          : Boolean;
-      Verified_GGUFs : Natural;
-      Spam_Provider  : String;
-      Spam_Mode      : Models.Adapter.Binding_Mode;
-      Summ_Provider  : String;
-      Ext_Loaded     : Boolean;
-      Ext_Model      : String;
-      Pool_Hits      : Natural;
-      Pool_Misses    : Natural;
-      Zeroizes       : Natural;
-      Denials        : Natural;
-      Img            : out CCL.Objects.Image;
-      Ok             : out Boolean)
+     (B                    : Type_Bindings;
+      Ready                : Boolean;
+      Verified_GGUFs       : Natural;
+      Spam_Provider        : String;
+      Spam_Mode            : Models.Adapter.Binding_Mode;
+      Summ_Provider        : String;
+      Ext_Loaded           : Boolean;
+      Ext_Model            : String;
+      Pool_Hits            : Natural;
+      Pool_Misses          : Natural;
+      Zeroizes             : Natural;
+      Denials              : Natural;
+      GPU_Ready            : Boolean;
+      GPU_Backend          : String;
+      GPU_Device           : String;
+      GPU_Shield_Exclusive : Boolean;
+      Img                  : out CCL.Objects.Image;
+      Ok                   : out Boolean)
    is
       Step : CCL.Objects.Build_Result := CCL.Objects.Added;
    begin
       Img := CCL.Objects.Empty (B.Model_Status_Bind);
-      Append_Prod (Img, 11, Step);
+      Append_Prod (Img, 15, Step);
       Append_Bool (Img, Ready, Step);
       Append_Int (Img, Verified_GGUFs, Step);
       Append_Str (Img, Spam_Provider, Step);
@@ -526,6 +530,10 @@ package body Models_IPC_Codec is
       Append_Int (Img, Pool_Misses, Step);
       Append_Int (Img, Zeroizes, Step);
       Append_Int (Img, Denials, Step);
+      Append_Bool (Img, GPU_Ready, Step);
+      Append_Str (Img, GPU_Backend, Step);
+      Append_Str (Img, GPU_Device, Step);
+      Append_Bool (Img, GPU_Shield_Exclusive, Step);
       Ok := Step = CCL.Objects.Added and then CCL.Objects.Validate (Img, B.Model_Status_Bind);
    end Encode_Model_Status;
 

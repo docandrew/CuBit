@@ -231,24 +231,37 @@ package body Models_Async_Worker is
             (if GPU_Mode = GS.Exclusive_Shielded_GPU
              then Models_GPU_Backend.Backend_Tag & "-shielded"
              else Models_GPU_Backend.Backend_Tag));
-         for I in 0 .. P_Count - 1 loop
-            if Abort_Pending (J) then
-               Aborted := True;
-               exit;
-            end if;
-            Models_GPU_Backend.Forward_Inkling2_Token
-              (Model          => Model,
-               Sess           => Sess,
-               Token          => J.Prompt_Ids (I),
-               Pos            => I,
-               Compute_Logits => (I = P_Count - 1),
-               Argmax_Token   => Next_Tok,
-               OK             => GPU_OK);
-            if not GPU_OK then
-               Aborted := True;
-               exit;
-            end if;
-         end loop;
+         declare
+            P_Off : Natural := 0;
+         begin
+            while P_Off < P_Count loop
+               if Abort_Pending (J) then
+                  Aborted := True;
+                  exit;
+               end if;
+               declare
+                  Chunk_Len : constant Positive := Natural'Min (32, P_Count - P_Off);
+                  Chunk     : I2.Token_Id_Array (0 .. Chunk_Len - 1);
+               begin
+                  for K in 0 .. Chunk_Len - 1 loop
+                     Chunk (K) := J.Prompt_Ids (P_Off + K);
+                  end loop;
+                  Models_GPU_Backend.Forward_Inkling2_Tokens
+                    (Model               => Model,
+                     Sess                => Sess,
+                     Tokens              => Chunk,
+                     Start_Pos           => P_Off,
+                     Compute_Last_Logits => (P_Off + Chunk_Len = P_Count),
+                     Argmax_Token        => Next_Tok,
+                     OK                  => GPU_OK);
+                  if not GPU_OK then
+                     Aborted := True;
+                     exit;
+                  end if;
+                  P_Off := P_Off + Chunk_Len;
+               end;
+            end loop;
+         end;
 
          if not Aborted and then GPU_OK then
             Pos := P_Count;
@@ -308,13 +321,31 @@ package body Models_Async_Worker is
             Scrubbed      => GPU_Scrub);
       else
          Cubit_MatVec_Pool.Begin_Burst;
-         for I in 0 .. P_Count - 1 loop
-            if Abort_Pending (J) then
-               Aborted := True;
-               exit;
-            end if;
-            I2.Forward_Token (Model, Sess, J.Prompt_Ids (I), I, Compute_Logits => (I = P_Count - 1));
-         end loop;
+         declare
+            P_Off : Natural := 0;
+         begin
+            while P_Off < P_Count loop
+               if Abort_Pending (J) then
+                  Aborted := True;
+                  exit;
+               end if;
+               declare
+                  Chunk_Len : constant Positive := Natural'Min (I2.Max_Batch, P_Count - P_Off);
+                  Chunk     : I2.Token_Id_Array (0 .. Chunk_Len - 1);
+               begin
+                  for K in 0 .. Chunk_Len - 1 loop
+                     Chunk (K) := J.Prompt_Ids (P_Off + K);
+                  end loop;
+                  I2.Forward_Tokens
+                    (Model               => Model,
+                     Sess                => Sess,
+                     Tokens              => Chunk,
+                     Start_Pos           => P_Off,
+                     Compute_Last_Logits => (P_Off + Chunk_Len = P_Count));
+                  P_Off := P_Off + Chunk_Len;
+               end;
+            end loop;
+         end;
          if not Aborted then
             Next_Tok := I2.Argmax_Logit (Model, Sess);
             Pos      := P_Count;

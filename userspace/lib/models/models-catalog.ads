@@ -18,7 +18,7 @@ package Models.Catalog with
 is
    type Pin_Check_Result is (Pin_Verified, Pin_Mismatch, Pin_Uncataloged);
 
-   type Entry_Index is range 1 .. 6;
+   type Entry_Index is range 1 .. 9;
    type Downloaded_Map is array (Entry_Index) of Boolean;
 
    --  Authoritative catalog metadata (single source of truth for models.svc

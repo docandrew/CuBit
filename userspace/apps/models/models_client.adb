@@ -294,6 +294,10 @@ package body Models_Client is
       Info.Pool_Misses    := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 9)).First);
       Info.Zeroizes       := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 10)).First);
       Info.Denials        := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 11)).First);
+      Info.GPU_Ready      := Views.Scalar (C.Snap, Views.Field (C.Snap, R, 12)).First /= 0;
+      Set_Str (Info.GPU_Backend, Views.Text (C.Snap, Views.Field (C.Snap, R, 13)));
+      Set_Str (Info.GPU_Device,  Views.Text (C.Snap, Views.Field (C.Snap, R, 14)));
+      Info.GPU_Shield_Exclusive := Views.Scalar (C.Snap, Views.Field (C.Snap, R, 15)).First /= 0;
    end Fetch_Status;
 
    procedure Fetch_Models (C : in out Client_State; Items : out Model_List; Count : out Natural) is

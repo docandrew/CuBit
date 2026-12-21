@@ -62,6 +62,48 @@
         "com.cubit-os.model.text-summarizer@1"
         "com.cubit-os.model.generate@1"])
     (Model_Entry
+      id => "qwen2.5-3b-q4_k_m"
+      kind => Model_Kind.External_GGUF
+      locality => Model_Locality.Local_Standard
+      file => "qwen2.5-3b-instruct-q4_k_m.gguf"
+      quant => "Q4_K_M"
+      size_mib => 2008
+      ram_mib => 2816
+      sha256 => "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d"
+      url => "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf"
+      interfaces => [
+        "com.cubit-os.model.email-spam-classifier@1"
+        "com.cubit-os.model.text-summarizer@1"
+        "com.cubit-os.model.generate@1"])
+    (Model_Entry
+      id => "qwen3-4b-q4_k_m"
+      kind => Model_Kind.External_GGUF
+      locality => Model_Locality.Local_Standard
+      file => "Qwen3-4B-Q4_K_M.gguf"
+      quant => "Q4_K_M"
+      size_mib => 2382
+      ram_mib => 3584
+      sha256 => "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
+      url => "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf"
+      interfaces => [
+        "com.cubit-os.model.email-spam-classifier@1"
+        "com.cubit-os.model.text-summarizer@1"
+        "com.cubit-os.model.generate@1"])
+    (Model_Entry
+      id => "inkling-2-mini-q4_k_m"
+      kind => Model_Kind.External_GGUF
+      locality => Model_Locality.Local_Standard
+      file => "Inkling-2-Mini-Q4_K_M.gguf"
+      quant => "Q4_K_M"
+      size_mib => 16660
+      ram_mib => 18432
+      sha256 => "dac3702abcb5684cbcb1fbd148d94b2d531283be974630ac61964d194db483de"
+      url => "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Inkling-2-Mini-Q4_K_M.gguf"
+      interfaces => [
+        "com.cubit-os.model.email-spam-classifier@1"
+        "com.cubit-os.model.text-summarizer@1"
+        "com.cubit-os.model.generate@1"])
+    (Model_Entry
       id => "cloud.llm-flagship"
       kind => Model_Kind.Cloud_Llm_Service
       locality => Model_Locality.Remote_Cloud

@@ -267,10 +267,15 @@ begin
       Put ("  Output: ");
 
       T0 := Clock;
-      for I in 0 .. N_In - 1 loop
-         I2.Forward_Token (Model, Sess, Ids (I), Pos, Compute_Logits => (I = N_In - 1));
-         Pos := Pos + 1;
-      end loop;
+      declare
+         Batch_Ids : I2.Token_Id_Array (0 .. N_In - 1);
+      begin
+         for I in 0 .. N_In - 1 loop
+            Batch_Ids (I) := Ids (I);
+         end loop;
+         I2.Forward_Tokens (Model, Sess, Batch_Ids, Start_Pos => 0, Compute_Last_Logits => True);
+         Pos := N_In;
+      end;
       T1 := Clock;
 
       declare
@@ -293,6 +298,24 @@ begin
          Put_F2 (Float (N_In) / Float (To_Duration (T1 - T0)));
          Put (" tok/s | Decode " & Natural'Image (Gen_N) & " tok: ");
          Put_F2 (Float (Gen_N) / Float (To_Duration (TG1 - TG0)));
+         Put_Line (" tok/s");
+      end;
+
+      --  Benchmark pp64 batched prefill
+      I2.Zeroize_Session (Sess);
+      declare
+         PP64 : I2.Token_Id_Array (0 .. 63);
+         P0   : Time;
+         P1   : Time;
+      begin
+         for I in PP64'Range loop
+            PP64 (I) := Ids (I mod N_In);
+         end loop;
+         P0 := Clock;
+         I2.Forward_Tokens (Model, Sess, PP64, Start_Pos => 0, Compute_Last_Logits => True);
+         P1 := Clock;
+         Put ("  -> Batched MatMat pp64 (64 tok): ");
+         Put_F2 (64.0 / Float (To_Duration (P1 - P0)));
          Put_Line (" tok/s");
       end;
 

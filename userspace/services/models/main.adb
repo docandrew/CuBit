@@ -623,18 +623,21 @@ procedure Main is
                     (Mode_Shielded or else Caller.Shielded, GPU_Mode);
                   if GPU_Mode /= GS.CPU_Only then
                      if State.Ext_Is_Inkling2 then
-                        GPU_OK := True;
-                        for I in 0 .. P_Cnt - 1 loop
-                           Models_GPU_Backend.Forward_Inkling2_Token
-                             (Model          => State.Ext_Ink_Model.all,
-                              Sess           => State.Ext_Ink_Sess.all,
-                              Token          => State.Ext_Token_Ids (I),
-                              Pos            => I,
-                              Compute_Logits => (I = P_Cnt - 1),
-                              Argmax_Token   => Dummy_Tok,
-                              OK             => GPU_OK);
-                           exit when not GPU_OK;
-                        end loop;
+                        declare
+                           I2_Prompt : I2.Token_Id_Array (0 .. P_Cnt - 1);
+                        begin
+                           for I in 0 .. P_Cnt - 1 loop
+                              I2_Prompt (I) := State.Ext_Token_Ids (I);
+                           end loop;
+                           Models_GPU_Backend.Forward_Inkling2_Tokens
+                             (Model               => State.Ext_Ink_Model.all,
+                              Sess                => State.Ext_Ink_Sess.all,
+                              Tokens              => I2_Prompt,
+                              Start_Pos           => 0,
+                              Compute_Last_Logits => True,
+                              Argmax_Token        => Dummy_Tok,
+                              OK                  => GPU_OK);
+                        end;
                         if GPU_OK then
                            Models_GPU_Backend.Read_Inkling2_Logits
                              (State.Ext_Ink_Model.all, State.Ext_Ink_Sess.all, GPU_OK);
@@ -693,14 +696,19 @@ procedure Main is
                   if not GPU_OK then
                      Cubit_MatVec_Pool.Begin_Burst;
                      if State.Ext_Is_Inkling2 then
-                        for I in 0 .. P_Cnt - 1 loop
-                           I2.Forward_Token
-                             (State.Ext_Ink_Model.all, State.Ext_Ink_Sess.all,
-                              State.Ext_Token_Ids (I), I, Compute_Logits => False);
-                        end loop;
                         declare
+                           I2_Prompt : I2.Token_Id_Array (0 .. P_Cnt - 1);
                            I2_Choices : I2.Token_Id_Array (0 .. K - 1);
                         begin
+                           for I in 0 .. P_Cnt - 1 loop
+                              I2_Prompt (I) := State.Ext_Token_Ids (I);
+                           end loop;
+                           I2.Forward_Tokens
+                             (Model               => State.Ext_Ink_Model.all,
+                              Sess                => State.Ext_Ink_Sess.all,
+                              Tokens              => I2_Prompt,
+                              Start_Pos           => 0,
+                              Compute_Last_Logits => False);
                            for I in 0 .. K - 1 loop
                               I2_Choices (I) := Choices (I);
                            end loop;
@@ -862,6 +870,10 @@ procedure Main is
                   Active_Spam_Label (State.all), Spam_Mode,
                   Active_Summ_Label (State.all), State.Ext_Loaded, Ext_Str,
                   M.Pool_Hits, M.Pool_Misses, M.Zeroize_Count, M.Policy_Denials,
+                  Models_GPU_Backend.Device_Ready,
+                  (if Models_GPU_Backend.Device_Ready then Models_GPU_Backend.Backend_Tag else "pure-ada-cpu"),
+                  (if Models_GPU_Backend.Device_Ready then Models_GPU_Backend.Device_Name else "Pure-Ada AVX2 CPU"),
+                  Models_GPU_Backend.Exclusive_Lease_Capable,
                   State.Reply_Img, Enc_Ok);
                if Enc_Ok then
                   Reply := CCL.IPC.Wire.Ok_Object_Reply

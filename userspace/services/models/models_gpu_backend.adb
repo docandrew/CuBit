@@ -210,6 +210,14 @@ package body Models_GPU_Backend is
       Out_Argmax     : access Unsigned_32) return Integer_32
      with Import, Convention => C, External_Name => "models_vk_forward_inkling2_token";
 
+   function C_Forward_Inkling2_Tokens
+     (X_Embeds            : System.Address;
+      Count               : Unsigned_32;
+      Start_Pos           : Unsigned_32;
+      Compute_Last_Logits : Unsigned_32;
+      Out_Argmax          : access Unsigned_32) return Integer_32
+     with Import, Convention => C, External_Name => "models_vk_forward_inkling2_tokens";
+
    procedure C_Unload_Model
      with Import, Convention => C, External_Name => "models_vk_unload_model";
 
@@ -834,6 +842,82 @@ package body Models_GPU_Backend is
       end if;
       OK := True;
    end Forward_Inkling2_Token;
+
+   procedure Forward_Inkling2_Tokens
+     (Model               : I2.Compiled_Model;
+      Sess                : in out I2.Runtime_Session;
+      Tokens              : I2.Token_Id_Array;
+      Start_Pos           : Natural;
+      Compute_Last_Logits : Boolean;
+      Argmax_Token        : out Natural;
+      OK                  : out Boolean)
+   is
+      N : constant Natural := Tokens'Length;
+   begin
+      Argmax_Token := 0;
+      OK           := False;
+      if not Model_Ready or else N = 0 or else Start_Pos + N > Model.Max_Ctx then
+         return;
+      end if;
+      if N = 1 then
+         Forward_Inkling2_Token
+           (Model, Sess, Tokens (Tokens'First), Start_Pos, Compute_Last_Logits, Argmax_Token, OK);
+         return;
+      end if;
+      if Start_Pos + N > Sess.High_Water_Pos then
+         Sess.High_Water_Pos := Start_Pos + N;
+      end if;
+
+      declare
+         Data       : Models.Byte_Array (0 .. Model.Weights_Len - 1)
+           with Import, Address => Model.Weights_Addr;
+         Dim        : constant Positive := Model.Dim;
+         Emb_Stride : constant QK.Row_Stride_Bytes := QK.Row_Byte_Stride (Model.Token_Embd.Quant, Dim);
+         Chunk_Max  : constant := 32;
+         Embeds     : QK.Float_Array (0 .. Chunk_Max * Dim - 1);
+         Argmax_U32 : aliased Unsigned_32 := 0;
+         Off        : Natural := 0;
+         RC         : Integer_32;
+      begin
+         while Off < N loop
+            declare
+               Chunk   : constant Positive := Natural'Min (Chunk_Max, N - Off);
+               Is_Last : constant Boolean  := (Off + Chunk = N);
+            begin
+               for T in 0 .. Chunk - 1 loop
+                  QK.Read_Row
+                    (Data,
+                     Model.Token_Embd.Abs_Offset
+                       + Models.Byte_Offset (Tokens (Tokens'First + Off + T)) * Emb_Stride,
+                     Model.Token_Embd.Quant,
+                     Dim,
+                     Embeds,
+                     Out_Off => T * Dim);
+               end loop;
+
+               RC := C_Forward_Inkling2_Tokens
+                 (X_Embeds            => Embeds (0)'Address,
+                  Count               => Unsigned_32 (Chunk),
+                  Start_Pos           => Unsigned_32 (Start_Pos + Off),
+                  Compute_Last_Logits => (if Is_Last and then Compute_Last_Logits then 1 else 0),
+                  Out_Argmax          => Argmax_U32'Unchecked_Access);
+               if RC /= MVK_OK then
+                  Quarantined := True;
+                  CuBit.Log.Warning
+                    ("models: Vulkan GPU Inkling2 batched prefill failed (rc=" &
+                     Integer_32'Image (RC) & "); quarantining GPU");
+                  return;
+               end if;
+               Off := Off + Chunk;
+            end;
+         end loop;
+
+         if Compute_Last_Logits then
+            Argmax_Token := Natural (Argmax_U32);
+         end if;
+         OK := True;
+      end;
+   end Forward_Inkling2_Tokens;
 
    procedure Read_Logits
      (Model : TC.Compiled_Model;

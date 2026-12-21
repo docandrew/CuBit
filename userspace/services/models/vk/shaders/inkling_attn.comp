@@ -77,6 +77,7 @@ float read_fp16(uint base_u32, uint elem_idx) {
 
 void main() {
     uint h         = gl_WorkGroupID.x;
+    uint tok       = gl_WorkGroupID.y;
     uint tid       = gl_LocalInvocationID.x;
     uint head_size = pc.packed_cfg & 0xFFu;
     uint kv_mul    = (pc.packed_cfg >> 8) & 0xFFu;
@@ -84,23 +85,31 @@ void main() {
     uint kv_h_off  = (h / kv_mul) * head_size;
     float inv_sq   = uintBitsToFloat(pc.inv_sqrt_bits);
 
-    float q_d = (tid < head_size) ? act[pc.q_off + h * head_size + tid] : 0.0;
+    uint pos       = pc.pos + tok;
+    uint q_base    = pc.q_off + tok * pc.pad0;
+    uint r_base    = pc.r_off + tok * pc.pad1;
+    uint s_base    = pc.sinks_off + tok * (pc.pad2 & 0xFFFFu);
+    uint o_base    = pc.out_off + tok * pc.pad0;
+    uint swa_win   = pc.pad2 >> 16;
+    uint t_start   = (swa_win > 0u) ? ((pos >= swa_win) ? (pos - swa_win + 1u) : 0u) : pc.t_start;
+
+    float q_d = (tid < head_size) ? act[q_base + h * head_size + tid] : 0.0;
     if (tid < rel_len) {
-        s_r[tid] = act[pc.r_off + h * rel_len + tid];
+        s_r[tid] = act[r_base + h * rel_len + tid];
     }
     barrier();
 
-    float m_val = act[pc.sinks_off + h];
+    float m_val = act[s_base + h];
     float l_val = 1.0;
     float acc_d = 0.0;
 
-    for (uint t = pc.t_start; t <= pc.pos; ++t) {
+    for (uint t = t_start; t <= pos; ++t) {
         uint kv_idx = t * pc.kv_dim + kv_h_off + tid;
         float term = 0.0;
         if (tid < head_size) {
             term = q_d * read_fp16(pc.kv_layer_k_u32, kv_idx) * inv_sq;
         }
-        uint dist = pc.pos - t;
+        uint dist = pos - t;
         if (tid < rel_len && dist < pc.extent) {
             term += s_r[tid] * norm_w[pc.rel_bias_off + dist * rel_len + tid];
         }
@@ -117,6 +126,6 @@ void main() {
     }
 
     if (tid < head_size) {
-        act[pc.out_off + h * head_size + tid] = acc_d / l_val;
+        act[o_base + h * head_size + tid] = acc_d / l_val;
     }
 }

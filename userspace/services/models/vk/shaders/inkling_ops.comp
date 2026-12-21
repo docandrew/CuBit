@@ -92,27 +92,32 @@ float safe_tanh(float x) {
 void main() {
     uint tid = gl_LocalInvocationID.x;
     uint gid = gl_GlobalInvocationID.x;
+    uint tok = gl_WorkGroupID.y;
 
     if (pc.op == 0u) {
-        /* RMS_Norm_No_Gamma: p0=src, p1=dst, p2=dim, p3=eps_bits */
+        /* RMS_Norm_No_Gamma: p0=src, p1=dst, p2=dim, p3=eps_bits, p4=src_stride, p5=dst_stride */
+        uint src_base = pc.p0 + tok * pc.p4;
+        uint dst_base = pc.p1 + tok * pc.p5;
         float ss = 0.0;
         for (uint i = tid; i < pc.p2; i += 128u) {
-            float v = act[pc.p0 + i];
+            float v = act[src_base + i];
             ss += v * v;
         }
         float scale = inversesqrt(wg_sum(ss) / float(pc.p2) + uintBitsToFloat(pc.p3));
         for (uint i = tid; i < pc.p2; i += 128u) {
-            act[pc.p1 + i] = act[pc.p0 + i] * scale;
+            act[dst_base + i] = act[src_base + i] * scale;
         }
     } else if (pc.op == 1u) {
-        /* Mix_States: p0=states_off, p1=n_states, p2=query_norm_w_off, p3=dim, p4=dst_off */
+        /* Mix_States: p0=states_off, p1=n_states, p2=query_norm_w_off, p3=dim, p4=dst_off,
+         *             p5=states_tok_stride, p6=dst_q_stride (0 -> dim) */
         uint q = gl_WorkGroupID.x;
         uint n_st = pc.p1;
         uint dim = pc.p3;
+        uint st_base0 = pc.p0 + tok * pc.p5;
         uint q_base = pc.p2 + q * dim;
         float inv_sq = inversesqrt(float(dim));
         for (uint s = 0u; s < n_st; ++s) {
-            uint s_base = pc.p0 + s * dim;
+            uint s_base = st_base0 + s * dim;
             float dot_v = 0.0;
             for (uint i = tid; i < dim; i += 128u) {
                 dot_v += act[s_base + i] * norm_w[q_base + i];
@@ -135,16 +140,17 @@ void main() {
             for (uint s = 0u; s < n_st; ++s) s_scores[s] *= inv_sm;
         }
         barrier();
-        uint dst_base = pc.p4 + q * dim;
+        uint q_stride = (pc.p6 > 0u) ? pc.p6 : dim;
+        uint dst_base = pc.p4 + q * q_stride + tok * dim;
         for (uint i = tid; i < dim; i += 128u) {
             float acc = 0.0;
             for (uint s = 0u; s < n_st; ++s) {
-                acc += s_scores[s] * act[pc.p0 + s * dim + i];
+                acc += s_scores[s] * act[st_base0 + s * dim + i];
             }
             act[dst_base + i] = acc;
         }
     } else if (pc.op == 2u) {
-        /* Loop_Ctrl_Combine: p0=cur, p1=msg, p2=gain, p3=forget, p4=dim */
+        /* Loop_Ctrl_Combine: p0=cur, p1=msg, p2=gain, p3=forget, p4=count */
         if (gid < pc.p4) {
             float gv = safe_tanh(act[pc.p2 + gid]);
             float fv = safe_tanh(act[pc.p3 + gid]);
@@ -152,7 +158,8 @@ void main() {
         }
     } else if (pc.op == 3u) {
         /* ShortConv: p0=vec, p1=n_ch, p2=hist_slot_base, p3=chan_off,
-         *            p4=sconv_ch, p5=w_norm_w_off, p6=dyn_off (or 0xFFFFFFFF), p7=head_dim */
+         *            p4=sconv_ch, p5=w_norm_w_off, p6=dyn_off (or 0xFFFFFFFF), p7=head_dim,
+         *            p8=batch_b (0 -> 1), p9=dyn_tok_stride */
         if (gid < pc.p1) {
             uint h0 = pc.p2 + pc.p3 + gid;
             uint h1 = pc.p2 + pc.p4 + pc.p3 + gid;
@@ -160,28 +167,39 @@ void main() {
             float s0 = uintBitsToFloat(kv_u32[h0]);
             float s1 = uintBitsToFloat(kv_u32[h1]);
             float s2 = uintBitsToFloat(kv_u32[h2]);
-            float s3 = act[pc.p0 + gid];
             uint wo = pc.p5 + gid * 4u;
-            float acc = s0 * norm_w[wo] + s1 * norm_w[wo + 1u]
-                      + s2 * norm_w[wo + 2u] + s3 * norm_w[wo + 3u];
-            float sc = inversesqrt(5.0);
-            if (pc.p6 != 0xFFFFFFFFu) {
-                uint h_idx = gid / pc.p7;
-                uint d_off = pc.p6 + h_idx * 4u;
-                acc += act[d_off] * s3 + act[d_off + 1u] * s2
-                     + act[d_off + 2u] * s1 + act[d_off + 3u] * s0;
-                sc = inversesqrt(9.0);
+            float w0 = norm_w[wo];
+            float w1 = norm_w[wo + 1u];
+            float w2 = norm_w[wo + 2u];
+            float w3 = norm_w[wo + 3u];
+            bool has_dyn = (pc.p6 != 0xFFFFFFFFu);
+            float sc = has_dyn ? inversesqrt(9.0) : inversesqrt(5.0);
+            uint h_idx = has_dyn ? (gid / pc.p7) : 0u;
+            uint nb = (pc.p8 > 0u) ? pc.p8 : 1u;
+            for (uint tb = 0u; tb < nb; ++tb) {
+                uint vi = pc.p0 + tb * pc.p1 + gid;
+                float s3 = act[vi];
+                float acc = s0 * w0 + s1 * w1 + s2 * w2 + s3 * w3;
+                if (has_dyn) {
+                    uint d_off = pc.p6 + tb * pc.p9 + h_idx * 4u;
+                    acc += act[d_off] * s3 + act[d_off + 1u] * s2
+                         + act[d_off + 2u] * s1 + act[d_off + 3u] * s0;
+                }
+                s0 = s1;
+                s1 = s2;
+                s2 = s3;
+                act[vi] = (s3 + acc) * sc;
             }
-            kv_u32[h0] = floatBitsToUint(s1);
-            kv_u32[h1] = floatBitsToUint(s2);
-            kv_u32[h2] = floatBitsToUint(s3);
-            act[pc.p0 + gid] = (s3 + acc) * sc;
+            kv_u32[h0] = floatBitsToUint(s0);
+            kv_u32[h1] = floatBitsToUint(s1);
+            kv_u32[h2] = floatBitsToUint(s2);
         }
     } else if (pc.op == 4u) {
         /* Clip_Per_Head: p0=vec, p1=head_dim, p2=scale_norm_w_off (or 0xFFFFFFFF),
-         *                p3=threshold_bits, p4=mul_scalar_bits */
+         *                p3=threshold_bits, p4=mul_scalar_bits (or log_alpha if p6>0),
+         *                p5=tok_stride, p6=log_floor (0 -> use p4 directly), p7=pos0 */
         uint h = gl_WorkGroupID.x;
-        uint base = pc.p0 + h * pc.p1;
+        uint base = pc.p0 + tok * pc.p5 + h * pc.p1;
         float ss = 0.0;
         for (uint d = tid; d < pc.p1; d += 128u) {
             float v = act[base + d];
@@ -193,7 +211,13 @@ void main() {
         }
         float norm = sqrt(wg_sum(ss));
         float thr = uintBitsToFloat(pc.p3);
-        float mult = uintBitsToFloat(pc.p4);
+        float mult;
+        if (pc.p6 > 0u) {
+            float ratio = float(pc.p7 + tok + 1u) / float(pc.p6);
+            mult = 1.0 + uintBitsToFloat(pc.p4) * log(max(1.0, ratio));
+        } else {
+            mult = uintBitsToFloat(pc.p4);
+        }
         if (norm > thr) {
             mult *= (thr / norm);
         }
@@ -204,12 +228,16 @@ void main() {
         }
     } else if (pc.op == 5u) {
         /* V_RMSNorm_And_KV_Store: p0=k_off, p1=v_off, p2=kv_k_u32, p3=kv_v_u32,
-         *                         p4=head_size, p5=eps_bits */
+         *                         p4=head_size, p5=eps_bits, p6=kv_dim_tok_stride */
         uint h = gl_WorkGroupID.x;
         uint h_off = h * pc.p4;
+        uint k_base = pc.p0 + tok * pc.p6;
+        uint v_base = pc.p1 + tok * pc.p6;
+        uint kv_k_base = pc.p2 + tok * (pc.p6 >> 1);
+        uint kv_v_base = pc.p3 + tok * (pc.p6 >> 1);
         float ss = 0.0;
         for (uint d = tid; d < pc.p4; d += 128u) {
-            float vv = act[pc.p1 + h_off + d];
+            float vv = act[v_base + h_off + d];
             ss += vv * vv;
         }
         float v_scale = inversesqrt(wg_sum(ss) / float(pc.p4) + uintBitsToFloat(pc.p5));
@@ -217,9 +245,9 @@ void main() {
         for (uint p = tid; p < pairs; p += 128u) {
             uint d0 = h_off + p * 2u;
             uint d1 = d0 + 1u;
-            kv_u32[pc.p2 + (d0 >> 1)] = packHalf2x16(vec2(act[pc.p0 + d0], act[pc.p0 + d1]));
-            kv_u32[pc.p3 + (d0 >> 1)] = packHalf2x16(vec2(act[pc.p1 + d0] * v_scale,
-                                                          act[pc.p1 + d1] * v_scale));
+            kv_u32[kv_k_base + (d0 >> 1)] = packHalf2x16(vec2(act[k_base + d0], act[k_base + d1]));
+            kv_u32[kv_v_base + (d0 >> 1)] = packHalf2x16(vec2(act[v_base + d0] * v_scale,
+                                                              act[v_base + d1] * v_scale));
         }
     } else if (pc.op == 6u) {
         /* Gate_Sigmoid_Mul: p0=out_off, p1=gate_off, p2=count */
@@ -229,8 +257,11 @@ void main() {
     } else if (pc.op == 7u) {
         /* Router_TopK: p0=logits_off, p1=bias_norm_w_off (or 0xFFFFFFFF),
          *              p2=n_exp, p3=n_used, p4=top_ids_off, p5=top_w_off, p6=w_scale_bits */
+        uint log_base = pc.p0 + tok * pc.p2;
+        uint tid_base = pc.p4 + tok * pc.p3;
+        uint tw_base  = pc.p5 + tok * pc.p3;
         for (uint e = tid; e < pc.p2; e += 128u) {
-            float p = fast_sigmoid(act[pc.p0 + e]);
+            float p = fast_sigmoid(act[log_base + e]);
             s_probs[e] = p;
             float b = (pc.p1 != 0xFFFFFFFFu) ? norm_w[pc.p1 + e] : 0.0;
             s_sel[e] = p + b;
@@ -248,18 +279,18 @@ void main() {
                     }
                 }
                 s_sel[best_e] = -2.0e30;
-                act[pc.p4 + k] = uintBitsToFloat(best_e);
+                act[tid_base + k] = uintBitsToFloat(best_e);
                 float pw = s_probs[best_e];
                 s_scores[k] = pw;
                 w_sum += pw;
             }
             float sc = uintBitsToFloat(pc.p6) / w_sum;
             for (uint k = 0u; k < pc.p3; ++k) {
-                act[pc.p5 + k] = s_scores[k] * sc;
+                act[tw_base + k] = s_scores[k] * sc;
             }
         }
     } else if (pc.op == 8u) {
-        /* SiTU_Batch: p0=gate_up_off, p1=act_out_off, p2=n_used, p3=exp_ffn,
+        /* SiTU_Batch: p0=gate_up_off, p1=act_out_off, p2=total_slots, p3=exp_ffn,
          *             p4=beta_bits, p5=lb_bits */
         uint total = pc.p2 * pc.p3;
         if (gid < total) {
@@ -277,11 +308,14 @@ void main() {
     } else if (pc.op == 9u) {
         /* MoE_Weighted_Sum: p0=exp_out_off, p1=top_w_off, p2=dst_off, p3=n_used, p4=dim */
         if (gid < pc.p4) {
+            uint eo_base = pc.p0 + tok * pc.p3 * pc.p4;
+            uint tw_base = pc.p1 + tok * pc.p3;
+            uint dst_o   = pc.p2 + tok * pc.p4;
             float acc = 0.0;
             for (uint k = 0u; k < pc.p3; ++k) {
-                acc += act[pc.p1 + k] * act[pc.p0 + k * pc.p4 + gid];
+                acc += act[tw_base + k] * act[eo_base + k * pc.p4 + gid];
             }
-            act[pc.p2 + gid] = acc;
+            act[dst_o + gid] = acc;
         }
     } else if (pc.op == 10u) {
         /* Softcap_Logits: p0=logits_off, p1=count, p2=cap_bits */
@@ -298,6 +332,11 @@ void main() {
         /* Add_Copy: p0=a_off, p1=b_off, p2=dst_off, p3=count */
         if (gid < pc.p3) {
             act[pc.p2 + gid] = act[pc.p0 + gid] + act[pc.p1 + gid];
+        }
+    } else if (pc.op == 13u) {
+        /* Copy_Strided: p0=src_off, p1=dst_off, p2=dim, p3=src_stride, p4=dst_stride */
+        if (gid < pc.p2) {
+            act[pc.p1 + tok * pc.p4 + gid] = act[pc.p0 + tok * pc.p3 + gid];
         }
     }
 }

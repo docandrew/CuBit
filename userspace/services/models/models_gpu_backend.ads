@@ -101,6 +101,16 @@ package Models_GPU_Backend is
       Argmax_Token   : out Natural;
       OK             : out Boolean);
 
+   --  Batched multi-token prompt prefill on GPU for an uploaded Inkling 2 MoE model.
+   procedure Forward_Inkling2_Tokens
+     (Model               : I2.Compiled_Model;
+      Sess                : in out I2.Runtime_Session;
+      Tokens              : I2.Token_Id_Array;
+      Start_Pos           : Natural;
+      Compute_Last_Logits : Boolean;
+      Argmax_Token        : out Natural;
+      OK                  : out Boolean);
+
    --  Read back computed logits into Sess.Logits (used by Score_Token_Choices).
    procedure Read_Logits
      (Model : TC.Compiled_Model;

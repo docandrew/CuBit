@@ -200,6 +200,15 @@ int32_t models_vk_forward_inkling2_token(const float *x_embed,
                                          uint32_t     compute_logits,
                                          uint32_t    *out_argmax);
 
+/* Batched multi-token prompt prefill for an uploaded Inkling 2 / Loop-MoE model.
+ * Uses tiled MatMat for dense projections and expert-centric batched MoE MatMat
+ * (streams each active expert's weights once across all matched tokens in a batch). */
+int32_t models_vk_forward_inkling2_tokens(const float *x_embeds,
+                                          uint32_t     count,
+                                          uint32_t     start_pos,
+                                          uint32_t     compute_last_logits,
+                                          uint32_t    *out_argmax);
+
 /* Free uploaded model buffers (keeps Vulkan device/pipelines alive). */
 void models_vk_unload_model(void);
 

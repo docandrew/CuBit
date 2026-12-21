@@ -36,6 +36,8 @@ package Models.Inkling2_Core is
 
    Max_Blocks      : constant := 16;
    Max_Experts_Top : constant := 16;
+   Max_Batch       : constant := QK.Max_MatMat_Batch;
+   Max_MoE_Workers : constant := 16;
 
    --  Generic parallel slice callback (works with Ada.Tasking on host Linux
    --  or native CuBit.Threads inside models.svc).
@@ -149,6 +151,49 @@ package Models.Inkling2_Core is
       Loop_Layers      : Loop_Layer_Array_Access := null;
    end record;
 
+   type Batch_Workspace is limited record
+      Ready          : Boolean            := False;
+      B_Cap          : Natural            := 0;
+      Cur            : Float_Array_Access := null; -- B * Dim
+      Inp_SA         : Float_Array_Access := null; -- B * Dim
+      FFN_Inp        : Float_Array_Access := null; -- B * Dim
+      Prelude_Cur    : Float_Array_Access := null; -- B * Dim
+      Blocks_Raw     : Float_Array_Access := null; -- B * Max_Blocks * Dim
+      Blocks_Norm    : Float_Array_Access := null; -- B * (Max_Blocks + 1) * Dim
+      Bank_Norm      : Float_Array_Access := null; -- B * (Max_Blocks + 1) * Dim
+      Inp_Q          : Float_Array_Access := null; -- B * Dim
+      Inp_K          : Float_Array_Access := null; -- B * Dim
+      Inp_V          : Float_Array_Access := null; -- B * Dim
+      Msgs           : Float_Array_Access := null; -- B * 4 * Dim
+      Gate_In        : Float_Array_Access := null; -- B * 2 * Dim
+      Ctrl_H         : Float_Array_Access := null; -- B * Loop_Gate_Rank
+      Ctrl_Gain      : Float_Array_Access := null; -- B * Dim
+      Ctrl_Forget    : Float_Array_Access := null; -- B * Dim
+      Q              : Float_Array_Access := null; -- B * Q_Dim
+      K              : Float_Array_Access := null; -- B * KV_Dim
+      V              : Float_Array_Access := null; -- B * KV_Dim
+      R              : Float_Array_Access := null; -- B * N_Heads * Rel_Length
+      Sinks          : Float_Array_Access := null; -- B * N_Heads
+      Dyn_Taps       : Float_Array_Access := null; -- B * L_Cache * N_KV_Heads
+      Attn_Out       : Float_Array_Access := null; -- B * Q_Dim
+      Attn_Gate_Buf  : Float_Array_Access := null; -- B * Q_Dim
+      Attn_Proj      : Float_Array_Access := null; -- B * Dim
+      Att_Scores     : Float_Array_Access := null; -- B * N_Heads * Max_Ctx
+      Router_Logits  : Float_Array_Access := null; -- B * Expert_Count
+      X_Q8           : QK.Q8_Act_Access   := null; -- B * (Max_Col / 32)
+      X_Q8K          : QK.Q8K_Act_Access  := null; -- B * (Max_Col / 256)
+      --  Grouped MoE batch scratch (slot-indexed output + per-worker temp buffers)
+      Exp_Slot_Out   : Float_Array_Access := null; -- B * Expert_Used * Dim
+      W_Packed_X     : Float_Array_Access := null; -- Max_MoE_Workers * B * Dim
+      W_Gate_Up      : Float_Array_Access := null; -- Max_MoE_Workers * B * 2 * Expert_FFN
+      W_Act          : Float_Array_Access := null; -- Max_MoE_Workers * B * Expert_FFN
+      W_Out          : Float_Array_Access := null; -- Max_MoE_Workers * B * Dim
+      W_Q8           : QK.Q8_Act_Access   := null; -- Max_MoE_Workers * B * (Max_MoE_Col / 32)
+      W_Q8K          : QK.Q8K_Act_Access  := null; -- Max_MoE_Workers * B * (Max_MoE_Col / 256)
+   end record;
+
+   type Batch_Workspace_Access is access Batch_Workspace;
+
    type Runtime_Session is limited record
       Active         : Boolean            := False;
       Dim            : Natural            := 0;
@@ -201,8 +246,9 @@ package Models.Inkling2_Core is
       --  Shared quantized activation scratch for main MatVecs
       X_Q8           : QK.Q8_Act_Access   := null;
       X_Q8K          : QK.Q8K_Act_Access  := null;
-      Logits         : Float_Array_Access := null; -- Vocab_Unpadded
-      Run_Parallel   : Parallel_Run_Proc  := null;
+      Logits         : Float_Array_Access     := null; -- Vocab_Unpadded
+      Batch          : Batch_Workspace_Access := null; -- Lazy prefill MatMat workspace
+      Run_Parallel   : Parallel_Run_Proc      := null;
    end record;
 
    procedure Compile
@@ -231,6 +277,17 @@ package Models.Inkling2_Core is
       Token          : Natural;
       Pos            : Natural;
       Compute_Logits : Boolean := True);
+
+   --  Batched prompt prefill using SPARK-proved MatMat for all dense
+   --  projections and expert-grouped MatMat for Sparse MoE FFN.
+   --  Produces identical KV-cache, ShortConv history, and final logits
+   --  to calling Forward_Token sequentially for each token in Tokens.
+   procedure Forward_Tokens
+     (Model               : Compiled_Model;
+      Sess                : in out Runtime_Session;
+      Tokens              : Token_Id_Array;
+      Start_Pos           : Natural;
+      Compute_Last_Logits : Boolean := True);
 
    function Argmax_Logit
      (Model : Compiled_Model;

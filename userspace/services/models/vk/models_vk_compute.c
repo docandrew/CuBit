@@ -2014,9 +2014,10 @@ static int moe_mode_of_qtype(uint32_t qtype, uint32_t *out_mode) {
    }
 }
 
-static void record_ink_op(uint32_t op, uint32_t wg_x,
-                          uint32_t p0, uint32_t p1, uint32_t p2, uint32_t p3,
-                          uint32_t p4, uint32_t p5, uint32_t p6, uint32_t p7) {
+static void record_ink_op_b(uint32_t op, uint32_t wg_x, uint32_t wg_y,
+                            uint32_t p0, uint32_t p1, uint32_t p2, uint32_t p3,
+                            uint32_t p4, uint32_t p5, uint32_t p6, uint32_t p7,
+                            uint32_t p8, uint32_t p9) {
    g.fn.CmdBindPipeline(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipe_ink_ops);
    g.fn.CmdBindDescriptorSets(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE,
                               g.act_layout, 0, 1, &g.act_ds, 0, NULL);
@@ -2025,9 +2026,45 @@ static void record_ink_op(uint32_t op, uint32_t wg_x,
    pc.op   = op;
    pc.p[0] = p0; pc.p[1] = p1; pc.p[2] = p2; pc.p[3] = p3;
    pc.p[4] = p4; pc.p[5] = p5; pc.p[6] = p6; pc.p[7] = p7;
+   pc.p[8] = p8; pc.p[9] = p9;
    g.fn.CmdPushConstants(g.cmd_buf, g.act_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                          0, sizeof(pc), &pc);
-   g.fn.CmdDispatch(g.cmd_buf, wg_x, 1, 1);
+   g.fn.CmdDispatch(g.cmd_buf, wg_x, wg_y, 1);
+}
+
+static void record_ink_op(uint32_t op, uint32_t wg_x,
+                          uint32_t p0, uint32_t p1, uint32_t p2, uint32_t p3,
+                          uint32_t p4, uint32_t p5, uint32_t p6, uint32_t p7) {
+   record_ink_op_b(op, wg_x, 1u, p0, p1, p2, p3, p4, p5, p6, p7, 0u, 0u);
+}
+
+static void record_moe_matmat(VkDescriptorSet exp_ds,
+                              uint32_t exp_byte_stride,
+                              uint32_t x_off,
+                              uint32_t x_stride,
+                              uint32_t y_off,
+                              uint32_t rows,
+                              uint32_t cols,
+                              uint32_t mode,
+                              uint32_t batch) {
+   g.fn.CmdBindPipeline(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipe_moe);
+   g.fn.CmdBindDescriptorSets(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE,
+                              g.mv_layout, 0, 1, &exp_ds, 0, NULL);
+   const struct mvk_moe_pc pc = {
+      .exp_byte_stride = exp_byte_stride,
+      .x_float_off     = x_off,
+      .x_stride        = x_stride,
+      .y_float_off     = y_off,
+      .top_ids_off     = g.ink_off_top_ids,
+      .rows            = rows,
+      .cols            = cols,
+      .mode            = mode,
+      .pad0            = batch * g.ink_expert_used,
+      .pad1            = g.ink_expert_used,
+   };
+   g.fn.CmdPushConstants(g.cmd_buf, g.mv_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                         0, sizeof(pc), &pc);
+   g.fn.CmdDispatch(g.cmd_buf, (rows + 3u) / 4u, g.ink_expert_count, 1);
 }
 
 static void record_moe_matvec(VkDescriptorSet exp_ds,
@@ -2495,35 +2532,36 @@ int32_t models_vk_upload_inkling2(const struct mvk_inkling2_model_desc *desc) {
       }
    }
 
-   /* Layout activation buffer */
+   /* Layout activation buffer (sized for MVK_INK_MAX_BATCH = 32 tokens) */
+   const uint32_t ink_bmax = 32u;
    uint32_t fcur = 0;
-   g.ink_off_cur           = fcur; fcur += MVK_ALIGN_256(desc->dim);
-   g.ink_off_inp_sa        = fcur; fcur += MVK_ALIGN_256(desc->dim);
-   g.ink_off_ffn_inp       = fcur; fcur += MVK_ALIGN_256(desc->dim);
-   g.ink_off_inp_qkv       = fcur; fcur += MVK_ALIGN_256(3u * desc->dim);
-   g.ink_off_msgs          = fcur; fcur += MVK_ALIGN_256(4u * desc->dim);
-   g.ink_off_gate_in       = fcur; fcur += MVK_ALIGN_256(6u * desc->dim);
-   g.ink_off_ctrl_h        = fcur; fcur += MVK_ALIGN_256(3u * (desc->loop_gate_rank > 0 ? desc->loop_gate_rank : 64u));
-   g.ink_off_ctrl_gain     = fcur; fcur += MVK_ALIGN_256(3u * desc->dim);
-   g.ink_off_ctrl_forget   = fcur; fcur += MVK_ALIGN_256(3u * desc->dim);
-   g.ink_off_q             = fcur; fcur += MVK_ALIGN_256(desc->q_dim);
-   g.ink_off_k             = fcur; fcur += MVK_ALIGN_256(desc->kv_dim);
-   g.ink_off_v             = fcur; fcur += MVK_ALIGN_256(desc->kv_dim);
-   g.ink_off_r             = fcur; fcur += MVK_ALIGN_256(desc->n_heads * desc->rel_length);
-   g.ink_off_sinks         = fcur; fcur += MVK_ALIGN_256(desc->n_heads);
-   g.ink_off_dyn_taps      = fcur; fcur += MVK_ALIGN_256(desc->l_cache * desc->n_kv_heads);
-   g.ink_off_attn_out      = fcur; fcur += MVK_ALIGN_256(desc->q_dim);
-   g.ink_off_attn_gate     = fcur; fcur += MVK_ALIGN_256(desc->q_dim);
-   g.ink_off_attn_proj     = fcur; fcur += MVK_ALIGN_256(desc->dim);
-   g.ink_off_router_logits = fcur; fcur += MVK_ALIGN_256(desc->expert_count);
-   g.ink_off_top_ids       = fcur; fcur += MVK_ALIGN_256(desc->expert_used);
-   g.ink_off_top_w         = fcur; fcur += MVK_ALIGN_256(desc->expert_used);
-   g.ink_off_exp_gu        = fcur; fcur += MVK_ALIGN_256(desc->expert_used * 2u * desc->expert_ffn);
-   g.ink_off_exp_act       = fcur; fcur += MVK_ALIGN_256(desc->expert_used * desc->expert_ffn);
-   g.ink_off_exp_out       = fcur; fcur += MVK_ALIGN_256(desc->expert_used * desc->dim);
-   g.ink_off_blocks_norm   = fcur; fcur += MVK_ALIGN_256(17u * desc->dim);
-   g.ink_off_bank_norm     = fcur; fcur += MVK_ALIGN_256(17u * desc->dim);
-   g.ink_off_prelude       = fcur; fcur += MVK_ALIGN_256(desc->dim);
+   g.ink_off_cur           = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->dim);
+   g.ink_off_inp_sa        = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->dim);
+   g.ink_off_ffn_inp       = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->dim);
+   g.ink_off_inp_qkv       = fcur; fcur += MVK_ALIGN_256(3u * ink_bmax * desc->dim);
+   g.ink_off_msgs          = fcur; fcur += MVK_ALIGN_256(4u * ink_bmax * desc->dim);
+   g.ink_off_gate_in       = fcur; fcur += MVK_ALIGN_256(6u * ink_bmax * desc->dim);
+   g.ink_off_ctrl_h        = fcur; fcur += MVK_ALIGN_256(3u * ink_bmax * (desc->loop_gate_rank > 0 ? desc->loop_gate_rank : 64u));
+   g.ink_off_ctrl_gain     = fcur; fcur += MVK_ALIGN_256(3u * ink_bmax * desc->dim);
+   g.ink_off_ctrl_forget   = fcur; fcur += MVK_ALIGN_256(3u * ink_bmax * desc->dim);
+   g.ink_off_q             = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->q_dim);
+   g.ink_off_k             = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->kv_dim);
+   g.ink_off_v             = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->kv_dim);
+   g.ink_off_r             = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->n_heads * desc->rel_length);
+   g.ink_off_sinks         = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->n_heads);
+   g.ink_off_dyn_taps      = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->l_cache * desc->n_kv_heads);
+   g.ink_off_attn_out      = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->q_dim);
+   g.ink_off_attn_gate     = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->q_dim);
+   g.ink_off_attn_proj     = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->dim);
+   g.ink_off_router_logits = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->expert_count);
+   g.ink_off_top_ids       = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->expert_used);
+   g.ink_off_top_w         = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->expert_used);
+   g.ink_off_exp_gu        = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->expert_used * 2u * desc->expert_ffn);
+   g.ink_off_exp_act       = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->expert_used * desc->expert_ffn);
+   g.ink_off_exp_out       = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->expert_used * desc->dim);
+   g.ink_off_blocks_norm   = fcur; fcur += MVK_ALIGN_256(ink_bmax * 17u * desc->dim);
+   g.ink_off_bank_norm     = fcur; fcur += MVK_ALIGN_256(ink_bmax * 17u * desc->dim);
+   g.ink_off_prelude       = fcur; fcur += MVK_ALIGN_256(ink_bmax * desc->dim);
    g.off_logits            = fcur; fcur += MVK_ALIGN_256(desc->vocab_unpadded);
    g.act_mutable_bytes     = fcur * 4u;
 
@@ -2847,6 +2885,7 @@ int32_t models_vk_forward_inkling2_token(const float *x_embed,
             record_ink_op(0u, 1u, g.ink_off_cur, g.ink_off_bank_norm + bank_sz * g.dim,
                           g.dim, eps_1e6, 0, 0, 0, 0);
             bank_sz++;
+            barrier_compute_to_compute();
             /* Reset stream to prelude */
             record_ink_op(11u, (g.dim + 127u) / 128u,
                           g.ink_off_prelude, g.ink_off_cur, g.dim, 0, 0, 0, 0, 0);
@@ -2900,6 +2939,473 @@ int32_t models_vk_forward_inkling2_token(const float *x_embed,
    if (compute_logits && out_argmax) {
       const volatile uint32_t *out_p = (const volatile uint32_t *)g.out_buf.mapped;
       *out_argmax = out_p[0];
+   }
+   return MVK_OK;
+}
+
+static void record_ink_loop_ctrl_batch(const struct mvk_ink_loop_gpu *lp,
+                                       uint32_t c_start,
+                                       uint32_t c_count,
+                                       uint32_t vec_base,
+                                       uint32_t msg_base,
+                                       uint32_t batch) {
+   uint32_t eps_1e6 = float_to_u32(1.0e-6f);
+   uint32_t dim  = g.dim;
+   uint32_t rank = g.ink_loop_gate_rank > 0 ? g.ink_loop_gate_rank : 64u;
+   uint32_t bdim = batch * dim;
+
+   for (uint32_t i = 0; i < c_count; ++i) {
+      uint32_t v_off = vec_base + i * bdim;
+      uint32_t m_off = msg_base + i * bdim;
+      uint32_t gi    = g.ink_off_gate_in + i * batch * (2u * dim);
+      record_ink_op_b(0u, 1u, batch, v_off, gi,       dim, eps_1e6, dim, 2u * dim, 0, 0, 0, 0);
+      record_ink_op_b(0u, 1u, batch, m_off, gi + dim, dim, eps_1e6, dim, 2u * dim, 0, 0, 0, 0);
+   }
+   barrier_compute_to_compute();
+
+   for (uint32_t i = 0; i < c_count; ++i) {
+      record_matmat(&lp->ctrl[c_start + i].down,
+                    g.ink_off_gate_in + i * batch * (2u * dim),
+                    g.ink_off_ctrl_h + i * batch * rank,
+                    NULL, batch);
+   }
+   barrier_compute_to_compute();
+
+   for (uint32_t i = 0; i < c_count; ++i) {
+      record_matmat(&lp->ctrl[c_start + i].gain,
+                    g.ink_off_ctrl_h + i * batch * rank,
+                    g.ink_off_ctrl_gain + i * bdim,
+                    NULL, batch);
+      record_matmat(&lp->ctrl[c_start + i].forget,
+                    g.ink_off_ctrl_h + i * batch * rank,
+                    g.ink_off_ctrl_forget + i * bdim,
+                    NULL, batch);
+   }
+   barrier_compute_to_compute();
+
+   for (uint32_t i = 0; i < c_count; ++i) {
+      record_ink_op(2u, (bdim + 127u) / 128u,
+                    vec_base + i * bdim,
+                    msg_base + i * bdim,
+                    g.ink_off_ctrl_gain + i * bdim,
+                    g.ink_off_ctrl_forget + i * bdim,
+                    bdim, 0, 0, 0);
+   }
+   barrier_compute_to_compute();
+}
+
+static void record_ink_layer_batch(uint32_t il,
+                                   uint32_t ip,
+                                   uint32_t start_pos,
+                                   uint32_t batch,
+                                   uint32_t *n_blocks_io,
+                                   int has_loop,
+                                   uint32_t loop_idx,
+                                   uint32_t bank_sz) {
+   const struct mvk_ink_layer_gpu *lg = &g.ink_layers[ip];
+   const uint32_t dim        = g.dim;
+   const uint32_t q_dim      = g.q_dim;
+   const uint32_t kv_dim     = g.kv_dim;
+   const uint32_t bdim       = batch * dim;
+   const uint32_t bqdim      = batch * q_dim;
+   const uint32_t blk_stride = 17u * dim;
+   const uint32_t eps_1e6    = float_to_u32(1.0e-6f);
+   const uint32_t one_bits   = float_to_u32(1.0f);
+   const uint32_t alpha_bits = float_to_u32(g.ink_log_scale_alpha);
+   const uint32_t inp_q      = g.ink_off_inp_qkv;
+   const uint32_t inp_k      = g.ink_off_inp_qkv + bdim;
+   const uint32_t inp_v      = g.ink_off_inp_qkv + 2u * bdim;
+   const uint32_t hist_slot_base = g.ink_hist_base_u32 + il * 3u * g.ink_sconv_channels;
+   const uint32_t r_stride   = g.n_heads * g.ink_rel_length;
+   const uint32_t dyn_stride = g.ink_l_cache * g.n_kv_heads;
+   uint32_t n_blocks = *n_blocks_io;
+
+   /* Cross-pass loop messages from previous pass bank */
+   if (has_loop) {
+      const struct mvk_ink_loop_gpu *lp = &g.ink_loops[loop_idx];
+      record_ink_op_b(1u, 4u, batch,
+                      g.ink_off_bank_norm, bank_sz,
+                      lp->msg_query.byte_off >> 2, dim, g.ink_off_msgs,
+                      blk_stride, bdim, 0, 0, 0);
+      barrier_compute_to_compute();
+   }
+
+   /* Save inp_sa = cur */
+   record_ink_op(11u, (bdim + 127u) / 128u, g.ink_off_cur, g.ink_off_inp_sa, bdim, 0, 0, 0, 0, 0);
+
+   /* 1. Attention inputs via Block Attention Residuals */
+   if (lg->has_attn_res) {
+      record_ink_op_b(0u, 1u, batch,
+                      g.ink_off_cur, g.ink_off_blocks_norm + n_blocks * dim,
+                      dim, eps_1e6, dim, blk_stride, 0, 0, 0, 0);
+      barrier_compute_to_compute();
+      if (lg->is_swa) {
+         record_ink_op_b(1u, 1u, batch,
+                         g.ink_off_blocks_norm, n_blocks + 1u,
+                         lg->attn_res_query.byte_off >> 2, dim, inp_q,
+                         blk_stride, bdim, 0, 0, 0);
+         barrier_compute_to_compute();
+         if (has_loop) {
+            record_ink_op(11u, (bdim + 127u) / 128u, inp_q, inp_k, bdim, 0, 0, 0, 0, 0);
+            record_ink_op(11u, (bdim + 127u) / 128u, inp_q, inp_v, bdim, 0, 0, 0, 0, 0);
+            barrier_compute_to_compute();
+         }
+      } else {
+         record_ink_op_b(1u, 3u, batch,
+                         g.ink_off_blocks_norm, n_blocks + 1u,
+                         lg->attn_res_query.byte_off >> 2, dim, inp_q,
+                         blk_stride, bdim, 0, 0, 0);
+         barrier_compute_to_compute();
+      }
+   } else {
+      record_ink_op(11u, (bdim + 127u) / 128u, g.ink_off_cur, inp_q, bdim, 0, 0, 0, 0, 0);
+      if (!lg->is_swa || has_loop) {
+         record_ink_op(11u, (bdim + 127u) / 128u, g.ink_off_cur, inp_k, bdim, 0, 0, 0, 0, 0);
+         record_ink_op(11u, (bdim + 127u) / 128u, g.ink_off_cur, inp_v, bdim, 0, 0, 0, 0, 0);
+      }
+      barrier_compute_to_compute();
+   }
+
+   /* 2. Batched loop controllers on Q, K, V */
+   if (has_loop) {
+      record_ink_loop_ctrl_batch(&g.ink_loops[loop_idx], 0u, 3u,
+                                 g.ink_off_inp_qkv, g.ink_off_msgs, batch);
+   }
+
+   /* 3. Batched attention input RMSNorms */
+   uint32_t k_in = inp_k;
+   uint32_t v_in = inp_v;
+   if (lg->is_swa && has_loop) {
+      record_rmsnorm(inp_q, inp_q, &lg->attn_norm, batch);
+      record_rmsnorm(inp_k, inp_k, &lg->attn_norm, batch);
+      record_rmsnorm(inp_v, inp_v, &lg->attn_norm, batch);
+   } else if (lg->is_swa) {
+      record_rmsnorm(inp_q, inp_q, &lg->attn_norm, batch);
+      k_in = inp_q;
+      v_in = inp_q;
+   } else {
+      record_rmsnorm(inp_q, inp_q, &lg->attn_q_inp_norm, batch);
+      record_rmsnorm(inp_k, inp_k, &lg->attn_k_inp_norm, batch);
+      record_rmsnorm(inp_v, inp_v, &lg->attn_v_inp_norm, batch);
+   }
+   barrier_compute_to_compute();
+
+   /* 4. Batched tiled MatMat Q, K, V, R, Sinks, Attn_Gate projections */
+   record_matmat(&lg->attn_q,         inp_q, g.ink_off_q,         NULL, batch);
+   record_matmat(&lg->attn_rel,       inp_q, g.ink_off_r,         NULL, batch);
+   record_matmat(&lg->attn_sink_proj, inp_q, g.ink_off_sinks,     NULL, batch);
+   record_matmat(&lg->attn_gate,      inp_q, g.ink_off_attn_gate, NULL, batch);
+   record_matmat(&lg->attn_k,         k_in,  g.ink_off_k,         NULL, batch);
+   record_matmat(&lg->attn_v,         v_in,  g.ink_off_v,         NULL, batch);
+   if (!lg->is_swa) {
+      record_matmat(&lg->attn_k_conv_proj, k_in, g.ink_off_dyn_taps, NULL, batch);
+   }
+   barrier_compute_to_compute();
+
+   /* 5. Causal batched ShortConv on K, then V (registers keep weights & history across B) */
+   record_ink_op_b(3u, (kv_dim + 127u) / 128u, 1u,
+                   g.ink_off_k, kv_dim, hist_slot_base, 0u, g.ink_sconv_channels,
+                   lg->attn_k_conv.byte_off >> 2,
+                   lg->is_swa ? 0xFFFFFFFFu : g.ink_off_dyn_taps,
+                   g.head_size, batch, dyn_stride);
+   if (!lg->is_swa) {
+      barrier_compute_to_compute();
+      record_matmat(&lg->attn_v_conv_proj, v_in, g.ink_off_dyn_taps, NULL, batch);
+      barrier_compute_to_compute();
+   }
+   record_ink_op_b(3u, (kv_dim + 127u) / 128u, 1u,
+                   g.ink_off_v, kv_dim, hist_slot_base, kv_dim, g.ink_sconv_channels,
+                   lg->attn_v_conv.byte_off >> 2,
+                   lg->is_swa ? 0xFFFFFFFFu : g.ink_off_dyn_taps,
+                   g.head_size, batch, dyn_stride);
+   barrier_compute_to_compute();
+
+   /* 6. Batched per-head Clip (Q, K, R) + full-attn tau scaling, V RMSNorm + FP16 KV store */
+   uint32_t qr_mul   = lg->is_swa ? one_bits : alpha_bits;
+   uint32_t qr_floor = lg->is_swa ? 0u : g.ink_log_scale_floor;
+   record_ink_op_b(4u, g.n_heads, batch,
+                   g.ink_off_q, g.head_size, lg->attn_q_clip.byte_off >> 2,
+                   g.ink_qk_clip_bits, qr_mul, q_dim, qr_floor, start_pos, 0, 0);
+   record_ink_op_b(4u, g.n_kv_heads, batch,
+                   g.ink_off_k, g.head_size, 0xFFFFFFFFu,
+                   g.ink_qk_clip_bits, one_bits, kv_dim, 0u, 0u, 0, 0);
+   record_ink_op_b(4u, g.n_heads, batch,
+                   g.ink_off_r, g.ink_rel_length, lg->attn_rel_clip.byte_off >> 2,
+                   g.ink_rel_clip_bits, qr_mul, r_stride, qr_floor, start_pos, 0, 0);
+   barrier_compute_to_compute();
+
+   uint32_t kv_tok_u32   = kv_dim >> 1;
+   uint32_t kv_layer_u32 = g.max_ctx * kv_tok_u32;
+   uint32_t slot_k_base  = il * kv_layer_u32;
+   uint32_t slot_v_base  = g.kv_v_base_u32 + slot_k_base;
+
+   record_ink_op_b(5u, g.n_kv_heads, batch,
+                   g.ink_off_k, g.ink_off_v,
+                   slot_k_base + start_pos * kv_tok_u32,
+                   slot_v_base + start_pos * kv_tok_u32,
+                   g.head_size, g.eps_bits, kv_dim, 0, 0, 0);
+   barrier_compute_to_compute();
+
+   /* 7. Batched Relative-Bias + Sink + SWA Attention across all (head, tok) pairs */
+   {
+      uint32_t extent  = lg->is_swa ? g.ink_swa_window : g.ink_rel_extent;
+      uint32_t swa_cfg = lg->is_swa ? g.ink_swa_window : 0u;
+      g.fn.CmdBindPipeline(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipe_ink_attn);
+      g.fn.CmdBindDescriptorSets(g.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                 g.act_layout, 0, 1, &g.act_ds, 0, NULL);
+      const struct mvk_ink_attn_pc apc = {
+         .q_off          = g.ink_off_q,
+         .r_off          = g.ink_off_r,
+         .sinks_off      = g.ink_off_sinks,
+         .out_off        = g.ink_off_attn_out,
+         .rel_bias_off   = lg->attn_rel_bias.byte_off >> 2,
+         .kv_layer_k_u32 = slot_k_base,
+         .kv_layer_v_u32 = slot_v_base,
+         .pos            = start_pos,
+         .t_start        = 0u,
+         .extent         = extent,
+         .kv_dim         = kv_dim,
+         .packed_cfg     = (g.head_size & 0xFFu)
+                         | ((g.kv_mul & 0xFFu) << 8)
+                         | ((g.ink_rel_length & 0xFFu) << 16),
+         .inv_sqrt_bits  = g.inv_sqrt_bits,
+         .pad0           = q_dim,
+         .pad1           = r_stride,
+         .pad2           = (g.n_heads & 0xFFFFu) | ((swa_cfg & 0xFFFFu) << 16),
+      };
+      g.fn.CmdPushConstants(g.cmd_buf, g.act_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                            0, sizeof(apc), &apc);
+      g.fn.CmdDispatch(g.cmd_buf, g.n_heads, batch, 1);
+      barrier_compute_to_compute();
+   }
+
+   /* 8. Output gate, batched O projection, post-attention causal ShortConv */
+   record_ink_op(6u, (bqdim + 127u) / 128u,
+                 g.ink_off_attn_out, g.ink_off_attn_gate, bqdim, 0, 0, 0, 0, 0);
+   barrier_compute_to_compute();
+
+   record_matmat(&lg->attn_output, g.ink_off_attn_out, g.ink_off_attn_proj, NULL, batch);
+   barrier_compute_to_compute();
+
+   record_ink_op_b(3u, (dim + 127u) / 128u, 1u,
+                   g.ink_off_attn_proj, dim, hist_slot_base, 2u * kv_dim, g.ink_sconv_channels,
+                   lg->attn_post_conv.byte_off >> 2, 0xFFFFFFFFu, 1u, batch, 0u);
+   barrier_compute_to_compute();
+
+   /* 9. Block residual push vs intra-block add */
+   if ((ip % g.ink_block_size) == 0u) {
+      record_ink_op_b(0u, 1u, batch,
+                      g.ink_off_inp_sa, g.ink_off_blocks_norm + n_blocks * dim,
+                      dim, eps_1e6, dim, blk_stride, 0, 0, 0, 0);
+      record_ink_op(11u, (bdim + 127u) / 128u, g.ink_off_attn_proj, g.ink_off_cur, bdim,
+                    0, 0, 0, 0, 0);
+      n_blocks++;
+      *n_blocks_io = n_blocks;
+   } else {
+      record_ink_op(12u, (bdim + 127u) / 128u, g.ink_off_inp_sa, g.ink_off_attn_proj, g.ink_off_cur,
+                    bdim, 0, 0, 0, 0);
+   }
+   barrier_compute_to_compute();
+
+   /* 10. Batched Sparse MoE FFN (expert-centric GPU MatMat, ZERO CPU sync!) */
+   record_ink_op(11u, (bdim + 127u) / 128u, g.ink_off_cur, g.ink_off_ffn_inp, bdim, 0, 0, 0, 0, 0);
+   record_ink_op_b(0u, 1u, batch,
+                   g.ink_off_cur, g.ink_off_blocks_norm + n_blocks * dim,
+                   dim, eps_1e6, dim, blk_stride, 0, 0, 0, 0);
+   barrier_compute_to_compute();
+
+   record_ink_op_b(1u, 1u, batch,
+                   g.ink_off_blocks_norm, n_blocks + 1u,
+                   lg->ffn_res_query.byte_off >> 2, dim, inp_q,
+                   blk_stride, bdim, 0, 0, 0);
+   barrier_compute_to_compute();
+
+   if (has_loop) {
+      record_ink_loop_ctrl_batch(&g.ink_loops[loop_idx], 3u, 1u,
+                                 inp_q, g.ink_off_msgs + 3u * bdim, batch);
+   }
+
+   record_rmsnorm(inp_q, inp_q, &lg->ffn_norm, batch);
+   barrier_compute_to_compute();
+
+   record_matmat(&lg->ffn_gate_inp, inp_q, g.ink_off_router_logits, NULL, batch);
+   barrier_compute_to_compute();
+
+   record_ink_op_b(7u, 1u, batch,
+                   g.ink_off_router_logits,
+                   lg->exp_probs_b.present ? (lg->exp_probs_b.byte_off >> 2) : 0xFFFFFFFFu,
+                   g.ink_expert_count, g.ink_expert_used,
+                   g.ink_off_top_ids, g.ink_off_top_w, g.ink_w_scale_bits, 0u, 0u, 0u);
+   barrier_compute_to_compute();
+
+   record_moe_matmat(g.ink_gu_ds[ip], lg->gu_exp_stride,
+                     inp_q, 0u, g.ink_off_exp_gu,
+                     2u * g.ink_expert_ffn, dim, lg->gu_mode, batch);
+   barrier_compute_to_compute();
+
+   record_ink_op(8u, (batch * g.ink_expert_used * g.ink_expert_ffn + 127u) / 128u,
+                 g.ink_off_exp_gu, g.ink_off_exp_act,
+                 batch * g.ink_expert_used, g.ink_expert_ffn,
+                 g.ink_situ_beta_bits, g.ink_situ_lb_bits, 0u, 0u);
+   barrier_compute_to_compute();
+
+   record_moe_matmat(g.ink_dn_ds[ip], lg->dn_exp_stride,
+                     g.ink_off_exp_act, g.ink_expert_ffn, g.ink_off_exp_out,
+                     dim, g.ink_expert_ffn, lg->dn_mode, batch);
+   barrier_compute_to_compute();
+
+   record_ink_op_b(9u, (dim + 127u) / 128u, batch,
+                   g.ink_off_exp_out, g.ink_off_top_w, g.ink_off_attn_proj,
+                   g.ink_expert_used, dim, 0u, 0u, 0u, 0u, 0u);
+   barrier_compute_to_compute();
+
+   /* FFN post-conv + residual add */
+   record_ink_op_b(3u, (dim + 127u) / 128u, 1u,
+                   g.ink_off_attn_proj, dim, hist_slot_base, 2u * kv_dim + dim, g.ink_sconv_channels,
+                   lg->ffn_post_conv.byte_off >> 2, 0xFFFFFFFFu, 1u, batch, 0u);
+   barrier_compute_to_compute();
+
+   record_ink_op(12u, (bdim + 127u) / 128u, g.ink_off_ffn_inp, g.ink_off_attn_proj, g.ink_off_cur,
+                 bdim, 0, 0, 0, 0);
+   barrier_compute_to_compute();
+}
+
+int32_t models_vk_forward_inkling2_tokens(const float *x_embeds,
+                                          uint32_t     count,
+                                          uint32_t     start_pos,
+                                          uint32_t     compute_last_logits,
+                                          uint32_t    *out_argmax) {
+   if (!g.initialized || !g.model_loaded || !g.is_inkling2 || g.quarantined)
+      return MVK_ERR_UNAVAILABLE;
+   if (!x_embeds || count == 0u || start_pos + count > g.max_ctx)
+      return MVK_ERR_BAD_ARG;
+   if (count == 1u) {
+      return models_vk_forward_inkling2_token(x_embeds, start_pos, compute_last_logits, out_argmax);
+   }
+
+   const uint32_t dim        = g.dim;
+   const uint32_t blk_stride = 17u * dim;
+   const uint32_t eps_1e6    = float_to_u32(1.0e-6f);
+   uint32_t done = 0u;
+
+   while (done < count) {
+      uint32_t batch = count - done;
+      if (batch > 32u) batch = 32u;
+      uint32_t cpos    = start_pos + done;
+      int      is_last = (done + batch == count);
+
+      if (batch == 1u) {
+         int32_t rc = models_vk_forward_inkling2_token(
+            x_embeds + (size_t)done * dim, cpos,
+            (is_last && compute_last_logits) ? 1u : 0u, out_argmax);
+         if (rc != MVK_OK) return rc;
+         done += 1u;
+         continue;
+      }
+
+      uint64_t embed_bytes = (uint64_t)batch * (uint64_t)dim * 4ULL;
+      memcpy(g.staging.mapped, x_embeds + (size_t)done * dim, (size_t)embed_bytes);
+
+      int rc = begin_cmd();
+      if (rc != MVK_OK) return rc;
+
+      const VkBufferCopy copy_x = {
+         .srcOffset = 0ULL,
+         .dstOffset = (uint64_t)g.ink_off_cur * 4ULL,
+         .size      = embed_bytes,
+      };
+      g.fn.CmdCopyBuffer(g.cmd_buf, g.staging.buf, g.act_buf.buf, 1, &copy_x);
+      barrier_transfer_to_compute();
+
+      record_rmsnorm(g.ink_off_cur, g.ink_off_cur, &g.ink_tok_embd_norm, batch);
+      barrier_compute_to_compute();
+
+      uint32_t n_blocks = 0u;
+      if (g.ink_loop_count >= 2u) {
+         uint32_t ls = g.ink_loop_start;
+         uint32_t le = g.ink_loop_end;
+         for (uint32_t il = 0; il < ls; ++il) {
+            record_ink_layer_batch(il, il, cpos, batch, &n_blocks, 0, 0u, 0u);
+         }
+
+         record_ink_op(11u, (batch * dim + 127u) / 128u,
+                       g.ink_off_cur, g.ink_off_prelude, batch * dim, 0, 0, 0, 0, 0);
+         barrier_compute_to_compute();
+         uint32_t pre_blk = n_blocks;
+         uint32_t bank_sz = 0u;
+
+         for (uint32_t pass = 0; pass < g.ink_loop_count; ++pass) {
+            if (pass > 0u) {
+               bank_sz = 0u;
+               for (uint32_t b = pre_blk + 1u; b < n_blocks; ++b) {
+                  record_ink_op_b(13u, (dim + 127u) / 128u, batch,
+                                  g.ink_off_blocks_norm + b * dim,
+                                  g.ink_off_bank_norm + bank_sz * dim,
+                                  dim, blk_stride, blk_stride, 0, 0, 0, 0, 0);
+                  bank_sz++;
+               }
+               record_ink_op_b(0u, 1u, batch,
+                               g.ink_off_cur, g.ink_off_bank_norm + bank_sz * dim,
+                               dim, eps_1e6, dim, blk_stride, 0, 0, 0, 0);
+               bank_sz++;
+               barrier_compute_to_compute();
+               record_ink_op(11u, (batch * dim + 127u) / 128u,
+                             g.ink_off_prelude, g.ink_off_cur, batch * dim, 0, 0, 0, 0, 0);
+               barrier_compute_to_compute();
+               n_blocks = pre_blk;
+            }
+
+            for (uint32_t ip = ls; ip < le; ++ip) {
+               uint32_t il = (pass == 0u)
+                             ? ip
+                             : (g.ink_n_phys + (pass - 1u) * (le - ls) + (ip - ls));
+               record_ink_layer_batch(il, ip, cpos, batch, &n_blocks,
+                                      pass > 0u ? 1 : 0, ip - ls, bank_sz);
+            }
+         }
+
+         for (uint32_t il = le; il < g.ink_n_phys; ++il) {
+            record_ink_layer_batch(il, il, cpos, batch, &n_blocks, 0, 0u, 0u);
+         }
+      } else {
+         for (uint32_t il = 0; il < g.ink_n_phys; ++il) {
+            record_ink_layer_batch(il, il, cpos, batch, &n_blocks, 0, 0u, 0u);
+         }
+      }
+
+      if (is_last && compute_last_logits) {
+         uint32_t last_t      = batch - 1u;
+         uint32_t last_cur    = g.ink_off_cur + last_t * dim;
+         uint32_t last_blocks = g.ink_off_blocks_norm + last_t * blk_stride;
+         record_ink_op(0u, 1u, last_cur, last_blocks + n_blocks * dim,
+                       dim, eps_1e6, 0, 0, 0, 0);
+         barrier_compute_to_compute();
+         record_ink_op(1u, 1u, last_blocks, n_blocks + 1u,
+                       g.ink_out_res_query.byte_off >> 2, dim, g.ink_off_inp_qkv, 0, 0, 0);
+         barrier_compute_to_compute();
+         record_rmsnorm(g.ink_off_inp_qkv, g.ink_off_inp_qkv, &g.output_norm, 1u);
+         barrier_compute_to_compute();
+
+         record_matvec(&g.output_proj, g.ink_off_inp_qkv, g.off_logits, NULL);
+         barrier_compute_to_compute();
+
+         if (g.ink_logit_cap > 0.0f) {
+            record_ink_op(10u, (g.vocab_size + 127u) / 128u,
+                          g.off_logits, g.vocab_size, g.ink_logit_cap_bits, 0, 0, 0, 0, 0);
+            barrier_compute_to_compute();
+         }
+         record_elem(2u, g.off_logits, 0u, g.vocab_size);
+         barrier_compute_to_host();
+      }
+
+      rc = submit_and_wait();
+      if (rc != MVK_OK) return rc;
+
+      if (is_last && compute_last_logits && out_argmax) {
+         const volatile uint32_t *out_p = (const volatile uint32_t *)g.out_buf.mapped;
+         *out_argmax = out_p[0];
+      }
+      done += batch;
    }
    return MVK_OK;
 }
