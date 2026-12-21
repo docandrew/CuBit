@@ -298,6 +298,16 @@ package body Models_Client is
       Set_Str (Info.GPU_Backend, Views.Text (C.Snap, Views.Field (C.Snap, R, 13)));
       Set_Str (Info.GPU_Device,  Views.Text (C.Snap, Views.Field (C.Snap, R, 14)));
       Info.GPU_Shield_Exclusive := Views.Scalar (C.Snap, Views.Field (C.Snap, R, 15)).First /= 0;
+      declare
+         F : constant Views.Cursor := Views.Field (C.Snap, R, 16);
+      begin
+         Info.Free_Disk_MiB  := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, F, 1)).First);
+         Set_Str (Info.Fetch_Stage,  Views.Text (C.Snap, Views.Field (C.Snap, F, 2)));
+         Set_Str (Info.Fetch_Model,  Views.Text (C.Snap, Views.Field (C.Snap, F, 3)));
+         Info.Fetch_Pct      := Natural'Min (100, Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, F, 4)).First));
+         Info.Fetch_Done_MiB := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, F, 5)).First);
+         Set_Str (Info.Fetch_Detail, Views.Text (C.Snap, Views.Field (C.Snap, F, 6)));
+      end;
    end Fetch_Status;
 
    procedure Fetch_Models (C : in out Client_State; Items : out Model_List; Count : out Natural) is

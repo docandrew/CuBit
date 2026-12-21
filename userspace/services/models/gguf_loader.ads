@@ -65,6 +65,26 @@ package GGUF_Loader is
      (Downloaded : out Models.Catalog.Downloaded_Map;
       Budget_Ms  : Natural := 3_000);
 
+   type Fetch_Status_Snapshot is record
+      Free_Disk_MiB  : Natural := 0;
+      Free_Valid     : Boolean := False;
+      Stage          : String (1 .. 24) := [others => ' '];
+      Stage_Len      : Natural := 0;
+      Model_Id       : String (1 .. 96) := [others => ' '];
+      Model_Len      : Natural := 0;
+      Pct            : Natural := 0;
+      Done_MiB       : Natural := 0;
+      Total_MiB      : Natural := 0;
+      Detail         : String (1 .. 128) := [others => ' '];
+      Detail_Len     : Natural := 0;
+   end record;
+
+   --  Lightweight read-only probe of @system/models/ volume free space
+   --  (Volume.Description.V1) and @system/models/.fetch-progress (if present).
+   procedure Probe_Storage_And_Fetch
+     (Snap      : out Fetch_Status_Snapshot;
+      Budget_Ms : Natural := 800);
+
    function Digest_Prefix_Hex (D : Models.Digest_256) return String;
 
 end GGUF_Loader;

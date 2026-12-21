@@ -30,6 +30,7 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
 with CuBit.Process_Calls;
 with CuBit.TLS_Protocol;
+with CuBit.Volume_Descriptions;
 with Models;
 with Models.Catalog;
 with SPARKNaCl;
@@ -44,6 +45,7 @@ procedure Main is
    package FS    renames CuBit.Filesystem_Sessions;
    package H     renames CuBit.Handles;
    package SHA   renames SPARKTLSCrypto.Hashing.SHA256;
+   package VD    renames CuBit.Volume_Descriptions;
 
    use type Cat.Pin_Check_Result;
    use type Files.Open_Options;
@@ -71,6 +73,33 @@ procedure Main is
    Stage_Len      : Natural := 0;
    Final_Buf      : String (1 .. 192) := [others => ' '];
    Final_Len      : Natural := 0;
+   Cur_Model_Buf  : String (1 .. 96)  := [others => ' '];
+   Cur_Model_Len  : Natural := 0;
+   Cur_Total_MiB  : Natural := 0;
+   PROG_PATH      : constant String := "@system/models/.fetch-progress";
+
+   function Trim_Nat (V : Natural) return String is
+      S : constant String := Natural'Image (V);
+   begin
+      if S'Length > 0 and then S (S'First) = ' ' then
+         return S (S'First + 1 .. S'Last);
+      end if;
+      return S;
+   end Trim_Nat;
+
+   function Fmt_MiB (MiB : Natural) return String is
+   begin
+      if MiB >= 1024 then
+         declare
+            Whole : constant Natural := MiB / 1024;
+            Tenth : constant Natural := ((MiB mod 1024) * 10) / 1024;
+         begin
+            return Trim_Nat (Whole) & "." & Trim_Nat (Tenth) & " GB";
+         end;
+      else
+         return Trim_Nat (MiB) & " MB";
+      end if;
+   end Fmt_MiB;
 
    procedure Set_Buf (Dst : out String; Len : out Natural; S : String) is
       N : constant Natural := Natural'Min (Dst'Length, S'Length);
@@ -166,6 +195,85 @@ procedure Main is
       end if;
    end Unlink_Part;
 
+   procedure Write_Progress
+     (State_Name : String;
+      Pct        : Natural;
+      Done_MiB   : Natural;
+      Total_MiB  : Natural;
+      Detail     : String)
+   is
+      Line : constant String :=
+        State_Name & "|" & Cur_Model_Buf (1 .. Cur_Model_Len) & "|" &
+        Trim_Nat (Natural'Min (100, Pct)) & "|" &
+        Trim_Nat (Done_MiB) & "|" & Trim_Nat (Total_MiB) & "|" & Detail & LF;
+      P_Handle : Unsigned_64 := 0;
+      St       : Unsigned_32;
+      V        : Unsigned_64;
+      Ok       : Boolean;
+   begin
+      if not FS.Is_Open (Sess) or else Cur_Model_Len = 0 then
+         return;
+      end if;
+      FS_Put_Str (PATH_AT, PROG_PATH);
+      FS_Call ((Operation => FQ.Queue_Open,
+                Options => Unsigned_32 (Files.OPEN_WRITE_ONLY or Files.OPEN_CREATE or Files.OPEN_TRUNCATE),
+                Length => Unsigned_64 (PROG_PATH'Length),
+                Arena_Offset => PATH_AT, others => <>),
+               St, P_Handle, Ok);
+      if not Ok or else P_Handle = 0 then
+         return;
+      end if;
+      FS_Put_Str (DATA_AT, Line);
+      FS_Call ((Operation => FQ.Queue_Write_At, Handle => P_Handle,
+                Position => 0, Length => Unsigned_64 (Line'Length),
+                Arena_Offset => DATA_AT, others => <>),
+               St, V, Ok);
+      FS_Call ((Operation => FQ.Queue_Close, Handle => P_Handle, others => <>), St, V, Ok);
+   end Write_Progress;
+
+   procedure Query_Free_Bytes (Free_Bytes : out Unsigned_64; Ok : out Boolean) is
+      Root_Path : constant String := "@system/models/";
+      St        : Unsigned_32;
+      Val       : Unsigned_64;
+      Call_Ok   : Boolean;
+      Raw       : VD.Record_Image;
+      Desc      : VD.Description;
+      Dec_Ok    : Boolean := False;
+      Arena_Rec : VD.Record_Image
+        with Import, Address => FS.Arena (Sess);
+   begin
+      Free_Bytes := 0;
+      Ok         := False;
+      if not FS.Is_Open (Sess) then
+         return;
+      end if;
+      FS_Put_Str (PATH_AT, Root_Path);
+      FS_Call ((Operation    => FQ.Queue_Describe_Volume,
+                Position     => Unsigned_64 (Root_Path'Length),
+                Length       => FQ.Volume_Description_Bytes,
+                Arena_Offset => PATH_AT, others => <>),
+               St, Val, Call_Ok);
+      if not Call_Ok or else Val < VD.Record_Bytes then
+         return;
+      end if;
+      Raw := Arena_Rec;
+      VD.Decode (Raw, Desc, Dec_Ok);
+      if not Dec_Ok then
+         return;
+      end if;
+      declare
+         Avail_Blocks : constant Unsigned_64 := Desc.Free_Blocks + Desc.Releasing_Blocks;
+         Blk          : constant Unsigned_64 := Unsigned_64 (Desc.Block);
+      begin
+         if Blk > 0 and then Avail_Blocks <= Unsigned_64'Last / Blk then
+            Free_Bytes := Avail_Blocks * Blk;
+         else
+            Free_Bytes := Unsigned_64'Last;
+         end if;
+         Ok := True;
+      end;
+   end Query_Free_Bytes;
+
    procedure Fail_And_Exit (Msg_S : String) is
       St : Unsigned_32;
       V  : Unsigned_64;
@@ -178,6 +286,7 @@ procedure Main is
          File_Handle := 0;
       end if;
       Unlink_Part;
+      Write_Progress ("error", 0, 0, Cur_Total_MiB, Msg_S);
       if FS.Is_Open (Sess) then
          FS.Close (Sess);
       end if;
@@ -428,7 +537,14 @@ begin
 
    declare
       Target_File : constant String := Cat.Entry_Id (Target_Idx);
+      Need_MiB    : constant Natural := Cat.Entry_Size_MiB (Target_Idx);
+      Free_Bytes  : Unsigned_64 := 0;
+      Free_Ok     : Boolean := False;
+      Free_MiB    : Natural := 0;
+      Next_Prog_At : Unsigned_64 := 1024 * 1024;
    begin
+      Set_Buf (Cur_Model_Buf, Cur_Model_Len, Target_File);
+      Cur_Total_MiB := Need_MiB;
       Set_Buf (Stage_Buf, Stage_Len, "@system/models/." & Target_File & ".part");
       Set_Buf (Final_Buf, Final_Len, "@system/models/" & Target_File);
       Set_Buf (Host_Buf, Host_Len, Cat.Entry_Download_Host (Target_Idx));
@@ -446,6 +562,19 @@ begin
       if not FS_Ok then
          Fail_And_Exit ("failed to open filesystem session");
       end if;
+
+      --  0. Pre-flight disk space check via Volume.Description.V1 (refuse if full).
+      Query_Free_Bytes (Free_Bytes, Free_Ok);
+      if Free_Ok then
+         Free_MiB := Natural (Unsigned_64'Min (Free_Bytes / (1024 * 1024), Unsigned_64 (Natural'Last)));
+         if Free_MiB < Need_MiB + 64 then
+            Fail_And_Exit
+              ("Not enough disk space for " & Cat.Entry_Display_Name (Target_Idx) &
+               " (needs " & Fmt_MiB (Need_MiB + 64) & ", " & Fmt_MiB (Free_MiB) & " free)");
+         end if;
+      end if;
+
+      Write_Progress ("downloading", 0, 0, Need_MiB, "Connecting...");
 
       CuBit.Memory_Loans.Create_Mapped (DATA_BUF_PAGES, Transfer, Loan_Ok);
       if not Loan_Ok then
@@ -593,12 +722,44 @@ begin
                            end;
                         elsif Status_Code /= 200 then
                            Fail_And_Exit ("unexpected HTTP status" & Natural'Image (Status_Code));
+                        elsif Free_Ok and then Content_Len > 0
+                          and then Free_Bytes < Content_Len + 32 * 1024 * 1024
+                        then
+                           declare
+                              Exact_MiB : constant Natural :=
+                                Natural (Unsigned_64'Min ((Content_Len / (1024 * 1024)) + 32,
+                                                          Unsigned_64 (Natural'Last)));
+                           begin
+                              Fail_And_Exit
+                                ("Not enough disk space (needs " & Fmt_MiB (Exact_MiB) &
+                                 ", " & Fmt_MiB (Free_MiB) & " free)");
+                           end;
                         end if;
                      end if;
                   end if;
 
                   if In_Body and then Body_Start < Got then
                      Write_And_Hash (TLS_View (Body_Start)'Address, Got - Body_Start, Written);
+                     if Written >= Next_Prog_At then
+                        declare
+                           Total_B : constant Unsigned_64 :=
+                             (if Content_Len > 0 then Content_Len
+                              else Unsigned_64 (Natural'Max (1, Need_MiB)) * 1024 * 1024);
+                           Done_M  : constant Natural :=
+                             Natural (Unsigned_64'Min (Written / (1024 * 1024), Unsigned_64 (Natural'Last)));
+                           Tot_M   : constant Natural :=
+                             Natural (Unsigned_64'Min (Total_B / (1024 * 1024), Unsigned_64 (Natural'Last)));
+                           Pct     : constant Natural :=
+                             (if Total_B > 0
+                              then Natural (Unsigned_64'Min ((Written * 100) / Total_B, 99))
+                              else 0);
+                        begin
+                           Write_Progress
+                             ("downloading", Pct, Done_M, Tot_M,
+                              Fmt_MiB (Done_M) & " / " & Fmt_MiB (Tot_M));
+                           Next_Prog_At := Written + 2 * 1024 * 1024;
+                        end;
+                     end if;
                      if Written >= Next_Log_At then
                         debugPrint
                           ("models-fetch: downloaded"
@@ -629,6 +790,13 @@ begin
       end if;
 
       --  3. Flush & close staging file, then verify FIPS 140-3 approved SHA-256 pin!
+      declare
+         Done_M : constant Natural :=
+           Natural (Unsigned_64'Min (Written / (1024 * 1024), Unsigned_64 (Natural'Last)));
+      begin
+         Write_Progress ("verifying", 100, Done_M, Natural'Max (Done_M, Need_MiB),
+                         "Verifying SHA-256 pin...");
+      end;
       FS_Call ((Operation => FQ.Queue_Flush, Handle => File_Handle, others => <>), FS_St, FS_Val, Call_Ok);
       FS_Call ((Operation => FQ.Queue_Close, Handle => File_Handle, others => <>), FS_St, FS_Val, Call_Ok);
       File_Handle := 0;
@@ -653,6 +821,12 @@ begin
          Fail_And_Exit ("atomic rename into @system/models/ failed");
       end if;
 
+      declare
+         Done_M : constant Natural :=
+           Natural (Unsigned_64'Min (Written / (1024 * 1024), Unsigned_64 (Natural'Last)));
+      begin
+         Write_Progress ("done", 100, Done_M, Natural'Max (Done_M, Need_MiB), "Verified");
+      end;
       debugPrint ("models-fetch: verified SHA-256 pin and committed "
                   & Final_Buf (1 .. Final_Len)
                   & " (" & Unsigned_64'Image (Written / (1024 * 1024)) & " MiB)" & LF);

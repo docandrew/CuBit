@@ -14,6 +14,7 @@ with CuBit.Log;
 with CuBit.Messages;
 with CuBit.Monotonic;
 with CuBit.Owned_Reservations;
+with CuBit.Volume_Descriptions;
 with Memory_Object_ABI;
 with Models.Broker;
 with Startup;
@@ -23,6 +24,7 @@ package body GGUF_Loader is
    package FQ   renames CuBit.Filesystem_Queues;
    package MABI renames Memory_Object_ABI;
    package ORsv renames CuBit.Owned_Reservations;
+   package VD   renames CuBit.Volume_Descriptions;
    use type FS.Token;
    use type FS.Wait_Result;
    use type MABI.Outcome;
@@ -452,6 +454,158 @@ package body GGUF_Loader is
 
       FS.Close (Probe_Sess);
    end Probe_Catalog_Downloaded;
+
+   procedure Probe_Storage_And_Fetch
+     (Snap      : out Fetch_Status_Snapshot;
+      Budget_Ms : Natural := 800)
+   is
+      Deadline     : constant Unsigned_64 :=
+        CuBit.Messages.Deadline_After (Unsigned_64 (Budget_Ms));
+      Probe_Sess   : FS.Session;
+      Queue_Opened : Boolean := False;
+      Handle       : Unsigned_64 := 0;
+      Count        : Unsigned_64 := 0;
+      Val          : Unsigned_64 := 0;
+      Ignore_U     : Unsigned_64 := 0;
+      Ignore_St    : Unsigned_32;
+      pragma Unreferenced (Ignore_St);
+
+      procedure Put_Str (Dst : out String; Len : out Natural; S : String) is
+         N : constant Natural := Natural'Min (Dst'Length, S'Length);
+      begin
+         Dst := [others => ' '];
+         if N > 0 then
+            Dst (Dst'First .. Dst'First + N - 1) := S (S'First .. S'First + N - 1);
+         end if;
+         Len := N;
+      end Put_Str;
+
+      function Parse_Nat (S : String) return Natural is
+         Acc : Unsigned_64 := 0;
+      begin
+         for C of S loop
+            exit when C not in '0' .. '9';
+            Acc := Acc * 10 + Unsigned_64 (Character'Pos (C) - Character'Pos ('0'));
+            exit when Acc > Unsigned_64 (Natural'Last);
+         end loop;
+         return Natural (Unsigned_64'Min (Acc, Unsigned_64 (Natural'Last)));
+      end Parse_Nat;
+
+      procedure Parse_Progress_Line (Line : String) is
+         P     : Positive := Line'First;
+         Field : Natural := 0;
+         Start : Positive := Line'First;
+      begin
+         while P <= Line'Last loop
+            if Line (P) = '|' or else Line (P) = ASCII.LF or else Line (P) = ASCII.CR or else P = Line'Last then
+               declare
+                  Stop : constant Natural :=
+                    (if Line (P) = '|' or else Line (P) = ASCII.LF or else Line (P) = ASCII.CR
+                     then P - 1 else P);
+                  Seg  : constant String :=
+                    (if Stop >= Start then Line (Start .. Stop) else "");
+               begin
+                  Field := Field + 1;
+                  case Field is
+                     when 1 => Put_Str (Snap.Stage, Snap.Stage_Len, Seg);
+                     when 2 => Put_Str (Snap.Model_Id, Snap.Model_Len, Seg);
+                     when 3 => Snap.Pct := Natural'Min (100, Parse_Nat (Seg));
+                     when 4 => Snap.Done_MiB := Parse_Nat (Seg);
+                     when 5 => Snap.Total_MiB := Parse_Nat (Seg);
+                     when 6 => Put_Str (Snap.Detail, Snap.Detail_Len, Seg);
+                     when others => null;
+                  end case;
+               end;
+               exit when Line (P) = ASCII.LF or else Line (P) = ASCII.CR;
+               Start := P + 1;
+            end if;
+            P := P + 1;
+         end loop;
+      end Parse_Progress_Line;
+   begin
+      Snap := (others => <>);
+      FS.Open (Probe_Sess, Startup.Filesystem, 2, Queue_Opened);
+      if not Queue_Opened then
+         return;
+      end if;
+
+      --  1. Query @system/models/ volume free space via Volume.Description.V1.
+      declare
+         Root_Buf : String (1 .. DEFAULT_ROOT'Length)
+           with Import, Address => FS.Arena (Probe_Sess) + Storage_Offset (PATH_AT);
+         Raw_Rec  : VD.Record_Image
+           with Import, Address => FS.Arena (Probe_Sess) + Storage_Offset (PATH_AT);
+         Copy_Rec : VD.Record_Image;
+         Desc     : VD.Description;
+         Dec_Ok   : Boolean := False;
+      begin
+         Root_Buf := DEFAULT_ROOT;
+         if Call (Probe_Sess,
+                  (Operation    => FQ.Queue_Describe_Volume,
+                   Position     => Unsigned_64 (DEFAULT_ROOT'Length),
+                   Length       => FQ.Volume_Description_Bytes,
+                   Arena_Offset => PATH_AT, others => <>),
+                  Deadline, Val) = CuBit.Filesystems.REPLY_OK
+           and then Val >= VD.Record_Bytes
+         then
+            Copy_Rec := Raw_Rec;
+            VD.Decode (Copy_Rec, Desc, Dec_Ok);
+            if Dec_Ok then
+               declare
+                  Avail_B : constant Unsigned_64 := Desc.Free_Blocks + Desc.Releasing_Blocks;
+                  Blk     : constant Unsigned_64 := Unsigned_64 (Desc.Block);
+                  Bytes   : constant Unsigned_64 :=
+                    (if Blk > 0 and then Avail_B <= Unsigned_64'Last / Blk
+                     then Avail_B * Blk else Unsigned_64'Last);
+               begin
+                  Snap.Free_Disk_MiB :=
+                    Natural (Unsigned_64'Min (Bytes / (1024 * 1024), Unsigned_64 (Natural'Last)));
+                  Snap.Free_Valid := True;
+               end;
+            end if;
+         end if;
+      end;
+
+      --  2. Read optional @system/models/.fetch-progress (single line <= 256 B).
+      declare
+         Prog_Path : constant String := DEFAULT_ROOT & ".fetch-progress";
+         Path_Buf  : String (1 .. Prog_Path'Length)
+           with Import, Address => FS.Arena (Probe_Sess) + Storage_Offset (PATH_AT);
+      begin
+         Path_Buf := Prog_Path;
+         if Call (Probe_Sess,
+                  (Operation    => FQ.Queue_Open,
+                   Options      => Unsigned_32 (CuBit.Filesystems.OPEN_READ_ONLY),
+                   Length       => Unsigned_64 (Prog_Path'Length),
+                   Arena_Offset => PATH_AT, others => <>),
+                  Deadline, Handle) = CuBit.Filesystems.REPLY_OK
+           and then Handle /= 0
+         then
+            if Call (Probe_Sess,
+                     (Operation    => FQ.Queue_Read_At,
+                      Handle       => Handle,
+                      Position     => 0,
+                      Length       => 256,
+                      Arena_Offset => DATA_AT, others => <>),
+                     Deadline, Count) = CuBit.Filesystems.REPLY_OK
+              and then Count > 0
+            then
+               declare
+                  N : constant Natural := Natural (Unsigned_64'Min (Count, 256));
+                  Data_Buf : String (1 .. N)
+                    with Import, Address => FS.Arena (Probe_Sess) + Storage_Offset (DATA_AT);
+               begin
+                  Parse_Progress_Line (Data_Buf);
+               end;
+            end if;
+            Ignore_St := Call
+              (Probe_Sess, (Operation => FQ.Queue_Close, Handle => Handle, others => <>),
+               Deadline, Ignore_U);
+         end if;
+      end;
+
+      FS.Close (Probe_Sess);
+   end Probe_Storage_And_Fetch;
 
    function Digest_Prefix_Hex (D : Models.Digest_256) return String is
       Hex : constant String (1 .. 16) := "0123456789abcdef";

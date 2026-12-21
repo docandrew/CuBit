@@ -74,6 +74,7 @@ requests => [
 #   device-manager   devices, gpu-viewer
 #   gpu              gpu-viewer
 #   mixer            sameboy
+#   models           models.app, ccl-console
 (service "log-control" "log-control")
 (service "lexicon" "lexicon")
 (service "installer" "installer")
@@ -83,11 +84,12 @@ requests => [
 (service "secrets" "secrets")
 (service "device-manager" "device-manager")
 (service "gpu" "gpu-probe")
-(service "mixer" "mixer")]
+(service "mixer" "mixer")
+(service "models" "models")]
 # ---- end DEVELOPMENT-ONLY ---------------------------------------------
 optional => ["series" "log-observer" "process-observer" "domain-control" "process-manager" "launch" "desktop" "display-capture"
   # DEVELOPMENT-ONLY (app replace), as above.
-  "log-control" "lexicon" "installer" "wifi" "power" "llm" "secrets" "device-manager" "gpu-probe" "mixer"]
+  "log-control" "lexicon" "installer" "wifi" "power" "llm" "secrets" "device-manager" "gpu-probe" "mixer" "models"]
 scopes => [
 # Global non-secret Config: read (config-all [File_Right.Read]); widened to
 # read write in the DEVELOPMENT-ONLY block below (one scope per service).

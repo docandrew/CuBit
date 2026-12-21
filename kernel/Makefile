@@ -3109,9 +3109,6 @@ filesystem-scope-check: isodir/boot/filesystem-scope-check.app
 $(eval $(call ccl_program,../userspace/apps/filesystem-scope-check,filesystem-scope-check.app,))
 
 # Build the first desktop shell client
-.PHONY : desktop-shell
-desktop-shell: isodir/boot/desktop-shell.app
-$(eval $(call ccl_program,../userspace/apps/desktop-shell,desktop-shell.app,ui-fonts-native))
 
 # Build the userspace process manager service
 .PHONY : procmgr
@@ -3529,7 +3526,6 @@ DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.ap
 	isodir/boot/ccl-test-host.svc \
 	isodir/boot/clock.svc isodir/boot/timesync.svc isodir/boot/tls.svc isodir/boot/config-storage.svc \
 	isodir/boot/lexicon.svc isodir/boot/dictionary.app isodir/boot/bible.app \
-	isodir/boot/desktop-shell.app \
 	isodir/boot/ipctest-server.app isodir/boot/ipctest-client.app \
 	isodir/boot/bench-ipc-server.app isodir/boot/bench-ipc-client.app \
 	isodir/boot/logstore.svc isodir/boot/display.svc isodir/boot/desktop.svc \
@@ -3554,7 +3550,7 @@ DESKTOP_CONFIG_SAMPLES := ../userspace/ccl/samples/config-counter.ccl \
 	../userspace/ccl/samples/config-counter-read.ccl \
 	../userspace/ccl/samples/synth-demo.ccl
 DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/metrics.svc \
-	isodir/boot/netstack.svc isodir/boot/tls.svc isodir/boot/desktop-shell.app \
+	isodir/boot/netstack.svc isodir/boot/tls.svc \
 	isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/imap-login.app isodir/boot/smtp-login.app isodir/boot/http-auth.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/icon-studio.app isodir/boot/config-inspector.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
 	isodir/boot/calculator.app isodir/boot/osk.app isodir/boot/doom.elf isodir/boot/ccl-workbench.app \
 	isodir/boot/ccl-console.app isodir/boot/logs.app isodir/boot/metricsview.app isodir/boot/config-storage.svc \
@@ -3651,7 +3647,7 @@ INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hd
 # rebuild the ext2 disk image from those freshly staged files.
 .PHONY : desktop-session-content
 desktop-session-content: $(INITRD_SERVICES) desktop metricsvc display logstore \
-	desktop-shell devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
+	devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
 	lexicon dictionary bible neon-blast debugger teapots agent hwkey secrets imap-login smtp-login http-auth ccl-remote usb-audio models vst-osc vst-filter vst-fx vst-scope
 
 # Create ext2 ATA disk image containing doom1.wad, doom.elf, init.ccl, shell.app
@@ -3741,34 +3737,30 @@ LAPTOP_LIVE_RW_DISK := laptop_live_rw.img
 # also requires matching explicit optical placements in the CCL profile.
 CCL_WORKSPACE_SAMPLES := $(sort $(wildcard ../userspace/ccl/samples/*.ccl))
 
-# Pure UEFI live image (cubit-boot + hybrid GPT/ISO9660 via xorriso, zero GRUB).
-.PHONY: usb-live-iso run-usb-live
-usb-live-iso: cubit-boot ccl-image ccl-sign ../images/laptop-usb.ccl $(CCL_IMAGE_CATALOG) cubit_kernel $(LAPTOP_LIVE_STAGE1) $(LAPTOP_LIVE_STAGE2) intel-gpu radeon-gpu config-storage settings-app teapots calculator lexicon dictionary bible debugger $(LAPTOP_LIVE_RW_DISK) $(DESKTOP_ASSETS)
+# The One True CuBitOS Live + Install UEFI ISO (cubit-boot + hybrid GPT/ISO9660 via xorriso, zero GRUB).
+.PHONY: iso usb-live-iso run-usb-live check-image-apps
+check-image-apps:
+	python3 -I ../tests/image-apps/check_launch_programs.py ..
+
+iso: check-image-apps cubit-boot ccl-image ccl-sign ../images/cubit-live.ccl $(CCL_IMAGE_CATALOG) cubit_kernel $(LAPTOP_LIVE_STAGE1) $(LAPTOP_LIVE_STAGE2) intel-gpu radeon-gpu config-storage teapots calculator lexicon dictionary bible debugger installer install-app install-efi installed-initrd $(LAPTOP_LIVE_RW_DISK) $(DESKTOP_ASSETS)
 	$(SIGN_PROGRAMS)
-	CUBIT_SIGNING=$(CUBIT_SIGNING) LADYBIRD_STAGE="$(LADYBIRD_STAGE)" CUBIT_DEV_MTLS_DIR="$(CUBIT_DEV_MTLS_DIR)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)"
+	CUBIT_SIGNING=$(CUBIT_SIGNING) LADYBIRD_STAGE="$(LADYBIRD_STAGE)" CUBIT_DEV_MTLS_DIR="$(CUBIT_DEV_MTLS_DIR)" LIVE_MODEL_GGUF="$(LIVE_MODEL_GGUF)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)"
+
+usb-live-iso: iso
 
 run-usb-live:
-	@test -f cubit_live_uefi.img || (echo "missing cubit_live_uefi.img; run make -C kernel usb-live-iso first" && false)
+	@test -f cubit.iso || (echo "missing cubit.iso; run make -C kernel iso first" && false)
 	$(QEMU_RUN_ENV) qemu-system-x86_64 $(QEMU_ACCEL_ARGS) -machine q35 -cpu $(QEMU_USB_LIVE_CPU) -smp 4 -m 8G \
 		-drive if=pflash,format=raw,unit=0,readonly=on,file=$(OVMF_CODE) \
 		-nodefaults -device VGA -device qemu-xhci,id=xhci \
-		-drive file=cubit_live_uefi.img,if=none,id=livecd,media=cdrom,format=raw,readonly=on \
+		-drive file=cubit.iso,if=none,id=livecd,format=raw,readonly=on \
 		-device usb-bot,id=usbcd,bus=xhci.0,port=1 \
-		-device scsi-cd,bus=usbcd.0,lun=0,drive=livecd,bootindex=1 \
+		-device scsi-hd,bus=usbcd.0,lun=0,drive=livecd,bootindex=1 \
 		-device usb-mouse,bus=xhci.0,port=2 \
 		$(QEMU_AUDIO_ARGS) -device ich9-intel-hda -device hda-output,audiodev=snd0 \
 		-serial file:/tmp/cubit-usb-live-serial.log -display $(QEMU_DESKTOP_DISPLAY) -no-reboot
 
-# RELEASE-001: the public preview image (images/preview.ccl), pure UEFI.
-.PHONY: preview-uefi-iso
-preview-uefi-iso: check-image-apps usb-live-iso debug-demo debug-demo-rs vmm
-	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --preview
-
-# SYS-001: the UEFI live medium that installs CuBit (installer.svc, the
-# console, and the install payload at @cd:0/install).
-.PHONY: usb-live-install-iso run-iso-install run-installed-disk
-usb-live-install-iso: check-image-apps usb-live-iso installer install-app install-efi installed-initrd
-	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --install
+.PHONY: run-iso-install run-installed-disk
 
 INSTALLED_DISK ?= build/cubit_installed.img
 INSTALLED_DISK_SIZE ?= 4G
@@ -3776,14 +3768,14 @@ INSTALLED_DISK_SIZE ?= 4G
 # SEC-029.3: Boot the Live Install ISO alongside a fresh NVMe target disk so
 # install.app can partition, install CuBitOS, and seed the encrypted CBVT v2 Vault.
 run-iso-install:
-	@test -f cubit_laptop_install_uefi.img || (echo "missing cubit_laptop_install_uefi.img; run make -C kernel usb-live-install-iso first" && false)
+	@test -f cubit.iso || (echo "missing cubit.iso; run make -C kernel iso first" && false)
 	@mkdir -p $(dir $(INSTALLED_DISK))
 	@test -f $(INSTALLED_DISK) || truncate -s $(INSTALLED_DISK_SIZE) $(INSTALLED_DISK)
 	@echo "Booting Live Install ISO with target NVMe disk: $(INSTALLED_DISK)"
 	$(QEMU_RUN_ENV) qemu-system-x86_64 $(QEMU_ACCEL_ARGS) -machine q35 -cpu $(QEMU_USB_LIVE_CPU) -smp 4 -m 8G \
 		-drive if=pflash,format=raw,unit=0,readonly=on,file=$(OVMF_CODE) \
 		-nodefaults -device VGA -device qemu-xhci,id=xhci \
-		-drive file=cubit_laptop_install_uefi.img,if=none,id=livecd,media=cdrom,format=raw,readonly=on \
+		-drive file=cubit.iso,if=none,id=livecd,media=cdrom,format=raw,readonly=on \
 		-device usb-bot,id=usbcd,bus=xhci.0,port=1 \
 		-device scsi-cd,bus=usbcd.0,lun=0,drive=livecd,bootindex=1 \
 		-drive file=$(INSTALLED_DISK),if=none,id=nvme0,format=raw \
@@ -3805,28 +3797,10 @@ run-installed-disk:
 		$(QEMU_AUDIO_ARGS) -device ich9-intel-hda -device hda-output,audiodev=snd0 \
 		-serial file:/tmp/cubit-installed-disk-serial.log -display $(QEMU_DESKTOP_DISPLAY) -no-reboot
 
-# SELF-002: the device-build payload, the one tree an image needs to build
-# apps on the device (tests/device-builds/build.sh): the toolchain at
-# /toolchain, the manifest step's tool at /tools (ccl-manifest.app), an
-# empty Storehouse, the source subset in work/remote and the
-# mailbox, as tests/device-builds/build/root/ and its ext2 image root.ext2
-# (also the Linux reference builds the tests compare with).
+# SELF-002: the device-build payload (tests/device-builds/build.sh).
 .PHONY: device-build-root
 device-build-root: libc user_runtime ccl-manifest ccl-build ccl-remote
 	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/device-builds/build.sh isodir/boot
-
-# Every program the Apps menu can launch ships in every laptop image.
-.PHONY: check-image-apps
-check-image-apps:
-	python3 -I ../tests/image-apps/check_launch_programs.py ..
-
-.PHONY: usb-live-build-uefi-iso usb-live-build-test-uefi-iso usb-live-vmm-uefi-iso
-usb-live-vmm-uefi-iso: usb-live-iso vmm
-	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --vmm
-usb-live-build-uefi-iso: check-image-apps usb-live-iso installer install-efi installed-initrd device-build-root
-	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --device-build
-usb-live-build-test-uefi-iso: check-image-apps usb-live-iso installer install-efi installed-initrd device-build-root
-	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --device-build-test
 
 # This is the generated boot template, never an attached persistent user disk.
 # Both laptop images copy it into RAM; rebuilding refreshes the demo workspace.
@@ -3835,20 +3809,23 @@ usb-live-build-test-uefi-iso: check-image-apps usb-live-iso installer install-ef
 # Ladybird executables stay on @cd:0.
 build/laptop-live-rw.args: FORCE
 	@mkdir -p build
-	@{ printf '%s\n' 'LADYBIRD_STAGE=$(strip $(LADYBIRD_STAGE))' 'LADYBIRD_START_HTML=$(strip $(LADYBIRD_START_HTML))' 'CUBIT_DEV_MTLS_DIR=$(strip $(CUBIT_DEV_MTLS_DIR))'; \
+	@{ printf '%s\n' 'LADYBIRD_STAGE=$(strip $(LADYBIRD_STAGE))' 'LADYBIRD_START_HTML=$(strip $(LADYBIRD_START_HTML))' 'CUBIT_DEV_MTLS_DIR=$(strip $(CUBIT_DEV_MTLS_DIR))' 'LIVE_MODEL_GGUF=$(strip $(LIVE_MODEL_GGUF))'; \
 	   if [ -n "$(strip $(LADYBIRD_STAGE))" ] && [ -d "$(strip $(LADYBIRD_STAGE))/ladybird" ]; then \
 	       find "$(strip $(LADYBIRD_STAGE))/ladybird" -type f -printf '%P %s %T@\n' | LC_ALL=C sort; \
 	   fi; } > $@.new
 	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
 $(LAPTOP_LIVE_RW_DISK): $(CCL_WORKSPACE_SAMPLES) ../userspace/ccl/samples Makefile build/laptop-live-rw.args ../tools/install_ladybird_stage.py
 	$(if $(strip $(LADYBIRD_STAGE)),\
-		dd if=/dev/zero of=$(LAPTOP_LIVE_RW_DISK) bs=1M count=256 && \
+		dd if=/dev/zero of=$(LAPTOP_LIVE_RW_DISK) bs=1M count=384 && \
 		mke2fs -t ext2 -b 4096 -F -m 0 $(LAPTOP_LIVE_RW_DISK),\
 		dd if=/dev/zero of=$(LAPTOP_LIVE_RW_DISK) bs=1M count=16 && \
 		mke2fs -t ext2 -F -m 0 $(LAPTOP_LIVE_RW_DISK))
 	debugfs -w -R "mkdir work" $(LAPTOP_LIVE_RW_DISK)
 	debugfs -w -R "mkdir tmp" $(LAPTOP_LIVE_RW_DISK)
 	debugfs -w -R "mkdir storehouse" $(LAPTOP_LIVE_RW_DISK)
+	debugfs -w -R "mkdir models" $(LAPTOP_LIVE_RW_DISK)
+	$(if $(strip $(LIVE_MODEL_GGUF)),\
+		debugfs -w -R "write $(LIVE_MODEL_GGUF) /models/smollm2-135m-q8_0.gguf" $(LAPTOP_LIVE_RW_DISK))
 	for sample in $(CCL_WORKSPACE_SAMPLES); do \
 		debugfs -w -R "write $$sample /work/$${sample##*/}" $(LAPTOP_LIVE_RW_DISK); \
 	done
@@ -3940,7 +3917,7 @@ build/gate/check-declarations.stamp: $(DECLARATION_INPUTS) $(wildcard isodir/boo
 test-console-shipped: world
 	python3 ../tests/test-console/check-shipped.py
 
-world: check-declarations test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel cubit-boot doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem ata nvme ufs installer virtio-net virtio-gpu netstack wget devices power-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files text calculator lexicon dictionary bible config-inspector desktop-shell procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets tpm power agent ccl-remote cpu-times-check boot-timeline rust-probe debug-demo-rs metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img boot-img
+world: check-declarations test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel cubit-boot doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem ata nvme ufs installer virtio-net virtio-gpu netstack wget devices power-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files text calculator lexicon dictionary bible config-inspector procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets tpm power agent ccl-remote cpu-times-check boot-timeline rust-probe debug-demo-rs metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img boot-img
 	$(SIGN_PROGRAMS)
 
 .PHONY : headless-test
@@ -4940,7 +4917,6 @@ CCL_AARCH64_PLAIN_PROGRAMS := \
 	install-boot-check:../userspace/apps/install-boot-check:install-boot-check.app
 
 CCL_AARCH64_UI_PROGRAMS := \
-	desktop-shell:../userspace/apps/desktop-shell:desktop-shell.app \
 	devices:../userspace/apps/devices:devices.app \
 	power-app:../userspace/apps/power:power.app \
 	zones-app:../userspace/apps/zones:zones.app \
@@ -5096,7 +5072,7 @@ DISK_CONTENTS_AARCH64 := isodir-aarch64/boot/shell.app isodir-aarch64/boot/doom.
 	isodir-aarch64/boot/clock.svc isodir-aarch64/boot/timesync.svc isodir-aarch64/boot/tls.svc \
 	isodir-aarch64/boot/config-storage.svc isodir-aarch64/boot/lexicon.svc \
 	isodir-aarch64/boot/dictionary.app isodir-aarch64/boot/bible.app \
-	isodir-aarch64/boot/desktop-shell.app isodir-aarch64/boot/metrics.svc isodir-aarch64/boot/metricsview.app \
+	isodir-aarch64/boot/metrics.svc isodir-aarch64/boot/metricsview.app \
 	isodir-aarch64/boot/logs.app isodir-aarch64/boot/debugger.app isodir-aarch64/boot/agent.app \
 	isodir-aarch64/boot/secrets.svc isodir-aarch64/boot/power.svc isodir-aarch64/boot/llm.svc \
 	isodir-aarch64/boot/logstore.svc isodir-aarch64/boot/display.svc isodir-aarch64/boot/desktop.svc \

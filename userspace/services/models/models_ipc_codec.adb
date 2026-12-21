@@ -512,13 +512,19 @@ package body Models_IPC_Codec is
       GPU_Backend          : String;
       GPU_Device           : String;
       GPU_Shield_Exclusive : Boolean;
+      Free_Disk_MiB        : Natural;
+      Fetch_Stage          : String;
+      Fetch_Model          : String;
+      Fetch_Pct            : Natural;
+      Fetch_Done_MiB       : Natural;
+      Fetch_Detail         : String;
       Img                  : out CCL.Objects.Image;
       Ok                   : out Boolean)
    is
       Step : CCL.Objects.Build_Result := CCL.Objects.Added;
    begin
       Img := CCL.Objects.Empty (B.Model_Status_Bind);
-      Append_Prod (Img, 15, Step);
+      Append_Prod (Img, 16, Step);
       Append_Bool (Img, Ready, Step);
       Append_Int (Img, Verified_GGUFs, Step);
       Append_Str (Img, Spam_Provider, Step);
@@ -534,6 +540,13 @@ package body Models_IPC_Codec is
       Append_Str (Img, GPU_Backend, Step);
       Append_Str (Img, GPU_Device, Step);
       Append_Bool (Img, GPU_Shield_Exclusive, Step);
+      Append_Prod (Img, 6, Step);
+      Append_Int (Img, Free_Disk_MiB, Step);
+      Append_Str (Img, Fetch_Stage, Step);
+      Append_Str (Img, Fetch_Model, Step);
+      Append_Int (Img, Fetch_Pct, Step);
+      Append_Int (Img, Fetch_Done_MiB, Step);
+      Append_Str (Img, Fetch_Detail, Step);
       Ok := Step = CCL.Objects.Added and then CCL.Objects.Validate (Img, B.Model_Status_Bind);
    end Encode_Model_Status;
 

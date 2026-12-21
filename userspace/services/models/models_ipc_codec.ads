@@ -141,6 +141,12 @@ package Models_IPC_Codec is
       GPU_Backend          : String;
       GPU_Device           : String;
       GPU_Shield_Exclusive : Boolean;
+      Free_Disk_MiB        : Natural;
+      Fetch_Stage          : String;
+      Fetch_Model          : String;
+      Fetch_Pct            : Natural;
+      Fetch_Done_MiB       : Natural;
+      Fetch_Detail         : String;
       Img                  : out CCL.Objects.Image;
       Ok                   : out Boolean);
 

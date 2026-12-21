@@ -16205,7 +16205,7 @@ procedure main is
              LAN_Allowed              => LAN_OK,
              Allow_Open_Text_To_Agent => P_Kind not in DP.Autonomous_Agent | DP.Ephemeral_Guest,
              Max_Locality             => Max_L,
-             Ram_Ceiling_MiB          => (if P_Kind = DP.Ephemeral_Guest then 512 else 2048))));
+             Ram_Ceiling_MiB          => (if P_Kind = DP.Ephemeral_Guest then 512 else 32_768))));
       Ignore := capCall (Ep, Req, Deadline_After (500));
    end Push_Models_Domain_Ceiling;
 

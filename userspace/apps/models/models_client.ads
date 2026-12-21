@@ -54,6 +54,12 @@ package Models_Client is
       GPU_Backend          : Bounded_Str;
       GPU_Device           : Bounded_Str;
       GPU_Shield_Exclusive : Boolean := False;
+      Free_Disk_MiB        : Natural := 0;
+      Fetch_Stage          : Bounded_Str;
+      Fetch_Model          : Bounded_Str;
+      Fetch_Pct            : Natural := 0;
+      Fetch_Done_MiB       : Natural := 0;
+      Fetch_Detail         : Bounded_Str;
    end record;
 
    type Model_Item is record

@@ -15,4 +15,4 @@
     (tls "huggingface.co:443")
     (tls "*.huggingface.co:443")
     (tls "*.hf.co:443")
-    (filesystem [File_Right.Read File_Right.Write] "@system/models/")])
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/models/")])

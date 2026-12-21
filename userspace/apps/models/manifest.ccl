@@ -1,8 +1,9 @@
 # Generated ELF metadata is tied to this executable; requests are not grants.
 # Models desktop GUI: talks to models.svc over strongly-typed CCL.Objects IPC
 # and mints least-privilege scoped capabilities for its Playground tab.
-# Holds ZERO raw network authority and ZERO filesystem write authority;
-# optional scoped launch delegates pinned HTTPS fetches strictly to models-fetch.app.
+# Optional narrow tls + @system/models/ scopes are held strictly for delegation
+# to models-fetch.app via procmgr attenuated launch (models.app never opens TLS
+# or writes files directly).
 (Executable_Manifest
   identity => "com.cubit.models-app"
   version => "0.1.0"
@@ -11,6 +12,13 @@
     (service "logstore" "logstore")
     (service "desktop" "desktop")
     (service "models" "models")
-    (service "launch" "launch")]
-  optional => ["logstore" "models" "launch"]
+    (service "launch" "launch")
+    (service "tls" "tls")
+    (service "filesystem" "filesystem")]
+  optional => ["logstore" "models" "launch" "tls" "filesystem"]
+  scopes => [
+    (tls "huggingface.co:443")
+    (tls "*.huggingface.co:443")
+    (tls "*.hf.co:443")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/models/")]
   may_launch => [(Launch "models-fetch.app")])

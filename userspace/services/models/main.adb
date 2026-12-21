@@ -863,8 +863,10 @@ procedure Main is
                  (if State.Spam_Backend = Spam_Builtin then Ad.Direct_Native else Ad.LLM_Adapted);
                Ext_Str   : constant String :=
                  (if State.Ext_Loaded then State.Ext_Name (1 .. State.Ext_Name_Len) else "");
+               FS_Snap   : GGUF_Loader.Fetch_Status_Snapshot;
                Enc_Ok    : Boolean := False;
             begin
+               GGUF_Loader.Probe_Storage_And_Fetch (FS_Snap);
                Codec.Encode_Model_Status
                  (State.IPC_Bindings, True, State.Artifacts_Ok,
                   Active_Spam_Label (State.all), Spam_Mode,
@@ -874,6 +876,12 @@ procedure Main is
                   (if Models_GPU_Backend.Device_Ready then Models_GPU_Backend.Backend_Tag else "pure-ada-cpu"),
                   (if Models_GPU_Backend.Device_Ready then Models_GPU_Backend.Device_Name else "Pure-Ada AVX2 CPU"),
                   Models_GPU_Backend.Exclusive_Lease_Capable,
+                  (if FS_Snap.Free_Valid then FS_Snap.Free_Disk_MiB else 0),
+                  FS_Snap.Stage (1 .. FS_Snap.Stage_Len),
+                  FS_Snap.Model_Id (1 .. FS_Snap.Model_Len),
+                  FS_Snap.Pct,
+                  FS_Snap.Done_MiB,
+                  FS_Snap.Detail (1 .. FS_Snap.Detail_Len),
                   State.Reply_Img, Enc_Ok);
                if Enc_Ok then
                   Reply := CCL.IPC.Wire.Ok_Object_Reply

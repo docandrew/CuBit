@@ -21,8 +21,7 @@ SYSTEMS = ("system.ccl", "tests/hardware/system-live.ccl")
 MENUS = SYSTEMS + ("tests/hardware/system-installed.ccl", "tests/llm/system-llm-test.ccl")
 DESKTOP_MANIFEST = "userspace/services/desktop/manifest.ccl"
 LAUNCH = re.compile(r'\(Launch\s+"([^"]+)"\)')
-IMAGES = ("images/laptop-usb.ccl", "images/preview.ccl", "images/laptop-build.ccl",
-          "images/laptop-build-test.ccl", "images/laptop-install.ccl")
+IMAGES = ("images/cubit-live.ccl",)
 PROGRAM = re.compile(r'Launch_Action\.Program\s+"([^"]+)"')
 SHIPPED = re.compile(r'\(file\s+optical\s+"[^"]+"\s+"apps/([^"]+)"\)')
 
