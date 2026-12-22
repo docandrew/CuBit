@@ -82,4 +82,9 @@ package body Desktop_Status_Art is
    begin
       CuBit.UI.Icon_Catalogs.Draw (Cache, C, (X, Y, Size, Size), Ref);
    end Draw;
+
+   procedure Draw_Sized (C : CuBit.UI.Canvas; X, Y, Edge : Natural; Ref : Icon_Ref) is
+   begin
+      CuBit.UI.Icon_Catalogs.Draw (Cache, C, (X, Y, Edge, Edge), Ref);
+   end Draw_Sized;
 end Desktop_Status_Art;

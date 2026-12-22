@@ -261,6 +261,16 @@ package XHCI is
    --  Arm the interrupt-IN queues of the HID devices found at boot.
    procedure Start_Boot_Mouse_Transfers;
    procedure Start_Boot_Keyboard_Transfers;
+   procedure Start_Consumer_Transfers;
+
+   --  Poll one USB HID Consumer Control report (Usage Page 0x0C: volume knob
+   --  and media keys on keyboards such as Das Keyboard 4).
+   procedure Poll_Consumer_Keys
+     (Mute       : out Boolean;
+      Vol_Up     : out Boolean;
+      Vol_Down   : out Boolean;
+      Ready      : out Boolean;
+      Progressed : out Boolean);
 
    --  Enable the primary interrupter (devmgr programmed MSI or MSI-X entry
    --  0, docs/msi-interrupts.md), then arm hotplug.

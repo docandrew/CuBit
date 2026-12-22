@@ -86,6 +86,9 @@ procedure main is
    keyboardChanges : USB_Keyboards.Changes;
    keyboardResult : USB_Keyboards.Decode_Result;
    keyboardReady, keyboardProgress : Boolean;
+   consumerMute, consumerVolUp, consumerVolDown : Boolean := False;
+   consumerReady, consumerProgress : Boolean := False;
+   prevConsumerMute, prevConsumerVolUp, prevConsumerVolDown : Boolean := False;
    keyboardPresent : Boolean := False;
    mousePresent : Boolean := False;
    use type USB_Keyboards.Decode_Result;
@@ -148,6 +151,14 @@ procedure main is
       if Code >= PS2_EXTENDED_FLAG then Send_Byte (PS2_EXTENDED); end if;
       Send_Byte (Unsigned_8 (Code and 16#FF#) or (if Released then PS2_RELEASED else 0));
    end Send_Key;
+
+   procedure Send_Extended_Key (Code : Unsigned_8; Released : Boolean) is
+      Stamp : constant Unsigned_64 := CuBit.Monotonic.Microseconds;
+   begin
+      Keyboards.Publish (Keyboard_Source, PS2_EXTENDED, Stamp);
+      Keyboards.Publish
+        (Keyboard_Source, Code or (if Released then PS2_RELEASED else 0), Stamp);
+   end Send_Extended_Key;
 
    usbNumLock    : Boolean := False;
    usbCapsLock   : Boolean := False;
@@ -459,6 +470,7 @@ begin
    XHCI.Probe_Disks;
    XHCI.Start_Boot_Mouse_Transfers;
    XHCI.Start_Boot_Keyboard_Transfers;
+   XHCI.Start_Consumer_Transfers;
    XHCI.Enable_Runtime_Interrupts (interruptMode, interruptEnabled);
 
    --  This controller's devices, one line naming it.
@@ -527,6 +539,24 @@ begin
          end if;
       end if;
 
+      XHCI.Poll_Consumer_Keys
+        (consumerMute, consumerVolUp, consumerVolDown, consumerReady, consumerProgress);
+      if consumerReady then
+         --  PS/2 Set-1 extended scancodes: E0 20 (Mute), E0 30 (Vol+), E0 2E (Vol-)
+         if consumerMute /= prevConsumerMute then
+            Send_Extended_Key (16#20#, Released => not consumerMute);
+            prevConsumerMute := consumerMute;
+         end if;
+         if consumerVolUp /= prevConsumerVolUp then
+            Send_Extended_Key (16#30#, Released => not consumerVolUp);
+            prevConsumerVolUp := consumerVolUp;
+         end if;
+         if consumerVolDown /= prevConsumerVolDown then
+            Send_Extended_Key (16#2E#, Released => not consumerVolDown);
+            prevConsumerVolDown := consumerVolDown;
+         end if;
+      end if;
+
       XHCI.Poll_Boot_Mouse (buttons, deltaX, deltaY, deltaZ, reportReady, eventAvailable);
       if reportReady and then Pointers.Established (Mouse_Source) and then
         (deltaX /= 0 or else deltaY /= 0 or else deltaZ /= 0 or else
@@ -565,8 +595,8 @@ begin
          end if;
       end if;
 
-      if not eventAvailable and then not keyboardProgress and then not storageProgress and then
-         not irqAvailable and then not serviceProgress
+      if not eventAvailable and then not keyboardProgress and then not consumerProgress and then
+         not storageProgress and then not irqAvailable and then not serviceProgress
       then
          --  Flush the last statistics of a burst before sleeping.
          Flush_USB_Inventory;

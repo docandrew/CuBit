@@ -14,4 +14,5 @@ package Desktop_Status_Art is
    function Volume (Level : CuBit.Audio_Control.Percent; Muted : Boolean) return Icon_Ref;
 
    procedure Draw (C : CuBit.UI.Canvas; X, Y : Natural; Ref : Icon_Ref);
+   procedure Draw_Sized (C : CuBit.UI.Canvas; X, Y, Edge : Natural; Ref : Icon_Ref);
 end Desktop_Status_Art;

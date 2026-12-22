@@ -19,6 +19,7 @@ with Boot_Log;
 with CuBit.Devices;
 with Startup;
 with USB_Configurations;
+with USB_Consumer_Report;
 with USB_Device_Roles;
 with USB_HID_Raw_Protocol;
 with USB_MIDI_Ring;
@@ -760,7 +761,7 @@ package body XHCI is
    --  Commands (4.6): one in flight; the owner takes its completion.
    ---------------------------------------------------------------------------
    type Command_Owner is
-     (No_Owner, Boot_Owner, Engine_Owner, Mouse_Owner, Keyboard_Owner,
+     (No_Owner, Boot_Owner, Engine_Owner, Mouse_Owner, Keyboard_Owner, Consumer_Owner,
       Storage_Owner, CCID_Owner, FIDO_Owner, HID_Power_Owner, Release_Owner, Orphan_Owner);
    type Command_State is record
       Busy, Done : Boolean := False;
@@ -1134,9 +1135,9 @@ package body XHCI is
      (Shift_Left (Unsigned_64 (125), Natural (Exponent)));
 
    ---------------------------------------------------------------------------
-   --  Interrupt-IN pipes (boot mouse, boot keyboard)
+   --  Interrupt-IN pipes (boot mouse, boot keyboard, HID consumer control)
    ---------------------------------------------------------------------------
-   type Pipe_Kind is (Mouse_Pipe, Keyboard_Pipe);
+   type Pipe_Kind is (Mouse_Pipe, Keyboard_Pipe, Consumer_Pipe);
    type Ring_Area is (Primary_Area, Secondary_Area);
    type Pipe_State is record
       Slot      : Slot_Or_None := 0;
@@ -1156,9 +1157,13 @@ package body XHCI is
       Gave_Up   : Boolean := False;
    end record;
    pipes : array (Pipe_Kind) of Pipe_State;
+   consumerLayout : USB_Consumer_Report.Layout := USB_Consumer_Report.Empty_Layout;
 
    function Pipe_Name (K : Pipe_Kind) return String is
-     (case K is when Mouse_Pipe => "mouse", when Keyboard_Pipe => "keyboard");
+     (case K is
+         when Mouse_Pipe    => "mouse",
+         when Keyboard_Pipe => "keyboard",
+         when Consumer_Pipe => "consumer");
    function Ring_Offset (P : Pipe_State) return Unsigned_64 is
      (Device_Offset (P.Slot, (if P.Area = Primary_Area then HID_RING_OFFSET
                               else SECOND_INTERRUPT_RING_OFFSET)));
@@ -1166,7 +1171,10 @@ package body XHCI is
      (Device_Offset (P.Slot, (if P.Area = Primary_Area then HID_REPORT_OFFSET
                               else SECOND_INTERRUPT_REPORT_OFFSET)));
    function Owner_Of (K : Pipe_Kind) return Command_Owner is
-     (case K is when Mouse_Pipe => Mouse_Owner, when Keyboard_Pipe => Keyboard_Owner);
+     (case K is
+         when Mouse_Pipe    => Mouse_Owner,
+         when Keyboard_Pipe => Keyboard_Owner,
+         when Consumer_Pipe => Consumer_Owner);
 
    procedure Queue_Pipe (K : Pipe_Kind) is
       P : Pipe_State renames pipes (K);
@@ -3456,6 +3464,9 @@ package body XHCI is
             if command.Busy and then command.Owner = Owner_Of (K) then
                command.Owner := Orphan_Owner;
             end if;
+            if K = Consumer_Pipe then
+               consumerLayout := USB_Consumer_Report.Empty_Layout;
+            end if;
             pipes (K) := (others => <>);
          end if;
       end loop;
@@ -4753,6 +4764,63 @@ package body XHCI is
       if Roles.Keyboard then
          Assign_Pipe (Keyboard_Pipe, Slot, Configuration.Keyboard,
                       (if Roles.Mouse then Secondary_Area else Primary_Area));
+         --  If a standalone keyboard also exposes a non-boot HID interface
+         --  (e.g. Das Keyboard 4 volume knob & media keys), parse its HID
+         --  Report Descriptor for Consumer Control (Usage Page 0x0C) and bind
+         --  it on the slot's Secondary_Area interrupt pipe.
+         if not Roles.Mouse and then pipes (Consumer_Pipe).Slot = 0
+           and then Configuration.HID_Raw.Present
+           and then Configuration.HID_Raw.Input.Address /= 0
+         then
+            declare
+               Want_Bytes : constant Natural :=
+                 Natural'Min
+                   (USB_Consumer_Report.Max_Descriptor_Bytes,
+                    (if Configuration.HID_Raw.Report_Desc_Bytes > 0
+                     then Configuration.HID_Raw.Report_Desc_Bytes
+                     else USB_Consumer_Report.Max_Descriptor_Bytes));
+               Parsed : USB_Consumer_Report.Layout;
+            begin
+               Control_Request
+                 (Slot, TYPE_INTERFACE_IN, REQUEST_GET_DESCRIPTOR, DESCRIPTOR_HID_REPORT,
+                  Unsigned_16 (Configuration.HID_Raw.Number), Want_Bytes,
+                  Descriptor_Buffer (Slot), Actual, OK);
+               if not OK then
+                  declare
+                     Recovered : constant Boolean := Recover_Control_Stall (Slot);
+                     pragma Unreferenced (Recovered);
+                  begin
+                     null;
+                  end;
+               elsif Actual > 0 then
+                  declare
+                     Len : constant Natural :=
+                       Natural'Min (Actual, USB_Consumer_Report.Max_Descriptor_Bytes);
+                     Raw : USB_Consumer_Report.Byte_Array (0 .. Len - 1);
+                  begin
+                     for I in Raw'Range loop
+                        Raw (I) := Read8 (DMA (Descriptor_Buffer (Slot)), Storage_Offset (I));
+                     end loop;
+                     USB_Consumer_Report.Parse (Raw, Parsed);
+                  end;
+                  if Parsed.Valid then
+                     consumerLayout := Parsed;
+                     Assign_Pipe
+                       (Consumer_Pipe, Slot,
+                        (Present => True,
+                         Number  => Configuration.HID_Raw.Number,
+                         Input   => Configuration.HID_Raw.Input),
+                        Secondary_Area);
+                     Log ("slot " & D (Natural (Slot)) & " consumer ok if=" &
+                          D (Natural (Configuration.HID_Raw.Number)) & " mode=" &
+                          (if USB_Consumer_Report."=" (Parsed.Mode, USB_Consumer_Report.Mode_Array)
+                           then "array" else "bitmap") &
+                          " rid=" & D (Natural (Parsed.Report_ID)) &
+                          " min=" & D (Parsed.Min_Bytes));
+                  end if;
+               end if;
+            end;
+         end if;
       end if;
       Build_Pipe_Configure (Slot, S);
       Submit_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, Slot), Code, Ignore_Slot, Done);
@@ -4815,7 +4883,7 @@ package body XHCI is
                        (if mouseLayout.Valid then "report (wheel=1 min=" & D (mouseLayout.Min_Bytes) & ")"
                         else "boot"));
                end;
-            else
+            elsif K = Keyboard_Pipe then
                Control_Request (Slot, TYPE_CLASS_INTERFACE_OUT, HID_SET_PROTOCOL, HID_BOOT_PROTOCOL,
                                 Unsigned_16 (pipes (K).Interface_Number), 0, 0, Actual, OK);
                if not OK then
@@ -5585,6 +5653,11 @@ package body XHCI is
    begin
       Start_Pipe (Keyboard_Pipe);
    end Start_Boot_Keyboard_Transfers;
+
+   procedure Start_Consumer_Transfers is
+   begin
+      Start_Pipe (Consumer_Pipe);
+   end Start_Consumer_Transfers;
 
    ---------------------------------------------------------------------------
    --  Ports (hotplug): Port Status Change events and deadlines
@@ -7170,6 +7243,48 @@ package body XHCI is
          end if;
       end if;
    end Poll_Boot_Keyboard;
+
+   procedure Poll_Consumer_Keys
+     (Mute       : out Boolean;
+      Vol_Up     : out Boolean;
+      Vol_Down   : out Boolean;
+      Ready      : out Boolean;
+      Progressed : out Boolean)
+   is
+      Found       : Boolean;
+      Disposition : ER.Disposition;
+      Buffer      : Unsigned_64;
+      Actual      : Natural;
+      Code        : Completion_Code;
+   begin
+      Mute := False;
+      Vol_Up := False;
+      Vol_Down := False;
+      Ready := False;
+      Progressed := False;
+      if pipes (Consumer_Pipe).Slot = 0 or else not consumerLayout.Valid then
+         return;
+      end if;
+      Take_Pipe_Event (Consumer_Pipe, Found, Disposition, Buffer, Actual, Code);
+      Progressed := Found;
+      if Found and then Disposition = ER.Deliver then
+         ER.Delivered (pipes (Consumer_Pipe).Recovery);
+         declare
+            Len    : constant Natural :=
+              Natural'Min (Actual, USB_Consumer_Report.Max_Report_Bytes);
+            Packet : USB_Consumer_Report.Byte_Array (0 .. (if Len > 0 then Len - 1 else 0));
+            OK     : Boolean := False;
+         begin
+            if Len > 0 then
+               for I in 0 .. Len - 1 loop
+                  Packet (I) := Read8 (DMA (Buffer), Storage_Offset (I));
+               end loop;
+               USB_Consumer_Report.Decode (consumerLayout, Packet, Mute, Vol_Up, Vol_Down, OK);
+               Ready := OK;
+            end if;
+         end;
+      end if;
+   end Poll_Consumer_Keys;
 
    function Mouse_Diagnostics return Boot_Mouse_Diagnostics is (mouseDiagnostics);
 

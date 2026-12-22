@@ -4,6 +4,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.UI; use CuBit.UI;
+with CuBit.UI.Combo_Boxes;
 with CuBit.UI.State;
 with CuBit.UI.Controls;
 with CuBit.UI.Focus;
@@ -24,6 +25,7 @@ package body Desktop_Status_Panel is
    use type CuBit.Wifi_Control.State, CuBit.Net_Link.Link_Kind, CuBit.Net_Link.Link_Condition;
    use type DNM.Phase, DNM.Failure, DNM.Security, DNR.Row_Kind, DAE.Method, DAE.Outcome;
    package Controls renames CuBit.UI.Controls;
+   package Combo renames CuBit.UI.Combo_Boxes;
    package Focus renames CuBit.UI.Focus;
    package W renames CuBit.UI.Widgets;
    package Editor renames CuBit.UI.Editor;
@@ -57,8 +59,8 @@ package body Desktop_Status_Panel is
    ID_Capture    : constant := 69;
    ID_Replacement : constant := 70;
    ID_Screenshot : constant := 71;
-   ID_Output_HDA : constant := 72;
-   ID_Output_USB : constant := 73;
+   --  Combo_Boxes reserves ID_Output_Combo .. ID_Output_Combo + 66.
+   ID_Output_Combo : constant := 80;
    pragma Compile_Time_Error
      (ID_Note_Base + DBS.Panel_Visible_Notes >= ID_Row_Base
       or else ID_Row_Base + DNR.Maximum_Rows >= ID_Forget_Base
@@ -86,6 +88,21 @@ package body Desktop_Status_Panel is
    Fields   : array (DAE.Field_Name) of Editor.Edit_State;
    Fields_Editable : array (DAE.Field_Name) of Boolean := [others => False];
    Secret_Ready, Fields_Ready : Boolean := False;
+
+   Output_Cap_HDA : aliased constant String := "Built-in HDA";
+   Output_Cap_USB : aliased constant String := "USB Audio";
+   Output_Combo   : Combo.Combo_State;
+   Output_Def     : Combo.Model;
+   Output_Rect    : Rect := (others => 0);
+   Output_Shown   : Boolean := False;
+   Output_Pending : Boolean := False;
+   Output_Next    : Natural := 0;
+
+   function Output_Choice_To_Device (Idx : Natural) return CuBit.Audio_Control.Output_Device is
+     (case Idx is
+         when 1 => CuBit.Audio_Control.Output_HDA,
+         when 2 => CuBit.Audio_Control.Output_USB,
+         when others => CuBit.Audio_Control.Output_None);
 
    ---------------------------------------------------------------------------
    --  The backing layer (Desktop_Layer), grown with the panel's height/scale.
@@ -347,43 +364,41 @@ package body Desktop_Status_Panel is
             R := Row_Rect (DBS.Panel_Row);
             Line (R);
             declare
-               Cur_Val : constant Natural :=
+               Icon_Edge : constant Natural := 20;
+               Icon_Y    : constant Natural := R.y + (R.h - Icon_Edge) / 2;
+               Lbl_X     : constant Natural := Pad + Icon_Edge + M.Space_S;
+               Drop_X    : constant Natural := Lbl_X + 4 * M.Base_Em + M.Space_S;
+               Drop_H    : constant Natural := Combo.Default_Height;
+               Drop_Y    : constant Natural :=
+                 R.y + (if R.h > Drop_H then (R.h - Drop_H) / 2 else 0);
+               Cur_Idx   : constant Natural :=
                  (case V.Audio_Output is
                      when CuBit.Audio_Control.Output_HDA => 1,
                      when CuBit.Audio_Control.Output_USB => 2,
                      when others                         => 0);
-               Next_Val : Natural := Cur_Val;
-               HDA_X    : constant Natural := Pad + 5 * M.Base_Em;
-               HDA_W    : constant Natural := 8 * M.Base_Em;
-               USB_X    : constant Natural := HDA_X + HDA_W + M.Space_M;
-               USB_W    : constant Natural := Width - Pad - USB_X;
-               Radio_H  : constant Natural := M.Line_Height + M.Space_S;
-               Radio_Y  : constant Natural := R.y + (R.h - Radio_H) / 2;
-               R_HDA    : constant Rect := (HDA_X, Radio_Y, HDA_W, Radio_H);
-               R_USB    : constant Rect := (USB_X, Radio_Y, USB_W, Radio_H);
             begin
-               Draw_UI_Text_Transparent (C, Pad, Text_Y (R), "Output", Colors.muted);
-               W.Radio_Button (C, UI, Map, ID_Output_HDA, R_HDA, Full, Colors,
-                               "Built-in", 1, Next_Val, Result, enabled => V.Has_HDA);
-               if V.Has_HDA and then Keyed (ID_Output_HDA) then
-                  Next_Val := 1;
+               DSA.Draw_Sized (C, Pad, Icon_Y, Icon_Edge, DSA.Volume (V.Level, V.Muted));
+               Draw_UI_Text_Transparent (C, Lbl_X, Text_Y (R), "Audio", Colors.text);
+               Output_Def.Count := 2;
+               Output_Def.Choices (1) := (Caption => Output_Cap_HDA'Access, Enabled => V.Has_HDA);
+               Output_Def.Choices (2) := (Caption => Output_Cap_USB'Access, Enabled => V.Has_USB);
+               if Output_Pending then
+                  Output_Pending := False;
+                  if Output_Next /= Cur_Idx and then Output_Next in 1 .. 2 then
+                     Add (Acts,
+                          (Kind   => Set_Audio_Output,
+                           Output => Output_Choice_To_Device (Output_Next),
+                           others => <>));
+                  end if;
+               else
+                  Combo.Sync_Selection (Output_Combo, Output_Def, Cur_Idx);
                end if;
-               Ring (C, R_HDA, ID_Output_HDA, Colors);
-               W.Radio_Button (C, UI, Map, ID_Output_USB, R_USB, Full, Colors,
-                               "USB Audio", 2, Next_Val, Result, enabled => V.Has_USB);
-               if V.Has_USB and then Keyed (ID_Output_USB) then
-                  Next_Val := 2;
-               end if;
-               Ring (C, R_USB, ID_Output_USB, Colors);
-               if Next_Val /= Cur_Val then
-                  Add (Acts,
-                       (Kind   => Set_Audio_Output,
-                        Output => (if Next_Val = 1 then CuBit.Audio_Control.Output_HDA
-                                   else CuBit.Audio_Control.Output_USB),
-                        others => <>));
-               end if;
+               Output_Rect := (Drop_X, Drop_Y, Width - Pad - Drop_X, Drop_H);
+               Output_Shown := True;
+               Focus.Register (Keys, ID_Output_Combo);
             end;
          else
+            Output_Shown := False;
             Draw_UI_Text_Transparent (C, Pad, Text_Y (R), "Sound: no mixer", Colors.muted);
          end if;
          Y := Y + DBS.Panel_Row;
@@ -894,6 +909,15 @@ package body Desktop_Status_Panel is
       Draw_UI_Text_Transparent (C, Pad, Text_Y ((0, Y, Width, DBS.Panel_Footer)),
                                 "Esc closes   Tab moves   Enter acts", Colors.muted);
 
+      --  Draw the audio output combo box last so its open popup floats over
+      --  rows below it (CuBit.UI.Combo_Boxes stacking contract).
+      if Output_Shown then
+         Combo.Draw
+           (C, Map, Output_Combo, Output_Def, ID_Output_Combo, Output_Rect, Colors,
+            Focused => Focus.Is_Focused (Keys, ID_Output_Combo),
+            Enabled => V.Has_HDA or else V.Has_USB);
+      end if;
+
       Focus.End_Order (Keys);
       if Pending_Focus /= Controls.NO_CONTROL then
          Focus.Set (Keys, Pending_Focus);
@@ -905,13 +929,44 @@ package body Desktop_Status_Panel is
    end Render;
 
    procedure Pointer (X, Y : Natural; Down, Pressed, Released : Boolean) is
+      Hit     : constant Controls.Control_ID := Controls.Hit (Map, X, Y);
+      Changed : Boolean := False;
+      Handled : Boolean := False;
    begin
+      if Output_Shown
+        and then (Combo.Is_Open (Output_Combo)
+                  or else Combo.Is_Combo_Control (ID_Output_Combo, Hit))
+      then
+         declare
+            Act : constant Controls.Pointer_Action :=
+              (if Pressed then Controls.Pointer_Press
+               elsif Released then Controls.Pointer_Release
+               else Controls.Pointer_Move);
+         begin
+            Combo.Handle_Pointer
+              (Output_Combo, Output_Def, Map, ID_Output_Combo, Hit, Act,
+               Changed, Handled, Enabled => True);
+            if Pressed and then Handled then
+               Focus.Set (Keys, ID_Output_Combo);
+            end if;
+            if Changed then
+               Output_Pending := True;
+               Output_Next := Combo.Selection (Output_Combo);
+            end if;
+         end;
+         if Handled then
+            CuBit.UI.State.Set_Pointer (UI, X, Y, False, False, False);
+            return;
+         end if;
+      end if;
       CuBit.UI.State.Set_Pointer (UI, X, Y, Down, Pressed, Released);
    end Pointer;
 
    procedure Opened is
    begin
       Focus.Clear (Keys);
+      Combo.Dismiss (Output_Combo);
+      Output_Pending := False;
    end Opened;
 
    procedure Focus_Passphrase is
@@ -945,6 +1000,46 @@ package body Desktop_Status_Panel is
       In_Field : constant Boolean := Field_Of (Focused, F);
    begin
       Handled := True;
+      if Output_Shown
+        and then (Combo.Is_Open (Output_Combo) or else Focused = ID_Output_Combo)
+      then
+         declare
+            CK : Combo.Key := Combo.Toggle;
+            Route_Combo : Boolean := True;
+            C_Changed, C_Handled : Boolean := False;
+         begin
+            if Pressed = UIK.Up then
+               CK := Combo.Up;
+            elsif Pressed = UIK.Down then
+               CK := Combo.Down;
+            elsif Pressed in UIK.Enter | UIK.Keypad_Enter | UIK.Space then
+               CK := (if Combo.Is_Open (Output_Combo) then Combo.Commit else Combo.Toggle);
+            elsif Pressed = UIK.Escape then
+               CK := Combo.Cancel;
+               Route_Combo := Combo.Is_Open (Output_Combo);
+            elsif Pressed = UIK.Tab then
+               CK := Combo.Tab_Key;
+            else
+               Route_Combo := False;
+            end if;
+            if Route_Combo then
+               Combo.Handle_Key
+                 (Output_Combo, Output_Def, CK, C_Changed, C_Handled, Enabled => True);
+               if C_Changed and then Combo.Selection (Output_Combo) in 1 .. 2 then
+                  Add (Acts,
+                       (Kind   => Set_Audio_Output,
+                        Output => Output_Choice_To_Device (Combo.Selection (Output_Combo)),
+                        others => <>));
+               end if;
+               if Pressed = UIK.Tab then
+                  Focus.Move (Keys, Forward => not Shift);
+                  return;
+               elsif C_Handled then
+                  return;
+               end if;
+            end if;
+         end;
+      end if;
       if Pressed in UIK.Tab | UIK.Down | UIK.Up then
          Focus.Move (Keys, Forward => (Pressed = UIK.Down or else (Pressed = UIK.Tab and then not Shift)));
       elsif Focused = ID_Passphrase then

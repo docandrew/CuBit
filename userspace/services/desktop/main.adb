@@ -3551,39 +3551,11 @@ procedure main is
       end if;
    end loadBarsWidth;
 
-   function batteryBadge return IB.Badge is
-      Fill_Col : constant CuBit.UI.Color :=
-        (if Desktop_Power_Text.Low_Mark (powerSummary) then 16#C81E32#
-         elsif Desktop_Power_Text.Mains_Mark (powerSummary) then 16#1B7F4B#
-         else 16#26547C#);
-   begin
-      return
-        (Form     => IB.Percentage,
-         Position => IB.Bottom_Right,
-         Fill     => Fill_Col,
-         Ink      => 16#FFFFFF#,
-         Known    => powerSummary.Charge.Known,
-         Level    => Natural (powerSummary.Charge.Value) * 100 / Natural (CuBit.Power_Sources.Whole),
-         Compact  => IB.Pill,
-         Side_Ink => CuBit.UI.Color (deskbarColors.Active_Text));
-   end batteryBadge;
-
-   function volumeBadge return IB.Badge is
-     (Form     => IB.Percentage,
-      Position => IB.Bottom_Right,
-      Fill     => 16#26547C#,
-      Ink      => 16#FFFFFF#,
-      Known    => True,
-      Level    => masterAudio.Level,
-      Compact  => (if masterAudio.Muted then IB.Omit else IB.Pill),
-      Side_Ink => CuBit.UI.Color (deskbarColors.Active_Text));
-
-   --  Width, paint advance and hit testing must agree, including pill badges.
+   --  Taskbar uses pure graphical CVIF icons (21-step battery + 5-state speaker);
+   --  hover tooltips show exact percentages and active audio output details.
    function statusItemWidth (I : DSI.Item) return Natural is
-     (Desktop_Icons.ICON_SIZE +
-      (if DSI."=" (I, DSI.Battery) then IB.Extra_Width (batteryBadge, Desktop_Icons.ICON_SIZE)
-       elsif DSI."=" (I, DSI.Volume) then IB.Extra_Width (volumeBadge, Desktop_Icons.ICON_SIZE)
-       else 0));
+     (Desktop_Icons.ICON_SIZE);
+   pragma Unreferenced (Battery_Mark, Volume_Mark);
 
    function statusIconsWidth return Natural is
       shown : constant DSI.Presence := statusShown;
@@ -11213,10 +11185,8 @@ procedure main is
                   when DSI.Screen_Capture => drawCaptureGlyph (UC, x, glyphY, C.Active_Text, C.Badge);
                   when DSI.Battery =>
                      DSA.Draw (UC, x, glyphY, DSA.Battery (powerSummary));
-                     IB.Draw (UC, (x, glyphY, Desktop_Icons.ICON_SIZE, Desktop_Icons.ICON_SIZE), batteryBadge, Battery_Mark);
                   when DSI.Volume =>
                      DSA.Draw (UC, x, glyphY, DSA.Volume (masterAudio.Level, masterAudio.Muted));
-                     IB.Draw (UC, (x, glyphY, Desktop_Icons.ICON_SIZE, Desktop_Icons.ICON_SIZE), volumeBadge, Volume_Mark);
                   when others    => drawCanvasIconIn (UC, DSI.Icon (I, masterAudio.Muted), r, x - r.x, C.Status);
                end case;
                drawnIcons := drawnIcons + 1;
