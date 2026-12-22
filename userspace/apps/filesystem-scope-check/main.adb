@@ -2,6 +2,8 @@ with CuBit.Console_Route;
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Filesystems; use CuBit.Filesystems;
+with CuBit.Filesystems.Access_Control;
+with Domain_Identities;
 with CuBit.Memory_Loans;
 with CuBit.Handles;
 with CuBit.Process_Calls;
@@ -140,9 +142,9 @@ begin
       end if;
 
       --  Knowing administrative labels is not policy-installation authority.
-      Msg := NULL_MESSAGE;
-      Msg.tag := (label => OP_SET_ACL, length => 4, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [0 => Own_Process_Word, others => 0];
+      Msg := CuBit.Filesystems.Access_Control.Set_Bootstrap_Wildcard_Request
+        (Target => Own_Process,
+         Domain => Domain_Identities.System_Domain);
       Tag := capCall (Filesystem, Msg, CuBit.Messages.Wait_Forever);
       Check (Tag.label = REPLY_ACCESS_DENIED, "self-grant denied");
       Msg.tag := (label => OP_REVOKE_ACL, length => 1, protocol => 0, ipc => <>, reserved => 0);

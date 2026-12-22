@@ -28,6 +28,7 @@ with CuBit.Config_Protocol;
 with CuBit.Domain_Control_IPC;
 with CuBit.File_Access;
 with CuBit.Filesystems;
+with CuBit.Filesystems.Access_Control;
 with CuBit.Handles; use CuBit.Handles;
 with CuBit.Handles.Boot_Roots;
 with CuBit.Handles.Control;
@@ -345,13 +346,16 @@ procedure Main is
       return OK;
    end FS_Overwrite_File;
 
-   --  Grant a process wildcard FS ACL (0 entries = Allow_All_For_Bootstrap).
-   function FS_Grant_Wildcard_ACL (Pid : M.Process_ID) return Boolean is
-      Msg : M.Message := M.NULL_MESSAGE;
+   --  Grant a process wildcard FS ACL (0 entries = Allow_All_For_Bootstrap)
+   --  pinned to its explicit Trust Domain.
+   function FS_Grant_Wildcard_ACL
+     (Pid : M.Process_ID; Dom_Id : DI.Domain_Identity) return Boolean
+   is
+      Msg : M.Message :=
+        CuBit.Filesystems.Access_Control.Set_Bootstrap_Wildcard_Request
+          (Target => Pid, Domain => Dom_Id);
       Tag : M.MessageTag;
    begin
-      Msg.tag := (label => FS.OP_SET_ACL, length => 4, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [0 => CuBit.Process_IDs.To_Word (Pid), 1 => 0, 2 => 0, 3 => 0];
       Tag := IPC.Call (Roots.Filesystem, Msg, Deadline_Ms (3_000));
       return M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = FS.REPLY_OK;
    end FS_Grant_Wildcard_ACL;
@@ -920,7 +924,7 @@ procedure Main is
 
       --  Grant secrets.svc filesystem ACL so CTX-002.2 CBVT v2 vaults persist
       --  on live NVMe under @system/secrets/!
-      if not FS_Grant_Wildcard_ACL (Child.Child) then
+      if not FS_Grant_Wildcard_ACL (Child.Child, DI.System_Domain) then
          return False;
       end if;
 
@@ -1123,7 +1127,7 @@ procedure Main is
 
       --  Intentionally install OVERLY BROAD wildcard process ACLs so ONLY
       --  Trust Domain ceilings/partitions restrict this worker!
-      if not FS_Grant_Wildcard_ACL (Child.Child) then
+      if not FS_Grant_Wildcard_ACL (Child.Child, Target_Domain) then
          return Result;
       end if;
       if not Cfg_Grant_Wildcard_ACL (Child.Child) then

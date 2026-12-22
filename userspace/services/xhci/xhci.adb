@@ -562,12 +562,14 @@ package body XHCI is
       slotInventory (Slot).Dirty      := True;
    end Mark_Slot_Published;
 
-   procedure Take_USB_Device_Report
+   procedure Peek_USB_Device_Report
      (Has_Report : out Boolean;
+      Slot_Out   : out Unsigned_8;
       W0, W1, W2 : out Unsigned_64)
    is
    begin
       Has_Report := False;
+      Slot_Out := 0;
       W0 := 0;
       W1 := 0;
       W2 := 0;
@@ -576,8 +578,8 @@ package body XHCI is
             declare
                S : USB_Slot_Snapshot renames slotInventory (Slot);
             begin
-               S.Dirty := False;
                Has_Report := True;
+               Slot_Out := Unsigned_8 (Slot);
                W0 := Unsigned_64 (Slot) or
                  Shift_Left (Unsigned_64 (S.Port), 8) or
                  Shift_Left (Unsigned_64 (CuBit.Devices.USB_Speed'Enum_Rep (S.Speed)), 16) or
@@ -597,7 +599,14 @@ package body XHCI is
             end;
          end if;
       end loop;
-   end Take_USB_Device_Report;
+   end Peek_USB_Device_Report;
+
+   procedure Ack_USB_Device_Report (Slot_ID : Unsigned_8) is
+   begin
+      if Natural (Slot_ID) in 1 .. enabledSlots then
+         slotInventory (Device_Index (Slot_ID)).Dirty := False;
+      end if;
+   end Ack_USB_Device_Report;
    ports : array (Root_Port_Number) of PM.Port_State;
    portResetStarted : array (Root_Port_Number) of Unsigned_64 := [others => 0];
 

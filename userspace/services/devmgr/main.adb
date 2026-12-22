@@ -11,6 +11,7 @@
 pragma Ada_2022;
 with ACPI_CMOS_Handover_Protocol;
 with CuBit.Barriers;
+with CuBit.Filesystems.Access_Control;
 with CuBit.Waits;
 with Devmgr_Children;
 with Devmgr_PCI_Broker;
@@ -2318,17 +2319,19 @@ procedure main is
       end if;
       if not Boot_Read_Policy then
          declare
-            Policy : CuBit.File_Access.Wire_Bytes (1 .. 72)
+            Policy : CuBit.File_Access.Wire_Bytes
+              (1 .. CuBit.File_Access.Wire_Entry_Bytes)
               with Import, Address => Boot_Buffer;
          begin
-            Policy := [others => 0];
-            Policy (1) := 1; -- Read_Objects only, empty prefix = bootstrap scope
+            CuBit.Filesystems.Access_Control.Encode_Single_Scope
+              (Prefix => "",
+               Rights => [CuBit.File_Access.Read_Objects => True, others => False],
+               Data   => Policy);
          end;
-         Request :=
-           (tag => (label => CuBit.Filesystems.OP_SET_ACL,
-                    length => 4, protocol => 0, ipc => <>, reserved => 0),
-            authorityTag => 0,
-            words => [To_Word (Registered_Driver (DRIVER_DEVMGR)), 1, 0, 0], senderDomain => <>);
+         Request := CuBit.Filesystems.Access_Control.Set_Scoped_Profile_Request
+           (Target      => Registered_Driver (DRIVER_DEVMGR),
+            Domain      => Domain_Identities.System_Domain,
+            Entry_Count => 1);
          Tag := CuBit.Memory_Loans.Call_Lending
            (Filesystem_Endpoint, Request, Boot_Loan, Writable => False,
             Deadline => CuBit.Messages.Wait_Forever);
@@ -2984,6 +2987,7 @@ procedure main is
    Accepting : constant IPC_Flags := (Accepts_Capability => True, others => False);
 
    procedure Give_Boot_CMOS (From : Process_ID);
+   procedure Record_USB_Device_Report (From : Process_ID; Msg : Message);
 
    --  What devmgr's startup waits (waitReady, Await_XHCI_Bring_Ups) do
    --  with a message that is not the one they wait for.
@@ -3004,6 +3008,8 @@ procedure main is
          null;
       elsif msg.tag.label = CuBit.Disk_Presence.Report_Label then
          Take_Disk_Report (sender, msg);
+      elsif msg.tag.label = CuBit.Devices.OP_PUBLISH_USB_DEVICE then
+         Record_USB_Device_Report (sender, msg);
       elsif sender = Intel_Inspection_PID and then sender /= No_Process and then
         msg.authorityTag = Intel_Ready_Tag
       then
@@ -3046,7 +3052,7 @@ procedure main is
    ---------------------------------------------------------------------------
    -- Send a wildcard ACL to the filesystem server for a target process
    ---------------------------------------------------------------------------
-   OP_SET_ACL : constant Unsigned_32 := 16#0080#;
+   OP_CONFIG_SET_ACL : constant Unsigned_32 := 16#0080#;
 
    procedure Grant_Firmware_Scope
      (Launch : DL.Child; Path : String; Driver_Label : String)
@@ -3056,24 +3062,24 @@ procedure main is
       Tag : MessageTag;
    begin
       if filesystemPID = No_Process or else not Boot_Granted or else
-        Boot_Buffer = System.Null_Address or else Path'Length > 64
+        Boot_Buffer = System.Null_Address or else Child = No_Process or else
+        Path'Length > CuBit.File_Access.Maximum_Prefix_Bytes or else
+        not CuBit.File_Access.Valid_Path (Path)
       then return; end if;
       declare
-         Policy : CuBit.File_Access.Wire_Bytes (1 .. 72)
+         Policy : CuBit.File_Access.Wire_Bytes
+           (1 .. CuBit.File_Access.Wire_Entry_Bytes)
            with Import, Address => Boot_Buffer;
       begin
-         Policy := [others => 0];
-         Policy (1) := 1; -- Read_Objects; no write/create/delete authority.
-         Policy (2) := Unsigned_8 (Path'Length);
-         for Index in Path'Range loop
-            Policy (8 + (Index - Path'First + 1)) := Character'Pos (Path (Index));
-         end loop;
+         CuBit.Filesystems.Access_Control.Encode_Single_Scope
+           (Prefix => Path,
+            Rights => [CuBit.File_Access.Read_Objects => True, others => False],
+            Data   => Policy);
       end;
-      Request.tag := (label => CuBit.Filesystems.OP_SET_ACL, length => 4,
-                      protocol => 0, ipc => <>, reserved => 0);
-      Request.words :=
-        [To_Word (Child), 1,
-         Domain_Identities.To_Word (Domain_Identities.System_Domain), 0];
+      Request := CuBit.Filesystems.Access_Control.Set_Scoped_Profile_Request
+        (Target      => Child,
+         Domain      => Domain_Identities.System_Domain,
+         Entry_Count => 1);
       Tag := CuBit.Memory_Loans.Call_Lending
         (Filesystem_Endpoint, Request, Boot_Loan, Writable => False,
          Deadline => CuBit.Messages.Wait_Forever);
@@ -3106,15 +3112,12 @@ procedure main is
       aclMsg : Message;
       ignore : MessageTag;
    begin
-      if filesystemPID = No_Process then
+      if filesystemPID = No_Process or else targetPID = No_Process then
          return;
       end if;
-      aclMsg.tag := (label  => OP_SET_ACL,
-                      length => 4,
-                      protocol  => 0, ipc => <>,
-                      reserved  => 0);
-      aclMsg.authorityTag := 0;
-      aclMsg.words := [0 => To_Word (targetPID), 1 => 0, 2 => 0, 3 => 0];
+      aclMsg := CuBit.Filesystems.Access_Control.Set_Bootstrap_Wildcard_Request
+        (Target => targetPID,
+         Domain => Domain_Identities.System_Domain);
       ignore := capCall (Filesystem_Endpoint, aclMsg, CuBit.Messages.Wait_Forever);
    end sendWildcardACL;
 
@@ -3128,7 +3131,7 @@ procedure main is
       if configPID = No_Process then
          return;
       end if;
-      aclMsg.tag := (label  => OP_SET_ACL,
+      aclMsg.tag := (label  => OP_CONFIG_SET_ACL,
                       length => 4,
                       protocol  => 0, ipc => <>,
                       reserved  => 0);
@@ -3185,7 +3188,7 @@ procedure main is
             end;
          end loop;
       end;
-      aclMsg.tag := (label => OP_SET_ACL, length => 4, protocol => 0, ipc => <>, reserved => 0);
+      aclMsg.tag := (label => OP_CONFIG_SET_ACL, length => 4, protocol => 0, ipc => <>, reserved => 0);
       aclMsg.words := [0 => To_Word (DL.PID (Item)), 1 => Unsigned_64 (Count), 2 => 0, 3 => 0];
       Tag := CuBit.Memory_Loans.Call_Lending (Config_Endpoint, aclMsg, Buf, Writable => False);
       if Tag.label /= REPLY_OK then
@@ -3853,6 +3856,47 @@ procedure main is
       end loop;
       return 0;
    end Instance_Of;
+
+   --  Record a one-way USB device attach/detach snapshot from an xhci.drv
+   --  instance (called during both startup bring-up waits and the service loop).
+   procedure Record_USB_Device_Report (From : Process_ID; Msg : Message) is
+      Ctrl : constant Natural := Instance_Of (From, "xhci.drv");
+   begin
+      if Ctrl = 0 or else Msg.tag.length < 3 then
+         return;
+      end if;
+      declare
+         Slot_ID : constant Unsigned_8 := Unsigned_8 (Msg.words (0) and 16#FF#);
+         Present : constant Boolean := (Shift_Right (Msg.words (0), 32) and 1) /= 0;
+         Found   : Natural := 0;
+         Free_Ix : Natural := 0;
+      begin
+         for I in usbInventory'Range loop
+            if usbInventory (I).Used
+              and then usbInventory (I).Controller_Idx = Ctrl
+              and then usbInventory (I).Slot = Slot_ID
+            then
+               Found := I;
+               exit;
+            elsif not usbInventory (I).Used and then Free_Ix = 0 then
+               Free_Ix := I;
+            end if;
+         end loop;
+         if Present then
+            declare
+               Target : constant Natural := (if Found > 0 then Found else Free_Ix);
+            begin
+               if Target > 0 then
+                  usbInventory (Target) :=
+                    (Used => True, Controller_Idx => Ctrl, Slot => Slot_ID,
+                     W0 => Msg.words (0), W1 => Msg.words (1), W2 => Msg.words (2));
+               end if;
+            end;
+         elsif Found > 0 then
+            usbInventory (Found) := (others => <>);
+         end if;
+      end;
+   end Record_USB_Device_Report;
 
    --  The statistics OP_XHCI_DIAGNOSTICS reports: those of the xHCI
    --  instance that decoded the most pointer reports (the one the mouse
@@ -14172,41 +14216,8 @@ begin
                 words => [0 => Bar.Base, 1 => Bar.Size, 2 => Bar.Flags, 3 => 0],
                 senderDomain => <>));
          end;
-      elsif msg.tag.label = CuBit.Devices.OP_PUBLISH_USB_DEVICE and then
-            Instance_Of (from, "xhci.drv") /= 0 and then msg.tag.length >= 3
-      then
-         declare
-            Ctrl    : constant Natural := Instance_Of (from, "xhci.drv");
-            Slot_ID : constant Unsigned_8 := Unsigned_8 (msg.words (0) and 16#FF#);
-            Present : constant Boolean := (Shift_Right (msg.words (0), 32) and 1) /= 0;
-            Found   : Natural := 0;
-            Free_Ix : Natural := 0;
-         begin
-            for I in usbInventory'Range loop
-               if usbInventory (I).Used
-                 and then usbInventory (I).Controller_Idx = Ctrl
-                 and then usbInventory (I).Slot = Slot_ID
-               then
-                  Found := I;
-                  exit;
-               elsif not usbInventory (I).Used and then Free_Ix = 0 then
-                  Free_Ix := I;
-               end if;
-            end loop;
-            if Present then
-               declare
-                  Target : constant Natural := (if Found > 0 then Found else Free_Ix);
-               begin
-                  if Target > 0 then
-                     usbInventory (Target) :=
-                       (Used => True, Controller_Idx => Ctrl, Slot => Slot_ID,
-                        W0 => msg.words (0), W1 => msg.words (1), W2 => msg.words (2));
-                  end if;
-               end;
-            elsif Found > 0 then
-               usbInventory (Found) := (others => <>);
-            end if;
-         end;
+      elsif msg.tag.label = CuBit.Devices.OP_PUBLISH_USB_DEVICE then
+         Record_USB_Device_Report (from, msg);
       elsif msg.tag.label = CuBit.Devices.OP_USB_COUNT then
          declare
             Cnt : Natural := 0;

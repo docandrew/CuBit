@@ -76,6 +76,7 @@ procedure main is
    Mouse_Source : Pointers.Source;
    diagnostics : XHCI.Boot_Mouse_Diagnostics;
    diagnosticsDue : Unsigned_64 := 0;
+   inventoryRetryAt : Unsigned_64 := 0;
    diagnosticsCountdown : Natural := STATISTICS_EVERY;
    lastPublished : Unsigned_64 := Unsigned_64'Last;
    storageProgress, irqAvailable, serviceProgress : Boolean;
@@ -188,11 +189,17 @@ procedure main is
    --  regressions read them), and the replaceable snapshot for devmgr.
    procedure Flush_USB_Inventory is
       Has_Rep    : Boolean;
+      Slot_ID    : Unsigned_8;
       W0, W1, W2 : Unsigned_64;
       Publish    : Message;
+      Now        : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
    begin
+      if inventoryRetryAt /= 0 and then Now < inventoryRetryAt then
+         return;
+      end if;
+      inventoryRetryAt := 0;
       loop
-         XHCI.Take_USB_Device_Report (Has_Rep, W0, W1, W2);
+         XHCI.Peek_USB_Device_Report (Has_Rep, Slot_ID, W0, W1, W2);
          exit when not Has_Rep;
          Publish :=
            (tag => (label => CuBit.Devices.OP_PUBLISH_USB_DEVICE,
@@ -200,10 +207,15 @@ procedure main is
             authorityTag => 0,
             words => [0 => W0, 1 => W1, 2 => W2, 3 => 0],
             senderDomain => <>);
-         if CuBit.Handles.IPC."/="
+         if CuBit.Handles.IPC."="
            (CuBit.Handles.IPC.Send_One_Way (Startup.Ready, Publish, Deadline => 0),
             CuBit.Handles.IPC.Taken)
          then
+            XHCI.Ack_USB_Device_Report (Slot_ID);
+         else
+            --  devmgr is briefly busy; keep Dirty set and retry in 20 ms
+            --  without blocking HID or storage traffic.
+            inventoryRetryAt := Now + 20;
             exit;
          end if;
       end loop;
@@ -470,6 +482,7 @@ begin
       Unsigned_64 (XHCI.Connected_Port_Count),
       XHCI_Bring_Up_Report.Device_Bits
         (Keyboard => XHCI.Has_Keyboard, Mouse => XHCI.Has_Mouse, Storage => XHCI.Has_Storage));
+   Flush_USB_Inventory;
    keyboardPresent := XHCI.Has_Keyboard;
 
    CuBit.Handles.IPC.Accept_Handles (4);
@@ -565,6 +578,9 @@ begin
             D := Earliest (D, diagnosticsDue);
             if reportRetryAt /= 0 then
                D := Earliest (D, reportRetryAt);
+            end if;
+            if inventoryRetryAt /= 0 then
+               D := Earliest (D, inventoryRetryAt);
             end if;
             --  A source still looking for Desktop looks again by then.
             if keyboardPresent then

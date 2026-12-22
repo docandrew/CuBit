@@ -61,11 +61,12 @@ package CuBit.Power_Requests with Pure, SPARK_Mode is
       else Unknown);
 
    --  The power block of labels (CuBit.Power_Event_Exchange has 16#0270#
-   --  .. 16#0272#).
+   --  .. 16#0272#, CuBit.CPU_Power 16#0274# .. 16#0276#, CuBit.Power_Sources
+   --  16#0279# .. 16#027B#).
    Request_Label : constant Unsigned_32 := 16#0273#;
    --  Non-blocking live shutdown/restart progress query (Desktop polls while
    --  a stop is in progress so the user sees the active stage & elapsed time).
-   Status_Label  : constant Unsigned_32 := 16#0274#;
+   Status_Label  : constant Unsigned_32 := 16#027C#;
 
    Request_Words : constant := 2;
    Request_Word  : constant := 0;

@@ -15,6 +15,8 @@ with CuBit.Handles.Control;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Memory_Loans;
 with CuBit.Filesystems; use CuBit.Filesystems;
+with CuBit.Filesystems.Access_Control;
+with Domain_Identities;
 with CuBit.Directory_Pages;
 with CuBit.Filesystem_Queues;
 with CuBit.Filesystem_Sessions;
@@ -1474,11 +1476,9 @@ procedure main is
       --  Possessing a normal filesystem endpoint does not convey policy
       --  administration. In particular, an application cannot grant itself
       --  a wildcard profile by calling the management operation directly.
-      msg := NULL_MESSAGE;
-      msg.tag := (label => OP_SET_ACL, length => 4,
-                  protocol => 0, ipc => <>, reserved => 0);
-      msg.words :=
-        [0 => Own_Process_Word, 1 => 0, 2 => 0, 3 => 0];
+      msg := CuBit.Filesystems.Access_Control.Set_Bootstrap_Wildcard_Request
+        (Target => Own_Process,
+         Domain => Domain_Identities.System_Domain);
       staleTag := capCall (FS_Service, msg, CuBit.Messages.Wait_Forever);
       if staleTag.label /= REPLY_ACCESS_DENIED then
          debugPrint ("STORAGE-CHECK: ordinary endpoint changed FS policy" & LF);

@@ -1,6 +1,7 @@
 with Ada.Unchecked_Deallocation;
 with CuBit.Broker_Domains;
 with CuBit.Domain_Control_IPC;
+with CuBit.Filesystems.Access_Control;
 with Domain_Control_ABI;
 with Fs_Home_Alias;
 with Fs_Server.Client_Queues; use Fs_Server.Client_Queues;
@@ -477,8 +478,11 @@ package body Fs_Server.Access_Control is
    end enclosesScope;
 
    procedure handleSetACL (sender : Process_ID; msg : Message) is
-      targetPID     : constant Process_ID := From_Word (msg.words (0));
-      entryCountRaw : constant Unsigned_64 := msg.words (1);
+      package FS_ACL renames CuBit.Filesystems.Access_Control;
+      use type FS_ACL.Profile_Kind;
+      Req           : FS_ACL.Decoded_Request;
+      targetPID     : Process_ID := No_Process;
+      targetDomain  : DI.Domain_Identity := DI.No_Domain;
       entryCount    : Natural := 0;
       slotIdx       : Integer := -1;
       grantAddr     : System.Address := System.Null_Address;
@@ -490,6 +494,16 @@ package body Fs_Server.Access_Control is
          sendReply (sender, REPLY_ACCESS_DENIED, 0);
          return;
       end if;
+
+      Req := FS_ACL.Decode_Set_Access_Profile (msg);
+      if not Req.Valid then
+         sendReply (sender, REPLY_ERR, 0);
+         return;
+      end if;
+      targetPID    := Req.Target;
+      targetDomain := Req.Domain;
+      entryCount   := Req.Entry_Count;
+
       --  Policy for the target changes: none of its parked handles may
       --  be reused past this point.
       bumpNamespace (targetPID);
@@ -502,15 +516,6 @@ package body Fs_Server.Access_Control is
             dropDelegation (slot);
          end if;
       end loop;
-
-      if msg.tag.length /= 4 or else targetPID = No_Process or else
-        entryCountRaw > Unsigned_64 (MAX_ACL_ENTRIES)
-      then
-         sendReply (sender, REPLY_ERR, 0);
-         return;
-      end if;
-
-      entryCount := Natural (entryCountRaw);
 
       --  Find existing profile or allocate a free slot
       for i in aclProfiles'Range loop
@@ -536,7 +541,7 @@ package body Fs_Server.Access_Control is
          return;
       end if;
 
-      if entryCount > 0 then
+      if Req.Kind = FS_ACL.Scoped_Entries then
          acquireClientMemory
            (sender, Unsigned_64 (entryCount * CuBit.File_Access.Wire_Entry_Bytes),
             False, grantAddr, grantOk);
@@ -546,7 +551,7 @@ package body Fs_Server.Access_Control is
          end if;
       end if;
 
-      if entryCount = 0 then
+      if Req.Kind = FS_ACL.Bootstrap_Wildcard then
          --  Existing trusted bootstrap operation, not the default Policy.
          CuBit.File_Access.Allow_All_For_Bootstrap (setAclCandidate);
       else
@@ -565,24 +570,11 @@ package body Fs_Server.Access_Control is
          end if;
       end if;
 
-      --  Publish one validated policy. Invalid requests above neither change
-      --  the old policy nor revoke its handles. The service serializes updates.
+      --  Publish one validated policy with its explicit Trust Domain. Invalid
+      --  requests above neither change the old policy nor revoke its handles.
       releaseHandlesForOwner (targetPID);
-      declare
-         explicitDomain : constant DI.Domain_Identity := DI.From_Word (msg.words (2));
-         devmgrAdmin    : constant Process_ID := Registered_Driver (DRIVER_DEVMGR);
-      begin
-         if explicitDomain /= DI.No_Domain then
-            aclProfiles (slotIdx).domain := explicitDomain;
-         elsif devmgrAdmin /= No_Process and then sender = devmgrAdmin then
-            aclProfiles (slotIdx).domain := DI.System_Domain;
-         elsif not aclProfiles (slotIdx).active or else
-            aclProfiles (slotIdx).pid /= targetPID
-         then
-            aclProfiles (slotIdx).domain := DI.No_Domain;
-         end if;
-      end;
-      aclProfiles (slotIdx).pid := targetPID;
+      aclProfiles (slotIdx).domain := targetDomain;
+      aclProfiles (slotIdx).pid    := targetPID;
       aclProfiles (slotIdx).policy := setAclCandidate;
       aclProfiles (slotIdx).active := True;
       debugPrint ("FS Server: ACL set for PID" & LF);

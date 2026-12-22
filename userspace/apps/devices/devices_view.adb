@@ -183,7 +183,11 @@ package body Devices_View is
 
    function USB_Tree_Icon_For (U : DM.USB_Device_Record) return CuBit.UI.Icon_Catalogs.Icon_Ref is
    begin
-      if (U.Iface_Mask and CuBit.Devices.USB_IF_STORAGE) /= 0
+      if (U.Iface_Mask and (CuBit.Devices.USB_IF_FIDO or CuBit.Devices.USB_IF_CCID)) /= 0
+        or else U.Role = CuBit.Devices.USB_Role_CCID
+      then
+         return Stock.Key;
+      elsif (U.Iface_Mask and CuBit.Devices.USB_IF_STORAGE) /= 0
         or else U.Role = CuBit.Devices.USB_Role_Storage
       then
          return Stock.Ssd;
@@ -191,6 +195,10 @@ package body Devices_View is
         or else U.Role = CuBit.Devices.USB_Role_Audio_MIDI
       then
          return Stock.Volume_High;
+      elsif (U.Iface_Mask and CuBit.Devices.USB_IF_HID_POWER) /= 0
+        or else U.Role = CuBit.Devices.USB_Role_HID_Power
+      then
+         return Stock.Battery;
       elsif (U.Iface_Mask and CuBit.Devices.USB_IF_HUB) /= 0
         or else U.Role = CuBit.Devices.USB_Role_Hub
       then
@@ -364,7 +372,7 @@ package body Devices_View is
          elsif V.Model.Selected_Node = DM.NODE_PCI then
             Header_Row ("PCI Bus");
          elsif V.Model.Selected_Node = DM.NODE_USB_ROOT then
-            Header_Row ("USB Devices");
+            Header_Row ("USB Bus");
          elsif V.Model.Selected_Node = DM.NODE_ACPI_ROOT then
             Header_Row ("ACPI Devices");
          elsif V.Model.Selected_Node = DM.NODE_PLATFORM then
@@ -907,7 +915,7 @@ package body Devices_View is
                        (if V.Model.USB_Count > 0 then USB_Hits else 1);
                   begin
                      Item (DM.NODE_USB_ROOT,
-                           "USB Devices (" & DM.Decimal (Unsigned_64 (Disp_Cnt)) & ")",
+                           "USB Bus (" & DM.Decimal (Unsigned_64 (Disp_Cnt)) & ")",
                            1, True, V.Model.USB_Expanded or else Filtering,
                            Stock.Usb_Port, Ancestors => 1);
                      if V.Model.USB_Expanded or else Filtering then
