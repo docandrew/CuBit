@@ -104,4 +104,19 @@ for shared_hdr in cubit_handles.h native_gpu_buffers.h native_gpu_memory.h nativ
   native_gpu_queue.h native_gpu_timeline.h; do
   cp "$root/userspace/mesa/anv/$shared_hdr" "$destination/src/amd/vulkan/$shared_hdr"
 done
-echo "Prepared complete CuBit ANV + RADV source: $destination"
+
+# Apply CuBit Venus (VirtIO-GPU Vulkan) adaptation and copy native Venus renderer sources.
+chmod u+w "$destination/src/virtio/vulkan" \
+  "$destination/src/virtio/vulkan/meson.build" \
+  "$destination/src/virtio/vulkan/vn_common.h" \
+  "$destination/src/virtio/vulkan/vn_ring.c" \
+  "$destination/src/virtio/vulkan/vn_icd.c" \
+  "$destination/src/virtio/vulkan/vn_renderer.h"
+patch --batch --fuzz=0 -d "$destination" -p1 < "$root/tests/mesa-anv/cubit-venus.patch"
+for venus_src in vn_renderer_cubit.c vn_renderer_cubit.h native_venus_ipc.h; do
+  cp "$root/userspace/mesa/venus/$venus_src" "$destination/src/virtio/vulkan/$venus_src"
+done
+for shared_hdr in cubit_handles.h native_gpu_buffers.h; do
+  cp "$root/userspace/mesa/anv/$shared_hdr" "$destination/src/virtio/vulkan/$shared_hdr"
+done
+echo "Prepared complete CuBit ANV + RADV + Venus source: $destination"

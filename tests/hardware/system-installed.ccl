@@ -10,8 +10,9 @@
   # laptop image has none; Desktop then draws the flat theme colour.
   (setting "system.assets.root" "@system/Assets/")
   # The installed root: devmgr lets the filesystem write it, logstore
-  # persists the log to it (@system/logstore.log).
-  (setting "storage.system-volume" "ufs:0")
+  # persists the log to it (@system/logstore.log). Works on both NVMe
+  # (@nvme:0) and UFS (@ufs:0) internal drives.
+  (setting "storage.system-volume" "system")
   # Keyboard auto-repeat (Desktop, docs/development-backlog.md UI-022): the
   # delay before a held key's first repeat and the repeats per second. The
   # CCL type Key_Repeat (CCL.Interfaces.Desktop_Input) bounds both.
@@ -25,11 +26,11 @@
   # Native mode on Intel outputs (docs/display-modesetting.md, DISP-006):
   # switch to the monitor's best admitted mode from EDID instead of the
   # firmware's. Off until the modeset passes its hardware soak (DISP-013).
-  (setting "desktop.display.modeset" (Display_Modeset enabled => false))
+  (setting "desktop.display.modeset" (Display_Modeset enabled => true))
   # Which processor composes the UI (LAT-002 A/B; read when Desktop starts):
   # Composition_Path.CPU (damage only) or Composition_Path.GPU (the Vulkan
   # scene; needs the render session desktop.render.gpu admits).
-  (setting "desktop.composition" (Desktop_Composition path => Composition_Path.CPU))
+  (setting "desktop.composition" (Desktop_Composition path => Composition_Path.GPU))
   (setting "desktop.input.key-repeat"
     (Key_Repeat enabled => true delay_ms => 500 rate_hz => 30))
   # The NUC live disc: the user's zone (Settings > Date & Time changes it).
@@ -68,6 +69,15 @@
   (setting "desktop.launch.32-power"
     (Launch_Entry label => "Power" action => (Launch_Action.Program "power.app") icon => (Launch_Icon "Power") category => App_Category.System
       color => (App_Color.RGB (RGB_Color red => 57 green => 148 blue => 104))))
+  (setting "desktop.launch.34-models"
+    (Launch_Entry label => "Models" action => (Launch_Action.Program "models.app") icon => (Launch_Icon "Inspector") category => App_Category.AI
+      color => (App_Color.RGB (RGB_Color red => 38 green => 152 blue => 168))))
+  (setting "desktop.launch.42-mail"
+    (Launch_Entry label => "Mail" action => (Launch_Action.Program "mail.app") icon => (Launch_Icon "Mail") category => App_Category.Web single_instance => true
+      color => (App_Color.RGB (RGB_Color red => 45 green => 122 blue => 196))))
+  (setting "desktop.launch.44-notes"
+    (Launch_Entry label => "Notes" action => (Launch_Action.Program "notes.app") icon => (Launch_Icon "Notes") category => App_Category.Tools single_instance => true
+      color => (App_Color.RGB (RGB_Color red => 214 green => 168 blue => 38))))
   (setting "desktop.launch.46-ladybird"
     (Launch_Entry label => "Ladybird" action => (Launch_Action.Program "ladybird-browser.app") icon => (Launch_Icon "Ladybird") category => App_Category.Web
       color => (App_Color.RGB (RGB_Color red => 106 green => 57 blue => 219))))
@@ -125,7 +135,7 @@
       color => (Zone_RGB red => 37 green => 99 blue => 235)
       storage => (Zone_Storage
         home => "@system/zones/home"
-        rw => "@system/Recovery @system/ladybird-profile @usb:0 @usb:1 @usb:2 @usb:3"
+        rw => "@system/Recovery @system/ladybird-profile @system/models @usb:0 @usb:1 @usb:2 @usb:3"
         ro => ""
         ephemeral => false
         sys_ro => true)
@@ -141,12 +151,12 @@
     (Trust_Zone label => "User" template => true color => (Zone_RGB red => 37 green => 99 blue => 235)
       storage => (Zone_Storage home => "@system/zones/user")
       network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password)
-      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"))
+      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"))
   (setting "trust.zone.91-template-admin"
     (Trust_Zone label => "Admin" principal => Zone_Principal.Admin_User template => true color => (Zone_RGB red => 22 green => 163 blue => 74)
       storage => (Zone_Storage home => "@system/zones/admin" ro => "@system/toolchain @system/Debug")
       network => (Zone_Net listen_first => 1 listen_last => 65535) unlock => (Zone_Unlock auth => Zone_Auth.Password confirm => true) debug => true
-      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control installer power-sources netmgr wifi printer"))
+      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control installer power-sources netmgr wifi printer"))
   (setting "trust.zone.92-template-agent"
     (Trust_Zone label => "Agent" principal => Zone_Principal.Autonomous_Agent template => true color => (Zone_RGB red => 124 green => 58 blue => 237)
       storage => (Zone_Storage home => "@system/zones/agent" ro => "@system/storehouse @system/toolchain @system/tools @system/cubit-src")
@@ -162,7 +172,7 @@
     (Trust_Zone label => "Work" template => true color => (Zone_RGB red => 22 green => 163 blue => 74)
       storage => (Zone_Storage home => "@system/zones/work" ro => "@system/toolchain @system/Debug")
       network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true
-      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer"))
+      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer"))
   (setting "trust.zone.95-template-vault"
     (Trust_Zone label => "Vault" template => true color => (Zone_RGB red => 220 green => 38 blue => 38)
       storage => (Zone_Storage home => "@system/zones/vault" sys_ro => false)

@@ -2,6 +2,6 @@
 # automatic cross-note To-Do extraction and CCL RPC/outlet integration.
 (Component name => "notes" kind => Kind.Application
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/lib/time" "userspace/lib/time/build/generated"]
-    libraries => ["ui-toolkit"]
+    sources => ["userspace/lib/time" "userspace/lib/time/build/generated" "userspace/ccl/src" "userspace/lib/models_ipc"]
+    libraries => ["ui-toolkit" "sparknacl" "sparktlscrypto"]
     language => Ada_Language.Ada_2022)))

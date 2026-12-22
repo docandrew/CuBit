@@ -19,6 +19,7 @@ with CuBit.CVIF.Codec;
 with CuBit.Display_Geometry;
 with CuBit.Procedural_Wallpapers;
 with CuBit.Screen_Power;
+with Desktop_Config_Notify;
 with CuBit.Locale;
 with CuBit.Location;
 with CuBit.UI.Accessibility;
@@ -148,7 +149,7 @@ package body Settings_View is
    ID_SCENE_SCROLL      : constant CuBit.UI.Controls.Control_ID := 323;
    ID_SCENE_ITEM_FIRST  : constant CuBit.UI.Controls.Control_ID := 330; -- 330..345
 
-   --  Contextual help bubbles (CuBit.UI.Context_Help.Button, 360..367)
+   --  Contextual help bubbles (CuBit.UI.Context_Help.Button, 360..368)
    ID_HELP_DISPLAY_SCALE     : constant CuBit.UI.Controls.Control_ID := 360;
    ID_HELP_DISPLAY_SCENES    : constant CuBit.UI.Controls.Control_ID := 361;
    ID_HELP_REGION_GEOIP      : constant CuBit.UI.Controls.Control_ID := 362;
@@ -156,6 +157,18 @@ package body Settings_View is
    ID_HELP_SNAPSHOTS         : constant CuBit.UI.Controls.Control_ID := 365;
    ID_HELP_INTERFACES_POOL   : constant CuBit.UI.Controls.Control_ID := 366;
    ID_HELP_SERVICE_TECH      : constant CuBit.UI.Controls.Control_ID := 367;
+   ID_HELP_DISPLAY_MODES     : constant CuBit.UI.Controls.Control_ID := 368;
+
+   --  Per-output hardware Resolution & Refresh Rate controls (430..463)
+   ID_MODE_TARGET_PRIM       : constant CuBit.UI.Controls.Control_ID := 430;
+   ID_MODE_TARGET_SEC        : constant CuBit.UI.Controls.Control_ID := 431;
+   ID_MODE_LIST_BLOCK        : constant CuBit.UI.Controls.Control_ID := 432;
+   ID_MODE_SCROLL            : constant CuBit.UI.Controls.Control_ID := 433;
+   ID_MODE_APPLY             : constant CuBit.UI.Controls.Control_ID := 434;
+   ID_MODE_REFRESH           : constant CuBit.UI.Controls.Control_ID := 435;
+   ID_MODE_KEEP              : constant CuBit.UI.Controls.Control_ID := 436;
+   ID_MODE_REVERT            : constant CuBit.UI.Controls.Control_ID := 437;
+   ID_MODE_ITEM_FIRST        : constant CuBit.UI.Controls.Control_ID := 440; -- 440..463
 
    --  Icon slot indices for Boxes.Render.Render_Extras.Icons
    Slot_Action_Base : constant Natural := 1;   -- 1 .. Action_Icon_Kind'Length
@@ -304,7 +317,7 @@ package body Settings_View is
    end Initialize;
 
    function Is_Help_Control (ID : CuBit.UI.Controls.Control_ID) return Boolean is
-     (ID in ID_HELP_DISPLAY_SCALE .. ID_HELP_SERVICE_TECH);
+     (ID in ID_HELP_DISPLAY_SCALE .. ID_HELP_DISPLAY_MODES);
 
    function Dialog_Open (V : View_State) return Boolean is
      (MD.Is_Open (V.Help_Dialog));
@@ -960,9 +973,73 @@ package body Settings_View is
             B.End_Box (T);
          B.End_Box (T);
          if V.Model.Pending_Layout.Count > 1 and then not V.Model.Pending_Mirror then
-            B.Add_Label (T, "Drag monitor tiles above to arrange, then click Apply.", B.Muted_Text);
+            B.Add_Label (T, "Drag monitor tiles above to arrange, then click Try these settings.", B.Muted_Text);
          end if;
       B.End_Box (T);
+
+      --  Per-output hardware resolution & refresh rate (CuBit.Output_Modes)
+      declare
+         package DCN renames Desktop_Config_Notify;
+         use type DCN.Output_Slot, DCN.Mode_Trial_Status;
+         Asking     : constant Boolean := V.Model.Mode_Trial_Status = DCN.Trial_Asking;
+         Trial_Note : constant String := M.Trial_Status_Text (V.Model);
+         Row_Total  : constant Natural := V.Model.Mode_Total + 1;
+      begin
+         B.Begin_Section (T, "Resolution & Refresh Rate");
+            if V.Model.Has_Secondary_Display then
+               B.Begin_Form (T);
+                  B.Begin_Form_Row (T, "Monitor");
+                     B.Begin_Flow_Row (T, Spacing => UM.Space_M);
+                        B.Add_Radio
+                          (T, "Display 1 (Primary)",
+                           V.Model.Mode_Target = DCN.Primary_Output,
+                           ID_MODE_TARGET_PRIM);
+                        B.Add_Radio
+                          (T, "Display 2 (Secondary)",
+                           V.Model.Mode_Target = DCN.Secondary_Output,
+                           ID_MODE_TARGET_SEC);
+                     B.End_Box (T);
+                  B.End_Box (T);
+               B.End_Box (T);
+            end if;
+
+            if Asking then
+               B.Add_Label (T, Trial_Note, B.Heading_Text);
+               B.Begin_Flow_Row (T, Spacing => UM.Space_S);
+                  B.Add_Button (T, "Keep Mode", ID_MODE_KEEP);
+                  B.Add_Button (T, "Revert Now", ID_MODE_REVERT, Tone => B.Button_Danger);
+               B.End_Box (T);
+            elsif Trial_Note'Length > 0 then
+               B.Add_Label (T, Trial_Note, B.Muted_Text);
+            end if;
+
+            if V.Model.Mode_Total = 0 then
+               B.Add_Label (T, "No hardware modes reported by display driver.", B.Muted_Text);
+            else
+               declare
+                  List_H : constant B.Extent :=
+                    B.Extent (Natural'Min (172, Row_Total * 24 + 4));
+               begin
+                  B.Add_Block
+                    (T, ID_MODE_LIST_BLOCK,
+                     Width   => B.Expand_Hint (Minimum => 240, Preferred => 500),
+                     Height  => B.Fixed_Hint (List_H),
+                     Scrolls => True);
+               end;
+            end if;
+
+            B.Begin_Flow_Row (T, Spacing => UM.Space_S);
+               B.Add_Label (T, "Select a mode, then click Try these settings below.", B.Muted_Text);
+               B.Add_Context_Help
+                 (T, ID_HELP_DISPLAY_MODES,
+                  Title => "Resolution & Refresh Rate",
+                  Text  => "Switch display resolution and refresh rate." & ASCII.LF
+                           & "Modes come directly from your monitor's EDID and GPU admission checks. "
+                           & "Primary-display changes revert automatically after 10 seconds unless you click Keep. "
+                           & "Kept modes are saved per monitor by EDID.");
+            B.End_Box (T);
+         B.End_Box (T);
+      end;
 
       B.Begin_Section (T, "Saved Display Scenes");
          if V.Model.Scene_Total = 0 then
@@ -982,14 +1059,12 @@ package body Settings_View is
          B.Begin_Flow_Row (T, Spacing => UM.Space_S);
             B.Add_Button (T, "Toggle Extend / Mirror", ID_SCENE_TOGGLE, Enabled => Has_Sel);
             B.Add_Button (T, "Forget Scene", ID_SCENE_FORGET, Enabled => Has_Sel);
-            BR.Add_Icon_Button (T, "Refresh", ID_SCENE_REFRESH,
-                                Icon_Slot => Action_Slot (Icon_Refresh), Icon_Size => 16);
             B.Add_Context_Help
               (T, ID_HELP_DISPLAY_SCENES,
                Title => "Saved Display Scenes",
                Text  => "Remembers multi-monitor layouts by EDID." & ASCII.LF
                         & "CuBit saves Extend/Mirror topology, positions, primary screen, "
-                        & "and scale automatically when you click Apply.");
+                        & "and scale automatically when you click Try these settings.");
          B.End_Box (T);
       B.End_Box (T);
    end Build_Display_Tree;
@@ -1993,6 +2068,87 @@ package body Settings_View is
          end;
       end if;
 
+      --  Render per-output hardware Resolution & Refresh Rate list (ID_MODE_LIST_BLOCK)
+      declare
+         Mode_R : constant CuBit.UI.Rect := B.Bounds (V.Layout_Tree, ID_MODE_LIST_BLOCK);
+      begin
+         if not CuBit.UI.Is_Empty (Mode_R) and then V.Model.Mode_Total > 0 then
+            declare
+               Block_C   : constant CuBit.UI.Canvas :=
+                 BR.Clipped_Canvas (C, V.Layout_Tree, ID_MODE_LIST_BLOCK);
+               Row_H     : constant Positive := 24;
+               Inner_R   : constant CuBit.UI.Rect :=
+                 (Mode_R.x + 1, Mode_R.y + 1,
+                  (if Mode_R.w > 2 then Mode_R.w - 2 else 0),
+                  (if Mode_R.h > 2 then Mode_R.h - 2 else 0));
+               Total_Rows : constant Positive := V.Model.Mode_Total + 1;
+               Vis_Rows  : constant Positive :=
+                 Positive (Integer'Min (24, Integer'Max (1, Inner_R.h / Row_H)));
+               Max_Top   : constant Natural :=
+                 (if Total_Rows > Vis_Rows then Total_Rows - Vis_Rows else 0);
+               Need_SB   : constant Boolean := Total_Rows > Vis_Rows;
+               SB_W      : constant Natural := (if Need_SB then 16 else 0);
+               List_W    : constant Natural :=
+                 (if Inner_R.w > SB_W + 2 then Inner_R.w - SB_W else Inner_R.w);
+            begin
+               CuBit.UI.Draw_Sunken_Box (Block_C, Mode_R, Colors.field, Colors);
+               if V.Model.Mode_Scroll > Max_Top then
+                  V.Model.Mode_Scroll := Max_Top;
+               end if;
+               for Row in 0 .. Vis_Rows - 1 loop
+                  declare
+                     --  Idx 0 = Auto (Best Admitted); 1..Mode_Total = EDID modes
+                     Idx     : constant Natural := V.Model.Mode_Scroll + Row;
+                     RY      : constant Natural := Inner_R.y + Row * Row_H;
+                     Row_R   : constant CuBit.UI.Rect := (Inner_R.x, RY, List_W, Row_H);
+                     Vis_Row : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (Block_C, Row_R);
+                     Cur_Sel : Natural := V.Model.Mode_Selected;
+                  begin
+                     exit when Idx > V.Model.Mode_Total or else RY + Row_H > Inner_R.y + Inner_R.h;
+                     if not CuBit.UI.Is_Empty (Vis_Row) then
+                        declare
+                           Label : constant String :=
+                             (if Idx = 0 then M.Auto_Mode_Label (V.Model)
+                              else M.Mode_Row_Label
+                                (V.Model.Mode_Rows (Idx),
+                                 Is_Saved => (not V.Model.Mode_Saved_Auto
+                                              and then Idx = V.Model.Mode_Saved)));
+                           Can_Pick : constant Boolean := M.Mode_Row_Selectable (V.Model, Idx);
+                        begin
+                           if Can_Pick then
+                              W.List_Item
+                                (Block_C, UI_St, Map,
+                                 CuBit.UI.Controls.Control_ID (Natural (ID_MODE_ITEM_FIRST) + Row),
+                                 Row_R, Damage, Colors,
+                                 Label,
+                                 ItemIndex => Idx, SelectedIndex => Cur_Sel,
+                                 Result => Res);
+                              if Res.activated then
+                                 V.Model.Mode_Selected := Idx;
+                              end if;
+                           else
+                              W.Label
+                                (Block_C,
+                                 (Row_R.x + 8, Row_R.y + 2,
+                                  (if Row_R.w > 16 then Row_R.w - 16 else Row_R.w),
+                                  (if Row_R.h > 4 then Row_R.h - 4 else Row_R.h)),
+                                 Colors, Label, muted => True);
+                           end if;
+                        end;
+                     end if;
+                  end;
+               end loop;
+               if Need_SB then
+                  W.Vertical_Scrollbar
+                    (Block_C, UI_St, Map, ID_MODE_SCROLL,
+                     (Inner_R.x + List_W, Inner_R.y, SB_W, Inner_R.h),
+                     Damage, Colors, 0, Max_Top, V.Model.Mode_Scroll, Res,
+                     PageSize => Vis_Rows, WheelArea => Mode_R, WheelStep => 1);
+               end if;
+            end;
+         end if;
+      end;
+
       if not CuBit.UI.Is_Empty (List_R) and then V.Model.Scene_Total > 0 then
          declare
             Block_C  : constant CuBit.UI.Canvas :=
@@ -2407,7 +2563,8 @@ package body Settings_View is
 
          when M.Page_Display =>
             declare
-               use type M.Scale_Preset;
+               package DCN renames Desktop_Config_Notify;
+               use type M.Scale_Preset, DCN.Output_Slot;
                Step : constant W.Spinner_Step := BR.Spinner_Step_Of (T, ID_SCALE_SPIN);
             begin
                if BR.Activated (T, ID_DISP_MODE_EXTEND) then
@@ -2418,6 +2575,24 @@ package body Settings_View is
                   V.Model.Pending_Scale := M.Scale_Preset'Pred (V.Model.Pending_Scale);
                elsif Step = W.Step_Up and then V.Model.Pending_Scale < M.Scale_Preset'Last then
                   V.Model.Pending_Scale := M.Scale_Preset'Succ (V.Model.Pending_Scale);
+               elsif BR.Activated (T, ID_MODE_TARGET_PRIM)
+                 and then V.Model.Mode_Target /= DCN.Primary_Output
+               then
+                  V.Model.Mode_Target := DCN.Primary_Output;
+                  Action := Action_Refresh_Modes;
+               elsif BR.Activated (T, ID_MODE_TARGET_SEC)
+                 and then V.Model.Mode_Target /= DCN.Secondary_Output
+               then
+                  V.Model.Mode_Target := DCN.Secondary_Output;
+                  Action := Action_Refresh_Modes;
+               elsif BR.Activated (T, ID_MODE_APPLY) then
+                  Action := Action_Apply_Mode;
+               elsif BR.Activated (T, ID_MODE_REFRESH) then
+                  Action := Action_Refresh_Modes;
+               elsif BR.Activated (T, ID_MODE_KEEP) then
+                  Action := Action_Keep_Mode;
+               elsif BR.Activated (T, ID_MODE_REVERT) then
+                  Action := Action_Revert_Mode;
                elsif BR.Activated (T, ID_SCENE_TOGGLE) then
                   Action := Action_Toggle_Scene_Topology;
                elsif BR.Activated (T, ID_SCENE_FORGET) then
@@ -2870,11 +3045,11 @@ package body Settings_View is
          end;
       end if;
 
-      --  4. Explicit Revert / Apply Footer ONLY on Page_Display
-      if Has_Footer and then Footer_R.w > 180 then
+      --  4. Explicit Revert / Try these settings Footer ONLY on Page_Display
+      if Has_Footer and then Footer_R.w > 220 then
          declare
             Footer_Dirty : constant Boolean := M.Page_Dirty (V.Model, M.Page_Display);
-            Apply_W  : constant Natural := W.Button_Width ("Apply", Hint => CHORD_APPLY);
+            Apply_W  : constant Natural := W.Button_Width ("Try these settings", Hint => CHORD_APPLY);
             Revert_W : constant Natural := W.Button_Width ("Revert");
             Apply_X  : constant Natural := Footer_R.x + Footer_R.w - Apply_W;
             Revert_X : constant Natural := Apply_X - Revert_W - UM.Space_S;
@@ -2888,14 +3063,15 @@ package body Settings_View is
                   V.Dragging_Display := False;
                   M.Revert_Page (V.Model, M.Page_Display);
                end if;
+               W.Button (C, UI_St, Map, ID_BTN_APPLY, (Apply_X, Btn_Y, Apply_W, 26),
+                         Damage, Colors, "Try these settings", Res,
+                         Hint => CHORD_APPLY, Shade => CuBit.UI.Keycaps.Neutral);
+               if Res.activated then
+                  Action := Action_Apply_Page;
+               end if;
             else
                W.Disabled_Button (C, (Revert_X, Btn_Y, Revert_W, 26), Colors, "Revert");
-            end if;
-            W.Button (C, UI_St, Map, ID_BTN_APPLY, (Apply_X, Btn_Y, Apply_W, 26),
-                      Damage, Colors, "Apply", Res,
-                      Hint => CHORD_APPLY, Shade => CuBit.UI.Keycaps.Neutral);
-            if Res.activated then
-               Action := Action_Apply_Page;
+               W.Disabled_Button (C, (Apply_X, Btn_Y, Apply_W, 26), Colors, "Try these settings");
             end if;
          end;
       end if;
@@ -2903,7 +3079,7 @@ package body Settings_View is
       --  5. Status Line with Raised Keycaps
       SL.Clear (Hints);
       if Has_Footer then
-         SL.Add_Hint (Hints, CHORD_APPLY, "Apply");
+         SL.Add_Hint (Hints, CHORD_APPLY, "Try these settings");
       end if;
       SL.Add_Hint (Hints, CHORD_CLOSE, "Close");
       SL.Draw (C, Status_R, Colors, M.Line_Text (V.Model.Status_Message), Hints,

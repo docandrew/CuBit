@@ -1,0 +1,8 @@
+# Mesa Venus Vulkan compute smoke test profile.
+# Boots logstore (mirrored to serial), clock, and venus-compute-check.app with
+# render session approval (devmgr -> virtio-gpu.drv Venus broker).
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "clock.svc")
+  (start "venus-compute-check.app" (render approve-declared))
+)

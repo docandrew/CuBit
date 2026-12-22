@@ -18,7 +18,7 @@ package Models.Catalog with
 is
    type Pin_Check_Result is (Pin_Verified, Pin_Mismatch, Pin_Uncataloged);
 
-   type Entry_Index is range 1 .. 6;
+   type Entry_Index is range 1 .. 9;
    type Downloaded_Map is array (Entry_Index) of Boolean;
 
    --  Authoritative catalog metadata (single source of truth for models.svc
@@ -39,6 +39,20 @@ is
    function Entry_Ram_MiB      (Idx : Entry_Index) return Natural;
    function Entry_Is_Builtin   (Idx : Entry_Index) return Boolean;
    function Entry_Is_GGUF      (Idx : Entry_Index) return Boolean;
+   function Entry_Download_Host (Idx : Entry_Index) return String;
+   function Entry_Download_Path (Idx : Entry_Index) return String;
+
+   --  Look up a curated GGUF catalog entry by exact filename, lowercase alias,
+   --  or short ID (e.g. "qwen3-4b", "inkling-2-mini"). Rejects uncataloged names.
+   procedure Find_GGUF_Entry
+     (Query : String;
+      Found : out Boolean;
+      Idx   : out Entry_Index)
+   with Post => (if Found then Entry_Is_GGUF (Idx));
+
+   --  SPARK-proved HTTPS redirect host allowlist for models-fetch.app:
+   --  permits ONLY huggingface.co, *.huggingface.co, and *.hf.co.
+   function Is_Allowed_Redirect_Host (Host : String) return Boolean;
 
    --  Verify a loaded GGUF filename (either "smollm2-135m-q8_0.gguf" or
    --  "@system/models/smollm2-135m-q8_0.gguf") against its pinned SHA-256.

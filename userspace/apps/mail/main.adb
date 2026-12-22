@@ -27,6 +27,7 @@ with CuBit.Mail;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Metrics;
+with CuBit.Models_IPC;
 with CuBit.Monotonic;
 with CuBit.Process_Calls;
 with CuBit.Secrets_Protocol;
@@ -67,7 +68,7 @@ procedure Main is
    package TT   renames CuBit.UI.Tooltips;
    use type CuBit.Streams.StreamId, MV.Host_Action, MV.Focus_Field, CuBit.UI.App.Open_Result,
             IA.Activation_Status, CuBit.Keys.Key, CB.Outcome,
-            MM.Account_Count_Type;
+            MM.Account_Count_Type, MM.Email_Count;
 
    OP_DOCS_RENDER_PREVIEW : constant Unsigned_32 := 16#0250#;
    FAULT_PROBE_MAGIC      : constant Unsigned_64 := 16#DEAD_FA17#;
@@ -100,6 +101,8 @@ procedure Main is
    FS_EP          : H.Endpoint := H.No_Endpoint;
    Secrets_EP     : H.Endpoint := H.No_Endpoint;
    TLS_EP         : H.Endpoint := H.No_Endpoint;
+   Models_EP      : H.Endpoint := H.No_Endpoint;
+   Models_Ready   : Boolean := False;
    Docs_EP        : H.Endpoint := H.No_Endpoint;
    Docs_PID       : Unsigned_64 := 0;
    Docs_Loan      : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
@@ -530,6 +533,94 @@ procedure Main is
       end if;
    end Flush_Outlets;
 
+   procedure Run_AI_Triage_On_Thread (Idx : MM.Email_Index; Interactive : Boolean) is
+      function Trim_N (V : Natural) return String is
+         S : constant String := Natural'Image (V);
+      begin
+         return (if S'Length > 0 and then S (S'First) = ' ' then S (S'First + 1 .. S'Last) else S);
+      end Trim_N;
+   begin
+      if Idx not in 1 .. View.Model.Thread_Count then
+         return;
+      end if;
+      if not Models_Ready then
+         if Interactive then
+            MM.Set_Status (View.Model, "Built-in phishing guard active (models.svc not granted)");
+         end if;
+         return;
+      end if;
+      declare
+         T      : MM.Thread_Item renames View.Model.Threads (Idx);
+         Subj   : constant String := T.Parsed.Subject (1 .. T.Parsed.Subject_Len);
+         From_A : constant String := T.Parsed.From_Addr (1 .. T.Parsed.From_Addr_Len);
+         Body_S : constant String := T.Parsed.Body_Text (1 .. T.Parsed.Body_Len);
+         Spam   : CuBit.Models_IPC.Spam_Outcome;
+         Urg    : CuBit.Models_IPC.Urgency_Outcome;
+         use type CuBit.Models_IPC.Urgency_Level;
+      begin
+         CuBit.Models_IPC.Classify_Email (Subj, From_A, Body_S, Spam);
+         if not Spam.Ok then
+            if Interactive then
+               MM.Set_Status (View.Model, "AI Triage: " & CuBit.Models_IPC.Img (Spam.Detail));
+            end if;
+            return;
+         end if;
+
+         if Spam.Is_Spam then
+            MM.Apply_Local_Classification
+              (View.Model, Idx, CM.Cat_Phishing_Risk,
+               "AI Spam (" & Trim_N (Spam.Confidence) & "% · "
+               & CuBit.Models_IPC.Img (Spam.Provider) & ")");
+            if Interactive then
+               MM.Set_Status
+                 (View.Model,
+                  "AI Triage: Spam (" & Trim_N (Spam.Confidence) & "%, "
+                  & Trim_N (Spam.Elapsed_Ms) & " ms · "
+                  & CuBit.Models_IPC.Img (Spam.Provider) & ")");
+            end if;
+         else
+            --  Also try LLM urgency triage when a local GGUF model is loaded.
+            CuBit.Models_IPC.Classify_Urgency (Subj, From_A, Body_S, Urg);
+            if Urg.Ok then
+               declare
+                  Cat : constant CM.Triage_Category :=
+                    (case Urg.Level is
+                        when CuBit.Models_IPC.Urgency_Urgent => CM.Cat_Action_Required,
+                        when CuBit.Models_IPC.Urgency_Low    => CM.Cat_Newsletter,
+                        when CuBit.Models_IPC.Urgency_Normal => CM.Cat_Primary);
+                  Lbl : constant String :=
+                    (case Urg.Level is
+                        when CuBit.Models_IPC.Urgency_Urgent => "Urgent",
+                        when CuBit.Models_IPC.Urgency_Low    => "Low Priority",
+                        when CuBit.Models_IPC.Urgency_Normal => "Normal");
+               begin
+                  MM.Apply_Local_Classification
+                    (View.Model, Idx, Cat,
+                     "AI " & Lbl & " (" & Trim_N (Urg.Confidence) & "% · "
+                     & CuBit.Models_IPC.Img (Urg.Provider) & ")");
+                  if Interactive then
+                     MM.Set_Status
+                       (View.Model,
+                        "AI Triage: Clean / " & Lbl & " (" & Trim_N (Urg.Elapsed_Ms) & " ms)");
+                  end if;
+               end;
+            else
+               MM.Apply_Local_Classification
+                 (View.Model, Idx, CM.Cat_Primary,
+                  "AI Clean (" & Trim_N (Spam.Confidence) & "% · "
+                  & CuBit.Models_IPC.Img (Spam.Provider) & ")");
+               if Interactive then
+                  MM.Set_Status
+                    (View.Model,
+                     "AI Triage: Clean (" & Trim_N (Spam.Confidence) & "%, "
+                     & Trim_N (Spam.Elapsed_Ms) & " ms · "
+                     & CuBit.Models_IPC.Img (Spam.Provider) & ")");
+               end if;
+            end if;
+         end if;
+      end;
+   end Run_AI_Triage_On_Thread;
+
    procedure Execute_Action (Act : MV.Host_Action) is
    begin
       case Act is
@@ -722,6 +813,12 @@ procedure Main is
                      Title       => Att.Name (1 .. Att.Name_Len),
                      Fault_Probe => False);
                end;
+            end if;
+         when MV.Action_AI_Triage =>
+            if View.Model.Selected_Thread in 1 .. View.Model.Thread_Count then
+               Run_AI_Triage_On_Thread (View.Model.Selected_Thread, Interactive => True);
+               Save_Zone_State;
+               Flush_Outlets;
             end if;
          when MV.Action_Close =>
             null;
@@ -918,7 +1015,12 @@ procedure Main is
                  (View.Model, Acc_Idx, MM.Box_Inbox, UID_V, Unread,
                   Raw_Buf (1 .. Raw_Len), Added);
                Any_Update := True;
-               if Added then Need_Save := True; end if;
+               if Added then
+                  Need_Save := True;
+                  if Models_Ready and then View.Model.Thread_Count > 0 then
+                     Run_AI_Triage_On_Thread (View.Model.Thread_Count, Interactive => False);
+                  end if;
+               end if;
             end if;
          end;
       end loop;
@@ -1043,6 +1145,10 @@ begin
    if Startup.Tls.Present then
       TLS_EP := Startup.Tls.Value;
    end if;
+   if Startup.Models.Present then
+      Models_EP := Startup.Models.Value;
+      CuBit.Models_IPC.Initialize (Models_EP, Models_Ready);
+   end if;
 
    debugPrint ("mail-app: starting CuBit Mail (zero-exec sandbox, IMAPS/SMTPS over SPARKTLS)" & LF);
    CuBit.Logging.Announce ("mail-app: started", Announced, Startup.Logstore);
@@ -1083,6 +1189,7 @@ begin
 
    Save_Zone_State;
    Mail_Net.Stop;
+   CuBit.Models_IPC.Close;
    Close_Docs_Worker_EP;
    CuBit.Memory_Loans.Close (Docs_Loan);
    if CuBit.Memory_Loans.Ready (Secrets_Loan) then

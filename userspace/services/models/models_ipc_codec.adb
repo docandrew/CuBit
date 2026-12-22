@@ -321,15 +321,24 @@ package body Models_IPC_Codec is
       end if;
    end Append_Enum;
 
+   procedure Append_Int64
+     (Img  : in out CCL.Objects.Image;
+      Val  : Integer_64;
+      Step : in out CCL.Objects.Build_Result)
+   is
+   begin
+      if Step = CCL.Objects.Added then
+         CCL.Objects.Append (Img, CCL.Objects.Integer_Cell (Val), Step);
+      end if;
+   end Append_Int64;
+
    procedure Append_Int
      (Img  : in out CCL.Objects.Image;
       Val  : Natural;
       Step : in out CCL.Objects.Build_Result)
    is
    begin
-      if Step = CCL.Objects.Added then
-         CCL.Objects.Append (Img, CCL.Objects.Integer_Cell (Integer_64 (Val)), Step);
-      end if;
+      Append_Int64 (Img, Integer_64 (Val), Step);
    end Append_Int;
 
    procedure Append_Str
@@ -487,25 +496,35 @@ package body Models_IPC_Codec is
    end Encode_Admission_Verdict;
 
    procedure Encode_Model_Status
-     (B              : Type_Bindings;
-      Ready          : Boolean;
-      Verified_GGUFs : Natural;
-      Spam_Provider  : String;
-      Spam_Mode      : Models.Adapter.Binding_Mode;
-      Summ_Provider  : String;
-      Ext_Loaded     : Boolean;
-      Ext_Model      : String;
-      Pool_Hits      : Natural;
-      Pool_Misses    : Natural;
-      Zeroizes       : Natural;
-      Denials        : Natural;
-      Img            : out CCL.Objects.Image;
-      Ok             : out Boolean)
+     (B                    : Type_Bindings;
+      Ready                : Boolean;
+      Verified_GGUFs       : Natural;
+      Spam_Provider        : String;
+      Spam_Mode            : Models.Adapter.Binding_Mode;
+      Summ_Provider        : String;
+      Ext_Loaded           : Boolean;
+      Ext_Model            : String;
+      Pool_Hits            : Natural;
+      Pool_Misses          : Natural;
+      Zeroizes             : Natural;
+      Denials              : Natural;
+      GPU_Ready            : Boolean;
+      GPU_Backend          : String;
+      GPU_Device           : String;
+      GPU_Shield_Exclusive : Boolean;
+      Free_Disk_MiB        : Natural;
+      Fetch_Stage          : String;
+      Fetch_Model          : String;
+      Fetch_Pct            : Natural;
+      Fetch_Done_MiB       : Natural;
+      Fetch_Detail         : String;
+      Img                  : out CCL.Objects.Image;
+      Ok                   : out Boolean)
    is
       Step : CCL.Objects.Build_Result := CCL.Objects.Added;
    begin
       Img := CCL.Objects.Empty (B.Model_Status_Bind);
-      Append_Prod (Img, 11, Step);
+      Append_Prod (Img, 16, Step);
       Append_Bool (Img, Ready, Step);
       Append_Int (Img, Verified_GGUFs, Step);
       Append_Str (Img, Spam_Provider, Step);
@@ -517,6 +536,17 @@ package body Models_IPC_Codec is
       Append_Int (Img, Pool_Misses, Step);
       Append_Int (Img, Zeroizes, Step);
       Append_Int (Img, Denials, Step);
+      Append_Bool (Img, GPU_Ready, Step);
+      Append_Str (Img, GPU_Backend, Step);
+      Append_Str (Img, GPU_Device, Step);
+      Append_Bool (Img, GPU_Shield_Exclusive, Step);
+      Append_Prod (Img, 6, Step);
+      Append_Int (Img, Free_Disk_MiB, Step);
+      Append_Str (Img, Fetch_Stage, Step);
+      Append_Str (Img, Fetch_Model, Step);
+      Append_Int (Img, Fetch_Pct, Step);
+      Append_Int (Img, Fetch_Done_MiB, Step);
+      Append_Str (Img, Fetch_Detail, Step);
       Ok := Step = CCL.Objects.Added and then CCL.Objects.Validate (Img, B.Model_Status_Bind);
    end Encode_Model_Status;
 
@@ -690,7 +720,7 @@ package body Models_IPC_Codec is
      (B            : Type_Bindings;
       Loaded       : Boolean;
       Name         : String;
-      Bytes        : Natural;
+      Bytes        : Models.Byte_Offset;
       Arch         : String;
       Layers       : Natural;
       Dim          : Natural;
@@ -710,7 +740,7 @@ package body Models_IPC_Codec is
       Append_Prod (Img, 13, Step);
       Append_Bool (Img, Loaded, Step);
       Append_Str (Img, Name, Step);
-      Append_Int (Img, Bytes, Step);
+      Append_Int64 (Img, Integer_64 (Bytes), Step);
       Append_Str (Img, Arch, Step);
       Append_Int (Img, Layers, Step);
       Append_Int (Img, Dim, Step);

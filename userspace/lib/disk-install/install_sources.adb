@@ -584,9 +584,9 @@ package body Install_Sources is
       NL : constant Character := ASCII.LF;
       Owner_Roles : constant String := "*";
       User_Roles : constant String :=
-        "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer";
+        "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer";
       Admin_Roles : constant String :=
-        "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control installer power-sources netmgr wifi device-observer printer";
+        "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control installer power-sources netmgr wifi device-observer printer";
       Agent_Roles : constant String :=
         "filesystem network-stack tls config secrets logstore clock llm log-observer process-observer";
       Guest_Roles : constant String :=

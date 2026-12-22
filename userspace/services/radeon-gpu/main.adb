@@ -33,6 +33,7 @@ with System.Storage_Elements; use System.Storage_Elements;
 with Endpoint_ABI;
 with Memory_Object_ABI;
 with CuBit.Channel_Contracts;
+with CuBit.Waits;
 with CuBit.Channel_Protocol;
 with CuBit.Channels;
 with CuBit.Console_Route;
@@ -522,6 +523,8 @@ procedure Main is
    Wake_Session       : Natural := 0;
    Wake_Context       : GQ.Context_Index := 0;
    Wake_Target        : Unsigned_64 := 0;
+   Exclusive_Owner    : Natural := 0;
+   Exclusive_Token    : Unsigned_64 := 0;
 
    --  Pipelined non-blocking in-flight GC 10.3.6 GFX IB burst FIFO (completed
    --  via CP EOP IH 5.2.1 MSI IRQ without busy-spinning or stalling cursor/flips).
@@ -4302,7 +4305,7 @@ procedure Main is
       end if;
 
       RS.Init (Render_Svc, Config.Device_ID, Config.Revision_ID,
-               Ready => VRAM_Mapped and then (GFX_Online or else SDMA_Online or else Flip_State.Ready));
+               Ready => VRAM_Mapped and then GFX_Online);
       Log ("radeon-gpu: [stage 6] GMC 10.3.6 VMID pool (1..15) + render service ready=" &
            Boolean'Image (Render_Svc.Info.Ready) &
            " vmid_ok=" & Boolean'Image (VM.No_Duplicate_Sessions (VMID_Pool)) &
@@ -6400,7 +6403,14 @@ procedure Main is
 
    procedure Handle_Monitor_Disconnect (Pin : DDC.HPD_Index) is
    begin
-      if Live_Mode_Idx in 1 .. Mode_List.Count then
+      --  Only snapshot Live_Mode_Idx into Desired_* when the link is actually
+      --  lit (or when no desired mode was recorded yet). During a DPMS/HPD wake
+      --  retry, Refresh_EDID_Catalog temporarily binds Live_Mode_Idx to the
+      --  legacy firmware clock (e.g. 30 Hz); overwriting Desired_Refresh_mHz
+      --  here would permanently downgrade 4K@120Hz FRL4 down to 30 Hz on wake.
+      if Live_Mode_Idx in 1 .. Mode_List.Count
+        and then (Link_Recovery.Phase = DDC.Link_Lit or else Desired_Refresh_mHz = 0)
+      then
          Desired_Width       := Natural (Mode_List.Items (Live_Mode_Idx).Timing.Width);
          Desired_Height      := Natural (Mode_List.Items (Live_Mode_Idx).Timing.Height);
          Desired_Refresh_mHz := Mode_Plans (Live_Mode_Idx).Refresh_mHz;
@@ -7530,6 +7540,9 @@ procedure Main is
    procedure Cleanup_Session_Runtime (Slot : RS.Session_Slot) is
       Tag : constant Unsigned_64 := Render_Svc.Sessions (Slot).Tag;
    begin
+      if Exclusive_Owner = Slot then
+         Exclusive_Owner := 0;
+      end if;
       for K in GFX_Flight_Index loop
          if GFX_Flights (K).Active and then GFX_Flights (K).Slot = Slot then
             GFX_Flights (K).Orphaned := True;
@@ -8149,7 +8162,9 @@ procedure Main is
             if Link.Chan.Active then
                if Ch.Peer_Gone (Link.Chan) then
                   Cleanup_Session_Runtime (S);
-               elsif Link.Chan.Peer_Base /= 0 and then Link.Chan.Own_Base /= 0 then
+               elsif Link.Chan.Peer_Base /= 0 and then Link.Chan.Own_Base /= 0
+                 and then (Exclusive_Owner = 0 or else Exclusive_Owner = S)
+               then
                   declare
                      Submitted : constant Unsigned_32 with Import, Volatile,
                        Address => To_Address (Integer_Address (Link.Chan.Peer_Base + GQ.Client_Submitted_At));
@@ -8354,6 +8369,75 @@ procedure Main is
          return True;
       elsif Label = RS.Op_Session_Accounting then
          Reply_4Words (Sender, Label, RS.Handle_Accounting (Render_Svc, Tag, Req_W));
+         return True;
+      elsif Label = RS.Op_Exclusive_Lease then
+         declare
+            Sess  : constant Natural := RS.Find_Active_Session (Render_Svc, Tag);
+            Subop : constant Unsigned_64 := Req_W (0);
+         begin
+            if Sess = 0 then
+               Reply_4Words (Sender, Label, [RS.Status_Denied, 0, 0, 0]);
+               return True;
+            end if;
+            if Subop = RS.Lease_Subop_Query then
+               declare
+                  Owner_Code : constant Unsigned_64 :=
+                    (if Exclusive_Owner = 0 then 0
+                     elsif Exclusive_Owner = Sess then 1
+                     else 2);
+               begin
+                  Reply_4Words (Sender, Label, [RS.Status_OK, Exclusive_Token, Owner_Code, 0]);
+               end;
+            elsif Subop = RS.Lease_Subop_Acquire then
+               if Exclusive_Owner /= 0 and then Exclusive_Owner /= Sess then
+                  Reply_4Words (Sender, Label, [RS.Status_Update_Capacity, 0, 0, 0]);
+                  return True;
+               end if;
+               --  Drain all in-flight GFX bursts from other sessions before
+               --  granting exclusive shielded GPU ownership.
+               declare
+                  Deadline_L   : constant Unsigned_64 := Now_Ms + 2_000;
+                  Foreign_Busy : Boolean := False;
+                  Quiesced     : Unsigned_64 := 0;
+               begin
+                  for K in GFX_Flight_Index loop
+                     if GFX_Flights (K).Active and then GFX_Flights (K).Slot /= Sess then
+                        Quiesced := Quiesced + 1;
+                     end if;
+                  end loop;
+                  loop
+                     Service_In_Flight_GFX;
+                     Foreign_Busy := False;
+                     for K in GFX_Flight_Index loop
+                        if GFX_Flights (K).Active and then GFX_Flights (K).Slot /= Sess then
+                           Foreign_Busy := True;
+                           exit;
+                        end if;
+                     end loop;
+                     exit when not Foreign_Busy or else Now_Ms >= Deadline_L;
+                     Ignored_U64 := CuBit.Waits.Sleep_For (1);
+                  end loop;
+                  if Foreign_Busy then
+                     Reply_4Words (Sender, Label, [RS.Status_Update_Capacity, 0, 0, 0]);
+                     return True;
+                  end if;
+                  Exclusive_Owner := Sess;
+                  Exclusive_Token :=
+                    (if Exclusive_Token = Unsigned_64'Last then 1 else Exclusive_Token + 1);
+                  Reply_4Words (Sender, Label, [RS.Status_OK, Exclusive_Token, Quiesced, 0]);
+               end;
+            elsif Subop = RS.Lease_Subop_Release then
+               if Exclusive_Owner /= Sess then
+                  Reply_4Words (Sender, Label, [RS.Status_Bad_State, 0, 0, 0]);
+               else
+                  Exclusive_Owner := 0;
+                  Service_GPU_Queues;
+                  Reply_4Words (Sender, Label, [RS.Status_OK, 0, 0, 0]);
+               end if;
+            else
+               Reply_4Words (Sender, Label, [RS.Status_Bad_Request, 0, 0, 0]);
+            end if;
+         end;
          return True;
       elsif Label = RS.Op_Session_Status then
          Reply_4Words (Sender, Label, RS.Handle_Session_Status (Render_Svc, Tag, Req_W));

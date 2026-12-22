@@ -29,6 +29,7 @@ with CuBit.Display_Geometry;
 with CuBit.Keys;
 with CuBit.UI.Editor;
 with CuBit.UI.Icon_Catalogs;
+with CuBit.Audio_Control;
 with CuBit.CPU_Load;
 with CuBit.Net_Manager_Report;
 with CuBit.Wifi_Control;
@@ -70,6 +71,9 @@ package Desktop_Status_Panel is
       Audio      : Boolean := False;    --  a mixer answered
       Level      : Percent := 0;
       Muted      : Boolean := False;
+      Audio_Output : CuBit.Audio_Control.Output_Device := CuBit.Audio_Control.Output_None;
+      Has_HDA    : Boolean := False;
+      Has_USB    : Boolean := False;
       Quiet      : Boolean := False;
       Note_Rows  : Natural := 0;        --  notifications that fit
       Wifi_Shown : Boolean := False;
@@ -103,14 +107,16 @@ package Desktop_Status_Panel is
    end record;
 
    --  The panel's height for this content.
-   function Height (Net : DNR.Layout; Note_Rows : Natural; System_Shown, Remote_Shown, Power_Shown : Boolean)
+   function Height (Net : DNR.Layout; Note_Rows : Natural;
+                    System_Shown, Remote_Shown, Power_Shown : Boolean;
+                    Audio_Shown : Boolean := False)
      return Natural;
 
    ---------------------------------------------------------------------------
    --  What the user did.
    ---------------------------------------------------------------------------
    type Action_Kind is
-     (Set_Volume, Toggle_Mute, Set_Quiet, Clear_Notes, Dismiss_Note,
+     (Set_Volume, Toggle_Mute, Set_Audio_Output, Set_Quiet, Clear_Notes, Dismiss_Note,
       Toggle_Editor, Choose_Network, Forget_Network, Enter_Passphrase, Cancel_Passphrase,
       Choose_Method, Field_Edited, Apply, Revert, Close_Editor,
       --  "Allow screen capture" (Flag: the new state).
@@ -125,6 +131,7 @@ package Desktop_Status_Panel is
       Index  : Natural := 0;               --  row, network, interface
       Level  : Percent := 0;
       Flag   : Boolean := False;
+      Output : CuBit.Audio_Control.Output_Device := CuBit.Audio_Control.Output_None;
       Note   : DN.Serial := DN.No_Notification;
       Method : DAE.Method := DAE.Automatic;
       Field  : DAE.Field_Name := DAE.Address_Field;

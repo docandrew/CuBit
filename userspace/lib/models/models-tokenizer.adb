@@ -16,11 +16,11 @@ package body Models.Tokenizer is
    procedure Free_VMap   is new Ada.Unchecked_Deallocation (Vocab_Table, Vocab_Table_Access);
    procedure Free_MMap   is new Ada.Unchecked_Deallocation (Merge_Table, Merge_Table_Access);
 
-   function Read_U64_LE (Data : Byte_Array; Off : Natural) return Unsigned_64 is
+   function Read_U64_LE (Data : Byte_Array; Off : Byte_Offset) return Unsigned_64 is
       V : Unsigned_64 := 0;
    begin
       for B in reverse 0 .. 7 loop
-         V := Shift_Left (V, 8) or Unsigned_64 (Data (Off + B));
+         V := Shift_Left (V, 8) or Unsigned_64 (Data (Off + Byte_Offset (B)));
       end loop;
       return V;
    end Read_U64_LE;
@@ -211,7 +211,7 @@ package body Models.Tokenizer is
    is
       T_Slice : Models.GGUF.Array_Slice renames Parsed.Meta.Tokens_Array;
       M_Slice : Models.GGUF.Array_Slice renames Parsed.Meta.Merges_Array;
-      Pos     : Natural;
+      Pos     : Byte_Offset;
       Pool_N  : Natural := 0;
    begin
       Free (Tok);
@@ -227,7 +227,7 @@ package body Models.Tokenizer is
          declare
             L : constant Natural := Natural (Read_U64_LE (Data, Pos));
          begin
-            Pos := Pos + 8 + L;
+            Pos := Pos + 8 + Byte_Offset (L);
             Pool_N := Pool_N + L;
          end;
       end loop;
@@ -257,10 +257,10 @@ package body Models.Tokenizer is
                Pos := Pos + 8;
                Tok.Spans (I) := (Start_Off => Cursor, Len => L);
                for J in 0 .. L - 1 loop
-                  Tok.Pool (Cursor + J) := Character'Val (Data (Pos + J));
+                  Tok.Pool (Cursor + J) := Character'Val (Data (Pos + Byte_Offset (J)));
                end loop;
                Cursor := Cursor + L;
-               Pos := Pos + L;
+               Pos := Pos + Byte_Offset (L);
                Insert_Vocab (Tok, I);
             end;
          end loop;
@@ -296,12 +296,12 @@ package body Models.Tokenizer is
             begin
                Pos := Pos + 8;
                for J in 1 .. L loop
-                  Entry_S (J) := Character'Val (Data (Pos + J - 1));
+                  Entry_S (J) := Character'Val (Data (Pos + Byte_Offset (J - 1)));
                   if Space_Idx = 0 and then Entry_S (J) = ' ' then
                      Space_Idx := J;
                   end if;
                end loop;
-               Pos := Pos + L;
+               Pos := Pos + Byte_Offset (L);
 
                if Space_Idx > 1 and then Space_Idx < L then
                   declare
@@ -391,14 +391,6 @@ package body Models.Tokenizer is
       Out_Ids : out Int_Array;
       Count   : out Natural)
    is
-      Special_Start : constant String := "<|im_start|>";
-      Special_End   : constant String := "<|im_end|>";
-      Special_EOT   : constant String := "<|endoftext|>";
-
-      function Matches_At (Idx : Natural; Pat : String) return Boolean is
-        (Idx + Pat'Length - 1 <= Text'Last
-         and then Text (Idx .. Idx + Pat'Length - 1) = Pat);
-
       --  Simple word-boundary pre-tokenization (approximates GPT-2/SmolLM
       --  pre-tokenizer: splits before leading space + word/punct, newlines
       --  separate) so BPE merges stay clean and fast.
@@ -442,54 +434,52 @@ package body Models.Tokenizer is
       end if;
 
       while Pos <= Text'Last loop
-         if Matches_At (Pos, Special_Start) then
-            if Pos > Seg_From then
-               Encode_Plain_Segment (Text (Seg_From .. Pos - 1));
+         declare
+            Matched_Special : Boolean := False;
+         begin
+            --  Recognize any special delimiter token of the form "<|...|>"
+            --  that exists verbatim in the loaded model vocabulary (covers
+            --  ChatML <|im_start|>/<|im_end|>, <|endoftext|>, Inkling 2
+            --  <|message_user|>/<|content_text|>/<|end_message|>, Llama 3, etc.).
+            if Pos + 3 <= Text'Last
+              and then Text (Pos) = '<'
+              and then Text (Pos + 1) = '|'
+            then
+               declare
+                  Max_Scan : constant Natural := Natural'Min (Text'Last - 1, Pos + 63);
+                  Close_At : Natural := 0;
+               begin
+                  for K in Pos + 2 .. Max_Scan loop
+                     if Text (K) = '|' and then Text (K + 1) = '>' then
+                        Close_At := K + 1;
+                        exit;
+                     end if;
+                  end loop;
+                  if Close_At > 0 then
+                     declare
+                        Id : constant Natural := Find_Exact (Tok, Text (Pos .. Close_At));
+                     begin
+                        if Id /= Natural'Last then
+                           if Pos > Seg_From then
+                              Encode_Plain_Segment (Text (Seg_From .. Pos - 1));
+                           end if;
+                           if Count < Out_Ids'Length then
+                              Out_Ids (Out_Ids'First + Count) := Id;
+                              Count := Count + 1;
+                           end if;
+                           Pos             := Close_At + 1;
+                           Seg_From        := Pos;
+                           Matched_Special := True;
+                        end if;
+                     end;
+                  end if;
+               end;
             end if;
-            declare
-               Id : constant Natural := Find_Exact (Tok, Special_Start);
-            begin
-               if Id /= Natural'Last and then Count < Out_Ids'Length then
-                  Out_Ids (Out_Ids'First + Count) := Id;
-                  Count := Count + 1;
-               end if;
-            end;
-            Pos      := Pos + Special_Start'Length;
-            Seg_From := Pos;
 
-         elsif Matches_At (Pos, Special_End) then
-            if Pos > Seg_From then
-               Encode_Plain_Segment (Text (Seg_From .. Pos - 1));
+            if not Matched_Special then
+               Pos := Pos + 1;
             end if;
-            declare
-               Id : constant Natural := Find_Exact (Tok, Special_End);
-            begin
-               if Id /= Natural'Last and then Count < Out_Ids'Length then
-                  Out_Ids (Out_Ids'First + Count) := Id;
-                  Count := Count + 1;
-               end if;
-            end;
-            Pos      := Pos + Special_End'Length;
-            Seg_From := Pos;
-
-         elsif Matches_At (Pos, Special_EOT) then
-            if Pos > Seg_From then
-               Encode_Plain_Segment (Text (Seg_From .. Pos - 1));
-            end if;
-            declare
-               Id : constant Natural := Find_Exact (Tok, Special_EOT);
-            begin
-               if Id /= Natural'Last and then Count < Out_Ids'Length then
-                  Out_Ids (Out_Ids'First + Count) := Id;
-                  Count := Count + 1;
-               end if;
-            end;
-            Pos      := Pos + Special_EOT'Length;
-            Seg_From := Pos;
-
-         else
-            Pos := Pos + 1;
-         end if;
+         end;
       end loop;
 
       if Seg_From <= Text'Last then

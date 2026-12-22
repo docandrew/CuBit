@@ -28,10 +28,6 @@
     "fixture": "apps-desktop-check"
   },
   {
-    "directory": "userspace/apps/desktop-shell",
-    "fixture": "apps-desktop-shell"
-  },
-  {
     "directory": "userspace/apps/display-check",
     "fixture": "apps-display-check"
   },

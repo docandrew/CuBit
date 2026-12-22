@@ -17,17 +17,17 @@ package body Models.Engine_Ada is
 
    function U32_To_Float is new Ada.Unchecked_Conversion (Unsigned_32, Float);
 
-   function Read_U16_LE (Data : Byte_Array; Off : Natural) return Unsigned_16 is
+   function Read_U16_LE (Data : Byte_Array; Off : Byte_Offset) return Unsigned_16 is
      (Unsigned_16 (Data (Off))
       or Shift_Left (Unsigned_16 (Data (Off + 1)), 8));
 
-   function Read_U32_LE (Data : Byte_Array; Off : Natural) return Unsigned_32 is
+   function Read_U32_LE (Data : Byte_Array; Off : Byte_Offset) return Unsigned_32 is
      (Unsigned_32 (Data (Off))
       or Shift_Left (Unsigned_32 (Data (Off + 1)), 8)
       or Shift_Left (Unsigned_32 (Data (Off + 2)), 16)
       or Shift_Left (Unsigned_32 (Data (Off + 3)), 24));
 
-   function Read_F32_LE (Data : Byte_Array; Off : Natural) return Float is
+   function Read_F32_LE (Data : Byte_Array; Off : Byte_Offset) return Float is
      (U32_To_Float (Read_U32_LE (Data, Off)));
 
    function F16_To_F32 (Bits : Unsigned_16) return Float is
@@ -76,16 +76,16 @@ package body Models.Engine_Ada is
    --  Row byte stride for a GGUF tensor row of Cols elements.
    function Row_Byte_Stride
      (Quant : G.GGML_Quant_Type;
-      Cols  : Positive) return Natural
+      Cols  : Positive) return Byte_Offset
    is
    begin
-      return (Cols / G.Block_Elements_Of (Quant)) * G.Block_Bytes_Of (Quant);
+      return Byte_Offset ((Cols / G.Block_Elements_Of (Quant)) * G.Block_Bytes_Of (Quant));
    end Row_Byte_Stride;
 
    --  Vectorizable inner dot products for all 4 GGUF formats.
    function Dot_Row
      (Data    : Byte_Array;
-      Row_Off : Natural;
+      Row_Off : Byte_Offset;
       Quant   : G.GGML_Quant_Type;
       X       : Float_Array;
       Cols    : Positive) return Float
@@ -95,12 +95,12 @@ package body Models.Engine_Ada is
       case Quant is
          when G.Quant_F32 =>
             for C in 0 .. Cols - 1 loop
-               Sum := Sum + Read_F32_LE (Data, Row_Off + C * 4) * X (C);
+               Sum := Sum + Read_F32_LE (Data, Row_Off + Byte_Offset (C) * 4) * X (C);
             end loop;
 
          when G.Quant_F16 =>
             for C in 0 .. Cols - 1 loop
-               Sum := Sum + F16_To_F32 (Read_U16_LE (Data, Row_Off + C * 2)) * X (C);
+               Sum := Sum + F16_To_F32 (Read_U16_LE (Data, Row_Off + Byte_Offset (C) * 2)) * X (C);
             end loop;
 
          when G.Quant_Q8_0 =>
@@ -110,14 +110,14 @@ package body Models.Engine_Ada is
             begin
                for B in 0 .. N_Blocks - 1 loop
                   declare
-                     B_Off : constant Natural := Row_Off + B * 34;
+                     B_Off : constant Byte_Offset := Row_Off + Byte_Offset (B) * 34;
                      Scale : constant Float := F16_To_F32 (Read_U16_LE (Data, B_Off));
                      Base  : constant Natural := B * 32;
                      Acc   : Float := 0.0;
                   begin
                      for J in 0 .. 31 loop
                         declare
-                           Raw : constant Byte := Data (B_Off + 2 + J);
+                           Raw : constant Byte := Data (B_Off + 2 + Byte_Offset (J));
                            I8  : constant Integer :=
                              (if Raw >= 128 then Integer (Raw) - 256 else Integer (Raw));
                         begin
@@ -137,14 +137,14 @@ package body Models.Engine_Ada is
             begin
                for B in 0 .. N_Blocks - 1 loop
                   declare
-                     B_Off : constant Natural := Row_Off + B * 18;
+                     B_Off : constant Byte_Offset := Row_Off + Byte_Offset (B) * 18;
                      Scale : constant Float := F16_To_F32 (Read_U16_LE (Data, B_Off));
                      Base  : constant Natural := B * 32;
                      Acc   : Float := 0.0;
                   begin
                      for J in 0 .. 15 loop
                         declare
-                           Packed : constant Byte := Data (B_Off + 2 + J);
+                           Packed : constant Byte := Data (B_Off + 2 + Byte_Offset (J));
                            Lo     : constant Integer := Integer (Packed and 16#0F#) - 8;
                            Hi     : constant Integer := Integer (Shift_Right (Packed, 4)) - 8;
                         begin
@@ -165,7 +165,7 @@ package body Models.Engine_Ada is
    --  Decode a single row (e.g. embedding or norm vector) into Out_Vec.
    procedure Read_Row
      (Data    : Byte_Array;
-      Row_Off : Natural;
+      Row_Off : Byte_Offset;
       Quant   : G.GGML_Quant_Type;
       Out_Vec : out Float_Array;
       Cols    : Positive)
@@ -174,24 +174,24 @@ package body Models.Engine_Ada is
       case Quant is
          when G.Quant_F32 =>
             for C in 0 .. Cols - 1 loop
-               Out_Vec (C) := Read_F32_LE (Data, Row_Off + C * 4);
+               Out_Vec (C) := Read_F32_LE (Data, Row_Off + Byte_Offset (C) * 4);
             end loop;
 
          when G.Quant_F16 =>
             for C in 0 .. Cols - 1 loop
-               Out_Vec (C) := F16_To_F32 (Read_U16_LE (Data, Row_Off + C * 2));
+               Out_Vec (C) := F16_To_F32 (Read_U16_LE (Data, Row_Off + Byte_Offset (C) * 2));
             end loop;
 
          when G.Quant_Q8_0 =>
             for B in 0 .. (Cols / 32) - 1 loop
                declare
-                  B_Off : constant Natural := Row_Off + B * 34;
+                  B_Off : constant Byte_Offset := Row_Off + Byte_Offset (B) * 34;
                   Scale : constant Float := F16_To_F32 (Read_U16_LE (Data, B_Off));
                   Base  : constant Natural := B * 32;
                begin
                   for J in 0 .. 31 loop
                      declare
-                        Raw : constant Byte := Data (B_Off + 2 + J);
+                        Raw : constant Byte := Data (B_Off + 2 + Byte_Offset (J));
                         I8  : constant Integer :=
                           (if Raw >= 128 then Integer (Raw) - 256 else Integer (Raw));
                      begin
@@ -204,13 +204,13 @@ package body Models.Engine_Ada is
          when G.Quant_Q4_0 =>
             for B in 0 .. (Cols / 32) - 1 loop
                declare
-                  B_Off : constant Natural := Row_Off + B * 18;
+                  B_Off : constant Byte_Offset := Row_Off + Byte_Offset (B) * 18;
                   Scale : constant Float := F16_To_F32 (Read_U16_LE (Data, B_Off));
                   Base  : constant Natural := B * 32;
                begin
                   for J in 0 .. 15 loop
                      declare
-                        Packed : constant Byte := Data (B_Off + 2 + J);
+                        Packed : constant Byte := Data (B_Off + 2 + Byte_Offset (J));
                         Lo     : constant Integer := Integer (Packed and 16#0F#) - 8;
                         Hi     : constant Integer := Integer (Shift_Right (Packed, 4)) - 8;
                      begin
@@ -236,7 +236,7 @@ package body Models.Engine_Ada is
       Cols : Positive;
       Ok   : out Boolean)
    is
-      Stride : constant Natural := Row_Byte_Stride (T.Quant, Cols);
+      Stride : constant Byte_Offset := Row_Byte_Stride (T.Quant, Cols);
    begin
       Ok := False;
       if T.N_Dims /= 2 or else T.Dims (1) /= Cols or else T.Dims (2) /= Rows then
@@ -245,12 +245,12 @@ package body Models.Engine_Ada is
       if T.Quant in G.Quant_Q4_0 | G.Quant_Q8_0 and then Cols mod 32 /= 0 then
          return;
       end if;
-      if Rows * Stride > T.Byte_Size then
+      if Byte_Offset (Rows) * Stride > T.Byte_Size then
          return;
       end if;
 
       for R in 0 .. Rows - 1 loop
-         Y (R) := Dot_Row (Data, T.Abs_Offset + R * Stride, T.Quant, X, Cols);
+         Y (R) := Dot_Row (Data, T.Abs_Offset + Byte_Offset (R) * Stride, T.Quant, X, Cols);
       end loop;
       Ok := True;
    end MatVec_GGUF;
@@ -268,7 +268,7 @@ package body Models.Engine_Ada is
       W    : Float_Array (0 .. Dim - 1) := [others => 0.0];
    begin
       Ok := False;
-      if Norm_T.Elem_Count /= Dim then
+      if Norm_T.Elem_Count /= Byte_Offset (Dim) then
          return;
       end if;
       Read_Row (Data, Norm_T.Abs_Offset, Norm_T.Quant, W, Dim);
@@ -564,14 +564,14 @@ package body Models.Engine_Ada is
       --  1. Token embedding lookup: X := token_embd[Token].
       declare
          Emb_T  : G.Tensor_Info renames Parsed.Tensors (Emb_Idx);
-         Stride : constant Natural := Row_Byte_Stride (Emb_T.Quant, Dim);
+         Stride : constant Byte_Offset := Row_Byte_Stride (Emb_T.Quant, Dim);
       begin
          if Emb_T.N_Dims /= 2 or else Emb_T.Dims (1) /= Dim or else Emb_T.Dims (2) /= Vocab
-           or else (Token + 1) * Stride > Emb_T.Byte_Size
+           or else Byte_Offset (Token + 1) * Stride > Emb_T.Byte_Size
          then
             return;
          end if;
-         Read_Row (Weights, Emb_T.Abs_Offset + Token * Stride, Emb_T.Quant, WS.X, Dim);
+         Read_Row (Weights, Emb_T.Abs_Offset + Byte_Offset (Token) * Stride, Emb_T.Quant, WS.X, Dim);
       end;
 
       --  2. Transformer layers (Pre-RMSNorm -> GQA+RoPE -> Residual -> SwiGLU -> Residual).

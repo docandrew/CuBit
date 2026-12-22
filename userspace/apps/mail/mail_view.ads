@@ -34,6 +34,7 @@ package Mail_View is
       Action_Send_Pending,
       Action_Copy_URL,
       Action_Preview_Attachment,
+      Action_AI_Triage,
       Action_Close);
 
    type Focus_Field is
@@ -78,6 +79,7 @@ package Mail_View is
       Ico_Alerts       : CuBit.UI.Icons.Icon_Object (Max_Edge => 22);
       Ico_Alerts_Off   : CuBit.UI.Icons.Icon_Object (Max_Edge => 22);
       Ico_Sync         : CuBit.UI.Icons.Icon_Object (Max_Edge => 22);
+      Ico_AI_Triage    : CuBit.UI.Icons.Icon_Object (Max_Edge => 22);
 
       --  Native hover tooltips for icon buttons
       Tips         : CuBit.UI.Tooltips.Tip_Table;

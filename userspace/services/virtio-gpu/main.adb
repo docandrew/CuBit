@@ -21,6 +21,7 @@ with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Kernel_ABI;
 with CuBit.Readiness;
 with CuBit.Launch_Configurations;
 with Launch_Configuration;
@@ -45,12 +46,15 @@ with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Notifications;
 with CuBit.Handles.Devices;
+with Virtio_GPU_Venus;
 with Ada.Unchecked_Deallocation;
 
 procedure main is
    use ASCII;
    package OD renames CuBit.Output_Discovery;
    package OM renames CuBit.Output_Modes;
+   package VV renames Virtio_GPU_Venus;
+   use type VV.Session_Phase;
    use type OM.Mode, OM.Admission, OM.Rate_Choice, OM.DP.Wire_Message;
    package DPL renames CuBit.Display_Planes;
    package GP renames CuBit.GPU_Plane_Protocol;
@@ -121,6 +125,35 @@ procedure main is
         (SMALL_BANK_BYTES - FB0_OFF) / Scanout_Buffers,
       "Fallback GPU scanout buffers exceed their owned DMA bank");
    edidSupported : Boolean := False;
+   venusFeaturesOk : Boolean := False;
+   venusEnabled : Boolean := False;
+   venusRenderCtrlArmed : Boolean := False;
+   venusState : VV.State;
+   venusDmaPhys : Unsigned_64 := 0;
+   venusDmaVirt : Unsigned_64 := 0;
+   venusSubmitMem : array (VV.Session_Slot) of CuBit.Handles.Memory_Objects.Memory :=
+     [others => CuBit.Handles.Memory_Objects.No_Memory];
+   VENUS_SYNC_DESC_ID      : constant Natural := 6;
+   BOOT_SYNC_DESC_ID       : constant Natural := 14;
+   VENUS_SYNC_CMD_OFF      : constant Storage_Offset := 16#00000#;
+   VENUS_SYNC_RESP_OFF     : constant Storage_Offset := 16#12000#;
+   VENUS_ASYNC_BASE_OFF    : constant Storage_Offset := 16#20000#;
+   VENUS_ASYNC_SLOT_STRIDE : constant Storage_Offset := 16#12000#;
+   VENUS_ASYNC_RESP_REL    : constant Storage_Offset := 16#11000#;
+   VENUS_SUBMIT_BUF_BASE   : constant Storage_Offset := 16#100000#;
+   venusSyncBusy : Boolean := False;
+   venusSyncDone : Boolean := False;
+   venusSyncRespLen : Unsigned_32 := 0;
+   bootSyncDone : Boolean := False;
+   bootSyncRespLen : Unsigned_32 := 0;
+   venusNextFence : Unsigned_64 := 1;
+   type Venus_Async_Slot is record
+      Busy     : Boolean := False;
+      Session  : Natural := 0;
+      Ring_Idx : Natural := 0;
+      Fence    : Unsigned_64 := 0;
+   end record;
+   venusAsync : array (0 .. 2) of Venus_Async_Slot;
 
    VIRTIO_STATUS_ACKNOWLEDGE : constant Unsigned_8 := 1;
    VIRTIO_STATUS_DRIVER      : constant Unsigned_8 := 2;
@@ -273,7 +306,6 @@ procedure main is
    queueNotifyOffset : Unsigned_64 := 0;
    gpuPrimary : Boolean := False;
    lastUsedIdx : Unsigned_16 := 0;
-   nextDesc : Natural := 0;
    subtype Head_Index is Natural range 0 .. 1;
    selectedHead : Head_Index := 0;
    Test_Startup_Clear_Seen : array (Head_Index) of Boolean := [others => False];
@@ -536,9 +568,11 @@ procedure main is
       put32 (CMD_OFF, 0, cmd);
    end beginCmd;
 
+   procedure collectCommands;
+
    function submitCmd (cmdLen : Unsigned_32; respLen : Unsigned_32;
                        expected : Unsigned_32) return Boolean is
-      id : constant Natural := nextDesc;
+      id : constant Natural := BOOT_SYNC_DESC_ID;
       polls : Natural := 0;
       ignoreSleep : Unsigned_64;
       Start_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
@@ -556,7 +590,8 @@ procedure main is
          debugPrint ("" & LF);
       end if;
 
-      nextDesc := (nextDesc + 2) mod QUEUE_SIZE;
+      bootSyncDone := False;
+      bootSyncRespLen := 0;
       descs (id) :=
         (addr  => dmaPhys + Unsigned_64 (CMD_OFF),
          len   => cmdLen,
@@ -576,7 +611,9 @@ procedure main is
       trace ("notify queue");
       notifyQueue;
 
-      while used.idx = lastUsedIdx loop
+      while not bootSyncDone loop
+         collectCommands;
+         exit when bootSyncDone;
          if polls < 5_000 then
             polls := polls + 1;
          else
@@ -593,7 +630,7 @@ procedure main is
             ignoreSleep := CuBit.Waits.Sleep_For (1);
          end if;
       end loop;
-      if used.idx = lastUsedIdx then
+      if not bootSyncDone then
          debugPrint ("virtio-gpu: command timeout cmd=0x");
          printHex32 (get32 (CMD_OFF, 0));
          debugPrint (" last_used=");
@@ -604,20 +641,11 @@ procedure main is
          return False;
       end if;
 
-      --  Boot commands have one outstanding chain. Do not parse a short reply.
       CuBit.Barriers.Full_Barrier;
-      declare
-         Completion : constant VringUsedElem :=
-           used.ring (Natural (lastUsedIdx mod Unsigned_16 (QUEUE_SIZE)));
-      begin
-         if used.idx /= lastUsedIdx + 1 or else
-           Completion.id /= Unsigned_32 (id) or else Completion.len /= respLen
-         then
-            fail ("invalid boot command completion");
-            return False;
-         end if;
-      end;
-      lastUsedIdx := lastUsedIdx + 1;
+      if bootSyncRespLen /= respLen then
+         fail ("invalid boot command completion");
+         return False;
+      end if;
       typ := get32 (RESP_OFF, 0);
       if typ /= expected then
          debugPrint ("virtio-gpu: unexpected response=");
@@ -711,15 +739,37 @@ procedure main is
          pragma Warnings (Off, "variable * is read but never assigned");
          devFeatures : constant Unsigned_32 := read32 (REG_DEVICE_FEATURE);
          pragma Warnings (On, "variable * is read but never assigned");
+         drvFeatures : Unsigned_32 := 0;
+         venusMask : constant Unsigned_32 :=
+           VV.VIRTIO_GPU_F_VIRGL or VV.VIRTIO_GPU_F_RESOURCE_BLOB or VV.VIRTIO_GPU_F_CONTEXT_INIT;
       begin
          debugPrint ("virtio-gpu: features0=");
-         edidSupported := (devFeatures and 2) /= 0;
+         edidSupported := (devFeatures and VV.VIRTIO_GPU_F_EDID) /= 0;
+         if edidSupported then
+            drvFeatures := drvFeatures or VV.VIRTIO_GPU_F_EDID;
+         end if;
+         if Startup.Hostmem.Present and then (devFeatures and venusMask) = venusMask then
+            venusFeaturesOk := True;
+            drvFeatures := drvFeatures or venusMask;
+            if (devFeatures and VV.VIRTIO_GPU_F_RESOURCE_UUID) /= 0 then
+               drvFeatures := drvFeatures or VV.VIRTIO_GPU_F_RESOURCE_UUID;
+            end if;
+         end if;
          printDec (Unsigned_64 (devFeatures));
          debugPrint ("" & LF);
+         trace ("publish supported feature set");
+         write32 (REG_DRIVER_FEATURE_SELECT, 0);
+         write32 (REG_DRIVER_FEATURE, drvFeatures);
+         if venusFeaturesOk then
+            write32 (REG_DEVICE_FEATURE_SELECT, 1);
+            declare
+               devFeatures1 : constant Unsigned_32 := read32 (REG_DEVICE_FEATURE);
+            begin
+               write32 (REG_DRIVER_FEATURE_SELECT, 1);
+               write32 (REG_DRIVER_FEATURE, devFeatures1 and 1); -- VIRTIO_F_VERSION_1
+            end;
+         end if;
       end;
-      trace ("publish supported feature set");
-      write32 (REG_DRIVER_FEATURE_SELECT, 0);
-      write32 (REG_DRIVER_FEATURE, (if edidSupported then 2 else 0));
       status := status or VIRTIO_STATUS_FEATURES_OK;
       trace ("set FEATURES_OK");
       write8 (REG_DEVICE_STATUS, status);
@@ -1719,6 +1769,36 @@ procedure main is
                   Fence_Seen = cursorTransfer.Fence);
             end;
             goto Next_Completion;
+         elsif Entry_Value.id = Unsigned_32 (VENUS_SYNC_DESC_ID) then
+            venusSyncRespLen := Entry_Value.len;
+            venusSyncBusy := False;
+            venusSyncDone := True;
+            goto Next_Completion;
+         elsif Entry_Value.id = Unsigned_32 (BOOT_SYNC_DESC_ID) then
+            bootSyncRespLen := Entry_Value.len;
+            bootSyncDone := True;
+            goto Next_Completion;
+         elsif Entry_Value.id in 8 | 10 | 12 then
+            declare
+               Slot : constant Natural := Natural ((Entry_Value.id - 8) / 2);
+            begin
+               if venusAsync (Slot).Busy then
+                  if venusAsync (Slot).Session in VV.Session_Slot
+                    and then venusAsync (Slot).Ring_Idx in VV.Timeline_Idx
+                  then
+                     declare
+                        Sess : constant VV.Session_Slot := venusAsync (Slot).Session;
+                        Ring : constant VV.Timeline_Idx := venusAsync (Slot).Ring_Idx;
+                     begin
+                        if venusAsync (Slot).Fence > venusState.Sessions (Sess).Completed (Ring) then
+                           venusState.Sessions (Sess).Completed (Ring) := venusAsync (Slot).Fence;
+                        end if;
+                     end;
+                  end if;
+                  venusAsync (Slot).Busy := False;
+               end if;
+            end;
+            goto Next_Completion;
          elsif Entry_Value.id /= 0 and then Entry_Value.id /= 2 then
             for H in Head_Index loop finishPresentation (H, False); end loop;
             debugPrint ("virtio-gpu: invalid used descriptor" & LF);
@@ -1800,11 +1880,981 @@ procedure main is
       end loop;
    end collectCommands;
 
+   ---------------------------------------------------------------------------
+   --  VirtIO-GPU Venus 3D / blob transport & render-session service
+   ---------------------------------------------------------------------------
+   function Venus_Addr (Off : Storage_Offset) return System.Address is
+     (To_Address (Integer_Address (venusDmaVirt) + Integer_Address (Off)));
+
+   procedure vput8 (Off : Storage_Offset; Val : Unsigned_8) is
+      V : Unsigned_8 with Import, Address => Venus_Addr (Off);
+   begin
+      V := Val;
+   end vput8;
+
+   procedure vput32 (Off : Storage_Offset; Val : Unsigned_32) is
+      V : Unsigned_32 with Import, Address => Venus_Addr (Off);
+   begin
+      V := Val;
+   end vput32;
+
+   procedure vput64 (Off : Storage_Offset; Val : Unsigned_64) is
+      V : Unsigned_64 with Import, Address => Venus_Addr (Off);
+   begin
+      V := Val;
+   end vput64;
+
+   function vget8 (Off : Storage_Offset) return Unsigned_8 is
+      V : Unsigned_8 with Import, Volatile, Address => Venus_Addr (Off);
+   begin
+      return V;
+   end vget8;
+
+   function vget32 (Off : Storage_Offset) return Unsigned_32 is
+      V : Unsigned_32 with Import, Volatile, Address => Venus_Addr (Off);
+   begin
+      return V;
+   end vget32;
+
+   procedure vzero (Off : Storage_Offset; Bytes : Storage_Offset) is
+   begin
+      for I in 0 .. Bytes - 1 loop
+         vput8 (Off + I, 0);
+      end loop;
+   end vzero;
+
+   function Venus_Submit_Sync
+     (Cmd_Len  : Unsigned_32;
+      Resp_Len : Unsigned_32;
+      Expected : Unsigned_32) return Boolean
+   is
+      Start_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Deadline : constant Unsigned_64 :=
+        (if Start_Ms /= Unsigned_64'Last and then Start_Ms <= Unsigned_64'Last - 5_000
+         then Start_Ms + 5_000 else Unsigned_64'Last);
+      Polls : Natural := 0;
+      Ignore_Sleep : Unsigned_64;
+   begin
+      if venusSyncBusy then
+         return False;
+      end if;
+      vzero (VENUS_SYNC_RESP_OFF, Storage_Offset (Unsigned_32'Min (Resp_Len, 4_096)));
+      venusSyncBusy := True;
+      venusSyncDone := False;
+      venusSyncRespLen := 0;
+      descs (VENUS_SYNC_DESC_ID) :=
+        (addr  => venusDmaPhys + Unsigned_64 (VENUS_SYNC_CMD_OFF),
+         len   => Cmd_Len,
+         flags => VRING_DESC_F_NEXT,
+         next  => Unsigned_16 (VENUS_SYNC_DESC_ID + 1));
+      descs (VENUS_SYNC_DESC_ID + 1) :=
+        (addr  => venusDmaPhys + Unsigned_64 (VENUS_SYNC_RESP_OFF),
+         len   => Resp_Len,
+         flags => VRING_DESC_F_WRITE,
+         next  => 0);
+      avail.ring (Natural (avail.idx mod Unsigned_16 (QUEUE_SIZE))) :=
+        Unsigned_16 (VENUS_SYNC_DESC_ID);
+      CuBit.Barriers.Full_Barrier;
+      avail.idx := avail.idx + 1;
+      CuBit.Barriers.Full_Barrier;
+      notifyQueue;
+
+      while not venusSyncDone loop
+         collectCommands;
+         exit when venusSyncDone;
+         if Polls < 2_000 then
+            Polls := Polls + 1;
+         else
+            declare
+               Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+            begin
+               exit when Now /= Unsigned_64'Last and then Now >= Deadline;
+            end;
+            Ignore_Sleep := CuBit.Waits.Sleep_For (1);
+         end if;
+      end loop;
+      if not venusSyncDone then
+         debugPrint ("virtio-gpu: Venus sync cmd timeout cmd=0x");
+         printHex32 (vget32 (VENUS_SYNC_CMD_OFF));
+         debugPrint ("" & LF);
+         return False;
+      end if;
+      CuBit.Barriers.Read_Barrier;
+      declare
+         Resp_Type : constant Unsigned_32 := vget32 (VENUS_SYNC_RESP_OFF);
+      begin
+         if venusSyncRespLen < 24 or else Resp_Type /= Expected then
+            debugPrint ("virtio-gpu: Venus cmd=0x");
+            printHex32 (vget32 (VENUS_SYNC_CMD_OFF));
+            debugPrint (" resp=0x");
+            printHex32 (Resp_Type);
+            debugPrint (" expected=0x");
+            printHex32 (Expected);
+            debugPrint ("" & LF);
+            return False;
+         end if;
+         return True;
+      end;
+   end Venus_Submit_Sync;
+
+   procedure Venus_Destroy_Resource_At (Slot : VV.Resource_Slot) is
+      R : VV.Resource_Record renames venusState.Resources (Slot);
+      Ignore : Boolean;
+   begin
+      if not R.In_Use then
+         return;
+      end if;
+      if R.Hostmem_Mapped then
+         vzero (VENUS_SYNC_CMD_OFF, 32);
+         vput32 (VENUS_SYNC_CMD_OFF, VV.CMD_RESOURCE_UNMAP_BLOB);
+         vput32 (VENUS_SYNC_CMD_OFF + 16, R.Ctx_Id);
+         vput32 (VENUS_SYNC_CMD_OFF + 24, R.Res_Id);
+         Ignore := Venus_Submit_Sync (32, 24, VV.RESP_OK_NODATA);
+         VV.Free_Hostmem (venusState, R.Hostmem_Page, R.Hostmem_Pages);
+      end if;
+      if R.Ctx_Id /= 0 then
+         vzero (VENUS_SYNC_CMD_OFF, 32);
+         vput32 (VENUS_SYNC_CMD_OFF, VV.CMD_CTX_DETACH_RESOURCE);
+         vput32 (VENUS_SYNC_CMD_OFF + 16, R.Ctx_Id);
+         vput32 (VENUS_SYNC_CMD_OFF + 24, R.Res_Id);
+         Ignore := Venus_Submit_Sync (32, 24, VV.RESP_OK_NODATA);
+      end if;
+      vzero (VENUS_SYNC_CMD_OFF, 32);
+      vput32 (VENUS_SYNC_CMD_OFF, VV.CMD_RESOURCE_UNREF);
+      vput32 (VENUS_SYNC_CMD_OFF + 24, R.Res_Id);
+      Ignore := Venus_Submit_Sync (32, 24, VV.RESP_OK_NODATA);
+      if R.Owner_Session in VV.Session_Slot
+        and then venusState.Sessions (R.Owner_Session).Charged_Bytes >= R.Aligned_Bytes
+      then
+         venusState.Sessions (R.Owner_Session).Charged_Bytes :=
+           venusState.Sessions (R.Owner_Session).Charged_Bytes - R.Aligned_Bytes;
+      end if;
+      R := (others => <>);
+   end Venus_Destroy_Resource_At;
+
+   procedure Venus_Cleanup_Session (Sess : VV.Session_Slot) is
+      package MO renames CuBit.Handles.Memory_Objects;
+      package MA renames Memory_Object_ABI;
+      Ignore_B : Boolean;
+      Ignore_O : MA.Outcome;
+      pragma Unreferenced (Ignore_B, Ignore_O);
+   begin
+      VV.Release_Exclusive_If_Owner (venusState, Sess);
+      --  Wait briefly for any in-flight async GPU fences belonging to this session.
+      declare
+         Start_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+         Busy : Boolean;
+         Ignore_S : Unsigned_64;
+      begin
+         loop
+            collectCommands;
+            Busy := False;
+            for K in venusAsync'Range loop
+               if venusAsync (K).Busy and then venusAsync (K).Session = Sess then
+                  Busy := True;
+                  exit;
+               end if;
+            end loop;
+            exit when not Busy;
+            exit when CuBit.Monotonic.Milliseconds - Start_Ms >= 500;
+            Ignore_S := CuBit.Waits.Sleep_For (1);
+         end loop;
+      end;
+      for R in VV.Resource_Slot loop
+         if venusState.Resources (R).In_Use
+           and then venusState.Resources (R).Owner_Session = Sess
+         then
+            Venus_Destroy_Resource_At (R);
+         end if;
+      end loop;
+      if venusState.Sessions (Sess).Ctx_Created then
+         vzero (VENUS_SYNC_CMD_OFF, 24);
+         vput32 (VENUS_SYNC_CMD_OFF, VV.CMD_CTX_DESTROY);
+         vput32 (VENUS_SYNC_CMD_OFF + 16, venusState.Sessions (Sess).Ctx_Id);
+         Ignore_B := Venus_Submit_Sync (24, 24, VV.RESP_OK_NODATA);
+         venusState.Sessions (Sess).Ctx_Created := False;
+         venusState.Sessions (Sess).Ctx_Id := 0;
+      end if;
+      if MO.Valid (venusSubmitMem (Sess)) then
+         Ignore_O := MO.Revoke (venusSubmitMem (Sess));
+         Ignore_B := MO.Close (venusSubmitMem (Sess));
+         venusSubmitMem (Sess) := MO.No_Memory;
+      end if;
+   end Venus_Cleanup_Session;
+
+   procedure Arm_Venus_Render_Control is
+      package HIPC renames CuBit.Handles.IPC;
+      package N renames CuBit.Handles.Notifications;
+      use type N.ABI.Outcome;
+      Waker : N.Waker := N.No_Waker;
+      Watch_Msg : Message := NULL_MESSAGE;
+      Watch_Res : HIPC.Call_Result;
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore_Close);
+   begin
+      if venusRenderCtrlArmed or else not Startup.Render_Control.Present then
+         return;
+      end if;
+      if N.Mint_Thread_Waker (Badge => 4, Grant => False, Result => Waker) = N.ABI.Ok then
+         Watch_Msg.tag := (label => VV.Watch_Control_Label, length => 0,
+                           protocol => 0, ipc => <>, reserved => 0);
+         Watch_Res := HIPC.Call_With
+           (Startup.Render_Control.Value, Watch_Msg,
+            CuBit.Monotonic.Milliseconds + 1_000,
+            [1 => HIPC.Moved (Waker)], 0);
+         if not Watch_Res.Sent_Taken then
+            Ignore_Close := N.Close (Waker);
+         elsif Watch_Res.Tag.label = CuBit.Kernel_ABI.REPLY_OK then
+            venusRenderCtrlArmed := True;
+            debugPrint ("virtio-gpu: Venus render control armed with devmgr" & LF);
+         else
+            debugPrint ("virtio-gpu: Venus render control watch rejected" & LF);
+         end if;
+      end if;
+   end Arm_Venus_Render_Control;
+
+   procedure Service_Venus_Render_Control is
+      package HIPC renames CuBit.Handles.IPC;
+      Pull_Msg : Message := NULL_MESSAGE;
+      Ans_Msg  : Message := NULL_MESSAGE;
+      Tag      : MessageTag;
+      Resp_W   : VV.Words;
+      Aborted  : Natural := 0;
+   begin
+      if not venusRenderCtrlArmed or else not Startup.Render_Control.Present then
+         return;
+      end if;
+      for Turn in 1 .. 4 loop
+         Pull_Msg := NULL_MESSAGE;
+         Pull_Msg.tag := (label => VV.Take_Control_Label, length => 0,
+                          protocol => 0, ipc => <>, reserved => 0);
+         Tag := HIPC.Call (Startup.Render_Control.Value, Pull_Msg,
+                           CuBit.Monotonic.Milliseconds + 5);
+         exit when Tag.label /= VV.Op_Render_Control or else Tag.length /= 4;
+
+         VV.Handle_Control
+           (venusState,
+            [Pull_Msg.words (0), Pull_Msg.words (1), Pull_Msg.words (2), Pull_Msg.words (3)],
+            Resp_W, Aborted);
+         if Aborted in VV.Session_Slot then
+            Venus_Cleanup_Session (Aborted);
+         end if;
+
+         Ans_Msg := NULL_MESSAGE;
+         Ans_Msg.tag := (label => VV.Answer_Control_Label, length => 4,
+                         protocol => Tag.protocol, ipc => <>, reserved => 0);
+         Ans_Msg.words := [Resp_W (0), Resp_W (1), Resp_W (2), Resp_W (3)];
+         Tag := HIPC.Call (Startup.Render_Control.Value, Ans_Msg,
+                           CuBit.Monotonic.Milliseconds + 50);
+      end loop;
+   end Service_Venus_Render_Control;
+
+   procedure initVenus is
+      package HIPC renames CuBit.Handles.IPC;
+      use type CuBit.Handles.ABI.Kind;
+      Hostmem_Desc : CuBit.Handles.IPC.Description;
+      Dma_Msg : Message := NULL_MESSAGE;
+      Dma_Tag : MessageTag;
+      Num_Capsets : Unsigned_32 := 0;
+      Found_Venus : Boolean := False;
+      Max_Ver, Max_Size : Unsigned_32 := 0;
+   begin
+      if not Startup.Hostmem.Present or else not Startup.Render_Control.Present then
+         return;
+      end if;
+      Hostmem_Desc := HIPC.Describe (Startup.Hostmem.Value);
+      if not Hostmem_Desc.Current
+        or else Hostmem_Desc.Kind /= CuBit.Handles.ABI.Device_Memory
+        or else not Hostmem_Desc.Held.Read or else not Hostmem_Desc.Held.Write
+        or else not Hostmem_Desc.Held.Grant
+        or else Hostmem_Desc.Parameter < 4096
+      then
+         debugPrint ("virtio-gpu: invalid hostmem capability; Venus disabled" & LF);
+         Arm_Venus_Render_Control;
+         return;
+      end if;
+      VV.Init (venusState, Hostmem_Desc.Object, Hostmem_Desc.Parameter);
+
+      if not venusFeaturesOk or else not deviceConfigReady then
+         debugPrint ("virtio-gpu: Venus features unavailable" & LF);
+         Arm_Venus_Render_Control;
+         return;
+      end if;
+
+      --  Wait for devmgr to finish Phase 3 boot and enter its main IPC loop.
+      declare
+         Dma_OK : Boolean := False;
+         Ignore_S : Unsigned_64;
+      begin
+         for Attempt in 1 .. 200 loop
+            Dma_Msg := NULL_MESSAGE;
+            Dma_Msg.tag := (label => VV.Devmgr_Venus_DMA_Query_Label, length => 0,
+                            protocol => 0, ipc => <>, reserved => 0);
+            Dma_Tag := HIPC.Call (Startup.Render_Control.Value, Dma_Msg,
+                                  CuBit.Monotonic.Milliseconds + 500);
+            if Dma_Tag.label = CuBit.Kernel_ABI.REPLY_OK and then Dma_Tag.length = 4
+              and then Dma_Msg.words (0) /= 0 and then Dma_Msg.words (1) >= 2 * 1024 * 1024
+              and then Dma_Msg.words (2) /= 0
+            then
+               Dma_OK := True;
+               exit;
+            end if;
+            Ignore_S := CuBit.Waits.Sleep_For (10);
+         end loop;
+         if not Dma_OK then
+            debugPrint ("virtio-gpu: Venus DMA query failed" & LF);
+            Arm_Venus_Render_Control;
+            return;
+         end if;
+      end;
+      venusDmaPhys := Dma_Msg.words (0);
+      venusDmaVirt := Dma_Msg.words (2);
+
+      Num_Capsets := CuBit.Barriers.MMIO_Read32
+        (To_Address (Integer_Address (BAR_VIRT_BASE + deviceOff + 12)));
+      debugPrint ("virtio-gpu: num_capsets=");
+      printDec (Unsigned_64 (Num_Capsets));
+      debugPrint ("" & LF);
+
+      for Idx in 0 .. Natural (Unsigned_32'Min (Num_Capsets, 16)) loop
+         exit when Unsigned_32 (Idx) >= Num_Capsets;
+         vzero (VENUS_SYNC_CMD_OFF, 32);
+         vput32 (VENUS_SYNC_CMD_OFF, VV.CMD_GET_CAPSET_INFO);
+         vput32 (VENUS_SYNC_CMD_OFF + 24, Unsigned_32 (Idx));
+         if Venus_Submit_Sync (32, 40, VV.RESP_OK_CAPSET_INFO) then
+            declare
+               Cid : constant Unsigned_32 := vget32 (VENUS_SYNC_RESP_OFF + 24);
+               Ver : constant Unsigned_32 := vget32 (VENUS_SYNC_RESP_OFF + 28);
+               Sz  : constant Unsigned_32 := vget32 (VENUS_SYNC_RESP_OFF + 32);
+            begin
+               if Cid = VV.CAPSET_VENUS and then Sz > 0 and then Sz <= VV.Max_Capset_Bytes then
+                  Found_Venus := True;
+                  Max_Ver := Ver;
+                  Max_Size := Sz;
+                  exit;
+               end if;
+            end;
+         end if;
+      end loop;
+
+      if not Found_Venus then
+         debugPrint ("virtio-gpu: Venus capset not offered by host" & LF);
+         Arm_Venus_Render_Control;
+         return;
+      end if;
+
+      vzero (VENUS_SYNC_CMD_OFF, 32);
+      vput32 (VENUS_SYNC_CMD_OFF, VV.CMD_GET_CAPSET);
+      vput32 (VENUS_SYNC_CMD_OFF + 24, VV.CAPSET_VENUS);
+      vput32 (VENUS_SYNC_CMD_OFF + 28, Max_Ver);
+      if not Venus_Submit_Sync (32, 24 + Max_Size, VV.RESP_OK_CAPSET) then
+         debugPrint ("virtio-gpu: GET_CAPSET(Venus) failed" & LF);
+         Arm_Venus_Render_Control;
+         return;
+      end if;
+
+      venusState.Capset_Max_Version := Max_Ver;
+      venusState.Capset_Size := Max_Size;
+      for I in 0 .. Natural (Max_Size) - 1 loop
+         venusState.Capset_Data (I) := vget8 (VENUS_SYNC_RESP_OFF + 24 + Storage_Offset (I));
+      end loop;
+      venusState.Ready := True;
+      venusEnabled := True;
+      debugPrint ("virtio-gpu: Venus ready ver=");
+      printDec (Unsigned_64 (Max_Ver));
+      debugPrint (" capset_bytes=");
+      printDec (Unsigned_64 (Max_Size));
+      debugPrint (" hostmem_pages=");
+      printDec (Unsigned_64 (venusState.Hostmem_Page_Limit));
+      debugPrint ("" & LF);
+      Arm_Venus_Render_Control;
+   end initVenus;
+
+   procedure Reply_4W (From : Process_ID; Label : Unsigned_32; W : VV.Words) is
+      Msg : Message := NULL_MESSAGE;
+      Ignore : Unsigned_64;
+   begin
+      if W (0) /= 0 and then W (0) /= VV.Status_Busy then
+         debugPrint ("virtio-gpu: Venus op=0x");
+         printHex32 (Label);
+         debugPrint (" err=");
+         printDec (W (0));
+         debugPrint ("" & LF);
+      end if;
+      Msg.tag := (label => Label, length => 4, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [W (0), W (1), W (2), W (3)];
+      Ignore := reply (From, Msg);
+   end Reply_4W;
+
+   procedure Handle_Venus_Request (From : Process_ID; Req : Message) is
+      package H renames CuBit.Handles;
+      package HIPC renames CuBit.Handles.IPC;
+      package MO renames CuBit.Handles.Memory_Objects;
+      package MA renames Memory_Object_ABI;
+      use type MA.Outcome;
+      use type HIPC.Reply_Outcome;
+      Label : constant Unsigned_32 := Req.tag.label;
+      Tag   : constant Unsigned_64 := Req.authorityTag;
+   begin
+      if Label = VV.Op_Device_Query then
+         Reply_4W (From, Label, VV.Handle_Device_Query
+           (venusState, Tag, [Req.words (0), Req.words (1), Req.words (2), Req.words (3)]));
+         return;
+      end if;
+
+      if Label = VV.Op_Close_Own_Session then
+         declare
+            Sess : constant Natural := VV.Find_Any_Session (venusState, Tag);
+         begin
+            if Sess = 0 then
+               Reply_4W (From, Label, [VV.Status_Denied, 1, 0, 0]);
+            else
+               Venus_Cleanup_Session (Sess);
+               venusState.Sessions (Sess).Phase := VV.Slot_Retired;
+               venusState.Sessions (Sess).Charged_Bytes := 0;
+               Reply_4W (From, Label, [VV.Status_OK, 1, Tag, 0]);
+            end if;
+         end;
+         return;
+      end if;
+
+      if Label = VV.Op_Poll_Retirement then
+         declare
+            Sess : constant Natural := VV.Find_Any_Session (venusState, Tag);
+         begin
+            if Sess = 0 then
+               Reply_4W (From, Label, [VV.Status_Denied, 1, 0, 0]);
+            elsif venusState.Sessions (Sess).Phase = VV.Slot_Retired then
+               Reply_4W (From, Label, [VV.Status_OK, 1, 0, 0]);
+            else
+               Reply_4W (From, Label, [VV.Status_Bad_State, 1, 0, 0]);
+            end if;
+         end;
+         return;
+      end if;
+
+      if Label = VV.Op_Session_Status then
+         declare
+            Sess : constant Natural := VV.Find_Active_Session (venusState, Tag);
+         begin
+            if Sess = 0 then
+               Reply_4W (From, Label, [VV.Status_Denied, 1, 0, 0]);
+            else
+               Reply_4W (From, Label, [VV.Status_OK, 1, 0, 0]);
+            end if;
+         end;
+         return;
+      end if;
+
+      if Label = VV.Op_Memory_Budget or else Label = VV.Op_Session_Accounting then
+         declare
+            Sess : constant Natural := VV.Find_Active_Session (venusState, Tag);
+            Limit_B : constant Unsigned_64 :=
+              Unsigned_64 (venusState.Hostmem_Page_Limit) * VV.Page_Bytes;
+         begin
+            if Sess = 0 then
+               Reply_4W (From, Label, [VV.Status_Denied, 1, 0, 0]);
+            elsif Label = VV.Op_Memory_Budget then
+               Reply_4W (From, Label,
+                 [VV.Status_OK, 1, Limit_B,
+                  Unsigned_64 (venusState.Hostmem_Used_Pages) * VV.Page_Bytes]);
+            else
+               Reply_4W (From, Label,
+                 [VV.Status_OK, 1, Limit_B, venusState.Sessions (Sess).Charged_Bytes]);
+            end if;
+         end;
+         return;
+      end if;
+
+      if Label = VV.Op_Exclusive_Lease then
+         declare
+            Sess   : constant Natural := VV.Find_Active_Session (venusState, Tag);
+            Subop  : constant Unsigned_64 := Req.words (0);
+         begin
+            if Sess = 0 or else not venusEnabled then
+               Reply_4W (From, Label, [VV.Status_Denied, 0, 0, 0]);
+               return;
+            end if;
+            if Subop = VV.Lease_Subop_Query then
+               declare
+                  Owner_Code : constant Unsigned_64 :=
+                    (if venusState.Exclusive_Owner = 0 then 0
+                     elsif venusState.Exclusive_Owner = Sess then 1
+                     else 2);
+               begin
+                  Reply_4W (From, Label,
+                    [VV.Status_OK, Unsigned_64 (venusState.Exclusive_Token),
+                     Owner_Code, Unsigned_64 (VV.Other_Active_Sessions (venusState, Sess))]);
+               end;
+            elsif Subop = VV.Lease_Subop_Acquire then
+               if venusState.Exclusive_Owner /= 0 and then venusState.Exclusive_Owner /= Sess then
+                  Reply_4W (From, Label, [VV.Status_Busy, 0, 0, 0]);
+                  return;
+               end if;
+               --  Drain all in-flight async GPU work from other sessions before
+               --  granting exclusive shielded ownership.
+               declare
+                  Start_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+                  Foreign_Busy : Boolean := False;
+                  Quiesced : Unsigned_64 := 0;
+                  Ignore_S : Unsigned_64;
+                  pragma Unreferenced (Ignore_S);
+                  Token    : VV.Exclusive_Lease_Token;
+               begin
+                  for K in venusAsync'Range loop
+                     if venusAsync (K).Busy and then venusAsync (K).Session /= Sess then
+                        Quiesced := Quiesced + 1;
+                     end if;
+                  end loop;
+                  loop
+                     collectCommands;
+                     Foreign_Busy := False;
+                     for K in venusAsync'Range loop
+                        if venusAsync (K).Busy and then venusAsync (K).Session /= Sess then
+                           Foreign_Busy := True;
+                           exit;
+                        end if;
+                     end loop;
+                     exit when not Foreign_Busy;
+                     exit when CuBit.Monotonic.Milliseconds - Start_Ms >= 2_000;
+                     Ignore_S := CuBit.Waits.Sleep_For (1);
+                  end loop;
+                  if Foreign_Busy then
+                     Reply_4W (From, Label, [VV.Status_Busy, 0, 0, 0]);
+                     return;
+                  end if;
+                  VV.Grant_Exclusive_Lease (venusState, Sess, Token);
+                  Reply_4W (From, Label,
+                    [VV.Status_OK, Unsigned_64 (Token), Quiesced,
+                     Unsigned_64 (VV.Other_Active_Sessions (venusState, Sess))]);
+               end;
+            elsif Subop = VV.Lease_Subop_Release then
+               if venusState.Exclusive_Owner /= Sess then
+                  Reply_4W (From, Label, [VV.Status_Bad_State, 0, 0, 0]);
+               else
+                  VV.Release_Exclusive_If_Owner (venusState, Sess);
+                  Reply_4W (From, Label, [VV.Status_OK, 0, 0, 0]);
+               end if;
+            else
+               Reply_4W (From, Label, [VV.Status_Bad_Request, 0, 0, 0]);
+            end if;
+         end;
+         return;
+      end if;
+
+      --  All Venus transport opcodes require an active render session and ready Venus.
+      declare
+         Sess : constant Natural := VV.Find_Active_Session (venusState, Tag);
+      begin
+         if Sess = 0 or else not venusEnabled then
+            Reply_4W (From, Label, [VV.Status_Denied, 1, 0, 0]);
+            return;
+         end if;
+
+         case Label is
+            when VV.Op_Venus_Get_Capset =>
+               if Req.words (0) /= 1 then
+                  Reply_4W (From, Label, [VV.Status_Bad_Request, 1, 0, 0]);
+                  return;
+               end if;
+               if Req.words (1) = 16#FFFF# then
+                  Reply_4W (From, Label,
+                    [VV.Status_OK, Unsigned_64 (venusState.Capset_Size),
+                     Unsigned_64 (venusState.Capset_Max_Version),
+                     Unsigned_64 (VV.Max_Timelines)]);
+                  return;
+               end if;
+               declare
+                  Chunk : constant Unsigned_64 := Req.words (1);
+                  Base  : constant Natural := Natural (Unsigned_64'Min (Chunk, 32) * 24);
+                  W1, W2, W3 : Unsigned_64 := 0;
+                  function Read_U64 (At_Off : Natural) return Unsigned_64 is
+                     Acc : Unsigned_64 := 0;
+                  begin
+                     for B in 0 .. 7 loop
+                        if At_Off + B < Natural (venusState.Capset_Size) then
+                           Acc := Acc or Shift_Left
+                             (Unsigned_64 (venusState.Capset_Data (At_Off + B)), B * 8);
+                        end if;
+                     end loop;
+                     return Acc;
+                  end Read_U64;
+               begin
+                  if Base >= VV.Max_Capset_Bytes then
+                     Reply_4W (From, Label, [VV.Status_Bad_Request, 1, 0, 0]);
+                     return;
+                  end if;
+                  W1 := Read_U64 (Base);
+                  W2 := Read_U64 (Base + 8);
+                  W3 := Read_U64 (Base + 16);
+                  Reply_4W (From, Label, [VV.Status_OK, W1, W2, W3]);
+               end;
+
+            when VV.Op_Venus_Ctx_Init =>
+               if Req.words (0) /= 1 then
+                  Reply_4W (From, Label, [VV.Status_Bad_Request, 1, 0, 0]);
+                  return;
+               end if;
+               if not venusState.Sessions (Sess).Ctx_Created then
+                  declare
+                     Capset_Id : constant Unsigned_32 :=
+                       Unsigned_32 (Req.words (1) and 16#FF#);
+                     New_Ctx : constant Unsigned_32 := venusState.Next_Ctx_Id;
+                  begin
+                     venusState.Next_Ctx_Id := venusState.Next_Ctx_Id + 1;
+                     vzero (VENUS_SYNC_CMD_OFF, 96);
+                     vput32 (VENUS_SYNC_CMD_OFF, VV.CMD_CTX_CREATE);
+                     vput32 (VENUS_SYNC_CMD_OFF + 16, New_Ctx);
+                     vput32 (VENUS_SYNC_CMD_OFF + 24, 5); -- nlen = "venus"
+                     vput32 (VENUS_SYNC_CMD_OFF + 28, Capset_Id); -- context_init
+                     vput8 (VENUS_SYNC_CMD_OFF + 32, Character'Pos ('v'));
+                     vput8 (VENUS_SYNC_CMD_OFF + 33, Character'Pos ('e'));
+                     vput8 (VENUS_SYNC_CMD_OFF + 34, Character'Pos ('n'));
+                     vput8 (VENUS_SYNC_CMD_OFF + 35, Character'Pos ('u'));
+                     vput8 (VENUS_SYNC_CMD_OFF + 36, Character'Pos ('s'));
+                     if not Venus_Submit_Sync (96, 24, VV.RESP_OK_NODATA) then
+                        Reply_4W (From, Label, [VV.Status_Unavailable, 1, 0, 0]);
+                        return;
+                     end if;
+                     venusState.Sessions (Sess).Ctx_Id := New_Ctx;
+                     venusState.Sessions (Sess).Ctx_Created := True;
+                  end;
+               end if;
+               Reply_4W (From, Label,
+                 [VV.Status_OK, Unsigned_64 (venusState.Sessions (Sess).Ctx_Id),
+                  Unsigned_64 (VV.Max_Timelines), 0]);
+
+            when VV.Op_Venus_Open_Submit_Buf =>
+               declare
+                  Buf_Off : constant Storage_Offset :=
+                    VENUS_SUBMIT_BUF_BASE + Storage_Offset (Sess - 1) * Storage_Offset (VV.Submit_Buf_Bytes);
+                  Pages : constant MA.Page_Count := MA.Page_Count (VV.Submit_Buf_Bytes / VV.Page_Bytes);
+                  Msg : Message := NULL_MESSAGE;
+                  Res : HIPC.Reply_Result;
+               begin
+                  if not MO.Valid (venusSubmitMem (Sess)) then
+                     vzero (Buf_Off, Storage_Offset (VV.Submit_Buf_Bytes));
+                     if MO.Wrap_Owned
+                          (MO.Own_Process, Venus_Addr (Buf_Off), Pages,
+                           Writable => True, Item => venusSubmitMem (Sess), Grant => True) /= MA.Done
+                     then
+                        Reply_4W (From, Label, [VV.Status_Unavailable, 1, 0, 0]);
+                        return;
+                     end if;
+                  end if;
+                  Msg.tag := (label => Label, length => 4, protocol => 0, ipc => <>, reserved => 0);
+                  Msg.words := [VV.Status_OK, VV.Submit_Buf_Bytes, 0, 0];
+                  Res := HIPC.Reply_With
+                    (From, Msg, [1 => HIPC.Copied (MO.Copy (venusSubmitMem (Sess), H.Read_Write))]);
+                  if Res.Outcome = HIPC.Refused then
+                     Reply_4W (From, Label, [VV.Status_Unavailable, 1, 0, 0]);
+                  end if;
+               end;
+
+            when VV.Op_Venus_Create_Blob =>
+               if Req.words (0) /= 1 or else not venusState.Sessions (Sess).Ctx_Created then
+                  Reply_4W (From, Label, [VV.Status_Bad_State, 1, 0, 0]);
+                  return;
+               end if;
+               declare
+                  Blob_Mem   : constant Unsigned_32 := Unsigned_32 (Req.words (1) and 16#FFFF_FFFF#);
+                  Blob_Flags : constant Unsigned_32 := Unsigned_32 (Shift_Right (Req.words (1), 32));
+                  Req_Size   : constant Unsigned_64 := Req.words (2);
+                  Blob_Id    : constant Unsigned_64 := Req.words (3);
+                  Aligned    : Unsigned_64;
+                  OK         : Boolean;
+                  Slot       : Natural;
+                  Res_Id     : Unsigned_32;
+                  Ctx_Id     : constant Unsigned_32 := venusState.Sessions (Sess).Ctx_Id;
+               begin
+                  if Req_Size = 0 or else Req_Size > 128 * 1024 * 1024
+                    or else Blob_Mem /= VV.BLOB_MEM_HOST3D
+                  then
+                     Reply_4W (From, Label, [VV.Status_Bad_Request, 1, 0, 0]);
+                     return;
+                  end if;
+                  Aligned := ((Req_Size + VV.Page_Bytes - 1) / VV.Page_Bytes) * VV.Page_Bytes;
+                  VV.Alloc_Resource (venusState, Sess, Ctx_Id, Blob_Flags, Aligned, OK, Slot, Res_Id);
+                  if not OK then
+                     Reply_4W (From, Label, [VV.Status_Unavailable, 1, 0, 0]);
+                     return;
+                  end if;
+                  vzero (VENUS_SYNC_CMD_OFF, 56);
+                  vput32 (VENUS_SYNC_CMD_OFF, VV.CMD_RESOURCE_CREATE_BLOB);
+                  vput32 (VENUS_SYNC_CMD_OFF + 16, Ctx_Id);
+                  vput32 (VENUS_SYNC_CMD_OFF + 24, Res_Id);
+                  vput32 (VENUS_SYNC_CMD_OFF + 28, Blob_Mem);
+                  vput32 (VENUS_SYNC_CMD_OFF + 32, Blob_Flags);
+                  vput32 (VENUS_SYNC_CMD_OFF + 36, 0); -- nr_entries = 0 (HOST3D)
+                  vput64 (VENUS_SYNC_CMD_OFF + 40, Blob_Id);
+                  vput64 (VENUS_SYNC_CMD_OFF + 48, Aligned);
+                  if not Venus_Submit_Sync (56, 24, VV.RESP_OK_NODATA) then
+                     venusState.Resources (Slot) := (others => <>);
+                     Reply_4W (From, Label, [VV.Status_Unavailable, 1, 0, 0]);
+                     return;
+                  end if;
+                  --  Attach resource to Venus context.
+                  vzero (VENUS_SYNC_CMD_OFF, 32);
+                  vput32 (VENUS_SYNC_CMD_OFF, VV.CMD_CTX_ATTACH_RESOURCE);
+                  vput32 (VENUS_SYNC_CMD_OFF + 16, Ctx_Id);
+                  vput32 (VENUS_SYNC_CMD_OFF + 24, Res_Id);
+                  if not Venus_Submit_Sync (32, 24, VV.RESP_OK_NODATA) then
+                     Venus_Destroy_Resource_At (Slot);
+                     Reply_4W (From, Label, [VV.Status_Unavailable, 1, 0, 0]);
+                     return;
+                  end if;
+                  venusState.Sessions (Sess).Charged_Bytes :=
+                    venusState.Sessions (Sess).Charged_Bytes + Aligned;
+                  Reply_4W (From, Label, [VV.Status_OK, Unsigned_64 (Res_Id), Aligned, 0]);
+               end;
+
+            when VV.Op_Venus_Map_Blob =>
+               if Req.words (0) /= 1 then
+                  Reply_4W (From, Label, [VV.Status_Bad_Request, 1, 0, 0]);
+                  return;
+               end if;
+               declare
+                  Res_Id : constant Unsigned_32 := Unsigned_32 (Req.words (1) and 16#FFFF_FFFF#);
+                  Slot   : constant Natural := VV.Find_Resource (venusState, Sess, Res_Id);
+               begin
+                  if Slot = 0
+                    or else (venusState.Resources (Slot).Blob_Flags and VV.BLOB_FLAG_USE_MAPPABLE) = 0
+                  then
+                     Reply_4W (From, Label, [VV.Status_Bad_Request, 1, 0, 0]);
+                     return;
+                  end if;
+                  declare
+                     R : VV.Resource_Record renames venusState.Resources (Slot);
+                     Pages : constant Natural := Natural (R.Aligned_Bytes / VV.Page_Bytes);
+                     OK : Boolean;
+                     First_Page : Natural;
+                     Host_Off : Unsigned_64;
+                     Host_Phys : Unsigned_64;
+                     Msg : Message := NULL_MESSAGE;
+                     Res : HIPC.Reply_Result;
+                  begin
+                     if not R.Hostmem_Mapped then
+                        VV.Alloc_Hostmem (venusState, Pages, OK, First_Page);
+                        if not OK then
+                           Reply_4W (From, Label, [VV.Status_Unavailable, 1, 0, 0]);
+                           return;
+                        end if;
+                        Host_Off := Unsigned_64 (First_Page) * VV.Page_Bytes;
+                        vzero (VENUS_SYNC_CMD_OFF, 40);
+                        vput32 (VENUS_SYNC_CMD_OFF, VV.CMD_RESOURCE_MAP_BLOB);
+                        vput32 (VENUS_SYNC_CMD_OFF + 16, R.Ctx_Id);
+                        vput32 (VENUS_SYNC_CMD_OFF + 24, R.Res_Id);
+                        vput64 (VENUS_SYNC_CMD_OFF + 32, Host_Off);
+                        if not Venus_Submit_Sync (40, 32, VV.RESP_OK_MAP_INFO) then
+                           VV.Free_Hostmem (venusState, First_Page, Pages);
+                           Reply_4W (From, Label, [VV.Status_Unavailable, 1, 0, 0]);
+                           return;
+                        end if;
+                        R.Hostmem_Mapped := True;
+                        R.Hostmem_Page := First_Page;
+                        R.Hostmem_Pages := Pages;
+                        R.Map_Info := vget32 (VENUS_SYNC_RESP_OFF + 24);
+                     end if;
+                     Host_Off := Unsigned_64 (R.Hostmem_Page) * VV.Page_Bytes;
+                     Host_Phys := venusState.Hostmem_Phys + Host_Off;
+                     Msg.tag := (label => Label, length => 4, protocol => 0, ipc => <>, reserved => 0);
+                     Msg.words := [VV.Status_OK, Host_Phys, Host_Off, Unsigned_64 (R.Map_Info)];
+                     Res := HIPC.Reply_With
+                       (From, Msg,
+                        [1 => HIPC.Copied
+                           (H.Narrowed (Startup.Hostmem.Value, H.Read_Write,
+                                        Host_Phys, R.Aligned_Bytes))]);
+                     if Res.Outcome = HIPC.Refused then
+                        Reply_4W (From, Label, [VV.Status_Unavailable, 1, 0, 0]);
+                     end if;
+                  end;
+               end;
+
+            when VV.Op_Venus_Destroy_Resource =>
+               if Req.words (0) /= 1 then
+                  Reply_4W (From, Label, [VV.Status_Bad_Request, 1, 0, 0]);
+                  return;
+               end if;
+               declare
+                  Res_Id : constant Unsigned_32 := Unsigned_32 (Req.words (1) and 16#FFFF_FFFF#);
+                  Slot   : constant Natural := VV.Find_Resource (venusState, Sess, Res_Id);
+               begin
+                  if Slot /= 0 then
+                     Venus_Destroy_Resource_At (Slot);
+                  end if;
+                  Reply_4W (From, Label, [VV.Status_OK, 0, 0, 0]);
+               end;
+
+            when VV.Op_Venus_Submit_3D =>
+               if Req.words (0) /= 1 or else not venusState.Sessions (Sess).Ctx_Created then
+                  Reply_4W (From, Label, [VV.Status_Bad_State, 1, 0, 0]);
+                  return;
+               end if;
+               if venusState.Exclusive_Owner /= 0 and then venusState.Exclusive_Owner /= Sess then
+                  Reply_4W (From, Label, [VV.Status_Busy, 0, 0, 0]);
+                  return;
+               end if;
+               declare
+                  Cs_Size    : constant Unsigned_64 := Req.words (1);
+                  Ring_Idx   : constant Unsigned_64 := Req.words (2);
+                  Want_Fence : constant Boolean := (Req.words (3) /= 0);
+                  Ctx_Id     : constant Unsigned_32 := venusState.Sessions (Sess).Ctx_Id;
+                  Src_Off    : constant Storage_Offset :=
+                    VENUS_SUBMIT_BUF_BASE + Storage_Offset (Sess - 1) * Storage_Offset (VV.Submit_Buf_Bytes);
+                  Fence      : Unsigned_64 := 0;
+               begin
+                  if Cs_Size > VV.Submit_Buf_Bytes or else Ring_Idx >= Unsigned_64 (VV.Max_Timelines) then
+                     Reply_4W (From, Label, [VV.Status_Bad_Request, 1, 0, 0]);
+                     return;
+                  end if;
+                  if Want_Fence then
+                     Fence := venusNextFence;
+                     venusNextFence := venusNextFence + 1;
+                  end if;
+                  if not Want_Fence or else Ring_Idx = 0 then
+                     vzero (VENUS_SYNC_CMD_OFF, 32);
+                     vput32 (VENUS_SYNC_CMD_OFF, VV.CMD_SUBMIT_3D);
+                     if Want_Fence then
+                        vput32 (VENUS_SYNC_CMD_OFF + 4,
+                                VV.VIRTIO_GPU_FLAG_FENCE or VV.VIRTIO_GPU_FLAG_INFO_RING_IDX);
+                        vput64 (VENUS_SYNC_CMD_OFF + 8, Fence);
+                     end if;
+                     vput32 (VENUS_SYNC_CMD_OFF + 16, Ctx_Id);
+                     vput8 (VENUS_SYNC_CMD_OFF + 20, Unsigned_8 (Ring_Idx));
+                     vput32 (VENUS_SYNC_CMD_OFF + 24, Unsigned_32 (Cs_Size));
+                     if Cs_Size > 0 then
+                        for I in 0 .. Storage_Offset (Cs_Size) - 1 loop
+                           vput8 (VENUS_SYNC_CMD_OFF + 32 + I, vget8 (Src_Off + I));
+                        end loop;
+                     end if;
+                     if not Venus_Submit_Sync (32 + Unsigned_32 (Cs_Size), 24, VV.RESP_OK_NODATA) then
+                        Reply_4W (From, Label, [VV.Status_Unavailable, 1, 0, 0]);
+                        return;
+                     end if;
+                     if Want_Fence and then Fence > venusState.Sessions (Sess).Completed (0) then
+                        venusState.Sessions (Sess).Completed (0) := Fence;
+                     end if;
+                     Reply_4W (From, Label, [VV.Status_OK, Fence, 1, 0]);
+                  else
+                     --  Async GPU queue timeline fence: find free slot 0..3.
+                     declare
+                        Slot : Integer := -1;
+                        Start_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+                        Ignore_S : Unsigned_64;
+                     begin
+                        loop
+                           collectCommands;
+                           for K in venusAsync'Range loop
+                              if not venusAsync (K).Busy then
+                                 Slot := K;
+                                 exit;
+                              end if;
+                           end loop;
+                           exit when Slot >= 0;
+                           exit when CuBit.Monotonic.Milliseconds - Start_Ms >= 5_000;
+                           Ignore_S := CuBit.Waits.Sleep_For (1);
+                        end loop;
+                        if Slot < 0 then
+                           Reply_4W (From, Label, [VV.Status_Unavailable, 1, 0, 0]);
+                           return;
+                        end if;
+                        declare
+                           Cmd_Off  : constant Storage_Offset :=
+                             VENUS_ASYNC_BASE_OFF + Storage_Offset (Slot) * VENUS_ASYNC_SLOT_STRIDE;
+                           Resp_Off : constant Storage_Offset := Cmd_Off + VENUS_ASYNC_RESP_REL;
+                           Desc_Id  : constant Natural := 8 + Slot * 2;
+                        begin
+                           vzero (Cmd_Off, 32);
+                           vzero (Resp_Off, 24);
+                           vput32 (Cmd_Off, VV.CMD_SUBMIT_3D);
+                           vput32 (Cmd_Off + 4,
+                                   VV.VIRTIO_GPU_FLAG_FENCE or VV.VIRTIO_GPU_FLAG_INFO_RING_IDX);
+                           vput64 (Cmd_Off + 8, Fence);
+                           vput32 (Cmd_Off + 16, Ctx_Id);
+                           vput8 (Cmd_Off + 20, Unsigned_8 (Ring_Idx));
+                           vput32 (Cmd_Off + 24, Unsigned_32 (Cs_Size));
+                           if Cs_Size > 0 then
+                              for I in 0 .. Storage_Offset (Cs_Size) - 1 loop
+                                 vput8 (Cmd_Off + 32 + I, vget8 (Src_Off + I));
+                              end loop;
+                           end if;
+                           venusAsync (Slot) :=
+                             (Busy     => True,
+                              Session  => Sess,
+                              Ring_Idx => Natural (Ring_Idx),
+                              Fence    => Fence);
+                           descs (Desc_Id) :=
+                             (addr  => venusDmaPhys + Unsigned_64 (Cmd_Off),
+                              len   => 32 + Unsigned_32 (Cs_Size),
+                              flags => VRING_DESC_F_NEXT,
+                              next  => Unsigned_16 (Desc_Id + 1));
+                           descs (Desc_Id + 1) :=
+                             (addr  => venusDmaPhys + Unsigned_64 (Resp_Off),
+                              len   => 24,
+                              flags => VRING_DESC_F_WRITE,
+                              next  => 0);
+                           avail.ring (Natural (avail.idx mod Unsigned_16 (QUEUE_SIZE))) :=
+                             Unsigned_16 (Desc_Id);
+                           CuBit.Barriers.Full_Barrier;
+                           avail.idx := avail.idx + 1;
+                           CuBit.Barriers.Full_Barrier;
+                           notifyQueue;
+                           Reply_4W (From, Label, [VV.Status_OK, Fence, 0, 0]);
+                        end;
+                     end;
+                  end if;
+               end;
+
+            when VV.Op_Venus_Wait_Fence =>
+               if Req.words (0) /= 1 then
+                  Reply_4W (From, Label, [VV.Status_Bad_Request, 1, 0, 0]);
+                  return;
+               end if;
+               declare
+                  Ring_Idx   : constant Unsigned_64 := Req.words (1);
+                  Fence_Id   : constant Unsigned_64 := Req.words (2);
+                  Timeout_Ms : constant Unsigned_64 := Unsigned_64'Min (Req.words (3), 100);
+                  Start_Ms   : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+                  Polls      : Natural := 0;
+                  Ignore_S   : Unsigned_64;
+               begin
+                  if Ring_Idx >= Unsigned_64 (VV.Max_Timelines) then
+                     Reply_4W (From, Label, [VV.Status_Bad_Request, 1, 0, 0]);
+                     return;
+                  end if;
+                  loop
+                     collectCommands;
+                     if venusState.Sessions (Sess).Completed (Natural (Ring_Idx)) >= Fence_Id then
+                        Reply_4W (From, Label, [VV.Status_OK, 1, 0, 0]);
+                        return;
+                     end if;
+                     exit when Timeout_Ms = 0
+                       or else CuBit.Monotonic.Milliseconds - Start_Ms >= Timeout_Ms;
+                     if Polls < 4_000 then
+                        Polls := Polls + 1;
+                        CuBit.Barriers.Pause;
+                     else
+                        Ignore_S := CuBit.Waits.Sleep_For (1);
+                     end if;
+                  end loop;
+                  Reply_4W (From, Label, [VV.Status_OK, 0, 0, 0]);
+               end;
+
+            when others =>
+               Reply_4W (From, Label, [VV.Status_Bad_Request, 1, 0, 0]);
+         end case;
+      end;
+   end Handle_Venus_Request;
+
    procedure handleRequest (from : Process_ID; incoming : Message) is
       request : Message := incoming;
       replyMsg : Message := NULL_MESSAGE;
       ignore : Unsigned_64;
    begin
+      if request.tag.label in 16#0A20# .. 16#0A4F# then
+         Handle_Venus_Request (from, request);
+         return;
+      end if;
       if request.tag.label = OD.Code (OD.GPU_Backend, OD.Get_Catalog) or else
          request.tag.label = OD.Code (OD.GPU_Backend, OD.Get_Description)
       then
@@ -2369,9 +3419,13 @@ begin
 
    debugPrint ("virtio-gpu: ready" & LF);
    signalReady (16#FF00#);
+   initVenus;
 
    loop
       collectCommands;
+      if venusRenderCtrlArmed then
+         Service_Venus_Render_Control;
+      end if;
       if displayEventPending and then commandsIdle then
          readDisplayEvent;
       end if;

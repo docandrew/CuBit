@@ -25,6 +25,7 @@ def find_ovmf_code(arch: str = "x86_64") -> Path:
         if cand.is_file():
             return cand
         for fallback in (
+            Path("/usr/share/OVMF/OVMF_CODE_4M.fd"),
             Path("/usr/share/OVMF/OVMF_CODE.fd"),
             Path("/usr/share/edk2/ovmf/OVMF_CODE.fd"),
             Path("/usr/share/qemu/edk2-x86_64-code.fd"),

@@ -244,6 +244,15 @@ package body Build_Declarations is
             end loop;
          end;
       end if;
+      if Has_Field (Object, At_Cursor, "fast_math") then
+         Result.Fast_Math := Flag (Object, Named (Object, At_Cursor, "fast_math"));
+      end if;
+      if Has_Field (Object, At_Cursor, "unroll_loops") then
+         Result.Unroll_Loops := Flag (Object, Named (Object, At_Cursor, "unroll_loops"));
+      end if;
+      if Has_Field (Object, At_Cursor, "inline_across_units") then
+         Result.Inline_Across_Units := Flag (Object, Named (Object, At_Cursor, "inline_across_units"));
+      end if;
       return Result;
    end Code_Of;
 
@@ -475,6 +484,9 @@ package body Build_Declarations is
    Stack_Usage : constant String := "-fstack-usage";
    Omit_Frame_Pointer : constant String := "-fomit-frame-pointer";
    No_Value_Range_Propagation : constant String := "-fno-tree-vrp";
+   Fast_Math_Switch : constant String := "-ffast-math";
+   Unroll_Loops_Switch : constant String := "-funroll-loops";
+   Inline_Across_Units_Switch : constant String := "-gnatn2";
    GNAT_Switch_Prefix : constant String := "-gnat";
    --  Each instruction set's switches, as SPARKTLSCrypto's own project
    --  file gives them for its accelerated units.
@@ -486,6 +498,7 @@ package body Build_Declarations is
    BMI2 : aliased constant String := "-mbmi2";
    ADX_Switch : aliased constant String := "-madx";
    AVX2_Switch : aliased constant String := "-mavx2";
+   X86_64_V3_Switch : aliased constant String := "-march=x86-64-v3";
    AVX512F : aliased constant String := "-mavx512f";
    AVX512DQ : aliased constant String := "-mavx512dq";
    AVX512BW : aliased constant String := "-mavx512bw";
@@ -498,6 +511,7 @@ package body Build_Declarations is
         when AES_NI => [AES'Access, PCLMUL'Access, SSSE3'Access],
         when ADX => [BMI2'Access, ADX_Switch'Access],
         when AVX2 => [1 => AVX2_Switch'Access],
+        when X86_64_V3 => [1 => X86_64_V3_Switch'Access],
         when AVX512 => [AVX512F'Access, AVX512DQ'Access, AVX512BW'Access, AVX512VL'Access,
                         AVX512IFMA'Access, VAES'Access, VPCLMULQDQ'Access]);
 
@@ -517,6 +531,9 @@ package body Build_Declarations is
       if Code.Frames = Omitted then Result.Append (Omit_Frame_Pointer); end if;
       Result.Append (Target);
       if not Code.Value_Range_Propagation then Result.Append (No_Value_Range_Propagation); end if;
+      if Code.Fast_Math then Result.Append (Fast_Math_Switch); end if;
+      if Code.Unroll_Loops then Result.Append (Unroll_Loops_Switch); end if;
+      if Code.Inline_Across_Units then Result.Append (Inline_Across_Units_Switch); end if;
       if Include_X86_Extensions then
          for Set in Instruction_Set loop
             if Code.Instructions (Set) then

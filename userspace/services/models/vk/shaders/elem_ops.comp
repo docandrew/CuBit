@@ -1,0 +1,107 @@
+#version 450
+#ifdef USE_SUBGROUP
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
+/*
+ * CuBit Models Vulkan Compute — Elementwise Ops & On-GPU Parallel Argmax
+ *   op == 0: SwiGLU      act[a_off + i] = silu(act[a_off + i]) * act[b_off + i]
+ *   op == 1: ResidualAdd act[a_off + i] += act[b_off + i]
+ *   op == 2: Argmax      out_u32[0] = argmax(act[a_off .. a_off + count - 1])
+ */
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) buffer ActBuf { float act[]; };
+layout(set = 0, binding = 1) buffer KVBuf { uint kv_packed[]; };
+layout(set = 0, binding = 2) readonly buffer NormSlab { uint norm_words[]; };
+layout(set = 0, binding = 3) buffer OutBuf { uint out_u32[]; };
+
+layout(push_constant) uniform PC {
+    uint op;
+    uint a_off;
+    uint b_off;
+    uint count;
+} pc;
+
+#ifdef USE_SUBGROUP
+shared float s_val[64];
+shared uint  s_idx[64];
+#else
+shared float s_val[256];
+shared uint  s_idx[256];
+#endif
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint tid = gl_LocalInvocationID.x;
+
+    if (pc.op == 0u) {
+        if (gid < pc.count) {
+            float g = act[pc.a_off + gid];
+            float u = act[pc.b_off + gid];
+            act[pc.a_off + gid] = (g / (1.0 + exp(-g))) * u;
+        }
+    } else if (pc.op == 1u) {
+        if (gid < pc.count) {
+            act[pc.a_off + gid] += act[pc.b_off + gid];
+        }
+    } else if (pc.op == 2u) {
+        /* Single-workgroup parallel argmax over entire vocab (256 threads). */
+        float best_v = -1.0e38;
+        uint  best_i = 0u;
+        for (uint i = tid; i < pc.count; i += 256u) {
+            float v = act[pc.a_off + i];
+            if (v > best_v || (v == best_v && i < best_i)) {
+                best_v = v;
+                best_i = i;
+            }
+        }
+#ifdef USE_SUBGROUP
+        float sg_max = subgroupMax(best_v);
+        uint  win_i  = (best_v == sg_max) ? best_i : 0xFFFFFFFFu;
+        uint  sg_idx = subgroupMin(win_i);
+        if (gl_SubgroupInvocationID == 0u) {
+            s_val[gl_SubgroupID] = sg_max;
+            s_idx[gl_SubgroupID] = sg_idx;
+        }
+        barrier();
+        if (gl_SubgroupID == 0u) {
+            float mv = -1.0e38;
+            uint  mi = 0xFFFFFFFFu;
+            for (uint i = gl_SubgroupInvocationID; i < gl_NumSubgroups; i += gl_SubgroupSize) {
+                float ov = s_val[i];
+                uint  oi = s_idx[i];
+                if (ov > mv || (ov == mv && oi < mi)) {
+                    mv = ov;
+                    mi = oi;
+                }
+            }
+            float all_max = subgroupMax(mv);
+            uint  all_win = (mv == all_max) ? mi : 0xFFFFFFFFu;
+            uint  all_idx = subgroupMin(all_win);
+            if (gl_SubgroupInvocationID == 0u) {
+                out_u32[0] = all_idx;
+            }
+        }
+#else
+        s_val[tid] = best_v;
+        s_idx[tid] = best_i;
+        barrier();
+
+        for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+            if (tid < stride) {
+                float ov = s_val[tid + stride];
+                uint  oi = s_idx[tid + stride];
+                if (ov > s_val[tid] || (ov == s_val[tid] && oi < s_idx[tid])) {
+                    s_val[tid] = ov;
+                    s_idx[tid] = oi;
+                }
+            }
+            barrier();
+        }
+
+        if (tid == 0u) {
+            out_u32[0] = s_idx[0];
+        }
+#endif
+    }
+}

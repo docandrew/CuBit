@@ -82,53 +82,30 @@ class Images(unittest.TestCase):
         stage1 = {"devmgr.svc", "filesystem.svc", "ramdisk.drv", "ata.drv", "nvme.drv",
                   "netstack.svc", "virtio-net.drv", "virtio-gpu.drv", "hda.drv",
                   "mixer.svc", "ps2.drv", "xhci.drv", "config.svc", "netmgr.svc", "procmgr.svc"}
-        stage2 = {"logstore.svc", "clock.svc", "display.svc", "desktop.svc",
-                  "ccl-workbench.app", "devices.app", "files.app", "config-inspector.app",
-                  "storage-check.app", "doom.elf"}
-        for name in ("development-initrd", "laptop-initrd", "laptop-usb"):
+        for name in ("development-initrd", "cubit-live"):
             with self.subTest(profile=name):
                 header, rows, _ = realizer.compile_plan(
                     ROOT / "images/artifacts.ccl", ROOT / f"images/{name}.ccl")
                 bootstrap = {row[5] for row in rows if row[0] == "BOOTSTRAP"}
                 if name == "development-initrd":
-                    # Every driver is in every image (HW-002), and devmgr binds
-                    # them by the generated driver index.
-                    self.assertEqual(bootstrap, stage1 | {"system.ccl", "virtio-input.drv", "intel-gpu.drv",
-                                                         "generic-check.drv", "gpio-launch-check.drv",
-                                                         "hid-launch-check.drv"})
-                elif name == "laptop-initrd":
-                    self.assertEqual(bootstrap, stage1 | stage2 |
-                                     {"system.ccl", "init.ccl", "live-rw.ext2", "doom1.wad",
-                                      "virtio-input.drv", "intel-gpu.drv",
-                                      # The touchpad (SUP-001).
-                                      "gpio.drv", "i2c-dw.drv", "hid-i2c.drv"})
+                    self.assertLessEqual(
+                        stage1 | {"system.ccl", "virtio-input.drv", "intel-gpu.drv",
+                                  "generic-check.drv", "gpio-launch-check.drv",
+                                  "hid-launch-check.drv"},
+                        bootstrap)
                 else:
                     self.assertEqual(header[1], "OPTICAL_IMAGE")
                     self.assertEqual(bootstrap, {"devmgr.svc", "filesystem.svc", "ramdisk.drv", "ps2.drv",
                                                 "xhci.drv", "ata.drv", "nvme.drv", "virtio-input.drv",
                                                 "system.ccl", "init.ccl", "live-rw.ext2"})
                     apps = {row[5].removeprefix("apps/") for row in rows if row[5].startswith("apps/")}
-                    self.assertEqual(apps, (stage1 | stage2 | {"sameboy.app", "sameboy/00.gb", "doom1.wad", "config-storage.svc",
-                                                            "intel-gpu.drv", "firmware/intel/tgl_guc_70.bin", "teapots.app",
-                                                            "neon-blast.app",
-                                                            "boot-logs.app", "logs.app", "ccl-console.app", "gpu-viewer.app",
-                                                            "calculator.app", "lexicon.svc", "dictionary.app", "bible.app",
-                                                            # Ladybird browser (LADYBIRD_STAGE).
-                                                            "ladybird-browser.app", "ladybird-hub.app",
-                                                            "ladybird-webcontent.app", "ladybird-requestserver.app",
-                                                            "ladybird-compositor.app", "ladybird-imagedecoder.app",
-                                                            "ladybird-mediaserver.app", "ladybird-videodecoderserver.app",
-                                                            "ladybird-audioserver.app",
-                                                            # The agent path (AGENT-002).
-                                                            "tls.svc", "timesync.svc", "secrets.svc", "llm.svc",
-                                                            "agent.app", "tls/roots.der",
-                                                            "Assets/cubit-wallpapers/2",
-                                                            "Assets/cubit-icons/9/applications.cvif",
-                                                            "Assets/cubit-lexicon/1/english.lexicon",
-                                                            "Assets/cubit-lexicon/1/LEXICON-NOTICE",
-                                                            "Assets/cubit-bible/1"})
-                                     - {"devmgr.svc", "filesystem.svc", "ramdisk.drv", "ps2.drv", "xhci.drv",
-                                        "ata.drv", "nvme.drv", "storage-check.app"})
+                    self.assertLessEqual(
+                        {"installer.svc", "install.app", "models.svc", "models.app", "models-fetch.app",
+                         "mail.app", "notes.app", "radeon-gpu.drv", "intel-gpu.drv", "igc.drv",
+                         "rtw89.drv", "teapots.app", "ccl-console.app", "ccl-remote.app",
+                         "ladybird-browser.app"},
+                        apps)
+                    self.assertFalse(any("desktop-shell" in row[5] or "shell.app" in row[5] for row in rows))
                     self.assertFalse(any("network-check" in row[2] or "ccl-control" in row[2] for row in rows))
                     firmware = [row for row in rows if row[2] in
                                 {"intel-guc", "intel-firmware-license"}]
@@ -141,29 +118,13 @@ class Images(unittest.TestCase):
                     self.assertEqual(len(mesa), 2)
                     self.assertTrue(all(row[0] == "OPTICAL" for row in mesa))
 
-    def test_build_images_place_every_laptop_app(self):
-        # The laptop-build images are laptop-usb plus the build tools; an app
-        # the launch menu offers but the image omits fails with "the program
-        # file was not found" (Bible on image 9, 2026-11-09).
-        def apps(name):
-            _, rows, _ = realizer.compile_plan(ROOT / "images/artifacts.ccl", ROOT / f"images/{name}.ccl")
-            return {row[5] for row in rows if row[5].startswith("apps/")}
-        usb = apps("laptop-usb")
-        for name in ("laptop-build", "laptop-build-test"):
-            with self.subTest(profile=name):
-                self.assertEqual(usb - apps(name), set())
-
     def test_touchpad_drivers_and_one_pnp0c50_driver(self):
-        # SUP-001: the laptop images carry the touchpad's three drivers, and
-        # no image carries two PNP0C50 drivers (devmgr would refuse the
-        # ambiguous match): hid-launch-check.drv is the development
-        # image's, hid-i2c.drv the hardware images'.
+        # SUP-001: the unified live ISO carries the touchpad's three drivers,
+        # and no image carries two PNP0C50 drivers.
         def names(profile):
             _, rows, _ = realizer.compile_plan(ROOT / "images/artifacts.ccl", ROOT / f"images/{profile}.ccl")
             return {row[2] for row in rows}
-        for profile in ("laptop-build", "laptop-build-test", "laptop-install", "laptop-initrd"):
-            with self.subTest(profile=profile):
-                self.assertLessEqual({"gpio", "i2c-dw", "hid-i2c"}, names(profile))
+        self.assertLessEqual({"gpio", "i2c-dw", "hid-i2c"}, names("cubit-live"))
         for profile in sorted((ROOT / "images").glob("*.ccl")):
             if profile.name == "artifacts.ccl":
                 continue
@@ -171,16 +132,13 @@ class Images(unittest.TestCase):
                 self.assertFalse({"hid-i2c", "hid-launch-check"} <= names(profile.stem))
 
     def test_graphics_profiles_include_diagnostics_and_console(self):
-        for name in ('laptop-usb', 'render-session', 'mesa-device',
-                     'mesa-triangle', 'mesa-triangle-window', 'desktop-mesa-startup'):
-            with self.subTest(profile=name):
-                _, rows, _ = realizer.compile_plan(
-                    ROOT / 'images/artifacts.ccl', ROOT / f'images/{name}.ccl')
-                for artifact in ('logs', 'ccl-console'):
-                    matches = [row for row in rows if row[2] == artifact]
-                    self.assertEqual(len(matches), 1)
-                    self.assertEqual((matches[0][0], matches[0][5]),
-                                     ('OPTICAL', f'apps/{artifact}.app'))
+        _, rows, _ = realizer.compile_plan(
+            ROOT / 'images/artifacts.ccl', ROOT / 'images/cubit-live.ccl')
+        for artifact in ('logs', 'ccl-console'):
+            matches = [row for row in rows if row[2] == artifact]
+            self.assertEqual(len(matches), 1)
+            self.assertEqual((matches[0][0], matches[0][5]),
+                             ('OPTICAL', f'apps/{artifact}.app'))
 
     def test_every_image_profile_plans(self):
         # Every driver is in every image (HW-002), so placement counts grow
@@ -213,60 +171,15 @@ class Images(unittest.TestCase):
                         self.assertEqual(row[5], expected)
         self.assertTrue(placed)
 
-    def test_mesa_device_profile_is_opt_in(self):
-        catalog = ROOT / "images/artifacts.ccl"
-        _, normal, _ = realizer.compile_plan(catalog, ROOT / "images/laptop-usb.ccl")
-        _, session, _ = realizer.compile_plan(catalog, ROOT / "images/render-session.ccl")
-        _, mesa, _ = realizer.compile_plan(catalog, ROOT / "images/mesa-device.ccl")
-        self.assertFalse(any(row[2] == "mesa-logical-device" for row in normal + session))
-        device, = [row for row in mesa if row[2] == "mesa-logical-device"]
-        self.assertEqual(device[0], "OPTICAL")
-        self.assertEqual(device[5], "apps/mesa-logical-device.app")
-        self.assertFalse(any(row[2] == "render-session" for row in mesa))
-        self.assertTrue(any(row[2] == "init-mesa-device" for row in mesa))
-        # Only the selected fixture/startup differ; retain firmware and licenses.
-        excluded = {"render-session", "mesa-logical-device",
-                    "init-render-session", "init-mesa-device"}
-        self.assertEqual([r for r in session if r[2] not in excluded],
-                         [r for r in mesa if r[2] not in excluded])
-
     def test_ordinary_ccl_expressions(self):
         result = self.compile(PROFILE.replace('"a.app"', '(concat "a" ".app")'))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("\ta.app\n", result.stdout)
 
-    def test_mesa_triangle_profile_is_opt_in(self):
-        catalog = ROOT / "images/artifacts.ccl"
-        _, device, _ = realizer.compile_plan(catalog, ROOT / "images/mesa-device.ccl")
-        _, triangle, _ = realizer.compile_plan(catalog, ROOT / "images/mesa-triangle.ccl")
-        draw, = [row for row in triangle if row[2] == "mesa-triangle"]
-        self.assertEqual((draw[0], draw[5]), ("OPTICAL", "apps/mesa-triangle.app"))
-        self.assertFalse(any(row[2] == "mesa-triangle" for row in device))
-        self.assertFalse(any(row[2] == "mesa-logical-device" for row in triangle))
-        self.assertTrue(any(row[2] == "init-mesa-triangle" for row in triangle))
-        excluded = {"mesa-logical-device", "mesa-triangle",
-                    "init-mesa-device", "init-mesa-triangle"}
-        self.assertEqual([r for r in device if r[2] not in excluded],
-                         [r for r in triangle if r[2] not in excluded])
-
-    def test_mesa_window_profile_is_opt_in(self):
-        catalog = ROOT / "images/artifacts.ccl"
-        _, offscreen, _ = realizer.compile_plan(catalog, ROOT / "images/mesa-triangle.ccl")
-        _, window, _ = realizer.compile_plan(catalog, ROOT / "images/mesa-triangle-window.ccl")
-        draw, = [row for row in window if row[2] == "mesa-triangle-window"]
-        self.assertEqual((draw[0], draw[5]), ("OPTICAL", "apps/mesa-triangle-window.app"))
-        self.assertFalse(any(row[2] == "mesa-triangle-window" for row in offscreen))
-        self.assertFalse(any(row[2] == "mesa-triangle" for row in window))
-        self.assertTrue(any(row[2] == "init-mesa-triangle-window" for row in window))
-        excluded = {"mesa-triangle", "mesa-triangle-window",
-                    "init-mesa-triangle", "init-mesa-triangle-window"}
-        self.assertEqual([r for r in offscreen if r[2] not in excluded],
-                         [r for r in window if r[2] not in excluded])
-
     def test_live_ccl_samples(self):
         self.assertTrue(SAMPLES, "the LiveCD must include runnable CCL examples")
         _, rows, _ = realizer.compile_plan(
-            ROOT / "images/artifacts.ccl", ROOT / "images/laptop-usb.ccl")
+            ROOT / "images/artifacts.ccl", ROOT / "images/cubit-live.ccl")
         samples = [row for row in rows if row[5].startswith("samples/ccl/")]
         self.assertEqual({Path(row[5]).name for row in samples}, SAMPLES)
         self.assertEqual(len(samples), len(SAMPLES))

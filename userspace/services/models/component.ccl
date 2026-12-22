@@ -7,4 +7,8 @@
     libraries => ["sparknacl" "sparktlscrypto"]
     language => Ada_Language.Ada_2022
     optimization => Optimization.Maximum
-    checks => Checks.Suppressed)))
+    checks => Checks.Suppressed
+    units => [(Unit_Code
+      ["models-math.adb" "models-quant_kernels.adb"
+       "models-transformer_core.adb" "cubit_matvec_pool.adb"]
+      "compute-kernel")])))

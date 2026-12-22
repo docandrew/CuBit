@@ -17,12 +17,13 @@ SOFTPIPE_REQUIRED = GALLIUM | {
 REQUIRED = GALLIUM | {
     'src/intel/vulkan/libvulkan_intel.a',
     'src/amd/vulkan/libvulkan_radeon.a',
+    'src/virtio/vulkan/libvulkan_virtio.a',
     'src/mesa/libmesa.a',
     'src/mesa/glapi/glapi/libglapi_bridge.a',
     'src/mesa/glapi/shared-glapi/libglapi.a',
 }
 
-def archives(targets, build, vulkan_drivers=('intel', 'amd')):
+def archives(targets, build, vulkan_drivers=('intel', 'amd', 'virtio')):
     build = Path(build).resolve()
     selected = set()
     vulkan_set = set(vulkan_drivers)
@@ -37,6 +38,8 @@ def archives(targets, build, vulkan_drivers=('intel', 'amd')):
             required.add('src/intel/vulkan/libvulkan_intel.a')
         if 'amd' in vulkan_set:
             required.add('src/amd/vulkan/libvulkan_radeon.a')
+        if 'virtio' in vulkan_set:
+            required.add('src/virtio/vulkan/libvulkan_virtio.a')
     else:
         required = SOFTPIPE_REQUIRED
     vulkan_prefixes = ('src/vulkan/', 'src/mesa/', 'src/compiler/', 'src/util/', 'src/c11/')
@@ -44,6 +47,8 @@ def archives(targets, build, vulkan_drivers=('intel', 'amd')):
         vulkan_prefixes = ('src/intel/',) + vulkan_prefixes
     if 'amd' in vulkan_set:
         vulkan_prefixes = ('src/amd/',) + vulkan_prefixes
+    if 'virtio' in vulkan_set:
+        vulkan_prefixes = ('src/virtio/',) + vulkan_prefixes
     for target in targets:
         if target['type'] != 'static library':
             continue

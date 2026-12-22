@@ -48,7 +48,7 @@ def main():
     # Directory creation is exclusive even if another caller raced the outer check.
     out.mkdir(parents=False, exist_ok=False)
     inputs = {}
-    for directory in ('tests/mesa-anv', 'userspace/mesa/anv', 'userspace/mesa/radv'):
+    for directory in ('tests/mesa-anv', 'userspace/mesa/anv', 'userspace/mesa/radv', 'userspace/mesa/venus'):
         for path in sorted((root / directory).iterdir()):
             if path.is_file() and path.suffix in ('.py', '.sh', '.nix', '.ini', '.patch', '.c', '.h', '.ads', '.adb', '.ld'):
                 inputs[str(path)] = sha(path)

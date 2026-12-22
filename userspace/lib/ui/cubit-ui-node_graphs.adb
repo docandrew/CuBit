@@ -461,81 +461,27 @@ package body CuBit.UI.Node_Graphs is
 
    ---------------------------------------------------------------------------
    --  CVIF pure-Ada 4x4 supersampled vector icons for Node_Graphs headers & tools
-   --  Cached by (Kind, Edge, Accent, Light) in a small fixed BSS table so
-   --  repeated/subsequent frames blit in ~2 us with zero heap allocation.
+   --  Cache the artwork by content. Vector_Icons handles scale and clipping.
    ---------------------------------------------------------------------------
    function Mix_Color (A, B : Color; Num_A, Den : Positive) return Color;
 
-   Max_Cached_Edge : constant := 16;
-   Cache_Slots     : constant := 64;
+   Cache_Slots : constant := 64;
    subtype Cache_Index is Positive range 1 .. Cache_Slots;
    type Icon_Cache_Entry is record
-      Valid  : Boolean := False;
       Kind   : Node_Icon := Icon_Live;
-      Edge   : Positive range 4 .. Max_Cached_Edge := 12;
       Accent : Color := 0;
       Light  : Boolean := False;
-      Pixels : ARGB_Bitmap (0 .. Max_Cached_Edge - 1, 0 .. Max_Cached_Edge - 1) :=
-        [others => [others => 0]];
+      Image  : VI.Raster_Cache (VI.Cache_Size (16));
    end record;
    Icon_Cache : array (Cache_Index) of Icon_Cache_Entry;
 
-   procedure Draw_Icon_CVIF
-     (C      : Canvas;
-      R      : Rect;
-      Kind   : Node_Icon;
-      Accent : Color;
-      Light  : Boolean)
+   procedure Render_Node_Icon
+     (Kind : Node_Icon; Accent : Color; Light : Boolean;
+      Edge : Positive; Pixels : out ARGB_Bitmap)
    is
-      Edge : constant Natural := Natural'Min (R.w, R.h);
-      X0   : constant Natural := R.x + (R.w - Edge) / 2;
-      Y0   : constant Natural := R.y + (R.h - Edge) / 2;
-
-      procedure Blit_Cached (Slot : Cache_Index) is
-         P : Unsigned_32;
-         A : Unsigned_8;
-      begin
-         for PY in 0 .. Edge - 1 loop
-            for PX in 0 .. Edge - 1 loop
-               P := Icon_Cache (Slot).Pixels (PY, PX);
-               A := Unsigned_8 (Shift_Right (P, 24) and 16#FF#);
-               if A = 255 then
-                  Set_Pixel (C, X0 + PX, Y0 + PY, Color (P and 16#00FF_FFFF#));
-               elsif A > 0 then
-                  Blend_Pixel (C, X0 + PX, Y0 + PY, Color (P and 16#00FF_FFFF#), A);
-               end if;
-            end loop;
-         end loop;
-      end Blit_Cached;
-
       procedure Emit (Cmds : VI.Command_Array; Ink_Col : Color) is
       begin
-         if Edge <= Max_Cached_Edge then
-            declare
-               Hash : constant Unsigned_32 :=
-                 Unsigned_32 (Node_Icon'Pos (Kind)) * 31
-                 + Unsigned_32 (Edge) * 7
-                 + (if Light then 1 else 0)
-                 + (Unsigned_32 (Accent) xor Shift_Right (Unsigned_32 (Accent), 8));
-               Slot : constant Cache_Index := Cache_Index ((Hash mod Cache_Slots) + 1);
-               Buf  : ARGB_Bitmap (0 .. Edge - 1, 0 .. Edge - 1);
-            begin
-               VI.Rasterize (Cmds, Edge, Buf, Ink => Ink_Col);
-               Icon_Cache (Slot).Valid  := True;
-               Icon_Cache (Slot).Kind   := Kind;
-               Icon_Cache (Slot).Edge   := Edge;
-               Icon_Cache (Slot).Accent := Accent;
-               Icon_Cache (Slot).Light  := Light;
-               for PY in 0 .. Edge - 1 loop
-                  for PX in 0 .. Edge - 1 loop
-                     Icon_Cache (Slot).Pixels (PY, PX) := Buf (PY, PX);
-                  end loop;
-               end loop;
-               Blit_Cached (Slot);
-            end;
-         else
-            VI.Draw_Icon (C, R, Cmds, Ink => Ink_Col);
-         end if;
+         VI.Rasterize (Cmds, Edge, Pixels, Ink => Ink_Col);
       end Emit;
 
       function U (V : Integer) return VI.Coord is (VI.Coord (V * VI.Unit_Scale));
@@ -580,30 +526,6 @@ package body CuBit.UI.Node_Graphs is
       Bezel_Bot : constant Color := (if Light then 16#253242# else 16#151D28#);
       Ink_Col   : constant Color := (if Light then 16#1B2734# else 16#0C131B#);
    begin
-      if Edge < 4 then
-         return;
-      end if;
-      --  Fast path: direct blit from fixed-size CVIF raster cache!
-      if Edge <= Max_Cached_Edge then
-         declare
-            Hash : constant Unsigned_32 :=
-              Unsigned_32 (Node_Icon'Pos (Kind)) * 31
-              + Unsigned_32 (Edge) * 7
-              + (if Light then 1 else 0)
-              + (Unsigned_32 (Accent) xor Shift_Right (Unsigned_32 (Accent), 8));
-            Slot : constant Cache_Index := Cache_Index ((Hash mod Cache_Slots) + 1);
-         begin
-            if Icon_Cache (Slot).Valid
-              and then Icon_Cache (Slot).Kind = Kind
-              and then Icon_Cache (Slot).Edge = Edge
-              and then Icon_Cache (Slot).Accent = Accent
-              and then Icon_Cache (Slot).Light = Light
-            then
-               Blit_Cached (Slot);
-               return;
-            end if;
-         end;
-      end if;
       case Kind is
          when Icon_Live =>
             --  Precision faceted lightning bolt (vertical energy gradient + slate silhouette)
@@ -916,6 +838,30 @@ package body CuBit.UI.Node_Graphs is
                Emit (Cmds, Ink_Col);
             end;
       end case;
+   end Render_Node_Icon;
+
+   procedure Draw_Icon_CVIF
+     (C : Canvas; R : Rect; Kind : Node_Icon; Accent : Color; Light : Boolean)
+   is
+      Size : constant Natural := Natural'Min (R.w, R.h);
+      Hash : constant Unsigned_32 :=
+        Unsigned_32 (Node_Icon'Pos (Kind)) * 31 + Unsigned_32 (Size) * 7
+        + (if Light then 1 else 0) + (Accent xor Shift_Right (Accent, 8));
+      Slot : Icon_Cache_Entry renames Icon_Cache (Cache_Index (Hash mod Cache_Slots + 1));
+      procedure Render (Edge : Positive; Pixels : out ARGB_Bitmap) is
+      begin
+         Render_Node_Icon (Kind, Accent, Light, Edge, Pixels);
+      end Render;
+      procedure Draw is new VI.Draw_Cached (Render);
+   begin
+      if Size < 4 then return; end if;
+      if Slot.Kind /= Kind or else Slot.Accent /= Accent or else Slot.Light /= Light then
+         VI.Invalidate (Slot.Image);
+         Slot.Kind := Kind;
+         Slot.Accent := Accent;
+         Slot.Light := Light;
+      end if;
+      Draw (C, R, Slot.Image);
    end Draw_Icon_CVIF;
 
    procedure Draw_Icon

@@ -41,7 +41,7 @@ package body Models.Builtin_Weights is
 
    type Buffer_Builder is record
       Data : Mut_Byte_Access := null;
-      Len  : Natural         := 0;
+      Len  : Byte_Offset     := 0;
    end record;
 
    procedure Put_Byte (B : in out Buffer_Builder; V : Byte) is
@@ -99,7 +99,7 @@ package body Models.Builtin_Weights is
 
    procedure Align_To (B : in out Buffer_Builder; Alignment : Positive) is
    begin
-      while B.Len mod Alignment /= 0 loop
+      while B.Len mod Byte_Offset (Alignment) /= 0 loop
          Put_Byte (B, 0);
       end loop;
    end Align_To;

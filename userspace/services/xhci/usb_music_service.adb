@@ -30,6 +30,9 @@ package body USB_Music_Service is
    Audio_Out_Mem  : MO.Memory := MO.No_Memory;
    Audio_Out_Addr : System.Address := System.Null_Address;
 
+   Mixer_Out_Mem  : MO.Memory := MO.No_Memory;
+   Mixer_Out_Addr : System.Address := System.Null_Address;
+
    procedure Reply_Simple
      (To    : Process_ID;
       Label : Unsigned_32;
@@ -198,6 +201,22 @@ package body USB_Music_Service is
                Has_Wake => False, OK => OK);
             if OK then
                XHCI.Set_Audio_Out_Target (Audio_Out_Addr);
+               Reply_Simple (Sender, REPLY_OK);
+            else
+               Reply_Simple (Sender, REPLY_ERR, USB_Music_Protocol.Err_Bad_Ring);
+            end if;
+         end;
+
+      elsif Request.tag.label = USB_Music_Protocol.Op_USB_Music_Attach_Mixer_Out then
+         declare
+            Dummy_Wake : Notif.Waker := Notif.No_Waker;
+         begin
+            Attach_Carried_Ring
+              (Sender, VST_Audio_Ring.Ring_Pages, Writable => True,
+               Mem => Mixer_Out_Mem, Addr => Mixer_Out_Addr, Wake => Dummy_Wake,
+               Has_Wake => False, OK => OK);
+            if OK then
+               XHCI.Set_Mixer_Audio_Out_Target (Mixer_Out_Addr);
                Reply_Simple (Sender, REPLY_OK);
             else
                Reply_Simple (Sender, REPLY_ERR, USB_Music_Protocol.Err_Bad_Ring);

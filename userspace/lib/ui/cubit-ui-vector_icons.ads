@@ -95,4 +95,23 @@ package CuBit.UI.Vector_Icons is
       Enabled  : Boolean := True;
       Use_Tint : Boolean := False;
       Tint     : Color   := 0);
+
+   --  Lightweight storage for procedural artwork. Supply a logical edge,
+   --  invalidate on content changes and let Draw_Cached handle density.
+   function Cache_Size (Logical_Edge : Positive) return Positive is
+     (2 * Positive'Min (Logical_Edge, Max_Render_Edge / 2));
+   type Raster_Cache (Capacity : Positive) is private;
+   procedure Invalidate (Store : in out Raster_Cache);
+   --  A procedural renderer may need an exact native edge to keep
+   --  strokes centred on whole pixels. Zero selects normal CVIF sizing.
+   subtype Hinted_Size is Natural range 0 .. 512;
+   generic
+      with procedure Render (Edge : Positive; Pixels : out ARGB_Bitmap);
+   procedure Draw_Cached
+     (C : Canvas; R : Rect; Store : in out Raster_Cache; Hinted_Edge : Hinted_Size := 0);
+private
+   type Raster_Cache (Capacity : Positive) is record
+      Edge : Natural := 0;
+      Pixels : ARGB_Bitmap (1 .. Capacity, 1 .. Capacity) := [others => [others => 0]];
+   end record;
 end CuBit.UI.Vector_Icons;

@@ -1,3 +1,4 @@
+with CuBit.UI.Icon_Targets;
 with CuBit.UI.Symbols;
 package body CuBit.UI.Icon_Catalogs is
    use type Codec.Decode_Status;
@@ -95,15 +96,20 @@ package body CuBit.UI.Icon_Catalogs is
       use type Icon_Effects.Kind;
       Active : constant Boolean := Effect.Mode /= Icon_Effects.None and then Effect.Opacity > 0;
       Slot : constant Positive := Ctx.Next;
-      Edge : constant Natural := Natural'Min (Bounds.w, Bounds.h);
+      T : constant Icon_Targets.Target := Icon_Targets.Resolve (C, Bounds, Badge);
+      Edge : constant Natural := T.Square.w;
       procedure Paint (Item : in out Cached_Icon) is
          Before : constant Natural := Item.Image.Base_Builds;
       begin
          if Active then
-            Icon_Effects.Draw_Icon (C, Bounds, Item.Image, Ctx.Selection, Effect, Badge, Ribbon, Use_Tint, Tint);
+            Icon_Effects.Draw_Icon (T.Surface, T.Square, Item.Image, Ctx.Selection, Effect,
+                                    Ribbon => Ribbon, Use_Tint => Use_Tint, Tint => Tint);
          else
-            Icons.Draw_Icon (C, Bounds, Item.Image, Use_Tint => Use_Tint, Tint => Tint,
-                             Badge => Badge, Ribbon => Ribbon);
+            Icons.Draw_Icon (T.Surface, T.Square, Item.Image, Use_Tint => Use_Tint,
+                             Tint => Tint, Ribbon => Ribbon);
+         end if;
+         if T.Show_Badge then
+            Icon_Badges.Draw (C, T.Logical, Badge, Item.Image.Mark);
          end if;
          if Before /= Item.Image.Base_Builds and then Ctx.Rasters < Natural'Last then
             Ctx.Rasters := Ctx.Rasters + 1;
@@ -116,28 +122,27 @@ package body CuBit.UI.Icon_Catalogs is
       then
          declare
             Pixels : constant Thumbnail := Ctx.Atlas (Ref, Edge);
-            use type Icon_Badges.Kind;
          begin
             if Pixels /= null and then Pixels'Length (1) = Edge and then Pixels'Length (2) = Edge then
                if Active then
                   Icon_Effects.Ensure (Ctx.Selection, Pixels.all, Edge);
-                  Icon_Effects.Draw (C, Bounds.x, Bounds.y, Ctx.Selection, Effect);
+                  Icon_Effects.Draw (T.Surface, T.Square.x, T.Square.y, Ctx.Selection, Effect);
                end if;
-               Draw_Bitmap (C, Bounds.x, Bounds.y, Pixels.all);
+               Draw_Bitmap (T.Surface, T.Square.x, T.Square.y, Pixels.all);
                if Edge <= 32 then
-                  Icon_Ribbons.Draw (C, Bounds, Ribbon, Ctx.Ribbons);
+                  Icon_Ribbons.Draw (T.Surface, T.Square, Ribbon, Ctx.Ribbons);
                else
-                  Icon_Ribbons.Draw (C, Bounds, Ribbon, Ctx.Preview.Image.Legend);
+                  Icon_Ribbons.Draw (T.Surface, T.Square, Ribbon, Ctx.Preview.Image.Legend);
                end if;
-               if Badge.Form /= Icon_Badges.None and then Icon_Badges.Extra_Width (Badge, Edge) = 0 then
-                  Icon_Badges.Draw (C, Bounds, Badge, Ctx.Preview.Image.Mark);
+               if T.Show_Badge then
+                  Icon_Badges.Draw (C, T.Logical, Badge, Ctx.Preview.Image.Mark);
                end if;
                return;
             end if;
          end;
       end if;
       if not Valid (Ctx, Ref) then return; end if;
-      if Edge > Ctx.Items (1).Max_Edge then
+      if Edge > 2 * Ctx.Items (1).Max_Edge then
          if Ctx.Preview.Ref /= Ref then
             Ctx.Preview.Ref := No_Icon;
             Load (Ctx, Ref, Ctx.Preview.Image, Status);
@@ -148,9 +153,13 @@ package body CuBit.UI.Icon_Catalogs is
          return;
       end if;
       for Item of Ctx.Items loop
-         if Item.Ref = Ref and then Item.Image.Cached_Edge = Edge
-           and then Item.Image.Cached_Use_Tint = Use_Tint
-           and then (not Use_Tint or else Item.Image.Cached_Tint = Tint)
+         if Item.Ref = Ref and then
+           (if Edge <= Item.Max_Edge then
+               Item.Image.Cached_Edge = Edge and then Item.Image.Cached_Use_Tint = Use_Tint
+               and then (not Use_Tint or else Item.Image.Cached_Tint = Tint)
+            else
+               Item.Image.Dense_Edge = Edge and then Item.Image.Dense_Use_Tint = Use_Tint
+               and then (not Use_Tint or else Item.Image.Dense_Tint = Tint))
          then
             Paint (Item);
             return;
@@ -168,31 +177,9 @@ package body CuBit.UI.Icon_Catalogs is
    procedure Draw_Native
      (Ctx : in out Context; C : Canvas; Bounds : Rect; Ref : Icon_Ref)
    is
-      package G renames Client_Canvas_Geometry;
-      Visible : constant Rect := Clamp_Rect (C, Bounds);
-      function Physical (R : Rect) return Rect is
-         function X (V : Natural) return Natural is
-           (G.Relative (C.originX, V, C.densityNumerator, C.densityDenominator));
-         function Y (V : Natural) return Natural is
-           (G.Relative (C.originY, V, C.densityNumerator, C.densityDenominator));
-      begin
-         return (X (R.x), Y (R.y), X (R.x + R.w) - X (R.x), Y (R.y + R.h) - Y (R.y));
-      end Physical;
    begin
-      if Is_Empty (Visible) or else Ref = No_Icon then return; end if;
-      if C.densityNumerator = C.densityDenominator then
+      if not Is_Empty (Clamp_Rect (C, Bounds)) then
          Draw (Ctx, C, Bounds, Ref);
-      elsif Bounds.x <= G.Logical_Edge'Last - C.originX - Bounds.w
-        and then Bounds.y <= G.Logical_Edge'Last - C.originY - Bounds.h
-      then
-         declare
-            Clip : constant Rect := Physical (Visible);
-            Pixels : constant Canvas :=
-              (addr => C.addr, pitch => C.pitch, width => Clip.x + Clip.w, height => Clip.y + Clip.h,
-               clipEnabled => True, clip => Clip, others => <>);
-         begin
-            Draw (Ctx, Pixels, Physical (Bounds), Ref);
-         end;
       end if;
    end Draw_Native;
 end CuBit.UI.Icon_Catalogs;

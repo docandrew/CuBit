@@ -45,6 +45,7 @@ package Notes_View is
      (Action_None,
       Action_Save_Notes,
       Action_Copy_Note,
+      Action_Summarize_Note,
       Action_Publish_Todos,
       Action_Close);
 

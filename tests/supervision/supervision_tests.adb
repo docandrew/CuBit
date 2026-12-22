@@ -376,7 +376,7 @@ procedure Supervision_Tests is
    P2 : aliased constant String := "../../tests/device-builds/init-usb-live-build-test.ccl";
    P3 : aliased constant String := "../../tests/hardware/init-installed-build.ccl";
    P4 : aliased constant String := "../../tests/device-builds/init-installed-build-test.ccl";
-   P5 : aliased constant String := "../../tests/hardware/init-laptop-install.ccl";
+   P5 : aliased constant String := "../../tests/hardware/init-usb-live.ccl";
    P6 : aliased constant String := "../../tests/hardware/init-laptop-live.ccl";
    P7 : aliased constant String := "../../tests/headless/init-gpio-launch.ccl";
    Plan_Paths : constant array (1 .. 7) of Path_Access :=

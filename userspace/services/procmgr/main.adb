@@ -22,6 +22,7 @@ with CCL.Setting_Codecs.ACPI_Firmware_Profile;
 ------------------------------------------------------------------------------
 with CuBit.Waits;
 with CuBit.Secure_Zero;
+with CuBit.Filesystems.Access_Control;
 with CuBit.Memory_Loans;
 with CuBit.Introduction_Ledgers;
 with CuBit.Late_Introduction;
@@ -306,7 +307,7 @@ procedure main is
    EVENT_CHILD_EXIT : constant Unsigned_32 := 16#0103#;
    REPLY_OK     : constant Unsigned_32 := 16#F000#;
    REPLY_ERR    : constant Unsigned_32 := 16#F001#;
-   OP_SET_ACL   : constant Unsigned_32 := 16#0080#;
+   OP_CONFIG_SET_ACL : constant Unsigned_32 := 16#0080#;
 
    --  ELF buffer — reserved once as an owned region and committed as needed.
    INITIAL_BUF_PAGES : constant := 16;  --  64 KB starting size
@@ -4625,17 +4626,23 @@ procedure main is
                            end;
 
                            declare
-                              aclMsg : Message := NULL_MESSAGE;
+                              package FS_ACL renames CuBit.Filesystems.Access_Control;
+                              Total_Entries : constant Natural := fsCount + delegatedCount;
+                              aclMsg : Message;
                               aclTag : MessageTag;
                            begin
-                              aclMsg.tag := (label  => OP_SET_ACL,
-                                             length => 4,
-                                             protocol  => 0, ipc => <>,
-                                             reserved  => 0);
-                              aclMsg.words := [0 => To_Word (childPID),
-                                               1 => Unsigned_64 (fsCount + delegatedCount),
-                                               2 => DI.To_Word (targetDomain),
-                                               3 => 0];
+                              if childPID = No_Process
+                                or else targetDomain = DI.No_Domain
+                                or else Total_Entries not in FS_ACL.Scope_Entry_Count
+                              then
+                                 debugPrint ("procmgr: invalid filesystem ACL request parameters" & LF);
+                                 policyReady := False;
+                                 return;
+                              end if;
+                              aclMsg := FS_ACL.Set_Scoped_Profile_Request
+                                (Target      => childPID,
+                                 Domain      => targetDomain,
+                                 Entry_Count => FS_ACL.Scope_Entry_Count (Total_Entries));
                               aclTag := CuBit.Memory_Loans.Call_Lending
                                 (PH.Filesystem, aclMsg, FS_Buf, Writable => False,
                                  Deadline => CuBit.Messages.Wait_Forever);
@@ -4692,7 +4699,7 @@ procedure main is
                               aclRep : Message := NULL_MESSAGE;
                               Sent   : Boolean;
                            begin
-                              aclMsg.tag := (label  => OP_SET_ACL,
+                              aclMsg.tag := (label  => OP_CONFIG_SET_ACL,
                                              length => 4,
                                              protocol  => 0, ipc => <>,
                                              reserved  => 0);
@@ -4844,8 +4851,18 @@ procedure main is
                policyReady := False;
                return;
             end if;
-            aclMsg.tag := (label => OP_SET_ACL, length => 4, protocol => 0, ipc => <>, reserved => 0);
-            aclMsg.words := [0 => To_Word (childPID), 1 => Unsigned_64 (delegatedCount), 2 => DI.To_Word (targetDomain), 3 => 0];
+            if childPID = No_Process
+              or else targetDomain = DI.No_Domain
+              or else delegatedCount not in CuBit.Filesystems.Access_Control.Scope_Entry_Count
+            then
+               debugPrint ("procmgr: invalid delegated filesystem ACL parameters" & LF);
+               policyReady := False;
+               return;
+            end if;
+            aclMsg := CuBit.Filesystems.Access_Control.Set_Scoped_Profile_Request
+              (Target      => childPID,
+               Domain      => targetDomain,
+               Entry_Count => CuBit.Filesystems.Access_Control.Scope_Entry_Count (delegatedCount));
             aclTag := CuBit.Memory_Loans.Call_Lending
               (PH.Filesystem, aclMsg, FS_Buf, Writable => False,
                Deadline => CuBit.Messages.Wait_Forever);
@@ -16205,7 +16222,7 @@ procedure main is
              LAN_Allowed              => LAN_OK,
              Allow_Open_Text_To_Agent => P_Kind not in DP.Autonomous_Agent | DP.Ephemeral_Guest,
              Max_Locality             => Max_L,
-             Ram_Ceiling_MiB          => (if P_Kind = DP.Ephemeral_Guest then 512 else 2048))));
+             Ram_Ceiling_MiB          => (if P_Kind = DP.Ephemeral_Guest then 512 else 32_768))));
       Ignore := capCall (Ep, Req, Deadline_After (500));
    end Push_Models_Domain_Ceiling;
 

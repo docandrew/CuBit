@@ -13,6 +13,17 @@
   # (outbound TCP with DNS); each client still needs its own tls-scope.
   (start "tls.svc" (network approve-declared))
   (start "display.svc")
+  # ACPI (ACPI-ONE-001) + power manager (PWR-003/PWR-004): enables clean S5
+  # shutdown, hardware restart, and power status right inside `make run-desktop`.
+  (start "acpi.svc" (arguments (ACPI_Firmware_Profile kind => ACPI_Profile.Known_Windows))
+    (firmware-snapshot approve-declared) (acpi-hardware approve-declared) (platform-power approve-declared)
+    (acpi-firmware-data approve-declared) (acpi-pci-config approve-declared)
+    (stop-stage power-tail))
+  (start "power.svc"
+    (platform-power approve-declared)
+    (arguments (Power_Parameters undeclared_grace_ms => 2000 storage_deadline_ms => 10000
+                                 driver_grace_ms => 1000 button => Button_Policy.Power_Off
+                                 reading_age_ms => 60000)))
   # Dictionary, thesaurus and spelling (docs/lexicon.md).
   (start "lexicon.svc")
   # Collect below applications and Desktop; publishers never wait for it.

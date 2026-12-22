@@ -27,4 +27,18 @@ package GGUF_Builder is
      (Quant : Models.GGUF.GGML_Quant_Type := Models.GGUF.Quant_Q8_0)
       return Models.Broker.Byte_Array_Const_Access;
 
+   --  Synthetic Qwen 3 GGUF (per-head QK-RMSNorm + NeoX RoPE, Q8_0).
+   function Build_Qwen3_Tiny_GGUF
+      return Models.Broker.Byte_Array_Const_Access;
+
+   --  Synthetic Gemma 3 GGUF (sqrt(dim) embed scale, GeGLU, QK-RMSNorm,
+   --  post-attention & post-FFN RMSNorms, SWA + local/global RoPE, softcapping).
+   function Build_Gemma3_Tiny_GGUF
+      return Models.Broker.Byte_Array_Const_Access;
+
+   --  Synthetic Inkling 2 Loop-MoE GGUF (4 phys layers, 2x loop -> 6 logical
+   --  slots, 4 MoE experts top-2, ShortConv l_cache=4, RelAttn + Sinks + SWA).
+   function Build_Inkling2_Tiny_GGUF
+      return Models.Broker.Byte_Array_Const_Access;
+
 end GGUF_Builder;

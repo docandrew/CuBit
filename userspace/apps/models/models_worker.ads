@@ -25,12 +25,15 @@ package Models_Worker is
       Job_Try_Urgency,
       Job_Try_Policy,
       Job_Try_Summarize,
-      Job_Try_Generate);
+      Job_Try_Generate,
+      Job_Stream_Summarize,
+      Job_Stream_Generate);
 
    type Job_Request is record
       Kind         : Job_Kind := Job_None;
       Client       : MC.Client_Access := null;
       Preload_GGUF : Boolean := False;
+      Max_Tokens   : Positive := 96;
       Arg1         : MC.Bounded_Str;
       Arg2         : MC.Bounded_Str;
       Arg3         : MC.Bounded_Str;
@@ -45,6 +48,7 @@ package Models_Worker is
       Spam_Res    : MC.Spam_Reply;
       Urgency_Res : MC.Urgency_Reply;
       Text_Res    : MC.Text_Reply;
+      Stream_Res  : MC.Stream_Summary;
       Policy_Ok   : Boolean := False;
       Verdict     : Models.Policy.Admission_Verdict := Models.Policy.Deny_Inactive_Provider;
    end record;

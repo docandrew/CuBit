@@ -14,9 +14,13 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with CCL.IPC.Models_Contract;
 with CuBit.Console_Route;
+with CuBit.CVIF.Codec;
 with CuBit.Handles;
 with CuBit.Keys;
+with CuBit.Launch_Arguments;
+with CuBit.Launching;
 with CuBit.Logging;
 with CuBit.Monotonic;
 with CuBit.Process_Calls;
@@ -27,17 +31,23 @@ with CuBit.UI.Boxes.Events;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Busy_Bars;
 with CuBit.UI.Clipboard;
+with CuBit.UI.Context_Help;
 with CuBit.UI.Controls;
 with CuBit.UI.Editor;
 with CuBit.UI.Focus;
+with CuBit.UI.Icons;
 with CuBit.UI.Input;
+with CuBit.UI.Message_Dialogs;
 with CuBit.UI.Multiline_Edits;
 with CuBit.UI.State;
 with CuBit.UI.Status_Lines;
+with CuBit.UI.Symbols;
 with CuBit.UI.Tables;
+with CuBit.UI.Tooltips;
 with CuBit.UI_Metrics;
 with Models;
 with Models.Adapter;
+with Models.Catalog;
 with Models.Policy;
 with Models_Client;
 with Models_Library;
@@ -47,26 +57,32 @@ with CuBit.Messages; use CuBit.Messages;
 
 procedure Main is
    use ASCII;
-   package B    renames CuBit.UI.Boxes;
-   package BB   renames CuBit.UI.Busy_Bars;
-   package BE   renames CuBit.UI.Boxes.Events;
-   package BR   renames CuBit.UI.Boxes.Render;
-   package Ctl  renames CuBit.UI.Controls;
-   package Ed   renames CuBit.UI.Editor;
-   package Foc  renames CuBit.UI.Focus;
-   package H    renames CuBit.Handles;
-   package Keys renames CuBit.Keys;
-   package M    renames CuBit.UI_Metrics;
-   package MC   renames Models_Client;
-   package MEd  renames CuBit.UI.Multiline_Edits;
-   package ML   renames Models_Library;
-   package MW   renames Models_Worker;
-   package SL   renames CuBit.UI.Status_Lines;
-   package Tables renames CuBit.UI.Tables;
+   package B       renames CuBit.UI.Boxes;
+   package BB      renames CuBit.UI.Busy_Bars;
+   package BE      renames CuBit.UI.Boxes.Events;
+   package BR      renames CuBit.UI.Boxes.Render;
+   package Codec   renames CuBit.CVIF.Codec;
+   package Ctl     renames CuBit.UI.Controls;
+   package Dialogs renames CuBit.UI.Message_Dialogs;
+   package Ed      renames CuBit.UI.Editor;
+   package Foc     renames CuBit.UI.Focus;
+   package H       renames CuBit.Handles;
+   package Help    renames CuBit.UI.Context_Help;
+   package Icons   renames CuBit.UI.Icons;
+   package Keys    renames CuBit.Keys;
+   package M       renames CuBit.UI_Metrics;
+   package MC      renames Models_Client;
+   package MEd     renames CuBit.UI.Multiline_Edits;
+   package ML      renames Models_Library;
+   package MW      renames Models_Worker;
+   package SL      renames CuBit.UI.Status_Lines;
+   package Tables  renames CuBit.UI.Tables;
+   package TipsPkg renames CuBit.UI.Tooltips;
 
    use type BE.Semantic_Kind;
-   use type Ctl.Group_Tag;
+   use type Codec.Decode_Status;
    use type Ctl.Key_Index;
+   use type Dialogs.Answer;
    use type Keys.Key;
    use type MC.Client_Access;
    use type ML.Sort_Field;
@@ -77,6 +93,7 @@ procedure Main is
    use type Models.Spam_Verdict;
    use type MW.Job_Kind;
    use type Tables.Sort_Order;
+   use type CCL.IPC.Models_Contract.Stream_Stop_Reason;
 
    INITIAL_WIDTH    : constant Positive := 1000;
    INITIAL_HEIGHT   : constant Positive := 680;
@@ -99,6 +116,8 @@ procedure Main is
    GRP_LIB_TABLE    : constant Ctl.Action_Group := 11;
    GRP_TRY_TASK     : constant Ctl.Action_Group := 12;
    GRP_INPUTS       : constant Ctl.Action_Group := 13;
+   GRP_LIB_DOWNLOAD : constant Ctl.Action_Group := 14;
+   GRP_HELP         : constant Ctl.Action_Group := 15;
 
    ID_TABS_BASE        : constant B.Widget_Id := BR.Key_Id (GRP_TABS, 0);
    ID_SPLIT            : constant B.Widget_Id := BR.Key_Id (GRP_LAYOUT, 1);
@@ -108,7 +127,6 @@ procedure Main is
    ID_STATUS           : constant B.Widget_Id := BR.Key_Id (GRP_LAYOUT, 5);
    ID_BUSY             : constant B.Widget_Id := BR.Key_Id (GRP_LAYOUT, 6);
 
-   ACT_TECH_TOGGLE     : constant Ctl.Key_Index := 1;
    ACT_QUICK_LOAD      : constant Ctl.Key_Index := 2;
    ACT_LIB_DETAILS     : constant Ctl.Key_Index := 3;
    ACT_LIB_LOAD        : constant Ctl.Key_Index := 4;
@@ -116,6 +134,14 @@ procedure Main is
    ACT_TRY_RUN         : constant Ctl.Key_Index := 6;
    ACT_TRY_EXAMPLE     : constant Ctl.Key_Index := 7;
    ACT_TRY_CLEAR       : constant Ctl.Key_Index := 8;
+   ACT_LIB_DOWNLOAD    : constant Ctl.Key_Index := 9;
+   ACT_LIB_DETAIL_DL   : constant Ctl.Key_Index := 10;
+   ACT_TRY_CANCEL      : constant Ctl.Key_Index := 11;
+   ACT_TRY_REASONING   : constant Ctl.Key_Index := 12;
+
+   ID_HELP_TASK_MODEL  : constant B.Widget_Id := BR.Key_Id (GRP_HELP, 1);
+   ID_HELP_TASK_TECH   : constant B.Widget_Id := BR.Key_Id (GRP_HELP, 2);
+   ID_HELP_TRY_RESULT  : constant B.Widget_Id := BR.Key_Id (GRP_HELP, 3);
 
    ID_LIB_VIEW_SEG     : constant B.Widget_Id := BR.Key_Id (GRP_LIB_VIEW, 0);
    ID_TRY_TASK_SEG     : constant B.Widget_Id := BR.Key_Id (GRP_TRY_TASK, 0);
@@ -174,7 +200,22 @@ procedure Main is
    UI          : CuBit.UI.State.UI_State;
    Controls    : Ctl.Control_Map;
    Focus_Mgr   : aliased Foc.Focus_State;
+   Tips        : aliased TipsPkg.Tip_Table;
+   Tip_State   : TipsPkg.Tooltip;
+   Help_Dlg    : aliased Dialogs.Dialog;
+   Help_Art    : aliased Help.Cache;
+   Activate_Help_ID : Ctl.Control_ID := Ctl.NO_CONTROL;
+   Last_Mouse_X : Natural := 0;
+   Last_Mouse_Y : Natural := 0;
    Client      : MC.Client_Access;
+
+   --  Cached CuBit Isometric CVIF symbols (loaded once from CuBit.UI.Symbols).
+   type Sym_Kind is
+     (Sym_Mail, Sym_Docs, Sym_Try, Sym_Local, Sym_Shield, Sym_Cloud);
+   type Icon_24_Array is array (Sym_Kind) of aliased Icons.Icon_Object (24);
+   type Icon_32_Array is array (Sym_Kind) of aliased Icons.Icon_Object (32);
+   Sym_Icons_24 : Icon_24_Array;
+   Sym_Icons_32 : Icon_32_Array;
 
    Active_Tab    : Tab_Kind := Tab_Tasks;
    Selected_Task : Positive := 1;
@@ -182,7 +223,12 @@ procedure Main is
    Lib_Split_Pos : Natural := 625;
    Scroll_Left   : Natural := 0;
    Scroll_Right  : Natural := 0;
-   Show_Tech     : Boolean := False;
+
+   --  Background model download polling state
+   Fetch_Poll_Active   : Boolean := False;
+   Fetch_Pending_Model : String (1 .. MC.Max_Str) := [others => ' '];
+   Fetch_Pending_Len   : Natural := 0;
+   Fetch_Started_Ms    : Unsigned_64 := 0;
 
    --  Library state
    Lib_Items           : ML.Item_Array;
@@ -231,20 +277,23 @@ procedure Main is
    Last_Load    : MC.Load_Reply;
    Has_Load_Res : Boolean := False;
 
-   --  Try It result state
-   Try_Title  : String (1 .. 80)  := [others => ' '];
-   Try_T_Len  : Natural := 0;
-   Try_Badge  : String (1 .. 40)  := [others => ' '];
-   Try_B_Len  : Natural := 0;
-   Try_Tone   : B.Badge_Tone := B.Badge_Neutral;
-   Try_Line1  : String (1 .. 180) := [others => ' '];
-   Try_L1_Len : Natural := 0;
-   Try_Line2  : String (1 .. 180) := [others => ' '];
-   Try_L2_Len : Natural := 0;
-   Try_Output : String (1 .. 380) := [others => ' '];
-   Try_O_Len  : Natural := 0;
-   Try_Tech   : String (1 .. 200) := [others => ' '];
-   Try_K_Len  : Natural := 0;
+   --  Try It result & live streaming state
+   Try_Title          : String (1 .. 80)  := [others => ' '];
+   Try_T_Len          : Natural := 0;
+   Try_Badge          : String (1 .. 48)  := [others => ' '];
+   Try_B_Len          : Natural := 0;
+   Try_Tone           : B.Badge_Tone := B.Badge_Neutral;
+   Try_Line1          : String (1 .. 180) := [others => ' '];
+   Try_L1_Len         : Natural := 0;
+   Try_Line2          : String (1 .. 180) := [others => ' '];
+   Try_L2_Len         : Natural := 0;
+   Try_Output         : String (1 .. MC.Max_Stream) := [others => ' '];
+   Try_O_Len          : Natural := 0;
+   Try_Tech           : String (1 .. 240) := [others => ' '];
+   Try_K_Len          : Natural := 0;
+   Stream_Active      : Boolean := False;
+   Stream_Last_Chunks : Natural := 0;
+   Show_Reasoning     : Boolean := False;
 
    Status_Buf : String (1 .. 140) := [others => ' '];
    Status_Len : Natural := 0;
@@ -333,6 +382,30 @@ procedure Main is
       end if;
    end Task_Description;
 
+   function Friendly_GGUF_Name (Name : String) return String is
+   begin
+      if Name = "smollm2-135m-q8_0.gguf" or else Name = "SmolLM2-135M-Instruct-Q8_0.gguf" then
+         return "SmolLM2 135M";
+      elsif Name = "qwen2.5-1.5b-instruct-q4_k_m.gguf" then
+         return "Qwen 2.5 1.5B";
+      elsif Name = "qwen2.5-3b-instruct-q4_k_m.gguf" then
+         return "Qwen 2.5 3B";
+      elsif Name = "Qwen3-4B-Q4_K_M.gguf" or else Name = "qwen3-4b-q4_k_m.gguf" then
+         return "Qwen 3 4B";
+      elsif Name = "gemma-2-2b-it-Q4_K_M.gguf" or else Name = "gemma-2-2b-it-q4_k_m.gguf" then
+         return "Gemma 2 2B";
+      elsif Name = "gemma-3-4b-it-Q4_K_M.gguf" or else Name = "gemma-3-4b-it-q4_k_m.gguf" then
+         return "Gemma 3 4B";
+      elsif Name = "Inkling-2-Mini-Q4_K_M.gguf" or else Name = "inkling-2-mini-q4_k_m.gguf" then
+         return "Inkling 2 Mini 26B MoE";
+      else
+         return Name;
+      end if;
+   end Friendly_GGUF_Name;
+
+   function Is_External_GGUF (Id : String) return Boolean is
+     (Id'Length > 5 and then Id (Id'Last - 4 .. Id'Last) = ".gguf");
+
    function Friendly_Model_Name (Raw : String; Ext_Loaded : Boolean; Ext_Name : String) return String is
    begin
       if Raw = "ada.transformer.spam-q8" then
@@ -342,29 +415,174 @@ procedure Main is
       elsif Raw = "ada.transformer.spam-q4-shld" then
          return "Built-in Shielded Filter";
       elsif Raw = "gguf.local" or else Raw = "smollm2-135m-q8_0.gguf" then
-         if Ext_Loaded and then Ext_Name = "qwen2.5-1.5b-instruct-q4_k_m.gguf" then
-            return "Qwen 2.5 1.5B";
-         elsif Ext_Loaded then
-            return "SmolLM2 135M";
+         if Ext_Loaded then
+            return Friendly_GGUF_Name (Ext_Name);
          else
             return "SmolLM2 135M (not loaded)";
          end if;
       elsif Raw = "gguf.local-shielded" then
-         if Ext_Loaded and then Ext_Name = "qwen2.5-1.5b-instruct-q4_k_m.gguf" then
-            return "Qwen 2.5 1.5B (Shielded)";
-         elsif Ext_Loaded then
-            return "SmolLM2 135M (Shielded)";
+         if Ext_Loaded then
+            return Friendly_GGUF_Name (Ext_Name) & " (Shielded)";
          else
             return "SmolLM2 135M Shielded (not loaded)";
          end if;
-      elsif Raw = "qwen2.5-1.5b-instruct-q4_k_m.gguf" then
-         return "Qwen 2.5 1.5B";
+      elsif Is_External_GGUF (Raw) then
+         return Friendly_GGUF_Name (Raw);
       elsif Raw = "cloud.llm-flagship" then
          return "Cloud Assistant";
       else
          return Raw;
       end if;
    end Friendly_Model_Name;
+
+   function Backend_Short (Is_Cloud : Boolean := False) return String is
+   begin
+      if Is_Cloud then
+         return "Cloud";
+      elsif Snap.Status.GPU_Ready then
+         if Snap.Status.GPU_Backend.Len > 0 then
+            return "GPU · " & MC.Img (Snap.Status.GPU_Backend);
+         else
+            return "GPU";
+         end if;
+      else
+         return "CPU";
+      end if;
+   end Backend_Short;
+
+   function Playground_Model_Label
+     (Task_K   : Try_Task_Kind;
+      Is_Cloud : Boolean := False) return String
+   is
+      Ext_L : constant Boolean := Snap.Status.Ext_Loaded;
+      Ext_N : constant String  := MC.Img (Snap.Status.Ext_Model);
+   begin
+      if Is_Cloud then
+         return "Cloud Assistant";
+      end if;
+      case Task_K is
+         when Try_Spam =>
+            return Friendly_Model_Name (MC.Img (Snap.Status.Spam_Provider), Ext_L, Ext_N);
+         when Try_Urgency =>
+            return Friendly_Model_Name ("gguf.local", Ext_L, Ext_N);
+         when Try_Summarize =>
+            return Friendly_Model_Name (MC.Img (Snap.Status.Summ_Provider), Ext_L, Ext_N);
+         when Try_Assistant =>
+            return Friendly_Model_Name ("gguf.local", Ext_L, Ext_N);
+         when Try_Privacy =>
+            return "Policy Gate";
+      end case;
+   end Playground_Model_Label;
+
+   procedure Load_Symbols is
+      Pack   : Codec.Pack_View;
+      Status : Codec.Decode_Status;
+
+      procedure Load_One (Item : Sym_Kind; Name : String) is
+         Found : Boolean := False;
+         St    : Codec.Decode_Status;
+      begin
+         Icons.Load_From_Pack_Name
+           (Sym_Icons_24 (Item), CuBit.UI.Symbols.Bytes, Pack, Name, Found, St);
+         if not (Found and then St = Codec.OK) then
+            Icons.Clear (Sym_Icons_24 (Item));
+         end if;
+         Icons.Load_From_Pack_Name
+           (Sym_Icons_32 (Item), CuBit.UI.Symbols.Bytes, Pack, Name, Found, St);
+         if not (Found and then St = Codec.OK) then
+            Icons.Clear (Sym_Icons_32 (Item));
+         end if;
+      end Load_One;
+   begin
+      Codec.Inspect_Pack (CuBit.UI.Symbols.Bytes, Pack, Status);
+      if Status /= Codec.OK then
+         return;
+      end if;
+      Load_One (Sym_Mail,   "mail-server");
+      Load_One (Sym_Docs,   "object-store");
+      Load_One (Sym_Try,    "terminal");
+      Load_One (Sym_Local,  "server");
+      Load_One (Sym_Shield, "secure");
+      Load_One (Sym_Cloud,  "gateway");
+   end Load_Symbols;
+
+   --  Slots 0..5 = 24px symbols, slots 10..15 = 32px symbols.
+   function Lookup_Icon (Slot : Natural) return BR.Icon_Object_Access is
+   begin
+      if Slot <= Sym_Kind'Pos (Sym_Kind'Last) then
+         return Sym_Icons_24 (Sym_Kind'Val (Slot))'Unchecked_Access;
+      elsif Slot >= 10 and then Slot - 10 <= Sym_Kind'Pos (Sym_Kind'Last) then
+         return Sym_Icons_32 (Sym_Kind'Val (Slot - 10))'Unchecked_Access;
+      end if;
+      return null;
+   end Lookup_Icon;
+
+   function Task_Icon_Slot (Iface : String; Large : Boolean := False) return Natural is
+      S : constant Sym_Kind :=
+        (if Iface = "com.cubit-os.model.email-spam-classifier@1"
+            or else Iface = "com.cubit-os.model.email-urgency@1"
+         then Sym_Mail
+         elsif Iface = "com.cubit-os.model.text-summarizer@1"
+         then Sym_Docs
+         else Sym_Try);
+   begin
+      return Sym_Kind'Pos (S) + (if Large then 10 else 0);
+   end Task_Icon_Slot;
+
+   function Locality_Icon_Slot
+     (L : Models.Policy.Locality; Large : Boolean := False) return Natural
+   is
+      S : constant Sym_Kind :=
+        (case L is
+            when Models.Policy.Local_Shielded => Sym_Shield,
+            when Models.Policy.Local_Standard => Sym_Local,
+            when Models.Policy.Remote_LAN     => Sym_Local,
+            when Models.Policy.Remote_Cloud   => Sym_Cloud);
+   begin
+      return Sym_Kind'Pos (S) + (if Large then 10 else 0);
+   end Locality_Icon_Slot;
+
+   function Fmt_MiB_Str (MiB : Natural) return String is
+   begin
+      if MiB >= 1024 then
+         declare
+            Whole : constant Natural := MiB / 1024;
+            Tenth : constant Natural := ((MiB mod 1024) * 10) / 1024;
+         begin
+            return Trim_Nat (Whole) & "." & Trim_Nat (Tenth) & " GB";
+         end;
+      else
+         return Trim_Nat (MiB) & " MB";
+      end if;
+   end Fmt_MiB_Str;
+
+   function Is_Model_Fetching
+     (Raw_Id    : String;
+      Pct       : out Natural;
+      Verifying : out Boolean) return Boolean
+   is
+      Stage : constant String := MC.Img (Snap.Status.Fetch_Stage);
+      FMod  : constant String := MC.Img (Snap.Status.Fetch_Model);
+   begin
+      Pct       := 0;
+      Verifying := False;
+      if (Stage = "downloading" or else Stage = "verifying")
+        and then FMod = Raw_Id
+      then
+         Pct       := Snap.Status.Fetch_Pct;
+         Verifying := (Stage = "verifying");
+         return True;
+      end if;
+      if Fetch_Poll_Active
+        and then Fetch_Pending_Len > 0
+        and then Fetch_Pending_Model (1 .. Fetch_Pending_Len) = Raw_Id
+      then
+         Pct       := 0;
+         Verifying := False;
+         return True;
+      end if;
+      return False;
+   end Is_Model_Fetching;
 
    function Privacy_Badge (L : Models.Policy.Locality) return String is
      (case L is
@@ -389,9 +607,6 @@ procedure Main is
 
    function Mode_Raw (Md : Models.Adapter.Binding_Mode) return String is
      (if Md = Models.Adapter.Direct_Native then "Direct_Native" else "LLM_Adapted");
-
-   function Is_External_GGUF (Id : String) return Boolean is
-     (Id'Length > 5 and then Id (Id'Last - 4 .. Id'Last) = ".gguf");
 
    function Placeholder_From return String is
      (case Try_Task is
@@ -475,9 +690,14 @@ procedure Main is
          return "";
       end if;
       declare
-         Idx : constant Positive := Lib_Visible (Row);
-         E   : ML.Library_Item renames Lib_Items (Idx);
+         Idx  : constant Positive := Lib_Visible (Row);
+         E    : ML.Library_Item renames Lib_Items (Idx);
+         Pct  : Natural := 0;
+         Verf : Boolean := False;
       begin
+         if Col = 6 and then Is_Model_Fetching (ML.Raw_Id_Img (E), Pct, Verf) then
+            return (if Verf then "Verifying..." else Trim_Nat (Pct) & "%");
+         end if;
          return
            (case Col is
                when 1 => ML.Name_Img (E),
@@ -503,14 +723,19 @@ procedure Main is
          return Default;
       end if;
       declare
-         Idx : constant Positive := Lib_Visible (Row);
-         E   : ML.Library_Item renames Lib_Items (Idx);
+         Idx  : constant Positive := Lib_Visible (Row);
+         E    : ML.Library_Item renames Lib_Items (Idx);
+         Pct  : Natural := 0;
+         Verf : Boolean := False;
       begin
          if Idx = Lib_Selected_Idx then
             return Default;
          elsif Col = 5 then
             return (if E.Locality = Models.Policy.Remote_Cloud then Colors.danger else Colors.good);
          elsif Col = 6 then
+            if Is_Model_Fetching (ML.Raw_Id_Img (E), Pct, Verf) then
+               return Colors.accent;
+            end if;
             return (if E.Downloaded then Colors.good else Colors.muted);
          elsif Col in 3 | 4 then
             return Colors.muted;
@@ -553,8 +778,13 @@ procedure Main is
       end if;
    end Clip_Paste;
 
-   function Current_Extras return BR.Render_Extras is
-     ((Focus            => Focus_Mgr'Unchecked_Access,
+   function Current_Extras
+     (Full_Bounds : CuBit.UI.Rect := (others => 0)) return BR.Render_Extras is
+     ((Icons            => Lookup_Icon'Unrestricted_Access,
+       Tips             => Tips'Unchecked_Access,
+       Dialog           => Help_Dlg'Unchecked_Access,
+       Help_Art         => Help_Art'Unchecked_Access,
+       Focus            => Focus_Mgr'Unchecked_Access,
        Text_Inputs      => Lookup_Text_Input'Unrestricted_Access,
        Multiline_Inputs => Lookup_Multiline_Input'Unrestricted_Access,
        Table_Layouts    => Lookup_Table_Layout'Unrestricted_Access,
@@ -562,6 +792,8 @@ procedure Main is
        Table_Cells      => Lib_Table_Cell'Unrestricted_Access,
        Table_Inks       => Lib_Table_Ink'Unrestricted_Access,
        Table_Aligns     => Lib_Table_Aligns'Unrestricted_Access,
+       Full_Bounds      => Full_Bounds,
+       Activate_Help_ID => Activate_Help_ID,
        others           => <>));
 
    function Current_Hooks return BE.Event_Hooks is
@@ -612,12 +844,207 @@ procedure Main is
       if Client = null or else not Client.Ready or else MW.Is_Busy then
          return;
       end if;
+      Stream_Active      := Job.Kind in MW.Job_Stream_Summarize | MW.Job_Stream_Generate;
+      Stream_Last_Chunks := 0;
       Set_Status (Busy_Msg);
       MW.Submit (Job, Accepted);
       if not Accepted then
+         Stream_Active := False;
          Set_Status ("Busy — please wait for the current request.");
       end if;
    end Submit_Job;
+
+   procedure Trigger_Cancel_Stream is
+      Cancelled : Boolean := False;
+   begin
+      if not Stream_Active then
+         return;
+      end if;
+      MC.Cancel_Active_Stream (Cancelled);
+      if Cancelled then
+         Set_Status ("Stopping generation...");
+      end if;
+   end Trigger_Cancel_Stream;
+
+   procedure Sync_Live_Stream (Changed : out Boolean) is
+      Buf    : String (1 .. MC.Max_Stream);
+      Len    : Natural := 0;
+      Toks   : Natural := 0;
+      Ms     : Natural := 0;
+      Chunks : Natural := 0;
+      Act    : Boolean := False;
+   begin
+      Changed := False;
+      if not Stream_Active then
+         return;
+      end if;
+      MC.Snapshot_Live_Stream (Buf, Len, Toks, Ms, Chunks, Act);
+      if Chunks /= Stream_Last_Chunks or else Len /= Try_O_Len then
+         Stream_Last_Chunks := Chunks;
+         Copy_To (Try_Title, Try_T_Len,
+                  (if Try_Task = Try_Summarize then "Text Summaries" else "General Assistant"));
+         Copy_To (Try_Badge, Try_B_Len,
+                  "Streaming · " & Trim_Nat (Toks) & " tok · " & Backend_Short);
+         Try_Tone := B.Badge_Good;
+         Copy_To (Try_Line1, Try_L1_Len,
+                  "Model: " & Playground_Model_Label (Try_Task) & " (" & Backend_Short & ")");
+         Copy_To (Try_Line2, Try_L2_Len,
+                  (if Try_Task = Try_Summarize then "Summary:" else "Response:"));
+         Copy_To (Try_Output, Try_O_Len, (if Len > 0 then Buf (1 .. Len) else ""));
+         Changed := True;
+      end if;
+   end Sync_Live_Stream;
+
+   procedure Trigger_Download (Filename : String) is
+      Found : Boolean := False;
+      Idx   : Models.Catalog.Entry_Index := 1;
+   begin
+      Models.Catalog.Find_GGUF_Entry (Filename, Found, Idx);
+      if not Found then
+         Set_Status ("Model is not in the curated verified catalog.");
+         return;
+      end if;
+      declare
+         Model_Id : constant String  := Models.Catalog.Entry_Id (Idx);
+         Disp     : constant String  := Models.Catalog.Entry_Display_Name (Idx);
+         Host     : constant String  := Models.Catalog.Entry_Download_Host (Idx);
+         Path     : constant String  := Models.Catalog.Entry_Download_Path (Idx);
+         Pin      : constant String  := Models.Catalog.Entry_Pin (Idx);
+         Size_MiB : constant Natural := Models.Catalog.Entry_Size_MiB (Idx);
+         Need_MiB : constant Natural := Size_MiB + 64;
+         Free_MiB : constant Natural := Snap.Status.Free_Disk_MiB;
+         Size_S   : constant String  := Fmt_MiB_Str (Size_MiB);
+         Ram_S    : constant String  := Fmt_MiB_Str (Models.Catalog.Entry_Ram_MiB (Idx));
+      begin
+         if Snap.Status.Valid and then Free_MiB < Need_MiB then
+            Dialogs.Open
+              (Help_Dlg,
+               Kind    => Dialogs.Alert,
+               Title   => "Not Enough Disk Space",
+               Message =>
+                 Disp & " requires " & Fmt_MiB_Str (Need_MiB) &
+                 " on @system/models/, but only " & Fmt_MiB_Str (Free_MiB) &
+                 " is available." & LF & LF &
+                 "Install CuBitOS onto an internal SSD or free up disk space before downloading.");
+            Set_Status
+              ("Not enough disk space for " & Disp & " (needs " &
+               Fmt_MiB_Str (Need_MiB) & ", " & Fmt_MiB_Str (Free_MiB) & " free).");
+            return;
+         end if;
+
+         if Startup.Launch.Present then
+            declare
+               LB      : CuBit.Launch_Arguments.Builder;
+               B_Len   : CuBit.Launch_Arguments.Present_Length;
+               Acc     : Boolean := False;
+               Started : CuBit.Launching.Child;
+               Outcome : CuBit.Launching.Launch_Result;
+               Failure : CuBit.Launch_Arguments.Launch_Failure;
+               use type CuBit.Launching.Launch_Result;
+            begin
+               CuBit.Launch_Arguments.Start (LB);
+               CuBit.Launch_Arguments.Add_Argument (LB, "models-fetch.app", Acc);
+               if Acc then
+                  CuBit.Launch_Arguments.Add_Argument (LB, Model_Id, Acc);
+               end if;
+               if Acc then
+                  CuBit.Launch_Arguments.Finish (LB, B_Len, Acc);
+               end if;
+               if Acc then
+                  CuBit.Launching.Launch
+                    (CuBit.Launching.Using (Startup.Launch),
+                     "models-fetch.app", LB.Data (1 .. B_Len), [], Started, Outcome, Failure);
+                  pragma Unreferenced (Started, Failure);
+                  if Outcome = CuBit.Launching.Launched then
+                     Fetch_Poll_Active := True;
+                     Copy_To (Fetch_Pending_Model, Fetch_Pending_Len, Model_Id);
+                     Fetch_Started_Ms  := CuBit.Monotonic.Milliseconds;
+                     Next_Poll         := Fetch_Started_Ms + 250;
+                     Set_Status
+                       ("Downloading " & Disp & " (" & Size_S &
+                        ") — FIPS 140-3 SHA-256 verified...");
+                     debugPrint ("models-app: launched models-fetch.app " & Model_Id & LF);
+                     return;
+                  end if;
+               end if;
+            end;
+         end if;
+
+         Dialogs.Open
+           (Help_Dlg,
+            Kind    => Dialogs.Alert,
+            Title   => "Download " & Disp,
+            Message =>
+              Disp & " (" & Size_S & " disk · " & Ram_S & " RAM)" & LF &
+              "Source: https://" & Host & Path & LF &
+              "FIPS 140-3 SHA-256 pin: " & Pin & "..." & LF & LF &
+              "Run in a network-enabled session:" & LF &
+              "  models-fetch.app " & Model_Id);
+         Set_Status ("Download guide opened for " & Disp & ".");
+      end;
+   end Trigger_Download;
+
+   procedure Split_Reasoning
+     (Text        : String;
+      Has_Think   : out Boolean;
+      Think_First : out Positive;
+      Think_Last  : out Natural;
+      Ans_First   : out Positive;
+      Ans_Last    : out Natural)
+   is
+      Open_A  : constant String := "<think>";
+      Close_A : constant String := "</think>";
+      Open_B  : constant String := "<|content_thought|>";
+      Close_B : constant String := "<|content_text|>";
+
+      function Find_Sub (Hay, Needle : String; From : Positive) return Natural is
+      begin
+         if Needle'Length = 0 or else Hay'Length < Needle'Length or else From > Hay'Last then
+            return 0;
+         end if;
+         for I in From .. Hay'Last - Needle'Length + 1 loop
+            if Hay (I .. I + Needle'Length - 1) = Needle then
+               return I;
+            end if;
+         end loop;
+         return 0;
+      end Find_Sub;
+
+      procedure Try_Tags (Op, Cl : String) is
+         P_Op : constant Natural := Find_Sub (Text, Op, Text'First);
+         P_Cl : Natural;
+      begin
+         if P_Op = 0 then return; end if;
+         Has_Think   := True;
+         Think_First := P_Op + Op'Length;
+         P_Cl        := Find_Sub (Text, Cl, Think_First);
+         if P_Cl > 0 then
+            Think_Last := P_Cl - 1;
+            Ans_First  := P_Cl + Cl'Length;
+            while Ans_First <= Text'Last
+              and then Text (Ans_First) in ' ' | LF | CR | HT
+            loop
+               Ans_First := Ans_First + 1;
+            end loop;
+            Ans_Last := Text'Last;
+         else
+            Think_Last := Text'Last;
+            Ans_First  := Text'Last + 1;
+            Ans_Last   := Text'Last;
+         end if;
+      end Try_Tags;
+   begin
+      Has_Think   := False;
+      Think_First := Text'First;
+      Think_Last  := 0;
+      Ans_First   := Text'First;
+      Ans_Last    := Text'Last;
+      if Text'Length = 0 then return; end if;
+      Try_Tags (Open_A, Close_A);
+      if not Has_Think then
+         Try_Tags (Open_B, Close_B);
+      end if;
+   end Split_Reasoning;
 
    procedure Handle_Worker_Result (Res : MW.Job_Result) is
    begin
@@ -773,7 +1200,9 @@ procedure Main is
                if R.Ok and then R.Succeeded then
                   Copy_To (Try_Badge, Try_B_Len, Trim_Nat (R.Elapsed_Ms) & " ms");
                   Try_Tone := B.Badge_Good;
-                  Copy_To (Try_Line1, Try_L1_Len, "Summary:");
+                  Copy_To (Try_Line1, Try_L1_Len,
+                           "Model: " & Playground_Model_Label (Try_Summarize) &
+                           " (" & Backend_Short & ")  ·  " & Trim_Nat (R.Tokens) & " tok");
                   Try_L2_Len := 0;
                   Copy_To (Try_Output, Try_O_Len, MC.Img (R.Text));
                   Copy_To (Try_Tech, Try_K_Len,
@@ -785,7 +1214,7 @@ procedure Main is
                   Copy_To (Try_Badge, Try_B_Len, "Model Needed");
                   Try_Tone := B.Badge_Danger;
                   Copy_To (Try_Line1, Try_L1_Len,
-                           "Load SmolLM2 135M in the Library tab to summarize text.");
+                           "Load a local language model in the Library tab to summarize text.");
                   Try_L2_Len := 0; Try_O_Len := 0;
                   Copy_To (Try_Tech, Try_K_Len, MC.Img (R.Detail));
                end if;
@@ -801,8 +1230,10 @@ procedure Main is
                   Copy_To (Try_Badge, Try_B_Len, Trim_Nat (R.Elapsed_Ms) & " ms");
                   Try_Tone := B.Badge_Good;
                   Copy_To (Try_Line1, Try_L1_Len,
+                           "Model: " & Playground_Model_Label (Try_Assistant) &
+                           " (" & Backend_Short & ")  ·  " & Trim_Nat (R.Tokens) & " tok");
+                  Copy_To (Try_Line2, Try_L2_Len,
                            "Prompt: " & Last_Prompt_Buf (1 .. Last_Prompt_Len));
-                  Copy_To (Try_Line2, Try_L2_Len, "Response:");
                   Copy_To (Try_Output, Try_O_Len, MC.Img (R.Text));
                   Copy_To (Try_Tech, Try_K_Len,
                            "tokens=" & Trim_Nat (R.Tokens) &
@@ -812,9 +1243,56 @@ procedure Main is
                   Copy_To (Try_Badge, Try_B_Len, "Model Needed");
                   Try_Tone := B.Badge_Danger;
                   Copy_To (Try_Line1, Try_L1_Len,
-                           "Load SmolLM2 135M in the Library tab to use General Assistant.");
+                           "Load a local language model in the Library tab to use General Assistant.");
                   Try_L2_Len := 0; Try_O_Len := 0;
                   Copy_To (Try_Tech, Try_K_Len, MC.Img (R.Detail));
+               end if;
+            end;
+
+         when MW.Job_Stream_Summarize | MW.Job_Stream_Generate =>
+            declare
+               R      : MC.Stream_Summary renames Res.Stream_Res;
+               Is_Sum : constant Boolean := (Res.Kind = MW.Job_Stream_Summarize);
+               Task_K : constant Try_Task_Kind := (if Is_Sum then Try_Summarize else Try_Assistant);
+               B_Str  : constant String := Backend_Short (R.Cloud);
+            begin
+               Stream_Active := False;
+               Refresh_All;
+               Copy_To (Try_Title, Try_T_Len,
+                        (if Is_Sum then "Text Summaries" else "General Assistant"));
+               if R.Ok then
+                  if R.Stop_Reason = CCL.IPC.Models_Contract.Stop_Cancelled then
+                     Copy_To (Try_Badge, Try_B_Len,
+                              "Stopped · " & Trim_Nat (R.Tokens) & " tok");
+                     Try_Tone := B.Badge_Neutral;
+                     Set_Status ("Generation stopped.");
+                  else
+                     Copy_To (Try_Badge, Try_B_Len,
+                              Trim_Nat (R.Tokens) & " tok · " & Trim_Nat (R.Elapsed_Ms) & " ms");
+                     Try_Tone := B.Badge_Good;
+                     Set_Status ((if Is_Sum then "Summary ready." else "Assistant reply ready."));
+                  end if;
+                  Copy_To (Try_Line1, Try_L1_Len,
+                           "Model: " & Playground_Model_Label (Task_K, R.Cloud) &
+                           " (" & B_Str & ")");
+                  Copy_To (Try_Line2, Try_L2_Len,
+                           "Prompt: " & Last_Prompt_Buf (1 .. Last_Prompt_Len));
+                  Copy_To (Try_Output, Try_O_Len,
+                           (if R.Text_Len > 0 then R.Text (1 .. R.Text_Len) else ""));
+                  Copy_To (Try_Tech, Try_K_Len,
+                           "stream chunks=" & Trim_Nat (R.Chunks) &
+                           " tokens=" & Trim_Nat (R.Tokens) &
+                           " elapsed_ms=" & Trim_Nat (R.Elapsed_Ms) &
+                           " zeroized=" & (if R.Zeroized then "yes" else "no") &
+                           " stop=" & MC.Img (R.Detail));
+               else
+                  Copy_To (Try_Badge, Try_B_Len, "Model Needed");
+                  Try_Tone := B.Badge_Danger;
+                  Copy_To (Try_Line1, Try_L1_Len,
+                           "Load a local language model in the Library tab first.");
+                  Try_L2_Len := 0; Try_O_Len := 0;
+                  Copy_To (Try_Tech, Try_K_Len, MC.Img (R.Detail));
+                  Set_Status ("Request could not complete: " & MC.Img (R.Detail));
                end if;
             end;
       end case;
@@ -976,9 +1454,10 @@ procedure Main is
          when Try_Summarize =>
             Copy_To (Last_Prompt_Buf, Last_Prompt_Len, Body_S);
             Submit_Job
-              ((Kind         => MW.Job_Try_Summarize,
+              ((Kind         => MW.Job_Stream_Summarize,
                 Client       => Client,
                 Preload_GGUF => Need_P,
+                Max_Tokens   => 96,
                 Body_Text    => Make_BText (Body_S),
                 others       => <>),
                (if Need_P then "Loading SmolLM2 135M and summarizing..."
@@ -987,9 +1466,10 @@ procedure Main is
          when Try_Assistant =>
             Copy_To (Last_Prompt_Buf, Last_Prompt_Len, Body_S);
             Submit_Job
-              ((Kind         => MW.Job_Try_Generate,
+              ((Kind         => MW.Job_Stream_Generate,
                 Client       => Client,
                 Preload_GGUF => Need_P,
+                Max_Tokens   => 128,
                 Body_Text    => Make_BText (Body_S),
                 Locality     => Models.Policy.Local_Standard,
                 others       => <>),
@@ -1049,9 +1529,12 @@ procedure Main is
             Width_Growth => B.Fill);
             for V in 1 .. Lib_Visible_Count loop
                declare
-                  Idx : constant Positive := Lib_Visible (V);
-                  E   : ML.Library_Item renames Lib_Items (Idx);
-                  Sel : constant Boolean := (Idx = Lib_Selected_Idx);
+                  Idx  : constant Positive := Lib_Visible (V);
+                  E    : ML.Library_Item renames Lib_Items (Idx);
+                  Sel  : constant Boolean := (Idx = Lib_Selected_Idx);
+                  Pct  : Natural := 0;
+                  Verf : Boolean := False;
+                  Fetching : constant Boolean := Is_Model_Fetching (ML.Raw_Id_Img (E), Pct, Verf);
                begin
                   B.Begin_Card
                     (Layout,
@@ -1060,6 +1543,7 @@ procedure Main is
                      Padding  => M.Space_M,
                      Spacing  => M.Space_XS);
                      B.Begin_Row (Layout, Spacing => M.Space_XS, Width_Growth => B.Fill);
+                        B.Add_Icon (Layout, Locality_Icon_Slot (E.Locality), Edge => 24);
                         B.Add_Label (Layout, ML.Name_Img (E), B.Heading_Text, Fill => True);
                         B.Add_Badge (Layout, Privacy_Badge (E.Locality), Privacy_Tone (E.Locality));
                      B.End_Box (Layout);
@@ -1071,21 +1555,32 @@ procedure Main is
                      B.Add_Wrapping_Label (Layout, ML.Summary_Img (E), B.Body_Text);
                      B.Begin_Row (Layout, Spacing => M.Space_XS, Width_Growth => B.Fill);
                         B.Add_Badge (Layout, ML.Primary_Img (E), B.Badge_Neutral);
-                        if E.Loaded then
+                        if Fetching then
+                           B.Add_Badge
+                             (Layout,
+                              (if Verf then "Verifying..." else "Downloading " & Trim_Nat (Pct) & "%"),
+                              B.Badge_Neutral);
+                        elsif E.Loaded then
                            B.Add_Badge (Layout, "In Memory", B.Badge_Good);
                         elsif E.Downloaded then
                            B.Add_Badge (Layout, "Downloaded", B.Badge_Good);
                         end if;
                         B.Add_Label (Layout, "", B.Muted_Text, Fill => True);
                         B.Add_Button
-                          (Layout, "View Details",
+                          (Layout, "Details",
                            BR.Key_Id (GRP_LIB_DETAILS, Ctl.Key_Index (Idx)));
-                        if E.Loadable then
+                        if E.Loadable and then E.Downloaded then
                            B.Add_Button
                              (Layout, (if E.Loaded then "Reload" else "Load"),
                               BR.Key_Id (GRP_LIB_LOAD, Ctl.Key_Index (Idx)),
-                              Tone    => (if E.Downloaded then B.Button_Accent else B.Button_Normal),
+                              Tone    => B.Button_Accent,
                               Enabled => not Busy);
+                        elsif E.Loadable and then not E.Downloaded then
+                           B.Add_Button
+                             (Layout, (if Fetching then "Downloading..." else "Download"),
+                              BR.Key_Id (GRP_LIB_DOWNLOAD, Ctl.Key_Index (Idx)),
+                              Tone    => B.Button_Normal,
+                              Enabled => not Busy and then not Fetching);
                         end if;
                      B.End_Box (Layout);
                   B.End_Box (Layout);
@@ -1095,7 +1590,10 @@ procedure Main is
       end Emit_Library_Grid;
 
       procedure Emit_Model_Details_Pane is
-         E : ML.Library_Item renames Lib_Items (Lib_Selected_Idx);
+         E    : ML.Library_Item renames Lib_Items (Lib_Selected_Idx);
+         Pct  : Natural := 0;
+         Verf : Boolean := False;
+         Fetching : constant Boolean := Is_Model_Fetching (ML.Raw_Id_Img (E), Pct, Verf);
          Data_Stays : constant String :=
            (case E.Locality is
                when Models.Policy.Local_Shielded => "On-device, zero-trace (memory wiped after use)",
@@ -1126,8 +1624,14 @@ procedure Main is
          B.Begin_Scroll (Layout, ID_SCROLL_RIGHT, Scroll_Right, Sunken => False);
             B.Begin_Section (Layout, ML.Name_Img (E));
                B.Begin_Row (Layout, Spacing => M.Space_S, Width_Growth => B.Fill);
+                  B.Add_Icon (Layout, Locality_Icon_Slot (E.Locality, Large => True), Edge => 32);
                   B.Add_Badge (Layout, Privacy_Badge (E.Locality), Privacy_Tone (E.Locality));
-                  if E.Downloaded then
+                  if Fetching then
+                     B.Add_Badge
+                       (Layout,
+                        (if Verf then "Verifying..." else "Downloading " & Trim_Nat (Pct) & "%"),
+                        B.Badge_Neutral);
+                  elsif E.Downloaded then
                      B.Add_Badge (Layout, "Downloaded", B.Badge_Good);
                   else
                      B.Add_Badge (Layout, "Not Downloaded", B.Badge_Neutral);
@@ -1141,6 +1645,11 @@ procedure Main is
                        (Layout, (if E.Loaded then "Reload" else "Load"),
                         BR.Key_Id (GRP_ACTIONS, ACT_LIB_DETAIL_LOAD),
                         Tone => B.Button_Accent, Enabled => not Busy);
+                  elsif E.Loadable and then not E.Downloaded then
+                     B.Add_Button
+                       (Layout, (if Fetching then "Downloading..." else "Download"),
+                        BR.Key_Id (GRP_ACTIONS, ACT_LIB_DETAIL_DL),
+                        Tone => B.Button_Accent, Enabled => not Busy and then not Fetching);
                   end if;
                B.End_Box (Layout);
                B.Add_Wrapping_Label (Layout, ML.Summary_Img (E), B.Body_Text);
@@ -1222,18 +1731,28 @@ procedure Main is
       Lib_Cols.Order := (if Lib_Sort_Asc then Tables.Ascending else Tables.Descending);
 
       Ctl.Clear (Controls);
+      TipsPkg.Clear (Tips);
       CuBit.UI.Fill_Rect (C, Full, Colors.face);
       B.Clear (Layout);
 
       B.Begin_App_Shell (Layout);
-         --  1. Declarative Machined Alloy Horizontal Tab Strip
+         --  1. Declarative Machined Alloy Horizontal Tab Strip + live GPU/status badges
          B.Begin_Row (Layout, Spacing => M.Space_S, Width_Growth => B.Fill);
             B.Add_Tab_Strip
               (Layout, "Tasks|Library|Try It",
                Selected_Index => Tab_Kind'Pos (Active_Tab),
                First_Id       => ID_TABS_BASE,
                Fill           => True);
-            if not (Snap.Status.Valid and then Snap.Status.Ready) then
+            if Snap.Status.Valid and then Snap.Status.Ready then
+               if Snap.Status.GPU_Ready then
+                  B.Add_Badge (Layout, Backend_Short, B.Badge_Good);
+                  if Snap.Status.GPU_Shield_Exclusive then
+                     B.Add_Badge (Layout, "Shielded GPU", B.Badge_Good);
+                  end if;
+               else
+                  B.Add_Badge (Layout, "CPU", B.Badge_Neutral);
+               end if;
+            else
                B.Add_Badge (Layout, "Service Offline", B.Badge_Danger);
             end if;
          B.End_Box (Layout);
@@ -1265,6 +1784,7 @@ procedure Main is
                               Id       => BR.Key_Id (GRP_TASK_CARD, Ctl.Key_Index (I)),
                               Selected => (I = Selected_Task));
                               B.Begin_Row (Layout, Spacing => M.Space_S, Width_Growth => B.Fill);
+                                 B.Add_Icon (Layout, Task_Icon_Slot (Iface_S), Edge => 24);
                                  B.Add_Label (Layout, Task_Title (Iface_S), B.Heading_Text, Fill => True);
                                  B.Add_Badge (Layout, Privacy_Badge (Item.Locality), Privacy_Tone (Item.Locality));
                               B.End_Box (Layout);
@@ -1283,9 +1803,25 @@ procedure Main is
                            Sel     : MC.Binding_Item renames Snap.Bindings (Selected_Task);
                            Iface_S : constant String := MC.Img (Sel.Iface);
                            Prov_S  : constant String := MC.Img (Sel.Provider);
+                           Tech_Info : constant String :=
+                             "Interface & runtime binding details" & LF &
+                             "Interface: " & Iface_S & LF &
+                             "Provider: " & Prov_S & LF &
+                             "Mode: " & Mode_Raw (Sel.Mode) & LF &
+                             "Config: " & (if Sel.Persisted then "Saved (models.slot.*)" else "Default") & LF &
+                             "Backend: " & Backend_Short &
+                             (if Snap.Status.GPU_Device.Len > 0
+                              then " (" & MC.Img (Snap.Status.GPU_Device) & ")" else "");
                         begin
                            B.Begin_Section (Layout, Task_Title (Iface_S));
-                              B.Add_Wrapping_Label (Layout, Task_Description (Iface_S), B.Body_Text);
+                              B.Begin_Row (Layout, Spacing => M.Space_S, Width_Growth => B.Fill);
+                                 B.Add_Icon (Layout, Task_Icon_Slot (Iface_S, Large => True), Edge => 32);
+                                 B.Add_Wrapping_Label (Layout, Task_Description (Iface_S), B.Body_Text);
+                                 B.Add_Context_Help
+                                   (Layout, ID_HELP_TASK_TECH,
+                                    Title => Task_Title (Iface_S) & " — Technical Details",
+                                    Text  => Tech_Info);
+                              B.End_Box (Layout);
                               B.Add_Key_Value (Layout, "Used By", Task_Apps (Iface_S), Key_Width => 96);
                               B.Add_Key_Value
                                 (Layout, "Active Model",
@@ -1295,6 +1831,17 @@ procedure Main is
                            B.End_Box (Layout);
 
                            B.Begin_Section (Layout, "Choose Model");
+                              B.Begin_Row (Layout, Spacing => M.Space_S, Width_Growth => B.Fill);
+                                 B.Add_Label
+                                   (Layout, "Cloud models are always blocked in Shielded zones.",
+                                    B.Muted_Text, Fill => True);
+                                 B.Add_Context_Help
+                                   (Layout, ID_HELP_TASK_MODEL,
+                                    Title => "Trust Zone Privacy",
+                                    Text  =>
+                                      "Shielded zones stay strictly on-device." & LF &
+                                      "Shielded Trust Zones never permit external Cloud models and wipe inference buffers (CPU & GPU) after each request.");
+                              B.End_Box (Layout);
                               if Selected_Task = 1 then
                                  for J in Spam_Choices'Range loop
                                     declare
@@ -1331,14 +1878,13 @@ procedure Main is
                                  if Ext_L then
                                     B.Add_Wrapping_Label
                                       (Layout,
-                                       "Powered on this device by " &
-                                       Friendly_Model_Name (Ext_N, True, Ext_N) &
-                                       ". Switch or load another language model from the Library tab.",
+                                       "Powered by " & Friendly_Model_Name (Ext_N, True, Ext_N) &
+                                       " (" & Backend_Short & "). Switch models in Library.",
                                        B.Body_Text);
                                  else
                                     B.Add_Wrapping_Label
                                       (Layout,
-                                       "This task uses a local language model. Load SmolLM2 135M to enable it on this device.",
+                                       "Load a local language model to enable this task.",
                                        B.Muted_Text);
                                     B.Add_Button
                                       (Layout, "Load SmolLM2 135M",
@@ -1347,51 +1893,6 @@ procedure Main is
                                  end if;
                               end if;
                            B.End_Box (Layout);
-
-                           B.Begin_Section (Layout, "Trust Zone Privacy");
-                              B.Add_Wrapping_Label
-                                (Layout,
-                                 "Shielded zones always keep your data on this device and clear memory after each request. Cloud models are never allowed in Shielded zones.",
-                                 B.Muted_Text);
-                           B.End_Box (Layout);
-
-                           B.Add_Checkbox
-                             (Layout, "Show technical details", Checked => Show_Tech,
-                              Id => BR.Key_Id (GRP_ACTIONS, ACT_TECH_TOGGLE));
-
-                           if Show_Tech then
-                              B.Begin_Section (Layout, "Technical Details");
-                                 B.Add_Key_Value (Layout, "Interface", Iface_S, Key_Width => 96);
-                                 B.Add_Key_Value (Layout, "Provider ID", Prov_S, Key_Width => 96);
-                                 B.Add_Key_Value (Layout, "Mode", Mode_Raw (Sel.Mode), Key_Width => 96);
-                                 B.Add_Key_Value
-                                   (Layout, "Config",
-                                    (if Sel.Persisted then "Saved (models.slot.*)" else "Default"),
-                                    Key_Width => 96);
-                                 for A in 1 .. Snap.Adapter_Count loop
-                                    declare
-                                       Ad : MC.Adapter_Item renames Snap.Adapters (A);
-                                    begin
-                                       if MC.Img (Ad.Iface) = Iface_S then
-                                          B.Begin_Row (Layout, Spacing => M.Space_S, Width_Growth => B.Fill);
-                                             B.Add_Label (Layout, "adapter: " & MC.Img (Ad.Model_Hint),
-                                                          B.Code_Text, Fill => True);
-                                             B.Add_Badge
-                                               (Layout,
-                                                (if Ad.Constrained_Enum
-                                                 then "Enum(" & Trim_Nat (Ad.Variants) & ")"
-                                                 else "Text"),
-                                                (if Ad.Constrained_Enum then B.Badge_Good else B.Badge_Neutral));
-                                             B.Add_Badge
-                                               (Layout,
-                                                (if Ad.Closed_Narrow then "Closed" else "Open"),
-                                                (if Ad.Closed_Narrow then B.Badge_Good else B.Badge_Neutral));
-                                          B.End_Box (Layout);
-                                       end if;
-                                    end;
-                                 end loop;
-                              B.End_Box (Layout);
-                           end if;
                         end;
                      end if;
                   B.End_Box (Layout);
@@ -1403,7 +1904,15 @@ procedure Main is
                   Can_Load : constant Boolean :=
                     Has_Sel and then Lib_Items (Lib_Selected_Idx).Loadable
                     and then Lib_Items (Lib_Selected_Idx).Downloaded;
+                  Can_DL   : constant Boolean :=
+                    Has_Sel and then Lib_Items (Lib_Selected_Idx).Loadable
+                    and then not Lib_Items (Lib_Selected_Idx).Downloaded;
                   Sel_Load : constant Boolean := Has_Sel and then Lib_Items (Lib_Selected_Idx).Loaded;
+                  Sel_Pct  : Natural := 0;
+                  Sel_Verf : Boolean := False;
+                  Sel_Fetching : constant Boolean :=
+                    Has_Sel and then Is_Model_Fetching
+                      (ML.Raw_Id_Img (Lib_Items (Lib_Selected_Idx)), Sel_Pct, Sel_Verf);
                begin
                   B.Begin_Toolbar (Layout, Spacing => M.Space_S);
                      B.Add_Text_Input
@@ -1421,7 +1930,7 @@ procedure Main is
                         First_Id       => ID_LIB_VIEW_SEG);
                      B.Add_Separator (Layout);
                      BR.Add_Toggle_Button
-                       (Layout, "View Details",
+                       (Layout, "Details",
                         Active => Lib_Details_Open,
                         Id     => BR.Key_Id (GRP_ACTIONS, ACT_LIB_DETAILS));
                      if Can_Load then
@@ -1429,6 +1938,13 @@ procedure Main is
                           (Layout, (if Sel_Load then "Reload" else "Load"),
                            BR.Key_Id (GRP_ACTIONS, ACT_LIB_LOAD),
                            Tone => B.Button_Accent, Enabled => not Busy);
+                     elsif Can_DL then
+                        B.Add_Button
+                          (Layout,
+                           (if Sel_Fetching then "Downloading..." else "Download"),
+                           BR.Key_Id (GRP_ACTIONS, ACT_LIB_DOWNLOAD),
+                           Tone => B.Button_Accent,
+                           Enabled => not Busy and then not Sel_Fetching);
                      end if;
                   B.End_Box (Layout);
                end;
@@ -1551,15 +2067,23 @@ procedure Main is
                         (if Try_Task = Try_Privacy then "Verify Shielded Zone Privacy" else "Run"),
                         BR.Key_Id (GRP_ACTIONS, ACT_TRY_RUN),
                         Tone => B.Button_Accent, Enabled => not Busy);
+                     if Stream_Active then
+                        B.Add_Button
+                          (Layout, "Stop",
+                           BR.Key_Id (GRP_ACTIONS, ACT_TRY_CANCEL),
+                           Tone => B.Button_Danger);
+                     end if;
                      if Try_Task /= Try_Privacy then
                         B.Add_Button
-                          (Layout, "Fill Example",
+                          (Layout, "Example",
                            BR.Key_Id (GRP_ACTIONS, ACT_TRY_EXAMPLE), Enabled => not Busy);
                         B.Add_Button
                           (Layout, "Clear",
                            BR.Key_Id (GRP_ACTIONS, ACT_TRY_CLEAR), Enabled => not Busy);
                         B.Add_Label
-                          (Layout, "Leave blank to run with the gray suggestion, or type your own.",
+                          (Layout,
+                           "Active: " & Playground_Model_Label (Try_Task) &
+                           " (" & Backend_Short & ")",
                            B.Muted_Text, Fill => True);
                      end if;
                   B.End_Box (Layout);
@@ -1573,6 +2097,12 @@ procedure Main is
                            if Try_B_Len > 0 then
                               B.Add_Badge (Layout, Try_Badge (1 .. Try_B_Len), Try_Tone);
                            end if;
+                           if Try_K_Len > 0 then
+                              B.Add_Context_Help
+                                (Layout, ID_HELP_TRY_RESULT,
+                                 Title => "Inference Details",
+                                 Text  => "Execution telemetry" & LF & Try_Tech (1 .. Try_K_Len));
+                           end if;
                         B.End_Box (Layout);
                         if Try_L1_Len > 0 then
                            B.Add_Wrapping_Label (Layout, Try_Line1 (1 .. Try_L1_Len), B.Body_Text);
@@ -1581,21 +2111,39 @@ procedure Main is
                            B.Add_Wrapping_Label (Layout, Try_Line2 (1 .. Try_L2_Len), B.Muted_Text);
                         end if;
                         if Try_O_Len > 0 then
-                           B.Add_Wrapping_Label (Layout, Try_Output (1 .. Try_O_Len), B.Body_Text);
-                        end if;
-                        if Show_Tech and then Try_K_Len > 0 then
-                           B.Add_Wrapping_Label (Layout, Try_Tech (1 .. Try_K_Len), B.Code_Text);
+                           declare
+                              Has_Think   : Boolean;
+                              Think_First : Positive;
+                              Think_Last  : Natural;
+                              Ans_First   : Positive;
+                              Ans_Last    : Natural;
+                              Out_S       : constant String := Try_Output (1 .. Try_O_Len);
+                           begin
+                              Split_Reasoning
+                                (Out_S, Has_Think, Think_First, Think_Last, Ans_First, Ans_Last);
+                              if Has_Think then
+                                 if Ans_Last >= Ans_First then
+                                    B.Add_Wrapping_Label (Layout, Out_S (Ans_First .. Ans_Last), B.Body_Text);
+                                 end if;
+                                 BR.Add_Toggle_Button
+                                   (Layout,
+                                    (if Show_Reasoning then "Hide Reasoning" else "Show Reasoning"),
+                                    Active => Show_Reasoning,
+                                    Id     => BR.Key_Id (GRP_ACTIONS, ACT_TRY_REASONING));
+                                 if Show_Reasoning and then Think_Last >= Think_First then
+                                    B.Add_Wrapping_Label (Layout, Out_S (Think_First .. Think_Last), B.Muted_Text);
+                                 end if;
+                              else
+                                 B.Add_Wrapping_Label (Layout, Out_S, B.Body_Text);
+                              end if;
+                           end;
                         end if;
                      else
                         B.Add_Label
-                          (Layout, "Type your own text above or press Run to test with the suggestion.",
+                          (Layout, "Enter text above or press Run to test.",
                            B.Muted_Text);
                      end if;
                   B.End_Box (Layout);
-
-                  B.Add_Checkbox
-                    (Layout, "Show technical details", Checked => Show_Tech,
-                     Id => BR.Key_Id (GRP_ACTIONS, ACT_TECH_TOGGLE));
                B.End_Box (Layout);
          end case;
 
@@ -1607,7 +2155,8 @@ procedure Main is
       BR.Clamp_Scroll (Layout, ID_SCROLL_LEFT, Scroll_Left);
       BR.Clamp_Scroll (Layout, ID_SCROLL_RIGHT, Scroll_Right);
       BR.Draw (C, UI, Controls, Layout, Colors, Full,
-               Retained_Input => True, Extras => Current_Extras);
+               Retained_Input => True, Extras => Current_Extras (Full));
+      Activate_Help_ID := Ctl.NO_CONTROL;
 
       if Busy then
          declare
@@ -1644,6 +2193,12 @@ procedure Main is
             SL.Draw (C, B.Bounds (Layout, ID_STATUS), Colors, Status_Text, Hints, Right_Status);
          end;
       end;
+
+      if Dialogs.Is_Open (Help_Dlg) then
+         Dialogs.Draw (C, Help_Dlg, Full, Colors, Last_Mouse_X, Last_Mouse_Y);
+      else
+         TipsPkg.Draw (C, Tip_State, Tips, Full, Colors);
+      end if;
 
       CuBit.UI.State.Finish_Frame (UI);
    end Render;
@@ -1699,8 +2254,6 @@ procedure Main is
 
          when GRP_ACTIONS =>
             case Key.Index is
-               when ACT_TECH_TOGGLE =>
-                  Show_Tech := not Show_Tech;
                when ACT_QUICK_LOAD =>
                   Trigger_Load (DEFAULT_GGUF);
                when ACT_LIB_DETAILS =>
@@ -1712,8 +2265,16 @@ procedure Main is
                   if Lib_Selected_Idx <= Lib_Count and then Lib_Items (Lib_Selected_Idx).Loadable then
                      Trigger_Load (ML.Raw_Id_Img (Lib_Items (Lib_Selected_Idx)));
                   end if;
+               when ACT_LIB_DOWNLOAD | ACT_LIB_DETAIL_DL =>
+                  if Lib_Selected_Idx <= Lib_Count and then Lib_Items (Lib_Selected_Idx).Loadable then
+                     Trigger_Download (ML.Raw_Id_Img (Lib_Items (Lib_Selected_Idx)));
+                  end if;
                when ACT_TRY_RUN =>
                   Run_Try_Current;
+               when ACT_TRY_CANCEL =>
+                  Trigger_Cancel_Stream;
+               when ACT_TRY_REASONING =>
+                  Show_Reasoning := not Show_Reasoning;
                when ACT_TRY_EXAMPLE =>
                   Fill_Try_Example;
                when ACT_TRY_CLEAR =>
@@ -1721,6 +2282,9 @@ procedure Main is
                when others =>
                   null;
             end case;
+
+         when GRP_HELP =>
+            Activate_Help_ID := Ctl.To_Control_ID (Key);
 
          when GRP_TASK_CARD =>
             if Natural (Key.Index) in 1 .. Snap.Binding_Count then
@@ -1777,6 +2341,14 @@ procedure Main is
                Trigger_Load (ML.Raw_Id_Img (Lib_Items (Positive (Key.Index))));
             end if;
 
+         when GRP_LIB_DOWNLOAD =>
+            if Natural (Key.Index) in 1 .. Lib_Count
+              and then Lib_Items (Positive (Key.Index)).Loadable
+            then
+               Lib_Selected_Idx := Positive (Key.Index);
+               Trigger_Download (ML.Raw_Id_Img (Lib_Items (Positive (Key.Index))));
+            end if;
+
          when others =>
             null;
       end case;
@@ -1798,6 +2370,60 @@ procedure Main is
       elsif Event.kind = CuBit.UI.App.INPUT_CONFIGURE then
          Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
          return;
+      end if;
+
+      if Event.kind in CuBit.UI.Input.INPUT_POINTER_MOVE
+                     | CuBit.UI.Input.INPUT_POINTER_DOWN
+                     | CuBit.UI.Input.INPUT_POINTER_UP
+      then
+         Last_Mouse_X := Natural (Event.payload0 and 16#FFFF#);
+         Last_Mouse_Y := Natural (Shift_Right (Event.payload0, 32) and 16#FFFF#);
+      end if;
+
+      if Dialogs.Is_Open (Help_Dlg) then
+         declare
+            Ans  : Dialogs.Answer := Dialogs.No_Answer;
+            Full : constant CuBit.UI.Rect := CuBit.UI.App.Full_Rect (Win_Arg);
+         begin
+            Dialogs.Layout (Help_Dlg, Full);
+            if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+               Dialogs.Handle_Key
+                 (Help_Dlg,
+                  (Modifiers => Event.modifiers, Pressed => CuBit.UI.Input.Key_Of (Event)),
+                  Ans);
+            elsif Event.kind = CuBit.UI.Input.INPUT_POINTER_MOVE then
+               Dialogs.Handle_Pointer (Help_Dlg, Ctl.Pointer_Move, Last_Mouse_X, Last_Mouse_Y, Ans);
+            elsif Event.kind = CuBit.UI.Input.INPUT_POINTER_DOWN then
+               Dialogs.Handle_Pointer (Help_Dlg, Ctl.Pointer_Press, Last_Mouse_X, Last_Mouse_Y, Ans);
+            elsif Event.kind = CuBit.UI.Input.INPUT_POINTER_UP then
+               Dialogs.Handle_Pointer (Help_Dlg, Ctl.Pointer_Release, Last_Mouse_X, Last_Mouse_Y, Ans);
+            end if;
+            pragma Unreferenced (Ans);
+            Dirty := Full;
+            return;
+         end;
+      end if;
+
+      if Event.kind = CuBit.UI.Input.INPUT_POINTER_MOVE then
+         declare
+            Tip_Dmg : CuBit.UI.Rect;
+         begin
+            TipsPkg.Pointer_At
+              (Tip_State, Tips, Controls, Last_Mouse_X, Last_Mouse_Y,
+               CuBit.Monotonic.Milliseconds, Tip_Dmg);
+            if not CuBit.UI.Is_Empty (Tip_Dmg) then
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            end if;
+         end;
+      elsif Event.kind in CuBit.UI.Input.INPUT_POINTER_DOWN | CuBit.UI.App.INPUT_KEY_DOWN then
+         declare
+            Tip_Dmg : CuBit.UI.Rect;
+         begin
+            TipsPkg.Dismiss (Tip_State, Tip_Dmg);
+            if not CuBit.UI.Is_Empty (Tip_Dmg) then
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            end if;
+         end;
       end if;
 
       --  1. Toolkit-owned focus, text editing, clipboard, wheel, and table routing.
@@ -1939,12 +2565,19 @@ procedure Main is
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
-      Now_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Now_Ms  : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Tip_Due : constant Unsigned_64 := TipsPkg.Next_Deadline (Tip_State);
+      Due     : Unsigned_64 := Next_Poll;
    begin
       if MW.Is_Busy then
-         return BB.Next_Frame (Now_Ms);
+         Due := Unsigned_64'Min (Due, BB.Next_Frame (Now_Ms));
+      elsif Fetch_Poll_Active then
+         Due := Unsigned_64'Min (Due, Now_Ms + 250);
       end if;
-      return Next_Poll;
+      if Tip_Due > 0 and then Tip_Due < Due then
+         Due := Tip_Due;
+      end if;
+      return Due;
    end Next_Deadline;
 
    procedure On_Tick
@@ -1953,17 +2586,53 @@ procedure Main is
       Running : in out Boolean)
    is
       pragma Unreferenced (Running);
-      Now_Ms  : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-      Changed : Boolean := False;
+      Now_Ms         : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Changed        : Boolean := False;
+      Stream_Changed : Boolean := False;
+      Tip_Dmg        : CuBit.UI.Rect;
    begin
+      Sync_Live_Stream (Stream_Changed);
       Drain_Worker (Changed);
-      if Changed or else MW.Is_Busy then
+      TipsPkg.Tick (Tip_State, Tips, Now_Ms, Tip_Dmg);
+      if Changed or else Stream_Changed or else MW.Is_Busy or else not CuBit.UI.Is_Empty (Tip_Dmg) then
          Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
       end if;
       if not MW.Is_Busy and then Now_Ms >= Next_Poll then
          Refresh_All;
+         if Fetch_Poll_Active then
+            declare
+               Stage : constant String := MC.Img (Snap.Status.Fetch_Stage);
+            begin
+               if Stage = "downloading" then
+                  Set_Status
+                    ("Downloading " & Friendly_GGUF_Name (MC.Img (Snap.Status.Fetch_Model)) &
+                     " (" & Trim_Nat (Snap.Status.Fetch_Pct) & "% · " &
+                     Fmt_MiB_Str (Snap.Status.Fetch_Done_MiB) & ")...");
+               elsif Stage = "verifying" then
+                  Set_Status
+                    ("Verifying SHA-256 for " &
+                     Friendly_GGUF_Name (MC.Img (Snap.Status.Fetch_Model)) & "...");
+               elsif Stage = "complete" then
+                  Fetch_Poll_Active := False;
+                  Fetch_Pending_Len := 0;
+                  Set_Status
+                    ("Downloaded " & Friendly_GGUF_Name (MC.Img (Snap.Status.Fetch_Model)) &
+                     " — ready to load.");
+               elsif Stage = "failed" then
+                  Fetch_Poll_Active := False;
+                  Fetch_Pending_Len := 0;
+                  Set_Status ("Download failed: " & MC.Img (Snap.Status.Fetch_Detail));
+               elsif Now_Ms > Fetch_Started_Ms + 15_000 and then Stage /= "downloading" then
+                  Fetch_Poll_Active := False;
+                  Fetch_Pending_Len := 0;
+                  Set_Status ("Ready");
+               end if;
+            end;
+            Next_Poll := Now_Ms + 250;
+         else
+            Next_Poll := Now_Ms + POLL_INTERVAL_MS;
+         end if;
          Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
-         Next_Poll := Now_Ms + POLL_INTERVAL_MS;
       end if;
    end On_Tick;
 
@@ -1996,6 +2665,7 @@ begin
       CuBit.Logging.Announce ("models-app: started", Announced, Startup.Logstore.Value);
    end if;
 
+   Load_Symbols;
    Ed.Initialize (Lib_Search_Edit, "", Edit_Acc);
    Ed.Initialize (Try_From_Edit, "", Edit_Acc);
    Ed.Initialize (Try_Subject_Edit, "", Edit_Acc);

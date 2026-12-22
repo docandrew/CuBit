@@ -134,6 +134,7 @@ package XHCI is
    procedure Set_MIDI_Target (Ring_Addr : System.Address);
    procedure Set_Audio_In_Target (Ring_Addr : System.Address);
    procedure Set_Audio_Out_Target (Ring_Addr : System.Address);
+   procedure Set_Mixer_Audio_Out_Target (Ring_Addr : System.Address);
    procedure Set_Audio_Capture_Params (Gain_Pct : Unsigned_64; Channel_Mode : Unsigned_64);
    procedure Poll_USB_Music
      (MIDI_Pushed     : out Boolean;
@@ -260,6 +261,16 @@ package XHCI is
    --  Arm the interrupt-IN queues of the HID devices found at boot.
    procedure Start_Boot_Mouse_Transfers;
    procedure Start_Boot_Keyboard_Transfers;
+   procedure Start_Consumer_Transfers;
+
+   --  Poll one USB HID Consumer Control report (Usage Page 0x0C: volume knob
+   --  and media keys on keyboards such as Das Keyboard 4).
+   procedure Poll_Consumer_Keys
+     (Mute       : out Boolean;
+      Vol_Up     : out Boolean;
+      Vol_Down   : out Boolean;
+      Ready      : out Boolean;
+      Progressed : out Boolean);
 
    --  Enable the primary interrupter (devmgr programmed MSI or MSI-X entry
    --  0, docs/msi-interrupts.md), then arm hotplug.
@@ -312,10 +323,15 @@ package XHCI is
    --  bit 1 = Caps, bit 2 = Scroll) on the active keyboard interface, if any.
    procedure Set_Keyboard_LEDs (Mask : Unsigned_8);
 
-   --  Pop one dirty USB device attach/detach report packed for
+   --  Peek one dirty USB device attach/detach report packed for
    --  CuBit.Devices.OP_PUBLISH_USB_DEVICE (lsusb inventory in devmgr.svc).
-   procedure Take_USB_Device_Report
+   --  Call Ack_USB_Device_Report once devmgr has accepted the report so a
+   --  transient non-blocking send timeout never loses a boot-time device.
+   procedure Peek_USB_Device_Report
      (Has_Report : out Boolean;
+      Slot_Out   : out Unsigned_8;
       W0, W1, W2 : out Unsigned_64);
+
+   procedure Ack_USB_Device_Report (Slot_ID : Unsigned_8);
 
 end XHCI;

@@ -4,11 +4,11 @@ These are **Linux-hosted image build inputs**, not scripts run with authority
 inside CuBit. The selected `init.ccl` and `system.ccl` still run natively in
 procmgr/devmgr during boot.
 
-| Profile | Controls | Existing Make target |
+| Profile | Controls | Make target |
 | --- | --- | --- |
-| `development-initrd.ccl` | Normal bootstrap archive | `initrd` / `iso` |
-| `laptop-initrd.ccl` | All-in-initrd laptop fallback | `laptop-live-iso` |
-| `laptop-usb.ccl` | Minimal bootstrap plus ISO9660 payload and GRUB menu | `usb-live-iso` |
+| `cubit-live.ccl` | **The One True Live + Install UEFI ISO (`kernel/cubit.iso`)** | `iso` (`usb-live-iso`) |
+| `development-initrd.ccl` | QEMU automated test bootstrap archive | `initrd` / `world` |
+| `installed-initrd.ccl` | Installed SSD/NVMe/UFS boot initrd | `installed-initrd` |
 
 The normal development ext2 disk contents and the fallback ISO's outer GRUB
 staging still use existing Make recipes. This slice replaces archive membership

@@ -27,14 +27,14 @@ package Models.GGUF with
 is
    GGUF_Magic : constant Unsigned_32 := 16#4655_4747#; --  "GGUF" little-endian
 
-   Max_Tensors         : constant := 1_024;
+   Max_Tensors         : constant := 2_048;
    Max_Metadata_KV     : constant := 256;
    Max_Tensor_Name_Len : constant := 64;
    Max_Arch_Name_Len   : constant := 32;
    Max_Dim_Count       : constant := 4;
-   Max_Dim_Extent      : constant := 1_048_576;       --  1M per axis
-   Max_Tensor_Elements : constant := 536_870_912;     --  512M elements / tensor
-   Max_Buffer_Bytes    : constant := 1_800_000_000;   --  ~1.67 GiB (< Natural'Last)
+   Max_Dim_Extent      : constant := 1_048_576;                --  1M per axis
+   Max_Tensor_Elements : constant Byte_Offset := 2_147_483_648; --  2B elems / tensor
+   Max_Buffer_Bytes    : constant Byte_Offset := 68_719_476_736; --  64 GiB buffer cap
 
    --  IEEE-754 bit defaults (kept as Unsigned_32 so SPARK stays integer-pure).
    Default_Rope_Base_Bits : constant Unsigned_32 := 16#461C_4000#; -- 10000.0
@@ -91,45 +91,72 @@ is
       Name_Len   : Tensor_Name_Length                := 0;
       N_Dims     : Dim_Count_Range                   := 1;
       Dims       : Dim_Array                         := [others => 1];
-      Elem_Count : Natural                           := 0;
+      Elem_Count : Byte_Offset                       := 0;
       Quant      : GGML_Quant_Type                   := Quant_F32;
-      Abs_Offset : Natural                           := 0;
-      Byte_Size  : Natural                           := 0;
+      Abs_Offset : Byte_Offset                       := 0;
+      Byte_Size  : Byte_Offset                       := 0;
    end record;
 
    type Tensor_Array is array (Tensor_Index) of Tensor_Info;
 
    --  Verified byte slice of a GGUF string-array metadata entry (tokens/merges).
    type Array_Slice is record
-      Present   : Boolean := False;
-      Start_Off : Natural := 0;
-      Byte_Len  : Natural := 0;
-      Count     : Natural := 0;
+      Present   : Boolean     := False;
+      Start_Off : Byte_Offset := 0;
+      Byte_Len  : Byte_Offset := 0;
+      Count     : Natural     := 0;
    end record;
 
    type Model_Meta is record
-      Arch                : String (1 .. Max_Arch_Name_Len) := [others => ' '];
-      Arch_Len            : Arch_Name_Length                := 0;
-      Alignment           : Positive                        := 32;
-      Dim                 : Natural                         := 0;
-      N_Layers            : Natural                         := 0;
-      N_Heads             : Natural                         := 0;
-      N_KV_Heads          : Natural                         := 0;
-      Hidden_Dim          : Natural                         := 0;
-      Vocab_Size          : Natural                         := 0;
-      Context_Len         : Natural                         := 0;
-      Rope_Freq_Base_Bits : Unsigned_32                     := Default_Rope_Base_Bits;
-      RMS_Eps_Bits        : Unsigned_32                     := Default_RMS_Eps_Bits;
-      BOS_Token_Id        : Natural                         := 1;
-      EOS_Token_Id        : Natural                         := 2;
-      Tokens_Array        : Array_Slice                     := (others => <>);
-      Merges_Array        : Array_Slice                     := (others => <>);
+      Arch                     : String (1 .. Max_Arch_Name_Len) := [others => ' '];
+      Arch_Len                 : Arch_Name_Length                := 0;
+      Alignment                : Positive                        := 32;
+      Dim                      : Natural                         := 0;
+      N_Layers                 : Natural                         := 0;
+      N_Heads                  : Natural                         := 0;
+      N_KV_Heads               : Natural                         := 0;
+      Head_Size                : Natural                         := 0;
+      Hidden_Dim               : Natural                         := 0;
+      Vocab_Size               : Natural                         := 0;
+      Vocab_Unpadded           : Natural                         := 0;
+      Context_Len              : Natural                         := 0;
+      Rope_Freq_Base_Bits      : Unsigned_32                     := Default_Rope_Base_Bits;
+      Rope_Freq_Base_Local_Bits : Unsigned_32                    := 0;
+      RMS_Eps_Bits             : Unsigned_32                     := Default_RMS_Eps_Bits;
+      Attn_Logit_Cap_Bits      : Unsigned_32                     := 0;
+      BOS_Token_Id             : Natural                         := 1;
+      EOS_Token_Id             : Natural                         := 2;
+      --  Sparse MoE / ShortConv / Relative-Attention / Looped-Layer metadata
+      --  (used by architectures such as inkling2_loop).
+      Expert_Count             : Natural                         := 0;
+      Expert_Used              : Natural                         := 0;
+      Expert_FFN_Dim           : Natural                         := 0;
+      Expert_Weight_Scale_Bits : Unsigned_32                     := 16#3F80_0000#; -- 1.0
+      Situ_Beta_Bits           : Unsigned_32                     := 16#4080_0000#; -- 4.0
+      Situ_Linear_Beta_Bits    : Unsigned_32                     := 16#41C8_0000#; -- 25.0
+      Final_Logit_Cap_Bits     : Unsigned_32                     := 0;
+      SWA_Window               : Natural                         := 0;
+      SWA_Mask                 : Unsigned_64                     := 0;
+      ShortConv_L_Cache        : Natural                         := 0;
+      Attn_Res_Block_Size      : Natural                         := 0;
+      Rel_Length               : Natural                         := 0;
+      Rel_Extent               : Natural                         := 0;
+      QK_Clip_Bits             : Unsigned_32                     := 0;
+      Rel_Clip_Bits            : Unsigned_32                     := 0;
+      Log_Scale_Floor          : Natural                         := 0;
+      Log_Scale_Alpha_Bits     : Unsigned_32                     := 0;
+      Loop_Start               : Natural                         := 0;
+      Loop_End                 : Natural                         := 0;
+      Loop_Count               : Natural                         := 0;
+      Loop_Gate_Rank           : Natural                         := 0;
+      Tokens_Array             : Array_Slice                     := (others => <>);
+      Merges_Array             : Array_Slice                     := (others => <>);
    end record;
 
    type Parsed_GGUF is record
       Valid        : Boolean            := False;
       Version      : Unsigned_32        := 0;
-      Data_Offset  : Natural            := 0;
+      Data_Offset  : Byte_Offset        := 0;
       Meta         : Model_Meta         := (others => <>);
       Tensor_Count : Tensor_Count_Range := 0;
       Tensors      : Tensor_Array       := [others => <>];
@@ -150,13 +177,13 @@ is
       Err_Block_Alignment,
       Err_Tensor_Out_Of_Bounds);
 
-   function Slice_Valid (S : Array_Slice; Buf_Len : Natural) return Boolean is
+   function Slice_Valid (S : Array_Slice; Buf_Len : Byte_Offset) return Boolean is
      (not S.Present
       or else (S.Start_Off <= Buf_Len and then S.Byte_Len <= Buf_Len - S.Start_Off));
 
    function Tensor_Bounds_Valid
      (Item    : Parsed_GGUF;
-      Buf_Len : Natural) return Boolean
+      Buf_Len : Byte_Offset) return Boolean
    is
      (Item.Data_Offset <= Buf_Len
       and then Slice_Valid (Item.Meta.Tokens_Array, Buf_Len)
@@ -173,7 +200,7 @@ is
       Parsed : out Parsed_GGUF;
       Status : out Parse_Status)
    with
-      Pre  => Data'First = 0 and then Data'Last < Natural'Last,
+      Pre  => Data'First = 0 and then Data'Last < Byte_Offset'Last,
       Post => (if Status = Parse_Ok then
                   Parsed.Valid
                   and then Tensor_Bounds_Valid (Parsed, Data'Length)

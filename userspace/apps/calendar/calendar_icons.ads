@@ -8,25 +8,22 @@
 --  card icons) for calendar.app's live com.cubit-os.weather.forecast integration.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.UI;
+with CuBit.UI.Vector_Icons;
 with Calendar_Model;
 
 package Calendar_Icons is
    Cell_Edge : constant Positive := 16;
    Card_Edge : constant Positive := 36;
 
-   subtype Cell_Bitmap is CuBit.UI.ARGB_Bitmap (0 .. Cell_Edge - 1, 0 .. Cell_Edge - 1);
-   subtype Card_Bitmap is CuBit.UI.ARGB_Bitmap (0 .. Card_Edge - 1, 0 .. Card_Edge - 1);
-
-   type Ready_Array is array (Calendar_Model.Weather_Icon_Kind) of Boolean;
-   type Cell_Cache_Array is array (Calendar_Model.Weather_Icon_Kind) of Cell_Bitmap;
-   type Card_Cache_Array is array (Calendar_Model.Weather_Icon_Kind) of Card_Bitmap;
+   package VI renames CuBit.UI.Vector_Icons;
+   type Cell_Cache_Array is array (Calendar_Model.Weather_Icon_Kind) of
+     VI.Raster_Cache (VI.Cache_Size (Cell_Edge));
+   type Card_Cache_Array is array (Calendar_Model.Weather_Icon_Kind) of
+     VI.Raster_Cache (VI.Cache_Size (Card_Edge));
 
    type Icon_Cache is record
-      Cell_Ready : Ready_Array := [others => False];
-      Cell_Pix   : Cell_Cache_Array := [others => [others => [others => 0]]];
-      Card_Ready : Ready_Array := [others => False];
-      Card_Pix   : Card_Cache_Array := [others => [others => [others => 0]]];
+      Cells : Cell_Cache_Array;
+      Cards : Card_Cache_Array;
    end record;
 
    procedure Draw_Cell_Icon

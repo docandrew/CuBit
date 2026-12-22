@@ -61,8 +61,12 @@ package CuBit.Power_Requests with Pure, SPARK_Mode is
       else Unknown);
 
    --  The power block of labels (CuBit.Power_Event_Exchange has 16#0270#
-   --  .. 16#0272#).
+   --  .. 16#0272#, CuBit.CPU_Power 16#0274# .. 16#0276#, CuBit.Power_Sources
+   --  16#0279# .. 16#027B#).
    Request_Label : constant Unsigned_32 := 16#0273#;
+   --  Non-blocking live shutdown/restart progress query (Desktop polls while
+   --  a stop is in progress so the user sees the active stage & elapsed time).
+   Status_Label  : constant Unsigned_32 := 16#027C#;
 
    Request_Words : constant := 2;
    Request_Word  : constant := 0;
@@ -72,8 +76,51 @@ package CuBit.Power_Requests with Pure, SPARK_Mode is
    Reply_Request_Word : constant := 0;
    Answer_Word        : constant := 1;
 
+   Status_Request_Words : constant := 0;
+   Status_Reply_Words   : constant := 3;
+   Status_Stage_Word    : constant := 0;
+   Status_Action_Word   : constant := 1;
+   Status_Elapsed_Word  : constant := 2;
+
    --  The most a requester waits for the answer (its own deadline).
    Answer_Budget_Milliseconds : constant := 2_000;
+   Status_Budget_Milliseconds : constant := 200;
+
+   type Stop_Stage is
+     (Stage_Idle,               --  no stop in progress
+      Stage_Stopping_Apps,      --  procmgr closing user applications
+      Stage_Preparing_Firmware, --  acpi.svc running _TTS / _PTS for S5
+      Stage_Stopping_Services,  --  procmgr stopping services & flushing disks
+      Stage_Final_Power,        --  entering ACPI S5 / platform reset
+      Stage_Halted);            --  all services stopped; safe to switch off
+   for Stop_Stage use
+     (Stage_Idle               => 0,
+      Stage_Stopping_Apps      => 1,
+      Stage_Preparing_Firmware => 2,
+      Stage_Stopping_Services  => 3,
+      Stage_Final_Power        => 4,
+      Stage_Halted             => 5);
+
+   function Valid_Stage (Word : Unsigned_64) return Boolean is
+     (for some S in Stop_Stage => Stop_Stage'Enum_Rep (S) = Word);
+
+   function To_Stage (Word : Unsigned_64) return Stop_Stage is
+     (if Word = Stop_Stage'Enum_Rep (Stage_Stopping_Apps) then Stage_Stopping_Apps
+      elsif Word = Stop_Stage'Enum_Rep (Stage_Preparing_Firmware) then Stage_Preparing_Firmware
+      elsif Word = Stop_Stage'Enum_Rep (Stage_Stopping_Services) then Stage_Stopping_Services
+      elsif Word = Stop_Stage'Enum_Rep (Stage_Final_Power) then Stage_Final_Power
+      elsif Word = Stop_Stage'Enum_Rep (Stage_Halted) then Stage_Halted
+      else Stage_Idle)
+   with Pre => Valid_Stage (Word);
+
+   function Stage_Percent (S : Stop_Stage) return Natural is
+     (case S is
+         when Stage_Idle               => 0,
+         when Stage_Stopping_Apps      => 20,
+         when Stage_Preparing_Firmware => 45,
+         when Stage_Stopping_Services  => 72,
+         when Stage_Final_Power        => 94,
+         when Stage_Halted             => 100);
 
    type Action is
      (Power_Off,   --  stop everything, then firmware power-off (S5)

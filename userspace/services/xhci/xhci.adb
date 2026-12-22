@@ -19,6 +19,7 @@ with Boot_Log;
 with CuBit.Devices;
 with Startup;
 with USB_Configurations;
+with USB_Consumer_Report;
 with USB_Device_Roles;
 with USB_HID_Raw_Protocol;
 with USB_MIDI_Ring;
@@ -562,12 +563,14 @@ package body XHCI is
       slotInventory (Slot).Dirty      := True;
    end Mark_Slot_Published;
 
-   procedure Take_USB_Device_Report
+   procedure Peek_USB_Device_Report
      (Has_Report : out Boolean;
+      Slot_Out   : out Unsigned_8;
       W0, W1, W2 : out Unsigned_64)
    is
    begin
       Has_Report := False;
+      Slot_Out := 0;
       W0 := 0;
       W1 := 0;
       W2 := 0;
@@ -576,8 +579,8 @@ package body XHCI is
             declare
                S : USB_Slot_Snapshot renames slotInventory (Slot);
             begin
-               S.Dirty := False;
                Has_Report := True;
+               Slot_Out := Unsigned_8 (Slot);
                W0 := Unsigned_64 (Slot) or
                  Shift_Left (Unsigned_64 (S.Port), 8) or
                  Shift_Left (Unsigned_64 (CuBit.Devices.USB_Speed'Enum_Rep (S.Speed)), 16) or
@@ -597,7 +600,14 @@ package body XHCI is
             end;
          end if;
       end loop;
-   end Take_USB_Device_Report;
+   end Peek_USB_Device_Report;
+
+   procedure Ack_USB_Device_Report (Slot_ID : Unsigned_8) is
+   begin
+      if Natural (Slot_ID) in 1 .. enabledSlots then
+         slotInventory (Device_Index (Slot_ID)).Dirty := False;
+      end if;
+   end Ack_USB_Device_Report;
    ports : array (Root_Port_Number) of PM.Port_State;
    portResetStarted : array (Root_Port_Number) of Unsigned_64 := [others => 0];
 
@@ -751,7 +761,7 @@ package body XHCI is
    --  Commands (4.6): one in flight; the owner takes its completion.
    ---------------------------------------------------------------------------
    type Command_Owner is
-     (No_Owner, Boot_Owner, Engine_Owner, Mouse_Owner, Keyboard_Owner,
+     (No_Owner, Boot_Owner, Engine_Owner, Mouse_Owner, Keyboard_Owner, Consumer_Owner,
       Storage_Owner, CCID_Owner, FIDO_Owner, HID_Power_Owner, Release_Owner, Orphan_Owner);
    type Command_State is record
       Busy, Done : Boolean := False;
@@ -1125,9 +1135,9 @@ package body XHCI is
      (Shift_Left (Unsigned_64 (125), Natural (Exponent)));
 
    ---------------------------------------------------------------------------
-   --  Interrupt-IN pipes (boot mouse, boot keyboard)
+   --  Interrupt-IN pipes (boot mouse, boot keyboard, HID consumer control)
    ---------------------------------------------------------------------------
-   type Pipe_Kind is (Mouse_Pipe, Keyboard_Pipe);
+   type Pipe_Kind is (Mouse_Pipe, Keyboard_Pipe, Consumer_Pipe);
    type Ring_Area is (Primary_Area, Secondary_Area);
    type Pipe_State is record
       Slot      : Slot_Or_None := 0;
@@ -1147,9 +1157,13 @@ package body XHCI is
       Gave_Up   : Boolean := False;
    end record;
    pipes : array (Pipe_Kind) of Pipe_State;
+   consumerLayout : USB_Consumer_Report.Layout := USB_Consumer_Report.Empty_Layout;
 
    function Pipe_Name (K : Pipe_Kind) return String is
-     (case K is when Mouse_Pipe => "mouse", when Keyboard_Pipe => "keyboard");
+     (case K is
+         when Mouse_Pipe    => "mouse",
+         when Keyboard_Pipe => "keyboard",
+         when Consumer_Pipe => "consumer");
    function Ring_Offset (P : Pipe_State) return Unsigned_64 is
      (Device_Offset (P.Slot, (if P.Area = Primary_Area then HID_RING_OFFSET
                               else SECOND_INTERRUPT_RING_OFFSET)));
@@ -1157,7 +1171,10 @@ package body XHCI is
      (Device_Offset (P.Slot, (if P.Area = Primary_Area then HID_REPORT_OFFSET
                               else SECOND_INTERRUPT_REPORT_OFFSET)));
    function Owner_Of (K : Pipe_Kind) return Command_Owner is
-     (case K is when Mouse_Pipe => Mouse_Owner, when Keyboard_Pipe => Keyboard_Owner);
+     (case K is
+         when Mouse_Pipe    => Mouse_Owner,
+         when Keyboard_Pipe => Keyboard_Owner,
+         when Consumer_Pipe => Consumer_Owner);
 
    procedure Queue_Pipe (K : Pipe_Kind) is
       P : Pipe_State renames pipes (K);
@@ -3229,9 +3246,12 @@ package body XHCI is
    audioInBufForTRB    : array (R.Enqueue_Index) of Natural range 0 .. AUDIO_ISOCH_DEPTH - 1 := [others => 0];
    audioInTargetAddr   : System.Address := System.Null_Address;
    audioOutTargetAddr  : System.Address := System.Null_Address;
+   mixerOutTargetAddr  : System.Address := System.Null_Address;
    audioInProdState    : VST_Audio_Ring.Block_Rings.Producer :=
      VST_Audio_Ring.Block_Rings.New_Producer;
    audioOutConsState   : VST_Audio_Ring.Block_Rings.Consumer :=
+     VST_Audio_Ring.Block_Rings.New_Consumer;
+   mixerOutConsState   : VST_Audio_Ring.Block_Rings.Consumer :=
      VST_Audio_Ring.Block_Rings.New_Consumer;
    audioCaptureGain    : USB_PCM_Decode.Gain_Percent := 150;
    audioCaptureRouting : USB_PCM_Decode.Channel_Routing := USB_PCM_Decode.Route_Mono_Mix;
@@ -3239,6 +3259,8 @@ package body XHCI is
    audioAccumPos       : Natural range 0 .. VST_Audio_Ring.Block_Frames := 0;
    audioOutBlock       : VST_Audio_Ring.Audio_Block;
    audioOutBlockPos    : Natural range 0 .. VST_Audio_Ring.Block_Frames := VST_Audio_Ring.Block_Frames;
+   mixerOutBlock       : VST_Audio_Ring.Audio_Block;
+   mixerOutBlockPos    : Natural range 0 .. VST_Audio_Ring.Block_Frames := VST_Audio_Ring.Block_Frames;
    audioBlockSeq       : Unsigned_64 := 0;
 
    ---------------------------------------------------------------------------
@@ -3441,6 +3463,9 @@ package body XHCI is
          if pipes (K).Slot = Slot then
             if command.Busy and then command.Owner = Owner_Of (K) then
                command.Owner := Orphan_Owner;
+            end if;
+            if K = Consumer_Pipe then
+               consumerLayout := USB_Consumer_Report.Empty_Layout;
             end if;
             pipes (K) := (others => <>);
          end if;
@@ -4091,7 +4116,15 @@ package body XHCI is
    begin
       audioOutTargetAddr := Ring_Addr;
       audioOutConsState := VST_Audio_Ring.Block_Rings.New_Consumer;
+      audioOutBlockPos := VST_Audio_Ring.Block_Frames;
    end Set_Audio_Out_Target;
+
+   procedure Set_Mixer_Audio_Out_Target (Ring_Addr : System.Address) is
+   begin
+      mixerOutTargetAddr := Ring_Addr;
+      mixerOutConsState := VST_Audio_Ring.Block_Rings.New_Consumer;
+      mixerOutBlockPos := VST_Audio_Ring.Block_Frames;
+   end Set_Mixer_Audio_Out_Target;
 
    procedure Set_Audio_Capture_Params (Gain_Pct : Unsigned_64; Channel_Mode : Unsigned_64) is
       G : constant Natural := Natural (Unsigned_64'Min (400, Gain_Pct));
@@ -4173,67 +4206,120 @@ package body XHCI is
       Queued      : Boolean := False;
       Frame_Bytes : constant Natural := audioOutChannels * audioOutSubslot;
       Frames_Per  : Natural;
+      CCL_Live    : Boolean := False;
+      Mixer_Live  : Boolean := False;
+
+      function Clamp_S16 (V : Integer_32) return Integer_16 is
+        (if V > 32_767 then 32_767 elsif V < -32_768 then -32_768 else Integer_16 (V));
    begin
       if audioSlot = 0 or else audioOutDCI = 0
         or else audioOutReqBytes = 0 or else Frame_Bytes = 0
-        or else audioOutTargetAddr = System.Null_Address
+        or else (audioOutTargetAddr = System.Null_Address
+                 and then mixerOutTargetAddr = System.Null_Address)
       then
          return;
       end if;
-      declare
-         Ring : VST_Audio_Ring.Shared_Ring
-           with Import, Address => audioOutTargetAddr;
-      begin
-         if not VST_Audio_Ring.Is_Active (Ring) then
-            return;
-         end if;
-         Frames_Per := Natural'Max (1, Natural'Min (48, audioOutReqBytes / Frame_Bytes));
-         while audioOutArmed < 4 loop
-            declare
-               Buf_Idx  : constant Natural range 0 .. AUDIO_ISOCH_DEPTH - 1 := audioOutNextBuf;
-               Buf_Off  : constant Unsigned_64 :=
-                 Device_Offset (audioSlot, AUDIO_OUT_BUF_OFFSET) +
-                 Unsigned_64 (Buf_Idx) * AUDIO_ISOCH_STRIDE;
-               Buf_Phys : constant Unsigned_64 := Phys (Buf_Off);
-               Pkt_Len  : constant Natural := Frames_Per * Frame_Bytes;
-               Scratch  : USB_PCM_Decode.Byte_Array (0 .. Pkt_Len - 1) := [others => 0];
-               Taken    : Boolean;
-               Ignore_P : Unsigned_64;
-            begin
-               for F in 0 .. Frames_Per - 1 loop
-                  if audioOutBlockPos = VST_Audio_Ring.Block_Frames then
-                     VST_Audio_Ring.Try_Take (audioOutConsState, Ring, audioOutBlock, Taken);
-                     if Taken then
-                        audioOutBlockPos := 0;
-                     else
-                        audioOutBlockPos := VST_Audio_Ring.Block_Frames;
+      if audioOutTargetAddr /= System.Null_Address then
+         declare
+            Ring : VST_Audio_Ring.Shared_Ring
+              with Import, Address => audioOutTargetAddr;
+         begin
+            CCL_Live := VST_Audio_Ring.Is_Active (Ring);
+         end;
+      end if;
+      if mixerOutTargetAddr /= System.Null_Address then
+         declare
+            Ring : VST_Audio_Ring.Shared_Ring
+              with Import, Address => mixerOutTargetAddr;
+         begin
+            Mixer_Live := VST_Audio_Ring.Is_Active (Ring);
+         end;
+      end if;
+      if not CCL_Live and then not Mixer_Live then
+         return;
+      end if;
+
+      Frames_Per := Natural'Max (1, Natural'Min (48, audioOutReqBytes / Frame_Bytes));
+      while audioOutArmed < 4 loop
+         declare
+            Buf_Idx  : constant Natural range 0 .. AUDIO_ISOCH_DEPTH - 1 := audioOutNextBuf;
+            Buf_Off  : constant Unsigned_64 :=
+              Device_Offset (audioSlot, AUDIO_OUT_BUF_OFFSET) +
+              Unsigned_64 (Buf_Idx) * AUDIO_ISOCH_STRIDE;
+            Buf_Phys : constant Unsigned_64 := Phys (Buf_Off);
+            Pkt_Len  : constant Natural := Frames_Per * Frame_Bytes;
+            Scratch  : USB_PCM_Decode.Byte_Array (0 .. Pkt_Len - 1) := [others => 0];
+            Taken    : Boolean;
+            Ignore_P : Unsigned_64;
+         begin
+            for F in 0 .. Frames_Per - 1 loop
+               declare
+                  Sum_L : Integer_32 := 0;
+                  Sum_R : Integer_32 := 0;
+               begin
+                  if CCL_Live then
+                     if audioOutBlockPos = VST_Audio_Ring.Block_Frames then
+                        declare
+                           Ring : VST_Audio_Ring.Shared_Ring
+                             with Import, Address => audioOutTargetAddr;
+                        begin
+                           VST_Audio_Ring.Try_Take (audioOutConsState, Ring, audioOutBlock, Taken);
+                        end;
+                        if Taken then
+                           audioOutBlockPos := 0;
+                        else
+                           audioOutBlockPos := VST_Audio_Ring.Block_Frames;
+                        end if;
+                     end if;
+                     if audioOutBlockPos < VST_Audio_Ring.Block_Frames then
+                        Sum_L := Sum_L + Integer_32 (audioOutBlock.Samples (audioOutBlockPos * 2));
+                        Sum_R := Sum_R + Integer_32 (audioOutBlock.Samples (audioOutBlockPos * 2 + 1));
+                        audioOutBlockPos := audioOutBlockPos + 1;
                      end if;
                   end if;
-                  if audioOutBlockPos < VST_Audio_Ring.Block_Frames then
-                     USB_PCM_Decode.Encode_Frame
-                       (Scratch, F * Frame_Bytes, audioOutChannels, audioOutSubslot,
-                        (Left  => audioOutBlock.Samples (audioOutBlockPos * 2),
-                         Right => audioOutBlock.Samples (audioOutBlockPos * 2 + 1)));
-                     audioOutBlockPos := audioOutBlockPos + 1;
+
+                  if Mixer_Live then
+                     if mixerOutBlockPos = VST_Audio_Ring.Block_Frames then
+                        declare
+                           Ring : VST_Audio_Ring.Shared_Ring
+                             with Import, Address => mixerOutTargetAddr;
+                        begin
+                           VST_Audio_Ring.Try_Take (mixerOutConsState, Ring, mixerOutBlock, Taken);
+                        end;
+                        if Taken then
+                           mixerOutBlockPos := 0;
+                        else
+                           mixerOutBlockPos := VST_Audio_Ring.Block_Frames;
+                        end if;
+                     end if;
+                     if mixerOutBlockPos < VST_Audio_Ring.Block_Frames then
+                        Sum_L := Sum_L + Integer_32 (mixerOutBlock.Samples (mixerOutBlockPos * 2));
+                        Sum_R := Sum_R + Integer_32 (mixerOutBlock.Samples (mixerOutBlockPos * 2 + 1));
+                        mixerOutBlockPos := mixerOutBlockPos + 1;
+                     end if;
                   end if;
-               end loop;
-               for K in Scratch'Range loop
-                  Write8 (DMA (Buf_Off), Storage_Offset (K), Scratch (K));
-               end loop;
-               audioOutNextBuf := (Buf_Idx + 1) mod AUDIO_ISOCH_DEPTH;
-               Enqueue
-                 (Device_Offset (audioSlot, AUDIO_OUT_RING_OFFSET),
-                  audioOutRing,
-                  (ParameterLo => Low (Buf_Phys),
-                   ParameterHi => High (Buf_Phys),
-                   Status      => Unsigned_32 (Pkt_Len),
-                   Control     => XHCI_Isoch.Isoch_TRB_Control (Is_Input => False)),
-                  Ignore_P);
-               audioOutArmed := audioOutArmed + 1;
-               Queued := True;
-            end;
-         end loop;
-      end;
+
+                  USB_PCM_Decode.Encode_Frame
+                    (Scratch, F * Frame_Bytes, audioOutChannels, audioOutSubslot,
+                     (Left => Clamp_S16 (Sum_L), Right => Clamp_S16 (Sum_R)));
+               end;
+            end loop;
+            for K in Scratch'Range loop
+               Write8 (DMA (Buf_Off), Storage_Offset (K), Scratch (K));
+            end loop;
+            audioOutNextBuf := (Buf_Idx + 1) mod AUDIO_ISOCH_DEPTH;
+            Enqueue
+              (Device_Offset (audioSlot, AUDIO_OUT_RING_OFFSET),
+               audioOutRing,
+               (ParameterLo => Low (Buf_Phys),
+                ParameterHi => High (Buf_Phys),
+                Status      => Unsigned_32 (Pkt_Len),
+                Control     => XHCI_Isoch.Isoch_TRB_Control (Is_Input => False)),
+               Ignore_P);
+            audioOutArmed := audioOutArmed + 1;
+            Queued := True;
+         end;
+      end loop;
       if Queued then
          Ring_Doorbell (audioSlot, Unsigned_32 (audioOutDCI));
       end if;
@@ -4389,6 +4475,7 @@ package body XHCI is
          audioOutNextBuf := 0;
          audioAccumPos := 0;
          audioOutBlockPos := VST_Audio_Ring.Block_Frames;
+         mixerOutBlockPos := VST_Audio_Ring.Block_Frames;
          if Configuration.Audio.Capture.Present then
             declare
                Cap : USB_Configurations.Audio_Stream_Interface renames Configuration.Audio.Capture;
@@ -4469,14 +4556,25 @@ package body XHCI is
                Shift_Left (Unsigned_16 (Configuration.Audio.Clock_ID), 8)
                  or Unsigned_16 (Configuration.Audio.Control_Number),
                4, Descriptor_Buffer (Slot), Actual, OK);
-         elsif Configuration.Audio.Capture.Present then
-            Write8 (DMA (Descriptor_Buffer (Slot)), 0, 16#80#);
-            Write8 (DMA (Descriptor_Buffer (Slot)), 1, 16#BB#);
-            Write8 (DMA (Descriptor_Buffer (Slot)), 2, 16#00#);
-            Control_Request
-              (Slot, TYPE_CLASS_ENDPOINT_OUT, UAC_SET_CUR, UAC_SAM_FREQ_VALUE,
-               Unsigned_16 (Configuration.Audio.Capture.Data.Address),
-               3, Descriptor_Buffer (Slot), Actual, OK);
+         else
+            if Configuration.Audio.Capture.Present then
+               Write8 (DMA (Descriptor_Buffer (Slot)), 0, 16#80#);
+               Write8 (DMA (Descriptor_Buffer (Slot)), 1, 16#BB#);
+               Write8 (DMA (Descriptor_Buffer (Slot)), 2, 16#00#);
+               Control_Request
+                 (Slot, TYPE_CLASS_ENDPOINT_OUT, UAC_SET_CUR, UAC_SAM_FREQ_VALUE,
+                  Unsigned_16 (Configuration.Audio.Capture.Data.Address),
+                  3, Descriptor_Buffer (Slot), Actual, OK);
+            end if;
+            if Configuration.Audio.Playback.Present then
+               Write8 (DMA (Descriptor_Buffer (Slot)), 0, 16#80#);
+               Write8 (DMA (Descriptor_Buffer (Slot)), 1, 16#BB#);
+               Write8 (DMA (Descriptor_Buffer (Slot)), 2, 16#00#);
+               Control_Request
+                 (Slot, TYPE_CLASS_ENDPOINT_OUT, UAC_SET_CUR, UAC_SAM_FREQ_VALUE,
+                  Unsigned_16 (Configuration.Audio.Playback.Data.Address),
+                  3, Descriptor_Buffer (Slot), Actual, OK);
+            end if;
          end if;
       end if;
       Commit_Audio_MIDI (Slot, Configuration, Roles.Audio, Roles.MIDI);
@@ -4666,6 +4764,63 @@ package body XHCI is
       if Roles.Keyboard then
          Assign_Pipe (Keyboard_Pipe, Slot, Configuration.Keyboard,
                       (if Roles.Mouse then Secondary_Area else Primary_Area));
+         --  If a standalone keyboard also exposes a non-boot HID interface
+         --  (e.g. Das Keyboard 4 volume knob & media keys), parse its HID
+         --  Report Descriptor for Consumer Control (Usage Page 0x0C) and bind
+         --  it on the slot's Secondary_Area interrupt pipe.
+         if not Roles.Mouse and then pipes (Consumer_Pipe).Slot = 0
+           and then Configuration.HID_Raw.Present
+           and then Configuration.HID_Raw.Input.Address /= 0
+         then
+            declare
+               Want_Bytes : constant Natural :=
+                 Natural'Min
+                   (USB_Consumer_Report.Max_Descriptor_Bytes,
+                    (if Configuration.HID_Raw.Report_Desc_Bytes > 0
+                     then Configuration.HID_Raw.Report_Desc_Bytes
+                     else USB_Consumer_Report.Max_Descriptor_Bytes));
+               Parsed : USB_Consumer_Report.Layout;
+            begin
+               Control_Request
+                 (Slot, TYPE_INTERFACE_IN, REQUEST_GET_DESCRIPTOR, DESCRIPTOR_HID_REPORT,
+                  Unsigned_16 (Configuration.HID_Raw.Number), Want_Bytes,
+                  Descriptor_Buffer (Slot), Actual, OK);
+               if not OK then
+                  declare
+                     Recovered : constant Boolean := Recover_Control_Stall (Slot);
+                     pragma Unreferenced (Recovered);
+                  begin
+                     null;
+                  end;
+               elsif Actual > 0 then
+                  declare
+                     Len : constant Natural :=
+                       Natural'Min (Actual, USB_Consumer_Report.Max_Descriptor_Bytes);
+                     Raw : USB_Consumer_Report.Byte_Array (0 .. Len - 1);
+                  begin
+                     for I in Raw'Range loop
+                        Raw (I) := Read8 (DMA (Descriptor_Buffer (Slot)), Storage_Offset (I));
+                     end loop;
+                     USB_Consumer_Report.Parse (Raw, Parsed);
+                  end;
+                  if Parsed.Valid then
+                     consumerLayout := Parsed;
+                     Assign_Pipe
+                       (Consumer_Pipe, Slot,
+                        (Present => True,
+                         Number  => Configuration.HID_Raw.Number,
+                         Input   => Configuration.HID_Raw.Input),
+                        Secondary_Area);
+                     Log ("slot " & D (Natural (Slot)) & " consumer ok if=" &
+                          D (Natural (Configuration.HID_Raw.Number)) & " mode=" &
+                          (if USB_Consumer_Report."=" (Parsed.Mode, USB_Consumer_Report.Mode_Array)
+                           then "array" else "bitmap") &
+                          " rid=" & D (Natural (Parsed.Report_ID)) &
+                          " min=" & D (Parsed.Min_Bytes));
+                  end if;
+               end if;
+            end;
+         end if;
       end if;
       Build_Pipe_Configure (Slot, S);
       Submit_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, Slot), Code, Ignore_Slot, Done);
@@ -4728,7 +4883,7 @@ package body XHCI is
                        (if mouseLayout.Valid then "report (wheel=1 min=" & D (mouseLayout.Min_Bytes) & ")"
                         else "boot"));
                end;
-            else
+            elsif K = Keyboard_Pipe then
                Control_Request (Slot, TYPE_CLASS_INTERFACE_OUT, HID_SET_PROTOCOL, HID_BOOT_PROTOCOL,
                                 Unsigned_16 (pipes (K).Interface_Number), 0, 0, Actual, OK);
                if not OK then
@@ -5499,6 +5654,11 @@ package body XHCI is
       Start_Pipe (Keyboard_Pipe);
    end Start_Boot_Keyboard_Transfers;
 
+   procedure Start_Consumer_Transfers is
+   begin
+      Start_Pipe (Consumer_Pipe);
+   end Start_Consumer_Transfers;
+
    ---------------------------------------------------------------------------
    --  Ports (hotplug): Port Status Change events and deadlines
    ---------------------------------------------------------------------------
@@ -5507,7 +5667,7 @@ package body XHCI is
       Engine_Device8, Engine_Evaluate, Engine_Device18, Engine_Config9,
       Engine_Config_Full, Engine_Set_Config, Engine_Hub_Desc, Engine_Hub_Depth,
       Engine_FIDO_Report, Engine_HID_Power_Report, Engine_Configure, Engine_Hub_Power, Engine_Hub_Wait,
-      Engine_Audio_Alt_In, Engine_Audio_Alt_Out, Engine_Audio_Rate,
+      Engine_Audio_Alt_In, Engine_Audio_Alt_Out, Engine_Audio_Rate, Engine_Audio_Rate_Out,
       Engine_Mouse_Report_Desc, Engine_Protocol_Mouse, Engine_Protocol_Keyboard);
    type Engine_State is record
       Step      : Engine_Step := Engine_Idle;
@@ -5742,6 +5902,7 @@ package body XHCI is
                        Engine_Config_Full | Engine_Set_Config | Engine_Hub_Desc |
                        Engine_Hub_Depth | Engine_Hub_Power | Engine_FIDO_Report |
                        Engine_Audio_Alt_In | Engine_Audio_Alt_Out | Engine_Audio_Rate |
+                       Engine_Audio_Rate_Out |
                        Engine_Mouse_Report_Desc | Engine_Protocol_Mouse |
                        Engine_Protocol_Keyboard and then engine.Control.Active))
          then
@@ -6309,10 +6470,31 @@ package body XHCI is
                   Unsigned_16 (engine.Configuration.Audio.Capture.Data.Address),
                   3, Descriptor_Buffer (engine.Slot));
                if Engine_Control_Finished then
-                  Commit_Audio_MIDI (engine.Slot, engine.Configuration, engine.Roles.Audio, engine.Roles.MIDI);
-                  Engine_Done (True, "role=audio-midi");
+                  if engine.Configuration.Audio.Playback.Present then
+                     Engine_Next (Engine_Audio_Rate_Out);
+                  else
+                     Commit_Audio_MIDI (engine.Slot, engine.Configuration, engine.Roles.Audio, engine.Roles.MIDI);
+                     Engine_Done (True, "role=audio-midi");
+                  end if;
                end if;
+            elsif engine.Configuration.Audio.Playback.Present then
+               Engine_Next (Engine_Audio_Rate_Out);
             else
+               Commit_Audio_MIDI (engine.Slot, engine.Configuration, engine.Roles.Audio, engine.Roles.MIDI);
+               Engine_Done (True, "role=audio-midi");
+            end if;
+
+         when Engine_Audio_Rate_Out =>
+            if not engine.Issued then
+               Write8 (DMA (Descriptor_Buffer (engine.Slot)), 0, 16#80#);
+               Write8 (DMA (Descriptor_Buffer (engine.Slot)), 1, 16#BB#);
+               Write8 (DMA (Descriptor_Buffer (engine.Slot)), 2, 16#00#);
+            end if;
+            Engine_Control
+              (TYPE_CLASS_ENDPOINT_OUT, UAC_SET_CUR, UAC_SAM_FREQ_VALUE,
+               Unsigned_16 (engine.Configuration.Audio.Playback.Data.Address),
+               3, Descriptor_Buffer (engine.Slot));
+            if Engine_Control_Finished then
                Commit_Audio_MIDI (engine.Slot, engine.Configuration, engine.Roles.Audio, engine.Roles.MIDI);
                Engine_Done (True, "role=audio-midi");
             end if;
@@ -7061,6 +7243,48 @@ package body XHCI is
          end if;
       end if;
    end Poll_Boot_Keyboard;
+
+   procedure Poll_Consumer_Keys
+     (Mute       : out Boolean;
+      Vol_Up     : out Boolean;
+      Vol_Down   : out Boolean;
+      Ready      : out Boolean;
+      Progressed : out Boolean)
+   is
+      Found       : Boolean;
+      Disposition : ER.Disposition;
+      Buffer      : Unsigned_64;
+      Actual      : Natural;
+      Code        : Completion_Code;
+   begin
+      Mute := False;
+      Vol_Up := False;
+      Vol_Down := False;
+      Ready := False;
+      Progressed := False;
+      if pipes (Consumer_Pipe).Slot = 0 or else not consumerLayout.Valid then
+         return;
+      end if;
+      Take_Pipe_Event (Consumer_Pipe, Found, Disposition, Buffer, Actual, Code);
+      Progressed := Found;
+      if Found and then Disposition = ER.Deliver then
+         ER.Delivered (pipes (Consumer_Pipe).Recovery);
+         declare
+            Len    : constant Natural :=
+              Natural'Min (Actual, USB_Consumer_Report.Max_Report_Bytes);
+            Packet : USB_Consumer_Report.Byte_Array (0 .. (if Len > 0 then Len - 1 else 0));
+            OK     : Boolean := False;
+         begin
+            if Len > 0 then
+               for I in 0 .. Len - 1 loop
+                  Packet (I) := Read8 (DMA (Buffer), Storage_Offset (I));
+               end loop;
+               USB_Consumer_Report.Decode (consumerLayout, Packet, Mute, Vol_Up, Vol_Down, OK);
+               Ready := OK;
+            end if;
+         end;
+      end if;
+   end Poll_Consumer_Keys;
 
    function Mouse_Diagnostics return Boot_Mouse_Diagnostics is (mouseDiagnostics);
 

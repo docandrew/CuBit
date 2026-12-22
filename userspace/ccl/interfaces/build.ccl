@@ -32,14 +32,18 @@
 # elsewhere, such as a fetched crate.
 (type Warnings (enum Reported Suppressed))
 # Instruction sets beyond the target's baseline, for units that run them
-# only after checking the processor (SPARKTLSCrypto's accelerated tiers).
-(type Instruction_Set (enum AES_NI ADX AVX2 AVX512))
+# only after checking the processor (SPARKTLSCrypto's accelerated tiers) or
+# matching the kernel's x86-64-v3 baseline (models compute kernels).
+(type Instruction_Set (enum AES_NI ADX AVX2 X86_64_V3 AVX512))
 # value_range_propagation false is SPARKNaCl's -fno-tree-vrp workaround.
+# fast_math, unroll_loops, and inline_across_units are opt-in for proved
+# numerical compute kernels.
 (type Ada_Code (record
   (language Ada_Language Ada_Language.Ada_2012) (optimization Optimization Optimization.Normal)
   (checks Checks Checks.Enabled) (frame_pointer Frame_Pointer Frame_Pointer.Omitted)
   (value_range_propagation Boolean true) (warnings Warnings Warnings.Reported)
-  (instruction_sets (List Instruction_Set) [])))
+  (instruction_sets (List Instruction_Set) [])
+  (fast_math Boolean false) (unroll_loops Boolean false) (inline_across_units Boolean false)))
 
 # A named code profile (build-catalog.ccl) and units compiled with one.
 (type Code_Profile (record (name String) (code Ada_Code)))

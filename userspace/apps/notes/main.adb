@@ -26,6 +26,7 @@ with CuBit.Logging;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Metrics;
+with CuBit.Models_IPC;
 with CuBit.Monotonic;
 with CuBit.Process_Calls;
 with CuBit.Settings;
@@ -80,6 +81,7 @@ procedure Main is
    Pending_Action    : V.Host_Action := V.Action_None;
    Procmgr_EP        : H.Endpoint := H.No_Endpoint;
    FS_EP             : H.Endpoint := H.No_Endpoint;
+   Models_Ready      : Boolean := False;
    On_Demand_Mode    : Boolean := False;
    Promote_Pending   : Boolean := False;
    Stop_Requested    : Boolean := False;
@@ -290,6 +292,52 @@ procedure Main is
                          else "Clipboard copy " & CuBit.UI.Clipboard.Image (Clip_Res) & "."));
                   end if;
                end;
+            end if;
+         when V.Action_Summarize_Note =>
+            if M.Has_Selected_Note (View.Model) then
+               if not Models_Ready then
+                  V.Set_Notice (View, "models.svc not granted in this Trust Zone.");
+               else
+                  declare
+                     Slot   : constant M.Note_Index := M.Selected_Note_Slot (View.Model);
+                     Len    : Natural := 0;
+                     Summ   : CuBit.Models_IPC.Summary_Outcome;
+                     Added1 : Boolean := False;
+                     Added2 : Boolean := False;
+                     function Trim_N (Val : Natural) return String is
+                        S : constant String := Natural'Image (Val);
+                     begin
+                        return (if S'Length > 0 and then S (S'First) = ' '
+                                then S (S'First + 1 .. S'Last) else S);
+                     end Trim_N;
+                  begin
+                     M.Serialize_Markdown (View.Model.Notes (Slot), Md_Buf, Len);
+                     if Len = 0 then
+                        V.Set_Notice (View, "Note is empty — nothing to summarize.");
+                     else
+                        CuBit.Models_IPC.Summarize_Text (Md_Buf (1 .. Len), Summ);
+                        if Summ.Ok and then Summ.Succeeded and then Summ.Text.Len > 0 then
+                           M.Append_Markdown_Line (View.Model, Slot, "## AI Summary", Added1);
+                           M.Append_Markdown_Line
+                             (View.Model, Slot, CuBit.Models_IPC.Img (Summ.Text), Added2);
+                           pragma Unreferenced (Added1, Added2);
+                           V.Sync_Block_Editor (View);
+                           Save_Notes_To_Zone;
+                           Emit_Event ("Summarized", "On-device note summary appended");
+                           V.Set_Notice
+                             (View,
+                              "AI Summary added (" & Trim_N (Summ.Tokens) & " tok, "
+                              & Trim_N (Summ.Elapsed_Ms) & " ms).");
+                        else
+                           V.Set_Notice
+                             (View,
+                              (if Summ.Detail.Len > 0
+                               then CuBit.Models_IPC.Img (Summ.Detail)
+                               else "Load a local language model in Models app to summarize."));
+                        end if;
+                     end if;
+                  end;
+               end if;
             end if;
          when V.Action_Close =>
             null;
@@ -663,6 +711,9 @@ begin
    if Startup.Filesystem.Present then
       FS_EP := Startup.Filesystem.Value;
    end if;
+   if Startup.Models.Present then
+      CuBit.Models_IPC.Initialize (Startup.Models.Value, Models_Ready);
+   end if;
    On_Demand_Mode := not H.Valid (UI_Desktop_Service.Endpoint);
    debugPrint ("notes-app: starting Notes (" &
                (if On_Demand_Mode then "headless on-demand" else "GUI") & ")" & LF);
@@ -708,5 +759,6 @@ begin
       exit when Stop_Requested;
    end loop;
 
+   CuBit.Models_IPC.Close;
    CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Success);
 end Main;

@@ -1,0 +1,136 @@
+#version 450
+#ifdef USE_SUBGROUP
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_KHR_shader_subgroup_clustered : enable
+#endif
+/*
+ * CuBit Models Vulkan Compute — Optimized Q4_K MatVec (144 bytes / 256 elements)
+ * 4 rows per workgroup, 32 threads per row (128 threads total).
+ * Each lane processes ONE 32-bit aligned qs word (4 bytes = 8 Q4 weights) per
+ * superblock: lane = g * 8 + w (4 groups x 8 words = 32 lanes = 100% coalesced,
+ * zero register-spilling arrays, 1 uint32 weight load per lane per superblock!).
+ */
+layout(local_size_x = 32, local_size_y = 4, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer WeightSlab { uint w_words[]; };
+layout(set = 0, binding = 1) buffer ActBuf { float act[]; };
+layout(set = 0, binding = 2) readonly buffer BiasSlab { float bias_f[]; };
+
+layout(push_constant) uniform PC {
+    uint w_byte_off;
+    uint x_float_off;
+    uint y_float_off;
+    uint rows;
+    uint cols;
+    uint bias_byte_off;
+    uint has_bias;
+    uint mode;
+    uint batch;
+    uint y_stride;
+} pc;
+
+#ifndef USE_SUBGROUP
+shared float s_sum[4][32];
+#endif
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint sub  = gl_LocalInvocationID.y;
+    uint row  = gl_WorkGroupID.x * 4u + sub;
+
+    /* Partition 32 lanes across the 4 groups (g = 0..3) x 8 uint32 words (w = 0..7). */
+    uint g    = lane >> 3;        /* 0..3 */
+    uint widx = lane & 7u;        /* 0..7 -> bytes widx*4 .. widx*4+3 */
+    uint is0  = g << 1;           /* scale index 0, 2, 4, 6 */
+
+    float acc = 0.0;
+    if (row < pc.rows) {
+        uint n_blocks  = pc.cols >> 8;
+        uint row_words = (pc.w_byte_off >> 2) + row * (n_blocks * 36u); /* 144 / 4 = 36 uint32 */
+        uint x_base    = pc.x_float_off + g * 64u + (widx << 2);
+
+        for (uint b = 0u; b < n_blocks; ++b) {
+            uint bw    = row_words + b * 36u;
+            vec2 dd    = unpackHalf2x16(w_words[bw]);
+            uint s0123 = w_words[bw + 1u];
+            uint s4567 = w_words[bw + 2u];
+            uint s89ab = w_words[bw + 3u];
+
+            /* Extract ONLY this lane's (sc0, mn0, sc1, mn1) directly in registers! */
+            uint sc0, sc1, mn0, mn1;
+            if (g < 2u) {
+                uint sh0 = is0 << 3;
+                uint sh1 = (is0 + 1u) << 3;
+                sc0 = (s0123 >> sh0) & 63u;
+                sc1 = (s0123 >> sh1) & 63u;
+                mn0 = (s4567 >> sh0) & 63u;
+                mn1 = (s4567 >> sh1) & 63u;
+            } else {
+                uint sh0 = (is0 - 4u) << 3;
+                uint sh1 = (is0 - 3u) << 3;
+                sc0 = ((s89ab >> sh0) & 0x0Fu) | (((s0123 >> (sh0 + 6u)) & 3u) << 4);
+                sc1 = ((s89ab >> sh1) & 0x0Fu) | (((s0123 >> (sh1 + 6u)) & 3u) << 4);
+                mn0 = ((s89ab >> (sh0 + 4u)) & 0x0Fu) | (((s4567 >> (sh0 + 6u)) & 3u) << 4);
+                mn1 = ((s89ab >> (sh1 + 4u)) & 0x0Fu) | (((s4567 >> (sh1 + 6u)) & 3u) << 4);
+            }
+
+            /* 1 coalesced 32-bit load -> 4 low-nibble + 4 high-nibble Q4 weights! */
+            uint qw = w_words[bw + 4u + g * 8u + widx];
+            uint xb = x_base + (b << 8);
+
+            float x0 = act[xb];
+            float x1 = act[xb + 1u];
+            float x2 = act[xb + 2u];
+            float x3 = act[xb + 3u];
+            float x4 = act[xb + 32u];
+            float x5 = act[xb + 33u];
+            float x6 = act[xb + 34u];
+            float x7 = act[xb + 35u];
+
+            float qsum0 = float((qw)       & 0x0Fu) * x0
+                        + float((qw >>  8) & 0x0Fu) * x1
+                        + float((qw >> 16) & 0x0Fu) * x2
+                        + float((qw >> 24) & 0x0Fu) * x3;
+            float qsum1 = float((qw >>  4) & 0x0Fu) * x4
+                        + float((qw >> 12) & 0x0Fu) * x5
+                        + float((qw >> 20) & 0x0Fu) * x6
+                        + float((qw >> 28) & 0x0Fu) * x7;
+
+            float xsum0 = x0 + x1 + x2 + x3;
+            float xsum1 = x4 + x5 + x6 + x7;
+
+            acc += dd.x * (float(sc0) * qsum0 + float(sc1) * qsum1)
+                 - dd.y * (float(mn0) * xsum0 + float(mn1) * xsum1);
+        }
+    }
+
+#ifdef USE_SUBGROUP
+    float total = subgroupClusteredAdd(acc, 32u);
+    if (lane == 0u && row < pc.rows) {
+        if (pc.has_bias != 0u) {
+            total += bias_f[(pc.bias_byte_off >> 2) + row];
+        }
+        act[pc.y_float_off + row] = total;
+    }
+#else
+    s_sum[sub][lane] = acc;
+    barrier();
+
+    if (lane < 16u) s_sum[sub][lane] += s_sum[sub][lane + 16u];
+    barrier();
+    if (lane < 8u)  s_sum[sub][lane] += s_sum[sub][lane + 8u];
+    barrier();
+    if (lane < 4u)  s_sum[sub][lane] += s_sum[sub][lane + 4u];
+    barrier();
+    if (lane < 2u)  s_sum[sub][lane] += s_sum[sub][lane + 2u];
+    barrier();
+
+    if (lane == 0u && row < pc.rows) {
+        float total = s_sum[sub][0] + s_sum[sub][1];
+        if (pc.has_bias != 0u) {
+            total += bias_f[(pc.bias_byte_off >> 2) + row];
+        }
+        act[pc.y_float_off + row] = total;
+    }
+#endif
+}

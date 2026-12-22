@@ -46,9 +46,9 @@ package CuBit.UI.Icons is
       Base, Badge, Ribbon : Natural := 0;
    end record;
 
-   --  Zero-heap cached vector icon object. Choose Max_Edge to match the
-   --  largest pixel edge typically drawn (e.g., 24 for toolbar icons, 48 or
-   --  64 for cards/previews); larger edges still render cleanly on the fly.
+   --  Max_Edge is the logical size requested by the view. Keep the
+   --  prepared bitmap and one scaled bitmap through 2x, capped at 128 px.
+   --  The variant reserves only the storage for this size class.
    type Icon_Object (Max_Edge : Cache_Edge := 32) is record
       Loaded          : Boolean                 := False;
       Program         : CuBit.CVIF.Icon_Program := CuBit.CVIF.Empty_Program;
@@ -61,6 +61,21 @@ package CuBit.UI.Icons is
       Base_Builds : Natural := 0;
       Cache           : ARGB_Bitmap (1 .. Max_Edge, 1 .. Max_Edge) :=
         [others => [others => 0]];
+      --  Last drawn square in local coordinates for silhouette hit tests.
+      Hit_Edge : Natural := 0;
+      Hit_Dense : Boolean := False;
+      Dense_Edge : Natural := 0;
+      Dense_Use_Tint : Boolean := False;
+      Dense_Tint : Color := 0;
+      case Max_Edge is
+         when 1 .. 16 => Pixels_32 : ARGB_Bitmap (1 .. 32, 1 .. 32) := [others => [others => 0]];
+         when 17 .. 24 => Pixels_48 : ARGB_Bitmap (1 .. 48, 1 .. 48) := [others => [others => 0]];
+         when 25 .. 32 => Pixels_64 : ARGB_Bitmap (1 .. 64, 1 .. 64) := [others => [others => 0]];
+         when 33 .. 40 => Pixels_80 : ARGB_Bitmap (1 .. 80, 1 .. 80) := [others => [others => 0]];
+         when 41 .. 48 => Pixels_96 : ARGB_Bitmap (1 .. 96, 1 .. 96) := [others => [others => 0]];
+         when 49 .. 127 => Pixels_128 : ARGB_Bitmap (1 .. 128, 1 .. 128) := [others => [others => 0]];
+         when 128 => null;
+      end case;
    end record;
 
    function Raster_Counts (Obj : Icon_Object) return Raster_Stats is
@@ -127,8 +142,9 @@ package CuBit.UI.Icons is
      with Pre => Pack_Bytes'First = 0
             and then CuBit.CVIF.Codec.Valid_Pack_View (Pack_Bytes, Pack);
 
-   --  Draw Obj centered inside R, using the internal bitmap cache whenever
-   --  Edge <= Obj.Max_Edge. Monochrome Tintable icons automatically adopt
+   --  Draw Obj centered in logical R at the canvas's physical density.
+   --  Larger rasters beyond both caches are rendered on demand.
+   --  Monochrome Tintable icons automatically adopt
    --  Tint when Use_Tint is True. A badge is painted after the cache blit.
    --  For a compact side label, supply R.w >= R.h + Extra_Width. Without
    --  room the base icon stays centred and the side label is omitted.

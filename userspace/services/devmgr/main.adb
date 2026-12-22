@@ -11,6 +11,7 @@
 pragma Ada_2022;
 with ACPI_CMOS_Handover_Protocol;
 with CuBit.Barriers;
+with CuBit.Filesystems.Access_Control;
 with CuBit.Waits;
 with Devmgr_Children;
 with Devmgr_PCI_Broker;
@@ -259,10 +260,11 @@ procedure main is
 
    --  VirtIO modern PCI capability types
    PCI_CAP_ID_VENDOR_SPECIFIC : constant Unsigned_8 := 9;
-   VIRTIO_PCI_CAP_COMMON_CFG  : constant Unsigned_8 := 1;
-   VIRTIO_PCI_CAP_NOTIFY_CFG  : constant Unsigned_8 := 2;
-   VIRTIO_PCI_CAP_ISR_CFG     : constant Unsigned_8 := 3;
-   VIRTIO_PCI_CAP_DEVICE_CFG  : constant Unsigned_8 := 4;
+   VIRTIO_PCI_CAP_COMMON_CFG        : constant Unsigned_8 := 1;
+   VIRTIO_PCI_CAP_NOTIFY_CFG        : constant Unsigned_8 := 2;
+   VIRTIO_PCI_CAP_ISR_CFG           : constant Unsigned_8 := 3;
+   VIRTIO_PCI_CAP_DEVICE_CFG        : constant Unsigned_8 := 4;
+   VIRTIO_PCI_CAP_SHARED_MEMORY_CFG : constant Unsigned_8 := 8;
 
    --  devmgr's authority (CAP-002): the roots the kernel placed in its
    --  table, reported in its launch configuration. Every capability it
@@ -415,19 +417,45 @@ procedure main is
    Intel_Control : H.Process;
    Intel_Mailbox : H.Endpoint;
    Intel_Broker  : H.Endpoint;
+   --  VirtIO-GPU Venus render-control broker state (active only when QEMU/host
+   --  exposes VIRTIO_PCI_CAP_SHARED_MEMORY_CFG / hostmem and neither Intel nor
+   --  Radeon GPU is active).
+   Virtio_Ready_Tag             : constant Unsigned_64 := 16#5647#;
+   Virtio_Broker_Tag            : constant Unsigned_64 := 16#5642#;
+   Virtio_Venus_DMA_Query_Label : constant Unsigned_32 := 16#0B81#;
+   Virtio_Venus_Enabled         : Boolean := False;
+   virtioGpuPID                 : Process_ID := No_Process;
+   Virtio_Mailbox               : H.Endpoint := H.No_Endpoint;
+   Virtio_Broker                : H.Endpoint := H.No_Endpoint;
+   Virtio_Venus_DMA_Phys        : Unsigned_64 := 0;
+   Virtio_Venus_DMA_Bytes       : Unsigned_64 := 0;
+   VIRTIO_VENUS_DMA_VIRT_BASE   : constant Unsigned_64 := 16#0000_7000_1000_0000#;
    package GP renames Native_GPU_Probe_Protocol;
    function Intel_Driver return H.Endpoint is
-     (if Intel_Inspection_PID /= No_Process then Intel_Broker else Radeon_Broker);
+     (if Intel_Inspection_PID /= No_Process then Intel_Broker
+      elsif Radeon_PID /= No_Process then Radeon_Broker
+      elsif Virtio_Venus_Enabled then Virtio_Broker
+      else H.No_Endpoint);
    function Intel_Driver_PID return Unsigned_64 is
-     (To_Word (if Intel_Inspection_PID /= No_Process then Intel_Inspection_PID else Radeon_PID));
+     (To_Word
+        (if Intel_Inspection_PID /= No_Process then Intel_Inspection_PID
+         elsif Radeon_PID /= No_Process then Radeon_PID
+         elsif Virtio_Venus_Enabled then virtioGpuPID
+         else No_Process));
    function Intel_Render_Source return H.Endpoint is
-     (if Intel_Inspection_PID /= No_Process then Intel_Mailbox else Radeon_Mailbox);
+     (if Intel_Inspection_PID /= No_Process then Intel_Mailbox
+      elsif Radeon_PID /= No_Process then Radeon_Mailbox
+      elsif Virtio_Venus_Enabled then Virtio_Mailbox
+      else H.No_Endpoint);
    function Is_Render_Control_Driver (From : Process_ID; Tag : Unsigned_64) return Boolean is
      ((Intel_Inspection_PID /= No_Process and then From = Intel_Inspection_PID
        and then Tag = Intel_Ready_Tag)
       or else
       (Radeon_PID /= No_Process and then From = Radeon_PID
-       and then Tag = Radeon_GPU_Boot.Ready_Tag));
+       and then Tag = Radeon_GPU_Boot.Ready_Tag)
+      or else
+      (Virtio_Venus_Enabled and then virtioGpuPID /= No_Process
+       and then From = virtioGpuPID and then Tag = Virtio_Ready_Tag));
    package GPU_Launch is new Intel_Render_Broker
      (Intel_Driver, Intel_Driver_PID, Intel_Render_Source, 16#4750_1000#, 16#4750_1FFF#);
    GPU_Launches : GPU_Launch.Broker;
@@ -630,7 +658,7 @@ procedure main is
    configPID     : Process_ID := No_Process;
    netmgrPID     : Process_ID := No_Process;
    wifiPID       : Process_ID := No_Process;
-   virtioGpuPID  : Process_ID := No_Process;
+   --  virtioGpuPID declared earlier near Virtio_Venus_Enabled.
    --  GPU-014: the renderer report (Devmgr_Graphics_Report).
    graphicsReport : Devmgr_Graphics_Report.Report := Devmgr_Graphics_Report.Empty;
    graphicsHalves : Devmgr_Graphics_Report.Pending := Devmgr_Graphics_Report.No_Pending;
@@ -2291,17 +2319,19 @@ procedure main is
       end if;
       if not Boot_Read_Policy then
          declare
-            Policy : CuBit.File_Access.Wire_Bytes (1 .. 72)
+            Policy : CuBit.File_Access.Wire_Bytes
+              (1 .. CuBit.File_Access.Wire_Entry_Bytes)
               with Import, Address => Boot_Buffer;
          begin
-            Policy := [others => 0];
-            Policy (1) := 1; -- Read_Objects only, empty prefix = bootstrap scope
+            CuBit.Filesystems.Access_Control.Encode_Single_Scope
+              (Prefix => "",
+               Rights => [CuBit.File_Access.Read_Objects => True, others => False],
+               Data   => Policy);
          end;
-         Request :=
-           (tag => (label => CuBit.Filesystems.OP_SET_ACL,
-                    length => 4, protocol => 0, ipc => <>, reserved => 0),
-            authorityTag => 0,
-            words => [To_Word (Registered_Driver (DRIVER_DEVMGR)), 1, 0, 0], senderDomain => <>);
+         Request := CuBit.Filesystems.Access_Control.Set_Scoped_Profile_Request
+           (Target      => Registered_Driver (DRIVER_DEVMGR),
+            Domain      => Domain_Identities.System_Domain,
+            Entry_Count => 1);
          Tag := CuBit.Memory_Loans.Call_Lending
            (Filesystem_Endpoint, Request, Boot_Loan, Writable => False,
             Deadline => CuBit.Messages.Wait_Forever);
@@ -2957,6 +2987,7 @@ procedure main is
    Accepting : constant IPC_Flags := (Accepts_Capability => True, others => False);
 
    procedure Give_Boot_CMOS (From : Process_ID);
+   procedure Record_USB_Device_Report (From : Process_ID; Msg : Message);
 
    --  What devmgr's startup waits (waitReady, Await_XHCI_Bring_Ups) do
    --  with a message that is not the one they wait for.
@@ -2977,6 +3008,8 @@ procedure main is
          null;
       elsif msg.tag.label = CuBit.Disk_Presence.Report_Label then
          Take_Disk_Report (sender, msg);
+      elsif msg.tag.label = CuBit.Devices.OP_PUBLISH_USB_DEVICE then
+         Record_USB_Device_Report (sender, msg);
       elsif sender = Intel_Inspection_PID and then sender /= No_Process and then
         msg.authorityTag = Intel_Ready_Tag
       then
@@ -3019,7 +3052,7 @@ procedure main is
    ---------------------------------------------------------------------------
    -- Send a wildcard ACL to the filesystem server for a target process
    ---------------------------------------------------------------------------
-   OP_SET_ACL : constant Unsigned_32 := 16#0080#;
+   OP_CONFIG_SET_ACL : constant Unsigned_32 := 16#0080#;
 
    procedure Grant_Firmware_Scope
      (Launch : DL.Child; Path : String; Driver_Label : String)
@@ -3029,22 +3062,24 @@ procedure main is
       Tag : MessageTag;
    begin
       if filesystemPID = No_Process or else not Boot_Granted or else
-        Boot_Buffer = System.Null_Address or else Path'Length > 64
+        Boot_Buffer = System.Null_Address or else Child = No_Process or else
+        Path'Length > CuBit.File_Access.Maximum_Prefix_Bytes or else
+        not CuBit.File_Access.Valid_Path (Path)
       then return; end if;
       declare
-         Policy : CuBit.File_Access.Wire_Bytes (1 .. 72)
+         Policy : CuBit.File_Access.Wire_Bytes
+           (1 .. CuBit.File_Access.Wire_Entry_Bytes)
            with Import, Address => Boot_Buffer;
       begin
-         Policy := [others => 0];
-         Policy (1) := 1; -- Read_Objects; no write/create/delete authority.
-         Policy (2) := Unsigned_8 (Path'Length);
-         for Index in Path'Range loop
-            Policy (8 + (Index - Path'First + 1)) := Character'Pos (Path (Index));
-         end loop;
+         CuBit.Filesystems.Access_Control.Encode_Single_Scope
+           (Prefix => Path,
+            Rights => [CuBit.File_Access.Read_Objects => True, others => False],
+            Data   => Policy);
       end;
-      Request.tag := (label => CuBit.Filesystems.OP_SET_ACL, length => 4,
-                      protocol => 0, ipc => <>, reserved => 0);
-      Request.words := [To_Word (Child), 1, 0, 0];
+      Request := CuBit.Filesystems.Access_Control.Set_Scoped_Profile_Request
+        (Target      => Child,
+         Domain      => Domain_Identities.System_Domain,
+         Entry_Count => 1);
       Tag := CuBit.Memory_Loans.Call_Lending
         (Filesystem_Endpoint, Request, Boot_Loan, Writable => False,
          Deadline => CuBit.Messages.Wait_Forever);
@@ -3077,15 +3112,12 @@ procedure main is
       aclMsg : Message;
       ignore : MessageTag;
    begin
-      if filesystemPID = No_Process then
+      if filesystemPID = No_Process or else targetPID = No_Process then
          return;
       end if;
-      aclMsg.tag := (label  => OP_SET_ACL,
-                      length => 4,
-                      protocol  => 0, ipc => <>,
-                      reserved  => 0);
-      aclMsg.authorityTag := 0;
-      aclMsg.words := [0 => To_Word (targetPID), 1 => 0, 2 => 0, 3 => 0];
+      aclMsg := CuBit.Filesystems.Access_Control.Set_Bootstrap_Wildcard_Request
+        (Target => targetPID,
+         Domain => Domain_Identities.System_Domain);
       ignore := capCall (Filesystem_Endpoint, aclMsg, CuBit.Messages.Wait_Forever);
    end sendWildcardACL;
 
@@ -3099,7 +3131,7 @@ procedure main is
       if configPID = No_Process then
          return;
       end if;
-      aclMsg.tag := (label  => OP_SET_ACL,
+      aclMsg.tag := (label  => OP_CONFIG_SET_ACL,
                       length => 4,
                       protocol  => 0, ipc => <>,
                       reserved  => 0);
@@ -3156,7 +3188,7 @@ procedure main is
             end;
          end loop;
       end;
-      aclMsg.tag := (label => OP_SET_ACL, length => 4, protocol => 0, ipc => <>, reserved => 0);
+      aclMsg.tag := (label => OP_CONFIG_SET_ACL, length => 4, protocol => 0, ipc => <>, reserved => 0);
       aclMsg.words := [0 => To_Word (DL.PID (Item)), 1 => Unsigned_64 (Count), 2 => 0, 3 => 0];
       Tag := CuBit.Memory_Loans.Call_Lending (Config_Endpoint, aclMsg, Buf, Writable => False);
       if Tag.label /= REPLY_OK then
@@ -3172,12 +3204,17 @@ procedure main is
    pragma Compile_Time_Error
      (CuBit.Devices.MAX_PCI_DEVICES > Fs_Attachments.Maximum_Ordinal + 1,
       "a device ordinal must fit Fs_Attachments.Device_Ordinal");
-   --  storage.system-volume (system.ccl): "ufs:0" makes UFS disk 0 the
-   --  installed system's root, which the filesystem may write.
-   System_Volume_Key : constant String := "storage.system-volume";
+   --  storage.system-volume (system.ccl): "ufs:0", "nvme:0", or "system"
+   --  marks the installed system's root so devmgr lets the filesystem write
+   --  it and launches any generic storage driver (UFS) before procmgr.
+   System_Volume_Key       : constant String := "storage.system-volume";
    --  The value as CCL text (a string literal), or its contents.
-   System_Volume_UFS : constant String := """ufs:0""";
-   System_Volume_Text : constant String := "ufs:0";
+   System_Volume_UFS       : constant String := """ufs:0""";
+   System_Volume_Text      : constant String := "ufs:0";
+   System_Volume_NVMe      : constant String := """nvme:0""";
+   System_Volume_NVMe_Text : constant String := "nvme:0";
+   System_Volume_Any       : constant String := """system""";
+   System_Volume_Any_Text  : constant String := "system";
    System_Disk_Writable : Boolean := False;
 
    function Attach_Storage
@@ -3819,6 +3856,47 @@ procedure main is
       end loop;
       return 0;
    end Instance_Of;
+
+   --  Record a one-way USB device attach/detach snapshot from an xhci.drv
+   --  instance (called during both startup bring-up waits and the service loop).
+   procedure Record_USB_Device_Report (From : Process_ID; Msg : Message) is
+      Ctrl : constant Natural := Instance_Of (From, "xhci.drv");
+   begin
+      if Ctrl = 0 or else Msg.tag.length < 3 then
+         return;
+      end if;
+      declare
+         Slot_ID : constant Unsigned_8 := Unsigned_8 (Msg.words (0) and 16#FF#);
+         Present : constant Boolean := (Shift_Right (Msg.words (0), 32) and 1) /= 0;
+         Found   : Natural := 0;
+         Free_Ix : Natural := 0;
+      begin
+         for I in usbInventory'Range loop
+            if usbInventory (I).Used
+              and then usbInventory (I).Controller_Idx = Ctrl
+              and then usbInventory (I).Slot = Slot_ID
+            then
+               Found := I;
+               exit;
+            elsif not usbInventory (I).Used and then Free_Ix = 0 then
+               Free_Ix := I;
+            end if;
+         end loop;
+         if Present then
+            declare
+               Target : constant Natural := (if Found > 0 then Found else Free_Ix);
+            begin
+               if Target > 0 then
+                  usbInventory (Target) :=
+                    (Used => True, Controller_Idx => Ctrl, Slot => Slot_ID,
+                     W0 => Msg.words (0), W1 => Msg.words (1), W2 => Msg.words (2));
+               end if;
+            end;
+         elsif Found > 0 then
+            usbInventory (Found) := (others => <>);
+         end if;
+      end;
+   end Record_USB_Device_Report;
 
    --  The statistics OP_XHCI_DIAGNOSTICS reports: those of the xHCI
    --  instance that decoded the most pointer reports (the one the mouse
@@ -4743,6 +4821,15 @@ procedure main is
       notifyBar : Unsigned_8 := 16#FF#;
       isrBar : Unsigned_8 := 16#FF#;
       deviceBar : Unsigned_8 := 16#FF#;
+      shmBar : Unsigned_8 := 16#FF#;
+      shmOff : Unsigned_64 := 0;
+      shmLen : Unsigned_64 := 0;
+      shmPhys : Unsigned_64 := 0;
+      shmBarBytes : Unsigned_64 := 0;
+      shmRaw : Unsigned_32 := 0;
+      shmId : Unsigned_8 := 0;
+      venusDmaPhys : Unsigned_64 := 0;
+      venusDmaBytes : Unsigned_64 := 0;
       barRaw : Unsigned_32;
       barPhys : Unsigned_64;
       barBytes : Unsigned_64;
@@ -4835,6 +4922,16 @@ procedure main is
                   deviceBar := barIndex;
                   deviceOff := capOff;
                   deviceBytes := readCap32 (12);
+               when VIRTIO_PCI_CAP_SHARED_MEMORY_CFG =>
+                  shmId := pciReadConfig8 (gpuDev.bus, gpuDev.slot, gpuDev.func, capPtr + 5);
+                  --  VIRTIO_GPU_SHM_ID_HOST_VISIBLE = 1 (0 is undefined).
+                  if shmId = 1 and then shmBar = 16#FF# and then capBytes >= 24 then
+                     shmBar := barIndex;
+                     shmOff := Unsigned_64 (capOff)
+                       or Shift_Left (Unsigned_64 (readCap32 (16)), 32);
+                     shmLen := Unsigned_64 (readCap32 (12))
+                       or Shift_Left (Unsigned_64 (readCap32 (20)), 32);
+                  end if;
                when others =>
                   null;
             end case;
@@ -4952,6 +5049,72 @@ procedure main is
       Give_Registers (virtioGpuChild, "virtio-gpu.drv",
                       barPhys + Unsigned_64 (notifyOff), Unsigned_64 (notifyBytes),
                       H.Write_Only, Name => "notify");
+
+      --  Optional host-visible shared memory BAR (Venus / blob resources).
+      Virtio_Venus_Enabled := False;
+      Virtio_Venus_DMA_Phys := 0;
+      Virtio_Venus_DMA_Bytes := 0;
+      if shmBar <= 5 and then shmLen >= 4096 then
+         shmRaw := pciReadConfig32
+           (gpuDev.bus, gpuDev.slot, gpuDev.func, PCI_BASEADDR_0 + shmBar * 4);
+         if (shmRaw and 1) = 0
+           and then ((shmRaw and 6) = 0 or else ((shmRaw and 6) = 4 and then shmBar < 5))
+         then
+            shmPhys := Unsigned_64 (shmRaw and 16#FFFF_FFF0#);
+            if (shmRaw and 6) = 4 then
+               shmPhys := shmPhys or Shift_Left
+                 (Unsigned_64 (pciReadConfig32
+                    (gpuDev.bus, gpuDev.slot, gpuDev.func,
+                     PCI_BASEADDR_0 + shmBar * 4 + 4)), 32);
+            end if;
+            shmBarBytes := probeMemoryBARSize
+              (gpuDev, PCI_BASEADDR_0 + shmBar * 4, Limit => 16#4000_0000#);
+            if shmPhys /= 0 and then shmPhys mod 4096 = 0
+              and then shmOff mod 4096 = 0 and then shmLen mod 4096 = 0
+              and then shmPhys <= Unsigned_64'Last - shmBarBytes
+              and then Fits (shmOff, shmLen, shmBarBytes)
+              and then Devmgr_Authority.Covered (shmPhys + shmOff, shmLen)
+            then
+               --  Allocate dedicated Venus guest-blob shmem DMA pool (8 MiB, fallback 4 MiB).
+               venusDmaPhys := allocDeviceDma
+                 (virtioGpuPID, 11, VIRTIO_VENUS_DMA_VIRT_BASE, DL.Control (virtioGpuChild),
+                  gpuDev.bus, gpuDev.slot, gpuDev.func);
+               if venusDmaPhys /= reterr then
+                  venusDmaBytes := 2 ** 11 * 4096;
+               else
+                  venusDmaPhys := allocDeviceDma
+                    (virtioGpuPID, 10, VIRTIO_VENUS_DMA_VIRT_BASE, DL.Control (virtioGpuChild),
+                     gpuDev.bus, gpuDev.slot, gpuDev.func);
+                  if venusDmaPhys /= reterr then
+                     venusDmaBytes := 2 ** 10 * 4096;
+                  else
+                     venusDmaPhys := 0;
+                     venusDmaBytes := 0;
+                  end if;
+               end if;
+               if venusDmaPhys /= 0 then
+                  Give_Registers
+                    (virtioGpuChild, "virtio-gpu.drv", shmPhys + shmOff, shmLen,
+                     (Read => True, Write => True, Grant => True, others => False),
+                     Name => "hostmem");
+                  DL.Give (virtioGpuChild, "render-control",
+                    H.Badged (Root.Self_Grantable, H.Read_Write, Virtio_Ready_Tag));
+                  Virtio_Mailbox := DL.Mailbox (virtioGpuChild);
+                  Virtio_Broker := HC.Derive
+                    (H.Badged (Virtio_Mailbox, H.Read_Write, Virtio_Broker_Tag));
+                  Virtio_Venus_DMA_Phys := venusDmaPhys;
+                  Virtio_Venus_DMA_Bytes := venusDmaBytes;
+                  Virtio_Venus_Enabled := True;
+                  debugPrint ("devmgr: virtio-gpu Venus hostmem=" & Hex (shmPhys + shmOff) &
+                    " len=" & Hex (shmLen) & " dma=" & Hex (venusDmaPhys) & LF);
+               end if;
+            end if;
+         end if;
+      end if;
+      if not Virtio_Venus_Enabled then
+         DL.Withhold (virtioGpuChild, "hostmem");
+         DL.Withhold (virtioGpuChild, "render-control");
+      end if;
 
       --  The transport and its DMA banks, for the driver alone.
       DL.Set_Payload
@@ -6393,17 +6556,19 @@ procedure main is
    end Generic_Report;
 
    --  The installer's Open_Disk (CuBit.Disk_Install), in the service loop.
-   --  The disks are the generic drivers of storage controllers that
-   --  reported ready, in launch (PCI location) order. Only a request
-   --  through the disk-install badge is answered with a capability:
-   --  Read_Only gives the driver's endpoint as it is, Read_Write one badged
-   --  with the block write grant. Every grant is logged.
+   --  Installable internal disks are the ready generic storage drivers
+   --  (e.g. UFS) in launch order, followed by ready NVMe controllers in PCI
+   --  location order. Only a request through the disk-install badge is
+   --  answered with a capability: Read_Only gives the driver's endpoint as
+   --  it is, Read_Write one badged with the block write grant. Every grant
+   --  is logged.
    procedure Open_Install_Disk (From : Process_ID; Msg : Message) is
       package DI renames CuBit.Disk_Install;
       Request : DI.Open_Request;
       Valid : Boolean;
       Seen : Natural := 0;
-      Found : Natural := 0;
+      Found_Generic : Natural := 0;
+      Found_NVMe : Natural := 0;
    begin
       if Msg.authorityTag /= DI.Authority_Tag then
          Warnings.Warn ("devmgr: disk open refused: no disk-install authority");
@@ -6418,20 +6583,46 @@ procedure main is
               and then Generic_Children (I).Device.kind = CuBit.Devices.Storage_Controller
             then
                if Seen = Natural (Request.Disk) then
-                  Found := I;
+                  Found_Generic := I;
                   exit;
                end if;
                Seen := Seen + 1;
             end if;
          end loop;
+         if Found_Generic = 0 then
+            --  Expose NVMe drives when running from a live RAM root
+            --  (ramdiskPID /= No_Process), or for secondary NVMe drives
+            --  (Ordinal > 0). Never expose the running @nvme:0 boot/system
+            --  root disk as an install target.
+            for I in 1 .. inventoryCount loop
+               if Bound_To (I, "nvme.drv")
+                 and then instances (I).PID /= No_Process
+                 and then instances (I).Child /= DL.No_Child
+                 and then (ramdiskPID /= No_Process or else Ordinal_Of (I, "nvme.drv") > 0)
+               then
+                  if Seen = Natural (Request.Disk) then
+                     Found_NVMe := I;
+                     exit;
+                  end if;
+                  Seen := Seen + 1;
+               end if;
+            end loop;
+         end if;
       end if;
-      if Found = 0 then
+      if Found_Generic = 0 and then Found_NVMe = 0 then
          Warnings.Inform ("devmgr: disk open refused: no such disk");
          Refuse (From, Answered => False);
          return;
       end if;
       declare
-         Driver : constant H.Endpoint := DL.Mailbox (Generic_Children (Found).Launched);
+         Driver : constant H.Endpoint :=
+           (if Found_Generic /= 0
+            then DL.Mailbox (Generic_Children (Found_Generic).Launched)
+            else DL.Mailbox (instances (Found_NVMe).Child));
+         Label : constant String :=
+           (if Found_Generic /= 0
+            then Device_Text (Generic_Children (Found_Generic).Device)
+            else Device_Text (inventory (Found_NVMe)));
          Disk_Words : constant MessageWords := [Unsigned_64 (Request.Disk), 0, 0, 0];
          Given : constant Boolean :=
            Answer_With
@@ -6444,7 +6635,7 @@ procedure main is
          if Given then
             Warnings.Inform
               ("devmgr: disk" & DI.Disk_Ordinal'Image (Request.Disk) & " (" &
-               Device_Text (Generic_Children (Found).Device) & ") opened " &
+               Label & ") opened " &
                (case Request.Mode is
                   when DI.Read_Only => "read-only",
                   when DI.Read_Write => "read-write") & " for install");
@@ -10261,14 +10452,25 @@ begin
 
                --  storage.system-volume: an installed system's root (SYS-001)
                --  is the volume the filesystem may write. Read here, before
-               --  any disk attaches; absent, every UFS disk attaches read-only.
+               --  generic storage (UFS) attaches; absent, every UFS disk
+               --  attaches read-only. "system" accepts whichever internal
+               --  root attaches (@ufs:0 if a UFS controller is present, else
+               --  @nvme:0 attached in Phase 2).
                for Item of Plan.Plan.Settings (1 .. Plan.Plan.Setting_Count) loop
-                  if Item.Key.Data (1 .. Item.Key.Length) = System_Volume_Key
-                    and then (Item.Value.Data (1 .. Item.Value.Length) = System_Volume_UFS
-                              or else Item.Value.Data (1 .. Item.Value.Length) = System_Volume_Text)
-                  then
-                     System_Disk_Writable := True;
-                     Warnings.Inform ("devmgr: the system volume is @ufs:0 (writable)");
+                  if Item.Key.Data (1 .. Item.Key.Length) = System_Volume_Key then
+                     declare
+                        Val : constant String := Item.Value.Data (1 .. Item.Value.Length);
+                     begin
+                        if Val = System_Volume_UFS or else Val = System_Volume_Text then
+                           System_Disk_Writable := True;
+                           Warnings.Inform ("devmgr: the system volume is @ufs:0 (writable)");
+                        elsif Val = System_Volume_Any or else Val = System_Volume_Any_Text then
+                           System_Disk_Writable := True;
+                           Warnings.Inform ("devmgr: the system volume is @system (writable)");
+                        elsif Val = System_Volume_NVMe or else Val = System_Volume_NVMe_Text then
+                           Warnings.Inform ("devmgr: the system volume is @nvme:0 (writable)");
+                        end if;
+                     end;
                   end if;
                end loop;
 
@@ -10419,9 +10621,11 @@ begin
          debugPrint ("devmgr: virtio-gpu driver started" & LF);
          if not waitReady (virtioGpuPID) then
             virtioGpuPID := No_Process;
+            Virtio_Venus_Enabled := False;
          end if;
       else
          virtioGpuPID := No_Process;
+         Virtio_Venus_Enabled := False;
       end if;
       if virtioGpuPID /= No_Process then
          DL.Provide (Unsigned_32 (DRIVER_GPU), DL.Mailbox (virtioGpuChild));
@@ -11136,6 +11340,17 @@ begin
                                     authorityTag => 0, words => [others => 0], senderDomain => <>));
             end if;
          end;
+      elsif msg.tag.label = Virtio_Venus_DMA_Query_Label
+        and then Virtio_Venus_Enabled and then virtioGpuPID /= No_Process
+        and then from = virtioGpuPID and then msg.authorityTag = Virtio_Ready_Tag
+      then
+         ret := reply (from,
+           (tag => (label => REPLY_OK, length => 4,
+                    protocol => 0, ipc => <>, reserved => 0),
+            authorityTag => 0,
+            words => [Virtio_Venus_DMA_Phys, Virtio_Venus_DMA_Bytes,
+                      VIRTIO_VENUS_DMA_VIRT_BASE, 0],
+            senderDomain => <>));
       elsif msg.tag.label = Intel_GPU_Broker_Request.Label then
          declare
             ID : GPU_Launch.Ticket;
@@ -11149,11 +11364,12 @@ begin
             --  Why a render session (Desktop's GPU rendering) will be
             --  refused, for the bring-up photo; intel-gpu's own stage lines
             --  say why it refuses one when it runs.
-            if (not intelDev.found and then not radeonDev.found)
-              or else (Intel_Inspection_PID = No_Process and then Radeon_PID = No_Process)
+            if (not intelDev.found and then not radeonDev.found and then not Virtio_Venus_Enabled)
+              or else (Intel_Inspection_PID = No_Process and then Radeon_PID = No_Process
+                       and then (not Virtio_Venus_Enabled or else virtioGpuPID = No_Process))
             then
                Warnings.Inform ("devmgr: render admission refused: " &
-                 (if not intelDev.found and then not radeonDev.found
+                 (if not intelDev.found and then not radeonDev.found and then not Virtio_Venus_Enabled
                   then "no supported GPU bound (software rendering)"
                   else "GPU driver not running (software rendering)"));
             elsif ID = 0 then
@@ -14000,41 +14216,8 @@ begin
                 words => [0 => Bar.Base, 1 => Bar.Size, 2 => Bar.Flags, 3 => 0],
                 senderDomain => <>));
          end;
-      elsif msg.tag.label = CuBit.Devices.OP_PUBLISH_USB_DEVICE and then
-            Instance_Of (from, "xhci.drv") /= 0 and then msg.tag.length >= 3
-      then
-         declare
-            Ctrl    : constant Natural := Instance_Of (from, "xhci.drv");
-            Slot_ID : constant Unsigned_8 := Unsigned_8 (msg.words (0) and 16#FF#);
-            Present : constant Boolean := (Shift_Right (msg.words (0), 32) and 1) /= 0;
-            Found   : Natural := 0;
-            Free_Ix : Natural := 0;
-         begin
-            for I in usbInventory'Range loop
-               if usbInventory (I).Used
-                 and then usbInventory (I).Controller_Idx = Ctrl
-                 and then usbInventory (I).Slot = Slot_ID
-               then
-                  Found := I;
-                  exit;
-               elsif not usbInventory (I).Used and then Free_Ix = 0 then
-                  Free_Ix := I;
-               end if;
-            end loop;
-            if Present then
-               declare
-                  Target : constant Natural := (if Found > 0 then Found else Free_Ix);
-               begin
-                  if Target > 0 then
-                     usbInventory (Target) :=
-                       (Used => True, Controller_Idx => Ctrl, Slot => Slot_ID,
-                        W0 => msg.words (0), W1 => msg.words (1), W2 => msg.words (2));
-                  end if;
-               end;
-            elsif Found > 0 then
-               usbInventory (Found) := (others => <>);
-            end if;
-         end;
+      elsif msg.tag.label = CuBit.Devices.OP_PUBLISH_USB_DEVICE then
+         Record_USB_Device_Report (from, msg);
       elsif msg.tag.label = CuBit.Devices.OP_USB_COUNT then
          declare
             Cnt : Natural := 0;

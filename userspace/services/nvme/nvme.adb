@@ -393,9 +393,57 @@ package body NVMe is
    --  identifyController
    ---------------------------------------------------------------------------
    procedure identifyController is
-      cmd : SubmissionEntry := NULL_SUBMISSION;
-      ok  : Boolean;
+      cmd   : SubmissionEntry := NULL_SUBMISSION;
+      ok    : Boolean;
+      idBuf : constant System.Address :=
+        System.Storage_Elements.To_Address (DMA_VIRT_BASE + IDENTIFY_OFFSET);
+
+      function Extract_Trimmed (Offset : Storage_Offset; Length : Positive)
+         return CuBit.Device_Identities.Identity_Text
+      is
+         type Volatile_Bytes is array (1 .. Length) of Unsigned_8
+           with Volatile_Components;
+         Raw   : Volatile_Bytes with Import, Address => idBuf + Offset;
+         Buf   : String (1 .. Length);
+         First : Positive := 1;
+         Last  : Natural := 0;
+      begin
+         for I in 1 .. Length loop
+            declare
+               B : constant Unsigned_8 := Raw (I);
+               C : constant Character := Character'Val (B);
+            begin
+               if CuBit.Device_Identities.Printable (C) then
+                  Buf (I) := C;
+               else
+                  Buf (I) := ' ';
+               end if;
+            end;
+         end loop;
+         while First <= Length and then Buf (First) = ' ' loop
+            First := First + 1;
+         end loop;
+         for I in reverse First .. Length loop
+            if Buf (I) /= ' ' then
+               Last := I;
+               exit;
+            end if;
+         end loop;
+         if Last < First then
+            return CuBit.Device_Identities.To_Text ("");
+         end if;
+         return CuBit.Device_Identities.To_Text (Buf (First .. Last));
+      end Extract_Trimmed;
    begin
+      --  Clear identify buffer before DMA.
+      declare
+         buf : String (1 .. PAGE_SIZE) with Import, Address => idBuf;
+      begin
+         for i in buf'Range loop
+            buf (i) := Character'Val (0);
+         end loop;
+      end;
+
       cmd.nsid := 0;
       cmd.prp1 := dmaBase + IDENTIFY_OFFSET;
       cmd.prp2 := 0;
@@ -404,19 +452,20 @@ package body NVMe is
       ok := submitAdmin (ADMIN_IDENTIFY, cmd);
 
       if ok then
-         --  Parse MDTS (byte 77 of identify controller data)
+         --  Parse SN (4..23), MN (24..63), MDTS (byte 77), and VWC (byte 525)
          declare
-            idBuf : constant System.Address :=
-              System.Storage_Elements.To_Address
-                (DMA_VIRT_BASE + IDENTIFY_OFFSET);
             --  The device can still write its identify page: one read.
             mdtsShared : Unsigned_8 with Import, Volatile,
               Address => idBuf + 77;
             mdtsByte : constant Unsigned_8 := mdtsShared;
-            vwcByte : Unsigned_8 with Import,
+            vwcByte : Unsigned_8 with Import, Volatile,
               Address => idBuf + IDENTIFY_VWC_OFFSET;
             bufLimit : constant Unsigned_64 :=
               Unsigned_64 (DATA_BUF_PAGES) * Unsigned_64 (PAGE_SIZE);
+            Model  : constant CuBit.Device_Identities.Identity_Text :=
+              Extract_Trimmed (IDENTIFY_MODEL_OFFSET, IDENTIFY_MODEL_BYTES);
+            Serial : constant CuBit.Device_Identities.Identity_Text :=
+              Extract_Trimmed (IDENTIFY_SERIAL_OFFSET, IDENTIFY_SERIAL_BYTES);
          begin
             if mdtsByte > 0 and mdtsByte <= 20 then
                maxTransferBytes :=
@@ -430,8 +479,16 @@ package body NVMe is
                maxTransferBytes := bufLimit;
             end if;
             volatileWriteCache := (vwcByte and VWC_PRESENT) /= 0;
+            controllerIdentity :=
+              (Model  => (if Model.Length > 0 then Model
+                          else CuBit.Device_Identities.To_Text ("NVMe Controller")),
+               Serial => Serial);
          end;
-         debugPrint ("NVMe: Identify Controller OK." & ASCII.LF);
+         debugPrint ("NVMe: Identify Controller OK: """ &
+           controllerIdentity.Model.Value (1 .. controllerIdentity.Model.Length) &
+           """ serial """ &
+           controllerIdentity.Serial.Value (1 .. controllerIdentity.Serial.Length) &
+           """" & ASCII.LF);
       else
          debugPrint ("NVMe: Identify Controller FAILED." & ASCII.LF);
       end if;
@@ -465,17 +522,21 @@ package body NVMe is
       ok := submitAdmin (ADMIN_IDENTIFY, cmd);
 
       if ok then
-         --  Parse NSZE (8 bytes at offset 0) and LBAF0 (4 bytes at offset 128+0)
+         --  Parse NSZE (offset 0), FLBAS (offset 26, bits 3:0), and active
+         --  LBAF[FLBAS] (offset 128 + 4 * flbas: LBADS in bits 16..23).
          declare
-            nsze : Unsigned_64 with Import,
+            nsze : Unsigned_64 with Import, Volatile,
               Address => idBuf;
-            --  LBA Format 0 at offset 128: RP(1:0), LBADS(7:0 at bits 16..23), MS
-            lbaf0 : Unsigned_32 with Import,
-              Address => idBuf + 128;
+            flbasByte : Unsigned_8 with Import, Volatile,
+              Address => idBuf + 26;
+            flbas : constant Storage_Offset :=
+              Storage_Offset (flbasByte and 16#0F#);
+            lbaf : Unsigned_32 with Import, Volatile,
+              Address => idBuf + 128 + flbas * 4;
             lbads : Natural;
          begin
             nsBlockCount := nsze;
-            lbads := Natural (Shift_Right (lbaf0, 16) and 16#FF#);
+            lbads := Natural (Shift_Right (lbaf, 16) and 16#FF#);
             if lbads >= 9 and lbads <= 16 then
                nsSectorSize := Shift_Left (Unsigned_32'(1), lbads);
             else

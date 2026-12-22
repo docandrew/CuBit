@@ -32,12 +32,12 @@ procedure Bench_Real_GGUF is
    type Byte_Array_Mut_Access is access Byte_Array;
 
    function Read_File (Path : String) return F.Byte_Array_Const_Access is
-      File_Size : constant Natural := Natural (Ada.Directories.Size (Path));
+      File_Size : constant Byte_Offset := Byte_Offset (Ada.Directories.Size (Path));
       Buf       : constant Byte_Array_Mut_Access := new Byte_Array (0 .. File_Size - 1);
       File      : SIO.File_Type;
-      Chunk     : Ada.Streams.Stream_Element_Array (1 .. 65_536);
+      Chunk     : Ada.Streams.Stream_Element_Array (1 .. 262_144);
       Last      : Ada.Streams.Stream_Element_Offset;
-      Pos       : Natural := 0;
+      Pos       : Byte_Offset := 0;
    begin
       SIO.Open (File, SIO.In_File, Path);
       while Pos < File_Size loop
@@ -80,7 +80,7 @@ begin
    T0 := Clock;
    Weights := Read_File (Model_Path);
    T1 := Clock;
-   Put ("  [Load] Read " & Natural'Image (Weights'Length) & " bytes in ");
+   Put ("  [Load] Read " & Byte_Offset'Image (Weights'Length) & " bytes in ");
    Put_F2 (Float (To_Duration (T1 - T0) * 1000.0));
    Put_Line (" ms");
 
@@ -146,12 +146,17 @@ begin
       Put_Line ("  Prompt tokens:" & Natural'Image (N_In));
       Put ("  Output: ");
 
-      --  Prefill prompt (skip LM head on all but final prompt token).
+      --  Prefill prompt using batched MatMat (LM head only on final prompt token).
       T0 := Clock;
-      for I in 0 .. N_In - 1 loop
-         F.Forward_Token (Model, Sess, Ids (I), Pos, Compute_Logits => (I = N_In - 1));
-         Pos := Pos + 1;
-      end loop;
+      declare
+         P_Toks : F.Token_Id_Array (0 .. N_In - 1);
+      begin
+         for I in 0 .. N_In - 1 loop
+            P_Toks (I) := Ids (I);
+         end loop;
+         F.Forward_Tokens (Model, Sess, P_Toks, Start_Pos => 0, Compute_Last_Logits => True);
+         Pos := N_In;
+      end;
       T1 := Clock;
 
       --  Greedy decode up to 48 tokens.
@@ -218,9 +223,14 @@ begin
          F.Zeroize_Session (Sess);
          T.Encode (Tok, Prompt, Ids, N_In);
          T0 := Clock;
-         for I in 0 .. N_In - 1 loop
-            F.Forward_Token (Model, Sess, Ids (I), I, Compute_Logits => False);
-         end loop;
+         declare
+            P_Toks : F.Token_Id_Array (0 .. N_In - 1);
+         begin
+            for I in 0 .. N_In - 1 loop
+               P_Toks (I) := Ids (I);
+            end loop;
+            F.Forward_Tokens (Model, Sess, P_Toks, Start_Pos => 0, Compute_Last_Logits => False);
+         end;
          F.Score_Token_Choices (Model, Sess, Choices, Probs);
          T1 := Clock;
 
@@ -284,12 +294,17 @@ begin
          end loop;
 
          for Rep in 1 .. 3 loop
-            --  pp64: 64 prompt tokens (LM head only on token 64).
-            T0 := Clock;
-            for Pos in 0 .. 63 loop
-               F.Forward_Token (Model, Sess, 100 + Pos, Pos, Compute_Logits => (Pos = 63));
-            end loop;
-            T1 := Clock;
+            --  pp64: 64 prompt tokens via batched MatMat prefill (LM head only on token 64).
+            declare
+               PP_Toks : F.Token_Id_Array (0 .. 63);
+            begin
+               for I in 0 .. 63 loop
+                  PP_Toks (I) := 100 + I;
+               end loop;
+               T0 := Clock;
+               F.Forward_Tokens (Model, Sess, PP_Toks, Start_Pos => 0, Compute_Last_Logits => True);
+               T1 := Clock;
+            end;
             PP_Sum := PP_Sum + 64.0 / Float (To_Duration (T1 - T0));
 
             --  tg64: 64 autoregressive generated tokens (full 49K LM head every step).

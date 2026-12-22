@@ -31,9 +31,23 @@ package body CuBit.UI.Icon_Badges is
    end Label;
 
    Gap : constant := CuBit.UI_Metrics.Space_S;
+   Pill_Overlap_Max : constant := 12;
+
+   function Compact_Pill_Extra (Edge : Natural) return Natural is
+      Max_W   : constant Natural :=
+        Styled_Text_Width ("100%", Emphasis_Face, Superscript_Size) + 6;
+      Overlap : constant Natural := Natural'Min (Edge / 2, Pill_Overlap_Max);
+   begin
+      return (if Max_W > Overlap then Max_W - Overlap else 0);
+   end Compact_Pill_Extra;
+
    function Extra_Width (Item : Badge; Edge : Natural) return Natural is
-     (if Item.Form = Percentage and then Item.Compact = Beside and then Edge in 1 .. Large_Edge - 1
-      then Gap + UI_Text_Width ("100%") else 0);
+     (if Item.Form = Percentage and then Edge in 1 .. Large_Edge - 1 then
+        (case Item.Compact is
+            when Beside => Gap + UI_Text_Width ("100%"),
+            when Pill   => Compact_Pill_Extra (Edge),
+            when Omit   => 0)
+      else 0);
 
    --  Distance to the nearest point on the capsule's centre line, in
    --  half pixels. A one-pixel coverage ramp smooths each rim. The size
@@ -121,6 +135,33 @@ package body CuBit.UI.Icon_Badges is
          return;
       end if;
       if Item.Form = Percentage and then not Large then
+         if Item.Compact = Pill then
+            declare
+               Extra   : constant Natural := Extra_Width (Item, Edge);
+               Total_W : constant Natural := Icon.w + Extra;
+               TW      : constant Natural := Styled_Text_Width (Text, Emphasis_Face, Superscript_Size);
+               TH      : constant Natural := Styled_Line_Height (Emphasis_Face, Superscript_Size);
+               H       : constant Natural := 13;
+               W       : constant Natural := Natural'Max (H, TW + 6);
+            begin
+               if Edge < 6 or else Icon.x > Natural'Last - Total_W then
+                  return;
+               end if;
+               Box.w := Natural'Min (W, Total_W);
+               Box.h := Natural'Min (H, Icon.h);
+               Box.x := Icon.x + (case Item.Position is
+                  when Top_Left | Bottom_Left => 0,
+                  when Center                 => Sub_Clamp (Total_W, Box.w) / 2,
+                  when others                 => Sub_Clamp (Total_W, Box.w));
+               Box.y := Icon.y + (case Item.Position is
+                  when Top_Left | Top_Right => 0,
+                  when Center               => Sub_Clamp (Icon.h, Box.h) / 2,
+                  when others               => Sub_Clamp (Icon.h, Box.h));
+               Finish (Text /= "" and then Box.w = W and then Box.h = H, False,
+                       Sub_Clamp (Box.w, TW) / 2, Sub_Clamp (Box.h, TH) / 2);
+            end;
+            return;
+         end if;
          declare
             Extra : constant Natural := Extra_Width (Item, Edge);
             W : constant Natural := UI_Text_Width (Text);

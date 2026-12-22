@@ -9,6 +9,14 @@
     # The UI toolkit's pixel loops: -O3 with checks on.
     (Code_Profile "pixel-loop" (Ada_Code language => Ada_Language.Ada_2022
        optimization => Optimization.Maximum value_range_propagation => false))
+    # Proved numerical compute kernels (Models.Quant_Kernels, Models.Math,
+    # Models.Transformer_Core): -O3, x86-64-v3 (AVX2/FMA/F16C, guaranteed by
+    # kernel cpu_baseline), fast-math, loop unrolling, cross-unit inlining,
+    # checks suppressed (absence of run-time errors proved in SPARK).
+    (Code_Profile "compute-kernel" (Ada_Code language => Ada_Language.Ada_2022
+       optimization => Optimization.Maximum checks => Checks.Suppressed
+       instruction_sets => [Instruction_Set.X86_64_V3]
+       fast_math => true unroll_loops => true inline_across_units => true))
     # The pinned SPARK crates, as userspace/lib/tls/sparktls_cubit.gpr
     # compiles them: -O2, checks off (their absence of run-time errors is
     # proved upstream), no value-range propagation (SPARKNaCl's GCC

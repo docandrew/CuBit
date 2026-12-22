@@ -109,7 +109,7 @@
     (Launch "debugger.app") (Launch "ladybird-browser.app") (Launch "osk.app")
     (Launch "tasks.app") (Launch "clock.app") (Launch "notes.app")
     (Launch "weather.app") (Launch "calendar.app") (Launch "screenshot.app")
-    (Launch "photos.app") (Launch "music.app") (Launch "audio-mixer.app") (Launch "archives.app") (Launch "storage.app") (Launch "docs.app") (Launch "video.app") (Launch "signal.app") (Launch "mail.app") (Launch "feeds.app") (Launch "settings.app")]
+    (Launch "photos.app") (Launch "music.app") (Launch "audio-mixer.app") (Launch "archives.app") (Launch "storage.app") (Launch "docs.app") (Launch "video.app") (Launch "signal.app") (Launch "mail.app") (Launch "feeds.app") (Launch "settings.app") (Launch "icon-studio.app")]
   # LAT-002's display-latency samples and the frame-time series
   # (Desktop_Metrics, CuBit.Metrics), into metrics.svc's store (MET-002).
   outlets => [(Outlet "com.cubit-os.stdmetric" Element.Metric_Records)])

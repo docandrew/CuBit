@@ -15,6 +15,7 @@ project Models_Proto is
    for Source_Files use
      ("main.adb",
       "bench_real_gguf.adb",
+      "bench_inkling2.adb",
       "ada_chat.adb",
       "gguf_builder.ads",
       "gguf_builder.adb",
@@ -25,8 +26,12 @@ project Models_Proto is
       "models-catalog.adb",
       "models-adapter.ads",
       "models-adapter.adb",
+      "models-grammar.ads",
+      "models-grammar.adb",
       "models-gguf.ads",
       "models-gguf.adb",
+      "models-gpu_shield.ads",
+      "models-gpu_shield.adb",
       "models-math.ads",
       "models-math.adb",
       "models-quant_kernels.ads",
@@ -35,8 +40,12 @@ project Models_Proto is
       "models-engine_ada.adb",
       "models-tokenizer.ads",
       "models-tokenizer.adb",
+      "models-transformer_core.ads",
+      "models-transformer_core.adb",
       "models-transformer_fast.ads",
       "models-transformer_fast.adb",
+      "models-inkling2_core.ads",
+      "models-inkling2_core.adb",
       "models-broker.ads",
       "models-broker.adb",
       "sparknacl.ads",
@@ -55,7 +64,7 @@ project Models_Proto is
 
    for Object_Dir use "build";
    for Exec_Dir use "build";
-   for Main use ("main.adb", "bench_real_gguf.adb", "ada_chat.adb");
+   for Main use ("main.adb", "bench_real_gguf.adb", "bench_inkling2.adb", "ada_chat.adb");
 
    package Compiler is
       for Default_Switches ("Ada") use
@@ -72,6 +81,9 @@ project Models_Proto is
         ("-gnat2022", "-O3", "-march=x86-64-v3", "-ffast-math", "-funroll-loops",
          "-ftree-vectorize", "-gnatn2", "-gnatp", "-gnatwa", "-gnatwJ");
       for Switches ("models-transformer_fast.adb") use
+        ("-gnat2022", "-O3", "-march=x86-64-v3", "-ffast-math", "-funroll-loops",
+         "-ftree-vectorize", "-gnatn2", "-gnatp", "-gnatwa", "-gnatwJ");
+      for Switches ("models-inkling2_core.adb") use
         ("-gnat2022", "-O3", "-march=x86-64-v3", "-ffast-math", "-funroll-loops",
          "-ftree-vectorize", "-gnatn2", "-gnatp", "-gnatwa", "-gnatwJ");
       for Switches ("models-math.adb") use

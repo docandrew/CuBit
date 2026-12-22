@@ -32,6 +32,7 @@ with Domain_Identities;
 with CuBit.File_Access;
 with CuBit.File_Picker_Protocol;
 with CuBit.Filesystems;
+with CuBit.Filesystems.Access_Control;
 with CuBit.Handles; use CuBit.Handles;
 with CuBit.Handles.Boot_Roots;
 with CuBit.Handles.Control;
@@ -266,12 +267,14 @@ procedure Main is
       return W_OK;
    end FS_Seed_File_With_Content;
 
-   function FS_Grant_Wildcard_ACL (Pid : M.Process_ID) return Boolean is
-      Msg : M.Message := M.NULL_MESSAGE;
+   function FS_Grant_Wildcard_ACL
+     (Pid : M.Process_ID; Dom_Id : DI.Domain_Identity) return Boolean
+   is
+      Msg : M.Message :=
+        CuBit.Filesystems.Access_Control.Set_Bootstrap_Wildcard_Request
+          (Target => Pid, Domain => Dom_Id);
       Tag : M.MessageTag;
    begin
-      Msg.tag := (label => FS.OP_SET_ACL, length => 4, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [0 => CuBit.Process_IDs.To_Word (Pid), 1 => 0, 2 => 0, 3 => 0];
       Tag := IPC.Call (Roots.Filesystem, Msg, Deadline_Ms (3_000));
       return M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = FS.REPLY_OK;
    end FS_Grant_Wildcard_ACL;
@@ -639,7 +642,7 @@ begin
           "Spawn file-picker.app in System_Domain");
    Check (Dom.Mark_Broker (Roots.Domain_Authority, Picker.Child.Mailbox) = DA.Done,
           "Mark file-picker.app mailbox as kernel Broker_Endpoint");
-   Check (FS_Grant_Wildcard_ACL (Picker.Child.Child)
+   Check (FS_Grant_Wildcard_ACL (Picker.Child.Child, DI.System_Domain)
           and then Give_Endpoint (Picker.Child.Mailbox, Picker_Cmd_Bind, 1, Roots.Filesystem),
           "Bind filesystem.svc to System-domain file-picker.app");
 
@@ -651,10 +654,10 @@ begin
           "Spawn workers in Work, Personal, Web(Shielded), Vault(Shielded)");
 
    --  Give workers intentionally OVERLY-BROAD wildcard FS ACLs + file-picker endpoint.
-   Check (FS_Grant_Wildcard_ACL (W_Work.Child.Child)
-          and then FS_Grant_Wildcard_ACL (W_Personal.Child.Child)
-          and then FS_Grant_Wildcard_ACL (W_Web.Child.Child)
-          and then FS_Grant_Wildcard_ACL (W_Vault.Child.Child)
+   Check (FS_Grant_Wildcard_ACL (W_Work.Child.Child, D_Work)
+          and then FS_Grant_Wildcard_ACL (W_Personal.Child.Child, D_Personal)
+          and then FS_Grant_Wildcard_ACL (W_Web.Child.Child, D_Web)
+          and then FS_Grant_Wildcard_ACL (W_Vault.Child.Child, D_Vault)
           and then Give_Endpoint (W_Work.Child.Mailbox, Cmd_Store_Endpoint, 1, Roots.Filesystem)
           and then Give_Endpoint (W_Personal.Child.Mailbox, Cmd_Store_Endpoint, 1, Roots.Filesystem)
           and then Give_Endpoint (W_Web.Child.Mailbox, Cmd_Store_Endpoint, 1, Roots.Filesystem)

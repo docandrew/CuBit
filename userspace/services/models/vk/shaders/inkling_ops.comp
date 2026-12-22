@@ -1,0 +1,399 @@
+#version 450
+#ifdef USE_SUBGROUP
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_KHR_shader_subgroup_ballot : enable
+#endif
+/*
+ * CuBit Models Vulkan 1.1 Compute — Inkling 2 Loop-MoE Utility Ops
+ *   op == 0:  RMS_Norm_No_Gamma       (src -> dst, 1 WG x 128)
+ *   op == 1:  Mix_States              (states[0..n-1] x queries[0..nq-1] -> dst, nq WGs x 128)
+ *   op == 2:  Loop_Ctrl_Combine       (cur = (1 - tanh(forget))*cur + tanh(gain)*msg)
+ *   op == 3:  ShortConv               (l_cache=4 static + optional dynamic taps, shifts kv_u32 hist)
+ *   op == 4:  Clip_Per_Head           (optional scale + L2 clip + optional scalar tau, n_heads WGs x 128)
+ *   op == 5:  V_RMSNorm_And_KV_Store  (per-head no-gamma RMSNorm on V + FP16 KV store, n_kv_heads WGs x 128)
+ *   op == 6:  Gate_Sigmoid_Mul        (out[i] *= sigmoid(gate[i]))
+ *   op == 7:  Router_TopK             (sigmoid + bias -> top-K ids & normalized scaled weights, 1 WG x 128)
+ *   op == 8:  SiTU_Batch              (n_used * expert_ffn SiTU activation)
+ *   op == 9:  MoE_Weighted_Sum        (sum_k top_w[k] * exp_out[k*dim + i] -> dst[i])
+ *   op == 10: Softcap_Logits          (cap * tanh(x / cap))
+ *   op == 11: Copy_Vec                (dst[i] = src[i])
+ */
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) buffer ActBuf { float act[]; };
+layout(set = 0, binding = 1) buffer KVBuf { uint kv_u32[]; };
+layout(set = 0, binding = 2) readonly buffer NormBuf { float norm_w[]; };
+layout(set = 0, binding = 3) buffer OutBuf { uint out_u32[]; };
+
+layout(push_constant) uniform PC {
+    uint op;
+    uint p0;
+    uint p1;
+    uint p2;
+    uint p3;
+    uint p4;
+    uint p5;
+    uint p6;
+    uint p7;
+    uint p8;
+    uint p9;
+    uint p10;
+    uint p11;
+    uint p12;
+    uint p13;
+    uint p14;
+} pc;
+
+shared float s_red[128];
+shared float s_scores[16];
+shared float s_probs[256];
+shared float s_sel[256];
+
+float wg_sum(float v) {
+#ifdef USE_SUBGROUP
+    float s = subgroupAdd(v);
+    if (subgroupElect()) {
+        s_red[gl_SubgroupID] = s;
+    }
+    barrier();
+    if (gl_LocalInvocationID.x == 0u) {
+        float tot = 0.0;
+        for (uint i = 0u; i < gl_NumSubgroups; ++i) {
+            tot += s_red[i];
+        }
+        s_red[0] = tot;
+    }
+    barrier();
+    return s_red[0];
+#else
+    uint tid = gl_LocalInvocationID.x;
+    s_red[tid] = v;
+    barrier();
+    for (uint st = 64u; st > 0u; st >>= 1) {
+        if (tid < st) {
+            s_red[tid] += s_red[tid + st];
+        }
+        barrier();
+    }
+    return s_red[0];
+#endif
+}
+
+float fast_sigmoid(float x) {
+    return (x >= 0.0) ? (1.0 / (1.0 + exp(-x))) : (exp(x) / (1.0 + exp(x)));
+}
+
+float safe_tanh(float x) {
+    if (x >= 20.0) return 1.0;
+    if (x <= -20.0) return -1.0;
+    return tanh(x);
+}
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint gid = gl_GlobalInvocationID.x;
+    uint tok = gl_WorkGroupID.y;
+
+    if (pc.op == 0u) {
+        /* RMS_Norm_No_Gamma: p0=src, p1=dst, p2=dim, p3=eps_bits, p4=src_stride, p5=dst_stride */
+        uint src_base = pc.p0 + tok * pc.p4;
+        uint dst_base = pc.p1 + tok * pc.p5;
+        float ss = 0.0;
+        for (uint i = tid; i < pc.p2; i += 128u) {
+            float v = act[src_base + i];
+            ss += v * v;
+        }
+        float scale = inversesqrt(wg_sum(ss) / float(pc.p2) + uintBitsToFloat(pc.p3));
+        for (uint i = tid; i < pc.p2; i += 128u) {
+            act[dst_base + i] = act[src_base + i] * scale;
+        }
+    } else if (pc.op == 1u) {
+        /* Mix_States: p0=states_off, p1=n_states, p2=query_norm_w_off, p3=dim, p4=dst_off,
+         *             p5=states_tok_stride, p6=dst_q_stride (0 -> dim),
+         *             p7=gamma_off (0xFFFFFFFFu -> none; fused RMSNorm!), p8=eps_bits,
+         *             p9=gamma_q_stride (0 -> shared across queries), p10=bcast_count (0/1 -> single, 3 -> q/k/v) */
+        uint q = gl_WorkGroupID.x;
+        uint n_st = pc.p1;
+        uint dim = pc.p3;
+        uint st_base0 = pc.p0 + tok * pc.p5;
+        uint q_base = pc.p2 + q * dim;
+        float inv_sq = inversesqrt(float(dim));
+        for (uint s = 0u; s < n_st; ++s) {
+            uint s_base = st_base0 + s * dim;
+            float dot_v = 0.0;
+            for (uint i = tid; i < dim; i += 128u) {
+                dot_v += act[s_base + i] * norm_w[q_base + i];
+            }
+            float tot = wg_sum(dot_v);
+            if (tid == 0u) {
+                s_scores[s] = tot * inv_sq;
+            }
+        }
+        barrier();
+        if (tid == 0u) {
+            float mx = s_scores[0];
+            for (uint s = 1u; s < n_st; ++s) mx = max(mx, s_scores[s]);
+            float sm = 0.0;
+            for (uint s = 0u; s < n_st; ++s) {
+                s_scores[s] = exp(s_scores[s] - mx);
+                sm += s_scores[s];
+            }
+            float inv_sm = 1.0 / sm;
+            for (uint s = 0u; s < n_st; ++s) s_scores[s] *= inv_sm;
+        }
+        barrier();
+        uint q_stride = (pc.p6 > 0u) ? pc.p6 : dim;
+        uint dst_base = pc.p4 + q * q_stride + tok * dim;
+        if (pc.p7 != 0xFFFFFFFFu) {
+            float ss = 0.0;
+            for (uint i = tid; i < dim; i += 128u) {
+                float acc = 0.0;
+                for (uint s = 0u; s < n_st; ++s) {
+                    acc += s_scores[s] * act[st_base0 + s * dim + i];
+                }
+                act[dst_base + i] = acc;
+                ss += acc * acc;
+            }
+            float sc = inversesqrt(wg_sum(ss) / float(dim) + uintBitsToFloat(pc.p8));
+            uint g_base = pc.p7 + q * pc.p9;
+            for (uint i = tid; i < dim; i += 128u) {
+                act[dst_base + i] = act[dst_base + i] * sc * norm_w[g_base + i];
+            }
+        } else if (pc.p10 == 3u) {
+            uint d1 = dst_base + q_stride;
+            uint d2 = dst_base + 2u * q_stride;
+            for (uint i = tid; i < dim; i += 128u) {
+                float acc = 0.0;
+                for (uint s = 0u; s < n_st; ++s) {
+                    acc += s_scores[s] * act[st_base0 + s * dim + i];
+                }
+                act[dst_base + i] = acc;
+                act[d1 + i] = acc;
+                act[d2 + i] = acc;
+            }
+        } else {
+            for (uint i = tid; i < dim; i += 128u) {
+                float acc = 0.0;
+                for (uint s = 0u; s < n_st; ++s) {
+                    acc += s_scores[s] * act[st_base0 + s * dim + i];
+                }
+                act[dst_base + i] = acc;
+            }
+        }
+    } else if (pc.op == 2u) {
+        /* Loop_Ctrl_Combine: p0=cur, p1=msg, p2=gain, p3=forget, p4=count */
+        if (gid < pc.p4) {
+            float gv = safe_tanh(act[pc.p2 + gid]);
+            float fv = safe_tanh(act[pc.p3 + gid]);
+            act[pc.p0 + gid] = (1.0 - fv) * act[pc.p0 + gid] + gv * act[pc.p1 + gid];
+        }
+    } else if (pc.op == 3u) {
+        /* ShortConv: p0=vec, p1=n_ch, p2=hist_slot_base, p3=chan_off,
+         *            p4=sconv_ch, p5=w_norm_w_off, p6=dyn_off (or 0xFFFFFFFF), p7=head_dim,
+         *            p8=batch_b (0 -> 1), p9=dyn_tok_stride,
+         *            p10=res_add_off (0xFFFFFFFFu -> in-place; else act[p11+..] = act[p10+..] + conv_out),
+         *            p11=res_dst_off */
+        if (gid < pc.p1) {
+            uint h0 = pc.p2 + pc.p3 + gid;
+            uint h1 = pc.p2 + pc.p4 + pc.p3 + gid;
+            uint h2 = pc.p2 + 2u * pc.p4 + pc.p3 + gid;
+            float s0 = uintBitsToFloat(kv_u32[h0]);
+            float s1 = uintBitsToFloat(kv_u32[h1]);
+            float s2 = uintBitsToFloat(kv_u32[h2]);
+            uint wo = pc.p5 + gid * 4u;
+            float w0 = norm_w[wo];
+            float w1 = norm_w[wo + 1u];
+            float w2 = norm_w[wo + 2u];
+            float w3 = norm_w[wo + 3u];
+            bool has_dyn = (pc.p6 != 0xFFFFFFFFu);
+            bool has_res = (pc.p10 != 0xFFFFFFFFu);
+            float sc = has_dyn ? inversesqrt(9.0) : inversesqrt(5.0);
+            uint h_idx = has_dyn ? (gid / pc.p7) : 0u;
+            uint nb = (pc.p8 > 0u) ? pc.p8 : 1u;
+            for (uint tb = 0u; tb < nb; ++tb) {
+                uint off_t = tb * pc.p1 + gid;
+                uint vi = pc.p0 + off_t;
+                float s3 = act[vi];
+                float acc = s0 * w0 + s1 * w1 + s2 * w2 + s3 * w3;
+                if (has_dyn) {
+                    uint d_off = pc.p6 + tb * pc.p9 + h_idx * 4u;
+                    acc += act[d_off] * s3 + act[d_off + 1u] * s2
+                         + act[d_off + 2u] * s1 + act[d_off + 3u] * s0;
+                }
+                s0 = s1;
+                s1 = s2;
+                s2 = s3;
+                float conv_v = (s3 + acc) * sc;
+                if (has_res) {
+                    act[pc.p11 + off_t] = act[pc.p10 + off_t] + conv_v;
+                } else {
+                    act[vi] = conv_v;
+                }
+            }
+            kv_u32[h0] = floatBitsToUint(s0);
+            kv_u32[h1] = floatBitsToUint(s1);
+            kv_u32[h2] = floatBitsToUint(s2);
+        }
+    } else if (pc.op == 4u) {
+        /* Clip_Per_Head: p0=vec, p1=head_dim, p2=scale_norm_w_off (or 0xFFFFFFFF),
+         *                p3=threshold_bits, p4=mul_scalar_bits (or log_alpha if p6>0),
+         *                p5=tok_stride, p6=log_floor (0 -> use p4 directly), p7=pos0 */
+        uint h = gl_WorkGroupID.x;
+        uint base = pc.p0 + tok * pc.p5 + h * pc.p1;
+        float ss = 0.0;
+        for (uint d = tid; d < pc.p1; d += 128u) {
+            float v = act[base + d];
+            if (pc.p2 != 0xFFFFFFFFu) {
+                v *= norm_w[pc.p2 + h * pc.p1 + d];
+                act[base + d] = v;
+            }
+            ss += v * v;
+        }
+        float norm = sqrt(wg_sum(ss));
+        float thr = uintBitsToFloat(pc.p3);
+        float mult;
+        if (pc.p6 > 0u) {
+            float ratio = float(pc.p7 + tok + 1u) / float(pc.p6);
+            mult = 1.0 + uintBitsToFloat(pc.p4) * log(max(1.0, ratio));
+        } else {
+            mult = uintBitsToFloat(pc.p4);
+        }
+        if (norm > thr) {
+            mult *= (thr / norm);
+        }
+        if (mult != 1.0) {
+            for (uint d = tid; d < pc.p1; d += 128u) {
+                act[base + d] *= mult;
+            }
+        }
+    } else if (pc.op == 5u) {
+        /* V_RMSNorm_And_KV_Store: p0=k_off, p1=v_off, p2=kv_k_u32, p3=kv_v_u32,
+         *                         p4=head_size, p5=eps_bits, p6=kv_dim_tok_stride */
+        uint h = gl_WorkGroupID.x;
+        uint h_off = h * pc.p4;
+        uint k_base = pc.p0 + tok * pc.p6;
+        uint v_base = pc.p1 + tok * pc.p6;
+        uint kv_k_base = pc.p2 + tok * (pc.p6 >> 1);
+        uint kv_v_base = pc.p3 + tok * (pc.p6 >> 1);
+        float ss = 0.0;
+        for (uint d = tid; d < pc.p4; d += 128u) {
+            float vv = act[v_base + h_off + d];
+            ss += vv * vv;
+        }
+        float v_scale = inversesqrt(wg_sum(ss) / float(pc.p4) + uintBitsToFloat(pc.p5));
+        uint pairs = pc.p4 >> 1;
+        for (uint p = tid; p < pairs; p += 128u) {
+            uint d0 = h_off + p * 2u;
+            uint d1 = d0 + 1u;
+            kv_u32[kv_k_base + (d0 >> 1)] = packHalf2x16(vec2(act[k_base + d0], act[k_base + d1]));
+            kv_u32[kv_v_base + (d0 >> 1)] = packHalf2x16(vec2(act[v_base + d0] * v_scale,
+                                                              act[v_base + d1] * v_scale));
+        }
+    } else if (pc.op == 6u) {
+        /* Gate_Sigmoid_Mul: p0=out_off, p1=gate_off, p2=count */
+        if (gid < pc.p2) {
+            act[pc.p0 + gid] *= fast_sigmoid(act[pc.p1 + gid]);
+        }
+    } else if (pc.op == 7u) {
+        /* Router_TopK: p0=logits_off, p1=bias_norm_w_off (or 0xFFFFFFFF),
+         *              p2=n_exp, p3=n_used, p4=top_ids_off, p5=top_w_off, p6=w_scale_bits */
+        uint log_base = pc.p0 + tok * pc.p2;
+        uint tid_base = pc.p4 + tok * pc.p3;
+        uint tw_base  = pc.p5 + tok * pc.p3;
+        for (uint e = tid; e < pc.p2; e += 128u) {
+            float p = fast_sigmoid(act[log_base + e]);
+            s_probs[e] = p;
+            float b = (pc.p1 != 0xFFFFFFFFu) ? norm_w[pc.p1 + e] : 0.0;
+            s_sel[e] = p + b;
+        }
+        barrier();
+        if (tid == 0u) {
+            float w_sum = 1.0e-20;
+            for (uint k = 0u; k < pc.p3; ++k) {
+                uint best_e = 0u;
+                float best_s = -1.0e30;
+                for (uint e = 0u; e < pc.p2; ++e) {
+                    if (s_sel[e] > best_s) {
+                        best_s = s_sel[e];
+                        best_e = e;
+                    }
+                }
+                s_sel[best_e] = -2.0e30;
+                act[tid_base + k] = uintBitsToFloat(best_e);
+                float pw = s_probs[best_e];
+                s_scores[k] = pw;
+                w_sum += pw;
+            }
+            float sc = uintBitsToFloat(pc.p6) / w_sum;
+            for (uint k = 0u; k < pc.p3; ++k) {
+                act[tw_base + k] = s_scores[k] * sc;
+            }
+        }
+    } else if (pc.op == 8u) {
+        /* SiTU_Batch: p0=gate_up_off, p1=act_out_off, p2=total_slots, p3=exp_ffn,
+         *             p4=beta_bits, p5=lb_bits */
+        uint total = pc.p2 * pc.p3;
+        if (gid < total) {
+            uint k = gid / pc.p3;
+            uint j = gid - k * pc.p3;
+            uint gu_base = pc.p0 + k * (2u * pc.p3);
+            float g = act[gu_base + j];
+            float u = act[gu_base + pc.p3 + j];
+            float beta = uintBitsToFloat(pc.p4);
+            float lb   = uintBitsToFloat(pc.p5);
+            float ag = beta * safe_tanh(g / beta) * fast_sigmoid(g);
+            float au = (lb > 0.0) ? (lb * safe_tanh(u / lb)) : u;
+            act[pc.p1 + gid] = ag * au;
+        }
+    } else if (pc.op == 9u) {
+        /* MoE_Weighted_Sum: p0=exp_out_off, p1=top_w_off, p2=dst_off, p3=n_used, p4=dim */
+        if (gid < pc.p4) {
+            uint eo_base = pc.p0 + tok * pc.p3 * pc.p4;
+            uint tw_base = pc.p1 + tok * pc.p3;
+            uint dst_o   = pc.p2 + tok * pc.p4;
+            float acc = 0.0;
+            for (uint k = 0u; k < pc.p3; ++k) {
+                acc += act[tw_base + k] * act[eo_base + k * pc.p4 + gid];
+            }
+            act[dst_o + gid] = acc;
+        }
+    } else if (pc.op == 10u) {
+        /* Softcap_Logits: p0=logits_off, p1=count, p2=cap_bits */
+        if (gid < pc.p1) {
+            float cap = uintBitsToFloat(pc.p2);
+            act[pc.p0 + gid] = cap * safe_tanh(act[pc.p0 + gid] / cap);
+        }
+    } else if (pc.op == 11u) {
+        /* Copy_Vec: p0=src_off, p1=dst_off, p2=count */
+        if (gid < pc.p2) {
+            act[pc.p1 + gid] = act[pc.p0 + gid];
+        }
+    } else if (pc.op == 12u) {
+        /* Add_Copy: p0=a_off, p1=b_off, p2=dst_off, p3=count */
+        if (gid < pc.p3) {
+            act[pc.p2 + gid] = act[pc.p0 + gid] + act[pc.p1 + gid];
+        }
+    } else if (pc.op == 13u) {
+        /* Copy_Strided: p0=src_off, p1=dst_off, p2=dim, p3=src_stride, p4=dst_stride */
+        if (gid < pc.p2) {
+            act[pc.p1 + tok * pc.p4 + gid] = act[pc.p0 + tok * pc.p3 + gid];
+        }
+    } else if (pc.op == 14u) {
+        /* Add_Save_And_RMSNorm: p0=a_off, p1=b_off, p2=cur_off, p3=save_off, p4=norm_dst,
+         *                       p5=dim, p6=eps_bits, p7=norm_tok_stride */
+        uint dim  = pc.p5;
+        uint toff = tok * dim;
+        uint ndst = pc.p4 + tok * pc.p7;
+        float ss = 0.0;
+        for (uint i = tid; i < dim; i += 128u) {
+            float v = act[pc.p0 + toff + i] + act[pc.p1 + toff + i];
+            act[pc.p2 + toff + i] = v;
+            act[pc.p3 + toff + i] = v;
+            ss += v * v;
+        }
+        float scale = inversesqrt(wg_sum(ss) / float(dim) + uintBitsToFloat(pc.p6));
+        for (uint i = tid; i < dim; i += 128u) {
+            act[ndst + i] = act[pc.p2 + toff + i] * scale;
+        }
+    }
+}

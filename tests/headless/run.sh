@@ -403,14 +403,14 @@ if [ -n "$CONFIG_EXPORT" ] && [ "$TEST_NAME" != config-objects ] && [ "$TEST_NAM
 fi
 
 case "$TEST_NAME" in
-    softpipe|opengl|buffer|mesa-window|mesa-sync|gpu-viewer|render-launch-policy|mesa-native-instance|mesa-log-bridge)
+    softpipe|opengl|buffer|mesa-window|mesa-sync|gpu-viewer|render-launch-policy|mesa-native-instance|mesa-log-bridge|venus-compute)
         ;;
     config-objects|config-objects-reopen|config-objects-benchmark|config-storage)
         CONFIG_STORAGE_TEST=1
         ;;
     grant-forward|grant-forward-intermediary-exit|grant-forward-owner-exit|grant-forward-desktop|config-tree|config-inspection|log-authority|log-fields|log-retention|console-route|late-introduction|metrics|rust-native|turso-native-std|turso-native|virtio-gpu-multi-output|display-discovery-multi-output|display-discovery-boot-only|desktop-dual-output)
         ;;
-    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-audio-ccl|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|models|models-app|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|login-helpers-e2e|ssh-pqc|httpd-bench|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|ccl-remote-mtls|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|domain-membrane|domain-ceilings|secrets-adversarial|domain-slice4|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|user-flows|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
+    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-audio-ccl|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|models|models-venus|models-app|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|login-helpers-e2e|ssh-pqc|httpd-bench|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|ccl-remote-mtls|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|domain-membrane|domain-ceilings|secrets-adversarial|domain-slice4|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|user-flows|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
         ;;
     *)
         echo "headless: unknown test: $TEST_NAME" >&2
@@ -882,6 +882,12 @@ with open(sys.argv[1], "wb") as f:
         # into a hardware-sealed read-only Memory Object and 4-core generation.
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-models.ccl"
         QEMU_MEMORY="${QEMU_MEMORY:-1G}"
+        ;;
+    models-venus)
+        # Live models.svc with Mesa Venus Vulkan 1.1 compute offload + Exclusive
+        # GPU Shielding (0x0A38) over VirtIO-GPU (Lavapipe or host NVIDIA RTX).
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-models-venus.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-2G}"
         ;;
     models-app)
         # Live models.app Machined Alloy GUI connected to models.svc (Role 62).
@@ -1807,6 +1813,10 @@ with open(sys.argv[1], "wb") as f:
         # exceed the tiny generic 128 MiB fixture, like the other Mesa tests.
         QEMU_MEMORY="${QEMU_MEMORY:-512M}"
         ;;
+    venus-compute)
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-venus-compute.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-1G}"
+        ;;
     files)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-files.ccl"
         ;;
@@ -2181,6 +2191,15 @@ if [ -n "$INIT_PROFILE" ]; then
             debugfs -w -R "write $KERNEL_DIR/isodir/boot/$app $app" "$TEMP_DISK" >/dev/null 2>&1 || exit 1
         done
     fi
+    if [ "$TEST_NAME" = venus-compute ]; then
+        VENUS_CHECK_IMAGE="$KERNEL_DIR/isodir/boot/venus-compute-check.app"
+        if [ ! -f "$VENUS_CHECK_IMAGE" ]; then
+            echo "headless: build and stage venus-compute-check.app first (python3 tools/build_venus_compute_check.py)" >&2
+            exit 1
+        fi
+        debugfs -w -R 'rm venus-compute-check.app' "$TEMP_DISK" >/dev/null 2>&1
+        debugfs -w -R "write $VENUS_CHECK_IMAGE venus-compute-check.app" "$TEMP_DISK" >/dev/null 2>&1 || exit 1
+    fi
     if [ "$TEST_NAME" = mesa-native-instance ]; then
         MESA_INSTANCE_IMAGE="$KERNEL_DIR/isodir/boot/mesa-no-provider.app"
         if [ ! -f "$MESA_INSTANCE_IMAGE" ]; then
@@ -2343,7 +2362,7 @@ if [ -n "$INIT_PROFILE" ]; then
        [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ] || [ "$TEST_NAME" = "llm-live" ] ||
        [ "$TEST_NAME" = "net-fetch" ] || [ "$TEST_NAME" = "dns-console" ] ||
        [ "$TEST_NAME" = "lexicon" ] ||
-       [ "$TEST_NAME" = "models" ] ||
+       [ "$TEST_NAME" = "models" ] || [ "$TEST_NAME" = "models-venus" ] ||
        [ "$TEST_NAME" = "models-app" ] ||
        [ "$TEST_NAME" = "dictionary" ] ||
        [ "$TEST_NAME" = "bible" ] ||
@@ -2542,7 +2561,7 @@ if [ -n "$INIT_PROFILE" ]; then
        [ "$TEST_NAME" = "ccl-workspace" ] || [ "$TEST_NAME" = "ccl-console" ] ||
        [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ] || [ "$TEST_NAME" = "llm-live" ] ||
        [ "$TEST_NAME" = "net-fetch" ] || [ "$TEST_NAME" = "dns-console" ] ||
-       [ "$TEST_NAME" = "lexicon" ] || [ "$TEST_NAME" = "models" ] || [ "$TEST_NAME" = "models-app" ] || [ "$TEST_NAME" = "dictionary" ] || [ "$TEST_NAME" = "bible" ] ||
+       [ "$TEST_NAME" = "lexicon" ] || [ "$TEST_NAME" = "models" ] || [ "$TEST_NAME" = "models-venus" ] || [ "$TEST_NAME" = "models-app" ] || [ "$TEST_NAME" = "dictionary" ] || [ "$TEST_NAME" = "bible" ] ||
        [ "$TEST_NAME" = "logs" ] || [ "$TEST_NAME" = "metricsview" ] || [ "$TEST_NAME" = "debugger-gui" ] || [ "$TEST_NAME" = "debugger-gui-rs" ]; then
         if [ "$TEST_NAME" = "ccl-vm" ]; then
             CCL_IMAGES="ccl-vm.app ccl-test-host.svc clock.svc"
@@ -2604,7 +2623,7 @@ if [ -n "$INIT_PROFILE" ]; then
             CCL_IMAGES="metricsview.app metrics.svc clock.svc desktop.svc display.svc logstore.svc"
         elif [ "$TEST_NAME" = "lexicon" ]; then
             CCL_IMAGES="ccl-console.app lexicon.svc clock.svc desktop.svc display.svc logstore.svc"
-        elif [ "$TEST_NAME" = "models" ] || [ "$TEST_NAME" = "models-app" ]; then
+        elif [ "$TEST_NAME" = "models" ] || [ "$TEST_NAME" = "models-venus" ] || [ "$TEST_NAME" = "models-app" ]; then
             if [ "$TEST_NAME" = "models-app" ]; then
                 CCL_IMAGES="models.app models.svc clock.svc desktop.svc display.svc logstore.svc"
             else
@@ -5359,6 +5378,25 @@ if [ "$TEST_NAME" = "display-dual-output" ] || [ "$TEST_NAME" = "desktop-dual-ou
     fi
 fi
 
+if [ "$TEST_NAME" = "venus-compute" ] || [ "$TEST_NAME" = "models-venus" ]; then
+    QEMU_DISPLAY="egl-headless"
+    VIDEO_ARGS=(-vga none -device virtio-gpu-gl-pci,venus=on,blob=on,hostmem=256M)
+    if [ "${CUBIT_VENUS_ICD:-lavapipe}" = "lavapipe" ]; then
+        VENUS_MESA_ROOT="${CUBIT_VENUS_MESA_ROOT:-$(ls -d /nix/store/*-mesa-26.* 2>/dev/null | grep -v '\.drv$' | head -n 1 || true)}"
+        if [ -n "$VENUS_MESA_ROOT" ] && [ -f "$VENUS_MESA_ROOT/share/vulkan/icd.d/lvp_icd.x86_64.json" ]; then
+            export GBM_BACKENDS_PATH="$VENUS_MESA_ROOT/lib/gbm"
+            export LIBGL_DRIVERS_PATH="$VENUS_MESA_ROOT/lib/dri"
+            export __EGL_VENDOR_LIBRARY_FILENAMES="$VENUS_MESA_ROOT/share/glvnd/egl_vendor.d/50_mesa.json"
+            export VK_DRIVER_FILES="$VENUS_MESA_ROOT/share/vulkan/icd.d/lvp_icd.x86_64.json"
+            export LIBGL_ALWAYS_SOFTWARE=1
+            echo "headless: venus host ICD=lavapipe ($VENUS_MESA_ROOT)"
+        fi
+    elif [ "${CUBIT_VENUS_ICD:-}" = "nvidia" ]; then
+        export VK_DRIVER_FILES="/usr/share/vulkan/icd.d/nvidia_icd.json"
+        echo "headless: venus host ICD=nvidia ($VK_DRIVER_FILES)"
+    fi
+fi
+
 echo "headless: running $TEST_NAME for ${TIMEOUT_SECONDS}s"
 echo "headless: cpus=$QEMU_CPUS accel=${QEMU_ACCEL:-qemu-default} busy_peer=$BENCH_LOAD"
 echo "headless: display=$QEMU_DISPLAY"
@@ -5620,7 +5658,7 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
    [ "$TEST_NAME" = "ccl-workspace" ] || [ "$TEST_NAME" = "ccl-console" ] ||
    [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ] || [ "$TEST_NAME" = "llm-live" ] ||
        [ "$TEST_NAME" = "net-fetch" ] || [ "$TEST_NAME" = "dns-console" ] ||
-   [ "$TEST_NAME" = "lexicon" ] || [ "$TEST_NAME" = "models" ] || [ "$TEST_NAME" = "models-app" ] || [ "$TEST_NAME" = "dictionary" ] || [ "$TEST_NAME" = "bible" ] ||
+   [ "$TEST_NAME" = "lexicon" ] || [ "$TEST_NAME" = "models" ] || [ "$TEST_NAME" = "models-venus" ] || [ "$TEST_NAME" = "models-app" ] || [ "$TEST_NAME" = "dictionary" ] || [ "$TEST_NAME" = "bible" ] ||
    [ "$TEST_NAME" = "debugger-gui" ] || [ "$TEST_NAME" = "debugger-gui-rs" ] ||
    [ "$TEST_NAME" = "logs" ] || [ "$TEST_NAME" = "scanout-repair" ] || [ "$TEST_NAME" = "metricsview" ] ||
    [ "$TEST_NAME" = "desktop-doom" ] || [ "$TEST_NAME" = "boot-timeline" ] ||
@@ -7445,7 +7483,7 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             # F10 quits through the view; the window closes cleanly.
             files_keys f10
             files_wait "files: closed"
-        elif [ "$TEST_NAME" = "models" ]; then
+        elif [ "$TEST_NAME" = "models" ] || [ "$TEST_NAME" = "models-venus" ]; then
             models_wait() {
                 local attempt
                 for ((attempt = 0; attempt < 300; attempt++)); do
@@ -7551,6 +7589,18 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             models_app_wait "models-app: playground phish="
             models_app_key s
             models_app_wait "models-app: playground policy="
+            if [ -n "${MODELS_GGUF_SRC:-}" ] && [ -f "$MODELS_GGUF_SRC" ]; then
+                # Live multi-chunk streaming generation through models.svc
+                models_app_key g
+                models_app_wait "models-app: stream first-chunk"
+                models_app_wait "models-app: stream done stop="
+                sleep 0.3
+                # Mid-stream non-blocking cancellation + immediate KV-cache zeroize
+                printf 'sendkey c\n' | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null 2>&1
+                sleep 0.25
+                printf 'sendkey x\n' | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null 2>&1
+                models_app_wait "models-app: stream done stop=cancelled"
+            fi
             models_app_shot playground
             models_app_key 1
             models_app_wait "models-app: tab=bindings"
@@ -8851,7 +8901,7 @@ if [ "$TEST_NAME" = "bench-net" ] && [ -z "${BENCH_NET_PCAP:-}" ]; then PCAP_ARG
 (
     cd "$KERNEL_DIR" || exit 1
     # shellcheck disable=SC2086
-    "$TIMEOUT_BIN" "$TIMEOUT_SECONDS" "${PIN_ARGS[@]}" "$QEMU_BIN" \
+    "$TIMEOUT_BIN" -k 2 "$TIMEOUT_SECONDS" "${PIN_ARGS[@]}" "$QEMU_BIN" \
         "${ACCEL_ARGS[@]}" \
         "${MACHINE_ARGS[@]}" \
         -cpu "$QEMU_CPU_MODEL" \
@@ -8917,7 +8967,8 @@ if [ -n "$INPUT_INJECTOR_PID" ]; then
     INPUT_INJECTOR_PID=""
 fi
 
-if [ "$qemu_status" -ne 0 ] && [ "$qemu_status" -ne 124 ]; then
+if [ "$qemu_status" -ne 0 ] && [ "$qemu_status" -ne 124 ] &&
+   ! { { [ "$TEST_NAME" = "venus-compute" ] || [ "$TEST_NAME" = "models-venus" ]; } && [ "$qemu_status" -eq 137 ]; }; then
     echo "headless: QEMU exited with status $qemu_status" >&2
     exit 1
 fi
@@ -13114,7 +13165,7 @@ ccl-console: REPL completed: Image: (Image 320 120
 "
         fi
         ;;
-    models)
+    models|models-venus)
         required_markers="
 models: ready (role 62, 5 scoped roles, verified GGUFs=3)
 ccl-console: first frame presented
@@ -13133,6 +13184,13 @@ ada.transformer.spam-q4-shld
 Admission.Deny_Shielded_Local
 Admission.Deny_Open_Text_Blocked
 "
+        if [ "$TEST_NAME" = "models-venus" ]; then
+            required_markers="$required_markers
+virtio-gpu: Venus ready
+models: Vulkan GPU ready:
+exclusive_lease=TRUE
+"
+        fi
         if [ -n "${MODELS_GGUF_SRC:-}" ] && [ -f "$MODELS_GGUF_SRC" ]; then
             required_markers="$required_markers
 Load_Result: (Load_Result true \"smollm2-135m-q8_0.gguf\" 144811360 \"llama\" 30 576 49152 \"5a1395716f791374\" true true 4
@@ -13142,6 +13200,13 @@ Text_Result: (Text_Result true Binding_Mode.LLM_Adapted \"*\"
 Text_Result: (Text_Result true Binding_Mode.LLM_Adapted \"direct\"
 DENY_LOCALITY_EXCEEDS_CEILING
 "
+            if [ "$TEST_NAME" = "models-venus" ]; then
+                required_markers="$required_markers
+models: uploaded GGUF weights to Vulkan GPU (vulkan-venus,
+models: gpu-shield exclusive lease acquired token=
+models: gpu-shield lds+vram scrubbed=TRUE lease released
+"
+            fi
         fi
         ;;
     models-app)
@@ -13159,6 +13224,9 @@ models-app: tab=bindings
         if [ -n "${MODELS_GGUF_SRC:-}" ] && [ -f "$MODELS_GGUF_SRC" ]; then
             required_markers="$required_markers
 models-app: loaded gguf smollm2-135m-q8_0.gguf sha=5a1395716f791374
+models-app: stream first-chunk
+models-app: stream done stop=cancelled
+zeroized=true
 "
         fi
         ;;
@@ -13595,6 +13663,12 @@ devices: native window ready
 MESA-LOG round 1 delivered and retired
 MESA-LOG round 2 delivered and retired
 TEST: PASS mesa-log-bridge native delivery (NO GPU)
+"
+        ;;
+    venus-compute)
+        required_markers="
+virtio-gpu: Venus ready
+venus-compute: PASS (1024/1024 verified
 "
         ;;
     mesa-native-instance)

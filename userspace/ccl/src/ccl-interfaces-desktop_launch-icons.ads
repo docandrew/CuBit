@@ -23,6 +23,7 @@ package CCL.Interfaces.Desktop_Launch.Icons with SPARK_Mode, Pure is
       or else Name = "Mesa"
       or else Name = "Boot"
       or else Name = "Power"
+      or else Name = "Reset"
       or else Name = "Category_System"
       or else Name = "Category_Development"
       or else Name = "Category_Web"

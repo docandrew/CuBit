@@ -1,0 +1,136 @@
+#version 450
+#ifdef USE_SUBGROUP
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_KHR_shader_subgroup_clustered : enable
+#endif
+/*
+ * CuBit Models Vulkan Compute — Optimized Q8_0 MatVec (34 bytes / 32 elements)
+ * 4 rows per workgroup, 32 threads per row (128 threads total).
+ * Distributes 16-element half-blocks across all 32 lanes so even compact
+ * dimensions (dim=576 -> 18 blocks -> 36 half-blocks) saturate 100% of warp lanes.
+ */
+layout(local_size_x = 32, local_size_y = 4, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer WeightSlab { uint w_words[]; };
+layout(set = 0, binding = 1) buffer ActBuf { float act[]; };
+layout(set = 0, binding = 2) readonly buffer BiasSlab { float bias_f[]; };
+
+layout(push_constant) uniform PC {
+    uint w_byte_off;
+    uint x_float_off;
+    uint y_float_off;
+    uint rows;
+    uint cols;
+    uint bias_byte_off;
+    uint has_bias;
+    uint mode;
+    uint batch;
+    uint y_stride;
+} pc;
+
+#ifndef USE_SUBGROUP
+shared float s_sum[4][32];
+#endif
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint sub  = gl_LocalInvocationID.y;
+    uint row  = gl_WorkGroupID.x * 4u + sub;
+
+    float acc = 0.0;
+    if (row < pc.rows) {
+        uint n_blocks = pc.cols >> 5;
+        uint n_halves = n_blocks << 1;
+        uint row_off  = pc.w_byte_off + row * (n_blocks * 34u);
+        uint x_base   = pc.x_float_off;
+
+        for (uint hb = lane; hb < n_halves; hb += 32u) {
+            uint b    = hb >> 1;
+            uint half_off = (hb & 1u) << 4; /* 0 or 16 */
+            uint boff = row_off + b * 34u;
+
+            /* boff is always 2-byte aligned (34-byte stride, 256-byte row-slab align). */
+            uint d_word = w_words[boff >> 2];
+            uint d_u16  = (boff & 2u) != 0u ? (d_word >> 16) : (d_word & 0xFFFFu);
+            float d     = unpackHalf2x16(d_u16).x;
+
+            uint qoff = boff + 2u + half_off;
+            uint xb   = x_base + (b << 5) + half_off;
+            float bsum = 0.0;
+
+            if ((qoff & 2u) == 0u) {
+                /* 4-byte aligned: 4 direct uint32 loads = 16 int8 weights! */
+                uint wi = qoff >> 2;
+                for (uint k = 0u; k < 4u; ++k) {
+                    uint p = w_words[wi + k];
+                    uint xk = xb + (k << 2);
+                    bsum += float(bitfieldExtract(int(p),  0, 8)) * act[xk]
+                          + float(bitfieldExtract(int(p),  8, 8)) * act[xk + 1u]
+                          + float(bitfieldExtract(int(p), 16, 8)) * act[xk + 2u]
+                          + float(bitfieldExtract(int(p), 24, 8)) * act[xk + 3u];
+                }
+            } else {
+                /* 2-byte aligned: 5 uint32 loads cover all 16 int8 weights cleanly. */
+                uint wi = qoff >> 2;
+                uint w0 = w_words[wi];
+                uint w1 = w_words[wi + 1u];
+                uint w2 = w_words[wi + 2u];
+                uint w3 = w_words[wi + 3u];
+                uint w4 = w_words[wi + 4u];
+
+                uint p0 = (w0 >> 16) | (w1 << 16);
+                uint p1 = (w1 >> 16) | (w2 << 16);
+                uint p2 = (w2 >> 16) | (w3 << 16);
+                uint p3 = (w3 >> 16) | (w4 << 16);
+
+                bsum += float(bitfieldExtract(int(p0),  0, 8)) * act[xb]
+                      + float(bitfieldExtract(int(p0),  8, 8)) * act[xb + 1u]
+                      + float(bitfieldExtract(int(p0), 16, 8)) * act[xb + 2u]
+                      + float(bitfieldExtract(int(p0), 24, 8)) * act[xb + 3u]
+                      + float(bitfieldExtract(int(p1),  0, 8)) * act[xb + 4u]
+                      + float(bitfieldExtract(int(p1),  8, 8)) * act[xb + 5u]
+                      + float(bitfieldExtract(int(p1), 16, 8)) * act[xb + 6u]
+                      + float(bitfieldExtract(int(p1), 24, 8)) * act[xb + 7u]
+                      + float(bitfieldExtract(int(p2),  0, 8)) * act[xb + 8u]
+                      + float(bitfieldExtract(int(p2),  8, 8)) * act[xb + 9u]
+                      + float(bitfieldExtract(int(p2), 16, 8)) * act[xb + 10u]
+                      + float(bitfieldExtract(int(p2), 24, 8)) * act[xb + 11u]
+                      + float(bitfieldExtract(int(p3),  0, 8)) * act[xb + 12u]
+                      + float(bitfieldExtract(int(p3),  8, 8)) * act[xb + 13u]
+                      + float(bitfieldExtract(int(p3), 16, 8)) * act[xb + 14u]
+                      + float(bitfieldExtract(int(p3), 24, 8)) * act[xb + 15u];
+            }
+            acc += d * bsum;
+        }
+    }
+
+#ifdef USE_SUBGROUP
+    float total = subgroupClusteredAdd(acc, 32u);
+    if (lane == 0u && row < pc.rows) {
+        if (pc.has_bias != 0u) {
+            total += bias_f[(pc.bias_byte_off >> 2) + row];
+        }
+        act[pc.y_float_off + row] = total;
+    }
+#else
+    s_sum[sub][lane] = acc;
+    barrier();
+
+    if (lane < 16u) s_sum[sub][lane] += s_sum[sub][lane + 16u];
+    barrier();
+    if (lane < 8u)  s_sum[sub][lane] += s_sum[sub][lane + 8u];
+    barrier();
+    if (lane < 4u)  s_sum[sub][lane] += s_sum[sub][lane + 4u];
+    barrier();
+    if (lane < 2u)  s_sum[sub][lane] += s_sum[sub][lane + 2u];
+    barrier();
+
+    if (lane == 0u && row < pc.rows) {
+        float total = s_sum[sub][0] + s_sum[sub][1];
+        if (pc.has_bias != 0u) {
+            total += bias_f[(pc.bias_byte_off >> 2) + row];
+        }
+        act[pc.y_float_off + row] = total;
+    }
+#endif
+}

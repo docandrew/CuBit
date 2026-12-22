@@ -83,16 +83,18 @@ regions when the selection moves or disappears. Paint objects back to front.
 `FX.Hit (Obj, X, Y)` uses local icon coordinates and an alpha threshold of
 64/255. Effects and labels do not expand the clickable area.
 
-A catalog has a bounded set of ordinary raster slots up to 40 px, a single
+A catalog has a bounded set of ordinary raster slots up to 96 px, a single
 larger preview through 128 px and one active effect mask. Its atlas path
 uses the supplied pixels directly. Replacing a cached entry can cause a
 rebuild. For several simultaneous selections on different silhouettes,
 keep a separate `FX.Mask` for each active silhouette and size. Each mask
 uses about 44 KiB on the hosted build. Share it across identical instances.
 
-For a tight frame budget, warm a loaded `Icon_Object` before first paint.
-Its `Max_Edge` must accommodate the requested raster size. Use the same
-tint settings for preparation and painting.
+For normal UI painting pass logical bounds to `FX.Draw_Icon`. It caches the
+scaled raster through 2x (up to 128 px), including its ribbon and silhouette.
+The lower-level `FX.Paint` draws an explicitly prepared snapshot and preserves
+its size. For this path, `Max_Edge` must accommodate the prepared pixel edge.
+Use matching tint settings for preparation and painting.
 
 ```ada
 --  Once during setup, with Selection declared as FX.Mask

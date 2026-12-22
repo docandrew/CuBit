@@ -18,9 +18,10 @@ package body Remote_Development is
    L09 : aliased constant String := "gpu-probe";
    L10 : aliased constant String := "mixer";
    L11 : aliased constant String := "stdmetric";
-   Services : constant array (1 .. 11) of Label :=
+   L12 : aliased constant String := "models";
+   Services : constant array (1 .. 12) of Label :=
      [L01'Access, L02'Access, L03'Access, L04'Access, L05'Access, L06'Access, L07'Access, L08'Access,
-      L09'Access, L10'Access, L11'Access];
+      L09'Access, L10'Access, L11'Access, L12'Access];
 
    --  The observer roles it passes on to apps it swaps in (procmgr:
    --  CuBit.Authority_Policy.Launcher_Approves), each held only as the

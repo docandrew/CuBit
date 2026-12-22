@@ -7,14 +7,15 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CCL.Interface_Sources;
 with CCL.IPC.Descriptors;
-with CCL.IPC.Models_Contract;
 with CCL.IPC.Wire;
 with CCL.Types;
+with CuBit.Atomics;
 with CuBit.Handles.IPC;
 with CuBit.Memory_Loans;
 with CuBit.Messages;
 with CuBit.Monotonic;
 with CuBit.Protocols;
+with CuBit.UI.App;
 
 package body Models_Client is
    package H     renames CuBit.Handles;
@@ -35,6 +36,20 @@ package body Models_Client is
    Loan_Buf    : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    Req_Env     : Wire.Request_Envelope;
    Rep_Env     : Wire.Reply_Envelope;
+
+   --  Dedicated 8 KiB streaming loan window & wait-free live stream state.
+   Stream_Loan        : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+   Live_Stream_Target : H.Endpoint := H.No_Endpoint;
+   Live_Buf           : String (1 .. Max_Stream) := [others => ' '];
+   Live_Len           : aliased Unsigned_32 := 0;
+   Live_Tokens        : aliased Unsigned_32 := 0;
+   Live_Elapsed_Ms    : aliased Unsigned_32 := 0;
+   Live_Chunks        : aliased Unsigned_32 := 0;
+   Live_Stream_Id     : aliased Unsigned_64 := 0;
+   Live_Stop          : MC.Stream_Stop_Reason := MC.Stop_Error;
+   Live_Zeroized      : Boolean := False;
+   Live_Cloud         : Boolean := False;
+   Live_Detail        : Bounded_Str;
 
    procedure Set_Str (Dst : out Bounded_Str; Src : String) is
       N : constant Natural := Natural'Min (Src'Length, Max_Str);
@@ -86,14 +101,16 @@ package body Models_Client is
    end Clear_Req;
 
    procedure Round_Trip
-     (Target : H.Endpoint;
-      Ok     : out Boolean)
+     (Target     : H.Endpoint;
+      Ok         : out Boolean;
+      No_Timeout : Boolean := False)
    is
-      Msg     : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
-      Rep_Msg : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
-      Loan_Ok : Boolean := True;
-      Call_Ok : Boolean := False;
-      Now_Ms  : Unsigned_64;
+      Msg      : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Rep_Msg  : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Loan_Ok  : Boolean := True;
+      Call_Ok  : Boolean := False;
+      Now_Ms   : Unsigned_64;
+      Deadline : Unsigned_64;
    begin
       Rep_Env.Status      := Wire.Reply_Status'Last;
       Rep_Env.Result_Kind := Wire.None_Payload;
@@ -121,7 +138,14 @@ package body Models_Client is
          protocol => 0, ipc => <>, reserved => 0);
       Msg.words (0) := CuBit.Protocols.CCL_IPC_VERSION;
 
-      Now_Ms := CuBit.Monotonic.Milliseconds;
+      if No_Timeout then
+         Deadline := CuBit.Messages.Wait_Forever;
+      else
+         Now_Ms := CuBit.Monotonic.Milliseconds;
+         Deadline := (if Now_Ms <= Unsigned_64'Last - CALL_TIMEOUT_MS
+                      then Now_Ms + CALL_TIMEOUT_MS else Unsigned_64'Last);
+      end if;
+
       CuBit.Memory_Loans.Call_Lending
         (Target   => Target,
          Item     => Loan_Buf,
@@ -129,8 +153,7 @@ package body Models_Client is
          Request  => Msg,
          Reply    => Rep_Msg,
          OK       => Call_Ok,
-         Deadline => (if Now_Ms <= Unsigned_64'Last - CALL_TIMEOUT_MS
-                      then Now_Ms + CALL_TIMEOUT_MS else Unsigned_64'Last));
+         Deadline => Deadline);
       CuBit.Memory_Loans.Revoke_Peers (Loan_Buf);
 
       if not Call_Ok or else Rep_Msg.tag.label /= 16#F000# then
@@ -294,6 +317,20 @@ package body Models_Client is
       Info.Pool_Misses    := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 9)).First);
       Info.Zeroizes       := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 10)).First);
       Info.Denials        := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 11)).First);
+      Info.GPU_Ready      := Views.Scalar (C.Snap, Views.Field (C.Snap, R, 12)).First /= 0;
+      Set_Str (Info.GPU_Backend, Views.Text (C.Snap, Views.Field (C.Snap, R, 13)));
+      Set_Str (Info.GPU_Device,  Views.Text (C.Snap, Views.Field (C.Snap, R, 14)));
+      Info.GPU_Shield_Exclusive := Views.Scalar (C.Snap, Views.Field (C.Snap, R, 15)).First /= 0;
+      declare
+         F : constant Views.Cursor := Views.Field (C.Snap, R, 16);
+      begin
+         Info.Free_Disk_MiB  := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, F, 1)).First);
+         Set_Str (Info.Fetch_Stage,  Views.Text (C.Snap, Views.Field (C.Snap, F, 2)));
+         Set_Str (Info.Fetch_Model,  Views.Text (C.Snap, Views.Field (C.Snap, F, 3)));
+         Info.Fetch_Pct      := Natural'Min (100, Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, F, 4)).First));
+         Info.Fetch_Done_MiB := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, F, 5)).First);
+         Set_Str (Info.Fetch_Detail, Views.Text (C.Snap, Views.Field (C.Snap, F, 6)));
+      end;
    end Fetch_Status;
 
    procedure Fetch_Models (C : in out Client_State; Items : out Model_List; Count : out Natural) is
@@ -461,7 +498,7 @@ package body Models_Client is
       Clear_Req (7, Wire.Text_Payload);
       Req_Env.Text_Length := N;
       Req_Env.Text_Arg (1 .. N) := Filename (Filename'First .. Filename'First + N - 1);
-      Round_Trip (C.Control_EP, Ok);
+      Round_Trip (C.Control_EP, Ok, No_Timeout => True);
       if not Ok or else Rep_Env.Result_Kind /= Wire.Object_Payload then
          Set_Str (Res.Detail, "IPC call failed");
          return;
@@ -691,7 +728,7 @@ package body Models_Client is
       Clear_Req (1, Wire.Text_Payload);
       Req_Env.Text_Length := N;
       Req_Env.Text_Arg (1 .. N) := Text (Text'First .. Text'First + N - 1);
-      Round_Trip (C.Summarize_EP, Call_Ok);
+      Round_Trip (C.Summarize_EP, Call_Ok, No_Timeout => True);
       if Call_Ok and then Rep_Env.Result_Kind = Wire.Object_Payload then
          Decode_Text_Reply (C, Res);
       else
@@ -727,12 +764,288 @@ package body Models_Client is
       Clear_Req (1, Wire.Object_Payload);
       Req_Env.Arg_Schema := CCL.Objects.Identity (C.Generate_Req_Bind);
       Req_Env.Object_Arg := C.Work_Img;
-      Round_Trip (C.Generate_EP, Call_Ok);
+      Round_Trip (C.Generate_EP, Call_Ok, No_Timeout => True);
       if Call_Ok and then Rep_Env.Result_Kind = Wire.Object_Payload then
          Decode_Text_Reply (C, Res);
       else
          Set_Str (Res.Detail, "generate failed");
       end if;
    end Generate_Text;
+
+   procedure Reset_Live_Stream is
+   begin
+      Live_Buf      := [others => ' '];
+      Live_Stop     := MC.Stop_Running;
+      Live_Zeroized := False;
+      Live_Cloud    := False;
+      Live_Detail   := (others => <>);
+      CuBit.Atomics.Store_Release_32 (Live_Len'Address, 0);
+      CuBit.Atomics.Store_Release_32 (Live_Tokens'Address, 0);
+      CuBit.Atomics.Store_Release_32 (Live_Elapsed_Ms'Address, 0);
+      CuBit.Atomics.Store_Release_32 (Live_Chunks'Address, 0);
+      CuBit.Atomics.Store_Release_64 (Live_Stream_Id'Address, 0);
+      Live_Stream_Target := H.No_Endpoint;
+   end Reset_Live_Stream;
+
+   procedure Run_Stream
+     (Target  : H.Endpoint;
+      Start_H : MC.Stream_Start_Header;
+      Res     : out Stream_Summary)
+   is
+      Loan_Ok   : Boolean := True;
+      Call_Ok   : Boolean := False;
+      Msg       : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Rep_Msg   : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Tag       : CuBit.Messages.MessageTag;
+      Stream_Id : Unsigned_64 := 0;
+   begin
+      Res := (others => <>);
+      if not H.Valid (Target) then
+         Live_Stop := MC.Stop_Error;
+         Set_Str (Live_Detail, "invalid model endpoint");
+         Res.Stop_Reason := Live_Stop;
+         Res.Detail      := Live_Detail;
+         return;
+      end if;
+
+      if not CuBit.Memory_Loans.Ready (Stream_Loan) then
+         CuBit.Memory_Loans.Create_Mapped (MC.Stream_Window_Pages, Stream_Loan, Loan_Ok);
+      end if;
+      if not Loan_Ok then
+         Live_Stop := MC.Stop_Error;
+         Set_Str (Live_Detail, "cannot allocate 8 KiB stream loan");
+         Res.Stop_Reason := Live_Stop;
+         Res.Detail      := Live_Detail;
+         return;
+      end if;
+
+      declare
+         Hdr_View : MC.Stream_Start_Header with Import, Address => Stream_Loan.Base;
+      begin
+         Hdr_View := Start_H;
+      end;
+
+      Msg.tag :=
+        (label => MC.MODELS_STREAM_START_LABEL, length => 2,
+         protocol => 0, ipc => <>, reserved => 0);
+      Msg.words (0) := Unsigned_64 (MC.MODELS_STREAM_VERSION);
+      Msg.words (1) := Unsigned_64 (MC.Stream_Window_Bytes);
+
+      CuBit.Memory_Loans.Call_Lending
+        (Target   => Target,
+         Item     => Stream_Loan,
+         Writable => True,
+         Request  => Msg,
+         Reply    => Rep_Msg,
+         OK       => Call_Ok,
+         Deadline => CuBit.Messages.Wait_Forever);
+
+      if not Call_Ok or else Rep_Msg.tag.label /= MC.MODELS_STREAM_REPLY_OK then
+         if Call_Ok and then Rep_Msg.tag.label = MC.MODELS_STREAM_REPLY_ERR then
+            Live_Stop := MC.Stop_Reason_From_Code (Rep_Msg.words (0));
+            declare
+               DLen : constant Natural :=
+                 Natural (Unsigned_64'Min (Rep_Msg.words (1), Unsigned_64 (Max_Str)));
+               Win : array (0 .. MC.Stream_Window_Bytes - 1) of Unsigned_8
+                 with Import, Address => Stream_Loan.Base;
+               Tmp : String (1 .. Max_Str) := [others => ' '];
+            begin
+               for I in 1 .. DLen loop
+                  Tmp (I) := Character'Val (Win (I - 1));
+               end loop;
+               if DLen > 0 then
+                  Set_Str (Live_Detail, Tmp (1 .. DLen));
+               else
+                  Set_Str (Live_Detail, MC.Stop_Reason_Name (Live_Stop));
+               end if;
+            end;
+         else
+            Live_Stop := MC.Stop_Error;
+            Set_Str (Live_Detail, "stream start IPC failed");
+         end if;
+         CuBit.Memory_Loans.Revoke_Peers (Stream_Loan);
+         Res.Stop_Reason := Live_Stop;
+         Res.Detail      := Live_Detail;
+         return;
+      end if;
+
+      Stream_Id := Rep_Msg.words (0);
+      Live_Stream_Target := Target;
+      CuBit.Atomics.Store_Release_64 (Live_Stream_Id'Address, Stream_Id);
+      CuBit.UI.App.Wake_UI;
+
+      loop
+         Msg := CuBit.Messages.NULL_MESSAGE;
+         Msg.tag :=
+           (label => MC.MODELS_STREAM_PULL_LABEL, length => 2,
+            protocol => 0, ipc => <>, reserved => 0);
+         Msg.words (0) := Stream_Id;
+         Msg.words (1) := 0;
+         Tag := HIPC.Call (Target, Msg, CuBit.Messages.Wait_Forever);
+
+         if Tag.label = MC.MODELS_STREAM_REPLY_CHUNK then
+            declare
+               Count : constant Natural :=
+                 Natural (Unsigned_64'Min (Msg.words (0), Unsigned_64 (MC.Stream_Max_Chunk_Bytes)));
+               Win : array (0 .. MC.Stream_Window_Bytes - 1) of Unsigned_8
+                 with Import, Address => Stream_Loan.Base;
+               Cur_Len : Natural :=
+                 Natural (CuBit.Atomics.Load_32 (Live_Len'Address, CuBit.Atomics.Relaxed));
+               Chunks  : constant Unsigned_32 :=
+                 CuBit.Atomics.Load_32 (Live_Chunks'Address, CuBit.Atomics.Relaxed);
+            begin
+               for I in 0 .. Count - 1 loop
+                  exit when Cur_Len >= Max_Stream;
+                  Cur_Len := Cur_Len + 1;
+                  Live_Buf (Cur_Len) := Character'Val (Win (I));
+               end loop;
+               CuBit.Atomics.Store_Release_32 (Live_Len'Address, Unsigned_32 (Cur_Len));
+               CuBit.Atomics.Store_Release_32 (Live_Tokens'Address, Unsigned_32 (Msg.words (1)));
+               CuBit.Atomics.Store_Release_32 (Live_Elapsed_Ms'Address, Unsigned_32 (Msg.words (2)));
+               if Count > 0 then
+                  CuBit.Atomics.Store_Release_32 (Live_Chunks'Address, Chunks + 1);
+                  CuBit.UI.App.Wake_UI;
+               end if;
+            end;
+
+         elsif Tag.label = MC.MODELS_STREAM_REPLY_DONE then
+            Live_Stop     := MC.Stop_Reason_From_Code (Msg.words (0));
+            Live_Zeroized := (Msg.words (3) and MC.Stream_Flag_Zeroized) /= 0;
+            Live_Cloud    := (Msg.words (3) and MC.Stream_Flag_Cloud) /= 0;
+            CuBit.Atomics.Store_Release_32 (Live_Tokens'Address, Unsigned_32 (Msg.words (1)));
+            CuBit.Atomics.Store_Release_32 (Live_Elapsed_Ms'Address, Unsigned_32 (Msg.words (2)));
+            Set_Str (Live_Detail, MC.Stop_Reason_Name (Live_Stop));
+            exit;
+
+         else
+            Live_Stop := MC.Stop_Error;
+            Set_Str (Live_Detail, "stream pull IPC failed");
+            exit;
+         end if;
+      end loop;
+
+      CuBit.Atomics.Store_Release_64 (Live_Stream_Id'Address, 0);
+      Live_Stream_Target := H.No_Endpoint;
+      CuBit.Memory_Loans.Revoke_Peers (Stream_Loan);
+      CuBit.UI.App.Wake_UI;
+
+      declare
+         N : constant Natural :=
+           Natural'Min (Natural (CuBit.Atomics.Load_Acquire_32 (Live_Len'Address)), Max_Stream);
+      begin
+         Res.Stop_Reason := Live_Stop;
+         Res.Ok          := Live_Stop in MC.Stop_Completed | MC.Stop_Max_Tokens | MC.Stop_Cancelled;
+         Res.Tokens      := Natural (CuBit.Atomics.Load_Acquire_32 (Live_Tokens'Address));
+         Res.Elapsed_Ms  := Natural (CuBit.Atomics.Load_Acquire_32 (Live_Elapsed_Ms'Address));
+         Res.Chunks      := Natural (CuBit.Atomics.Load_Acquire_32 (Live_Chunks'Address));
+         Res.Zeroized    := Live_Zeroized;
+         Res.Cloud       := Live_Cloud;
+         Res.Detail      := Live_Detail;
+         if N > 0 then
+            Res.Text (1 .. N) := Live_Buf (1 .. N);
+         end if;
+         Res.Text_Len := N;
+      end;
+   end Run_Stream;
+
+   procedure Stream_Summarize
+     (C          : in out Client_State;
+      Text       : String;
+      Max_Tokens : Positive := 96;
+      Res        : out Stream_Summary)
+   is
+      N : constant Natural := Natural'Min (Text'Length, MC.Stream_Max_Prompt_Bytes);
+      H_Req : MC.Stream_Start_Header;
+   begin
+      Res := (others => <>);
+      if not C.Ready or else N = 0 then return; end if;
+      Ensure_Scoped_Endpoint (C.Control_EP, MC.IFACE_TEXT_SUMMARIZER, C.Summarize_EP);
+      if not H.Valid (C.Summarize_EP) then
+         Set_Str (Res.Detail, "could not mint text-summarizer capability");
+         return;
+      end if;
+      Reset_Live_Stream;
+      H_Req :=
+        (Version       => MC.MODELS_STREAM_VERSION,
+         Locality_Code => 1,
+         Max_Tokens    => Unsigned_32 (Natural'Min (Max_Tokens, 1024)),
+         Prompt_Len    => Unsigned_32 (N),
+         Prompt        => [others => ' ']);
+      H_Req.Prompt (1 .. N) := Text (Text'First .. Text'First + N - 1);
+      Run_Stream (C.Summarize_EP, H_Req, Res);
+   end Stream_Summarize;
+
+   procedure Stream_Generate
+     (C          : in out Client_State;
+      Loc        : Models.Policy.Locality;
+      Prompt     : String;
+      Max_Tokens : Positive := 96;
+      Res        : out Stream_Summary)
+   is
+      N : constant Natural := Natural'Min (Prompt'Length, MC.Stream_Max_Prompt_Bytes);
+      H_Req : MC.Stream_Start_Header;
+   begin
+      Res := (others => <>);
+      if not C.Ready then return; end if;
+      Ensure_Scoped_Endpoint (C.Control_EP, MC.IFACE_GENERATE, C.Generate_EP);
+      if not H.Valid (C.Generate_EP) then
+         Set_Str (Res.Detail, "could not mint generate capability");
+         return;
+      end if;
+      Reset_Live_Stream;
+      H_Req :=
+        (Version       => MC.MODELS_STREAM_VERSION,
+         Locality_Code => Unsigned_32 (Models.Policy.Locality'Pos (Loc)),
+         Max_Tokens    => Unsigned_32 (Natural'Min (Max_Tokens, 1024)),
+         Prompt_Len    => Unsigned_32 (N),
+         Prompt        => [others => ' ']);
+      if N > 0 then
+         H_Req.Prompt (1 .. N) := Prompt (Prompt'First .. Prompt'First + N - 1);
+      end if;
+      Run_Stream (C.Generate_EP, H_Req, Res);
+   end Stream_Generate;
+
+   procedure Cancel_Active_Stream (Cancelled : out Boolean) is
+      Id     : constant Unsigned_64 := CuBit.Atomics.Load_Acquire_64 (Live_Stream_Id'Address);
+      Target : constant H.Endpoint  := Live_Stream_Target;
+      Msg    : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Tag    : CuBit.Messages.MessageTag;
+      Now    : Unsigned_64;
+   begin
+      Cancelled := False;
+      if Id = 0 or else not H.Valid (Target) then
+         return;
+      end if;
+      Msg.tag :=
+        (label => MC.MODELS_STREAM_CANCEL_LABEL, length => 1,
+         protocol => 0, ipc => <>, reserved => 0);
+      Msg.words (0) := Id;
+      Now := CuBit.Monotonic.Milliseconds;
+      Tag := HIPC.Call
+        (Target, Msg, (if Now <= Unsigned_64'Last - 1_000 then Now + 1_000 else Unsigned_64'Last));
+      Cancelled := (Tag.label = MC.MODELS_STREAM_REPLY_OK);
+   end Cancel_Active_Stream;
+
+   procedure Snapshot_Live_Stream
+     (Out_Text   : out String;
+      Out_Len    : out Natural;
+      Tokens     : out Natural;
+      Elapsed_Ms : out Natural;
+      Chunks     : out Natural;
+      Active     : out Boolean)
+   is
+      N : constant Natural :=
+        Natural'Min (Natural (CuBit.Atomics.Load_Acquire_32 (Live_Len'Address)), Out_Text'Length);
+   begin
+      Out_Text := [others => ' '];
+      if N > 0 then
+         Out_Text (Out_Text'First .. Out_Text'First + N - 1) := Live_Buf (1 .. N);
+      end if;
+      Out_Len    := N;
+      Tokens     := Natural (CuBit.Atomics.Load_Acquire_32 (Live_Tokens'Address));
+      Elapsed_Ms := Natural (CuBit.Atomics.Load_Acquire_32 (Live_Elapsed_Ms'Address));
+      Chunks     := Natural (CuBit.Atomics.Load_Acquire_32 (Live_Chunks'Address));
+      Active     := CuBit.Atomics.Load_Acquire_64 (Live_Stream_Id'Address) /= 0;
+   end Snapshot_Live_Stream;
 
 end Models_Client;

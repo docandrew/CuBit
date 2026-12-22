@@ -9,6 +9,7 @@
 --  MODELS_OPEN_INTERFACE_LABEL). Zero stringly-typed parsing on the wire.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CCL.IPC.Models_Contract;
 with CCL.Objects;
 with CCL.Objects.Views;
 with CuBit.Handles;
@@ -18,8 +19,9 @@ with Models.Policy;
 
 package Models_Client is
 
-   Max_Str : constant := 96;
-   Max_Txt : constant := 360;
+   Max_Str    : constant := 96;
+   Max_Txt    : constant := 360;
+   Max_Stream : constant := 1024;
 
    type Bounded_Str is record
       Data : String (1 .. Max_Str) := [others => ' '];
@@ -37,6 +39,20 @@ package Models_Client is
    function Img (S : Bounded_Text) return String is
      (if S.Len > 0 then S.Data (1 .. S.Len) else "");
 
+   type Stream_Summary is record
+      Ok          : Boolean := False;
+      Stop_Reason : CCL.IPC.Models_Contract.Stream_Stop_Reason :=
+        CCL.IPC.Models_Contract.Stop_Error;
+      Tokens      : Natural := 0;
+      Elapsed_Ms  : Natural := 0;
+      Chunks      : Natural := 0;
+      Zeroized    : Boolean := False;
+      Cloud       : Boolean := False;
+      Text        : String (1 .. Max_Stream) := [others => ' '];
+      Text_Len    : Natural := 0;
+      Detail      : Bounded_Str;
+   end record;
+
    type Status_Info is record
       Valid          : Boolean := False;
       Ready          : Boolean := False;
@@ -47,9 +63,19 @@ package Models_Client is
       Ext_Loaded     : Boolean := False;
       Ext_Model      : Bounded_Str;
       Pool_Hits      : Natural := 0;
-      Pool_Misses    : Natural := 0;
-      Zeroizes       : Natural := 0;
-      Denials        : Natural := 0;
+      Pool_Misses          : Natural := 0;
+      Zeroizes             : Natural := 0;
+      Denials              : Natural := 0;
+      GPU_Ready            : Boolean := False;
+      GPU_Backend          : Bounded_Str;
+      GPU_Device           : Bounded_Str;
+      GPU_Shield_Exclusive : Boolean := False;
+      Free_Disk_MiB        : Natural := 0;
+      Fetch_Stage          : Bounded_Str;
+      Fetch_Model          : Bounded_Str;
+      Fetch_Pct            : Natural := 0;
+      Fetch_Done_MiB       : Natural := 0;
+      Fetch_Detail         : Bounded_Str;
    end record;
 
    type Model_Item is record
@@ -81,7 +107,7 @@ package Models_Client is
       Downloaded   : Boolean := False;
    end record;
 
-   type Catalog_List is array (1 .. 8) of Catalog_Item;
+   type Catalog_List is array (1 .. 16) of Catalog_Item;
 
    type Adapter_Item is record
       Iface            : Bounded_Str;
@@ -260,5 +286,32 @@ package Models_Client is
       Loc    : Models.Policy.Locality;
       Prompt : String;
       Res    : out Text_Reply);
+
+   --  Live token streaming API (MODELS_STREAM_START/PULL/CANCEL):
+   --  Stream_Summarize / Stream_Generate run directly on Models_Worker and
+   --  call CuBit.UI.App.Wake_UI on each chunk; Cancel_Active_Stream and
+   --  Snapshot_Live_Stream are safe to call from the UI thread.
+   procedure Stream_Summarize
+     (C          : in out Client_State;
+      Text       : String;
+      Max_Tokens : Positive := 96;
+      Res        : out Stream_Summary);
+
+   procedure Stream_Generate
+     (C          : in out Client_State;
+      Loc        : Models.Policy.Locality;
+      Prompt     : String;
+      Max_Tokens : Positive := 96;
+      Res        : out Stream_Summary);
+
+   procedure Cancel_Active_Stream (Cancelled : out Boolean);
+
+   procedure Snapshot_Live_Stream
+     (Out_Text   : out String;
+      Out_Len    : out Natural;
+      Tokens     : out Natural;
+      Elapsed_Ms : out Natural;
+      Chunks     : out Natural;
+      Active     : out Boolean);
 
 end Models_Client;

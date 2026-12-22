@@ -1,0 +1,22 @@
+with "../../cubit_arch.gpr";
+
+project Venus_Compute_Check is
+    for Languages use ("Ada");
+    for Object_Dir use CuBit_Arch.Build_Subdir;
+    for Source_Dirs use (".", CuBit_Arch.Build_Subdir & "/generated");
+    for Main use ("main.adb");
+    for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
+    for Library_Dir use "";
+
+    package Builder is
+        for Default_Switches ("Ada") use ("-g", "-gnatwa", "-gnatw.X", "-s", "-nostdlib");
+    end Builder;
+
+    package Compiler is
+        for Default_Switches ("Ada") use ("-O2", "-fstack-usage") & CuBit_Arch.Compiler_Switches;
+    end Compiler;
+
+    package Binder is
+        for Default_Switches ("Ada") use ("-d_C");
+    end Binder;
+end Venus_Compute_Check;

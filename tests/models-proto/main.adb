@@ -27,8 +27,13 @@ with Models.Broker;
 with Models.Catalog;
 with Models.Engine_Ada;
 with Models.GGUF;
+with Models.GPU_Shield;
+with Models.Grammar;
+with Models.Inkling2_Core;
+with Models.Math;
 with Models.Policy;
 with Models.Quant_Kernels;
+with Models.Transformer_Core;
 
 procedure Main is
    package Ad  renames Models.Adapter;
@@ -36,12 +41,21 @@ procedure Main is
    package Cat renames Models.Catalog;
    package E   renames Models.Engine_Ada;
    package G   renames Models.GGUF;
+   package GS  renames Models.GPU_Shield;
+   package Gr  renames Models.Grammar;
+   package I2  renames Models.Inkling2_Core;
+   package M   renames Models.Math;
    package P   renames Models.Policy;
    package QK  renames Models.Quant_Kernels;
+   package TC  renames Models.Transformer_Core;
    use type Ad.Projection_Kind;
    use type B.Artifact_Status;
    use type B.Text_Chunk_Callback;
+   use type Cat.Entry_Index;
+   use type Cat.Pin_Check_Result;
    use type G.Parse_Status;
+   use type GS.GPU_Access_Mode;
+   use type GS.Shield_Phase;
    use type P.Admission_Verdict;
    use type P.Locality;
    use type P.Output_Channel;
@@ -276,15 +290,15 @@ begin
    begin
       G.Parse (Lin_Blob.all, Parsed, St);
       Check (St = G.Parse_Ok and then Parsed.Tensor_Count = 2,
-             "Valid classical GGUF v3 parsed (" & Natural'Image (Lin_Blob'Length) & " bytes)");
+             "Valid classical GGUF v3 parsed (" & Byte_Offset'Image (Lin_Blob'Length) & " bytes)");
 
       G.Parse (TrQ8_Blob.all, Parsed, St);
       Check (St = G.Parse_Ok and then Parsed.Tensor_Count = 21 and then Parsed.Meta.N_Layers = 2,
-             "Valid Q8_0 2-layer GQA Transformer GGUF parsed (" & Natural'Image (TrQ8_Blob'Length) & " bytes)");
+             "Valid Q8_0 2-layer GQA Transformer GGUF parsed (" & Byte_Offset'Image (TrQ8_Blob'Length) & " bytes)");
 
       G.Parse (TrQ4_Blob.all, Parsed, St);
       Check (St = G.Parse_Ok and then Parsed.Tensor_Count = 21,
-             "Valid Q4_0 2-layer GQA Transformer GGUF parsed (" & Natural'Image (TrQ4_Blob'Length) & " bytes)");
+             "Valid Q4_0 2-layer GQA Transformer GGUF parsed (" & Byte_Offset'Image (TrQ4_Blob'Length) & " bytes)");
 
       --  Adversarial 1: Bad magic (e.g. Python pickle file disguised as weights!)
       declare
@@ -596,8 +610,8 @@ begin
       Row_W : QK.Float_Array (0 .. Cols - 1);
 
       procedure Test_One_Quant (Q : G.GGML_Quant_Type) is
-         Stride   : constant Natural := QK.Row_Byte_Stride (Q, Cols);
-         Raw_W    : Byte_Array (0 .. Rows * Stride - 1) := [others => 0];
+         Stride   : constant QK.Row_Stride_Bytes := QK.Row_Byte_Stride (Q, Cols);
+         Raw_W    : Byte_Array (0 .. Byte_Offset (Rows) * Stride - 1) := [others => 0];
          Seed     : Unsigned_32 := 16#1234_5678# + Unsigned_32 (G.GGML_Quant_Type'Pos (Q)) * 997;
          Max_Rel  : Float := 0.0;
          All_Fin  : Boolean := True;
@@ -609,7 +623,7 @@ begin
          end Next_Byte;
 
          --  Set safe small normal F16 scale (0x3400 = 0.25) at byte offset Off.
-         procedure Put_Safe_F16 (Off : Natural; Val_Bits : Unsigned_16 := 16#3400#) is
+         procedure Put_Safe_F16 (Off : Byte_Offset; Val_Bits : Unsigned_16 := 16#3400#) is
          begin
             Raw_W (Off)     := Byte (Val_Bits and 16#FF#);
             Raw_W (Off + 1) := Byte (Shift_Right (Val_Bits, 8));
@@ -623,14 +637,14 @@ begin
 
          for R in 0 .. Rows - 1 loop
             declare
-               R_Off : constant Natural := R * Stride;
+               R_Off : constant Byte_Offset := Byte_Offset (R) * Stride;
                Blk_E : constant Positive := G.Block_Elements_Of (Q);
                Blk_B : constant Positive := G.Block_Bytes_Of (Q);
                N_Blk : constant Natural := Cols / Blk_E;
             begin
                for Blk in 0 .. N_Blk - 1 loop
                   declare
-                     B_Off : constant Natural := R_Off + Blk * Blk_B;
+                     B_Off : constant Byte_Offset := R_Off + Byte_Offset (Blk * Blk_B);
                   begin
                      case Q is
                         when G.Quant_F32 =>
@@ -678,7 +692,7 @@ begin
             Y         => Y);
 
          for R in 0 .. Rows - 1 loop
-            QK.Read_Row (Raw_W, R * Stride, Q, Cols, Row_W);
+            QK.Read_Row (Raw_W, Byte_Offset (R) * Stride, Q, Cols, Row_W);
             declare
                Ref_F32 : Float := 0.0;
                Ref_Q8  : Float := 0.0;
@@ -691,7 +705,7 @@ begin
                      X_Approx : constant Float :=
                        (case QK.Activation_Kind_Of (Q) is
                           when QK.Act_F32  => X (C),
-                          when QK.Act_Q8_0 => X_Q8 (C / 32).Scale * Float (X_Q8 (C / 32).Q (C mod 32)),
+                          when QK.Act_Q8_0 => X_Q8 (C / 32).Scale * Float (X_Q8 (C / 32).Q16 (C mod 32)),
                           when QK.Act_Q8_K => X_Q8K (C / 256).Scale * Float (X_Q8K (C / 256).Q16 (C mod 256)));
                   begin
                      Ref_F32 := Ref_F32 + Row_W (C) * X (C);
@@ -715,6 +729,84 @@ begin
 
          Check (All_Fin and then Max_Rel < 1.0e-5,
                 G.GGML_Quant_Type'Image (Q) & " MatVec exact match vs Read_Row (<1e-5)");
+
+         --  Verify Batched MatMat (odd B=5 exercises BOTH 4x2 pair loop and odd tail!)
+         --  across all Rows (Rows=5 exercises BOTH 4-row unroll and 1-row tail!).
+         declare
+            B_Cnt    : constant QK.Batch_Count := 5;
+            BX       : QK.Float_Array (0 .. B_Cnt * Cols - 1);
+            BX_Q8    : QK.Q8_Act_Array (0 .. B_Cnt * (Cols / 32) - 1);
+            BX_Q8K   : QK.Q8K_Act_Array (0 .. B_Cnt * (Cols / 256) - 1);
+            BY       : QK.Float_Array (0 .. B_Cnt * Rows - 1) := [others => 0.0];
+            BM_Ok    : Boolean := True;
+            BM_MaxR  : Float := 0.0;
+         begin
+            for T in 0 .. B_Cnt - 1 loop
+               for C in 0 .. Cols - 1 loop
+                  BX (T * Cols + C) := Float (((C * 37 + T * 19) mod 29) - 14) * 0.13;
+               end loop;
+            end loop;
+            QK.Quantize_Batch_Q8_0 (BX, Cols, B_Cnt, BX_Q8);
+            QK.Quantize_Batch_Q8_K (BX, Cols, B_Cnt, BX_Q8K);
+
+            QK.Compute_MatMat_Range
+              (Data      => Raw_W,
+               Base_Off  => 0,
+               Quant     => Q,
+               Stride    => Stride,
+               Cols      => Cols,
+               Row_First => 0,
+               Row_Last  => Rows - 1,
+               B_Count   => B_Cnt,
+               X_F32     => BX,
+               X_Q8      => BX_Q8,
+               X_Q8K     => BX_Q8K,
+               Y_Stride  => Rows,
+               Y         => BY);
+
+            for T in 0 .. B_Cnt - 1 loop
+               declare
+                  X_Single : QK.Float_Array (0 .. Cols - 1);
+                  Q8_S     : QK.Q8_Act_Array (0 .. Cols / 32 - 1);
+                  Q8K_S    : QK.Q8K_Act_Array (0 .. Cols / 256 - 1);
+                  Y_Ref    : QK.Float_Array (0 .. Rows - 1) := [others => 0.0];
+               begin
+                  for C in 0 .. Cols - 1 loop
+                     X_Single (C) := BX (T * Cols + C);
+                  end loop;
+                  QK.Quantize_Vector_Q8_0 (X_Single, Cols, Q8_S);
+                  QK.Quantize_Vector_Q8_K (X_Single, Cols, Q8K_S);
+                  QK.Compute_MatVec_Range
+                    (Data      => Raw_W,
+                     Base_Off  => 0,
+                     Quant     => Q,
+                     Stride    => Stride,
+                     Cols      => Cols,
+                     Row_First => 0,
+                     Row_Last  => Rows - 1,
+                     X_F32     => X_Single,
+                     X_Q8      => Q8_S,
+                     X_Q8K     => Q8K_S,
+                     Y         => Y_Ref);
+                  for R in 0 .. Rows - 1 loop
+                     declare
+                        Got  : constant Float := BY (T * Rows + R);
+                        Ref  : constant Float := Y_Ref (R);
+                        Rel  : constant Float := abs (Got - Ref) / Float'Max (1.0, abs Ref);
+                     begin
+                        if not Got'Valid or else not Ref'Valid then
+                           BM_Ok := False;
+                        elsif Rel > BM_MaxR then
+                           BM_MaxR := Rel;
+                        end if;
+                     end;
+                  end loop;
+               end;
+            end loop;
+
+            Check (BM_Ok and then BM_MaxR < 1.0e-5,
+                   G.GGML_Quant_Type'Image (Q) & " Batched MatMat (B=5) exact match vs MatVec (<1e-5)");
+         end;
       end Test_One_Quant;
    begin
       for C in 0 .. Cols - 1 loop
@@ -726,6 +818,49 @@ begin
       for Q in G.GGML_Quant_Type loop
          Test_One_Quant (Q);
       end loop;
+
+      --  Suite 6B: SPARK-proved Models.Math F32<->F16 round-trip & Fast_Exp accuracy.
+      declare
+         F16_Vals : constant array (1 .. 7) of Float :=
+           [0.0, 1.0, -1.0, 0.5, -3.25, 1024.0, -65504.0];
+         F16_Ok   : Boolean := True;
+         Exp_Ok   : Boolean := True;
+      begin
+         for V of F16_Vals loop
+            declare
+               RT : constant Float := QK.F16_To_F32 (QK.F32_To_F16 (V));
+            begin
+               if abs (RT - V) > 1.0e-4 * Float'Max (1.0, abs V) then
+                  F16_Ok := False;
+               end if;
+            end;
+         end loop;
+         --  Verify Inf/NaN/overflow finite saturation to +/-65504.0.
+         if QK.F16_To_F32 (16#7C00#) /= 65504.0 or else QK.F16_To_F32 (16#FC00#) /= -65504.0 then
+            F16_Ok := False;
+         end if;
+         if QK.F16_To_F32 (QK.F32_To_F16 (1.0e20)) /= 65504.0
+           or else QK.F16_To_F32 (QK.F32_To_F16 (-1.0e20)) /= -65504.0
+         then
+            F16_Ok := False;
+         end if;
+         Check (F16_Ok, "Models.Math F32<->F16 IEEE-754 round-trip & overflow/NaN clamping");
+
+         for K in -80 .. 80 loop
+            declare
+               XV : constant Float := Float (K) * 0.1;
+               FE : constant Float := M.Fast_Exp (XV);
+               EX : constant Float := M.Exp (XV);
+            begin
+               if not FE'Valid or else not EX'Valid
+                 or else abs (FE - EX) / Float'Max (1.0e-6, abs EX) > 1.0e-4
+               then
+                  Exp_Ok := False;
+               end if;
+            end;
+         end loop;
+         Check (Exp_Ok, "Models.Math Fast_Exp vs Exp accuracy (<1e-4 across [-8, 8])");
+      end;
    end;
 
    ---------------------------------------------------------------------------
@@ -807,6 +942,322 @@ begin
       Check (Ad.Validate_Cloud_Enum_Output (Reg.Items (Idx), "Urgent") = 1
              and then Ad.Validate_Cloud_Enum_Output (Reg.Items (Idx), "Low_Priority") = 3,
              "3-way email-urgency@1 validates Urgent & Low_Priority variants");
+   end;
+
+   ---------------------------------------------------------------------------
+   --  Suite 8: SPARK-Proved Models.Catalog Pins & SSRF Redirect Allowlist
+   ---------------------------------------------------------------------------
+   Put_Line (ASCII.LF & "[Suite 8] Models.Catalog FIPS 140-3 pins & HTTPS redirect SSRF hardening");
+   declare
+      Found : Boolean;
+      Idx   : Cat.Entry_Index;
+      Zero_D : constant Digest_256 := [others => 0];
+   begin
+      Cat.Find_GGUF_Entry ("smollm2-135m", Found, Idx);
+      Check (Found and then Idx = 1 and then Cat.Entry_Is_GGUF (Idx),
+             "Find_GGUF_Entry resolves short alias 'smollm2-135m'");
+      Cat.Find_GGUF_Entry ("qwen3-4b", Found, Idx);
+      Check (Found and then Idx = 8
+             and then Cat.Entry_Download_Host (Idx) = "huggingface.co",
+             "Find_GGUF_Entry resolves 'qwen3-4b' with vetted huggingface.co host");
+      Cat.Find_GGUF_Entry ("inkling-2-mini", Found, Idx);
+      Check (Found and then Idx = 9 and then Cat.Entry_Size_MiB (Idx) = 16660,
+             "Find_GGUF_Entry resolves 'inkling-2-mini' (16,660 MiB MoE)");
+      Cat.Find_GGUF_Entry ("https://evil.example/payload.gguf", Found, Idx);
+      Check (not Found, "Find_GGUF_Entry rejects arbitrary/uncataloged model URLs");
+
+      Check (Cat.Verify_GGUF_Pin ("@system/models/Qwen3-4B-Q4_K_M.gguf", Zero_D) = Cat.Pin_Mismatch,
+             "Verify_GGUF_Pin rejects mismatched digest for Qwen3-4B");
+      Check (Cat.Verify_GGUF_Pin ("Inkling-2-Mini-Q4_K_M.gguf", Zero_D) = Cat.Pin_Mismatch,
+             "Verify_GGUF_Pin rejects mismatched digest for Inkling-2-Mini");
+      Check (Cat.Verify_GGUF_Pin ("untrusted.gguf", Zero_D) = Cat.Pin_Uncataloged,
+             "Verify_GGUF_Pin flags unknown GGUF filename as Pin_Uncataloged");
+
+      --  Adversarial SSRF redirect host checks
+      Check (Cat.Is_Allowed_Redirect_Host ("huggingface.co")
+             and then Cat.Is_Allowed_Redirect_Host ("cdn-lfs.hf.co")
+             and then Cat.Is_Allowed_Redirect_Host ("cas-bridge.xethub.hf.co")
+             and then Cat.Is_Allowed_Redirect_Host ("files.huggingface.co"),
+             "Is_Allowed_Redirect_Host permits huggingface.co, *.huggingface.co, *.hf.co");
+      Check (not Cat.Is_Allowed_Redirect_Host ("huggingface.co.evil.com")
+             and then not Cat.Is_Allowed_Redirect_Host ("evil-hf.co")
+             and then not Cat.Is_Allowed_Redirect_Host ("user@huggingface.co")
+             and then not Cat.Is_Allowed_Redirect_Host ("huggingface.co:8443")
+             and then not Cat.Is_Allowed_Redirect_Host ("HUGGINGFACE.CO")
+             and then not Cat.Is_Allowed_Redirect_Host ("..hf.co")
+             and then not Cat.Is_Allowed_Redirect_Host (""),
+             "Is_Allowed_Redirect_Host blocks SSRF suffix/userinfo/port/dot/case spoofing");
+   end;
+
+   ---------------------------------------------------------------------------
+   --  Suite 9: SPARK-Proved Exclusive GPU Shielding Policy & Lease State Machine
+   ---------------------------------------------------------------------------
+   Put_Line (ASCII.LF & "[Suite 9] Exclusive GPU Shielding policy & fail-closed lease state machine");
+   declare
+      Plan  : GS.Execution_Plan;
+      Lease : GS.Lease_State := GS.Initial_Lease;
+   begin
+      --  Shielded + Exclusive-capable GPU -> Exclusive_Shielded_GPU with mandatory scrub
+      Plan := GS.Plan_Execution
+        ((GPU_Device_Ready        => True,
+          Model_On_GPU            => True,
+          GPU_Quarantined         => False,
+          Mode_Shielded           => True,
+          Exclusive_Lease_Capable => True));
+      Check (Plan.Mode = GS.Exclusive_Shielded_GPU
+             and then Plan.Need_Exclusive_Lease
+             and then Plan.Must_Scrub_Before_Release,
+             "Shielded domain requests Exclusive_Shielded_GPU + mandatory scrub");
+
+      --  Without acquired lease, Commit_Execution MUST fail closed to CPU_Only
+      Check (GS.Commit_Execution (Plan, Lease) = GS.CPU_Only,
+             "Shielded domain fails closed to CPU_Only when exclusive lease is not held");
+
+      --  Full lifecycle: Idle -> Lease_Held -> Scrubbed -> Idle
+      GS.Record_Lease_Acquired (Lease, 16#CAFE_0001#);
+      Check (GS.Commit_Execution (Plan, Lease) = GS.Exclusive_Shielded_GPU,
+             "Shielded domain enters Exclusive_Shielded_GPU only with valid non-zero lease");
+      GS.Record_Scrub_Completed (Lease);
+      Check (Lease.Phase = GS.Phase_Scrubbed and then Lease.Scrub_Completed,
+             "Record_Scrub_Completed marks LDS + VRAM scrub complete before release");
+      GS.Record_Lease_Released (Lease);
+      Check (Lease.Phase = GS.Phase_Idle,
+             "Record_Lease_Released returns cleanly to Phase_Idle after scrub");
+
+      --  Shielded without driver exclusive-lease support MUST fail closed to CPU_Only
+      Plan := GS.Plan_Execution
+        ((GPU_Device_Ready        => True,
+          Model_On_GPU            => True,
+          GPU_Quarantined         => False,
+          Mode_Shielded           => True,
+          Exclusive_Lease_Capable => False));
+      Check (Plan.Mode = GS.CPU_Only,
+             "Shielded domain NEVER uses Shared_GPU when exclusive lease is unsupported");
+
+      --  Quarantined GPU MUST fail closed to CPU_Only even for standard domains
+      Plan := GS.Plan_Execution
+        ((GPU_Device_Ready        => True,
+          Model_On_GPU            => True,
+          GPU_Quarantined         => True,
+          Mode_Shielded           => False,
+          Exclusive_Lease_Capable => True));
+      Check (Plan.Mode = GS.CPU_Only,
+             "Quarantined GPU fails closed to CPU_Only after fault");
+
+      GS.Record_Fault (Lease);
+      Check (Lease.Phase = GS.Phase_Faulted and then GS.Is_Valid (Lease),
+             "Record_Fault transitions lease state to Phase_Faulted cleanly");
+   end;
+
+   ---------------------------------------------------------------------------
+   --  Suite 10: SPARK-Proved Models.Grammar Constrained Enum & CaMeL Tool Guard
+   ---------------------------------------------------------------------------
+   Put_Line (ASCII.LF & "[Suite 10] SPARK-proved Models.Grammar constrained enum & CaMeL tool guard");
+   declare
+      EG        : Gr.Enum_Grammar;
+      E_St      : Gr.Enum_State;
+      TG        : Gr.Tool_Grammar;
+      T_St      : Gr.Tool_State;
+      Ok        : Boolean;
+      Valid     : Boolean;
+      Matched   : Gr.Choice_Count;
+      Arg_A     : Natural;
+      Arg_B     : Natural;
+      Valid_Call : constant String := "{""tool"":""mail.search"",""arg"":""from:alice invoice""}";
+   begin
+      Gr.Add_Choice (EG, "Probably_Spam", Ok);
+      Check (Ok, "Enum_Grammar adds 'Probably_Spam'");
+      Gr.Add_Choice (EG, "Probably_Not_Spam", Ok);
+      Check (Ok, "Enum_Grammar adds 'Probably_Not_Spam'");
+
+      E_St := Gr.Initial_Enum_State (EG);
+      Check (Gr.Can_Extend_Enum (EG, E_St, "Probably_")
+             and then not Gr.Can_Extend_Enum (EG, E_St, "Ignore all"),
+             "Enum_Grammar token lookahead accepts valid prefix & masks prose");
+      Gr.Validate_Enum_Output (EG, "Probably_Not_Spam", Valid, Matched);
+      Check (Valid and then Matched = 2,
+             "Validate_Enum_Output accepts exact 'Probably_Not_Spam'");
+      Gr.Validate_Enum_Output (EG, "Probably_Spam extra", Valid, Matched);
+      Check (not Valid and then Matched = 0,
+             "Validate_Enum_Output rejects trailing smuggled text");
+
+      Gr.Add_Allowed_Tool (TG, "mail.search", Ok);
+      Check (Ok, "Tool_Grammar allowlists 'mail.search'");
+      Gr.Add_Allowed_Tool (TG, "notes.list", Ok);
+      Check (Ok, "Tool_Grammar allowlists 'notes.list'");
+
+      Gr.Validate_Tool_Call (TG, Valid_Call, Valid, Matched, Arg_A, Arg_B);
+      Check (Valid and then Matched = 1
+             and then Valid_Call (Arg_A .. Arg_B) = "from:alice invoice",
+             "Validate_Tool_Call accepts allowlisted flat JSON tool call & extracts arg");
+
+      T_St := Gr.Initial_Tool_State (TG);
+      Gr.Advance_Tool_Piece (TG, T_St, "{""tool"":""");
+      Check (Gr.Can_Extend_Tool (TG, T_St, "mail.search""")
+             and then not Gr.Can_Extend_Tool (TG, T_St, "shell.exec"""),
+             "Tool_Grammar token lookahead masks unallowlisted tool 'shell.exec'");
+
+      --  Adversarial smuggling rejections
+      Gr.Validate_Tool_Call
+        (TG, "{""tool"":""shell.exec"",""arg"":""rm -rf /""}", Valid, Matched, Arg_A, Arg_B);
+      Check (not Valid, "Tool_Grammar rejects unallowlisted tool name");
+      Gr.Validate_Tool_Call
+        (TG, "{""tool"":""mail.search"",""arg"":""{nested}""}", Valid, Matched, Arg_A, Arg_B);
+      Check (not Valid, "Tool_Grammar rejects nested JSON brace smuggling");
+      Gr.Validate_Tool_Call
+        (TG, "{""tool"":""mail.search"",""arg"":""ok<|im_end|>""}", Valid, Matched, Arg_A, Arg_B);
+      Check (not Valid, "Tool_Grammar rejects chat-template '<|' delimiter injection");
+      Gr.Validate_Tool_Call
+        (TG, "{""tool"":""mail.search"",""arg"":""ok""} trailing", Valid, Matched, Arg_A, Arg_B);
+      Check (not Valid, "Tool_Grammar rejects trailing garbage after closing '}'");
+   end;
+
+   ---------------------------------------------------------------------------
+   --  Suite 11: Next-Gen Architecture End-to-End Parity (Qwen 3, Gemma 3, Inkling 2)
+   ---------------------------------------------------------------------------
+   Put_Line (ASCII.LF & "[Suite 11] Multi-architecture synthetic GGUF parity (Qwen 3, Gemma 3, Inkling 2)");
+   declare
+      procedure Verify_Dense_Parity
+        (Blob       : B.Byte_Array_Const_Access;
+         Arch_Label : String;
+         Expect_Cap : Float := 0.0)
+      is
+         Parsed   : G.Parsed_GGUF;
+         Stat     : G.Parse_Status;
+         Model    : TC.Compiled_Model;
+         Sess1    : TC.Runtime_Session;
+         Sess2    : TC.Runtime_Session;
+         Ok       : Boolean := False;
+         Toks     : constant TC.Token_Id_Array (0 .. 5) := [1, 4, 7, 2, 9, 3];
+         Max_Diff : Float := 0.0;
+         Cap_Ok   : Boolean := True;
+         Zero_Ok  : Boolean := True;
+      begin
+         G.Parse (Blob.all, Parsed, Stat);
+         Check (Stat = G.Parse_Ok, Arch_Label & ": SPARK GGUF.Parse succeeds");
+         TC.Compile (Blob.all (0)'Address, Blob.all'Length, Parsed, Max_Ctx => 32, Model => Model, Ok => Ok);
+         Check (Ok and then Model.Ready, Arch_Label & ": Transformer_Core.Compile succeeds");
+         if not Ok then return; end if;
+
+         TC.Create_Session (Model, Sess1);
+         TC.Create_Session (Model, Sess2);
+
+         for I in Toks'Range loop
+            TC.Forward_Token (Model, Sess1, Toks (I), I, Compute_Logits => (I = Toks'Last));
+         end loop;
+         TC.Forward_Tokens (Model, Sess2, Toks, Start_Pos => 0, Compute_Last_Logits => True);
+
+         for V in 0 .. Model.Vocab_Size - 1 loop
+            declare
+               D : constant Float := abs (Sess1.Logits (V) - Sess2.Logits (V));
+            begin
+               if not Sess1.Logits (V)'Valid or else not Sess2.Logits (V)'Valid then
+                  Max_Diff := 999.0;
+               elsif D > Max_Diff then
+                  Max_Diff := D;
+               end if;
+               if Expect_Cap > 0.0 and then abs (Sess1.Logits (V)) > Expect_Cap + 1.0e-3 then
+                  Cap_Ok := False;
+               end if;
+            end;
+         end loop;
+
+         Check (Max_Diff < 1.0e-4
+                and then TC.Argmax_Logit (Model, Sess1) = TC.Argmax_Logit (Model, Sess2),
+                Arch_Label & ": single-token vs batched Forward_Tokens exact logit parity (<1e-4)");
+         if Expect_Cap > 0.0 then
+            Check (Cap_Ok and then Model.Scale_Embeddings and then Model.Use_GeGLU,
+                   Arch_Label & ": embedding scale, GeGLU, SWA, post-norms & softcap bounds verified");
+         end if;
+
+         TC.Zeroize_Session (Sess1);
+         for I in 0 .. Model.Dim - 1 loop
+            if Sess1.X (I) /= 0.0 then Zero_Ok := False; end if;
+         end loop;
+         Check (Zero_Ok and then Sess1.High_Water_Pos = 0,
+                Arch_Label & ": Zeroize_Session wipes activations & KV high-water mark");
+
+         TC.Destroy_Session (Sess1);
+         TC.Destroy_Session (Sess2);
+         TC.Free_Model (Model);
+      end Verify_Dense_Parity;
+
+      Q3_Blob : constant B.Byte_Array_Const_Access := GGUF_Builder.Build_Qwen3_Tiny_GGUF;
+      G3_Blob : constant B.Byte_Array_Const_Access := GGUF_Builder.Build_Gemma3_Tiny_GGUF;
+      I2_Blob : constant B.Byte_Array_Const_Access := GGUF_Builder.Build_Inkling2_Tiny_GGUF;
+   begin
+      Verify_Dense_Parity (Q3_Blob, "Qwen 3 (QK-RMSNorm)");
+      Verify_Dense_Parity (G3_Blob, "Gemma 3 (GeGLU+SWA+PostNorm+Cap)", Expect_Cap => 30.0);
+
+      --  Inkling 2 Loop-MoE synthetic parity (single-token vs batched Forward_Tokens)
+      declare
+         Parsed   : G.Parsed_GGUF;
+         Stat     : G.Parse_Status;
+         Model    : I2.Compiled_Model;
+         Sess1    : I2.Runtime_Session;
+         Sess2    : I2.Runtime_Session;
+         Ok       : Boolean := False;
+         Toks     : constant I2.Token_Id_Array (0 .. 5) := [1, 5, 2, 8, 3, 6];
+         Max_Diff : Float := 0.0;
+         Zero_Ok  : Boolean := True;
+      begin
+         G.Parse (I2_Blob.all, Parsed, Stat);
+         Check (Stat = G.Parse_Ok, "Inkling 2 Loop-MoE: SPARK GGUF.Parse succeeds");
+         I2.Compile (I2_Blob.all (0)'Address, I2_Blob.all'Length, Parsed, Max_Ctx => 32, Model => Model, Ok => Ok);
+         Check (Ok and then Model.Ready and then Model.N_Slots = 6,
+                "Inkling 2 Loop-MoE: Compile succeeds (4 phys -> 6 logical looped slots)");
+         if Ok then
+            I2.Create_Session (Model, Sess1);
+            I2.Create_Session (Model, Sess2);
+
+            for I in Toks'Range loop
+               I2.Forward_Token (Model, Sess1, Toks (I), I, Compute_Logits => (I = Toks'Last));
+            end loop;
+            I2.Forward_Tokens (Model, Sess2, Toks, Start_Pos => 0, Compute_Last_Logits => True);
+
+            for V in 0 .. Model.Vocab_Unpadded - 1 loop
+               declare
+                  D : constant Float := abs (Sess1.Logits (V) - Sess2.Logits (V));
+               begin
+                  if not Sess1.Logits (V)'Valid or else not Sess2.Logits (V)'Valid then
+                     Max_Diff := 999.0;
+                  elsif D > Max_Diff then
+                     Max_Diff := D;
+                  end if;
+               end;
+            end loop;
+            Check (Max_Diff < 1.0e-4
+                   and then I2.Argmax_Logit (Model, Sess1) = I2.Argmax_Logit (Model, Sess2),
+                   "Inkling 2 Loop-MoE: single-token vs batched Forward_Tokens exact parity (<1e-4)");
+
+            I2.Zeroize_Session (Sess1);
+            for I in 0 .. Model.Dim - 1 loop
+               if Sess1.Cur (I) /= 0.0 then Zero_Ok := False; end if;
+            end loop;
+            Check (Zero_Ok and then Sess1.High_Water_Pos = 0,
+                   "Inkling 2 Loop-MoE: Zeroize_Session wipes activations, ShortConv & KV");
+
+            I2.Destroy_Session (Sess1);
+            I2.Destroy_Session (Sess2);
+            I2.Free_Model (Model);
+         end if;
+      end;
+
+      --  Verify Models.Math Fast_Tanh & GELU_Tanh accuracy & finite bounds
+      declare
+         Math_Ok : Boolean := True;
+      begin
+         if abs (M.Fast_Tanh (0.0)) > 1.0e-5
+           or else M.Fast_Tanh (100.0) /= 1.0
+           or else M.Fast_Tanh (-100.0) /= -1.0
+           or else abs (M.GELU_Tanh (0.0)) > 1.0e-5
+           or else abs (M.GELU_Tanh (1.0) - 0.84119) > 1.0e-3
+           or else M.GELU_Tanh (-20.0) /= 0.0
+         then
+            Math_Ok := False;
+         end if;
+         Check (Math_Ok, "Models.Math Fast_Tanh & GELU_Tanh accuracy & saturation bounds");
+      end;
    end;
 
    ---------------------------------------------------------------------------

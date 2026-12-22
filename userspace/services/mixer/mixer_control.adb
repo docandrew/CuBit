@@ -12,6 +12,9 @@ package body Mixer_Control with SPARK_Mode is
             return Length = 0 and then Data (0) = 0 and then Data (1) = 0;
          when 16#0508# =>
             return Length = 2 and then Data (0) <= 100 and then Data (1) <= 1;
+         when 16#050A# =>
+            --  Set_Output: Output_HDA (1) or Output_USB (2).
+            return Length = 1 and then Data (0) in 1 .. 2 and then Data (1) = 0;
          when others => return False;
       end case;
    end Master_Allowed;
@@ -30,8 +33,8 @@ package body Mixer_Control with SPARK_Mode is
          --  Only the format actually implemented by the mixing engine.
          return Length = 2 and then Data (0) = 48_000 and then Data (1) = 2;
       end if;
-      if Owners'Length = 0 or else Data (0) < Unsigned_64 (Owners'First) or else
-        Data (0) > Unsigned_64 (Owners'Last)
+      if Owners'Length = 0 or else Data (0) > Unsigned_64 (Natural'Last) or else
+        Natural (Data (0)) < Owners'First or else Natural (Data (0)) > Owners'Last
       then
          return False;
       end if;

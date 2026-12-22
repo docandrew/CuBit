@@ -23,7 +23,6 @@ with CuBit.Block_Devices; use CuBit.Block_Devices;
 with CuBit.Block_Requests; use CuBit.Block_Requests;
 with CuBit.Block_Sync_Driver;
 with CuBit.Block_Work; use CuBit.Block_Work;
-with CuBit.Device_Identities;
 with CuBit.Busy_Poll;
 with CuBit.NVMe_Control;
 with CuBit.Device_Interrupts;
@@ -561,7 +560,7 @@ begin
    --  OP_READY so devmgr's immediate Op_Handoff_Adopt / ring open never races.
    IPC.Accept_Handles (4);
    Block_Server.Set_Control_Handler (Handle_Handoff'Access);
-   Block_Server.Start (deviceState, CuBit.Device_Identities.No_Identity);
+   Block_Server.Start (deviceState, NVMe.controllerIdentity);
 
    --  Signal devmgr that we are ready
    declare

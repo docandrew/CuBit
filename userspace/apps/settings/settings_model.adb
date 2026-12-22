@@ -4,6 +4,7 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with Interfaces;
 with CuBit.Display_Arrangement;
 
 package body Settings_Model with SPARK_Mode => On is
@@ -281,6 +282,16 @@ package body Settings_Model with SPARK_Mode => On is
                 or else M.Pending_Primary /= M.Applied_Primary
                 or else M.Pending_Mirror /= M.Applied_Mirror));
 
+   function Live_Mode_Row (M : Model_State) return Mode_Row_Count is
+     (if M.Mode_Current > 0 then M.Mode_Current
+      elsif not M.Mode_Saved_Auto and then M.Mode_Saved > 0 then M.Mode_Saved
+      else 0);
+
+   function Mode_Dirty (M : Model_State) return Boolean is
+     (M.Mode_Total > 0
+      and then Mode_Row_Selectable (M, M.Mode_Selected)
+      and then M.Mode_Selected /= Live_Mode_Row (M));
+
    function Page_Dirty (M : Model_State; P : Page_Kind) return Boolean is
    begin
       case P is
@@ -288,7 +299,8 @@ package body Settings_Model with SPARK_Mode => On is
             return M.Pending_Appearance /= M.Applied_Appearance;
          when Page_Display =>
             return M.Pending_Scale /= M.Applied_Scale
-              or else Arrangement_Dirty (M);
+              or else Arrangement_Dirty (M)
+              or else Mode_Dirty (M);
          when Page_Input =>
             return M.Pending_Input /= M.Applied_Input;
          when Page_Region =>
@@ -330,6 +342,7 @@ package body Settings_Model with SPARK_Mode => On is
             M.Pending_Layout  := M.Applied_Layout;
             M.Pending_Primary := M.Applied_Primary;
             M.Pending_Mirror  := M.Applied_Mirror;
+            M.Mode_Selected   := Live_Mode_Row (M);
          when Page_Input =>
             M.Pending_Input := M.Applied_Input;
          when Page_Region =>
@@ -1009,6 +1022,127 @@ package body Settings_Model with SPARK_Mode => On is
            & Topo & ")";
       end if;
    end Scene_Row_Label;
+
+   function Format_Thousandths (Value : Natural) return String is
+      Whole : constant String := Trim_Image (Value / 1000);
+      Frac  : constant String := Trim_Image (1000 + (Value mod 1000));
+   begin
+      return Whole & "." & Frac (Frac'First + 1 .. Frac'Last);
+   end Format_Thousandths;
+
+   procedure Clear_Output_Modes (M : in out Model_State) is
+   begin
+      M.Mode_Total := 0;
+      M.Mode_Current := 0;
+      M.Mode_Saved := 0;
+      M.Mode_Scroll := 0;
+   end Clear_Output_Modes;
+
+   procedure Set_Output_Modes_Header
+     (M               : in out Model_State;
+      Summary         : Desktop_Config_Notify.Output_Modes_Summary;
+      Reset_Selection : Boolean := True)
+   is
+      Cur_N   : constant Natural := Natural'Min (Natural (Summary.Current_Row), Max_Output_Modes);
+      Saved_N : constant Natural := Natural'Min (Natural (Summary.Saved_Row), Max_Output_Modes);
+   begin
+      M.Mode_Current       := Cur_N;
+      M.Mode_Saved         := Saved_N;
+      M.Mode_Saved_Auto    := Summary.Saved_Auto;
+      M.Mode_Identified    := Summary.Identified;
+      M.Mode_Modeset_Auto  := Summary.Modeset_Auto;
+      M.Mode_Trial_Status  := Summary.Trial_Status;
+      M.Mode_Trial_Seconds := Summary.Trial_Seconds;
+      if Reset_Selection then
+         if Cur_N > 0 then
+            M.Mode_Selected := Cur_N;
+         elsif not Summary.Saved_Auto and then Saved_N > 0 then
+            M.Mode_Selected := Saved_N;
+         else
+            M.Mode_Selected := 0;
+         end if;
+      end if;
+   end Set_Output_Modes_Header;
+
+   procedure Add_Output_Mode
+     (M    : in out Model_State;
+      Item : CuBit.Output_Modes.Listed_Mode)
+   is
+   begin
+      if M.Mode_Total >= Max_Output_Modes then
+         return;
+      end if;
+      M.Mode_Total := M.Mode_Total + 1;
+      M.Mode_Rows (M.Mode_Total) := Item;
+   end Add_Output_Mode;
+
+   function Mode_Row_Selectable (M : Model_State; Row : Mode_Row_Count) return Boolean is
+      use type CuBit.Output_Modes.Admission;
+   begin
+      if Row = 0 then
+         return M.Mode_Total > 0;
+      elsif Row <= M.Mode_Total then
+         return M.Mode_Rows (Row).Verdict = CuBit.Output_Modes.Admitted;
+      else
+         return False;
+      end if;
+   end Mode_Row_Selectable;
+
+   function Auto_Mode_Label (M : Model_State) return String is
+   begin
+      return "Auto (Best Admitted)"
+        & (if M.Mode_Saved_Auto and then M.Mode_Identified then "  [Saved]" else "");
+   end Auto_Mode_Label;
+
+   function Mode_Row_Label
+     (Row      : CuBit.Output_Modes.Listed_Mode;
+      Is_Saved : Boolean) return String
+   is
+      package OM renames CuBit.Output_Modes;
+      use type OM.Admission, OM.Kilohertz;
+      use type Interfaces.Unsigned_32;
+      Size_S : constant String :=
+        Trim_Image (Natural (Row.Size.Width)) & " x " & Trim_Image (Natural (Row.Size.Height));
+      Rate_S : constant String :=
+        (if Row.Refresh_Millihertz = 0 then "Best Hz"
+         else Format_Thousandths (Natural (Row.Refresh_Millihertz)) & " Hz");
+      Clk_S  : constant String :=
+        (if Row.Pixel_kHz = 0 then ""
+         else "  (" & Format_Thousandths (Natural (Row.Pixel_kHz)) & " MHz)");
+      Tag_S  : constant String :=
+        (if Row.Verdict /= OM.Admitted then "  -- " & OM.Name (Row.Verdict)
+         elsif Row.Current and then Row.Preferred then "  [Current, Preferred]"
+         elsif Row.Current then "  [Current]"
+         elsif Is_Saved then "  [Saved]"
+         elsif Row.Preferred then "  [Preferred]"
+         else "");
+   begin
+      return Size_S & "   " & Rate_S & Clk_S & Tag_S;
+   end Mode_Row_Label;
+
+   function Trial_Status_Text (M : Model_State) return String is
+      package DCN renames Desktop_Config_Notify;
+   begin
+      case M.Mode_Trial_Status is
+         when DCN.Trial_Idle =>
+            return "";
+         when DCN.Trial_Switching =>
+            return "Switching display mode...";
+         when DCN.Trial_Asking =>
+            return "Keep this display mode? Reverting in "
+              & Trim_Image (M.Mode_Trial_Seconds) & "s...";
+         when DCN.Trial_Kept =>
+            return "Display mode kept and saved for this monitor.";
+         when DCN.Trial_Refused =>
+            return "The GPU driver refused that display mode.";
+         when DCN.Trial_Reverted =>
+            return "Reverted to the previous display mode.";
+         when DCN.Trial_Timed_Out =>
+            return "No confirmation received; reverted to previous mode.";
+         when DCN.Trial_Session_Only =>
+            return "Display mode kept for this session (could not persist).";
+      end case;
+   end Trial_Status_Text;
 
    type Timeout_Preset_Array is array (Positive range <>) of CuBit.Screen_Power.Timeout_Seconds;
    Timeout_Presets : constant Timeout_Preset_Array :=

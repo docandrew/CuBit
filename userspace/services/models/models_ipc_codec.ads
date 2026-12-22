@@ -125,20 +125,30 @@ package Models_IPC_Codec is
       Ok      : out Boolean);
 
    procedure Encode_Model_Status
-     (B              : Type_Bindings;
-      Ready          : Boolean;
-      Verified_GGUFs : Natural;
-      Spam_Provider  : String;
-      Spam_Mode      : Models.Adapter.Binding_Mode;
-      Summ_Provider  : String;
-      Ext_Loaded     : Boolean;
-      Ext_Model      : String;
-      Pool_Hits      : Natural;
-      Pool_Misses    : Natural;
-      Zeroizes       : Natural;
-      Denials        : Natural;
-      Img            : out CCL.Objects.Image;
-      Ok             : out Boolean);
+     (B                    : Type_Bindings;
+      Ready                : Boolean;
+      Verified_GGUFs       : Natural;
+      Spam_Provider        : String;
+      Spam_Mode            : Models.Adapter.Binding_Mode;
+      Summ_Provider        : String;
+      Ext_Loaded           : Boolean;
+      Ext_Model            : String;
+      Pool_Hits            : Natural;
+      Pool_Misses          : Natural;
+      Zeroizes             : Natural;
+      Denials              : Natural;
+      GPU_Ready            : Boolean;
+      GPU_Backend          : String;
+      GPU_Device           : String;
+      GPU_Shield_Exclusive : Boolean;
+      Free_Disk_MiB        : Natural;
+      Fetch_Stage          : String;
+      Fetch_Model          : String;
+      Fetch_Pct            : Natural;
+      Fetch_Done_MiB       : Natural;
+      Fetch_Detail         : String;
+      Img                  : out CCL.Objects.Image;
+      Ok                   : out Boolean);
 
    procedure Encode_Model_List
      (B          : Type_Bindings;
@@ -187,7 +197,7 @@ package Models_IPC_Codec is
      (B            : Type_Bindings;
       Loaded       : Boolean;
       Name         : String;
-      Bytes        : Natural;
+      Bytes        : Models.Byte_Offset;
       Arch         : String;
       Layers       : Natural;
       Dim          : Natural;

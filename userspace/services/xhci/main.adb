@@ -76,6 +76,7 @@ procedure main is
    Mouse_Source : Pointers.Source;
    diagnostics : XHCI.Boot_Mouse_Diagnostics;
    diagnosticsDue : Unsigned_64 := 0;
+   inventoryRetryAt : Unsigned_64 := 0;
    diagnosticsCountdown : Natural := STATISTICS_EVERY;
    lastPublished : Unsigned_64 := Unsigned_64'Last;
    storageProgress, irqAvailable, serviceProgress : Boolean;
@@ -85,6 +86,9 @@ procedure main is
    keyboardChanges : USB_Keyboards.Changes;
    keyboardResult : USB_Keyboards.Decode_Result;
    keyboardReady, keyboardProgress : Boolean;
+   consumerMute, consumerVolUp, consumerVolDown : Boolean := False;
+   consumerReady, consumerProgress : Boolean := False;
+   prevConsumerMute, prevConsumerVolUp, prevConsumerVolDown : Boolean := False;
    keyboardPresent : Boolean := False;
    mousePresent : Boolean := False;
    use type USB_Keyboards.Decode_Result;
@@ -148,6 +152,14 @@ procedure main is
       Send_Byte (Unsigned_8 (Code and 16#FF#) or (if Released then PS2_RELEASED else 0));
    end Send_Key;
 
+   procedure Send_Extended_Key (Code : Unsigned_8; Released : Boolean) is
+      Stamp : constant Unsigned_64 := CuBit.Monotonic.Microseconds;
+   begin
+      Keyboards.Publish (Keyboard_Source, PS2_EXTENDED, Stamp);
+      Keyboards.Publish
+        (Keyboard_Source, Code or (if Released then PS2_RELEASED else 0), Stamp);
+   end Send_Extended_Key;
+
    usbNumLock    : Boolean := False;
    usbCapsLock   : Boolean := False;
    usbScrollLock : Boolean := False;
@@ -188,11 +200,17 @@ procedure main is
    --  regressions read them), and the replaceable snapshot for devmgr.
    procedure Flush_USB_Inventory is
       Has_Rep    : Boolean;
+      Slot_ID    : Unsigned_8;
       W0, W1, W2 : Unsigned_64;
       Publish    : Message;
+      Now        : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
    begin
+      if inventoryRetryAt /= 0 and then Now < inventoryRetryAt then
+         return;
+      end if;
+      inventoryRetryAt := 0;
       loop
-         XHCI.Take_USB_Device_Report (Has_Rep, W0, W1, W2);
+         XHCI.Peek_USB_Device_Report (Has_Rep, Slot_ID, W0, W1, W2);
          exit when not Has_Rep;
          Publish :=
            (tag => (label => CuBit.Devices.OP_PUBLISH_USB_DEVICE,
@@ -200,10 +218,15 @@ procedure main is
             authorityTag => 0,
             words => [0 => W0, 1 => W1, 2 => W2, 3 => 0],
             senderDomain => <>);
-         if CuBit.Handles.IPC."/="
+         if CuBit.Handles.IPC."="
            (CuBit.Handles.IPC.Send_One_Way (Startup.Ready, Publish, Deadline => 0),
             CuBit.Handles.IPC.Taken)
          then
+            XHCI.Ack_USB_Device_Report (Slot_ID);
+         else
+            --  devmgr is briefly busy; keep Dirty set and retry in 20 ms
+            --  without blocking HID or storage traffic.
+            inventoryRetryAt := Now + 20;
             exit;
          end if;
       end loop;
@@ -447,6 +470,7 @@ begin
    XHCI.Probe_Disks;
    XHCI.Start_Boot_Mouse_Transfers;
    XHCI.Start_Boot_Keyboard_Transfers;
+   XHCI.Start_Consumer_Transfers;
    XHCI.Enable_Runtime_Interrupts (interruptMode, interruptEnabled);
 
    --  This controller's devices, one line naming it.
@@ -470,6 +494,7 @@ begin
       Unsigned_64 (XHCI.Connected_Port_Count),
       XHCI_Bring_Up_Report.Device_Bits
         (Keyboard => XHCI.Has_Keyboard, Mouse => XHCI.Has_Mouse, Storage => XHCI.Has_Storage));
+   Flush_USB_Inventory;
    keyboardPresent := XHCI.Has_Keyboard;
 
    CuBit.Handles.IPC.Accept_Handles (4);
@@ -514,6 +539,24 @@ begin
          end if;
       end if;
 
+      XHCI.Poll_Consumer_Keys
+        (consumerMute, consumerVolUp, consumerVolDown, consumerReady, consumerProgress);
+      if consumerReady then
+         --  PS/2 Set-1 extended scancodes: E0 20 (Mute), E0 30 (Vol+), E0 2E (Vol-)
+         if consumerMute /= prevConsumerMute then
+            Send_Extended_Key (16#20#, Released => not consumerMute);
+            prevConsumerMute := consumerMute;
+         end if;
+         if consumerVolUp /= prevConsumerVolUp then
+            Send_Extended_Key (16#30#, Released => not consumerVolUp);
+            prevConsumerVolUp := consumerVolUp;
+         end if;
+         if consumerVolDown /= prevConsumerVolDown then
+            Send_Extended_Key (16#2E#, Released => not consumerVolDown);
+            prevConsumerVolDown := consumerVolDown;
+         end if;
+      end if;
+
       XHCI.Poll_Boot_Mouse (buttons, deltaX, deltaY, deltaZ, reportReady, eventAvailable);
       if reportReady and then Pointers.Established (Mouse_Source) and then
         (deltaX /= 0 or else deltaY /= 0 or else deltaZ /= 0 or else
@@ -552,8 +595,8 @@ begin
          end if;
       end if;
 
-      if not eventAvailable and then not keyboardProgress and then not storageProgress and then
-         not irqAvailable and then not serviceProgress
+      if not eventAvailable and then not keyboardProgress and then not consumerProgress and then
+         not storageProgress and then not irqAvailable and then not serviceProgress
       then
          --  Flush the last statistics of a burst before sleeping.
          Flush_USB_Inventory;
@@ -565,6 +608,9 @@ begin
             D := Earliest (D, diagnosticsDue);
             if reportRetryAt /= 0 then
                D := Earliest (D, reportRetryAt);
+            end if;
+            if inventoryRetryAt /= 0 then
+               D := Earliest (D, inventoryRetryAt);
             end if;
             --  A source still looking for Desktop looks again by then.
             if keyboardPresent then

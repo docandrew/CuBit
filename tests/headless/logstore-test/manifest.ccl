@@ -20,4 +20,5 @@
   scopes => [
     (config [File_Right.Read] "logs.")
     (config [File_Right.Read] "storage.")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/logstore.log")
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@ufs:0/logstore.log")])

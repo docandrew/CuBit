@@ -39,6 +39,12 @@ package Radeon_GPU_Render_Service with SPARK_Mode, Pure is
    Op_Export_Surface     : constant Unsigned_32 := 16#0A34#;
    Op_Import_Surface     : constant Unsigned_32 := 16#0A35#;
    Op_Release_Export     : constant Unsigned_32 := 16#0A36#;
+   Op_Exclusive_Lease    : constant Unsigned_32 := 16#0A38#;
+
+   --  Exclusive GPU Shielding lease sub-operations (0x0A38).
+   Lease_Subop_Query   : constant Unsigned_64 := 0;
+   Lease_Subop_Acquire : constant Unsigned_64 := 1;
+   Lease_Subop_Release : constant Unsigned_64 := 2;
 
    --  devmgr inverted-pull render control labels (matching Intel_GPU_Render_Control).
    Watch_Control_Label   : constant Unsigned_32 := 16#0A25#;

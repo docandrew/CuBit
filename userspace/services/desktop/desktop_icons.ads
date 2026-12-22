@@ -35,6 +35,7 @@ package Desktop_Icons with Pure is
       Mesa,  --  Mesa demos
       Boot,  --  Boot Diagnostics
       Power,  --  Power
+      Reset,  --  Restart
       Category_System,  --  System category
       Category_Development,  --  Development category
       Category_Web,  --  Web category
@@ -100,6 +101,7 @@ package Desktop_Icons with Pure is
          when Mesa => "Mesa",
          when Boot => "Boot",
          when Power => "Power",
+         when Reset => "Reset",
          when Category_System => "Category_System",
          when Category_Development => "Category_Development",
          when Category_Web => "Category_Web",
@@ -162,6 +164,7 @@ package Desktop_Icons with Pure is
          when Mesa => "mesa",
          when Boot => "boot",
          when Power => "power",
+         when Reset => "reset",
          when Category_System => "system",
          when Category_Development => "development",
          when Category_Web => "web",

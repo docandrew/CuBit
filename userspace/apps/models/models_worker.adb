@@ -63,6 +63,13 @@ package body Models_Worker is
             MC.Summarize_Text (Job.Client.all, MC.Img (Job.Body_Text), Result.Text_Res);
          when Job_Try_Generate =>
             MC.Generate_Text (Job.Client.all, Job.Locality, MC.Img (Job.Body_Text), Result.Text_Res);
+         when Job_Stream_Summarize =>
+            MC.Stream_Summarize
+              (Job.Client.all, MC.Img (Job.Body_Text), Job.Max_Tokens, Result.Stream_Res);
+         when Job_Stream_Generate =>
+            MC.Stream_Generate
+              (Job.Client.all, Job.Locality, MC.Img (Job.Body_Text), Job.Max_Tokens,
+               Result.Stream_Res);
       end case;
    end Execute_Job;
 

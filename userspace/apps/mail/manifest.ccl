@@ -19,6 +19,7 @@
     (service "filesystem" "filesystem")
     (service "process-manager" "procmgr")
     (service "tls" "tls")
+    (service "models" "models")
     (Request.Service (Service_Request
       service => "com.cubit-os.docs.render@1"
       binding => "docs-render"
@@ -35,7 +36,7 @@
       service => "com.cubit-os.login-helper.smtp@1"
       binding => "smtp-login"
       tier => Role_Tier.Interface))]
-  optional => ["clock" "secrets" "filesystem" "procmgr" "tls" "docs-render" "secrets-enroll" "imap-login" "smtp-login"]
+  optional => ["clock" "secrets" "filesystem" "procmgr" "tls" "models" "docs-render" "secrets-enroll" "imap-login" "smtp-login"]
   scopes => [
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Mail/")
     (tls "*:993")

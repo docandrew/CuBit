@@ -5,8 +5,8 @@ with Desktop_Power_Text;
 
 package body Desktop_Status_Art is
    package Stock renames CuBit.UI.Stock_Icons;
-   --  Six Wi-Fi states plus the current and most recent charge images.
-   Cache : CuBit.UI.Icon_Catalogs.Context (8);
+   --  Six Wi-Fi states, five Volume states, plus recent Battery charge states.
+   Cache : CuBit.UI.Icon_Catalogs.Context (16);
 
    function Wifi (Bars : Signal_Level; Connected : Boolean := True) return Icon_Ref is
       Signals : constant array (Signal_Level) of Icon_Ref :=
@@ -62,9 +62,29 @@ package body Desktop_Status_Art is
           else Natural'Max (1, Natural'Min (Charge_Step'Last - 1, (Value + Step / 2) / Step))), Mark);
    end Battery;
 
+   function Volume (Level : CuBit.Audio_Control.Percent; Muted : Boolean) return Icon_Ref is
+   begin
+      if Muted then
+         return Stock.Volume_Muted;
+      elsif Level = 0 then
+         return Stock.Volume_Zero;
+      elsif Level <= 33 then
+         return Stock.Volume_Low;
+      elsif Level <= 66 then
+         return Stock.Volume;
+      else
+         return Stock.Volume_High;
+      end if;
+   end Volume;
+
    procedure Draw (C : CuBit.UI.Canvas; X, Y : Natural; Ref : Icon_Ref) is
       Size : constant := Desktop_Icons.ICON_SIZE;
    begin
       CuBit.UI.Icon_Catalogs.Draw (Cache, C, (X, Y, Size, Size), Ref);
    end Draw;
+
+   procedure Draw_Sized (C : CuBit.UI.Canvas; X, Y, Edge : Natural; Ref : Icon_Ref) is
+   begin
+      CuBit.UI.Icon_Catalogs.Draw (Cache, C, (X, Y, Edge, Edge), Ref);
+   end Draw_Sized;
 end Desktop_Status_Art;

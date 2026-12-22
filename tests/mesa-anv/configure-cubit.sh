@@ -14,7 +14,7 @@ case "$arch" in
   x86_64)
     cross_file=$root/tests/mesa-anv/cubit-cross.ini
     libc_lib=$root/userspace/libc/build/sysroot/lib/libc.a
-    vulkan_drivers=${CUBIT_VULKAN_DRIVERS:-intel,amd}
+    vulkan_drivers=${CUBIT_VULKAN_DRIVERS:-intel,amd,virtio}
     ;;
   aarch64)
     cross_file=$root/tests/mesa-anv/cubit-cross-aarch64.ini

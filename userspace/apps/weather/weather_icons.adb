@@ -6,10 +6,8 @@
 --  CVIF native vector weather icons and live-rotated aviation wind compass.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.UI.Vector_Icons;
 
 package body Weather_Icons is
-   package VI renames CuBit.UI.Vector_Icons;
    use Weather_Model;
 
    --  48x48 logical design box -> 1/8 unit fixed point (0 .. 384).
@@ -335,13 +333,17 @@ package body Weather_Icons is
       X, Y  : Natural;
       Cond  : Weather_Model.Condition_Kind)
    is
+      procedure Render (Edge : Positive; Pixels : out CuBit.UI.ARGB_Bitmap) is
+      begin
+         Rasterize_Condition (Cond, Edge, Pixels);
+      end Render;
+      procedure Draw is new VI.Draw_Cached (Render);
    begin
-      if not Cache.Has_Cond or else Cache.Cached_Cond /= Cond then
-         Rasterize_Condition (Cond, Icon_Edge, Cache.Cond_Pixels);
+      if Cache.Cached_Cond /= Cond then
+         VI.Invalidate (Cache.Hero);
          Cache.Cached_Cond := Cond;
-         Cache.Has_Cond := True;
       end if;
-      CuBit.UI.Draw_Bitmap (C, X, Y, Cache.Cond_Pixels);
+      Draw (C, (X, Y, Icon_Edge, Icon_Edge), Cache.Hero);
    end Draw_Hero_Condition;
 
    procedure Draw_Mini_Condition
@@ -350,12 +352,13 @@ package body Weather_Icons is
       X, Y  : Natural;
       Cond  : Weather_Model.Condition_Kind)
    is
+      procedure Render (Edge : Positive; Pixels : out CuBit.UI.ARGB_Bitmap) is
+      begin
+         Rasterize_Condition (Cond, Edge, Pixels);
+      end Render;
+      procedure Draw is new VI.Draw_Cached (Render);
    begin
-      if not Cache.Has_Mini (Cond) then
-         Rasterize_Condition (Cond, Mini_Edge, Cache.Mini_Pixels (Cond));
-         Cache.Has_Mini (Cond) := True;
-      end if;
-      CuBit.UI.Draw_Bitmap (C, X, Y, Cache.Mini_Pixels (Cond));
+      Draw (C, (X, Y, Mini_Edge, Mini_Edge), Cache.Mini (Cond));
    end Draw_Mini_Condition;
 
    procedure Draw_Wind_Compass
@@ -366,13 +369,17 @@ package body Weather_Icons is
       Cat      : Weather_Model.Flight_Category)
    is
       Deg : constant Natural := Wind_Deg mod 360;
+      procedure Render (Edge : Positive; Pixels : out CuBit.UI.ARGB_Bitmap) is
+      begin
+         Rasterize_Wind_Compass (Deg, Cat, Edge, Pixels);
+      end Render;
+      procedure Draw is new VI.Draw_Cached (Render);
    begin
-      if not Cache.Has_Compass or else Cache.Cached_Deg /= Deg or else Cache.Cached_Cat /= Cat then
-         Rasterize_Wind_Compass (Deg, Cat, Compass_Edge, Cache.Compass_Pix);
+      if Cache.Cached_Deg /= Deg or else Cache.Cached_Cat /= Cat then
+         VI.Invalidate (Cache.Compass);
          Cache.Cached_Deg := Deg;
          Cache.Cached_Cat := Cat;
-         Cache.Has_Compass := True;
       end if;
-      CuBit.UI.Draw_Bitmap (C, X, Y, Cache.Compass_Pix);
+      Draw (C, (X, Y, Compass_Edge, Compass_Edge), Cache.Compass);
    end Draw_Wind_Compass;
 end Weather_Icons;

@@ -36,8 +36,11 @@ with CuBit.UI.Input;
 with CuBit.UI.State;
 with Desktop_Config_Notify;
 with Desktop_Display_Scale_Settings;
+with CuBit.Desktop_Protocol;
 with CuBit.Display_Layouts;
 with CuBit.Display_Scenes;
+with CuBit.Output_Discovery;
+with CuBit.Output_Modes;
 with CuBit.Screen_Power;
 with Key_Repeat;
 with Settings_Model;
@@ -238,6 +241,189 @@ procedure Main is
          Connected_Count => Key_Cnt);
    end Refresh_Live_Display_Layout;
 
+   Mode_Poll_Next_Ms : Unsigned_64 := 0;
+
+   procedure Refresh_Output_Modes (Reset_Selection : Boolean := True) is
+      package DCN renames Desktop_Config_Notify;
+      package DP  renames CuBit.Desktop_Protocol;
+      package OD  renames CuBit.Output_Discovery;
+      package OM  renames CuBit.Output_Modes;
+      use type OM.Mode_Count;
+      Msg     : Message := NULL_MESSAGE;
+      Tag     : MessageTag;
+      W       : DCN.Wire_Words;
+      Summary : DCN.Output_Modes_Summary;
+      Valid   : Boolean := False;
+   begin
+      if not H.Valid (Startup.Desktop) then
+         return;
+      end if;
+      Msg.tag := (label => DCN.Get_Output_Modes_Label, length => 2,
+                  protocol => 0, ipc => <>, reserved => 0);
+      Msg.words (0) := DCN.Output_Slot'Enum_Rep (View.Model.Mode_Target);
+      Msg.words (1) := DCN.Query_Modes_Summary;
+      Tag := capCall (Startup.Desktop, Msg, Deadline_After (300));
+      if Ending_Of (Tag) /= Call_Answered
+        or else Tag.label /= DCN.Get_Output_Modes_Label
+        or else Tag.length /= 4
+      then
+         return;
+      end if;
+      for K in 0 .. 3 loop
+         W (K) := Msg.words (K);
+      end loop;
+      DCN.Decode_Modes_Summary (W, Summary, Valid);
+      if not Valid then
+         return;
+      end if;
+
+      M.Clear_Output_Modes (View.Model);
+      for I in 1 .. Natural'Min (Natural (Summary.Mode_Count), M.Max_Output_Modes) loop
+         Msg := NULL_MESSAGE;
+         Msg.tag := (label => DCN.Get_Output_Modes_Label, length => 2,
+                     protocol => 0, ipc => <>, reserved => 0);
+         Msg.words (0) := DCN.Output_Slot'Enum_Rep (View.Model.Mode_Target);
+         Msg.words (1) := Unsigned_64 (I);
+         Tag := capCall (Startup.Desktop, Msg, Deadline_After (300));
+         exit when Ending_Of (Tag) /= Call_Answered
+           or else Tag.label /= DCN.Get_Output_Modes_Label
+           or else Tag.length /= 4;
+         declare
+            Wire : constant DP.Wire_Message :=
+              (Label    => OM.Code (OD.Display_Broker, OM.List_Mode),
+               Length   => 4,
+               Flags    => 0,
+               Reserved => 0,
+               Words    => [Msg.words (0), Msg.words (1), Msg.words (2), Msg.words (3)]);
+            Dec  : constant OM.Listing_Decoding :=
+              OM.Decode_Listing (OD.Display_Broker, Wire);
+         begin
+            exit when not Dec.Valid;
+            M.Add_Output_Mode (View.Model, Dec.Value.Item);
+         end;
+      end loop;
+      M.Set_Output_Modes_Header (View.Model, Summary, Reset_Selection => Reset_Selection);
+   end Refresh_Output_Modes;
+
+   procedure Poll_Mode_Trial_Status (Changed : out Boolean) is
+      package DCN renames Desktop_Config_Notify;
+      use type DCN.Mode_Trial_Status;
+      Msg     : Message := NULL_MESSAGE;
+      Tag     : MessageTag;
+      W       : DCN.Wire_Words;
+      Summary : DCN.Output_Modes_Summary;
+      Valid   : Boolean := False;
+      Prev_St : constant DCN.Mode_Trial_Status := View.Model.Mode_Trial_Status;
+      Prev_S  : constant DCN.Trial_Countdown := View.Model.Mode_Trial_Seconds;
+   begin
+      Changed := False;
+      if not H.Valid (Startup.Desktop) then
+         return;
+      end if;
+      Msg.tag := (label => DCN.Get_Output_Modes_Label, length => 2,
+                  protocol => 0, ipc => <>, reserved => 0);
+      Msg.words (0) := DCN.Output_Slot'Enum_Rep (View.Model.Mode_Target);
+      Msg.words (1) := DCN.Query_Modes_Summary;
+      Tag := capCall (Startup.Desktop, Msg, Deadline_After (300));
+      if Ending_Of (Tag) /= Call_Answered
+        or else Tag.label /= DCN.Get_Output_Modes_Label
+        or else Tag.length /= 4
+      then
+         return;
+      end if;
+      for K in 0 .. 3 loop
+         W (K) := Msg.words (K);
+      end loop;
+      DCN.Decode_Modes_Summary (W, Summary, Valid);
+      if not Valid then
+         return;
+      end if;
+      if Summary.Trial_Status /= Prev_St or else Summary.Trial_Seconds /= Prev_S then
+         Changed := True;
+         if Summary.Trial_Status /= Prev_St
+           and then Summary.Trial_Status not in DCN.Trial_Switching | DCN.Trial_Asking
+         then
+            Refresh_Live_Display_Layout;
+            Refresh_Output_Modes (Reset_Selection => True);
+         else
+            M.Set_Output_Modes_Header (View.Model, Summary, Reset_Selection => False);
+         end if;
+      end if;
+   end Poll_Mode_Trial_Status;
+
+   procedure Apply_Selected_Output_Mode is
+      package DCN renames Desktop_Config_Notify;
+      package DP  renames CuBit.Desktop_Protocol;
+      package OM  renames CuBit.Output_Modes;
+      use type DCN.Mode_Trial_Status;
+      Cmd : DCN.Output_Mode_Command;
+      W   : DCN.Wire_Words;
+      Msg : Message := NULL_MESSAGE;
+      Tag : MessageTag;
+   begin
+      if not H.Valid (Startup.Desktop)
+        or else View.Model.Mode_Total = 0
+        or else not M.Mode_Row_Selectable (View.Model, View.Model.Mode_Selected)
+      then
+         return;
+      end if;
+      if View.Model.Mode_Selected = 0 then
+         Cmd := (Target => View.Model.Mode_Target, Auto => True, Request => (OM.Best_Rate, (1, 1)));
+      else
+         Cmd := (Target  => View.Model.Mode_Target,
+                 Auto    => False,
+                 Request => OM.Request_For (View.Model.Mode_Rows (View.Model.Mode_Selected)));
+      end if;
+      W := DCN.Encode_Mode_Command (Cmd);
+      Msg.tag := (label => DCN.Set_Output_Mode_Label, length => 4,
+                  protocol => 0, ipc => <>, reserved => 0);
+      for K in 0 .. 3 loop
+         Msg.words (K) := W (K);
+      end loop;
+      Tag := capCall (Startup.Desktop, Msg, Deadline_After (2_000));
+      if Ending_Of (Tag) = Call_Answered
+        and then Tag.label = DCN.Set_Output_Mode_Label
+        and then Msg.words (0) = DP.Status_Code'Enum_Rep (DP.Success)
+      then
+         Refresh_Output_Modes (Reset_Selection => False);
+         if View.Model.Mode_Trial_Status in DCN.Trial_Switching | DCN.Trial_Asking then
+            Mode_Poll_Next_Ms := CuBit.Monotonic.Milliseconds + 250;
+            M.Set_Status (View.Model, "Switching display mode -- click Keep within 10s to confirm");
+         else
+            Refresh_Live_Display_Layout;
+            M.Set_Status (View.Model, M.Trial_Status_Text (View.Model));
+         end if;
+      else
+         Refresh_Output_Modes (Reset_Selection => False);
+         M.Set_Status (View.Model, "Could not switch display mode", Is_Error => True);
+      end if;
+   end Apply_Selected_Output_Mode;
+
+   procedure Send_Mode_Trial_Decision (Decision : Desktop_Config_Notify.Mode_Trial_Action) is
+      package DCN renames Desktop_Config_Notify;
+      package DP  renames CuBit.Desktop_Protocol;
+      Msg : Message := NULL_MESSAGE;
+      Tag : MessageTag;
+   begin
+      if not H.Valid (Startup.Desktop) then
+         return;
+      end if;
+      Msg.tag := (label => DCN.Mode_Trial_Decision_Label, length => 1,
+                  protocol => 0, ipc => <>, reserved => 0);
+      Msg.words (0) := DCN.Mode_Trial_Action'Enum_Rep (Decision);
+      Tag := capCall (Startup.Desktop, Msg, Deadline_After (2_000));
+      if Ending_Of (Tag) = Call_Answered
+        and then Tag.label = DCN.Mode_Trial_Decision_Label
+        and then Msg.words (0) = DP.Status_Code'Enum_Rep (DP.Success)
+      then
+         Refresh_Live_Display_Layout;
+         Refresh_Output_Modes (Reset_Selection => True);
+         M.Set_Status (View.Model, M.Trial_Status_Text (View.Model));
+      else
+         Refresh_Output_Modes (Reset_Selection => False);
+      end if;
+   end Send_Mode_Trial_Decision;
+
    procedure Refresh_Display_Scenes is
       Outcome : CuBit.Settings.Outcome;
       procedure Visit_Scene (Member : String) is
@@ -281,6 +467,7 @@ procedure Main is
       end;
       Refresh_Display_Scenes;
       Refresh_Live_Display_Layout;
+      Refresh_Output_Modes (Reset_Selection => True);
 
       --  3. Input (desktop.input.*)
       declare
@@ -475,16 +662,21 @@ procedure Main is
                package DS renames CuBit.Display_Scenes;
                Pref        : constant Desktop_Display_Scale_Settings.Preference :=
                  M.To_Scale_Pref (View.Model.Pending_Scale);
+               Scale_Dirty : constant Boolean :=
+                 View.Model.Pending_Scale /= View.Model.Applied_Scale;
                Save_Scene  : constant Boolean :=
                  View.Model.Display_Live_Available
                  and then View.Model.Active_Scene_Key.Len > 0
-                 and then (M.Arrangement_Dirty (View.Model)
-                           or else View.Model.Pending_Scale /= View.Model.Applied_Scale);
+                 and then (M.Arrangement_Dirty (View.Model) or else Scale_Dirty);
+               Do_Mode     : constant Boolean := M.Mode_Dirty (View.Model);
                Scene_OK    : Boolean := True;
             begin
-               Startup.Settings.Desktop_Display_Scale.Write (Pref, Out1);
-               if Out1 = Done then
-                  View.Model.Applied_Scale := View.Model.Pending_Scale;
+               Out1 := Done;
+               if Scale_Dirty then
+                  Startup.Settings.Desktop_Display_Scale.Write (Pref, Out1);
+                  if Out1 = Done then
+                     View.Model.Applied_Scale := View.Model.Pending_Scale;
+                  end if;
                end if;
 
                if Save_Scene then
@@ -514,11 +706,16 @@ procedure Main is
                   end;
                end if;
 
-               if Out1 = Done and then Scene_OK then
+               if (Scale_Dirty or else Save_Scene) and then Out1 = Done and then Scene_OK then
                   Notify_Desktop_Config_Changed;
+               end if;
+
+               if Do_Mode then
+                  Apply_Selected_Output_Mode;
+               elsif Out1 = Done and then Scene_OK then
                   if Save_Scene then
                      M.Set_Status (View.Model, "Display arrangement & scale saved -- Desktop syncing live");
-                  else
+                  elsif Scale_Dirty then
                      M.Set_Status (View.Model, "Display scale saved (" & M.Scale_Label (View.Model.Applied_Scale) & ")");
                   end if;
                elsif Out1 /= Done then
@@ -819,7 +1016,17 @@ procedure Main is
          when V.Action_Refresh_Scenes =>
             Refresh_Display_Scenes;
             Refresh_Live_Display_Layout;
-            M.Set_Status (View.Model, "Refreshed live displays & saved scenes (" & Img (View.Model.Scene_Total) & ")");
+            Refresh_Output_Modes (Reset_Selection => False);
+            M.Set_Status (View.Model, "Refreshed live displays, modes & saved scenes (" & Img (View.Model.Scene_Total) & ")");
+         when V.Action_Refresh_Modes =>
+            Refresh_Output_Modes (Reset_Selection => True);
+            M.Set_Status (View.Model, "Refreshed display modes (" & Img (View.Model.Mode_Total) & ")");
+         when V.Action_Apply_Mode =>
+            Apply_Selected_Output_Mode;
+         when V.Action_Keep_Mode =>
+            Send_Mode_Trial_Decision (Desktop_Config_Notify.Keep_Mode);
+         when V.Action_Revert_Mode =>
+            Send_Mode_Trial_Decision (Desktop_Config_Notify.Revert_Mode);
          when V.Action_Toggle_Scene_Topology =>
             if View.Model.Scene_Selected in 1 .. View.Model.Scene_Total then
                declare
@@ -1104,12 +1311,26 @@ procedure Main is
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
+      package DCN renames Desktop_Config_Notify;
+      use type DCN.Mode_Trial_Status;
       Tip_Due : constant Unsigned_64 := V.Next_Tooltip_Deadline (View);
+      Due     : Unsigned_64 := Tip_Due;
    begin
       if Pending_Action /= V.Action_None then
          return 1;
       end if;
-      return Tip_Due;
+      if View.Model.Mode_Trial_Status in DCN.Trial_Switching | DCN.Trial_Asking then
+         declare
+            Poll_Due : constant Unsigned_64 :=
+              (if Mode_Poll_Next_Ms /= 0 then Mode_Poll_Next_Ms
+               else CuBit.Monotonic.Milliseconds + 300);
+         begin
+            if Due = 0 or else Poll_Due < Due then
+               Due := Poll_Due;
+            end if;
+         end;
+      end if;
+      return Due;
    end Next_Deadline;
 
    procedure On_Work
@@ -1117,8 +1338,11 @@ procedure Main is
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
+      package DCN renames Desktop_Config_Notify;
+      use type DCN.Mode_Trial_Status;
       Redraw  : Boolean := False;
       Tip_Dmg : CuBit.UI.Rect := (others => 0);
+      Now     : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
    begin
       if Pending_Action /= V.Action_None then
          declare
@@ -1130,7 +1354,21 @@ procedure Main is
          end;
       end if;
 
-      V.Tick_Tooltips (View, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+      if View.Model.Mode_Trial_Status in DCN.Trial_Switching | DCN.Trial_Asking
+        and then Now >= Mode_Poll_Next_Ms
+      then
+         declare
+            Trial_Changed : Boolean := False;
+         begin
+            Mode_Poll_Next_Ms := Now + 350;
+            Poll_Mode_Trial_Status (Trial_Changed);
+            if Trial_Changed then
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            end if;
+         end;
+      end if;
+
+      V.Tick_Tooltips (View, Now, Tip_Dmg);
       Dirty := CuBit.UI.Union_Rect (Dirty, Tip_Dmg);
 
       Drain_Worker_Results (Redraw);
