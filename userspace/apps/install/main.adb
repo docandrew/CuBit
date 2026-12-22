@@ -584,7 +584,9 @@ procedure Main is
       Inner  : CuBit.UI.Rect;
       Y      : Natural;
       Row_H  : constant Natural := 26;
-      Pill_S : constant Natural := 18;
+      Pill_S : constant Natural := 20;
+      Text_H : constant Natural := CuBit.UI.UI_Text_Height;
+      Row_TY : constant Natural := (if Row_H > Text_H then (Row_H - Text_H) / 2 else 0);
    begin
       CuBit.UI.Widgets.Panel (C, Bounds, Colors, Inner, padding => 10);
 
@@ -602,6 +604,9 @@ procedure Main is
               (x => Row_R.x + 6, y => Row_R.y + (Row_H - Pill_S) / 2, w => Pill_S, h => Pill_S);
             Num_S      : constant String := Step_Num_Str (Step);
             Num_W      : constant Natural := CuBit.UI.UI_Text_Width (Num_S);
+            Emp_W      : constant Natural := CuBit.UI.Emphasis_Text_Width (Num_S);
+            Num_Y      : constant Natural :=
+              Pill_R.y + (if Pill_S > Text_H then (Pill_S - Text_H) / 2 else 0);
             Text_X     : constant Natural := Pill_R.x + Pill_S + 8;
          begin
             if Is_Current then
@@ -609,33 +614,31 @@ procedure Main is
                  (C, Row_R, Colors.activeTitleTop, Colors.activeTitleBottom);
                CuBit.UI.Stroke_Rect (C, Row_R, Colors.highlight, Colors.darkShadow);
                CuBit.UI.Fill_Rect (C, Pill_R, COLOR_WHITE);
-               CuBit.UI.Stroke_Rect (C, Pill_R, Colors.darkShadow, Colors.highlight);
-               CuBit.UI.Draw_UI_Text
-                 (C, Pill_R.x + (Pill_S - Num_W) / 2, Pill_R.y,
-                  Num_S, Colors.selection, COLOR_WHITE);
-               CuBit.UI.Draw_UI_Text_Transparent
-                 (C, Text_X, Row_R.y + 4, Step_Name_Only (Step), Colors.selectionText);
+               CuBit.UI.Stroke_Rect (C, Pill_R, Colors.highlight, Colors.darkShadow);
+               CuBit.UI.Draw_Emphasis_Text_Transparent
+                 (C, Pill_R.x + (if Pill_S > Emp_W then (Pill_S - Emp_W) / 2 else 2),
+                  Num_Y, Num_S, Colors.selection);
+               CuBit.UI.Draw_Emphasis_Text_Transparent
+                 (C, Text_X, Row_R.y + Row_TY, Step_Name_Only (Step), Colors.selectionText);
             elsif Is_Done then
                if Icons_Loaded and then Icons.Is_Loaded (Icon_Done) then
                   Icons.Draw_Icon (C, Pill_R, Icon_Done);
                else
                   CuBit.UI.Fill_Rect (C, Pill_R, COLOR_DONE_BG);
                   CuBit.UI.Stroke_Rect (C, Pill_R, Colors.highlight, Colors.darkShadow);
-                  CuBit.UI.Draw_UI_Text
-                    (C, Pill_R.x + (Pill_S - Num_W) / 2, Pill_R.y,
-                     Num_S, COLOR_WHITE, COLOR_DONE_BG);
+                  CuBit.UI.Draw_Emphasis_Text_Transparent
+                    (C, Pill_R.x + (if Pill_S > Emp_W then (Pill_S - Emp_W) / 2 else 2),
+                     Num_Y, Num_S, COLOR_WHITE);
                end if;
-               CuBit.UI.Widgets.Label
-                 (C, (x => Text_X, y => Row_R.y + 3, w => Row_R.w - 38, h => 20),
-                  Colors, Step_Name_Only (Step), muted => False);
+               CuBit.UI.Draw_UI_Text_Transparent
+                 (C, Text_X, Row_R.y + Row_TY, Step_Name_Only (Step), Colors.text);
             else
                Draw_Sunken_Box (C, Pill_R, Colors, Colors.panel);
-               CuBit.UI.Draw_UI_Text
-                 (C, Pill_R.x + (Pill_S - Num_W) / 2, Pill_R.y,
-                  Num_S, Colors.muted, Colors.panel);
-               CuBit.UI.Widgets.Label
-                 (C, (x => Text_X, y => Row_R.y + 3, w => Row_R.w - 38, h => 20),
-                  Colors, Step_Name_Only (Step), muted => True);
+               CuBit.UI.Draw_UI_Text_Transparent
+                 (C, Pill_R.x + (if Pill_S > Num_W then (Pill_S - Num_W) / 2 else 2),
+                  Num_Y, Num_S, Colors.muted);
+               CuBit.UI.Draw_UI_Text_Transparent
+                 (C, Text_X, Row_R.y + Row_TY, Step_Name_Only (Step), Colors.muted);
             end if;
          end;
          Y := Y + Row_H + 4;
