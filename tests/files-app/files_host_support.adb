@@ -21,7 +21,7 @@ package body Files_Host_Support is
        others => <>));
 
    function Canvas (S : Surface; Damage : CuBit.UI.Rect) return CuBit.UI.Canvas is
-     (CuBit.UI.With_Clip (Canvas (S), Damage));
+     (CuBit.UI.With_Repair_Clip (Canvas (S), Damage));
 
    function Pixel (S : Surface; X, Y : Natural) return Unsigned_32 is (S.Image (Y * S.Width + X));
 

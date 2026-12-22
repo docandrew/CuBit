@@ -15,6 +15,8 @@ with CuBit.UI;
 with CuBit.UI.Boxes;
 with CuBit.UI.Context_Help;
 with CuBit.UI.Controls;
+with CuBit.UI.Editor;
+with CuBit.UI.Focus;
 with CuBit.UI.Icon_Catalogs;
 with CuBit.UI.Icons;
 with CuBit.UI.Message_Dialogs;
@@ -81,6 +83,8 @@ package Devices_View is
       Tree             : CuBit.UI.Trees.Tree_State;
       Tree_Focused     : Boolean := True;
       Filter_Focused   : Boolean := False;
+      Filter_Edit      : aliased CuBit.UI.Editor.Edit_State;
+      Focus            : aliased CuBit.UI.Focus.Focus_State;
       Split_Position   : Natural := 320;
       Last_Tree_Bounds : CuBit.UI.Rect := (others => 0);
       Notice_Len       : Natural range 0 .. 48 := 0;

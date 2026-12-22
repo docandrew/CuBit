@@ -38,7 +38,7 @@ package body CuBit.UI.State is
    function Text_Index_At_X
       (bounds : CuBit.UI.Rect; text : String; x : Natural) return Natural
    is
-      textX : constant Natural := bounds.x + 6;
+      textX : constant Natural := bounds.x + 8;
    begin
       return (if x <= textX then 0
               else UI_Text_Position_At (text, x - textX));

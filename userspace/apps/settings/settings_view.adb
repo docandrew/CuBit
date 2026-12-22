@@ -1052,11 +1052,9 @@ package body Settings_View is
       T        : B.Tree renames V.Layout_Tree;
       Auto_Loc : constant Boolean := V.Model.Pending_Auto_Location;
       Q_Text   : constant String :=
-        V.Model.Location_Query (1 .. V.Model.Location_Q_Len)
-        & (if not Auto_Loc and then V.Text_Focus = Focus_Location_Query then "_" else "");
+        V.Model.Location_Query (1 .. V.Model.Location_Q_Len);
       Filt_Txt : constant String :=
-        V.Model.Zone_Filter (1 .. V.Model.Zone_Filter_Len)
-        & (if V.Text_Focus = Focus_Zone_Filter then "_" else "");
+        V.Model.Zone_Filter (1 .. V.Model.Zone_Filter_Len);
       Loc_Info : constant String :=
         (if V.Model.GeoIP_Busy then "Detecting location via Geo-IP..."
          elsif V.Model.Location_Status.Len > 0 then M.Line_Text (V.Model.Location_Status)
@@ -2810,7 +2808,8 @@ package body Settings_View is
                Dialog           => V.Help_Dialog'Unchecked_Access,
                Help_Art         => V.Help_Art'Unchecked_Access,
                Full_Bounds      => Full,
-               Activate_Help_ID => V.Activate_Help_ID);
+               Activate_Help_ID => V.Activate_Help_ID,
+            others => <>);
             Idle_St : CuBit.UI.State.UI_State;
          begin
             Current_View := V'Unchecked_Access;
@@ -2833,6 +2832,19 @@ package body Settings_View is
                      null;
                end case;
             else
+               if V.Model.Active_Page = M.Page_Region then
+                  if V.Text_Focus = Focus_Location_Query and then not V.Model.Pending_Auto_Location then
+                     UI_St.keyboardItem := CuBit.UI.State.Widget_ID (ID_LOC_FIELD);
+                     UI_St.textCursor := V.Model.Location_Q_Len;
+                     UI_St.textSelectionStart := V.Model.Location_Q_Len;
+                     UI_St.textSelectionEnd := V.Model.Location_Q_Len;
+                  elsif V.Text_Focus = Focus_Zone_Filter then
+                     UI_St.keyboardItem := CuBit.UI.State.Widget_ID (ID_ZONE_FILTER);
+                     UI_St.textCursor := V.Model.Zone_Filter_Len;
+                     UI_St.textSelectionStart := V.Model.Zone_Filter_Len;
+                     UI_St.textSelectionEnd := V.Model.Zone_Filter_Len;
+                  end if;
+               end if;
                BR.Draw
                  (C, UI_St, Map, V.Layout_Tree, Colors, Damage,
                   Retained_Input => False, Extras => Extras);

@@ -324,6 +324,47 @@ package CuBit.UI.Boxes is
    procedure Add_Segmented
      (T : in out Tree; Options : String; Selected_Index : Natural; First_Id : Widget_Id;
       Enabled : Boolean := True);
+   --  UI-066.2: 3D-beveled LED toggle button (retained click dispatch).
+   procedure Add_Toggle_Button
+     (T : in out Tree; Label : String; Active : Boolean; Id : Widget_Id;
+      Fill : Boolean := False;
+      Enabled : Boolean := True;
+      Shortcut : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
+      Hint_Width : Extent := 0);
+   --  UI-066.2: Declarative horizontal tab strip; Tabs is pipe-separated
+   --  (e.g. "Tasks|Library|Playground") reserving First_Id .. First_Id + Count - 1.
+   procedure Add_Tab_Strip
+     (T : in out Tree; Tabs : String; Selected_Index : Natural; First_Id : Widget_Id;
+      Enabled : Boolean := True;
+      Fill : Boolean := True);
+   --  UI-066.2: First-class single-line text input bound to CuBit.UI.Editor.Edit_State
+   --  via Render_Extras.Text_Inputs, with gray placeholder and automatic focus/editing.
+   procedure Add_Text_Input
+     (T : in out Tree; Placeholder : String; Id : Widget_Id;
+      Enabled : Boolean := True;
+      Min_Width : Extent := 120; Pref_Width : Extent := 220;
+      Fill : Boolean := True;
+      Accessible_Name : String := "");
+   --  UI-066.2: First-class word-wrapping multi-line text input bound to
+   --  CuBit.UI.Multiline_Edits.Edit_State via Render_Extras.Multiline_Inputs.
+   procedure Add_Multiline_Input
+     (T : in out Tree; Placeholder : String; Id : Widget_Id;
+      Min_Height : Extent := 72; Pref_Height : Extent := 110;
+      Enabled : Boolean := True;
+      Fill_Height : Boolean := True;
+      Accessible_Name : String := "");
+   --  UI-066.2: First-class virtualized/scrollable table wrapping CuBit.UI.Tables
+   --  via Render_Extras.Tables (sortable headers, draggable dividers, wheel scroll).
+   procedure Add_Table
+     (T : in out Tree; Id : Widget_Id;
+      Row_Count : Natural;
+      Selected_Row : Natural := 0;
+      Scroll_Row : Natural := 0;
+      Row_Height : Extent := CuBit.UI_Metrics.Default_Row_Height;
+      Min_Height : Extent := 120;
+      Header_Base_Id : Widget_Id := No_Id;
+      Scrollbar_Id : Widget_Id := No_Id;
+      Fill : Boolean := True);
    --  3D-beveled button carrying a cached CVIF icon slot (rendered via Boxes.Render).
    procedure Add_Icon_Button
      (T : in out Tree; Label : String; Id : Widget_Id;
@@ -441,7 +482,8 @@ private
       Flow_Row_Box, Form_Box, Form_Row_Box,
       Glue, Gap, Block, Label, Wrapping_Label, Button,
       Badge, Key_Value, Checkbox, Radio, Separator, Status_Bar,
-      Spinner, Slider, Text_Field, Segmented, Icon_Button, Icon, Context_Help);
+      Spinner, Slider, Text_Field, Segmented, Icon_Button, Icon, Context_Help,
+      Toggle_Button, Tab_Strip, Text_Input, Multiline_Input, Table_View);
    --  (A tab is a Button node: drawn by the app through Draw_Button's Id.)
    subtype Container_Kind is Node_Kind range Row_Box .. Form_Row_Box;
 
@@ -497,6 +539,10 @@ private
       Split_Min_Second : Extent := 0;
       Split_Divider : Extent := 6;
       Split_Origin : Natural := 0;
+      --  Table_View auxiliary IDs and row metrics.
+      Table_Header_Id : Widget_Id := No_Id;
+      Table_Scroll_Id : Widget_Id := No_Id;
+      Table_Row_H     : Extent := CuBit.UI_Metrics.Default_Row_Height;
       --  Measured hints, arranged rectangle, and auxiliary viewport/divider rect.
       Width, Height : Size_Hint;
       Box : Rect;

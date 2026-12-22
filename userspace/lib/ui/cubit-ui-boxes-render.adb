@@ -46,6 +46,295 @@ package body CuBit.UI.Boxes.Render is
          Hint_Width => Natural'Min (HW, BD.MAXIMUM_EXTENT));
    end Add_Button;
 
+   procedure Add_Toggle_Button
+     (T : in out Tree; Label : String; Active : Boolean; Id : Widget_Id;
+      Fill : Boolean := False;
+      Enabled : Boolean := True;
+      Shortcut : CuBit.Keys.Chord := CuBit.Keys.No_Chord)
+   is
+      HW : constant Natural := CuBit.UI.Keycaps.Width (Shortcut);
+   begin
+      CuBit.UI.Boxes.Add_Toggle_Button
+        (T, Label, Active, Id, Fill => Fill, Enabled => Enabled,
+         Shortcut => Shortcut, Hint_Width => Natural'Min (HW, BD.MAXIMUM_EXTENT));
+   end Add_Toggle_Button;
+
+   procedure Register_And_Draw_Focus
+     (C      : Canvas;
+      R      : Rect;
+      ID     : Ctl.Control_ID;
+      Colors : Theme;
+      Extras : Render_Extras;
+      Kind   : CuBit.UI.Focus.Focus_Kind := CuBit.UI.Focus.Focusable_Control;
+      Draw_Ring : Boolean := True)
+   is
+   begin
+      if Extras.Focus /= null and then ID /= Ctl.NO_CONTROL then
+         CuBit.UI.Focus.Register (Extras.Focus.all, ID, Kind);
+         if Draw_Ring and then CuBit.UI.Focus.Is_Focused (Extras.Focus.all, ID) then
+            Draw_Focus_Ring (C, R, Colors);
+         end if;
+      end if;
+   end Register_And_Draw_Focus;
+
+   procedure Draw_Tab_Strip_Leaf
+     (C : Canvas;
+      UI : in out CuBit.UI.State.UI_State;
+      Map : in out Ctl.Control_Map;
+      Item : in out Node;
+      Tabs : String;
+      Colors : Theme;
+      Damage : Rect;
+      Retained_Input : Boolean;
+      Extras : Render_Extras)
+   is
+      Max_Tabs : constant := 12;
+      type Tab_Range is record
+         First : Positive := 1;
+         Last  : Natural := 0;
+      end record;
+      Ranges : array (1 .. Max_Tabs) of Tab_Range;
+      Count : Natural := 0;
+      Start : Positive := Tabs'First;
+      X : Natural := Item.Box.x;
+      Dark : constant Boolean := Is_Dark_Theme (Colors);
+   begin
+      if Tabs'Length = 0 or else Item.Id = No_Id or else Is_Empty (Item.Box) then
+         return;
+      end if;
+      for I in Tabs'Range loop
+         if Tabs (I) = '|' or else I = Tabs'Last then
+            if Count < Max_Tabs then
+               Count := Count + 1;
+               Ranges (Count) :=
+                 (First => Start, Last => (if Tabs (I) = '|' then I - 1 else I));
+            end if;
+            if I < Tabs'Last then
+               Start := I + 1;
+            end if;
+         end if;
+      end loop;
+      if Count = 0 then
+         return;
+      end if;
+      --  Bottom seam rule under the strip.
+      if Item.Box.h > 0 then
+         Fill_Rect
+           (C, (Item.Box.x, Saturating_Sub (Saturating_Add (Item.Box.y, Item.Box.h), 1),
+                Item.Box.w, 1),
+            (if Dark then Colors.edge else Colors.shadow));
+      end if;
+      for I in 1 .. Count loop
+         declare
+            Idx : constant Natural := I - 1;
+            Lbl : constant String :=
+              (if Ranges (I).Last >= Ranges (I).First
+               then Tabs (Ranges (I).First .. Ranges (I).Last)
+               else "");
+            Pref_W : constant Natural := Natural'Max (68, UI_Text_Width (Lbl) + 2 * BUTTON_TEXT_INSET + 12);
+            Rem_W  : constant Natural := Saturating_Sub (Saturating_Add (Item.Box.x, Item.Box.w), X);
+            Tab_W  : constant Natural := Natural'Min (Pref_W, Rem_W);
+            Tab_R  : constant Rect := (X, Item.Box.y, Tab_W, Item.Box.h);
+            Tab_ID : constant Ctl.Control_ID := Ctl.Control_ID (Item.Id) + Idx;
+            Sel    : constant Boolean := Item.Val_Current = Idx;
+            Hot    : Boolean := False;
+            Act    : Boolean := False;
+            Res    : Widget_Result;
+         begin
+            exit when Tab_W = 0;
+            if Item.Enabled then
+               if Retained_Input then
+                  Ctl.Add_Button (Map, Tab_ID, Input_Rect (C, Tab_R), Damage);
+                  Hot := UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Ctl.Bounds (Map, Tab_ID));
+                  Act := Ctl.Is_Active (Map, Tab_ID);
+               else
+                  Ctl.Add (Map, Tab_ID, Input_Rect (C, Tab_R), Damage);
+                  Res := CuBit.UI.State.Button (UI, Ctl.Bounds (Map, Tab_ID), CuBit.UI.State.Widget_ID (Tab_ID));
+                  Hot := Res.hot;
+                  Act := Res.active;
+                  if Res.activated then
+                     Item.Val_Current := Idx;
+                     Item.Activated := True;
+                  end if;
+               end if;
+            end if;
+            Draw_Tab (C, Tab_R, Colors, selected => Sel, hot => Hot, active => Act, label => Lbl);
+            if Item.Enabled then
+               Register_And_Draw_Focus (C, Tab_R, Tab_ID, Colors, Extras);
+               Ctl.Record_Semantic
+                 (Map, Tab_ID, A11y.Role_Tab, Tab_R, Lbl,
+                  state => (Selected => Sel,
+                            Focused  => Extras.Focus /= null and then CuBit.UI.Focus.Is_Focused (Extras.Focus.all, Tab_ID),
+                            others   => False));
+            end if;
+            X := Saturating_Add (X, Tab_W + 2);
+         end;
+      end loop;
+   end Draw_Tab_Strip_Leaf;
+
+   procedure Draw_Table_View_Leaf
+     (C : Canvas;
+      UI : in out CuBit.UI.State.UI_State;
+      Map : in out Ctl.Control_Map;
+      Item : Node;
+      Colors : Theme;
+      Damage : Rect;
+      Retained_Input : Boolean;
+      Extras : Render_Extras)
+   is
+      TID       : constant Ctl.Control_ID := Ctl.Control_ID (Item.Id);
+      Hdr_H     : constant Natural := M.Control_Height;
+      Row_H     : constant Positive := Positive'Max (16, Item.Table_Row_H);
+      Outer     : constant Rect := Item.Box;
+      Hdr_R     : Rect;
+      Body_R    : Rect;
+      SB_W      : constant Natural := Scrollbar_Track_Width;
+      Lay_Ptr   : constant Table_Layout_Access :=
+        (if Extras.Table_Layouts /= null then Extras.Table_Layouts (TID) else null);
+      Row_Count : constant Natural := Item.Val_Max;
+      Vis_Rows  : Natural;
+      Needs_SB  : Boolean;
+      Rows_R    : Rect;
+      SB_R      : Rect := (others => 0);
+      Scroll_R  : Natural := Item.Scroll_Y;
+      Max_Sc    : Natural;
+      SB_ID     : constant Ctl.Control_ID :=
+        (if Item.Table_Scroll_Id /= No_Id then Ctl.Control_ID (Item.Table_Scroll_Id) else TID + 1);
+      Hdr_Base  : constant CuBit.UI.Tables.Column_ID_Base :=
+        CuBit.UI.Tables.Column_ID_Base
+          (Natural'Max (1, Natural'Min (Natural (CuBit.UI.Tables.Column_ID_Base'Last),
+            (if Item.Table_Header_Id /= No_Id then Item.Table_Header_Id else Item.Id + 2))));
+      Aligns    : constant CuBit.UI.Tables.Column_Flags :=
+        (if Extras.Table_Aligns /= null then Extras.Table_Aligns (TID) else CuBit.UI.Tables.NO_COLUMNS);
+      Res       : Widget_Result;
+   begin
+      if Is_Empty (Outer) or else Lay_Ptr = null then
+         return;
+      end if;
+      Draw_Sunken_Box (C, Outer, Colors.field, Colors);
+      Body_R := Inset (Outer, 1);
+      Take_Top (Body_R, Hdr_H, Hdr_R);
+      if Is_Empty (Body_R) then
+         return;
+      end if;
+      Vis_Rows := Natural'Max (1, Body_R.h / Row_H);
+      Needs_SB := Row_Count > Vis_Rows and then Body_R.w > SB_W + 16;
+      Max_Sc := Saturating_Sub (Row_Count, Vis_Rows);
+      if Scroll_R > Max_Sc then
+         Scroll_R := Max_Sc;
+      end if;
+      Rows_R := Body_R;
+      if Needs_SB then
+         Take_Right (Rows_R, SB_W, SB_R);
+      end if;
+
+      --  Header (sortable clickable headers + draggable column dividers)
+      if not Is_Empty (Hdr_R) and then Extras.Table_Titles /= null then
+         declare
+            function Get_Title (Col : CuBit.UI.Tables.Column_Index) return String is
+              (Extras.Table_Titles (TID, Col));
+            procedure Paint_Header is new CuBit.UI.Tables.Columns_Header (Get_Title);
+         begin
+            Paint_Header
+              (C, UI, Map, Hdr_Base, Hdr_R, Damage, Colors, Lay_Ptr.all,
+               Scrollbar_Room => (if Needs_SB then SB_W else 0),
+               Right_Aligned  => Aligns);
+         end;
+      end if;
+
+      --  Register rows hit surface + focus
+      if not Is_Empty (Rows_R) then
+         Ctl.Add_Surface (Map, TID, Input_Rect (C, Rows_R));
+         Register_And_Draw_Focus (C, Outer, TID, Colors, Extras, CuBit.UI.Focus.Focusable_Table);
+         Ctl.Record_Semantic
+           (Map, TID, A11y.Role_List, Rows_R, "Table",
+            state => (Focused => Extras.Focus /= null and then CuBit.UI.Focus.Is_Focused (Extras.Focus.all, TID),
+                      others  => False));
+      end if;
+
+      --  Scrollbar with automatic wheel routing over the entire table body
+      if Needs_SB and then not Is_Empty (SB_R) then
+         declare
+            SV : Natural := Scroll_R;
+         begin
+            W.Vertical_Scrollbar
+              (C, UI, Map, SB_ID, SB_R, Outer, Colors,
+               0, Saturating_Sub (Row_Count, 1), SV, Res,
+               pageSize      => Vis_Rows,
+               retainedInput => Retained_Input,
+               wheelArea     => Body_R,
+               wheelStep     => 3);
+         end;
+      end if;
+
+      --  Paint visible virtual rows
+      if not Is_Empty (Rows_R) and then Extras.Table_Cells /= null then
+         declare
+            Clip_C : constant Canvas := With_Clip (C, Rows_R);
+            First_Row : constant Positive := Scroll_R + 1;
+            Last_Row  : constant Natural := Natural'Min (Row_Count, Scroll_R + Vis_Rows + 1);
+         begin
+            for R in First_Row .. Last_Row loop
+               declare
+                  Rel_Idx : constant Natural := R - First_Row;
+                  RY      : constant Natural := Rows_R.y + Rel_Idx * Row_H;
+                  Row_Box : constant Rect :=
+                    (Rows_R.x, RY, Rows_R.w,
+                     Natural'Min (Row_H, Saturating_Sub (Saturating_Add (Rows_R.y, Rows_R.h), RY)));
+                  Hot     : constant Boolean :=
+                    UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Row_Box);
+                  function Get_Cell (Col : CuBit.UI.Tables.Column_Index) return String is
+                    (Extras.Table_Cells (TID, R, Col));
+                  function Get_Ink (Col : CuBit.UI.Tables.Column_Index; Default : Color) return Color is
+                    (if Extras.Table_Inks /= null then Extras.Table_Inks (TID, R, Col, Default) else Default);
+                  procedure Paint_Row is new CuBit.UI.Tables.Draw_Columns_Row (Get_Cell, Get_Ink);
+               begin
+                  exit when Is_Empty (Row_Box);
+                  Paint_Row
+                    (Clip_C, Row_Box, Colors, Lay_Ptr.all,
+                     selected      => Item.Val_Current = R,
+                     hot           => Hot,
+                     Right_Aligned => Aligns,
+                     Tips          => Extras.Tips);
+               end;
+            end loop;
+         end;
+      end if;
+   end Draw_Table_View_Leaf;
+
+   function Table_Row_At (T : Tree; Table_Id : Widget_Id; X, Y : Natural) return Natural is
+      Hdr_H : constant Natural := M.Control_Height;
+   begin
+      if Table_Id = No_Id then
+         return 0;
+      end if;
+      for N in 1 .. T.Used loop
+         if T.Nodes (N).Id = Table_Id and then T.Nodes (N).Kind = Table_View
+           and then not T.Nodes (N).Clipped_Out
+         then
+            declare
+               Body_R : Rect := Inset (T.Nodes (N).Box, 1);
+               Hdr_R  : Rect;
+               Row_H  : constant Positive := Positive'Max (16, T.Nodes (N).Table_Row_H);
+            begin
+               Take_Top (Body_R, Hdr_H, Hdr_R);
+               if not Point_In_Rect (X, Y, Body_R) then
+                  return 0;
+               end if;
+               declare
+                  Row_Idx : constant Natural := T.Nodes (N).Scroll_Y + (Y - Body_R.y) / Row_H + 1;
+               begin
+                  if Row_Idx in 1 .. T.Nodes (N).Val_Max then
+                     return Row_Idx;
+                  end if;
+                  return 0;
+               end;
+            end;
+         end if;
+      end loop;
+      return 0;
+   end Table_Row_At;
+
    procedure Add_Icon_Button
      (T : in out Tree; Label : String; Id : Widget_Id;
       Icon_Slot : Natural;
@@ -107,19 +396,24 @@ package body CuBit.UI.Boxes.Render is
          return;
       end if;
       if Item.Id /= No_Id and then Item.Split_Max > Item.Split_Min then
-         if Retained_Input and then Item.Split_Vertical then
-            Ctl.Add_Horizontal_Drag
-              (Map, Ctl.Control_ID (Item.Id), Div, Damage,
-               Item.Split_Pos, Item.Split_Min, Item.Split_Max, Item.Split_Origin);
-            Active := Ctl.Is_Active (Map, Ctl.Control_ID (Item.Id));
-         else
-            Ctl.Add
-              (Map, Ctl.Control_ID (Item.Id), Div, Damage,
-               (if Item.Split_Vertical then Pointer_Resize_Horizontal
-                else Pointer_Resize_Vertical),
-               continuousAction => True);
-         end if;
-         Hot := UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Div);
+         declare
+            Hit_Div : constant Rect := Input_Rect (C, Div);
+         begin
+            if Retained_Input and then Item.Split_Vertical then
+               Ctl.Add_Horizontal_Drag
+                 (Map, Ctl.Control_ID (Item.Id), Hit_Div, Damage,
+                  Item.Split_Pos, Item.Split_Min, Item.Split_Max, Item.Split_Origin);
+               Active := Ctl.Is_Active (Map, Ctl.Control_ID (Item.Id));
+            else
+               Ctl.Add
+                 (Map, Ctl.Control_ID (Item.Id), Hit_Div, Damage,
+                  (if Item.Split_Vertical then Pointer_Resize_Horizontal
+                   else Pointer_Resize_Vertical),
+                  continuousAction => True);
+            end if;
+            Hot := UI.pointer.enabled
+              and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Ctl.Bounds (Map, Ctl.Control_ID (Item.Id)));
+         end;
       end if;
 
       if Active then
@@ -166,17 +460,18 @@ package body CuBit.UI.Boxes.Render is
       Item : Node; Colors : Theme; Damage : Rect)
    is
       R : constant Rect := Item.Box;
+      Hit_R : constant Rect := Input_Rect (C, R);
       Dark : constant Boolean := Is_Dark_Theme (Colors);
       Hot : constant Boolean :=
         Item.Id /= No_Id and then UI.pointer.enabled
-        and then Point_In_Rect (UI.pointer.x, UI.pointer.y, R);
+        and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Hit_R);
       Top_Col, Bot_Col, Edge_Col, Hi_Col : Color;
    begin
       if Is_Empty (R) then
          return;
       end if;
       if Item.Id /= No_Id then
-         Ctl.Add_Button (Map, Ctl.Control_ID (Item.Id), R, Damage);
+         Ctl.Add_Button (Map, Ctl.Control_ID (Item.Id), Hit_R, Damage);
          Ctl.Record_Semantic
            (Map, Ctl.Control_ID (Item.Id), A11y.Role_Button, R, "Card",
             state => (Selected => Item.Selected, others => False));
@@ -214,7 +509,9 @@ package body CuBit.UI.Boxes.Render is
       Item : in out Node;
       Options : String;
       Colors : Theme;
-      Damage : Rect)
+      Damage : Rect;
+      Retained_Input : Boolean;
+      Extras : Render_Extras)
    is
       Max_Segs : constant := 8;
       type Seg_Range is record
@@ -265,9 +562,17 @@ package body CuBit.UI.Boxes.Render is
       begin
          W.Segmented_Control
            (C, UI, Map, Ctl.Control_ID (Item.Id), Item.Box, Damage, Colors,
-            All_Tabs (1 .. Count), Sel, Changed, enabled => Item.Enabled);
-         Item.Val_Current := Sel;
-         Item.Activated := Changed;
+            All_Tabs (1 .. Count), Sel, Changed, enabled => Item.Enabled,
+            retainedInput => Retained_Input);
+         if Item.Enabled and then Extras.Focus /= null then
+            for K in 0 .. Count - 1 loop
+               CuBit.UI.Focus.Register (Extras.Focus.all, Ctl.Control_ID (Item.Id) + K);
+            end loop;
+         end if;
+         if not Retained_Input then
+            Item.Val_Current := Sel;
+            Item.Activated := Changed;
+         end if;
       end;
    end Draw_Segmented_Leaf;
 
@@ -429,8 +734,10 @@ package body CuBit.UI.Boxes.Render is
                         retainedInput => Retained_Input,
                         quiet => Quiet,
                         hint => Item.Shortcut,
-                        shade => Shade);
+                        shade => Shade,
+                        selected => Item.Selected);
                      Item.Activated := Res.activated;
+                     Register_And_Draw_Focus (C, Item.Box, Ctl.Control_ID (Item.Id), Colors, Extras);
                   end;
                else
                   W.Disabled_Button (C, Item.Box, Colors, Lbl);
@@ -485,16 +792,17 @@ package body CuBit.UI.Boxes.Render is
                   Draw_Checkbox (C, Item.Box, Colors, Item.Checked, False, False,
                                  enabled => False, label => Lbl);
                elsif Retained_Input then
-                  Ctl.Add_Button (Map, Ctl.Control_ID (Item.Id), Item.Box, Damage);
+                  Ctl.Add_Button (Map, Ctl.Control_ID (Item.Id), Input_Rect (C, Item.Box), Damage);
                   declare
                      Hot : constant Boolean :=
-                       UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Item.Box);
+                       UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Ctl.Bounds (Map, Ctl.Control_ID (Item.Id)));
                      Act : constant Boolean := Ctl.Is_Active (Map, Ctl.Control_ID (Item.Id));
                      A11y_Name : constant String :=
                        (if Lbl'Length > 0 then Lbl else Row_Label);
                   begin
                      Draw_Checkbox (C, Item.Box, Colors, Item.Checked, Hot, Act,
                                     enabled => True, label => Lbl);
+                     Register_And_Draw_Focus (C, Item.Box, Ctl.Control_ID (Item.Id), Colors, Extras);
                      Ctl.Record_Semantic
                        (Map, Ctl.Control_ID (Item.Id), A11y.Role_Checkbox, Item.Box, A11y_Name,
                         state => (Checked => Item.Checked, others => False));
@@ -520,16 +828,17 @@ package body CuBit.UI.Boxes.Render is
                   Draw_Radio_Button (C, Item.Box, Colors, Item.Selected, False, False,
                                      Lbl, enabled => False);
                elsif Retained_Input then
-                  Ctl.Add_Button (Map, Ctl.Control_ID (Item.Id), Item.Box, Damage);
+                  Ctl.Add_Button (Map, Ctl.Control_ID (Item.Id), Input_Rect (C, Item.Box), Damage);
                   declare
                      Hot : constant Boolean :=
-                       UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Item.Box);
+                       UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Ctl.Bounds (Map, Ctl.Control_ID (Item.Id)));
                      Act : constant Boolean := Ctl.Is_Active (Map, Ctl.Control_ID (Item.Id));
                      A11y_Name : constant String :=
                        (if Lbl'Length > 0 then Lbl else Row_Label);
                   begin
                      Draw_Radio_Button (C, Item.Box, Colors, Item.Selected, Hot, Act,
                                         Lbl, enabled => True);
+                     Register_And_Draw_Focus (C, Item.Box, Ctl.Control_ID (Item.Id), Colors, Extras);
                      Ctl.Record_Semantic
                        (Map, Ctl.Control_ID (Item.Id), A11y.Role_Radio, Item.Box, A11y_Name,
                         state => (Selected => Item.Selected, Checked => Item.Selected, others => False));
@@ -590,7 +899,8 @@ package body CuBit.UI.Boxes.Render is
                     (C, UI, Map, Ctl.Control_ID (Item.Id), Item.Box, Damage, Colors,
                      Val_Text, Step,
                      canDown => Item.Checked, canUp => Item.Selected,
-                     enabled => Item.Enabled, accessibleName => Eff_Name);
+                     enabled => Item.Enabled, accessibleName => Eff_Name,
+                     retainedInput => Retained_Input);
                   case Step is
                      when W.Step_None =>
                         Item.Step_Dir := 0;
@@ -615,9 +925,13 @@ package body CuBit.UI.Boxes.Render is
                if Item.Enabled and then Item.Id /= No_Id then
                   W.Horizontal_Slider
                     (C, UI, Map, Ctl.Control_ID (Item.Id), Item.Box, Damage, Colors,
-                     Item.Val_Min, Item.Val_Max, Val, Res, accessibleName => Eff_Name);
-                  Item.Activated := Val /= Item.Val_Current;
-                  Item.Val_Current := Val;
+                     Item.Val_Min, Item.Val_Max, Val, Res, accessibleName => Eff_Name,
+                     retainedInput => Retained_Input);
+                  if not Retained_Input then
+                     Item.Activated := Val /= Item.Val_Current;
+                     Item.Val_Current := Val;
+                  end if;
+                  Register_And_Draw_Focus (C, Item.Box, Ctl.Control_ID (Item.Id), Colors, Extras);
                else
                   Draw_Horizontal_Slider
                     (C, Item.Box, Colors, Item.Val_Min, Item.Val_Max, Val, False, False);
@@ -631,10 +945,33 @@ package body CuBit.UI.Boxes.Render is
                  (if Raw_Name'Length > 0 then Raw_Name else Row_Label);
             begin
                if Item.Enabled and then Item.Id /= No_Id then
-                  W.Text_Field
-                    (C, UI, Map, Ctl.Control_ID (Item.Id), Item.Box, Damage, Colors,
-                     Text_Of (T, N), Res, accessibleName => Eff_Name);
-                  Item.Activated := Res.activated;
+                  if Retained_Input then
+                     Ctl.Add_Text_Input (Map, Ctl.Control_ID (Item.Id), Input_Rect (C, Item.Box), Damage);
+                     declare
+                        Is_Foc : constant Boolean :=
+                          Extras.Focus /= null
+                          and then CuBit.UI.Focus.Is_Focused (Extras.Focus.all, Ctl.Control_ID (Item.Id));
+                        Hot : constant Boolean :=
+                          UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Ctl.Bounds (Map, Ctl.Control_ID (Item.Id)));
+                        Txt : constant String := Text_Of (T, N);
+                     begin
+                        Draw_Text_Edit_Field
+                          (C, Item.Box, Colors, Txt,
+                           Txt'Length, Txt'Length, Txt'Length, Is_Foc, Hot);
+                        Register_And_Draw_Focus
+                          (C, Item.Box, Ctl.Control_ID (Item.Id), Colors, Extras,
+                           CuBit.UI.Focus.Focusable_Text_Input, Draw_Ring => False);
+                        Ctl.Record_Semantic
+                          (Map, Ctl.Control_ID (Item.Id), A11y.Role_Text_Field, Item.Box, Eff_Name,
+                           value => Txt, state => (Focused => Is_Foc, others => False),
+                           inputHint => A11y.Hint_Plain_Text);
+                     end;
+                  else
+                     W.Text_Field
+                       (C, UI, Map, Ctl.Control_ID (Item.Id), Item.Box, Damage, Colors,
+                        Text_Of (T, N), Res, accessibleName => Eff_Name);
+                     Item.Activated := Res.activated;
+                  end if;
                else
                   Draw_Sunken_Box (C, Item.Box, Colors.panel, Colors);
                   if Item.Box.w > 12 and then Item.Box.h > 2 then
@@ -650,8 +987,138 @@ package body CuBit.UI.Boxes.Render is
                end if;
             end;
 
+         when Toggle_Button =>
+            declare
+               Lbl : constant String := Text_Of (T, N);
+            begin
+               if not Item.Enabled or else Item.Id = No_Id then
+                  W.Disabled_Button (C, Item.Box, Colors, Lbl);
+               else
+                  W.Toggle_Button
+                    (C, UI, Map, Ctl.Control_ID (Item.Id), Item.Box, Damage, Colors,
+                     Lbl, active => Item.Selected, result => Res,
+                     hint => Item.Shortcut, retainedInput => Retained_Input);
+                  Item.Activated := Res.activated;
+                  Register_And_Draw_Focus (C, Item.Box, Ctl.Control_ID (Item.Id), Colors, Extras);
+               end if;
+            end;
+
+         when Tab_Strip =>
+            Draw_Tab_Strip_Leaf
+              (C, UI, Map, Item, Text_Of (T, N), Colors, Damage, Retained_Input, Extras);
+
+         when Text_Input =>
+            declare
+               Placeholder : constant String := Text_Of (T, N);
+               Raw_Name    : constant String := Text2_Of (T, N);
+               Eff_Name    : constant String :=
+                 (if Raw_Name'Length > 0 then Raw_Name
+                  elsif Row_Label'Length > 0 then Row_Label
+                  else Placeholder);
+               Ed : constant Text_Input_Access :=
+                 (if Extras.Text_Inputs /= null and then Item.Id /= No_Id
+                  then Extras.Text_Inputs (Ctl.Control_ID (Item.Id))
+                  else null);
+               Is_Foc : constant Boolean :=
+                 Item.Enabled and then Item.Id /= No_Id
+                 and then Extras.Focus /= null
+                 and then CuBit.UI.Focus.Is_Focused (Extras.Focus.all, Ctl.Control_ID (Item.Id));
+               Hot : constant Boolean :=
+                 Item.Enabled and then UI.pointer.enabled
+                 and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Item.Box);
+            begin
+               if Item.Enabled and then Item.Id /= No_Id then
+                  Ctl.Add_Text_Input (Map, Ctl.Control_ID (Item.Id), Input_Rect (C, Item.Box), Damage);
+                  Register_And_Draw_Focus
+                    (C, Item.Box, Ctl.Control_ID (Item.Id), Colors, Extras,
+                     CuBit.UI.Focus.Focusable_Text_Input, Draw_Ring => False);
+               end if;
+               if Ed /= null then
+                  declare
+                     Txt : constant String := CuBit.UI.Editor.Content (Ed.all);
+                     Cur : constant Natural := Saturating_Sub (CuBit.UI.Editor.Cursor (Ed.all), 1);
+                     S0  : constant Natural := Saturating_Sub (CuBit.UI.Editor.Selection_First (Ed.all), 1);
+                     S1  : constant Natural := Saturating_Sub (CuBit.UI.Editor.Selection_Last (Ed.all), 1);
+                  begin
+                     Draw_Text_Edit_Field
+                       (C, Item.Box, Colors, Txt, Cur, S0, S1, Is_Foc, Hot,
+                        placeholder => Placeholder);
+                     if Item.Enabled and then Item.Id /= No_Id then
+                        Ctl.Record_Semantic
+                          (Map, Ctl.Control_ID (Item.Id), A11y.Role_Text_Field, Item.Box, Eff_Name,
+                           value => Txt, state => (Focused => Is_Foc, others => False),
+                           inputHint => A11y.Hint_Plain_Text);
+                        if Is_Foc then
+                           declare
+                              Caret_X : constant Natural :=
+                                Natural'Min
+                                  (Saturating_Sub (Saturating_Add (Item.Box.x, Item.Box.w), 10),
+                                   Saturating_Add (Item.Box.x + 8, UI_Text_Caret_X (Txt, Cur)));
+                           begin
+                              Ctl.Record_Text_Input
+                                (Map, Ctl.Control_ID (Item.Id), A11y.Hint_Plain_Text,
+                                 (Caret_X, Item.Box.y + 4, 2, Saturating_Sub (Item.Box.h, 8)));
+                           end;
+                        end if;
+                     end if;
+                  end;
+               else
+                  Draw_Sunken_Box (C, Item.Box, (if Item.Enabled then Colors.field else Colors.panel), Colors);
+               end if;
+            end;
+
+         when Multiline_Input =>
+            declare
+               Placeholder : constant String := Text_Of (T, N);
+               Raw_Name    : constant String := Text2_Of (T, N);
+               Eff_Name    : constant String :=
+                 (if Raw_Name'Length > 0 then Raw_Name
+                  elsif Row_Label'Length > 0 then Row_Label
+                  else Placeholder);
+               Ed : constant Multiline_Input_Access :=
+                 (if Extras.Multiline_Inputs /= null and then Item.Id /= No_Id
+                  then Extras.Multiline_Inputs (Ctl.Control_ID (Item.Id))
+                  else null);
+               Is_Foc : constant Boolean :=
+                 Item.Enabled and then Item.Id /= No_Id
+                 and then Extras.Focus /= null
+                 and then CuBit.UI.Focus.Is_Focused (Extras.Focus.all, Ctl.Control_ID (Item.Id));
+               Hot : constant Boolean :=
+                 Item.Enabled and then UI.pointer.enabled
+                 and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Item.Box);
+            begin
+               if Item.Enabled and then Item.Id /= No_Id then
+                  Ctl.Add_Text_Input (Map, Ctl.Control_ID (Item.Id), Input_Rect (C, Item.Box), Damage);
+                  Register_And_Draw_Focus
+                    (C, Item.Box, Ctl.Control_ID (Item.Id), Colors, Extras,
+                     CuBit.UI.Focus.Focusable_Multiline_Input, Draw_Ring => False);
+               end if;
+               if Ed /= null then
+                  CuBit.UI.Multiline_Edits.Draw
+                    (C, Item.Box, Colors, Ed.all,
+                     Placeholder => Placeholder, Focused => Is_Foc,
+                     Hot => Hot, Enabled => Item.Enabled);
+                  if Item.Enabled and then Item.Id /= No_Id then
+                     Ctl.Record_Semantic
+                       (Map, Ctl.Control_ID (Item.Id), A11y.Role_Text_Field, Item.Box, Eff_Name,
+                        state => (Focused => Is_Foc, others => False),
+                        inputHint => A11y.Hint_Plain_Text);
+                     if Is_Foc then
+                        Ctl.Record_Text_Input
+                          (Map, Ctl.Control_ID (Item.Id), A11y.Hint_Plain_Text,
+                           (Item.Box.x + 8, Item.Box.y + 6, 2, Natural'Min (M.Line_Height, Item.Box.h)));
+                     end if;
+                  end if;
+               else
+                  Draw_Sunken_Box (C, Item.Box, (if Item.Enabled then Colors.field else Colors.panel), Colors);
+               end if;
+            end;
+
+         when Table_View =>
+            Draw_Table_View_Leaf (C, UI, Map, Item, Colors, Damage, Retained_Input, Extras);
+
          when Segmented =>
-            Draw_Segmented_Leaf (C, UI, Map, Item, Text_Of (T, N), Colors, Damage);
+            Draw_Segmented_Leaf (C, UI, Map, Item, Text_Of (T, N), Colors, Damage, Retained_Input, Extras);
 
          when Icon_Button =>
             declare
@@ -678,14 +1145,17 @@ package body CuBit.UI.Boxes.Render is
                      Quiet => Item.Btn_Tone = Button_Quiet,
                      Use_Tint => Item.Use_Tint,
                      Hint => Item.Shortcut, Shade => Shade,
-                     Accessible_Name => Eff_Name);
+                     Accessible_Name => Eff_Name,
+                     Retained_Input => Retained_Input);
                   Item.Activated := Res.activated;
+                  Register_And_Draw_Focus (C, Item.Box, Ctl.Control_ID (Item.Id), Colors, Extras);
                elsif Item.Id /= No_Id and then Item.Enabled then
                   W.Button
                     (C, UI, Map, Ctl.Control_ID (Item.Id), Item.Box, Damage, Colors,
                      Lbl, Res, retainedInput => Retained_Input,
                      quiet => Item.Btn_Tone = Button_Quiet,
-                     hint => Item.Shortcut, shade => Shade);
+                     hint => Item.Shortcut, shade => Shade,
+                     selected => Item.Selected);
                   Item.Activated := Res.activated;
                else
                   W.Disabled_Button (C, Item.Box, Colors, Lbl);
@@ -750,10 +1220,25 @@ package body CuBit.UI.Boxes.Render is
       Extras : Render_Extras := No_Extras)
    is
    begin
-      if T.Used = 0 then
-         return;
+      if Extras.Focus /= null then
+         CuBit.UI.Focus.Begin_Order (Extras.Focus.all);
       end if;
-      Draw_Node (C, UI, Map, T, 1, Colors, Damage, Retained_Input, Extras);
+      if T.Used > 0 then
+         declare
+            --  Clip pixel writes to Damage without clipping control input
+            --  bounds: partial repair repaints must keep every visible
+            --  control in Map so hover and click never drop outside Damage.
+            Paint_C : constant Canvas :=
+              (if Is_Empty (Damage) then C else With_Repair_Clip (C, Damage));
+            Action_Area : constant Rect :=
+              Union_Rect (Union_Rect (T.Nodes (1).Box, Extras.Full_Bounds), Damage);
+         begin
+            Draw_Node (Paint_C, UI, Map, T, 1, Colors, Action_Area, Retained_Input, Extras);
+         end;
+      end if;
+      if Extras.Focus /= null then
+         CuBit.UI.Focus.End_Order (Extras.Focus.all);
+      end if;
    end Draw;
 
    function Clipped_Canvas (C : Canvas; T : Tree; Id : Widget_Id) return Canvas is

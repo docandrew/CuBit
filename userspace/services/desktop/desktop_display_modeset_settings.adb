@@ -13,4 +13,8 @@ package body Desktop_Display_Modeset_Settings is
       Codec.Decode (Source, Setting, Success);
       Enabled := (if Success then Setting.enabled else Default_Enabled);
    end Decode;
+
+   function Encode (Enabled : Boolean) return String is
+     (if Enabled then "(Display_Modeset enabled => true)"
+      else "(Display_Modeset enabled => false)");
 end Desktop_Display_Modeset_Settings;

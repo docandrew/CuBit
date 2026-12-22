@@ -1714,7 +1714,8 @@ package body Log_View is
             Dialog           => State.Help_Dialog'Unchecked_Access,
             Help_Art         => State.Help_Art'Unchecked_Access,
             Full_Bounds      => Bounds,
-            Activate_Help_ID => State.Activate_Help_ID);
+            Activate_Help_ID => State.Activate_Help_ID,
+            others           => <>);
          Idle_UI : CuBit.UI.State.UI_State;
       begin
          Current_View := State'Unchecked_Access;

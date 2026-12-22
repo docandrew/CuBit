@@ -211,6 +211,130 @@ package body CuBit.UI.Icon_Effects is
       end loop;
    end Draw;
 
+   procedure Draw_Straight_Alpha
+     (C      : Canvas;
+      X, Y   : Natural;
+      M      : Mask;
+      Effect : Style;
+      Scale  : Unsigned_8 := 255)
+   is
+      N      : constant Natural := M.Edge;
+      Table  : array (Unsigned_8 range 0 .. 100) of Unsigned_8 := [others => 0];
+      DX, DY, B, Spread, Core, A, K : Natural;
+      Op     : constant Natural := (Natural (Effect.Opacity) * Natural (Scale) + 127) / 255;
+      use type System.Address;
+      Clip   : constant Rect := Clamp_Rect (C, (0, 0, C.width, C.height));
+      Left, Top, Lo, Hi : Integer;
+      Alpha  : Unsigned_8;
+      Src_R  : constant Unsigned_32 := Shift_Right (Unsigned_32 (Effect.Ink), 16) and 16#FF#;
+      Src_G  : constant Unsigned_32 := Shift_Right (Unsigned_32 (Effect.Ink), 8) and 16#FF#;
+      Src_B  : constant Unsigned_32 := Unsigned_32 (Effect.Ink) and 16#FF#;
+      Pitch_Px : constant Natural := C.pitch / 4;
+
+      procedure Composite_Px (LX, LY : Integer; Src_A : Unsigned_8) is
+         SA  : constant Unsigned_32 := Unsigned_32 (Src_A);
+         Num : constant Positive := C.densityNumerator;
+         Den : constant Positive := C.densityDenominator;
+         PX0 : constant Natural := Natural (LX) * Num / Den;
+         PY0 : constant Natural := Natural (LY) * Num / Den;
+         PX1 : constant Natural := Natural'Max (PX0 + 1, (Natural (LX) + 1) * Num / Den);
+         PY1 : constant Natural := Natural'Max (PY0 + 1, (Natural (LY) + 1) * Num / Den);
+      begin
+         if LX < Clip.x or else LX >= Clip.x + Clip.w
+           or else LY < Clip.y or else LY >= Clip.y + Clip.h
+         then
+            return;
+         end if;
+         for Y_Phys in PY0 .. PY1 - 1 loop
+            for X_Phys in PX0 .. Natural'Min (Pitch_Px, PX1) - 1 loop
+               declare
+                  Dst  : Unsigned_32
+                    with Import, Address => C.addr + Storage_Offset (Y_Phys * C.pitch + X_Phys * 4);
+                  DstA : constant Unsigned_32 := Shift_Right (Dst, 24);
+               begin
+                  if SA = 255 or else DstA = 0 then
+                     Dst := Shift_Left (SA, 24) or (Unsigned_32 (Effect.Ink) and 16#00FF_FFFF#);
+                  else
+                     declare
+                        InvA  : constant Unsigned_32 := 255 - SA;
+                        W_Dst : constant Unsigned_32 := (DstA * InvA + 127) / 255;
+                        OutA  : constant Unsigned_32 := SA + W_Dst;
+                        DR    : constant Unsigned_32 := Shift_Right (Dst, 16) and 16#FF#;
+                        DG    : constant Unsigned_32 := Shift_Right (Dst, 8) and 16#FF#;
+                        DB    : constant Unsigned_32 := Dst and 16#FF#;
+                        OR_C  : constant Unsigned_32 := (Src_R * SA + DR * W_Dst + OutA / 2) / OutA;
+                        OG_C  : constant Unsigned_32 := (Src_G * SA + DG * W_Dst + OutA / 2) / OutA;
+                        OB_C  : constant Unsigned_32 := (Src_B * SA + DB * W_Dst + OutA / 2) / OutA;
+                     begin
+                        Dst := Shift_Left (Unsigned_32'Min (255, OutA), 24)
+                           or Shift_Left (Unsigned_32'Min (255, OR_C), 16)
+                           or Shift_Left (Unsigned_32'Min (255, OG_C), 8)
+                           or Unsigned_32'Min (255, OB_C);
+                     end;
+                  end if;
+               end;
+            end loop;
+         end loop;
+      end Composite_Px;
+   begin
+      if N = 0 or else Is_Empty (Clip) or else C.addr = System.Null_Address
+        or else C.pitch mod 4 /= 0
+        or else Effect.Mode = None or else Op = 0
+        or else X > Natural'Last - N - 32 or else Y > Natural'Last - N - 32
+      then
+         return;
+      end if;
+      B := Blur (N) + 2;
+      DY := (if Effect.Mode = Shadow then Shift (N) else 0);
+      DX := DY / 2;
+      Core := 3 * Rim (N);
+      Spread := 3 * Blur (N);
+      for I in 0 .. Natural'Min (100, Spread) loop
+         case Effect.Mode is
+            when None => return;
+            when Outline =>
+               A := Natural'Min (255, Sub_Clamp (Core + 2, I) * 85);
+            when Aura =>
+               K := Sub_Clamp (I, Core);
+               A := 255 * (Spread - Core - K) ** 2 / (Spread - Core) ** 2;
+            when Shadow =>
+               A := 255 * Sub_Clamp (Spread / 2, I) / (Spread / 2);
+         end case;
+         Table (Unsigned_8 (I)) := Unsigned_8 ((A * Op + 127) / 255);
+      end loop;
+      Left := X - B + DX;
+      Top := Y - B + DY;
+      Lo := Integer'Max (1, Clip.x - Left);
+      Hi := Integer'Min (N + 2 * B - 2, Clip.x + Clip.w - 1 - Left);
+      if Hi < Lo then
+         return;
+      end if;
+      for Row in Integer'Max (1, Clip.y - Top) ..
+        Integer'Min (N + 2 * B - 2, Clip.y + Clip.h - 1 - Top)
+      loop
+         declare
+            S : Scan renames M.Visible (Effect.Mode = Shadow, Row);
+         begin
+            for I in 1 .. S.Count loop
+               declare
+                  First : constant Integer := Integer'Max (Lo, Integer (S.Runs (I).Lo));
+                  Final : constant Integer := Integer'Min (Hi, Integer (S.Runs (I).Hi));
+               begin
+                  for Col in First .. Final loop
+                     Alpha := Table (M.D (Row, Col));
+                     if Alpha > 0 and then
+                       (Row + DY >= N + 2 * B or else Col + DX >= N + 2 * B
+                        or else M.D (Row + DY, Col + DX) /= 0)
+                     then
+                        Composite_Px (Left + Col, Top + Row, Alpha);
+                     end if;
+                  end loop;
+               end;
+            end loop;
+         end;
+      end loop;
+   end Draw_Straight_Alpha;
+
    procedure Paint
      (C : Canvas; X, Y : Natural; Obj : in out Icons.Icon_Object; M : in out Mask;
       Effect : Style; Badge : Icon_Badges.Badge := Icon_Badges.No_Badge;

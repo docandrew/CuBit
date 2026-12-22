@@ -740,6 +740,148 @@ package body CuBit.UI.Boxes is
       end if;
    end Add_Segmented;
 
+   procedure Add_Toggle_Button
+     (T : in out Tree; Label : String; Active : Boolean; Id : Widget_Id;
+      Fill : Boolean := False;
+      Enabled : Boolean := True;
+      Shortcut : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
+      Hint_Width : Extent := 0)
+   is
+      N : Node_Ref;
+      W : Natural := Natural'Max (36, UI_Text_Width (Label) + 26);
+   begin
+      if Hint_Width > 0 then
+         W := W + M.Space_S + Hint_Width;
+      end if;
+      Add_Node (T, Toggle_Button, Id, N);
+      if N /= No_Node then
+         Store (T, N, Label);
+         T.Nodes (N).Selected := Active;
+         T.Nodes (N).Enabled := Enabled;
+         T.Nodes (N).Shortcut := Shortcut;
+         declare
+            Width : constant Extent := To_Extent (Natural'Max (W, Button_Minimum_Width));
+         begin
+            T.Nodes (N).Width := (Width, Width, (if Fill then Expanding else Fixed), 1);
+            T.Nodes (N).Height := BD.Fixed_Hint (M.Control_Height);
+         end;
+      end if;
+   end Add_Toggle_Button;
+
+   procedure Add_Tab_Strip
+     (T : in out Tree; Tabs : String; Selected_Index : Natural; First_Id : Widget_Id;
+      Enabled : Boolean := True;
+      Fill : Boolean := True)
+   is
+      N : Node_Ref;
+      Count : Natural := 0;
+      Sum_W : Natural := 0;
+      Start : Positive := Tabs'First;
+   begin
+      if Tabs'Length = 0 then
+         return;
+      end if;
+      for I in Tabs'Range loop
+         if Tabs (I) = '|' or else I = Tabs'Last then
+            declare
+               Last : constant Natural := (if Tabs (I) = '|' then I - 1 else I);
+               W : constant Natural :=
+                 (if Last >= Start then UI_Text_Width (Tabs (Start .. Last)) else 0);
+            begin
+               Count := Count + 1;
+               Sum_W := Sum_W + Natural'Max (64, W + 2 * BUTTON_TEXT_INSET + 12);
+            end;
+            if I < Tabs'Last then
+               Start := I + 1;
+            end if;
+         end if;
+      end loop;
+      Add_Node (T, Tab_Strip, First_Id, N);
+      if N /= No_Node then
+         Store (T, N, Tabs);
+         T.Nodes (N).Val_Current := Selected_Index;
+         T.Nodes (N).Val_Max := (if Count > 0 then Count - 1 else 0);
+         T.Nodes (N).Enabled := Enabled;
+         declare
+            Min_W : constant Extent := To_Extent (Natural'Min (Sum_W, Natural'Max (120, Count * 48)));
+            Pref_W : constant Extent := To_Extent (Natural'Max (Min_W, Sum_W));
+         begin
+            T.Nodes (N).Width := (Min_W, Pref_W, (if Fill then Expanding else Preferred), 1);
+            T.Nodes (N).Height := BD.Fixed_Hint (M.Control_Height + 2);
+         end;
+      end if;
+   end Add_Tab_Strip;
+
+   procedure Add_Text_Input
+     (T : in out Tree; Placeholder : String; Id : Widget_Id;
+      Enabled : Boolean := True;
+      Min_Width : Extent := 120; Pref_Width : Extent := 220;
+      Fill : Boolean := True;
+      Accessible_Name : String := "")
+   is
+      N : Node_Ref;
+   begin
+      Add_Node (T, Text_Input, Id, N);
+      if N /= No_Node then
+         Store (T, N, Placeholder);
+         Store2 (T, N, Accessible_Name);
+         T.Nodes (N).Enabled := Enabled;
+         T.Nodes (N).Width :=
+           (Min_Width, Natural'Max (Min_Width, Pref_Width),
+            (if Fill then Expanding else Preferred), 1);
+         T.Nodes (N).Height := BD.Fixed_Hint (M.Control_Height);
+      end if;
+   end Add_Text_Input;
+
+   procedure Add_Multiline_Input
+     (T : in out Tree; Placeholder : String; Id : Widget_Id;
+      Min_Height : Extent := 72; Pref_Height : Extent := 110;
+      Enabled : Boolean := True;
+      Fill_Height : Boolean := True;
+      Accessible_Name : String := "")
+   is
+      N : Node_Ref;
+   begin
+      Add_Node (T, Multiline_Input, Id, N);
+      if N /= No_Node then
+         Store (T, N, Placeholder);
+         Store2 (T, N, Accessible_Name);
+         T.Nodes (N).Enabled := Enabled;
+         T.Nodes (N).Scrolls := True;
+         T.Nodes (N).Width := (120, 260, Expanding, 1);
+         T.Nodes (N).Height :=
+           (Min_Height, Natural'Max (Min_Height, Pref_Height),
+            (if Fill_Height then Expanding else Preferred), 1);
+      end if;
+   end Add_Multiline_Input;
+
+   procedure Add_Table
+     (T : in out Tree; Id : Widget_Id;
+      Row_Count : Natural;
+      Selected_Row : Natural := 0;
+      Scroll_Row : Natural := 0;
+      Row_Height : Extent := CuBit.UI_Metrics.Default_Row_Height;
+      Min_Height : Extent := 120;
+      Header_Base_Id : Widget_Id := No_Id;
+      Scrollbar_Id : Widget_Id := No_Id;
+      Fill : Boolean := True)
+   is
+      N : Node_Ref;
+   begin
+      Add_Node (T, Table_View, Id, N);
+      if N /= No_Node then
+         T.Nodes (N).Val_Max := Row_Count;
+         T.Nodes (N).Val_Current := Selected_Row;
+         T.Nodes (N).Scroll_Y := Scroll_Row;
+         T.Nodes (N).Table_Row_H := Natural'Max (16, Row_Height);
+         T.Nodes (N).Table_Header_Id := Header_Base_Id;
+         T.Nodes (N).Table_Scroll_Id := Scrollbar_Id;
+         T.Nodes (N).Scrolls := True;
+         T.Nodes (N).Width := (160, 420, (if Fill then Expanding else Preferred), 1);
+         T.Nodes (N).Height := (Min_Height, Natural'Max (Min_Height, 240), (if Fill then Expanding else Preferred), 1);
+      end if;
+   end Add_Table;
+
    procedure Add_Icon_Button
      (T : in out Tree; Label : String; Id : Widget_Id;
       Icon_Slot : Natural;
@@ -1079,7 +1221,8 @@ package body CuBit.UI.Boxes is
                end if;
             end;
          when Button | Block | Glue | Gap | Badge | Key_Value | Checkbox | Radio | Separator | Status_Bar
-            | Spinner | Slider | Text_Field | Segmented | Icon_Button | Icon | Context_Help =>
+            | Spinner | Slider | Text_Field | Segmented | Icon_Button | Icon | Context_Help
+            | Toggle_Button | Tab_Strip | Text_Input | Multiline_Input | Table_View =>
             null;
          when Flow_Row_Box =>
             declare
@@ -2036,6 +2179,7 @@ package body CuBit.UI.Boxes is
             if Item.Id /= No_Id and then not Item.Clipped_Out
               and then (Item.Kind in Button | Block | Checkbox | Radio | Spinner | Slider
                                    | Text_Field | Segmented | Icon_Button | Context_Help
+                                   | Toggle_Button | Tab_Strip | Text_Input | Multiline_Input | Table_View
                         or else (Item.Kind = Column_Box and then Item.Chrome = Card_Chrome))
               and then Point_In_Rect (X, Y, Item.Box)
               and then Point_Visible_In_Ancestors (T, N, X, Y)
@@ -2064,7 +2208,8 @@ package body CuBit.UI.Boxes is
             Item : Node renames T.Nodes (N);
          begin
             if Item.Id /= No_Id and then not Item.Clipped_Out
-              and then ((Item.Kind = Scroll_Box) or else (Item.Kind = Block and then Item.Scrolls))
+              and then (Item.Kind in Scroll_Box | Multiline_Input | Table_View
+                        or else (Item.Kind = Block and then Item.Scrolls))
               and then Point_In_Rect (X, Y, Item.Box)
               and then Point_Visible_In_Ancestors (T, N, X, Y)
             then

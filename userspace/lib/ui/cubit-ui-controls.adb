@@ -330,6 +330,96 @@ package body CuBit.UI.Controls is
       end;
    end Add_Button;
 
+   procedure Add_Horizontal_Slider
+      (m : in out Control_Map;
+       id : Control_ID;
+       bounds : CuBit.UI.Rect;
+       actionDamage : CuBit.UI.Rect;
+       value : Natural;
+       minValue, maxValue : Natural)
+   is
+      currentIndex : Integer;
+      retainedIndex : Integer;
+   begin
+      Add
+        (m, id, bounds, actionDamage,
+         cursor => CuBit.UI.Pointer_Hand,
+         continuousAction => True);
+      if not m.valid then
+         return;
+      end if;
+      currentIndex := Find (m.entries, m.entryCount, id);
+      if currentIndex < 0 then
+         return;
+      end if;
+      retainedIndex := Find (m.retainedEntries, m.retainedCount, id);
+      declare
+         current : Control_Entry renames m.entries (Control_Index (currentIndex));
+      begin
+         current.behavior := Retained_Horizontal_Slider;
+         current.minimumValue := minValue;
+         current.maximumValue := Natural'Max (minValue, maxValue);
+         if retainedIndex >= 0 and then
+           m.retainedEntries (Control_Index (retainedIndex)).behavior =
+             Retained_Horizontal_Slider
+         then
+            declare
+               retained : Control_Entry renames m.retainedEntries (Control_Index (retainedIndex));
+            begin
+               current.value := (if retained.pendingValue then retained.value else value);
+               current.active := retained.active;
+               current.pendingValue := retained.pendingValue;
+            end;
+         else
+            current.value := value;
+         end if;
+         current.value := Natural'Max
+           (current.minimumValue, Natural'Min (current.value, current.maximumValue));
+      end;
+   end Add_Horizontal_Slider;
+
+   procedure Add_Text_Input
+      (m : in out Control_Map;
+       id : Control_ID;
+       bounds : CuBit.UI.Rect;
+       actionDamage : CuBit.UI.Rect)
+   is
+      currentIndex : Integer;
+      retainedIndex : Integer;
+   begin
+      Add (m, id, bounds, actionDamage, cursor => CuBit.UI.Pointer_Text);
+      if not m.valid then
+         return;
+      end if;
+      currentIndex := Find (m.entries, m.entryCount, id);
+      if currentIndex < 0 then
+         return;
+      end if;
+      retainedIndex := Find (m.retainedEntries, m.retainedCount, id);
+      declare
+         current : Control_Entry renames m.entries (Control_Index (currentIndex));
+      begin
+         current.behavior := Retained_Text_Input;
+         if retainedIndex >= 0 and then
+           m.retainedEntries (Control_Index (retainedIndex)).behavior =
+             Retained_Text_Input
+         then
+            current.active := m.retainedEntries (Control_Index (retainedIndex)).active;
+            current.activated := m.retainedEntries (Control_Index (retainedIndex)).activated;
+         end if;
+      end;
+   end Add_Text_Input;
+
+   procedure Activate (m : in out Control_Map; id : Control_ID) is
+      index : constant Integer := Find (m.entries, m.entryCount, id);
+   begin
+      if m.valid and then index >= 0 and then
+        m.entries (Control_Index (index)).behavior = Retained_Button
+      then
+         m.entries (Control_Index (index)).activated := True;
+      end if;
+   end Activate;
+
    procedure Dispatch_Pointer
       (m : in out Control_Map;
        id : Control_ID;
@@ -376,6 +466,70 @@ package body CuBit.UI.Controls is
                   control.active := False;
                   control.activated := False;
             end case;
+            return;
+         end if;
+
+         if control.behavior = Retained_Text_Input then
+            handled := True;
+            case action is
+               when Pointer_Press =>
+                  if CuBit.UI.Point_In_Rect (x, y, control.bounds) then
+                     control.active := True;
+                     control.activated := True;
+                     changed := True;
+                  end if;
+               when Pointer_Move =>
+                  null;
+               when Pointer_Release | Pointer_Cancel =>
+                  control.active := False;
+            end case;
+            return;
+         end if;
+
+         if control.behavior = Retained_Horizontal_Slider then
+            handled := True;
+            oldValue := control.value;
+            declare
+               procedure Scrub_To_X is
+                  Span : constant Natural :=
+                    CuBit.UI.Saturating_Sub (control.maximumValue, control.minimumValue);
+                  Pad : constant Natural := 6;
+                  Track_X : constant Natural := CuBit.UI.Saturating_Add (control.bounds.x, Pad);
+                  Track_W : constant Natural :=
+                    CuBit.UI.Saturating_Sub (control.bounds.w, Pad * 2);
+               begin
+                  if Span = 0 then
+                     control.value := control.minimumValue;
+                  elsif Track_W = 0 or else x <= Track_X then
+                     control.value := control.minimumValue;
+                  elsif x >= CuBit.UI.Saturating_Add (Track_X, Track_W) then
+                     control.value := control.maximumValue;
+                  else
+                     control.value :=
+                       control.minimumValue +
+                         Natural ((Unsigned_64 (x - Track_X) * Unsigned_64 (Span) +
+                                   Unsigned_64 (Track_W / 2)) / Unsigned_64 (Track_W));
+                  end if;
+               end Scrub_To_X;
+            begin
+               case action is
+                  when Pointer_Press =>
+                     if CuBit.UI.Point_In_Rect (x, y, control.bounds) then
+                        control.active := True;
+                        Scrub_To_X;
+                     end if;
+                  when Pointer_Move =>
+                     if control.active then
+                        Scrub_To_X;
+                     end if;
+                  when Pointer_Release | Pointer_Cancel =>
+                     control.active := False;
+               end case;
+            end;
+            changed := control.value /= oldValue;
+            if changed then
+               control.pendingValue := True;
+            end if;
             return;
          end if;
 
@@ -561,13 +715,47 @@ package body CuBit.UI.Controls is
       result : Boolean := False;
    begin
       if m.valid and then index >= 0 and then
-        m.entries (Control_Index (index)).behavior = Retained_Button
+        m.entries (Control_Index (index)).behavior in Retained_Button | Retained_Text_Input
       then
          result := m.entries (Control_Index (index)).activated;
          m.entries (Control_Index (index)).activated := False;
       end if;
       return result;
    end Take_Activated;
+
+   procedure Take_Value_Key
+      (m : in out Control_Map;
+       Key : Widget_Key;
+       value : out Natural;
+       available : out Boolean)
+   is
+   begin
+      Take_Value (m, To_Control_ID (Key), value, available);
+   end Take_Value_Key;
+
+   procedure Take_Any_Activated
+      (m : in out Control_Map;
+       id : out Control_ID;
+       found : out Boolean)
+   is
+   begin
+      id := NO_CONTROL;
+      found := False;
+      if not m.valid or else m.entryCount = 0 then
+         return;
+      end if;
+      for i in Control_Index'First .. Control_Index (m.entryCount) loop
+         if m.entries (i).enabled
+           and then m.entries (i).behavior in Retained_Button | Retained_Text_Input
+           and then m.entries (i).activated
+         then
+            id := m.entries (i).id;
+            m.entries (i).activated := False;
+            found := True;
+            return;
+         end if;
+      end loop;
+   end Take_Any_Activated;
 
    function Active_Scrollbar_Part
       (m : Control_Map; id : Control_ID) return CuBit.UI.Scrollbar_Part

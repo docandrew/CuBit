@@ -1,29 +1,69 @@
 ------------------------------------------------------------------------------
---  CuBit models.app — Ultra-Light Async IPC Worker Implementation
+--  CuBit models.app — Direct Typed CCL.Objects Async IPC Worker (UI-066.6/7)
 --  Copyright (C) 2026 Jon Andrew
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.UI.Async_Worker;
-with Models_Client;
+with Models.Policy;
 
 package body Models_Worker is
+   use type MC.Client_Access;
+
+   DEFAULT_GGUF : constant String := "smollm2-135m-q8_0.gguf";
+
    procedure Execute_Job (Job : Job_Request; Result : out Job_Result) is
-      Pre_Ok  : Boolean := False;
-      Main_Ok : Boolean := False;
+      Pre_Res : MC.Load_Reply;
+      pragma Unreferenced (Pre_Res);
    begin
-      Result := (Kind => Job.Kind, Ran_Pre => Job.Run_Pre, others => <>);
-      if Job.Kind = Job_None then
+      Result := (Kind => Job.Kind, others => <>);
+      if Job.Kind = Job_None or else Job.Client = null or else not Job.Client.Ready then
          return;
       end if;
-      Models_Client.Execute_Prepared_IPC
-        (Control_EP => Job.Control_EP,
-         Run_Pre    => Job.Run_Pre,
-         Target     => Job.Target,
-         Pre_Ok     => Pre_Ok,
-         Main_Ok    => Main_Ok);
-      Result.Pre_Ok  := Pre_Ok;
-      Result.Main_Ok := Main_Ok;
+
+      if Job.Preload_GGUF then
+         MC.Load_GGUF (Job.Client.all, DEFAULT_GGUF, Pre_Res);
+      end if;
+
+      case Job.Kind is
+         when Job_None =>
+            null;
+         when Job_Bind =>
+            MC.Bind_Slot
+              (Job.Client.all, MC.Img (Job.Arg1), MC.Img (Job.Arg2), Result.Bind_Res);
+         when Job_Load_GGUF =>
+            MC.Load_GGUF (Job.Client.all, MC.Img (Job.Arg1), Result.Load_Res);
+         when Job_Try_Legit | Job_Try_Phish =>
+            MC.Classify_Email
+              (Job.Client.all,
+               Subject => MC.Img (Job.Arg1),
+               Local   => MC.Img (Job.Arg2),
+               Domain  => MC.Img (Job.Arg3),
+               Body_S  => MC.Img (Job.Body_Text),
+               Res     => Result.Spam_Res);
+         when Job_Try_Urgency =>
+            MC.Classify_Urgency
+              (Job.Client.all,
+               Subject => MC.Img (Job.Arg1),
+               Local   => MC.Img (Job.Arg2),
+               Domain  => MC.Img (Job.Arg3),
+               Body_S  => MC.Img (Job.Body_Text),
+               Res     => Result.Urgency_Res);
+         when Job_Try_Policy =>
+            MC.Probe_Policy
+              (Job.Client.all,
+               Shielded   => True,
+               Net_Ok     => False,
+               For_Tool   => False,
+               Target_Loc => Models.Policy.Remote_Cloud,
+               Open_Text  => False,
+               Ok         => Result.Policy_Ok,
+               Verdict    => Result.Verdict);
+         when Job_Try_Summarize =>
+            MC.Summarize_Text (Job.Client.all, MC.Img (Job.Body_Text), Result.Text_Res);
+         when Job_Try_Generate =>
+            MC.Generate_Text (Job.Client.all, Job.Locality, MC.Img (Job.Body_Text), Result.Text_Res);
+      end case;
    end Execute_Job;
 
    Empty_Job_Val    : constant Job_Request := (others => <>);

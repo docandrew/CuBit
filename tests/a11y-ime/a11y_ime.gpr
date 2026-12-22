@@ -63,6 +63,8 @@ project A11y_IME is
       "compositor_identity.ads",
       "cubit-ui.ads",
       "cubit-ui.adb",
+      "ui_rect_geometry.ads",
+      "ui_rect_geometry.adb",
       "icon_edge_choice.ads",
       "icon_edge_choice.adb",
       "text_fit.ads",

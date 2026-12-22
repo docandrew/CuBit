@@ -1444,7 +1444,8 @@ package body Bible_Views is
             Dialog           => State.Help_Dialog'Unchecked_Access,
             Help_Art         => State.Help_Art'Unchecked_Access,
             Full_Bounds      => Bounds,
-            Activate_Help_ID => State.Activate_Help_ID);
+            Activate_Help_ID => State.Activate_Help_ID,
+            others => <>);
       begin
          if MD.Is_Open (State.Help_Dialog) then
             BR.Draw (C, Idle_UI, Map, State.Layout, Colors, Bounds, Retained_Input => True, Extras => Extras);

@@ -7,7 +7,7 @@ project Layout_Tests is
    for Source_Files use ("layout_tests.adb", "box_distribution.ads", "box_distribution.adb",
      "cubit-keys.ads", "cubit-keys.adb", "cubit-locale.ads", "cubit-locale.adb",
      "cubit-ui-boxes.ads", "cubit-ui-boxes.adb", "cubit-ui-text_views.ads", "cubit-ui-text_views.adb",
-     "cubit.ads", "cubit-ui.ads", "cubit-ui.adb", "cubit-ui-machined_luts.ads", "cubit-ui-machined_luts.adb",
+     "cubit.ads", "cubit-ui.ads", "cubit-ui.adb", "ui_rect_geometry.ads", "ui_rect_geometry.adb", "cubit-ui-machined_luts.ads", "cubit-ui-machined_luts.adb",
      "cubit-ui_masking.ads", "cubit-reading_faces.ads",
      "cubit-reading_faces.adb", "icon_edge_choice.ads", "icon_edge_choice.adb", "text_fit.ads", "text_fit.adb",
      "font8x16.ads", "cubit-fonts.ads", "glyph_pen.ads", "cubit-fonts.adb", "cubit-theme.ads",

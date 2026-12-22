@@ -1,0 +1,12 @@
+with "ui_hosted_lib.gpr";
+with "desktop_icons_units.gpr";
+
+project Desktop_Icons_Tests is
+   for Source_Dirs use (".");
+   for Object_Dir use "build/obj";
+   for Exec_Dir use "build";
+   for Main use ("desktop_icons_tests.adb");
+   package Compiler is
+      for Default_Switches ("Ada") use ("-g", "-O2", "-gnat2022", "-gnata");
+   end Compiler;
+end Desktop_Icons_Tests;

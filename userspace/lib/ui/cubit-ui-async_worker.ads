@@ -20,6 +20,7 @@ generic
    Empty_Result : Result_Type;
    with procedure Execute (Job : Job_Type; Result : out Result_Type);
    Queue_Capacity : Positive := 16;
+   Stack_Bytes    : CuBit.Threads.Stack_Size_Bytes := CuBit.Threads.Default_Stack_Bytes;
 package CuBit.UI.Async_Worker is
 
    --  Start the dedicated background worker thread (idempotent).

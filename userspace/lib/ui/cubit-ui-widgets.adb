@@ -666,7 +666,8 @@ package body CuBit.UI.Widgets is
        retainedInput : Boolean := False;
        quiet : Boolean := False;
        hint : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
-       shade : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral)
+       shade : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral;
+       selected : Boolean := False)
    is
       style : CuBit.UI.Button_Style;
       pc : constant CuBit.UI.Canvas := Parent_Canvas (c, damage);
@@ -695,9 +696,10 @@ package body CuBit.UI.Widgets is
       end if;
       style :=
          (if result.active then CuBit.UI.Button_Pressed
+          elsif selected then CuBit.UI.Button_Active
           elsif result.hot then CuBit.UI.Button_Hot
           else CuBit.UI.Button_Normal);
-      if quiet and then not result.hot and then not result.active then
+      if quiet and then not selected and then not result.hot and then not result.active then
          CuBit.UI.Draw_UI_Text
            (CuBit.UI.With_Clip (pc, bounds),
             bounds.x + (bounds.w - Natural'Min
@@ -716,7 +718,7 @@ package body CuBit.UI.Widgets is
             CuBit.UI.Draw_Button_Frame (pc, bounds, colors, style);
             CuBit.UI.Draw_UI_Text_Transparent
               (clipped, x, CuBit.UI.Center_Text_Y (bounds), label,
-               colors.text);
+               (if selected then colors.selectionText else colors.text));
             CuBit.UI.Keycaps.Draw
               (clipped, x + textW + HINT_GAP,
                bounds.y + (bounds.h - Natural'Min (bounds.h, CuBit.UI.Keycaps.Height)) / 2, hint, colors, shade);
@@ -727,8 +729,9 @@ package body CuBit.UI.Widgets is
       CuBit.UI.Controls.Set_Shortcut (controls, id, hint);
       CuBit.UI.Controls.Record_Semantic
         (controls, id, CuBit.UI.Accessibility.Role_Button, bounds, label,
-         state => (Focused => not retainedInput and then CuBit.UI.State.Is_Last_Widget_Focused (st),
-                   others  => False),
+         state => (Focused  => not retainedInput and then CuBit.UI.State.Is_Last_Widget_Focused (st),
+                   Selected => selected,
+                   others   => False),
          shortcut => hint);
 
       --  Retained buttons do not participate in the legacy per-frame
@@ -759,7 +762,8 @@ package body CuBit.UI.Widgets is
        label    : String;
        active   : Boolean;
        result   : out CuBit.UI.Widget_Result;
-       hint     : CuBit.Keys.Chord := CuBit.Keys.No_Chord)
+       hint     : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
+       retainedInput : Boolean := False)
    is
       pc    : constant CuBit.UI.Canvas := Parent_Canvas (c, damage);
       style : CuBit.UI.Button_Style;
@@ -772,12 +776,31 @@ package body CuBit.UI.Widgets is
       ty    : constant Natural := CuBit.UI.Center_Text_Y (bounds);
       clip  : constant CuBit.UI.Canvas := CuBit.UI.With_Clip (pc, bounds);
    begin
-      CuBit.UI.Controls.Add (controls, id, CuBit.UI.Input_Rect (pc, bounds), damage);
-      result := CuBit.UI.State.Button
-        (st, CuBit.UI.Controls.Bounds (controls, id),
-         CuBit.UI.State.Widget_ID (id));
-      if result.activated then
-         CuBit.UI.State.Request_Followup_Render (st);
+      if CuBit.UI.Is_Empty (bounds) then
+         result := (others => False);
+         return;
+      end if;
+      if retainedInput then
+         CuBit.UI.Controls.Add_Button (controls, id, CuBit.UI.Input_Rect (pc, bounds), damage);
+         result :=
+           (hot => st.pointer.enabled and then
+              CuBit.UI.Point_In_Rect
+                (st.pointer.x, st.pointer.y,
+                 CuBit.UI.Controls.Bounds (controls, id)),
+            active => CuBit.UI.Controls.Is_Active (controls, id) and then
+              st.pointer.enabled and then
+              CuBit.UI.Point_In_Rect
+                (st.pointer.x, st.pointer.y,
+                 CuBit.UI.Controls.Bounds (controls, id)),
+            activated => False);
+      else
+         CuBit.UI.Controls.Add (controls, id, CuBit.UI.Input_Rect (pc, bounds), damage);
+         result := CuBit.UI.State.Button
+           (st, CuBit.UI.Controls.Bounds (controls, id),
+            CuBit.UI.State.Widget_ID (id));
+         if result.activated then
+            CuBit.UI.State.Request_Followup_Render (st);
+         end if;
       end if;
       style :=
         (if result.active then CuBit.UI.Button_Pressed
@@ -804,10 +827,10 @@ package body CuBit.UI.Widgets is
       CuBit.UI.Controls.Record_Semantic
         (controls, id, CuBit.UI.Accessibility.Role_Button, bounds, label,
          state => (Checked => active,
-                   Focused => CuBit.UI.State.Is_Last_Widget_Focused (st),
+                   Focused => not retainedInput and then CuBit.UI.State.Is_Last_Widget_Focused (st),
                    others  => False),
          shortcut => hint);
-      if CuBit.UI.State.Is_Last_Widget_Focused (st) then
+      if not retainedInput and then CuBit.UI.State.Is_Last_Widget_Focused (st) then
          CuBit.UI.Stroke_Rect
            (pc, CuBit.UI.Inflate_Rect (bounds, 1), colors.accent, colors.accent);
       end if;
@@ -895,7 +918,8 @@ package body CuBit.UI.Widgets is
        checked : in out Boolean;
        result : out CuBit.UI.Widget_Result;
        enabled : Boolean := True;
-       label : String := "")
+       label : String := "";
+       retainedInput : Boolean := False)
    is
       pc : constant CuBit.UI.Canvas := Parent_Canvas (c, damage);
    begin
@@ -905,19 +929,34 @@ package body CuBit.UI.Widgets is
            (pc, bounds, colors, checked, False, False, enabled => False, label => label);
          return;
       end if;
-      CuBit.UI.Controls.Add (controls, id, bounds, damage);
-      result := CuBit.UI.State.Checkbox
-        (st, CuBit.UI.Controls.Bounds (controls, id), checked,
-         CuBit.UI.State.Widget_ID (id));
-      if result.activated then
-         CuBit.UI.State.Request_Followup_Render (st);
+      if retainedInput then
+         CuBit.UI.Controls.Add_Button (controls, id, CuBit.UI.Input_Rect (pc, bounds), damage);
+         result :=
+           (hot => st.pointer.enabled and then
+              CuBit.UI.Point_In_Rect
+                (st.pointer.x, st.pointer.y,
+                 CuBit.UI.Controls.Bounds (controls, id)),
+            active => CuBit.UI.Controls.Is_Active (controls, id) and then
+              st.pointer.enabled and then
+              CuBit.UI.Point_In_Rect
+                (st.pointer.x, st.pointer.y,
+                 CuBit.UI.Controls.Bounds (controls, id)),
+            activated => False);
+      else
+         CuBit.UI.Controls.Add (controls, id, bounds, damage);
+         result := CuBit.UI.State.Checkbox
+           (st, CuBit.UI.Controls.Bounds (controls, id), checked,
+            CuBit.UI.State.Widget_ID (id));
+         if result.activated then
+            CuBit.UI.State.Request_Followup_Render (st);
+         end if;
       end if;
       CuBit.UI.Draw_Checkbox
         (pc, bounds, colors, checked, result.hot, result.active, enabled => True, label => label);
       CuBit.UI.Controls.Record_Semantic
         (controls, id, CuBit.UI.Accessibility.Role_Checkbox, bounds, label,
          state => (Checked => checked,
-                   Focused => CuBit.UI.State.Is_Last_Widget_Focused (st),
+                   Focused => not retainedInput and then CuBit.UI.State.Is_Last_Widget_Focused (st),
                    others  => False));
    end Checkbox;
 
@@ -932,7 +971,8 @@ package body CuBit.UI.Widgets is
        labels : Tab_Title_List;
        selectedIndex : in out Natural;
        changed : out Boolean;
-       enabled : Boolean := True)
+       enabled : Boolean := True;
+       retainedInput : Boolean := False)
    is
       pc : constant CuBit.UI.Canvas := Parent_Canvas (c, damage);
       count : constant Natural := labels'Length;
@@ -940,13 +980,17 @@ package body CuBit.UI.Widgets is
       remW : Natural;
       x : Natural := bounds.x;
       res : CuBit.UI.Widget_Result;
+      curSel : Natural := selectedIndex;
    begin
       changed := False;
       if count = 0 or else CuBit.UI.Is_Empty (bounds) then
          return;
       end if;
-      if selectedIndex >= count then
-         selectedIndex := 0;
+      if curSel >= count then
+         curSel := 0;
+         if not retainedInput then
+            selectedIndex := 0;
+         end if;
       end if;
       segW := bounds.w / count;
       remW := bounds.w mod count;
@@ -959,28 +1003,45 @@ package body CuBit.UI.Widgets is
             caption : constant String := (if labels (i) = null then "" else labels (i).all);
          begin
             if enabled then
-               CuBit.UI.Controls.Add (controls, segID, segRect, damage);
-               res := CuBit.UI.State.Button
-                 (st, CuBit.UI.Controls.Bounds (controls, segID),
-                  CuBit.UI.State.Widget_ID (segID));
-               if res.activated and then selectedIndex /= idx then
-                  selectedIndex := idx;
-                  changed := True;
-                  CuBit.UI.State.Request_Followup_Render (st);
+               if retainedInput then
+                  CuBit.UI.Controls.Add_Button
+                    (controls, segID, CuBit.UI.Input_Rect (pc, segRect), damage);
+                  res :=
+                    (hot => st.pointer.enabled and then
+                       CuBit.UI.Point_In_Rect
+                         (st.pointer.x, st.pointer.y,
+                          CuBit.UI.Controls.Bounds (controls, segID)),
+                     active => CuBit.UI.Controls.Is_Active (controls, segID) and then
+                       st.pointer.enabled and then
+                       CuBit.UI.Point_In_Rect
+                         (st.pointer.x, st.pointer.y,
+                          CuBit.UI.Controls.Bounds (controls, segID)),
+                     activated => False);
+               else
+                  CuBit.UI.Controls.Add (controls, segID, segRect, damage);
+                  res := CuBit.UI.State.Button
+                    (st, CuBit.UI.Controls.Bounds (controls, segID),
+                     CuBit.UI.State.Widget_ID (segID));
+                  if res.activated and then curSel /= idx then
+                     curSel := idx;
+                     selectedIndex := idx;
+                     changed := True;
+                     CuBit.UI.State.Request_Followup_Render (st);
+                  end if;
                end if;
             else
                res := (others => False);
             end if;
             CuBit.UI.Draw_Segment
               (pc, segRect, colors, caption,
-               selected => selectedIndex = idx,
+               selected => curSel = idx,
                hot => res.hot, active => res.active,
                isFirst => idx = 0, isLast => idx = count - 1,
                enabled => enabled);
             CuBit.UI.Controls.Record_Semantic
               (controls, segID, CuBit.UI.Accessibility.Role_Radio, segRect, caption,
-               state => (Selected => selectedIndex = idx,
-                         Checked  => selectedIndex = idx,
+               state => (Selected => curSel = idx,
+                         Checked  => curSel = idx,
                          Disabled => not enabled,
                          others   => False));
             x := x + w;
@@ -1000,7 +1061,8 @@ package body CuBit.UI.Widgets is
        selectedValue : Natural;
        value : in out Natural;
        result : out CuBit.UI.Widget_Result;
-       enabled : Boolean := True)
+       enabled : Boolean := True;
+       retainedInput : Boolean := False)
    is
       pc : constant CuBit.UI.Canvas := Parent_Canvas (c, damage);
    begin
@@ -1010,16 +1072,31 @@ package body CuBit.UI.Widgets is
            (pc, bounds, colors, value = selectedValue, False, False, label, enabled => False);
          return;
       end if;
-      CuBit.UI.Controls.Add (controls, id, bounds, damage);
-      result := CuBit.UI.State.Button
-        (st, CuBit.UI.Controls.Bounds (controls, id),
-         CuBit.UI.State.Widget_ID (id));
-      if result.activated then
-         CuBit.UI.State.Request_Followup_Render (st);
-      end if;
-      if result.activated and then value /= selectedValue then
-         value := selectedValue;
-         CuBit.UI.State.Request_Followup_Render (st);
+      if retainedInput then
+         CuBit.UI.Controls.Add_Button (controls, id, CuBit.UI.Input_Rect (pc, bounds), damage);
+         result :=
+           (hot => st.pointer.enabled and then
+              CuBit.UI.Point_In_Rect
+                (st.pointer.x, st.pointer.y,
+                 CuBit.UI.Controls.Bounds (controls, id)),
+            active => CuBit.UI.Controls.Is_Active (controls, id) and then
+              st.pointer.enabled and then
+              CuBit.UI.Point_In_Rect
+                (st.pointer.x, st.pointer.y,
+                 CuBit.UI.Controls.Bounds (controls, id)),
+            activated => False);
+      else
+         CuBit.UI.Controls.Add (controls, id, bounds, damage);
+         result := CuBit.UI.State.Button
+           (st, CuBit.UI.Controls.Bounds (controls, id),
+            CuBit.UI.State.Widget_ID (id));
+         if result.activated then
+            CuBit.UI.State.Request_Followup_Render (st);
+         end if;
+         if result.activated and then value /= selectedValue then
+            value := selectedValue;
+            CuBit.UI.State.Request_Followup_Render (st);
+         end if;
       end if;
       CuBit.UI.Draw_Radio_Button
         (pc, bounds, colors, value = selectedValue,
@@ -1313,18 +1390,32 @@ package body CuBit.UI.Widgets is
        minValue, maxValue : Natural;
        value : in out Natural;
        result : out CuBit.UI.Widget_Result;
-       accessibleName : String := "")
+       accessibleName : String := "";
+       retainedInput : Boolean := False)
    is
       fullDamage : constant CuBit.UI.Rect := CuBit.UI.Union_Rect (damage, bounds);
       pc : constant CuBit.UI.Canvas := Parent_Canvas (c, fullDamage);
    begin
-      CuBit.UI.Controls.Add
-        (controls, id, bounds, fullDamage, continuousAction => True);
-      result :=
-         CuBit.UI.State.Horizontal_Slider
-           (st, CuBit.UI.Controls.Bounds (controls, id),
-            value, minValue, maxValue,
-            CuBit.UI.State.Widget_ID (id));
+      if retainedInput then
+         CuBit.UI.Controls.Add_Horizontal_Slider
+           (controls, id, CuBit.UI.Input_Rect (pc, bounds), fullDamage,
+            value, minValue, maxValue);
+         result :=
+           (hot => st.pointer.enabled and then
+              CuBit.UI.Point_In_Rect
+                (st.pointer.x, st.pointer.y,
+                 CuBit.UI.Controls.Bounds (controls, id)),
+            active => CuBit.UI.Controls.Is_Active (controls, id),
+            activated => False);
+      else
+         CuBit.UI.Controls.Add
+           (controls, id, bounds, fullDamage, continuousAction => True);
+         result :=
+            CuBit.UI.State.Horizontal_Slider
+              (st, CuBit.UI.Controls.Bounds (controls, id),
+               value, minValue, maxValue,
+               CuBit.UI.State.Widget_ID (id));
+      end if;
       CuBit.UI.Draw_Horizontal_Slider
         (pc, bounds, colors, minValue, maxValue, value,
          result.hot, result.active);
@@ -1521,7 +1612,8 @@ package body CuBit.UI.Widgets is
        canDown   : Boolean := True;
        canUp     : Boolean := True;
        enabled   : Boolean := True;
-       accessibleName : String := "")
+       accessibleName : String := "";
+       retainedInput : Boolean := False)
    is
       pc      : constant CuBit.UI.Canvas := Parent_Canvas (c, damage);
       Btn_W   : constant Natural := 22;
@@ -1589,24 +1681,50 @@ package body CuBit.UI.Widgets is
       end if;
 
       if enabled and then canUp then
-         CuBit.UI.Controls.Add (controls, Up_ID, CuBit.UI.Input_Rect (pc, Up_R), damage);
-         Up_Res := CuBit.UI.State.Button
-           (st, CuBit.UI.Controls.Bounds (controls, Up_ID),
-            CuBit.UI.State.Widget_ID (Up_ID));
-         if Up_Res.activated then
-            CuBit.UI.State.Request_Followup_Render (st);
-            step := Step_Up;
+         if retainedInput then
+            CuBit.UI.Controls.Add_Button (controls, Up_ID, CuBit.UI.Input_Rect (pc, Up_R), damage);
+            Up_Res :=
+              (hot => st.pointer.enabled and then
+                 CuBit.UI.Point_In_Rect
+                   (st.pointer.x, st.pointer.y, CuBit.UI.Controls.Bounds (controls, Up_ID)),
+               active => CuBit.UI.Controls.Is_Active (controls, Up_ID) and then
+                 st.pointer.enabled and then
+                 CuBit.UI.Point_In_Rect
+                   (st.pointer.x, st.pointer.y, CuBit.UI.Controls.Bounds (controls, Up_ID)),
+               activated => False);
+         else
+            CuBit.UI.Controls.Add (controls, Up_ID, CuBit.UI.Input_Rect (pc, Up_R), damage);
+            Up_Res := CuBit.UI.State.Button
+              (st, CuBit.UI.Controls.Bounds (controls, Up_ID),
+               CuBit.UI.State.Widget_ID (Up_ID));
+            if Up_Res.activated then
+               CuBit.UI.State.Request_Followup_Render (st);
+               step := Step_Up;
+            end if;
          end if;
       end if;
 
       if enabled and then canDown then
-         CuBit.UI.Controls.Add (controls, Down_ID, CuBit.UI.Input_Rect (pc, Down_R), damage);
-         Dn_Res := CuBit.UI.State.Button
-           (st, CuBit.UI.Controls.Bounds (controls, Down_ID),
-            CuBit.UI.State.Widget_ID (Down_ID));
-         if Dn_Res.activated then
-            CuBit.UI.State.Request_Followup_Render (st);
-            step := Step_Down;
+         if retainedInput then
+            CuBit.UI.Controls.Add_Button (controls, Down_ID, CuBit.UI.Input_Rect (pc, Down_R), damage);
+            Dn_Res :=
+              (hot => st.pointer.enabled and then
+                 CuBit.UI.Point_In_Rect
+                   (st.pointer.x, st.pointer.y, CuBit.UI.Controls.Bounds (controls, Down_ID)),
+               active => CuBit.UI.Controls.Is_Active (controls, Down_ID) and then
+                 st.pointer.enabled and then
+                 CuBit.UI.Point_In_Rect
+                   (st.pointer.x, st.pointer.y, CuBit.UI.Controls.Bounds (controls, Down_ID)),
+               activated => False);
+         else
+            CuBit.UI.Controls.Add (controls, Down_ID, CuBit.UI.Input_Rect (pc, Down_R), damage);
+            Dn_Res := CuBit.UI.State.Button
+              (st, CuBit.UI.Controls.Bounds (controls, Down_ID),
+               CuBit.UI.State.Widget_ID (Down_ID));
+            if Dn_Res.activated then
+               CuBit.UI.State.Request_Followup_Render (st);
+               step := Step_Down;
+            end if;
          end if;
       end if;
 

@@ -29,9 +29,10 @@ package body Desktop_Async_Worker with SPARK_Mode => Off is
    Ready_Bits   : Pending_Array := [others => False];
    Handlers     : Handler_Array := [others => null];
 
-   Lane2_Jobs : constant array (0 .. 4) of Job_ID :=
-     [Job_Launch_Refresh, Job_Trust_Refresh, Job_Power_Refresh, Job_Network_Watch, Job_Config_Sync];
-   Lane2_Cursor : Natural range 0 .. 4 := 0;
+   Lane2_Jobs : constant array (0 .. 5) of Job_ID :=
+     [Job_Launch_Refresh, Job_Trust_Refresh, Job_Power_Refresh,
+      Job_Network_Watch, Job_Config_Sync, Job_Desktop_Icons_Refresh];
+   Lane2_Cursor : Natural range 0 .. 5 := 0;
 
    procedure Log_Worker_Error (Where : String; E : Ada.Exceptions.Exception_Occurrence) is
    begin
@@ -66,7 +67,7 @@ package body Desktop_Async_Worker with SPARK_Mode => Off is
       end loop;
 
       --  Lane 1: Interactive User Actions (medium priority)
-      for J in Job_Launch .. Job_Trust_Interactive loop
+      for J in Job_Launch .. Job_Desktop_Icons_Cmd loop
          if Pending_Bits (J) and then Handlers (J) /= null then
             Found := True;
             Job := J;
@@ -76,16 +77,16 @@ package body Desktop_Async_Worker with SPARK_Mode => Off is
       end loop;
 
       --  Lane 2: Coalesced Background Refreshes (lowest priority, round-robin)
-      for Offset in 0 .. 4 loop
+      for Offset in 0 .. 5 loop
          declare
-            Idx : constant Natural := (Lane2_Cursor + Offset) mod 5;
+            Idx : constant Natural := (Lane2_Cursor + Offset) mod 6;
             J   : constant Job_ID := Lane2_Jobs (Idx);
          begin
             if Pending_Bits (J) and then Handlers (J) /= null then
                Found := True;
                Job := J;
                Step := Handlers (J);
-               Lane2_Cursor := (Idx + 1) mod 5;
+               Lane2_Cursor := (Idx + 1) mod 6;
                return;
             end if;
          end;
@@ -262,7 +263,7 @@ package body Desktop_Async_Worker with SPARK_Mode => Off is
          end if;
       end loop;
       if not Result and then Above_Lane = Lane_Background then
-         for J in Job_Launch .. Job_Trust_Interactive loop
+         for J in Job_Launch .. Job_Desktop_Icons_Cmd loop
             if Pending_Bits (J) then
                Result := True;
                exit;

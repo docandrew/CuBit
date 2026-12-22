@@ -187,7 +187,8 @@ package CuBit.UI.Widgets is
        retainedInput : Boolean := False;
        quiet : Boolean := False;
        hint : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
-       shade : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral);
+       shade : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral;
+       selected : Boolean := False);
    --  A button's label with its shortcut keycaps after it ("Cancel [Esc]",
    --  CuBit.UI.Keycaps: the chord comes from the keymap or the toolkit's
    --  standard keys, never text), and the width that shows both whole.
@@ -210,7 +211,8 @@ package CuBit.UI.Widgets is
        label    : String;
        active   : Boolean;
        result   : out CuBit.UI.Widget_Result;
-       hint     : CuBit.Keys.Chord := CuBit.Keys.No_Chord);
+       hint     : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
+       retainedInput : Boolean := False);
 
    type Navigation_Icon is (Navigate_Back, Navigate_Forward, Navigate_Reload);
    procedure Navigation_Button
@@ -242,7 +244,8 @@ package CuBit.UI.Widgets is
        checked : in out Boolean;
        result : out CuBit.UI.Widget_Result;
        enabled : Boolean := True;
-       label : String := "");
+       label : String := "";
+       retainedInput : Boolean := False);
    --  A disabled checkbox is drawn greyed with its state, and is not a
    --  control: it takes no pointer, focus or toggle (checked is unchanged).
    --  When label is non-empty, both the box and label are clickable within
@@ -261,7 +264,8 @@ package CuBit.UI.Widgets is
        labels : Tab_Title_List;
        selectedIndex : in out Natural;
        changed : out Boolean;
-       enabled : Boolean := True);
+       enabled : Boolean := True;
+       retainedInput : Boolean := False);
 
    procedure Radio_Button
       (c : CuBit.UI.Canvas;
@@ -275,7 +279,8 @@ package CuBit.UI.Widgets is
        selectedValue : Natural;
        value : in out Natural;
        result : out CuBit.UI.Widget_Result;
-       enabled : Boolean := True);
+       enabled : Boolean := True;
+       retainedInput : Boolean := False);
 
    procedure List_Item
       (c : CuBit.UI.Canvas;
@@ -385,7 +390,8 @@ package CuBit.UI.Widgets is
        minValue, maxValue : Natural;
        value : in out Natural;
        result : out CuBit.UI.Widget_Result;
-       accessibleName : String := "");
+       accessibleName : String := "";
+       retainedInput : Boolean := False);
 
    procedure Vertical_Slider
       (c : CuBit.UI.Canvas;
@@ -463,5 +469,6 @@ package CuBit.UI.Widgets is
        canDown   : Boolean := True;
        canUp     : Boolean := True;
        enabled   : Boolean := True;
-       accessibleName : String := "");
+       accessibleName : String := "";
+       retainedInput : Boolean := False);
 end CuBit.UI.Widgets;

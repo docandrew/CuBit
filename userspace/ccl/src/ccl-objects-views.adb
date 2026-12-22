@@ -1,23 +1,7 @@
-with CCL.Bounded_Stacks;
 with CCL.Types.Correspondence;
 
 package body CCL.Objects.Views with SPARK_Mode is
    use CCL.Types;
-   type Visit_Kind is (Enter_Value, Leave_Value);
-   --  Count values in a row of type Kind to enter (a list's elements are
-   --  one visit), or the value at Position to leave.
-   type Visit is record
-      Action : Visit_Kind := Enter_Value;
-      Kind : Type_Reference := Invalid_Type;
-      Position : Positive range 1 .. VALUE_CELL_CEILING := 1;
-      Count : Unsigned_64 := 1;
-   end record;
-   --  As in Validate: the work never gets deeper than a type's nesting
-   --  times its fields, whatever the cells.
-   WORK_DEPTH : constant := 2 ** 13;
-   type Work_Index is mod WORK_DEPTH;
-   package Work_Stacks is new CCL.Bounded_Stacks (Work_Index, Visit, (others => <>));
-   use type Work_Stacks.Operation_Result;
 
    procedure Clear (Object : in out Sized_Snapshot) is
    begin
@@ -42,15 +26,214 @@ package body CCL.Objects.Views with SPARK_Mode is
       -- a position saved before Clear or a failed Capture.
    end Clear;
 
+   --  UI-066.6: Single-pass, O(1)-stack iterative validator and indexer.
+   --  Stores traversal parent links and sibling cursors directly inside the
+   --  caller-owned Object.Entries array, eliminating the 131 KB Work_Stacks
+   --  local variable so Capture runs safely on small worker-thread stacks.
+   procedure Validate_And_Index
+     (Object : in out Sized_Snapshot; Contract : Binding; Accepted : out Boolean)
+   is
+      Seen       : Position_Count := 0;
+      Text_End   : Natural range 0 .. VALUE_TEXT_CEILING := 0;
+      Cur_Parent : Position_Count := 0;
+      Cur_Kind   : Type_Reference := Contract.Root;
+      Cur_Node   : Position_Count := 0;
+      Entering   : Boolean := True;
+      D          : Types.Description;
+   begin
+      Accepted := False;
+      if not Is_Bound (Contract)
+        or else Object.Value.Schema /= Identity (Contract)
+        or else Object.Value.Version /= Format_Version
+        or else Object.Value.Reserved /= 0
+        or else Object.Value.Used_Cells not in 1 .. Unsigned_32 (VALUE_CELL_CEILING)
+        or else Object.Value.Used_Bytes > Unsigned_32 (VALUE_TEXT_CEILING)
+      then
+         return;
+      end if;
+      Object.Contract := Contract;
+      Object.Used := Natural (Object.Value.Used_Cells);
+      if Object.Used > Object.Cell_Room
+        or else Natural (Object.Value.Used_Bytes) > Object.Text_Room
+      then
+         return;
+      end if;
+
+      for Step in 1 .. 2 * Object.Used + 1 loop
+         if Entering then
+            if Seen >= Object.Used then
+               return;
+            end if;
+            Seen := Seen + 1;
+            Object.Entries (Seen).Kind := Cur_Kind;
+            Object.Entries (Seen).Parent := Cur_Parent;
+            Object.Entries (Seen).Choice := 0;
+            Object.Entries (Seen).Next_Part := 0;
+            Object.Entries (Seen).Rem_Items := 0;
+
+            declare
+               C : constant Cell := Object.Value.Cells (Seen);
+            begin
+               if Cur_Kind = String_Type then
+                  if C.First /= Unsigned_64 (Text_End)
+                    or else C.Second > Unsigned_64 (VALUE_TEXT_CEILING)
+                    or else C.Second > Unsigned_64 (Object.Text_Room)
+                  then
+                     return;
+                  end if;
+                  declare
+                     Length : constant Natural range 0 .. VALUE_TEXT_CEILING := Natural (C.Second);
+                  begin
+                     if Length > Object.Text_Room - Text_End then
+                        return;
+                     end if;
+                     Object.Entries (Seen).Text_First := Text_End + 1;
+                     Text_End := Text_End + Length;
+                     Object.Entries (Seen).Text_Last := Text_End;
+                  end;
+                  Object.Entries (Seen).Last := Seen;
+                  Cur_Node := Seen;
+                  Entering := False;
+               else
+                  if C.Second /= 0 then
+                     return;
+                  end if;
+                  case Cur_Kind is
+                     when Integer_Type =>
+                        Object.Entries (Seen).Last := Seen;
+                        Cur_Node := Seen;
+                        Entering := False;
+                     when Boolean_Type =>
+                        if C.First > 1 then return; end if;
+                        Object.Entries (Seen).Last := Seen;
+                        Cur_Node := Seen;
+                        Entering := False;
+                     when Character_Type =>
+                        if C.First > 255 then return; end if;
+                        Object.Entries (Seen).Last := Seen;
+                        Cur_Node := Seen;
+                        Entering := False;
+                     when Unit_Type =>
+                        if C.First /= 0 then return; end if;
+                        Object.Entries (Seen).Last := Seen;
+                        Cur_Node := Seen;
+                        Entering := False;
+                     when Declared_Type =>
+                        D := Types.Describe (Contract.Types, Cur_Kind);
+                        case D.Form is
+                           when Bounded =>
+                              if Integer_Of (C) not in Types.Low_Of (Contract.Types, Cur_Kind) ..
+                                                       Types.High_Of (Contract.Types, Cur_Kind)
+                              then
+                                 return;
+                              end if;
+                              Object.Entries (Seen).Last := Seen;
+                              Cur_Node := Seen;
+                              Entering := False;
+                           when Primitive | Resource | Callable | Stream | Async =>
+                              return;
+                           when Sequence =>
+                              if D.Count /= 1 or else C.First > Unsigned_64 (Object.Used - Seen) then
+                                 return;
+                              end if;
+                              if C.First = 0 then
+                                 Object.Entries (Seen).Last := Seen;
+                                 Cur_Node := Seen;
+                                 Entering := False;
+                              else
+                                 Object.Entries (Seen).Rem_Items := C.First - 1;
+                                 Cur_Parent := Seen;
+                                 Cur_Kind := D.Parts (1).Payload;
+                                 Entering := True;
+                              end if;
+                           when Product =>
+                              if C.First /= Unsigned_64 (D.Count) then
+                                 return;
+                              end if;
+                              if D.Count = 0 then
+                                 Object.Entries (Seen).Last := Seen;
+                                 Cur_Node := Seen;
+                                 Entering := False;
+                              else
+                                 Object.Entries (Seen).Next_Part :=
+                                   (if D.Count > 1 then 2 else 0);
+                                 Cur_Parent := Seen;
+                                 Cur_Kind := D.Parts (1).Payload;
+                                 Entering := True;
+                              end if;
+                           when Sum =>
+                              if C.First not in 1 .. Unsigned_64 (D.Count) then
+                                 return;
+                              end if;
+                              declare
+                                 P : constant Component_Index := Component_Index (C.First);
+                              begin
+                                 Object.Entries (Seen).Choice := P;
+                                 Cur_Parent := Seen;
+                                 Cur_Kind := D.Parts (P).Payload;
+                                 Entering := True;
+                              end;
+                        end case;
+                     when others =>
+                        return;
+                  end case;
+               end if;
+            end;
+         else
+            --  Ascend from completed subtree rooted at Cur_Node.
+            declare
+               P : constant Position_Count := Object.Entries (Cur_Node).Parent;
+            begin
+               if P = 0 then
+                  Accepted := Seen = Object.Used
+                    and then Unsigned_32 (Text_End) = Object.Value.Used_Bytes;
+                  Object.Ready := Accepted;
+                  return;
+               end if;
+               D := Types.Describe (Contract.Types, Object.Entries (P).Kind);
+               case D.Form is
+                  when Sequence =>
+                     if Object.Entries (P).Rem_Items > 0 then
+                        Object.Entries (P).Rem_Items := Object.Entries (P).Rem_Items - 1;
+                        Cur_Parent := P;
+                        Cur_Kind := D.Parts (1).Payload;
+                        Entering := True;
+                     else
+                        Object.Entries (P).Last := Seen;
+                        Cur_Node := P;
+                        Entering := False;
+                     end if;
+                  when Product =>
+                     if Object.Entries (P).Next_Part in 1 .. D.Count then
+                        declare
+                           Idx : constant Component_Index := Object.Entries (P).Next_Part;
+                        begin
+                           Object.Entries (P).Next_Part :=
+                             (if Idx < D.Count then Idx + 1 else 0);
+                           Cur_Parent := P;
+                           Cur_Kind := D.Parts (Idx).Payload;
+                           Entering := True;
+                        end;
+                     else
+                        Object.Entries (P).Last := Seen;
+                        Cur_Node := P;
+                        Entering := False;
+                     end if;
+                  when Sum =>
+                     Object.Entries (P).Last := Seen;
+                     Cur_Node := P;
+                     Entering := False;
+                  when others =>
+                     return;
+               end case;
+            end;
+         end if;
+      end loop;
+   end Validate_And_Index;
+
    procedure Capture
      (Object : in out Sized_Snapshot; Contract : Binding; Value : Sized_Image; Accepted : out Boolean)
    is
-      Work : Work_Stacks.Stack;
-      Next : Visit;
-      Status : Work_Stacks.Operation_Result;
-      Seen : Position_Count := 0;
-      Text_End : Natural range 0 .. VALUE_TEXT_CEILING := 0;
-      D : Types.Description;
    begin
       Clear (Object); Accepted := False;
       if Object.Epoch = Unsigned_64'Last then return; end if;
@@ -65,6 +248,13 @@ package body CCL.Objects.Views with SPARK_Mode is
          if Cells > Object.Cell_Room or else Cells > Value.Cell_Room or else
            Bytes > Object.Text_Room or else Bytes > Value.Text_Room
          then return; end if;
+         --  Verify canonical zeroing of unused storage in Value.
+         for I in Cells + 1 .. Value.Cell_Room loop
+            if Value.Cells (I) /= Unit_Cell then return; end if;
+         end loop;
+         for I in Bytes + 1 .. Value.Text_Room loop
+            if Value.Text (I) /= Character'Val (0) then return; end if;
+         end loop;
          Object.Value.Schema := Value.Schema;
          Object.Value.Version := Value.Version;
          Object.Value.Used_Cells := Value.Used_Cells;
@@ -73,101 +263,44 @@ package body CCL.Objects.Views with SPARK_Mode is
          Object.Value.Cells (1 .. Cells) := Value.Cells (1 .. Cells);
          Object.Value.Text (1 .. Bytes) := Value.Text (1 .. Bytes);
       end;
-      if not Validate (Object.Value, Contract) then return; end if;
-      Object.Contract := Contract;
-      Object.Used := Natural (Object.Value.Used_Cells);
-      Work_Stacks.Initialize (Work);
-      Work_Stacks.Push (Work, (Enter_Value, Contract.Root, 1, 1), Status);
-      if Status /= Work_Stacks.Stack_Ok then return; end if;
-      -- Every cell generates exactly one enter and one leave event, plus
-      -- the final empty pop. No recursive walk or input-dependent unbounded loop.
-      for Step in 1 .. 2 * Object.Used + 1 loop
-         Work_Stacks.Pop (Work, Next, Status);
-         if Status = Work_Stacks.Stack_Empty then
-            Accepted := Seen = Object.Used;
-            Object.Ready := Accepted;
-            return;
-         elsif Status /= Work_Stacks.Stack_Ok then return;
-         end if;
-         if Next.Action = Leave_Value then
-            if Next.Position > Object.Cell_Room then return; end if;
-            Object.Entries (Next.Position).Last := Seen;
-         else
-            if Seen >= Object.Used or else Next.Count = 0 then return; end if;
-            if Next.Count > 1 then
-               Work_Stacks.Push (Work, (Next.Action, Next.Kind, Next.Position, Next.Count - 1), Status);
-               if Status /= Work_Stacks.Stack_Ok then return; end if;
-            end if;
-            Seen := Seen + 1;
-            Object.Entries (Seen).Kind := Next.Kind;
-            Work_Stacks.Push (Work, (Leave_Value, Next.Kind, Seen, 1), Status);
-            if Status /= Work_Stacks.Stack_Ok then return; end if;
-            case Next.Kind is
-               when String_Type =>
-                  declare
-                     Raw_Length : constant Unsigned_64 := Object.Value.Cells (Seen).Second;
-                  begin
-                     if Raw_Length > Unsigned_64 (VALUE_TEXT_CEILING) or else
-                       Raw_Length > Unsigned_64 (Object.Text_Room)
-                     then return; end if;
-                     declare
-                        Length : constant Natural range 0 .. VALUE_TEXT_CEILING := Natural (Raw_Length);
-                     begin
-                        if Length > Object.Text_Room - Text_End then return; end if;
-                        Object.Entries (Seen).Text_First := Text_End + 1;
-                        Text_End := Text_End + Length;
-                        Object.Entries (Seen).Text_Last := Text_End;
-                     end;
-                  end;
-               when Integer_Type | Boolean_Type | Character_Type | Unit_Type => null;
-               when Declared_Type =>
-                  D := Types.Describe (Contract.Types, Next.Kind);
-                  case D.Form is
-                     --  A range is one Integer cell (Validate checked its bounds).
-                     when Bounded => null;
-                     when Primitive | Resource | Callable | Stream | Async => return;
-                     when Sequence =>
-                        --  Validate bounded the count by the cells left.
-                        if D.Count /= 1 or else Object.Value.Cells (Seen).First > Unsigned_64 (Object.Used) then
-                           return;
-                        end if;
-                        if Object.Value.Cells (Seen).First > 0 then
-                           Work_Stacks.Push
-                             (Work, (Enter_Value, D.Parts (1).Payload, 1, Object.Value.Cells (Seen).First), Status);
-                           if Status /= Work_Stacks.Stack_Ok then return; end if;
-                        end if;
-                     when Product =>
-                        for P in reverse 1 .. D.Count loop
-                           Work_Stacks.Push (Work, (Enter_Value, D.Parts (P).Payload, 1, 1), Status);
-                           if Status /= Work_Stacks.Stack_Ok then return; end if;
-                        end loop;
-                     when Sum =>
-                        for P in 1 .. D.Count loop
-                           if Object.Value.Cells (Seen).First = Unsigned_64 (P) then
-                              Object.Entries (Seen).Choice := P;
-                              Work_Stacks.Push (Work, (Enter_Value, D.Parts (P).Payload, 1, 1), Status);
-                              if Status /= Work_Stacks.Stack_Ok then return; end if;
-                              exit;
-                           end if;
-                        end loop;
-                        if Object.Entries (Seen).Choice = 0 then return; end if;
-                  end case;
-               when others => return;
-            end case;
-         end if;
-      end loop;
+      Validate_And_Index (Object, Contract, Accepted);
    end Capture;
 
    procedure Capture
      (Object : in out Sized_Snapshot; Contract : Binding; Value : Image; Accepted : out Boolean) is
    begin
+      Clear (Object); Accepted := False;
+      if Object.Epoch = Unsigned_64'Last then return; end if;
+      Object.Epoch := Object.Epoch + 1;
       --  The page's padding is part of what it validates.
       if Value.Padding /= [1 .. Padding_Length => 0] then
-         Clear (Object); Accepted := False;
-         if Object.Epoch < Unsigned_64'Last then Object.Epoch := Object.Epoch + 1; end if;
          return;
       end if;
-      Capture (Object, Contract, To_Sized (Value), Accepted);
+      if Value.Used_Cells not in 1 .. Unsigned_32 (Maximum_Cells) or else
+        Value.Used_Bytes > Unsigned_32 (Maximum_Text_Bytes)
+      then return; end if;
+      declare
+         Cells : constant Positive := Positive (Value.Used_Cells);
+         Bytes : constant Natural := Natural (Value.Used_Bytes);
+      begin
+         if Cells > Object.Cell_Room or else Bytes > Object.Text_Room then
+            return;
+         end if;
+         for I in Cells + 1 .. Maximum_Cells loop
+            if Value.Cells (I) /= Unit_Cell then return; end if;
+         end loop;
+         for I in Bytes + 1 .. Maximum_Text_Bytes loop
+            if Value.Text (I) /= Character'Val (0) then return; end if;
+         end loop;
+         Object.Value.Schema := Value.Schema;
+         Object.Value.Version := Value.Version;
+         Object.Value.Used_Cells := Value.Used_Cells;
+         Object.Value.Used_Bytes := Value.Used_Bytes;
+         Object.Value.Reserved := Value.Reserved;
+         Object.Value.Cells (1 .. Cells) := Value.Cells (1 .. Cells);
+         Object.Value.Text (1 .. Bytes) := Value.Text (1 .. Bytes);
+      end;
+      Validate_And_Index (Object, Contract, Accepted);
    end Capture;
 
    procedure Capture

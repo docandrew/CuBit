@@ -184,6 +184,15 @@ with Desktop_Address_Editor;
 with Desktop_Net_Address;
 with Desktop_Status_Panel;
 with Desktop_Layer;
+with CuBit.UI.Controls;
+with CuBit.UI.Popup_Menus;
+with Desktop_Asset_Files;
+with Desktop_Icon_FS;
+with Desktop_Icon_Grid;
+with Desktop_Icon_Renderer;
+with Desktop_Icon_Settings;
+with Desktop_Icon_Types;
+with Desktop_Icon_UI;
 with Desktop_Canvas_Icons;
 with CuBit.UI.Editor;
 with Desktop_Load_Bars;
@@ -1158,6 +1167,7 @@ procedure main is
    launchZoneEntry   : Natural := 0;
    launchZoneSubItem : Natural := 0;
    launchZoneHover   : Natural := 0;
+   desktopIconPrefs  : Desktop_Icon_Settings.Layout_Prefs := Desktop_Icon_Settings.Defaults;
    masterAudio : CuBit.Audio_Control.State;
    --  The Battery item (PWR-004): power.svc's summary while it answers.
    powerSummary : CuBit.Power_Sources.Summary;
@@ -3294,19 +3304,21 @@ procedure main is
    LAUNCH_ZONE_ROW_H  : constant Natural := 28;
 
    function launchZoneMenuRect return Rect is
-      sub   : constant Rect := launchSubmenuRect;
+      sub    : constant Rect := launchSubmenuRect;
       anchor : constant Rect := launchSubItemRect (launchZoneSubItem);
-      cnt   : constant Natural := Desktop_Trust_Domains.Launchable_Zone_Count;
-      h     : Natural;
-      x, y  : Natural;
-      pb    : constant Rect := primaryBounds;
+      cnt    : constant Natural := Desktop_Trust_Domains.Launchable_Zone_Count;
+      --  Always include 1 bottom row for "Pin to Desktop" / "Unpin from Desktop".
+      rows   : constant Natural := cnt + 1;
+      h      : Natural;
+      x, y   : Natural;
+      pb     : constant Rect := primaryBounds;
    begin
-      if not launchMenuOpen or else not launchZoneOpen or else cnt = 0
+      if not launchMenuOpen or else not launchZoneOpen
         or else isEmpty (sub) or else isEmpty (anchor)
       then
          return (others => 0);
       end if;
-      h := LAUNCH_ZONE_HDR_H + cnt * LAUNCH_ZONE_ROW_H + 8;
+      h := LAUNCH_ZONE_HDR_H + rows * LAUNCH_ZONE_ROW_H + 12;
       x := sub.x + sub.w + 2;
       if x + LAUNCH_ZONE_W > pb.x + pb.w then
          if sub.x > pb.x + LAUNCH_ZONE_W + 2 then
@@ -3906,7 +3918,7 @@ procedure main is
       if not launchZoneOpen then
          return 0;
       end if;
-      for I in 1 .. cnt loop
+      for I in 1 .. cnt + 1 loop
          if pointInRect (x, y, launchZoneItemRect (I)) then
             return I;
          end if;
@@ -6899,7 +6911,7 @@ procedure main is
                Desktop_Renderer_Report.Post (Desktop_Renderer_Report.Fallback_Entry
                  (Desktop_Renderer_Report.GR.Surface_Declined, 0, Desktop_Renderer_Report.GR.Milliseconds (nowMs)));
             end if;
-            -- Opaque 1:1 client pixels need no per-pixel division. The SPARK
+            -- 1:1 unscaled client pixels need no per-pixel division. The SPARK
             -- planner clips both mappings; grants and nonaliasing remain the
             -- same trusted mapping boundary as the general sampler below.
             declare
@@ -6910,14 +6922,39 @@ procedure main is
             begin
                if Rows.Width > 0 then
                   Desktop_Path_Timing.Enter (Desktop_Path_Timing.Client_Row_Copy);
-                  for Row in 0 .. Rows.Height - 1 loop
-                     Ignore := memcpy
-                       (O.Buffer + Storage_Offset
-                          ((Rows.Target_Y + Row) * O.Pitch + Rows.Target_X * 4),
-                        s.bufferAddr + Storage_Offset
-                          ((Rows.Source_Y + Row) * s.bufferPitch + Rows.Source_X * 4),
-                        Storage_Count (Rows.Width * 4));
-                  end loop;
+                  if s.layerAlphaMode = CLS.Alpha_Straight then
+                     for Row in 0 .. Rows.Height - 1 loop
+                        declare
+                           type Row_Pixels is array (0 .. Rows.Width - 1) of Unsigned_32;
+                           Src : Row_Pixels with Import, Address => s.bufferAddr + Storage_Offset
+                             ((Rows.Source_Y + Row) * s.bufferPitch + Rows.Source_X * 4);
+                           Dst : Row_Pixels with Import, Address => O.Buffer + Storage_Offset
+                             ((Rows.Target_Y + Row) * O.Pitch + Rows.Target_X * 4);
+                        begin
+                           for Col in 0 .. Rows.Width - 1 loop
+                              declare
+                                 Px : constant Unsigned_32 := Src (Col);
+                                 A  : constant Unsigned_8 := Unsigned_8 (Shift_Right (Px, 24));
+                              begin
+                                 if A = 255 then
+                                    Dst (Col) := Px;
+                                 elsif A > 0 then
+                                    Dst (Col) := blendColor (Px, Dst (Col), Natural (A));
+                                 end if;
+                              end;
+                           end loop;
+                        end;
+                     end loop;
+                  else
+                     for Row in 0 .. Rows.Height - 1 loop
+                        Ignore := memcpy
+                          (O.Buffer + Storage_Offset
+                             ((Rows.Target_Y + Row) * O.Pitch + Rows.Target_X * 4),
+                           s.bufferAddr + Storage_Offset
+                             ((Rows.Source_Y + Row) * s.bufferPitch + Rows.Source_X * 4),
+                           Storage_Count (Rows.Width * 4));
+                     end loop;
+                  end if;
                   Desktop_Path_Timing.Leave (Unsigned_64 (Rows.Width) * Unsigned_64 (Rows.Height));
                   noteClientDraw (S);
                   return;
@@ -7057,7 +7094,21 @@ procedure main is
                              Storage_Offset (Natural (M.Y) * S.bufferPitch + Natural (M.X) * 4);
                            Target : Unsigned_32 with Import, Address => backBufferAddr +
                              Storage_Offset (Row * fbPitch + Column * 4);
-                        begin Target := Source; end;
+                        begin
+                           if S.layerAlphaMode = CLS.Alpha_Straight then
+                              declare
+                                 A : constant Unsigned_8 := Unsigned_8 (Shift_Right (Source, 24));
+                              begin
+                                 if A = 255 then
+                                    Target := Source;
+                                 elsif A > 0 then
+                                    Target := blendColor (Source, Target, Natural (A));
+                                 end if;
+                              end;
+                           else
+                              Target := Source;
+                           end if;
+                        end;
                      end if;
                   end;
                end loop;
@@ -7067,20 +7118,45 @@ procedure main is
          return;
       end if;
 
-      --  Preserve the existing opaque BGRA row-copy renderer. The SPARK plan
-      --  bounds both images and clips while preserving source coordinates.
-      for Row in 0 .. P.Height - 1 loop
-         declare
-            ignore : System.Address;
-         begin
-            ignore := memcpy
-              (backBufferAddr + Storage_Offset
-                 ((P.Target_Y + Row) * fbPitch + P.Target_X * 4),
-               s.bufferAddr + Storage_Offset
-                 ((P.Source_Y + Row) * s.bufferPitch + P.Source_X * 4),
-               Storage_Count (P.Width * 4));
-         end;
-      end loop;
+      --  Preserve the existing opaque BGRA row-copy renderer, while honoring
+      --  Alpha_Straight layers on the legacy unit-scale target as well.
+      if s.layerAlphaMode = CLS.Alpha_Straight then
+         for Row in 0 .. P.Height - 1 loop
+            declare
+               type Row_Pixels is array (0 .. P.Width - 1) of Unsigned_32;
+               Src : Row_Pixels with Import, Address => s.bufferAddr + Storage_Offset
+                 ((P.Source_Y + Row) * s.bufferPitch + P.Source_X * 4);
+               Dst : Row_Pixels with Import, Address => backBufferAddr + Storage_Offset
+                 ((P.Target_Y + Row) * fbPitch + P.Target_X * 4);
+            begin
+               for Col in 0 .. P.Width - 1 loop
+                  declare
+                     Px : constant Unsigned_32 := Src (Col);
+                     A  : constant Unsigned_8 := Unsigned_8 (Shift_Right (Px, 24));
+                  begin
+                     if A = 255 then
+                        Dst (Col) := Px;
+                     elsif A > 0 then
+                        Dst (Col) := blendColor (Px, Dst (Col), Natural (A));
+                     end if;
+                  end;
+               end loop;
+            end;
+         end loop;
+      else
+         for Row in 0 .. P.Height - 1 loop
+            declare
+               ignore : System.Address;
+            begin
+               ignore := memcpy
+                 (backBufferAddr + Storage_Offset
+                    ((P.Target_Y + Row) * fbPitch + P.Target_X * 4),
+                  s.bufferAddr + Storage_Offset
+                    ((P.Source_Y + Row) * s.bufferPitch + P.Source_X * 4),
+                  Storage_Count (P.Width * 4));
+            end;
+         end loop;
+      end if;
       noteClientDraw (S);
    end drawClientBuffer;
 
@@ -7090,6 +7166,9 @@ procedure main is
    --  Super hints) renders onto its own HiDPI CuBit.UI.Canvas via the real
    --  CuBit.UI toolkit and composites through drawClientBuffer.
    ---------------------------------------------------------------------------
+   Layer_Desktop_Icons_Base : constant Unsigned_64 := 16#4C59_0140_0000_0000#;
+   Layer_Desktop_Ctx_Base   : constant Unsigned_64 := 16#4C59_0180_0000_0000#;
+   Layer_Desktop_Modal_Base : constant Unsigned_64 := 16#4C59_01C0_0000_0000#;
    Layer_Deskbar_Base      : constant Unsigned_64 := 16#4C59_0200_0000_0000#;
    Layer_Launch_Base       : constant Unsigned_64 := 16#4C59_0300_0000_0000#;
    Layer_Launch_Sub_Base   : constant Unsigned_64 := 16#4C59_0400_0000_0000#;
@@ -7109,6 +7188,9 @@ procedure main is
    Layer_Super_Hint_Base   : constant Unsigned_64 := 16#4C59_1000_0000_0000#;
    Layer_Super_Hint_Stride : constant Unsigned_64 := 16#0000_0100_0000_0000#;
 
+   desktopIconsLayer   : Desktop_Layer.Layer;
+   desktopContextLayer : Desktop_Layer.Layer;
+   desktopModalLayer   : Desktop_Layer.Layer;
    deskbarLayer      : Desktop_Layer.Layer;
    launchLayer       : Desktop_Layer.Layer;
    launchSubLayer    : Desktop_Layer.Layer;
@@ -7129,6 +7211,9 @@ procedure main is
 
    procedure initDesktopLayers is
    begin
+      Desktop_Layer.Initialize (desktopIconsLayer, Layer_Desktop_Icons_Base);
+      Desktop_Layer.Initialize (desktopContextLayer, Layer_Desktop_Ctx_Base);
+      Desktop_Layer.Initialize (desktopModalLayer, Layer_Desktop_Modal_Base);
       Desktop_Layer.Initialize (deskbarLayer, Layer_Deskbar_Base);
       Desktop_Layer.Initialize (launchLayer, Layer_Launch_Base);
       Desktop_Layer.Initialize (launchSubLayer, Layer_Launch_Sub_Base);
@@ -7204,6 +7289,26 @@ procedure main is
       S.contentVersion := Desktop_Layer.Version (L);
       drawClientBuffer (S, x, y, S.bufferLogicalW, S.bufferLogicalH);
    end drawLayer;
+
+   procedure drawLayerAlpha (L : Desktop_Layer.Layer; x, y : Natural) is
+      S : Surface := (others => <>);
+   begin
+      if not Desktop_Layer.Ready (L) then
+         return;
+      end if;
+      S.id := Desktop_Layer.Source_ID (L);
+      S.bufferAttached := True;
+      S.bufferAddr := Desktop_Layer.Buffer (L);
+      S.bufferW := Desktop_Layer.Buffer_Width (L);
+      S.bufferH := Desktop_Layer.Buffer_Height (L);
+      S.bufferLogicalW := Desktop_Layer.Logical_Width (L);
+      S.bufferLogicalH := Desktop_Layer.Logical_Height (L);
+      S.bufferPitch := Desktop_Layer.Buffer_Pitch (L);
+      S.bufferFormat := PIXEL_FORMAT_BGRA8888;
+      S.layerAlphaMode := CLS.Alpha_Straight;
+      S.contentVersion := Desktop_Layer.Version (L);
+      drawClientBuffer (S, x, y, S.bufferLogicalW, S.bufferLogicalH);
+   end drawLayerAlpha;
 
    procedure restoreCursorOverlay is
    begin
@@ -10113,7 +10218,8 @@ procedure main is
    procedure trySpawnApplication
      (name         : String;
       label        : String;
-      targetDomain : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain);
+      targetDomain : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
+      arg          : String := "");
 
    procedure resolveGatekeeperAction (Act : Desktop_Gatekeeper.Action) is
       use type Desktop_Gatekeeper.Action;
@@ -10572,6 +10678,34 @@ procedure main is
                            end if;
                         end;
                      end loop;
+                     --  Bottom row: Pin to Desktop / Unpin from Desktop.
+                     if launchZoneEntry in 1 .. launchMenu.Count then
+                        declare
+                           prog   : constant String := Desktop_Launch.Program_Of (launchMenu.Entries (launchZoneEntry));
+                           pinned : constant Boolean := Desktop_Icon_Settings.Is_Pinned (desktopIconPrefs, prog);
+                           gir    : constant Rect := launchZoneItemRect (cnt + 1);
+                           hot    : constant Boolean := launchZoneHover = cnt + 1;
+                           fg     : constant CuBit.UI.Color := CuBit.UI.Color (if hot then C_WHITE else C_TEXT);
+                        begin
+                           if not isEmpty (gir) and then gir.x >= zm.x and then gir.y >= zm.y then
+                              declare
+                                 ir : constant CuBit.UI.Rect := (gir.x - zm.x, gir.y - zm.y, gir.w, gir.h);
+                              begin
+                                 if cnt > 0 and then ir.y >= 3 then
+                                    CuBit.UI.Fill_Rect (UC, (8, ir.y - 2, zm.w - 16, 1), CuBit.UI.Color (C_EDGE));
+                                 end if;
+                                 if hot then
+                                    CuBit.UI.Fill_Rect (UC, ir, CuBit.UI.Color (C_ACCENT));
+                                 end if;
+                                 CuBit.UI.Draw_UI_Text_Transparent
+                                   (UC, ir.x + 8, ir.y + (ir.h - CuBit.Fonts.Line_Height) / 2,
+                                    fitText ((if pinned then "Unpin from Desktop" else "Pin to Desktop"),
+                                             (if ir.w > 12 then ir.w - 12 else 0)),
+                                    fg);
+                              end;
+                           end if;
+                        end;
+                     end if;
                      commitLayer (launchZoneLayer);
                   end if;
                end;
@@ -11634,6 +11768,752 @@ procedure main is
       end loop;
    end drawLayerRole;
 
+   ---------------------------------------------------------------------------
+   --  Desktop Icons subsystem (Phase 2): pinned launchers, active Trust Zone
+   --  @home/Desktop files & folders, mounted/removable volumes, CVIF +
+   --  Icon_Effects rendering on Alpha_Straight Desktop_Layer, Popup_Menus
+   --  context menus, and UI-066 Boxes modals.
+   ---------------------------------------------------------------------------
+   package DIG renames Desktop_Icon_Grid;
+   package DIR renames Desktop_Icon_Renderer;
+   package DIS renames Desktop_Icon_Settings;
+   package DIT renames Desktop_Icon_Types;
+   package DIU renames Desktop_Icon_UI;
+   package PM  renames CuBit.UI.Popup_Menus;
+   use type DIG.Desktop_Item_Kind, DIG.Drag_Kind;
+
+   desktopIconGrid          : DIG.Grid_State;
+   desktopIconRenderer      : DIR.Renderer_State;
+   desktopIconSnap          : Desktop_Icon_FS.Snapshot;
+   desktopIconsDirty        : Boolean := True;
+   desktopIconsShow         : Boolean := True;
+   desktopIconsLayoutLoaded : Boolean := False;
+   desktopDropPending       : Boolean := False;
+   desktopDropCol           : DIG.Grid_Col := 0;
+   desktopDropRow           : DIG.Grid_Row := 0;
+   desktopDropAtMs          : Unsigned_64 := 0;
+   desktopIconsScopeSlug    : String (1 .. 64) := [others => ' '];
+   desktopIconsScopeLen     : Natural range 0 .. 64 := 0;
+   desktopIconsScopeGuest   : Boolean := False;
+   desktopIconsScopeLocked  : Boolean := False;
+   desktopIconsWorkRect     : Rect := (others => 0);
+   desktopIconsRenderScale  : DG.UI_Scale := (1, 1);
+   desktopIconsRenderTheme  : Unsigned_64 := 0;
+   desktopCtxModel          : PM.Model;
+   desktopCtxState          : PM.Popup_State;
+   desktopCtxTargetIdx      : DIG.Item_Count := 0;
+   desktopCtxCtrlMap        : CuBit.UI.Controls.Control_Map;
+   desktopCtxDirty          : Boolean := False;
+   desktopIconModal         : DIU.Modal_State;
+   desktopIconModalRect     : Rect := (others => 0);
+
+   function desktopWorkArea return Rect is
+      pb : constant Rect := primaryBounds;
+      h  : constant Natural := (if pb.h > TASKBAR_H then pb.h - TASKBAR_H else pb.h);
+   begin
+      return (x => pb.x, y => pb.y, w => pb.w, h => h);
+   end desktopWorkArea;
+
+   function sanitizeZoneSlug (Raw : String) return String is
+      Out_S : String (1 .. 64) := [others => ' '];
+      N     : Natural := 0;
+   begin
+      for C of Raw loop
+         exit when N >= 64;
+         if C in 'a' .. 'z' | '0' .. '9' | '-' | '_' then
+            N := N + 1;
+            Out_S (N) := C;
+         elsif C in 'A' .. 'Z' then
+            N := N + 1;
+            Out_S (N) := Character'Val (Character'Pos (C) + 32);
+         elsif C = ' ' and then N > 0 and then Out_S (N) /= '-' then
+            N := N + 1;
+            Out_S (N) := '-';
+         end if;
+      end loop;
+      if N > 0 and then DIT.Valid_Zone_Slug (Out_S (1 .. N)) then
+         return Out_S (1 .. N);
+      end if;
+      return "personal";
+   end sanitizeZoneSlug;
+
+   function activeDesktopZoneSlug return String is
+   begin
+      if Desktop_Trust_Domains.Is_Locked then
+         return "";
+      elsif Desktop_Trust_Domains.Is_Guest_Active then
+         return "guest";
+      else
+         declare
+            Z_Id  : constant Domain_Identities.Domain_Identity :=
+              Desktop_Trust_Domains.Default_Desktop_Zone;
+            Label : constant String := Desktop_Trust_Domains.Label_Text (Z_Id);
+         begin
+            if Label'Length > 0 then
+               return sanitizeZoneSlug (Label);
+            else
+               return "personal";
+            end if;
+         end;
+      end if;
+   end activeDesktopZoneSlug;
+
+   function activeDesktopZoneLabel return String is
+   begin
+      if Desktop_Trust_Domains.Is_Locked then
+         return "Locked";
+      elsif Desktop_Trust_Domains.Is_Guest_Active then
+         return "Guest";
+      else
+         declare
+            Z_Id  : constant Domain_Identities.Domain_Identity :=
+              Desktop_Trust_Domains.Default_Desktop_Zone;
+            Label : constant String := Desktop_Trust_Domains.Label_Text (Z_Id);
+         begin
+            return (if Label'Length > 0 then Label else "Personal");
+         end;
+      end if;
+   end activeDesktopZoneLabel;
+
+   procedure syncDesktopIconsScope (Force : Boolean := False) is
+      Locked : constant Boolean := Desktop_Trust_Domains.Is_Locked;
+      Guest  : constant Boolean := Desktop_Trust_Domains.Is_Guest_Active;
+      Slug   : constant String := activeDesktopZoneSlug;
+      Same   : constant Boolean :=
+        Locked = desktopIconsScopeLocked
+        and then Guest = desktopIconsScopeGuest
+        and then Slug'Length = desktopIconsScopeLen
+        and then (Slug'Length = 0 or else desktopIconsScopeSlug (1 .. desktopIconsScopeLen) = Slug);
+   begin
+      if not Force and then Same then
+         return;
+      end if;
+      desktopIconsScopeLocked := Locked;
+      desktopIconsScopeGuest := Guest;
+      desktopIconsScopeSlug := [others => ' '];
+      desktopIconsScopeLen := Natural'Min (Slug'Length, desktopIconsScopeSlug'Length);
+      if desktopIconsScopeLen > 0 then
+         desktopIconsScopeSlug (1 .. desktopIconsScopeLen) :=
+           Slug (Slug'First .. Slug'First + desktopIconsScopeLen - 1);
+      end if;
+      Desktop_Icon_FS.Set_Scope
+        (Zone_Slug       => Slug,
+         Include_Volumes => not Locked and then not Guest);
+      if not Locked then
+         Desktop_Icon_FS.Request_Refresh;
+      end if;
+      desktopIconsDirty := True;
+   end syncDesktopIconsScope;
+
+   procedure rebuildDesktopIconsGrid is
+      Work       : constant Rect := desktopWorkArea;
+      Zone_Id    : constant Domain_Identities.Domain_Identity :=
+        Desktop_Trust_Domains.Default_Desktop_Zone;
+      Zone_Color : constant Unsigned_32 :=
+        (if Desktop_Trust_Domains.Is_Non_System (Zone_Id)
+            and then activeDesktopZoneSlug /= "home"
+         then Desktop_Trust_Domains.Accent_Color (Zone_Id)
+         else 0);
+   begin
+      desktopIconsWorkRect := Work;
+      desktopIconGrid.Visible := desktopIconsShow and then not Desktop_Trust_Domains.Is_Locked;
+      desktopIconGrid.Sort := desktopIconPrefs.Sort;
+      --  Begin_Rebuild first so all currently placed items record their live
+      --  (Col, Row) into Saved before we merge any persisted prefs coordinates.
+      DIG.Begin_Rebuild (desktopIconGrid);
+      for I in 1 .. desktopIconPrefs.Saved_Count loop
+         DIG.Set_Saved_Pos
+           (desktopIconGrid,
+            desktopIconPrefs.Saved (I).Key,
+            desktopIconPrefs.Saved (I).Col,
+            desktopIconPrefs.Saved (I).Row);
+      end loop;
+      DIG.Configure_Work_Area
+        (desktopIconGrid,
+         (X => 0, Y => 0, W => Work.w, H => Work.h),
+         desktopIconPrefs.Preset);
+
+      --  1. Pinned app launchers (visible in Owner and Guest sessions).
+      for I in 1 .. desktopIconPrefs.Pin_Count loop
+         declare
+            Prog   : constant String := DIS.Program_Text (desktopIconPrefs.Pinned (I));
+            Lbl    : String (1 .. 64) := [others => ' '];
+            Lbl_L  : Natural := 0;
+            Icon_I : Desktop_Icons.Icon_ID := Desktop_Icons.Start;
+            Found  : Boolean := False;
+            Item   : DIG.Desktop_Item;
+         begin
+            for E in 1 .. launchMenu.Count loop
+               if Desktop_Launch.Program_Of (launchMenu.Entries (E)) = Prog then
+                  declare
+                     EL : constant String := Desktop_Launch.Label_Of (launchMenu.Entries (E));
+                  begin
+                     Lbl_L := Natural'Min (EL'Length, Lbl'Length);
+                     Lbl (1 .. Lbl_L) := EL (EL'First .. EL'First + Lbl_L - 1);
+                     Icon_I := launchMenu.Entries (E).Icon;
+                     Found := True;
+                     exit;
+                  end;
+               end if;
+            end loop;
+            if not Found then
+               Lbl_L := Natural'Min (Prog'Length, Lbl'Length);
+               Lbl (1 .. Lbl_L) := Prog (Prog'First .. Prog'First + Lbl_L - 1);
+               if Lbl_L > 4 and then Lbl (Lbl_L - 3 .. Lbl_L) = ".app" then
+                  Lbl_L := Lbl_L - 4;
+               end if;
+            end if;
+            Item.Kind := DIG.Item_Pinned_App;
+            Item.Key := DIG.Make_Key ("app:" & Prog);
+            Item.Label := DIG.Make_Label (Lbl (1 .. Lbl_L));
+            Item.Target := DIG.Make_Target (Prog);
+            Item.Icon_Token := Desktop_Icons.Icon_ID'Pos (Icon_I);
+            Item.Uses_Stock := False;
+            DIG.Append_Item (desktopIconGrid, Item);
+         end;
+      end loop;
+
+      --  2. Active Trust Zone @home/Desktop folders and files.
+      if desktopIconSnap.Desktop_Dir_Len > 0 then
+         declare
+            Dir : constant String :=
+              desktopIconSnap.Desktop_Dir (1 .. desktopIconSnap.Desktop_Dir_Len);
+         begin
+            for I in 1 .. desktopIconSnap.Entry_Count loop
+               declare
+                  E_Name : constant String :=
+                    desktopIconSnap.Entries (I).Name (1 .. desktopIconSnap.Entries (I).Name_Len);
+                  Full_P : constant String := DIT.Safe_Child_Path (Dir, E_Name);
+                  Item   : DIG.Desktop_Item;
+               begin
+                  if Full_P'Length > 0 then
+                     Item.Kind :=
+                       (if desktopIconSnap.Entries (I).Is_Dir
+                        then DIG.Item_Desktop_Folder
+                        else DIG.Item_Desktop_File);
+                     Item.Key := DIG.Make_Key ("fs:" & E_Name);
+                     Item.Label := DIG.Make_Label (E_Name);
+                     Item.Target := DIG.Make_Target (Full_P);
+                     Item.File_Size := desktopIconSnap.Entries (I).Size;
+                     Item.Uses_Stock := True;
+                     Item.Zone_Accent := Zone_Color;
+                     --  If this entry just arrived after a cross-window drop
+                     --  from Files onto the desktop, place it at the drop cell.
+                     if desktopDropPending and then nowMs <= desktopDropAtMs + 4_000 then
+                        declare
+                           Already_Saved : Boolean := False;
+                        begin
+                           for S_I in 1 .. desktopIconGrid.Saved_Count loop
+                              if DIG.Same_Key (desktopIconGrid.Saved (S_I).Key, Item.Key) then
+                                 Already_Saved := True;
+                                 exit;
+                              end if;
+                           end loop;
+                           if not Already_Saved then
+                              DIG.Set_Saved_Pos
+                                (desktopIconGrid, Item.Key, desktopDropCol, desktopDropRow);
+                              desktopDropPending := False;
+                           end if;
+                        end;
+                     end if;
+                     DIG.Append_Item (desktopIconGrid, Item);
+                  end if;
+               end;
+            end loop;
+         end;
+      end if;
+
+      --  3. Live mounted volumes (Owner mode only).
+      if not Desktop_Trust_Domains.Is_Guest_Active and then not Desktop_Trust_Domains.Is_Locked then
+         for I in 1 .. desktopIconSnap.Volume_Count loop
+            declare
+               Loc  : constant String :=
+                 desktopIconSnap.Volumes (I).Locator (1 .. desktopIconSnap.Volumes (I).Loc_Len);
+               Lbl  : constant String :=
+                 desktopIconSnap.Volumes (I).Label (1 .. desktopIconSnap.Volumes (I).Label_Len);
+               Item : DIG.Desktop_Item;
+            begin
+               Item.Kind := DIG.Item_Mounted_Volume;
+               Item.Key := DIG.Make_Key ("vol:" & Loc);
+               Item.Label := DIG.Make_Label (Lbl);
+               Item.Target := DIG.Make_Target (Loc);
+               Item.Ejectable := desktopIconSnap.Volumes (I).Ejectable;
+               Item.Uses_Stock := True;
+               DIG.Append_Item (desktopIconGrid, Item);
+            end;
+         end loop;
+      end if;
+
+      DIG.Finish_Rebuild (desktopIconGrid);
+      desktopIconsDirty := True;
+   end rebuildDesktopIconsGrid;
+
+   function desktopSnapContentEqual
+     (A, B : Desktop_Icon_FS.Snapshot) return Boolean
+   is
+   begin
+      if A.Desktop_Dir_Len /= B.Desktop_Dir_Len
+        or else (A.Desktop_Dir_Len > 0
+                 and then A.Desktop_Dir (1 .. A.Desktop_Dir_Len)
+                          /= B.Desktop_Dir (1 .. B.Desktop_Dir_Len))
+        or else A.Entry_Count /= B.Entry_Count
+        or else A.Volume_Count /= B.Volume_Count
+      then
+         return False;
+      end if;
+      for I in 1 .. A.Entry_Count loop
+         if A.Entries (I).Name_Len /= B.Entries (I).Name_Len
+           or else A.Entries (I).Is_Dir /= B.Entries (I).Is_Dir
+           or else A.Entries (I).Size /= B.Entries (I).Size
+           or else (A.Entries (I).Name_Len > 0
+                    and then A.Entries (I).Name (1 .. A.Entries (I).Name_Len)
+                             /= B.Entries (I).Name (1 .. B.Entries (I).Name_Len))
+         then
+            return False;
+         end if;
+      end loop;
+      for I in 1 .. A.Volume_Count loop
+         if A.Volumes (I).Loc_Len /= B.Volumes (I).Loc_Len
+           or else A.Volumes (I).Label_Len /= B.Volumes (I).Label_Len
+           or else A.Volumes (I).Ejectable /= B.Volumes (I).Ejectable
+           or else (A.Volumes (I).Loc_Len > 0
+                    and then A.Volumes (I).Locator (1 .. A.Volumes (I).Loc_Len)
+                             /= B.Volumes (I).Locator (1 .. B.Volumes (I).Loc_Len))
+           or else (A.Volumes (I).Label_Len > 0
+                    and then A.Volumes (I).Label (1 .. A.Volumes (I).Label_Len)
+                             /= B.Volumes (I).Label (1 .. B.Volumes (I).Label_Len))
+         then
+            return False;
+         end if;
+      end loop;
+      return True;
+   end desktopSnapContentEqual;
+
+   procedure saveDesktopIconsPrefs is
+   begin
+      desktopIconPrefs.Preset := desktopIconGrid.Preset;
+      desktopIconPrefs.Sort := desktopIconGrid.Sort;
+      desktopIconPrefs.Saved := desktopIconGrid.Saved;
+      desktopIconPrefs.Saved_Count := desktopIconGrid.Saved_Count;
+      Desktop_Icon_FS.Request_Save_Layout (desktopIconPrefs, desktopIconsShow);
+   end saveDesktopIconsPrefs;
+
+   procedure openDesktopItem
+     (Idx           : DIG.Item_Index;
+      Override_Zone : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain)
+   is
+      Item   : constant DIG.Desktop_Item := desktopIconGrid.Items (Idx);
+      Target : constant String := DIG.Target_Text (Item.Target);
+      Label  : constant String := DIG.Label_Text (Item.Label);
+      Domain : Domain_Identities.Domain_Identity := Override_Zone;
+   begin
+      case Item.Kind is
+         when DIG.Item_Pinned_App =>
+            if Domain_Identities."=" (Domain, Domain_Identities.No_Domain) then
+               if Desktop_Trust_Domains.Is_Guest_Active then
+                  Domain := Desktop_Trust_Domains.Active_Seat_Root;
+               else
+                  for E in 1 .. launchMenu.Count loop
+                     if Desktop_Launch.Program_Of (launchMenu.Entries (E)) = Target then
+                        Domain := Desktop_Trust_Domains.Default_Zone_For_Category
+                          (LM.Category_Name (launchMenu.Entries (E).Group));
+                        exit;
+                     end if;
+                  end loop;
+               end if;
+            end if;
+            trySpawnApplication (Target, Label, targetDomain => Domain);
+
+         when DIG.Item_Desktop_Folder | DIG.Item_Mounted_Volume =>
+            if Domain_Identities."=" (Domain, Domain_Identities.No_Domain) then
+               Domain :=
+                 (if Desktop_Trust_Domains.Is_Guest_Active
+                  then Desktop_Trust_Domains.Active_Seat_Root
+                  else Desktop_Trust_Domains.Default_Desktop_Zone);
+            end if;
+            trySpawnApplication ("files.app", "Files", targetDomain => Domain, arg => Target);
+
+         when DIG.Item_Desktop_File =>
+            if Domain_Identities."=" (Domain, Domain_Identities.No_Domain) then
+               Domain :=
+                 (if Desktop_Trust_Domains.Is_Guest_Active
+                  then Desktop_Trust_Domains.Active_Seat_Root
+                  else Desktop_Trust_Domains.Default_Desktop_Zone);
+            end if;
+            declare
+               Handler : constant String := DIT.Default_Handler_For_File (Label, False);
+            begin
+               trySpawnApplication (Handler, Label, targetDomain => Domain, arg => Target);
+            end;
+      end case;
+   end openDesktopItem;
+
+   procedure openDesktopContextMenu
+     (X, Y    : Natural;
+      Hit_Idx : DIG.Item_Count;
+      damage  : in out Rect)
+   is
+      Work : constant Rect := desktopWorkArea;
+      LX   : constant Natural := (if X >= Work.x then X - Work.x else 0);
+      LY   : constant Natural := (if Y >= Work.y then Y - Work.y else 0);
+   begin
+      if PM.Is_Open (desktopCtxState) then
+         declare
+            Old_C : constant CuBit.UI.Rect := PM.Covered (desktopCtxState);
+         begin
+            damage := unionRect (damage, (Work.x + Old_C.x, Work.y + Old_C.y, Old_C.w + 4, Old_C.h + 4));
+         end;
+         PM.Close (desktopCtxState);
+      end if;
+
+      desktopCtxTargetIdx := Hit_Idx;
+      if Hit_Idx in 1 .. desktopIconGrid.Count then
+         declare
+            Zones : DIU.Zone_List;
+            Z_Cnt : Natural := 0;
+         begin
+            if not Desktop_Trust_Domains.Is_Guest_Active then
+               Z_Cnt := Natural'Min
+                 (Desktop_Trust_Domains.Launchable_Zone_Count, DIU.Max_Zone_Entries);
+               for I in 1 .. Z_Cnt loop
+                  declare
+                     zId  : Domain_Identities.Domain_Identity;
+                     zLbl : Desktop_Trust_Domains.DCA.Label_Text;
+                     zLen : Desktop_Trust_Domains.DCA.Label_Length;
+                     zAcc : Unsigned_32;
+                     zSh  : Boolean;
+                     pragma Unreferenced (zLbl, zLen, zAcc, zSh);
+                  begin
+                     Desktop_Trust_Domains.Launchable_Zone_At (I, zId, zLbl, zLen, zAcc, zSh);
+                     declare
+                        Tx : constant String := Desktop_Trust_Domains.Label_Text (zId);
+                        N  : constant Natural := Natural'Min (Tx'Length, Zones (I).Label'Length);
+                     begin
+                        Zones (I).Label (1 .. N) := Tx (Tx'First .. Tx'First + N - 1);
+                        Zones (I).Len := N;
+                     end;
+                  end;
+               end loop;
+            end if;
+            DIU.Build_Item_Menu
+              (desktopCtxModel, desktopIconGrid.Items (Hit_Idx), Zones, Z_Cnt);
+         end;
+      else
+         DIU.Build_Background_Menu
+           (desktopCtxModel,
+            desktopIconGrid.Preset,
+            desktopIconGrid.Sort,
+            Can_Create_Files => desktopIconSnap.Desktop_Dir_Len > 0);
+      end if;
+
+      PM.Open (desktopCtxState, desktopCtxModel, LX, LY, (0, 0, Work.w, Work.h));
+      desktopCtxDirty := True;
+      declare
+         New_C : constant CuBit.UI.Rect := PM.Covered (desktopCtxState);
+      begin
+         damage := unionRect (damage, (Work.x + New_C.x, Work.y + New_C.y, New_C.w + 4, New_C.h + 4));
+      end;
+   end openDesktopContextMenu;
+
+   procedure executeDesktopCtxCommand (Cmd : PM.Command; damage : in out Rect) is
+      use type DIG.Item_Count;
+      Changed : Boolean := False;
+   begin
+      if Cmd = DIU.Cmd_None then
+         return;
+      end if;
+
+      if Cmd = DIU.Cmd_New_Folder then
+         DIU.Open_New_Folder (desktopIconModal, activeDesktopZoneLabel);
+         damage := unionRect (damage, primaryBounds);
+      elsif Cmd = DIU.Cmd_Refresh then
+         Desktop_Icon_FS.Request_Refresh;
+         desktopIconsDirty := True;
+         damage := unionRect (damage, desktopWorkArea);
+      elsif Cmd = DIU.Cmd_Clean_Up then
+         DIG.Clean_Up_Grid (desktopIconGrid, desktopIconGrid.Sort);
+         saveDesktopIconsPrefs;
+         desktopIconsDirty := True;
+         damage := unionRect (damage, desktopWorkArea);
+      elsif Cmd in DIU.Cmd_Sort_Manual .. DIU.Cmd_Sort_Type then
+         desktopIconPrefs.Sort :=
+           (if Cmd = DIU.Cmd_Sort_Manual then DIG.Sort_Manual
+            elsif Cmd = DIU.Cmd_Sort_Name then DIG.Sort_By_Name
+            elsif Cmd = DIU.Cmd_Sort_Kind then DIG.Sort_By_Kind
+            else DIG.Sort_By_Type);
+         DIG.Clean_Up_Grid (desktopIconGrid, desktopIconPrefs.Sort);
+         saveDesktopIconsPrefs;
+         desktopIconsDirty := True;
+         damage := unionRect (damage, desktopWorkArea);
+      elsif Cmd in DIU.Cmd_Size_32 .. DIU.Cmd_Size_64 then
+         desktopIconPrefs.Preset :=
+           (if Cmd = DIU.Cmd_Size_32 then DIG.Size_32
+            elsif Cmd = DIU.Cmd_Size_48 then DIG.Size_48
+            else DIG.Size_64);
+         rebuildDesktopIconsGrid;
+         saveDesktopIconsPrefs;
+         damage := unionRect (damage, desktopWorkArea);
+      elsif Cmd = DIU.Cmd_Open_Appearance then
+         trySpawnApplication ("settings.app", "Settings", arg => "appearance");
+      elsif Cmd = DIU.Cmd_Open_Display then
+         trySpawnApplication ("settings.app", "Settings", arg => "displays");
+      elsif desktopCtxTargetIdx in 1 .. desktopIconGrid.Count then
+         declare
+            Item : constant DIG.Desktop_Item := desktopIconGrid.Items (desktopCtxTargetIdx);
+         begin
+            if Cmd = DIU.Cmd_Open then
+               openDesktopItem (desktopCtxTargetIdx);
+            elsif Cmd > DIU.Cmd_Open_In_Zone_Base
+              and then Cmd <= DIU.Cmd_Open_In_Zone_Base + DIU.Max_Zone_Entries
+            then
+               declare
+                  Z_Idx : constant Positive := Positive (Cmd - DIU.Cmd_Open_In_Zone_Base);
+                  zId   : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
+                  zLbl  : Desktop_Trust_Domains.DCA.Label_Text;
+                  zLen  : Desktop_Trust_Domains.DCA.Label_Length;
+                  zAcc  : Unsigned_32;
+                  zSh   : Boolean;
+                  pragma Unreferenced (zLbl, zLen, zAcc, zSh);
+               begin
+                  if Z_Idx <= Desktop_Trust_Domains.Launchable_Zone_Count then
+                     Desktop_Trust_Domains.Launchable_Zone_At (Z_Idx, zId, zLbl, zLen, zAcc, zSh);
+                     openDesktopItem (desktopCtxTargetIdx, Override_Zone => zId);
+                  end if;
+               end;
+            elsif Cmd = DIU.Cmd_Unpin and then Item.Kind = DIG.Item_Pinned_App then
+               DIS.Unpin (desktopIconPrefs, DIG.Target_Text (Item.Target), Changed);
+               if Changed then
+                  rebuildDesktopIconsGrid;
+                  saveDesktopIconsPrefs;
+                  damage := unionRect (damage, desktopWorkArea);
+               end if;
+            elsif Cmd = DIU.Cmd_Rename
+              and then Item.Kind in DIG.Item_Desktop_Folder | DIG.Item_Desktop_File
+            then
+               DIU.Open_Rename (desktopIconModal, Item, activeDesktopZoneLabel);
+               damage := unionRect (damage, primaryBounds);
+            elsif Cmd = DIU.Cmd_Delete
+              and then Item.Kind in DIG.Item_Desktop_Folder | DIG.Item_Desktop_File
+            then
+               DIU.Open_Delete (desktopIconModal, Item, activeDesktopZoneLabel);
+               damage := unionRect (damage, primaryBounds);
+            elsif Cmd = DIU.Cmd_Eject and then Item.Kind = DIG.Item_Mounted_Volume then
+               Desktop_Icon_FS.Request_Eject (DIG.Target_Text (Item.Target));
+            elsif Cmd = DIU.Cmd_Properties then
+               DIU.Open_Properties (desktopIconModal, Item, activeDesktopZoneLabel);
+               damage := unionRect (damage, primaryBounds);
+            end if;
+         end;
+      end if;
+   end executeDesktopCtxCommand;
+
+   procedure handleDesktopModalOutcome (Outc : DIU.Modal_Outcome; damage : in out Rect) is
+      use type DIU.Modal_Outcome;
+      Dir : constant String :=
+        (if desktopIconSnap.Desktop_Dir_Len > 0
+         then desktopIconSnap.Desktop_Dir (1 .. desktopIconSnap.Desktop_Dir_Len)
+         else DIT.Zone_Desktop_Dir (activeDesktopZoneSlug));
+   begin
+      if Outc = DIU.Outcome_None then
+         return;
+      end if;
+      damage := unionRect (damage, inflateRect (desktopIconModalRect, DROP_SHADOW_DEPTH + 4));
+      case Outc is
+         when DIU.Outcome_None =>
+            null;
+         when DIU.Outcome_Cancelled =>
+            DIU.Close (desktopIconModal);
+            releaseLayer (desktopModalLayer);
+         when DIU.Outcome_Create_Folder =>
+            Desktop_Icon_FS.Request_New_Folder (Dir, DIU.Input_Text (desktopIconModal));
+            DIU.Close (desktopIconModal);
+            releaseLayer (desktopModalLayer);
+         when DIU.Outcome_Rename_Entry =>
+            Desktop_Icon_FS.Request_Rename
+              (Dir,
+               DIG.Label_Text (desktopIconModal.Item.Label),
+               DIU.Input_Text (desktopIconModal));
+            DIU.Close (desktopIconModal);
+            releaseLayer (desktopModalLayer);
+         when DIU.Outcome_Delete_Entry =>
+            Desktop_Icon_FS.Request_Delete
+              (Dir,
+               DIG.Label_Text (desktopIconModal.Item.Label),
+               Is_Folder => (desktopIconModal.Item.Kind = DIG.Item_Desktop_Folder));
+            DIU.Close (desktopIconModal);
+            releaseLayer (desktopModalLayer);
+      end case;
+   end handleDesktopModalOutcome;
+
+   procedure drawDesktopIcons is
+      Work  : constant Rect := desktopWorkArea;
+      Scale : constant DG.UI_Scale := currentLayerScale;
+      use type DG.UI_Scale;
+   begin
+      if not desktopIconsShow or else Desktop_Trust_Domains.Is_Locked
+        or else isEmpty (Work) or else desktopIconGrid.Count = 0
+      then
+         if Desktop_Layer.Ready (desktopIconsLayer) then
+            releaseLayer (desktopIconsLayer);
+         end if;
+         return;
+      end if;
+
+      if Work /= desktopIconsWorkRect then
+         rebuildDesktopIconsGrid;
+      end if;
+
+      if desktopIconsDirty
+        or else not Desktop_Layer.Ready (desktopIconsLayer)
+        or else Scale /= desktopIconsRenderScale
+        or else themeRevision /= desktopIconsRenderTheme
+      then
+         declare
+            UC : CuBit.UI.Canvas;
+            OK : Boolean := False;
+         begin
+            Desktop_Layer.Begin_Draw (desktopIconsLayer, Work.w, Work.h, Scale, UC, OK);
+            if OK then
+               --  Clear to fully transparent for Alpha_Straight compositing over wallpaper.
+               declare
+                  Phys_H : constant Natural := Desktop_Layer.Buffer_Height (desktopIconsLayer);
+                  Phys_W : constant Natural := Desktop_Layer.Buffer_Width (desktopIconsLayer);
+               begin
+                  for Y in 0 .. Phys_H - 1 loop
+                     declare
+                        Row : array (0 .. Phys_W - 1) of Unsigned_32
+                          with Import, Address => UC.addr + Storage_Offset (Y * UC.pitch);
+                     begin
+                        Row := [others => 0];
+                     end;
+                  end loop;
+               end;
+               DIR.Render
+                 (desktopIconRenderer, UC, desktopIconGrid, CuBit.UI.Current_Theme,
+                  Focused => (focusSurface = 0));
+               commitLayer (desktopIconsLayer);
+               desktopIconsDirty := False;
+               desktopIconsRenderScale := Scale;
+               desktopIconsRenderTheme := themeRevision;
+            end if;
+         end;
+      end if;
+
+      drawLayerAlpha (desktopIconsLayer, Work.x, Work.y);
+   end drawDesktopIcons;
+
+   procedure drawDesktopContextMenu is
+      Work  : constant Rect := desktopWorkArea;
+      Scale : constant DG.UI_Scale := currentLayerScale;
+   begin
+      if not PM.Is_Open (desktopCtxState) or else Desktop_Trust_Domains.Is_Locked then
+         if Desktop_Layer.Ready (desktopContextLayer) then
+            releaseLayer (desktopContextLayer);
+         end if;
+         return;
+      end if;
+
+      declare
+         Cov : constant CuBit.UI.Rect := PM.Covered (desktopCtxState);
+      begin
+         if Cov.w = 0 or else Cov.h = 0 then
+            return;
+         end if;
+         if desktopCtxDirty or else not Desktop_Layer.Ready (desktopContextLayer) then
+            declare
+               UC : CuBit.UI.Canvas;
+               OK : Boolean := False;
+            begin
+               Desktop_Layer.Begin_Draw (desktopContextLayer, Work.w, Work.h, Scale, UC, OK);
+               if OK then
+                  --  Clear full transparent menu layer, then paint Popup_Menus.
+                  declare
+                     Phys_H : constant Natural := Desktop_Layer.Buffer_Height (desktopContextLayer);
+                     Phys_W : constant Natural := Desktop_Layer.Buffer_Width (desktopContextLayer);
+                  begin
+                     for Y in 0 .. Phys_H - 1 loop
+                        declare
+                           Row : array (0 .. Phys_W - 1) of Unsigned_32
+                             with Import, Address => UC.addr + Storage_Offset (Y * UC.pitch);
+                        begin
+                           Row := [others => 0];
+                        end;
+                     end loop;
+                  end;
+                  CuBit.UI.Controls.Clear (desktopCtxCtrlMap);
+                  PM.Draw (UC, desktopCtxCtrlMap, desktopCtxState, desktopCtxModel,
+                           CuBit.UI.Current_Theme, Base => 9_000);
+                  --  Promote opaque alpha on drawn popup menu pixels for Alpha_Straight.
+                  declare
+                     Phys_H : constant Natural := Desktop_Layer.Buffer_Height (desktopContextLayer);
+                     Phys_W : constant Natural := Desktop_Layer.Buffer_Width (desktopContextLayer);
+                  begin
+                     for Y in 0 .. Phys_H - 1 loop
+                        declare
+                           Row : array (0 .. Phys_W - 1) of Unsigned_32
+                             with Import, Address => UC.addr + Storage_Offset (Y * UC.pitch);
+                        begin
+                           for X in Row'Range loop
+                              if (Row (X) and 16#00FF_FFFF#) /= 0 then
+                                 Row (X) := Row (X) or 16#FF00_0000#;
+                              end if;
+                           end loop;
+                        end;
+                     end loop;
+                  end;
+                  commitLayer (desktopContextLayer);
+                  desktopCtxDirty := False;
+               end if;
+            end;
+         end if;
+         drawLayerAlpha (desktopContextLayer, Work.x, Work.y);
+      end;
+   end drawDesktopContextMenu;
+
+   procedure drawDesktopIconModal is
+      PB    : constant Rect := primaryBounds;
+      Scale : constant DG.UI_Scale := currentLayerScale;
+      MW, MH : Positive;
+      MX, MY : Natural;
+   begin
+      if not DIU.Is_Open (desktopIconModal) or else Desktop_Trust_Domains.Is_Locked then
+         if Desktop_Layer.Ready (desktopModalLayer) then
+            releaseLayer (desktopModalLayer);
+         end if;
+         desktopIconModalRect := (others => 0);
+         return;
+      end if;
+
+      DIU.Measure
+        (desktopIconModal,
+         Max_W => (if PB.w > 48 then PB.w - 48 else PB.w),
+         Max_H => (if PB.h > TASKBAR_H + 48 then PB.h - TASKBAR_H - 48 else PB.h),
+         Out_W => MW,
+         Out_H => MH);
+      MX := PB.x + (if PB.w > MW then (PB.w - MW) / 2 else 0);
+      MY := PB.y + (if PB.h > TASKBAR_H + MH then (PB.h - TASKBAR_H - MH) / 2 else 0);
+      desktopIconModalRect := (x => MX, y => MY, w => MW, h => MH);
+
+      if desktopIconModal.Dirty or else not Desktop_Layer.Ready (desktopModalLayer)
+        or else Desktop_Layer.Logical_Width (desktopModalLayer) /= MW
+        or else Desktop_Layer.Logical_Height (desktopModalLayer) /= MH
+      then
+         declare
+            UC : CuBit.UI.Canvas;
+            OK : Boolean := False;
+         begin
+            Desktop_Layer.Begin_Draw (desktopModalLayer, MW, MH, Scale, UC, OK);
+            if OK then
+               DIU.Render (desktopIconModal, UC, CuBit.UI.Current_Theme);
+               commitLayer (desktopModalLayer);
+            end if;
+         end;
+      end if;
+
+      drawSoftShadow (MX, MY, MW, MH);
+      drawLayer (desktopModalLayer, MX, MY);
+   end drawDesktopIconModal;
+
    procedure drawDesktopShell is
       Timed : constant Boolean := Desktop_Timing_Policy.Enabled and then nativeOutputPass;
       Started : Unsigned_64 := (if Timed then timingNow else 0);
@@ -11643,6 +12523,15 @@ procedure main is
       end if;
 
       if Desktop_Trust_Domains.Is_Locked then
+         if Desktop_Layer.Ready (desktopIconsLayer) then
+            releaseLayer (desktopIconsLayer);
+         end if;
+         if Desktop_Layer.Ready (desktopContextLayer) then
+            releaseLayer (desktopContextLayer);
+         end if;
+         if Desktop_Layer.Ready (desktopModalLayer) then
+            releaseLayer (desktopModalLayer);
+         end if;
          drawSeatGreeter;
          drawLayerRole (CLS.Input_Method_Layer);
          drawLayerRole (CLS.Assistive_Overlay_Layer);
@@ -11652,7 +12541,7 @@ procedure main is
       end if;
 
       --  Total compositor z-order (bottom to top):
-      --  Wallpaper -> Bottom_Layer -> Window_Layer -> Deskbar (Shell) ->
+      --  Wallpaper -> Desktop Icons -> Bottom_Layer -> Window_Layer -> Deskbar (Shell) ->
       --  App_Overlay_Layer (suppressed by trusted modals/lock/Super+Shift+O) ->
       --  Shell popups -> Input_Method_Layer -> Trusted Modals ->
       --  Toast/Tooltip/SuperHints -> Assistive_Overlay_Layer.
@@ -11661,6 +12550,7 @@ procedure main is
       Desktop_Path_Timing.Leave (backdropPixels);
       if Timed then noteTiming (Shell_Wallpaper, Started); Started := timingNow; end if;
 
+      drawDesktopIcons;
       drawLayerRole (CLS.Bottom_Layer);
 
       for i in store.Surfaces'Range loop
@@ -11688,6 +12578,7 @@ procedure main is
       drawDeskbarPanel;
       panelShown := (if deskbarPanelOpen then panelRect else (others => 0));
       drawClipboardMenu;
+      drawDesktopContextMenu;
       drawLayerRole (CLS.Input_Method_Layer);
       drawShutdownDialog;
       drawForceQuitDialog;
@@ -11695,6 +12586,7 @@ procedure main is
       drawGatekeeperModal;
       drawOSSealPairModal;
       drawAuthorityModal;
+      drawDesktopIconModal;
       drawToast;
       drawTooltip;
       drawSuperHints;
@@ -12468,6 +13360,23 @@ procedure main is
      (if clockDateKnown
       then (Known => True, Minute => DN.Minute_Of_Day (clockDate.Hour * 60 + clockDate.Minute))
       else (Known => False));
+
+   procedure postDesktopIconToast (Title_Text, Detail_Text : String; Urgent : Boolean := False) is
+      N : constant DN.Notification :=
+        DN.Make
+          (Kind    => DN.Desktop,
+           Process => 0,
+           Name    => "Desktop",
+           Level   => (if Urgent then DN.Normal else DN.Low),
+           Icon    => Desktop_Icons.Files,
+           Accent  => (Declared => False),
+           Now_Ms  => nowMs,
+           At_Wall => wallNow,
+           Title   => Title_Text,
+           Detail  => Detail_Text);
+   begin
+      postNotification (N);
+   end postDesktopIconToast;
 
    procedure postLaunchNotice
      (Notice : Desktop_Launch_Notice.Notice; Process : Process_ID)
@@ -17516,7 +18425,8 @@ procedure main is
    procedure trySpawnApplication
      (name         : String;
       label        : String;
-      targetDomain : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain)
+      targetDomain : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
+      arg          : String := "")
    is
       msg       : Message := NULL_MESSAGE;
       New_Token : Unsigned_64;
@@ -17569,7 +18479,7 @@ procedure main is
          return;
       end if;
 
-      Desktop_Procmgr_Worker.Try_Enqueue_Launch (New_Token, name, msg, Enqueued);
+      Desktop_Procmgr_Worker.Try_Enqueue_Launch (New_Token, name, msg, Enqueued, Arg => arg);
       if not Enqueued then
          if Desktop_Procmgr_Worker.Launch_Queue_Full then
             debugPrint ("desktop: launch of " & name & " not sent: launch queue full" & LF);
@@ -20170,6 +21080,81 @@ procedure main is
          return;
       end if;
 
+      --  Desktop Icons modal (New Folder / Rename / Delete / Properties).
+      if DIU.Is_Open (desktopIconModal) then
+         declare
+            use type DIU.Modal_Outcome;
+            MR      : constant Rect := desktopIconModalRect;
+            Inside  : constant Boolean := pointInRect (cursorX, cursorY, MR);
+            LX      : constant Natural := (if cursorX >= MR.x then cursorX - MR.x else 0);
+            LY      : constant Natural := (if cursorY >= MR.y then cursorY - MR.y else 0);
+            Changed : Boolean := False;
+            Outc    : DIU.Modal_Outcome := DIU.Outcome_None;
+         begin
+            if leftDown and then not leftWasDown then
+               if Inside then
+                  DIU.Handle_Pointer (desktopIconModal, CuBit.UI.Controls.Pointer_Press, LX, LY, Changed, Outc);
+               end if;
+            elsif not leftDown and then leftWasDown then
+               DIU.Handle_Pointer (desktopIconModal, CuBit.UI.Controls.Pointer_Release, LX, LY, Changed, Outc);
+            elsif Inside then
+               DIU.Handle_Pointer (desktopIconModal, CuBit.UI.Controls.Pointer_Move, LX, LY, Changed, Outc);
+            end if;
+            if Outc /= DIU.Outcome_None then
+               handleDesktopModalOutcome (Outc, damage);
+            elsif Changed then
+               damage := unionRect (damage, inflateRect (MR, DROP_SHADOW_DEPTH + 4));
+            end if;
+         end;
+         scheduleRedrawRect (damage);
+         lastButtons := buttons;
+         cursorStyle := POINTER_DEFAULT;
+         scheduleCursorPresent;
+         return;
+      end if;
+
+      --  Desktop Icons context menu (Popup_Menus).
+      if PM.Is_Open (desktopCtxState) then
+         declare
+            Work    : constant Rect := desktopWorkArea;
+            Old_Cov : constant CuBit.UI.Rect := PM.Covered (desktopCtxState);
+            LX      : constant Natural := (if cursorX >= Work.x then cursorX - Work.x else 0);
+            LY      : constant Natural := (if cursorY >= Work.y then cursorY - Work.y else 0);
+            Chosen  : PM.Command := PM.NO_COMMAND;
+            Cons    : Boolean := False;
+         begin
+            if leftDown and then not leftWasDown then
+               PM.Handle_Pointer (desktopCtxState, desktopCtxModel, CuBit.UI.Controls.Pointer_Press, LX, LY, Chosen, Cons);
+            elsif not leftDown and then leftWasDown then
+               PM.Handle_Pointer (desktopCtxState, desktopCtxModel, CuBit.UI.Controls.Pointer_Release, LX, LY, Chosen, Cons);
+            elsif (buttons and 2) /= 0 and then (lastButtons and 2) = 0 then
+               PM.Close (desktopCtxState);
+               Cons := True;
+            else
+               PM.Handle_Pointer (desktopCtxState, desktopCtxModel, CuBit.UI.Controls.Pointer_Move, LX, LY, Chosen, Cons);
+            end if;
+            desktopCtxDirty := True;
+            damage := unionRect (damage, (Work.x + Old_Cov.x, Work.y + Old_Cov.y, Old_Cov.w + 4, Old_Cov.h + 4));
+            if PM.Is_Open (desktopCtxState) then
+               declare
+                  New_Cov : constant CuBit.UI.Rect := PM.Covered (desktopCtxState);
+               begin
+                  damage := unionRect (damage, (Work.x + New_Cov.x, Work.y + New_Cov.y, New_Cov.w + 4, New_Cov.h + 4));
+               end;
+            else
+               releaseLayer (desktopContextLayer);
+            end if;
+            if Chosen /= PM.NO_COMMAND then
+               executeDesktopCtxCommand (Chosen, damage);
+            end if;
+         end;
+         scheduleRedrawRect (damage);
+         lastButtons := buttons;
+         cursorStyle := POINTER_DEFAULT;
+         scheduleCursorPresent;
+         return;
+      end if;
+
       --  Track pointer hover over Deskbar Seat & Agent toolkit buttons.
       if shellSurfaceVisible then
          declare
@@ -20375,7 +21360,7 @@ procedure main is
          end;
       end if;
 
-      --  Right-click on an Apps submenu item opens the "Open in Zone" picker.
+      --  Right-click on an Apps submenu item opens the "Open in Zone / Pin to Desktop" picker.
       if launchMenuOpen and then (buttons and 2) /= 0 and then (lastButtons and 2) = 0 then
          declare
             use type Desktop_Launch.Entry_Kind;
@@ -20386,17 +21371,16 @@ procedure main is
          begin
             if entryIdx in 1 .. launchMenu.Count
               and then launchMenu.Entries (entryIdx).Kind = Desktop_Launch.Launch_Program
-              and then not Desktop_Trust_Domains.Is_Guest_Active
             then
-               Desktop_Trust_Domains.Refresh (nowMonotonic, Force => True);
-               if Desktop_Trust_Domains.Launchable_Zone_Count > 0 then
-                  launchZoneOpen := True;
-                  launchZoneEntry := entryIdx;
-                  launchZoneSubItem := subItem;
-                  launchZoneHover := 0;
-                  damage := unionRect (damage, inflateRect (unionRect (area, launchMenuArea), 4));
-                  handledChromeClick := True;
+               if not Desktop_Trust_Domains.Is_Guest_Active then
+                  Desktop_Trust_Domains.Refresh (nowMonotonic, Force => True);
                end if;
+               launchZoneOpen := True;
+               launchZoneEntry := entryIdx;
+               launchZoneSubItem := subItem;
+               launchZoneHover := 0;
+               damage := unionRect (damage, inflateRect (unionRect (area, launchMenuArea), 4));
+               handledChromeClick := True;
             elsif launchZoneOpen then
                launchZoneOpen := False;
                launchZoneHover := 0;
@@ -20467,6 +21451,7 @@ procedure main is
             pointInRect (cursorX, cursorY, launchZoneMenuRect)
          then
             declare
+               cnt  : constant Natural := Desktop_Trust_Domains.Launchable_Zone_Count;
                zIdx : constant Natural := hitLaunchZoneItem (cursorX, cursorY);
                zId  : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
                zLbl : Desktop_Trust_Domains.DCA.Label_Text;
@@ -20476,7 +21461,26 @@ procedure main is
                pragma Unreferenced (zLbl, zLen, zAcc, zSh);
             begin
                damage := unionRect (damage, inflateRect (launchMenuArea, 4));
-               if zIdx > 0 and then launchZoneEntry in 1 .. launchMenu.Count then
+               if zIdx = cnt + 1 and then launchZoneEntry in 1 .. launchMenu.Count then
+                  declare
+                     Prog    : constant String := Desktop_Launch.Program_Of (launchMenu.Entries (launchZoneEntry));
+                     Changed : Boolean := False;
+                  begin
+                     if DIS.Is_Pinned (desktopIconPrefs, Prog) then
+                        DIS.Unpin (desktopIconPrefs, Prog, Changed);
+                     else
+                        DIS.Pin (desktopIconPrefs, Prog, Changed);
+                     end if;
+                     if Changed then
+                        rebuildDesktopIconsGrid;
+                        saveDesktopIconsPrefs;
+                        damage := unionRect (damage, desktopWorkArea);
+                     end if;
+                  end;
+                  launchZoneOpen := False;
+                  launchZoneHover := 0;
+                  launchMenuOpen := False;
+               elsif zIdx in 1 .. cnt and then launchZoneEntry in 1 .. launchMenu.Count then
                   Desktop_Trust_Domains.Launchable_Zone_At (zIdx, zId, zLbl, zLen, zAcc, zSh);
                   launchZoneOpen := False;
                   launchZoneHover := 0;
@@ -20655,16 +21659,82 @@ procedure main is
                end if;
             end if;
          end if;
+         if not handledChromeClick and then idx < 0
+           and then desktopIconsShow
+           and then not Desktop_Trust_Domains.Is_Locked
+           and then pointInRect (cursorX, cursorY, desktopWorkArea)
+           and then not (shellSurfaceVisible and then pointInRect (cursorX, cursorY, taskbarRect))
+         then
+            --  Clicking the desktop background focuses the desktop (unfocusing windows)
+            --  and dispatches selection / double-click / marquee / drag-start.
+            setFocusSurface (0);
+            declare
+               Work : constant Rect := desktopWorkArea;
+               LX   : constant Natural := cursorX - Work.x;
+               LY   : constant Natural := cursorY - Work.y;
+               Outc : DIG.Pointer_Outcome;
+            begin
+               DIG.Handle_Pointer_Down
+                 (desktopIconGrid, LX, LY, nowMs,
+                  Ctrl    => desktopCtrlDown,
+                  Shift   => desktopShiftDown,
+                  Outcome => Outc);
+               if Outc.Changed then
+                  desktopIconsDirty := True;
+                  damage := unionRect (damage, Work);
+               end if;
+               if Outc.Double_Clicked in 1 .. desktopIconGrid.Count then
+                  openDesktopItem (Outc.Double_Clicked);
+               end if;
+            end;
+         end if;
          if not titlePress then
             CuBit.Click_Sequences.Reset (titleClicks);
          end if;
       elsif not leftDown and then leftWasDown
       then
+         if desktopIconGrid.Drag /= DIG.Drag_None then
+            declare
+               Work : constant Rect := desktopWorkArea;
+               LX   : constant Natural := (if cursorX >= Work.x then cursorX - Work.x else 0);
+               LY   : constant Natural := (if cursorY >= Work.y then cursorY - Work.y else 0);
+               Outc : DIG.Pointer_Outcome;
+            begin
+               DIG.Handle_Pointer_Up (desktopIconGrid, LX, LY, Outc);
+               if Outc.Changed then
+                  desktopIconsDirty := True;
+                  damage := unionRect (damage, Work);
+               end if;
+               if Outc.Layout_Persisted then
+                  saveDesktopIconsPrefs;
+               end if;
+            end;
+         end if;
          if CuBit.Click_Sequences.Needs_Release (titleClicks) then
             CuBit.Click_Sequences.Release
               (titleClicks, (cursorX, cursorY), Click_Ms);
          end if;
          if pointerSurfaceId /= 0 then
+            --  If the user dragged out of a client window (e.g. Files) and
+            --  released over the desktop wallpaper, capture the target grid
+            --  cell and trigger immediate Desktop folder refresh checks so
+            --  dropped files appear right where they were released.
+            if desktopIconsShow and then not Desktop_Trust_Domains.Is_Locked
+              and then pointInRect (cursorX, cursorY, desktopWorkArea)
+              and then not (shellSurfaceVisible and then pointInRect (cursorX, cursorY, taskbarRect))
+              and then hitSurface (cursorX, cursorY) < 0
+            then
+               declare
+                  Work : constant Rect := desktopWorkArea;
+                  LX   : constant Natural := (if cursorX >= Work.x then cursorX - Work.x else 0);
+                  LY   : constant Natural := (if cursorY >= Work.y then cursorY - Work.y else 0);
+               begin
+                  DIG.Pixel_To_Cell
+                    (desktopIconGrid.Metrics, LX, LY, desktopDropCol, desktopDropRow);
+                  desktopDropPending := True;
+                  desktopDropAtMs := nowMs;
+               end;
+            end if;
             queuePointer (INPUT_POINTER_UP,
                           pointerSurfaceId,
                           cursorX,
@@ -20743,6 +21813,54 @@ procedure main is
             --  presented with this latest position. Intermediate mouse
             --  positions drained in the same pass require no repaint at all.
          end if;
+      end if;
+
+      --  Desktop Icons hover aura, drag preview, and wallpaper right-click menu.
+      if desktopIconsShow and then not Desktop_Trust_Domains.Is_Locked
+        and then not handledChromeClick
+        and then dragMode = DRAG_NONE
+        and then pointerSurfaceId = 0
+        and then not launchMenuOpen
+        and then not deskbarPanelOpen
+        and then not groupListOpen
+        and then not clipboardMenuOpen
+      then
+         declare
+            Work    : constant Rect := desktopWorkArea;
+            Over_BG : constant Boolean :=
+              pointInRect (cursorX, cursorY, Work)
+              and then not (shellSurfaceVisible and then pointInRect (cursorX, cursorY, taskbarRect))
+              and then hitSurface (cursorX, cursorY) < 0;
+            LX      : constant Natural := (if cursorX >= Work.x then cursorX - Work.x else 0);
+            LY      : constant Natural := (if cursorY >= Work.y then cursorY - Work.y else 0);
+            Changed : Boolean := False;
+         begin
+            if Over_BG or else desktopIconGrid.Drag /= DIG.Drag_None then
+               DIG.Handle_Pointer_Move (desktopIconGrid, LX, LY, Changed);
+               if Changed then
+                  desktopIconsDirty := True;
+                  damage := unionRect (damage, Work);
+               end if;
+            elsif desktopIconGrid.Hover_Index /= 0 then
+               desktopIconGrid.Hover_Index := 0;
+               desktopIconsDirty := True;
+               damage := unionRect (damage, Work);
+            end if;
+
+            if Over_BG and then (buttons and 2) /= 0 and then (lastButtons and 2) = 0 then
+               declare
+                  Hit_I : DIG.Item_Count := 0;
+               begin
+                  setFocusSurface (0);
+                  DIG.Handle_Secondary_Press (desktopIconGrid, LX, LY, Hit_I, Changed);
+                  if Changed then
+                     desktopIconsDirty := True;
+                     damage := unionRect (damage, Work);
+                  end if;
+                  openDesktopContextMenu (cursorX, cursorY, Hit_I, damage);
+               end;
+            end if;
+         end;
       end if;
 
       updateChromeHover (damage);
@@ -20893,6 +22011,8 @@ procedure main is
       elsif Desktop_Trust_Domains.Is_Locked
         or else osSealPairOpen
         or else authorityModalOpen
+        or else DIU.Is_Open (desktopIconModal)
+        or else PM.Is_Open (desktopCtxState)
         or else Desktop_Agent_Consent.Prompt_Visible
         or else Desktop_Gatekeeper.Is_Open (gatekeeperModal)
       then
@@ -21261,6 +22381,58 @@ procedure main is
                end if;
                damage := unionRect (damage, inflateRect (shutdownDialogRect, DROP_SHADOW_DEPTH + 4));
                scheduleRedrawRect (inflateRect (damage, 2));
+            elsif not release and then DIU.Is_Open (desktopIconModal) then
+               declare
+                  use type DIU.Modal_Outcome;
+                  Mods    : constant UIK.Modifier_Set :=
+                    (UIK.Shift => desktopShiftDown,
+                     UIK.Ctrl  => desktopCtrlDown,
+                     UIK.Alt   => desktopAltDown,
+                     UIK.Super => desktopSuperDown);
+                  Changed : Boolean := False;
+                  Outc    : DIU.Modal_Outcome := DIU.Outcome_None;
+               begin
+                  DIU.Handle_Key (desktopIconModal, key, Mods, ch, Changed, Outc);
+                  if Outc /= DIU.Outcome_None then
+                     handleDesktopModalOutcome (Outc, damage);
+                     scheduleRedrawRect (inflateRect (damage, 2));
+                  elsif Changed then
+                     scheduleRedrawRect (inflateRect (desktopIconModalRect, DROP_SHADOW_DEPTH + 4));
+                  end if;
+               end;
+            elsif not release and then PM.Is_Open (desktopCtxState) then
+               declare
+                  Work    : constant Rect := desktopWorkArea;
+                  Old_Cov : constant CuBit.UI.Rect := PM.Covered (desktopCtxState);
+                  Mods    : constant UIK.Modifier_Set :=
+                    (UIK.Shift => desktopShiftDown,
+                     UIK.Ctrl  => desktopCtrlDown,
+                     UIK.Alt   => desktopAltDown,
+                     UIK.Super => desktopSuperDown);
+                  Chosen  : PM.Command := PM.NO_COMMAND;
+                  Cons    : Boolean := False;
+               begin
+                  PM.Handle_Chord
+                    (desktopCtxState, desktopCtxModel,
+                     (Modifiers => Mods, Pressed => key), Chosen, Cons);
+                  desktopCtxDirty := True;
+                  damage := unionRect
+                    (damage, (Work.x + Old_Cov.x, Work.y + Old_Cov.y, Old_Cov.w + 4, Old_Cov.h + 4));
+                  if PM.Is_Open (desktopCtxState) then
+                     declare
+                        New_Cov : constant CuBit.UI.Rect := PM.Covered (desktopCtxState);
+                     begin
+                        damage := unionRect
+                          (damage, (Work.x + New_Cov.x, Work.y + New_Cov.y, New_Cov.w + 4, New_Cov.h + 4));
+                     end;
+                  else
+                     releaseLayer (desktopContextLayer);
+                  end if;
+                  if Chosen /= PM.NO_COMMAND then
+                     executeDesktopCtxCommand (Chosen, damage);
+                  end if;
+                  scheduleRedrawRect (inflateRect (damage, 2));
+               end;
             elsif not release and then osSealPairOpen then
                if key = UIK.A then
                   regenerateOSSealPair (Use_SHA1 => not osSealPairUseSHA1);
@@ -21402,7 +22574,68 @@ procedure main is
             debugPrint ("desktop: exit key" & LF);
             running := False;
          when KR.Nowhere =>
-            null;
+            if not release and then desktopIconsShow
+              and then not Desktop_Trust_Domains.Is_Locked
+              and then desktopIconGrid.Count > 0
+            then
+               declare
+                  Changed : Boolean := False;
+                  Sel_Idx : constant DIG.Item_Count := DIG.First_Selected (desktopIconGrid);
+               begin
+                  case key is
+                     when UIK.Up =>
+                        DIG.Move_Focus (desktopIconGrid, DIG.Nav_Up, desktopShiftDown, Changed);
+                     when UIK.Down =>
+                        DIG.Move_Focus (desktopIconGrid, DIG.Nav_Down, desktopShiftDown, Changed);
+                     when UIK.Left =>
+                        DIG.Move_Focus (desktopIconGrid, DIG.Nav_Left, desktopShiftDown, Changed);
+                     when UIK.Right =>
+                        DIG.Move_Focus (desktopIconGrid, DIG.Nav_Right, desktopShiftDown, Changed);
+                     when UIK.A =>
+                        if desktopCtrlDown then
+                           DIG.Select_All (desktopIconGrid);
+                           Changed := True;
+                        end if;
+                     when UIK.Escape =>
+                        if DIG.Selected_Count (desktopIconGrid) > 0 then
+                           DIG.Clear_Selection (desktopIconGrid);
+                           Changed := True;
+                        end if;
+                     when UIK.Enter | UIK.Keypad_Enter =>
+                        if Sel_Idx in 1 .. desktopIconGrid.Count then
+                           openDesktopItem (Sel_Idx);
+                        end if;
+                     when UIK.F2 =>
+                        if Sel_Idx in 1 .. desktopIconGrid.Count
+                          and then desktopIconGrid.Items (Sel_Idx).Kind
+                            in DIG.Item_Desktop_Folder | DIG.Item_Desktop_File
+                        then
+                           DIU.Open_Rename
+                             (desktopIconModal, desktopIconGrid.Items (Sel_Idx),
+                              activeDesktopZoneLabel);
+                           damage := unionRect (damage, primaryBounds);
+                           scheduleRedrawRect (damage);
+                        end if;
+                     when UIK.Delete =>
+                        if Sel_Idx in 1 .. desktopIconGrid.Count
+                          and then desktopIconGrid.Items (Sel_Idx).Kind
+                            in DIG.Item_Desktop_Folder | DIG.Item_Desktop_File
+                        then
+                           DIU.Open_Delete
+                             (desktopIconModal, desktopIconGrid.Items (Sel_Idx),
+                              activeDesktopZoneLabel);
+                           damage := unionRect (damage, primaryBounds);
+                           scheduleRedrawRect (damage);
+                        end if;
+                     when others =>
+                        null;
+                  end case;
+                  if Changed then
+                     desktopIconsDirty := True;
+                     scheduleRedrawRect (desktopWorkArea);
+                  end if;
+               end;
+            end if;
       end case;
       if not release then
          focusTip;
@@ -23830,6 +25063,10 @@ begin
    Desktop_Async_Worker.Start;
    Desktop_Config_Sync.Start;
    Desktop_Config_Sync.Set_Active_Scene_Key (currentConnectedSceneKey);
+   Desktop_Asset_Files.Init_Events;
+   Desktop_Icon_FS.Start;
+   rebuildDesktopIconsGrid;
+   syncDesktopIconsScope (Force => True);
    Desktop_Trust_Domains.Start_Worker;
    Desktop_Procmgr_Worker.Start
      (CuBit.Handles.Startup.Process_Named (CuBit.Startup_Tables.Self_Process_Text),
@@ -23847,7 +25084,9 @@ begin
             or else Desktop_Power_Refresh.Has_Ready
             or else Desktop_Network_Refresh.Has_Ready
             or else Desktop_Trust_Domains.Has_Ready
-            or else Desktop_Config_Sync.Has_Ready));
+            or else Desktop_Config_Sync.Has_Ready
+            or else Desktop_Icon_FS.Snapshot_Ready
+            or else Desktop_Icon_FS.Command_Result_Ready));
    begin
 
    while running or else not shutdownRequested
@@ -24129,6 +25368,66 @@ begin
                   osSealPairHover := 0;
                   osSealPairPressing := 0;
                   scheduleRedrawRect (primaryBounds);
+               end if;
+            end;
+         end if;
+         --  Fully event-driven Desktop Icons updates (zero background polling):
+         --  filesystem.svc wakes the main thread via Event_Connector (Queue_Watch)
+         --  on any create/copy/rename/delete in @home/Desktop, and bumps the
+         --  shared-memory Namespace generation on volume mount/eject.
+         syncDesktopIconsScope;
+         if not Desktop_Trust_Domains.Is_Locked
+           and then desktopIconGrid.Drag = DIG.Drag_None
+           and then Desktop_Asset_Files.Has_Watch_Change
+         then
+            Desktop_Icon_FS.Request_Refresh;
+         end if;
+         if Desktop_Icon_FS.Snapshot_Ready
+           and then desktopIconGrid.Drag = DIG.Drag_None
+         then
+            declare
+               New_Snap    : Desktop_Icon_FS.Snapshot;
+               Got_Snap    : Boolean := False;
+               Need_Update : Boolean := False;
+            begin
+               Desktop_Icon_FS.Take_Snapshot (New_Snap, Got_Snap);
+               if Got_Snap then
+                  if not desktopIconsLayoutLoaded then
+                     desktopIconsLayoutLoaded := True;
+                     if New_Snap.Has_Layout then
+                        desktopIconPrefs := New_Snap.Prefs;
+                        desktopIconGrid.Saved := desktopIconPrefs.Saved;
+                        desktopIconGrid.Saved_Count := desktopIconPrefs.Saved_Count;
+                        Need_Update := True;
+                     end if;
+                  end if;
+                  if New_Snap.Has_Show and then New_Snap.Show_Icons /= desktopIconsShow then
+                     desktopIconsShow := New_Snap.Show_Icons;
+                     Need_Update := True;
+                  end if;
+                  if not desktopSnapContentEqual (desktopIconSnap, New_Snap) then
+                     desktopIconSnap := New_Snap;
+                     Need_Update := True;
+                  end if;
+                  if Need_Update then
+                     rebuildDesktopIconsGrid;
+                     scheduleRedrawRect (desktopWorkArea);
+                  end if;
+               end if;
+            end;
+         end if;
+         if Desktop_Icon_FS.Command_Result_Ready then
+            declare
+               Cmd_R : Desktop_Icon_FS.Command_Result;
+               Got_R : Boolean := False;
+               use type Desktop_Icon_FS.Command_Kind;
+            begin
+               Desktop_Icon_FS.Take_Command_Result (Cmd_R, Got_R);
+               if Got_R and then Cmd_R.Kind /= Desktop_Icon_FS.Cmd_Save_Layout then
+                  postDesktopIconToast
+                    (Title_Text  => (if Cmd_R.OK then "Desktop" else "Desktop Action Failed"),
+                     Detail_Text => Cmd_R.Detail (1 .. Cmd_R.Detail_Len),
+                     Urgent      => not Cmd_R.OK);
                end if;
             end;
          end if;

@@ -1,0 +1,18 @@
+with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/allocator/allocator_runtime_host.gpr";
+
+project UI_Hosted_Lib is
+   for Source_Dirs use
+     ("../../userspace/lib/input",
+      "../../userspace/lib/ui",
+      "../../userspace/lib/theme",
+      "../../userspace/lib/image",
+      "../../userspace/lib/compositor",
+      "../../userspace/lib/display",
+      "../../userspace/ccl/tools/ccl-ui-preview/host",
+      "../../userspace/ccl/runtime-shared");
+   for Object_Dir use "build/obj-ui";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-g", "-O2", "-gnat2022", "-gnata");
+   end Compiler;
+end UI_Hosted_Lib;

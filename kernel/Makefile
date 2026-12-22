@@ -141,7 +141,7 @@ QEMU_RUN_CPU ?= Broadwell,vendor=GenuineIntel,+invtsc
 QEMU_USB_LIVE_CPU ?= host
 QEMU_DESKTOP_DISPLAY ?= gtk,zoom-to-fit=on
 QEMU_RUN_ENV := GDK_BACKEND=x11
-QEMU_AUDIO_ARGS ?= -audiodev sdl,id=snd0
+QEMU_AUDIO_ARGS ?= -audiodev pipewire,id=snd0,out.frequency=48000
 QEMU_AUDIO_PIPEWIRE_ARGS ?= -audiodev pipewire,id=snd0,out.frequency=48000
 endif
 QEMU_ACCEL_ARGS := $(if $(strip $(QEMU_ACCEL)),-accel $(QEMU_ACCEL),)

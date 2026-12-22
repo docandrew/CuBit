@@ -80,13 +80,8 @@
     (config [File_Right.Read File_Right.Write] "clock.time-zone")
     # Settings > Power (PWR-002): persist chosen CPU profile for power.svc.
     (config [File_Right.Read File_Right.Write] "power.")
-    # Settings > Displays and Monitor: the display scale and each monitor's
-    # chosen mode (Desktop_Display_Scale_Settings, Desktop_Display_Mode_Settings);
-    # the modeset soak gate is the operator's (read only).
-    (config [File_Right.Read File_Right.Write] "desktop.display.scale")
-    (config [File_Right.Read File_Right.Write] "desktop.display.mode.")
-    (config [File_Right.Read File_Right.Write] "desktop.display.scene.")
-    (config [File_Right.Read] "desktop.display.modeset")
+    # Settings > Displays and Monitor: scale, modes, scenes, and modeset policy.
+    (config [File_Right.Read File_Right.Write] "desktop.display.")
     # The GPU's waitboost policy Desktop sends the driver (Desktop_GPU_Power_
     # Settings); without this scope the read was denied and taken as the
     # default (CAP-003).
@@ -95,9 +90,12 @@
     # LAT-002): the operator's A/B switch (read only).
     (config [File_Right.Read] "desktop.composition")
     # The system volume's asset packages (FS-033: by alias, whichever disk
-    # booted), and the optical live medium's (its own store).
+    # booted), optical live medium (assets + optical volume icon), Trust Zone
+    # Desktop folders, and removable/secondary volumes for Desktop Icons.
     (filesystem [File_Right.Read] "@system/Assets/")
-    (filesystem [File_Right.Read] "@cd:0/Assets/")
+    (filesystem [File_Right.Read] "@cd:0/")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/zones/")
+    (filesystem [File_Right.Read File_Right.Write] "@usb:0")
     (config [File_Right.Read] "system.assets.")
     (config [File_Right.Read File_Right.Write] "system.locale")
     (config [File_Right.Read File_Right.Write] "system.location")

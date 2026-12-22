@@ -48,13 +48,15 @@ package Desktop_Procmgr_Worker is
      (Token    : Unsigned_64;
       Name     : String;
       Request  : CuBit.Messages.Message;
-      Enqueued : out Boolean);
+      Enqueued : out Boolean;
+      Arg      : String := "");
 
    procedure Request_Launch
      (Token   : Unsigned_64;
       Name    : String;
       Request : CuBit.Messages.Message;
-      Started : out Boolean);
+      Started : out Boolean;
+      Arg     : String := "");
 
    procedure Abandon_Launch
      (Token : Unsigned_64;

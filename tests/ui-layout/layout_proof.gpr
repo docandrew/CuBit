@@ -1,7 +1,8 @@
 --  gnatprove for Box_Distribution (UI-033), level 2: run.sh --prove.
 project Layout_Proof is
    for Source_Dirs use ("../../userspace/lib/ui");
-   for Source_Files use ("box_distribution.ads", "box_distribution.adb");
+   for Source_Files use ("box_distribution.ads", "box_distribution.adb",
+     "ui_rect_geometry.ads", "ui_rect_geometry.adb");
    for Object_Dir use "build/proof";
    package Compiler is
       for Default_Switches ("Ada") use ("-gnat2022");
