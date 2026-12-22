@@ -574,7 +574,7 @@ package body Fs_Server.Access_Control is
       begin
          if explicitDomain /= DI.No_Domain then
             aclProfiles (slotIdx).domain := explicitDomain;
-         elsif entryCount = 0 and then devmgrAdmin /= No_Process and then sender = devmgrAdmin then
+         elsif devmgrAdmin /= No_Process and then sender = devmgrAdmin then
             aclProfiles (slotIdx).domain := DI.System_Domain;
          elsif not aclProfiles (slotIdx).active or else
             aclProfiles (slotIdx).pid /= targetPID

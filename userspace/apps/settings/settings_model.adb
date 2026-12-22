@@ -282,6 +282,16 @@ package body Settings_Model with SPARK_Mode => On is
                 or else M.Pending_Primary /= M.Applied_Primary
                 or else M.Pending_Mirror /= M.Applied_Mirror));
 
+   function Live_Mode_Row (M : Model_State) return Mode_Row_Count is
+     (if M.Mode_Current > 0 then M.Mode_Current
+      elsif not M.Mode_Saved_Auto and then M.Mode_Saved > 0 then M.Mode_Saved
+      else 0);
+
+   function Mode_Dirty (M : Model_State) return Boolean is
+     (M.Mode_Total > 0
+      and then Mode_Row_Selectable (M, M.Mode_Selected)
+      and then M.Mode_Selected /= Live_Mode_Row (M));
+
    function Page_Dirty (M : Model_State; P : Page_Kind) return Boolean is
    begin
       case P is
@@ -289,7 +299,8 @@ package body Settings_Model with SPARK_Mode => On is
             return M.Pending_Appearance /= M.Applied_Appearance;
          when Page_Display =>
             return M.Pending_Scale /= M.Applied_Scale
-              or else Arrangement_Dirty (M);
+              or else Arrangement_Dirty (M)
+              or else Mode_Dirty (M);
          when Page_Input =>
             return M.Pending_Input /= M.Applied_Input;
          when Page_Region =>
@@ -331,6 +342,7 @@ package body Settings_Model with SPARK_Mode => On is
             M.Pending_Layout  := M.Applied_Layout;
             M.Pending_Primary := M.Applied_Primary;
             M.Pending_Mirror  := M.Applied_Mirror;
+            M.Mode_Selected   := Live_Mode_Row (M);
          when Page_Input =>
             M.Pending_Input := M.Applied_Input;
          when Page_Region =>

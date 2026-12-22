@@ -3071,7 +3071,9 @@ procedure main is
       end;
       Request.tag := (label => CuBit.Filesystems.OP_SET_ACL, length => 4,
                       protocol => 0, ipc => <>, reserved => 0);
-      Request.words := [To_Word (Child), 1, 0, 0];
+      Request.words :=
+        [To_Word (Child), 1,
+         Domain_Identities.To_Word (Domain_Identities.System_Domain), 0];
       Tag := CuBit.Memory_Loans.Call_Lending
         (Filesystem_Endpoint, Request, Boot_Loan, Writable => False,
          Deadline => CuBit.Messages.Wait_Forever);

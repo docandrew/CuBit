@@ -330,6 +330,7 @@ package Settings_Model with SPARK_Mode => On is
       Connected_Count : CuBit.Display_Scenes.Scene_Output_Count);
 
    function Arrangement_Dirty (M : Model_State) return Boolean;
+   function Mode_Dirty (M : Model_State) return Boolean;
 
    procedure Select_Display
      (M   : in out Model_State;

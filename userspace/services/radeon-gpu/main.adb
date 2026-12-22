@@ -4305,7 +4305,7 @@ procedure Main is
       end if;
 
       RS.Init (Render_Svc, Config.Device_ID, Config.Revision_ID,
-               Ready => VRAM_Mapped and then (GFX_Online or else SDMA_Online or else Flip_State.Ready));
+               Ready => VRAM_Mapped and then GFX_Online);
       Log ("radeon-gpu: [stage 6] GMC 10.3.6 VMID pool (1..15) + render service ready=" &
            Boolean'Image (Render_Svc.Info.Ready) &
            " vmid_ok=" & Boolean'Image (VM.No_Duplicate_Sessions (VMID_Pool)) &

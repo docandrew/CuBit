@@ -662,16 +662,21 @@ procedure Main is
                package DS renames CuBit.Display_Scenes;
                Pref        : constant Desktop_Display_Scale_Settings.Preference :=
                  M.To_Scale_Pref (View.Model.Pending_Scale);
+               Scale_Dirty : constant Boolean :=
+                 View.Model.Pending_Scale /= View.Model.Applied_Scale;
                Save_Scene  : constant Boolean :=
                  View.Model.Display_Live_Available
                  and then View.Model.Active_Scene_Key.Len > 0
-                 and then (M.Arrangement_Dirty (View.Model)
-                           or else View.Model.Pending_Scale /= View.Model.Applied_Scale);
+                 and then (M.Arrangement_Dirty (View.Model) or else Scale_Dirty);
+               Do_Mode     : constant Boolean := M.Mode_Dirty (View.Model);
                Scene_OK    : Boolean := True;
             begin
-               Startup.Settings.Desktop_Display_Scale.Write (Pref, Out1);
-               if Out1 = Done then
-                  View.Model.Applied_Scale := View.Model.Pending_Scale;
+               Out1 := Done;
+               if Scale_Dirty then
+                  Startup.Settings.Desktop_Display_Scale.Write (Pref, Out1);
+                  if Out1 = Done then
+                     View.Model.Applied_Scale := View.Model.Pending_Scale;
+                  end if;
                end if;
 
                if Save_Scene then
@@ -701,11 +706,16 @@ procedure Main is
                   end;
                end if;
 
-               if Out1 = Done and then Scene_OK then
+               if (Scale_Dirty or else Save_Scene) and then Out1 = Done and then Scene_OK then
                   Notify_Desktop_Config_Changed;
+               end if;
+
+               if Do_Mode then
+                  Apply_Selected_Output_Mode;
+               elsif Out1 = Done and then Scene_OK then
                   if Save_Scene then
                      M.Set_Status (View.Model, "Display arrangement & scale saved -- Desktop syncing live");
-                  else
+                  elsif Scale_Dirty then
                      M.Set_Status (View.Model, "Display scale saved (" & M.Scale_Label (View.Model.Applied_Scale) & ")");
                   end if;
                elsif Out1 /= Done then

@@ -973,7 +973,7 @@ package body Settings_View is
             B.End_Box (T);
          B.End_Box (T);
          if V.Model.Pending_Layout.Count > 1 and then not V.Model.Pending_Mirror then
-            B.Add_Label (T, "Drag monitor tiles above to arrange, then click Apply.", B.Muted_Text);
+            B.Add_Label (T, "Drag monitor tiles above to arrange, then click Try these settings.", B.Muted_Text);
          end if;
       B.End_Box (T);
 
@@ -982,11 +982,6 @@ package body Settings_View is
          package DCN renames Desktop_Config_Notify;
          use type DCN.Output_Slot, DCN.Mode_Trial_Status;
          Asking     : constant Boolean := V.Model.Mode_Trial_Status = DCN.Trial_Asking;
-         Switching  : constant Boolean := V.Model.Mode_Trial_Status = DCN.Trial_Switching;
-         Can_Apply  : constant Boolean :=
-           V.Model.Mode_Total > 0
-           and then M.Mode_Row_Selectable (V.Model, V.Model.Mode_Selected)
-           and then not Asking and then not Switching;
          Trial_Note : constant String := M.Trial_Status_Text (V.Model);
          Row_Total  : constant Natural := V.Model.Mode_Total + 1;
       begin
@@ -1034,9 +1029,7 @@ package body Settings_View is
             end if;
 
             B.Begin_Flow_Row (T, Spacing => UM.Space_S);
-               B.Add_Button (T, "Apply Mode", ID_MODE_APPLY, Enabled => Can_Apply);
-               BR.Add_Icon_Button (T, "Refresh", ID_MODE_REFRESH,
-                                   Icon_Slot => Action_Slot (Icon_Refresh), Icon_Size => 16);
+               B.Add_Label (T, "Select a mode, then click Try these settings below.", B.Muted_Text);
                B.Add_Context_Help
                  (T, ID_HELP_DISPLAY_MODES,
                   Title => "Resolution & Refresh Rate",
@@ -1066,14 +1059,12 @@ package body Settings_View is
          B.Begin_Flow_Row (T, Spacing => UM.Space_S);
             B.Add_Button (T, "Toggle Extend / Mirror", ID_SCENE_TOGGLE, Enabled => Has_Sel);
             B.Add_Button (T, "Forget Scene", ID_SCENE_FORGET, Enabled => Has_Sel);
-            BR.Add_Icon_Button (T, "Refresh", ID_SCENE_REFRESH,
-                                Icon_Slot => Action_Slot (Icon_Refresh), Icon_Size => 16);
             B.Add_Context_Help
               (T, ID_HELP_DISPLAY_SCENES,
                Title => "Saved Display Scenes",
                Text  => "Remembers multi-monitor layouts by EDID." & ASCII.LF
                         & "CuBit saves Extend/Mirror topology, positions, primary screen, "
-                        & "and scale automatically when you click Apply.");
+                        & "and scale automatically when you click Try these settings.");
          B.End_Box (T);
       B.End_Box (T);
    end Build_Display_Tree;
@@ -3054,11 +3045,11 @@ package body Settings_View is
          end;
       end if;
 
-      --  4. Explicit Revert / Apply Footer ONLY on Page_Display
-      if Has_Footer and then Footer_R.w > 180 then
+      --  4. Explicit Revert / Try these settings Footer ONLY on Page_Display
+      if Has_Footer and then Footer_R.w > 220 then
          declare
             Footer_Dirty : constant Boolean := M.Page_Dirty (V.Model, M.Page_Display);
-            Apply_W  : constant Natural := W.Button_Width ("Apply", Hint => CHORD_APPLY);
+            Apply_W  : constant Natural := W.Button_Width ("Try these settings", Hint => CHORD_APPLY);
             Revert_W : constant Natural := W.Button_Width ("Revert");
             Apply_X  : constant Natural := Footer_R.x + Footer_R.w - Apply_W;
             Revert_X : constant Natural := Apply_X - Revert_W - UM.Space_S;
@@ -3072,14 +3063,15 @@ package body Settings_View is
                   V.Dragging_Display := False;
                   M.Revert_Page (V.Model, M.Page_Display);
                end if;
+               W.Button (C, UI_St, Map, ID_BTN_APPLY, (Apply_X, Btn_Y, Apply_W, 26),
+                         Damage, Colors, "Try these settings", Res,
+                         Hint => CHORD_APPLY, Shade => CuBit.UI.Keycaps.Neutral);
+               if Res.activated then
+                  Action := Action_Apply_Page;
+               end if;
             else
                W.Disabled_Button (C, (Revert_X, Btn_Y, Revert_W, 26), Colors, "Revert");
-            end if;
-            W.Button (C, UI_St, Map, ID_BTN_APPLY, (Apply_X, Btn_Y, Apply_W, 26),
-                      Damage, Colors, "Apply", Res,
-                      Hint => CHORD_APPLY, Shade => CuBit.UI.Keycaps.Neutral);
-            if Res.activated then
-               Action := Action_Apply_Page;
+               W.Disabled_Button (C, (Apply_X, Btn_Y, Apply_W, 26), Colors, "Try these settings");
             end if;
          end;
       end if;
@@ -3087,7 +3079,7 @@ package body Settings_View is
       --  5. Status Line with Raised Keycaps
       SL.Clear (Hints);
       if Has_Footer then
-         SL.Add_Hint (Hints, CHORD_APPLY, "Apply");
+         SL.Add_Hint (Hints, CHORD_APPLY, "Try these settings");
       end if;
       SL.Add_Hint (Hints, CHORD_CLOSE, "Close");
       SL.Draw (C, Status_R, Colors, M.Line_Text (V.Model.Status_Message), Hints,
