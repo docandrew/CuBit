@@ -3529,6 +3529,7 @@ DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.ap
 	isodir/boot/ipctest-server.app isodir/boot/ipctest-client.app \
 	isodir/boot/bench-ipc-server.app isodir/boot/bench-ipc-client.app \
 	isodir/boot/logstore.svc isodir/boot/display.svc isodir/boot/desktop.svc \
+	isodir/boot/acpi.svc isodir/boot/power.svc \
 	isodir/boot/hwkey.svc \
 	isodir/boot/usb-audio.svc \
 	isodir/boot/models.svc isodir/boot/models.app isodir/boot/models-fetch.app \
@@ -3550,6 +3551,7 @@ DESKTOP_CONFIG_SAMPLES := ../userspace/ccl/samples/config-counter.ccl \
 	../userspace/ccl/samples/config-counter-read.ccl \
 	../userspace/ccl/samples/synth-demo.ccl
 DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/metrics.svc \
+	isodir/boot/acpi.svc isodir/boot/power.svc \
 	isodir/boot/netstack.svc isodir/boot/tls.svc \
 	isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/imap-login.app isodir/boot/smtp-login.app isodir/boot/http-auth.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/icon-studio.app isodir/boot/config-inspector.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
 	isodir/boot/calculator.app isodir/boot/osk.app isodir/boot/doom.elf isodir/boot/ccl-workbench.app \
@@ -3646,7 +3648,7 @@ INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hd
 # staging target so run-desktop can build/copy them into isodir first, then
 # rebuild the ext2 disk image from those freshly staged files.
 .PHONY : desktop-session-content
-desktop-session-content: $(INITRD_SERVICES) desktop metricsvc display logstore \
+desktop-session-content: $(INITRD_SERVICES) desktop metricsvc display logstore acpi-native power \
 	devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
 	lexicon dictionary bible neon-blast debugger teapots agent hwkey secrets imap-login smtp-login http-auth ccl-remote usb-audio models vst-osc vst-filter vst-fx vst-scope
 
