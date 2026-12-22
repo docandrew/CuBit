@@ -1,0 +1,23 @@
+with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/allocator/allocator_runtime_host.gpr";
+with "ui_hosted_lib.gpr";
+
+project Desktop_Icons_Units is
+   for Source_Dirs use ("../../userspace/services/desktop");
+   for Source_Files use
+     ("desktop_icons.ads",
+      "desktop_icon_grid.ads",
+      "desktop_icon_grid.adb",
+      "desktop_icon_settings.ads",
+      "desktop_icon_settings.adb",
+      "desktop_icon_types.ads",
+      "desktop_icon_types.adb",
+      "desktop_icon_renderer.ads",
+      "desktop_icon_renderer.adb",
+      "desktop_icon_ui.ads",
+      "desktop_icon_ui.adb");
+   for Object_Dir use "build/obj-units";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-g", "-O2", "-gnat2022", "-gnata");
+   end Compiler;
+end Desktop_Icons_Units;

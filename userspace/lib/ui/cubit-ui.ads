@@ -12,6 +12,7 @@ with CuBit.Appearance;
 with Client_Canvas_Geometry;
 with CuBit.UI_Metrics;
 with CuBit.UI_Masking;
+with UI_Rect_Geometry;
 
 package CuBit.UI is
    use type CuBit.Appearance.Color_Scheme;
@@ -24,10 +25,34 @@ package CuBit.UI is
       h : Natural := 0;
    end record;
 
-   --  Saturating Natural subtraction for crash-proof layout math (never raises
-   --  Constraint_Error when panes or windows shrink below nominal sizes).
-   function Sub_Clamp (A, B : Natural) return Natural is
-     (if A > B then A - B else 0) with Inline;
+   --  SPARK-proved saturating Natural arithmetic and crash-proof Rect geometry
+   --  (UI-066.4: never raises Constraint_Error on empty, 1x1, or narrow Rects).
+   function Saturating_Sub (A, B : Natural) return Natural
+     renames UI_Rect_Geometry.Saturating_Sub;
+   function Saturating_Add (A, B : Natural) return Natural
+     renames UI_Rect_Geometry.Saturating_Add;
+   function Sub_Clamp (A, B : Natural) return Natural
+     renames UI_Rect_Geometry.Saturating_Sub;
+
+   function To_Box (R : Rect) return UI_Rect_Geometry.Box is
+     ((X => R.x, Y => R.y, W => R.w, H => R.h)) with Inline;
+   function From_Box (B : UI_Rect_Geometry.Box) return Rect is
+     ((x => B.X, y => B.Y, w => B.W, h => B.H)) with Inline;
+
+   function Inset (R : Rect; All_Sides : Natural) return Rect is
+     (From_Box (UI_Rect_Geometry.Inset (To_Box (R), All_Sides))) with Inline;
+   function Inset (R : Rect; Left, Top, Right, Bottom : Natural) return Rect is
+     (From_Box (UI_Rect_Geometry.Inset (To_Box (R), Left, Top, Right, Bottom))) with Inline;
+   function Shrink (R : Rect; DW, DH : Natural) return Rect is
+     (From_Box (UI_Rect_Geometry.Shrink (To_Box (R), DW, DH))) with Inline;
+   procedure Take_Top (R : in out Rect; Height : Natural; Slice : out Rect; Gap : Natural := 0);
+   procedure Take_Bottom (R : in out Rect; Height : Natural; Slice : out Rect; Gap : Natural := 0);
+   procedure Take_Left (R : in out Rect; Width : Natural; Slice : out Rect; Gap : Natural := 0);
+   procedure Take_Right (R : in out Rect; Width : Natural; Slice : out Rect; Gap : Natural := 0);
+   function Intersect (A, B : Rect) return Rect is
+     (From_Box (UI_Rect_Geometry.Intersect (To_Box (A), To_Box (B)))) with Inline;
+   function Clamp_Rect (Target, Bounds : Rect) return Rect is
+     (From_Box (UI_Rect_Geometry.Clamp_Rect (To_Box (Target), To_Box (Bounds)))) with Inline;
 
    --  Distinct type for incoming partial-repaint repair regions so callers
    --  cannot accidentally pass a repair clip as a control's hit/invalidation

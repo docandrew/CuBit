@@ -1285,6 +1285,101 @@ package body Files_View_Tests is
          Key (K.Escape);
          Check (not Help_Dialog_Open (View.all), "Escape dismisses Contextual Help modal");
 
+         --  Regression: partial-damage toolbar hover retention, idle Places
+         --  poll silence, and zero-blink staged refresh.
+         declare
+            B_Refresh : CuBit.UI.Rect;
+            B_NewDir  : CuBit.UI.Rect;
+            B_Drawer  : CuBit.UI.Rect;
+            B_Columns : CuBit.UI.Rect;
+            Dmg       : CuBit.UI.Rect;
+            Busy, Changed : Boolean;
+            Before_Rows : Natural;
+            T_Idle : Unsigned_64 := 90_000_000;
+         begin
+            Handle (View.all, (Kind => Resize, X => WIDTH, Y => HEIGHT, others => <>), Map.all, Redraw);
+            Render (View.all, Canvas (Screen), Bounds (Screen), UI.all, Map.all);
+            Take_Damage (View.all, Dmg);
+
+            B_Refresh := CuBit.UI.Controls.Bounds (Map.all, Tool_ID (Tool_Refresh));
+            B_NewDir  := CuBit.UI.Controls.Bounds (Map.all, Tool_ID (Tool_New_Folder));
+            B_Drawer  := CuBit.UI.Controls.Bounds (Map.all, Tool_ID (Tool_Drawer));
+            B_Columns := CuBit.UI.Controls.Bounds (Map.all, Tool_ID (Tool_Columns));
+            Check (not CuBit.UI.Is_Empty (B_Refresh) and then not CuBit.UI.Is_Empty (B_NewDir)
+                   and then not CuBit.UI.Is_Empty (B_Drawer) and then not CuBit.UI.Is_Empty (B_Columns),
+                   "toolbar icon buttons registered on full render");
+
+            --  Hover Tool_Refresh -> partial repaint of ONLY B_Refresh -> sibling buttons stay hittable.
+            Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Move,
+                     B_Refresh.x + B_Refresh.w / 2, B_Refresh.y + B_Refresh.h / 2, 100);
+            Take_Damage (View.all, Dmg);
+            Check (not CuBit.UI.Is_Empty (Dmg), "entering Tool_Refresh produces hover damage");
+            Render (View.all, Canvas (Screen, Dmg), Bounds (Screen), UI.all, Map.all);
+            Check (CuBit.UI.Controls.Hit (Map.all, B_NewDir.x + B_NewDir.w / 2, B_NewDir.y + B_NewDir.h / 2)
+                   = Tool_ID (Tool_New_Folder),
+                   "Tool_New_Folder stays hittable after Tool_Refresh partial repaint");
+            Check (CuBit.UI.Controls.Hit (Map.all, B_Drawer.x + B_Drawer.w / 2, B_Drawer.y + B_Drawer.h / 2)
+                   = Tool_ID (Tool_Drawer),
+                   "Tool_Drawer stays hittable after Tool_Refresh partial repaint");
+            Check (CuBit.UI.Controls.Hit (Map.all, B_Columns.x + B_Columns.w / 2, B_Columns.y + B_Columns.h / 2)
+                   = Tool_ID (Tool_Columns),
+                   "Tool_Columns stays hittable after Tool_Refresh partial repaint");
+
+            --  Move sequentially across Tool_New_Folder -> Tool_Drawer -> Tool_Columns with partial repaints.
+            Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Move,
+                     B_NewDir.x + B_NewDir.w / 2, B_NewDir.y + B_NewDir.h / 2, 120);
+            Take_Damage (View.all, Dmg);
+            Check (not CuBit.UI.Is_Empty (Dmg), "moving to Tool_New_Folder produces hover damage");
+            Render (View.all, Canvas (Screen, Dmg), Bounds (Screen), UI.all, Map.all);
+            Check (CuBit.UI.Controls.Hit (Map.all, B_Drawer.x + B_Drawer.w / 2, B_Drawer.y + B_Drawer.h / 2)
+                   = Tool_ID (Tool_Drawer),
+                   "Tool_Drawer stays hittable after Tool_New_Folder partial repaint");
+
+            Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Move,
+                     B_Drawer.x + B_Drawer.w / 2, B_Drawer.y + B_Drawer.h / 2, 140);
+            Take_Damage (View.all, Dmg);
+            Check (not CuBit.UI.Is_Empty (Dmg), "moving to Tool_Drawer produces hover damage");
+            Render (View.all, Canvas (Screen, Dmg), Bounds (Screen), UI.all, Map.all);
+            Check (CuBit.UI.Controls.Hit (Map.all, B_Columns.x + B_Columns.w / 2, B_Columns.y + B_Columns.h / 2)
+                   = Tool_ID (Tool_Columns),
+                   "Tool_Columns stays hittable after Tool_Drawer partial repaint");
+
+            --  Idle 2-second Places refresh when nothing changed produces ZERO damage (no glitch/repaint).
+            Pointer (View.all, UI.all, Map.all, CuBit.UI.Controls.Pointer_Move, 4, HEIGHT - 4, 160);
+            Take_Damage (View.all, Dmg);
+            Pump (View.all, 20_000, T_Idle, Busy, Changed);
+            Wait ("settle idle before places poll");
+            Take_Damage (View.all, Dmg);
+            T_Idle := T_Idle + 3_000_000;
+            Pump (View.all, 20_000, T_Idle, Busy, Changed);
+            declare
+               Steps : Natural := 0;
+            begin
+               while Waiting_For_IO (View.all) and then Steps < 200 loop
+                  delay 0.002;
+                  T_Idle := T_Idle + 2_000;
+                  Pump (View.all, 20_000, T_Idle, Busy, Changed);
+                  Steps := Steps + 1;
+               end loop;
+            end;
+            Take_Damage (View.all, Dmg);
+            Check (CuBit.UI.Is_Empty (Dmg), "unchanged 2s Places refresh causes zero window damage");
+
+            --  Zero-blink staged Refresh: while in flight, Rows stays non-zero (no blank Listing... flash).
+            Before_Rows := Rows (View.all, Left_Pane);
+            Check (Before_Rows > 0, "left pane has rows before staged refresh");
+            Key (K.F2);
+            Check (Load (View.all, Left_Pane) in Opening | Reading, "F2 starts refresh");
+            Check (Rows (View.all, Left_Pane) = Before_Rows,
+                   "staged refresh keeps existing rows visible while reloading (zero blink)");
+            Take_Damage (View.all, Dmg);
+            Check (CuBit.UI.Is_Empty (Dmg), "staged refresh emits zero blanking damage on start");
+            Wait ("staged refresh settle");
+            Take_Damage (View.all, Dmg);
+            Check (Rows (View.all, Left_Pane) = Before_Rows, "unchanged staged refresh preserves rows");
+            Check (CuBit.UI.Is_Empty (Dmg), "unchanged staged refresh emits zero repaint damage");
+         end;
+
          --  Empty folder state (empty @scratch:0/out in right pane)
          Close (View.all);
          Initialize (View.all, CAPACITY, NAME_BYTES, "@scratch:0/" & FIXTURE, "@scratch:0/out");

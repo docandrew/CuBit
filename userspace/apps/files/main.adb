@@ -7,6 +7,7 @@
 --  (Activity_Wait), for input, the filesystem's wake (OP_FS_WAKE) or the
 --  view's next deadline. Nothing here blocks on the filesystem.
 ------------------------------------------------------------------------------
+with Ada.Command_Line;
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
 with CuBit.UI_Metrics;
@@ -450,9 +451,15 @@ begin
    --  The first listings start here: time them from now.
    Set_Clock (View, Now_Us);
    --  The places come from the service: the granted scopes (manifest)
-   --  whose volume this machine has. No folder is remembered across runs
-   --  yet, so both panes start at the first place.
-   Initialize (View, PANE_ENTRIES, PANE_NAME_BYTES, "", "");
+   --  whose volume this machine has. If launched with a path argument
+   --  (e.g. from a Desktop folder or volume icon), open the left pane there.
+   if Ada.Command_Line.Argument_Count >= 1
+     and then Ada.Command_Line.Argument (1)'Length > 0
+   then
+      Initialize (View, PANE_ENTRIES, PANE_NAME_BYTES, Ada.Command_Line.Argument (1), "");
+   else
+      Initialize (View, PANE_ENTRIES, PANE_NAME_BYTES, "", "");
+   end if;
    debugPrint ((if Files_Queue.Ready then "files: filesystem queue ready" else "files: no filesystem queue")
                & ASCII.LF);
    declare

@@ -12,6 +12,36 @@ package CuBit.UI.Controls is
    subtype Control_ID is Natural;
    NO_CONTROL : constant Control_ID := 0;
 
+   --  UI-066.5: Strongly typed widget/action handles replacing raw integer-slab
+   --  arithmetic (CTL_ROW_FIRST + Idx - 1). Each Action_Group owns 65,536
+   --  collision-free index slots packed bijectively into Control_ID (above
+   --  legacy flat IDs < 65,536).
+   type Group_Tag is range 0 .. 4_095;
+   No_Group : constant Group_Tag := 0;
+   subtype Action_Group is Group_Tag range 1 .. Group_Tag'Last;
+   type Key_Index is range 0 .. 65_535;
+   Key_Stride : constant Control_ID := 65_536;
+
+   type Widget_Key is record
+      Group : Group_Tag := No_Group;
+      Index : Key_Index := 0;
+   end record;
+   No_Key : constant Widget_Key := (Group => No_Group, Index => 0);
+
+   function Make_Key (Group : Action_Group; Index : Key_Index := 0) return Widget_Key is
+     ((Group => Group, Index => Index)) with Inline;
+   function To_Control_ID (Key : Widget_Key) return Control_ID is
+     (if Key.Group = No_Group then NO_CONTROL
+      else Control_ID (Key.Group) * Key_Stride + Control_ID (Key.Index)) with Inline;
+   function From_Control_ID (ID : Control_ID) return Widget_Key is
+     (if ID < Key_Stride then No_Key
+      else (Group => Group_Tag (Natural'Min (Natural (Group_Tag'Last), ID / Key_Stride)),
+            Index => Key_Index (ID mod Key_Stride))) with Inline;
+   function In_Group (ID : Control_ID; Group : Action_Group) return Boolean is
+     (ID >= Key_Stride and then From_Control_ID (ID).Group = Group) with Inline;
+   function Index_Of (ID : Control_ID) return Key_Index is
+     (From_Control_ID (ID).Index) with Inline;
+
    --  Room for a busy window (several file panes with their columns,
    --  toolbar, drawer and menus) without an application budgeting IDs.
    MAX_CONTROLS : constant Natural := 512;
@@ -24,7 +54,9 @@ package CuBit.UI.Controls is
      (Render_Driven,
       Retained_Button,
       Retained_Vertical_Scrollbar,
-      Retained_Horizontal_Drag);
+      Retained_Horizontal_Drag,
+      Retained_Horizontal_Slider,
+      Retained_Text_Input);
    type Pointer_Action is
      (Pointer_Press, Pointer_Move, Pointer_Release, Pointer_Cancel);
 
@@ -95,6 +127,8 @@ package CuBit.UI.Controls is
    --  inertly for the complete map rather than returning ambiguous results.
    function Is_Valid (m : Control_Map) return Boolean;
    function Conflict_ID (m : Control_Map) return Control_ID;
+   function Conflict_Key (m : Control_Map) return Widget_Key is
+     (From_Control_ID (Conflict_ID (m))) with Inline;
    function Overflowed (m : Control_Map) return Boolean;
 
    procedure Add
@@ -141,6 +175,23 @@ package CuBit.UI.Controls is
        actionDamage : CuBit.UI.Rect;
        cursor : CuBit.UI.Pointer_Cursor_Style := CuBit.UI.Pointer_Default);
 
+   procedure Add_Horizontal_Slider
+      (m : in out Control_Map;
+       id : Control_ID;
+       bounds : CuBit.UI.Rect;
+       actionDamage : CuBit.UI.Rect;
+       value : Natural;
+       minValue, maxValue : Natural);
+
+   procedure Add_Text_Input
+      (m : in out Control_Map;
+       id : Control_ID;
+       bounds : CuBit.UI.Rect;
+       actionDamage : CuBit.UI.Rect);
+
+   --  Programmatic retained button activation (e.g. Enter/Space on focused widget).
+   procedure Activate (m : in out Control_Map; id : Control_ID);
+
    --  Dispatches retained behavior before painting. handled is true only for
    --  a migrated retained control. changed reports a semantic value change,
    --  allowing callers to avoid repainting expensive content at rest.
@@ -164,11 +215,27 @@ package CuBit.UI.Controls is
    function Take_Activated
       (m : in out Control_Map; id : Control_ID) return Boolean;
 
+   --  UI-066.5: Structured Widget_Key queries and activation draining.
+   function Take_Activated_Key
+      (m : in out Control_Map; Key : Widget_Key) return Boolean is
+     (Take_Activated (m, To_Control_ID (Key))) with Inline;
+   procedure Take_Value_Key
+      (m : in out Control_Map;
+       Key : Widget_Key;
+       value : out Natural;
+       available : out Boolean);
+   procedure Take_Any_Activated
+      (m : in out Control_Map;
+       id : out Control_ID;
+       found : out Boolean);
+
    function Active_Scrollbar_Part
       (m : Control_Map; id : Control_ID) return CuBit.UI.Scrollbar_Part;
 
    function Hit
       (m : Control_Map; x, y : Natural) return Control_ID;
+   function Hit_Key (m : Control_Map; x, y : Natural) return Widget_Key is
+     (From_Control_ID (Hit (m, x, y))) with Inline;
 
    --  The exact visible interaction rectangle registered for a control.
    --  Widgets use this for state evaluation so clipping and hit testing can

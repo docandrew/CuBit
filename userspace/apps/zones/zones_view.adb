@@ -1063,7 +1063,8 @@ package body Zones_View is
          Dialog           => V.Help_Dialog'Unchecked_Access,
          Help_Art         => V.Help_Art'Unchecked_Access,
          Full_Bounds      => Full_R,
-         Activate_Help_ID => V.Activate_Help_ID);
+         Activate_Help_ID => V.Activate_Help_ID,
+            others => <>);
    begin
       B.Clear (T);
       B.Begin_Modal
@@ -1146,7 +1147,8 @@ package body Zones_View is
          Dialog           => V.Help_Dialog'Unchecked_Access,
          Help_Art         => V.Help_Art'Unchecked_Access,
          Full_Bounds      => Full_R,
-         Activate_Help_ID => V.Activate_Help_ID);
+         Activate_Help_ID => V.Activate_Help_ID,
+            others => <>);
    begin
       B.Clear (T);
       B.Begin_Modal (T, "Create a New Zone", Min_Width => 560, Spacing => Metrics.Space_S);
@@ -1568,7 +1570,8 @@ package body Zones_View is
             Help_Art         => V.Help_Art'Unchecked_Access,
             Full_Bounds      => Full_R,
             Activate_Help_ID => (if V.Active_Modal = No_Modal then V.Activate_Help_ID
-                                 else CuBit.UI.Controls.NO_CONTROL));
+                                 else CuBit.UI.Controls.NO_CONTROL),
+            others           => <>);
          Idle_St : CuBit.UI.State.UI_State;
       begin
          Current_View_Ptr := V'Unchecked_Access;

@@ -24,13 +24,18 @@ package body CuBit.UI.Focus with SPARK_Mode is
       F.Building_Count := 0;
    end Begin_Order;
 
-   procedure Register (F : in out Focus_State; ID : Control_ID) is
+   procedure Register
+     (F    : in out Focus_State;
+      ID   : Control_ID;
+      Kind : Focus_Kind := Focusable_Control)
+   is
    begin
       if ID /= No_Control and then F.Building_Count < Maximum_Order
         and then Position (F.Building, F.Building_Count, ID) = 0
       then
          F.Building_Count := F.Building_Count + 1;
          F.Building (F.Building_Count) := ID;
+         F.Building_Kind (F.Building_Count) := Kind;
       end if;
    end Register;
 
@@ -38,6 +43,7 @@ package body CuBit.UI.Focus with SPARK_Mode is
       Old_Place : constant Order_Count := Position (F.Order, F.Count, F.Focused);
    begin
       F.Order := F.Building;
+      F.Order_Kind := F.Building_Kind;
       F.Count := F.Building_Count;
       if F.Focused /= No_Control and then Position (F.Order, F.Count, F.Focused) = 0 then
          if F.Count = 0 then
@@ -47,6 +53,15 @@ package body CuBit.UI.Focus with SPARK_Mode is
          end if;
       end if;
    end End_Order;
+
+   function Focused_Kind (F : Focus_State) return Focus_Kind is
+      Place : constant Order_Count := Position (F.Order, F.Count, F.Focused);
+   begin
+      if Place /= 0 then
+         return F.Order_Kind (Place);
+      end if;
+      return Focusable_Control;
+   end Focused_Kind;
 
    procedure Move (F : in out Focus_State; Forward : Boolean) is
       Place : constant Order_Count := Position (F.Order, F.Count, F.Focused);

@@ -46,6 +46,42 @@ package body CuBit.UI is
    function Current_Theme return Theme is (Selected_Theme);
    use type System.Address;
 
+   procedure Take_Top (R : in out Rect; Height : Natural; Slice : out Rect; Gap : Natural := 0) is
+      B : UI_Rect_Geometry.Box := To_Box (R);
+      S : UI_Rect_Geometry.Box;
+   begin
+      UI_Rect_Geometry.Take_Top (B, Height, S, Gap);
+      R := From_Box (B);
+      Slice := From_Box (S);
+   end Take_Top;
+
+   procedure Take_Bottom (R : in out Rect; Height : Natural; Slice : out Rect; Gap : Natural := 0) is
+      B : UI_Rect_Geometry.Box := To_Box (R);
+      S : UI_Rect_Geometry.Box;
+   begin
+      UI_Rect_Geometry.Take_Bottom (B, Height, S, Gap);
+      R := From_Box (B);
+      Slice := From_Box (S);
+   end Take_Bottom;
+
+   procedure Take_Left (R : in out Rect; Width : Natural; Slice : out Rect; Gap : Natural := 0) is
+      B : UI_Rect_Geometry.Box := To_Box (R);
+      S : UI_Rect_Geometry.Box;
+   begin
+      UI_Rect_Geometry.Take_Left (B, Width, S, Gap);
+      R := From_Box (B);
+      Slice := From_Box (S);
+   end Take_Left;
+
+   procedure Take_Right (R : in out Rect; Width : Natural; Slice : out Rect; Gap : Natural := 0) is
+      B : UI_Rect_Geometry.Box := To_Box (R);
+      S : UI_Rect_Geometry.Box;
+   begin
+      UI_Rect_Geometry.Take_Right (B, Width, S, Gap);
+      R := From_Box (B);
+      Slice := From_Box (S);
+   end Take_Right;
+
    function Is_Empty (r : Rect) return Boolean is
    begin
       return r.w = 0 or else r.h = 0;
@@ -54,8 +90,8 @@ package body CuBit.UI is
    function Point_In_Rect (x, y : Natural; r : Rect) return Boolean is
    begin
       return not Is_Empty (r) and then
-         x >= r.x and then x < r.x + r.w and then
-         y >= r.y and then y < r.y + r.h;
+         x >= r.x and then x < Saturating_Add (r.x, r.w) and then
+         y >= r.y and then y < Saturating_Add (r.y, r.h);
    end Point_In_Rect;
 
    function Union_Rect (a, b : Rect) return Rect is
@@ -72,27 +108,24 @@ package body CuBit.UI is
 
       x1 := Natural'Min (a.x, b.x);
       y1 := Natural'Min (a.y, b.y);
-      x2 := Natural'Max (a.x + a.w, b.x + b.w);
-      y2 := Natural'Max (a.y + a.h, b.y + b.h);
-      return (x => x1, y => y1, w => x2 - x1, h => y2 - y1);
+      x2 := Natural'Max (Saturating_Add (a.x, a.w), Saturating_Add (b.x, b.w));
+      y2 := Natural'Max (Saturating_Add (a.y, a.h), Saturating_Add (b.y, b.h));
+      return (x => x1, y => y1, w => Saturating_Sub (x2, x1), h => Saturating_Sub (y2, y1));
    end Union_Rect;
 
    function Inflate_Rect (r : Rect; amount : Natural) return Rect is
       nx : Natural := 0;
       ny : Natural := 0;
-      nw : constant Natural := r.w + amount * 2;
-      nh : constant Natural := r.h + amount * 2;
+      two_amount : constant Natural := Saturating_Add (amount, amount);
+      nw : constant Natural := Saturating_Add (r.w, two_amount);
+      nh : constant Natural := Saturating_Add (r.h, two_amount);
    begin
       if Is_Empty (r) then
          return r;
       end if;
 
-      if r.x > amount then
-         nx := r.x - amount;
-      end if;
-      if r.y > amount then
-         ny := r.y - amount;
-      end if;
+      nx := Saturating_Sub (r.x, amount);
+      ny := Saturating_Sub (r.y, amount);
 
       return (x => nx, y => ny, w => nw, h => nh);
    end Inflate_Rect;
@@ -3090,11 +3123,11 @@ package body CuBit.UI is
 
       Draw_UI_Text_Transparent (textCanvas, textX, textY, text, colors.text);
       if focused then
-         if cursorX + 2 >= r.x + r.w - Natural'Min (8, r.w) then
+         if cursorX + 2 > r.x + r.w - Natural'Min (8, r.w) then
             cursorX := r.x + r.w - Natural'Min (10, r.w);
          end if;
-         cursor := (x => cursorX + 1, y => textY + 2,
-                    w => 2, h => UI_Text_Height - 4);
+         cursor := (x => cursorX, y => textY + 2,
+                    w => 2, h => Saturating_Sub (UI_Text_Height, 4));
          Fill_Rect (textCanvas, cursor, colors.accent);
       end if;
    end Draw_Text_Field;
@@ -3158,29 +3191,60 @@ package body CuBit.UI is
 
       textY := Center_Text_Y (r);
 
-      --  The text as one run (kerning, subpixel pens); the selection is a
-      --  rectangle between two caret boundaries of that same layout, its
-      --  glyphs inked in the selection colour through a clip.
+      --  The text as one run (kerning, subpixel pens); when the caret lies
+      --  past the visible inner width, scroll left along UTF-8 character
+      --  boundaries so the caret always tracks the actual glyph boundary.
       declare
-         Last : constant Natural := text'Length;
-         From : constant Natural := textX + UI_Text_Caret_X (text, Natural'Min (selectionStart, Last));
-         To : constant Natural := textX + UI_Text_Caret_X (text, Natural'Min (selectionEnd, Last));
-         Selected : constant Boolean := focused and then selectionStart < selectionEnd and then From < To;
-         Line : constant Natural := UI_Text_Height;
+         Last       : constant Natural := text'Length;
+         Clamped_C  : constant Natural := Natural'Min (cursor, Last);
+         Avail_W    : constant Natural := Saturating_Sub (r.w, 18);
+         Full_Caret : constant Natural := UI_Text_Caret_X (text, Clamped_C);
+         Start_Off  : Natural := 0;
       begin
-         if Selected then
-            Fill_Rect (textCanvas, (From, textY, To - From, Line), colors.selection);
-            Draw_UI_Text_Transparent (With_Clip (textCanvas, (0, textY, From, Line)), textX, textY, text, colors.text);
-            Draw_UI_Text_Transparent (With_Clip (textCanvas, (From, textY, To - From, Line)), textX, textY, text,
-                                      colors.selectionText);
-            Draw_UI_Text_Transparent
-              (With_Clip (textCanvas, (To, textY, Natural'Max (r.x + r.w, To) - To, Line)), textX, textY, text,
-               colors.text);
-         else
-            Draw_UI_Text_Transparent (textCanvas, textX, textY, text, colors.text);
+         if Avail_W > 0 and then Full_Caret > Avail_W and then Last > 0 then
+            declare
+               Need_Left : constant Natural := Full_Caret - Avail_W;
+               Idx       : Positive := text'First;
+            begin
+               while Idx < text'First + Clamped_C loop
+                  exit when UI_Text_Caret_X (text, Idx - text'First) >= Need_Left;
+                  Idx := Idx + 1;
+                  while Idx < text'First + Clamped_C
+                    and then Character'Pos (text (Idx)) in 16#80# .. 16#BF#
+                  loop
+                     Idx := Idx + 1;
+                  end loop;
+               end loop;
+               Start_Off := Idx - text'First;
+            end;
          end if;
-         cursorX := textX + UI_Text_Caret_X (text, Natural'Min (cursor, Last));
-         textX := textX + UI_Text_Width (text);
+
+         declare
+            Vis_Text : constant String :=
+              (if Start_Off < Last then text (text'First + Start_Off .. text'Last) else "");
+            Vis_Last : constant Natural := Vis_Text'Length;
+            Vis_Cur  : constant Natural := Natural'Min (Saturating_Sub (Clamped_C, Start_Off), Vis_Last);
+            Vis_S0   : constant Natural := Natural'Min (Saturating_Sub (selectionStart, Start_Off), Vis_Last);
+            Vis_S1   : constant Natural := Natural'Min (Saturating_Sub (selectionEnd, Start_Off), Vis_Last);
+            From     : constant Natural := textX + UI_Text_Caret_X (Vis_Text, Vis_S0);
+            To       : constant Natural := textX + UI_Text_Caret_X (Vis_Text, Vis_S1);
+            Selected : constant Boolean := focused and then selectionStart < selectionEnd and then From < To;
+            Line     : constant Natural := UI_Text_Height;
+         begin
+            if Selected then
+               Fill_Rect (textCanvas, (From, textY, To - From, Line), colors.selection);
+               Draw_UI_Text_Transparent (With_Clip (textCanvas, (0, textY, From, Line)), textX, textY, Vis_Text, colors.text);
+               Draw_UI_Text_Transparent (With_Clip (textCanvas, (From, textY, To - From, Line)), textX, textY, Vis_Text,
+                                         colors.selectionText);
+               Draw_UI_Text_Transparent
+                 (With_Clip (textCanvas, (To, textY, Natural'Max (r.x + r.w, To) - To, Line)), textX, textY, Vis_Text,
+                  colors.text);
+            else
+               Draw_UI_Text_Transparent (textCanvas, textX, textY, Vis_Text, colors.text);
+            end if;
+            cursorX := textX + UI_Text_Caret_X (Vis_Text, Vis_Cur);
+            textX := textX + UI_Text_Width (Vis_Text);
+         end;
       end;
 
       if text'Length = 0 and then placeholder'Length > 0 then
@@ -3201,11 +3265,11 @@ package body CuBit.UI is
       end if;
 
       if focused then
-         if cursorX + 2 >= r.x + r.w - Natural'Min (8, r.w) then
+         if cursorX + 2 > r.x + r.w - Natural'Min (8, r.w) then
             cursorX := r.x + r.w - Natural'Min (10, r.w);
          end if;
-         caret := (x => cursorX + 1, y => textY + 2,
-                   w => 2, h => UI_Text_Height - 4);
+         caret := (x => cursorX, y => textY + 2,
+                   w => 2, h => Saturating_Sub (UI_Text_Height, 4));
          Fill_Rect (textCanvas, caret, colors.accent);
       end if;
    end Draw_Text_Edit_Field;

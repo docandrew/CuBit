@@ -42,4 +42,7 @@
   # Admission-only allowlists for compositor layer roles (empty/absent = deny all).
   (Setting "desktop.appearance.layers.overlays" Shape.Key Value.Text Class.Declaration_Managed "")
   (Setting "desktop.appearance.layers.input-method" Shape.Key Value.Text Class.Declaration_Managed "")
-  (Setting "desktop.appearance.layers.assistive" Shape.Key Value.Text Class.Declaration_Managed "")])
+  (Setting "desktop.appearance.layers.assistive" Shape.Key Value.Text Class.Declaration_Managed "")
+  # Desktop Icons layout persistence (pins, size preset, sort mode, grid coordinates).
+  (Setting "desktop.appearance.icons.layout" Shape.Key Value.Text Class.Application_State "")
+  (Setting "desktop.appearance.icons.show" Shape.Key Value.Text Class.Application_State "")])

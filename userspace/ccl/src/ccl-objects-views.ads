@@ -97,7 +97,10 @@ private
    type Entry_Info is record
       Kind : Types.Type_Reference := Types.Invalid_Type;
       Last : Position_Count := 0;
+      Parent : Position_Count := 0;
       Choice : Types.Component_Count := 0;
+      Next_Part : Types.Component_Count := 0;
+      Rem_Items : Unsigned_64 := 0;
       Text_First : Positive range 1 .. VALUE_TEXT_CEILING + 1 := 1;
       Text_Last : Natural range 0 .. VALUE_TEXT_CEILING := 0;
    end record;

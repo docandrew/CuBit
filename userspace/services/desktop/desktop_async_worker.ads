@@ -35,11 +35,13 @@ package Desktop_Async_Worker with SPARK_Mode => On is
       Job_Net_Apply_Cmd,
       Job_Snapshots_Cmd,
       Job_Trust_Interactive,
+      Job_Desktop_Icons_Cmd,
       Job_Launch_Refresh,
       Job_Trust_Refresh,
       Job_Power_Refresh,
       Job_Network_Watch,
-      Job_Config_Sync);
+      Job_Config_Sync,
+      Job_Desktop_Icons_Refresh);
 
    --  Executed on the unified worker thread with Queue_Lock UNLOCKED on
    --  entry and exit.

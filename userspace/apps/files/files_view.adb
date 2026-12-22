@@ -407,7 +407,18 @@ package body Files_View is
       --  The folder is the one the pane showed last (Initialize), not yet
       --  listed: if it cannot be opened, the pane goes to the first place.
       Restoring : Boolean := False;
+      --  True while a same-folder Refresh reads into Staging so the
+      --  existing listing stays visible on screen with zero blanking/blink.
+      Staged_Refresh : Boolean := False;
    end record;
+
+   --  Single shared staging buffer for zero-blink in-place refreshes.
+   type Listing_Access is access Files_Listing.Listing;
+   procedure Free_Listing is new Ada.Unchecked_Deallocation (Files_Listing.Listing, Listing_Access);
+   STAGING_MAX_ENTRIES : constant Entry_Capacity := 8_192;
+   STAGING_MAX_BYTES   : constant Arena_Capacity := 8_192 * 32;
+   Staging       : Listing_Access := null;
+   Staging_Owner : Natural range 0 .. MAXIMUM_PANES := 0;
 
    --  Per-view state the private part does not declare (one view per
    --  process): the clock and the status message.
@@ -417,6 +428,21 @@ package body Files_View is
    Status_Area : Rect := (others => 0);
 
    Message_Until_Us : Unsigned_64 := 0;
+
+   --  Drag-from-Files-to-Desktop gesture tracking (copies or Shift+moves
+   --  dragged row(s) into the active Trust Zone's Desktop folder when released
+   --  outside the Files window bounds).
+   Row_Drag_Side    : Side := 1;
+   Row_Drag_Row     : Natural := 0;
+   Row_Drag_Start_X : Natural := 0;
+   Row_Drag_Start_Y : Natural := 0;
+   Row_Drag_Moved   : Boolean := False;
+   Row_Drag_Hinted  : Boolean := False;
+
+   function At_Window_Edge (Bounds : Rect; X, Y : Natural) return Boolean is
+     (not Is_Empty (Bounds)
+      and then (X <= 2 or else Y <= 2
+                or else X + 2 >= Bounds.w or else Y + 2 >= Bounds.h));
    --  The places (Queue_List_Places), asked for once at Initialize; the
    --  first is where a pane starts that has no folder of its own.
    Places_Slot : Slot_State;
@@ -694,6 +720,60 @@ package body Files_View is
       Dirty (State, State.Bounds);
    end Dirty_All;
 
+   procedure Dirty_Pane (State : in out View_State; P : Pane_State) is
+   begin
+      if Is_Empty (P.Rows_Area) then
+         Dirty_All (State);
+      else
+         Dirty (State, P.Rows_Area);
+         Dirty (State, P.Path_Area);
+         Dirty (State, Status_Area);
+      end if;
+   end Dirty_Pane;
+
+   Pane_Capacity : Entry_Capacity := 1;
+   Pane_Name_Bytes : Arena_Capacity := 1;
+
+   procedure Release_Staging (Which : Side; P : in out Pane_State) is
+   begin
+      if P.Staged_Refresh then
+         P.Staged_Refresh := False;
+         if Staging_Owner = Side'Pos (Which) then
+            Staging_Owner := 0;
+         end if;
+      end if;
+   end Release_Staging;
+
+   function Listings_Equal (A, B : Files_Listing.Listing) return Boolean is
+      use type Files_Listing.Entry_Facts;
+   begin
+      if A.Count /= B.Count then
+         return False;
+      end if;
+      for Id in 1 .. A.Count loop
+         if A.Entries (Id).Length /= B.Entries (Id).Length
+           or else A.Entries (Id).Facts /= B.Entries (Id).Facts
+           or else Files_Listing.Name (A, Id) /= Files_Listing.Name (B, Id)
+         then
+            return False;
+         end if;
+      end loop;
+      return True;
+   end Listings_Equal;
+
+   procedure Copy_Listing (Target : in out Files_Listing.Listing; Source : Files_Listing.Listing) is
+   begin
+      Target.Count := Source.Count;
+      Target.Used := Source.Used;
+      Target.Complete := Source.Complete;
+      if Source.Count > 0 then
+         Target.Entries (1 .. Source.Count) := Source.Entries (1 .. Source.Count);
+      end if;
+      if Source.Used > 0 then
+         Target.Names (1 .. Source.Used) := Source.Names (1 .. Source.Used);
+      end if;
+   end Copy_Listing;
+
    --  The cursor's entry, as the order and filter should follow it.
    procedure Remember_Cursor (P : in out Pane_State) is
       Row : constant Row_Count := P.View.Cursor;
@@ -818,14 +898,20 @@ package body Files_View is
       end loop;
    end Request_Reads;
 
-   procedure Start_Listing (Which : Side; P : in out Pane_State; Wanted : String := "") is
+   procedure Start_Listing
+     (Which : Side; P : in out Pane_State; Wanted : String := ""; Keep_Existing : Boolean := False)
+   is
       Text : constant String := Full_Path (P);
       Sent : Boolean;
+      Use_Staging : constant Boolean :=
+        Keep_Existing and then P.Load = Loaded and then Files_Queue.Ready
+        and then (Staging_Owner = 0 or else Staging_Owner = Side'Pos (Which));
    begin
       if P.Load = Reading then
          --  Answers still in flight are dropped as they arrive.
          Close_Handle (P.Handle);
       end if;
+      Release_Staging (Which, P);
       --  A watch stays while the folder does (a refresh); another folder
       --  gets its own.
       if P.Watch /= 0 and then DP.Value (P.Watched) /= Text then
@@ -835,17 +921,34 @@ package body Files_View is
       P.Stale := False;
       P.Generation := P.Generation + 1;
       P.Handle := 0;
-      Files_Listing.Clear (P.Listing);
-      Files_Order.Reset (P.Order);
-      Files_Filter.Reset (P.Filter);
-      Files_Marks.Clear (P.Marks);
+      if Use_Staging then
+         declare
+            Cap : constant Entry_Capacity := Entry_Capacity'Min (Pane_Capacity, STAGING_MAX_ENTRIES);
+            Bytes_Cap : constant Arena_Capacity := Arena_Capacity'Min (Pane_Name_Bytes, STAGING_MAX_BYTES);
+         begin
+            if Staging = null or else Staging.Capacity /= Cap or else Staging.Arena_Bytes /= Bytes_Cap then
+               if Staging /= null then
+                  Free_Listing (Staging);
+               end if;
+               Staging := new Files_Listing.Listing (Cap, Bytes_Cap);
+            end if;
+         end;
+         Files_Listing.Clear (Staging.all);
+         Staging_Owner := Side'Pos (Which);
+         P.Staged_Refresh := True;
+      else
+         Files_Listing.Clear (P.Listing);
+         Files_Order.Reset (P.Order);
+         Files_Filter.Reset (P.Filter);
+         Files_Marks.Clear (P.Marks);
+         P.Cursor := On_First;
+         P.View := (others => <>);
+      end if;
       P.Pages := (others => <>);
       P.Ended := False;
       P.Truncated := False;
       P.Malformed := False;
       P.Error := 0;
-      P.Cursor := On_First;
-      P.View := (others => <>);
       P.Wanted_Length := Natural'Min (Wanted'Length, MAXIMUM_NAME_BYTES);
       P.Wanted (1 .. P.Wanted_Length) := Wanted (Wanted'First .. Wanted'First + P.Wanted_Length - 1);
       for S of P.Reads loop
@@ -854,6 +957,7 @@ package body Files_View is
       P.Started_Us := Now_Us;
       P.Finished_Us := 0;
       if not Files_Queue.Ready then
+         Release_Staging (Which, P);
          P.Load := Failed;
          P.Error := FS.REPLY_ERR;
          return;
@@ -868,6 +972,9 @@ package body Files_View is
       end;
       Submit ((Operation => FQ.Queue_Open_Directory, Length => Text'Length,
                Arena_Offset => Pane_Base (Which), others => <>), P.Open, P.Generation, Sent);
+      if not Sent then
+         Release_Staging (Which, P);
+      end if;
       P.Load := (if Sent then Opening else Failed);
    end Start_Listing;
 
@@ -880,7 +987,21 @@ package body Files_View is
       for Index in 0 .. Unsigned_64'Min (Pages, PAGES_PER_READ) - 1 loop
          exit when P.Ended;
          Files_Queue.Read_Arena (Slot_Base (Which, Slot) + Index * Files_Pages.PAGE_BYTES, Page);
-         Files_Pages.Take_Page (P.Listing, Page, P.Pages, Result);
+         if P.Staged_Refresh and then Staging /= null then
+            Files_Pages.Take_Page (Staging.all, Page, P.Pages, Result);
+            if Files_Pages."=" (Result, Files_Pages.Listing_Full)
+              and then (Staging.Capacity < P.Listing.Capacity or else Staging.Arena_Bytes < P.Listing.Arena_Bytes)
+            then
+               --  Directory grew past staging capacity: promote cleanly into P.Listing.
+               Copy_Listing (P.Listing, Staging.all);
+               Files_Order.Reset (P.Order);
+               Files_Marks.Clear (P.Marks);
+               Release_Staging (Which, P);
+               Files_Pages.Take_Page (P.Listing, Page, P.Pages, Result);
+            end if;
+         else
+            Files_Pages.Take_Page (P.Listing, Page, P.Pages, Result);
+         end if;
          case Result is
             when Files_Pages.Page_Taken => null;
             when Files_Pages.Page_Last => P.Ended := True;
@@ -895,8 +1016,8 @@ package body Files_View is
       if Pages = 0 then
          P.Ended := True;
       end if;
-      --  The name to land on, among what just arrived.
-      if P.Wanted_Length > 0 then
+      --  The name to land on, among what just arrived (non-staged listings).
+      if not P.Staged_Refresh and then P.Wanted_Length > 0 then
          for Id in Before + 1 .. P.Listing.Count loop
             if Files_Listing.Name (P.Listing, Id) = P.Wanted (1 .. P.Wanted_Length) then
                P.Cursor := On_Entry;
@@ -913,18 +1034,87 @@ package body Files_View is
       end if;
    end Take_Read;
 
-   procedure Finish_If_Done (P : in out Pane_State) is
+   procedure Finish_If_Done (State : in out View_State; Which : Side; P : in out Pane_State; Changed : out Boolean) is
    begin
+      Changed := False;
       if P.Load = Reading and then P.Ended and then (for all S of P.Reads => not S.Busy) then
          Close_Handle (P.Handle);
          P.Handle := 0;
-         P.Load := (if P.Malformed then Failed else Loaded);
-         P.Restoring := False;
-         if P.Malformed then
-            P.Error := FS.REPLY_MALFORMED_FILESYSTEM;
+         if P.Staged_Refresh and then Staging /= null then
+            if P.Malformed then
+               Release_Staging (Which, P);
+               Files_Listing.Clear (P.Listing);
+               Files_Order.Reset (P.Order);
+               Files_Filter.Reset (P.Filter);
+               Files_Marks.Clear (P.Marks);
+               P.View := (others => <>);
+               P.Load := Failed;
+               P.Restoring := False;
+               P.Error := FS.REPLY_MALFORMED_FILESYSTEM;
+               P.Finished_Us := Now_Us;
+               Dirty_Pane (State, P);
+               Changed := True;
+            elsif not P.Truncated and then Listings_Equal (P.Listing, Staging.all) then
+               --  Unchanged folder: keep existing order, filter, marks, and scroll intact (zero blink).
+               Release_Staging (Which, P);
+               P.Load := Loaded;
+               P.Restoring := False;
+               P.Finished_Us := Now_Us;
+               Changed := False;
+            else
+               declare
+                  Saved_Query  : constant String := Files_Filter.Query (P.Filter);
+                  Saved_Top    : constant Row_Count := P.View.Top;
+                  Saved_Cursor : constant Cursor_Kind := P.Cursor;
+                  Used         : Work_Budget;
+               begin
+                  Copy_Listing (P.Listing, Staging.all);
+                  P.Listing.Complete := True;
+                  Release_Staging (Which, P);
+                  Files_Order.Reset (P.Order);
+                  Files_Filter.Reset (P.Filter);
+                  Files_Marks.Clear (P.Marks);
+                  P.Cursor := (if Saved_Cursor = On_Parent_Row then On_Parent_Row else On_First);
+                  if P.Wanted_Length > 0 then
+                     for Id in 1 .. P.Listing.Count loop
+                        if Files_Listing.Name (P.Listing, Id) = P.Wanted (1 .. P.Wanted_Length) then
+                           P.Cursor := On_Entry;
+                           P.Cursor_Id := Id;
+                           Files_Order.Track (P.Order, Id, 0);
+                           P.Wanted_Length := 0;
+                           exit;
+                        end if;
+                     end loop;
+                  end if;
+                  if Saved_Query'Length > 0 then
+                     Files_Filter.Set_Query (P.Filter, Saved_Query);
+                  end if;
+                  if Files_Order.Consistent (P.Order) and then Files_Order.Count (P.Order) <= P.Listing.Count then
+                     Files_Order.Step (P.Order, P.Listing, 20_000, Settle => True, Used => Used);
+                  end if;
+                  Files_Filter.Step (P.Filter, P.Listing, P.Order, 20_000, Used);
+                  Sync (P);
+                  if Saved_Top > 0 then
+                     VP.Scroll_To (P.View, Natural'Min (Saved_Top, Row_Total (P)));
+                  end if;
+               end;
+               P.Load := Loaded;
+               P.Restoring := False;
+               P.Finished_Us := Now_Us;
+               Dirty_Pane (State, P);
+               Changed := True;
+            end if;
+         else
+            P.Load := (if P.Malformed then Failed else Loaded);
+            P.Restoring := False;
+            if P.Malformed then
+               P.Error := FS.REPLY_MALFORMED_FILESYSTEM;
+            end if;
+            P.Listing.Complete := True;
+            P.Finished_Us := Now_Us;
+            Dirty_Pane (State, P);
+            Changed := True;
          end if;
-         P.Listing.Complete := True;
-         P.Finished_Us := Now_Us;
       end if;
    end Finish_If_Done;
 
@@ -948,7 +1138,8 @@ package body Files_View is
    procedure Insert_Place (State : in out View_State; At_Index : Positive; Caption, Path : String;
                            Picture : CuBit.UI.Icons.Icon;
                            Effective_Rights : Unsigned_8 := 0;
-                           Rights_Known : Boolean := False);
+                           Rights_Known : Boolean := False;
+                           Notify : Boolean := True);
    procedure Rebuild_Shortcuts;
 
    function Picture_Of (Kind : Files_Places.Place_Kind) return CuBit.UI.Icons.Icon is
@@ -982,7 +1173,7 @@ package body Files_View is
    --  The places arrived (granted scopes whose volume is present): each
    --  goes into the drawer ahead of the platform's own shortcuts, and panes
    --  without a folder start at the first.
-   procedure Take_Places (State : in out View_State; Answer : Files_Queue.Answer) is
+   procedure Take_Places (State : in out View_State; Answer : Files_Queue.Answer; Changed : out Boolean) is
       Count : constant Natural :=
         (if Answer.Status = FS.REPLY_OK then Natural (Unsigned_64'Min (Answer.Value, FA.Maximum_Entries)) else 0);
       Bytes : Files_Listing.Name_Bytes (1 .. Natural'Max (1, Count * FA.Wire_Entry_Bytes));
@@ -990,7 +1181,14 @@ package body Files_View is
       Policy : FA.Policy;
       Decoded : Boolean := False;
       Found : Natural := 0;
+      Was_Known : constant Boolean := Places_Known;
+      Old_Listed : constant Natural := Natural'Min (Listed_Places, Place_Count);
+      Old_Places : constant Place_Table (1 .. Old_Listed) := Places (1 .. Old_Listed);
+      Places_Differ : Boolean := False;
+      Warned : Boolean := False;
+      Started_Pane : Boolean := False;
    begin
+      Changed := False;
       Places_Known := True;
       Has_First_Place := False;
       --  A refresh: the service's entries from last time go first. A USB
@@ -1094,7 +1292,8 @@ package body Files_View is
                               Insert_Place (State, Found, Cap, Prefix,
                                             Place_Icon (Prefix),
                                             Effective_Rights => Rights_Mask,
-                                            Rights_Known => True);
+                                            Rights_Known => True,
+                                            Notify => False);
                            end;
                            Listed_Places := Natural'Min (Found, Place_Count);
                            if not Has_First_Place then
@@ -1108,7 +1307,21 @@ package body Files_View is
             end;
          end loop;
       end if;
-      Rebuild_Shortcuts;
+      Places_Differ := (not Was_Known) or else (Old_Listed /= Listed_Places);
+      if not Places_Differ then
+         for K in 1 .. Listed_Places loop
+            if DP.Value (Old_Places (K).Where) /= DP.Value (Places (K).Where)
+              or else Old_Places (K).Effective_Rights /= Places (K).Effective_Rights
+              or else Old_Places (K).Rights_Known /= Places (K).Rights_Known
+              or else Old_Places (K).Caption_Length /= Places (K).Caption_Length
+              or else Old_Places (K).Caption (1 .. Old_Places (K).Caption_Length)
+                      /= Places (K).Caption (1 .. Places (K).Caption_Length)
+            then
+               Places_Differ := True;
+               exit;
+            end if;
+         end loop;
+      end if;
       for K in 1 .. Gone_Count loop
          declare
             Root : constant String := DP.Value (Gone_Sticks (K));
@@ -1124,6 +1337,7 @@ package body Files_View is
             then
                Say (Files_Places.Caption (Root) & " was removed. Use Eject before pulling a stick out, " &
                     "or what was being written may be lost.");
+               Warned := True;
             end if;
          end;
       end loop;
@@ -1148,9 +1362,26 @@ package body Files_View is
       for W in Side range 1 .. State.Count loop
          if State.Panes (W).Load = Not_Started then
             Start_At_First_Place (State, W);
+            Started_Pane := True;
          end if;
       end loop;
-      Dirty_All (State);
+      if Places_Differ or else Warned or else Started_Pane then
+         if Places_Differ then
+            Rebuild_Shortcuts;
+         end if;
+         if Started_Pane or else not Was_Known then
+            Dirty_All (State);
+         else
+            if Places_Differ then
+               Dirty (State, Drawer_Area);
+               Dirty (State, Toolbar_Area);
+            end if;
+            if Warned then
+               Dirty (State, Status_Area);
+            end if;
+         end if;
+         Changed := True;
+      end if;
    end Take_Places;
 
    --  The Eject's answer (CuBit.Volume_Ejection), said in the status line.
@@ -1172,7 +1403,8 @@ package body Files_View is
       case Item.Result is
          when VE.Safe_To_Remove =>
             Say (Name & " is safe to remove.");
-            Places_Due_Us := 0;   --  out of the drawer now
+            Places_Due_Us := 0;
+      Staging_Owner := 0;   --  out of the drawer now
          when VE.Open_Handles =>
             Say (Name & " was not ejected:" & Unsigned_32'Image (Item.Open) &
                  " open file(s). Close them, or choose Eject, closing open files.");
@@ -1185,12 +1417,19 @@ package body Files_View is
    end Take_Eject;
 
    --  The active pane's volume: free and total space, for the status line.
-   procedure Take_Volume (Answer : Files_Queue.Answer) is
+   procedure Take_Volume (State : in out View_State; Answer : Files_Queue.Answer; Changed : out Boolean) is
       Bytes : Files_Listing.Name_Bytes (1 .. VD.Record_Bytes);
       Image : VD.Record_Image;
       Item : VD.Description;
       OK : Boolean := False;
+      Old_Known : constant Boolean := Volume_Known;
+      Old_RO    : constant Boolean := Volume_Read_Only;
+      Old_Free  : constant Unsigned_64 := Volume_Free;
+      Old_Total : constant Unsigned_64 := Volume_Total;
+      Old_Of    : constant String := DP.Value (Volume_Of);
+      Sys_Changed : Boolean := False;
    begin
+      Changed := False;
       Volume_Of := Volume_Asked;
       if Answer.Status = FS.REPLY_OK and then Answer.Value = VD.Record_Bytes then
          Files_Queue.Read_Arena (VOLUME_BASE, Bytes);
@@ -1220,16 +1459,34 @@ package body Files_View is
                      System_Volume_Len := Item.Length;
                      System_Volume_Name (1 .. System_Volume_Len) := Resolved;
                      Rebuild_Shortcuts;
+                     Sys_Changed := True;
                   end if;
                end;
             end if;
          end;
       end if;
+      if Sys_Changed then
+         Dirty (State, Drawer_Area);
+         Changed := True;
+      end if;
+      if Volume_Known /= Old_Known
+        or else (Volume_Known and then (Volume_Read_Only /= Old_RO
+                                        or else Volume_Free /= Old_Free
+                                        or else Volume_Total /= Old_Total
+                                        or else DP.Value (Volume_Of) /= Old_Of))
+      then
+         Dirty (State, Status_Area);
+         if Volume_Read_Only /= Old_RO then
+            Dirty (State, Toolbar_Area);
+         end if;
+         Changed := True;
+      end if;
    end Take_Volume;
 
-   procedure Dispatch (State : in out View_State; Answer : Files_Queue.Answer) is
+   procedure Dispatch (State : in out View_State; Answer : Files_Queue.Answer; Did_Change : out Boolean) is
       Owned : Boolean;
    begin
+      Did_Change := False;
       Files_Reader.Take (Answer, Owned);
       if Owned then
          return;
@@ -1240,17 +1497,18 @@ package body Files_View is
       end if;
       if Places_Slot.Busy and then Places_Slot.Tag = Answer.Tag then
          Places_Slot.Busy := False;
-         Take_Places (State, Answer);
+         Take_Places (State, Answer, Did_Change);
          return;
       end if;
       if Volume_Slot.Busy and then Volume_Slot.Tag = Answer.Tag then
          Volume_Slot.Busy := False;
-         Take_Volume (Answer);
+         Take_Volume (State, Answer, Did_Change);
          return;
       end if;
       if Eject_Slot.Busy and then Eject_Slot.Tag = Answer.Tag then
          Eject_Slot.Busy := False;
          Take_Eject (State, Answer);
+         Did_Change := True;
          return;
       end if;
       for Which in Side range 1 .. State.Count loop
@@ -1293,20 +1551,36 @@ package body Files_View is
                            end if;
                         end;
                      end if;
+                     if not P.Staged_Refresh then
+                        Dirty_Pane (State, P);
+                        Did_Change := True;
+                     end if;
                   elsif P.Restoring then
                      --  The folder it showed last is gone (or its volume):
                      --  the first place instead, once the places are known.
+                     Release_Staging (Which, P);
                      P.Restoring := False;
                      if Places_Known then
                         Start_At_First_Place (State, Which);
                      else
                         P.Load := Not_Started;
                      end if;
+                     Dirty_All (State);
+                     Did_Change := True;
                   else
+                     if P.Staged_Refresh then
+                        Release_Staging (Which, P);
+                        Files_Listing.Clear (P.Listing);
+                        Files_Order.Reset (P.Order);
+                        Files_Filter.Reset (P.Filter);
+                        Files_Marks.Clear (P.Marks);
+                        P.View := (others => <>);
+                     end if;
                      P.Load := Failed;
                      P.Error := Answer.Status;
+                     Dirty_Pane (State, P);
+                     Did_Change := True;
                   end if;
-                  Dirty_All (State);
                elsif Answer.Status = FS.REPLY_OK then
                   --  The person moved on before it opened.
                   Close_Handle (Answer.Value);
@@ -1317,13 +1591,24 @@ package body Files_View is
                if P.Reads (S).Busy and then P.Reads (S).Tag = Answer.Tag then
                   P.Reads (S).Busy := False;
                   if P.Reads (S).Generation = P.Generation and then P.Load = Reading then
-                     if Answer.Status = FS.REPLY_OK then
-                        Take_Read (Which, P, S, Answer.Value);
-                     else
-                        P.Ended := True;
-                        P.Malformed := True;
-                     end if;
-                     Finish_If_Done (P);
+                     declare
+                        Was_Staged : constant Boolean := P.Staged_Refresh;
+                        Finished_Changed : Boolean := False;
+                     begin
+                        if Answer.Status = FS.REPLY_OK then
+                           Take_Read (Which, P, S, Answer.Value);
+                        else
+                           P.Ended := True;
+                           P.Malformed := True;
+                        end if;
+                        Finish_If_Done (State, Which, P, Finished_Changed);
+                        if Finished_Changed then
+                           Did_Change := True;
+                        elsif not Was_Staged and then not P.Staged_Refresh then
+                           Dirty_Pane (State, P);
+                           Did_Change := True;
+                        end if;
+                     end;
                   else
                      --  A stale slot is free again: this listing may use it.
                      Request_Reads (Which, P);
@@ -1486,6 +1771,7 @@ package body Files_View is
                   then
                      Zone_Home_Index := K;
                      Added_Zone_Subs := True;
+                     Add_Shortcut (Shortcuts, "Desktop", CuBit.UI.Icons.Folder, ZONE_SUB_VALUE + 3);
                      Add_Shortcut (Shortcuts, "Documents", CuBit.UI.Icons.Folder, ZONE_SUB_VALUE + 1);
                      Add_Shortcut (Shortcuts, "Downloads", CuBit.UI.Icons.Folder, ZONE_SUB_VALUE + 2);
                   end if;
@@ -1798,15 +2084,15 @@ package body Files_View is
       P : Pane_State renames State.Panes (Which).all;
       Item : constant History_Entry := Here (P);
    begin
-      Start_Listing (Which, P, Item.Name (1 .. Item.Length));
-      Dirty_All (State);
+      Start_Listing (Which, P, Item.Name (1 .. Item.Length), Keep_Existing => True);
+      if not P.Staged_Refresh then
+         Dirty_All (State);
+      end if;
    end Refresh;
 
    ---------------------------------------------------------------------------
    --  Lifetime.
    ---------------------------------------------------------------------------
-   Pane_Capacity : Entry_Capacity := 1;
-   Pane_Name_Bytes : Arena_Capacity := 1;
 
    --  Column Column sized to its widest text and title (Name flexes).
    procedure Fit_Column (P : in out Pane_State; Column : Tables.Column_Index) is
@@ -1849,6 +2135,7 @@ package body Files_View is
          P.Watch_Slot := (others => <>);
          P.Stale := False;
          P.Restoring := False;
+         P.Staged_Refresh := False;
          if Path'Length > 0 then
             Start_Listing (Which, P);
          else
@@ -1948,6 +2235,7 @@ package body Files_View is
       Has_First_Place := False;
       Listed_Places := 0;
       Places_Due_Us := 0;
+      Staging_Owner := 0;
       Eject_Slot := (others => <>);
       Volume_Slot := (others => <>);
       Place_Count := 0;
@@ -1987,7 +2275,8 @@ package body Files_View is
    procedure Insert_Place (State : in out View_State; At_Index : Positive; Caption, Path : String;
                            Picture : CuBit.UI.Icons.Icon;
                            Effective_Rights : Unsigned_8 := 0;
-                           Rights_Known : Boolean := False)
+                           Rights_Known : Boolean := False;
+                           Notify : Boolean := True)
    is
       Where : DP.Path;
       Done : Boolean;
@@ -1997,8 +2286,10 @@ package body Files_View is
          Places (At_Index + 1 .. Place_Count + 1) := Places (At_Index .. Place_Count);
          Place_Count := Place_Count + 1;
          Places (At_Index) := Make_Place (Caption, Where, Picture, Effective_Rights, Rights_Known);
-         Rebuild_Shortcuts;
-         Dirty_All (State);
+         if Notify then
+            Rebuild_Shortcuts;
+            Dirty_All (State);
+         end if;
       end if;
    end Insert_Place;
 
@@ -2025,6 +2316,10 @@ package body Files_View is
       for Which in Side range 1 .. State.Count loop
          Free (State.Panes (Which));
       end loop;
+      Staging_Owner := 0;
+      if Staging /= null then
+         Free_Listing (Staging);
+      end if;
    end Close;
 
    procedure Watch_Operation (State : in out View_State);
@@ -2058,8 +2353,12 @@ package body Files_View is
       loop
          Files_Queue.Reap (Answer, Got);
          exit when not Got;
-         Dispatch (State, Answer);
-         Changed := True;
+         declare
+            Answer_Changed : Boolean;
+         begin
+            Dispatch (State, Answer, Answer_Changed);
+            Changed := Changed or else Answer_Changed;
+         end;
       end loop;
       for Which in Side range 1 .. State.Count loop
          Request_Reads (Which, State.Panes (Which).all);
@@ -2123,9 +2422,10 @@ package body Files_View is
             for Count in 1 .. EVENTS_PER_PUMP loop
                Files_Queue.Take_Event (Item, Name, Length, Result);
                exit when Result = Files_Queue.Empty;
-               Changed := True;
                if Result = Files_Queue.Malformed then
                   Say ("The filesystem sent a change record that does not read; the folders are read again.");
+                  Dirty (State, Status_Area);
+                  Changed := True;
                   for W in Side range 1 .. State.Count loop
                      State.Panes (W).Stale := True;
                   end loop;
@@ -2139,6 +2439,8 @@ package body Files_View is
                         if Item.Kind = FE.Watch_Ended then
                            P.Watch := 0;
                            Say (Full_Path (P) & " was removed or moved.");
+                           Dirty (State, Status_Area);
+                           Changed := True;
                         end if;
                         P.Stale := True;
                      end if;
@@ -2148,7 +2450,9 @@ package body Files_View is
          end;
       end if;
       for Which in Side range 1 .. State.Count loop
-         if State.Panes (Which).Stale and then State.Panes (Which).Load in Loaded | Failed then
+         if State.Panes (Which).Stale and then State.Panes (Which).Load in Loaded | Failed
+           and then (State.Panes (Which).Load = Failed or else Staging_Owner = 0)
+         then
             State.Panes (Which).Stale := False;
             Volume_Stale := True;
             Refresh (State, Which);
@@ -2202,14 +2506,13 @@ package body Files_View is
             if Files_Order.Revision (P.Order) /= P.Seen_Order or else Files_Filter.Revision (P.Filter) /= P.Seen_Filter
             then
                Sync (P);
+               Dirty_Pane (State, P);
                Changed := True;
             end if;
          end;
       end loop;
       State.Last_Work := Unsigned_64 (Budget - Work_Left);
-      if Changed then
-         Dirty_All (State);
-      end if;
+      Changed := Changed or else not Is_Empty (State.Dirty);
       --  Requests out: the service wakes the loop when answers wait
       --  (OP_FS_WAKE); nothing polls. Busy is work for this thread alone.
       Files_Queue.Arm_Wake;
@@ -2412,6 +2715,8 @@ package body Files_View is
      (Choice in 1 .. Command'Pos (Command'Last) + 1);
    function Of_Choice (Choice : CuBit.UI.Popup_Menus.Command) return Command is (Command'Val (Choice - 1))
    with Pre => Is_Choice (Choice);
+   COPY_TO_DESKTOP_CHOICE : constant CuBit.UI.Popup_Menus.Command :=
+     CuBit.UI.Popup_Menus.Command (Command'Pos (Command'Last) + 2);
    --  A command's hint in the menus: the panes' keymap's, or the toolkit's
    --  clipboard chords for the clipboard commands (reserved, not bound).
    function Menu_Hint (Item : Command) return Keys.Chord is
@@ -2745,6 +3050,99 @@ package body Files_View is
       Dirty (State, PM.Covered (Popup));
    end Open_Columns_Menu;
 
+   function Zone_Desktop_Path return String is
+      function Append_Desktop (Base : String) return String is
+      begin
+         if Base'Length = 0 then
+            return "";
+         elsif Base (Base'Last) = '/' then
+            return Base & "Desktop";
+         else
+            return Base & "/Desktop";
+         end if;
+      end Append_Desktop;
+   begin
+      if Zone_Home_Index in 1 .. Place_Count then
+         return Append_Desktop (DP.Value (Places (Zone_Home_Index).Where));
+      end if;
+      for K in 1 .. Place_Count loop
+         declare
+            P : constant String := DP.Value (Places (K).Where);
+         begin
+            if Files_Places.Is_Zone_Home (P) then
+               return Append_Desktop (P);
+            end if;
+         end;
+      end loop;
+      return "@system/zones/home/Desktop";
+   end Zone_Desktop_Path;
+
+   --  Copy or move dragged/selected file(s) directly to the active Trust Zone's
+   --  Desktop folder (e.g. @system/zones/home/Desktop).
+   procedure Send_To_Desktop
+     (State      : in out View_State;
+      Which      : Side;
+      Anchor_Row : Natural;
+      Move_Items : Boolean)
+   is
+      P    : Pane_State renames State.Panes (Which).all;
+      Dest : constant String := Zone_Desktop_Path;
+      Src  : constant String := Full_Path (P);
+      Id   : constant Entry_Count :=
+        (if Anchor_Row > Parent_Rows (P) and then Anchor_Row <= P.View.Count
+         then Entry_Of (P, Anchor_Row)
+         elsif P.View.Cursor > Parent_Rows (P) and then P.View.Cursor <= P.View.Count
+         then Entry_Of (P, P.View.Cursor)
+         else 0);
+      Added : Natural := 0;
+   begin
+      if Dest'Length = 0 or else Src'Length = 0 then
+         return;
+      elsif Files_Operations.Busy then
+         Say ("An operation is already running.");
+         Dirty (State, Status_Area);
+         return;
+      elsif Src = Dest then
+         Say ("Already in Desktop folder.");
+         Dirty (State, Status_Area);
+         return;
+      end if;
+
+      Files_Operations.Prepare
+        ((if Move_Items then Files_Operations.Move_Operation else Files_Operations.Copy_Operation),
+         Src, Dest, Files_Operations.Keep_Both);
+
+      if Files_Marks.Count (P.Marks) > 0
+        and then (Id = 0 or else Files_Marks.Marked (P.Marks, Id))
+      then
+         for E in 1 .. P.Listing.Count loop
+            if Files_Marks.Marked (P.Marks, E) then
+               Files_Operations.Add_Source
+                 (Files_Listing.Name (P.Listing, E),
+                  Files_Listing.Kind (P.Listing, E) = Files_Listing.Directory_Kind,
+                  Unsigned_64 (Files_Listing.Facts (P.Listing, E).Size));
+               Added := Added + 1;
+            end if;
+         end loop;
+      elsif Id > 0 then
+         Files_Operations.Add_Source
+           (Files_Listing.Name (P.Listing, Id),
+            Files_Listing.Kind (P.Listing, Id) = Files_Listing.Directory_Kind,
+            Unsigned_64 (Files_Listing.Facts (P.Listing, Id).Size));
+         Added := 1;
+      end if;
+
+      if Added = 0 then
+         return;
+      end if;
+      Operation_Started_Us := Now_Us;
+      Files_Operations.Start (OPERATIONS_BASE, Now_Us);
+      Files_Queue.Flush;
+      Say ((if Move_Items then "Moving" else "Copying") & Natural'Image (Added)
+           & (if Added = 1 then " item to Desktop..." else " items to Desktop..."));
+      Dirty (State, Status_Area);
+   end Send_To_Desktop;
+
    --  The menu for the row under the pointer (0: empty space) of Which.
    --  Each item names a command; its keycap is the keymap's hint.
    procedure Open_Menu (State : in out View_State; Which : Side; Row : Row_Count; X, Y : Natural) is
@@ -2771,6 +3169,8 @@ package body Files_View is
          begin
             Add (PM.ROOT, "Copy " & Count_Text & " to the other pane", Copy, OPERATIONS_READY, Icon => True);
             Add (PM.ROOT, "Move " & Count_Text & " to the other pane", Move, OPERATIONS_READY, Icon => True);
+            PM.Add (Menu, PM.ROOT, "Copy " & Count_Text & " to Desktop", COPY_TO_DESKTOP_CHOICE,
+                    Enabled => OPERATIONS_READY);
             Add (PM.ROOT, "Delete " & Count_Text, Delete, OPERATIONS_READY, Icon => True);
             PM.Add_Separator (Menu, PM.ROOT);
             Add (PM.ROOT, "Copy names", Copy_Entry_Names);
@@ -2790,6 +3190,7 @@ package body Files_View is
          PM.Add_Separator (Menu, PM.ROOT);
          Add (PM.ROOT, "Copy to the other pane", Copy, OPERATIONS_READY, Icon => True);
          Add (PM.ROOT, "Move to the other pane", Move, OPERATIONS_READY, Icon => True);
+         PM.Add (Menu, PM.ROOT, "Copy to Desktop", COPY_TO_DESKTOP_CHOICE, Enabled => OPERATIONS_READY);
          Add (PM.ROOT, "Rename", Rename, OPERATIONS_READY, Icon => True);
          Add (PM.ROOT, "Delete", Delete, OPERATIONS_READY, Icon => True);
          PM.Add_Separator (Menu, PM.ROOT);
@@ -3483,7 +3884,9 @@ package body Files_View is
             end case;
             Dirty (State, Was);
             Dirty (State, PM.Covered (Popup));
-            if Is_Choice (Chosen) then
+            if Chosen = COPY_TO_DESKTOP_CHOICE then
+               Send_To_Desktop (State, Menu_Side, 0, Move_Items => False);
+            elsif Is_Choice (Chosen) then
                Run_Command (State, Of_Choice (Chosen));
             end if;
             if Handled or else not PM.Is_Open (Popup) then
@@ -3609,11 +4012,13 @@ package body Files_View is
                               Aliases_Cursor := 1;
                            end if;
                            Dirty_All (State);
-                        elsif Value in ZONE_SUB_VALUE + 1 .. ZONE_SUB_VALUE + 2 then
+                        elsif Value in ZONE_SUB_VALUE + 1 .. ZONE_SUB_VALUE + 3 then
                            if Zone_Home_Index in 1 .. Place_Count then
                               declare
                                  Sub : constant String :=
-                                   (if Value = ZONE_SUB_VALUE + 1 then "/Documents" else "/Downloads");
+                                   (if Value = ZONE_SUB_VALUE + 1 then "/Documents"
+                                    elsif Value = ZONE_SUB_VALUE + 2 then "/Downloads"
+                                    else "/Desktop");
                                  Target_Path : DP.Path;
                                  Done : Boolean;
                               begin
@@ -3727,17 +4132,68 @@ package body Files_View is
                                  State.Last_Press_Side := W;
                                  State.Last_Press_Row := Row;
                                  State.Last_Press_Ms := Item.Time_Ms;
+                                 if Row > Parent_Rows (Q) and then Entry_Of (Q, Row) > 0 then
+                                    Row_Drag_Side := W;
+                                    Row_Drag_Row := Row;
+                                    Row_Drag_Start_X := Item.X;
+                                    Row_Drag_Start_Y := Item.Y;
+                                    Row_Drag_Moved := False;
+                                    Row_Drag_Hinted := False;
+                                 else
+                                    Row_Drag_Row := 0;
+                                 end if;
                               end if;
                            end if;
                         end;
                      end if;
                   end;
                end loop;
+            elsif Item.Action = Controls.Pointer_Move then
+               if Row_Drag_Row > 0 then
+                  declare
+                     DX : constant Natural :=
+                       (if Item.X >= Row_Drag_Start_X then Item.X - Row_Drag_Start_X
+                        else Row_Drag_Start_X - Item.X);
+                     DY : constant Natural :=
+                       (if Item.Y >= Row_Drag_Start_Y then Item.Y - Row_Drag_Start_Y
+                        else Row_Drag_Start_Y - Item.Y);
+                  begin
+                     if not Row_Drag_Moved and then (DX >= 6 or else DY >= 6) then
+                        Row_Drag_Moved := True;
+                     end if;
+                     if Row_Drag_Moved and then At_Window_Edge (State.Bounds, Item.X, Item.Y)
+                       and then not Row_Drag_Hinted
+                     then
+                        Row_Drag_Hinted := True;
+                        Say ("Drop on Desktop to copy (hold Shift to move)");
+                        Dirty (State, Status_Area);
+                     end if;
+                  end;
+               end if;
             elsif Item.Action = Controls.Pointer_Release then
                declare
                   Target : constant Controls.Control_ID := Controls.Hit (Map, Item.X, Item.Y);
                   Changed : Boolean;
                begin
+                  if Row_Drag_Row > 0 then
+                     declare
+                        DX : constant Natural :=
+                          (if Item.X >= Row_Drag_Start_X then Item.X - Row_Drag_Start_X
+                           else Row_Drag_Start_X - Item.X);
+                        DY : constant Natural :=
+                          (if Item.Y >= Row_Drag_Start_Y then Item.Y - Row_Drag_Start_Y
+                           else Row_Drag_Start_Y - Item.Y);
+                     begin
+                        if (Row_Drag_Moved or else DX >= 6 or else DY >= 6)
+                          and then At_Window_Edge (State.Bounds, Item.X, Item.Y)
+                        then
+                           Send_To_Desktop (State, Row_Drag_Side, Row_Drag_Row, Move_Items => Item.Shift);
+                        end if;
+                     end;
+                     Row_Drag_Row := 0;
+                     Row_Drag_Moved := False;
+                     Row_Drag_Hinted := False;
+                  end if;
                   --  A tab dragged onto another: it moves there.
                   for W in Side range 1 .. State.Count loop
                      declare
@@ -3988,7 +4444,7 @@ package body Files_View is
          return SI_Recent;
       elsif Row.Value > BOOKMARK_VALUE then
          return SI_Bookmark;
-      elsif Row.Value in ZONE_SUB_VALUE + 1 .. ZONE_SUB_VALUE + 2 then
+      elsif Row.Value in ZONE_SUB_VALUE + 1 .. ZONE_SUB_VALUE + 3 then
          return SI_Folder;
       elsif Row.Value in PLACE_VALUE + 1 .. PLACE_VALUE + Place_Count then
          declare
@@ -4254,7 +4710,8 @@ package body Files_View is
             Text_Y : constant Natural :=
               Path_Bar.y + (if PATH_HEIGHT > UI_Text_Height then (PATH_HEIGHT - UI_Text_Height) / 2 else 0);
             Counts : constant String :=
-              (if P.Load in Opening | Reading then "listing " & Thousands (Unsigned_64 (P.Listing.Count)) & "  "
+              (if P.Load in Opening | Reading and then not P.Staged_Refresh
+               then "listing " & Thousands (Unsigned_64 (P.Listing.Count)) & "  "
                else "")
               & Thousands (Unsigned_64 (Files_Marks.Count (P.Marks))) & " / "
               & Thousands (Unsigned_64 (Shown_Count (P)))
@@ -5069,13 +5526,14 @@ package body Files_View is
             Dialog           => Help_Dialog'Access,
             Help_Art         => Help_Art'Access,
             Full_Bounds      => Bounds,
-            Activate_Help_ID => Activate_Help_ID);
+            Activate_Help_ID => Activate_Help_ID,
+            others => <>);
          Idle_UI : CuBit.UI.State.UI_State;
       begin
          if Modal_Active then
-            BR.Draw (C, Idle_UI, Map, Main_Layout, Colors, Damage, Retained_Input => True, Extras => Extras);
+            BR.Draw (C, Idle_UI, Map, Main_Layout, Colors, Bounds, Retained_Input => True, Extras => Extras);
          else
-            BR.Draw (C, UI, Map, Main_Layout, Colors, Damage, Retained_Input => True, Extras => Extras);
+            BR.Draw (C, UI, Map, Main_Layout, Colors, Bounds, Retained_Input => True, Extras => Extras);
          end if;
          Activate_Help_ID := Controls.NO_CONTROL;
       end;

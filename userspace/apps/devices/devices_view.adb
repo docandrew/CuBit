@@ -20,6 +20,7 @@ package body Devices_View is
    package DM    renames Devices_Model;
    package B     renames CuBit.UI.Boxes;
    package BR    renames CuBit.UI.Boxes.Render;
+   package Ed    renames CuBit.UI.Editor;
    package SL    renames CuBit.UI.Status_Lines;
    package M     renames CuBit.UI_Metrics;
    package I     renames CuBit.UI.Icons;
@@ -67,6 +68,34 @@ package body Devices_View is
       end if;
       return null;
    end Lookup_Icon;
+
+   function Lookup_Text_Input (ID : CuBit.UI.Controls.Control_ID) return BR.Text_Input_Access is
+   begin
+      if Current_View /= null and then ID = CONTROL_FILTER_FIELD then
+         return Current_View.Filter_Edit'Unchecked_Access;
+      end if;
+      return null;
+   end Lookup_Text_Input;
+
+   procedure Sync_Model_From_Edit (V : in out View_State) is
+      S : constant String := Ed.Content (V.Filter_Edit);
+      N : constant Natural := Natural'Min (S'Length, DM.MAX_FILTER_LEN);
+   begin
+      V.Model.Filter := [others => ' '];
+      V.Model.Filter_Len := N;
+      if N > 0 then
+         V.Model.Filter (1 .. N) := S (S'First .. S'First + N - 1);
+      end if;
+   end Sync_Model_From_Edit;
+
+   procedure Sync_Edit_From_Model (V : in out View_State) is
+      S : constant String := DM.Filter_Text (V.Model);
+      OK : Boolean;
+   begin
+      if Ed.Content (V.Filter_Edit) /= S then
+         Ed.Initialize (V.Filter_Edit, S, OK);
+      end if;
+   end Sync_Edit_From_Model;
 
    procedure Initialize (V : in out View_State) is
       Pack   : Codec.Pack_View;
@@ -657,10 +686,6 @@ package body Devices_View is
       Row_Ordinal  : Natural := 0;
       Ignored_Sync : Boolean;
       Filtering    : constant Boolean := V.Model.Filter_Len > 0;
-      Filt_Display : constant String :=
-        (if V.Model.Filter_Len > 0 then DM.Filter_Text (V.Model)
-         elsif V.Filter_Focused then "_"
-         else "Filter PCI / USB / ACPI...");
 
       procedure Item
         (Key : Natural; Label : String; Depth : Natural;
@@ -716,9 +741,13 @@ package body Devices_View is
                Icon_Slot => Toolbar_Slot (Icon_Refresh),
                Icon_Size => 16,
                Shortcut  => K."+" (K.F5));
-            B.Add_Text_Field
-              (V.Layout, Filt_Display, CONTROL_FILTER_FIELD,
-               Min_Width => 140, Pref_Width => 220, Fill => True,
+            B.Add_Text_Input
+              (V.Layout,
+               Placeholder     => "Filter PCI / USB / ACPI...",
+               Id              => CONTROL_FILTER_FIELD,
+               Min_Width       => 140,
+               Pref_Width      => 220,
+               Fill            => True,
                Accessible_Name => "Filter hardware");
             if V.Model.Filter_Len > 0 then
                B.Add_Button (V.Layout, "Clear", CONTROL_FILTER_CLEAR);
@@ -765,6 +794,13 @@ package body Devices_View is
       B.Arrange (V.Layout, Full);
       BR.Clamp_Scroll (V.Layout, CONTROL_DETAIL_SCROLL, V.Model.Detail_Scroll);
 
+      Sync_Edit_From_Model (V);
+      if V.Filter_Focused then
+         CuBit.UI.Focus.Set (V.Focus, CONTROL_FILTER_FIELD);
+      elsif CuBit.UI.Focus.Is_Focused (V.Focus, CONTROL_FILTER_FIELD) then
+         CuBit.UI.Focus.Clear (V.Focus);
+      end if;
+
       declare
          Extras : constant BR.Render_Extras :=
            (Icons            => Lookup_Icon'Access,
@@ -772,8 +808,11 @@ package body Devices_View is
             Tips             => V.Tips'Unchecked_Access,
             Dialog           => V.Help_Dialog'Unchecked_Access,
             Help_Art         => V.Help_Art'Unchecked_Access,
+            Focus            => V.Focus'Unchecked_Access,
+            Text_Inputs      => Lookup_Text_Input'Access,
             Full_Bounds      => Full,
-            Activate_Help_ID => V.Activate_Help_ID);
+            Activate_Help_ID => V.Activate_Help_ID,
+            others => <>);
          Idle_St : CuBit.UI.State.UI_State;
       begin
          Current_View := V'Unchecked_Access;
@@ -967,14 +1006,23 @@ package body Devices_View is
       if not V.Filter_Focused or else MD.Is_Open (V.Help_Dialog) then
          return;
       end if;
-      if Character'Pos (Ch) in 32 .. 126
-        and then V.Model.Filter_Len < DM.MAX_FILTER_LEN
-      then
-         V.Model.Filter_Len := V.Model.Filter_Len + 1;
-         V.Model.Filter (V.Model.Filter_Len) := Ch;
-         V.Model.Tree_Scroll := 0;
-         DM.Rebuild_Visible_Keys (V.Model);
-         Handled := True;
+      if Character'Pos (Ch) in 32 .. 126 then
+         Sync_Edit_From_Model (V);
+         if Ed.Length (V.Filter_Edit) < DM.MAX_FILTER_LEN
+           or else Ed.Selection_Last (V.Filter_Edit) > Ed.Selection_First (V.Filter_Edit)
+         then
+            declare
+               Changed : Boolean;
+            begin
+               Ed.Insert (V.Filter_Edit, [1 => Ch], Changed);
+               if Changed then
+                  Sync_Model_From_Edit (V);
+                  V.Model.Tree_Scroll := 0;
+                  DM.Rebuild_Visible_Keys (V.Model);
+                  Handled := True;
+               end if;
+            end;
+         end if;
       end if;
    end Handle_Text;
 
@@ -1009,14 +1057,56 @@ package body Devices_View is
       end if;
 
       if V.Filter_Focused then
-         if Key = K.Backspace and then V.Model.Filter_Len > 0 then
-            V.Model.Filter_Len := V.Model.Filter_Len - 1;
-            V.Model.Tree_Scroll := 0;
-            DM.Rebuild_Visible_Keys (V.Model);
+         Sync_Edit_From_Model (V);
+         if Mods (K.Ctrl) and then Key = K.A then
+            Ed.Select_All (V.Filter_Edit);
+            Handled := True;
+            return;
+         elsif Key = K.Backspace then
+            declare
+               Changed : Boolean;
+            begin
+               Ed.Backspace (V.Filter_Edit, Changed);
+               if Changed then
+                  Sync_Model_From_Edit (V);
+                  V.Model.Tree_Scroll := 0;
+                  DM.Rebuild_Visible_Keys (V.Model);
+               end if;
+            end;
+            Handled := True;
+            return;
+         elsif Key = K.Delete then
+            declare
+               Changed : Boolean;
+            begin
+               Ed.Delete_Forward (V.Filter_Edit, Changed);
+               if Changed then
+                  Sync_Model_From_Edit (V);
+                  V.Model.Tree_Scroll := 0;
+                  DM.Rebuild_Visible_Keys (V.Model);
+               end if;
+            end;
+            Handled := True;
+            return;
+         elsif Key = K.Left then
+            Ed.Move (V.Filter_Edit, Ed.Move_Left, Extend_Selection => Mods (K.Shift));
+            Handled := True;
+            return;
+         elsif Key = K.Right then
+            Ed.Move (V.Filter_Edit, Ed.Move_Right, Extend_Selection => Mods (K.Shift));
+            Handled := True;
+            return;
+         elsif Key = K.Home then
+            Ed.Move (V.Filter_Edit, Ed.Move_Start, Extend_Selection => Mods (K.Shift));
+            Handled := True;
+            return;
+         elsif Key = K.End_Key then
+            Ed.Move (V.Filter_Edit, Ed.Move_End, Extend_Selection => Mods (K.Shift));
             Handled := True;
             return;
          elsif Key = K.Escape then
             if V.Model.Filter_Len > 0 then
+               Ed.Wipe (V.Filter_Edit);
                V.Model.Filter_Len := 0;
                V.Model.Tree_Scroll := 0;
                DM.Rebuild_Visible_Keys (V.Model);
@@ -1112,6 +1202,19 @@ package body Devices_View is
       if MD.Is_Open (V.Help_Dialog) then
          return;
       end if;
+      if In_Filter then
+         Sync_Edit_From_Model (V);
+         declare
+            Txt : constant String := Ed.Content (V.Filter_Edit);
+            Rel : constant Natural := CuBit.UI.Saturating_Sub (X, Filt_R.x + 8);
+            Off : constant Natural := CuBit.UI.UI_Text_Position_At (Txt, Rel);
+            Pos : constant Ed.Text_Position :=
+              Ed.Text_Position (Natural'Min (Txt'Length + 1, Off + 1));
+         begin
+            Ed.Place_Cursor (V.Filter_Edit, Pos, Extend_Selection => False);
+         end;
+         Changed := True;
+      end if;
       if V.Filter_Focused /= In_Filter then
          V.Filter_Focused := In_Filter;
          Changed := True;
@@ -1159,6 +1262,7 @@ package body Devices_View is
          Action  := Action_Copy_Details;
          Changed := True;
       elsif Hit = CONTROL_FILTER_CLEAR and then CuBit.UI.Controls.Take_Activated (Map, Hit) then
+         Ed.Wipe (V.Filter_Edit);
          V.Model.Filter_Len := 0;
          V.Model.Tree_Scroll := 0;
          V.Tree.Scroll := 0;

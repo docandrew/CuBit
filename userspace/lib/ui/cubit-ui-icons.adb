@@ -307,9 +307,14 @@ package body CuBit.UI.Icons is
       Tint      : Color                 := 0;
       Hint      : CuBit.Keys.Chord      := CuBit.Keys.No_Chord;
       Shade     : CuBit.UI.Keycaps.Tone := CuBit.UI.Keycaps.Neutral;
-      Accessible_Name : String := "")
+      Accessible_Name : String := "";
+      Retained_Input : Boolean := False)
    is
-      PC       : constant Canvas := With_Clip (C, Damage);
+      PC       : constant Canvas :=
+        (if Is_Empty (Damage) then C else With_Repair_Clip (C, Damage));
+      Hit_Area : constant Rect := Input_Rect (C, Bounds);
+      Act_Area : constant Rect :=
+        (if Is_Empty (Damage) then Hit_Area else Union_Rect (Damage, Hit_Area));
       Style    : Button_Style;
       Clipped  : constant Canvas := With_Clip (PC, Bounds);
       Gap      : constant Natural := CuBit.UI_Metrics.Space_S;
@@ -324,8 +329,19 @@ package body CuBit.UI.Icons is
       Eff_Tint : Color;
       Text_Col : Color;
    begin
-      CuBit.UI.Controls.Add (Controls, ID, Input_Rect (PC, Bounds), Damage);
-      if Enabled then
+      if Enabled and then Retained_Input then
+         CuBit.UI.Controls.Add_Button (Controls, ID, Hit_Area, Act_Area);
+         Result :=
+           (hot => St.pointer.enabled and then
+              Point_In_Rect
+                (St.pointer.x, St.pointer.y, CuBit.UI.Controls.Bounds (Controls, ID)),
+            active => CuBit.UI.Controls.Is_Active (Controls, ID) and then
+              St.pointer.enabled and then
+              Point_In_Rect
+                (St.pointer.x, St.pointer.y, CuBit.UI.Controls.Bounds (Controls, ID)),
+            activated => False);
+      elsif Enabled then
+         CuBit.UI.Controls.Add (Controls, ID, Hit_Area, Act_Area);
          Result := CuBit.UI.State.Button
            (St, CuBit.UI.Controls.Bounds (Controls, ID),
             CuBit.UI.State.Widget_ID (ID));

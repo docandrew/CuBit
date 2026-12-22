@@ -19,10 +19,14 @@
 with CuBit.Keys;
 with CuBit.UI.Context_Help;
 with CuBit.UI.Controls;
+with CuBit.UI.Editor;
+with CuBit.UI.Focus;
 with CuBit.UI.Icon_Badges;
 with CuBit.UI.Icons;
 with CuBit.UI.Message_Dialogs;
+with CuBit.UI.Multiline_Edits;
 with CuBit.UI.State;
+with CuBit.UI.Tables;
 with CuBit.UI.Tooltips;
 with CuBit.UI.Widgets;
 
@@ -33,20 +37,72 @@ package CuBit.UI.Boxes.Render is
    type Tips_Access is access all CuBit.UI.Tooltips.Tip_Table;
    type Dialog_Access is access all CuBit.UI.Message_Dialogs.Dialog;
    type Help_Cache_Access is access all CuBit.UI.Context_Help.Cache;
+   type Focus_Access is access all CuBit.UI.Focus.Focus_State;
+   type Text_Input_Access is access all CuBit.UI.Editor.Edit_State;
+   type Text_Input_Lookup_Fn is
+     access function (ID : CuBit.UI.Controls.Control_ID) return Text_Input_Access;
+   type Multiline_Input_Access is access all CuBit.UI.Multiline_Edits.Edit_State;
+   type Multiline_Input_Lookup_Fn is
+     access function (ID : CuBit.UI.Controls.Control_ID) return Multiline_Input_Access;
+   type Table_Layout_Access is access all CuBit.UI.Tables.Column_Layout;
+   type Table_Layout_Lookup_Fn is
+     access function (Table_ID : CuBit.UI.Controls.Control_ID) return Table_Layout_Access;
+   type Table_Title_Fn is
+     access function (Table_ID : CuBit.UI.Controls.Control_ID;
+                      Column   : CuBit.UI.Tables.Column_Index) return String;
+   type Table_Cell_Fn is
+     access function (Table_ID : CuBit.UI.Controls.Control_ID;
+                      Row      : Positive;
+                      Column   : CuBit.UI.Tables.Column_Index) return String;
+   type Table_Ink_Fn is
+     access function (Table_ID : CuBit.UI.Controls.Control_ID;
+                      Row      : Positive;
+                      Column   : CuBit.UI.Tables.Column_Index;
+                      Default  : Color) return Color;
+   type Table_Right_Align_Fn is
+     access function (Table_ID : CuBit.UI.Controls.Control_ID) return CuBit.UI.Tables.Column_Flags;
 
-   --  Optional per-window artwork and contextual-help wiring for trees using
-   --  Add_Icon, Add_Icon_Button, or Add_Context_Help.
+   --  Optional per-window artwork, focus, text input, table, and contextual-help
+   --  wiring for trees using UI-066 declarative Boxes controls.
    type Render_Extras is record
       Icons            : Icon_Lookup_Fn := null;
       Badges           : Badge_Lookup_Fn := null;
       Tips             : Tips_Access := null;
       Dialog           : Dialog_Access := null;
       Help_Art         : Help_Cache_Access := null;
+      Focus            : Focus_Access := null;
+      Text_Inputs      : Text_Input_Lookup_Fn := null;
+      Multiline_Inputs : Multiline_Input_Lookup_Fn := null;
+      Table_Layouts    : Table_Layout_Lookup_Fn := null;
+      Table_Titles     : Table_Title_Fn := null;
+      Table_Cells      : Table_Cell_Fn := null;
+      Table_Inks       : Table_Ink_Fn := null;
+      Table_Aligns     : Table_Right_Align_Fn := null;
       Full_Bounds      : Rect := (others => 0);
       Activate_Help_ID : CuBit.UI.Controls.Control_ID := CuBit.UI.Controls.NO_CONTROL;
    end record;
 
    No_Extras : constant Render_Extras := (others => <>);
+
+   --  UI-066.5: Convenience Widget_Key -> Widget_Id conversion for Boxes builders.
+   function Key_Id (Key : CuBit.UI.Controls.Widget_Key) return Widget_Id is
+     (Widget_Id (CuBit.UI.Controls.To_Control_ID (Key))) with Inline;
+   function Key_Id
+     (Group : CuBit.UI.Controls.Action_Group;
+      Index : CuBit.UI.Controls.Key_Index := 0) return Widget_Id is
+     (Widget_Id (CuBit.UI.Controls.To_Control_ID (CuBit.UI.Controls.Make_Key (Group, Index))))
+   with Inline;
+
+   --  UI-066.2: Convenience toggle button adder including keycap width.
+   procedure Add_Toggle_Button
+     (T : in out Tree; Label : String; Active : Boolean; Id : Widget_Id;
+      Fill : Boolean := False;
+      Enabled : Boolean := True;
+      Shortcut : CuBit.Keys.Chord := CuBit.Keys.No_Chord);
+
+   --  Hit-test which 1-based row inside a Boxes Table_View node contains (X, Y);
+   --  returns 0 if (X, Y) is outside the rows viewport or past Row_Count.
+   function Table_Row_At (T : Tree; Table_Id : Widget_Id; X, Y : Natural) return Natural;
 
    --  Convenience button adders that automatically include raised Keycaps
    --  width when Shortcut is bound, so shortcut buttons never clip.

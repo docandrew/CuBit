@@ -23,19 +23,19 @@ package body CuBit.Threads is
    package ABI renames CuBit.Kernel_ABI;
 
    Maximum_Threads      : constant := 32;
-   Stack_Bytes          : constant := 128 * 1024;
    Stack_Alignment      : constant := 16;
    Return_Address_Bytes : constant := 8;
 
    type Slot_State is (Free, Running_Detached, Running_Joinable);
 
    type Slot_Record is record
-      State      : Slot_State := Free;
-      Generation : Unsigned_64 := 0;
-      Target     : Entry_Procedure := null;
-      Arg        : Unsigned_64 := 0;
-      Stack      : Unsigned_64 := 0;
-      Isolate    : Boolean := False;
+      State       : Slot_State := Free;
+      Generation  : Unsigned_64 := 0;
+      Target      : Entry_Procedure := null;
+      Arg         : Unsigned_64 := 0;
+      Stack       : Unsigned_64 := 0;
+      Stack_Bytes : Unsigned_64 := 0;
+      Isolate     : Boolean := False;
    end record;
 
    Slot_Lock          : CuBit.Futex_Locks.Mutex;
@@ -106,6 +106,7 @@ package body CuBit.Threads is
       Argument           : Unsigned_64;
       Joinable           : Boolean;
       Isolate_Exceptions : Boolean;
+      Stack_Size         : Stack_Size_Bytes;
       Handle             : out Thread_Handle;
       Started            : out Boolean);
 
@@ -114,14 +115,17 @@ package body CuBit.Threads is
       Argument           : Unsigned_64;
       Joinable           : Boolean;
       Isolate_Exceptions : Boolean;
+      Stack_Size         : Stack_Size_Bytes;
       Handle             : out Thread_Handle;
       Started            : out Boolean)
    is
-      Index   : Natural := 0;
-      Stack   : Unsigned_64;
-      Area    : Unsigned_64;
-      Created : Unsigned_64;
-      Ignore  : Boolean;
+      Index      : Natural := 0;
+      Stack      : Unsigned_64;
+      Need_Bytes : constant Unsigned_64 :=
+        CuBit.Owned_Reservations.Page_Round (Unsigned_64 (Stack_Size));
+      Area       : Unsigned_64;
+      Created    : Unsigned_64;
+      Ignore     : Boolean;
       pragma Unreferenced (Ignore);
    begin
       Handle  := No_Thread;
@@ -148,23 +152,31 @@ package body CuBit.Threads is
          return;
       end if;
 
-      if Slots (Index).Stack /= 0 then
+      if Slots (Index).Stack /= 0 and then Slots (Index).Stack_Bytes >= Need_Bytes then
          Stack := Slots (Index).Stack;
       else
-         Stack := CuBit.Owned_Reservations.Reserve (Stack_Bytes);
+         if Slots (Index).Stack /= 0 then
+            Ignore := CuBit.Owned_Reservations.Release
+              (Slots (Index).Stack, Slots (Index).Stack_Bytes);
+            Slots (Index).Stack := 0;
+            Slots (Index).Stack_Bytes := 0;
+         end if;
+         Stack := CuBit.Owned_Reservations.Reserve (Need_Bytes);
          if Stack = 0 then
             CuBit.Futex_Locks.Unlock (Slot_Lock);
             return;
          end if;
+         --  Leave the lowest page uncommitted as a hard stack guard page.
          if not CuBit.Owned_Reservations.Change
-           (Stack + ABI.Page_Bytes, Stack_Bytes - ABI.Page_Bytes,
+           (Stack + ABI.Page_Bytes, Need_Bytes - ABI.Page_Bytes,
             CuBit.Owned_Reservations.Commit)
          then
-            Ignore := CuBit.Owned_Reservations.Release (Stack, Stack_Bytes);
+            Ignore := CuBit.Owned_Reservations.Release (Stack, Need_Bytes);
             CuBit.Futex_Locks.Unlock (Slot_Lock);
             return;
          end if;
          Slots (Index).Stack := Stack;
+         Slots (Index).Stack_Bytes := Need_Bytes;
       end if;
 
       Area := CuBit.Thread_Areas.Create;
@@ -183,7 +195,7 @@ package body CuBit.Threads is
       Created := CuBit.Kernel_Calls.Call
         (ABI.Thread_Create,
          Unsigned_64 (To_Integer (Trampoline'Address)),
-         ((Stack + Stack_Bytes) and not (Stack_Alignment - 1)) - Return_Address_Bytes,
+         ((Stack + Slots (Index).Stack_Bytes) and not (Stack_Alignment - 1)) - Return_Address_Bytes,
          Unsigned_64 (Index),
          Area,
          Unsigned_64 (To_Integer (Exit_Words (Index)'Address)));
@@ -208,7 +220,8 @@ package body CuBit.Threads is
    procedure Start
      (Entry_Point : not null Entry_Procedure;
       Argument    : Unsigned_64 := 0;
-      Started     : out Boolean)
+      Started     : out Boolean;
+      Stack_Size  : Stack_Size_Bytes := Default_Stack_Bytes)
    is
       Unused : Thread_Handle;
    begin
@@ -217,6 +230,7 @@ package body CuBit.Threads is
          Argument           => Argument,
          Joinable           => False,
          Isolate_Exceptions => False,
+         Stack_Size         => Stack_Size,
          Handle             => Unused,
          Started            => Started);
    end Start;
@@ -226,13 +240,15 @@ package body CuBit.Threads is
       Argument           : Unsigned_64 := 0;
       Handle             : out Thread_Handle;
       Started            : out Boolean;
-      Isolate_Exceptions : Boolean := True) is
+      Isolate_Exceptions : Boolean := True;
+      Stack_Size         : Stack_Size_Bytes := Default_Stack_Bytes) is
    begin
       Start_Internal
         (Entry_Point        => Entry_Point,
          Argument           => Argument,
          Joinable           => True,
          Isolate_Exceptions => Isolate_Exceptions,
+         Stack_Size         => Stack_Size,
          Handle             => Handle,
          Started            => Started);
    end Start_Managed;

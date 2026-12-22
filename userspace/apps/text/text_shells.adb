@@ -3547,7 +3547,8 @@ package body Text_Shells is
             Dialog           => St.Help_Dialog'Unchecked_Access,
             Help_Art         => St.Help_Art'Unchecked_Access,
             Full_Bounds      => Bounds,
-            Activate_Help_ID => St.Activate_Help_ID);
+            Activate_Help_ID => St.Activate_Help_ID,
+            others => <>);
          Idle_St : CuBit.UI.State.UI_State;
          Draw_UI : CuBit.UI.State.UI_State := (if Modal_Open then Idle_St else St.UI_St);
       begin

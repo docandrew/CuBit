@@ -12,6 +12,7 @@
 package Desktop_Display_Modeset_Settings is
    Default_Enabled : constant Boolean := False;
    procedure Decode (Source : String; Enabled : out Boolean; Success : out Boolean);
+   function Encode (Enabled : Boolean) return String;
    --  The setting catalog's codec (CAP-003).
    subtype Value is Boolean;
 end Desktop_Display_Modeset_Settings;

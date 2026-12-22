@@ -2790,7 +2790,8 @@ package body Calc_Shells is
          Dialog           => St.Help_Dialog'Unchecked_Access,
          Help_Art         => St.Help_Art'Unchecked_Access,
          Full_Bounds      => St.Bounds,
-         Activate_Help_ID => St.Activate_Help_ID);
+         Activate_Help_ID => St.Activate_Help_ID,
+            others => <>);
    begin
       Build_Layout (St);
       Controls.Clear (St.Map);

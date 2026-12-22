@@ -1221,7 +1221,8 @@ package body Photos_View is
             Dialog           => V.Help_Dialog'Unchecked_Access,
             Help_Art         => V.Help_Art'Unchecked_Access,
             Full_Bounds      => Full,
-            Activate_Help_ID => V.Activate_Help_ID);
+            Activate_Help_ID => V.Activate_Help_ID,
+            others => <>);
          Idle_St : State.UI_State;
       begin
          Current_View := V'Unchecked_Access;

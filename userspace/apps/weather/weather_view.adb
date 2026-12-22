@@ -1268,7 +1268,8 @@ package body Weather_View is
             Dialog           => V.Help_Dialog'Unchecked_Access,
             Help_Art         => V.Help_Art'Unchecked_Access,
             Full_Bounds      => Bounds,
-            Activate_Help_ID => V.Activate_Help);
+            Activate_Help_ID => V.Activate_Help,
+            others => <>);
          Idle_St : State.UI_State;
          Dummy_M : Controls.Control_Map;
       begin

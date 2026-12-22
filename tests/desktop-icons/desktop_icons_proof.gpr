@@ -1,0 +1,21 @@
+project Desktop_Icons_Proof is
+   for Source_Dirs use
+     ("../../userspace/services/desktop",
+      "../../userspace/lib/ui");
+   for Source_Files use
+     ("desktop_icon_grid.ads",
+      "desktop_icon_grid.adb",
+      "ui_rect_geometry.ads",
+      "ui_rect_geometry.adb");
+   for Object_Dir use "proof-obj";
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata");
+   end Compiler;
+
+   package Prove is
+      for Proof_Switches ("Ada") use
+        ("--level=2", "--prover=z3,cvc5,altergo", "--timeout=30",
+         "--warnings=error", "--report=statistics", "--checks-as-errors=on");
+   end Prove;
+end Desktop_Icons_Proof;

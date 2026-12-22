@@ -1077,7 +1077,8 @@ package body Mixer_View is
             Dialog           => V.Help_Dialog'Unchecked_Access,
             Help_Art         => V.Help_Art'Unchecked_Access,
             Full_Bounds      => Full,
-            Activate_Help_ID => V.Activate_Help_ID);
+            Activate_Help_ID => V.Activate_Help_ID,
+            others => <>);
          Idle_St : UI.State.UI_State;
          Block_Input : constant Boolean := Pop_Open or else Menus.Is_Open (V.Menu_State) or else Modal_Open;
       begin

@@ -22,6 +22,14 @@ package CuBit.UI.Icon_Effects is
         and then Obj.Cached_Edge in 1 .. Obj.Max_Edge;
    --  Origin is the actual top left of the icon square. Draw before Draw_Icon.
    procedure Draw (C : Canvas; X, Y : Natural; M : Mask; Effect : Style);
+   --  Straight-alpha equivalent of Draw for transparent Alpha_Straight layers
+   --  (writes true Porter-Duff Src OVER Dst straight alpha 0..255 with no black halo).
+   procedure Draw_Straight_Alpha
+     (C      : Canvas;
+      X, Y   : Natural;
+      M      : Mask;
+      Effect : Style;
+      Scale  : Unsigned_8 := 255);
    --  Draw a warm, enabled icon at its cached size. The caller reserves
    --  Extra_Width for any compact side label.
    procedure Paint

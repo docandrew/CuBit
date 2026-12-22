@@ -206,7 +206,8 @@ package body CCL.Objects with SPARK_Mode is
       Kind : Type_Reference := Invalid_Type;
       Count : Unsigned_64 := 0;
    end record;
-   WORK_DEPTH : constant := 2 ** 12;
+   --  UI-066.6: Keep Valid_Layout's static stack frame <= 8 KB (256 * 16 B = 4 KB).
+   WORK_DEPTH : constant := 2 ** 8;
    type Work_Index is mod WORK_DEPTH;
    package Work_Stacks is new CCL.Bounded_Stacks (Work_Index, Expected_Run, (others => <>));
    use type Work_Stacks.Operation_Result;

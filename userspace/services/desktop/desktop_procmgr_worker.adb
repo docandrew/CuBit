@@ -10,6 +10,7 @@ with CuBit.Control_Events;
 with CuBit.Handles.Control;
 with CuBit.Handles.IPC;
 with CuBit.Kernel_ABI;
+with CuBit.Launch_Arguments;
 with CuBit.Launch_Handles;
 with CuBit.Memory_Loans;
 with CuBit.Process_List;
@@ -578,14 +579,19 @@ package body Desktop_Procmgr_Worker is
      (Token    : Unsigned_64;
       Name     : String;
       Request  : CuBit.Messages.Message;
-      Enqueued : out Boolean)
+      Enqueued : out Boolean;
+      Arg      : String := "")
    is
+      package LA renames CuBit.Launch_Arguments;
       Free_Found : Boolean := False;
       Dup_Token  : Boolean := False;
       New_Loan   : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       Loan_OK    : Boolean := False;
       Free_Idx   : Natural := 0;
       Accepted   : Boolean := False;
+      Local_Req  : CuBit.Messages.Message := Request;
+      Arg_Bytes  : Natural := 0;
+      Arg_Data   : LA.Block (1 .. 1024) := [others => 0];
    begin
       Enqueued := False;
       if not Ready
@@ -594,6 +600,60 @@ package body Desktop_Procmgr_Worker is
         or else Name'Length not in 1 .. 255
       then
          return;
+      end if;
+
+      if Arg'Length > 0 and then Arg'Length <= 512 then
+         declare
+            Str_Bytes : constant Natural := Name'Length + 1 + Arg'Length + 1;
+            BLen      : constant Natural := LA.Header_Bytes + Str_Bytes;
+            Pos       : Positive := LA.Header_Bytes + 1;
+            Has_Nul   : Boolean := False;
+         begin
+            for C of Name loop
+               if C = ASCII.NUL then
+                  Has_Nul := True;
+               end if;
+            end loop;
+            for C of Arg loop
+               if C = ASCII.NUL then
+                  Has_Nul := True;
+               end if;
+            end loop;
+            if not Has_Nul
+              and then BLen <= Arg_Data'Length
+              and then Name'Length + BLen <= 4096
+            then
+               --  Little-endian Launch_Arguments v4 header (16 bytes).
+               Arg_Data (1) := Unsigned_8 (Unsigned_16 (LA.Format_Version) and 16#FF#);
+               Arg_Data (2) := Unsigned_8 (Shift_Right (Unsigned_16 (LA.Format_Version), 8));
+               Arg_Data (3) := 0;
+               Arg_Data (4) := 0;
+               Arg_Data (5) := 2; --  argv[0] = Name, argv[1] = Arg
+               Arg_Data (6) := 0;
+               Arg_Data (7) := 0;
+               Arg_Data (8) := 0;
+               Arg_Data (9 .. 12) := [others => 0];
+               Arg_Data (13) := Unsigned_8 (Unsigned_32 (Str_Bytes) and 16#FF#);
+               Arg_Data (14) := Unsigned_8 (Shift_Right (Unsigned_32 (Str_Bytes), 8) and 16#FF#);
+               Arg_Data (15) := Unsigned_8 (Shift_Right (Unsigned_32 (Str_Bytes), 16) and 16#FF#);
+               Arg_Data (16) := Unsigned_8 (Shift_Right (Unsigned_32 (Str_Bytes), 24) and 16#FF#);
+               for C of Name loop
+                  Arg_Data (Pos) := Unsigned_8 (Character'Pos (C));
+                  Pos := Pos + 1;
+               end loop;
+               Arg_Data (Pos) := 0;
+               Pos := Pos + 1;
+               for C of Arg loop
+                  Arg_Data (Pos) := Unsigned_8 (Character'Pos (C));
+                  Pos := Pos + 1;
+               end loop;
+               Arg_Data (Pos) := 0;
+               if LA."=" (LA.Validate (Arg_Data (1 .. BLen)), LA.Valid) then
+                  Arg_Bytes := BLen;
+                  Local_Req.words (2) := Unsigned_64 (BLen);
+               end if;
+            end if;
+         end;
       end if;
 
       AW.Lock;
@@ -622,6 +682,9 @@ package body Desktop_Procmgr_Worker is
          for I in 0 .. Name'Length - 1 loop
             Buf (I) := Unsigned_8 (Character'Pos (Name (Name'First + I)));
          end loop;
+         for I in 0 .. Arg_Bytes - 1 loop
+            Buf (Name'Length + I) := Arg_Data (1 + I);
+         end loop;
       end;
 
       AW.Lock;
@@ -643,7 +706,7 @@ package body Desktop_Procmgr_Worker is
             Launch_Slots (Free_Idx).Token := Token;
             Launch_Slots (Free_Idx).Name (1 .. Name'Length) := Name;
             Launch_Slots (Free_Idx).Name_Len := Name'Length;
-            Launch_Slots (Free_Idx).Request := Request;
+            Launch_Slots (Free_Idx).Request := Local_Req;
             Launch_Slots (Free_Idx).Loan := New_Loan;
             Launch_Slots (Free_Idx).Delivered := False;
             Launch_Slots (Free_Idx).Reply := NULL_MESSAGE;
@@ -663,9 +726,10 @@ package body Desktop_Procmgr_Worker is
      (Token   : Unsigned_64;
       Name    : String;
       Request : CuBit.Messages.Message;
-      Started : out Boolean) is
+      Started : out Boolean;
+      Arg     : String := "") is
    begin
-      Try_Enqueue_Launch (Token, Name, Request, Started);
+      Try_Enqueue_Launch (Token, Name, Request, Started, Arg);
    end Request_Launch;
 
    procedure Abandon_Launch

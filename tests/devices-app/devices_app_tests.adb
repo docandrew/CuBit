@@ -287,10 +287,14 @@ begin
       Check (Handled and then Act = DV.Action_Close, "Ctrl+Q triggers Close");
 
       View.Filter_Focused := True;
+      Check (DM.Filter_Text (View.Model) = "", "focusing filter injects no leading underscore");
       DV.Handle_Text (View, 'a', Handled);
-      DV.Handle_Text (View, 'm', Handled);
       DV.Handle_Text (View, 'd', Handled);
-      Check (Handled and then View.Model.Filter_Len = 3, "filter typing appends text");
+      DV.Handle_Key (View, K.Left, None, Handled, Act);
+      Check (Handled, "Left moves filter caret");
+      DV.Handle_Text (View, 'm', Handled);
+      Check (Handled and then DM.Filter_Text (View.Model) = "amd",
+             "mid-string insertion produces exact 'amd' with no underscore");
       DV.Handle_Key (View, K.Escape, None, Handled, Act);
       Check (Handled and then View.Model.Filter_Len = 0 and then not View.Filter_Focused,
              "Escape clears filter and returns focus to tree");

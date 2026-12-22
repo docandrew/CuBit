@@ -113,7 +113,7 @@ package body CuBit.UI.Async_Worker is
       end if;
 
       Running := True;
-      CuBit.Threads.Start (Worker_Entry, 0, OK);
+      CuBit.Threads.Start (Worker_Entry, 0, OK, Stack_Size => Stack_Bytes);
       if not OK then
          Running := False;
       end if;

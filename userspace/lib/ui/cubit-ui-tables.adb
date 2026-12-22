@@ -400,7 +400,11 @@ package body CuBit.UI.Tables is
                CuBit.UI.Blend (colors.highlight, Hdr_Top, (if Dark then 38 else 145)));
          end if;
       end;
-      CuBit.UI.Fill_Rect (c, (bounds.x, bounds.y + bounds.h - 1, bounds.w, 1), Edge);
+      if bounds.h > 0 then
+         CuBit.UI.Fill_Rect
+           (c, (bounds.x, CuBit.UI.Saturating_Sub (CuBit.UI.Saturating_Add (bounds.y, bounds.h), 1),
+                bounds.w, 1), Edge);
+      end if;
       for Column in 1 .. Layout.Count loop
          declare
             Left : constant Natural := Column_Left (Layout, Column, Area.w);
@@ -464,9 +468,10 @@ package body CuBit.UI.Tables is
                   CuBit.UI.Tooltips.Set_Region (Tips.all, Cell, Title (Column));
                end if;
             end;
-            if Sorted and then Width > Mark_Room then
+            if Sorted and then Width > Mark_Room and then Cell.w >= Layout.Cell_Padding then
                Draw_Sort_Mark
-                 (CuBit.UI.With_Clip (c, Cell), Cell.x + Cell.w - Layout.Cell_Padding,
+                 (CuBit.UI.With_Clip (c, Cell),
+                  CuBit.UI.Saturating_Sub (CuBit.UI.Saturating_Add (Cell.x, Cell.w), Layout.Cell_Padding),
                   Cell.y + Cell.h / 2, Layout.Order, colors.muted);
             end if;
          end;
@@ -493,7 +498,9 @@ package body CuBit.UI.Tables is
          return;
       end if;
       CuBit.UI.Fill_Rect (c, bounds, Background);
-      CuBit.UI.Fill_Rect (c, (bounds.x, bounds.y + bounds.h - 1, bounds.w, 1), colors.edge);
+      CuBit.UI.Fill_Rect
+        (c, (bounds.x, CuBit.UI.Saturating_Sub (CuBit.UI.Saturating_Add (bounds.y, bounds.h), 1),
+             bounds.w, 1), colors.edge);
       for Column in 1 .. Layout.Count loop
          declare
             Left : constant Natural := Column_Left (Layout, Column, bounds.w);

@@ -1,17 +1,21 @@
 ------------------------------------------------------------------------------
---  CuBit models.app — Ultra-Light Async IPC Worker (CuBit.UI.Async_Worker)
+--  CuBit models.app — Direct Typed CCL.Objects Async IPC Worker (UI-066.6/7)
 --  Copyright (C) 2026 Jon Andrew
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  Runs only the blocking Call_Lending IPC round-trips on the background
---  worker thread (< 2 KB stack total), keeping CCL.Objects.Views decoding on
---  the UI thread's main stack so the worker never nears its 128 KB stack cap.
+--  Executes standard strongly-typed Models_Client IPC round-trips (including
+--  CCL.Objects.Views.Capture decoding) directly on CuBit.UI.Async_Worker now
+--  that UI-066.6 reduced Capture's stack frame to < 1 KB and enlarged worker
+--  stacks to 512 KiB with a guard page. Zero split-phase workarounds needed.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.Handles;
+with Models.Policy;
+with Models_Client;
 
 package Models_Worker is
+   package MC renames Models_Client;
+
    type Job_Kind is
      (Job_None,
       Job_Bind,
@@ -24,17 +28,25 @@ package Models_Worker is
       Job_Try_Generate);
 
    type Job_Request is record
-      Kind       : Job_Kind := Job_None;
-      Control_EP : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
-      Run_Pre    : Boolean := False;
-      Target     : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
+      Kind         : Job_Kind := Job_None;
+      Client       : MC.Client_Access := null;
+      Preload_GGUF : Boolean := False;
+      Arg1         : MC.Bounded_Str;
+      Arg2         : MC.Bounded_Str;
+      Arg3         : MC.Bounded_Str;
+      Body_Text    : MC.Bounded_Text;
+      Locality     : Models.Policy.Locality := Models.Policy.Local_Standard;
    end record;
 
    type Job_Result is record
-      Kind    : Job_Kind := Job_None;
-      Ran_Pre : Boolean := False;
-      Pre_Ok  : Boolean := False;
-      Main_Ok : Boolean := False;
+      Kind        : Job_Kind := Job_None;
+      Bind_Res    : MC.Bind_Reply;
+      Load_Res    : MC.Load_Reply;
+      Spam_Res    : MC.Spam_Reply;
+      Urgency_Res : MC.Urgency_Reply;
+      Text_Res    : MC.Text_Reply;
+      Policy_Ok   : Boolean := False;
+      Verdict     : Models.Policy.Admission_Verdict := Models.Policy.Deny_Inactive_Provider;
    end record;
 
    procedure Start (Started : out Boolean);
