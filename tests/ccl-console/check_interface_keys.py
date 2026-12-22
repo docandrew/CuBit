@@ -83,7 +83,12 @@ CHECKS = [
       'AUTHORITY_KEY': 'Effective_Authority'}),
     (SRC / 'ccl-interfaces-trust.ads',
      {'DIGEST': None, 'LINK_KEY': 'Trust_Link', 'LINKS_KEY': 'List-Trust_Link',
-      'CHAIN_KEY': 'Trust_Chain', 'SIGNER_KEY': 'Trusted_Signer', 'SIGNERS_KEY': 'List-Trusted_Signer'})]
+      'CHAIN_KEY': 'Trust_Chain', 'SIGNER_KEY': 'Trusted_Signer', 'SIGNERS_KEY': 'List-Trusted_Signer'}),
+    (SRC / 'ccl-interfaces-bluetooth.ads',
+     {'DIGEST': None, 'DEVICE_KEY': 'Bluetooth_Device', 'DEVICES_KEY': 'List-Bluetooth_Device',
+      'BEACON_KEY': 'Bluetooth_Beacon', 'BEACONS_KEY': 'List-Bluetooth_Beacon'}),
+    (SRC / 'ccl-interfaces-deskbar.ads',
+     {'DIGEST': None, 'WIDGET_KEY': 'Deskbar_Widget'})]
 
 
 def constant(text, name):

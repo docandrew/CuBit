@@ -950,6 +950,58 @@ procedure Main is
       Call_Secrets (SP.Unlock_Vault_Operation, Tier_Wire (Active_Tier), Slot_W, Unsigned_64 (Send_Len), KDF_W,
                     Use_Loan => True, Timeout_Ms => Dline, Msg => Msg, Tag => Tag);
       Wipe_Loan_Page;
+
+      --  SEC-029.8: When unlocking or creating Personal Vault (Tier_Vault) on a
+      --  system whose System Vault (Tier_System, carrying Wi-Fi secrets) is
+      --  locked or not yet persisted on disk, seamlessly co-unlock / co-init
+      --  Tier_System in one step before wiping input material.
+      if Active_Tier = M.Tier_Vault
+        and then Tag /= NULL_TAG and then Tag.label = SP.Reply_OK
+        and then not Tiers (M.Tier_System).Denied
+        and then ((Tiers (M.Tier_System).Locked and then not Fresh)
+                  or else (not Tiers (M.Tier_System).Persistence_Enabled
+                           and then Unlock_Mode = Factor_Passphrase))
+      then
+         declare
+            Co_Msg : Message := NULL_MESSAGE;
+            Co_Tag : MessageTag := NULL_TAG;
+            Co_Rec : M.Recovery_Bytes := [others => 0];
+            Co_OK  : Boolean := False;
+            Ready  : Boolean := False;
+         begin
+            if Unlock_Mode = Factor_Passphrase then
+               declare
+                  Page : M.Byte_Page with Import, Address => Loan_Buf.Base;
+               begin
+                  for I in 1 .. Mat_Len loop
+                     Page (I - 1) := Unsigned_8 (Character'Pos (Mat (Mat'First + I - 1)));
+                  end loop;
+               end;
+               Ready := True;
+            else
+               M.Parse_Recovery_Key (Mat, Co_Rec, Co_OK);
+               if Co_OK then
+                  declare
+                     Page : M.Byte_Page with Import, Address => Loan_Buf.Base;
+                  begin
+                     for I in 0 .. 31 loop
+                        Page (I) := Co_Rec (I);
+                     end loop;
+                  end;
+                  Ready := True;
+               end if;
+               Co_Rec := [others => 0];
+            end if;
+            if Ready then
+               Call_Secrets
+                 (SP.Unlock_Vault_Operation, SP.Tier_System, Slot_W,
+                  Unsigned_64 (Send_Len), KDF_W,
+                  Use_Loan => True, Timeout_Ms => Dline, Msg => Co_Msg, Tag => Co_Tag);
+               Wipe_Loan_Page;
+            end if;
+         end;
+      end if;
+
       Wipe_Secret_Input;
 
       if Tag /= NULL_TAG and then Tag.label = SP.Reply_OK then
@@ -2113,6 +2165,36 @@ procedure Main is
          Unsigned_64 (Mat_Len), SP.KDF_Mode_PBKDF2_SHA384,
          Use_Loan => True, Timeout_Ms => 20_000, Msg => Msg, Tag => Tag);
       Wipe_Loan_Page;
+
+      --  SEC-029.8: When creating Personal Vault via the wizard on a system
+      --  whose System Vault (Tier_System) is not yet persisted on disk (or
+      --  locked with the same passphrase), co-initialize Tier_System so any
+      --  in-RAM Wi-Fi passphrases are immediately sealed to encrypted storage.
+      if Active_Tier = M.Tier_Vault
+        and then Tag /= NULL_TAG and then Tag.label = SP.Reply_OK
+        and then not Tiers (M.Tier_System).Denied
+        and then (not Tiers (M.Tier_System).Persistence_Enabled
+                  or else Tiers (M.Tier_System).Locked)
+      then
+         declare
+            Co_Msg : Message := NULL_MESSAGE;
+            Co_Tag : MessageTag := NULL_TAG;
+         begin
+            declare
+               Page : M.Byte_Page with Import, Address => Loan_Buf.Base;
+            begin
+               for I in 1 .. Mat_Len loop
+                  Page (I - 1) := Unsigned_8 (Character'Pos (Mat (Mat'First + I - 1)));
+               end loop;
+            end;
+            Call_Secrets
+              (SP.Unlock_Vault_Operation, SP.Tier_System, SP.Slot_Kind_Passphrase,
+               Unsigned_64 (Mat_Len), SP.KDF_Mode_PBKDF2_SHA384,
+               Use_Loan => True, Timeout_Ms => 20_000, Msg => Co_Msg, Tag => Co_Tag);
+            Wipe_Loan_Page;
+         end;
+      end if;
+
       Wipe_Secret_Input;
 
       if Tag /= NULL_TAG and then Tag.label = SP.Reply_OK then

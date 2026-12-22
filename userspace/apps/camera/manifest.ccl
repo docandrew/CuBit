@@ -1,0 +1,16 @@
+# camera.app: Native CuBitOS USB UVC Webcam Preview & Snapshot Application.
+# Capability-confined: binds camera.svc via (service "camera" "camera") and
+# never receives raw USB or DMA authority.
+(Executable_Manifest
+  identity => "com.cubit-os.camera"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation
+    name => "Camera"))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "camera" "camera")
+    (service "filesystem" "filesystem")]
+  optional => ["logstore" "desktop" "camera" "filesystem"]
+  scopes => [
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Pictures/")])

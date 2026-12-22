@@ -21,8 +21,12 @@
     (Request.Service (Service_Request
       service => "com.cubit-os.login-helper.http@1"
       binding => "http-auth"
+      tier => Role_Tier.Interface))
+    (Request.Service (Service_Request
+      service => "com.cubit-os.login-helper.ssh@1"
+      binding => "ssh-sign"
       tier => Role_Tier.Interface))]
-  optional => ["imap-login" "smtp-login" "http-auth"]
+  optional => ["imap-login" "smtp-login" "http-auth" "ssh-sign"]
   scopes => [
     (tls "tls-test.cubit.internal:18470")
     (tls "tls-test.cubit.internal:18471")
@@ -30,4 +34,5 @@
     (Scope.Secrets (Secret_Scope [Secret_Right.Write_Only] "e2e/*"))
     (Scope.Login_Helper (Login_Helper_Scope [Login_Protocol.IMAP_Login] "e2e/imap"))
     (Scope.Login_Helper (Login_Helper_Scope [Login_Protocol.SMTP_Auth_Plain] "e2e/smtp"))
-    (Scope.Login_Helper (Login_Helper_Scope [Login_Protocol.HTTP_Bearer] "e2e/http"))])
+    (Scope.Login_Helper (Login_Helper_Scope [Login_Protocol.HTTP_Bearer] "e2e/http"))
+    (Scope.Login_Helper (Login_Helper_Scope [Login_Protocol.SSH_Ed25519] "e2e/ssh"))])

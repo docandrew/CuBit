@@ -113,6 +113,10 @@ package CuSSH_View is
       SK_Cred_ID_Len    : Natural range 0 .. HWKey_Protocol.Max_FIDO2_Cred_ID := 0;
       SK_Challenge      : HWKey_Protocol.Byte_32 := [others => 0];
 
+      --  Zero-exposure vault SSH key (ssh-sign.app) secret name:
+      Vault_Secret_Name : String (1 .. 64) := [others => ' '];
+      Vault_Secret_Len  : Natural range 0 .. 64 := 0;
+
       Net         : Net_Phase := Net_Disconnected;
       Stream      : CuBit.Net_Channels.Stream;
       Stream_Buf  : Natural := 0;
@@ -159,7 +163,7 @@ package CuSSH_View is
    end record;
    type Tab_Array is array (Tab_Slot) of Host_Tab_Access;
 
-   type Auth_Method_Choice is (Auth_Choice_Password, Auth_Choice_FIDO2);
+   type Auth_Method_Choice is (Auth_Choice_Password, Auth_Choice_FIDO2, Auth_Choice_Vault_Key);
 
    type Connect_Field is
      (Field_Host, Field_Port, Field_User, Field_Tmux, Field_Submit, Field_Cancel);
@@ -190,6 +194,7 @@ package CuSSH_View is
       Focus           : Auth_Modal_Field := Auth_Field_Secret;
       Auth_Mode       : Auth_Method_Choice := Auth_Choice_Password;
       Allow_FIDO2     : Boolean := False;
+      Allow_Vault_Key : Boolean := False;
       Allow_Password  : Boolean := False;
       Secret_Ed       : CuBit.UI.Editor.Edit_State;
       Dragging        : Boolean := False;
@@ -198,6 +203,7 @@ package CuSSH_View is
       Box_Rect        : Rect := (others => 0);
       Close_Rect      : Rect := (others => 0);
       Auth_FIDO2_Rect : Rect := (others => 0);
+      Auth_Vault_Rect : Rect := (others => 0);
       Auth_Pass_Rect  : Rect := (others => 0);
       Secret_Rect     : Rect := (others => 0);
       OK_Rect         : Rect := (others => 0);
@@ -257,6 +263,9 @@ package CuSSH_View is
       HWKey_Loan     : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       HWKey_Loan_OK  : Boolean := False;
       FIDO2_Detected : Boolean := False;
+
+      Has_Procmgr    : Boolean := False;
+      Procmgr_EP     : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
 
       Remote_Edit  : CuSSH_Remote_Edit.Manager;
 
@@ -370,13 +379,15 @@ package CuSSH_View is
    end record;
 
    procedure Initialize
-     (App       : in out App_State;
-      Has_Net   : in     Boolean;
-      Net_EP    : in     CuBit.Handles.Endpoint;
-      Has_FS    : in     Boolean;
-      FS_EP     : in     CuBit.Handles.Endpoint;
-      Has_HWKey : in     Boolean := False;
-      HWKey_EP  : in     CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint);
+     (App         : in out App_State;
+      Has_Net     : in     Boolean;
+      Net_EP      : in     CuBit.Handles.Endpoint;
+      Has_FS      : in     Boolean;
+      FS_EP       : in     CuBit.Handles.Endpoint;
+      Has_HWKey   : in     Boolean := False;
+      HWKey_EP    : in     CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
+      Has_Procmgr : in     Boolean := False;
+      Procmgr_EP  : in     CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint);
 
    --  Open a session immediately from a command-line target spec
    --  ([term:][user@]host[:port]) and optional initial remote directory.

@@ -14,10 +14,12 @@ project Devmgr is
        "../../lib/acpi",
        --  gpio.drv's admin wire (OP_GPIO_ADMIT_SINK), used read-only.
        "../gpio/lib",
-       --  USB CCID, USB Audio/MIDI & USB HID Power System-only IPC protocols.
+       --  USB CCID, USB Audio/MIDI, USB HID Power & USB Bluetooth HCI System-only IPC protocols.
        "../../lib/auth",
        "../../lib/audio-vst",
        "../../lib/usb-ups",
+       "../../lib/uvc",
+       "../../lib/bluetooth",
        --  HOTSWAP-001.3 stateful service handoff ABI.
        "../../../shared/handoff");
 
@@ -36,6 +38,9 @@ project Devmgr is
        "usb_ccid_protocol.ads",
        "usb_music_protocol.ads",
        "usb_hid_raw_protocol.ads",
+       "cubit-usb_video_protocol.ads",
+       "cubit-bluetooth_types.ads", "cubit-bluetooth_types.adb",
+       "cubit-usb_bt_protocol.ads",
        "service_handoff_abi.ads", "service_handoff_abi.adb",
        "root_handoff_abi.ads", "root_handoff_abi.adb",
        --  The root stop's driver stage (PWR-003).

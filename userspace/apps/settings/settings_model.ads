@@ -9,6 +9,7 @@
 --  ZIP/city resolution and async Geo-IP state), Power, and System/Snapshots.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with Interfaces;
 with CuBit.Appearance;
 with CuBit.Display_Geometry;
 with CuBit.Display_Layouts;
@@ -29,6 +30,7 @@ package Settings_Model with SPARK_Mode => On is
       Page_Input,
       Page_Region,
       Page_Power,
+      Page_Bluetooth,
       Page_System,
       Page_Interfaces);
 
@@ -188,6 +190,73 @@ package Settings_Model with SPARK_Mode => On is
    function Purity_Label (Purity : Natural; Has_Net, Zone_Off : Boolean) return String;
    function Authority_Diff_Summary (Purity : Natural; Has_Net, Zone_Off : Boolean) return String;
 
+   --  Bluetooth devices & adapter state (Page_Bluetooth).
+   Max_BT_Devices : constant := 32;
+   subtype BT_Device_Count is Natural range 0 .. Max_BT_Devices;
+   subtype BT_Device_Index is Positive range 1 .. Max_BT_Devices;
+
+   type BT_Adapter_Status is
+     (BT_Unavailable,
+      BT_Initializing,
+      BT_Ready,
+      BT_Scanning,
+      BT_Error);
+
+   type BT_Device_Kind is
+     (BT_Dev_Headphones,
+      BT_Dev_Keyboard,
+      BT_Dev_Mouse,
+      BT_Dev_Gamepad,
+      BT_Dev_Sensor,
+      BT_Dev_Tracker,
+      BT_Dev_Watch,
+      BT_Dev_Other);
+
+   type BT_Device_Row is record
+      Addr_Packed : Interfaces.Unsigned_64 := 0;
+      Addr_Text   : Short_Line;
+      Name        : Short_Line;
+      Has_Name    : Boolean := False;
+      Is_BLE      : Boolean := False;
+      Kind        : BT_Device_Kind := BT_Dev_Other;
+      RSSI        : Integer range -128 .. 127 := -127;
+      Has_Battery : Boolean := False;
+      Battery_Pct : Natural range 0 .. 100 := 0;
+      Telemetry   : Short_Line;
+      Paired      : Boolean := False;
+      Connected   : Boolean := False;
+      A2DP_Sink   : Boolean := False;
+      HID         : Boolean := False;
+   end record;
+   type BT_Device_Array is array (BT_Device_Index) of BT_Device_Row;
+
+   type BT_State is record
+      Available          : Boolean := False;
+      Adapter_Status     : BT_Adapter_Status := BT_Unavailable;
+      Powered            : Boolean := False;
+      Scanning           : Boolean := False;
+      Realtek            : Boolean := False;
+      FW_Patched         : Boolean := False;
+      Show_Unnamed       : Boolean := False;
+      Hidden_Unnamed     : BT_Device_Count := 0;
+      Local_Addr         : Short_Line;
+      Controller_Label   : Short_Line;
+      A2DP_Active        : Boolean := False;
+      A2DP_Sink_Name     : Short_Line;
+      A2DP_Battery_Known : Boolean := False;
+      A2DP_Battery_Pct   : Natural range 0 .. 100 := 0;
+      Devices            : BT_Device_Array;
+      Total              : BT_Device_Count := 0;
+      Selected           : BT_Device_Count := 0;
+      Scroll             : Natural := 0;
+   end record;
+
+   function BT_Device_Kind_Label (Row : BT_Device_Row) return String;
+   function BT_Battery_Label (Row : BT_Device_Row) return String;
+   function BT_Signal_Label (RSSI : Integer) return String;
+   function BT_Status_Label (Row : BT_Device_Row) return String;
+   function BT_Format_Addr (Packed : Interfaces.Unsigned_64) return Short_Line;
+
    --  Region & Time query bounds.
    Max_Query_Len : constant := 40;
 
@@ -273,7 +342,10 @@ package Settings_Model with SPARK_Mode => On is
       Power_Info           : Power_Telemetry;
       Power_Busy           : Boolean := False;
 
-      --  Page 6: System & Snapshots
+      --  Page 6: Bluetooth
+      BT : BT_State;
+
+      --  Page 7: System & Snapshots
       Snap_Available    : Boolean := False;
       Snap_Control      : Boolean := False;
       Snap_Busy         : Boolean := False;
@@ -419,4 +491,26 @@ package Settings_Model with SPARK_Mode => On is
      (Current : CuBit.Screen_Power.Timeout_Seconds;
       Forward : Boolean) return CuBit.Screen_Power.Timeout_Seconds;
    function Timeout_Label (Seconds : CuBit.Screen_Power.Timeout_Seconds) return String;
+
+   --  Bluetooth device table helpers
+   procedure Clear_BT_Devices
+     (M               : in out Model_State;
+      Preserve_Scroll : Boolean := False);
+   procedure Add_BT_Device
+     (M           : in out Model_State;
+      Addr_Packed : Interfaces.Unsigned_64;
+      Name        : String;
+      Kind        : BT_Device_Kind;
+      RSSI        : Integer;
+      Paired      : Boolean;
+      Connected   : Boolean;
+      A2DP_Sink   : Boolean;
+      HID         : Boolean;
+      Is_BLE      : Boolean := False;
+      Has_Battery : Boolean := False;
+      Battery_Pct : Natural := 0;
+      Telemetry   : String  := "");
+   procedure Sort_BT_Devices
+     (M         : in out Model_State;
+      Keep_Addr : Interfaces.Unsigned_64 := 0);
 end Settings_Model;

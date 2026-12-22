@@ -74,12 +74,14 @@ package body Desktop_Status_Refresh is
         and then Audio.Valid_Output_Word (Reply.words (3))
       then
          Audio_Value :=
-           (Level     => Audio.Percent (Reply.words (0)),
-            Muted     => Reply.words (1) = 1,
-            Available => Reply.words (2) = 1,
-            Active    => Audio.Active_Of (Reply.words (3)),
-            Has_HDA   => Audio.Has_HDA_Of (Reply.words (3)),
-            Has_USB   => Audio.Has_USB_Of (Reply.words (3)));
+           (Level          => Audio.Percent (Reply.words (0)),
+            Muted          => Reply.words (1) = 1,
+            Available      => Reply.words (2) = 1,
+            Active         => Audio.Active_Of (Reply.words (3)),
+            Has_HDA        => Audio.Has_HDA_Of (Reply.words (3)),
+            Has_USB        => Audio.Has_USB_Of (Reply.words (3)),
+            Has_Bluetooth  => Audio.Has_Bluetooth_Of (Reply.words (3)),
+            Capture_Active => Audio.Capture_Active_Of (Reply.words (3)));
          Audio_Fresh := True;
          return True;
       end if;

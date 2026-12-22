@@ -716,7 +716,7 @@ private
       Code : Unsigned_32;
       Pen : Natural;
    end record;
-   type Short_Run is array (1 .. 4) of Short_Glyph;
+   type Short_Run is array (1 .. 8) of Short_Glyph;
    procedure Prepare_Run (Run : out Short_Run; Text : String; Face : Text_Face; Size : Text_Size)
      with Pre => Text'Length <= Run'Length;
    procedure Draw_Run (C : Canvas; X, Y : Natural; Run : Short_Run; Ink : Color;

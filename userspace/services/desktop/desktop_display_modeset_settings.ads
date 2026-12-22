@@ -15,4 +15,7 @@ package Desktop_Display_Modeset_Settings is
    function Encode (Enabled : Boolean) return String;
    --  The setting catalog's codec (CAP-003).
    subtype Value is Boolean;
+   function Encode (Enabled : Boolean) return String is
+     (if Enabled then "(Display_Modeset enabled => true)"
+      else "(Display_Modeset enabled => false)");
 end Desktop_Display_Modeset_Settings;

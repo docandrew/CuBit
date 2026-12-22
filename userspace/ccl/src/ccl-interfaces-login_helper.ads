@@ -20,7 +20,7 @@ package CCL.Interfaces.Login_Helper with
    SPARK_Mode => On
 is
    TYPE_SOURCE : constant String :=
-     "(type Login_Protocol (enum IMAP_Login SMTP_Auth_Plain HTTP_Bearer HTTP_Basic HTTP_API_Key)) " &
+     "(type Login_Protocol (enum IMAP_Login SMTP_Auth_Plain HTTP_Bearer HTTP_Basic HTTP_API_Key SSH_Ed25519)) " &
      "(type TLS_Connection_ID (record (id Integer))) " &
      "(type Login_Loan_Ticket (record (connection TLS_Connection_ID) (token Integer))) " &
      "(type Secret_Ref (record (name String))) " &
@@ -37,7 +37,11 @@ is
      "(type Login_Outcome (enum " &
      "  Authenticated Auth_Rejected Protocol_Error Secret_Denied " &
      "  Loan_Invalid Peer_Mismatch Timed_Out Helper_Unavailable)) " &
-     "(type Login_Result (record (outcome Login_Outcome) (server_detail String)))";
+     "(type Login_Result (record (outcome Login_Outcome) (server_detail String))) " &
+     "(type SSH_Public_Key_Request (record (secret Secret_Ref))) " &
+     "(type SSH_Public_Key_Result (record (outcome Login_Outcome) (public_key String))) " &
+     "(type SSH_Sign_Request (record (secret Secret_Ref) (to_sign String))) " &
+     "(type SSH_Sign_Result (record (outcome Login_Outcome) (signature String)))";
 
    IMAP_LOGIN_DESCRIPTOR : constant String :=
      TYPE_SOURCE & " " &
@@ -68,6 +72,19 @@ is
      "    (Op ""authenticate"" " &
      "        (Value_Spec.Object ""Login_Request"") " &
      "        (Value_Spec.Object ""Login_Result""))])";
+
+   SSH_SIGN_DESCRIPTOR : constant String :=
+     TYPE_SOURCE & " " &
+     "(Endpoint " &
+     "  name => ""com.cubit-os.login-helper.ssh@1"" " &
+     "  tier => Role_Tier.Interface " &
+     "  ops => [" &
+     "    (Op ""get-public-key"" " &
+     "        (Value_Spec.Object ""SSH_Public_Key_Request"") " &
+     "        (Value_Spec.Object ""SSH_Public_Key_Result"")) " &
+     "    (Op ""sign-userauth"" " &
+     "        (Value_Spec.Object ""SSH_Sign_Request"") " &
+     "        (Value_Spec.Object ""SSH_Sign_Result""))])";
 
    ROOT_REQUEST_TYPE : constant String := "Login_Request";
    ROOT_RESULT_TYPE  : constant String := "Login_Result";

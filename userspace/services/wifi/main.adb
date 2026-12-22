@@ -10,10 +10,10 @@
 --  passphrase (CuBit.Wifi_Control).
 --
 --  @description
---  Split by authority: this process alone holds passphrases (the Secret
---  setting family wifi.secret., which only its manifest names), PMKs, KCKs
---  and KEKs; the driver gets only the temporal keys it installs into the
---  hardware. The join itself is Wifi_Station (no I/O); this is its shell:
+--  Split by authority: passphrases live encrypted in secrets.svc (Tier_System,
+--  wifi/*); wifi.svc derives PMKs, KCKs and KEKs and scrubs all passphrase/PMK
+--  buffers immediately with CuBit.Secure_Zero; the driver gets only temporal
+--  keys installed into hardware. The join itself is Wifi_Station (no I/O); this is its shell:
 --  the driver's grant (frames both ways and its scan block), its parked
 --  Command_Wait (answered with the next queued command), the controller's
 --  calls, and the clock for the join's deadlines.
@@ -40,11 +40,12 @@ with CuBit.Log;
 with CuBit.Hardware_Random;
 with CuBit.Monotonic;
 with CuBit.Net_Link;
-with CuBit.Settings;
+with CuBit.Secure_Zero;
 with CuBit.Wifi_Driver;
 with CuBit.Wifi_Control;
 with CuBit.Wifi_Scan;
 with CuBit.Wifi_Report;
+with Wifi_Secrets_Client;
 with SPARKNaCl;
 with SPARKTLSCrypto.Hashing.SHA384;
 with Domain_Identities;
@@ -74,6 +75,7 @@ procedure Main is
    package E renames Wifi_EAPOL;
    package W2 renames WiFi_Crypto.Legacy_WPA2;
    package Ring renames CuBit.Wifi_Driver.Rings;
+   package WSC renames Wifi_Secrets_Client;
    use type System.Address;
    use type NL.Hardware_Address;
    use type D.Frame_Kind;
@@ -83,8 +85,7 @@ procedure Main is
    use type M.Failure;
    use type ST.Output_Kind;
    use type WF.Next_Action;
-   use all type CuBit.Settings.Outcome;
-   use all type CuBit.Settings.Change_Outcome;
+   use type WSC.Secret_Outcome;
 
    Ready_Label : constant Unsigned_32 := 16#FF00#;
    REPLY_OK  : constant Unsigned_32 := CuBit.Kernel_ABI.Reply_OK;
@@ -114,16 +115,6 @@ procedure Main is
    end Image;
 
    Hex_Digits : constant String := "0123456789abcdef";
-
-   function SSID_Hex (S : C.SSID) return String is
-      R : String (1 .. 2 * S.Length);
-   begin
-      for I in 1 .. S.Length loop
-         R (2 * I - 1) := Hex_Digits (Natural (Shift_Right (S.Octets (I), 4)) + 1);
-         R (2 * I) := Hex_Digits (Natural (S.Octets (I) and 16#0F#) + 1);
-      end loop;
-      return R;
-   end SSID_Hex;
 
    function Hex16 (V : Unsigned_16) return String is
      [for I in 1 .. 4 => Hex_Digits (Natural (Shift_Right (V, 4 * (4 - I)) and 16#F#) + 1)];
@@ -437,43 +428,40 @@ procedure Main is
       end loop;
    end Read_Scan;
 
-   --  The passphrase for SSID, turned into the PMK (then wiped).
+   --  The passphrase for SSID, fetched from secrets.svc, turned into the PMK,
+   --  then immediately scrubbed with CuBit.Secure_Zero.
    procedure Make_PMK (S : C.SSID; PMK : out H.PMK_Value; Found : out Boolean) is
-      Stored : Startup.Settings.Wifi_Secret.Reading := Startup.Settings.Wifi_Secret.Read (SSID_Hex (S));
+      Pass_Buf : String (1 .. C.Passphrase_Length'Last) := [others => ' '];
+      Pass_Len : Natural := 0;
+      Outcome  : WSC.Secret_Outcome;
    begin
       PMK := [others => 0];
       Found := False;
-      if Stored.Kind /= Present then
+      WSC.Read_Passphrase (S, Pass_Buf, Pass_Len, Outcome);
+      if Outcome /= WSC.Done or else Pass_Len not in C.Passphrase_Length then
+         CuBit.Secure_Zero.Wipe_String (Pass_Buf);
          return;
       end if;
       declare
-         Text : constant String := CuBit.Settings.Image (Stored.Item);
+         Pass : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Pass_Len) - 1);
+         Name : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (S.Length) - 1);
+         Key  : W2.PMK;
       begin
-         if Text'Length not in C.Passphrase_Length then
-            return;
-         end if;
-         declare
-            Pass : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Text'Length) - 1);
-            Name : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (S.Length) - 1);
-            Key : W2.PMK;
-         begin
-            for I in Pass'Range loop
-               Pass (I) := Character'Pos (Text (Text'First + Natural (I)));
-            end loop;
-            for I in Name'Range loop
-               Name (I) := SPARKNaCl.Byte (S.Octets (Natural (I) + 1));
-            end loop;
-            W2.Passphrase_To_PMK (Key, Pass, Name);
-            for I in PMK'Range loop
-               PMK (I) := Unsigned_8 (Key (SPARKNaCl.N32 (I)));
-            end loop;
-            SPARKNaCl.Sanitize (Key);
-            SPARKNaCl.Sanitize (Pass);
-            Found := True;
-         end;
+         for I in Pass'Range loop
+            Pass (I) := Character'Pos (Pass_Buf (1 + Natural (I)));
+         end loop;
+         CuBit.Secure_Zero.Wipe_String (Pass_Buf);
+         for I in Name'Range loop
+            Name (I) := SPARKNaCl.Byte (S.Octets (Natural (I) + 1));
+         end loop;
+         W2.Passphrase_To_PMK (Key, Pass, Name);
+         for I in PMK'Range loop
+            PMK (I) := Unsigned_8 (Key (SPARKNaCl.N32 (I)));
+         end loop;
+         SPARKNaCl.Sanitize (Key);
+         SPARKNaCl.Sanitize (Pass);
+         Found := True;
       end;
-      Stored := (Kind => Absent);
-      pragma Inspection_Point (Stored);
    end Make_PMK;
 
    procedure Join_Candidate (S : C.SSID; Why : out C.Refusal; Started : out Boolean) is
@@ -801,6 +789,9 @@ procedure Main is
 
    function Is_Remembered (S : C.SSID) return Boolean is
    begin
+      if WSC.Consume_Just_Arrived then
+         Remembered_Count := 0;
+      end if;
       if S.Length = 0 then
          return False;
       end if;
@@ -810,12 +801,13 @@ procedure Main is
          end if;
       end loop;
       declare
-         Stored : Startup.Settings.Wifi_Secret.Reading := Startup.Settings.Wifi_Secret.Read (SSID_Hex (S));
-         Known : constant Boolean := Stored.Kind = Present;
+         Known   : Boolean := False;
+         Outcome : WSC.Secret_Outcome;
       begin
-         Stored := (Kind => Absent);
-      pragma Inspection_Point (Stored);
-         Note_Remembered (S, Known);
+         WSC.Has_Passphrase (S, Known, Outcome);
+         if Outcome = WSC.Done then
+            Note_Remembered (S, Known);
+         end if;
          return Known;
       end;
    end Is_Remembered;
@@ -1204,7 +1196,7 @@ procedure Main is
       Address : System.Address;
       Mapped_Bytes : Unsigned_64;
       Acquired : Boolean;
-      Result : CuBit.Settings.Change_Outcome;
+      Outcome : WSC.Secret_Outcome;
    begin
       if SSID_Bytes not in 1 .. C.Maximum_SSID
         or else Pass_Bytes not in Unsigned_64 (C.Passphrase_Length'First) .. Unsigned_64 (C.Passphrase_Length'Last)
@@ -1220,32 +1212,31 @@ procedure Main is
          return;
       end if;
       declare
-         Page : String (1 .. C.Page_Bytes) with Import, Volatile, Address => Address;
-         S : C.SSID;
-         Pass : CuBit.Settings.Text;
+         Page      : String (1 .. C.Page_Bytes) with Import, Volatile, Address => Address;
+         S         : C.SSID;
+         Pass_Buf  : String (1 .. Natural (Pass_Bytes)) := [others => ' '];
          Printable : Boolean := True;
       begin
          S.Length := Natural (SSID_Bytes);
          for I in 1 .. S.Length loop
             S.Octets (I) := Character'Pos (Page (I));
          end loop;
-         Pass.Length := Natural (Pass_Bytes);
-         for I in 1 .. Pass.Length loop
-            Pass.Data (I) := Page (S.Length + I);
-            Printable := Printable and then Character'Pos (Pass.Data (I)) in C.First_Printable .. C.Last_Printable;
+         for I in Pass_Buf'Range loop
+            Pass_Buf (I) := Page (S.Length + I);
+            Printable := Printable and then Character'Pos (Pass_Buf (I)) in C.First_Printable .. C.Last_Printable;
          end loop;
          CuBit.Memory_Loans.Close_Mapped (Page_Mem);
          if not Printable then
-            Pass := (others => <>);
+            CuBit.Secure_Zero.Wipe_String (Pass_Buf);
             Refuse (From, C.Malformed);
             return;
          end if;
-         Startup.Settings.Wifi_Secret.Write (SSID_Hex (S), Pass, Result);
-         Pass := (others => <>);
-         if Result = Done then
+         WSC.Store_Passphrase (S, Pass_Buf, Outcome);
+         CuBit.Secure_Zero.Wipe_String (Pass_Buf);
+         if Outcome = WSC.Done then
             Note_Remembered (S, True);
             Advance;
-            Say ("wifi: passphrase stored for """ & SSID_Text (S) & """");
+            Say ("wifi: passphrase stored in secrets.svc for """ & SSID_Text (S) & """");
             Answer (From, REPLY_OK);
          else
             Refuse (From, C.Not_Stored);
@@ -1770,14 +1761,14 @@ procedure Main is
             declare
                S : constant C.Decoded_SSID :=
                  C.Decode ([Msg.words (0), Msg.words (1), Msg.words (2), Msg.words (3)]);
-               Result : CuBit.Settings.Change_Outcome;
+               Outcome : WSC.Secret_Outcome;
             begin
                if not S.Valid then
                   Refuse (From, C.Malformed);
                   return;
                end if;
-               Startup.Settings.Wifi_Secret.Delete (SSID_Hex (S.Item), Result);
-               if Result in Done | Not_Present then
+               WSC.Forget_Passphrase (S.Item, Outcome);
+               if Outcome = WSC.Done then
                   if (Failover.Active or else Failover.Desired)
                     and then Same_SSID (Failover.Target, S.Item)
                   then
@@ -1785,7 +1776,7 @@ procedure Main is
                   end if;
                   Note_Remembered (S.Item, False);
                   Advance;
-                  Say ("wifi: passphrase forgotten for """ & SSID_Text (S.Item) & """");
+                  Say ("wifi: passphrase forgotten from secrets.svc for """ & SSID_Text (S.Item) & """");
                   Answer (From, REPLY_OK);
                else
                   Refuse (From, C.Not_Stored);
@@ -1804,6 +1795,9 @@ begin
    CuBit.Messages.Exit_On_Stop;
    CuBit.Handles.IPC.Accept_Handles (4);
    Say ("wifi: starting");
+   WSC.Initialize
+     (Present  => Startup.Secrets.Present,
+      Endpoint => (if Startup.Secrets.Present then Startup.Secrets.Value else CuBit.Handles.No_Endpoint));
    Ignore := registerDriver (DRIVER_WIFI, Startup.Registration);
    ST.Reset (Station, NL.No_Address, Join_Limits, Beacon_Timeout);
    declare

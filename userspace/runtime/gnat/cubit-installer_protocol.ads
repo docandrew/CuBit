@@ -42,11 +42,15 @@ package CuBit.Installer_Protocol with Pure, SPARK_Mode is
    Disk_Info      : constant Unsigned_32 := 16#0260#;
    Install        : constant Unsigned_32 := 16#0261#;
    Install_Status : constant Unsigned_32 := 16#0262#;
-   --  SEC-029.3: Stage an opaque sealed CBVT v2 Tier_Vault ciphertext blob
+   --  SEC-029.3 / SEC-029.8: Stage an opaque sealed CBVT v2 ciphertext blob
    --  (produced by secrets.svc:Export_Install_Seed_Operation) to be written
-   --  into /secrets/tier-vlt-0000000000000000.cbvt (+ .bak) on the installed
-   --  root volume. words (0) = blob_len (0 clears; 128..4096 stages).
-   Seed_Vault     : constant Unsigned_32 := 16#0263#;
+   --  into /secrets/tier-vlt-0000000000000000.cbvt (words (1) = Seed_Kind_Vault)
+   --  or /secrets/tier-sys-0000000000000000.cbvt (words (1) = Seed_Kind_System)
+   --  (+ .bak) on the installed root volume. words (0) = blob_len (0 clears;
+   --  128..4096 stages).
+   Seed_Vault       : constant Unsigned_32 := 16#0263#;
+   Seed_Kind_Vault  : constant Unsigned_64 := 0;
+   Seed_Kind_System : constant Unsigned_64 := 1;
    Request_Words : constant := 4;
    Reply_OK        : constant Unsigned_32 := 16#F000#;
    Reply_Error     : constant Unsigned_32 := 16#F001#;

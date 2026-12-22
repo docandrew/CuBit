@@ -124,13 +124,75 @@ begin
    Expect (Releasing, Release_Slots, "replug while attached");
 
    --  Software replug (the recovery ladder's last rung): release, then a
-   --  still-connected device debounces, resets and re-enumerates.
+   --  still-connected USB2 device whose port is STILL ENABLED (PED=1) MUST
+   --  issue Start_Reset (IdeaPad port 3 mouse regression).
    S := (Current => Attached, others => <>);
    Recover (S);
-   pragma Assert (S.Current = Releasing);
+   pragma Assert (S.Current = Releasing and then S.Force_Reset);
    Released (S, Connected => True, Now => 100);
-   Feed (Status (True, False), 200);
-   Expect (Resetting, Start_Reset, "replug resets the port");
+   Feed (Status (True, True, Speed => SPEED_FULL), 200);
+   Expect (Resetting, Start_Reset, "USB2 replug with PED=1 forces port reset");
+   pragma Assert (not S.Force_Reset);
+
+   --  Software replug on USB3 (PED=1, SuperSpeed) also forces port reset.
+   S := (Current => Attached, others => <>);
+   Recover (S);
+   Released (S, Connected => True, Now => 100);
+   Feed (Status (True, True, Speed => SPEED_SUPER), 200);
+   Expect (Resetting, Start_Reset, "USB3 replug forces port reset");
+
+   --  Exhaustive 32-case xHCI §4.19.1.1 / §4.19.1.2 matrix over all
+   --  (Speed x Enabled x Resetting x Force_Reset) combinations after debounce.
+   declare
+      Speeds : constant array (1 .. 4) of Port_Speed :=
+        [SPEED_LOW, SPEED_FULL, SPEED_HIGH, SPEED_SUPER];
+   begin
+      for Spd of Speeds loop
+         for En in Boolean loop
+            for Rst in Boolean loop
+               for Frc in Boolean loop
+                  S := (Current => Debouncing, Connected_At => 100,
+                        Stable_From => 100, Deadline => 200,
+                        Force_Reset => Frc, Enum_Retries => 0);
+                  Feed (Status (True, En, Resetting => Rst, Speed => Spd), 200);
+                  if En and then Spd = SPEED_SUPER and then not Rst and then not Frc then
+                     Expect (Recovering, No_Action, "matrix fresh enabled USB3 skips reset");
+                  elsif Rst then
+                     Expect (Resetting, No_Action, "matrix already resetting waits");
+                  else
+                     Expect (Resetting, Start_Reset, "matrix requires Start_Reset");
+                  end if;
+               end loop;
+            end loop;
+         end loop;
+      end loop;
+   end;
+
+   --  Bounded enumeration retry (Retry_Or_Fail): retries up to Enum_Retry_Limit
+   --  times with Force_Reset=True, then settles in terminal Failed.
+   declare
+      Retrying : Boolean;
+   begin
+      S := (Current => Enumerating, others => <>);
+      for Attempt in 1 .. Enum_Retry_Limit loop
+         Retry_Or_Fail (S, Connected => True, Retrying => Retrying);
+         pragma Assert (Retrying and then S.Current = Releasing
+                        and then S.Force_Reset and then S.Enum_Retries = Attempt);
+         Released (S, Connected => True, Now => Milliseconds (Attempt * 1_000));
+         Feed (Status (True, True, Speed => SPEED_FULL),
+               Milliseconds (Attempt * 1_000 + 100));
+         Expect (Resetting, Start_Reset, "retry forces USB2 port reset even with PED=1");
+         Feed (Status (True, True, PORTSC_PRC, Speed => SPEED_FULL),
+               Milliseconds (Attempt * 1_000 + 160));
+         Expect (Recovering, No_Action, "retry reset complete");
+         Feed (Status (True, True, Speed => SPEED_FULL),
+               Milliseconds (Attempt * 1_000 + 170));
+         Expect (Ready, No_Action, "retry ready");
+         Claim (S);
+      end loop;
+      Retry_Or_Fail (S, Connected => True, Retrying => Retrying);
+      pragma Assert (not Retrying and then S.Current = Failed);
+   end;
 
    --  Boot hand-over.
    pragma Assert (Booted (True, True, 0).Current = Attached);

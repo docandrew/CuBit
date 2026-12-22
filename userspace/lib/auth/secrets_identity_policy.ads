@@ -91,6 +91,7 @@ is
       Domain_Word       : Unsigned_64       := 0;
       Pkg_ID            : Identity_String   := Empty_Identity;
       Helper_Proto_Mask : LHP.Protocol_Mask := 0;
+      Bound_Owner_PID   : Unsigned_64       := 0;
       Count             : Scope_Count       := 0;
       Scopes            : Scope_Array       := [others => Empty_Scope];
    end record;
@@ -101,6 +102,7 @@ is
       Domain_Word       => 0,
       Pkg_ID            => Empty_Identity,
       Helper_Proto_Mask => 0,
+      Bound_Owner_PID   => 0,
       Count             => 0,
       Scopes            => [others => Empty_Scope]);
 
@@ -271,6 +273,9 @@ is
             T.Entries (I).PID /= 0
             and then Is_Valid_Identity (T.Entries (I).Pkg_ID)
             and then LHP.Valid_Protocol_Mask (T.Entries (I).Helper_Proto_Mask)
+            and then (if T.Entries (I).Bound_Owner_PID /= 0 then
+                        LHP."/=" (T.Entries (I).Helper_Proto_Mask, 0)
+                        and then T.Entries (I).Bound_Owner_PID /= T.Entries (I).PID)
             and then (for all S in 1 .. T.Entries (I).Count =>
                         Is_Valid_Rule (T.Entries (I).Scopes (S)))))
       and then
@@ -301,12 +306,16 @@ is
       Scopes            : in     Scope_Array;
       Count             : in     Scope_Count;
       OK                : out    Boolean;
-      Helper_Proto_Mask : in     LHP.Protocol_Mask := 0)
+      Helper_Proto_Mask : in     LHP.Protocol_Mask := 0;
+      Bound_Owner_PID   : in     Unsigned_64 := 0)
    with Global => null,
         Pre    => Table_Valid (T)
                   and then PID /= 0
                   and then Is_Valid_Identity (Pkg_ID)
                   and then LHP.Valid_Protocol_Mask (Helper_Proto_Mask)
+                  and then (if Bound_Owner_PID /= 0 then
+                              LHP."/=" (Helper_Proto_Mask, 0)
+                              and then Bound_Owner_PID /= PID)
                   and then (for all S in 1 .. Count => Is_Valid_Rule (Scopes (S))),
         Post   => Table_Valid (T)
                   and then (if OK then Has_Process (T, PID));
@@ -375,19 +384,21 @@ is
    ---------------------------------------------------------------------------
    --  4. Unforgeable Private Functional-Correctness Authorization Permits
    ---------------------------------------------------------------------------
-   type Store_Permit        is private;
-   type Read_Permit         is private;
-   type Login_Secret_Permit is private;
-   type Target_Pin_Permit   is private;
-   type Status_Permit       is private;
-   type Step_Up_Permit      is private;
+   type Store_Permit          is private;
+   type Read_Permit           is private;
+   type Login_Secret_Permit   is private;
+   type SSH_Sign_Secret_Permit is private;
+   type Target_Pin_Permit     is private;
+   type Status_Permit         is private;
+   type Step_Up_Permit        is private;
 
-   function Is_Granted (P : Store_Permit)        return Boolean with Global => null;
-   function Is_Granted (P : Read_Permit)         return Boolean with Global => null;
-   function Is_Granted (P : Login_Secret_Permit) return Boolean with Global => null;
-   function Is_Granted (P : Target_Pin_Permit)   return Boolean with Global => null;
-   function Is_Granted (P : Status_Permit)       return Boolean with Global => null;
-   function Is_Granted (P : Step_Up_Permit)      return Boolean with Global => null;
+   function Is_Granted (P : Store_Permit)           return Boolean with Global => null;
+   function Is_Granted (P : Read_Permit)            return Boolean with Global => null;
+   function Is_Granted (P : Login_Secret_Permit)    return Boolean with Global => null;
+   function Is_Granted (P : SSH_Sign_Secret_Permit) return Boolean with Global => null;
+   function Is_Granted (P : Target_Pin_Permit)      return Boolean with Global => null;
+   function Is_Granted (P : Status_Permit)          return Boolean with Global => null;
+   function Is_Granted (P : Step_Up_Permit)         return Boolean with Global => null;
 
    procedure Request_Store_Permit
      (Caller_Claims_OK : in  Boolean;
@@ -475,6 +486,45 @@ is
                      and then Holder_Matches
                      and then Target_Allowed);
 
+   --  SEC-029.8: Zero-exposure SSH Ed25519 Login Helper permit. Only a
+   --  procmgr-badged Per_Caller Login Helper (Secrets_Login_Helper_Tag) whose
+   --  manifest Offer.Protocol_Mask authorizes SSH_Ed25519 AND whose
+   --  procmgr-attested Bound_Owner_PID is an active same-domain app declaring
+   --  Scope.Login_Helper [SSH_Ed25519] for that exact secret + matching the
+   --  secret's signed Holder_ID may unseal the SSH Ed25519 seed for signing.
+   procedure Request_SSH_Sign_Secret_Permit
+     (Has_Login_Helper_Tag : in  Boolean;
+      Helper_Active        : in  Boolean;
+      Helper_Domain_OK     : in  Boolean;
+      Helper_Allows_SSH    : in  Boolean;
+      Helper_Owner_Bound   : in  Boolean;
+      Caller_Claims_OK     : in  Boolean;
+      Locked               : in  Boolean;
+      Owner_Active         : in  Boolean;
+      Owner_Domain_Matches : in  Boolean;
+      Stored               : in  Boolean;
+      Use_Revoked          : in  Boolean;
+      Owner_Allows_SSH     : in  Boolean;
+      Holder_Valid         : in  Boolean;
+      Holder_Matches       : in  Boolean;
+      Permit               : out SSH_Sign_Secret_Permit)
+   with Global => null,
+        Post   => Is_Granted (Permit) =
+                    (Has_Login_Helper_Tag
+                     and then Helper_Active
+                     and then Helper_Domain_OK
+                     and then Helper_Allows_SSH
+                     and then Helper_Owner_Bound
+                     and then not Locked
+                     and then Caller_Claims_OK
+                     and then Owner_Active
+                     and then Owner_Domain_Matches
+                     and then Stored
+                     and then not Use_Revoked
+                     and then Owner_Allows_SSH
+                     and then Holder_Valid
+                     and then Holder_Matches);
+
    --  SEC-029.7: Strictly Admin-only egress target pinning (Secrets_Admin_Tag
    --  + Right_Admin). Prevents any Write_Only app from silently repinning its
    --  secret to an attacker server behind the user's back.
@@ -537,18 +587,20 @@ is
 
 private
 
-   type Store_Permit        is record Granted : Boolean := False; end record;
-   type Read_Permit         is record Granted : Boolean := False; end record;
-   type Login_Secret_Permit is record Granted : Boolean := False; end record;
-   type Target_Pin_Permit   is record Granted : Boolean := False; end record;
-   type Status_Permit       is record Granted : Boolean := False; end record;
-   type Step_Up_Permit      is record Granted : Boolean := False; end record;
+   type Store_Permit           is record Granted : Boolean := False; end record;
+   type Read_Permit            is record Granted : Boolean := False; end record;
+   type Login_Secret_Permit    is record Granted : Boolean := False; end record;
+   type SSH_Sign_Secret_Permit is record Granted : Boolean := False; end record;
+   type Target_Pin_Permit      is record Granted : Boolean := False; end record;
+   type Status_Permit          is record Granted : Boolean := False; end record;
+   type Step_Up_Permit         is record Granted : Boolean := False; end record;
 
-   function Is_Granted (P : Store_Permit)        return Boolean is (P.Granted);
-   function Is_Granted (P : Read_Permit)         return Boolean is (P.Granted);
-   function Is_Granted (P : Login_Secret_Permit) return Boolean is (P.Granted);
-   function Is_Granted (P : Target_Pin_Permit)   return Boolean is (P.Granted);
-   function Is_Granted (P : Status_Permit)       return Boolean is (P.Granted);
-   function Is_Granted (P : Step_Up_Permit)      return Boolean is (P.Granted);
+   function Is_Granted (P : Store_Permit)           return Boolean is (P.Granted);
+   function Is_Granted (P : Read_Permit)            return Boolean is (P.Granted);
+   function Is_Granted (P : Login_Secret_Permit)    return Boolean is (P.Granted);
+   function Is_Granted (P : SSH_Sign_Secret_Permit) return Boolean is (P.Granted);
+   function Is_Granted (P : Target_Pin_Permit)      return Boolean is (P.Granted);
+   function Is_Granted (P : Status_Permit)          return Boolean is (P.Granted);
+   function Is_Granted (P : Step_Up_Permit)         return Boolean is (P.Granted);
 
 end Secrets_Identity_Policy;

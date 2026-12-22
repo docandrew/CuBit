@@ -27,6 +27,7 @@ with Interfaces; use Interfaces;
 with System;
 with CuBit.Audio_Control;
 with CuBit.Handles.Memory_Objects;
+with CuBit.Handles.Notifications;
 with CuBit.Audio_Ring;
 with CuBit.Timing_Histograms;
 with VST_Audio_Ring;
@@ -222,8 +223,30 @@ package Mixer is
       Generation : Unsigned_64);
 
    function VST_Active_Count return Natural;
+   --  True whenever any active microphone/line-in capture stream is open.
+   function Has_Active_Capture return Boolean;
    function VST_Total_Blocks return Unsigned_64;
    function VST_Total_Underruns return Unsigned_64;
    procedure Reset_VST_Stats;
+
+   ---------------------------------------------------------------------------
+   --  Bluetooth A2DP Output Sink Tap (System_Domain bluetooth.svc)
+   --  Receives mixed 48 kHz stereo S16LE AudioBlocks from mixPeriod for
+   --  live SBC encoding and AVDTP streaming to paired Bluetooth headphones.
+   ---------------------------------------------------------------------------
+   procedure Attach_BT_Sink
+     (Owner_PID : Unsigned_64;
+      Mem       : CuBit.Handles.Memory_Objects.Memory;
+      Addr      : System.Address;
+      Wake      : CuBit.Handles.Notifications.Waker;
+      Exclusive : Boolean);
+
+   procedure Detach_BT_Sink (Owner_PID : Unsigned_64);
+
+   procedure Set_BT_Routing (Enabled : Boolean);
+
+   function Has_BT_Sink return Boolean;
+
+   function BT_Ring_Queued return Natural;
 
 end Mixer;

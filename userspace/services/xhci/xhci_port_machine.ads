@@ -36,6 +36,10 @@ package XHCI_Port_Machine with SPARK_Mode => On, Pure is
    --  Linux hub.c HUB_RESET_TIMEOUT (one reset attempt).
    Reset_Limit_Ms     : constant Milliseconds := 800;
    Reset_Recovery_Ms  : constant Milliseconds := 10;
+   --  Bounded hotplug enumeration retries (Linux hub_port_init retries
+   --  reset + SET_ADDRESS after transient Transaction Errors).
+   Enum_Retry_Limit   : constant := 2;
+   subtype Enum_Retry_Count is Natural range 0 .. Enum_Retry_Limit;
 
    function Plus (Now, Interval : Milliseconds) return Milliseconds is
      (if Now <= Milliseconds'Last - Interval then Now + Interval
@@ -61,6 +65,10 @@ package XHCI_Port_Machine with SPARK_Mode => On, Pure is
       Connected_At : Milliseconds := 0;
       Stable_From  : Milliseconds := 0;
       Deadline     : Milliseconds := No_Deadline;
+      --  True after Recover or Retry_Or_Fail: the next debounce MUST issue a
+      --  hardware port reset even if PED is still 1 (e.g. SuperSpeed replug).
+      Force_Reset  : Boolean := False;
+      Enum_Retries : Enum_Retry_Count := 0;
    end record;
 
    --  What one PORTSC reading says (XHCI_Registers names the bits).
@@ -89,7 +97,21 @@ package XHCI_Port_Machine with SPARK_Mode => On, Pure is
      and then (if A = Start_Reset then
                  S'Old.Current = Debouncing and then S.Current = Resetting
                  and then not O.Connect_Changed
-                 and then Since (Now, S'Old.Stable_From) >= Debounce_Stable_Ms)
+                 and then Since (Now, S'Old.Stable_From) >= Debounce_Stable_Ms
+                 and then not S.Force_Reset)
+     --  xHCI 1.2 §4.19.1.1 / §4.19.1.2: ONLY an enabled SuperSpeed port not
+     --  under a forced software replug/retry may skip hardware port reset.
+     --  Every USB 2.0 port (not O.Super_Speed) and every Recover/Retry port
+     --  MUST issue Start_Reset before entering Recovering.
+     and then (if S'Old.Current = Debouncing and then S.Current = Recovering then
+                 O.Super_Speed and then O.Enabled and then not O.Resetting
+                 and then not S'Old.Force_Reset)
+     and then (if S'Old.Current = Debouncing and then O.Connected
+                 and then not O.Connect_Changed
+                 and then Since (Now, S'Old.Stable_From) >= Debounce_Stable_Ms
+                 and then not O.Resetting
+                 and then (not O.Super_Speed or else not O.Enabled or else S'Old.Force_Reset)
+               then S.Current = Resetting and then A = Start_Reset)
      --  Enumeration waits for the recovery interval after an enabled port.
      and then (if S.Current = Recovering and then S'Old.Current /= Recovering then
                  O.Connected and then O.Enabled and then not O.Resetting
@@ -111,19 +133,41 @@ package XHCI_Port_Machine with SPARK_Mode => On, Pure is
    --  The engine finished: Attached, or Failed after it released any slot.
    procedure Finished (S : in out Port_State; Success : Boolean)
    with Pre => S.Current = Enumerating,
-     Post => S.Current = (if Success then Attached else Failed);
+     Post => S.Current = (if Success then Attached else Failed)
+       and then (if Success then S.Enum_Retries = 0);
+
+   --  Hotplug enumeration failed on a still-connected root port: retry via
+   --  Releasing -> Debouncing -> Start_Reset up to Enum_Retry_Limit times
+   --  before settling in Failed (bounded, guaranteed termination).
+   procedure Retry_Or_Fail
+     (S         : in out Port_State;
+      Connected : Boolean;
+      Retrying  : out Boolean)
+   with Pre => S.Current = Enumerating,
+     Post =>
+       (if Connected and then S'Old.Enum_Retries < Enum_Retry_Limit then
+          Retrying and then S.Current = Releasing and then S.Force_Reset
+          and then S.Enum_Retries = S'Old.Enum_Retries + 1
+        else
+          not Retrying and then S.Current = Failed);
 
    --  Software replug (XHCI_Endpoint_Recovery's last rung): release the
    --  attached device's slots; Released then debounces, resets and
    --  re-enumerates it like a new connection.
    procedure Recover (S : in out Port_State)
-   with Pre => S.Current = Attached, Post => S.Current = Releasing;
+   with Pre => S.Current = Attached,
+     Post => S.Current = Releasing and then S.Force_Reset and then S.Enum_Retries = 0;
 
    --  The driver disabled the port's slots. A port still connected starts
    --  over (a new device, or the same one after its port was disabled).
    procedure Released (S : in out Port_State; Connected : Boolean; Now : Milliseconds)
    with Pre => S.Current = Releasing,
-     Post => S.Current = (if Connected then Debouncing else Empty);
+     Post => (if Connected then
+                S.Current = Debouncing
+                and then S.Force_Reset = S'Old.Force_Reset
+                and then S.Enum_Retries = S'Old.Enum_Retries
+              else
+                S.Current = Empty and then not S.Force_Reset and then S.Enum_Retries = 0);
 
    --  The ports found at the end of boot enumeration.
    function Booted (Connected, Has_Slots : Boolean; Now : Milliseconds) return Port_State

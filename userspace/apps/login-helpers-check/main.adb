@@ -43,6 +43,7 @@ procedure Main is
    package TP  renames CuBit.TLS_Protocol;
 
    use type LHP.Login_Outcome;
+   use type LHC.SSH_Byte_Array;
 
    TLS_EP     : constant H.Endpoint := Startup.Tls;
    Secrets_EP : constant H.Endpoint := Startup.Secrets;
@@ -332,6 +333,92 @@ begin
              "cross-protocol e2e/imap REFUSED on smtp-login.app (Secret_Denied)");
       Close_TLS (Chan);
    end if;
+
+   --  6. Zero-exposure SSH Ed25519 signing end-to-end via ssh-sign.app
+   --     (RFC 8032 Section 7.1 TEST 1 keypair + RFC 4252 Section 7 To_Sign)
+   declare
+      RFC8032_Seed_Hex : constant String :=
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+      Expected_PK : constant LHC.SSH_Public_Key_Bytes :=
+        [16#D7#, 16#5A#, 16#98#, 16#01#, 16#82#, 16#B1#, 16#0A#, 16#B7#,
+         16#D5#, 16#4B#, 16#FE#, 16#D3#, 16#C9#, 16#64#, 16#07#, 16#3A#,
+         16#0E#, 16#E1#, 16#72#, 16#F3#, 16#DA#, 16#A6#, 16#23#, 16#25#,
+         16#AF#, 16#02#, 16#1A#, 16#68#, 16#F7#, 16#07#, 16#51#, 16#1A#];
+      PK_Out      : LHC.SSH_Public_Key_Bytes := [others => 0];
+      Sig_Out     : LHC.SSH_Signature_Bytes := [others => 0];
+      To_Sign     : LHC.SSH_Byte_Array (0 .. 255) := [others => 0];
+      Pos         : Natural := 0;
+      Nonzero_Sig : Boolean := False;
+
+      procedure Put_U32 (V : Unsigned_32) is
+      begin
+         To_Sign (Pos)     := Unsigned_8 (Shift_Right (V, 24) and 16#FF#);
+         To_Sign (Pos + 1) := Unsigned_8 (Shift_Right (V, 16) and 16#FF#);
+         To_Sign (Pos + 2) := Unsigned_8 (Shift_Right (V, 8) and 16#FF#);
+         To_Sign (Pos + 3) := Unsigned_8 (V and 16#FF#);
+         Pos := Pos + 4;
+      end Put_U32;
+
+      procedure Put_Str (S : String) is
+      begin
+         Put_U32 (Unsigned_32 (S'Length));
+         for I in S'Range loop
+            To_Sign (Pos) := Unsigned_8 (Character'Pos (S (I)));
+            Pos := Pos + 1;
+         end loop;
+      end Put_Str;
+   begin
+      Check (Store_Write_Only ("e2e/ssh", RFC8032_Seed_Hex),
+             "write-only seed of e2e/ssh (RFC 8032 Ed25519 key)");
+      Check (Plaintext_Use_Refused ("e2e/ssh"),
+             "plaintext Use_Operation refused on e2e/ssh");
+
+      LHC.SSH_Get_Public_Key (Procmgr_EP, "e2e/ssh", PK_Out, Outcome);
+      Check (Outcome = LHP.Authenticated and then PK_Out = Expected_PK,
+             "SSH_Get_Public_Key via ssh-sign.app derives exact RFC 8032 public key");
+
+      --  Build valid RFC 4252 Section 7 To_Sign for Expected_PK
+      Put_U32 (32);
+      for I in 0 .. 31 loop
+         To_Sign (Pos) := Unsigned_8 (16#10# + I);
+         Pos := Pos + 1;
+      end loop;
+      To_Sign (Pos) := 50; --  SSH_MSG_USERAUTH_REQUEST
+      Pos := Pos + 1;
+      Put_Str ("alice");
+      Put_Str ("ssh-connection");
+      Put_Str ("publickey");
+      To_Sign (Pos) := 1;
+      Pos := Pos + 1;
+      Put_Str ("ssh-ed25519");
+      Put_U32 (51);
+      Put_Str ("ssh-ed25519");
+      Put_U32 (32);
+      for I in 0 .. 31 loop
+         To_Sign (Pos) := Expected_PK (I);
+         Pos := Pos + 1;
+      end loop;
+
+      LHC.SSH_Sign_Userauth (Procmgr_EP, "e2e/ssh", To_Sign (0 .. Pos - 1), Sig_Out, Outcome);
+      for I in Sig_Out'Range loop
+         if Sig_Out (I) /= 0 then
+            Nonzero_Sig := True;
+         end if;
+      end loop;
+      Check (Outcome = LHP.Authenticated and then Nonzero_Sig,
+             "SSH_Sign_Userauth via ssh-sign.app signs valid RFC 4252 To_Sign");
+
+      --  Adversarial 1: arbitrary non-RFC-4252 signing oracle attempt MUST fail!
+      To_Sign (36) := 99;
+      LHC.SSH_Sign_Userauth (Procmgr_EP, "e2e/ssh", To_Sign (0 .. Pos - 1), Sig_Out, Outcome);
+      Check (Outcome = LHP.Protocol_Error,
+             "SSH_Sign_Userauth REFUSES tampered non-RFC-4252 payload (Protocol_Error)");
+
+      --  Adversarial 2: cross-protocol secret theft (e2e/imap is IMAP_Login ONLY!)
+      LHC.SSH_Get_Public_Key (Procmgr_EP, "e2e/imap", PK_Out, Outcome);
+      Check (Outcome = LHP.Secret_Denied,
+             "cross-protocol e2e/imap REFUSED on ssh-sign.app (Secret_Denied)");
+   end;
 
    CuBit.Memory_Loans.Close (TLS_Buf);
    CuBit.Memory_Loans.Close (Sec_Buf);

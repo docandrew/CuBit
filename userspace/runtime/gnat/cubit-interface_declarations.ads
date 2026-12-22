@@ -87,7 +87,7 @@ package CuBit.Interface_Declarations with Pure, SPARK_Mode is
    Offer_Reserved_Bytes    : constant := 6;
    Offer_Contract_Offset   : constant := Offer_Fixed_Bytes;
 
-   Valid_Login_Protocol_Mask : constant Unsigned_16 := 16#001F#;
+   Valid_Login_Protocol_Mask : constant Unsigned_16 := 16#003F#;
 
    --  Need entry offsets.
    Need_Contract_Len_Offset : constant := 0;

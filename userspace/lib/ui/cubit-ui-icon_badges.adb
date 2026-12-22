@@ -10,6 +10,20 @@ package body CuBit.UI.Icon_Badges is
       return S (S'First + 1 .. S'Last);
    end Number;
 
+   function Make_Reading (Text : String; Ink : Color := 16#192531#) return Badge is
+      Buf : Reading_Text := [others => ' '];
+      Len : Reading_Length := 0;
+   begin
+      for C of Text loop
+         exit when Len = Reading_Length'Last;
+         if Character'Pos (C) in 32 .. 126 then
+            Len := Len + 1;
+            Buf (Len) := C;
+         end if;
+      end loop;
+      return (Form => Reading, Text => Buf, Length => Len, Reading_Ink => Ink, others => <>);
+   end Make_Reading;
+
    function Label (Item : Badge; Edge : Natural) return String is
    begin
       case Item.Form is
@@ -26,6 +40,7 @@ package body CuBit.UI.Icon_Badges is
             return (if Edge < Large_Edge and then Item.Compact = Omit then ""
                     elsif Item.Known then Number (Item.Level) & "%" else "--%");
          when Symbol => return [1 => Item.Mark];
+         when Reading => return Item.Text (1 .. Item.Length);
          when None | Dot => return "";
       end case;
    end Label;
@@ -47,6 +62,8 @@ package body CuBit.UI.Icon_Badges is
             when Beside => Gap + UI_Text_Width ("100%"),
             when Pill   => Compact_Pill_Extra (Edge),
             when Omit   => 0)
+      elsif Item.Form = Reading and then Item.Length > 0 and then Edge in 1 .. Large_Edge - 1 then
+        Gap + UI_Text_Width (Item.Text (1 .. Item.Length))
       else 0);
 
    --  Distance to the nearest point on the capsule's centre line, in
@@ -104,7 +121,10 @@ package body CuBit.UI.Icon_Badges is
                Draw_Styled_Text_Transparent (Target, DX + X, DY, Text, Ink, Emphasis_Face, Size);
             end if;
          end Lettering;
-         Ink : constant Color := (if Side then Item.Side_Ink else Item.Ink);
+         Ink : constant Color :=
+           (if Side then
+              (if Item.Form = Reading then Item.Reading_Ink else Item.Side_Ink)
+            else Item.Ink);
       begin
          if Store = null then
             if not Side then Capsule (C, Box, Item.Fill, null); end if;
@@ -117,6 +137,10 @@ package body CuBit.UI.Icon_Badges is
          end if;
          if not Side then Capsule (C, Box, Item.Fill, Store); end if;
          if With_Text then
+            if Text'Length > Store.Run'Length then
+               Store.Width := 0;
+               return;
+            end if;
             Store.Face := (if Side then Interface_Face else Emphasis_Face);
             Store.Size := (if Side then Body_Size else Size);
             Prepare_Run (Store.Run, Text, Store.Face, Store.Size);
@@ -134,8 +158,8 @@ package body CuBit.UI.Icon_Badges is
       then
          return;
       end if;
-      if Item.Form = Percentage and then not Large then
-         if Item.Compact = Pill then
+      if (Item.Form = Percentage or else Item.Form = Reading) and then not Large then
+         if Item.Form = Percentage and then Item.Compact = Pill then
             declare
                Extra   : constant Natural := Extra_Width (Item, Edge);
                Total_W : constant Natural := Icon.w + Extra;

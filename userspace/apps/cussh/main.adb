@@ -18,6 +18,7 @@ with Interfaces; use Interfaces;
 with CuBit.Console_Route;
 with CuBit.Desktop_Protocol;
 with CuBit.Handles;
+with CuBit.Handles.Services;
 with CuBit.Keys;
 with CuBit.Launch_Arguments;
 with CuBit.Launching;
@@ -336,12 +337,16 @@ begin
 
    CuSSH_View.Initialize
      (App,
-      Has_Net   => Startup.Network.Present,
-      Net_EP    => (if Startup.Network.Present then Startup.Network.Value else CuBit.Handles.No_Endpoint),
-      Has_FS    => Startup.Filesystem.Present,
-      FS_EP     => (if Startup.Filesystem.Present then Startup.Filesystem.Value else CuBit.Handles.No_Endpoint),
-      Has_HWKey => Startup.Hwkey.Present,
-      HWKey_EP  => (if Startup.Hwkey.Present then Startup.Hwkey.Value else CuBit.Handles.No_Endpoint));
+      Has_Net     => Startup.Network.Present,
+      Net_EP      => (if Startup.Network.Present then Startup.Network.Value else CuBit.Handles.No_Endpoint),
+      Has_FS      => Startup.Filesystem.Present,
+      FS_EP       => (if Startup.Filesystem.Present then Startup.Filesystem.Value else CuBit.Handles.No_Endpoint),
+      Has_HWKey   => Startup.Hwkey.Present,
+      HWKey_EP    => (if Startup.Hwkey.Present then Startup.Hwkey.Value else CuBit.Handles.No_Endpoint),
+      Has_Procmgr => Startup.Procmgr.Present,
+      Procmgr_EP  => (if Startup.Procmgr.Present
+                      then CuBit.Handles.Services.Process_Manager.Handle (Startup.Procmgr.Value)
+                      else CuBit.Handles.No_Endpoint));
 
    declare
       Arg_Count : constant Natural := Ada.Command_Line.Argument_Count;

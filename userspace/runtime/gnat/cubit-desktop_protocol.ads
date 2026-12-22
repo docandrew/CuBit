@@ -11,7 +11,8 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
       Poll_Input, Wait_Input, Set_Window_Limits, Set_Window_Title,
       Append_Window_Title, Configure_Layer, Set_Input_Regions,
       Report_Text_Input, Inject_Input_Method, Query_Input_Method,
-      Get_Appearance, Post_Notification, Set_Taskbar_Item);
+      Get_Appearance, Post_Notification, Set_Taskbar_Item,
+      Set_Deskbar_Widget, Clear_Deskbar_Widget);
    for Operation use
      (Hello => 16#0800#, Goodbye => 16#0801#, Get_Information => 16#0802#,
       Create_Surface => 16#0810#, Destroy_Surface => 16#0811#,
@@ -23,7 +24,8 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
       Set_Input_Regions => 16#0845#, Report_Text_Input => 16#0846#,
       Inject_Input_Method => 16#0847#, Query_Input_Method => 16#0848#,
       Get_Appearance => 16#0850#, Post_Notification => 16#0851#,
-      Set_Taskbar_Item => 16#0852#);
+      Set_Taskbar_Item => 16#0852#,
+      Set_Deskbar_Widget => 16#0853#, Clear_Deskbar_Widget => 16#0854#);
    function Code (Item : Operation) return Unsigned_32 is
      (Operation'Enum_Rep (Item));
    type Operation_Decoding (Valid : Boolean := False) is record
@@ -875,4 +877,74 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
       Level  : Notification_Urgency := Notify_Normal) return Notification_Request;
    function Encode_Notification (Item : Notification_Request) return Wire_Message;
    function Decode_Notification (Wire : Wire_Message) return Notification_Decoding;
+
+   ---------------------------------------------------------------------------
+   --  Application -> Deskbar live CVIF status widget (Set_Deskbar_Widget /
+   --  Clear_Deskbar_Widget). One atomic 4-word IPC call carries a stock CVIF
+   --  icon name (1..12 ASCII chars), optional 1..4 char ribbon, optional 1..8
+   --  char side reading, and optional 24-bit RGB status dot. Desktop owns
+   --  rendering via CuBit.UI.Icon_Catalogs/Icon_Ribbons/Icon_Badges and
+   --  automatically reaps widgets when the owning process exits.
+   ---------------------------------------------------------------------------
+   subtype Deskbar_Widget_Slot is Natural range 0 .. 5;
+   Deskbar_Widget_Clear_All : constant Natural := 255;
+   subtype Deskbar_Icon_Len    is Natural range 0 .. 12;
+   subtype Deskbar_Ribbon_Len  is Natural range 0 .. 4;
+   subtype Deskbar_Reading_Len is Natural range 0 .. 8;
+
+   type Deskbar_Widget_Request is record
+      Slot        : Deskbar_Widget_Slot := 0;
+      Icon        : String (1 .. 12)    := [others => ASCII.NUL];
+      Icon_Len    : Deskbar_Icon_Len    := 0;
+      Ribbon      : String (1 .. 4)     := [others => ASCII.NUL];
+      Ribbon_Len  : Deskbar_Ribbon_Len  := 0;
+      Reading     : String (1 .. 8)     := [others => ASCII.NUL];
+      Reading_Len : Deskbar_Reading_Len := 0;
+      Has_Dot     : Boolean             := False;
+      Dot_Fill    : RGB24               := 0;
+   end record;
+
+   function Valid_Deskbar_Widget (Item : Deskbar_Widget_Request) return Boolean is
+     (Item.Icon_Len in 1 .. 12
+      and then (for all I in 1 .. Item.Icon_Len =>
+                  Character'Pos (Item.Icon (I)) in 33 .. 126)
+      and then (for all I in 1 .. Item.Ribbon_Len =>
+                  Character'Pos (Item.Ribbon (I)) in 32 .. 126)
+      and then (for all I in 1 .. Item.Reading_Len =>
+                  Character'Pos (Item.Reading (I)) in 32 .. 126));
+
+   type Deskbar_Widget_Decoding (Valid : Boolean := False) is record
+      case Valid is
+         when True  => Value : Deskbar_Widget_Request;
+         when False => null;
+      end case;
+   end record;
+
+   type Deskbar_Clear_Request is record
+      Clear_All : Boolean             := False;
+      Slot      : Deskbar_Widget_Slot := 0;
+   end record;
+
+   type Deskbar_Clear_Decoding (Valid : Boolean := False) is record
+      case Valid is
+         when True  => Value : Deskbar_Clear_Request;
+         when False => null;
+      end case;
+   end record;
+
+   function Make_Deskbar_Widget
+     (Slot     : Deskbar_Widget_Slot;
+      Icon     : String;
+      Reading  : String := "";
+      Ribbon   : String := "";
+      Has_Dot  : Boolean := False;
+      Dot_Fill : RGB24 := 0) return Deskbar_Widget_Request;
+   function Encode_Deskbar_Widget (Item : Deskbar_Widget_Request) return Wire_Message
+     with Pre => Valid_Deskbar_Widget (Item);
+   function Decode_Deskbar_Widget (Wire : Wire_Message) return Deskbar_Widget_Decoding
+     with Post =>
+       (if Decode_Deskbar_Widget'Result.Valid then
+          Valid_Deskbar_Widget (Decode_Deskbar_Widget'Result.Value));
+   function Encode_Deskbar_Clear (Item : Deskbar_Clear_Request) return Wire_Message;
+   function Decode_Deskbar_Clear (Wire : Wire_Message) return Deskbar_Clear_Decoding;
 end CuBit.Desktop_Protocol;

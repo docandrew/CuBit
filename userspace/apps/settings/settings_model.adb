@@ -222,6 +222,7 @@ package body Settings_Model with SPARK_Mode => On is
         when Page_Input      => "Input",
         when Page_Region     => "Region & Time",
         when Page_Power      => "Power",
+        when Page_Bluetooth  => "Bluetooth",
         when Page_System     => "System & Snapshots",
         when Page_Interfaces => "Default Services");
 
@@ -317,7 +318,7 @@ package body Settings_Model with SPARK_Mode => On is
                return M.Pending_Profile /= M.Applied_Profile
                  or else M.Pending_Screen_Power /= M.Applied_Screen_Power;
             end;
-         when Page_System | Page_Interfaces =>
+         when Page_Bluetooth | Page_System | Page_Interfaces =>
             return False;
       end case;
    end Page_Dirty;
@@ -358,7 +359,7 @@ package body Settings_Model with SPARK_Mode => On is
          when Page_Power =>
             M.Pending_Profile      := M.Applied_Profile;
             M.Pending_Screen_Power := M.Applied_Screen_Power;
-         when Page_System | Page_Interfaces =>
+         when Page_Bluetooth | Page_System | Page_Interfaces =>
             null;
       end case;
       Set_Status (M, "Reverted " & Page_Title (P) & " changes");
@@ -1182,4 +1183,206 @@ package body Settings_Model with SPARK_Mode => On is
          return Trim_Image (Natural (Seconds) / 60) & " min";
       end if;
    end Timeout_Label;
+
+   function BT_Device_Kind_Label (Row : BT_Device_Row) return String is
+     (case Row.Kind is
+        when BT_Dev_Headphones => "Headphones",
+        when BT_Dev_Keyboard   => "Keyboard",
+        when BT_Dev_Mouse      => "Mouse",
+        when BT_Dev_Gamepad    => "Gamepad",
+        when BT_Dev_Sensor     => "Sensor",
+        when BT_Dev_Tracker    => "Tracker",
+        when BT_Dev_Watch      => "Watch",
+        when BT_Dev_Other      => (if Row.Is_BLE then "BLE" else "Classic"));
+
+   function BT_Battery_Label (Row : BT_Device_Row) return String is
+     (if Row.Has_Battery then Trim_Image (Row.Battery_Pct) & "%" else "--");
+
+   function BT_Signal_Label (RSSI : Integer) return String is
+   begin
+      if RSSI <= -120 then
+         return "--";
+      elsif RSSI < 0 then
+         return "-" & Trim_Image (Natural (-RSSI)) & " dBm";
+      else
+         return Trim_Image (Natural (RSSI)) & " dBm";
+      end if;
+   end BT_Signal_Label;
+
+   function BT_Status_Label (Row : BT_Device_Row) return String is
+   begin
+      if Row.Connected then
+         return "Connected";
+      elsif Row.Paired then
+         return "Paired";
+      else
+         return "Discovered";
+      end if;
+   end BT_Status_Label;
+
+   function BT_Format_Addr (Packed : Interfaces.Unsigned_64) return Short_Line is
+      use Interfaces;
+      Hex : constant String (1 .. 16) := "0123456789ABCDEF";
+      Buf : String (1 .. 17) := [others => ':'];
+      Pos : Positive := 1;
+   begin
+      for I in reverse 0 .. 5 loop
+         declare
+            B : constant Natural := Natural (Shift_Right (Packed, I * 8) and 16#FF#);
+         begin
+            Buf (Pos)     := Hex (1 + (B / 16));
+            Buf (Pos + 1) := Hex (1 + (B mod 16));
+            if I > 0 then
+               Buf (Pos + 2) := ':';
+               Pos := Pos + 3;
+            end if;
+         end;
+      end loop;
+      return Make_Line (Buf);
+   end BT_Format_Addr;
+
+   procedure Clear_BT_Devices
+     (M               : in out Model_State;
+      Preserve_Scroll : Boolean := False)
+   is
+   begin
+      M.BT.Total := 0;
+      M.BT.Hidden_Unnamed := 0;
+      M.BT.Selected := 0;
+      if not Preserve_Scroll then
+         M.BT.Scroll := 0;
+      end if;
+   end Clear_BT_Devices;
+
+   procedure Add_BT_Device
+     (M           : in out Model_State;
+      Addr_Packed : Interfaces.Unsigned_64;
+      Name        : String;
+      Kind        : BT_Device_Kind;
+      RSSI        : Integer;
+      Paired      : Boolean;
+      Connected   : Boolean;
+      A2DP_Sink   : Boolean;
+      HID         : Boolean;
+      Is_BLE      : Boolean := False;
+      Has_Battery : Boolean := False;
+      Battery_Pct : Natural := 0;
+      Telemetry   : String  := "")
+   is
+      Clamped_RSSI : constant Integer :=
+        Integer'Max (-128, Integer'Min (127, RSSI));
+      Clamped_Batt : constant Natural := Natural'Min (100, Battery_Pct);
+      Has_Human    : constant Boolean := Name'Length > 0;
+      Addr_Line    : constant Short_Line := BT_Format_Addr (Addr_Packed);
+      Name_Line    : constant Short_Line :=
+        (if Has_Human then Make_Line (Name) else Addr_Line);
+   begin
+      --  Hide unnamed generic BLE/raw-MAC beacons by default so real named
+      --  headphones, keyboards, mice, sensors, and battery-reporting devices
+      --  are immediately easy to find.
+      if not M.BT.Show_Unnamed
+        and then not Has_Human
+        and then not Paired
+        and then not Connected
+        and then not Has_Battery
+        and then Kind = BT_Dev_Other
+      then
+         if M.BT.Hidden_Unnamed < Max_BT_Devices then
+            M.BT.Hidden_Unnamed := M.BT.Hidden_Unnamed + 1;
+         end if;
+         return;
+      end if;
+      if M.BT.Total = Max_BT_Devices then
+         return;
+      end if;
+      M.BT.Total := M.BT.Total + 1;
+      M.BT.Devices (M.BT.Total) :=
+        (Addr_Packed => Addr_Packed,
+         Addr_Text   => Addr_Line,
+         Name        => Name_Line,
+         Has_Name    => Has_Human,
+         Is_BLE      => Is_BLE,
+         Kind        => Kind,
+         RSSI        => Clamped_RSSI,
+         Has_Battery => Has_Battery,
+         Battery_Pct => Clamped_Batt,
+         Telemetry   => Make_Line (Telemetry),
+         Paired      => Paired,
+         Connected   => Connected,
+         A2DP_Sink   => A2DP_Sink,
+         HID         => HID);
+      if M.BT.Selected = 0 then
+         M.BT.Selected := 1;
+      end if;
+   end Add_BT_Device;
+
+   procedure Sort_BT_Devices
+     (M         : in out Model_State;
+      Keep_Addr : Interfaces.Unsigned_64 := 0)
+   is
+      use type Interfaces.Unsigned_64;
+      function Rank (R : BT_Device_Row) return Natural is
+      begin
+         if R.Connected then
+            return 0;
+         elsif R.Paired then
+            return 1;
+         elsif R.Has_Name and then R.Kind /= BT_Dev_Other and then not R.Is_BLE then
+            return 2;
+         elsif R.Has_Name and then not R.Is_BLE then
+            return 3;
+         elsif R.Has_Name then
+            return 4;
+         elsif R.Kind /= BT_Dev_Other then
+            return 5;
+         else
+            return 6;
+         end if;
+      end Rank;
+
+      function Precedes (A, B : BT_Device_Row) return Boolean is
+         RA : constant Natural := Rank (A);
+         RB : constant Natural := Rank (B);
+      begin
+         if RA /= RB then
+            return RA < RB;
+         end if;
+         --  Deterministic MAC tie-breaker so rows never jump during scanning.
+         return A.Addr_Packed < B.Addr_Packed;
+      end Precedes;
+   begin
+      if M.BT.Total >= 2 then
+         for I in 2 .. M.BT.Total loop
+            declare
+               Key : constant BT_Device_Row := M.BT.Devices (I);
+               J   : Natural := I - 1;
+            begin
+               while J >= 1 and then Precedes (Key, M.BT.Devices (J)) loop
+                  M.BT.Devices (J + 1) := M.BT.Devices (J);
+                  J := J - 1;
+               end loop;
+               M.BT.Devices (J + 1) := Key;
+            end;
+         end loop;
+      end if;
+
+      if M.BT.Total = 0 then
+         M.BT.Selected := 0;
+         M.BT.Scroll := 0;
+         return;
+      end if;
+
+      M.BT.Selected := 1;
+      if Keep_Addr /= 0 then
+         for I in 1 .. M.BT.Total loop
+            if M.BT.Devices (I).Addr_Packed = Keep_Addr then
+               M.BT.Selected := I;
+               exit;
+            end if;
+         end loop;
+      end if;
+      if M.BT.Scroll >= M.BT.Total then
+         M.BT.Scroll := M.BT.Total - 1;
+      end if;
+   end Sort_BT_Devices;
 end Settings_Model;

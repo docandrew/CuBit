@@ -4776,7 +4776,7 @@ SERVO_PAGES_EOF
         done
     fi
     if [ "$TEST_NAME" = "login-helpers-e2e" ]; then
-        for LH_IMAGE in logstore.svc clock.svc tls.svc secrets.svc imap-login.app smtp-login.app http-auth.app login-helpers-check.app; do
+        for LH_IMAGE in logstore.svc clock.svc tls.svc secrets.svc imap-login.app smtp-login.app http-auth.app ssh-sign.app login-helpers-check.app; do
             debugfs -w -R "rm $LH_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
             if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$LH_IMAGE $LH_IMAGE" \
               "$TEMP_DISK" >/dev/null 2>&1; then

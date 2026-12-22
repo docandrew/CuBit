@@ -71,15 +71,22 @@ procedure Main is
    procedure Sync_Input_Stream is
       use type CuBit.Audio.StreamHandle;
    begin
-      if In_Stream = CuBit.Audio.NULL_STREAM then return; end if;
       if View.Model.State = MM.Rec_Recording then
-         if not In_Started then
+         if In_Stream = CuBit.Audio.NULL_STREAM then
+            In_Stream := CuBit.Audio.open (48000, 2, CuBit.Audio.DIRECTION_INPUT);
+         end if;
+         if In_Stream /= CuBit.Audio.NULL_STREAM and then not In_Started then
             CuBit.Audio.start (In_Stream);
             In_Started := True;
          end if;
-      elsif In_Started then
-         CuBit.Audio.stop (In_Stream);
-         In_Started := False;
+      else
+         if In_Stream /= CuBit.Audio.NULL_STREAM then
+            if In_Started then
+               CuBit.Audio.stop (In_Stream);
+               In_Started := False;
+            end if;
+            CuBit.Audio.close (In_Stream);
+         end if;
       end if;
    end Sync_Input_Stream;
 
@@ -350,6 +357,7 @@ procedure Main is
    Announced    : Boolean;
    Open_Outcome : CuBit.UI.App.Open_Result;
    Mixer_EP     : constant H.Endpoint := Unwrap_Endpoint (Startup.Mixer);
+   Capture_EP   : constant H.Endpoint := Unwrap_Endpoint (Startup.Audio_Capture);
    Flags        : constant Unsigned_64 :=
      CuBit.UI.App.WINDOW_FLAG_DECORATED or
      CuBit.UI.App.WINDOW_FLAG_RESIZABLE or
@@ -364,9 +372,11 @@ begin
    MV.Initialize (View, Seed_Demo => False);
    if H.Valid (Mixer_EP) then
       CuBit.Audio.Bind (Mixer_EP);
-      In_Stream := CuBit.Audio.open (48000, 2, CuBit.Audio.DIRECTION_INPUT);
-      Sync_Input_Stream;
    end if;
+   if H.Valid (Capture_EP) then
+      CuBit.Audio.Bind_Capture (Capture_EP);
+   end if;
+   Sync_Input_Stream;
 
    Levels_Outlet := CuBit.Streams.Open_Outlet ("com.cubit-os.audio-mixer.levels");
    Publish_Levels;

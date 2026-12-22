@@ -23,8 +23,10 @@
     # (wifi.scan): what the radios heard, through netstack's inspection
     # operations (no network authority).
     (service "network-stack" "network-stack")
+    # Bluetooth devices & raw BLE beacons (`bluetooth.devices`, `bluetooth.beacons`, `bluetooth.beacons-by-company`).
+    (service "bluetooth" "bluetooth")
     (service "filesystem" "filesystem")]
-  optional => ["clock" "lexicon" "network-stack"]
+  optional => ["clock" "lexicon" "network-stack" "bluetooth"]
   scopes => [
     (config-all [File_Right.Read])
     # Typed Config playground: never write outside Workbench's own demo namespace.

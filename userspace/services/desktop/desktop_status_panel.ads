@@ -71,9 +71,10 @@ package Desktop_Status_Panel is
       Audio      : Boolean := False;    --  a mixer answered
       Level      : Percent := 0;
       Muted      : Boolean := False;
-      Audio_Output : CuBit.Audio_Control.Output_Device := CuBit.Audio_Control.Output_None;
-      Has_HDA    : Boolean := False;
-      Has_USB    : Boolean := False;
+      Audio_Output  : CuBit.Audio_Control.Output_Device := CuBit.Audio_Control.Output_None;
+      Has_HDA       : Boolean := False;
+      Has_USB       : Boolean := False;
+      Has_Bluetooth : Boolean := False;
       Quiet      : Boolean := False;
       Note_Rows  : Natural := 0;        --  notifications that fit
       Wifi_Shown : Boolean := False;
@@ -104,12 +105,21 @@ package Desktop_Status_Panel is
       Power_Shown : Boolean := False;
       Power_Icon  : CuBit.UI.Icon_Catalogs.Icon_Ref := CuBit.UI.Icon_Catalogs.No_Icon;
       Power_Row   : Row_Text;
+      --  Connected/paired Bluetooth peripheral batteries (bluetooth.svc).
+      BT_Battery_Shown : Boolean := False;
+      BT_Battery_Row   : Row_Text;
+      --  The Camera Privacy section: shown while camera.svc reports an
+      --  attached UVC webcam (highlights active capture & hardware LED state).
+      Camera_Shown  : Boolean := False;
+      Camera_Active : Boolean := False;
+      Camera_Row    : Row_Text;
    end record;
 
    --  The panel's height for this content.
-   function Height (Net : DNR.Layout; Note_Rows : Natural;
-                    System_Shown, Remote_Shown, Power_Shown : Boolean;
-                    Audio_Shown : Boolean := False)
+   function Height
+     (Net : DNR.Layout; Note_Rows : Natural; System_Shown, Remote_Shown, Power_Shown : Boolean;
+      Audio_Shown : Boolean := False; Camera_Shown : Boolean := False;
+      BT_Battery_Shown : Boolean := False)
      return Natural;
 
    ---------------------------------------------------------------------------

@@ -55,6 +55,9 @@
   (setting "desktop.launch.14-remote-access"
     (Launch_Entry label => "Remote Access" action => Launch_Action.Remote_Access icon => (Launch_Icon "Console") category => App_Category.Development
       color => (App_Color.RGB (RGB_Color red => 43 green => 122 blue => 120))))
+  (setting "desktop.launch.15-debugger"
+    (Launch_Entry label => "Debugger" action => (Launch_Action.Program "debugger.app") icon => (Launch_Icon "Console") category => App_Category.Development
+      color => (App_Color.RGB (RGB_Color red => 168 green => 76 blue => 52))))
   (setting "desktop.launch.20-doom"
     (Launch_Entry label => "DOOM" action => (Launch_Action.Program "doom.elf") icon => (Launch_Icon "Doom") category => App_Category.Games single_instance => true
       color => (App_Color.RGB (RGB_Color red => 179 green => 38 blue => 26))))
@@ -64,7 +67,13 @@
   (setting "desktop.launch.32-power"
     (Launch_Entry label => "Power" action => (Launch_Action.Program "power.app") icon => (Launch_Icon "Power") category => App_Category.System
       color => (App_Color.RGB (RGB_Color red => 57 green => 148 blue => 104))))
-  (setting "desktop.launch.34-models"
+  (setting "desktop.launch.33-zones"
+    (Launch_Entry label => "Zones" action => (Launch_Action.Program "zones.app") icon => (Launch_Icon "Zones") category => App_Category.System
+      color => (App_Color.RGB (RGB_Color red => 46 green => 113 blue => 128))))
+  (setting "desktop.launch.34-secrets"
+    (Launch_Entry label => "Secrets" action => (Launch_Action.Program "secrets.app") icon => (Launch_Icon "Secrets") category => App_Category.System
+      color => (App_Color.RGB (RGB_Color red => 180 green => 130 blue => 32))))
+  (setting "desktop.launch.35-models"
     (Launch_Entry label => "Models" action => (Launch_Action.Program "models.app") icon => (Launch_Icon "Inspector") category => App_Category.AI
       color => (App_Color.RGB (RGB_Color red => 38 green => 152 blue => 168))))
   (setting "desktop.launch.42-mail"
@@ -79,9 +88,18 @@
   (setting "desktop.launch.50-files"
     (Launch_Entry label => "Files" action => (Launch_Action.Program "files.app") icon => (Launch_Icon "Files") category => App_Category.Tools
       color => (App_Color.RGB (RGB_Color red => 224 green => 162 blue => 31))))
+  (setting "desktop.launch.52-text"
+    (Launch_Entry label => "Text" action => (Launch_Action.Program "text.app") icon => (Launch_Icon "Text") category => App_Category.Tools
+      color => (App_Color.RGB (RGB_Color red => 217 green => 130 blue => 43))))
+  (setting "desktop.launch.53-cussh"
+    (Launch_Entry label => "CuSSH" action => (Launch_Action.Program "cussh.app") icon => (Launch_Icon "CuSSH") category => App_Category.Tools
+      color => (App_Color.RGB (RGB_Color red => 52 green => 148 blue => 210))))
   (setting "desktop.launch.54-calculator"
     (Launch_Entry label => "Calculator" action => (Launch_Action.Program "calculator.app") icon => (Launch_Icon "Calculator") category => App_Category.Tools
       color => (App_Color.RGB (RGB_Color red => 18 green => 165 blue => 143))))
+  (setting "desktop.launch.55-osk"
+    (Launch_Entry label => "On-Screen Keyboard" action => (Launch_Action.Program "osk.app") icon => (Launch_Icon "OSK") category => App_Category.Tools single_instance => true
+      color => (App_Color.RGB (RGB_Color red => 58 green => 136 blue => 176))))
   (setting "desktop.launch.56-dictionary"
     (Launch_Entry label => "Dictionary" action => (Launch_Action.Program "dictionary.app") icon => (Launch_Icon "Dictionary") category => App_Category.Reference
       color => (App_Color.RGB (RGB_Color red => 196 green => 40 blue => 62))))
@@ -103,6 +121,12 @@
   (setting "desktop.launch.22-neon-blast"
     (Launch_Entry label => "Neon Blast" action => (Launch_Action.Program "neon-blast.app") icon => (Launch_Icon "Category_Games") category => App_Category.Games single_instance => true
       color => (App_Color.RGB (RGB_Color red => 255 green => 43 blue => 214))))
+  (setting "desktop.launch.88-audio-mixer"
+    (Launch_Entry label => "Audio Mixer" action => (Launch_Action.Program "audio-mixer.app") icon => (Launch_Icon "Audio_Mixer") category => App_Category.Media single_instance => true
+      color => (App_Color.RGB (RGB_Color red => 182 green => 56 blue => 56))))
+  (setting "desktop.launch.89-camera"
+    (Launch_Entry label => "Camera" action => (Launch_Action.Program "camera.app") icon => (Launch_Icon "Video") category => App_Category.Media single_instance => true
+      color => (App_Color.RGB (RGB_Color red => 48 green => 122 blue => 168))))
   (setting "desktop.launch.90-teapots"
     (Launch_Entry label => "Teapots" action => (Launch_Action.Program "teapots.app") icon => (Launch_Icon "Teapots") category => App_Category.Media
       color => (App_Color.RGB (RGB_Color red => 207 green => 76 blue => 156))))
@@ -112,6 +136,9 @@
   (setting "desktop.launch.96-logs"
     (Launch_Entry label => "Logs" action => (Launch_Action.Program "logs.app") icon => (Launch_Icon "Logs") category => App_Category.System
       color => (App_Color.RGB (RGB_Color red => 133 green => 147 blue => 170))))
+  (setting "desktop.launch.97-metrics"
+    (Launch_Entry label => "Metrics" action => (Launch_Action.Program "metricsview.app") icon => (Launch_Icon "Trace") category => App_Category.System
+      color => (App_Color.RGB (RGB_Color red => 64 green => 152 blue => 168))))
   # Network interfaces: none named, so each one a machine has is
   # Automatic (DHCP for IPv4, SLAAC for IPv6), DNS servers included
   # (docs/net-link.md section 7).

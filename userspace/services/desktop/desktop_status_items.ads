@@ -29,14 +29,14 @@ with Desktop_Icons;
 
 package Desktop_Status_Items with SPARK_Mode, Pure is
    type Item is
-     (Screen_Capture, Wired, Wifi, Bluetooth, Battery, Power_Profile, Brightness, Volume);
+     (Camera_Active, Mic_Active, Screen_Capture, Wired, Wifi, Bluetooth, Battery, Power_Profile, Brightness, Volume);
    type Presence is array (Item) of Boolean;
    Nothing_Shown : constant Presence := [others => False];
 
    --  The item's icon; Muted selects Volume's muted form.
    function Icon (Of_Item : Item; Muted : Boolean) return Desktop_Icons.Icon_ID is
      (case Of_Item is
-         when Wired | Wifi | Screen_Capture => Desktop_Icons.Status_Wifi,
+         when Camera_Active | Mic_Active | Wired | Wifi | Screen_Capture => Desktop_Icons.Status_Wifi,
          when Battery       => Desktop_Icons.Status_Battery,
          when Volume        =>
            (if Muted then Desktop_Icons.Status_Muted else Desktop_Icons.Status_Volume),
@@ -45,6 +45,8 @@ package Desktop_Status_Items with SPARK_Mode, Pure is
    --  The item's name (its tooltip); Muted names Volume's muted form.
    function Name (Of_Item : Item; Muted : Boolean) return String is
      (case Of_Item is
+         when Camera_Active  => "Camera active (hardware LED ON)",
+         when Mic_Active     => "Microphone active (recording audio)",
          when Screen_Capture => "Screen captured by the remote session",
          when Wired         => "Wired network",
          when Wifi          => "Wi-Fi",

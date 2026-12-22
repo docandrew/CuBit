@@ -76,7 +76,7 @@
 # Login Helpers are authorized separately via Scope.Login_Helper naming the
 # exact allowed Login_Protocol(s) and non-wildcard secret name/pattern, e.g.
 #   (Scope.Login_Helper (Login_Helper_Scope [Login_Protocol.IMAP_Login] "mail/acc-*")).
-(type Login_Protocol (enum IMAP_Login SMTP_Auth_Plain HTTP_Bearer HTTP_Basic HTTP_API_Key))
+(type Login_Protocol (enum IMAP_Login SMTP_Auth_Plain HTTP_Bearer HTTP_Basic HTTP_API_Key SSH_Ed25519))
 (type Secret_Right (enum Read Write_Only Admin))
 (type Secret_Scope (record (rights (List Secret_Right)) (pattern String)))
 (type Login_Helper_Scope (record (protocols (List Login_Protocol)) (pattern String)))

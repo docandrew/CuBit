@@ -49,7 +49,8 @@ is
       Scopes            : in     Scope_Array;
       Count             : in     Scope_Count;
       OK                : out    Boolean;
-      Helper_Proto_Mask : in     LHP.Protocol_Mask := 0)
+      Helper_Proto_Mask : in     LHP.Protocol_Mask := 0;
+      Bound_Owner_PID   : in     Unsigned_64 := 0)
    is
       Slot : Natural := 0;
    begin
@@ -75,6 +76,7 @@ is
          Domain_Word       => Domain_Word,
          Pkg_ID            => Pkg_ID,
          Helper_Proto_Mask => Helper_Proto_Mask,
+         Bound_Owner_PID   => Bound_Owner_PID,
          Count             => Count,
          Scopes            => Scopes);
       OK := True;
@@ -223,6 +225,42 @@ is
            and then Holder_Matches
            and then Target_Allowed);
    end Request_Login_Secret_Permit;
+
+   procedure Request_SSH_Sign_Secret_Permit
+     (Has_Login_Helper_Tag : in  Boolean;
+      Helper_Active        : in  Boolean;
+      Helper_Domain_OK     : in  Boolean;
+      Helper_Allows_SSH    : in  Boolean;
+      Helper_Owner_Bound   : in  Boolean;
+      Caller_Claims_OK     : in  Boolean;
+      Locked               : in  Boolean;
+      Owner_Active         : in  Boolean;
+      Owner_Domain_Matches : in  Boolean;
+      Stored               : in  Boolean;
+      Use_Revoked          : in  Boolean;
+      Owner_Allows_SSH     : in  Boolean;
+      Holder_Valid         : in  Boolean;
+      Holder_Matches       : in  Boolean;
+      Permit               : out SSH_Sign_Secret_Permit)
+   is
+   begin
+      Permit :=
+        (Granted =>
+           Has_Login_Helper_Tag
+           and then Helper_Active
+           and then Helper_Domain_OK
+           and then Helper_Allows_SSH
+           and then Helper_Owner_Bound
+           and then not Locked
+           and then Caller_Claims_OK
+           and then Owner_Active
+           and then Owner_Domain_Matches
+           and then Stored
+           and then not Use_Revoked
+           and then Owner_Allows_SSH
+           and then Holder_Valid
+           and then Holder_Matches);
+   end Request_SSH_Sign_Secret_Permit;
 
    procedure Request_Target_Pin_Permit
      (Caller_Claims_OK : in  Boolean;

@@ -39,6 +39,8 @@ with Login_Helper_Auth_Codec;
 with IMAP_Login_Protocol;
 with SMTP_Login_Protocol;
 with HTTP_Auth_Protocol;
+with SSH_Sign_Protocol;
+with Wifi_Secret_Names;
 
 procedure Main is
    Checks   : Natural := 0;
@@ -1104,8 +1106,8 @@ procedure Main is
          Check (Res = ID.Bad_Limits,
                 "SEC-029.7: CBIF REFUSES Login_Helper with Protocol_Mask = 0");
 
-         --  Unknown protocol bit 32 on Login_Helper -> refused!
-         Buf (ID.Header_Bytes + ID.Offer_Proto_Mask_Offset + 1) := 32;
+         --  Unknown protocol bit 64 on Login_Helper -> refused!
+         Buf (ID.Header_Bytes + ID.Offer_Proto_Mask_Offset + 1) := 64;
          ID.Decode (Buf (1 .. Len), Dec, Res);
          Check (Res = ID.Bad_Limits,
                 "SEC-029.7: CBIF REFUSES Login_Helper with unknown protocol mask bits");
@@ -1926,6 +1928,207 @@ procedure Main is
              "SPARKPIV: Authenticate_Management_Key REFUSES spoofed card response");
    end Test_PIV_Mgmt_Crypto_And_Provisioning;
 
+   procedure Test_Wifi_Secret_Names is
+      package WSN renames Wifi_Secret_Names;
+      package SP  renames CuBit.Secrets_Protocol;
+      package SIP renames Secrets_Identity_Policy;
+
+      N1, N2, N3, N4, N5 : WSN.Secret_Name_Buffer;
+      L1, L2, L3, L4, L5 : WSN.Secret_Name_Length;
+      S1 : constant Byte_Seq := To_Bytes ("CuBitTest");
+      S2 : constant Byte_Seq := To_Bytes ("My WiFi!");
+      S3 : constant Byte_Seq := To_Bytes ("My-WiFi?");
+      S4 : constant Byte_Seq (0 .. 31) := [others => Byte (Character'Pos ('A'))];
+      S5 : constant Byte_Seq (0 .. 3) := [16#F0#, 16#9F#, 16#93#, 16#B6#];
+   begin
+      WSN.Make_Secret_Name (S1, N1, L1);
+      Check (SP.Valid_Name (N1 (1 .. L1))
+             and then SIP.Pattern_Matches ("wifi/*", N1 (1 .. L1))
+             and then N1 (1 .. 15) = "wifi/cubittest-",
+             "Wi-Fi Secrets: ASCII SSID folds cleanly to wifi/cubittest-<8hex>");
+
+      WSN.Make_Secret_Name (S2, N2, L2);
+      WSN.Make_Secret_Name (S3, N3, L3);
+      Check (SP.Valid_Name (N2 (1 .. L2)) and then SP.Valid_Name (N3 (1 .. L3))
+             and then N2 (1 .. L2) /= N3 (1 .. L3),
+             "Wi-Fi Secrets: distinct punctuation SSIDs never collide (SHA-256 suffix)");
+
+      WSN.Make_Secret_Name (S4, N4, L4);
+      Check (L4 = WSN.Max_Name_Length and then SP.Valid_Name (N4 (1 .. L4))
+             and then SIP.Pattern_Matches ("wifi/*", N4 (1 .. L4)),
+             "Wi-Fi Secrets: 32-byte max SSID stays within 38 bytes and valid");
+
+      WSN.Make_Secret_Name (S5, N5, L5);
+      Check (SP.Valid_Name (N5 (1 .. L5)) and then N5 (1 .. 9) = "wifi/net-",
+             "Wi-Fi Secrets: non-ASCII/emoji SSID falls back to wifi/net-<8hex>");
+   end Test_Wifi_Secret_Names;
+
+   procedure Test_SSH_Sign_Helper_And_Policy is
+      package SSP renames SSH_Sign_Protocol;
+      package SP  renames CuBit.Secrets_Protocol;
+      package LHP renames CuBit.Login_Helper_Protocol;
+      package SIP renames Secrets_Identity_Policy;
+
+      Hex_Seed_Str : constant String :=
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+      Raw_Seed     : SSP.Byte_Array (0 .. 63) := [others => 0];
+      Seed_Out     : SSP.Seed_Bytes := [others => 0];
+      Parse_OK     : Boolean := False;
+      PK           : constant SSP.PubKey_Bytes := [for I in 0 .. 31 => Unsigned_8 (16#A0# + I)];
+      Wrong_PK     : constant SSP.PubKey_Bytes := [others => 16#55#];
+
+      To_Sign      : SSP.Byte_Array (0 .. 511) := [others => 0];
+      Pos          : Natural := 0;
+
+      procedure Put_U32 (V : Unsigned_32) is
+      begin
+         To_Sign (Pos)     := Unsigned_8 (Shift_Right (V, 24) and 16#FF#);
+         To_Sign (Pos + 1) := Unsigned_8 (Shift_Right (V, 16) and 16#FF#);
+         To_Sign (Pos + 2) := Unsigned_8 (Shift_Right (V, 8) and 16#FF#);
+         To_Sign (Pos + 3) := Unsigned_8 (V and 16#FF#);
+         Pos := Pos + 4;
+      end Put_U32;
+
+      procedure Put_Str (S : String) is
+      begin
+         Put_U32 (Unsigned_32 (S'Length));
+         for I in S'Range loop
+            To_Sign (Pos) := Unsigned_8 (Character'Pos (S (I)));
+            Pos := Pos + 1;
+         end loop;
+      end Put_Str;
+
+      --  Identity policy checks for Bound_Owner_PID + Request_SSH_Sign_Secret_Permit
+      PT          : SIP.Process_Table;
+      SSH_Scopes  : SIP.Scope_Array := [others => SIP.Empty_Scope];
+      No_Scopes   : constant SIP.Scope_Array := [others => SIP.Empty_Scope];
+      Reg_OK      : Boolean := False;
+      H_Found, O_Found : Boolean := False;
+      H_Proc, O_Proc   : SIP.Process_Entry;
+      Perm        : SIP.SSH_Sign_Secret_Permit;
+   begin
+      for I in 0 .. 63 loop
+         Raw_Seed (I) := Unsigned_8 (Character'Pos (Hex_Seed_Str (Hex_Seed_Str'First + I)));
+      end loop;
+      SSP.Parse_Ed25519_Seed_Hex (Raw_Seed, 64, Seed_Out, Parse_OK);
+      Check (Parse_OK and then Seed_Out (0) = 16#00# and then Seed_Out (31) = 16#1F#,
+             "SSH_Sign_Protocol: parses valid 64-hex Ed25519 seed");
+
+      Raw_Seed (5) := Character'Pos ('z');
+      SSP.Parse_Ed25519_Seed_Hex (Raw_Seed, 64, Seed_Out, Parse_OK);
+      Check (not Parse_OK and then (for all I in Seed_Out'Range => Seed_Out (I) = 0),
+             "SSH_Sign_Protocol: rejects non-hex seed and zeroes output");
+
+      --  Construct valid RFC 4252 Section 7 To_Sign for Expected_PK
+      Put_U32 (32);
+      for I in 0 .. 31 loop
+         To_Sign (Pos) := Unsigned_8 (I + 1);
+         Pos := Pos + 1;
+      end loop;
+      To_Sign (Pos) := SSP.SSH_Msg_Userauth_Req;
+      Pos := Pos + 1;
+      Put_Str ("doc");
+      Put_Str ("ssh-connection");
+      Put_Str ("publickey");
+      To_Sign (Pos) := 1;
+      Pos := Pos + 1;
+      Put_Str ("ssh-ed25519");
+      Put_U32 (51);
+      Put_Str ("ssh-ed25519");
+      Put_U32 (32);
+      for I in 0 .. 31 loop
+         To_Sign (Pos) := PK (I);
+         Pos := Pos + 1;
+      end loop;
+
+      Check (SSP.Validate_Userauth_To_Sign (To_Sign, Pos, PK),
+             "SSH_Sign_Protocol: accepts valid RFC 4252 Section 7 To_Sign");
+      Check (not SSP.Validate_Userauth_To_Sign (To_Sign, Pos, Wrong_PK),
+             "SSH_Sign_Protocol: rejects To_Sign with mismatched public key");
+      To_Sign (Pos) := 0;
+      Check (not SSP.Validate_Userauth_To_Sign (To_Sign, Pos + 1, PK),
+             "SSH_Sign_Protocol: rejects To_Sign with trailing garbage byte");
+      To_Sign (36) := 51; --  corrupt SSH_MSG_USERAUTH_REQUEST (50 -> 51)
+      Check (not SSP.Validate_Userauth_To_Sign (To_Sign, Pos, PK),
+             "SSH_Sign_Protocol: rejects non-USERAUTH_REQUEST message type");
+
+      --  Bound_Owner_PID + Request_SSH_Sign_Secret_Permit policy checks
+      SSH_Scopes (1) :=
+        (Rights     => SP.Right_Login_Helper,
+         Proto_Mask => LHP.Proto_Bit_SSH_Ed25519,
+         Len        => 5,
+         Pattern    => ['s', 's', 'h', '/', '*', others => ' ']);
+      SIP.Register_Process
+        (T           => PT,
+         PID         => 200,
+         Domain_Word => 1,
+         Pkg_ID      => SIP.Make_Identity ("com.cubit.ssh"),
+         Scopes      => SSH_Scopes,
+         Count       => 1,
+         OK          => Reg_OK);
+      Check (Reg_OK, "SSH Policy: registers com.cubit.ssh with Scope.Login_Helper [SSH_Ed25519] ssh/*");
+
+      SIP.Register_Process
+        (T                 => PT,
+         PID               => 201,
+         Domain_Word       => 1,
+         Pkg_ID            => SIP.Make_Identity ("com.cubit-os.login-helper.ssh"),
+         Scopes            => No_Scopes,
+         Count             => 0,
+         OK                => Reg_OK,
+         Helper_Proto_Mask => LHP.Proto_Bit_SSH_Ed25519,
+         Bound_Owner_PID   => 200);
+      Check (Reg_OK, "SSH Policy: registers Per_Caller ssh-sign bound to owner PID 200");
+
+      SIP.Lookup_Process (PT, 201, H_Found, H_Proc);
+      SIP.Lookup_Process (PT, H_Proc.Bound_Owner_PID, O_Found, O_Proc);
+      Check (H_Found and then O_Found
+             and then H_Proc.Bound_Owner_PID = 200
+             and then SIP.Helper_Allows_Protocol (H_Proc, LHP.SSH_Ed25519)
+             and then not SIP.Helper_Allows_Protocol (H_Proc, LHP.IMAP_Login)
+             and then SIP.Process_Allows_Login_Helper (O_Proc, "ssh/prod-key", LHP.SSH_Ed25519)
+             and then not SIP.Process_Allows_Login_Helper (O_Proc, "mail/acc-1", LHP.SSH_Ed25519),
+             "SSH Policy: helper & owner protocol/scope boundaries strictly enforced");
+
+      SIP.Request_SSH_Sign_Secret_Permit
+        (Has_Login_Helper_Tag => True,
+         Helper_Active        => H_Found,
+         Helper_Domain_OK     => True,
+         Helper_Allows_SSH    => True,
+         Helper_Owner_Bound   => True,
+         Caller_Claims_OK     => True,
+         Locked               => False,
+         Owner_Active         => O_Found,
+         Owner_Domain_Matches => True,
+         Stored               => True,
+         Use_Revoked          => False,
+         Owner_Allows_SSH     => True,
+         Holder_Valid         => True,
+         Holder_Matches       => True,
+         Permit               => Perm);
+      Check (SIP.Is_Granted (Perm),
+             "SSH Policy: Request_SSH_Sign_Secret_Permit grants when all 13 invariants hold");
+
+      SIP.Request_SSH_Sign_Secret_Permit
+        (Has_Login_Helper_Tag => True,
+         Helper_Active        => H_Found,
+         Helper_Domain_OK     => True,
+         Helper_Allows_SSH    => True,
+         Helper_Owner_Bound   => False,
+         Caller_Claims_OK     => True,
+         Locked               => False,
+         Owner_Active         => O_Found,
+         Owner_Domain_Matches => True,
+         Stored               => True,
+         Use_Revoked          => False,
+         Owner_Allows_SSH     => True,
+         Holder_Valid         => True,
+         Holder_Matches       => True,
+         Permit               => Perm);
+      Check (not SIP.Is_Granted (Perm),
+             "SSH Policy: Request_SSH_Sign_Secret_Permit denies unbound helper");
+   end Test_SSH_Sign_Helper_And_Policy;
+
 begin
    Test_KDF_SHA384_And_SHA256;
    Test_3Tier_MultiSlot_Safe_Deposit_Box;
@@ -1938,6 +2141,8 @@ begin
    Test_TPM2_Protocol_And_FIPS_ECDSA;
    Test_Dispatch_Guard_And_Passphrase_Strength;
    Test_PIV_Mgmt_Crypto_And_Provisioning;
+   Test_Wifi_Secret_Names;
+   Test_SSH_Sign_Helper_And_Policy;
 
    Ada.Text_IO.Put_Line
      ("secrets-vault:" & Natural'Image (Checks) & " checks," & Natural'Image (Failures) & " failed");

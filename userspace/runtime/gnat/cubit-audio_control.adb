@@ -24,12 +24,14 @@ package body CuBit.Audio_Control is
         and then Msg.words (0) <= 100 and then Msg.words (1) <= 1
         and then Msg.words (2) <= 1 and then Valid_Output_Word (Msg.words (3));
       if Success then
-         Value := (Level     => Percent (Msg.words (0)),
-                   Muted     => Msg.words (1) = 1,
-                   Available => Msg.words (2) = 1,
-                   Active    => Active_Of (Msg.words (3)),
-                   Has_HDA   => Has_HDA_Of (Msg.words (3)),
-                   Has_USB   => Has_USB_Of (Msg.words (3)));
+         Value := (Level          => Percent (Msg.words (0)),
+                   Muted          => Msg.words (1) = 1,
+                   Available      => Msg.words (2) = 1,
+                   Active         => Active_Of (Msg.words (3)),
+                   Has_HDA        => Has_HDA_Of (Msg.words (3)),
+                   Has_USB        => Has_USB_Of (Msg.words (3)),
+                   Has_Bluetooth  => Has_Bluetooth_Of (Msg.words (3)),
+                   Capture_Active => Capture_Active_Of (Msg.words (3)));
       end if;
    end Exchange;
    procedure Read (Service : CuBit.Handles.Endpoint; Value : out State; Success : out Boolean) is

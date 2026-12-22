@@ -308,6 +308,10 @@ procedure Main is
              and then not DSI.Glyph (DSI.Wifi) and then not DSI.Glyph (DSI.Volume), "status item names");
       Check (DSI.Name (DSI.Screen_Capture, False) = "Screen captured by the remote session"
              and then DSI.Glyph (DSI.Screen_Capture), "the screen-captured mark is a named glyph");
+      Check (DSI.Name (DSI.Camera_Active, False) = "Camera active (hardware LED ON)"
+             and then not DSI.Glyph (DSI.Camera_Active), "the camera privacy indicator is named");
+      Check (DSI.Name (DSI.Mic_Active, False) = "Microphone active (recording audio)"
+             and then not DSI.Glyph (DSI.Mic_Active), "the microphone privacy indicator is named");
       --  PWR-004: the battery uses a stock charge icon; its name in
       --  words comes from Desktop_Power_Text (tests/power-sources).
       Check (not DSI.Glyph (DSI.Battery) and then DSI.Name (DSI.Battery, False) = "Battery",

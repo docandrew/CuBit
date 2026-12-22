@@ -91,6 +91,7 @@ package body Desktop_Status_Panel is
 
    Output_Cap_HDA : aliased constant String := "Built-in HDA";
    Output_Cap_USB : aliased constant String := "USB Audio";
+   Output_Cap_BT  : aliased constant String := "Bluetooth Audio";
    Output_Combo   : Combo.Combo_State;
    Output_Def     : Combo.Model;
    Output_Rect    : Rect := (others => 0);
@@ -102,6 +103,7 @@ package body Desktop_Status_Panel is
      (case Idx is
          when 1 => CuBit.Audio_Control.Output_HDA,
          when 2 => CuBit.Audio_Control.Output_USB,
+         when 3 => CuBit.Audio_Control.Output_Bluetooth,
          when others => CuBit.Audio_Control.Output_None);
 
    ---------------------------------------------------------------------------
@@ -159,14 +161,18 @@ package body Desktop_Status_Panel is
       Drawn := Replacement_Drawn;
    end Replacement_Switch;
 
-   function Height (Net : DNR.Layout; Note_Rows : Natural;
-                    System_Shown, Remote_Shown, Power_Shown : Boolean;
-                    Audio_Shown : Boolean := False)
+   function Height
+     (Net : DNR.Layout; Note_Rows : Natural; System_Shown, Remote_Shown, Power_Shown : Boolean;
+      Audio_Shown : Boolean := False; Camera_Shown : Boolean := False;
+      BT_Battery_Shown : Boolean := False)
      return Natural is
      (DBS.Panel_Stripe + DBS.Panel_Header + 2 * DBS.Panel_Section + 3 * DBS.Panel_Row
       + (if Audio_Shown then DBS.Panel_Row else 0)
       + (if Remote_Shown then DBS.Panel_Section + Remote_Rows * DBS.Panel_Row else 0)
-      + (if Power_Shown then DBS.Panel_Section + DBS.Panel_Row else 0)
+      + (if Camera_Shown then DBS.Panel_Section + DBS.Panel_Row else 0)
+      + (if Power_Shown or else BT_Battery_Shown then DBS.Panel_Section else 0)
+      + (if Power_Shown then DBS.Panel_Row else 0)
+      + (if BT_Battery_Shown then DBS.Panel_Row else 0)
       + (if System_Shown then DBS.Panel_Section + 2 * DBS.Panel_Row else 0)
       + Net_Height (Net)
       + (if Note_Rows = 0 then DBS.Panel_Row else Note_Rows * DBS.Panel_Note_Row)
@@ -299,7 +305,8 @@ package body Desktop_Status_Panel is
       pragma Unreferenced (Network_Count);
       Colors : constant Theme := Current_Theme;
       Rows : constant Natural :=
-        Height (Net, V.Note_Rows, V.System_Shown, V.Remote_Shown, V.Power_Shown, V.Audio);
+        Height (Net, V.Note_Rows, V.System_Shown, V.Remote_Shown, V.Power_Shown,
+                V.Audio, V.Camera_Shown, V.BT_Battery_Shown);
       OK : Boolean;
       C : Canvas;
       Full : Rect;
@@ -373,18 +380,20 @@ package body Desktop_Status_Panel is
                  R.y + (if R.h > Drop_H then (R.h - Drop_H) / 2 else 0);
                Cur_Idx   : constant Natural :=
                  (case V.Audio_Output is
-                     when CuBit.Audio_Control.Output_HDA => 1,
-                     when CuBit.Audio_Control.Output_USB => 2,
-                     when others                         => 0);
+                     when CuBit.Audio_Control.Output_HDA       => 1,
+                     when CuBit.Audio_Control.Output_USB       => 2,
+                     when CuBit.Audio_Control.Output_Bluetooth => 3,
+                     when others                               => 0);
             begin
                DSA.Draw_Sized (C, Pad, Icon_Y, Icon_Edge, DSA.Volume (V.Level, V.Muted));
                Draw_UI_Text_Transparent (C, Lbl_X, Text_Y (R), "Audio", Colors.text);
-               Output_Def.Count := 2;
+               Output_Def.Count := 3;
                Output_Def.Choices (1) := (Caption => Output_Cap_HDA'Access, Enabled => V.Has_HDA);
                Output_Def.Choices (2) := (Caption => Output_Cap_USB'Access, Enabled => V.Has_USB);
+               Output_Def.Choices (3) := (Caption => Output_Cap_BT'Access,  Enabled => V.Has_Bluetooth);
                if Output_Pending then
                   Output_Pending := False;
-                  if Output_Next /= Cur_Idx and then Output_Next in 1 .. 2 then
+                  if Output_Next /= Cur_Idx and then Output_Next in 1 .. 3 then
                      Add (Acts,
                           (Kind   => Set_Audio_Output,
                            Output => Output_Choice_To_Device (Output_Next),
@@ -502,16 +511,41 @@ package body Desktop_Status_Panel is
       --  The Power section (PWR-004): the battery's charge, state and
       --  runtime, in words (Desktop_Power_Text), never colour alone.
       ------------------------------------------------------------------
+      procedure Camera_Section is
+         R : Rect;
+      begin
+         Section (C, Row_Rect (DBS.Panel_Section), "Camera Privacy", Colors);
+         Y := Y + DBS.Panel_Section;
+         R := Row_Rect (DBS.Panel_Row);
+         DSA.Draw (C, Pad, R.y + (R.h - Glyph_Size) / 2,
+                   (if V.Camera_Active then DSA.Camera_Record else DSA.Camera));
+         Draw_UI_Text_Transparent
+           (C, Pad + Glyph_Size + DBS.Icon_Label_Gap, Text_Y (R), "Webcam", Colors.text);
+         Draw_UI_Text_Transparent
+           (C, Pad + Label_W, Text_Y (R), Image (V.Camera_Row),
+            (if V.Camera_Active then Colors.danger else Colors.text));
+         Y := Y + DBS.Panel_Row;
+      end Camera_Section;
+
       procedure Power_Section is
          R : Rect;
       begin
          Section (C, Row_Rect (DBS.Panel_Section), "Power", Colors);
          Y := Y + DBS.Panel_Section;
-         R := Row_Rect (DBS.Panel_Row);
-         DSA.Draw (C, Pad, R.y + (R.h - Glyph_Size) / 2, V.Power_Icon);
-         Draw_UI_Text_Transparent (C, Pad + Glyph_Size + DBS.Icon_Label_Gap, Text_Y (R), "Battery", Colors.text);
-         Draw_UI_Text_Transparent (C, Pad + Label_W, Text_Y (R), Image (V.Power_Row), Colors.text);
-         Y := Y + DBS.Panel_Row;
+         if V.Power_Shown then
+            R := Row_Rect (DBS.Panel_Row);
+            DSA.Draw (C, Pad, R.y + (R.h - Glyph_Size) / 2, V.Power_Icon);
+            Draw_UI_Text_Transparent (C, Pad + Glyph_Size + DBS.Icon_Label_Gap, Text_Y (R), "Battery", Colors.text);
+            Draw_UI_Text_Transparent (C, Pad + Label_W, Text_Y (R), Image (V.Power_Row), Colors.text);
+            Y := Y + DBS.Panel_Row;
+         end if;
+         if V.BT_Battery_Shown then
+            R := Row_Rect (DBS.Panel_Row);
+            DSA.Draw (C, Pad, R.y + (R.h - Glyph_Size) / 2, DSA.Bluetooth);
+            Draw_UI_Text_Transparent (C, Pad + Glyph_Size + DBS.Icon_Label_Gap, Text_Y (R), "Bluetooth", Colors.text);
+            Draw_UI_Text_Transparent (C, Pad + Label_W, Text_Y (R), Image (V.BT_Battery_Row), Colors.text);
+            Y := Y + DBS.Panel_Row;
+         end if;
       end Power_Section;
 
       ------------------------------------------------------------------
@@ -898,7 +932,10 @@ package body Desktop_Status_Panel is
          Remote_Section;
       end if;
       Quick_Settings;
-      if V.Power_Shown then
+      if V.Camera_Shown then
+         Camera_Section;
+      end if;
+      if V.Power_Shown or else V.BT_Battery_Shown then
          Power_Section;
       end if;
       if V.System_Shown then
@@ -1025,7 +1062,7 @@ package body Desktop_Status_Panel is
             if Route_Combo then
                Combo.Handle_Key
                  (Output_Combo, Output_Def, CK, C_Changed, C_Handled, Enabled => True);
-               if C_Changed and then Combo.Selection (Output_Combo) in 1 .. 2 then
+               if C_Changed and then Combo.Selection (Output_Combo) in 1 .. 3 then
                   Add (Acts,
                        (Kind   => Set_Audio_Output,
                         Output => Output_Choice_To_Device (Combo.Selection (Output_Combo)),

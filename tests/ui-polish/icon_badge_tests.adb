@@ -113,5 +113,23 @@ begin
       Check_Clip (Charge (100), 48);
       Check_Clip (Signal, 64);
    end loop;
+   --  Cached Reading badges up to 8 chars (e.g. Deskbar "1024 ppm") must never
+   --  overflow Short_Run and oversized caller strings must truncate cleanly.
+   declare
+      Read_Cache : Cache;
+      B8         : constant Badge := Make_Reading ("1024 ppm");
+      Over       : constant Badge := Make_Reading ("1234567890");
+   begin
+      C.densityNumerator := 1;
+      C.densityDenominator := 1;
+      pragma Assert (Label (B8, 20) = "1024 ppm");
+      pragma Assert (Label (Over, 20) = "12345678");
+      pragma Assert (Extra_Width (B8, 20) > 0);
+      Draw (C, (8, 8, 20, 20), B8, Read_Cache);
+      Draw (C, (8, 8, 20, 20), B8, Read_Cache);
+      pragma Assert (Raster_Count (Read_Cache) = 1);
+      Draw (C, (8, 8, 20, 20), Over, Read_Cache);
+      pragma Assert (Raster_Count (Read_Cache) = 2);
+   end;
    Ada.Text_IO.Put_Line ("Icon badges passed: labels, cache, compact placement and 95 clipped renders");
 end Icon_Badge_Tests;

@@ -1,0 +1,41 @@
+project UVC_Tests is
+   for Source_Dirs use
+     (".",
+      "../../userspace/lib/uvc",
+      "../../userspace/lib/image",
+      "../../userspace/lib/compress",
+      "../../userspace/services/xhci",
+      "../../userspace/ccl/runtime-shared");
+   for Source_Files use
+     ("main.adb",
+      "cubit.ads",
+      "cubit-channel_rings.ads", "cubit-channel_rings.adb",
+      "cubit-slot_rings.ads", "cubit-slot_rings.adb",
+      "uvc_types.ads",
+      "uvc_descriptors.ads", "uvc_descriptors.adb",
+      "uvc_probe_commit.ads", "uvc_probe_commit.adb",
+      "uvc_payload.ads", "uvc_payload.adb",
+      "uvc_mjpeg_dht.ads", "uvc_mjpeg_dht.adb",
+      "uvc_pixel_convert.ads", "uvc_pixel_convert.adb",
+      "cubit-image.ads", "cubit-image.adb",
+      "cubit-image-jpeg.ads", "cubit-image-jpeg.adb",
+      "cubit-image-bmp.ads", "cubit-image-bmp.adb",
+      "cubit-image-png.ads", "cubit-image-png.adb",
+      "cubit-image-ppm.ads", "cubit-image-ppm.adb",
+      "cubit-qoi.ads", "cubit-qoi.adb",
+      "inflate_streams.ads", "inflate_streams.adb",
+      "uvc_packet_ring.ads", "uvc_packet_ring.adb",
+      "camera_frame_buffer.ads", "camera_frame_buffer.adb",
+      "cubit-usb_video_protocol.ads",
+      "cubit-camera_protocol.ads",
+      "usb_configurations.ads", "usb_configurations.adb",
+      "usb_device_roles.ads",
+      "xhci_topology.ads", "xhci_topology.adb",
+      "xhci_isoch.ads", "xhci_isoch.adb");
+   for Main use ("main.adb");
+   for Object_Dir use "build/obj";
+   for Exec_Dir use "build";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-gnatwa", "-O2");
+   end Compiler;
+end UVC_Tests;

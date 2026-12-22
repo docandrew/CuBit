@@ -586,6 +586,88 @@ begin
                end loop;
             end loop;
             M.Select_Wallpaper (View.Model, 1);
+
+            --  Bluetooth page: populate realistic adapter + A2DP headphones + HID devices
+            --  and verify Layout_Healthy across default & minimum sizes in Light & Dark themes.
+            View.Model.BT.Available := True;
+            View.Model.BT.Adapter_Status := M.BT_Ready;
+            View.Model.BT.Powered := True;
+            View.Model.BT.Scanning := True;
+            View.Model.BT.Realtek := True;
+            View.Model.BT.FW_Patched := True;
+            View.Model.BT.Local_Addr := M.BT_Format_Addr (16#0000_00E0_4C88_52BE#);
+            View.Model.BT.Controller_Label := M.Make_Line ("Realtek RTL8852BE (FW Patched)");
+            View.Model.BT.A2DP_Active := True;
+            View.Model.BT.A2DP_Sink_Name := M.Make_Line ("Sony WH-1000XM5");
+            M.Clear_BT_Devices (View.Model);
+            M.Add_BT_Device
+              (View.Model, 16#0000_1122_3344_5566#, "Sony WH-1000XM5",
+               M.BT_Dev_Headphones, -48, Paired => True, Connected => True,
+               A2DP_Sink => True, HID => False);
+            M.Add_BT_Device
+              (View.Model, 16#0000_AABB_CCDD_EEFF#, "Keychron K2",
+               M.BT_Dev_Keyboard, -57, Paired => True, Connected => False,
+               A2DP_Sink => False, HID => True);
+            M.Add_BT_Device
+              (View.Model, 16#0000_0102_0304_0506#, "MX Master 3S",
+               M.BT_Dev_Mouse, -64, Paired => False, Connected => False,
+               A2DP_Sink => False, HID => True);
+            --  Unnamed generic BLE beacon is hidden by default until Show_Unnamed is toggled.
+            M.Add_BT_Device
+              (View.Model, 16#0000_DEAD_BEEF_0001#, "",
+               M.BT_Dev_Other, -72, Paired => False, Connected => False,
+               A2DP_Sink => False, HID => False, Is_BLE => True);
+            M.Sort_BT_Devices (View.Model, Keep_Addr => 16#0000_AABB_CCDD_EEFF#);
+            Check (View.Model.BT.Total = 3 and then View.Model.BT.Hidden_Unnamed = 1,
+                   "Unnamed BLE beacon hidden by default while 3 named devices stay visible");
+            Check (View.Model.BT.Selected = 2,
+                   "Sort_BT_Devices preserves selection by BD_Addr across refresh");
+            View.Model.BT.Selected := 1;
+            Check (M.Line_Text (View.Model.BT.Local_Addr) = "00:E0:4C:88:52:BE",
+                   "BT_Format_Addr formats canonical colon-separated BD_ADDR");
+            Check (M.BT_Status_Label (View.Model.BT.Devices (1)) = "Connected",
+                   "Connected A2DP device formats status as Connected");
+            Check (M.BT_Signal_Label (-48) = "-48 dBm",
+                   "BT_Signal_Label formats RSSI cleanly");
+
+            --  Verify arrow-key navigation in the Bluetooth device list.
+            declare
+               Handled : Boolean := False;
+               K_Act   : V.Host_Action := V.Action_None;
+            begin
+               View.Model.Active_Page := M.Page_Bluetooth;
+               V.Handle_Key (View, K.Down, K.No_Modifiers, Handled, K_Act);
+               Check (Handled and then View.Model.BT.Selected = 2,
+                      "Down arrow advances Bluetooth device selection");
+               V.Handle_Key (View, K.Up, K.No_Modifiers, Handled, K_Act);
+               Check (Handled and then View.Model.BT.Selected = 1,
+                      "Up arrow moves Bluetooth device selection up");
+            end;
+
+            View.Model.Active_Page := M.Page_Bluetooth;
+            for S_Idx in Sizes'Range loop
+               for T_Idx in Themes'Range loop
+                  A.Reset (Tree);
+                  CuBit.UI.Reset_Truncation_Audit (Enable => True);
+                  CuBit.UI.State.Set_Pointer (UI_St, 0, 0, down => False);
+                  CuBit.UI.State.Begin_Frame (UI_St);
+                  CuBit.UI.Controls.Clear (Map);
+                  V.Render
+                    (View, C, UI_St, Map,
+                     (0, 0, Sizes (S_Idx).W, Sizes (S_Idx).H),
+                     (0, 0, Sizes (S_Idx).W, Sizes (S_Idx).H),
+                     Themes (T_Idx), Act);
+                  CuBit.UI.State.Finish_Frame (UI_St);
+                  Audit := TA.Audit_Layout (View.Layout_Tree, Map, Tree);
+                  Check
+                    (TA.Healthy (Audit),
+                     "Layout_Healthy Bluetooth populated ("
+                     & Positive'Image (Sizes (S_Idx).W) & "x"
+                     & Positive'Image (Sizes (S_Idx).H) & " " & Theme_Names (T_Idx)
+                     & "): " & TA.Layout_Audit_Summary (Audit));
+               end loop;
+            end loop;
+
             CuBit.UI.Controls.Attach_Accessibility (Map, null);
          end;
 

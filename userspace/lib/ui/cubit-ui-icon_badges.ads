@@ -7,11 +7,13 @@
 --  are logical pixels, independent of the selected CVIF raster density.
 ------------------------------------------------------------------------------
 package CuBit.UI.Icon_Badges is
-   type Kind is (None, Count, Percentage, Symbol, Dot);
+   type Kind is (None, Count, Percentage, Symbol, Dot, Reading);
    type Anchor is (Top_Left, Top_Right, Bottom_Left, Bottom_Right, Center);
    type Compact_Mode is (Beside, Omit, Pill);
    subtype Percent is Natural range 0 .. 100;
    subtype Count_Limit is Positive range 1 .. 99;
+   subtype Reading_Length is Natural range 0 .. 8;
+   subtype Reading_Text is String (1 .. 8);
    type Badge (Form : Kind := None) is record
       Position : Anchor := Top_Right;
       Fill     : Color := 16#D51A36#;
@@ -27,12 +29,19 @@ package CuBit.UI.Icon_Badges is
             Side_Ink : Color := 16#192531#;
          when Symbol =>
             Mark : Character range '!' .. '~' := '!';
+         when Reading =>
+            Text         : Reading_Text   := [others => ' '];
+            Length       : Reading_Length := 0;
+            Reading_Ink  : Color          := 16#192531#;
          when Dot | None => null;
       end case;
    end record;
 
    No_Badge : constant Badge := (Form => None, others => <>);
    Large_Edge : constant := 48;
+
+   --  Build a Reading badge showing up to 8 printable ASCII chars beside the icon.
+   function Make_Reading (Text : String; Ink : Color := 16#192531#) return Badge;
 
    --  Zero counts disappear. Compact counts cap at 9+, large ones at
    --  99+, subject to Limit. Unknown percentages never masquerade as 0%.

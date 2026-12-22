@@ -20,12 +20,17 @@
 --       returning a strongly-typed Login_Outcome.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with Interfaces; use Interfaces;
 with CuBit.Handles;
 with CuBit.Login_Helper_Protocol;
 
 package CuBit.Login_Helper_Client is
    package H   renames CuBit.Handles;
    package LHP renames CuBit.Login_Helper_Protocol;
+
+   type SSH_Byte_Array       is array (Natural range <>) of Unsigned_8;
+   subtype SSH_Public_Key_Bytes is SSH_Byte_Array (0 .. LHP.SSH_Public_Key_Bytes - 1);
+   subtype SSH_Signature_Bytes  is SSH_Byte_Array (0 .. LHP.SSH_Signature_Bytes - 1);
 
    --  Authenticate a brand-new untouched IMAPS connection using
    --  com.cubit-os.login-helper.imap@1 (imap-login.app) and a secret
@@ -100,6 +105,24 @@ package CuBit.Login_Helper_Client is
       Secret_Name : String;
       Username    : String;
       IMAP_Tag    : String := "";
+      Outcome     : out LHP.Login_Outcome);
+
+   --  SEC-029.8: Derive the 32-byte Ed25519 public key for an authorized
+   --  ssh/* secret via com.cubit-os.login-helper.ssh@1 (ssh-sign.app).
+   --  Raw private key bytes never leave ssh-sign.app.
+   procedure SSH_Get_Public_Key
+     (Procmgr_EP  : H.Endpoint;
+      Secret_Name : String;
+      Public_Key  : out SSH_Public_Key_Bytes;
+      Outcome     : out LHP.Login_Outcome);
+
+   --  SEC-029.8: Sign a SPARK-validated RFC 4252 Section 7 SSH userauth
+   --  To_Sign payload using com.cubit-os.login-helper.ssh@1 (ssh-sign.app).
+   procedure SSH_Sign_Userauth
+     (Procmgr_EP  : H.Endpoint;
+      Secret_Name : String;
+      To_Sign     : SSH_Byte_Array;
+      Signature   : out SSH_Signature_Bytes;
       Outcome     : out LHP.Login_Outcome);
 
 end CuBit.Login_Helper_Client;

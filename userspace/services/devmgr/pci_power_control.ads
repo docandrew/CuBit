@@ -59,4 +59,36 @@ package PCI_Power_Control with SPARK_Mode, Pure is
 
    function Resets_On_D0 (PMCSR : Unsigned_16) return Boolean is
      ((PMCSR and No_Soft_Reset) = 0);
+
+   function PMCSR_In (Data : Configuration; Offset : PM_Offset) return Unsigned_16 is
+     (Unsigned_16 (Data (Offset + PMCSR_Offset_From_Capability))
+      or Shift_Left (Unsigned_16 (Data (Offset + PMCSR_Offset_From_Capability + 1)), 8));
+
+   type Power_Up_Decision is
+     (Already_D0,
+      Transition_To_D0,
+      No_PM_Capability,
+      Malformed_PM_Chain);
+
+   --  Unconditional launch power decision: depends strictly on the PM
+   --  capability and PMCSR, never on BAR register values. Any function with a
+   --  valid PM capability whose state is not D0 MUST transition to D0 before
+   --  BAR sizing, mapping, or PCI_COMMAND enablement.
+   procedure Decide_Power_Up
+     (Data     : Configuration;
+      Offset   : out PM_Offset;
+      PMCSR    : out Unsigned_16;
+      Decision : out Power_Up_Decision)
+   with Post =>
+     (case Locate (Data).Status is
+        when Absent =>
+          Decision = No_PM_Capability and then Offset = PM_Offset'First and then PMCSR = 0,
+        when Malformed =>
+          Decision = Malformed_PM_Chain and then Offset = PM_Offset'First and then PMCSR = 0,
+        when Found =>
+          Offset = Locate (Data).Offset
+          and then PMCSR = PMCSR_In (Data, Locate (Data).Offset)
+          and then (if State_Of (PMCSR) = D0
+                    then Decision = Already_D0
+                    else Decision = Transition_To_D0));
 end PCI_Power_Control;

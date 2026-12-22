@@ -85,6 +85,28 @@ package USB_Configurations with SPARK_Mode => On is
       Capture        : Audio_Stream_Interface;
       Playback       : Audio_Stream_Interface;
    end record;
+   --  USB Video Class 1.1 / 1.5 (bInterfaceClass = 0x0E, subclass 0x01 VC +
+   --  subclass 0x02 VS). xhci.drv leaves the VS interface at Alt 0 (idle, LED
+   --  OFF) until camera.svc explicitly selects an active Isoch IN alt setting.
+   type Video_Interface is record
+      Present        : Boolean := False;
+      Control_Number : Unsigned_8 := 0;
+      Stream_Number  : Unsigned_8 := 0;
+      Default_Alt    : Unsigned_8 := 0;
+      Isoch_In       : Endpoint;
+   end record;
+   --  USB Bluetooth HCI primary interface (bInterfaceClass = 0xE0 Wireless
+   --  Controller, bInterfaceSubClass = 0x01 RF Controller,
+   --  bInterfaceProtocol = 0x01 Bluetooth Programming Interface; or OEM
+   --  vendor-specific 0xFF/0x01/0x01): Interrupt IN (HCI Event), Bulk IN
+   --  (ACL RX), Bulk OUT (ACL TX); EP0 carries HCI Commands.
+   type Bluetooth_Interface is record
+      Present  : Boolean := False;
+      Number   : Unsigned_8 := 0;
+      Event_In : Endpoint;
+      ACL_In   : Endpoint;
+      ACL_Out  : Endpoint;
+   end record;
    type Configuration is record
       Value : Unsigned_8 := 0;
       Mouse, Keyboard : Interrupt_Interface;
@@ -95,6 +117,8 @@ package USB_Configurations with SPARK_Mode => On is
       HID_Raw : HID_Raw_Interface;
       MIDI : MIDI_Interface;
       Audio : Audio_Interface;
+      Video     : Video_Interface;
+      Bluetooth : Bluetooth_Interface;
    end record;
    type Decode_Result is (Decoded, Malformed);
    procedure Decode

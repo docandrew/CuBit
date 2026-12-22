@@ -159,17 +159,73 @@ begin
    Q := CI.Quirks ((Vendor => 16#1B36#, Device => 16#000D#, Revision => 1), 16#0100#);
    pragma Assert (not (for some B of Q => B), "QEMU's controller has no quirk");
 
-   --  Mailboxes: Has_Room predicts Queue_Full; Clear_Slot empties a slot.
-   XHCI_Completions.Clear (Boxes);
-   for I in 1 .. XHCI_Completions.Queue_Depth loop
-      pragma Assert (XHCI_Completions.Has_Room (Boxes, Transfer (2, 3)));
-      XHCI_Completions.Route (Boxes, Transfer (2, 3), Route);
+   --  Mailboxes: non-blocking overrun isolation, newest-event retention,
+   --  runaway quarantine trigger, command-plane immunity, Clear_Endpoint/Slot.
+   declare
+      Target_Slot : XHCI_Completions.Slot_Number;
+      Target_EP   : XHCI_Completions.Endpoint_Number;
+      New_Quar    : Boolean;
+      Taken       : XHCI_Completions.Event;
+      Found       : Boolean;
+      function Command_Event (Seq : Unsigned_32) return XHCI_Completions.Event is
+        ((ParameterLo => Seq, ParameterHi => 0, Status => 0,
+          Control => Type_Field (TRB_COMMAND_COMPLETION)));
+      function Transfer_Seq (Slot, DCI, Seq : Unsigned_32) return XHCI_Completions.Event is
+        ((ParameterLo => Seq, ParameterHi => 0, Status => 0,
+          Control => Type_Field (TRB_TRANSFER_EVENT) or Slot_Field (Slot) or Endpoint_Field (DCI)));
+   begin
+      XHCI_Completions.Clear (Boxes);
+      --  Healthy device on (3, 1) gets an event before (2, 3) floods.
+      XHCI_Completions.Route (Boxes, Transfer_Seq (3, 1, 777), Route, Target_Slot, Target_EP, New_Quar);
+      pragma Assert (Route = XHCI_Completions.Queued and not New_Quar);
+
+      --  Fill (2, 3) to capacity.
+      for I in 1 .. XHCI_Completions.Queue_Depth loop
+         XHCI_Completions.Route
+           (Boxes, Transfer_Seq (2, 3, Unsigned_32 (I)), Route, Target_Slot, Target_EP, New_Quar);
+         pragma Assert (Route = XHCI_Completions.Queued and not New_Quar);
+      end loop;
+      pragma Assert (XHCI_Completions.Pending (Boxes, 2, 3) = XHCI_Completions.Queue_Depth);
+
+      --  One overrun: non-blocking, evicts seq 1, keeps newest, does not touch (3, 1).
+      XHCI_Completions.Route
+        (Boxes, Transfer_Seq (2, 3, 999), Route, Target_Slot, Target_EP, New_Quar);
+      pragma Assert (Route = XHCI_Completions.Overrun and not New_Quar);
+      pragma Assert (XHCI_Completions.Pending (Boxes, 2, 3) = XHCI_Completions.Queue_Depth);
+      pragma Assert (XHCI_Completions.Overflow_Count (Boxes, 2, 3) = 1);
+      pragma Assert (XHCI_Completions.Pending (Boxes, 3, 1) = 1);
+      pragma Assert (not XHCI_Completions.Is_Quarantined (Boxes, 2, 3));
+
+      --  Sustained runaway flood triggers Newly_Quarantined exactly once at threshold.
+      for K in 2 .. XHCI_Completions.Quarantine_Threshold loop
+         XHCI_Completions.Route
+           (Boxes, Transfer_Seq (2, 3, 1000 + K), Route, Target_Slot, Target_EP, New_Quar);
+         pragma Assert (Route = XHCI_Completions.Overrun);
+         pragma Assert (New_Quar = (K = XHCI_Completions.Quarantine_Threshold));
+      end loop;
+      pragma Assert (XHCI_Completions.Is_Quarantined (Boxes, 2, 3));
+      --  Further floods stay quarantined with New_Quar = False.
+      XHCI_Completions.Route (Boxes, Transfer_Seq (2, 3, 9999), Route, Target_Slot, Target_EP, New_Quar);
+      pragma Assert (Route = XHCI_Completions.Overrun and not New_Quar);
+
+      --  Unrelated healthy device (3, 1) and command plane (0, 0) are completely unaffected.
+      XHCI_Completions.Take (Boxes, 3, 1, Taken, Found);
+      pragma Assert (Found and Taken.ParameterLo = 777);
+
+      --  Command plane (0, 0) is NEVER quarantined even under heavy overrun.
+      for K in 1 .. Unsigned_32 (XHCI_Completions.Queue_Depth) + XHCI_Completions.Quarantine_Threshold + 5 loop
+         XHCI_Completions.Route (Boxes, Command_Event (K), Route, Target_Slot, Target_EP, New_Quar);
+         pragma Assert (not New_Quar and not XHCI_Completions.Is_Quarantined (Boxes, 0, 0));
+      end loop;
+
+      --  Clear_Endpoint resets quarantine on (2, 3); Clear_Slot resets slot 2.
+      XHCI_Completions.Clear_Endpoint (Boxes, 2, 3);
+      pragma Assert (XHCI_Completions.Pending (Boxes, 2, 3) = 0);
+      pragma Assert (not XHCI_Completions.Is_Quarantined (Boxes, 2, 3));
+      XHCI_Completions.Route (Boxes, Transfer (2, 5), Route, Target_Slot, Target_EP, New_Quar);
       pragma Assert (Route = XHCI_Completions.Queued);
-   end loop;
-   pragma Assert (not XHCI_Completions.Has_Room (Boxes, Transfer (2, 3)));
-   pragma Assert (XHCI_Completions.Has_Room (Boxes, Transfer (2, 5)));
-   XHCI_Completions.Clear_Slot (Boxes, 2);
-   pragma Assert (XHCI_Completions.Pending (Boxes, 2, 3) = 0);
-   pragma Assert (XHCI_Completions.Has_Room (Boxes, Transfer (2, 3)));
+      XHCI_Completions.Clear_Slot (Boxes, 2);
+      pragma Assert (XHCI_Completions.Pending (Boxes, 2, 5) = 0);
+   end;
    Ada.Text_IO.Put_Line ("recovery-tests: PASS");
 end Recovery_Tests;

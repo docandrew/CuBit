@@ -5,6 +5,8 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Unchecked_Deallocation;
+with CuBit.Login_Helper_Client;
+with CuBit.Login_Helper_Protocol;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Net_Channel_Layout;
 with CuBit.UI_Metrics;
@@ -33,10 +35,13 @@ package body CuSSH_View is
    package Term    renames CuBit.UI.Terminal;
    package NCL     renames CuBit.Net_Channel_Layout;
    package HP      renames HWKey_Protocol;
+   package LHC     renames CuBit.Login_Helper_Client;
+   package LHP     renames CuBit.Login_Helper_Protocol;
 
    use type CuBit.UI.Controls.Pointer_Action;
    use type CuBit.UI.Controls.Control_ID;
    use type Ed.Sensitivity;
+   use type LHP.Login_Outcome;
    use type SSH_Session.Event_Kind;
    use type SSH_Session.Session_Phase;
    use type SSH_Wire.KEX_Algo;
@@ -89,6 +94,7 @@ package body CuSSH_View is
    ID_AUTH_OK       : constant CuBit.UI.Controls.Control_ID := 63;
    ID_AUTH_CANCEL   : constant CuBit.UI.Controls.Control_ID := 64;
    ID_AUTH_SHIELD   : constant CuBit.UI.Controls.Control_ID := 65;
+   ID_AUTH_VAULT    : constant CuBit.UI.Controls.Control_ID := 72;
    ID_ABOUT_SHIELD  : constant CuBit.UI.Controls.Control_ID := 66;
    ID_ABOUT_OK      : constant CuBit.UI.Controls.Control_ID := 67;
    ID_UP_SHIELD     : constant CuBit.UI.Controls.Control_ID := 68;
@@ -291,8 +297,13 @@ package body CuSSH_View is
       Ed.Wipe (App.Auth_Modal.Secret_Ed);
       App.Auth_Modal.Target_Tab := Slot;
       App.Auth_Modal.Allow_FIDO2 := Has_PK;
+      App.Auth_Modal.Allow_Vault_Key := Has_PK and then App.Has_Procmgr;
       App.Auth_Modal.Allow_Password := Has_PW;
-      if Has_PK and then (App.FIDO2_Detected or else not Has_PW) then
+      if Has_PK and then App.FIDO2_Detected then
+         App.Auth_Modal.Auth_Mode := Auth_Choice_FIDO2;
+      elsif Has_PK and then App.Auth_Modal.Allow_Vault_Key and then not Has_PW then
+         App.Auth_Modal.Auth_Mode := Auth_Choice_Vault_Key;
+      elsif Has_PK and then not Has_PW then
          App.Auth_Modal.Auth_Mode := Auth_Choice_FIDO2;
       else
          App.Auth_Modal.Auth_Mode := Auth_Choice_Password;
@@ -868,13 +879,15 @@ package body CuSSH_View is
    end Build_Menu_Model;
 
    procedure Initialize
-     (App       : in out App_State;
-      Has_Net   : in     Boolean;
-      Net_EP    : in     CuBit.Handles.Endpoint;
-      Has_FS    : in     Boolean;
-      FS_EP     : in     CuBit.Handles.Endpoint;
-      Has_HWKey : in     Boolean := False;
-      HWKey_EP  : in     CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint)
+     (App         : in out App_State;
+      Has_Net     : in     Boolean;
+      Net_EP      : in     CuBit.Handles.Endpoint;
+      Has_FS      : in     Boolean;
+      FS_EP       : in     CuBit.Handles.Endpoint;
+      Has_HWKey   : in     Boolean := False;
+      HWKey_EP    : in     CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
+      Has_Procmgr : in     Boolean := False;
+      Procmgr_EP  : in     CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint)
    is
       Arena_OK : Boolean := False;
    begin
@@ -882,6 +895,8 @@ package body CuSSH_View is
       App.Net_EP := Net_EP;
       App.Has_HWKey := Has_HWKey;
       App.HWKey_EP := HWKey_EP;
+      App.Has_Procmgr := Has_Procmgr;
+      App.Procmgr_EP := Procmgr_EP;
       if Has_HWKey then
          CuBit.Memory_Loans.Create_Mapped (1, App.HWKey_Loan, App.HWKey_Loan_OK);
       end if;
@@ -2909,6 +2924,64 @@ package body CuSSH_View is
                end if;
                return;
 
+            when SSH_Session.Evt_Need_External_Sign =>
+               declare
+                  TS_B    : Byte_Seq (0 .. 1023) := [others => 0];
+                  Got_Len : N32 := 0;
+                  Sig_Raw : LHC.SSH_Signature_Bytes := [others => 0];
+                  Sig     : Bytes_64 := [others => 0];
+                  Outcome : LHP.Login_Outcome := LHP.Helper_Unavailable;
+               begin
+                  SSH_Session.Copy_External_To_Sign (T.SSH, TS_B, Got_Len);
+                  if App.Has_Procmgr and then T.Vault_Secret_Len > 0
+                    and then Got_Len > 0 and then Natural (Got_Len) <= LHP.SSH_Max_To_Sign_Bytes
+                  then
+                     declare
+                        TS_U8 : LHC.SSH_Byte_Array (0 .. Natural (Got_Len) - 1);
+                     begin
+                        for I in 0 .. Natural (Got_Len) - 1 loop
+                           TS_U8 (I) := Unsigned_8 (TS_B (N32 (I)));
+                        end loop;
+                        LHC.SSH_Sign_Userauth
+                          (Procmgr_EP  => App.Procmgr_EP,
+                           Secret_Name => T.Vault_Secret_Name (1 .. T.Vault_Secret_Len),
+                           To_Sign     => TS_U8,
+                           Signature   => Sig_Raw,
+                           Outcome     => Outcome);
+                     end;
+                  end if;
+                  if Outcome = LHP.Authenticated then
+                     for I in 0 .. 63 loop
+                        Sig (N32 (I)) := Byte (Sig_Raw (I));
+                     end loop;
+                     SSH_Session.Complete_External_Ed25519_Sign (T.SSH, Sig);
+                     Write_Local_Banner
+                       (T.Panes (1),
+                        ASCII.ESC & "[32mVault key signed via ssh-sign.app — completing authentication..."
+                        & ASCII.ESC & "[0m" & ASCII.CR & ASCII.LF);
+                  else
+                     declare
+                        Reason : constant String := LHP.Outcome_Name (Outcome);
+                     begin
+                        Write_Local_Banner
+                          (T.Panes (1),
+                           ASCII.ESC & "[1;31mVault key sign failed: " & Reason
+                           & ASCII.ESC & "[0m" & ASCII.CR & ASCII.LF);
+                        if T.SSH.Interactive_Auth then
+                           T.SSH.Phase := SSH_Session.Phase_Wait_Auth_Choice;
+                           for S_Idx in 1 .. App.Tab_Count loop
+                              if App.Tabs (S_Idx) = T then
+                                 Open_Auth_Modal (App, S_Idx, "Vault key: " & Reason);
+                                 exit;
+                              end if;
+                           end loop;
+                        else
+                           T.Net := Net_Error;
+                        end if;
+                     end;
+                  end if;
+               end;
+
             when SSH_Session.Evt_Auth_Failed =>
                declare
                   Detail : constant String := SSH_Session.Error_Text (T.SSH);
@@ -3679,8 +3752,11 @@ package body CuSSH_View is
       T           : constant Host_Tab_Access :=
         (if App.Auth_Modal.Target_Tab in 1 .. App.Tab_Count
          then App.Tabs (App.Auth_Modal.Target_Tab) else null);
-      Both_Modes  : constant Boolean :=
-        App.Auth_Modal.Allow_FIDO2 and then App.Auth_Modal.Allow_Password;
+      Mode_Count  : constant Natural :=
+        (if App.Auth_Modal.Allow_FIDO2 then 1 else 0)
+        + (if App.Auth_Modal.Allow_Vault_Key then 1 else 0)
+        + (if App.Auth_Modal.Allow_Password then 1 else 0);
+      Multi_Modes : constant Boolean := Mode_Count > 1;
       Title_H     : constant Natural := M.Title_Bar_Height;
       Pad         : constant Natural := 14;
       Row_Gap     : constant Natural := 8;
@@ -3690,20 +3766,30 @@ package body CuSSH_View is
       Enter_Chord : constant Keys.Chord := (Pressed => Keys.Enter, Modifiers => Keys.No_Modifiers);
       Esc_Chord   : constant Keys.Chord := (Pressed => Keys.Escape, Modifiers => Keys.No_Modifiers);
       OK_Label    : constant String :=
-        (if App.Auth_Modal.Auth_Mode = Auth_Choice_FIDO2 then "Unlock Key" else "Sign In");
+        (case App.Auth_Modal.Auth_Mode is
+            when Auth_Choice_FIDO2     => "Unlock Key",
+            when Auth_Choice_Vault_Key => "Use Vault Key",
+            when Auth_Choice_Password  => "Sign In");
       W_OK        : constant Natural := Widgets.Button_Width (OK_Label, Enter_Chord) + 12;
       W_Cancel    : constant Natural := Widgets.Button_Width ("Cancel", Esc_Chord) + 12;
       Btn_H       : constant Natural := M.Control_Height + 2;
-      Lbl_W       : constant Natural := Natural'Max (84, UI_Text_Width ("Password:") + 14);
+      Lbl_W       : constant Natural := Natural'Max (84, UI_Text_Width ("Key Name:") + 14);
       FIDO_Lbl    : constant String :=
-        (if App.FIDO2_Detected then "Security Key (FIDO2 · ready)"
-         else "Security Key (FIDO2)");
+        (if App.FIDO2_Detected then "Security Key (ready)"
+         else "Security Key");
+      Vault_Lbl   : constant String := "Vault Key";
       Pass_Rad_W  : constant Natural := UI_Text_Width ("Password") + 32;
+      Vault_Rad_W : constant Natural := UI_Text_Width (Vault_Lbl) + 32;
       FIDO_Rad_W  : constant Natural := UI_Text_Width (FIDO_Lbl) + 32;
-      Mode_Need_W : constant Natural := Lbl_W + FIDO_Rad_W + Pass_Rad_W + 12 + Pad * 2;
+      Mode_Need_W : constant Natural :=
+        Lbl_W
+        + (if App.Auth_Modal.Allow_FIDO2 then FIDO_Rad_W + 8 else 0)
+        + (if App.Auth_Modal.Allow_Vault_Key then Vault_Rad_W + 8 else 0)
+        + (if App.Auth_Modal.Allow_Password then Pass_Rad_W + 8 else 0)
+        + Pad * 2;
       Note_H      : constant Natural := (if App.Auth_Modal.Note_Len > 0 then UI_Text_Height + 8 else 0);
       Min_W       : constant Natural := Natural'Max (Natural'Max (430, Mode_Need_W), W_OK + W_Cancel + Pad * 3 + 24);
-      MW          : constant Natural := Natural'Min (580, Natural'Max (Min_W, App.Width - 64));
+      MW          : constant Natural := Natural'Min (620, Natural'Max (Min_W, App.Width - 64));
       MH          : constant Natural := 2 + Title_H + Pad + Line_H * 2 + 4 + Row_H * 2 + Note_H + 10 + Btn_H + Pad;
       MX          : constant Natural := (if App.Width > MW then (App.Width - MW) / 2 else 8);
       MY          : constant Natural := (if App.Height > MH then (App.Height - MH) / 3 else 8);
@@ -3716,6 +3802,7 @@ package body CuSSH_View is
    begin
       App.Auth_Modal.Box_Rect := Box;
       App.Auth_Modal.Auth_FIDO2_Rect := (others => 0);
+      App.Auth_Modal.Auth_Vault_Rect := (others => 0);
       App.Auth_Modal.Auth_Pass_Rect := (others => 0);
 
       Draw_Dialog_Frame
@@ -3742,64 +3829,104 @@ package body CuSSH_View is
          Y := Y + Line_H * 2 + 4;
       end if;
 
-      --  Auth method row (interactive radios when server allows both, else clear status label)
+      --  Auth method row (interactive radios when multiple methods are available)
       Widgets.Label (C, (Inner_X, Y + (Field_H - UI_Text_Height) / 2, Lbl_W, Field_H), Colors, "Method:");
-      if Both_Modes then
+      if Multi_Modes then
          declare
-            FW   : constant Natural := Natural'Min (FIDO_Rad_W, Field_W - Natural'Min (Pass_Rad_W, Field_W / 2) - 8);
-            PX   : constant Natural := Inner_X + Lbl_W + FW + 10;
-            PW   : constant Natural := (if Field_W > FW + 10 then Field_W - FW - 10 else 0);
-            FR   : constant Rect := (Inner_X + Lbl_W, Y, FW, Field_H);
-            PR   : constant Rect := (PX, Y, PW, Field_H);
-            FHot : constant Boolean := UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, FR);
-            PHot : constant Boolean := UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, PR);
+            Cur_X : Natural := Inner_X + Lbl_W;
+            Rem_W : Natural := Field_W;
+            FR, VR, PR : Rect := (others => 0);
          begin
-            App.Auth_Modal.Auth_FIDO2_Rect := FR;
-            App.Auth_Modal.Auth_Pass_Rect := PR;
-            CuBit.UI.Controls.Add (Controls, ID_AUTH_FIDO2, Input_Rect (C, FR), Damage);
-            CuBit.UI.Controls.Add (Controls, ID_AUTH_PASS, Input_Rect (C, PR), Damage);
-            Draw_Radio_Button
-              (C, FR, Colors,
-               selected => (App.Auth_Modal.Auth_Mode = Auth_Choice_FIDO2),
-               hot      => FHot,
-               active   => FHot and then UI.pointer.down,
-               label    => FIDO_Lbl);
-            Draw_Radio_Button
-              (C, PR, Colors,
-               selected => (App.Auth_Modal.Auth_Mode = Auth_Choice_Password),
-               hot      => PHot,
-               active   => PHot and then UI.pointer.down,
-               label    => "Password");
+            if App.Auth_Modal.Allow_FIDO2 then
+               declare
+                  W : constant Natural := Natural'Min (FIDO_Rad_W, Rem_W);
+                  Hot : constant Boolean := UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, (Cur_X, Y, W, Field_H));
+               begin
+                  FR := (Cur_X, Y, W, Field_H);
+                  App.Auth_Modal.Auth_FIDO2_Rect := FR;
+                  CuBit.UI.Controls.Add (Controls, ID_AUTH_FIDO2, Input_Rect (C, FR), Damage);
+                  Draw_Radio_Button
+                    (C, FR, Colors,
+                     selected => (App.Auth_Modal.Auth_Mode = Auth_Choice_FIDO2),
+                     hot      => Hot,
+                     active   => Hot and then UI.pointer.down,
+                     label    => FIDO_Lbl);
+                  Cur_X := Cur_X + W + 8;
+                  Rem_W := (if Rem_W > W + 8 then Rem_W - W - 8 else 0);
+               end;
+            end if;
+            if App.Auth_Modal.Allow_Vault_Key then
+               declare
+                  W : constant Natural := Natural'Min (Vault_Rad_W, Rem_W);
+                  Hot : constant Boolean := UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, (Cur_X, Y, W, Field_H));
+               begin
+                  VR := (Cur_X, Y, W, Field_H);
+                  App.Auth_Modal.Auth_Vault_Rect := VR;
+                  CuBit.UI.Controls.Add (Controls, ID_AUTH_VAULT, Input_Rect (C, VR), Damage);
+                  Draw_Radio_Button
+                    (C, VR, Colors,
+                     selected => (App.Auth_Modal.Auth_Mode = Auth_Choice_Vault_Key),
+                     hot      => Hot,
+                     active   => Hot and then UI.pointer.down,
+                     label    => Vault_Lbl);
+                  Cur_X := Cur_X + W + 8;
+                  Rem_W := (if Rem_W > W + 8 then Rem_W - W - 8 else 0);
+               end;
+            end if;
+            if App.Auth_Modal.Allow_Password then
+               declare
+                  W : constant Natural := Natural'Min (Pass_Rad_W, Rem_W);
+                  Hot : constant Boolean := UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, (Cur_X, Y, W, Field_H));
+               begin
+                  PR := (Cur_X, Y, W, Field_H);
+                  App.Auth_Modal.Auth_Pass_Rect := PR;
+                  CuBit.UI.Controls.Add (Controls, ID_AUTH_PASS, Input_Rect (C, PR), Damage);
+                  Draw_Radio_Button
+                    (C, PR, Colors,
+                     selected => (App.Auth_Modal.Auth_Mode = Auth_Choice_Password),
+                     hot      => Hot,
+                     active   => Hot and then UI.pointer.down,
+                     label    => "Password");
+               end;
+            end if;
             if App.Auth_Modal.Focus = Auth_Field_Mode then
                Draw_Focus_Ring
                  (C,
-                  (if App.Auth_Modal.Auth_Mode = Auth_Choice_FIDO2 then FR else PR),
+                  (case App.Auth_Modal.Auth_Mode is
+                      when Auth_Choice_FIDO2     => FR,
+                      when Auth_Choice_Vault_Key => VR,
+                      when Auth_Choice_Password  => PR),
                   Colors);
             end if;
          end;
       else
          Draw_UI_Text_Transparent
            (With_Clip (C, Box), Inner_X + Lbl_W, Y + (Field_H - UI_Text_Height) / 2,
-            (if App.Auth_Modal.Auth_Mode = Auth_Choice_FIDO2
-             then (if App.FIDO2_Detected
+            (case App.Auth_Modal.Auth_Mode is
+                when Auth_Choice_FIDO2 =>
+                  (if App.FIDO2_Detected
                    then "Hardware Security Key (FIDO2 · ready)"
-                   else "Hardware Security Key (insert FIDO2 key)")
-             else "Password"),
+                   else "Hardware Security Key (insert FIDO2 key)"),
+                when Auth_Choice_Vault_Key => "Vault SSH Key (ssh-sign.app)",
+                when Auth_Choice_Password  => "Password"),
             (if App.Auth_Modal.Auth_Mode = Auth_Choice_FIDO2 and then App.FIDO2_Detected
              then Colors.good else Colors.text));
       end if;
       Y := Y + Row_H;
 
-      --  Secret input (masked FIDO2 PIN or SSH Password)
+      --  Secret input (masked FIDO2 PIN / SSH Password, or unmasked ssh/* Vault Key name)
       Widgets.Label
         (C, (Inner_X, Y + (Field_H - UI_Text_Height) / 2, Lbl_W, Field_H), Colors,
-         (if App.Auth_Modal.Auth_Mode = Auth_Choice_FIDO2 then "Key PIN:" else "Password:"));
+         (case App.Auth_Modal.Auth_Mode is
+             when Auth_Choice_FIDO2     => "Key PIN:",
+             when Auth_Choice_Vault_Key => "Key Name:",
+             when Auth_Choice_Password  => "Password:"));
       App.Auth_Modal.Secret_Rect := (Inner_X + Lbl_W, Y, Field_W, Field_H);
       Draw_Modal_Edit_Field
         (C, UI, Controls, ID_AUTH_SECRET, App.Auth_Modal.Secret_Rect, Damage, Colors,
          App.Auth_Modal.Secret_Ed,
          Focused => (App.Auth_Modal.Focus = Auth_Field_Secret),
-         Masked  => True);
+         Masked  => (App.Auth_Modal.Auth_Mode /= Auth_Choice_Vault_Key));
       Y := Y + Row_H;
 
       if App.Auth_Modal.Note_Len > 0 then
@@ -5275,6 +5402,77 @@ package body CuSSH_View is
                App.Auth_Modal.Target_Tab := 0;
             end;
             return;
+         elsif App.Auth_Modal.Auth_Mode = Auth_Choice_Vault_Key then
+            if Secret'Length not in 1 .. 64 then
+               Set_Auth_Note (App, "Enter your vault SSH key name (e.g. ssh/prod-key)");
+               App.Auth_Modal.Focus := Auth_Field_Secret;
+               return;
+            end if;
+            declare
+               PK_Raw  : LHC.SSH_Public_Key_Bytes := [others => 0];
+               PK      : Bytes_32 := [others => 0];
+               TS_B    : Byte_Seq (0 .. 1023) := [others => 0];
+               Got_Len : N32 := 0;
+               Sig_Raw : LHC.SSH_Signature_Bytes := [others => 0];
+               Sig     : Bytes_64 := [others => 0];
+               Outcome : LHP.Login_Outcome := LHP.Helper_Unavailable;
+            begin
+               LHC.SSH_Get_Public_Key
+                 (Procmgr_EP  => App.Procmgr_EP,
+                  Secret_Name => Secret,
+                  Public_Key  => PK_Raw,
+                  Outcome     => Outcome);
+               if Outcome /= LHP.Authenticated then
+                  Set_Auth_Note (App, "Vault key error: " & LHP.Outcome_Name (Outcome));
+                  App.Auth_Modal.Focus := Auth_Field_Secret;
+                  return;
+               end if;
+               for I in 0 .. 31 loop
+                  PK (N32 (I)) := Byte (PK_Raw (I));
+               end loop;
+               T.Vault_Secret_Name := [others => ' '];
+               T.Vault_Secret_Name (1 .. Secret'Length) := Secret;
+               T.Vault_Secret_Len := Secret'Length;
+               SSH_Session.Submit_External_Ed25519 (T.SSH, PK);
+               SSH_Session.Copy_External_To_Sign (T.SSH, TS_B, Got_Len);
+               if Got_Len > 0 and then Natural (Got_Len) <= LHP.SSH_Max_To_Sign_Bytes then
+                  declare
+                     TS_U8 : LHC.SSH_Byte_Array (0 .. Natural (Got_Len) - 1);
+                  begin
+                     for I in 0 .. Natural (Got_Len) - 1 loop
+                        TS_U8 (I) := Unsigned_8 (TS_B (N32 (I)));
+                     end loop;
+                     LHC.SSH_Sign_Userauth
+                       (Procmgr_EP  => App.Procmgr_EP,
+                        Secret_Name => Secret,
+                        To_Sign     => TS_U8,
+                        Signature   => Sig_Raw,
+                        Outcome     => Outcome);
+                  end;
+               else
+                  Outcome := LHP.Protocol_Error;
+               end if;
+               if Outcome /= LHP.Authenticated then
+                  T.SSH.Phase := SSH_Session.Phase_Wait_Auth_Choice;
+                  Set_Auth_Note (App, "Vault key sign failed: " & LHP.Outcome_Name (Outcome));
+                  App.Auth_Modal.Focus := Auth_Field_Secret;
+                  return;
+               end if;
+               for I in 0 .. 63 loop
+                  Sig (N32 (I)) := Byte (Sig_Raw (I));
+               end loop;
+               SSH_Session.Complete_External_Ed25519_Sign (T.SSH, Sig);
+               Write_Local_Banner
+                 (T.Panes (1),
+                  ASCII.ESC & "[32mVault key signed via ssh-sign.app — completing authentication..."
+                  & ASCII.ESC & "[0m" & ASCII.CR & ASCII.LF);
+               Ed.Wipe (App.Auth_Modal.Secret_Ed);
+               Set_Auth_Note (App, "");
+               App.Auth_Modal.Open := False;
+               App.Auth_Modal.Target_Tab := 0;
+               Set_Status (App, "Authenticating to " & T.Title (1 .. T.Title_Len) & " via Vault key...");
+            end;
+            return;
          end if;
 
          --  Password auth submission
@@ -5477,8 +5675,11 @@ package body CuSSH_View is
 
       if App.Auth_Modal.Open then
          declare
-            Both : constant Boolean :=
-              App.Auth_Modal.Allow_FIDO2 and then App.Auth_Modal.Allow_Password;
+            Mode_Count : constant Natural :=
+              (if App.Auth_Modal.Allow_FIDO2 then 1 else 0)
+              + (if App.Auth_Modal.Allow_Vault_Key then 1 else 0)
+              + (if App.Auth_Modal.Allow_Password then 1 else 0);
+            Both : constant Boolean := Mode_Count > 1;
          begin
             Dirty_Flag := True;
             if Key = Keys.Escape then
@@ -5513,9 +5714,22 @@ package body CuSSH_View is
             elsif Both and then App.Auth_Modal.Focus = Auth_Field_Mode
               and then (Key = Keys.Space or else Key in Keys.Left | Keys.Right)
             then
-               App.Auth_Modal.Auth_Mode :=
-                 (if App.Auth_Modal.Auth_Mode = Auth_Choice_FIDO2
-                  then Auth_Choice_Password else Auth_Choice_FIDO2);
+               for Step in 1 .. 3 loop
+                  pragma Unreferenced (Step);
+                  App.Auth_Modal.Auth_Mode :=
+                    (if Key = Keys.Left then
+                       (if App.Auth_Modal.Auth_Mode = Auth_Method_Choice'First
+                        then Auth_Method_Choice'Last
+                        else Auth_Method_Choice'Pred (App.Auth_Modal.Auth_Mode))
+                     else
+                       (if App.Auth_Modal.Auth_Mode = Auth_Method_Choice'Last
+                        then Auth_Method_Choice'First
+                        else Auth_Method_Choice'Succ (App.Auth_Modal.Auth_Mode)));
+                  exit when
+                    (App.Auth_Modal.Auth_Mode = Auth_Choice_FIDO2 and then App.Auth_Modal.Allow_FIDO2)
+                    or else (App.Auth_Modal.Auth_Mode = Auth_Choice_Vault_Key and then App.Auth_Modal.Allow_Vault_Key)
+                    or else (App.Auth_Modal.Auth_Mode = Auth_Choice_Password and then App.Auth_Modal.Allow_Password);
+               end loop;
                Set_Auth_Note (App, "");
                return;
             elsif Key = Keys.Space and then App.Auth_Modal.Focus = Auth_Field_OK then
@@ -5864,14 +6078,21 @@ package body CuSSH_View is
             if Contains (App.Auth_Modal.Close_Rect, X, Y) then
                Close_Auth_Modal (App);
                Dirty_Flag := True;
-            elsif App.Auth_Modal.Allow_FIDO2 and then App.Auth_Modal.Allow_Password
+            elsif App.Auth_Modal.Allow_FIDO2
               and then Contains (App.Auth_Modal.Auth_FIDO2_Rect, X, Y)
             then
                App.Auth_Modal.Focus := Auth_Field_Mode;
                App.Auth_Modal.Auth_Mode := Auth_Choice_FIDO2;
                Set_Auth_Note (App, "");
                Dirty_Flag := True;
-            elsif App.Auth_Modal.Allow_FIDO2 and then App.Auth_Modal.Allow_Password
+            elsif App.Auth_Modal.Allow_Vault_Key
+              and then Contains (App.Auth_Modal.Auth_Vault_Rect, X, Y)
+            then
+               App.Auth_Modal.Focus := Auth_Field_Mode;
+               App.Auth_Modal.Auth_Mode := Auth_Choice_Vault_Key;
+               Set_Auth_Note (App, "");
+               Dirty_Flag := True;
+            elsif App.Auth_Modal.Allow_Password
               and then Contains (App.Auth_Modal.Auth_Pass_Rect, X, Y)
             then
                App.Auth_Modal.Focus := Auth_Field_Mode;
@@ -5881,7 +6102,9 @@ package body CuSSH_View is
             elsif Contains (App.Auth_Modal.Secret_Rect, X, Y) then
                App.Auth_Modal.Focus := Auth_Field_Secret;
                App.Auth_Modal.Dragging := True;
-               Place_Caret_At_X (App.Auth_Modal.Secret_Ed, App.Auth_Modal.Secret_Rect, X, Masked => True);
+               Place_Caret_At_X
+                 (App.Auth_Modal.Secret_Ed, App.Auth_Modal.Secret_Rect, X,
+                  Masked => (App.Auth_Modal.Auth_Mode /= Auth_Choice_Vault_Key));
                Dirty_Flag := True;
             elsif Contains (App.Auth_Modal.OK_Rect, X, Y) then
                App.Auth_Modal.Focus := Auth_Field_OK;
@@ -5893,7 +6116,8 @@ package body CuSSH_View is
          elsif Action = CuBit.UI.Controls.Pointer_Move then
             if App.Auth_Modal.Dragging and then App.Auth_Modal.Focus = Auth_Field_Secret then
                Place_Caret_At_X
-                 (App.Auth_Modal.Secret_Ed, App.Auth_Modal.Secret_Rect, X, Masked => True, Extend => True);
+                 (App.Auth_Modal.Secret_Ed, App.Auth_Modal.Secret_Rect, X,
+                  Masked => (App.Auth_Modal.Auth_Mode /= Auth_Choice_Vault_Key), Extend => True);
                Dirty_Flag := True;
             elsif Contains (App.Auth_Modal.Box_Rect, X, Y) then
                Dirty_Flag := True;

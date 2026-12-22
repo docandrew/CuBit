@@ -20,6 +20,7 @@ with CuBit.UI.Controls;
 with CuBit.UI.Icons;
 with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
+with CuBit.UI.Tables;
 with CuBit.UI.Tooltips;
 with Settings_Model;
 
@@ -46,6 +47,13 @@ package Settings_View is
       Action_Preview_Screensaver,
       Action_Blank_Now,
       Action_Retrain_Displays,
+      Action_BT_Refresh,
+      Action_BT_Toggle_Power,
+      Action_BT_Toggle_Scan,
+      Action_BT_Pair,
+      Action_BT_Connect,
+      Action_BT_Disconnect,
+      Action_BT_Forget,
       Action_Close);
 
    type Text_Focus_Kind is (Focus_None, Focus_Location_Query, Focus_Zone_Filter);
@@ -68,7 +76,10 @@ package Settings_View is
       Icon_Offline,
       Icon_Metrics,
       Icon_Star_On,
-      Icon_Star_Off);
+      Icon_Star_Off,
+      Icon_BT_On,
+      Icon_BT_Connected,
+      Icon_BT_Off);
 
    type Page_Icon_Array is array (Settings_Model.Page_Kind) of aliased CuBit.UI.Icons.Icon_Object (32);
    type Action_Icon_Array is array (Action_Icon_Kind) of aliased CuBit.UI.Icons.Icon_Object (24);
@@ -98,6 +109,11 @@ package Settings_View is
       Action_Icons     : Action_Icon_Array;
       Empty_Snap_Icon  : aliased CuBit.UI.Icons.Icon_Object (32);
       Empty_If_Icon    : aliased CuBit.UI.Icons.Icon_Object (32);
+      Empty_BT_Icon    : aliased CuBit.UI.Icons.Icon_Object (32);
+      --  Bluetooth table column layout (draggable dividers via CuBit.UI.Tables)
+      BT_Cols          : CuBit.UI.Tables.Column_Layout;
+      BT_Hovered_Row   : Natural := 0;
+      BT_Visible_Rows  : Positive := 8;
       --  Shared contextual help artwork, tooltips, and modal dialog
       Help_Art         : aliased CuBit.UI.Context_Help.Cache;
       Tips             : aliased CuBit.UI.Tooltips.Tip_Table;

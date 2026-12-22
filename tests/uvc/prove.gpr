@@ -1,0 +1,31 @@
+project Prove is
+   for Source_Dirs use
+     ("../../userspace/lib/uvc",
+      "../../userspace/services/xhci",
+      "../../userspace/ccl/runtime-shared");
+   for Source_Files use
+     ("cubit.ads",
+      "cubit-channel_rings.ads", "cubit-channel_rings.adb",
+      "cubit-slot_rings.ads", "cubit-slot_rings.adb",
+      "uvc_types.ads",
+      "uvc_descriptors.ads", "uvc_descriptors.adb",
+      "uvc_probe_commit.ads", "uvc_probe_commit.adb",
+      "uvc_payload.ads", "uvc_payload.adb",
+      "uvc_mjpeg_dht.ads", "uvc_mjpeg_dht.adb",
+      "uvc_pixel_convert.ads", "uvc_pixel_convert.adb",
+      "uvc_packet_ring.ads", "uvc_packet_ring.adb",
+      "camera_frame_buffer.ads", "camera_frame_buffer.adb",
+      "cubit-usb_video_protocol.ads",
+      "cubit-camera_protocol.ads",
+      "usb_configurations.ads", "usb_configurations.adb",
+      "usb_device_roles.ads",
+      "xhci_topology.ads", "xhci_topology.adb",
+      "xhci_isoch.ads", "xhci_isoch.adb");
+   for Object_Dir use "build/prove";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022");
+   end Compiler;
+   package Prove is
+      for Proof_Switches ("Ada") use ("--level=2", "--checks-as-errors=on");
+   end Prove;
+end Prove;

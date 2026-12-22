@@ -85,6 +85,8 @@ package XHCI is
    function Has_Audio_In return Boolean;
    function Has_Audio_Out return Boolean;
    function Has_HID_Power return Boolean;
+   function Has_Video return Boolean;
+   function Has_Bluetooth return Boolean;
 
    ---------------------------------------------------------------------------
    --  USB CCID Smart Card / Hardware Security Key (Slice C, Class 0x0B)
@@ -142,6 +144,49 @@ package XHCI is
       Progressed      : out Boolean);
 
    ---------------------------------------------------------------------------
+   --  USB Video Class 1.1 / 1.5 (Class 0x0E Isochronous IN webcam transport)
+   --  Thin transport only: keeps VS interface at Alt 0 (hardware LED OFF) on
+   --  attach, runs VC/VS Probe/Commit control transfers for camera.svc, and
+   --  streams Isoch IN packets into UVC_Packet_Ring only while explicitly
+   --  started. Stop_Video_Stream immediately restores Alt 0 (LED OFF).
+   ---------------------------------------------------------------------------
+   function Video_Streaming return Boolean;
+   function Video_Generation return Unsigned_64;
+   function Video_Device_Info_Word return Unsigned_64;
+   function Video_Config_Desc_Bytes return Natural;
+   procedure Copy_Video_Config_Desc
+     (Dest       : System.Address;
+      Max_Length : Natural;
+      Actual     : out Natural);
+   procedure Set_Video_Ring_Target (Ring_Addr : System.Address);
+   function Video_Ctrl_Busy return Boolean;
+   function Video_Ctrl_Buffer return System.Address;
+   procedure Start_Video_Ctrl_Transfer
+     (Req_Type : Unsigned_8;
+      Request  : Unsigned_8;
+      Value    : Unsigned_16;
+      Index    : Unsigned_16;
+      Length   : Natural;
+      Accepted : out Boolean);
+   procedure Poll_Video_Ctrl
+     (Done       : out Boolean;
+      OK         : out Boolean;
+      Actual     : out Natural;
+      Progressed : out Boolean);
+   procedure Release_Video_Ctrl;
+   procedure Start_Video_Stream
+     (Alt_Setting  : Unsigned_8;
+      EP_Address   : Unsigned_8;
+      Packet_Bytes : Natural;
+      Max_Burst    : Natural;
+      Interval     : Unsigned_8;
+      OK           : out Boolean);
+   procedure Stop_Video_Stream;
+   procedure Poll_USB_Video
+     (Packet_Pushed : out Boolean;
+      Progressed    : out Boolean);
+
+   ---------------------------------------------------------------------------
    --  USB HID Power Device Raw Transport (HID Class 0x03, Usage Page 0x84/0x85)
    --  Thin transport only: zero HID Report Descriptor item parsing or UPS
    --  policy inside xhci.drv. Served to System-only usb-ups.svc via
@@ -172,6 +217,50 @@ package XHCI is
       Gen_Changed  : out Boolean;
       Progressed   : out Boolean);
    procedure Take_HID_Power_Intr
+     (Dest       : System.Address;
+      Max_Length : Natural;
+      Actual     : out Natural;
+      Remaining  : out Natural;
+      Dropped    : out Unsigned_64);
+
+   ---------------------------------------------------------------------------
+   --  USB Bluetooth HCI Transport (Class 0xE0/0x01/0x01)
+   --  Thin transport only: zero HCI/L2CAP/SDP/profile parsing inside xhci.drv.
+   --  EP0 Control OUT (HCI Commands), Interrupt IN (HCI Events), Bulk IN/OUT
+   --  (ACL Data). Served to System-only bluetooth.svc via BT_Service.
+   ---------------------------------------------------------------------------
+   function BT_Generation return Unsigned_64;
+   function BT_Device_Info_Word return Unsigned_64;
+   function BT_Endpoint_Info_Word return Unsigned_64;
+   function BT_Busy return Boolean;
+   function BT_Command_Buffer return System.Address;
+   function BT_ACL_Out_Buffer return System.Address;
+   procedure Start_BT_Command (Length : Natural; Accepted : out Boolean);
+   procedure Poll_BT_Command
+     (Done       : out Boolean;
+      OK         : out Boolean;
+      Actual     : out Natural;
+      Progressed : out Boolean);
+   procedure Release_BT_Command;
+   procedure Start_BT_ACL_Out (Length : Natural; Accepted : out Boolean);
+   procedure Poll_BT_ACL_Out
+     (Done       : out Boolean;
+      OK         : out Boolean;
+      Actual     : out Natural;
+      Progressed : out Boolean);
+   procedure Release_BT_ACL_Out;
+   procedure Poll_BT_Rx
+     (Event_Arrived : out Boolean;
+      ACL_Arrived   : out Boolean;
+      Gen_Changed   : out Boolean;
+      Progressed    : out Boolean);
+   procedure Take_BT_Event
+     (Dest       : System.Address;
+      Max_Length : Natural;
+      Actual     : out Natural;
+      Remaining  : out Natural;
+      Dropped    : out Unsigned_64);
+   procedure Take_BT_ACL_In
      (Dest       : System.Address;
       Max_Length : Natural;
       Actual     : out Natural;

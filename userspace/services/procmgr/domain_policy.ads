@@ -105,6 +105,10 @@ is
    Role_USB_Audio          : constant Service_Role_Index := 60;
    Role_Device_Observer    : constant Service_Role_Index := 61;
    Role_Models             : constant Service_Role_Index := 62;
+   Role_TPM                : constant Service_Role_Index := 63;
+   Role_Camera             : constant Service_Role_Index := 64;
+   Role_Bluetooth          : constant Service_Role_Index := 65;
+   Role_Audio_Capture      : constant Service_Role_Index := 66;
 
    function Roles_Covered (Child, Parent : Role_Set) return Boolean is
      (for all R in Service_Role_Index => (if Child (R) then Parent (R)));

@@ -23,6 +23,9 @@
   # wifi.svc (docs/wifi.md): Wi-Fi drivers attach to it; the console joins,
   # leaves and stores passphrases through it.
   (service wifi 33 read-write)
+  # secrets.svc (SEC-029): encrypted Tier_System credential store for
+  # devmgr-launched services such as wifi.svc (late-introduced via procmgr).
+  (service secrets 38 read-write)
   (notification keyboard 1 publish-and-manage)
   (notification ata 2 publish-and-manage)
   (notification nvme 5 publish-and-manage)

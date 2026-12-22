@@ -4,6 +4,7 @@
 (Component name => "settings" kind => Kind.Application
   source => (Source.Ada (Ada_Source
     sources => ["userspace/apps/settings/native"
+                "userspace/lib/bluetooth"
                 "userspace/lib/desktop-settings"
                 "userspace/lib/display"
                 "userspace/lib/input"

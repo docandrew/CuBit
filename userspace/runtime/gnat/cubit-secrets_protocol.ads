@@ -98,6 +98,9 @@ package CuBit.Secrets_Protocol with Pure, SPARK_Mode is
    Export_Backup_Operation        : constant Unsigned_32 := 16#0D36#;
    Import_Backup_Operation        : constant Unsigned_32 := 16#0D37#;
    Export_Install_Seed_Operation  : constant Unsigned_32 := 16#0D38#;
+   --  Export_Install_Seed_Operation word 2 target selector:
+   Install_Seed_Vault_Empty       : constant Unsigned_64 := 0;
+   Install_Seed_System_Wifi       : constant Unsigned_64 := 1;
    Set_Egress_Targets_Operation   : constant Unsigned_32 := 16#0D39#;
    Store_For_App_Operation        : constant Unsigned_32 := 16#0D3A#;
    --  Identify_Process_Operation (Secrets_Admin_Tag ONLY):

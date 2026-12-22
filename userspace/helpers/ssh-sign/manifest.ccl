@@ -1,0 +1,25 @@
+# CuBit SSH Ed25519 Signing Login Helper (ssh-sign.app, SEC-029.8)
+# First-class CCL Login_Helper component (App_Declaration.Login_Helper):
+#   - ZERO filesystem, config, TLS, network, metrics, or secrets scopes
+#   - ZERO may_launch authority, ZERO desktop/UI, ZERO tls.svc handle
+#   - Strictly single-protocol: protocols => [Login_Protocol.SSH_Ed25519]
+#   - Per_Caller activation: procmgr attests Bound_Owner_PID to secrets.svc
+#   - Fetches only the bound owner's authorized ssh/* Ed25519 seed, validates
+#     RFC 4252 Section 7 To_Sign in SPARK against the derived public key,
+#     computes the detached Ed25519 signature, and scrubs all key material
+#     (-fstrub=all + -fzero-call-used-regs=used + CuBit.Secure_Zero).
+(Executable_Manifest
+  identity => "com.cubit-os.login-helper.ssh"
+  version => "0.1.0"
+  app => (App_Declaration.Login_Helper [
+    (Login_Helper_Offer
+      interface => "com.cubit-os.login-helper.ssh@1"
+      protocols => [Login_Protocol.SSH_Ed25519]
+      activation => Activation_Mode.Per_Caller
+      ram_ceiling_mb => 16
+      max_clients => 1)])
+  requests => [
+    (service "logstore" "logstore")
+    (service "process-manager" "procmgr")
+    (service "secrets" "secrets")]
+  optional => ["logstore"])

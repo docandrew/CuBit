@@ -466,8 +466,12 @@ package body Devices_Model is
          return "USB Audio";
       elsif (M and CuBit.Devices.USB_IF_MIDI) /= 0 then
          return "USB MIDI";
+      elsif (M and CuBit.Devices.USB_IF_VIDEO) /= 0 then
+         return "USB Camera (UVC)";
       elsif (M and CuBit.Devices.USB_IF_HID_POWER) /= 0 then
          return "USB UPS / Power";
+      elsif (M and CuBit.Devices.USB_IF_BLUETOOTH) /= 0 then
+         return "Bluetooth HCI";
       elsif (M and CuBit.Devices.USB_IF_HUB) /= 0 then
          return "USB Hub";
       end if;
@@ -478,6 +482,8 @@ package body Devices_Model is
          when CuBit.Devices.USB_Role_CCID       => return "Smart Card / Security Key";
          when CuBit.Devices.USB_Role_Audio_MIDI => return "USB Audio / MIDI";
          when CuBit.Devices.USB_Role_HID_Power  => return "USB UPS / Power";
+         when CuBit.Devices.USB_Role_Video      => return "USB Camera (UVC)";
+         when CuBit.Devices.USB_Role_Bluetooth  => return "Bluetooth HCI";
          when CuBit.Devices.USB_Role_Unknown    => return "USB Device";
       end case;
    end USB_Role_Text;
@@ -532,6 +538,8 @@ package body Devices_Model is
       if (Mask and CuBit.Devices.USB_IF_AUDIO) /= 0     then Add ("Audio"); end if;
       if (Mask and CuBit.Devices.USB_IF_MIDI) /= 0      then Add ("MIDI"); end if;
       if (Mask and CuBit.Devices.USB_IF_HID_POWER) /= 0 then Add ("HID Power"); end if;
+      if (Mask and CuBit.Devices.USB_IF_VIDEO) /= 0     then Add ("Video (UVC)"); end if;
+      if (Mask and CuBit.Devices.USB_IF_BLUETOOTH) /= 0 then Add ("Bluetooth HCI"); end if;
       if Len = 0 then
          return "None matched";
       end if;
@@ -564,8 +572,12 @@ package body Devices_Model is
          return "Storage";
       elsif (M and (CuBit.Devices.USB_IF_AUDIO or CuBit.Devices.USB_IF_MIDI)) /= 0 then
          return "Audio / MIDI";
+      elsif (M and CuBit.Devices.USB_IF_VIDEO) /= 0 then
+         return "Camera";
       elsif (M and CuBit.Devices.USB_IF_HID_POWER) /= 0 then
          return "UPS Power";
+      elsif (M and CuBit.Devices.USB_IF_BLUETOOTH) /= 0 then
+         return "Bluetooth";
       elsif (M and CuBit.Devices.USB_IF_HUB) /= 0 then
          return "Hub";
       end if;

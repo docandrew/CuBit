@@ -74,7 +74,8 @@ is
          when LHP.IMAP_Login =>
             Len in 1 .. LHP.Maximum_IMAP_Tag_Bytes
             and then (for all I in 0 .. Len - 1 => LHP.Is_IMAP_Tag_Byte (Buf (I))),
-         when LHP.SMTP_Auth_Plain | LHP.HTTP_Bearer | LHP.HTTP_Basic | LHP.HTTP_API_Key =>
+         when LHP.SMTP_Auth_Plain | LHP.HTTP_Bearer | LHP.HTTP_Basic
+            | LHP.HTTP_API_Key | LHP.SSH_Ed25519 =>
             Len = 0)
    with Global => null;
 

@@ -1,7 +1,8 @@
 # CuSSH — Native FIPS 140-3 & Post-Quantum ML-KEM-768 SSH Workstation.
 # Requested authority only: outbound TCP (netstack), Desktop surface,
 # optional Filesystem staging under @home/Documents/ for live remote
-# editing in CuBit Text, and optional Launch for starting text.app.
+# editing in CuBit Text, optional Launch for starting text.app, optional
+# hwkey (FIDO2), and optional zero-exposure SSH signing via ssh-sign.app.
 (Executable_Manifest
   identity => "com.cubit.cussh"
   version => "0.1.0"
@@ -9,11 +10,17 @@
   requests => [
     (service "logstore" "logstore")
     (service "desktop" "desktop")
+    (service "process-manager" "procmgr")
     (network Network_Action.TCP_Connect "0.0.0.0" 96 1 65535 true 16 "network")
     (service "filesystem" "filesystem")
     (service "launch" "launch")
-    (service "hwkey" "hwkey")]
-  optional => ["logstore" "network" "filesystem" "launch" "hwkey"]
+    (service "hwkey" "hwkey")
+    (Request.Service (Service_Request
+      service => "com.cubit-os.login-helper.ssh@1"
+      binding => "ssh-sign"
+      tier => Role_Tier.Interface))]
+  optional => ["logstore" "procmgr" "network" "filesystem" "launch" "hwkey" "ssh-sign"]
   scopes => [
-    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Documents/")]
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Documents/")
+    (Scope.Login_Helper (Login_Helper_Scope [Login_Protocol.SSH_Ed25519] "ssh/*"))]
   may_launch => [(Launch "text.app") (Launch "cussh.app")])

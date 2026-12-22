@@ -17,9 +17,10 @@
     (service "snapshots-control" "snapshots-control")
     (service "secrets" "secrets")
     (service "process-manager" "procmgr")
+    (service "bluetooth" "bluetooth")
     # Strictly-scoped Geo-IP lookup on Region & Time (get.geojs.io:443 only).
     (service "tls" "tls")]
-  optional => ["clock" "power-sources" "power-profile" "snapshots-observer" "snapshots-control" "secrets" "procmgr" "tls"]
+  optional => ["clock" "power-sources" "power-profile" "snapshots-observer" "snapshots-control" "secrets" "procmgr" "bluetooth" "tls"]
   scopes => [
     (config [File_Right.Read File_Right.Write] "desktop.appearance.v2")
     (config [File_Right.Read File_Right.Write] "desktop.display.scale")

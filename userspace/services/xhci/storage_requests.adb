@@ -10,10 +10,14 @@ with Domain_Identities;
 with USB_CCID_Protocol;
 with USB_HID_Raw_Protocol;
 with USB_Music_Protocol;
+with CuBit.USB_Video_Protocol;
+with CuBit.USB_BT_Protocol;
 with CCID_Service;
 with FIDO_Service;
 with HID_Power_Service;
 with USB_Music_Service;
+with USB_Video_Service;
+with BT_Service;
 with Optical_Service;
 with USB_Disk_Service;
 with XHCI;
@@ -29,7 +33,8 @@ package body Storage_Requests is
    end Refuse;
 
    procedure Poll (Progressed : out Boolean) is
-      Optical_Progress, Disk_Progress, CCID_Progress, FIDO_Progress, HID_Power_Progress, Music_Progress, Found : Boolean;
+      Optical_Progress, Disk_Progress, CCID_Progress, FIDO_Progress,
+      HID_Power_Progress, Music_Progress, Video_Progress, BT_Progress, Found : Boolean;
       Sender : Process_ID;
       Request : Message;
       Owner : Process_ID;
@@ -40,12 +45,16 @@ package body Storage_Requests is
       FIDO_Service.Complete (FIDO_Progress);
       HID_Power_Service.Complete (HID_Power_Progress);
       USB_Music_Service.Poll (Music_Progress);
+      USB_Video_Service.Poll (Video_Progress);
+      BT_Service.Complete (BT_Progress);
       Progressed := Optical_Progress or else Disk_Progress
         or else CCID_Progress or else FIDO_Progress
-        or else HID_Power_Progress or else Music_Progress;
+        or else HID_Power_Progress or else Music_Progress
+        or else Video_Progress or else BT_Progress;
       if Optical_Service.Busy or else USB_Disk_Service.Busy
         or else CCID_Service.Busy or else FIDO_Service.Busy
         or else HID_Power_Service.Busy
+        or else USB_Video_Service.Busy or else BT_Service.Busy
         or else XHCI.Storage_Busy
       then
          return;
@@ -55,6 +64,12 @@ package body Storage_Requests is
          return;
       end if;
       Progressed := True;
+      if Request.authorityTag = CuBit.USB_BT_Protocol.BT_Badge
+        and then Request.senderDomain = DI.System_Domain
+      then
+         BT_Service.Serve (Sender, Request);
+         return;
+      end if;
       if Request.authorityTag = USB_HID_Raw_Protocol.HID_Power_Badge
         and then Request.senderDomain = DI.System_Domain
       then
@@ -65,6 +80,12 @@ package body Storage_Requests is
         and then Request.senderDomain = DI.System_Domain
       then
          USB_Music_Service.Serve (Sender, Request);
+         return;
+      end if;
+      if Request.authorityTag = CuBit.USB_Video_Protocol.Video_Badge
+        and then Request.senderDomain = DI.System_Domain
+      then
+         USB_Video_Service.Serve (Sender, Request);
          return;
       end if;
       if Request.authorityTag = USB_CCID_Protocol.CCID_Badge

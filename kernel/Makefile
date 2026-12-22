@@ -1285,6 +1285,12 @@ bench-audio-ccl: isodir/boot/bench-audio-ccl.app
 $(eval $(call ccl_program,../userspace/apps/bench-audio-ccl,bench-audio-ccl.app,))
 usb-audio: isodir/boot/usb-audio.svc
 $(eval $(call ccl_program,../userspace/services/usb-audio,usb-audio.svc,))
+.PHONY : camera
+camera: isodir/boot/camera.svc
+$(eval $(call ccl_program,../userspace/services/camera,camera.svc,))
+.PHONY : bluetooth
+bluetooth: isodir/boot/bluetooth.svc
+$(eval $(call ccl_program,../userspace/services/bluetooth,bluetooth.svc,))
 .PHONY : models models-vulkan
 models: build/gpr/models-vulkan.stamp
 models-vulkan: build/gpr/models-vulkan.stamp
@@ -2137,7 +2143,7 @@ build/gate/ccl-remote-test.stamp: $(VARIANT_INPUTS) $(STAGED)/ccl-remote.app ../
 
 # The Messages API client (AGENT-001 slice 1) and the secret store v0
 # (SEC-022) that holds its API key.
-.PHONY : llm secrets snapshots hwkey imap-login smtp-login http-auth llm-test
+.PHONY : llm secrets snapshots hwkey imap-login smtp-login http-auth ssh-sign llm-test
 llm: isodir/boot/llm.svc
 $(eval $(call ccl_program,../userspace/services/llm,llm.svc,))
 
@@ -2212,6 +2218,17 @@ build/gpr/http-auth.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/helpers/ht
 	@python3 ../tools/gpr_inputs.py build/gpr/http-auth.d $@ -- $(NATIVE_GPRLS) -P ../userspace/helpers/http-auth/http_auth.gpr
 	@touch $@
 -include build/gpr/http-auth.d
+
+ssh-sign: build/gpr/ssh-sign.stamp
+build/gpr/ssh-sign.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/helpers/ssh-sign/manifest.ccl) | user_runtime ccl-manifest tls-crates
+	mkdir -p ../userspace/helpers/ssh-sign/build
+	$(call compile_ccl_manifest,../userspace/helpers/ssh-sign)
+	[ ../userspace/helpers/ssh-sign/build/ssh-sign.app -nt ../userspace/helpers/ssh-sign/build/manifest.o ] || rm -f ../userspace/helpers/ssh-sign/build/ssh-sign.app
+	$(NATIVE_GPRBUILD) -j8 -P ../userspace/helpers/ssh-sign/ssh_sign.gpr -XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+	$(call stage,../userspace/helpers/ssh-sign/build/ssh-sign.app,ssh-sign.app)
+	@python3 ../tools/gpr_inputs.py build/gpr/ssh-sign.d $@ -- $(NATIVE_GPRLS) -P ../userspace/helpers/ssh-sign/ssh_sign.gpr -XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+	@touch $@
+-include build/gpr/ssh-sign.d
 
 hwkey-test: $(FIPS_INJECT) $(GPR_STEP_INPUTS) $(wildcard ../userspace/services/hwkey/manifest.ccl) | user_runtime ccl-manifest ccl-sign tls-crates fips-inject
 	mkdir -p ../userspace/services/hwkey/build ../userspace/services/hwkey/build-test build/hwkey-test-stage
@@ -2854,7 +2871,7 @@ $(eval $(call ccl_program,../userspace/apps/config-inspector,config-inspector.ap
 devices: isodir/boot/devices.app
 $(eval $(call ccl_program,../userspace/apps/devices,devices.app,ui-fonts-native))
 
-.PHONY : power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app
+.PHONY : power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app camera-app signal-app mail-app feeds-app settings-app icon-studio-app
 power-app: isodir/boot/power.app
 $(eval $(call ccl_program,../userspace/apps/power,power.app,ui-fonts-native))
 zones-app: isodir/boot/zones.app
@@ -2887,6 +2904,8 @@ docs-app: isodir/boot/docs.app
 $(eval $(call ccl_program,../userspace/apps/docs,docs.app,ui-fonts-native))
 video-app: isodir/boot/video.app
 $(eval $(call ccl_program,../userspace/apps/video,video.app,ui-fonts-native video-codecs-native))
+camera-app: isodir/boot/camera.app
+$(eval $(call ccl_program,../userspace/apps/camera,camera.app,ui-fonts-native))
 signal-app: isodir/boot/signal.app
 $(eval $(call ccl_program,../userspace/apps/signal,signal.app,ui-fonts-native signal-core-native))
 
@@ -3520,7 +3539,7 @@ LADYBIRD_STAGE_APPS := $(if $(strip $(LADYBIRD_STAGE)),$(sort $(wildcard $(LADYB
 DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.app \
 	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb \
 	isodir/boot/capability-test.app \
-	isodir/boot/wget.app isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/imap-login.app isodir/boot/smtp-login.app isodir/boot/http-auth.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/icon-studio.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
+	isodir/boot/wget.app isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/camera.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/imap-login.app isodir/boot/smtp-login.app isodir/boot/http-auth.app isodir/boot/ssh-sign.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/icon-studio.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
 	isodir/boot/calculator.app isodir/boot/osk.app \
 	isodir/boot/config-inspector.app isodir/boot/ccl-vm.app isodir/boot/ccl-workbench.app \
 	isodir/boot/ccl-test-host.svc \
@@ -3531,7 +3550,7 @@ DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.ap
 	isodir/boot/logstore.svc isodir/boot/display.svc isodir/boot/desktop.svc \
 	isodir/boot/acpi.svc isodir/boot/power.svc \
 	isodir/boot/hwkey.svc \
-	isodir/boot/usb-audio.svc \
+	isodir/boot/usb-audio.svc isodir/boot/camera.svc isodir/boot/bluetooth.svc \
 	isodir/boot/models.svc isodir/boot/models.app isodir/boot/models-fetch.app \
 	isodir/boot/vst-osc.app isodir/boot/vst-filter.app isodir/boot/vst-fx.app isodir/boot/vst-scope.app \
 	build/tls-roots.der \
@@ -3553,14 +3572,14 @@ DESKTOP_CONFIG_SAMPLES := ../userspace/ccl/samples/config-counter.ccl \
 DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/metrics.svc \
 	isodir/boot/acpi.svc isodir/boot/power.svc \
 	isodir/boot/netstack.svc isodir/boot/tls.svc \
-	isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/imap-login.app isodir/boot/smtp-login.app isodir/boot/http-auth.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/icon-studio.app isodir/boot/config-inspector.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
+	isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/camera.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/imap-login.app isodir/boot/smtp-login.app isodir/boot/http-auth.app isodir/boot/ssh-sign.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/icon-studio.app isodir/boot/config-inspector.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
 	isodir/boot/calculator.app isodir/boot/osk.app isodir/boot/doom.elf isodir/boot/ccl-workbench.app \
 	isodir/boot/ccl-console.app isodir/boot/logs.app isodir/boot/metricsview.app isodir/boot/config-storage.svc \
 	isodir/boot/lexicon.svc isodir/boot/dictionary.app isodir/boot/bible.app \
 	isodir/boot/neon-blast.app isodir/boot/debugger.app isodir/boot/teapots.app \
 	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb isodir/boot/agent.app \
 	isodir/boot/hwkey.svc isodir/boot/secrets.svc isodir/boot/ccl-remote.app \
-	isodir/boot/usb-audio.svc \
+	isodir/boot/usb-audio.svc isodir/boot/camera.svc isodir/boot/bluetooth.svc \
 	isodir/boot/models.svc isodir/boot/models.app isodir/boot/models-fetch.app \
 	isodir/boot/vst-osc.app isodir/boot/vst-filter.app isodir/boot/vst-fx.app isodir/boot/vst-scope.app
 DESKTOP_SAMPLE_ARGS = $(foreach sample,$(DESKTOP_CONFIG_SAMPLES),--file "work/$(notdir $(sample))=$(sample)") \
@@ -3636,6 +3655,7 @@ isodir/boot/hwkey.svc: hwkey ;
 isodir/boot/imap-login.app: imap-login ;
 isodir/boot/smtp-login.app: smtp-login ;
 isodir/boot/http-auth.app: http-auth ;
+isodir/boot/ssh-sign.app: ssh-sign ;
 isodir/boot/virtio-gpu.drv: virtio-gpu ;
 
 # Every stage-1 binary copied into initrd.img.  Keep this dependency list next
@@ -3649,8 +3669,8 @@ INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hd
 # rebuild the ext2 disk image from those freshly staged files.
 .PHONY : desktop-session-content
 desktop-session-content: $(INITRD_SERVICES) desktop metricsvc display logstore acpi-native power \
-	devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
-	lexicon dictionary bible neon-blast debugger teapots agent hwkey secrets imap-login smtp-login http-auth ccl-remote usb-audio models vst-osc vst-filter vst-fx vst-scope
+	devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app camera-app signal-app mail-app feeds-app settings-app icon-studio-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
+	lexicon dictionary bible neon-blast debugger teapots agent hwkey secrets imap-login smtp-login http-auth ssh-sign ccl-remote usb-audio camera bluetooth models vst-osc vst-filter vst-fx vst-scope
 
 # Create ext2 ATA disk image containing doom1.wad, doom.elf, init.ccl, shell.app
 # Requires: mke2fs, debugfs (from e2fsprogs)
@@ -3732,8 +3752,8 @@ isodir/boot/initrd.img: ../images/development-initrd.ccl $(CCL_IMAGE_CATALOG) ..
 LAPTOP_LIVE_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hda \
 	mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs rtw89 igc config netmgr wifi procmgr devmgr \
 	gpio i2c-dw hid-i2c
-LAPTOP_LIVE_STAGE2 := logstore clock display desktop power ccl-workbench ccl-console ccl-remote logs devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files config-inspector boot-logs \
-	storage-check doom sameboy tls timesync secrets hwkey usb-audio models vst-osc vst-filter vst-fx vst-scope llm agent tls-roots
+LAPTOP_LIVE_STAGE2 := logstore clock display desktop power ccl-workbench ccl-console ccl-remote logs devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app camera-app signal-app mail-app feeds-app settings-app icon-studio-app files config-inspector boot-logs \
+	storage-check doom sameboy tls timesync secrets hwkey tpm imap-login smtp-login http-auth ssh-sign cussh usb-audio camera bluetooth models vst-osc vst-filter vst-fx vst-scope llm agent tls-roots
 LAPTOP_LIVE_RW_DISK := laptop_live_rw.img
 # All runnable examples belong in the live workspace. The image regression
 # also requires matching explicit optical placements in the CCL profile.
@@ -3826,6 +3846,12 @@ $(LAPTOP_LIVE_RW_DISK): $(CCL_WORKSPACE_SAMPLES) ../userspace/ccl/samples Makefi
 	debugfs -w -R "mkdir tmp" $(LAPTOP_LIVE_RW_DISK)
 	debugfs -w -R "mkdir storehouse" $(LAPTOP_LIVE_RW_DISK)
 	debugfs -w -R "mkdir models" $(LAPTOP_LIVE_RW_DISK)
+	debugfs -w -R "mkdir Documents" $(LAPTOP_LIVE_RW_DISK)
+	debugfs -w -R "mkdir Downloads" $(LAPTOP_LIVE_RW_DISK)
+	debugfs -w -R "mkdir Pictures" $(LAPTOP_LIVE_RW_DISK)
+	debugfs -w -R "mkdir Screenshots" $(LAPTOP_LIVE_RW_DISK)
+	debugfs -w -R "mkdir Music" $(LAPTOP_LIVE_RW_DISK)
+	debugfs -w -R "mkdir Recordings" $(LAPTOP_LIVE_RW_DISK)
 	$(if $(strip $(LIVE_MODEL_GGUF)),\
 		debugfs -w -R "write $(LIVE_MODEL_GGUF) /models/smollm2-135m-q8_0.gguf" $(LAPTOP_LIVE_RW_DISK))
 	for sample in $(CCL_WORKSPACE_SAMPLES); do \
@@ -4877,6 +4903,7 @@ CCL_AARCH64_PLAIN_PROGRAMS := \
 	mixer:../userspace/services/mixer:mixer.svc \
 	xhci:../userspace/services/xhci:xhci.drv \
 	usb-audio:../userspace/services/usb-audio:usb-audio.svc \
+	bluetooth:../userspace/services/bluetooth:bluetooth.svc \
 	timesync:../userspace/services/timesync:timesync.svc \
 	metricsvc:../userspace/services/metricsvc:metrics.svc \
 	lexicon:../userspace/services/lexicon:lexicon.svc \
