@@ -71,10 +71,15 @@ package body Desktop_Status_Refresh is
       if Envelope (Reply)
         and then Reply.words (0) <= Unsigned_64 (Audio.Percent'Last)
         and then Reply.words (1) <= 1 and then Reply.words (2) <= 1
-        and then Reply.words (3) = 0
+        and then Audio.Valid_Output_Word (Reply.words (3))
       then
-         Audio_Value := (Audio.Percent (Reply.words (0)), Reply.words (1) = 1,
-                         Reply.words (2) = 1);
+         Audio_Value :=
+           (Level     => Audio.Percent (Reply.words (0)),
+            Muted     => Reply.words (1) = 1,
+            Available => Reply.words (2) = 1,
+            Active    => Audio.Active_Of (Reply.words (3)),
+            Has_HDA   => Audio.Has_HDA_Of (Reply.words (3)),
+            Has_USB   => Audio.Has_USB_Of (Reply.words (3)));
          Audio_Fresh := True;
          return True;
       end if;
@@ -153,6 +158,21 @@ package body Desktop_Status_Refresh is
       SM.Step (Audio_Machine, (Kind => SM.Set, Value => (Level, Muted)), Act);
       Perform_Audio (Act);
    end Set_Audio;
+
+   procedure Set_Audio_Output (Target : Audio.Output_Device;
+                               Sequence : in out Unsigned_64) is
+      pragma Unreferenced (Sequence);
+      Msg : Message := NULL_MESSAGE;
+      Ignore : Boolean;
+      pragma Unreferenced (Ignore);
+   begin
+      Msg.tag.label := Audio.Set_Output;
+      Msg.tag.length := 1;
+      Msg.words (0) := Audio.Output_Device'Enum_Rep (Target);
+      if Call_Service (Desktop_Endpoints.Mixer_Control, Msg) then
+         Ignore := Decode_Audio (Msg);
+      end if;
+   end Set_Audio_Output;
 
    procedure Perform_Replacement (Initial : SM.Switch_Action) is
       Act : SM.Switch_Action := Initial;

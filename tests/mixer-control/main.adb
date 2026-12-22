@@ -39,6 +39,19 @@ begin
       pragma Assert (not Master (16#0507#, 0, [1, 0, 0, 0]));
       pragma Assert (not Master (16#0507#, 0, [0, 1, 0, 0]));
       pragma Assert (not Master (16#0509#, 0, [0, 0, 0, 0]));
+      for Len in Unsigned_8 loop
+         for Dev in Unsigned_64 range 0 .. 4 loop
+            pragma Assert
+              (Master (16#050A#, Len, [Dev, 0, 0, 0]) =
+               (Len = 1 and then Dev in 1 .. 2));
+         end loop;
+      end loop;
+      pragma Assert (not Master (16#050A#, 1, [1, 1, 0, 0]));
+      pragma Assert (not Master (16#050A#, 1, [2, 0, 1, 0]));
+      pragma Assert (not Master (16#050A#, 1, [2, 0, 0, 1]));
+      pragma Assert (not Master (16#050A#, 1, [1, 0, 0, 0], Flags => 1));
+      pragma Assert (not Master (16#050A#, 1, [1, 0, 0, 0], Reserved => 1));
+      pragma Assert (not Master (16#050A#, 1, [1, 0, 0, 0], Caller => 42));
       pragma Assert (not Master_Allowed (16#0507#, 0, 0, 0, [0, 0, 0, 0], 0, 0));
    end;
    pragma Assert (Check (16#0500#, 2, [48_000, 2, 0, 0]));

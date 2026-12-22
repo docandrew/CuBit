@@ -57,6 +57,8 @@ package body Desktop_Status_Panel is
    ID_Capture    : constant := 69;
    ID_Replacement : constant := 70;
    ID_Screenshot : constant := 71;
+   ID_Output_HDA : constant := 72;
+   ID_Output_USB : constant := 73;
    pragma Compile_Time_Error
      (ID_Note_Base + DBS.Panel_Visible_Notes >= ID_Row_Base
       or else ID_Row_Base + DNR.Maximum_Rows >= ID_Forget_Base
@@ -140,9 +142,12 @@ package body Desktop_Status_Panel is
       Drawn := Replacement_Drawn;
    end Replacement_Switch;
 
-   function Height (Net : DNR.Layout; Note_Rows : Natural; System_Shown, Remote_Shown, Power_Shown : Boolean)
+   function Height (Net : DNR.Layout; Note_Rows : Natural;
+                    System_Shown, Remote_Shown, Power_Shown : Boolean;
+                    Audio_Shown : Boolean := False)
      return Natural is
      (DBS.Panel_Stripe + DBS.Panel_Header + 2 * DBS.Panel_Section + 3 * DBS.Panel_Row
+      + (if Audio_Shown then DBS.Panel_Row else 0)
       + (if Remote_Shown then DBS.Panel_Section + Remote_Rows * DBS.Panel_Row else 0)
       + (if Power_Shown then DBS.Panel_Section + DBS.Panel_Row else 0)
       + (if System_Shown then DBS.Panel_Section + 2 * DBS.Panel_Row else 0)
@@ -276,7 +281,8 @@ package body Desktop_Status_Panel is
    is
       pragma Unreferenced (Network_Count);
       Colors : constant Theme := Current_Theme;
-      Rows : constant Natural := Height (Net, V.Note_Rows, V.System_Shown, V.Remote_Shown, V.Power_Shown);
+      Rows : constant Natural :=
+        Height (Net, V.Note_Rows, V.System_Shown, V.Remote_Shown, V.Power_Shown, V.Audio);
       OK : Boolean;
       C : Canvas;
       Full : Rect;
@@ -336,6 +342,46 @@ package body Desktop_Status_Panel is
                Ring (C, S, ID_Volume, Colors);
                Draw_UI_Text_Transparent (C, S.x + S.w + DBS.Status_Item_Gap, Text_Y (R),
                                          (if V.Muted then "Muted" else Count_Text (V.Level) & "%"), Colors.text);
+            end;
+            Y := Y + DBS.Panel_Row;
+            R := Row_Rect (DBS.Panel_Row);
+            Line (R);
+            declare
+               Cur_Val : constant Natural :=
+                 (case V.Audio_Output is
+                     when CuBit.Audio_Control.Output_HDA => 1,
+                     when CuBit.Audio_Control.Output_USB => 2,
+                     when others                         => 0);
+               Next_Val : Natural := Cur_Val;
+               HDA_X    : constant Natural := Pad + 5 * M.Base_Em;
+               HDA_W    : constant Natural := 8 * M.Base_Em;
+               USB_X    : constant Natural := HDA_X + HDA_W + M.Space_M;
+               USB_W    : constant Natural := Width - Pad - USB_X;
+               Radio_H  : constant Natural := M.Line_Height + M.Space_S;
+               Radio_Y  : constant Natural := R.y + (R.h - Radio_H) / 2;
+               R_HDA    : constant Rect := (HDA_X, Radio_Y, HDA_W, Radio_H);
+               R_USB    : constant Rect := (USB_X, Radio_Y, USB_W, Radio_H);
+            begin
+               Draw_UI_Text_Transparent (C, Pad, Text_Y (R), "Output", Colors.muted);
+               W.Radio_Button (C, UI, Map, ID_Output_HDA, R_HDA, Full, Colors,
+                               "Built-in", 1, Next_Val, Result, enabled => V.Has_HDA);
+               if V.Has_HDA and then Keyed (ID_Output_HDA) then
+                  Next_Val := 1;
+               end if;
+               Ring (C, R_HDA, ID_Output_HDA, Colors);
+               W.Radio_Button (C, UI, Map, ID_Output_USB, R_USB, Full, Colors,
+                               "USB Audio", 2, Next_Val, Result, enabled => V.Has_USB);
+               if V.Has_USB and then Keyed (ID_Output_USB) then
+                  Next_Val := 2;
+               end if;
+               Ring (C, R_USB, ID_Output_USB, Colors);
+               if Next_Val /= Cur_Val then
+                  Add (Acts,
+                       (Kind   => Set_Audio_Output,
+                        Output => (if Next_Val = 1 then CuBit.Audio_Control.Output_HDA
+                                   else CuBit.Audio_Control.Output_USB),
+                        others => <>));
+               end if;
             end;
          else
             Draw_UI_Text_Transparent (C, Pad, Text_Y (R), "Sound: no mixer", Colors.muted);

@@ -38,6 +38,9 @@ is
    --  Configure capture channel routing & preamp gain:
    --    w0 = gain_pct (0 .. 400), w1 = channel_mode (0=mono_mix, 1=ch1, 2=ch2, 3=stereo)
    Op_USB_Music_Set_Capture_Params  : constant Unsigned_32 := 16#5D06#;
+   --  Attach dedicated 4-page CAP_MEMORY VST_Audio_Ring for mixer.svc Isoch OUT
+   --  playback (coexists cleanly with usb-audio.svc's CCL inlet ring).
+   Op_USB_Music_Attach_Mixer_Out    : constant Unsigned_32 := 16#5D07#;
 
    Flag_Has_MIDI      : constant Unsigned_64 := 1;
    Flag_Has_Audio_In  : constant Unsigned_64 := 2;

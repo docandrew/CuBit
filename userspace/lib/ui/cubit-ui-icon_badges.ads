@@ -9,7 +9,7 @@
 package CuBit.UI.Icon_Badges is
    type Kind is (None, Count, Percentage, Symbol, Dot);
    type Anchor is (Top_Left, Top_Right, Bottom_Left, Bottom_Right, Center);
-   type Compact_Mode is (Beside, Omit);
+   type Compact_Mode is (Beside, Omit, Pill);
    subtype Percent is Natural range 0 .. 100;
    subtype Count_Limit is Positive range 1 .. 99;
    type Badge (Form : Kind := None) is record

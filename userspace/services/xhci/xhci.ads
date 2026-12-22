@@ -134,6 +134,7 @@ package XHCI is
    procedure Set_MIDI_Target (Ring_Addr : System.Address);
    procedure Set_Audio_In_Target (Ring_Addr : System.Address);
    procedure Set_Audio_Out_Target (Ring_Addr : System.Address);
+   procedure Set_Mixer_Audio_Out_Target (Ring_Addr : System.Address);
    procedure Set_Audio_Capture_Params (Gain_Pct : Unsigned_64; Channel_Mode : Unsigned_64);
    procedure Poll_USB_Music
      (MIDI_Pushed     : out Boolean;

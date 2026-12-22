@@ -22,15 +22,19 @@ with CCL.IPC.Audio_Contract;
 with CCL.IPC.Server;
 with CCL.IPC.Wire;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Futex_Locks;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Notifications;
 with CuBit.Memory_Loans;
 with CuBit.Protocols;
+with CuBit.Threads;
+with CuBit.Waits;
 with Domain_Identities;
 with Memory_Object_ABI;
 with Notification_ABI;
+with USB_Music_Protocol;
 with VST_Audio_Ring;
 with Mixer;
 with Mixer_Control;
@@ -55,6 +59,26 @@ procedure main is
    TSC_Rate    : Unsigned_64 := 0;
    hdaReady    : Boolean := False;
    hdaRunning  : Boolean := False;
+
+   --  Hardware output selection & USB Isoch OUT pump state (shared with
+   --  USB_Output_Thread).  Mix_Lock serializes Mixer.streams / VST_Inlets
+   --  access between the main IPC/HDA loop and the USB output pump thread.
+   package AC renames CuBit.Audio_Control;
+   package UMP renames USB_Music_Protocol;
+   use type AC.Output_Device;
+
+   Mix_Lock          : CuBit.Futex_Locks.Mutex;
+   USB_Ready_Flag    : Unsigned_32 := 0 with Atomic;
+   Active_Output_Raw : Unsigned_32 := 0 with Atomic;
+
+   function Current_Output return AC.Output_Device is
+     (case Active_Output_Raw is
+         when 1      => AC.Output_HDA,
+         when 2      => AC.Output_USB,
+         when others => AC.Output_None);
+
+   function Any_Output_Ready return Boolean is
+     (hdaReady or else USB_Ready_Flag /= 0);
 
    --  Self-describing CCL.IPC.Server + peer-to-peer Stream<AudioBlock_48k> inlet
    package Notif renames CuBit.Handles.Notifications;
@@ -187,7 +211,7 @@ procedure main is
         (msg.tag.label, msg.tag.length, Flags, msg.tag.reserved,
          [msg.words (0), msg.words (1), msg.words (2), msg.words (3)],
          To_Word (from), Owners) and then
-        (msg.tag.label /= OP_AUDIO_OPEN or else hdaReady);
+        (msg.tag.label /= OP_AUDIO_OPEN or else Any_Output_Ready);
    end clientRequestAllowed;
 
    procedure printDec (val : Unsigned_64) is
@@ -303,7 +327,9 @@ procedure main is
 
       target := dmaRingAddr + Unsigned_64 (slot) * Unsigned_64 (periodBytes);
       Before := Clock.Read_Counter;
+      CuBit.Futex_Locks.Lock (Mix_Lock);
       mixFrames := Mixer.mixPeriod (mixBuf, target, slot, Mixer.MIX_FRAMES);
+      CuBit.Futex_Locks.Unlock (Mix_Lock);
       After := Clock.Read_Counter;
       if After >= Before then
          Timing.Add (Mix_Timing, After - Before);
@@ -318,9 +344,13 @@ procedure main is
 
    procedure startHardware is
       ctlMsg : Message;
+      Has_Out : Boolean;
    begin
-      if not hdaReady or else hdaRunning or else
-         not Mixer.hasRunningOutput
+      CuBit.Futex_Locks.Lock (Mix_Lock);
+      Has_Out := Mixer.hasRunningOutput;
+      CuBit.Futex_Locks.Unlock (Mix_Lock);
+      if Current_Output /= AC.Output_HDA or else not hdaReady or else hdaRunning or else
+         not Has_Out
       then
          return;
       end if;
@@ -374,6 +404,260 @@ procedure main is
          end if;
       end if;
    end stopHardware;
+
+   ---------------------------------------------------------------------------
+   --  Background USB Audio Output Discovery & Real-Time Pump Thread
+   --
+   --  Discovers xhci.drv instances from devmgr (Op_Devmgr_Get_USB_Music),
+   --  polls for attached UAC1/UAC2 playback endpoints (Flag_Has_Audio_Out),
+   --  attaches a dedicated 4-page VST_Audio_Ring (Op_USB_Music_Attach_Mixer_Out)
+   --  that coexists cleanly with usb-audio.svc's CCL ring, and pumps mixed
+   --  48 kHz stereo S16LE blocks whenever Active_Output = Output_USB.
+   ---------------------------------------------------------------------------
+   procedure USB_Output_Thread (Argument : Unsigned_64) is
+      pragma Unreferenced (Argument);
+      package H    renames CuBit.Handles;
+      package HIPC renames CuBit.Handles.IPC;
+      package MO   renames CuBit.Handles.Memory_Objects;
+      use type Memory_Object_ABI.Outcome;
+      use type System.Address;
+
+      Max_XHCI : constant := 8;
+      Controllers : array (1 .. Max_XHCI) of H.Endpoint := [others => H.No_Endpoint];
+      Ctrl_Count  : Natural := 0;
+      Active_Ctrl : Natural := 0;
+      Active_Gen  : Unsigned_64 := 0;
+
+      USB_Out_Mem  : MO.Memory := MO.No_Memory;
+      USB_Out_Addr : System.Address := System.Null_Address;
+      USB_Out_Prod : VST_Audio_Ring.Block_Rings.Producer :=
+        VST_Audio_Ring.Block_Rings.New_Producer;
+      USB_Block_Seq : Unsigned_64 := 0;
+
+      type Period_PCM is array (0 .. Mixer.MIX_SAMPLES - 1) of Integer_16
+        with Convention => C;
+      USB_Mix_Buf    : Mixer.MixBuffer;
+      USB_Period_Buf : Period_PCM;
+      Last_Poll_Ms   : Unsigned_64 := 0;
+
+      procedure Ensure_Ring is
+      begin
+         if USB_Out_Addr /= System.Null_Address then
+            return;
+         end if;
+         if MO.Create (MO.Own_Process, VST_Audio_Ring.Ring_Pages, Writable => True,
+                       Item => USB_Out_Mem, Grant => True) = Memory_Object_ABI.Done
+           and then MO.Map (USB_Out_Mem, Writable => True, Address => USB_Out_Addr)
+              = Memory_Object_ABI.Done
+           and then USB_Out_Addr /= System.Null_Address
+         then
+            declare
+               Ring : VST_Audio_Ring.Shared_Ring with Import, Address => USB_Out_Addr;
+            begin
+               VST_Audio_Ring.Initialize_Header
+                 (Ring.Header, Generation => 1,
+                  Target_Depth => VST_Audio_Ring.Mixer_Sink_Depth);
+            end;
+            USB_Out_Prod := VST_Audio_Ring.Block_Rings.New_Producer;
+         end if;
+      end Ensure_Ring;
+
+      procedure Discover_Controllers is
+         Total  : Unsigned_64 := 0;
+         Req    : Message;
+         Res    : HIPC.Call_Result;
+         Now_Ms : Unsigned_64;
+      begin
+         if not H.Valid (Startup.Ready) or else Ctrl_Count >= Max_XHCI then
+            return;
+         end if;
+         for Idx in Ctrl_Count .. Max_XHCI - 1 loop
+            Req := NULL_MESSAGE;
+            Req.tag := (label => UMP.Op_Devmgr_Get_USB_Music, length => 1,
+                        protocol => 0, ipc => <>, reserved => 0);
+            Req.words (0) := Unsigned_64 (Idx);
+            Now_Ms := CuBit.Monotonic.Milliseconds;
+            Res := HIPC.Call_With
+              (Target   => Startup.Ready,
+               Msg      => Req,
+               Deadline => (if Now_Ms <= Unsigned_64'Last - 1_000
+                            then Now_Ms + 1_000 else Unsigned_64'Last),
+               Handles  => [],
+               Capacity => 1);
+            exit when not Res.Answered or else Req.tag.label /= REPLY_OK;
+            Total := Req.words (0);
+            if Req.words (1) = 1 and then Res.Received.Count = 1 then
+               declare
+                  Acc : constant HIPC.Accepted_Endpoint :=
+                    HIPC.Accept_Endpoint (HIPC.Carried_At (Res.Received, 1));
+               begin
+                  if Acc.OK and then Ctrl_Count < Max_XHCI then
+                     Ctrl_Count := Ctrl_Count + 1;
+                     Controllers (Ctrl_Count) := Acc.Value;
+                  end if;
+               end;
+            else
+               exit;
+            end if;
+            exit when Unsigned_64 (Idx + 1) >= Total;
+         end loop;
+      end Discover_Controllers;
+
+      function Attach_Ring (Ctrl : H.Endpoint) return Boolean is
+         Req    : Message := NULL_MESSAGE;
+         Res    : HIPC.Call_Result;
+         Now_Ms : Unsigned_64;
+      begin
+         Ensure_Ring;
+         if USB_Out_Addr = System.Null_Address or else not H.Valid (Ctrl) then
+            return False;
+         end if;
+         declare
+            Ring : VST_Audio_Ring.Shared_Ring with Import, Address => USB_Out_Addr;
+         begin
+            VST_Audio_Ring.Initialize_Header
+              (Ring.Header, Generation => Active_Gen + 1,
+               Target_Depth => VST_Audio_Ring.Mixer_Sink_Depth);
+         end;
+         USB_Out_Prod := VST_Audio_Ring.Block_Rings.New_Producer;
+         Req.tag := (label => UMP.Op_USB_Music_Attach_Mixer_Out, length => 0,
+                     protocol => 0, ipc => <>, reserved => 0);
+         Now_Ms := CuBit.Monotonic.Milliseconds;
+         Res := HIPC.Call_With
+           (Target   => Ctrl,
+            Msg      => Req,
+            Deadline => (if Now_Ms <= Unsigned_64'Last - 1_500
+                         then Now_Ms + 1_500 else Unsigned_64'Last),
+            Handles  => [1 => HIPC.Copied (MO.Copy (USB_Out_Mem, H.Read_Write))],
+            Capacity => 0);
+         return Res.Answered and then Req.tag.label = REPLY_OK;
+      end Attach_Ring;
+
+      procedure Poll_USB_Audio is
+         Req       : Message;
+         Tag       : MessageTag;
+         Now_Ms    : Unsigned_64;
+         Found_Idx : Natural := 0;
+         Found_Gen : Unsigned_64 := 0;
+      begin
+         Discover_Controllers;
+         for I in 1 .. Ctrl_Count loop
+            if H.Valid (Controllers (I)) then
+               Req := NULL_MESSAGE;
+               Req.tag := (label => UMP.Op_USB_Music_Status, length => 0,
+                           protocol => 0, ipc => <>, reserved => 0);
+               Now_Ms := CuBit.Monotonic.Milliseconds;
+               Tag := HIPC.Call
+                 (Controllers (I), Req,
+                  (if Now_Ms <= Unsigned_64'Last - 500
+                   then Now_Ms + 500 else Unsigned_64'Last));
+               if Tag.label = REPLY_OK
+                 and then (Req.words (0) and UMP.Flag_Has_Audio_Out) /= 0
+               then
+                  Found_Idx := I;
+                  Found_Gen := Req.words (2);
+                  exit;
+               end if;
+            end if;
+         end loop;
+
+         if Found_Idx /= 0 then
+            if Active_Ctrl /= Found_Idx or else Active_Gen /= Found_Gen
+              or else USB_Ready_Flag = 0
+            then
+               if Attach_Ring (Controllers (Found_Idx)) then
+                  Active_Ctrl := Found_Idx;
+                  Active_Gen := Found_Gen;
+                  USB_Ready_Flag := 1;
+                  debugPrint ("mixer: USB audio output attached" & LF);
+                  if Active_Output_Raw = 0 then
+                     Active_Output_Raw := 2;
+                  end if;
+               end if;
+            end if;
+         else
+            if USB_Ready_Flag /= 0 then
+               debugPrint ("mixer: USB audio output detached" & LF);
+            end if;
+            USB_Ready_Flag := 0;
+            Active_Ctrl := 0;
+            Active_Gen := 0;
+            if Active_Output_Raw = 2 then
+               Active_Output_Raw := (if hdaReady then 1 else 0);
+            end if;
+         end if;
+      end Poll_USB_Audio;
+
+      Now_Ms  : Unsigned_64;
+      Pumped  : Boolean;
+   begin
+      --  Wait briefly so devmgr finishes bootstrap and enters its service loop.
+      CuBit.Waits.Sleep_For (500);
+      loop
+         Now_Ms := CuBit.Monotonic.Milliseconds;
+         if Last_Poll_Ms = 0 or else Now_Ms >= Last_Poll_Ms + 500 then
+            Last_Poll_Ms := Now_Ms;
+            Poll_USB_Audio;
+         end if;
+
+         Pumped := False;
+         if Active_Output_Raw = 2 and then USB_Ready_Flag /= 0
+           and then USB_Out_Addr /= System.Null_Address
+         then
+            declare
+               Ring    : VST_Audio_Ring.Shared_Ring with Import, Address => USB_Out_Addr;
+               Queued  : Natural := 0;
+               Running : Boolean := False;
+               Mixed   : Natural := 0;
+               Block   : VST_Audio_Ring.Audio_Block;
+               Pushed  : Boolean;
+               Blocks_Per_Period : constant Natural :=
+                 Mixer.MIX_FRAMES / VST_Audio_Ring.Block_Frames;
+               pragma Unreferenced (Mixed);
+            begin
+               CuBit.Futex_Locks.Lock (Mix_Lock);
+               Running := Mixer.hasRunningOutput;
+               if Running then
+                  VST_Audio_Ring.Peek_Queued (USB_Out_Prod, Ring, Queued);
+                  if Queued <= 2 then
+                     Mixed := Mixer.mixPeriod
+                       (USB_Mix_Buf,
+                        Unsigned_64 (To_Integer (USB_Period_Buf'Address)),
+                        Slot => 0,
+                        maxFrames => Mixer.MIX_FRAMES);
+                     Pumped := True;
+                  end if;
+               end if;
+               CuBit.Futex_Locks.Unlock (Mix_Lock);
+
+               if Pumped then
+                  for B in 0 .. Blocks_Per_Period - 1 loop
+                     USB_Block_Seq := USB_Block_Seq + 1;
+                     Block.Sequence := USB_Block_Seq;
+                     Block.Produced_TSC := Clock.Read_Counter;
+                     Block.Generation := Active_Gen;
+                     Block.Frame_Count := VST_Audio_Ring.Block_Frames;
+                     Block.Flags := 0;
+                     declare
+                        Base : constant Natural := B * VST_Audio_Ring.Block_Samples;
+                     begin
+                        for S in 0 .. VST_Audio_Ring.Block_Samples - 1 loop
+                           Block.Samples (S) := USB_Period_Buf (Base + S);
+                        end loop;
+                     end;
+                     VST_Audio_Ring.Try_Push (USB_Out_Prod, Ring, Block, Pushed);
+                     if not Pushed then
+                        exit;
+                     end if;
+                  end loop;
+               end if;
+            end;
+            CuBit.Waits.Sleep_For (2);
+         else
+            CuBit.Waits.Sleep_For (20);
+         end if;
+      end loop;
+   end USB_Output_Thread;
 
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console;
@@ -457,6 +741,7 @@ begin
             periodBytes := Unsigned_32 (bytes);
             periodCount := Natural (count);
             hdaReady := True;
+            Active_Output_Raw := 1;
             debugPrint ("mixer: acquired HDA period grant" & LF);
          else
             debugPrint ("mixer: HDA period grant acquisition failed" & LF);
@@ -483,6 +768,16 @@ begin
    end;
 
    debugPrint ("mixer: registered, entering service loop" & ASCII.LF);
+
+   --  Start background USB audio output discovery & real-time pump thread.
+   declare
+      USB_Thread_OK : Boolean;
+   begin
+      CuBit.Threads.Start (USB_Output_Thread'Unrestricted_Access, 0, USB_Thread_OK);
+      if not USB_Thread_OK then
+         debugPrint ("mixer: USB output thread failed to start" & LF);
+      end if;
+   end;
 
    --  Calibrate benchmark clock & initialize self-describing CCL.IPC endpoint
    --  for com.cubit-os.mixer (Inlet "in" : AudioBlock_48k, Multiple_Producers).
@@ -574,11 +869,18 @@ begin
          end if;
 
       elsif msg.tag.label = OP_AUDIO_WAKE then
-         if Mixer.hasRunningOutput then
-            startHardware;
-         else
-            stopHardware;
-         end if;
+         declare
+            Has_Out : Boolean;
+         begin
+            CuBit.Futex_Locks.Lock (Mix_Lock);
+            Has_Out := Mixer.hasRunningOutput;
+            CuBit.Futex_Locks.Unlock (Mix_Lock);
+            if Has_Out then
+               startHardware;
+            else
+               stopHardware;
+            end if;
+         end;
 
       elsif msg.tag.label = CuBit.Protocols.CCL_IPC_LABEL then
          declare
@@ -656,7 +958,7 @@ begin
          begin
             CCL.IPC.Server.Validate_Splice_Control
               (CCL_Srv, msg.senderDomain, msg.authorityTag, Allowed);
-            if Allowed and then hdaReady and then Acc_EP.OK then
+            if Allowed and then Any_Output_Ready and then Acc_EP.OK then
                if MO.Create (MO.Own_Process, VST_Audio_Ring.Ring_Pages,
                              Writable => True, Item => New_Mem, Grant => True)
                     = Memory_Object_ABI.Done
@@ -693,8 +995,10 @@ begin
                      Ignore_B := Notif.Close (Waker_Out);
                   end if;
                   if Attach_Res.Answered and then Attach_Msg.tag.label = REPLY_OK then
+                     CuBit.Futex_Locks.Lock (Mix_Lock);
                      Mixer.Attach_VST_Inlet
                        (To_Word (from), Chan_Key, Gen, New_Mem, New_Addr, Slot_Out, Attached);
+                     CuBit.Futex_Locks.Unlock (Mix_Lock);
                   end if;
                end if;
                Ignore_C := HIPC.Close (Acc_EP.Value);
@@ -724,30 +1028,68 @@ begin
             CCL.IPC.Server.Validate_Splice_Control
               (CCL_Srv, msg.senderDomain, msg.authorityTag, Allowed);
             if Allowed then
-               Mixer.Detach_VST_Inlet (To_Word (from), msg.words (2));
-               if not Mixer.hasRunningOutput then
-                  stopHardware;
-               end if;
+               declare
+                  Has_Out : Boolean;
+               begin
+                  CuBit.Futex_Locks.Lock (Mix_Lock);
+                  Mixer.Detach_VST_Inlet (To_Word (from), msg.words (2));
+                  Has_Out := Mixer.hasRunningOutput;
+                  CuBit.Futex_Locks.Unlock (Mix_Lock);
+                  if not Has_Out then
+                     stopHardware;
+                  end if;
+               end;
                sendReply (REPLY_OK);
             else
                sendReply (REPLY_ERR);
             end if;
          end;
 
-      elsif msg.tag.label in CuBit.Audio_Control.Get_State | CuBit.Audio_Control.Set_State then
+      elsif msg.tag.label in AC.Get_State | AC.Set_State | AC.Set_Output then
          if not Mixer_Control.Master_Allowed
            (msg.tag.label, msg.tag.length, CuBit.Messages.Flag_Byte (msg.tag), msg.tag.reserved,
             [msg.words (0), msg.words (1), msg.words (2), msg.words (3)], msg.authorityTag,
-            CuBit.Audio_Control.Authority_Tag)
+            AC.Authority_Tag)
          then
             sendReply (REPLY_ERR);
          else
-            if msg.tag.label = CuBit.Audio_Control.Set_State then
-               Mixer.Master.Level := CuBit.Audio_Control.Percent (msg.words (0));
-               Mixer.Master.Muted := msg.words (1) = 1;
-            end if;
-            sendReply (REPLY_OK, Unsigned_64 (Mixer.Master.Level),
-                       Boolean'Pos (Mixer.Master.Muted), Boolean'Pos (hdaReady));
+            declare
+               Accepted : Boolean := True;
+            begin
+               if msg.tag.label = AC.Set_State then
+                  Mixer.Master.Level := AC.Percent (msg.words (0));
+                  Mixer.Master.Muted := msg.words (1) = 1;
+               elsif msg.tag.label = AC.Set_Output then
+                  declare
+                     Target : constant AC.Output_Device := AC.Active_Of (msg.words (0));
+                  begin
+                     if Target = AC.Output_HDA and then hdaReady then
+                        Active_Output_Raw := 1;
+                        startHardware;
+                        debugPrint ("mixer: switched output to Built-in HDA" & LF);
+                     elsif Target = AC.Output_USB and then USB_Ready_Flag /= 0 then
+                        stopHardware;
+                        Active_Output_Raw := 2;
+                        debugPrint ("mixer: switched output to USB Audio" & LF);
+                     else
+                        Accepted := False;
+                     end if;
+                  end;
+               end if;
+               if Accepted then
+                  sendReply
+                    (REPLY_OK,
+                     Unsigned_64 (Mixer.Master.Level),
+                     Boolean'Pos (Mixer.Master.Muted),
+                     Boolean'Pos (Any_Output_Ready),
+                     AC.Pack_Output_Word
+                       (Active  => Current_Output,
+                        Has_HDA => hdaReady,
+                        Has_USB => USB_Ready_Flag /= 0));
+               else
+                  sendReply (REPLY_ERR);
+               end if;
+            end;
          end if;
       elsif not clientRequestAllowed then
          sendReply (REPLY_ERR);
@@ -768,8 +1110,10 @@ begin
                      Shift_Right (msg.words (1), 32);
                   idx : Integer;
                begin
+                  CuBit.Futex_Locks.Lock (Mix_Lock);
                   idx := Mixer.openStream (To_Word (from), sampleRate,
                                            channels, format, direction);
+                  CuBit.Futex_Locks.Unlock (Mix_Lock);
                   if idx >= 0 then
                      --  Reply: w0=streamIdx, w1=0 (CAP_MEMORY carried in reply),
                      --  w2=hdrSz, w3=dataSz
@@ -793,7 +1137,9 @@ begin
                                                          CuBit.Handles.Read_Write))]);
                      begin
                         if Given.Outcome = HIPC.Refused then
+                           CuBit.Futex_Locks.Lock (Mix_Lock);
                            Mixer.closeStream (idx);
+                           CuBit.Futex_Locks.Unlock (Mix_Lock);
                            sendReply (REPLY_ERR);
                         end if;
                      end;
@@ -808,8 +1154,16 @@ begin
                   Buffered : constant Unsigned_64 := Mixer.Buffered_Frames (Index);
                begin
                   if Buffered = Unsigned_64'Last then sendReply (REPLY_ERR);
-                  else sendReply (REPLY_OK, Buffered, Mixer.Device_Frames (Index),
-                    Unsigned_64 (periodCount * Mixer.MIX_FRAMES));
+                  else
+                     declare
+                        Dev_Total : constant Unsigned_64 :=
+                          (if Current_Output = AC.Output_USB
+                           then VST_Audio_Ring.Mixer_Sink_Depth
+                                * Unsigned_64 (VST_Audio_Ring.Block_Frames)
+                           else Unsigned_64 (periodCount * Mixer.MIX_FRAMES));
+                     begin
+                        sendReply (REPLY_OK, Buffered, Mixer.Device_Frames (Index), Dev_Total);
+                     end;
                   end if;
                end;
 
@@ -818,9 +1172,13 @@ begin
                closeStream : declare
                   streamIdx : constant Natural :=
                      Natural (msg.words (0));
+                  Has_Out : Boolean;
                begin
+                  CuBit.Futex_Locks.Lock (Mix_Lock);
                   Mixer.closeStream (streamIdx);
-                  if not Mixer.hasRunningOutput then
+                  Has_Out := Mixer.hasRunningOutput;
+                  CuBit.Futex_Locks.Unlock (Mix_Lock);
+                  if not Has_Out then
                      stopHardware;
                   end if;
                   -- Complete final-stream shutdown before releasing the

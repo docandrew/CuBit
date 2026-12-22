@@ -1197,7 +1197,7 @@ procedure main is
    package DBL renames Desktop_Deskbar_Layout;
    package DBS renames Desktop_Deskbar_Style;
    package IB renames CuBit.UI.Icon_Badges;
-   Window_Count_Mark, Unread_Mark, Battery_Mark : IB.Cache;
+   Window_Count_Mark, Unread_Mark, Battery_Mark, Volume_Mark : IB.Cache;
    package DSI renames Desktop_Status_Items;
    package DT renames Desktop_Tooltips;
    package TTP renames Client_Tooltip_Policy;
@@ -3552,15 +3552,38 @@ procedure main is
    end loadBarsWidth;
 
    function batteryBadge return IB.Badge is
-     (Form => IB.Percentage, Position => IB.Bottom_Right,
-      Known => powerSummary.Charge.Known,
-      Level => Natural (powerSummary.Charge.Value) * 100 / Natural (CuBit.Power_Sources.Whole),
-      Side_Ink => CuBit.UI.Color (deskbarColors.Active_Text), others => <>);
+      Fill_Col : constant CuBit.UI.Color :=
+        (if Desktop_Power_Text.Low_Mark (powerSummary) then 16#C81E32#
+         elsif Desktop_Power_Text.Mains_Mark (powerSummary) then 16#1B7F4B#
+         else 16#26547C#);
+   begin
+      return
+        (Form     => IB.Percentage,
+         Position => IB.Bottom_Right,
+         Fill     => Fill_Col,
+         Ink      => 16#FFFFFF#,
+         Known    => powerSummary.Charge.Known,
+         Level    => Natural (powerSummary.Charge.Value) * 100 / Natural (CuBit.Power_Sources.Whole),
+         Compact  => IB.Pill,
+         Side_Ink => CuBit.UI.Color (deskbarColors.Active_Text));
+   end batteryBadge;
 
-   --  Width, paint advance and hit testing must agree, including the label.
+   function volumeBadge return IB.Badge is
+     (Form     => IB.Percentage,
+      Position => IB.Bottom_Right,
+      Fill     => 16#26547C#,
+      Ink      => 16#FFFFFF#,
+      Known    => True,
+      Level    => masterAudio.Level,
+      Compact  => (if masterAudio.Muted then IB.Omit else IB.Pill),
+      Side_Ink => CuBit.UI.Color (deskbarColors.Active_Text));
+
+   --  Width, paint advance and hit testing must agree, including pill badges.
    function statusItemWidth (I : DSI.Item) return Natural is
      (Desktop_Icons.ICON_SIZE +
-      (if DSI."=" (I, DSI.Battery) then IB.Extra_Width (batteryBadge, Desktop_Icons.ICON_SIZE) else 0));
+      (if DSI."=" (I, DSI.Battery) then IB.Extra_Width (batteryBadge, Desktop_Icons.ICON_SIZE)
+       elsif DSI."=" (I, DSI.Volume) then IB.Extra_Width (volumeBadge, Desktop_Icons.ICON_SIZE)
+       else 0));
 
    function statusIconsWidth return Natural is
       shown : constant DSI.Presence := statusShown;
@@ -3820,7 +3843,8 @@ procedure main is
       Base_Layout : constant DNR.Layout :=
         DNR.Build (netReport, netHave, DNM.Wifi_Present (wifiHave, wifiReport), 0, 0, editorInterface, 0);
       Base_H : constant Natural :=
-        Desktop_Status_Panel.Height (Base_Layout, 0, systemShown, remoteShown, batteryShown);
+        Desktop_Status_Panel.Height
+          (Base_Layout, 0, systemShown, remoteShown, batteryShown, masterAudio.Available);
       Budget : constant Natural :=
         (if taskbarY > Base_H + 2 * DBS.Panel_Margin
          then taskbarY - Base_H - 2 * DBS.Panel_Margin else 0);
@@ -3834,7 +3858,9 @@ procedure main is
    end netLayout;
 
    function panelFixedHeight return Natural is
-     (Desktop_Status_Panel.Height (netLayout, 0, systemShown, remoteShown, batteryShown) - DBS.Panel_Row);
+     (Desktop_Status_Panel.Height
+        (netLayout, 0, systemShown, remoteShown, batteryShown, masterAudio.Available)
+      - DBS.Panel_Row);
 
    --  The newest notifications, as many as fit above the taskbar.
    function panelNoteRows return Natural is
@@ -3847,7 +3873,8 @@ procedure main is
    end panelNoteRows;
 
    function panelHeight return Natural is
-     (Desktop_Status_Panel.Height (netLayout, panelNoteRows, systemShown, remoteShown, batteryShown));
+     (Desktop_Status_Panel.Height
+        (netLayout, panelNoteRows, systemShown, remoteShown, batteryShown, masterAudio.Available));
 
    --  Panel and toast share the right edge and width. Never collapse to an
    --  empty rect solely because a tall panel exceeds taskbarY - Panel_Margin
@@ -11187,6 +11214,9 @@ procedure main is
                   when DSI.Battery =>
                      DSA.Draw (UC, x, glyphY, DSA.Battery (powerSummary));
                      IB.Draw (UC, (x, glyphY, Desktop_Icons.ICON_SIZE, Desktop_Icons.ICON_SIZE), batteryBadge, Battery_Mark);
+                  when DSI.Volume =>
+                     DSA.Draw (UC, x, glyphY, DSA.Volume (masterAudio.Level, masterAudio.Muted));
+                     IB.Draw (UC, (x, glyphY, Desktop_Icons.ICON_SIZE, Desktop_Icons.ICON_SIZE), volumeBadge, Volume_Mark);
                   when others    => drawCanvasIconIn (UC, DSI.Icon (I, masterAudio.Muted), r, x - r.x, C.Status);
                end case;
                drawnIcons := drawnIcons + 1;
@@ -11365,6 +11395,9 @@ procedure main is
        Audio      => masterAudio.Available,
        Level      => masterAudio.Level,
        Muted      => masterAudio.Muted,
+       Audio_Output => masterAudio.Active,
+       Has_HDA    => masterAudio.Has_HDA,
+       Has_USB    => masterAudio.Has_USB,
        Quiet      => DN.Quiet (notifications),
        Note_Rows  => panelNoteRows,
        Wifi_Shown => DNM.Wifi_Present (wifiHave, wifiReport),
@@ -19714,6 +19747,10 @@ procedure main is
             case A.Kind is
                when SP.Set_Volume => setMasterAudio (A.Level, masterAudio.Muted);
                when SP.Toggle_Mute => setMasterAudio (masterAudio.Level, not masterAudio.Muted);
+               when SP.Set_Audio_Output =>
+                  if masterAudio.Available then
+                     Desktop_Status_Refresh.Set_Audio_Output (A.Output, requestSequence);
+                  end if;
                when SP.Set_Quiet => DN.Set_Quiet (notifications, A.Flag);
                when SP.Clear_Notes => DN.Clear (notifications);
                when SP.Dismiss_Note => DN.Dismiss (notifications, A.Note);
@@ -20011,6 +20048,20 @@ procedure main is
             --  The battery's name says its charge and state (not colour alone).
             if DSI."=" (T.Item, DSI.Battery) then
                return Desktop_Power_Text.Tooltip (powerSummary);
+            elsif DSI."=" (T.Item, DSI.Volume) then
+               declare
+                  Output_Label : constant String :=
+                    (case masterAudio.Active is
+                        when CuBit.Audio_Control.Output_HDA  => "Built-in HDA",
+                        when CuBit.Audio_Control.Output_USB  => "USB Audio",
+                        when CuBit.Audio_Control.Output_None => "No output");
+               begin
+                  if masterAudio.Muted then
+                     return "Volume: Muted (" & Output_Label & ")";
+                  else
+                     return "Volume: " & countText (masterAudio.Level) & "% (" & Output_Label & ")";
+                  end if;
+               end;
             end if;
             return DSI.Name (T.Item, masterAudio.Muted);
          when DT.Unread_Count =>
