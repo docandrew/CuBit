@@ -22,6 +22,7 @@ with CuBit.Broker_Domains;
 with CuBit.Console_Route;
 with CuBit.Log;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Process_Events;
 with CuBit.Monotonic;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
@@ -928,6 +929,7 @@ begin
    CuBit.Log.Info ("snapshots: ready (role 55 observer / role 56 control; SIGN-001 enforced by procmgr)");
 
    loop
+      CuBit.Process_Events.Serve_Defaults;
       Check_Try_Watchdog;
       Poll_Service_Request (From, Request, Found);
       Client_Now := From;

@@ -3907,7 +3907,7 @@ package body CuSSH_View is
                   (if App.FIDO2_Detected
                    then "Hardware Security Key (FIDO2 · ready)"
                    else "Hardware Security Key (insert FIDO2 key)"),
-                when Auth_Choice_Vault_Key => "Vault SSH Key (ssh-sign.app)",
+                when Auth_Choice_Vault_Key => "Vault SSH Key",
                 when Auth_Choice_Password  => "Password"),
             (if App.Auth_Modal.Auth_Mode = Auth_Choice_FIDO2 and then App.FIDO2_Detected
              then Colors.good else Colors.text));
@@ -5714,22 +5714,31 @@ package body CuSSH_View is
             elsif Both and then App.Auth_Modal.Focus = Auth_Field_Mode
               and then (Key = Keys.Space or else Key in Keys.Left | Keys.Right)
             then
-               for Step in 1 .. 3 loop
-                  pragma Unreferenced (Step);
-                  App.Auth_Modal.Auth_Mode :=
-                    (if Key = Keys.Left then
-                       (if App.Auth_Modal.Auth_Mode = Auth_Method_Choice'First
-                        then Auth_Method_Choice'Last
-                        else Auth_Method_Choice'Pred (App.Auth_Modal.Auth_Mode))
-                     else
-                       (if App.Auth_Modal.Auth_Mode = Auth_Method_Choice'Last
-                        then Auth_Method_Choice'First
-                        else Auth_Method_Choice'Succ (App.Auth_Modal.Auth_Mode)));
-                  exit when
-                    (App.Auth_Modal.Auth_Mode = Auth_Choice_FIDO2 and then App.Auth_Modal.Allow_FIDO2)
-                    or else (App.Auth_Modal.Auth_Mode = Auth_Choice_Vault_Key and then App.Auth_Modal.Allow_Vault_Key)
-                    or else (App.Auth_Modal.Auth_Mode = Auth_Choice_Password and then App.Auth_Modal.Allow_Password);
-               end loop;
+               declare
+                  Prev_Mode : constant Auth_Method_Choice := App.Auth_Modal.Auth_Mode;
+               begin
+                  for Step in 1 .. 3 loop
+                     pragma Unreferenced (Step);
+                     App.Auth_Modal.Auth_Mode :=
+                       (if Key = Keys.Left then
+                          (if App.Auth_Modal.Auth_Mode = Auth_Method_Choice'First
+                           then Auth_Method_Choice'Last
+                           else Auth_Method_Choice'Pred (App.Auth_Modal.Auth_Mode))
+                        else
+                          (if App.Auth_Modal.Auth_Mode = Auth_Method_Choice'Last
+                           then Auth_Method_Choice'First
+                           else Auth_Method_Choice'Succ (App.Auth_Modal.Auth_Mode)));
+                     exit when
+                       (App.Auth_Modal.Auth_Mode = Auth_Choice_FIDO2 and then App.Auth_Modal.Allow_FIDO2)
+                       or else (App.Auth_Modal.Auth_Mode = Auth_Choice_Vault_Key and then App.Auth_Modal.Allow_Vault_Key)
+                       or else (App.Auth_Modal.Auth_Mode = Auth_Choice_Password and then App.Auth_Modal.Allow_Password);
+                  end loop;
+                  --  Never unmask a previously typed Password or FIDO2 PIN when
+                  --  switching into unmasked Vault Key Name mode (or vice versa).
+                  if App.Auth_Modal.Auth_Mode /= Prev_Mode then
+                     Ed.Wipe (App.Auth_Modal.Secret_Ed);
+                  end if;
+               end;
                Set_Auth_Note (App, "");
                return;
             elsif Key = Keys.Space and then App.Auth_Modal.Focus = Auth_Field_OK then
@@ -6082,21 +6091,30 @@ package body CuSSH_View is
               and then Contains (App.Auth_Modal.Auth_FIDO2_Rect, X, Y)
             then
                App.Auth_Modal.Focus := Auth_Field_Mode;
-               App.Auth_Modal.Auth_Mode := Auth_Choice_FIDO2;
+               if App.Auth_Modal.Auth_Mode /= Auth_Choice_FIDO2 then
+                  Ed.Wipe (App.Auth_Modal.Secret_Ed);
+                  App.Auth_Modal.Auth_Mode := Auth_Choice_FIDO2;
+               end if;
                Set_Auth_Note (App, "");
                Dirty_Flag := True;
             elsif App.Auth_Modal.Allow_Vault_Key
               and then Contains (App.Auth_Modal.Auth_Vault_Rect, X, Y)
             then
                App.Auth_Modal.Focus := Auth_Field_Mode;
-               App.Auth_Modal.Auth_Mode := Auth_Choice_Vault_Key;
+               if App.Auth_Modal.Auth_Mode /= Auth_Choice_Vault_Key then
+                  Ed.Wipe (App.Auth_Modal.Secret_Ed);
+                  App.Auth_Modal.Auth_Mode := Auth_Choice_Vault_Key;
+               end if;
                Set_Auth_Note (App, "");
                Dirty_Flag := True;
             elsif App.Auth_Modal.Allow_Password
               and then Contains (App.Auth_Modal.Auth_Pass_Rect, X, Y)
             then
                App.Auth_Modal.Focus := Auth_Field_Mode;
-               App.Auth_Modal.Auth_Mode := Auth_Choice_Password;
+               if App.Auth_Modal.Auth_Mode /= Auth_Choice_Password then
+                  Ed.Wipe (App.Auth_Modal.Secret_Ed);
+                  App.Auth_Modal.Auth_Mode := Auth_Choice_Password;
+               end if;
                Set_Auth_Note (App, "");
                Dirty_Flag := True;
             elsif Contains (App.Auth_Modal.Secret_Rect, X, Y) then

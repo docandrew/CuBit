@@ -1213,13 +1213,13 @@ package body Settings_Model with SPARK_Mode => On is
    begin
       case Row.Phase is
          when BT_Phase_Connected_Audio =>
-            return "Connected (Audio)";
+            return "Audio active";
          when BT_Phase_Audio_Suspended =>
-            return "Connected (Idle)";
+            return "Audio idle";
          when BT_Phase_Configuring_Audio =>
-            return "Setting up audio...";
+            return "Audio setup";
          when BT_Phase_Connected_HID =>
-            return "Connected (Input)";
+            return "Input active";
          when BT_Phase_Connected_Generic =>
             return "Connected";
          when BT_Phase_Pairing =>
@@ -1227,7 +1227,7 @@ package body Settings_Model with SPARK_Mode => On is
          when BT_Phase_Connecting =>
             return "Connecting...";
          when BT_Phase_Failed =>
-            return "Connection failed";
+            return "Failed";
          when BT_Phase_Paired =>
             return "Paired";
          when BT_Phase_Discovered =>

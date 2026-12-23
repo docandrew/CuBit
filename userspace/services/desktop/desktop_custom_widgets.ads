@@ -19,7 +19,8 @@ with CuBit.Desktop_Protocol;
 package Desktop_Custom_Widgets with SPARK_Mode is
    package DP renames CuBit.Desktop_Protocol;
 
-   Max_Widgets : constant := 8;
+   Max_Widgets           : constant := 8;
+   Max_Widgets_Per_Owner : constant := 3;
    subtype Widget_Index is Positive range 1 .. Max_Widgets;
    subtype Widget_Count is Natural range 0 .. Max_Widgets;
 

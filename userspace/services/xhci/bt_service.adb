@@ -13,6 +13,7 @@ with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Notifications;
 with CuBit.Memory_Loans;
+with CuBit.Secure_Zero;
 with CuBit.String;
 with CuBit.USB_BT_Protocol;
 with Domain_Identities;
@@ -80,13 +81,10 @@ package body BT_Service is
    end Reply_Deferred;
 
    procedure Scrub_Buffer (Addr : System.Address; Len : Natural; Limit : Natural) is
-      N       : constant Natural := Natural'Min (Len, Limit);
-      Ignored : System.Address;
-      pragma Unreferenced (Ignored);
+      N : constant Natural := Natural'Min (Len, Limit);
    begin
       if N > 0 and then System."/=" (Addr, System.Null_Address) then
-         Ignored := CuBit.String.memset
-           (Addr, 0, System.Storage_Elements.Storage_Count (N));
+         CuBit.Secure_Zero.Wipe_Span (Addr, N);
       end if;
    end Scrub_Buffer;
 

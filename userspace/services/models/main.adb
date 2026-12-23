@@ -35,6 +35,7 @@ with CuBit.Handles.Memory_Objects;
 with CuBit.Log;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Process_Events;
 with CuBit.Monotonic;
 with CuBit.Protocols;
 with CuBit.Settings;
@@ -3401,6 +3402,7 @@ begin
    --     generation job is active, keeping Domain_Control_ABI, Cancel, and
    --     Pull responsive well under procmgr's 500 ms deadline.
    loop
+      CuBit.Process_Events.Serve_Defaults;
       Service_Pending_Replies;
       Poll_Service_Request (From, Request, Found);
       if Found then

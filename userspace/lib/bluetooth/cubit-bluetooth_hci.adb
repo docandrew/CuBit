@@ -383,6 +383,20 @@ is
       Packet.Data (16) := 16#01#;  --  Allow_Role_Switch = True
    end Build_Create_Connection;
 
+   procedure Build_Create_Connection_Cancel
+     (Peer   : BD_Addr;
+      Packet : out HCI_Command_Packet)
+   is
+   begin
+      Packet := (Length => 9, Data => [others => 0]);
+      Packet.Data (1) := LE16_Lo (Unsigned_16 (Op_Create_Connection_Cancel));
+      Packet.Data (2) := LE16_Hi (Unsigned_16 (Op_Create_Connection_Cancel));
+      Packet.Data (3) := 6;
+      for I in BD_Addr_Index loop
+         Packet.Data (4 + Natural (I)) := Peer (I);
+      end loop;
+   end Build_Create_Connection_Cancel;
+
    procedure Build_Accept_Connection_Request
      (Peer   : BD_Addr;
       Role   : Octet;
@@ -481,6 +495,22 @@ is
       Packet.Data (11) := 0;          --  OOB_Data_Present = Not Present
       Packet.Data (12) := Auth_Byte;
    end Build_IO_Cap_Request_Reply;
+
+   procedure Build_IO_Cap_Request_Neg_Reply
+     (Peer   : BD_Addr;
+      Reason : HCI_Status;
+      Packet : out HCI_Command_Packet)
+   is
+   begin
+      Packet := (Length => 10, Data => [others => 0]);
+      Packet.Data (1) := LE16_Lo (Unsigned_16 (Op_IO_Cap_Request_Neg_Reply));
+      Packet.Data (2) := LE16_Hi (Unsigned_16 (Op_IO_Cap_Request_Neg_Reply));
+      Packet.Data (3) := 7;
+      for I in BD_Addr_Index loop
+         Packet.Data (4 + Natural (I)) := Peer (I);
+      end loop;
+      Packet.Data (10) := Octet (Reason);
+   end Build_IO_Cap_Request_Neg_Reply;
 
    procedure Build_User_Confirm_Reply
      (Peer        : BD_Addr;
@@ -874,6 +904,84 @@ is
          Status := OK;
       end;
    end Decode_LE_Advertising_Report;
+
+   procedure Decode_LE_Advertising_Reports
+     (Frame  : Octet_Array;
+      List   : out Discovered_Peer_List;
+      Status : out Decode_Status)
+   is
+      Hdr         : Event_Header;
+      H_St        : Decode_Status;
+      Num_Reports : Natural;
+      Off         : Natural := 4;  --  offset from Frame'First to first report
+      Param_End   : Natural;
+   begin
+      List := (Count => 0, Items => [others => <>]);
+      Decode_Event_Header (Frame, Hdr, H_St);
+      if H_St /= OK then
+         Status := H_St;
+         return;
+      end if;
+      if Hdr.Code /= Evt_LE_Meta then
+         Status := Malformed;
+         return;
+      end if;
+      if Hdr.Param_Length < 12 then
+         Status := Truncated;
+         return;
+      end if;
+      if Frame (Frame'First + 2) /= LE_Subevent_Adv_Report then
+         Status := Unsupported;
+         return;
+      end if;
+      Num_Reports := Natural (Frame (Frame'First + 3));
+      if Num_Reports = 0 then
+         Status := Malformed;
+         return;
+      end if;
+      Param_End := 2 + Hdr.Param_Length;
+      pragma Assert (Param_End <= Frame'Length);
+      for R in 1 .. Natural'Min (Num_Reports, Max_LE_Adv_Reports) loop
+         pragma Loop_Invariant (List.Count < R);
+         pragma Loop_Invariant (Off >= 4 and then Off <= Param_End);
+         exit when Param_End - Off < 10;
+         declare
+            Base          : constant Positive := Frame'First + Off;
+            Addr_Type_Raw : constant Octet := Frame (Base + 1);
+            Data_Len      : constant Natural := Natural (Frame (Base + 8));
+            Peer          : Discovered_Peer;
+            Valid_Type    : Boolean := True;
+         begin
+            exit when Data_Len > 31 or else Param_End - Off < 10 + Data_Len;
+            pragma Assert (Base + 9 + Data_Len <= Frame'Last);
+            case Addr_Type_Raw is
+               when 0      => Peer.Addr_Type := Public_Address;
+               when 1      => Peer.Addr_Type := Random_Address;
+               when 2      => Peer.Addr_Type := Public_Identity;
+               when 3      => Peer.Addr_Type := Random_Identity;
+               when others => Valid_Type := False;
+            end case;
+            if Valid_Type then
+               for I in BD_Addr_Index loop
+                  Peer.Addr (I) := Frame (Base + 2 + Natural (I));
+               end loop;
+               if Data_Len > 0 then
+                  CuBit.Bluetooth_BLE.Parse_Advertising_Data
+                    (Frame (Base + 9 .. Base + 8 + Data_Len),
+                     Peer.BLE);
+                  Peer.Name := Peer.BLE.Name;
+               end if;
+               Peer.RSSI := To_RSSI (Frame (Base + 9 + Data_Len));
+               Peer.Has_RSSI := True;
+               Peer.Is_BLE := True;
+               List.Count := List.Count + 1;
+               List.Items (List.Count) := Peer;
+            end if;
+            Off := Off + 10 + Data_Len;
+         end;
+      end loop;
+      Status := (if List.Count > 0 then OK else Malformed);
+   end Decode_LE_Advertising_Reports;
 
    procedure Decode_LE_Connection_Complete
      (Frame  : Octet_Array;
@@ -1547,6 +1655,61 @@ is
       Total_Completed := Acc;
       Status := OK;
    end Decode_Num_Completed_Packets;
+
+   procedure Decode_Num_Completed_Packets_Per_Handle
+     (Frame  : Octet_Array;
+      List   : out Completed_Packets_List;
+      Status : out Decode_Status)
+   is
+      Hdr   : Event_Header;
+      H_St  : Decode_Status;
+      Count : Natural;
+      Acc   : Natural := 0;
+   begin
+      List := (Count => 0, Total_Completed => 0, Items => [others => <>]);
+      Decode_Event_Header (Frame, Hdr, H_St);
+      if H_St /= OK then
+         Status := H_St;
+         return;
+      end if;
+      if Hdr.Code /= Evt_Num_Completed_Packets then
+         Status := Malformed;
+         return;
+      end if;
+      if Hdr.Param_Length < 1 then
+         Status := Truncated;
+         return;
+      end if;
+      Count := Natural (Frame (Frame'First + 2));
+      if Count > 63 or else Hdr.Param_Length < 1 + Count * 4 then
+         Status := Truncated;
+         return;
+      end if;
+      for I in 0 .. Count - 1 loop
+         pragma Loop_Invariant (Acc <= 65_535);
+         pragma Loop_Invariant (List.Count <= Max_Completed_Handles);
+         declare
+            Off   : constant Natural := 3 + I * 4;
+            Raw_H : constant Unsigned_16 :=
+              Read_LE16 (Frame (Frame'First + Off), Frame (Frame'First + Off + 1)) and 16#0FFF#;
+            N     : constant Natural :=
+              Natural (Read_LE16 (Frame (Frame'First + Off + 2),
+                                  Frame (Frame'First + Off + 3)));
+         begin
+            if N >= 65_535 - Acc then
+               Acc := 65_535;
+            else
+               Acc := Acc + N;
+            end if;
+            if List.Count < Max_Completed_Handles and then Raw_H <= 16#0EFF# then
+               List.Count := List.Count + 1;
+               List.Items (List.Count) := (Handle => Conn_Handle (Raw_H), Completed => N);
+            end if;
+         end;
+      end loop;
+      List.Total_Completed := Acc;
+      Status := OK;
+   end Decode_Num_Completed_Packets_Per_Handle;
 
    procedure Build_RTL_Download_Fragment
      (Fragment_Seq : Natural;

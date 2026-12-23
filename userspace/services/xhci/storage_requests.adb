@@ -51,10 +51,12 @@ package body Storage_Requests is
         or else CCID_Progress or else FIDO_Progress
         or else HID_Power_Progress or else Music_Progress
         or else Video_Progress or else BT_Progress;
+      --  BT_Service and USB_Video_Service enforce per-service busy checks inside
+      --  their own Serve handlers (allowing non-blocking status/poll ops while a
+      --  TX or UVC control transfer is in flight, preventing cross-service HOL stalls).
       if Optical_Service.Busy or else USB_Disk_Service.Busy
         or else CCID_Service.Busy or else FIDO_Service.Busy
         or else HID_Power_Service.Busy
-        or else USB_Video_Service.Busy or else BT_Service.Busy
         or else XHCI.Storage_Busy
       then
          return;

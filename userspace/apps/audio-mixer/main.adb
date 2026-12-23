@@ -75,9 +75,15 @@ procedure Main is
          if In_Stream = CuBit.Audio.NULL_STREAM then
             In_Stream := CuBit.Audio.open (48000, 2, CuBit.Audio.DIRECTION_INPUT);
          end if;
-         if In_Stream /= CuBit.Audio.NULL_STREAM and then not In_Started then
-            CuBit.Audio.start (In_Stream);
-            In_Started := True;
+         if In_Stream /= CuBit.Audio.NULL_STREAM then
+            if not In_Started then
+               CuBit.Audio.start (In_Stream);
+               In_Started := True;
+            end if;
+         else
+            --  Never stay falsely in Rec_Recording when capture open fails.
+            View.Model.State := MM.Rec_Idle;
+            MV.Set_Status (View, "Microphone unavailable");
          end if;
       else
          if In_Stream /= CuBit.Audio.NULL_STREAM then
@@ -86,6 +92,7 @@ procedure Main is
                In_Started := False;
             end if;
             CuBit.Audio.close (In_Stream);
+            In_Stream := CuBit.Audio.NULL_STREAM;
          end if;
       end if;
    end Sync_Input_Stream;
@@ -345,6 +352,16 @@ procedure Main is
       end if;
    end On_Deadline;
 
+   procedure On_Shutdown
+     (Win_Arg : in out CuBit.UI.App.Window;
+      Reason  : CuBit.UI.Input.Close_Reason)
+   is
+      pragma Unreferenced (Win_Arg, Reason);
+   begin
+      View.Model.State := MM.Rec_Idle;
+      Sync_Input_Stream;
+   end On_Shutdown;
+
    procedure Run_UI is new CuBit.UI.App.Run
      (ui            => UI_St,
       controls      => Controls,
@@ -352,6 +369,7 @@ procedure Main is
       Handle_Event  => Handle_Event,
       Next_Deadline => Next_Deadline,
       On_Deadline   => On_Deadline,
+      Save_Recovery => On_Shutdown,
       Activity_Wait => True);
 
    Announced    : Boolean;
@@ -393,6 +411,8 @@ begin
    end if;
 
    Run_UI (Win);
+   View.Model.State := MM.Rec_Idle;
+   Sync_Input_Stream;
    CuBit.UI.App.Close (Win);
    CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Success);
 end Main;

@@ -116,6 +116,7 @@ is
    Op_Inquiry_Cancel             : constant HCI_Opcode := 16#0402#;
    Op_Create_Connection          : constant HCI_Opcode := 16#0405#;
    Op_Disconnect                 : constant HCI_Opcode := 16#0406#;
+   Op_Create_Connection_Cancel   : constant HCI_Opcode := 16#0408#;
    Op_Accept_Connection_Request  : constant HCI_Opcode := 16#0409#;
    Op_Link_Key_Request_Reply     : constant HCI_Opcode := 16#040B#;
    Op_Link_Key_Request_Neg_Reply : constant HCI_Opcode := 16#040C#;
@@ -125,6 +126,7 @@ is
    Op_IO_Cap_Request_Reply       : constant HCI_Opcode := 16#042B#;
    Op_User_Confirm_Reply         : constant HCI_Opcode := 16#042C#;
    Op_User_Confirm_Neg_Reply     : constant HCI_Opcode := 16#042D#;
+   Op_IO_Cap_Request_Neg_Reply   : constant HCI_Opcode := 16#0434#;
    Op_Set_Event_Mask             : constant HCI_Opcode := 16#0C01#;
    Op_Reset                      : constant HCI_Opcode := 16#0C03#;
    Op_Write_Local_Name           : constant HCI_Opcode := 16#0C13#;

@@ -170,7 +170,7 @@ procedure Main is
          CV.Set_Notice (View.State, "");
       else
          View.State.Streaming := False;
-         CV.Set_Notice (View.State, "Unable to start camera stream.");
+         CV.Set_Notice (View.State, "Unable to start camera stream.", Is_Error => True);
       end if;
    end Start_Stream;
 
@@ -210,10 +210,11 @@ procedure Main is
       end if;
    end Query_Camera_List;
 
-   procedure Send_Heartbeat is
+   procedure Send_Heartbeat (Interrupted : out Boolean) is
       Msg : Message := NULL_MESSAGE;
       Res : HIPC.Call_Result;
    begin
+      Interrupted := False;
       if Active_Stream = UVC_Types.No_Stream or else not H.Valid (Cam_Ep) then
          return;
       end if;
@@ -226,9 +227,12 @@ procedure Main is
          Deadline => Deadline_Ms (500),
          Handles  => [],
          Capacity => 0);
-      if Res.Answered and then Msg.tag.label /= CP.Reply_OK then
+      if not Res.Answered or else Msg.tag.label /= CP.Reply_OK then
          Active_Stream := UVC_Types.No_Stream;
          View.State.Streaming := False;
+         View.State.Has_Frame := False;
+         CV.Set_Notice (View.State, "Camera stream interrupted.", Is_Error => True);
+         Interrupted := True;
       end if;
    end Send_Heartbeat;
 
@@ -430,30 +434,94 @@ procedure Main is
                 Arena_Offset => Data_Off,
                 others       => <>),
                Written, Op_Status)
+              or else Written = 0
+              or else Written > Unsigned_64 (Chunk)
             then
-               Fail_Code := Op_Status;
+               Fail_Code := (if Op_Status /= 0 then Op_Status else FSP.REPLY_IO_ERROR);
                OK := False;
                exit;
             end if;
-            Pos := Pos + Chunk;
+            Pos := Pos + Natural (Written);
          end;
       end loop;
 
       declare
-         Aux_Val      : Unsigned_64;
-         Aux_St       : Unsigned_32;
+         Aux_Val  : Unsigned_64;
+         Flush_St : Unsigned_32;
+         Close_St : Unsigned_32;
          pragma Warnings (Off, Aux_Val);
-         pragma Warnings (Off, Aux_St);
-         Ignore_Flush : constant Boolean :=
-           Run_FS ((Operation => FQ.Queue_Flush, Handle => Handle, others => <>), Aux_Val, Aux_St);
+         pragma Warnings (Off, Close_St);
+         Flush_OK : constant Boolean :=
+           Run_FS ((Operation => FQ.Queue_Flush, Handle => Handle, others => <>), Aux_Val, Flush_St);
          Ignore_Close : constant Boolean :=
-           Run_FS ((Operation => FQ.Queue_Close, Handle => Handle, others => <>), Aux_Val, Aux_St);
-         pragma Unreferenced (Ignore_Flush, Ignore_Close);
+           Run_FS ((Operation => FQ.Queue_Close, Handle => Handle, others => <>), Aux_Val, Close_St);
+         pragma Unreferenced (Ignore_Close);
       begin
-         null;
+         if OK and then not Flush_OK then
+            Fail_Code := Flush_St;
+            OK := False;
+         end if;
       end;
       return OK;
    end Write_File_Bytes;
+
+   function File_Exists (Path : String) return Boolean is
+      Arena_Base : System.Address;
+      Tag        : FS.Token;
+      Comp       : FQ.Queues.Completion;
+      Got        : Boolean;
+      Waited     : FS.Wait_Result;
+      Handle     : Unsigned_64 := 0;
+      DL         : constant Unsigned_64 := Deadline_Ms (1_000);
+   begin
+      if not FS_Open or else Path'Length = 0 or else Path'Length > 512 then
+         return False;
+      end if;
+      Arena_Base := FS.Arena (FS_Session);
+      if Arena_Base = System.Null_Address or else not FS.Can_Submit (FS_Session) then
+         return False;
+      end if;
+      declare
+         P_Mem : array (0 .. 511) of Character with Import, Address => Arena_Base;
+      begin
+         for I in 0 .. Path'Length - 1 loop
+            P_Mem (I) := Path (Path'First + I);
+         end loop;
+      end;
+      FS.Submit
+        (FS_Session,
+         (Operation    => FQ.Queue_Open,
+          Options      => Unsigned_32 (FSP.OPEN_READ_ONLY),
+          Length       => Unsigned_64 (Path'Length),
+          Arena_Offset => 0,
+          others       => <>),
+         Tag);
+      loop
+         FS.Reap (FS_Session, Comp, Got);
+         if Got and then Comp.Tag = Tag then
+            if Comp.Answer.Status = FSP.REPLY_OK then
+               Handle := Comp.Answer.Value;
+               if FS.Can_Submit (FS_Session) then
+                  FS.Submit (FS_Session, (Operation => FQ.Queue_Close, Handle => Handle, others => <>), Tag);
+                  loop
+                     FS.Reap (FS_Session, Comp, Got);
+                     exit when Got and then Comp.Tag = Tag;
+                     exit when CuBit.Monotonic.Milliseconds >= DL;
+                     FS.Wait_Answer (FS_Session, DL, Waited);
+                     exit when Waited = FS.Queue_Ended;
+                  end loop;
+               end if;
+               return True;
+            end if;
+            return False;
+         elsif not Got then
+            exit when CuBit.Monotonic.Milliseconds >= DL;
+            FS.Wait_Answer (FS_Session, DL, Waited);
+            exit when Waited = FS.Queue_Ended;
+         end if;
+      end loop;
+      return False;
+   end File_Exists;
 
    procedure Take_Snapshot is
       Out_Len   : Natural := 0;
@@ -461,6 +529,7 @@ procedure Main is
       Buf       : PNG_Buf_Ptr := null;
       Required  : Positive;
       Fail_Code : Unsigned_32 := 0;
+      Candidate : Natural := View.State.Snapshot_Count + 1;
    begin
       if not View.State.Has_Frame or else View.State.Frame_Pixels = null
         or else View.State.Frame_W = 0 or else View.State.Frame_H = 0
@@ -468,30 +537,45 @@ procedure Main is
          return;
       end if;
       Required := Img.PNG_Max_Encoded_Bytes (View.State.Frame_W, View.State.Frame_H);
-      Buf := new Img.Byte_Array (1 .. Required);
+      begin
+         Buf := new Img.Byte_Array (1 .. Required);
+      exception
+         when Storage_Error =>
+            CV.Set_Notice (View.State, "Out of memory encoding snapshot.", Is_Error => True);
+            return;
+      end;
       Img.Encode_PNG
         (View.State.Frame_Pixels.all, View.State.Frame_W, View.State.Frame_H,
          Buf.all, Out_Len, Status);
       if Status /= Img.OK or else Out_Len = 0 then
          Free_PNG_Buf (Buf);
-         CV.Set_Notice (View.State, "Snapshot encode failed.");
+         CV.Set_Notice (View.State, "Snapshot encode failed.", Is_Error => True);
          return;
       end if;
 
-      View.State.Snapshot_Count := View.State.Snapshot_Count + 1;
+      --  Advance past existing files so relaunching Camera never overwrites
+      --  earlier snapshots, and only commit Snapshot_Count after save succeeds.
+      for Probe in 1 .. 256 loop
+         pragma Unreferenced (Probe);
+         exit when not File_Exists ("@home/Pictures/camera-" & Trim_Nat (Candidate) & ".png");
+         Candidate := Candidate + 1;
+      end loop;
+
       declare
-         Name : constant String := "camera-" & Trim_Nat (View.State.Snapshot_Count) & ".png";
+         Name : constant String := "camera-" & Trim_Nat (Candidate) & ".png";
          Path : constant String := "@home/Pictures/" & Name;
          OK   : constant Boolean :=
            Write_File_Bytes ("@home/Pictures", Path, Buf (1 .. Out_Len), Fail_Code);
       begin
          Free_PNG_Buf (Buf);
          if OK then
+            View.State.Snapshot_Count := Candidate;
             CV.Set_Notice (View.State, "Saved " & Path);
          else
             CV.Set_Notice
               (View.State,
-               "Could not save " & Name & " (" & FS_Status_Text (Fail_Code) & ").");
+               "Could not save " & Name & " (" & FS_Status_Text (Fail_Code) & ").",
+               Is_Error => True);
          end if;
       end;
    end Take_Snapshot;
@@ -525,7 +609,9 @@ procedure Main is
       Colors : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
       Act    : CV.Host_Action := CV.Action_None;
    begin
+      CuBit.UI.State.Begin_Frame (UI_St);
       CV.Render (View, C, Full, Damage, Colors, UI_St, Controls, Act);
+      CuBit.UI.State.Finish_Frame (UI_St);
       if Act /= CV.Action_None then
          Pending_Action := Act;
       end if;
@@ -585,18 +671,28 @@ procedure Main is
       end if;
 
       if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+         TT.Dismiss (View.Tip, Tip_Dmg);
          declare
             Chord   : constant CuBit.Keys.Chord := CuBit.UI.Input.Chord_Of (Event);
             Handled : Boolean := False;
             Act     : CV.Host_Action := CV.Action_None;
+            Prev_F  : constant CuBit.UI.Controls.Control_ID := View.Focus.Focused;
          begin
             CV.Handle_Key (View, Chord, Handled, Act);
+            if View.Focus.Focused /= Prev_F then
+               TT.Focus_On (View.Tip, View.Tips, Controls, View.Focus.Focused, Now_Ms, Tip_Dmg);
+            end if;
             if Handled then
                Execute_Action (Act, Running);
                Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
                return;
             end if;
          end;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_DOWN then
+         TT.Dismiss (View.Tip, Tip_Dmg);
+         if not CuBit.UI.Is_Empty (Tip_Dmg) then
+            Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+         end if;
       elsif Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
          TT.Pointer_At
            (View.Tip, View.Tips, Controls,
@@ -609,13 +705,18 @@ procedure Main is
    end Handle_Event;
 
    function Next_Deadline return Unsigned_64 is
-      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Now     : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Tip_Due : constant Unsigned_64 := TT.Next_Deadline (View.Tip);
+      Base    : constant Unsigned_64 :=
+        (if View.State.Streaming then Now + 33 else Now + 500);
    begin
-      if View.State.Streaming then
-         return Now + 33;  --  ~30 fps live preview refresh
-      else
-         return Now + 500; --  check camera hotplug every 500 ms
+      if Pending_Action /= CV.Action_None then
+         return 1;
       end if;
+      if Tip_Due /= 0 and then Tip_Due < Base then
+         return Tip_Due;
+      end if;
+      return Base;
    end Next_Deadline;
 
    procedure On_Deadline
@@ -623,8 +724,14 @@ procedure Main is
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
-      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Now     : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Tip_Dmg : CuBit.UI.Rect := (0, 0, 0, 0);
    begin
+      TT.Tick (View.Tip, View.Tips, Now, Tip_Dmg);
+      if not CuBit.UI.Is_Empty (Tip_Dmg) then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      end if;
+
       if Pending_Action /= CV.Action_None then
          declare
             Act : constant CV.Host_Action := Pending_Action;
@@ -640,8 +747,15 @@ procedure Main is
             Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
          end if;
          if Now >= Last_Beat_Ms + 1_000 then
-            Send_Heartbeat;
-            Last_Beat_Ms := Now;
+            declare
+               Interrupted : Boolean := False;
+            begin
+               Send_Heartbeat (Interrupted);
+               Last_Beat_Ms := Now;
+               if Interrupted then
+                  Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+               end if;
+            end;
          end if;
       elsif Now >= Last_Poll_Ms + 1_000 then
          declare
@@ -699,6 +813,8 @@ begin
    then
       if MO.Map (FB_Mem, Writable => True, Address => FB_Addr) /= Memory_Object_ABI.Done then
          FB_Addr := System.Null_Address;
+         Ignore_B := MO.Close (FB_Mem);
+         FB_Mem := MO.No_Memory;
       end if;
    end if;
 

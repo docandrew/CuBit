@@ -521,6 +521,39 @@ is
    ---------------------------------------------------------------------------
    --  Bounded L2CAP Channel State Machine
    ---------------------------------------------------------------------------
+   procedure Allocate_CID
+     (Table  : in out Channel_Table;
+      Picked : out Dynamic_CID)
+   with Global => null
+   is
+      Cand : Dynamic_CID := Table.Next_CID;
+      Used : Boolean;
+   begin
+      Picked := Cand;
+      for Attempt in 1 .. Max_Channels + 1 loop
+         pragma Loop_Invariant (Picked = Table.Next_CID);
+         Used := False;
+         for S in Channel_Slot loop
+            pragma Loop_Invariant (Picked = Table.Next_CID);
+            if Table.Channels (S).State /= Ch_Closed
+              and then Table.Channels (S).Local_CID = Cand
+            then
+               Used := True;
+            end if;
+         end loop;
+         if not Used then
+            Picked := Cand;
+            Table.Next_CID :=
+              (if Cand = Dynamic_CID'Last then Dynamic_CID'First else Cand + 1);
+            return;
+         end if;
+         Cand := (if Cand = Dynamic_CID'Last then Dynamic_CID'First else Cand + 1);
+      end loop;
+      Picked := Table.Next_CID;
+      Table.Next_CID :=
+        (if Table.Next_CID = Dynamic_CID'Last then Dynamic_CID'First else Table.Next_CID + 1);
+   end Allocate_CID;
+
    procedure Open_Channel
      (Table     : in out Channel_Table;
       Handle    : Active_Conn_Handle;
@@ -535,13 +568,9 @@ is
       Allocated := False;
 
       for S in Channel_Slot loop
+         pragma Loop_Invariant (not Allocated and then Local_CID = CID_Null);
          if Table.Channels (S).State = Ch_Closed then
-            Picked := Table.Next_CID;
-            if Table.Next_CID = Dynamic_CID'Last then
-               Table.Next_CID := Dynamic_CID'First;
-            else
-               Table.Next_CID := Table.Next_CID + 1;
-            end if;
+            Allocate_CID (Table, Picked);
             Table.Channels (S) :=
               (State      => Ch_Wait_Connect_Rsp,
                Handle     => Handle,
@@ -568,22 +597,20 @@ is
       Local_CID  : out L2CAP_CID;
       Allocated  : out Boolean)
    is
+      Picked : Dynamic_CID;
    begin
       Local_CID := CID_Null;
       Allocated := False;
       for S in Channel_Slot loop
+         pragma Loop_Invariant (not Allocated and then Local_CID = CID_Null);
          if Table.Channels (S).State = Ch_Closed then
-            Local_CID := Table.Next_CID;
-            if Table.Next_CID = Dynamic_CID'Last then
-               Table.Next_CID := Dynamic_CID'First;
-            else
-               Table.Next_CID := Table.Next_CID + 1;
-            end if;
+            Allocate_CID (Table, Picked);
+            Local_CID := Picked;
             Table.Channels (S) :=
               (State      => Ch_Wait_Config,
                Handle     => Handle,
                PSM        => PSM,
-               Local_CID  => Local_CID,
+               Local_CID  => Picked,
                Remote_CID => Remote_CID,
                Local_MTU  => Local_MTU,
                Remote_MTU => Default_L2CAP_MTU,

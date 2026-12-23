@@ -10,6 +10,7 @@ with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Notifications;
 with Startup;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Process_Events;
 with CuBit.Net_Channels;
 with CuBit.Settings;
 with CuBit.Filesystems;
@@ -1965,6 +1966,9 @@ begin
       end loop;
 
       Poll_Service_Request (From, Request, Found);
+      if not Found then
+         CuBit.Process_Events.Serve_Defaults;
+      end if;
       Client_Now := From;
       if Found then
          Progress := True;

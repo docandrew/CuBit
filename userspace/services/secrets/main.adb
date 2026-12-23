@@ -24,6 +24,7 @@ with System;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Log;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Process_Events;
 with CuBit.Secure_Zero;
 with CuBit.Filesystems;
 with CuBit.Handles;
@@ -6192,6 +6193,7 @@ procedure Main is
            (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + 5_000));
          Tag := CuBit.Memory_Loans.Call_Lending
            (TPM_Endpoint, Msg, HW_Loan, Writable => True, Deadline => DL);
+         CuBit.Memory_Loans.Revoke_Peers (HW_Loan);
          if Ending_Of (Tag) /= Call_Answered or else Tag.label /= TP.Reply_OK
            or else Msg.words (0) /= 32
          then
@@ -6418,6 +6420,7 @@ begin
    CuBit.Log.Info ("secrets: ready");
    loop
       exit when Handoff_Exit;
+      CuBit.Process_Events.Serve_Defaults;
       Poll_Service_Request (From, Request, Found);
       Client_Now := From;
       if Found then

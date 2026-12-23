@@ -3552,12 +3552,17 @@ procedure main is
       end if;
    end loadBarsOnlyWidth;
 
+   micPulseDueMs  : Unsigned_64 := 0;
+   micPulsePhase  : Boolean := False;
+
+   function customWidgetsShownWidth return Natural;
+
    function loadBarsWidth return Natural is
       bars : constant Natural := loadBarsOnlyWidth;
    begin
       if bars = 0 then
          return 0;
-      elsif DSI.Count (statusShown) > 0 then
+      elsif customWidgetsShownWidth > 0 or else DSI.Count (statusShown) > 0 then
          return bars + DBS.Status_Divider_Before_Icons + 1 + DBS.Status_Divider_After_Icons;
       else
          return bars + DBS.Status_Divider_Before_Clock_From_Load + 1 + DBS.Status_Divider_After_Clock;
@@ -3577,9 +3582,10 @@ procedure main is
          Level    => IB.Percent (Natural'Min (100, Low_P)),
          Known    => True,
          Compact  => IB.Pill,
-         Fill     => (if Low_P <= 20 then 16#D51A36#
-                      elsif Low_P <= 35 then 16#D98218#
-                      else 16#207848#),
+         --  High-contrast WCAG AA fills with white ink even under top rim highlight.
+         Fill     => (if Low_P <= 20 then 16#B91C1C#
+                      elsif Low_P <= 35 then 16#9A4D00#
+                      else 16#146032#),
          Ink      => 16#FFFFFF#,
          Side_Ink => CuBit.UI.Color (deskbarColors.Active_Text));
    end bluetoothBatteryBadge;
@@ -3639,13 +3645,43 @@ procedure main is
               DBS.Status_Divider_Before_Icons + 1 + DBS.Status_Divider_After_Icons);
    end customWidgetsWidth;
 
+   --  Never let untrusted client Deskbar widgets push statusRect over the
+   --  display width and hide unforgeable CAM/MIC privacy indicators or clock.
+   function baseStatusWidth return Natural is
+      bars : constant Natural := loadBarsOnlyWidth;
+      barsW : constant Natural :=
+        (if bars = 0 then 0
+         elsif DSI.Count (statusShown) > 0
+         then bars + DBS.Status_Divider_Before_Icons + 1 + DBS.Status_Divider_After_Icons
+         else bars + DBS.Status_Divider_Before_Clock_From_Load + 1 + DBS.Status_Divider_After_Clock);
+   begin
+      return 2 * DBS.Status_Padding +
+        (if DN.Unread (notifications) > 0 then DBS.Badge_Size + DBS.Status_Badge_Gap else 0) +
+        barsW +
+        statusIconsWidth +
+        uiTextWidth ("00:00");
+   end baseStatusWidth;
+
+   function customWidgetsShownWidth return Natural is
+      cw : constant Natural := customWidgetsWidth;
+   begin
+      if cw = 0 then
+         return 0;
+      end if;
+      if primaryBounds.w >= baseStatusWidth + cw + 2 * DBS.Bar_Inset then
+         return cw;
+      end if;
+      return 0;
+   end customWidgetsShownWidth;
+
    --  The status button: notification count (when unread), the load
-   --  bars, custom CVIF widgets, the shown items, then the clock.
+   --  bars, custom CVIF widgets (only when they fit without displacing system
+   --  privacy indicators), the shown items, then the clock.
    function statusWidth return Natural is
      (2 * DBS.Status_Padding +
       (if DN.Unread (notifications) > 0 then DBS.Badge_Size + DBS.Status_Badge_Gap else 0) +
       loadBarsWidth +
-      customWidgetsWidth +
+      customWidgetsShownWidth +
       statusIconsWidth +
       uiTextWidth ("00:00"));
 
@@ -11238,7 +11274,7 @@ procedure main is
                x := x + rw;
             end if;
             if cw > 0 or else rw > 0 then
-               if DCW.Active_Count (customWidgets) > 0 or else iconCount > 0 then
+               if customWidgetsShownWidth > 0 or else iconCount > 0 then
                   drawStatusDivider (UC, x + DBS.Status_Divider_Before_Icons, r, C);
                   x := x + DBS.Status_Divider_Before_Icons + 1 + DBS.Status_Divider_After_Icons;
                else
@@ -11248,7 +11284,8 @@ procedure main is
             end if;
          end;
          declare
-            cwCount : constant DCW.Widget_Count := DCW.Active_Count (customWidgets);
+            cwCount : constant DCW.Widget_Count :=
+              (if customWidgetsShownWidth > 0 then DCW.Active_Count (customWidgets) else 0);
             cwDrawn : Natural := 0;
          begin
             if cwCount > 0 then
@@ -11314,7 +11351,7 @@ procedure main is
                      end;
                   when DSI.Mic_Active =>
                      declare
-                        Pulse_On : constant Boolean := ((nowMs / 500) mod 2) = 0;
+                        Pulse_On : constant Boolean := micPulsePhase;
                         Dot_Col  : constant CuBit.UI.Color :=
                           (if Pulse_On then 16#FF3B30# else 16#D51A36#);
                         Pill_X   : constant Natural := x + Desktop_Icons.ICON_SIZE + 4;
@@ -11354,9 +11391,11 @@ procedure main is
                      begin
                         DSA.Draw (UC, x, glyphY, Icon_Ref);
                         if B_Cnt > 1 then
+                           --  Place multi-device count at Top_Left so it never
+                           --  overlaps the Bottom_Right compact battery pill.
                            IB.Draw
                              (UC, IR,
-                              (Form => IB.Count, Position => IB.Top_Right, Value => B_Cnt,
+                              (Form => IB.Count, Position => IB.Top_Left, Value => B_Cnt,
                                Fill => CuBit.UI.Color (C.Badge),
                                Ink  => CuBit.UI.Color (C.Badge_Text), others => <>),
                               Bluetooth_Mark);
@@ -17449,13 +17488,32 @@ procedure main is
             Decoded : constant DP.Deskbar_Widget_Decoding :=
               DP.Decode_Deskbar_Widget (CuBit.Desktop_Messages.To_Wire (request));
             OK : Boolean := False;
+
+            function Starts_With (S, Prefix : String) return Boolean is
+              (S'Length >= Prefix'Length
+               and then S (S'First .. S'First + Prefix'Length - 1) = Prefix);
+
+            --  Block client widgets from spoofing trusted System/Privacy
+            --  status icons inside the Deskbar tray.
+            function Is_Reserved_System_Icon (Name : String) return Boolean is
+              (Name = "video" or else Name = "media-record"
+               or else Name = "microphone" or else Name = "headphones"
+               or else Name = "bluetooth" or else Name = "lock"
+               or else Name = "shield" or else Name = "security"
+               or else Starts_With (Name, "battery")
+               or else Starts_With (Name, "wifi")
+               or else Starts_With (Name, "volume")
+               or else Starts_With (Name, "bt-"));
          begin
             if Decoded.Valid then
                declare
-                  V   : DP.Deskbar_Widget_Request renames Decoded.Value;
-                  Ref : constant DSA.Icon_Ref := DSA.Lookup (V.Icon (1 .. V.Icon_Len));
+                  V        : DP.Deskbar_Widget_Request renames Decoded.Value;
+                  Icon_Str : constant String := V.Icon (1 .. V.Icon_Len);
+                  Ref      : constant DSA.Icon_Ref := DSA.Lookup (Icon_Str);
                begin
-                  if CuBit.UI.Icon_Catalogs."/=" (Ref, CuBit.UI.Icon_Catalogs.No_Icon) then
+                  if CuBit.UI.Icon_Catalogs."/=" (Ref, CuBit.UI.Icon_Catalogs.No_Icon)
+                    and then not Is_Reserved_System_Icon (Icon_Str)
+                  then
                      DCW.Upsert (customWidgets, To_Word (from), V, OK);
                      if OK then
                         scheduleRedrawRect (inflateRect (taskbarRect, 2));
@@ -19888,6 +19946,16 @@ procedure main is
       begin
          Desktop_Camera_Privacy.Poll (now, camChanged);
          Desktop_Bluetooth_Battery.Poll (now, btChanged);
+         if masterAudio.Available and then masterAudio.Capture_Active then
+            if micPulseDueMs = 0 or else now >= micPulseDueMs then
+               micPulsePhase := not micPulsePhase;
+               micPulseDueMs := (if now <= Unsigned_64'Last - 500 then now + 500 else Unsigned_64'Last);
+               camChanged := True;
+            end if;
+         else
+            micPulseDueMs := 0;
+            micPulsePhase := False;
+         end if;
          if camChanged or else btChanged then
             scheduleRedrawRect (unionRect (oldTray, rightTrayRect));
          end if;
@@ -20325,7 +20393,7 @@ procedure main is
       if not isEmpty (ramMonitorRect) and then pointInRect (x, y, ramMonitorRect) then
          return (Kind => DT.RAM_Monitor);
       end if;
-      left := left + loadBarsWidth;
+      left := left + loadBarsWidth + customWidgetsShownWidth;
       for I in DSI.Item loop
          if shown (I) then
             if x >= left and then x < left + statusItemWidth (I) then
@@ -21700,7 +21768,7 @@ procedure main is
                   damage := unionRect (damage, inflateRect (oldR, DROP_SHADOW_DEPTH + 4));
                   if Hit = 2 then
                      if Desktop_Shutdown.Current = Desktop_Shutdown.Confirming then
-                        Desktop_Shutdown.Confirm;
+                        Desktop_Shutdown.Begin_Confirm;
                      else
                         Desktop_Shutdown.Dismiss;
                      end if;
@@ -23004,7 +23072,7 @@ procedure main is
                elsif key in UIK.Enter | UIK.Keypad_Enter | UIK.Space then
                   if Desktop_Shutdown.Current = Desktop_Shutdown.Confirming then
                      if shutdownFocused = 1 then
-                        Desktop_Shutdown.Confirm;
+                        Desktop_Shutdown.Begin_Confirm;
                      else
                         Desktop_Shutdown.Cancel;
                         Desktop_Shutdown.Dismiss;
@@ -26896,6 +26964,21 @@ begin
          flushFrame;
          flushCursorPresent;
          pumpPresentation;
+         if Desktop_Shutdown.Has_Pending_Request
+           and then ((not framePending
+                      and then CP.Current (presentations (primaryOutput).Transfer) /= CP.In_Flight)
+                     or else (Desktop_Shutdown.Started_At_Ms > 0
+                              and then nowMs >= Desktop_Shutdown.Started_At_Ms + 100))
+         then
+            declare
+               Refused_Redraw : Boolean;
+            begin
+               Desktop_Shutdown.Dispatch_Pending_Request (Refused_Redraw);
+               if Refused_Redraw then
+                  scheduleRedrawRect (inflateRect (shutdownDialogRect, DROP_SHADOW_DEPTH + 4));
+               end if;
+            end;
+         end if;
          phaseMark (Phase_Frame);
          --  Drawn: the windows' presented pixels have been read.
          if not framePending then
@@ -27085,6 +27168,9 @@ begin
                   if Desktop_Camera_Privacy.Next_Due_Ms < Unsigned_64'Last and then
                     (nextDueMs = 0 or else Desktop_Camera_Privacy.Next_Due_Ms < nextDueMs)
                   then nextDueMs := Desktop_Camera_Privacy.Next_Due_Ms; end if;
+                  if micPulseDueMs /= 0 and then
+                    (nextDueMs = 0 or else micPulseDueMs < nextDueMs)
+                  then nextDueMs := micPulseDueMs; end if;
                   if ringlessReapDueMs /= 0 and then
                     (nextDueMs = 0 or else ringlessReapDueMs < nextDueMs)
                   then nextDueMs := ringlessReapDueMs; end if;

@@ -223,26 +223,37 @@ package body USB_Video_Service is
                Mapped    : System.Address := System.Null_Address;
                Ignore_MO : Memory_Object_ABI.Outcome;
                Ignore_B  : Boolean;
-               pragma Unreferenced (Ignore_MO, Ignore_B);
+               Ignore_C  : HIPC.Close_Result;
+               pragma Unreferenced (Ignore_MO, Ignore_B, Ignore_C);
+
+               procedure Cleanup_Offered (Keep_Mem : Boolean := False; Keep_Wake : Boolean := False) is
+               begin
+                  if not Keep_Mem then
+                     if Acc_Mem.OK then
+                        Ignore_B := MO.Close (Acc_Mem.Value);
+                     elsif Offered.Count >= 1 then
+                        Ignore_C := HIPC.Close (HIPC.Carried_At (Offered, 1));
+                     end if;
+                  end if;
+                  if not Keep_Wake then
+                     if Acc_Wake.OK then
+                        Ignore_B := Notif.Close (Acc_Wake.Value);
+                     elsif Offered.Count >= 2 then
+                        Ignore_C := HIPC.Close (HIPC.Carried_At (Offered, 2));
+                     end if;
+                  end if;
+               end Cleanup_Offered;
             begin
                if not Acc_Mem.OK
                  or else MO.Page_Count_Of (Acc_Mem.Value) < Unsigned_64 (UVC_Packet_Ring.Ring_Pages)
                then
-                  if Acc_Mem.OK then
-                     Ignore_B := MO.Close (Acc_Mem.Value);
-                  end if;
-                  if Acc_Wake.OK then
-                     Ignore_B := Notif.Close (Acc_Wake.Value);
-                  end if;
+                  Cleanup_Offered;
                   Reply_Now (Sender, P.Reply_Err, 1, P.Err_Bad_Loan);
                   return;
                end if;
 
                if MO.Adopt (Acc_Mem.Value) /= Memory_Object_ABI.Done then
-                  Ignore_B := MO.Close (Acc_Mem.Value);
-                  if Acc_Wake.OK then
-                     Ignore_B := Notif.Close (Acc_Wake.Value);
-                  end if;
+                  Cleanup_Offered;
                   Reply_Now (Sender, P.Reply_Err, 1, P.Err_Bad_Loan);
                   return;
                end if;
@@ -251,10 +262,7 @@ package body USB_Video_Service is
                  or else System."=" (Mapped, System.Null_Address)
                then
                   Ignore_MO := MO.Unadopt (Acc_Mem.Value);
-                  Ignore_B := MO.Close (Acc_Mem.Value);
-                  if Acc_Wake.OK then
-                     Ignore_B := Notif.Close (Acc_Wake.Value);
-                  end if;
+                  Cleanup_Offered;
                   Reply_Now (Sender, P.Reply_Err, 1, P.Err_Bad_Loan);
                   return;
                end if;
@@ -264,6 +272,8 @@ package body USB_Video_Service is
                Ring_Addr := Mapped;
                if Acc_Wake.OK then
                   Video_Wake := Acc_Wake.Value;
+               else
+                  Cleanup_Offered (Keep_Mem => True, Keep_Wake => False);
                end if;
                XHCI.Set_Video_Ring_Target (Ring_Addr);
                Reply_Now (Sender, P.Reply_OK, 1, XHCI.Video_Generation);

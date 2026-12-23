@@ -18,7 +18,6 @@ with Interfaces; use Interfaces;
 with System;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Console_Route;
-with CuBit.Control_Events;
 with CuBit.Handles;
 with CuBit.Handles.Devices;
 with CuBit.Handles.IPC;
@@ -26,6 +25,8 @@ with CuBit.Handles.Memory_Objects;
 with CuBit.Log;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Monotonic;
+with CuBit.Process_Events;
 with CuBit.Secure_Zero;
 with CuBit.TPM_Protocol;
 with Domain_Identities;
@@ -146,14 +147,19 @@ procedure Main is
       Resp_Len := 0;
       OK       := False;
 
-      --  1. Request Locality 0
-      Write_32 (LOC_CTRL, 1);
-      for I in 1 .. Poll_Limit loop
-         if (Read_32 (LOC_STATE) and 16#82#) = 16#82# then
-            Ready := True;
-            exit;
-         end if;
-      end loop;
+      --  1. Request Locality 0 (bounded by monotonic clock, max 250 ms)
+      declare
+         Deadline : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + 250;
+      begin
+         Write_32 (LOC_CTRL, 1);
+         for I in 1 .. Poll_Limit loop
+            if (Read_32 (LOC_STATE) and 16#82#) = 16#82# then
+               Ready := True;
+               exit;
+            end if;
+            exit when I mod 256 = 0 and then CuBit.Monotonic.Milliseconds >= Deadline;
+         end loop;
+      end;
       if not Ready then
          Write_32 (LOC_CTRL, 2);
          return;
@@ -273,14 +279,19 @@ procedure Main is
       Resp_Len := 0;
       OK       := False;
 
-      --  1. Request Locality 0
-      Write_8 (TPM_ACCESS, 16#02#);
-      for I in 1 .. Poll_Limit loop
-         if (Read_8 (TPM_ACCESS) and 16#A0#) = 16#A0# then
-            Ready := True;
-            exit;
-         end if;
-      end loop;
+      --  1. Request Locality 0 (bounded by monotonic clock, max 250 ms)
+      declare
+         Deadline : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + 250;
+      begin
+         Write_8 (TPM_ACCESS, 16#02#);
+         for I in 1 .. Poll_Limit loop
+            if (Read_8 (TPM_ACCESS) and 16#A0#) = 16#A0# then
+               Ready := True;
+               exit;
+            end if;
+            exit when I mod 256 = 0 and then CuBit.Monotonic.Milliseconds >= Deadline;
+         end loop;
+      end;
       if not Ready then
          Write_8 (TPM_ACCESS, 16#20#);
          return;
@@ -417,13 +428,20 @@ procedure Main is
       end if;
       MMIO_Virt := System'To_Address (MMIO_Virt_Base);
 
-      --  Auto-detect PTP Interface Type at offset 0x30 (TPM_INTF_ID_0):
-      --    bits 3:0 = 1 => CRB; 0 or 15 => TIS/FIFO; 0xFFFF_FFFF => no device.
-      Intf_ID := Read_32 (16#30#);
-      if Intf_ID = 16#FFFF_FFFF# then
-         CuBit.Log.Info ("tpm.drv: no TPM 2.0 device decoded at MMIO base");
-         return;
-      end if;
+      --  Auto-detect PTP Interface Type at offset 0x30 (TPM_INTF_ID_0) and
+      --  verify a real TPM 2.0 responds at TPM_DID_VID (0x0F00):
+      --    both 0x0000_0000 and 0xFFFF_FFFF indicate no TPM decoded at MMIO.
+      declare
+         DID_VID : constant Unsigned_32 := Read_32 (16#0F00#);
+      begin
+         Intf_ID := Read_32 (16#30#);
+         if Intf_ID = 16#FFFF_FFFF# or else Intf_ID = 0
+           or else DID_VID = 16#FFFF_FFFF# or else DID_VID = 0
+         then
+            CuBit.Log.Info ("tpm.drv: no TPM 2.0 device decoded at MMIO base");
+            return;
+         end if;
+      end;
       if (Intf_ID and 16#0F#) = 1 then
          Active_Mode := Mode_CRB;
       else
@@ -1475,76 +1493,63 @@ procedure Main is
       Answer (From, FTP.Reply_OK, 32, Len => 1);
    end Handle_Unseal_Secret;
 
-   From           : Process_ID;
-   Request        : Message;
-   Stop_Requested : Boolean := False;
-   Ignore         : Unsigned_64;
+   From    : Process_ID;
+   Request : Message;
+   Found   : Boolean;
+   Ignore  : Unsigned_64;
    pragma Unreferenced (Ignore);
 begin
    HIPC.Accept_Handles (4);
    CuBit.Console_Route.Route_Named ("logstore");
+   CuBit.Messages.Exit_On_Stop;
    Probe_Hardware;
    Ignore := registerDriver (FTP.Service_Role, Startup.Registration);
    CuBit.Log.Info ("tpm.drv: registered service role 63");
 
    loop
-      declare
-         use type CuBit.Control_Events.Event_Kind, CuBit.Control_Events.Control_Kind;
-         Ev_Sender : Process_ID;
-         Ev_Msg    : Message;
-      begin
-         while Poll_Event (Ev_Msg, Ev_Sender) loop
-            if Ev_Sender = No_Process and then Ev_Msg.tag.label = CuBit.Control_Events.Control_Label then
+      CuBit.Process_Events.Serve_Defaults;
+      Poll_Service_Request (From, Request, Found);
+      if not Found then
+         if Wait_For_Activity_Until (Wait_Forever) = Unavailable then
+            CuBit.Log.Warning ("tpm.drv: activity wait unavailable");
+            return;
+         end if;
+      else
+         case Request.tag.label is
+            when FTP.Op_Status =>
                declare
-                  Ev : constant CuBit.Control_Events.Event :=
-                    CuBit.Control_Events.Decode
-                      (Ev_Msg.tag.label, Ev_Msg.tag.length,
-                       Ev_Msg.words (0), Ev_Msg.words (1), Ev_Msg.words (2));
+                  Flags : constant Unsigned_64 :=
+                    (if Active_Mode /= Mode_None
+                     then FTP.Flag_Present or FTP.Flag_PCR_Policy_Bound or FTP.Flag_Session_Encrypted
+                     else 0)
+                    or (if Active_Mode = Mode_CRB then FTP.Flag_CRB else 0)
+                    or (if Active_Mode = Mode_TIS then FTP.Flag_TIS else 0)
+                    or (if NV_Ready then FTP.Flag_NV_Ready else 0)
+                    or (if Boot_Policy.Active then FTP.Flag_Policy_Authorize else 0);
                begin
-                  if Ev.Kind = CuBit.Control_Events.Control and then Ev.Control = CuBit.Control_Events.Stop then
-                     Stop_Requested := True;
-                  end if;
+                  Answer (From, FTP.Reply_OK, Flags, Unsigned_64 (Manufacturer), Unsigned_64 (Firmware_Ver), 0);
                end;
-            end if;
-         end loop;
-      end;
-      exit when Stop_Requested;
-
-      receive (From, Request);
-      case Request.tag.label is
-         when FTP.Op_Status =>
-            declare
-               Flags : constant Unsigned_64 :=
-                 (if Active_Mode /= Mode_None
-                  then FTP.Flag_Present or FTP.Flag_PCR_Policy_Bound or FTP.Flag_Session_Encrypted
-                  else 0)
-                 or (if Active_Mode = Mode_CRB then FTP.Flag_CRB else 0)
-                 or (if Active_Mode = Mode_TIS then FTP.Flag_TIS else 0)
-                 or (if NV_Ready then FTP.Flag_NV_Ready else 0)
-                 or (if Boot_Policy.Active then FTP.Flag_Policy_Authorize else 0);
-            begin
-               Answer (From, FTP.Reply_OK, Flags, Unsigned_64 (Manufacturer), Unsigned_64 (Firmware_Ver), 0);
-            end;
-         when FTP.Op_Get_Random =>
-            Handle_Get_Random (From, Request);
-         when FTP.Op_Read_PCR11 =>
-            Handle_Read_PCR11 (From);
-         when FTP.Op_Seal_Secret =>
-            Handle_Seal_Secret (From, Request);
-         when FTP.Op_Unseal_Secret =>
-            Handle_Unseal_Secret (From, Request);
-         when FTP.Op_NV_Read_Counter =>
-            Handle_NV_Read (From, Request);
-         when FTP.Op_NV_Increment_Counter =>
-            Handle_NV_Increment (From, Request);
-         when FTP.Op_Extend_PCR =>
-            Handle_Extend_PCR (From, Request);
-         when FTP.Op_Set_Boot_Policy =>
-            Handle_Set_Boot_Policy (From, Request);
-         when FTP.Op_Get_Boot_Policy_Hash =>
-            Handle_Get_Boot_Policy_Hash (From);
-         when others =>
-            Answer (From, FTP.Reply_Error, FTP.Err_Bad_Request, Len => 1);
-      end case;
+            when FTP.Op_Get_Random =>
+               Handle_Get_Random (From, Request);
+            when FTP.Op_Read_PCR11 =>
+               Handle_Read_PCR11 (From);
+            when FTP.Op_Seal_Secret =>
+               Handle_Seal_Secret (From, Request);
+            when FTP.Op_Unseal_Secret =>
+               Handle_Unseal_Secret (From, Request);
+            when FTP.Op_NV_Read_Counter =>
+               Handle_NV_Read (From, Request);
+            when FTP.Op_NV_Increment_Counter =>
+               Handle_NV_Increment (From, Request);
+            when FTP.Op_Extend_PCR =>
+               Handle_Extend_PCR (From, Request);
+            when FTP.Op_Set_Boot_Policy =>
+               Handle_Set_Boot_Policy (From, Request);
+            when FTP.Op_Get_Boot_Policy_Hash =>
+               Handle_Get_Boot_Policy_Hash (From);
+            when others =>
+               Answer (From, FTP.Reply_Error, FTP.Err_Bad_Request, Len => 1);
+         end case;
+      end if;
    end loop;
 end Main;

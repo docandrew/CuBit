@@ -29,6 +29,9 @@ is
    --  ASCII "USBBTHCI", disjoint from Block_Unit_Badges, CCID, Music, HIDPW.
    BT_Badge : constant Unsigned_64 := 16#5553_4242_5448_4349#;
 
+   --  Unforgeable devmgr caller badge minted by procmgr solely for com.cubit.bluetooth.
+   Devmgr_BT_Caller_Tag : constant Unsigned_64 := 16#444D_4254_4341_0001#;
+
    --  devmgr.svc -> bluetooth.svc discovery (System_Domain only).
    --    words(0) = xHCI controller ordinal (0, 1, ...)
    --    Reply REPLY_OK: w0 = total xHCI count, w1 = 1 if badged endpoint carried.

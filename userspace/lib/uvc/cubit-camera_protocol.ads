@@ -17,6 +17,8 @@ package CuBit.Camera_Protocol with
 is
    Camera_Service_Role : constant := 64;
    Camera_Client_Tag   : constant Unsigned_64 := 16#4341_4D45_5241_0001#;
+   --  Read-only privacy status/inventory badge (minted for com.cubit.desktop).
+   Camera_Observer_Tag : constant Unsigned_64 := 16#4341_4D45_5241_0002#;
 
    --  Query attached camera inventory & negotiated/preferred mode.
    --  Reply:
@@ -78,6 +80,7 @@ is
    Err_Bad_Session   : constant Unsigned_64 := 4;
    Err_Hardware_Fail : constant Unsigned_64 := 5;
    Err_Unsupported   : constant Unsigned_64 := 6;
+   Err_Unauthorized  : constant Unsigned_64 := 7;
 
    function Pack_Mode_Word
      (Width   : UVC_Types.Frame_Width;

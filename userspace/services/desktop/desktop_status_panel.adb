@@ -93,7 +93,7 @@ package body Desktop_Status_Panel is
    type Dyn_Text is access all String;
    procedure Free_Text is new Ada.Unchecked_Deallocation (String, Dyn_Text);
 
-   Output_Cap_HDA   : aliased constant String := "Built-in HDA";
+   Output_Cap_HDA   : aliased constant String := "Built-in Audio";
    Output_Cap_USB   : aliased constant String := "USB Audio";
    Output_Cap_BT    : aliased constant String := "Bluetooth Audio";
    Output_BT_Caps   : array (BT_Output_Index) of Dyn_Text := [others => null];
@@ -103,6 +103,7 @@ package body Desktop_Status_Panel is
    Output_Def       : Combo.Model;
    Output_Rect      : Rect := (others => 0);
    Output_Shown     : Boolean := False;
+   Output_Enabled   : Boolean := False;
    Output_Pending   : Boolean := False;
    Output_Next      : Natural := 0;
 
@@ -459,10 +460,15 @@ package body Desktop_Status_Panel is
                end if;
                Output_Rect := (Drop_X, Drop_Y, Width - Pad - Drop_X, Drop_H);
                Output_Shown := True;
-               Focus.Register (Keys, ID_Output_Combo);
+               Output_Enabled :=
+                 V.Has_HDA or else V.Has_USB or else V.Has_Bluetooth or else V.BT_Out_Count > 0;
+               if Output_Enabled then
+                  Focus.Register (Keys, ID_Output_Combo);
+               end if;
             end;
          else
             Output_Shown := False;
+            Output_Enabled := False;
             Draw_UI_Text_Transparent (C, Pad, Text_Y (R), "Sound: no mixer", Colors.muted);
          end if;
          Y := Y + DBS.Panel_Row;
@@ -567,7 +573,9 @@ package body Desktop_Status_Panel is
       --  runtime, in words (Desktop_Power_Text), never colour alone.
       ------------------------------------------------------------------
       procedure Camera_Section is
-         R : Rect;
+         R     : Rect;
+         Val_X : constant Natural := Pad + Label_W;
+         Val_W : constant Natural := (if Width > Val_X + Pad then Width - Val_X - Pad else 0);
       begin
          Section (C, Row_Rect (DBS.Panel_Section), "Camera Privacy", Colors);
          Y := Y + DBS.Panel_Section;
@@ -576,14 +584,16 @@ package body Desktop_Status_Panel is
                    (if V.Camera_Active then DSA.Camera_Record else DSA.Camera));
          Draw_UI_Text_Transparent
            (C, Pad + Glyph_Size + DBS.Icon_Label_Gap, Text_Y (R), "Webcam", Colors.text);
-         Draw_UI_Text_Transparent
-           (C, Pad + Label_W, Text_Y (R), Image (V.Camera_Row),
-            (if V.Camera_Active then Colors.danger else Colors.text));
+         Draw_UI_Text_Fitted
+           (C, (Val_X, R.y, Val_W, R.h), Val_X, Text_Y (R), Image (V.Camera_Row),
+            (if V.Camera_Active then Colors.danger else Colors.text), Colors.face);
          Y := Y + DBS.Panel_Row;
       end Camera_Section;
 
       procedure Power_Section is
-         R : Rect;
+         R     : Rect;
+         Val_X : constant Natural := Pad + Label_W;
+         Val_W : constant Natural := (if Width > Val_X + Pad then Width - Val_X - Pad else 0);
       begin
          Section (C, Row_Rect (DBS.Panel_Section), "Power", Colors);
          Y := Y + DBS.Panel_Section;
@@ -591,33 +601,32 @@ package body Desktop_Status_Panel is
             R := Row_Rect (DBS.Panel_Row);
             DSA.Draw (C, Pad, R.y + (R.h - Glyph_Size) / 2, V.Power_Icon);
             Draw_UI_Text_Transparent (C, Pad + Glyph_Size + DBS.Icon_Label_Gap, Text_Y (R), "Battery", Colors.text);
-            Draw_UI_Text_Transparent (C, Pad + Label_W, Text_Y (R), Image (V.Power_Row), Colors.text);
+            Draw_UI_Text_Fitted (C, (Val_X, R.y, Val_W, R.h), Val_X, Text_Y (R), Image (V.Power_Row), Colors.text, Colors.face);
             Y := Y + DBS.Panel_Row;
          end if;
          if V.BT_Battery_Shown and then V.Wireless_Total = 0 then
             R := Row_Rect (DBS.Panel_Row);
             DSA.Draw (C, Pad, R.y + (R.h - Glyph_Size) / 2, DSA.Bluetooth);
             Draw_UI_Text_Transparent (C, Pad + Glyph_Size + DBS.Icon_Label_Gap, Text_Y (R), "Bluetooth", Colors.text);
-            Draw_UI_Text_Transparent (C, Pad + Label_W, Text_Y (R), Image (V.BT_Battery_Row), Colors.text);
+            Draw_UI_Text_Fitted (C, (Val_X, R.y, Val_W, R.h), Val_X, Text_Y (R), Image (V.BT_Battery_Row), Colors.text, Colors.face);
             Y := Y + DBS.Panel_Row;
          end if;
       end Power_Section;
 
       procedure Wireless_Section is
-         R    : Rect;
-         Icon : DSA.Icon_Ref;
+         R      : Rect;
+         Icon   : DSA.Icon_Ref;
+         Name_X : constant Natural := Pad + Glyph_Size + DBS.Icon_Label_Gap;
+         Avail  : constant Natural := (if Width > Name_X + Pad + 8 then Width - Name_X - Pad - 8 else 0);
+         Name_W : constant Natural := (Avail * 48) / 100;
+         Det_X  : constant Natural := Name_X + Name_W + 8;
+         Det_W  : constant Natural := (if Width > Det_X + Pad then Width - Det_X - Pad else 0);
       begin
          Section (C, Row_Rect (DBS.Panel_Section), "Wireless Devices", Colors);
          Y := Y + DBS.Panel_Section;
          for I in 1 .. V.Wireless_Total loop
             declare
-               W      : Wireless_Device_Entry renames V.Wireless_List (I);
-               Name_X : constant Natural := Pad + Glyph_Size + DBS.Icon_Label_Gap;
-               Name_W : constant Natural :=
-                 (if Label_W > Glyph_Size + DBS.Icon_Label_Gap + 8
-                  then Label_W - Glyph_Size - DBS.Icon_Label_Gap - 8 else 64);
-               Det_X  : constant Natural := Pad + Label_W;
-               Det_W  : constant Natural := (if Width > Det_X + Pad then Width - Det_X - Pad else 0);
+               W : Wireless_Device_Entry renames V.Wireless_List (I);
             begin
                R := Row_Rect (DBS.Panel_Row);
                Icon := (case W.Kind is
@@ -1046,7 +1055,8 @@ package body Desktop_Status_Panel is
          Combo.Draw
            (C, Map, Output_Combo, Output_Def, ID_Output_Combo, Output_Rect, Colors,
             Focused => Focus.Is_Focused (Keys, ID_Output_Combo),
-            Enabled => V.Has_HDA or else V.Has_USB or else V.Has_Bluetooth or else V.BT_Out_Count > 0);
+            Enabled => Output_Enabled);
+         Ring (C, Output_Rect, ID_Output_Combo, Colors);
       end if;
 
       Focus.End_Order (Keys);
@@ -1076,7 +1086,7 @@ package body Desktop_Status_Panel is
          begin
             Combo.Handle_Pointer
               (Output_Combo, Output_Def, Map, ID_Output_Combo, Hit, Act,
-               Changed, Handled, Enabled => True);
+               Changed, Handled, Enabled => Output_Enabled);
             if Pressed and then Handled then
                Focus.Set (Keys, ID_Output_Combo);
             end if;
@@ -1155,7 +1165,7 @@ package body Desktop_Status_Panel is
             end if;
             if Route_Combo then
                Combo.Handle_Key
-                 (Output_Combo, Output_Def, CK, C_Changed, C_Handled, Enabled => True);
+                 (Output_Combo, Output_Def, CK, C_Changed, C_Handled, Enabled => Output_Enabled);
                if C_Changed and then Combo.Selection (Output_Combo) in 1 .. Output_Def.Count then
                   declare
                      Sel : constant Natural := Combo.Selection (Output_Combo);

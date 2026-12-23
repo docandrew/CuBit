@@ -714,9 +714,12 @@ procedure main is
 
    --  netstack releases what Owner held: channels, listeners, arenas,
    --  scopes and their reservations (CuBit.Network_Authority.OP_RELEASE_OWNER).
-   procedure releaseNetworkOwner (owner : Process_ID) is
+   procedure releaseNetworkOwner
+     (owner    : Process_ID;
+      Deadline : Unsigned_64 := CuBit.Messages.Wait_Forever)
+   is
       request : Message := NULL_MESSAGE;
-      ignore : MessageTag;
+      tag     : MessageTag;
    begin
       if owner = No_Process then
          return;
@@ -724,15 +727,21 @@ procedure main is
       request.tag.label := CuBit.Network_Authority.OP_RELEASE_OWNER;
       request.tag.length := 1;
       request.words (0) := To_Word (owner);
-      ignore := capCall (PH.Network_Policy, request, CuBit.Messages.Wait_Forever);
+      tag := capCall (PH.Network_Policy, request, Deadline);
+      if Ending_Of (tag) = Call_Timed_Out then
+         Warnings.Warn ("procmgr: releaseNetworkOwner timed out for pid" & Image (owner));
+      end if;
    end releaseNetworkOwner;
 
    --  filesystem.svc releases what Owner held: handles (buffered writes
    --  harvested first), its request queue and grants, its access profile
    --  (CuBit.Filesystems.OP_RELEASE_OWNER).
-   procedure releaseFilesystemOwner (owner : Process_ID) is
+   procedure releaseFilesystemOwner
+     (owner    : Process_ID;
+      Deadline : Unsigned_64 := CuBit.Messages.Wait_Forever)
+   is
       request : Message := NULL_MESSAGE;
-      ignore : MessageTag;
+      tag     : MessageTag;
    begin
       if owner = No_Process then
          return;
@@ -740,7 +749,10 @@ procedure main is
       request.tag.label := CuBit.Filesystems.OP_RELEASE_OWNER;
       request.tag.length := 1;
       request.words (0) := To_Word (owner);
-      ignore := capCall (PH.Filesystem, request, CuBit.Messages.Wait_Forever);
+      tag := capCall (PH.Filesystem, request, Deadline);
+      if Ending_Of (tag) = Call_Timed_Out then
+         Warnings.Warn ("procmgr: releaseFilesystemOwner timed out for pid" & Image (owner));
+      end if;
    end releaseFilesystemOwner;
 
    --  The kernel's process list still holds pid.
@@ -2512,7 +2524,8 @@ procedure main is
       Role = CuBit.Snapshot_Protocol.Service_Role or else
       Role = 60 or else
       Role = Unsigned_64 (Domain_Policy.Role_Models) or else
-      Role = Unsigned_64 (Domain_Policy.Role_Camera));
+      Role = Unsigned_64 (Domain_Policy.Role_Camera) or else
+      Role = Unsigned_64 (Domain_Policy.Role_Bluetooth));
 
    --  For each launched-service role: the live process procmgr started with
    --  its registration, until that process exits.
@@ -3023,6 +3036,11 @@ procedure main is
    --  A provider of Role started; Service is its endpoint. Every holder
    --  waiting for one is introduced: devmgr by an offer, a program by the
    --  answer to its kept call (its decision is then used up).
+   procedure Ensure_System_Broker_Endpoint
+     (Ep      : H.Endpoint;
+      Context : String;
+      OK      : out Boolean);
+
    procedure introduceAll (Role : Unsigned_64; Service : CuBit.Handles.Endpoint) is
       use type HIPC.Reply_Outcome;
       S : LIL.Slot_Count;
@@ -3043,17 +3061,41 @@ procedure main is
                offerToDeviceManager (D.Role, Service, D.Tag);
             else
                declare
-                  Sent : constant HIPC.Reply_Result := HIPC.Reply_Saved_With
-                    (Late_Replies (S), lateAnswer (LI.Introduced), [HIPC.Copied (lateCopy (D, Service))]);
+                  Known     : constant Records.Index := Records.Find (Holder);
+                  Broker_OK : Boolean := True;
+                  Sent      : HIPC.Reply_Result;
                begin
-                  if Sent.Outcome = HIPC.Transferred then
-                     Note_Late_Refreshable (Holder, D);
-                     Warnings.Inform ("procmgr: pid" & Image (Holder) & " introduced late to role" &
-                                      Unsigned_64'Image (D.Role) & " (its entry" &
-                                      Unsigned_64'Image (D.Index) & ")");
-                  else
+                  if Known /= 0
+                    and then Records.Values (Known).Valid
+                    and then Domain_Identities."/="
+                               (Records.Values (Known).Domain, Domain_Identities.System_Domain)
+                    and then H.Valid (PH.Domain_Authority)
+                  then
+                     Ensure_System_Broker_Endpoint (Service, "late introduction", Broker_OK);
+                  end if;
+                  if not Broker_OK then
+                     if H.Valid (Late_Replies (S)) then
+                        declare
+                           Ignore_C : HIPC.Close_Result;
+                           pragma Unreferenced (Ignore_C);
+                        begin
+                           Ignore_C := HIPC.Close (Late_Replies (S));
+                        end;
+                     end if;
                      Warnings.Warn ("procmgr: late introduction of pid" & Image (Holder) &
-                                    " to role" & Unsigned_64'Image (D.Role) & " not delivered");
+                                    " to role" & Unsigned_64'Image (D.Role) & " refused (broker marking)");
+                  else
+                     Sent := HIPC.Reply_Saved_With
+                       (Late_Replies (S), lateAnswer (LI.Introduced), [HIPC.Copied (lateCopy (D, Service))]);
+                     if Sent.Outcome = HIPC.Transferred then
+                        Note_Late_Refreshable (Holder, D);
+                        Warnings.Inform ("procmgr: pid" & Image (Holder) & " introduced late to role" &
+                                         Unsigned_64'Image (D.Role) & " (its entry" &
+                                         Unsigned_64'Image (D.Index) & ")");
+                     else
+                        Warnings.Warn ("procmgr: late introduction of pid" & Image (Holder) &
+                                       " to role" & Unsigned_64'Image (D.Role) & " not delivered");
+                     end if;
                   end if;
                   Late_Replies (S) := H.No_Reply;
                   LIL.Remove (Late, S);
@@ -3117,19 +3159,37 @@ procedure main is
       Service := providerFor (Late (S).Role);
       if Valid (Service) and then not Introduce_When_Registered (Late (S).Role) then
          declare
-            Sent : constant HIPC.Reply_Result :=
-              HIPC.Reply_With
-                (Sender, lateAnswer (LI.Introduced), [HIPC.Copied (lateCopy (Late (S), Service))]);
+            Known     : constant Records.Index := Records.Find (Sender);
+            Broker_OK : Boolean := True;
          begin
-            if Sent.Outcome = HIPC.Refused then
-               Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
-            else
-               Note_Late_Refreshable (Sender, Late (S));
-               Warnings.Inform ("procmgr: pid" & Image (Sender) & " introduced late to role" &
-                                Unsigned_64'Image (Late (S).Role) & " (its entry" &
-                                Unsigned_64'Image (Late (S).Index) & ", at once)");
+            if Known /= 0
+              and then Records.Values (Known).Valid
+              and then Domain_Identities."/="
+                         (Records.Values (Known).Domain, Domain_Identities.System_Domain)
+              and then H.Valid (PH.Domain_Authority)
+            then
+               Ensure_System_Broker_Endpoint (Service, "await introduction", Broker_OK);
             end if;
-            LIL.Remove (Late, S);
+            if not Broker_OK then
+               Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+               LIL.Remove (Late, S);
+               return;
+            end if;
+            declare
+               Sent : constant HIPC.Reply_Result :=
+                 HIPC.Reply_With
+                   (Sender, lateAnswer (LI.Introduced), [HIPC.Copied (lateCopy (Late (S), Service))]);
+            begin
+               if Sent.Outcome = HIPC.Refused then
+                  Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+               else
+                  Note_Late_Refreshable (Sender, Late (S));
+                  Warnings.Inform ("procmgr: pid" & Image (Sender) & " introduced late to role" &
+                                   Unsigned_64'Image (Late (S).Role) & " (its entry" &
+                                   Unsigned_64'Image (Late (S).Index) & ", at once)");
+               end if;
+               LIL.Remove (Late, S);
+            end;
          end;
          return;
       end if;
@@ -4299,8 +4359,17 @@ procedure main is
       end if;
       declare
          Kept : constant H.Rights := Manifest_Rights (Records.Values (Known).Bluetooth_Rights);
+         Id   : constant String :=
+           Records.Values (Known).Identity (1 .. Records.Values (Known).Identity_Length);
+         BT_Tag : constant Unsigned_64 :=
+           (if Domain_Identities."=" (Records.Values (Known).Domain, Domain_Identities.System_Domain)
+              or else Id = "com.cubit-os.settings"
+              or else Id = "com.cubit.desktop"
+              or else Id = "com.cubit.ccl-console"
+            then 16#4254_4144_4D49_0001#  --  CuBit.Bluetooth_Protocol.BT_Admin_Tag
+            else 16#4254_4F42_5356_0001#); --  CuBit.Bluetooth_Protocol.BT_Observer_Tag
          Sent : constant HIPC.Reply_Result :=
-           HIPC.Reply_With (Sender, lateAnswer (LI.Introduced), [HIPC.Copied (Copy (Service, Kept))]);
+           HIPC.Reply_With (Sender, lateAnswer (LI.Introduced), [HIPC.Copied (Badged (Service, Kept, BT_Tag))]);
       begin
          if Sent.Outcome = HIPC.Refused then
             Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
@@ -6114,13 +6183,37 @@ procedure main is
          elsif Role = CuBit.Audio_Control.Capture_Service_Role then
             Issued_Tag := CuBit.Audio_Control.Capture_Authority_Tag;
          elsif Role = DRIVER_MIXER then
-            Issued_Tag := CuBit.Audio_Control.Playback_Authority_Tag;
+            if Target_Domain = DI.System_Domain and then pkgId (1 .. pkgIdLen) = "com.cubit.bluetooth" then
+               Issued_Tag := 16#4254_5349_4E4B_0001#;  --  CuBit.Bluetooth_Protocol.BT_Sink_Authority_Tag
+            else
+               Issued_Tag := CuBit.Audio_Control.Playback_Authority_Tag;
+            end if;
+         elsif Role = DRIVER_DEVMGR and then Target_Domain = DI.System_Domain then
+            if pkgId (1 .. pkgIdLen) = "com.cubit.bluetooth" then
+               Issued_Tag := 16#444D_4254_4341_0001#;  --  CuBit.USB_BT_Protocol.Devmgr_BT_Caller_Tag
+            elsif pkgId (1 .. pkgIdLen) = "com.cubit.camera" then
+               Issued_Tag := 16#444D_5649_4445_0001#;  --  CuBit.USB_Video_Protocol.Devmgr_Video_Caller_Tag
+            end if;
          elsif Role = 60 then
             Issued_Tag := 16#5553_4241_5544_0001#;
          elsif Role = Unsigned_64 (Domain_Policy.Role_Models) then
             Issued_Tag := 16#4D4F_4445_4C53_0001#;
          elsif Role = Unsigned_64 (Domain_Policy.Role_Camera) then
-            Issued_Tag := 16#4341_4D45_5241_0001#;
+            if pkgId (1 .. pkgIdLen) = "com.cubit.desktop" then
+               Issued_Tag := 16#4341_4D45_5241_0002#;  --  CuBit.Camera_Protocol.Camera_Observer_Tag
+            else
+               Issued_Tag := 16#4341_4D45_5241_0001#;  --  CuBit.Camera_Protocol.Camera_Client_Tag
+            end if;
+         elsif Role = Unsigned_64 (Domain_Policy.Role_Bluetooth) then
+            if Target_Domain = DI.System_Domain
+              or else pkgId (1 .. pkgIdLen) = "com.cubit-os.settings"
+              or else pkgId (1 .. pkgIdLen) = "com.cubit.desktop"
+              or else pkgId (1 .. pkgIdLen) = "com.cubit.ccl-console"
+            then
+               Issued_Tag := 16#4254_4144_4D49_0001#;  --  CuBit.Bluetooth_Protocol.BT_Admin_Tag
+            else
+               Issued_Tag := 16#4254_4F42_5356_0001#;  --  CuBit.Bluetooth_Protocol.BT_Observer_Tag
+            end if;
          elsif isClockControl then
             Issued_Tag := CuBit.Clock_Control.Authority_Tag;
          elsif isDiskInstall then
@@ -6263,9 +6356,7 @@ procedure main is
             elsif Provider_Role = DRIVER_WIFI and then Issued_Tag = 0 then
                Wifi_Client_Granted := True;
                Wifi_Client_Rights  := Unsigned_64 (R.Rights);
-            elsif Provider_Role = Service_Role (Domain_Policy.Role_Bluetooth)
-              and then Issued_Tag = 0
-            then
+            elsif Provider_Role = Service_Role (Domain_Policy.Role_Bluetooth) then
                Bluetooth_Client_Granted := True;
                Bluetooth_Client_Rights  := Unsigned_64 (R.Rights);
             end if;
@@ -6344,6 +6435,7 @@ procedure main is
                            or else Role = CuBit.Snapshot_Protocol.Service_Role
                            or else Role = Unsigned_64 (DP.Role_Models)
                            or else Role = Unsigned_64 (DP.Role_Camera)
+                           or else Role = Unsigned_64 (DP.Role_Bluetooth)
                            or else Role = DRIVER_ACPI)
                then
                   declare
@@ -20195,8 +20287,14 @@ begin
                      end if;
                      Records.Remove (Exited);
                      clearAuthorityForPID (Exited);
-                     releaseNetworkOwner (Exited);
-                     releaseFilesystemOwner (Exited);
+                     declare
+                        Cleanup_Deadline : constant Unsigned_64 :=
+                          (if Shutting_Down then Deadline_After (2_000)
+                           else CuBit.Messages.Wait_Forever);
+                     begin
+                        releaseNetworkOwner (Exited, Cleanup_Deadline);
+                        releaseFilesystemOwner (Exited, Cleanup_Deadline);
+                     end;
                      if Valid (PH.Config) then
                         declare
                            Cfg_Clean : Message := NULL_MESSAGE;

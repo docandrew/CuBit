@@ -12589,7 +12589,9 @@ begin
             Picked     : Natural := 0;
             Sent_OK    : Boolean;
          begin
-            if msg.senderDomain /= Domain_Identities.System_Domain then
+            if msg.senderDomain /= Domain_Identities.System_Domain
+              or else msg.authorityTag /= CuBit.USB_BT_Protocol.Devmgr_BT_Caller_Tag
+            then
                ret := reply
                     (from,
                      (tag => (label => CuBit.Devices.REPLY_ERROR,
@@ -12730,7 +12732,9 @@ begin
             Picked     : Natural := 0;
             Sent_OK    : Boolean;
          begin
-            if msg.senderDomain /= Domain_Identities.System_Domain then
+            if msg.senderDomain /= Domain_Identities.System_Domain
+              or else msg.authorityTag /= CuBit.USB_Video_Protocol.Devmgr_Video_Caller_Tag
+            then
                ret := reply
                     (from,
                      (tag => (label => CuBit.Devices.REPLY_ERROR,

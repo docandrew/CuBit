@@ -129,6 +129,7 @@ begin
    CuBit.Handles.IPC.Accept_Handles (4);
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
+   CuBit.Messages.Exit_On_Stop;
    debugPrint ("lexicon: starting" & LF);
    Servers.Configure
      (S, [1 => (Element => LC.Element,
@@ -152,6 +153,7 @@ begin
       case Woke.Kind is
          when Servers.Message_Received =>
             if Woke.From = No_Process then
+               Answer_Stop (Woke.Msg, No_Process);
                --  A kernel event: a channel ended (grant notices).
                declare
                   Event : constant CuBit.Control_Events.Event :=

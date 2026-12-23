@@ -99,14 +99,16 @@ package Mixer is
    MAX_STREAMS : constant := 8;
 
    type StreamInfo is record
-      active    : Boolean := False;
-      pid       : Unsigned_64 := 0;
-      mem       : CuBit.Handles.Memory_Objects.Memory :=
+      active       : Boolean := False;
+      pid          : Unsigned_64 := 0;
+      mem          : CuBit.Handles.Memory_Objects.Memory :=
         CuBit.Handles.Memory_Objects.No_Memory;
-      ringAddr  : Unsigned_64 := 0;    --  Virtual address of ring in our space
-      vol       : Volume := 1.0;
-      panPos    : Pan := 0.5;
-      direction : Unsigned_64 := 0;
+      ringAddr     : Unsigned_64 := 0;    --  Virtual address of ring in our space
+      vol          : Volume := 1.0;
+      panPos       : Pan := 0.5;
+      direction    : Unsigned_64 := 0;
+      stalePeriods : Natural := 0;
+      lastWritePtr : Unsigned_32 := 0;
    end record;
 
    type StreamTable is array (0 .. MAX_STREAMS - 1) of StreamInfo;
@@ -117,6 +119,7 @@ package Mixer is
    subtype Period_Slot is Natural range 0 .. 31;
    function Buffered_Frames (Index : Natural) return Unsigned_64;
    function Device_Frames (Index : Natural) return Unsigned_64;
+   procedure Clear_Pending;
 
    ---------------------------------------------------------------------------
    --  Grant / ring buffer constants
@@ -241,11 +244,15 @@ package Mixer is
       Wake      : CuBit.Handles.Notifications.Waker;
       Exclusive : Boolean);
 
-   procedure Detach_BT_Sink (Owner_PID : Unsigned_64);
+   procedure Detach_BT_Sink (Owner_PID : Unsigned_64; Detached : out Boolean);
 
    procedure Set_BT_Routing (Enabled : Boolean);
 
    function Has_BT_Sink return Boolean;
+
+   --  True when Bluetooth A2DP sink should be pumped (active streams OR
+   --  within the 2 s trailing silence window after playback stops).
+   function BT_Needs_Pump return Boolean;
 
    function BT_Ring_Queued return Natural;
 

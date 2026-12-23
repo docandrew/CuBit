@@ -28,6 +28,7 @@ package body Camera_View is
    package SL      renames CuBit.UI.Status_Lines;
    package Stock   renames CuBit.UI.Stock_Icons;
    package TT      renames CuBit.UI.Tooltips;
+   package Foc     renames CuBit.UI.Focus;
    package Metrics renames CuBit.UI_Metrics;
    package Keys    renames CuBit.Keys;
 
@@ -80,7 +81,7 @@ package body Camera_View is
       return S;
    end Trim_Nat;
 
-   procedure Set_Notice (S : in out Camera_State; Text : String) is
+   procedure Set_Notice (S : in out Camera_State; Text : String; Is_Error : Boolean := False) is
       L : constant Natural := Natural'Min (Text'Length, S.Notice'Length);
    begin
       S.Notice := [others => ' '];
@@ -88,6 +89,7 @@ package body Camera_View is
          S.Notice (1 .. L) := Text (Text'First .. Text'First + L - 1);
       end if;
       S.Notice_Len := L;
+      S.Notice_Is_Error := Is_Error;
    end Set_Notice;
 
    procedure Load_Icons (V : in out View_State) is
@@ -118,6 +120,7 @@ package body Camera_View is
    begin
       V.State := (others => <>);
       V.Activate_Help_ID := Ctrls.NO_CONTROL;
+      Foc.Clear (V.Focus);
       TT.Clear (V.Tips);
       Load_Icons (V);
    end Initialize;
@@ -192,15 +195,18 @@ package body Camera_View is
       then
          declare
             Msg1 : constant String :=
-              (if not V.State.Camera_Present then "No camera detected"
+              (if not V.State.Service_Connected then "Camera service unavailable"
+               elsif not V.State.Camera_Present then "No camera detected"
                elsif not V.State.Streaming then "Camera paused"
                else "Starting camera preview...");
             Msg2 : constant String :=
-              (if not V.State.Camera_Present
-               then "Connect a USB UVC webcam to preview live video and take snapshots."
+              (if not V.State.Service_Connected
+               then "The system camera service is not running in this session."
+               elsif not V.State.Camera_Present
+               then "Connect a USB webcam to preview live video and take snapshots."
                elsif not V.State.Streaming
-               then "Video streaming is stopped (Alternate Setting 0, hardware LED off)."
-               else "Waiting for the first decoded frame from camera.svc.");
+               then "Video streaming is stopped and the hardware camera LED is off."
+               else "Waiting for the first frame from the camera.");
             W1     : constant Natural := UI.Emphasis_Text_Width (Msg1);
             Max_TW : constant Natural := (if Bezel_R.w > 48 then Bezel_R.w - 48 else Bezel_R.w);
             Lines2 : constant Natural := Positive'Max (1, B.Line_Count (Msg2, B.Body_Text, Max_TW));
@@ -328,12 +334,11 @@ package body Camera_View is
 
                B.Add_Context_Help
                  (V.Layout, B.Widget_Id (ID_HELP_CAM), "Camera Privacy",
-                  "Camera access is confined through camera.svc." & ASCII.LF
+                  "Camera access is confined through the system camera service." & ASCII.LF
                   & "Applications never receive raw USB access. Whenever preview "
-                  & "stops or Camera closes, camera.svc switches the USB webcam "
-                  & "back to Alternate Setting 0 so the hardware LED turns off "
-                  & "immediately. Snapshots are saved as lossless PNG files under "
-                  & "@home/Pictures/.");
+                  & "stops or Camera closes, the webcam returns to idle so the "
+                  & "hardware LED turns off immediately. Snapshots are saved as "
+                  & "lossless PNG files under @home/Pictures/.");
             B.End_Box (V.Layout);
          B.End_Box (V.Layout);
 
@@ -355,6 +360,7 @@ package body Camera_View is
            (Icons            => Lookup_Icon'Access,
             Badges           => null,
             Tips             => V.Tips'Unchecked_Access,
+            Focus            => V.Focus'Unchecked_Access,
             Dialog           => V.Help_Dialog'Unchecked_Access,
             Help_Art         => V.Help_Art'Unchecked_Access,
             Full_Bounds      => Full,
@@ -362,12 +368,14 @@ package body Camera_View is
             others           => <>);
          Idle_St : UI.State.UI_State;
       begin
+         Foc.Begin_Order (V.Focus);
          Current_View := V'Unchecked_Access;
          if Modal_Open then
             BR.Draw (C, Idle_St, Map, V.Layout, Colors, Damage, Retained_Input => False, Extras => Extras);
          else
             BR.Draw (C, UI_St, Map, V.Layout, Colors, Damage, Retained_Input => False, Extras => Extras);
          end if;
+         Foc.End_Order (V.Focus);
          Current_View := null;
          V.Activate_Help_ID := Ctrls.NO_CONTROL;
       end;
@@ -383,13 +391,17 @@ package body Camera_View is
       --  Quiet Status Bar: transient notice left, keycaps center, active mode right
       declare
          Line  : SL.Line;
-         Lead  : constant String := V.State.Notice (1 .. V.State.Notice_Len);
+         Lead  : constant String :=
+           (if V.State.Notice_Is_Error and then V.State.Notice_Len > 0
+            then "Error: " & V.State.Notice (1 .. V.State.Notice_Len)
+            else V.State.Notice (1 .. V.State.Notice_Len));
          Right : constant String :=
            (if V.State.Camera_Present and then V.State.Frame_W > 0
             then Trim_Nat (V.State.Frame_W) & "x" & Trim_Nat (V.State.Frame_H)
                  & " " & UVC_Types.Format_Name (V.State.Format)
                  & (if V.State.FPS > 0 then " " & Trim_Nat (V.State.FPS) & " fps" else "")
-            elsif V.State.Camera_Present then "UVC Camera"
+            elsif V.State.Camera_Present then "USB Camera"
+            elsif not V.State.Service_Connected then "Unavailable"
             else "No camera");
       begin
          SL.Clear (Line);
@@ -428,9 +440,35 @@ package body Camera_View is
       if Chord = Chord_Ctrl_Q then
          Action := Action_Close;
          Handled := True;
-      elsif Chord = Chord_Space and then V.State.Camera_Present then
-         Action := Action_Toggle_Preview;
+      elsif Chord.Pressed = Keys.Tab and then not Chord.Modifiers (Keys.Ctrl)
+        and then not Chord.Modifiers (Keys.Alt)
+      then
+         Foc.Move (V.Focus, Forward => not Chord.Modifiers (Keys.Shift));
          Handled := True;
+      elsif Chord.Pressed in Keys.Enter | Keys.Keypad_Enter
+        and then V.Focus.Focused /= Ctrls.NO_CONTROL
+      then
+         if V.Focus.Focused = ID_HELP_CAM then
+            V.Activate_Help_ID := ID_HELP_CAM;
+            Handled := True;
+         elsif V.Focus.Focused = ID_BTN_TOGGLE and then V.State.Camera_Present then
+            Action := Action_Toggle_Preview;
+            Handled := True;
+         elsif V.Focus.Focused = ID_BTN_SNAP and then V.State.Streaming and then V.State.Has_Frame then
+            Action := Action_Take_Snapshot;
+            Handled := True;
+         end if;
+      elsif Chord = Chord_Space then
+         if V.Focus.Focused = ID_HELP_CAM then
+            V.Activate_Help_ID := ID_HELP_CAM;
+            Handled := True;
+         elsif V.Focus.Focused = ID_BTN_SNAP and then V.State.Streaming and then V.State.Has_Frame then
+            Action := Action_Take_Snapshot;
+            Handled := True;
+         elsif V.State.Camera_Present then
+            Action := Action_Toggle_Preview;
+            Handled := True;
+         end if;
       elsif Chord = Chord_S and then V.State.Streaming and then V.State.Has_Frame then
          Action := Action_Take_Snapshot;
          Handled := True;

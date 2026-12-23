@@ -36,6 +36,7 @@ with CuBit.Image;
 with CuBit.Image.JPEG;
 with CuBit.Log;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Process_Events;
 with CuBit.Monotonic;
 with CuBit.Threads;
 with CuBit.USB_Video_Protocol;
@@ -93,6 +94,7 @@ procedure Main is
 
    HW_Present       : Boolean := False with Atomic;
    HW_Streaming     : Boolean := False with Atomic;
+   HW_Stream_Epoch  : Unsigned_64 := 0 with Atomic;
    HW_Generation    : Unsigned_64 := 0 with Atomic;
    HW_Vendor_ID     : Unsigned_16 := 0 with Atomic;
    HW_Product_ID    : Unsigned_16 := 0 with Atomic;
@@ -311,10 +313,12 @@ procedure Main is
                Max_Bytes => Max_Raw_Frame, Prefer_Raw => True,
                Selected => Mode, Found => Found);
             if Found then
+               CuBit.Futex_Locks.Lock (Session_Lock);
                Active_Width_V := Mode.Width;
                Active_Height_V := Mode.Height;
                Active_Format_V := Mode.Pixel_Fmt;
                Active_FPS_V := FPS_From_Interval (Mode.Default_Interval);
+               CuBit.Futex_Locks.Unlock (Session_Lock);
             end if;
             CuBit.Log.Info
               ("camera: detected " & Version_Name (HW_Topology.Version) &
@@ -484,14 +488,21 @@ procedure Main is
          Negotiated := Probe;
       end if;
 
-      --  Commit negotiated parameters
-      if not UVC_Control_Xfer
-        (Ctrl, Is_In => False, Request => Req_Set_Cur, Selector => VS_Commit_Control,
-         VS_If => HW_Topology.Streaming_Interface, Buf => Wire, Length => Ctrl_Len, Actual => Actual)
-      then
-         CuBit.Log.Warning ("camera: VS_COMMIT_CONTROL SET_CUR failed");
-         return;
-      end if;
+      --  Commit negotiated parameters (use Actual length when GET_CUR returned shorter)
+      declare
+         Commit_Len : constant UVC_Probe_Commit.Control_Length_Bytes :=
+           (if Dec_OK and then Actual in UVC_Probe_Commit.Size_UVC_1_0 .. Ctrl_Len
+            then Actual
+            else Ctrl_Len);
+      begin
+         if not UVC_Control_Xfer
+           (Ctrl, Is_In => False, Request => Req_Set_Cur, Selector => VS_Commit_Control,
+            VS_If => HW_Topology.Streaming_Interface, Buf => Wire, Length => Commit_Len, Actual => Actual)
+         then
+            CuBit.Log.Warning ("camera: VS_COMMIT_CONTROL SET_CUR failed");
+            return;
+         end if;
+      end;
 
       --  2. Select lowest-bandwidth Isoch IN alternate setting satisfying Max_Payload_Transfer_Size
       declare
@@ -507,13 +518,13 @@ procedure Main is
          end if;
       end;
 
-      --  3. Re-initialize packet ring header before activating Isoch endpoint
+      --  3. Re-initialize packet ring header before activating Isoch endpoint;
+      --     Pump_Thread solely owns HW_Ring_Cons and resets it on HW_Stream_Epoch bump.
       if HW_Ring_Addr /= System.Null_Address then
          declare
             Ring : UVC_Packet_Ring.Shared_Ring with Import, Address => HW_Ring_Addr;
          begin
             UVC_Packet_Ring.Initialize_Header (Ring.Header, HW_Generation);
-            HW_Ring_Cons := UVC_Packet_Ring.Packet_Rings.New_Consumer;
          end;
       end if;
 
@@ -537,11 +548,14 @@ procedure Main is
          return;
       end if;
 
+      CuBit.Futex_Locks.Lock (Session_Lock);
       Active_Width_V := Mode.Width;
       Active_Height_V := Mode.Height;
       Active_Format_V := Mode.Pixel_Fmt;
       Active_FPS_V := FPS_From_Interval
         (if Negotiated.Frame_Interval > 0 then Negotiated.Frame_Interval else Mode.Default_Interval);
+      CuBit.Futex_Locks.Unlock (Session_Lock);
+      HW_Stream_Epoch := HW_Stream_Epoch + 1;
       HW_Streaming := True;
       CuBit.Log.Info
         ("camera: streaming " & U64_Img (Unsigned_64 (Active_Width_V)) & "x" &
@@ -602,9 +616,7 @@ procedure Main is
       Res         : HIPC.Call_Result;
       Found_Video : Boolean := False;
    begin
-      if Controller_Count = 0 then
-         Discover_XHCI_Controllers;
-      end if;
+      Discover_XHCI_Controllers;
 
       for I in 1 .. Controller_Count loop
          if H.Valid (Controllers (I)) then
@@ -650,12 +662,15 @@ procedure Main is
          HW_Ring_Attached := False;
          CuBit.Futex_Locks.Lock (Session_Lock);
          for S in Sessions'Range loop
-            if Sessions (S).Active and then Sessions (S).Addr /= System.Null_Address then
-               declare
-                  FB : CFB.Shared_Buffer with Import, Address => Sessions (S).Addr;
-               begin
-                  CFB.Mark_Camera_Gone (FB);
-               end;
+            if Sessions (S).Active then
+               if Sessions (S).Addr /= System.Null_Address then
+                  declare
+                     FB : CFB.Shared_Buffer with Import, Address => Sessions (S).Addr;
+                  begin
+                     CFB.Mark_Camera_Gone (FB);
+                  end;
+               end if;
+               Retire_Session_Unlocked (S);
             end if;
          end loop;
          CuBit.Futex_Locks.Unlock (Session_Lock);
@@ -711,12 +726,19 @@ procedure Main is
    end Publish_Decoded_Frame;
 
    procedure Decode_And_Publish (Ready_Bytes : Natural) is
-      W   : constant Active_Width := Active_Width_V;
-      H_V : constant Active_Height := Active_Height_V;
-      Fmt : constant Pixel_Format := Active_Format_V;
-      Need_YUY2 : constant Natural := Natural (W) * Natural (H_V) * 2;
-      Need_NV12 : constant Natural := Natural (W) * Natural (H_V) + (Natural (W) * Natural (H_V)) / 2;
+      W   : Active_Width;
+      H_V : Active_Height;
+      Fmt : Pixel_Format;
+      Need_YUY2 : Natural;
+      Need_NV12 : Natural;
    begin
+      CuBit.Futex_Locks.Lock (Session_Lock);
+      W   := Active_Width_V;
+      H_V := Active_Height_V;
+      Fmt := Active_Format_V;
+      CuBit.Futex_Locks.Unlock (Session_Lock);
+      Need_YUY2 := Natural (W) * Natural (H_V) * 2;
+      Need_NV12 := Natural (W) * Natural (H_V) + (Natural (W) * Natural (H_V)) / 2;
       if Raw_Frame_Buf = null or else ARGB_Buf = null or else Ready_Bytes = 0 then
          return;
       end if;
@@ -792,8 +814,9 @@ procedure Main is
       Ready_B   : Natural := 0;
       Outcome   : UVC_Payload.Assembler_Outcome;
       Taken     : Boolean;
-      Bits      : Unsigned_64;
-      Ign_W     : Unsigned_64;
+      Bits       : Unsigned_64;
+      Ign_W      : Unsigned_64;
+      Seen_Epoch : Unsigned_64 := 0;
       pragma Unreferenced (Bits, Ign_W);
    begin
       Raw_Frame_Buf  := new UVC_Types.Byte_Array (0 .. Max_Raw_Frame - 1);
@@ -808,6 +831,11 @@ procedure Main is
             UVC_Payload.Reset (Asm);
             Ign_W := CuBit.Waits.Sleep_For (25);
          else
+            if Seen_Epoch /= HW_Stream_Epoch then
+               Seen_Epoch := HW_Stream_Epoch;
+               HW_Ring_Cons := UVC_Packet_Ring.Packet_Rings.New_Consumer;
+               UVC_Payload.Reset (Asm);
+            end if;
             declare
                Ring : UVC_Packet_Ring.Shared_Ring with Import, Address => HW_Ring_Addr;
                Got_Any : Boolean := False;
@@ -863,7 +891,36 @@ procedure Main is
    end Current_Status_Flags;
 
    procedure Handle_Client (Sender : Process_ID; Request : Message) is
+      Is_Read_Only : constant Boolean :=
+        Request.tag.label in CP.Op_Camera_List | CP.Op_Camera_Privacy_Status;
+      Is_Client   : constant Boolean := Request.authorityTag = CP.Camera_Client_Tag;
+      Is_Observer : constant Boolean := Request.authorityTag = CP.Camera_Observer_Tag;
    begin
+      if Is_Read_Only then
+         if not (Is_Client or else Is_Observer) then
+            Reply_Msg (Sender, CP.Reply_Err, 1, CP.Err_Unauthorized);
+            return;
+         end if;
+      else
+         if not Is_Client then
+            --  Drain and close any carried handles so an unauthorized caller
+            --  can never leak capability slots into camera.svc.
+            if HIPC.Offers (Request) then
+               declare
+                  Dropped  : constant HIPC.Received_Handles := HIPC.Take_Offered (Sender, 2);
+                  Ignore_C : HIPC.Close_Result;
+                  pragma Unreferenced (Ignore_C);
+               begin
+                  for I in 1 .. Dropped.Count loop
+                     Ignore_C := HIPC.Close (HIPC.Carried_At (Dropped, I));
+                  end loop;
+               end;
+            end if;
+            Reply_Msg (Sender, CP.Reply_Err, 1, CP.Err_Unauthorized);
+            return;
+         end if;
+      end if;
+
       case Request.tag.label is
          when CP.Op_Camera_List =>
             declare
@@ -906,15 +963,24 @@ procedure Main is
                Start_OK  : Boolean := True;
                Ignore_MO : Memory_Object_ABI.Outcome;
                Ignore_B  : Boolean;
-               pragma Unreferenced (Ignore_MO, Ignore_B);
+               Ignore_C  : HIPC.Close_Result;
+               pragma Unreferenced (Ignore_MO, Ignore_B, Ignore_C);
 
-               procedure Cleanup_Offered is
+               procedure Cleanup_Offered (Keep_Mem : Boolean := False; Keep_Wake : Boolean := False) is
                begin
-                  if Acc_Mem.OK then
-                     Ignore_B := MO.Close (Acc_Mem.Value);
+                  if not Keep_Mem then
+                     if Acc_Mem.OK then
+                        Ignore_B := MO.Close (Acc_Mem.Value);
+                     elsif Offered.Count >= 1 then
+                        Ignore_C := HIPC.Close (HIPC.Carried_At (Offered, 1));
+                     end if;
                   end if;
-                  if Acc_Wake.OK then
-                     Ignore_B := Notif.Close (Acc_Wake.Value);
+                  if not Keep_Wake then
+                     if Acc_Wake.OK then
+                        Ignore_B := Notif.Close (Acc_Wake.Value);
+                     elsif Offered.Count >= 2 then
+                        Ignore_C := HIPC.Close (HIPC.Carried_At (Offered, 2));
+                     end if;
                   end if;
                end Cleanup_Offered;
             begin
@@ -967,7 +1033,7 @@ procedure Main is
                end;
 
                New_ID := Next_Stream_ID;
-               Next_Stream_ID := Next_Stream_ID + 1;
+               Next_Stream_ID := (if Next_Stream_ID = Stream_ID'Last then 1 else Next_Stream_ID + 1);
                Sessions (Slot_Idx) :=
                  (Active       => True,
                   ID           => New_ID,
@@ -976,6 +1042,9 @@ procedure Main is
                   Mem          => Acc_Mem.Value,
                   Addr         => Mapped,
                   Wake         => (if Acc_Wake.OK then Acc_Wake.Value else Notif.No_Waker));
+               if not Acc_Wake.OK then
+                  Cleanup_Offered (Keep_Mem => True, Keep_Wake => False);
+               end if;
                Active_Count := Active_Count + 1;
                Need_HW := not HW_Streaming;
                CuBit.Futex_Locks.Unlock (Session_Lock);
@@ -1084,7 +1153,7 @@ procedure Main is
    pragma Unreferenced (Ignore_N, Ignore_W);
 begin
    CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
+   CuBit.Messages.On_Stop (Stop_Hardware_Stream'Unrestricted_Access);
    CuBit.Log.Info ("camera: starting (UVC 1.1/1.5 capability-confined camera broker)");
 
    --  1. Allocate hardware bridge packet ring + 1-page control/descriptor loan buffer
@@ -1128,6 +1197,7 @@ begin
 
    --  3. Main broker loop
    loop
+      CuBit.Process_Events.Serve_Defaults;
       Poll_Service_Request (From, Request, Found);
       if Found then
          Handle_Client (From, Request);

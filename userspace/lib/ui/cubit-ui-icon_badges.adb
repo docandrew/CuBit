@@ -165,18 +165,27 @@ package body CuBit.UI.Icon_Badges is
                Total_W : constant Natural := Icon.w + Extra;
                TW      : constant Natural := Styled_Text_Width (Text, Emphasis_Face, Superscript_Size);
                TH      : constant Natural := Styled_Line_Height (Emphasis_Face, Superscript_Size);
-               H       : constant Natural := 13;
+               H       : constant Natural := Natural'Min (15, Natural'Max (14, TH + 4));
                W       : constant Natural := Natural'Max (H, TW + 6);
+               Overlap : constant Natural := Natural'Min (Edge / 2, Pill_Overlap_Max);
             begin
                if Edge < 6 or else Icon.x > Natural'Last - Total_W then
                   return;
                end if;
                Box.w := Natural'Min (W, Total_W);
                Box.h := Natural'Min (H, Icon.h);
-               Box.x := Icon.x + (case Item.Position is
-                  when Top_Left | Bottom_Left => 0,
-                  when Center                 => Sub_Clamp (Total_W, Box.w) / 2,
-                  when others                 => Sub_Clamp (Total_W, Box.w));
+               case Item.Position is
+                  when Top_Left | Bottom_Left =>
+                     Box.x := Icon.x;
+                  when Center =>
+                     Box.x := Icon.x + Sub_Clamp (Total_W, Box.w) / 2;
+                  when others =>
+                     --  Hug the icon's right half closely so short labels ("5%")
+                     --  stay attached to the icon while longer labels ("100%")
+                     --  stay strictly inside Icon.w + Extra_Width.
+                     Box.x := Icon.x + Natural'Min
+                       (Sub_Clamp (Icon.w, Overlap), Sub_Clamp (Total_W, Box.w));
+               end case;
                Box.y := Icon.y + (case Item.Position is
                   when Top_Left | Top_Right => 0,
                   when Center               => Sub_Clamp (Icon.h, Box.h) / 2,

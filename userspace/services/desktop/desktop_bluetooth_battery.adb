@@ -60,7 +60,7 @@ package body Desktop_Bluetooth_Battery is
 
    function Kind_Role_Label (K : Peripheral_Kind; Streaming : Boolean) return String is
      (case K is
-        when Kind_Audio_Output   => (if Streaming then "Audio" else "Audio"),
+        when Kind_Audio_Output   => (if Streaming then "Active" else "Connected"),
         when Kind_Input_Mouse    => "Mouse",
         when Kind_Input_Keyboard => "Keyboard",
         when Kind_Input_Other    => "Input");

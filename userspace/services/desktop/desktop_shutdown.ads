@@ -37,6 +37,13 @@ package Desktop_Shutdown is
    procedure Cancel;
    --  Enter or Confirm: send Power_Off or Restart to power.svc (bounded:
    --  power.svc answers at once within Answer_Budget_Milliseconds).
+   --  Begin_Confirm transitions the modal to Shutting_Down immediately so the
+   --  compositor can present one confirmation frame before Dispatch_Pending_Request
+   --  submits the IPC to power.svc (since fast shutdown stops desktop.svc in ms).
+   procedure Begin_Confirm;
+   function Has_Pending_Request return Boolean;
+   function Started_At_Ms return Interfaces.Unsigned_64;
+   procedure Dispatch_Pending_Request (Changed : out Boolean);
    procedure Confirm;
    --  Dismiss a refusal.
    procedure Dismiss;

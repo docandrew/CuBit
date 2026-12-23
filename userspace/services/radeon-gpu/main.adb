@@ -10199,6 +10199,7 @@ begin
    --  ABI-002: queue boot logs until devmgr introduces logstore via late
    --  introduction, then flush every Stage 0..5 line into logstore.
    CuBit.Console_Route.Route_Named ("logstore");
+   CuBit.Messages.On_Stop (Quiesce_For_Live_Swap'Unrestricted_Access);
 
    Log ("radeon-gpu: starting (pure-Ada/SPARK DCN 3.1.5 + IH 5.2.1 bring-up)");
 
@@ -10264,6 +10265,7 @@ begin
          Now             : Unsigned_64;
       begin
          Sender_W := HIPC.Receive_Request (Incoming, Deadline);
+         CuBit.Process_Events.Serve_Defaults;
 
          if Endpoint_ABI.Received (Sender_W) and then Sender_W /= 0 then
             if Incoming.authorityTag = Boot.Broker_Tag

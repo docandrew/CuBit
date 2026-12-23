@@ -23,22 +23,25 @@ package body Desktop_Custom_Widgets with SPARK_Mode is
       Req     : DP.Deskbar_Widget_Request;
       Success : out Boolean)
    is
-      Target : Natural := 0;
+      Target      : Natural := 0;
+      Owner_Count : Natural := 0;
    begin
       Success := False;
       if Owner = 0 then
          return;
       end if;
       for I in Widget_Index loop
-         if T.Items (I).Used
-           and then T.Items (I).Owner = Owner
-           and then T.Items (I).Slot = Req.Slot
-         then
-            Target := I;
-            exit;
+         if T.Items (I).Used and then T.Items (I).Owner = Owner then
+            Owner_Count := Owner_Count + 1;
+            if T.Items (I).Slot = Req.Slot then
+               Target := I;
+            end if;
          end if;
       end loop;
       if Target = 0 then
+         if Owner_Count >= Max_Widgets_Per_Owner then
+            return;
+         end if;
          for I in Widget_Index loop
             if not T.Items (I).Used then
                Target := I;

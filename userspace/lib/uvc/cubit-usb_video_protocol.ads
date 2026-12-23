@@ -21,6 +21,9 @@ package CuBit.USB_Video_Protocol with
 is
    Video_Badge : constant Unsigned_64 := 16#5553_4256_4944_454F#;  --  "USBVIDEO"
 
+   --  Unforgeable devmgr caller badge minted by procmgr solely for com.cubit.camera.
+   Devmgr_Video_Caller_Tag : constant Unsigned_64 := 16#444D_5649_4445_0001#;
+
    --  devmgr -> camera.svc discovery (System_Domain only).
    --  Request: w0 = xhci controller index (0, 1, ...)
    --  Reply:   w0 = total xhci count, w1 = 1 if carried badged endpoint, else 0.

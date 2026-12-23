@@ -118,8 +118,10 @@ package Settings_View is
       Help_Art         : aliased CuBit.UI.Context_Help.Cache;
       Tips             : aliased CuBit.UI.Tooltips.Tip_Table;
       Tip              : CuBit.UI.Tooltips.Tooltip;
-      Help_Dialog      : aliased CuBit.UI.Message_Dialogs.Dialog;
-      Activate_Help_ID : CuBit.UI.Controls.Control_ID := CuBit.UI.Controls.NO_CONTROL;
+      Help_Dialog            : aliased CuBit.UI.Message_Dialogs.Dialog;
+      Pending_Forget_Confirm : Boolean := False;
+      Confirmed_Action       : Host_Action := Action_None;
+      Activate_Help_ID       : CuBit.UI.Controls.Control_ID := CuBit.UI.Controls.NO_CONTROL;
       Last_Pointer_X   : Natural := 0;
       Last_Pointer_Y   : Natural := 0;
    end record;

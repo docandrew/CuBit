@@ -24,6 +24,15 @@ is
    --  Registered service role in native-runtime-services.ccl and procmgr.
    Service_Role : constant := 65;
 
+   --  Unforgeable endpoint authority badges stamped by procmgr.
+   --  BT_Admin_Tag    : System-domain control & configuration (settings, desktop).
+   --  BT_Observer_Tag : Non-System read-only beacon/device/telemetry observation.
+   --  BT_Sink_Authority_Tag : System-only mixer.svc A2DP audio sink attach/detach
+   --                          (minted exclusively for com.cubit.bluetooth).
+   BT_Admin_Tag          : constant Unsigned_64 := 16#4254_4144_4D49_0001#;
+   BT_Observer_Tag       : constant Unsigned_64 := 16#4254_4F42_5356_0001#;
+   BT_Sink_Authority_Tag : constant Unsigned_64 := 16#4254_5349_4E4B_0001#;
+
    Max_Discovered_Devices : constant := 32;
    subtype Device_Index is Positive range 1 .. Max_Discovered_Devices;
 

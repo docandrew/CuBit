@@ -16,6 +16,7 @@ with CuBit.UI;
 with CuBit.UI.Boxes;
 with CuBit.UI.Context_Help;
 with CuBit.UI.Controls;
+with CuBit.UI.Focus;
 with CuBit.UI.Icons;
 with CuBit.UI.Message_Dialogs;
 with CuBit.UI.State;
@@ -53,10 +54,11 @@ package Camera_View is
       Snapshot_Count    : Natural := 0;
       Notice            : String (1 .. 96) := [others => ' '];
       Notice_Len        : Natural range 0 .. 96 := 0;
+      Notice_Is_Error   : Boolean := False;
       Frame_Pixels      : Pixel_Buf_Ptr := null;
    end record;
 
-   procedure Set_Notice (S : in out Camera_State; Text : String);
+   procedure Set_Notice (S : in out Camera_State; Text : String; Is_Error : Boolean := False);
 
    type View_State is limited record
       State            : Camera_State;
@@ -69,6 +71,7 @@ package Camera_View is
       Help_Dialog      : aliased CuBit.UI.Message_Dialogs.Dialog;
       Tips             : aliased CuBit.UI.Tooltips.Tip_Table;
       Tip              : CuBit.UI.Tooltips.Tooltip;
+      Focus            : aliased CuBit.UI.Focus.Focus_State;
       Activate_Help_ID : Ctrls.Control_ID := Ctrls.NO_CONTROL;
    end record;
 

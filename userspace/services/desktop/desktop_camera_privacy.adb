@@ -124,12 +124,12 @@ package body Desktop_Camera_Privacy is
    begin
       if Cam_Active then
          if Cam_Sessions = 1 then
-            return "Active (1 stream, hardware LED ON)";
+            return "Active (1 app, LED on)";
          else
-            return "Active (" & Trim_Nat (Cam_Sessions) & " streams, hardware LED ON)";
+            return "Active (" & Trim_Nat (Cam_Sessions) & " apps, LED on)";
          end if;
       elsif Cam_Present then
-         return "Idle (Alt 0, hardware LED OFF)";
+         return "Idle (camera off)";
       else
          return "No camera attached";
       end if;

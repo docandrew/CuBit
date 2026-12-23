@@ -45,6 +45,7 @@ with CuBit.Handles.Services;
 with CuBit.Login_Helper_Client;
 with CuBit.Login_Helper_Protocol;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Process_Events;
 with CuBit.Memory_Loans;
 with CuBit.Canonical_Readers;
 with CuBit.TLS_Protocol;
@@ -1072,6 +1073,7 @@ begin
    CuBit.Log.Info ("llm: ready for " & Endpoint_Text);
 
    loop
+      CuBit.Process_Events.Serve_Defaults;
       Progress := False;
       Pump_Exchanges (Progress);
 

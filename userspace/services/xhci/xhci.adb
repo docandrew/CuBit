@@ -8,6 +8,7 @@
 --  (sections cited where used), and USB 2.0 chapters 7 and 9.
 ------------------------------------------------------------------------------
 with CuBit.Barriers;
+with CuBit.Secure_Zero;
 with CuBit.Waits;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
@@ -3260,7 +3261,7 @@ package body XHCI is
    BT_ACL_OUT_DMA_DELTA : constant Unsigned_64 := 512;
    BT_ACL_IN_DMA_DELTA  : constant Unsigned_64 := 2048;
    BT_EVENT_QUEUE_CAP   : constant := 32;
-   BT_ACL_QUEUE_CAP     : constant := 16;
+   BT_ACL_QUEUE_CAP     : constant := 64;
    BT_TX_TIMEOUT_MS     : constant Unsigned_64 := 3_000;
 
    type BT_Event_Chunk_Bytes is array (0 .. 63) of Unsigned_8;
@@ -3282,8 +3283,8 @@ package body XHCI is
      (BT_Cmd_Idle, BT_Cmd_Running, BT_Cmd_Recover_Reset, BT_Cmd_Recover_Dequeue,
       BT_Cmd_Finished, BT_Cmd_Faulted);
    type BT_ACL_Out_Phase is
-     (BT_ACL_Idle, BT_ACL_Running, BT_ACL_Recover_Stop, BT_ACL_Recover_Dequeue,
-      BT_ACL_Finished, BT_ACL_Faulted);
+     (BT_ACL_Idle, BT_ACL_Running, BT_ACL_Recover_Stop, BT_ACL_Recover_Reset,
+      BT_ACL_Recover_Dequeue, BT_ACL_Finished, BT_ACL_Faulted);
 
    btSlot           : Slot_Or_None := 0;
    btGeneration     : Unsigned_64 := 0;
@@ -3580,7 +3581,7 @@ package body XHCI is
       Residual : Unsigned_32;
    begin
       Progressed := False;
-      if btAclPhase in BT_ACL_Recover_Stop | BT_ACL_Recover_Dequeue then
+      if btAclPhase in BT_ACL_Recover_Stop | BT_ACL_Recover_Reset | BT_ACL_Recover_Dequeue then
          if btSlot = 0 then
             if command.Busy and then command.Owner = BT_Owner then
                command.Owner := Orphan_Owner;
@@ -3595,6 +3596,11 @@ package body XHCI is
                if btAclPhase = BT_ACL_Recover_Stop then
                   Issue_Command
                     (Command_TRB (TRB_STOP_ENDPOINT, btSlot,
+                                  Extra => Endpoint_Field (Unsigned_32 (btAclOutDCI))),
+                     BT_Owner);
+               elsif btAclPhase = BT_ACL_Recover_Reset then
+                  Issue_Command
+                    (Command_TRB (TRB_RESET_ENDPOINT, btSlot,
                                   Extra => Endpoint_Field (Unsigned_32 (btAclOutDCI))),
                      BT_Owner);
                else
@@ -3616,7 +3622,18 @@ package body XHCI is
             Code := command.Code;
             Release_Command;
             btAclRecoverSent := False;
-            if btAclPhase = BT_ACL_Recover_Stop
+            if btAclPhase = BT_ACL_Recover_Stop then
+               if Code = CC_SUCCESS then
+                  btAclPhase := BT_ACL_Recover_Dequeue;
+                  btAclDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+               elsif Code = CC_CONTEXT_STATE_ERROR then
+                  --  Endpoint is Halted: issue TRB_RESET_ENDPOINT before Set TR Dequeue.
+                  btAclPhase := BT_ACL_Recover_Reset;
+                  btAclDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+               else
+                  btAclPhase := BT_ACL_Faulted;
+               end if;
+            elsif btAclPhase = BT_ACL_Recover_Reset
               and then (Code = CC_SUCCESS or else Code = CC_CONTEXT_STATE_ERROR)
             then
                btAclPhase := BT_ACL_Recover_Dequeue;
@@ -3664,8 +3681,11 @@ package body XHCI is
          btAclActual := btAclExpected - Natural (Residual);
          btAclPhase := BT_ACL_Finished;
       else
-         Log ("slot " & D (Natural (btSlot)) & " bt acl-out fault cc=" & Code_Name (Code), True);
-         btAclPhase := BT_ACL_Faulted;
+         Log ("slot " & D (Natural (btSlot)) & " bt acl-out fault cc=" & Code_Name (Code) &
+              " (resetting halted endpoint)", True);
+         btAclRecoverSent := False;
+         btAclDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+         btAclPhase := BT_ACL_Recover_Reset;
       end if;
    end Pump_BT_ACL_Out;
 
@@ -3714,6 +3734,11 @@ package body XHCI is
 
       --  1. Drain Interrupt-IN HCI Event packets.
       if btEventDCI /= 0 then
+         if XHCI_Completions.Is_Quarantined (mailboxStore.all, btSlot, btEventDCI) then
+            XHCI_Completions.Clear_Endpoint (mailboxStore.all, btSlot, btEventDCI);
+            btEventArmed := False;
+            Arm_BT_Event_In;
+         end if;
          loop
             XHCI_Completions.Take (mailboxStore.all, btSlot, btEventDCI, Item, Found);
             exit when not Found;
@@ -3750,6 +3775,11 @@ package body XHCI is
 
       --  2. Drain Bulk-IN ACL Data packets.
       if btAclInDCI /= 0 then
+         if XHCI_Completions.Is_Quarantined (mailboxStore.all, btSlot, btAclInDCI) then
+            XHCI_Completions.Clear_Endpoint (mailboxStore.all, btSlot, btAclInDCI);
+            btAclInArmed := False;
+            Arm_BT_ACL_In;
+         end if;
          declare
             Chunk_Sz : constant Natural :=
               Natural'Min (btAclInMPS, CuBit.Bluetooth_Types.Max_ACL_Packet_Bytes);
@@ -3813,6 +3843,8 @@ package body XHCI is
          for I in 0 .. Copy_Len - 1 loop
             Out_Bytes (I) := Pkt.Data (I);
          end loop;
+         CuBit.Secure_Zero.Wipe_Span (Pkt.Data'Address, Pkt.Data'Length);
+         Pkt.Length := 0;
          Actual := Copy_Len;
       end;
       btEvtHead := (btEvtHead + 1) mod BT_EVENT_QUEUE_CAP;
@@ -3842,6 +3874,8 @@ package body XHCI is
          for I in 0 .. Copy_Len - 1 loop
             Out_Bytes (I) := Pkt.Data (I);
          end loop;
+         CuBit.Secure_Zero.Wipe_Span (Pkt.Data'Address, Pkt.Data'Length);
+         Pkt.Length := 0;
          Actual := Copy_Len;
       end;
       btAclHead := (btAclHead + 1) mod BT_ACL_QUEUE_CAP;
@@ -4097,6 +4131,7 @@ package body XHCI is
    videoStreaming      : Boolean := False;
    videoGeneration     : Unsigned_64 := 0;
    videoInDCI          : Natural range 0 .. MAX_DCI := 0;
+   videoConfiguredDCI  : Natural range 0 .. MAX_DCI := 0;
    videoInReqBytes     : Natural range 0 .. VIDEO_ISOCH_STRIDE := 0;
    videoInRing         : R.Producer := R.Fresh_Producer;
    videoInArmed        : Natural := 0;
@@ -4438,6 +4473,7 @@ package body XHCI is
          videoActiveAlt := 0;
          videoStreaming := False;
          videoInDCI := 0;
+         videoConfiguredDCI := 0;
          videoInReqBytes := 0;
          videoInArmed := 0;
          videoConfigDescLen := 0;
@@ -5902,9 +5938,17 @@ package body XHCI is
          Submit_Command
            (Command_TRB (TRB_STOP_ENDPOINT, videoSlot, Extra => Endpoint_Field (Unsigned_32 (Prev_DCI))),
             Code, Ignore_Slot, Done);
-         pragma Unreferenced (Code, Ignore_Slot, Done);
          Discard_Video_In_Mailbox (Prev_DCI);
       end if;
+      --  Drop the Isoch IN endpoint context per xHCI §4.6.6 so a subsequent
+      --  Start_Video_Stream configures a clean Disabled endpoint.
+      if videoConfiguredDCI in 2 .. MAX_DCI then
+         Begin_Configure (videoSlot, 0, EP0_DCI);
+         deviceDMA (videoSlot).inputContext (0) := Shift_Left (1, videoConfiguredDCI);
+         Submit_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, videoSlot), Code, Ignore_Slot, Done);
+         videoConfiguredDCI := 0;
+      end if;
+      pragma Unreferenced (Code, Ignore_Slot, Done);
       videoInArmed := 0;
       --  2. Switch VideoStreaming interface back to Alternate Setting 0
       --     (zero bandwidth) immediately so the laptop camera LED turns OFF.
@@ -5952,6 +5996,9 @@ package body XHCI is
       XHCI_Completions.Clear_Endpoint (mailboxStore.all, videoSlot, DCI);
       Init_Ring (Device_Offset (videoSlot, VIDEO_IN_RING_OFFSET));
       Begin_Configure (videoSlot, Shift_Left (1, DCI), DCI);
+      if videoConfiguredDCI in 2 .. MAX_DCI then
+         deviceDMA (videoSlot).inputContext (0) := Shift_Left (1, videoConfiguredDCI);
+      end if;
       Base := (DCI + 1) * contextStride;
       Ring_Phys := Phys (Device_Offset (videoSlot, VIDEO_IN_RING_OFFSET));
       CW := XHCI_Isoch.Build_Context_Words
@@ -5968,12 +6015,17 @@ package body XHCI is
          Log ("slot " & D (Natural (videoSlot)) & " usb-video configure-ep fail cc=" & Code_Name (Code), True);
          return;
       end if;
+      videoConfiguredDCI := DCI;
 
       Control_Request
         (videoSlot, TYPE_INTERFACE_OUT, REQUEST_SET_INTERFACE,
          Unsigned_16 (Alt_Setting), Unsigned_16 (videoVSIf), 0, 0, Actual, Set_OK);
       if not Set_OK then
          Log ("slot " & D (Natural (videoSlot)) & " usb-video set-interface alt=" & D (Natural (Alt_Setting)) & " fail", True);
+         Begin_Configure (videoSlot, 0, EP0_DCI);
+         deviceDMA (videoSlot).inputContext (0) := Shift_Left (1, DCI);
+         Submit_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, videoSlot), Code, Ignore_Slot, Done);
+         videoConfiguredDCI := 0;
          return;
       end if;
 
@@ -6010,6 +6062,14 @@ package body XHCI is
       if not videoStreaming then
          Discard_Video_In_Mailbox (videoInDCI);
          return;
+      end if;
+      --  Recover Isoch IN cleanly if a transient CC_RING_OVERRUN burst caused
+      --  mailbox quarantine instead of leaving the webcam permanently frozen.
+      if XHCI_Completions.Is_Quarantined (mailboxStore.all, videoSlot, videoInDCI) then
+         XHCI_Completions.Clear_Endpoint (mailboxStore.all, videoSlot, videoInDCI);
+         videoInArmed := 0;
+         Top_Up_Video_In;
+         Progressed := True;
       end if;
 
       loop
@@ -6089,6 +6149,7 @@ package body XHCI is
       videoActiveAlt := 0;
       videoStreaming := False;
       videoInDCI := 0;
+      videoConfiguredDCI := 0;
       videoInReqBytes := 0;
       videoInArmed := 0;
       videoInNextBuf := 0;
@@ -8635,6 +8696,9 @@ package body XHCI is
       Deadline := Unsigned_64'Min (Deadline, FIDO_Deadline);
       Deadline := Unsigned_64'Min (Deadline, HID_Power_Deadline);
       Deadline := Unsigned_64'Min (Deadline, BT_Deadline);
+      if videoCtrlPhase in VC_Running | VC_Recover_Reset | VC_Recover_Dequeue then
+         Deadline := Unsigned_64'Min (Deadline, videoCtrlDeadline);
+      end if;
       if engine.Step in Engine_Address_Recovery | Engine_Hub_Wait then
          Deadline := Unsigned_64'Min (Deadline, engine.Wait_Until);
       end if;

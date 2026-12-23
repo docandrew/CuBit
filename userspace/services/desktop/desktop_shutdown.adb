@@ -17,6 +17,7 @@ package body Desktop_Shutdown is
    Started_Ms : Unsigned_64 := 0;
    Elapsed_Ms : Unsigned_64 := 0;
    Poll_Due_Ms : Unsigned_64 := 0;
+   Request_Pending : Boolean := False;
    Next_Id : Unsigned_64 := 1;
    Last_Note : String (1 .. 80) := [others => ' '];
    Last_Length : Natural := 0;
@@ -29,7 +30,11 @@ package body Desktop_Shutdown is
    function Current_Stage return PR.Stop_Stage is (Live_Stage);
    function Note return String is (Last_Note (1 .. Last_Length));
    function Next_Poll_Ms return Unsigned_64 is
-     (if State = Shutting_Down then Poll_Due_Ms else 0);
+     (if Request_Pending then Started_Ms + 16
+      elsif State = Shutting_Down then Poll_Due_Ms
+      else 0);
+   function Has_Pending_Request return Boolean is (Request_Pending);
+   function Started_At_Ms return Unsigned_64 is (Started_Ms);
 
    function Progress_Percent return Natural is
      (if State /= Shutting_Down then 0
@@ -153,7 +158,20 @@ package body Desktop_Shutdown is
       end if;
    end Dismiss;
 
-   procedure Confirm is
+   procedure Begin_Confirm is
+   begin
+      if State /= Confirming then
+         return;
+      end if;
+      State := Shutting_Down;
+      Live_Stage := PR.Stage_Stopping_Apps;
+      Started_Ms := CuBit.Monotonic.Milliseconds;
+      Elapsed_Ms := 0;
+      Poll_Due_Ms := Started_Ms + Poll_Interval_Ms;
+      Request_Pending := True;
+   end Begin_Confirm;
+
+   procedure Dispatch_Pending_Request (Changed : out Boolean) is
       Msg : Message := NULL_MESSAGE;
       Tag : MessageTag;
       Id : constant Unsigned_64 := Next_Id;
@@ -162,13 +180,16 @@ package body Desktop_Shutdown is
       Kind_Name : constant String :=
         (if Requested_Mode = Restart then "restart" else "shut down");
    begin
-      if State /= Confirming then
+      Changed := False;
+      if not Request_Pending then
          return;
       end if;
+      Request_Pending := False;
       if not CuBit.Handles.Valid (Desktop_Endpoints.Power_Service) then
          State := Refused;
          Say ("power.svc is not running here");
          debugPrint ("desktop: " & Kind_Name & ": no power.svc endpoint" & ASCII.LF);
+         Changed := True;
          return;
       end if;
       Next_Id := Next_Id + 1;
@@ -192,13 +213,23 @@ package body Desktop_Shutdown is
             else
                State := Refused;
                Say (Progress_Title_Text & " refused: " & PR.Name (A));
+               Changed := True;
             end if;
          end;
       else
          State := Refused;
          Say ("power.svc did not answer");
          debugPrint ("desktop: " & Kind_Name & ": power.svc did not answer" & ASCII.LF);
+         Changed := True;
       end if;
+   end Dispatch_Pending_Request;
+
+   procedure Confirm is
+      Ignore : Boolean;
+      pragma Unreferenced (Ignore);
+   begin
+      Begin_Confirm;
+      Dispatch_Pending_Request (Ignore);
    end Confirm;
 
    procedure Poll_Status (Now_Ms : Unsigned_64; Changed : out Boolean) is

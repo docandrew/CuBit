@@ -994,6 +994,16 @@ procedure Main is
       if View.Model.BT.Selected in 1 .. View.Model.BT.Total then
          Prev_Sel := View.Model.BT.Devices (View.Model.BT.Selected).Addr_Packed;
       end if;
+      if not H.Valid (Bluetooth_EP) then
+         declare
+            Ref : constant CuBit.Introductions.Result :=
+              CuBit.Introductions.Refresh_Bluetooth (Timeout_Ms => 150);
+         begin
+            if Ref.Kind = CuBit.Introductions.Introduced then
+               Bluetooth_EP := Ref.Value;
+            end if;
+         end;
+      end if;
       View.Model.BT.Available := H.Valid (Bluetooth_EP) and then If_Loan_Ready;
       if not View.Model.BT.Available then
          View.Model.BT.Adapter_Status := M.BT_Unavailable;
@@ -1058,11 +1068,7 @@ procedure Main is
             View.Model.BT.Local_Addr := M.Make_Line ("");
          end if;
          if VID = 16#0BDA# and then PID = 16#4853# then
-            View.Model.BT.Controller_Label :=
-              M.Make_Line
-                (if View.Model.BT.FW_Patched
-                 then "Realtek RTL8852BE (FW Patched)"
-                 else "Realtek RTL8852BE Bluetooth");
+            View.Model.BT.Controller_Label := M.Make_Line ("Realtek RTL8852BE Bluetooth");
          elsif View.Model.BT.Realtek then
             View.Model.BT.Controller_Label := M.Make_Line ("Realtek USB Bluetooth");
          elsif VID /= 0 then
@@ -1353,8 +1359,9 @@ procedure Main is
       Msg : Message := NULL_MESSAGE;
       Tag : MessageTag;
    begin
+      View.Model.Status_Is_Error := False;
       if not H.Valid (Bluetooth_EP) then
-         M.Set_Status (View.Model, "bluetooth.svc unavailable", Is_Error => True);
+         M.Set_Status (View.Model, "Bluetooth service unavailable", Is_Error => True);
          return;
       end if;
       Msg.tag :=

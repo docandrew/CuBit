@@ -167,6 +167,11 @@ is
       Packet : out HCI_Command_Packet)
    with Global => null, Post => Packet.Length = 16;
 
+   procedure Build_Create_Connection_Cancel
+     (Peer   : BD_Addr;
+      Packet : out HCI_Command_Packet)
+   with Global => null, Post => Packet.Length = 9;
+
    procedure Build_Accept_Connection_Request
      (Peer   : BD_Addr;
       Role   : Octet;
@@ -199,6 +204,12 @@ is
       Auth   : Auth_Requirements;
       Packet : out HCI_Command_Packet)
    with Global => null, Post => Packet.Length = 12;
+
+   procedure Build_IO_Cap_Request_Neg_Reply
+     (Peer   : BD_Addr;
+      Reason : HCI_Status;
+      Packet : out HCI_Command_Packet)
+   with Global => null, Post => Packet.Length = 10;
 
    procedure Build_User_Confirm_Reply
      (Peer   : BD_Addr;
@@ -331,6 +342,23 @@ is
    procedure Decode_LE_Advertising_Report
      (Frame  : Octet_Array;
       Peer   : out Discovered_Peer;
+      Status : out Decode_Status)
+   with Global => null;
+
+   Max_LE_Adv_Reports : constant := 8;
+   subtype LE_Adv_Report_Count is Natural range 0 .. Max_LE_Adv_Reports;
+   subtype LE_Adv_Report_Index is Positive range 1 .. Max_LE_Adv_Reports;
+   type Discovered_Peer_Array is array (LE_Adv_Report_Index) of Discovered_Peer;
+   type Discovered_Peer_List is record
+      Count : LE_Adv_Report_Count := 0;
+      Items : Discovered_Peer_Array := [others => <>];
+   end record;
+
+   --  Parses all reports (up to Max_LE_Adv_Reports) in an HCI LE Advertising
+   --  Report (0x3E, subevent 0x02) frame.
+   procedure Decode_LE_Advertising_Reports
+     (Frame  : Octet_Array;
+      List   : out Discovered_Peer_List;
       Status : out Decode_Status)
    with Global => null;
 
@@ -561,6 +589,30 @@ is
    with
       Global => null,
       Post   => Total_Completed <= 65_535;
+
+   Max_Completed_Handles : constant := 16;
+   subtype Completed_Handle_Count is Natural range 0 .. Max_Completed_Handles;
+   subtype Completed_Handle_Index is Positive range 1 .. Max_Completed_Handles;
+   type Completed_Handle_Entry is record
+      Handle    : Conn_Handle := No_Conn_Handle;
+      Completed : Natural     := 0;
+   end record;
+   type Completed_Handle_Array is array (Completed_Handle_Index) of Completed_Handle_Entry;
+   type Completed_Packets_List is record
+      Count           : Completed_Handle_Count := 0;
+      Total_Completed : Natural                := 0;
+      Items           : Completed_Handle_Array := [others => <>];
+   end record;
+
+   --  Decodes Number Of Completed Packets (0x13) per connection handle so
+   --  per-handle in-flight ACL credit accounting never leaks on disconnect.
+   procedure Decode_Num_Completed_Packets_Per_Handle
+     (Frame  : Octet_Array;
+      List   : out Completed_Packets_List;
+      Status : out Decode_Status)
+   with
+      Global => null,
+      Post   => List.Total_Completed <= 65_535;
 
    procedure Build_RTL_Download_Fragment
      (Fragment_Seq : Natural;
