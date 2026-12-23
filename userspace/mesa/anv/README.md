@@ -895,7 +895,13 @@ flushing submitted command buffers cannot satisfy that contract.
 
 Command-selection audit: Mesa26.2.3 `isl.c` selects MOCS2 for internal
 Gen12 integrated surfaces, MOCS3 for uncached/blitter accesses, MOCS48 for
-HDC L1+L3+LLC, and MOCS61 for external surfaces. The ADLN MOCS regression
+HDC L1+L3+LLC, and MOCS61 for external surfaces. Re-audited against pinned
+Mesa 26.3.3 `src/intel/isl/isl.c` and `src/intel/dev/intel_device_info.c`
+(2026-12-23): Gen12 integrated MOCS indices (2/3/48/61), `GFX12_PAT_ENTRIES`
+(PAT0 WB cached_coherent, PAT1 WC scanout), and `adl_gt05` (PCI `0x46d2`)
+mapping are unchanged; Mesa 26.3's default buffer compression applies only
+when `compressed_mem_types != 0` (Xe2+ PAT-compressed memory types), which
+remains zero on ADL-N / CuBit. The ADLN MOCS regression
 now checks coherent-access/no-skip fields for these entries in addition to
 diagnostic entries0/18. This validates the programmed table policy, not
 physical visibility or that every emitted command chooses the right index.

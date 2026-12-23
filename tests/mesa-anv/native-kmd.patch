@@ -1,6 +1,8 @@
+diff --git a/src/intel/dev/intel_kmd.h b/src/intel/dev/intel_kmd.h
+index 6ea6617..26f2215 100644
 --- a/src/intel/dev/intel_kmd.h
 +++ b/src/intel/dev/intel_kmd.h
-@@ -37,6 +37,7 @@
+@@ -32,6 +32,7 @@ enum intel_kmd_type {
     INTEL_KMD_TYPE_I915,
     INTEL_KMD_TYPE_XE,
     INTEL_KMD_TYPE_STUB, /* Only used by ANV to run tests */
@@ -8,9 +10,11 @@
     INTEL_KMD_TYPE_LAST
  };
  
+diff --git a/src/intel/vulkan/anv_wsi.c b/src/intel/vulkan/anv_wsi.c
+index 6caba7c..48f1139 100644
 --- a/src/intel/vulkan/anv_wsi.c
 +++ b/src/intel/vulkan/anv_wsi.c
-@@ -56,7 +56,7 @@
+@@ -57,7 +57,7 @@ anv_init_wsi(struct anv_physical_device *physical_device)
        return result;
  
     struct wsi_device *wsi_device = &physical_device->wsi_device;
@@ -19,7 +23,7 @@
     /* Only allow protected content on display */
     for (uint32_t i = 0; i < ARRAY_SIZE(wsi_device->supports_protected); i++) {
        wsi_device->supports_protected[i] =
-@@ -68,7 +68,9 @@
+@@ -67,7 +67,9 @@ anv_init_wsi(struct anv_physical_device *physical_device)
  
     physical_device->vk.wsi_device = wsi_device;
  

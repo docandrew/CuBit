@@ -1,6 +1,8 @@
+diff --git a/src/util/build_id.c b/src/util/build_id.c
+index 78d6398..cdc0ccc 100644
 --- a/src/util/build_id.c
 +++ b/src/util/build_id.c
-@@ -159,6 +159,14 @@
+@@ -145,6 +145,14 @@ build_id_find_nhdr_callback(struct dl_phdr_info *info, size_t size, void *data_)
  const struct build_id_note *
  build_id_find_nhdr_for_addr(const void *addr)
  {
@@ -15,7 +17,7 @@
     Dl_info info;
  
     if (!dladdr(addr, &info))
-@@ -184,6 +192,7 @@
+@@ -167,6 +175,7 @@ build_id_find_nhdr_for_addr(const void *addr)
  #endif /* DETECT_OS_APPLE */
  
     return data.note;

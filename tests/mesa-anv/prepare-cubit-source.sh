@@ -3,9 +3,9 @@
 # Run inside Nix. Input is the pristine pinned Mesa tarball, never patched.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-source_tree=${1:?pristine Mesa 26.2.3 source required}
+source_tree=${1:?pristine Mesa 26.3.3 source required}
 destination=${2:?new destination directory required}
-test "$(<"$source_tree/VERSION")" = 26.2.3
+test "$(<"$source_tree/VERSION")" = 26.3.3
 bash "$root/tests/mesa-software/prepare-cubit-source.sh" "$source_tree" "$destination"
 chmod u+w "$destination/src/vulkan/wsi" \
   "$destination/src/vulkan/wsi/wsi_common_headless.c" \
@@ -59,8 +59,8 @@ for adaptation in device-platform.patch device-topology.patch device-build.patch
   isl-platform.patch engine-platform.patch common-build.patch address-header.patch \
   perf-policy.patch perf-results.patch perf-portable.patch tracing-headers.patch anv-header.patch \
   image-modifier.patch external-memory-policy.patch anv-backend-build.patch \
-  futex-platform.patch batch-chain-header.patch context-backend.patch \
-  unused-device-wait.patch physical-backend.patch physical-common.patch \
+  futex-platform.patch context-backend.patch \
+  physical-backend.patch physical-common.patch \
   physical-cleanup.patch physical-destroy.patch native-optional-services.patch \
   buffer-unmap.patch cpu-mapping-state.patch cpu-mapping-build.patch \
   instance-platform.patch memory-contract.patch native-kmd.patch budget-snapshot.patch \
@@ -89,6 +89,7 @@ chmod u+w "$destination" "$destination/meson.build" \
   "$destination/src/amd/common/ac_debug.c" \
   "$destination/src/amd/vulkan" \
   "$destination/src/amd/vulkan/meson.build" \
+  "$destination/src/amd/vulkan/radv_instance.c" \
   "$destination/src/amd/vulkan/radv_instance.h" \
   "$destination/src/amd/vulkan/radv_physical_device.h" \
   "$destination/src/amd/vulkan/radv_physical_device.c" \
@@ -119,4 +120,15 @@ done
 for shared_hdr in cubit_handles.h native_gpu_buffers.h; do
   cp "$root/userspace/mesa/anv/$shared_hdr" "$destination/src/virtio/vulkan/$shared_hdr"
 done
+
+# Populate the pinned venus-protocol subproject required by Mesa 26.3.3+.
+venus_protocol=${3:-${CUBIT_VENUS_PROTOCOL_SOURCE:-}}
+if [ -z "$venus_protocol" ] && command -v nix >/dev/null 2>&1; then
+  venus_protocol=$(nix eval --impure --raw --expr "toString (import \"$root/tests/mesa-anv/venus-protocol.nix\")")
+fi
+if [ -n "$venus_protocol" ]; then
+  chmod u+w "$destination/subprojects"
+  cp -R "$venus_protocol" "$destination/subprojects/venus-protocol-1.1.3"
+  chmod -R u+w "$destination/subprojects/venus-protocol-1.1.3"
+fi
 echo "Prepared complete CuBit ANV + RADV + Venus source: $destination"

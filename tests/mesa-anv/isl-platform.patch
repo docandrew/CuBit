@@ -1,3 +1,5 @@
+diff --git a/src/intel/isl/isl_drm.c b/src/intel/isl/isl_drm.c
+index 80e4feb..99465fa 100644
 --- a/src/intel/isl/isl_drm.c
 +++ b/src/intel/isl/isl_drm.c
 @@ -25,12 +25,15 @@
@@ -16,7 +18,7 @@
  uint32_t
  isl_tiling_to_i915_tiling(enum isl_tiling tiling)
  {
-@@ -77,6 +80,8 @@
+@@ -77,6 +80,8 @@ isl_tiling_from_i915_tiling(uint32_t tiling)
     UNREACHABLE("Invalid i915 tiling");
  }
  

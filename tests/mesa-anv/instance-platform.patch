@@ -1,15 +1,11 @@
---- a/src/intel/vulkan/anv_private.h
-+++ b/src/intel/vulkan/anv_private.h
-@@ -1879,5 +1879,6 @@
- struct anv_instance {
-     struct vk_instance                          vk;
-+    struct anv_cubit_discovery                  *cubit_discovery;
- 
-     struct anv_drirc                            drirc;
- 
+diff --git a/src/intel/vulkan/anv_instance.c b/src/intel/vulkan/anv_instance.c
+index c623279..00701c4 100644
 --- a/src/intel/vulkan/anv_instance.c
 +++ b/src/intel/vulkan/anv_instance.c
-@@ -215,3 +215,7 @@
+@@ -90,6 +90,10 @@ VkResult anv_EnumerateInstanceExtensionProperties(
+       &instance_extensions, pPropertyCount, pProperties);
+ }
+ 
 +#if defined(__cubit__)
 +#include "anv_cubit_physical.h"
 +#endif
@@ -17,15 +13,37 @@
  VkResult anv_CreateInstance(
      const VkInstanceCreateInfo*                 pCreateInfo,
      const VkAllocationCallbacks*                pAllocator,
-@@ -250,1 +254,5 @@
+@@ -121,7 +125,11 @@ VkResult anv_CreateInstance(
+       return vk_error(NULL, result);
+    }
+ 
 +#if defined(__cubit__)
 +   instance->vk.physical_devices.enumerate = anv_cubit_enumerate_physical_devices;
 +#else
     instance->vk.physical_devices.try_create_for_drm = anv_physical_device_try_create;
 +#endif
-@@ -302,2 +310,5 @@
+    instance->vk.physical_devices.destroy = anv_physical_device_destroy;
+ 
+    VG(VALGRIND_CREATE_MEMPOOL(instance, 0, false));
+@@ -152,6 +160,9 @@ void anv_DestroyInstance(
+    VG(VALGRIND_DESTROY_MEMPOOL(instance));
+ 
     vk_instance_finish(&instance->vk);
 +#if defined(__cubit__)
 +   anv_cubit_finish_discovery(instance);
 +#endif
     vk_free(&instance->vk.alloc, instance);
+ }
+ 
+diff --git a/src/intel/vulkan/anv_private.h b/src/intel/vulkan/anv_private.h
+index dd6a751..7924bbd 100644
+--- a/src/intel/vulkan/anv_private.h
++++ b/src/intel/vulkan/anv_private.h
+@@ -1913,6 +1913,7 @@ static inline bool anv_needs_printf_buffer(void)
+ 
+ struct anv_instance {
+     struct vk_instance                          vk;
++    struct anv_cubit_discovery                  *cubit_discovery;
+ };
+ 
+ VkResult anv_init_wsi(struct anv_physical_device *physical_device);

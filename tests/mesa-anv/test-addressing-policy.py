@@ -7,10 +7,10 @@ import tempfile
 
 root = Path(__file__).resolve().parent
 source = Path(sys.argv[1]).resolve()
-pristine = Path("/nix/store/6pnvm1jkh0a144pmcsbkykq5crhn695a-source")
+pristine = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else Path("/nix/store/cyhs82bcax2yj5rsqrpbwyihc31kap4q-source")
 original = (pristine / "src/intel/vulkan/anv_physical_device.c").read_text()
 start = original.index("   device->uses_relocs =")
-end = original.index("   device->always_flush_cache =", start)
+end = original.index("   device->has_cooperative_matrix =", start)
 reference = original[start:end]
 adapted = (source / "src/intel/vulkan/anv_gem.c").read_text()
 start = adapted.index("void\nanv_drm_init_addressing(")
@@ -25,17 +25,15 @@ enum { ANV_SPARSE_TYPE_NOT_SUPPORTED, ANV_SPARSE_TYPE_TRTT,
        ANV_SPARSE_TYPE_VM_BIND, ANV_SPARSE_TYPE_FAKE };
 static bool debug_NO_SPARSE, debug_SPARSE_TRTT;
 #define ANV_DEBUG(flag) debug_##flag
-struct anv_instance { struct { struct { bool fake_sparse; } features; } drirc; };
 struct anv_physical_device {
    struct { unsigned ver, kmd_type; } info;
-   struct anv_instance *instance;
+   struct { struct { bool fake_sparse; } features; } drirc;
    bool uses_relocs;
    int sparse_type;
 };
 IMPLEMENTATION
 static void reference(struct anv_physical_device *device)
 {
-   struct anv_instance *instance = device->instance;
 REFERENCE
 }
 int main(void)
@@ -44,12 +42,11 @@ int main(void)
    for (unsigned ver = 9; ver <= 35; ver++)
       for (unsigned kmd = INTEL_KMD_TYPE_I915; kmd <= INTEL_KMD_TYPE_XE; kmd++)
          for (unsigned options = 0; options < 8; options++) {
-            struct anv_instance instance = {0};
             debug_NO_SPARSE = options & 1;
             debug_SPARSE_TRTT = options & 2;
-            instance.drirc.features.fake_sparse = options & 4;
             struct anv_physical_device actual = {
-               .info = {ver, kmd}, .instance = &instance,
+               .info = {ver, kmd},
+               .drirc = { .features = { .fake_sparse = options & 4 } },
             }, expected = actual;
             reference(&expected);
             anv_drm_init_addressing(&actual);

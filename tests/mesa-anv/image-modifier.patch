@@ -1,14 +1,5 @@
---- a/src/vulkan/runtime/vk_image.h
-+++ b/src/vulkan/runtime/vk_image.h
-@@ -77,7 +77,7 @@
-    /* wsi_image_create_info::scanout */
-    bool wsi_legacy_scanout;
- 
--#if DETECT_OS_LINUX || DETECT_OS_BSD
-+#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_CUBIT
-    /* VK_EXT_drm_format_modifier
-     *
-     * Initialized by vk_image_create/init() to DRM_FORMAT_MOD_INVALID.  It's
+diff --git a/src/vulkan/runtime/vk_image.c b/src/vulkan/runtime/vk_image.c
+index 474cd41..a19d0d5 100644
 --- a/src/vulkan/runtime/vk_image.c
 +++ b/src/vulkan/runtime/vk_image.c
 @@ -23,7 +23,7 @@
@@ -20,7 +11,7 @@
  #include <drm-uapi/drm_fourcc.h>
  #endif
  
-@@ -105,7 +105,7 @@
+@@ -111,7 +111,7 @@ vk_image_init(struct vk_device *device,
        vk_find_struct_const(pCreateInfo->pNext, WSI_IMAGE_CREATE_INFO_MESA);
     image->wsi_legacy_scanout = wsi_info && wsi_info->scanout;
  
@@ -29,7 +20,7 @@
     image->drm_format_mod = ((1ULL << 56) - 1) /* DRM_FORMAT_MOD_INVALID */;
  #endif
  
-@@ -185,7 +185,7 @@
+@@ -196,7 +196,7 @@ vk_image_destroy(struct vk_device *device,
     vk_object_free(device, alloc, image);
  }
  
@@ -38,3 +29,16 @@
  VKAPI_ATTR VkResult VKAPI_CALL
  vk_common_GetImageDrmFormatModifierPropertiesEXT(UNUSED VkDevice device,
                                                   VkImage _image,
+diff --git a/src/vulkan/runtime/vk_image.h b/src/vulkan/runtime/vk_image.h
+index 4518281..7127001 100644
+--- a/src/vulkan/runtime/vk_image.h
++++ b/src/vulkan/runtime/vk_image.h
+@@ -80,7 +80,7 @@ struct vk_image {
+    /* wsi_image_create_info::scanout */
+    bool wsi_legacy_scanout;
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_CUBIT
+    /* VK_EXT_drm_format_modifier
+     *
+     * Initialized by vk_image_create/init() to DRM_FORMAT_MOD_INVALID.  It's

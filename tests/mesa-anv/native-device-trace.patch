@@ -1,3 +1,5 @@
+diff --git a/src/intel/vulkan/anv_device.c b/src/intel/vulkan/anv_device.c
+index 2e55cb9..89074c1 100644
 --- a/src/intel/vulkan/anv_device.c
 +++ b/src/intel/vulkan/anv_device.c
 @@ -28,6 +28,17 @@
@@ -18,7 +20,7 @@
  #include "anv_measure.h"
  #include "anv_shader.h"
  #include "anv_slab_bo.h"
-@@ -765,8 +776,12 @@
+@@ -877,8 +888,12 @@ VkResult anv_CreateDevice(
        &wsi_device_entrypoints, false);
  
  
@@ -32,7 +34,7 @@
     if (result != VK_SUCCESS)
        goto fail_alloc;
  
-@@ -799,10 +814,18 @@
+@@ -914,10 +929,18 @@ VkResult anv_CreateDevice(
         device->kmd_backend->abort_device == NULL ||
         device->kmd_backend->close_device == NULL ||
         device->kmd_backend->check_status == NULL) {
@@ -53,7 +55,7 @@
     if (result != VK_SUCCESS)
        goto fail_device;
     device->vk.check_status = device->kmd_backend->check_status;
-@@ -812,7 +835,11 @@
+@@ -927,7 +950,11 @@ VkResult anv_CreateDevice(
     for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; i++)
        num_queues += pCreateInfo->pQueueCreateInfos[i].queueCount;
  
@@ -66,7 +68,7 @@
     if (result != VK_SUCCESS)
        goto fail_fd;
  
-@@ -820,11 +847,19 @@
+@@ -935,11 +962,19 @@ VkResult anv_CreateDevice(
        vk_zalloc(&device->vk.alloc, num_queues * sizeof(*device->queues), 8,
                  VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
     if (device->queues == NULL) {
@@ -88,18 +90,8 @@
     if (result != VK_SUCCESS)
        goto fail_queues_alloc;
  
-@@ -832,30 +867,50 @@
-    list_inithead(&device->image_private_objects);
- 
-    if (pthread_mutex_init(&device->mutex, NULL) != 0) {
--      result = vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
-+      do {
-+         CUBIT_DEVICE_STAGE("device-mutex", 0, 0);
-+         result = vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
-+         CUBIT_DEVICE_STAGE("device-mutex", 1, result);
-+      } while (0);
-       goto fail_vmas;
-    }
+@@ -949,25 +984,41 @@ VkResult anv_CreateDevice(
+    simple_mtx_init(&device->mutex, mtx_plain);
  
     if (mtx_init(&device->fault.mutex, mtx_plain) != thrd_success) {
 -      result = vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
@@ -144,7 +136,7 @@
     if (result != VK_SUCCESS)
        goto fail_null_vma_init;
  
-@@ -869,7 +924,11 @@
+@@ -981,7 +1032,11 @@ VkResult anv_CreateDevice(
                         0 /* alloc_flags */);
     }
  
@@ -157,7 +149,7 @@
     if (result != VK_SUCCESS)
        goto fail_batch_bo_pool;
  
-@@ -880,22 +939,30 @@
+@@ -992,22 +1047,30 @@ VkResult anv_CreateDevice(
           goto fail_aux_tt_pool;
     }
  
@@ -179,10 +171,11 @@
  
     if (intel_needs_workaround(device->info, 14019708328)) {
 -      result = anv_device_alloc_bo(device, "dummy_aux", 4096,
+-                                   ANV_BO_ALLOC_INTERNAL /* alloc_flags */,
 +      do {
 +         CUBIT_DEVICE_STAGE("allocate-dummy-aux", 0, 0);
 +         result = anv_device_alloc_bo(device, "dummy_aux", 4096,
-                                    0 /* alloc_flags */,
++                                      ANV_BO_ALLOC_INTERNAL /* alloc_flags */,
                                     0 /* explicit_address */,
                                     &device->dummy_aux_bo);
 +         CUBIT_DEVICE_STAGE("allocate-dummy-aux", 1, result);
@@ -190,22 +183,24 @@
        ANV_DMR_BO_ALLOC(&device->vk.base, device->dummy_aux_bo, result);
        if (result != VK_SUCCESS)
           goto fail_alloc_device_bo;
-@@ -911,9 +978,13 @@
+@@ -1023,9 +1086,13 @@ VkResult anv_CreateDevice(
      * HAS 1607240579 then provides the size information: 4K
      */
     if (device->info->verx10 >= 200) {
 -      result = anv_device_alloc_bo(device, "mem_fence", 4096,
+-                                   ANV_BO_ALLOC_NO_LOCAL_MEM | ANV_BO_ALLOC_INTERNAL,
+-                                   0, &device->mem_fence_bo);
 +      do {
 +         CUBIT_DEVICE_STAGE("allocate-memory-fence", 0, 0);
 +         result = anv_device_alloc_bo(device, "mem_fence", 4096,
-                                    ANV_BO_ALLOC_NO_LOCAL_MEM, 0,
-                                    &device->mem_fence_bo);
++                                      ANV_BO_ALLOC_NO_LOCAL_MEM | ANV_BO_ALLOC_INTERNAL,
++                                      0, &device->mem_fence_bo);
 +         CUBIT_DEVICE_STAGE("allocate-memory-fence", 1, result);
 +      } while (0);
        ANV_DMR_BO_ALLOC(&device->vk.base, device->mem_fence_bo, result);
        if (result != VK_SUCCESS)
           goto fail_alloc_device_bo;
-@@ -966,11 +1037,15 @@
+@@ -1078,11 +1145,15 @@ VkResult anv_CreateDevice(
        uint32_t ray_queries_size =
           align(brw_rt_ray_queries_hw_stacks_size(device->info), 4096);
  
@@ -222,7 +217,7 @@
        ANV_DMR_BO_ALLOC(&device->vk.base, device->ray_query_bo[0], result);
        if (result != VK_SUCCESS)
           goto fail_alloc_device_bo;
-@@ -978,18 +1053,26 @@
+@@ -1090,18 +1161,26 @@ VkResult anv_CreateDevice(
        /* We need a separate ray query bo for CCS engine with Wa_14022863161. */
        if (intel_needs_workaround(device->isl_dev.info, 14022863161) &&
            device_has_compute_queue) {
@@ -251,7 +246,7 @@
     if (result != VK_SUCCESS)
        goto fail_ray_query_bo;
  
-@@ -1056,12 +1139,16 @@
+@@ -1168,12 +1247,16 @@ VkResult anv_CreateDevice(
        /* The docs say to always allocate 128KB per DSS */
        const uint32_t btd_fifo_bo_size =
           128 * 1024 * intel_device_info_dual_subslice_id_bound(device->info);
@@ -269,7 +264,7 @@
        ANV_DMR_BO_ALLOC(&device->vk.base, device->btd_fifo_bo, result);
        if (result != VK_SUCCESS)
           goto fail_trivial_batch_bo_and_scratch_pool;
-@@ -1074,7 +1161,11 @@
+@@ -1186,7 +1269,11 @@ VkResult anv_CreateDevice(
     device->vk.mem_cache =
        vk_pipeline_cache_create(&device->vk, &pcc_info, NULL);
     if (!device->vk.mem_cache) {
@@ -282,7 +277,7 @@
        goto fail_btd_fifo_bo;
     }
  
-@@ -1091,12 +1182,20 @@
+@@ -1203,12 +1290,20 @@ VkResult anv_CreateDevice(
     device->internal_cache =
        vk_pipeline_cache_create(&device->vk, &internal_pcc_info, NULL);
     if (device->internal_cache == NULL) {
@@ -305,7 +300,7 @@
        if (result != VK_SUCCESS)
           goto fail_internal_cache;
     }
-@@ -1118,27 +1217,51 @@
+@@ -1230,27 +1325,51 @@ VkResult anv_CreateDevice(
               anv_get_first_render_queue_index(device->physical),
        };
  
@@ -363,7 +358,7 @@
        goto fail_rt_shaders;
     }
  
-@@ -1200,8 +1323,12 @@
+@@ -1312,8 +1431,12 @@ VkResult anv_CreateDevice(
           &pCreateInfo->pQueueCreateInfos[i];
  
        for (uint32_t j = 0; j < queueCreateInfo->queueCount; j++) {
@@ -377,7 +372,7 @@
           if (result != VK_SUCCESS)
              goto fail_queues;
  
-@@ -1214,11 +1341,19 @@
+@@ -1326,11 +1449,19 @@ VkResult anv_CreateDevice(
  
     anv_device_utrace_init(device);
  

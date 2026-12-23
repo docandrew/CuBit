@@ -1,6 +1,8 @@
+diff --git a/src/intel/vulkan/anv_private.h b/src/intel/vulkan/anv_private.h
+index 713df44..6e60eac 100644
 --- a/src/intel/vulkan/anv_private.h
 +++ b/src/intel/vulkan/anv_private.h
-@@ -43,7 +43,10 @@
+@@ -42,7 +42,10 @@
  #include "common/intel_aux_map.h"
  #include "common/intel_bind_timeline.h"
  #include "common/intel_engine.h"

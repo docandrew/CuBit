@@ -1,26 +1,39 @@
+diff --git a/src/intel/dev/intel_hwconfig.c b/src/intel/dev/intel_hwconfig.c
+index 387fdd9..1ea4b0f 100644
 --- a/src/intel/dev/intel_hwconfig.c
 +++ b/src/intel/dev/intel_hwconfig.c
-@@ -30,4 +30,6 @@
+@@ -27,9 +27,11 @@
+ #include "intel_device_info.h"
+ #include "intel_hwconfig.h"
+ #include "intel_hwconfig_types.h"
 +#if !defined(__cubit__)
  #include "intel/common/intel_gem.h"
  #include "i915/intel_device_info.h"
  #include "xe/intel_device_info.h"
 +#endif
  
-@@ -368,3 +370,4 @@
+ #include "util/log.h"
+ 
+@@ -365,6 +367,7 @@ intel_print_hwconfig_table(const struct hwconfig *hwconfig,
+    process_hwconfig_table(NULL, hwconfig, hwconfig_len, print_hwconfig_item);
+ }
+ 
 +#if !defined(__cubit__)
  static struct hwconfig *
  intel_get_hwconfig_table(int fd, struct intel_device_info *devinfo,
                           int32_t *hwconfig_len)
-@@ -412,4 +415,5 @@
-       process_hwconfig_table(devinfo, data, len, check_hwconfig_item);
+@@ -412,3 +415,4 @@ intel_check_hwconfig_items(int fd, struct intel_device_info *devinfo)
        free(data);
     }
  }
 +#endif
+diff --git a/src/intel/dev/meson.build b/src/intel/dev/meson.build
+index 6e56a36..3b37f75 100644
 --- a/src/intel/dev/meson.build
 +++ b/src/intel/dev/meson.build
-@@ -6,17 +6,25 @@
+@@ -4,20 +4,27 @@
+ # TODO: android?
+ 
  files_libintel_dev = files(
 -  'i915/intel_device_info.c',
 -  'i915/intel_device_info.h',
@@ -30,7 +43,6 @@
    'intel_debug.h',
    'intel_device_info.c',
    'intel_device_info.h',
-+  'intel_device_info_topology.c',
    'intel_hwconfig.c',
    'intel_hwconfig.h',
 -  'intel_kmd.c',
@@ -51,3 +63,4 @@
 +
  inc_intel_dev_virtio = []
  link_intel_dev_virtio = []
+ 

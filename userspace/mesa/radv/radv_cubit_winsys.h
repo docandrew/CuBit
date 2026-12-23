@@ -1,6 +1,6 @@
 /*
  * CuBit native RADV winsys header (Granite Ridge / Raphael GFX10.3).
- * Bridges upstream Mesa 26.2.3 RADV (ACO) directly onto CuBit's capability-
+ * Bridges upstream Mesa 26.3.3 RADV (ACO) directly onto CuBit's capability-
  * based render IPC (0x0A20..0x0A32) and CuBit.GPU_Queues — zero Linux DRM.
  */
 #ifndef RADV_CUBIT_WINSYS_H

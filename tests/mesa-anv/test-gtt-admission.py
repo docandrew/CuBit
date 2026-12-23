@@ -30,7 +30,7 @@ static int admit(uint64_t size, bool *cleaned)
    *cleaned = false;
 BRANCH
    return VK_SUCCESS;
-fail_base:
+fail_drirc:
    *cleaned = true;
    return result;
 }

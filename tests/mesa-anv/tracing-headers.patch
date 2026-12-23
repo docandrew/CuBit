@@ -1,3 +1,5 @@
+diff --git a/src/intel/ds/intel_driver_ds.cc b/src/intel/ds/intel_driver_ds.cc
+index 99f69aa..c924686 100644
 --- a/src/intel/ds/intel_driver_ds.cc
 +++ b/src/intel/ds/intel_driver_ds.cc
 @@ -25,7 +25,9 @@

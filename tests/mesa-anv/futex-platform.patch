@@ -1,16 +1,5 @@
---- a/src/util/futex.h
-+++ b/src/util/futex.h
-@@ -27,7 +27,9 @@
- #if THREAD_SANITIZER
- #define UTIL_FUTEX_SUPPORTED 0
- #else
--#if defined(HAVE_LINUX_FUTEX_H) && defined(__linux__)
-+#if defined(__cubit__)
-+#define UTIL_FUTEX_SUPPORTED 1
-+#elif defined(HAVE_LINUX_FUTEX_H) && defined(__linux__)
- #define UTIL_FUTEX_SUPPORTED 1
- #elif defined(__FreeBSD__)
- #define UTIL_FUTEX_SUPPORTED 1
+diff --git a/src/util/futex.c b/src/util/futex.c
+index df3e949..e368ff4 100644
 --- a/src/util/futex.c
 +++ b/src/util/futex.c
 @@ -26,7 +26,30 @@
@@ -45,3 +34,18 @@
  
  #include <limits.h>
  #include <stdint.h>
+diff --git a/src/util/futex.h b/src/util/futex.h
+index b7ce088..b31b1e8 100644
+--- a/src/util/futex.h
++++ b/src/util/futex.h
+@@ -27,7 +27,9 @@
+ #if THREAD_SANITIZER
+ #define UTIL_FUTEX_SUPPORTED 0
+ #else
+-#if defined(HAVE_LINUX_FUTEX_H) && defined(__linux__)
++#if defined(__cubit__)
++#define UTIL_FUTEX_SUPPORTED 1
++#elif defined(HAVE_LINUX_FUTEX_H) && defined(__linux__)
+ #define UTIL_FUTEX_SUPPORTED 1
+ #elif defined(__FreeBSD__)
+ #define UTIL_FUTEX_SUPPORTED 1

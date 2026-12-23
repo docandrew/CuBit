@@ -1,6 +1,8 @@
+diff --git a/src/intel/vulkan/anv_kmd_backend.h b/src/intel/vulkan/anv_kmd_backend.h
+index 388638a..b659a74 100644
 --- a/src/intel/vulkan/anv_kmd_backend.h
 +++ b/src/intel/vulkan/anv_kmd_backend.h
-@@ -78,6 +78,11 @@
+@@ -78,6 +78,11 @@ enum anv_vm_bind_flags {
  };
  
  struct anv_kmd_backend {
@@ -12,16 +14,8 @@
     VkResult (*get_physical_parameters)(struct anv_physical_device *device);
     VkResult (*init_memory_types)(struct anv_physical_device *device);
     /* Optional platform external-memory operations. CuBit must not interpret
---- a/src/intel/vulkan/anv_private.h
-+++ b/src/intel/vulkan/anv_private.h
-@@ -1800,6 +1800,7 @@
-                                         struct vk_physical_device **out);
- 
- void anv_physical_device_destroy(struct vk_physical_device *vk_device);
-+void anv_drm_physical_device_finish(struct anv_physical_device *device);
- /* Allocate/init only the shared Vulkan base; output unchanged on failure.
-  * free requires the caller to release all backend/common resources first.
-  */
+diff --git a/src/intel/vulkan/anv_physical_device_common.c b/src/intel/vulkan/anv_physical_device_common.c
+index 2e24f37..15e270d 100644
 --- a/src/intel/vulkan/anv_physical_device_common.c
 +++ b/src/intel/vulkan/anv_physical_device_common.c
 @@ -3,6 +3,7 @@
@@ -31,8 +25,8 @@
 +#include "anv_measure.h"
  #include "common/intel_uuid.h"
  #include "util/disk_cache.h"
- #include "util/mesa-blake3.h"
-@@ -14,7 +15,7 @@
+ #include "util/hex.h"
+@@ -194,7 +195,7 @@ anv_physical_device_alloc(struct anv_instance *instance,
                            const struct anv_kmd_backend *backend,
                            struct anv_physical_device **out)
  {
@@ -41,7 +35,7 @@
        return vk_error(instance, VK_ERROR_INITIALIZATION_FAILED);
  
     struct anv_physical_device *device =
-@@ -69,6 +70,19 @@
+@@ -250,6 +251,19 @@ anv_physical_device_get_parameters(struct anv_physical_device *device)
     return backend->get_physical_parameters(device);
  }
  
@@ -61,9 +55,11 @@
  VkResult
  anv_physical_device_init_common(struct anv_physical_device *device)
  {
+diff --git a/src/intel/vulkan/anv_physical_device_drm.c b/src/intel/vulkan/anv_physical_device_drm.c
+index 02b5159..e7a86a7 100644
 --- a/src/intel/vulkan/anv_physical_device_drm.c
 +++ b/src/intel/vulkan/anv_physical_device_drm.c
-@@ -223,19 +223,12 @@
+@@ -225,19 +225,12 @@ fail_fd:
  }
  
  void
@@ -84,9 +80,23 @@
        close(device->master_fd);
 -   anv_physical_device_free(device);
  }
+diff --git a/src/intel/vulkan/anv_private.h b/src/intel/vulkan/anv_private.h
+index c81f0db..fd5e71e 100644
+--- a/src/intel/vulkan/anv_private.h
++++ b/src/intel/vulkan/anv_private.h
+@@ -1834,6 +1834,7 @@ VkResult anv_physical_device_try_create(struct vk_instance *vk_instance,
+                                         struct vk_physical_device **out);
+ 
+ void anv_physical_device_destroy(struct vk_physical_device *vk_device);
++void anv_drm_physical_device_finish(struct anv_physical_device *device);
+ /* Allocate/init only the shared Vulkan base; output unchanged on failure.
+  * free requires the caller to release all backend/common resources first.
+  */
+diff --git a/src/intel/vulkan/i915/anv_kmd_backend.c b/src/intel/vulkan/i915/anv_kmd_backend.c
+index 60d5824..a9ce7e1 100644
 --- a/src/intel/vulkan/i915/anv_kmd_backend.c
 +++ b/src/intel/vulkan/i915/anv_kmd_backend.c
-@@ -358,6 +358,7 @@
+@@ -358,6 +358,7 @@ const struct anv_kmd_backend *
  anv_i915_kmd_backend_get(void)
  {
     static const struct anv_kmd_backend i915_backend = {
@@ -94,9 +104,11 @@
        .get_physical_parameters = anv_i915_physical_device_get_parameters,
        .init_memory_types = anv_i915_physical_device_init_memory_types,
        .map_placed_slab = anv_drm_map_placed_slab,
+diff --git a/src/intel/vulkan/xe/anv_kmd_backend.c b/src/intel/vulkan/xe/anv_kmd_backend.c
+index fb7e3e5..b8b8949 100644
 --- a/src/intel/vulkan/xe/anv_kmd_backend.c
 +++ b/src/intel/vulkan/xe/anv_kmd_backend.c
-@@ -462,6 +462,7 @@
+@@ -462,6 +462,7 @@ const struct anv_kmd_backend *
  anv_xe_kmd_backend_get(void)
  {
     static const struct anv_kmd_backend xe_backend = {

@@ -1,6 +1,8 @@
+diff --git a/src/intel/perf/intel_perf.c b/src/intel/perf/intel_perf.c
+index 516732f..93e9be6 100644
 --- a/src/intel/perf/intel_perf.c
 +++ b/src/intel/perf/intel_perf.c
-@@ -914,115 +914,6 @@
+@@ -915,115 +915,6 @@ intel_perf_remove_configuration(struct intel_perf_config *perf_cfg, int fd,
     }
  }
  
@@ -116,144 +118,8 @@
  static int
  intel_perf_compare_query_names(const void *v1, const void *v2)
  {
---- /dev/null
-+++ b/src/intel/perf/intel_perf_passes.c
-@@ -0,0 +1,135 @@
-+/*
-+ * Copyright © 2018 Intel Corporation
-+ *
-+ * Permission is hereby granted, free of charge, to any person obtaining a
-+ * copy of this software and associated documentation files (the "Software"),
-+ * to deal in the Software without restriction, including without limitation
-+ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
-+ * and/or sell copies of the Software, and to permit persons to whom the
-+ * Software is furnished to do so, subject to the following conditions:
-+ *
-+ * The above copyright notice and this permission notice (including the next
-+ * paragraph) shall be included in all copies or substantial portions of the
-+ * Software.
-+ *
-+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
-+ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-+ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
-+ * IN THE SOFTWARE.
-+ */
-+
-+#include "intel_perf.h"
-+#include <strings.h>
-+
-+static void
-+get_passes_mask(struct intel_perf_config *perf,
-+                const uint32_t *counter_indices,
-+                uint32_t counter_indices_count,
-+                BITSET_WORD *queries_mask)
-+{
-+   /* For each counter, look if it's already computed by a selected metric set
-+    * or find one that can compute it.
-+    */
-+   for (uint32_t c = 0; c < counter_indices_count; c++) {
-+      uint32_t counter_idx = counter_indices[c];
-+      assert(counter_idx < perf->n_counters);
-+
-+      const struct intel_perf_query_counter_info *counter_info =
-+         &perf->counter_infos[counter_idx];
-+
-+      /* Check if the counter is already computed by one of the selected
-+       * metric set. If it is, there is nothing more to do with this counter.
-+       */
-+      uint32_t match = UINT32_MAX;
-+      for (uint32_t w = 0; w < BITSET_WORDS(INTEL_PERF_MAX_METRIC_SETS); w++) {
-+         if (queries_mask[w] & counter_info->query_mask[w]) {
-+            match = w * BITSET_WORDBITS + ffsll(queries_mask[w] & counter_info->query_mask[w]) - 1;
-+            break;
-+         }
-+      }
-+      if (match != UINT32_MAX)
-+         continue;
-+
-+      /* Now go through each metric set and find one that contains this
-+       * counter.
-+       */
-+      bool found = false;
-+      for (uint32_t w = 0; w < BITSET_WORDS(INTEL_PERF_MAX_METRIC_SETS); w++) {
-+         if (!counter_info->query_mask[w])
-+            continue;
-+
-+         uint32_t query_idx = w * BITSET_WORDBITS + ffsll(counter_info->query_mask[w]) - 1;
-+
-+         /* Since we already looked for this in the query_mask, it should not
-+          * be set.
-+          */
-+         assert(!BITSET_TEST(queries_mask, query_idx));
-+
-+         BITSET_SET(queries_mask, query_idx);
-+         found = true;
-+         break;
-+      }
-+      assert(found);
-+   }
-+}
-+
-+uint32_t
-+intel_perf_get_n_passes(struct intel_perf_config *perf,
-+                        const uint32_t *counter_indices,
-+                        uint32_t counter_indices_count,
-+                        struct intel_perf_query_info **pass_queries)
-+{
-+   BITSET_DECLARE(queries_mask, INTEL_PERF_MAX_METRIC_SETS);
-+   BITSET_ZERO(queries_mask);
-+
-+   get_passes_mask(perf, counter_indices, counter_indices_count, queries_mask);
-+
-+   if (pass_queries) {
-+      uint32_t pass = 0;
-+      for (uint32_t q = 0; q < perf->n_queries; q++) {
-+         if (BITSET_TEST(queries_mask, q))
-+            pass_queries[pass++] = &perf->queries[q];
-+      }
-+   }
-+
-+   return BITSET_COUNT(queries_mask);
-+}
-+
-+void
-+intel_perf_get_counters_passes(struct intel_perf_config *perf,
-+                               const uint32_t *counter_indices,
-+                               uint32_t counter_indices_count,
-+                               struct intel_perf_counter_pass *counter_pass)
-+{
-+   BITSET_DECLARE(queries_mask, INTEL_PERF_MAX_METRIC_SETS);
-+   BITSET_ZERO(queries_mask);
-+
-+   get_passes_mask(perf, counter_indices, counter_indices_count, queries_mask);
-+
-+   for (uint32_t i = 0; i < counter_indices_count; i++) {
-+      assert(counter_indices[i] < perf->n_counters);
-+
-+      uint32_t counter_idx = counter_indices[i];
-+      counter_pass[i].counter = perf->counter_infos[counter_idx].counter;
-+
-+      const struct intel_perf_query_counter_info *counter_info =
-+         &perf->counter_infos[counter_idx];
-+
-+      uint32_t query_idx = UINT32_MAX;
-+      for (uint32_t w = 0; w < BITSET_WORDS(INTEL_PERF_MAX_METRIC_SETS); w++) {
-+         if (counter_info->query_mask[w] & queries_mask[w]) {
-+            query_idx = w * BITSET_WORDBITS +
-+               ffsll(counter_info->query_mask[w] & queries_mask[w]) - 1;
-+            break;
-+         }
-+      }
-+      assert(query_idx != UINT32_MAX);
-+
-+      counter_pass[i].query = &perf->queries[query_idx];
-+   }
-+}
-+
-+
+diff --git a/src/intel/perf/intel_perf_mdapi.c b/src/intel/perf/intel_perf_mdapi.c
+index b4c710d..0ba8a38 100644
 --- a/src/intel/perf/intel_perf_mdapi.c
 +++ b/src/intel/perf/intel_perf_mdapi.c
 @@ -28,189 +28,6 @@
@@ -446,6 +312,9 @@
  void
  intel_perf_register_mdapi_statistic_query(struct intel_perf_config *perf_cfg,
                                            const struct intel_device_info *devinfo)
+diff --git a/src/intel/perf/intel_perf_mdapi_results.c b/src/intel/perf/intel_perf_mdapi_results.c
+new file mode 100644
+index 0000000..3493cf9
 --- /dev/null
 +++ b/src/intel/perf/intel_perf_mdapi_results.c
 @@ -0,0 +1,213 @@
@@ -662,9 +531,253 @@
 +   }
 +}
 +
+diff --git a/src/intel/perf/intel_perf_passes.c b/src/intel/perf/intel_perf_passes.c
+new file mode 100644
+index 0000000..3365a52
+--- /dev/null
++++ b/src/intel/perf/intel_perf_passes.c
+@@ -0,0 +1,236 @@
++/*
++ * Copyright © 2018 Intel Corporation
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the "Software"),
++ * to deal in the Software without restriction, including without limitation
++ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
++ * and/or sell copies of the Software, and to permit persons to whom the
++ * Software is furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice (including the next
++ * paragraph) shall be included in all copies or substantial portions of the
++ * Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
++ * IN THE SOFTWARE.
++ */
++
++#include "intel_perf.h"
++#include <strings.h>
++
++static void
++get_passes_mask(struct intel_perf_config *perf,
++                const uint32_t *counter_indices,
++                uint32_t counter_indices_count,
++                BITSET_WORD *queries_mask)
++{
++   /* For each counter, look if it's already computed by a selected metric set
++    * or find one that can compute it.
++    */
++   for (uint32_t c = 0; c < counter_indices_count; c++) {
++      uint32_t counter_idx = counter_indices[c];
++      assert(counter_idx < perf->n_counters);
++
++      const struct intel_perf_query_counter_info *counter_info =
++         &perf->counter_infos[counter_idx];
++
++      /* Check if the counter is already computed by one of the selected
++       * metric set. If it is, there is nothing more to do with this counter.
++       */
++      uint32_t match = UINT32_MAX;
++      for (uint32_t w = 0; w < BITSET_WORDS(INTEL_PERF_MAX_METRIC_SETS); w++) {
++         if (queries_mask[w] & counter_info->query_mask[w]) {
++            match = w * BITSET_WORDBITS + ffsll(queries_mask[w] & counter_info->query_mask[w]) - 1;
++            break;
++         }
++      }
++      if (match != UINT32_MAX)
++         continue;
++
++      /* Now go through each metric set and find one that contains this
++       * counter.
++       */
++      bool found = false;
++      for (uint32_t w = 0; w < BITSET_WORDS(INTEL_PERF_MAX_METRIC_SETS); w++) {
++         if (!counter_info->query_mask[w])
++            continue;
++
++         uint32_t query_idx = w * BITSET_WORDBITS + ffsll(counter_info->query_mask[w]) - 1;
++
++         /* Since we already looked for this in the query_mask, it should not
++          * be set.
++          */
++         assert(!BITSET_TEST(queries_mask, query_idx));
++
++         BITSET_SET(queries_mask, query_idx);
++         found = true;
++         break;
++      }
++      assert(found);
++   }
++}
++
++uint32_t
++intel_perf_get_n_passes(struct intel_perf_config *perf,
++                        const uint32_t *counter_indices,
++                        uint32_t counter_indices_count,
++                        struct intel_perf_query_info **pass_queries)
++{
++   BITSET_DECLARE(queries_mask, INTEL_PERF_MAX_METRIC_SETS);
++   BITSET_ZERO(queries_mask);
++
++   get_passes_mask(perf, counter_indices, counter_indices_count, queries_mask);
++
++   if (pass_queries) {
++      uint32_t pass = 0;
++      for (uint32_t q = 0; q < perf->n_queries; q++) {
++         if (BITSET_TEST(queries_mask, q))
++            pass_queries[pass++] = &perf->queries[q];
++      }
++   }
++
++   return BITSET_COUNT(queries_mask);
++}
++
++void
++intel_perf_get_counters_passes(struct intel_perf_config *perf,
++                               const uint32_t *counter_indices,
++                               uint32_t counter_indices_count,
++                               struct intel_perf_counter_pass *counter_pass)
++{
++   BITSET_DECLARE(queries_mask, INTEL_PERF_MAX_METRIC_SETS);
++   BITSET_ZERO(queries_mask);
++
++   get_passes_mask(perf, counter_indices, counter_indices_count, queries_mask);
++
++   for (uint32_t i = 0; i < counter_indices_count; i++) {
++      assert(counter_indices[i] < perf->n_counters);
++
++      uint32_t counter_idx = counter_indices[i];
++      counter_pass[i].counter = perf->counter_infos[counter_idx].counter;
++
++      const struct intel_perf_query_counter_info *counter_info =
++         &perf->counter_infos[counter_idx];
++
++      uint32_t query_idx = UINT32_MAX;
++      for (uint32_t w = 0; w < BITSET_WORDS(INTEL_PERF_MAX_METRIC_SETS); w++) {
++         if (counter_info->query_mask[w] & queries_mask[w]) {
++            query_idx = w * BITSET_WORDBITS +
++               ffsll(counter_info->query_mask[w] & queries_mask[w]) - 1;
++            break;
++         }
++      }
++      assert(query_idx != UINT32_MAX);
++
++      counter_pass[i].query = &perf->queries[query_idx];
++   }
++}
++
++
++#if defined(__cubit__)
++#include "intel_perf_metrics_library.h"
++
++/* CuBit has no Linux libigdml.so dynamic metrics library; fail closed. */
++bool
++intel_perf_init_metrics_library(struct intel_perf_config *perf, int fd)
++{
++   (void)perf; (void)fd;
++   return false;
++}
++
++bool
++intel_perf_deinit_metrics_library(struct intel_perf_config *perf)
++{
++   (void)perf;
++   return false;
++}
++
++uint64_t
++intel_perf_metrics_library_create_configuration(struct intel_perf_config *perf)
++{
++   (void)perf;
++   return 0;
++}
++
++bool
++intel_perf_metrics_library_destroy_configuration(struct intel_perf_config *perf,
++                                                 uint64_t config_id)
++{
++   (void)perf; (void)config_id;
++   return false;
++}
++
++void *
++intel_perf_metrics_library_create_query_pool(struct intel_perf_config *perf,
++                                             uint32_t query_count)
++{
++   (void)perf; (void)query_count;
++   return NULL;
++}
++
++bool
++intel_perf_metrics_library_destroy_query_pool(struct intel_perf_config *perf,
++                                              void *query_pool)
++{
++   (void)perf; (void)query_pool;
++   return false;
++}
++
++bool
++intel_perf_metrics_library_get_query_results(struct intel_perf_config *perf,
++                                             void *query_pool,
++                                             void *data,
++                                             uint32_t query_index,
++                                             bool *write_results)
++{
++   (void)perf; (void)query_pool; (void)data; (void)query_index;
++   if (write_results)
++      *write_results = false;
++   return false;
++}
++
++bool
++intel_perf_metrics_library_activate_configuration(struct intel_perf_config *perf,
++                                                  uint64_t config_id)
++{
++   (void)perf; (void)config_id;
++   return false;
++}
++
++bool
++intel_perf_metrics_library_get_stream_marker_cmds(struct intel_perf_config *perf,
++                                                  uint32_t marker_value,
++                                                  void *cmds,
++                                                  uint32_t *cmds_size)
++{
++   (void)perf; (void)marker_value; (void)cmds;
++   if (cmds_size)
++      *cmds_size = 0;
++   return false;
++}
++
++bool
++intel_perf_metrics_library_get_perf_query_cmds(struct intel_perf_config *perf,
++                                               void *metrics_library_query_pool,
++                                               uint64_t gpu_memory_offset,
++                                               void *cpu_memory_offset,
++                                               uint32_t query_index,
++                                               uint64_t perf_marker,
++                                               bool begin,
++                                               void *cmds,
++                                               uint32_t *cmds_size)
++{
++   (void)perf; (void)metrics_library_query_pool; (void)gpu_memory_offset;
++   (void)cpu_memory_offset; (void)query_index; (void)perf_marker; (void)begin;
++   (void)cmds;
++   if (cmds_size)
++      *cmds_size = 0;
++   return false;
++}
++#endif
+diff --git a/src/intel/perf/meson.build b/src/intel/perf/meson.build
+index 7a71a7e..d07ab95 100644
 --- a/src/intel/perf/meson.build
 +++ b/src/intel/perf/meson.build
-@@ -20,7 +20,7 @@
+@@ -20,7 +20,7 @@ foreach hw : intel_hw_metrics
    intel_hw_metrics_xml_files += 'oa-@0@.xml'.format(hw)
  endforeach
  

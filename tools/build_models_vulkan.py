@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build CuBit models.svc with native Mesa 26.2.3 Vulkan 1.1 compute offload
+"""Build CuBit models.svc with native Mesa 26.3.3 Vulkan 1.1 compute offload
 (ANV + RADV + Venus) and Exclusive GPU Shielding (0x0A38).
 """
 import argparse

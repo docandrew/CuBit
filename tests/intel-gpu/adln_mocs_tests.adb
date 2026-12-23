@@ -82,7 +82,7 @@ begin
          use Intel_GPU_MOCS_Control_Registers;
          R : constant Control_Register := Decode (MOCS.Control (I));
       begin
-         -- Mesa26.2.3 isl.c's Gen12 integrated branch selects 2 for
+         -- Mesa 26.3.3 isl.c's Gen12 integrated branch selects 2 for
          -- internal surfaces, 3 for uncached/blitter access, 48 for HDC
          -- L1+L3+LLC, and 61 for external surfaces. Cover the actual Mesa
          -- command-selected indices, not just our diagnostic batches.

@@ -14,7 +14,7 @@ import tempfile
 root = Path(__file__).resolve().parents[2]
 source = Path(sys.argv[1]).resolve()
 build = root / "tests/mesa-anv/build-host"
-pristine = Path("/nix/store/6pnvm1jkh0a144pmcsbkykq5crhn695a-source")
+pristine = Path("/nix/store/cyhs82bcax2yj5rsqrpbwyihc31kap4q-source")
 output = Path(tempfile.mkdtemp(prefix="lifecycle-compile.", dir=root / "tests/mesa-anv/target"))
 entries = json.loads((build / "compile_commands.json").read_text())
 

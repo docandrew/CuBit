@@ -1,7 +1,7 @@
 /*
  * CuBit native RADV winsys (Granite Ridge / Raphael GFX10.3 / RDNA2).
  *
- * Implements Mesa 26.2.3's `struct radeon_winsys` directly on top of CuBit's
+ * Implements Mesa 26.3.3's `struct radeon_winsys` directly on top of CuBit's
  * vendor-neutral capability IPC (0x0A20..0x0A32) and `CuBit.GPU_Queues`
  * shared-memory submission/completion ring, with zero Linux DRM or libdrm.
  */
@@ -47,6 +47,7 @@ struct radv_cubit_cs {
    struct radv_cubit_bo *bo;
    enum amd_ip_type ip_type;
    bool is_secondary;
+   uint32_t *last_cp_dma_header;
 };
 
 struct radv_cubit_ctx {
@@ -396,7 +397,7 @@ radv_cubit_query_info(const struct radv_cubit_provider *provider,
    info->use_display_dcc_unaligned = true;
    info->use_display_dcc_with_retile_blit = false;
 
-   /* Populate compiler & bug info using upstream Mesa 26.2.3 helpers. */
+   /* Populate compiler & bug info using upstream Mesa 26.3.3 helpers. */
    struct drm_amdgpu_info_device dev_info;
    memset(&dev_info, 0, sizeof(dev_info));
    dev_info.device_id = info->pci_id;
@@ -906,9 +907,9 @@ radv_cubit_ctx_wait_idle(struct radeon_winsys_ctx *rctx, enum amd_ip_type ip_typ
 }
 
 static int
-radv_cubit_ctx_set_pstate(struct radeon_winsys_ctx *rctx, uint32_t pstate)
+radv_cubit_ctx_set_pstate(struct radeon_winsys_ctx *rctx, uint32_t pstate, uint64_t timeout)
 {
-   (void)rctx; (void)pstate;
+   (void)rctx; (void)pstate; (void)timeout;
    return 0;
 }
 
@@ -964,9 +965,26 @@ static void
 radv_cubit_cs_reset(struct ac_cmdbuf *rcs)
 {
    if (rcs) {
+      struct radv_cubit_cs *cs = radv_cubit_cs_cast(rcs);
       rcs->cdw = 0;
       rcs->reserved_dw = 0;
+      cs->last_cp_dma_header = NULL;
    }
+}
+
+static void
+radv_cubit_cs_set_last_cp_dma_header(struct ac_cmdbuf *rcs, uint32_t *ib_ptr)
+{
+   struct radv_cubit_cs *cs = radv_cubit_cs_cast(rcs);
+   if (cs)
+      cs->last_cp_dma_header = ib_ptr;
+}
+
+static uint32_t *
+radv_cubit_cs_get_last_cp_dma_header(struct ac_cmdbuf *rcs)
+{
+   struct radv_cubit_cs *cs = radv_cubit_cs_cast(rcs);
+   return cs ? cs->last_cp_dma_header : NULL;
 }
 
 static bool
@@ -1019,6 +1037,12 @@ radv_cubit_cs_grow(struct ac_cmdbuf *rcs, size_t min_size)
       radv_cubit_buffer_destroy(&cs->ws->base, rbo);
       return;
    }
+   ptrdiff_t dma_hdr_off = -1;
+   if (cs->last_cp_dma_header && cs->base.buf &&
+       cs->last_cp_dma_header >= cs->base.buf &&
+       cs->last_cp_dma_header < cs->base.buf + cs->base.cdw) {
+      dma_hdr_off = cs->last_cp_dma_header - cs->base.buf;
+   }
    if (cs->base.buf && cs->base.cdw > 0)
       memcpy(ptr, cs->base.buf, (size_t)cs->base.cdw * 4u);
    if (cs->bo)
@@ -1026,6 +1050,7 @@ radv_cubit_cs_grow(struct ac_cmdbuf *rcs, size_t min_size)
    cs->bo = radv_cubit_bo_cast(rbo);
    cs->base.buf = (uint32_t *)ptr;
    cs->base.max_dw = (uint32_t)(new_bytes / 4u);
+   cs->last_cp_dma_header = (dma_hdr_off >= 0) ? (cs->base.buf + dma_hdr_off) : NULL;
 }
 
 static void
@@ -1318,6 +1343,8 @@ radv_cubit_winsys_create(struct radv_physical_device *pdev, struct radeon_winsys
    ws->base.cs_unchain = radv_cubit_cs_unchain;
    ws->base.cs_finalize = radv_cubit_cs_finalize;
    ws->base.cs_grow = radv_cubit_cs_grow;
+   ws->base.cs_set_last_cp_dma_header = radv_cubit_cs_set_last_cp_dma_header;
+   ws->base.cs_get_last_cp_dma_header = radv_cubit_cs_get_last_cp_dma_header;
    ws->base.cs_submit = radv_cubit_cs_submit;
    ws->base.cs_add_buffer = radv_cubit_cs_add_buffer;
    ws->base.cs_execute_secondary = radv_cubit_cs_execute_secondary;

@@ -15,7 +15,7 @@ import tempfile
 root = Path(__file__).resolve().parents[2]
 source = Path(sys.argv[1]).resolve()
 host = Path(sys.argv[2]).resolve()
-assert (source / "VERSION").read_text().strip() == "26.2.3"
+assert (source / "VERSION").read_text().strip() == "26.3.3"
 entries = json.loads((host / "compile_commands.json").read_text())
 entry, = [e for e in entries if e["file"].endswith("/dev/intel_device_info.c")]
 out = Path(tempfile.mkdtemp(prefix="runtime-finalize.", dir=root / "tests/mesa-anv/target"))
@@ -33,13 +33,6 @@ args[args.index("-o") + 1] = str(out / "device-info.o")
 args[args.index("-c") + 1] = str(source / "src/intel/dev/intel_device_info.c")
 args = [a for a in args if a != "-DNDEBUG"]
 subprocess.run(args, cwd=entry["directory"], check=True)
-topology_args = list(args)
-topology_args[topology_args.index("-o") + 1] = str(out / "topology.o")
-topology_args[topology_args.index("-c") + 1] = str(source / "src/intel/dev/intel_device_info_topology.c")
-for option, value in [("-MF", "topology.d"), ("-MQ", "topology.o")]:
-    if option in topology_args:
-        topology_args[topology_args.index(option) + 1] = str(out / value)
-subprocess.run(topology_args, cwd=entry["directory"], check=True)
 link_command = [
     "cc", "-std=c11", "-D_GNU_SOURCE", "-DHAVE_ENDIAN_H",
     "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections",
@@ -48,10 +41,12 @@ link_command = [
     "-I" + str(root / "userspace/mesa/anv"),
     str(root / "userspace/mesa/anv/cubit-topology.c"),
     str(root / "tests/mesa-anv/runtime-finalize-test.c"),
-    str(out / "topology.o"), str(out / "device-info.o"),
+    str(out / "device-info.o"),
     str(host / "src/intel/dev/libintel_dev.a"),
+    str(host / "src/util/libxmlconfig.a"),
     str(host / "src/util/libmesa_util.a"),
-    "-lm", "-pthread", "-lz", "-lzstd",
+    str(host / "src/util/blake3/libblake3.a"),
+    "-lm", "-pthread", "-lz", "-lzstd", "-lexpat",
     "-Wl,--gc-sections", "-o", str(out / "test"),
 ]
 subprocess.run(link_command, check=True)

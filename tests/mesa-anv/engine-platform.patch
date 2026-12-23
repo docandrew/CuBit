@@ -1,3 +1,5 @@
+diff --git a/src/intel/common/intel_engine.c b/src/intel/common/intel_engine.c
+index fbff649..40614ee 100644
 --- a/src/intel/common/intel_engine.c
 +++ b/src/intel/common/intel_engine.c
 @@ -26,6 +26,7 @@
@@ -8,7 +10,7 @@
  #include "i915/intel_engine.h"
  #include "xe/intel_engine.h"
  
-@@ -43,6 +44,8 @@
+@@ -43,6 +44,8 @@ intel_engine_get_info(int fd, enum intel_kmd_type type)
     }
  }
  
@@ -17,7 +19,7 @@
  int
  intel_engines_count(const struct intel_query_engine_info *info,
                      enum intel_engine_class engine_class)
-@@ -76,6 +79,7 @@
+@@ -76,6 +79,7 @@ intel_engines_class_to_string(enum intel_engine_class engine_class)
     }
  }
  
@@ -25,7 +27,7 @@
  static bool
  is_guc_semaphore_functional(int fd, const struct intel_device_info *info)
  {
-@@ -108,3 +112,4 @@
+@@ -108,3 +112,4 @@ intel_engines_supported_count(int fd, const struct intel_device_info *info,
  
     return supported ? intel_engines_count(engine_info, engine_class) : 0;
  }
