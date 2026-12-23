@@ -1043,6 +1043,8 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
                                  P_Bit := Unsigned_16 (LHP.Proto_Bit_HTTP_Basic);
                               elsif P_Name = "HTTP_API_Key" then
                                  P_Bit := Unsigned_16 (LHP.Proto_Bit_HTTP_API_Key);
+                              elsif P_Name = "SSH_Ed25519" then
+                                 P_Bit := Unsigned_16 (LHP.Proto_Bit_SSH_Ed25519);
                               else
                                  Fail (Invalid_Interface_Offer,
                                        "unknown Login_Protocol """ & P_Name & """");
@@ -1222,6 +1224,8 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
                         P_Bit := Unsigned_8 (LHP.Proto_Bit_HTTP_Basic);
                      elsif P_Name = "HTTP_API_Key" then
                         P_Bit := Unsigned_8 (LHP.Proto_Bit_HTTP_API_Key);
+                     elsif P_Name = "SSH_Ed25519" then
+                        P_Bit := Unsigned_8 (LHP.Proto_Bit_SSH_Ed25519);
                      else
                         Fail (Invalid_Access_Rights,
                               "unknown Login_Protocol """ & P_Name & """ in Scope.Login_Helper");

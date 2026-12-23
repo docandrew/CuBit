@@ -35,10 +35,11 @@ package CuBit.Login_Helper_Protocol with
    Pure,
    SPARK_Mode => On
 is
-   --  COMP-001 / CCL per-protocol interface contracts for connection login.
+   --  COMP-001 / CCL per-protocol interface contracts for connection login & signing.
    Contract_IMAP_Login : constant String := "com.cubit-os.login-helper.imap@1";
    Contract_SMTP_Login : constant String := "com.cubit-os.login-helper.smtp@1";
    Contract_HTTP_Auth  : constant String := "com.cubit-os.login-helper.http@1";
+   Contract_SSH_Sign   : constant String := "com.cubit-os.login-helper.ssh@1";
 
    --  Kernel-badged capability tags minted exclusively by procmgr when
    --  spawning a signed binary whose manifest declares App_Declaration.Login_Helper
@@ -64,13 +65,15 @@ is
       SMTP_Auth_Plain,
       HTTP_Bearer,
       HTTP_Basic,
-      HTTP_API_Key);
+      HTTP_API_Key,
+      SSH_Ed25519);
    for Login_Protocol use
      (IMAP_Login      => 0,
       SMTP_Auth_Plain => 1,
       HTTP_Bearer     => 2,
       HTTP_Basic      => 3,
-      HTTP_API_Key    => 4);
+      HTTP_API_Key    => 4,
+      SSH_Ed25519     => 5);
 
    Proto_Mask_Any            : constant Protocol_Mask := 0;
    Proto_Bit_IMAP_Login      : constant Protocol_Mask := 1;
@@ -78,12 +81,14 @@ is
    Proto_Bit_HTTP_Bearer     : constant Protocol_Mask := 4;
    Proto_Bit_HTTP_Basic      : constant Protocol_Mask := 8;
    Proto_Bit_HTTP_API_Key    : constant Protocol_Mask := 16;
+   Proto_Bit_SSH_Ed25519     : constant Protocol_Mask := 32;
    Valid_Proto_Mask_Bits     : constant Protocol_Mask :=
      Proto_Bit_IMAP_Login
      or Proto_Bit_SMTP_Auth_Plain
      or Proto_Bit_HTTP_Bearer
      or Proto_Bit_HTTP_Basic
-     or Proto_Bit_HTTP_API_Key;
+     or Proto_Bit_HTTP_API_Key
+     or Proto_Bit_SSH_Ed25519;
 
    function Protocol_Bit (P : Login_Protocol) return Protocol_Mask is
      (case P is
@@ -91,14 +96,16 @@ is
          when SMTP_Auth_Plain => Proto_Bit_SMTP_Auth_Plain,
          when HTTP_Bearer     => Proto_Bit_HTTP_Bearer,
          when HTTP_Basic      => Proto_Bit_HTTP_Basic,
-         when HTTP_API_Key    => Proto_Bit_HTTP_API_Key)
+         when HTTP_API_Key    => Proto_Bit_HTTP_API_Key,
+         when SSH_Ed25519     => Proto_Bit_SSH_Ed25519)
    with Global => null;
 
    function Contract_For_Protocol (P : Login_Protocol) return String is
      (case P is
          when IMAP_Login                               => Contract_IMAP_Login,
          when SMTP_Auth_Plain                          => Contract_SMTP_Login,
-         when HTTP_Bearer | HTTP_Basic | HTTP_API_Key  => Contract_HTTP_Auth)
+         when HTTP_Bearer | HTTP_Basic | HTTP_API_Key  => Contract_HTTP_Auth,
+         when SSH_Ed25519                              => Contract_SSH_Sign)
    with Global => null;
 
    function Valid_Protocol_Byte (Raw : Unsigned_8) return Boolean is
@@ -111,7 +118,8 @@ is
          when 1      => SMTP_Auth_Plain,
          when 2      => HTTP_Bearer,
          when 3      => HTTP_Basic,
-         when others => HTTP_API_Key)
+         when 4      => HTTP_API_Key,
+         when others => SSH_Ed25519)
    with Global => null,
         Pre    => Valid_Protocol_Byte (Raw);
 
@@ -188,9 +196,17 @@ is
    --      Reply_OK    words = [Login_Outcome'Enum_Rep (Authenticated), 0, 0, 0]
    --      Reply_Error words = [Login_Outcome'Enum_Rep (err), 0, 0, 0]
    ---------------------------------------------------------------------------
-   Authenticate_Operation : constant Unsigned_32 := 16#0E20#;
-   Reply_OK               : constant Unsigned_32 := 16#F000#;
-   Reply_Error            : constant Unsigned_32 := 16#F001#;
+   Authenticate_Operation       : constant Unsigned_32 := 16#0E20#;
+   SSH_Get_Public_Key_Operation : constant Unsigned_32 := 16#0E21#;
+   SSH_Sign_Userauth_Operation  : constant Unsigned_32 := 16#0E22#;
+   Reply_OK                     : constant Unsigned_32 := 16#F000#;
+   Reply_Error                  : constant Unsigned_32 := 16#F001#;
+
+   SSH_Max_To_Sign_Bytes : constant := 1_024;
+   SSH_Public_Key_Bytes  : constant := 32;
+   SSH_Signature_Bytes   : constant := 64;
+   SSH_Off_Secret_Name   : constant := 0;
+   SSH_Off_To_Sign       : constant := 64;
 
    Maximum_Secret_Name_Bytes : constant := 64;
    Maximum_Username_Bytes    : constant := 128;
@@ -317,7 +333,20 @@ is
    --      [2..257]  secret_bytes    (scrubbed by helper immediately after copy)
    --    Reply OK: words = [secret_len, 0, 0, 0]
    ---------------------------------------------------------------------------
-   Fetch_Secret_For_Login_Operation : constant Unsigned_32 := 16#0D3E#;
+   Fetch_Secret_For_Login_Operation    : constant Unsigned_32 := 16#0D3E#;
+   --  IPC Operation: ssh-sign.app -> secrets.svc (Fetch_Secret_For_SSH_Sign_Operation)
+   --    Strictly requires Secrets_Login_Helper_Tag AND a procmgr-attested
+   --    Per_Caller Bound_Owner_PID (never helper-supplied!) whose signed
+   --    manifest declares Scope.Login_Helper [SSH_Ed25519] for the named
+   --    secret, whose Holder_ID matches the owner's signed Pkg_ID, and whose
+   --    helper manifest declares Login_Protocol.SSH_Ed25519.
+   --    words (0) = Tier (0=Default/Domain, 1=Tier_Domain ONLY; Tier_Vault forbidden)
+   --    words (1) = secret_name_len (1 .. 64)
+   --    words (2..3) = 0
+   --    Writable 4 KiB loan:
+   --      input:  [0..63] secret_name (zero-padded ASCII)
+   --      output: [0..1]  secret_len (u16 LE, 1 .. 256), [2..2+len-1] secret_bytes
+   Fetch_Secret_For_SSH_Sign_Operation : constant Unsigned_32 := 16#0D40#;
 
    Fetch_Off_Name_Len   : constant := 0;
    Fetch_Off_Peer_Len   : constant := 1;

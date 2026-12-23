@@ -8,6 +8,7 @@
 --  (sections cited where used), and USB 2.0 chapters 7 and 9.
 ------------------------------------------------------------------------------
 with CuBit.Barriers;
+with CuBit.Secure_Zero;
 with CuBit.Waits;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
@@ -21,11 +22,15 @@ with Startup;
 with USB_Configurations;
 with USB_Consumer_Report;
 with USB_Device_Roles;
+with CuBit.Bluetooth_Types;
+with CuBit.USB_BT_Protocol;
 with USB_HID_Raw_Protocol;
 with USB_MIDI_Ring;
 with USB_Music_Protocol;
 with USB_PCM_Decode;
 with VST_Audio_Ring;
+with CuBit.USB_Video_Protocol;
+with UVC_Packet_Ring;
 with XHCI_Completions;
 with XHCI_DMA_Layout; use XHCI_DMA_Layout;
 with XHCI_Isoch;
@@ -513,7 +518,9 @@ package body XHCI is
         when USB_Device_Roles.Storage_Role    => CuBit.Devices.USB_Role_Storage,
         when USB_Device_Roles.CCID_Role       => CuBit.Devices.USB_Role_CCID,
         when USB_Device_Roles.Audio_MIDI_Role => CuBit.Devices.USB_Role_Audio_MIDI,
+        when USB_Device_Roles.Bluetooth_Role  => CuBit.Devices.USB_Role_Bluetooth,
         when USB_Device_Roles.HID_Power_Role  => CuBit.Devices.USB_Role_HID_Power,
+        when USB_Device_Roles.Video_Role      => CuBit.Devices.USB_Role_Video,
         when USB_Device_Roles.Unsupported     => CuBit.Devices.USB_Role_Unknown);
 
    function Iface_Mask_Of (Cfg : USB_Configurations.Configuration) return Unsigned_64 is
@@ -525,7 +532,9 @@ package body XHCI is
       (if Cfg.FIDO.Present      then CuBit.Devices.USB_IF_FIDO      else 0) or
       (if Cfg.Audio.Present     then CuBit.Devices.USB_IF_AUDIO     else 0) or
       (if Cfg.MIDI.Present      then CuBit.Devices.USB_IF_MIDI      else 0) or
-      (if Cfg.HID_Raw.Present   then CuBit.Devices.USB_IF_HID_POWER else 0));
+      (if Cfg.HID_Raw.Present   then CuBit.Devices.USB_IF_HID_POWER else 0) or
+      (if Cfg.Video.Present     then CuBit.Devices.USB_IF_VIDEO     else 0) or
+      (if Cfg.Bluetooth.Present then CuBit.Devices.USB_IF_BLUETOOTH else 0));
 
    procedure Record_Slot_Device_Desc
      (Slot        : Device_Index;
@@ -615,7 +624,7 @@ package body XHCI is
    type Health_Counters is record
       Events, Transfers, Commands, Port_Changes, Controller_Events, Other_Events : Unsigned_64 := 0;
       Interrupts, Stalls, Babbles, Transaction_Errors, Other_Errors : Unsigned_64 := 0;
-      Recoveries, Port_Resets, Given_Up, Ring_Full, Mailbox_Waits, EHB_Stuck, Late_Events : Unsigned_64 := 0;
+      Recoveries, Port_Resets, Given_Up, Ring_Full, Mailbox_Overruns, Quarantines, EHB_Stuck, Late_Events : Unsigned_64 := 0;
       Dropped, Invalid_Targets, Attaches, Detaches, Enumeration_Failures : Unsigned_64 := 0;
       Last_Code : Completion_Code := CC_INVALID;
    end record;
@@ -667,8 +676,41 @@ package body XHCI is
       ehbPending := False;
    end Write_Dequeue;
 
+   type Quarantine_Stop_Entry is record
+      Active : Boolean := False;
+      Slot   : Device_Index := 1;
+      DCI    : Natural := 1;
+   end record;
+   Quarantine_Stop_Limit : constant := 16;
+   quarantineStops : array (1 .. Quarantine_Stop_Limit) of Quarantine_Stop_Entry;
+   stoppingQuarantineIdx : Natural range 0 .. Quarantine_Stop_Limit := 0;
+
+   procedure Queue_Quarantine_Stop (Slot : Device_Index; DCI : Natural) is
+      Free_Idx : Natural := 0;
+   begin
+      if DCI not in 1 .. MAX_DCI then
+         return;
+      end if;
+      for I in quarantineStops'Range loop
+         if quarantineStops (I).Active
+           and then quarantineStops (I).Slot = Slot
+           and then quarantineStops (I).DCI = DCI
+         then
+            return;
+         elsif not quarantineStops (I).Active and then Free_Idx = 0 then
+            Free_Idx := I;
+         end if;
+      end loop;
+      if Free_Idx /= 0 then
+         quarantineStops (Free_Idx) := (Active => True, Slot => Slot, DCI => DCI);
+      end if;
+   end Queue_Quarantine_Stop;
+
    procedure Dispatch (Item : TRB) is
-      Result : XHCI_Completions.Route_Result;
+      Result            : XHCI_Completions.Route_Result;
+      Target_Slot       : XHCI_Completions.Slot_Number;
+      Target_Endpoint   : XHCI_Completions.Endpoint_Number;
+      Newly_Quarantined : Boolean;
       Kind : constant TRB_Type := Type_Of (Item.Control);
    begin
       health.Events := health.Events + 1;
@@ -680,7 +722,8 @@ package body XHCI is
          health.Dropped := health.Dropped + 1;
          return;
       end if;
-      XHCI_Completions.Route (mailboxStore.all, Item, Result);
+      XHCI_Completions.Route
+        (mailboxStore.all, Item, Result, Target_Slot, Target_Endpoint, Newly_Quarantined);
       case Result is
          when XHCI_Completions.Queued =>
             if Kind = TRB_TRANSFER_EVENT then
@@ -697,6 +740,15 @@ package body XHCI is
                end if;
             else
                health.Commands := health.Commands + 1;
+            end if;
+         when XHCI_Completions.Overrun =>
+            health.Mailbox_Overruns := health.Mailbox_Overruns + 1;
+            if Newly_Quarantined and then Live_Slot (Target_Slot) then
+               health.Quarantines := health.Quarantines + 1;
+               Log ("quarantine runaway slot=" & D (Unsigned_64 (Target_Slot)) &
+                    " dci=" & D (Unsigned_64 (Target_Endpoint)) &
+                    " (mailbox overrun); queuing stop-endpoint", True);
+               Queue_Quarantine_Stop (Device_Index (Target_Slot), Target_Endpoint);
             end if;
          when XHCI_Completions.Not_A_Completion =>
             if Kind = TRB_PORT_STATUS_CHANGE then
@@ -718,14 +770,12 @@ package body XHCI is
             health.Invalid_Targets := health.Invalid_Targets + 1;
             Log ("event for no slot control=" & H32 (Item.Control) &
                  " status=" & H32 (Item.Status), True);
-         when XHCI_Completions.Queue_Full =>
-            --  Has_Room was checked; unreachable, but never silent.
-            health.Mailbox_Waits := health.Mailbox_Waits + 1;
       end case;
    end Dispatch;
 
-   --  Consume up to Budget events. ERDP (with EHB) is written when anything
-   --  was consumed or an interrupt is being serviced.
+   --  Consume up to Budget events. Never stalls on any single endpoint's
+   --  mailbox: Route isolates per-endpoint overruns so ERDP (with EHB) always
+   --  advances and commands, hotplug, and healthy devices stay responsive.
    procedure Drain (Budget : Positive; Consumed : out Natural) is
       Control : Unsigned_32;
       Item : TRB;
@@ -735,12 +785,6 @@ package body XHCI is
          Control := Read32 (DMA (EVENT_RING_OFFSET + Unsigned_64 (events.Head) * R.TRB_Bytes), 12);
          exit when not R.Owned (events, Control);
          Item := Event_At (events.Head, Control);
-         if not XHCI_Completions.Has_Room (mailboxStore.all, Item) then
-            --  Left in the ring until its consumer takes its backlog: a
-            --  mailbox never overflows and nothing is lost.
-            health.Mailbox_Waits := health.Mailbox_Waits + 1;
-            exit;
-         end if;
          R.Consume (events);
          Consumed := Consumed + 1;
          Dispatch (Item);
@@ -753,7 +797,7 @@ package body XHCI is
    function Collect_Event return Boolean is
       Consumed : Natural;
    begin
-      Drain (1, Consumed);
+      Drain (16, Consumed);
       return Consumed > 0;
    end Collect_Event;
 
@@ -762,7 +806,8 @@ package body XHCI is
    ---------------------------------------------------------------------------
    type Command_Owner is
      (No_Owner, Boot_Owner, Engine_Owner, Mouse_Owner, Keyboard_Owner, Consumer_Owner,
-      Storage_Owner, CCID_Owner, FIDO_Owner, HID_Power_Owner, Release_Owner, Orphan_Owner);
+      Storage_Owner, CCID_Owner, FIDO_Owner, HID_Power_Owner, Video_Owner, BT_Owner,
+      Release_Owner, Quarantine_Owner, Orphan_Owner);
    type Command_State is record
       Busy, Done : Boolean := False;
       Owner : Command_Owner := No_Owner;
@@ -819,7 +864,7 @@ package body XHCI is
       end if;
    end Poll_Command;
 
-   --  Boot path only: issue, then wait for the completion (bounded).
+   --  Boot path / runtime helper: issue, then wait for completion (bounded).
    procedure Submit_Command
      (Item : TRB; Code : out Completion_Code; Slot : out Natural; Completed : out Boolean)
    is
@@ -3202,6 +3247,799 @@ package body XHCI is
    end Configure_HID_Power;
 
    ---------------------------------------------------------------------------
+   --  USB Bluetooth HCI Transport (Class 0xE0/0x01/0x01)
+   --  Zero HCI/L2CAP/SDP parsing inside xhci.drv. Reuses the slot's 8-page
+   --  DMA area without expanding XHCI_DMA_Layout:
+   --    * DESCRIPTOR_OFFSET        : EP0 HCI Command OUT buffer (0..257)
+   --    * HID_RING_OFFSET          : Interrupt IN ring (HCI Events)
+   --    * HID_REPORT_OFFSET + 0    : Interrupt IN Event DMA buffer (64 B)
+   --    * HID_REPORT_OFFSET + 512  : Bulk OUT ACL DMA buffer (1028 B)
+   --    * HID_REPORT_OFFSET + 2048 : Bulk IN ACL DMA buffer (1028 B)
+   --    * BULK_OUT_RING_OFFSET     : Bulk OUT ring (ACL TX)
+   --    * BULK_IN_RING_OFFSET      : Bulk IN ring (ACL RX)
+   ---------------------------------------------------------------------------
+   BT_ACL_OUT_DMA_DELTA : constant Unsigned_64 := 512;
+   BT_ACL_IN_DMA_DELTA  : constant Unsigned_64 := 2048;
+   BT_EVENT_QUEUE_CAP   : constant := 32;
+   BT_ACL_QUEUE_CAP     : constant := 64;
+   BT_TX_TIMEOUT_MS     : constant Unsigned_64 := 3_000;
+
+   type BT_Event_Chunk_Bytes is array (0 .. 63) of Unsigned_8;
+   type BT_Event_Chunk is record
+      Length : Natural range 0 .. 64 := 0;
+      Data   : BT_Event_Chunk_Bytes := [others => 0];
+   end record;
+   type BT_Event_Queue_Array is array (0 .. BT_EVENT_QUEUE_CAP - 1) of BT_Event_Chunk;
+
+   type BT_ACL_Chunk_Bytes is
+     array (0 .. CuBit.Bluetooth_Types.Max_ACL_Packet_Bytes - 1) of Unsigned_8;
+   type BT_ACL_Chunk is record
+      Length : Natural range 0 .. CuBit.Bluetooth_Types.Max_ACL_Packet_Bytes := 0;
+      Data   : BT_ACL_Chunk_Bytes := [others => 0];
+   end record;
+   type BT_ACL_Queue_Array is array (0 .. BT_ACL_QUEUE_CAP - 1) of BT_ACL_Chunk;
+
+   type BT_Cmd_Phase is
+     (BT_Cmd_Idle, BT_Cmd_Running, BT_Cmd_Recover_Reset, BT_Cmd_Recover_Dequeue,
+      BT_Cmd_Finished, BT_Cmd_Faulted);
+   type BT_ACL_Out_Phase is
+     (BT_ACL_Idle, BT_ACL_Running, BT_ACL_Recover_Stop, BT_ACL_Recover_Reset,
+      BT_ACL_Recover_Dequeue, BT_ACL_Finished, BT_ACL_Faulted);
+
+   btSlot           : Slot_Or_None := 0;
+   btGeneration     : Unsigned_64 := 0;
+   btGenDirty       : Boolean := False;
+   btVID            : Unsigned_16 := 0;
+   btPID            : Unsigned_16 := 0;
+   btIf             : Unsigned_8 := 0;
+   btEventDCI       : Natural range 0 .. MAX_DCI := 0;
+   btEventMPS       : Natural range 0 .. 64 := 0;
+   btAclInDCI       : Natural range 0 .. MAX_DCI := 0;
+   btAclInMPS       : Natural range 0 .. 1024 := 0;
+   btAclOutDCI      : Natural range 0 .. MAX_DCI := 0;
+   btAclOutMPS      : Natural range 0 .. 1024 := 0;
+
+   btEventRing      : R.Producer := R.Fresh_Producer;
+   btEventArmed     : Boolean := False;
+   btAclInRing      : R.Producer := R.Fresh_Producer;
+   btAclInArmed     : Boolean := False;
+   btAclOutRing     : R.Producer := R.Fresh_Producer;
+
+   btEventQueue     : BT_Event_Queue_Array;
+   btEvtHead        : Natural range 0 .. BT_EVENT_QUEUE_CAP - 1 := 0;
+   btEvtTail        : Natural range 0 .. BT_EVENT_QUEUE_CAP - 1 := 0;
+   btEvtCount       : Natural range 0 .. BT_EVENT_QUEUE_CAP := 0;
+   btEvtDropped     : Unsigned_64 := 0;
+
+   btAclQueue       : BT_ACL_Queue_Array;
+   btAclHead        : Natural range 0 .. BT_ACL_QUEUE_CAP - 1 := 0;
+   btAclTail        : Natural range 0 .. BT_ACL_QUEUE_CAP - 1 := 0;
+   btAclCount       : Natural range 0 .. BT_ACL_QUEUE_CAP := 0;
+   btAclDropped     : Unsigned_64 := 0;
+
+   btCmdPhase       : BT_Cmd_Phase := BT_Cmd_Idle;
+   btCmdCtrl        : Control_Transfer;
+   btCmdExpected    : Natural := 0;
+   btCmdRecoverSent : Boolean := False;
+   btCmdDeadline    : Unsigned_64 := 0;
+
+   btAclPhase       : BT_ACL_Out_Phase := BT_ACL_Idle;
+   btAclExpected    : Natural := 0;
+   btAclActual      : Natural := 0;
+   btAclRecoverSent : Boolean := False;
+   btAclDeadline    : Unsigned_64 := 0;
+
+   function Has_Bluetooth return Boolean is (btSlot /= 0);
+   function BT_Generation return Unsigned_64 is (btGeneration);
+   function BT_Busy return Boolean is
+     (btCmdPhase /= BT_Cmd_Idle or else btAclPhase /= BT_ACL_Idle);
+
+   function BT_Device_Info_Word return Unsigned_64 is
+     (if btSlot = 0 then 0
+      else CuBit.USB_BT_Protocol.Pack_Device_Info
+        (CuBit.Bluetooth_Types.USB_Vendor_ID (btVID),
+         CuBit.Bluetooth_Types.USB_Product_ID (btPID),
+         btIf,
+         Unsigned_16 (btEventMPS)));
+
+   function BT_Endpoint_Info_Word return Unsigned_64 is
+     (if btSlot = 0 then 0
+      else CuBit.USB_BT_Protocol.Pack_Endpoint_Info
+        (Unsigned_16 (btAclInMPS),
+         Unsigned_16 (btAclOutMPS),
+         Unsigned_8 (btSlot)));
+
+   function BT_Command_Buffer return System.Address is
+     (if btSlot = 0 then System.Null_Address
+      else To_Address (Integer_Address (DMA_VIRT_BASE + Descriptor_Buffer (btSlot))));
+
+   function BT_ACL_Out_Buffer return System.Address is
+     (if btSlot = 0 then System.Null_Address
+      else To_Address
+        (Integer_Address (DMA_VIRT_BASE + Device_Offset (btSlot, HID_REPORT_OFFSET) + BT_ACL_OUT_DMA_DELTA)));
+
+   function BT_Deadline return Unsigned_64 is
+      D : Unsigned_64 := Unsigned_64'Last;
+   begin
+      if btCmdPhase = BT_Cmd_Running and then btCmdCtrl.Active then
+         D := Unsigned_64'Min (D, btCmdCtrl.Deadline);
+      elsif btCmdPhase in BT_Cmd_Recover_Reset | BT_Cmd_Recover_Dequeue then
+         D := Unsigned_64'Min (D, btCmdDeadline);
+      end if;
+      if btAclPhase in BT_ACL_Running | BT_ACL_Recover_Stop | BT_ACL_Recover_Dequeue then
+         D := Unsigned_64'Min (D, btAclDeadline);
+      end if;
+      return D;
+   end BT_Deadline;
+
+   procedure Arm_BT_Event_In is
+      Buf_Phys : Unsigned_64;
+      Ignored  : Unsigned_64;
+   begin
+      if btSlot = 0 or else btEventDCI = 0 or else btEventMPS = 0 or else btEventArmed then
+         return;
+      end if;
+      Buf_Phys := Phys (Device_Offset (btSlot, HID_REPORT_OFFSET));
+      Enqueue
+        (Device_Offset (btSlot, HID_RING_OFFSET),
+         btEventRing,
+         (ParameterLo => Low (Buf_Phys),
+          ParameterHi => High (Buf_Phys),
+          Status      => Unsigned_32 (btEventMPS),
+          Control     => Type_Field (TRB_NORMAL) or TRB_IOC or TRB_ISP),
+         Ignored);
+      btEventArmed := True;
+      Ring_Doorbell (btSlot, Unsigned_32 (btEventDCI));
+   end Arm_BT_Event_In;
+
+   procedure Arm_BT_ACL_In is
+      Buf_Phys : Unsigned_64;
+      Ignored  : Unsigned_64;
+      Chunk_Sz : Natural;
+   begin
+      if btSlot = 0 or else btAclInDCI = 0 or else btAclInMPS = 0 or else btAclInArmed then
+         return;
+      end if;
+      Chunk_Sz := Natural'Min (btAclInMPS, CuBit.Bluetooth_Types.Max_ACL_Packet_Bytes);
+      Buf_Phys := Phys (Device_Offset (btSlot, HID_REPORT_OFFSET) + BT_ACL_IN_DMA_DELTA);
+      Enqueue
+        (Device_Offset (btSlot, BULK_IN_RING_OFFSET),
+         btAclInRing,
+         (ParameterLo => Low (Buf_Phys),
+          ParameterHi => High (Buf_Phys),
+          Status      => Unsigned_32 (Chunk_Sz),
+          Control     => Type_Field (TRB_NORMAL) or TRB_IOC or TRB_ISP),
+         Ignored);
+      btAclInArmed := True;
+      Ring_Doorbell (btSlot, Unsigned_32 (btAclInDCI));
+   end Arm_BT_ACL_In;
+
+   procedure Start_BT_Command (Length : Natural; Accepted : out Boolean) is
+   begin
+      Accepted := False;
+      if btSlot = 0 or else btCmdPhase /= BT_Cmd_Idle
+        or else Length not in CuBit.USB_BT_Protocol.Min_HCI_Command_Bytes .. CuBit.Bluetooth_Types.Max_HCI_Command_Bytes
+        or else ep0State (btSlot).Busy or else ep0State (btSlot).Failed
+      then
+         return;
+      end if;
+      --  Bluetooth Core Vol 4 Part B §2.2: Class-specific Device OUT request
+      --  (bmRequestType = 0x20, bRequest = 0x00, wValue = 0, wIndex = 0).
+      Start_Control
+        (btCmdCtrl, btSlot,
+         TYPE_CLASS_DEVICE_OUT, 0, 0, 0,
+         Length, Descriptor_Buffer (btSlot));
+      if not btCmdCtrl.Active then
+         return;
+      end if;
+      btCmdExpected := Length;
+      btCmdPhase := BT_Cmd_Running;
+      Accepted := True;
+   end Start_BT_Command;
+
+   procedure Pump_BT_Command (Progressed : out Boolean) is
+   begin
+      Progressed := False;
+      if btCmdPhase in BT_Cmd_Recover_Reset | BT_Cmd_Recover_Dequeue then
+         if btSlot = 0 then
+            if command.Busy and then command.Owner = BT_Owner then
+               command.Owner := Orphan_Owner;
+            end if;
+            btCmdRecoverSent := False;
+            btCmdPhase := BT_Cmd_Faulted;
+            Progressed := True;
+            return;
+         end if;
+         if not btCmdRecoverSent then
+            if Command_Free then
+               if btCmdPhase = BT_Cmd_Recover_Reset then
+                  Issue_Command
+                    (Command_TRB (TRB_RESET_ENDPOINT, btSlot,
+                                  Extra => Endpoint_Field (EP0_DCI)),
+                     BT_Owner);
+               else
+                  Issue_Command
+                    (Command_TRB (TRB_SET_TR_DEQUEUE, btSlot,
+                                  R.Restart_Pointer
+                                    (Phys (Device_Offset (btSlot, EP0_RING_OFFSET)),
+                                     ep0State (btSlot).Ring),
+                                  Endpoint_Field (EP0_DCI)),
+                     BT_Owner);
+               end if;
+               btCmdRecoverSent := True;
+               Progressed := True;
+            elsif Now_Ms >= btCmdDeadline then
+               btCmdPhase := BT_Cmd_Faulted;
+               Progressed := True;
+            end if;
+         elsif Command_Done_For (BT_Owner) then
+            declare
+               Code : constant Completion_Code := command.Code;
+            begin
+               Release_Command;
+               btCmdRecoverSent := False;
+               if btCmdPhase = BT_Cmd_Recover_Reset
+                 and then (Code = CC_SUCCESS or else Code = CC_CONTEXT_STATE_ERROR)
+               then
+                  btCmdPhase := BT_Cmd_Recover_Dequeue;
+                  btCmdDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+               else
+                  if btCmdPhase = BT_Cmd_Recover_Dequeue and then Code = CC_SUCCESS then
+                     ep0State (btSlot).Failed := False;
+                  end if;
+                  btCmdPhase := BT_Cmd_Faulted;
+               end if;
+               Progressed := True;
+            end;
+         elsif Now_Ms >= btCmdDeadline then
+            if command.Busy and then command.Owner = BT_Owner then
+               command.Owner := Orphan_Owner;
+            end if;
+            btCmdRecoverSent := False;
+            btCmdPhase := BT_Cmd_Faulted;
+            Progressed := True;
+         end if;
+         return;
+      end if;
+
+      if btCmdPhase /= BT_Cmd_Running then
+         return;
+      end if;
+      if btSlot = 0 then
+         btCmdCtrl.Active := False;
+         btCmdPhase := BT_Cmd_Faulted;
+         Progressed := True;
+         return;
+      end if;
+      Poll_Control (btCmdCtrl);
+      if btCmdCtrl.Active then
+         return;
+      end if;
+      Progressed := True;
+      if btCmdCtrl.Result = Control_OK then
+         btCmdPhase := BT_Cmd_Finished;
+      elsif ep0State (btSlot).Failed then
+         btCmdRecoverSent := False;
+         btCmdDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+         btCmdPhase := BT_Cmd_Recover_Reset;
+      else
+         btCmdPhase := BT_Cmd_Faulted;
+      end if;
+   end Pump_BT_Command;
+
+   procedure Poll_BT_Command
+     (Done       : out Boolean;
+      OK         : out Boolean;
+      Actual     : out Natural;
+      Progressed : out Boolean)
+   is
+   begin
+      Pump_BT_Command (Progressed);
+      Done := btCmdPhase in BT_Cmd_Finished | BT_Cmd_Faulted;
+      OK := btCmdPhase = BT_Cmd_Finished;
+      Actual := (if OK then btCmdExpected else 0);
+   end Poll_BT_Command;
+
+   procedure Release_BT_Command is
+   begin
+      if btCmdPhase in BT_Cmd_Finished | BT_Cmd_Faulted then
+         btCmdPhase := BT_Cmd_Idle;
+      end if;
+   end Release_BT_Command;
+
+   procedure Start_BT_ACL_Out (Length : Natural; Accepted : out Boolean) is
+      Buf_Phys : Unsigned_64;
+      Ignored  : Unsigned_64;
+   begin
+      Accepted := False;
+      if btSlot = 0 or else btAclOutDCI = 0 or else btAclPhase /= BT_ACL_Idle
+        or else Length not in CuBit.USB_BT_Protocol.Min_ACL_Packet_Bytes .. CuBit.Bluetooth_Types.Max_ACL_Packet_Bytes
+      then
+         return;
+      end if;
+      Buf_Phys := Phys (Device_Offset (btSlot, HID_REPORT_OFFSET) + BT_ACL_OUT_DMA_DELTA);
+      Enqueue
+        (Device_Offset (btSlot, BULK_OUT_RING_OFFSET),
+         btAclOutRing,
+         (ParameterLo => Low (Buf_Phys),
+          ParameterHi => High (Buf_Phys),
+          Status      => Unsigned_32 (Length),
+          Control     => Type_Field (TRB_NORMAL) or TRB_IOC),
+         Ignored);
+      btAclExpected := Length;
+      btAclActual := 0;
+      btAclDeadline := PM.Plus (Now_Ms, BT_TX_TIMEOUT_MS);
+      btAclPhase := BT_ACL_Running;
+      Ring_Doorbell (btSlot, Unsigned_32 (btAclOutDCI));
+      Accepted := True;
+   end Start_BT_ACL_Out;
+
+   procedure Pump_BT_ACL_Out (Progressed : out Boolean) is
+      Item     : TRB;
+      Found    : Boolean;
+      Code     : Completion_Code;
+      Residual : Unsigned_32;
+   begin
+      Progressed := False;
+      if btAclPhase in BT_ACL_Recover_Stop | BT_ACL_Recover_Reset | BT_ACL_Recover_Dequeue then
+         if btSlot = 0 then
+            if command.Busy and then command.Owner = BT_Owner then
+               command.Owner := Orphan_Owner;
+            end if;
+            btAclRecoverSent := False;
+            btAclPhase := BT_ACL_Faulted;
+            Progressed := True;
+            return;
+         end if;
+         if not btAclRecoverSent then
+            if Command_Free then
+               if btAclPhase = BT_ACL_Recover_Stop then
+                  Issue_Command
+                    (Command_TRB (TRB_STOP_ENDPOINT, btSlot,
+                                  Extra => Endpoint_Field (Unsigned_32 (btAclOutDCI))),
+                     BT_Owner);
+               elsif btAclPhase = BT_ACL_Recover_Reset then
+                  Issue_Command
+                    (Command_TRB (TRB_RESET_ENDPOINT, btSlot,
+                                  Extra => Endpoint_Field (Unsigned_32 (btAclOutDCI))),
+                     BT_Owner);
+               else
+                  Issue_Command
+                    (Command_TRB (TRB_SET_TR_DEQUEUE, btSlot,
+                                  R.Restart_Pointer
+                                    (Phys (Device_Offset (btSlot, BULK_OUT_RING_OFFSET)),
+                                     btAclOutRing),
+                                  Endpoint_Field (Unsigned_32 (btAclOutDCI))),
+                     BT_Owner);
+               end if;
+               btAclRecoverSent := True;
+               Progressed := True;
+            elsif Now_Ms >= btAclDeadline then
+               btAclPhase := BT_ACL_Faulted;
+               Progressed := True;
+            end if;
+         elsif Command_Done_For (BT_Owner) then
+            Code := command.Code;
+            Release_Command;
+            btAclRecoverSent := False;
+            if btAclPhase = BT_ACL_Recover_Stop then
+               if Code = CC_SUCCESS then
+                  btAclPhase := BT_ACL_Recover_Dequeue;
+                  btAclDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+               elsif Code = CC_CONTEXT_STATE_ERROR then
+                  --  Endpoint is Halted: issue TRB_RESET_ENDPOINT before Set TR Dequeue.
+                  btAclPhase := BT_ACL_Recover_Reset;
+                  btAclDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+               else
+                  btAclPhase := BT_ACL_Faulted;
+               end if;
+            elsif btAclPhase = BT_ACL_Recover_Reset
+              and then (Code = CC_SUCCESS or else Code = CC_CONTEXT_STATE_ERROR)
+            then
+               btAclPhase := BT_ACL_Recover_Dequeue;
+               btAclDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+            else
+               btAclPhase := BT_ACL_Faulted;
+            end if;
+            Progressed := True;
+         elsif Now_Ms >= btAclDeadline then
+            if command.Busy and then command.Owner = BT_Owner then
+               command.Owner := Orphan_Owner;
+            end if;
+            btAclRecoverSent := False;
+            btAclPhase := BT_ACL_Faulted;
+            Progressed := True;
+         end if;
+         return;
+      end if;
+
+      if btAclPhase /= BT_ACL_Running then
+         return;
+      end if;
+      if btSlot = 0 then
+         btAclPhase := BT_ACL_Faulted;
+         Progressed := True;
+         return;
+      end if;
+      XHCI_Completions.Take (mailboxStore.all, btSlot, btAclOutDCI, Item, Found);
+      if not Found then
+         if Now_Ms >= btAclDeadline then
+            Log ("slot " & D (Natural (btSlot)) & " bt acl-out timeout (stopping endpoint)", True);
+            btAclRecoverSent := False;
+            btAclDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+            btAclPhase := BT_ACL_Recover_Stop;
+            Progressed := True;
+         end if;
+         return;
+      end if;
+      Progressed := True;
+      Code := Code_Of (Item.Status);
+      Residual := Residual_Of (Item.Status);
+      if (Code = CC_SUCCESS or else Code = CC_SHORT_PACKET)
+        and then Natural (Residual) <= btAclExpected
+      then
+         btAclActual := btAclExpected - Natural (Residual);
+         btAclPhase := BT_ACL_Finished;
+      else
+         Log ("slot " & D (Natural (btSlot)) & " bt acl-out fault cc=" & Code_Name (Code) &
+              " (resetting halted endpoint)", True);
+         btAclRecoverSent := False;
+         btAclDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+         btAclPhase := BT_ACL_Recover_Reset;
+      end if;
+   end Pump_BT_ACL_Out;
+
+   procedure Poll_BT_ACL_Out
+     (Done       : out Boolean;
+      OK         : out Boolean;
+      Actual     : out Natural;
+      Progressed : out Boolean)
+   is
+   begin
+      Pump_BT_ACL_Out (Progressed);
+      Done := btAclPhase in BT_ACL_Finished | BT_ACL_Faulted;
+      OK := btAclPhase = BT_ACL_Finished;
+      Actual := (if OK then btAclActual else 0);
+   end Poll_BT_ACL_Out;
+
+   procedure Release_BT_ACL_Out is
+   begin
+      if btAclPhase in BT_ACL_Finished | BT_ACL_Faulted then
+         btAclPhase := BT_ACL_Idle;
+      end if;
+   end Release_BT_ACL_Out;
+
+   procedure Poll_BT_Rx
+     (Event_Arrived : out Boolean;
+      ACL_Arrived   : out Boolean;
+      Gen_Changed   : out Boolean;
+      Progressed    : out Boolean)
+   is
+      Item     : TRB;
+      Found    : Boolean;
+      Code     : Completion_Code;
+      Residual : Unsigned_32;
+      Actual   : Natural;
+   begin
+      Event_Arrived := False;
+      ACL_Arrived := False;
+      Gen_Changed := btGenDirty;
+      if btGenDirty then
+         btGenDirty := False;
+      end if;
+      Progressed := Gen_Changed;
+      if btSlot = 0 then
+         return;
+      end if;
+
+      --  1. Drain Interrupt-IN HCI Event packets.
+      if btEventDCI /= 0 then
+         if XHCI_Completions.Is_Quarantined (mailboxStore.all, btSlot, btEventDCI) then
+            XHCI_Completions.Clear_Endpoint (mailboxStore.all, btSlot, btEventDCI);
+            btEventArmed := False;
+            Arm_BT_Event_In;
+         end if;
+         loop
+            XHCI_Completions.Take (mailboxStore.all, btSlot, btEventDCI, Item, Found);
+            exit when not Found;
+            Progressed := True;
+            btEventArmed := False;
+            Code := Code_Of (Item.Status);
+            Residual := Residual_Of (Item.Status);
+            if (Code = CC_SUCCESS or else Code = CC_SHORT_PACKET)
+              and then Natural (Residual) <= btEventMPS
+            then
+               Actual := btEventMPS - Natural (Residual);
+               if Actual > 0 and then Actual <= 64 then
+                  if btEvtCount = BT_EVENT_QUEUE_CAP then
+                     btEvtHead := (btEvtHead + 1) mod BT_EVENT_QUEUE_CAP;
+                     btEvtCount := btEvtCount - 1;
+                     btEvtDropped := btEvtDropped + 1;
+                  end if;
+                  btEventQueue (btEvtTail).Length := Actual;
+                  declare
+                     Buf_Off : constant Unsigned_64 := Device_Offset (btSlot, HID_REPORT_OFFSET);
+                  begin
+                     for I in 0 .. Actual - 1 loop
+                        btEventQueue (btEvtTail).Data (I) := Read8 (DMA (Buf_Off), Storage_Offset (I));
+                     end loop;
+                  end;
+                  btEvtTail := (btEvtTail + 1) mod BT_EVENT_QUEUE_CAP;
+                  btEvtCount := btEvtCount + 1;
+                  Event_Arrived := True;
+               end if;
+            end if;
+            Arm_BT_Event_In;
+         end loop;
+      end if;
+
+      --  2. Drain Bulk-IN ACL Data packets.
+      if btAclInDCI /= 0 then
+         if XHCI_Completions.Is_Quarantined (mailboxStore.all, btSlot, btAclInDCI) then
+            XHCI_Completions.Clear_Endpoint (mailboxStore.all, btSlot, btAclInDCI);
+            btAclInArmed := False;
+            Arm_BT_ACL_In;
+         end if;
+         declare
+            Chunk_Sz : constant Natural :=
+              Natural'Min (btAclInMPS, CuBit.Bluetooth_Types.Max_ACL_Packet_Bytes);
+         begin
+            loop
+               XHCI_Completions.Take (mailboxStore.all, btSlot, btAclInDCI, Item, Found);
+               exit when not Found;
+               Progressed := True;
+               btAclInArmed := False;
+               Code := Code_Of (Item.Status);
+               Residual := Residual_Of (Item.Status);
+               if (Code = CC_SUCCESS or else Code = CC_SHORT_PACKET)
+                 and then Natural (Residual) <= Chunk_Sz
+               then
+                  Actual := Chunk_Sz - Natural (Residual);
+                  if Actual > 0 and then Actual <= CuBit.Bluetooth_Types.Max_ACL_Packet_Bytes then
+                     if btAclCount = BT_ACL_QUEUE_CAP then
+                        btAclHead := (btAclHead + 1) mod BT_ACL_QUEUE_CAP;
+                        btAclCount := btAclCount - 1;
+                        btAclDropped := btAclDropped + 1;
+                     end if;
+                     btAclQueue (btAclTail).Length := Actual;
+                     declare
+                        Buf_Off : constant Unsigned_64 :=
+                          Device_Offset (btSlot, HID_REPORT_OFFSET) + BT_ACL_IN_DMA_DELTA;
+                     begin
+                        for I in 0 .. Actual - 1 loop
+                           btAclQueue (btAclTail).Data (I) := Read8 (DMA (Buf_Off), Storage_Offset (I));
+                        end loop;
+                     end;
+                     btAclTail := (btAclTail + 1) mod BT_ACL_QUEUE_CAP;
+                     btAclCount := btAclCount + 1;
+                     ACL_Arrived := True;
+                  end if;
+               end if;
+               Arm_BT_ACL_In;
+            end loop;
+         end;
+      end if;
+   end Poll_BT_Rx;
+
+   procedure Take_BT_Event
+     (Dest       : System.Address;
+      Max_Length : Natural;
+      Actual     : out Natural;
+      Remaining  : out Natural;
+      Dropped    : out Unsigned_64)
+   is
+   begin
+      Actual := 0;
+      Dropped := btEvtDropped;
+      if btEvtCount = 0 or else System."=" (Dest, System.Null_Address) or else Max_Length = 0 then
+         Remaining := btEvtCount;
+         return;
+      end if;
+      declare
+         Pkt : BT_Event_Chunk renames btEventQueue (btEvtHead);
+         Copy_Len : constant Natural := Natural'Min (Pkt.Length, Max_Length);
+         Out_Bytes : array (0 .. Copy_Len - 1) of Unsigned_8 with Import, Address => Dest;
+      begin
+         for I in 0 .. Copy_Len - 1 loop
+            Out_Bytes (I) := Pkt.Data (I);
+         end loop;
+         CuBit.Secure_Zero.Wipe_Span (Pkt.Data'Address, Pkt.Data'Length);
+         Pkt.Length := 0;
+         Actual := Copy_Len;
+      end;
+      btEvtHead := (btEvtHead + 1) mod BT_EVENT_QUEUE_CAP;
+      btEvtCount := btEvtCount - 1;
+      Remaining := btEvtCount;
+   end Take_BT_Event;
+
+   procedure Take_BT_ACL_In
+     (Dest       : System.Address;
+      Max_Length : Natural;
+      Actual     : out Natural;
+      Remaining  : out Natural;
+      Dropped    : out Unsigned_64)
+   is
+   begin
+      Actual := 0;
+      Dropped := btAclDropped;
+      if btAclCount = 0 or else System."=" (Dest, System.Null_Address) or else Max_Length = 0 then
+         Remaining := btAclCount;
+         return;
+      end if;
+      declare
+         Pkt : BT_ACL_Chunk renames btAclQueue (btAclHead);
+         Copy_Len : constant Natural := Natural'Min (Pkt.Length, Max_Length);
+         Out_Bytes : array (0 .. Copy_Len - 1) of Unsigned_8 with Import, Address => Dest;
+      begin
+         for I in 0 .. Copy_Len - 1 loop
+            Out_Bytes (I) := Pkt.Data (I);
+         end loop;
+         CuBit.Secure_Zero.Wipe_Span (Pkt.Data'Address, Pkt.Data'Length);
+         Pkt.Length := 0;
+         Actual := Copy_Len;
+      end;
+      btAclHead := (btAclHead + 1) mod BT_ACL_QUEUE_CAP;
+      btAclCount := btAclCount - 1;
+      Remaining := btAclCount;
+   end Take_BT_ACL_In;
+
+   function Build_Bluetooth_Configure
+     (Slot          : Device_Index;
+      S             : XHCI_Topology.Speed;
+      Configuration : USB_Configurations.Configuration) return Boolean
+   is
+      BT : USB_Configurations.Bluetooth_Interface renames Configuration.Bluetooth;
+      Evt_DCI, In_DCI, Out_DCI : Natural;
+      Max_D     : Natural;
+      Add_Flags : Unsigned_32;
+      Base      : Natural;
+      Ring      : Unsigned_64;
+      Exp       : Unsigned_32;
+      Bulk_OK   : constant Boolean :=
+        (case S is
+           when XHCI_Topology.Full_Speed =>
+             BT.ACL_In.Packet_Bytes in 8 .. 64 and then BT.ACL_Out.Packet_Bytes in 8 .. 64,
+           when XHCI_Topology.High_Speed =>
+             BT.ACL_In.Packet_Bytes in 8 .. 512 and then BT.ACL_Out.Packet_Bytes in 8 .. 512,
+           when XHCI_Topology.Super_Speed =>
+             BT.ACL_In.Packet_Bytes in 8 .. 1024 and then BT.ACL_Out.Packet_Bytes in 8 .. 1024,
+           when XHCI_Topology.Low_Speed => False);
+   begin
+      if not BT.Present or else not Bulk_OK
+        or else BT.Event_In.Address = 0 or else BT.Event_In.Packet_Bytes not in 1 .. 64
+        or else BT.ACL_In.Address = 0 or else BT.ACL_Out.Address = 0
+      then
+         return False;
+      end if;
+      Evt_DCI := Natural (BT.Event_In.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+      In_DCI  := Natural (BT.ACL_In.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+      Out_DCI := Natural (BT.ACL_Out.Address and USB_ENDPOINT_NUMBER_MASK) * 2;
+      if Evt_DCI not in 2 .. MAX_DCI or else In_DCI not in 2 .. MAX_DCI
+        or else Out_DCI not in 2 .. MAX_DCI
+        or else Evt_DCI = In_DCI or else Evt_DCI = Out_DCI or else In_DCI = Out_DCI
+      then
+         return False;
+      end if;
+
+      Add_Flags := Shift_Left (1, Evt_DCI) or Shift_Left (1, In_DCI) or Shift_Left (1, Out_DCI);
+      Max_D := Natural'Max (Evt_DCI, Natural'Max (In_DCI, Out_DCI));
+      Begin_Configure (Slot, Add_Flags, Max_D);
+
+      --  1. Interrupt IN (HCI Events) on HID_RING_OFFSET.
+      Init_Ring (Device_Offset (Slot, HID_RING_OFFSET));
+      Base := (Evt_DCI + 1) * contextStride;
+      Ring := Phys (Device_Offset (Slot, HID_RING_OFFSET));
+      Exp := Interrupt_Interval (S, (if BT.Event_In.Interval = 0 then 1 else BT.Event_In.Interval));
+      deviceDMA (Slot).inputContext (Base) := Shift_Left (Exp, EP_INTERVAL_SHIFT);
+      deviceDMA (Slot).inputContext (Base + 1) :=
+        Shift_Left (EP_CERR_RETRIES, EP_CERR_SHIFT)
+        or Shift_Left (EP_TYPE_INTERRUPT_IN, EP_TYPE_SHIFT)
+        or Shift_Left (Unsigned_32 (BT.Event_In.Packet_Bytes), EP_PACKET_SHIFT);
+      deviceDMA (Slot).inputContext (Base + 2) := Low (Ring) or TRB_CYCLE;
+      deviceDMA (Slot).inputContext (Base + 3) := High (Ring);
+      deviceDMA (Slot).inputContext (Base + 4) :=
+        Unsigned_32 (BT.Event_In.Packet_Bytes)
+        or Shift_Left (Unsigned_32 (BT.Event_In.Packet_Bytes), EP_ESIT_SHIFT);
+
+      --  2. Bulk IN (ACL RX) on BULK_IN_RING_OFFSET.
+      Init_Ring (Device_Offset (Slot, BULK_IN_RING_OFFSET));
+      Base := (In_DCI + 1) * contextStride;
+      Ring := Phys (Device_Offset (Slot, BULK_IN_RING_OFFSET));
+      deviceDMA (Slot).inputContext (Base + 1) :=
+        Shift_Left (EP_CERR_RETRIES, EP_CERR_SHIFT)
+        or Shift_Left (EP_TYPE_BULK_IN, EP_TYPE_SHIFT)
+        or Shift_Left (Unsigned_32 (BT.ACL_In.Packet_Bytes), EP_PACKET_SHIFT);
+      deviceDMA (Slot).inputContext (Base + 2) := Low (Ring) or TRB_CYCLE;
+      deviceDMA (Slot).inputContext (Base + 3) := High (Ring);
+      deviceDMA (Slot).inputContext (Base + 4) := Unsigned_32 (BT.ACL_In.Packet_Bytes);
+
+      --  3. Bulk OUT (ACL TX) on BULK_OUT_RING_OFFSET.
+      Init_Ring (Device_Offset (Slot, BULK_OUT_RING_OFFSET));
+      Base := (Out_DCI + 1) * contextStride;
+      Ring := Phys (Device_Offset (Slot, BULK_OUT_RING_OFFSET));
+      deviceDMA (Slot).inputContext (Base + 1) :=
+        Shift_Left (EP_CERR_RETRIES, EP_CERR_SHIFT)
+        or Shift_Left (EP_TYPE_BULK_OUT, EP_TYPE_SHIFT)
+        or Shift_Left (Unsigned_32 (BT.ACL_Out.Packet_Bytes), EP_PACKET_SHIFT);
+      deviceDMA (Slot).inputContext (Base + 2) := Low (Ring) or TRB_CYCLE;
+      deviceDMA (Slot).inputContext (Base + 3) := High (Ring);
+      deviceDMA (Slot).inputContext (Base + 4) := Unsigned_32 (BT.ACL_Out.Packet_Bytes);
+      return True;
+   end Build_Bluetooth_Configure;
+
+   procedure Commit_Bluetooth
+     (Slot          : Device_Index;
+      Vendor_ID     : Unsigned_16;
+      Product_ID    : Unsigned_16;
+      Configuration : USB_Configurations.Configuration)
+   is
+      BT : USB_Configurations.Bluetooth_Interface renames Configuration.Bluetooth;
+   begin
+      btSlot := Slot;
+      btVID := Vendor_ID;
+      btPID := Product_ID;
+      btIf := BT.Number;
+      btEventDCI := Natural (BT.Event_In.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+      btEventMPS := BT.Event_In.Packet_Bytes;
+      btAclInDCI := Natural (BT.ACL_In.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+      btAclInMPS := BT.ACL_In.Packet_Bytes;
+      btAclOutDCI := Natural (BT.ACL_Out.Address and USB_ENDPOINT_NUMBER_MASK) * 2;
+      btAclOutMPS := BT.ACL_Out.Packet_Bytes;
+      btEventRing := R.Fresh_Producer;
+      btEventArmed := False;
+      btAclInRing := R.Fresh_Producer;
+      btAclInArmed := False;
+      btAclOutRing := R.Fresh_Producer;
+      btEvtHead := 0; btEvtTail := 0; btEvtCount := 0; btEvtDropped := 0;
+      btAclHead := 0; btAclTail := 0; btAclCount := 0; btAclDropped := 0;
+      btCmdPhase := BT_Cmd_Idle;
+      btAclPhase := BT_ACL_Idle;
+      btGeneration := btGeneration + 1;
+      btGenDirty := True;
+      Log ("slot " & D (Natural (Slot)) & " bluetooth ok id=" &
+           H16 (Vendor_ID) & ":" & H16 (Product_ID) & " if=" & D (Natural (BT.Number)) &
+           " evt=0x" & H8 (BT.Event_In.Address) & "(" & D (btEventMPS) & ")" &
+           " acl-in=0x" & H8 (BT.ACL_In.Address) & "(" & D (btAclInMPS) & ")" &
+           " acl-out=0x" & H8 (BT.ACL_Out.Address) & "(" & D (btAclOutMPS) & ")");
+      Arm_BT_Event_In;
+      Arm_BT_ACL_In;
+   end Commit_Bluetooth;
+
+   procedure Configure_Bluetooth
+     (Slot          : Device_Index;
+      S             : XHCI_Topology.Speed;
+      Vendor_ID     : Unsigned_16;
+      Product_ID    : Unsigned_16;
+      Configuration : USB_Configurations.Configuration;
+      Result        : out Init_Result)
+   is
+      Actual : Natural;
+      OK     : Boolean;
+      Code   : Completion_Code;
+      Ignore_Slot : Natural;
+      Done   : Boolean;
+   begin
+      Control_Request (Slot, TYPE_DEVICE_OUT, REQUEST_SET_CONFIGURATION,
+                       Unsigned_16 (Configuration.Value), 0, 0, 0, Actual, OK);
+      if not OK then
+         Result := INIT_CONFIGURE_FAILED;
+         return;
+      end if;
+      if not Build_Bluetooth_Configure (Slot, S, Configuration) then
+         Result := INIT_CONFIGURE_FAILED;
+         return;
+      end if;
+      Submit_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, Slot), Code, Ignore_Slot, Done);
+      if not Done or else Code /= CC_SUCCESS then
+         Log ("slot " & D (Natural (Slot)) & " bluetooth configure-ep fail cc=" & Code_Name (Code), True);
+         Result := INIT_CONFIGURE_FAILED;
+         return;
+      end if;
+      Commit_Bluetooth (Slot, Vendor_ID, Product_ID, Configuration);
+      Result := INIT_OK;
+   end Configure_Bluetooth;
+
+   ---------------------------------------------------------------------------
    --  Slot release (hotplug detach): Disable Slot (4.6.4) then forget it.
    ---------------------------------------------------------------------------
    disablingSlot : Slot_Or_None := 0;
@@ -3262,6 +4100,57 @@ package body XHCI is
    mixerOutBlock       : VST_Audio_Ring.Audio_Block;
    mixerOutBlockPos    : Natural range 0 .. VST_Audio_Ring.Block_Frames := VST_Audio_Ring.Block_Frames;
    audioBlockSeq       : Unsigned_64 := 0;
+
+   ---------------------------------------------------------------------------
+   --  USB Video Class 1.1 / 1.5 (Class 0x0E Isochronous IN) runtime state
+   --  Reuses the existing 8-page DEVICE_STRIDE with zero DMA layout change:
+   --    * EP0_RING_OFFSET (page 2): Probe/Commit & SET_INTERFACE control pipe
+   --    * HID_RING_OFFSET (page 3): Isoch IN Transfer Ring
+   --    * DESCRIPTOR_OFFSET (page 4): Control transfer DMA bounce buffer
+   --    * HID_REPORT_OFFSET .. BULK_IN_RING_OFFSET (pages 5..7, 12 KiB):
+   --      4 contiguous 3072 B Isoch IN bounce buffers (supports HS 3x1024 B)
+   ---------------------------------------------------------------------------
+   VIDEO_IN_RING_OFFSET : constant Unsigned_64 := HID_RING_OFFSET;
+   VIDEO_IN_BUF_OFFSET  : constant Unsigned_64 := HID_REPORT_OFFSET;
+   VIDEO_ISOCH_DEPTH    : constant := 4;
+   VIDEO_ISOCH_STRIDE   : constant := 3_072;
+   pragma Compile_Time_Error
+     (VIDEO_ISOCH_DEPTH * VIDEO_ISOCH_STRIDE > 3 * 4096,
+      "UVC Isoch bounce buffers must fit in pages 5..7 of DEVICE_STRIDE");
+
+   type Video_Ctrl_Phase is
+     (VC_Idle, VC_Running, VC_Recover_Reset, VC_Recover_Dequeue, VC_Finished, VC_Faulted);
+
+   videoSlot           : Slot_Or_None := 0;
+   videoSpeed          : XHCI_Topology.Speed := XHCI_Topology.High_Speed;
+   videoVID            : Unsigned_16 := 0;
+   videoPID            : Unsigned_16 := 0;
+   videoVCIf           : Unsigned_8 := 0;
+   videoVSIf           : Unsigned_8 := 0;
+   videoActiveAlt      : Unsigned_8 := 0;
+   videoStreaming      : Boolean := False;
+   videoGeneration     : Unsigned_64 := 0;
+   videoInDCI          : Natural range 0 .. MAX_DCI := 0;
+   videoConfiguredDCI  : Natural range 0 .. MAX_DCI := 0;
+   videoInReqBytes     : Natural range 0 .. VIDEO_ISOCH_STRIDE := 0;
+   videoInRing         : R.Producer := R.Fresh_Producer;
+   videoInArmed        : Natural := 0;
+   videoInNextBuf      : Natural range 0 .. VIDEO_ISOCH_DEPTH - 1 := 0;
+   videoInBufForTRB    : array (R.Enqueue_Index) of Natural range 0 .. VIDEO_ISOCH_DEPTH - 1 := [others => 0];
+   videoRingAddr       : System.Address := System.Null_Address;
+   videoRingProd       : UVC_Packet_Ring.Packet_Rings.Producer :=
+     UVC_Packet_Ring.Packet_Rings.New_Producer;
+   videoPacketSeq      : Unsigned_64 := 0;
+   videoPacketScratch  : UVC_Packet_Ring.Video_Packet;
+
+   videoConfigDesc     : array (0 .. USB_Configurations.Maximum_Descriptor_Bytes - 1) of Unsigned_8 := [others => 0];
+   videoConfigDescLen  : Natural range 0 .. USB_Configurations.Maximum_Descriptor_Bytes := 0;
+
+   videoCtrl           : Control_Transfer;
+   videoCtrlPhase      : Video_Ctrl_Phase := VC_Idle;
+   videoCtrlActual     : Natural := 0;
+   videoCtrlDeadline   : Unsigned_64 := 0;
+   videoRecoverIssued  : Boolean := False;
 
    ---------------------------------------------------------------------------
    --  Hubs (USB 2.0 and USB 3.0 SuperSpeed): runtime status-change tracking
@@ -3570,6 +4459,56 @@ package body XHCI is
             hidPowerCtrlPhase := HP_Faulted;
          end if;
          Log ("slot " & D (Natural (Slot)) & " hid-power detached");
+      end if;
+      if videoSlot = Slot then
+         if command.Busy and then command.Owner = Video_Owner then
+            command.Owner := Orphan_Owner;
+         end if;
+         videoRecoverIssued := False;
+         videoSlot := 0;
+         videoVID := 0;
+         videoPID := 0;
+         videoVCIf := 0;
+         videoVSIf := 0;
+         videoActiveAlt := 0;
+         videoStreaming := False;
+         videoInDCI := 0;
+         videoConfiguredDCI := 0;
+         videoInReqBytes := 0;
+         videoInArmed := 0;
+         videoConfigDescLen := 0;
+         videoGeneration := videoGeneration + 1;
+         if videoCtrlPhase in VC_Running | VC_Recover_Reset | VC_Recover_Dequeue then
+            videoCtrl.Active := False;
+            videoCtrlPhase := VC_Faulted;
+         end if;
+         Log ("slot " & D (Natural (Slot)) & " usb-video detached");
+      end if;
+      if btSlot = Slot then
+         if command.Busy and then command.Owner = BT_Owner then
+            command.Owner := Orphan_Owner;
+         end if;
+         btCmdRecoverSent := False;
+         btAclRecoverSent := False;
+         btSlot := 0;
+         btVID := 0;
+         btPID := 0;
+         btIf := 0;
+         btEventDCI := 0; btEventMPS := 0; btEventArmed := False;
+         btAclInDCI := 0; btAclInMPS := 0; btAclInArmed := False;
+         btAclOutDCI := 0; btAclOutMPS := 0;
+         btEvtHead := 0; btEvtTail := 0; btEvtCount := 0;
+         btAclHead := 0; btAclTail := 0; btAclCount := 0;
+         btGeneration := btGeneration + 1;
+         btGenDirty := True;
+         if btCmdPhase in BT_Cmd_Running | BT_Cmd_Recover_Reset | BT_Cmd_Recover_Dequeue then
+            btCmdCtrl.Active := False;
+            btCmdPhase := BT_Cmd_Faulted;
+         end if;
+         if btAclPhase in BT_ACL_Running | BT_ACL_Recover_Stop | BT_ACL_Recover_Dequeue then
+            btAclPhase := BT_ACL_Faulted;
+         end if;
+         Log ("slot " & D (Natural (Slot)) & " bluetooth detached");
       end if;
    end Retire_Slot;
 
@@ -4744,6 +5683,513 @@ package body XHCI is
       end if;
    end Poll_USB_Music;
 
+   ---------------------------------------------------------------------------
+   --  USB Video Class 1.1 / 1.5 (UVC Isochronous IN transport for camera.svc)
+   ---------------------------------------------------------------------------
+   function Has_Video return Boolean is (videoSlot /= 0);
+   function Video_Streaming return Boolean is (videoSlot /= 0 and then videoStreaming);
+   function Video_Generation return Unsigned_64 is (videoGeneration);
+
+   function Video_Device_Info_Word return Unsigned_64 is
+     (CuBit.USB_Video_Protocol.Pack_Device_Info
+        (Vendor_ID  => videoVID,
+         Product_ID => videoPID,
+         VC_If      => videoVCIf,
+         VS_If      => videoVSIf,
+         Active_Alt => videoActiveAlt));
+
+   function Video_Config_Desc_Bytes return Natural is (videoConfigDescLen);
+
+   procedure Copy_Video_Config_Desc
+     (Dest       : System.Address;
+      Max_Length : Natural;
+      Actual     : out Natural)
+   is
+      Count : constant Natural := Natural'Min (videoConfigDescLen, Max_Length);
+   begin
+      Actual := 0;
+      if videoSlot = 0 or else Count = 0 or else Dest = System.Null_Address then
+         return;
+      end if;
+      for I in 0 .. Count - 1 loop
+         Write8 (Dest, Storage_Offset (I), videoConfigDesc (I));
+      end loop;
+      Actual := Count;
+   end Copy_Video_Config_Desc;
+
+   procedure Set_Video_Ring_Target (Ring_Addr : System.Address) is
+   begin
+      videoRingAddr := Ring_Addr;
+      videoRingProd := UVC_Packet_Ring.Packet_Rings.New_Producer;
+   end Set_Video_Ring_Target;
+
+   function Video_Ctrl_Busy return Boolean is (videoCtrlPhase /= VC_Idle);
+
+   function Video_Ctrl_Buffer return System.Address is
+     (if videoSlot /= 0 then DMA (Descriptor_Buffer (videoSlot)) else System.Null_Address);
+
+   procedure Start_Video_Ctrl_Transfer
+     (Req_Type : Unsigned_8;
+      Request  : Unsigned_8;
+      Value    : Unsigned_16;
+      Index    : Unsigned_16;
+      Length   : Natural;
+      Accepted : out Boolean)
+   is
+      Target_If : constant Unsigned_8 := Unsigned_8 (Index and 16#FF#);
+   begin
+      Accepted := False;
+      if videoSlot = 0 or else videoCtrlPhase /= VC_Idle
+        or else Length not in 1 .. CuBit.USB_Video_Protocol.Max_Control_Data_Bytes
+        or else Req_Type not in TYPE_CLASS_INTERFACE_OUT | TYPE_CLASS_INTERFACE_IN
+        or else Target_If not in videoVCIf | videoVSIf
+        or else ep0State (videoSlot).Busy or else ep0State (videoSlot).Failed
+      then
+         return;
+      end if;
+      Start_Control
+        (videoCtrl, videoSlot, Req_Type, Request, Value, Index,
+         Length, Descriptor_Buffer (videoSlot));
+      if not videoCtrl.Active then
+         return;
+      end if;
+      videoCtrlActual := 0;
+      videoCtrlPhase := VC_Running;
+      Accepted := True;
+   end Start_Video_Ctrl_Transfer;
+
+   procedure Pump_Video_Ctrl (Progressed : out Boolean) is
+   begin
+      Progressed := False;
+      if videoCtrlPhase in VC_Recover_Reset | VC_Recover_Dequeue then
+         if videoSlot = 0 then
+            if command.Busy and then command.Owner = Video_Owner then
+               command.Owner := Orphan_Owner;
+            end if;
+            videoRecoverIssued := False;
+            videoCtrlPhase := VC_Faulted;
+            Progressed := True;
+            return;
+         end if;
+         if not videoRecoverIssued then
+            if Command_Free then
+               if videoCtrlPhase = VC_Recover_Reset then
+                  Issue_Command
+                    (Command_TRB (TRB_RESET_ENDPOINT, videoSlot,
+                                  Extra => Endpoint_Field (EP0_DCI)),
+                     Video_Owner);
+               else
+                  Issue_Command
+                    (Command_TRB (TRB_SET_TR_DEQUEUE, videoSlot,
+                                  R.Restart_Pointer
+                                    (Phys (Device_Offset (videoSlot, EP0_RING_OFFSET)),
+                                     ep0State (videoSlot).Ring),
+                                  Endpoint_Field (EP0_DCI)),
+                     Video_Owner);
+               end if;
+               videoRecoverIssued := True;
+               Progressed := True;
+            elsif Now_Ms >= videoCtrlDeadline then
+               videoCtrlPhase := VC_Faulted;
+               Progressed := True;
+            end if;
+         elsif Command_Done_For (Video_Owner) then
+            declare
+               Code : constant Completion_Code := command.Code;
+            begin
+               Release_Command;
+               videoRecoverIssued := False;
+               if videoCtrlPhase = VC_Recover_Reset
+                 and then (Code = CC_SUCCESS or else Code = CC_CONTEXT_STATE_ERROR)
+               then
+                  videoCtrlPhase := VC_Recover_Dequeue;
+                  videoCtrlDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+               else
+                  if videoCtrlPhase = VC_Recover_Dequeue and then Code = CC_SUCCESS then
+                     ep0State (videoSlot).Failed := False;
+                  end if;
+                  videoCtrlPhase := VC_Faulted;
+               end if;
+               Progressed := True;
+            end;
+         elsif Now_Ms >= videoCtrlDeadline then
+            if command.Busy and then command.Owner = Video_Owner then
+               command.Owner := Orphan_Owner;
+            end if;
+            videoRecoverIssued := False;
+            videoCtrlPhase := VC_Faulted;
+            Progressed := True;
+         end if;
+         return;
+      end if;
+
+      if videoCtrlPhase /= VC_Running then
+         return;
+      end if;
+      if videoSlot = 0 then
+         videoCtrl.Active := False;
+         videoCtrlPhase := VC_Faulted;
+         Progressed := True;
+         return;
+      end if;
+      Poll_Control (videoCtrl);
+      if videoCtrl.Active then
+         return;
+      end if;
+      Progressed := True;
+      if videoCtrl.Result = Control_OK then
+         videoCtrlActual := videoCtrl.Actual;
+         videoCtrlPhase := VC_Finished;
+      elsif ep0State (videoSlot).Failed then
+         videoRecoverIssued := False;
+         videoCtrlDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+         videoCtrlPhase := VC_Recover_Reset;
+      else
+         videoCtrlPhase := VC_Faulted;
+      end if;
+   end Pump_Video_Ctrl;
+
+   procedure Poll_Video_Ctrl
+     (Done       : out Boolean;
+      OK         : out Boolean;
+      Actual     : out Natural;
+      Progressed : out Boolean)
+   is
+   begin
+      Pump_Video_Ctrl (Progressed);
+      Done := videoCtrlPhase in VC_Finished | VC_Faulted;
+      OK := videoCtrlPhase = VC_Finished;
+      Actual := (if OK then videoCtrlActual else 0);
+   end Poll_Video_Ctrl;
+
+   procedure Release_Video_Ctrl is
+   begin
+      videoCtrlPhase := VC_Idle;
+      videoCtrlActual := 0;
+   end Release_Video_Ctrl;
+
+   procedure Arm_Video_In_One is
+      Buf_Idx : constant Natural range 0 .. VIDEO_ISOCH_DEPTH - 1 := videoInNextBuf;
+      Buf     : constant Unsigned_64 :=
+        Phys (Device_Offset (videoSlot, VIDEO_IN_BUF_OFFSET) +
+              Unsigned_64 (Buf_Idx) * VIDEO_ISOCH_STRIDE);
+      TRB_Idx : constant R.Enqueue_Index := videoInRing.Tail;
+      Ignore_Ptr : Unsigned_64;
+   begin
+      if videoSlot = 0 or else not videoStreaming or else videoInDCI = 0 or else videoInReqBytes = 0 then
+         return;
+      end if;
+      videoInBufForTRB (TRB_Idx) := Buf_Idx;
+      videoInNextBuf := (Buf_Idx + 1) mod VIDEO_ISOCH_DEPTH;
+      Enqueue
+        (Device_Offset (videoSlot, VIDEO_IN_RING_OFFSET),
+         videoInRing,
+         (ParameterLo => Low (Buf),
+          ParameterHi => High (Buf),
+          Status      => Unsigned_32 (videoInReqBytes),
+          Control     => XHCI_Isoch.Isoch_TRB_Control (Is_Input => True)),
+         Ignore_Ptr);
+      videoInArmed := videoInArmed + 1;
+   end Arm_Video_In_One;
+
+   procedure Top_Up_Video_In is
+      Queued : Boolean := False;
+   begin
+      if videoSlot = 0 or else not videoStreaming or else videoInDCI = 0 or else videoInReqBytes = 0 then
+         return;
+      end if;
+      while videoInArmed < VIDEO_ISOCH_DEPTH loop
+         Arm_Video_In_One;
+         Queued := True;
+      end loop;
+      if Queued then
+         Ring_Doorbell (videoSlot, Unsigned_32 (videoInDCI));
+      end if;
+   end Top_Up_Video_In;
+
+   procedure Discard_Video_In_Mailbox (DCI : Natural) is
+   begin
+      if videoSlot = 0 or else DCI not in 2 .. MAX_DCI then
+         return;
+      end if;
+      XHCI_Completions.Clear_Endpoint (mailboxStore.all, videoSlot, DCI);
+      videoInArmed := 0;
+   end Discard_Video_In_Mailbox;
+
+   procedure Stop_Video_Stream is
+      Actual      : Natural;
+      Set_OK      : Boolean;
+      Code        : Completion_Code;
+      Ignore_Slot : Natural;
+      Done        : Boolean;
+      Prev_DCI    : constant Natural := videoInDCI;
+   begin
+      videoStreaming := False;
+      videoActiveAlt := 0;
+      if videoSlot = 0 then
+         videoInArmed := 0;
+         return;
+      end if;
+      --  1. Stop the Isoch IN endpoint FIRST so 8000/s Isoch tokens do not
+      --     keep hitting the camera or filling mailboxStore while switching
+      --     to Alternate Setting 0.
+      if Prev_DCI in 2 .. MAX_DCI then
+         Discard_Video_In_Mailbox (Prev_DCI);
+         Submit_Command
+           (Command_TRB (TRB_STOP_ENDPOINT, videoSlot, Extra => Endpoint_Field (Unsigned_32 (Prev_DCI))),
+            Code, Ignore_Slot, Done);
+         Discard_Video_In_Mailbox (Prev_DCI);
+      end if;
+      --  Drop the Isoch IN endpoint context per xHCI §4.6.6 so a subsequent
+      --  Start_Video_Stream configures a clean Disabled endpoint.
+      if videoConfiguredDCI in 2 .. MAX_DCI then
+         Begin_Configure (videoSlot, 0, EP0_DCI);
+         deviceDMA (videoSlot).inputContext (0) := Shift_Left (1, videoConfiguredDCI);
+         Submit_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, videoSlot), Code, Ignore_Slot, Done);
+         videoConfiguredDCI := 0;
+      end if;
+      pragma Unreferenced (Code, Ignore_Slot, Done);
+      videoInArmed := 0;
+      --  2. Switch VideoStreaming interface back to Alternate Setting 0
+      --     (zero bandwidth) immediately so the laptop camera LED turns OFF.
+      Control_Request
+        (videoSlot, TYPE_INTERFACE_OUT, REQUEST_SET_INTERFACE,
+         0, Unsigned_16 (videoVSIf), 0, 0, Actual, Set_OK);
+      if Prev_DCI in 2 .. MAX_DCI then
+         Discard_Video_In_Mailbox (Prev_DCI);
+      end if;
+      Log ("slot " & D (Natural (videoSlot)) & " usb-video stream stopped (alt=0, led=off)");
+      pragma Unreferenced (Actual, Set_OK);
+   end Stop_Video_Stream;
+
+   procedure Start_Video_Stream
+     (Alt_Setting  : Unsigned_8;
+      EP_Address   : Unsigned_8;
+      Packet_Bytes : Natural;
+      Max_Burst    : Natural;
+      Interval     : Unsigned_8;
+      OK           : out Boolean)
+   is
+      DCI         : constant Natural := Natural (EP_Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+      Code        : Completion_Code;
+      Ignore_Slot : Natural;
+      Done        : Boolean;
+      Actual      : Natural;
+      Set_OK      : Boolean;
+      Base        : Natural;
+      Ring_Phys   : Unsigned_64;
+      CW          : XHCI_Isoch.Endpoint_Context_Words;
+      ESIT        : Natural;
+   begin
+      OK := False;
+      if videoSlot = 0 or else videoSpeed = XHCI_Topology.Low_Speed
+        or else Alt_Setting = 0 or else DCI not in 2 .. MAX_DCI
+        or else Packet_Bytes not in 1 .. 1024 or else Max_Burst > 2
+      then
+         return;
+      end if;
+
+      if videoStreaming then
+         Stop_Video_Stream;
+      end if;
+
+      XHCI_Completions.Clear_Endpoint (mailboxStore.all, videoSlot, DCI);
+      Init_Ring (Device_Offset (videoSlot, VIDEO_IN_RING_OFFSET));
+      Begin_Configure (videoSlot, Shift_Left (1, DCI), DCI);
+      if videoConfiguredDCI in 2 .. MAX_DCI then
+         deviceDMA (videoSlot).inputContext (0) := Shift_Left (1, videoConfiguredDCI);
+      end if;
+      Base := (DCI + 1) * contextStride;
+      Ring_Phys := Phys (Device_Offset (videoSlot, VIDEO_IN_RING_OFFSET));
+      CW := XHCI_Isoch.Build_Context_Words
+        (videoSpeed, Is_Input => True, Packet => Packet_Bytes,
+         Burst => Max_Burst, Descriptor => (if Interval = 0 then 1 else Interval));
+      deviceDMA (videoSlot).inputContext (Base)     := CW.DW0;
+      deviceDMA (videoSlot).inputContext (Base + 1) := CW.DW1;
+      deviceDMA (videoSlot).inputContext (Base + 2) := Low (Ring_Phys) or TRB_CYCLE;
+      deviceDMA (videoSlot).inputContext (Base + 3) := High (Ring_Phys);
+      deviceDMA (videoSlot).inputContext (Base + 4) := CW.DW4;
+
+      Submit_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, videoSlot), Code, Ignore_Slot, Done);
+      if not Done or else Code /= CC_SUCCESS then
+         Log ("slot " & D (Natural (videoSlot)) & " usb-video configure-ep fail cc=" & Code_Name (Code), True);
+         return;
+      end if;
+      videoConfiguredDCI := DCI;
+
+      Control_Request
+        (videoSlot, TYPE_INTERFACE_OUT, REQUEST_SET_INTERFACE,
+         Unsigned_16 (Alt_Setting), Unsigned_16 (videoVSIf), 0, 0, Actual, Set_OK);
+      if not Set_OK then
+         Log ("slot " & D (Natural (videoSlot)) & " usb-video set-interface alt=" & D (Natural (Alt_Setting)) & " fail", True);
+         Begin_Configure (videoSlot, 0, EP0_DCI);
+         deviceDMA (videoSlot).inputContext (0) := Shift_Left (1, DCI);
+         Submit_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, videoSlot), Code, Ignore_Slot, Done);
+         videoConfiguredDCI := 0;
+         return;
+      end if;
+
+      ESIT := Natural (XHCI_Isoch.Max_ESIT_Payload (Packet_Bytes, Max_Burst));
+      videoInDCI := DCI;
+      videoInReqBytes := Natural'Min (VIDEO_ISOCH_STRIDE, ESIT);
+      videoInRing := R.Fresh_Producer;
+      videoInArmed := 0;
+      videoInNextBuf := 0;
+      videoActiveAlt := Alt_Setting;
+      videoStreaming := True;
+      Top_Up_Video_In;
+      Log ("slot " & D (Natural (videoSlot)) & " usb-video streaming alt=" & D (Natural (Alt_Setting)) &
+           " ep=0x" & H8 (EP_Address) & " dci=" & D (DCI) & " esit=" & D (videoInReqBytes));
+      OK := True;
+      pragma Unreferenced (Ignore_Slot, Actual);
+   end Start_Video_Stream;
+
+   procedure Poll_USB_Video
+     (Packet_Pushed : out Boolean;
+      Progressed    : out Boolean)
+   is
+      Item     : TRB;
+      Found    : Boolean;
+      Code     : Completion_Code;
+      Residual : Unsigned_32;
+      Actual   : Natural;
+   begin
+      Packet_Pushed := False;
+      Progressed := False;
+      if videoSlot = 0 or else videoInDCI = 0 then
+         return;
+      end if;
+      if not videoStreaming then
+         Discard_Video_In_Mailbox (videoInDCI);
+         return;
+      end if;
+      --  Recover Isoch IN cleanly if a transient CC_RING_OVERRUN burst caused
+      --  mailbox quarantine instead of leaving the webcam permanently frozen.
+      if XHCI_Completions.Is_Quarantined (mailboxStore.all, videoSlot, videoInDCI) then
+         XHCI_Completions.Clear_Endpoint (mailboxStore.all, videoSlot, videoInDCI);
+         videoInArmed := 0;
+         Top_Up_Video_In;
+         Progressed := True;
+      end if;
+
+      loop
+         XHCI_Completions.Take (mailboxStore.all, videoSlot, videoInDCI, Item, Found);
+         exit when not Found;
+         Progressed := True;
+         if videoInArmed > 0 then
+            videoInArmed := videoInArmed - 1;
+         end if;
+         Code := Code_Of (Item.Status);
+         Residual := Item.Status and LOW_24_BITS;
+         if (Code = CC_SUCCESS or else Code = CC_SHORT_PACKET)
+           and then Natural (Residual) <= videoInReqBytes
+         then
+            Actual := videoInReqBytes - Natural (Residual);
+            declare
+               Ring_Base : constant Unsigned_64 :=
+                 Phys (Device_Offset (videoSlot, VIDEO_IN_RING_OFFSET));
+               TRB_Ptr   : constant Unsigned_64 :=
+                 Unsigned_64 (Item.ParameterLo) or Shift_Left (Unsigned_64 (Item.ParameterHi), 32);
+            begin
+               if Actual >= 2 and then Actual <= UVC_Packet_Ring.Max_Packet_Bytes
+                 and then R.Names_TRB (Ring_Base, TRB_Ptr)
+                 and then videoRingAddr /= System.Null_Address
+               then
+                  declare
+                     Idx     : constant R.Enqueue_Index := R.Index_Of (Ring_Base, TRB_Ptr);
+                     Buf_Idx : constant Natural := videoInBufForTRB (Idx);
+                     Buf_Off : constant Unsigned_64 :=
+                       Device_Offset (videoSlot, VIDEO_IN_BUF_OFFSET) +
+                       Unsigned_64 (Buf_Idx) * VIDEO_ISOCH_STRIDE;
+                     Ring    : UVC_Packet_Ring.Shared_Ring
+                       with Import, Address => videoRingAddr;
+                     Pushed  : Boolean;
+                  begin
+                     if UVC_Packet_Ring.Is_Active (Ring) then
+                        videoPacketSeq := videoPacketSeq + 1;
+                        videoPacketScratch.Sequence := videoPacketSeq;
+                        videoPacketScratch.Generation := videoGeneration;
+                        videoPacketScratch.Length := Unsigned_32 (Actual);
+                        videoPacketScratch.Flags := 0;
+                        for K in 0 .. Actual - 1 loop
+                           videoPacketScratch.Data (K) := Read8 (DMA (Buf_Off), Storage_Offset (K));
+                        end loop;
+                        UVC_Packet_Ring.Try_Push (videoRingProd, Ring, videoPacketScratch, Pushed);
+                        if Pushed then
+                           Packet_Pushed := True;
+                        end if;
+                     end if;
+                  end;
+               end if;
+            end;
+         elsif XHCI_Isoch.Is_Ring_Slip (Unsigned_32 (Code)) then
+            null;
+         end if;
+      end loop;
+      Top_Up_Video_In;
+   end Poll_USB_Video;
+
+   procedure Commit_Video
+     (Slot          : Device_Index;
+      S             : XHCI_Topology.Speed;
+      Vendor_ID     : Unsigned_16;
+      Product_ID    : Unsigned_16;
+      Total_Desc    : Natural;
+      Configuration : USB_Configurations.Configuration)
+   is
+      Copy_Len : constant Natural :=
+        Natural'Min (Total_Desc, USB_Configurations.Maximum_Descriptor_Bytes);
+   begin
+      videoSlot := Slot;
+      videoSpeed := S;
+      videoVID := Vendor_ID;
+      videoPID := Product_ID;
+      videoVCIf := Configuration.Video.Control_Number;
+      videoVSIf := Configuration.Video.Stream_Number;
+      videoActiveAlt := 0;
+      videoStreaming := False;
+      videoInDCI := 0;
+      videoConfiguredDCI := 0;
+      videoInReqBytes := 0;
+      videoInArmed := 0;
+      videoInNextBuf := 0;
+      videoCtrlPhase := VC_Idle;
+      videoConfigDescLen := Copy_Len;
+      for I in 0 .. Copy_Len - 1 loop
+         videoConfigDesc (I) := deviceDMA (Slot).descriptorBytes (I);
+      end loop;
+      videoGeneration := videoGeneration + 1;
+      Log ("slot " & D (Natural (Slot)) & " usb-video ok id=" & H16 (Vendor_ID) & ":" & H16 (Product_ID) &
+           " vc-if=" & D (Natural (videoVCIf)) & " vs-if=" & D (Natural (videoVSIf)) &
+           " desc=" & D (Copy_Len) & "B (alt=0 idle, led=off)");
+   end Commit_Video;
+
+   procedure Configure_Video
+     (Slot          : Device_Index;
+      S             : XHCI_Topology.Speed;
+      Vendor_ID     : Unsigned_16;
+      Product_ID    : Unsigned_16;
+      Total_Desc    : Natural;
+      Configuration : USB_Configurations.Configuration;
+      Result        : out Init_Result)
+   is
+      Actual : Natural;
+      OK     : Boolean;
+   begin
+      Control_Request
+        (Slot, TYPE_DEVICE_OUT, REQUEST_SET_CONFIGURATION,
+         Unsigned_16 (Configuration.Value), 0, 0, 0, Actual, OK);
+      if not OK then
+         Result := INIT_CONFIGURE_FAILED;
+         return;
+      end if;
+      --  Deliberately keep VS interface at Alternate Setting 0 (zero bandwidth,
+      --  hardware camera LED OFF) until camera.svc starts a capture session.
+      Commit_Video (Slot, S, Vendor_ID, Product_ID, Total_Desc, Configuration);
+      Result := INIT_OK;
+      pragma Unreferenced (Actual);
+   end Configure_Video;
+
    procedure Configure_HID
      (Slot : Device_Index; S : XHCI_Topology.Speed;
       Configuration : USB_Configurations.Configuration;
@@ -5040,16 +6486,19 @@ package body XHCI is
          Keyboard_Free => pipes (Keyboard_Pipe).Slot = 0, Storage_Free => True,
          CCID_Free => ccidSlot = 0, FIDO_Free => fidoSlot = 0,
          Audio_Free => audioSlot = 0, MIDI_Free => midiSlot = 0,
-         HID_Power_Free => hidPowerSlot = 0);
+         HID_Power_Free => hidPowerSlot = 0, Video_Free => videoSlot = 0,
+         Bluetooth_Free => btSlot = 0);
       Log ("slot " & D (Natural (Slot)) & " config ok len=" & D (Total) & " mouse-if=" &
            (if Configuration.Mouse.Present then "1" else "0") & " keyboard-if=" &
            (if Configuration.Keyboard.Present then "1" else "0") & " storage-if=" &
            (if Configuration.Storage.Present then "1" else "0") & " ccid-if=" &
            (if Configuration.CCID.Present then "1" else "0") & " fido-if=" &
            (if Configuration.FIDO.Present then "1" else "0") & " hid-raw-if=" &
-           (if Configuration.HID_Raw.Present then "1" else "0") & " audio-if=" &
+           (if Configuration.HID_Raw.Present then "1" else "0") & " video-if=" &
+           (if Configuration.Video.Present then "1" else "0") & " audio-if=" &
            (if Configuration.Audio.Present then "1" else "0") & " midi-if=" &
-           (if Configuration.MIDI.Present then "1" else "0") & " hub=" &
+           (if Configuration.MIDI.Present then "1" else "0") & " bt-if=" &
+           (if Configuration.Bluetooth.Present then "1" else "0") & " hub=" &
            (if Configuration.Hub.Present then "1" else "0") & " role=" &
            USB_Device_Roles.Role_Name (Roles.Kind));
       case Roles.Kind is
@@ -5059,8 +6508,12 @@ package body XHCI is
             Configure_Storage (Slot, S, Configuration, Result);
          when USB_Device_Roles.CCID_Role =>
             Configure_CCID (Slot, S, Configuration, Roles, Result);
+         when USB_Device_Roles.Video_Role =>
+            Configure_Video (Slot, S, Vendor_ID, Product_ID, Total, Configuration, Result);
          when USB_Device_Roles.Audio_MIDI_Role =>
             Configure_Audio_MIDI (Slot, S, Configuration, Roles, Result);
+         when USB_Device_Roles.Bluetooth_Role =>
+            Configure_Bluetooth (Slot, S, Vendor_ID, Product_ID, Configuration, Result);
          when USB_Device_Roles.HID_Role =>
             Configure_HID (Slot, S, Configuration, Roles, Result);
          when USB_Device_Roles.HID_Power_Role =>
@@ -5805,11 +7258,25 @@ package body XHCI is
          end if;
       elsif Port /= 0 then
          if ports (Port).Current = PM.Enumerating then
-            PM.Finished (ports (Port), Success);
             if Success then
+               PM.Finished (ports (Port), True);
                health.Attaches := health.Attaches + 1;
                Log ("port " & D (Natural (Port)) & " attached slot=" & D (Natural (engine.Slot)) &
                     " ms=" & D (PM.Since (Now_Ms, engine.Started_At)) & " " & Text);
+            elsif engine.Cancelled then
+               PM.Finished (ports (Port), False);
+            else
+               declare
+                  Retrying : Boolean;
+               begin
+                  PM.Retry_Or_Fail (ports (Port), Connected (Read_Port (Port)), Retrying);
+                  if Retrying then
+                     Log ("port " & D (Natural (Port)) & " enumerate retry " &
+                          D (Natural (ports (Port).Enum_Retries)) & "/" &
+                          D (Natural (PM.Enum_Retry_Limit)) & " (resetting)");
+                     Try_Complete_Release (Port);
+                  end if;
+               end;
             end if;
          else
             Try_Complete_Release (Port);
@@ -6068,7 +7535,8 @@ package body XHCI is
                   Keyboard_Free => pipes (Keyboard_Pipe).Slot = 0, Storage_Free => True,
                   CCID_Free => ccidSlot = 0, FIDO_Free => fidoSlot = 0,
                   Audio_Free => audioSlot = 0, MIDI_Free => midiSlot = 0,
-                  HID_Power_Free => hidPowerSlot = 0);
+                  HID_Power_Free => hidPowerSlot = 0, Video_Free => videoSlot = 0,
+                  Bluetooth_Free => btSlot = 0);
                Log ("slot " & D (Natural (engine.Slot)) & " config ok len=" & D (engine.Total) &
                     " mouse-if=" & (if engine.Configuration.Mouse.Present then "1" else "0") &
                     " keyboard-if=" & (if engine.Configuration.Keyboard.Present then "1" else "0") &
@@ -6076,14 +7544,18 @@ package body XHCI is
                     " ccid-if=" & (if engine.Configuration.CCID.Present then "1" else "0") &
                     " fido-if=" & (if engine.Configuration.FIDO.Present then "1" else "0") &
                     " hid-raw-if=" & (if engine.Configuration.HID_Raw.Present then "1" else "0") &
+                    " video-if=" & (if engine.Configuration.Video.Present then "1" else "0") &
                     " audio-if=" & (if engine.Configuration.Audio.Present then "1" else "0") &
                     " midi-if=" & (if engine.Configuration.MIDI.Present then "1" else "0") &
+                    " bt-if=" & (if engine.Configuration.Bluetooth.Present then "1" else "0") &
                     " hub=" & (if engine.Configuration.Hub.Present then "1" else "0") &
                     " role=" & USB_Device_Roles.Role_Name (engine.Roles.Kind));
                if engine.Roles.Kind not in
                  USB_Device_Roles.Hub_Role | USB_Device_Roles.HID_Role |
                  USB_Device_Roles.Storage_Role | USB_Device_Roles.CCID_Role |
-                 USB_Device_Roles.Audio_MIDI_Role | USB_Device_Roles.HID_Power_Role
+                 USB_Device_Roles.Video_Role |
+                 USB_Device_Roles.Audio_MIDI_Role | USB_Device_Roles.Bluetooth_Role |
+                 USB_Device_Roles.HID_Power_Role
                then
                   Engine_Done (False, "config fail unsupported on hotplug (no free role)");
                   return;
@@ -6151,12 +7623,31 @@ package body XHCI is
                   Engine_Next (Engine_Configure);
                   return;
                end if;
+               if engine.Roles.Kind = USB_Device_Roles.Video_Role then
+                  Commit_Video
+                    (engine.Slot, XHCI_Topology.Device_Speed (engine.Path),
+                     engine.Vendor_ID, engine.Product_ID, engine.Total,
+                     engine.Configuration);
+                  Engine_Done (True, "role=video");
+                  return;
+               end if;
                if engine.Roles.Kind = USB_Device_Roles.Audio_MIDI_Role then
                   if not Build_Audio_MIDI_Configure
                     (engine.Slot, XHCI_Topology.Device_Speed (engine.Path),
                      engine.Configuration, engine.Roles.Audio, engine.Roles.MIDI)
                   then
                      Engine_Done (False, "audio-midi fail unsupported speed or endpoint");
+                     return;
+                  end if;
+                  Engine_Next (Engine_Configure);
+                  return;
+               end if;
+               if engine.Roles.Kind = USB_Device_Roles.Bluetooth_Role then
+                  if not Build_Bluetooth_Configure
+                    (engine.Slot, XHCI_Topology.Device_Speed (engine.Path),
+                     engine.Configuration)
+                  then
+                     Engine_Done (False, "bluetooth fail unsupported endpoint");
                      return;
                   end if;
                   Engine_Next (Engine_Configure);
@@ -6355,6 +7846,14 @@ package body XHCI is
                   Engine_Done (True, "role=security-key");
                   return;
                end if;
+               if engine.Roles.Kind = USB_Device_Roles.Video_Role then
+                  Commit_Video
+                    (engine.Slot, XHCI_Topology.Device_Speed (engine.Path),
+                     engine.Vendor_ID, engine.Product_ID, engine.Total,
+                     engine.Configuration);
+                  Engine_Done (True, "role=video");
+                  return;
+               end if;
                if engine.Roles.Kind = USB_Device_Roles.Audio_MIDI_Role then
                   if engine.Roles.Audio and then engine.Configuration.Audio.Present then
                      if engine.Configuration.Audio.Capture.Present then
@@ -6369,6 +7868,12 @@ package body XHCI is
                      Commit_Audio_MIDI (engine.Slot, engine.Configuration, False, engine.Roles.MIDI);
                      Engine_Done (True, "role=audio-midi");
                   end if;
+                  return;
+               end if;
+               if engine.Roles.Kind = USB_Device_Roles.Bluetooth_Role then
+                  Commit_Bluetooth
+                    (engine.Slot, engine.Vendor_ID, engine.Product_ID, engine.Configuration);
+                  Engine_Done (True, "role=bluetooth");
                   return;
                end if;
                if engine.Roles.Kind = USB_Device_Roles.HID_Power_Role then
@@ -6864,6 +8369,48 @@ package body XHCI is
       end;
    end Run_Hub_Work;
 
+   --  Stop runaway hardware endpoints that triggered mailbox quarantine, one
+   --  command at a time without blocking the event ring or healthy devices.
+   procedure Run_Quarantine_Stops is
+      Code : Completion_Code;
+   begin
+      if stoppingQuarantineIdx /= 0 then
+         if Command_Done_For (Quarantine_Owner) then
+            Code := command.Code;
+            Release_Command;
+            declare
+               E : Quarantine_Stop_Entry renames quarantineStops (stoppingQuarantineIdx);
+            begin
+               Log ("quarantine stop-endpoint slot=" & D (Natural (E.Slot)) &
+                    " dci=" & D (E.DCI) & " cc=" & Code_Name (Code),
+                    Code /= CC_SUCCESS);
+               E := (others => <>);
+            end;
+            stoppingQuarantineIdx := 0;
+         end if;
+         return;
+      end if;
+      if not Command_Free then
+         return;
+      end if;
+      for I in quarantineStops'Range loop
+         if quarantineStops (I).Active then
+            if not Live_Slot (Natural (quarantineStops (I).Slot))
+              or else slotRetired (quarantineStops (I).Slot)
+            then
+               quarantineStops (I) := (others => <>);
+            else
+               stoppingQuarantineIdx := I;
+               Issue_Command
+                 (Command_TRB (TRB_STOP_ENDPOINT, Natural (quarantineStops (I).Slot),
+                               Extra => Endpoint_Field (Unsigned_32 (quarantineStops (I).DCI))),
+                  Quarantine_Owner);
+               return;
+            end if;
+         end if;
+      end loop;
+   end Run_Quarantine_Stops;
+
    --  Disable retired slots, one command at a time.
    procedure Run_Releases is
       Code : Completion_Code;
@@ -7036,7 +8583,8 @@ package body XHCI is
            " psc=" & D (health.Port_Changes) & " att=" & D (health.Attaches) &
            " det=" & D (health.Detaches) & " full=" & D (health.Ring_Full) &
            " ehb=" & D (health.EHB_Stuck) & " late=" & D (health.Late_Events) &
-           " wait=" & D (health.Mailbox_Waits) & " deq=" & D (events.Head) &
+           " ovr=" & D (health.Mailbox_Overruns) & " quar=" & D (health.Quarantines) &
+           " deq=" & D (events.Head) &
            (if (Status and (USBSTS_HSE or USBSTS_HCE or USBSTS_HCH)) /= 0
             then " usbsts=" & H32 (Status) else ""),
            (Status and (USBSTS_HSE or USBSTS_HCE)) /= 0);
@@ -7050,6 +8598,7 @@ package body XHCI is
       CCID_Progress : Boolean := False;
       FIDO_Progress : Boolean := False;
       HID_Power_Progress : Boolean := False;
+      Video_Progress : Boolean := False;
       Hub_Intr_Progress : Boolean := False;
       Hub_Work_Progress : Boolean := False;
       Consumed : Natural;
@@ -7094,6 +8643,7 @@ package body XHCI is
       Drain (R.Event_Entries, Consumed);
       Poll_Command;
       Run_Releases;
+      Run_Quarantine_Stops;
       for K in Pipe_Kind loop
          Run_Recovery (K);
       end loop;
@@ -7105,6 +8655,7 @@ package body XHCI is
       Pump_CCID (CCID_Progress);
       Pump_FIDO (FIDO_Progress);
       Pump_HID_Power_Ctrl (HID_Power_Progress);
+      Pump_Video_Ctrl (Video_Progress);
       for Port in 1 .. maxPorts loop
          if PM.Next_Deadline (ports (Port)) <= Now then
             Port_Step (Port, False);
@@ -7119,7 +8670,7 @@ package body XHCI is
       end if;
       Progressed := Consumed > 0 or else health.Events /= Before
         or else Storage_Progress or else CCID_Progress or else FIDO_Progress
-        or else HID_Power_Progress
+        or else HID_Power_Progress or else Video_Progress
         or else Hub_Intr_Progress or else Hub_Work_Progress;
    end Service;
 
@@ -7144,6 +8695,10 @@ package body XHCI is
       Deadline := Unsigned_64'Min (Deadline, CCID_Deadline);
       Deadline := Unsigned_64'Min (Deadline, FIDO_Deadline);
       Deadline := Unsigned_64'Min (Deadline, HID_Power_Deadline);
+      Deadline := Unsigned_64'Min (Deadline, BT_Deadline);
+      if videoCtrlPhase in VC_Running | VC_Recover_Reset | VC_Recover_Dequeue then
+         Deadline := Unsigned_64'Min (Deadline, videoCtrlDeadline);
+      end if;
       if engine.Step in Engine_Address_Recovery | Engine_Hub_Wait then
          Deadline := Unsigned_64'Min (Deadline, engine.Wait_Until);
       end if;

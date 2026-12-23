@@ -2,6 +2,7 @@ with Interfaces; use Interfaces;
 
 with CuBit.Console_Route;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Process_Events;
 with CuBit.Protocols; use CuBit.Protocols;
 with CuBit.Clocks;
 with CuBit.Clock_Control;
@@ -51,6 +52,7 @@ begin
    end;
 
    loop
+      CuBit.Process_Events.Serve_Defaults;
       --  This clock service has no device/event subscriptions. Deliberately
       --  consume all IPC here so lifecycle notifications cannot cause a spin.
       Poll_Any_Ipc (From, Request, Found);

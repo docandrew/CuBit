@@ -1,0 +1,49 @@
+project Bluetooth_Tests is
+   Crates := external ("CUBIT_SPARK_CRATES");
+   for Source_Dirs use
+     (".",
+      "../../userspace/lib/bluetooth",
+      "../../userspace/services/xhci",
+      "../../userspace/ccl/runtime-shared",
+      Crates & "sparknacl/src");
+   for Source_Files use
+     ("main.adb",
+      "cubit.ads",
+      "sparknacl.ads", "sparknacl.adb",
+      "sparknacl-aes.ads", "sparknacl-aes.adb",
+      "sparknacl-car.ads", "sparknacl-car.adb",
+      "sparknacl-utils.ads", "sparknacl-utils.adb",
+      "sparknacl-sanitize.adb",
+      "sparknacl-sanitize_boolean.adb",
+      "sparknacl-sanitize_gf16.adb",
+      "sparknacl-sanitize_gf32.adb",
+      "sparknacl-sanitize_gf64_pa.adb",
+      "sparknacl-sanitize_i64_seq.adb",
+      "sparknacl-sanitize_u16.adb",
+      "sparknacl-sanitize_u32.adb",
+      "sparknacl-sanitize_u32_seq.adb",
+      "sparknacl-sanitize_u64.adb",
+      "cubit-bluetooth_types.ads", "cubit-bluetooth_types.adb",
+      "cubit-usb_bt_protocol.ads",
+      "cubit-bluetooth_protocol.ads",
+      "cubit-bluetooth_ble.ads", "cubit-bluetooth_ble.adb",
+      "cubit-bluetooth_gatt.ads", "cubit-bluetooth_gatt.adb",
+      "cubit-bluetooth_hfp.ads", "cubit-bluetooth_hfp.adb",
+      "cubit-bluetooth_rpa.ads", "cubit-bluetooth_rpa.adb",
+      "cubit-bluetooth_hci.ads", "cubit-bluetooth_hci.adb",
+      "cubit-bluetooth_btrtl.ads", "cubit-bluetooth_btrtl.adb",
+      "cubit-bluetooth_l2cap.ads", "cubit-bluetooth_l2cap.adb",
+      "cubit-bluetooth_sdp.ads", "cubit-bluetooth_sdp.adb",
+      "cubit-bluetooth_avdtp_sbc.ads", "cubit-bluetooth_avdtp_sbc.adb",
+      "cubit-bluetooth_avrcp.ads", "cubit-bluetooth_avrcp.adb",
+      "cubit-bluetooth_hid.ads", "cubit-bluetooth_hid.adb",
+      "cubit-bluetooth_session.ads", "cubit-bluetooth_session.adb",
+      "usb_configurations.ads", "usb_configurations.adb",
+      "usb_device_roles.ads");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-gnatwa", "-g", "-O1");
+   end Compiler;
+end Bluetooth_Tests;

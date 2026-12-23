@@ -41,4 +41,32 @@ package body PCI_Power_Control with SPARK_Mode is
       end if;
       return Result;
    end Locate;
+
+   procedure Decide_Power_Up
+     (Data     : Configuration;
+      Offset   : out PM_Offset;
+      PMCSR    : out Unsigned_16;
+      Decision : out Power_Up_Decision)
+   is
+      Where : constant Location := Locate (Data);
+   begin
+      case Where.Status is
+         when Absent =>
+            Offset := PM_Offset'First;
+            PMCSR := 0;
+            Decision := No_PM_Capability;
+         when Malformed =>
+            Offset := PM_Offset'First;
+            PMCSR := 0;
+            Decision := Malformed_PM_Chain;
+         when Found =>
+            Offset := Where.Offset;
+            PMCSR := PMCSR_In (Data, Where.Offset);
+            if State_Of (PMCSR) = D0 then
+               Decision := Already_D0;
+            else
+               Decision := Transition_To_D0;
+            end if;
+      end case;
+   end Decide_Power_Up;
 end PCI_Power_Control;

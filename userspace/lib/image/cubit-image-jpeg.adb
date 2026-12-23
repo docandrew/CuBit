@@ -65,7 +65,7 @@ package body CuBit.Image.JPEG is
 
       function Read_ASCII (Val_Off : Unsigned_32; Count : Unsigned_32; Inline_Off : Unsigned_32) return String is
          Src_Off : constant Unsigned_32 := (if Count <= 4 then Inline_Off else Val_Off);
-         Take    : constant Natural := Natural'Min (64, Natural (Count));
+         Take    : constant Natural := Natural (Unsigned_32'Min (64, Count));
          Buf     : String (1 .. 64) := [others => ' '];
          L       : Natural := 0;
       begin
@@ -102,106 +102,126 @@ package body CuBit.Image.JPEG is
          end if;
          for E in 0 .. Natural (Count) - 1 loop
             declare
-               EOff : constant Unsigned_32 := IFD_Off + 2 + Unsigned_32 (E) * 12;
+               Step_Off : constant Unsigned_64 :=
+                 Unsigned_64 (IFD_Off) + 2 + Unsigned_64 (E) * 12;
             begin
-               exit when not In_Tiff (EOff, 12);
+               exit when Step_Off > Unsigned_64 (Unsigned_32'Last);
                declare
-                  Tag  : constant Unsigned_16 := T16 (EOff);
-                  Typ  : constant Unsigned_16 := T16 (EOff + 2);
-                  Cnt  : constant Unsigned_32 := T32 (EOff + 4);
-                  VOff : constant Unsigned_32 := T32 (EOff + 8);
+                  EOff : constant Unsigned_32 := Unsigned_32 (Step_Off);
                begin
-                  if not Is_Exif_Sub then
-                     case Tag is
-                        when 16#010F# => -- Make
-                           if Typ = 2 then
-                              Set_Text (Meta.Camera_Make, Read_ASCII (VOff, Cnt, EOff + 8));
-                           end if;
-                        when 16#0110# => -- Model
-                           if Typ = 2 then
-                              Set_Text (Meta.Camera_Model, Read_ASCII (VOff, Cnt, EOff + 8));
-                           end if;
-                        when 16#0112# => -- Orientation
-                           if Typ = 3 then
-                              declare
-                                 Ori : constant Unsigned_16 := T16 (EOff + 8);
-                              begin
-                                 if Ori in 1 .. 8 then
-                                    Meta.Orientation := Positive (Ori);
-                                 end if;
-                              end;
-                           end if;
-                        when 16#0132# => -- DateTime
-                           if Typ = 2 and then Meta.Date_Taken.Len = 0 then
-                              Set_Text (Meta.Date_Taken, Read_ASCII (VOff, Cnt, EOff + 8));
-                           end if;
-                        when 16#8769# => -- ExifIFD pointer
-                           Exif_Sub_Off := VOff;
-                        when others =>
-                           null;
-                     end case;
-                  else
-                     case Tag is
-                        when 16#829A# => -- ExposureTime (RATIONAL / SRATIONAL)
-                           if Typ in 5 | 10 and then In_Tiff (VOff, 8) then
-                              declare
-                                 Num : constant Unsigned_32 := T32 (VOff);
-                                 Den : constant Unsigned_32 := T32 (VOff + 4);
-                              begin
-                                 if Num > 0 and then Den > 0 then
-                                    if Num < Den then
-                                       Set_Text (Meta.Exposure, "1/" & Trim_Nat (Natural (Den / Num)) & " s");
-                                    else
-                                       Set_Text (Meta.Exposure, Trim_Nat (Natural (Num / Den)) & " s");
+                  exit when not In_Tiff (EOff, 12);
+                  declare
+                     Tag  : constant Unsigned_16 := T16 (EOff);
+                     Typ  : constant Unsigned_16 := T16 (EOff + 2);
+                     Cnt  : constant Unsigned_32 := T32 (EOff + 4);
+                     VOff : constant Unsigned_32 := T32 (EOff + 8);
+                  begin
+                     if not Is_Exif_Sub then
+                        case Tag is
+                           when 16#010F# => -- Make
+                              if Typ = 2 then
+                                 Set_Text (Meta.Camera_Make, Read_ASCII (VOff, Cnt, EOff + 8));
+                              end if;
+                           when 16#0110# => -- Model
+                              if Typ = 2 then
+                                 Set_Text (Meta.Camera_Model, Read_ASCII (VOff, Cnt, EOff + 8));
+                              end if;
+                           when 16#0112# => -- Orientation
+                              if Typ = 3 then
+                                 declare
+                                    Ori : constant Unsigned_16 := T16 (EOff + 8);
+                                 begin
+                                    if Ori in 1 .. 8 then
+                                       Meta.Orientation := Positive (Ori);
                                     end if;
-                                 end if;
-                              end;
-                           end if;
-                        when 16#829D# => -- FNumber (RATIONAL / SRATIONAL)
-                           if Typ in 5 | 10 and then In_Tiff (VOff, 8) then
-                              declare
-                                 Num : constant Unsigned_32 := T32 (VOff);
-                                 Den : constant Unsigned_32 := T32 (VOff + 4);
-                              begin
-                                 if Den > 0 then
-                                    declare
-                                       Tenths : constant Natural := Natural ((Unsigned_64 (Num) * 10) / Unsigned_64 (Den));
-                                    begin
-                                       Set_Text (Meta.Aperture,
-                                                 "f/" & Trim_Nat (Tenths / 10) & "." & Trim_Nat (Tenths mod 10));
-                                    end;
-                                 end if;
-                              end;
-                           end if;
-                        when 16#8827# => -- ISO (SHORT or LONG)
-                           if Typ = 3 then
-                              Meta.ISO_Speed := Natural (T16 (EOff + 8));
-                           elsif Typ = 4 then
-                              Meta.ISO_Speed := Natural (Unsigned_32'Min (1_000_000, VOff));
-                           end if;
-                        when 16#9003# => -- DateTimeOriginal
-                           if Typ = 2 then
-                              Set_Text (Meta.Date_Taken, Read_ASCII (VOff, Cnt, EOff + 8));
-                           end if;
-                        when 16#920A# => -- FocalLength (RATIONAL / SRATIONAL)
-                           if Typ in 5 | 10 and then In_Tiff (VOff, 8) then
-                              declare
-                                 Num : constant Unsigned_32 := T32 (VOff);
-                                 Den : constant Unsigned_32 := T32 (VOff + 4);
-                              begin
-                                 if Den > 0 then
-                                    Meta.Focal_MM := Natural (Num / Den);
-                                 end if;
-                              end;
-                           end if;
-                        when 16#A434# => -- LensModel
-                           if Typ = 2 then
-                              Set_Text (Meta.Lens_Model, Read_ASCII (VOff, Cnt, EOff + 8));
-                           end if;
-                        when others =>
-                           null;
-                     end case;
-                  end if;
+                                 end;
+                              end if;
+                           when 16#0132# => -- DateTime
+                              if Typ = 2 and then Meta.Date_Taken.Len = 0 then
+                                 Set_Text (Meta.Date_Taken, Read_ASCII (VOff, Cnt, EOff + 8));
+                              end if;
+                           when 16#8769# => -- ExifIFD pointer
+                              Exif_Sub_Off := VOff;
+                           when others =>
+                              null;
+                        end case;
+                     else
+                        case Tag is
+                           when 16#829A# => -- ExposureTime (RATIONAL / SRATIONAL)
+                              if Typ in 5 | 10 and then In_Tiff (VOff, 8) then
+                                 declare
+                                    Num : constant Unsigned_32 := T32 (VOff);
+                                    Den : constant Unsigned_32 := T32 (VOff + 4);
+                                 begin
+                                    if Num > 0 and then Den > 0 then
+                                       if Num < Den then
+                                          declare
+                                             Ratio : constant Unsigned_32 :=
+                                               Unsigned_32'Min (Unsigned_32 (Natural'Last), Den / Num);
+                                          begin
+                                             Set_Text (Meta.Exposure, "1/" & Trim_Nat (Natural (Ratio)) & " s");
+                                          end;
+                                       else
+                                          declare
+                                             Ratio : constant Unsigned_32 :=
+                                               Unsigned_32'Min (Unsigned_32 (Natural'Last), Num / Den);
+                                          begin
+                                             Set_Text (Meta.Exposure, Trim_Nat (Natural (Ratio)) & " s");
+                                          end;
+                                       end if;
+                                    end if;
+                                 end;
+                              end if;
+                           when 16#829D# => -- FNumber (RATIONAL / SRATIONAL)
+                              if Typ in 5 | 10 and then In_Tiff (VOff, 8) then
+                                 declare
+                                    Num : constant Unsigned_32 := T32 (VOff);
+                                    Den : constant Unsigned_32 := T32 (VOff + 4);
+                                 begin
+                                    if Den > 0 then
+                                       declare
+                                          Raw_T  : constant Unsigned_64 :=
+                                            (Unsigned_64 (Num) * 10) / Unsigned_64 (Den);
+                                          Tenths : constant Natural :=
+                                            Natural (Unsigned_64'Min (Unsigned_64 (Natural'Last), Raw_T));
+                                       begin
+                                          Set_Text (Meta.Aperture,
+                                                    "f/" & Trim_Nat (Tenths / 10) & "." & Trim_Nat (Tenths mod 10));
+                                       end;
+                                    end if;
+                                 end;
+                              end if;
+                           when 16#8827# => -- ISO (SHORT or LONG)
+                              if Typ = 3 then
+                                 Meta.ISO_Speed := Natural (T16 (EOff + 8));
+                              elsif Typ = 4 then
+                                 Meta.ISO_Speed := Natural (Unsigned_32'Min (1_000_000, VOff));
+                              end if;
+                           when 16#9003# => -- DateTimeOriginal
+                              if Typ = 2 then
+                                 Set_Text (Meta.Date_Taken, Read_ASCII (VOff, Cnt, EOff + 8));
+                              end if;
+                           when 16#920A# => -- FocalLength (RATIONAL / SRATIONAL)
+                              if Typ in 5 | 10 and then In_Tiff (VOff, 8) then
+                                 declare
+                                    Num : constant Unsigned_32 := T32 (VOff);
+                                    Den : constant Unsigned_32 := T32 (VOff + 4);
+                                 begin
+                                    if Den > 0 then
+                                       Meta.Focal_MM :=
+                                         Natural (Unsigned_32'Min (Unsigned_32 (Natural'Last), Num / Den));
+                                    end if;
+                                 end;
+                              end if;
+                           when 16#A434# => -- LensModel
+                              if Typ = 2 then
+                                 Set_Text (Meta.Lens_Model, Read_ASCII (VOff, Cnt, EOff + 8));
+                              end if;
+                           when others =>
+                              null;
+                        end case;
+                     end if;
+                  end;
                end;
             end;
          end loop;
@@ -562,8 +582,13 @@ package body CuBit.Image.JPEG is
             elsif Bits > 0 then
                Diff := Extend_Sign (Get_Bits (Bits), Integer (Bits));
             end if;
-            Comps (C_Idx).DC_Pred := Comps (C_Idx).DC_Pred + Diff;
-            Coef (0) := Comps (C_Idx).DC_Pred * QT (0);
+            declare
+               Next_DC : constant Integer :=
+                 Integer'Max (-32_768, Integer'Min (32_767, Comps (C_Idx).DC_Pred + Diff));
+            begin
+               Comps (C_Idx).DC_Pred := Next_DC;
+               Coef (0) := Next_DC * QT (0);
+            end;
          end;
 
          --  AC coefficients
@@ -675,6 +700,10 @@ package body CuBit.Image.JPEG is
                         end loop;
 
                      when 16#C0# => -- SOF0
+                        if P + 5 > Seg_End then
+                           Info.Status := Truncated;
+                           return;
+                        end if;
                         NComp := Natural (Data (P + 5));
                         if NComp not in 1 | 3 or else P + 5 + NComp * 3 > Seg_End then
                            Info.Status := Unsupported_Feature;
@@ -763,6 +792,10 @@ package body CuBit.Image.JPEG is
                         end if;
 
                      when 16#DA# => -- SOS
+                        if P > Seg_End then
+                           Info.Status := Truncated;
+                           return;
+                        end if;
                         declare
                            Ns : constant Natural := Natural (Data (P));
                         begin

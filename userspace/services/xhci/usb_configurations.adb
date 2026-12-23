@@ -1,7 +1,8 @@
 package body USB_Configurations with SPARK_Mode => On is
    type Interface_Kind is
      (Other_Interface, Boot_Mouse, Boot_Keyboard, USB_Hub, Bulk_Storage,
-      Smart_Card_CCID, Non_Boot_HID, MIDI_Streaming, Audio_Control, Audio_Streaming);
+      Smart_Card_CCID, Non_Boot_HID, MIDI_Streaming, Audio_Control,
+      Audio_Streaming, Video_Control, Video_Streaming, Bluetooth_HCI);
    type Candidate is record
       Kind : Interface_Kind := Other_Interface;
       Number : Unsigned_8 := 0;
@@ -112,7 +113,30 @@ package body USB_Configurations with SPARK_Mode => On is
                   Value.Audio.Present := True;
                end if;
             end if;
-         when Audio_Control | Other_Interface => null;
+         when Video_Streaming =>
+            if Item.Alt_Setting /= 0 and then Item.Input.Address /= 0 then
+               if not Value.Video.Present then
+                  Value.Video.Present := True;
+                  Value.Video.Stream_Number := Item.Number;
+                  Value.Video.Default_Alt := Item.Alt_Setting;
+                  Value.Video.Isoch_In := Item.Input;
+               end if;
+            end if;
+         when Bluetooth_HCI =>
+            if not Value.Bluetooth.Present and then
+               Item.Expected_Endpoints = 3 and then
+               Item.Notify.Address /= 0 and then
+               Item.Input.Address /= 0 and then
+               Item.Output.Address /= 0
+            then
+               Value.Bluetooth :=
+                 (Present  => True,
+                  Number   => Item.Number,
+                  Event_In => Item.Notify,
+                  ACL_In   => Item.Input,
+                  ACL_Out  => Item.Output);
+            end if;
+         when Audio_Control | Video_Control | Other_Interface => null;
       end case;
    end Retain;
 
@@ -233,6 +257,27 @@ package body USB_Configurations with SPARK_Mode => On is
                            Parsed.Audio.Control_Number := Item.Number;
                            Parsed.Audio.Protocol := Frame (Position + 7);
                         end if;
+                     elsif Frame (Position + 5) = 16#0E# and then
+                        Frame (Position + 6) = 1
+                     then
+                        Item.Kind := Video_Control;
+                        if not Parsed.Video.Present and then Parsed.Video.Control_Number = 0 then
+                           Parsed.Video.Control_Number := Item.Number;
+                        end if;
+                     elsif Frame (Position + 5) = 16#0E# and then
+                        Frame (Position + 6) = 2
+                     then
+                        Item.Kind := Video_Streaming;
+                        if not Parsed.Video.Present and then Parsed.Video.Stream_Number = 0 then
+                           Parsed.Video.Stream_Number := Item.Number;
+                        end if;
+                     elsif (Frame (Position + 5) = 16#E0# or else Frame (Position + 5) = 16#FF#)
+                        and then Frame (Position + 6) = 16#01#
+                        and then Frame (Position + 7) = 16#01#
+                     then
+                        --  Bluetooth Core Vol 4 Part B USB HCI primary interface
+                        --  (Class 0xE0/0x01/0x01, or OEM vendor 0xFF/0x01/0x01).
+                        Item.Kind := Bluetooth_HCI;
                      end if;
                   elsif Frame (Position + 5) = 1 and then
                         Frame (Position + 6) = 2
@@ -241,6 +286,12 @@ package body USB_Configurations with SPARK_Mode => On is
                      --  carrying active Isochronous IN/OUT PCM endpoints.
                      Item.Kind := Audio_Streaming;
                      Item.Protocol := Frame (Position + 7);
+                  elsif Frame (Position + 5) = 16#0E# and then
+                        Frame (Position + 6) = 2
+                  then
+                     --  USB Video Class 1.1/1.5 VideoStreaming non-zero alt setting
+                     --  carrying Isochronous IN video payload endpoint.
+                     Item.Kind := Video_Streaming;
                   end if;
                when 16#21# =>
                   --  USB HID Class Descriptor (HID 1.11 Section 6.2.1):
@@ -317,7 +368,7 @@ package body USB_Configurations with SPARK_Mode => On is
                      if (Address and 16#70#) /= 0 or else
                         (Address and 15) = 0 or else Packet not in 1 .. 1024 or else
                         Burst > 2 or else
-                        (Item.Kind /= Audio_Streaming and then Burst /= 0)
+                        (Item.Kind not in Audio_Streaming | Video_Streaming and then Burst /= 0)
                      then
                         Item.Invalid := True;
                      else
@@ -435,7 +486,45 @@ package body USB_Configurations with SPARK_Mode => On is
                                     end if;
                                  end if;
                               end if;
-                           when Audio_Control | Other_Interface => null;
+                           when Video_Streaming =>
+                              if (Attributes and 3) = 1 and then (Address and 128) /= 0
+                                and then EP.Interval /= 0
+                              then
+                                 if Item.Input.Address = 0 then
+                                    Item.Input := EP;
+                                 end if;
+                              end if;
+                           when Bluetooth_HCI =>
+                              if (Attributes and 3) = 3
+                                and then (Address and 128) /= 0
+                                and then Packet <= 64
+                                and then EP.Interval /= 0
+                              then
+                                 --  Interrupt IN: HCI Events.
+                                 if Item.Notify.Address /= 0 then
+                                    Item.Invalid := True;
+                                 else
+                                    Item.Notify := EP;
+                                 end if;
+                              elsif (Attributes and 3) = 2 then
+                                 --  Bulk IN / Bulk OUT: ACL Data.
+                                 if (Address and 128) /= 0 then
+                                    if Item.Input.Address /= 0 then
+                                       Item.Invalid := True;
+                                    else
+                                       Item.Input := EP;
+                                    end if;
+                                 else
+                                    if Item.Output.Address /= 0 then
+                                       Item.Invalid := True;
+                                    else
+                                       Item.Output := EP;
+                                    end if;
+                                 end if;
+                              else
+                                 Item.Invalid := True;
+                              end if;
+                           when Audio_Control | Video_Control | Other_Interface => null;
                         end case;
                      end if;
                   end;

@@ -533,6 +533,20 @@ package body CuBit.Image.PNG is
    ----------------------------------------------------------------------------
    --  Fast Lossless RGBA PNG Encoder (Valid RFC 1950 Zlib Stored Deflate Blocks)
    ----------------------------------------------------------------------------
+   function Max_Encoded_Bytes (W, H : Positive) return Positive is
+      Row_Raw_Len : constant Unsigned_64 := 1 + Unsigned_64 (W) * 4;
+      Total_Raw   : constant Unsigned_64 := Unsigned_64 (H) * Row_Raw_Len;
+      Max_Blk     : constant Unsigned_64 := 65_535;
+      Num_Blocks  : constant Unsigned_64 := (Total_Raw + Max_Blk - 1) / Max_Blk;
+      IDAT_Len    : constant Unsigned_64 := 2 + Total_Raw + Num_Blocks * 5 + 4;
+      Total       : constant Unsigned_64 := IDAT_Len + 64;
+   begin
+      if Total > Unsigned_64 (Positive'Last) then
+         return Positive'Last;
+      end if;
+      return Positive (Total);
+   end Max_Encoded_Bytes;
+
    procedure Encode
      (Pixels  : Pixel_Buffer;
       W, H    : Positive;

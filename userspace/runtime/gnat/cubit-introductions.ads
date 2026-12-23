@@ -56,4 +56,8 @@ package CuBit.Introductions is
    --  endpoint after a wifi.svc hot-swap.
    function Refresh_Wifi (Timeout_Ms : Natural := 2_000) return Result;
 
+   --  Ask our introducer (procmgr) for the current live bluetooth.svc
+   --  endpoint after a bluetooth.svc hot-swap.
+   function Refresh_Bluetooth (Timeout_Ms : Natural := 2_000) return Result;
+
 end CuBit.Introductions;

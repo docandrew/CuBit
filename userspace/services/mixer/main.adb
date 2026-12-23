@@ -40,6 +40,7 @@ with Mixer;
 with Mixer_Control;
 with CuBit.Audio_Control;
 with CuBit.Audio_Periods;
+with CuBit.Bluetooth_Protocol;
 with CuBit.Benchmark_Clock;
 with CuBit.Timing_Histograms;
 
@@ -75,10 +76,11 @@ procedure main is
      (case Active_Output_Raw is
          when 1      => AC.Output_HDA,
          when 2      => AC.Output_USB,
+         when 3      => AC.Output_Bluetooth,
          when others => AC.Output_None);
 
    function Any_Output_Ready return Boolean is
-     (hdaReady or else USB_Ready_Flag /= 0);
+     (hdaReady or else USB_Ready_Flag /= 0 or else Mixer.Has_BT_Sink);
 
    --  Self-describing CCL.IPC.Server + peer-to-peer Stream<AudioBlock_48k> inlet
    package Notif renames CuBit.Handles.Notifications;
@@ -194,8 +196,9 @@ procedure main is
    hdaPID : Process_ID := No_Process;
 
    function clientRequestAllowed return Boolean is
-      Owners : Mixer_Control.Owner_Table (Mixer.streams'Range);
-      Flags  : constant Unsigned_8 :=
+      Owners     : Mixer_Control.Owner_Table (Mixer.streams'Range);
+      Is_Capture : Mixer_Control.Capture_Table (Mixer.streams'Range);
+      Flags      : constant Unsigned_8 :=
         (if msg.tag.label = OP_AUDIO_OPEN
            and then msg.tag.ipc.Accepts_Capability
            and then not msg.tag.ipc.Capability_Transferred
@@ -206,11 +209,21 @@ procedure main is
    begin
       for I in Owners'Range loop
          Owners (I) := (if Mixer.streams (I).active then Mixer.streams (I).pid else 0);
+         Is_Capture (I) :=
+           Mixer.streams (I).active and then Mixer.streams (I).direction = Mixer.DIRECTION_INPUT;
       end loop;
       return Mixer_Control.Allowed
-        (msg.tag.label, msg.tag.length, Flags, msg.tag.reserved,
-         [msg.words (0), msg.words (1), msg.words (2), msg.words (3)],
-         To_Word (from), Owners) and then
+        (Label              => msg.tag.label,
+         Length             => msg.tag.length,
+         Flags              => Flags,
+         Reserved           => msg.tag.reserved,
+         Data               => [msg.words (0), msg.words (1), msg.words (2), msg.words (3)],
+         Caller             => To_Word (from),
+         Authority_Tag      => msg.authorityTag,
+         Playback_Authority => CuBit.Audio_Control.Playback_Authority_Tag,
+         Capture_Authority  => CuBit.Audio_Control.Capture_Authority_Tag,
+         Owners             => Owners,
+         Stream_Is_Capture  => Is_Capture) and then
         (msg.tag.label /= OP_AUDIO_OPEN or else Any_Output_Ready);
    end clientRequestAllowed;
 
@@ -342,16 +355,20 @@ procedure main is
       end if;
    end mixIntoPeriod;
 
+   HW_Lock : CuBit.Futex_Locks.Mutex;
+
    procedure startHardware is
       ctlMsg : Message;
       Has_Out : Boolean;
    begin
+      CuBit.Futex_Locks.Lock (HW_Lock);
       CuBit.Futex_Locks.Lock (Mix_Lock);
       Has_Out := Mixer.hasRunningOutput;
       CuBit.Futex_Locks.Unlock (Mix_Lock);
       if Current_Output /= AC.Output_HDA or else not hdaReady or else hdaRunning or else
          not Has_Out
       then
+         CuBit.Futex_Locks.Unlock (HW_Lock);
          return;
       end if;
 
@@ -378,12 +395,15 @@ procedure main is
       else
          debugPrint ("mixer: HDA start failed" & LF);
       end if;
+      CuBit.Futex_Locks.Unlock (HW_Lock);
    end startHardware;
 
    procedure stopHardware is
       ctlMsg : Message;
    begin
+      CuBit.Futex_Locks.Lock (HW_Lock);
       if not hdaReady or else not hdaRunning then
+         CuBit.Futex_Locks.Unlock (HW_Lock);
          return;
       end if;
 
@@ -403,6 +423,7 @@ procedure main is
             Clock.Report ("ccl-audio-e2e-pipeline", Mixer.VST_Pipeline_Timing);
          end if;
       end if;
+      CuBit.Futex_Locks.Unlock (HW_Lock);
    end stopHardware;
 
    ---------------------------------------------------------------------------
@@ -570,9 +591,12 @@ procedure main is
                   Active_Gen := Found_Gen;
                   USB_Ready_Flag := 1;
                   debugPrint ("mixer: USB audio output attached" & LF);
+                  CuBit.Futex_Locks.Lock (Mix_Lock);
                   if Active_Output_Raw = 0 then
+                     Mixer.Clear_Pending;
                      Active_Output_Raw := 2;
                   end if;
+                  CuBit.Futex_Locks.Unlock (Mix_Lock);
                end if;
             end if;
          else
@@ -582,14 +606,36 @@ procedure main is
             USB_Ready_Flag := 0;
             Active_Ctrl := 0;
             Active_Gen := 0;
-            if Active_Output_Raw = 2 then
-               Active_Output_Raw := (if hdaReady then 1 else 0);
-            end if;
+            declare
+               Need_HDA_Start : Boolean := False;
+            begin
+               CuBit.Futex_Locks.Lock (Mix_Lock);
+               if Active_Output_Raw = 2 then
+                  Mixer.Clear_Pending;
+                  if Mixer.Has_BT_Sink then
+                     Mixer.Set_BT_Routing (True);
+                     Active_Output_Raw := 3;
+                  elsif hdaReady then
+                     Mixer.Set_BT_Routing (False);
+                     Active_Output_Raw := 1;
+                     Need_HDA_Start := True;
+                  else
+                     Mixer.Set_BT_Routing (False);
+                     Active_Output_Raw := 0;
+                  end if;
+               end if;
+               CuBit.Futex_Locks.Unlock (Mix_Lock);
+               if Need_HDA_Start then
+                  startHardware;
+               end if;
+            end;
          end if;
       end Poll_USB_Audio;
 
-      Now_Ms  : Unsigned_64;
-      Pumped  : Boolean;
+      Now_Ms     : Unsigned_64;
+      Pumped     : Boolean;
+      BT_Next_Ms : Unsigned_64 := 0;
+      BT_Phase   : Natural range 0 .. 2 := 0;
    begin
       --  Wait briefly so devmgr finishes bootstrap and enters its service loop.
       CuBit.Waits.Sleep_For (500);
@@ -604,6 +650,8 @@ procedure main is
          if Active_Output_Raw = 2 and then USB_Ready_Flag /= 0
            and then USB_Out_Addr /= System.Null_Address
          then
+            BT_Next_Ms := 0;
+            BT_Phase := 0;
             declare
                Ring    : VST_Audio_Ring.Shared_Ring with Import, Address => USB_Out_Addr;
                Queued  : Natural := 0;
@@ -653,7 +701,47 @@ procedure main is
                end if;
             end;
             CuBit.Waits.Sleep_For (2);
+         elsif Active_Output_Raw = 3 and then Mixer.Has_BT_Sink then
+            --  Exact 48,000 Hz pacing for Bluetooth A2DP: 3 x 256-frame periods
+            --  = 768 frames every 16 ms (5, 5, 6 ms cadence) with ring backpressure.
+            if BT_Next_Ms = 0 or else Now_Ms > BT_Next_Ms + 50 then
+               BT_Next_Ms := Now_Ms;
+               BT_Phase := 0;
+            end if;
+            if Now_Ms >= BT_Next_Ms then
+               declare
+                  Mixed : Natural := 0;
+                  Step  : constant Unsigned_64 := (if BT_Phase = 2 then 6 else 5);
+                  pragma Unreferenced (Mixed);
+               begin
+                  pragma Compile_Time_Error
+                    (Mixer.MIX_FRAMES / VST_Audio_Ring.Block_Frames
+                     /= Natural (CuBit.Bluetooth_Protocol.A2DP_Mixer_Period_Blocks),
+                     "mixer period blocks must match CuBit.Bluetooth_Protocol contract");
+                  pragma Compile_Time_Error
+                    (VST_Audio_Ring.Slot_Count
+                     /= Natural (CuBit.Bluetooth_Protocol.A2DP_Ring_Capacity_Blocks),
+                     "VST_Audio_Ring capacity must match CuBit.Bluetooth_Protocol contract");
+                  CuBit.Futex_Locks.Lock (Mix_Lock);
+                  if Mixer.BT_Needs_Pump
+                    and then Mixer.BT_Ring_Queued
+                             <= Natural (CuBit.Bluetooth_Protocol.A2DP_Mixer_High_Water_Blocks)
+                  then
+                     Mixed := Mixer.mixPeriod
+                       (USB_Mix_Buf,
+                        Unsigned_64 (To_Integer (USB_Period_Buf'Address)),
+                        Slot => 0,
+                        maxFrames => Mixer.MIX_FRAMES);
+                  end if;
+                  CuBit.Futex_Locks.Unlock (Mix_Lock);
+                  BT_Next_Ms := BT_Next_Ms + Step;
+                  BT_Phase := (BT_Phase + 1) mod 3;
+               end;
+            end if;
+            CuBit.Waits.Sleep_For (2);
          else
+            BT_Next_Ms := 0;
+            BT_Phase := 0;
             CuBit.Waits.Sleep_For (20);
          end if;
       end loop;
@@ -666,6 +754,7 @@ begin
    --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
    --  the process when a receive returns it (CuBit.Messages).
    CuBit.Messages.Exit_On_Stop;
+   Mixer.Master.Level := 70;
    debugPrint ("mixer: starting" & ASCII.LF);
 
    --  The real-time reservation its manifest's scheduling binding covers.
@@ -782,7 +871,7 @@ begin
    --  Calibrate benchmark clock & initialize self-describing CCL.IPC endpoint
    --  for com.cubit-os.mixer (Inlet "in" : AudioBlock_48k, Multiple_Producers).
    Clock.Calibrate (TSC_Rate);
-   CuBit.Handles.IPC.Accept_Handles (1);
+   CuBit.Handles.IPC.Accept_Handles (4);
    declare
       use type Notification_ABI.Outcome;
       Role_Id : CCL.IPC.Role_Index;
@@ -1002,10 +1091,10 @@ begin
                   end if;
                end if;
                Ignore_C := HIPC.Close (Acc_EP.Value);
-            end if;
-
-            if not Allowed and then Acc_EP.OK then
+            elsif Acc_EP.OK then
                Ignore_C := HIPC.Close (Acc_EP.Value);
+            elsif Offered.Count >= 1 then
+               Ignore_C := HIPC.Close (HIPC.Carried_At (Offered, 1));
             end if;
 
             if Attached then
@@ -1045,6 +1134,134 @@ begin
             end if;
          end;
 
+      elsif msg.tag.label = CuBit.Bluetooth_Protocol.Op_Mixer_Attach_BT_Sink then
+         declare
+            package HIPC renames CuBit.Handles.IPC;
+            package MO   renames CuBit.Handles.Memory_Objects;
+            use type Memory_Object_ABI.Outcome;
+            use type System.Address;
+            Authorized : constant Boolean :=
+              msg.senderDomain = Domain_Identities.System_Domain
+              and then msg.authorityTag = CuBit.Bluetooth_Protocol.BT_Sink_Authority_Tag;
+            Ignore_MO  : Memory_Object_ABI.Outcome;
+            Ignore_B   : Boolean;
+            Ignore_C   : HIPC.Close_Result;
+            pragma Unreferenced (Ignore_MO, Ignore_B, Ignore_C);
+         begin
+            if not Authorized then
+               if HIPC.Offers (msg) then
+                  declare
+                     Dropped : constant HIPC.Received_Handles := HIPC.Take_Offered (from, 2);
+                  begin
+                     for I in 1 .. Dropped.Count loop
+                        Ignore_C := HIPC.Close (HIPC.Carried_At (Dropped, I));
+                     end loop;
+                  end;
+               end if;
+               debugPrint ("mixer: Op_Mixer_Attach_BT_Sink unauthorized" & LF);
+               sendReply (REPLY_ERR);
+            else
+               declare
+                  Offered  : constant HIPC.Received_Handles := HIPC.Take_Offered (from, 2);
+                  Acc_Mem  : constant HIPC.Accepted_Memory :=
+                    (if Offered.Count >= 1 then HIPC.Accept_Memory (HIPC.Carried_At (Offered, 1))
+                     else (OK => False, Why => <>));
+                  Acc_Wake : constant HIPC.Accepted_Waker :=
+                    (if Offered.Count >= 2 then HIPC.Accept_Waker (HIPC.Carried_At (Offered, 2))
+                     else (OK => False, Why => <>));
+                  Mapped   : System.Address := System.Null_Address;
+
+                  procedure Cleanup_Offered (Keep_Mem : Boolean := False; Keep_Wake : Boolean := False) is
+                  begin
+                     if not Keep_Mem then
+                        if Acc_Mem.OK then
+                           Ignore_B := MO.Close (Acc_Mem.Value);
+                        elsif Offered.Count >= 1 then
+                           Ignore_C := HIPC.Close (HIPC.Carried_At (Offered, 1));
+                        end if;
+                     end if;
+                     if not Keep_Wake then
+                        if Acc_Wake.OK then
+                           Ignore_B := Notif.Close (Acc_Wake.Value);
+                        elsif Offered.Count >= 2 then
+                           Ignore_C := HIPC.Close (HIPC.Carried_At (Offered, 2));
+                        end if;
+                     end if;
+                  end Cleanup_Offered;
+               begin
+                  if Acc_Mem.OK
+                    and then MO.Page_Count_Of (Acc_Mem.Value) >= Unsigned_64 (VST_Audio_Ring.Ring_Pages)
+                    and then MO.Adopt (Acc_Mem.Value) = Memory_Object_ABI.Done
+                    and then MO.Map (Acc_Mem.Value, Writable => True, Address => Mapped)
+                               = Memory_Object_ABI.Done
+                    and then Mapped /= System.Null_Address
+                  then
+                     stopHardware;
+                     CuBit.Futex_Locks.Lock (Mix_Lock);
+                     Mixer.Clear_Pending;
+                     Mixer.Attach_BT_Sink
+                       (Owner_PID => To_Word (from),
+                        Mem       => Acc_Mem.Value,
+                        Addr      => Mapped,
+                        Wake      => (if Acc_Wake.OK then Acc_Wake.Value else Notif.No_Waker),
+                        Exclusive => msg.words (0) /= 0);
+                     Mixer.Set_BT_Routing (True);
+                     Active_Output_Raw := 3;
+                     CuBit.Futex_Locks.Unlock (Mix_Lock);
+                     if not Acc_Wake.OK then
+                        Cleanup_Offered (Keep_Mem => True, Keep_Wake => False);
+                     end if;
+                     debugPrint ("mixer: Bluetooth A2DP attached (switched output to Bluetooth Audio)" & LF);
+                     sendReply (REPLY_OK);
+                  else
+                     debugPrint ("mixer: Op_Mixer_Attach_BT_Sink rejected" & LF);
+                     if Acc_Mem.OK then
+                        Ignore_MO := MO.Unadopt (Acc_Mem.Value);
+                     end if;
+                     Cleanup_Offered;
+                     sendReply (REPLY_ERR);
+                  end if;
+               end;
+            end if;
+         end;
+
+      elsif msg.tag.label = CuBit.Bluetooth_Protocol.Op_Mixer_Detach_BT_Sink then
+         if msg.senderDomain = Domain_Identities.System_Domain
+           and then msg.authorityTag = CuBit.Bluetooth_Protocol.BT_Sink_Authority_Tag
+         then
+            declare
+               Detached       : Boolean := False;
+               Need_HDA_Start : Boolean := False;
+            begin
+               CuBit.Futex_Locks.Lock (Mix_Lock);
+               Mixer.Detach_BT_Sink (To_Word (from), Detached);
+               if Detached then
+                  Mixer.Set_BT_Routing (False);
+                  if Active_Output_Raw = 3 then
+                     Mixer.Clear_Pending;
+                     if USB_Ready_Flag /= 0 then
+                        Active_Output_Raw := 2;
+                     elsif hdaReady then
+                        Active_Output_Raw := 1;
+                        Need_HDA_Start := True;
+                     else
+                        Active_Output_Raw := 0;
+                     end if;
+                  end if;
+               end if;
+               CuBit.Futex_Locks.Unlock (Mix_Lock);
+               if Need_HDA_Start then
+                  startHardware;
+                  debugPrint ("mixer: Bluetooth A2DP detached (fell back to Built-in HDA)" & LF);
+               elsif Detached and then Active_Output_Raw = 2 then
+                  debugPrint ("mixer: Bluetooth A2DP detached (fell back to USB Audio)" & LF);
+               end if;
+               sendReply (if Detached then REPLY_OK else REPLY_ERR);
+            end;
+         else
+            sendReply (REPLY_ERR);
+         end if;
+
       elsif msg.tag.label in AC.Get_State | AC.Set_State | AC.Set_Output then
          if not Mixer_Control.Master_Allowed
            (msg.tag.label, msg.tag.length, CuBit.Messages.Flag_Byte (msg.tag), msg.tag.reserved,
@@ -1057,20 +1274,38 @@ begin
                Accepted : Boolean := True;
             begin
                if msg.tag.label = AC.Set_State then
+                  CuBit.Futex_Locks.Lock (Mix_Lock);
                   Mixer.Master.Level := AC.Percent (msg.words (0));
                   Mixer.Master.Muted := msg.words (1) = 1;
+                  CuBit.Futex_Locks.Unlock (Mix_Lock);
                elsif msg.tag.label = AC.Set_Output then
                   declare
                      Target : constant AC.Output_Device := AC.Active_Of (msg.words (0));
                   begin
                      if Target = AC.Output_HDA and then hdaReady then
+                        CuBit.Futex_Locks.Lock (Mix_Lock);
+                        Mixer.Clear_Pending;
+                        Mixer.Set_BT_Routing (False);
                         Active_Output_Raw := 1;
+                        CuBit.Futex_Locks.Unlock (Mix_Lock);
                         startHardware;
                         debugPrint ("mixer: switched output to Built-in HDA" & LF);
                      elsif Target = AC.Output_USB and then USB_Ready_Flag /= 0 then
                         stopHardware;
+                        CuBit.Futex_Locks.Lock (Mix_Lock);
+                        Mixer.Clear_Pending;
+                        Mixer.Set_BT_Routing (False);
                         Active_Output_Raw := 2;
+                        CuBit.Futex_Locks.Unlock (Mix_Lock);
                         debugPrint ("mixer: switched output to USB Audio" & LF);
+                     elsif Target = AC.Output_Bluetooth and then Mixer.Has_BT_Sink then
+                        stopHardware;
+                        CuBit.Futex_Locks.Lock (Mix_Lock);
+                        Mixer.Clear_Pending;
+                        Mixer.Set_BT_Routing (True);
+                        Active_Output_Raw := 3;
+                        CuBit.Futex_Locks.Unlock (Mix_Lock);
+                        debugPrint ("mixer: switched output to Bluetooth Audio" & LF);
                      else
                         Accepted := False;
                      end if;
@@ -1083,9 +1318,11 @@ begin
                      Boolean'Pos (Mixer.Master.Muted),
                      Boolean'Pos (Any_Output_Ready),
                      AC.Pack_Output_Word
-                       (Active  => Current_Output,
-                        Has_HDA => hdaReady,
-                        Has_USB => USB_Ready_Flag /= 0));
+                       (Active         => Current_Output,
+                        Has_HDA        => hdaReady,
+                        Has_USB        => USB_Ready_Flag /= 0,
+                        Has_Bluetooth  => Mixer.Has_BT_Sink,
+                        Capture_Active => Mixer.Has_Active_Capture));
                else
                   sendReply (REPLY_ERR);
                end if;
@@ -1150,20 +1387,36 @@ begin
 
             when OP_AUDIO_PLAYBACK => -- Owner-scoped ring and device backlog query.
                declare
-                  Index : constant Natural := Natural (msg.words (0));
-                  Buffered : constant Unsigned_64 := Mixer.Buffered_Frames (Index);
+                  Index      : constant Natural := Natural (msg.words (0));
+                  Buffered   : Unsigned_64;
+                  Dev_Frames : Unsigned_64;
+                  Dev_Total  : Unsigned_64;
+                  Cur_Out    : AC.Output_Device;
                begin
-                  if Buffered = Unsigned_64'Last then sendReply (REPLY_ERR);
+                  CuBit.Futex_Locks.Lock (Mix_Lock);
+                  Buffered := Mixer.Buffered_Frames (Index);
+                  Cur_Out := Current_Output;
+                  if Cur_Out = AC.Output_Bluetooth then
+                     Dev_Frames :=
+                       Unsigned_64 (Mixer.BT_Ring_Queued)
+                       * Unsigned_64 (VST_Audio_Ring.Block_Frames);
+                     Dev_Total :=
+                       Unsigned_64 (CuBit.Bluetooth_Protocol.A2DP_Mixer_High_Water_Blocks)
+                       * Unsigned_64 (VST_Audio_Ring.Block_Frames);
+                  elsif Cur_Out = AC.Output_USB then
+                     Dev_Frames := Mixer.Device_Frames (Index);
+                     Dev_Total :=
+                       VST_Audio_Ring.Mixer_Sink_Depth
+                       * Unsigned_64 (VST_Audio_Ring.Block_Frames);
                   else
-                     declare
-                        Dev_Total : constant Unsigned_64 :=
-                          (if Current_Output = AC.Output_USB
-                           then VST_Audio_Ring.Mixer_Sink_Depth
-                                * Unsigned_64 (VST_Audio_Ring.Block_Frames)
-                           else Unsigned_64 (periodCount * Mixer.MIX_FRAMES));
-                     begin
-                        sendReply (REPLY_OK, Buffered, Mixer.Device_Frames (Index), Dev_Total);
-                     end;
+                     Dev_Frames := Mixer.Device_Frames (Index);
+                     Dev_Total := Unsigned_64 (periodCount * Mixer.MIX_FRAMES);
+                  end if;
+                  CuBit.Futex_Locks.Unlock (Mix_Lock);
+                  if Buffered = Unsigned_64'Last then
+                     sendReply (REPLY_ERR);
+                  else
+                     sendReply (REPLY_OK, Buffered, Dev_Frames, Dev_Total);
                   end if;
                end;
 
@@ -1189,21 +1442,29 @@ begin
 
             when OP_AUDIO_SET_VOL =>
                --  words(0) = streamId, words(1) = volume 16.16
+               CuBit.Futex_Locks.Lock (Mix_Lock);
                Mixer.setVolume (Natural (msg.words (0)),
                                 Unsigned_32 (msg.words (1)));
+               CuBit.Futex_Locks.Unlock (Mix_Lock);
                sendReply (REPLY_OK);
 
             when OP_AUDIO_GET_VOL =>
                --  words(0) = streamId
                getVol : declare
                   idx : constant Natural := Natural (msg.words (0));
+                  OK  : Boolean := False;
+                  Raw : Unsigned_64 := 0;
                begin
+                  CuBit.Futex_Locks.Lock (Mix_Lock);
                   if idx <= Mixer.streams'Last and then
                      Mixer.streams (idx).active
                   then
-                     sendReply (REPLY_OK,
-                                w0 => Unsigned_64 (Mixer.volToRaw (
-                                   Mixer.streams (idx).vol)));
+                     OK := True;
+                     Raw := Unsigned_64 (Mixer.volToRaw (Mixer.streams (idx).vol));
+                  end if;
+                  CuBit.Futex_Locks.Unlock (Mix_Lock);
+                  if OK then
+                     sendReply (REPLY_OK, w0 => Raw);
                   else
                      sendReply (REPLY_ERR);
                   end if;
@@ -1211,8 +1472,10 @@ begin
 
             when OP_AUDIO_SET_PAN =>
                --  words(0) = streamId, words(1) = pan 16.16
+               CuBit.Futex_Locks.Lock (Mix_Lock);
                Mixer.setPan (Natural (msg.words (0)),
                              Unsigned_32 (msg.words (1)));
+               CuBit.Futex_Locks.Unlock (Mix_Lock);
                sendReply (REPLY_OK);
 
             when OP_AUDIO_SET_FMT =>

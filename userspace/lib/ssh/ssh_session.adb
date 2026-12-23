@@ -20,6 +20,8 @@ package body SSH_Session is
       S.Password := [others => ' '];
       S.Password_Len := 0;
       S.Ed25519_SK := [others => 0];
+      S.External_To_Sign := [others => 0];
+      S.External_To_Sign_Len := 0;
    end Set_Error;
 
    procedure Ensure_Buffers (S : in out Session) is
@@ -244,6 +246,19 @@ package body SSH_Session is
       S.SK_Challenge := [others => 0];
    end Initialize_FIDO2_Ed25519;
 
+   procedure Initialize_External_Ed25519
+     (S        : in out Session;
+      Username : in     String;
+      PK       : in     Bytes_32)
+   is
+   begin
+      Initialize_Common (S, Username);
+      S.Auth_Mode := Auth_External_Ed25519;
+      S.Ed25519_PK := PK;
+      S.External_To_Sign := [others => 0];
+      S.External_To_Sign_Len := 0;
+   end Initialize_External_Ed25519;
+
    procedure Start (S : in out Session) is
       Banner_Wire : constant String := Client_Banner & ASCII.CR & ASCII.LF;
       B_Bytes     : Byte_Seq (0 .. N32 (Banner_Wire'Length) - 1);
@@ -413,6 +428,36 @@ package body SSH_Session is
 
                SHA256.Hash (S.SK_Challenge, To_Sign (0 .. SW.Pos - 1));
             end;
+
+         when Auth_External_Ed25519 =>
+            --  Build the exact RFC 4252 Section 7 To_Sign payload for
+            --  ssh-ed25519 and pause for external signing by ssh-sign.app.
+            declare
+               Pub_Blob : Byte_Seq (0 .. 127) := [others => 0];
+               PW       : Writer;
+               To_Sign  : Byte_Seq (0 .. 1023) := [others => 0];
+               SW       : Writer;
+            begin
+               Put_String (Pub_Blob, PW, "ssh-ed25519");
+               Put_Bytes (Pub_Blob, PW, S.Ed25519_PK);
+
+               Put_Bytes (To_Sign, SW, S.Session_ID (0 .. S.Session_ID_Len - 1));
+               Put_Byte (To_Sign, SW, MSG_USERAUTH_REQUEST);
+               Put_String (To_Sign, SW, User);
+               Put_String (To_Sign, SW, "ssh-connection");
+               Put_String (To_Sign, SW, "publickey");
+               Put_Bool (To_Sign, SW, True);
+               Put_String (To_Sign, SW, "ssh-ed25519");
+               Put_Bytes (To_Sign, SW, Pub_Blob (0 .. PW.Pos - 1));
+
+               S.External_To_Sign := [others => 0];
+               if not SW.Overflow and then SW.Pos <= S.External_To_Sign'Length then
+                  S.External_To_Sign (0 .. SW.Pos - 1) := To_Sign (0 .. SW.Pos - 1);
+                  S.External_To_Sign_Len := SW.Pos;
+               else
+                  S.External_To_Sign_Len := 0;
+               end if;
+            end;
       end case;
    end Send_Userauth;
 
@@ -463,6 +508,59 @@ package body SSH_Session is
       S.Phase := Phase_Wait_Userauth;
    end Complete_FIDO2_Sign;
 
+   procedure Copy_External_To_Sign
+     (S       : in  Session;
+      Out_Buf : out Byte_Seq;
+      Out_Len : out N32)
+   is
+      N : constant N32 := N32'Min (S.External_To_Sign_Len, Out_Buf'Length);
+   begin
+      Out_Buf := [others => 0];
+      Out_Len := N;
+      if N > 0 then
+         for I in N32 range 0 .. N - 1 loop
+            Out_Buf (Out_Buf'First + I) := S.External_To_Sign (I);
+         end loop;
+      end if;
+   end Copy_External_To_Sign;
+
+   procedure Complete_External_Ed25519_Sign
+     (S   : in out Session;
+      Sig : in     Bytes_64)
+   is
+      Pkt      : Byte_Seq (0 .. Max_Packet_Bytes - 1) := [others => 0];
+      W        : Writer;
+      Pub_Blob : Byte_Seq (0 .. 127) := [others => 0];
+      PW       : Writer;
+      Sig_Blob : Byte_Seq (0 .. 127) := [others => 0];
+      SW       : Writer;
+      User     : constant String := S.Username (1 .. S.Username_Len);
+   begin
+      if S.Phase /= Phase_Wait_External_Sign or else S.Auth_Mode /= Auth_External_Ed25519 then
+         return;
+      end if;
+
+      Put_String (Pub_Blob, PW, "ssh-ed25519");
+      Put_Bytes (Pub_Blob, PW, S.Ed25519_PK);
+
+      Put_String (Sig_Blob, SW, "ssh-ed25519");
+      Put_Bytes (Sig_Blob, SW, Sig);
+
+      Put_Byte (Pkt, W, MSG_USERAUTH_REQUEST);
+      Put_String (Pkt, W, User);
+      Put_String (Pkt, W, "ssh-connection");
+      Put_String (Pkt, W, "publickey");
+      Put_Bool (Pkt, W, True);
+      Put_String (Pkt, W, "ssh-ed25519");
+      Put_Bytes (Pkt, W, Pub_Blob (0 .. PW.Pos - 1));
+      Put_Bytes (Pkt, W, Sig_Blob (0 .. SW.Pos - 1));
+
+      Queue_Packet (S, Pkt, W.Pos);
+      S.External_To_Sign := [others => 0];
+      S.External_To_Sign_Len := 0;
+      S.Phase := Phase_Wait_Userauth;
+   end Complete_External_Ed25519_Sign;
+
    procedure Submit_Password
      (S        : in out Session;
       Password : in     String)
@@ -506,6 +604,22 @@ package body SSH_Session is
       Send_Userauth (S);
       S.Phase := Phase_Wait_SK_Sign;
    end Submit_FIDO2_Ed25519;
+
+   procedure Submit_External_Ed25519
+     (S        : in out Session;
+      PK       : in     Bytes_32)
+   is
+   begin
+      if S.Phase /= Phase_Wait_Auth_Choice then
+         return;
+      end if;
+      S.Auth_Mode := Auth_External_Ed25519;
+      S.Ed25519_PK := PK;
+      S.External_To_Sign := [others => 0];
+      S.External_To_Sign_Len := 0;
+      Send_Userauth (S);
+      S.Phase := Phase_Wait_External_Sign;
+   end Submit_External_Ed25519;
 
    function Server_Accepts_Method (S : Session; Method : String) return Boolean is
       List : constant String := S.Auth_Methods (1 .. S.Auth_Meth_Len);
@@ -842,13 +956,17 @@ package body SSH_Session is
                            S.Phase := Phase_Wait_SK_Sign;
                            E.Kind := Evt_Need_SK_Sign;
                            return;
+                        elsif S.Auth_Mode = Auth_External_Ed25519 then
+                           S.Phase := Phase_Wait_External_Sign;
+                           E.Kind := Evt_Need_External_Sign;
+                           return;
                         else
                            S.Phase := Phase_Wait_Userauth;
                         end if;
 
-                     when Phase_Wait_Auth_Choice | Phase_Wait_SK_Sign =>
-                        --  Waiting for caller to submit password/FIDO2 key or
-                        --  finish hwkey.svc / SPARKFIDO2 GetAssertion.
+                     when Phase_Wait_Auth_Choice | Phase_Wait_SK_Sign | Phase_Wait_External_Sign =>
+                        --  Waiting for caller to submit credentials or finish
+                        --  external signing (hwkey.svc FIDO2 or ssh-sign.app).
                         null;
 
                      when Phase_Wait_Userauth =>
@@ -857,6 +975,8 @@ package body SSH_Session is
                            S.Password := [others => ' '];
                            S.Password_Len := 0;
                            S.Ed25519_SK := [others => 0];
+      S.External_To_Sign := [others => 0];
+      S.External_To_Sign_Len := 0;
                            S.SK_Challenge := [others => 0];
                            S.Phase := Phase_Ready;
                            E.Kind := Evt_Connected;
@@ -1340,6 +1460,8 @@ package body SSH_Session is
       S.Password := [others => ' '];
       S.Password_Len := 0;
       S.Ed25519_SK := [others => 0];
+      S.External_To_Sign := [others => 0];
+      S.External_To_Sign_Len := 0;
       S.Session_ID := [others => 0];
       S.Phase := Phase_Closed;
    end Shutdown;

@@ -8,8 +8,9 @@
     (service "logstore" "logstore")
     (service "desktop" "desktop")
     (service "mixer" "mixer")
+    (service "audio-capture" "audio-capture")
     (service "filesystem" "filesystem")]
-  optional => ["mixer" "filesystem"]
+  optional => ["mixer" "audio-capture" "filesystem"]
   scopes => [
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Recordings/")]
   outlets => [

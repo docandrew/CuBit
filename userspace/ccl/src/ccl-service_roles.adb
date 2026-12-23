@@ -180,6 +180,15 @@ package body CCL.Service_Roles with SPARK_Mode is
       elsif Name = "tpm" then
          ID := 63;
          Tier := TCB_Hardware;
+      elsif Name = "camera" then
+         ID := 64;
+         Tier := Standard_Role;
+      elsif Name = "bluetooth" then
+         ID := 65;
+         Tier := Admin_Control;
+      elsif Name = "audio-capture" then
+         ID := 66;
+         Tier := Admin_Control;
       else
          Found := False;
       end if;

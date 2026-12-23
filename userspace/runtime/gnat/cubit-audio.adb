@@ -17,12 +17,18 @@ with CuBit.String;
 
 package body CuBit.Audio is
 
-   Service : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
+   Service         : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
+   Capture_Service : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
 
    procedure Bind (Service : CuBit.Handles.Endpoint) is
    begin
       Audio.Service := Service;
    end Bind;
+
+   procedure Bind_Capture (Service : CuBit.Handles.Endpoint) is
+   begin
+      Audio.Capture_Service := Service;
+   end Bind_Capture;
 
    --  IPC labels (must match kernel/src/ipc_labels.ads)
    OP_AUDIO_OPEN    : constant Unsigned_32 := 16#0500#;
@@ -46,7 +52,7 @@ package body CuBit.Audio is
    --  Local stream table. A static aggregate, so the table needs no
    --  elaboration code and the unit also links into libc (docs/c-removal.md).
    streamTable : array (StreamIndex) of StreamRecord :=
-     (others => (active => False, streamId => 0, ringAddr => 0,
+     (others => (active => False, isCapture => False, streamId => 0, ringAddr => 0,
                  ring => CuBit.Handles.Memory_Objects.No_Memory,
                  bufferSize => 0, hdrSize => 0, channels => 2));
 
@@ -87,7 +93,14 @@ package body CuBit.Audio is
       msg      : Message;
       localIdx : StreamIndex;
       found    : Boolean := False;
+      isCap    : constant Boolean := direction = DIRECTION_INPUT;
+      targetEp : constant CuBit.Handles.Endpoint :=
+        (if isCap then Capture_Service else Service);
    begin
+      if not CuBit.Handles.Valid (targetEp) then
+         return NULL_STREAM;
+      end if;
+
       --  Find a free local slot
       for i in StreamIndex loop
          if not streamTable (i).active then
@@ -121,7 +134,7 @@ package body CuBit.Audio is
          package MA renames Memory_Object_ABI;
          use type MA.Outcome;
          callRes  : constant HIPC.Call_Result :=
-           HIPC.Call_With (Service, msg, CuBit.Messages.Wait_Forever,
+           HIPC.Call_With (targetEp, msg, CuBit.Messages.Wait_Forever,
                            [], Capacity => 1);
          accepted : HIPC.Accepted_Memory;
          mapped   : System.Address := System.Null_Address;
@@ -165,11 +178,12 @@ package body CuBit.Audio is
                             reserved  => 0),
                     authorityTag => 0,
                     words => (0 => msg.words (0), others => 0), senderDomain => <>);
-            msg.tag := capCall (Service, msg, CuBit.Messages.Wait_Forever);
+            msg.tag := capCall (targetEp, msg, CuBit.Messages.Wait_Forever);
             return NULL_STREAM;
          end if;
          streamTable (localIdx) :=
            (active     => True,
+            isCapture  => isCap,
             streamId   => msg.words (0),
             ringAddr   => Unsigned_64 (To_Integer (mapped)),
             ring       => accepted.Value,
@@ -487,7 +501,9 @@ package body CuBit.Audio is
                         1 => Unsigned_64 (volToU32 (vol)),
                         others => 0), senderDomain => <>);
 
-      ignore := capCall (Service, msg, CuBit.Messages.Wait_Forever);
+      ignore := capCall
+        ((if s.isCapture then Capture_Service else Service),
+         msg, CuBit.Messages.Wait_Forever);
    end setVolume;
 
    ---------------------------------------------------------------------------
@@ -515,9 +531,12 @@ package body CuBit.Audio is
       --  Close our CAP_MEMORY ring handle before closing the stream in mixer.
       returned := CuBit.Handles.Memory_Objects.Close (s.ring);
       s.ring := CuBit.Handles.Memory_Objects.No_Memory;
-      ignore := capCall (Service, msg, CuBit.Messages.Wait_Forever);
+      ignore := capCall
+        ((if s.isCapture then Capture_Service else Service),
+         msg, CuBit.Messages.Wait_Forever);
 
       s.active := False;
+      s.isCapture := False;
       stream.valid := False;
    end close;
 
@@ -564,7 +583,9 @@ package body CuBit.Audio is
       Msg := (tag => (label => OP_AUDIO_PLAYBACK, length => 1, protocol => 0, ipc => <>, reserved => 0),
               authorityTag => 0,
               words => (0 => streamTable (Stream.idx).streamId, others => 0), senderDomain => <>);
-      Msg.tag := capCall (Service, Msg, CuBit.Messages.Wait_Forever);
+      Msg.tag := capCall
+        ((if S.isCapture then Capture_Service else Service),
+         Msg, CuBit.Messages.Wait_Forever);
       if Msg.tag.label /= REPLY_OK or else Msg.tag.length /= 4 or else
         Msg.tag.protocol /= 0 or else Msg.tag.reserved /= 0 or else
         not CuBit.Audio_Playback.Valid

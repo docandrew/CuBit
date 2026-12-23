@@ -158,15 +158,24 @@ procedure Main is
 
    procedure Handle_Seed_Vault (From : Process_ID; Request : Message) is
       Len   : constant Unsigned_64 := Request.words (0);
+      Kind  : constant Unsigned_64 := Request.words (1);
       Where : System.Address;
       Valid : Boolean;
       Mem   : CuBit.Handles.Memory_Objects.Memory;
    begin
+      if Kind not in Seed_Kind_Vault | Seed_Kind_System then
+         Answer (From, Reply_Error, [0, 0, 0, 0], 1);
+         return;
+      end if;
       if Len = 0 then
          declare
             Empty : constant Byte_Array (1 .. 0) := [];
          begin
-            Installs.Set_Vault_Seed (Empty);
+            if Kind = Seed_Kind_System then
+               Installs.Set_System_Vault_Seed (Empty);
+            else
+               Installs.Set_Vault_Seed (Empty);
+            end if;
          end;
          Answer (From, Reply_OK, [0, 0, 0, 0], 1);
          return;
@@ -193,8 +202,13 @@ procedure Main is
             Answer (From, Reply_Error, [0, 0, 0, 0], 1);
             return;
          end if;
-         Installs.Set_Vault_Seed (Copy);
-         Log ("staged opaque CBVT v2 Tier_Vault seed (" & Natural'Image (Natural (Len)) & " bytes)");
+         if Kind = Seed_Kind_System then
+            Installs.Set_System_Vault_Seed (Copy);
+            Log ("staged opaque CBVT v2 Tier_System Wi-Fi seed (" & Natural'Image (Natural (Len)) & " bytes)");
+         else
+            Installs.Set_Vault_Seed (Copy);
+            Log ("staged opaque CBVT v2 Tier_Vault seed (" & Natural'Image (Natural (Len)) & " bytes)");
+         end if;
          Answer (From, Reply_OK, [Len, 0, 0, 0], 1);
       end;
    end Handle_Seed_Vault;

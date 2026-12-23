@@ -2,6 +2,7 @@ with System.Storage_Elements; use System.Storage_Elements;
 with Interfaces; use Interfaces;
 with CuBit.Handles;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Process_Events;
 with CuBit.Net_Channels;
 with CuBit.Net_Channel_Layout;
 with CuBit.Net_Link;
@@ -256,6 +257,7 @@ package body Remote_Transport is
          end loop;
          exit when CuBit.Published_Clock.Milliseconds >= Deadline;
          Woke := Wait_For_Activity_Until (Deadline);
+         CuBit.Process_Events.Serve_Defaults;
          exit when Woke /= Work_Available;
       end loop;
    end Accept_Connection;

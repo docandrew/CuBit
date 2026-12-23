@@ -173,6 +173,9 @@ begin
             LHS.Drain_Offered (From);
             LHS.Reply_Outcome (From, LHP.Protocol_Error);
          end if;
+         --  Per_Caller ephemeral helper: exit cleanly after one login so
+         --  kernel reclaims the address space and procmgr frees the slot.
+         exit;
       elsif Wait_For_Activity_Until (Unsigned_64'Last) = Unavailable then
          exit;
       end if;

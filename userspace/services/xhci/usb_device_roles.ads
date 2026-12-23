@@ -18,7 +18,8 @@ with USB_Configurations; use USB_Configurations;
 package USB_Device_Roles with SPARK_Mode => On is
 
    type Role is
-     (Unsupported, Hub_Role, Storage_Role, CCID_Role, Audio_MIDI_Role, HID_Role, HID_Power_Role);
+     (Unsupported, Hub_Role, Storage_Role, CCID_Role, Video_Role, Audio_MIDI_Role,
+      Bluetooth_Role, HID_Role, HID_Power_Role);
 
    function Role_Name (R : Role) return String is
      (case R is
@@ -26,7 +27,9 @@ package USB_Device_Roles with SPARK_Mode => On is
          when Hub_Role        => "hub",
          when Storage_Role    => "storage",
          when CCID_Role       => "ccid",
+         when Video_Role      => "video",
          when Audio_MIDI_Role => "audio-midi",
+         when Bluetooth_Role  => "bluetooth",
          when HID_Role        => "hid",
          when HID_Power_Role  => "hid-power");
 
@@ -36,8 +39,10 @@ package USB_Device_Roles with SPARK_Mode => On is
       Keyboard  : Boolean := False;
       CCID      : Boolean := False;
       FIDO      : Boolean := False;
+      Video     : Boolean := False;
       Audio     : Boolean := False;
       MIDI      : Boolean := False;
+      Bluetooth : Boolean := False;
       HID_Power : Boolean := False;
    end record;
 
@@ -45,7 +50,8 @@ package USB_Device_Roles with SPARK_Mode => On is
      (C : Configuration; Mouse_Free, Keyboard_Free, Storage_Free : Boolean;
       CCID_Free : Boolean := False; FIDO_Free : Boolean := False;
       Audio_Free : Boolean := False; MIDI_Free : Boolean := False;
-      HID_Power_Free : Boolean := False)
+      HID_Power_Free : Boolean := False; Video_Free : Boolean := False;
+      Bluetooth_Free : Boolean := False)
       return Selection
    is
      (if C.Hub.Present then (Kind => Hub_Role, others => False)
@@ -56,8 +62,21 @@ package USB_Device_Roles with SPARK_Mode => On is
             Keyboard => False,
             CCID => C.CCID.Present and then CCID_Free,
             FIDO => C.FIDO.Present and then FIDO_Free,
+            Video => False,
             Audio => False,
             MIDI => False,
+            Bluetooth => False,
+            HID_Power => False)
+      elsif C.Video.Present and then Video_Free
+      then (Kind => Video_Role,
+            Mouse => False,
+            Keyboard => False,
+            CCID => False,
+            FIDO => False,
+            Video => True,
+            Audio => False,
+            MIDI => False,
+            Bluetooth => False,
             HID_Power => False)
       elsif (C.Audio.Present and then Audio_Free) or else (C.MIDI.Present and then MIDI_Free)
       then (Kind => Audio_MIDI_Role,
@@ -65,8 +84,21 @@ package USB_Device_Roles with SPARK_Mode => On is
             Keyboard => False,
             CCID => False,
             FIDO => False,
+            Video => False,
             Audio => C.Audio.Present and then Audio_Free,
             MIDI => C.MIDI.Present and then MIDI_Free,
+            Bluetooth => False,
+            HID_Power => False)
+      elsif C.Bluetooth.Present and then Bluetooth_Free
+      then (Kind => Bluetooth_Role,
+            Mouse => False,
+            Keyboard => False,
+            CCID => False,
+            FIDO => False,
+            Video => False,
+            Audio => False,
+            MIDI => False,
+            Bluetooth => True,
             HID_Power => False)
       elsif (C.Mouse.Present and then Mouse_Free) or else (C.Keyboard.Present and then Keyboard_Free)
       then (Kind => HID_Role,
@@ -74,8 +106,10 @@ package USB_Device_Roles with SPARK_Mode => On is
             Keyboard => C.Keyboard.Present and then Keyboard_Free,
             CCID => False,
             FIDO => False,
+            Video => False,
             Audio => False,
             MIDI => False,
+            Bluetooth => False,
             HID_Power => False)
       elsif C.HID_Raw.Present and then HID_Power_Free
       then (Kind => HID_Power_Role,
@@ -83,8 +117,10 @@ package USB_Device_Roles with SPARK_Mode => On is
             Keyboard => False,
             CCID => False,
             FIDO => False,
+            Video => False,
             Audio => False,
             MIDI => False,
+            Bluetooth => False,
             HID_Power => True)
       else (Kind => Unsupported, others => False))
    with Post =>
@@ -96,18 +132,26 @@ package USB_Device_Roles with SPARK_Mode => On is
                  Select_Roles'Result.CCID = (C.CCID.Present and then CCID_Free)
                  and then Select_Roles'Result.FIDO = (C.FIDO.Present and then FIDO_Free)
                  and then (Select_Roles'Result.CCID or else Select_Roles'Result.FIDO))
+     and then (if Select_Roles'Result.Kind = Video_Role then
+                 Select_Roles'Result.Video
+                 and then C.Video.Present and then Video_Free)
      and then (if Select_Roles'Result.Kind = Audio_MIDI_Role then
                  Select_Roles'Result.Audio = (C.Audio.Present and then Audio_Free)
                  and then Select_Roles'Result.MIDI = (C.MIDI.Present and then MIDI_Free)
                  and then (Select_Roles'Result.Audio or else Select_Roles'Result.MIDI))
+     and then (if Select_Roles'Result.Kind = Bluetooth_Role then
+                 Select_Roles'Result.Bluetooth
+                 and then C.Bluetooth.Present and then Bluetooth_Free)
      and then (if Select_Roles'Result.Kind = HID_Power_Role then
                  Select_Roles'Result.HID_Power
                  and then C.HID_Raw.Present and then HID_Power_Free)
      and then (if not C.Hub.Present and then not (C.Storage.Present and then Storage_Free)
                  and then not ((C.CCID.Present and then CCID_Free)
                                or else (C.FIDO.Present and then FIDO_Free))
+                 and then not (C.Video.Present and then Video_Free)
                  and then not ((C.Audio.Present and then Audio_Free)
                                or else (C.MIDI.Present and then MIDI_Free))
+                 and then not (C.Bluetooth.Present and then Bluetooth_Free)
                  and then C.Mouse.Present and then Mouse_Free
                then Select_Roles'Result.Kind = HID_Role and then Select_Roles'Result.Mouse);
 

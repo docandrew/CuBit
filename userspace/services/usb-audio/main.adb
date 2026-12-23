@@ -39,6 +39,7 @@ with CuBit.Handles.Notifications;
 with CuBit.Log;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Process_Events;
 with CuBit.Monotonic;
 with CuBit.Protocols;
 with CuBit.Threads;
@@ -1345,6 +1346,7 @@ begin
 
    --  4. Control loop
    loop
+      CuBit.Process_Events.Serve_Defaults;
       Poll_Service_Request (From, Request, Found);
       if Found then
          Handle_Message (From, Request);

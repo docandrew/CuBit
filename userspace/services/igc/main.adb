@@ -723,6 +723,7 @@ procedure Main is
    Last_Activity : Unsigned_64 := 0;
    Last_Link_Ms  : Unsigned_64 := 0;
 begin
+   CuBit.Messages.Exit_On_Stop;
    CuBit.Launch_Configurations.Get (Config, Config_Valid);
    if not Config_Valid or else Config.Window_Total < 1 then
       Emit_Log ("missing generic PCI launch configuration or BAR0", Warning => True);

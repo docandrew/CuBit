@@ -111,6 +111,9 @@ package CuBit.Image is
       W, H  : Positive;
       Dst   : out Pixel_Buffer);
 
+   --  Worst-case byte capacity required by Encode_PNG for a W x H image.
+   function PNG_Max_Encoded_Bytes (W, H : Positive) return Positive;
+
    --  Encode ARGB buffer to lossless PNG (via CuBit.Image.PNG).
    procedure Encode_PNG
      (Pixels  : Pixel_Buffer;

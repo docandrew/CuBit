@@ -30,6 +30,7 @@ with CuBit.Domain_Control_IPC;
 with CuBit.Hardware_Random;
 with CuBit.Log;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Process_Events;
 with CuBit.Monotonic;
 with CuBit.Secure_Zero;
 with CuBit.Waits;
@@ -2004,6 +2005,7 @@ begin
    CuBit.Log.Info ("hwkey: ready (role 54)");
 
    loop
+      CuBit.Process_Events.Serve_Defaults;
       Poll_Service_Request (From, Request, Found);
       if Found then
          Handle_Request (From, Request);

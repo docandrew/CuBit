@@ -1,12 +1,16 @@
 pragma Ada_2022;
+with CuBit.UI.Icon_Ribbons;
 with CuBit.UI.Stock_Icons;
 with Desktop_Icons;
 with Desktop_Power_Text;
 
 package body Desktop_Status_Art is
    package Stock renames CuBit.UI.Stock_Icons;
-   --  Six Wi-Fi states, five Volume states, plus recent Battery charge states.
-   Cache : CuBit.UI.Icon_Catalogs.Context (16);
+   package R     renames CuBit.UI.Icon_Ribbons;
+   --  Six Wi-Fi states, five Volume states, battery states, Camera /
+   --  Microphone / Media_Record, Bluetooth / Headphones / Mouse / Devices,
+   --  plus up to 8 live custom Deskbar CVIF widgets.
+   Cache : CuBit.UI.Icon_Catalogs.Context (28);
 
    function Wifi (Bars : Signal_Level; Connected : Boolean := True) return Icon_Ref is
       Signals : constant array (Signal_Level) of Icon_Ref :=
@@ -77,6 +81,16 @@ package body Desktop_Status_Art is
       end if;
    end Volume;
 
+   function Camera return Icon_Ref is (Stock.Video);
+   function Camera_Record return Icon_Ref is (Stock.Media_Record);
+   function Microphone return Icon_Ref is (Stock.Microphone);
+   function Bluetooth return Icon_Ref is (Stock.Bt_Connected);
+   function Headphones return Icon_Ref is (Stock.Headphones);
+   function Mouse return Icon_Ref is (Stock.Mouse);
+   function Devices return Icon_Ref is (Stock.Devices);
+   function Lookup (Name : String) return Icon_Ref is
+     (CuBit.UI.Icon_Catalogs.Lookup (Cache, Name));
+
    procedure Draw (C : CuBit.UI.Canvas; X, Y : Natural; Ref : Icon_Ref) is
       Size : constant := Desktop_Icons.ICON_SIZE;
    begin
@@ -87,4 +101,17 @@ package body Desktop_Status_Art is
    begin
       CuBit.UI.Icon_Catalogs.Draw (Cache, C, (X, Y, Edge, Edge), Ref);
    end Draw_Sized;
+
+   procedure Draw_With_Ribbon
+     (C : CuBit.UI.Canvas; X, Y : Natural; Ref : Icon_Ref; Ribbon : String)
+   is
+      Size : constant := Desktop_Icons.ICON_SIZE;
+   begin
+      if Ribbon'Length > 0 and then R.Valid (Ribbon) then
+         CuBit.UI.Icon_Catalogs.Draw
+           (Cache, C, (X, Y, Size, Size), Ref, Ribbon => R.Make (Ribbon));
+      else
+         CuBit.UI.Icon_Catalogs.Draw (Cache, C, (X, Y, Size, Size), Ref);
+      end if;
+   end Draw_With_Ribbon;
 end Desktop_Status_Art;

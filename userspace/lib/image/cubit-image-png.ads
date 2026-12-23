@@ -19,6 +19,9 @@ package CuBit.Image.PNG is
       Pixels : in out Pixel_Buffer;
       Info   : out Image_Info);
 
+   --  Worst-case byte capacity required by Encode for a W x H RGBA image.
+   function Max_Encoded_Bytes (W, H : Positive) return Positive;
+
    procedure Encode
      (Pixels  : Pixel_Buffer;
       W, H    : Positive;

@@ -410,8 +410,10 @@ procedure Main is
          return;
       end if;
 
-      --  SEC-029.3: Seed opaque CBVT v2 Tier_Vault blob onto the installed disk
-      --  via secrets.svc:Export_Install_Seed_Operation -> installer.svc:Seed_Vault.
+      --  SEC-029.3 / SEC-029.8: Seed opaque CBVT v2 Tier_Vault AND (if any
+      --  Live-ISO Wi-Fi passphrases exist) Tier_System Wi-Fi blobs onto the
+      --  installed disk via secrets.svc:Export_Install_Seed_Operation ->
+      --  installer.svc:Seed_Vault.
       if State.Mode = M.Fresh_Install
         and then State.Vault_Setup_Enabled
         and then Startup.Secrets.Present
@@ -422,31 +424,36 @@ procedure Main is
             Seed_Msg : Message := NULL_MESSAGE;
             Seed_Tag : MessageTag;
             Blob_Len : Unsigned_64 := 0;
+            Sys_Msg  : Message := NULL_MESSAGE;
+            Sys_Tag  : MessageTag;
+
+            procedure Load_Seed_Input is
+               type Page_Bytes is array (0 .. 4_095) of Unsigned_8;
+               Shared : Page_Bytes with Import, Address => IP_Loan.Base;
+            begin
+               Shared := [others => 0];
+               for I in 1 .. P1'Length loop
+                  Shared (I - 1) := Character'Pos (P1 (P1'First + I - 1));
+               end loop;
+               for I in 1 .. 32 loop
+                  Shared (P1'Length + I - 1) := Recovery_Bytes (I);
+               end loop;
+            end Load_Seed_Input;
          begin
             if P1'Length >= 8 then
-               declare
-                  type Page_Bytes is array (0 .. 4_095) of Unsigned_8;
-                  Shared : Page_Bytes with Import, Address => IP_Loan.Base;
-               begin
-                  Shared := [others => 0];
-                  for I in 1 .. P1'Length loop
-                     Shared (I - 1) := Character'Pos (P1 (P1'First + I - 1));
-                  end loop;
-                  for I in 1 .. 32 loop
-                     Shared (P1'Length + I - 1) := Recovery_Bytes (I);
-                  end loop;
-               end;
+               Load_Seed_Input;
                Seed_Msg.tag :=
                  (label => SP.Export_Install_Seed_Operation, length => 4, protocol => 0,
                   ipc => <>, reserved => 0);
-               Seed_Msg.words := [Unsigned_64 (P1'Length), 32, 0, 0];
+               Seed_Msg.words :=
+                 [Unsigned_64 (P1'Length), 32, SP.Install_Seed_Vault_Empty, 0];
                Seed_Tag := CuBit.Memory_Loans.Call_Lending
                  (Startup.Secrets.Value, Seed_Msg, IP_Loan, Writable => True,
                   Deadline => CuBit.Monotonic.Milliseconds + CALL_DEADLINE_MS);
-               Wipe_Vault_Inputs;
                if Seed_Tag = NULL_TAG or else Seed_Tag.label /= SP.Reply_OK
                  or else Seed_Msg.words (0) < 128 or else Seed_Msg.words (0) > 4_096
                then
+                  Wipe_Vault_Inputs;
                   M.Mark_Finished (State, Succeeded => False);
                   Progress := (State => IP.Finished, Outcome => IP.Bad_Request, others => <>);
                   Set_Status ("secrets.svc refused to seal the initial Vault seed.");
@@ -454,18 +461,44 @@ procedure Main is
                end if;
                Blob_Len := Seed_Msg.words (0);
                --  IP_Loan now holds ONLY opaque sealed CBVT v2 ciphertext; pass to installer.svc.
-               Reply := IP_Call_Lent (IP.Seed_Vault, [Blob_Len, 0, 0, 0], Writable => False);
+               Reply := IP_Call_Lent (IP.Seed_Vault, [Blob_Len, IP.Seed_Kind_Vault, 0, 0], Writable => False);
                if Reply.tag.label /= IP.Reply_OK then
+                  Wipe_Vault_Inputs;
                   M.Mark_Finished (State, Succeeded => False);
                   Progress := (State => IP.Finished, Outcome => IP.Bad_Request, others => <>);
                   Set_Status ("installer.svc rejected the sealed Vault seed.");
                   return;
                end if;
+
+               --  Also carry over any Live-ISO Wi-Fi secrets (com.cubit.wifi)
+               --  into an opaque sealed Tier_System CBVT v2 blob wrapped with
+               --  the same passphrase + recovery key.
+               Load_Seed_Input;
+               Sys_Msg.tag :=
+                 (label => SP.Export_Install_Seed_Operation, length => 4, protocol => 0,
+                  ipc => <>, reserved => 0);
+               Sys_Msg.words :=
+                 [Unsigned_64 (P1'Length), 32, SP.Install_Seed_System_Wifi, 0];
+               Sys_Tag := CuBit.Memory_Loans.Call_Lending
+                 (Startup.Secrets.Value, Sys_Msg, IP_Loan, Writable => True,
+                  Deadline => CuBit.Monotonic.Milliseconds + CALL_DEADLINE_MS);
+               Wipe_Vault_Inputs;
+               if Sys_Tag /= NULL_TAG and then Sys_Tag.label = SP.Reply_OK
+                 and then Sys_Msg.words (0) in 128 .. 4_096
+               then
+                  Reply := IP_Call_Lent
+                    (IP.Seed_Vault, [Sys_Msg.words (0), IP.Seed_Kind_System, 0, 0], Writable => False);
+               else
+                  Reply := IP_Call (IP.Seed_Vault, [0, IP.Seed_Kind_System, 0, 0]);
+               end if;
+            else
+               Wipe_Vault_Inputs;
             end if;
          end;
       else
          Wipe_Vault_Inputs;
-         Reply := IP_Call (IP.Seed_Vault, [0, 0, 0, 0]);
+         Reply := IP_Call (IP.Seed_Vault, [0, IP.Seed_Kind_Vault, 0, 0]);
+         Reply := IP_Call (IP.Seed_Vault, [0, IP.Seed_Kind_System, 0, 0]);
       end if;
 
       Target := State.Disks (State.Selected_Disk);

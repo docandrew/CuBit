@@ -252,6 +252,7 @@ begin
    CuBit.Handles.IPC.Accept_Handles (4);
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
+   CuBit.Messages.Exit_On_Stop;
    Ignore := registerDriver (Publisher_Service_Role, Startup.Registration);
    if Ignore = Unsigned_64'Last then
       debugPrint ("metricsvc: registration failed" & ASCII.LF);

@@ -99,6 +99,15 @@ package body System_Install is
       Install_Sources.Set_Vault_Seed (Buf);
    end Set_Vault_Seed;
 
+   procedure Set_System_Vault_Seed (Blob : IP.Byte_Array) is
+      Buf : Disk_Layout.Bytes (1 .. Blob'Length);
+   begin
+      for I in Blob'Range loop
+         Buf (I - Blob'First + 1) := Blob (I);
+      end loop;
+      Install_Sources.Set_System_Vault_Seed (Buf);
+   end Set_System_Vault_Seed;
+
    procedure Note_Transfer (Result : BC.Transfer_Result; OK : out Boolean) is
       use type BC.Transfer_Result;
    begin

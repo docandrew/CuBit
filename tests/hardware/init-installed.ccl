@@ -30,6 +30,9 @@
   (start "lexicon.svc")
   # Live USB Audio (UAC1/UAC2 Isoch) & USB MIDI 1.0 stream gateway.
   (start "usb-audio.svc")
+  # Capability-confined USB UVC webcam broker (before Desktop so Desktop's
+  # unforgeable CAM privacy pill resolves camera.svc at launch).
+  (start "camera.svc")
   # GPU rendering is a settings grant (desktop.render.gpu, default on);
   # without a supported GPU devmgr refuses the session and Desktop renders
   # in software. One image for every machine (HW-002).
@@ -37,12 +40,17 @@
   (start "desktop.svc" (render setting "desktop.render.gpu")
     (restart on-failure))
   (start "boot-logs.app")
+  # SEC-029.4: Ring-3 TPM 2.0 CRB/TIS hardware sealing & anti-rollback driver
+  # (degrades cleanly when no TPM is present).
+  (start "tpm.drv")
   # tls.svc has registered by now (llm.svc's TLS scope needs it). The API
   # key is the named secret anthropic-api-key, typed into agent.app's
   # masked entry; only llm.svc's registered role may use it (SEC-022).
   (start "secrets.svc"
     (arguments (Secrets_Parameters
       grant => (Secret_Grant secret => "anthropic-api-key" holder => Secret_Holder.Llm_Service))))
+  # Native Bluetooth daemon.
+  (start "bluetooth.svc")
   (start "llm.svc" (network approve-declared)
     (arguments (Llm_Service_Parameters
       endpoint => "api.anthropic.com:443" api_key_secret => "anthropic-api-key")))

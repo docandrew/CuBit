@@ -1,0 +1,13 @@
+# camera.svc: Capability-confined USB Video Class (UVC 1.1/1.5) camera broker
+# & privacy gatekeeper. Runs in System_Domain to talk to xhci.drv via devmgr's
+# Video_Badge capability, keeps the UVC VideoStreaming interface at Alternate
+# Setting 0 (hardware camera LED OFF) whenever no client session is active,
+# and exposes CuBit.Camera_Protocol (role 64) to authorized apps and Deskbar.
+(Executable_Manifest
+  identity => "com.cubit.camera"
+  version => "0.1.0"
+  requests => [
+    (service "logstore" "logstore")
+    (service "device-manager" "devmgr")
+    (notification "camera" Notify_Access.Manage "registration")]
+  optional => ["logstore" "devmgr"])

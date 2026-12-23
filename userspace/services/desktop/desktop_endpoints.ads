@@ -58,6 +58,13 @@ package Desktop_Endpoints with SPARK_Mode => Off is
    --  null on minimal profiles without hwkey.svc.
    HWKey_Service   : constant CuBit.Handles.Endpoint :=
      (if Startup.Hwkey.Present then Startup.Hwkey.Value else CuBit.Handles.No_Endpoint);
+   --  camera.svc (Role 64): unforgeable privacy indicator query; null on
+   --  minimal profiles without camera.svc.
+   Camera_Service  : constant CuBit.Handles.Endpoint :=
+     (if Startup.Camera.Present then Startup.Camera.Value else CuBit.Handles.No_Endpoint);
+   --  bluetooth.svc (Role 65): peripheral battery summary in Deskbar panel.
+   Bluetooth_Service : constant CuBit.Handles.Endpoint :=
+     (if Startup.Bluetooth.Present then Startup.Bluetooth.Value else CuBit.Handles.No_Endpoint);
 
    --  The admitted render session, or the null handle (software start).
    function Render return CuBit.Handles.Endpoint with Global => null;

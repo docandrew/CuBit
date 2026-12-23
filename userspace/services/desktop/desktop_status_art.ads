@@ -12,7 +12,17 @@ package Desktop_Status_Art is
    function Wifi (Bars : Signal_Level; Connected : Boolean := True) return Icon_Ref;
    function Battery (Power : CuBit.Power_Sources.Summary) return Icon_Ref;
    function Volume (Level : CuBit.Audio_Control.Percent; Muted : Boolean) return Icon_Ref;
+   function Camera return Icon_Ref;
+   function Camera_Record return Icon_Ref;
+   function Microphone return Icon_Ref;
+   function Bluetooth return Icon_Ref;
+   function Headphones return Icon_Ref;
+   function Mouse return Icon_Ref;
+   function Devices return Icon_Ref;
+   function Lookup (Name : String) return Icon_Ref;
 
    procedure Draw (C : CuBit.UI.Canvas; X, Y : Natural; Ref : Icon_Ref);
    procedure Draw_Sized (C : CuBit.UI.Canvas; X, Y, Edge : Natural; Ref : Icon_Ref);
+   procedure Draw_With_Ribbon
+     (C : CuBit.UI.Canvas; X, Y : Natural; Ref : Icon_Ref; Ribbon : String);
 end Desktop_Status_Art;

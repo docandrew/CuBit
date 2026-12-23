@@ -1,0 +1,19 @@
+# bluetooth.svc: System-domain native Bluetooth HCI/L2CAP/SDP/A2DP/HID daemon.
+# Realtek RTL8852BE (0BDA:4853) Bluetooth firmware & board config are embedded
+# unmodified at build time so bluetooth.svc requires zero filesystem capability.
+(Component name => "bluetooth" kind => (Kind.Service Launcher.Process_Manager)
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/lib/bluetooth" "userspace/lib/audio-vst" "userspace/lib/input"]
+    libraries => ["sparknacl"]
+    language => Ada_Language.Ada_2022))
+  embedded => [
+    (Blob name => "rtl8852bu-fw"
+      source => (vendored "firmware/rtl_bt/rtl8852bu_fw.bin"
+        (SHA256_Digest 0xfa1a98b9 0x623ee1ef 0x90754142 0x9a486c52
+                       0xca124062 0xa6465500 0x557495a6 0xb3f14cba))
+      licence => "firmware/LICENCE.rtlwifi_firmware.txt")
+    (Blob name => "rtl8852bu-config"
+      source => (vendored "firmware/rtl_bt/rtl8852bu_config.bin"
+        (SHA256_Digest 0x6c28a3f0 0x7c6a30ed 0x208c4b64 0x862a23f0
+                       0x2b7d9354 0x3ea980ed 0xd24df16b 0xab45095f))
+      licence => "firmware/LICENCE.rtlwifi_firmware.txt")])

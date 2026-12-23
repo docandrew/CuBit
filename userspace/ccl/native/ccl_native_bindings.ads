@@ -58,4 +58,6 @@ package CCL_Native_Bindings is
    function USB_Audio          return CuBit.Handles.Endpoint; --  "usb-audio"
    --  models.svc: self-describing typed model broker & pure-Ada neural engine.
    function Models             return CuBit.Handles.Endpoint; --  "models"
+   --  bluetooth.svc: BLE beacons & Bluetooth devices (bluetooth.*).
+   function Bluetooth          return CuBit.Handles.Endpoint; --  "bluetooth"
 end CCL_Native_Bindings;

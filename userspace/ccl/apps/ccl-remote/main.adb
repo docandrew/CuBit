@@ -22,6 +22,8 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Console_Route;
+with CuBit.Messages;
+with CuBit.Process_Events;
 with Remote_Log;
 with Parameters;
 with Startup;
@@ -687,6 +689,7 @@ begin
    --  ABI-002: debug text into its logstore ring, never the kernel console
    --  (the pairing code is not debug text: Remote_Pairing).
    CuBit.Console_Route.Route_Named ("logstore");
+   CuBit.Messages.Exit_On_Stop;
    Remote_Host.Initialize (OK);
    if not OK then
       Log ("the CCL environment did not start; not listening");
@@ -701,8 +704,14 @@ begin
       if P.display = Parameters.Window and then Remote_Capture.Available then
          Log ("standby (waiting for Apps -> Development -> Remote Access)");
          loop
+            CuBit.Process_Events.Serve_Defaults;
             exit when Remote_Capture.Poll_Show_Requested;
-            CuBit.Waits.Sleep_For (Show_Poll_Ms);
+            if CuBit.Messages."="
+              (CuBit.Messages.Wait_For_Activity_Until (After (Show_Poll_Ms)),
+               CuBit.Messages.Unavailable)
+            then
+               CuBit.Waits.Sleep_For (Show_Poll_Ms);
+            end if;
          end loop;
          Log ("activated from Apps -> Development -> Remote Access");
       else
@@ -760,6 +769,7 @@ begin
    Log (Remote_Development.Summary);
    Log ("ready");
    loop
+      CuBit.Process_Events.Serve_Defaults;
       if Now >= Next_Refresh then
          Remote_Transport.Refresh (Port, Changed);
          if Changed then

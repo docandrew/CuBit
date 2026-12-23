@@ -16,7 +16,25 @@ package body Mixer is
    type Pending_Table is array (streams'Range, Period_Slot) of Natural range 0 .. 256;
    Pending : Pending_Table := (others => (others => 0));
 
-   Master_Gain : Integer_64 := 65_536;
+   Master_Gain : Integer_64 := 70 * 70 * 65_536 / 10_000;
+
+   BT_Sink_Active    : Boolean := False with Atomic;
+   BT_Routing_Active : Boolean := False with Atomic;
+   BT_Sink_Owner     : Unsigned_64 := 0;
+   BT_Sink_Mem       : CuBit.Handles.Memory_Objects.Memory :=
+     CuBit.Handles.Memory_Objects.No_Memory;
+   BT_Sink_Addr      : System.Address := System.Null_Address;
+   BT_Sink_Wake      : CuBit.Handles.Notifications.Waker :=
+     CuBit.Handles.Notifications.No_Waker;
+   BT_Sink_Prod      : VST_Audio_Ring.Block_Rings.Producer :=
+     VST_Audio_Ring.Block_Rings.New_Producer;
+   BT_Sink_Exclusive : Boolean := False;
+   BT_Idle_Limit     : constant Natural := 375;  --  ~2.0 s of trailing silence before idle
+   BT_Idle_Periods   : Natural := BT_Idle_Limit;
+   BT_Block_Seq      : Unsigned_64 := 0;
+   --  ~8 s of uninterrupted zero-progress underruns while STATE_RUNNING
+   --  indicates a crashed/dead client; auto-pause and mark slot reclaimable.
+   Stale_Stream_Limit : constant Natural := 1_500;
 
    function toVolume is new Ada.Unchecked_Conversion (Unsigned_32, Volume);
    function fromVolume is new Ada.Unchecked_Conversion (Volume, Unsigned_32);
@@ -66,6 +84,18 @@ package body Mixer is
          end if;
       end loop;
 
+      --  If all slots are occupied, reclaim any stale/crashed stream whose
+      --  producer stopped advancing its write pointer past Stale_Stream_Limit.
+      if slotIdx < 0 then
+         for i in streams'Range loop
+            if streams (i).active and then streams (i).stalePeriods >= Stale_Stream_Limit then
+               closeStream (i);
+               slotIdx := i;
+               exit;
+            end if;
+         end loop;
+      end if;
+
       if slotIdx < 0 then
          return -1;
       end if;
@@ -76,13 +106,15 @@ package body Mixer is
          return -1;
       end if;
 
-      streams (slotIdx) := (active    => True,
-                             pid       => clientPID,
-                             mem       => ringBufMem (slotIdx),
-                             ringAddr  => grantAddr,
-                             vol       => 1.0,
-                             panPos    => 0.5,
-                             direction => direction);
+      streams (slotIdx) := (active       => True,
+                            pid          => clientPID,
+                            mem          => ringBufMem (slotIdx),
+                            ringAddr     => grantAddr,
+                            vol          => 1.0,
+                            panPos       => 0.5,
+                            direction    => direction,
+                            stalePeriods => 0,
+                            lastWritePtr => 0);
 
       --  Initialize ring header in the granted region
       initHeader : declare
@@ -226,12 +258,26 @@ package body Mixer is
       toRead := Natural'Min (avFrames, maxFrames);
 
       if toRead = 0 then
-         --  Underrun
+         --  Underrun: detect permanently dead/crashed producers that never
+         --  advance writePtr while leaving STATE_RUNNING set.
          writeAtomicU32
            (hdrAddr + 16#14#, readAtomicU32 (hdrAddr + 16#14#) + 1);
+         if wp = s.lastWritePtr then
+            if s.stalePeriods < Stale_Stream_Limit then
+               s.stalePeriods := s.stalePeriods + 1;
+            end if;
+            if s.stalePeriods >= Stale_Stream_Limit then
+               writeAtomicU32 (hdrAddr + 16#1C#, STATE_STOPPED);
+            end if;
+         else
+            s.lastWritePtr := wp;
+            s.stalePeriods := 0;
+         end if;
          return 0;
       end if;
 
+      s.lastWritePtr := wp;
+      s.stalePeriods := 0;
       vol := s.vol;
 
       --  Read samples from ring and accumulate
@@ -282,6 +328,11 @@ package body Mixer is
       end loop;
       return Total;
    end Device_Frames;
+
+   procedure Clear_Pending is
+   begin
+      Pending := (others => (others => 0));
+   end Clear_Pending;
 
    function mixPeriod (mixBuf     : in out MixBuffer;
                        periodAddr : Unsigned_64;
@@ -405,30 +456,89 @@ package body Mixer is
 
       --  Clamp 32-bit mix to 16-bit and always write the full DMA period
       --  so DMA never loops stale data (unread portion is silence from
-      --  the cleared mixBuf).
-      for i in 0 .. maxFrames * 2 - 1 loop
-         if i mod 2 = 0 then
-            declare
-               Target : constant Integer_64 :=
-                 (if Master.Muted then 0 else Integer_64 (Master.Level) * 65_536 / 100);
-            begin
-               --  At most 256 frames to traverse full scale; both channels
-               --  share one gain, avoiding a discontinuous mute/volume step.
-               if Master_Gain < Target then
-                  Master_Gain := Integer_64'Min (Target, Master_Gain + 256);
-               else
-                  Master_Gain := Integer_64'Max (Target, Master_Gain - 256);
+      --  the cleared mixBuf). Also mirror mixed PCM into an attached
+      --  Bluetooth A2DP sink ring (fed only when Bluetooth output is selected
+      --  and audio is active or within 2 s of trailing silence).
+      if maxRead > 0 then
+         BT_Idle_Periods := 0;
+      elsif BT_Routing_Active and then BT_Idle_Periods < BT_Idle_Limit then
+         BT_Idle_Periods := BT_Idle_Periods + 1;
+      end if;
+
+      declare
+         BT_Active  : constant Boolean :=
+           BT_Sink_Active and then BT_Routing_Active
+           and then (maxRead > 0 or else BT_Idle_Periods < BT_Idle_Limit)
+           and then System."/=" (BT_Sink_Addr, System.Null_Address);
+         BT_Block   : VST_Audio_Ring.Audio_Block :=
+           (Sequence     => 0,
+            Produced_TSC => 0,
+            Generation   => 1,
+            Frame_Count  => VST_Audio_Ring.Block_Frames,
+            Flags        => 0,
+            Samples      => [others => 0]);
+         BT_Frame   : Natural := 0;
+         BT_Pushed  : Boolean := False;
+      begin
+         for i in 0 .. maxFrames * 2 - 1 loop
+            if i mod 2 = 0 then
+               declare
+                  --  Quadratic perceptual volume curve (Level^2 / 10_000):
+                  --  50% = -12 dB, 30% = -21 dB, 10% = -40 dB, 100% = 0 dB.
+                  Target : constant Integer_64 :=
+                    (if Master.Muted then 0
+                     else Integer_64 (Master.Level) * Integer_64 (Master.Level) * 65_536 / 10_000);
+               begin
+                  --  At most 256 frames to traverse full scale; both channels
+                  --  share one gain, avoiding a discontinuous mute/volume step.
+                  if Master_Gain < Target then
+                     Master_Gain := Integer_64'Min (Target, Master_Gain + 256);
+                  else
+                     Master_Gain := Integer_64'Max (Target, Master_Gain - 256);
+                  end if;
+               end;
+            end if;
+            val := Integer_32 (Integer_64 (mixBuf (i)) * Master_Gain / 65_536);
+            if val > 32767 then
+               val := 32767;
+            elsif val < -32768 then
+               val := -32768;
+            end if;
+            if BT_Active then
+               BT_Block.Samples (BT_Frame * 2 + (i mod 2)) := Integer_16 (val);
+               if i mod 2 = 1 then
+                  BT_Frame := BT_Frame + 1;
+                  if BT_Frame = VST_Audio_Ring.Block_Frames then
+                     declare
+                        BT_Ring : VST_Audio_Ring.Shared_Ring
+                          with Import, Address => BT_Sink_Addr;
+                        OK_Push : Boolean;
+                     begin
+                        BT_Block_Seq := BT_Block_Seq + 1;
+                        BT_Block.Sequence := BT_Block_Seq;
+                        BT_Block.Produced_TSC := 0;
+                        VST_Audio_Ring.Try_Push (BT_Sink_Prod, BT_Ring, BT_Block, OK_Push);
+                        if OK_Push then
+                           BT_Pushed := True;
+                        end if;
+                     end;
+                     BT_Frame := 0;
+                  end if;
                end if;
+               period (i) := (if BT_Sink_Exclusive then 0 else Integer_16 (val));
+            else
+               period (i) := Integer_16 (val);
+            end if;
+         end loop;
+         if BT_Pushed and then CuBit.Handles.Notifications.Valid (BT_Sink_Wake) then
+            declare
+               Ignore_W : Unsigned_64;
+               pragma Unreferenced (Ignore_W);
+            begin
+               Ignore_W := CuBit.Handles.Notifications.Wake (BT_Sink_Wake);
             end;
          end if;
-         val := Integer_32 (Integer_64 (mixBuf (i)) * Master_Gain / 65_536);
-         if val > 32767 then
-            val := 32767;
-         elsif val < -32768 then
-            val := -32768;
-         end if;
-         period (i) := Integer_16 (val);
-      end loop;
+      end;
 
       return maxRead;
    end mixPeriod;
@@ -540,6 +650,16 @@ package body Mixer is
       return N;
    end VST_Active_Count;
 
+   function Has_Active_Capture return Boolean is
+   begin
+      for I in streams'Range loop
+         if streams (I).active and then streams (I).direction = DIRECTION_INPUT then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Has_Active_Capture;
+
    function VST_Total_Blocks return Unsigned_64 is
       Total : Unsigned_64 := 0;
    begin
@@ -566,5 +686,88 @@ package body Mixer is
          VST_Inlets (I).Underruns := 0;
       end loop;
    end Reset_VST_Stats;
+
+   procedure Retire_BT_Sink is
+      package MO    renames CuBit.Handles.Memory_Objects;
+      package Notif renames CuBit.Handles.Notifications;
+      Ignore_MO : Memory_Object_ABI.Outcome;
+      Ignore_B  : Boolean;
+      pragma Unreferenced (Ignore_MO, Ignore_B);
+   begin
+      if BT_Sink_Active then
+         if MO.Valid (BT_Sink_Mem) then
+            Ignore_MO := MO.Unmap (BT_Sink_Mem);
+            Ignore_MO := MO.Unadopt (BT_Sink_Mem);
+            Ignore_B := MO.Close (BT_Sink_Mem);
+            BT_Sink_Mem := MO.No_Memory;
+         end if;
+         if Notif.Valid (BT_Sink_Wake) then
+            Ignore_B := Notif.Close (BT_Sink_Wake);
+            BT_Sink_Wake := Notif.No_Waker;
+         end if;
+         BT_Sink_Addr := System.Null_Address;
+         BT_Sink_Owner := 0;
+         BT_Sink_Exclusive := False;
+         BT_Routing_Active := False;
+         BT_Sink_Active := False;
+      end if;
+   end Retire_BT_Sink;
+
+   procedure Attach_BT_Sink
+     (Owner_PID : Unsigned_64;
+      Mem       : CuBit.Handles.Memory_Objects.Memory;
+      Addr      : System.Address;
+      Wake      : CuBit.Handles.Notifications.Waker;
+      Exclusive : Boolean)
+   is
+   begin
+      Retire_BT_Sink;
+      BT_Sink_Owner := Owner_PID;
+      BT_Sink_Mem := Mem;
+      BT_Sink_Addr := Addr;
+      BT_Sink_Wake := Wake;
+      BT_Sink_Prod := VST_Audio_Ring.Block_Rings.New_Producer;
+      BT_Sink_Exclusive := Exclusive;
+      BT_Idle_Periods := BT_Idle_Limit;
+      BT_Block_Seq := 0;
+      BT_Sink_Active := True;
+   end Attach_BT_Sink;
+
+   procedure Detach_BT_Sink (Owner_PID : Unsigned_64; Detached : out Boolean) is
+   begin
+      Detached := False;
+      if BT_Sink_Active and then BT_Sink_Owner = Owner_PID then
+         Retire_BT_Sink;
+         Detached := True;
+      end if;
+   end Detach_BT_Sink;
+
+   procedure Set_BT_Routing (Enabled : Boolean) is
+   begin
+      if Enabled and then not BT_Routing_Active then
+         BT_Idle_Periods := BT_Idle_Limit;
+      end if;
+      BT_Routing_Active := Enabled;
+   end Set_BT_Routing;
+
+   function Has_BT_Sink return Boolean is (BT_Sink_Active);
+
+   function BT_Needs_Pump return Boolean is
+     (BT_Sink_Active and then BT_Routing_Active
+      and then (hasRunningOutput or else BT_Idle_Periods < BT_Idle_Limit));
+
+   function BT_Ring_Queued return Natural is
+      Q : Natural := 0;
+   begin
+      if not BT_Sink_Active or else System."=" (BT_Sink_Addr, System.Null_Address) then
+         return 0;
+      end if;
+      declare
+         BT_Ring : VST_Audio_Ring.Shared_Ring with Import, Address => BT_Sink_Addr;
+      begin
+         VST_Audio_Ring.Peek_Queued (BT_Sink_Prod, BT_Ring, Q);
+      end;
+      return Q;
+   end BT_Ring_Queued;
 
 end Mixer;

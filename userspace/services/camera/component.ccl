@@ -1,0 +1,5 @@
+# camera.svc: System-domain UVC 1.1/1.5 camera broker & privacy gatekeeper.
+(Component name => "camera" kind => (Kind.Service Launcher.Process_Manager)
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/lib/uvc" "userspace/lib/image" "userspace/lib/compress"]
+    language => Ada_Language.Ada_2022)))

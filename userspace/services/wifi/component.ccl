@@ -5,7 +5,7 @@
 # credentials and no crypto.
 (Component name => "wifi" kind => (Kind.Service Launcher.Device_Manager)
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/lib/wifi" "userspace/lib/wifi/supplicant" "shared/handoff"]
+    sources => ["userspace/lib/wifi" "userspace/lib/wifi/supplicant" "userspace/lib/auth" "shared/handoff"]
     language => Ada_Language.Ada_2022
     optimization => Optimization.Maximum
     checks => Checks.Suppressed

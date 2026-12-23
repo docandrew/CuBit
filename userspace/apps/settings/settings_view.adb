@@ -48,6 +48,7 @@ package body Settings_View is
    package IB renames CuBit.UI.Icon_Badges;
    package TT renames CuBit.UI.Tooltips;
    package MD renames CuBit.UI.Message_Dialogs;
+   package Tables renames CuBit.UI.Tables;
    package A11y renames CuBit.UI.Accessibility;
    package Codec renames CuBit.CVIF.Codec;
    use type K.Key, M.Page_Kind,
@@ -57,7 +58,7 @@ package body Settings_View is
             Codec.Decode_Status, MD.Answer, W.Spinner_Step;
 
    --  Strictly disjoint Control_ID ranges.
-   ID_SIDEBAR_FIRST     : constant CuBit.UI.Controls.Control_ID := 10;  -- 10..16
+   ID_SIDEBAR_FIRST     : constant CuBit.UI.Controls.Control_ID := 10;  -- 10..17
    ID_BTN_APPLY         : constant CuBit.UI.Controls.Control_ID := 20;
    ID_BTN_REVERT        : constant CuBit.UI.Controls.Control_ID := 21;
    ID_PAGE_SCROLL       : constant CuBit.UI.Controls.Control_ID := 22;
@@ -158,6 +159,7 @@ package body Settings_View is
    ID_HELP_INTERFACES_POOL   : constant CuBit.UI.Controls.Control_ID := 366;
    ID_HELP_SERVICE_TECH      : constant CuBit.UI.Controls.Control_ID := 367;
    ID_HELP_DISPLAY_MODES     : constant CuBit.UI.Controls.Control_ID := 368;
+   ID_HELP_BLUETOOTH         : constant CuBit.UI.Controls.Control_ID := 369;
 
    --  Per-output hardware Resolution & Refresh Rate controls (430..463)
    ID_MODE_TARGET_PRIM       : constant CuBit.UI.Controls.Control_ID := 430;
@@ -170,10 +172,24 @@ package body Settings_View is
    ID_MODE_REVERT            : constant CuBit.UI.Controls.Control_ID := 437;
    ID_MODE_ITEM_FIRST        : constant CuBit.UI.Controls.Control_ID := 440; -- 440..463
 
+   --  Bluetooth controls (480..515; Columns_Header reserves 16 IDs at 500..515)
+   ID_BT_POWER          : constant CuBit.UI.Controls.Control_ID := 480;
+   ID_BT_SCAN           : constant CuBit.UI.Controls.Control_ID := 481;
+   ID_BT_REFRESH        : constant CuBit.UI.Controls.Control_ID := 482;
+   ID_BT_PAIR           : constant CuBit.UI.Controls.Control_ID := 483;
+   ID_BT_CONNECT        : constant CuBit.UI.Controls.Control_ID := 484;
+   ID_BT_FORGET         : constant CuBit.UI.Controls.Control_ID := 485;
+   ID_BT_TABLE_BLOCK    : constant CuBit.UI.Controls.Control_ID := 486;
+   ID_BT_SCROLL         : constant CuBit.UI.Controls.Control_ID := 487;
+   ID_BT_TABLE_SURF     : constant CuBit.UI.Controls.Control_ID := 488;
+   ID_BT_SHOW_UNNAMED   : constant CuBit.UI.Controls.Control_ID := 489;
+   ID_BT_COLS_BASE      : constant Tables.Column_ID_Base        := 500;
+
    --  Icon slot indices for Boxes.Render.Render_Extras.Icons
    Slot_Action_Base : constant Natural := 1;   -- 1 .. Action_Icon_Kind'Length
    Slot_Empty_Snap  : constant Natural := 40;
    Slot_Empty_If    : constant Natural := 41;
+   Slot_Empty_BT    : constant Natural := 42;
 
    function Action_Slot (Kind : Action_Icon_Kind) return Natural is
      (Slot_Action_Base + Action_Icon_Kind'Pos (Kind));
@@ -199,6 +215,8 @@ package body Settings_View is
          return Current_View.Empty_Snap_Icon'Unchecked_Access;
       elsif Slot = Slot_Empty_If then
          return Current_View.Empty_If_Icon'Unchecked_Access;
+      elsif Slot = Slot_Empty_BT then
+         return Current_View.Empty_BT_Icon'Unchecked_Access;
       end if;
       return null;
    end Lookup_Icon;
@@ -267,7 +285,19 @@ package body Settings_View is
       V.Dragging_Display := False;
       V.Activate_Help_ID := CuBit.UI.Controls.NO_CONTROL;
       MD.Close (V.Help_Dialog);
+      V.Pending_Forget_Confirm := False;
+      V.Confirmed_Action := Action_None;
       TT.Clear (V.Tips);
+      V.BT_Cols :=
+        (Count        => 5,
+         Width        => [1 => 156, 2 => 100, 3 => 64, 4 => 72, 5 => 96, others => 80],
+         Minimum      => [1 => 132, 2 => 98, 3 => 62, 4 => 70, 5 => 94, others => 32],
+         Flexible     => 1,
+         Sortable     => False,
+         Sort_Column  => 0,
+         Order        => Tables.Ascending,
+         Cell_Padding => 4);
+      V.BT_Hovered_Row := 0;
 
       --  Decode embedded CuBit Isometric CVIF artwork once at startup and
       --  reuse the cached Icon_Object bitmaps across every subsequent paint.
@@ -280,6 +310,7 @@ package body Settings_View is
          Load_Page_Symbol (M.Page_Appearance, "daylight");
          Load_Page_Symbol (M.Page_Display, "snmp-monitor");
          Load_Page_Symbol (M.Page_Power, "power-meter");
+         Load_Page_Symbol (M.Page_Bluetooth, "bluetooth");
          Load_Page_Symbol (M.Page_System, "snapshot");
          Load_Page_Symbol (M.Page_Interfaces, "package");
 
@@ -295,6 +326,9 @@ package body Settings_View is
          Load_Action_Symbol (Icon_Metrics, "metrics");
          Load_Action_Symbol (Icon_Star_On, "star-on");
          Load_Action_Symbol (Icon_Star_Off, "star-off");
+         Load_Action_Symbol (Icon_BT_On, "bluetooth");
+         Load_Action_Symbol (Icon_BT_Connected, "bt-connected");
+         Load_Action_Symbol (Icon_BT_Off, "bt-off");
          declare
             Found : Boolean := False;
             St    : Codec.Decode_Status;
@@ -309,6 +343,11 @@ package body Settings_View is
             if not (Found and then St = Codec.OK) then
                I.Clear (V.Empty_If_Icon);
             end if;
+            I.Load_From_Pack_Name
+              (V.Empty_BT_Icon, CuBit.UI.Symbols.Bytes, Pack, "bluetooth", Found, St);
+            if not (Found and then St = Codec.OK) then
+               I.Clear (V.Empty_BT_Icon);
+            end if;
          end;
          V.Icons_Loaded := True;
       else
@@ -317,7 +356,7 @@ package body Settings_View is
    end Initialize;
 
    function Is_Help_Control (ID : CuBit.UI.Controls.Control_ID) return Boolean is
-     (ID in ID_HELP_DISPLAY_SCALE .. ID_HELP_DISPLAY_MODES);
+     (ID in ID_HELP_DISPLAY_SCALE .. ID_HELP_BLUETOOTH);
 
    function Dialog_Open (V : View_State) return Boolean is
      (MD.Is_Open (V.Help_Dialog));
@@ -383,6 +422,12 @@ package body Settings_View is
            (V.Help_Dialog,
             (if Pressed then CuBit.UI.Controls.Pointer_Press else CuBit.UI.Controls.Pointer_Release),
             X, Y, Ans);
+         if V.Pending_Forget_Confirm and then Ans /= MD.No_Answer then
+            V.Pending_Forget_Confirm := False;
+            if Ans = MD.Accepted then
+               V.Confirmed_Action := Action_BT_Forget;
+            end if;
+         end if;
          Handled := True;
          Damage := (if Ans /= MD.No_Answer or else not MD.Is_Open (V.Help_Dialog)
                     then Prev else MD.Area (V.Help_Dialog));
@@ -1316,6 +1361,212 @@ package body Settings_View is
          end if;
       B.End_Box (T);
    end Build_Power_Tree;
+
+   procedure Build_Bluetooth_Tree (V : in out View_State) is
+      use type M.BT_Adapter_Status;
+      T           : B.Tree renames V.Layout_Tree;
+      BT          : M.BT_State renames V.Model.BT;
+      Has_Sel     : constant Boolean := BT.Selected in 1 .. BT.Total;
+      Any_Conn    : Boolean := BT.A2DP_Active;
+      Radio_OK    : constant Boolean :=
+        BT.Available and then BT.Adapter_Status in M.BT_Ready | M.BT_Scanning;
+      Status_Icon : Action_Icon_Kind;
+      Badge_Txt   : constant String :=
+        (if not BT.Available or else BT.Adapter_Status = M.BT_Unavailable then "Unavailable"
+         elsif BT.Adapter_Status = M.BT_Initializing then "Initializing..."
+         elsif BT.Adapter_Status = M.BT_Error then "Adapter Error"
+         elsif BT.Scanning then "Scanning"
+         elsif BT.Powered then "On"
+         else "Off");
+      Badge_Tone  : constant B.Badge_Tone :=
+        (if BT.Adapter_Status = M.BT_Error then B.Badge_Danger
+         elsif not BT.Available or else BT.Adapter_Status in M.BT_Unavailable | M.BT_Initializing
+         then B.Badge_Neutral
+         elsif BT.Scanning or else BT.Powered then B.Badge_Good
+         else B.Badge_Neutral);
+      Ctrl_Txt    : constant String :=
+        (if BT.Controller_Label.Len > 0 then M.Line_Text (BT.Controller_Label)
+         elsif BT.Available then "USB Bluetooth Controller"
+         else "No Bluetooth adapter detected");
+   begin
+      for I in 1 .. BT.Total loop
+         if BT.Devices (I).Connected then
+            Any_Conn := True;
+            exit;
+         end if;
+      end loop;
+      if not BT.Available or else not BT.Powered then
+         Status_Icon := Icon_BT_Off;
+      elsif Any_Conn then
+         Status_Icon := Icon_BT_Connected;
+      else
+         Status_Icon := Icon_BT_On;
+      end if;
+
+      B.Begin_Section (T, "Bluetooth Adapter");
+         B.Begin_Form (T);
+            B.Begin_Form_Row (T, "Adapter");
+               B.Begin_Flow_Row (T, Spacing => UM.Space_XS);
+                  B.Add_Icon (T, Action_Slot (Status_Icon), Edge => 20);
+                  B.Add_Label (T, Ctrl_Txt);
+                  B.Add_Badge (T, Badge_Txt, Tone => Badge_Tone);
+                  B.Add_Context_Help
+                    (T, ID_HELP_BLUETOOTH,
+                     Title => "Bluetooth",
+                     Text  => "Connect headphones, keyboards, mice, and BLE sensors." & ASCII.LF
+                              & "When A2DP headphones connect, CuBit Mixer switches audio output "
+                              & "automatically and controls headphone volume with the system slider. "
+                              & (if BT.Realtek and then BT.FW_Patched
+                                 then "Realtek firmware patch is loaded and active."
+                                 else "Standard USB HCI adapter mode."));
+               B.End_Box (T);
+            B.End_Box (T);
+            B.Begin_Form_Row (T, "Radio");
+               B.Add_Checkbox
+                 (T, "Power On", BT.Powered, ID_BT_POWER,
+                  Enabled => BT.Available and then BT.Adapter_Status /= M.BT_Initializing);
+            B.End_Box (T);
+            if BT.Local_Addr.Len > 0 then
+               B.Begin_Form_Row (T, "Address", Label_Style => B.Muted_Text);
+                  B.Add_Label (T, M.Line_Text (BT.Local_Addr));
+               B.End_Box (T);
+            end if;
+            B.Begin_Form_Row (T, "Audio Output");
+               if BT.A2DP_Active and then BT.A2DP_Sink_Name.Len > 0 then
+                  B.Begin_Flow_Row (T, Spacing => UM.Space_XS);
+                     B.Add_Label (T, M.Line_Text (BT.A2DP_Sink_Name));
+                     B.Add_Badge (T, "A2DP", Tone => B.Badge_Good);
+                     if BT.A2DP_Battery_Detail.Len > 0 then
+                        declare
+                           B_Tone : constant B.Badge_Tone :=
+                             (if not BT.A2DP_Battery_Known or else BT.A2DP_Battery_Pct >= 50
+                              then B.Badge_Good
+                              elsif BT.A2DP_Battery_Pct > 20 then B.Badge_Neutral
+                              else B.Badge_Danger);
+                        begin
+                           B.Add_Badge (T, M.Line_Text (BT.A2DP_Battery_Detail), Tone => B_Tone);
+                        end;
+                     elsif BT.A2DP_Battery_Known then
+                        declare
+                           Pct_Img : constant String := Natural'Image (BT.A2DP_Battery_Pct);
+                           Pct_Lbl : constant String :=
+                             Pct_Img (Pct_Img'First + 1 .. Pct_Img'Last) & "%";
+                           B_Tone  : constant B.Badge_Tone :=
+                             (if BT.A2DP_Battery_Pct >= 50 then B.Badge_Good
+                              elsif BT.A2DP_Battery_Pct > 20 then B.Badge_Neutral
+                              else B.Badge_Danger);
+                        begin
+                           B.Add_Badge (T, Pct_Lbl, Tone => B_Tone);
+                        end;
+                     end if;
+                  B.End_Box (T);
+               else
+                  B.Add_Wrapping_Label
+                    (T, "System default (not Bluetooth)", B.Muted_Text);
+               end if;
+            B.End_Box (T);
+         B.End_Box (T);
+
+         B.Begin_Flow_Row (T, Spacing => UM.Space_S, Align => B.Align_Center);
+            BR.Add_Icon_Button
+              (T, (if BT.Scanning then "Stop Scan" else "Scan"), ID_BT_SCAN,
+               Icon_Slot => Action_Slot (Icon_BT_On), Icon_Size => 16,
+               Enabled   => Radio_OK and then BT.Powered,
+               Selected  => BT.Scanning);
+            BR.Add_Icon_Button
+              (T, "Refresh", ID_BT_REFRESH,
+               Icon_Slot => Action_Slot (Icon_Refresh), Icon_Size => 16);
+            B.Add_Checkbox
+              (T,
+               (if not BT.Show_Unnamed and then BT.Hidden_Unnamed > 0
+                then "Show unnamed (" & Img (BT.Hidden_Unnamed) & ")"
+                else "Show unnamed"),
+               BT.Show_Unnamed, ID_BT_SHOW_UNNAMED,
+               Enabled => BT.Available);
+         B.End_Box (T);
+      B.End_Box (T);
+
+      B.Begin_Section (T, "Devices", Height_Growth => B.Fill);
+         if not BT.Available then
+            B.Begin_Row (T, Spacing => UM.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+               B.Add_Icon (T, Slot_Empty_BT, Edge => 32);
+               B.Add_Wrapping_Label
+                 (T, "Bluetooth service is not active in this session.", B.Muted_Text);
+            B.End_Box (T);
+         elsif BT.Adapter_Status = M.BT_Initializing then
+            B.Begin_Row (T, Spacing => UM.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+               B.Add_Icon (T, Slot_Empty_BT, Edge => 32);
+               B.Add_Wrapping_Label
+                 (T, "Initializing Bluetooth adapter...", B.Muted_Text);
+            B.End_Box (T);
+         elsif BT.Adapter_Status = M.BT_Error then
+            B.Begin_Row (T, Spacing => UM.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+               B.Add_Icon (T, Slot_Empty_BT, Edge => 32);
+               B.Add_Wrapping_Label
+                 (T, "Bluetooth adapter reported an error. Click Refresh or toggle Power to retry.",
+                  B.Muted_Text);
+            B.End_Box (T);
+         elsif BT.Total = 0 then
+            B.Begin_Row (T, Spacing => UM.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+               B.Add_Icon (T, Slot_Empty_BT, Edge => 32);
+               B.Add_Wrapping_Label
+                 (T,
+                  (if not BT.Show_Unnamed and then BT.Hidden_Unnamed > 0
+                   then "No named devices yet (" & Img (BT.Hidden_Unnamed)
+                        & " unnamed hidden). Put headphones in pairing mode or check Show unnamed."
+                   else "No devices discovered yet. Turn on Bluetooth and click Scan."),
+                  B.Muted_Text);
+            B.End_Box (T);
+         else
+            B.Add_Block
+              (T, ID_BT_TABLE_BLOCK,
+               Width   => B.Expand_Hint (Minimum => 200, Preferred => 480),
+               Height  => B.Expand_Hint (Minimum => 84, Preferred => 320),
+               Scrolls => True);
+         end if;
+
+         if Has_Sel and then BT.Devices (BT.Selected).Telemetry.Len > 0 then
+            B.Add_Wrapping_Label
+              (T,
+               "Telemetry: " & M.Line_Text (BT.Devices (BT.Selected).Telemetry),
+               B.Muted_Text);
+         end if;
+
+         declare
+            use type M.BT_Peer_Phase;
+            Is_Paired : constant Boolean :=
+              Has_Sel and then BT.Devices (BT.Selected).Paired;
+            Is_Conn   : constant Boolean :=
+              Has_Sel and then BT.Devices (BT.Selected).Connected;
+            Sel_Phase : constant M.BT_Peer_Phase :=
+              (if Has_Sel then BT.Devices (BT.Selected).Phase else M.BT_Phase_Discovered);
+            Is_Busy   : constant Boolean :=
+              Sel_Phase in M.BT_Phase_Pairing | M.BT_Phase_Connecting | M.BT_Phase_Configuring_Audio;
+            Can_Act   : constant Boolean :=
+              Radio_OK and then BT.Powered and then Has_Sel and then not Is_Busy;
+            Can_Fgt   : constant Boolean :=
+              BT.Available and then Has_Sel and then (Is_Paired or else Is_Conn) and then not Is_Busy;
+         begin
+            B.Begin_Action_Bar (T, Trailing => False);
+               if Is_Conn then
+                  B.Add_Button (T, "Disconnect", ID_BT_CONNECT, Enabled => Can_Act);
+               elsif Sel_Phase = M.BT_Phase_Pairing then
+                  B.Add_Button (T, "Pairing...", ID_BT_PAIR, Enabled => False);
+               elsif Sel_Phase = M.BT_Phase_Connecting then
+                  B.Add_Button (T, "Connecting...", ID_BT_CONNECT, Enabled => False);
+               elsif Sel_Phase = M.BT_Phase_Configuring_Audio then
+                  B.Add_Button (T, "Setting up audio...", ID_BT_CONNECT, Enabled => False);
+               elsif Is_Paired then
+                  B.Add_Button (T, "Connect", ID_BT_CONNECT, Enabled => Can_Act);
+               else
+                  B.Add_Button (T, "Pair & Connect", ID_BT_PAIR, Enabled => Can_Act);
+               end if;
+               B.Add_Button (T, "Forget Device", ID_BT_FORGET, Enabled => Can_Fgt,
+                             Tone => B.Button_Danger);
+            B.End_Box (T);
+         end;
+      B.End_Box (T);
+   end Build_Bluetooth_Tree;
 
    procedure Build_System_Tree (V : in out View_State) is
       T : B.Tree renames V.Layout_Tree;
@@ -2475,6 +2726,165 @@ package body Settings_View is
       end;
    end Paint_Interfaces_Blocks;
 
+   procedure Paint_Bluetooth_Blocks
+     (V      : in out View_State;
+      C      : CuBit.UI.Canvas;
+      UI_St  : in out CuBit.UI.State.UI_State;
+      Map    : in out CuBit.UI.Controls.Control_Map;
+      Damage : CuBit.UI.Rect;
+      Colors : CuBit.UI.Theme)
+   is
+      Box_R : constant CuBit.UI.Rect := B.Bounds (V.Layout_Tree, ID_BT_TABLE_BLOCK);
+      Res   : CuBit.UI.Widget_Result;
+   begin
+      V.BT_Hovered_Row := 0;
+      if CuBit.UI.Is_Empty (Box_R) or else not V.Model.BT.Available or else V.Model.BT.Total = 0 then
+         return;
+      end if;
+      declare
+         Block_C  : constant CuBit.UI.Canvas :=
+           BR.Clipped_Canvas (C, V.Layout_Tree, ID_BT_TABLE_BLOCK);
+         Inner_R  : constant CuBit.UI.Rect :=
+           (Box_R.x + 1, Box_R.y + 1,
+            (if Box_R.w > 2 then Box_R.w - 2 else 0),
+            (if Box_R.h > 2 then Box_R.h - 2 else 0));
+         Hdr_H    : constant Positive := 22;
+         Row_H    : constant Positive := 22;
+         SB_W     : constant Positive := 16;
+         Body_H   : constant Natural :=
+           (if Inner_R.h > Hdr_H then Inner_R.h - Hdr_H else 0);
+         Vis_Rows : constant Positive := Positive (Integer'Max (1, Body_H / Row_H));
+         Need_SB  : constant Boolean := V.Model.BT.Total > Vis_Rows;
+         SB_Room  : constant Natural := (if Need_SB and then Inner_R.w > SB_W + 2 then SB_W else 0);
+         Max_Top  : constant Natural :=
+           (if V.Model.BT.Total > Vis_Rows then V.Model.BT.Total - Vis_Rows else 0);
+         Hdr_R    : constant CuBit.UI.Rect := (Inner_R.x, Inner_R.y, Inner_R.w, Hdr_H);
+         Rows_W   : constant Natural :=
+           (if Inner_R.w > SB_Room then Inner_R.w - SB_Room else 0);
+         Rows_R   : constant CuBit.UI.Rect := (Inner_R.x, Inner_R.y + Hdr_H, Rows_W, Body_H);
+         Right_F  : constant Tables.Column_Flags := [3 => True, 4 => True, others => False];
+
+         function Col_Title (Col : Tables.Column_Index) return String is
+           (case Col is
+              when 1      => "Name",
+              when 2      => "Type",
+              when 3      => "Battery",
+              when 4      => "Signal",
+              when others => "Status");
+         procedure Draw_Hdr is new Tables.Columns_Header (Col_Title);
+      begin
+         if Inner_R.w < 24 or else Body_H < Row_H then
+            return;
+         end if;
+         CuBit.UI.Draw_Sunken_Box (Block_C, Box_R, Colors.field, Colors);
+         V.BT_Visible_Rows := Vis_Rows;
+         if V.Model.BT.Scroll > Max_Top then
+            V.Model.BT.Scroll := Max_Top;
+         end if;
+
+         Draw_Hdr
+           (Block_C, UI_St, Map, ID_BT_COLS_BASE, Hdr_R, Damage, Colors,
+            V.BT_Cols, Scrollbar_Room => SB_Room, Right_Aligned => Right_F,
+            Tips => V.Tips'Unchecked_Access);
+
+         declare
+            Vis_Rows_R : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (Block_C, Rows_R);
+         begin
+            if not CuBit.UI.Is_Empty (Vis_Rows_R) then
+               CuBit.UI.Controls.Add_Surface (Map, ID_BT_TABLE_SURF, Vis_Rows_R);
+               if CuBit.UI.Point_In_Rect (UI_St.pointer.x, UI_St.pointer.y, Vis_Rows_R)
+                 and then UI_St.pointer.y >= Rows_R.y
+               then
+                  declare
+                     Line : constant Natural := (UI_St.pointer.y - Rows_R.y) / Row_H;
+                     Idx  : constant Natural := V.Model.BT.Scroll + Line + 1;
+                  begin
+                     if Idx in 1 .. V.Model.BT.Total then
+                        V.BT_Hovered_Row := Idx;
+                        if UI_St.pointer.pressed and then not MD.Is_Open (V.Help_Dialog) then
+                           V.Model.BT.Selected := Idx;
+                        end if;
+                     end if;
+                  end;
+               end if;
+            end if;
+         end;
+
+         for Line in 0 .. Vis_Rows - 1 loop
+            declare
+               Idx : constant Natural := V.Model.BT.Scroll + Line + 1;
+            begin
+               exit when Idx > V.Model.BT.Total;
+               declare
+                  RBox : constant CuBit.UI.Rect :=
+                    (Rows_R.x, Rows_R.y + Line * Row_H, Rows_R.w, Row_H);
+                  Row  : M.BT_Device_Row renames V.Model.BT.Devices (Idx);
+                  Sel  : constant Boolean := Idx = V.Model.BT.Selected;
+                  Hot  : constant Boolean := Idx = V.BT_Hovered_Row;
+
+                  function Cell (Col : Tables.Column_Index) return String is
+                    (case Col is
+                       when 1      => M.Line_Text (Row.Name),
+                       when 2      => M.BT_Device_Kind_Label (Row),
+                       when 3      => M.BT_Battery_Label (Row),
+                       when 4      => M.BT_Signal_Label (Row.RSSI),
+                       when others => M.BT_Status_Label (Row));
+
+                  function Ink (Col : Tables.Column_Index; Default : CuBit.UI.Color)
+                    return CuBit.UI.Color
+                  is
+                     use type M.BT_Peer_Phase;
+                     Is_Dark  : constant Boolean := (Unsigned_32 (Colors.face) and 16#FF#) < 16#80#;
+                     Warn_Ink : constant CuBit.UI.Color :=
+                       (if Is_Dark then 16#E6A23C# else 16#9A5B00#);
+                  begin
+                     if Sel then
+                        return Default;
+                     elsif Col = 3 then
+                        if not Row.Has_Battery then
+                           return Colors.muted;
+                        elsif Row.Battery_Pct >= 50 then
+                           return Colors.good;
+                        elsif Row.Battery_Pct > 20 then
+                           return Warn_Ink;
+                        else
+                           return Colors.danger;
+                        end if;
+                     elsif Col = 4 then
+                        return Colors.muted;
+                     elsif Col = 5 then
+                        if Row.Phase = M.BT_Phase_Failed then
+                           return Colors.danger;
+                        elsif Row.Connected then
+                           return Colors.good;
+                        else
+                           return Default;
+                        end if;
+                     else
+                        return Default;
+                     end if;
+                  end Ink;
+
+                  procedure Draw_Row is new Tables.Draw_Columns_Row (Cell, Ink);
+               begin
+                  Draw_Row
+                    (Block_C, RBox, Colors, V.BT_Cols, Sel, Hot,
+                     Right_Aligned => Right_F,
+                     Tips => V.Tips'Unchecked_Access);
+               end;
+            end;
+         end loop;
+
+         if Need_SB and then SB_Room > 0 then
+            W.Vertical_Scrollbar
+              (Block_C, UI_St, Map, ID_BT_SCROLL,
+               (Inner_R.x + Inner_R.w - SB_W, Inner_R.y + Hdr_H, SB_W, Body_H),
+               Damage, Colors, 0, Max_Top, V.Model.BT.Scroll, Res,
+               PageSize => Vis_Rows, WheelArea => Box_R, WheelStep => 2);
+         end if;
+      end;
+   end Paint_Bluetooth_Blocks;
+
    ---------------------------------------------------------------------------
    --  Handle interactive Boxes.Render outcomes (Instant-Apply on 6 of 7 pages)
    ---------------------------------------------------------------------------
@@ -2780,6 +3190,43 @@ package body Settings_View is
                end if;
             end;
 
+         when M.Page_Bluetooth =>
+            if BR.Activated (T, ID_BT_POWER) then
+               Action := Action_BT_Toggle_Power;
+            elsif BR.Activated (T, ID_BT_SCAN) then
+               Action := Action_BT_Toggle_Scan;
+            elsif BR.Activated (T, ID_BT_REFRESH) then
+               Action := Action_BT_Refresh;
+            elsif BR.Activated (T, ID_BT_SHOW_UNNAMED) then
+               V.Model.BT.Show_Unnamed := not V.Model.BT.Show_Unnamed;
+               Action := Action_BT_Refresh;
+            elsif BR.Activated (T, ID_BT_PAIR) then
+               Action := Action_BT_Pair;
+            elsif BR.Activated (T, ID_BT_CONNECT) then
+               if V.Model.BT.Selected in 1 .. V.Model.BT.Total
+                 and then V.Model.BT.Devices (V.Model.BT.Selected).Connected
+               then
+                  Action := Action_BT_Disconnect;
+               else
+                  Action := Action_BT_Connect;
+               end if;
+            elsif BR.Activated (T, ID_BT_FORGET) then
+               if V.Model.BT.Selected in 1 .. V.Model.BT.Total then
+                  declare
+                     Dev_Name : constant String :=
+                       M.Line_Text (V.Model.BT.Devices (V.Model.BT.Selected).Name);
+                  begin
+                     MD.Open
+                       (V.Help_Dialog, MD.Confirm,
+                        "Forget Bluetooth Device?",
+                        "Remove pairing and saved keys for """ & Dev_Name & """?"
+                        & ASCII.LF
+                        & "You will need to put the device back in pairing mode to reconnect.");
+                     V.Pending_Forget_Confirm := True;
+                  end;
+               end if;
+            end if;
+
          when M.Page_System =>
             if BR.Activated (T, ID_SNAP_REFRESH) then
                V.Model.Snap_Busy := True;
@@ -2835,7 +3282,12 @@ package body Settings_View is
         Has_Footer and then M.Page_Dirty (V.Model, M.Page_Display);
       Hints        : SL.Line;
    begin
-      Action := Action_None;
+      if V.Confirmed_Action /= Action_None then
+         Action := V.Confirmed_Action;
+         V.Confirmed_Action := Action_None;
+      else
+         Action := Action_None;
+      end if;
       TT.Clear (V.Tips);
 
       --  Alloy face main canvas + recessed sidebar rail + full-height vertical seam
@@ -2886,6 +3338,8 @@ package body Settings_View is
                      elsif P = M.Page_Power and then not V.Model.Power_Busy then
                         V.Model.Power_Busy := True;
                         Action := Action_Refresh_Power;
+                     elsif P = M.Page_Bluetooth then
+                        Action := Action_BT_Refresh;
                      elsif P = M.Page_System and then not V.Model.Snap_Busy then
                         V.Model.Snap_Busy := True;
                         Action := Action_Refresh_Snapshots;
@@ -2907,6 +3361,13 @@ package body Settings_View is
                     Fill     => Colors.accent,
                     Ink      => 16#FFFFFF#,
                     Value    => V.Model.Applied_Layout.Count,
+                    Limit    => 99),
+                 when M.Page_Bluetooth =>
+                   (Form     => IB.Count,
+                    Position => IB.Top_Right,
+                    Fill     => Colors.accent,
+                    Ink      => 16#FFFFFF#,
+                    Value    => V.Model.BT.Total,
                     Limit    => 99),
                  when M.Page_System =>
                    (Form     => IB.Count,
@@ -2957,22 +3418,36 @@ package body Settings_View is
       --  3. Active Page Body built & rendered with CuBit.UI.Boxes + Boxes.Render
       if Work_R.w > 80 and then Work_R.h > 80 then
          B.Clear (V.Layout_Tree);
-         B.Begin_Scroll
-           (V.Layout_Tree,
-            Id       => ID_PAGE_SCROLL,
-            Scroll_Y => V.Page_Scroll (V.Model.Active_Page),
-            Padding  => UM.Space_XS,
-            Spacing  => UM.Space_M);
-         case V.Model.Active_Page is
-            when M.Page_Appearance => Build_Appearance_Tree (V);
-            when M.Page_Display    => Build_Display_Tree (V);
-            when M.Page_Input      => Build_Input_Tree (V);
-            when M.Page_Region     => Build_Region_Tree (V);
-            when M.Page_Power      => Build_Power_Tree (V);
-            when M.Page_System     => Build_System_Tree (V);
-            when M.Page_Interfaces => Build_Interfaces_Tree (V);
-         end case;
-         B.End_Box (V.Layout_Tree);
+         if V.Model.Active_Page = M.Page_Bluetooth then
+            --  Fill the full viewport height so the Bluetooth Devices table
+            --  stretches smoothly as the user resizes Settings.
+            B.Begin_Column
+              (V.Layout_Tree,
+               Spacing       => UM.Space_M,
+               Margin        => UM.Space_XS,
+               Width_Growth  => B.Fill,
+               Height_Growth => B.Fill);
+            Build_Bluetooth_Tree (V);
+            B.End_Box (V.Layout_Tree);
+         else
+            B.Begin_Scroll
+              (V.Layout_Tree,
+               Id       => ID_PAGE_SCROLL,
+               Scroll_Y => V.Page_Scroll (V.Model.Active_Page),
+               Padding  => UM.Space_XS,
+               Spacing  => UM.Space_M);
+            case V.Model.Active_Page is
+               when M.Page_Appearance => Build_Appearance_Tree (V);
+               when M.Page_Display    => Build_Display_Tree (V);
+               when M.Page_Input      => Build_Input_Tree (V);
+               when M.Page_Region     => Build_Region_Tree (V);
+               when M.Page_Power      => Build_Power_Tree (V);
+               when M.Page_Bluetooth  => null;
+               when M.Page_System     => Build_System_Tree (V);
+               when M.Page_Interfaces => Build_Interfaces_Tree (V);
+            end case;
+            B.End_Box (V.Layout_Tree);
+         end if;
          B.Arrange (V.Layout_Tree, Work_R);
 
          declare
@@ -2999,6 +3474,8 @@ package body Settings_View is
                      Paint_Display_Blocks (V, C, Idle_St, Map, Full, Damage, Colors);
                   when M.Page_Region =>
                      Paint_Region_Blocks (V, C, Idle_St, Map, Damage, Colors, Action);
+                  when M.Page_Bluetooth =>
+                     Paint_Bluetooth_Blocks (V, C, Idle_St, Map, Damage, Colors);
                   when M.Page_System =>
                      Paint_System_Blocks (V, C, Idle_St, Map, Damage, Colors, Action);
                   when M.Page_Interfaces =>
@@ -3033,6 +3510,8 @@ package body Settings_View is
                      Paint_Display_Blocks (V, C, UI_St, Map, Full, Damage, Colors);
                   when M.Page_Region =>
                      Paint_Region_Blocks (V, C, UI_St, Map, Damage, Colors, Action);
+                  when M.Page_Bluetooth =>
+                     Paint_Bluetooth_Blocks (V, C, UI_St, Map, Damage, Colors);
                   when M.Page_System =>
                      Paint_System_Blocks (V, C, UI_St, Map, Damage, Colors, Action);
                   when M.Page_Interfaces =>
@@ -3112,7 +3591,12 @@ package body Settings_View is
             Ans : MD.Answer;
          begin
             MD.Handle_Key (V.Help_Dialog, (Pressed => Key, Modifiers => Mods), Ans);
-            pragma Unreferenced (Ans);
+            if V.Pending_Forget_Confirm and then Ans /= MD.No_Answer then
+               V.Pending_Forget_Confirm := False;
+               if Ans = MD.Accepted then
+                  Action := Action_BT_Forget;
+               end if;
+            end if;
             Handled := True;
             return;
          end;
@@ -3127,7 +3611,7 @@ package body Settings_View is
             Action := Action_Apply_Page;
             Handled := True;
             return;
-         elsif Key in K.Digit_1 .. K.Digit_7 then
+         elsif Key in K.Digit_1 .. K.Digit_8 then
             declare
                Idx : constant Natural := K.Key'Pos (Key) - K.Key'Pos (K.Digit_1);
             begin
@@ -3141,6 +3625,8 @@ package body Settings_View is
                elsif V.Model.Active_Page = M.Page_Power and then not V.Model.Power_Busy then
                   V.Model.Power_Busy := True;
                   Action := Action_Refresh_Power;
+               elsif V.Model.Active_Page = M.Page_Bluetooth then
+                  Action := Action_BT_Refresh;
                elsif V.Model.Active_Page = M.Page_System and then not V.Model.Snap_Busy then
                   V.Model.Snap_Busy := True;
                   Action := Action_Refresh_Snapshots;
@@ -3195,6 +3681,95 @@ package body Settings_View is
          return;
       end if;
 
+      --  Keyboard navigation inside the Bluetooth Devices table
+      if V.Model.Active_Page = M.Page_Bluetooth and then V.Model.BT.Total > 0 then
+         declare
+            BT      : M.BT_State renames V.Model.BT;
+            Vis     : constant Positive := V.BT_Visible_Rows;
+            Max_Top : constant Natural :=
+              (if BT.Total > Vis then BT.Total - Vis else 0);
+            procedure Ensure_Visible is
+            begin
+               if BT.Selected = 0 then
+                  return;
+               end if;
+               if BT.Selected - 1 < BT.Scroll then
+                  BT.Scroll := BT.Selected - 1;
+               elsif BT.Selected > BT.Scroll + Vis then
+                  BT.Scroll := BT.Selected - Vis;
+               end if;
+               if BT.Scroll > Max_Top then
+                  BT.Scroll := Max_Top;
+               end if;
+            end Ensure_Visible;
+         begin
+            if Key = K.Up then
+               if BT.Selected > 1 then
+                  BT.Selected := BT.Selected - 1;
+               elsif BT.Selected = 0 then
+                  BT.Selected := 1;
+               end if;
+               Ensure_Visible;
+               Handled := True;
+               return;
+            elsif Key = K.Down then
+               if BT.Selected < BT.Total then
+                  BT.Selected := BT.Selected + 1;
+               end if;
+               Ensure_Visible;
+               Handled := True;
+               return;
+            elsif Key = K.Home then
+               BT.Selected := 1;
+               Ensure_Visible;
+               Handled := True;
+               return;
+            elsif Key = K.End_Key then
+               BT.Selected := BT.Total;
+               Ensure_Visible;
+               Handled := True;
+               return;
+            elsif Key = K.Page_Up then
+               if BT.Selected > Vis then
+                  BT.Selected := BT.Selected - Vis;
+               else
+                  BT.Selected := 1;
+               end if;
+               Ensure_Visible;
+               Handled := True;
+               return;
+            elsif Key = K.Page_Down then
+               if BT.Selected + Vis <= BT.Total then
+                  BT.Selected := BT.Selected + Vis;
+               else
+                  BT.Selected := BT.Total;
+               end if;
+               Ensure_Visible;
+               Handled := True;
+               return;
+            elsif Key = K.Enter and then BT.Available and then BT.Powered
+              and then BT.Selected in 1 .. BT.Total
+            then
+               declare
+                  use type M.BT_Peer_Phase;
+                  Sel_P : constant M.BT_Peer_Phase := BT.Devices (BT.Selected).Phase;
+               begin
+                  if Sel_P not in M.BT_Phase_Pairing | M.BT_Phase_Connecting | M.BT_Phase_Configuring_Audio then
+                     if BT.Devices (BT.Selected).Connected then
+                        Action := Action_BT_Disconnect;
+                     elsif BT.Devices (BT.Selected).Paired then
+                        Action := Action_BT_Connect;
+                     else
+                        Action := Action_BT_Pair;
+                     end if;
+                  end if;
+               end;
+               Handled := True;
+               return;
+            end if;
+         end;
+      end if;
+
       if Key = K.Tab then
          if Mods (K.Shift) then
             if V.Model.Active_Page = M.Page_Kind'First then
@@ -3208,6 +3783,9 @@ package body Settings_View is
             else
                V.Model.Active_Page := M.Page_Kind'Succ (V.Model.Active_Page);
             end if;
+         end if;
+         if V.Model.Active_Page = M.Page_Bluetooth then
+            Action := Action_BT_Refresh;
          end if;
          Handled := True;
       end if;

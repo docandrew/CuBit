@@ -63,6 +63,12 @@ package CuBit.Late_Introduction with Pure, SPARK_Mode is
    Refresh_Wifi_Request : constant Unsigned_32 := 16#0265#;
    Refresh_Wifi_Words   : constant := 0;
 
+   --  Refresh a previously granted Bluetooth endpoint after bluetooth.svc
+   --  restarts or hot-swaps (fail-closed: only processes granted
+   --  Role_Bluetooth at launch).
+   Refresh_Bluetooth_Request : constant Unsigned_32 := 16#0266#;
+   Refresh_Bluetooth_Words   : constant := 0;
+
    --  The answers. Introduced carries the endpoint.
    Introduced   : constant Unsigned_32 := 16#F000#;
    --  procmgr kept no decision for this caller and index.

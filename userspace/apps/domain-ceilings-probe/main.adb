@@ -2731,6 +2731,74 @@ begin
                    and then P (2) = Character'Pos ('V') and then P (3) = Character'Pos ('T')
                    and then P (4) = 2 and then P (5) = 2 and then P (6) = 2 and then P (7) = 0,
                    "SEC-029.3: Export_Install_Seed produces opaque Tier_Vault CBVT v2 blob (Passphrase + Recovery slots)");
+
+            --  7b. Export_Install_Seed (Install_Seed_System_Wifi):
+            --      always emits a sealed CBVT v2 Tier_System blob (even with 0
+            --      wifi/* secrets so post-install Wi-Fi persists) and carries
+            --      wifi/* secrets with zero plaintext leak once stored.
+            P := [others => 0];
+            for I in 1 .. IPass'Length loop P (I - 1) := Unsigned_8 (Character'Pos (IPass (I))); end loop;
+            for I in 0 .. 31 loop P (IPass'Length + I) := Unsigned_8 (16#A0# + I); end loop;
+            Msg := M.NULL_MESSAGE;
+            Msg.tag := (label => SP.Export_Install_Seed_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Msg.words := [Unsigned_64 (IPass'Length), 32, SP.Install_Seed_System_Wifi, 0];
+            Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (10_000));
+            Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_OK
+                   and then Msg.words (0) >= 128 and then Msg.words (0) <= 1_024
+                   and then P (0) = Character'Pos ('C') and then P (1) = Character'Pos ('B')
+                   and then P (2) = Character'Pos ('V') and then P (3) = Character'Pos ('T')
+                   and then P (4) = 2 and then P (5) = 0 and then P (6) = 2 and then P (7) = 0,
+                   "SEC-029.8: Export_Install_Seed (System_Wifi) produces sealed empty Tier_System CBVT v2 when no wifi/* secrets exist");
+
+            declare
+               Holder  : constant String := "com.cubit.wifi";
+               WName   : constant String := "wifi/home-a1b2c3d4";
+               WVal    : constant String := "SuperSecretWifiPass2026!";
+               Leaked  : Boolean := False;
+               Out_Len : Natural := 0;
+            begin
+               P := [others => 0];
+               for I in 1 .. Holder'Length loop P (SP.Store_App_Off_Holder + I - 1) := Unsigned_8 (Character'Pos (Holder (I))); end loop;
+               P (SP.Store_App_Off_HLen) := Unsigned_8 (Holder'Length);
+               for I in 1 .. WName'Length loop P (SP.Store_App_Off_Name + I - 1) := Unsigned_8 (Character'Pos (WName (I))); end loop;
+               for I in 1 .. WVal'Length loop P (SP.Store_App_Off_Value + I - 1) := Unsigned_8 (Character'Pos (WVal (I))); end loop;
+               Msg := M.NULL_MESSAGE;
+               Msg.tag := (label => SP.Store_For_App_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+               Msg.words := [SP.Tier_System, Unsigned_64 (WName'Length), Unsigned_64 (WVal'Length), 0];
+               Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (5_000));
+               Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_OK,
+                      "SEC-029.8: Store_For_App stores wifi/home-a1b2c3d4 for com.cubit.wifi in Tier_System");
+
+               P := [others => 0];
+               for I in 1 .. IPass'Length loop P (I - 1) := Unsigned_8 (Character'Pos (IPass (I))); end loop;
+               for I in 0 .. 31 loop P (IPass'Length + I) := Unsigned_8 (16#A0# + I); end loop;
+               Msg := M.NULL_MESSAGE;
+               Msg.tag := (label => SP.Export_Install_Seed_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+               Msg.words := [Unsigned_64 (IPass'Length), 32, SP.Install_Seed_System_Wifi, 0];
+               Tag := CuBit.Memory_Loans.Call_Lending (Secrets_Admin_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (10_000));
+               Out_Len := (if Msg.words (0) <= 4_096 then Natural (Msg.words (0)) else 0);
+               if Out_Len >= WVal'Length then
+                  for Off in 0 .. Out_Len - WVal'Length loop
+                     declare
+                        M_All : Boolean := True;
+                     begin
+                        for K in 0 .. WVal'Length - 1 loop
+                           if P (Off + K) /= Unsigned_8 (Character'Pos (WVal (WVal'First + K))) then
+                              M_All := False; exit;
+                           end if;
+                        end loop;
+                        if M_All then Leaked := True; exit; end if;
+                     end;
+                  end loop;
+               end if;
+               Check (M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = SP.Reply_OK
+                      and then Out_Len in 128 .. 4_096
+                      and then P (0) = Character'Pos ('C') and then P (1) = Character'Pos ('B')
+                      and then P (2) = Character'Pos ('V') and then P (3) = Character'Pos ('T')
+                      and then P (4) = 2 and then P (5) = 0 and then P (6) = 2 and then P (7) = 0
+                      and then not Leaked,
+                      "SEC-029.8: Export_Install_Seed (System_Wifi) seals wifi/* into opaque Tier_System CBVT v2 (zero plaintext)");
+            end;
          end;
       end;
    end if;

@@ -1,12 +1,20 @@
 # CuBit Native SSH-2 + SFTP v3 CLI (`ssh.app`) — FIPS 140-3 & PQC ML-KEM-768.
-# Usable from ccl-console, shell.app, GIT_SSH_COMMAND, and live KVM interop tests.
+# Usable from ccl-console, GIT_SSH_COMMAND, and live KVM interop tests.
+# Zero-exposure SSH keys: delegates Ed25519 signing to com.cubit-os.login-helper.ssh@1
+# (ssh-sign.app) via Scope.Login_Helper — ssh.app holds ZERO secrets.svc handle.
 (Executable_Manifest
   identity => "com.cubit.ssh"
   version => "0.1.0"
   requests => [
     (service "logstore" "logstore")
+    (service "process-manager" "procmgr")
     (network Network_Action.TCP_Connect "0.0.0.0" 96 1 65535 true 8 "network")
-    (service "filesystem" "filesystem")]
-  optional => ["logstore" "filesystem"]
+    (service "filesystem" "filesystem")
+    (Request.Service (Service_Request
+      service => "com.cubit-os.login-helper.ssh@1"
+      binding => "ssh-sign"
+      tier => Role_Tier.Interface))]
+  optional => ["logstore" "procmgr" "filesystem" "ssh-sign"]
   scopes => [
-    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Documents/")])
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Documents/")
+    (Scope.Login_Helper (Login_Helper_Scope [Login_Protocol.SSH_Ed25519] "ssh/*"))])

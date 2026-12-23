@@ -31,9 +31,13 @@ with CuBit.Handles;
 with CuBit.Handles.Memory_Objects;
 package CuBit.Audio is
 
-   --  The mixer endpoint every following call uses (the program's
-   --  startup handle for it); before Bind every call fails.
+   --  The mixer playback endpoint (role 9, DIRECTION_OUTPUT only); before Bind
+   --  every playback call fails.
    procedure Bind (Service : CuBit.Handles.Endpoint);
+
+   --  The distinct audio-capture / microphone endpoint (role 66, DIRECTION_INPUT
+   --  only); playback endpoints can never open microphone capture streams.
+   procedure Bind_Capture (Service : CuBit.Handles.Endpoint);
 
    --  Audio format
    FORMAT_S16LE : constant Unsigned_16 := 0;
@@ -201,6 +205,7 @@ private
 
    type StreamRecord is record
       active     : Boolean := False;
+      isCapture  : Boolean := False;
       streamId   : Unsigned_64 := 0;
       ringAddr   : Unsigned_64 := 0;  --  CAP_MEMORY base in our address space
       ring       : CuBit.Handles.Memory_Objects.Memory;

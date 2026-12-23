@@ -10,11 +10,14 @@
 --  Desktop's Battery item, the CCL console's power.sources).
 --
 --  @description
---  When the snapshot is read, and nothing else: there is no timer and no
---  poll of a source.
+--  When the snapshot is read:
 --    * acpi.svc's power-source watch (Power_ACPI_Watch) answers Changed:
 --      a Notify on a battery or the adapter, a completed publication (the
 --      first one once acpi.svc has started), a changed sample, a failure;
+--    * a bounded periodic fallback refresh (every 30 s, capped by
+--      reading_age_ms) while at least one ACPI battery is present, for
+--      laptop ECs that only fire ACPI Notify on AC plug/unplug or charging
+--      and stay silent during battery discharge;
 --    * an observer asks Read_Now while acpi.svc serves its sources: the
 --      answer waits for one demand read (acpi.svc samples _BST again when
 --      its cached sample is older than reading_age_ms, at most once a

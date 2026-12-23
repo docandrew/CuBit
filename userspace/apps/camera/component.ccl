@@ -1,0 +1,6 @@
+# camera.app: Native CuBitOS UVC Webcam Live Preview & Snapshot App.
+(Component name => "camera" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/lib/uvc" "userspace/lib/image" "userspace/lib/compress"]
+    libraries => ["ui-toolkit"]
+    language => Ada_Language.Ada_2022)))

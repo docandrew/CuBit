@@ -355,6 +355,10 @@ is
         or else Holder_ID = "com.cubit-os.ssh"
       then
          return "SSH";
+      elsif Holder_ID = "com.cubit.wifi" or else Holder_ID = "com.cubit-os.wifi" then
+         return "Wi-Fi";
+      elsif Holder_ID = "com.cubit.llm" or else Holder_ID = "com.cubit-os.llm" then
+         return "LLM Service";
       elsif Holder_ID = "com.cubit.signal" or else Holder_ID = "com.cubit-os.signal" then
          return "Signal";
       elsif Holder_ID = "com.cubit.agent" or else Holder_ID = "com.cubit-os.agent" then

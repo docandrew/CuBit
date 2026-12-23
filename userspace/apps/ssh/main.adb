@@ -20,6 +20,9 @@ with Interfaces; use Interfaces;
 with CuBit.Console_Route;
 with CuBit.Filesystems;
 with CuBit.Handles;
+with CuBit.Handles.Services;
+with CuBit.Login_Helper_Client;
+with CuBit.Login_Helper_Protocol;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
@@ -37,8 +40,11 @@ procedure Main is
    package NC  renames CuBit.Net_Channels;
    package NCL renames CuBit.Net_Channel_Layout;
    package FS  renames CuBit.Filesystems;
+   package LHC renames CuBit.Login_Helper_Client;
+   package LHP renames CuBit.Login_Helper_Protocol;
    use type SSH_Session.Event_Kind;
    use type FS.Open_Options;
+   use type LHP.Login_Outcome;
 
    Ring_Size : constant := 32_768;
 
@@ -552,6 +558,32 @@ procedure Main is
             SSH_KEX.Ed25519_Keypair_From_Seed (Seed, PK, SK);
             SSH_Session.Initialize_Ed25519 (S, User, PK, SK);
          end;
+      elsif Auth_Mode = "secret-ed25519" then
+         declare
+            PK_Raw  : LHC.SSH_Public_Key_Bytes := [others => 0];
+            PK      : Bytes_32 := [others => 0];
+            Outcome : LHP.Login_Outcome := LHP.Helper_Unavailable;
+         begin
+            if not Startup.Procmgr.Present then
+               Say ("FAIL: procmgr capability unavailable for secret-ed25519");
+               Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+               return;
+            end if;
+            LHC.SSH_Get_Public_Key
+              (Procmgr_EP  => CuBit.Handles.Services.Process_Manager.Handle (Startup.Procmgr.Value),
+               Secret_Name => Secret,
+               Public_Key  => PK_Raw,
+               Outcome     => Outcome);
+            if Outcome /= LHP.Authenticated then
+               Say ("FAIL: ssh-sign get-public-key failed (" & LHP.Outcome_Name (Outcome) & ")");
+               Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+               return;
+            end if;
+            for I in 0 .. 31 loop
+               PK (N32 (I)) := Byte (PK_Raw (I));
+            end loop;
+            SSH_Session.Initialize_External_Ed25519 (S, User, PK);
+         end;
       else
          SSH_Session.Initialize_Password (S, User, Secret);
       end if;
@@ -593,6 +625,50 @@ procedure Main is
                when SSH_Session.Evt_Need_Host_Key =>
                   Say ("NEW HOST KEY " & Host & " fingerprint accepted on first use");
                   SSH_Session.Complete_Host_Key_Approval (S, True);
+
+               when SSH_Session.Evt_Need_External_Sign =>
+                  declare
+                     TS_N    : constant N32 := SSH_Session.External_To_Sign_Length (S);
+                     TS_B    : Byte_Seq (0 .. 1023) := [others => 0];
+                     Got_Len : N32 := 0;
+                     Sig_Raw : LHC.SSH_Signature_Bytes := [others => 0];
+                     Sig     : Bytes_64 := [others => 0];
+                     Outcome : LHP.Login_Outcome := LHP.Helper_Unavailable;
+                  begin
+                     SSH_Session.Copy_External_To_Sign (S, TS_B, Got_Len);
+                     if not Startup.Procmgr.Present
+                       or else Got_Len = 0
+                       or else Natural (Got_Len) > LHP.SSH_Max_To_Sign_Bytes
+                     then
+                        Say ("FAIL: ssh-sign unavailable or empty To_Sign (" & N32'Image (TS_N) & ")");
+                        Exec_Done := True;
+                        SFTP_Done := True;
+                     else
+                        declare
+                           TS_U8 : LHC.SSH_Byte_Array (0 .. Natural (Got_Len) - 1);
+                        begin
+                           for I in 0 .. Natural (Got_Len) - 1 loop
+                              TS_U8 (I) := Unsigned_8 (TS_B (N32 (I)));
+                           end loop;
+                           LHC.SSH_Sign_Userauth
+                             (Procmgr_EP  => CuBit.Handles.Services.Process_Manager.Handle (Startup.Procmgr.Value),
+                              Secret_Name => Secret,
+                              To_Sign     => TS_U8,
+                              Signature   => Sig_Raw,
+                              Outcome     => Outcome);
+                        end;
+                        if Outcome /= LHP.Authenticated then
+                           Say ("FAIL: ssh-sign sign-userauth failed (" & LHP.Outcome_Name (Outcome) & ")");
+                           Exec_Done := True;
+                           SFTP_Done := True;
+                        else
+                           for I in 0 .. 63 loop
+                              Sig (N32 (I)) := Byte (Sig_Raw (I));
+                           end loop;
+                           SSH_Session.Complete_External_Ed25519_Sign (S, Sig);
+                        end if;
+                     end if;
+                  end;
 
                when SSH_Session.Evt_Connected =>
                   Say ("CONNECTED kex=" & KEX_Name (S.Negotiated.KEX)
@@ -771,6 +847,6 @@ begin
       end if;
    end;
 
-   Say ("usage: ssh.app <host> <port> <user> <password|ed25519> <secret> <exec|sftp-ls|sftp-get|sftp-put|self-test> <arg> [arg2]");
+   Say ("usage: ssh.app <host> <port> <user> <password|ed25519|secret-ed25519> <secret> <exec|sftp-ls|sftp-get|sftp-put|self-test> <arg> [arg2]");
    Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
 end Main;

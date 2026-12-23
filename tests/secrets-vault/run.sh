@@ -29,6 +29,8 @@ if [ "$prove" -eq 1 ]; then
     imap_login_protocol.ads imap_login_protocol.adb \
     smtp_login_protocol.ads smtp_login_protocol.adb \
     http_auth_protocol.ads http_auth_protocol.adb \
+    ssh_sign_protocol.ads ssh_sign_protocol.adb \
+    wifi_secret_names.ads wifi_secret_names.adb \
     cubit-interface_declarations.ads cubit-interface_declarations.adb \
     tpm2_protocol.ads tpm2_protocol.adb \
     tpm2_session_crypto.ads tpm2_session_crypto.adb \

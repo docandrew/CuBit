@@ -484,7 +484,7 @@ procedure main is
    procedure Free_Held_Scopes is new Ada.Unchecked_Deallocation
      (Held_Scope_Array, Held_Scope_Array_Access);
    --  Service roles below this are tracked as held; others never pass on.
-   TRACKED_SERVICE_ROLES : constant := 64;
+   TRACKED_SERVICE_ROLES : constant := Domain_Policy.Max_Service_Roles;
    --  Per role, the rights of each endpoint held (Launch_Attenuation).
    type Role_Holdings is array (0 .. TRACKED_SERVICE_ROLES - 1) of LAtt.Held_Masks;
    --  The network scopes a process was granted, which a child it launches
@@ -714,9 +714,12 @@ procedure main is
 
    --  netstack releases what Owner held: channels, listeners, arenas,
    --  scopes and their reservations (CuBit.Network_Authority.OP_RELEASE_OWNER).
-   procedure releaseNetworkOwner (owner : Process_ID) is
+   procedure releaseNetworkOwner
+     (owner    : Process_ID;
+      Deadline : Unsigned_64 := CuBit.Messages.Wait_Forever)
+   is
       request : Message := NULL_MESSAGE;
-      ignore : MessageTag;
+      tag     : MessageTag;
    begin
       if owner = No_Process then
          return;
@@ -724,15 +727,21 @@ procedure main is
       request.tag.label := CuBit.Network_Authority.OP_RELEASE_OWNER;
       request.tag.length := 1;
       request.words (0) := To_Word (owner);
-      ignore := capCall (PH.Network_Policy, request, CuBit.Messages.Wait_Forever);
+      tag := capCall (PH.Network_Policy, request, Deadline);
+      if Ending_Of (tag) = Call_Timed_Out then
+         Warnings.Warn ("procmgr: releaseNetworkOwner timed out for pid" & Image (owner));
+      end if;
    end releaseNetworkOwner;
 
    --  filesystem.svc releases what Owner held: handles (buffered writes
    --  harvested first), its request queue and grants, its access profile
    --  (CuBit.Filesystems.OP_RELEASE_OWNER).
-   procedure releaseFilesystemOwner (owner : Process_ID) is
+   procedure releaseFilesystemOwner
+     (owner    : Process_ID;
+      Deadline : Unsigned_64 := CuBit.Messages.Wait_Forever)
+   is
       request : Message := NULL_MESSAGE;
-      ignore : MessageTag;
+      tag     : MessageTag;
    begin
       if owner = No_Process then
          return;
@@ -740,7 +749,10 @@ procedure main is
       request.tag.label := CuBit.Filesystems.OP_RELEASE_OWNER;
       request.tag.length := 1;
       request.words (0) := To_Word (owner);
-      ignore := capCall (PH.Filesystem, request, CuBit.Messages.Wait_Forever);
+      tag := capCall (PH.Filesystem, request, Deadline);
+      if Ending_Of (tag) = Call_Timed_Out then
+         Warnings.Warn ("procmgr: releaseFilesystemOwner timed out for pid" & Image (owner));
+      end if;
    end releaseFilesystemOwner;
 
    --  The kernel's process list still holds pid.
@@ -820,11 +832,17 @@ procedure main is
       --  it may call LI.Refresh_Wifi_Request after a live wifi.svc hot-swap.
       Wifi_Client      : Boolean := False;
       Wifi_Rights      : Unsigned_64 := 0;
+      --  Process was granted an untagged Role_Bluetooth endpoint at launch, so
+      --  it may call LI.Refresh_Bluetooth_Request after a live bluetooth.svc hot-swap.
+      Bluetooth_Client : Boolean := False;
+      Bluetooth_Rights : Unsigned_64 := 0;
       --  COMP-001: transitive-authority summary & on-demand activation depth.
       Has_Network         : Boolean := False;
       Activation_Depth    : Natural := 0;
-      --  SEC-029.7 C2 & H4: Login Helper manifest protocol mask & declared Needs.
+      --  SEC-029.7 C2 & H4 / SEC-029.8: Login Helper manifest protocol mask,
+      --  Per_Caller attested bound owner PID, & declared Needs.
       Login_Proto_Mask    : CuBit.Login_Helper_Protocol.Protocol_Mask := 0;
+      Login_Bound_Owner   : Process_ID := No_Process;
       Declared_Need_Total : CuBit.Interface_Declarations.Need_Count := 0;
       Declared_Needs      : CuBit.Interface_Declarations.Need_Array :=
         [others => (others => <>)];
@@ -979,9 +997,12 @@ procedure main is
                              Desktop_Rights => 0,
                              Wifi_Client => False,
                              Wifi_Rights => 0,
+                             Bluetooth_Client => False,
+                             Bluetooth_Rights => 0,
                              Has_Network => False,
                              Activation_Depth => 0,
                              Login_Proto_Mask => 0,
+                             Login_Bound_Owner => No_Process,
                              Declared_Need_Total => 0,
                              Declared_Needs => [others => (others => <>)]);
       if Next_Launch_Sequence < Unsigned_64'Last then
@@ -2502,7 +2523,9 @@ procedure main is
       Role = CuBit.File_Picker_Protocol.Service_Role or else
       Role = CuBit.Snapshot_Protocol.Service_Role or else
       Role = 60 or else
-      Role = Unsigned_64 (Domain_Policy.Role_Models));
+      Role = Unsigned_64 (Domain_Policy.Role_Models) or else
+      Role = Unsigned_64 (Domain_Policy.Role_Camera) or else
+      Role = Unsigned_64 (Domain_Policy.Role_Bluetooth));
 
    --  For each launched-service role: the live process procmgr started with
    --  its registration, until that process exits.
@@ -2609,7 +2632,8 @@ procedure main is
 
    --  The role whose service answers a manifest's service request for Role.
    function Provider_Role_Of (Role : Unsigned_64) return Unsigned_64 is
-     (if Role = CuBit.Audio_Control.Service_Role then DRIVER_MIXER
+     (if Role = CuBit.Audio_Control.Service_Role
+        or else Role = CuBit.Audio_Control.Capture_Service_Role then DRIVER_MIXER
       elsif Role = CuBit.Clock_Control.Service_Role then DRIVER_CLOCK
       elsif Role = CuBit.Log_Protocol.Observer_Service_Role
         or else Role = CuBit.Log_Protocol.Control_Service_Role then DRIVER_LOGSTORE
@@ -2955,8 +2979,11 @@ procedure main is
    type Device_Manager_Request is record
       Role, Tag : Unsigned_64;
    end record;
-   Device_Manager_Requests : constant array (1 .. 3) of Device_Manager_Request :=
-     [(DRIVER_LOGSTORE, 0), (DRIVER_DESKTOP, 0), (DRIVER_ACPI, CuBit.ACPI_Devices.Authority_Tag)];
+   Device_Manager_Requests : constant array (1 .. 4) of Device_Manager_Request :=
+     [(DRIVER_LOGSTORE, 0),
+      (DRIVER_DESKTOP, 0),
+      (DRIVER_ACPI, CuBit.ACPI_Devices.Authority_Tag),
+      (CuBit.Secrets_Protocol.Service_Role, 0)];
    Device_Manager_Kept : Process_ID := No_Process;
 
    procedure keepDeviceManagerRequests is
@@ -2983,6 +3010,25 @@ procedure main is
      (if D.Tag /= 0 then Badged (Service, Manifest_Rights (D.Rights), D.Tag)
       else Copy (Service, Manifest_Rights (D.Rights)));
 
+   procedure Note_Late_Refreshable (Holder : Process_ID; D : LIL.Decision) is
+      Known : constant Records.Index :=
+        (if Holder /= No_Process then Records.Find (Holder) else 0);
+   begin
+      if D.Tag /= 0 or else Known = 0 or else not Records.Values (Known).Valid then
+         return;
+      end if;
+      if D.Role = DRIVER_DESKTOP then
+         Records.Values (Known).Desktop_Client := True;
+         Records.Values (Known).Desktop_Rights := D.Rights;
+      elsif D.Role = DRIVER_WIFI then
+         Records.Values (Known).Wifi_Client := True;
+         Records.Values (Known).Wifi_Rights := D.Rights;
+      elsif D.Role = Service_Role (Domain_Policy.Role_Bluetooth) then
+         Records.Values (Known).Bluetooth_Client := True;
+         Records.Values (Known).Bluetooth_Rights := D.Rights;
+      end if;
+   end Note_Late_Refreshable;
+
    function lateAnswer (Label : Unsigned_32) return Message is
      ((tag => (label => Label, length => 0, protocol => 0, ipc => <>, reserved => 0),
        authorityTag => 0, words => [others => 0], senderDomain => <>));
@@ -2990,6 +3036,11 @@ procedure main is
    --  A provider of Role started; Service is its endpoint. Every holder
    --  waiting for one is introduced: devmgr by an offer, a program by the
    --  answer to its kept call (its decision is then used up).
+   procedure Ensure_System_Broker_Endpoint
+     (Ep      : H.Endpoint;
+      Context : String;
+      OK      : out Boolean);
+
    procedure introduceAll (Role : Unsigned_64; Service : CuBit.Handles.Endpoint) is
       use type HIPC.Reply_Outcome;
       S : LIL.Slot_Count;
@@ -3010,16 +3061,41 @@ procedure main is
                offerToDeviceManager (D.Role, Service, D.Tag);
             else
                declare
-                  Sent : constant HIPC.Reply_Result := HIPC.Reply_Saved_With
-                    (Late_Replies (S), lateAnswer (LI.Introduced), [HIPC.Copied (lateCopy (D, Service))]);
+                  Known     : constant Records.Index := Records.Find (Holder);
+                  Broker_OK : Boolean := True;
+                  Sent      : HIPC.Reply_Result;
                begin
-                  if Sent.Outcome = HIPC.Transferred then
-                     Warnings.Inform ("procmgr: pid" & Image (Holder) & " introduced late to role" &
-                                      Unsigned_64'Image (D.Role) & " (its entry" &
-                                      Unsigned_64'Image (D.Index) & ")");
-                  else
+                  if Known /= 0
+                    and then Records.Values (Known).Valid
+                    and then Domain_Identities."/="
+                               (Records.Values (Known).Domain, Domain_Identities.System_Domain)
+                    and then H.Valid (PH.Domain_Authority)
+                  then
+                     Ensure_System_Broker_Endpoint (Service, "late introduction", Broker_OK);
+                  end if;
+                  if not Broker_OK then
+                     if H.Valid (Late_Replies (S)) then
+                        declare
+                           Ignore_C : HIPC.Close_Result;
+                           pragma Unreferenced (Ignore_C);
+                        begin
+                           Ignore_C := HIPC.Close (Late_Replies (S));
+                        end;
+                     end if;
                      Warnings.Warn ("procmgr: late introduction of pid" & Image (Holder) &
-                                    " to role" & Unsigned_64'Image (D.Role) & " not delivered");
+                                    " to role" & Unsigned_64'Image (D.Role) & " refused (broker marking)");
+                  else
+                     Sent := HIPC.Reply_Saved_With
+                       (Late_Replies (S), lateAnswer (LI.Introduced), [HIPC.Copied (lateCopy (D, Service))]);
+                     if Sent.Outcome = HIPC.Transferred then
+                        Note_Late_Refreshable (Holder, D);
+                        Warnings.Inform ("procmgr: pid" & Image (Holder) & " introduced late to role" &
+                                         Unsigned_64'Image (D.Role) & " (its entry" &
+                                         Unsigned_64'Image (D.Index) & ")");
+                     else
+                        Warnings.Warn ("procmgr: late introduction of pid" & Image (Holder) &
+                                       " to role" & Unsigned_64'Image (D.Role) & " not delivered");
+                     end if;
                   end if;
                   Late_Replies (S) := H.No_Reply;
                   LIL.Remove (Late, S);
@@ -3083,18 +3159,37 @@ procedure main is
       Service := providerFor (Late (S).Role);
       if Valid (Service) and then not Introduce_When_Registered (Late (S).Role) then
          declare
-            Sent : constant HIPC.Reply_Result :=
-              HIPC.Reply_With
-                (Sender, lateAnswer (LI.Introduced), [HIPC.Copied (lateCopy (Late (S), Service))]);
+            Known     : constant Records.Index := Records.Find (Sender);
+            Broker_OK : Boolean := True;
          begin
-            if Sent.Outcome = HIPC.Refused then
-               Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
-            else
-               Warnings.Inform ("procmgr: pid" & Image (Sender) & " introduced late to role" &
-                                Unsigned_64'Image (Late (S).Role) & " (its entry" &
-                                Unsigned_64'Image (Late (S).Index) & ", at once)");
+            if Known /= 0
+              and then Records.Values (Known).Valid
+              and then Domain_Identities."/="
+                         (Records.Values (Known).Domain, Domain_Identities.System_Domain)
+              and then H.Valid (PH.Domain_Authority)
+            then
+               Ensure_System_Broker_Endpoint (Service, "await introduction", Broker_OK);
             end if;
-            LIL.Remove (Late, S);
+            if not Broker_OK then
+               Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+               LIL.Remove (Late, S);
+               return;
+            end if;
+            declare
+               Sent : constant HIPC.Reply_Result :=
+                 HIPC.Reply_With
+                   (Sender, lateAnswer (LI.Introduced), [HIPC.Copied (lateCopy (Late (S), Service))]);
+            begin
+               if Sent.Outcome = HIPC.Refused then
+                  Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+               else
+                  Note_Late_Refreshable (Sender, Late (S));
+                  Warnings.Inform ("procmgr: pid" & Image (Sender) & " introduced late to role" &
+                                   Unsigned_64'Image (Late (S).Role) & " (its entry" &
+                                   Unsigned_64'Image (Late (S).Index) & ", at once)");
+               end if;
+               LIL.Remove (Late, S);
+            end;
          end;
          return;
       end if;
@@ -3202,6 +3297,12 @@ procedure main is
       elsif Role = CuBit.TPM_Protocol.Service_Role then
          --  SEC-029.4: Ring-3 TPM 2.0 sealing & NV anti-rollback driver.
          return Identity = "com.cubit-os.tpm";
+      elsif Role = Unsigned_64 (Domain_Policy.Role_Camera) then
+         --  Capability-confined UVC webcam broker (camera.svc), System-domain startup only.
+         return systemStartup and then Identity = "com.cubit.camera";
+      elsif Role = Unsigned_64 (Domain_Policy.Role_Bluetooth) then
+         --  Native Bluetooth HCI/L2CAP/SDP/A2DP/HID daemon, System-domain startup only.
+         return systemStartup and then Identity = "com.cubit.bluetooth";
       end if;
       return False;
    end registrationAllowed;
@@ -3376,8 +3477,11 @@ procedure main is
    Attest_Key_Synced_TLS_PID     : Process_ID := No_Process;
    Attest_Key_Synced_Secrets_PID : Process_ID := No_Process;
    Secrets_Identities_Synced_PID : Process_ID := No_Process;
+   Wifi_Secrets_Synced_PID       : Process_ID := No_Process;
+   Wifi_Secrets_Policy_PID       : Process_ID := No_Process;
 
    procedure Sync_Secrets_Identities_If_Ready;
+   procedure Sync_Wifi_Secrets_Identity_If_Ready;
 
    --  SEC-029.7 C1: Sync the per-boot 256-bit FIPS DRBG Login Attestation Key
    --  from secrets.svc (Policy_Tag) into tls.svc (Policy_Tag), keeping ZERO
@@ -3394,6 +3498,7 @@ procedure main is
          return;
       end if;
       Sync_Secrets_Identities_If_Ready;
+      Sync_Wifi_Secrets_Identity_If_Ready;
       if TLS_Policy_PID = Attest_Key_Synced_TLS_PID
         and then Secrets_Policy_PID = Attest_Key_Synced_Secrets_PID
       then
@@ -3447,7 +3552,8 @@ procedure main is
      (PID               : Process_ID;
       Domain            : Domain_Identities.Domain_Identity;
       Pkg_ID            : String;
-      Helper_Proto_Mask : CuBit.Login_Helper_Protocol.Protocol_Mask := 0)
+      Helper_Proto_Mask : CuBit.Login_Helper_Protocol.Protocol_Mask := 0;
+      Bound_Owner_PID   : Process_ID := No_Process)
    is
       LIdx : constant Natural := launchIndex (PID);
       Sc_Cnt : Natural := 0;
@@ -3500,12 +3606,17 @@ procedure main is
          Msg.tag :=
            (label => CuBit.Secrets_Protocol.Set_Process_Identity_Operation,
             length => 4, protocol => 0, ipc => <>, reserved => 0);
+         --  When Helper_Proto_Mask /= 0, Login Helpers always have Sc_Cnt = 0
+         --  so words (3) carries the procmgr-attested Per_Caller Bound_Owner_PID.
          Msg.words :=
            [To_Word (PID),
             Domain_Identities.To_Word (Domain),
             Unsigned_64 (Pkg_ID'Length)
               or Shift_Left (Unsigned_64 (Helper_Proto_Mask), 8),
-            Unsigned_64 (Sc_Cnt)];
+            (if CuBit.Login_Helper_Protocol."/=" (Helper_Proto_Mask, 0) then
+                (if Bound_Owner_PID /= No_Process then To_Word (Bound_Owner_PID) else 0)
+             else
+                Unsigned_64 (Sc_Cnt))];
          Tag := CuBit.Memory_Loans.Call_Lending
            (Secrets_Policy, Msg, Secrets_Scope_Buf, Writable => False,
             Deadline => Deadline_After (500));
@@ -3541,10 +3652,86 @@ procedure main is
               (Records.Values (Slot).PID,
                Records.Values (Slot).Domain,
                Records.Values (Slot).Identity
-                 (1 .. Records.Values (Slot).Identity_Length));
+                 (1 .. Records.Values (Slot).Identity_Length),
+               Helper_Proto_Mask => Records.Values (Slot).Login_Proto_Mask,
+               Bound_Owner_PID   => Records.Values (Slot).Login_Bound_Owner);
          end if;
       end loop;
+      Sync_Wifi_Secrets_Identity_If_Ready;
    end Sync_Secrets_Identities_If_Ready;
+
+   --  SEC-029: wifi.svc is spawned by devmgr rather than procmgr, so procmgr
+   --  attests the kernel-registered DRIVER_WIFI PID directly to secrets.svc
+   --  with Scope.Secrets [Read Write_Only] "wifi/*" (and updates cleanly on
+   --  live wifi.svc hot-swap or secrets.svc restart).
+   procedure Sync_Wifi_Secrets_Identity_If_Ready is
+      Wifi_PID : constant Process_ID := Registered_Driver (DRIVER_WIFI);
+      Pkg_ID   : constant String := "com.cubit.wifi";
+      Pat      : constant String := "wifi/*";
+      Msg      : Message := NULL_MESSAGE;
+      Tag      : MessageTag;
+   begin
+      if Registrants (CuBit.Secrets_Protocol.Service_Role) = No_Process
+        or else Wifi_PID = No_Process
+        or else not ensureSecretsPolicy
+      then
+         return;
+      end if;
+      if Wifi_Secrets_Synced_PID = Wifi_PID
+        and then Wifi_Secrets_Policy_PID = Secrets_Policy_PID
+      then
+         return;
+      end if;
+      if Wifi_Secrets_Synced_PID /= No_Process
+        and then Wifi_Secrets_Synced_PID /= Wifi_PID
+        and then Wifi_Secrets_Policy_PID = Secrets_Policy_PID
+      then
+         declare
+            Rev_Msg : Message := NULL_MESSAGE;
+            Ignore  : MessageTag;
+            pragma Unreferenced (Ignore);
+         begin
+            Rev_Msg.tag :=
+              (label => CuBit.Secrets_Protocol.Revoke_Process_Operation,
+               length => 1, protocol => 0, ipc => <>, reserved => 0);
+            Rev_Msg.words (0) := To_Word (Wifi_Secrets_Synced_PID);
+            Ignore := capCall (Secrets_Policy, Rev_Msg, Deadline_After (200));
+         end;
+      end if;
+      declare
+         Page : array (0 .. 4_095) of Unsigned_8
+           with Import, Address => Secrets_Scope_Buf.Base;
+         Base : constant Natural := CuBit.Secrets_Protocol.Policy_Identity_Bytes;
+      begin
+         Page := [others => 0];
+         for I in 0 .. Pkg_ID'Length - 1 loop
+            Page (I) := Unsigned_8 (Character'Pos (Pkg_ID (Pkg_ID'First + I)));
+         end loop;
+         Page (Base)     := CuBit.Secrets_Protocol.Right_Read or CuBit.Secrets_Protocol.Right_Write_Only;
+         Page (Base + 1) := Unsigned_8 (Pat'Length);
+         Page (Base + 2) := 0;
+         for K in 0 .. Pat'Length - 1 loop
+            Page (Base + 8 + K) := Unsigned_8 (Character'Pos (Pat (Pat'First + K)));
+         end loop;
+         Msg.tag :=
+           (label => CuBit.Secrets_Protocol.Set_Process_Identity_Operation,
+            length => 4, protocol => 0, ipc => <>, reserved => 0);
+         Msg.words :=
+           [To_Word (Wifi_PID),
+            Domain_Identities.To_Word (Domain_Identities.System_Domain),
+            Unsigned_64 (Pkg_ID'Length),
+            1];
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Secrets_Policy, Msg, Secrets_Scope_Buf, Writable => False,
+            Deadline => Deadline_After (500));
+         if Tag.label = REPLY_OK then
+            Wifi_Secrets_Synced_PID := Wifi_PID;
+            Wifi_Secrets_Policy_PID := Secrets_Policy_PID;
+         else
+            debugPrint ("procmgr: secrets identity/scope install rejected for com.cubit.wifi" & LF);
+         end if;
+      end;
+   end Sync_Wifi_Secrets_Identity_If_Ready;
 
    ---------------------------------------------------------------------------
    --  Delegated places (CuBit.Launch_Grants): how many the launch carries,
@@ -3667,6 +3854,7 @@ procedure main is
    pendingPureWorker         : Boolean := False;
    pendingLoginHelper        : Boolean := False;
    pendingLoginProtoMask     : CuBit.Login_Helper_Protocol.Protocol_Mask := 0;
+   pendingLoginBoundOwner    : Process_ID := No_Process;
    pendingActivationDepth    : Natural := 0;
 
    type Provider_Program_Name is record
@@ -3982,6 +4170,10 @@ procedure main is
       then
          FS_Ensure_Dir (Home & "/Documents");
          FS_Ensure_Dir (Home & "/Downloads");
+         FS_Ensure_Dir (Home & "/Pictures");
+         FS_Ensure_Dir (Home & "/Screenshots");
+         FS_Ensure_Dir (Home & "/Music");
+         FS_Ensure_Dir (Home & "/Recordings");
       end if;
    end Ensure_Zone_Home_Dir;
 
@@ -4130,6 +4322,60 @@ procedure main is
          end if;
       end;
    end handleRefreshWifi;
+
+   procedure handleRefreshBluetooth (Sender : Process_ID; Request : Message) is
+      use type HIPC.Reply_Outcome;
+      Known     : constant Records.Index := Records.Find (Sender);
+      BT_Role   : constant Service_Role := Service_Role (Domain_Policy.Role_Bluetooth);
+      Service   : CuBit.Handles.Endpoint;
+      Broker_OK : Boolean := True;
+      Ignore    : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if Request.tag.length /= LI.Refresh_Bluetooth_Words
+        or else Sender = No_Process
+        or else Known = 0
+        or else not Records.Values (Known).Valid
+        or else not Records.Values (Known).Bluetooth_Client
+      then
+         Ignore := reply (Sender, lateAnswer (LI.Not_Declared));
+         return;
+      end if;
+      Service := providerFor (BT_Role);
+      if Registered_Driver (BT_Role) = No_Process
+        or else not Valid (Service)
+      then
+         Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+         return;
+      end if;
+      if Domain_Identities."/=" (Records.Values (Known).Domain, Domain_Identities.System_Domain)
+        and then H.Valid (PH.Domain_Authority)
+      then
+         Ensure_System_Broker_Endpoint (Service, "bluetooth refresh", Broker_OK);
+         if not Broker_OK then
+            Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+            return;
+         end if;
+      end if;
+      declare
+         Kept : constant H.Rights := Manifest_Rights (Records.Values (Known).Bluetooth_Rights);
+         Id   : constant String :=
+           Records.Values (Known).Identity (1 .. Records.Values (Known).Identity_Length);
+         BT_Tag : constant Unsigned_64 :=
+           (if Domain_Identities."=" (Records.Values (Known).Domain, Domain_Identities.System_Domain)
+              or else Id = "com.cubit-os.settings"
+              or else Id = "com.cubit.desktop"
+              or else Id = "com.cubit.ccl-console"
+            then 16#4254_4144_4D49_0001#  --  CuBit.Bluetooth_Protocol.BT_Admin_Tag
+            else 16#4254_4F42_5356_0001#); --  CuBit.Bluetooth_Protocol.BT_Observer_Tag
+         Sent : constant HIPC.Reply_Result :=
+           HIPC.Reply_With (Sender, lateAnswer (LI.Introduced), [HIPC.Copied (Badged (Service, Kept, BT_Tag))]);
+      begin
+         if Sent.Outcome = HIPC.Refused then
+            Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+         end if;
+      end;
+   end handleRefreshBluetooth;
 
    --  Resolve logical "@home" / "@home/<subpath>" manifest scopes against the
    --  target Trust Domain's canonical home root (CTX-003.1/2). Only
@@ -5297,8 +5543,10 @@ procedure main is
       --  so it also gets the introducer endpoint for live desktop reconnect.
       Desktop_Client_Granted : Boolean := False;
       Desktop_Client_Rights  : Unsigned_64 := 0;
-      Wifi_Client_Granted    : Boolean := False;
-      Wifi_Client_Rights     : Unsigned_64 := 0;
+      Wifi_Client_Granted      : Boolean := False;
+      Wifi_Client_Rights       : Unsigned_64 := 0;
+      Bluetooth_Client_Granted : Boolean := False;
+      Bluetooth_Client_Rights  : Unsigned_64 := 0;
       --  Declared requests a launched child does not get: optional ones its
       --  launcher does not hold (Launch_Attenuation.Withheld).
       Withheld : array (ST.Entry_Index) of Boolean := [others => False];
@@ -5932,12 +6180,40 @@ procedure main is
             Issued_Tag := CuBit.Display_Capture.Authority_Tag;
          elsif isAudioControl then
             Issued_Tag := CuBit.Audio_Control.Authority_Tag;
+         elsif Role = CuBit.Audio_Control.Capture_Service_Role then
+            Issued_Tag := CuBit.Audio_Control.Capture_Authority_Tag;
          elsif Role = DRIVER_MIXER then
-            Issued_Tag := CuBit.Audio_Control.Playback_Authority_Tag;
+            if Target_Domain = DI.System_Domain and then pkgId (1 .. pkgIdLen) = "com.cubit.bluetooth" then
+               Issued_Tag := 16#4254_5349_4E4B_0001#;  --  CuBit.Bluetooth_Protocol.BT_Sink_Authority_Tag
+            else
+               Issued_Tag := CuBit.Audio_Control.Playback_Authority_Tag;
+            end if;
+         elsif Role = DRIVER_DEVMGR and then Target_Domain = DI.System_Domain then
+            if pkgId (1 .. pkgIdLen) = "com.cubit.bluetooth" then
+               Issued_Tag := 16#444D_4254_4341_0001#;  --  CuBit.USB_BT_Protocol.Devmgr_BT_Caller_Tag
+            elsif pkgId (1 .. pkgIdLen) = "com.cubit.camera" then
+               Issued_Tag := 16#444D_5649_4445_0001#;  --  CuBit.USB_Video_Protocol.Devmgr_Video_Caller_Tag
+            end if;
          elsif Role = 60 then
             Issued_Tag := 16#5553_4241_5544_0001#;
          elsif Role = Unsigned_64 (Domain_Policy.Role_Models) then
             Issued_Tag := 16#4D4F_4445_4C53_0001#;
+         elsif Role = Unsigned_64 (Domain_Policy.Role_Camera) then
+            if pkgId (1 .. pkgIdLen) = "com.cubit.desktop" then
+               Issued_Tag := 16#4341_4D45_5241_0002#;  --  CuBit.Camera_Protocol.Camera_Observer_Tag
+            else
+               Issued_Tag := 16#4341_4D45_5241_0001#;  --  CuBit.Camera_Protocol.Camera_Client_Tag
+            end if;
+         elsif Role = Unsigned_64 (Domain_Policy.Role_Bluetooth) then
+            if Target_Domain = DI.System_Domain
+              or else pkgId (1 .. pkgIdLen) = "com.cubit-os.settings"
+              or else pkgId (1 .. pkgIdLen) = "com.cubit.desktop"
+              or else pkgId (1 .. pkgIdLen) = "com.cubit.ccl-console"
+            then
+               Issued_Tag := 16#4254_4144_4D49_0001#;  --  CuBit.Bluetooth_Protocol.BT_Admin_Tag
+            else
+               Issued_Tag := 16#4254_4F42_5356_0001#;  --  CuBit.Bluetooth_Protocol.BT_Observer_Tag
+            end if;
          elsif isClockControl then
             Issued_Tag := CuBit.Clock_Control.Authority_Tag;
          elsif isDiskInstall then
@@ -6080,6 +6356,9 @@ procedure main is
             elsif Provider_Role = DRIVER_WIFI and then Issued_Tag = 0 then
                Wifi_Client_Granted := True;
                Wifi_Client_Rights  := Unsigned_64 (R.Rights);
+            elsif Provider_Role = Service_Role (Domain_Policy.Role_Bluetooth) then
+               Bluetooth_Client_Granted := True;
+               Bluetooth_Client_Rights  := Unsigned_64 (R.Rights);
             end if;
             if Supervisor_Badged then
                debugPrint ("procmgr: " & name & ": " & String (Item.Label.Text (1 .. Item.Label.Length)) &
@@ -6155,6 +6434,8 @@ procedure main is
                            or else Role = CuBit.Llm_Protocol.Service_Role
                            or else Role = CuBit.Snapshot_Protocol.Service_Role
                            or else Role = Unsigned_64 (DP.Role_Models)
+                           or else Role = Unsigned_64 (DP.Role_Camera)
+                           or else Role = Unsigned_64 (DP.Role_Bluetooth)
                            or else Role = DRIVER_ACPI)
                then
                   declare
@@ -7156,6 +7437,62 @@ procedure main is
          end if;
       end Mint_Interface;
 
+      --  SEC-029.4: Request narrowed 20 KiB TPM 2.0 MMIO window (0xFED4_0000)
+      --  from devmgr strictly for System-domain com.cubit-os.tpm.
+      procedure Mint_TPM_MMIO
+        (Index : ST.Entry_Index; Handle : out Unsigned_64; Outcome : out SB.Mint_Outcome)
+      is
+         use type H.ABI.Kind;
+         Request  : Message := NULL_MESSAGE;
+         Received : HIPC.Carried;
+         Tag      : MessageTag;
+         Ignore   : HIPC.Close_Result;
+      begin
+         Handle := ST.No_Handle;
+         Outcome := SB.Not_Available;
+         if not Valid (PH.Device_Manager) then
+            return;
+         end if;
+         Request.tag :=
+           (label => CuBit.TPM_Protocol.Op_Devmgr_Get_TPM_MMIO, length => 0,
+            protocol => 0, ipc => <>, reserved => 0);
+         Tag := HIPC.Call_Accepting
+           (PH.Device_Manager, Request, Deadline_After (1_000), Received);
+         if Tag.label = REPLY_OK then
+            declare
+               Taken : constant HIPC.Accepted_Device_Memory :=
+                 HIPC.Accept_Device_Memory (Received);
+               What  : constant HIPC.Description :=
+                 (if Taken.OK then HIPC.Describe (Taken.Value)
+                  else (Current => False, Why => H.ABI.Invalid_Handle));
+            begin
+               if Taken.OK and then What.Current
+                 and then What.Kind = H.ABI.Device_Memory
+                 and then What.Object = CuBit.TPM_Protocol.TPM_MMIO_Base
+                 and then What.Parameter >= CuBit.TPM_Protocol.TPM_MMIO_Bytes
+                 and then What.Held.Read and then What.Held.Write
+               then
+                  Install (Copy (Taken.Value, H.Read_Write), Handle, Outcome);
+                  if Outcome = SB.Granted then
+                     debugPrint ("procmgr: TPM 2.0 MMIO capability (0xFED40000 +20KiB) granted to " &
+                                 name & LF);
+                  end if;
+               end if;
+               if Taken.OK then
+                  Ignore := HIPC.Close (Taken.Value);
+               else
+                  Ignore := HIPC.Close (Received);
+               end if;
+            end;
+         else
+            Ignore := HIPC.Close (Received);
+         end if;
+         recordAuthority
+           (newPID, Index, AUTH_SOURCE_CONFIG_POLICY, AUTH_REASON_MANIFEST_REQUEST,
+            CAP_TYPE_DEVICE_MEM, True, Outcome = SB.Granted, Mask (H.Read_Write),
+            CuBit.TPM_Protocol.TPM_MMIO_Base, CuBit.TPM_Protocol.TPM_MMIO_Bytes);
+      end Mint_TPM_MMIO;
+
       procedure Mint
         (Into : in out Build_Context; Item : ST.Startup_Entry; Index : ST.Entry_Index;
          Handle : out Unsigned_64; Outcome : out SB.Mint_Outcome)
@@ -7172,12 +7509,19 @@ procedure main is
             return;
          end if;
          --  A device-resource entry is supplied only by an admitted typed
-         --  ACPI window. Other resources, including DMA, remain devmgr-owned.
+         --  ACPI window or narrowed TPM 2.0 MMIO grant. Other resources remain devmgr-owned.
          if View.Request_Of (Index) = 0 then
             if Item.Kind = ST.IO_Ports and then CMOS_Window.Binding = Index
               and then CMOS_Window.Status = CMOS_Windows.Admitted
             then
                Mint_ACPI_Resource_Window (Index, Handle, Outcome);
+            elsif Item.Kind = ST.Device_Memory
+              and then Target_Domain = DI.System_Domain
+              and then pkgIdLen > 0
+              and then pkgId (1 .. pkgIdLen) = "com.cubit-os.tpm"
+              and then String (Item.Label.Text (1 .. Item.Label.Length)) = "tpm-mmio"
+            then
+               Mint_TPM_MMIO (Index, Handle, Outcome);
             elsif Item.Kind = ST.Scheduling then
                Mint_Scheduling (Index, Handle, Outcome);
             else
@@ -8010,6 +8354,8 @@ procedure main is
          begin
             Records.Values (Rec_Idx).Login_Proto_Mask :=
               (if pendingLoginHelper then pendingLoginProtoMask else 0);
+            Records.Values (Rec_Idx).Login_Bound_Owner :=
+              (if pendingLoginHelper then pendingLoginBoundOwner else No_Process);
             if View.Interfaces_Found then
                Records.Values (Rec_Idx).Declared_Need_Total := View.Interfaces.Need_Total;
                Records.Values (Rec_Idx).Declared_Needs      := View.Interfaces.Needs;
@@ -8244,7 +8590,8 @@ procedure main is
          if pkgIdLen > 0 then
             Push_Process_Secrets_Identity
               (newPID, Target_Domain, pkgId (1 .. pkgIdLen),
-               Helper_Proto_Mask => (if pendingLoginHelper then pendingLoginProtoMask else 0));
+               Helper_Proto_Mask => (if pendingLoginHelper then pendingLoginProtoMask else 0),
+               Bound_Owner_PID   => (if pendingLoginHelper then pendingLoginBoundOwner else No_Process));
          end if;
          if pendingLoginHelper then
             Sync_Login_Attestation_Key_If_Ready;
@@ -8450,7 +8797,9 @@ procedure main is
          --  badged, when a decision was kept for a late introduction. Its
          --  name is never a declared one; without room it is left out (the
          --  program runs without the optional services, as before).
-         if Late_Kept or else Desktop_Client_Granted or else Wifi_Client_Granted then
+         if Late_Kept or else Desktop_Client_Granted
+           or else Wifi_Client_Granted or else Bluetooth_Client_Granted
+         then
             declare
                Label    : constant ST.Name := ST.To_Name (LI.Binding);
                Handle   : Unsigned_64;
@@ -8737,6 +9086,8 @@ procedure main is
             Records.Values (Known).Desktop_Rights := Desktop_Client_Rights;
             Records.Values (Known).Wifi_Client := Wifi_Client_Granted;
             Records.Values (Known).Wifi_Rights := Wifi_Client_Rights;
+            Records.Values (Known).Bluetooth_Client := Bluetooth_Client_Granted;
+            Records.Values (Known).Bluetooth_Rights := Bluetooth_Client_Rights;
             Records.Values (Known).Has_Network := View.Has_Network and then not pendingStripNetwork;
             Records.Values (Known).Activation_Depth := pendingActivationDepth;
             if not pendingHold then
@@ -13760,6 +14111,12 @@ procedure main is
                               else
                                  sendReply (P_Sender, REPLY_ERR, 0);
                               end if;
+                           when LI.Refresh_Bluetooth_Request =>
+                              if P_Msg.authorityTag = LI.Introducer_Tag then
+                                 handleRefreshBluetooth (P_Sender, P_Msg);
+                              else
+                                 sendReply (P_Sender, REPLY_ERR, 0);
+                              end if;
                            when others =>
                               sendReply (P_Sender, REPLY_ERR, 0);
                         end case;
@@ -16179,6 +16536,7 @@ procedure main is
       --  SEC-029.1: Replay attested package identities and held Scope.Secrets
       --  for all active processes spawned before secrets.svc registered.
       Sync_Secrets_Identities_If_Ready;
+      Sync_Wifi_Secrets_Identity_If_Ready;
       Secrets_Synced := True;
    end Sync_Secrets_Broker_If_Ready;
 
@@ -18407,13 +18765,14 @@ procedure main is
    end answerWaitersForSlot;
 
    function spawnOnDemandProvider
-     (Program_Name     : String;
-      Target_Dom       : DI.Domain_Identity;
-      Strip_Net        : Boolean;
-      Depth            : Natural;
-      Pure_Worker      : Boolean := False;
-      Login_Helper     : Boolean := False;
-      Login_Proto_Mask : CuBit.Login_Helper_Protocol.Protocol_Mask := 0) return Process_ID
+     (Program_Name      : String;
+      Target_Dom        : DI.Domain_Identity;
+      Strip_Net         : Boolean;
+      Depth             : Natural;
+      Pure_Worker       : Boolean := False;
+      Login_Helper      : Boolean := False;
+      Login_Proto_Mask  : CuBit.Login_Helper_Protocol.Protocol_Mask := 0;
+      Login_Bound_Owner : Process_ID := No_Process) return Process_ID
    is
       Waits   : Awaited_Access := null;
       Failure : CuBit.Launch_Arguments.Launch_Failure := CuBit.Launch_Arguments.Spawn_Failed;
@@ -18441,6 +18800,7 @@ procedure main is
       pendingPureWorker         := Pure_Worker;
       pendingLoginHelper        := Login_Helper;
       pendingLoginProtoMask     := (if Login_Helper then Login_Proto_Mask else 0);
+      pendingLoginBoundOwner    := (if Login_Helper then Login_Bound_Owner else No_Process);
       pendingActivationDepth    := Depth;
 
       New_PID := spawnByName
@@ -18462,6 +18822,7 @@ procedure main is
       pendingPureWorker         := False;
       pendingLoginHelper        := False;
       pendingLoginProtoMask     := 0;
+      pendingLoginBoundOwner    := No_Process;
       pendingActivationDepth    := 0;
       if Waits /= null then
          Free (Waits);
@@ -19160,14 +19521,18 @@ procedure main is
                begin
                   if Prog_Len > 0 then
                      Prov_PID := spawnOnDemandProvider
-                       (Program_Name     => Provider_Programs (Prov_Comp).Text (1 .. Prog_Len),
-                        Target_Dom       => Caller_Dom,
-                        Strip_Net        => Decision.Strip_Network,
-                        Depth            => Caller_Depth + 1,
-                        Pure_Worker      => ID."=" (Offer.Purity, ID.Pure_Worker),
-                        Login_Helper     => ID."=" (Offer.Purity, ID.Login_Helper),
-                        Login_Proto_Mask =>
-                          CuBit.Login_Helper_Protocol.Protocol_Mask (Offer.Protocol_Mask and 16#FF#));
+                       (Program_Name      => Provider_Programs (Prov_Comp).Text (1 .. Prog_Len),
+                        Target_Dom        => Caller_Dom,
+                        Strip_Net         => Decision.Strip_Network,
+                        Depth             => Caller_Depth + 1,
+                        Pure_Worker       => ID."=" (Offer.Purity, ID.Pure_Worker),
+                        Login_Helper      => ID."=" (Offer.Purity, ID.Login_Helper),
+                        Login_Proto_Mask  =>
+                          CuBit.Login_Helper_Protocol.Protocol_Mask (Offer.Protocol_Mask and 16#FF#),
+                        Login_Bound_Owner =>
+                          (if ID."=" (Offer.Purity, ID.Login_Helper)
+                              and then ID."=" (Offer.Activation, ID.Per_Caller)
+                           then sender else No_Process));
                   end if;
                   if Prov_PID = No_Process then
                      --  Roll back slot cleanly by clearing via Note_Provider_Exit fallback.
@@ -19763,6 +20128,12 @@ begin
                else
                   sendReply (sender, REPLY_ERR, 0);
                end if;
+            when LI.Refresh_Bluetooth_Request =>
+               if msg.authorityTag = LI.Introducer_Tag then
+                  handleRefreshBluetooth (sender, msg);
+               else
+                  sendReply (sender, REPLY_ERR, 0);
+               end if;
             when CuBit.App_Names.Describe_Operation =>
                handleAppDescribe (sender, msg);
             when DCA.Op_Domain_List | DCA.Op_Domain_Inspect |
@@ -19916,8 +20287,14 @@ begin
                      end if;
                      Records.Remove (Exited);
                      clearAuthorityForPID (Exited);
-                     releaseNetworkOwner (Exited);
-                     releaseFilesystemOwner (Exited);
+                     declare
+                        Cleanup_Deadline : constant Unsigned_64 :=
+                          (if Shutting_Down then Deadline_After (2_000)
+                           else CuBit.Messages.Wait_Forever);
+                     begin
+                        releaseNetworkOwner (Exited, Cleanup_Deadline);
+                        releaseFilesystemOwner (Exited, Cleanup_Deadline);
+                     end;
                      if Valid (PH.Config) then
                         declare
                            Cfg_Clean : Message := NULL_MESSAGE;
@@ -19982,6 +20359,7 @@ begin
          introduceRegistered;
       end if;
       Sync_Secrets_Identities_If_Ready;
+      Sync_Wifi_Secrets_Identity_If_Ready;
       if Plan_Awaits_Logstore and then not Introduce_When_Registered (DRIVER_LOGSTORE) then
          --  logstore registered and was introduced (or will not be): the
          --  plan goes on.

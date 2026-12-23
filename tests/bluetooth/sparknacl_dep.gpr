@@ -1,0 +1,11 @@
+--  Upstream SPARKNaCl AES-128 dependency project for GNATprove so prove.gpr
+--  verifies CuBit's Bluetooth stack against SPARKNaCl.AES's proved contracts.
+project SPARKNaCl_Dep is
+   Crates := external ("CUBIT_SPARK_CRATES");
+   for Source_Dirs use (Crates & "sparknacl/src");
+   for Source_Files use ("sparknacl.ads", "sparknacl-aes.ads");
+   for Object_Dir use "build/prove/sparknacl";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022");
+   end Compiler;
+end SPARKNaCl_Dep;

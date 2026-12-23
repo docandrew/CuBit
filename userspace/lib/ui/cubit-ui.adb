@@ -1668,8 +1668,11 @@ package body CuBit.UI is
 
    procedure Prepare_Run (Run : out Short_Run; Text : String; Face : Text_Face; Size : Text_Size) is
       procedure Place (Index : Positive; Code : Unsigned_32; Pen : Glyph_Pen.Position) is
+         Slot : constant Natural := Index - Text'First + 1;
       begin
-         Run (Index - Text'First + 1) := (Code, Pen);
+         if Slot in Run'Range then
+            Run (Slot) := (Code, Pen);
+         end if;
       end Place;
       procedure Each is new CuBit.Fonts.Lay_Out_UTF8 (Place);
    begin

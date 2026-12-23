@@ -1031,4 +1031,144 @@ package body CuBit.Desktop_Protocol with SPARK_Mode is
       end loop;
       return (Valid => True, Value => R);
    end Decode_Notification;
+
+   function Make_Deskbar_Widget
+     (Slot     : Deskbar_Widget_Slot;
+      Icon     : String;
+      Reading  : String := "";
+      Ribbon   : String := "";
+      Has_Dot  : Boolean := False;
+      Dot_Fill : RGB24 := 0) return Deskbar_Widget_Request
+   is
+      R : Deskbar_Widget_Request :=
+        (Slot => Slot, Has_Dot => Has_Dot, Dot_Fill => Dot_Fill, others => <>);
+   begin
+      R.Icon_Len := Natural'Min (Icon'Length, 12);
+      for I in 1 .. R.Icon_Len loop
+         R.Icon (I) := Icon (Icon'First + I - 1);
+      end loop;
+      R.Ribbon_Len := Natural'Min (Ribbon'Length, 4);
+      for I in 1 .. R.Ribbon_Len loop
+         R.Ribbon (I) := Ribbon (Ribbon'First + I - 1);
+      end loop;
+      R.Reading_Len := Natural'Min (Reading'Length, 8);
+      for I in 1 .. R.Reading_Len loop
+         R.Reading (I) := Reading (Reading'First + I - 1);
+      end loop;
+      return R;
+   end Make_Deskbar_Widget;
+
+   function Encode_Deskbar_Widget (Item : Deskbar_Widget_Request) return Wire_Message is
+      W : Payload := [others => 0];
+   begin
+      W (0) := Unsigned_64 (Item.Slot)
+        or (if Item.Has_Dot then Shift_Left (Unsigned_64 (1), 8) else 0)
+        or Shift_Left (Unsigned_64 (Item.Dot_Fill), 16)
+        or Shift_Left (Unsigned_64 (Item.Icon_Len), 40)
+        or Shift_Left (Unsigned_64 (Item.Ribbon_Len), 48)
+        or Shift_Left (Unsigned_64 (Item.Reading_Len), 56);
+      for I in 1 .. Item.Icon_Len loop
+         if I <= 8 then
+            W (1) := W (1) or Shift_Left (Unsigned_64 (Character'Pos (Item.Icon (I))), (I - 1) * 8);
+         else
+            W (2) := W (2) or Shift_Left (Unsigned_64 (Character'Pos (Item.Icon (I))), (I - 9) * 8);
+         end if;
+      end loop;
+      for I in 1 .. Item.Ribbon_Len loop
+         W (2) := W (2) or Shift_Left (Unsigned_64 (Character'Pos (Item.Ribbon (I))), (I + 3) * 8);
+      end loop;
+      for I in 1 .. Item.Reading_Len loop
+         W (3) := W (3) or Shift_Left (Unsigned_64 (Character'Pos (Item.Reading (I))), (I - 1) * 8);
+      end loop;
+      return (Label => Code (Set_Deskbar_Widget), Length => 4, Flags => 0, Reserved => 0, Words => W);
+   end Encode_Deskbar_Widget;
+
+   function Decode_Deskbar_Widget (Wire : Wire_Message) return Deskbar_Widget_Decoding is
+      W       : Payload renames Wire.Words;
+      Slot_U  : constant Unsigned_64 := W (0) and 16#FF#;
+      Flags_U : constant Unsigned_64 := Shift_Right (W (0), 8) and 16#FF#;
+      Dot_U   : constant Unsigned_64 := Shift_Right (W (0), 16) and 16#FF_FFFF#;
+      IL_U    : constant Unsigned_64 := Shift_Right (W (0), 40) and 16#FF#;
+      RL_U    : constant Unsigned_64 := Shift_Right (W (0), 48) and 16#FF#;
+      TL_U    : constant Unsigned_64 := Shift_Right (W (0), 56) and 16#FF#;
+      R       : Deskbar_Widget_Request;
+   begin
+      if not Header (Wire, Set_Deskbar_Widget, 4)
+        or else Slot_U > Unsigned_64 (Deskbar_Widget_Slot'Last)
+        or else Flags_U > 1
+        or else IL_U < 1 or else IL_U > 12
+        or else RL_U > 4
+        or else TL_U > 8
+      then
+         return (Valid => False);
+      end if;
+      R.Slot := Deskbar_Widget_Slot (Slot_U);
+      R.Has_Dot := Flags_U = 1;
+      R.Dot_Fill := RGB24 (Dot_U);
+      R.Icon_Len := Deskbar_Icon_Len (IL_U);
+      R.Ribbon_Len := Deskbar_Ribbon_Len (RL_U);
+      R.Reading_Len := Deskbar_Reading_Len (TL_U);
+      for I in 1 .. R.Icon_Len loop
+         declare
+            B : constant Unsigned_64 :=
+              (if I <= 8 then Shift_Right (W (1), (I - 1) * 8) and 16#FF#
+               else Shift_Right (W (2), (I - 9) * 8) and 16#FF#);
+         begin
+            if B not in 33 .. 126 then
+               return (Valid => False);
+            end if;
+            R.Icon (I) := Character'Val (Natural (B));
+         end;
+      end loop;
+      for I in 1 .. R.Ribbon_Len loop
+         declare
+            B : constant Unsigned_64 := Shift_Right (W (2), (I + 3) * 8) and 16#FF#;
+         begin
+            if B not in 32 .. 126 then
+               return (Valid => False);
+            end if;
+            R.Ribbon (I) := Character'Val (Natural (B));
+         end;
+      end loop;
+      for I in 1 .. R.Reading_Len loop
+         declare
+            B : constant Unsigned_64 := Shift_Right (W (3), (I - 1) * 8) and 16#FF#;
+         begin
+            if B not in 32 .. 126 then
+               return (Valid => False);
+            end if;
+            R.Reading (I) := Character'Val (Natural (B));
+         end;
+      end loop;
+      if not Valid_Deskbar_Widget (R) then
+         return (Valid => False);
+      end if;
+      return (Valid => True, Value => R);
+   end Decode_Deskbar_Widget;
+
+   function Encode_Deskbar_Clear (Item : Deskbar_Clear_Request) return Wire_Message is
+      W0 : constant Unsigned_64 :=
+        (if Item.Clear_All then Unsigned_64 (Deskbar_Widget_Clear_All)
+         else Unsigned_64 (Item.Slot));
+   begin
+      return (Label => Code (Clear_Deskbar_Widget), Length => 1,
+              Flags => 0, Reserved => 0, Words => [W0, 0, 0, 0]);
+   end Encode_Deskbar_Clear;
+
+   function Decode_Deskbar_Clear (Wire : Wire_Message) return Deskbar_Clear_Decoding is
+      W0 : constant Unsigned_64 := Wire.Words (0);
+   begin
+      if not Header (Wire, Clear_Deskbar_Widget, 1)
+        or else Wire.Words (1) /= 0 or else Wire.Words (2) /= 0 or else Wire.Words (3) /= 0
+      then
+         return (Valid => False);
+      end if;
+      if W0 = Unsigned_64 (Deskbar_Widget_Clear_All) then
+         return (Valid => True, Value => (Clear_All => True, Slot => 0));
+      elsif W0 <= Unsigned_64 (Deskbar_Widget_Slot'Last) then
+         return (Valid => True, Value => (Clear_All => False, Slot => Deskbar_Widget_Slot (W0)));
+      else
+         return (Valid => False);
+      end if;
+   end Decode_Deskbar_Clear;
 end CuBit.Desktop_Protocol;

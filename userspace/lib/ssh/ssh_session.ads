@@ -46,12 +46,18 @@ package SSH_Session is
       Phase_Wait_Service_Accept,
       Phase_Wait_Auth_Choice,
       Phase_Wait_SK_Sign,
+      Phase_Wait_External_Sign,
       Phase_Wait_Userauth,
       Phase_Ready,
       Phase_Closed,
       Phase_Error);
 
-   type Auth_Kind is (Auth_Interactive, Auth_Password, Auth_Ed25519_Key, Auth_FIDO2_Ed25519);
+   type Auth_Kind is
+     (Auth_Interactive,
+      Auth_Password,
+      Auth_Ed25519_Key,
+      Auth_FIDO2_Ed25519,
+      Auth_External_Ed25519);
 
    type Channel_Kind is
      (Chan_Free,
@@ -90,6 +96,7 @@ package SSH_Session is
       Evt_Need_Host_Key,
       Evt_Need_Auth,
       Evt_Need_SK_Sign,
+      Evt_Need_External_Sign,
       Evt_Auth_Failed,
       Evt_Error,
       Evt_Channel_Open,
@@ -156,6 +163,9 @@ package SSH_Session is
       SK_App         : String (1 .. 64) := [1 => 's', 2 => 's', 3 => 'h', 4 => ':', others => ' '];
       SK_App_Len     : Natural range 0 .. 64 := 4;
       SK_Challenge   : Bytes_32 := [others => 0];
+      --  External Login Helper (ssh-sign.app) RFC 4252 To_Sign payload:
+      External_To_Sign     : Byte_Seq (0 .. 1023) := [others => 0];
+      External_To_Sign_Len : N32 := 0;
       --  Server's "authentications that can continue" list on USERAUTH_FAILURE:
       Interactive_Auth : Boolean := False;
       Auth_Methods     : String (1 .. 128) := [others => ' '];
@@ -191,6 +201,33 @@ package SSH_Session is
      (S           : in out Session;
       PK          : in     Bytes_32;
       Application : in     String := "ssh:");
+
+   --  Zero-exposure vault-backed Ed25519 authentication via ssh-sign.app
+   --  (com.cubit-os.login-helper.ssh@1): caller holds ONLY the 32-byte public
+   --  key. Once KEX + ssh-userauth complete, Poll_Event yields
+   --  Evt_Need_External_Sign; caller forwards Copy_External_To_Sign to
+   --  ssh-sign.app and delivers the 64-byte signature via
+   --  Complete_External_Ed25519_Sign.
+   procedure Initialize_External_Ed25519
+     (S        : in out Session;
+      Username : in     String;
+      PK       : in     Bytes_32);
+
+   procedure Submit_External_Ed25519
+     (S        : in out Session;
+      PK       : in     Bytes_32);
+
+   function External_To_Sign_Length (S : Session) return N32 is
+     (S.External_To_Sign_Len);
+
+   procedure Copy_External_To_Sign
+     (S       : in  Session;
+      Out_Buf : out Byte_Seq;
+      Out_Len : out N32);
+
+   procedure Complete_External_Ed25519_Sign
+     (S   : in out Session;
+      Sig : in     Bytes_64);
 
    procedure Initialize_Password
      (S        : in out Session;

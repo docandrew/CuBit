@@ -10,7 +10,7 @@
 #   - Can ONLY borrow brand-new untouched TLS connections (Bytes_Tx=0, Bytes_Rx=0)
 #     lent by an app via tls.svc Lend_Connection_To_Login_Helper
 
-(type Login_Protocol (enum IMAP_Login SMTP_Auth_Plain HTTP_Bearer HTTP_Basic HTTP_API_Key))
+(type Login_Protocol (enum IMAP_Login SMTP_Auth_Plain HTTP_Bearer HTTP_Basic HTTP_API_Key SSH_Ed25519))
 (type TLS_Connection_ID (record (id Integer)))
 (type Login_Loan_Ticket (record (connection TLS_Connection_ID) (token Integer)))
 (type Secret_Ref (record (name String)))
@@ -69,4 +69,26 @@
       input => "Login_Request"
       output => "Login_Result"
       summary => "Borrow untouched lent TLS connection, write validated HTTP/1.1 request head with injected secret header, scrub memory, and return connection")
+  ])
+
+(type SSH_Public_Key_Request (record (secret Secret_Ref)))
+(type SSH_Public_Key_Result (record (outcome Login_Outcome) (public_key String)))
+(type SSH_Sign_Request (record (secret Secret_Ref) (to_sign String)))
+(type SSH_Sign_Result (record (outcome Login_Outcome) (signature String)))
+
+(Interface
+  name => "com.cubit-os.login-helper.ssh@1"
+  version => "1.0"
+  summary => "Manifest-confined SSH Ed25519 userauth signing helper (zero network, zero TLS, zero filesystem)"
+  operations => [
+    (Operation
+      name => "get-public-key"
+      input => "SSH_Public_Key_Request"
+      output => "SSH_Public_Key_Result"
+      summary => "Derive and return only the 32-byte Ed25519 public key for an authorized ssh/* secret")
+    (Operation
+      name => "sign-userauth"
+      input => "SSH_Sign_Request"
+      output => "SSH_Sign_Result"
+      summary => "Validate RFC 4252 Section 7 To_Sign against the derived public key, sign with Ed25519, and scrub key material")
   ])

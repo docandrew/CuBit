@@ -74,8 +74,15 @@ package body Power_Source_Service is
    Arrived_Late : Boolean := False with Atomic;
    Wake_Main : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
 
+   --  Periodic battery fallback interval (for ECs that do not emit Notify
+   --  during discharge): every 30 s, bounded by reading_age_ms and >= 5 s.
+   Default_ACPI_Poll_Interval_Ms : constant Unsigned_64 := 30_000;
+   Min_ACPI_Poll_Interval_Ms     : constant Unsigned_64 := 5_000;
+
    Age_Us : AF.Word := 0;
    Max_Age_Ms : Unsigned_64 := 60_000;
+   ACPI_Poll_Interval_Ms : Unsigned_64 := Default_ACPI_Poll_Interval_Ms;
+   ACPI_Last_Read_Ms : Unsigned_64 := 0;
    Current : PS.Generation := PS.No_Generation;
    ACPI_Sources : PS.Source_Array := [others => (others => <>)];
    ACPI_Count : PS.Source_Count := 0;
@@ -268,6 +275,7 @@ package body Power_Source_Service is
       --  While the watch is live, the adapter's state is acpi.svc's copy
       --  as its last Notify left it: current, whatever its age.
       Reader.Read (Age_Us, Reading, AC_Maximum_Age => (if Serving then AF.Any_Age else 0));
+      ACPI_Last_Read_Ms := CuBit.Monotonic.Milliseconds;
       if Unanswered = 0 then
          ACPI_Sources := Reading.Sources;
          ACPI_Count := Reading.Count;
@@ -294,10 +302,10 @@ package body Power_Source_Service is
       Merge_And_Publish ("watch ended", 0);
    end Lose_Sources;
 
-   --  Synchronous demand read (acpi.svc's battery inventory within Age_Us).
-   procedure Demand is
+   --  Synchronous demand read (acpi.svc's battery inventory within Max_Age_Us).
+   procedure Demand (Max_Age_Us : AF.Word := Age_Us) is
       Msg : Message := NULL_MESSAGE;
-      Words : constant AF.Words := AF.Inventory_Request (Age_Us);
+      Words : constant AF.Words := AF.Inventory_Request (Max_Age_Us);
       Tag : MessageTag;
       pragma Unreferenced (Tag);
    begin
@@ -489,13 +497,29 @@ package body Power_Source_Service is
    function Current_Summary return PS.Summary is (Summary);
 
    function Next_Due return Unsigned_64 is
+      Due : Unsigned_64 := 0;
+      procedure Consider (T : Unsigned_64) is
+      begin
+         if T /= 0 and then (Due = 0 or else T < Due) then
+            Due := T;
+         end if;
+      end Consider;
    begin
-      if UPS_Present and then UPS_Source.Fresh = PS.Fresh then
-         return (if UPS_Last_Update_Ms > Unsigned_64'Last - Max_Age_Ms
-                 then Unsigned_64'Last
-                 else UPS_Last_Update_Ms + Max_Age_Ms);
+      if Serving and then ACPI.Present and then Summary.Batteries > 0
+        and then ACPI_Last_Read_Ms /= 0
+      then
+         Consider
+           (if ACPI_Last_Read_Ms > Unsigned_64'Last - ACPI_Poll_Interval_Ms
+            then Unsigned_64'Last
+            else ACPI_Last_Read_Ms + ACPI_Poll_Interval_Ms);
       end if;
-      return 0;
+      if UPS_Present and then UPS_Source.Fresh = PS.Fresh then
+         Consider
+           (if UPS_Last_Update_Ms > Unsigned_64'Last - Max_Age_Ms
+            then Unsigned_64'Last
+            else UPS_Last_Update_Ms + Max_Age_Ms);
+      end if;
+      return Due;
    end Next_Due;
 
    procedure Advance (Now : Unsigned_64) is
@@ -530,6 +554,13 @@ package body Power_Source_Service is
          Serving := True;
          Demand;
          Read_Sources ("watched");
+      elsif Serving and then ACPI.Present and then Summary.Batteries > 0
+        and then ACPI_Last_Read_Ms /= 0
+        and then Now >= ACPI_Last_Read_Ms
+        and then Now - ACPI_Last_Read_Ms >= ACPI_Poll_Interval_Ms
+      then
+         Demand (AF.Word'Min (Age_Us, (ACPI_Poll_Interval_Ms / 2) * Microseconds_Per_Millisecond));
+         Read_Sources ("periodic");
       end if;
       if Watch_Lost_Flag then
          Watch_Lost_Flag := False;
@@ -573,6 +604,10 @@ package body Power_Source_Service is
    begin
       ACPI := Observer;
       Max_Age_Ms := (if Maximum_Age_Ms > 0 then Maximum_Age_Ms else 60_000);
+      ACPI_Poll_Interval_Ms :=
+        Unsigned_64'Max (Min_ACPI_Poll_Interval_Ms,
+                         Unsigned_64'Min (Max_Age_Ms, Default_ACPI_Poll_Interval_Ms));
+      ACPI_Last_Read_Ms := 0;
       Age_Us := AF.Word'Min (AF.Any_Age, Maximum_Age_Ms * Microseconds_Per_Millisecond);
       Outcome := N.Mint_Thread_Waker (N.Self_Root_Badge, Grant => False, Result => Wake_Main);
       --  The snapshot before anything is read: no sources yet.

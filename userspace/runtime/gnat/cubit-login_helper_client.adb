@@ -8,7 +8,6 @@
 --  (SEC-029.7).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Interfaces; use Interfaces;
 with CuBit.Deadlines;
 with CuBit.Handles.IPC;
 with CuBit.Interface_Activation;
@@ -456,5 +455,187 @@ package body CuBit.Login_Helper_Client is
          IMAP_Tag    => "",
          Outcome     => Outcome);
    end Authenticate_SMTP_Plain;
+
+   procedure SSH_Get_Public_Key
+     (Procmgr_EP  : H.Endpoint;
+      Secret_Name : String;
+      Public_Key  : out SSH_Public_Key_Bytes;
+      Outcome     : out LHP.Login_Outcome)
+   is
+      Helper_EP  : H.Endpoint := H.No_Endpoint;
+      Helper_PID : Unsigned_64 := 0;
+      Bind_St    : IA.Activation_Status := IA.Status_Not_Available;
+      Loan       : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+      Loan_OK    : Boolean := False;
+      Req        : Message := NULL_MESSAGE;
+      Tag        : MessageTag;
+      DL         : Unsigned_64;
+   begin
+      Public_Key := [others => 0];
+      Outcome    := LHP.Helper_Unavailable;
+
+      if Procmgr_EP = H.No_Endpoint then
+         return;
+      end if;
+      if Secret_Name'Length not in 1 .. LHP.Maximum_Secret_Name_Bytes then
+         Outcome := LHP.Protocol_Error;
+         return;
+      end if;
+
+      CuBit.Interface_Client.Bind
+        (Procmgr_EP   => Procmgr_EP,
+         Contract     => LHP.Contract_SSH_Sign,
+         Timeout_Ms   => 5_000,
+         Provider_EP  => Helper_EP,
+         Provider_PID => Helper_PID,
+         Status       => Bind_St);
+      if Bind_St /= IA.Status_OK or else Helper_EP = H.No_Endpoint or else Helper_PID = 0 then
+         Close_Endpoint (Helper_EP);
+         Outcome := LHP.Helper_Unavailable;
+         return;
+      end if;
+
+      CuBit.Memory_Loans.Create_Mapped (1, Loan, Loan_OK);
+      if not Loan_OK then
+         Close_Endpoint (Helper_EP);
+         Outcome := LHP.Helper_Unavailable;
+         return;
+      end if;
+
+      declare
+         Buf : array (0 .. 4_095) of Unsigned_8 with Import, Address => Loan.Base;
+      begin
+         Buf := [others => 0];
+         for I in 0 .. Secret_Name'Length - 1 loop
+            Buf (LHP.SSH_Off_Secret_Name + I) :=
+              Unsigned_8 (Character'Pos (Secret_Name (Secret_Name'First + I)));
+         end loop;
+      end;
+
+      DL := CuBit.Deadlines.Kernel_Word
+        (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + LHP.Loan_Timeout_Ms));
+      Req.tag :=
+        (label => LHP.SSH_Get_Public_Key_Operation, length => 4,
+         protocol => 0, ipc => <>, reserved => 0);
+      Req.words := [Unsigned_64 (Secret_Name'Length), 0, 0, 0];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Helper_EP, Req, Loan, Writable => True, Deadline => DL);
+
+      if Ending_Of (Tag) = Call_Timed_Out then
+         Outcome := LHP.Timed_Out;
+      elsif Ending_Of (Tag) /= Call_Answered then
+         Outcome := LHP.Helper_Unavailable;
+      elsif Tag.label = LHP.Reply_OK then
+         declare
+            Buf : constant array (0 .. LHP.SSH_Public_Key_Bytes - 1) of Unsigned_8
+              with Import, Address => Loan.Base;
+         begin
+            for I in Public_Key'Range loop
+               Public_Key (I) := Buf (I);
+            end loop;
+         end;
+         Outcome := LHP.Authenticated;
+      else
+         Outcome := Decode_Outcome (Req.words (0));
+      end if;
+
+      CuBit.Secure_Zero.Wipe_Span (Loan.Base, 4_096);
+      CuBit.Memory_Loans.Close (Loan);
+      Close_Endpoint (Helper_EP);
+   end SSH_Get_Public_Key;
+
+   procedure SSH_Sign_Userauth
+     (Procmgr_EP  : H.Endpoint;
+      Secret_Name : String;
+      To_Sign     : SSH_Byte_Array;
+      Signature   : out SSH_Signature_Bytes;
+      Outcome     : out LHP.Login_Outcome)
+   is
+      Helper_EP  : H.Endpoint := H.No_Endpoint;
+      Helper_PID : Unsigned_64 := 0;
+      Bind_St    : IA.Activation_Status := IA.Status_Not_Available;
+      Loan       : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+      Loan_OK    : Boolean := False;
+      Req        : Message := NULL_MESSAGE;
+      Tag        : MessageTag;
+      DL         : Unsigned_64;
+   begin
+      Signature := [others => 0];
+      Outcome   := LHP.Helper_Unavailable;
+
+      if Procmgr_EP = H.No_Endpoint then
+         return;
+      end if;
+      if Secret_Name'Length not in 1 .. LHP.Maximum_Secret_Name_Bytes
+        or else To_Sign'Length not in 1 .. LHP.SSH_Max_To_Sign_Bytes
+      then
+         Outcome := LHP.Protocol_Error;
+         return;
+      end if;
+
+      CuBit.Interface_Client.Bind
+        (Procmgr_EP   => Procmgr_EP,
+         Contract     => LHP.Contract_SSH_Sign,
+         Timeout_Ms   => 5_000,
+         Provider_EP  => Helper_EP,
+         Provider_PID => Helper_PID,
+         Status       => Bind_St);
+      if Bind_St /= IA.Status_OK or else Helper_EP = H.No_Endpoint or else Helper_PID = 0 then
+         Close_Endpoint (Helper_EP);
+         Outcome := LHP.Helper_Unavailable;
+         return;
+      end if;
+
+      CuBit.Memory_Loans.Create_Mapped (1, Loan, Loan_OK);
+      if not Loan_OK then
+         Close_Endpoint (Helper_EP);
+         Outcome := LHP.Helper_Unavailable;
+         return;
+      end if;
+
+      declare
+         Buf : array (0 .. 4_095) of Unsigned_8 with Import, Address => Loan.Base;
+      begin
+         Buf := [others => 0];
+         for I in 0 .. Secret_Name'Length - 1 loop
+            Buf (LHP.SSH_Off_Secret_Name + I) :=
+              Unsigned_8 (Character'Pos (Secret_Name (Secret_Name'First + I)));
+         end loop;
+         for I in 0 .. To_Sign'Length - 1 loop
+            Buf (LHP.SSH_Off_To_Sign + I) := To_Sign (To_Sign'First + I);
+         end loop;
+      end;
+
+      DL := CuBit.Deadlines.Kernel_Word
+        (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + LHP.Loan_Timeout_Ms));
+      Req.tag :=
+        (label => LHP.SSH_Sign_Userauth_Operation, length => 4,
+         protocol => 0, ipc => <>, reserved => 0);
+      Req.words := [Unsigned_64 (Secret_Name'Length), Unsigned_64 (To_Sign'Length), 0, 0];
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Helper_EP, Req, Loan, Writable => True, Deadline => DL);
+
+      if Ending_Of (Tag) = Call_Timed_Out then
+         Outcome := LHP.Timed_Out;
+      elsif Ending_Of (Tag) /= Call_Answered then
+         Outcome := LHP.Helper_Unavailable;
+      elsif Tag.label = LHP.Reply_OK then
+         declare
+            Buf : constant array (0 .. LHP.SSH_Signature_Bytes - 1) of Unsigned_8
+              with Import, Address => Loan.Base;
+         begin
+            for I in Signature'Range loop
+               Signature (I) := Buf (I);
+            end loop;
+         end;
+         Outcome := LHP.Authenticated;
+      else
+         Outcome := Decode_Outcome (Req.words (0));
+      end if;
+
+      CuBit.Secure_Zero.Wipe_Span (Loan.Base, 4_096);
+      CuBit.Memory_Loans.Close (Loan);
+      Close_Endpoint (Helper_EP);
+   end SSH_Sign_Userauth;
 
 end CuBit.Login_Helper_Client;

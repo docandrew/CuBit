@@ -2,20 +2,27 @@ with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
 with Mixer_Control; use Mixer_Control;
 procedure Main is
-   Owners : constant Owner_Table := [0 => 42, 1 => 73, 2 => 0];
+   Playback_Tag : constant Unsigned_64 := 16#4D49_5845_5200_0001#;
+   Capture_Tag  : constant Unsigned_64 := 16#4D49_5845_5200_0002#;
+   Master_Tag   : constant Unsigned_64 := 16#8000_0000_0000_0001#;
+
+   Owners   : constant Owner_Table   := [0 => 42, 1 => 73, 2 => 0, 3 => 42];
+   Captures : constant Capture_Table := [0 => False, 1 => False, 2 => False, 3 => True];
+
    function Check (Op : Unsigned_32; Len : Unsigned_8;
                    Data : Words; Caller : Unsigned_64 := 42;
+                   Auth : Unsigned_64 := Playback_Tag;
                    Flags : Unsigned_8 := 0; Reserved : Unsigned_16 := 0)
                    return Boolean is
-     (Allowed (Op, Len, Flags, Reserved, Data, Caller, Owners));
+     (Allowed (Op, Len, Flags, Reserved, Data, Caller,
+               Auth, Playback_Tag, Capture_Tag, Owners, Captures));
 begin
    declare
-      Tag : constant Unsigned_64 := 16#8000_0000_0000_0001#;
       function Master (Op : Unsigned_32; Len : Unsigned_8; Data : Words;
-                       Caller : Unsigned_64 := Tag;
+                       Caller : Unsigned_64 := Master_Tag;
                        Flags : Unsigned_8 := 0; Reserved : Unsigned_16 := 0)
                        return Boolean is
-        (Master_Allowed (Op, Len, Flags, Reserved, Data, Caller, Tag));
+        (Master_Allowed (Op, Len, Flags, Reserved, Data, Caller, Master_Tag));
    begin
       pragma Assert (Master (16#0507#, 0, [0, 0, 0, 0]));
       for Len in Unsigned_8 loop
@@ -43,9 +50,10 @@ begin
          for Dev in Unsigned_64 range 0 .. 4 loop
             pragma Assert
               (Master (16#050A#, Len, [Dev, 0, 0, 0]) =
-               (Len = 1 and then Dev in 1 .. 2));
+               (Len = 1 and then Dev in 1 .. 3));
          end loop;
       end loop;
+      pragma Assert (not Master (16#050A#, 1, [3, 1, 0, 0]));
       pragma Assert (not Master (16#050A#, 1, [1, 1, 0, 0]));
       pragma Assert (not Master (16#050A#, 1, [2, 0, 1, 0]));
       pragma Assert (not Master (16#050A#, 1, [2, 0, 0, 1]));
@@ -54,12 +62,29 @@ begin
       pragma Assert (not Master (16#050A#, 1, [1, 0, 0, 0], Caller => 42));
       pragma Assert (not Master_Allowed (16#0507#, 0, 0, 0, [0, 0, 0, 0], 0, 0));
    end;
-   pragma Assert (Check (16#0500#, 2, [48_000, 2, 0, 0]));
-   pragma Assert (not Check (16#0500#, 2, [44_100, 2, 0, 0]));
+
+   --  Strict capability split: playback vs microphone capture
+   pragma Assert (Check (16#0500#, 2, [48_000, Output_Format_Word, 0, 0], Auth => Playback_Tag));
+   pragma Assert (not Check (16#0500#, 2, [48_000, Input_Format_Word, 0, 0], Auth => Playback_Tag));
+   pragma Assert (Check (16#0500#, 2, [48_000, Input_Format_Word, 0, 0], Auth => Capture_Tag));
+   pragma Assert (not Check (16#0500#, 2, [48_000, Output_Format_Word, 0, 0], Auth => Capture_Tag));
+   --  Unbadged and master-control badges may open neither playback nor capture
+   pragma Assert (not Check (16#0500#, 2, [48_000, Output_Format_Word, 0, 0], Auth => 0));
+   pragma Assert (not Check (16#0500#, 2, [48_000, Input_Format_Word, 0, 0], Auth => 0));
+   pragma Assert (not Check (16#0500#, 2, [48_000, Output_Format_Word, 0, 0], Auth => Master_Tag));
+   pragma Assert (not Check (16#0500#, 2, [48_000, Input_Format_Word, 0, 0], Auth => Master_Tag));
+   --  Format and caller bounds
+   pragma Assert (not Check (16#0500#, 2, [44_100, Output_Format_Word, 0, 0]));
    pragma Assert (not Check (16#0500#, 2, [48_000, 1, 0, 0]));
-   pragma Assert (not Check (16#0500#, 2, [48_000, 16#1_0000_0002#, 0, 0]));
-   pragma Assert (not Check (16#0500#, 2, [48_000, 2, 0, 0], 0));
-   pragma Assert (not Check (16#0500#, 2, [48_000, 2, 0, 0], Unsigned_64'Last));
+   pragma Assert (not Check (16#0500#, 2, [48_000, Output_Format_Word, 0, 0], Caller => 0));
+   pragma Assert (not Check (16#0500#, 2, [48_000, Output_Format_Word, 0, 0], Caller => Unsigned_64'Last));
+   pragma Assert (not Check (16#0500#, 2, [48_000, Input_Format_Word, 0, 0], Caller => 0, Auth => Capture_Tag));
+
+   --  Cross-direction stream control refusal (slot 3 is a capture stream owned by 42)
+   pragma Assert (Check (16#0501#, 1, [3, 0, 0, 0], Caller => 42, Auth => Capture_Tag));
+   pragma Assert (not Check (16#0501#, 1, [3, 0, 0, 0], Caller => 42, Auth => Playback_Tag));
+   pragma Assert (not Check (16#0501#, 1, [0, 0, 0, 0], Caller => 42, Auth => Capture_Tag));
+
    for Caller in Unsigned_64 range 0 .. 100 loop
       for Len in Unsigned_8 loop
          for Index in Unsigned_64 range 0 .. 3 loop
@@ -102,6 +127,8 @@ begin
    end loop;
    pragma Assert (not Check (16#0516#, 4, [0, 0, 0, 0]));
    pragma Assert (not Check (16#0505#, 2, [0, 0, 0, 0]));
-   pragma Assert (not Allowed (16#0501#, 1, 0, 0, [0, 0, 0, 0], 42, [1 .. 0 => 0]));
-   Put_Line ("PASS: mixer control ownership, wire bounds, formats and gains");
+   pragma Assert (not Allowed (16#0501#, 1, 0, 0, [0, 0, 0, 0], 42,
+                               Playback_Tag, Playback_Tag, Capture_Tag,
+                               [1 .. 0 => 0], [1 .. 0 => False]));
+   Put_Line ("PASS: mixer control playback/capture capability split, ownership, wire bounds, formats and gains");
 end Main;

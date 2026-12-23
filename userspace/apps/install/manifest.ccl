@@ -11,4 +11,6 @@
     (service "desktop" "desktop")
     (service "installer" "installer")
     (service "secrets" "secrets")]
-  optional => ["logstore" "installer" "secrets"])
+  optional => ["logstore" "installer" "secrets"]
+  scopes => [
+    (Scope.Secrets (Secret_Scope [Secret_Right.Admin] "*"))])

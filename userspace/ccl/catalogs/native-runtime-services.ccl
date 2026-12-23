@@ -111,6 +111,13 @@
   (service models 62 read-write)
   # SEC-029.4: Ring-3 TPM 2.0 hardware sealing & NV anti-rollback driver (tpm.drv).
   (service tpm 63 read-write (tier tcb))
+  # Capability-confined USB UVC webcam broker & privacy gatekeeper (camera.svc).
+  (service camera 64 read-write)
+  # Native Bluetooth daemon (bluetooth.svc, docs/bluetooth.md).
+  (service bluetooth 65 read-write (tier admin))
+  # Microphone / audio capture: strictly distinct capability from playback (`mixer` role 9).
+  # Playback capability never grants microphone recording access.
+  (service audio-capture 66 read-write (tier admin))
   (notification keyboard 1 publish-and-manage)
   (notification mouse 10 publish-and-manage)
   (notification ipc-test-registration 14 publish-and-manage)
@@ -136,4 +143,6 @@
   (notification snapshots 56 publish-and-manage)
   (notification usb-audio 60 publish-and-manage)
   (notification models 62 publish-and-manage)
-  (notification tpm 63 publish-and-manage))
+  (notification tpm 63 publish-and-manage)
+  (notification camera 64 publish-and-manage)
+  (notification bluetooth 65 publish-and-manage))

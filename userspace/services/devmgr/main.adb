@@ -19,6 +19,7 @@ with ACPI_PCI_Window_Exchange; use type ACPI_PCI_Window_Exchange.Disposition;
 with CuBit.Child_Exits;
 with Interfaces; use Interfaces;
 with CuBit.Log_Protocol;
+with CuBit.Secrets_Protocol;
 with CuBit.Handles;
 with CuBit.Input;
 with CuBit.Input_Rings;
@@ -150,7 +151,9 @@ with Domain_Identities;
 with USB_CCID_Protocol;
 with CuBit.TPM_Protocol;
 with USB_Music_Protocol;
+with CuBit.USB_Video_Protocol;
 with USB_HID_Raw_Protocol;
+with CuBit.USB_BT_Protocol;
 with Intel_GPU_Probe;
 with Intel_GPU_Display_Pages;
 with Intel_GPU_Pipe_Pages;
@@ -193,6 +196,26 @@ procedure main is
    --  IPC labels (must match kernel/src/ipc_labels.ads)
    REPLY_OK  : constant Unsigned_32 := 16#F000#;
    REPLY_ERR : constant Unsigned_32 := 16#F001#;
+
+   --  Compile-time guarantee: every devmgr System-only USB/TPM discovery
+   --  opcode MUST be pairwise distinct (prevents silent dispatch collisions).
+   pragma Compile_Time_Error
+     (USB_CCID_Protocol.Op_Devmgr_Get_CCID = USB_Music_Protocol.Op_Devmgr_Get_USB_Music
+      or else USB_CCID_Protocol.Op_Devmgr_Get_CCID = CuBit.USB_BT_Protocol.Op_Devmgr_Get_USB_BT
+      or else USB_CCID_Protocol.Op_Devmgr_Get_CCID = USB_HID_Raw_Protocol.Op_Devmgr_Get_USB_HID_Power
+      or else USB_CCID_Protocol.Op_Devmgr_Get_CCID = CuBit.USB_Video_Protocol.Op_Devmgr_Get_USB_Video
+      or else USB_CCID_Protocol.Op_Devmgr_Get_CCID = CuBit.TPM_Protocol.Op_Devmgr_Get_TPM_MMIO
+      or else USB_Music_Protocol.Op_Devmgr_Get_USB_Music = CuBit.USB_BT_Protocol.Op_Devmgr_Get_USB_BT
+      or else USB_Music_Protocol.Op_Devmgr_Get_USB_Music = USB_HID_Raw_Protocol.Op_Devmgr_Get_USB_HID_Power
+      or else USB_Music_Protocol.Op_Devmgr_Get_USB_Music = CuBit.USB_Video_Protocol.Op_Devmgr_Get_USB_Video
+      or else USB_Music_Protocol.Op_Devmgr_Get_USB_Music = CuBit.TPM_Protocol.Op_Devmgr_Get_TPM_MMIO
+      or else CuBit.USB_BT_Protocol.Op_Devmgr_Get_USB_BT = USB_HID_Raw_Protocol.Op_Devmgr_Get_USB_HID_Power
+      or else CuBit.USB_BT_Protocol.Op_Devmgr_Get_USB_BT = CuBit.USB_Video_Protocol.Op_Devmgr_Get_USB_Video
+      or else CuBit.USB_BT_Protocol.Op_Devmgr_Get_USB_BT = CuBit.TPM_Protocol.Op_Devmgr_Get_TPM_MMIO
+      or else USB_HID_Raw_Protocol.Op_Devmgr_Get_USB_HID_Power = CuBit.USB_Video_Protocol.Op_Devmgr_Get_USB_Video
+      or else USB_HID_Raw_Protocol.Op_Devmgr_Get_USB_HID_Power = CuBit.TPM_Protocol.Op_Devmgr_Get_TPM_MMIO
+      or else CuBit.USB_Video_Protocol.Op_Devmgr_Get_USB_Video = CuBit.TPM_Protocol.Op_Devmgr_Get_TPM_MMIO,
+      "devmgr discovery opcodes must be pairwise distinct");
 
    --  Sysinfo / driver ID constants
    DRIVER_NETSTACK : constant Unsigned_64 := 3;
@@ -2415,6 +2438,7 @@ procedure main is
    --  (CuBit.Service_Exchange.Available), and the desktop's.
    Logstore_Endpoint : H.Endpoint := H.No_Endpoint;
    Desktop_Endpoint  : H.Endpoint := H.No_Endpoint;
+   Secrets_Endpoint  : H.Endpoint := H.No_Endpoint;
    function Logstore return H.Endpoint is (Logstore_Endpoint);
    --  Who each child is, for logstore (LOG-003): its records keep its name
    --  after it exits.
@@ -3367,6 +3391,20 @@ procedure main is
          DL.Give_Service_Later (Item, Unsigned_32 (DRIVER_LOGSTORE), Tag);
       end if;
    end Give_Logstore;
+
+   --  A child's optional (service "secrets" ...) request (wifi.svc): untagged
+   --  Read_Write copy now if secrets.svc is known, else by late introduction
+   --  once procmgr offers it via Service_Exchange.Available.
+   procedure Give_Secrets (Item : DL.Child) is
+   begin
+      if H.Valid (Secrets_Endpoint) then
+         DL.Give_Service
+           (Item, Unsigned_32 (CuBit.Secrets_Protocol.Service_Role),
+            H.Copy (Secrets_Endpoint, H.Read_Write));
+      else
+         DL.Give_Service_Later (Item, Unsigned_32 (CuBit.Secrets_Protocol.Service_Role), 0);
+      end if;
+   end Give_Secrets;
 
    procedure Warn_Capacity (What : String; Report : Ledgers.Capacity_Report) is
    begin
@@ -5405,57 +5443,64 @@ procedure main is
       end if;
    end Remember_Refused_BAR;
 
-   --  PCI-BAR-001: a function whose memory BAR reads 0 while it is in
-   --  D3hot is brought to D0 before the BAR is judged, as Linux's
-   --  pci_enable_device does. The IdeaPad's LPSS I2C controllers arrive this
-   --  way (the firmware's _PS3 clears BAR 0). The PMCSR write keeps PME_En
-   --  and never clears a pending PME (PCI_Power_Control.To_D0); the
-   --  function then gets its D3hot recovery time. Logged either way, so a
-   --  BAR still at 0 in D0 is known to be unassigned, not hidden by D3.
-   procedure Prepare_BAR (dev : PCIDeviceInfo; Register : Unsigned_8; Name : String) is
-      Low : constant Unsigned_32 := pciReadConfig32 (dev.bus, dev.slot, dev.func, Register);
-      Is_64 : constant Boolean := (Low and PCI_BAR_TYPE_MASK) = PCI_BAR_TYPE_64;
-      High : constant Unsigned_32 :=
-        (if Is_64 and then Register < PCI_BASEADDR_0 + 5 * PCI_BAR_BYTES
-         then pciReadConfig32 (dev.bus, dev.slot, dev.func, Register + PCI_BAR_BYTES) else 0);
-      Config : PCI_Power_Control.Configuration;
-      Where : PCI_Power_Control.Location;
-      use type PCI_Power_Control.Location_Status;
+   --  PCI-BAR-001: bring any PCI function with a PM capability to D0 BEFORE
+   --  reading/assigning BARs or enabling PCI_COMMAND, regardless of whether
+   --  its BARs currently read 0 or non-zero. Leaving a function in D3hot with
+   --  a populated BAR (e.g. IdeaPad LPSS I2C 00:15.1 on warm reboot) makes
+   --  MMIO read 0xFFFFFFFF and fails driver reset; enabling PCI_COMMAND before
+   --  D3hot -> D0 also loses PCI_COMMAND when No_Soft_Reset=0.
+   procedure Ensure_Device_D0
+     (dev            : PCIDeviceInfo;
+      Name           : String;
+      Power_Ready    : out Boolean;
+      Defer_For_ACPI : out Boolean)
+   is
+      use type PCI_Power_Control.Power_Up_Decision;
+      use type PCI_Power_Control.Power_State;
+      Config   : PCI_Power_Control.Configuration;
+      Offset   : PCI_Power_Control.PM_Offset;
+      Before   : Unsigned_16;
+      Decision : PCI_Power_Control.Power_Up_Decision;
    begin
-      if (Low and PCI_BAR_IO) /= 0 or else (Low and PCI_BAR_ADDRESS_MASK) /= 0 or else High /= 0 then
-         return;
-      end if;
+      Power_Ready := True;
+      Defer_For_ACPI := False;
       for Byte in Config'Range loop
          Config (Byte) := pciReadConfig8 (dev.bus, dev.slot, dev.func, Unsigned_8 (Byte));
       end loop;
-      Where := PCI_Power_Control.Locate (Config);
-      if Where.Status /= PCI_Power_Control.Found then
-         return;
-      end if;
-      declare
-         use type PCI_Power_Control.Power_State;
-         PMCSR : constant Unsigned_8 :=
-           Unsigned_8 (Where.Offset + PCI_Power_Control.PMCSR_Offset_From_Capability);
-         Before : constant Unsigned_16 := pciReadConfig16 (dev.bus, dev.slot, dev.func, PMCSR);
-         After : Unsigned_16;
-         Ignored : Unsigned_64;
-      begin
-         if PCI_Power_Control.State_Of (Before) = PCI_Power_Control.D0 then
+      PCI_Power_Control.Decide_Power_Up (Config, Offset, Before, Decision);
+      case Decision is
+         when PCI_Power_Control.Already_D0 | PCI_Power_Control.No_PM_Capability =>
             return;
-         end if;
-         pciWriteConfig16 (dev.bus, dev.slot, dev.func, PMCSR, PCI_Power_Control.To_D0 (Before));
-         Ignored := CuBit.Waits.Sleep_For (PCI_Power_Control.D3hot_Recovery_Ms);
-         After := pciReadConfig16 (dev.bus, dev.slot, dev.func, PMCSR);
-         Warnings.Inform
-           ("devmgr: " & Name & " at " & Location_Text (dev) & " BAR at " & Hex (Unsigned_64 (Register))
-            & " read 0 in " & PCI_Power_Control.Power_State'Image (PCI_Power_Control.State_Of (Before))
-            & "; now " & PCI_Power_Control.Power_State'Image (PCI_Power_Control.State_Of (After))
-            & (if PCI_Power_Control.Resets_On_D0 (Before) then " (function reset on D0)" else "")
-            & "; BAR low=" & Hex (Unsigned_64 (pciReadConfig32 (dev.bus, dev.slot, dev.func, Register)))
-            & " high=" & Hex (Unsigned_64 (if Is_64 then pciReadConfig32 (dev.bus, dev.slot, dev.func,
-                                                                          Register + PCI_BAR_BYTES) else 0)));
-      end;
-   end Prepare_BAR;
+         when PCI_Power_Control.Malformed_PM_Chain =>
+            Warnings.Warn
+              ("devmgr: " & Name & " at " & Location_Text (dev)
+               & " has malformed PCI PM capability chain; continuing without PMCSR write");
+            return;
+         when PCI_Power_Control.Transition_To_D0 =>
+            declare
+               PMCSR   : constant Unsigned_8 :=
+                 Unsigned_8 (Offset + PCI_Power_Control.PMCSR_Offset_From_Capability);
+               After   : Unsigned_16;
+               Ignored : Unsigned_64;
+            begin
+               pciWriteConfig16 (dev.bus, dev.slot, dev.func, PMCSR, PCI_Power_Control.To_D0 (Before));
+               Ignored := CuBit.Waits.Sleep_For (PCI_Power_Control.D3hot_Recovery_Ms);
+               After := pciReadConfig16 (dev.bus, dev.slot, dev.func, PMCSR);
+               Warnings.Inform
+                 ("devmgr: " & Name & " at " & Location_Text (dev)
+                  & " power " & PCI_Power_Control.Power_State'Image (PCI_Power_Control.State_Of (Before))
+                  & " -> " & PCI_Power_Control.Power_State'Image (PCI_Power_Control.State_Of (After))
+                  & " (pmcsr " & Hex (Unsigned_64 (Before)) & " -> " & Hex (Unsigned_64 (After)) & ")"
+                  & (if PCI_Power_Control.Resets_On_D0 (Before) then " (function reset on D0)" else ""));
+               if After = 16#FFFF# or else PCI_Power_Control.State_Of (After) /= PCI_Power_Control.D0 then
+                  Power_Ready := False;
+                  if not Devmgr_Host_Windows.Known then
+                     Defer_For_ACPI := True;
+                  end if;
+               end if;
+            end;
+      end case;
+   end Ensure_Device_D0;
 
    --  PCI-BAR-001: give a memory BAR the firmware left at 0 an address
    --  inside its host bridge's windows (Devmgr_Host_Windows, from acpi.svc's
@@ -6248,13 +6293,26 @@ procedure main is
       if Plan.Basis.Kind /= RS.PCI_Basis and then Plan.Count > 0 then
          Refuse ("its resources are not relative to a PCI function");
       end if;
+      --  Step 1 (unconditional): bring the PCI function to D0 BEFORE reading
+      --  or assigning BARs or enabling PCI_COMMAND.
+      if not Failed then
+         declare
+            Power_Ready, Defer_For_ACPI : Boolean;
+         begin
+            Ensure_Device_D0 (dev, Name, Power_Ready, Defer_For_ACPI);
+            if Defer_For_ACPI then
+               Launch_Deferred := True;
+               Refuse ("did not enter D0 before ACPI; waiting for host bridge/ACPI startup");
+            elsif not Power_Ready then
+               Refuse ("function did not enter D0 (power=" & Power_Name (dev) & ")");
+            end if;
+         end;
+      end if;
       Config.Location := Routing_Of (dev);
       Config.Vendor := Unsigned_64 (Item.vendorID);
       Config.Device := Unsigned_64 (Item.deviceID);
       Config.Revision := Unsigned_64 (pciReadConfig8 (dev.bus, dev.slot, dev.func, 8));
       Config.Class_Code := Shift_Left (Unsigned_64 (Item.classCode), 8) or Unsigned_64 (Item.progIf);
-      pciWriteConfig16 (dev.bus, dev.slot, dev.func, PCI_COMMAND,
-        pciReadConfig16 (dev.bus, dev.slot, dev.func, PCI_COMMAND) or PCI_COMMAND_MEMORY_BUS_MASTER);
       steerInterrupts (Child, Name);
       if H.Valid (Logstore_Endpoint) then
          DL.Give_Service (Child, Unsigned_32 (DRIVER_LOGSTORE),
@@ -6281,7 +6339,6 @@ procedure main is
                   if Window = LC.Maximum_Windows then
                      Refuse ("more device-memory requests than PCI BARs");
                   else
-                     Prepare_BAR (dev, PCI_BASEADDR_0 + Unsigned_8 (R.Index) * PCI_BAR_BYTES, Name);
                      declare
                         Waiting : Boolean;
                      begin
@@ -6392,6 +6449,11 @@ procedure main is
       Config.Window_Total := Window;
 
       if not Failed then
+         --  Step 3: enable Memory Space and Bus Master only AFTER D0 is
+         --  confirmed and BARs are assigned, so a D3hot -> D0 function reset
+         --  (No_Soft_Reset=0) or BAR reassignment can never clear PCI_COMMAND.
+         pciWriteConfig16 (dev.bus, dev.slot, dev.func, PCI_COMMAND,
+           pciReadConfig16 (dev.bus, dev.slot, dev.func, PCI_COMMAND) or PCI_COMMAND_MEMORY_BUS_MASTER);
          Setup_Message_Interrupts (dev, Child, Name, Interrupts);
          case Interrupts.Mode is
             when Polled    => Config.Delivery := LC.Polled; Config.Vectors := 0;
@@ -10766,13 +10828,14 @@ begin
    -----------------------------------------------------------------------
    -- Phase 3c: Spawn the Wi-Fi connection manager (docs/wifi.md). Wi-Fi
    -- drivers (generic launch, later) attach to it; the console calls it.
-   -- Its Config scope is the Secret family wifi.secret. (passphrases).
+   -- Passphrases are stored encrypted in secrets.svc (wifi/*, Tier_System),
+   -- introduced via late introduction once secrets.svc registers.
    -----------------------------------------------------------------------
    wifiChild := spawnFromBootStorage ("wifi.svc");
    wifiPID := PID_Of (wifiChild);
    if wifiPID /= No_Process then
-      sendDeclaredConfigScopes (wifiChild, "wifi.svc");
       Give_Logstore (wifiChild, Wifi_Log_Issuance);
+      Give_Secrets (wifiChild);
       if DL.Start (wifiChild) then
          debugPrint ("devmgr: wifi started" & LF);
          if waitReady (wifiPID) then
@@ -11540,7 +11603,10 @@ begin
             Taken : IPC.Carried;
             Offered : IPC.Accepted_Endpoint;
          begin
-            if Role in DRIVER_LOGSTORE | DRIVER_DESKTOP | DRIVER_ACPI and then IPC.Offers (msg) then
+            if Role in DRIVER_LOGSTORE | DRIVER_DESKTOP | DRIVER_ACPI
+                       | CuBit.Secrets_Protocol.Service_Role
+              and then IPC.Offers (msg)
+            then
                Taken := IPC.Carried_At (IPC.Take_Offered (from, 1), 1);
                Offered := IPC.Accept_Endpoint (Taken);
                if Offered.OK then
@@ -11557,6 +11623,11 @@ begin
                      end if;
                      ACPI_Endpoint := Offered.Value;
                      Forget_ACPI;
+                  elsif Role = CuBit.Secrets_Protocol.Service_Role then
+                     if H.Valid (Secrets_Endpoint) then
+                        Close_Quietly (Secrets_Endpoint);
+                     end if;
+                     Secrets_Endpoint := Offered.Value;
                   else
                      if H.Valid (Desktop_Endpoint) then
                         Close_Quietly (Desktop_Endpoint);
@@ -11578,6 +11649,8 @@ begin
                Sources.Pump;
                DL.Introduce (Unsigned_32 (DRIVER_LOGSTORE), Logstore_Endpoint);
                Launch_Pending_Generic;
+            elsif Role = CuBit.Secrets_Protocol.Service_Role and then H.Valid (Secrets_Endpoint) then
+               DL.Introduce (Unsigned_32 (CuBit.Secrets_Protocol.Service_Role), Secrets_Endpoint);
             end if;
          end;
       elsif msg.tag.label = CuBit.Late_Introduction.Await_Request
@@ -12509,6 +12582,55 @@ begin
                     CuBit.Devices.Interrupt_Polling;
             end case;
          end;
+      elsif msg.tag.label = CuBit.USB_BT_Protocol.Op_Devmgr_Get_USB_BT then
+         declare
+            Wanted     : constant Unsigned_64 := msg.words (0);
+            Total_XHCI : Natural := 0;
+            Picked     : Natural := 0;
+            Sent_OK    : Boolean;
+         begin
+            if msg.senderDomain /= Domain_Identities.System_Domain
+              or else msg.authorityTag /= CuBit.USB_BT_Protocol.Devmgr_BT_Caller_Tag
+            then
+               ret := reply
+                    (from,
+                     (tag => (label => CuBit.Devices.REPLY_ERROR,
+                              length => 1, protocol => 0, ipc => <>, reserved => 0),
+                      authorityTag => 0,
+                      words => [0 => CuBit.USB_BT_Protocol.Err_Unauthorized, others => 0],
+                      senderDomain => <>));
+            else
+               for I in 1 .. inventoryCount loop
+                  if instances (I).Child /= DL.No_Child
+                    and then Bound_To (I, "xhci.drv")
+                  then
+                     if Unsigned_64 (Total_XHCI) = Wanted then
+                        Picked := I;
+                     end if;
+                     Total_XHCI := Total_XHCI + 1;
+                  end if;
+               end loop;
+               if Picked /= 0 then
+                  Sent_OK := Answer_With
+                    (from,
+                     [0 => Unsigned_64 (Total_XHCI), 1 => 1, others => 0],
+                     2,
+                     H.Badged
+                       (DL.Mailbox (instances (Picked).Child),
+                        H.Read_Write,
+                        CuBit.USB_BT_Protocol.BT_Badge));
+                  pragma Unreferenced (Sent_OK);
+               else
+                  ret := reply
+                       (from,
+                        (tag => (label => REPLY_OK,
+                                 length => 2, protocol => 0, ipc => <>, reserved => 0),
+                         authorityTag => 0,
+                         words => [0 => Unsigned_64 (Total_XHCI), 1 => 0, others => 0],
+                         senderDomain => <>));
+               end if;
+            end if;
+         end;
       elsif msg.tag.label = USB_HID_Raw_Protocol.Op_Devmgr_Get_USB_HID_Power then
          declare
             Wanted     : constant Unsigned_64 := msg.words (0);
@@ -12591,6 +12713,55 @@ begin
                        (DL.Mailbox (instances (Picked).Child),
                         H.Read_Write,
                         USB_Music_Protocol.Music_Badge));
+                  pragma Unreferenced (Sent_OK);
+               else
+                  ret := reply
+                       (from,
+                        (tag => (label => REPLY_OK,
+                                 length => 2, protocol => 0, ipc => <>, reserved => 0),
+                         authorityTag => 0,
+                         words => [0 => Unsigned_64 (Total_XHCI), 1 => 0, others => 0],
+                         senderDomain => <>));
+               end if;
+            end if;
+         end;
+      elsif msg.tag.label = CuBit.USB_Video_Protocol.Op_Devmgr_Get_USB_Video then
+         declare
+            Wanted     : constant Unsigned_64 := msg.words (0);
+            Total_XHCI : Natural := 0;
+            Picked     : Natural := 0;
+            Sent_OK    : Boolean;
+         begin
+            if msg.senderDomain /= Domain_Identities.System_Domain
+              or else msg.authorityTag /= CuBit.USB_Video_Protocol.Devmgr_Video_Caller_Tag
+            then
+               ret := reply
+                    (from,
+                     (tag => (label => CuBit.Devices.REPLY_ERROR,
+                              length => 1, protocol => 0, ipc => <>, reserved => 0),
+                      authorityTag => 0,
+                      words => [0 => CuBit.USB_Video_Protocol.Err_Unauthorized, others => 0],
+                      senderDomain => <>));
+            else
+               for I in 1 .. inventoryCount loop
+                  if instances (I).Child /= DL.No_Child
+                    and then Bound_To (I, "xhci.drv")
+                  then
+                     if Unsigned_64 (Total_XHCI) = Wanted then
+                        Picked := I;
+                     end if;
+                     Total_XHCI := Total_XHCI + 1;
+                  end if;
+               end loop;
+               if Picked /= 0 then
+                  Sent_OK := Answer_With
+                    (from,
+                     [0 => Unsigned_64 (Total_XHCI), 1 => 1, others => 0],
+                     2,
+                     H.Badged
+                       (DL.Mailbox (instances (Picked).Child),
+                        H.Read_Write,
+                        CuBit.USB_Video_Protocol.Video_Badge));
                   pragma Unreferenced (Sent_OK);
                else
                   ret := reply
@@ -13819,8 +13990,8 @@ begin
                   end if;
                   New_PID := PID_Of (New_Child);
                   if New_PID /= No_Process then
-                     sendDeclaredConfigScopes (New_Child, "wifi.svc");
                      Give_Logstore (New_Child, Wifi_Log_Issuance);
+                     Give_Secrets (New_Child);
                      if DL.Start (New_Child) then
                         declare
                            Rdy_Deadline : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + 3_000;

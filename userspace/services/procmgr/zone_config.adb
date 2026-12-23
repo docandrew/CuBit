@@ -144,7 +144,7 @@ is
             end loop;
 
             if Text (Start .. Stop) = "*" then
-               for R in DP.Service_Role_Index range 1 .. DP.Role_Models loop
+               for R in DP.Service_Role_Index range 1 .. DP.Role_Audio_Capture loop
                   pragma Loop_Invariant
                     (for all K in DP.Service_Role_Index =>
                        (if SR.Catalog_Tier_Of (Unsigned_32 (K)) = SR.TCB_Hardware then

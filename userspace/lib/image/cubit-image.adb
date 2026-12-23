@@ -305,6 +305,11 @@ package body CuBit.Image is
       end loop;
    end Rotate_90_CCW;
 
+   function PNG_Max_Encoded_Bytes (W, H : Positive) return Positive is
+   begin
+      return PNG.Max_Encoded_Bytes (W, H);
+   end PNG_Max_Encoded_Bytes;
+
    procedure Encode_PNG
      (Pixels  : Pixel_Buffer;
       W, H    : Positive;

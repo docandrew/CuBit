@@ -7,6 +7,7 @@ with CuBit.Channel_Bells; with CuBit.Deadlines;
 with CuBit.Channels; with CuBit.Handles.Devices; with CuBit.Handles.IPC;
 with Launch_Configuration; with Startup;
 with DW_I2C_Transfer; with Intel_LPSS_I2C_Profile;
+with Intel_LPSS_I2C_Reset;
 with I2C_Channel_Controller; with I2C_Native_Channel_Service;
 with I2C_Native_Clock; with I2C_Native_Registers; with I2C_Mapping_Policy;
 with I2C_Work_Policy; with I2C_Log;
@@ -19,6 +20,7 @@ procedure Main is
    package E renames CuBit.Control_Events;
    package T renames DW_I2C_Transfer;
    package P renames Intel_LPSS_I2C_Profile;
+   package L renames Intel_LPSS_I2C_Reset;
    package Interrupts renames CuBit.Device_Interrupts;
    package IRQ is new I2C_Interrupt_Binding (1);
    package Registers renames I2C_Native_Registers.Window;
@@ -190,7 +192,17 @@ begin
       end;
    end loop;
    if Device.Observe.At_Phase /= C.Available then
-      I2C_Log.Stage ("startup", False, C.Failure'Image (Device.Observe.Reason));
+      declare
+         Obs : constant C.Report := Device.Observe;
+      begin
+         I2C_Log.Stage
+           ("startup", False, C.Failure'Image (Obs.Reason),
+            " phase=" & C.Phase'Image (Obs.Failed_At) &
+            " reset-stage=" & L.Stage'Image (Obs.Reset.Failed_At) &
+            " reset-reason=" & L.Failure'Image (Obs.Reset.Reason) &
+            " reset-reg=" & L.Register_ID'Image (Obs.Reset.Last_Register) &
+            I2C_Log.Hex ("reset-val", Interfaces.Unsigned_64 (Obs.Reset.Last_Value)));
+      end;
       Report_Startup (False, Reported); Wait_Retained ("startup-not-quiescent"); return;
    end if;
    if Binding.Delivery = IRQ.MSI then

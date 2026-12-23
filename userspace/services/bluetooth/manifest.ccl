@@ -1,0 +1,17 @@
+# bluetooth.svc: System-domain native CuBitOS Bluetooth daemon.
+# Zero direct filesystem, network, PCI, or DMA authority: communicates with
+# xhci.drv exclusively through devmgr-badged BT_Badge endpoints, embeds
+# Realtek RTL8852BE firmware at build time, persists link keys / LTKs only
+# via optional secrets.svc (bt/*), and bridges A2DP audio & HID input.
+(Executable_Manifest
+  identity => "com.cubit.bluetooth"
+  version => "0.2.0"
+  requests => [
+    (service "logstore" "logstore")
+    (service "device-manager" "devmgr")
+    (service "secrets" "secrets")
+    (service "mixer" "mixer")
+    (notification "bluetooth" Notify_Access.Manage "registration")]
+  optional => ["logstore" "devmgr" "secrets" "mixer"]
+  scopes => [
+    (Scope.Secrets (Secret_Scope [Secret_Right.Write_Only Secret_Right.Read] "bt/*"))])

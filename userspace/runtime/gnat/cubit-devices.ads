@@ -92,6 +92,8 @@ package CuBit.Devices is
    USB_IF_AUDIO          : constant Unsigned_64 := 2 ** 6;
    USB_IF_MIDI           : constant Unsigned_64 := 2 ** 7;
    USB_IF_HID_POWER      : constant Unsigned_64 := 2 ** 8;
+   USB_IF_VIDEO          : constant Unsigned_64 := 2 ** 9;
+   USB_IF_BLUETOOTH      : constant Unsigned_64 := 2 ** 10;
 
    type Device_Kind is
      (Other_Device,
@@ -144,7 +146,9 @@ package CuBit.Devices is
       USB_Role_Storage,
       USB_Role_CCID,
       USB_Role_Audio_MIDI,
-      USB_Role_HID_Power);
+      USB_Role_HID_Power,
+      USB_Role_Video,
+      USB_Role_Bluetooth);
    for USB_Role use
      (USB_Role_Unknown    => 0,
       USB_Role_Hub        => 1,
@@ -152,7 +156,9 @@ package CuBit.Devices is
       USB_Role_Storage    => 3,
       USB_Role_CCID       => 4,
       USB_Role_Audio_MIDI => 5,
-      USB_Role_HID_Power  => 6);
+      USB_Role_HID_Power  => 6,
+      USB_Role_Video      => 7,
+      USB_Role_Bluetooth  => 8);
 
    type ACPI_State is
      (ACPI_Awaiting_Init,

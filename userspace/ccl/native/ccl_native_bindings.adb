@@ -42,6 +42,7 @@ package body CCL_Native_Bindings is
    Mixer_Entry            : constant CuBit.Handles.Endpoint := Named ("mixer");
    USB_Audio_Entry        : constant CuBit.Handles.Endpoint := Named ("usb-audio");
    Models_Entry           : constant CuBit.Handles.Endpoint := Named ("models");
+   Bluetooth_Entry        : constant CuBit.Handles.Endpoint := Named ("bluetooth");
 
    function Clock            return CuBit.Handles.Endpoint is (Clock_Entry);
    function Logstore         return CuBit.Handles.Services.Logstore.Optional_Endpoint is (Logstore_Entry);
@@ -71,4 +72,5 @@ package body CCL_Native_Bindings is
    function Mixer              return CuBit.Handles.Endpoint is (Mixer_Entry);
    function USB_Audio          return CuBit.Handles.Endpoint is (USB_Audio_Entry);
    function Models             return CuBit.Handles.Endpoint is (Models_Entry);
+   function Bluetooth          return CuBit.Handles.Endpoint is (Bluetooth_Entry);
 end CCL_Native_Bindings;
