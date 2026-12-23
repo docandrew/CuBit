@@ -1203,7 +1203,8 @@ procedure main is
    package DBS renames Desktop_Deskbar_Style;
    package IB renames CuBit.UI.Icon_Badges;
    package DCW renames Desktop_Custom_Widgets;
-   Window_Count_Mark, Unread_Mark, Battery_Mark, Volume_Mark, Camera_Mark, Mic_Mark : IB.Cache;
+   Window_Count_Mark, Unread_Mark, Battery_Mark, Volume_Mark, Camera_Mark, Mic_Mark,
+     Bluetooth_Mark, Bluetooth_Batt_Mark : IB.Cache;
    customWidgets       : DCW.Table := DCW.Empty_Table;
    Custom_Widget_Marks : array (DCW.Widget_Index) of IB.Cache;
    Custom_Widget_Dots  : array (DCW.Widget_Index) of IB.Cache;
@@ -3515,6 +3516,7 @@ procedure main is
    function statusShown return DSI.Presence is
      ([DSI.Camera_Active => Desktop_Camera_Privacy.Active,
        DSI.Mic_Active => masterAudio.Available and then masterAudio.Capture_Active,
+       DSI.Bluetooth => Desktop_Bluetooth_Battery.Has_Connected_Peripherals,
        DSI.Volume => masterAudio.Available,
        DSI.Battery => batteryShown,
        DSI.Wired => DNM.Wired_Present (netHave, netReport),
@@ -3562,12 +3564,36 @@ procedure main is
       end if;
    end loadBarsWidth;
 
-   --  Taskbar uses pure graphical CVIF icons (21-step battery + 5-state speaker);
-   --  hover tooltips show exact percentages and active audio output details.
+   function bluetoothBatteryBadge return IB.Badge is
+      Low_K : constant Boolean := Desktop_Bluetooth_Battery.Lowest_Battery_Known;
+      Low_P : constant Natural := Desktop_Bluetooth_Battery.Lowest_Battery_Pct;
+   begin
+      if not Low_K then
+         return IB.No_Badge;
+      end if;
+      return
+        (Form     => IB.Percentage,
+         Position => IB.Bottom_Right,
+         Level    => IB.Percent (Natural'Min (100, Low_P)),
+         Known    => True,
+         Compact  => IB.Pill,
+         Fill     => (if Low_P <= 20 then 16#D51A36#
+                      elsif Low_P <= 35 then 16#D98218#
+                      else 16#207848#),
+         Ink      => 16#FFFFFF#,
+         Side_Ink => CuBit.UI.Color (deskbarColors.Active_Text));
+   end bluetoothBatteryBadge;
+
+   --  Taskbar uses pure graphical CVIF icons (21-step battery + 5-state speaker),
+   --  with native CuBit.UI.Icon_Badges compact overlay for wireless peripheral
+   --  battery and CuBit.UI.Widgets badges for active recording (CAM/MIC).
    function statusItemWidth (I : DSI.Item) return Natural is
      (Desktop_Icons.ICON_SIZE +
       (if DSI."=" (I, DSI.Camera_Active) then 4 + CuBit.UI.Widgets.Badge_Width ("CAM")
        elsif DSI."=" (I, DSI.Mic_Active) then 4 + CuBit.UI.Widgets.Badge_Width ("MIC")
+       elsif DSI."=" (I, DSI.Bluetooth)
+             and then Desktop_Bluetooth_Battery.Lowest_Battery_Known
+       then IB.Extra_Width (bluetoothBatteryBadge, Desktop_Icons.ICON_SIZE)
        else 0));
    pragma Unreferenced (Battery_Mark, Volume_Mark);
 
@@ -3858,7 +3884,8 @@ procedure main is
       Base_H : constant Natural :=
         Desktop_Status_Panel.Height
           (Base_Layout, 0, systemShown, remoteShown, batteryShown, masterAudio.Available,
-           Desktop_Camera_Privacy.Present, Desktop_Bluetooth_Battery.Has_Any);
+           Desktop_Camera_Privacy.Present, Desktop_Bluetooth_Battery.Has_Any,
+           Desktop_Bluetooth_Battery.Connected_Total);
       Budget : constant Natural :=
         (if taskbarY > Base_H + 2 * DBS.Panel_Margin
          then taskbarY - Base_H - 2 * DBS.Panel_Margin else 0);
@@ -3874,7 +3901,8 @@ procedure main is
    function panelFixedHeight return Natural is
      (Desktop_Status_Panel.Height
         (netLayout, 0, systemShown, remoteShown, batteryShown, masterAudio.Available,
-         Desktop_Camera_Privacy.Present, Desktop_Bluetooth_Battery.Has_Any)
+         Desktop_Camera_Privacy.Present, Desktop_Bluetooth_Battery.Has_Any,
+         Desktop_Bluetooth_Battery.Connected_Total)
       - DBS.Panel_Row);
 
    --  The newest notifications, as many as fit above the taskbar.
@@ -3890,7 +3918,8 @@ procedure main is
    function panelHeight return Natural is
      (Desktop_Status_Panel.Height
         (netLayout, panelNoteRows, systemShown, remoteShown, batteryShown, masterAudio.Available,
-         Desktop_Camera_Privacy.Present, Desktop_Bluetooth_Battery.Has_Any));
+         Desktop_Camera_Privacy.Present, Desktop_Bluetooth_Battery.Has_Any,
+         Desktop_Bluetooth_Battery.Connected_Total));
 
    --  Panel and toast share the right edge and width. Never collapse to an
    --  empty rect solely because a tall panel exceeds taskbarY - Panel_Margin
@@ -6945,28 +6974,27 @@ procedure main is
          begin
             if Damage.Left >= Damage.Right or else Damage.Top >= Damage.Bottom then return; end if;
             drawn := False; mustRestart := False;
-            if s.layerAlphaMode = CLS.Alpha_Opaque then
-               Desktop_Compositor.Draw_Output
-                 ((O.Buffer, Unsigned_32 (O.Geometry.Width), Unsigned_32 (O.Geometry.Height), Unsigned_32 (O.Pitch), 1),
-                  (s.bufferAddr, Unsigned_32 (s.bufferW), Unsigned_32 (s.bufferH), Unsigned_32 (s.bufferPitch), 0),
-                  Unsigned_64 (O.Pitch) * Unsigned_64 (O.Geometry.Height),
-                  Unsigned_64 (s.bufferPitch) * Unsigned_64 (s.bufferH),
-                  O.Geometry, Surface_Bounds, Damage,
-                  Compositor_Source_Content.Source_Key (s.id), s.contentVersion,
-                  activeOutput = 1, drawn, mustRestart);
-               if mustRestart then exitCompositor (1); end if;
-               if drawn then
-                  noteClientDraw (S);
-                  if not physicalClientAnnounced then
-                     debugPrint ("desktop: physical output client drawing active" & LF);
-                     physicalClientAnnounced := True;
-                  end if;
-                  if not mesaAnnounced then
-                     debugPrint ("desktop: Mesa imported-surface compositor active" & LF);
-                     mesaAnnounced := True;
-                  end if;
-                  return;
+            Desktop_Compositor.Draw_Output
+              ((O.Buffer, Unsigned_32 (O.Geometry.Width), Unsigned_32 (O.Geometry.Height), Unsigned_32 (O.Pitch), 1),
+               (s.bufferAddr, Unsigned_32 (s.bufferW), Unsigned_32 (s.bufferH), Unsigned_32 (s.bufferPitch), 0),
+               Unsigned_64 (O.Pitch) * Unsigned_64 (O.Geometry.Height),
+               Unsigned_64 (s.bufferPitch) * Unsigned_64 (s.bufferH),
+               O.Geometry, Surface_Bounds, Damage,
+               Compositor_Source_Content.Source_Key (s.id), s.contentVersion,
+               activeOutput = 1, drawn, mustRestart,
+               Straight_Alpha => (s.layerAlphaMode = CLS.Alpha_Straight));
+            if mustRestart then exitCompositor (1); end if;
+            if drawn then
+               noteClientDraw (S);
+               if not physicalClientAnnounced then
+                  debugPrint ("desktop: physical output client drawing active" & LF);
+                  physicalClientAnnounced := True;
                end if;
+               if not mesaAnnounced then
+                  debugPrint ("desktop: Mesa imported-surface compositor active" & LF);
+                  mesaAnnounced := True;
+               end if;
+               return;
             end if;
             if not softwareAnnounced then
                -- Startup and runtime selections announce their own cause.
@@ -11310,6 +11338,40 @@ procedure main is
                   when DSI.Wifi =>
                      DSA.Draw (UC, x, glyphY,
                                DSA.Wifi (Natural (wifiBars), wifiReport.State = CuBit.Wifi_Control.Connected));
+                  when DSI.Bluetooth =>
+                     declare
+                        Icon_Ref : constant DSA.Icon_Ref :=
+                          (case Desktop_Bluetooth_Battery.Primary_Kind is
+                              when Desktop_Bluetooth_Battery.Kind_Audio_Output   => DSA.Headphones,
+                              when Desktop_Bluetooth_Battery.Kind_Input_Mouse    => DSA.Mouse,
+                              when Desktop_Bluetooth_Battery.Kind_Input_Keyboard => DSA.Bluetooth,
+                              when Desktop_Bluetooth_Battery.Kind_Input_Other    => DSA.Bluetooth);
+                        B_Cnt    : constant Desktop_Bluetooth_Battery.Peripheral_Count :=
+                          Desktop_Bluetooth_Battery.Connected_Total;
+                        Low_K    : constant Boolean := Desktop_Bluetooth_Battery.Lowest_Battery_Known;
+                        IR       : constant CuBit.UI.Rect :=
+                          (x, glyphY, Desktop_Icons.ICON_SIZE, Desktop_Icons.ICON_SIZE);
+                     begin
+                        DSA.Draw (UC, x, glyphY, Icon_Ref);
+                        if B_Cnt > 1 then
+                           IB.Draw
+                             (UC, IR,
+                              (Form => IB.Count, Position => IB.Top_Right, Value => B_Cnt,
+                               Fill => CuBit.UI.Color (C.Badge),
+                               Ink  => CuBit.UI.Color (C.Badge_Text), others => <>),
+                              Bluetooth_Mark);
+                        elsif not Low_K then
+                           IB.Draw
+                             (UC, IR,
+                              (Form => IB.Dot, Position => IB.Top_Right,
+                               Fill => 16#24B868#,
+                               Ink  => 16#FFFFFF#),
+                              Bluetooth_Mark);
+                        end if;
+                        if Low_K then
+                           IB.Draw (UC, IR, bluetoothBatteryBadge, Bluetooth_Batt_Mark);
+                        end if;
+                     end;
                   when DSI.Screen_Capture => drawCaptureGlyph (UC, x, glyphY, C.Active_Text, C.Badge);
                   when DSI.Battery =>
                      DSA.Draw (UC, x, glyphY, DSA.Battery (powerSummary));
@@ -11483,6 +11545,53 @@ procedure main is
       return "";
    end joinedText;
 
+   function panelBTOutputs return SP.BT_Output_Array is
+      Src : constant Desktop_Bluetooth_Battery.Audio_Sink_Array :=
+        Desktop_Bluetooth_Battery.Audio_Sinks;
+      Cnt : constant Desktop_Bluetooth_Battery.Audio_Sink_Count :=
+        Desktop_Bluetooth_Battery.Audio_Sink_Total;
+      Res : SP.BT_Output_Array := [others => <>];
+   begin
+      for I in 1 .. Cnt loop
+         Res (I) :=
+           (Addr_Packed => Src (I).Addr_Packed,
+            Label       => SP.To_Short (Src (I).Name (1 .. Src (I).Name_Len)),
+            Streaming   => Src (I).Streaming);
+      end loop;
+      return Res;
+   end panelBTOutputs;
+
+   function panelWirelessDevices return SP.Wireless_Device_Array is
+      Src : constant Desktop_Bluetooth_Battery.Peripheral_Array :=
+        Desktop_Bluetooth_Battery.Connected_Devices;
+      Cnt : constant Desktop_Bluetooth_Battery.Peripheral_Count :=
+        Desktop_Bluetooth_Battery.Connected_Total;
+      Res : SP.Wireless_Device_Array := [others => <>];
+   begin
+      for I in 1 .. Cnt loop
+         declare
+            P     : Desktop_Bluetooth_Battery.Peripheral_Entry renames Src (I);
+            Is_Lo : constant Boolean :=
+              (P.Left_Known and then P.Left_Pct <= 20)
+              or else (P.Right_Known and then P.Right_Pct <= 20)
+              or else (not P.Left_Known and then not P.Right_Known
+                       and then P.Battery_Known and then P.Battery_Pct <= 20);
+         begin
+            Res (I) :=
+              (Kind        =>
+                 (case P.Kind is
+                    when Desktop_Bluetooth_Battery.Kind_Audio_Output   => SP.Wireless_Audio,
+                    when Desktop_Bluetooth_Battery.Kind_Input_Mouse    => SP.Wireless_Mouse,
+                    when Desktop_Bluetooth_Battery.Kind_Input_Keyboard => SP.Wireless_Keyboard,
+                    when Desktop_Bluetooth_Battery.Kind_Input_Other    => SP.Wireless_Input),
+               Name        => SP.To_Short (P.Name (1 .. P.Name_Len)),
+               Detail      => SP.To_Row (P.Detail (1 .. P.Detail_Len)),
+               Low_Battery => Is_Lo);
+         end;
+      end loop;
+      return Res;
+   end panelWirelessDevices;
+
    function panelView return SP.View is
      ((Clock      => clockText,
        Date       => SP.To_Short
@@ -11497,6 +11606,8 @@ procedure main is
        Has_HDA       => masterAudio.Has_HDA,
        Has_USB       => masterAudio.Has_USB,
        Has_Bluetooth => masterAudio.Has_Bluetooth,
+       BT_Out_Count  => Desktop_Bluetooth_Battery.Audio_Sink_Total,
+       BT_Outputs    => panelBTOutputs,
        Quiet      => DN.Quiet (notifications),
        Note_Rows  => panelNoteRows,
        Wifi_Shown => DNM.Wifi_Present (wifiHave, wifiReport),
@@ -11520,6 +11631,8 @@ procedure main is
        Power_Row => SP.To_Row (Desktop_Power_Text.Row_Text (powerSummary)),
        BT_Battery_Shown => Desktop_Bluetooth_Battery.Has_Any,
        BT_Battery_Row => SP.To_Row (Desktop_Bluetooth_Battery.Row_Text),
+       Wireless_Total => Desktop_Bluetooth_Battery.Connected_Total,
+       Wireless_List => panelWirelessDevices,
        Camera_Shown => Desktop_Camera_Privacy.Present,
        Camera_Active => Desktop_Camera_Privacy.Active,
        Camera_Row => SP.To_Row (Desktop_Camera_Privacy.Row_Text)));
@@ -12165,8 +12278,10 @@ procedure main is
    desktopIconsScopeGuest   : Boolean := False;
    desktopIconsScopeLocked  : Boolean := False;
    desktopIconsWorkRect     : Rect := (others => 0);
-   desktopIconsRenderScale  : DG.UI_Scale := (1, 1);
-   desktopIconsRenderTheme  : Unsigned_64 := 0;
+   desktopIconsRenderScale : DG.UI_Scale := (1, 1);
+   desktopIconsRenderTheme : Unsigned_64 := 0;
+   desktopIconsLayerW      : Natural := 0;
+   desktopIconsLayerH      : Natural := 0;
    desktopCtxModel          : PM.Model;
    desktopCtxState          : PM.Popup_State;
    desktopCtxTargetIdx      : DIG.Item_Count := 0;
@@ -12714,8 +12829,10 @@ procedure main is
    end handleDesktopModalOutcome;
 
    procedure drawDesktopIcons is
-      Work  : constant Rect := desktopWorkArea;
-      Scale : constant DG.UI_Scale := currentLayerScale;
+      Work   : constant Rect := desktopWorkArea;
+      Scale  : constant DG.UI_Scale := currentLayerScale;
+      Need_W : Natural := 0;
+      Need_H : Natural := 0;
       use type DG.UI_Scale;
    begin
       if not desktopIconsShow or else Desktop_Trust_Domains.Is_Locked
@@ -12724,6 +12841,8 @@ procedure main is
          if Desktop_Layer.Ready (desktopIconsLayer) then
             releaseLayer (desktopIconsLayer);
          end if;
+         desktopIconsLayerW := 0;
+         desktopIconsLayerH := 0;
          return;
       end if;
 
@@ -12731,18 +12850,41 @@ procedure main is
          rebuildDesktopIconsGrid;
       end if;
 
+      --  Size desktopIconsLayer tightly to the occupied icon cells (plus drag
+      --  / marquee bounds while dragging) rather than allocating an 8 MB full-
+      --  work-area texture, keeping Vulkan's client-source memory budget airy.
+      for I in 1 .. desktopIconGrid.Count loop
+         declare
+            CB : constant DIG.G.Box :=
+              DIG.Cell_Box (desktopIconGrid.Metrics,
+                            desktopIconGrid.Items (I).Col,
+                            desktopIconGrid.Items (I).Row);
+         begin
+            Need_W := Natural'Max (Need_W, CB.X + CB.W + 16);
+            Need_H := Natural'Max (Need_H, CB.Y + CB.H + 16);
+         end;
+      end loop;
+      if desktopIconGrid.Drag /= DIG.Drag_None then
+         Need_W := Work.w;
+         Need_H := Work.h;
+      end if;
+      Need_W := Natural'Min (Work.w, Natural'Max (1, Need_W));
+      Need_H := Natural'Min (Work.h, Natural'Max (1, Need_H));
+
       if desktopIconsDirty
         or else not Desktop_Layer.Ready (desktopIconsLayer)
         or else Scale /= desktopIconsRenderScale
         or else themeRevision /= desktopIconsRenderTheme
+        or else Need_W /= desktopIconsLayerW
+        or else Need_H /= desktopIconsLayerH
       then
          declare
             UC : CuBit.UI.Canvas;
             OK : Boolean := False;
          begin
-            Desktop_Layer.Begin_Draw (desktopIconsLayer, Work.w, Work.h, Scale, UC, OK);
+            Desktop_Layer.Begin_Draw (desktopIconsLayer, Need_W, Need_H, Scale, UC, OK);
             if OK then
-               --  Clear to fully transparent for Alpha_Straight compositing over wallpaper.
+               --  Clear to fully transparent for GPU/CPU Alpha_Straight compositing.
                declare
                   Phys_H : constant Natural := Desktop_Layer.Buffer_Height (desktopIconsLayer);
                   Phys_W : constant Natural := Desktop_Layer.Buffer_Width (desktopIconsLayer);
@@ -12763,6 +12905,8 @@ procedure main is
                desktopIconsDirty := False;
                desktopIconsRenderScale := Scale;
                desktopIconsRenderTheme := themeRevision;
+               desktopIconsLayerW := Need_W;
+               desktopIconsLayerH := Need_H;
             end if;
          end;
       end if;
@@ -19744,7 +19888,7 @@ procedure main is
       begin
          Desktop_Camera_Privacy.Poll (now, camChanged);
          Desktop_Bluetooth_Battery.Poll (now, btChanged);
-         if camChanged then
+         if camChanged or else btChanged then
             scheduleRedrawRect (unionRect (oldTray, rightTrayRect));
          end if;
          if (camChanged or else btChanged) and then deskbarPanelOpen then
@@ -19935,6 +20079,11 @@ procedure main is
                when SP.Set_Volume => setMasterAudio (A.Level, masterAudio.Muted);
                when SP.Toggle_Mute => setMasterAudio (masterAudio.Level, not masterAudio.Muted);
                when SP.Set_Audio_Output =>
+                  if CuBit.Audio_Control."=" (A.Output, CuBit.Audio_Control.Output_Bluetooth)
+                    and then A.BT_Addr /= 0
+                  then
+                     Desktop_Bluetooth_Battery.Select_Audio_Sink (A.BT_Addr);
+                  end if;
                   if masterAudio.Available then
                      Desktop_Status_Refresh.Set_Audio_Output (A.Output, requestSequence);
                   end if;
@@ -20235,13 +20384,22 @@ procedure main is
             --  The battery's name says its charge and state (not colour alone).
             if DSI."=" (T.Item, DSI.Battery) then
                return Desktop_Power_Text.Tooltip (powerSummary);
+            elsif DSI."=" (T.Item, DSI.Bluetooth) then
+               declare
+                  Tip : constant String := Desktop_Bluetooth_Battery.Tray_Tooltip;
+               begin
+                  return (if Tip'Length > 0 then Tip else "Bluetooth");
+               end;
             elsif DSI."=" (T.Item, DSI.Volume) then
                declare
+                  BT_Name : constant String :=
+                    Desktop_Bluetooth_Battery.Active_Audio_Sink_Name;
                   Output_Label : constant String :=
                     (case masterAudio.Active is
                         when CuBit.Audio_Control.Output_HDA       => "Built-in HDA",
                         when CuBit.Audio_Control.Output_USB       => "USB Audio",
-                        when CuBit.Audio_Control.Output_Bluetooth => "Bluetooth Audio",
+                        when CuBit.Audio_Control.Output_Bluetooth =>
+                          (if BT_Name'Length > 0 then BT_Name else "Bluetooth Audio"),
                         when CuBit.Audio_Control.Output_None      => "No output");
                begin
                   if masterAudio.Muted then

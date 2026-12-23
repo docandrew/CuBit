@@ -16,7 +16,7 @@ package body Mixer is
    type Pending_Table is array (streams'Range, Period_Slot) of Natural range 0 .. 256;
    Pending : Pending_Table := (others => (others => 0));
 
-   Master_Gain : Integer_64 := 65_536;
+   Master_Gain : Integer_64 := 70 * 70 * 65_536 / 10_000;
 
    BT_Sink_Active    : Boolean := False;
    BT_Routing_Active : Boolean := False;
@@ -29,6 +29,8 @@ package body Mixer is
    BT_Sink_Prod      : VST_Audio_Ring.Block_Rings.Producer :=
      VST_Audio_Ring.Block_Rings.New_Producer;
    BT_Sink_Exclusive : Boolean := False;
+   BT_Idle_Periods   : Natural := 0;
+   BT_Idle_Limit     : constant Natural := 375;  --  ~2.0 s of trailing silence before idle
 
    function toVolume is new Ada.Unchecked_Conversion (Unsigned_32, Volume);
    function fromVolume is new Ada.Unchecked_Conversion (Volume, Unsigned_32);
@@ -418,20 +420,37 @@ package body Mixer is
       --  Clamp 32-bit mix to 16-bit and always write the full DMA period
       --  so DMA never loops stale data (unread portion is silence from
       --  the cleared mixBuf). Also mirror mixed PCM into an attached
-      --  Bluetooth A2DP sink ring (fed only when Bluetooth output is selected).
+      --  Bluetooth A2DP sink ring (fed only when Bluetooth output is selected
+      --  and audio is active or within 2 s of trailing silence).
+      if maxRead > 0 then
+         BT_Idle_Periods := 0;
+      elsif BT_Idle_Periods < BT_Idle_Limit then
+         BT_Idle_Periods := BT_Idle_Periods + 1;
+      end if;
+
       declare
          BT_Active  : constant Boolean :=
            BT_Sink_Active and then BT_Routing_Active
+           and then (maxRead > 0 or else BT_Idle_Periods < BT_Idle_Limit)
            and then System."/=" (BT_Sink_Addr, System.Null_Address);
-         BT_Block   : VST_Audio_Ring.Audio_Block;
+         BT_Block   : VST_Audio_Ring.Audio_Block :=
+           (Sequence     => 0,
+            Produced_TSC => 0,
+            Generation   => 1,
+            Frame_Count  => VST_Audio_Ring.Block_Frames,
+            Flags        => 0,
+            Samples      => [others => 0]);
          BT_Frame   : Natural := 0;
          BT_Pushed  : Boolean := False;
       begin
          for i in 0 .. maxFrames * 2 - 1 loop
             if i mod 2 = 0 then
                declare
+                  --  Quadratic perceptual volume curve (Level^2 / 10_000):
+                  --  50% = -12 dB, 30% = -21 dB, 10% = -40 dB, 100% = 0 dB.
                   Target : constant Integer_64 :=
-                    (if Master.Muted then 0 else Integer_64 (Master.Level) * 65_536 / 100);
+                    (if Master.Muted then 0
+                     else Integer_64 (Master.Level) * Integer_64 (Master.Level) * 65_536 / 10_000);
                begin
                   --  At most 256 frames to traverse full scale; both channels
                   --  share one gain, avoiding a discontinuous mute/volume step.
@@ -670,6 +689,7 @@ package body Mixer is
       BT_Sink_Wake := Wake;
       BT_Sink_Prod := VST_Audio_Ring.Block_Rings.New_Producer;
       BT_Sink_Exclusive := Exclusive;
+      BT_Idle_Periods := 0;
       BT_Sink_Active := True;
    end Attach_BT_Sink;
 

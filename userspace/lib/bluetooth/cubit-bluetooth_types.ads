@@ -116,6 +116,7 @@ is
    Op_Inquiry_Cancel             : constant HCI_Opcode := 16#0402#;
    Op_Create_Connection          : constant HCI_Opcode := 16#0405#;
    Op_Disconnect                 : constant HCI_Opcode := 16#0406#;
+   Op_Accept_Connection_Request  : constant HCI_Opcode := 16#0409#;
    Op_Link_Key_Request_Reply     : constant HCI_Opcode := 16#040B#;
    Op_Link_Key_Request_Neg_Reply : constant HCI_Opcode := 16#040C#;
    Op_Auth_Requested             : constant HCI_Opcode := 16#0411#;
@@ -157,6 +158,7 @@ is
    Evt_Inquiry_Complete          : constant HCI_Event_Code := 16#01#;
    Evt_Inquiry_Result            : constant HCI_Event_Code := 16#02#;
    Evt_Connection_Complete       : constant HCI_Event_Code := 16#03#;
+   Evt_Connection_Request        : constant HCI_Event_Code := 16#04#;
    Evt_Disconnection_Complete    : constant HCI_Event_Code := 16#05#;
    Evt_Auth_Complete             : constant HCI_Event_Code := 16#06#;
    Evt_Remote_Name_Complete      : constant HCI_Event_Code := 16#07#;
@@ -167,6 +169,7 @@ is
    Evt_Num_Completed_Packets     : constant HCI_Event_Code := 16#13#;
    Evt_Link_Key_Request          : constant HCI_Event_Code := 16#17#;
    Evt_Link_Key_Notification     : constant HCI_Event_Code := 16#18#;
+   Evt_Data_Buffer_Overflow      : constant HCI_Event_Code := 16#1A#;
    Evt_Inquiry_Result_RSSI       : constant HCI_Event_Code := 16#22#;
    Evt_Extended_Inquiry_Result   : constant HCI_Event_Code := 16#2F#;
    Evt_IO_Cap_Request            : constant HCI_Event_Code := 16#31#;
@@ -453,6 +456,56 @@ is
       Ready             => 4,
       Scanning          => 5,
       Error_State       => 6);
+
+   --  Authoritative Radio Arbiter FSM state exposed over IPC for stateless UIs.
+   type Radio_State is
+     (Radio_Off,
+      Radio_Initializing,
+      Radio_Idle,
+      Radio_Scanning,
+      Radio_Sniffing_BLE,
+      Radio_Connecting,
+      Radio_Pairing);
+   for Radio_State use
+     (Radio_Off          => 0,
+      Radio_Initializing => 1,
+      Radio_Idle         => 2,
+      Radio_Scanning     => 3,
+      Radio_Sniffing_BLE => 4,
+      Radio_Connecting   => 5,
+      Radio_Pairing      => 6);
+
+   --  Authoritative per-peer connection phase exposed over IPC so Settings
+   --  and Deskbar remain 100% stateless projections of bluetooth.svc.
+   type Peer_Phase is
+     (Peer_Discovered,
+      Peer_Pairing,
+      Peer_Paired,
+      Peer_Connecting,
+      Peer_Configuring_Audio,
+      Peer_Connected_Audio,
+      Peer_Audio_Suspended,
+      Peer_Connected_HID,
+      Peer_Connected_Generic,
+      Peer_Failed);
+   for Peer_Phase use
+     (Peer_Discovered        => 0,
+      Peer_Pairing           => 1,
+      Peer_Paired            => 2,
+      Peer_Connecting        => 3,
+      Peer_Configuring_Audio => 4,
+      Peer_Connected_Audio   => 5,
+      Peer_Audio_Suspended   => 6,
+      Peer_Connected_HID     => 7,
+      Peer_Connected_Generic => 8,
+      Peer_Failed            => 9);
+
+   --  Monotonic wrapping state-change counter incremented on every FSM transition.
+   type State_Epoch is mod 2 ** 16;
+
+   --  Strongly typed monotonic timestamps & bounded watchdog durations (ms).
+   type Timestamp_Ms is new Unsigned_64;
+   type Duration_Ms  is range 0 .. 3_600_000;
 
    type Profile_Kind is
      (Profile_None,

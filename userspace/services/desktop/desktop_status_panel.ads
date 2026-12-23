@@ -65,16 +65,44 @@ package Desktop_Status_Panel is
    function To_Row (S : String) return Row_Text;
    function Image (T : Row_Text) return String is (T.Data (1 .. T.Length));
 
+   Max_BT_Outputs : constant := 4;
+   subtype BT_Output_Count is Natural range 0 .. Max_BT_Outputs;
+   subtype BT_Output_Index is Positive range 1 .. Max_BT_Outputs;
+
+   type BT_Output_Choice is record
+      Addr_Packed : Interfaces.Unsigned_64 := 0;
+      Label       : Short_Text;
+      Streaming   : Boolean := False;
+   end record;
+
+   type BT_Output_Array is array (BT_Output_Index) of BT_Output_Choice;
+
+   type Wireless_Kind is (Wireless_Audio, Wireless_Mouse, Wireless_Keyboard, Wireless_Input);
+   Max_Wireless_Devices : constant := 4;
+   subtype Wireless_Count is Natural range 0 .. Max_Wireless_Devices;
+   subtype Wireless_Index is Positive range 1 .. Max_Wireless_Devices;
+
+   type Wireless_Device_Entry is record
+      Kind        : Wireless_Kind := Wireless_Audio;
+      Name        : Short_Text;
+      Detail      : Row_Text;
+      Low_Battery : Boolean := False;
+   end record;
+
+   type Wireless_Device_Array is array (Wireless_Index) of Wireless_Device_Entry;
+
    type View is record
-      Clock      : String (1 .. 5) := "--:--";
-      Date       : Short_Text;
-      Audio      : Boolean := False;    --  a mixer answered
-      Level      : Percent := 0;
-      Muted      : Boolean := False;
+      Clock         : String (1 .. 5) := "--:--";
+      Date          : Short_Text;
+      Audio         : Boolean := False;    --  a mixer answered
+      Level         : Percent := 0;
+      Muted         : Boolean := False;
       Audio_Output  : CuBit.Audio_Control.Output_Device := CuBit.Audio_Control.Output_None;
       Has_HDA       : Boolean := False;
       Has_USB       : Boolean := False;
       Has_Bluetooth : Boolean := False;
+      BT_Out_Count  : BT_Output_Count := 0;
+      BT_Outputs    : BT_Output_Array := [others => <>];
       Quiet      : Boolean := False;
       Note_Rows  : Natural := 0;        --  notifications that fit
       Wifi_Shown : Boolean := False;
@@ -108,6 +136,9 @@ package Desktop_Status_Panel is
       --  Connected/paired Bluetooth peripheral batteries (bluetooth.svc).
       BT_Battery_Shown : Boolean := False;
       BT_Battery_Row   : Row_Text;
+      --  Connected wireless I/O devices (headphones, earbuds, mice, keyboards).
+      Wireless_Total   : Wireless_Count := 0;
+      Wireless_List    : Wireless_Device_Array := [others => <>];
       --  The Camera Privacy section: shown while camera.svc reports an
       --  attached UVC webcam (highlights active capture & hardware LED state).
       Camera_Shown  : Boolean := False;
@@ -119,7 +150,7 @@ package Desktop_Status_Panel is
    function Height
      (Net : DNR.Layout; Note_Rows : Natural; System_Shown, Remote_Shown, Power_Shown : Boolean;
       Audio_Shown : Boolean := False; Camera_Shown : Boolean := False;
-      BT_Battery_Shown : Boolean := False)
+      BT_Battery_Shown : Boolean := False; Wireless_Total : Natural := 0)
      return Natural;
 
    ---------------------------------------------------------------------------
@@ -137,14 +168,15 @@ package Desktop_Status_Panel is
       Launch_Screenshot);
 
    type Action is record
-      Kind   : Action_Kind := Set_Volume;
-      Index  : Natural := 0;               --  row, network, interface
-      Level  : Percent := 0;
-      Flag   : Boolean := False;
-      Output : CuBit.Audio_Control.Output_Device := CuBit.Audio_Control.Output_None;
-      Note   : DN.Serial := DN.No_Notification;
-      Method : DAE.Method := DAE.Automatic;
-      Field  : DAE.Field_Name := DAE.Address_Field;
+      Kind    : Action_Kind := Set_Volume;
+      Index   : Natural := 0;               --  row, network, interface
+      Level   : Percent := 0;
+      Flag    : Boolean := False;
+      Output  : CuBit.Audio_Control.Output_Device := CuBit.Audio_Control.Output_None;
+      BT_Addr : Interfaces.Unsigned_64 := 0;
+      Note    : DN.Serial := DN.No_Notification;
+      Method  : DAE.Method := DAE.Automatic;
+      Field   : DAE.Field_Name := DAE.Address_Field;
    end record;
 
    --  Named ceiling: one render or key reports at most this many.

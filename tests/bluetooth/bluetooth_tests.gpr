@@ -35,7 +35,9 @@ project Bluetooth_Tests is
       "cubit-bluetooth_l2cap.ads", "cubit-bluetooth_l2cap.adb",
       "cubit-bluetooth_sdp.ads", "cubit-bluetooth_sdp.adb",
       "cubit-bluetooth_avdtp_sbc.ads", "cubit-bluetooth_avdtp_sbc.adb",
+      "cubit-bluetooth_avrcp.ads", "cubit-bluetooth_avrcp.adb",
       "cubit-bluetooth_hid.ads", "cubit-bluetooth_hid.adb",
+      "cubit-bluetooth_session.ads", "cubit-bluetooth_session.adb",
       "usb_configurations.ads", "usb_configurations.adb",
       "usb_device_roles.ads");
    for Object_Dir use "build";

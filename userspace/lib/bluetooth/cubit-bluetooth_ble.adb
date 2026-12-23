@@ -403,10 +403,15 @@ is
             --  Apple Find My / AirTag offline finding beacon.
             Result.Is_Tracker := True;
             Result.Category := BLE_Cat_Tracker;
-         elsif Msg_Type = 16#07# and then Payload'Length >= 10 then
+         elsif Msg_Type = 16#07#
+           and then Payload'Length >= 10
+           and then Payload (Payload'First + 1) = 16#19#
+           and then Payload (Payload'First + 2) = 16#01#
+         then
             --  Apple Proximity Pairing (AirPods / Beats):
-            --  [0]=0x07, [1]=len, [2]=prefix, [3..4]=model, [5]=status,
-            --  [6]=left/right battery nibbles, [7]=case/charge nibbles.
+            --  [0]=0x07, [1]=0x19 (len=25), [2]=0x01 (prefix), [3..4]=model,
+            --  [5]=status (bit 5 = 0x20 flipped flag),
+            --  [6]=left/right battery nibbles, [7]=charge/case nibbles.
             Result.Has_Audio_Service := True;
             Result.Category := BLE_Cat_Audio;
             declare
@@ -419,11 +424,11 @@ is
                Case_Nib : constant Octet := Octet (Unsigned_8 (Batt_C) and 16#0F#);
             begin
                if Flipped then
-                  Result.Left_Battery := Decode_Apple_Nibble (Lo_Nib);
-                  Result.Right_Battery := Decode_Apple_Nibble (Hi_Nib);
-               else
                   Result.Left_Battery := Decode_Apple_Nibble (Hi_Nib);
                   Result.Right_Battery := Decode_Apple_Nibble (Lo_Nib);
+               else
+                  Result.Left_Battery := Decode_Apple_Nibble (Lo_Nib);
+                  Result.Right_Battery := Decode_Apple_Nibble (Hi_Nib);
                end if;
                Result.Case_Battery := Decode_Apple_Nibble (Case_Nib);
 

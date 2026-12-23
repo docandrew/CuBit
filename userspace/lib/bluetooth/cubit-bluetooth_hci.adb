@@ -383,6 +383,22 @@ is
       Packet.Data (16) := 16#01#;  --  Allow_Role_Switch = True
    end Build_Create_Connection;
 
+   procedure Build_Accept_Connection_Request
+     (Peer   : BD_Addr;
+      Role   : Octet;
+      Packet : out HCI_Command_Packet)
+   is
+   begin
+      Packet := (Length => 10, Data => [others => 0]);
+      Packet.Data (1) := LE16_Lo (Unsigned_16 (Op_Accept_Connection_Request));
+      Packet.Data (2) := LE16_Hi (Unsigned_16 (Op_Accept_Connection_Request));
+      Packet.Data (3) := 7;
+      for I in BD_Addr_Index loop
+         Packet.Data (4 + Natural (I)) := Peer (I);
+      end loop;
+      Packet.Data (10) := Role;
+   end Build_Accept_Connection_Request;
+
    procedure Build_Disconnect
      (Handle : Active_Conn_Handle;
       Reason : HCI_Status;
@@ -953,6 +969,39 @@ is
       end;
    end Decode_Connection_Complete;
 
+   procedure Decode_Connection_Request
+     (Frame  : Octet_Array;
+      Info   : out Connection_Request_Info;
+      Status : out Decode_Status)
+   is
+      Hdr  : Event_Header;
+      H_St : Decode_Status;
+   begin
+      Info := (others => <>);
+      Decode_Event_Header (Frame, Hdr, H_St);
+      if H_St /= OK then
+         Status := H_St;
+         return;
+      end if;
+      if Hdr.Code /= Evt_Connection_Request then
+         Status := Malformed;
+         return;
+      end if;
+      if Hdr.Param_Length < 10 then
+         Status := Truncated;
+         return;
+      end if;
+      for I in BD_Addr_Index loop
+         Info.Peer (I) := Frame (Frame'First + 2 + Natural (I));
+      end loop;
+      Info.CoD := Class_Of_Device
+        (Unsigned_32 (Frame (Frame'First + 8))
+         or Shift_Left (Unsigned_32 (Frame (Frame'First + 9)), 8)
+         or Shift_Left (Unsigned_32 (Frame (Frame'First + 10)), 16));
+      Info.Link_Type := Frame (Frame'First + 11);
+      Status := OK;
+   end Decode_Connection_Request;
+
    procedure Decode_Disconnection_Complete
      (Frame  : Octet_Array;
       Info   : out Disconnection_Complete_Info;
@@ -1450,6 +1499,54 @@ is
       ROM_Version := Frame (Frame'First + 6);
       Status := OK;
    end Decode_RTL_ROM_Version_Complete;
+
+   procedure Decode_Num_Completed_Packets
+     (Frame           : Octet_Array;
+      Total_Completed : out Natural;
+      Status          : out Decode_Status)
+   is
+      Hdr   : Event_Header;
+      H_St  : Decode_Status;
+      Count : Natural;
+      Acc   : Natural := 0;
+   begin
+      Total_Completed := 0;
+      Decode_Event_Header (Frame, Hdr, H_St);
+      if H_St /= OK then
+         Status := H_St;
+         return;
+      end if;
+      if Hdr.Code /= Evt_Num_Completed_Packets then
+         Status := Malformed;
+         return;
+      end if;
+      if Hdr.Param_Length < 1 then
+         Status := Truncated;
+         return;
+      end if;
+      Count := Natural (Frame (Frame'First + 2));
+      if Count > 63 or else Hdr.Param_Length < 1 + Count * 4 then
+         Status := Truncated;
+         return;
+      end if;
+      for I in 0 .. Count - 1 loop
+         pragma Loop_Invariant (Acc <= 65_535);
+         declare
+            Off : constant Natural := 3 + I * 4;
+            N   : constant Natural :=
+              Natural (Read_LE16 (Frame (Frame'First + Off + 2),
+                                  Frame (Frame'First + Off + 3)));
+         begin
+            if N >= 65_535 - Acc then
+               Acc := 65_535;
+            else
+               Acc := Acc + N;
+            end if;
+         end;
+      end loop;
+      Total_Completed := Acc;
+      Status := OK;
+   end Decode_Num_Completed_Packets;
 
    procedure Build_RTL_Download_Fragment
      (Fragment_Seq : Natural;

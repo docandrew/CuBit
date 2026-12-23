@@ -134,6 +134,9 @@ package body CuBit.Introductions is
    function Refresh_Wifi (Timeout_Ms : Natural := 2_000) return Result is
      (Refresh_Role (LI.Refresh_Wifi_Request, LI.Refresh_Wifi_Words, Timeout_Ms));
 
+   function Refresh_Bluetooth (Timeout_Ms : Natural := 2_000) return Result is
+     (Refresh_Role (LI.Refresh_Bluetooth_Request, LI.Refresh_Bluetooth_Words, Timeout_Ms));
+
    ---------------------------------------------------------------------------
    --  Background waits: one thread each, on a primary stack of its own
    --  (owned memory, guard page at the bottom) and a thread area. The

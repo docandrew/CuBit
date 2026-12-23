@@ -3,6 +3,7 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with Ada.Unchecked_Deallocation;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.Combo_Boxes;
 with CuBit.UI.State;
@@ -89,22 +90,44 @@ package body Desktop_Status_Panel is
    Fields_Editable : array (DAE.Field_Name) of Boolean := [others => False];
    Secret_Ready, Fields_Ready : Boolean := False;
 
-   Output_Cap_HDA : aliased constant String := "Built-in HDA";
-   Output_Cap_USB : aliased constant String := "USB Audio";
-   Output_Cap_BT  : aliased constant String := "Bluetooth Audio";
-   Output_Combo   : Combo.Combo_State;
-   Output_Def     : Combo.Model;
-   Output_Rect    : Rect := (others => 0);
-   Output_Shown   : Boolean := False;
-   Output_Pending : Boolean := False;
-   Output_Next    : Natural := 0;
+   type Dyn_Text is access all String;
+   procedure Free_Text is new Ada.Unchecked_Deallocation (String, Dyn_Text);
+
+   Output_Cap_HDA   : aliased constant String := "Built-in HDA";
+   Output_Cap_USB   : aliased constant String := "USB Audio";
+   Output_Cap_BT    : aliased constant String := "Bluetooth Audio";
+   Output_BT_Caps   : array (BT_Output_Index) of Dyn_Text := [others => null];
+   Output_BT_Addrs  : array (BT_Output_Index) of Unsigned_64 := [others => 0];
+   Output_BT_Count  : BT_Output_Count := 0;
+   Output_Combo     : Combo.Combo_State;
+   Output_Def       : Combo.Model;
+   Output_Rect      : Rect := (others => 0);
+   Output_Shown     : Boolean := False;
+   Output_Pending   : Boolean := False;
+   Output_Next      : Natural := 0;
+
+   procedure Set_BT_Caption (Slot : BT_Output_Index; Text : String) is
+   begin
+      if Output_BT_Caps (Slot) /= null and then Output_BT_Caps (Slot).all = Text then
+         return;
+      end if;
+      if Output_BT_Caps (Slot) /= null then
+         Free_Text (Output_BT_Caps (Slot));
+      end if;
+      Output_BT_Caps (Slot) := new String'(Text);
+   end Set_BT_Caption;
 
    function Output_Choice_To_Device (Idx : Natural) return CuBit.Audio_Control.Output_Device is
      (case Idx is
-         when 1 => CuBit.Audio_Control.Output_HDA,
-         when 2 => CuBit.Audio_Control.Output_USB,
-         when 3 => CuBit.Audio_Control.Output_Bluetooth,
+         when 1      => CuBit.Audio_Control.Output_HDA,
+         when 2      => CuBit.Audio_Control.Output_USB,
+         when 3 .. 6 => CuBit.Audio_Control.Output_Bluetooth,
          when others => CuBit.Audio_Control.Output_None);
+
+   function Output_Choice_BT_Addr (Idx : Natural) return Unsigned_64 is
+     (if Idx >= 3 and then Idx - 2 <= Output_BT_Count
+      then Output_BT_Addrs (Idx - 2)
+      else 0);
 
    ---------------------------------------------------------------------------
    --  The backing layer (Desktop_Layer), grown with the panel's height/scale.
@@ -164,15 +187,17 @@ package body Desktop_Status_Panel is
    function Height
      (Net : DNR.Layout; Note_Rows : Natural; System_Shown, Remote_Shown, Power_Shown : Boolean;
       Audio_Shown : Boolean := False; Camera_Shown : Boolean := False;
-      BT_Battery_Shown : Boolean := False)
+      BT_Battery_Shown : Boolean := False; Wireless_Total : Natural := 0)
      return Natural is
      (DBS.Panel_Stripe + DBS.Panel_Header + 2 * DBS.Panel_Section + 3 * DBS.Panel_Row
       + (if Audio_Shown then DBS.Panel_Row else 0)
       + (if Remote_Shown then DBS.Panel_Section + Remote_Rows * DBS.Panel_Row else 0)
       + (if Camera_Shown then DBS.Panel_Section + DBS.Panel_Row else 0)
-      + (if Power_Shown or else BT_Battery_Shown then DBS.Panel_Section else 0)
+      + (if Power_Shown or else (BT_Battery_Shown and then Wireless_Total = 0)
+         then DBS.Panel_Section else 0)
       + (if Power_Shown then DBS.Panel_Row else 0)
-      + (if BT_Battery_Shown then DBS.Panel_Row else 0)
+      + (if BT_Battery_Shown and then Wireless_Total = 0 then DBS.Panel_Row else 0)
+      + (if Wireless_Total > 0 then DBS.Panel_Section + Wireless_Total * DBS.Panel_Row else 0)
       + (if System_Shown then DBS.Panel_Section + 2 * DBS.Panel_Row else 0)
       + Net_Height (Net)
       + (if Note_Rows = 0 then DBS.Panel_Row else Note_Rows * DBS.Panel_Note_Row)
@@ -306,7 +331,7 @@ package body Desktop_Status_Panel is
       Colors : constant Theme := Current_Theme;
       Rows : constant Natural :=
         Height (Net, V.Note_Rows, V.System_Shown, V.Remote_Shown, V.Power_Shown,
-                V.Audio, V.Camera_Shown, V.BT_Battery_Shown);
+                V.Audio, V.Camera_Shown, V.BT_Battery_Shown, V.Wireless_Total);
       OK : Boolean;
       C : Canvas;
       Full : Rect;
@@ -378,26 +403,56 @@ package body Desktop_Status_Panel is
                Drop_H    : constant Natural := Combo.Default_Height;
                Drop_Y    : constant Natural :=
                  R.y + (if R.h > Drop_H then (R.h - Drop_H) / 2 else 0);
-               Cur_Idx   : constant Natural :=
-                 (case V.Audio_Output is
-                     when CuBit.Audio_Control.Output_HDA       => 1,
-                     when CuBit.Audio_Control.Output_USB       => 2,
-                     when CuBit.Audio_Control.Output_Bluetooth => 3,
-                     when others                               => 0);
+               Cur_Idx   : Natural := 0;
             begin
                DSA.Draw_Sized (C, Pad, Icon_Y, Icon_Edge, DSA.Volume (V.Level, V.Muted));
                Draw_UI_Text_Transparent (C, Lbl_X, Text_Y (R), "Audio", Colors.text);
-               Output_Def.Count := 3;
                Output_Def.Choices (1) := (Caption => Output_Cap_HDA'Access, Enabled => V.Has_HDA);
                Output_Def.Choices (2) := (Caption => Output_Cap_USB'Access, Enabled => V.Has_USB);
-               Output_Def.Choices (3) := (Caption => Output_Cap_BT'Access,  Enabled => V.Has_Bluetooth);
+               Output_BT_Count := V.BT_Out_Count;
+               if V.BT_Out_Count > 0 then
+                  Output_Def.Count := 2 + V.BT_Out_Count;
+                  for I in 1 .. V.BT_Out_Count loop
+                     declare
+                        Cap : constant String := Image (V.BT_Outputs (I).Label) & " (BT)";
+                     begin
+                        Set_BT_Caption (I, Cap);
+                        Output_BT_Addrs (I) := V.BT_Outputs (I).Addr_Packed;
+                        Output_Def.Choices (2 + I) :=
+                          (Caption => Combo.Text (Output_BT_Caps (I)), Enabled => True);
+                     end;
+                  end loop;
+               else
+                  Output_Def.Count := 3;
+                  Output_Def.Choices (3) :=
+                    (Caption => Output_Cap_BT'Access, Enabled => V.Has_Bluetooth);
+               end if;
+               case V.Audio_Output is
+                  when CuBit.Audio_Control.Output_HDA =>
+                     Cur_Idx := 1;
+                  when CuBit.Audio_Control.Output_USB =>
+                     Cur_Idx := 2;
+                  when CuBit.Audio_Control.Output_Bluetooth =>
+                     Cur_Idx := 3;
+                     for I in 1 .. V.BT_Out_Count loop
+                        if V.BT_Outputs (I).Streaming then
+                           Cur_Idx := 2 + I;
+                           exit;
+                        end if;
+                     end loop;
+                  when others =>
+                     Cur_Idx := 0;
+               end case;
                if Output_Pending then
                   Output_Pending := False;
-                  if Output_Next /= Cur_Idx and then Output_Next in 1 .. 3 then
+                  if Output_Next in 1 .. Output_Def.Count
+                    and then (Output_Next /= Cur_Idx or else Output_Next >= 3)
+                  then
                      Add (Acts,
-                          (Kind   => Set_Audio_Output,
-                           Output => Output_Choice_To_Device (Output_Next),
-                           others => <>));
+                          (Kind    => Set_Audio_Output,
+                           Output  => Output_Choice_To_Device (Output_Next),
+                           BT_Addr => Output_Choice_BT_Addr (Output_Next),
+                           others  => <>));
                   end if;
                else
                   Combo.Sync_Selection (Output_Combo, Output_Def, Cur_Idx);
@@ -539,7 +594,7 @@ package body Desktop_Status_Panel is
             Draw_UI_Text_Transparent (C, Pad + Label_W, Text_Y (R), Image (V.Power_Row), Colors.text);
             Y := Y + DBS.Panel_Row;
          end if;
-         if V.BT_Battery_Shown then
+         if V.BT_Battery_Shown and then V.Wireless_Total = 0 then
             R := Row_Rect (DBS.Panel_Row);
             DSA.Draw (C, Pad, R.y + (R.h - Glyph_Size) / 2, DSA.Bluetooth);
             Draw_UI_Text_Transparent (C, Pad + Glyph_Size + DBS.Icon_Label_Gap, Text_Y (R), "Bluetooth", Colors.text);
@@ -547,6 +602,42 @@ package body Desktop_Status_Panel is
             Y := Y + DBS.Panel_Row;
          end if;
       end Power_Section;
+
+      procedure Wireless_Section is
+         R    : Rect;
+         Icon : DSA.Icon_Ref;
+      begin
+         Section (C, Row_Rect (DBS.Panel_Section), "Wireless Devices", Colors);
+         Y := Y + DBS.Panel_Section;
+         for I in 1 .. V.Wireless_Total loop
+            declare
+               W      : Wireless_Device_Entry renames V.Wireless_List (I);
+               Name_X : constant Natural := Pad + Glyph_Size + DBS.Icon_Label_Gap;
+               Name_W : constant Natural :=
+                 (if Label_W > Glyph_Size + DBS.Icon_Label_Gap + 8
+                  then Label_W - Glyph_Size - DBS.Icon_Label_Gap - 8 else 64);
+               Det_X  : constant Natural := Pad + Label_W;
+               Det_W  : constant Natural := (if Width > Det_X + Pad then Width - Det_X - Pad else 0);
+            begin
+               R := Row_Rect (DBS.Panel_Row);
+               Icon := (case W.Kind is
+                          when Wireless_Audio    => DSA.Headphones,
+                          when Wireless_Mouse    => DSA.Mouse,
+                          when Wireless_Keyboard => DSA.Bluetooth,
+                          when Wireless_Input    => DSA.Bluetooth);
+               DSA.Draw (C, Pad, R.y + (R.h - Glyph_Size) / 2, Icon);
+               Draw_UI_Text_Fitted
+                 (C, (Name_X, R.y, Name_W, R.h), Name_X, Text_Y (R),
+                  Image (W.Name), Colors.text, Colors.face);
+               Draw_UI_Text_Fitted
+                 (C, (Det_X, R.y, Det_W, R.h), Det_X, Text_Y (R),
+                  Image (W.Detail),
+                  (if W.Low_Battery then Colors.danger else Colors.text),
+                  Colors.face);
+               Y := Y + DBS.Panel_Row;
+            end;
+         end loop;
+      end Wireless_Section;
 
       ------------------------------------------------------------------
       --  The System section: a bar per CPU (busy since the last reading)
@@ -935,8 +1026,11 @@ package body Desktop_Status_Panel is
       if V.Camera_Shown then
          Camera_Section;
       end if;
-      if V.Power_Shown or else V.BT_Battery_Shown then
+      if V.Power_Shown or else (V.BT_Battery_Shown and then V.Wireless_Total = 0) then
          Power_Section;
+      end if;
+      if V.Wireless_Total > 0 then
+         Wireless_Section;
       end if;
       if V.System_Shown then
          System_Section;
@@ -952,7 +1046,7 @@ package body Desktop_Status_Panel is
          Combo.Draw
            (C, Map, Output_Combo, Output_Def, ID_Output_Combo, Output_Rect, Colors,
             Focused => Focus.Is_Focused (Keys, ID_Output_Combo),
-            Enabled => V.Has_HDA or else V.Has_USB);
+            Enabled => V.Has_HDA or else V.Has_USB or else V.Has_Bluetooth or else V.BT_Out_Count > 0);
       end if;
 
       Focus.End_Order (Keys);
@@ -1062,11 +1156,16 @@ package body Desktop_Status_Panel is
             if Route_Combo then
                Combo.Handle_Key
                  (Output_Combo, Output_Def, CK, C_Changed, C_Handled, Enabled => True);
-               if C_Changed and then Combo.Selection (Output_Combo) in 1 .. 3 then
-                  Add (Acts,
-                       (Kind   => Set_Audio_Output,
-                        Output => Output_Choice_To_Device (Combo.Selection (Output_Combo)),
-                        others => <>));
+               if C_Changed and then Combo.Selection (Output_Combo) in 1 .. Output_Def.Count then
+                  declare
+                     Sel : constant Natural := Combo.Selection (Output_Combo);
+                  begin
+                     Add (Acts,
+                          (Kind    => Set_Audio_Output,
+                           Output  => Output_Choice_To_Device (Sel),
+                           BT_Addr => Output_Choice_BT_Addr (Sel),
+                           others  => <>));
+                  end;
                end if;
                if Pressed = UIK.Tab then
                   Focus.Move (Keys, Forward => not Shift);

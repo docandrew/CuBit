@@ -98,15 +98,19 @@ is
       Post   => Packet.Length = 8;
 
    --  Build an RFCOMM UIH frame carrying an ASCII AT response on Target_DLCI.
+   --  When Return_Credits > 0 (and DLCI /= 0), sets P/F=1 and appends the
+   --  credit-based flow-control octet so headsets never stall after 7 AT cmds.
    procedure Build_UIH_Text
-     (DLCI      : RFCOMM_DLCI;
-      Initiator : Boolean;
-      Text      : String;
-      Packet    : out RFCOMM_Packet)
+     (DLCI           : RFCOMM_DLCI;
+      Initiator      : Boolean;
+      Text           : String;
+      Packet         : out RFCOMM_Packet;
+      Return_Credits : Octet := 0)
    with
       Global => null,
       Pre    => Text'Length <= 120,
-      Post   => Packet.Length = Text'Length + 4;
+      Post   => Packet.Length = Text'Length
+                + (if Return_Credits > 0 and then DLCI /= DLCI_Control then 5 else 4);
 
    --  Decode and FCS-verify an incoming RFCOMM frame (1-byte or 2-byte length).
    procedure Decode_Frame

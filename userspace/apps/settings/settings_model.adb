@@ -1211,13 +1211,34 @@ package body Settings_Model with SPARK_Mode => On is
 
    function BT_Status_Label (Row : BT_Device_Row) return String is
    begin
-      if Row.Connected then
-         return "Connected";
-      elsif Row.Paired then
-         return "Paired";
-      else
-         return "Discovered";
-      end if;
+      case Row.Phase is
+         when BT_Phase_Connected_Audio =>
+            return "Connected (Audio)";
+         when BT_Phase_Audio_Suspended =>
+            return "Connected (Idle)";
+         when BT_Phase_Configuring_Audio =>
+            return "Setting up audio...";
+         when BT_Phase_Connected_HID =>
+            return "Connected (Input)";
+         when BT_Phase_Connected_Generic =>
+            return "Connected";
+         when BT_Phase_Pairing =>
+            return "Pairing...";
+         when BT_Phase_Connecting =>
+            return "Connecting...";
+         when BT_Phase_Failed =>
+            return "Connection failed";
+         when BT_Phase_Paired =>
+            return "Paired";
+         when BT_Phase_Discovered =>
+            if Row.Connected then
+               return "Connected";
+            elsif Row.Paired then
+               return "Paired";
+            else
+               return "Discovered";
+            end if;
+      end case;
    end BT_Status_Label;
 
    function BT_Format_Addr (Packed : Interfaces.Unsigned_64) return Short_Line is
@@ -1267,7 +1288,8 @@ package body Settings_Model with SPARK_Mode => On is
       Is_BLE      : Boolean := False;
       Has_Battery : Boolean := False;
       Battery_Pct : Natural := 0;
-      Telemetry   : String  := "")
+      Telemetry   : String  := "";
+      Phase       : BT_Peer_Phase := BT_Phase_Discovered)
    is
       Clamped_RSSI : constant Integer :=
         Integer'Max (-128, Integer'Min (127, RSSI));
@@ -1276,6 +1298,11 @@ package body Settings_Model with SPARK_Mode => On is
       Addr_Line    : constant Short_Line := BT_Format_Addr (Addr_Packed);
       Name_Line    : constant Short_Line :=
         (if Has_Human then Make_Line (Name) else Addr_Line);
+      Eff_Phase    : constant BT_Peer_Phase :=
+        (if Phase /= BT_Phase_Discovered then Phase
+         elsif Connected then BT_Phase_Connected_Generic
+         elsif Paired then BT_Phase_Paired
+         else BT_Phase_Discovered);
    begin
       --  Hide unnamed generic BLE/raw-MAC beacons by default so real named
       --  headphones, keyboards, mice, sensors, and battery-reporting devices
@@ -1285,6 +1312,7 @@ package body Settings_Model with SPARK_Mode => On is
         and then not Paired
         and then not Connected
         and then not Has_Battery
+        and then Eff_Phase not in BT_Phase_Pairing | BT_Phase_Connecting
         and then Kind = BT_Dev_Other
       then
          if M.BT.Hidden_Unnamed < Max_BT_Devices then
@@ -1303,6 +1331,7 @@ package body Settings_Model with SPARK_Mode => On is
          Has_Name    => Has_Human,
          Is_BLE      => Is_BLE,
          Kind        => Kind,
+         Phase       => Eff_Phase,
          RSSI        => Clamped_RSSI,
          Has_Battery => Has_Battery,
          Battery_Pct => Clamped_Batt,

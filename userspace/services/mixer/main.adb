@@ -691,9 +691,18 @@ procedure main is
                   Step  : constant Unsigned_64 := (if BT_Phase = 2 then 6 else 5);
                   pragma Unreferenced (Mixed);
                begin
+                  pragma Compile_Time_Error
+                    (Mixer.MIX_FRAMES / VST_Audio_Ring.Block_Frames
+                     /= Natural (CuBit.Bluetooth_Protocol.A2DP_Mixer_Period_Blocks),
+                     "mixer period blocks must match CuBit.Bluetooth_Protocol contract");
+                  pragma Compile_Time_Error
+                    (VST_Audio_Ring.Slot_Count
+                     /= Natural (CuBit.Bluetooth_Protocol.A2DP_Ring_Capacity_Blocks),
+                     "VST_Audio_Ring capacity must match CuBit.Bluetooth_Protocol contract");
                   CuBit.Futex_Locks.Lock (Mix_Lock);
                   if Mixer.Has_BT_Sink and then Mixer.hasRunningOutput
-                    and then Mixer.BT_Ring_Queued <= 4
+                    and then Mixer.BT_Ring_Queued
+                             <= Natural (CuBit.Bluetooth_Protocol.A2DP_Mixer_High_Water_Blocks)
                   then
                      Mixed := Mixer.mixPeriod
                        (USB_Mix_Buf,
@@ -722,6 +731,7 @@ begin
    --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
    --  the process when a receive returns it (CuBit.Messages).
    CuBit.Messages.Exit_On_Stop;
+   Mixer.Master.Level := 70;
    debugPrint ("mixer: starting" & ASCII.LF);
 
    --  The real-time reservation its manifest's scheduling binding covers.
@@ -838,7 +848,7 @@ begin
    --  Calibrate benchmark clock & initialize self-describing CCL.IPC endpoint
    --  for com.cubit-os.mixer (Inlet "in" : AudioBlock_48k, Multiple_Producers).
    Clock.Calibrate (TSC_Rate);
-   CuBit.Handles.IPC.Accept_Handles (1);
+   CuBit.Handles.IPC.Accept_Handles (4);
    declare
       use type Notification_ABI.Outcome;
       Role_Id : CCL.IPC.Role_Index;
@@ -1140,6 +1150,7 @@ begin
                debugPrint ("mixer: Bluetooth A2DP attached (switched output to Bluetooth Audio)" & LF);
                sendReply (REPLY_OK);
             else
+               debugPrint ("mixer: Op_Mixer_Attach_BT_Sink rejected" & LF);
                if Acc_Mem.OK then
                   Ignore_MO := MO.Unadopt (Acc_Mem.Value);
                   Ignore_B := MO.Close (Acc_Mem.Value);

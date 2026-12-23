@@ -19,6 +19,7 @@ with CuBit.Clocks;
 with CuBit.Console_Route;
 with CuBit.Handles;
 with CuBit.Handles.Startup;
+with CuBit.Introductions;
 with CuBit.Interface_Activation;
 with CuBit.Kernel_ABI;
 with CuBit.Keys;
@@ -970,10 +971,25 @@ procedure Main is
    procedure Refresh_Bluetooth is
       package BP renames CuBit.Bluetooth_Protocol;
       package BT renames CuBit.Bluetooth_Types;
-      use type BT.Adapter_State, BT.BLE_Device_Category, M.BT_Device_Kind;
+      use type BT.Adapter_State, BT.Radio_State, BT.Peer_Phase,
+               BT.BLE_Device_Category, M.BT_Device_Kind, M.BT_Peer_Phase,
+               CuBit.Introductions.Outcome;
       Msg      : Message := NULL_MESSAGE;
       Tag      : MessageTag;
       Prev_Sel : Unsigned_64 := 0;
+
+      function Map_Phase (P : BT.Peer_Phase) return M.BT_Peer_Phase is
+        (case P is
+            when BT.Peer_Discovered        => M.BT_Phase_Discovered,
+            when BT.Peer_Pairing           => M.BT_Phase_Pairing,
+            when BT.Peer_Paired            => M.BT_Phase_Paired,
+            when BT.Peer_Connecting        => M.BT_Phase_Connecting,
+            when BT.Peer_Configuring_Audio => M.BT_Phase_Configuring_Audio,
+            when BT.Peer_Connected_Audio   => M.BT_Phase_Connected_Audio,
+            when BT.Peer_Audio_Suspended   => M.BT_Phase_Audio_Suspended,
+            when BT.Peer_Connected_HID     => M.BT_Phase_Connected_HID,
+            when BT.Peer_Connected_Generic => M.BT_Phase_Connected_Generic,
+            when BT.Peer_Failed            => M.BT_Phase_Failed);
    begin
       if View.Model.BT.Selected in 1 .. View.Model.BT.Total then
          Prev_Sel := View.Model.BT.Devices (View.Model.BT.Selected).Addr_Packed;
@@ -983,22 +999,39 @@ procedure Main is
          View.Model.BT.Adapter_Status := M.BT_Unavailable;
          View.Model.BT.Powered := False;
          View.Model.BT.Scanning := False;
+         View.Model.BT.Radio_Busy := False;
          View.Model.BT.A2DP_Active := False;
+         View.Model.BT.A2DP_Battery_Detail := M.Make_Line ("");
          M.Clear_BT_Devices (View.Model);
          return;
       end if;
 
-      --  1. Adapter status (Op_Status: w0=Adapter, w1=Controller, w2=BD_Addr, w3=Events)
+      --  1. Adapter status (Op_Status: w0=Adapter+Radio+Epoch, w1=Controller, w2=BD_Addr, w3=Events)
       Msg.tag := (label => BP.Op_Status, length => 0, protocol => 0, ipc => <>, reserved => 0);
       Tag := capCall (Bluetooth_EP, Msg, Deadline_After (400));
+      if Ending_Of (Tag) /= Call_Answered then
+         declare
+            Ref : constant CuBit.Introductions.Result :=
+              CuBit.Introductions.Refresh_Bluetooth (Timeout_Ms => 150);
+         begin
+            if Ref.Kind = CuBit.Introductions.Introduced then
+               Bluetooth_EP := Ref.Value;
+               Msg := NULL_MESSAGE;
+               Msg.tag := (label => BP.Op_Status, length => 0, protocol => 0, ipc => <>, reserved => 0);
+               Tag := capCall (Bluetooth_EP, Msg, Deadline_After (400));
+            end if;
+         end;
+      end if;
       if Ending_Of (Tag) /= Call_Answered or else Tag.label /= BP.Reply_OK then
          View.Model.BT.Available := False;
          View.Model.BT.Adapter_Status := M.BT_Unavailable;
+         View.Model.BT.Radio_Busy := False;
          return;
       end if;
 
       declare
          St    : constant BT.Adapter_State := BP.Adapter_State_Of (Msg.words (0));
+         Radio : constant BT.Radio_State := BP.Radio_State_Of (Msg.words (0));
          Flags : constant Unsigned_16 := BP.Adapter_Flags_Of (Msg.words (0));
          Count : constant Natural := BP.Discovered_Count_Of (Msg.words (0));
          VID   : constant Unsigned_16 := Unsigned_16 (Msg.words (1) and 16#FFFF#);
@@ -1013,7 +1046,10 @@ procedure Main is
               when BT.Scanning   => M.BT_Scanning,
               when BT.Error_State => M.BT_Error);
          View.Model.BT.Powered := (Flags and BP.Adapter_Flag_Powered) /= 0;
-         View.Model.BT.Scanning := (Flags and BP.Adapter_Flag_Scanning) /= 0;
+         View.Model.BT.Scanning :=
+           (Flags and BP.Adapter_Flag_Scanning) /= 0 or else Radio = BT.Radio_Scanning;
+         View.Model.BT.Radio_Busy :=
+           Radio in BT.Radio_Scanning | BT.Radio_Connecting | BT.Radio_Pairing;
          View.Model.BT.Realtek := (Flags and BP.Adapter_Flag_Realtek) /= 0;
          View.Model.BT.FW_Patched := (Flags and BP.Adapter_Flag_FW_Patched) /= 0;
          if Local /= 0 then
@@ -1065,8 +1101,9 @@ procedure Main is
                Is_Sens  : constant Boolean := (Dev_F and BP.Device_Flag_Sensor) /= 0;
                Is_Trk   : constant Boolean := (Dev_F and BP.Device_Flag_Tracker) /= 0;
                Is_Wtch  : constant Boolean := (Dev_F and BP.Device_Flag_Watch) /= 0;
-               Batt     : constant BT.Optional_Battery := BP.Battery_Of (Msg.words (2));
+               Batt     : BT.Optional_Battery := BP.Battery_Of (Msg.words (2));
                BLE_Cat  : constant BT.BLE_Device_Category := BP.BLE_Category_Of (Msg.words (2));
+               Phase    : constant M.BT_Peer_Phase := Map_Phase (BP.Peer_Phase_Of (Msg.words (2)));
                Kind     : M.BT_Device_Kind := M.BT_Dev_Other;
                Tel_Buf  : String (1 .. 64) := [others => ' '];
                Tel_Len  : Natural := 0;
@@ -1114,7 +1151,9 @@ procedure Main is
                   Kind := M.BT_Dev_Keyboard;
                end if;
 
-               if Batt.Known or else Is_Sens or else Kind = M.BT_Dev_Headphones then
+               if Batt.Known or else Is_Sens or else Kind = M.BT_Dev_Headphones
+                 or else (Dev_F and BP.Device_Flag_Connected) /= 0
+               then
                   declare
                      TMsg : Message := NULL_MESSAGE;
                      TTag : MessageTag;
@@ -1125,6 +1164,8 @@ procedure Main is
                      TTag := capCall (Bluetooth_EP, TMsg, Deadline_After (150));
                      if Ending_Of (TTag) = Call_Answered and then TTag.label = BP.Reply_OK then
                         declare
+                           PB : constant BT.Optional_Battery :=
+                             BP.Battery_From_Wire (Unsigned_8 (TMsg.words (0) and 16#FF#));
                            LB : constant BT.Optional_Battery :=
                              BP.Battery_From_Wire (Unsigned_8 (Shift_Right (TMsg.words (0), 8) and 16#FF#));
                            RB : constant BT.Optional_Battery :=
@@ -1134,16 +1175,22 @@ procedure Main is
                            Has_T : constant Boolean := (TMsg.words (1) and 1) /= 0;
                            Has_H : constant Boolean := (TMsg.words (1) and 2) /= 0;
                         begin
+                           if not Batt.Known and then PB.Known then
+                              Batt := PB;
+                           end if;
                            if LB.Known then
                               Append_Tel ("L:" & Nat_Img (Natural (LB.Percent)) & "%");
+                              if not Batt.Known then Batt := LB; end if;
                            end if;
                            if RB.Known then
                               if Tel_Len > 0 then Append_Tel (" "); end if;
                               Append_Tel ("R:" & Nat_Img (Natural (RB.Percent)) & "%");
+                              if not Batt.Known then Batt := RB; end if;
                            end if;
                            if CB.Known then
                               if Tel_Len > 0 then Append_Tel (" "); end if;
                               Append_Tel ("Case:" & Nat_Img (Natural (CB.Percent)) & "%");
+                              if not Batt.Known then Batt := CB; end if;
                            end if;
                            if Has_T then
                               declare
@@ -1197,7 +1244,8 @@ procedure Main is
                   Is_BLE      => (Dev_F and BP.Device_Flag_BLE) /= 0,
                   Has_Battery => Batt.Known,
                   Battery_Pct => (if Batt.Known then Natural (Batt.Percent) else 0),
-                  Telemetry   => Tel_Buf (1 .. Tel_Len));
+                  Telemetry   => Tel_Buf (1 .. Tel_Len),
+                  Phase       => Phase);
             end;
          end loop;
          M.Sort_BT_Devices (View.Model, Keep_Addr => Prev_Sel);
@@ -1219,6 +1267,7 @@ procedure Main is
                      View.Model.BT.A2DP_Sink_Name := View.Model.BT.Devices (I).Name;
                      View.Model.BT.A2DP_Battery_Known := View.Model.BT.Devices (I).Has_Battery;
                      View.Model.BT.A2DP_Battery_Pct := View.Model.BT.Devices (I).Battery_Pct;
+                     View.Model.BT.A2DP_Battery_Detail := View.Model.BT.Devices (I).Telemetry;
                      Found_N := True;
                      exit;
                   end if;
@@ -1227,18 +1276,70 @@ procedure Main is
                   View.Model.BT.A2DP_Sink_Name := M.BT_Format_Addr (Peer_Addr);
                   View.Model.BT.A2DP_Battery_Known := False;
                   View.Model.BT.A2DP_Battery_Pct := 0;
+                  View.Model.BT.A2DP_Battery_Detail := M.Make_Line ("");
                end if;
             end;
          else
             View.Model.BT.A2DP_Sink_Name := M.Make_Line ("");
             View.Model.BT.A2DP_Battery_Known := False;
             View.Model.BT.A2DP_Battery_Pct := 0;
+            View.Model.BT.A2DP_Battery_Detail := M.Make_Line ("");
          end if;
       else
          View.Model.BT.A2DP_Active := False;
          View.Model.BT.A2DP_Sink_Name := M.Make_Line ("");
          View.Model.BT.A2DP_Battery_Known := False;
          View.Model.BT.A2DP_Battery_Pct := 0;
+         View.Model.BT.A2DP_Battery_Detail := M.Make_Line ("");
+      end if;
+
+      --  4. Stateless status bar projection: derive status purely from the
+      --     authoritative Peer_Phase / Radio_State reported by bluetooth.svc.
+      if View.Model.Active_Page = M.Page_Bluetooth and then not View.Model.Status_Is_Error then
+         declare
+            Found_Transient : Boolean := False;
+         begin
+            for I in 1 .. View.Model.BT.Total loop
+               declare
+                  Row  : M.BT_Device_Row renames View.Model.BT.Devices (I);
+                  Name : constant String := M.Line_Text (Row.Name);
+               begin
+                  case Row.Phase is
+                     when M.BT_Phase_Pairing =>
+                        M.Set_Status (View.Model, "Pairing with " & Name & "...");
+                        View.Model.BT.Radio_Busy := True;
+                        Found_Transient := True;
+                        exit;
+                     when M.BT_Phase_Connecting =>
+                        M.Set_Status (View.Model, "Connecting to " & Name & "...");
+                        View.Model.BT.Radio_Busy := True;
+                        Found_Transient := True;
+                        exit;
+                     when M.BT_Phase_Configuring_Audio =>
+                        M.Set_Status (View.Model, "Setting up audio for " & Name & "...");
+                        View.Model.BT.Radio_Busy := True;
+                        Found_Transient := True;
+                        exit;
+                     when others =>
+                        null;
+                  end case;
+               end;
+            end loop;
+
+            if not Found_Transient then
+               if View.Model.BT.Scanning then
+                  M.Set_Status (View.Model, "Scanning for Bluetooth devices...");
+               elsif View.Model.BT.A2DP_Active and then View.Model.BT.A2DP_Sink_Name.Len > 0 then
+                  M.Set_Status
+                    (View.Model,
+                     "Connected to " & M.Line_Text (View.Model.BT.A2DP_Sink_Name) & " (Bluetooth Audio active)");
+               elsif not View.Model.BT.Powered then
+                  M.Set_Status (View.Model, "Bluetooth disabled");
+               else
+                  M.Set_Status (View.Model, "Bluetooth ready");
+               end if;
+            end if;
+         end;
       end if;
    end Refresh_Bluetooth;
 
@@ -1398,6 +1499,7 @@ procedure Main is
                end;
             end if;
          when V.Action_BT_Refresh =>
+            View.Model.Status_Is_Error := False;
             Refresh_Bluetooth;
          when V.Action_BT_Toggle_Power =>
             declare
@@ -1763,7 +1865,9 @@ procedure Main is
         and then Now >= BT_Next_Poll
       then
          Refresh_Bluetooth;
-         BT_Next_Poll := Now + (if View.Model.BT.Scanning then 1_500 else 3_000);
+         BT_Next_Poll := Now +
+           (if View.Model.BT.Radio_Busy then 400
+            else 1_500);
          Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
       end if;
 

@@ -96,6 +96,18 @@ is
       Packet.Data (3) := Shift_Left (Octet (ACP_SEID), 2);
    end Build_SEID_Command;
 
+   procedure Build_Accept_Response
+     (Tx_Label : AVDTP_Tx_Label;
+      Signal   : AVDTP_Signal_ID;
+      Packet   : out AVDTP_Signal_Packet)
+   is
+   begin
+      Packet := (Length => 2, Data => [others => 0]);
+      --  Single packet (00), Response Accept (10) => low nibble 0x02.
+      Packet.Data (1) := Shift_Left (Octet (Tx_Label), 4) or 16#02#;
+      Packet.Data (2) := Signal_To_Octet (Signal);
+   end Build_Accept_Response;
+
    procedure Decode_Discover_Response
      (Packet : Octet_Array;
       Result : out Discover_Result;
@@ -415,25 +427,65 @@ is
 
    ---------------------------------------------------------------------------
    --  A2DP 1.3.2 Appendix B §12 Fixed-Point SBC Encoder
-   --  Pure SPARK: Q12 subband cosine filterbank, per-subband scale factors,
-   --  Table 12.17/12.18 loudness/SNR bit allocation, uniform quantization,
-   --  and MSB-first bit packing.
+   --  Pure SPARK: exact 80-tap (Table 12.19) / 40-tap (Table 12.18) polyphase
+   --  analysis filterbank, per-subband scale factors, exact §12.6.3.1 loudness/
+   --  SNR bit allocation, uniform quantization, and MSB-first bit packing.
    ---------------------------------------------------------------------------
    subtype Sub_Index is Natural range 0 .. 7;
    subtype Blk_Index is Natural range 0 .. 15;
    subtype Ch_Index  is Natural range 0 .. 1;
 
-   --  Q12 cosine modulation table: round(4096 * cos((Sub + 0.5) * (K + 0.5) * pi / 8))
-   type Cos8_Matrix is array (Sub_Index, Sub_Index) of Integer;
-   Cos8 : constant Cos8_Matrix :=
-     [0 => [ 4017,  3406,  2276,   799,  -799, -2276, -3406, -4017],
-      1 => [ 3406,  -799, -4017, -2276,  2276,  4017,   799, -3406],
-      2 => [ 2276, -4017,   799,  3406, -3406,  -799,  4017, -2276],
-      3 => [  799, -2276,  3406, -4017,  4017, -3406,  2276,  -799],
-      4 => [ -799,  2276, -3406,  4017,  4017, -3406,  2276,  -799],
-      5 => [-2276,  4017,  -799, -3406, -3406,  -799,  4017, -2276],
-      6 => [-3406,   799,  4017,  2276,  2276,  4017,   799, -3406],
-      7 => [-4017, -3406, -2276,  -799,  -799, -2276, -3406, -4017]];
+   --  A2DP Table 12.19: 8-subband 80-tap prototype filter (Q15, round(c * 32768)).
+   type Proto8_Array is array (0 .. 79) of Integer range -8_192 .. 8_192;
+   Proto8 : constant Proto8_Array :=
+     [     0,      5,     11,     18,     27,     37,     48,     58,
+          66,     69,     65,     53,     30,     -6,    -54,   -115,
+         185,    263,    343,    418,    480,    521,    532,    502,
+         424,    290,     96,   -161,   -480,   -856,  -1280,  -1743,
+        2228,   2719,   3197,   3644,   4039,   4367,   4612,   4764,
+        4815,   4764,   4612,   4367,   4039,   3644,   3197,   2719,
+       -2228,  -1743,  -1280,   -856,   -480,   -161,     96,    290,
+         424,    502,    532,    521,    480,    418,    343,    263,
+        -185,   -115,    -54,     -6,     30,     53,     65,     69,
+          66,     58,     48,     37,     27,     18,     11,      5];
+
+   --  A2DP Table 12.18: 4-subband 40-tap prototype filter (Q15, round(c * 32768)).
+   type Proto4_Array is array (0 .. 39) of Integer range -16_384 .. 16_384;
+   Proto4 : constant Proto4_Array :=
+     [     0,     18,     49,     90,    126,    128,     61,   -100,
+         358,    670,    946,   1055,    848,    201,   -944,  -2544,
+        4443,   6389,   8082,   9235,   9644,   9235,   8082,   6389,
+       -4443,  -2544,   -944,    201,    848,   1055,    946,    670,
+        -358,   -100,     61,    128,    126,     90,     49,     18];
+
+   --  A2DP §12.6.6 analysis cosine matrix (Q14):
+   --    M8[i][k] = round(16384 * cos((i + 0.5) * (k - 4) * pi / 8))
+   type Cos8_16_Matrix is array (Sub_Index, 0 .. 15) of Integer range -16_384 .. 16_384;
+   Cos8_16 : constant Cos8_16_Matrix :=
+     [0 => [ 11585,  13623,  15137,  16069,  16384,  16069,  15137,  13623,
+             11585,   9102,   6270,   3196,      0,  -3196,  -6270,  -9102],
+      1 => [-11585,  -3196,   6270,  13623,  16384,  13623,   6270,  -3196,
+            -11585, -16069, -15137,  -9102,      0,   9102,  15137,  16069],
+      2 => [-11585, -16069,  -6270,   9102,  16384,   9102,  -6270, -16069,
+            -11585,   3196,  15137,  13623,      0, -13623, -15137,  -3196],
+      3 => [ 11585,  -9102, -15137,   3196,  16384,   3196, -15137,  -9102,
+             11585,  13623,  -6270, -16069,      0,  16069,   6270, -13623],
+      4 => [ 11585,   9102, -15137,  -3196,  16384,  -3196, -15137,   9102,
+             11585, -13623,  -6270,  16069,      0, -16069,   6270,  13623],
+      5 => [-11585,  16069,  -6270,  -9102,  16384,  -9102,  -6270,  16069,
+            -11585,  -3196,  15137, -13623,      0,  13623, -15137,   3196],
+      6 => [-11585,   3196,   6270, -13623,  16384, -13623,   6270,   3196,
+            -11585,  16069, -15137,   9102,      0,  -9102,  15137, -16069],
+      7 => [ 11585, -13623,  15137, -16069,  16384, -16069,  15137, -13623,
+             11585,  -9102,   6270,  -3196,      0,   3196,  -6270,   9102]];
+
+   --  M4[i][k] = round(16384 * cos((i + 0.5) * (k - 2) * pi / 4))
+   type Cos4_8_Matrix is array (0 .. 3, 0 .. 7) of Integer range -16_384 .. 16_384;
+   Cos4_8 : constant Cos4_8_Matrix :=
+     [0 => [ 11585,  15137,  16384,  15137,  11585,   6270,      0,  -6270],
+      1 => [-11585,   6270,  16384,   6270, -11585, -15137,      0,  15137],
+      2 => [-11585,  -6270,  16384,  -6270, -11585,  15137,      0, -15137],
+      3 => [ 11585, -15137,  16384, -15137,  11585,  -6270,      0,   6270]];
 
    --  A2DP Table 12.18: Loudness offset table for 8 subbands.
    type Loudness8_Table is array (SBC_Sample_Rate, Sub_Index) of Integer;
@@ -481,47 +533,142 @@ is
       return SF;
    end Scale_Factor_Of;
 
+   procedure Analyze_Channel_Block_8
+     (X     : in out SBC_Delay_Line;
+      PCM   : PCM_Frame_128;
+      Base  : Natural;
+      Out_S : in out SB_Sample_Grid;
+      Ch    : Ch_Index;
+      Blk   : Blk_Index)
+   with Pre => Base <= 120
+   is
+      subtype Fold_Val is Integer_64 range -65_536 .. 65_536;
+      type Fold_Array is array (0 .. 15) of Fold_Val;
+      Y : Fold_Array := [others => 0];
+   begin
+      for I in reverse 8 .. 79 loop
+         pragma Loop_Invariant (True);
+         X (I) := X (I - 8);
+      end loop;
+      for K in 0 .. 7 loop
+         pragma Loop_Invariant (True);
+         X (7 - K) := PCM (1 + Base + K);
+      end loop;
+
+      for I in 0 .. 15 loop
+         pragma Loop_Invariant (True);
+         declare
+            Acc : Integer_64 := 0;
+         begin
+            for J in 0 .. 4 loop
+               pragma Loop_Invariant
+                 (Acc in -(Integer_64 (J) * 300_000_000) .. Integer_64 (J) * 300_000_000);
+               declare
+                  Idx : constant Natural := I + 16 * J;
+               begin
+                  Acc := Acc + Integer_64 (Proto8 (Idx)) * Integer_64 (X (Idx));
+               end;
+            end loop;
+            Y (I) := Integer_64'Max (-65_536, Integer_64'Min (65_536, Acc / 32_768));
+         end;
+      end loop;
+
+      for Sub in Sub_Index loop
+         pragma Loop_Invariant (True);
+         declare
+            Acc : Integer_64 := 0;
+         begin
+            for K in 0 .. 15 loop
+               pragma Loop_Invariant
+                 (Acc in -(Integer_64 (K) * 1_100_000_000) .. Integer_64 (K) * 1_100_000_000);
+               Acc := Acc + Integer_64 (Cos8_16 (Sub, K)) * Y (K);
+            end loop;
+            Out_S (Ch, Blk, Sub) :=
+              SB_Val (Integer_64'Max (-32_768, Integer_64'Min (32_767, Acc / 16_384)));
+         end;
+      end loop;
+   end Analyze_Channel_Block_8;
+
+   procedure Analyze_Channel_Block_4
+     (X     : in out SBC_Delay_Line;
+      PCM   : PCM_Frame_128;
+      Base  : Natural;
+      Out_S : in out SB_Sample_Grid;
+      Ch    : Ch_Index;
+      Blk   : Blk_Index)
+   with Pre => Base <= 124
+   is
+      subtype Fold_Val is Integer_64 range -65_536 .. 65_536;
+      type Fold_Array is array (0 .. 7) of Fold_Val;
+      Y : Fold_Array := [others => 0];
+   begin
+      for I in reverse 4 .. 39 loop
+         pragma Loop_Invariant (True);
+         X (I) := X (I - 4);
+      end loop;
+      for K in 0 .. 3 loop
+         pragma Loop_Invariant (True);
+         X (3 - K) := PCM (1 + Base + K);
+      end loop;
+
+      for I in 0 .. 7 loop
+         pragma Loop_Invariant (True);
+         declare
+            Acc : Integer_64 := 0;
+         begin
+            for J in 0 .. 4 loop
+               pragma Loop_Invariant
+                 (Acc in -(Integer_64 (J) * 600_000_000) .. Integer_64 (J) * 600_000_000);
+               declare
+                  Idx : constant Natural := I + 8 * J;
+               begin
+                  Acc := Acc + Integer_64 (Proto4 (Idx)) * Integer_64 (X (Idx));
+               end;
+            end loop;
+            Y (I) := Integer_64'Max (-65_536, Integer_64'Min (65_536, Acc / 32_768));
+         end;
+      end loop;
+
+      for Sub in 0 .. 3 loop
+         pragma Loop_Invariant (True);
+         declare
+            Acc : Integer_64 := 0;
+         begin
+            for K in 0 .. 7 loop
+               pragma Loop_Invariant
+                 (Acc in -(Integer_64 (K) * 1_100_000_000) .. Integer_64 (K) * 1_100_000_000);
+               Acc := Acc + Integer_64 (Cos4_8 (Sub, K)) * Y (K);
+            end loop;
+            Out_S (Ch, Blk, Sub) :=
+              SB_Val (Integer_64'Max (-32_768, Integer_64'Min (32_767, Acc / 16_384)));
+         end;
+      end loop;
+   end Analyze_Channel_Block_4;
+
    procedure Analyze_Subbands
-     (N_Blk     : Positive;
+     (State     : in out SBC_Encoder_State;
+      N_Ch      : Positive;
+      N_Blk     : Positive;
       N_Sub     : Positive;
       Left_PCM  : PCM_Frame_128;
       Right_PCM : PCM_Frame_128;
       Samples   : out SB_Sample_Grid)
-   with Pre => N_Blk in 4 | 8 | 12 | 16 and then N_Sub in 4 | 8
+   with Pre => N_Ch in 1 .. 2 and then N_Blk in 4 | 8 | 12 | 16 and then N_Sub in 4 | 8
    is
-      Norm : constant Integer_64 := Integer_64 (4096 * N_Sub);
    begin
       Samples := [others => [others => [others => 0]]];
       for Blk in 0 .. N_Blk - 1 loop
-         for Sub in 0 .. N_Sub - 1 loop
-            declare
-               Acc_L : Integer_64 := 0;
-               Acc_R : Integer_64 := 0;
-            begin
-               for K in 0 .. N_Sub - 1 loop
-                  pragma Loop_Invariant
-                    (Acc_L in -(Integer_64 (K) * 140_000_000) .. Integer_64 (K) * 140_000_000
-                     and then Acc_R in -(Integer_64 (K) * 140_000_000) .. Integer_64 (K) * 140_000_000);
-                  declare
-                     S_Idx : constant Positive := 1 + Blk * N_Sub + K;
-                     Coeff : constant Integer_64 :=
-                       Integer_64 (Cos8 (Sub, (if N_Sub = 8 then K else K * 2)));
-                  begin
-                     Acc_L := Acc_L + Integer_64 (Left_PCM (S_Idx)) * Coeff;
-                     Acc_R := Acc_R + Integer_64 (Right_PCM (S_Idx)) * Coeff;
-                  end;
-               end loop;
-               declare
-                  Q_L : constant Integer_64 := Acc_L / Norm;
-                  Q_R : constant Integer_64 := Acc_R / Norm;
-               begin
-                  Samples (0, Blk, Sub) :=
-                    SB_Val (Integer_64'Max (-32_768, Integer_64'Min (32_767, Q_L)));
-                  Samples (1, Blk, Sub) :=
-                    SB_Val (Integer_64'Max (-32_768, Integer_64'Min (32_767, Q_R)));
-               end;
-            end;
-         end loop;
+         if N_Sub = 8 then
+            Analyze_Channel_Block_8 (State.X_L, Left_PCM, Blk * 8, Samples, 0, Blk);
+            if N_Ch = 2 then
+               Analyze_Channel_Block_8 (State.X_R, Right_PCM, Blk * 8, Samples, 1, Blk);
+            end if;
+         else
+            Analyze_Channel_Block_4 (State.X_L, Left_PCM, Blk * 4, Samples, 0, Blk);
+            if N_Ch = 2 then
+               Analyze_Channel_Block_4 (State.X_R, Right_PCM, Blk * 4, Samples, 1, Blk);
+            end if;
+         end if;
       end loop;
    end Analyze_Subbands;
 
@@ -574,8 +721,8 @@ is
       Bitneed     : BN_Grid := [others => [others => 0]];
       Max_Bitneed : BN_Val := 0;
       Bitcount    : Natural := 0;
-      Slicecount  : Natural;
-      Bitslice    : Integer range -30 .. 30;
+      Slicecount  : Natural := 0;
+      Bitslice    : Integer range -50 .. 30;
    begin
       for Ch in Ch_Lo .. Ch_Hi loop
          for Sub in 0 .. N_Sub - 1 loop
@@ -606,11 +753,15 @@ is
          end loop;
       end loop;
 
+      --  A2DP 1.3.2 §12.6.3.1 exact bitslice search.
       Bitslice := Integer (Max_Bitneed) + 1;
-      for Step in 1 .. 24 loop
+      for Step in 1 .. 40 loop
          pragma Loop_Invariant (Bitcount <= Pool);
+         pragma Loop_Invariant (Slicecount <= 32);
+         pragma Loop_Invariant (Bitcount + Slicecount <= Pool);
          pragma Loop_Invariant (Bitslice = Integer (Max_Bitneed) + 1 - (Step - 1));
          Bitslice := Bitslice - 1;
+         Bitcount := Bitcount + Slicecount;
          Slicecount := 0;
          for Ch in Ch_Lo .. Ch_Hi loop
             pragma Loop_Invariant (Slicecount <= (Ch - Ch_Lo) * 16);
@@ -625,49 +776,55 @@ is
                end if;
             end loop;
          end loop;
-         if Bitcount + Slicecount > Pool then
-            exit;
-         end if;
-         Bitcount := Bitcount + Slicecount;
+         exit when Bitcount + Slicecount >= Pool;
       end loop;
 
-      Bitcount := 0;
+      if Bitcount + Slicecount = Pool then
+         Bitcount := Bitcount + Slicecount;
+         Bitslice := Bitslice - 1;
+      end if;
+
       for Ch in Ch_Lo .. Ch_Hi loop
-         pragma Loop_Invariant (Bitcount <= Pool);
          for Sub in 0 .. N_Sub - 1 loop
-            pragma Loop_Invariant (Bitcount <= Pool);
-            declare
-               Diff : constant Integer := Integer (Bitneed (Ch, Sub)) - (Bitslice + 1);
-               B    : Bits_Val;
-            begin
-               if Diff < 2 then
-                  B := 0;
-               elsif Diff > 16 then
-                  B := 16;
-               else
-                  B := Bits_Val (Diff);
-               end if;
-               if Bitcount + B <= Pool then
-                  Out_Bits (Ch, Sub) := B;
-                  Bitcount := Bitcount + B;
-               else
-                  Out_Bits (Ch, Sub) := 0;
-               end if;
-            end;
+            if Integer (Bitneed (Ch, Sub)) < Bitslice + 2 then
+               Out_Bits (Ch, Sub) := 0;
+            else
+               declare
+                  Diff : constant Integer := Integer (Bitneed (Ch, Sub)) - Bitslice;
+               begin
+                  Out_Bits (Ch, Sub) := Bits_Val (Integer'Max (2, Integer'Min (16, Diff)));
+               end;
+            end if;
          end loop;
       end loop;
 
-      for Ch in Ch_Lo .. Ch_Hi loop
+      --  A2DP §12.6.3.1 remainder pass 1 (subband outer, channel inner).
+      for Sub in 0 .. N_Sub - 1 loop
          pragma Loop_Invariant (Bitcount <= Pool);
-         for Sub in 0 .. N_Sub - 1 loop
+         for Ch in Ch_Lo .. Ch_Hi loop
             pragma Loop_Invariant (Bitcount <= Pool);
             exit when Bitcount >= Pool;
             if Out_Bits (Ch, Sub) >= 2 and then Out_Bits (Ch, Sub) < 16 then
                Out_Bits (Ch, Sub) := Out_Bits (Ch, Sub) + 1;
                Bitcount := Bitcount + 1;
-            elsif Out_Bits (Ch, Sub) = 0 and then Bitcount + 2 <= Pool then
+            elsif Integer (Bitneed (Ch, Sub)) = Bitslice + 1
+              and then Pool > Bitcount + 1
+            then
                Out_Bits (Ch, Sub) := 2;
                Bitcount := Bitcount + 2;
+            end if;
+         end loop;
+      end loop;
+
+      --  A2DP §12.6.3.1 remainder pass 2 (subband outer, channel inner).
+      for Sub in 0 .. N_Sub - 1 loop
+         pragma Loop_Invariant (Bitcount <= Pool);
+         for Ch in Ch_Lo .. Ch_Hi loop
+            pragma Loop_Invariant (Bitcount <= Pool);
+            exit when Bitcount >= Pool;
+            if Out_Bits (Ch, Sub) < 16 then
+               Out_Bits (Ch, Sub) := Out_Bits (Ch, Sub) + 1;
+               Bitcount := Bitcount + 1;
             end if;
          end loop;
       end loop;
@@ -749,14 +906,15 @@ is
       return Unsigned_32 (Q_Clmp);
    end Quantize_Sample;
 
-   procedure Encode_SBC_Frame
-     (Config     : SBC_Config;
-      Bitpool    : SBC_Bitpool;
-      Left_PCM   : PCM_Frame_128;
-      Right_PCM  : PCM_Frame_128;
-      Out_Buf    : out Octet_Array;
-      Frame_Len  : out Natural;
-      Status     : out Decode_Status)
+   procedure Encode_SBC_Frame_Stateful
+     (State     : in out SBC_Encoder_State;
+      Config    : SBC_Config;
+      Bitpool   : SBC_Bitpool;
+      Left_PCM  : PCM_Frame_128;
+      Right_PCM : PCM_Frame_128;
+      Out_Buf   : out Octet_Array;
+      Frame_Len : out Natural;
+      Status    : out Decode_Status)
    is
       Expected : constant Positive :=
         SBC_Frame_Length (Config.Channel_Mode, Config.Blocks, Config.Subbands, Bitpool);
@@ -807,13 +965,13 @@ is
          return;
       end if;
 
-      --  1. Fixed-point Q12 analysis subband filterbank.
-      Analyze_Subbands (N_Blk, N_Sub, Left_PCM, Right_PCM, Samples);
+      --  1. Exact A2DP §12.6.6 80-tap / 40-tap polyphase analysis filterbank.
+      Analyze_Subbands (State, N_Ch, N_Blk, N_Sub, Left_PCM, Right_PCM, Samples);
 
       --  2. Per-channel, per-subband scale factors (0 .. 15).
       Compute_Scale_Factors (N_Ch, N_Blk, N_Sub, Samples, SF);
 
-      --  3. A2DP §12.6.3 Bit Allocation.
+      --  3. Exact A2DP §12.6.3.1 Bit Allocation.
       Compute_Bit_Allocation (Config, Bitpool, SF, Bits);
 
       --  4. Write 4-byte SBC header + join bits + 4-bit scale factors.
@@ -867,6 +1025,21 @@ is
 
       Frame_Len := Expected;
       Status := OK;
+   end Encode_SBC_Frame_Stateful;
+
+   procedure Encode_SBC_Frame
+     (Config     : SBC_Config;
+      Bitpool    : SBC_Bitpool;
+      Left_PCM   : PCM_Frame_128;
+      Right_PCM  : PCM_Frame_128;
+      Out_Buf    : out Octet_Array;
+      Frame_Len  : out Natural;
+      Status     : out Decode_Status)
+   is
+      Local_State : SBC_Encoder_State := Initial_Encoder_State;
+   begin
+      Encode_SBC_Frame_Stateful
+        (Local_State, Config, Bitpool, Left_PCM, Right_PCM, Out_Buf, Frame_Len, Status);
    end Encode_SBC_Frame;
 
    ---------------------------------------------------------------------------

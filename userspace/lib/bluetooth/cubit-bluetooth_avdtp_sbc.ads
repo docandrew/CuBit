@@ -79,6 +79,12 @@ is
       Packet   : out AVDTP_Signal_Packet)
    with Global => null, Post => Packet.Length = 3;
 
+   procedure Build_Accept_Response
+     (Tx_Label : AVDTP_Tx_Label;
+      Signal   : AVDTP_Signal_ID;
+      Packet   : out AVDTP_Signal_Packet)
+   with Global => null, Post => Packet.Length = 2;
+
    ---------------------------------------------------------------------------
    --  AVDTP Discover Response (Stream Endpoints)
    ---------------------------------------------------------------------------
@@ -222,9 +228,36 @@ is
    with Global => null;
 
    --  Encodes a valid, CRC-8-protected SBC frame (header + join/scale factors +
-   --  body) from PCM stereo peak level or silence for AVDTP media streaming.
+   --  body) using the A2DP 1.3.2 §12.6.6 80-tap (8-subband) / 40-tap (4-subband)
+   --  polyphase analysis filterbank and exact §12.6.3.1 bit allocation.
    type PCM_Sample is range -32_768 .. 32_767;
    type PCM_Frame_128 is array (1 .. 128) of PCM_Sample;
+   type SBC_Delay_Line is array (0 .. 79) of PCM_Sample;
+
+   type SBC_Encoder_State is record
+      X_L : SBC_Delay_Line := [others => 0];
+      X_R : SBC_Delay_Line := [others => 0];
+   end record;
+
+   Initial_Encoder_State : constant SBC_Encoder_State :=
+     (X_L => [others => 0], X_R => [others => 0]);
+
+   procedure Encode_SBC_Frame_Stateful
+     (State     : in out SBC_Encoder_State;
+      Config    : SBC_Config;
+      Bitpool   : SBC_Bitpool;
+      Left_PCM  : PCM_Frame_128;
+      Right_PCM : PCM_Frame_128;
+      Out_Buf   : out Octet_Array;
+      Frame_Len : out Natural;
+      Status    : out Decode_Status)
+   with
+      Global => null,
+      Post   => (if Status = OK then
+                   Frame_Len in 7 .. Out_Buf'Length
+                   and then Out_Buf (Out_Buf'First) = SBC_Syncword
+                 else
+                   Frame_Len = 0);
 
    procedure Encode_SBC_Frame
      (Config     : SBC_Config;

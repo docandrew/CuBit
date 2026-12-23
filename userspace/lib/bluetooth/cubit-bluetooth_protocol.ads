@@ -93,10 +93,45 @@ is
    --      w2 = Mfg_Data (9 .. 16)
    --      w3 = Mfg_Data (17 .. 24)
    Op_Get_Mfg_Data  : constant Unsigned_32 := 16#640D#;
+
+   --  Op_Select_Audio_Sink: w0 = Pack_BD_Addr (Target_BD_Addr).
+   --    Switches active A2DP sink streaming to the named connected peer.
+   Op_Select_Audio_Sink : constant Unsigned_32 := 16#640E#;
    --  System-only mixer.svc -> bluetooth.svc A2DP PCM audio sink opcodes
    --  (gated strictly on Domain_Identities.System_Domain inside mixer.svc).
    Op_Mixer_Attach_BT_Sink : constant Unsigned_32 := 16#0450#;
    Op_Mixer_Detach_BT_Sink : constant Unsigned_32 := 16#0451#;
+
+   ---------------------------------------------------------------------------
+   --  Shared mixer.svc <-> bluetooth.svc A2DP Ring Contract (Strong Types)
+   --  Single source of truth with compile-time invariants so producer
+   --  backpressure and consumer packet batching can never disagree.
+   ---------------------------------------------------------------------------
+   type Audio_Block_Count is range 0 .. 32;  --  64-frame blocks in VST_Audio_Ring
+   type SBC_Frame_Count   is range 1 .. 8;
+
+   A2DP_Ring_Capacity_Blocks    : constant Audio_Block_Count := 32;
+   A2DP_Blocks_Per_SBC_Frame    : constant Audio_Block_Count := 2;  --  128 / 64 frames
+   A2DP_SBC_Frames_Per_Packet   : constant SBC_Frame_Count   := 4;  --  512 frames (10.67 ms)
+   A2DP_Packet_Batch_Blocks     : constant Audio_Block_Count :=
+     Audio_Block_Count (A2DP_SBC_Frames_Per_Packet) * A2DP_Blocks_Per_SBC_Frame;
+   A2DP_Mixer_Period_Blocks     : constant Audio_Block_Count := 4;  --  256 / 64 frames
+   A2DP_Mixer_High_Water_Blocks : constant Audio_Block_Count :=
+     A2DP_Packet_Batch_Blocks + A2DP_Mixer_Period_Blocks;
+   A2DP_Drop_Watermark_Blocks   : constant Audio_Block_Count :=
+     A2DP_Mixer_High_Water_Blocks + A2DP_Packet_Batch_Blocks;
+   A2DP_Tail_Flush_Ms           : constant BT.Duration_Ms    := 24;
+
+   pragma Compile_Time_Error
+     (A2DP_Mixer_High_Water_Blocks < A2DP_Packet_Batch_Blocks,
+      "mixer.svc high-water mark must be >= bluetooth.svc packet batch size");
+   pragma Compile_Time_Error
+     (A2DP_Mixer_High_Water_Blocks + A2DP_Mixer_Period_Blocks >= A2DP_Ring_Capacity_Blocks,
+      "mixer.svc high-water + one period must stay strictly below ring capacity");
+   pragma Compile_Time_Error
+     (A2DP_Drop_Watermark_Blocks <= A2DP_Mixer_High_Water_Blocks
+      or else A2DP_Drop_Watermark_Blocks >= A2DP_Ring_Capacity_Blocks,
+      "bluetooth.svc drop watermark must sit between high-water and ring capacity");
 
    Reply_OK  : constant Unsigned_32 := 16#F000#;
    Reply_Err : constant Unsigned_32 := 16#F001#;
@@ -156,12 +191,16 @@ is
      (State            : BT.Adapter_State;
       Flags            : Unsigned_16;
       Discovered_Count : Natural;
-      Connected_Count  : Natural) return Unsigned_64
+      Connected_Count  : Natural;
+      Radio            : BT.Radio_State := BT.Radio_Off;
+      Epoch            : BT.State_Epoch := 0) return Unsigned_64
    is
      (Unsigned_64 (BT.Adapter_State'Pos (State))
       or Shift_Left (Unsigned_64 (Flags), 8)
       or Shift_Left (Unsigned_64 (Discovered_Count) and 16#FF#, 24)
-      or Shift_Left (Unsigned_64 (Connected_Count) and 16#FF#, 32))
+      or Shift_Left (Unsigned_64 (Connected_Count) and 16#FF#, 32)
+      or Shift_Left (Unsigned_64 (BT.Radio_State'Pos (Radio)) and 16#0F#, 40)
+      or Shift_Left (Unsigned_64 (Epoch), 48))
    with
       Pre => Discovered_Count <= Max_Discovered_Devices
              and then Connected_Count <= Max_Discovered_Devices;
@@ -179,6 +218,15 @@ is
 
    function Connected_Count_Of (Word : Unsigned_64) return Natural is
      (Natural (Shift_Right (Word, 32) and 16#FF#));
+
+   function Radio_State_Of (Word : Unsigned_64) return BT.Radio_State is
+     (if (Shift_Right (Word, 40) and 16#0F#)
+         <= Unsigned_64 (BT.Radio_State'Pos (BT.Radio_State'Last))
+      then BT.Radio_State'Val (Natural (Shift_Right (Word, 40) and 16#0F#))
+      else BT.Radio_Off);
+
+   function State_Epoch_Of (Word : Unsigned_64) return BT.State_Epoch is
+     (BT.State_Epoch (Shift_Right (Word, 48) and 16#FFFF#));
 
    function Pack_Controller_Word
      (VID     : BT.USB_Vendor_ID;
@@ -214,13 +262,15 @@ is
       Handle   : BT.Conn_Handle;
       Name_Len : BT.Device_Name_Length;
       Battery  : BT.Optional_Battery    := BT.No_Battery;
-      Category : BT.BLE_Device_Category := BT.BLE_Cat_Generic) return Unsigned_64
+      Category : BT.BLE_Device_Category := BT.BLE_Cat_Generic;
+      Phase    : BT.Peer_Phase          := BT.Peer_Discovered) return Unsigned_64
    is
      (Unsigned_64 (BT.Profile_Kind'Pos (Profile))
       or Shift_Left (Unsigned_64 (Handle), 8)
       or Shift_Left (Unsigned_64 (Name_Len), 24)
       or Shift_Left (Unsigned_64 (Battery_To_Wire (Battery)), 32)
-      or Shift_Left (Unsigned_64 (BT.BLE_Device_Category'Pos (Category)), 40));
+      or Shift_Left (Unsigned_64 (BT.BLE_Device_Category'Pos (Category)), 40)
+      or Shift_Left (Unsigned_64 (BT.Peer_Phase'Pos (Phase)) and 16#0F#, 44));
 
    function Battery_Of (Profile_Word : Unsigned_64) return BT.Optional_Battery is
      (Battery_From_Wire (Unsigned_8 (Shift_Right (Profile_Word, 32) and 16#FF#)));
@@ -230,6 +280,12 @@ is
          <= Unsigned_64 (BT.BLE_Device_Category'Pos (BT.BLE_Device_Category'Last))
       then BT.BLE_Device_Category'Val (Natural (Shift_Right (Profile_Word, 40) and 16#0F#))
       else BT.BLE_Cat_Generic);
+
+   function Peer_Phase_Of (Profile_Word : Unsigned_64) return BT.Peer_Phase is
+     (if (Shift_Right (Profile_Word, 44) and 16#0F#)
+         <= Unsigned_64 (BT.Peer_Phase'Pos (BT.Peer_Phase'Last))
+      then BT.Peer_Phase'Val (Natural (Shift_Right (Profile_Word, 44) and 16#0F#))
+      else BT.Peer_Discovered);
 
    function Pack_Battery_Triple
      (Primary, Left_Bud, Right_Bud, Case_Box : BT.Optional_Battery) return Unsigned_64

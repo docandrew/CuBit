@@ -32,7 +32,9 @@ with CuBit.Bluetooth_BTRTL;
 with CuBit.Bluetooth_L2CAP;
 with CuBit.Bluetooth_SDP;
 with CuBit.Bluetooth_AVDTP_SBC;
+with CuBit.Bluetooth_AVRCP;
 with CuBit.Bluetooth_HID;
+with CuBit.Bluetooth_Session;
 with CuBit.Bluetooth_Protocol;
 with CuBit.USB_BT_Protocol;
 with CuBit.Console_Route;
@@ -65,8 +67,10 @@ procedure main is
    package L2CAP renames CuBit.Bluetooth_L2CAP;
    package SDP   renames CuBit.Bluetooth_SDP;
    package AVDTP renames CuBit.Bluetooth_AVDTP_SBC;
-   package HID   renames CuBit.Bluetooth_HID;
-   package Proto renames CuBit.Bluetooth_Protocol;
+   package AVRCP   renames CuBit.Bluetooth_AVRCP;
+   package HID     renames CuBit.Bluetooth_HID;
+   package Session renames CuBit.Bluetooth_Session;
+   package Proto   renames CuBit.Bluetooth_Protocol;
    package UBT   renames CuBit.USB_BT_Protocol;
    package SP    renames CuBit.Secrets_Protocol;
    package H     renames CuBit.Handles;
@@ -77,6 +81,7 @@ procedure main is
    package Pointers  renames Input_Sources.Relative_Pointers;
 
    use type BT.Octet, BT.HCI_Opcode, BT.HCI_Status, BT.Decode_Status, BT.Adapter_State,
+            BT.Radio_State, BT.Peer_Phase, BT.State_Epoch, BT.Timestamp_Ms,
             BT.Conn_Handle, BT.Class_Of_Device, BT.L2CAP_Signal_ID,
             BT.L2CAP_CID, BT.Profile_Kind, BT.BD_Addr,
             BT.BLE_Device_Category, BT.GATT_Handle, BT.GATT_UUID16,
@@ -84,6 +89,7 @@ procedure main is
             HCI.Realtek_Chip_Family, L2CAP.Signal_Code, L2CAP.Channel_State,
             AVDTP.AVDTP_Message_Type, AVDTP.AVDTP_Signal_ID, AVDTP.AVDTP_Media_Type,
             AVDTP.AVDTP_TSEP,
+            Session.Radio_Action, Session.Audio_State, Session.Audio_Action,
             Notif.ABI.Outcome, Memory_Object_ABI.Outcome;
 
    Max_Controllers  : constant := 8;
@@ -230,6 +236,7 @@ procedure main is
       IRK            : BT.IRK_Bytes           := BT.Zero_IRK;
       Want_Connect   : Boolean                := False;
       Encrypted      : Boolean                := False;
+      Last_Failed    : Boolean                := False;
       Name_Requested : Boolean                := False;
       Is_LE_Link     : Boolean                := False;
       BLE_Category   : BT.BLE_Device_Category := BT.BLE_Cat_Generic;
@@ -260,10 +267,14 @@ procedure main is
    end record;
 
    Peers            : array (Proto.Device_Index) of Peer_Record;
-   Pairing_Target   : BT.BD_Addr := BT.Null_BD_Addr;
+   Radio_Ctx        : Session.Radio_Context := Session.Initial_Radio_Context;
+   Audio_Ctx        : Session.Audio_Context := Session.Initial_Audio_Context;
    L2CAP_Channels   : L2CAP.Channel_Table := L2CAP.Empty_Table;
    Next_Sig_ID      : BT.L2CAP_Signal_ID := 1;
    Next_AVDTP_Label : BT.AVDTP_Tx_Label := 1;
+
+   function Now_TS return BT.Timestamp_Ms is
+     (BT.Timestamp_Ms (CuBit.Monotonic.Milliseconds));
 
    --  HFP (RFCOMM) battery & Apple accessory state (runs alongside A2DP)
    type HFP_Phase is
@@ -283,20 +294,7 @@ procedure main is
    HFP_DLCI       : BT.RFCOMM_DLCI           := BT.DLCI_Control;
    HFP_Initiator  : Boolean                  := True;
 
-   --  A2DP Sink audio pipeline & mixer.svc sink ring
-   type A2DP_Phase is
-     (A2DP_Idle,
-      A2DP_SDP_Wait,
-      A2DP_AVDTP_Sig_Wait,
-      A2DP_Discovering,
-      A2DP_Getting_Caps,
-      A2DP_Configuring,
-      A2DP_Opening,
-      A2DP_Media_Wait,
-      A2DP_Starting,
-      A2DP_Streaming);
-
-   A2DP_Curr         : A2DP_Phase := A2DP_Idle;
+   --  A2DP Sink audio pipeline & mixer.svc sink ring (state in Audio_Ctx)
    A2DP_Handle       : BT.Conn_Handle := BT.No_Conn_Handle;
    A2DP_Sink_Addr    : BT.BD_Addr := BT.Null_BD_Addr;
    A2DP_Sig_Local    : BT.L2CAP_CID := BT.CID_Null;
@@ -306,9 +304,35 @@ procedure main is
    A2DP_SEID         : BT.AVDTP_SEID := 1;
    A2DP_Cfg          : AVDTP.SBC_Config := AVDTP.Default_SBC_48k_Config;
    A2DP_Bitpool      : BT.SBC_Bitpool := 53;
-   A2DP_RTP_Seq      : Unsigned_16 := 0;
-   A2DP_RTP_TS       : Unsigned_32 := 0;
    A2DP_Frames_Sent  : Unsigned_64 := 0;
+   A2DP_Enc_State    : AVDTP.SBC_Encoder_State := AVDTP.Initial_Encoder_State;
+   A2DP_Last_Send_Ms : Unsigned_64 := 0;
+   A2DP_Stat_At_Ms   : Unsigned_64 := 0;
+   A2DP_Stat_Pkts    : Unsigned_64 := 0;
+   A2DP_Stat_NonZero : Unsigned_64 := 0;
+   A2DP_Stat_Drops   : Unsigned_64 := 0;
+   A2DP_Stat_Peak    : Natural := 0;
+
+   --  HCI ACL buffer credit flow control (Core Spec Vol 4 Part E §7.7.19).
+   --  Never let A2DP audio overflow the controller's ACL TX buffer pool or
+   --  starve L2CAP/AVDTP/AVRCP/HFP signaling (reserve 1 credit for control).
+   ACL_Max_Credits   : Natural := 8;
+   ACL_Credits       : Natural := 8;
+
+   --  AVRCP (AVCTP PSM 0x0017) Absolute Volume state (unmutes AirPods Pro 2
+   --  hardware amplifier immediately upon A2DP connect and tracks stem/earcup).
+   AVRCP_Handle      : BT.Conn_Handle := BT.No_Conn_Handle;
+   AVRCP_Local_CID   : BT.L2CAP_CID := BT.CID_Null;
+   AVRCP_Remote_CID  : BT.L2CAP_CID := BT.CID_Null;
+   AVRCP_Next_Label  : AVRCP.AVCTP_Tx_Label := 0;
+   AVRCP_Vol         : AVRCP.AVRCP_Volume := 80;   --  ~63% hardware amp (70% master slider = comfortable sweet spot)
+
+   --  Single-channel HCI ACL -> L2CAP PDU reassembly buffer (handles fragmented
+   --  SDP / AVDTP responses split across multiple USB Bulk IN HCI ACL packets).
+   L2CAP_Reasm_Buf      : BT.Octet_Array (1 .. 2048) := [others => 0];
+   L2CAP_Reasm_Len      : Natural range 0 .. 2048 := 0;
+   L2CAP_Reasm_Expected : Natural range 0 .. 2048 := 0;
+   L2CAP_Reasm_Handle   : BT.Conn_Handle := BT.No_Conn_Handle;
 
    BT_Audio_Mem      : MO.Memory := MO.No_Memory;
    BT_Audio_Addr     : System.Address := System.Null_Address;
@@ -325,12 +349,56 @@ procedure main is
    HID_Connected     : Unsigned_64 := 0;
 
    function A2DP_State_Code return Unsigned_64 is
-     (case A2DP_Curr is
-        when A2DP_Idle | A2DP_SDP_Wait | A2DP_AVDTP_Sig_Wait => 0,
-        when A2DP_Discovering | A2DP_Getting_Caps            => 1,
-        when A2DP_Configuring                                => 2,
-        when A2DP_Opening | A2DP_Media_Wait | A2DP_Starting  => 3,
-        when A2DP_Streaming                                  => 4);
+     (Session.Audio_Status_Code (Audio_Ctx.State));
+
+   function Name_Has_Apple_Audio (N : BT.Device_Name) return Boolean is
+      S : constant String := N.Text (1 .. N.Length);
+      function Match_At (Needle : String) return Boolean is
+      begin
+         if S'Length < Needle'Length then
+            return False;
+         end if;
+         for I in S'First .. S'Last - Needle'Length + 1 loop
+            declare
+               OK : Boolean := True;
+            begin
+               for J in 0 .. Needle'Length - 1 loop
+                  declare
+                     C1 : Character := S (I + J);
+                     C2 : constant Character := Needle (Needle'First + J);
+                  begin
+                     if C1 in 'a' .. 'z' then
+                        C1 := Character'Val (Character'Pos (C1) - 32);
+                     end if;
+                     if C1 /= C2 then
+                        OK := False;
+                        exit;
+                     end if;
+                  end;
+               end loop;
+               if OK then
+                  return True;
+               end if;
+            end;
+         end loop;
+         return False;
+      end Match_At;
+   begin
+      return Match_At ("AIRPOD") or else Match_At ("BEATS");
+   end Name_Has_Apple_Audio;
+
+   function Has_Connected_Audio_Peer return Boolean is
+   begin
+      for I in Proto.Device_Index loop
+         if Peers (I).Used
+           and then (Peers (I).Flags and Proto.Device_Flag_Connected) /= 0
+           and then (Peers (I).Flags and Proto.Device_Flag_A2DP_Sink) /= 0
+         then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Has_Connected_Audio_Peer;
 
    function Next_Signal_ID return BT.L2CAP_Signal_ID is
       R : constant BT.L2CAP_Signal_ID := Next_Sig_ID;
@@ -346,6 +414,14 @@ procedure main is
         (if Next_AVDTP_Label = BT.AVDTP_Tx_Label'Last then 1 else Next_AVDTP_Label + 1);
       return R;
    end Next_Tx_Label;
+
+   function Next_AVCTP_Label return AVRCP.AVCTP_Tx_Label is
+      use type AVRCP.AVCTP_Tx_Label;
+      R : constant AVRCP.AVCTP_Tx_Label := AVRCP_Next_Label;
+   begin
+      AVRCP_Next_Label := AVRCP_Next_Label + 1;
+      return R;
+   end Next_AVCTP_Label;
 
    function Discovered_Count return Natural is
       N : Natural := 0;
@@ -441,18 +517,21 @@ procedure main is
          end loop;
       end if;
 
-      --  2. Apple Continuity L/R/Case battery correlation for a uniquely
-      --     connected Classic Audio headset (e.g. AirPods / Beats paired over
-      --     BR/EDR where Apple Continuity broadcasts earbud/case % on an RPA).
+      --  2. Apple Continuity L/R/Case battery correlation for connected
+      --     Classic Audio headsets (e.g. AirPods / Beats paired over BR/EDR
+      --     where Apple Continuity broadcasts earbud/case % on an RPA).
       if P.Is_BLE and then not Matched_Via_RPA
         and then P.BLE.Has_Audio_Service
         and then (P.BLE.Left_Battery.Known or else P.BLE.Right_Battery.Known
                   or else P.BLE.Case_Battery.Known)
-        and then P.Has_RSSI and then Integer (P.RSSI) >= -68
+        and then P.Has_RSSI and then Integer (P.RSSI) >= -78
       then
          declare
             Audio_Count : Natural := 0;
             Audio_Idx   : Natural := 0;
+            Apple_Idx   : Natural := 0;
+            Active_Idx  : Natural := 0;
+            Picked_Idx  : Natural := 0;
          begin
             for I in Proto.Device_Index loop
                if Peers (I).Used
@@ -462,24 +541,37 @@ procedure main is
                then
                   Audio_Count := Audio_Count + 1;
                   Audio_Idx := I;
+                  if Name_Has_Apple_Audio (Peers (I).Name) then
+                     Apple_Idx := I;
+                  end if;
+                  if not BT.Is_Zero (A2DP_Sink_Addr) and then Peers (I).Addr = A2DP_Sink_Addr then
+                     Active_Idx := I;
+                  end if;
                end if;
             end loop;
-            if Audio_Count = 1 then
+            if Apple_Idx /= 0 then
+               Picked_Idx := Apple_Idx;
+            elsif Audio_Count = 1 then
+               Picked_Idx := Audio_Idx;
+            elsif Active_Idx /= 0 then
+               Picked_Idx := Active_Idx;
+            end if;
+            if Picked_Idx /= 0 then
                if P.BLE.Left_Battery.Known then
-                  Peers (Audio_Idx).Left_Battery := P.BLE.Left_Battery;
+                  Peers (Picked_Idx).Left_Battery := P.BLE.Left_Battery;
                end if;
                if P.BLE.Right_Battery.Known then
-                  Peers (Audio_Idx).Right_Battery := P.BLE.Right_Battery;
+                  Peers (Picked_Idx).Right_Battery := P.BLE.Right_Battery;
                end if;
                if P.BLE.Case_Battery.Known then
-                  Peers (Audio_Idx).Case_Battery := P.BLE.Case_Battery;
+                  Peers (Picked_Idx).Case_Battery := P.BLE.Case_Battery;
                end if;
                if P.BLE.Battery.Known then
-                  Peers (Audio_Idx).Battery := P.BLE.Battery;
-                  Peers (Audio_Idx).Flags :=
-                    Peers (Audio_Idx).Flags or Proto.Device_Flag_Has_Battery;
+                  Peers (Picked_Idx).Battery := P.BLE.Battery;
+                  Peers (Picked_Idx).Flags :=
+                    Peers (Picked_Idx).Flags or Proto.Device_Flag_Has_Battery;
                end if;
-               Peers (Audio_Idx).Last_Seen := Now;
+               Peers (Picked_Idx).Last_Seen := Now;
                return;
             end if;
          end;
@@ -848,7 +940,13 @@ procedure main is
          if not Res.Sent_Taken then
             Ignore_B := Notif.Close (Waker);
          end if;
-      else
+      end if;
+      if not (Res.Answered and then Msg.tag.label = Proto.Reply_OK) then
+         --  Fallback to 1-handle attach (ring only; Pump_A2DP_Audio polls every 5 ms).
+         Msg := NULL_MESSAGE;
+         Msg.tag := (label => Proto.Op_Mixer_Attach_BT_Sink, length => 1,
+                     protocol => 0, ipc => <>, reserved => 0);
+         Msg.words (0) := 1;
          Res := HIPC.Call_With
            (Target   => Startup.Mixer.Value,
             Msg      => Msg,
@@ -859,6 +957,11 @@ procedure main is
       if Res.Answered and then Msg.tag.label = Proto.Reply_OK then
          BT_Mixer_Attached := True;
          CuBit.Log.Info ("bluetooth: attached A2DP sink ring to mixer.svc");
+      else
+         CuBit.Log.Warning
+           ("bluetooth: mixer.svc rejected A2DP sink attach (answered=" &
+            (if Res.Answered then "true" else "false") &
+            " label=0x" & Hex16 (Unsigned_16 (Msg.tag.label and 16#FFFF#)) & ")");
       end if;
    end Attach_Mixer_BT_Sink;
 
@@ -880,15 +983,22 @@ procedure main is
    end Detach_Mixer_BT_Sink;
 
    procedure Reset_A2DP is
+      Act  : Session.Audio_Action;
+      Perm : Boolean;
+      pragma Unreferenced (Act, Perm);
    begin
       Detach_Mixer_BT_Sink;
-      A2DP_Curr := A2DP_Idle;
+      Session.Step_Audio (Audio_Ctx, Session.AEv_Close_Or_Disconnect, Now_TS, Act, Perm);
       A2DP_Handle := BT.No_Conn_Handle;
       A2DP_Sink_Addr := BT.Null_BD_Addr;
       A2DP_Sig_Local := BT.CID_Null;
       A2DP_Sig_Remote := BT.CID_Null;
       A2DP_Media_Local := BT.CID_Null;
       A2DP_Media_Remote := BT.CID_Null;
+      A2DP_Enc_State := AVDTP.Initial_Encoder_State;
+      AVRCP_Handle := BT.No_Conn_Handle;
+      AVRCP_Local_CID := BT.CID_Null;
+      AVRCP_Remote_CID := BT.CID_Null;
       HFP_Curr := HFP_Idle;
       HFP_Handle := BT.No_Conn_Handle;
       HFP_Local_CID := BT.CID_Null;
@@ -1054,13 +1164,20 @@ procedure main is
          Request => Msg, Reply => Reply, OK => OK,
          Deadline => Deadline_After (IPC_Timeout_Ms));
       CuBit.Secure_Zero.Wipe_Span (Tx_Loan.Base, Data'Length);
-      return OK and then Reply.tag.label = UBT.Reply_OK;
+      if OK and then Reply.tag.label = UBT.Reply_OK then
+         if ACL_Credits > 0 then
+            ACL_Credits := ACL_Credits - 1;
+         end if;
+         return True;
+      end if;
+      return False;
    end Send_ACL_Packet;
 
    procedure Send_L2CAP_Frame
-     (Handle  : BT.Active_Conn_Handle;
-      CID     : BT.L2CAP_CID;
-      Payload : BT.Octet_Array)
+     (Handle    : BT.Active_Conn_Handle;
+      CID       : BT.L2CAP_CID;
+      Payload   : BT.Octet_Array;
+      Flushable : Boolean := False)
    is
       Total       : constant Natural :=
         HCI.ACL_Header_Bytes + L2CAP.Basic_Header_Bytes + Payload'Length;
@@ -1078,7 +1195,7 @@ procedure main is
       begin
          HCI.Encode_ACL_Header
            ((Handle      => Handle,
-             PB          => BT.First_Non_Flushable,
+             PB          => (if Flushable then BT.First_Auto_Flushable else BT.First_Non_Flushable),
              BC          => BT.Point_To_Point,
              Data_Length => L2CAP.Basic_Header_Bytes + Payload'Length),
             Pkt (1 .. 4), St);
@@ -1125,6 +1242,13 @@ procedure main is
          when Init_Reset | Init_Post_Patch_Reset =>
             if Next = Init_Reset then
                Adapter_State := BT.Probing;
+               declare
+                  RAct : Session.Radio_Action;
+                  Perm : Boolean;
+                  pragma Unreferenced (RAct, Perm);
+               begin
+                  Session.Step_Radio (Radio_Ctx, Session.REv_Init_Start, Now_TS, BT.Null_BD_Addr, RAct, Perm);
+               end;
             end if;
             HCI.Build_Reset (Pkt);
             Op := BT.Op_Reset;
@@ -1190,6 +1314,13 @@ procedure main is
             Init_Retry_At_Ms := 0;
             Adapter_State := BT.Ready;
             Adapter_Flags := Adapter_Flags or Proto.Adapter_Flag_Powered;
+            declare
+               RAct : Session.Radio_Action;
+               Perm : Boolean;
+               pragma Unreferenced (RAct, Perm);
+            begin
+               Session.Step_Radio (Radio_Ctx, Session.REv_Init_Done, Now_TS, BT.Null_BD_Addr, RAct, Perm);
+            end;
             CuBit.Log.Info
               ("bluetooth: controller ready addr=" & Format_BD_Addr (Local_BD_Addr) &
                " mfg=0x" & Hex16 (Unsigned_16 (Local_Version.Manufacturer)) &
@@ -1230,7 +1361,12 @@ procedure main is
       Init_Retry_At_Ms := 0;
       Evt_Len := 0;
       ACL_Len := 0;
-      Pairing_Target := BT.Null_BD_Addr;
+      L2CAP_Reasm_Len := 0;
+      L2CAP_Reasm_Expected := 0;
+      L2CAP_Reasm_Handle := BT.No_Conn_Handle;
+      ACL_Max_Credits := 8;
+      ACL_Credits := 8;
+      Radio_Ctx := Session.Initial_Radio_Context;
       L2CAP_Channels := L2CAP.Empty_Table;
       HID_Connected := 0;
       for I in Proto.Device_Index loop
@@ -1240,6 +1376,7 @@ procedure main is
          Peers (I).Handle := BT.No_Conn_Handle;
          Peers (I).Want_Connect := False;
          Peers (I).Encrypted := False;
+         Peers (I).Last_Failed := False;
       end loop;
    end Reset_Adapter_State;
 
@@ -1289,16 +1426,23 @@ procedure main is
          end if;
       else
          --  Default to SDP discovery for A2DP Audio Sink (0x110B) -> AVDTP.
-         Reset_A2DP;
-         A2DP_Handle := Rec.Handle;
-         A2DP_Sink_Addr := Rec.Addr;
-         A2DP_Curr := A2DP_SDP_Wait;
-         Start_L2CAP_Channel (BT.Active_Conn_Handle (Rec.Handle), BT.PSM_SDP, CID, OK);
-         if OK then
-            CuBit.Log.Info ("bluetooth: starting SDP A2DP discovery for " & Format_BD_Addr (Rec.Addr));
-         else
+         declare
+            AAct : Session.Audio_Action;
+            Perm : Boolean;
+         begin
             Reset_A2DP;
-         end if;
+            A2DP_Handle := Rec.Handle;
+            A2DP_Sink_Addr := Rec.Addr;
+            Session.Step_Audio (Audio_Ctx, Session.AEv_Begin_SDP, Now_TS, AAct, Perm);
+            if Perm and then AAct = Session.AAct_Open_SDP then
+               Start_L2CAP_Channel (BT.Active_Conn_Handle (Rec.Handle), BT.PSM_SDP, CID, OK);
+               if OK then
+                  CuBit.Log.Info ("bluetooth: starting SDP A2DP discovery for " & Format_BD_Addr (Rec.Addr));
+               else
+                  Reset_A2DP;
+               end if;
+            end if;
+         end;
       end if;
    end Start_Profile_For_Peer;
 
@@ -1422,6 +1566,14 @@ procedure main is
                         Issue_Init_Stage (Init_Read_Buffer_Size);
                      when Init_Read_Buffer_Size =>
                         HCI.Decode_Buffer_Size_Complete (Frame, Local_Buffers, St);
+                        if St = BT.OK and then Local_Buffers.Total_ACL_Packets >= 4 then
+                           ACL_Max_Credits :=
+                             Natural'Min (Natural (Local_Buffers.Total_ACL_Packets), 64);
+                           ACL_Credits := ACL_Max_Credits;
+                        else
+                           ACL_Max_Credits := 8;
+                           ACL_Credits := 8;
+                        end if;
                         Issue_Init_Stage (Init_Set_Event_Mask);
                      when Init_Set_Event_Mask =>
                         Issue_Init_Stage (Init_LE_Set_Event_Mask);
@@ -1446,6 +1598,30 @@ procedure main is
                end if;
             end;
 
+         when BT.Evt_Num_Completed_Packets =>
+            declare
+               Done_Pkts : Natural := 0;
+            begin
+               HCI.Decode_Num_Completed_Packets (Frame, Done_Pkts, St);
+               if St = BT.OK and then Done_Pkts > 0 then
+                  if Done_Pkts >= ACL_Max_Credits - ACL_Credits then
+                     ACL_Credits := ACL_Max_Credits;
+                  else
+                     ACL_Credits := ACL_Credits + Done_Pkts;
+                  end if;
+               end if;
+            end;
+
+         when BT.Evt_Hardware_Error =>
+            CuBit.Log.Warning
+              ("bluetooth: HCI hardware error code=0x" &
+               (if Frame'Length >= 3 then Hex8 (Unsigned_8 (Frame (Frame'First + 2))) else "??"));
+
+         when BT.Evt_Data_Buffer_Overflow =>
+            CuBit.Log.Warning
+              ("bluetooth: HCI data buffer overflow link_type=0x" &
+               (if Frame'Length >= 3 then Hex8 (Unsigned_8 (Frame (Frame'First + 2))) else "??"));
+
          when BT.Evt_Command_Status =>
             declare
                CS : HCI.Command_Status_Info;
@@ -1457,7 +1633,19 @@ procedure main is
                      Hex16 (Unsigned_16 (CS.Opcode)) & " status=0x" &
                      Hex8 (Unsigned_8 (CS.Cmd_Status)));
                   if CS.Opcode in BT.Op_Create_Connection | BT.Op_Auth_Requested then
-                     Pairing_Target := BT.Null_BD_Addr;
+                     declare
+                        Fail_Idx : constant Natural := Find_Peer (Radio_Ctx.Target_Addr);
+                        RAct     : Session.Radio_Action;
+                        Perm     : Boolean;
+                        pragma Unreferenced (RAct, Perm);
+                     begin
+                        if Fail_Idx /= 0 then
+                           Peers (Fail_Idx).Want_Connect := False;
+                           Peers (Fail_Idx).Last_Failed := True;
+                        end if;
+                        Session.Step_Radio
+                          (Radio_Ctx, Session.REv_Link_Failed, Now_TS, BT.Null_BD_Addr, RAct, Perm);
+                     end;
                   end if;
                end if;
             end;
@@ -1495,9 +1683,20 @@ procedure main is
                      begin
                         HCI.Decode_LE_Connection_Complete (Frame, Info, St);
                         if St = BT.OK then
-                           if Info.Peer = Pairing_Target then
-                              Pairing_Target := BT.Null_BD_Addr;
-                           end if;
+                           declare
+                              RAct : Session.Radio_Action;
+                              Perm : Boolean;
+                              pragma Unreferenced (RAct, Perm);
+                           begin
+                              if Info.Peer = Radio_Ctx.Target_Addr then
+                                 Session.Step_Radio
+                                   (Radio_Ctx,
+                                    (if Info.Link_Status = BT.HCI_Success
+                                     then Session.REv_Link_Settled
+                                     else Session.REv_Link_Failed),
+                                    Now_TS, BT.Null_BD_Addr, RAct, Perm);
+                              end if;
+                           end;
                            if Info.Link_Status = BT.HCI_Success
                              and then BT.Is_Valid_Handle (Info.Handle)
                            then
@@ -1511,6 +1710,7 @@ procedure main is
                                  Peers (Idx).Handle := Info.Handle;
                                  Peers (Idx).Is_LE_Link := True;
                                  Peers (Idx).Want_Connect := False;
+                                 Peers (Idx).Last_Failed := False;
                                  Peers (Idx).Flags :=
                                    Peers (Idx).Flags or Proto.Device_Flag_Connected;
                                  CuBit.Log.Info
@@ -1519,6 +1719,11 @@ procedure main is
                                  Start_GATT_For_Peer (Idx);
                               end if;
                            else
+                              Idx := Find_Peer (Info.Peer);
+                              if Idx /= 0 then
+                                 Peers (Idx).Want_Connect := False;
+                                 Peers (Idx).Last_Failed := True;
+                              end if;
                               CuBit.Log.Warning
                                 ("bluetooth: LE connection failed for " &
                                  Format_BD_Addr (Info.Peer) & " status=0x" &
@@ -1537,10 +1742,13 @@ procedure main is
             declare
                Stop_LE  : HCI.HCI_Command_Packet;
                Ignore_L : Boolean;
-               pragma Unreferenced (Ignore_L);
+               RAct     : Session.Radio_Action;
+               Perm     : Boolean;
+               pragma Unreferenced (Ignore_L, RAct, Perm);
             begin
                HCI.Build_LE_Set_Scan_Enable (False, False, Stop_LE);
                Ignore_L := Send_HCI_Command (Stop_LE);
+               Session.Step_Radio (Radio_Ctx, Session.REv_Scan_Done, Now_TS, BT.Null_BD_Addr, RAct, Perm);
             end;
             if Adapter_State = BT.Scanning then
                Adapter_State := BT.Ready;
@@ -1676,7 +1884,7 @@ procedure main is
                if St = BT.OK then
                   Idx := Find_Peer (UC.Peer);
                   Allowed :=
-                    ((not BT.Is_Zero (Pairing_Target)) and then (UC.Peer = Pairing_Target))
+                    ((not BT.Is_Zero (Radio_Ctx.Target_Addr)) and then (UC.Peer = Radio_Ctx.Target_Addr))
                     or else (Idx /= 0 and then Peers (Idx).Want_Connect);
                   CuBit.Log.Info
                     ("bluetooth: SSP user confirmation for " & Format_BD_Addr (UC.Peer) &
@@ -1694,9 +1902,6 @@ procedure main is
             begin
                HCI.Decode_Simple_Pairing_Complete (Frame, SP_Info, St);
                if St = BT.OK then
-                  if SP_Info.Peer = Pairing_Target then
-                     Pairing_Target := BT.Null_BD_Addr;
-                  end if;
                   if SP_Info.Pair_Status = BT.HCI_Success then
                      CuBit.Log.Info ("bluetooth: SSP pairing succeeded for " & Format_BD_Addr (SP_Info.Peer));
                      Idx := Find_Peer (SP_Info.Peer);
@@ -1706,6 +1911,21 @@ procedure main is
                         Ignore_B := Send_HCI_Command (Pkt);
                      end if;
                   else
+                     declare
+                        RAct : Session.Radio_Action;
+                        Perm : Boolean;
+                        pragma Unreferenced (RAct, Perm);
+                     begin
+                        if SP_Info.Peer = Radio_Ctx.Target_Addr then
+                           Session.Step_Radio
+                             (Radio_Ctx, Session.REv_Link_Failed, Now_TS, BT.Null_BD_Addr, RAct, Perm);
+                        end if;
+                        Idx := Find_Peer (SP_Info.Peer);
+                        if Idx /= 0 then
+                           Peers (Idx).Want_Connect := False;
+                           Peers (Idx).Last_Failed := True;
+                        end if;
+                     end;
                      CuBit.Log.Warning
                        ("bluetooth: SSP pairing failed status=0x" &
                         Hex8 (Unsigned_8 (SP_Info.Pair_Status)));
@@ -1758,7 +1978,19 @@ procedure main is
                elsif St = BT.OK then
                   CuBit.Log.Warning
                     ("bluetooth: auth failed status=0x" & Hex8 (Unsigned_8 (AC.Auth_Status)));
-                  Pairing_Target := BT.Null_BD_Addr;
+                  declare
+                     RAct : Session.Radio_Action;
+                     Perm : Boolean;
+                     pragma Unreferenced (RAct, Perm);
+                  begin
+                     Idx := Find_Peer_By_Handle (AC.Handle);
+                     if Idx /= 0 then
+                        Peers (Idx).Want_Connect := False;
+                        Peers (Idx).Last_Failed := True;
+                     end if;
+                     Session.Step_Radio
+                       (Radio_Ctx, Session.REv_Link_Failed, Now_TS, BT.Null_BD_Addr, RAct, Perm);
+                  end;
                end if;
             end;
 
@@ -1774,6 +2006,17 @@ procedure main is
                   Idx := Find_Peer_By_Handle (EC.Handle);
                   if Idx /= 0 then
                      Peers (Idx).Encrypted := True;
+                     Peers (Idx).Last_Failed := False;
+                     declare
+                        RAct : Session.Radio_Action;
+                        Perm : Boolean;
+                        pragma Unreferenced (RAct, Perm);
+                     begin
+                        if Peers (Idx).Addr = Radio_Ctx.Target_Addr then
+                           Session.Step_Radio
+                             (Radio_Ctx, Session.REv_Link_Settled, Now_TS, BT.Null_BD_Addr, RAct, Perm);
+                        end if;
+                     end;
                      CuBit.Log.Info ("bluetooth: link encrypted for " & Format_BD_Addr (Peers (Idx).Addr));
                      if Peers (Idx).Want_Connect then
                         Start_Profile_For_Peer (Idx);
@@ -1782,6 +2025,49 @@ procedure main is
                elsif St = BT.OK then
                   CuBit.Log.Warning
                     ("bluetooth: encryption change status=0x" & Hex8 (Unsigned_8 (EC.Enc_Status)));
+               end if;
+            end;
+
+         when BT.Evt_Connection_Request =>
+            declare
+               Req_Info : HCI.Connection_Request_Info;
+               Idx      : Natural;
+               Saved_K  : BT.Link_Key_Bytes;
+               Has_Key  : Boolean := False;
+               Pkt      : HCI.HCI_Command_Packet;
+               Ignore_B : Boolean;
+               pragma Unreferenced (Ignore_B);
+            begin
+               HCI.Decode_Connection_Request (Frame, Req_Info, St);
+               if St = BT.OK and then Req_Info.Link_Type = 1 then
+                  Idx := Find_Peer (Req_Info.Peer);
+                  if Idx /= 0 and then Peers (Idx).Has_Link_Key then
+                     Has_Key := True;
+                  else
+                     Secrets_Load_Link_Key (Req_Info.Peer, Saved_K, Has_Key);
+                     if Has_Key then
+                        Upsert_Peer
+                          ((Addr   => Req_Info.Peer,
+                            CoD    => Req_Info.CoD,
+                            others => <>));
+                        Idx := Find_Peer (Req_Info.Peer);
+                        if Idx /= 0 then
+                           Peers (Idx).CoD := Req_Info.CoD;
+                           Peers (Idx).Link_Key := Saved_K;
+                           Peers (Idx).Has_Link_Key := True;
+                           Peers (Idx).Flags := Peers (Idx).Flags or Proto.Device_Flag_Paired;
+                        end if;
+                     end if;
+                     BT.Clear_Link_Key (Saved_K);
+                     CuBit.Secure_Zero.Wipe_Span (Saved_K'Address, BT.Link_Key_Bytes'Length);
+                  end if;
+                  if Has_Key then
+                     CuBit.Log.Info
+                       ("bluetooth: accepting incoming ACL reconnect from " &
+                        Format_BD_Addr (Req_Info.Peer));
+                     HCI.Build_Accept_Connection_Request (Req_Info.Peer, Role => 1, Packet => Pkt);
+                     Ignore_B := Send_HCI_Command (Pkt);
+                  end if;
                end if;
             end;
 
@@ -1807,11 +2093,29 @@ procedure main is
                      Peers (Idx).Handle := Info.Handle;
                      Peers (Idx).Flags := Peers (Idx).Flags or Proto.Device_Flag_Connected;
                      Peers (Idx).Encrypted := Info.Encrypted;
+                     Peers (Idx).Last_Failed := False;
                      CuBit.Log.Info
                        ("bluetooth: connected " & Format_BD_Addr (Info.Peer) &
                         " handle=0x" & Hex16 (Unsigned_16 (Info.Handle)));
-                     if Info.Peer = Pairing_Target or else Peers (Idx).Want_Connect then
+                     if (Peers (Idx).Flags and Proto.Device_Flag_A2DP_Sink) /= 0 then
+                        Session.Schedule_Soon_Sniff (Radio_Ctx, Now_TS);
+                     end if;
+                     if Peers (Idx).Name.Length = 0 then
+                        HCI.Build_Remote_Name_Request (Info.Peer, Pkt);
+                        Ignore_B := Send_HCI_Command (Pkt);
+                     end if;
+                     if Info.Peer = Radio_Ctx.Target_Addr or else Peers (Idx).Want_Connect then
                         if Info.Encrypted then
+                           declare
+                              RAct : Session.Radio_Action;
+                              Perm : Boolean;
+                              pragma Unreferenced (RAct, Perm);
+                           begin
+                              if Info.Peer = Radio_Ctx.Target_Addr then
+                                 Session.Step_Radio
+                                   (Radio_Ctx, Session.REv_Link_Settled, Now_TS, BT.Null_BD_Addr, RAct, Perm);
+                              end if;
+                           end;
                            if Peers (Idx).Want_Connect then
                               Start_Profile_For_Peer (Idx);
                            end if;
@@ -1826,12 +2130,20 @@ procedure main is
                   CuBit.Log.Warning
                     ("bluetooth: connection failed for " & Format_BD_Addr (Info.Peer) &
                      " status=0x" & Hex8 (Unsigned_8 (Info.Link_Status)));
-                  if Info.Peer = Pairing_Target then
-                     Pairing_Target := BT.Null_BD_Addr;
-                  end if;
+                  declare
+                     RAct : Session.Radio_Action;
+                     Perm : Boolean;
+                     pragma Unreferenced (RAct, Perm);
+                  begin
+                     if Info.Peer = Radio_Ctx.Target_Addr then
+                        Session.Step_Radio
+                          (Radio_Ctx, Session.REv_Link_Failed, Now_TS, BT.Null_BD_Addr, RAct, Perm);
+                     end if;
+                  end;
                   Idx := Find_Peer (Info.Peer);
                   if Idx /= 0 then
                      Peers (Idx).Want_Connect := False;
+                     Peers (Idx).Last_Failed := True;
                   end if;
                end if;
             end;
@@ -1861,6 +2173,9 @@ procedure main is
                         Peers (I).Want_Connect := False;
                      end if;
                   end loop;
+                  if Connected_Count = 0 then
+                     ACL_Credits := ACL_Max_Credits;
+                  end if;
                end if;
             end;
 
@@ -1886,29 +2201,31 @@ procedure main is
                   Req.Data (1 .. Req.Length));
             end;
          when BT.PSM_AVDTP =>
-            if A2DP_Curr = A2DP_AVDTP_Sig_Wait and then Ch.Local_CID = A2DP_Sig_Local then
-               A2DP_Sig_Remote := Ch.Remote_CID;
-               A2DP_Curr := A2DP_Discovering;
-               declare
-                  Cmd : AVDTP.AVDTP_Signal_Packet;
-               begin
-                  AVDTP.Build_Discover_Cmd (Next_Tx_Label, Cmd);
-                  Send_L2CAP_Frame
-                    (BT.Active_Conn_Handle (Ch.Handle), A2DP_Sig_Remote,
-                     Cmd.Data (1 .. Cmd.Length));
-               end;
-            elsif A2DP_Curr = A2DP_Media_Wait and then Ch.Local_CID = A2DP_Media_Local then
-               A2DP_Media_Remote := Ch.Remote_CID;
-               A2DP_Curr := A2DP_Starting;
-               declare
-                  Cmd : AVDTP.AVDTP_Signal_Packet;
-               begin
-                  AVDTP.Build_SEID_Command (Next_Tx_Label, AVDTP.Sig_Start, A2DP_SEID, Cmd);
-                  Send_L2CAP_Frame
-                    (BT.Active_Conn_Handle (Ch.Handle), A2DP_Sig_Remote,
-                     Cmd.Data (1 .. Cmd.Length));
-               end;
-            end if;
+            declare
+               AAct : Session.Audio_Action;
+               Perm : Boolean;
+               Cmd  : AVDTP.AVDTP_Signal_Packet;
+            begin
+               if Audio_Ctx.State = Session.Audio_Sig_Wait and then Ch.Local_CID = A2DP_Sig_Local then
+                  A2DP_Sig_Remote := Ch.Remote_CID;
+                  Session.Step_Audio (Audio_Ctx, Session.AEv_L2CAP_Sig_Open, Now_TS, AAct, Perm);
+                  if Perm and then AAct = Session.AAct_Send_Discover then
+                     AVDTP.Build_Discover_Cmd (Next_Tx_Label, Cmd);
+                     Send_L2CAP_Frame
+                       (BT.Active_Conn_Handle (Ch.Handle), A2DP_Sig_Remote,
+                        Cmd.Data (1 .. Cmd.Length));
+                  end if;
+               elsif Audio_Ctx.State = Session.Audio_Media_Wait and then Ch.Local_CID = A2DP_Media_Local then
+                  A2DP_Media_Remote := Ch.Remote_CID;
+                  Session.Step_Audio (Audio_Ctx, Session.AEv_L2CAP_Media_Open, Now_TS, AAct, Perm);
+                  if Perm and then AAct = Session.AAct_Send_Start then
+                     AVDTP.Build_SEID_Command (Next_Tx_Label, AVDTP.Sig_Start, A2DP_SEID, Cmd);
+                     Send_L2CAP_Frame
+                       (BT.Active_Conn_Handle (Ch.Handle), A2DP_Sig_Remote,
+                        Cmd.Data (1 .. Cmd.Length));
+                  end if;
+               end if;
+            end;
          when BT.PSM_HID_Control =>
             --  Switch classic HID keyboards/mice into Boot Protocol for uniform framing.
             declare
@@ -1916,6 +2233,26 @@ procedure main is
                  [1 => HID.Build_Set_Protocol (HID.Boot_Protocol)];
             begin
                Send_L2CAP_Frame (BT.Active_Conn_Handle (Ch.Handle), Ch.Remote_CID, Cmd);
+            end;
+         when BT.PSM_AVCTP =>
+            AVRCP_Handle := Ch.Handle;
+            AVRCP_Local_CID := Ch.Local_CID;
+            AVRCP_Remote_CID := Ch.Remote_CID;
+            declare
+               Vol_Pkt : AVRCP.AVRCP_Packet;
+               Reg_Pkt : AVRCP.AVRCP_Packet;
+            begin
+               AVRCP.Build_Set_Absolute_Volume (Next_AVCTP_Label, AVRCP_Vol, Vol_Pkt);
+               Send_L2CAP_Frame
+                 (BT.Active_Conn_Handle (Ch.Handle), Ch.Remote_CID,
+                  Vol_Pkt.Data (1 .. Vol_Pkt.Length));
+               AVRCP.Build_Register_Volume_Changed (Next_AVCTP_Label, Reg_Pkt);
+               Send_L2CAP_Frame
+                 (BT.Active_Conn_Handle (Ch.Handle), Ch.Remote_CID,
+                  Reg_Pkt.Data (1 .. Reg_Pkt.Length));
+               CuBit.Log.Info
+                 ("bluetooth: AVRCP connected, set absolute volume=" &
+                  U64_Img (Unsigned_64 (AVRCP.Volume_To_Percent (AVRCP_Vol))) & "%");
             end;
          when BT.PSM_RFCOMM =>
             HFP_Handle := Ch.Handle;
@@ -2034,7 +2371,8 @@ procedure main is
             if Resp.Has_Reply and then Resp.Reply_Len > 0 then
                HFP.Build_UIH_Text
                  (Frm.DLCI, Initiator => HFP_Initiator,
-                  Text => Resp.Reply_Text (1 .. Resp.Reply_Len), Packet => Pkt);
+                  Text => Resp.Reply_Text (1 .. Resp.Reply_Len),
+                  Packet => Pkt, Return_Credits => 4);
                Send_L2CAP_Frame (Handle, Remote_CID, Pkt.Data (1 .. Pkt.Length));
             end if;
          end;
@@ -2094,87 +2432,215 @@ procedure main is
       Cmd : AVDTP.AVDTP_Signal_Packet;
    begin
       AVDTP.Decode_AVDTP_Header (Body_PDU, Hdr, St);
-      if St /= BT.OK or else Hdr.Msg_Type /= AVDTP.Msg_Response_Accept then
+      if St /= BT.OK then
          return;
       end if;
-      case Hdr.Signal is
-         when AVDTP.Sig_Discover =>
+      if Hdr.Msg_Type = AVDTP.Msg_Command then
+         declare
+            AAct : Session.Audio_Action;
+            Perm : Boolean;
+         begin
+            case Hdr.Signal is
+               when AVDTP.Sig_Suspend =>
+                  AVDTP.Build_Accept_Response (Hdr.Tx_Label, AVDTP.Sig_Suspend, Cmd);
+                  Send_L2CAP_Frame (Handle, A2DP_Sig_Remote, Cmd.Data (1 .. Cmd.Length));
+                  Session.Step_Audio (Audio_Ctx, Session.AEv_Peer_Suspend, Now_TS, AAct, Perm);
+                  if Perm and then AAct = Session.AAct_Accept_Suspend then
+                     CuBit.Log.Info ("bluetooth: A2DP suspended by peer (keeping audio output active)");
+                  end if;
+               when AVDTP.Sig_Start =>
+                  AVDTP.Build_Accept_Response (Hdr.Tx_Label, AVDTP.Sig_Start, Cmd);
+                  Send_L2CAP_Frame (Handle, A2DP_Sig_Remote, Cmd.Data (1 .. Cmd.Length));
+                  Session.Step_Audio (Audio_Ctx, Session.AEv_Peer_Start, Now_TS, AAct, Perm);
+                  if Perm and then AAct = Session.AAct_Resume_Stream then
+                     A2DP_Enc_State := AVDTP.Initial_Encoder_State;
+                     Attach_Mixer_BT_Sink;
+                     Session.Schedule_Soon_Sniff (Radio_Ctx, Now_TS);
+                     CuBit.Log.Info ("bluetooth: A2DP resumed by peer");
+                  end if;
+               when AVDTP.Sig_Close | AVDTP.Sig_Abort =>
+                  AVDTP.Build_Accept_Response (Hdr.Tx_Label, Hdr.Signal, Cmd);
+                  Send_L2CAP_Frame (Handle, A2DP_Sig_Remote, Cmd.Data (1 .. Cmd.Length));
+                  Reset_A2DP;
+               when others =>
+                  null;
+            end case;
+         end;
+         return;
+      end if;
+      if Hdr.Msg_Type = AVDTP.Msg_Response_Reject then
+         if Hdr.Signal = AVDTP.Sig_Start and then Audio_Ctx.State = Session.Audio_Starting then
             declare
-               Disc : AVDTP.Discover_Result;
+               AAct : Session.Audio_Action;
+               Perm : Boolean;
             begin
-               AVDTP.Decode_Discover_Response (Body_PDU, Disc, St);
-               if St = BT.OK then
-                  for I in 1 .. Disc.Count loop
-                     if Disc.SEPs (I).Media_Type = AVDTP.Media_Audio
-                       and then Disc.SEPs (I).TSEP = AVDTP.TSEP_Sink
-                       and then not Disc.SEPs (I).In_Use
-                     then
-                        A2DP_SEID := Disc.SEPs (I).SEID;
-                        A2DP_Curr := A2DP_Getting_Caps;
-                        AVDTP.Build_SEID_Command
-                          (Next_Tx_Label, AVDTP.Sig_Get_Capabilities, A2DP_SEID, Cmd);
-                        Send_L2CAP_Frame (Handle, A2DP_Sig_Remote, Cmd.Data (1 .. Cmd.Length));
-                        return;
-                     end if;
-                  end loop;
+               Session.Step_Audio (Audio_Ctx, Session.AEv_Start_Reject, Now_TS, AAct, Perm);
+               if AAct = Session.AAct_Reset_Session then
+                  Reset_A2DP;
+                  CuBit.Log.Warning ("bluetooth: AVDTP_START retry budget exhausted; reset A2DP");
+               else
+                  CuBit.Log.Warning ("bluetooth: AVDTP_START rejected by peer; will retry");
                end if;
             end;
-         when AVDTP.Sig_Get_Capabilities | AVDTP.Sig_Get_All_Capabilities =>
-            declare
-               Caps : AVDTP.SBC_Capabilities;
-            begin
-               AVDTP.Decode_SBC_Capabilities (Body_PDU, Caps, St);
-               if St = BT.OK and then Caps.Has_SBC then
-                  A2DP_Cfg := AVDTP.Default_SBC_48k_Config;
-                  if not Caps.Supports_48k and then Caps.Supports_44k1 then
-                     A2DP_Cfg.Sample_Rate := BT.Rate_44100;
+         end if;
+         return;
+      end if;
+      if Hdr.Msg_Type /= AVDTP.Msg_Response_Accept then
+         return;
+      end if;
+      declare
+         AAct : Session.Audio_Action;
+         Perm : Boolean;
+      begin
+         case Hdr.Signal is
+            when AVDTP.Sig_Discover =>
+               declare
+                  Disc : AVDTP.Discover_Result;
+               begin
+                  AVDTP.Decode_Discover_Response (Body_PDU, Disc, St);
+                  if St = BT.OK then
+                     for I in 1 .. Disc.Count loop
+                        if Disc.SEPs (I).Media_Type = AVDTP.Media_Audio
+                          and then Disc.SEPs (I).TSEP = AVDTP.TSEP_Sink
+                          and then not Disc.SEPs (I).In_Use
+                        then
+                           A2DP_SEID := Disc.SEPs (I).SEID;
+                           Session.Step_Audio (Audio_Ctx, Session.AEv_Discover_OK, Now_TS, AAct, Perm);
+                           if Perm and then AAct = Session.AAct_Send_Get_Caps then
+                              AVDTP.Build_SEID_Command
+                                (Next_Tx_Label, AVDTP.Sig_Get_Capabilities, A2DP_SEID, Cmd);
+                              Send_L2CAP_Frame (Handle, A2DP_Sig_Remote, Cmd.Data (1 .. Cmd.Length));
+                           end if;
+                           return;
+                        end if;
+                     end loop;
                   end if;
-                  if not Caps.Supports_Joint and then Caps.Supports_Stereo then
-                     A2DP_Cfg.Channel_Mode := BT.SBC_Stereo;
+               end;
+            when AVDTP.Sig_Get_Capabilities | AVDTP.Sig_Get_All_Capabilities =>
+               declare
+                  Caps : AVDTP.SBC_Capabilities;
+               begin
+                  AVDTP.Decode_SBC_Capabilities (Body_PDU, Caps, St);
+                  if St = BT.OK and then Caps.Has_SBC then
+                     A2DP_Cfg := AVDTP.Default_SBC_48k_Config;
+                     if not Caps.Supports_48k and then Caps.Supports_44k1 then
+                        A2DP_Cfg.Sample_Rate := BT.Rate_44100;
+                     end if;
+                     if not Caps.Supports_Joint and then Caps.Supports_Stereo then
+                        A2DP_Cfg.Channel_Mode := BT.SBC_Stereo;
+                     end if;
+                     A2DP_Bitpool := BT.SBC_Bitpool'Min (53, Caps.Max_Bitpool);
+                     if A2DP_Bitpool < Caps.Min_Bitpool then
+                        A2DP_Bitpool := Caps.Min_Bitpool;
+                     end if;
+                     A2DP_Cfg.Min_Bitpool := Caps.Min_Bitpool;
+                     A2DP_Cfg.Max_Bitpool := A2DP_Bitpool;
+                     Session.Step_Audio (Audio_Ctx, Session.AEv_Caps_OK, Now_TS, AAct, Perm);
+                     if Perm and then AAct = Session.AAct_Send_Set_Config then
+                        AVDTP.Build_SBC_Set_Configuration
+                          (Next_Tx_Label, A2DP_SEID, 1, A2DP_Cfg, Cmd);
+                        Send_L2CAP_Frame (Handle, A2DP_Sig_Remote, Cmd.Data (1 .. Cmd.Length));
+                     end if;
                   end if;
-                  A2DP_Bitpool := BT.SBC_Bitpool'Min (53, Caps.Max_Bitpool);
-                  if A2DP_Bitpool < Caps.Min_Bitpool then
-                     A2DP_Bitpool := Caps.Min_Bitpool;
-                  end if;
-                  A2DP_Cfg.Min_Bitpool := Caps.Min_Bitpool;
-                  A2DP_Cfg.Max_Bitpool := A2DP_Bitpool;
-                  A2DP_Curr := A2DP_Configuring;
-                  AVDTP.Build_SBC_Set_Configuration
-                    (Next_Tx_Label, A2DP_SEID, 1, A2DP_Cfg, Cmd);
+               end;
+            when AVDTP.Sig_Set_Configuration =>
+               Session.Step_Audio (Audio_Ctx, Session.AEv_Config_OK, Now_TS, AAct, Perm);
+               if Perm and then AAct = Session.AAct_Send_Open then
+                  AVDTP.Build_SEID_Command (Next_Tx_Label, AVDTP.Sig_Open, A2DP_SEID, Cmd);
                   Send_L2CAP_Frame (Handle, A2DP_Sig_Remote, Cmd.Data (1 .. Cmd.Length));
                end if;
-            end;
-         when AVDTP.Sig_Set_Configuration =>
-            A2DP_Curr := A2DP_Opening;
-            AVDTP.Build_SEID_Command (Next_Tx_Label, AVDTP.Sig_Open, A2DP_SEID, Cmd);
-            Send_L2CAP_Frame (Handle, A2DP_Sig_Remote, Cmd.Data (1 .. Cmd.Length));
-         when AVDTP.Sig_Open =>
-            declare
-               Media_CID : BT.L2CAP_CID;
-               OK        : Boolean;
-            begin
-               A2DP_Curr := A2DP_Media_Wait;
-               Start_L2CAP_Channel (Handle, BT.PSM_AVDTP, Media_CID, OK);
-               if OK then
-                  A2DP_Media_Local := Media_CID;
-               else
-                  Reset_A2DP;
+            when AVDTP.Sig_Open =>
+               declare
+                  Media_CID : BT.L2CAP_CID;
+                  OK        : Boolean;
+               begin
+                  Session.Step_Audio (Audio_Ctx, Session.AEv_Open_OK, Now_TS, AAct, Perm);
+                  if Perm and then AAct = Session.AAct_Open_AVDTP_Media then
+                     Start_L2CAP_Channel (Handle, BT.PSM_AVDTP, Media_CID, OK);
+                     if OK then
+                        A2DP_Media_Local := Media_CID;
+                     else
+                        Reset_A2DP;
+                     end if;
+                  end if;
+               end;
+            when AVDTP.Sig_Start =>
+               Session.Step_Audio (Audio_Ctx, Session.AEv_Start_OK, Now_TS, AAct, Perm);
+               if not Perm then
+                  return;
                end if;
-            end;
-         when AVDTP.Sig_Start =>
-            A2DP_Curr := A2DP_Streaming;
-            A2DP_RTP_Seq := 0;
-            A2DP_RTP_TS := 0;
-            Attach_Mixer_BT_Sink;
-            CuBit.Log.Info
-              ("bluetooth: A2DP streaming started SEID=" &
-               U64_Img (Unsigned_64 (A2DP_SEID)) &
-               " bitpool=" & U64_Img (Unsigned_64 (A2DP_Bitpool)));
-         when AVDTP.Sig_Close | AVDTP.Sig_Abort | AVDTP.Sig_Suspend =>
-            Reset_A2DP;
-         when others =>
-            null;
-      end case;
+               A2DP_Enc_State := AVDTP.Initial_Encoder_State;
+               Attach_Mixer_BT_Sink;
+               Session.Schedule_Soon_Sniff (Radio_Ctx, Now_TS);
+               --  Carry over any recent nearby Apple Continuity L/R/Case battery
+               --  beacon captured during pre-connect scanning onto this headset.
+               declare
+                  Now_M   : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+                  Dst_Idx : constant Natural := Find_Peer (A2DP_Sink_Addr);
+               begin
+                  if Dst_Idx /= 0
+                    and then not Peers (Dst_Idx).Left_Battery.Known
+                    and then not Peers (Dst_Idx).Right_Battery.Known
+                  then
+                     for I in Proto.Device_Index loop
+                        if I /= Dst_Idx and then Peers (I).Used
+                          and then (Peers (I).Flags and Proto.Device_Flag_BLE) /= 0
+                          and then (Peers (I).Flags and Proto.Device_Flag_A2DP_Sink) /= 0
+                          and then (Peers (I).Left_Battery.Known
+                                    or else Peers (I).Right_Battery.Known
+                                    or else Peers (I).Case_Battery.Known)
+                          and then Integer (Peers (I).RSSI) in -78 .. -1
+                          and then Now_M >= Peers (I).Last_Seen
+                          and then Now_M - Peers (I).Last_Seen <= 60_000
+                        then
+                           if Peers (I).Left_Battery.Known then
+                              Peers (Dst_Idx).Left_Battery := Peers (I).Left_Battery;
+                           end if;
+                           if Peers (I).Right_Battery.Known then
+                              Peers (Dst_Idx).Right_Battery := Peers (I).Right_Battery;
+                           end if;
+                           if Peers (I).Case_Battery.Known then
+                              Peers (Dst_Idx).Case_Battery := Peers (I).Case_Battery;
+                           end if;
+                           if Peers (I).Battery.Known then
+                              Peers (Dst_Idx).Battery := Peers (I).Battery;
+                              Peers (Dst_Idx).Flags :=
+                                Peers (Dst_Idx).Flags or Proto.Device_Flag_Has_Battery;
+                           end if;
+                           exit;
+                        end if;
+                     end loop;
+                  end if;
+               end;
+               CuBit.Log.Info
+                 ("bluetooth: A2DP streaming started SEID=" &
+                  U64_Img (Unsigned_64 (A2DP_SEID)) &
+                  " bitpool=" & U64_Img (Unsigned_64 (A2DP_Bitpool)) &
+                  " sr=" & (case A2DP_Cfg.Sample_Rate is
+                              when BT.Rate_16000 => "16000",
+                              when BT.Rate_32000 => "32000",
+                              when BT.Rate_44100 => "44100",
+                              when BT.Rate_48000 => "48000"));
+               if AVRCP_Local_CID = BT.CID_Null and then AVRCP_Remote_CID = BT.CID_Null then
+                  declare
+                     AV_CID : BT.L2CAP_CID;
+                     AV_OK  : Boolean;
+                  begin
+                     Start_L2CAP_Channel (Handle, BT.PSM_AVCTP, AV_CID, AV_OK);
+                     if AV_OK then
+                        AVRCP_Handle := Handle;
+                        AVRCP_Local_CID := AV_CID;
+                     end if;
+                  end;
+               end if;
+            when AVDTP.Sig_Suspend =>
+               Session.Step_Audio (Audio_Ctx, Session.AEv_Peer_Suspend, Now_TS, AAct, Perm);
+            when AVDTP.Sig_Close | AVDTP.Sig_Abort =>
+               Reset_A2DP;
+            when others =>
+               null;
+         end case;
+      end;
    end Handle_AVDTP_Signal;
 
    procedure Inject_HID_Report_Bytes (Data : BT.Octet_Array) is
@@ -2445,303 +2911,446 @@ procedure main is
       end;
    end Handle_ATT_PDU;
 
-   procedure Handle_Complete_ACL_Packet (Frame : BT.Octet_Array) is
-      ACL_Hdr : HCI.ACL_Header;
-      L2_Hdr  : L2CAP.Basic_Header;
-      St      : BT.Decode_Status;
+   procedure Handle_Complete_L2CAP_PDU
+     (Handle : BT.Active_Conn_Handle;
+      L2_PDU : BT.Octet_Array)
+   is
+      L2_Hdr : L2CAP.Basic_Header;
+      St     : BT.Decode_Status;
    begin
-      HCI.Decode_ACL_Header (Frame, ACL_Hdr, St);
-      if St /= BT.OK or else ACL_Hdr.Data_Length < L2CAP.Basic_Header_Bytes then
+      L2CAP.Decode_Basic_Header (L2_PDU, L2_Hdr, St);
+      if St /= BT.OK or else L2_Hdr.Payload_Length = 0 then
          return;
       end if;
       declare
-         L2_PDU : BT.Octet_Array renames
-           Frame (Frame'First + HCI.ACL_Header_Bytes ..
-                  Frame'First + HCI.ACL_Header_Bytes + ACL_Hdr.Data_Length - 1);
+         Body_PDU : BT.Octet_Array renames
+           L2_PDU (L2_PDU'First + L2CAP.Basic_Header_Bytes ..
+                   L2_PDU'First + L2CAP.Basic_Header_Bytes + L2_Hdr.Payload_Length - 1);
       begin
-         L2CAP.Decode_Basic_Header (L2_PDU, L2_Hdr, St);
-         if St /= BT.OK or else L2_Hdr.Payload_Length = 0 then
-            return;
-         end if;
-         declare
-            Body_PDU : BT.Octet_Array renames
-              L2_PDU (L2_PDU'First + L2CAP.Basic_Header_Bytes ..
-                      L2_PDU'First + L2CAP.Basic_Header_Bytes + L2_Hdr.Payload_Length - 1);
-         begin
-            if L2_Hdr.Channel_ID = BT.CID_Signaling then
-               declare
-                  Sig_Hdr : L2CAP.Signal_Header;
-               begin
-                  L2CAP.Decode_Signal_Header (Body_PDU, Sig_Hdr, St);
-                  if St /= BT.OK then
-                     return;
-                  end if;
-                  case Sig_Hdr.Code is
-                     when L2CAP.Sig_Info_Request =>
-                        if Body_PDU'Length >= 6 then
-                           declare
-                              Info_Type : constant Unsigned_16 :=
-                                BT.Read_LE16
-                                  (Body_PDU (Body_PDU'First + 4),
-                                   Body_PDU (Body_PDU'First + 5));
-                              Rsp_Pkt   : L2CAP.Signal_Packet;
-                           begin
-                              L2CAP.Encode_Info_Response (Sig_Hdr.Ident, Info_Type, Rsp_Pkt);
-                              Send_L2CAP_Frame
-                                (ACL_Hdr.Handle, BT.CID_Signaling,
-                                 Rsp_Pkt.Data (1 .. Rsp_Pkt.Length));
-                           end;
-                        end if;
-                     when L2CAP.Sig_Conn_Request =>
+         if L2_Hdr.Channel_ID = BT.CID_Signaling then
+            declare
+               Sig_Hdr : L2CAP.Signal_Header;
+            begin
+               L2CAP.Decode_Signal_Header (Body_PDU, Sig_Hdr, St);
+               if St /= BT.OK then
+                  return;
+               end if;
+               case Sig_Hdr.Code is
+                  when L2CAP.Sig_Info_Request =>
+                     if Body_PDU'Length >= 6 then
                         declare
-                           Info    : L2CAP.Conn_Request_Info;
-                           Loc_CID : BT.L2CAP_CID;
-                           Alloc   : Boolean := False;
-                           Rsp_Pkt : L2CAP.Signal_Packet;
-                           Cfg_Pkt : L2CAP.Signal_Packet;
+                           Info_Type : constant Unsigned_16 :=
+                             BT.Read_LE16
+                               (Body_PDU (Body_PDU'First + 4),
+                                Body_PDU (Body_PDU'First + 5));
+                           Rsp_Pkt   : L2CAP.Signal_Packet;
                         begin
-                           L2CAP.Decode_Conn_Request (Body_PDU, Info, St);
-                           if St = BT.OK and then Info.Source_CID in BT.Dynamic_CID then
-                              if Info.PSM in BT.PSM_RFCOMM | BT.PSM_AVDTP
-                                           | BT.PSM_HID_Control | BT.PSM_HID_Interrupt
-                              then
-                                 L2CAP.Accept_Incoming_Channel
-                                   (L2CAP_Channels, ACL_Hdr.Handle, Info.PSM,
-                                    BT.Dynamic_CID (Info.Source_CID), BT.Default_L2CAP_MTU,
-                                    Loc_CID, Alloc);
-                                 if Alloc and then Loc_CID in BT.Dynamic_CID then
-                                    if BT."=" (Info.PSM, BT.PSM_RFCOMM) then
-                                       HFP_Handle := ACL_Hdr.Handle;
-                                       HFP_Local_CID := Loc_CID;
-                                       HFP_Remote_CID := Info.Source_CID;
-                                       HFP_Initiator := False;
+                           L2CAP.Encode_Info_Response (Sig_Hdr.Ident, Info_Type, Rsp_Pkt);
+                           Send_L2CAP_Frame
+                             (Handle, BT.CID_Signaling,
+                              Rsp_Pkt.Data (1 .. Rsp_Pkt.Length));
+                        end;
+                     end if;
+                  when L2CAP.Sig_Conn_Request =>
+                     declare
+                        Info    : L2CAP.Conn_Request_Info;
+                        Loc_CID : BT.L2CAP_CID;
+                        Alloc   : Boolean := False;
+                        Rsp_Pkt : L2CAP.Signal_Packet;
+                        Cfg_Pkt : L2CAP.Signal_Packet;
+                     begin
+                        L2CAP.Decode_Conn_Request (Body_PDU, Info, St);
+                        if St = BT.OK and then Info.Source_CID in BT.Dynamic_CID then
+                           if Info.PSM in BT.PSM_RFCOMM | BT.PSM_AVDTP | BT.PSM_AVCTP
+                                        | BT.PSM_HID_Control | BT.PSM_HID_Interrupt
+                           then
+                              L2CAP.Accept_Incoming_Channel
+                                (L2CAP_Channels, Handle, Info.PSM,
+                                 BT.Dynamic_CID (Info.Source_CID), BT.Default_L2CAP_MTU,
+                                 Loc_CID, Alloc);
+                              if Alloc and then Loc_CID in BT.Dynamic_CID then
+                                 if BT."=" (Info.PSM, BT.PSM_RFCOMM) then
+                                    HFP_Handle := Handle;
+                                    HFP_Local_CID := Loc_CID;
+                                    HFP_Remote_CID := Info.Source_CID;
+                                    HFP_Initiator := False;
+                                 elsif BT."=" (Info.PSM, BT.PSM_AVCTP) then
+                                    AVRCP_Handle := Handle;
+                                    AVRCP_Local_CID := Loc_CID;
+                                    AVRCP_Remote_CID := Info.Source_CID;
+                                 elsif BT."=" (Info.PSM, BT.PSM_AVDTP) then
+                                    if A2DP_Sig_Local = BT.CID_Null then
+                                       A2DP_Handle := Handle;
+                                       A2DP_Sig_Local := Loc_CID;
+                                       A2DP_Sig_Remote := Info.Source_CID;
+                                       declare
+                                          P_Idx : constant Natural := Find_Peer_By_Handle (Handle);
+                                          AAct  : Session.Audio_Action;
+                                          Perm  : Boolean;
+                                          pragma Unreferenced (AAct, Perm);
+                                       begin
+                                          if P_Idx /= 0 then
+                                             A2DP_Sink_Addr := Peers (P_Idx).Addr;
+                                          end if;
+                                          Session.Step_Audio
+                                            (Audio_Ctx, Session.AEv_Incoming_AVDTP_Sig,
+                                             Now_TS, AAct, Perm);
+                                       end;
+                                       CuBit.Log.Info
+                                         ("bluetooth: accepted incoming AVDTP signaling channel");
+                                    elsif A2DP_Media_Local = BT.CID_Null then
+                                       A2DP_Media_Local := Loc_CID;
+                                       A2DP_Media_Remote := Info.Source_CID;
                                     end if;
-                                    L2CAP.Encode_Conn_Response
-                                      (Info.Ident, Loc_CID, Info.Source_CID,
-                                       L2CAP.Conn_Success, Rsp_Pkt);
-                                    Send_L2CAP_Frame
-                                      (ACL_Hdr.Handle, BT.CID_Signaling,
-                                       Rsp_Pkt.Data (1 .. Rsp_Pkt.Length));
-                                    L2CAP.Encode_Config_Request
-                                      (Next_Signal_ID, BT.Dynamic_CID (Info.Source_CID),
-                                       BT.Default_L2CAP_MTU, Cfg_Pkt);
-                                    Send_L2CAP_Frame
-                                      (ACL_Hdr.Handle, BT.CID_Signaling,
-                                       Cfg_Pkt.Data (1 .. Cfg_Pkt.Length));
-                                 else
-                                    L2CAP.Encode_Conn_Response
-                                      (Info.Ident, BT.CID_Null, Info.Source_CID,
-                                       L2CAP.Conn_Refused_Resources, Rsp_Pkt);
-                                    Send_L2CAP_Frame
-                                      (ACL_Hdr.Handle, BT.CID_Signaling,
-                                       Rsp_Pkt.Data (1 .. Rsp_Pkt.Length));
                                  end if;
+                                 L2CAP.Encode_Conn_Response
+                                   (Info.Ident, Loc_CID, Info.Source_CID,
+                                    L2CAP.Conn_Success, Rsp_Pkt);
+                                 Send_L2CAP_Frame
+                                   (Handle, BT.CID_Signaling,
+                                    Rsp_Pkt.Data (1 .. Rsp_Pkt.Length));
+                                 L2CAP.Encode_Config_Request
+                                   (Next_Signal_ID, BT.Dynamic_CID (Info.Source_CID),
+                                    BT.Default_L2CAP_MTU, Cfg_Pkt);
+                                 Send_L2CAP_Frame
+                                   (Handle, BT.CID_Signaling,
+                                    Cfg_Pkt.Data (1 .. Cfg_Pkt.Length));
                               else
                                  L2CAP.Encode_Conn_Response
                                    (Info.Ident, BT.CID_Null, Info.Source_CID,
-                                    L2CAP.Conn_Refused_PSM, Rsp_Pkt);
+                                    L2CAP.Conn_Refused_Resources, Rsp_Pkt);
                                  Send_L2CAP_Frame
-                                   (ACL_Hdr.Handle, BT.CID_Signaling,
+                                   (Handle, BT.CID_Signaling,
                                     Rsp_Pkt.Data (1 .. Rsp_Pkt.Length));
                               end if;
-                           end if;
-                        end;
-                     when L2CAP.Sig_Disconn_Request =>
-                        declare
-                           Info    : L2CAP.Disconn_Request_Info;
-                           Rsp_Pkt : L2CAP.Signal_Packet;
-                        begin
-                           L2CAP.Decode_Disconn_Request (Body_PDU, Info, St);
-                           if St = BT.OK and then Info.Dest_CID in BT.Dynamic_CID
-                             and then Info.Source_CID in BT.Dynamic_CID
-                           then
-                              L2CAP.Close_Channel
-                                (L2CAP_Channels, ACL_Hdr.Handle, BT.Dynamic_CID (Info.Dest_CID));
-                              L2CAP.Encode_Disconn_Response
-                                (Info.Ident, BT.Dynamic_CID (Info.Dest_CID),
-                                 BT.Dynamic_CID (Info.Source_CID), Rsp_Pkt);
+                           else
+                              L2CAP.Encode_Conn_Response
+                                (Info.Ident, BT.CID_Null, Info.Source_CID,
+                                 L2CAP.Conn_Refused_PSM, Rsp_Pkt);
                               Send_L2CAP_Frame
-                                (ACL_Hdr.Handle, BT.CID_Signaling,
+                                (Handle, BT.CID_Signaling,
                                  Rsp_Pkt.Data (1 .. Rsp_Pkt.Length));
                            end if;
-                        end;
-                     when L2CAP.Sig_Conn_Response =>
-                        declare
-                           Info    : L2CAP.Conn_Response_Info;
-                           Matched : Boolean;
-                        begin
-                           L2CAP.Decode_Conn_Response (Body_PDU, Info, St);
-                           if St = BT.OK then
-                              L2CAP.Handle_Conn_Response
-                                (L2CAP_Channels, ACL_Hdr.Handle, Info, Matched);
-                              if Matched and then Info.Result in L2CAP.Conn_Success
-                                and then Info.Dest_CID in BT.Dynamic_CID
-                              then
+                        end if;
+                     end;
+                  when L2CAP.Sig_Disconn_Request =>
+                     declare
+                        Info    : L2CAP.Disconn_Request_Info;
+                        Rsp_Pkt : L2CAP.Signal_Packet;
+                     begin
+                        L2CAP.Decode_Disconn_Request (Body_PDU, Info, St);
+                        if St = BT.OK and then Info.Dest_CID in BT.Dynamic_CID
+                          and then Info.Source_CID in BT.Dynamic_CID
+                        then
+                           L2CAP.Close_Channel
+                             (L2CAP_Channels, Handle, BT.Dynamic_CID (Info.Dest_CID));
+                           L2CAP.Encode_Disconn_Response
+                             (Info.Ident, BT.Dynamic_CID (Info.Dest_CID),
+                              BT.Dynamic_CID (Info.Source_CID), Rsp_Pkt);
+                           Send_L2CAP_Frame
+                             (Handle, BT.CID_Signaling,
+                              Rsp_Pkt.Data (1 .. Rsp_Pkt.Length));
+                        end if;
+                     end;
+                  when L2CAP.Sig_Conn_Response =>
+                     declare
+                        Info    : L2CAP.Conn_Response_Info;
+                        Matched : Boolean;
+                     begin
+                        L2CAP.Decode_Conn_Response (Body_PDU, Info, St);
+                        if St = BT.OK then
+                           L2CAP.Handle_Conn_Response
+                             (L2CAP_Channels, Handle, Info, Matched);
+                           if Matched and then Info.Result in L2CAP.Conn_Success
+                             and then Info.Dest_CID in BT.Dynamic_CID
+                           then
+                              declare
+                                 Cfg_Pkt : L2CAP.Signal_Packet;
+                              begin
+                                 L2CAP.Encode_Config_Request
+                                   (Next_Signal_ID, BT.Dynamic_CID (Info.Dest_CID),
+                                    BT.Default_L2CAP_MTU, Cfg_Pkt);
+                                 Send_L2CAP_Frame
+                                   (Handle, BT.CID_Signaling,
+                                    Cfg_Pkt.Data (1 .. Cfg_Pkt.Length));
+                              end;
+                           elsif Matched
+                             and then Info.Result not in L2CAP.Conn_Success | L2CAP.Conn_Pending
+                           then
+                              CuBit.Log.Warning
+                                ("bluetooth: L2CAP conn refused scid=0x" &
+                                 Hex16 (Unsigned_16 (Info.Source_CID)));
+                              if Audio_Ctx.State = Session.Audio_SDP_Wait and then Handle = A2DP_Handle then
+                                 --  SDP refused: fall back directly to standard AVDTP PSM 0x0019.
                                  declare
-                                    Cfg_Pkt : L2CAP.Signal_Packet;
+                                    Sig_CID : BT.L2CAP_CID;
+                                    OK_Open : Boolean;
+                                    AAct    : Session.Audio_Action;
+                                    Perm    : Boolean;
                                  begin
-                                    L2CAP.Encode_Config_Request
-                                      (Next_Signal_ID, BT.Dynamic_CID (Info.Dest_CID),
-                                       BT.Default_L2CAP_MTU, Cfg_Pkt);
-                                    Send_L2CAP_Frame
-                                      (ACL_Hdr.Handle, BT.CID_Signaling,
-                                       Cfg_Pkt.Data (1 .. Cfg_Pkt.Length));
+                                    Session.Step_Audio (Audio_Ctx, Session.AEv_SDP_Failed, Now_TS, AAct, Perm);
+                                    if Perm and then AAct = Session.AAct_Open_AVDTP_Sig then
+                                       Start_L2CAP_Channel (Handle, BT.PSM_AVDTP, Sig_CID, OK_Open);
+                                       if OK_Open then
+                                          A2DP_Sig_Local := Sig_CID;
+                                       else
+                                          Reset_A2DP;
+                                       end if;
+                                    end if;
                                  end;
                               end if;
                            end if;
-                        end;
-                     when L2CAP.Sig_Config_Request =>
-                        declare
-                           Info       : L2CAP.Config_Request_Info;
-                           Now_Open   : Boolean;
-                           Rsp_Pkt    : L2CAP.Signal_Packet;
-                           Peer_SCID  : BT.L2CAP_CID := BT.CID_Null;
-                           Open_Slot  : Natural := 0;
-                        begin
-                           L2CAP.Decode_Config_Request (Body_PDU, Info, St);
-                           if St = BT.OK and then Info.Dest_CID in BT.Dynamic_CID then
-                              L2CAP.Mark_Remote_Configured
-                                (L2CAP_Channels, ACL_Hdr.Handle,
-                                 BT.Dynamic_CID (Info.Dest_CID), Info.Peer_MTU, Now_Open);
+                        end if;
+                     end;
+                  when L2CAP.Sig_Config_Request =>
+                     declare
+                        Info       : L2CAP.Config_Request_Info;
+                        Now_Open   : Boolean;
+                        Rsp_Pkt    : L2CAP.Signal_Packet;
+                        Peer_SCID  : BT.L2CAP_CID := BT.CID_Null;
+                        Open_Slot  : Natural := 0;
+                     begin
+                        L2CAP.Decode_Config_Request (Body_PDU, Info, St);
+                        if St = BT.OK and then Info.Dest_CID in BT.Dynamic_CID then
+                           L2CAP.Mark_Remote_Configured
+                             (L2CAP_Channels, Handle,
+                              BT.Dynamic_CID (Info.Dest_CID), Info.Peer_MTU, Now_Open);
+                           for S in L2CAP.Channel_Slot loop
+                              if L2CAP_Channels.Channels (S).State /= L2CAP.Ch_Closed
+                                and then L2CAP_Channels.Channels (S).Handle = Handle
+                                and then L2CAP_Channels.Channels (S).Local_CID = Info.Dest_CID
+                              then
+                                 Peer_SCID := L2CAP_Channels.Channels (S).Remote_CID;
+                                 if L2CAP_Channels.Channels (S).State = L2CAP.Ch_Open then
+                                    Open_Slot := S;
+                                 end if;
+                                 exit;
+                              end if;
+                           end loop;
+                           if Peer_SCID in BT.Dynamic_CID then
+                              L2CAP.Encode_Config_Response
+                                (Info.Ident, BT.Dynamic_CID (Peer_SCID),
+                                 L2CAP.Config_Success, Info.Peer_MTU, Rsp_Pkt);
+                              Send_L2CAP_Frame
+                                (Handle, BT.CID_Signaling,
+                                 Rsp_Pkt.Data (1 .. Rsp_Pkt.Length));
+                           end if;
+                           if Now_Open and then Open_Slot /= 0 then
+                              On_L2CAP_Channel_Opened (L2CAP.Channel_Slot (Open_Slot));
+                           end if;
+                        end if;
+                     end;
+                  when L2CAP.Sig_Config_Response =>
+                     declare
+                        Info     : L2CAP.Config_Response_Info;
+                        Now_Open : Boolean;
+                     begin
+                        L2CAP.Decode_Config_Response (Body_PDU, Info, St);
+                        if St = BT.OK and then Info.Source_CID in BT.Dynamic_CID then
+                           L2CAP.Mark_Local_Configured
+                             (L2CAP_Channels, Handle,
+                              BT.Dynamic_CID (Info.Source_CID), Now_Open);
+                           if Now_Open then
                               for S in L2CAP.Channel_Slot loop
-                                 if L2CAP_Channels.Channels (S).State /= L2CAP.Ch_Closed
-                                   and then L2CAP_Channels.Channels (S).Handle = ACL_Hdr.Handle
-                                   and then L2CAP_Channels.Channels (S).Local_CID = Info.Dest_CID
+                                 if L2CAP_Channels.Channels (S).State = L2CAP.Ch_Open
+                                   and then L2CAP_Channels.Channels (S).Handle = Handle
+                                   and then L2CAP_Channels.Channels (S).Local_CID = Info.Source_CID
                                  then
-                                    Peer_SCID := L2CAP_Channels.Channels (S).Remote_CID;
-                                    if L2CAP_Channels.Channels (S).State = L2CAP.Ch_Open then
-                                       Open_Slot := S;
-                                    end if;
+                                    On_L2CAP_Channel_Opened (S);
                                     exit;
                                  end if;
                               end loop;
-                              if Peer_SCID in BT.Dynamic_CID then
-                                 L2CAP.Encode_Config_Response
-                                   (Info.Ident, BT.Dynamic_CID (Peer_SCID),
-                                    L2CAP.Config_Success, Info.Peer_MTU, Rsp_Pkt);
-                                 Send_L2CAP_Frame
-                                   (ACL_Hdr.Handle, BT.CID_Signaling,
-                                    Rsp_Pkt.Data (1 .. Rsp_Pkt.Length));
-                              end if;
-                              if Now_Open and then Open_Slot /= 0 then
-                                 On_L2CAP_Channel_Opened (L2CAP.Channel_Slot (Open_Slot));
-                              end if;
                            end if;
-                        end;
-                     when L2CAP.Sig_Config_Response =>
+                        end if;
+                     end;
+                  when others =>
+                     null;
+               end case;
+            end;
+         elsif L2_Hdr.Channel_ID = BT.CID_ATT then
+            Handle_ATT_PDU (Handle, Body_PDU);
+         elsif L2_Hdr.Channel_ID = BT.CID_SMP then
+            Handle_SMP_PDU (Handle, Body_PDU);
+         elsif L2_Hdr.Channel_ID in BT.Dynamic_CID then
+            for S in L2CAP.Channel_Slot loop
+               if L2CAP_Channels.Channels (S).Handle = Handle
+                 and then L2CAP_Channels.Channels (S).Local_CID = L2_Hdr.Channel_ID
+               then
+                  case L2CAP_Channels.Channels (S).PSM is
+                     when BT.PSM_SDP =>
                         declare
-                           Info     : L2CAP.Config_Response_Info;
-                           Now_Open : Boolean;
+                           SDP_Hdr : SDP.SDP_Header;
+                           SDP_Res : SDP.Service_Discovery_Result;
+                           Sig_CID : BT.L2CAP_CID;
+                           RF_CID  : BT.L2CAP_CID;
+                           OK_Open : Boolean;
                         begin
-                           L2CAP.Decode_Config_Response (Body_PDU, Info, St);
-                           if St = BT.OK and then Info.Source_CID in BT.Dynamic_CID then
-                              L2CAP.Mark_Local_Configured
-                                (L2CAP_Channels, ACL_Hdr.Handle,
-                                 BT.Dynamic_CID (Info.Source_CID), Now_Open);
-                              if Now_Open then
-                                 for S in L2CAP.Channel_Slot loop
-                                    if L2CAP_Channels.Channels (S).State = L2CAP.Ch_Open
-                                      and then L2CAP_Channels.Channels (S).Handle = ACL_Hdr.Handle
-                                      and then L2CAP_Channels.Channels (S).Local_CID = Info.Source_CID
-                                    then
-                                       On_L2CAP_Channel_Opened (S);
-                                       exit;
+                           SDP.Decode_Header (Body_PDU, SDP_Hdr, St);
+                           if St = BT.OK and then SDP_Hdr.Transaction_ID = 1 then
+                              SDP.Parse_Search_Attr_Response
+                                (Body_PDU, BT.UUID_Audio_Sink, SDP_Res, St);
+                              if St = BT.OK and then SDP_Res.Found_L2CAP_PSM
+                                and then Audio_Ctx.State = Session.Audio_SDP_Wait
+                              then
+                                 CuBit.Log.Info
+                                   ("bluetooth: SDP found A2DP Sink PSM=0x" &
+                                    Hex16 (Unsigned_16 (SDP_Res.PSM)));
+                                 declare
+                                    AAct : Session.Audio_Action;
+                                    Perm : Boolean;
+                                 begin
+                                    Session.Step_Audio
+                                      (Audio_Ctx, Session.AEv_SDP_Found_AVDTP, Now_TS, AAct, Perm);
+                                    if Perm and then AAct = Session.AAct_Open_AVDTP_Sig then
+                                       Start_L2CAP_Channel
+                                         (Handle, SDP_Res.PSM, Sig_CID, OK_Open);
+                                       if OK_Open then
+                                          A2DP_Sig_Local := Sig_CID;
+                                       else
+                                          Reset_A2DP;
+                                       end if;
                                     end if;
-                                 end loop;
+                                 end;
+                              end if;
+                              --  Query HFP Handsfree RFCOMM channel over same SDP channel.
+                              declare
+                                 HFP_Req : SDP.SDP_Request_Packet;
+                              begin
+                                 HFP_Curr := HFP_SDP_Wait;
+                                 HFP_Handle := Handle;
+                                 SDP.Build_Search_Attr_Request (2, BT.UUID_HFP_Handsfree, 256, HFP_Req);
+                                 Send_L2CAP_Frame
+                                   (Handle, L2CAP_Channels.Channels (S).Remote_CID,
+                                    HFP_Req.Data (1 .. HFP_Req.Length));
+                              end;
+                           elsif St = BT.OK and then SDP_Hdr.Transaction_ID = 2 then
+                              SDP.Parse_Search_Attr_Response
+                                (Body_PDU, BT.UUID_HFP_Handsfree, SDP_Res, St);
+                              if St = BT.OK and then SDP_Res.Found_RFCOMM_Channel
+                                and then HFP_Curr = HFP_SDP_Wait
+                              then
+                                 CuBit.Log.Info
+                                   ("bluetooth: SDP found HFP RFCOMM ch=" &
+                                    U64_Img (Unsigned_64 (SDP_Res.RFCOMM_Channel)));
+                                 HFP_Channel := SDP_Res.RFCOMM_Channel;
+                                 HFP_Initiator := True;
+                                 HFP_Curr := HFP_L2CAP_Wait;
+                                 Start_L2CAP_Channel
+                                   (Handle, BT.PSM_RFCOMM, RF_CID, OK_Open);
+                                 if OK_Open then
+                                    HFP_Local_CID := RF_CID;
+                                 else
+                                    HFP_Curr := HFP_Idle;
+                                 end if;
                               end if;
                            end if;
                         end;
+                     when BT.PSM_RFCOMM =>
+                        Handle_RFCOMM_PDU
+                          (Handle, L2CAP_Channels.Channels (S).Remote_CID, Body_PDU);
+                     when BT.PSM_AVCTP =>
+                        declare
+                           Act : AVRCP.Incoming_Action;
+                        begin
+                           AVRCP.Handle_AVCTP_PDU (Body_PDU, AVRCP_Vol, Act);
+                           if Act.Has_Reply and then Act.Reply.Length > 0 then
+                              Send_L2CAP_Frame
+                                (Handle, L2CAP_Channels.Channels (S).Remote_CID,
+                                 Act.Reply.Data (1 .. Act.Reply.Length));
+                           end if;
+                           if Act.Has_Volume then
+                              AVRCP_Vol := Act.Volume;
+                              CuBit.Log.Info
+                                ("bluetooth: AVRCP peer volume=" &
+                                 U64_Img (Unsigned_64 (AVRCP.Volume_To_Percent (AVRCP_Vol))) & "%");
+                           end if;
+                           if Act.Is_Vol_Changed then
+                              declare
+                                 Reg_Pkt : AVRCP.AVRCP_Packet;
+                              begin
+                                 AVRCP.Build_Register_Volume_Changed (Next_AVCTP_Label, Reg_Pkt);
+                                 Send_L2CAP_Frame
+                                   (Handle, L2CAP_Channels.Channels (S).Remote_CID,
+                                    Reg_Pkt.Data (1 .. Reg_Pkt.Length));
+                              end;
+                           end if;
+                        end;
+                     when BT.PSM_AVDTP =>
+                        if L2_Hdr.Channel_ID = A2DP_Sig_Local then
+                           Handle_AVDTP_Signal (Handle, Body_PDU);
+                        end if;
+                     when BT.PSM_HID_Interrupt =>
+                        Inject_HID_Report_Bytes (Body_PDU);
                      when others =>
                         null;
                   end case;
-               end;
-            elsif L2_Hdr.Channel_ID = BT.CID_ATT then
-               Handle_ATT_PDU (ACL_Hdr.Handle, Body_PDU);
-            elsif L2_Hdr.Channel_ID = BT.CID_SMP then
-               Handle_SMP_PDU (ACL_Hdr.Handle, Body_PDU);
-            elsif L2_Hdr.Channel_ID in BT.Dynamic_CID then
-               for S in L2CAP.Channel_Slot loop
-                  if L2CAP_Channels.Channels (S).Handle = ACL_Hdr.Handle
-                    and then L2CAP_Channels.Channels (S).Local_CID = L2_Hdr.Channel_ID
-                  then
-                     case L2CAP_Channels.Channels (S).PSM is
-                        when BT.PSM_SDP =>
-                           declare
-                              SDP_Hdr : SDP.SDP_Header;
-                              SDP_Res : SDP.Service_Discovery_Result;
-                              Sig_CID : BT.L2CAP_CID;
-                              RF_CID  : BT.L2CAP_CID;
-                              OK_Open : Boolean;
-                           begin
-                              SDP.Decode_Header (Body_PDU, SDP_Hdr, St);
-                              if St = BT.OK and then SDP_Hdr.Transaction_ID = 1 then
-                                 SDP.Parse_Search_Attr_Response
-                                   (Body_PDU, BT.UUID_Audio_Sink, SDP_Res, St);
-                                 if St = BT.OK and then SDP_Res.Found_L2CAP_PSM
-                                   and then A2DP_Curr = A2DP_SDP_Wait
-                                 then
-                                    CuBit.Log.Info
-                                      ("bluetooth: SDP found A2DP Sink PSM=0x" &
-                                       Hex16 (Unsigned_16 (SDP_Res.PSM)));
-                                    A2DP_Curr := A2DP_AVDTP_Sig_Wait;
-                                    Start_L2CAP_Channel
-                                      (ACL_Hdr.Handle, SDP_Res.PSM, Sig_CID, OK_Open);
-                                    if OK_Open then
-                                       A2DP_Sig_Local := Sig_CID;
-                                    else
-                                       Reset_A2DP;
-                                    end if;
-                                 end if;
-                                 --  Query HFP Handsfree RFCOMM channel over same SDP channel.
-                                 declare
-                                    HFP_Req : SDP.SDP_Request_Packet;
-                                 begin
-                                    HFP_Curr := HFP_SDP_Wait;
-                                    HFP_Handle := ACL_Hdr.Handle;
-                                    SDP.Build_Search_Attr_Request (2, BT.UUID_HFP_Handsfree, 256, HFP_Req);
-                                    Send_L2CAP_Frame
-                                      (ACL_Hdr.Handle, L2CAP_Channels.Channels (S).Remote_CID,
-                                       HFP_Req.Data (1 .. HFP_Req.Length));
-                                 end;
-                              elsif St = BT.OK and then SDP_Hdr.Transaction_ID = 2 then
-                                 SDP.Parse_Search_Attr_Response
-                                   (Body_PDU, BT.UUID_HFP_Handsfree, SDP_Res, St);
-                                 if St = BT.OK and then SDP_Res.Found_RFCOMM_Channel
-                                   and then HFP_Curr = HFP_SDP_Wait
-                                 then
-                                    CuBit.Log.Info
-                                      ("bluetooth: SDP found HFP RFCOMM ch=" &
-                                       U64_Img (Unsigned_64 (SDP_Res.RFCOMM_Channel)));
-                                    HFP_Channel := SDP_Res.RFCOMM_Channel;
-                                    HFP_Initiator := True;
-                                    HFP_Curr := HFP_L2CAP_Wait;
-                                    Start_L2CAP_Channel
-                                      (ACL_Hdr.Handle, BT.PSM_RFCOMM, RF_CID, OK_Open);
-                                    if OK_Open then
-                                       HFP_Local_CID := RF_CID;
-                                    else
-                                       HFP_Curr := HFP_Idle;
-                                    end if;
-                                 end if;
-                              end if;
-                           end;
-                        when BT.PSM_RFCOMM =>
-                           Handle_RFCOMM_PDU
-                             (ACL_Hdr.Handle, L2CAP_Channels.Channels (S).Remote_CID, Body_PDU);
-                        when BT.PSM_AVDTP =>
-                           if L2_Hdr.Channel_ID = A2DP_Sig_Local then
-                              Handle_AVDTP_Signal (ACL_Hdr.Handle, Body_PDU);
-                           end if;
-                        when BT.PSM_HID_Interrupt =>
-                           Inject_HID_Report_Bytes (Body_PDU);
-                        when others =>
-                           null;
-                     end case;
-                     exit;
-                  end if;
-               end loop;
+                  exit;
+               end if;
+            end loop;
+         end if;
+      end;
+   end Handle_Complete_L2CAP_PDU;
+
+   procedure Handle_Complete_ACL_Packet (Frame : BT.Octet_Array) is
+      ACL_Hdr : HCI.ACL_Header;
+      St      : BT.Decode_Status;
+      use type BT.Packet_Boundary_Flag;
+   begin
+      HCI.Decode_ACL_Header (Frame, ACL_Hdr, St);
+      if St /= BT.OK or else ACL_Hdr.Data_Length = 0 then
+         return;
+      end if;
+      declare
+         Frag : BT.Octet_Array renames
+           Frame (Frame'First + HCI.ACL_Header_Bytes ..
+                  Frame'First + HCI.ACL_Header_Bytes + ACL_Hdr.Data_Length - 1);
+      begin
+         if ACL_Hdr.PB = BT.Continuing_Fragment then
+            if L2CAP_Reasm_Len = 0 or else L2CAP_Reasm_Handle /= ACL_Hdr.Handle then
+               return;
             end if;
-         end;
+            if L2CAP_Reasm_Len + Frag'Length > L2CAP_Reasm_Buf'Length then
+               L2CAP_Reasm_Len := 0;
+               L2CAP_Reasm_Expected := 0;
+               return;
+            end if;
+            for I in Frag'Range loop
+               L2CAP_Reasm_Len := L2CAP_Reasm_Len + 1;
+               L2CAP_Reasm_Buf (L2CAP_Reasm_Len) := Frag (I);
+            end loop;
+            if L2CAP_Reasm_Len >= L2CAP_Reasm_Expected then
+               declare
+                  Full_Len : constant Natural := L2CAP_Reasm_Expected;
+               begin
+                  L2CAP_Reasm_Len := 0;
+                  L2CAP_Reasm_Expected := 0;
+                  Handle_Complete_L2CAP_PDU (ACL_Hdr.Handle, L2CAP_Reasm_Buf (1 .. Full_Len));
+               end;
+            end if;
+         else
+            --  First fragment (PB = First_Non_Flushable / First_Auto_Flushable / Complete).
+            L2CAP_Reasm_Len := 0;
+            L2CAP_Reasm_Expected := 0;
+            if Frag'Length < L2CAP.Basic_Header_Bytes then
+               return;
+            end if;
+            declare
+               Total_L2 : constant Natural :=
+                 L2CAP.Basic_Header_Bytes
+                 + Natural (BT.Read_LE16 (Frag (Frag'First), Frag (Frag'First + 1)));
+            begin
+               if Total_L2 <= Frag'Length then
+                  Handle_Complete_L2CAP_PDU (ACL_Hdr.Handle, Frag (Frag'First .. Frag'First + Total_L2 - 1));
+               elsif Total_L2 <= L2CAP_Reasm_Buf'Length then
+                  for I in Frag'Range loop
+                     L2CAP_Reasm_Len := L2CAP_Reasm_Len + 1;
+                     L2CAP_Reasm_Buf (L2CAP_Reasm_Len) := Frag (I);
+                  end loop;
+                  L2CAP_Reasm_Expected := Total_L2;
+                  L2CAP_Reasm_Handle := ACL_Hdr.Handle;
+               end if;
+            end;
+         end if;
       end;
    end Handle_Complete_ACL_Packet;
 
@@ -2760,7 +3369,33 @@ procedure main is
       Frames_In_Pkt : Natural := 0;
       Cursor    : Natural := AVDTP.RTP_SBC_Header_Bytes;
    begin
-      if A2DP_Curr /= A2DP_Streaming
+      if Audio_Ctx.State = Session.Audio_Suspended
+        and then BT_Mixer_Attached
+        and then System."/=" (BT_Audio_Addr, System.Null_Address)
+        and then BT.Is_Valid_Handle (A2DP_Handle)
+        and then A2DP_Sig_Remote /= BT.CID_Null
+      then
+         VST_Audio_Ring.Peek_Available (BT_Audio_Cons, Ring_View, Avail);
+         if Avail >= 2 then
+            declare
+               Cmd  : AVDTP.AVDTP_Signal_Packet;
+               AAct : Session.Audio_Action;
+               Perm : Boolean;
+            begin
+               Session.Step_Audio (Audio_Ctx, Session.AEv_Audio_Available, Now_TS, AAct, Perm);
+               if Perm and then AAct = Session.AAct_Send_Start then
+                  AVDTP.Build_SEID_Command (Next_Tx_Label, AVDTP.Sig_Start, A2DP_SEID, Cmd);
+                  Send_L2CAP_Frame
+                    (BT.Active_Conn_Handle (A2DP_Handle), A2DP_Sig_Remote,
+                     Cmd.Data (1 .. Cmd.Length));
+                  CuBit.Log.Info ("bluetooth: resuming suspended A2DP stream for audio playback");
+               end if;
+            end;
+         end if;
+         return;
+      end if;
+
+      if Audio_Ctx.State /= Session.Audio_Streaming
         or else not BT_Mixer_Attached
         or else System."=" (BT_Audio_Addr, System.Null_Address)
         or else not BT.Is_Valid_Handle (A2DP_Handle)
@@ -2769,48 +3404,120 @@ procedure main is
          return;
       end if;
 
+      pragma Compile_Time_Error
+        (VST_Audio_Ring.Slot_Count /= Natural (Proto.A2DP_Ring_Capacity_Blocks),
+         "VST_Audio_Ring capacity must match CuBit.Bluetooth_Protocol contract");
+
       VST_Audio_Ring.Peek_Available (BT_Audio_Cons, Ring_View, Avail);
-      if Avail < 2 then
+      if Avail < Natural (Proto.A2DP_Blocks_Per_SBC_Frame) then
          return;
       end if;
 
-      --  Pack up to 4 SBC frames (128 stereo PCM frames each) per RTP/L2CAP packet.
-      while Avail >= 2 and then Frames_In_Pkt < 4 loop
-         VST_Audio_Ring.Try_Take (BT_Audio_Cons, Ring_View, Blk0, Got0);
-         exit when not Got0;
-         VST_Audio_Ring.Try_Take (BT_Audio_Cons, Ring_View, Blk1, Got1);
-         exit when not Got1;
-         Avail := Avail - 2;
-
-         for F in 0 .. 63 loop
-            Left_PCM (F + 1)       := AVDTP.PCM_Sample (Blk0.Samples (F * 2));
-            Right_PCM (F + 1)      := AVDTP.PCM_Sample (Blk0.Samples (F * 2 + 1));
-            Left_PCM (64 + F + 1)  := AVDTP.PCM_Sample (Blk1.Samples (F * 2));
-            Right_PCM (64 + F + 1) := AVDTP.PCM_Sample (Blk1.Samples (F * 2 + 1));
-         end loop;
-
-         exit when Media_Buf'Last - Cursor < 130;
-         AVDTP.Encode_SBC_Frame
-           (A2DP_Cfg, A2DP_Bitpool, Left_PCM, Right_PCM,
-            Media_Buf (Cursor + 1 .. Media_Buf'Last), SBC_Len, St);
-         exit when St /= BT.OK or else SBC_Len = 0;
-         Cursor := Cursor + SBC_Len;
-         Frames_In_Pkt := Frames_In_Pkt + 1;
-      end loop;
-
-      if Frames_In_Pkt > 0 then
-         AVDTP.Encode_RTP_SBC_Header
-           (A2DP_RTP_Seq, A2DP_RTP_TS, 16#4342_5431#, Frames_In_Pkt,
-            Media_Buf (1 .. AVDTP.RTP_SBC_Header_Bytes), St);
-         if St = BT.OK then
-            Send_L2CAP_Frame
-              (BT.Active_Conn_Handle (A2DP_Handle), A2DP_Media_Remote,
-               Media_Buf (1 .. Cursor));
-            A2DP_RTP_Seq := A2DP_RTP_Seq + 1;
-            A2DP_RTP_TS := A2DP_RTP_TS + Unsigned_32 (Frames_In_Pkt * 128);
-            A2DP_Frames_Sent := A2DP_Frames_Sent + Unsigned_64 (Frames_In_Pkt);
+      declare
+         Now_M : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      begin
+         --  Batch Proto.A2DP_SBC_Frames_Per_Packet SBC frames per ACL packet
+         --  for rock-steady 93.75 pkt/s cadence, flushing trailing partial
+         --  tails only after Proto.A2DP_Tail_Flush_Ms.
+         if Avail < Natural (Proto.A2DP_Packet_Batch_Blocks)
+           and then A2DP_Last_Send_Ms /= 0
+           and then Now_M >= A2DP_Last_Send_Ms
+           and then Now_M - A2DP_Last_Send_Ms < Unsigned_64 (Proto.A2DP_Tail_Flush_Ms)
+         then
+            return;
          end if;
-      end if;
+
+         --  HCI ACL credit flow control: keep >= 1 credit reserved for L2CAP /
+         --  AVDTP / AVRCP / HFP signaling so audio never overflows the
+         --  Realtek controller's ACL TX buffer pool.
+         if ACL_Credits < 2 then
+            if Avail >= Natural (Proto.A2DP_Drop_Watermark_Blocks) then
+               VST_Audio_Ring.Try_Take (BT_Audio_Cons, Ring_View, Blk0, Got0);
+               VST_Audio_Ring.Try_Take (BT_Audio_Cons, Ring_View, Blk1, Got1);
+               A2DP_Stat_Drops := A2DP_Stat_Drops + 1;
+            end if;
+            return;
+         end if;
+
+         --  Pack up to Proto.A2DP_SBC_Frames_Per_Packet SBC frames per RTP/L2CAP packet.
+         declare
+            Pkt_Peak : Natural := 0;
+         begin
+            while Avail >= Natural (Proto.A2DP_Blocks_Per_SBC_Frame)
+              and then Frames_In_Pkt < Natural (Proto.A2DP_SBC_Frames_Per_Packet)
+            loop
+               VST_Audio_Ring.Try_Take (BT_Audio_Cons, Ring_View, Blk0, Got0);
+               exit when not Got0;
+               VST_Audio_Ring.Try_Take (BT_Audio_Cons, Ring_View, Blk1, Got1);
+               exit when not Got1;
+               Avail := Avail - Natural (Proto.A2DP_Blocks_Per_SBC_Frame);
+
+               for F in 0 .. 63 loop
+                  Left_PCM (F + 1)       := AVDTP.PCM_Sample (Blk0.Samples (F * 2));
+                  Right_PCM (F + 1)      := AVDTP.PCM_Sample (Blk0.Samples (F * 2 + 1));
+                  Left_PCM (64 + F + 1)  := AVDTP.PCM_Sample (Blk1.Samples (F * 2));
+                  Right_PCM (64 + F + 1) := AVDTP.PCM_Sample (Blk1.Samples (F * 2 + 1));
+                  declare
+                     AL : constant Natural := abs Integer (Blk0.Samples (F * 2));
+                     AR : constant Natural := abs Integer (Blk0.Samples (F * 2 + 1));
+                     BL : constant Natural := abs Integer (Blk1.Samples (F * 2));
+                     BR : constant Natural := abs Integer (Blk1.Samples (F * 2 + 1));
+                  begin
+                     if AL > Pkt_Peak then Pkt_Peak := AL; end if;
+                     if AR > Pkt_Peak then Pkt_Peak := AR; end if;
+                     if BL > Pkt_Peak then Pkt_Peak := BL; end if;
+                     if BR > Pkt_Peak then Pkt_Peak := BR; end if;
+                  end;
+               end loop;
+
+               exit when Media_Buf'Last - Cursor < 130;
+               AVDTP.Encode_SBC_Frame_Stateful
+                 (A2DP_Enc_State, A2DP_Cfg, A2DP_Bitpool, Left_PCM, Right_PCM,
+                  Media_Buf (Cursor + 1 .. Media_Buf'Last), SBC_Len, St);
+               exit when St /= BT.OK or else SBC_Len = 0;
+               Cursor := Cursor + SBC_Len;
+               Frames_In_Pkt := Frames_In_Pkt + 1;
+            end loop;
+
+            if Frames_In_Pkt > 0 then
+               AVDTP.Encode_RTP_SBC_Header
+                 (Audio_Ctx.RTP_Seq, Audio_Ctx.RTP_TS, 16#4342_5431#, Frames_In_Pkt,
+                  Media_Buf (1 .. AVDTP.RTP_SBC_Header_Bytes), St);
+               if St = BT.OK then
+                  Send_L2CAP_Frame
+                    (BT.Active_Conn_Handle (A2DP_Handle), A2DP_Media_Remote,
+                     Media_Buf (1 .. Cursor), Flushable => True);
+                  Session.Advance_RTP_Packet (Audio_Ctx, Frames_In_Pkt * 128);
+                  A2DP_Frames_Sent := A2DP_Frames_Sent + Unsigned_64 (Frames_In_Pkt);
+                  A2DP_Last_Send_Ms := Now_M;
+                  A2DP_Stat_Pkts := A2DP_Stat_Pkts + 1;
+                  if Pkt_Peak > 0 then
+                     A2DP_Stat_NonZero := A2DP_Stat_NonZero + 1;
+                     if Pkt_Peak > A2DP_Stat_Peak then
+                        A2DP_Stat_Peak := Pkt_Peak;
+                     end if;
+                  end if;
+                  if A2DP_Stat_At_Ms = 0 then
+                     A2DP_Stat_At_Ms := Now_M + 5_000;
+                  elsif Now_M >= A2DP_Stat_At_Ms then
+                     CuBit.Log.Info
+                       ("bluetooth: a2dp stats pkts=" & U64_Img (A2DP_Stat_Pkts) &
+                        " nonzero=" & U64_Img (A2DP_Stat_NonZero) &
+                        " peak=" & U64_Img (Unsigned_64 (A2DP_Stat_Peak)) &
+                        " drops=" & U64_Img (A2DP_Stat_Drops) &
+                        " cred=" & U64_Img (Unsigned_64 (ACL_Credits)) & "/" &
+                        U64_Img (Unsigned_64 (ACL_Max_Credits)) &
+                        " seq=" & U64_Img (Unsigned_64 (Audio_Ctx.RTP_Seq)));
+                     A2DP_Stat_At_Ms := Now_M + 5_000;
+                     A2DP_Stat_Pkts := 0;
+                     A2DP_Stat_NonZero := 0;
+                     A2DP_Stat_Drops := 0;
+                     A2DP_Stat_Peak := 0;
+                  end if;
+               end if;
+            end if;
+         end;
+      end;
    end Pump_A2DP_Audio;
 
    procedure Drain_Transport_Rx is
@@ -2853,12 +3560,13 @@ procedure main is
             end;
             CuBit.Secure_Zero.Wipe_Span (Rx_Loan.Base, Actual);
 
-            if Evt_Len >= 2 then
+            while Evt_Len >= 2 loop
                declare
                   Expected : constant Natural := 2 + Natural (Evt_Buf (2));
                begin
                   if Expected > BT.Max_HCI_Event_Bytes then
                      Evt_Len := 0;
+                     exit;
                   elsif Evt_Len >= Expected then
                      Handle_Complete_HCI_Event (Evt_Buf (1 .. Expected));
                      if Evt_Len > Expected then
@@ -2873,9 +3581,11 @@ procedure main is
                      else
                         Evt_Len := 0;
                      end if;
+                  else
+                     exit;
                   end if;
                end;
-            end if;
+            end loop;
             exit when Remaining = 0;
          end;
       end loop;
@@ -2911,7 +3621,7 @@ procedure main is
             end;
             CuBit.Secure_Zero.Wipe_Span (Rx_Loan.Base, Actual);
 
-            if ACL_Len >= HCI.ACL_Header_Bytes then
+            while ACL_Len >= HCI.ACL_Header_Bytes loop
                declare
                   Expected : constant Natural :=
                     HCI.ACL_Header_Bytes
@@ -2919,6 +3629,7 @@ procedure main is
                begin
                   if Expected > BT.Max_ACL_Packet_Bytes then
                      ACL_Len := 0;
+                     exit;
                   elsif ACL_Len >= Expected then
                      Handle_Complete_ACL_Packet (ACL_Buf (1 .. Expected));
                      if ACL_Len > Expected then
@@ -2933,9 +3644,11 @@ procedure main is
                      else
                         ACL_Len := 0;
                      end if;
+                  else
+                     exit;
                   end if;
                end;
-            end if;
+            end loop;
             exit when Remaining = 0;
          end;
       end loop;
@@ -3037,7 +3750,9 @@ procedure main is
             Reply_Client
               (From, Proto.Reply_OK, 4,
                W0 => Proto.Pack_Adapter_Word
-                       (Adapter_State, Adapter_Flags, Discovered_Count, Connected_Count),
+                       (Adapter_State, Adapter_Flags, Discovered_Count, Connected_Count,
+                        Radio => Radio_Ctx.State,
+                        Epoch => Radio_Ctx.Epoch + Audio_Ctx.Epoch),
                W1 => Proto.Pack_Controller_Word
                        (Active_VID, Active_PID, Local_Version.Manufacturer,
                         Local_Version.LMP_Subversion),
@@ -3048,6 +3763,13 @@ procedure main is
             Adapter_Powered := Req.words (0) /= 0;
             if not Adapter_Powered then
                Reset_A2DP;
+               declare
+                  RAct : Session.Radio_Action;
+                  Perm : Boolean;
+                  pragma Unreferenced (RAct, Perm);
+               begin
+                  Session.Step_Radio (Radio_Ctx, Session.REv_Power_Off, Now_TS, BT.Null_BD_Addr, RAct, Perm);
+               end;
                Adapter_Flags := Adapter_Flags and (not Proto.Adapter_Flag_Powered)
                                               and (not Proto.Adapter_Flag_Scanning);
                if Active_Ctrl /= 0 then
@@ -3056,6 +3778,8 @@ procedure main is
                      Ignore_B : Boolean;
                      pragma Unreferenced (Ignore_B);
                   begin
+                     HCI.Build_LE_Set_Scan_Enable (False, False, Pkt);
+                     Ignore_B := Send_HCI_Command (Pkt);
                      HCI.Build_Write_Scan_Enable (HCI.Scan_Disabled, Pkt);
                      Ignore_B := Send_HCI_Command (Pkt);
                   end;
@@ -3075,10 +3799,18 @@ procedure main is
                return;
             end if;
             declare
-               Mode : constant Unsigned_64 := Req.words (0);
-               Pkt  : HCI.HCI_Command_Packet;
-               OK_C : Boolean := True;
+               Mode     : constant Unsigned_64 := Req.words (0);
+               Pkt      : HCI.HCI_Command_Packet;
+               OK_C     : Boolean := True;
+               RAct     : Session.Radio_Action;
+               Perm     : Boolean;
+               Ignore_B : Boolean;
+               pragma Unreferenced (Ignore_B);
             begin
+               if Radio_Ctx.State = BT.Radio_Sniffing_BLE then
+                  HCI.Build_LE_Set_Scan_Enable (False, False, Pkt);
+                  Ignore_B := Send_HCI_Command (Pkt);
+               end if;
                if Mode in Proto.Scan_Mode_Dual | Proto.Scan_Mode_Classic then
                   HCI.Build_Inquiry (Duration_Units => 8, Max_Responses => 0, Packet => Pkt);
                   OK_C := Send_HCI_Command (Pkt);
@@ -3087,11 +3819,13 @@ procedure main is
                   HCI.Build_LE_Set_Scan_Parameters (True, 16#0020#, 16#0010#, Pkt);
                   OK_C := Send_HCI_Command (Pkt);
                   if OK_C then
-                     HCI.Build_LE_Set_Scan_Enable (True, True, Pkt);
+                     HCI.Build_LE_Set_Scan_Enable (True, Filter_Duplicates => False, Packet => Pkt);
                      OK_C := Send_HCI_Command (Pkt);
                   end if;
                end if;
                if OK_C then
+                  Session.Step_Radio (Radio_Ctx, Session.REv_Start_Scan, Now_TS, BT.Null_BD_Addr, RAct, Perm);
+                  pragma Unreferenced (RAct, Perm);
                   Adapter_State := BT.Scanning;
                   Adapter_Flags := Adapter_Flags or Proto.Adapter_Flag_Scanning;
                   Reply_Client (From, Proto.Reply_OK, 0);
@@ -3108,12 +3842,15 @@ procedure main is
             declare
                Pkt      : HCI.HCI_Command_Packet;
                Ignore_B : Boolean;
-               pragma Unreferenced (Ignore_B);
+               RAct     : Session.Radio_Action;
+               Perm     : Boolean;
+               pragma Unreferenced (Ignore_B, RAct, Perm);
             begin
                HCI.Build_Inquiry_Cancel (Pkt);
                Ignore_B := Send_HCI_Command (Pkt);
                HCI.Build_LE_Set_Scan_Enable (False, False, Pkt);
                Ignore_B := Send_HCI_Command (Pkt);
+               Session.Step_Radio (Radio_Ctx, Session.REv_Scan_Done, Now_TS, BT.Null_BD_Addr, RAct, Perm);
                if Adapter_State = BT.Scanning then
                   Adapter_State := BT.Ready;
                end if;
@@ -3165,14 +3902,27 @@ procedure main is
                         CuBit.Memory_Loans.Close_Mapped (Name_Mem);
                      end if;
                   end if;
-                  Reply_Client
-                    (From, Proto.Reply_OK, 4,
-                     W0 => Proto.Pack_BD_Addr (Rec.Addr),
-                     W1 => Proto.Pack_Device_Meta (Rec.Addr_Type, Rec.RSSI, Rec.CoD, Rec.Flags),
-                     W2 => Proto.Pack_Profile_Meta
-                             (Rec.Profile, Rec.Handle, Rec.Name.Length,
-                              Rec.Battery, Rec.BLE_Category),
-                     W3 => Rec.Last_Seen);
+                  declare
+                     Phase : constant BT.Peer_Phase :=
+                       Session.Derive_Peer_Phase
+                         (Radio           => Radio_Ctx,
+                          Audio           => Audio_Ctx,
+                          Peer_Addr       => Rec.Addr,
+                          Audio_Sink_Addr => A2DP_Sink_Addr,
+                          Is_Paired       => (Rec.Flags and Proto.Device_Flag_Paired) /= 0,
+                          Is_Connected    => (Rec.Flags and Proto.Device_Flag_Connected) /= 0,
+                          Is_HID          => (Rec.Flags and Proto.Device_Flag_HID) /= 0,
+                          Last_Failed     => Rec.Last_Failed);
+                  begin
+                     Reply_Client
+                       (From, Proto.Reply_OK, 4,
+                        W0 => Proto.Pack_BD_Addr (Rec.Addr),
+                        W1 => Proto.Pack_Device_Meta (Rec.Addr_Type, Rec.RSSI, Rec.CoD, Rec.Flags),
+                        W2 => Proto.Pack_Profile_Meta
+                                (Rec.Profile, Rec.Handle, Rec.Name.Length,
+                                 Rec.Battery, Rec.BLE_Category, Phase),
+                        W3 => Rec.Last_Seen);
+                  end;
                end;
             end;
 
@@ -3185,6 +3935,8 @@ procedure main is
                Target   : constant BT.BD_Addr := Proto.Unpack_BD_Addr (Req.words (0));
                Idx      : Natural;
                Pkt      : HCI.HCI_Command_Packet;
+               RAct     : Session.Radio_Action;
+               Perm     : Boolean;
                Ignore_B : Boolean;
                Ignore_S : Unsigned_64;
                pragma Unreferenced (Ignore_B, Ignore_S);
@@ -3193,28 +3945,33 @@ procedure main is
                   Reply_Client (From, Proto.Reply_Err, 1, Proto.Err_Invalid_Arg);
                   return;
                end if;
-               --  Always cancel any active Classic Inquiry & BLE Scan before
-               --  issuing Create_Connection (Realtek rejects/drops paging
-               --  while scanning is active).
-               if Adapter_State = BT.Scanning then
+               Session.Step_Radio (Radio_Ctx, Session.REv_Start_Pair, Now_TS, Target, RAct, Perm);
+               if not Perm then
+                  Reply_Client (From, Proto.Reply_Err, 1, Proto.Err_Busy);
+                  return;
+               end if;
+               if RAct = Session.RAct_Stop_Scan_And_Connect then
                   HCI.Build_Inquiry_Cancel (Pkt);
                   Ignore_B := Send_HCI_Command (Pkt);
                   Ignore_S := CuBit.Waits.Sleep_For (15);
                   Adapter_State := BT.Ready;
                   Adapter_Flags := Adapter_Flags and (not Proto.Adapter_Flag_Scanning);
                end if;
-               HCI.Build_LE_Set_Scan_Enable (False, False, Pkt);
-               Ignore_B := Send_HCI_Command (Pkt);
-               Ignore_S := CuBit.Waits.Sleep_For (25);
+               if RAct in Session.RAct_Stop_Scan_And_Connect | Session.RAct_Stop_Sniff_And_Connect then
+                  HCI.Build_LE_Set_Scan_Enable (False, False, Pkt);
+                  Ignore_B := Send_HCI_Command (Pkt);
+                  Ignore_S := CuBit.Waits.Sleep_For (25);
+               end if;
 
-               Pairing_Target := Target;
                Idx := Find_Peer (Target);
                if Idx /= 0 then
                   Peers (Idx).Want_Connect := True;
+                  Peers (Idx).Last_Failed := False;
                end if;
                CuBit.Log.Info ("bluetooth: pairing " & Format_BD_Addr (Target));
                if Idx /= 0 and then BT.Is_Valid_Handle (Peers (Idx).Handle) then
                   if Peers (Idx).Is_LE_Link then
+                     Session.Step_Radio (Radio_Ctx, Session.REv_Link_Settled, Now_TS, BT.Null_BD_Addr, RAct, Perm);
                      Start_GATT_For_Peer (Idx);
                      Reply_Client (From, Proto.Reply_OK, 0);
                      return;
@@ -3232,7 +3989,11 @@ procedure main is
                if Send_HCI_Command (Pkt) then
                   Reply_Client (From, Proto.Reply_OK, 0);
                else
-                  Pairing_Target := BT.Null_BD_Addr;
+                  if Idx /= 0 then
+                     Peers (Idx).Want_Connect := False;
+                     Peers (Idx).Last_Failed := True;
+                  end if;
+                  Session.Step_Radio (Radio_Ctx, Session.REv_Link_Failed, Now_TS, BT.Null_BD_Addr, RAct, Perm);
                   Reply_Client (From, Proto.Reply_Err, 1, Proto.Err_HCI_Failed);
                end if;
             end;
@@ -3246,6 +4007,8 @@ procedure main is
                Target   : constant BT.BD_Addr := Proto.Unpack_BD_Addr (Req.words (0));
                Idx      : Natural;
                Pkt      : HCI.HCI_Command_Packet;
+               RAct     : Session.Radio_Action;
+               Perm     : Boolean;
                Ignore_B : Boolean;
                Ignore_S : Unsigned_64;
                pragma Unreferenced (Ignore_B, Ignore_S);
@@ -3254,27 +4017,36 @@ procedure main is
                   Reply_Client (From, Proto.Reply_Err, 1, Proto.Err_Invalid_Arg);
                   return;
                end if;
-               if Adapter_State = BT.Scanning then
+               Idx := Find_Peer (Target);
+               if Idx /= 0 and then BT.Is_Valid_Handle (Peers (Idx).Handle) then
+                  Peers (Idx).Want_Connect := True;
+                  Peers (Idx).Last_Failed := False;
+                  Start_Profile_For_Peer (Idx);
+                  Reply_Client (From, Proto.Reply_OK, 0);
+                  return;
+               end if;
+               Session.Step_Radio (Radio_Ctx, Session.REv_Start_Connect, Now_TS, Target, RAct, Perm);
+               if not Perm then
+                  Reply_Client (From, Proto.Reply_Err, 1, Proto.Err_Busy);
+                  return;
+               end if;
+               if RAct = Session.RAct_Stop_Scan_And_Connect then
                   HCI.Build_Inquiry_Cancel (Pkt);
                   Ignore_B := Send_HCI_Command (Pkt);
                   Ignore_S := CuBit.Waits.Sleep_For (15);
                   Adapter_State := BT.Ready;
                   Adapter_Flags := Adapter_Flags and (not Proto.Adapter_Flag_Scanning);
                end if;
-               HCI.Build_LE_Set_Scan_Enable (False, False, Pkt);
-               Ignore_B := Send_HCI_Command (Pkt);
-               Ignore_S := CuBit.Waits.Sleep_For (25);
+               if RAct in Session.RAct_Stop_Scan_And_Connect | Session.RAct_Stop_Sniff_And_Connect then
+                  HCI.Build_LE_Set_Scan_Enable (False, False, Pkt);
+                  Ignore_B := Send_HCI_Command (Pkt);
+                  Ignore_S := CuBit.Waits.Sleep_For (25);
+               end if;
 
-               Idx := Find_Peer (Target);
                if Idx /= 0 then
                   Peers (Idx).Want_Connect := True;
-                  if BT.Is_Valid_Handle (Peers (Idx).Handle) then
-                     Start_Profile_For_Peer (Idx);
-                     Reply_Client (From, Proto.Reply_OK, 0);
-                     return;
-                  end if;
+                  Peers (Idx).Last_Failed := False;
                end if;
-               Pairing_Target := Target;
                CuBit.Log.Info ("bluetooth: connecting " & Format_BD_Addr (Target));
                if Idx /= 0
                  and then (Peers (Idx).Flags and Proto.Device_Flag_BLE) /= 0
@@ -3287,6 +4059,11 @@ procedure main is
                if Send_HCI_Command (Pkt) then
                   Reply_Client (From, Proto.Reply_OK, 0);
                else
+                  if Idx /= 0 then
+                     Peers (Idx).Want_Connect := False;
+                     Peers (Idx).Last_Failed := True;
+                  end if;
+                  Session.Step_Radio (Radio_Ctx, Session.REv_Link_Failed, Now_TS, BT.Null_BD_Addr, RAct, Perm);
                   Reply_Client (From, Proto.Reply_Err, 1, Proto.Err_HCI_Failed);
                end if;
             end;
@@ -3399,6 +4176,62 @@ procedure main is
                      W2 => Proto.Pack_Mfg_Octets (Rec.Mfg_Data, 9),
                      W3 => Proto.Pack_Mfg_Octets (Rec.Mfg_Data, 17));
                end;
+            end;
+
+         when Proto.Op_Select_Audio_Sink =>
+            declare
+               Target : constant BT.BD_Addr := Proto.Unpack_BD_Addr (Req.words (0));
+               Idx    : constant Natural := Find_Peer (Target);
+               CID    : BT.L2CAP_CID;
+               OK     : Boolean;
+               AAct   : Session.Audio_Action;
+               Perm   : Boolean;
+            begin
+               if Idx = 0 or else not BT.Is_Valid_Handle (Peers (Idx).Handle) then
+                  Reply_Client (From, Proto.Reply_Err, 1, Proto.Err_Not_Found);
+                  return;
+               end if;
+               if (Audio_Ctx.State = Session.Audio_Streaming
+                   or else Audio_Ctx.State = Session.Audio_Suspended)
+                 and then A2DP_Sink_Addr = Target
+               then
+                  Attach_Mixer_BT_Sink;
+                  if Audio_Ctx.State = Session.Audio_Suspended and then A2DP_Sig_Remote /= BT.CID_Null then
+                     Session.Step_Audio (Audio_Ctx, Session.AEv_Audio_Available, Now_TS, AAct, Perm);
+                     if Perm and then AAct = Session.AAct_Send_Start then
+                        declare
+                           Cmd : AVDTP.AVDTP_Signal_Packet;
+                        begin
+                           AVDTP.Build_SEID_Command (Next_Tx_Label, AVDTP.Sig_Start, A2DP_SEID, Cmd);
+                           Send_L2CAP_Frame
+                             (BT.Active_Conn_Handle (A2DP_Handle), A2DP_Sig_Remote,
+                              Cmd.Data (1 .. Cmd.Length));
+                        end;
+                     end if;
+                  end if;
+                  Reply_Client (From, Proto.Reply_OK, 0);
+                  return;
+               end if;
+               Reset_A2DP;
+               A2DP_Handle := Peers (Idx).Handle;
+               A2DP_Sink_Addr := Peers (Idx).Addr;
+               Session.Step_Audio (Audio_Ctx, Session.AEv_Begin_Direct_AVDTP, Now_TS, AAct, Perm);
+               if Perm and then AAct = Session.AAct_Open_AVDTP_Sig then
+                  Start_L2CAP_Channel
+                    (BT.Active_Conn_Handle (Peers (Idx).Handle), BT.PSM_AVDTP, CID, OK);
+                  if OK then
+                     A2DP_Sig_Local := CID;
+                     CuBit.Log.Info
+                       ("bluetooth: switching A2DP audio sink to " & Format_BD_Addr (Target));
+                     Reply_Client (From, Proto.Reply_OK, 0);
+                  else
+                     Reset_A2DP;
+                     Reply_Client (From, Proto.Reply_Err, 1, Proto.Err_HCI_Failed);
+                  end if;
+               else
+                  Reset_A2DP;
+                  Reply_Client (From, Proto.Reply_Err, 1, Proto.Err_Busy);
+               end if;
             end;
 
          when others =>
@@ -3535,6 +4368,91 @@ begin
                Issue_Init_Stage (Init_Reset);
             end if;
          end if;
+
+         --  Explicit SPARK Radio Arbiter & Audio Session Watchdogs.
+         --  Passive BLE telemetry sniff uses Filter_Duplicates => False so
+         --  Apple Continuity 0x10 Nearby Info packets never mask 0x07 0x19 0x01
+         --  AirPods L/R/Case battery advertisements on the same RPA.
+         declare
+            Now_B    : constant BT.Timestamp_Ms := Now_TS;
+            Prev_Tgt : constant BT.BD_Addr := Radio_Ctx.Target_Addr;
+            R_Act    : Session.Radio_Action;
+            A_Act    : Session.Audio_Action;
+            HCI_Pkt  : HCI.HCI_Command_Packet;
+            Ign_S    : Boolean;
+            pragma Unreferenced (Ign_S);
+         begin
+            Session.Tick_Radio
+              (Radio_Ctx, Now_B,
+               Want_BLE_Sniff =>
+                 Has_Connected_Audio_Peer and then Audio_Ctx.State /= Session.Audio_Streaming,
+               Action => R_Act);
+            case R_Act is
+               when Session.RAct_Start_Passive_Sniff =>
+                  HCI.Build_LE_Set_Scan_Parameters (False, 16#0060#, 16#0030#, HCI_Pkt);
+                  if Send_HCI_Command (HCI_Pkt) then
+                     HCI.Build_LE_Set_Scan_Enable (True, Filter_Duplicates => False, Packet => HCI_Pkt);
+                     Ign_S := Send_HCI_Command (HCI_Pkt);
+                  end if;
+               when Session.RAct_Stop_Passive_Sniff =>
+                  HCI.Build_LE_Set_Scan_Enable (False, False, HCI_Pkt);
+                  Ign_S := Send_HCI_Command (HCI_Pkt);
+               when Session.RAct_Stop_Scan =>
+                  HCI.Build_Inquiry_Cancel (HCI_Pkt);
+                  Ign_S := Send_HCI_Command (HCI_Pkt);
+                  HCI.Build_LE_Set_Scan_Enable (False, False, HCI_Pkt);
+                  Ign_S := Send_HCI_Command (HCI_Pkt);
+                  if Adapter_State = BT.Scanning then
+                     Adapter_State := BT.Ready;
+                  end if;
+                  Adapter_Flags := Adapter_Flags and (not Proto.Adapter_Flag_Scanning);
+               when Session.RAct_Cancel_Pending_And_Idle =>
+                  if not BT.Is_Zero (Prev_Tgt) then
+                     declare
+                        T_Idx : constant Natural := Find_Peer (Prev_Tgt);
+                     begin
+                        if T_Idx /= 0 then
+                           Peers (T_Idx).Want_Connect := False;
+                           Peers (T_Idx).Last_Failed := True;
+                        end if;
+                     end;
+                     CuBit.Log.Warning
+                       ("bluetooth: radio pair/connect watchdog expired for " &
+                        Format_BD_Addr (Prev_Tgt));
+                  end if;
+               when others =>
+                  null;
+            end case;
+
+            Session.Tick_Audio (Audio_Ctx, Now_B, A_Act);
+            case A_Act is
+               when Session.AAct_Open_AVDTP_Sig =>
+                  --  SDP timeout fallback: open AVDTP PSM 0x0019 directly.
+                  if BT.Is_Valid_Handle (A2DP_Handle) then
+                     declare
+                        Sig_CID : BT.L2CAP_CID;
+                        OK_Open : Boolean;
+                     begin
+                        CuBit.Log.Warning
+                          ("bluetooth: SDP watchdog expired; opening AVDTP directly");
+                        Start_L2CAP_Channel
+                          (BT.Active_Conn_Handle (A2DP_Handle), BT.PSM_AVDTP, Sig_CID, OK_Open);
+                        if OK_Open then
+                           A2DP_Sig_Local := Sig_CID;
+                        else
+                           Reset_A2DP;
+                        end if;
+                     end;
+                  else
+                     Reset_A2DP;
+                  end if;
+               when Session.AAct_Reset_Session =>
+                  CuBit.Log.Warning ("bluetooth: A2DP phase watchdog expired; resetting audio session");
+                  Reset_A2DP;
+               when others =>
+                  null;
+            end case;
+         end;
       end if;
 
       declare
@@ -3552,13 +4470,19 @@ begin
                declare
                   Wake_At : Unsigned_64 := Next_Scan_Ms;
                   Max_Sleep : constant Unsigned_64 :=
-                    (if A2DP_Curr = A2DP_Streaming then 5 else 50);
+                    (if Audio_Ctx.State = Session.Audio_Streaming then 2 else 50);
                begin
                   if Waiting_Opcode /= BT.Op_None and then Cmd_Deadline_Ms < Wake_At then
                      Wake_At := Cmd_Deadline_Ms;
                   end if;
                   if Init_Retry_At_Ms /= 0 and then Init_Retry_At_Ms < Wake_At then
                      Wake_At := Init_Retry_At_Ms;
+                  end if;
+                  if Radio_Ctx.Has_Deadline and then Unsigned_64 (Radio_Ctx.Deadline_Ms) < Wake_At then
+                     Wake_At := Unsigned_64 (Radio_Ctx.Deadline_Ms);
+                  end if;
+                  if Audio_Ctx.Has_Deadline and then Unsigned_64 (Audio_Ctx.Deadline_Ms) < Wake_At then
+                     Wake_At := Unsigned_64 (Audio_Ctx.Deadline_Ms);
                   end if;
                   if Wake_At > Now then
                      Activity := Wait_For_Activity_Until (Unsigned_64'Min (Wake_At, Now + Max_Sleep));

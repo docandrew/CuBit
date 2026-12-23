@@ -820,6 +820,10 @@ procedure main is
       --  it may call LI.Refresh_Wifi_Request after a live wifi.svc hot-swap.
       Wifi_Client      : Boolean := False;
       Wifi_Rights      : Unsigned_64 := 0;
+      --  Process was granted an untagged Role_Bluetooth endpoint at launch, so
+      --  it may call LI.Refresh_Bluetooth_Request after a live bluetooth.svc hot-swap.
+      Bluetooth_Client : Boolean := False;
+      Bluetooth_Rights : Unsigned_64 := 0;
       --  COMP-001: transitive-authority summary & on-demand activation depth.
       Has_Network         : Boolean := False;
       Activation_Depth    : Natural := 0;
@@ -981,6 +985,8 @@ procedure main is
                              Desktop_Rights => 0,
                              Wifi_Client => False,
                              Wifi_Rights => 0,
+                             Bluetooth_Client => False,
+                             Bluetooth_Rights => 0,
                              Has_Network => False,
                              Activation_Depth => 0,
                              Login_Proto_Mask => 0,
@@ -2991,6 +2997,25 @@ procedure main is
      (if D.Tag /= 0 then Badged (Service, Manifest_Rights (D.Rights), D.Tag)
       else Copy (Service, Manifest_Rights (D.Rights)));
 
+   procedure Note_Late_Refreshable (Holder : Process_ID; D : LIL.Decision) is
+      Known : constant Records.Index :=
+        (if Holder /= No_Process then Records.Find (Holder) else 0);
+   begin
+      if D.Tag /= 0 or else Known = 0 or else not Records.Values (Known).Valid then
+         return;
+      end if;
+      if D.Role = DRIVER_DESKTOP then
+         Records.Values (Known).Desktop_Client := True;
+         Records.Values (Known).Desktop_Rights := D.Rights;
+      elsif D.Role = DRIVER_WIFI then
+         Records.Values (Known).Wifi_Client := True;
+         Records.Values (Known).Wifi_Rights := D.Rights;
+      elsif D.Role = Service_Role (Domain_Policy.Role_Bluetooth) then
+         Records.Values (Known).Bluetooth_Client := True;
+         Records.Values (Known).Bluetooth_Rights := D.Rights;
+      end if;
+   end Note_Late_Refreshable;
+
    function lateAnswer (Label : Unsigned_32) return Message is
      ((tag => (label => Label, length => 0, protocol => 0, ipc => <>, reserved => 0),
        authorityTag => 0, words => [others => 0], senderDomain => <>));
@@ -3022,6 +3047,7 @@ procedure main is
                     (Late_Replies (S), lateAnswer (LI.Introduced), [HIPC.Copied (lateCopy (D, Service))]);
                begin
                   if Sent.Outcome = HIPC.Transferred then
+                     Note_Late_Refreshable (Holder, D);
                      Warnings.Inform ("procmgr: pid" & Image (Holder) & " introduced late to role" &
                                       Unsigned_64'Image (D.Role) & " (its entry" &
                                       Unsigned_64'Image (D.Index) & ")");
@@ -3098,6 +3124,7 @@ procedure main is
             if Sent.Outcome = HIPC.Refused then
                Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
             else
+               Note_Late_Refreshable (Sender, Late (S));
                Warnings.Inform ("procmgr: pid" & Image (Sender) & " introduced late to role" &
                                 Unsigned_64'Image (Late (S).Role) & " (its entry" &
                                 Unsigned_64'Image (Late (S).Index) & ", at once)");
@@ -4235,6 +4262,51 @@ procedure main is
          end if;
       end;
    end handleRefreshWifi;
+
+   procedure handleRefreshBluetooth (Sender : Process_ID; Request : Message) is
+      use type HIPC.Reply_Outcome;
+      Known     : constant Records.Index := Records.Find (Sender);
+      BT_Role   : constant Service_Role := Service_Role (Domain_Policy.Role_Bluetooth);
+      Service   : CuBit.Handles.Endpoint;
+      Broker_OK : Boolean := True;
+      Ignore    : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if Request.tag.length /= LI.Refresh_Bluetooth_Words
+        or else Sender = No_Process
+        or else Known = 0
+        or else not Records.Values (Known).Valid
+        or else not Records.Values (Known).Bluetooth_Client
+      then
+         Ignore := reply (Sender, lateAnswer (LI.Not_Declared));
+         return;
+      end if;
+      Service := providerFor (BT_Role);
+      if Registered_Driver (BT_Role) = No_Process
+        or else not Valid (Service)
+      then
+         Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+         return;
+      end if;
+      if Domain_Identities."/=" (Records.Values (Known).Domain, Domain_Identities.System_Domain)
+        and then H.Valid (PH.Domain_Authority)
+      then
+         Ensure_System_Broker_Endpoint (Service, "bluetooth refresh", Broker_OK);
+         if not Broker_OK then
+            Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+            return;
+         end if;
+      end if;
+      declare
+         Kept : constant H.Rights := Manifest_Rights (Records.Values (Known).Bluetooth_Rights);
+         Sent : constant HIPC.Reply_Result :=
+           HIPC.Reply_With (Sender, lateAnswer (LI.Introduced), [HIPC.Copied (Copy (Service, Kept))]);
+      begin
+         if Sent.Outcome = HIPC.Refused then
+            Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+         end if;
+      end;
+   end handleRefreshBluetooth;
 
    --  Resolve logical "@home" / "@home/<subpath>" manifest scopes against the
    --  target Trust Domain's canonical home root (CTX-003.1/2). Only
@@ -5402,8 +5474,10 @@ procedure main is
       --  so it also gets the introducer endpoint for live desktop reconnect.
       Desktop_Client_Granted : Boolean := False;
       Desktop_Client_Rights  : Unsigned_64 := 0;
-      Wifi_Client_Granted    : Boolean := False;
-      Wifi_Client_Rights     : Unsigned_64 := 0;
+      Wifi_Client_Granted      : Boolean := False;
+      Wifi_Client_Rights       : Unsigned_64 := 0;
+      Bluetooth_Client_Granted : Boolean := False;
+      Bluetooth_Client_Rights  : Unsigned_64 := 0;
       --  Declared requests a launched child does not get: optional ones its
       --  launcher does not hold (Launch_Attenuation.Withheld).
       Withheld : array (ST.Entry_Index) of Boolean := [others => False];
@@ -6189,6 +6263,11 @@ procedure main is
             elsif Provider_Role = DRIVER_WIFI and then Issued_Tag = 0 then
                Wifi_Client_Granted := True;
                Wifi_Client_Rights  := Unsigned_64 (R.Rights);
+            elsif Provider_Role = Service_Role (Domain_Policy.Role_Bluetooth)
+              and then Issued_Tag = 0
+            then
+               Bluetooth_Client_Granted := True;
+               Bluetooth_Client_Rights  := Unsigned_64 (R.Rights);
             end if;
             if Supervisor_Badged then
                debugPrint ("procmgr: " & name & ": " & String (Item.Label.Text (1 .. Item.Label.Length)) &
@@ -8626,7 +8705,9 @@ procedure main is
          --  badged, when a decision was kept for a late introduction. Its
          --  name is never a declared one; without room it is left out (the
          --  program runs without the optional services, as before).
-         if Late_Kept or else Desktop_Client_Granted or else Wifi_Client_Granted then
+         if Late_Kept or else Desktop_Client_Granted
+           or else Wifi_Client_Granted or else Bluetooth_Client_Granted
+         then
             declare
                Label    : constant ST.Name := ST.To_Name (LI.Binding);
                Handle   : Unsigned_64;
@@ -8913,6 +8994,8 @@ procedure main is
             Records.Values (Known).Desktop_Rights := Desktop_Client_Rights;
             Records.Values (Known).Wifi_Client := Wifi_Client_Granted;
             Records.Values (Known).Wifi_Rights := Wifi_Client_Rights;
+            Records.Values (Known).Bluetooth_Client := Bluetooth_Client_Granted;
+            Records.Values (Known).Bluetooth_Rights := Bluetooth_Client_Rights;
             Records.Values (Known).Has_Network := View.Has_Network and then not pendingStripNetwork;
             Records.Values (Known).Activation_Depth := pendingActivationDepth;
             if not pendingHold then
@@ -13933,6 +14016,12 @@ procedure main is
                            when LI.Refresh_Wifi_Request =>
                               if P_Msg.authorityTag = LI.Introducer_Tag then
                                  handleRefreshWifi (P_Sender, P_Msg);
+                              else
+                                 sendReply (P_Sender, REPLY_ERR, 0);
+                              end if;
+                           when LI.Refresh_Bluetooth_Request =>
+                              if P_Msg.authorityTag = LI.Introducer_Tag then
+                                 handleRefreshBluetooth (P_Sender, P_Msg);
                               else
                                  sendReply (P_Sender, REPLY_ERR, 0);
                               end if;
@@ -19944,6 +20033,12 @@ begin
             when LI.Refresh_Wifi_Request =>
                if msg.authorityTag = LI.Introducer_Tag then
                   handleRefreshWifi (sender, msg);
+               else
+                  sendReply (sender, REPLY_ERR, 0);
+               end if;
+            when LI.Refresh_Bluetooth_Request =>
+               if msg.authorityTag = LI.Introducer_Tag then
+                  handleRefreshBluetooth (sender, msg);
                else
                   sendReply (sender, REPLY_ERR, 0);
                end if;

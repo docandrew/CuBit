@@ -1418,7 +1418,17 @@ package body Settings_View is
                   B.Begin_Flow_Row (T, Spacing => UM.Space_XS);
                      B.Add_Label (T, "Active Audio Output: " & M.Line_Text (BT.A2DP_Sink_Name));
                      B.Add_Badge (T, "A2DP", Tone => B.Badge_Good);
-                     if BT.A2DP_Battery_Known then
+                     if BT.A2DP_Battery_Detail.Len > 0 then
+                        declare
+                           B_Tone : constant B.Badge_Tone :=
+                             (if not BT.A2DP_Battery_Known or else BT.A2DP_Battery_Pct >= 50
+                              then B.Badge_Good
+                              elsif BT.A2DP_Battery_Pct >= 20 then B.Badge_Neutral
+                              else B.Badge_Danger);
+                        begin
+                           B.Add_Badge (T, M.Line_Text (BT.A2DP_Battery_Detail), Tone => B_Tone);
+                        end;
+                     elsif BT.A2DP_Battery_Known then
                         declare
                            Pct_Img : constant String := Natural'Image (BT.A2DP_Battery_Pct);
                            Pct_Lbl : constant String :=
@@ -1492,18 +1502,27 @@ package body Settings_View is
          end if;
 
          declare
+            use type M.BT_Peer_Phase;
             Is_Paired : constant Boolean :=
               Has_Sel and then BT.Devices (BT.Selected).Paired;
             Is_Conn   : constant Boolean :=
               Has_Sel and then BT.Devices (BT.Selected).Connected;
+            Sel_Phase : constant M.BT_Peer_Phase :=
+              (if Has_Sel then BT.Devices (BT.Selected).Phase else M.BT_Phase_Discovered);
+            Is_Busy   : constant Boolean :=
+              Sel_Phase in M.BT_Phase_Pairing | M.BT_Phase_Connecting | M.BT_Phase_Configuring_Audio;
             Can_Act   : constant Boolean :=
-              BT.Available and then BT.Powered and then Has_Sel;
+              BT.Available and then BT.Powered and then Has_Sel and then not Is_Busy;
             Can_Fgt   : constant Boolean :=
               BT.Available and then (Is_Paired or else Is_Conn);
          begin
             B.Begin_Action_Bar (T, Trailing => False);
                if Is_Conn then
                   B.Add_Button (T, "Disconnect", ID_BT_CONNECT, Enabled => Can_Act);
+               elsif Sel_Phase = M.BT_Phase_Pairing then
+                  B.Add_Button (T, "Pairing...", ID_BT_PAIR, Enabled => False);
+               elsif Sel_Phase = M.BT_Phase_Connecting then
+                  B.Add_Button (T, "Connecting...", ID_BT_CONNECT, Enabled => False);
                elsif Is_Paired then
                   B.Add_Button (T, "Connect", ID_BT_CONNECT, Enabled => Can_Act);
                else

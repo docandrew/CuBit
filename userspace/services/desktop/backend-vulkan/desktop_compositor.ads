@@ -134,7 +134,8 @@ package Desktop_Compositor with SPARK_Mode, Abstract_State => Engine, Initialize
       Damage : CuBit.Display_Geometry.Physical_Rectangle;
       Key : Compositor_Source_Content.Source_Key;
       Version : Compositor_Source_Content.Content_Version;
-      Secondary : Boolean; Drawn, Must_Restart : out Boolean)
+      Secondary : Boolean; Drawn, Must_Restart : out Boolean;
+      Straight_Alpha : Boolean := False)
      with Global => (In_Out => (Engine, Desktop_Vulkan_Startup.Engine)),
        Pre => Valid and Desktop_Vulkan_Startup.Valid,
        Post => Valid and Desktop_Vulkan_Startup.Valid;

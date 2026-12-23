@@ -131,20 +131,28 @@ is
    end Build_MSC;
 
    procedure Build_UIH_Text
-     (DLCI      : RFCOMM_DLCI;
-      Initiator : Boolean;
-      Text      : String;
-      Packet    : out RFCOMM_Packet)
+     (DLCI           : RFCOMM_DLCI;
+      Initiator      : Boolean;
+      Text           : String;
+      Packet         : out RFCOMM_Packet;
+      Return_Credits : Octet := 0)
    is
+      With_Credit : constant Boolean :=
+        Return_Credits > 0 and then DLCI /= DLCI_Control;
+      Payload_Off : constant Positive := (if With_Credit then 5 else 4);
    begin
-      Packet := (Length => Text'Length + 4, Data => [others => 0]);
+      Packet := (Length => Text'Length + (if With_Credit then 5 else 4),
+                 Data   => [others => 0]);
       Packet.Data (1) := Make_Address (DLCI, CR => Initiator);
-      Packet.Data (2) := Ctrl_UIH;
+      Packet.Data (2) := (if With_Credit then Ctrl_UIH or 16#10# else Ctrl_UIH);
       Packet.Data (3) := Octet (Shift_Left (Unsigned_8 (Text'Length), 1) or 1);
+      if With_Credit then
+         Packet.Data (4) := Return_Credits;
+      end if;
       for I in 0 .. Text'Length - 1 loop
-         Packet.Data (4 + I) := Octet (Character'Pos (Text (Text'First + I)));
+         Packet.Data (Payload_Off + I) := Octet (Character'Pos (Text (Text'First + I)));
       end loop;
-      Packet.Data (Text'Length + 4) := Compute_FCS (Packet.Data (1 .. 2));
+      Packet.Data (Packet.Length) := Compute_FCS (Packet.Data (1 .. 2));
    end Build_UIH_Text;
 
    procedure Decode_Frame

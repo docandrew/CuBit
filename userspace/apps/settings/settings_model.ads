@@ -212,6 +212,20 @@ package Settings_Model with SPARK_Mode => On is
       BT_Dev_Watch,
       BT_Dev_Other);
 
+   --  Authoritative per-peer connection phase from bluetooth.svc (mirrors
+   --  CuBit.Bluetooth_Types.Peer_Phase so Settings remains 100% stateless).
+   type BT_Peer_Phase is
+     (BT_Phase_Discovered,
+      BT_Phase_Pairing,
+      BT_Phase_Paired,
+      BT_Phase_Connecting,
+      BT_Phase_Configuring_Audio,
+      BT_Phase_Connected_Audio,
+      BT_Phase_Audio_Suspended,
+      BT_Phase_Connected_HID,
+      BT_Phase_Connected_Generic,
+      BT_Phase_Failed);
+
    type BT_Device_Row is record
       Addr_Packed : Interfaces.Unsigned_64 := 0;
       Addr_Text   : Short_Line;
@@ -219,6 +233,7 @@ package Settings_Model with SPARK_Mode => On is
       Has_Name    : Boolean := False;
       Is_BLE      : Boolean := False;
       Kind        : BT_Device_Kind := BT_Dev_Other;
+      Phase       : BT_Peer_Phase := BT_Phase_Discovered;
       RSSI        : Integer range -128 .. 127 := -127;
       Has_Battery : Boolean := False;
       Battery_Pct : Natural range 0 .. 100 := 0;
@@ -231,24 +246,26 @@ package Settings_Model with SPARK_Mode => On is
    type BT_Device_Array is array (BT_Device_Index) of BT_Device_Row;
 
    type BT_State is record
-      Available          : Boolean := False;
-      Adapter_Status     : BT_Adapter_Status := BT_Unavailable;
-      Powered            : Boolean := False;
-      Scanning           : Boolean := False;
-      Realtek            : Boolean := False;
-      FW_Patched         : Boolean := False;
-      Show_Unnamed       : Boolean := False;
-      Hidden_Unnamed     : BT_Device_Count := 0;
-      Local_Addr         : Short_Line;
-      Controller_Label   : Short_Line;
-      A2DP_Active        : Boolean := False;
-      A2DP_Sink_Name     : Short_Line;
-      A2DP_Battery_Known : Boolean := False;
-      A2DP_Battery_Pct   : Natural range 0 .. 100 := 0;
-      Devices            : BT_Device_Array;
-      Total              : BT_Device_Count := 0;
-      Selected           : BT_Device_Count := 0;
-      Scroll             : Natural := 0;
+      Available           : Boolean := False;
+      Adapter_Status      : BT_Adapter_Status := BT_Unavailable;
+      Powered             : Boolean := False;
+      Scanning            : Boolean := False;
+      Radio_Busy          : Boolean := False;
+      Realtek             : Boolean := False;
+      FW_Patched          : Boolean := False;
+      Show_Unnamed        : Boolean := False;
+      Hidden_Unnamed      : BT_Device_Count := 0;
+      Local_Addr          : Short_Line;
+      Controller_Label    : Short_Line;
+      A2DP_Active         : Boolean := False;
+      A2DP_Sink_Name      : Short_Line;
+      A2DP_Battery_Known  : Boolean := False;
+      A2DP_Battery_Pct    : Natural range 0 .. 100 := 0;
+      A2DP_Battery_Detail : Short_Line;
+      Devices             : BT_Device_Array;
+      Total               : BT_Device_Count := 0;
+      Selected            : BT_Device_Count := 0;
+      Scroll              : Natural := 0;
    end record;
 
    function BT_Device_Kind_Label (Row : BT_Device_Row) return String;
@@ -509,7 +526,8 @@ package Settings_Model with SPARK_Mode => On is
       Is_BLE      : Boolean := False;
       Has_Battery : Boolean := False;
       Battery_Pct : Natural := 0;
-      Telemetry   : String  := "");
+      Telemetry   : String  := "";
+      Phase       : BT_Peer_Phase := BT_Phase_Discovered);
    procedure Sort_BT_Devices
      (M         : in out Model_State;
       Keep_Addr : Interfaces.Unsigned_64 := 0);

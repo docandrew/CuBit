@@ -16,6 +16,9 @@ package Desktop_Status_Art is
    function Camera_Record return Icon_Ref;
    function Microphone return Icon_Ref;
    function Bluetooth return Icon_Ref;
+   function Headphones return Icon_Ref;
+   function Mouse return Icon_Ref;
+   function Devices return Icon_Ref;
    function Lookup (Name : String) return Icon_Ref;
 
    procedure Draw (C : CuBit.UI.Canvas; X, Y : Natural; Ref : Icon_Ref);

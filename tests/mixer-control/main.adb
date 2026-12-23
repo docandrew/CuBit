@@ -50,9 +50,10 @@ begin
          for Dev in Unsigned_64 range 0 .. 4 loop
             pragma Assert
               (Master (16#050A#, Len, [Dev, 0, 0, 0]) =
-               (Len = 1 and then Dev in 1 .. 2));
+               (Len = 1 and then Dev in 1 .. 3));
          end loop;
       end loop;
+      pragma Assert (not Master (16#050A#, 1, [3, 1, 0, 0]));
       pragma Assert (not Master (16#050A#, 1, [1, 1, 0, 0]));
       pragma Assert (not Master (16#050A#, 1, [2, 0, 1, 0]));
       pragma Assert (not Master (16#050A#, 1, [2, 0, 0, 1]));

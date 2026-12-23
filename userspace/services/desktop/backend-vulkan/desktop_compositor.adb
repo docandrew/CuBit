@@ -84,7 +84,8 @@ procedure Draw_Output
       Damage : CuBit.Display_Geometry.Physical_Rectangle;
       Key : Compositor_Source_Content.Source_Key;
       Version : Compositor_Source_Content.Content_Version;
-      Secondary : Boolean; Drawn, Must_Restart : out Boolean)
+      Secondary : Boolean; Drawn, Must_Restart : out Boolean;
+      Straight_Alpha : Boolean := False)
   with Pre => Valid and Desktop_Vulkan_Startup.Valid,
     Post => Valid and Desktop_Vulkan_Startup.Valid;
 procedure Note_Source_Change
@@ -382,7 +383,8 @@ package body GPU with Refined_State => (State => (Scene, Sources, Backdrops, Las
       Damage : CuBit.Display_Geometry.Physical_Rectangle;
       Key : Compositor_Source_Content.Source_Key;
       Version : Compositor_Source_Content.Content_Version;
-      Secondary : Boolean; Drawn, Must_Restart : out Boolean) is
+      Secondary : Boolean; Drawn, Must_Restart : out Boolean;
+      Straight_Alpha : Boolean := False) is
       OK : Boolean;
       use type CuBit.Display_Geometry.Output;
    begin
@@ -390,7 +392,8 @@ package body GPU with Refined_State => (State => (Scene, Sources, Backdrops, Las
       Drawn := True;
       if Must_Restart or not Captured then return; end if;
       if Source_Bytes > Compositor_Formats.Byte_Count (Natural'Last) then Captured := False; return; end if;
-      G.Images.Capture (Scene, Sources, Key, Version, Source, Natural (Source_Bytes), Surface, Damage, OK);
+      G.Images.Capture (Scene, Sources, Key, Version, Source, Natural (Source_Bytes), Surface, Damage, OK,
+        Over => Straight_Alpha, Straight_Alpha => Straight_Alpha);
       Captured := OK;
    end Draw_Output;
    procedure Note_Source_Change
@@ -740,9 +743,10 @@ procedure Draw_Output
       Damage : CuBit.Display_Geometry.Physical_Rectangle;
       Key : Compositor_Source_Content.Source_Key;
       Version : Compositor_Source_Content.Content_Version;
-      Secondary : Boolean; Drawn, Must_Restart : out Boolean) is
+      Secondary : Boolean; Drawn, Must_Restart : out Boolean;
+      Straight_Alpha : Boolean := False) is
 begin
-if Use_GPU then GPU.Draw_Output (Target, Source, Target_Bytes, Source_Bytes, Screen, Surface, Damage, Key, Version, Secondary, Drawn, Must_Restart); else CPU.Draw_Output (Target, Source, Target_Bytes, Source_Bytes, Screen, Surface, Damage, Secondary, Drawn, Must_Restart); end if;
+if Use_GPU then GPU.Draw_Output (Target, Source, Target_Bytes, Source_Bytes, Screen, Surface, Damage, Key, Version, Secondary, Drawn, Must_Restart, Straight_Alpha); else CPU.Draw_Output (Target, Source, Target_Bytes, Source_Bytes, Screen, Surface, Damage, Secondary, Drawn, Must_Restart); end if;
 end Draw_Output;
 -- Content bookkeeping is kept even while the CPU renderer is selected; it
 -- holds no GPU resources and costs one band union per publication.

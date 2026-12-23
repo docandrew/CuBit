@@ -37,7 +37,9 @@ with CuBit.Bluetooth_BTRTL;
 with CuBit.Bluetooth_L2CAP;
 with CuBit.Bluetooth_SDP;
 with CuBit.Bluetooth_AVDTP_SBC;
+with CuBit.Bluetooth_AVRCP;
 with CuBit.Bluetooth_HID;
+with CuBit.Bluetooth_Session;
 with USB_Configurations;
 with USB_Device_Roles;
 
@@ -52,8 +54,10 @@ procedure Main is
    package BTRTL renames CuBit.Bluetooth_BTRTL;
    package L2CAP renames CuBit.Bluetooth_L2CAP;
    package SDP   renames CuBit.Bluetooth_SDP;
-   package AVDTP renames CuBit.Bluetooth_AVDTP_SBC;
-   package HID   renames CuBit.Bluetooth_HID;
+   package AVDTP   renames CuBit.Bluetooth_AVDTP_SBC;
+   package AVRCP   renames CuBit.Bluetooth_AVRCP;
+   package HID     renames CuBit.Bluetooth_HID;
+   package Session renames CuBit.Bluetooth_Session;
 
    use type HCI.Realtek_Chip_Family, BTRTL.Patch_Format, L2CAP.Conn_Result,
             L2CAP.Config_Result, L2CAP.Channel_State,
@@ -776,10 +780,20 @@ procedure Main is
          Character'Pos ('s'), Character'Pos ('e')];
 
       --  2) Apple Continuity Proximity Pairing (AirPods): Left=90%, Right=80%, Case=60%
-      --     Status bit 5 set (not flipped): Hi_Nib=Left(9), Lo_Nib=Right(8), Case_Lo=6.
+      --     Status bit 5 clear (0x03, OpenPods flip=true): Hi_Nib=Left(9), Lo_Nib=Right(8), Case_Lo=6.
       AirPods_Adv : constant Octet_Array :=
         [13, 16#FF#, 16#4C#, 16#00#,
-         16#07#, 16#19#, 16#01#, 16#0E#, 16#20#, 16#20#, 16#98#, 16#06#, 16#00#, 16#00#];
+         16#07#, 16#19#, 16#01#, 16#0E#, 16#20#, 16#03#, 16#98#, 16#06#, 16#00#, 16#00#];
+
+      --  2b) Live AirPods Pro 2 USB-C (model 0x2024): L=100%, R=100%, Case=closed(0xF)
+      AirPods_Pro2_Adv : constant Octet_Array :=
+        [13, 16#FF#, 16#4C#, 16#00#,
+         16#07#, 16#19#, 16#01#, 16#24#, 16#20#, 16#03#, 16#AA#, 16#8F#, 16#00#, 16#00#];
+
+      --  2c) Live AirPods Pro 2 non-0x01 subtype (0x07): must NOT decode bogus 40% battery
+      AirPods_Subtype07_Adv : constant Octet_Array :=
+        [13, 16#FF#, 16#4C#, 16#00#,
+         16#07#, 16#19#, 16#07#, 16#24#, 16#20#, 16#35#, 16#E4#, 16#E4#, 16#00#, 16#00#];
 
       --  3) Apple Find My / AirTag beacon (0x004C, msg type 0x12)
       AirTag_Adv : constant Octet_Array :=
@@ -815,6 +829,18 @@ procedure Main is
              and then Adv.Case_Battery.Percent = 60 and then Adv.Battery.Known
              and then Adv.Battery.Percent = 80,
              "BLE parses Apple Continuity AirPods Left=90% Right=80% Case=60%");
+
+      BLE.Parse_Advertising_Data (AirPods_Pro2_Adv, Adv);
+      Check (Adv.Category = BLE_Cat_Audio and then Adv.Left_Battery.Known
+             and then Adv.Left_Battery.Percent = 100 and then Adv.Right_Battery.Known
+             and then Adv.Right_Battery.Percent = 100 and then not Adv.Case_Battery.Known
+             and then Adv.Battery.Known and then Adv.Battery.Percent = 100,
+             "BLE parses live AirPods Pro 2 USB-C L=100% R=100% Case=closed");
+
+      BLE.Parse_Advertising_Data (AirPods_Subtype07_Adv, Adv);
+      Check (not Adv.Left_Battery.Known and then not Adv.Right_Battery.Known
+             and then not Adv.Case_Battery.Known and then not Adv.Battery.Known,
+             "BLE ignores Apple 0x07 non-0x01 subtype instead of decoding bogus 40%");
 
       BLE.Parse_Advertising_Data (AirTag_Adv, Adv);
       Check (Adv.Is_Tracker and then Adv.Category = BLE_Cat_Tracker,
@@ -1133,7 +1159,265 @@ procedure Main is
                 and then Info_Pkt.Data (9) = 16#52#,
                 "L2CAP Encode_Info_Response advertises Signaling+ATT+SMP fixed channels");
       end;
+
+      --  AVRCP (AVCTP PSM 0x0017) Absolute Volume & Control Codec
+      declare
+         use type AVRCP.AVRCP_Volume;
+         Vol_Pkt : AVRCP.AVRCP_Packet;
+         Reg_Pkt : AVRCP.AVRCP_Packet;
+         Act     : AVRCP.Incoming_Action;
+         Get_Cap_Events : constant Octet_Array :=
+           [16#20#, 16#11#, 16#0E#,
+            AVRCP.CType_Status, AVRCP.Subunit_Panel, AVRCP.Opcode_Vendor_Dep,
+            16#00#, 16#19#, 16#58#,
+            AVRCP.PDU_Get_Capabilities, 16#00#, 16#00#, 16#01#, 16#03#];
+         Reg_Vol_Cmd : constant Octet_Array :=
+           [16#30#, 16#11#, 16#0E#,
+            AVRCP.CType_Notify, AVRCP.Subunit_Panel, AVRCP.Opcode_Vendor_Dep,
+            16#00#, 16#19#, 16#58#,
+            AVRCP.PDU_Register_Notification, 16#00#, 16#00#, 16#05#,
+            AVRCP.Event_Volume_Changed, 0, 0, 0, 0];
+         Vol_Changed_Rsp : constant Octet_Array :=
+           [16#42#, 16#11#, 16#0E#,
+            AVRCP.CType_Changed, AVRCP.Subunit_Panel, AVRCP.Opcode_Vendor_Dep,
+            16#00#, 16#19#, 16#58#,
+            AVRCP.PDU_Register_Notification, 16#00#, 16#00#, 16#02#,
+            AVRCP.Event_Volume_Changed, 95];
+      begin
+         Check (AVRCP.Percent_To_Volume (0) = 0 and then AVRCP.Percent_To_Volume (100) = 127
+                and then AVRCP.Volume_To_Percent (102) = 80,
+                "AVRCP volume percent conversion round-trips cleanly");
+         AVRCP.Build_Set_Absolute_Volume (5, 102, Vol_Pkt);
+         Check (Vol_Pkt.Length = 14 and then Vol_Pkt.Data (1) = 16#50#
+                and then Vol_Pkt.Data (10) = AVRCP.PDU_Set_Absolute_Volume
+                and then Vol_Pkt.Data (14) = 102,
+                "AVRCP Build_Set_Absolute_Volume encodes PDU 0x50 vol=102");
+         AVRCP.Build_Register_Volume_Changed (6, Reg_Pkt);
+         Check (Reg_Pkt.Length = 18 and then Reg_Pkt.Data (10) = AVRCP.PDU_Register_Notification
+                and then Reg_Pkt.Data (14) = AVRCP.Event_Volume_Changed,
+                "AVRCP Build_Register_Volume_Changed encodes EVENT_VOLUME_CHANGED");
+         AVRCP.Handle_AVCTP_PDU (Get_Cap_Events, 102, Act);
+         Check (Act.Has_Reply and then Act.Reply.Length = 16
+                and then Act.Reply.Data (4) = AVRCP.CType_Stable
+                and then Act.Reply.Data (16) = AVRCP.Event_Volume_Changed,
+                "AVRCP Handle_AVCTP_PDU advertises EVENT_VOLUME_CHANGED capability");
+         AVRCP.Handle_AVCTP_PDU (Reg_Vol_Cmd, 102, Act);
+         Check (Act.Has_Reply and then Act.Reply.Length = 15
+                and then Act.Reply.Data (4) = AVRCP.CType_Interim
+                and then Act.Reply.Data (15) = 102,
+                "AVRCP Handle_AVCTP_PDU replies INTERIM with current volume");
+         AVRCP.Handle_AVCTP_PDU (Vol_Changed_Rsp, 102, Act);
+         Check (not Act.Has_Reply and then Act.Has_Volume and then Act.Volume = 95
+                and then Act.Is_Vol_Changed,
+                "AVRCP Handle_AVCTP_PDU decodes peer CHANGED volume notification");
+      end;
    end Test_HFP_And_RPA;
+
+   procedure Test_Session_Virtual_Headsets is
+      use type Session.Radio_Action, Session.Audio_State, Session.Audio_Action;
+      AirPods : constant BD_Addr := [16#11#, 16#22#, 16#33#, 16#44#, 16#55#, 16#66#];
+      Sony    : constant BD_Addr := [16#AA#, 16#BB#, 16#CC#, 16#DD#, 16#EE#, 16#FF#];
+      Radio   : Session.Radio_Context := Session.Initial_Radio_Context;
+      Audio   : Session.Audio_Context := Session.Initial_Audio_Context;
+      R_Act   : Session.Radio_Action;
+      A_Act   : Session.Audio_Action;
+      Perm    : Boolean;
+      Now     : Timestamp_Ms := 1_000;
+   begin
+      --  1. Protocol wire packing for Radio_State, State_Epoch, Peer_Phase
+      declare
+         AW : constant Unsigned_64 :=
+           Proto.Pack_Adapter_Word
+             (Ready, Proto.Adapter_Flag_Powered, 4, 1,
+              Radio => Radio_Sniffing_BLE, Epoch => 1234);
+         PW : constant Unsigned_64 :=
+           Proto.Pack_Profile_Meta
+             (Profile_A2DP_Sink, 16#002A#, 11,
+              Battery  => (Known => True, Percent => 85),
+              Category => BLE_Cat_Audio,
+              Phase    => Peer_Connected_Audio);
+      begin
+         Check (Proto.Radio_State_Of (AW) = Radio_Sniffing_BLE
+                and then Proto.State_Epoch_Of (AW) = 1234,
+                "Bluetooth_Protocol Pack_Adapter_Word round-trips Radio_State & State_Epoch");
+         Check (Proto.Peer_Phase_Of (PW) = Peer_Connected_Audio
+                and then Proto.Battery_Of (PW).Known
+                and then Proto.Battery_Of (PW).Percent = 85,
+                "Bluetooth_Protocol Pack_Profile_Meta round-trips Peer_Phase & Battery");
+      end;
+
+      --  2. HFP RFCOMM UIH credit-return codec round-trip (prevents 7-cmd stall)
+      declare
+         Pkt : HFP.RFCOMM_Packet;
+         Frm : HFP.Decoded_RFCOMM_Frame;
+         St  : Decode_Status;
+      begin
+         HFP.Build_UIH_Text (DLCI => 4, Initiator => True, Text => "OK",
+                             Packet => Pkt, Return_Credits => 4);
+         HFP.Decode_Frame (Pkt.Data (1 .. Pkt.Length), Frm, St);
+         Check (St = OK and then Frm.DLCI = 4 and then Frm.Has_Credits
+                and then Frm.Credits = 4 and then Frm.Info_Len = 2,
+                "HFP Build_UIH_Text credit-based flow control encodes & decodes cleanly");
+      end;
+
+         --  2b. HCI Number Of Completed Packets (0x13) credit flow-control codec
+         declare
+            NCP_Frame : constant Octet_Array :=
+              [16#13#, 9, 2,
+               16#01#, 16#00#, 3, 0,
+               16#02#, 16#00#, 2, 0];
+            Done_N : Natural := 0;
+            St_N   : Decode_Status;
+         begin
+            HCI.Decode_Num_Completed_Packets (NCP_Frame, Done_N, St_N);
+            Check (St_N = OK and then Done_N = 5,
+                   "HCI Decode_Num_Completed_Packets sums completed ACL credits across handles");
+         end;
+
+         --  3. Radio Arbiter mutual exclusion & preemption invariants
+      for S in Radio_State loop
+         if S /= Radio_Idle then
+            Check (not Session.Radio_Table (S, Session.REv_Start_Sniff).Permitted,
+                   "Radio_Table forbids starting passive BLE sniff outside Radio_Idle");
+         end if;
+      end loop;
+      Session.Step_Radio (Radio, Session.REv_Init_Start, Now, Null_BD_Addr, R_Act, Perm);
+      Check (Perm and then Radio.State = Radio_Initializing, "Radio transitions Off -> Initializing");
+      Session.Step_Radio (Radio, Session.REv_Init_Done, Now, Null_BD_Addr, R_Act, Perm);
+      Check (Perm and then Radio.State = Radio_Idle, "Radio transitions Initializing -> Idle");
+
+      --  Passive BLE sniff starts from Idle and preempts cleanly on Pair
+      Session.Tick_Radio (Radio, Now, Want_BLE_Sniff => True, Action => R_Act);
+      Check (R_Act = Session.RAct_Start_Passive_Sniff and then Radio.State = Radio_Sniffing_BLE,
+             "Tick_Radio starts passive BLE sniff when Idle with connected audio");
+      Session.Step_Radio (Radio, Session.REv_Start_Pair, Now + 500, AirPods, R_Act, Perm);
+      Check (Perm and then R_Act = Session.RAct_Stop_Sniff_And_Connect
+             and then Radio.State = Radio_Pairing
+             and then Radio.Target_Addr = AirPods,
+             "REv_Start_Pair unconditionally stops passive BLE sniff before paging");
+
+      --  Stateless UI projection while pairing
+      Check (Session.Derive_Peer_Phase
+               (Radio, Audio, AirPods, Null_BD_Addr, False, False, False, False) = Peer_Pairing,
+             "Derive_Peer_Phase reports Peer_Pairing while Radio_Pairing target");
+
+      --  Pairing watchdog timeout cleans up cleanly
+      Session.Tick_Radio
+        (Radio, Now + 500 + Timestamp_Ms (Session.Pair_Timeout_Ms),
+         Want_BLE_Sniff => False, Action => R_Act);
+      Check (R_Act = Session.RAct_Cancel_Pending_And_Idle and then Radio.State = Radio_Idle,
+             "Radio pairing watchdog returns cleanly to Radio_Idle");
+
+      --  4. Virtual AirPods Pro 2 end-to-end torture transcript (YouTube ad -> video)
+      Now := 50_000;
+      Session.Step_Radio (Radio, Session.REv_Start_Scan, Now, Null_BD_Addr, R_Act, Perm);
+      Check (Perm and then Radio.State = Radio_Scanning, "AirPods transcript: scan started");
+      Session.Step_Radio (Radio, Session.REv_Start_Pair, Now + 1_000, AirPods, R_Act, Perm);
+      Check (Perm and then R_Act = Session.RAct_Stop_Scan_And_Connect
+             and then Radio.State = Radio_Pairing,
+             "AirPods transcript: pair stops active scan first");
+      Session.Step_Radio (Radio, Session.REv_Link_Settled, Now + 2_000, Null_BD_Addr, R_Act, Perm);
+      Check (Perm and then Radio.State = Radio_Idle, "AirPods transcript: link encrypted & settled");
+
+      --  Full SDP -> AVDTP -> Streaming sequence
+      Session.Step_Audio (Audio, Session.AEv_Begin_SDP, Now + 2_100, A_Act, Perm);
+      Check (Perm and then A_Act = Session.AAct_Open_SDP, "AirPods transcript: open SDP");
+      Check (Session.Derive_Peer_Phase
+               (Radio, Audio, AirPods, AirPods, True, True, False, False) = Peer_Configuring_Audio,
+             "Derive_Peer_Phase reports Peer_Configuring_Audio during AVDTP setup");
+      Session.Step_Audio (Audio, Session.AEv_SDP_Found_AVDTP, Now + 2_200, A_Act, Perm);
+      Check (Perm and then A_Act = Session.AAct_Open_AVDTP_Sig, "AirPods transcript: open AVDTP sig");
+      Session.Step_Audio (Audio, Session.AEv_L2CAP_Sig_Open, Now + 2_300, A_Act, Perm);
+      Check (Perm and then A_Act = Session.AAct_Send_Discover, "AirPods transcript: AVDTP Discover");
+      Session.Step_Audio (Audio, Session.AEv_Discover_OK, Now + 2_400, A_Act, Perm);
+      Check (Perm and then A_Act = Session.AAct_Send_Get_Caps, "AirPods transcript: AVDTP GetCaps");
+      Session.Step_Audio (Audio, Session.AEv_Caps_OK, Now + 2_500, A_Act, Perm);
+      Check (Perm and then A_Act = Session.AAct_Send_Set_Config, "AirPods transcript: AVDTP SetConfig");
+      Session.Step_Audio (Audio, Session.AEv_Config_OK, Now + 2_600, A_Act, Perm);
+      Check (Perm and then A_Act = Session.AAct_Send_Open, "AirPods transcript: AVDTP Open");
+      Session.Step_Audio (Audio, Session.AEv_Open_OK, Now + 2_700, A_Act, Perm);
+      Check (Perm and then A_Act = Session.AAct_Open_AVDTP_Media, "AirPods transcript: open media L2CAP");
+      Session.Step_Audio (Audio, Session.AEv_L2CAP_Media_Open, Now + 2_800, A_Act, Perm);
+      Check (Perm and then A_Act = Session.AAct_Send_Start, "AirPods transcript: AVDTP Start");
+      Session.Step_Audio (Audio, Session.AEv_Start_OK, Now + 2_900, A_Act, Perm);
+      Check (Perm and then Audio.State = Session.Audio_Streaming
+             and then Audio.RTP_Seq = 0 and then Audio.RTP_TS = 0,
+             "AirPods transcript: streaming active at RTP (0, 0)");
+      Check (Session.Derive_Peer_Phase
+               (Radio, Audio, AirPods, AirPods, True, True, False, False) = Peer_Connected_Audio,
+             "Derive_Peer_Phase reports Peer_Connected_Audio when streaming");
+
+      --  Simulate 10 RTP packets during YouTube ad (4 SBC frames * 128 = 512 samples each)
+      for P in 1 .. 10 loop
+         Session.Advance_RTP_Packet (Audio, 512);
+      end loop;
+      Check (Audio.RTP_Seq = 10 and then Audio.RTP_TS = 5_120 and then Audio.Stream_Has_Played,
+             "AirPods transcript: 10 RTP packets advance Seq=10 TS=5120");
+
+      --  Ad ends -> AirPods send AVDTP_SUSPEND
+      Session.Step_Audio (Audio, Session.AEv_Peer_Suspend, Now + 10_000, A_Act, Perm);
+      Check (Perm and then Audio.State = Session.Audio_Suspended
+             and then A_Act = Session.AAct_Accept_Suspend,
+             "AirPods transcript: peer AVDTP_SUSPEND moves to Audio_Suspended");
+      Check (Session.Derive_Peer_Phase
+               (Radio, Audio, AirPods, AirPods, True, True, False, False) = Peer_Audio_Suspended,
+             "Derive_Peer_Phase reports Peer_Audio_Suspended while idle");
+
+      --  Video begins -> audio arrives -> first AVDTP_START rejected -> retried -> accepted!
+      Session.Step_Audio (Audio, Session.AEv_Audio_Available, Now + 10_200, A_Act, Perm);
+      Check (Perm and then A_Act = Session.AAct_Send_Start
+             and then Audio.State = Session.Audio_Starting,
+             "AirPods transcript: audio resumes with AVDTP_START");
+      Session.Step_Audio (Audio, Session.AEv_Start_Reject, Now + 10_250, A_Act, Perm);
+      Check (Perm and then Audio.State = Session.Audio_Suspended and then Audio.Start_Retries = 1,
+             "AirPods transcript: AVDTP_START reject cleanly returns to Suspended for retry");
+      Session.Step_Audio (Audio, Session.AEv_Audio_Available, Now + 10_300, A_Act, Perm);
+      Session.Step_Audio (Audio, Session.AEv_Start_OK, Now + 10_350, A_Act, Perm);
+      Check (Perm and then Audio.State = Session.Audio_Streaming
+             and then Audio.RTP_Seq = 10
+             and then Audio.RTP_TS = 5_120 + Session.RTP_Resume_Gap_Samples
+             and then Audio.Start_Retries = 0,
+             "AirPods transcript: RFC 3550 RTP stays strictly monotonic across suspend/resume");
+
+      --  Disconnect resets RTP cleanly
+      Session.Step_Audio (Audio, Session.AEv_Close_Or_Disconnect, Now + 15_000, A_Act, Perm);
+      Check (Audio.State = Session.Audio_Idle and then Audio.RTP_Seq = 0 and then Audio.RTP_TS = 0,
+             "AirPods transcript: disconnect cleanly resets Audio session & RTP");
+
+      --  5. Virtual Sony WH-1000XM5 torture transcript: SDP timeout fallback + retry exhaustion
+      Now := 90_000;
+      Session.Step_Audio (Audio, Session.AEv_Begin_SDP, Now, A_Act, Perm);
+      Session.Tick_Audio (Audio, Now + Timestamp_Ms (Session.Audio_SDP_Timeout_Ms), A_Act);
+      Check (A_Act = Session.AAct_Open_AVDTP_Sig and then Audio.State = Session.Audio_Sig_Wait,
+             "Sony WH-1000XM5 transcript: SDP timeout automatically falls back to direct AVDTP");
+
+      --  Incoming AVDTP collision during SDP wait
+      Session.Step_Audio (Audio, Session.AEv_Close_Or_Disconnect, Now + 4_000, A_Act, Perm);
+      Session.Step_Audio (Audio, Session.AEv_Begin_SDP, Now + 4_100, A_Act, Perm);
+      Session.Step_Audio (Audio, Session.AEv_Incoming_AVDTP_Sig, Now + 4_200, A_Act, Perm);
+      Check (Perm and then Audio.State = Session.Audio_Sig_Wait,
+             "Sony WH-1000XM5 transcript: incoming AVDTP during SDP wait transitions cleanly");
+
+      --  Bounded AVDTP_START retry exhaustion
+      Session.Step_Audio (Audio, Session.AEv_L2CAP_Sig_Open, Now + 4_300, A_Act, Perm);
+      Session.Step_Audio (Audio, Session.AEv_Discover_OK, Now + 4_400, A_Act, Perm);
+      Session.Step_Audio (Audio, Session.AEv_Caps_OK, Now + 4_500, A_Act, Perm);
+      Session.Step_Audio (Audio, Session.AEv_Config_OK, Now + 4_600, A_Act, Perm);
+      Session.Step_Audio (Audio, Session.AEv_Open_OK, Now + 4_700, A_Act, Perm);
+      Session.Step_Audio (Audio, Session.AEv_L2CAP_Media_Open, Now + 4_800, A_Act, Perm);
+      for Try in 1 .. Session.Max_Start_Retries loop
+         Session.Step_Audio (Audio, Session.AEv_Start_Reject, Now + 4_900 + Timestamp_Ms (Try * 100), A_Act, Perm);
+         Check (Audio.State = Session.Audio_Suspended,
+                "Sony WH-1000XM5 transcript: retry within budget suspends cleanly");
+         Session.Step_Audio (Audio, Session.AEv_Audio_Available, Now + 4_950 + Timestamp_Ms (Try * 100), A_Act, Perm);
+      end loop;
+      Session.Step_Audio (Audio, Session.AEv_Start_Reject, Now + 6_000, A_Act, Perm);
+      Check (A_Act = Session.AAct_Reset_Session and then Audio.State = Session.Audio_Idle,
+             "Sony WH-1000XM5 transcript: exhausting AVDTP_START retry budget resets cleanly");
+      Check (Session.Derive_Peer_Phase
+               (Radio, Audio, Sony, Null_BD_Addr, True, False, False, False) = Peer_Paired,
+             "Sony WH-1000XM5 transcript: powered-off paired headset reports Peer_Paired");
+   end Test_Session_Virtual_Headsets;
 
 begin
    Test_Types_And_Wire;
@@ -1147,6 +1431,7 @@ begin
    Test_HID;
    Test_BLE_And_GATT;
    Test_HFP_And_RPA;
+   Test_Session_Virtual_Headsets;
 
    Put_Line ("bluetooth_tests:" & Passed'Image & " passed," & Failed'Image & " failed");
    if Failed /= 0 then

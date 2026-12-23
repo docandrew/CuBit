@@ -167,6 +167,12 @@ is
       Packet : out HCI_Command_Packet)
    with Global => null, Post => Packet.Length = 16;
 
+   procedure Build_Accept_Connection_Request
+     (Peer   : BD_Addr;
+      Role   : Octet;
+      Packet : out HCI_Command_Packet)
+   with Global => null, Post => Packet.Length = 10;
+
    procedure Build_Disconnect
      (Handle : Active_Conn_Handle;
       Reason : HCI_Status;
@@ -356,6 +362,18 @@ is
       Status : out Decode_Status)
    with Global => null;
 
+   type Connection_Request_Info is record
+      Peer      : BD_Addr        := Null_BD_Addr;
+      CoD       : Class_Of_Device := 0;
+      Link_Type : Octet          := 0;
+   end record;
+
+   procedure Decode_Connection_Request
+     (Frame  : Octet_Array;
+      Info   : out Connection_Request_Info;
+      Status : out Decode_Status)
+   with Global => null;
+
    type Disconnection_Complete_Info is record
       Event_Status : HCI_Status  := HCI_Hardware_Failure;
       Handle       : Conn_Handle := No_Conn_Handle;
@@ -534,6 +552,16 @@ is
 
    --  Encodes a Realtek 0xFC20 firmware download fragment.
    --  Wire index wraps modulo 127 (0..126) and sets bit 7 (0x80) on Is_Last.
+   --  Decodes Number Of Completed Packets (0x13, Core Spec Vol 4 Part E §7.7.19)
+   --  and returns the total completed ACL packets across all reported handles.
+   procedure Decode_Num_Completed_Packets
+     (Frame           : Octet_Array;
+      Total_Completed : out Natural;
+      Status          : out Decode_Status)
+   with
+      Global => null,
+      Post   => Total_Completed <= 65_535;
+
    procedure Build_RTL_Download_Fragment
      (Fragment_Seq : Natural;
       Is_Last      : Boolean;

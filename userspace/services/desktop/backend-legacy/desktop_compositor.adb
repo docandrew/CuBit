@@ -71,8 +71,9 @@ package body Desktop_Compositor with SPARK_Mode,
       Damage : CuBit.Display_Geometry.Physical_Rectangle;
       Key : Compositor_Source_Content.Source_Key;
       Version : Compositor_Source_Content.Content_Version;
-      Secondary : Boolean; Drawn, Must_Restart : out Boolean) is
-      pragma Unreferenced (Key, Version);
+      Secondary : Boolean; Drawn, Must_Restart : out Boolean;
+      Straight_Alpha : Boolean := False) is
+      pragma Unreferenced (Key, Version, Straight_Alpha);
    begin
       Renderer.Draw_Output (Target, Source, Target_Bytes, Source_Bytes, Screen, Surface,
         Damage, Secondary, Drawn, Must_Restart);

@@ -112,7 +112,8 @@ package Desktop_Compositor with SPARK_Mode, Abstract_State => Engine is
       Damage : CuBit.Display_Geometry.Physical_Rectangle;
       Key : Compositor_Source_Content.Source_Key;
       Version : Compositor_Source_Content.Content_Version;
-      Secondary : Boolean; Drawn, Must_Restart : out Boolean)
+      Secondary : Boolean; Drawn, Must_Restart : out Boolean;
+      Straight_Alpha : Boolean := False)
      with Global => (Proof_In => Engine);
    -- Software renderers read client mappings directly: no persistent copies.
    procedure Note_Source_Change

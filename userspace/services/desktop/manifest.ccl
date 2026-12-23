@@ -50,12 +50,6 @@
     (service "camera" "camera")
     # Bluetooth device battery summary in the Deskbar Power section (bluetooth.svc role 65).
     (service "bluetooth" "bluetooth")
-    # System Snapshots UI (Settings > Snapshots): thin IPC client only,
-    # zero Storehouse/toolchain/vault filesystem scopes.
-    (service "snapshots-observer" "snapshots-observer")
-    (service "snapshots-control" "snapshots-control")
-    # Code Signing status & local builder key init on Settings > Security.
-    (service "secrets" "secrets")
     # Wallpapers and icons (docs/assets.md): read-only, exactly the wallpaper
     # and icon packages on each image's system volume; system.assets.root
     # names the asset root.
@@ -71,7 +65,7 @@
     # CPU-bound peers): its present path spends the same budget (LAT-002).
     # Desktop runs without it where no grant covers it (ordinary wakes).
     (scheduling "urgency" 2500 10000)]
-  optional => ["mixer-control" "wifi" "netmgr" "power" "power-sources" "graphics-poster" "clock" "hwkey" "camera" "bluetooth" "snapshots-observer" "snapshots-control" "secrets" "urgency"]
+  optional => ["mixer-control" "wifi" "netmgr" "power" "power-sources" "graphics-poster" "clock" "hwkey" "camera" "bluetooth" "urgency"]
   scopes => [
     (config [File_Right.Read File_Right.Write] "desktop.appearance.")
     # The Apps menu entries (Desktop_Launch).
