@@ -1,6 +1,8 @@
+diff --git a/src/intel/vulkan/anv_perf.c b/src/intel/vulkan/anv_perf.c
+index 4e3dc23..81a6f6f 100644
 --- a/src/intel/vulkan/anv_perf.c
 +++ b/src/intel/vulkan/anv_perf.c
-@@ -36,6 +36,17 @@
+@@ -39,6 +39,17 @@
  void
  anv_physical_device_init_perf(struct anv_physical_device *device, int fd)
  {
@@ -18,7 +20,7 @@
     struct intel_perf_config *perf = intel_perf_new(NULL);
  
     intel_perf_init_metrics(perf, &device->info, fd,
-@@ -86,6 +97,7 @@
+@@ -112,6 +123,7 @@ anv_physical_device_init_perf(struct anv_physical_device *device, int fd)
  
  err:
     intel_perf_free(perf);

@@ -1,6 +1,8 @@
+diff --git a/src/intel/dev/intel_device_info.c b/src/intel/dev/intel_device_info.c
+index a9fd2d7..3dbe8b2 100644
 --- a/src/intel/dev/intel_device_info.c
 +++ b/src/intel/dev/intel_device_info.c
-@@ -1665,6 +1665,19 @@
+@@ -1813,6 +1813,19 @@ intel_device_info_init_common(int pci_id, bool building,
     return true;
  }
  
@@ -20,7 +22,7 @@
  static void
  intel_device_info_apply_workarounds(struct intel_device_info *devinfo)
  {
-@@ -1859,6 +1872,20 @@
+@@ -2007,6 +2020,20 @@ intel_device_info_calc_engine_prefetch(const struct intel_device_info *devinfo,
     return 512;
  }
  
@@ -41,7 +43,7 @@
  static void
  intel_device_info_update_after_hwconfig(struct intel_device_info *devinfo)
  {
-@@ -2004,15 +2031,7 @@
+@@ -2152,15 +2179,7 @@ intel_get_device_info_from_fd(int fd, struct intel_device_info *devinfo, int min
     assert(devinfo->subslice_total >= 1 || devinfo->ver <= 7);
     devinfo->subslice_total = MAX2(devinfo->subslice_total, 1);
  
@@ -58,9 +60,11 @@
  
     return true;
  }
+diff --git a/src/intel/dev/intel_device_info.h b/src/intel/dev/intel_device_info.h
+index 11d8826..e57b8f3 100644
 --- a/src/intel/dev/intel_device_info.h
 +++ b/src/intel/dev/intel_device_info.h
-@@ -186,6 +186,14 @@
+@@ -186,6 +186,14 @@ intel_vram_all_mappable(const struct intel_device_info *devinfo)
  }
  
  bool intel_get_device_info_from_fd(int fh, struct intel_device_info *devinfo, int min_ver, int max_ver);

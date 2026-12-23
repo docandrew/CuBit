@@ -31,7 +31,7 @@ case "$software_driver" in
   *) echo 'Expected software driver none or softpipe' >&2; exit 2 ;;
 esac
 host_tree=$(cd "$host_tree" && pwd)
-test "$(<"$source_tree/VERSION")" = 26.2.3
+test "$(<"$source_tree/VERSION")" = 26.3.3
 test -f "$source_tree/src/intel/vulkan/anv_kmd_backend.h"
 grep -q 'void intel_device_info_finalize_runtime' "$source_tree/src/intel/dev/intel_device_info.h"
 grep -q 'define DETECT_OS_CUBIT 1' "$source_tree/src/util/detect_os.h"
@@ -42,9 +42,14 @@ test -x "$host_tree/src/compiler/spirv/vtn_bindgen2"
 # These are build-host generators from the same pinned Mesa baseline. They
 # must not become target libraries or be packaged as CuBit executables.
 export PATH="$host_tree/src/compiler/clc:$host_tree/src/compiler/spirv:$PATH"
+wrap_opts=(--wrap-mode=nofallback)
+if [[ "$vulkan_drivers" == *virtio* ]]; then
+  test -f "$source_tree/subprojects/venus-protocol-1.1.3/meson.build"
+  wrap_opts=(--wrap-mode=nodownload --force-fallback-for=venus-protocol)
+fi
 meson setup "$build_tree" "$source_tree" \
   --cross-file "$cross_file" \
-  --buildtype=release --wrap-mode=nofallback \
+  --buildtype=release "${wrap_opts[@]}" \
   -Dplatforms=[] -Dgallium-drivers="$gallium_drivers" -Dvulkan-drivers="$vulkan_drivers" \
   -Dglx=disabled -Degl=disabled -Dgbm=disabled \
   -Dllvm=disabled -Ddraw-use-llvm=false -Dmesa-clc=system \

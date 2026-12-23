@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Implements complete Decoder Transformer inference on Vulkan 1.1 compute
- * shaders over CuBit's native Mesa 26.2.3 stack (Venus / RADV / ANV):
+ * shaders over CuBit's native Mesa 26.3.3 stack (Venus / RADV / ANV):
  *   - Sub-allocated <= 32 MiB DEVICE_LOCAL weight slabs (up to 64 slabs = 2 GiB)
  *   - Automatic row-slice sharding for > 32 MiB matrices (e.g. LM head)
  *   - Single-command-buffer per-token forward pass (chunked on iGPU for <250ms submits)

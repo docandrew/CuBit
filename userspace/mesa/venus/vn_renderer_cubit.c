@@ -1,7 +1,7 @@
 /*
  * CuBit native Mesa Venus renderer backend (vn_renderer_cubit.c).
  *
- * Implements Mesa 26.2.3's `struct vn_renderer` directly on top of CuBit's
+ * Implements Mesa 26.3.3's `struct vn_renderer` directly on top of CuBit's
  * capability IPC to `virtio-gpu.drv` (0x0A40 .. 0x0A48), with zero Linux DRM,
  * zero libdrm, and zero file descriptors.
  */

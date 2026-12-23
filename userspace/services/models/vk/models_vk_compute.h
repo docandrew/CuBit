@@ -3,7 +3,7 @@
  * Copyright (C) 2026 Jon Andrew
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Works uniformly across CuBit's native Mesa 26.2.3 drivers:
+ * Works uniformly across CuBit's native Mesa 26.3.3 drivers:
  *   - Mesa Venus over VirtIO-GPU (NVIDIA RTX 3090 / Lavapipe in QEMU)
  *   - AMD RADV (radeon-gpu.drv)
  *   - Intel ANV (intel-gpu.drv)
