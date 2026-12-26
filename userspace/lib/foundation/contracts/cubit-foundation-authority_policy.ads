@@ -71,6 +71,7 @@ is
    Role_ACPI_Devices       : constant Role_ID := 78;
    Role_Secrets_Policy     : constant Role_ID := 79;
    Role_TLS_Policy         : constant Role_ID := 80;
+   Role_Devmgr_Guest_Tools : constant Role_ID := 81;
 
    ---------------------------------------------------------------------------
    --  Canonical authority badges (defined ONCE here — zero raw hex copies)
@@ -105,6 +106,7 @@ is
    Badge_ACPI_Devices        : constant Authority_Badge := 16#4143_5049_4445_5653#;
    Badge_Secrets_Policy      : constant Authority_Badge := 16#5343_504F#;
    Badge_TLS_Policy          : constant Authority_Badge := 16#8000_0000_0000_0003#;
+   Badge_Devmgr_Guest_Tools  : constant Authority_Badge := 16#444D_4754_5352_0001#;
 
    --  Sensitivity tier mirrored from CCL.Service_Roles / Domain_Policy.
    type Policy_Tier is (Tier_Standard, Tier_Admin, Tier_TCB);
@@ -120,7 +122,7 @@ is
       Issued_By_FAP : Boolean         := True;
    end record;
 
-   type Policy_Index is range 1 .. 30;
+   type Policy_Index is range 1 .. 31;
    type Policy_Table is array (Policy_Index) of Role_Policy;
 
    Policies : constant Policy_Table :=
@@ -360,6 +362,14 @@ is
              Provider      => Provider_TLS,
              Badge         => Badge_TLS_Policy,
              Level         => Auth_Policy,
+             Tier          => Tier_TCB,
+             System_Only   => True,
+             Refreshable   => False,
+             Issued_By_FAP => True),
+      31 => (Role          => Role_Devmgr_Guest_Tools,
+             Provider      => Provider_Devmgr,
+             Badge         => Badge_Devmgr_Guest_Tools,
+             Level         => Auth_System_TCB,
              Tier          => Tier_TCB,
              System_Only   => True,
              Refreshable   => False,

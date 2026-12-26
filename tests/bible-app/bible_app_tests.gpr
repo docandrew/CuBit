@@ -4,6 +4,7 @@ with "../../userspace/allocator/allocator_runtime_host.gpr";
 --  the reading face registered from a font file, keys and clicks in, state
 --  and frames out.
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 project Bible_App_Tests is
    for Source_Dirs use (".", "build/source", "../../userspace/apps/bible", "../../userspace/lib/bible",
                         "../bible", "../../userspace/lib/input", "../../userspace/lib/ui", "../../userspace/lib/theme",

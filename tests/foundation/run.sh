@@ -179,11 +179,13 @@ if [ "$prove" -eq 1 ]; then
   echo "[foundation] Running GNATprove Level 2 on pure Foundation contracts & policy..."
   alr exec -- gnatprove -P "$here/prove.gpr" -j2 --level=2 --checks-as-errors=on --report=fail \
     -u \
+    cubit-file_picker_codec.adb \
     cubit-foundation-authority_policy.adb \
     cubit-foundation-contracts-acpi.adb \
     cubit-foundation-contracts-config.adb \
     cubit-foundation-contracts-desktop.adb \
     cubit-foundation-contracts-display.adb \
+    cubit-foundation-contracts-file_picker.adb \
     cubit-foundation-contracts-filesystem.adb \
     cubit-foundation-contracts-hwkey.adb \
     cubit-foundation-contracts-installer.adb \

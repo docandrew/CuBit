@@ -124,7 +124,8 @@ is
    Role_ACPI_Devices         : constant Service_Role_Index := 78;
    Role_Secrets_Policy       : constant Service_Role_Index := 79;
    Role_TLS_Policy           : constant Service_Role_Index := 80;
-   Max_Built_In_Role         : constant Service_Role_Index := 80;
+   Role_Devmgr_Guest_Tools   : constant Service_Role_Index := 81;
+   Max_Built_In_Role         : constant Service_Role_Index := 81;
 
    function Roles_Covered (Child, Parent : Role_Set) return Boolean is
      (for all R in Service_Role_Index => (if Child (R) then Parent (R)));

@@ -4,6 +4,8 @@ with Fs_Server.Watches; use Fs_Server.Watches;
 with Fs_Server.Copies; use Fs_Server.Copies;
 with Fs_Server.Locks; use Fs_Server.Locks;
 with Fs_Volumes;
+with NineP_Host;
+with CuBit.Host_Share_Protocol;
 with Fs_Server.Replies; use Fs_Server.Replies;
 
 package body Fs_Server.Handles is
@@ -179,11 +181,19 @@ package body Fs_Server.Handles is
          copyHandleGone (slot);
          lockHandleGone (slot);
       end if;
+      if files (slot).active and then files (slot).filesystemKind = NINEP_FILESYSTEM
+        and then files (slot).hostHandle in 1 .. CuBit.Host_Share_Protocol.Max_Remote_Handles
+      then
+         NineP_Host.Close (CuBit.Host_Share_Protocol.Remote_Handle_ID (files (slot).hostHandle));
+      end if;
       Open_Inodes.Detach (inodeObjects, Open_Inodes.Owner_Index (slot));
       files (slot).active := False;
       parkedIdle (slot) := False;
       files (slot).ownerPID := No_Process;
       files (slot).openRights := 0;
+      files (slot).hostHandle := 0;
+      files (slot).hostSize := 0;
+      files (slot).hostQid := 0;
       files (slot).offset := 0;
       files (slot).objectKind := FILE_OBJECT;
 

@@ -3,6 +3,7 @@
 --  the test double (double/) in place of the engine. Not a CuBit run.
 with "../../userspace/allocator/allocator_runtime_host.gpr";
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 project Debugger_Gui is
    for Languages use ("Ada");
    for Source_Dirs use (".", "double", "build/host", "../../userspace/apps/debugger", "../../userspace/lib/text", "../../userspace/lib/input", "../../userspace/lib/ui",

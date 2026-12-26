@@ -14,12 +14,12 @@
 --  layer reordering, undo stack, live byte-size encoding, and pack browsing.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF;
-with CuBit.CVIF.Codec;
+with CVIF;
+with CVIF.Codec;
 
 package Icon_Studio_Model is
-   package CV renames CuBit.CVIF;
-   package CC renames CuBit.CVIF.Codec;
+   package CV renames CVIF;
+   package CC renames CVIF.Codec;
 
    type Tool_Kind is
      (Tool_Select,

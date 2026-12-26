@@ -14,6 +14,7 @@ with CuBit.Appearance;
 with CuBit.Display_Geometry;
 with CuBit.Display_Layouts;
 with CuBit.Display_Scenes;
+with CuBit.Guest_Clipboard_Protocol;
 with CuBit.Output_Modes;
 with CuBit.Screen_Power;
 with CuBit.Locale;
@@ -363,6 +364,8 @@ package Settings_Model with SPARK_Mode => On is
       BT : BT_State;
 
       --  Page 7: System & Snapshots
+      Guest_Clipboard_Mode : CuBit.Guest_Clipboard_Protocol.Clipboard_Mode :=
+        CuBit.Guest_Clipboard_Protocol.Host_To_Guest;
       Snap_Available    : Boolean := False;
       Snap_Control      : Boolean := False;
       Snap_Busy         : Boolean := False;

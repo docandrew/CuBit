@@ -2,11 +2,11 @@ with CuBit.UI.Vector_Icons;
 package body CuBit.UI.Icon_Targets is
    function Resolve
      (C : Canvas; Bounds : Rect; Badge : Icon_Badges.Badge;
-      Limit : Positive := CuBit.CVIF.Max_Render_Edge) return Target
+      Limit : Positive := CVIF.Max_Render_Edge) return Target
    is
       package G renames Client_Canvas_Geometry;
       use type Icon_Badges.Kind;
-      Edge : constant Natural := Natural'Min (CuBit.CVIF.Max_Render_Edge, Natural'Min (Bounds.w, Bounds.h));
+      Edge : constant Natural := Natural'Min (CVIF.Max_Render_Edge, Natural'Min (Bounds.w, Bounds.h));
       Extra : constant Natural := Icon_Badges.Extra_Width (Badge, Edge);
       Fits : constant Boolean := Bounds.w - Edge >= Extra;
       T : Target;

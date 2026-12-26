@@ -12,13 +12,13 @@ with CCL.Sessions;
 with CCL.UI_Icons;
 with CCL_Icon_View;
 with CuBit.UI.Symbols;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI;
 
 procedure Badge_Tests is
    package View renames CCL_Icon_View;
    package Ops renames CCL.UI_Icons;
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    use type Codec.Decode_Status;
    type Host_State is limited record
       Icon : View.Model;
@@ -282,7 +282,7 @@ begin
       pragma Assert (Cat.Lookup (Ctx, "mail-archive") = Stock.Mail_Archive);
       pragma Assert (Cat.Lookup (Ctx, "archive") /= Stock.Mail_Archive);
       pragma Assert (Cat.Lookup (Ctx, "missing") = Cat.No_Icon);
-      Cat.Register (Ctx, 1, CuBit.UI.Symbols.Bytes'Access, Status);
+      Cat.Register (Ctx, 1, Cat.Pack_Access (CuBit.UI.Symbols.Bytes_Access), Status);
       pragma Assert (Status = Codec.OK);
       Other := Cat.Lookup (Ctx, "pump", 1);
       pragma Assert (Other /= Stock.Pump and Cat.Valid (Ctx, Other));
@@ -293,7 +293,7 @@ begin
       pragma Assert (Pixels /= Previous and Cat.Decode_Count (Ctx) = 1);
       Cat.Unload (Ctx, 1);
       pragma Assert (not Cat.Valid (Ctx, Other));
-      Cat.Register (Ctx, 1, CuBit.UI.Symbols.Bytes'Access, Status);
+      Cat.Register (Ctx, 1, Cat.Pack_Access (CuBit.UI.Symbols.Bytes_Access), Status);
       pragma Assert (not Cat.Valid (Ctx, Other) and Other /= Cat.Lookup (Ctx, "pump", 1));
       Pixels := Blank;
       Cat.Draw (Ctx, C, R, Other);

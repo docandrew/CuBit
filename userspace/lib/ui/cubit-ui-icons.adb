@@ -54,7 +54,7 @@ package body CuBit.UI.Icons is
    procedure Clear (Obj : out Icon_Object) is
    begin
       Obj.Loaded := False;
-      Obj.Program := CuBit.CVIF.Empty_Program;
+      Obj.Program := CVIF.Empty_Program;
       Obj.Dirty := True;
       Obj.Cached_Edge := 0;
       Obj.Dense_Edge := 0;
@@ -76,7 +76,7 @@ package body CuBit.UI.Icons is
 
    procedure Load_Program
      (Obj     : out Icon_Object;
-      Program : CuBit.CVIF.Icon_Program)
+      Program : CVIF.Icon_Program)
    is
    begin
       Clear (Obj);
@@ -87,27 +87,27 @@ package body CuBit.UI.Icons is
 
    procedure Load_Commands
      (Obj      : out Icon_Object;
-      Commands : CuBit.CVIF.Command_Array;
-      Ink      : Color   := CuBit.CVIF.Default_Ink;
+      Commands : CVIF.Command_Array;
+      Ink      : Color   := CVIF.Default_Ink;
       Tintable : Boolean := False)
    is
-      Prog : CuBit.CVIF.Icon_Program;
+      Prog : CVIF.Icon_Program;
    begin
-      CuBit.CVIF.From_Commands (Commands, Prog, Ink => Ink, Tintable => Tintable);
+      CVIF.From_Commands (Commands, Prog, Ink => Ink, Tintable => Tintable);
       Load_Program (Obj, Prog);
    end Load_Commands;
 
    procedure Load_Bytes
      (Obj    : out Icon_Object;
-      Bytes  : CuBit.CVIF.Codec.Byte_Array;
-      Status : out CuBit.CVIF.Codec.Decode_Status)
+      Bytes  : CVIF.Codec.Byte_Array;
+      Status : out CVIF.Codec.Decode_Status)
    is
-      use type CuBit.CVIF.Codec.Decode_Status;
-      Prog : CuBit.CVIF.Icon_Program;
+      use type CVIF.Codec.Decode_Status;
+      Prog : CVIF.Icon_Program;
    begin
       Clear (Obj);
-      CuBit.CVIF.Codec.Decode_Icon (Bytes, Prog, Status);
-      if Status = CuBit.CVIF.Codec.OK then
+      CVIF.Codec.Decode_Icon (Bytes, Prog, Status);
+      if Status = CVIF.Codec.OK then
          Obj.Program := Prog;
          Obj.Loaded := True;
          Obj.Dirty := True;
@@ -116,17 +116,17 @@ package body CuBit.UI.Icons is
 
    procedure Load_From_Pack_Index
      (Obj        : out Icon_Object;
-      Pack_Bytes : CuBit.CVIF.Codec.Byte_Array;
-      Pack       : CuBit.CVIF.Codec.Pack_View;
-      Index      : CuBit.CVIF.Codec.Pack_Icon_Index;
-      Status     : out CuBit.CVIF.Codec.Decode_Status)
+      Pack_Bytes : CVIF.Codec.Byte_Array;
+      Pack       : CVIF.Codec.Pack_View;
+      Index      : CVIF.Codec.Pack_Icon_Index;
+      Status     : out CVIF.Codec.Decode_Status)
    is
-      use type CuBit.CVIF.Codec.Decode_Status;
-      Prog : CuBit.CVIF.Icon_Program;
+      use type CVIF.Codec.Decode_Status;
+      Prog : CVIF.Icon_Program;
    begin
       Clear (Obj);
-      CuBit.CVIF.Codec.Decode_Pack_Icon (Pack_Bytes, Pack, Index, Prog, Status);
-      if Status = CuBit.CVIF.Codec.OK then
+      CVIF.Codec.Decode_Pack_Icon (Pack_Bytes, Pack, Index, Prog, Status);
+      if Status = CVIF.Codec.OK then
          Obj.Program := Prog;
          Obj.Loaded := True;
          Obj.Dirty := True;
@@ -135,18 +135,18 @@ package body CuBit.UI.Icons is
 
    procedure Load_From_Pack_Name
      (Obj        : out Icon_Object;
-      Pack_Bytes : CuBit.CVIF.Codec.Byte_Array;
-      Pack       : CuBit.CVIF.Codec.Pack_View;
+      Pack_Bytes : CVIF.Codec.Byte_Array;
+      Pack       : CVIF.Codec.Pack_View;
       Name       : String;
       Found      : out Boolean;
-      Status     : out CuBit.CVIF.Codec.Decode_Status)
+      Status     : out CVIF.Codec.Decode_Status)
    is
-      Idx : CuBit.CVIF.Codec.Pack_Icon_Count;
+      Idx : CVIF.Codec.Pack_Icon_Count;
    begin
       Clear (Obj);
-      CuBit.CVIF.Codec.Find_Pack_Icon_By_Name (Pack_Bytes, Pack, Name, Found, Idx);
+      CVIF.Codec.Find_Pack_Icon_By_Name (Pack_Bytes, Pack, Name, Found, Idx);
       if not Found or else Idx = 0 then
-         Status := CuBit.CVIF.Codec.Bad_Pack_Name;
+         Status := CVIF.Codec.Bad_Pack_Name;
          return;
       end if;
       Load_From_Pack_Index (Obj, Pack_Bytes, Pack, Idx, Status);
@@ -154,30 +154,30 @@ package body CuBit.UI.Icons is
 
    procedure Load_From_Pack_Codepoint
      (Obj        : out Icon_Object;
-      Pack_Bytes : CuBit.CVIF.Codec.Byte_Array;
-      Pack       : CuBit.CVIF.Codec.Pack_View;
+      Pack_Bytes : CVIF.Codec.Byte_Array;
+      Pack       : CVIF.Codec.Pack_View;
       Codepoint  : Unsigned_32;
       Found      : out Boolean;
-      Status     : out CuBit.CVIF.Codec.Decode_Status)
+      Status     : out CVIF.Codec.Decode_Status)
    is
-      Idx : CuBit.CVIF.Codec.Pack_Icon_Count;
+      Idx : CVIF.Codec.Pack_Icon_Count;
    begin
       Clear (Obj);
-      CuBit.CVIF.Codec.Find_Pack_Icon_By_Codepoint (Pack_Bytes, Pack, Codepoint, Found, Idx);
+      CVIF.Codec.Find_Pack_Icon_By_Codepoint (Pack_Bytes, Pack, Codepoint, Found, Idx);
       if not Found or else Idx = 0 then
-         Status := CuBit.CVIF.Codec.Bad_Codepoint;
+         Status := CVIF.Codec.Bad_Codepoint;
          return;
       end if;
       Load_From_Pack_Index (Obj, Pack_Bytes, Pack, Idx, Status);
    end Load_From_Pack_Codepoint;
 
    procedure Raster
-     (Program : CuBit.CVIF.Icon_Program; Pixels : in out ARGB_Bitmap;
+     (Program : CVIF.Icon_Program; Pixels : in out ARGB_Bitmap;
       Edge : Cache_Edge; Use_Tint : Boolean; Tint : Color)
    is
-      Flat : CuBit.CVIF.Flat_Pixels (0 .. Edge * Edge - 1);
+      Flat : CVIF.Flat_Pixels (0 .. Edge * Edge - 1);
    begin
-      CuBit.CVIF.Rasterize_Flat (Program, Edge, Flat, Use_Tint => Use_Tint, Tint => Tint);
+      CVIF.Rasterize_Flat (Program, Edge, Flat, Use_Tint => Use_Tint, Tint => Tint);
       for PY in 0 .. Edge - 1 loop
          for PX in 0 .. Edge - 1 loop
             Pixels (PY + 1, PX + 1) := Flat (PY * Edge + PX);

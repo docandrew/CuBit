@@ -1,0 +1,16 @@
+# virtio-serial.drv's authority (docs/ccl-driver-manifests.md, CAP-002).
+# Drives QEMU/KVM virtio-serial-pci (1AF4:1003 / 1AF4:1043) multiport
+# character transport for guest-tools.svc (VDAgent & QGA ports).
+(Executable_Manifest
+  identity => "com.cubit.virtio-serial"
+  version => "0.1.0"
+  drives => [
+    (Device_Match.PCI_IDs (PCI_IDs 0x1AF4 0x1003 0x1003))
+    (Device_Match.PCI_IDs (PCI_IDs 0x1AF4 0x1043 0x1043))]
+  requests => [
+    (device-memory "registers" 4 65536 Access.Read_Write)
+    (interrupt "device" Interrupt_Mode.MSI_X 1)
+    (dma "io" 524288)
+    (service "device-manager" "ready")
+    (service "logstore" "logstore")]
+  optional => ["device" "logstore"])

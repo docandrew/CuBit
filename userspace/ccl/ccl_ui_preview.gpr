@@ -1,6 +1,7 @@
 with "../allocator/allocator_runtime_host.gpr";
 --  HOSTED/LINUX Workbench adapter.  SDL is not part of the CuBit runtime.
 with "../lib/ui/fonts_host.gpr";
+with "../lib/ui/cvif_host.gpr";
 with "ccl_window_host.gpr";
 with "../lib/tls/sparktls_host.gpr";
 with "cubit_shared.gpr";

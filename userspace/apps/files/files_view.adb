@@ -1,4 +1,4 @@
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.Keys.Labels;
 with CuBit.UI_Metrics;
 with Ada.Unchecked_Deallocation;
@@ -49,14 +49,14 @@ package body Files_View is
    use type CuBit.UI.Tables.Sort_Order;
    use type Files_Ejections.Phase, CuBit.Volume_Ejection.Outcome;
    use type Controls.Pointer_Action;
-   use type CuBit.CVIF.Codec.Decode_Status;
+   use type CVIF.Codec.Decode_Status;
    use type Files_Places.Place_Kind;
    function Center_Y (R : Rect) return Natural is
      (R.y + (if R.h > UI_Text_Height then (R.h - UI_Text_Height) / 2 else 0));
    package A11y renames CuBit.UI.Accessibility;
    package B renames CuBit.UI.Boxes;
    package BR renames CuBit.UI.Boxes.Render;
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    package DP renames CuBit.Directory_Paths;
    package FS renames CuBit.Filesystems;
    package FE renames CuBit.Filesystem_Events;

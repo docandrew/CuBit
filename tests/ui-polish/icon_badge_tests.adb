@@ -4,7 +4,9 @@ with Client_Canvas_Geometry;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.Icon_Badges; use CuBit.UI.Icon_Badges;
 with CuBit.UI.Icons;
-with CuBit.UI.Desktop_Vector_Icons;
+with CVIF.Codec;
+with CVIF.Stock_Icons;
+with CuBit.UI.Symbols;
 
 procedure Icon_Badge_Tests is
    use type Color;
@@ -73,7 +75,16 @@ begin
    Draw (C, (Natural'Last, 0, 24, 24), Unread (1));
    pragma Assert (Pixels = Image'[others => [others => Base]]);
 
-   I.Load_Commands (Obj, CuBit.UI.Desktop_Vector_Icons.Icon_Mail);
+   declare
+      use type CVIF.Codec.Decode_Status;
+      Pack   : CVIF.Codec.Pack_View;
+      Status : CVIF.Codec.Decode_Status;
+   begin
+      CVIF.Codec.Inspect_Pack (CuBit.UI.Symbols.Bytes, Pack, Status);
+      pragma Assert (Status = CVIF.Codec.OK);
+      I.Load_From_Pack_Index (Obj, CuBit.UI.Symbols.Bytes, Pack, CVIF.Stock_Icons.Mail, Status);
+      pragma Assert (Status = CVIF.Codec.OK);
+   end;
    I.Draw_Icon (C, R, Obj);
    Reference := Pixels;
    declare

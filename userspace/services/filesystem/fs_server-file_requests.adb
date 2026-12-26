@@ -1,5 +1,7 @@
 with Ext2_Support;
 with ISO9660;
+with NineP_Host;
+with CuBit.Host_Share_Protocol;
 with Fs_Path_Checks;
 with Fs_Reply_Labels;
 with Fs_Server.Access_Control; use Fs_Server.Access_Control;
@@ -42,6 +44,9 @@ package body Fs_Server.File_Requests is
       cpioIdx    : Natural := 0;
       opticalFile : ISO_Records.File_Record;
       opticalFound : Boolean;
+      hostHandle : CuBit.Host_Share_Protocol.Remote_Handle_ID :=
+        CuBit.Host_Share_Protocol.No_Remote_Handle;
+      hostStat : CuBit.Host_Share_Protocol.Stat_Record;
       objectInode : Ext2.Inode := Ext2.NULL_INODE;
       inodeStatus : Ext2.Read_Status;
       truncateStatus : Ext2.Truncate_Status;
@@ -165,6 +170,47 @@ package body Fs_Server.File_Requests is
                sendReply (sender, REPLY_IO_ERROR, 0);
                return;
             end if;
+         elsif selection = Host_Share_Volume then
+            --  "@vmhost/<name>": VM host folder share via virtio-9p.drv.
+            if not NineP_Host.Present then
+               sendReply (sender, REPLY_VOLUME_UNAVAILABLE, 0);
+               return;
+            end if;
+            if NineP_Host.Is_Read_Only and then
+              (Requests_Write (openFlags) or else
+               (openFlags and (OPEN_CREATE or OPEN_TRUNCATE or OPEN_EXCLUSIVE)) /= 0)
+            then
+               sendReply (sender, REPLY_READ_ONLY, 0);
+               return;
+            end if;
+            declare
+               package HSP renames CuBit.Host_Share_Protocol;
+               relPath : String renames pathStr (relStart .. pathStr'Last);
+               st      : Unsigned_32 := REPLY_ERR;
+               mode    : HSP.Open_Mode;
+            begin
+               if (openFlags and OPEN_CREATE) /= 0 and then (openFlags and OPEN_EXCLUSIVE) /= 0 then
+                  NineP_Host.Open (relPath, HSP.Mode_Create_File, 8#644#, hostHandle, hostStat, st);
+               else
+                  if (openFlags and OPEN_TRUNCATE) /= 0 then
+                     mode := HSP.Mode_Truncate_File;
+                  elsif Requests_Write (openFlags) then
+                     mode := HSP.Mode_Write_File;
+                  else
+                     mode := HSP.Mode_Read_File;
+                  end if;
+                  NineP_Host.Open (relPath, mode, 8#644#, hostHandle, hostStat, st);
+                  if st = REPLY_NOT_FOUND and then (openFlags and OPEN_CREATE) /= 0 then
+                     NineP_Host.Open (relPath, HSP.Mode_Create_File, 8#644#, hostHandle, hostStat, st);
+                  end if;
+               end if;
+               if st /= REPLY_OK then
+                  sendReply (sender, st, 0);
+                  return;
+               end if;
+               selectedKind := NINEP_FILESYSTEM;
+               inodeNum := 1;
+            end;
          else
             --  Preserve bootstrap lookup order. Names confer no authority:
             --  the caller's original path was checked before selection.
@@ -240,7 +286,7 @@ package body Fs_Server.File_Requests is
          return;
       end if;
 
-      if (openFlags and OPEN_EXCLUSIVE) /= 0 then
+      if (openFlags and OPEN_EXCLUSIVE) /= 0 and then selectedKind /= NINEP_FILESYSTEM then
          --  Lookup and creation execute in one request in this single-threaded
          --  service. A future concurrent dispatcher must preserve that
          --  serialization; a client-side exists-then-create is not equivalent.
@@ -259,6 +305,9 @@ package body Fs_Server.File_Requests is
       allocHandle (handleId, handle, allocated,
                    extended => selectedKind = ISO_FILESYSTEM);
       if not allocated then
+         if selectedKind = NINEP_FILESYSTEM then
+            NineP_Host.Close (hostHandle);
+         end if;
          sendReply (sender, REPLY_ERR, Unsigned_64'Last);
          return;
       end if;
@@ -431,6 +480,9 @@ package body Fs_Server.File_Requests is
       files (handle).filesystemKind     := selectedKind;
       files (handle).volume      := useVolume;
       files (handle).cpioFileIdx := cpioIdx;
+      files (handle).hostHandle  := Unsigned_32 (hostHandle);
+      files (handle).hostSize    := (if selectedKind = NINEP_FILESYSTEM then hostStat.Size_Bytes else 0);
+      files (handle).hostQid     := (if selectedKind = NINEP_FILESYSTEM then hostStat.Qid_Path else 0);
       if handle < EXTENDED_HANDLES then
          extras (handle).opticalFile := opticalFile;
       end if;
@@ -477,6 +529,11 @@ package body Fs_Server.File_Requests is
                fsize := cpioArchive.files (cpioIdx).dataSize;
                objectTag := Shift_Left (Unsigned_64 (2), 60) or Unsigned_64 (cpioIdx);
                contentStamp := 0;
+            when NINEP_FILESYSTEM =>
+               fsize := hostStat.Size_Bytes;
+               objectTag := Shift_Left (Unsigned_64 (4), 60)
+                 or (hostStat.Qid_Path and 16#0FFF_FFFF_FFFF_FFFF#);
+               contentStamp := Unsigned_64 (hostStat.Qid_Version);
             when EXT2_FILESYSTEM =>
                fsize := Ext2.fileSize (Open_Inodes.Value
                  (inodeObjects, Open_Inodes.Owner_Index (handle)));
@@ -600,6 +657,16 @@ package body Fs_Server.File_Requests is
                grantAddr,
                count);
             readStatus := Ext2.Read_Complete;
+         when NINEP_FILESYSTEM =>
+            declare
+               st : Unsigned_32;
+            begin
+               NineP_Host.Read
+                 (CuBit.Host_Share_Protocol.Remote_Handle_ID (files (handle).hostHandle),
+                  transferOffset, count, grantAddr, bytesRead, st);
+               readStatus := (if st = REPLY_OK then Ext2.Read_Complete
+                              else Ext2.Read_Device_Error);
+            end;
          when EXT2_FILESYSTEM =>
             Fs_Volumes.readData
               (Contexts (files (handle).volume).Fs,
@@ -693,6 +760,26 @@ package body Fs_Server.File_Requests is
       case files (handle).filesystemKind is
          when CPIO_ARCHIVE | ISO_FILESYSTEM =>
             bytesWritten := 0; -- Rejected above.
+         when NINEP_FILESYSTEM =>
+            declare
+               st : Unsigned_32;
+            begin
+               NineP_Host.Write
+                 (CuBit.Host_Share_Protocol.Remote_Handle_ID (files (handle).hostHandle),
+                  transferOffset, count, grantAddr, bytesWritten, st);
+               if st = REPLY_OK then
+                  writeStatus := Ext2.Write_Complete;
+                  if transferOffset + bytesWritten > files (handle).hostSize then
+                     files (handle).hostSize := transferOffset + bytesWritten;
+                  end if;
+               elsif st = REPLY_READ_ONLY then
+                  writeStatus := Ext2.Write_Read_Only;
+               elsif st = REPLY_NO_SPACE then
+                  writeStatus := Ext2.Write_No_Space;
+               else
+                  writeStatus := Ext2.Write_Device_Error;
+               end if;
+            end;
          when EXT2_FILESYSTEM =>
             fileChanging ((files (handle).volume, files (handle).inodeNum), handle);
             --  The client's bytes are copied into service memory first, a
@@ -743,9 +830,11 @@ package body Fs_Server.File_Requests is
          sendReply (sender, REPLY_RECOVERY_REQUIRED, 0);
          return;
       end if;
-      Open_Inodes.Replace
-        (inodeObjects, Open_Inodes.Owner_Index (handle), currentInode);
-      refreshDelegation (handle);
+      if files (handle).filesystemKind = EXT2_FILESYSTEM then
+         Open_Inodes.Replace
+           (inodeObjects, Open_Inodes.Owner_Index (handle), currentInode);
+         refreshDelegation (handle);
+      end if;
 
       --  The completed prefix is part of the file even when a later block
       --  fails.  Keep the handle synchronized with that committed progress.
@@ -805,6 +894,8 @@ package body Fs_Server.File_Requests is
             size := Unsigned_64 (extras (handle).opticalFile.Bytes);
          when CPIO_ARCHIVE =>
             size := cpioArchive.files (files (handle).cpioFileIdx).dataSize;
+         when NINEP_FILESYSTEM =>
+            size := files (handle).hostSize;
          when EXT2_FILESYSTEM =>
             size := Ext2.fileSize (Open_Inodes.Value
               (inodeObjects, Open_Inodes.Owner_Index (handle)));
@@ -922,6 +1013,14 @@ package body Fs_Server.File_Requests is
          case files (directory).filesystemKind is
             when CPIO_ARCHIVE | ISO_FILESYSTEM =>
                status := Ext2.Flush_Unsupported;
+            when NINEP_FILESYSTEM =>
+               declare
+                  st : Unsigned_32;
+               begin
+                  NineP_Host.Flush
+                    (CuBit.Host_Share_Protocol.Remote_Handle_ID (files (directory).hostHandle), st);
+                  status := (if st = REPLY_OK then Ext2.Flush_Complete else Ext2.Flush_IO_Error);
+               end;
             when EXT2_FILESYSTEM =>
                Fs_Volumes.Flush (Contexts (files (directory).volume).Fs, status);
          end case;
@@ -937,6 +1036,14 @@ package body Fs_Server.File_Requests is
       case files (handle).filesystemKind is
          when CPIO_ARCHIVE | ISO_FILESYSTEM =>
             status := Ext2.Flush_Unsupported;
+         when NINEP_FILESYSTEM =>
+            declare
+               st : Unsigned_32;
+            begin
+               NineP_Host.Flush
+                 (CuBit.Host_Share_Protocol.Remote_Handle_ID (files (handle).hostHandle), st);
+               status := (if st = REPLY_OK then Ext2.Flush_Complete else Ext2.Flush_IO_Error);
+            end;
          when EXT2_FILESYSTEM =>
             Fs_Volumes.Flush (Contexts (files (handle).volume).Fs, status);
       end case;
@@ -969,6 +1076,19 @@ package body Fs_Server.File_Requests is
       elsif (files (handle).openRights and ACL_WRITE) = 0 then
          sendReply (sender, REPLY_ACCESS_DENIED, 0);
          return;
+      elsif files (handle).filesystemKind = NINEP_FILESYSTEM then
+         declare
+            st : Unsigned_32;
+         begin
+            NineP_Host.Truncate
+              (CuBit.Host_Share_Protocol.Remote_Handle_ID (files (handle).hostHandle),
+               msg.words (1), st);
+            if st = REPLY_OK then
+               files (handle).hostSize := msg.words (1);
+            end if;
+            sendReply (sender, st, 0);
+            return;
+         end;
       elsif files (handle).filesystemKind /= EXT2_FILESYSTEM then
          sendReply (sender, REPLY_READ_ONLY, 0);
          return;
@@ -1066,6 +1186,33 @@ package body Fs_Server.File_Requests is
                described.valid := INSPECTED_SIZE;
                described.sizeBytes := Unsigned_64 (extras (handle).opticalFile.Bytes);
             end if;
+         when NINEP_FILESYSTEM =>
+            declare
+               st   : Unsigned_32;
+               stat : CuBit.Host_Share_Protocol.Stat_Record;
+            begin
+               NineP_Host.Stat_Handle
+                 (CuBit.Host_Share_Protocol.Remote_Handle_ID (files (handle).hostHandle),
+                  stat, st);
+               if st = REPLY_OK then
+                  described :=
+                    (valid      => INSPECTED_SIZE or INSPECTED_TIMES or INSPECTED_MODE
+                                   or INSPECTED_LINKS or INSPECTED_OWNER or INSPECTED_OBJECT,
+                     mode       => stat.Mode,
+                     sizeBytes  => stat.Size_Bytes,
+                     modifiedMs => stat.Mtime_Sec * 1_000,
+                     changedMs  => stat.Ctime_Sec * 1_000,
+                     accessedMs => stat.Atime_Sec * 1_000,
+                     links      => stat.Nlink,
+                     owner      => stat.Uid,
+                     group      => stat.Gid,
+                     reserved   => 0,
+                     objectId   => stat.Qid_Path);
+                  files (handle).hostSize := stat.Size_Bytes;
+               else
+                  label := st;
+               end if;
+            end;
       end case;
       if label = REPLY_OK then
          declare

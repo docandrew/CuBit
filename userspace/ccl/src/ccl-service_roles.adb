@@ -231,6 +231,9 @@ package body CCL.Service_Roles with SPARK_Mode is
       elsif Name = "tls-policy" then
          ID := 80;
          Tier := TCB_Hardware;
+      elsif Name = "devmgr-guest-tools" then
+         ID := 81;
+         Tier := TCB_Hardware;
       else
          Found := False;
       end if;

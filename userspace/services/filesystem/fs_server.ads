@@ -142,7 +142,7 @@ private
    subtype Handle_Slot is Natural range 0 .. MAX_OPEN_FILES - 1;
 
    --  Filesystem format is independent of the block provider.
-   type Filesystem_Kind is (CPIO_ARCHIVE, ISO_FILESYSTEM, EXT2_FILESYSTEM);
+   type Filesystem_Kind is (CPIO_ARCHIVE, ISO_FILESYSTEM, EXT2_FILESYSTEM, NINEP_FILESYSTEM);
 
    type Inode_Identity is record
       volume : Volume_Index;
@@ -171,6 +171,9 @@ private
       volume      : Volume_Index := Volume_Index'First;
       inodeNum    : Unsigned_32  := 0;      --  ext2 only
       cpioFileIdx : Natural      := 0;      --  cpio only
+      hostHandle  : Unsigned_32  := 0;      --  virtio-9p remote handle ID
+      hostSize    : Unsigned_64  := 0;      --  virtio-9p cached file size
+      hostQid     : Unsigned_64  := 0;      --  virtio-9p QID path identity
       offset      : Unsigned_64  := 0;
       ownerPID    : Process_ID    := No_Process;
       openRights  : Unsigned_8   := 0;

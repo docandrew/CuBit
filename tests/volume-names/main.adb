@@ -29,7 +29,7 @@ procedure Main is
       Select_Path (List, Path, Got, Got_Volume, First);
       Check (Got = Selection, Path & ": " & Got'Image);
       Check (Got_Volume = Volume, Path & ": volume" & Got_Volume'Image);
-      if Got in Known_Volume | Boot_Archive | Optical_Volume | Unqualified then
+      if Got in Known_Volume | Boot_Archive | Optical_Volume | Host_Share_Volume | Unqualified then
          Check (Path (First .. Path'Last) = Relative,
                 Path & ": relative """ & Path (First .. Path'Last) & """");
       end if;
@@ -44,6 +44,9 @@ begin
    Register (List, "cd:0", (Endpoint => 5, Ready_Role => 0, Transfer_Pages => 1),
              Volume, Result);
    Check (Result = Invalid_Name, "cd:0 is reserved");
+   Register (List, "vmhost", (Endpoint => 5, Ready_Role => 0, Transfer_Pages => 1),
+             Volume, Result);
+   Check (Result = Invalid_Name, "vmhost is reserved");
    Register (List, "cd:1", (Endpoint => 6, Ready_Role => 0, Transfer_Pages => 1),
              Volume, Result);
    Check (Result = Registered and Volume = 2, "cd:1 is an ordinary name");
@@ -53,6 +56,9 @@ begin
    Expect ("@boot", Boot_Archive, No_Volume, "");
    Expect ("@boot/", Boot_Archive, No_Volume, "");
    Expect ("@cd:0/apps/doom1.wad", Optical_Volume, No_Volume, "apps/doom1.wad");
+   Expect ("@vmhost", Host_Share_Volume, No_Volume, "");
+   Expect ("@vmhost/", Host_Share_Volume, No_Volume, "");
+   Expect ("@vmhost/music/song.mp3", Host_Share_Volume, No_Volume, "music/song.mp3");
    Expect ("@cd:1/x", Known_Volume, 2, "x");
    Expect ("@bootx/doom1.wad", Unknown_Volume, No_Volume, "");
    Expect ("@boo/doom1.wad", Unknown_Volume, No_Volume, "");

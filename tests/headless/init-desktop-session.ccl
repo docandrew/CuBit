@@ -39,4 +39,8 @@
     (arguments (Secrets_Parameters
       grant => (Secret_Grant secret => "anthropic-api-key" holder => Secret_Holder.Llm_Service))))
   (start "desktop.svc")
+  # System-domain Powerbox file picker (Role 53): opens standalone OS windows
+  # for file/folder selection across apps and Trust Domains.
+  (start "file-picker.app")
+  (start "guest-tools.svc")
 )

@@ -16,7 +16,7 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CCL.IPC.Models_Contract;
 with CuBit.Console_Route;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.Handles;
 with CuBit.Keys;
 with CuBit.Launch_Arguments;
@@ -61,7 +61,7 @@ procedure Main is
    package BB      renames CuBit.UI.Busy_Bars;
    package BE      renames CuBit.UI.Boxes.Events;
    package BR      renames CuBit.UI.Boxes.Render;
-   package Codec   renames CuBit.CVIF.Codec;
+   package Codec   renames CVIF.Codec;
    package Ctl     renames CuBit.UI.Controls;
    package Dialogs renames CuBit.UI.Message_Dialogs;
    package Ed      renames CuBit.UI.Editor;

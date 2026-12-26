@@ -9,7 +9,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Audio_Codecs;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Accessibility;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Icon_Catalogs;
@@ -22,7 +22,7 @@ package body Mixer_View is
    package A11y    renames CuBit.UI.Accessibility;
    package BR      renames CuBit.UI.Boxes.Render;
    package Catalog renames CuBit.UI.Icon_Catalogs;
-   package Codec   renames CuBit.CVIF.Codec;
+   package Codec   renames CVIF.Codec;
    package Ctrls   renames CuBit.UI.Controls;
    package Combo   renames CuBit.UI.Combo_Boxes;
    package I       renames CuBit.UI.Icons;

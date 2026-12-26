@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Build the Assets/cubit-icons/<version>/ package (docs/cvif.md, docs/assets.md).
+"""Build the Assets/cubit-icons/<version>/ package (docs/assets.md).
 
 applications.cvif is Desktop's CVIF v1 vector icon pack containing every icon
 listed in tools/generate_desktop_icons.py, packed from the standalone editable
-assets/desktop-icons/cvif/<name>.cvif files. Zero raster PNGs, zero Pillow,
-zero rsvg-convert.
+CVIF files in the external github.com/cubit-os/cvif repository (CVIF_SRC).
+Zero raster PNGs, zero Pillow, zero rsvg-convert.
 """
 import argparse
+import os
 from pathlib import Path
 import sys
 
+CVIF_SRC = Path(os.environ.get("CVIF_SRC", ""))
+if not CVIF_SRC.is_dir():
+    raise SystemExit("CVIF_SRC is unset or missing: run inside nix develop")
+
+sys.path.insert(0, str(CVIF_SRC / "python"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cvif  # noqa: E402
 import generate_desktop_icons as icons  # noqa: E402
@@ -20,7 +26,7 @@ def build_pack_bytes() -> bytes:
     for _, pack_name, _ in icons.ICONS:
         src = icons.cvif_source(pack_name)
         if not src.is_file():
-            raise SystemExit(f"missing CVIF icon source: {src} (run python3 assets/desktop-icons/make.py)")
+            raise SystemExit(f"missing CVIF icon source: {src} (check CVIF_SRC)")
         rec, tintable = cvif.extract_icon_record_from_single_file(src.read_bytes())
         entries.append((pack_name, rec, 0, tintable))
     return cvif.build_pack(entries)

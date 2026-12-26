@@ -180,7 +180,8 @@ is
    end Open_Directory_Request;
 
    function Read_Directory_Page_Request
-     (handle : Directory_Handle)
+     (handle           : Directory_Handle;
+      Include_Metadata : Boolean := True)
       return CuBit.Messages.Message
    is
    begin
@@ -191,7 +192,8 @@ is
          words    => (0 => Unsigned_64 (handle),
                       1 => 0,
                       2 => Unsigned_64 (PROTOCOL_VERSION),
-                      3 => 0), senderDomain => <>);
+                      3 => (if Include_Metadata then 0 else DIR_READ_NAMES_ONLY)),
+         senderDomain => <>);
    end Read_Directory_Page_Request;
 
    function Close_Directory_Request

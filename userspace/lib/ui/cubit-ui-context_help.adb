@@ -1,5 +1,5 @@
 with Client_Text_Encoding;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.More_Info_Art;
 
 package body CuBit.UI.Context_Help is
@@ -32,8 +32,8 @@ package body CuBit.UI.Context_Help is
       Text : String; Title : String := "More information"; Summary : String := "";
       Activate : Boolean := False)
    is
-      use type CuBit.CVIF.Codec.Decode_Status;
-      Status : CuBit.CVIF.Codec.Decode_Status;
+      use type CVIF.Codec.Decode_Status;
+      Status : CVIF.Codec.Decode_Status;
       Result : Widget_Result;
       Name : constant String := (if Title = "" then "More information" else Title);
    begin
@@ -42,7 +42,7 @@ package body CuBit.UI.Context_Help is
       end if;
       if not Icons.Is_Loaded (Art.Bubble) then
          Icons.Load_Bytes (Art.Bubble, More_Info_Art.Bytes, Status);
-         if Status /= CuBit.CVIF.Codec.OK then
+         if Status /= CVIF.Codec.OK then
             return;
          end if;
       end if;

@@ -1,6 +1,7 @@
 with "../../userspace/allocator/allocator_runtime_host.gpr";
 --  Linux-hosted GPU canvas + teapot gallery (tests/gpu-canvas/run.sh).
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 project Teapots_Host is
    for Languages use ("Ada");
    for Source_Dirs use (".", "host", "build/source", "../../userspace/apps/teapots",

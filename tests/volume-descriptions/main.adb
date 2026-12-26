@@ -30,7 +30,7 @@ procedure Main is
    function Make return Description is
       Item : Description;
    begin
-      Item.Kind := Volume_Kind'Val (R (4));
+      Item.Kind := Volume_Kind'Val (R (Volume_Kind'Pos (Volume_Kind'Last) + 1));
       Item.Block := Shift_Left (Unsigned_32 (Smallest_Block), R (8));
       Item.Total_Blocks := R64;
       Item.Total_Inodes := R64;
@@ -81,7 +81,7 @@ begin
       if Round mod 2 = 0 then
          Bytes (Version_At) := Version;
          Bytes (Version_At + 1) := 0;
-         Bytes (Kind_At) := Unsigned_8 (1 + R (4));
+         Bytes (Kind_At) := Unsigned_8 (1 + R (Volume_Kind'Pos (Volume_Kind'Last) + 1));
          Bytes (Name_Length_At + 1 .. Block_Size_At - 1) := [others => 0];
       end if;
       Decode (Bytes, Back, OK);

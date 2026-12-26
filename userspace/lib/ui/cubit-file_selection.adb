@@ -1,10 +1,12 @@
 package body CuBit.File_Selection with SPARK_Mode is
    function Valid_Leaf (Name : String) return Boolean is
      (Name'Length in 1 .. Maximum_Name_Length and then
-      Name (Name'First) in 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' and then
+      Name /= "." and then Name /= ".." and then
+      Name (Name'First) /= '@' and then
+      Name (Name'First) /= ' ' and then
       Name (Name'Last) /= ' ' and then
-      (for all C of Name => C in 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' |
-         '_' | '-' | '.' | ' '));
+      (for all C of Name =>
+         C in ' ' .. '~' and then C /= '/' and then C /= '\'));
 
    procedure Set (Name : out File_Name; Text : String; Accepted : out Boolean) is
    begin

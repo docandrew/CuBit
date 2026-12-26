@@ -1,6 +1,6 @@
 pragma Ada_2022;
 with Ada.Unchecked_Deallocation;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.Keys;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Status_Lines;
@@ -14,7 +14,7 @@ package body Dictionary_Views is
    package Acc   renames CuBit.UI.Accessibility;
    package B     renames CuBit.UI.Boxes;
    package BR    renames CuBit.UI.Boxes.Render;
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    package Ed    renames CuBit.UI.Editor;
    package I     renames CuBit.UI.Icons;
    package K     renames CuBit.Keys;

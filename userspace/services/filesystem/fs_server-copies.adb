@@ -1,5 +1,7 @@
 with Copy_Slices;
 with ISO9660;
+with NineP_Host;
+with CuBit.Host_Share_Protocol;
 with Fs_Reply_Labels;
 with Fs_Server.Access_Control; use Fs_Server.Access_Control;
 with Fs_Server.Delegations; use Fs_Server.Delegations;
@@ -90,7 +92,8 @@ package body Fs_Server.Copies is
          when EXT2_FILESYSTEM =>
            Ext2.fileSize (Open_Inodes.Value (inodeObjects, Open_Inodes.Owner_Index (slot))),
          when ISO_FILESYSTEM => Unsigned_64 (extras (slot).opticalFile.Bytes),
-         when CPIO_ARCHIVE => cpioArchive.files (files (slot).cpioFileIdx).dataSize);
+         when CPIO_ARCHIVE => cpioArchive.files (files (slot).cpioFileIdx).dataSize,
+         when NINEP_FILESYSTEM => files (slot).hostSize);
 
    --  Queue_Copy: Handle = source (may read), Spare_1 = target (may write,
    --  ext2), Position / Arena_Offset = source / target offsets, Length (or
@@ -204,6 +207,17 @@ package body Fs_Server.Copies is
                   read := Cpio.readData (cpioArchive, files (source).cpioFileIdx,
                                          Copy_Slices.Source_Position (copy.plan),
                                          harvestBuffer'Address, slice);
+               when NINEP_FILESYSTEM =>
+                  declare
+                     st : Unsigned_32;
+                  begin
+                     NineP_Host.Read
+                       (CuBit.Host_Share_Protocol.Remote_Handle_ID (files (source).hostHandle),
+                        Copy_Slices.Source_Position (copy.plan),
+                        slice, harvestBuffer'Address, read, st);
+                     readStatus := (if st = REPLY_OK then Ext2.Read_Complete
+                                    else Ext2.Read_Device_Error);
+                  end;
             end case;
             read := Unsigned_64'Min (read, slice);
             if readStatus /= Ext2.Read_Complete then

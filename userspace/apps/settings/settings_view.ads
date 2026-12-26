@@ -34,6 +34,7 @@ package Settings_View is
       Action_Snapshot_Record,
       Action_Snapshot_Star,
       Action_Snapshot_GC,
+      Action_Save_Guest_Clipboard,
       Action_Refresh_Interfaces,
       Action_Rescan_Interfaces,
       Action_Set_Default_Provider,

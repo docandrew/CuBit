@@ -1,5 +1,6 @@
 with "../../userspace/allocator/allocator_runtime_host.gpr";
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 project Settings_Renderer is
    for Source_Dirs use (".", "../../userspace/services/desktop",
      "../../userspace/lib/ui", "../../userspace/lib/input", "../../userspace/lib/theme", "../../userspace/lib/display",

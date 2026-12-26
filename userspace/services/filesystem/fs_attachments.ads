@@ -36,9 +36,16 @@ package Fs_Attachments with Pure is
    --  its volume is @usb:N, N the lowest name free when it came (devmgr's
    --  Devmgr_USB_Disks, FS-034). Never the boot medium (that is the
    --  optical volume).
-   type Device is (ATA_Device, NVMe_Device, Optical_Device, UFS_Device, USB_Disk_Device);
-   for Device use (ATA_Device => 1, NVMe_Device => 2, Optical_Device => 3, UFS_Device => 4,
-                   USB_Disk_Device => 5);
+   type Device is
+     (ATA_Device, NVMe_Device, Optical_Device, UFS_Device, USB_Disk_Device,
+      Host_Share_Device);
+   for Device use
+     (ATA_Device        => 1,
+      NVMe_Device       => 2,
+      Optical_Device    => 3,
+      UFS_Device        => 4,
+      USB_Disk_Device   => 5,
+      Host_Share_Device => 6);
 
    function Device_Code (Item : Device) return Unsigned_64 is
      (Unsigned_64 (Device'Enum_Rep (Item)));

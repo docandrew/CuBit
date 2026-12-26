@@ -10,7 +10,7 @@
 --  tables, quiet status bar at rest, and destructive action confirmations.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Accessibility;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Busy_Bars;
@@ -29,7 +29,7 @@ package body Storage_View is
    package UI      renames CuBit.UI;
    package A11y    renames CuBit.UI.Accessibility;
    package BR      renames CuBit.UI.Boxes.Render;
-   package Codec   renames CuBit.CVIF.Codec;
+   package Codec   renames CVIF.Codec;
    package Ctrls   renames CuBit.UI.Controls;
    package Combo   renames CuBit.UI.Combo_Boxes;
    package I       renames CuBit.UI.Icons;

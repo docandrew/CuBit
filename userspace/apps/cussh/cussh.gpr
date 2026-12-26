@@ -1,6 +1,7 @@
 with "../../cubit_arch.gpr";
 with "../../lib/tls/sparktls_cubit.gpr";
 with "../../lib/ui/fonts_native.gpr";
+with "../../lib/ui/cvif_cubit.gpr";
 
 project CuSSH is
    for Languages use ("Ada");

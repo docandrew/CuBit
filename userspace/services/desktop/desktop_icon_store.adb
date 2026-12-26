@@ -1,9 +1,9 @@
-with CuBit.CVIF;
+with CVIF;
 with Desktop_Icon_Store.Atlas_Memory;
 package body Desktop_Icon_Store with SPARK_Mode,
   Refined_State => (State => (Phase_Now, Pack_Buf, Pack_Len, Overflowed, Starved, Desktop_Icon_Store.Atlas_Memory.Block))
 is
-   package CV     renames CuBit.CVIF;
+   package CV     renames CVIF;
    package Memory renames Desktop_Icon_Store.Atlas_Memory;
    use type CC.Decode_Status;
 

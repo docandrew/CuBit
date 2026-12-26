@@ -7,7 +7,7 @@
 --  Machined Alloy HIG-compliant view for power.app.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Status_Lines;
 with CuBit.UI.Symbols;
@@ -23,7 +23,7 @@ package body Power_App_View is
    package I     renames CuBit.UI.Icons;
    package TT    renames CuBit.UI.Tooltips;
    package MD    renames CuBit.UI.Message_Dialogs;
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    package K     renames CuBit.Keys;
    use type PS.Source_Kind, PS.Flag, PS.Freshness,
             PS.Runtime_Kind, PS.Transfer_Reason,

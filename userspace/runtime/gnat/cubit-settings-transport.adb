@@ -5,6 +5,7 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Futex_Locks;
 with CuBit.Memory_Loans;
 with CuBit.Config_Protocol;
 with CuBit.Handles;
@@ -27,6 +28,10 @@ package body CuBit.Settings.Transport is
 
    Buffer_Pages : constant := 2;
    Buf : Loans.Buffer := Loans.Empty_Buffer;
+   --  Serializes access to the process-global CAP_MEMORY loan buffer across
+   --  main and background worker threads (e.g., Desktop_Startup_Assets vs
+   --  Desktop_Config_Sync).
+   Transport_Lock : CuBit.Futex_Locks.Mutex;
 
    --  Allocate the reusable CAP_MEMORY buffer once.
    procedure Ensure_Buf;
@@ -75,26 +80,33 @@ package body CuBit.Settings.Transport is
       if Key'Length not in 1 .. CP.Maximum_Key then
          return;
       end if;
-      Ensure_Buf;
-      if not Loans.Ready (Buf) then
-         return;
-      end if;
-      Put (0, Key);
-      Reply := Call (Through, Get_Label, Key'Length, 0);
-      Result := Status_Of (Reply.tag.label);
-      if Result = OK then
-         if Reply.tag.length /= 1 or else Reply.words (0) > CP.Maximum_Value then
-            Result := Failed;
-            return;
+      CuBit.Futex_Locks.Lock (Transport_Lock);
+      begin
+         Ensure_Buf;
+         if Loans.Ready (Buf) then
+            Put (0, Key);
+            Reply := Call (Through, Get_Label, Key'Length, 0);
+            Result := Status_Of (Reply.tag.label);
+            if Result = OK then
+               if Reply.tag.length /= 1 or else Reply.words (0) > CP.Maximum_Value then
+                  Result := Failed;
+               else
+                  declare
+                     Bytes : constant String (1 .. Natural (Reply.words (0)))
+                       with Import, Address => Buf.Base;
+                  begin
+                     Value.Length := Bytes'Length;
+                     Value.Data (1 .. Bytes'Length) := Bytes;
+                  end;
+               end if;
+            end if;
          end if;
-         declare
-            Bytes : constant String (1 .. Natural (Reply.words (0)))
-              with Import, Address => Buf.Base;
-         begin
-            Value.Length := Bytes'Length;
-            Value.Data (1 .. Bytes'Length) := Bytes;
-         end;
-      end if;
+      exception
+         when others =>
+            CuBit.Futex_Locks.Unlock (Transport_Lock);
+            raise;
+      end;
+      CuBit.Futex_Locks.Unlock (Transport_Lock);
    end Get;
 
    procedure Set (Through : Endpoint; Key : String; Value : String; Result : out Status) is
@@ -103,13 +115,20 @@ package body CuBit.Settings.Transport is
       if Key'Length not in 1 .. CP.Maximum_Key or else Value'Length > CP.Maximum_Value then
          return;
       end if;
-      Ensure_Buf;
-      if not Loans.Ready (Buf) then
-         return;
-      end if;
-      Put (0, Key);
-      Put (Key'Length, Value);
-      Result := Status_Of (Call (Through, Set_Label, Key'Length, Value'Length).tag.label);
+      CuBit.Futex_Locks.Lock (Transport_Lock);
+      begin
+         Ensure_Buf;
+         if Loans.Ready (Buf) then
+            Put (0, Key);
+            Put (Key'Length, Value);
+            Result := Status_Of (Call (Through, Set_Label, Key'Length, Value'Length).tag.label);
+         end if;
+      exception
+         when others =>
+            CuBit.Futex_Locks.Unlock (Transport_Lock);
+            raise;
+      end;
+      CuBit.Futex_Locks.Unlock (Transport_Lock);
    end Set;
 
    procedure Delete (Through : Endpoint; Key : String; Result : out Status) is
@@ -118,12 +137,19 @@ package body CuBit.Settings.Transport is
       if Key'Length not in 1 .. CP.Maximum_Key then
          return;
       end if;
-      Ensure_Buf;
-      if not Loans.Ready (Buf) then
-         return;
-      end if;
-      Put (0, Key);
-      Result := Status_Of (Call (Through, Delete_Label, Key'Length, 0).tag.label);
+      CuBit.Futex_Locks.Lock (Transport_Lock);
+      begin
+         Ensure_Buf;
+         if Loans.Ready (Buf) then
+            Put (0, Key);
+            Result := Status_Of (Call (Through, Delete_Label, Key'Length, 0).tag.label);
+         end if;
+      exception
+         when others =>
+            CuBit.Futex_Locks.Unlock (Transport_Lock);
+            raise;
+      end;
+      CuBit.Futex_Locks.Unlock (Transport_Lock);
    end Delete;
 
    procedure List (Through : Endpoint; Prefix : String; Names : out Text; Count : out Natural;
@@ -137,37 +163,44 @@ package body CuBit.Settings.Transport is
       if Prefix'Length > CP.Maximum_Key then
          return;
       end if;
-      Ensure_Buf;
-      if not Loans.Ready (Buf) then
-         return;
-      end if;
-      Put (0, Prefix);
-      Reply := Call (Through, List_Label, Prefix'Length, 0);
-      Result := Status_Of (Reply.tag.label);
-      if Result = OK then
-         if Reply.tag.length /= 1 or else Reply.words (0) > Maximum_Names then
-            Result := Failed;
-            return;
-         end if;
-         Count := Natural (Reply.words (0));
-         --  Count NUL-terminated names, within the value's room.
-         declare
-            Bytes : constant String (1 .. CP.Maximum_Value)
-              with Import, Address => Buf.Base;
-            Seen : Natural := 0;
-            Last : Natural := 0;
-         begin
-            while Seen < Count and then Last < Bytes'Last loop
-               Last := Last + 1;
-               if Bytes (Last) = ASCII.NUL then
-                  Seen := Seen + 1;
+      CuBit.Futex_Locks.Lock (Transport_Lock);
+      begin
+         Ensure_Buf;
+         if Loans.Ready (Buf) then
+            Put (0, Prefix);
+            Reply := Call (Through, List_Label, Prefix'Length, 0);
+            Result := Status_Of (Reply.tag.label);
+            if Result = OK then
+               if Reply.tag.length /= 1 or else Reply.words (0) > Maximum_Names then
+                  Result := Failed;
+               else
+                  Count := Natural (Reply.words (0));
+                  --  Count NUL-terminated names, within the value's room.
+                  declare
+                     Bytes : constant String (1 .. CP.Maximum_Value)
+                       with Import, Address => Buf.Base;
+                     Seen : Natural := 0;
+                     Last : Natural := 0;
+                  begin
+                     while Seen < Count and then Last < Bytes'Last loop
+                        Last := Last + 1;
+                        if Bytes (Last) = ASCII.NUL then
+                           Seen := Seen + 1;
+                        end if;
+                     end loop;
+                     Names.Length := Last;
+                     Names.Data (1 .. Last) := Bytes (1 .. Last);
+                     Count := Seen;
+                  end;
                end if;
-            end loop;
-            Names.Length := Last;
-            Names.Data (1 .. Last) := Bytes (1 .. Last);
-            Count := Seen;
-         end;
-      end if;
+            end if;
+         end if;
+      exception
+         when others =>
+            CuBit.Futex_Locks.Unlock (Transport_Lock);
+            raise;
+      end;
+      CuBit.Futex_Locks.Unlock (Transport_Lock);
    end List;
 
 end CuBit.Settings.Transport;

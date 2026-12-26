@@ -34,6 +34,8 @@ package Volume_Lists with SPARK_Mode is
    --  services that use them; the libc always names a volume.
    Boot_Archive_Name : constant String := "boot";
    Optical_Name      : constant String := "cd:0";
+   --  "@vmhost" is the VM host folder share exposed by virtio-9p.drv.
+   Host_Share_Name   : constant String := "vmhost";
    --  "@system" is the system volume (docs/security-model.md, "Aliases";
    --  FS-020's @system/Storehouse): the volume the libc's absolute names
    --  ("/toolchain") are on. It is an alias of one registered volume,
@@ -51,8 +53,8 @@ package Volume_Lists with SPARK_Mode is
    Home_Name   : constant String := "home";
    type System_Rank is (No_System, Development_Disk, Live_Root, Installed_Root);
    type Path_Selection is
-     (Unqualified, Known_Volume, Boot_Archive, Optical_Volume, Unknown_Volume,
-      Invalid_Path);
+     (Unqualified, Known_Volume, Boot_Archive, Optical_Volume, Host_Share_Volume,
+      Unknown_Volume, Invalid_Path);
 
    function Count (List : State) return Volume_Reference;
    function Name (List : State; Volume : Volume_Index) return String
@@ -64,6 +66,7 @@ package Volume_Lists with SPARK_Mode is
      (List : in out State; Name : String; Device : Device_Binding;
       Volume : out Volume_Reference; Result : out Registration_Result)
      with Post => (if Name = Boot_Archive_Name or else Name = Optical_Name
+                     or else Name = Host_Share_Name
                      or else Name = System_Name or else Name = Home_Name
                    then Result = Invalid_Name);
 

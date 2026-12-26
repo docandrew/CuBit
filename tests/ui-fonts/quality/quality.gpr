@@ -1,6 +1,7 @@
 --  Hosted text-quality sample and benchmark (UI-026): the real toolkit text
 --  path rendering into memory at 1:1, built -O3 -gnatp as native apps are.
 with "../../../userspace/lib/ui/fonts_host.gpr";
+with "../../../userspace/lib/ui/cvif_host.gpr";
 with "../../../userspace/allocator/allocator_runtime_host.gpr";
 project Quality is
    for Source_Dirs use (".", "../../../userspace/lib/ui", "../../../userspace/lib/theme",

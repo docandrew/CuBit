@@ -1,5 +1,6 @@
 with "../../userspace/allocator/allocator_runtime_host.gpr";
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 project Polish is
    for Source_Dirs use (".", "../../userspace/lib/input", "../../userspace/lib/ui", "../../userspace/lib/theme",
      "../../userspace/ccl/tools/ccl-ui-preview/host", "../../userspace/lib/compositor",

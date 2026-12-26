@@ -37,6 +37,7 @@
     (config [File_Right.Read File_Right.Write] "system.location.auto-tz")
     (config [File_Right.Read File_Right.Write] "system.locale")
     (config [File_Right.Read File_Right.Write] "power.profile")
+    (config [File_Right.Read File_Right.Write] "guest.clipboard-mode")
     (tls "get.geojs.io:443")]
   outlets => [
     (Outlet "com.cubit-os.stdmetric" Element.Metric_Records)])

@@ -14,7 +14,7 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
 with System.Storage_Elements;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Accessibility;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Icon_Catalogs;
@@ -28,7 +28,7 @@ package body Screenshot_View is
    package B       renames CuBit.UI.Boxes;
    package BR      renames CuBit.UI.Boxes.Render;
    package Catalog renames CuBit.UI.Icon_Catalogs;
-   package Codec   renames CuBit.CVIF.Codec;
+   package Codec   renames CVIF.Codec;
    package Ctrls   renames CuBit.UI.Controls;
    package Icons   renames CuBit.UI.Icons;
    package Keys    renames CuBit.Keys;

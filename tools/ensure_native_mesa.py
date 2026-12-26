@@ -53,6 +53,10 @@ def gprbuild_config(root, arch, runtime_dir=None, source_root=None):
     ]
     if os.environ.get('CUBIT_SPARK_CRATES'):
         flags.append(f"-XCUBIT_SPARK_CRATES={os.environ['CUBIT_SPARK_CRATES']}")
+    if os.environ.get('CVIF_SRC'):
+        flags.append(f"-XCVIF_SRC={os.environ['CVIF_SRC']}")
+    if os.environ.get('CVIF_EMBED_DIR'):
+        flags.append(f"-XCVIF_EMBED_DIR={os.environ['CVIF_EMBED_DIR']}")
     return flags
 
 

@@ -108,7 +108,7 @@ Rules:
 ## 7. Keyboard Ergonomics, Focus & Iconography
 
 - **Keyboard-first navigation:** Every interactive control must be reachable via `Tab` / arrow keys with a visible focus ring, `Enter` / `Space` activates the focused control, `Esc` dismisses modals or cancels active drags, and standard shortcut keycaps (`Ctrl+Q`, `Ctrl+S`, `Ctrl+R`) appear consistently in the status bar via `CuBit.UI.Status_Lines` and `CuBit.UI.Keycaps`.
-- **Shared CuBit Isometric artwork:** Look up existing artwork in `assets/symbols/README.md` and `assets/desktop-icons/cvif/` before drawing anything new.
+- **Shared CuBit Isometric artwork:** Look up existing artwork in `assets/symbols/README.md` and external `github.com/cubit-os/cvif` (`icons/cvif/desktop/`) before drawing anything new.
 - **Cache decoded icons once:** Decode CVIF icons once at initialization into persistent `CuBit.UI.Icons.Icon_Object` instances sized to their render edge (`16`–`20` px compact rows, `24` px toolbars/navigation, `32`–`48` px cards/empty states). Never decode or re-rasterize inside paint loops.
 - **Full-color art + adaptive badges:** Pass `Use_Tint => False` for full-color isometric icons. Render live counts, percentages, and status dots with `CuBit.UI.Icon_Badges` so base icon caches stay warm.
 

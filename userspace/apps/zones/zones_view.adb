@@ -7,7 +7,7 @@
 --  Machined Alloy HIG-compliant view implementation for zones.app.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Keycaps;
 with CuBit.UI.Status_Lines;
@@ -18,7 +18,7 @@ with CuBit.UI_Metrics;
 package body Zones_View is
    use ASCII;
    package BR      renames CuBit.UI.Boxes.Render;
-   package Codec   renames CuBit.CVIF.Codec;
+   package Codec   renames CVIF.Codec;
    package I       renames CuBit.UI.Icons;
    package KC      renames CuBit.UI.Keycaps;
    package MD      renames CuBit.UI.Message_Dialogs;

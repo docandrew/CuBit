@@ -6,6 +6,7 @@ with "../../userspace/allocator/allocator_runtime_host.gpr";
 --  release (as the native app builds, component.ccl and build-catalog.ccl:
 --  -O3 with run-time checks on, the proved charts units -gnatp): the timings.
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 project Metricsview_View is
    type Build_Mode is ("checked", "release");
    Mode : Build_Mode := external ("VIEW_MODE", "checked");

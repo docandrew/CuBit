@@ -39,8 +39,7 @@ package body CuBit.UI.Icon_Catalogs is
       if P.Bytes = null then
          Codec.Inspect_Pack (Symbols.Bytes, P.Pack, Status);
          if Status = Codec.OK then
-            --  Static lifetime, including a constrained view of embedded storage.
-            P.Bytes := Symbols.Bytes'Unrestricted_Access;
+            P.Bytes := Pack_Access (Symbols.Bytes_Access);
          end if;
       end if;
    end Ensure_Default;

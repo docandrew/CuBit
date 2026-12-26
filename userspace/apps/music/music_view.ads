@@ -34,20 +34,26 @@ package Music_View is
    package Name_Edits   is new CuBit.UI.Line_Edits (MAX_TEXT_LENGTH => 64);
    package URL_Edits    is new CuBit.UI.Line_Edits (MAX_TEXT_LENGTH => 128);
 
-   FULL_WIDTH  : constant Positive := 1000;
-   FULL_HEIGHT : constant Positive := 680;
-   MINI_WIDTH  : constant Positive := 900;
-   MINI_HEIGHT : constant Positive := 274;
+   FULL_WIDTH  : constant Positive := 780;
+   FULL_HEIGHT : constant Positive := 580;
+   MINI_WIDTH  : constant Positive := 560;
+   MINI_HEIGHT : constant Positive := 240;
 
    type Host_Action is
      (Action_None,
       Action_Now_Playing_Changed,
+      Action_Seek,
       Action_Layout_Changed,
       Action_Stations_Changed,
+      Action_Open_Folder,
+      Action_Open_File,
       Action_Import_Stations,
       Action_Reset_Stations,
       Action_Export_M3U,
       Action_Close);
+
+   Cover_Max_Side : constant Positive := 128;
+   type Cover_Pixel_Array is array (Natural range <>) of Unsigned_32;
 
    type Add_Modal_Field is (Field_Name, Field_Genre, Field_URL);
 
@@ -122,6 +128,12 @@ package Music_View is
       Status_Text      : String (1 .. 96) := [others => ' '];
       Status_Len       : Natural := 0;
 
+      --  Cached decoded album cover artwork (0xAARRGGBB, up to 128x128)
+      Cover_Pixels     : Cover_Pixel_Array (0 .. Cover_Max_Side * Cover_Max_Side - 1) := [others => 0];
+      Cover_W          : Natural := 0;
+      Cover_H          : Natural := 0;
+      Has_Cover        : Boolean := False;
+
       --  Stream exception state (surfaced via exception-only danger badge)
       Stream_Error     : String (1 .. 64) := [others => ' '];
       Stream_Error_Len : Natural := 0;
@@ -133,6 +145,11 @@ package Music_View is
    procedure Clear_Status (V : in out View_State);
    procedure Set_Stream_Error (V : in out View_State; Msg : String);
    procedure Clear_Stream_Error (V : in out View_State);
+   procedure Set_Cover_Art
+     (V      : in out View_State;
+      Pixels : Cover_Pixel_Array;
+      W, H   : Positive);
+   procedure Clear_Cover_Art (V : in out View_State);
 
    procedure Render
      (V      : aliased in out View_State;

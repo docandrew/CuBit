@@ -1,6 +1,7 @@
 --  Linux-hosted checks for the browser chrome's toolkit additions
 --  (Client_Text_Fold, CuBit.UI.Busy_Bars), assertions enabled.
 with "../../fonts_host.gpr";
+with "../../cvif_host.gpr";
 with "../../../../allocator/allocator_runtime_host.gpr";
 project Chrome_Test is
    for Languages use ("Ada");

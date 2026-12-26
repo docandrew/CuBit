@@ -16,7 +16,7 @@ with CuBit.Audio_Codecs;
 package Music_Model is
    package AC renames CuBit.Audio_Codecs;
 
-   Max_Tracks   : constant Positive := 64;
+   Max_Tracks   : constant Positive := 256;
    Max_Stations : constant Positive := 32;
 
    type Play_Status is (State_Stopped, State_Playing, State_Paused);
@@ -29,6 +29,8 @@ package Music_Model is
       Artist       : AC.Text_64;
       Album        : AC.Text_64;
       Location     : AC.Text_128;
+      File_Path    : String (1 .. 256) := [others => ' '];
+      File_Path_Len : Natural range 0 .. 256 := 0;
       Format       : AC.Audio_Format := AC.Fmt_FLAC;
       Sample_Rate  : Natural := 44100;
       Bitrate_Kbps : Natural := 964;
@@ -65,8 +67,10 @@ package Music_Model is
 
       Stations      : Station_Array;
       Station_Count : Natural := 0;
-      Active_Tab    : Source_Tab := Tab_Internet_Radio;
+      Active_Tab    : Source_Tab := Tab_Local_Library;
       Active_Station : Natural := 0;
+      Library_Dir   : String (1 .. 256) := [others => ' '];
+      Library_Dir_Len : Natural range 0 .. 256 := 0;
 
       Status        : Play_Status := State_Playing;
       Position_Ms   : Natural := 0;
@@ -134,6 +138,23 @@ package Music_Model is
    procedure Apply_ICY_Update (M : in out Model_State; Stream_Title_Payload : String);
    procedure Set_Search (M : in out Model_State; Query : String);
    procedure Clear_Playlist (M : in out Model_State);
+   procedure Set_Library_Folder (M : in out Model_State; Path : String);
+   procedure Add_Local_Track
+     (M      : in out Model_State;
+      Artist : String;
+      Title  : String;
+      Album  : String;
+      Path   : String;
+      Fmt    : AC.Audio_Format;
+      SR     : Natural;
+      Kbps   : Natural;
+      Dur_S  : Natural);
+   function Track_Path (T : Track_Entry) return String is
+     (if T.File_Path_Len > 0 then T.File_Path (1 .. T.File_Path_Len)
+      else AC.Image (T.Location));
+   function Library_Folder (M : Model_State) return String is
+     (if M.Library_Dir_Len > 0 then M.Library_Dir (1 .. M.Library_Dir_Len)
+      else "@vmhost/");
    procedure Export_M3U (M : Model_State; Buf : out String; Len : out Natural);
 
    --  Advance playback by Delta_Ms, synthesize/process stereo PCM through

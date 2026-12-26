@@ -213,7 +213,7 @@ package body FS_Handoff_ABI with SPARK_Mode is
       Item := (others => <>);
       if Slot >= Max_Handles
         or else Gen = 0
-        or else FS_Kind > FS_Kind_EXT2
+        or else FS_Kind > FS_Kind_NineP
         or else Obj_Kind > Obj_Kind_Directory
         or else Vol_Idx not in 1 .. Max_Volumes
       then

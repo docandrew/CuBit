@@ -80,7 +80,7 @@ package Build_Declarations is
       --  Library_Code.Profile: the profile its units are compiled with;
       --  empty for the program's code.
       Profile : Unbounded_String;
-      Sources, Archives : String_Vectors.Vector;
+      Sources, Archives, Libraries : String_Vectors.Vector;
       Units : Unit_Code_Vectors.Vector;
    end record;
    package Library_Vectors is new Ada.Containers.Vectors (Positive, Library);

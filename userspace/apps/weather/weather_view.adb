@@ -13,7 +13,7 @@
 pragma Ada_2022;
 with Charts_Palette;
 with Charts_Value_Axis;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Status_Lines;
 with CuBit.UI.Symbols;
@@ -21,7 +21,7 @@ with CuBit.UI_Metrics;
 
 package body Weather_View is
    package BR      renames CuBit.UI.Boxes.Render;
-   package Codec   renames CuBit.CVIF.Codec;
+   package Codec   renames CVIF.Codec;
    package Keys    renames CuBit.Keys;
    package MD      renames CuBit.UI.Message_Dialogs;
    package SL      renames CuBit.UI.Status_Lines;

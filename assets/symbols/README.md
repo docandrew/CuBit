@@ -1,10 +1,12 @@
 # CuBit default icon catalog
 
-[default.cvif](default.cvif), `CuBit.UI.Symbols.Bytes` and
-[`CuBit.UI.Stock_Icons`](../../userspace/lib/ui/cubit-ui-stock_icons.ads) are
-generated together. The 661 entries include desktop and alternate artwork,
-Deskbar states, Mail actions and file types. Desktop's application launch list
-remains separate. A name in the catalog does not add an application.
+The CVIF vector engine, stock icon sources, and `stock.cvif` pack live in the
+standalone [github.com/cubit-os/cvif](https://github.com/cubit-os/cvif)
+repository (pinned in `flake.nix` / `flake.lock` and `build-catalog.ccl`).
+`CuBit.UI.Symbols.Bytes` embeds `CVIF.Stock_Pack.Bytes` from that pin, and
+[`CuBit.UI.Stock_Icons`](../../userspace/lib/ui/cubit-ui-stock_icons.ads) maps
+its `Icon_Ref` handles directly to `CVIF.Stock_Icons`. Desktop's application
+launch list remains separate. A name in the catalog does not add an application.
 
 ## Using the catalog in Ada
 

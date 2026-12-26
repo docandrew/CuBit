@@ -141,9 +141,9 @@
   #   (setting "desktop.launch.85-photos"
   #     (Launch_Entry label => "Photos" action => (Launch_Action.Program "photos.app") icon => (Launch_Icon "Photos") category => App_Category.Media single_instance => true
   #       color => (App_Color.RGB (RGB_Color red => 38 green => 112 blue => 148))))
-  #   (setting "desktop.launch.86-music"
-  #     (Launch_Entry label => "CuBit Amp" action => (Launch_Action.Program "music.app") icon => (Launch_Icon "Music") category => App_Category.Media single_instance => true
-  #       color => (App_Color.RGB (RGB_Color red => 34 green => 122 blue => 110))))
+  (setting "desktop.launch.86-music"
+    (Launch_Entry label => "CuBit Amp" action => (Launch_Action.Program "music.app") icon => (Launch_Icon "Music") category => App_Category.Media single_instance => true
+      color => (App_Color.RGB (RGB_Color red => 34 green => 122 blue => 110))))
   #   (setting "desktop.launch.87-video"
   #     (Launch_Entry label => "Video Player" action => (Launch_Action.Program "video.app") icon => (Launch_Icon "Video") category => App_Category.Media single_instance => true
   #       color => (App_Color.RGB (RGB_Color red => 52 green => 92 blue => 148))))
@@ -176,7 +176,8 @@
   (setting "net.dns.primary" "::ffff:10.0.2.3")
   # Trust Zones (CTX-002): default Zone, admin floor, and runtime templates.
   (setting "trust.policy" (Trust_Policy admin_min_auth => Policy_Auth.Password))
-  (setting "trust.system-ro" "@system/Assets @system/ladybird @system/sameboy @system/doom1.wad @cd:0 @mem:0")
+  (setting "trust.system-ro" "@system/Assets @system/ladybird @system/sameboy @system/doom1.wad @cd:0 @mem:0 @vmhost")
+  (setting "guest.clipboard-mode" "host-to-guest")
   (setting "trust.zone.10-home"
     (Trust_Zone label => "Home" default => true principal => Zone_Principal.Machine_Owner
       color => (Zone_RGB red => 37 green => 99 blue => 235)

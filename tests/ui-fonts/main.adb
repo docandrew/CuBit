@@ -232,7 +232,7 @@ begin
       Paint (Art.Lookup (Catalog, "missing"), False);
       --  Register the same bytes under a private ID to exercise generation
       --  and cache isolation without needing an external pack fixture.
-      Art.Register (Catalog, 1, CuBit.UI.Symbols.Bytes'Access, Status);
+      Art.Register (Catalog, 1, Art.Pack_Access (CuBit.UI.Symbols.Bytes_Access), Status);
       pragma Assert (Status = Art.Codec.OK);
       Custom := Art.Lookup (Catalog, "pump", 1);
       pragma Assert (Custom /= Stock.Pump);
@@ -248,7 +248,7 @@ begin
       pragma Assert (Buffer = Reference);
       Art.Unload (Catalog, 1);
       Paint (Custom, False);
-      Art.Register (Catalog, 1, CuBit.UI.Symbols.Bytes'Access, Status);
+      Art.Register (Catalog, 1, Art.Pack_Access (CuBit.UI.Symbols.Bytes_Access), Status);
       pragma Assert (Status = Art.Codec.OK);
       Paint (Custom, False);
       Paint (Art.Lookup (Catalog, "pump", 1), True);

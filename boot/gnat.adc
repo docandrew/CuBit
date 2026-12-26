@@ -11,4 +11,6 @@ pragma Restrictions (No_Implicit_Heap_Allocations);
 pragma Restrictions (No_IO);
 pragma Restrictions (No_Protected_Types);
 pragma Restrictions (No_Tasking);
-pragma Default_Storage_Pool (null);
+--  pragma Default_Storage_Pool (null) is omitted because GNAT 15 rejects it on
+--  generic SPARK packages (SPARKTLSCrypto.Hashing.SHA512_Family_G); No_Implicit_Heap_Allocations
+--  and the boot runtime enforce zero heap allocation.

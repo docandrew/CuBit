@@ -7,6 +7,8 @@ with CuBit.Volume_Descriptions;
 with Ext2_Support;
 with Fs_Partitions;
 with ISO9660;
+with NineP_Host;
+with CuBit.Host_Share_Protocol;
 with Fs_Path_Checks;
 with Fs_Reply_Labels;
 with CuBit.File_Access;
@@ -228,6 +230,12 @@ package body Fs_Server.Storage is
             if Device = Fs_Attachments.Device_Code (Fs_Attachments.Optical_Device) then
                --  One optical volume (@cd:0): the first drive devmgr attaches.
                ISO9660.Attach (Offered.Value, Attached);
+            elsif Device = Fs_Attachments.Device_Code (Fs_Attachments.Host_Share_Device) then
+               --  VM host folder share (@vmhost) served by virtio-9p.drv.
+               NineP_Host.Attach (Offered.Value, Attached);
+               if Attached then
+                  bumpNamespace;
+               end if;
             elsif Device = Fs_Attachments.Device_Code (Fs_Attachments.ATA_Device) then
                if Ordinal = 0 then
                   Volume := Volume_List.Find (Volumes, "ata:0");
@@ -670,6 +678,29 @@ package body Fs_Server.Storage is
                         Block => ISO_Records.Block_Bytes, Total_Blocks => blocks, others => <>);
                setName (Volume_List.Optical_Name);
             end;
+         when Host_Share_Volume =>
+            declare
+               info    : CuBit.Host_Share_Protocol.Share_Info_Record;
+               mounted : Boolean;
+               isRO    : Boolean;
+            begin
+               NineP_Host.Describe (info, mounted);
+               if not mounted then
+                  sendReply (owner, REPLY_NOT_FOUND, 0);
+                  return;
+               end if;
+               isRO := (info.Flags and CuBit.Host_Share_Protocol.Flag_Read_Only) /= 0;
+               item := (Kind         => VD.VirtIO_9P,
+                        Flags        => (if isRO then VD.Read_Only else 0),
+                        Block        => VD.Block_Size'Max (VD.Smallest_Block,
+                                          VD.Block_Size'Min (VD.Largest_Block, info.Block_Size)),
+                        Total_Blocks => info.Total_Blocks,
+                        Free_Blocks  => (if isRO then 0 else Unsigned_64'Min (info.Free_Blocks, info.Total_Blocks)),
+                        Total_Inodes => info.Total_Inodes,
+                        Free_Inodes  => (if isRO then 0 else Unsigned_64'Min (info.Free_Inodes, info.Total_Inodes)),
+                        others       => <>);
+               setName (Volume_List.Host_Share_Name);
+            end;
          when Unqualified | Unknown_Volume | Invalid_Path =>
             sendReply (owner, REPLY_NOT_FOUND, 0);
             return;
@@ -695,8 +726,8 @@ package body Fs_Server.Storage is
       package FA renames CuBit.File_Access;
       package FP renames CuBit.Filesystem_Places;
       scopeCount : Natural;
-      --  Every registered volume, the @system logical alias, the boot archive and the optical disc.
-      FIXED_STORES : constant := 3;
+      --  Every registered volume, @system, @boot, @cd:0, and @vmhost.
+      FIXED_STORES : constant := 4;
       present : FP.Root_Table (1 .. Natural (Count (Volumes)) + FIXED_STORES);
       used : Natural := 0;
       needed : Natural;
@@ -741,6 +772,9 @@ package body Fs_Server.Storage is
             add (Volume_List.Optical_Name);
          end if;
       end;
+      if NineP_Host.Present then
+         add (Volume_List.Host_Share_Name);
+      end if;
       needed := FP.Count_Places (listPlacesWire, scopeCount, present (1 .. used));
       if Unsigned_64 (needed) * FA.Wire_Entry_Bytes > rangeBytes then
          sendReply (owner, REPLY_NO_SPACE, Unsigned_64 (needed));

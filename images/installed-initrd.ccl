@@ -27,5 +27,7 @@
   (file bootstrap "ps2" "ps2.drv")
   (file bootstrap "xhci" "xhci.drv")
   (file bootstrap "virtio-input" "virtio-input.drv")
+  (file bootstrap "virtio-9p" "virtio-9p.drv")
+  (file bootstrap "virtio-serial" "virtio-serial.drv")
   (file bootstrap "config" "config.svc")
 )

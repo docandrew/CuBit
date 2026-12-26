@@ -1,0 +1,16 @@
+# guest-tools.svc: System-domain VM guest tools daemon.
+# Bridges VirtIO-Serial channels (com.redhat.spice.0 for VDAgent clipboard,
+# org.qemu.guest_agent.0 for allowlisted QGA lifecycle commands) with
+# desktop.svc, config.svc, and power.svc. Zero PCI/DMA/filesystem authority.
+(Executable_Manifest
+  identity => "com.cubit.guest-tools"
+  version => "0.1.0"
+  requests => [
+    (service "logstore" "logstore")
+    (service "devmgr-guest-tools" "devmgr")
+    (service "config" "config")
+    (service "desktop" "desktop")
+    (service "power-console" "power")]
+  optional => ["logstore" "devmgr" "desktop" "power"]
+  scopes => [
+    (config [File_Right.Read] "guest.")])

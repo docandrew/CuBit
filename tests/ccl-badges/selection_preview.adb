@@ -5,7 +5,7 @@ with Ada.Real_Time; use Ada.Real_Time;
 with Ada.Streams; use Ada.Streams;
 with Ada.Streams.Stream_IO;
 with Interfaces; use Interfaces;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.Icons;
 with CuBit.UI.Icon_Badges;
@@ -14,7 +14,7 @@ with CuBit.UI.Icon_Effects;
 with CuBit.UI.Symbols;
 procedure Selection_Preview is
    package IO renames Ada.Streams.Stream_IO;
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    package I renames CuBit.UI.Icons;
    package B renames CuBit.UI.Icon_Badges;
    package FX renames CuBit.UI.Icon_Effects;

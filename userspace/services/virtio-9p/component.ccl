@@ -1,0 +1,4 @@
+(Component name => "virtio-9p" kind => Kind.Driver
+  source => (Source.Ada (Ada_Source
+    libraries => ["virtio" "ninep"]
+    language => Ada_Language.Ada_2022)))

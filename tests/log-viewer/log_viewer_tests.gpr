@@ -1,6 +1,7 @@
 with "../../userspace/allocator/allocator_runtime_host.gpr";
 --  Hosted tests of the Logs app's view: records and keys in, state and frames out.
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 project Log_Viewer_Tests is
    for Source_Dirs use (".", "build/source", "../../userspace/apps/logs",
                         "../../userspace/lib/input", "../../userspace/lib/ui", "../../userspace/lib/theme",

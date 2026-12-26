@@ -1,0 +1,27 @@
+--  CVIF v1 vector icon engine, codec, badges, and stock icon pack
+--  (github.com/cubit-os/cvif) for hosted Linux/Darwin tools and tests.
+--
+--  External:
+--    CVIF_SRC        path to the pinned github.com/cubit-os/cvif source tree
+--    CVIF_EMBED_DIR  companion directory with External_Initialization bodies
+--                    beside stock.cvif and more-info.cvif (exported by nix develop).
+project CVIF_Host is
+   Src   := external ("CVIF_SRC");
+   Embed := external ("CVIF_EMBED_DIR");
+
+   for Languages use ("Ada");
+   for Source_Dirs use
+     (Src & "/src",
+      "cvif_embed/spec",
+      Embed);
+   for Excluded_Source_Files use
+     ("cvif-c_api.ads",
+      "cvif-c_api.adb");
+   for Object_Dir use "build/cvif-host";
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-O2", "-g", "-gnat2022", "-gnatws");
+      for Switches ("cvif.adb") use ("-O3", "-gnat2022", "-gnatp", "-gnatn", "-gnatws");
+      for Switches ("cvif-badges.adb") use ("-O3", "-gnat2022", "-gnatp", "-gnatn", "-gnatws");
+   end Compiler;
+end CVIF_Host;

@@ -139,7 +139,7 @@ else
 QEMU_ACCEL ?= kvm
 QEMU_RUN_CPU ?= Broadwell,vendor=GenuineIntel,+invtsc
 QEMU_USB_LIVE_CPU ?= host
-QEMU_DESKTOP_DISPLAY ?= gtk,zoom-to-fit=on
+QEMU_DESKTOP_DISPLAY ?= gtk,zoom-to-fit=on,clipboard=on
 QEMU_RUN_ENV := GDK_BACKEND=x11
 QEMU_AUDIO_ARGS ?= -audiodev pipewire,id=snd0,out.frequency=48000
 QEMU_AUDIO_PIPEWIRE_ARGS ?= -audiodev pipewire,id=snd0,out.frequency=48000
@@ -974,7 +974,7 @@ build/ccl-build.args: FORCE
 # flake (the compilers, the SPARK crates), and build/gpr-step.args, the -X
 # values and compiler paths, rewritten only when they change.
 NATIVE_GPRLS = $(ALR) gprls $(CUBIT_NATIVE_GPRBUILD_CONFIG) -d -s
-GPR_STEP_VARIABLES := CUBIT_GNAT CUBIT_BINUTILS CUBIT_SPARK_CRATES CBOR_ADA_SRC CUBIT_DISPLAY_TEST_MODE \
+GPR_STEP_VARIABLES := CUBIT_GNAT CUBIT_BINUTILS CUBIT_SPARK_CRATES CBOR_ADA_SRC CVIF_SRC CVIF_EMBED_DIR CUBIT_DISPLAY_TEST_MODE \
 	CUBIT_GPU_TEST_MODE CUBIT_COMPOSITOR CUBIT_COMPOSITOR_TIMING CUBIT_COMPOSITOR_STORAGE CUBIT_DESKTOP_FAULT \
 	CUBIT_INPUT_OVERLAY CUBIT_NVME_IO_PROFILE CUBIT_MESA_BUILD CUBIT_MESA_BUNDLE CUBIT_MESA_SOURCE CUBIT_MESA_CACHE
 GPR_STEP_INPUTS = build/gpr-step.args $(wildcard ../userspace/runtime/adalib/*) ../userspace/c/build/crt0.o \
@@ -1788,6 +1788,7 @@ CCL_BUILD_STORE ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/cubit/storehouse
 CCL_BUILD_JOBS ?= $(shell (nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4) | awk '{print ($$1 > 32 ? 32 : ($$1 < 1 ? 1 : $$1))}')
 CCL_BUILD = $(CCL_BUILD_TOOL) build --store $(CCL_BUILD_STORE) --source-root $(abspath ..) \
 	--import gnat-15.3.0-x86_64-linux-musl=$(CUBIT_GNAT) --import binutils-2.46=$(CUBIT_BINUTILS) \
+	--import cvif=$(CVIF_SRC) \
 	--signing $(CUBIT_SIGNING) --out $(abspath ..)
 
 # The host tools gprbuild builds (BLD-001 interim): each recipe runs only
@@ -3261,6 +3262,17 @@ $(eval $(call ccl_program,../tests/gpio-launch/driver,gpio-launch-check.drv,))
 virtio-input: isodir/boot/virtio-input.drv
 $(eval $(call ccl_program,../userspace/services/virtio-input,virtio-input.drv,))
 
+# Build the userspace virtio-9p host folder sharing driver (@vmhost)
+.PHONY : virtio-9p vmhost-check virtio-serial guest-tools
+virtio-9p: isodir/boot/virtio-9p.drv
+$(eval $(call ccl_program,../userspace/services/virtio-9p,virtio-9p.drv,))
+vmhost-check: isodir/boot/vmhost-check.app
+$(eval $(call ccl_program,../userspace/apps/vmhost-check,vmhost-check.app,))
+virtio-serial: isodir/boot/virtio-serial.drv
+$(eval $(call ccl_program,../userspace/services/virtio-serial,virtio-serial.drv,))
+guest-tools: isodir/boot/guest-tools.svc
+$(eval $(call ccl_program,../userspace/services/guest-tools,guest-tools.svc,))
+
 # Build the userspace xHCI controller driver
 .PHONY : xhci
 xhci: isodir/boot/xhci.drv
@@ -3402,16 +3414,18 @@ $(WALLPAPER_STAMP): $(WALLPAPER_SOURCES) ../tools/build_wallpaper_assets.py ../t
 	$(ALR) python3 ../tools/build_wallpaper_assets.py ../assets/wallpapers build/$(WALLPAPER_PACKAGE)
 	touch $@
 
-# Desktop's application icon pack (Desktop_Icon_Assets, docs/cvif.md):
-# standalone editable CVIF v1 vector icons packed by tools/build_icon_assets.py.
+# Desktop's application icon pack (Desktop_Icon_Assets):
+# CVIF v1 vector icons from external github.com/cubit-os/cvif (CVIF_SRC),
+# packed by tools/build_icon_assets.py.
 ICON_PACKAGE := $(ASSET_ROOT)/cubit-icons/9
 ICON_ASSETS := build/$(ICON_PACKAGE)/applications.cvif
-ICON_SOURCES := $(wildcard ../assets/desktop-icons/cvif/*.cvif)
+ICON_SOURCES := $(wildcard $(CVIF_SRC)/icons/cvif/desktop/*.cvif)
 ICON_DISK_FILES = --file "$(ICON_PACKAGE)/applications.cvif=$(ICON_ASSETS)"
 
 .PHONY : icon-assets
 icon-assets: $(ICON_ASSETS)
-$(ICON_ASSETS): $(ICON_SOURCES) ../tools/build_icon_assets.py ../tools/generate_desktop_icons.py ../tools/cvif.py
+$(ICON_ASSETS): $(ICON_SOURCES) ../tools/build_icon_assets.py ../tools/generate_desktop_icons.py ../flake.lock
+	@test -n "$(CVIF_SRC)" || { echo "Run inside nix develop (CVIF_SRC missing)"; exit 1; }
 	$(ALR) python3 ../tools/build_icon_assets.py build/$(ICON_PACKAGE)
 
 # The lexicon (docs/lexicon.md): WordNet 3.0 and SCOWL from the pinned
@@ -3562,7 +3576,7 @@ DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.ap
 	isodir/boot/lexicon.svc isodir/boot/dictionary.app isodir/boot/bible.app \
 	isodir/boot/ipctest-server.app isodir/boot/ipctest-client.app \
 	isodir/boot/bench-ipc-server.app isodir/boot/bench-ipc-client.app \
-	isodir/boot/logstore.svc isodir/boot/display.svc isodir/boot/desktop.svc \
+	isodir/boot/logstore.svc isodir/boot/display.svc isodir/boot/desktop.svc isodir/boot/file-picker.app isodir/boot/guest-tools.svc \
 	isodir/boot/acpi.svc isodir/boot/power.svc \
 	isodir/boot/hwkey.svc \
 	isodir/boot/usb-audio.svc isodir/boot/camera.svc isodir/boot/bluetooth.svc \
@@ -3584,7 +3598,7 @@ DESKTOP_SCRATCH_DISK ?= desktop_disk.img
 DESKTOP_CONFIG_SAMPLES := ../userspace/ccl/samples/config-counter.ccl \
 	../userspace/ccl/samples/config-counter-read.ccl \
 	../userspace/ccl/samples/synth-demo.ccl
-DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/metrics.svc \
+DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/file-picker.app isodir/boot/guest-tools.svc isodir/boot/display.svc isodir/boot/metrics.svc \
 	isodir/boot/acpi.svc isodir/boot/power.svc \
 	isodir/boot/netstack.svc isodir/boot/tls.svc \
 	isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/camera.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/imap-login.app isodir/boot/smtp-login.app isodir/boot/http-auth.app isodir/boot/ssh-sign.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/icon-studio.app isodir/boot/config-inspector.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
@@ -3677,13 +3691,13 @@ isodir/boot/virtio-gpu.drv: virtio-gpu ;
 # to the staging targets: copying an old service beside a newly rebuilt driver
 # can silently violate their capability/protocol contract.
 INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hda \
-	mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs generic-check gpio-launch-check hid-launch-check rtw89 igc config netmgr wifi procmgr devmgr
+	mixer ps2 xhci virtio-input virtio-9p virtio-serial intel-gpu radeon-gpu ufs generic-check gpio-launch-check hid-launch-check rtw89 igc config netmgr wifi procmgr devmgr
 
 # Binaries used by the graphical desktop session. Keep this as a separate
 # staging target so run-desktop can build/copy them into isodir first, then
 # rebuild the ext2 disk image from those freshly staged files.
 .PHONY : desktop-session-content
-desktop-session-content: $(INITRD_SERVICES) desktop metricsvc display logstore acpi-native power \
+desktop-session-content: $(INITRD_SERVICES) desktop file-picker guest-tools metricsvc display logstore acpi-native power \
 	devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app camera-app signal-app mail-app feeds-app settings-app icon-studio-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
 	lexicon dictionary bible neon-blast debugger teapots agent hwkey secrets imap-login smtp-login http-auth ssh-sign ccl-remote usb-audio camera bluetooth models vst-osc vst-filter vst-fx vst-scope
 
@@ -3728,7 +3742,7 @@ $(CAPABILITY_SECURITY_DISK): capability-test logstore-test ../tests/headless/ini
 # all services have been staged so a parallel caller cannot capture a partial
 # archive.
 CAPABILITY_SECURITY_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net \
-	virtio-gpu hda mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs generic-check gpio-launch-check hid-launch-check rtw89 igc config netmgr wifi procmgr devmgr
+	virtio-gpu hda mixer ps2 xhci virtio-input virtio-9p virtio-serial intel-gpu radeon-gpu ufs generic-check gpio-launch-check hid-launch-check rtw89 igc config netmgr wifi procmgr devmgr
 
 .PHONY : capability-security-image
 capability-security-image: cubit_kernel cubit-boot $(CAPABILITY_SECURITY_STAGE1) $(CAPABILITY_SECURITY_DISK)
@@ -3765,9 +3779,9 @@ isodir/boot/initrd.img: ../images/development-initrd.ccl $(CCL_IMAGE_CATALOG) ..
 # this separate from the normal two-stage image: the laptop must reach a
 # desktop and diagnostic UI before AHCI or any other block driver works.
 LAPTOP_LIVE_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hda \
-	mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs rtw89 igc config netmgr wifi procmgr devmgr \
+	mixer ps2 xhci virtio-input virtio-9p virtio-serial intel-gpu radeon-gpu ufs rtw89 igc config netmgr wifi procmgr devmgr \
 	gpio i2c-dw hid-i2c
-LAPTOP_LIVE_STAGE2 := logstore clock display desktop power ccl-workbench ccl-console ccl-remote logs devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app camera-app signal-app mail-app feeds-app settings-app icon-studio-app files config-inspector boot-logs \
+LAPTOP_LIVE_STAGE2 := logstore clock display desktop file-picker guest-tools power ccl-workbench ccl-console ccl-remote logs devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app camera-app signal-app mail-app feeds-app settings-app icon-studio-app files config-inspector boot-logs \
 	storage-check doom sameboy tls timesync secrets hwkey tpm imap-login smtp-login http-auth ssh-sign cussh usb-audio camera bluetooth models vst-osc vst-filter vst-fx vst-scope llm agent tls-roots
 LAPTOP_LIVE_RW_DISK := laptop_live_rw.img
 # All runnable examples belong in the live workspace. The image regression
@@ -4059,6 +4073,22 @@ comma := ,
 .PHONY : run-desktop run-desktop-bridge desktop-stage
 desktop-stage: desktop-session-content isodir/boot/cubit_kernel nvme_disk.img isodir/boot/initrd.img \
 		$(BOOT_IMG) desktop-disk-reset
+# Optional host folder share (@vmhost) via VirtIO-9P (read-only by default;
+# pass VMHOST_SHARE=/path/to/dir [VMHOST_RW=1] to run-desktop).
+VMHOST_SHARE ?=
+VMHOST_RW ?= 0
+ifneq ($(strip $(VMHOST_SHARE)),)
+ifeq ($(VMHOST_RW),1)
+QEMU_VMHOST_ARGS := -virtfs local,path=$(VMHOST_SHARE),mount_tag=vmhost,security_model=none
+else
+QEMU_VMHOST_ARGS := -virtfs local,path=$(VMHOST_SHARE),mount_tag=vmhost,security_model=none,readonly=on
+endif
+else
+QEMU_VMHOST_ARGS :=
+endif
+# VirtIO-Serial + QEMU VDAgent clipboard channel (defaults to Host_To_Guest in guest-tools.svc).
+QEMU_GUEST_TOOLS_ARGS ?= -device virtio-serial-pci -chardev qemu-vdagent,id=vdagent,name=vdagent,clipboard=on -device virtserialport,chardev=vdagent,name=com.redhat.spice.0
+
 run-desktop: desktop-stage
 	@GGUF="$${MODELS_GGUF:-}"; \
 	if [ -z "$$GGUF" ] && [ -f "$$HOME/.cache/cubit/models/SmolLM2-135M-Instruct-Q8_0.gguf" ]; then GGUF="$$HOME/.cache/cubit/models/SmolLM2-135M-Instruct-Q8_0.gguf"; fi; \
@@ -4087,6 +4117,8 @@ run-desktop: desktop-stage
 		-display $(QEMU_DESKTOP_DISPLAY) \
 		$(QEMU_POINTER_ARGS) \
 		$(QEMU_USB_ARGS) \
+		$(QEMU_VMHOST_ARGS) \
+		$(QEMU_GUEST_TOOLS_ARGS) \
 		-drive file=$(DESKTOP_SCRATCH_DISK),if=none,id=nvme0,format=raw \
 		-device nvme,serial=cubitnvme,drive=nvme0 \
 		-device virtio-net-pci,netdev=net0 \
@@ -4127,6 +4159,8 @@ run-desktop-bridge: desktop-stage
 		-display $(QEMU_DESKTOP_DISPLAY) \
 		$(QEMU_POINTER_ARGS) \
 		$(QEMU_USB_ARGS) \
+		$(QEMU_VMHOST_ARGS) \
+		$(QEMU_GUEST_TOOLS_ARGS) \
 		-drive file=$(DESKTOP_SCRATCH_DISK),if=none,id=nvme0,format=raw \
 		-device nvme,serial=cubitnvme,drive=nvme0 \
 		-device virtio-net-pci,netdev=net0 \
@@ -4199,6 +4233,8 @@ run-desktop-fast:
 		-display $(QEMU_DESKTOP_DISPLAY) \
 		$(QEMU_POINTER_ARGS) \
 		$(QEMU_USB_ARGS) \
+		$(QEMU_VMHOST_ARGS) \
+		$(QEMU_GUEST_TOOLS_ARGS) \
 		-drive file=$(DESKTOP_SCRATCH_DISK),if=none,id=nvme0,format=raw \
 		-device nvme,serial=cubitnvme,drive=nvme0 \
 		-device virtio-net-pci,netdev=net0 \
@@ -4466,7 +4502,7 @@ USER_AARCH64_GPRLS = $(ALR) gprls -d -s $(CUBIT_NATIVE_AARCH64_GPRBUILD_CONFIG) 
 print-native-aarch64-gprbuild-config:
 	@echo $(CUBIT_NATIVE_AARCH64_GPRBUILD_CONFIG)
 
-GPR_AARCH64_STEP_VARIABLES := CUBIT_AARCH64_GNAT CUBIT_AARCH64_BINUTILS CUBIT_SPARK_CRATES CBOR_ADA_SRC CUBIT_DISPLAY_TEST_MODE \
+GPR_AARCH64_STEP_VARIABLES := CUBIT_AARCH64_GNAT CUBIT_AARCH64_BINUTILS CUBIT_SPARK_CRATES CBOR_ADA_SRC CVIF_SRC CVIF_EMBED_DIR CUBIT_DISPLAY_TEST_MODE \
 	CUBIT_GPU_TEST_MODE CUBIT_COMPOSITOR CUBIT_COMPOSITOR_TIMING CUBIT_COMPOSITOR_STORAGE CUBIT_DESKTOP_FAULT \
 	CUBIT_INPUT_OVERLAY CUBIT_NVME_IO_PROFILE CUBIT_MESA_BUILD CUBIT_MESA_BUNDLE CUBIT_MESA_SOURCE CUBIT_MESA_CACHE
 GPR_AARCH64_STEP_INPUTS = build-aarch64/gpr-step.args $(wildcard ../userspace/runtime-aarch64/adalib/*) ../userspace/c/build-aarch64/crt0.o \
@@ -4486,6 +4522,7 @@ CCL_BUILD_AARCH64 = $(CCL_BUILD_TOOL) build --store $(CCL_BUILD_STORE) --source-
 	--params ../build-params-aarch64.ccl --catalog ../build-catalog-aarch64.ccl --build-dir build-aarch64 \
 	--import gnat-15.3.0-aarch64-linux-musl=$(CUBIT_AARCH64_GNAT) \
 	--import binutils-2.46-aarch64=$(CUBIT_AARCH64_BINUTILS) \
+	--import cvif=$(CVIF_SRC) \
 	--signing $(CUBIT_SIGNING) --out $(abspath ..)
 
 SIGN_PROGRAMS_AARCH64 = CUBIT_BINUTILS=$(CUBIT_AARCH64_BINUTILS) $(ALR) python3 ../tools/sign_programs.py \

@@ -16,8 +16,9 @@
     (service "logstore" "logstore")
     (service "desktop" "desktop")
     (service "process-manager" "procmgr")
-    (service "filesystem" "filesystem")]
-  optional => ["desktop" "procmgr" "filesystem"]
+    (service "filesystem" "filesystem")
+    (service "file-picker" "file-picker")]
+  optional => ["desktop" "procmgr" "filesystem" "file-picker"]
   scopes => [
     (filesystem [File_Right.Read] "@home/")
     (filesystem [File_Right.Write File_Right.Create] "@home/Downloads/")]

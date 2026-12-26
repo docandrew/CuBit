@@ -18,6 +18,7 @@ with CuBit.Audio_Codecs;
 with CuBit.Audio_Codecs.MP3;
 with CuBit.Keys;
 with CuBit.UI;
+with CuBit.UI.Boxes;
 with CuBit.UI.Accessibility;
 with CuBit.UI.Controls;
 with CuBit.UI.Icons;
@@ -333,9 +334,9 @@ begin
 
    --  Narrow viewport audit (Light & Dark)
    V.Split_Sized := False;
-   Audit_View (V, 760, 560, UI.CuBit_Alloy, "narrow 760x560 Light");
-   Save_PPM_Sized ("build/music-narrow.ppm", 760, 560);
-   Audit_View (V, 760, 560, UI.CuBit_Alloy_Dark, "narrow 760x560 Dark");
+   Audit_View (V, 740, 520, UI.CuBit_Alloy, "narrow 740x520 Light");
+   Save_PPM_Sized ("build/music-narrow.ppm", 740, 520);
+   Audit_View (V, 740, 520, UI.CuBit_Alloy_Dark, "narrow 740x520 Dark");
 
    --  Local Library tab audit (Light default & Dark narrow)
    V.Model.Active_Tab := MM.Tab_Local_Library;
@@ -379,9 +380,28 @@ begin
       Check ("WinAmp hotkey 'P' toggles Playlist off for Mini Player mode",
              Hnd and then not V.Model.Show_EQ and then not V.Model.Show_Playlist
              and then KAct = MV.Action_Layout_Changed);
-      Audit_View (V, MV.MINI_WIDTH, MV.MINI_HEIGHT, UI.CuBit_Alloy, "mini 900x274 Light");
+      Audit_View (V, MV.MINI_WIDTH, MV.MINI_HEIGHT, UI.CuBit_Alloy, "mini 560x240 Light");
       Save_PPM_Sized ("build/music-mini.ppm", MV.MINI_WIDTH, MV.MINI_HEIGHT);
-      Audit_View (V, MV.MINI_WIDTH, MV.MINI_HEIGHT, UI.CuBit_Alloy_Dark, "mini 900x274 Dark");
+      Audit_View (V, MV.MINI_WIDTH, MV.MINI_HEIGHT, UI.CuBit_Alloy_Dark, "mini 560x240 Dark");
+
+      --  Volume=100% and Muted must stay on ONE single transport row in Mini Mode
+      --  and keep the entire Status Bar inside MINI_HEIGHT (zero wrap or clipping).
+      V.Model.Volume_Pct := 100;
+      Audit_View (V, MV.MINI_WIDTH, MV.MINI_HEIGHT, UI.CuBit_Alloy, "mini-100pct 560x240 Light");
+      declare
+         Play_R : constant UI.Rect := CuBit.UI.Boxes.Bounds (V.Layout, 12);
+         Vol_R  : constant UI.Rect := CuBit.UI.Boxes.Bounds (V.Layout, 19);
+         Stat_R : constant UI.Rect := CuBit.UI.Boxes.Bounds (V.Layout, 28);
+      begin
+         Check ("Mini Mode Volume=100% keeps sliders on single transport row",
+                abs (Integer (Vol_R.y) - Integer (Play_R.y)) <= 6);
+         Check ("Mini Mode Status Bar fits fully inside MINI_HEIGHT with zero clipping",
+                Stat_R.h >= 20 and then Stat_R.y + Stat_R.h <= MV.MINI_HEIGHT);
+      end;
+      V.Model.Muted := True;
+      Audit_View (V, MV.MINI_WIDTH, MV.MINI_HEIGHT, UI.CuBit_Alloy, "mini-muted 560x240 Light");
+      V.Model.Muted := False;
+      V.Model.Volume_Pct := 82;
 
       --  Hotkey 'W' expands right back from Mini Player to full deck!
       MV.Handle_Key (V, CuBit.Keys.W, CuBit.Keys.No_Modifiers, Hnd, KAct);

@@ -4,63 +4,65 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  CuBit.UI bridge for the SPARK-proved CVIF v1 vector icon engine (CuBit.CVIF)
+--  CuBit.UI bridge for the SPARK-proved CVIF v1 vector icon engine (CVIF)
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF;
+with CVIF;
 
 package CuBit.UI.Vector_Icons is
-   Unit_Scale        : constant := CuBit.CVIF.Unit_Scale;
-   Design_Units      : constant := CuBit.CVIF.Design_Units;
-   Design_Fixed      : constant := CuBit.CVIF.Design_Fixed;
-   Max_Vertices      : constant := CuBit.CVIF.Max_Vertices;
-   Max_Commands      : constant := CuBit.CVIF.Max_Commands;
-   Max_Path_Segments : constant := CuBit.CVIF.Max_Path_Segments;
-   Max_Icon_Segments : constant := CuBit.CVIF.Max_Icon_Segments;
-   Max_Render_Edge   : constant := CuBit.CVIF.Max_Render_Edge;
+   Unit_Scale        : constant := CVIF.Unit_Scale;
+   Design_Units      : constant := CVIF.Design_Units;
+   Design_Fixed      : constant := CVIF.Design_Fixed;
+   Max_Vertices      : constant := CVIF.Max_Vertices;
+   Max_Commands      : constant := CVIF.Max_Commands;
+   Max_Path_Segments : constant := CVIF.Max_Path_Segments;
+   Max_Icon_Segments : constant := CVIF.Max_Icon_Segments;
+   Max_Render_Edge   : constant := CVIF.Max_Render_Edge;
 
-   subtype Coord is CuBit.CVIF.Coord;
-   subtype Radius_Value is CuBit.CVIF.Radius_Value;
-   subtype Stroke_Width is CuBit.CVIF.Stroke_Width;
-   subtype Vertex_Count is CuBit.CVIF.Vertex_Count;
-   subtype Vertex_Index is CuBit.CVIF.Vertex_Index;
-   subtype Command_Count is CuBit.CVIF.Command_Count;
-   subtype Command_Index is CuBit.CVIF.Command_Index;
-   subtype Segment_Count is CuBit.CVIF.Segment_Count;
-   subtype Pool_Segment_Count is CuBit.CVIF.Pool_Segment_Count;
-   subtype Pool_Segment_Index is CuBit.CVIF.Pool_Segment_Index;
+   subtype Coord is CVIF.Coord;
+   subtype Radius_Value is CVIF.Radius_Value;
+   subtype Stroke_Width is CVIF.Stroke_Width;
+   subtype Ellipse_Angle is CVIF.Ellipse_Angle;
+   subtype Vertex_Count is CVIF.Vertex_Count;
+   subtype Vertex_Index is CVIF.Vertex_Index;
+   subtype Command_Count is CVIF.Command_Count;
+   subtype Command_Index is CVIF.Command_Index;
+   subtype Segment_Count is CVIF.Segment_Count;
+   subtype Pool_Segment_Count is CVIF.Pool_Segment_Count;
+   subtype Pool_Segment_Index is CVIF.Pool_Segment_Index;
 
-   subtype Point is CuBit.CVIF.Point;
-   subtype Vertex_Array is CuBit.CVIF.Vertex_Array;
-   subtype Gradient_Axis is CuBit.CVIF.Gradient_Axis;
-   subtype Shape_Kind is CuBit.CVIF.Shape_Kind;
-   subtype Segment_Kind is CuBit.CVIF.Segment_Kind;
-   subtype Path_Segment is CuBit.CVIF.Path_Segment;
-   subtype Path_Segment_Pool is CuBit.CVIF.Path_Segment_Pool;
-   subtype Command is CuBit.CVIF.Command;
-   subtype Command_Array is CuBit.CVIF.Command_Array;
-   subtype Icon_Program is CuBit.CVIF.Icon_Program;
+   subtype Point is CVIF.Point;
+   subtype Vertex_Array is CVIF.Vertex_Array;
+   subtype Gradient_Axis is CVIF.Gradient_Axis;
+   subtype Shape_Kind is CVIF.Shape_Kind;
+   subtype Segment_Kind is CVIF.Segment_Kind;
+   subtype Path_Segment is CVIF.Path_Segment;
+   subtype Path_Segment_Pool is CVIF.Path_Segment_Pool;
+   subtype Command is CVIF.Command;
+   subtype Command_Array is CVIF.Command_Array;
+   subtype Icon_Program is CVIF.Icon_Program;
 
-   function Solid return Gradient_Axis renames CuBit.CVIF.Solid;
-   function Vertical return Gradient_Axis renames CuBit.CVIF.Vertical;
-   function Horizontal return Gradient_Axis renames CuBit.CVIF.Horizontal;
-   function Diagonal return Gradient_Axis renames CuBit.CVIF.Diagonal;
+   function Solid return Gradient_Axis renames CVIF.Solid;
+   function Vertical return Gradient_Axis renames CVIF.Vertical;
+   function Horizontal return Gradient_Axis renames CVIF.Horizontal;
+   function Diagonal return Gradient_Axis renames CVIF.Diagonal;
 
-   function Shape_Polygon return Shape_Kind renames CuBit.CVIF.Shape_Polygon;
-   function Shape_RRect return Shape_Kind renames CuBit.CVIF.Shape_RRect;
-   function Shape_Circle return Shape_Kind renames CuBit.CVIF.Shape_Circle;
-   function Shape_Polyline return Shape_Kind renames CuBit.CVIF.Shape_Polyline;
-   function Shape_Bezier_Fill return Shape_Kind renames CuBit.CVIF.Shape_Bezier_Fill;
-   function Shape_Bezier_Stroke return Shape_Kind renames CuBit.CVIF.Shape_Bezier_Stroke;
+   function Shape_Polygon return Shape_Kind renames CVIF.Shape_Polygon;
+   function Shape_RRect return Shape_Kind renames CVIF.Shape_RRect;
+   function Shape_Circle return Shape_Kind renames CVIF.Shape_Circle;
+   function Shape_Polyline return Shape_Kind renames CVIF.Shape_Polyline;
+   function Shape_Bezier_Fill return Shape_Kind renames CVIF.Shape_Bezier_Fill;
+   function Shape_Bezier_Stroke return Shape_Kind renames CVIF.Shape_Bezier_Stroke;
+   function Shape_Ellipse return Shape_Kind renames CVIF.Shape_Ellipse;
 
-   function Seg_Line_To return Segment_Kind renames CuBit.CVIF.Seg_Line_To;
-   function Seg_Quad_To return Segment_Kind renames CuBit.CVIF.Seg_Quad_To;
-   function Seg_Cubic_To return Segment_Kind renames CuBit.CVIF.Seg_Cubic_To;
-   function Seg_Move_To return Segment_Kind renames CuBit.CVIF.Seg_Move_To;
-   function Seg_Close return Segment_Kind renames CuBit.CVIF.Seg_Close;
+   function Seg_Line_To return Segment_Kind renames CVIF.Seg_Line_To;
+   function Seg_Quad_To return Segment_Kind renames CVIF.Seg_Quad_To;
+   function Seg_Cubic_To return Segment_Kind renames CVIF.Seg_Cubic_To;
+   function Seg_Move_To return Segment_Kind renames CVIF.Seg_Move_To;
+   function Seg_Close return Segment_Kind renames CVIF.Seg_Close;
 
-   Default_Ink   : constant Color := CuBit.CVIF.Default_Ink;
-   Empty_Program : constant Icon_Program := CuBit.CVIF.Empty_Program;
+   Default_Ink   : constant Color := CVIF.Default_Ink;
+   Empty_Program : constant Icon_Program := CVIF.Empty_Program;
 
    procedure Rasterize
      (Commands : Command_Array;

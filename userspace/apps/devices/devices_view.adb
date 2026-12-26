@@ -7,7 +7,7 @@
 --  Machined Alloy HIG-compliant view for devices.app (lspci + lsusb + ACPI).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.Devices;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Labels;
@@ -27,7 +27,7 @@ package body Devices_View is
    package Stock renames CuBit.UI.Stock_Icons;
    package TT    renames CuBit.UI.Tooltips;
    package MD    renames CuBit.UI.Message_Dialogs;
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    package K     renames CuBit.Keys;
    use type CuBit.Devices.Device_Kind, CuBit.Devices.Driver_State,
             CuBit.Devices.USB_Role, Codec.Decode_Status, K.Key;

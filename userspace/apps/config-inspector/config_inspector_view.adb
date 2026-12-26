@@ -7,7 +7,7 @@
 --  Machined Alloy HIG-compliant view implementation for config-inspector.app.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.Keys;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.Boxes.Render;
@@ -20,7 +20,7 @@ with CuBit.UI_Metrics;
 
 package body Config_Inspector_View is
    package BR    renames CuBit.UI.Boxes.Render;
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    package I     renames CuBit.UI.Icons;
    package K     renames CuBit.Keys;
    package M     renames CuBit.UI_Metrics;

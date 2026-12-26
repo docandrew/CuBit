@@ -14,8 +14,8 @@
 --  and keyboard navigation).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF;
-with CuBit.CVIF.Codec;
+with CVIF;
+with CVIF.Codec;
 with CuBit.Keys;
 with CuBit.UI.Controls;
 with CuBit.UI.Icon_Badges;
@@ -40,7 +40,7 @@ package CuBit.UI.Icons is
       Checked : Boolean := False);
 
    --  CVIF v1 cached vector icon object & 3D beveled icon widgets (docs/cvif.md).
-   subtype Cache_Edge is Positive range 1 .. CuBit.CVIF.Max_Render_Edge;
+   subtype Cache_Edge is Positive range 1 .. CVIF.Max_Render_Edge;
 
    type Raster_Stats is record
       Base, Badge, Ribbon : Natural := 0;
@@ -51,7 +51,7 @@ package CuBit.UI.Icons is
    --  The variant reserves only the storage for this size class.
    type Icon_Object (Max_Edge : Cache_Edge := 32) is record
       Loaded          : Boolean                 := False;
-      Program         : CuBit.CVIF.Icon_Program := CuBit.CVIF.Empty_Program;
+      Program         : CVIF.Icon_Program := CVIF.Empty_Program;
       Dirty           : Boolean                 := True;
       Cached_Edge     : Natural                 := 0;
       Cached_Use_Tint : Boolean                 := False;
@@ -96,51 +96,51 @@ package CuBit.UI.Icons is
 
    procedure Load_Program
      (Obj     : out Icon_Object;
-      Program : CuBit.CVIF.Icon_Program);
+      Program : CVIF.Icon_Program);
 
    procedure Load_Commands
      (Obj      : out Icon_Object;
-      Commands : CuBit.CVIF.Command_Array;
-      Ink      : Color   := CuBit.CVIF.Default_Ink;
+      Commands : CVIF.Command_Array;
+      Ink      : Color   := CVIF.Default_Ink;
       Tintable : Boolean := False)
-     with Pre => Commands'Length <= CuBit.CVIF.Max_Commands;
+     with Pre => Commands'Length <= CVIF.Max_Commands;
 
    procedure Load_Bytes
      (Obj    : out Icon_Object;
-      Bytes  : CuBit.CVIF.Codec.Byte_Array;
-      Status : out CuBit.CVIF.Codec.Decode_Status)
+      Bytes  : CVIF.Codec.Byte_Array;
+      Status : out CVIF.Codec.Decode_Status)
      with Pre => Bytes'First = 0
-            and then Bytes'Length <= CuBit.CVIF.Codec.Max_Pack_Bytes;
+            and then Bytes'Length <= CVIF.Codec.Max_Pack_Bytes;
 
    procedure Load_From_Pack_Index
      (Obj        : out Icon_Object;
-      Pack_Bytes : CuBit.CVIF.Codec.Byte_Array;
-      Pack       : CuBit.CVIF.Codec.Pack_View;
-      Index      : CuBit.CVIF.Codec.Pack_Icon_Index;
-      Status     : out CuBit.CVIF.Codec.Decode_Status)
+      Pack_Bytes : CVIF.Codec.Byte_Array;
+      Pack       : CVIF.Codec.Pack_View;
+      Index      : CVIF.Codec.Pack_Icon_Index;
+      Status     : out CVIF.Codec.Decode_Status)
      with Pre => Pack_Bytes'First = 0
-            and then CuBit.CVIF.Codec.Valid_Pack_View (Pack_Bytes, Pack)
+            and then CVIF.Codec.Valid_Pack_View (Pack_Bytes, Pack)
             and then Index <= Pack.Icon_Count;
 
    procedure Load_From_Pack_Name
      (Obj        : out Icon_Object;
-      Pack_Bytes : CuBit.CVIF.Codec.Byte_Array;
-      Pack       : CuBit.CVIF.Codec.Pack_View;
+      Pack_Bytes : CVIF.Codec.Byte_Array;
+      Pack       : CVIF.Codec.Pack_View;
       Name       : String;
       Found      : out Boolean;
-      Status     : out CuBit.CVIF.Codec.Decode_Status)
+      Status     : out CVIF.Codec.Decode_Status)
      with Pre => Pack_Bytes'First = 0
-            and then CuBit.CVIF.Codec.Valid_Pack_View (Pack_Bytes, Pack);
+            and then CVIF.Codec.Valid_Pack_View (Pack_Bytes, Pack);
 
    procedure Load_From_Pack_Codepoint
      (Obj        : out Icon_Object;
-      Pack_Bytes : CuBit.CVIF.Codec.Byte_Array;
-      Pack       : CuBit.CVIF.Codec.Pack_View;
+      Pack_Bytes : CVIF.Codec.Byte_Array;
+      Pack       : CVIF.Codec.Pack_View;
       Codepoint  : Unsigned_32;
       Found      : out Boolean;
-      Status     : out CuBit.CVIF.Codec.Decode_Status)
+      Status     : out CVIF.Codec.Decode_Status)
      with Pre => Pack_Bytes'First = 0
-            and then CuBit.CVIF.Codec.Valid_Pack_View (Pack_Bytes, Pack);
+            and then CVIF.Codec.Valid_Pack_View (Pack_Bytes, Pack);
 
    --  Draw Obj centered in logical R at the canvas's physical density.
    --  Larger rasters beyond both caches are rendered on demand.

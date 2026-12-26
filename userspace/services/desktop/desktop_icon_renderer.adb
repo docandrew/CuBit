@@ -7,7 +7,7 @@ pragma Ada_2022;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 with Interfaces; use Interfaces;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.Fonts;
 with CuBit.UI.Icon_Badges;
 with CuBit.UI_Metrics;
@@ -24,7 +24,7 @@ package body Desktop_Icon_Renderer is
 
    use type IC.Icon_Ref;
    use type G.Desktop_Item_Kind, G.Drag_Kind;
-   use type CuBit.CVIF.Codec.Decode_Status;
+   use type CVIF.Codec.Decode_Status;
 
    function To_Rect (B : RG.Box) return CuBit.UI.Rect is
      ((x => B.X, y => B.Y, w => B.W, h => B.H));
@@ -53,7 +53,7 @@ package body Desktop_Icon_Renderer is
       Edge : CuBit.UI.Icons.Cache_Edge;
       Idx  : out Natural)
    is
-      Status : CuBit.CVIF.Codec.Decode_Status;
+      Status : CVIF.Codec.Decode_Status;
    begin
       Idx := 0;
       for I in R.Slots'Range loop
@@ -69,7 +69,7 @@ package body Desktop_Icon_Renderer is
       R.Next := (if R.Next = Cache_Capacity then 1 else R.Next + 1);
       R.Slots (Idx).Used := False;
       IC.Load (R.Catalog, Ref, R.Slots (Idx).Obj, Status);
-      if Status = CuBit.CVIF.Codec.OK and then R.Slots (Idx).Obj.Loaded then
+      if Status = CVIF.Codec.OK and then R.Slots (Idx).Obj.Loaded then
          CuBit.UI.Icons.Prepare (R.Slots (Idx).Obj, Edge, Use_Tint => False);
          IE.Prepare (R.Slots (Idx).Mask, R.Slots (Idx).Obj);
          R.Slots (Idx).Ref := Ref;

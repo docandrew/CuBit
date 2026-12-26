@@ -1,0 +1,4 @@
+(Component name => "guest-tools" kind => (Kind.Service Launcher.Process_Manager)
+  source => (Source.Ada (Ada_Source
+    libraries => ["vdagent" "qga"]
+    language => Ada_Language.Ada_2022)))

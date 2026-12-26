@@ -35,7 +35,7 @@ package CuBit.Launch_Configurations is
    with Pre => LC.Is_Controller (Kind);
    procedure Get (Kind  : LC.Configuration_Kind;
                   Value : out LC.Queue_Configuration; Valid : out Boolean)
-   with Pre => Kind in LC.Virtio_Input;
+   with Pre => Kind in LC.Virtio_Input | LC.Virtio_9P | LC.Virtio_Serial;
    procedure Get (Value : out LC.Network_Device_Configuration; Valid : out Boolean);
    procedure Get (Value : out LC.Virtio_GPU_Configuration; Valid : out Boolean);
    procedure Get (Value : out LC.Generic_PCI_Configuration; Valid : out Boolean);

@@ -4,5 +4,5 @@
     sources => ["userspace/lib/foundation/contracts" "userspace/lib/foundation"
                 "userspace/lib/foundation/native"
                 "userspace/lib/partitions" "shared/handoff"]
-    libraries => ["sparknacl" "sparktlscrypto"]
+    libraries => ["sparknacl" "sparktlscrypto" "ninep"]
     language => Ada_Language.Ada_2022)))

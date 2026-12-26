@@ -11,7 +11,8 @@
     (service "filesystem" "filesystem")]
   optional => ["filesystem"]
   scopes => [
-    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Pictures/")]
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Pictures/")
+    (filesystem [File_Right.Read] "@vmhost/")]
   outlets => [
     (Outlet "com.cubit-os.stdmetric" Element.Metric_Records)
     (Outlet "com.cubit-os.photos.selection" Element.Text pages => 4)])

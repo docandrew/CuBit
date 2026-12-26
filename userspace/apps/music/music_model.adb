@@ -808,6 +808,55 @@ package body Music_Model is
       Stop (M);
    end Clear_Playlist;
 
+   procedure Set_Library_Folder (M : in out Model_State; Path : String) is
+      N : constant Natural := Natural'Min (Path'Length, M.Library_Dir'Length);
+   begin
+      M.Library_Dir := [others => ' '];
+      if N > 0 then
+         M.Library_Dir (1 .. N) := Path (Path'First .. Path'First + N - 1);
+      end if;
+      M.Library_Dir_Len := N;
+      M.Revision := M.Revision + 1;
+   end Set_Library_Folder;
+
+   procedure Add_Local_Track
+     (M      : in out Model_State;
+      Artist : String;
+      Title  : String;
+      Album  : String;
+      Path   : String;
+      Fmt    : AC.Audio_Format;
+      SR     : Natural;
+      Kbps   : Natural;
+      Dur_S  : Natural)
+   is
+      N : constant Natural := Natural'Min (Path'Length, 256);
+   begin
+      if M.Track_Count >= Max_Tracks then
+         return;
+      end if;
+      Add_Track
+        (M      => M,
+         Artist => Artist,
+         Title  => Title,
+         Album  => Album,
+         Loc    => Path,
+         Fmt    => Fmt,
+         SR     => SR,
+         Kbps   => Kbps,
+         Dur_S  => Dur_S,
+         Stream => False,
+         Cover  => (M.Track_Count mod 4) + 1);
+      M.Tracks (M.Track_Count).File_Path := [others => ' '];
+      if N > 0 then
+         M.Tracks (M.Track_Count).File_Path (1 .. N) :=
+           Path (Path'First .. Path'First + N - 1);
+      end if;
+      M.Tracks (M.Track_Count).File_Path_Len := N;
+      Rebuild_Filter (M);
+      M.Revision := M.Revision + 1;
+   end Add_Local_Track;
+
    procedure Export_M3U (M : Model_State; Buf : out String; Len : out Natural) is
       procedure App (S : String) is
       begin

@@ -1,5 +1,5 @@
 with CuBit.Desktop_Protocol;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Icon_Badges;
 with CuBit.UI.Icons;
 with Interfaces;
@@ -24,7 +24,7 @@ package CuBit.UI.Taskbar is
    procedure Draw
      (Items : in out Tray; Index : Slot; C : Canvas; X, Y : Natural; Side_Ink : Color);
 private
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    type Indicator is record
       Owner : Interfaces.Unsigned_64 := 0;
       Data : DP.Taskbar_Request;

@@ -1,0 +1,5 @@
+# End-to-end headless VirtIO-9P (@vmhost) host folder share verification.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "vmhost-check.app")
+)

@@ -1,0 +1,42 @@
+--  CVIF v1 vector icon engine, codec, badges, and stock icon pack
+--  (github.com/cubit-os/cvif), compiled in place for CuBit's userspace
+--  runtime. The upstream commit is pinned in flake.nix / flake.lock.
+--
+--  Excluded units:
+--  * CVIF.C_API exports a C ABI via Interfaces.C; native CuBit Ada programs
+--    consume CVIF, CVIF.Codec, CVIF.Badges, and CVIF.Stock_Icons directly.
+--
+--  External:
+--    CVIF_SRC        path to the pinned github.com/cubit-os/cvif source tree
+--    CVIF_EMBED_DIR  companion directory with External_Initialization bodies
+--                    beside stock.cvif and more-info.cvif (exported by nix develop).
+with "../../cubit_arch.gpr";
+
+project CVIF_CuBit is
+   Src   := external ("CVIF_SRC");
+   Embed := external ("CVIF_EMBED_DIR");
+
+   for Languages use ("Ada");
+   for Source_Dirs use
+     (Src & "/src",
+      "cvif_embed/spec",
+      Embed);
+   for Excluded_Source_Files use
+     ("cvif-c_api.ads",
+      "cvif-c_api.adb");
+   for Object_Dir use "build/cvif-" & CuBit_Arch.Arch;
+   for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
+
+   Base_Switches :=
+     ("-O2", "-gnat2022", "-fstack-usage", "-fno-tree-vrp", "-gnatws") &
+     CuBit_Arch.Compiler_Switches;
+   Proved_Hot_Switches :=
+     ("-O3", "-gnat2022", "-gnatp", "-gnatn", "-fstack-usage", "-fno-tree-vrp", "-gnatws") &
+     CuBit_Arch.Compiler_Switches;
+
+   package Compiler is
+      for Default_Switches ("Ada") use Base_Switches;
+      for Switches ("cvif.adb") use Proved_Hot_Switches;
+      for Switches ("cvif-badges.adb") use Proved_Hot_Switches;
+   end Compiler;
+end CVIF_CuBit;

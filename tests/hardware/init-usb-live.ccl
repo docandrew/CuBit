@@ -18,6 +18,8 @@
   # display (headless desktop-live-replace).
   (start "desktop.svc" (render setting "desktop.render.gpu")
     (restart on-failure))
+  # System-domain Powerbox file picker (Role 53).
+  (start "file-picker.app")
   # ACPI (ACPI-ONE-001): the one acpi.svc holds the hardware grant (FADT
   # fixed blocks, FACS/NVS memory), the platform-register pool through
   # its firmware-data endpoint and the read-only PCI configuration

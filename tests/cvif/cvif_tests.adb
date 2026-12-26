@@ -1,8 +1,8 @@
 pragma Ada_2022;
 with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
-with CuBit.CVIF; use CuBit.CVIF;
-with CuBit.CVIF.Codec; use CuBit.CVIF.Codec;
+with CVIF; use CVIF;
+with CVIF.Codec; use CVIF.Codec;
 
 procedure CVIF_Tests is
    Passed : Natural := 0;

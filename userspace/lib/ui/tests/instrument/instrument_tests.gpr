@@ -2,6 +2,7 @@
 --  Hosted tests of the toolkit's instrument views (graphs, tree tables,
 --  hex views, code views, timelines): Linux-hosted, synthetic models.
 with "../../fonts_host.gpr";
+with "../../cvif_host.gpr";
 with "../../../../allocator/allocator_runtime_host.gpr";
 project Instrument_Tests is
    for Languages use ("Ada");

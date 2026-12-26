@@ -121,6 +121,9 @@ is
    for Volume_Gone_Reason use (Volume_Removed => 1, Volume_Ejected => 2);
 
    MAXIMUM_PATH_BYTES : constant := CuBit.Directory_Paths.Maximum_Bytes;
+   --  Read_Directory_Page flags (words(3)): 0 = full metadata (default),
+   --  DIR_READ_NAMES_ONLY = names + kind + object ID only (skips per-entry stat).
+   DIR_READ_NAMES_ONLY : constant Unsigned_64 := 1;
    subtype Path_Byte_Count is Natural range 0 .. MAXIMUM_PATH_BYTES;
    subtype Nonempty_Path_Byte_Count is
      Path_Byte_Count range 1 .. MAXIMUM_PATH_BYTES;
@@ -272,7 +275,8 @@ is
      (pathLength : Path_Byte_Count) return CuBit.Messages.Message;
 
    function Read_Directory_Page_Request
-     (handle : Directory_Handle)
+     (handle           : Directory_Handle;
+      Include_Metadata : Boolean := True)
       return CuBit.Messages.Message;
 
    function Close_Directory_Request

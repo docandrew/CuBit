@@ -15,8 +15,9 @@ with System;
 with System.Storage_Elements; use System.Storage_Elements;
 with Client_Canvas_Geometry;
 with CuBit.Appearance;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.Display_Geometry;
+with CuBit.Guest_Clipboard_Protocol;
 with CuBit.Procedural_Wallpapers;
 with CuBit.Screen_Power;
 with Desktop_Config_Notify;
@@ -24,7 +25,6 @@ with CuBit.Locale;
 with CuBit.Location;
 with CuBit.UI.Accessibility;
 with CuBit.UI.Boxes.Render;
-with CuBit.UI.Desktop_Vector_Icons;
 with CuBit.UI.Icon_Badges;
 with CuBit.UI.Keycaps;
 with CuBit.UI.Status_Lines;
@@ -50,7 +50,7 @@ package body Settings_View is
    package MD renames CuBit.UI.Message_Dialogs;
    package Tables renames CuBit.UI.Tables;
    package A11y renames CuBit.UI.Accessibility;
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    use type K.Key, M.Page_Kind,
             A.Color_Scheme, A.Backdrop_Kind, A.Solid_Color, A.Gradient_Direction,
             CW.Picker_Part,
@@ -160,6 +160,10 @@ package body Settings_View is
    ID_HELP_SERVICE_TECH      : constant CuBit.UI.Controls.Control_ID := 367;
    ID_HELP_DISPLAY_MODES     : constant CuBit.UI.Controls.Control_ID := 368;
    ID_HELP_BLUETOOTH         : constant CuBit.UI.Controls.Control_ID := 369;
+   ID_HELP_GUEST_CLIP        : constant CuBit.UI.Controls.Control_ID := 370;
+
+   --  VM Guest Clipboard radio buttons (520..522)
+   ID_GUEST_CLIP_FIRST       : constant CuBit.UI.Controls.Control_ID := 520;
 
    --  Per-output hardware Resolution & Refresh Rate controls (430..463)
    ID_MODE_TARGET_PRIM       : constant CuBit.UI.Controls.Control_ID := 430;
@@ -301,12 +305,16 @@ package body Settings_View is
 
       --  Decode embedded CuBit Isometric CVIF artwork once at startup and
       --  reuse the cached Icon_Object bitmaps across every subsequent paint.
-      I.Load_Commands (V.Settings_Icon, CuBit.UI.Desktop_Vector_Icons.Icon_Settings);
-      I.Load_Commands (V.Page_Icons (M.Page_Input), CuBit.UI.Desktop_Vector_Icons.Icon_Osk);
-      I.Load_Commands (V.Page_Icons (M.Page_Region), CuBit.UI.Desktop_Vector_Icons.Icon_Clock);
-
       Codec.Inspect_Pack (CuBit.UI.Symbols.Bytes, Pack, Status);
       if Status = Codec.OK then
+         declare
+            Found : Boolean;
+            St    : Codec.Decode_Status;
+         begin
+            I.Load_From_Pack_Name (V.Settings_Icon, CuBit.UI.Symbols.Bytes, Pack, "settings", Found, St);
+            I.Load_From_Pack_Name (V.Page_Icons (M.Page_Input), CuBit.UI.Symbols.Bytes, Pack, "osk", Found, St);
+            I.Load_From_Pack_Name (V.Page_Icons (M.Page_Region), CuBit.UI.Symbols.Bytes, Pack, "clock", Found, St);
+         end;
          Load_Page_Symbol (M.Page_Appearance, "daylight");
          Load_Page_Symbol (M.Page_Display, "snmp-monitor");
          Load_Page_Symbol (M.Page_Power, "power-meter");
@@ -1574,8 +1582,39 @@ package body Settings_View is
    end Build_Bluetooth_Tree;
 
    procedure Build_System_Tree (V : in out View_State) is
+      package GCP renames CuBit.Guest_Clipboard_Protocol;
+      use type GCP.Clipboard_Mode;
       T : B.Tree renames V.Layout_Tree;
+
+      function Guest_Clip_Label (Mode : GCP.Clipboard_Mode) return String is
+        (case Mode is
+            when GCP.Disabled      => "Disabled",
+            when GCP.Host_To_Guest => "Host -> Guest",
+            when GCP.Bidirectional => "Bidirectional");
    begin
+      B.Begin_Section (T, "VM Guest Tools");
+         B.Begin_Form (T);
+            B.Begin_Form_Row (T, "Clipboard");
+               B.Begin_Flow_Row (T, Spacing => UM.Space_M);
+                  for Mode in GCP.Clipboard_Mode loop
+                     B.Add_Radio
+                       (T, Guest_Clip_Label (Mode),
+                        Selected => V.Model.Guest_Clipboard_Mode = Mode,
+                        Id       => ID_GUEST_CLIP_FIRST + GCP.Clipboard_Mode'Pos (Mode));
+                  end loop;
+                  B.Add_Context_Help
+                    (T, ID_HELP_GUEST_CLIP,
+                     Title => "VM Guest Clipboard",
+                     Text  => "Controls clipboard sharing with the VM host." & ASCII.LF
+                              & "Host -> Guest (default) lets you paste from your host into CuBit "
+                              & "without exposing guest copies. Bidirectional also shares ordinary, "
+                              & "unranked CuBit copies with the host. Secrets and classified trust "
+                              & "domains are never sent to the host.");
+               B.End_Box (T);
+            B.End_Box (T);
+         B.End_Box (T);
+      B.End_Box (T);
+
       B.Begin_Section (T, "System Snapshots");
          B.Begin_Flow_Row (T, Spacing => UM.Space_S);
             BR.Add_Icon_Button (T, "Refresh", ID_SNAP_REFRESH,
@@ -3233,7 +3272,22 @@ package body Settings_View is
             end if;
 
          when M.Page_System =>
-            if BR.Activated (T, ID_SNAP_REFRESH) then
+            declare
+               package GCP renames CuBit.Guest_Clipboard_Protocol;
+               use type GCP.Clipboard_Mode;
+            begin
+               for Mode in GCP.Clipboard_Mode loop
+                  if BR.Activated (T, ID_GUEST_CLIP_FIRST + GCP.Clipboard_Mode'Pos (Mode)) then
+                     if V.Model.Guest_Clipboard_Mode /= Mode then
+                        V.Model.Guest_Clipboard_Mode := Mode;
+                        Action := Action_Save_Guest_Clipboard;
+                     end if;
+                  end if;
+               end loop;
+            end;
+            if Action /= Action_None then
+               null;
+            elsif BR.Activated (T, ID_SNAP_REFRESH) then
                V.Model.Snap_Busy := True;
                Action := Action_Refresh_Snapshots;
             elsif BR.Activated (T, ID_SNAP_RECORD) then

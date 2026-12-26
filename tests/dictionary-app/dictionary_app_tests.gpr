@@ -3,6 +3,7 @@ with "../../userspace/allocator/allocator_runtime_host.gpr";
 --  lookups answered from the image file by Lexicon_Answers in process (the
 --  native apps ask lexicon.svc), keys and clicks in, state and frames out.
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 project Dictionary_App_Tests is
    for Source_Dirs use (".", "build/source", "../../userspace/apps/dictionary", "../../userspace/lib/lexicon",
                         "../lexicon", "../../userspace/lib/input", "../../userspace/lib/ui", "../../userspace/lib/theme",

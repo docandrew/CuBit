@@ -1,6 +1,7 @@
 --  Hosted tests for the toolkit's layout containers (UI-033): run.sh.
 with "../../userspace/allocator/allocator_runtime_host.gpr";
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 project Layout_Tests is
    for Source_Dirs use (".", "../../userspace/lib/input", "../../userspace/lib/ui", "../../userspace/lib/theme", "../../userspace/lib/display",
      "../../userspace/lib/compositor", "../../userspace/ccl/tools/ccl-ui-preview/host", "../../userspace/ccl/runtime-shared");

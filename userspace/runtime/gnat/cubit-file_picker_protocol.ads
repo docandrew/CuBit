@@ -44,13 +44,29 @@ is
    Reply_Pick_Denied    : constant Unsigned_32 := 16#0000_D3F3#;
    Reply_Pick_Busy      : constant Unsigned_32 := 16#0000_D3F4#;
    Reply_Pick_Error     : constant Unsigned_32 := 16#0000_D3F5#;
+   Reply_Pick_Paths     : constant Unsigned_32 := 16#0000_D3F6#;
 
    type Pick_Flags is mod 2 ** 64;
-   Pick_Read_Only     : constant Pick_Flags := 0;
-   Pick_Request_Write : constant Pick_Flags := 1;
+   Pick_Read_Only           : constant Pick_Flags := 0;
+   Pick_Request_Write       : constant Pick_Flags := 1;
+   Pick_Mode_Folder         : constant Pick_Flags := 2;
+   Pick_Mode_File_Or_Folder : constant Pick_Flags := 4;
+   Pick_Mode_Save           : constant Pick_Flags := 8;
+   Pick_Multi_Select        : constant Pick_Flags := 16;
+   Pick_Interactive         : constant Pick_Flags := 32;
+   Pick_Want_Snapshot       : constant Pick_Flags := 64;
 
-   Max_Filter_Bytes   : constant := 64;
+   --  Bit flags returned in Reply_Pick_Path words(1).
+   Result_Flag_RW     : constant Unsigned_64 := 1;
+   Result_Flag_Folder : constant Unsigned_64 := 2;
+
+   Loan_Bytes             : constant := 4_096;
+   Interactive_Loan_Pages : constant := 4;
+   Interactive_Loan_Bytes : constant := Interactive_Loan_Pages * 4_096;
+
+   Max_Filter_Bytes   : constant := 128;
    Max_Path_Bytes     : constant := 256;
+   Max_Name_Bytes     : constant := 128;
    Max_Snapshot_Bytes : constant := 16 * 1024 * 1024;  --  16 MiB cap per pick
 
 end CuBit.File_Picker_Protocol;

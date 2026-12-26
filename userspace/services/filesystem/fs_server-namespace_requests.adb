@@ -7,6 +7,7 @@ with Fs_Server.Replies; use Fs_Server.Replies;
 with Fs_Server.Storage; use Fs_Server.Storage;
 with Fs_Server.Watches; use Fs_Server.Watches;
 with Fs_Volumes;
+with NineP_Host;
 
 package body Fs_Server.Namespace_Requests is
 
@@ -114,6 +115,21 @@ package body Fs_Server.Namespace_Requests is
          elsif oldSelection /= newSelection or else oldVolume /= newVolume then
             sendReply (sender, REPLY_CROSS_VOLUME, 0);
             return;
+         elsif oldSelection = Host_Share_Volume then
+            if NineP_Host.Is_Read_Only then
+               sendReply (sender, REPLY_READ_ONLY, 0);
+               return;
+            end if;
+            declare
+               st : Unsigned_32;
+            begin
+               bumpNamespace;
+               NineP_Host.Rename
+                 (oldPath (oldRelStart .. oldPath'Last),
+                  newPath (newRelStart .. newPath'Last), st);
+               sendReply (sender, st, 0);
+               return;
+            end;
          elsif oldVolume = No_Volume then
             sendReply (sender, REPLY_READ_ONLY, 0);
             return;
@@ -242,7 +258,8 @@ package body Fs_Server.Namespace_Requests is
      (sender : Process_ID; msg : Message; pathBuffer : out String;
       pathLen : out Natural; volume : out Volume_Index;
       relStart : out Natural; ok : out Boolean;
-      forMkdir : Boolean := False; mayCreate : out Boolean)
+      forMkdir : Boolean := False; mayCreate : out Boolean;
+      isHostShare : out Boolean)
    is
       rawLength : constant Unsigned_64 := msg.words (1);
       grantAddr : System.Address := System.Null_Address;
@@ -253,6 +270,7 @@ package body Fs_Server.Namespace_Requests is
    begin
       ok := False;
       mayCreate := True;
+      isHostShare := False;
       pathLen := 0;
       volume := Volume_Index'First;
       relStart := pathBuffer'First;
@@ -320,6 +338,17 @@ package body Fs_Server.Namespace_Requests is
       if selection in Unknown_Volume | Invalid_Path then
          sendReply (sender, REPLY_NOT_FOUND, 0);
          return;
+      elsif selection = Host_Share_Volume then
+         if NineP_Host.Is_Read_Only then
+            sendReply (sender, REPLY_READ_ONLY, 0);
+            return;
+         end if;
+         if mayCreate then
+            bumpNamespace;
+         end if;
+         isHostShare := True;
+         ok := True;
+         return;
       elsif reference = No_Volume then
          sendReply (sender, REPLY_READ_ONLY, 0);
          return;
@@ -380,10 +409,21 @@ package body Fs_Server.Namespace_Requests is
       parked : Integer := -1;
       dropping : Boolean := False;
       Ignored_Create : Boolean;
+      isHost : Boolean;
    begin
-      namespaceRequest (sender, msg, pathBuffer, pathLen, volume, relStart, ok, mayCreate => Ignored_Create);
+      namespaceRequest (sender, msg, pathBuffer, pathLen, volume, relStart, ok,
+                        mayCreate => Ignored_Create, isHostShare => isHost);
       if not ok then
          return;
+      end if;
+      if isHost then
+         declare
+            st : Unsigned_32;
+         begin
+            NineP_Host.Unlink (pathBuffer (relStart .. pathLen), False, st);
+            sendReply (sender, st, 0);
+            return;
+         end;
       end if;
       declare
          relPath : String renames pathBuffer (relStart .. pathLen);
@@ -465,12 +505,27 @@ package body Fs_Server.Namespace_Requests is
       lookup : Ext2.Directory_Lookup_Status;
       status : Ext2.Write_Status;
       mayCreate : Boolean;
+      isHost : Boolean;
    begin
       namespaceRequest (sender, msg, pathBuffer, pathLen, volume, relStart, ok, forMkdir => True,
-                        mayCreate => mayCreate);
+                        mayCreate => mayCreate, isHostShare => isHost);
       if not ok then
          return;
-      elsif not mayCreate then
+      end if;
+      if isHost then
+         if not mayCreate then
+            sendReply (sender, REPLY_ACCESS_DENIED, 0);
+            return;
+         end if;
+         declare
+            st : Unsigned_32;
+         begin
+            NineP_Host.Mkdir (pathBuffer (relStart .. pathLen), 8#755#, st);
+            sendReply (sender, st, 0);
+            return;
+         end;
+      end if;
+      if not mayCreate then
          --  Above its scopes, or inside one it may only read: whether the
          --  path exists is its to know, creating it is not.
          declare
@@ -505,10 +560,21 @@ package body Fs_Server.Namespace_Requests is
       lookup : Ext2.Directory_Lookup_Status;
       status : Ext2.Remove_Status;
       Ignored_Create : Boolean;
+      isHost : Boolean;
    begin
-      namespaceRequest (sender, msg, pathBuffer, pathLen, volume, relStart, ok, mayCreate => Ignored_Create);
+      namespaceRequest (sender, msg, pathBuffer, pathLen, volume, relStart, ok,
+                        mayCreate => Ignored_Create, isHostShare => isHost);
       if not ok then
          return;
+      end if;
+      if isHost then
+         declare
+            st : Unsigned_32;
+         begin
+            NineP_Host.Unlink (pathBuffer (relStart .. pathLen), True, st);
+            sendReply (sender, st, 0);
+            return;
+         end;
       end if;
       declare
          relPath : String renames pathBuffer (relStart .. pathLen);

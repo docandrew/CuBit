@@ -153,9 +153,9 @@ begin
    Append (Files, "overflow.ccl", Accepted);
    pragma Assert (not Accepted and Files = Before);
    Show (Dialog, Open_File, Files, Location);
-   for I in 1 .. 20 loop Key (Page_Down); end loop;
-   pragma Assert (Filename (Dialog) = "file 64.ccl");
-   for I in 1 .. 20 loop Key (Page_Up); end loop;
+   for I in 1 .. 300 loop Key (Page_Down); end loop;
+   pragma Assert (Filename (Dialog) = "file" & Integer'Image (Maximum_Files) & ".ccl");
+   for I in 1 .. 300 loop Key (Page_Up); end loop;
    pragma Assert (Filename (Dialog) = "file 1.ccl");
    --  Scrollbar thumb drag then first visible row must select a later file.
    Handle (Dialog, (Kind => Pointer_Down, X => 730, Y => 132, others => <>), 900, 400, Action);
@@ -257,6 +257,193 @@ begin
       end loop;
       Key (Escape);
       pragma Assert (Action = Cancelled and not Is_Open (Dialog));
+
+      --  Unified Open_File_Or_Folder: single-file pick, Ctrl/Shift multi-select,
+      --  double-click file vs folder, and explicit Open Folder button.
+      declare
+         Audio_Files : CuBit.File_Selection.File_List;
+         Btn_Y, Row_X, Row_Top : Natural;
+      begin
+         Append (Audio_Files, "01 track.mp3", Accepted); pragma Assert (Accepted);
+         Append (Audio_Files, "02 track.mp3", Accepted); pragma Assert (Accepted);
+         Append (Audio_Files, "03 track.mp3", Accepted); pragma Assert (Accepted);
+
+         Show (Dialog, Open_File_Or_Folder, Audio_Files, "@vmhost/Band/",
+               Title => "Open Music File(s) or Folder",
+               Selection => Multi_Selection);
+         Set_Places (Dialog, Places, Active_Place => 1);
+         Set_Directory (Dialog, "@vmhost/Band/", Folders, Audio_Files,
+                        Can_Go_Up => True, Active_Place => 1);
+         pragma Assert (Mode (Dialog) = Open_File_Or_Folder
+                        and then Selected_File_Count (Dialog) = 0
+                        and then Filename (Dialog) = "");
+
+         --  With nothing selected, Enter opens the current folder.
+         Key (Enter);
+         pragma Assert (Action = Submit_Folder and then Selected_Folder (Dialog) = "");
+
+         --  Down selects folder row 1 ("notes"); Enter navigates into it.
+         Key (Down);
+         pragma Assert (Selected_Folder (Dialog) = "notes"
+                        and then Selected_File_Count (Dialog) = 0);
+         Key (Enter);
+         pragma Assert (Action = Enter_Folder and then Selected_Folder (Dialog) = "notes");
+
+         --  Down to file row 2 ("01 track.mp3"): single file selected -> Enter submits file.
+         Key (Down);
+         pragma Assert (Selected_File_Count (Dialog) = 1
+                        and then Selected_File_Name (Dialog, 1) = "01 track.mp3"
+                        and then Filename (Dialog) = "01 track.mp3");
+         Key (Enter);
+         pragma Assert (Action = Submit and then Selected_File_Count (Dialog) = 1);
+
+         --  Ctrl+Click file row 4 ("03 track.mp3") adds second file to multi-selection.
+         Frame_Box := Bounds (Dialog, 900, 400);
+         Row_X := Frame_Box.x + 220;
+         Row_Top := Frame_Box.y + 105;
+         Handle (Dialog, (Kind => Pointer_Down, X => Row_X, Y => Row_Top + 3 * 24,
+                          Control => True, others => <>), 900, 400, Action);
+         Handle (Dialog, (Kind => Pointer_Up, X => Row_X, Y => Row_Top + 3 * 24,
+                          Control => True, others => <>), 900, 400, Action);
+         pragma Assert (Selected_File_Count (Dialog) = 2
+                        and then Selected_File_Name (Dialog, 1) = "01 track.mp3"
+                        and then Selected_File_Name (Dialog, 2) = "03 track.mp3"
+                        and then Filename (Dialog) = "");
+         Key (Enter);
+         pragma Assert (Action = Submit and then Selected_File_Count (Dialog) = 2);
+
+         --  Shift+Click from file row 2 ("01 track.mp3") to row 4 ("03 track.mp3") selects all 3.
+         Click (Row_X, Row_Top + 1 * 24);
+         pragma Assert (Selected_File_Count (Dialog) = 1);
+         Handle (Dialog, (Kind => Pointer_Down, X => Row_X, Y => Row_Top + 3 * 24,
+                          Shift => True, others => <>), 900, 400, Action);
+         Handle (Dialog, (Kind => Pointer_Up, X => Row_X, Y => Row_Top + 3 * 24,
+                          Shift => True, others => <>), 900, 400, Action);
+         pragma Assert (Selected_File_Count (Dialog) = 3
+                        and then Selected_File_Name (Dialog, 2) = "02 track.mp3");
+
+         --  Draw multi-select state cleanly inside Bounds.
+         Buffer := [others => [others => 16#526272#]];
+         Draw (C, Dialog, CuBit_Alloy);
+         for Y in Buffer'Range (1) loop
+            for X in Buffer'Range (2) loop
+               if not Point_In_Rect (X, Y, Frame_Box) then
+                  pragma Assert (Buffer (Y, X) = 16#526272#);
+               end if;
+            end loop;
+         end loop;
+
+         --  Selecting a folder row switches primary button to "Open Folder";
+         --  Tab to Accept_Button and Enter submits that folder cleanly.
+         Click (Row_X, Row_Top); -- row 1 = folder "notes"
+         pragma Assert (Selected_Folder (Dialog) = "notes"
+                        and then Selected_File_Count (Dialog) = 0);
+         Key (Tab); -- Name_Field
+         Key (Tab); -- Accept_Button ("Open Folder")
+         Key (Enter);
+         pragma Assert (Action = Submit_Folder and then Selected_Folder (Dialog) = "notes");
+         pragma Unreferenced (Btn_Y);
+
+         --  Double-clicking a single file resets multi-select to that 1 file and submits.
+         Handle (Dialog, (Kind => Double_Click, X => Row_X, Y => Row_Top + 2 * 24,
+                          others => <>), 900, 400, Action);
+         pragma Assert (Action = Submit
+                        and then Selected_File_Count (Dialog) = 1
+                        and then Selected_File_Name (Dialog, 1) = "02 track.mp3");
+
+         Key (Escape);
+         pragma Assert (Action = Cancelled and not Is_Open (Dialog));
+
+         --  Single_Selection mode prevents Ctrl/Shift multi-selection.
+         Show (Dialog, Open_File_Or_Folder, Audio_Files, "@vmhost/Band/",
+               Title => "Single Pick", Selection => Single_Selection);
+         Set_Places (Dialog, Places, Active_Place => 1);
+         Set_Directory (Dialog, "@vmhost/Band/", Folders, Audio_Files,
+                        Can_Go_Up => True, Active_Place => 1);
+         pragma Assert (Selection (Dialog) = Single_Selection);
+         Click (Row_X, Row_Top + 1 * 24);
+         Handle (Dialog, (Kind => Pointer_Down, X => Row_X, Y => Row_Top + 3 * 24,
+                          Control => True, others => <>), 900, 400, Action);
+         Handle (Dialog, (Kind => Pointer_Up, X => Row_X, Y => Row_Top + 3 * 24,
+                          Control => True, others => <>), 900, 400, Action);
+         pragma Assert (Selected_File_Count (Dialog) = 1
+                        and then Selected_File_Name (Dialog, 1) = "03 track.mp3");
+         Key (Escape);
+
+         --  Extension filter + All Files override (hides non-matching files, keeps folders).
+         declare
+            Mixed : CuBit.File_Selection.File_List;
+            Audio_Filter : constant File_Filter :=
+              Make_Filter ("Audio (*.mp3, *.flac)", ".mp3,.flac");
+         begin
+            pragma Assert (Matches_Filter ("song.MP3", Audio_Filter));
+            pragma Assert (Matches_Filter ("track.flac", Audio_Filter));
+            pragma Assert (not Matches_Filter ("cover.jpg", Audio_Filter));
+            pragma Assert (not Matches_Filter ("notmp3", Audio_Filter));
+
+            Append (Mixed, "01 intro.mp3", Accepted); pragma Assert (Accepted);
+            Append (Mixed, "02 finale.FLAC", Accepted); pragma Assert (Accepted);
+            Append (Mixed, "cover.jpg", Accepted); pragma Assert (Accepted);
+            Append (Mixed, "notes.txt", Accepted); pragma Assert (Accepted);
+
+            Show (Dialog, Open_File_Or_Folder, Mixed, "@vmhost/Album/",
+                  Title => "Filtered Open",
+                  Selection => Multi_Selection,
+                  Filter => Audio_Filter);
+            Set_Places (Dialog, Places, Active_Place => 1);
+            Set_Directory (Dialog, "@vmhost/Album/", Folders, Mixed,
+                           Can_Go_Up => True, Active_Place => 1);
+            pragma Assert (not Showing_All_Files (Dialog)
+                           and then Visible_File_Count (Dialog) = 2);
+
+            --  Tab to Filter_Combo (File_List -> Name_Field -> Filter_Combo), open popup,
+            --  render popup strictly inside Bounds, then select "All files (*)".
+            Key (Tab); -- Name_Field
+            Key (Tab); -- Filter_Combo
+            Key (Enter); -- opens popup
+            Buffer := [others => [others => 16#526272#]];
+            Draw (C, Dialog, CuBit_Alloy);
+            Frame_Box := Bounds (Dialog, 900, 400);
+            for Y in Buffer'Range (1) loop
+               for X in Buffer'Range (2) loop
+                  if not Point_In_Rect (X, Y, Frame_Box) then
+                     pragma Assert (Buffer (Y, X) = 16#526272#);
+                  end if;
+               end loop;
+            end loop;
+            --  Escape closes popup without closing dialog.
+            Key (Escape);
+            pragma Assert (Is_Open (Dialog) and then not Showing_All_Files (Dialog));
+
+            --  Down on focused closed Filter_Combo switches to All files (*) immediately.
+            Key (Down);
+            pragma Assert (Showing_All_Files (Dialog)
+                           and then Visible_File_Count (Dialog) = 4);
+
+            --  Selecting cover.jpg and switching back to Audio filter clears hidden selection.
+            Click (Row_X, Row_Top + 3 * 24); -- row 1=folder, 2=mp3, 3=flac, 4=cover.jpg
+            pragma Assert (Selected_File_Count (Dialog) = 1
+                           and then Selected_File_Name (Dialog, 1) = "cover.jpg");
+            Key (Tab); -- Name_Field
+            Key (Tab); -- Filter_Combo
+            Key (Up);  -- back to Audio filter
+            pragma Assert (not Showing_All_Files (Dialog)
+                           and then Visible_File_Count (Dialog) = 2
+                           and then Selected_File_Count (Dialog) = 0);
+
+            --  Standalone Powerbox full-window mode fills (0, 0, W, H) with no inner titlebar.
+            Set_Full_Window (Dialog, True);
+            Frame_Box := Bounds (Dialog, 680, 450);
+            pragma Assert (Frame_Box.x = 0 and then Frame_Box.y = 0
+                           and then Frame_Box.w = 680 and then Frame_Box.h = 450);
+            Buffer := [others => [others => 16#526272#]];
+            Draw (C, Dialog, CuBit_Alloy);
+            pragma Assert (Buffer (0, 0) = CuBit_Alloy.face);
+
+            Key (Escape);
+            pragma Assert (Action = Cancelled and not Is_Open (Dialog));
+         end;
+      end;
    end;
    Ada.Text_IO.Put_Line ("File dialog and Linux mock workspace tests PASS");
 end Main;

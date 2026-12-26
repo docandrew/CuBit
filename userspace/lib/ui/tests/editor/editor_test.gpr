@@ -1,4 +1,5 @@
 with "../../fonts_host.gpr";
+with "../../cvif_host.gpr";
 project Editor_Test is
    for Languages use ("Ada");
    for Source_Dirs use (".", "../..", "../../../input", "../../../theme", "../../../compositor", "../../../display", "../../../../allocator/src");

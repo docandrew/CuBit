@@ -1,17 +1,17 @@
 with Interfaces;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.QOI;
 with Desktop_Icons;
 --  Desktop's native CVIF v1 vector icon store (docs/cvif.md, docs/assets.md):
 --  reads Assets/cubit-icons/<version>/applications.cvif once at startup,
---  validates the sorted pack with SPARK-proved CuBit.CVIF.Codec, and
+--  validates the sorted pack with SPARK-proved CVIF.Codec, and
 --  rasterizes every Desktop_Icons.Icon_ID at every cached edge into one
 --  CuAlloc block (Desktop_Icon_Store.Atlas_Memory). Until Loaded (or if
 --  missing/malformed/OOM) every icon draws the built-in Fallback glyph.
 package Desktop_Icon_Store with SPARK_Mode, Abstract_State => State,
   Initializes => State
 is
-   package CC renames CuBit.CVIF.Codec;
+   package CC renames CVIF.Codec;
    use type Interfaces.Unsigned_32;
 
    subtype Edge_Index is Desktop_Icons.Edge_Index;

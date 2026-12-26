@@ -5,6 +5,7 @@ with "../../userspace/ccl/cubit_shared.gpr";
 --  (CCL_LEXICON_IMAGE) by the hosted CCL_Lexicon_Source; and the console
 --  view showing an entry.
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 with "../../userspace/lib/tls/sparktls_host.gpr";
 project CCL_Lexicon_Tests is
    for Source_Dirs use (".", "../../userspace/lib/lexicon", "../../userspace/lib/bible", "../../userspace/ccl/src",

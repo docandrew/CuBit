@@ -21,7 +21,7 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Console_Route;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.Device_Identities;
 with CuBit.Foundation;
 with CuBit.Foundation.Contracts.Secrets;
@@ -63,7 +63,7 @@ procedure Main is
    package M     renames Install_Wizard_Model;
    package Keys  renames CuBit.Keys;
    package Pass_Edits is new CuBit.UI.Line_Edits (MAX_TEXT_LENGTH => 128);
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    package Icons renames CuBit.UI.Icons;
    use type IP.Install_State, IP.Install_Step, IP.Install_Outcome, IP.Start_Result,
             IP.Identity_Proof, IP.Machine_Profile, IC.Outcome_Kind;

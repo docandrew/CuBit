@@ -114,6 +114,9 @@ with CuBit.Network_Authority;
 with CuBit.Devices;
 with CuBit.Virtio_Net_Control;
 with CuBit.Virtio_Input_Control;
+with CuBit.Virtio_9P_Control;
+with CuBit.Virtio_Serial_Control;
+with CuBit.Virtio_Serial_Protocol;
 with CuBit.NVMe_Control;
 with CuBit.Device_Interrupts;
 with Device_Vector_ABI;
@@ -427,6 +430,8 @@ procedure main is
    ataDev    : PCIDeviceInfo;
    gpuDev    : PCIDeviceInfo;
    inputDev  : PCIDeviceInfo;
+   ninePDev  : PCIDeviceInfo;
+   serialDev : PCIDeviceInfo;
    intelDev : PCIDeviceInfo;
    radeonDev : PCIDeviceInfo;
    Radeon_Child : DL.Child := DL.No_Child;
@@ -691,12 +696,14 @@ procedure main is
    --  GPU-014: the renderer report (Devmgr_Graphics_Report).
    graphicsReport : Devmgr_Graphics_Report.Report := Devmgr_Graphics_Report.Empty;
    graphicsHalves : Devmgr_Graphics_Report.Pending := Devmgr_Graphics_Report.No_Pending;
-   virtioInputPID : Process_ID := No_Process;
+   virtioInputPID  : Process_ID := No_Process;
+   virtio9PPID     : Process_ID := No_Process;
+   virtioSerialPID : Process_ID := No_Process;
    --  Their launches (Devmgr_Launches).
    filesystemChild, ataChild, ramdiskChild, netstackChild,
      procmgrChild, mixerChild, ps2Child,
      configChild, netmgrChild, wifiChild, virtioGpuChild,
-     virtioInputChild : DL.Child := DL.No_Child;
+     virtioInputChild, virtio9PChild, virtioSerialChild : DL.Child := DL.No_Child;
 
    --  CPIO archive
    cpioArchive : Cpio.Archive;
@@ -2700,6 +2707,8 @@ procedure main is
    --  tablet; ata and ps2 are platform devices.
    function Starts_Once (Name : String) return Boolean is
      (strEq (Name, "virtio-gpu.drv") or else strEq (Name, "virtio-input.drv")
+      or else strEq (Name, "virtio-9p.drv")
+      or else strEq (Name, "virtio-serial.drv")
       or else strEq (Name, "intel-gpu.drv") or else strEq (Name, "radeon-gpu.drv")
       or else strEq (Name, "ata.drv") or else strEq (Name, "ps2.drv"));
 
@@ -2711,7 +2720,9 @@ procedure main is
    --  first for these, the last in scan order for the rest (as before
    --  HW-002's matching).
    function Starts_First (Name : String) return Boolean is
-     (strEq (Name, "virtio-input.drv") or else strEq (Name, "intel-gpu.drv")
+     (strEq (Name, "virtio-input.drv") or else strEq (Name, "virtio-9p.drv")
+      or else strEq (Name, "virtio-serial.drv")
+      or else strEq (Name, "intel-gpu.drv")
       or else strEq (Name, "radeon-gpu.drv"));
 
    --  Whether inventory entry I is bound to driver Name.
@@ -2817,9 +2828,11 @@ procedure main is
       ps2Present := Legacy_Ports_Present;
 
       --  The devices devmgr's single-instance setups will start.
-      gpuDev   := Bound_Location ("virtio-gpu.drv", not Starts_First ("virtio-gpu.drv"));
-      inputDev := Bound_Location ("virtio-input.drv", not Starts_First ("virtio-input.drv"));
-      intelDev := Bound_Location ("intel-gpu.drv", not Starts_First ("intel-gpu.drv"));
+      gpuDev    := Bound_Location ("virtio-gpu.drv", not Starts_First ("virtio-gpu.drv"));
+      inputDev  := Bound_Location ("virtio-input.drv", not Starts_First ("virtio-input.drv"));
+      ninePDev  := Bound_Location ("virtio-9p.drv", not Starts_First ("virtio-9p.drv"));
+      serialDev := Bound_Location ("virtio-serial.drv", not Starts_First ("virtio-serial.drv"));
+      intelDev  := Bound_Location ("intel-gpu.drv", not Starts_First ("intel-gpu.drv"));
       radeonDev := Bound_Location ("radeon-gpu.drv", not Starts_First ("radeon-gpu.drv"));
       for I in 1 .. inventoryCount loop
          if Same_Location (inventory (I).location, gpuDev) then
@@ -2922,6 +2935,7 @@ procedure main is
       --  Storage and input interrupts on CPU 0
       if strEq (name, "filesystem.svc") or strEq (name, "ata.drv") or
          strEq (name, "nvme.drv") or strEq (name, "ramdisk.drv") or
+         strEq (name, "virtio-9p.drv") or strEq (name, "virtio-serial.drv") or
          strEq (name, "procmgr.svc") or
          strEq (name, "ps2.drv") or strEq (name, "xhci.drv") or
          strEq (name, "virtio-input.drv")
@@ -5363,6 +5377,254 @@ procedure main is
       inputTransportReady := True;
       debugPrint ("devmgr: virtio-input setup complete" & LF);
    end setupVirtioInput;
+
+   ---------------------------------------------------------------------------
+   --  Setup the virtio-9p host folder sharing driver (@vmhost).
+   --  Modern VirtIO 1.0+ PCI transport in one memory BAR, MSI-X entry 0,
+   --  order-7 DMA region (512 KiB) for virtqueue 0 + 9P TX/RX buffers.
+   ---------------------------------------------------------------------------
+   ninePCommonOff, ninePDeviceOff, ninePNotifyOff, ninePNotifyMult : Unsigned_64 := 0;
+   ninePModernBytes : Unsigned_64 := 0;
+   ninePTransportReady : Boolean := False;
+   ninePInterrupts : Message_Function;
+
+   procedure setupVirtio9P is
+      package V9C renames CuBit.Virtio_9P_Control;
+      NONE : constant Unsigned_8 := 16#FF#;
+      dev : constant PCIDeviceInfo := ninePDev;
+      capPtr, capId, next, cfgType, barIndex : Unsigned_8;
+      capOff : Unsigned_32;
+      commonBar, notifyBar, deviceBar : Unsigned_8 := NONE;
+      lo, hi : Unsigned_32;
+      bar : Unsigned_8;
+      modernBar, size, dmaPhys, ret : Unsigned_64;
+      pciCmd : Unsigned_16;
+      MEMORY_SPACE : constant Unsigned_16 := 16#0002#;
+      BUS_MASTER   : constant Unsigned_16 := 16#0004#;
+      INTX_DISABLE : constant Unsigned_16 := 16#0400#;
+      PCI_STATUS_CAPABILITIES : constant Unsigned_16 := 16#0010#;
+   begin
+      ninePTransportReady := False;
+      if not dev.found or else virtio9PPID = No_Process then
+         return;
+      end if;
+      if (pciReadConfig16 (dev.bus, dev.slot, dev.func, PCI_STATUS) and
+          PCI_STATUS_CAPABILITIES) = 0
+      then
+         debugPrint ("devmgr: virtio-9p has no capability list" & LF);
+         return;
+      end if;
+      capPtr := pciReadConfig8 (dev.bus, dev.slot, dev.func, PCI_CAP_PTR) and 16#FC#;
+      for hop in 1 .. 48 loop
+         exit when capPtr < 16#40# or else capPtr > 16#F0#;
+         capId := pciReadConfig8 (dev.bus, dev.slot, dev.func, capPtr);
+         next := pciReadConfig8 (dev.bus, dev.slot, dev.func, capPtr + 1) and 16#FC#;
+         if capId = PCI_CAP_ID_VENDOR_SPECIFIC then
+            cfgType := pciReadConfig8 (dev.bus, dev.slot, dev.func, capPtr + 3);
+            barIndex := pciReadConfig8 (dev.bus, dev.slot, dev.func, capPtr + 4);
+            capOff := pciReadConfig32 (dev.bus, dev.slot, dev.func, capPtr + 8);
+            case cfgType is
+               when VIRTIO_PCI_CAP_COMMON_CFG =>
+                  commonBar := barIndex;
+                  ninePCommonOff := Unsigned_64 (capOff);
+               when VIRTIO_PCI_CAP_NOTIFY_CFG =>
+                  notifyBar := barIndex;
+                  ninePNotifyOff := Unsigned_64 (capOff);
+                  ninePNotifyMult := Unsigned_64
+                    (pciReadConfig32 (dev.bus, dev.slot, dev.func, capPtr + 16));
+               when VIRTIO_PCI_CAP_DEVICE_CFG =>
+                  deviceBar := barIndex;
+                  ninePDeviceOff := Unsigned_64 (capOff);
+               when others =>
+                  null;
+            end case;
+         end if;
+         capPtr := next;
+      end loop;
+      if commonBar > 5 or else notifyBar /= commonBar or else deviceBar /= commonBar then
+         debugPrint ("devmgr: virtio-9p lacks a single modern BAR" & LF);
+         return;
+      end if;
+
+      bar := PCI_BASEADDR_0 + commonBar * 4;
+      lo := pciReadConfig32 (dev.bus, dev.slot, dev.func, bar);
+      if (lo and 1) /= 0 or else (commonBar = 5 and then (lo and 6) = 4) then
+         return;
+      end if;
+      modernBar := Unsigned_64 (lo and 16#FFFF_FFF0#);
+      if (lo and 6) = 4 then
+         hi := pciReadConfig32 (dev.bus, dev.slot, dev.func, bar + 4);
+         modernBar := modernBar or Shift_Left (Unsigned_64 (hi), 32);
+      end if;
+      size := probeMemoryBARSize (dev, bar);
+      if modernBar = 0 or else size < 4096 or else modernBar mod 4096 /= 0 then
+         debugPrint ("devmgr: virtio-9p register BAR unusable" & LF);
+         return;
+      end if;
+      ninePModernBytes := Unsigned_64'Min (size, V9C.Maximum_Modern_Bytes);
+      ninePModernBytes := ninePModernBytes - ninePModernBytes mod 4096;
+
+      pciCmd := pciReadConfig16 (dev.bus, dev.slot, dev.func, PCI_COMMAND);
+      pciWriteConfig16 (dev.bus, dev.slot, dev.func, PCI_COMMAND,
+        pciCmd or MEMORY_SPACE or BUS_MASTER or INTX_DISABLE);
+
+      Setup_Message_Interrupts (dev, virtio9PChild, "virtio-9p.drv", ninePInterrupts);
+      if ninePInterrupts.Mode /= MSIX_Mode and then Legacy_Ports_Present then
+         debugPrint ("devmgr: virtio-9p requires MSI-X" & LF);
+         Close_Message_Interrupts (ninePInterrupts);
+         return;
+      elsif ninePInterrupts.Mode /= MSIX_Mode then
+         DL.Withhold (virtio9PChild, "device");
+      end if;
+
+      dmaPhys := allocDeviceDma
+        (virtio9PPID, V9C.DMA_Order, DMA_VIRT_BASE, DL.Control (virtio9PChild),
+         dev.bus, dev.slot, dev.func);
+      if dmaPhys = reterr then
+         debugPrint ("devmgr: virtio-9p DMA alloc failed" & LF);
+         Close_Message_Interrupts (ninePInterrupts);
+         return;
+      end if;
+      ret := mapInto (virtio9PPID, modernBar, V9C.Modern_Virtual_Address,
+        ninePModernBytes / 4096, MAP_INTO_DEVICE, DL.Control (virtio9PChild),
+        Devmgr_Authority.Device_Region (modernBar, ninePModernBytes));
+      if ret = reterr then
+         Warnings.Warn ("devmgr: virtio-9p register BAR map refused " &
+           Hex (modernBar) & " +" & Hex (ninePModernBytes));
+         Close_Message_Interrupts (ninePInterrupts);
+         return;
+      end if;
+
+      DL.Set_Payload
+        (virtio9PChild, LC.Encode (LC.Queue_Configuration'(DMA => dmaPhys), LC.Virtio_9P));
+      Give_Registers (virtio9PChild, "virtio-9p.drv", modernBar, ninePModernBytes,
+                      H.Read_Write);
+      ninePTransportReady := True;
+      debugPrint ("devmgr: virtio-9p setup complete" & LF);
+   end setupVirtio9P;
+
+   ---------------------------------------------------------------------------
+   --  Setup the virtio-serial multiport transport driver (VDAgent & QGA).
+   ---------------------------------------------------------------------------
+   serialCommonOff, serialDeviceOff, serialNotifyOff, serialNotifyMult : Unsigned_64 := 0;
+   serialModernBytes : Unsigned_64 := 0;
+   serialTransportReady : Boolean := False;
+   serialInterrupts : Message_Function;
+
+   procedure setupVirtioSerial is
+      package VSC renames CuBit.Virtio_Serial_Control;
+      NONE : constant Unsigned_8 := 16#FF#;
+      dev : constant PCIDeviceInfo := serialDev;
+      capPtr, capId, next, cfgType, barIndex : Unsigned_8;
+      capOff : Unsigned_32;
+      commonBar, notifyBar, deviceBar : Unsigned_8 := NONE;
+      lo, hi : Unsigned_32;
+      bar : Unsigned_8;
+      modernBar, size, dmaPhys, ret : Unsigned_64;
+      pciCmd : Unsigned_16;
+      MEMORY_SPACE : constant Unsigned_16 := 16#0002#;
+      BUS_MASTER   : constant Unsigned_16 := 16#0004#;
+      INTX_DISABLE : constant Unsigned_16 := 16#0400#;
+      PCI_STATUS_CAPABILITIES : constant Unsigned_16 := 16#0010#;
+   begin
+      serialTransportReady := False;
+      if not dev.found or else virtioSerialPID = No_Process then
+         return;
+      end if;
+      if (pciReadConfig16 (dev.bus, dev.slot, dev.func, PCI_STATUS) and
+          PCI_STATUS_CAPABILITIES) = 0
+      then
+         debugPrint ("devmgr: virtio-serial has no capability list" & LF);
+         return;
+      end if;
+      capPtr := pciReadConfig8 (dev.bus, dev.slot, dev.func, PCI_CAP_PTR) and 16#FC#;
+      for hop in 1 .. 48 loop
+         exit when capPtr < 16#40# or else capPtr > 16#F0#;
+         capId := pciReadConfig8 (dev.bus, dev.slot, dev.func, capPtr);
+         next := pciReadConfig8 (dev.bus, dev.slot, dev.func, capPtr + 1) and 16#FC#;
+         if capId = PCI_CAP_ID_VENDOR_SPECIFIC then
+            cfgType := pciReadConfig8 (dev.bus, dev.slot, dev.func, capPtr + 3);
+            barIndex := pciReadConfig8 (dev.bus, dev.slot, dev.func, capPtr + 4);
+            capOff := pciReadConfig32 (dev.bus, dev.slot, dev.func, capPtr + 8);
+            case cfgType is
+               when VIRTIO_PCI_CAP_COMMON_CFG =>
+                  commonBar := barIndex;
+                  serialCommonOff := Unsigned_64 (capOff);
+               when VIRTIO_PCI_CAP_NOTIFY_CFG =>
+                  notifyBar := barIndex;
+                  serialNotifyOff := Unsigned_64 (capOff);
+                  serialNotifyMult := Unsigned_64
+                    (pciReadConfig32 (dev.bus, dev.slot, dev.func, capPtr + 16));
+               when VIRTIO_PCI_CAP_DEVICE_CFG =>
+                  deviceBar := barIndex;
+                  serialDeviceOff := Unsigned_64 (capOff);
+               when others =>
+                  null;
+            end case;
+         end if;
+         capPtr := next;
+      end loop;
+      if commonBar > 5 or else notifyBar /= commonBar or else deviceBar /= commonBar then
+         debugPrint ("devmgr: virtio-serial lacks a single modern BAR" & LF);
+         return;
+      end if;
+
+      bar := PCI_BASEADDR_0 + commonBar * 4;
+      lo := pciReadConfig32 (dev.bus, dev.slot, dev.func, bar);
+      if (lo and 1) /= 0 or else (commonBar = 5 and then (lo and 6) = 4) then
+         return;
+      end if;
+      modernBar := Unsigned_64 (lo and 16#FFFF_FFF0#);
+      if (lo and 6) = 4 then
+         hi := pciReadConfig32 (dev.bus, dev.slot, dev.func, bar + 4);
+         modernBar := modernBar or Shift_Left (Unsigned_64 (hi), 32);
+      end if;
+      size := probeMemoryBARSize (dev, bar);
+      if modernBar = 0 or else size < 4096 or else modernBar mod 4096 /= 0 then
+         debugPrint ("devmgr: virtio-serial register BAR unusable" & LF);
+         return;
+      end if;
+      serialModernBytes := Unsigned_64'Min (size, VSC.Maximum_Modern_Bytes);
+      serialModernBytes := serialModernBytes - serialModernBytes mod 4096;
+
+      pciCmd := pciReadConfig16 (dev.bus, dev.slot, dev.func, PCI_COMMAND);
+      pciWriteConfig16 (dev.bus, dev.slot, dev.func, PCI_COMMAND,
+        pciCmd or MEMORY_SPACE or BUS_MASTER or INTX_DISABLE);
+
+      Setup_Message_Interrupts (dev, virtioSerialChild, "virtio-serial.drv", serialInterrupts);
+      if serialInterrupts.Mode /= MSIX_Mode and then Legacy_Ports_Present then
+         debugPrint ("devmgr: virtio-serial requires MSI-X" & LF);
+         Close_Message_Interrupts (serialInterrupts);
+         return;
+      elsif serialInterrupts.Mode /= MSIX_Mode then
+         DL.Withhold (virtioSerialChild, "device");
+      end if;
+
+      dmaPhys := allocDeviceDma
+        (virtioSerialPID, VSC.DMA_Order, DMA_VIRT_BASE, DL.Control (virtioSerialChild),
+         dev.bus, dev.slot, dev.func);
+      if dmaPhys = reterr then
+         debugPrint ("devmgr: virtio-serial DMA alloc failed" & LF);
+         Close_Message_Interrupts (serialInterrupts);
+         return;
+      end if;
+      ret := mapInto (virtioSerialPID, modernBar, VSC.Modern_Virtual_Address,
+        serialModernBytes / 4096, MAP_INTO_DEVICE, DL.Control (virtioSerialChild),
+        Devmgr_Authority.Device_Region (modernBar, serialModernBytes));
+      if ret = reterr then
+         Warnings.Warn ("devmgr: virtio-serial register BAR map refused " &
+           Hex (modernBar) & " +" & Hex (serialModernBytes));
+         Close_Message_Interrupts (serialInterrupts);
+         return;
+      end if;
+
+      DL.Set_Payload
+        (virtioSerialChild, LC.Encode (LC.Queue_Configuration'(DMA => dmaPhys), LC.Virtio_Serial));
+      Give_Registers (virtioSerialChild, "virtio-serial.drv", modernBar, serialModernBytes,
+                      H.Read_Write);
+      serialTransportReady := True;
+      debugPrint ("devmgr: virtio-serial setup complete" & LF);
+   end setupVirtioSerial;
 
    ---------------------------------------------------------------------------
    -- Setup PS/2 driver: grant IOPORT + IRQ capabilities
@@ -10516,6 +10778,119 @@ procedure main is
    end if;
 
    -----------------------------------------------------------------------
+   -- Phase 2b'': Spawn the virtio-9p driver for host folder shares (@vmhost).
+   -----------------------------------------------------------------------
+   if ninePDev.found then
+      virtio9PChild := spawnFromBootStorage ("virtio-9p.drv");
+      virtio9PPID := PID_Of (virtio9PChild);
+      if virtio9PPID /= No_Process then
+         steerInterrupts (virtio9PChild, "virtio-9p.drv");
+         setupVirtio9P;
+         Give_Logstore (virtio9PChild, Next_Log_Issuance);
+      end if;
+      if virtio9PPID /= No_Process and then ninePTransportReady
+        and then DL.Start (virtio9PChild)
+      then
+         declare
+            use CuBit.Virtio_9P_Control;
+            cfg : Message :=
+              (tag => (label => Operation'Enum_Rep (Configure),
+                       length => 3, protocol => 0, ipc => <>, reserved => 0),
+               authorityTag => 0,
+               words => [0 => Pair (ninePCommonOff, ninePDeviceOff),
+                         1 => Pair (ninePNotifyOff, ninePNotifyMult),
+                         2 => Pair (ninePModernBytes, 0),
+                         others => 0], senderDomain => <>);
+            response : MessageTag;
+         begin
+            response := capCall (DL.Mailbox (virtio9PChild), cfg, CuBit.Messages.Wait_Forever);
+            if response.label = REPLY_OK then
+               if ninePInterrupts.Mode = MSIX_Mode then
+                  Open_Message_Interrupts (ninePInterrupts);
+                  debugPrint ("devmgr: virtio-9p driver started (MSI-X)" & LF);
+               else
+                  debugPrint ("devmgr: virtio-9p driver started (polled)" & LF);
+               end if;
+               if waitReady (virtio9PPID) then
+                  if filesystemPID /= No_Process then
+                     if Attach_Storage (Fs_Attachments.Host_Share_Device, virtio9PChild, 0) then
+                        debugPrint ("devmgr: @vmhost attached to filesystem.svc" & LF);
+                     else
+                        debugPrint ("devmgr: failed to attach @vmhost to filesystem.svc" & LF);
+                     end if;
+                  end if;
+               else
+                  virtio9PPID := No_Process;
+               end if;
+            else
+               debugPrint ("devmgr: virtio-9p driver declined the device" & LF);
+               Close_Message_Interrupts (ninePInterrupts);
+               virtio9PPID := No_Process;
+            end if;
+         end;
+      elsif virtio9PPID /= No_Process then
+         debugPrint ("devmgr: virtio-9p setup unavailable" & LF);
+         Close_Message_Interrupts (ninePInterrupts);
+         DL.Abandon (virtio9PChild);
+         virtio9PPID := No_Process;
+      end if;
+   end if;
+
+   -----------------------------------------------------------------------
+   -- Phase 2b''': Spawn virtio-serial.drv for guest-tools (VDAgent & QGA).
+   -----------------------------------------------------------------------
+   if serialDev.found then
+      virtioSerialChild := spawnFromBootStorage ("virtio-serial.drv");
+      virtioSerialPID := PID_Of (virtioSerialChild);
+      if virtioSerialPID /= No_Process then
+         steerInterrupts (virtioSerialChild, "virtio-serial.drv");
+         setupVirtioSerial;
+         Give_Logstore (virtioSerialChild, Next_Log_Issuance);
+      end if;
+      if virtioSerialPID /= No_Process and then serialTransportReady
+        and then DL.Start (virtioSerialChild)
+      then
+         declare
+            use CuBit.Virtio_Serial_Control;
+            cfg : Message :=
+              (tag => (label => Operation'Enum_Rep (Configure),
+                       length => 3, protocol => 0, ipc => <>, reserved => 0),
+               authorityTag => 0,
+               words => [0 => Pair (serialCommonOff, serialDeviceOff),
+                         1 => Pair (serialNotifyOff, serialNotifyMult),
+                         2 => Pair (serialModernBytes, 0),
+                         others => 0], senderDomain => <>);
+            response : MessageTag;
+         begin
+            response := capCall (DL.Mailbox (virtioSerialChild), cfg, CuBit.Messages.Wait_Forever);
+            if response.label = REPLY_OK then
+               if serialInterrupts.Mode = MSIX_Mode then
+                  Open_Message_Interrupts (serialInterrupts);
+                  debugPrint ("devmgr: virtio-serial driver started (MSI-X)" & LF);
+               else
+                  debugPrint ("devmgr: virtio-serial driver started (polled)" & LF);
+               end if;
+               if not waitReady (virtioSerialPID) then
+                  virtioSerialPID := No_Process;
+                  virtioSerialChild := DL.No_Child;
+               end if;
+            else
+               debugPrint ("devmgr: virtio-serial driver declined the device" & LF);
+               Close_Message_Interrupts (serialInterrupts);
+               virtioSerialPID := No_Process;
+               virtioSerialChild := DL.No_Child;
+            end if;
+         end;
+      elsif virtioSerialPID /= No_Process then
+         debugPrint ("devmgr: virtio-serial setup unavailable" & LF);
+         Close_Message_Interrupts (serialInterrupts);
+         DL.Abandon (virtioSerialChild);
+         virtioSerialPID := No_Process;
+         virtioSerialChild := DL.No_Child;
+      end if;
+   end if;
+
+   -----------------------------------------------------------------------
    -- Phase 2c: one xHCI driver per controller bound to it (the IdeaPad
    -- has two: 00:0d.0 TCSS for the USB-C ports, 00:14.0 PCH).
    -----------------------------------------------------------------------
@@ -12656,6 +13031,8 @@ procedure main is
                elsif Same_Location (item.location, intelDev) then intelInterrupts
                elsif Same_Location (item.location, radeonDev) then radeonInterrupts
                elsif Same_Location (item.location, inputDev) then inputInterrupts
+               elsif Same_Location (item.location, ninePDev) then ninePInterrupts
+               elsif Same_Location (item.location, serialDev) then serialInterrupts
                else (others => <>));
             mode : constant CuBit.Devices.Interrupt_Mode :=
               (case F.Mode is
@@ -12719,6 +13096,38 @@ procedure main is
                   xhciDiagnostics.interruptMode :=
                     CuBit.Devices.Interrupt_Polling;
             end case;
+         end;
+      elsif msg.tag.label = CuBit.Virtio_Serial_Protocol.Op_Devmgr_Get_Virtio_Serial then
+         declare
+            package VSP renames CuBit.Virtio_Serial_Protocol;
+            Sent_OK : Boolean;
+         begin
+            if msg.senderDomain /= Domain_Identities.System_Domain
+              or else msg.authorityTag /= VSP.Devmgr_Guest_Tools_Tag
+            then
+               ret := reply
+                 (from,
+                  (tag => (label => CuBit.Devices.REPLY_ERROR,
+                           length => 1, protocol => 0, ipc => <>, reserved => 0),
+                   authorityTag => 0,
+                   words => [0 => VSP.Err_Unauthorized, others => 0],
+                   senderDomain => <>));
+            elsif virtioSerialPID /= No_Process and then virtioSerialChild /= DL.No_Child then
+               Sent_OK := Answer_With
+                 (from,
+                  [0 => 1, others => 0],
+                  1,
+                  H.Copy (DL.Mailbox (virtioSerialChild), H.Read_Write));
+               pragma Unreferenced (Sent_OK);
+            else
+               ret := reply
+                 (from,
+                  (tag => (label => REPLY_OK,
+                           length => 1, protocol => 0, ipc => <>, reserved => 0),
+                   authorityTag => 0,
+                   words => [0 => 0, others => 0],
+                   senderDomain => <>));
+            end if;
          end;
       elsif msg.tag.label = CuBit.USB_BT_Protocol.Op_Devmgr_Get_USB_BT then
          declare

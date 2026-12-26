@@ -1,5 +1,5 @@
 with Interfaces; use Interfaces;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with Desktop_Asset_Files;
 with Desktop_Icon_Store;
 with Desktop_Logs;
@@ -7,7 +7,7 @@ with Desktop_Logs;
 package body Desktop_Icon_Assets is
    package Store renames Desktop_Icon_Store;
    package Files renames Desktop_Asset_Files;
-   package CC    renames CuBit.CVIF.Codec;
+   package CC    renames CVIF.Codec;
    use type Store.Status;
 
    LF : constant Character := Character'Val (10);

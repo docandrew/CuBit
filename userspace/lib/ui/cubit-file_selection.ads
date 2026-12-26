@@ -1,8 +1,8 @@
 --  Bounded file-selection data shared by dialogs and platform adapters.
 --  Names are data, never authority. No paths, enumeration, or I/O here.
 package CuBit.File_Selection with SPARK_Mode is
-   Maximum_Name_Length : constant := 64;
-   Maximum_Files : constant := 64;
+   Maximum_Name_Length : constant := 96;
+   Maximum_Files : constant := 1024;
    subtype Name_Length is Natural range 0 .. Maximum_Name_Length;
    subtype File_Count is Natural range 0 .. Maximum_Files;
    type File_Name is record
