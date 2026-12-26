@@ -8,7 +8,10 @@ with Ada.Unchecked_Deallocation;
 with Interfaces; use Interfaces;
 with CuBit.Directory_Pages;
 with CuBit.File_Selection;
+with CuBit.Filesystem.Client;
 with CuBit.Filesystems;
+with CuBit.Foundation;
+with CuBit.Foundation.Contracts.Filesystem;
 with CuBit.Keys;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
@@ -20,10 +23,13 @@ with CuBit.UI.Input;
 package body CuBit.UI.File_Browser is
    package Dialogs renames CuBit.UI.File_Dialogs;
    package FS      renames CuBit.Filesystems;
+   package FSC     renames CuBit.Filesystem.Client;
+   package CF      renames CuBit.Foundation.Contracts.Filesystem;
+   package F       renames CuBit.Foundation;
    package DP      renames CuBit.Directory_Pages;
    package H       renames CuBit.Handles;
    package Keys    renames CuBit.Keys;
-   use type Dialogs.Dialog_Action, Dialogs.Event_Kind;
+   use type Dialogs.Dialog_Action, Dialogs.Event_Kind, FSC.Outcome_Kind;
    use type Keys.Key;
 
    procedure Free_Raw is new Ada.Unchecked_Deallocation (Byte_Array, Byte_Array_Ptr);
@@ -110,14 +116,6 @@ package body CuBit.UI.File_Browser is
    procedure Execute_IO (Job : IO_Job; Res : out IO_Result) is
       Loan   : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       LoanOK : Boolean := False;
-      Msg    : Message;
-      Tag    : MessageTag;
-
-      procedure Put_Path (S : String) is
-         View : String (S'Range) with Import, Address => Loan.Base;
-      begin
-         View := S;
-      end Put_Path;
    begin
       Res := Empty_Result;
       Res.Kind := Job.Kind;
@@ -155,20 +153,20 @@ package body CuBit.UI.File_Browser is
                end;
             end if;
             declare
-               Q : constant String := Raw (Raw'First .. Last);
-               Dir : FS.Directory_Handle;
+               Q         : constant String := Raw (Raw'First .. Last);
+               Dir_Reply : FS.Open_Directory_Reply;
+               Outcome   : FSC.Outcome_Kind;
+               Dir       : FS.Directory_Handle;
             begin
-               Put_Path (Q);
-               Msg := FS.Open_Directory_Request (Q'Length);
-               Tag := CuBit.Memory_Loans.Call_Lending
-                 (FS_EP, Msg, Loan, Writable => False,
-                  Deadline => CuBit.Messages.Deadline_After (IO_Timeout_Ms));
-               if Tag.label = FS.REPLY_NOT_FOUND then
+               FSC.Open_Directory
+                 (FS_EP, Q, Loan, Dir_Reply, Outcome,
+                  Deadline_Ms => F.Milliseconds (IO_Timeout_Ms));
+               if Outcome = FSC.Not_Found then
                   Res.Ok := True;
                   CuBit.Memory_Loans.Close (Loan);
                   return;
-               elsif Tag.label /= FS.REPLY_OK then
-                  if Tag.label = FS.REPLY_ACCESS_DENIED then
+               elsif Outcome /= FSC.Done then
+                  if Outcome = FSC.Access_Denied then
                      Set_Bounded (Res.Err, Res.Err_Len, "Folder outside app filesystem scope");
                   else
                      Set_Bounded (Res.Err, Res.Err_Len, "Could not open folder");
@@ -176,14 +174,13 @@ package body CuBit.UI.File_Browser is
                   CuBit.Memory_Loans.Close (Loan);
                   return;
                end if;
-               Dir := FS.Directory_Handle (Msg.words (0));
+               Dir := Dir_Reply.Handle;
                Res.Ok := True;
                for Page_I in 1 .. 32 loop
-                  Msg := FS.Read_Directory_Page_Request (Dir);
-                  Tag := CuBit.Memory_Loans.Call_Lending
-                    (FS_EP, Msg, Loan, Writable => True,
-                     Deadline => CuBit.Messages.Deadline_After (IO_Timeout_Ms));
-                  exit when Tag.label /= FS.REPLY_OK;
+                  FSC.Read_Directory_Page
+                    (FS_EP, Dir, Loan, Outcome,
+                     Deadline_Ms => F.Milliseconds (IO_Timeout_Ms));
+                  exit when Outcome /= FSC.Done;
                   declare
                      Shared : constant DP.Page with Import, Address => Loan.Base;
                      Copy   : constant DP.Page := Shared;
@@ -223,14 +220,9 @@ package body CuBit.UI.File_Browser is
                      exit when Ended;
                   end;
                end loop;
-               Msg := FS.Close_Directory_Request (Dir);
-               declare
-                  Close_Tag : constant MessageTag :=
-                    capCall (FS_EP, Msg, CuBit.Messages.Deadline_After (IO_Timeout_Ms));
-                  pragma Unreferenced (Close_Tag);
-               begin
-                  null;
-               end;
+               FSC.Close_Directory
+                 (FS_EP, Dir, Outcome,
+                  Deadline_Ms => F.Milliseconds (IO_Timeout_Ms));
             end;
          end;
          CuBit.Memory_Loans.Close (Loan);
@@ -241,7 +233,12 @@ package body CuBit.UI.File_Browser is
             Chunk_Pages : constant Unsigned_64 := 16;
             Chunk_Bytes : constant Natural := Natural (Chunk_Pages) * 4096;
             Full_Path   : constant String := Job.Path (1 .. Job.Path_Len);
+            Open_Rep    : FS.Open_Reply;
+            Outcome     : FSC.Outcome_Kind;
+            Close_Out   : FSC.Outcome_Kind;
             FH          : FS.File_Handle := FS.INVALID_FILE_HANDLE;
+            Req_Msg     : Message;
+            Rep_Msg     : Message;
             Buf         : Byte_Array_Ptr := null;
             Cap         : Natural := 65536;
             Total       : Natural := 0;
@@ -251,15 +248,13 @@ package body CuBit.UI.File_Browser is
                Set_Bounded (Res.Err, Res.Err_Len, "Could not allocate read transfer buffer");
                return;
             end if;
-            Put_Path (Full_Path);
-            Msg := FS.Open_Request (Full_Path'Length, FS.OPEN_READ_ONLY);
-            Tag := CuBit.Memory_Loans.Call_Lending
-              (FS_EP, Msg, Loan, Writable => False,
-               Deadline => CuBit.Messages.Deadline_After (IO_Timeout_Ms));
-            if Tag.label /= FS.REPLY_OK then
-               if Tag.label = FS.REPLY_NOT_FOUND then
+            FSC.Open_File
+              (FS_EP, Full_Path, FS.OPEN_READ_ONLY, Loan, Open_Rep, Outcome,
+               Deadline_Ms => F.Milliseconds (IO_Timeout_Ms));
+            if Outcome /= FSC.Done then
+               if Outcome = FSC.Not_Found then
                   Set_Bounded (Res.Err, Res.Err_Len, "File not found");
-               elsif Tag.label = FS.REPLY_ACCESS_DENIED then
+               elsif Outcome = FSC.Access_Denied then
                   Set_Bounded (Res.Err, Res.Err_Len, "Access denied by app scope");
                else
                   Set_Bounded (Res.Err, Res.Err_Len, "Could not open file");
@@ -267,30 +262,26 @@ package body CuBit.UI.File_Browser is
                CuBit.Memory_Loans.Close (Loan);
                return;
             end if;
-            FH := FS.File_Handle (Msg.words (0));
+            FH := Open_Rep.Handle;
             Buf := new Byte_Array (1 .. Cap);
             loop
-               Msg := FS.Read_Request (FH, Unsigned_64 (Chunk_Bytes));
-               Tag := CuBit.Memory_Loans.Call_Lending
-                 (FS_EP, Msg, Loan, Writable => True,
-                  Deadline => CuBit.Messages.Deadline_After (IO_Timeout_Ms));
-               exit when Tag.label /= FS.REPLY_OK;
+               Req_Msg := FS.Read_Request (FH, Unsigned_64 (Chunk_Bytes));
+               FSC.Call_Contract
+                 (FS_EP, CF.Op_Read, Req_Msg.words, Req_Msg.tag.length,
+                  Loan, Rep_Msg, Outcome,
+                  Deadline_Ms => F.Milliseconds (IO_Timeout_Ms));
+               exit when Outcome /= FSC.Done;
                declare
                   Got : constant Natural :=
-                    Natural (Unsigned_64'Min (Unsigned_64 (Chunk_Bytes), Msg.words (0)));
+                    Natural (Unsigned_64'Min (Unsigned_64 (Chunk_Bytes), Rep_Msg.words (0)));
                begin
                   exit when Got = 0;
                   if Total + Got > Max_File_Bytes then
                      Set_Bounded (Res.Err, Res.Err_Len, "File exceeds 4 MiB viewer limit");
                      Free_Bytes (Buf);
-                     Msg := FS.Close_Request (FH);
-                     declare
-                        Close_Tag : constant MessageTag :=
-                          capCall (FS_EP, Msg, CuBit.Messages.Deadline_After (IO_Timeout_Ms));
-                        pragma Unreferenced (Close_Tag);
-                     begin
-                        null;
-                     end;
+                     FSC.Close_File
+                       (FS_EP, FH, Close_Out,
+                        Deadline_Ms => F.Milliseconds (IO_Timeout_Ms));
                      CuBit.Memory_Loans.Close (Loan);
                      return;
                   end if;
@@ -316,14 +307,9 @@ package body CuBit.UI.File_Browser is
                   exit when Got < Chunk_Bytes;
                end;
             end loop;
-            Msg := FS.Close_Request (FH);
-            declare
-               Close_Tag : constant MessageTag :=
-                 capCall (FS_EP, Msg, CuBit.Messages.Deadline_After (IO_Timeout_Ms));
-               pragma Unreferenced (Close_Tag);
-            begin
-               null;
-            end;
+            FSC.Close_File
+              (FS_EP, FH, Close_Out,
+               Deadline_Ms => F.Milliseconds (IO_Timeout_Ms));
             CuBit.Memory_Loans.Close (Loan);
 
             Res.Data := Buf;

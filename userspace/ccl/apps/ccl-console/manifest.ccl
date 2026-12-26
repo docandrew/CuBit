@@ -73,7 +73,7 @@
     # Typed model broker & pure-Ada neural engine (`models.status`, `models.classify-email`, `models.bind`).
     (service "models" "models")
     # Bluetooth devices & raw BLE beacons (`bluetooth.devices`, `bluetooth.beacons`, `bluetooth.beacons-by-company`).
-    (service "bluetooth" "bluetooth")]
+    (service "bluetooth-admin" "bluetooth")]
   # Without these the console runs; lexicon.*, system.*, wifi.*, llm.*,
   # secrets.*, net.* and machine.* say why not (machine.*, power.* and
   # graphics.* are then absent).

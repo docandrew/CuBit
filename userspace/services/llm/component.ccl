@@ -4,5 +4,5 @@
 # proved.
 (Component name => "llm" kind => (Kind.Service Launcher.Process_Manager)
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/lib/llm"]
+    sources => ["userspace/lib/foundation/contracts" "userspace/lib/foundation" "userspace/lib/foundation/native" "userspace/lib/llm"]
     language => Ada_Language.Ada_2022)))

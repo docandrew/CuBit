@@ -4,11 +4,15 @@
 with "sparknacl_dep.gpr";
 project Prove is
    for Source_Dirs use
-     ("../../userspace/lib/bluetooth",
+     ("../../userspace/lib/foundation/contracts",
+      "../../userspace/lib/bluetooth",
       "../../userspace/services/xhci",
       "../../userspace/ccl/runtime-shared");
    for Source_Files use
      ("cubit.ads",
+      "cubit-foundation.ads",
+      "cubit-foundation-authority_policy.ads",
+      "cubit-foundation-authority_policy.adb",
       "cubit-bluetooth_types.ads", "cubit-bluetooth_types.adb",
       "cubit-usb_bt_protocol.ads",
       "cubit-bluetooth_protocol.ads",

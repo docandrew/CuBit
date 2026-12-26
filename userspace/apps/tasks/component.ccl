@@ -3,6 +3,6 @@
 # with CuBit.UI 3D-beveled widgets and CCL RPC/outlet contracts.
 (Component name => "tasks" kind => Kind.Application
   source => (Source.Ada (Ada_Source
-    sources => ["shared/capabilities"]
+    sources => ["shared/capabilities" "userspace/lib/foundation/clients/power"]
     libraries => ["ui-toolkit"]
     language => Ada_Language.Ada_2022)))

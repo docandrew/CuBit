@@ -6,11 +6,23 @@ project SSH_CLI is
    for Source_Dirs use
      (".",
       CuBit_Arch.Build_Subdir & "/generated",
+      "../../lib/foundation/contracts",
+      "../../lib/foundation",
+      "../../lib/foundation/native",
+      "../../lib/foundation/clients/filesystem",
       "../../lib/ssh",
       "../../allocator/src");
    for Source_Files use
      ("main.adb",
       "startup.ads", "startup.adb",
+      "cubit-foundation.ads",
+      "cubit-foundation-lifecycle.ads", "cubit-foundation-lifecycle.adb",
+      "cubit-foundation-runtime.ads", "cubit-foundation-runtime.adb",
+      "cubit-foundation-app.ads", "cubit-foundation-app.adb",
+      "cubit-foundation-contracts.ads",
+      "cubit-foundation-contracts-filesystem.ads", "cubit-foundation-contracts-filesystem.adb",
+      "cubit-filesystem.ads",
+      "cubit-filesystem-client.ads", "cubit-filesystem-client.adb",
       "ssh_wire.ads", "ssh_wire.adb",
       "ssh_kex.ads", "ssh_kex.adb",
       "ssh_sftp.ads", "ssh_sftp.adb",

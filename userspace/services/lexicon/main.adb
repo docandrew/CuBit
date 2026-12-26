@@ -7,17 +7,16 @@
 --  service) uses the same channel, so there is no app-private API.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.Lifecycle;
+with CuBit.Foundation.Service;
 with Interfaces; use Interfaces;
 with CuBit.Channel_Servers;
 with CuBit.Channels;
-with CuBit.Handles.IPC;
 with CuBit.Control_Events;
-with CuBit.Deadlines;
 with CuBit.Logging;
 with CuBit.Log_Records;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Process_Events;
 with Lexicon_Answers;
 with Lexicon_Channel;
 with Lexicon_Images;
@@ -108,86 +107,116 @@ procedure Main is
       Servers.Served (S, I);
    end Serve;
 
-   procedure Take_Events is
-      Event : CuBit.Control_Events.Event;
-      Found, Ended : Boolean;
-      I : Servers.Index;
+   procedure Init_Lexicon (OK : out Boolean) is
+      Configured : Boolean;
    begin
-      loop
-         CuBit.Process_Events.Next (Event, Found);
-         exit when not Found;
-         Servers.Handle_Event (S, Event, Ended, I);
-      end loop;
-   end Take_Events;
+      OK := False;
+      debugPrint ("lexicon: starting" & LF);
+      Servers.Configure
+        (S, [1 => (Element => LC.Element,
+                   Per_Client => Startup.Channels.Com_Cubit_Lexicon_Per_Client,
+                   Total => Startup.Channels.Com_Cubit_Lexicon_Total,
+                   Service => Startup.Channels.Com_Cubit_Lexicon_Class)], Configured);
+      if not Configured then
+         debugPrint ("lexicon: no memory for the channel table" & LF);
+         return;
+      end if;
+      Lexicon_Loading.Load (LOAD_BUDGET_MS, Data, Layout, Loaded);
+      Log ("lexicon: image " & Lexicon_Loading.Describe (Loaded) &
+           (if Data /= null then "," & Lexicon_Images.Word_Count (Layout)'Image & " words" else ""));
+      OK := True;
+   end Init_Lexicon;
 
-   Configured, Found, Is_Open, Is_Close, Opened, Ended : Boolean;
-   I : Servers.Index;
-   Reply_Msg : Message;
-   Woke : Servers.Wake := (Kind => Servers.Work_Waiting, others => <>);
-   Ignore : Unsigned_64;
-begin
-   CuBit.Handles.IPC.Accept_Handles (4);
-   --  ABI-002: debug text into its logstore ring, never the kernel console.
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
-   debugPrint ("lexicon: starting" & LF);
-   Servers.Configure
-     (S, [1 => (Element => LC.Element,
-                Per_Client => Startup.Channels.Com_Cubit_Lexicon_Per_Client,
-                Total => Startup.Channels.Com_Cubit_Lexicon_Total,
-                Service => Startup.Channels.Com_Cubit_Lexicon_Class)], Configured);
-   if not Configured then
-      debugPrint ("lexicon: no memory for the channel table" & LF);
-      return;
-   end if;
-   Ignore := registerDriver (LC.Service_Role, Startup.Registration);
-   if Ignore = Unsigned_64'Last then
-      debugPrint ("lexicon: registration failed" & LF);
-      return;
-   end if;
-   debugPrint ("lexicon: registered" & LF);
-   Lexicon_Loading.Load (LOAD_BUDGET_MS, Data, Layout, Loaded);
-   Log ("lexicon: image " & Lexicon_Loading.Describe (Loaded) &
-        (if Data /= null then "," & Lexicon_Images.Word_Count (Layout)'Image & " words" else ""));
-   loop
-      case Woke.Kind is
-         when Servers.Message_Received =>
-            if Woke.From = No_Process then
-               Answer_Stop (Woke.Msg, No_Process);
-               --  A kernel event: a channel ended (grant notices).
-               declare
-                  Event : constant CuBit.Control_Events.Event :=
-                    CuBit.Control_Events.Decode (Woke.Msg.tag.label, Woke.Msg.tag.length,
-                                                 Woke.Msg.words (0), Woke.Msg.words (1), Woke.Msg.words (2));
-               begin
-                  Servers.Handle_Event (S, Event, Ended, I);
-               end;
-            else
-               Servers.Handle_Close (S, Woke.From, Woke.Msg, Is_Close, Ended, I);
-               if not Is_Close then
-                  Servers.Handle_Open (S, Woke.From, Woke.Msg, Is_Open, Reply_Msg, Opened, I);
-                  if Is_Open then
-                     Ignore := CuBit.Channels.Reply_Open (Woke.From, Reply_Msg);
-                  else
-                     Reply_Msg := NULL_MESSAGE;
-                     Reply_Msg.tag := (label => REPLY_UNKNOWN, length => 1, protocol => 0, ipc => <>,
-                                       reserved => 0);
-                     Reply_Msg.words (0) := Unsigned_64 (Woke.Msg.tag.label);
-                     Ignore := reply (Woke.From, Reply_Msg);
-                  end if;
-               end if;
-            end if;
-         when others =>
-            null;
-      end case;
-      Take_Events;
-      Servers.Refresh (S);
+   procedure On_Lexicon_Event
+     (Event : CuBit.Control_Events.Event;
+      Done  : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Ended : Boolean := False;
+      I     : Servers.Index := Servers.Index'First;
+      pragma Warnings (Off, Ended);
+      pragma Warnings (Off, I);
+   begin
+      Servers.Handle_Event (S, Event, Ended, I);
+   end On_Lexicon_Event;
+
+   procedure Handle_Lexicon_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Is_Open, Is_Close : Boolean := False;
+      Opened, Ended     : Boolean := False;
+      I         : Servers.Index := Servers.Index'First;
+      Reply_Msg : Message;
+      Ignore    : Unsigned_64;
+      pragma Warnings (Off, Opened);
+      pragma Warnings (Off, Ended);
+      pragma Warnings (Off, I);
+      pragma Warnings (Off, Ignore);
+   begin
+      Servers.Handle_Close (S, From, Request, Is_Close, Ended, I);
+      if not Is_Close then
+         Servers.Handle_Open (S, From, Request, Is_Open, Reply_Msg, Opened, I);
+         if Is_Open then
+            Ignore := CuBit.Channels.Reply_Open (From, Reply_Msg);
+         else
+            Reply_Msg := NULL_MESSAGE;
+            Reply_Msg.tag := (label => REPLY_UNKNOWN, length => 1, protocol => 0, ipc => <>,
+                              reserved => 0);
+            Reply_Msg.words (0) := Unsigned_64 (Request.tag.label);
+            Ignore := reply (From, Reply_Msg);
+         end if;
+      end if;
+   end Handle_Lexicon_Request;
+
+   Need_Immediate_Turn : Boolean := False;
+
+   procedure On_Lexicon_Registered is
+   begin
+      debugPrint ("lexicon: registered" & LF);
+   end On_Lexicon_Registered;
+
+   procedure Tick_Lexicon
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Now, Done);
+      Found : Boolean;
+      I     : Servers.Index;
+   begin
+      Servers.Look_All (S);
       loop
          Servers.Next (S, Found, I);
          exit when not Found;
          Serve (I);
       end loop;
-      --  No idle deadline: every request, open and channel end wakes it.
-      Servers.Sleep (S, CuBit.Deadlines.Forever, Woke);
-   end loop;
+      Servers.Wake_Owed (S);
+      Need_Immediate_Turn := not Servers.Arm (S);
+   end Tick_Lexicon;
+
+   function Lexicon_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+   begin
+      if Need_Immediate_Turn then
+         return Now;
+      end if;
+      return CuBit.Foundation.Lifecycle.Forever_Deadline (Now);
+   end Lexicon_Deadline;
+
+   package Lexicon_Service is new CuBit.Foundation.Service
+     (Service_Role           => CuBit.Foundation.Role_ID (LC.Service_Role),
+      Max_Carried_Handles    => 4,
+      Deliver_Control_Events => True,
+      Init                   => Init_Lexicon,
+      On_Registered          => On_Lexicon_Registered,
+      Handle_Request         => Handle_Lexicon_Request,
+      Tick                   => Tick_Lexicon,
+      On_Event               => On_Lexicon_Event,
+      Next_Deadline          => Lexicon_Deadline,
+      Quiesce                => CuBit.Foundation.Stateless_Exit);
+begin
+   Lexicon_Service.Run (Startup.Registration);
 end Main;

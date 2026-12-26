@@ -7,11 +7,15 @@ project Auth_HWKey_Tests is
      (".",
       "../../shared/capabilities",
       "../../userspace/lib/piv",
+      "../../userspace/lib/foundation/contracts",
       "../../userspace/lib/auth",
       "../../userspace/services/procmgr",
       "../../userspace/services/xhci");
    for Source_Files use
      ("main.adb",
+      "cubit-foundation.ads",
+      "cubit-foundation-authority_policy.ads",
+      "cubit-foundation-authority_policy.adb",
       "piv.ads",
       "piv.adb",
       "piv-ccid.ads",

@@ -200,6 +200,7 @@ package body RTW89_Link is
    end Report_Down;
 
    package Frame_Ring renames Frames.Rings;
+   use type Frame_Ring.Index;
    Receive_Producer : Frame_Ring.Producer := Frame_Ring.New_Producer;
    Transmit_Consumer : Frame_Ring.Consumer := Frame_Ring.New_Consumer;
    Delivered_Since_Ring : Boolean := False;
@@ -295,6 +296,15 @@ package body RTW89_Link is
       Store (Frames.Transmit_Header_At + Frames.Wake_At, Wake_Epoch);
       Fence;
    end Park;
+
+   function TX_Pending return Boolean is
+   begin
+      if not Is_Attached then
+         return False;
+      end if;
+      return Frame_Ring.Index (Load (Frames.Transmit_Header_At + Frames.Produced_At))
+        /= Transmit_Consumer.Consumed;
+   end TX_Pending;
 
    function Counts return Statistics is (Counted);
 

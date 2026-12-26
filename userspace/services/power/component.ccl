@@ -1,5 +1,8 @@
 # power.svc (PWR-003 slice 1, docs/power-states.md): the power manager.
 (Component name => "power" kind => (Kind.Service Launcher.Process_Manager)
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/lib/usb-ups"]
+    sources => ["userspace/lib/foundation/contracts"
+                "userspace/lib/foundation"
+                "userspace/lib/foundation/native"
+                "userspace/lib/usb-ups"]
     language => Ada_Language.Ada_2022)))

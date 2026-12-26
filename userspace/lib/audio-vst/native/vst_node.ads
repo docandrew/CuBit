@@ -46,6 +46,10 @@ package VST_Node is
    --  True once the node has been asked to shut down.
    function Shutting_Down return Boolean;
 
+   --  Signal the node to stop and wake Data_Wait so Control_Thread and any
+   --  blocked audio loops exit promptly (safe to invoke from Quiesce).
+   procedure Stop;
+
    --  Wait up to Timeout_Us microseconds for the next block on Inlet 1, then
    --  take it into Block. Returns Taken => False on timeout or disconnected.
    procedure Read_Inlet

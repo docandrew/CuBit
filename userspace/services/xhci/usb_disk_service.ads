@@ -19,17 +19,32 @@
 --  every request through its badge fails at once, and a command in flight
 --  is answered as failed: nothing waits on a missing disk.
 ------------------------------------------------------------------------------
+with Interfaces;
 with CuBit.Messages;
 with CuBit.Block_Unit_Badges;
 
 package USB_Disk_Service is
-   --  Answers finished commands, cancels late ones.
+   --  Initializes the Block_Endpoint state.
+   procedure Start;
+   --  Answers finished commands, cancels late ones, and polls active rings.
    procedure Complete (Progressed : out Boolean);
    --  A command is in flight.
    function Busy return Boolean;
+   --  True when any active ring has unconsumed submissions.
+   function Any_Ring_Work_Pending return Boolean;
+   --  Arms active rings before sleeping (Dekker-ordered).
+   procedure Arm_Rings (Work_Pending : out Boolean);
+   --  Disarms active rings after waking.
+   procedure Disarm_Rings;
+   --  Closes any persistent rings bound to Unit (e.g., on disk detach).
+   procedure Close_Rings_For_Unit (Unit : CuBit.Block_Unit_Badges.Unit);
+   --  Closes all persistent rings across all units (e.g., on driver quiesce).
+   procedure Close_All_Rings;
    --  Takes one request (already received) for Unit's disk.
    procedure Serve
      (Sender : CuBit.Messages.Process_ID; Request : CuBit.Messages.Message;
       Unit : CuBit.Block_Unit_Badges.Unit)
      with Pre => not Busy;
+   function Expired_Commands return Interfaces.Unsigned_64;
+   function Refused_Writes return Interfaces.Unsigned_64;
 end USB_Disk_Service;

@@ -4,7 +4,9 @@ with CuBit.Keys;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.UI;
 with CuBit.UI.App;
+with CuBit.UI.Controls;
 with CuBit.UI.Input;
+with CuBit.UI.State;
 with CuBit.UI.Clipboard;
 with Clipboard_Chords;
 with CuBit.Metric_Protocol;
@@ -13,10 +15,8 @@ with Observatory_Metric_Queries;
 with Observatory_CCL;
 with Observatory_History;
 with Observatory_Format_Budget;
-with Compositor_Requests;
 with Startup;
 with CCL.Catalog;
-with CCL.Host_Values;
 with CCL.Sessions;
 with CCL.Language;
 with CuBit.Monotonic;
@@ -37,6 +37,8 @@ procedure Main is
    use type CCL.Catalog.Grant_Result;
    use type CCL.Language.Interpretation_Status;
    Win : A.Window;
+   UI_St : CuBit.UI.State.UI_State;
+   Controls : CuBit.UI.Controls.Control_Map;
    View : V.Context;
    Catalog : CCL.Catalog.Interface_Catalog;
    Grants : CCL.Catalog.Granted_Bindings;
@@ -59,14 +61,11 @@ procedure Main is
    Count : P.Row_Count := 0;
    Rows : P.Summary_Page;
    Cursor, Next : Observatory_Metric_Queries.Cursor := 0;
-   Sequence, Token, Next_Refresh, Now : Unsigned_64 := 0;
+   Sequence, Next_Refresh, Retry_At : Unsigned_64 := 0;
    Refreshes : Natural := 0;
    Busy, Paused, Faulted, Lossy, Saturated : Boolean := False;
-   Dirty, Running : Boolean := True;
-   OK, Found, Consumed, Healthy : Boolean;
-   Repair : UI.Rect;
-   Event : A.Input_Event;
-   Activity : Activity_Result;
+   View_Dirty : Boolean := False;
+   OK, Found : Boolean;
    function Add (Value, Delta_Time : Unsigned_64) return Unsigned_64 is
      (if Value > Unsigned_64'Last - Delta_Time then Unsigned_64'Last
       else Value + Delta_Time);
@@ -79,7 +78,7 @@ procedure Main is
    procedure Disable is
    begin
       if not Faulted then debugPrint ("observatory: collection unavailable" & ASCII.LF); end if;
-      Faulted := True; Busy := False; Dirty := True; O.Close; V.Clear (View); F.Cancel (Formatting);
+      Faulted := True; Busy := False; View_Dirty := True; O.Close; V.Clear (View); F.Cancel (Formatting);
       -- Retain the visible values, explicitly labelled stale; never interpret
       -- them as a new sample after an uncertain grant or malformed reply.
    end Disable;
@@ -99,7 +98,7 @@ procedure Main is
       end;
       return Result;
    end Evaluate;
-   procedure Commit_View is
+   procedure Commit_View (Now : Unsigned_64) is
       Chosen : constant P.Row_Index := (if Selected < Incoming_Count then Selected else 0);
       New_Unit : Text;
    begin
@@ -118,12 +117,12 @@ procedure Main is
             Rows (Selected) (P.Row_Key), Rows (Selected) (P.Row_Kind), Rows (Selected) (P.Row_Unit)),
            Rows (Selected) (P.Row_Count_Word), Rows (Selected) (P.Row_P99), Lossy or Saturated);
       else H.Clear (History); end if;
-      Busy := False; Next_Refresh := Add (Now, 1000); Dirty := True;
+      Busy := False; Next_Refresh := Add (Now, 1000); View_Dirty := True;
       if Refreshes < Natural'Last then Refreshes := Refreshes + 1; end if;
       debugPrint ("observatory: page ready rows=" & Count'Image &
         " refresh=" & Refreshes'Image & ASCII.LF);
    end Commit_View;
-   procedure Begin_Update is
+   procedure Begin_Update (Now : Unsigned_64) is
    begin
       O.Take (Rows, Incoming_Count, Incoming_Next, OK);
       if not OK then Disable; return; end if;
@@ -131,9 +130,9 @@ procedure Main is
       if not OK then Disable; return; end if;
       Incoming_Lossy := False; Incoming_Saturated := False;
       F.Start (Formatting, Incoming_Count);
-      if not F.Active (Formatting) then Commit_View; end if;
+      if not F.Active (Formatting) then Commit_View (Now); end if;
    end Begin_Update;
-   procedure Format_One is
+   procedure Format_One (Now : Unsigned_64) is
       I : constant P.Row_Index := F.Current (Formatting);
       Index : constant String := Decimal (Unsigned_64 (I));
    begin
@@ -142,28 +141,35 @@ procedure Main is
       Staged (I).Samples := Evaluate ("(metrics.samples " & Index & ")");
       if Faulted then return; end if;
       Staged (I).Latency := Evaluate
-        ("(concat (metrics.p99-upper " & Index & ") (concat "" "" (metrics.unit " & Index & ")))" );
+        ("(concat (metrics.p99-upper " & Index & ") (concat "" "" (metrics.unit " & Index & ")))");
       if Faulted then return; end if;
       Incoming_Lossy := Incoming_Lossy or (Rows (I) (P.Row_Series_Rejected) or
         Rows (I) (P.Row_Source_Rejected) or Rows (I) (P.Row_Source_Batch_Gaps) or
         Rows (I) (P.Row_Source_Producer_Dropped)) /= 0;
       Incoming_Saturated := Incoming_Saturated or Rows (I) (P.Row_Flags) /= 0;
       F.Advance (Formatting);
-      if not F.Active (Formatting) then Commit_View; end if;
+      if not F.Active (Formatting) then Commit_View (Now); end if;
    end Format_One;
-   procedure Handle is
+   procedure Handle_Event
+     (Win_Arg : in out A.Window;
+      Event   : A.Input_Event;
+      Dirty   : in out UI.Rect;
+      Running : in out Boolean)
+   is
       use type Clipboard_Chords.Command;
       Copied : CuBit.UI.Clipboard.Outcome;
    begin
-      A.Begin_Input_Event (Win, Event);
-      if Event.kind = A.INPUT_CONFIGURE then Dirty := True;
+      if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
+         Running := False;
+      elsif Event.kind = A.INPUT_CONFIGURE then
+         Dirty := A.Full_Rect (Win_Arg);
       elsif Event.kind = A.INPUT_KEY_DOWN and then
         CuBit.UI.Clipboard.Command_Of (Event.payload0, Event.payload1) = Clipboard_Chords.Copy_Command
       then
          --  Copy the selected metric's row as text (docs/clipboard.md).
          if Count > 0 and not Faulted then
             CuBit.UI.Clipboard.Copy_Text
-              (A.Surface_ID (Win),
+              (A.Surface_ID (Win_Arg),
                Image (Cached (Selected).Name) & ASCII.HT & Image (Cached (Selected).Samples) & ASCII.HT &
                Image (Cached (Selected).Latency),
                CuBit.UI.Clipboard.Ordinary, Copied);
@@ -178,42 +184,91 @@ procedure Main is
             case Pressed is
                when Keys.Escape | Keys.Q => Running := False;
                when Keys.Space =>
-                  Paused := not Paused; H.Break_Continuity (History); Next_Refresh := Now; Dirty := True;
+                  Paused := not Paused; H.Break_Continuity (History);
+                  Next_Refresh := Unsigned_64'Max (1, CuBit.Monotonic.Milliseconds);
+                  Dirty := A.Full_Rect (Win_Arg);
                   debugPrint ("observatory: paused=" & Paused'Image & ASCII.LF);
-               when Keys.R => Next_Refresh := Now;
-               when Keys.T => Graphs := not Graphs; Dirty := True;
+               when Keys.R =>
+                  Next_Refresh := Unsigned_64'Max (1, CuBit.Monotonic.Milliseconds);
+               when Keys.T =>
+                  Graphs := not Graphs; Dirty := A.Full_Rect (Win_Arg);
                when Keys.Up | Keys.Down =>
                   if Count > 0 and not Faulted then
                      if Pressed = Keys.Down then
                         Selected := (if Selected + 1 < Count then Selected + 1 else 0);
                      else Selected := (if Selected = 0 then Count - 1 else Selected - 1); end if;
-                     H.Clear (History); Next_Refresh := Now; Dirty := True;
+                     H.Clear (History);
+                     Next_Refresh := Unsigned_64'Max (1, CuBit.Monotonic.Milliseconds);
+                     Dirty := A.Full_Rect (Win_Arg);
                   end if;
                when Keys.N =>
                   if not Busy then
                      Cursor := (if Next = 512 then 0 else Next);
-                     Count := 0; Selected := 0; H.Clear (History); V.Clear (View); Next_Refresh := Now; Dirty := True;
+                     Count := 0; Selected := 0; H.Clear (History); V.Clear (View);
+                     Next_Refresh := Unsigned_64'Max (1, CuBit.Monotonic.Milliseconds);
+                     Dirty := A.Full_Rect (Win_Arg);
                   end if;
                when others => null;
             end case;
          end;
       end if;
-      A.Finish_Input_Event (Win, Event);
-   end Handle;
-   procedure Paint is
-      C : constant UI.Canvas := A.Canvas (Win, Repair);
+   end Handle_Event;
+   function Next_Deadline return Unsigned_64 is
+   begin
+      --  While formatting rows, yield to input draining and resume immediately.
+      --  Pending queries/cleanup use a 10 ms poll; paused/faulted windows sleep
+      --  until input; live idle windows wake at the 1000 ms refresh deadline.
+      if F.Active (Formatting) then
+         return 1;
+      elsif Busy or else O.Cleanup_Pending then
+         return (if Retry_At /= 0 then Retry_At else 1);
+      elsif Paused or else Faulted then
+         return 0;
+      else
+         return (if Next_Refresh /= 0 then Next_Refresh else 1);
+      end if;
+   end Next_Deadline;
+   procedure On_Deadline
+     (Win_Arg : in out A.Window;
+      Dirty   : in out UI.Rect;
+      Running : in out Boolean)
+   is
+      pragma Unreferenced (Running);
+      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+   begin
+      O.Tick (Micros (Now));
+      if O.Disabled and not Faulted then Disable; end if;
+      if O.Ready then Begin_Update (Now); end if;
+      if F.Active (Formatting) then Format_One (Now); end if;
+      if not Busy and not Paused and not Faulted and Now >= Next_Refresh then
+         O.Begin_Query (Cursor, Sequence, Micros (Now), OK);
+         if OK then Busy := True; else Disable; end if;
+      end if;
+      if Busy or else O.Cleanup_Pending then
+         Retry_At := Add (Now, 10);
+      else
+         Retry_At := 0;
+      end if;
+      if View_Dirty then
+         Dirty := UI.Union_Rect (Dirty, A.Full_Rect (Win_Arg));
+         View_Dirty := False;
+      end if;
+   end On_Deadline;
+   procedure Render (Win_Arg : in out A.Window; Damage : UI.Rect) is
+      C : constant UI.Canvas := A.Canvas (Win_Arg, Damage);
       Theme : constant UI.Theme := UI.Current_Theme;
       Layout : constant UI.Table_Column_Layout := (340, 140, 8);
-      Footer : constant Natural := (if A.Height (Win) > 56 then A.Height (Win) - 56 else 0);
+      Table_W : constant Natural := UI.Saturating_Sub (A.Width (Win_Arg), 32);
+      Footer : constant Natural := UI.Saturating_Sub (A.Height (Win_Arg), 56);
    begin
-      UI.Fill_Rect (C, A.Full_Rect (Win), Theme.face);
+      UI.Fill_Rect (C, A.Full_Rect (Win_Arg), Theme.face);
       UI.Draw_UI_Text (C, 16, 14, "Desktop metrics", Theme.text, Theme.face);
       UI.Draw_UI_Text (C, 16, 38,
         "Collector summaries | p99 is a histogram upper bound", Theme.muted, Theme.face);
-      UI.Draw_Table_Header (C, (16, 66, A.Width (Win) - 32, 26), Theme,
+      UI.Draw_Table_Header (C, (16, 66, Table_W, 26), Theme,
         "Metric", "Samples", "p99 upper", Layout);
       if Graphs and Count > 0 then
-         UI.Draw_Table_Row (C, (16, 94, A.Width (Win) - 32, 24), Theme, False, False,
+         UI.Draw_Table_Row (C, (16, 94, Table_W, 24), Theme, False, False,
            Image (Cached (Selected).Name), Image (Cached (Selected).Samples),
            Image (Cached (Selected).Latency), Layout);
          declare
@@ -260,7 +315,7 @@ procedure Main is
       else
          for I in 0 .. Count - 1 loop
             exit when 94 + Natural (I) * 24 + 24 > Footer;
-            UI.Draw_Table_Row (C, (16, 94 + Natural (I) * 24, A.Width (Win) - 32, 24),
+            UI.Draw_Table_Row (C, (16, 94 + Natural (I) * 24, Table_W, 24),
               Theme, I = Selected, False, Image (Cached (I).Name), Image (Cached (I).Samples),
               Image (Cached (I).Latency), Layout);
          end loop;
@@ -277,7 +332,14 @@ procedure Main is
         (if Faulted or Lossy or Saturated then Theme.danger else Theme.muted), Theme.face);
       UI.Draw_UI_Text (C, 16, Footer + 24,
         "Space pause | T table/graphs | Up/Down series | N page | Esc close", Theme.text, Theme.face);
-   end Paint;
+   end Render;
+   procedure Run_UI is new A.Run
+     (ui            => UI_St,
+      controls      => Controls,
+      Render        => Render,
+      Handle_Event  => Handle_Event,
+      Next_Deadline => Next_Deadline,
+      On_Deadline   => On_Deadline);
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
@@ -307,46 +369,7 @@ begin
    end;
    if not OK then return; end if;
    debugPrint ("observatory: native window ready" & ASCII.LF);
-   while Running and A.Is_Open (Win) loop
-      Now := CuBit.Monotonic.Milliseconds;
-      -- Drain at most 16 events, handling input before evaluation/painting.
-      for Drain in 1 .. 16 loop
-         A.Poll_Input (Win, Event, Found);
-         exit when not Found;
-         Handle;
-         exit when not Running;
-      end loop;
-      exit when not Running;
-      O.Tick (Micros (Now));
-      if O.Disabled and not Faulted then Disable; end if;
-      if O.Ready then Begin_Update; end if;
-      if F.Active (Formatting) then Format_One; end if;
-      if not Busy and not Paused and not Faulted and Now >= Next_Refresh then
-         O.Begin_Query (Cursor, Sequence, Micros (Now), OK);
-         if OK then Busy := True; else Disable; end if;
-      end if;
-      if Dirty or A.Frame_Pending (Win) then
-         A.Begin_Paint (Win, (if Dirty then A.Full_Rect (Win) else (0, 0, 0, 0)), Repair, OK);
-         if OK then
-            Paint;
-            A.Present (Win, Repair); Dirty := False;
-         end if;
-      end if;
-      -- Only outstanding grant/frame work uses a short retry deadline. Idle
-      -- and paused windows sleep until input or the next refresh, not frames.
-      if not F.Active (Formatting) then
-         declare
-            Wake_At : constant Unsigned_64 :=
-              (if Dirty or Busy or O.Cleanup_Pending or A.Frame_Pending (Win) then Add (Now, 10)
-               elsif Paused or Faulted then 0 else Next_Refresh);
-         begin
-            A.Wait_Input_Until (Win, Wake_At, Event, Found);
-            if Found then
-               Handle;
-            end if;
-         end;
-      end if;
-   end loop;
+   Run_UI (Win);
    O.Close; V.Clear (View); F.Cancel (Formatting); A.Close (Win);
    debugPrint ("observatory: closed" & ASCII.LF);
 end Main;

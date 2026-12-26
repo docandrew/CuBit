@@ -3,7 +3,7 @@
 # unmodified at build time so bluetooth.svc requires zero filesystem capability.
 (Component name => "bluetooth" kind => (Kind.Service Launcher.Process_Manager)
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/lib/bluetooth" "userspace/lib/audio-vst" "userspace/lib/input"]
+    sources => ["userspace/lib/foundation/contracts" "userspace/lib/foundation" "userspace/lib/foundation/native" "userspace/lib/bluetooth" "userspace/lib/audio-vst" "userspace/lib/input"]
     libraries => ["sparknacl"]
     language => Ada_Language.Ada_2022))
   embedded => [

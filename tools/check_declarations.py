@@ -261,14 +261,33 @@ def strip_ccl_comments(text):
     return re.sub(r'#[^\n]*', '', text)
 
 
+FOUNDATION_INSTANTIATION_RE = (
+    r'\bnew\s+CuBit\.Foundation\.'
+    r'(?:Service|Driver|Block_Driver|Net_Driver|GPU_Driver|Input_Driver|Audio_Driver|App)\b'
+)
+FOUNDATION_INSTANTIATION_STMT = re.compile(
+    FOUNDATION_INSTANTIATION_RE + r'[^;]*;', re.S)
+FOUNDATION_NO_LOGSTORE = re.compile(
+    r'\bRoute_Console_To_Logstore\s*=>\s*False\b', re.I)
 CONSOLE_ROUTE_CALL = re.compile(
-    r'\bConsole_Route\.(Route_To|Open|Route_Awaiting|Open_Awaiting|Route_Named)\b|\bSet_Console_Sink\b')
+    r'\bConsole_Route\.(Route_To|Open|Route_Awaiting|Open_Awaiting|Route_Named)\b'
+    r'|\bSet_Console_Sink\b'
+    r'|\bnew\s+CuBit\.Foundation\.(Service|Driver|Block_Driver|Net_Driver|GPU_Driver|Input_Driver|Audio_Driver|App)\b')
 CONSOLE_ROUTE_NEEDS_LOGSTORE = re.compile(
-    r'\bConsole_Route\.(Route_To|Open|Route_Named)\b')
+    r'\bConsole_Route\.(Route_To|Open|Route_Named)\b'
+    r'|\bnew\s+CuBit\.Foundation\.(Service|Driver|Block_Driver|Net_Driver|GPU_Driver|Input_Driver|Audio_Driver|App)\b')
 MANIFEST_HAS_LOGSTORE = re.compile(
     r'\(\s*(?:(?:Request\.)?Service\s+"logstore"|service\s+"logstore"|request-service(?:-optional)?\s+logstore\b)')
 MANIFEST_HAS_TEST_CONSOLE = re.compile(r'\btest-console\b')
 DEBUG_PRINT_CALL = re.compile(r'\bdebugPrint\b')
+
+RUNTIME_WITH_FOUNDATION = re.compile(
+    r'\bwith\s+CuBit\.Foundation\b|cubit-foundation|lib/foundation', re.I)
+PRAGMA_ASSUME_RE = re.compile(r'\bpragma\s+Assume\b', re.I)
+RAW_AUTHORITY_TAG_HEX = re.compile(
+    r'(?:\bauthorityTag\b|\bAuthority_Tag\b|\bIssued_Tag\b)\s*(?:=>|:=|=|/=)\s*16#[0-9A-Fa-f_]+#'
+    r'|16#[0-9A-Fa-f_]+#\s*(?:=|/=)\s*(?:[A-Za-z0-9_.]+\.)?(?:authorityTag|Authority_Tag)\b',
+    re.I)
 
 
 def check_component_console(rel_dir, manifest_text, ada_sources):
@@ -280,7 +299,10 @@ def check_component_console(rel_dir, manifest_text, ada_sources):
     ada_code = '\n'.join(strip_ada_comments(s) for s in ada_sources)
     uses_dbg = bool(DEBUG_PRINT_CALL.search(ada_code))
     uses_route = bool(CONSOLE_ROUTE_CALL.search(ada_code))
-    needs_logstore = bool(CONSOLE_ROUTE_NEEDS_LOGSTORE.search(ada_code))
+    stripped_foundation = FOUNDATION_INSTANTIATION_STMT.sub(
+        lambda m: '' if FOUNDATION_NO_LOGSTORE.search(m.group(0)) else m.group(0),
+        ada_code)
+    needs_logstore = bool(CONSOLE_ROUTE_NEEDS_LOGSTORE.search(stripped_foundation))
     if uses_dbg and not uses_route and not has_test_console:
         findings.append((
             f'{rel_dir}/manifest.ccl', 0,
@@ -319,6 +341,34 @@ def check_console_routing(root, files):
     return findings
 
 
+def is_declared_protocol_unit(rel):
+    name = pathlib.PurePosixPath(rel).name
+    return (name == 'cubit-foundation-authority_policy.ads'
+            or name == 'cubit-foundation-authority_policy.adb'
+            or name.endswith(('_protocol.ads', '_protocol.adb',
+                              '-protocol.ads', '-protocol.adb',
+                              '_contract.ads', '_contract.adb')))
+
+
+def check_foundation_boundaries(rel, text):
+    """Enforce Foundation layering, zero pragma Assume, and zero raw hex authorityTags."""
+    findings = []
+    code = strip_ada_comments(text)
+    if rel == 'userspace/runtime/user_runtime.gpr' or rel.startswith('userspace/runtime/gnat/'):
+        for match in RUNTIME_WITH_FOUNDATION.finditer(code):
+            findings.append((rel, code.count('\n', 0, match.start()) + 1,
+                             'user_runtime must not depend on CuBit.Foundation'))
+    if rel.startswith('userspace/lib/foundation/'):
+        for match in PRAGMA_ASSUME_RE.finditer(code):
+            findings.append((rel, code.count('\n', 0, match.start()) + 1,
+                             'pragma Assume is forbidden in CuBit.Foundation'))
+    if rel.startswith(('userspace/services/', 'userspace/apps/')) and not is_declared_protocol_unit(rel):
+        for match in RAW_AUTHORITY_TAG_HEX.finditer(code):
+            findings.append((rel, code.count('\n', 0, match.start()) + 1,
+                             'raw hex authorityTag literal outside Authority_Policy/protocol packages'))
+    return findings
+
+
 def scan(root):
     findings = check_start_constants(root)
     files = candidates(root)
@@ -335,6 +385,13 @@ def scan(root):
                 and not rel_entry.startswith(('kernel/', 'docs/'))):
             try:
                 findings.extend(check_entry(rel_entry, path.read_text(errors='replace')))
+            except OSError:
+                pass
+        if (rel_entry == 'userspace/runtime/user_runtime.gpr'
+                or (path.suffix in {'.ads', '.adb'} and not SKIP_PARTS & set(path.parts))):
+            try:
+                findings.extend(check_foundation_boundaries(
+                    rel_entry, path.read_text(errors='replace')))
             except OSError:
                 pass
         rel = relevant(path, root)
@@ -406,6 +463,10 @@ def self_test():
          ['procedure Main is begin CuBit.Console_Route.Route_Named ("logstore"); end Main;']),
         ('userspace/apps/x', '(Executable_Manifest requests => [(service "logstore" "logstore")])',
          ['procedure Main is begin debugPrint ("hi"); end Main;']),
+        ('userspace/services/x', '(Executable_Manifest requests => [])',
+         ['package Svc is new CuBit.Foundation.Block_Driver (Slot => S, Writes => Any, Probe_And_Init => P, Post => Po, Finished => F, Collect => C, Cancel => Ca, Note => N, Quiesce => Q);']),
+        ('userspace/apps/x', '(Executable_Manifest requests => [])',
+         ['package UI is begin CuBit.UI.App.Run; debugPrint ("hi"); end;']),
     ]
     console_good = [
         ('userspace/apps/x', '(Executable_Manifest requests => [(service "logstore" "logstore")])',
@@ -414,6 +475,20 @@ def self_test():
          ['procedure Main is C : constant CuBit.Console_Route.Console := CuBit.Console_Route.Open (Startup.Logstore); begin CuBit.Console_Route.Put_Line (C, "hi"); end Main;']),
         ('userspace/apps/x', '(Executable_Manifest requests => [(test-console)])',
          ['procedure Main is begin debugPrint ("hi"); end Main;']),
+        ('userspace/apps/x', '(Executable_Manifest requests => [])',
+         ['package Svc is new CuBit.Foundation.Service (Route_Console_To_Logstore => False, Handle_Request => H, Quiesce => Q);']),
+    ]
+    boundary_bad = [
+        ('userspace/runtime/user_runtime.gpr', 'for Source_Dirs use ("gnat", "../lib/foundation");'),
+        ('userspace/runtime/gnat/x.ads', 'with CuBit.Foundation;'),
+        ('userspace/lib/foundation/x.adb', 'pragma Assume (X > 0);'),
+        ('userspace/services/x/main.adb', 'if Req.authorityTag = 16#4254_4144_4D49_0001# then'),
+    ]
+    boundary_good = [
+        ('userspace/runtime/gnat/x.ads', '--  with CuBit.Foundation;'),
+        ('userspace/lib/foundation/x.adb', '--  pragma Assume (X > 0);'),
+        ('userspace/services/x/x_protocol.ads', 'Tag : constant := 16#4254_4144_4D49_0001#;'),
+        ('userspace/services/x/main.adb', 'Msg := (tag => ..., authorityTag => 0, others => <>);'),
     ]
     for d, m, s in console_bad:
         if not check_component_console(d, m, s):
@@ -423,8 +498,16 @@ def self_test():
         if check_component_console(d, m, s):
             print(f'self-test: false console finding: {m} / {s}')
             failures += 1
-    print(f'self-test: {len(bad) + len(entry_bad) + len(console_bad)} rejected, '
-          f'{len(good) + len(entry_good) + len(console_good)} accepted, '
+    for rel, text in boundary_bad:
+        if not check_foundation_boundaries(rel, text):
+            print(f'self-test: boundary rule not caught: {rel}: {text}')
+            failures += 1
+    for rel, text in boundary_good:
+        if check_foundation_boundaries(rel, text):
+            print(f'self-test: false boundary finding: {rel}: {text}')
+            failures += 1
+    print(f'self-test: {len(bad) + len(entry_bad) + len(console_bad) + len(boundary_bad)} rejected, '
+          f'{len(good) + len(entry_good) + len(console_good) + len(boundary_good)} accepted, '
           f'{failures} wrong')
     return failures == 0
 

@@ -30,13 +30,11 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
 with System.Storage_Elements; use System.Storage_Elements;
-with Endpoint_ABI;
 with Memory_Object_ABI;
 with CuBit.Channel_Contracts;
 with CuBit.Waits;
 with CuBit.Channel_Protocol;
 with CuBit.Channels;
-with CuBit.Console_Route;
 with CuBit.Control_Events;
 with CuBit.Desktop_Messages;
 with CuBit.Desktop_Protocol;
@@ -44,6 +42,9 @@ with CuBit.Device_Interrupts;
 with CuBit.Display_Planes;
 with CuBit.Display_Protocol;
 with CuBit.Filesystems;
+with CuBit.Foundation;
+with CuBit.Foundation.GPU_Driver;
+with CuBit.Foundation.Lifecycle;
 with CuBit.GPU_Plane_Protocol;
 with CuBit.GPU_Queues;
 with CuBit.Handles;
@@ -61,7 +62,6 @@ with CuBit.Monotonic;
 with CuBit.Output_Discovery;
 with CuBit.Output_Modes;
 with CuBit.Present_Timing;
-with CuBit.Process_Events;
 with Radeon_GPU_Boot;
 with Radeon_GPU_DCN315_DDC;
 with Radeon_GPU_DCN315_DMCUB;
@@ -129,7 +129,6 @@ procedure Main is
    use type DDC.HPD_Settled_Action;
    use type DDC.Output_Link_Phase;
    use type MS.Admission_Verdict;
-   use type MS.FRL_Train_Phase;
    use type MS.Link_Transport;
    use type MS.Modeset_Phase;
    use type FQ.Submit_Outcome;
@@ -219,7 +218,6 @@ procedure Main is
    IP_Table      : IPD.Discovery_Table;
 
    --  Resolved IP Discovery base dword offsets (from TMR or Granite Ridge defaults).
-   DMU_Base_0    : Unsigned_32 := 16#0000_0012#; -- DCN 3.1.5 DCCG DTO
    DMU_Base_1    : Unsigned_32 := 16#0000_00C0#; -- DCN 3.1.5 DENTIST / DISPCLK
    DMU_Base_2    : Unsigned_32 := 16#0000_34C0#; -- DCN 3.1.5 HUBP/OTG/CURSOR/DPP/DIG/DMCUB
    DMU_Base_3    : Unsigned_32 := 16#0000_9000#; -- DCN 3.1.5 HPO HDMI/DP FRL encoders
@@ -262,8 +260,6 @@ procedure Main is
    Active_Scanout_Tiled : Boolean        := False;
    Active_Scanout_DCC   : Boolean        := False;
    Zero_Copy_Flips     : Unsigned_64     := 0;
-   Scanout_Start_Page : array (FQ.Buffer_Index) of SP.Page_Index := [others => 0];
-   Scanout_Page_Cnt   : array (FQ.Buffer_Index) of Natural := [others => 0];
    Screen_Width  : Positive        := 1;
    Screen_Height : Positive        := 1;
    Screen_Pitch  : Positive        := 4;
@@ -291,8 +287,7 @@ procedure Main is
    Cursor_Moves       : Unsigned_64 := 0;
    Cursor_Shows       : Unsigned_64 := 0;
 
-   --  IH 5.2.1 interrupt ring & MSI state.
-   Device_IRQ         : CuBit.Device_Interrupts.Receiver := CuBit.Device_Interrupts.No_Receiver;
+   --  IH 5.2.1 interrupt ring & MSI state (IRQ receiver managed by Foundation.GPU_Driver).
    IH_Armed           : Boolean     := False;
    IH_In_VRAM         : Boolean     := False;
    IH_Unmatched_Logs  : Natural     := 0;
@@ -569,8 +564,10 @@ procedure Main is
    GFX_Last_Done_OK   : Boolean := False;
    GFX_Win_Count      : Unsigned_64 := 0;
    GFX_Win_Total_Us   : Unsigned_64 := 0;
-   GFX_Win_Max_Us     : Unsigned_64 := 0;
-   Last_IH_Saw_MSI    : Boolean := False;
+   GFX_Win_Max_Us        : Unsigned_64 := 0;
+   Last_IH_Saw_MSI       : Boolean := False;
+   Had_Request_This_Turn : Boolean := False;
+   Slept_Last_Turn       : Boolean := False;
 
    ---------------------------------------------------------------------------
    --  DCN 3.1.5 pipe register readout & programming helpers
@@ -1012,12 +1009,10 @@ procedure Main is
                if Found.Found then
                   Log_IP_Record (Found.Item);
                   if Hw = IPD.HWID_DMU and then Found.Item.Num_Bases >= 4 then
-                     DMU_Base_0 := Found.Item.Base_Address (0);
                      DMU_Base_1 := Found.Item.Base_Address (1);
                      DMU_Base_2 := Found.Item.Base_Address (2);
                      DMU_Base_3 := Found.Item.Base_Address (3);
                   elsif Hw = IPD.HWID_DMU and then Found.Item.Num_Bases >= 3 then
-                     DMU_Base_0 := Found.Item.Base_Address (0);
                      DMU_Base_1 := Found.Item.Base_Address (1);
                      DMU_Base_2 := Found.Item.Base_Address (2);
                   elsif Hw = IPD.HWID_OSSSYS and then Found.Item.Num_Bases >= 1 then
@@ -1124,28 +1119,25 @@ procedure Main is
    end Init_Stage_2_Scan_DCN_Pipes;
 
    procedure Init_Stage_3_IH_And_MSI is
-      Ring_Phys  : Unsigned_64;
-      WPTR_Phys  : Unsigned_64;
-      Dummy_Phys : Unsigned_64;
-      Int_Cntl   : Unsigned_32;
-      RB_Cntl    : Unsigned_32;
+      Has_IRQ_Cap : constant Boolean :=
+        Startup.Device.Present and then
+        CuBit.Device_Interrupts.Block_Of (Startup.Device.Value).Valid;
+      Ring_Phys   : Unsigned_64;
+      WPTR_Phys   : Unsigned_64;
+      Dummy_Phys  : Unsigned_64;
+      Int_Cntl    : Unsigned_32;
+      RB_Cntl     : Unsigned_32;
    begin
       if not Pipe_Found then
          return;
       end if;
 
-      if Startup.Device.Present and then
-        CuBit.Device_Interrupts.Block_Of (Startup.Device.Value).Valid
-      then
-         Device_IRQ := CuBit.Device_Interrupts.Open (Startup.Device.Value);
-      end if;
-
-      if not CuBit.Device_Interrupts.Is_Open (Device_IRQ) or else
+      if not Has_IRQ_Cap or else
         (not VRAM_Mapped and then Config.IH_DMA_Phys = 0)
       then
          Log ("radeon-gpu: [stage 3] IH/MSI skipped (ih_dma=" & Hex (Config.IH_DMA_Phys) &
               " vram=" & Boolean'Image (VRAM_Mapped) &
-              " irq_open=" & Boolean'Image (CuBit.Device_Interrupts.Is_Open (Device_IRQ)) &
+              " irq_cap=" & Boolean'Image (Has_IRQ_Cap) &
               "); using OTG/EARLIEST_INUSE poll latch",
               CuBit.Log_Records.Warning);
          return;
@@ -4777,12 +4769,13 @@ procedure Main is
 
       --  4. Clear SCDC[0x31] FRL_RATE=0 so sink exits FRL cleanly back to TMDS, and gate DTBCLK.
       Ignored := Write_SCDC_Byte (Active_DDC, MS.SCDC_Config_1_Reg, 0);
+      pragma Warnings (Off, "possibly useless assignment to ""Dtb_Off"", value might not be referenced");
       declare
-         Dtb_Off : Unsigned_32 := 0;
-         pragma Unreferenced (Dtb_Off);
+         Dtb_Off : Unsigned_32;
       begin
          Ignored := Send_VBIOS_SMU_Msg (PSP.VBIOSSMC_Msg_Set_Dtbclk, 0, Dtb_Off);
       end;
+      pragma Warnings (On, "possibly useless assignment to ""Dtb_Off"", value might not be referenced");
       Active_Transport := MS.HDMI_TMDS;
    end Disable_HDMI_FRL_And_Restore_DIO;
 
@@ -6792,19 +6785,6 @@ procedure Main is
          return;
       end if;
 
-      --  Acknowledge CuBit MSI notification if pending.
-      Last_IH_Saw_MSI := False;
-      if CuBit.Device_Interrupts.Is_Open (Device_IRQ) then
-         declare
-            Bits : constant Unsigned_64 := CuBit.Device_Interrupts.Poll (Device_IRQ);
-         begin
-            if Bits /= 0 then
-               MSI_Notifs := MSI_Notifs + 1;
-               Last_IH_Saw_MSI := True;
-            end if;
-         end;
-      end if;
-
       --  Read authoritative hardware IH_RB_WPTR directly (avoids any stale
       --  zero-writeback wraparound storm that would rewind IH_RB_RPTR).
       MMIO.Read_Fence;
@@ -7156,8 +7136,6 @@ procedure Main is
          end if;
          Scanout_Mem (I)        := New_Mem (I);
          Scanout_VA (I)         := New_VA (I);
-         Scanout_Start_Page (I) := New_Page (I);
-         Scanout_Page_Cnt (I)   := Pages_N;
          Slot_Dirty (I)         := False;
       end loop;
       GART_Start_MC     := G_Start;
@@ -8139,21 +8117,9 @@ procedure Main is
    end Arm_Queue_Wake_Words;
 
    procedure Service_GPU_Queues is
-      Event : CuBit.Control_Events.Event;
-      Got_E : Boolean;
       Sig_R : Ch.Signal_Result;
    begin
       Service_In_Flight_GFX;
-      --  Drain any kernel grant-end notices so exited clients clean up cleanly.
-      loop
-         CuBit.Process_Events.Next (Event, Got_E);
-         exit when not Got_E;
-         for S in RS.Session_Slot loop
-            if Queue_Links (S).Chan.Active and then Ch.Ended (Queue_Links (S).Chan, Event) then
-               Cleanup_Session_Runtime (S);
-            end if;
-         end loop;
-      end loop;
 
       for S in RS.Session_Slot loop
          declare
@@ -9363,12 +9329,18 @@ procedure Main is
       return False;
    end Handle_Render_Request;
 
-   procedure Handle_Request (Sender : Process_ID; Request : Message) is
+   procedure Handle_Request
+     (Sender  : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
       Label   : constant Unsigned_32 := Request.tag.label;
       Msg     : Message := NULL_MESSAGE;
       Ignored : Boolean;
       pragma Unreferenced (Ignored);
    begin
+      Had_Request_This_Turn := True;
       if Handle_Render_Request (Sender, Request) then
          return;
       end if;
@@ -10190,110 +10162,193 @@ procedure Main is
    end Quiesce_For_Live_Swap;
 
    ---------------------------------------------------------------------------
-   --  Main driver lifecycle
+   --  CuBit.Foundation.GPU_Driver lifecycle callbacks
    ---------------------------------------------------------------------------
-   Incoming : Message;
-   Sender_W : Unsigned_64;
-begin
-   HIPC.Accept_Handles (4);
-   --  ABI-002: queue boot logs until devmgr introduces logstore via late
-   --  introduction, then flush every Stage 0..5 line into logstore.
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.On_Stop (Quiesce_For_Live_Swap'Unrestricted_Access);
+   procedure Configure_Radeon
+     (Has_Config            : Boolean;
+      From                  : CuBit.Messages.Process_ID;
+      Request               : CuBit.Messages.Message;
+      Config_OK             : out Boolean;
+      IRQ                   : out CuBit.Handles.Interrupt;
+      IRQ_Count             : out Positive;
+      Bind_IRQ_To_Thread    : out Boolean;
+      Send_Reply            : out Boolean;
+      Reply_Label           : out CuBit.Foundation.Operation_Label;
+      Bind_IRQ_Before_Reply : out Boolean)
+   is
+      pragma Unreferenced (From);
+   begin
+      Log ("radeon-gpu: starting (pure-Ada/SPARK DCN 3.1.5 + IH 5.2.1 bring-up)");
+      Config_OK             := False;
+      IRQ                   := CuBit.Handles.No_Interrupt;
+      IRQ_Count             := 1;
+      Bind_IRQ_To_Thread    := True;
+      Send_Reply            := False;
+      Reply_Label           := 16#F000#;
+      Bind_IRQ_Before_Reply := False;
 
-   Log ("radeon-gpu: starting (pure-Ada/SPARK DCN 3.1.5 + IH 5.2.1 bring-up)");
-
-   --  Wait up to 5 seconds for devmgr's one-way bootstrap Configure message.
-   loop
-      Sender_W := HIPC.Receive_Request (Incoming, Deadline_After (5_000));
-      if not Endpoint_ABI.Received (Sender_W) then
+      if not Has_Config then
          Log ("radeon-gpu: timed out waiting for devmgr bootstrap Configure",
               CuBit.Log_Records.Warning);
-         exit;
-      elsif Incoming.authorityTag = Boot.Broker_Tag
-        and then Incoming.tag.label = Boot.Configure_Label
+         return;
+      end if;
+
+      if Request.authorityTag = Boot.Broker_Tag
+        and then Request.tag.label = Boot.Configure_Label
       then
          Config := Boot.Decode_Config
-           ([Incoming.words (0), Incoming.words (1), Incoming.words (2), Incoming.words (3)]);
-         exit;
+           ([Request.words (0), Request.words (1), Request.words (2), Request.words (3)]);
+         Config_OK := Config.Valid;
       end if;
-   end loop;
+   end Configure_Radeon;
 
-   if Config.Valid then
-      Init_Stage_0_Mappings;
-      if MMIO_Mapped then
-         Init_Stage_1_IP_Discovery;
-         Init_Stage_2_Scan_DCN_Pipes;
-         Init_Stage_3_IH_And_MSI;
-         Init_Stage_4_Scanout_And_Cursor;
-         Init_Stage_5_DDC_HPD_And_Modes;
-         Init_Stage_6_Firmware_SMU_And_Queues;
-         Promote_Boot_Refresh_Rate;
-         Arm_Render_Control_Watch;
+   procedure Probe_Radeon
+     (Present   : out Boolean;
+      IRQ       : out CuBit.Handles.Interrupt;
+      IRQ_Count : out Positive)
+   is
+   begin
+      IRQ       := CuBit.Handles.No_Interrupt;
+      IRQ_Count := 1;
+      if Config.Valid then
+         Init_Stage_0_Mappings;
+         if MMIO_Mapped then
+            Init_Stage_1_IP_Discovery;
+            Init_Stage_2_Scan_DCN_Pipes;
+            Init_Stage_3_IH_And_MSI;
+            Init_Stage_4_Scanout_And_Cursor;
+            Init_Stage_5_DDC_HPD_And_Modes;
+            Init_Stage_6_Firmware_SMU_And_Queues;
+            Promote_Boot_Refresh_Rate;
+            Arm_Render_Control_Watch;
+         end if;
+         Present := MMIO_Mapped;
+      else
+         Log ("radeon-gpu: invalid bootstrap configuration; idle", CuBit.Log_Records.Warning);
+         Present := False;
       end if;
-   else
-      Log ("radeon-gpu: invalid bootstrap configuration; idle", CuBit.Log_Records.Warning);
-   end if;
 
-   --  Register as the system GPU driver (role 17) so display.svc discovers us.
-   if Startup.Registration.Present then
-      declare
-         Reg_Res : constant Unsigned_64 := HDev.Register (DRIVER_GPU, Startup.Registration.Value);
-      begin
-         Log ("radeon-gpu: registered DRIVER_GPU status=" & Img64 (Reg_Res) &
+      if IH_Armed
+        and then Startup.Device.Present
+        and then CuBit.Device_Interrupts.Block_Of (Startup.Device.Value).Valid
+      then
+         IRQ := Startup.Device.Value;
+      end if;
+
+      if Startup.Registration.Present then
+         Log ("radeon-gpu: registering DRIVER_GPU" &
               " ready=" & Boolean'Image (Flip_State.Ready) &
               " cursor=" & Boolean'Image (Cursor_Ready));
-      end;
-   else
-      Log ("radeon-gpu: registration capability absent (another GPU owns DRIVER_GPU)");
-   end if;
+      else
+         Log ("radeon-gpu: registration capability absent (another GPU owns DRIVER_GPU)");
+      end if;
+   end Probe_Radeon;
 
-   --  Main event loop: arm GPU queue Server_Wake_At before sleeping so clients
-   --  send OP_KICK with <10 us wakeup latency, rely on bound Device_IRQ MSIs
-   --  for immediate flip & CP EOP completion, and only poll devmgr render
-   --  control on non-MSI thread notifications or 50 ms periodic safety ticks.
-   loop
-      declare
-         Has_Pending_GPU : constant Boolean :=
-           (GFX_Flight_Count < Max_GFX_In_Flight) and then Arm_Queue_Wake_Words;
-         Wait_Ms         : constant Unsigned_64 :=
-           (if Has_Pending_GPU then 0
-            elsif Flip_State.Owed or else GFX_Flight_Count > 0 then 2
-            else 25);
-         Deadline        : constant Unsigned_64 :=
-           (if Wait_Ms = 0 then 0 else Deadline_After (Wait_Ms));
-         Now             : Unsigned_64;
-      begin
-         Sender_W := HIPC.Receive_Request (Incoming, Deadline);
-         CuBit.Process_Events.Serve_Defaults;
+   procedure On_Radeon_IRQ (Bits : Unsigned_64; Done : in out Boolean) is
+      pragma Unreferenced (Bits, Done);
+   begin
+      MSI_Notifs      := MSI_Notifs + 1;
+      Last_IH_Saw_MSI := True;
+   end On_Radeon_IRQ;
 
-         if Endpoint_ABI.Received (Sender_W) and then Sender_W /= 0 then
-            if Incoming.authorityTag = Boot.Broker_Tag
-              and then Incoming.tag.label = Boot.Stop_Label
-            then
-               Quiesce_For_Live_Swap;
-               Reply_Status (From_Word (Sender_W), 16#F000#, 0);
-               exit;
-            end if;
-            Handle_Request (From_Word (Sender_W), Incoming);
+   procedure On_Control_Event
+     (Item : CuBit.Control_Events.Event;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      for S in RS.Session_Slot loop
+         if Queue_Links (S).Chan.Active and then Ch.Ended (Queue_Links (S).Chan, Item) then
+            Cleanup_Session_Runtime (S);
          end if;
+      end loop;
+   end On_Control_Event;
 
-         Service_MSI_Bringup;
-         Service_Flips;
-         Service_GPU_Queues;
+   procedure Poll_Radeon_Work
+     (Now           : CuBit.Foundation.Milliseconds;
+      Did_Work      : out Boolean;
+      Sleep_Allowed : out Boolean;
+      Done          : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Now_U64 : constant Unsigned_64 := Unsigned_64 (Now);
+   begin
+      Service_MSI_Bringup;
+      Service_Flips;
+      Service_GPU_Queues;
 
-         Now := Now_Ms;
-         if not Render_Ctrl_Armed
-           or else (Endpoint_ABI.Received (Sender_W) and then Sender_W = 0 and then not Last_IH_Saw_MSI)
-           or else Now >= Last_Ctrl_Poll_Ms + 50
-         then
-            Last_Ctrl_Poll_Ms := Now;
-            Service_Render_Control;
-         end if;
+      if not Render_Ctrl_Armed
+        or else (Slept_Last_Turn
+                 and then not Last_IH_Saw_MSI
+                 and then not Had_Request_This_Turn)
+        or else Now_U64 >= Last_Ctrl_Poll_Ms + 50
+      then
+         Last_Ctrl_Poll_Ms := Now_U64;
+         Service_Render_Control;
+      end if;
+      Slept_Last_Turn       := False;
+      Last_IH_Saw_MSI       := False;
+      Had_Request_This_Turn := False;
 
-         Service_Power_Policy;
-         Service_Hotplug;
-         Maybe_Log_Stats;
-      end;
-   end loop;
+      Service_Power_Policy;
+      Service_Hotplug;
+      Maybe_Log_Stats;
+      Did_Work      := False;
+      Sleep_Allowed := True;
+   end Poll_Radeon_Work;
+
+   procedure Before_Radeon_Sleep (Work_Pending : out Boolean) is
+   begin
+      --  Arm GPU queue Server_Wake_At before sleeping so clients send OP_KICK
+      --  with <10 us wakeup latency.
+      Work_Pending :=
+        (GFX_Flight_Count < Max_GFX_In_Flight) and then Arm_Queue_Wake_Words;
+      if not Work_Pending then
+         Slept_Last_Turn := True;
+      end if;
+   end Before_Radeon_Sleep;
+
+   function Radeon_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      use type CuBit.Foundation.Milliseconds;
+      Wait_Ms : constant CuBit.Foundation.Milliseconds :=
+        (if Flip_State.Owed or else GFX_Flight_Count > 0 then 2 else 25);
+   begin
+      if Now <= CuBit.Foundation.Milliseconds'Last - Wait_Ms then
+         return Now + Wait_Ms;
+      end if;
+      return CuBit.Foundation.Milliseconds'Last;
+   end Radeon_Deadline;
+
+   package Radeon_GPU_Driver is new CuBit.Foundation.GPU_Driver
+     (Service_Role              =>
+        (if Startup.Registration.Present
+         then CuBit.Foundation.Role_ID (DRIVER_GPU)
+         else CuBit.Foundation.No_Role),
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => True,
+      Deliver_Control_Events    => True,
+      Hot_Swap_Stop_Label       => CuBit.Foundation.Operation_Label (Boot.Stop_Label),
+      Hot_Swap_Stop_Badge       => CuBit.Foundation.Authority_Badge (Boot.Broker_Tag),
+      Readiness                 => CuBit.Foundation.Lifecycle.No_Ready_Endpoint,
+      Missing_Policy            => CuBit.Foundation.Lifecycle.Serve_Faulted_State,
+      Configure_Mode            => CuBit.Foundation.Lifecycle.Wait_Configure_IPC,
+      Configure_Timeout_Ms      => 5_000,
+      Configure_And_Bind        => Configure_Radeon,
+      Probe_And_Init            => Probe_Radeon,
+      On_IRQ                    => On_Radeon_IRQ,
+      Handle_Request            => Handle_Request,
+      On_Event                  => On_Control_Event,
+      Poll_Work                 => Poll_Radeon_Work,
+      Before_Sleep              => Before_Radeon_Sleep,
+      Next_Deadline             => Radeon_Deadline,
+      Quiesce                   => Quiesce_For_Live_Swap);
+
+begin
+   Radeon_GPU_Driver.Run
+     (Registration =>
+        (if Startup.Registration.Present
+         then Startup.Registration.Value
+         else CuBit.Handles.No_Notification));
 end Main;

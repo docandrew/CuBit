@@ -1,14 +1,18 @@
 with Interfaces; use Interfaces;
+with CuBit.Desktop.Client;
+with CuBit.Foundation;
+with CuBit.Foundation.Contracts.Desktop;
 with CuBit.Handles.Memory_Objects;
 with Memory_Object_ABI;
-with CuBit.Messages; use CuBit.Messages;
-with CuBit.Desktop_Messages;
 with CuBit.Log;
 with UI_Desktop_Service;
 package body Client_Frame_Buffer is
-   package P renames Client_Frame_State;
-   package MO renames CuBit.Handles.Memory_Objects;
-   package MA renames Memory_Object_ABI;
+   package P   renames Client_Frame_State;
+   package DC  renames CuBit.Desktop.Client;
+   package CD  renames CuBit.Foundation.Contracts.Desktop;
+   package F   renames CuBit.Foundation;
+   package MO  renames CuBit.Handles.Memory_Objects;
+   package MA  renames Memory_Object_ABI;
    use type MA.Outcome;
    use type P.Phase;
    use type DP.Status_Code;
@@ -16,40 +20,56 @@ package body Client_Frame_Buffer is
    use type DP.Wire_Message;
    use type Pub.Receipt;
 
+   Call_Timeout_Ms : constant F.Milliseconds := 2_000;
    Next_Buffer_Id : Pub.Identity := 1;
 
-   function Call (Request : DP.Wire_Message) return DP.Wire_Message is
-      Message_Value : Message := CuBit.Desktop_Messages.From_Wire (Request);
+   function Call (Op : CD.Op_Kind; Request : DP.Wire_Message) return DP.Wire_Message is
+      Wire    : DP.Wire_Message;
+      Outcome : DC.Call_Outcome;
    begin
-      Message_Value.tag := capCall (UI_Desktop_Service.Endpoint, Message_Value, CuBit.Messages.Wait_Forever);
-      return CuBit.Desktop_Messages.To_Wire (Message_Value);
+      DC.Call_Wire
+        (UI_Desktop_Service.Endpoint, Op, Request, Wire, Outcome,
+         Deadline_Ms => Call_Timeout_Ms, Check_Status => False);
+      if not DC.Succeeded (Outcome) then
+         return (others => <>);
+      end if;
+      return Wire;
    end Call;
 
    function Call_Lending
-     (Request : DP.Wire_Message; Loan : CuBit.Memory_Loans.Buffer) return DP.Wire_Message is
-      Message_Value : Message := CuBit.Desktop_Messages.From_Wire (Request);
+     (Op : CD.Op_Kind; Request : DP.Wire_Message; Loan : CuBit.Memory_Loans.Buffer)
+      return DP.Wire_Message
+   is
+      Wire    : DP.Wire_Message;
+      Outcome : DC.Call_Outcome;
    begin
-      Message_Value.tag := CuBit.Memory_Loans.Call_Lending
-        (UI_Desktop_Service.Endpoint, Message_Value, Loan, Writable => False,
-         Deadline => CuBit.Messages.Wait_Forever);
-      return CuBit.Desktop_Messages.To_Wire (Message_Value);
+      DC.Call_Wire_With_Loan
+        (UI_Desktop_Service.Endpoint, Op, Request, Loan, Wire, Outcome,
+         Deadline_Ms  => Call_Timeout_Ms,
+         Check_Status => False,
+         Revoke_After => False,
+         Wipe_After   => False);
+      if not DC.Succeeded (Outcome) then
+         return (others => <>);
+      end if;
+      return Wire;
    end Call_Lending;
 
    procedure Receipt
-     (Request : DP.Wire_Message; Label : Pub.Receipt_Label;
+     (Op : CD.Op_Kind; Request : DP.Wire_Message; Label : Pub.Receipt_Label;
       Result : out Pub.Receipt; Canonical : out Boolean)
    is
-      Wire : constant DP.Wire_Message := Call (Request);
+      Wire : constant DP.Wire_Message := Call (Op, Request);
    begin
       Result := Pub.Decode_Receipt (Wire, Label);
       Canonical := Wire = Pub.Encode_Receipt (Result, Label);
    end Receipt;
 
    procedure Receipt_Lending
-     (Request : DP.Wire_Message; Loan : CuBit.Memory_Loans.Buffer;
+     (Op : CD.Op_Kind; Request : DP.Wire_Message; Loan : CuBit.Memory_Loans.Buffer;
       Label : Pub.Receipt_Label; Result : out Pub.Receipt; Canonical : out Boolean)
    is
-      Wire : constant DP.Wire_Message := Call_Lending (Request, Loan);
+      Wire : constant DP.Wire_Message := Call_Lending (Op, Request, Loan);
    begin
       Result := Pub.Decode_Receipt (Wire, Label);
       Canonical := Wire = Pub.Encode_Receipt (Result, Label);
@@ -88,7 +108,8 @@ package body Client_Frame_Buffer is
    begin
       Ready := False;
       if B.Policy.Mode = P.Held then
-         Receipt (Pub.Encode_Query ((B.Surface, Unsigned_64 (B.Policy.Ticket)), True),
+         Receipt (CD.Op_Pub_Retirement,
+                  Pub.Encode_Query ((B.Surface, Unsigned_64 (B.Policy.Ticket)), True),
                   Pub.Retirement_Label, Result, Canonical);
          if not Canonical then P.Quarantine (B.Policy); return; end if;
          if Result.Status = DP.Bad_State then return; end if;
@@ -114,7 +135,8 @@ package body Client_Frame_Buffer is
       Accepted := False;
       if B.Policy.Mode /= P.Writable or else not DP.Valid_Damage (Area) then return; end if;
       P.Seal (B.Policy, True);
-      Receipt_Lending (Pub.Encode_Stage ((Surface, Epoch, B.Buffer_Id)), B.Loan,
+      Receipt_Lending (CD.Op_Pub_Stage,
+                       Pub.Encode_Stage ((Surface, Epoch, B.Buffer_Id)), B.Loan,
                        Pub.Stage_Label, Staged, Canonical);
       if not Canonical then P.Quarantine (B.Policy); return; end if;
       if Staged.Status /= DP.Success then return; end if;
@@ -122,7 +144,8 @@ package body Client_Frame_Buffer is
       B.Surface := Surface;
       B.Registered_Surface := Surface;
       P.Borrow (B.Policy, P.Identity (Staged.Epoch), P.Identity (Staged.Ticket));
-      Receipt (Pub.Encode_Publish ((Surface, Epoch, Staged.Ticket, Area, Input_After)),
+      Receipt (CD.Op_Pub_Publish,
+               Pub.Encode_Publish ((Surface, Epoch, Staged.Ticket, Area, Input_After)),
                Pub.Publish_Label, Published, Canonical);
       if not Canonical then P.Quarantine (B.Policy); return; end if;
       if Published.Status = DP.Success and then Published /= Staged then

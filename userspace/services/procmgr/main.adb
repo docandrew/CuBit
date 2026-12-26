@@ -79,9 +79,6 @@ with CuBit.Startup_Builder;
 with CuBit.Launch_Envelopes;
 with CuBit.Service_Exchange;
 with CuBit.Process_IDs.Text;
-with CuBit.Audio_Control;
-with CuBit.Clock_Control;
-with CuBit.Disk_Install;
 with CuBit.Installer_Protocol;
 with CuBit.TLS_Protocol;
 with CuBit.Llm_Protocol;
@@ -143,7 +140,6 @@ with CuBit.ACPI_IO_Regions;
 with CuBit.ACPI_Window_Exchange;
 with CuBit.Firmware_Data_Exchange;
 with Platform_Pool_ABI;
-with ACPI_Protocol;
 with ACPI_PCI_Window_Exchange;
 with ACPI_PCI_Window_Approval;
 with CuBit.Render_Startup;
@@ -160,7 +156,6 @@ with CuBit.Input_Rings;
 with CuBit.Refusal_Notes;
 with CuBit.Startup_Wait_Test;
 with CuBit.Net_Manager_Control;
-with CuBit.Display_Capture;
 with CuBit.Child_Specs;
 with Class_Launch_Checks;
 with CuBit.Interface_Declarations;
@@ -184,14 +179,9 @@ with Child_Parameters;
 with Supervision_Edges;
 with Shutdown_Sequences;
 with CuBit.System_Stops;
-with CuBit.CPU_Power;
-with CuBit.Power_Requests;
-with CuBit.Power_Sources;
 with CuBit.Graphics_Report;
 with CuBit.Graphics_Report.Posting;
 with CuBit.Debug_Protocol;
-with CuBit.Power_Event_Exchange;
-with CuBit.ACPI_Devices;
 with CCL.Device_Sections;
 with CuBit.Monotonic;
 with CuBit.Handles.Domains;
@@ -201,8 +191,18 @@ with Domain_Identities;
 with Domain_Control_ABI;
 with Domain_Policy;
 with Domain_Registry;
+with CuBit.Process_Events;
+with CuBit.Readiness;
+with CuBit.Foundation;
+with CuBit.Foundation.Authority_Policy;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
 
 procedure main is
+   package F   renames CuBit.Foundation;
+   package FAP renames CuBit.Foundation.Authority_Policy;
+   package FRT renames CuBit.Foundation.Runtime;
+   use type F.Role_ID;
    function Image (Process : Process_ID) return String
      renames CuBit.Process_IDs.Text.Image;
    --  Refused mints reach logstore once it runs (the kernel's own
@@ -303,8 +303,6 @@ procedure main is
 
    --  IPC label constants
    OP_LAUNCH  : constant Unsigned_32 := CuBit.Launch_Arguments.Launch_Operation;
-   --  The kernel's retirement notice (kernel/src/ipc_labels.ads).
-   EVENT_CHILD_EXIT : constant Unsigned_32 := 16#0103#;
    REPLY_OK     : constant Unsigned_32 := 16#F000#;
    REPLY_ERR    : constant Unsigned_32 := 16#F001#;
    OP_CONFIG_SET_ACL : constant Unsigned_32 := 16#0080#;
@@ -716,7 +714,7 @@ procedure main is
    --  scopes and their reservations (CuBit.Network_Authority.OP_RELEASE_OWNER).
    procedure releaseNetworkOwner
      (owner    : Process_ID;
-      Deadline : Unsigned_64 := CuBit.Messages.Wait_Forever)
+      Deadline : Unsigned_64 := Deadline_After (5_000))
    is
       request : Message := NULL_MESSAGE;
       tag     : MessageTag;
@@ -738,7 +736,7 @@ procedure main is
    --  (CuBit.Filesystems.OP_RELEASE_OWNER).
    procedure releaseFilesystemOwner
      (owner    : Process_ID;
-      Deadline : Unsigned_64 := CuBit.Messages.Wait_Forever)
+      Deadline : Unsigned_64 := Deadline_After (5_000))
    is
       request : Message := NULL_MESSAGE;
       tag     : MessageTag;
@@ -832,10 +830,12 @@ procedure main is
       --  it may call LI.Refresh_Wifi_Request after a live wifi.svc hot-swap.
       Wifi_Client      : Boolean := False;
       Wifi_Rights      : Unsigned_64 := 0;
-      --  Process was granted an untagged Role_Bluetooth endpoint at launch, so
-      --  it may call LI.Refresh_Bluetooth_Request after a live bluetooth.svc hot-swap.
+      --  Process was granted a Bluetooth endpoint at launch (bluetooth-admin
+      --  or bluetooth-observer), so it may call LI.Refresh_Bluetooth_Request
+      --  after a live bluetooth.svc hot-swap and receive the same role badge.
       Bluetooth_Client : Boolean := False;
       Bluetooth_Rights : Unsigned_64 := 0;
+      Bluetooth_Role   : F.Role_ID := F.No_Role;
       --  COMP-001: transitive-authority summary & on-demand activation depth.
       Has_Network         : Boolean := False;
       Activation_Depth    : Natural := 0;
@@ -999,6 +999,7 @@ procedure main is
                              Wifi_Rights => 0,
                              Bluetooth_Client => False,
                              Bluetooth_Rights => 0,
+                             Bluetooth_Role => F.No_Role,
                              Has_Network => False,
                              Activation_Depth => 0,
                              Login_Proto_Mask => 0,
@@ -1289,6 +1290,24 @@ procedure main is
       bufCapacity := newPages * PAGE_SIZE;
       return True;
    end ensureBuffer;
+
+   procedure shrinkBuffer (Keep_Pages : Natural := 64) is
+      Keep : constant Natural := Natural'Max (Keep_Pages, INITIAL_BUF_PAGES);
+   begin
+      if elfBuf = System.Null_Address or else bufPages <= Keep then
+         return;
+      end if;
+      ImageBuf_Valid := False;
+      if CuBit.Owned_Reservations.Change
+           (Unsigned_64 (To_Integer (elfBuf)) +
+              Unsigned_64 (Keep) * Unsigned_64 (PAGE_SIZE),
+            Unsigned_64 (bufPages - Keep) * Unsigned_64 (PAGE_SIZE),
+            CuBit.Owned_Reservations.Decommit)
+      then
+         bufPages := Keep;
+         bufCapacity := Keep * PAGE_SIZE;
+      end if;
+   end shrinkBuffer;
 
    ---------------------------------------------------------------------------
    --  readFileFromFS - open and read an entire file via FS IPC
@@ -2519,7 +2538,7 @@ procedure main is
       Role = DRIVER_ACPI or else Role = CuBit.Installer_Protocol.Service_Role or else
       Role = CuBit.Startup_Wait_Test.Service_Role or else
       Role = CuBit.Llm_Protocol.Service_Role or else Role = CuBit.Secrets_Protocol.Service_Role or else
-      Role = CuBit.Power_Requests.Service_Role or else
+      Role = F.Raw_Role (FAP.Provider_Power) or else
       Role = CuBit.File_Picker_Protocol.Service_Role or else
       Role = CuBit.Snapshot_Protocol.Service_Role or else
       Role = 60 or else
@@ -2632,9 +2651,7 @@ procedure main is
 
    --  The role whose service answers a manifest's service request for Role.
    function Provider_Role_Of (Role : Unsigned_64) return Unsigned_64 is
-     (if Role = CuBit.Audio_Control.Service_Role
-        or else Role = CuBit.Audio_Control.Capture_Service_Role then DRIVER_MIXER
-      elsif Role = CuBit.Clock_Control.Service_Role then DRIVER_CLOCK
+     (if FAP.Has_Policy (F.Role_ID (Role)) then F.Raw_Role (FAP.Provider_Of (F.Role_ID (Role)))
       elsif Role = CuBit.Log_Protocol.Observer_Service_Role
         or else Role = CuBit.Log_Protocol.Control_Service_Role then DRIVER_LOGSTORE
       elsif Role = CuBit.Metric_Protocol.Observer_Service_Role
@@ -2644,22 +2661,11 @@ procedure main is
         or else Role = Session_Launch.Launch_Role
         or else Role = Session_Launch.Remote_Launch_Role
         or else Role = CuBit.Launch_Handles.Session_Debug_Role then DRIVER_PROCMGR
-      elsif Role = CuBit.Disk_Install.Service_Role
-        or else Role = ACPI_PCI_Window_Exchange.Service_Role
+      elsif Role = ACPI_PCI_Window_Exchange.Service_Role
         --  GPU-014: devmgr holds the renderer report.
         or else Role = CuBit.Graphics_Report.Observer_Role
         or else Role = CuBit.Graphics_Report.Poster_Role
         or else Role = Unsigned_64 (Domain_Policy.Role_Device_Observer) then DRIVER_DEVMGR
-      --  A read-only copy of the composed frame: Desktop composes it.
-      elsif Role = CuBit.Display_Capture.Service_Role then DRIVER_DESKTOP
-      --  PWR-003: power.svc's requesters, and power.svc's own endpoint to
-      --  acpi.svc's power-button watch and S5.
-      --  PWR-004: power.svc's read-only power-source observers.
-      elsif Role = CuBit.Power_Requests.Desktop_Role
-        or else Role = CuBit.Power_Requests.Console_Role
-        or else Role = CuBit.Power_Sources.Observer_Role
-        or else Role = CuBit.CPU_Power.Profile_Role then CuBit.Power_Requests.Service_Role
-      elsif Role = CuBit.Power_Event_Exchange.Service_Role then DRIVER_ACPI
       elsif Role = CuBit.Snapshot_Protocol.Control_Role then CuBit.Snapshot_Protocol.Service_Role
       else Role);
 
@@ -2731,7 +2737,7 @@ procedure main is
            --  the session's debug envelope (Handle_Admission).
            or else Role = CuBit.Launch_Handles.Session_Debug_Role
            --  PWR-004: power-sources is read-only observation (no shutdown authority).
-           or else Role = CuBit.Power_Sources.Observer_Role
+           or else Role = F.Raw_Role (FAP.Role_Power_Sources)
            --  Snapshots observer & control (control is still strictly gated by
            --  Startup_Only_Denied to System startup or delegated Admin/Owner zones).
            or else Role = CuBit.Snapshot_Protocol.Observer_Role
@@ -2739,19 +2745,20 @@ procedure main is
            or else Role = Unsigned_64 (Domain_Policy.Role_Device_Observer)
          then
             return SLK.Observation;
-         elsif Role = CuBit.Audio_Control.Service_Role
-           or else Role = CuBit.Clock_Control.Service_Role
-           or else Role = CuBit.Disk_Install.Service_Role
+         elsif Role = F.Raw_Role (FAP.Role_Mixer_Control)
+           or else Role = F.Raw_Role (FAP.Role_Clock_Control)
+           or else Role = F.Raw_Role (FAP.Role_Disk_Install)
            or else Role = CuBit.Installer_Protocol.Service_Role
            or else Role = CuBit.Net_Manager_Control.Service_Role
-           or else Role = CuBit.Display_Capture.Service_Role
-           or else Role = CuBit.Power_Requests.Desktop_Role
-           or else Role = CuBit.Power_Requests.Console_Role
+           or else Role = F.Raw_Role (FAP.Role_Display_Capture)
+           or else Role = F.Raw_Role (FAP.Role_Power_Desktop)
+           or else Role = F.Raw_Role (FAP.Role_Power_Console)
            or else Role = CuBit.Graphics_Report.Observer_Role
            or else Role = CuBit.Graphics_Report.Poster_Role
-           or else Role = CuBit.Power_Event_Exchange.Service_Role
+           or else Role = F.Raw_Role (FAP.Role_ACPI_Power)
            or else Role = ACPI_PCI_Window_Exchange.Service_Role
            or else Role = Domain_Control_ABI.Domain_Control_Role
+           or else FAP.Is_System_Only (F.Role_ID (Role))
          then
             return SLK.Startup_Only_Control;
          end if;
@@ -2982,7 +2989,7 @@ procedure main is
    Device_Manager_Requests : constant array (1 .. 4) of Device_Manager_Request :=
      [(DRIVER_LOGSTORE, 0),
       (DRIVER_DESKTOP, 0),
-      (DRIVER_ACPI, CuBit.ACPI_Devices.Authority_Tag),
+      (DRIVER_ACPI, F.Raw_Badge (FAP.Badge_Of (FAP.Role_ACPI_Devices))),
       (CuBit.Secrets_Protocol.Service_Role, 0)];
    Device_Manager_Kept : Process_ID := No_Process;
 
@@ -3014,7 +3021,22 @@ procedure main is
       Known : constant Records.Index :=
         (if Holder /= No_Process then Records.Find (Holder) else 0);
    begin
-      if D.Tag /= 0 or else Known = 0 or else not Records.Values (Known).Valid then
+      if Known = 0 or else not Records.Values (Known).Valid then
+         return;
+      end if;
+      if D.Role = Service_Role (Domain_Policy.Role_Bluetooth)
+        and then (D.Tag = F.Raw_Badge (FAP.Badge_BT_Admin)
+                  or else D.Tag = F.Raw_Badge (FAP.Badge_BT_Observer))
+      then
+         Records.Values (Known).Bluetooth_Client := True;
+         Records.Values (Known).Bluetooth_Rights := D.Rights;
+         Records.Values (Known).Bluetooth_Role :=
+           (if D.Tag = F.Raw_Badge (FAP.Badge_BT_Admin)
+            then FAP.Role_Bluetooth_Admin
+            else FAP.Role_Bluetooth_Observer);
+         return;
+      end if;
+      if D.Tag /= 0 then
          return;
       end if;
       if D.Role = DRIVER_DESKTOP then
@@ -3023,9 +3045,6 @@ procedure main is
       elsif D.Role = DRIVER_WIFI then
          Records.Values (Known).Wifi_Client := True;
          Records.Values (Known).Wifi_Rights := D.Rights;
-      elsif D.Role = Service_Role (Domain_Policy.Role_Bluetooth) then
-         Records.Values (Known).Bluetooth_Client := True;
-         Records.Values (Known).Bluetooth_Rights := D.Rights;
       end if;
    end Note_Late_Refreshable;
 
@@ -3275,7 +3294,7 @@ procedure main is
          --  Rust) may offer themselves to debuggers, so a debugger never
          --  attaches to an impostor.
          return Identity = "com.cubit.debug-demo" or else Identity = "com.cubit.debug-demo-rs";
-      elsif Role = CuBit.Power_Requests.Service_Role then
+      elsif Role = F.Raw_Role (FAP.Provider_Power) then
          --  An impostor would take shutdown requests and could ask procmgr
          --  to stop the system (CuBit.System_Stops): the plan's power.svc only.
          return systemStartup and then Identity = "com.cubit.power";
@@ -3353,12 +3372,13 @@ procedure main is
       --  Only a tls.svc procmgr started (registration needs its startup).
       Service := mailboxOf (TLS_PID);
       if Valid (Service) and then not Valid (TLS_Policy) then
-         TLS_Policy := HC.Derive (Badged (Service, H.Read_Write, CuBit.TLS_Protocol.Policy_Tag));
+         TLS_Policy := HC.Derive
+           (Badged (Service, H.Read_Write, F.Raw_Badge (FAP.Badge_Of (FAP.Role_TLS_Policy))));
       end if;
       recordAuthority
         (Own_Process, 0, AUTH_SOURCE_KERNEL_BOOTSTRAP, AUTH_REASON_SELF_BOOTSTRAP,
          CAP_TYPE_ENDPOINT, False, Valid (TLS_Policy), Mask (H.Read_Write),
-         To_Word (TLS_PID), CuBit.TLS_Protocol.Policy_Tag);
+         To_Word (TLS_PID), F.Raw_Badge (FAP.Badge_Of (FAP.Role_TLS_Policy)));
       if not Valid (TLS_Policy) then
          debugPrint ("procmgr: tls policy endpoint unavailable" & LF);
          return False;
@@ -3455,7 +3475,7 @@ procedure main is
       Service := mailboxOf (Sec_PID);
       if Valid (Service) and then not Valid (Secrets_Policy) then
          Secrets_Policy := HC.Derive
-           (Badged (Service, H.Read_Write, CuBit.Secrets_Protocol.Policy_Tag));
+           (Badged (Service, H.Read_Write, F.Raw_Badge (FAP.Badge_Of (FAP.Role_Secrets_Policy))));
       end if;
       if not Valid (Secrets_Policy) then
          debugPrint ("procmgr: secrets policy endpoint unavailable" & LF);
@@ -4358,22 +4378,22 @@ procedure main is
          end if;
       end if;
       declare
-         Kept : constant H.Rights := Manifest_Rights (Records.Values (Known).Bluetooth_Rights);
-         Id   : constant String :=
-           Records.Values (Known).Identity (1 .. Records.Values (Known).Identity_Length);
-         BT_Tag : constant Unsigned_64 :=
-           (if Domain_Identities."=" (Records.Values (Known).Domain, Domain_Identities.System_Domain)
-              or else Id = "com.cubit-os.settings"
-              or else Id = "com.cubit.desktop"
-              or else Id = "com.cubit.ccl-console"
-            then 16#4254_4144_4D49_0001#  --  CuBit.Bluetooth_Protocol.BT_Admin_Tag
-            else 16#4254_4F42_5356_0001#); --  CuBit.Bluetooth_Protocol.BT_Observer_Tag
-         Sent : constant HIPC.Reply_Result :=
-           HIPC.Reply_With (Sender, lateAnswer (LI.Introduced), [HIPC.Copied (Badged (Service, Kept, BT_Tag))]);
+         Kept       : constant H.Rights := Manifest_Rights (Records.Values (Known).Bluetooth_Rights);
+         BT_Role_ID : constant F.Role_ID := Records.Values (Known).Bluetooth_Role;
       begin
-         if Sent.Outcome = HIPC.Refused then
-            Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+         if not FAP.Is_Bluetooth_Role (BT_Role_ID) then
+            Ignore := reply (Sender, lateAnswer (LI.Not_Declared));
+            return;
          end if;
+         declare
+            BT_Tag : constant Unsigned_64 := F.Raw_Badge (FAP.Badge_Of (BT_Role_ID));
+            Sent   : constant HIPC.Reply_Result :=
+              HIPC.Reply_With (Sender, lateAnswer (LI.Introduced), [HIPC.Copied (Badged (Service, Kept, BT_Tag))]);
+         begin
+            if Sent.Outcome = HIPC.Refused then
+               Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+            end if;
+         end;
       end;
    end handleRefreshBluetooth;
 
@@ -4891,7 +4911,7 @@ procedure main is
                                  Entry_Count => FS_ACL.Scope_Entry_Count (Total_Entries));
                               aclTag := CuBit.Memory_Loans.Call_Lending
                                 (PH.Filesystem, aclMsg, FS_Buf, Writable => False,
-                                 Deadline => CuBit.Messages.Wait_Forever);
+                                 Deadline => Deadline_After (5_000));
                               if aclTag.label /= REPLY_OK or else aclTag.length /= 1 or else
                                 aclTag.protocol /= 0 or else aclTag.reserved /= 0
                               then
@@ -5013,7 +5033,7 @@ procedure main is
                                     0, 0];
                                  tlsTag := CuBit.Memory_Loans.Call_Lending
                                    (TLS_Policy, tlsMsg, TLS_Scope_Buf, Writable => False,
-                                    Deadline => CuBit.Messages.Wait_Forever);
+                                    Deadline => Deadline_After (5_000));
                                  if tlsTag.label /= REPLY_OK then
                                     debugPrint ("procmgr: tls scopes rejected" & LF);
                                  end if;
@@ -5111,7 +5131,7 @@ procedure main is
                Entry_Count => CuBit.Filesystems.Access_Control.Scope_Entry_Count (delegatedCount));
             aclTag := CuBit.Memory_Loans.Call_Lending
               (PH.Filesystem, aclMsg, FS_Buf, Writable => False,
-               Deadline => CuBit.Messages.Wait_Forever);
+               Deadline => Deadline_After (5_000));
             if aclTag.label /= REPLY_OK or else aclTag.length /= 1 or else
               aclTag.protocol /= 0 or else aclTag.reserved /= 0
             then
@@ -5547,6 +5567,7 @@ procedure main is
       Wifi_Client_Rights       : Unsigned_64 := 0;
       Bluetooth_Client_Granted : Boolean := False;
       Bluetooth_Client_Rights  : Unsigned_64 := 0;
+      Bluetooth_Client_Role    : F.Role_ID := F.No_Role;
       --  Declared requests a launched child does not get: optional ones its
       --  launcher does not hold (Launch_Attenuation.Withheld).
       Withheld : array (ST.Entry_Index) of Boolean := [others => False];
@@ -5668,7 +5689,7 @@ procedure main is
                   Cleanup.words (0) := To_Word (newPID);
                   Tag := capCall
                     ((if Service = Files then PH.Filesystem else PH.Config), Cleanup,
-                     CuBit.Messages.Wait_Forever);
+                     Deadline_After (2_000));
                   if Tag.label /= REPLY_OK then
                      debugPrint ("procmgr: failed launch policy cleanup rejected" & LF);
                   end if;
@@ -5823,9 +5844,9 @@ procedure main is
       --  Launcher_Approves). Never a program's name (CAP-011). These grant
       --  observation only, not the other startup-only authorities.
       function Startup_Only_Denied (Role : Unsigned_64; Rights : Unsigned_8) return Boolean is
-         isAudioControl : constant Boolean := Role = CuBit.Audio_Control.Service_Role;
+         isAudioControl : constant Boolean := Role = F.Raw_Role (FAP.Role_Mixer_Control);
          isLogObserver : constant Boolean := Role = CuBit.Log_Protocol.Observer_Service_Role;
-         isClockControl : constant Boolean := Role = CuBit.Clock_Control.Service_Role;
+         isClockControl : constant Boolean := Role = F.Raw_Role (FAP.Role_Clock_Control);
          isMetricObserver : constant Boolean :=
            Role = CuBit.Metric_Protocol.Observer_Service_Role;
          isMetricPublisher : constant Boolean :=
@@ -5835,13 +5856,18 @@ procedure main is
          isLogControl : constant Boolean := Role = CuBit.Log_Protocol.Control_Service_Role;
          --  The installer's whole-disk authority: devmgr's endpoint badged
          --  for it, only for the trusted startup plan.
-         isDiskInstall : constant Boolean := Role = CuBit.Disk_Install.Service_Role;
+         isDiskInstall : constant Boolean := Role = F.Raw_Role (FAP.Role_Disk_Install);
          --  installer.svc's clients: they can ask for a disk to be erased.
          isInstaller : constant Boolean := Role = CuBit.Installer_Protocol.Service_Role;
          --  netmgr's client endpoint: it reconfigures every interface.
          isNetManager : constant Boolean := Role = CuBit.Net_Manager_Control.Service_Role;
          --  Desktop's display-capture badge: only for an entry approving it.
-         isDisplayCapture : constant Boolean := Role = CuBit.Display_Capture.Service_Role;
+         isDisplayCapture : constant Boolean := Role = F.Raw_Role (FAP.Role_Display_Capture);
+         Mint_Role : constant F.Role_ID :=
+           FAP.Resolve_Mint_Role
+             (Requested_Role   => F.Role_ID (Role),
+              Package_Identity => pkgId (1 .. pkgIdLen),
+              Is_Login_Helper  => pendingLoginHelper);
          use CuBit.Authority_Policy;
          Authority : constant Bootstrap_Authority :=
            (if isAudioControl then Master_Audio
@@ -5894,18 +5920,23 @@ procedure main is
          --  on power.svc) from the trusted startup plan or a config-delegated
          --  Owner/Admin zone satisfying trust.policy;
          --  GPU-014: graphics-observer likewise, graphics-poster System only.
-         if Role = CuBit.Power_Requests.Desktop_Role
+         if Role = F.Raw_Role (FAP.Role_Power_Desktop)
            or else Role = CuBit.Graphics_Report.Poster_Role
          then
             return not systemStartup;
-         elsif Role = CuBit.Power_Requests.Console_Role
+         elsif Role = F.Raw_Role (FAP.Role_Power_Console)
            or else Role = CuBit.Graphics_Report.Observer_Role
            or else Role = Unsigned_64 (Domain_Policy.Role_Device_Observer)
          then
             return not (systemStartup
                         or else Domain_Delegates_Admin_Role (Target_Domain, Role));
-         elsif Role = CuBit.Power_Event_Exchange.Service_Role then
+         elsif Role = F.Raw_Role (FAP.Role_ACPI_Power) then
             return not (systemStartup and then pkgId (1 .. pkgIdLen) = "com.cubit.power");
+         elsif Mint_Role = FAP.Role_Secrets_Admin then
+            return not (systemStartup
+                        or else Domain_Delegates_Admin_Role
+                          (Target_Domain, Unsigned_64 (Mint_Role),
+                           Manifest_Tier => DP.Admin_Control));
          end if;
          if Role = ACPI_PCI_Window_Exchange.Service_Role then
             return not ACPI_PCI_Window_Approval.May_Issue
@@ -5950,10 +5981,13 @@ procedure main is
       is
          use type ST.Need;
          Role : constant Unsigned_64 := Unsigned_64 (R.Param0);
-         isAudioControl : constant Boolean := Role = CuBit.Audio_Control.Service_Role;
+         Mint_Role : constant F.Role_ID :=
+           FAP.Resolve_Mint_Role
+             (Requested_Role   => F.Role_ID (Role),
+              Package_Identity => pkgId (1 .. pkgIdLen),
+              Is_Login_Helper  => pendingLoginHelper);
          isLogObserver : constant Boolean := Role = CuBit.Log_Protocol.Observer_Service_Role;
          isLogPublisher : constant Boolean := Role = DRIVER_LOGSTORE;
-         isClockControl : constant Boolean := Role = CuBit.Clock_Control.Service_Role;
          isMetricObserver : constant Boolean :=
            Role = CuBit.Metric_Protocol.Observer_Service_Role;
          isMetricPublisher : constant Boolean :=
@@ -5961,44 +5995,8 @@ procedure main is
          isProcessObserver : constant Boolean :=
            Role = CuBit.Process_Observer.Observer_Service_Role;
          isLogControl : constant Boolean := Role = CuBit.Log_Protocol.Control_Service_Role;
-         isDiskInstall : constant Boolean := Role = CuBit.Disk_Install.Service_Role;
-         --  An ACPI client: its one client role, the observer badge.
-         isACPI : constant Boolean := Role = DRIVER_ACPI;
-         isDisplayCapture : constant Boolean := Role = CuBit.Display_Capture.Service_Role;
-         Builder_Secrets : constant Boolean :=
-           Role = CuBit.Secrets_Protocol.Service_Role
-           and then pkgIdLen > 0
-           and then (pkgId (1 .. pkgIdLen) = "com.cubit.desktop"
-                     or else pkgId (1 .. pkgIdLen) = "com.cubit.ccl-build");
-         --  Vault-wide admins (secrets-app, installer, install) hold wildcard
-         --  Scope.Secrets [Admin] "*"; credential-entry UIs (ccl-console, agent)
-         --  hold single-secret Scope.Secrets [Write_Only Admin] "anthropic-api-key"
-         --  only, so secrets.svc strictly refuses vault-wide admin ops, target
-         --  repinning, reads, and all other secrets for them.
-         Admin_Secrets : constant Boolean :=
-           Role = CuBit.Secrets_Protocol.Service_Role
-           and then pkgIdLen > 0
-           and then (pkgId (1 .. pkgIdLen) = "com.cubit.secrets-app"
-                     or else pkgId (1 .. pkgIdLen) = "com.cubit.installer"
-                     or else pkgId (1 .. pkgIdLen) = "com.cubit.install"
-                     or else pkgId (1 .. pkgIdLen) = "com.cubit.ccl-console"
-                     or else pkgId (1 .. pkgIdLen) = "com.cubit.agent");
-         Login_Helper_TLS : constant Boolean :=
-           pendingLoginHelper
-           and then Role = CuBit.TLS_Protocol.Service_Role;
-         Login_Helper_Secrets : constant Boolean :=
-           pendingLoginHelper
-           and then Role = CuBit.Secrets_Protocol.Service_Role;
-         TPM_Vault_Caller : constant Boolean :=
-           Role = CuBit.TPM_Protocol.Service_Role
-           and then pkgIdLen > 0
-           and then pkgId (1 .. pkgIdLen) = "com.cubit.secrets";
-         HWKey_Vault_Caller : constant Boolean :=
-           Role = 54
-           and then pkgIdLen > 0
-           and then pkgId (1 .. pkgIdLen) = "com.cubit.secrets";
          --  The role whose service answers this one.
-         Provider_Role : constant Unsigned_64 := Provider_Role_Of (Role);
+         Provider_Role : constant Unsigned_64 := Provider_Role_Of (Unsigned_64 (Mint_Role));
          Kept : constant H.Rights := Manifest_Rights (Unsigned_64 (R.Rights));
          Issued_Tag : Unsigned_64 := 0;
          Supervisor_Badged : Boolean := False;
@@ -6151,15 +6149,6 @@ procedure main is
               (if Session_Launch."=" (requesterBadge, Session_Launch.Remote_Badge)
                then Session_Launch.Remote_Launch_Tag
                else Session_Launch.Tag_Of (Role));
-         --  PWR-003: fixed compile-time stamps; the copies keep no Grant.
-         elsif Role = CuBit.Power_Requests.Desktop_Role then
-            Issued_Tag := CuBit.Power_Requests.Desktop_Tag;
-         elsif Role = CuBit.Power_Requests.Console_Role then
-            Issued_Tag := CuBit.Power_Requests.Console_Tag;
-         elsif Role = CuBit.Power_Sources.Observer_Role then
-            Issued_Tag := CuBit.Power_Sources.Observer_Tag;
-         elsif Role = CuBit.CPU_Power.Profile_Role then
-            Issued_Tag := CuBit.CPU_Power.Profile_Tag;
          elsif Role = CuBit.Graphics_Report.Observer_Role then
             Issued_Tag := CuBit.Graphics_Report.Observer_Tag;
          elsif Role = CuBit.Graphics_Report.Poster_Role then
@@ -6170,65 +6159,55 @@ procedure main is
             Issued_Tag := CuBit.Snapshot_Protocol.Control_Tag;
          elsif Role = Domain_Control_ABI.Domain_Control_Role then
             Issued_Tag := Domain_Control_ABI.Domain_Control_Tag;
-         elsif Role = CuBit.Power_Event_Exchange.Service_Role then
-            Issued_Tag := CuBit.Power_Event_Exchange.Authority_Tag;
-         elsif isACPI then
-            Issued_Tag := Unsigned_64 (ACPI_Protocol.Observer_Tag);
-         elsif isDisplayCapture then
-            --  A fixed compile-time stamp; the copy keeps no Grant, so the
-            --  holder can never re-badge it (Manifest_Rights).
-            Issued_Tag := CuBit.Display_Capture.Authority_Tag;
-         elsif isAudioControl then
-            Issued_Tag := CuBit.Audio_Control.Authority_Tag;
-         elsif Role = CuBit.Audio_Control.Capture_Service_Role then
-            Issued_Tag := CuBit.Audio_Control.Capture_Authority_Tag;
-         elsif Role = DRIVER_MIXER then
-            if Target_Domain = DI.System_Domain and then pkgId (1 .. pkgIdLen) = "com.cubit.bluetooth" then
-               Issued_Tag := 16#4254_5349_4E4B_0001#;  --  CuBit.Bluetooth_Protocol.BT_Sink_Authority_Tag
-            else
-               Issued_Tag := CuBit.Audio_Control.Playback_Authority_Tag;
-            end if;
-         elsif Role = DRIVER_DEVMGR and then Target_Domain = DI.System_Domain then
-            if pkgId (1 .. pkgIdLen) = "com.cubit.bluetooth" then
-               Issued_Tag := 16#444D_4254_4341_0001#;  --  CuBit.USB_BT_Protocol.Devmgr_BT_Caller_Tag
-            elsif pkgId (1 .. pkgIdLen) = "com.cubit.camera" then
-               Issued_Tag := 16#444D_5649_4445_0001#;  --  CuBit.USB_Video_Protocol.Devmgr_Video_Caller_Tag
-            end if;
-         elsif Role = 60 then
-            Issued_Tag := 16#5553_4241_5544_0001#;
-         elsif Role = Unsigned_64 (Domain_Policy.Role_Models) then
-            Issued_Tag := 16#4D4F_4445_4C53_0001#;
-         elsif Role = Unsigned_64 (Domain_Policy.Role_Camera) then
-            if pkgId (1 .. pkgIdLen) = "com.cubit.desktop" then
-               Issued_Tag := 16#4341_4D45_5241_0002#;  --  CuBit.Camera_Protocol.Camera_Observer_Tag
-            else
-               Issued_Tag := 16#4341_4D45_5241_0001#;  --  CuBit.Camera_Protocol.Camera_Client_Tag
-            end if;
-         elsif Role = Unsigned_64 (Domain_Policy.Role_Bluetooth) then
-            if Target_Domain = DI.System_Domain
-              or else pkgId (1 .. pkgIdLen) = "com.cubit-os.settings"
-              or else pkgId (1 .. pkgIdLen) = "com.cubit.desktop"
-              or else pkgId (1 .. pkgIdLen) = "com.cubit.ccl-console"
+         elsif FAP.Has_Policy (Mint_Role) then
+            --  FOUND-001.1: Single declarative Foundation authority policy table
+            --  (zero raw hex authorityTag literals, zero pkgId branching).
+            --  Login Helpers run inside the caller's Trust Domain (confined by
+            --  Is_Login_Helper_ELF + pendingLoginHelper), while direct requests
+            --  for System_Only roles are strictly confined to System_Domain.
+            if FAP.Is_System_Only (Mint_Role)
+              and then Target_Domain /= DI.System_Domain
+              and then not (pendingLoginHelper
+                            and then (Mint_Role = FAP.Role_TLS_Login_Helper
+                                      or else Mint_Role = FAP.Role_Secrets_Login_Help))
             then
-               Issued_Tag := 16#4254_4144_4D49_0001#;  --  CuBit.Bluetooth_Protocol.BT_Admin_Tag
-            else
-               Issued_Tag := 16#4254_4F42_5356_0001#;  --  CuBit.Bluetooth_Protocol.BT_Observer_Tag
+               Close_Fetched;
+               Outcome := SB.Refused_By_Policy;
+               return;
             end if;
-         elsif isClockControl then
-            Issued_Tag := CuBit.Clock_Control.Authority_Tag;
-         elsif isDiskInstall then
-            Issued_Tag := CuBit.Disk_Install.Authority_Tag;
-         elsif Login_Helper_TLS then
-            --  SEC-029.7 C5(4): Unconditionally badge Login_Helper tls/secrets
-            --  BEFORE Late_Introduction (elsif not Valid (Service)) and
-            --  BEFORE Builder_Secrets / Admin_Secrets / pendingBindings!
-            Issued_Tag := CuBit.Login_Helper_Protocol.TLS_Login_Helper_Tag;
-         elsif Login_Helper_Secrets then
-            Issued_Tag := CuBit.Login_Helper_Protocol.Secrets_Login_Helper_Tag;
-         elsif TPM_Vault_Caller and then Issued_Tag = 0 then
-            Issued_Tag := CuBit.TPM_Protocol.TPM_Vault_Tag;
-         elsif HWKey_Vault_Caller and then Issued_Tag = 0 then
-            Issued_Tag := 16#4857_564B#;  --  HWKey_Protocol.HWKey_Vault_Tag
+            if not pendingLoginHelper
+              and then Mint_Role /= F.Role_ID (Role)
+              and then Target_Domain /= DI.System_Domain
+            then
+               declare
+                  Resolved_Tier : constant DP.Role_Tier :=
+                    (case FAP.Policy_For (Mint_Role).Tier is
+                        when FAP.Tier_Standard => DP.Standard_Role,
+                        when FAP.Tier_Admin    => DP.Admin_Control,
+                        when FAP.Tier_TCB      => DP.TCB_Hardware);
+               begin
+                  if Unsigned_64 (Mint_Role) > Unsigned_64 (Unsigned_32'Last)
+                    or else not Domain_Role_Admitted
+                      (Target_Domain => Target_Domain,
+                       Kind          => sessionKind (REQ_SERVICE, Unsigned_32 (Mint_Role), R.Network),
+                       Param0        => Unsigned_32 (Mint_Role),
+                       Rights        => R.Rights,
+                       Is_Boot_Plan  => attenuateFor = No_Process,
+                       Manifest_Tier => DP.Role_Tier'Max (R.Tier, Resolved_Tier))
+                  then
+                     Close_Fetched;
+                     Outcome := SB.Refused_By_Policy;
+                     return;
+                  end if;
+               end;
+            end if;
+            if not Supervisor_Badged
+              or else (Mint_Role /= FAP.Role_Secrets_Builder
+                       and then Mint_Role /= FAP.Role_Secrets_Admin
+                       and then Mint_Role /= FAP.Role_TPM_Vault)
+            then
+               Issued_Tag := F.Raw_Badge (FAP.Badge_Of (Mint_Role));
+            end if;
          elsif (isLogObserver or isLogPublisher or isLogControl)
            and then Next_Log_Issuance /= 0
          then
@@ -6332,15 +6311,6 @@ procedure main is
                Sync_Models_Broker_If_Ready;
             end if;
          end if;
-         if Login_Helper_TLS then
-            Issued_Tag := CuBit.Login_Helper_Protocol.TLS_Login_Helper_Tag;
-         elsif Login_Helper_Secrets then
-            Issued_Tag := CuBit.Login_Helper_Protocol.Secrets_Login_Helper_Tag;
-         elsif Builder_Secrets and then Issued_Tag = 0 then
-            Issued_Tag := CuBit.Secrets_Protocol.Builder_Authority_Tag;
-         elsif Admin_Secrets and then Issued_Tag = 0 then
-            Issued_Tag := CuBit.Secrets_Protocol.Secrets_Admin_Tag;
-         end if;
          Install ((if Issued_Tag /= 0 then Badged (Service, Kept, Issued_Tag)
                    else Copy (Service, Kept)), Handle, Outcome);
          Close_Fetched;
@@ -6356,9 +6326,10 @@ procedure main is
             elsif Provider_Role = DRIVER_WIFI and then Issued_Tag = 0 then
                Wifi_Client_Granted := True;
                Wifi_Client_Rights  := Unsigned_64 (R.Rights);
-            elsif Provider_Role = Service_Role (Domain_Policy.Role_Bluetooth) then
+            elsif FAP.Is_Bluetooth_Role (F.Role_ID (Role)) then
                Bluetooth_Client_Granted := True;
                Bluetooth_Client_Rights  := Unsigned_64 (R.Rights);
+               Bluetooth_Client_Role    := F.Role_ID (Role);
             end if;
             if Supervisor_Badged then
                debugPrint ("procmgr: " & name & ": " & String (Item.Label.Text (1 .. Item.Label.Length)) &
@@ -6427,7 +6398,7 @@ procedure main is
                            or else Role = DRIVER_LOGSTORE
                            or else Role = DRIVER_CLOCK
                            or else Role = CuBit.TLS_Protocol.Service_Role
-                           or else Role = CuBit.Power_Requests.Service_Role
+                           or else Role = F.Raw_Role (FAP.Provider_Power)
                            or else Role = DRIVER_LEXICON
                            or else Role = CuBit.Metric_Protocol.Publisher_Service_Role
                            or else Role = CuBit.Installer_Protocol.Service_Role
@@ -6598,7 +6569,7 @@ procedure main is
                request.tag.length := 2;
                request.words (0) := To_Word (newPID);
                request.words (1) := authorityTag;
-               resultTag := capCall (PH.Network_Policy, request, CuBit.Messages.Wait_Forever);
+               resultTag := capCall (PH.Network_Policy, request, Deadline_After (2_000));
             end if;
          end;
       end Mint_Network;
@@ -7397,7 +7368,6 @@ procedure main is
                      Slot_Idx   : Natural := 0;
                      Evict_Slot : Natural := 0;
                      Evict_PID  : ATab.Process_Word := ATab.No_Process;
-                     pragma Unreferenced (Evict_Slot, Evict_PID);
                   begin
                      ATab.Request_Bind
                        (P             => On_Demand_Pool,
@@ -8381,8 +8351,30 @@ procedure main is
                Label : constant String := String (View.Declared.Entries (I).Label.Text
                                                     (1 .. View.Declared.Entries (I).Label.Length));
                use type ST.Need, LAtt.Verdict;
+               Resolved_Role : constant F.Role_ID :=
+                 (if R.Kind = REQ_SERVICE and then not pendingLoginHelper
+                  then FAP.Resolve_Mint_Role
+                         (F.Role_ID (R.Param0), pkgId (1 .. pkgIdLen), False)
+                  else F.Role_ID (R.Param0));
+               Eff_Param0 : constant Unsigned_32 :=
+                 (if R.Kind = REQ_SERVICE and then not pendingLoginHelper
+                    and then F.Raw_Role (Resolved_Role) <= Unsigned_64 (Unsigned_32'Last)
+                  then Unsigned_32 (Resolved_Role)
+                  else R.Param0);
+               Resolved_Tier : constant DP.Role_Tier :=
+                 (if R.Kind = REQ_SERVICE and then not pendingLoginHelper
+                    and then FAP.Has_Policy (Resolved_Role)
+                  then (case FAP.Policy_For (Resolved_Role).Tier is
+                           when FAP.Tier_Standard => DP.Standard_Role,
+                           when FAP.Tier_Admin    => DP.Admin_Control,
+                           when FAP.Tier_TCB      => DP.TCB_Hardware)
+                  else R.Tier);
+               Eff_Tier : constant DP.Role_Tier :=
+                 (if R.Kind = REQ_SERVICE and then not pendingLoginHelper
+                  then DP.Role_Tier'Max (R.Tier, Resolved_Tier)
+                  else R.Tier);
                Req_Kind  : constant Session_Launch.Request_Kind :=
-                 sessionKind (R.Kind, R.Param0, R.Network);
+                 sessionKind (R.Kind, Eff_Param0, R.Network);
                Domain_OK : constant Boolean :=
                  (if R.Kind = CuBit.Interface_Declarations.Manifest_Request
                     or else (R.Kind = REQ_SERVICE
@@ -8398,10 +8390,10 @@ procedure main is
                     Domain_Role_Admitted
                       (Target_Domain => Target_Domain,
                        Kind          => Req_Kind,
-                       Param0        => R.Param0,
+                       Param0        => Eff_Param0,
                        Rights        => R.Rights,
                        Is_Boot_Plan  => attenuateFor = No_Process,
-                       Manifest_Tier => R.Tier));
+                       Manifest_Tier => Eff_Tier));
                Launch_OK : constant Boolean :=
                  (if attenuateFor = No_Process
                     or else R.Kind = CuBit.Interface_Declarations.Manifest_Request
@@ -8409,7 +8401,7 @@ procedure main is
                   elsif Session_Launch."=" (Req_Kind, Session_Launch.Startup_Only_Control)
                     and then Domain_OK
                     and then Domain_Delegates_Admin_Role
-                      (Target_Domain, Unsigned_64 (R.Param0), Manifest_Tier => R.Tier)
+                      (Target_Domain, Unsigned_64 (Eff_Param0), Manifest_Tier => Eff_Tier)
                   then True
                   else launchGives (R.Kind, R.Param0, R.Rights, R.Param1, R.Network));
                Verdict   : constant LAtt.Verdict :=
@@ -8484,7 +8476,7 @@ procedure main is
            (label => CuBit.Filesystems.OP_REVOKE_ACL, length => 1,
             protocol => 0, ipc => <>, reserved => 0);
          resetMessage.words (0) := To_Word (newPID);
-         resetTag := capCall (PH.Filesystem, resetMessage, CuBit.Messages.Wait_Forever);
+         resetTag := capCall (PH.Filesystem, resetMessage, Deadline_After (5_000));
          if resetTag.label /= CuBit.Filesystems.REPLY_OK then
             debugPrint ("procmgr: filesystem policy reset failed" & LF);
             Stop_Suspended_Child;
@@ -8500,7 +8492,7 @@ procedure main is
                  (label => CuBit.Filesystems.OP_REVOKE_ACL, length => 1,
                   protocol => 0, ipc => <>, reserved => 0);
                Config_Reset.words (0) := To_Word (newPID);
-               resetTag := capCall (PH.Config, Config_Reset, CuBit.Messages.Wait_Forever);
+               resetTag := capCall (PH.Config, Config_Reset, Deadline_After (5_000));
                if resetTag.label /= CuBit.Filesystems.REPLY_OK then
                   debugPrint ("procmgr: config policy reset failed" & LF);
                   Stop_Suspended_Child;
@@ -8517,7 +8509,7 @@ procedure main is
                  (label => CuBit.Metric_Protocol.Operation'Enum_Rep (CuBit.Metric_Protocol.Revoke_Scopes),
                   length => CuBit.Metric_Protocol.Message_Words, protocol => 0, ipc => <>, reserved => 0);
                Metrics_Reset.words (0) := To_Word (newPID);
-               resetTag := capCall (Metrics_Policy, Metrics_Reset, CuBit.Messages.Wait_Forever);
+               resetTag := capCall (Metrics_Policy, Metrics_Reset, Deadline_After (5_000));
                if resetTag.label /= REPLY_OK then
                   debugPrint ("procmgr: metrics policy reset failed" & LF);
                   Stop_Suspended_Child;
@@ -8535,7 +8527,7 @@ procedure main is
                  (label => CuBit.TLS_Protocol.Revoke_Operation, length => 1,
                   protocol => 0, ipc => <>, reserved => 0);
                TLS_Reset.words (0) := To_Word (newPID);
-               resetTag := capCall (TLS_Policy, TLS_Reset, CuBit.Messages.Wait_Forever);
+               resetTag := capCall (TLS_Policy, TLS_Reset, Deadline_After (5_000));
                if resetTag.label /= REPLY_OK then
                   debugPrint ("procmgr: tls policy reset failed" & LF);
                   Stop_Suspended_Child;
@@ -9088,6 +9080,7 @@ procedure main is
             Records.Values (Known).Wifi_Rights := Wifi_Client_Rights;
             Records.Values (Known).Bluetooth_Client := Bluetooth_Client_Granted;
             Records.Values (Known).Bluetooth_Rights := Bluetooth_Client_Rights;
+            Records.Values (Known).Bluetooth_Role := Bluetooth_Client_Role;
             Records.Values (Known).Has_Network := View.Has_Network and then not pendingStripNetwork;
             Records.Values (Known).Activation_Depth := pendingActivationDepth;
             if not pendingHold then
@@ -9204,6 +9197,7 @@ procedure main is
             approveTestConsole, approveVMCreate,
             readyDeadlineMs, False, Waits);
       end if;
+      shrinkBuffer;
       return Result;
    end spawnByName;
 
@@ -11395,6 +11389,7 @@ procedure main is
       end loop;
       if Plan_Running then
          Plan_Running := False;
+         shrinkBuffer;
          CuBit.Boot_Milestones.Mark (CuBit.Boot_Milestone_Codes.Startup_Profile_Launched, PH.Registration);
       end if;
    end continuePlan;
@@ -11489,7 +11484,6 @@ procedure main is
       --  (Purpose => Generation_Record), and require a valid signature
       --  fail-closed whenever Secure Boot + locked anchor is enforced.
       declare
-         use type SA.Refusal_Reason;
          use type SA.Envelopes.Parse_Status;
          File_Bytes : constant SA.Bytes (0 .. SA.File_Index (Source_Size) - 1)
            with Import, Address => imageBuf;
@@ -12213,7 +12207,7 @@ procedure main is
                         then Extra.Prefixes (Item.First_Prefix)
                         else (Length => 0, Data => [others => ' ']));
                   begin
-                     if Item.Length in SA.Certificate_Length
+                     if Item.Length'Valid
                        and then Pfx.Length > 0
                        and then SA.Certificates.Profile_Holds
                          (Item.DER (0 .. Item.Length - 1), SA.Certificates.Anchor_Role)
@@ -14070,56 +14064,59 @@ procedure main is
                   pragma Unreferenced (Ignore_R);
                begin
                   for Iter in 1 .. 16 loop
-                     Poll_Service_Request (P_Sender, P_Msg, P_Received);
+                     FRT.Poll_Request (P_Sender, P_Msg, P_Received);
                      exit when not P_Received;
-                     P_Route := HA.Route_Of (P_Msg.authorityTag, P_Msg.tag.label);
-                     if P_Route /= HA.Ordinary then
-                        if LH.Is_Operation_Label (P_Msg.tag.label)
-                          or else P_Msg.tag.label = LH.Session_Debug_Operation
-                        then
-                           answerHandle (P_Sender, LH.Not_A_Handle);
-                        else
-                           sendReply (P_Sender, REPLY_ERR, 0);
-                        end if;
-                     else
-                        case P_Msg.tag.label is
-                           when CuBit.Service_Publication_Catalog.Offer_Operation =>
-                              handleOfferPublication (P_Sender, P_Msg);
-                           when CuBit.Process_Observer.List_Label =>
-                              handleProcessList (P_Sender, P_Msg);
-                           when CuBit.App_Names.Describe_Operation =>
-                              handleAppDescribe (P_Sender, P_Msg);
-                           when CuBit.Program_Descriptions.Description_Operation =>
-                              handleProgramDescription (P_Sender, P_Msg);
-                           when CuBit.Result_Signatures.Signatures_Operation =>
-                              handleProgramSignatures (P_Sender, P_Msg);
-                           when LI.Await_Request =>
-                              if P_Msg.authorityTag = LI.Introducer_Tag then
-                                 handleAwaitIntroduction (P_Sender, P_Msg);
-                              else
-                                 sendReply (P_Sender, REPLY_ERR, 0);
-                              end if;
-                           when LI.Refresh_Desktop_Request =>
-                              if P_Msg.authorityTag = LI.Introducer_Tag then
-                                 Ignore_R := reply (P_Sender, lateAnswer (LI.Withdrawn));
-                              else
-                                 sendReply (P_Sender, REPLY_ERR, 0);
-                              end if;
-                           when LI.Refresh_Wifi_Request =>
-                              if P_Msg.authorityTag = LI.Introducer_Tag then
-                                 handleRefreshWifi (P_Sender, P_Msg);
-                              else
-                                 sendReply (P_Sender, REPLY_ERR, 0);
-                              end if;
-                           when LI.Refresh_Bluetooth_Request =>
-                              if P_Msg.authorityTag = LI.Introducer_Tag then
-                                 handleRefreshBluetooth (P_Sender, P_Msg);
-                              else
-                                 sendReply (P_Sender, REPLY_ERR, 0);
-                              end if;
-                           when others =>
+                     if P_Sender /= No_Process then
+                        P_Route := HA.Route_Of (P_Msg.authorityTag, P_Msg.tag.label);
+                        if P_Route /= HA.Ordinary then
+                           if LH.Is_Operation_Label (P_Msg.tag.label)
+                             or else P_Msg.tag.label = LH.Session_Debug_Operation
+                           then
+                              answerHandle (P_Sender, LH.Not_A_Handle);
+                           else
                               sendReply (P_Sender, REPLY_ERR, 0);
-                        end case;
+                           end if;
+                        else
+                           case P_Msg.tag.label is
+                              when CuBit.Service_Publication_Catalog.Offer_Operation =>
+                                 handleOfferPublication (P_Sender, P_Msg);
+                              when CuBit.Process_Observer.List_Label =>
+                                 handleProcessList (P_Sender, P_Msg);
+                              when CuBit.App_Names.Describe_Operation =>
+                                 handleAppDescribe (P_Sender, P_Msg);
+                              when CuBit.Program_Descriptions.Description_Operation =>
+                                 handleProgramDescription (P_Sender, P_Msg);
+                              when CuBit.Result_Signatures.Signatures_Operation =>
+                                 handleProgramSignatures (P_Sender, P_Msg);
+                              when LI.Await_Request =>
+                                 if P_Msg.authorityTag = LI.Introducer_Tag then
+                                    handleAwaitIntroduction (P_Sender, P_Msg);
+                                 else
+                                    sendReply (P_Sender, REPLY_ERR, 0);
+                                 end if;
+                              when LI.Refresh_Desktop_Request =>
+                                 if P_Msg.authorityTag = LI.Introducer_Tag then
+                                    Ignore_R := reply (P_Sender, lateAnswer (LI.Withdrawn));
+                                 else
+                                    sendReply (P_Sender, REPLY_ERR, 0);
+                                 end if;
+                              when LI.Refresh_Wifi_Request =>
+                                 if P_Msg.authorityTag = LI.Introducer_Tag then
+                                    handleRefreshWifi (P_Sender, P_Msg);
+                                 else
+                                    sendReply (P_Sender, REPLY_ERR, 0);
+                                 end if;
+                              when LI.Refresh_Bluetooth_Request =>
+                                 if P_Msg.authorityTag = LI.Introducer_Tag then
+                                    handleRefreshBluetooth (P_Sender, P_Msg);
+                                 else
+                                    sendReply (P_Sender, REPLY_ERR, 0);
+                                 end if;
+                              when others =>
+                                 sendReply (P_Sender, REPLY_ERR, 0);
+                           end case;
+                        end if;
+                        FRT.Drain_Carried_Handles (P_Sender, 4);
                      end if;
                   end loop;
                end Pump_Swap_IPC;
@@ -14172,7 +14169,6 @@ procedure main is
                   end if;
                   declare
                      Sig_Fail : CuBit.Launch_Arguments.Launch_Failure;
-                     pragma Unreferenced (Sig_Fail);
                   begin
                      verifyProgramInBuffer
                        (ELF_Bytes, Is_Service => True, Verdict => Sig_Verdict,
@@ -14211,7 +14207,7 @@ procedure main is
                end loop;
 
                --  Save caller's reply capability BEFORE Pump_Swap_IPC calls
-               --  Poll_Service_Request (Receive_Request overwrites the thread's
+               --  FRT.Poll_Request (Receive_Request overwrites the thread's
                --  implicit current reply slot, which previously caused the final
                --  reply(sender, R_Reply) to miss the caller -> refused Malformed).
                declare
@@ -14475,7 +14471,6 @@ procedure main is
                   end if;
                   declare
                      Sig_Fail : CuBit.Launch_Arguments.Launch_Failure;
-                     pragma Unreferenced (Sig_Fail);
                   begin
                      verifyProgramInBuffer
                        (ELF_Bytes, Is_Service => True, Verdict => Sig_Verdict,
@@ -14650,7 +14645,6 @@ procedure main is
                   end if;
                   declare
                      Sig_Fail : CuBit.Launch_Arguments.Launch_Failure;
-                     pragma Unreferenced (Sig_Fail);
                   begin
                      verifyProgramInBuffer
                        (ELF_Bytes, Is_Service => True, Verdict => Sig_Verdict,
@@ -14815,7 +14809,6 @@ procedure main is
                end if;
                declare
                   Switch_Sig_Fail : CuBit.Launch_Arguments.Launch_Failure;
-                  pragma Unreferenced (Switch_Sig_Fail);
                begin
                   verifyProgramInBuffer
                     (Target_Size, Is_Service => True, Verdict => Facts.Signature,
@@ -15042,7 +15035,6 @@ procedure main is
                      if Facts.Content_Matches then
                         declare
                            Pin_Sig_Fail : CuBit.Launch_Arguments.Launch_Failure;
-                           pragma Unreferenced (Pin_Sig_Fail);
                         begin
                            verifyProgramInBuffer
                              (Size, Is_Service => True, Verdict => Sig_Verdict,
@@ -16120,7 +16112,7 @@ procedure main is
    --  kept and given when the stop ends.
    --  Apps_Only: STP.Stop_Apps_Operation (the Apps stage alone).
    procedure handleSystemStop (sender : Process_ID; msg : Message; Apps_Only : Boolean) is
-      Power_Manager : constant Process_ID := Registered_Driver (CuBit.Power_Requests.Service_Role);
+      Power_Manager : constant Process_ID := Registered_Driver (F.Raw_Role (FAP.Provider_Power));
 
       procedure Refuse (Why : STP.Stop_Result; Detail : String) is
          Answer : Message := NULL_MESSAGE;
@@ -18657,7 +18649,6 @@ procedure main is
                Name_Len : DPg.Name_Length := 0;
                Next_Off : Natural := 0;
                Got_It   : Boolean := False;
-               pragma Unreferenced (Resume, Stamp, Obj);
             begin
                DPg.Check (Copy, Is_Valid, Count, Used, Ended, Resume, Stamp);
                exit when not Is_Valid;
@@ -18777,7 +18768,6 @@ procedure main is
       Waits   : Awaited_Access := null;
       Failure : CuBit.Launch_Arguments.Launch_Failure := CuBit.Launch_Arguments.Spawn_Failed;
       New_PID : Process_ID := No_Process;
-      pragma Unreferenced (Failure);
    begin
       if Target_Dom = DI.System_Domain then
          pendingTargetDomain := DI.No_Domain;
@@ -19111,7 +19101,6 @@ procedure main is
                   Mapped     : System.Address := System.Null_Address;
                   MBytes     : Unsigned_64 := 0;
                   Ok         : Boolean := False;
-                  pragma Unreferenced (R_Off);
                begin
                   IC.Resolve_Provider (On_Demand_Catalog, My_Dom, Offer.Contract, R_Stat, R_Prov, R_Off);
                   Is_Default := (R_Stat = IC.Resolved and then R_Prov = Comp_I);
@@ -19341,7 +19330,6 @@ procedure main is
    end handleInterfaceSetDefault;
 
    procedure handleInterfaceScanCatalog (sender : Process_ID; msg : Message) is
-      pragma Unreferenced (msg);
    begin
       if not Is_Activation_Admin (sender, msg.senderDomain) then
          sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Denied));
@@ -19419,7 +19407,6 @@ procedure main is
          Slot_Idx     : Natural := 0;
          Evict_Slot   : Natural := 0;
          Evict_PID    : ATab.Process_Word := ATab.No_Process;
-         pragma Unreferenced (Evict_Slot);
       begin
          Caller_Comp.Has_Network :=
            (Known /= 0 and then Records.Values (Known).Valid and then Records.Values (Known).Has_Network);
@@ -19583,7 +19570,6 @@ procedure main is
       Wait_Cnt   : ATab.Client_Count := 0;
       Slot_Of    : Natural := 0;
       use type ATab.Slot_State, ID.Activation_Kind;
-      pragma Unreferenced (Had_Wait, Waiters, Wait_Cnt);
    begin
       if Exited = No_Process then
          return;
@@ -19674,300 +19660,550 @@ procedure main is
    end activationTick;
 
    ---------------------------------------------------------------------------
-   --  Main variables
+   --  CuBit.Foundation.Service lifecycle hooks & child-exit draining
    ---------------------------------------------------------------------------
-   sender : Process_ID;
-   received : Boolean;
-   Route : Handle_Admission.Route;
-   Awaiting_Logstore : Boolean := False;
-   msg    : Message;
    Exits_Notification : CuBit.Handles.Notifications.Waitable :=
      CuBit.Handles.Notifications.No_Waitable;
+   Init_Failed : Boolean := False;
 
-begin
-   --  ABI-002: this process's debug text goes into its logstore ring, never
-   --  the kernel console. It starts before logstore: the lines wait in the
-   --  route's queue until logstore is known (Warnings binds it), and the
-   --  registrar channel, opened first, names this process to logstore.
-   CuBit.Console_Route.Route_Awaiting;
-   Sources.Started (Own_Process, "com.cubit.procmgr", "procmgr.svc");
-   debugPrint ("procmgr: starting..." & LF);
-   if not PH.Valid then
-      --  Without devmgr's handles procmgr can start nothing.
-      debugPrint ("procmgr: launch configuration missing its handles; stopping" & LF);
+   Max_External_PIDs  : constant := 128;
+   External_PIDs      : array (1 .. Max_External_PIDs) of Process_ID := [others => No_Process];
+   Last_Known_Drivers : array (Service_Role) of Process_ID := [others => No_Process];
+   Last_Events_Seen   : CuBit.Readiness.Count := 0;
+   Last_Proc_Scan_Ms  : Unsigned_64 := 0;
+
+   procedure Track_External_PID (Pid : Process_ID) is
+   begin
+      if Pid = No_Process or else Pid = Own_Process or else Records.Find (Pid) /= 0 then
+         return;
+      end if;
+      for K in External_PIDs'Range loop
+         if External_PIDs (K) = Pid then
+            return;
+         end if;
+      end loop;
+      for K in External_PIDs'Range loop
+         if External_PIDs (K) = No_Process then
+            External_PIDs (K) := Pid;
+            return;
+         end if;
+      end loop;
+   end Track_External_PID;
+
+   procedure Observe_Process_List is
+      Listed : constant Unsigned_64 :=
+        HC.Process_List (PH.Process_List_Object, processList'Address, Process_List_Bytes);
+      Count  : Natural := 0;
+   begin
+      for R in Service_Role range 1 .. Maximum_Role loop
+         declare
+            Cur : constant Process_ID := Registered_Driver (R);
+         begin
+            if Last_Known_Drivers (R) /= No_Process
+              and then Last_Known_Drivers (R) /= Cur
+            then
+               Track_External_PID (Last_Known_Drivers (R));
+            end if;
+            if Cur /= No_Process then
+               Track_External_PID (Cur);
+            end if;
+            Last_Known_Drivers (R) := Cur;
+         end;
+      end loop;
+      if Listed /= Unsigned_64'Last then
+         Count := Natural (Unsigned_64'Min (Listed, Process_List_Bytes / Process_Entry_Bytes));
+         for I in 0 .. Count - 1 loop
+            Track_External_PID (CuBit.Process_List.Get (processList'Address, I).Identity);
+         end loop;
+      end if;
+   end Observe_Process_List;
+
+   procedure Handle_Child_Exit
+     (Exited : Process_ID;
+      Report : CuBit.Child_Exits.Report)
+   is
+      Known : constant Records.Index := Records.Find (Exited);
+   begin
+      if processListed (Exited) then
+         return;
+      end if;
+      --  What it offered (a service-owned publication) goes with it.
+      Publication_Offers.Owner_Ended (Exited);
+      --  Processes procmgr launched, by manifest identity; the
+      --  kernel's "kernel: process killed" record says why when
+      --  one faulted. Others (devmgr's) are devmgr's to log.
+      --  A launch procmgr withdrew before resuming it never ran;
+      --  the withdrawal was reported where procmgr decided it.
+      if Known /= 0 and then Records.Values (Known).Valid
+        and then not Records.Values (Known).Resumed
+      then
+         Warnings.Inform
+           ("procmgr: launch attempt " &
+            Records.Values (Known).Identity (1 .. Records.Values (Known).Identity_Length) &
+            " pid" & Image (Exited) & " withdrawn before it ran");
+      elsif Known /= 0 and then Records.Values (Known).Valid then
+         declare
+            Line : constant String :=
+              "procmgr: process " &
+              Records.Values (Known).Identity (1 .. Records.Values (Known).Identity_Length) &
+              " pid" & Image (Exited) &
+              (if Report.Kind = CuBit.Child_Exits.Stopped
+               then " stopped (killed or faulted)"
+               else " exited code" & Unsigned_64'Image (Report.Code)) &
+              --  Its own reason goes to its logstore ring, if
+              --  it has one: the kernel console is gone (ABI-002).
+              (if Report.Kind /= CuBit.Child_Exits.Stopped
+                 and then Report.Code = CuBit.Startup_Check.Startup_Refused
+               then " (stopped by its CAP-003 startup check)" else "") &
+              --  Why, filed under it in logstore (LOG-004): the
+              --  kernel's typed fault report, its own last words.
+              (if Report.Kind = CuBit.Child_Exits.Stopped or else Report.Code /= 0
+               then "; why: (logs.recent """ &
+                    Records.Values (Known).Identity
+                      (1 .. Records.Values (Known).Identity_Length) & """)"
+               else "");
+         begin
+            if Report.Kind = CuBit.Child_Exits.Stopped or else Report.Code /= 0 then
+               Warnings.Warn (Line);
+            else
+               Warnings.Inform (Line);
+            end if;
+         end;
+      end if;
+      --  Supervision (SUP-001): its edge, and its children reaped.
+      superviseEnded
+        (Exited, Report.Kind = CuBit.Child_Exits.Stopped or else Report.Code /= 0);
+      if Known /= 0 then
+         --  How it ended: logstore tells its last records
+         --  when that was abnormal (LOG-003).
+         Sources.Exited
+           (Exited,
+            (if Report.Kind = CuBit.Child_Exits.Stopped
+             then (Outcome => CuBit.Log_Sources.Stopped, Code => 0)
+             elsif Report.Code /= 0
+             then (Outcome => CuBit.Log_Sources.Failed,
+                   Code => CuBit.Log_Sources.Exit_Code (Report.Code))
+             else (Outcome => CuBit.Log_Sources.Normal, Code => 0)));
+         if Records.Values (Known).Metric_Outlet then
+            Metric_Sources.Exited (Exited);
+         end if;
+      end if;
+      forgetLate (Exited);
+      --  Its launch handles, its requester's notice, its
+      --  debug sessions (before its record goes).
+      launchHandlesExited (Exited, Known, Report);
+      for Registrant of Registrants loop
+         if Registrant = Exited then
+            Registrant := No_Process;
+         end if;
+      end loop;
+      forgetLaunchState (Exited);
+      Discard_Held_Bootstrap (Exited);
+      if Known /= 0 and then Records.Values (Known).Valid then
+         if Records.Values (Known).Domain_Counted then
+            declare
+               Exit_Dom  : constant DI.Domain_Identity := Records.Values (Known).Domain;
+               Dom_Found : Boolean;
+               Dom_Rec   : DR.Domain_Record;
+               Rev_Cnt   : DR.Domain_Count;
+            begin
+               DR.Note_Process_Delta
+                 (Domains_State, Exit_Dom, Increment => False);
+               Records.Values (Known).Domain_Counted := False;
+               --  Phase 3A: Auto-reap ephemeral shielded app sandboxes
+               --  when their last process exits.
+               if Is_Domain_Auto_Reap (Exit_Dom) then
+                  DR.Lookup (Domains_State, Exit_Dom, Dom_Found, Dom_Rec);
+                  if Dom_Found and then Dom_Rec.Process_Count = 0 then
+                     Broadcast_Domain_Lifecycle (DCA.Op_Revoke_Domain, Exit_Dom);
+                     if H.Valid (PH.Domain_Authority) then
+                        declare
+                           Ignore_R : constant Domain_ABI.Outcome :=
+                             CuBit.Handles.Domains.Revoke
+                               (PH.Domain_Authority, Exit_Dom);
+                           pragma Unreferenced (Ignore_R);
+                        begin
+                           null;
+                        end;
+                     end if;
+                     DR.Revoke_Subtree (Domains_State, Exit_Dom, Rev_Cnt);
+                     Clear_Domain_Home (Exit_Dom);
+                     debugPrint ("procmgr: auto-reaped shielded app domain" &
+                                 Unsigned_64'Image (DI.To_Word (Exit_Dom)) & LF);
+                  end if;
+               end if;
+            end;
+         end if;
+         closeChildHandles
+           (Records.Values (Known).Control, Records.Values (Known).Mailbox);
+      end if;
+      Records.Remove (Exited);
+      clearAuthorityForPID (Exited);
+      declare
+         Cleanup_Deadline : constant Unsigned_64 :=
+           (if Shutting_Down then Deadline_After (2_000)
+            else Deadline_After (5_000));
+      begin
+         releaseNetworkOwner (Exited, Cleanup_Deadline);
+         releaseFilesystemOwner (Exited, Cleanup_Deadline);
+      end;
+      if Valid (PH.Config) then
+         declare
+            Cfg_Clean : Message := NULL_MESSAGE;
+            Ignore_T  : MessageTag;
+            pragma Unreferenced (Ignore_T);
+         begin
+            Cfg_Clean.tag := (label => CuBit.Filesystems.OP_REVOKE_ACL,
+                              length => 1, protocol => 0, ipc => <>, reserved => 0);
+            Cfg_Clean.words (0) := To_Word (Exited);
+            Ignore_T := capCall (PH.Config, Cfg_Clean, Deadline_After (200));
+         end;
+      end if;
+      if not Valid (Secrets_Endpoint) then
+         Secrets_Synced := False;
+      elsif ensureSecretsPolicy then
+         declare
+            Sec_Clean : Message := NULL_MESSAGE;
+            Ignore_ST : MessageTag;
+            pragma Unreferenced (Ignore_ST);
+         begin
+            Sec_Clean.tag :=
+              (label => CuBit.Secrets_Protocol.Revoke_Process_Operation,
+               length => 1, protocol => 0, ipc => <>, reserved => 0);
+            Sec_Clean.words (0) := To_Word (Exited);
+            Ignore_ST := capCall (Secrets_Policy, Sec_Clean, Deadline_After (200));
+         end;
+      end if;
+      if not Valid (Models_Endpoint) then
+         Models_Synced := False;
+      end if;
+      --  GPU-014: what it posted to the renderer report, and
+      --  its own entry, turn stale (devmgr keeps them).
+      declare
+         Delivered : Boolean;
+      begin
+         CuBit.Graphics_Report.Posting.Gone
+           (PH.Device_Manager,
+            CuBit.Graphics_Report.Subject_Id
+              (CuBit.Process_IDs.To_Word (Exited) and CuBit.Graphics_Report.Maximum_Word),
+            Delivered);
+      end;
+      superviseExit
+        (Exited, Report.Kind = CuBit.Child_Exits.Stopped or else Report.Code /= 0);
+      switchExited
+        (Exited, Report.Kind /= CuBit.Child_Exits.Stopped and then Report.Code = 0);
+      activationExited (Exited);
+      --  Last: its filesystem owner was released above, so
+      --  a commit this starts sees its writes (PWR-003).
+      shutdownExited
+        (Exited, Report.Kind /= CuBit.Child_Exits.Stopped and then Report.Code = 0);
+   end Handle_Child_Exit;
+
+   procedure Drain_Child_Exits is
+      use type CuBit.Readiness.Count;
+      Now_Events  : constant CuBit.Readiness.Count :=
+        CuBit.Readiness.Produced (CuBit.Readiness.Events);
+      Drained_Any : Boolean := False;
+      Found       : Boolean := False;
+      Report      : CuBit.Child_Exits.Report;
+      Live_PIDs   : array (1 .. Records.Capacity) of Process_ID := [others => No_Process];
+      Live_Count  : Natural := 0;
+   begin
+      if Now_Events = Last_Events_Seen then
+         return;
+      end if;
+      Last_Events_Seen := Now_Events;
+
+      for R in Service_Role range 1 .. Maximum_Role loop
+         declare
+            Cur : constant Process_ID := Registered_Driver (R);
+         begin
+            if Last_Known_Drivers (R) /= No_Process
+              and then Last_Known_Drivers (R) /= Cur
+            then
+               Track_External_PID (Last_Known_Drivers (R));
+            end if;
+            if Cur /= No_Process then
+               Track_External_PID (Cur);
+            end if;
+            Last_Known_Drivers (R) := Cur;
+         end;
+      end loop;
+
+      loop
+         Drained_Any := False;
+         Live_Count := 0;
+         for I in Records.Values'Range loop
+            if Records.Values (I).Valid then
+               Live_Count := Live_Count + 1;
+               Live_PIDs (Live_Count) := Records.Values (I).PID;
+            end if;
+         end loop;
+         for I in 1 .. Live_Count loop
+            CuBit.Process_Events.Take_Exit (Live_PIDs (I), Found, Report);
+            if Found then
+               Drained_Any := True;
+               Handle_Child_Exit (Report.Process, Report);
+            end if;
+         end loop;
+         for K in External_PIDs'Range loop
+            if External_PIDs (K) /= No_Process then
+               CuBit.Process_Events.Take_Exit (External_PIDs (K), Found, Report);
+               if Found then
+                  Drained_Any := True;
+                  External_PIDs (K) := No_Process;
+                  Handle_Child_Exit (Report.Process, Report);
+               end if;
+            end if;
+         end loop;
+         exit when not Drained_Any;
+      end loop;
+   end Drain_Child_Exits;
+
+   procedure Init_Procmgr (OK : out Boolean) is
+   begin
+      --  ABI-002: this process's debug text goes into its logstore ring, never
+      --  the kernel console. It starts before logstore: the lines wait in the
+      --  route's queue until logstore is known (Warnings binds it), and the
+      --  registrar channel, opened first, names this process to logstore.
+      CuBit.Console_Route.Route_Awaiting;
+      Sources.Started (Own_Process, "com.cubit.procmgr", "procmgr.svc");
+      debugPrint ("procmgr: starting..." & LF);
+      if not PH.Valid then
+         --  Without devmgr's handles procmgr can start nothing.
+         debugPrint ("procmgr: launch configuration missing its handles; stopping" & LF);
+         Init_Failed := True;
+         OK := False;
+         return;
+      end if;
+      HC.Use_Self_Process (PH.Self_Process);
+      HIPC.Use_Own_Endpoint (PH.Self_Recv);
+      setFixedProviders;
+
+      --  Register as DRIVER_PROCMGR
       declare
          ignore : Unsigned_64;
       begin
-         ignore := syscall (SYSCALL_EXIT, 1);
+         ignore := registerDriver (DRIVER_PROCMGR, PH.Registration);
       end;
-      return;
-   end if;
-   HC.Use_Self_Process (PH.Self_Process);
-   HIPC.Use_Own_Endpoint (PH.Self_Recv);
-   setFixedProviders;
 
-   --  Register as DRIVER_PROCMGR
-   declare
-      ignore : Unsigned_64;
-   begin
-      ignore := registerDriver (DRIVER_PROCMGR, PH.Registration);
-   end;
-
-   --  IPC revision 2, E3: create procmgr's exits/faults notification, bind it
-   --  to this thread, and register a Wake handle via Call on Self_Process so
-   --  child retirements wake procmgr cleanly.
-   HIPC.Accept_Handles (4);
-   declare
-      package N renames CuBit.Handles.Notifications;
-      use type N.ABI.Outcome;
-      Waker : N.Waker;
-      OK    : Boolean;
-   begin
-      if N.Create (PH.Self_Process, Exits_Notification) = N.ABI.Ok
-        and then N.Bind_Leaf_To_Thread (Exits_Notification, N.Reports_Root_Badge) = N.ABI.Ok
-        and then N.Mint_Waker (Exits_Notification, 1, Grant => False, Result => Waker) = N.ABI.Ok
-      then
-         OK := HC.Bind_Reports_Notification (N.Word_Of (Waker));
-         pragma Unreferenced (OK);
-         OK := N.Close (Waker);
-      end if;
-   end;
-
-   -- Cache CMOS at the bootstrap rendezvous, before OP_READY/startPlan.
-   -- devmgr is receiving here, not synchronously launching a child through us.
-   -- No later ACPI or driver launch makes this handover request.
-   declare
-      Request : Message := NULL_MESSAGE;
-      Received : HIPC.Carried;
-      Tag : MessageTag;
-      use type H.ABI.Kind;
-   begin
-      Request.tag := (label => CMOS_Wire.Request_Label, length => CMOS_Wire.Request_Words,
-        protocol => 0, ipc => <>, reserved => 0);
-      Tag := HIPC.Call_Accepting (PH.Ready, Request, Deadline_After (1_000), Received);
-      declare
-         Taken : constant HIPC.Accepted_IO_Ports := HIPC.Accept_IO_Ports (Received);
-         Actual : constant HIPC.Description :=
-           (if Taken.OK then HIPC.Describe (Taken.Value) else (Current => False, Why => H.ABI.Invalid_Handle));
-         Frame : constant CMOS_Wire.Decoded := CMOS_Wire.Decode
-           ([Request.words (0), Request.words (1), Request.words (2), Request.words (3)]);
-      begin
-         -- Retain every received handle until process teardown, even on bad
-         -- metadata. Invalid carriage is never installed or used for access.
-         if Taken.OK then CMOS_Boot_Ports := Taken.Value; end if;
-         if Tag.label = CMOS_Wire.Reply_Label and then Tag.length = CMOS_Wire.Reply_Words
-           and then Tag.protocol = 0 and then Frame.Valid and then Actual.Current
-           and then Actual.Kind = H.ABI.IO_Ports and then Actual.Object = CMOS_Wire.First_Port
-           and then Actual.Parameter = CMOS_Wire.Port_Count (Frame.Value.Device)
-           and then Actual.Held = Read_Write_Grant
-         then
-            CMOS_Boot_Receipt := Frame.Value; CMOS_Boot_Valid := True;
-            debugPrint ("procmgr: cmos bootstrap receipt cached" & LF);
-         else debugPrint ("procmgr: optional cmos handover unavailable" & LF);
-         end if;
-      end;
-   end;
-
-   --  Signal devmgr that we are ready
-   declare
-      OP_READY       : constant Unsigned_32 := 16#FF00#;
-      ignore : MessageTag;
-   begin
-      --  This is intentionally before the synchronous ready handoff.  The
-      --  firmware diagnostic panel retains the bounded bootstrap line, so a
-      --  headless physical boot distinguishes "blocked in handoff" from
-      --  "resumed and failed during bootstrap" without relying on serial.
-      debugPrint ("procmgr: bootstrap handoff sent" & LF);
-      ignore := capSend (PH.Ready,
-         (tag      => (label => OP_READY, length => 0,
-                       protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0,
-          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
-      debugPrint ("procmgr: bootstrap handoff returned" & LF);
-   end;
-
-   debugPrint ("procmgr: registered as driver" & LF);
-
-   --  Reserve ELF buffer owned region and commit initial pages
-   debugPrint ("procmgr: bootstrap 1/4 allocating launch buffer" & LF);
-   declare
-      ret : Unsigned_64;
-   begin
-      ret := CuBit.Owned_Reservations.Reserve
-        (Unsigned_64 (MAX_ELF_BUF_PAGES) * Unsigned_64 (PAGE_SIZE));
-      if ret = 0 or else
-        not CuBit.Owned_Reservations.Change
-          (ret, Unsigned_64 (INITIAL_BUF_PAGES) * Unsigned_64 (PAGE_SIZE),
-           CuBit.Owned_Reservations.Commit)
-      then
-         debugPrint ("procmgr: launch buffer reserve/commit failed" & LF);
-         declare
-            ignore : Unsigned_64;
-         begin
-            ignore := syscall (SYSCALL_EXIT, 1);
-         end;
-         return;
-      end if;
-      elfBuf := To_Address (Integer_Address (ret));
-   end;
-   debugPrint ("procmgr: bootstrap 1/4 launch buffer ready" & LF);
-
-   --  CAP_MEMORY exchange buffer for filesystem path and scope calls.
-   debugPrint ("procmgr: bootstrap 2/4 creating filesystem buffer" & LF);
-   declare
-      ok : Boolean;
-   begin
-      CuBit.Memory_Loans.Create_Mapped (INITIAL_BUF_PAGES, FS_Buf, ok);
-      if not ok then
-         debugPrint ("procmgr: FS buffer creation failed" & LF);
-         declare
-            ignore : Unsigned_64;
-         begin
-            ignore := syscall (SYSCALL_EXIT, 1);
-         end;
-         return;
-      end if;
-   end;
-   debugPrint ("procmgr: bootstrap 2/4 filesystem buffer ready" & LF);
-
-   --  CAP_MEMORY exchange buffer for Config policy and setting queries.
-   debugPrint ("procmgr: bootstrap 3/4 creating config buffer" & LF);
-   CuBit.Memory_Loans.Create_Mapped (INITIAL_BUF_PAGES, Config_Buf, Config_Buf_Ready);
-   if not Config_Buf_Ready then
-      debugPrint ("procmgr: config buffer unavailable" & LF);
-   else
-      debugPrint ("procmgr: bootstrap 3/4 config buffer ready" & LF);
-   end if;
-
-   Initialize_Trust_Domains;
-   ATab.Init (On_Demand_Pool, RAM_Budget_MB => 128);
-
-   --  Process init.ccl to spawn Stage 2 programs
-   debugPrint ("procmgr: bootstrap 4/4 reading startup profile" & LF);
-   declare
-      Compiled : Boolean;
-   begin
-      --  Verify init.ccl strictly against the read-only image trust list;
-      --  device-local enrolled builders are merged only after that check.
-      loadImageTrustList;
-      processInitCCL (Compiled);
-      if Compiled then
-         loadEnrolledBuilders;
-         --  The current system generation's pins, before anything starts.
-         applyCurrentGeneration;
-         startPlan;
-      end if;
-   end;
-
-   if Valid (PH.Kernel_Upgrade_Authority) then
-      declare
-         package KU renames CuBit.Handles.Kernel_Upgrades;
-         use type Kernel_Upgrade_ABI.Outcome;
-         St : constant KU.Status_Info := KU.Query_Status (PH.Kernel_Upgrade_Authority);
-         Id : constant KU.Identity_Info := KU.Query_Identity (PH.Kernel_Upgrade_Authority);
-      begin
-         if St.Answered and then St.Outcome = Kernel_Upgrade_ABI.OK
-           and then Id.Answered and then Id.Outcome = Kernel_Upgrade_ABI.OK
-         then
-            declare
-               Maj  : constant Unsigned_64 := Shift_Right (Id.Version_Packed, 32) and 16#FFFF#;
-               Min  : constant Unsigned_64 := Shift_Right (Id.Version_Packed, 16) and 16#FFFF#;
-               Pat  : constant Unsigned_64 := Id.Version_Packed and 16#FFFF#;
-               AMaj : constant Unsigned_64 := Shift_Right (St.ABI_Packed, 16) and 16#FFFF#;
-               AMin : constant Unsigned_64 := St.ABI_Packed and 16#FFFF#;
-            begin
-               debugPrint ("procmgr: CAP_KERNEL_UPGRADE ready: com.cubit-os.kernel"
-                           & Unsigned_64'Image (Maj) & "."
-                           & Unsigned_64'Image (Min) & "."
-                           & Unsigned_64'Image (Pat)
-                           & " gen=" & Unsigned_64'Image (St.Swap_Generation)
-                           & " abi=" & Unsigned_64'Image (AMaj) & "."
-                           & Unsigned_64'Image (AMin) & LF);
-            end;
-         else
-            debugPrint ("procmgr: CAP_KERNEL_UPGRADE query refused" & LF);
-         end if;
-      end;
-   end if;
-
-   debugPrint ("procmgr: ready, entering receive loop" & LF);
-
-   --  IPC rev 2: register a waker on Exits_Notification (badge 2) with devmgr
-   --  so devmgr can wake procmgr when a HID Start/Release child action is queued.
-   if CuBit.Handles.Notifications.Valid (Exits_Notification)
-     and then Valid (PH.Device_Manager)
-   then
+      --  IPC revision 2, E3: create procmgr's exits/faults notification, bind it
+      --  to this thread, and register a Wake handle via Call on Self_Process so
+      --  child retirements wake procmgr cleanly.
       declare
          package N renames CuBit.Handles.Notifications;
          use type N.ABI.Outcome;
-         Devmgr_Waker : N.Waker := N.No_Waker;
-         Watch_Msg : Message := NULL_MESSAGE;
-         Watch_Res : HIPC.Call_Result;
-         Ignore_Close : Boolean;
-         pragma Unreferenced (Ignore_Close);
+         Waker : N.Waker;
+         Bind_OK : Boolean;
       begin
-         if N.Mint_Waker (Exits_Notification, 2, Grant => False, Result => Devmgr_Waker) = N.ABI.Ok then
-            Watch_Msg.tag := (label => CS.Watch_Actions_Operation, length => 0,
-                              protocol => 0, ipc => <>, reserved => 0);
-            Watch_Res := HIPC.Call_With
-              (PH.Device_Manager, Watch_Msg, Deadline_After (1_000),
-               [1 => HIPC.Moved (Devmgr_Waker)], 0);
-            if not Watch_Res.Sent_Taken then
-               Ignore_Close := N.Close (Devmgr_Waker);
-            end if;
+         if N.Create (PH.Self_Process, Exits_Notification) = N.ABI.Ok
+           and then N.Bind_Leaf_To_Thread (Exits_Notification, N.Reports_Root_Badge) = N.ABI.Ok
+           and then N.Mint_Waker (Exits_Notification, 1, Grant => False, Result => Waker) = N.ABI.Ok
+         then
+            Bind_OK := HC.Bind_Reports_Notification (N.Word_Of (Waker));
+            pragma Unreferenced (Bind_OK);
+            Bind_OK := N.Close (Waker);
          end if;
       end;
-      drainDevmgrChildActions;
-   end if;
 
-   --  Main service loop. While launches are parked it also wakes every
-   --  Registration_Poll_Ms to look at their providers (resumeParked).
-   loop
-      --  procmgr's own lines wait for logstore (Warnings, the console
-      --  route): between logstore's start and its registration, look every
-      --  Registration_Poll_Ms, so they are bound as soon as it registers.
-      Awaiting_Logstore :=
-        (Warnings.Pending and then Registrants (DRIVER_LOGSTORE) /= No_Process) or else introductionsDue;
-      Poll_Service_Request (sender, msg, received);
-      if not received and then Poll_Event (msg) then
-         sender := No_Process;
-         received := True;
-      end if;
-      if not received then
+      --  Cache CMOS at the bootstrap rendezvous, before OP_READY/startPlan.
+      --  devmgr is receiving here, not synchronously launching a child through us.
+      --  No later ACPI or driver launch makes this handover request.
+      declare
+         Request  : Message := NULL_MESSAGE;
+         Received : HIPC.Carried;
+         Tag      : MessageTag;
+         use type H.ABI.Kind;
+      begin
+         Request.tag := (label => CMOS_Wire.Request_Label, length => CMOS_Wire.Request_Words,
+                         protocol => 0, ipc => <>, reserved => 0);
+         Tag := HIPC.Call_Accepting (PH.Ready, Request, Deadline_After (1_000), Received);
          declare
-            Deadline : Unsigned_64 := Unsigned_64'Last;
-            Restart_At : constant Unsigned_64 := nextRestart;
-            Activity : Activity_Result;
-            pragma Unreferenced (Activity);
+            Taken : constant HIPC.Accepted_IO_Ports := HIPC.Accept_IO_Ports (Received);
+            Actual : constant HIPC.Description :=
+              (if Taken.OK then HIPC.Describe (Taken.Value)
+               else (Current => False, Why => H.ABI.Invalid_Handle));
+            Frame : constant CMOS_Wire.Decoded := CMOS_Wire.Decode
+              ([Request.words (0), Request.words (1), Request.words (2), Request.words (3)]);
          begin
-            if Parked_First /= null or else Awaiting_Logstore then
-               Deadline := CuBit.Monotonic.Milliseconds + Registration_Poll_Ms;
+            --  Retain every received handle until process teardown, even on bad
+            --  metadata. Invalid carriage is never installed or used for access.
+            if Taken.OK then
+               CMOS_Boot_Ports := Taken.Value;
             end if;
-            if Restart_At /= 0 then
-               Deadline := Unsigned_64'Min (Deadline, Restart_At);
+            if Tag.label = CMOS_Wire.Reply_Label and then Tag.length = CMOS_Wire.Reply_Words
+              and then Tag.protocol = 0 and then Frame.Valid and then Actual.Current
+              and then Actual.Kind = H.ABI.IO_Ports and then Actual.Object = CMOS_Wire.First_Port
+              and then Actual.Parameter = CMOS_Wire.Port_Count (Frame.Value.Device)
+              and then Actual.Held = Read_Write_Grant
+            then
+               CMOS_Boot_Receipt := Frame.Value;
+               CMOS_Boot_Valid := True;
+               debugPrint ("procmgr: cmos bootstrap receipt cached" & LF);
+            else
+               debugPrint ("procmgr: optional cmos handover unavailable" & LF);
             end if;
-            if Service_Switches.Active (Switch) then
-               Deadline := Unsigned_64'Min
-                 (Deadline, CuBit.Monotonic.Milliseconds + Registration_Poll_Ms);
-            end if;
-            if SQ.Wake_At (Stop_Sequence) /= 0 then
-               Deadline := Unsigned_64'Min (Deadline, SQ.Wake_At (Stop_Sequence));
-            end if;
-            declare
-               Act_Deadline : constant Unsigned_64 := ATab.Next_Deadline (On_Demand_Pool);
-            begin
-               if Act_Deadline /= 0 then
-                  Deadline := Unsigned_64'Min (Deadline, Act_Deadline);
-               end if;
-            end;
-            Activity := Wait_For_Activity_Until (Deadline);
-            Poll_Service_Request (sender, msg, received);
-            if not received and then Poll_Event (msg) then
-               sender := No_Process;
-               received := True;
+         end;
+      end;
+
+      --  Signal devmgr that we are ready
+      declare
+         OP_READY : constant Unsigned_32 := 16#FF00#;
+         ignore   : MessageTag;
+      begin
+         --  This is intentionally before the synchronous ready handoff. The
+         --  firmware diagnostic panel retains the bounded bootstrap line, so a
+         --  headless physical boot distinguishes "blocked in handoff" from
+         --  "resumed and failed during bootstrap" without relying on serial.
+         debugPrint ("procmgr: bootstrap handoff sent" & LF);
+         ignore := capSend (PH.Ready,
+            (tag          => (label => OP_READY, length => 0,
+                              protocol => 0, ipc => <>, reserved => 0),
+             authorityTag => 0,
+             words        => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
+         debugPrint ("procmgr: bootstrap handoff returned" & LF);
+      end;
+
+      debugPrint ("procmgr: registered as driver" & LF);
+
+      --  Reserve ELF buffer owned region and commit initial pages
+      debugPrint ("procmgr: bootstrap 1/4 allocating launch buffer" & LF);
+      declare
+         ret : Unsigned_64;
+      begin
+         ret := CuBit.Owned_Reservations.Reserve
+           (Unsigned_64 (MAX_ELF_BUF_PAGES) * Unsigned_64 (PAGE_SIZE));
+         if ret = 0 or else
+           not CuBit.Owned_Reservations.Change
+             (ret, Unsigned_64 (INITIAL_BUF_PAGES) * Unsigned_64 (PAGE_SIZE),
+              CuBit.Owned_Reservations.Commit)
+         then
+            debugPrint ("procmgr: launch buffer reserve/commit failed" & LF);
+            Init_Failed := True;
+            OK := False;
+            return;
+         end if;
+         elfBuf := To_Address (Integer_Address (ret));
+      end;
+      debugPrint ("procmgr: bootstrap 1/4 launch buffer ready" & LF);
+
+      --  CAP_MEMORY exchange buffer for filesystem path and scope calls.
+      debugPrint ("procmgr: bootstrap 2/4 creating filesystem buffer" & LF);
+      declare
+         Loan_OK : Boolean;
+      begin
+         CuBit.Memory_Loans.Create_Mapped (INITIAL_BUF_PAGES, FS_Buf, Loan_OK);
+         if not Loan_OK then
+            debugPrint ("procmgr: FS buffer creation failed" & LF);
+            Init_Failed := True;
+            OK := False;
+            return;
+         end if;
+      end;
+      debugPrint ("procmgr: bootstrap 2/4 filesystem buffer ready" & LF);
+
+      --  CAP_MEMORY exchange buffer for Config policy and setting queries.
+      debugPrint ("procmgr: bootstrap 3/4 creating config buffer" & LF);
+      CuBit.Memory_Loans.Create_Mapped (INITIAL_BUF_PAGES, Config_Buf, Config_Buf_Ready);
+      if not Config_Buf_Ready then
+         debugPrint ("procmgr: config buffer unavailable" & LF);
+      else
+         debugPrint ("procmgr: bootstrap 3/4 config buffer ready" & LF);
+      end if;
+
+      Initialize_Trust_Domains;
+      ATab.Init (On_Demand_Pool, RAM_Budget_MB => 128);
+
+      --  Process init.ccl to spawn Stage 2 programs
+      debugPrint ("procmgr: bootstrap 4/4 reading startup profile" & LF);
+      declare
+         Compiled : Boolean;
+      begin
+         --  Verify init.ccl strictly against the read-only image trust list;
+         --  device-local enrolled builders are merged only after that check.
+         loadImageTrustList;
+         processInitCCL (Compiled);
+         if Compiled then
+            loadEnrolledBuilders;
+            --  The current system generation's pins, before anything starts.
+            applyCurrentGeneration;
+            startPlan;
+         end if;
+      end;
+
+      if Valid (PH.Kernel_Upgrade_Authority) then
+         declare
+            package KU renames CuBit.Handles.Kernel_Upgrades;
+            use type Kernel_Upgrade_ABI.Outcome;
+            St : constant KU.Status_Info := KU.Query_Status (PH.Kernel_Upgrade_Authority);
+            Id : constant KU.Identity_Info := KU.Query_Identity (PH.Kernel_Upgrade_Authority);
+         begin
+            if St.Answered and then St.Outcome = Kernel_Upgrade_ABI.OK
+              and then Id.Answered and then Id.Outcome = Kernel_Upgrade_ABI.OK
+            then
+               declare
+                  Maj  : constant Unsigned_64 := Shift_Right (Id.Version_Packed, 32) and 16#FFFF#;
+                  Min  : constant Unsigned_64 := Shift_Right (Id.Version_Packed, 16) and 16#FFFF#;
+                  Pat  : constant Unsigned_64 := Id.Version_Packed and 16#FFFF#;
+                  AMaj : constant Unsigned_64 := Shift_Right (St.ABI_Packed, 16) and 16#FFFF#;
+                  AMin : constant Unsigned_64 := St.ABI_Packed and 16#FFFF#;
+               begin
+                  debugPrint ("procmgr: CAP_KERNEL_UPGRADE ready: com.cubit-os.kernel"
+                              & Unsigned_64'Image (Maj) & "."
+                              & Unsigned_64'Image (Min) & "."
+                              & Unsigned_64'Image (Pat)
+                              & " gen=" & Unsigned_64'Image (St.Swap_Generation)
+                              & " abi=" & Unsigned_64'Image (AMaj) & "."
+                              & Unsigned_64'Image (AMin) & LF);
+               end;
+            else
+               debugPrint ("procmgr: CAP_KERNEL_UPGRADE query refused" & LF);
             end if;
          end;
       end if;
+
+      debugPrint ("procmgr: ready, entering receive loop" & LF);
+
+      --  IPC rev 2: register a waker on Exits_Notification (badge 2) with devmgr
+      --  so devmgr can wake procmgr when a HID Start/Release child action is queued.
+      if CuBit.Handles.Notifications.Valid (Exits_Notification)
+        and then Valid (PH.Device_Manager)
+      then
+         declare
+            package N renames CuBit.Handles.Notifications;
+            use type N.ABI.Outcome;
+            Devmgr_Waker : N.Waker := N.No_Waker;
+            Watch_Msg    : Message := NULL_MESSAGE;
+            Watch_Res    : HIPC.Call_Result;
+            Ignore_Close : Boolean;
+            pragma Unreferenced (Ignore_Close);
+         begin
+            if N.Mint_Waker (Exits_Notification, 2, Grant => False, Result => Devmgr_Waker) = N.ABI.Ok then
+               Watch_Msg.tag := (label => CS.Watch_Actions_Operation, length => 0,
+                                 protocol => 0, ipc => <>, reserved => 0);
+               Watch_Res := HIPC.Call_With
+                 (PH.Device_Manager, Watch_Msg, Deadline_After (1_000),
+                  [1 => HIPC.Moved (Devmgr_Waker)], 0);
+               if not Watch_Res.Sent_Taken then
+                  Ignore_Close := N.Close (Devmgr_Waker);
+               end if;
+            end if;
+         end;
+         drainDevmgrChildActions;
+      end if;
+
+      Observe_Process_List;
+      Last_Proc_Scan_Ms := CuBit.Monotonic.Milliseconds;
+      OK := True;
+   end Init_Procmgr;
+
+   procedure Tick_Procmgr
+     (Now  : F.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Now_Ms : constant Unsigned_64 := Unsigned_64 (Now);
+   begin
       if CuBit.Handles.Notifications.Valid (Exits_Notification) then
          declare
             Bits : constant Unsigned_64 :=
@@ -19979,378 +20215,14 @@ begin
             end if;
          end;
       end if;
+      if Now_Ms >= Last_Proc_Scan_Ms + 50 then
+         Observe_Process_List;
+         Last_Proc_Scan_Ms := Now_Ms;
+      end if;
+      Drain_Child_Exits;
       Warnings.Pump;
       Sources.Pump;
       Metric_Sources.Pump;
-
-      --  A launch handle reaches only its operations, the session's debug
-      --  badge only its one (Handle_Admission.Route_Of).
-      Route := (if received then HA.Route_Of (msg.authorityTag, msg.tag.label) else HA.Ordinary);
-      if received and then Route = HA.Handle_Request then
-         handleHandleRequest (sender, msg);
-      elsif received and then Route = HA.Session_Debug_Request then
-         handleSessionDebug (sender, msg);
-      elsif received and then Route = HA.Refused then
-         if LH.Is_Operation_Label (msg.tag.label) or else msg.tag.label = LH.Session_Debug_Operation then
-            answerHandle (sender, LH.Not_A_Handle);
-         else
-            sendReply (sender, REPLY_ERR, 0);
-         end if;
-      elsif received then
-         case msg.tag.label is
-            when OP_LAUNCH =>
-               handleLaunch (sender, msg);
-            when LAuth.Table_Operation =>
-               handleLaunchTable (sender, msg);
-            when Staged_Switch_Operation =>
-               handleStagedSwitch (sender, msg);
-            when LH.Debug_Records_Operation =>
-               handleDebugRecords (sender, msg);
-            when LH.Bind_Notice_Wake_Op =>
-               handleBindNoticeWake (sender);
-            when LH.Take_Exit_Notice_Op =>
-               handleTakeExitNotice (sender);
-            when CuBit.Channel_Protocol.OP_INTRODUCE =>
-               declare
-                  use type CuBit.Channel_Contracts.Contract;
-                  Is_Intro, Valid_Intro : Boolean;
-                  Wanted : CuBit.Channel_Contracts.Contract;
-                  Ignore_Conn : Unsigned_16;
-                  Known : constant Records.Index := Records.Find (sender);
-                  Allowed : constant Boolean :=
-                    Known /= 0 and then Records.Values (Known).Valid
-                    and then (Records.Values (Known).Identity
-                                (1 .. Records.Values (Known).Identity_Length) = "com.cubit.bench-input"
-                              or else Records.Values (Known).Identity
-                                (1 .. Records.Values (Known).Identity_Length) = "com.cubit.input-stress");
-                  Desktop_Ep : constant CuBit.Handles.Endpoint :=
-                    (if Registrants (DRIVER_DESKTOP) /= No_Process
-                     then mailboxOf (Registrants (DRIVER_DESKTOP))
-                     else H.No_Endpoint);
-                  Replied : Boolean := False;
-                  Ignore_Ret : Unsigned_64;
-               begin
-                  CuBit.Channels.Decode_Introduce (msg, Is_Intro, Valid_Intro, Wanted, Ignore_Conn);
-                  if Valid_Intro and then Wanted = CuBit.Input_Rings.Contract
-                    and then msg.tag.ipc.Accepts_Capability and then Allowed and then Valid (Desktop_Ep)
-                  then
-                     declare
-                        Res : constant HIPC.Reply_Result := HIPC.Reply_With
-                          (sender, CuBit.Channels.Introduction_Reply,
-                           [HIPC.Copied (Badged (Desktop_Ep, Read_Write_Grant,
-                                                 CuBit.Input.Source_Ring_Tag))]);
-                     begin
-                        Replied := Res.Outcome /= HIPC.Refused;
-                     end;
-                  end if;
-                  if not Replied then
-                     Ignore_Ret := reply (sender, CuBit.Channels.Refusal_Reply
-                       (if not Allowed then CuBit.Channel_Protocol.Not_Admitted
-                        else CuBit.Channel_Protocol.No_Room));
-                  end if;
-               end;
-            when CuBit.Child_Specs.Start_Operation =>
-               handleStartChild (sender, msg);
-            when CuBit.Child_Specs.Release_Operation =>
-               releaseChild (sender, msg);
-            when CuBit.System_Stops.Stop_Operation =>
-               handleSystemStop (sender, msg, Apps_Only => False);
-            when CuBit.System_Stops.Stop_Apps_Operation =>
-               handleSystemStop (sender, msg, Apps_Only => True);
-            when CuBit.Service_Replacement.Switch_Operation =>
-               handleServiceSwitch (sender, msg);
-            when CuBit.Service_Replacement.Boot_Stage_Operation =>
-               handleServiceSwitch (sender, msg, Stage => True);
-            when CuBit.Service_Replacement.Handoff_Verify_FS_Operation =>
-               handleVerifyFSHandoff (sender, msg);
-            when CuBit.Service_Replacement.Handoff_Verify_Desktop_Operation =>
-               handleVerifyDesktopHandoff (sender, msg);
-            when CuBit.Service_Replacement.Handoff_Verify_Secrets_Operation =>
-               handleVerifySecretsHandoff (sender, msg);
-            when CuBit.Service_Replacement.Handoff_Verify_TLS_Operation =>
-               handleVerifyTLSHandoff (sender, msg);
-            when CuBit.Service_Replacement.Handoff_Verify_Netmgr_Operation =>
-               handleVerifyNetmgrHandoff (sender, msg);
-            when CuBit.Service_Replacement.Handoff_Verify_Procmgr_Operation =>
-               handleVerifyProcmgrHandoff (sender, msg);
-            when CuBit.Service_Replacement.Handoff_Swap_NVMe_Operation
-               | CuBit.Service_Replacement.Handoff_Swap_Devmgr_Service_Operation =>
-               declare
-                  Fwd    : Message := NULL_MESSAGE;
-                  Tag    : MessageTag;
-                  Ans    : Message := NULL_MESSAGE;
-                  Ignore : Unsigned_64;
-               begin
-                  if sender /= No_Process
-                    and then msg.senderDomain = Domain_Identities.System_Domain
-                    and then H.Valid (PH.Device_Manager)
-                  then
-                     Fwd.tag := (label => msg.tag.label,
-                                 length => 2, protocol => 0, ipc => <>, reserved => 0);
-                     Fwd.words (0) := msg.words (0);
-                     Fwd.words (1) := msg.words (1);
-                     Tag := capCall (PH.Device_Manager, Fwd, CuBit.Monotonic.Milliseconds + 20_000);
-                     Ans.tag := (label => (if Tag.label = REPLY_OK then REPLY_OK else REPLY_ERR),
-                                 length => 3, protocol => 0, ipc => <>, reserved => 0);
-                     Ans.words (0) := Fwd.words (0);
-                     Ans.words (1) := Fwd.words (1);
-                     Ans.words (2) := Fwd.words (2);
-                  else
-                     Ans.tag := (label => REPLY_ERR, length => 0, protocol => 0, ipc => <>, reserved => 0);
-                  end if;
-                  Ignore := reply (sender, Ans);
-               end;
-            when CuBit.Launch_Grants.Places_Operation =>
-               handleDelegatedPlaces (sender, msg);
-            when CuBit.Program_Descriptions.Description_Operation =>
-               handleProgramDescription (sender, msg);
-            when CuBit.Result_Signatures.Signatures_Operation =>
-               handleProgramSignatures (sender, msg);
-            when CuBit.Process_Observer.List_Label =>
-               handleProcessList (sender, msg);
-            when CuBit.Service_Publication_Catalog.Offer_Operation =>
-               handleOfferPublication (sender, msg);
-            when LI.Await_Request =>
-               if msg.authorityTag = LI.Introducer_Tag then
-                  handleAwaitIntroduction (sender, msg);
-               else
-                  sendReply (sender, REPLY_ERR, 0);
-               end if;
-            when LI.Refresh_Desktop_Request =>
-               if msg.authorityTag = LI.Introducer_Tag then
-                  handleRefreshDesktop (sender, msg);
-               else
-                  sendReply (sender, REPLY_ERR, 0);
-               end if;
-            when LI.Refresh_Wifi_Request =>
-               if msg.authorityTag = LI.Introducer_Tag then
-                  handleRefreshWifi (sender, msg);
-               else
-                  sendReply (sender, REPLY_ERR, 0);
-               end if;
-            when LI.Refresh_Bluetooth_Request =>
-               if msg.authorityTag = LI.Introducer_Tag then
-                  handleRefreshBluetooth (sender, msg);
-               else
-                  sendReply (sender, REPLY_ERR, 0);
-               end if;
-            when CuBit.App_Names.Describe_Operation =>
-               handleAppDescribe (sender, msg);
-            when DCA.Op_Domain_List | DCA.Op_Domain_Inspect |
-                 DCA.Op_Domain_Spawn_Sub | DCA.Op_Domain_Freeze |
-                 DCA.Op_Domain_Unfreeze | DCA.Op_Domain_Revoke |
-                 DCA.Op_Domain_Create_Bridge | DCA.Op_Domain_Update_Claims |
-                 DCA.Op_Domain_Authority =>
-               Handle_Domain_Control (sender, msg);
-            when IA.OP_INTERFACE_READY =>
-               handleInterfaceReady (sender, msg);
-            when IA.OP_INTERFACE_QUERY =>
-               handleInterfaceQuery (sender, msg);
-            when IA.OP_INTERFACE_PROMOTE_GUI =>
-               handleInterfacePromoteGUI (sender, msg);
-            when IA.OP_INTERFACE_DEMOTE_GUI =>
-               handleInterfaceDemoteGUI (sender, msg);
-            when IA.OP_INTERFACE_FORCE_REAP =>
-               handleInterfaceForceReap (sender, msg);
-            when IA.OP_INTERFACE_SET_DEFAULT =>
-               handleInterfaceSetDefault (sender, msg);
-            when IA.OP_INTERFACE_BIND =>
-               handleInterfaceBind (sender, msg);
-            when IA.OP_INTERFACE_SCAN_CATALOG =>
-               handleInterfaceScanCatalog (sender, msg);
-            when EVENT_CHILD_EXIT =>
-               --  A process retired (the kernel tells procmgr of each; only the
-               --  kernel posts this label, with no sender). Act only if it is
-               --  really gone, too.
-               if sender = No_Process and then CuBit.Child_Exits.Valid
-                    (msg.tag.length, msg.words (0), msg.words (1), msg.words (2))
-                 and then not processListed (From_Word (msg.words (0)))
-               then
-                  declare
-                     Exited : constant Process_ID := From_Word (msg.words (0));
-                     Known  : constant Records.Index := Records.Find (Exited);
-                     Report : constant CuBit.Child_Exits.Report :=
-                       CuBit.Child_Exits.Decode (msg.words (0), msg.words (1), msg.words (2));
-                  begin
-                     --  What it offered (a service-owned publication) goes with it.
-                     Publication_Offers.Owner_Ended (Exited);
-                     --  Processes procmgr launched, by manifest identity; the
-                     --  kernel's "kernel: process killed" record says why when
-                     --  one faulted. Others (devmgr's) are devmgr's to log.
-                     --  A launch procmgr withdrew before resuming it never ran;
-                     --  the withdrawal was reported where procmgr decided it.
-                     if Known /= 0 and then Records.Values (Known).Valid
-                       and then not Records.Values (Known).Resumed
-                     then
-                        Warnings.Inform
-                          ("procmgr: launch attempt " &
-                           Records.Values (Known).Identity (1 .. Records.Values (Known).Identity_Length) &
-                           " pid" & Image (Exited) & " withdrawn before it ran");
-                     elsif Known /= 0 and then Records.Values (Known).Valid then
-                        declare
-                           Line : constant String :=
-                             "procmgr: process " &
-                             Records.Values (Known).Identity (1 .. Records.Values (Known).Identity_Length) &
-                             " pid" & Image (Exited) &
-                             (if Report.Kind = CuBit.Child_Exits.Stopped
-                              then " stopped (killed or faulted)"
-                              else " exited code" & Unsigned_64'Image (Report.Code)) &
-                             --  Its own reason goes to its logstore ring, if
-                             --  it has one: the kernel console is gone (ABI-002).
-                             (if Report.Kind /= CuBit.Child_Exits.Stopped
-                                and then Report.Code = CuBit.Startup_Check.Startup_Refused
-                              then " (stopped by its CAP-003 startup check)" else "") &
-                             --  Why, filed under it in logstore (LOG-004): the
-                             --  kernel's typed fault report, its own last words.
-                             (if Report.Kind = CuBit.Child_Exits.Stopped or else Report.Code /= 0
-                              then "; why: (logs.recent """ &
-                                   Records.Values (Known).Identity
-                                     (1 .. Records.Values (Known).Identity_Length) & """)"
-                              else "");
-                        begin
-                           if Report.Kind = CuBit.Child_Exits.Stopped or else Report.Code /= 0 then
-                              Warnings.Warn (Line);
-                           else
-                              Warnings.Inform (Line);
-                           end if;
-                        end;
-                     end if;
-                     --  Supervision (SUP-001): its edge, and its children reaped.
-                     superviseEnded
-                       (Exited, Report.Kind = CuBit.Child_Exits.Stopped or else Report.Code /= 0);
-                     if Known /= 0 then
-                        --  How it ended: logstore tells its last records
-                        --  when that was abnormal (LOG-003).
-                        Sources.Exited
-                          (Exited,
-                           (if Report.Kind = CuBit.Child_Exits.Stopped
-                            then (Outcome => CuBit.Log_Sources.Stopped, Code => 0)
-                            elsif Report.Code /= 0
-                            then (Outcome => CuBit.Log_Sources.Failed,
-                                  Code => CuBit.Log_Sources.Exit_Code (Report.Code))
-                            else (Outcome => CuBit.Log_Sources.Normal, Code => 0)));
-                        if Records.Values (Known).Metric_Outlet then
-                           Metric_Sources.Exited (Exited);
-                        end if;
-                     end if;
-                     forgetLate (Exited);
-                     --  Its launch handles, its requester's notice, its
-                     --  debug sessions (before its record goes).
-                     launchHandlesExited (Exited, Known, Report);
-                     for Registrant of Registrants loop
-                        if Registrant = Exited then
-                           Registrant := No_Process;
-                        end if;
-                     end loop;
-                     forgetLaunchState (Exited);
-                     Discard_Held_Bootstrap (Exited);
-                     if Known /= 0 and then Records.Values (Known).Valid then
-                        if Records.Values (Known).Domain_Counted then
-                           declare
-                              Exit_Dom : constant DI.Domain_Identity :=
-                                Records.Values (Known).Domain;
-                              Dom_Found : Boolean;
-                              Dom_Rec   : DR.Domain_Record;
-                              Rev_Cnt   : DR.Domain_Count;
-                              use type Domain_ABI.Outcome;
-                              pragma Unreferenced (Rev_Cnt);
-                           begin
-                              DR.Note_Process_Delta
-                                (Domains_State, Exit_Dom, Increment => False);
-                              Records.Values (Known).Domain_Counted := False;
-                              --  Phase 3A: Auto-reap ephemeral shielded app sandboxes
-                              --  when their last process exits.
-                              if Is_Domain_Auto_Reap (Exit_Dom) then
-                                 DR.Lookup (Domains_State, Exit_Dom, Dom_Found, Dom_Rec);
-                                 if Dom_Found and then Dom_Rec.Process_Count = 0 then
-                                    Broadcast_Domain_Lifecycle (DCA.Op_Revoke_Domain, Exit_Dom);
-                                    if H.Valid (PH.Domain_Authority) then
-                                       declare
-                                          Ignore_R : constant Domain_ABI.Outcome :=
-                                            CuBit.Handles.Domains.Revoke
-                                              (PH.Domain_Authority, Exit_Dom);
-                                          pragma Unreferenced (Ignore_R);
-                                       begin
-                                          null;
-                                       end;
-                                    end if;
-                                    DR.Revoke_Subtree (Domains_State, Exit_Dom, Rev_Cnt);
-                                    Clear_Domain_Home (Exit_Dom);
-                                    debugPrint ("procmgr: auto-reaped shielded app domain" &
-                                                Unsigned_64'Image (DI.To_Word (Exit_Dom)) & LF);
-                                 end if;
-                              end if;
-                           end;
-                        end if;
-                        closeChildHandles
-                          (Records.Values (Known).Control, Records.Values (Known).Mailbox);
-                     end if;
-                     Records.Remove (Exited);
-                     clearAuthorityForPID (Exited);
-                     declare
-                        Cleanup_Deadline : constant Unsigned_64 :=
-                          (if Shutting_Down then Deadline_After (2_000)
-                           else CuBit.Messages.Wait_Forever);
-                     begin
-                        releaseNetworkOwner (Exited, Cleanup_Deadline);
-                        releaseFilesystemOwner (Exited, Cleanup_Deadline);
-                     end;
-                     if Valid (PH.Config) then
-                        declare
-                           Cfg_Clean : Message := NULL_MESSAGE;
-                           Ignore_T  : MessageTag;
-                           pragma Unreferenced (Ignore_T);
-                        begin
-                           Cfg_Clean.tag := (label => CuBit.Filesystems.OP_REVOKE_ACL,
-                                             length => 1, protocol => 0, ipc => <>, reserved => 0);
-                           Cfg_Clean.words (0) := To_Word (Exited);
-                           Ignore_T := capCall (PH.Config, Cfg_Clean, Deadline_After (200));
-                        end;
-                     end if;
-                     if not Valid (Secrets_Endpoint) then
-                        Secrets_Synced := False;
-                     elsif ensureSecretsPolicy then
-                        declare
-                           Sec_Clean : Message := NULL_MESSAGE;
-                           Ignore_ST : MessageTag;
-                           pragma Unreferenced (Ignore_ST);
-                        begin
-                           Sec_Clean.tag :=
-                             (label => CuBit.Secrets_Protocol.Revoke_Process_Operation,
-                              length => 1, protocol => 0, ipc => <>, reserved => 0);
-                           Sec_Clean.words (0) := To_Word (Exited);
-                           Ignore_ST := capCall (Secrets_Policy, Sec_Clean, Deadline_After (200));
-                        end;
-                     end if;
-                     if not Valid (Models_Endpoint) then
-                        Models_Synced := False;
-                     end if;
-                     --  GPU-014: what it posted to the renderer report, and
-                     --  its own entry, turn stale (devmgr keeps them).
-                     declare
-                        Delivered : Boolean;
-                     begin
-                        CuBit.Graphics_Report.Posting.Gone
-                          (PH.Device_Manager,
-                           CuBit.Graphics_Report.Subject_Id
-                             (CuBit.Process_IDs.To_Word (Exited) and CuBit.Graphics_Report.Maximum_Word),
-                           Delivered);
-                     end;
-                     superviseExit
-                       (Exited, Report.Kind = CuBit.Child_Exits.Stopped or else Report.Code /= 0);
-                     switchExited
-                       (Exited, Report.Kind /= CuBit.Child_Exits.Stopped and then Report.Code = 0);
-                     activationExited (Exited);
-                     --  Last: its filesystem owner was released above, so
-                     --  a commit this starts sees its writes (PWR-003).
-                     shutdownExited
-                       (Exited, Report.Kind /= CuBit.Child_Exits.Stopped and then Report.Code = 0);
-                  end;
-               end if;
-            when others =>
-               sendReply (sender, REPLY_ERR, 0);
-         end case;
-      end if;
       if Parked_First /= null then
          resumeParked;
       end if;
@@ -20370,5 +20242,266 @@ begin
       switchTick;
       activationTick;
       shutdownTick;
-   end loop;
+   end Tick_Procmgr;
+
+   procedure Handle_Procmgr_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Route : constant Handle_Admission.Route :=
+        HA.Route_Of (Request.authorityTag, Request.tag.label);
+   begin
+      if Route = HA.Handle_Request then
+         handleHandleRequest (From, Request);
+      elsif Route = HA.Session_Debug_Request then
+         handleSessionDebug (From, Request);
+      elsif Route = HA.Refused then
+         if LH.Is_Operation_Label (Request.tag.label)
+           or else Request.tag.label = LH.Session_Debug_Operation
+         then
+            answerHandle (From, LH.Not_A_Handle);
+         else
+            sendReply (From, REPLY_ERR, 0);
+         end if;
+      else
+         case Request.tag.label is
+            when OP_LAUNCH =>
+               handleLaunch (From, Request);
+            when LAuth.Table_Operation =>
+               handleLaunchTable (From, Request);
+            when Staged_Switch_Operation =>
+               handleStagedSwitch (From, Request);
+            when LH.Debug_Records_Operation =>
+               handleDebugRecords (From, Request);
+            when LH.Bind_Notice_Wake_Op =>
+               handleBindNoticeWake (From);
+            when LH.Take_Exit_Notice_Op =>
+               handleTakeExitNotice (From);
+            when CuBit.Channel_Protocol.OP_INTRODUCE =>
+               declare
+                  use type CuBit.Channel_Contracts.Contract;
+                  Is_Intro, Valid_Intro : Boolean;
+                  Wanted                : CuBit.Channel_Contracts.Contract;
+                  Ignore_Conn           : Unsigned_16;
+                  Known                 : constant Records.Index := Records.Find (From);
+                  Allowed               : constant Boolean :=
+                    Known /= 0 and then Records.Values (Known).Valid
+                    and then (Records.Values (Known).Identity
+                                (1 .. Records.Values (Known).Identity_Length) = "com.cubit.bench-input"
+                              or else Records.Values (Known).Identity
+                                (1 .. Records.Values (Known).Identity_Length) = "com.cubit.input-stress");
+                  Desktop_Ep : constant CuBit.Handles.Endpoint :=
+                    (if Registrants (DRIVER_DESKTOP) /= No_Process
+                     then mailboxOf (Registrants (DRIVER_DESKTOP))
+                     else H.No_Endpoint);
+                  Replied    : Boolean := False;
+                  Ignore_Ret : Unsigned_64;
+               begin
+                  CuBit.Channels.Decode_Introduce (Request, Is_Intro, Valid_Intro, Wanted, Ignore_Conn);
+                  if Valid_Intro and then Wanted = CuBit.Input_Rings.Contract
+                    and then Request.tag.ipc.Accepts_Capability and then Allowed and then Valid (Desktop_Ep)
+                  then
+                     declare
+                        Res : constant HIPC.Reply_Result := HIPC.Reply_With
+                          (From, CuBit.Channels.Introduction_Reply,
+                           [HIPC.Copied (Badged (Desktop_Ep, Read_Write_Grant,
+                                                 CuBit.Input.Source_Ring_Tag))]);
+                     begin
+                        Replied := Res.Outcome /= HIPC.Refused;
+                     end;
+                  end if;
+                  if not Replied then
+                     Ignore_Ret := reply (From, CuBit.Channels.Refusal_Reply
+                       (if not Allowed then CuBit.Channel_Protocol.Not_Admitted
+                        else CuBit.Channel_Protocol.No_Room));
+                  end if;
+               end;
+            when CuBit.Child_Specs.Start_Operation =>
+               handleStartChild (From, Request);
+            when CuBit.Child_Specs.Release_Operation =>
+               releaseChild (From, Request);
+            when CuBit.System_Stops.Stop_Operation =>
+               handleSystemStop (From, Request, Apps_Only => False);
+            when CuBit.System_Stops.Stop_Apps_Operation =>
+               handleSystemStop (From, Request, Apps_Only => True);
+            when CuBit.Service_Replacement.Switch_Operation =>
+               handleServiceSwitch (From, Request);
+            when CuBit.Service_Replacement.Boot_Stage_Operation =>
+               handleServiceSwitch (From, Request, Stage => True);
+            when CuBit.Service_Replacement.Handoff_Verify_FS_Operation =>
+               handleVerifyFSHandoff (From, Request);
+            when CuBit.Service_Replacement.Handoff_Verify_Desktop_Operation =>
+               handleVerifyDesktopHandoff (From, Request);
+            when CuBit.Service_Replacement.Handoff_Verify_Secrets_Operation =>
+               handleVerifySecretsHandoff (From, Request);
+            when CuBit.Service_Replacement.Handoff_Verify_TLS_Operation =>
+               handleVerifyTLSHandoff (From, Request);
+            when CuBit.Service_Replacement.Handoff_Verify_Netmgr_Operation =>
+               handleVerifyNetmgrHandoff (From, Request);
+            when CuBit.Service_Replacement.Handoff_Verify_Procmgr_Operation =>
+               handleVerifyProcmgrHandoff (From, Request);
+            when CuBit.Service_Replacement.Handoff_Swap_NVMe_Operation
+               | CuBit.Service_Replacement.Handoff_Swap_Devmgr_Service_Operation =>
+               declare
+                  Fwd    : Message := NULL_MESSAGE;
+                  Tag    : MessageTag;
+                  Ans    : Message := NULL_MESSAGE;
+                  Ignore : Unsigned_64;
+               begin
+                  if From /= No_Process
+                    and then Request.senderDomain = Domain_Identities.System_Domain
+                    and then H.Valid (PH.Device_Manager)
+                  then
+                     Fwd.tag := (label => Request.tag.label,
+                                 length => 2, protocol => 0, ipc => <>, reserved => 0);
+                     Fwd.words (0) := Request.words (0);
+                     Fwd.words (1) := Request.words (1);
+                     Tag := capCall (PH.Device_Manager, Fwd, CuBit.Monotonic.Milliseconds + 20_000);
+                     Ans.tag := (label => (if Tag.label = REPLY_OK then REPLY_OK else REPLY_ERR),
+                                 length => 3, protocol => 0, ipc => <>, reserved => 0);
+                     Ans.words (0) := Fwd.words (0);
+                     Ans.words (1) := Fwd.words (1);
+                     Ans.words (2) := Fwd.words (2);
+                  else
+                     Ans.tag := (label => REPLY_ERR, length => 0, protocol => 0, ipc => <>, reserved => 0);
+                  end if;
+                  Ignore := reply (From, Ans);
+               end;
+            when CuBit.Launch_Grants.Places_Operation =>
+               handleDelegatedPlaces (From, Request);
+            when CuBit.Program_Descriptions.Description_Operation =>
+               handleProgramDescription (From, Request);
+            when CuBit.Result_Signatures.Signatures_Operation =>
+               handleProgramSignatures (From, Request);
+            when CuBit.Process_Observer.List_Label =>
+               handleProcessList (From, Request);
+            when CuBit.Service_Publication_Catalog.Offer_Operation =>
+               handleOfferPublication (From, Request);
+            when LI.Await_Request =>
+               if Request.authorityTag = LI.Introducer_Tag then
+                  handleAwaitIntroduction (From, Request);
+               else
+                  sendReply (From, REPLY_ERR, 0);
+               end if;
+            when LI.Refresh_Desktop_Request =>
+               if Request.authorityTag = LI.Introducer_Tag then
+                  handleRefreshDesktop (From, Request);
+               else
+                  sendReply (From, REPLY_ERR, 0);
+               end if;
+            when LI.Refresh_Wifi_Request =>
+               if Request.authorityTag = LI.Introducer_Tag then
+                  handleRefreshWifi (From, Request);
+               else
+                  sendReply (From, REPLY_ERR, 0);
+               end if;
+            when LI.Refresh_Bluetooth_Request =>
+               if Request.authorityTag = LI.Introducer_Tag then
+                  handleRefreshBluetooth (From, Request);
+               else
+                  sendReply (From, REPLY_ERR, 0);
+               end if;
+            when CuBit.App_Names.Describe_Operation =>
+               handleAppDescribe (From, Request);
+            when DCA.Op_Domain_List | DCA.Op_Domain_Inspect |
+                 DCA.Op_Domain_Spawn_Sub | DCA.Op_Domain_Freeze |
+                 DCA.Op_Domain_Unfreeze | DCA.Op_Domain_Revoke |
+                 DCA.Op_Domain_Create_Bridge | DCA.Op_Domain_Update_Claims |
+                 DCA.Op_Domain_Authority =>
+               Handle_Domain_Control (From, Request);
+            when IA.OP_INTERFACE_READY =>
+               handleInterfaceReady (From, Request);
+            when IA.OP_INTERFACE_QUERY =>
+               handleInterfaceQuery (From, Request);
+            when IA.OP_INTERFACE_PROMOTE_GUI =>
+               handleInterfacePromoteGUI (From, Request);
+            when IA.OP_INTERFACE_DEMOTE_GUI =>
+               handleInterfaceDemoteGUI (From, Request);
+            when IA.OP_INTERFACE_FORCE_REAP =>
+               handleInterfaceForceReap (From, Request);
+            when IA.OP_INTERFACE_SET_DEFAULT =>
+               handleInterfaceSetDefault (From, Request);
+            when IA.OP_INTERFACE_BIND =>
+               handleInterfaceBind (From, Request);
+            when IA.OP_INTERFACE_SCAN_CATALOG =>
+               handleInterfaceScanCatalog (From, Request);
+            when others =>
+               sendReply (From, REPLY_ERR, 0);
+         end case;
+      end if;
+   end Handle_Procmgr_Request;
+
+   function Procmgr_Deadline (Now : F.Milliseconds) return F.Milliseconds is
+      Now_Ms            : constant Unsigned_64 := Unsigned_64 (Now);
+      Awaiting_Logstore : constant Boolean :=
+        (Warnings.Pending and then Registrants (DRIVER_LOGSTORE) /= No_Process)
+        or else introductionsDue;
+      Deadline          : Unsigned_64 := Unsigned_64 (FRT.Wait_Forever_Ms);
+      Restart_At        : constant Unsigned_64 := nextRestart;
+      Wake_At           : constant Unsigned_64 := SQ.Wake_At (Stop_Sequence);
+      Act_Deadline      : constant Unsigned_64 := ATab.Next_Deadline (On_Demand_Pool);
+   begin
+      if Parked_First /= null or else Awaiting_Logstore or else Service_Switches.Active (Switch) then
+         Deadline := Unsigned_64'Min (Deadline, Now_Ms + Registration_Poll_Ms);
+      end if;
+      if Restart_At /= 0 then
+         Deadline := Unsigned_64'Min (Deadline, Restart_At);
+      end if;
+      if Wake_At /= 0 then
+         Deadline := Unsigned_64'Min (Deadline, Wake_At);
+      end if;
+      if Act_Deadline /= 0 then
+         Deadline := Unsigned_64'Min (Deadline, Act_Deadline);
+      end if;
+      return F.Milliseconds (Deadline);
+   end Procmgr_Deadline;
+
+   procedure Quiesce_Procmgr is
+      Ignore_N : Boolean;
+      Ignore_C : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_N, Ignore_C);
+   begin
+      CuBit.Console_Route.Flush;
+      if CuBit.Handles.Notifications.Valid (Exits_Notification) then
+         Ignore_N := CuBit.Handles.Notifications.Close (Exits_Notification);
+         Exits_Notification := CuBit.Handles.Notifications.No_Waitable;
+      end if;
+      if Valid (TLS_Policy) then
+         Ignore_C := HIPC.Close (TLS_Policy);
+         TLS_Policy := H.No_Endpoint;
+      end if;
+      if Valid (Metrics_Policy) then
+         Ignore_C := HIPC.Close (Metrics_Policy);
+         Metrics_Policy := H.No_Endpoint;
+      end if;
+      if Valid (Secrets_Policy) then
+         Ignore_C := HIPC.Close (Secrets_Policy);
+         Secrets_Policy := H.No_Endpoint;
+      end if;
+   end Quiesce_Procmgr;
+
+   package Procmgr_Service is new CuBit.Foundation.Service
+     (Service_Role              => F.No_Role,
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => False,
+      Deliver_Control_Events    => False,
+      Init                      => Init_Procmgr,
+      Handle_Request            => Handle_Procmgr_Request,
+      Tick                      => Tick_Procmgr,
+      Next_Deadline             => Procmgr_Deadline,
+      Quiesce                   => Quiesce_Procmgr,
+      Use_Before_Request_Tick   => True);
+
+begin
+   Procmgr_Service.Run;
+   if Init_Failed then
+      declare
+         Ignore : Unsigned_64;
+         pragma Unreferenced (Ignore);
+      begin
+         Ignore := syscall (SYSCALL_EXIT, 1);
+      end;
+   end if;
 end main;

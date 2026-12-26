@@ -66,6 +66,9 @@ package RTW89_Link is
    --  it queues frames.
    procedure Park;
 
+   --  Whether netstack has queued frames waiting in the transmit ring.
+   function TX_Pending return Boolean;
+
    type Statistics is record
       Delivered, Dropped, Taken : Natural := 0;
    end record;

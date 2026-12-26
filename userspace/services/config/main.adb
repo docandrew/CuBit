@@ -13,12 +13,14 @@ pragma Ada_2022;
 --    7 = CAP_NOTIFICATION for DRIVER_CONFIG registration
 --   15 = CAP_ENDPOINT to devmgr (for OP_READY signal)
 ------------------------------------------------------------------------------
-with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.Contracts.Config;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
 with Interfaces; use Interfaces;
 with System;
 
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Process_Events;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Memory_Loans;
 with CuBit.Handles.IPC;
@@ -46,10 +48,11 @@ procedure main is
    package DCA renames Domain_Control_ABI;
    package DCI renames CuBit.Domain_Control_IPC;
    package DI renames Domain_Identities;
+   package CC renames CuBit.Foundation.Contracts.Config;
 
-   --  IPC operation labels
-   OP_SET_ACL       : constant Unsigned_32 := 16#0080#;
-   OP_REVOKE_ACL    : constant Unsigned_32 := 16#0081#;
+   --  IPC operation labels (aligned with CuBit.Foundation.Contracts.Config)
+   OP_SET_ACL          : constant Unsigned_32 := Unsigned_32 (CC.Op_Set_ACL_Label);
+   OP_REVOKE_ACL       : constant Unsigned_32 := Unsigned_32 (CC.Op_Revoke_ACL_Label);
    REPLY_OK            : constant Unsigned_32 := 16#F000#;
    REPLY_ERR           : constant Unsigned_32 := 16#F001#;
    REPLY_ACCESS_DENIED : constant Unsigned_32 := 16#F007#;
@@ -313,7 +316,8 @@ procedure main is
       else
          CuBit.Memory_Loans.Map_Offered
            (sender, Unsigned_64 (Count * Config_Authority_Wire.Entry_Bytes),
-            Writable => False, Mem => Mem, Base => Address,
+            Writable => CuBit.Foundation.Loan_Writable (CC.Contract (CC.Op_Set_ACL).Loan),
+            Mem => Mem, Base => Address,
             Mapped_Bytes => Mapped_Bytes, OK => Acquired);
          if not Acquired then sendReply (sender, REPLY_ERR, 0); return; end if;
          declare
@@ -520,7 +524,8 @@ procedure main is
          Respond (Invalid_Request); return;
       end if;
       CuBit.Memory_Loans.Map_Offered
-        (sender, PAGE_SIZE, Writable => True,
+        (sender, PAGE_SIZE,
+         Writable => CuBit.Foundation.Loan_Writable (CC.Contract (CC.Op_Inspect_Read_Value).Loan),
          Mem => Mem, Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
       if not Acquired then Respond (Invalid_Request); return; end if;
       declare
@@ -616,7 +621,14 @@ procedure main is
       Found : Boolean;
       Update : Config_Store.Update_Result;
       Status : Unsigned_32 := REPLY_OK;
-      Writes_Output : constant Boolean := Op in Get_Value | List_Keys;
+      Contract_Op : constant CC.Op_Kind :=
+        (case Op is
+            when Get_Value    => CC.Op_Get_Value,
+            when Set_Value    => CC.Op_Set_Value,
+            when Delete_Value => CC.Op_Delete_Value,
+            when List_Keys    => CC.Op_List_Keys);
+      Writes_Output : constant Boolean :=
+        CuBit.Foundation.Loan_Writable (CC.Contract (Contract_Op).Loan);
    begin
       Decode (Op, Natural (Msg.tag.length), Msg.words (2), Msg.words (3), Bounds, Valid);
       if not Valid then
@@ -816,127 +828,105 @@ procedure main is
    end Handle_Data;
 
    ---------------------------------------------------------------------------
-   --  Main message loop variables
+   --  CuBit.Foundation.Service callbacks & instantiation
    ---------------------------------------------------------------------------
-   sender : Process_ID;
-   msg    : Message;
-begin
-   --  A request may bring handles (IPC revision 2, S2): they arrive at
-   --  the meeting, within what the receive takes (Take_Offered names them).
-   CuBit.Handles.IPC.Accept_Handles (4);
-   --  ABI-002: debug text into its logstore ring, never the kernel console;
-   --  queued until devmgr introduces logstore (CuBit.Late_Introduction).
-   CuBit.Console_Route.Route_Named ("logstore");
-   --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
-   --  the process when a receive returns it (CuBit.Messages).
-   CuBit.Messages.Exit_On_Stop;
-   debugPrint ("Config: starting..." & LF);
-
-   --  Register as DRIVER_CONFIG so other services can discover us
-   declare
-      ignore : Unsigned_64;
+   procedure Init_Config (OK : out Boolean) is
    begin
-      ignore := registerDriver (DRIVER_CONFIG, Startup.Registration);
-   end;
+      debugPrint ("Config: starting..." & LF);
+      OK := True;
+   end Init_Config;
 
-   --  Signal devmgr that we are ready
-   declare
-      OP_READY       : constant Unsigned_32 := 16#FF00#;
-      ignore : MessageTag;
+   procedure On_Config_Registered is
    begin
-      ignore := capSend (Startup.Ready,
-         (tag      => (label => OP_READY, length => 0,
-                       protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0,
-          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
-   end;
+      CuBit.Foundation.Runtime.Report_Driver_Ready (Startup.Ready, Ready => True);
+      debugPrint ("Config: entering message loop" & LF);
+   end On_Config_Registered;
 
-   debugPrint ("Config: entering message loop" & LF);
+   procedure Handle_Config_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Note_Sender_Domain (From, Request.senderDomain);
 
-   --  Main IPC message loop
-   loop
-      declare
-         Found : Boolean;
-         Activity : Activity_Result;
-      begin
-         Poll_Service_Request (sender, msg, Found);
-         if not Found then
-            Activity := Wait_For_Activity_Until (Unsigned_64'Last);
-            if Activity = Unavailable then
-               debugPrint ("Config: activity wait unavailable" & LF);
-               exit;
-            end if;
-            --  Kernel notices (a Stop among them) are read, not left to wake
-            --  the wait again at once.
-            CuBit.Process_Events.Serve_Defaults;
-         else
-            Note_Sender_Domain (sender, msg.senderDomain);
-
-            case msg.tag.label is
-               when Config_Worker_Startup.Operation'Enum_Rep (Config_Worker_Startup.Attach_Worker) =>
+      case Request.tag.label is
+         when Config_Worker_Startup.Operation'Enum_Rep (Config_Worker_Startup.Attach_Worker) =>
+            declare
+               Manager  : constant Process_ID := Registered_Driver (DRIVER_PROCMGR);
+               Attached : Boolean := False;
+            begin
+               if Manager = No_Process or else From /= Manager then
+                  sendReply (From, REPLY_ACCESS_DENIED, 0);
+               elsif not Config_Worker_Startup.Valid_Attachment (Request)
+                 or else not CuBit.Handles.IPC.Offers (Request)
+               then
+                  sendReply (From, REPLY_ERR, 0);
+               else
+                  --  The worker's endpoint, offered with the call.
                   declare
-                     Manager : constant Process_ID := Registered_Driver (DRIVER_PROCMGR);
-                     Attached : Boolean := False;
+                     Offered : constant CuBit.Handles.IPC.Accepted_Endpoint :=
+                       CuBit.Handles.IPC.Accept_Endpoint
+                         (CuBit.Handles.IPC.Carried_At (CuBit.Handles.IPC.Take_Offered (From, 1), 1));
                   begin
-                     if Manager = No_Process or sender /= Manager then
-                        sendReply (sender, REPLY_ACCESS_DENIED, 0);
-                     elsif not Config_Worker_Startup.Valid_Attachment (msg)
-                       or else not CuBit.Handles.IPC.Offers (msg)
-                     then
-                        sendReply (sender, REPLY_ERR, 0);
-                     else
-                        --  The worker's endpoint, offered with the call.
-                        declare
-                           Offered : constant CuBit.Handles.IPC.Accepted_Endpoint :=
-                             CuBit.Handles.IPC.Accept_Endpoint
-                               (CuBit.Handles.IPC.Carried_At (CuBit.Handles.IPC.Take_Offered (sender, 1), 1));
-                        begin
-                           if Offered.OK then
-                              Config_Typed_Service.Attach (Typed_Objects,
-                                Offered.Value, msg.words (0), Attached);
-                           end if;
-                        end;
-                        sendReply (sender, (if Attached then REPLY_OK else REPLY_ERR), 0);
-                        if Attached then debugPrint ("Config: storage worker attached" & LF); end if;
+                     if Offered.OK then
+                        Config_Typed_Service.Attach
+                          (Typed_Objects, Offered.Value, Request.words (0), Attached);
                      end if;
                   end;
-               when Config_Object_Messages.Operation'Enum_Rep (Config_Object_Messages.Open_Collection) |
-                    Config_Object_Messages.Operation'Enum_Rep (Config_Object_Messages.Get_Object) |
-                    Config_Object_Messages.Operation'Enum_Rep (Config_Object_Messages.Set_Object) |
-                    Config_Object_Messages.Operation'Enum_Rep (Config_Object_Messages.Close_Collection) |
-                    Config_Object_Messages.Operation'Enum_Rep (Config_Object_Messages.Create_Collection) =>
-                  --  Typed object collections are global (not yet domain-partitioned);
-                  --  deny non-System domains to prevent cross-zone/cross-user leaks.
-                  if msg.senderDomain /= DI.System_Domain then
-                     sendReply (sender, REPLY_ACCESS_DENIED, 0);
-                  else
-                     Config_Typed_Service.Handle (Typed_Objects, Authorities, sender, msg);
+                  sendReply (From, (if Attached then REPLY_OK else REPLY_ERR), 0);
+                  if Attached then
+                     debugPrint ("Config: storage worker attached" & LF);
                   end if;
-               when CuBit.Config_Inspection.Operation'Enum_Rep (CuBit.Config_Inspection.Read_Value) |
-                    CuBit.Config_Inspection.Operation'Enum_Rep (CuBit.Config_Inspection.List_Keys) |
-                    CuBit.Config_Inspection.Operation'Enum_Rep (CuBit.Config_Inspection.Probe) =>
-                  handleInspection (sender, msg);
-               when CuBit.Config_Protocol.Operation'Enum_Rep (CuBit.Config_Protocol.Get_Value) =>
-                  Handle_Data (sender, msg, CuBit.Config_Protocol.Get_Value);
-               when CuBit.Config_Protocol.Operation'Enum_Rep (CuBit.Config_Protocol.Set_Value) =>
-                  Handle_Data (sender, msg, CuBit.Config_Protocol.Set_Value);
-               when CuBit.Config_Protocol.Operation'Enum_Rep (CuBit.Config_Protocol.Delete_Value) =>
-                  Handle_Data (sender, msg, CuBit.Config_Protocol.Delete_Value);
-               when CuBit.Config_Protocol.Operation'Enum_Rep (CuBit.Config_Protocol.List_Keys) =>
-                  Handle_Data (sender, msg, CuBit.Config_Protocol.List_Keys);
-               when OP_SET_ACL =>
-                  handleSetACL (sender, msg);
-               when OP_REVOKE_ACL =>
-                  handleRevokeACL (sender, msg);
-               when DCA.Op_Set_Domain_Ceiling |
-                    DCA.Op_Freeze_Domain |
-                    DCA.Op_Unfreeze_Domain |
-                    DCA.Op_Revoke_Domain =>
-                  handleDomainControl (sender, msg);
-               when others =>
-                  sendReply (sender, REPLY_ERR, 0);
-            end case;
-         end if;
-      end;
-   end loop;
+               end if;
+            end;
+         when Config_Object_Messages.Operation'Enum_Rep (Config_Object_Messages.Open_Collection) |
+              Config_Object_Messages.Operation'Enum_Rep (Config_Object_Messages.Get_Object) |
+              Config_Object_Messages.Operation'Enum_Rep (Config_Object_Messages.Set_Object) |
+              Config_Object_Messages.Operation'Enum_Rep (Config_Object_Messages.Close_Collection) |
+              Config_Object_Messages.Operation'Enum_Rep (Config_Object_Messages.Create_Collection) =>
+            --  Typed object collections are global (not yet domain-partitioned);
+            --  deny non-System domains to prevent cross-zone/cross-user leaks.
+            if Request.senderDomain /= DI.System_Domain then
+               sendReply (From, REPLY_ACCESS_DENIED, 0);
+            else
+               Config_Typed_Service.Handle (Typed_Objects, Authorities, From, Request);
+            end if;
+         when CuBit.Config_Inspection.Operation'Enum_Rep (CuBit.Config_Inspection.Read_Value) |
+              CuBit.Config_Inspection.Operation'Enum_Rep (CuBit.Config_Inspection.List_Keys) |
+              CuBit.Config_Inspection.Operation'Enum_Rep (CuBit.Config_Inspection.Probe) =>
+            handleInspection (From, Request);
+         when CuBit.Config_Protocol.Operation'Enum_Rep (CuBit.Config_Protocol.Get_Value) =>
+            Handle_Data (From, Request, CuBit.Config_Protocol.Get_Value);
+         when CuBit.Config_Protocol.Operation'Enum_Rep (CuBit.Config_Protocol.Set_Value) =>
+            Handle_Data (From, Request, CuBit.Config_Protocol.Set_Value);
+         when CuBit.Config_Protocol.Operation'Enum_Rep (CuBit.Config_Protocol.Delete_Value) =>
+            Handle_Data (From, Request, CuBit.Config_Protocol.Delete_Value);
+         when CuBit.Config_Protocol.Operation'Enum_Rep (CuBit.Config_Protocol.List_Keys) =>
+            Handle_Data (From, Request, CuBit.Config_Protocol.List_Keys);
+         when OP_SET_ACL =>
+            handleSetACL (From, Request);
+         when OP_REVOKE_ACL =>
+            handleRevokeACL (From, Request);
+         when DCA.Op_Set_Domain_Ceiling |
+              DCA.Op_Freeze_Domain |
+              DCA.Op_Unfreeze_Domain |
+              DCA.Op_Revoke_Domain =>
+            handleDomainControl (From, Request);
+         when others =>
+            sendReply (From, REPLY_ERR, 0);
+      end case;
+   end Handle_Config_Request;
+
+   package Config_Service is new CuBit.Foundation.Service
+     (Service_Role              => CuBit.Foundation.Role_ID (DRIVER_CONFIG),
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => True,
+      Init                      => Init_Config,
+      On_Registered             => On_Config_Registered,
+      Handle_Request            => Handle_Config_Request,
+      Quiesce                   => CuBit.Foundation.Stateless_Exit);
+begin
+   Config_Service.Run (Startup.Registration);
 end main;

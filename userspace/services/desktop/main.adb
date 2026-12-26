@@ -251,7 +251,6 @@ with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Notifications;
 with CuBit.Memory_Loans;
 with CuBit.Channels;
-with CuBit.Handles.Devices;
 with CuBit.Handles.Control;
 with CuBit.Handles.Startup;
 with CuBit.Startup_Tables;
@@ -266,9 +265,16 @@ with Desktop_Composition;
 with Compositor_Damage;
 with Compositor_Transition;
 with Desktop_Compositor;
-with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.Authority_Policy;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
+with CuBit.Display.Client;
 
 procedure main is
+   package F   renames CuBit.Foundation;
+   package FAP renames CuBit.Foundation.Authority_Policy;
+   package FRT renames CuBit.Foundation.Runtime;
    procedure debugPrint (Text : String) renames Desktop_Logs.Write;
    package DM renames Desktop_Metrics;
    use type Desktop_Composition_Settings.Scanout_Use;
@@ -566,6 +572,7 @@ procedure main is
    wallpaperGPUKey    : array (Output_Index) of Compositor_Source_Content.Source_Key := [others => 0];
    wallpaperGPUVer    : array (Output_Index) of Unsigned_64 := [others => 0];
    inBandedPass       : Boolean := False;
+   pragma Warnings (Off, inBandedPass);
    type Target_Storage is record
       Slot_Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       Address : System.Address := System.Null_Address;
@@ -1483,6 +1490,7 @@ procedure main is
    --  then Power, which is always last.
    launchMenu : Desktop_Launch.Menu := Desktop_Launch.Defaults;
    LAUNCH_NONE  : constant := 0;
+   pragma Unreferenced (LAUNCH_NONE);
    subtype Launch_Action is Natural;
 
    type Launch_PID_Array is array (Positive range <>) of Process_ID;
@@ -2680,8 +2688,11 @@ procedure main is
    end writeReportLine;
 
    --  Housekeeping slice, at the end of a loop turn: report lines while no
-   --  work is pending (a nonblocking activity check before each line), for
+   --  work is pending (a nonblocking readiness check before each line), for
    --  at most Housekeeping_Slice_Us.
+   function oracleShouldYield return Boolean;
+   function anyWorkerReady return Boolean;
+
    procedure runHousekeeping is
       Started : Unsigned_64;
       Wrote : Boolean := False;
@@ -2689,7 +2700,7 @@ procedure main is
       if reportStep = Report_Done then return; end if;
       Started := dispatchNow;
       while reportStep /= Report_Done loop
-         exit when Wait_For_Activity_Until (0) /= Deadline_Reached;
+         exit when oracleShouldYield or else anyWorkerReady;
          writeReportLine;
          Wrote := True;
          declare Spent : constant Compositor_Elapsed.Sample :=
@@ -9558,6 +9569,7 @@ procedure main is
       regenerateOSSealPair (Use_SHA1 => False);
       debugPrint ("desktop: opened OS Verification Seal pairing modal" & LF);
    end openOSSealPair;
+   pragma Unreferenced (openOSSealPair);
 
    procedure closeOSSealPair (Confirmed : Boolean) is
    begin
@@ -9885,6 +9897,7 @@ procedure main is
    ---------------------------------------------------------------------------
    authorityModalOpen     : Boolean := False;
    authorityModalOK       : Boolean := False;
+   pragma Warnings (Off, authorityModalOK);
    authorityModalPID      : Process_ID := No_Process;
    authorityModalDomain   : Domain_Identities.Domain_Identity := Domain_Identities.System_Domain;
    authorityModalSnap     : Desktop_Trust_Domains.DCA.Authority_Snapshot;
@@ -12704,7 +12717,10 @@ procedure main is
                      zLen : Desktop_Trust_Domains.DCA.Label_Length;
                      zAcc : Unsigned_32;
                      zSh  : Boolean;
-                     pragma Unreferenced (zLbl, zLen, zAcc, zSh);
+                     pragma Warnings (Off, zLbl);
+                     pragma Warnings (Off, zLen);
+                     pragma Warnings (Off, zAcc);
+                     pragma Warnings (Off, zSh);
                   begin
                      Desktop_Trust_Domains.Launchable_Zone_At (I, zId, zLbl, zLen, zAcc, zSh);
                      declare
@@ -12738,7 +12754,6 @@ procedure main is
    end openDesktopContextMenu;
 
    procedure executeDesktopCtxCommand (Cmd : PM.Command; damage : in out Rect) is
-      use type DIG.Item_Count;
       Changed : Boolean := False;
    begin
       if Cmd = DIU.Cmd_None then
@@ -12795,7 +12810,10 @@ procedure main is
                   zLen  : Desktop_Trust_Domains.DCA.Label_Length;
                   zAcc  : Unsigned_32;
                   zSh   : Boolean;
-                  pragma Unreferenced (zLbl, zLen, zAcc, zSh);
+                  pragma Warnings (Off, zLbl);
+                  pragma Warnings (Off, zLen);
+                  pragma Warnings (Off, zAcc);
+                  pragma Warnings (Off, zSh);
                begin
                   if Z_Idx <= Desktop_Trust_Domains.Launchable_Zone_Count then
                      Desktop_Trust_Domains.Launchable_Zone_At (Z_Idx, zId, zLbl, zLen, zAcc, zSh);
@@ -13420,7 +13438,6 @@ procedure main is
    --  yields to any waiting work.
    Repaint_Check_Band_Rows : constant := 64;
    repaintYields : Unsigned_64 := 0;
-   function oracleShouldYield return Boolean;
 
    procedure checkFullRepaint is
       Now : constant Unsigned_64 := nowMs;
@@ -22167,7 +22184,10 @@ procedure main is
                zLen : Desktop_Trust_Domains.DCA.Label_Length;
                zAcc : Unsigned_32;
                zSh  : Boolean;
-               pragma Unreferenced (zLbl, zLen, zAcc, zSh);
+               pragma Warnings (Off, zLbl);
+               pragma Warnings (Off, zLen);
+               pragma Warnings (Off, zAcc);
+               pragma Warnings (Off, zSh);
             begin
                damage := unionRect (damage, inflateRect (launchMenuArea, 4));
                if zIdx = cnt + 1 and then launchZoneEntry in 1 .. launchMenu.Count then
@@ -23094,10 +23114,10 @@ procedure main is
                declare
                   use type DIU.Modal_Outcome;
                   Mods    : constant UIK.Modifier_Set :=
-                    (UIK.Shift => desktopShiftDown,
+                    [UIK.Shift => desktopShiftDown,
                      UIK.Ctrl  => desktopCtrlDown,
                      UIK.Alt   => desktopAltDown,
-                     UIK.Super => desktopSuperDown);
+                     UIK.Super => desktopSuperDown];
                   Changed : Boolean := False;
                   Outc    : DIU.Modal_Outcome := DIU.Outcome_None;
                begin
@@ -23114,10 +23134,10 @@ procedure main is
                   Work    : constant Rect := desktopWorkArea;
                   Old_Cov : constant CuBit.UI.Rect := PM.Covered (desktopCtxState);
                   Mods    : constant UIK.Modifier_Set :=
-                    (UIK.Shift => desktopShiftDown,
+                    [UIK.Shift => desktopShiftDown,
                      UIK.Ctrl  => desktopCtrlDown,
                      UIK.Alt   => desktopAltDown,
-                     UIK.Super => desktopSuperDown);
+                     UIK.Super => desktopSuperDown];
                   Chosen  : PM.Command := PM.NO_COMMAND;
                   Cons    : Boolean := False;
                begin
@@ -23979,10 +23999,6 @@ procedure main is
       handleEvent (CuBit.Input.To_Message (Words), No_Process, inputRunning, Ring_Source => Source);
    end deliverRingReport;
 
-   --  Sleep until work or Deadline. A kernel notice that woke Desktop (a
-   --  source or surface ring's doorbell, a ring's end) comes back in the
-   --  same call and is handled here: one call per wake, not a wake and a
-   --  poll.
    --  Idle glyph warming. A glyph's first use rasterizes it into the glyph
    --  cache (~110 us each in QEMU), on the frame that first shows it: a new
    --  window's title cost that frame ~1.4 ms. While Desktop has nothing to
@@ -24021,23 +24037,6 @@ procedure main is
          debugPrint ("desktop: glyph cache warmed" & LF);
       end if;
    end warmGlyphs;
-
-   function waitForActivity (Deadline : Unsigned_64; running : in out Boolean) return Activity_Result is
-      Notice : aliased Message;
-      Woke : Wake_Result;
-   begin
-      Wait_For_Activity_Or_Event (Deadline, Notice, Woke);
-      case Woke is
-         when Event_Taken =>
-            if not ringNotice (Notice, No_Process) then
-               handleEvent (Notice, No_Process, running);
-            end if;
-            return Work_Available;
-         when Work_Available => return Work_Available;
-         when Deadline_Reached => return Deadline_Reached;
-         when Unavailable => return Unavailable;
-      end case;
-   end waitForActivity;
 
    --  Desktop's calls to display.svc never wait forever: a display
    --  stuck behind the GPU driver fails the call (the caller treats it
@@ -24421,15 +24420,21 @@ procedure main is
                   --  Nothing lent yet: copy frames to Display instead.
                   debugPrint ("desktop: display lent no scanout buffer; copying frames" & LF);
                   P.Lent := False;
-                  Response := CuBit.Desktop_Messages.From_Wire (DSP.With_Output
-                    (PW.Encode (PW.Attachment'(B, (Unsigned_64 (B), Layout))), Output));
-                  Response.tag := CuBit.Memory_Loans.Call_Lending
-                    (Desktop_Endpoints.Display_Service, Response, P.Targets (B).Slot_Loan,
-                     Writable => False,
-                     Deadline => CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms));
-                  if Response.tag.label /= PW.Attach_Buffer or else Response.tag.length /= 1 or else
-                    Response.tag.protocol /= 0 or else Response.tag.reserved /= 0 or else Response.words (0) /= 0
-                  then closeOutput (Output); return; end if;
+                  declare
+                     Attach_Outcome : CuBit.Display.Client.Call_Outcome;
+                  begin
+                     CuBit.Display.Client.Pool_Attach_Buffer
+                       (Target      => Desktop_Endpoints.Display_Service,
+                        Attachment  => (B, (Unsigned_64 (B), Layout)),
+                        Loan        => P.Targets (B).Slot_Loan,
+                        Output      => Output,
+                        Outcome     => Attach_Outcome,
+                        Deadline_Ms => F.Milliseconds (Display_Call_Deadline_Ms));
+                     if not CuBit.Display.Client.Succeeded (Attach_Outcome) then
+                        closeOutput (Output);
+                        return;
+                     end if;
+                  end;
                   goto Next_Slot;
                end if;
                if not Res.Answered or else not Loan.Valid or else Loan.Value.Buffer /= B or else
@@ -24463,13 +24468,21 @@ procedure main is
                end if;
             end;
          else
-            Response.tag := CuBit.Memory_Loans.Call_Lending
-              (Desktop_Endpoints.Display_Service, Response, P.Targets (B).Slot_Loan,
-               Writable => False,
-               Deadline => CuBit.Messages.Deadline_After (Display_Call_Deadline_Ms));
-            if Response.tag.label /= PW.Attach_Buffer or else Response.tag.length /= 1 or else
-              Response.tag.protocol /= 0 or else Response.tag.reserved /= 0 or else Response.words (0) /= 0
-            then closeOutput (Output); return; end if;
+            declare
+               Attach_Outcome : CuBit.Display.Client.Call_Outcome;
+            begin
+               CuBit.Display.Client.Pool_Attach_Buffer
+                 (Target      => Desktop_Endpoints.Display_Service,
+                  Attachment  => (B, (Unsigned_64 (B), Layout)),
+                  Loan        => P.Targets (B).Slot_Loan,
+                  Output      => Output,
+                  Outcome     => Attach_Outcome,
+                  Deadline_Ms => F.Milliseconds (Display_Call_Deadline_Ms));
+               if not CuBit.Display.Client.Succeeded (Attach_Outcome) then
+                  closeOutput (Output);
+                  return;
+               end if;
+            end;
          end if;
          <<Next_Slot>> null;
       end loop;
@@ -25516,7 +25529,7 @@ procedure main is
       package DCN renames Desktop_Config_Notify;
       package OD  renames CuBit.Output_Discovery;
       package S   renames Desktop_Display_Mode_Settings;
-      use type OM.Mode_Count, Desktop_Mode_Trial.Phase;
+      use type Desktop_Mode_Trial.Phase;
       Slot_Raw   : constant Unsigned_64 := Req.words (0);
       Query_Idx  : constant Unsigned_64 := Req.words (1);
       Reply_Msg  : Message := NULL_MESSAGE;
@@ -26072,1298 +26085,1477 @@ procedure main is
          0, Desktop_Renderer_Report.GR.Milliseconds (nowMs)));
    end Start_Renderer;
 
-   ret      : Unsigned_64;
-   from     : Process_ID;
-   msg      : Message;
-   found    : Boolean;
-   running  : Boolean := True;
-   displayInfoOk : Boolean := False;
-begin
-   CuBit.Handles.IPC.Accept_Handles (4);
-   --  ABI-002: Desktop's debug text (every debugPrint, this program's
-   --  and the runtime's) goes into its logstore ring from here on, never
-   --  to the kernel console; Desktop_Logs' records share that ring.
-   CuBit.Console_Route.Route_To (Startup.Logstore);
-   debugPrint ("desktop: starting" & LF);
-   --  Timing builds: which calls each loop phase makes (DESKTOP-CALL-SITES).
-   CuBit.Call_Census.Enabled := Desktop_Timing_Policy.Enabled;
-   declare
-      Allocated : Boolean;
+   function anyWorkerReady return Boolean is
+     ((if not launchMenuOpen then Desktop_Async_Worker.Has_Ready
+       else Desktop_Procmgr_Worker.Has_Ready
+         or else Desktop_Power_Refresh.Has_Ready
+         or else Desktop_Network_Refresh.Has_Ready
+         or else Desktop_Trust_Domains.Has_Ready
+         or else Desktop_Config_Sync.Has_Ready
+         or else Desktop_Icon_FS.Snapshot_Ready
+         or else Desktop_Icon_FS.Command_Result_Ready));
+
+   running              : Boolean := True;
+   Slept_Last_Turn      : Boolean := False;
+   Slept_With_GPU_Wait  : Boolean := False;
+   Last_Sleep_Start_Ms  : Unsigned_64 := 0;
+   Last_GPU_Wait_Mode   : Desktop_GPU_Wake.Wait_Mode := Desktop_GPU_Wake.Timer;
+   Next_Sleep_Due_Ms    : Unsigned_64 := Unsigned_64'Last;
+   Turn_Input_Delivered : Boolean := False;
+   Turn_Had_Event       : Boolean := False;
+   Turn_Requests_Taken  : Boolean := False;
+   Turn_Request_Batch   : DB.Request_Batch := DB.New_Requests (0);
+
+   procedure Init_Desktop (OK : out Boolean) is
+      Allocated : Boolean := False;
+      Rings_OK  : Boolean := False;
    begin
+      OK := False;
+      debugPrint ("desktop: starting" & LF);
+      --  Timing builds: which calls each loop phase makes (DESKTOP-CALL-SITES).
+      CuBit.Call_Census.Enabled := Desktop_Timing_Policy.Enabled;
       resizeSurfaceTables (INITIAL_SURFACES, Allocated);
       if not Allocated then
          debugPrint ("desktop: no memory for the surface table" & LF);
          return;
       end if;
-   end;
-   --  Windows' surface rings (IPC-004). Without them a toolkit window
-   --  cannot open (the synchronous calls stay for the other clients).
-   declare
-      Ready : Boolean;
-   begin
-      Rings.Configure (Ready);
-      if not Ready then
+      --  Windows' surface rings (IPC-004). Without them a toolkit window
+      --  cannot open (the synchronous calls stay for the other clients).
+      Rings.Configure (Rings_OK);
+      if not Rings_OK then
          debugPrint ("desktop: no memory for surface rings: windows cannot open" & LF);
       end if;
-   end;
-   --  The display timing page, offered for renderers that ask for it;
-   --  before registering, so a launch waiting for Desktop to register
-   --  finds it offered (procmgr's Publication_Owner_Role).
-   Desktop_Display_Timing.Offer;
-   --  Announce the session before anything slow (configuration, wallpaper
-   --  reads): a framebuffer shell started next to the desktop checks this
-   --  and leaves the display to it (shell setupDisplayPresent).
-   ret := registerDriver (DRIVER_DESKTOP, Startup.Registration);
-   if ret = Unsigned_64'Last then
-      debugPrint ("desktop: register failed" & LF);
-   end if;
-   Desktop_Wallpaper_Assets.Load_Catalog;
-   Read_Appearance;
-   Desktop_Wallpaper_Assets.Prepare (appearance);
-   Desktop_Icon_Assets.Load;
-   Load_Launch_Menu;
-   Load_Key_Repeat;
-   Load_Input_Settings;
-   Load_GPU_Power;
-   Load_Composition;
-   Load_Layer_Policy;
-   --  GPU-014: composing on the CPU by policy is known now, before any
-   --  frame: the report has Desktop's path even if Desktop dies early.
-   if Desktop_Renderer_Report.Composes_On_CPU (uiComposition) then
-      Desktop_Renderer_Report.Post (Desktop_Renderer_Report.Output_Entry
-        ((CPU_Policy => True, others => <>), 0, Desktop_Renderer_Report.GR.Milliseconds (nowMs)));
-   end if;
-   Load_Display_Scale;
-   Load_Screen_Power;
-   Load_Display_Modeset;
-   Desktop_Launch_Refresh.Initialize;
-   Desktop_Launch_Refresh.Request;
+      --  The display timing page, offered for renderers that ask for it;
+      --  before registering, so a launch waiting for Desktop to register
+      --  finds it offered (procmgr's Publication_Owner_Role).
+      Desktop_Display_Timing.Offer;
+      OK := True;
+   end Init_Desktop;
 
-   --  Real-time compositor & input-path urgency (SCHED-001): admitting Desktop
-   --  in LATENCY_REALTIME keeps input drains, hardware-cursor moves, and CPU
-   --  frame composition in Band 0 ahead of CPU-bound apps (up to 2.5 ms every
-   --  10 ms, safely demoting to NORMAL_BAND if a large repaint exceeds budget)
-   --  while still lending Band-1 urgent turns to apps and services it wakes.
-   if Startup.Urgency.Present then
-      ret := CuBit.Handles.Devices.Reserve_Realtime
-        (Period_Us => Urgency_Period_Us, Budget_Us => Urgency_Budget_Us,
-         Flags     => 0, Authority => Startup.Urgency.Value);
-      debugPrint ((if ret = Unsigned_64'Last
-                   then "desktop: urgency refused (input wakes are ordinary)"
-                   else "desktop: urgency reserved for the input path (realtime 2000/10000 us + 500 us cursor)") & LF);
-   else
-      debugPrint ("desktop: no urgency grant (input wakes are ordinary)" & LF);
-   end if;
-
-   --  Validate the initial output before acquiring presentation buffers and
-   --  starting the desktop session. Applications launch through Apps.
-   queryDisplayInfo (displayInfoOk);
-   if not displayInfoOk or else fbWidth not in 1 .. Natural (DP.Pixel_Extent'Last) or else
-     fbHeight not in 1 .. Natural (DP.Pixel_Extent'Last)
-   then
-      debugPrint ("desktop: display setup failed" & LF);
-      ret := syscall (SYSCALL_EXIT, 1);
-      return;
-   end if;
-   debugPrint ("desktop: display info ready" & LF);
-
-   declare
-      activeOk : Boolean;
+   procedure On_Desktop_Registered is
+      displayInfoOk : Boolean := False;
+      RT_OK         : Boolean := False;
    begin
-      activateInternalSession (activeOk);
-      if activeOk then
-         debugPrint ("desktop: internal shell active" & LF);
+      Desktop_Wallpaper_Assets.Load_Catalog;
+      Read_Appearance;
+      Desktop_Wallpaper_Assets.Prepare (appearance);
+      Desktop_Icon_Assets.Load;
+      Load_Launch_Menu;
+      Load_Key_Repeat;
+      Load_Input_Settings;
+      Load_GPU_Power;
+      Load_Composition;
+      Load_Layer_Policy;
+      --  GPU-014: composing on the CPU by policy is known now, before any
+      --  frame: the report has Desktop's path even if Desktop dies early.
+      if Desktop_Renderer_Report.Composes_On_CPU (uiComposition) then
+         Desktop_Renderer_Report.Post (Desktop_Renderer_Report.Output_Entry
+           ((CPU_Policy => True, others => <>), 0, Desktop_Renderer_Report.GR.Milliseconds (nowMs)));
+      end if;
+      Load_Display_Scale;
+      Load_Screen_Power;
+      Load_Display_Modeset;
+      Desktop_Launch_Refresh.Initialize;
+      Desktop_Launch_Refresh.Request;
+
+      --  Real-time compositor & input-path urgency (SCHED-001): admitting Desktop
+      --  in LATENCY_REALTIME keeps input drains, hardware-cursor moves, and CPU
+      --  frame composition in Band 0 ahead of CPU-bound apps (up to 2.5 ms every
+      --  10 ms, safely demoting to NORMAL_BAND if a large repaint exceeds budget)
+      --  while still lending Band-1 urgent turns to apps and services it wakes.
+      if Startup.Urgency.Present then
+         FRT.Reserve_Realtime
+           (Period_Us => FRT.Microseconds (Urgency_Period_Us),
+            Budget_Us => FRT.Microseconds (Urgency_Budget_Us),
+            Authority => Startup.Urgency.Value,
+            OK        => RT_OK);
+         debugPrint ((if not RT_OK
+                      then "desktop: urgency refused (input wakes are ordinary)"
+                      else "desktop: urgency reserved for the input path (realtime 2000/10000 us + 500 us cursor)") & LF);
       else
-         debugPrint ("desktop: waiting for shell client" & LF);
+         debugPrint ("desktop: no urgency grant (input wakes are ordinary)" & LF);
       end if;
-      answerDeferredCreates;
-   end;
 
-   initDesktopLayers;
-   Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Entered);
-   declare Bootstrap_Ready : Boolean; begin
-      --  Gather startup warnings into logstore/serial telemetry before
-      --  presenting the initial Desktop scene and starting the GPU renderer.
-      Desktop_Bootstrap_Logs.Gather_Before_Bootstrap;
-      Present_Bootstrap (Bootstrap_Ready);
-      if not Bootstrap_Ready then
-         debugPrint ("DESKTOP-BOOTSTRAP: unconfirmed; software event loop selected" & LF);
-         -- Preserve Transfer/Pool ownership exactly. Normal bounded dispatch
-         -- can handle input and later authenticated completion; the output
-         -- pump still refuses writes to Display-owned storage. Never treat
-         -- timeout as retirement, or initialize a GPU over uncertain storage.
-         Bootstrap_CPU := False;
+      --  Validate the initial output before acquiring presentation buffers and
+      --  starting the desktop session. Applications launch through Apps.
+      queryDisplayInfo (displayInfoOk);
+      if not displayInfoOk or else fbWidth not in 1 .. Natural (DP.Pixel_Extent'Last) or else
+        fbHeight not in 1 .. Natural (DP.Pixel_Extent'Last)
+      then
+         debugPrint ("desktop: display setup failed" & LF);
+         exitCompositor (1);
       end if;
-      Start_Renderer (Allow_GPU => Bootstrap_Ready);
-   end;
-   Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Selected);
-   CuBit.Handles.Control.Bind_Launch_Notices
-     (Desktop_Endpoints.Process_Manager, With_Wake => True);
-   Desktop_Async_Worker.Start;
-   Desktop_Config_Sync.Start;
-   Desktop_Config_Sync.Set_Active_Scene_Key (currentConnectedSceneKey);
-   Desktop_Asset_Files.Init_Events;
-   Desktop_Icon_FS.Start;
-   rebuildDesktopIconsGrid;
-   syncDesktopIconsScope (Force => True);
-   Desktop_Trust_Domains.Start_Worker;
-   Desktop_Procmgr_Worker.Start
-     (CuBit.Handles.Startup.Process_Named (CuBit.Startup_Tables.Self_Process_Text),
-      Startup.Process_Observer);
-   if Desktop_Procmgr_Worker.Ready then
-      CuBit.Handles.Control.Defer_Launch_Notices (True);
-      Desktop_Procmgr_Worker.Request_List;
-      Desktop_Procmgr_Worker.Request_Exit_Notice;
-   end if;
+      debugPrint ("desktop: display info ready" & LF);
 
-   declare
-      function anyWorkerReady return Boolean is
-        ((if not launchMenuOpen then Desktop_Async_Worker.Has_Ready
-          else Desktop_Procmgr_Worker.Has_Ready
-            or else Desktop_Power_Refresh.Has_Ready
-            or else Desktop_Network_Refresh.Has_Ready
-            or else Desktop_Trust_Domains.Has_Ready
-            or else Desktop_Config_Sync.Has_Ready
-            or else Desktop_Icon_FS.Snapshot_Ready
-            or else Desktop_Icon_FS.Command_Result_Ready));
-   begin
-
-   while running or else not shutdownRequested
-     or else (not shutdownDrainTimedOut and then (outputDrainRequested or else sourceRetirementPending))
-   loop
       declare
-         eventMsg   : Message;
-         eventPublisher : Process_ID := No_Process;
-         eventFound : Boolean := False;
-         --  The input source rings delivered reports this turn.
-         inputDelivered : Boolean := False;
-         activity : Activity_Result;
-         inputBatch : DB.Input_Batch := DB.New_Input;
-         procedure Drain_Events is
-            Seen : CuBit.Readiness.Count;
-         begin
-            DB.Begin_Input_Phase (inputBatch, dispatchNow);
-            while CuBit.Readiness.Pending (deskReady, CuBit.Readiness.Events) and then
-              running and then DB.Can_Input (inputBatch, dispatchNow)
-            loop
-               Seen := CuBit.Readiness.Produced (CuBit.Readiness.Events);
-               eventFound := Poll_Event (eventMsg, eventPublisher);
-               if not eventFound then
-                  CuBit.Readiness.Caught_Up (deskReady, CuBit.Readiness.Events, Seen);
-                  exit;
-               end if;
-               --  Every event is counted before it can be taken (IPC-010):
-               --  a drain that took every counted event stops without an
-               --  empty poll.
-               CuBit.Readiness.Took (deskReady, CuBit.Readiness.Events);
-               DB.Charge_Input (inputBatch);
-               if Desktop_Timing_Policy.Enabled then
-                  for S of pendingLaunches loop
-                     if S.Active and then not S.Input_Announced then
-                        S.Input_Announced := True;
-                        debugPrint ("desktop: input during launch token=" & Decimal (S.Token) & LF);
-                     end if;
-                  end loop;
-               end if;
-               if Presentation_Test_Policy.Enabled and then
-                 CP.Current (presentations (primaryOutput).Transfer) = CP.In_Flight
-               then
-                  -- Test-only: the first event may precede the reader's hold.
-                  -- Record each bounded dispatch so later progress is visible.
-                  debugPrint ("desktop: input during frame" &
-                    CP.Token (presentations (primaryOutput).Transfer)'Image & LF);
-               end if;
-               --  A surface ring's wake or end is not input.
-               if not ringNotice (eventMsg, eventPublisher) then
-                  declare Started : constant Unsigned_64 := timingNow;
-                  begin
-                     if pendingInputUs = Compositor_Elapsed.Unavailable then
-                        pendingInputUs := dispatchNow;
-                     end if;
-                     handleEvent (eventMsg, eventPublisher, running);
-                     noteTiming (Input_Dispatch, Started);
-                  end;
-               end if;
-            end loop;
-         end Drain_Events;
-         requestsTaken : Boolean := False;
-         procedure Drain_Requests is
-            Batch : DB.Request_Batch := DB.New_Requests (dispatchNow);
-            Seen : CuBit.Readiness.Count;
-         begin
-            found := False;
-            while CuBit.Readiness.Pending (deskReady, CuBit.Readiness.Requests) and then
-              running and then DB.Can_Request (Batch, dispatchNow, framePending)
-            loop
-               Seen := CuBit.Readiness.Produced (CuBit.Readiness.Requests);
-               Poll_Service_Request (from, msg, found);
-               if not found then
-                  CuBit.Readiness.Caught_Up (deskReady, CuBit.Readiness.Requests, Seen);
-                  exit;
-               end if;
-               CuBit.Readiness.Took (deskReady, CuBit.Readiness.Requests);
-               declare Started : constant Unsigned_64 := timingNow;
-               begin
-                  if Diagnostic_Requests < Unsigned_64'Last then Diagnostic_Requests := Diagnostic_Requests + 1; end if;
-                  handleRequest (from, msg);
-                  noteTiming (Request_Dispatch, Started);
-                  if handoffCommitRequested then
-                     Desktop_Logs.Write ("desktop: handoff committed; releasing display" & LF);
-                     running := False;
-                  end if;
-               end;
-               requestsTaken := True;
-               DB.Charge_Request (Batch);
-            end loop;
-         end Drain_Requests;
+         activeOk : Boolean;
       begin
-         if Diagnostic_Loops < Unsigned_64'Last then Diagnostic_Loops := Diagnostic_Loops + 1; end if;
-         turnStartedUs := dispatchNow;
-         turnWork := (statsEvents, statsRequests, statsPresentOps);
-         phaseMark (Phase_Wait);
-         --  The input source rings first, oldest acquisition first: what
-         --  woke Desktop is usually a keypress, and taking it costs no call,
-         --  so nothing else in the turn goes ahead of it.
+         activateInternalSession (activeOk);
+         if activeOk then
+            debugPrint ("desktop: internal shell active" & LF);
+         else
+            debugPrint ("desktop: waiting for shell client" & LF);
+         end if;
+         answerDeferredCreates;
+      end;
+
+      initDesktopLayers;
+      Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Entered);
+      declare Bootstrap_Ready : Boolean; begin
+         --  Gather startup warnings into logstore/serial telemetry before
+         --  presenting the initial Desktop scene and starting the GPU renderer.
+         Desktop_Bootstrap_Logs.Gather_Before_Bootstrap;
+         Present_Bootstrap (Bootstrap_Ready);
+         if not Bootstrap_Ready then
+            debugPrint ("DESKTOP-BOOTSTRAP: unconfirmed; software event loop selected" & LF);
+            -- Preserve Transfer/Pool ownership exactly. Normal bounded dispatch
+            -- can handle input and later authenticated completion; the output
+            -- pump still refuses writes to Display-owned storage. Never treat
+            -- timeout as retirement, or initialize a GPU over uncertain storage.
+            Bootstrap_CPU := False;
+         end if;
+         Start_Renderer (Allow_GPU => Bootstrap_Ready);
+      end;
+      Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Selected);
+      CuBit.Handles.Control.Bind_Launch_Notices
+        (Desktop_Endpoints.Process_Manager, With_Wake => True);
+      Desktop_Async_Worker.Start;
+      Desktop_Config_Sync.Start;
+      Desktop_Config_Sync.Set_Active_Scene_Key (currentConnectedSceneKey);
+      Desktop_Asset_Files.Init_Events;
+      Desktop_Icon_FS.Start;
+      rebuildDesktopIconsGrid;
+      syncDesktopIconsScope (Force => True);
+      Desktop_Trust_Domains.Start_Worker;
+      Desktop_Procmgr_Worker.Start
+        (CuBit.Handles.Startup.Process_Named (CuBit.Startup_Tables.Self_Process_Text),
+         Startup.Process_Observer);
+      if Desktop_Procmgr_Worker.Ready then
+         CuBit.Handles.Control.Defer_Launch_Notices (True);
+         Desktop_Procmgr_Worker.Request_List;
+         Desktop_Procmgr_Worker.Request_Exit_Notice;
+      end if;
+   end On_Desktop_Registered;
+
+   procedure On_Desktop_Event
+     (Item : CuBit.Control_Events.Event;
+      Done : in out Boolean)
+   is
+      use type CuBit.Control_Events.Event_Kind;
+      use type CuBit.Control_Events.Control_Kind;
+   begin
+      if Item.Kind = CuBit.Control_Events.Control then
+         if Item.Control = CuBit.Control_Events.Stop then
+            running := False;
+            Done := True;
+         end if;
+         return;
+      end if;
+
+      if Item.Kind in CuBit.Control_Events.Grant_Revoked | CuBit.Control_Events.Grant_Returned then
          declare
-            Delivered : Natural;
+            Evt_Msg : constant Message :=
+              (tag          => (label    => (if Item.Kind = CuBit.Control_Events.Grant_Revoked
+                                             then CuBit.Control_Events.Grant_Revoked_Label
+                                             else CuBit.Control_Events.Grant_Returned_Label),
+                                length   => CuBit.Control_Events.Grant_Event_Words,
+                                protocol => 0,
+                                ipc      => No_IPC_Flags,
+                                reserved => 0),
+               authorityTag => 0,
+               words        => [Item.Slot, Item.Generation, To_Word (Item.Peer), 0],
+               senderDomain => <>);
          begin
-            deferPointerPlane := True;
-            Inputs.Drain (Delivered);
-            flushPointerPlane;
-            inputDelivered := Delivered > 0;
-            if not inputRunning then
-               running := False;
+            Turn_Had_Event := True;
+            if Desktop_Timing_Policy.Enabled then
+               for S of pendingLaunches loop
+                  if S.Active and then not S.Input_Announced then
+                     S.Input_Announced := True;
+                     debugPrint ("desktop: input during launch token=" & Decimal (S.Token) & LF);
+                  end if;
+               end loop;
+            end if;
+            if Presentation_Test_Policy.Enabled and then
+              CP.Current (presentations (primaryOutput).Transfer) = CP.In_Flight
+            then
+               debugPrint ("desktop: input during frame" &
+                 CP.Token (presentations (primaryOutput).Transfer)'Image & LF);
+            end if;
+            if not ringNotice (Evt_Msg, No_Process) then
+               handleEvent (Evt_Msg, No_Process, running);
+               if not running then
+                  Done := True;
+               end if;
             end if;
          end;
-         if CuBit.Messages.Take_Wake_Badge
-           (CuBit.Handles.Notifications.Self_Root_Badge
-            or Desktop_Async_Worker.Worker_Wake_Badge
-            or Desktop_Renderer_Worker.Worker_Wake_Badge)
-         then
-            null;
+      end if;
+   end On_Desktop_Event;
+
+   function Handle_Desktop_Handoff
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean) return Boolean
+   is
+      Handled : Boolean := False;
+   begin
+      handleDesktopHandoff (From, Request, Handled);
+      if Handled then
+         CuBit.Readiness.Took (deskReady, CuBit.Readiness.Requests);
+         statsRequests := statsRequests + 1;
+         if handoffCommitRequested then
+            Desktop_Logs.Write ("desktop: handoff committed; releasing display" & LF);
+            running := False;
+            Done := True;
          end if;
-         if CuBit.Messages.Take_Wake_Badge
-           (CuBit.Handles.Notifications.Notice_Root_Badge)
-           and then Desktop_Procmgr_Worker.Ready
-         then
-            Desktop_Procmgr_Worker.Request_Exit_Notice;
-         end if;
-         if Desktop_Procmgr_Worker.Exit_Notice_Ready then
-            declare
-               Exit_Found : Boolean;
-               Exit_Msg   : Message;
-            begin
-               Desktop_Procmgr_Worker.Take_Exit_Notice (Exit_Found, Exit_Msg);
-               if Exit_Found then
-                  handleEvent (Exit_Msg, No_Process, running);
+      end if;
+      return Handled;
+   end Handle_Desktop_Handoff;
+
+   procedure Handle_Desktop_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      Started : constant Unsigned_64 := timingNow;
+   begin
+      CuBit.Readiness.Took (deskReady, CuBit.Readiness.Requests);
+      if Diagnostic_Requests < Unsigned_64'Last then
+         Diagnostic_Requests := Diagnostic_Requests + 1;
+      end if;
+      handleRequest (From, Request);
+      noteTiming (Request_Dispatch, Started);
+      Turn_Requests_Taken := True;
+      if DB.Requests (Turn_Request_Batch) < DB.Idle_Request_Limit then
+         DB.Charge_Request (Turn_Request_Batch);
+      end if;
+      if not running then
+         Done := True;
+      end if;
+   end Handle_Desktop_Request;
+
+   procedure Drain_Worker_And_Display_Events (Done : in out Boolean) is
+   begin
+      if CuBit.Messages.Take_Wake_Badge
+        (CuBit.Handles.Notifications.Self_Root_Badge
+         or Desktop_Async_Worker.Worker_Wake_Badge
+         or Desktop_Renderer_Worker.Worker_Wake_Badge)
+      then
+         null;
+      end if;
+      if CuBit.Messages.Take_Wake_Badge
+        (CuBit.Handles.Notifications.Notice_Root_Badge)
+        and then Desktop_Procmgr_Worker.Ready
+      then
+         Desktop_Procmgr_Worker.Request_Exit_Notice;
+      end if;
+      if Desktop_Procmgr_Worker.Exit_Notice_Ready then
+         declare
+            Exit_Found : Boolean;
+            Exit_Msg   : Message;
+         begin
+            Desktop_Procmgr_Worker.Take_Exit_Notice (Exit_Found, Exit_Msg);
+            if Exit_Found then
+               handleEvent (Exit_Msg, No_Process, running);
+               if not running then
+                  Done := True;
                end if;
-            end;
-         end if;
-         while Desktop_Procmgr_Worker.Launch_Ready loop
-            declare
-               Done_Token : Unsigned_64;
-               Done_OK    : Boolean;
-               Done_Reply : Message;
-               Done_Child : CuBit.Launching.Child;
-            begin
-               Desktop_Procmgr_Worker.Take_Launch (Done_Token, Done_OK, Done_Reply, Done_Child);
-               exit when Done_Token = 0;
-               collectLaunch (Done_Token, Done_OK, Done_Reply, Done_Child);
-            end;
-         end loop;
-         --  Periodic hung-app & orphan-close check (every 250 ms).
-         if nowMs >= lastHangCheckMs + 250 then
-            lastHangCheckMs := nowMs;
-            for i in store.Surfaces'Range loop
-               if store.Surfaces (i).used and then store.Surfaces (i).owner /= No_Process then
-                  if not forceQuitOpen
-                    and then store.Surfaces (i).closeRequestedMs /= 0
-                    and then nowMs >= store.Surfaces (i).closeRequestedMs + 2_000
-                  then
-                     openForceQuitModal (i);
-                  elsif not store.Surfaces (i).notResponding
-                    and then store.Surfaces (i).unackedSinceMs /= 0
-                    and then nowMs >= store.Surfaces (i).unackedSinceMs + 5_000
-                  then
-                     store.Surfaces (i).notResponding := True;
-                     scheduleRedrawRect (surfaceRect (store.Surfaces (i)));
-                  end if;
-               end if;
-            end loop;
-            for Slot of launchedChildren loop
-               if Slot.Used and then Slot.Closing_Orphan_Due_Ms /= 0
-                 and then nowMs >= Slot.Closing_Orphan_Due_Ms
+            end if;
+         end;
+      end if;
+      while Desktop_Procmgr_Worker.Launch_Ready loop
+         declare
+            Done_Token : Unsigned_64;
+            Done_OK    : Boolean;
+            Done_Reply : Message;
+            Done_Child : CuBit.Launching.Child;
+         begin
+            Desktop_Procmgr_Worker.Take_Launch (Done_Token, Done_OK, Done_Reply, Done_Child);
+            exit when Done_Token = 0;
+            collectLaunch (Done_Token, Done_OK, Done_Reply, Done_Child);
+         end;
+      end loop;
+      --  Periodic hung-app & orphan-close check (every 250 ms).
+      if nowMs >= lastHangCheckMs + 250 then
+         lastHangCheckMs := nowMs;
+         for i in store.Surfaces'Range loop
+            if store.Surfaces (i).used and then store.Surfaces (i).owner /= No_Process then
+               if not forceQuitOpen
+                 and then store.Surfaces (i).closeRequestedMs /= 0
+                 and then nowMs >= store.Surfaces (i).closeRequestedMs + 2_000
                then
+                  openForceQuitModal (i);
+               elsif not store.Surfaces (i).notResponding
+                 and then store.Surfaces (i).unackedSinceMs /= 0
+                 and then nowMs >= store.Surfaces (i).unackedSinceMs + 5_000
+               then
+                  store.Surfaces (i).notResponding := True;
+                  scheduleRedrawRect (surfaceRect (store.Surfaces (i)));
+               end if;
+            end if;
+         end loop;
+         for Slot of launchedChildren loop
+            if Slot.Used and then Slot.Closing_Orphan_Due_Ms /= 0
+              and then nowMs >= Slot.Closing_Orphan_Due_Ms
+            then
+               declare
+                  Child_Obj : constant CuBit.Launching.Child := Slot.Handle;
+               begin
+                  Desktop_Launch_Notice.Mark_Force_Quit (launchWatch, Slot.Process);
+                  Slot := (others => <>);
+                  debugPrint ("desktop: orphan app hung after close; ending pid=" &
+                    Decimal (To_Word (Child_Obj.Process)) & LF);
+                  Desktop_Procmgr_Worker.Request_End_Child (Child_Obj);
+               end;
+            end if;
+         end loop;
+      end if;
+      if Desktop_Procmgr_Worker.List_Ready then
+         declare
+            Listed_Count : Unsigned_64;
+            dead : Rect := (others => 0);
+         begin
+            if ensureProcessListBuffer then
+               Desktop_Procmgr_Worker.Take_List (psBufAddr, PS_BUF_SIZE, Listed_Count);
+               cachedPsCount := Listed_Count;
+               reapDeadClientSurfacesWithList (Listed_Count, dead);
+               if not isEmpty (dead) then
+                  scheduleRedrawRect (dead);
+               end if;
+            else
+               Desktop_Procmgr_Worker.Take_List (System.Null_Address, 0, Listed_Count);
+            end if;
+         end;
+      end if;
+      if Desktop_Trust_Domains.Query_Authority_Ready then
+         declare
+            Snap : Desktop_Trust_Domains.DCA.Authority_Snapshot;
+            OK   : Boolean;
+         begin
+            Desktop_Trust_Domains.Take_Authority (Snap, OK);
+            if authorityModalOpen then
+               authorityModalSnap := Snap;
+               authorityModalOK := OK;
+               scheduleRedrawRect (inflateRect (authorityModalCardRect, 8));
+            end if;
+         end;
+      end if;
+      if Desktop_Trust_Domains.Unlock_Owner_Ready then
+         declare
+            Outcome : Desktop_Trust_Domains.PIN_Unlock_Outcome;
+            Retries : Natural := 0;
+         begin
+            Desktop_Trust_Domains.Take_Unlock_Owner (Outcome, Retries);
+            applyGreeterUnlockResult (Outcome, Retries);
+         end;
+      end if;
+      if Desktop_Trust_Domains.Enter_Guest_Ready then
+         declare
+            guestOK : Boolean := False;
+         begin
+            Desktop_Trust_Domains.Take_Enter_Guest (guestOK);
+            greeterGuestPending := False;
+            if guestOK then
+               focusTopVisibleSurface;
+               debugPrint ("desktop: seat switched to Ephemeral Guest Zone" & LF);
+               scheduleRedrawRect (primaryBounds);
+            else
+               scheduleRedrawRect (inflateRect (greeterCardRect, 4));
+            end if;
+         end;
+      end if;
+      if Desktop_Trust_Domains.Begin_OS_Seal_Pair_Ready then
+         declare
+            Seed_Buf : String (1 .. 64) := [others => ' '];
+            Seed_Len : Natural := 0;
+            OK       : Boolean := False;
+         begin
+            Desktop_Trust_Domains.Take_Begin_OS_Seal_Pair (Seed_Buf, Seed_Len, OK);
+            osSealPairBeginPending := False;
+            if osSealPairOpen then
+               wipeOSSealPairSecrets;
+               if OK and then Seed_Len > 0 then
                   declare
-                     Child_Obj : constant CuBit.Launching.Child := Slot.Handle;
+                     Len      : constant Natural := Natural'Min (Seed_Len, osSealPairSeed'Length);
+                     Algo_Str : constant String :=
+                       (if osSealPairUseSHA1Pending then "SHA1" else "SHA256");
+                     URI      : constant String :=
+                       "otpauth://totp/CuBit:OS?secret="
+                       & Seed_Buf (1 .. Len)
+                       & "&issuer=CuBit&algorithm=" & Algo_Str
+                       & "&digits=6&period=30";
                   begin
-                     Desktop_Launch_Notice.Mark_Force_Quit (launchWatch, Slot.Process);
-                     Slot := (others => <>);
-                     debugPrint ("desktop: orphan app hung after close; ending pid=" &
-                       Decimal (To_Word (Child_Obj.Process)) & LF);
-                     Desktop_Procmgr_Worker.Request_End_Child (Child_Obj);
+                     osSealPairSeed (1 .. Len) := Seed_Buf (1 .. Len);
+                     osSealPairSeedLen := Len;
+                     Auth_QR.Encode (URI, osSealPairQR, osSealPairQROK);
                   end;
                end if;
+               scheduleRedrawRect (inflateRect (osSealPairCardRect, 8));
+            end if;
+            Seed_Buf := [others => ' '];
+            pragma Inspection_Point (Seed_Buf);
+         end;
+      end if;
+      if Desktop_Trust_Domains.Confirm_OS_Seal_Pair_Ready then
+         declare
+            OK : Boolean := False;
+         begin
+            Desktop_Trust_Domains.Take_Confirm_OS_Seal_Pair (OK);
+            osSealPairConfirmPending := False;
+            if osSealPairOpen then
+               if OK then
+                  debugPrint ("desktop: OS Verification Seal paired" & LF);
+               end if;
+               wipeOSSealPairSecrets;
+               osSealPairOpen := False;
+               osSealPairHover := 0;
+               osSealPairPressing := 0;
+               scheduleRedrawRect (primaryBounds);
+            end if;
+         end;
+      end if;
+      --  Fully event-driven Desktop Icons updates (zero background polling):
+      --  filesystem.svc wakes the main thread via Event_Connector (Queue_Watch)
+      --  on any create/copy/rename/delete in @home/Desktop, and bumps the
+      --  shared-memory Namespace generation on volume mount/eject.
+      syncDesktopIconsScope;
+      if not Desktop_Trust_Domains.Is_Locked
+        and then desktopIconGrid.Drag = DIG.Drag_None
+        and then Desktop_Asset_Files.Has_Watch_Change
+      then
+         Desktop_Icon_FS.Request_Refresh;
+      end if;
+      if Desktop_Icon_FS.Snapshot_Ready
+        and then desktopIconGrid.Drag = DIG.Drag_None
+      then
+         declare
+            New_Snap    : Desktop_Icon_FS.Snapshot;
+            Got_Snap    : Boolean := False;
+            Need_Update : Boolean := False;
+         begin
+            Desktop_Icon_FS.Take_Snapshot (New_Snap, Got_Snap);
+            if Got_Snap then
+               if not desktopIconsLayoutLoaded then
+                  desktopIconsLayoutLoaded := True;
+                  if New_Snap.Has_Layout then
+                     desktopIconPrefs := New_Snap.Prefs;
+                     desktopIconGrid.Saved := desktopIconPrefs.Saved;
+                     desktopIconGrid.Saved_Count := desktopIconPrefs.Saved_Count;
+                     Need_Update := True;
+                  end if;
+               end if;
+               if New_Snap.Has_Show and then New_Snap.Show_Icons /= desktopIconsShow then
+                  desktopIconsShow := New_Snap.Show_Icons;
+                  Need_Update := True;
+               end if;
+               if not desktopSnapContentEqual (desktopIconSnap, New_Snap) then
+                  desktopIconSnap := New_Snap;
+                  Need_Update := True;
+               end if;
+               if Need_Update then
+                  rebuildDesktopIconsGrid;
+                  scheduleRedrawRect (desktopWorkArea);
+               end if;
+            end if;
+         end;
+      end if;
+      if Desktop_Icon_FS.Command_Result_Ready then
+         declare
+            Cmd_R : Desktop_Icon_FS.Command_Result;
+            Got_R : Boolean := False;
+            use type Desktop_Icon_FS.Command_Kind;
+         begin
+            Desktop_Icon_FS.Take_Command_Result (Cmd_R, Got_R);
+            if Got_R and then Cmd_R.Kind /= Desktop_Icon_FS.Cmd_Save_Layout then
+               postDesktopIconToast
+                 (Title_Text  => (if Cmd_R.OK then "Desktop" else "Desktop Action Failed"),
+                  Detail_Text => Cmd_R.Detail (1 .. Cmd_R.Detail_Len),
+                  Urgent      => not Cmd_R.OK);
+            end if;
+         end;
+      end if;
+      if Desktop_Config_Sync.Has_Ready then
+         declare
+            Synced : Desktop_Config_Sync.Snapshot;
+            Ready  : Boolean := False;
+            Sync_Damage : Rect := (others => 0);
+            use type CuBit.Appearance.Preferences,
+                     Desktop_Settings.Input_Preferences,
+                     Desktop_Display_Scale_Settings.Preference;
+         begin
+            Desktop_Config_Sync.Take (Synced, Ready);
+            if Ready then
+               if Synced.Has_Appearance and then Synced.Appearance /= appearance then
+                  if themeRevision < Unsigned_64'Last then
+                     appearance := Synced.Appearance;
+                     Load_Theme;
+                     themeRevision := themeRevision + 1;
+                     dragBaseReady := False;
+                     scheduleRedraw;
+                     for S of store.Surfaces loop
+                        if S.used and then S.owner /= No_Process then
+                           queueConfigure (S.id, Unsigned_64 (S.w), Unsigned_64 (S.h));
+                        end if;
+                     end loop;
+                     debugPrint ("desktop: synced appearance " &
+                                 Desktop_Appearance_Settings.Encode (appearance) & LF);
+                  end if;
+               end if;
+               if Synced.Has_Input and then Synced.Input /= inputPrefs then
+                  inputPrefs := Synced.Input;
+                  mouseRemX := 0;
+                  mouseRemY := 0;
+                  touchpadRemX := 0;
+                  touchpadRemY := 0;
+                  keyRepeatSettings :=
+                    (Enabled       => inputPrefs.Key_Repeat_Enabled,
+                     Initial_Delay => KR.Delay_Ms (inputPrefs.Key_Repeat_Delay_Ms),
+                     Rate          => KR.Rate_Hz (inputPrefs.Key_Repeat_Rate_Hz));
+                  if not keyRepeatSettings.Enabled then
+                     KR.Cancel (keyRepeat);
+                  end if;
+                  debugPrint ("desktop: synced input settings" & LF);
+               end if;
+               --  Sync display topology (Extend <-> Mirror), multi-monitor
+               --  arrangement / primary display, and UI scale from settings.app.
+               declare
+                  use type DS.Topology_Kind, DL.Layout, DL.Named_Display_ID;
+                  Active_Key      : constant DS.Scene_Key := currentConnectedSceneKey;
+                  Scene_Matches   : constant Boolean :=
+                    Synced.Has_Display_Scene
+                    and then Active_Key.Len > 0
+                    and then DS.Same_Key (Synced.Display_Scene_Key, Active_Key);
+                  Want_Mirror     : constant Boolean :=
+                    (if Scene_Matches then Synced.Display_Scene.Topology = DS.Mirror
+                     else mirrorActive);
+                  Topology_Diff   : constant Boolean :=
+                    Scene_Matches
+                    and then hasSecondaryMonitor
+                    and then secondaryNativeNum /= 0
+                    and then Want_Mirror /= mirrorActive
+                    and then not displayDrift
+                    and then not outputDrainRequested
+                    and then not outputReopenPending;
+               begin
+                  if Topology_Diff then
+                     DS.Save (displayScenes, Synced.Display_Scene_Key, Synced.Display_Scene);
+                     desiredDisplay :=
+                       (Has_Scene => True,
+                        Key       => observedDisplay.Key,
+                        Topology  => Synced.Display_Scene.Topology,
+                        Modified  => True);
+                     displayDrift := True;
+                     scheduleRedraw;
+                     Desktop_Logs.Write
+                       ("desktop: synced display topology -> " &
+                        (if Want_Mirror then "mirror" else "extend") & LF);
+                  elsif backBufferReady and then desktopLayout.Count > 0 then
+                     declare
+                        Candidate   : DL.Layout := desktopLayout;
+                        Cur_Primary : constant DL.Named_Display_ID :=
+                          desktopLayout.Items (Natural (primaryOutput) + 1).Display;
+                        New_Primary : DL.Named_Display_ID := Cur_Primary;
+                        Want_Auto   : Boolean := displayScale.Auto;
+                        Need_Apply  : Boolean := False;
+                     begin
+                        if Scene_Matches and then not mirrorActive
+                          and then Synced.Display_Scene.Topology = DS.Extend
+                        then
+                           declare
+                              Scene_Cand : DL.Layout := Candidate;
+                              Scene_Prim : DL.Named_Display_ID := New_Primary;
+                              Matched    : Natural := 0;
+                           begin
+                              for I in 1 .. Scene_Cand.Count loop
+                                 if I - 1 <= Natural (Output_Index'Last) then
+                                    declare
+                                       Pos : constant DS.Scene_Output_Count :=
+                                         DS.Find_Output
+                                           (Synced.Display_Scene,
+                                            outputMonitorKeys (Output_Index (I - 1)));
+                                    begin
+                                       if Pos /= 0 then
+                                          declare
+                                             P : DS.Output_Placement renames
+                                               Synced.Display_Scene.Outputs (Pos);
+                                          begin
+                                             if P.X >= 0 and then P.Y >= 0 then
+                                                Scene_Cand.Items (I).Geometry.X :=
+                                                  DG.Output_Origin (P.X);
+                                                Scene_Cand.Items (I).Geometry.Y :=
+                                                  DG.Output_Origin (P.Y);
+                                                if P.Primary then
+                                                   Scene_Prim := Scene_Cand.Items (I).Display;
+                                                end if;
+                                                Matched := Matched + 1;
+                                             end if;
+                                          end;
+                                       end if;
+                                    end;
+                                 end if;
+                              end loop;
+                              if Matched = Scene_Cand.Count
+                                and then DL.Validate (Scene_Cand).Status = DL.Accepted
+                                and then (Scene_Cand /= Candidate or else Scene_Prim /= New_Primary)
+                              then
+                                 Candidate := Scene_Cand;
+                                 New_Primary := Scene_Prim;
+                                 Need_Apply := True;
+                              end if;
+                           end;
+                        end if;
+
+                        if Synced.Has_Scale and then Synced.Scale /= displayScale then
+                           Want_Auto := Synced.Scale.Auto;
+                           for I in 1 .. Candidate.Count loop
+                              if not Synced.Scale.Auto then
+                                 Candidate.Items (I).Geometry.Scale := Synced.Scale.Scale;
+                              else
+                                 Candidate.Items (I).Geometry.Scale := (1, 1);
+                              end if;
+                           end loop;
+                           if Candidate.Count > 1
+                             and then DL.Validate (Candidate).Status /= DL.Accepted
+                           then
+                              for I in 2 .. Candidate.Count loop
+                                 declare
+                                    Snapped  : DL.Layout;
+                                    Accepted : Boolean;
+                                 begin
+                                    CuBit.Display_Arrangement.Move
+                                      (Candidate, I,
+                                       Candidate.Items (I).Geometry.X,
+                                       Candidate.Items (I).Geometry.Y,
+                                       Snapped, Accepted);
+                                    if Accepted then
+                                       Candidate := Snapped;
+                                    end if;
+                                 end;
+                              end loop;
+                           end if;
+                           Need_Apply := True;
+                        end if;
+
+                        if Need_Apply then
+                           Apply_Arrangement (Candidate, New_Primary, Want_Auto, Sync_Damage);
+                           if not isEmpty (Sync_Damage) then
+                              scheduleRedrawRect (Sync_Damage);
+                           end if;
+                        end if;
+                     end;
+                  end if;
+               end;
+               if Synced.Has_Screen_Power and then Synced.Screen_Power /= screenPowerPolicy then
+                  declare
+                     Cmd   : SPW.Output_Power_Command := SPW.Cmd_None;
+                     Now_S : constant Unsigned_64 := nowMs;
+                     Buf   : SPW.Encoded_Buffer;
+                     Last  : Natural := 0;
+                  begin
+                     screenPowerPolicy := Synced.Screen_Power;
+                     SPW.Apply_Policy_Change (screenPower, screenPowerPolicy, SPW.Monotonic_Millis (Now_S), Cmd);
+                     if Cmd /= SPW.Cmd_None then
+                        executeScreenPowerCommand (Cmd, Now_S);
+                     end if;
+                     SPW.Encode_Policy (screenPowerPolicy, Buf, Last);
+                     Desktop_Logs.Write ("desktop: synced screen power " & Buf (1 .. Last) & LF);
+                  end;
+               end if;
+               if Synced.Has_Power_Trigger then
+                  declare
+                     Prev_P : constant SPW.Power_Phase := screenPower.Phase;
+                     Cmd    : SPW.Output_Power_Command := SPW.Cmd_None;
+                     Now_T  : constant Unsigned_64 := nowMs;
+                  begin
+                     SPW.Apply_Trigger
+                       (screenPower, screenPowerPolicy, Synced.Power_Trigger,
+                        SPW.Monotonic_Millis (Now_T), Cmd);
+                     if Cmd /= SPW.Cmd_None then
+                        Desktop_Logs.Write
+                          ("desktop: screen power trigger -> cmd=" & SPW.Output_Power_Command'Image (Cmd) & LF);
+                        executeScreenPowerCommand (Cmd, Now_T);
+                     elsif screenPower.Phase /= Prev_P then
+                        Desktop_Logs.Write
+                          ("desktop: screen power trigger -> phase=" & SPW.Power_Phase'Image (screenPower.Phase) & LF);
+                        updatePointerPlane;
+                        saverFrameDueMs := 0;
+                        scheduleRedraw;
+                     end if;
+                  end;
+               end if;
+            end if;
+         end;
+      end if;
+      if Desktop_Trust_Domains.Take_Update then
+         if Desktop_Trust_Domains.Is_Locked
+           or else osSealPairOpen
+           or else Desktop_Agent_Consent.Prompt_Visible
+           or else Desktop_Gatekeeper.Is_Open (gatekeeperModal)
+           or else launchMenuOpen
+         then
+            scheduleRedrawRect (primaryBounds);
+         else
+            scheduleRedrawRect (taskbarRect);
+            for S of store.Surfaces loop
+               if S.used and then Desktop_Trust_Domains.Is_Non_System (S.ownerDomain) then
+                  scheduleRedrawRect (surfaceRect (S));
+               end if;
             end loop;
          end if;
-         if Desktop_Procmgr_Worker.List_Ready then
-            declare
-               Listed_Count : Unsigned_64;
-               dead : Rect := (others => 0);
-            begin
-               if ensureProcessListBuffer then
-                  Desktop_Procmgr_Worker.Take_List (psBufAddr, PS_BUF_SIZE, Listed_Count);
-                  cachedPsCount := Listed_Count;
-                  reapDeadClientSurfacesWithList (Listed_Count, dead);
-                  if not isEmpty (dead) then
-                     scheduleRedrawRect (dead);
-                  end if;
-               else
-                  Desktop_Procmgr_Worker.Take_List (System.Null_Address, 0, Listed_Count);
+      end if;
+      phaseMark (Phase_Events);
+      collectPresentations;
+      Desktop_Latency_Report.Tick (latencyLedger, latencyStats, CuBit.Monotonic.Microseconds);
+      --  LAT-002's samples to the series store (MET-002): copies into
+      --  the outlet ring, no system call.
+      DM.Publish_Latency (latencyLedger);
+      phaseMark (Phase_Collect);
+   end Drain_Worker_And_Display_Events;
+
+   procedure Finish_Compositor_Turn (Now_U64 : Unsigned_64; Done : in out Boolean) is
+   begin
+      if outputChangeNoticed and then not outputDrainRequested and then
+        not outputReopenPending and then not shutdownRequested
+      then
+         handleOutputChange;
+      end if;
+      reconcileDisplayState;
+      armOutputWatch;
+      if Desktop_Launch_Refresh.Can_Take (launchMenuOpen) then
+         declare
+            Fresh    : Desktop_Launch.Menu;
+            Updated  : Boolean;
+            New_Pids : Launch_PID_Array_Access := null;
+         begin
+            Desktop_Launch_Refresh.Take (launchMenuOpen, Fresh, Updated);
+            if Updated then
+               if Fresh.Count > 0 then
+                  New_Pids := new Launch_PID_Array'(1 .. Fresh.Count => No_Process);
+                  for I in 1 .. Fresh.Count loop
+                     for J in 1 .. launchMenu.Count loop
+                        if Desktop_Launch.Program_Of (Fresh.Entries (I)) =
+                          Desktop_Launch.Program_Of (launchMenu.Entries (J))
+                        then
+                           New_Pids (I) := launchPidOf (J);
+                           exit;
+                        end if;
+                     end loop;
+                  end loop;
                end if;
-            end;
+               Free_Launch_PIDs (launchPids);
+               launchPids := New_Pids;
+               Desktop_Launch.Replace (launchMenu, Fresh);
+               LM.Reset (launchMenuState);
+            else
+               Desktop_Launch.Clear (Fresh);
+            end if;
+         end;
+      end if;
+      --  A window's surface ring ended: perhaps its owner did. Look now,
+      --  not at the next frame (which may not come).
+      if clientEndNoticed or else
+        (ringlessReapDueMs /= 0 and then Now_U64 >= ringlessReapDueMs)
+      then
+         declare
+            dead : Rect := (others => 0);
+         begin
+            clientEndNoticed := True;
+            reapDeadClientSurfaces (dead);
+            if not isEmpty (dead) then
+               scheduleRedrawRect (dead);
+            end if;
+         end;
+      end if;
+      --  Periodic dead-client check while any client-owned surface exists.
+      if (for some S of store.Surfaces =>
+            S.used and then S.owner /= No_Process)
+      then
+         if ringlessReapDueMs = 0 or else Now_U64 >= ringlessReapDueMs then
+            ringlessReapDueMs := Now_U64 + Ringless_Reap_Interval_Ms;
          end if;
-         if Desktop_Trust_Domains.Query_Authority_Ready then
-            declare
-               Snap : Desktop_Trust_Domains.DCA.Authority_Snapshot;
-               OK   : Boolean;
-            begin
-               Desktop_Trust_Domains.Take_Authority (Snap, OK);
-               if authorityModalOpen then
-                  authorityModalSnap := Snap;
-                  authorityModalOK := OK;
-                  scheduleRedrawRect (inflateRect (authorityModalCardRect, 8));
-               end if;
-            end;
+      else
+         ringlessReapDueMs := 0;
+      end if;
+      --  Input just answered to a sleeping window wakes it now, before
+      --  this turn's drawing.
+      Rings.Wake;
+      phaseMark (Phase_Events);
+      checkLaunchDeadline;
+      Desktop_Launch_Refresh.Pump (requestSequence);
+      pumpDescribe;
+      phaseMark (Phase_Requests);
+
+      --  The windows' rings: presents, publications, retirements, input.
+      --  An answer written while serving them (input already queued for
+      --  a window that just asked, a buffer already retired) wakes its
+      --  sleeping window now, before this turn's drawing: waiting for the
+      --  end of the turn put the frame's composition (milliseconds) between
+      --  a key's delivery and the window hearing it. Answers written later
+      --  (presents, at Frame_Drawn) wake at the end of the turn.
+      declare
+         Served : Boolean;
+      begin
+         Rings.Serve (Served);
+         if Served then
+            Rings.Wake;
          end if;
-         if Desktop_Trust_Domains.Unlock_Owner_Ready then
-            declare
-               Outcome : Desktop_Trust_Domains.PIN_Unlock_Outcome;
-               Retries : Natural := 0;
-            begin
-               Desktop_Trust_Domains.Take_Unlock_Owner (Outcome, Retries);
-               applyGreeterUnlockResult (Outcome, Retries);
-            end;
+      end;
+      phaseMark (Phase_Rings);
+      --  Auto-repeat only once input is drained (a queued release wins).
+      if running and then not Turn_Had_Event and then not Turn_Input_Delivered then
+         pumpKeyRepeat (running);
+         if not running then
+            Done := True;
          end if;
-         if Desktop_Trust_Domains.Enter_Guest_Ready then
+      end if;
+      Turn_Had_Event := False;
+      Turn_Input_Delivered := False;
+      Turn_Requests_Taken := False;
+
+      if not running and then not shutdownRequested then
+         Done := True;
+      end if;
+      pumpOutputRetirements;
+      if shutdownRequested and then (outputDrainRequested or else sourceRetirementPending)
+        and then shutdownDeadlineMs /= 0 and then Now_U64 >= shutdownDeadlineMs
+      then
+         Desktop_Logs.Write ("desktop: shutdown drain deadline reached; exiting cleanly" & LF);
+         shutdownDrainTimedOut := True;
+         outputDrainRequested := False;
+      end if;
+      if outputReopenPending and then not outputDrainRequested and then not shutdownRequested then
+         declare Ready : Boolean;
+         begin
+            if modeChangePending then
+               applyWantedModes;
+            end if;
+            setupDisplayBuffer (Ready, False);
+            outputReopenPending := not Ready;
+            if Ready then scheduleRedraw; end if;
+         end;
+      end if;
+      refreshStatus;
+      pumpScreenPower (Now_U64);
+      pumpModeTrial;
+      phaseMark (Phase_Status);
+      if framePending then refreshPublicationConfigurations; end if;
+      if not outputDrainRequested and then directOutput and then RP.Preparation_Required
+        (presentations (primaryOutput).Repaint,
+         BP.Writer (presentations (primaryOutput).Pool).Buffer,
+         Work_Pending => framePending or cursorPresentPending,
+         Full_Repaint => framePending and then frameDamage.x = 0 and then
+           frameDamage.y = 0 and then frameDamage.w = fbWidth and then
+           frameDamage.h = fbHeight)
+      then
+         -- Input and requests have settled the latest scene. Repair only
+         -- when about to paint, never speculatively after presentation.
+         repairDirectWriter;
+      end if;
+      flushFrame;
+      flushCursorPresent;
+      pumpPresentation;
+      if Desktop_Shutdown.Has_Pending_Request
+        and then ((not framePending
+                   and then CP.Current (presentations (primaryOutput).Transfer) /= CP.In_Flight)
+                  or else (Desktop_Shutdown.Started_At_Ms > 0
+                           and then Now_U64 >= Desktop_Shutdown.Started_At_Ms + 100))
+      then
+         declare
+            Refused_Redraw : Boolean;
+         begin
+            Desktop_Shutdown.Dispatch_Pending_Request (Refused_Redraw);
+            if Refused_Redraw then
+               scheduleRedrawRect (inflateRect (shutdownDialogRect, DROP_SHADOW_DEPTH + 4));
+            end if;
+         end;
+      end if;
+      phaseMark (Phase_Frame);
+      --  Drawn: the windows' presented pixels have been read.
+      if not framePending then
+         Rings.Frame_Drawn;
+      end if;
+      pumpSourceRetirements;
+      Rings.Pump_Retirements;
+      Rings.Wake;
+      phaseMark (Phase_Retire);
+      recordTransferWork;
+      expireInputWaiters;
+      loadSuperKeys;
+      tickTip (Now_U64);
+      noteSuperReveal (Now_U64);
+      tickCard (Now_U64);
+      --  Secrets are wiped at their deadline, not only on the next paste.
+      if Desktop_Clipboard.Next_Deadline (Unsigned_64'Last) /= Unsigned_64'Last
+        and then Desktop_Clipboard.Expire (Now_U64) and then clipboardMenuOpen
+      then
+         reloadClipboardMenu;
+         scheduleRedrawRect (inflateRect (clipboardMenuRect, 4));
+      end if;
+      --  Expire Agent Zone TTLs and ambient cross-domain paste flashes even
+      --  when the desktop is idle, and refresh Greeter HWKey presence.
+      declare
+         agentExpRedraw : Boolean := False;
+         flashCleared   : Boolean := False;
+         wasHWKey       : constant Boolean := Desktop_Trust_Domains.HWKey_Detected;
+         curMonotonic   : constant Desktop_Trust_Domains.Monotonic_Ms := nowMonotonic;
+      begin
+         Desktop_Agent_Consent.Check_Expiry (curMonotonic, agentExpRedraw);
+         if agentExpRedraw then
+            scheduleRedrawRect (taskbarRect);
+         end if;
+         Desktop_Trust_Domains.Clear_Expired_Flash (curMonotonic, flashCleared);
+         if flashCleared then
+            scheduleRedrawRect (taskbarRect);
+         end if;
+         if Desktop_Trust_Domains.Is_Locked then
             declare
-               guestOK : Boolean := False;
+               wasSec  : constant Natural := Desktop_Trust_Domains.OS_Verify_Seconds_Left;
+               wasCode : constant String := Desktop_Trust_Domains.OS_Verify_Code_Text;
             begin
-               Desktop_Trust_Domains.Take_Enter_Guest (guestOK);
-               greeterGuestPending := False;
-               if guestOK then
-                  focusTopVisibleSurface;
-                  debugPrint ("desktop: seat switched to Ephemeral Guest Zone" & LF);
+               Desktop_Trust_Domains.Refresh (curMonotonic);
+               Desktop_Trust_Domains.Refresh_OS_Verify (curMonotonic);
+               if Desktop_Trust_Domains.HWKey_Detected /= wasHWKey then
+                  resetGreeterState;
                   scheduleRedrawRect (primaryBounds);
-               else
+               elsif Desktop_Trust_Domains.OS_Verify_Seconds_Left /= wasSec
+                 or else Desktop_Trust_Domains.OS_Verify_Code_Text /= wasCode
+               then
                   scheduleRedrawRect (inflateRect (greeterCardRect, 4));
                end if;
             end;
-         end if;
-         if Desktop_Trust_Domains.Begin_OS_Seal_Pair_Ready then
+         elsif osSealPairOpen then
             declare
-               Seed_Buf : String (1 .. 64) := [others => ' '];
-               Seed_Len : Natural := 0;
-               OK       : Boolean := False;
+               wasSec  : constant Natural := Desktop_Trust_Domains.Pending_OS_Seal_Seconds_Left;
+               wasCode : constant String := Desktop_Trust_Domains.Pending_OS_Seal_Code_Text;
             begin
-               Desktop_Trust_Domains.Take_Begin_OS_Seal_Pair (Seed_Buf, Seed_Len, OK);
-               osSealPairBeginPending := False;
-               if osSealPairOpen then
-                  wipeOSSealPairSecrets;
-                  if OK and then Seed_Len > 0 then
-                     declare
-                        Len      : constant Natural := Natural'Min (Seed_Len, osSealPairSeed'Length);
-                        Algo_Str : constant String :=
-                          (if osSealPairUseSHA1Pending then "SHA1" else "SHA256");
-                        URI      : constant String :=
-                          "otpauth://totp/CuBit:OS?secret="
-                          & Seed_Buf (1 .. Len)
-                          & "&issuer=CuBit&algorithm=" & Algo_Str
-                          & "&digits=6&period=30";
-                     begin
-                        osSealPairSeed (1 .. Len) := Seed_Buf (1 .. Len);
-                        osSealPairSeedLen := Len;
-                        Auth_QR.Encode (URI, osSealPairQR, osSealPairQROK);
-                     end;
-                  end if;
-                  scheduleRedrawRect (inflateRect (osSealPairCardRect, 8));
+               Desktop_Trust_Domains.Refresh_Pending_OS_Seal (curMonotonic);
+               if Desktop_Trust_Domains.Pending_OS_Seal_Seconds_Left /= wasSec
+                 or else Desktop_Trust_Domains.Pending_OS_Seal_Code_Text /= wasCode
+               then
+                  scheduleRedrawRect (inflateRect (osSealPairCardRect, 4));
                end if;
-               Seed_Buf := [others => ' '];
-               pragma Inspection_Point (Seed_Buf);
             end;
-         end if;
-         if Desktop_Trust_Domains.Confirm_OS_Seal_Pair_Ready then
+         elsif Desktop_Agent_Consent.Prompt_Visible then
             declare
-               OK : Boolean := False;
+               wasSec  : constant Natural := Desktop_Trust_Domains.OS_Verify_Seconds_Left;
+               wasCode : constant String := Desktop_Trust_Domains.OS_Verify_Code_Text;
             begin
-               Desktop_Trust_Domains.Take_Confirm_OS_Seal_Pair (OK);
-               osSealPairConfirmPending := False;
-               if osSealPairOpen then
-                  if OK then
-                     debugPrint ("desktop: OS Verification Seal paired" & LF);
-                  end if;
-                  wipeOSSealPairSecrets;
-                  osSealPairOpen := False;
-                  osSealPairHover := 0;
-                  osSealPairPressing := 0;
+               Desktop_Trust_Domains.Refresh_OS_Verify (curMonotonic);
+               if Desktop_Trust_Domains.OS_Verify_Seconds_Left /= wasSec
+                 or else Desktop_Trust_Domains.OS_Verify_Code_Text /= wasCode
+               then
+                  scheduleRedrawRect (inflateRect (agentConsentCardRect, 4));
+               end if;
+            end;
+         elsif Desktop_Gatekeeper.Is_Open (gatekeeperModal) then
+            declare
+               wasSec  : constant Natural := Desktop_Trust_Domains.OS_Verify_Seconds_Left;
+               wasCode : constant String := Desktop_Trust_Domains.OS_Verify_Code_Text;
+            begin
+               Desktop_Trust_Domains.Refresh_OS_Verify (curMonotonic);
+               if Desktop_Trust_Domains.OS_Verify_Seconds_Left /= wasSec
+                 or else Desktop_Trust_Domains.OS_Verify_Code_Text /= wasCode
+               then
                   scheduleRedrawRect (primaryBounds);
                end if;
             end;
          end if;
-         --  Fully event-driven Desktop Icons updates (zero background polling):
-         --  filesystem.svc wakes the main thread via Event_Connector (Queue_Watch)
-         --  on any create/copy/rename/delete in @home/Desktop, and bumps the
-         --  shared-memory Namespace generation on volume mount/eject.
-         syncDesktopIconsScope;
-         if not Desktop_Trust_Domains.Is_Locked
-           and then desktopIconGrid.Drag = DIG.Drag_None
-           and then Desktop_Asset_Files.Has_Watch_Change
-         then
-            Desktop_Icon_FS.Request_Refresh;
-         end if;
-         if Desktop_Icon_FS.Snapshot_Ready
-           and then desktopIconGrid.Drag = DIG.Drag_None
-         then
-            declare
-               New_Snap    : Desktop_Icon_FS.Snapshot;
-               Got_Snap    : Boolean := False;
-               Need_Update : Boolean := False;
-            begin
-               Desktop_Icon_FS.Take_Snapshot (New_Snap, Got_Snap);
-               if Got_Snap then
-                  if not desktopIconsLayoutLoaded then
-                     desktopIconsLayoutLoaded := True;
-                     if New_Snap.Has_Layout then
-                        desktopIconPrefs := New_Snap.Prefs;
-                        desktopIconGrid.Saved := desktopIconPrefs.Saved;
-                        desktopIconGrid.Saved_Count := desktopIconPrefs.Saved_Count;
-                        Need_Update := True;
-                     end if;
-                  end if;
-                  if New_Snap.Has_Show and then New_Snap.Show_Icons /= desktopIconsShow then
-                     desktopIconsShow := New_Snap.Show_Icons;
-                     Need_Update := True;
-                  end if;
-                  if not desktopSnapContentEqual (desktopIconSnap, New_Snap) then
-                     desktopIconSnap := New_Snap;
-                     Need_Update := True;
-                  end if;
-                  if Need_Update then
-                     rebuildDesktopIconsGrid;
-                     scheduleRedrawRect (desktopWorkArea);
-                  end if;
-               end if;
-            end;
-         end if;
-         if Desktop_Icon_FS.Command_Result_Ready then
-            declare
-               Cmd_R : Desktop_Icon_FS.Command_Result;
-               Got_R : Boolean := False;
-               use type Desktop_Icon_FS.Command_Kind;
-            begin
-               Desktop_Icon_FS.Take_Command_Result (Cmd_R, Got_R);
-               if Got_R and then Cmd_R.Kind /= Desktop_Icon_FS.Cmd_Save_Layout then
-                  postDesktopIconToast
-                    (Title_Text  => (if Cmd_R.OK then "Desktop" else "Desktop Action Failed"),
-                     Detail_Text => Cmd_R.Detail (1 .. Cmd_R.Detail_Len),
-                     Urgent      => not Cmd_R.OK);
-               end if;
-            end;
-         end if;
-         if Desktop_Config_Sync.Has_Ready then
-            declare
-               Synced : Desktop_Config_Sync.Snapshot;
-               Ready  : Boolean := False;
-               Sync_Damage : Rect := (others => 0);
-               use type CuBit.Appearance.Preferences,
-                        Desktop_Settings.Input_Preferences,
-                        Desktop_Display_Scale_Settings.Preference;
-            begin
-               Desktop_Config_Sync.Take (Synced, Ready);
-               if Ready then
-                  if Synced.Has_Appearance and then Synced.Appearance /= appearance then
-                     if themeRevision < Unsigned_64'Last then
-                        appearance := Synced.Appearance;
-                        Load_Theme;
-                        themeRevision := themeRevision + 1;
-                        dragBaseReady := False;
-                        scheduleRedraw;
-                        for S of store.Surfaces loop
-                           if S.used and then S.owner /= No_Process then
-                              queueConfigure (S.id, Unsigned_64 (S.w), Unsigned_64 (S.h));
-                           end if;
-                        end loop;
-                        debugPrint ("desktop: synced appearance " &
-                                    Desktop_Appearance_Settings.Encode (appearance) & LF);
-                     end if;
-                  end if;
-                  if Synced.Has_Input and then Synced.Input /= inputPrefs then
-                     inputPrefs := Synced.Input;
-                     mouseRemX := 0;
-                     mouseRemY := 0;
-                     touchpadRemX := 0;
-                     touchpadRemY := 0;
-                     keyRepeatSettings :=
-                       (Enabled       => inputPrefs.Key_Repeat_Enabled,
-                        Initial_Delay => KR.Delay_Ms (inputPrefs.Key_Repeat_Delay_Ms),
-                        Rate          => KR.Rate_Hz (inputPrefs.Key_Repeat_Rate_Hz));
-                     if not keyRepeatSettings.Enabled then
-                        KR.Cancel (keyRepeat);
-                     end if;
-                     debugPrint ("desktop: synced input settings" & LF);
-                  end if;
-                  --  Sync display topology (Extend <-> Mirror), multi-monitor
-                  --  arrangement / primary display, and UI scale from settings.app.
-                  declare
-                     use type DS.Topology_Kind, DL.Layout, DL.Named_Display_ID;
-                     Active_Key      : constant DS.Scene_Key := currentConnectedSceneKey;
-                     Scene_Matches   : constant Boolean :=
-                       Synced.Has_Display_Scene
-                       and then Active_Key.Len > 0
-                       and then DS.Same_Key (Synced.Display_Scene_Key, Active_Key);
-                     Want_Mirror     : constant Boolean :=
-                       (if Scene_Matches then Synced.Display_Scene.Topology = DS.Mirror
-                        else mirrorActive);
-                     Topology_Diff   : constant Boolean :=
-                       Scene_Matches
-                       and then hasSecondaryMonitor
-                       and then secondaryNativeNum /= 0
-                       and then Want_Mirror /= mirrorActive
-                       and then not displayDrift
-                       and then not outputDrainRequested
-                       and then not outputReopenPending;
-                  begin
-                     if Topology_Diff then
-                        DS.Save (displayScenes, Synced.Display_Scene_Key, Synced.Display_Scene);
-                        desiredDisplay :=
-                          (Has_Scene => True,
-                           Key       => observedDisplay.Key,
-                           Topology  => Synced.Display_Scene.Topology,
-                           Modified  => True);
-                        displayDrift := True;
-                        scheduleRedraw;
-                        Desktop_Logs.Write
-                          ("desktop: synced display topology -> " &
-                           (if Want_Mirror then "mirror" else "extend") & LF);
-                     elsif backBufferReady and then desktopLayout.Count > 0 then
-                        declare
-                           Candidate   : DL.Layout := desktopLayout;
-                           Cur_Primary : constant DL.Named_Display_ID :=
-                             desktopLayout.Items (Natural (primaryOutput) + 1).Display;
-                           New_Primary : DL.Named_Display_ID := Cur_Primary;
-                           Want_Auto   : Boolean := displayScale.Auto;
-                           Need_Apply  : Boolean := False;
-                        begin
-                           if Scene_Matches and then not mirrorActive
-                             and then Synced.Display_Scene.Topology = DS.Extend
-                           then
-                              declare
-                                 Scene_Cand : DL.Layout := Candidate;
-                                 Scene_Prim : DL.Named_Display_ID := New_Primary;
-                                 Matched    : Natural := 0;
-                              begin
-                                 for I in 1 .. Scene_Cand.Count loop
-                                    if I - 1 <= Natural (Output_Index'Last) then
-                                       declare
-                                          Pos : constant DS.Scene_Output_Count :=
-                                            DS.Find_Output
-                                              (Synced.Display_Scene,
-                                               outputMonitorKeys (Output_Index (I - 1)));
-                                       begin
-                                          if Pos /= 0 then
-                                             declare
-                                                P : DS.Output_Placement renames
-                                                  Synced.Display_Scene.Outputs (Pos);
-                                             begin
-                                                if P.X >= 0 and then P.Y >= 0 then
-                                                   Scene_Cand.Items (I).Geometry.X :=
-                                                     DG.Output_Origin (P.X);
-                                                   Scene_Cand.Items (I).Geometry.Y :=
-                                                     DG.Output_Origin (P.Y);
-                                                   if P.Primary then
-                                                      Scene_Prim := Scene_Cand.Items (I).Display;
-                                                   end if;
-                                                   Matched := Matched + 1;
-                                                end if;
-                                             end;
-                                          end if;
-                                       end;
-                                    end if;
-                                 end loop;
-                                 if Matched = Scene_Cand.Count
-                                   and then DL.Validate (Scene_Cand).Status = DL.Accepted
-                                   and then (Scene_Cand /= Candidate or else Scene_Prim /= New_Primary)
-                                 then
-                                    Candidate := Scene_Cand;
-                                    New_Primary := Scene_Prim;
-                                    Need_Apply := True;
-                                 end if;
-                              end;
-                           end if;
+      end;
+      --  Input, requests and presentation are done for this turn;
+      --  housekeeping (the period boundary, then report text) comes
+      --  last, and only while nothing is pending. A turn that did work is
+      --  one Loop_Turn sample, housekeeping included.
+      if Desktop_Shutdown.Current = Desktop_Shutdown.Shutting_Down then
+         declare
+            Shutdown_Changed : Boolean := False;
+         begin
+            Desktop_Shutdown.Poll_Status (Now_U64, Shutdown_Changed);
+            if Shutdown_Changed then
+               scheduleRedrawRect (inflateRect (shutdownDialogRect, 12));
+            end if;
+         end;
+      end if;
+      if not framePending and then not cursorPresentPending then
+         --  Nothing left to show: input that changed no pixels is not
+         --  carried into a later, unrelated frame's latency.
+         pendingInputUs := Compositor_Elapsed.Unavailable;
+      end if;
+      if Desktop_Timing_Policy.Enabled then
+         declare
+            Before : constant Unsigned_64 := threadCalls;
+         begin
+            maybePrintStats;
+            runHousekeeping;
+            phaseMark (Phase_Report);
+            reportCalls := reportCalls + (threadCalls - Before);
+         end;
+      else
+         maybePrintStats;
+         runHousekeeping;
+      end if;
+      checkFullRepaint;
+      if DM.Enabled and then not DM.Disabled and then
+        turnWork /= (statsEvents, statsRequests, statsPresentOps)
+      then
+         DM.Record_Stage (Compositor_Stage_Metrics.Loop_Turn, turnStartedUs, dispatchNow);
+      end if;
+   end Finish_Compositor_Turn;
 
-                           if Synced.Has_Scale and then Synced.Scale /= displayScale then
-                              Want_Auto := Synced.Scale.Auto;
-                              for I in 1 .. Candidate.Count loop
-                                 if not Synced.Scale.Auto then
-                                    Candidate.Items (I).Geometry.Scale := Synced.Scale.Scale;
-                                 else
-                                    Candidate.Items (I).Geometry.Scale := (1, 1);
-                                 end if;
-                              end loop;
-                              if Candidate.Count > 1
-                                and then DL.Validate (Candidate).Status /= DL.Accepted
-                              then
-                                 for I in 2 .. Candidate.Count loop
-                                    declare
-                                       Snapped  : DL.Layout;
-                                       Accepted : Boolean;
-                                    begin
-                                       CuBit.Display_Arrangement.Move
-                                         (Candidate, I,
-                                          Candidate.Items (I).Geometry.X,
-                                          Candidate.Items (I).Geometry.Y,
-                                          Snapped, Accepted);
-                                       if Accepted then
-                                          Candidate := Snapped;
-                                       end if;
-                                    end;
-                                 end loop;
-                              end if;
-                              Need_Apply := True;
-                           end if;
-
-                           if Need_Apply then
-                              Apply_Arrangement (Candidate, New_Primary, Want_Auto, Sync_Damage);
-                              if not isEmpty (Sync_Damage) then
-                                 scheduleRedrawRect (Sync_Damage);
-                              end if;
-                           end if;
-                        end;
-                     end if;
-                  end;
-                  if Synced.Has_Screen_Power and then Synced.Screen_Power /= screenPowerPolicy then
-                     declare
-                        Cmd   : SPW.Output_Power_Command := SPW.Cmd_None;
-                        Now_S : constant Unsigned_64 := nowMs;
-                        Buf   : SPW.Encoded_Buffer;
-                        Last  : Natural := 0;
-                     begin
-                        screenPowerPolicy := Synced.Screen_Power;
-                        SPW.Apply_Policy_Change (screenPower, screenPowerPolicy, SPW.Monotonic_Millis (Now_S), Cmd);
-                        if Cmd /= SPW.Cmd_None then
-                           executeScreenPowerCommand (Cmd, Now_S);
-                        end if;
-                        SPW.Encode_Policy (screenPowerPolicy, Buf, Last);
-                        Desktop_Logs.Write ("desktop: synced screen power " & Buf (1 .. Last) & LF);
-                     end;
-                  end if;
-                  if Synced.Has_Power_Trigger then
-                     declare
-                        Prev_P : constant SPW.Power_Phase := screenPower.Phase;
-                        Cmd    : SPW.Output_Power_Command := SPW.Cmd_None;
-                        Now_T  : constant Unsigned_64 := nowMs;
-                     begin
-                        SPW.Apply_Trigger
-                          (screenPower, screenPowerPolicy, Synced.Power_Trigger,
-                           SPW.Monotonic_Millis (Now_T), Cmd);
-                        if Cmd /= SPW.Cmd_None then
-                           Desktop_Logs.Write
-                             ("desktop: screen power trigger -> cmd=" & SPW.Output_Power_Command'Image (Cmd) & LF);
-                           executeScreenPowerCommand (Cmd, Now_T);
-                        elsif screenPower.Phase /= Prev_P then
-                           Desktop_Logs.Write
-                             ("desktop: screen power trigger -> phase=" & SPW.Power_Phase'Image (screenPower.Phase) & LF);
-                           updatePointerPlane;
-                           saverFrameDueMs := 0;
-                           scheduleRedraw;
-                        end if;
-                     end;
-                  end if;
-               end if;
-            end;
-         end if;
-         if Desktop_Trust_Domains.Take_Update then
-            if Desktop_Trust_Domains.Is_Locked
-              or else osSealPairOpen
-              or else Desktop_Agent_Consent.Prompt_Visible
-              or else Desktop_Gatekeeper.Is_Open (gatekeeperModal)
-              or else launchMenuOpen
+   procedure Tick_Desktop
+     (Now  : F.Milliseconds;
+      Done : in out Boolean)
+   is
+      Now_U64   : constant Unsigned_64 := Unsigned_64 (Now);
+      Evt       : CuBit.Control_Events.Event;
+      Evt_Found : Boolean := False;
+      Seen      : CuBit.Readiness.Count;
+   begin
+      if Slept_Last_Turn then
+         Slept_Last_Turn := False;
+         Inputs.Disarm;
+         Desktop_Frame_Ring.Disarm;
+         if Slept_With_GPU_Wait then
+            Slept_With_GPU_Wait := False;
+            Desktop_GPU_Wake.Woke (Last_GPU_Wait_Mode, Last_Sleep_Start_Ms, Now_U64);
+            --  Retire any already-in-flight GPU frame immediately on wakeup
+            --  before looping through unrelated IPC/status housekeeping.
+            if running and then backBufferReady and then not outputDrainRequested
+              and then not outputReopenPending and then not Renderer_Recovery
             then
-               scheduleRedrawRect (primaryBounds);
-            else
-               scheduleRedrawRect (taskbarRect);
-               for S of store.Surfaces loop
-                  if S.used and then Desktop_Trust_Domains.Is_Non_System (S.ownerDomain) then
-                     scheduleRedrawRect (surfaceRect (S));
+               for Output in Output_Index loop
+                  if presentations (Output).Enabled
+                    and then BP.Rendering (presentations (Output).Pool)
+                  then
+                     pumpOutput (Output);
                   end if;
                end loop;
             end if;
          end if;
-         phaseMark (Phase_Events);
-         collectPresentations;
-         Desktop_Latency_Report.Tick (latencyLedger, latencyStats, CuBit.Monotonic.Microseconds);
-         --  LAT-002's samples to the series store (MET-002): copies into
-         --  the outlet ring, no system call.
-         DM.Publish_Latency (latencyLedger);
-         phaseMark (Phase_Collect);
-         if outputChangeNoticed and then not outputDrainRequested and then
-           not outputReopenPending and then not shutdownRequested
-         then
-            handleOutputChange;
+      end if;
+
+      while CuBit.Readiness.Pending (deskReady, CuBit.Readiness.Events)
+        and then running and then not Done
+      loop
+         Seen := CuBit.Readiness.Produced (CuBit.Readiness.Events);
+         FRT.Next_Control_Event (Evt, Evt_Found);
+         if not Evt_Found then
+            CuBit.Readiness.Caught_Up (deskReady, CuBit.Readiness.Events, Seen);
+            exit;
          end if;
-         reconcileDisplayState;
-         armOutputWatch;
-         if Desktop_Launch_Refresh.Can_Take (launchMenuOpen) then
-            declare
-               Fresh    : Desktop_Launch.Menu;
-               Updated  : Boolean;
-               New_Pids : Launch_PID_Array_Access := null;
-            begin
-               Desktop_Launch_Refresh.Take (launchMenuOpen, Fresh, Updated);
-               if Updated then
-                  if Fresh.Count > 0 then
-                     New_Pids := new Launch_PID_Array'(1 .. Fresh.Count => No_Process);
-                     for I in 1 .. Fresh.Count loop
-                        for J in 1 .. launchMenu.Count loop
-                           if Desktop_Launch.Program_Of (Fresh.Entries (I)) =
-                             Desktop_Launch.Program_Of (launchMenu.Entries (J))
-                           then
-                              New_Pids (I) := launchPidOf (J);
-                              exit;
-                           end if;
-                        end loop;
-                     end loop;
-                  end if;
-                  Free_Launch_PIDs (launchPids);
-                  launchPids := New_Pids;
-                  Desktop_Launch.Replace (launchMenu, Fresh);
-                  LM.Reset (launchMenuState);
-               else
-                  Desktop_Launch.Clear (Fresh);
-               end if;
-            end;
+         CuBit.Readiness.Took (deskReady, CuBit.Readiness.Events);
+         On_Desktop_Event (Evt, Done);
+      end loop;
+      if Done or else not running then
+         Done := True;
+         return;
+      end if;
+
+      if not Turn_Requests_Taken then
+         if Diagnostic_Loops < Unsigned_64'Last then
+            Diagnostic_Loops := Diagnostic_Loops + 1;
          end if;
+         turnStartedUs := dispatchNow;
+         turnWork := (statsEvents, statsRequests, statsPresentOps);
+         Turn_Request_Batch := DB.New_Requests (turnStartedUs);
+      end if;
+      phaseMark (Phase_Wait);
+      --  The input source rings first, oldest acquisition first: what
+      --  woke Desktop is usually a keypress, and taking it costs no call,
+      --  so nothing else in the turn goes ahead of it.
+      declare
+         Delivered : Natural;
+      begin
          deferPointerPlane := True;
-         Drain_Events;
+         Inputs.Drain (Delivered);
          flushPointerPlane;
-         --  A window's surface ring ended: perhaps its owner did. Look now,
-         --  not at the next frame (which may not come).
-         if clientEndNoticed or else
-           (ringlessReapDueMs /= 0 and then nowMs >= ringlessReapDueMs)
-         then
-            declare
-               dead : Rect := (others => 0);
-            begin
-               clientEndNoticed := True;
-               reapDeadClientSurfaces (dead);
-               if not isEmpty (dead) then
-                  scheduleRedrawRect (dead);
-               end if;
-            end;
+         if Delivered > 0 then
+            Turn_Input_Delivered := True;
+            if Desktop_Timing_Policy.Enabled then
+               for S of pendingLaunches loop
+                  if S.Active and then not S.Input_Announced then
+                     S.Input_Announced := True;
+                     debugPrint ("desktop: input during launch token=" & Decimal (S.Token) & LF);
+                  end if;
+               end loop;
+            end if;
+            if Presentation_Test_Policy.Enabled and then
+              CP.Current (presentations (primaryOutput).Transfer) = CP.In_Flight
+            then
+               debugPrint ("desktop: input during frame" &
+                 CP.Token (presentations (primaryOutput).Transfer)'Image & LF);
+            end if;
          end if;
-         --  Periodic dead-client check while any client-owned surface exists.
-         if (for some S of store.Surfaces =>
-               S.used and then S.owner /= No_Process)
-         then
-            if ringlessReapDueMs = 0 or else nowMs >= ringlessReapDueMs then
-               ringlessReapDueMs := nowMs + Ringless_Reap_Interval_Ms;
+         if not inputRunning then
+            running := False;
+            Done := True;
+            return;
+         end if;
+      end;
+
+      if not Turn_Requests_Taken then
+         Drain_Worker_And_Display_Events (Done);
+      elsif not DB.Can_Request (Turn_Request_Batch, dispatchNow, framePending) then
+         Finish_Compositor_Turn (Now_U64, Done);
+         Turn_Request_Batch := DB.New_Requests (dispatchNow);
+      end if;
+   end Tick_Desktop;
+
+   procedure Before_Desktop_Sleep
+     (Skip_Sleep  : out Boolean;
+      From        : out Process_ID;
+      Request     : out Message;
+      Got_Request : out Boolean;
+      Done        : in out Boolean)
+   is
+      Now_U64     : constant Unsigned_64 := nowMs;
+      Check_From  : Process_ID := No_Process;
+      Check_Msg   : Message := NULL_MESSAGE;
+      Check_Found : Boolean := False;
+      Seen        : CuBit.Readiness.Count;
+   begin
+      Skip_Sleep := True;
+      From := No_Process;
+      Request := NULL_MESSAGE;
+      Got_Request := False;
+
+      --  Sync readiness page before painting; if a request arrived after
+      --  Foundation.Service's Poll_Request, dispatch it before painting.
+      if CuBit.Readiness.Pending (deskReady, CuBit.Readiness.Requests) and then running then
+         Seen := CuBit.Readiness.Produced (CuBit.Readiness.Requests);
+         FRT.Poll_Request (Check_From, Check_Msg, Check_Found);
+         if Check_Found then
+            CuBit.Readiness.Took (deskReady, CuBit.Readiness.Requests);
+            if not CuBit.Messages."=" (Check_From, CuBit.Messages.No_Process) then
+               From := Check_From;
+               Request := Check_Msg;
+               Got_Request := True;
+               return;
             end if;
          else
-            ringlessReapDueMs := 0;
+            CuBit.Readiness.Caught_Up (deskReady, CuBit.Readiness.Requests, Seen);
          end if;
-         --  Input just answered to a sleeping window wakes it now, before
-         --  this turn's drawing.
-         Rings.Wake;
-         phaseMark (Phase_Events);
-         checkLaunchDeadline;
-         Desktop_Launch_Refresh.Pump (requestSequence);
-         pumpDescribe;
+      end if;
 
-         -- Count and elapsed-time admission both yield a paint opportunity
-         -- under a busy request stream. A handler already running can overrun
-         -- its allowance; that execution cost is outside the admission proof.
-         Drain_Requests;
-         phaseMark (Phase_Requests);
+      Finish_Compositor_Turn (Now_U64, Done);
 
-         --  A reply can hand execution to an app that publishes input before
-         --  we resume. Dispatch those arrivals before painting, not one full
-         --  repaint later. Both drains share a finite budget: input floods
-         --  must still permit requests and rendering to make progress.
-         --  Nothing replied and the input queue was emptied: no second look
-         --  (an empty poll is still a system call).
-         if requestsTaken or else eventFound then
-            deferPointerPlane := True;
-            Drain_Events;
-            flushPointerPlane;
+      if Done or else not running or else FRT.Stop_Requested then
+         Done := True;
+         return;
+      end if;
+
+      if reportStep /= Report_Done then
+         --  Housekeeping yielded to work or ran out of its slice:
+         --  take the next turn without sleeping.
+         return;
+      end if;
+
+      if not framePending and then not cursorPresentPending and then
+        nextInputDeadline = 0 and then statusDueMs = 0 and then ringlessReapDueMs = 0 and then
+        not anyLaunchBusy and then
+        Desktop_Clipboard.Next_Deadline (Unsigned_64'Last) = Unsigned_64'Last and then
+        Unsigned_64 (Desktop_Agent_Consent.Next_Expiry_Ms) = Unsigned_64'Last and then
+        Unsigned_64 (Desktop_Trust_Domains.Flash_Deadline) = 0 and then
+        not Desktop_Trust_Domains.Is_Locked and then
+        not osSealPairOpen and then
+        not Desktop_Agent_Consent.Prompt_Visible and then
+        not Desktop_Gatekeeper.Is_Open (gatekeeperModal) and then
+        DN.Toast_Due (notifications) = DN.Never and then
+        not Desktop_Capture.Marked and then
+        not Desktop_Camera_Privacy.Active and then
+        not (masterAudio.Available and then masterAudio.Capture_Active) and then
+        TTP.Next_Deadline (tipState) = TTP.NEVER and then
+        MR.Next_Deadline (superReveal, Now_U64) = MR.NEVER and then
+        not KR.Armed (keyRepeat) and then
+        saverFrameDueMs = 0 and then
+        not (modeTrial.Current in Desktop_Mode_Trial.Asking) and then
+        SPW.Next_Deadline_Ms (screenPower, screenPowerPolicy, SPW.Monotonic_Millis (Now_U64)) = SPW.No_Deadline and then
+        not renderingPending and then
+        not sourceRetirementPending and then not outputDrainRequested and then not outputReopenPending
+      then
+         --  Input, requests and frame completions all wake the same
+         --  non-consuming wait; typed dispatch remains above.
+         --  Every ring armed first: a request that arrived meanwhile
+         --  is served before sleeping.
+         --  The readiness page shows unconsumed work: no wait (and
+         --  no ring armed, so no producer rings a Desktop awake).
+         if not CuBit.Readiness.Any_Pending (deskReady) and then
+           not anyWorkerReady and then
+           Rings.Quiet and then Inputs.Quiet and then Desktop_Frame_Ring.Quiet
+         then
+            Next_Sleep_Due_Ms := Unsigned_64'Last;
+            Slept_Last_Turn := True;
+            Slept_With_GPU_Wait := False;
+            Skip_Sleep := False;
+         else
+            Inputs.Disarm;
+            Desktop_Frame_Ring.Disarm;
          end if;
-         --  The windows' rings: presents, publications, retirements, input.
-         --  An answer written while serving them (input already queued for
-         --  a window that just asked, a buffer already retired) wakes its
-         --  sleeping window now, before this turn's drawing: waiting for the
-         --  end of the turn put the frame's composition (milliseconds) between
-         --  a key's delivery and the window hearing it. Answers written later
-         --  (presents, at Frame_Drawn) wake at the end of the turn.
+      else
          declare
-            Served : Boolean;
+            now         : constant Unsigned_64 := nowMs;
+            nextDueMs   : Unsigned_64 := nextInputDeadline;
+            mayWait     : Boolean := now /= Unsigned_64'Last;
+            gpuWaitMode : Desktop_GPU_Wake.Wait_Mode;
+            use type Desktop_GPU_Wake.Wait_Mode;
          begin
-            Rings.Serve (Served);
-            if Served then
-               Rings.Wake;
+            if statusDueMs /= 0 and then
+              (nextDueMs = 0 or else statusDueMs < nextDueMs)
+            then nextDueMs := statusDueMs; end if;
+            if Desktop_Camera_Privacy.Next_Due_Ms < Unsigned_64'Last and then
+              (nextDueMs = 0 or else Desktop_Camera_Privacy.Next_Due_Ms < nextDueMs)
+            then nextDueMs := Desktop_Camera_Privacy.Next_Due_Ms; end if;
+            if micPulseDueMs /= 0 and then
+              (nextDueMs = 0 or else micPulseDueMs < nextDueMs)
+            then nextDueMs := micPulseDueMs; end if;
+            if ringlessReapDueMs /= 0 and then
+              (nextDueMs = 0 or else ringlessReapDueMs < nextDueMs)
+            then nextDueMs := ringlessReapDueMs; end if;
+            if Desktop_Shutdown.Current = Desktop_Shutdown.Shutting_Down then
+               declare
+                  Shut_Due : constant Unsigned_64 := Desktop_Shutdown.Next_Poll_Ms;
+               begin
+                  if Shut_Due /= 0 and then (nextDueMs = 0 or else Shut_Due < nextDueMs) then
+                     nextDueMs := Shut_Due;
+                  end if;
+               end;
+            end if;
+            if modeTrial.Current in Desktop_Mode_Trial.Asking then
+               declare
+                  Trial_Due : constant Unsigned_64 :=
+                    Unsigned_64 (Desktop_Mode_Trial.Next_Due
+                      (modeTrial, Desktop_Mode_Trial.Time_Of (now)));
+               begin
+                  if nextDueMs = 0 or else Trial_Due < nextDueMs then
+                     nextDueMs := Trial_Due;
+                  end if;
+               end;
+            end if;
+            --  A launch's answer is waited for only so long.
+            declare
+               launchDue : constant Unsigned_64 := earliestLaunchDue;
+            begin
+               if launchDue /= 0 and then (nextDueMs = 0 or else launchDue < nextDueMs) then
+                  nextDueMs := launchDue;
+               end if;
+            end;
+            --  The memory bar, the open panel's scan refresh and a
+            --  join's address wait (refreshNetwork).
+            if trayDueMs /= 0 and then
+              (nextDueMs = 0 or else trayDueMs < nextDueMs)
+            then nextDueMs := trayDueMs; end if;
+            declare
+               secretDue : constant Unsigned_64 :=
+                 Desktop_Clipboard.Next_Deadline (Unsigned_64'Last);
+               agentDue : constant Unsigned_64 :=
+                 Unsigned_64 (Desktop_Agent_Consent.Next_Expiry_Ms);
+               flashDue : constant Unsigned_64 :=
+                 Unsigned_64 (Desktop_Trust_Domains.Flash_Deadline);
+            begin
+               if secretDue /= Unsigned_64'Last and then
+                 (nextDueMs = 0 or else secretDue < nextDueMs)
+               then nextDueMs := secretDue; end if;
+               if agentDue /= Unsigned_64'Last and then
+                 (nextDueMs = 0 or else agentDue < nextDueMs)
+               then nextDueMs := agentDue; end if;
+               if flashDue /= 0 and then
+                 (nextDueMs = 0 or else flashDue < nextDueMs)
+               then nextDueMs := flashDue; end if;
+               if (Desktop_Trust_Domains.Is_Locked
+                   or else osSealPairOpen
+                   or else Desktop_Agent_Consent.Prompt_Visible
+                   or else Desktop_Gatekeeper.Is_Open (gatekeeperModal))
+                 and then now < Unsigned_64'Last - 1_000
+               then
+                  if nextDueMs = 0 or else now + 1_000 < nextDueMs then
+                     nextDueMs := now + 1_000;
+                  end if;
+               end if;
+            end;
+            --  The toast's end (Desktop_Notifications; refreshStatus).
+            if DN.Toast_Due (notifications) /= DN.Never and then
+              (nextDueMs = 0 or else DN.Toast_Due (notifications) < nextDueMs)
+            then nextDueMs := DN.Toast_Due (notifications); end if;
+            --  The "screen captured" mark's end (Desktop_Capture).
+            if Desktop_Capture.Marked and then
+              (nextDueMs = 0 or else Desktop_Capture.Mark_End < nextDueMs)
+            then nextDueMs := Desktop_Capture.Mark_End; end if;
+            --  A tooltip's delay (Client_Tooltip_Policy; GETTIME ms).
+            if TTP.Next_Deadline (tipState) /= TTP.NEVER and then
+              (nextDueMs = 0 or else TTP.Next_Deadline (tipState) < nextDueMs)
+            then nextDueMs := TTP.Next_Deadline (tipState); end if;
+            --  Holding Super: when its hints show (Modifier_Reveal).
+            if MR.Next_Deadline (superReveal, now) /= MR.NEVER and then
+              (nextDueMs = 0 or else MR.Next_Deadline (superReveal, now) < nextDueMs)
+            then nextDueMs := MR.Next_Deadline (superReveal, now); end if;
+            --  The hover card's next thumbnail band or newer frame.
+            if cardDueMs /= 0 and then
+              (nextDueMs = 0 or else cardDueMs < nextDueMs)
+            then nextDueMs := cardDueMs; end if;
+            --  The next auto-repeat (Key_Repeat; same clock as GETTIME).
+            if KR.Armed (keyRepeat) and then
+              (nextDueMs = 0 or else KR.Next_Due (keyRepeat) < nextDueMs)
+            then nextDueMs := KR.Next_Due (keyRepeat); end if;
+            --  Screensaver animation and display idle/wake deadlines.
+            if saverFrameDueMs /= 0 and then
+              (nextDueMs = 0 or else saverFrameDueMs < nextDueMs)
+            then nextDueMs := saverFrameDueMs; end if;
+            declare
+               powerDue : constant SPW.Monotonic_Millis :=
+                 SPW.Next_Deadline_Ms (screenPower, screenPowerPolicy, SPW.Monotonic_Millis (now));
+            begin
+               if powerDue /= SPW.No_Deadline and then
+                 (nextDueMs = 0 or else Unsigned_64 (powerDue) < nextDueMs)
+               then
+                  nextDueMs := Unsigned_64 (powerDue);
+               end if;
+            end;
+            -- GPU work in flight: sleep on its completion event when the
+            -- glue can arm one (Desktop_GPU_Wake), else the 1 ms timer.
+            -- CPU-composed frames have no GPU work to wait for.
+            Desktop_GPU_Wake.Prepare_Wait
+              (renderingPending and then Desktop_Compositor.Full_Output, requestSequence, now, gpuWaitMode);
+            if gpuWaitMode = Desktop_GPU_Wake.Look_Again then
+               mayWait := False;
+            elsif renderingPending or else sourceRetirementPending or else outputDrainRequested or else outputReopenPending then
+               -- Bounded fallback: the event's (a lost answer), or the
+               -- timer until renderer completion has an event. Input
+               -- can wake this wait immediately.
+               declare
+                  Step : constant Unsigned_64 :=
+                    (if gpuWaitMode = Desktop_GPU_Wake.Event and then not sourceRetirementPending
+                       and then not outputDrainRequested and then not outputReopenPending
+                     then Desktop_GPU_Wake.Event_Fallback_Ms else Desktop_GPU_Wake.Timer_Ms);
+               begin
+                  if now < Unsigned_64'Last - Step then
+                     if nextDueMs = 0 or else now + Step < nextDueMs then nextDueMs := now + Step; end if;
+                  else mayWait := False;
+                  end if;
+               end;
+            end if;
+            if not outputDrainRequested and then not outputReopenPending and then
+              (framePending or else cursorPresentPending) then
+               mayWait := False;
+            end if;
+
+            --  Nothing to do: warm a few glyphs instead, then look again.
+            if mayWait and then glyphsWarming and then
+              not CuBit.Readiness.Any_Pending (deskReady) and then
+              not Inputs.Waiting and then not Rings.Waiting
+            then
+               warmGlyphs;
+               mayWait := False;
+            end if;
+            if mayWait and then nextDueMs /= 0 and then
+              not CuBit.Readiness.Any_Pending (deskReady) and then
+              not anyWorkerReady and then
+              Rings.Quiet and then Inputs.Quiet and then Desktop_Frame_Ring.Quiet
+            then
+               Next_Sleep_Due_Ms := nextDueMs;
+               Slept_Last_Turn := True;
+               Slept_With_GPU_Wait := renderingPending and then Desktop_Compositor.Full_Output;
+               Last_Sleep_Start_Ms := now;
+               Last_GPU_Wait_Mode := gpuWaitMode;
+               Skip_Sleep := False;
+            else
+               Inputs.Disarm;
+               Desktop_Frame_Ring.Disarm;
             end if;
          end;
-         phaseMark (Phase_Rings);
-         --  Auto-repeat only once input is drained (a queued release wins).
-         if running and then not eventFound and then not inputDelivered then
-            pumpKeyRepeat (running);
-         end if;
-         if not running and then not shutdownRequested then
-            shutdownRequested := True;
-            shutdownDeadlineMs := nowMs + 2_000;
-            outputReopenPending := False;
+      end if;
+   end Before_Desktop_Sleep;
+
+   function Desktop_Next_Deadline
+     (Now : F.Milliseconds) return F.Milliseconds
+   is
+      pragma Unreferenced (Now);
+   begin
+      if Next_Sleep_Due_Ms = Unsigned_64'Last or else Next_Sleep_Due_Ms = 0 then
+         return FRT.Wait_Forever_Ms;
+      end if;
+      return F.Milliseconds (Next_Sleep_Due_Ms);
+   end Desktop_Next_Deadline;
+
+   procedure Quiesce_Desktop is
+      Drain_Now : Unsigned_64;
+   begin
+      if Slept_Last_Turn then
+         Slept_Last_Turn := False;
+         Inputs.Disarm;
+         Desktop_Frame_Ring.Disarm;
+      end if;
+      if FRT.Stop_Requested and then not shutdownRequested then
+         Desktop_Logs.Write ("desktop: stop requested; releasing the display" & LF);
+      end if;
+      running := False;
+      if not shutdownRequested then
+         shutdownRequested := True;
+         shutdownDeadlineMs := nowMs + 2_000;
+         outputReopenPending := False;
+         if store /= null then
             for S of store.Surfaces loop
-               if S.used then releaseSurfaceBuffer (S); end if;
+               if S.used then
+                  releaseSurfaceBuffer (S);
+               end if;
             end loop;
-            releaseDisplayBuffer;
          end if;
+         releaseDisplayBuffer;
+      end if;
+      while not shutdownDrainTimedOut
+        and then (outputDrainRequested or else sourceRetirementPending)
+      loop
+         collectPresentations;
          pumpOutputRetirements;
-         if shutdownRequested and then (outputDrainRequested or else sourceRetirementPending)
-           and then shutdownDeadlineMs /= 0 and then nowMs >= shutdownDeadlineMs
-         then
+         pumpSourceRetirements;
+         Drain_Now := nowMs;
+         if shutdownDeadlineMs /= 0 and then Drain_Now >= shutdownDeadlineMs then
             Desktop_Logs.Write ("desktop: shutdown drain deadline reached; exiting cleanly" & LF);
             shutdownDrainTimedOut := True;
             outputDrainRequested := False;
+            exit;
          end if;
-         if outputReopenPending and then not outputDrainRequested and then not shutdownRequested then
-            declare Ready : Boolean;
-            begin
-               if modeChangePending then
-                  applyWantedModes;
-               end if;
-               setupDisplayBuffer (Ready, False);
-               outputReopenPending := not Ready;
-               if Ready then scheduleRedraw; end if;
-            end;
-         end if;
-         refreshStatus;
-         pumpScreenPower (nowMs);
-         pumpModeTrial;
-         phaseMark (Phase_Status);
-         if framePending then refreshPublicationConfigurations; end if;
-         if not outputDrainRequested and then directOutput and then RP.Preparation_Required
-           (presentations (primaryOutput).Repaint,
-            BP.Writer (presentations (primaryOutput).Pool).Buffer,
-            Work_Pending => framePending or cursorPresentPending,
-            Full_Repaint => framePending and then frameDamage.x = 0 and then
-              frameDamage.y = 0 and then frameDamage.w = fbWidth and then
-              frameDamage.h = fbHeight)
-         then
-            -- Input and requests have settled the latest scene. Repair only
-            -- when about to paint, never speculatively after presentation.
-            repairDirectWriter;
-         end if;
-         flushFrame;
-         flushCursorPresent;
-         pumpPresentation;
-         if Desktop_Shutdown.Has_Pending_Request
-           and then ((not framePending
-                      and then CP.Current (presentations (primaryOutput).Transfer) /= CP.In_Flight)
-                     or else (Desktop_Shutdown.Started_At_Ms > 0
-                              and then nowMs >= Desktop_Shutdown.Started_At_Ms + 100))
-         then
-            declare
-               Refused_Redraw : Boolean;
-            begin
-               Desktop_Shutdown.Dispatch_Pending_Request (Refused_Redraw);
-               if Refused_Redraw then
-                  scheduleRedrawRect (inflateRect (shutdownDialogRect, DROP_SHADOW_DEPTH + 4));
-               end if;
-            end;
-         end if;
-         phaseMark (Phase_Frame);
-         --  Drawn: the windows' presented pixels have been read.
-         if not framePending then
-            Rings.Frame_Drawn;
-         end if;
-         pumpSourceRetirements;
-         Rings.Pump_Retirements;
-         Rings.Wake;
-         phaseMark (Phase_Retire);
-         recordTransferWork;
-         expireInputWaiters;
-         loadSuperKeys;
-         tickTip (nowMs);
-         noteSuperReveal (nowMs);
-         tickCard (nowMs);
-         --  Secrets are wiped at their deadline, not only on the next paste.
-         if Desktop_Clipboard.Next_Deadline (Unsigned_64'Last) /= Unsigned_64'Last
-           and then Desktop_Clipboard.Expire (nowMs) and then clipboardMenuOpen
-         then
-            reloadClipboardMenu;
-            scheduleRedrawRect (inflateRect (clipboardMenuRect, 4));
-         end if;
-         --  Expire Agent Zone TTLs and ambient cross-domain paste flashes even
-         --  when the desktop is idle, and refresh Greeter HWKey presence.
+         exit when not outputDrainRequested and then not sourceRetirementPending;
+         FRT.Sleep_Fallback (1);
+      end loop;
+
+      if fbBpp = 32 and then not shutdownDrainTimedOut then
          declare
-            agentExpRedraw : Boolean := False;
-            flashCleared   : Boolean := False;
-            wasHWKey       : constant Boolean := Desktop_Trust_Domains.HWKey_Detected;
-            curMonotonic   : constant Desktop_Trust_Domains.Monotonic_Ms := nowMonotonic;
+            cleared : constant Message :=
+              callDisplay (OP_DISPLAY_CLEAR, Unsigned_64 (C_BG), 0, 0, 0);
          begin
-            Desktop_Agent_Consent.Check_Expiry (curMonotonic, agentExpRedraw);
-            if agentExpRedraw then
-               scheduleRedrawRect (taskbarRect);
-            end if;
-            Desktop_Trust_Domains.Clear_Expired_Flash (curMonotonic, flashCleared);
-            if flashCleared then
-               scheduleRedrawRect (taskbarRect);
-            end if;
-            if Desktop_Trust_Domains.Is_Locked then
-               declare
-                  wasSec  : constant Natural := Desktop_Trust_Domains.OS_Verify_Seconds_Left;
-                  wasCode : constant String := Desktop_Trust_Domains.OS_Verify_Code_Text;
-               begin
-                  Desktop_Trust_Domains.Refresh (curMonotonic);
-                  Desktop_Trust_Domains.Refresh_OS_Verify (curMonotonic);
-                  if Desktop_Trust_Domains.HWKey_Detected /= wasHWKey then
-                     resetGreeterState;
-                     scheduleRedrawRect (primaryBounds);
-                  elsif Desktop_Trust_Domains.OS_Verify_Seconds_Left /= wasSec
-                    or else Desktop_Trust_Domains.OS_Verify_Code_Text /= wasCode
-                  then
-                     scheduleRedrawRect (inflateRect (greeterCardRect, 4));
-                  end if;
-               end;
-            elsif osSealPairOpen then
-               declare
-                  wasSec  : constant Natural := Desktop_Trust_Domains.Pending_OS_Seal_Seconds_Left;
-                  wasCode : constant String := Desktop_Trust_Domains.Pending_OS_Seal_Code_Text;
-               begin
-                  Desktop_Trust_Domains.Refresh_Pending_OS_Seal (curMonotonic);
-                  if Desktop_Trust_Domains.Pending_OS_Seal_Seconds_Left /= wasSec
-                    or else Desktop_Trust_Domains.Pending_OS_Seal_Code_Text /= wasCode
-                  then
-                     scheduleRedrawRect (inflateRect (osSealPairCardRect, 4));
-                  end if;
-               end;
-            elsif Desktop_Agent_Consent.Prompt_Visible then
-               declare
-                  wasSec  : constant Natural := Desktop_Trust_Domains.OS_Verify_Seconds_Left;
-                  wasCode : constant String := Desktop_Trust_Domains.OS_Verify_Code_Text;
-               begin
-                  Desktop_Trust_Domains.Refresh_OS_Verify (curMonotonic);
-                  if Desktop_Trust_Domains.OS_Verify_Seconds_Left /= wasSec
-                    or else Desktop_Trust_Domains.OS_Verify_Code_Text /= wasCode
-                  then
-                     scheduleRedrawRect (inflateRect (agentConsentCardRect, 4));
-                  end if;
-               end;
-            elsif Desktop_Gatekeeper.Is_Open (gatekeeperModal) then
-               declare
-                  wasSec  : constant Natural := Desktop_Trust_Domains.OS_Verify_Seconds_Left;
-                  wasCode : constant String := Desktop_Trust_Domains.OS_Verify_Code_Text;
-               begin
-                  Desktop_Trust_Domains.Refresh_OS_Verify (curMonotonic);
-                  if Desktop_Trust_Domains.OS_Verify_Seconds_Left /= wasSec
-                    or else Desktop_Trust_Domains.OS_Verify_Code_Text /= wasCode
-                  then
-                     scheduleRedrawRect (primaryBounds);
-                  end if;
-               end;
+            if cleared.words (0) /= 0 then
+               null;
             end if;
          end;
-         --  Input, requests and presentation are done for this turn;
-         --  housekeeping (the period boundary, then report text) comes
-         --  last, and only while nothing is pending. A turn that did work is
-         --  one Loop_Turn sample, housekeeping included.
-         if Desktop_Shutdown.Current = Desktop_Shutdown.Shutting_Down then
-            declare
-               Shutdown_Changed : Boolean := False;
-            begin
-               Desktop_Shutdown.Poll_Status (nowMs, Shutdown_Changed);
-               if Shutdown_Changed then
-                  scheduleRedrawRect (inflateRect (shutdownDialogRect, 12));
-               end if;
-            end;
-         end if;
-         if not framePending and then not cursorPresentPending then
-            --  Nothing left to show: input that changed no pixels is not
-            --  carried into a later, unrelated frame's latency.
-            pendingInputUs := Compositor_Elapsed.Unavailable;
-         end if;
-         if Desktop_Timing_Policy.Enabled then
-            declare
-               Before : constant Unsigned_64 := threadCalls;
-            begin
-               maybePrintStats;
-               runHousekeeping;
-               phaseMark (Phase_Report);
-               reportCalls := reportCalls + (threadCalls - Before);
-            end;
-         else
-            maybePrintStats;
-            runHousekeeping;
-         end if;
-         checkFullRepaint;
-         if DM.Enabled and then not DM.Disabled and then
-           turnWork /= (statsEvents, statsRequests, statsPresentOps)
-         then
-            DM.Record_Stage (Compositor_Stage_Metrics.Loop_Turn, turnStartedUs, dispatchNow);
-         end if;
+      end if;
 
-         if not eventFound and then not found and then
-           (running or else outputDrainRequested or else sourceRetirementPending) then
-            if reportStep /= Report_Done then
-               --  Housekeeping yielded to work or ran out of its slice:
-               --  take the next turn without sleeping.
-               null;
-            elsif not framePending and then not cursorPresentPending and then
-              nextInputDeadline = 0 and then statusDueMs = 0 and then ringlessReapDueMs = 0 and then
-              not anyLaunchBusy and then
-              Desktop_Clipboard.Next_Deadline (Unsigned_64'Last) = Unsigned_64'Last and then
-              Unsigned_64 (Desktop_Agent_Consent.Next_Expiry_Ms) = Unsigned_64'Last and then
-              Unsigned_64 (Desktop_Trust_Domains.Flash_Deadline) = 0 and then
-              not Desktop_Trust_Domains.Is_Locked and then
-              not osSealPairOpen and then
-              not Desktop_Agent_Consent.Prompt_Visible and then
-              not Desktop_Gatekeeper.Is_Open (gatekeeperModal) and then
-              DN.Toast_Due (notifications) = DN.Never and then
-              not Desktop_Capture.Marked and then
-              not Desktop_Camera_Privacy.Active and then
-              not (masterAudio.Available and then masterAudio.Capture_Active) and then
-              TTP.Next_Deadline (tipState) = TTP.NEVER and then
-              MR.Next_Deadline (superReveal, nowMs) = MR.NEVER and then
-              not KR.Armed (keyRepeat) and then
-              saverFrameDueMs = 0 and then
-              not (modeTrial.Current in Desktop_Mode_Trial.Asking) and then
-              SPW.Next_Deadline_Ms (screenPower, screenPowerPolicy, SPW.Monotonic_Millis (nowMs)) = SPW.No_Deadline and then
-              not renderingPending and then
-              not sourceRetirementPending and then not outputDrainRequested and then not outputReopenPending
-            then
-               --  Input, requests and frame completions all wake the same
-               --  non-consuming wait; typed dispatch remains above.
-               --  Every ring armed first: a request that arrived meanwhile
-               --  is served before sleeping.
-               --  The readiness page shows unconsumed work: no wait (and
-               --  no ring armed, so no producer rings a Desktop awake).
-               if not CuBit.Readiness.Any_Pending (deskReady) and then
-                 not anyWorkerReady and then
-                 Rings.Quiet and then Inputs.Quiet and then Desktop_Frame_Ring.Quiet
-               then
-                  activity := waitForActivity (Unsigned_64'Last, running);
-                  if activity = Unavailable then running := False; end if;
-               end if;
-               Inputs.Disarm;
-               Desktop_Frame_Ring.Disarm;
-            else
-               declare
-                  now : constant Unsigned_64 := nowMs;
-                  nextDueMs : Unsigned_64 := nextInputDeadline;
-                  mayWait : Boolean := now /= Unsigned_64'Last;
-                  gpuWaitMode : Desktop_GPU_Wake.Wait_Mode;
-                  use type Desktop_GPU_Wake.Wait_Mode;
-               begin
-                  if statusDueMs /= 0 and then
-                    (nextDueMs = 0 or else statusDueMs < nextDueMs)
-                  then nextDueMs := statusDueMs; end if;
-                  if Desktop_Camera_Privacy.Next_Due_Ms < Unsigned_64'Last and then
-                    (nextDueMs = 0 or else Desktop_Camera_Privacy.Next_Due_Ms < nextDueMs)
-                  then nextDueMs := Desktop_Camera_Privacy.Next_Due_Ms; end if;
-                  if micPulseDueMs /= 0 and then
-                    (nextDueMs = 0 or else micPulseDueMs < nextDueMs)
-                  then nextDueMs := micPulseDueMs; end if;
-                  if ringlessReapDueMs /= 0 and then
-                    (nextDueMs = 0 or else ringlessReapDueMs < nextDueMs)
-                  then nextDueMs := ringlessReapDueMs; end if;
-                  if Desktop_Shutdown.Current = Desktop_Shutdown.Shutting_Down then
-                     declare
-                        Shut_Due : constant Unsigned_64 := Desktop_Shutdown.Next_Poll_Ms;
-                     begin
-                        if Shut_Due /= 0 and then (nextDueMs = 0 or else Shut_Due < nextDueMs) then
-                           nextDueMs := Shut_Due;
-                        end if;
-                     end;
-                  end if;
-                  if modeTrial.Current in Desktop_Mode_Trial.Asking then
-                     declare
-                        Trial_Due : constant Unsigned_64 :=
-                          Unsigned_64 (Desktop_Mode_Trial.Next_Due
-                            (modeTrial, Desktop_Mode_Trial.Time_Of (now)));
-                     begin
-                        if nextDueMs = 0 or else Trial_Due < nextDueMs then
-                           nextDueMs := Trial_Due;
-                        end if;
-                     end;
-                  end if;
-                  --  A launch's answer is waited for only so long.
-                  declare
-                     launchDue : constant Unsigned_64 := earliestLaunchDue;
-                  begin
-                     if launchDue /= 0 and then (nextDueMs = 0 or else launchDue < nextDueMs) then
-                        nextDueMs := launchDue;
-                     end if;
-                  end;
-                  --  The memory bar, the open panel's scan refresh and a
-                  --  join's address wait (refreshNetwork).
-                  if trayDueMs /= 0 and then
-                    (nextDueMs = 0 or else trayDueMs < nextDueMs)
-                  then nextDueMs := trayDueMs; end if;
-                  declare
-                     secretDue : constant Unsigned_64 :=
-                       Desktop_Clipboard.Next_Deadline (Unsigned_64'Last);
-                     agentDue : constant Unsigned_64 :=
-                       Unsigned_64 (Desktop_Agent_Consent.Next_Expiry_Ms);
-                     flashDue : constant Unsigned_64 :=
-                       Unsigned_64 (Desktop_Trust_Domains.Flash_Deadline);
-                  begin
-                     if secretDue /= Unsigned_64'Last and then
-                       (nextDueMs = 0 or else secretDue < nextDueMs)
-                     then nextDueMs := secretDue; end if;
-                     if agentDue /= Unsigned_64'Last and then
-                       (nextDueMs = 0 or else agentDue < nextDueMs)
-                     then nextDueMs := agentDue; end if;
-                     if flashDue /= 0 and then
-                       (nextDueMs = 0 or else flashDue < nextDueMs)
-                     then nextDueMs := flashDue; end if;
-                     if (Desktop_Trust_Domains.Is_Locked
-                         or else osSealPairOpen
-                         or else Desktop_Agent_Consent.Prompt_Visible
-                         or else Desktop_Gatekeeper.Is_Open (gatekeeperModal))
-                       and then now < Unsigned_64'Last - 1_000
-                     then
-                        if nextDueMs = 0 or else now + 1_000 < nextDueMs then
-                           nextDueMs := now + 1_000;
-                        end if;
-                     end if;
-                  end;
-                  --  The toast's end (Desktop_Notifications; refreshStatus).
-                  if DN.Toast_Due (notifications) /= DN.Never and then
-                    (nextDueMs = 0 or else DN.Toast_Due (notifications) < nextDueMs)
-                  then nextDueMs := DN.Toast_Due (notifications); end if;
-                  --  The "screen captured" mark's end (Desktop_Capture).
-                  if Desktop_Capture.Marked and then
-                    (nextDueMs = 0 or else Desktop_Capture.Mark_End < nextDueMs)
-                  then nextDueMs := Desktop_Capture.Mark_End; end if;
-                  --  A tooltip's delay (Client_Tooltip_Policy; GETTIME ms).
-                  if TTP.Next_Deadline (tipState) /= TTP.NEVER and then
-                    (nextDueMs = 0 or else TTP.Next_Deadline (tipState) < nextDueMs)
-                  then nextDueMs := TTP.Next_Deadline (tipState); end if;
-                  --  Holding Super: when its hints show (Modifier_Reveal).
-                  if MR.Next_Deadline (superReveal, nowMs) /= MR.NEVER and then
-                    (nextDueMs = 0 or else MR.Next_Deadline (superReveal, nowMs) < nextDueMs)
-                  then nextDueMs := MR.Next_Deadline (superReveal, nowMs); end if;
-                  --  The hover card's next thumbnail band or newer frame.
-                  if cardDueMs /= 0 and then
-                    (nextDueMs = 0 or else cardDueMs < nextDueMs)
-                  then nextDueMs := cardDueMs; end if;
-                  --  The next auto-repeat (Key_Repeat; same clock as GETTIME).
-                  if KR.Armed (keyRepeat) and then
-                    (nextDueMs = 0 or else KR.Next_Due (keyRepeat) < nextDueMs)
-                  then nextDueMs := KR.Next_Due (keyRepeat); end if;
-                  --  Screensaver animation and display idle/wake deadlines.
-                  if saverFrameDueMs /= 0 and then
-                    (nextDueMs = 0 or else saverFrameDueMs < nextDueMs)
-                  then nextDueMs := saverFrameDueMs; end if;
-                  declare
-                     powerDue : constant SPW.Monotonic_Millis :=
-                       SPW.Next_Deadline_Ms (screenPower, screenPowerPolicy, SPW.Monotonic_Millis (now));
-                  begin
-                     if powerDue /= SPW.No_Deadline and then
-                       (nextDueMs = 0 or else Unsigned_64 (powerDue) < nextDueMs)
-                     then
-                        nextDueMs := Unsigned_64 (powerDue);
-                     end if;
-                  end;
-                  -- GPU work in flight: sleep on its completion event when the
-                  -- glue can arm one (Desktop_GPU_Wake), else the 1 ms timer.
-                  -- CPU-composed frames have no GPU work to wait for.
-                  Desktop_GPU_Wake.Prepare_Wait
-                    (renderingPending and then Desktop_Compositor.Full_Output, requestSequence, now, gpuWaitMode);
-                  if gpuWaitMode = Desktop_GPU_Wake.Look_Again then
-                     mayWait := False;
-                  elsif renderingPending or else sourceRetirementPending or else outputDrainRequested or else outputReopenPending then
-                     -- Bounded fallback: the event's (a lost answer), or the
-                     -- timer until renderer completion has an event. Input
-                     -- can wake this wait immediately.
-                     declare
-                        Step : constant Unsigned_64 :=
-                          (if gpuWaitMode = Desktop_GPU_Wake.Event and then not sourceRetirementPending
-                             and then not outputDrainRequested and then not outputReopenPending
-                           then Desktop_GPU_Wake.Event_Fallback_Ms else Desktop_GPU_Wake.Timer_Ms);
-                     begin
-                        if now < Unsigned_64'Last - Step then
-                           if nextDueMs = 0 or else now + Step < nextDueMs then nextDueMs := now + Step; end if;
-                        else mayWait := False;
-                        end if;
-                     end;
-                  end if;
-                  if not outputDrainRequested and then not outputReopenPending and then
-                    (framePending or else cursorPresentPending) then
-                     mayWait := False;
-                  end if;
+      Desktop_Pointer_Plane.Stop;
+      Desktop_Trust_Domains.Stop_Worker;
+      Desktop_Launch_Refresh.Stop;
+      Desktop_Power_Refresh.Stop;
+      Desktop_Network_Refresh.Stop;
+      Desktop_Config_Sync.Stop;
+      Desktop_Procmgr_Worker.Stop;
+      Desktop_Async_Worker.Stop;
+      Desktop_Logs.Write ("desktop: stopped; display released, exiting 0" & LF);
+      Desktop_Log_IO.Flush;
+   end Quiesce_Desktop;
 
-                  --  Nothing to do: warm a few glyphs instead, then look again.
-                  if mayWait and then glyphsWarming and then
-                    not CuBit.Readiness.Any_Pending (deskReady) and then
-                    not Inputs.Waiting and then not Rings.Waiting
-                  then
-                     warmGlyphs;
-                     mayWait := False;
-                  end if;
-                  if mayWait and then nextDueMs /= 0 and then
-                    not CuBit.Readiness.Any_Pending (deskReady) and then
-                    not anyWorkerReady and then
-                    Rings.Quiet and then Inputs.Quiet and then Desktop_Frame_Ring.Quiet
-                  then
-                     activity := waitForActivity (nextDueMs, running);
-                     Inputs.Disarm;
-                     Desktop_Frame_Ring.Disarm;
-                     if activity = Unavailable then running := False; end if;
-                     if renderingPending and then Desktop_Compositor.Full_Output then
-                        Desktop_GPU_Wake.Woke (gpuWaitMode, now, nowMs);
-                        --  Retire any already-in-flight GPU frame immediately on wakeup
-                        --  before looping through unrelated IPC/status housekeeping.
-                        if running and then backBufferReady and then not outputDrainRequested
-                          and then not outputReopenPending and then not Renderer_Recovery
-                        then
-                           for Output in Output_Index loop
-                              if presentations (Output).Enabled
-                                and then BP.Rendering (presentations (Output).Pool)
-                              then
-                                 pumpOutput (Output);
-                              end if;
-                           end loop;
-                        end if;
-                     end if;
-                  end if;
-               end;
-            end if;
-         end if;
-      end;
-   end loop;
-   end;
-
-   if fbBpp = 32 and then not shutdownDrainTimedOut then
-      declare
-         cleared : constant Message :=
-            callDisplay (OP_DISPLAY_CLEAR, Unsigned_64 (C_BG), 0, 0, 0);
-      begin
-         if cleared.words (0) /= 0 then
-            null;
-         end if;
-      end;
-   end if;
-
-   Desktop_Pointer_Plane.Stop;
-   Desktop_Trust_Domains.Stop_Worker;
-   Desktop_Launch_Refresh.Stop;
-   Desktop_Power_Refresh.Stop;
-   Desktop_Network_Refresh.Stop;
-   Desktop_Config_Sync.Stop;
-   Desktop_Procmgr_Worker.Stop;
-   Desktop_Async_Worker.Stop;
-   Desktop_Logs.Write ("desktop: stopped; display released, exiting 0" & LF);
-   Desktop_Log_IO.Flush;
-   if syscall (SYSCALL_EXIT, 0) = Unsigned_64'Last then
-      null;
-   end if;
+   package Desktop_Service is new CuBit.Foundation.Service
+     (Service_Role              => FAP.Provider_Desktop,
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => True,
+      Enable_Main_Wake          => False,
+      Deliver_Control_Events    => True,
+      Init                      => Init_Desktop,
+      On_Registered             => On_Desktop_Registered,
+      Handle_Request            => Handle_Desktop_Request,
+      Tick                      => Tick_Desktop,
+      On_Event                  => On_Desktop_Event,
+      Next_Deadline             => Desktop_Next_Deadline,
+      Quiesce                   => Quiesce_Desktop,
+      Handle_Handoff            => Handle_Desktop_Handoff,
+      Use_Before_Request_Tick   => True,
+      Direct_Receive_On_Sleep   => False,
+      Before_Sleep              => Before_Desktop_Sleep);
+begin
+   Desktop_Service.Run (Startup.Registration);
 end main;

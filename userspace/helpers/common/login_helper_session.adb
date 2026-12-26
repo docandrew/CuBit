@@ -16,14 +16,19 @@ with CuBit.Memory_Loans;
 with CuBit.Monotonic;
 with CuBit.Secure_Zero;
 with CuBit.Secrets_Protocol;
-with CuBit.TLS_Protocol;
+with CuBit.Secrets.Client;
+with CuBit.Foundation.Contracts.Secrets;
+with CuBit.TLS.Client;
+with CuBit.Foundation;
 
 package body Login_Helper_Session is
    use CuBit.Messages;
    package HIPC renames CuBit.Handles.IPC;
    package MO   renames CuBit.Handles.Memory_Objects;
    package SP   renames CuBit.Secrets_Protocol;
-   package TP   renames CuBit.TLS_Protocol;
+   package SC   renames CuBit.Secrets.Client;
+   package FCS  renames CuBit.Foundation.Contracts.Secrets;
+   package TC   renames CuBit.TLS.Client;
 
    use type LHP.Login_Protocol;
    use type LHP.Login_Outcome;
@@ -33,15 +38,16 @@ package body Login_Helper_Session is
    TLS_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    Sec_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
 
-   function Deadline_After (Delta_Ms : Unsigned_64) return Unsigned_64 is
-      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+   function Remaining_Deadline_Ms
+     (Now_Ms      : Unsigned_64;
+      Deadline_Ms : Unsigned_64) return CuBit.Foundation.Milliseconds
+   is
    begin
-      if CuBit.Deadlines.Monotonic_Ms'Last - Now < Delta_Ms then
-         return CuBit.Deadlines.Kernel_Word
-           (CuBit.Deadlines.At_Monotonic (CuBit.Deadlines.Monotonic_Ms'Last));
+      if Deadline_Ms <= Now_Ms then
+         return 0;
       end if;
-      return CuBit.Deadlines.Kernel_Word (CuBit.Deadlines.At_Monotonic (Now + Delta_Ms));
-   end Deadline_After;
+      return CuBit.Foundation.Milliseconds (Deadline_Ms - Now_Ms);
+   end Remaining_Deadline_Ms;
 
    procedure Init_Buffers (OK : out Boolean) is
       TLS_OK : Boolean := False;
@@ -102,25 +108,18 @@ package body Login_Helper_Session is
       Conn_ID     : Unsigned_64;
       Disposition : LHP.Return_Disposition)
    is
-      Msg : Message := NULL_MESSAGE;
-      Tag : MessageTag;
-      pragma Unreferenced (Tag);
+      Ret_Out : TC.Call_Outcome;
    begin
-      CuBit.Secure_Zero.Wipe_Span (TLS_Buf.Base, 4_096);
-      Msg.tag :=
-        (label    => TP.Return_Connection_After_Login_Operation,
-         length   => 4,
-         protocol => 0,
-         ipc      => <>,
-         reserved => 0);
-      Msg.words :=
-        [Conn_ID,
-         Unsigned_64 (LHP.Return_Disposition'Enum_Rep (Disposition)),
-         0, 0];
-      Tag := capCall (TLS_EP, Msg, Deadline_After (3_000));
-      --  SEC-029.7 M2: Revoke peer mappings so a timed-out Return can never
-      --  leave TLS_Buf aliased to a subsequent request.
-      CuBit.Memory_Loans.Revoke_Peers (TLS_Buf);
+      --  SEC-029.7 M2: Return_After_Login wipes TLS_Buf, returns the channel,
+      --  and revokes peer mappings so a timed-out Return can never leave
+      --  TLS_Buf aliased to a subsequent request.
+      TC.Return_After_Login
+        (Target      => TLS_EP,
+         Channel     => TC.Channel_ID (Conn_ID),
+         Disposition => Disposition,
+         Helper_Buf  => TLS_Buf,
+         Outcome     => Ret_Out,
+         Deadline_Ms => 3_000);
    end Return_Conn;
 
    procedure Wipe_Session (Sess : in out Session_State) is
@@ -192,8 +191,8 @@ package body Login_Helper_Session is
       Addr      : System.Address := System.Null_Address;
       Mapped    : Unsigned_64 := 0;
       Acquired  : Boolean := False;
-      B_Msg     : Message := NULL_MESSAGE;
-      B_Tag     : MessageTag;
+      B_Info    : TC.Borrow_Info;
+      B_Out     : TC.Call_Outcome;
    begin
       Proto   := LHP.IMAP_Login;
       Raw_Out := [others => 0];
@@ -242,17 +241,16 @@ package body Login_Helper_Session is
       CuBit.Memory_Loans.Close_Mapped (Loan);
 
       CuBit.Secure_Zero.Wipe_Span (TLS_Buf.Base, 4_096);
-      B_Msg := NULL_MESSAGE;
-      B_Msg.tag :=
-        (label    => TP.Borrow_Connection_For_Login_Operation,
-         length   => 4,
-         protocol => 0,
-         ipc      => <>,
-         reserved => 0);
-      B_Msg.words := [Conn_ID, Tok_W, 4_096, To_Word (Caller)];
-      B_Tag := CuBit.Memory_Loans.Call_Lending
-        (TLS_EP, B_Msg, TLS_Buf, Writable => True, Deadline => Deadline_After (3_000));
-      if Ending_Of (B_Tag) /= Call_Answered or else B_Tag.label /= TP.Reply_OK then
+      TC.Borrow_For_Login
+        (Target      => TLS_EP,
+         Channel     => TC.Channel_ID (Conn_ID),
+         Token       => LHP.Loan_Token (Tok_W),
+         Helper_Buf  => TLS_Buf,
+         Owner_PID   => To_Word (Caller),
+         Info_Out    => B_Info,
+         Outcome     => B_Out,
+         Deadline_Ms => 3_000);
+      if not TC.Succeeded (B_Out) then
          CuBit.Secure_Zero.Wipe_Span (Raw_Out'Address, Raw_Out'Length);
          Finish_Session_And_Reply (Caller, TLS_EP, Sess, LHP.Loan_Invalid);
          return;
@@ -260,18 +258,18 @@ package body Login_Helper_Session is
 
       Sess.Borrowed  := True;
       Sess.Conn_ID   := Conn_ID;
-      Sess.Owner_PID := B_Msg.words (0);
-      Sess.Peer_Port := B_Msg.words (2);
+      Sess.Owner_PID := B_Info.Owner_PID;
+      Sess.Peer_Port := Unsigned_64 (B_Info.Port);
 
       if Sess.Owner_PID /= To_Word (Caller)
-        or else B_Msg.words (1) not in 1 .. Unsigned_64 (LHP.Maximum_Peer_Bytes)
+        or else B_Info.Peer_Length not in 1 .. LHP.Maximum_Peer_Bytes
         or else Sess.Peer_Port not in 1 .. 65_535
       then
          CuBit.Secure_Zero.Wipe_Span (Raw_Out'Address, Raw_Out'Length);
          Finish_Session_And_Reply (Caller, TLS_EP, Sess, LHP.Peer_Mismatch);
          return;
       end if;
-      Sess.Peer_Len := Natural (B_Msg.words (1));
+      Sess.Peer_Len := B_Info.Peer_Length;
 
       declare
          Src : constant AC.Byte_Array (0 .. LHP.Borrow_Reply_Bytes - 1)
@@ -324,8 +322,8 @@ package body Login_Helper_Session is
       Raw_Req   : AC.Byte_Array (0 .. LHP.Auth_Request_Bytes - 1) := [others => 0];
       Dec_OK    : Boolean := False;
       Proto     : LHP.Login_Protocol;
-      B_Msg     : Message := NULL_MESSAGE;
-      B_Tag     : MessageTag;
+      B_Info    : TC.Borrow_Info;
+      B_Out     : TC.Call_Outcome;
    begin
       Auth_Req := AC.Empty_Auth_Request;
       Sess := (others => <>);
@@ -381,35 +379,34 @@ package body Login_Helper_Session is
       --  Borrow the untouched TLS connection & read tls.svc-attested peer +
       --  HMAC-SHA384 Loan Attestation Ticket (SEC-029.7 C1 & H3).
       CuBit.Secure_Zero.Wipe_Span (TLS_Buf.Base, 4_096);
-      B_Msg := NULL_MESSAGE;
-      B_Msg.tag :=
-        (label    => TP.Borrow_Connection_For_Login_Operation,
-         length   => 4,
-         protocol => 0,
-         ipc      => <>,
-         reserved => 0);
-      B_Msg.words := [Conn_ID, Tok_W, 4_096, To_Word (Caller)];
-      B_Tag := CuBit.Memory_Loans.Call_Lending
-        (TLS_EP, B_Msg, TLS_Buf, Writable => True, Deadline => Deadline_After (3_000));
-      if Ending_Of (B_Tag) /= Call_Answered or else B_Tag.label /= TP.Reply_OK then
+      TC.Borrow_For_Login
+        (Target      => TLS_EP,
+         Channel     => TC.Channel_ID (Conn_ID),
+         Token       => LHP.Loan_Token (Tok_W),
+         Helper_Buf  => TLS_Buf,
+         Owner_PID   => To_Word (Caller),
+         Info_Out    => B_Info,
+         Outcome     => B_Out,
+         Deadline_Ms => 3_000);
+      if not TC.Succeeded (B_Out) then
          Finish_And_Reply (Caller, TLS_EP, Sess, Auth_Req, LHP.Loan_Invalid);
          return;
       end if;
 
       Sess.Borrowed  := True;
       Sess.Conn_ID   := Conn_ID;
-      Sess.Owner_PID := B_Msg.words (0);
-      Sess.Peer_Port := B_Msg.words (2);
+      Sess.Owner_PID := B_Info.Owner_PID;
+      Sess.Peer_Port := Unsigned_64 (B_Info.Port);
 
       --  SEC-029.7 M5: Fail closed if Peer_Len is out of range (never clamp!).
       if Sess.Owner_PID /= To_Word (Caller)
-        or else B_Msg.words (1) not in 1 .. Unsigned_64 (LHP.Maximum_Peer_Bytes)
+        or else B_Info.Peer_Length not in 1 .. LHP.Maximum_Peer_Bytes
         or else Sess.Peer_Port not in 1 .. 65_535
       then
          Finish_And_Reply (Caller, TLS_EP, Sess, Auth_Req, LHP.Peer_Mismatch);
          return;
       end if;
-      Sess.Peer_Len := Natural (B_Msg.words (1));
+      Sess.Peer_Len := B_Info.Peer_Length;
 
       declare
          Src : constant AC.Byte_Array (0 .. LHP.Borrow_Reply_Bytes - 1)
@@ -450,7 +447,6 @@ package body Login_Helper_Session is
       OK          : out Boolean)
    is
       S_Msg : Message := NULL_MESSAGE;
-      S_Tag : MessageTag;
    begin
       Secret_Raw := [others => 0];
       Secret_Len := 0;
@@ -485,25 +481,29 @@ package body Login_Helper_Session is
          end loop;
       end;
 
-      S_Msg := NULL_MESSAGE;
-      S_Msg.tag :=
-        (label    => LHP.Fetch_Secret_For_Login_Operation,
-         length   => 4,
-         protocol => 0,
-         ipc      => <>,
-         reserved => 0);
-      S_Msg.words :=
-        [SP.Tier_Default, Sess.Owner_PID, Sess.Peer_Port,
-         Unsigned_64 (LHP.Login_Protocol'Enum_Rep (Proto))];
-      S_Tag := CuBit.Memory_Loans.Call_Lending
-        (Secrets_EP, S_Msg, Sec_Buf, Writable => True, Deadline => Deadline_After (3_000));
-      CuBit.Memory_Loans.Revoke_Peers (Sec_Buf);
-      if Ending_Of (S_Tag) /= Call_Answered or else S_Tag.label /= SP.Reply_OK
-        or else S_Msg.words (0) not in 1 .. Unsigned_64 (LHP.Maximum_Secret_Bytes)
-      then
-         CuBit.Secure_Zero.Wipe_Span (Sec_Buf.Base, 4_096);
-         return;
-      end if;
+      declare
+         Sec_Out : SC.Call_Outcome;
+         Sec_Rep : MessageWords;
+      begin
+         SC.Call_Contract
+           (Target      => Secrets_EP,
+            Op          => FCS.Op_Fetch_Secret_For_Login,
+            Words       => [SP.Tier_Default, Sess.Owner_PID, Sess.Peer_Port,
+                            Unsigned_64 (LHP.Login_Protocol'Enum_Rep (Proto))],
+            Word_Count  => 4,
+            Loan        => Sec_Buf,
+            Reply_Words => Sec_Rep,
+            Outcome     => Sec_Out,
+            Deadline_Ms => 3_000,
+            Wipe_After  => False);
+         S_Msg.words := Sec_Rep;
+         if not SC.Succeeded (Sec_Out)
+           or else S_Msg.words (0) not in 1 .. Unsigned_64 (LHP.Maximum_Secret_Bytes)
+         then
+            CuBit.Secure_Zero.Wipe_Span (Sec_Buf.Base, 4_096);
+            return;
+         end if;
+      end;
 
       declare
          Len : constant AC.Secret_Len_Type := Natural (S_Msg.words (0));
@@ -554,8 +554,6 @@ package body Login_Helper_Session is
       OK     : out Boolean)
    is
       Sent : Natural := 0;
-      Msg  : Message := NULL_MESSAGE;
-      Tag  : MessageTag;
    begin
       OK := False;
       if Length > 4_096 then
@@ -571,31 +569,30 @@ package body Login_Helper_Session is
 
       while Sent < Length loop
          declare
-            Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+            Now   : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+            W_Out : TC.Call_Outcome;
+            Step  : Unsigned_64 := 0;
          begin
             if Now >= Sess.Auth_Deadline_Ms then
                CuBit.Secure_Zero.Wipe_Span (TLS_Buf.Base, 4_096);
                return;
             end if;
-            Msg := NULL_MESSAGE;
-            Msg.tag :=
-              (label    => TP.Write_Operation,
-               length   => 3,
-               protocol => 0,
-               ipc      => <>,
-               reserved => 0);
-            Msg.words := [Sess.Conn_ID, Unsigned_64 (Sent), Unsigned_64 (Length - Sent), 0];
-            Tag := capCall
-              (TLS_EP, Msg,
-               CuBit.Deadlines.Kernel_Word (CuBit.Deadlines.At_Monotonic (Sess.Auth_Deadline_Ms)));
-            if Ending_Of (Tag) /= Call_Answered or else Tag.label /= TP.Reply_OK
-              or else Msg.words (0) = 0
-              or else Msg.words (0) > Unsigned_64 (Length - Sent)
+            TC.Write
+              (Target      => TLS_EP,
+               Channel     => TC.Channel_ID (Sess.Conn_ID),
+               Offset      => Unsigned_64 (Sent),
+               Length      => Unsigned_64 (Length - Sent),
+               Written     => Step,
+               Outcome     => W_Out,
+               Deadline_Ms => Remaining_Deadline_Ms (Now, Sess.Auth_Deadline_Ms));
+            if not TC.Succeeded (W_Out)
+              or else Step = 0
+              or else Step > Unsigned_64 (Length - Sent)
             then
                CuBit.Secure_Zero.Wipe_Span (TLS_Buf.Base, 4_096);
                return;
             end if;
-            Sent := Sent + Natural (Msg.words (0));
+            Sent := Sent + Natural (Step);
          end;
       end loop;
 
@@ -610,8 +607,6 @@ package body Login_Helper_Session is
       Line_Len : out Natural;
       OK       : out Boolean)
    is
-      Msg     : Message := NULL_MESSAGE;
-      Tag     : MessageTag;
       Got     : Natural := 0;
       Ch      : Unsigned_8 := 0;
       Seen_CR : Boolean := False;
@@ -622,25 +617,23 @@ package body Login_Helper_Session is
 
       while Got < Max_Line_Bytes and then Got < Line'Length loop
          declare
-            Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+            Now   : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+            R_Out : TC.Call_Outcome;
+            ReadN : Unsigned_64 := 0;
          begin
             if Now >= Sess.Auth_Deadline_Ms then
                return;
             end if;
-            Msg := NULL_MESSAGE;
-            Msg.tag :=
-              (label    => TP.Read_Operation,
-               length   => 4,
-               protocol => 0,
-               ipc      => <>,
-               reserved => 0);
-            Msg.words := [Sess.Conn_ID, 0, 1, Sess.Auth_Deadline_Ms];
-            Tag := capCall
-              (TLS_EP, Msg,
-               CuBit.Deadlines.Kernel_Word (CuBit.Deadlines.At_Monotonic (Sess.Auth_Deadline_Ms)));
-            if Ending_Of (Tag) /= Call_Answered or else Tag.label /= TP.Reply_OK
-              or else Msg.words (0) /= 1
-            then
+            TC.Read
+              (Target        => TLS_EP,
+               Channel       => TC.Channel_ID (Sess.Conn_ID),
+               Offset        => 0,
+               Max_Bytes     => 1,
+               Bytes_Read    => ReadN,
+               Outcome       => R_Out,
+               Read_Deadline => Sess.Auth_Deadline_Ms,
+               Deadline_Ms   => Remaining_Deadline_Ms (Now, Sess.Auth_Deadline_Ms));
+            if not TC.Succeeded (R_Out) or else ReadN /= 1 then
                return;
             end if;
             declare

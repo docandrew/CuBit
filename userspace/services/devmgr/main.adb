@@ -189,9 +189,18 @@ with CuBit.Control_Events;
 with CuBit.System_Stops;
 with Devmgr_Driver_Stops;
 with CuBit.Monotonic;
+with CuBit.Foundation;
+with CuBit.Foundation.Authority_Policy;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
 
 procedure main is
    use ASCII;
+   package Fnd renames CuBit.Foundation;
+   package FAP renames CuBit.Foundation.Authority_Policy;
+   package FRT renames CuBit.Foundation.Runtime;
+   use type Fnd.Milliseconds;
+   use type Fnd.Authority_Badge;
 
    --  IPC labels (must match kernel/src/ipc_labels.ads)
    REPLY_OK  : constant Unsigned_32 := 16#F000#;
@@ -435,7 +444,7 @@ procedure main is
    --  it submits configuration and admission requests.
    --  The badge on intel-gpu's endpoint to devmgr ("device-manager"): its
    --  runtime requests are recognized by it.
-   Intel_Ready_Tag : constant Unsigned_64 := 16#4947#;
+   Intel_Ready_Tag : constant Unsigned_64 := Intel_GPU_Boot.Configure_Label;
    Intel_Child   : DL.Child := DL.No_Child;
    Intel_Control : H.Process;
    Intel_Mailbox : H.Endpoint;
@@ -482,9 +491,6 @@ procedure main is
    package GPU_Launch is new Intel_Render_Broker
      (Intel_Driver, Intel_Driver_PID, Intel_Render_Source, 16#4750_1000#, 16#4750_1FFF#);
    GPU_Launches : GPU_Launch.Broker;
-   Request_Found : Boolean;
-   Launch_Now : Unsigned_64;
-   Launch_Activity : Activity_Result;
    --  IPC rev 2 inverted pull wakers and pending slots:
    --  devmgr never calls or submits to procmgr or intel-gpu.
    Procmgr_Action_Waker : CuBit.Handles.Notifications.Waker :=
@@ -3047,28 +3053,31 @@ procedure main is
    end Answer_Startup_Message;
 
    function waitReady (driverPID : Process_ID) return Boolean is
-      sender : Process_ID;
-      rdyMsg : Message;
-      ignore : Unsigned_64;
+      sender   : Process_ID;
+      rdyMsg   : Message;
+      received : Boolean;
+      ignore   : Unsigned_64;
    begin
       loop
-         receive (sender, rdyMsg);
-         if CMOS_Bootstrap_Open and then driverPID = procmgrPID
-           and then sender = procmgrPID and then procmgrPID /= No_Process
-           and then rdyMsg.tag = (label => CMOS_Wire.Request_Label,
-             length => CMOS_Wire.Request_Words, protocol => 0, ipc => Accepting, reserved => 0)
-         then
-            -- Bootstrap receive/reply only. No outbound procmgr call is
-            -- possible here; its startup plan and driver launches start later.
-            Give_Boot_CMOS (sender);
-         elsif sender = driverPID and then not
-           (rdyMsg.tag.label = CuBit.Late_Introduction.Await_Request
-            and then rdyMsg.authorityTag = CuBit.Late_Introduction.Introducer_Tag)
-         then
-            ignore := reply (sender, NULL_MESSAGE);
-            return rdyMsg.tag.label = OP_READY;
-         else
-            Answer_Startup_Message (sender, rdyMsg);
+         FRT.Receive_Request_Until (FRT.Wait_Forever_Ms, sender, rdyMsg, received);
+         if received then
+            if CMOS_Bootstrap_Open and then driverPID = procmgrPID
+              and then sender = procmgrPID and then procmgrPID /= No_Process
+              and then rdyMsg.tag = (label => CMOS_Wire.Request_Label,
+                length => CMOS_Wire.Request_Words, protocol => 0, ipc => Accepting, reserved => 0)
+            then
+               -- Bootstrap receive/reply only. No outbound procmgr call is
+               -- possible here; its startup plan and driver launches start later.
+               Give_Boot_CMOS (sender);
+            elsif sender = driverPID and then not
+              (rdyMsg.tag.label = CuBit.Late_Introduction.Await_Request
+               and then rdyMsg.authorityTag = CuBit.Late_Introduction.Introducer_Tag)
+            then
+               ignore := reply (sender, NULL_MESSAGE);
+               return rdyMsg.tag.label = OP_READY;
+            elsif sender /= No_Process then
+               Answer_Startup_Message (sender, rdyMsg);
+            end if;
          end if;
       end loop;
    end waitReady;
@@ -6168,9 +6177,11 @@ procedure main is
       --  mark, so the wait ends with the last report: Deadline matters only
       --  when a controller never reports.
       while (for some I in 1 .. inventoryCount => instances (I).Bring_Up_Pending) loop
-         receiveUntil (Deadline, Sender, Msg, Received);
+         FRT.Receive_Request_Until (Fnd.Milliseconds (Deadline), Sender, Msg, Received);
          if Received then
-            Answer_Startup_Message (Sender, Msg);
+            if Sender /= No_Process then
+               Answer_Startup_Message (Sender, Msg);
+            end if;
          elsif CuBit.Monotonic.Milliseconds >= Deadline then
             Warnings.Warn ("devmgr: an xHCI bring-up was not reported within" &
               Natural'Image (XHCI_Bring_Up_Wait_Ms) & " ms; boot goes on, and its devices " &
@@ -6632,7 +6643,10 @@ procedure main is
       Found_Generic : Natural := 0;
       Found_NVMe : Natural := 0;
    begin
-      if Msg.authorityTag /= DI.Authority_Tag then
+      pragma Compile_Time_Error
+        (Unsigned_64 (FAP.Badge_Disk_Install) /= DI.Authority_Tag,
+         "CuBit.Disk_Install.Authority_Tag must match Authority_Policy.Badge_Disk_Install");
+      if Fnd.Authority_Badge (Msg.authorityTag) /= FAP.Badge_Disk_Install then
          Warnings.Warn ("devmgr: disk open refused: no disk-install authority");
          Refuse (From, Answered => False);
          return;
@@ -9757,7 +9771,7 @@ procedure main is
          Enable_MSI => False);
       Intel_Config_Frozen := True;
       if DL.Start (Intel_Child) then
-         Submitted := IPC."=" (IPC.Send_One_Way (Intel_Broker, Request, Deadline_After (5_000)), IPC.Taken);
+         Submitted := IPC."=" (IPC.Send_One_Way (Intel_Broker, Request, Timeout => 5_000), IPC.Taken);
       else
          Submitted := False;
          DL.Abandon (Intel_Child);
@@ -9903,7 +9917,7 @@ procedure main is
       Request.words := [Cfg_Words (0), Cfg_Words (1), Cfg_Words (2), Cfg_Words (3)];
       if DL.Start (Radeon_Child) then
          Submitted := IPC."="
-           (IPC.Send_One_Way (Radeon_Broker, Request, Deadline_After (5_000)), IPC.Taken);
+           (IPC.Send_One_Way (Radeon_Broker, Request, Timeout => 5_000), IPC.Taken);
       else
          Submitted := False;
          DL.Abandon (Radeon_Child);
@@ -9925,25 +9939,24 @@ procedure main is
    -- Main entry point
    ---------------------------------------------------------------------------
 
-   initrdSize   : Unsigned_64;
-   initrdPages  : Unsigned_64;
-   --  The boot-image pages wholly inside the writable seed (live-rw.ext2)
-   --  once the RAM block driver holds its copy: [Seed_First, Seed_Limit).
-   --  No one maps them again; their memory goes back to the kernel.
-   Seed_First, Seed_Limit : Unsigned_64 := 0;
-   ret          : Unsigned_64;
-   msg          : Message;
-   from         : Process_ID;
-
-begin
-   --  A request may bring handles (IPC revision 2, S2): they arrive at
-   --  the meeting, within what the receive takes (Take_Offered names them).
-   CuBit.Handles.IPC.Accept_Handles (4);
-   --  ABI-002: this process's debug text goes into its logstore ring, never
-   --  the kernel console. It starts before logstore: the lines wait in the
-   --  route's queue until logstore is known (Warnings binds it), and the
-   --  registrar channel, opened first, names this process to logstore.
-   CuBit.Console_Route.Route_Awaiting;
+   ---------------------------------------------------------------------------
+   --  Init_Devmgr: root startup & Stage 1 driver / procmgr bring-up
+   ---------------------------------------------------------------------------
+   procedure Init_Devmgr (OK : out Boolean) is
+      initrdSize   : Unsigned_64;
+      initrdPages  : Unsigned_64;
+      --  The boot-image pages wholly inside the writable seed (live-rw.ext2)
+      --  once the RAM block driver holds its copy: [Seed_First, Seed_Limit).
+      --  No one maps them again; their memory goes back to the kernel.
+      Seed_First, Seed_Limit : Unsigned_64 := 0;
+      ret          : Unsigned_64;
+   begin
+      OK := False;
+      --  ABI-002: this process's debug text goes into its logstore ring, never
+      --  the kernel console. It starts before logstore: the lines wait in the
+      --  route's queue until logstore is known (Warnings binds it), and the
+      --  registrar channel, opened first, names this process to logstore.
+      CuBit.Console_Route.Route_Awaiting;
    Sources.Started (Own_Process, "com.cubit.devmgr", "devmgr.svc");
    debugPrint ("devmgr: starting" & LF);
    --  The handles the kernel placed before devmgr ran (its launch
@@ -11111,28 +11124,40 @@ begin
    end if;
    Report_GPU;
    debugPrint ("devmgr: startup complete, entering service loop" & LF);
+   OK := True;
+   end Init_Devmgr;
 
-   loop
+   procedure On_Devmgr_Event
+     (Item : CuBit.Control_Events.Event;
+      Done : in out Boolean)
+   is
+      use type CuBit.Control_Events.Event_Kind;
+      use type CuBit.Control_Events.Control_Kind;
+   begin
+      if Item.Kind = CuBit.Control_Events.Control
+        and then Item.Control = CuBit.Control_Events.Stop
+      then
+         Done := True;
+      end if;
+   end On_Devmgr_Event;
+
+   procedure Tick_Devmgr
+     (Now  : Fnd.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Now_Ms : constant Unsigned_64 := Unsigned_64 (Now);
+   begin
       -- One completion, one admission step and one request per iteration:
       -- incoming device traffic cannot starve pending GPU launch completion.
-      Launch_Now := CuBit.Monotonic.Milliseconds;
       Forward_Launch_Refusals;
       Warnings.Pump;
       Sources.Pump;
-      --  The kernel's notices to devmgr (grant events, child exits): read
-      --  every turn. Exits are filed for Devmgr_Children's Take_Exit; the
-      --  rest have no use here (devmgr's stop is procmgr's message, not a
-      --  control Stop). Unread, a notice keeps Wait_For_Activity_Until
-      --  answering at once: devmgr spun about 1.4 million turns a second
-      --  from 4.6 s after boot (gpio-launch, 2026-11-19).
-      CuBit.Process_Events.Serve_Defaults;
       --  PWR-003: the root stop's driver stage takes its children's exits
       --  itself (they are not logged twice), and nothing starts after it.
-      Devmgr_Driver_Stops.Step (Launch_Now);
+      Devmgr_Driver_Stops.Step (Now_Ms);
       if STP."=" (Devmgr_Driver_Stops.Phase, STP.Not_Asked) then
-         Log_Child_Exits (Launch_Now);
-      end if;
-      if STP."=" (Devmgr_Driver_Stops.Phase, STP.Not_Asked) then
+         Log_Child_Exits (Now_Ms);
          --  Admitted ACPI devices' drivers (Launch_Pending_ACPI): here, between
          --  requests, never inside the request that admitted the device.
          Launch_Pending_ACPI;
@@ -11140,39 +11165,75 @@ begin
          --  the offer's request.
          Launch_Pending_HID;
       end if;
-      GPU_Launch.Step (GPU_Launches, Launch_Now);
+      GPU_Launch.Step (GPU_Launches, Now_Ms);
       if GPU_Launch.Has_Pending_Command (GPU_Launches) then
          Ring_Intel_Control;
       end if;
-      Pump_USB_Disks (Launch_Now);
+      Pump_USB_Disks (Now_Ms);
       Intel_Allocation_Growth.Step (Intel_Allocations);
       --  acpi.svc's startup facts, when it woke devmgr (Pump_ACPI).
       Pump_ACPI;
-      Poll_Service_Request (from, msg, Request_Found);
-      if not Request_Found then
-         if not GPU_Launch.Runnable (GPU_Launches) and then
-           not Intel_Allocation_Growth.Pending (Intel_Allocations) and then
-           not ACPI_Has_Work (CuBit.Monotonic.Milliseconds)
-         then
-            Launch_Activity := Wait_For_Activity_Until
-              (Unsigned_64'Min
-                 (ACPI_Next_Wake,
+   end Tick_Devmgr;
+
+   procedure Before_Sleep_Devmgr
+     (Skip_Sleep  : out Boolean;
+      From        : out Process_ID;
+      Request     : out Message;
+      Got_Request : out Boolean;
+      Done        : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      From        := No_Process;
+      Request     := NULL_MESSAGE;
+      Got_Request := False;
+      Skip_Sleep  := GPU_Launch.Runnable (GPU_Launches)
+        or else Intel_Allocation_Growth.Pending (Intel_Allocations)
+        or else ACPI_Has_Work (CuBit.Monotonic.Milliseconds);
+   end Before_Sleep_Devmgr;
+
+   function Next_Devmgr_Deadline
+     (Now : Fnd.Milliseconds) return Fnd.Milliseconds
+   is
+      Now_Ms    : constant Unsigned_64 := Unsigned_64 (Now);
+      Stop_Wake : constant Unsigned_64 := Devmgr_Driver_Stops.Wake_At;
+      Stop_Or_Max : constant Unsigned_64 :=
+        (if Stop_Wake = 0 then Unsigned_64'Last else Stop_Wake);
+      Warn_Wake : constant Unsigned_64 :=
+        (if Warnings.Pending
+            and then Now_Ms <= Unsigned_64'Last - Warnings.Pump_Interval_Ms
+         then Now_Ms + Warnings.Pump_Interval_Ms
+         else Unsigned_64'Last);
+   begin
+      return Fnd.Milliseconds
+        (Unsigned_64'Min
+           (ACPI_Next_Wake,
+            Unsigned_64'Min
+              (Devmgr_USB_Disks.Next_Wake (USB_Disks),
+               Unsigned_64'Min
+                 (Stop_Or_Max,
                   Unsigned_64'Min
-                    (Devmgr_USB_Disks.Next_Wake (USB_Disks),
-                     Unsigned_64'Min
-                    ((if Devmgr_Driver_Stops.Wake_At = 0 then Unsigned_64'Last
-                      else Devmgr_Driver_Stops.Wake_At),
-                     (if Warnings.Pending and then
-                         Launch_Now <= Unsigned_64'Last - Warnings.Pump_Interval_Ms
-                      then Unsigned_64'Min (GPU_Launch.Next_Deadline (GPU_Launches),
-                                            Launch_Now + Warnings.Pump_Interval_Ms)
-                      else GPU_Launch.Next_Deadline (GPU_Launches))))));
-            if Launch_Activity = Unavailable then
-               -- Exceptional kernel failure, not periodic broker polling.
-               ret := CuBit.Waits.Sleep_For (1);
-            end if;
-         end if;
-      elsif Generic_Report (from, msg) then
+                    (GPU_Launch.Next_Deadline (GPU_Launches), Warn_Wake)))));
+   end Next_Devmgr_Deadline;
+
+   procedure Quiesce_Devmgr is
+   begin
+      Devmgr_Driver_Stops.Step (Unsigned_64 (FRT.Now_Ms));
+      Warnings.Pump;
+      Sources.Pump;
+      CuBit.Console_Route.Flush;
+   end Quiesce_Devmgr;
+
+   procedure Handle_Devmgr_Request
+     (from : Process_ID;
+      msg  : Message;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      ret : Unsigned_64;
+      pragma Unreferenced (ret);
+   begin
+      if Generic_Report (from, msg) then
          null;
       elsif XHCI_Report (from, msg) then
          null;
@@ -11416,9 +11477,9 @@ begin
             senderDomain => <>));
       elsif msg.tag.label = Intel_GPU_Broker_Request.Label then
          declare
-            ID : GPU_Launch.Ticket;
+            ID         : GPU_Launch.Ticket;
+            Launch_Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
          begin
-            Launch_Now := CuBit.Monotonic.Milliseconds;
             GPU_Launch.Begin_Request
               (GPU_Launches, To_Word (procmgrPID), To_Word (from), msg.authorityTag, msg,
                Launch_Now,
@@ -12997,7 +13058,7 @@ begin
                               Ignore_R     : Unsigned_64;
                            begin
                               while CuBit.Monotonic.Milliseconds < Rdy_Deadline loop
-                                 Poll_Service_Request (R_Sender, R_Msg, Got_Msg);
+                                 FRT.Poll_Request (R_Sender, R_Msg, Got_Msg);
                                  if Got_Msg then
                                     if R_Sender = New_PID
                                       and then not
@@ -13198,7 +13259,7 @@ begin
                                  Ignore_R     : Unsigned_64;
                               begin
                                  while CuBit.Monotonic.Milliseconds < Rdy_Deadline loop
-                                    Poll_Service_Request (R_Sender, R_Msg, Got_Msg);
+                                    FRT.Poll_Request (R_Sender, R_Msg, Got_Msg);
                                     if Got_Msg then
                                        if R_Sender = New_PID
                                          and then not
@@ -14003,7 +14064,7 @@ begin
                            pragma Unreferenced (Ignore_R);
                         begin
                            while CuBit.Monotonic.Milliseconds < Rdy_Deadline loop
-                              Poll_Service_Request (R_Sender, R_Msg, Got_Msg);
+                              FRT.Poll_Request (R_Sender, R_Msg, Got_Msg);
                               if Got_Msg then
                                  if R_Sender = New_PID
                                    and then not
@@ -14248,7 +14309,7 @@ begin
                               while CuBit.Monotonic.Milliseconds < Rdy_Deadline loop
                                  exit when Generic_Children (Slot).Serving
                                    or else not Generic_Children (Slot).Waiting;
-                                 Poll_Service_Request (R_Sender, R_Msg, Got_Msg);
+                                 FRT.Poll_Request (R_Sender, R_Msg, Got_Msg);
                                  if Got_Msg then
                                     if not Generic_Report (R_Sender, R_Msg) then
                                        Answer_Startup_Message (R_Sender, R_Msg);
@@ -14316,7 +14377,6 @@ begin
             Cap_Flags : Unsigned_64 := 0;
             Bar_Mask : Unsigned_64 := 0;
             W0, W1, W3 : Unsigned_64;
-            use type PCI_Capabilities.Entry_Reference;
          begin
             if deviceBindings (Idx).Kind = DI.Bound
               and then deviceBindings (Idx).Driver in 1 .. Devmgr_Bindings.Index.Count
@@ -14535,6 +14595,22 @@ begin
                         length => 0, protocol => 0, ipc => <>, reserved => 0),
                 authorityTag => 0, words => [others => 0], senderDomain => <>));
       end if;
-   end loop;
+   end Handle_Devmgr_Request;
 
+   package Devmgr_Service is new CuBit.Foundation.Service
+     (Service_Role              => Fnd.No_Role,
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => False,
+      Deliver_Control_Events    => True,
+      Init                      => Init_Devmgr,
+      Handle_Request            => Handle_Devmgr_Request,
+      Tick                      => Tick_Devmgr,
+      On_Event                  => On_Devmgr_Event,
+      Next_Deadline             => Next_Devmgr_Deadline,
+      Quiesce                   => Quiesce_Devmgr,
+      Use_Before_Request_Tick   => True,
+      Before_Sleep              => Before_Sleep_Devmgr);
+
+begin
+   Devmgr_Service.Run;
 end main;

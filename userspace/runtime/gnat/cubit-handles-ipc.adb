@@ -93,18 +93,51 @@ package body CuBit.Handles.IPC is
       return Call (Target, Request, Deadline);
    end Send;
 
-   function Send_One_Way (Target : Endpoint; Msg : Message; Deadline : Unsigned_64)
-     return Send_Outcome
+   function After (Timeout : Positive_Timeout_Ms) return Send_Deadline is
+     ((Forever => False, Timeout_Ms => Timeout));
+
+   function Indefinitely return Send_Deadline is
+     ((Forever => True, Timeout_Ms => 1));
+
+   function Send_One_Way
+     (Target   : Endpoint;
+      Msg      : Message;
+      Deadline : Send_Deadline) return Send_Outcome
    is
-      Request : aliased Message := Msg;
-      Result  : constant Unsigned_64 :=
+      Deadline_Ms : constant Unsigned_64 :=
+        (if Deadline.Forever then CuBit.Messages.Wait_Forever
+         else CuBit.Messages.Deadline_After (Unsigned_64 (Deadline.Timeout_Ms)));
+      Request     : aliased Message := Msg;
+      Result      : constant Unsigned_64 :=
         K.Call (K.Send_Endpoint, K.Word (Target), Address_Word (Request'Address), 0,
-                Microseconds (Deadline));
+                Microseconds (Deadline_Ms));
    begin
       return (if Result = EP.Taken then Taken
               elsif Result = EP.Send_Timed_Out then Timed_Out
               else Not_Delivered);
    end Send_One_Way;
+
+   function Send_One_Way
+     (Target  : Endpoint;
+      Msg     : Message;
+      Timeout : Positive_Timeout_Ms) return Send_Outcome
+   is
+   begin
+      return Send_One_Way (Target, Msg, After (Timeout));
+   end Send_One_Way;
+
+   function Try_Send_Drop_If_Busy
+     (Target : Endpoint;
+      Msg    : Message) return Send_Outcome
+   is
+      Request : aliased Message := Msg;
+      Result  : constant Unsigned_64 :=
+        K.Call (K.Send_Endpoint, K.Word (Target), Address_Word (Request'Address), 0, 0);
+   begin
+      return (if Result = EP.Taken then Taken
+              elsif Result = EP.Send_Timed_Out then Timed_Out
+              else Not_Delivered);
+   end Try_Send_Drop_If_Busy;
 
    function Save_Reply return Saved_Reply is
       Result : constant Unsigned_64 :=

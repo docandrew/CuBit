@@ -3,9 +3,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with System;
-with System.Storage_Elements; use System.Storage_Elements;
 with CCL.IPC.Audio_Contract;
-with CuBit.Failures;
 with CuBit.Futex_Locks;
 with CuBit.Handles.Endpoint_Objects;
 with CuBit.Handles.IPC;
@@ -17,7 +15,6 @@ with CuBit.Monotonic;
 with CuBit.Protocols;
 with CuBit.Threads;
 with CuBit.Waits;
-with Domain_Identities;
 with Endpoint_ABI;
 with Memory_Object_ABI;
 with Notification_ABI;
@@ -33,7 +30,6 @@ package body VST_Node is
    use type Memory_Object_ABI.Outcome;
    use type Notification_ABI.Outcome;
    use type HIPC.Reply_Outcome;
-   use type HIPC.Carried_Kind;
    use type System.Address;
 
    REPLY_OK  : constant Unsigned_32 := 16#F000#;
@@ -50,6 +46,7 @@ package body VST_Node is
    MIDI_Port    : Natural := 0;
 
    Data_Wait    : Notif.Waitable := Notif.No_Waitable;
+   Stop_Waker   : Notif.Waker    := Notif.No_Waker;
 
    --  Single active Audio Inlet ring (consumer-owned 4-page CAP_MEMORY).
    Inlet_Lock     : CuBit.Futex_Locks.Mutex;
@@ -197,26 +194,67 @@ package body VST_Node is
       pragma Unreferenced (Ignore_MO, Ignore_B);
    end Retire_MIDI_Inlet_Locked;
 
+   procedure Drain_Carried_Handles
+     (From        : CuBit.Messages.Process_ID;
+      Max_Handles : Natural)
+   is
+      Bounded : constant Natural :=
+        Natural'Min (Max_Handles, Natural (HIPC.Max_Message_Handles));
+   begin
+      if Bounded = 0 or else CuBit.Messages."=" (From, CuBit.Messages.No_Process) then
+         return;
+      end if;
+      declare
+         Rec    : constant HIPC.Received_Handles :=
+           HIPC.Take_Offered (From, HIPC.Handle_Count (Bounded));
+         Ignore : HIPC.Close_Result;
+         pragma Unreferenced (Ignore);
+      begin
+         for I in 1 .. Rec.Count loop
+            Ignore := HIPC.Close_Word (Rec.Words (I));
+         end loop;
+      end;
+   end Drain_Carried_Handles;
+
    ---------------------------------------------------------------------------
    --  Background Control Thread: serves DESCRIBE, INVOKE, and peer-to-peer SPLICE
+   --  Uses a bounded Receive_Request deadline checking Stop_Flag rather than
+   --  CuBit.Foundation.Service / Process_Events (process-global Stop hook and
+   --  non-thread-safe Process_Events belong strictly to the main thread).
    ---------------------------------------------------------------------------
    procedure Control_Thread (Argument : Unsigned_64) is
       pragma Unreferenced (Argument);
-      Msg    : CuBit.Messages.Message;
-      Sender : Unsigned_64;
-      From   : CuBit.Messages.Process_ID;
+      Control_Poll_Ms : constant Unsigned_64 := 100;
+      Msg             : CuBit.Messages.Message;
+      Sender          : Unsigned_64;
+      From            : CuBit.Messages.Process_ID;
+      Now_Ms          : Unsigned_64;
+      Deadline_Ms     : Unsigned_64;
    begin
       HIPC.Accept_Handles (2);
 
       loop
          exit when Stop_Flag;
 
-         Sender := HIPC.Receive_Request (Msg, CuBit.Messages.Wait_Forever);
+         Now_Ms := CuBit.Monotonic.Milliseconds;
+         Deadline_Ms := (if Now_Ms <= Unsigned_64'Last - Control_Poll_Ms
+                         then Now_Ms + Control_Poll_Ms else Unsigned_64'Last);
+         Sender := HIPC.Receive_Request (Msg, Deadline_Ms);
          if not Endpoint_ABI.Received (Sender) then
-            exit when Sender = Endpoint_ABI.Endpoint_Ended;
+            exit when Sender = Endpoint_ABI.Endpoint_Ended
+              or else Sender = Endpoint_ABI.Right_Moved;
             goto Continue_Loop;
          end if;
          From := CuBit.Messages.From_Word (Sender);
+         if not CuBit.Messages.Is_Process (From) then
+            if CuBit.Messages.Is_Kernel_Stop
+                 (Msg.tag.label, Msg.tag.length, From, Msg.words (0))
+            then
+               Stop_Flag := True;
+               exit;
+            end if;
+            goto Continue_Loop;
+         end if;
 
          --  1. Standard self-describing CCL.IPC (DESCRIBE / INVOKE)
          if Msg.tag.label = Prot.CCL_IPC_LABEL then
@@ -224,7 +262,6 @@ package body VST_Node is
                Loan_Mem  : MO.Memory := MO.No_Memory;
                Loan_Base : System.Address := System.Null_Address;
                Mapped    : Unsigned_64 := 0;
-               pragma Unreferenced (Mapped);
                Loan_Ok   : Boolean := False;
             begin
                if Msg.words (0) = Prot.CCL_IPC_VERSION then
@@ -238,7 +275,7 @@ package body VST_Node is
                      OK           => Loan_Ok);
                end if;
 
-               if Loan_Ok then
+               if Loan_Ok and then Mapped >= CCL.IPC.Wire.Loan_Bytes then
                   declare
                      Req_View : CCL.IPC.Wire.Request_Envelope
                        with Import, Address => Loan_Base;
@@ -395,6 +432,8 @@ package body VST_Node is
                   Ignore_C := HIPC.Close (Acc_EP.Value);
                elsif Acc_EP.OK then
                   Ignore_C := HIPC.Close (Acc_EP.Value);
+               elsif Offered.Count = 1 then
+                  Ignore_C := HIPC.Close (HIPC.Carried_At (Offered, 1));
                end if;
 
                if Succeeded then
@@ -493,17 +532,43 @@ package body VST_Node is
                if Installed then
                   Answer_Simple (From, REPLY_OK, Gen);
                else
-                  if Acc_Mem.OK then
-                     if Mapped then
-                        Ignore_MO := MO.Unmap (Acc_Mem.Value);
+                  if Offered.Count = 1 then
+                     declare
+                        Ignore_C : constant HIPC.Close_Result :=
+                          HIPC.Close (HIPC.Carried_At (Offered, 1));
+                        pragma Unreferenced (Ignore_C);
+                     begin
+                        null;
+                     end;
+                  elsif Offered.Count = 2 then
+                     if Acc_Mem.OK then
+                        if Mapped then
+                           Ignore_MO := MO.Unmap (Acc_Mem.Value);
+                        end if;
+                        if Adopted then
+                           Ignore_MO := MO.Unadopt (Acc_Mem.Value);
+                        end if;
+                        Ignore_B := MO.Close (Acc_Mem.Value);
+                     else
+                        declare
+                           Ignore_C : constant HIPC.Close_Result :=
+                             HIPC.Close (HIPC.Carried_At (Offered, 1));
+                           pragma Unreferenced (Ignore_C);
+                        begin
+                           null;
+                        end;
                      end if;
-                     if Adopted then
-                        Ignore_MO := MO.Unadopt (Acc_Mem.Value);
+                     if Acc_Wake.OK then
+                        Ignore_B := Notif.Close (Acc_Wake.Value);
+                     else
+                        declare
+                           Ignore_C : constant HIPC.Close_Result :=
+                             HIPC.Close (HIPC.Carried_At (Offered, 2));
+                           pragma Unreferenced (Ignore_C);
+                        begin
+                           null;
+                        end;
                      end if;
-                     Ignore_B := MO.Close (Acc_Mem.Value);
-                  end if;
-                  if Acc_Wake.OK then
-                     Ignore_B := Notif.Close (Acc_Wake.Value);
                   end if;
                   Answer_Simple (From, REPLY_ERR);
                end if;
@@ -557,6 +622,8 @@ package body VST_Node is
             Answer_Simple (From, REPLY_ERR);
          end if;
 
+         Drain_Carried_Handles (From, 2);
+
          <<Continue_Loop>>
       end loop;
    end Control_Thread;
@@ -589,6 +656,18 @@ package body VST_Node is
 
       if Notif.Create (Notif.Own_Process, Data_Wait) /= Notification_ABI.Ok then
          return;
+      end if;
+
+      if Notif.Mint_Waker (Data_Wait, Badge => 1, Grant => False, Result => Stop_Waker)
+        /= Notification_ABI.Ok
+      then
+         declare
+            Ignore_W : constant Boolean := Notif.Close (Data_Wait);
+            pragma Unreferenced (Ignore_W);
+         begin
+            Data_Wait := Notif.No_Waitable;
+            return;
+         end;
       end if;
 
       --  Start the background control thread BEFORE registering with launcher
@@ -631,6 +710,16 @@ package body VST_Node is
 
    function Shutting_Down return Boolean is (Stop_Flag);
 
+   procedure Stop is
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      Stop_Flag := True;
+      if Notif.Valid (Stop_Waker) then
+         Ignore := Notif.Wake (Stop_Waker);
+      end if;
+   end Stop;
+
    procedure Read_Inlet
      (Block      : out VST_Audio_Ring.Audio_Block;
       Taken      : out Boolean;
@@ -654,7 +743,7 @@ package body VST_Node is
          end;
       end if;
       CuBit.Futex_Locks.Unlock (Inlet_Lock);
-      if Taken then
+      if Taken or else Stop_Flag then
          return;
       end if;
 
@@ -668,6 +757,9 @@ package body VST_Node is
       end if;
       Wake_Res := Notif.Wait (Data_Wait, Deadline);
       pragma Unreferenced (Wake_Res);
+      if Stop_Flag then
+         return;
+      end if;
 
       CuBit.Futex_Locks.Lock (Inlet_Lock);
       if Inlet_Active and then Inlet_Addr /= System.Null_Address then
@@ -757,7 +849,6 @@ package body VST_Node is
       Backpressured : Boolean;
       Pushed        : Boolean;
       Wake_Res      : Unsigned_64;
-      pragma Unreferenced (Backpressured, Pushed);
    begin
       Wait_Outlet_Ready (Max_Wait_Us => 25_000, Backpressured => Backpressured);
       CuBit.Futex_Locks.Lock (Outlet_Lock);

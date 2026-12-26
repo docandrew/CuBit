@@ -6,95 +6,45 @@
 --  Userspace wget app: an HTTPS GET of https://example.com/, printed to
 --  its progress connector and the serial console.
 --
---  All networking goes through tls.svc (CuBit.TLS_Protocol): OPEN resolves,
+--  All networking goes through tls.svc via CuBit.TLS.Client: OPEN resolves,
 --  connects and verifies the certificate in one deferred call; WRITE, READ
 --  and SHUT relay plaintext. wget holds no network scope and no TLS code,
 --  only its tls-scope for example.com:443.
 ------------------------------------------------------------------------------
-with CuBit.Console_Route;
+pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System; use System;
 
-with CuBit.Messages; use CuBit.Messages;
-with CuBit.Memory_Loans;
-with CuBit.Process_Calls;
-with CuBit.TLS_Protocol;
-with CuBit.Streams;
+with CuBit.Foundation;
+with CuBit.Foundation.App;
 with CuBit.Handles;
+with CuBit.Memory_Loans;
+with CuBit.Messages; use CuBit.Messages;
+with CuBit.Process_Calls;
+with CuBit.Streams;
+with CuBit.TLS.Client;
 with Startup;
 
 procedure main is
    use ASCII;
+   package F  renames CuBit.Foundation;
+   package TC renames CuBit.TLS.Client;
+   use type CuBit.Streams.StreamId;
+   use type TC.Channel_ID;
 
    --  Data buffer size (8 KB = 2 pages)
    DATA_BUF_PAGES : constant := 2;
    DATA_BUF_SIZE  : constant := DATA_BUF_PAGES * 4096;
 
-   --  tls.svc operations (see CuBit.TLS_Protocol)
-   OP_NET_OPEN  : Unsigned_32 renames CuBit.TLS_Protocol.Open_Operation;
-   OP_NET_WRITE : Unsigned_32 renames CuBit.TLS_Protocol.Write_Operation;
-   OP_NET_READ  : Unsigned_32 renames CuBit.TLS_Protocol.Read_Operation;
-   OP_NET_SHUT  : Unsigned_32 renames CuBit.TLS_Protocol.Shut_Operation;
-   REPLY_OK     : Unsigned_32 renames CuBit.TLS_Protocol.Reply_OK;
-   REPLY_EOF    : Unsigned_32 renames CuBit.TLS_Protocol.Reply_EOF;
    TLS_Service : constant CuBit.Handles.Endpoint := Startup.Tls;
 
-   dataBuf     : System.Address := System.Null_Address;
-   transfer    : CuBit.Memory_Loans.Buffer;
-
-   ---------------------------------------------------------------------------
-   --  printDec - print a small unsigned number in decimal
-   ---------------------------------------------------------------------------
-   procedure printDec (val : Unsigned_32) is
-      buf : String (1 .. 10);
-      pos : Natural := buf'Last;
-      v   : Unsigned_32 := val;
-   begin
-      if v = 0 then
-         debugPrint ("0");
-         return;
-      end if;
-      while v > 0 loop
-         buf (pos) := Character'Val (Character'Pos ('0') +
-                                      Natural (v mod 10));
-         v := v / 10;
-         pos := pos - 1;
-      end loop;
-      debugPrint (buf (pos + 1 .. buf'Last));
-   end printDec;
-
-   --  The connector progress lines go to (Open_Outlet at start).
-   Progress : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
-
-   ---------------------------------------------------------------------------
-   --  streamDec - print a small unsigned number to the progress connector
-   ---------------------------------------------------------------------------
-   procedure streamDec (val : Unsigned_32) is
-      buf : String (1 .. 10);
-      pos : Natural := buf'Last;
-      v   : Unsigned_32 := val;
-   begin
-      if v = 0 then
-         CuBit.Streams.streamPrint (Progress, "0");
-         return;
-      end if;
-      while v > 0 loop
-         buf (pos) := Character'Val (Character'Pos ('0') +
-                                      Natural (v mod 10));
-         v := v / 10;
-         pos := pos - 1;
-      end loop;
-      CuBit.Streams.streamPrint (
-         Progress, buf (pos + 1 .. buf'Last));
-   end streamDec;
-
-   ---------------------------------------------------------------------------
-   --  Variables
-   ---------------------------------------------------------------------------
-   msg        : Message;
-   statusLogged : Boolean := False;
-   tag        : MessageTag;
-   chanHandle : Unsigned_64;
+   dataBuf         : System.Address := System.Null_Address;
+   transfer        : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+   chan            : TC.Channel_ID := TC.No_Channel;
+   Progress        : CuBit.Streams.StreamId := CuBit.Streams.NO_STREAM;
+   statusLogged    : Boolean := False;
+   Succeeded_Fetch : Boolean := False;
+   Exit_Status     : CuBit.Process_Calls.Exit_Code := CuBit.Process_Calls.Failure;
 
    SCHEME   : constant String := "example.com:443";
    HTTP_REQ : constant String :=
@@ -103,157 +53,168 @@ procedure main is
       "Connection: close" & CR & LF &
       CR & LF;
 
-begin
-   --  ABI-002: debug text into its logstore ring, never the kernel console.
-   CuBit.Console_Route.Route_Named ("logstore");
-   debugPrint ("wget: starting..." & LF);
-
-   --  The progress connector its manifest declares (a 4-page ring of text).
-   Progress := CuBit.Streams.Open_Outlet ("com.cubit.wget.progress");
-
-   CuBit.Streams.streamPrint (
-      Progress, "wget: connecting..." & LF);
-
-   --  2. Allocate shared transfer buffer for tls.svc
-   declare
-      ok : Boolean;
+   ---------------------------------------------------------------------------
+   --  Format_U64 - format a full 64-bit unsigned value safely in decimal
+   ---------------------------------------------------------------------------
+   function Format_U64 (val : Unsigned_64) return String is
+      buf : String (1 .. 20);
+      pos : Natural := buf'Last;
+      v   : Unsigned_64 := val;
    begin
-      CuBit.Memory_Loans.Create_Mapped (DATA_BUF_PAGES, transfer, ok);
-      if not ok then
+      if v = 0 then
+         return "0";
+      end if;
+      while v > 0 loop
+         buf (pos) := Character'Val (Character'Pos ('0') +
+                                      Natural (v mod 10));
+         v := v / 10;
+         pos := pos - 1;
+      end loop;
+      return buf (pos + 1 .. buf'Last);
+   end Format_U64;
+
+   procedure printDec64 (val : Unsigned_64) is
+   begin
+      debugPrint (Format_U64 (val));
+   end printDec64;
+
+   procedure streamDec64 (val : Unsigned_64) is
+   begin
+      CuBit.Streams.streamPrint (Progress, Format_U64 (val));
+   end streamDec64;
+
+   procedure Drain_Stream_IPC is
+      ignore : Boolean;
+   begin
+      for I in 1 .. 16 loop
+         ignore := CuBit.Streams.streamHandleSubscription;
+         exit when not ignore;
+      end loop;
+   end Drain_Stream_IPC;
+
+   procedure Init_Wget (OK : out Boolean) is
+      Loan_OK : Boolean := False;
+      Outcome : TC.Call_Outcome;
+      Written : Unsigned_64 := 0;
+   begin
+      OK := False;
+      debugPrint ("wget: starting..." & LF);
+
+      --  The progress connector its manifest declares (a 4-page ring of text).
+      Progress := CuBit.Streams.Open_Outlet ("com.cubit.wget.progress");
+      CuBit.Streams.streamPrint (Progress, "wget: connecting..." & LF);
+
+      --  Allocate shared transfer buffer for tls.svc
+      CuBit.Memory_Loans.Create_Mapped (DATA_BUF_PAGES, transfer, Loan_OK);
+      if not Loan_OK then
          debugPrint ("wget: transfer buffer creation failed" & LF);
-         CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
+         return;
       end if;
       dataBuf := transfer.Base;
-   end;
+      debugPrint ("wget: grant created" & LF);
 
-   debugPrint ("wget: grant created" & LF);
+      --  Open TLS channel (DNS resolve + TCP connect + WebPKI verify)
+      debugPrint ("wget: opening " & SCHEME & "..." & LF);
+      CuBit.Streams.streamPrint (Progress, "Connecting to " & SCHEME & "..." & LF);
 
+      TC.Open
+        (Target      => TLS_Service,
+         Host_Port   => SCHEME,
+         Loan        => transfer,
+         Channel     => chan,
+         Outcome     => Outcome,
+         Deadline_Ms => F.Milliseconds (60_000));
+      if not TC.Succeeded (Outcome) then
+         declare
+            Reason : constant String := TC.Describe (Outcome);
+         begin
+            debugPrint ("wget: open failed: " & Reason & LF);
+            CuBit.Streams.streamPrint (Progress, "Connection failed: " & Reason & LF);
+         end;
+         return;
+      end if;
 
-   --  4. Write scheme string into transfer buffer, then OP_NET_OPEN
-   --  (DNS resolve + TCP connect in one deferred call)
-   debugPrint ("wget: opening " & SCHEME & "..." & LF);
-   CuBit.Streams.streamPrint (
-      Progress, "Connecting to " & SCHEME & "..." & LF);
-   declare
-      buf : array (0 .. SCHEME'Length - 1) of Unsigned_8 with
-         Import, Address => dataBuf;
-   begin
-      for i in 0 .. SCHEME'Length - 1 loop
-         buf (i) := Unsigned_8 (
-            Character'Pos (SCHEME (SCHEME'First + i)));
-      end loop;
-   end;
+      debugPrint ("wget: channel open, handle=");
+      printDec64 (Unsigned_64 (chan));
+      debugPrint (", sending HTTP GET" & LF);
+      CuBit.Streams.streamPrint (Progress, "Connected, sending request..." & LF);
 
-   msg := NULL_MESSAGE;
-   msg.tag := (label  => OP_NET_OPEN,
-               length => Unsigned_8 (SCHEME'Length),
-               protocol  => 0, ipc => <>,
-               reserved  => 0);
-   msg.words (0) := 0;
-   msg.words (1) := Unsigned_64 (DATA_BUF_SIZE);
-   msg.words (3) := 0;
-   tag := CuBit.Memory_Loans.Call_Lending
-     (TLS_Service, msg, transfer, Writable => True,
-      Deadline => CuBit.Messages.Wait_Forever);
-
-   if tag.label /= REPLY_OK then
+      --  Write HTTP request into loan buffer, then send via CuBit.TLS.Client.Write
       declare
-         use CuBit.TLS_Protocol;
-         Reason : constant String :=
-           (if tag.label = Reply_Error and then msg.words (0) in
-               1 .. Unsigned_64 (Failure'Enum_Rep (Failure'Last))
-            then CuBit.TLS_Protocol.Name (Failure'Enum_Val (msg.words (0)))
-            else "TLS service unavailable");
+         buf : array (0 .. HTTP_REQ'Length - 1) of Unsigned_8 with
+            Import, Address => dataBuf;
       begin
-         debugPrint ("wget: open failed: " & Reason & LF);
-         CuBit.Streams.streamPrint (
-            Progress, "Connection failed: " & Reason & LF);
+         for i in 0 .. HTTP_REQ'Length - 1 loop
+            buf (i) := Unsigned_8 (Character'Pos (HTTP_REQ (HTTP_REQ'First + i)));
+         end loop;
       end;
-      CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
-   end if;
 
-   chanHandle := msg.words (0);
-   debugPrint ("wget: channel open, handle=");
-   printDec (Unsigned_32 (chanHandle));
-   debugPrint (", sending HTTP GET" & LF);
-   CuBit.Streams.streamPrint (
-      Progress, "Connected, sending request..." & LF);
+      TC.Write
+        (Target      => TLS_Service,
+         Channel     => chan,
+         Offset      => 0,
+         Length      => Unsigned_64 (HTTP_REQ'Length),
+         Written     => Written,
+         Outcome     => Outcome,
+         Deadline_Ms => F.Milliseconds (60_000));
+      if not TC.Succeeded (Outcome) then
+         debugPrint ("wget: write failed: " & TC.Describe (Outcome) & LF);
+         return;
+      end if;
 
-   --  5. Write HTTP request into grant buffer, OP_NET_WRITE
-   declare
-      buf : array (0 .. HTTP_REQ'Length - 1) of Unsigned_8 with
-         Import, Address => dataBuf;
+      debugPrint ("wget: sent ");
+      printDec64 (Written);
+      debugPrint (" bytes" & LF);
+      OK := True;
+   end Init_Wget;
+
+   procedure Step_Wget
+     (Now  : F.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Now);
+      Recv_U64 : Unsigned_64 := 0;
+      Outcome  : TC.Call_Outcome;
    begin
-      for i in 0 .. HTTP_REQ'Length - 1 loop
-         buf (i) := Unsigned_8 (
-            Character'Pos (HTTP_REQ (HTTP_REQ'First + i)));
-      end loop;
-   end;
-
-   msg := NULL_MESSAGE;
-   msg.tag := (label  => OP_NET_WRITE,
-               length => 3,
-               protocol  => 0, ipc => <>,
-               reserved  => 0);
-   msg.words (0) := chanHandle;
-   msg.words (1) := 0;   -- offset
-   msg.words (2) := Unsigned_64 (HTTP_REQ'Length);
-   tag := capCall (TLS_Service, msg, CuBit.Messages.Wait_Forever);
-
-   if tag.label /= REPLY_OK then
-      debugPrint ("wget: write failed" & LF);
-      CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
-   end if;
-
-   debugPrint ("wget: sent ");
-   printDec (Unsigned_32 (HTTP_REQ'Length));
-   debugPrint (" bytes" & LF);
-
-   --  6. OP_NET_READ loop until EOF
-   loop
       --  Handle any pending stream IPC (e.g. OP_STREAM_LIST) before blocking
-      declare
-         ignore : Boolean;
-      begin
-         ignore := CuBit.Streams.streamHandleSubscription;
-      end;
+      Drain_Stream_IPC;
 
-      msg := NULL_MESSAGE;
-      msg.tag := (label  => OP_NET_READ,
-                  length => 3,
-                  protocol  => 0, ipc => <>,
-                  reserved  => 0);
-      msg.words (0) := chanHandle;
-      msg.words (1) := 0;      -- offset in grant buffer
-      msg.words (2) := Unsigned_64 (DATA_BUF_SIZE);
-      tag := capCall (TLS_Service, msg, CuBit.Messages.Wait_Forever);
+      TC.Read
+        (Target        => TLS_Service,
+         Channel       => chan,
+         Offset        => 0,
+         Max_Bytes     => Unsigned_64 (DATA_BUF_SIZE),
+         Bytes_Read    => Recv_U64,
+         Outcome       => Outcome,
+         Read_Deadline => CuBit.Messages.Deadline_After (60_000),
+         Deadline_Ms   => F.Milliseconds (60_000));
 
-      if tag.label = REPLY_EOF then
+      if TC.Is_EOF (Outcome) then
          debugPrint ("wget: EOF, closing" & LF);
-         CuBit.Streams.streamPrint (
-            Progress, "[EOF]" & LF);
-         exit;
+         CuBit.Streams.streamPrint (Progress, "[EOF]" & LF);
+         Succeeded_Fetch := True;
+         Done := True;
+         return;
       end if;
 
-      if tag.label /= REPLY_OK then
-         debugPrint ("wget: read error" & LF);
-         CuBit.Streams.streamPrint (
-            Progress, "[read error]" & LF);
-         exit;
+      if not TC.Succeeded (Outcome) then
+         debugPrint ("wget: read error: " & TC.Describe (Outcome) & LF);
+         CuBit.Streams.streamPrint (Progress, "[read error]" & LF);
+         Done := True;
+         return;
       end if;
 
       declare
-         recvLen : constant Natural := Natural (msg.words (0));
+         recvLen : constant Natural :=
+           Natural (Unsigned_64'Min (Recv_U64, Unsigned_64 (DATA_BUF_SIZE)));
       begin
          debugPrint ("wget: received ");
-         printDec (Unsigned_32 (recvLen));
+         printDec64 (Unsigned_64 (recvLen));
          debugPrint (" bytes" & LF);
 
-         CuBit.Streams.streamPrint (
-            Progress, "Received ");
-         streamDec (Unsigned_32 (recvLen));
-         CuBit.Streams.streamPrint (
-            Progress, " bytes" & LF);
+         CuBit.Streams.streamPrint (Progress, "Received ");
+         streamDec64 (Unsigned_64 (recvLen));
+         CuBit.Streams.streamPrint (Progress, " bytes" & LF);
 
          --  Log the HTTP status line once, for the serial console.
          if not statusLogged and then recvLen > 0 then
@@ -275,38 +236,53 @@ begin
             declare
                ignore : Unsigned_32;
             begin
-               ignore := CuBit.Streams.streamWrite (
-                  Progress,
+               ignore := CuBit.Streams.streamWrite
+                 (Progress,
                   dataBuf,
                   Unsigned_32 (recvLen),
                   CuBit.Streams.TYPE_TEXT_LINE);
             end;
          end if;
       end;
-   end loop;
+   end Step_Wget;
 
-   --  7. OP_NET_SHUT
-   msg := NULL_MESSAGE;
-   msg.tag := (label  => OP_NET_SHUT,
-               length => 1,
-               protocol  => 0, ipc => <>,
-               reserved  => 0);
-   msg.words (0) := chanHandle;
-   declare
-      ignore : MessageTag;
+   procedure Quiesce_Wget is
+      Shut_Out : TC.Call_Outcome;
    begin
-      ignore := capCall (TLS_Service, msg, CuBit.Messages.Wait_Forever);
-   end;
+      if chan /= TC.No_Channel then
+         TC.Shut
+           (Target      => TLS_Service,
+            Channel     => chan,
+            Outcome     => Shut_Out,
+            Loan        => transfer,
+            Deadline_Ms => 2_000);
+         chan := TC.No_Channel;
+      end if;
 
-   --  Drain any pending stream IPC before exit
-   declare
-      ignore : Boolean;
-   begin
-      ignore := CuBit.Streams.streamHandleSubscription;
-   end;
+      if CuBit.Memory_Loans.Ready (transfer) then
+         CuBit.Memory_Loans.Close (transfer);
+         dataBuf := System.Null_Address;
+      end if;
 
-   debugPrint ("wget: done" & LF);
-   CuBit.Streams.streamPrint (
-      Progress, "Done." & LF);
-   CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Success);
+      Drain_Stream_IPC;
+
+      if Succeeded_Fetch then
+         debugPrint ("wget: done" & LF);
+         if Progress /= CuBit.Streams.NO_STREAM then
+            CuBit.Streams.streamPrint (Progress, "Done." & LF);
+         end if;
+         Exit_Status := CuBit.Process_Calls.Success;
+      end if;
+   end Quiesce_Wget;
+
+   package Wget_App is new CuBit.Foundation.App
+     (Route_Console_To_Logstore => True,
+      Skip_Activity_Wait        => True,
+      Init                      => Init_Wget,
+      Step                      => Step_Wget,
+      Quiesce                   => Quiesce_Wget);
+
+begin
+   Wget_App.Run;
+   CuBit.Process_Calls.Exit_Process (Exit_Status);
 end main;

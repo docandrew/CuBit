@@ -212,7 +212,7 @@ procedure Main is
                use type CuBit.Handles.IPC.Send_Outcome;
             begin
                Line ("gpio-launch-check: event through the sink " &
-                     (if CuBit.Handles.IPC.Send_One_Way (Sink, Event, Deadline_After (1_000)) =
+                     (if CuBit.Handles.IPC.Send_One_Way (Sink, Event, Timeout => 1_000) =
                         CuBit.Handles.IPC.Taken
                       then "sent" else "refused"),
                      CuBit.Log_Records.Information);

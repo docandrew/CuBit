@@ -14,24 +14,27 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Bluetooth_Types;
+with CuBit.Foundation;
+with CuBit.Foundation.Authority_Policy;
 
 package CuBit.Bluetooth_Protocol with
    Pure,
    SPARK_Mode => On
 is
    package BT renames CuBit.Bluetooth_Types;
+   package F  renames CuBit.Foundation;
+   package AP renames CuBit.Foundation.Authority_Policy;
 
    --  Registered service role in native-runtime-services.ccl and procmgr.
-   Service_Role : constant := 65;
+   Service_Role        : constant := 65;
+   Admin_Role          : constant F.Role_ID := AP.Role_Bluetooth_Admin;
+   Observer_Role       : constant F.Role_ID := AP.Role_Bluetooth_Observer;
+   Mixer_BT_Sink_Role  : constant F.Role_ID := AP.Role_Mixer_BT_Sink;
 
-   --  Unforgeable endpoint authority badges stamped by procmgr.
-   --  BT_Admin_Tag    : System-domain control & configuration (settings, desktop).
-   --  BT_Observer_Tag : Non-System read-only beacon/device/telemetry observation.
-   --  BT_Sink_Authority_Tag : System-only mixer.svc A2DP audio sink attach/detach
-   --                          (minted exclusively for com.cubit.bluetooth).
-   BT_Admin_Tag          : constant Unsigned_64 := 16#4254_4144_4D49_0001#;
-   BT_Observer_Tag       : constant Unsigned_64 := 16#4254_4F42_5356_0001#;
-   BT_Sink_Authority_Tag : constant Unsigned_64 := 16#4254_5349_4E4B_0001#;
+   --  Unforgeable endpoint authority badges from the single Foundation policy table.
+   BT_Admin_Tag          : constant Unsigned_64 := Unsigned_64 (AP.Badge_BT_Admin);
+   BT_Observer_Tag       : constant Unsigned_64 := Unsigned_64 (AP.Badge_BT_Observer);
+   BT_Sink_Authority_Tag : constant Unsigned_64 := Unsigned_64 (AP.Badge_BT_Sink);
 
    Max_Discovered_Devices : constant := 32;
    subtype Device_Index is Positive range 1 .. Max_Discovered_Devices;
@@ -110,6 +113,120 @@ is
    --  (gated strictly on Domain_Identities.System_Domain inside mixer.svc).
    Op_Mixer_Attach_BT_Sink : constant Unsigned_32 := 16#0450#;
    Op_Mixer_Detach_BT_Sink : constant Unsigned_32 := 16#0451#;
+
+   ---------------------------------------------------------------------------
+   --  Shared Typed Operation_Contract Table (FOUND-001.1)
+   --  Consumed by bluetooth.svc server dispatch, CuBit.Bluetooth.Client,
+   --  and CuBit.Foundation.Audit.
+   ---------------------------------------------------------------------------
+   type Op_Kind is
+     (Kind_Status,
+      Kind_Set_Powered,
+      Kind_Start_Scan,
+      Kind_Stop_Scan,
+      Kind_Get_Device,
+      Kind_Pair,
+      Kind_Connect,
+      Kind_Disconnect,
+      Kind_Remove_Device,
+      Kind_Audio_Status,
+      Kind_HID_Status,
+      Kind_Get_Telemetry,
+      Kind_Get_Mfg_Data,
+      Kind_Select_Audio_Sink);
+
+   type Contract_Table is array (Op_Kind) of F.Operation_Contract;
+
+   Contract : constant Contract_Table :=
+     [Kind_Status =>
+        (Label          => F.Operation_Label (Op_Status),
+         Required_Auth  => F.Auth_Observer,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False),
+      Kind_Set_Powered =>
+        (Label          => F.Operation_Label (Op_Set_Powered),
+         Required_Auth  => F.Auth_Admin,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False),
+      Kind_Start_Scan =>
+        (Label          => F.Operation_Label (Op_Start_Scan),
+         Required_Auth  => F.Auth_Admin,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False),
+      Kind_Stop_Scan =>
+        (Label          => F.Operation_Label (Op_Stop_Scan),
+         Required_Auth  => F.Auth_Admin,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False),
+      Kind_Get_Device =>
+        (Label          => F.Operation_Label (Op_Get_Device),
+         Required_Auth  => F.Auth_Observer,
+         Loan           => F.Read_Write,
+         Min_Loan_Bytes => F.Byte_Count (BT.Device_Name_Length'Last),
+         Wipe_Loan      => False),
+      Kind_Pair =>
+        (Label          => F.Operation_Label (Op_Pair),
+         Required_Auth  => F.Auth_Admin,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False),
+      Kind_Connect =>
+        (Label          => F.Operation_Label (Op_Connect),
+         Required_Auth  => F.Auth_Admin,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False),
+      Kind_Disconnect =>
+        (Label          => F.Operation_Label (Op_Disconnect),
+         Required_Auth  => F.Auth_Admin,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False),
+      Kind_Remove_Device =>
+        (Label          => F.Operation_Label (Op_Remove_Device),
+         Required_Auth  => F.Auth_Admin,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False),
+      Kind_Audio_Status =>
+        (Label          => F.Operation_Label (Op_Audio_Status),
+         Required_Auth  => F.Auth_Observer,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False),
+      Kind_HID_Status =>
+        (Label          => F.Operation_Label (Op_HID_Status),
+         Required_Auth  => F.Auth_Observer,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False),
+      Kind_Get_Telemetry =>
+        (Label          => F.Operation_Label (Op_Get_Telemetry),
+         Required_Auth  => F.Auth_Observer,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False),
+      Kind_Get_Mfg_Data =>
+        (Label          => F.Operation_Label (Op_Get_Mfg_Data),
+         Required_Auth  => F.Auth_Observer,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False),
+      Kind_Select_Audio_Sink =>
+        (Label          => F.Operation_Label (Op_Select_Audio_Sink),
+         Required_Auth  => F.Auth_Admin,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False)];
+
+   function Authorized_For_Op
+     (Raw_Tag : Unsigned_64;
+      Op      : Op_Kind) return Boolean is
+     (AP.Raw_Badge_Satisfies (Raw_Tag, AP.Provider_Bluetooth, Contract (Op).Required_Auth));
 
    ---------------------------------------------------------------------------
    --  Shared mixer.svc <-> bluetooth.svc A2DP Ring Contract (Strong Types)

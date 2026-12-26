@@ -21,9 +21,8 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
-with CuBit.Console_Route;
-with CuBit.Messages;
-with CuBit.Process_Events;
+with CuBit.Foundation;
+with CuBit.Foundation.App;
 with Remote_Log;
 with Parameters;
 with Startup;
@@ -47,7 +46,6 @@ with Remote_Capture;
 with Remote_Development;
 with System;
 with CuBit.Monotonic;
-with CuBit.Waits;
 
 procedure Main is
    package W renames Remote_Wire;
@@ -685,91 +683,109 @@ procedure Main is
    Shown : Boolean;
    TLS_Ready : Boolean := False;
    TLS_Fatal : Boolean := False;
-begin
-   --  ABI-002: debug text into its logstore ring, never the kernel console
-   --  (the pairing code is not debug text: Remote_Pairing).
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
-   Remote_Host.Initialize (OK);
-   if not OK then
-      Log ("the CCL environment did not start; not listening");
-      return;
-   end if;
-   Remote_TLS.Initialize (TLS_Ready, TLS_Fatal);
-   if TLS_Fatal then
-      Log ("mTLS credentials failed to initialize; refusing to listen in plaintext");
-      return;
-   end if;
-   if P.listen = Parameters.Off and then not TLS_Ready then
-      if P.display = Parameters.Window and then Remote_Capture.Available then
-         Log ("standby (waiting for Apps -> Development -> Remote Access)");
-         loop
-            CuBit.Process_Events.Serve_Defaults;
-            exit when Remote_Capture.Poll_Show_Requested;
-            if CuBit.Messages."="
-              (CuBit.Messages.Wait_For_Activity_Until (After (Show_Poll_Ms)),
-               CuBit.Messages.Unavailable)
-            then
-               CuBit.Waits.Sleep_For (Show_Poll_Ms);
-            end if;
-         end loop;
-         Log ("activated from Apps -> Development -> Remote Access");
+   Standby_Mode : Boolean := False;
+   Transport_Up : Boolean := False;
+
+   procedure Activate_Listener (OK_Out : out Boolean) is
+   begin
+      OK_Out := False;
+      Port := LAN_Port;
+      if P.work.Length = 0 or else P.work.Length > Remote_Files.Maximum_Root_Bytes then
+         Log ("the work root parameter is empty or too long; not listening");
+         return;
+      end if;
+      Remote_Pairing.Generate (OK);
+      if not OK then
+         Log ("the CPU gave no random words for a pairing token; not listening");
+         return;
+      end if;
+      Remote_Files.Initialize (P.work.Data (1 .. P.work.Length), OK);
+      if not OK then
+         Log ("the work places under " & P.work.Data (1 .. P.work.Length) & " could not be made; not listening");
+         return;
+      end if;
+      Remote_Jobs.Initialize (P.work.Data (1 .. P.work.Length));
+      Remote_Apps.Initialize (P.work.Data (1 .. P.work.Length));
+      Remote_Transport.Initialize (OK);
+      if not OK then
+         Log ("no network authority (the startup entry needs (network approve-declared)); not listening");
+         return;
+      end if;
+      Transport_Up := True;
+      if TLS_Ready then
+         Log ("TLS 1.3 mTLS active on port" & Port'Image &
+              " (Compositor Consent Card enforced); grants: " & Grant_Names);
       else
-         Log ("off (launch parameter listen => Remote_Listen.Off)");
+         Log ("DEVELOPMENT PLAINTEXT on the LAN, port" & Port'Image & "; grants: " & Grant_Names);
+      end if;
+      Remote_Transport.Refresh (Port, Changed);
+      Next_Refresh := After (if Remote_Transport.Listening = 0 then Address_Wait_Ms else Address_Refresh_Ms);
+      if not Remote_TLS.Is_Enabled then
+         Remote_Pairing.Show
+           ((if P.display = Parameters.Window then Remote_Pairing.Window else Remote_Pairing.Test_Console),
+            Addresses, Grant_Names, Shown);
+         if not Shown then
+            Log ("the pairing code could not be shown (no desktop?); not listening");
+            Remote_Transport.Close;
+            Transport_Up := False;
+            return;
+         end if;
+      else
+         Log ("TLS 1.3 mTLS listener ready (no plaintext pairing code)");
+      end if;
+      Remote_Capture.Announce (Remote_Capture.Listening, "");
+      Bridge_Workloads.Reconcile_On_Boot;
+      Log (Remote_Development.Summary);
+      Log ("ready");
+      OK_Out := True;
+   end Activate_Listener;
+
+   procedure Init_Remote (Init_OK : out Boolean) is
+   begin
+      Init_OK := False;
+      Remote_Host.Initialize (OK);
+      if not OK then
+         Log ("the CCL environment did not start; not listening");
          return;
       end if;
-   end if;
-   Port := LAN_Port;
-   if P.work.Length = 0 or else P.work.Length > Remote_Files.Maximum_Root_Bytes then
-      Log ("the work root parameter is empty or too long; not listening");
-      return;
-   end if;
-   Remote_Pairing.Generate (OK);
-   if not OK then
-      Log ("the CPU gave no random words for a pairing token; not listening");
-      return;
-   end if;
-   Remote_Files.Initialize (P.work.Data (1 .. P.work.Length), OK);
-   if not OK then
-      Log ("the work places under " & P.work.Data (1 .. P.work.Length) & " could not be made; not listening");
-      return;
-   end if;
-   Remote_Jobs.Initialize (P.work.Data (1 .. P.work.Length));
-   Remote_Apps.Initialize (P.work.Data (1 .. P.work.Length));
-   Remote_Transport.Initialize (OK);
-   if not OK then
-      Log ("no network authority (the startup entry needs (network approve-declared)); not listening");
-      return;
-   end if;
-   if TLS_Ready then
-      Log ("TLS 1.3 mTLS active on port" & Port'Image &
-           " (Compositor Consent Card enforced); grants: " & Grant_Names);
-   else
-      Log ("DEVELOPMENT PLAINTEXT on the LAN, port" & Port'Image & "; grants: " & Grant_Names);
-   end if;
-   Remote_Transport.Refresh (Port, Changed);
-   Next_Refresh := After (if Remote_Transport.Listening = 0 then Address_Wait_Ms else Address_Refresh_Ms);
-   if not Remote_TLS.Is_Enabled then
-      Remote_Pairing.Show
-        ((if P.display = Parameters.Window then Remote_Pairing.Window else Remote_Pairing.Test_Console),
-         Addresses, Grant_Names, Shown);
-      if not Shown then
-         Log ("the pairing code could not be shown (no desktop?); not listening");
-         Remote_Transport.Close;
+      Remote_TLS.Initialize (TLS_Ready, TLS_Fatal);
+      if TLS_Fatal then
+         Log ("mTLS credentials failed to initialize; refusing to listen in plaintext");
          return;
       end if;
-   else
-      Log ("TLS 1.3 mTLS listener ready (no plaintext pairing code)");
-   end if;
-   --  Desktop's Remote access section (only with the display-capture grant).
-   Remote_Capture.Announce (Remote_Capture.Listening, "");
-   --  Reconcile any reboot-persistent declarative Bridge Blueprint zones & workloads.
-   Bridge_Workloads.Reconcile_On_Boot;
-   --  Never held unseen: what the startup plan granted for app replace.
-   Log (Remote_Development.Summary);
-   Log ("ready");
-   loop
-      CuBit.Process_Events.Serve_Defaults;
+      if P.listen = Parameters.Off and then not TLS_Ready then
+         if P.display = Parameters.Window and then Remote_Capture.Available then
+            Log ("standby (waiting for Apps -> Development -> Remote Access)");
+            Standby_Mode := True;
+            Init_OK := True;
+            return;
+         else
+            Log ("off (launch parameter listen => Remote_Listen.Off)");
+            return;
+         end if;
+      end if;
+      Activate_Listener (Init_OK);
+   end Init_Remote;
+
+   procedure Step_Remote
+     (Now_Tick : CuBit.Foundation.Milliseconds;
+      Done     : in out Boolean)
+   is
+      pragma Unreferenced (Now_Tick);
+      Act_OK : Boolean := False;
+   begin
+      if Standby_Mode then
+         if Remote_Capture.Poll_Show_Requested then
+            Log ("activated from Apps -> Development -> Remote Access");
+            Standby_Mode := False;
+            Activate_Listener (Act_OK);
+            if not Act_OK then
+               Done := True;
+            end if;
+         end if;
+         return;
+      end if;
+
       if Now >= Next_Refresh then
          Remote_Transport.Refresh (Port, Changed);
          if Changed then
@@ -796,11 +812,38 @@ begin
             (if Remote_Jobs.Running then After (Job_Drain_Ms)
              elsif Remote_Pairing.Window_Open then After (Window_Poll_Ms)
              elsif P.display = Parameters.Window and then Remote_Capture.Available then After (Show_Poll_Ms)
-             else Unsigned_64'Last)),
+             else After (Show_Poll_Ms))),
          OK);
       if OK then
          Serve;
          Remote_TLS.Close_Connection;
       end if;
-   end loop;
+   end Step_Remote;
+
+   function Remote_Deadline
+     (Now_Tick : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      use type CuBit.Foundation.Milliseconds;
+   begin
+      if Standby_Mode then
+         return Now_Tick + Show_Poll_Ms;
+      end if;
+      return Now_Tick;
+   end Remote_Deadline;
+
+   procedure Quiesce_Remote is
+   begin
+      if Transport_Up then
+         Remote_Transport.Close;
+         Transport_Up := False;
+      end if;
+   end Quiesce_Remote;
+
+   package Remote_App is new CuBit.Foundation.App
+     (Init          => Init_Remote,
+      Step          => Step_Remote,
+      Next_Deadline => Remote_Deadline,
+      Quiesce       => Quiesce_Remote);
+begin
+   Remote_App.Run;
 end Main;

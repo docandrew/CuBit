@@ -1,5 +1,6 @@
 pragma Ada_2022;
-with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.Service;
 with CuBit.Log;
 with Interfaces; use Interfaces;
 with System;
@@ -10,7 +11,6 @@ with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Notifications;
 with Startup;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Process_Events;
 with CuBit.Net_Channels;
 with CuBit.Settings;
 with CuBit.Filesystems;
@@ -113,7 +113,10 @@ procedure Main is
       Error : Failure := Service_Failure;
    end record;
 
-   Channels : array (Channel_Index) of Channel;
+   type Channel_Array is array (Channel_Index) of Channel;
+   type Channel_Array_Access is access Channel_Array;
+   Channels_Ptr : constant Channel_Array_Access := new Channel_Array;
+   Channels : Channel_Array renames Channels_Ptr.all;
    type Session_Array is array (Channel_Index) of Client_Session;
    type Session_Array_Access is access Session_Array;
    Sessions_Ptr : constant Session_Array_Access := new Session_Array;
@@ -131,7 +134,9 @@ procedure Main is
    Plain : Plain_Array renames Plain_Ptr.all;
    Next_Id : Unsigned_64 := 1;
    Scopes : Client_Scopes.Table;
-   Roots : aliased Trust_Store;
+   type Trust_Store_Access is access all Trust_Store;
+   Roots_Ptr : constant Trust_Store_Access := new Trust_Store;
+   Roots : Trust_Store renames Roots_Ptr.all;
    Loaded_Root_Count : Unsigned_32 := 0;
 
    --  Static name overrides from the tls.hosts setting ("name=a.b.c.d ...").
@@ -1512,7 +1517,8 @@ procedure Main is
             Path := Candidate;
             Msg := Open_Request (Candidate'Length, OPEN_READ_ONLY);
             Msg.tag := CuBit.Memory_Loans.Call_Lending
-              (FS_Service, Msg, Loan, Writable => False, Deadline => CuBit.Messages.Wait_Forever);
+              (FS_Service, Msg, Loan, Writable => False,
+               Deadline => CuBit.Messages.Deadline_After (30_000));
             Decode_Open_Reply (Msg.tag, Msg, Open_Info, OK);
             if OK then
                Handle := Open_Info.Handle;
@@ -1532,14 +1538,15 @@ procedure Main is
       begin
          Msg := Read_At_Request (Handle, Roots_Capacity, 0);
          Msg.tag := CuBit.Memory_Loans.Call_Lending
-           (FS_Service, Msg, Loan, Writable => True, Deadline => CuBit.Messages.Wait_Forever);
+           (FS_Service, Msg, Loan, Writable => True,
+            Deadline => CuBit.Messages.Deadline_After (30_000));
          Decode_Transfer_Reply (Msg.tag, Msg, Roots_Capacity, Read_N, Read_OK);
          if Read_OK then
             Total := Natural (Read_N);
          end if;
       end;
       Msg := Close_Request (Handle);
-      Msg.tag := capCall (FS_Service, Msg, CuBit.Messages.Wait_Forever);
+      Msg.tag := capCall (FS_Service, Msg, CuBit.Messages.Deadline_After (30_000));
       if Total = 0 or else Total = Roots_Capacity then
          CuBit.Memory_Loans.Close (Loan);
          CuBit.Log.Warning ("tls: root bundle empty or larger than" &
@@ -1667,7 +1674,6 @@ procedure Main is
    end Expire;
 
    Entropy_OK : Boolean;
-   From : Process_ID;
    --  HOTSWAP-001.5: Stateful FIPS 140-3 tls.svc handoff (SHA-384 sealed).
    package SHA renames Service_Handoff_ABI;
    package NA  renames Net_Handoff_ABI;
@@ -1911,39 +1917,8 @@ procedure Main is
       end if;
    end Handle_Handoff;
 
-   Request : Message;
-   Found, Progress : Boolean;
-   Ignore : Unsigned_64;
-begin
-   --  ABI-002: debug text into its logstore ring, never the kernel console.
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
-   HIPC.Accept_Handles (4);
-   CuBit.Log.Info ("tls: starting");
-   SPARKTLS.RBG.Init (Entropy_OK);
-   if not Entropy_OK then
-      CuBit.Log.Warning ("tls: entropy or DRBG self-test failed; exiting");
-      return;
-   end if;
-   if not Load_Roots then
-      CuBit.Log.Warning ("tls: no trust anchors; exiting");
-      return;
-   end if;
-   Load_Hosts;
-   if not Setup_Buffers then
-      CuBit.Log.Warning ("tls: netstack buffers unavailable; exiting");
-      return;
-   end if;
-   Ignore := registerDriver (Service_Role, Startup.Registration);
-   if Ignore = Unsigned_64'Last then
-      CuBit.Log.Warning ("tls: registration failed");
-      return;
-   end if;
-   CuBit.Log.Info ("tls: ready");
-
-   loop
-      exit when Handoff_Exit;
-      Progress := False;
+   procedure Drive_Channels is
+   begin
       for I in Channel_Index loop
          if Channels (I).Phase = Connecting then
             declare
@@ -1952,76 +1927,136 @@ begin
                if S = Streams.Layout.Status_Open then
                   Channels (I).Phase := Handshaking;
                   Drive (I);
-                  Progress := True;
                elsif S /= Streams.Layout.Status_Opening then
                   Channels (I).Error := Connect_Failed;
                   Channels (I).Phase := Failed;
                   Drive (I);
-                  Progress := True;
                end if;
             end;
          elsif Channels (I).Blocked then
             Drive (I);
          end if;
       end loop;
+   end Drive_Channels;
 
-      Poll_Service_Request (From, Request, Found);
-      if not Found then
-         CuBit.Process_Events.Serve_Defaults;
+   procedure Init_TLS (OK : out Boolean) is
+   begin
+      OK := False;
+      CuBit.Log.Info ("tls: starting");
+      SPARKTLS.RBG.Init (Entropy_OK);
+      if not Entropy_OK then
+         CuBit.Log.Warning ("tls: entropy or DRBG self-test failed; exiting");
+         return;
       end if;
+      if not Load_Roots then
+         CuBit.Log.Warning ("tls: no trust anchors; exiting");
+         return;
+      end if;
+      Load_Hosts;
+      if not Setup_Buffers then
+         CuBit.Log.Warning ("tls: netstack buffers unavailable; exiting");
+         return;
+      end if;
+      CuBit.Log.Info ("tls: ready");
+      OK := True;
+   end Init_TLS;
+
+   function Dispatch_TLS_Handoff
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean) return Boolean
+   is
+   begin
+      if Request.tag.label in SHA.Op_Handoff_Export | SHA.Op_Handoff_Adopt |
+                              SHA.Op_Handoff_Resume | SHA.Op_Handoff_Commit
+      then
+         Client_Now := From;
+         Handle_Handoff (From, Request);
+         if Handoff_Exit then
+            Done := True;
+         end if;
+         return True;
+      end if;
+      return False;
+   end Dispatch_TLS_Handoff;
+
+   procedure Dispatch_TLS_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Drive_Channels;
       Client_Now := From;
-      if Found then
-         Progress := True;
-         if Request.tag.label in SHA.Op_Handoff_Export | SHA.Op_Handoff_Adopt |
-                                 SHA.Op_Handoff_Resume | SHA.Op_Handoff_Commit
-         then
-            Handle_Handoff (From, Request);
-         elsif Request.authorityTag = Policy_Tag then
-            case Request.tag.label is
-               when Set_Scopes_Operation => Handle_Set_Scopes (From, Request);
-               when Revoke_Operation => Handle_Revoke (Request);
-               when Set_Login_Attestation_Key_Operation =>
-                  Handle_Set_Login_Attestation_Key (From);
-               when others =>
-                  Drain_Offered (From);
-                  Fail_Request (Malformed_Request);
-            end case;
-         elsif Request.authorityTag = Login_Helper_Tag then
-            case Request.tag.label is
-               when Borrow_Connection_For_Login_Operation =>
-                  Handle_Borrow_Connection_For_Login (From, Request);
-               when Return_Connection_After_Login_Operation =>
-                  Handle_Return_Connection_After_Login (From, Request);
-               when Read_Operation =>
-                  Handle_Read (From, Request);
-               when Write_Operation =>
-                  Handle_Write (From, Request);
-               when others =>
-                  Drain_Offered (From);
-                  Fail_Request (Loan_Denied);
-            end case;
-         else
-            case Request.tag.label is
-               when Open_Operation => Handle_Open (From, Request);
-               when Write_Operation => Handle_Write (From, Request);
-               when Read_Operation => Handle_Read (From, Request);
-               when Shut_Operation => Handle_Shut (From, Request);
-               when Info_Operation => Handle_Info (From, Request);
-               when Lend_Connection_To_Login_Helper_Operation =>
-                  Handle_Lend_Connection_To_Login_Helper (From, Request);
-               when others =>
-                  Drain_Offered (From);
-                  Fail_Request (Malformed_Request);
-            end case;
-         end if;
+      if Request.authorityTag = Policy_Tag then
+         case Request.tag.label is
+            when Set_Scopes_Operation => Handle_Set_Scopes (From, Request);
+            when Revoke_Operation => Handle_Revoke (Request);
+            when Set_Login_Attestation_Key_Operation =>
+               Handle_Set_Login_Attestation_Key (From);
+            when others =>
+               Drain_Offered (From);
+               Fail_Request (Malformed_Request);
+         end case;
+      elsif Request.authorityTag = Login_Helper_Tag then
+         case Request.tag.label is
+            when Borrow_Connection_For_Login_Operation =>
+               Handle_Borrow_Connection_For_Login (From, Request);
+            when Return_Connection_After_Login_Operation =>
+               Handle_Return_Connection_After_Login (From, Request);
+            when Read_Operation =>
+               Handle_Read (From, Request);
+            when Write_Operation =>
+               Handle_Write (From, Request);
+            when others =>
+               Drain_Offered (From);
+               Fail_Request (Loan_Denied);
+         end case;
+      else
+         case Request.tag.label is
+            when Open_Operation => Handle_Open (From, Request);
+            when Write_Operation => Handle_Write (From, Request);
+            when Read_Operation => Handle_Read (From, Request);
+            when Shut_Operation => Handle_Shut (From, Request);
+            when Info_Operation => Handle_Info (From, Request);
+            when Lend_Connection_To_Login_Helper_Operation =>
+               Handle_Lend_Connection_To_Login_Helper (From, Request);
+            when others =>
+               Drain_Offered (From);
+               Fail_Request (Malformed_Request);
+         end case;
       end if;
-
       Expire (CuBit.Monotonic.Milliseconds);
-      if not Progress then
-         if Wait_For_Activity_Until (Next_Deadline) = Unavailable then
-            CuBit.Log.Warning ("tls: activity wait unavailable");
-            return;
-         end if;
-      end if;
-   end loop;
+   end Dispatch_TLS_Request;
+
+   procedure Tick_TLS
+     (Now_Ms : CuBit.Foundation.Milliseconds;
+      Done   : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Drive_Channels;
+      Expire (Unsigned_64 (Now_Ms));
+   end Tick_TLS;
+
+   function TLS_Deadline
+     (Now_Ms : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      pragma Unreferenced (Now_Ms);
+   begin
+      return CuBit.Foundation.Milliseconds (Next_Deadline);
+   end TLS_Deadline;
+
+   package TLS_Service is new CuBit.Foundation.Service
+     (Service_Role        => CuBit.Foundation.Role_ID (Service_Role),
+      Max_Carried_Handles => 4,
+      Init                => Init_TLS,
+      Handle_Request      => Dispatch_TLS_Request,
+      Tick                => Tick_TLS,
+      Next_Deadline       => TLS_Deadline,
+      Quiesce             => CuBit.Foundation.Stateless_Exit,
+      Handle_Handoff      => Dispatch_TLS_Handoff);
+begin
+   TLS_Service.Run (Startup.Registration);
 end Main;

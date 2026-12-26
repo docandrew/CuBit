@@ -1,10 +1,14 @@
 project Prove is
    for Source_Dirs use
-     ("../../userspace/lib/uvc",
+     ("../../userspace/lib/foundation/contracts",
+      "../../userspace/lib/uvc",
       "../../userspace/services/xhci",
       "../../userspace/ccl/runtime-shared");
    for Source_Files use
      ("cubit.ads",
+      "cubit-foundation.ads",
+      "cubit-foundation-authority_policy.ads",
+      "cubit-foundation-authority_policy.adb",
       "cubit-channel_rings.ads", "cubit-channel_rings.adb",
       "cubit-slot_rings.ads", "cubit-slot_rings.adb",
       "uvc_types.ads",

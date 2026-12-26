@@ -14,15 +14,20 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with CuBit.Foundation;
+with CuBit.Foundation.Authority_Policy;
 
 package CuBit.USB_Video_Protocol with
    SPARK_Mode => On,
    Pure
 is
+   package F  renames CuBit.Foundation;
+   package AP renames CuBit.Foundation.Authority_Policy;
+
    Video_Badge : constant Unsigned_64 := 16#5553_4256_4944_454F#;  --  "USBVIDEO"
 
-   --  Unforgeable devmgr caller badge minted by procmgr solely for com.cubit.camera.
-   Devmgr_Video_Caller_Tag : constant Unsigned_64 := 16#444D_5649_4445_0001#;
+   --  Unforgeable devmgr caller badge from the single Foundation policy table.
+   Devmgr_Video_Caller_Tag : constant Unsigned_64 := Unsigned_64 (AP.Badge_Devmgr_USB_Video);
 
    --  devmgr -> camera.svc discovery (System_Domain only).
    --  Request: w0 = xhci controller index (0, 1, ...)

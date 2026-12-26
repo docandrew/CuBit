@@ -2,7 +2,7 @@
 # Zero firmware blobs required; attaches to netstack via CuBit.Net_Link.
 (Component name => "igc" kind => Kind.Driver
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/services/igc/spark"]
+    sources => ["userspace/lib/foundation/contracts" "userspace/lib/foundation" "userspace/lib/foundation/native" "userspace/services/igc/spark"]
     language => Ada_Language.Ada_2022
     optimization => Optimization.Maximum
     checks => Checks.Suppressed)))

@@ -14,9 +14,9 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
-with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.Service;
 with CuBit.Handles;
-with CuBit.Handles.IPC;
 with CuBit.Handles.Services;
 with CuBit.Interface_Client;
 with CuBit.Log;
@@ -30,9 +30,8 @@ with SMTP_Login_Protocol;
 with Startup;
 
 procedure Main is
-   package H    renames CuBit.Handles;
-   package HIPC renames CuBit.Handles.IPC;
-   package LHP  renames CuBit.Login_Helper_Protocol;
+   package H   renames CuBit.Handles;
+   package LHP renames CuBit.Login_Helper_Protocol;
    package AC   renames Login_Helper_Auth_Codec;
    package LHS  renames Login_Helper_Session;
    package SLP  renames SMTP_Login_Protocol;
@@ -170,51 +169,62 @@ procedure Main is
       Cleanup_And_Reply (Outcome);
    end Handle_Authenticate;
 
-   Announced : Boolean := False;
-   Strip_Net : Boolean := False;
-   Ready_OK  : Boolean := False;
-   Buf_OK    : Boolean := False;
-   From      : Process_ID := No_Process;
-   Req       : Message := NULL_MESSAGE;
-   Found     : Boolean := False;
-begin
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
-   HIPC.Accept_Handles (4);
-   if Startup.Logstore.Present then
-      CuBit.Logging.Announce ("smtp-login: started", Announced, Startup.Logstore.Value);
-   end if;
-
-   LHS.Init_Buffers (Buf_OK);
-   if not Buf_OK then
-      CuBit.Log.Warning ("smtp-login: failed to allocate loan buffers; exiting");
-      return;
-   end if;
-
-   CuBit.Interface_Client.Notify_Ready
-     (Procmgr_EP, As_GUI => False, Strip_Network => Strip_Net, OK => Ready_OK);
-   if not Ready_OK or else Strip_Net then
-      CuBit.Log.Warning ("smtp-login: Notify_Ready failed; exiting");
-      LHS.Close_Buffers;
-      return;
-   end if;
-
-   loop
-      Poll_Service_Request (From, Req, Found);
-      if Found then
-         if Req.tag.label = LHP.Authenticate_Operation then
-            Handle_Authenticate (From, Req);
-         else
-            LHS.Drain_Offered (From);
-            LHS.Reply_Outcome (From, LHP.Protocol_Error);
-         end if;
-         --  Per_Caller ephemeral helper: exit cleanly after one login so
-         --  kernel reclaims the address space and procmgr frees the slot.
-         exit;
-      elsif Wait_For_Activity_Until (Unsigned_64'Last) = Unavailable then
-         exit;
+   procedure Init_Helper (OK : out Boolean) is
+      Announced : Boolean := False;
+      Strip_Net : Boolean := False;
+      Ready_OK  : Boolean := False;
+      Buf_OK    : Boolean := False;
+   begin
+      OK := False;
+      if Startup.Logstore.Present then
+         CuBit.Logging.Announce ("smtp-login: started", Announced, Startup.Logstore.Value);
       end if;
-   end loop;
 
-   LHS.Close_Buffers;
+      LHS.Init_Buffers (Buf_OK);
+      if not Buf_OK then
+         CuBit.Log.Warning ("smtp-login: failed to allocate loan buffers; exiting");
+         return;
+      end if;
+
+      CuBit.Interface_Client.Notify_Ready
+        (Procmgr_EP, As_GUI => False, Strip_Network => Strip_Net, OK => Ready_OK);
+      if not Ready_OK or else Strip_Net then
+         CuBit.Log.Warning ("smtp-login: Notify_Ready failed; exiting");
+         return;
+      end if;
+
+      OK := True;
+   end Init_Helper;
+
+   procedure Handle_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+   begin
+      if Request.tag.label = LHP.Authenticate_Operation then
+         Handle_Authenticate (From, Request);
+      else
+         LHS.Drain_Offered (From);
+         LHS.Reply_Outcome (From, LHP.Protocol_Error);
+      end if;
+      --  Per_Caller ephemeral helper: exit cleanly after one login so
+      --  kernel reclaims the address space and procmgr frees the slot.
+      Done := True;
+   end Handle_Request;
+
+   procedure Quiesce_Helper is
+   begin
+      LHS.Close_Buffers;
+   end Quiesce_Helper;
+
+   package Helper_Service is new CuBit.Foundation.Service
+     (Service_Role              => CuBit.Foundation.No_Role,
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => True,
+      Init                      => Init_Helper,
+      Handle_Request            => Handle_Request,
+      Quiesce                   => Quiesce_Helper);
+begin
+   Helper_Service.Run;
 end Main;

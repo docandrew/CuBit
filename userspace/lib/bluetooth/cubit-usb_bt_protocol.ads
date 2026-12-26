@@ -18,19 +18,23 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Bluetooth_Types;
+with CuBit.Foundation;
+with CuBit.Foundation.Authority_Policy;
 
 package CuBit.USB_BT_Protocol with
    Pure,
    SPARK_Mode => On
 is
    package BT renames CuBit.Bluetooth_Types;
+   package F  renames CuBit.Foundation;
+   package AP renames CuBit.Foundation.Authority_Policy;
 
    --  Unforgeable endpoint badge minted only by devmgr for bluetooth.svc.
    --  ASCII "USBBTHCI", disjoint from Block_Unit_Badges, CCID, Music, HIDPW.
    BT_Badge : constant Unsigned_64 := 16#5553_4242_5448_4349#;
 
-   --  Unforgeable devmgr caller badge minted by procmgr solely for com.cubit.bluetooth.
-   Devmgr_BT_Caller_Tag : constant Unsigned_64 := 16#444D_4254_4341_0001#;
+   --  Unforgeable devmgr caller badge from the single Foundation policy table.
+   Devmgr_BT_Caller_Tag : constant Unsigned_64 := Unsigned_64 (AP.Badge_Devmgr_USB_BT);
 
    --  devmgr.svc -> bluetooth.svc discovery (System_Domain only).
    --    words(0) = xHCI controller ordinal (0, 1, ...)

@@ -135,7 +135,7 @@ package body CuBit.GPU_Sessions is
          return;
       end if;
       M.tag := (label => GQ.OP_GPU_BOOST, length => 0, protocol => 0, ipc => <>, reserved => 0);
-      Sent := CuBit.Handles.IPC.Send_One_Way (S.Endpoint, M, Deadline => 0) = CuBit.Handles.IPC.Taken;
+      Sent := CuBit.Handles.IPC.Send_One_Way (S.Endpoint, M, Timeout => 20) = CuBit.Handles.IPC.Taken;
    end Hint_Boost;
 
    procedure Set_Boost_Policy (S : Session; On : Boolean; Sent : out Boolean) is
@@ -148,7 +148,7 @@ package body CuBit.GPU_Sessions is
       end if;
       M.tag := (label => GQ.OP_GPU_BOOST, length => 1, protocol => 0, ipc => <>, reserved => 0);
       M.words (0) := (if On then GQ.Boost_Policy_On else GQ.Boost_Policy_Off);
-      Sent := CuBit.Handles.IPC.Send_One_Way (S.Endpoint, M, Deadline => 0) = CuBit.Handles.IPC.Taken;
+      Sent := CuBit.Handles.IPC.Send_One_Way (S.Endpoint, M, Timeout => 20) = CuBit.Handles.IPC.Taken;
    end Set_Boost_Policy;
 
    procedure Arm_Wake

@@ -19,12 +19,13 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.Service;
 with Interfaces; use Interfaces;
 with System;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Log;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Process_Events;
 with CuBit.Secure_Zero;
 with CuBit.Filesystems;
 with CuBit.Handles;
@@ -77,6 +78,7 @@ with CuBit.Program_Signing;
 
 procedure Main is
    package S_P renames CuBit.Secrets_Protocol;
+   package F   renames CuBit.Foundation;
    package LHP renames CuBit.Login_Helper_Protocol;
    package TP  renames CuBit.TPM_Protocol;
    package HWP renames HWKey_Protocol;
@@ -5723,9 +5725,6 @@ procedure Main is
       end;
    end Handle_Policy_Op;
 
-   From : Process_ID;
-   Request : Message;
-   Found : Boolean;
    --  HOTSWAP-001.5: Strictly encrypted-at-rest-only secrets.svc live replacement.
    --  SECURITY INVARIANT: No plaintext secret, no vault Master_Key, no builder
    --  private key, and no wrapped key blob EVER leaves secrets.svc or enters
@@ -5803,8 +5802,8 @@ procedure Main is
    end Lock_And_Zeroize_All;
 
    procedure Quiesce_And_Zeroize_On_Stop is
-      Flush_OK : Boolean;
-      pragma Unreferenced (Flush_OK);
+      Flush_OK : Boolean := False;
+      pragma Warnings (Off, Flush_OK);
    begin
       Flush_All_Encrypted_At_Rest (Flush_OK);
       Lock_And_Zeroize_All;
@@ -6122,7 +6121,7 @@ procedure Main is
          declare
             OK       : Boolean := False;
             Flush_OK : Boolean := False;
-            pragma Unreferenced (Flush_OK);
+            pragma Warnings (Off, Flush_OK);
          begin
             SHA.Commit_Cutover (Handoff_Phase, OK);
             --  Do NOT revoke Handoff_Capsule (procmgr adopted the non-secret
@@ -6271,8 +6270,97 @@ procedure Main is
       Secrets_Vault.Zeroize (Plain_Scratch.all);
    end Try_Auto_Unlock_TPM_System_Tier;
 
+   procedure Handle_Secrets_Handoff
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+   begin
+      Client_Now := From;
+      Handle_Handoff (From, Request);
+      if Handoff_Exit then
+         Done := True;
+      end if;
+   end Handle_Secrets_Handoff;
+
+   function Dispatch_Handoff
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean) return Boolean
+   is
+   begin
+      if Request.tag.label in SHA.Op_Handoff_Export | SHA.Op_Handoff_Adopt
+                            | SHA.Op_Handoff_Resume | SHA.Op_Handoff_Commit
+      then
+         Handle_Secrets_Handoff (From, Request, Done);
+         return True;
+      end if;
+      return False;
+   end Dispatch_Handoff;
+
+   procedure Dispatch_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Client_Now := From;
+      --  SEC-029.7 C3 / SEC-029.8: Strictly confine Secrets_Login_Helper_Tag at
+      --  the top of dispatch to Login Helper secret fetch operations ONLY!
+      if Request.authorityTag = LHP.Secrets_Login_Helper_Tag then
+         if Request.tag.label = LHP.Fetch_Secret_For_Login_Operation
+           or else Request.tag.label = LHP.Fetch_Secret_For_SSH_Sign_Operation
+         then
+            Serve (From, Request);
+         else
+            Refuse (S_P.Not_Granted);
+         end if;
+      else
+         case Request.tag.label is
+            when S_P.Store_Operation | S_P.Forget_Operation | S_P.Status_Operation |
+                 S_P.Use_Operation | S_P.Revoke_Use_Operation |
+                 S_P.Unlock_Vault_Operation | S_P.Lock_Vault_Operation |
+                 S_P.Vault_Info_Operation | S_P.Enroll_Slot_Operation |
+                 S_P.Revoke_Slot_Operation | S_P.List_Metadata_Operation |
+                 S_P.Init_Builder_Key_Operation | S_P.Get_Builder_Certs_Operation |
+                 S_P.Sign_Program_Operation | S_P.Enroll_Scoped_Signer_Operation |
+                 S_P.Unlock_TPM_Policy_Operation |
+                 LHP.Fetch_Secret_For_Login_Operation |
+                 LHP.Fetch_Secret_For_SSH_Sign_Operation |
+                 S_P.Set_Egress_Targets_Operation |
+                 S_P.Step_Up_Authenticate_Operation | S_P.Reveal_Once_Operation |
+                 S_P.Export_Backup_Operation | S_P.Import_Backup_Operation |
+                 S_P.Store_For_App_Operation |
+                 S_P.Enroll_HW_Factor_Operation | S_P.Unlock_HW_Factor_Operation =>
+               Serve (From, Request);
+            when S_P.Export_Install_Seed_Operation =>
+               Handle_Export_Install_Seed (From, Request);
+            when S_P.Identify_Process_Operation =>
+               Handle_Identify_Process (From, Request);
+            when S_P.Set_Process_Identity_Operation | S_P.Revoke_Process_Operation
+               | S_P.Export_Login_Attestation_Key_Operation =>
+               Handle_Policy_Op (From, Request);
+            when DCA.Op_Set_Domain_Ceiling | DCA.Op_Freeze_Domain |
+                 DCA.Op_Unfreeze_Domain | DCA.Op_Revoke_Domain =>
+               Handle_Domain_Control (From, Request);
+            when others =>
+               Refuse (S_P.Malformed_Request);
+         end case;
+      end if;
+   end Dispatch_Request;
+
+   package Secrets_Service is new CuBit.Foundation.Service
+     (Service_Role              => F.Role_ID (S_P.Service_Role),
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => False,
+      Handle_Request            => Dispatch_Request,
+      Quiesce                   => Quiesce_And_Zeroize_On_Stop,
+      Handle_Handoff            => Dispatch_Handoff);
+
    Ignore : Unsigned_64;
    Loan_OK : Boolean;
+   pragma Unreferenced (Ignore);
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
@@ -6411,67 +6499,6 @@ begin
          CuBit.Canonical_Readers.Image (Parameters.Value.grant3_target),
          Protocol_Mask_Of (Parameters.Value.grant3_proto));
    end;
-   CuBit.Handles.IPC.Accept_Handles (4);
-   Ignore := registerDriver (S_P.Service_Role, Startup.Registration);
-   if Ignore = Unsigned_64'Last then
-      CuBit.Log.Warning ("secrets: registration failed");
-      return;
-   end if;
    CuBit.Log.Info ("secrets: ready");
-   loop
-      exit when Handoff_Exit;
-      CuBit.Process_Events.Serve_Defaults;
-      Poll_Service_Request (From, Request, Found);
-      Client_Now := From;
-      if Found then
-         --  SEC-029.7 C3 / SEC-029.8: Strictly confine Secrets_Login_Helper_Tag at
-         --  the top of dispatch to Login Helper secret fetch operations ONLY!
-         if Request.authorityTag = LHP.Secrets_Login_Helper_Tag then
-            if Request.tag.label = LHP.Fetch_Secret_For_Login_Operation
-              or else Request.tag.label = LHP.Fetch_Secret_For_SSH_Sign_Operation
-            then
-               Serve (From, Request);
-            else
-               Refuse (S_P.Not_Granted);
-            end if;
-         else
-         case Request.tag.label is
-            when SHA.Op_Handoff_Export | SHA.Op_Handoff_Adopt |
-                 SHA.Op_Handoff_Resume | SHA.Op_Handoff_Commit =>
-               Handle_Handoff (From, Request);
-            when S_P.Store_Operation | S_P.Forget_Operation | S_P.Status_Operation |
-                 S_P.Use_Operation | S_P.Revoke_Use_Operation |
-                 S_P.Unlock_Vault_Operation | S_P.Lock_Vault_Operation |
-                 S_P.Vault_Info_Operation | S_P.Enroll_Slot_Operation |
-                 S_P.Revoke_Slot_Operation | S_P.List_Metadata_Operation |
-                 S_P.Init_Builder_Key_Operation | S_P.Get_Builder_Certs_Operation |
-                 S_P.Sign_Program_Operation | S_P.Enroll_Scoped_Signer_Operation |
-                 S_P.Unlock_TPM_Policy_Operation |
-                 LHP.Fetch_Secret_For_Login_Operation |
-                 LHP.Fetch_Secret_For_SSH_Sign_Operation |
-                 S_P.Set_Egress_Targets_Operation |
-                 S_P.Step_Up_Authenticate_Operation | S_P.Reveal_Once_Operation |
-                 S_P.Export_Backup_Operation | S_P.Import_Backup_Operation |
-                 S_P.Store_For_App_Operation |
-                 S_P.Enroll_HW_Factor_Operation | S_P.Unlock_HW_Factor_Operation =>
-               Serve (From, Request);
-            when S_P.Export_Install_Seed_Operation =>
-               Handle_Export_Install_Seed (From, Request);
-            when S_P.Identify_Process_Operation =>
-               Handle_Identify_Process (From, Request);
-            when S_P.Set_Process_Identity_Operation | S_P.Revoke_Process_Operation
-               | S_P.Export_Login_Attestation_Key_Operation =>
-               Handle_Policy_Op (From, Request);
-            when DCA.Op_Set_Domain_Ceiling | DCA.Op_Freeze_Domain |
-                 DCA.Op_Unfreeze_Domain | DCA.Op_Revoke_Domain =>
-               Handle_Domain_Control (From, Request);
-            when others =>
-               Refuse (S_P.Malformed_Request);
-         end case;
-         end if;
-      elsif Wait_For_Activity_Until (Unsigned_64'Last) = Unavailable then
-         CuBit.Log.Warning ("secrets: activity wait unavailable");
-         return;
-      end if;
-   end loop;
+   Secrets_Service.Run (Startup.Registration);
 end Main;

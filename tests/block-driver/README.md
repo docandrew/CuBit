@@ -1,15 +1,16 @@
 # Block driver contract (DEV-002)
 
-Linux-hosted regression tests for `CuBit.Block_Driver`, the asynchronous
-generic every Block.Device.V1 provider instantiates (docs/device-classes.md):
+Linux-hosted regression tests for `CuBit.Foundation.Block_Endpoint` and
+`CuBit.Foundation.Block_Driver`, the shared Block.Device.V1 contract every
+Block.Device.V1 provider uses (docs/device-classes.md):
 
 ```sh
 nix develop -c bash -c 'cd kernel && alr exec -- gprbuild -p -P ../tests/block-driver/block_driver_tests.gpr && ../tests/block-driver/build/main'
 ```
 
-The production generic and `CuBit.Block_Requests` are compiled unchanged. The
+The production generics and `CuBit.Block_Requests` are compiled unchanged. The
 fixtures replace only the kernel grant API (several grants held at once) and
-`CuBit.Block_Driver_Runtime` (a scripted request queue, a settable clock, a
+`CuBit.Foundation.Runtime` (a scripted request queue, a settable clock, a
 log of every answer). A fake four-slot device lets the test decide when each
 command finishes and how.
 

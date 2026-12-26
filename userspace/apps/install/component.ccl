@@ -1,4 +1,8 @@
 (Component name => "install" kind => Kind.Application
   source => (Source.Ada (Ada_Source
+    sources => ["userspace/lib/foundation/contracts"
+                "userspace/lib/foundation"
+                "userspace/lib/foundation/native"
+                "userspace/lib/foundation/clients/installer"]
     libraries => ["ui-toolkit"]
     language => Ada_Language.Ada_2022)))

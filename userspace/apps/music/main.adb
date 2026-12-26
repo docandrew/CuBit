@@ -16,6 +16,7 @@ with Interfaces; use Interfaces;
 with CuBit.Audio;
 with CuBit.Audio_Codecs;
 with CuBit.Console_Route;
+with CuBit.Filesystem.Client;
 with CuBit.Filesystems;
 with CuBit.Handles;
 with CuBit.Handles.Startup;
@@ -48,11 +49,13 @@ procedure Main is
    package MS renames Music_Stream;
    package FB renames CuBit.UI.File_Browser;
    package FS renames CuBit.Filesystems;
+   package FSC renames CuBit.Filesystem.Client;
    package H  renames CuBit.Handles;
    package Stations_Setting renames Startup.Settings.Music_App_Stations;
    use type CuBit.Streams.StreamId, MV.Host_Action, MM.Play_Status,
             MS.Stream_State, CuBit.UI.App.Open_Result, CuBit.Audio.StreamHandle,
-            CuBit.Settings.Outcome, FB.Byte_Array_Ptr, AC.Audio_Format;
+            CuBit.Settings.Outcome, FB.Byte_Array_Ptr,
+            FSC.Outcome_Kind;
 
    INITIAL_WIDTH  : constant Positive := MV.FULL_WIDTH;
    INITIAL_HEIGHT : constant Positive := MV.FULL_HEIGHT;
@@ -95,7 +98,7 @@ procedure Main is
       Buf    : String (1 .. CuBit.Settings.Maximum_Text);
       Len    : Natural := 0;
       Ignore : CuBit.Settings.Change_Outcome;
-      pragma Unreferenced (Ignore);
+      pragma Warnings (Off, Ignore);
    begin
       MM.Format_Stations_CCL (View.Model, Buf, Len);
       if Len > 0 and then Len <= CuBit.Settings.Maximum_Text then
@@ -104,13 +107,14 @@ procedure Main is
    end Save_Stations_To_Config;
 
    procedure Load_Default_Asset_Stations (Loaded : out Natural) is
-      Loan   : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
-      LoanOK : Boolean := False;
-      Msg    : Message;
-      Tag    : MessageTag;
-      FH     : FS.File_Handle := FS.INVALID_FILE_HANDLE;
-      Buf    : String (1 .. 8_192) := [others => ' '];
-      Total  : Natural := 0;
+      Loan      : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+      LoanOK    : Boolean := False;
+      Open_Rep  : FS.Open_Reply;
+      Outcome   : FSC.Outcome_Kind := FSC.Service_Unavailable;
+      Close_Out : FSC.Outcome_Kind := FSC.Service_Unavailable;
+      Bytes_Rd  : Unsigned_64 := 0;
+      Buf       : String (1 .. 8_192) := [others => ' '];
+      Total     : Natural := 0;
    begin
       Loaded := 0;
       if not H.Valid (FS_Endpoint) then
@@ -120,26 +124,29 @@ procedure Main is
       if not LoanOK then
          return;
       end if;
-      declare
-         PView : String (Default_Asset_Path'Range) with Import, Address => Loan.Base;
-      begin
-         PView := Default_Asset_Path;
-      end;
-      Msg := FS.Open_Request (Default_Asset_Path'Length, FS.OPEN_READ_ONLY);
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (FS_Endpoint, Msg, Loan, Writable => False,
-         Deadline => CuBit.Messages.Deadline_After (2_000));
-      if Tag.label /= FS.REPLY_OK then
+      FSC.Open_File
+        (Target      => FS_Endpoint,
+         Path        => Default_Asset_Path,
+         Options     => FS.OPEN_READ_ONLY,
+         Loan        => Loan,
+         Reply       => Open_Rep,
+         Outcome     => Outcome,
+         Deadline_Ms => 2_000);
+      if Outcome /= FSC.Done then
          CuBit.Memory_Loans.Close (Loan);
          return;
       end if;
-      FH := FS.File_Handle (Msg.words (0));
-      Msg := FS.Read_Request (FH, Unsigned_64 (Buf'Length));
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (FS_Endpoint, Msg, Loan, Writable => True,
-         Deadline => CuBit.Messages.Deadline_After (2_000));
-      if Tag.label = FS.REPLY_OK then
-         Total := Natural (Unsigned_64'Min (Unsigned_64 (Buf'Length), Msg.words (0)));
+      FSC.Read_At
+        (Target      => FS_Endpoint,
+         Handle      => Open_Rep.Handle,
+         Offset      => 0,
+         Count       => Unsigned_64 (Buf'Length),
+         Loan        => Loan,
+         Bytes_Read  => Bytes_Rd,
+         Outcome     => Outcome,
+         Deadline_Ms => 2_000);
+      if Outcome = FSC.Done then
+         Total := Natural (Unsigned_64'Min (Unsigned_64 (Buf'Length), Bytes_Rd));
          if Total > 0 then
             declare
                RView : constant String (1 .. Total) with Import, Address => Loan.Base;
@@ -148,14 +155,12 @@ procedure Main is
             end;
          end if;
       end if;
-      Msg := FS.Close_Request (FH);
-      declare
-         Close_Tag : constant MessageTag :=
-           capCall (FS_Endpoint, Msg, CuBit.Messages.Deadline_After (1_000));
-         pragma Unreferenced (Close_Tag);
-      begin
-         null;
-      end;
+      FSC.Close_File
+        (Target      => FS_Endpoint,
+         Handle      => Open_Rep.Handle,
+         Outcome     => Close_Out,
+         Deadline_Ms => 1_000);
+      pragma Unreferenced (Close_Out);
       CuBit.Memory_Loans.Close (Loan);
 
       if Total > 0 then
@@ -246,7 +251,7 @@ procedure Main is
       Want_Mini : constant Boolean :=
         not View.Model.Show_EQ and then not View.Model.Show_Playlist;
       OK        : Boolean := False;
-      pragma Unreferenced (OK);
+      pragma Warnings (Off, OK);
    begin
       if Want_Mini and then not Is_Mini_Window then
          Saved_Full_Width  := Positive'Max (MIN_WIDTH, CuBit.UI.App.Width (Win));

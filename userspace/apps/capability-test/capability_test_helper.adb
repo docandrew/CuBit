@@ -20,7 +20,7 @@ package body Capability_Test_Helper is
       Result : IPC.Send_Outcome;
    begin
       Result := IPC.Send_One_Way
-        (Pending_Target, Pending_Msg, CuBit.Messages.Wait_Forever);
+        (Pending_Target, Pending_Msg, Deadline => IPC.Indefinitely);
       Delivered := IPC."=" (Result, IPC.Taken);
       Done := True;
    end Sender;

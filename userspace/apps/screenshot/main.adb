@@ -15,6 +15,7 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
 with CuBit.Console_Route;
+with CuBit.Desktop.Client;
 with CuBit.Display_Capture;
 with CuBit.Handles;
 with CuBit.Keys;
@@ -39,12 +40,13 @@ with UI_Desktop_Service;
 
 procedure Main is
    use ASCII;
-   package DC renames CuBit.Display_Capture;
-   package MD renames CuBit.UI.Message_Dialogs;
-   package SM renames Screenshot_Model;
-   package SV renames Screenshot_View;
+   package DC  renames CuBit.Display_Capture;
+   package DTC renames CuBit.Desktop.Client;
+   package MD  renames CuBit.UI.Message_Dialogs;
+   package SM  renames Screenshot_Model;
+   package SV  renames Screenshot_View;
    use type CuBit.Streams.StreamId, SV.View_Action, CuBit.UI.App.Open_Result,
-            SM.Capture_Mode, DC.Status;
+            SM.Capture_Mode, DC.Status, DTC.Outcome_Kind;
 
    INITIAL_WIDTH  : constant Positive := 960;
    INITIAL_HEIGHT : constant Positive := 640;
@@ -112,15 +114,10 @@ procedure Main is
    procedure Perform_Capture is
       use type System.Address;
       Endpoint   : constant CuBit.Handles.Endpoint := UI_Desktop_Service.Endpoint;
-      Req_Mode   : constant Unsigned_64 :=
-        (case View.Model.Mode is
-            when SM.Mode_Window => 2,
-            when SM.Mode_Full_Screen | SM.Mode_Region => 1);
       OK         : Boolean := False;
       Got_Frame  : Boolean := False;
-      Req        : Message;
-      Tag        : MessageTag;
-      Answer     : DC.Status_Decoding;
+      Info       : DTC.Capture_Info;
+      Outcome    : DTC.Call_Outcome;
       W_Px, H_Px : Natural := 0;
    begin
       Capture_Due_Ms := 0;
@@ -137,47 +134,44 @@ procedure Main is
       end if;
 
       for Attempt in 1 .. 2 loop
-         Req := NULL_MESSAGE;
-         Req.tag :=
-           (label => DC.Capture_Label, length => DC.Request_Words,
-            protocol => 0, ipc => <>, reserved => 0);
-         Req.words :=
-           [0 => Req_Mode,
-            1 => Capture_Cap,
-            2 => 0,
-            3 => DC.Encode_Area (DC.Whole_Output)];
-         Tag := CuBit.Memory_Loans.Call_Lending
-           (Endpoint, Req, Capture_Loan, Writable => True,
-            Deadline => CuBit.Messages.Deadline_After (2_000));
-         Answer := DC.Decode_Status (Tag.label);
-         if not Answer.Valid then
-            View.Capture_Error := True;
-            SV.Set_Status (View, "Capture failed: Desktop did not answer");
-            return;
-         end if;
-         if Answer.Value = DC.Buffer_Too_Small and then Attempt = 1 and then Req.words (1) > 0 then
-            Ensure_Capture_Loan (Req.words (1), OK);
-            if not OK then
-               View.Capture_Error := True;
-               SV.Set_Status (View, "Capture failed: frame too large for capture buffer");
-               return;
-            end if;
-         elsif Answer.Value = DC.Captured then
-            W_Px := Natural (Req.words (0) and 16#FFFF_FFFF#);
-            H_Px := Natural (Shift_Right (Req.words (0), 32) and 16#FFFF_FFFF#);
+         DTC.Capture_Frame
+           (Target      => Endpoint,
+            Output_Idx  => 0,
+            Area        => DC.Whole_Output,
+            Loan        => Capture_Loan,
+            Info        => Info,
+            Outcome     => Outcome,
+            Deadline_Ms => 2_000);
+         if DTC.Succeeded (Outcome) then
+            W_Px := Natural (Info.Width);
+            H_Px := Natural (Info.Height);
             if W_Px > 0 and then H_Px > 0 and then Capture_Loan.Base /= System.Null_Address then
                SM.Load_BGRA_From_Address
                  (View.Model, Capture_Loan.Base, W_Px, H_Px, View.Model.Mode, Time_Lbl => "Live");
                Got_Frame := True;
             end if;
             exit;
+         elsif Outcome.Kind = DTC.Capture_Refused
+           and then Outcome.Capture_Status = DC.Buffer_Too_Small
+           and then Attempt = 1
+           and then Info.Bytes > 0
+         then
+            Ensure_Capture_Loan (Info.Bytes, OK);
+            if not OK then
+               View.Capture_Error := True;
+               SV.Set_Status (View, "Capture failed: frame too large for capture buffer");
+               return;
+            end if;
          else
-            if Answer.Value in DC.Not_Authorized | DC.Capture_Off then
+            if Outcome.Kind in DTC.Denied | DTC.Call_Revoked
+              or else (Outcome.Kind = DTC.Capture_Refused
+                       and then Outcome.Capture_Status in DC.Not_Authorized | DC.Capture_Off)
+            then
                View.Capture_Denied := True;
             else
                View.Capture_Error := True;
             end if;
-            SV.Set_Status (View, "Capture failed: " & DC.Reason (Answer.Value));
+            SV.Set_Status (View, "Capture failed: " & DTC.Describe (Outcome));
             return;
          end if;
       end loop;

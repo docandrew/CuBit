@@ -59,10 +59,20 @@ with Display_Frame_Ring;
 with Display_Frame_Rings;
 with Display_Flip_Worker;
 with CuBit.Call_Census;
-with CuBit.Readiness;
-
-with CuBit.Console_Route;
+with CuBit.Control_Events;
+with CuBit.Foundation;
+with CuBit.Foundation.Authority_Policy;
+with CuBit.Foundation.Contracts.Display;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
 procedure main is
+   package F   renames CuBit.Foundation;
+   package FAP renames CuBit.Foundation.Authority_Policy;
+   package CD  renames CuBit.Foundation.Contracts.Display;
+   package RT  renames CuBit.Foundation.Runtime;
+   pragma Compile_Time_Error
+     (Unsigned_64 (FAP.Provider_Display) /= DRIVER_DISPLAY,
+      "Authority_Policy.Provider_Display must match DRIVER_DISPLAY");
    --  Every line also reaches logstore (Display_Logs), not only the console.
    procedure debugPrint (Text : String) renames Display_Logs.Write;
    package DSP renames CuBit.Display_Protocol;
@@ -263,9 +273,6 @@ procedure main is
       Taken_Us : Unsigned_64 := 0;
    end record;
    frameDebts : array (Output_Index) of Frame_Debt;
-   --  KERN-013: what this loop consumed of each queue, against the kernel's
-   --  readiness page; a queue that did not move is not polled.
-   displayReady : CuBit.Readiness.Tracker;
    --  The ring present being served (No_Ring: a request message), and its
    --  damage boxes as the ring entry carried them.
    servingRing    : Frame_Rings.Ring_Number := Frame_Rings.No_Ring;
@@ -2263,7 +2270,11 @@ procedure main is
                elsif not Live (D.Value.Request) then Status := DSP.DP.Bad_State;
                else
                   CuBit.Memory_Loans.Map_Offered
-                    (from, PP.Image_Bytes (D.Value), Writable => False,
+                    (from,
+                     Unsigned_64'Max
+                       (Unsigned_64 (CD.Contract (CD.Op_Plane_Set_Cursor_Image).Min_Loan_Bytes),
+                        PP.Image_Bytes (D.Value)),
+                     Writable => F.Loan_Writable (CD.Contract (CD.Op_Plane_Set_Cursor_Image).Loan),
                      Mem => Cursor_Mem, Base => Mapped, Mapped_Bytes => Mapped_Bytes,
                      OK => Acquired);
                   if Acquired then
@@ -3582,8 +3593,10 @@ procedure main is
                else
                   CuBit.Memory_Loans.Map_Offered
                     (From => from,
-                     Min_Bytes => DSP.DP.Byte_Length (A.Value.Source.Layout),
-                     Writable => False,
+                     Min_Bytes => Unsigned_64'Max
+                       (Unsigned_64 (CD.Contract (CD.Op_Pool_Attach_Buffer).Min_Loan_Bytes),
+                        DSP.DP.Byte_Length (A.Value.Source.Layout)),
+                     Writable => F.Loan_Writable (CD.Contract (CD.Op_Pool_Attach_Buffer).Loan),
                      Mem => Slot_Mem,
                      Base => Mapped,
                      Mapped_Bytes => Mapped_Bytes,
@@ -3652,8 +3665,10 @@ procedure main is
                   --  (ownerEnded). A lent frame reads none of it.
                   CuBit.Memory_Loans.Map_Offered
                     (From => from,
-                     Min_Bytes => DSP.DP.Byte_Length (A.Value.Source.Layout) + FD.Record_Bytes,
-                     Writable => False,
+                     Min_Bytes => Unsigned_64'Max
+                       (Unsigned_64 (CD.Contract (CD.Op_Pool_Lend_Buffer).Min_Loan_Bytes),
+                        DSP.DP.Byte_Length (A.Value.Source.Layout) + FD.Record_Bytes),
+                     Writable => F.Loan_Writable (CD.Contract (CD.Op_Pool_Lend_Buffer).Loan),
                      Mem => Slot_Mem,
                      Base => Mapped,
                      Mapped_Bytes => Mapped_Bytes,
@@ -3949,7 +3964,11 @@ procedure main is
                                     ignoreB := MO.Close (newMem);
                                     replyMsg.words (0) := DISPLAY_ERR_BAD_OBJECT;
                                  else
-                                    mapRes := MO.Map (newMem, Writable => False, Address => mapped);
+                                    mapRes := MO.Map
+                                      (newMem,
+                                       Writable => F.Loan_Writable
+                                         (CD.Contract (CD.Op_Attach_Buffer).Loan),
+                                       Address => mapped);
                                     if mapRes = MO.ABI.Already_Mapped and then
                                       outputStates (selectedOutput).srcAcquired
                                     then
@@ -3957,7 +3976,11 @@ procedure main is
                                        --  existing mapping first so this process maps it once.
                                        detachOwnerBuffer;
                                        detached := True;
-                                       mapRes := MO.Map (newMem, Writable => False, Address => mapped);
+                                       mapRes := MO.Map
+                                      (newMem,
+                                       Writable => F.Loan_Writable
+                                         (CD.Contract (CD.Op_Attach_Buffer).Loan),
+                                       Address => mapped);
                                     end if;
                                     if mapRes /= MO.ABI.Done or else System."=" (mapped, System.Null_Address) then
                                        ignoreB := MO.Close (newMem);
@@ -4103,7 +4126,6 @@ procedure main is
 
    end handleRequest;
 
-   ret     : Unsigned_64;
    --  PWR-003: procmgr's Stop (shutdown). How long a present already
    --  submitted to the GPU driver may take to complete before display lets
    --  go of its buffers anyway: a flip lands at the next vertical blank
@@ -4210,229 +4232,237 @@ procedure main is
       selectedOutput := Saved;
    end stopOutputs;
 
-   from    : Process_ID;
-   msg     : Message;
-   replyMsg : Message := NULL_MESSAGE;
-   found : Boolean;
-   eventMsg : aliased Message;
-   ringsReady, served : Boolean;
-   woke : Wake_Result;
-   stopping : Boolean;
+   Startup_Failed : Boolean := False;
 
-   --  A kernel notice: the Stop (let go of the buffers in order, then end
-   --  with exit code 0: Stopping), a frame ring's wake or end.
-   --  One event, if the readiness page says one may be queued.
-   function pollEvent (Notice : out Message) return Boolean is
-      Seen : constant CuBit.Readiness.Count := CuBit.Readiness.Produced (CuBit.Readiness.Events);
+   procedure Init_Display (OK : out Boolean) is
+      RT_OK : Boolean := False;
    begin
-      if Poll_Event (Notice) then
-         return True;
+      debugPrint ("display: starting" & LF);
+      --  Its statistics say which calls it makes (display: stats ... calls).
+      CuBit.Call_Census.Enabled := True;
+
+      if Startup.Urgency.Present then
+         RT.Reserve_Realtime
+           (Period_Us => 4_167,   --  240 Hz scanout period in microseconds.
+            Budget_Us => 750,     --  Budget for coalesced present/flush work.
+            Authority => Startup.Urgency.Value,
+            OK        => RT_OK);
+         if not RT_OK then
+            debugPrint ("display: latency contract rejected" & LF);
+         else
+            debugPrint ("display: realtime latency contract admitted (750/4167 us)" & LF);
+         end if;
       end if;
-      CuBit.Readiness.Caught_Up (displayReady, CuBit.Readiness.Events, Seen);
-      return False;
-   end pollEvent;
 
-   procedure takeEvent (Notice : Message; Stopping : out Boolean) is
-      Handled : Boolean;
-      Ended : Frame_Rings.Ring_Number;
-   begin
-      Stopping := False;
-      --  Only the kernel posts the Stop's label.
-      if Is_Kernel_Stop (Notice.tag.label, Notice.tag.length, No_Process, Notice.words (0)) then
-         stopOutputs;
-         Stopping := True;
+      if Registered_Driver (DRIVER_DISPLAY) /= No_Process then
+         --  display.svc owns the visible scanout. A second copy would clear the
+         --  screen and steal the well-known display role, so treat manual
+         --  duplicate launches as harmless no-ops.
+         debugPrint ("display: already running, exiting" & LF);
+         OK := False;
          return;
       end if;
-      Frame_Rings.Take_Notice (Notice, Handled, Ended);
-      if Ended /= Frame_Rings.No_Ring then
-         forgetRing (Ended);
-      end if;
-   end takeEvent;
-begin
-   --  A request may bring handles (IPC revision 2, S2): they arrive at
-   --  the meeting, within what the receive takes (Take_Offered names them).
-   CuBit.Handles.IPC.Accept_Handles (4);
-   --  ABI-002: with logstore (the manifest declares it optional), Display's
-   --  debug text goes into its logstore ring, not the kernel console.
-   if Startup.Logstore.Present then
-      CuBit.Console_Route.Route_To (Startup.Logstore.Value);
-   end if;
-   debugPrint ("display: starting" & LF);
-   --  Its statistics say which calls it makes (display: stats ... calls).
-   CuBit.Call_Census.Enabled := True;
 
-   if Startup.Urgency.Present then
-      ret := CuBit.Handles.Devices.Reserve_Realtime
-        (Period_Us => 4_167,   --  240 Hz scanout period in microseconds.
-         Budget_Us => 750,     --  Budget for coalesced present/flush work.
-         Flags     => 0,
-         Authority => Startup.Urgency.Value);
-      if ret = Unsigned_64'Last then
-         debugPrint ("display: latency contract rejected" & LF);
-      else
-         debugPrint ("display: realtime latency contract admitted (750/4167 us)" & LF);
-      end if;
-   end if;
+      OK := True;
+   end Init_Display;
 
-   if Registered_Driver (DRIVER_DISPLAY) /= No_Process then
-      --  display.svc owns the visible scanout. A second copy would clear the
-      --  screen and steal the well-known display role, so treat manual
-      --  duplicate launches as harmless no-ops.
-      debugPrint ("display: already running, exiting" & LF);
-      ret := syscall (SYSCALL_EXIT, 0);
-      return;
-   end if;
-
-   ret := registerDriver (DRIVER_DISPLAY, Startup.Registration);
-   if ret = Unsigned_64'Last then
-      debugPrint ("display: register failed" & LF);
-   end if;
-
-   setupBackend;
-   if (outputStates (0).backend.Kind = Native_GPU and then not ensureGpuScanout) or else
-     not clearOutput (16#0013_1518#) or else not registerOutput
-   then
-      debugPrint ("display: boot output initialization failed" & LF);
-      ret := syscall (SYSCALL_EXIT, 1);
-      return;
-   end if;
-   readyOutputs (0) := True;
-   debugPrint ("display: boot output registered" & LF);
-   discoverOutputs;
-   if catalogReady then
-      debugPrint ("display: output catalog ready" & LF);
-   else
-      debugPrint ("display: output catalog unavailable" & LF);
-   end if;
-   --  Two independently sized native outputs.
-   --  Firmware-only and independently detected PCI outputs keep their existing
-   --  behavior. Logical arrangement and the primary role belong to Desktop.
-   if outputStates (0).backend.Kind = Native_GPU and then catalogReady then
-      for Idx in 1 .. outputCatalog.Count loop
-         declare
-            Item : OD.Description renames outputCatalog.Items (Idx);
-         begin
-            if (Item.Source = OD.Virtio_GPU or else OD.Native_GPU_Display (Item.Source))
-              and then Item.Native_Number = 1
-              and then Item.Role = OD.Backend_Ready
-            then
-               declare
-                  Ready_OK : Boolean;
-               begin
-                  bringUpSecondaryOutput
-                    (Width    => Item.Current_Width,
-                     Height   => Item.Current_Height,
-                     Pitch    => (if Item.Source = OD.Virtio_GPU then Item.Current_Width * 4 else 0),
-                     Discover => False,
-                     Ready_OK => Ready_OK);
-                  if Ready_OK then
-                     debugPrint ("display: second output ready" & LF);
-                  end if;
-               end;
-            end if;
-         end;
-      end loop;
-      selectedOutput := 0;
-   end if;
-   for Output in Output_Index loop
-      if readyOutputs (Output) then
-         discoverPlanes (Output);
-      end if;
-   end loop;
-   replan;
-   armGpuWatch;
-   if gpuDetected then
-      Display_Flip_Worker.Start
-        (CuBit.Handles.Startup.Process_Named (CuBit.Startup_Tables.Self_Process_Text),
-         GPU_Service,
-         Urgency => (if Startup.Urgency.Present then Startup.Urgency.Value
-                     else CuBit.Handles.No_Scheduling));
-   end if;
-   Frame_Rings.Configure (ringsReady);
-   if not ringsReady then
-      debugPrint ("display: frame rings unavailable (no memory for their table)" & LF);
-   end if;
-   debugPrint ("display: ready" & LF);
-
-   loop
-      if CuBit.Messages.Take_Wake_Badge
-        (CuBit.Handles.Notifications.Self_Root_Badge)
+   procedure On_Display_Registered is
+      Rings_Ready : Boolean := False;
+   begin
+      --  Register_Service (DRIVER_DISPLAY) has already run before
+      --  On_Registered so intel-gpu's Display_Executor accepts our GPU calls
+      --  and boot-timeline registration timing is preserved.
+      setupBackend;
+      if (outputStates (0).backend.Kind = Native_GPU and then not ensureGpuScanout) or else
+        not clearOutput (16#0013_1518#) or else not registerOutput
       then
-         null;
+         debugPrint ("display: boot output initialization failed" & LF);
+         Startup_Failed := True;
+         return;
+      end if;
+      readyOutputs (0) := True;
+      debugPrint ("display: boot output registered" & LF);
+      discoverOutputs;
+      if catalogReady then
+         debugPrint ("display: output catalog ready" & LF);
+      else
+         debugPrint ("display: output catalog unavailable" & LF);
+      end if;
+      --  Two independently sized native outputs.
+      --  Firmware-only and independently detected PCI outputs keep their existing
+      --  behavior. Logical arrangement and the primary role belong to Desktop.
+      if outputStates (0).backend.Kind = Native_GPU and then catalogReady then
+         for Idx in 1 .. outputCatalog.Count loop
+            declare
+               Item : OD.Description renames outputCatalog.Items (Idx);
+            begin
+               if (Item.Source = OD.Virtio_GPU or else OD.Native_GPU_Display (Item.Source))
+                 and then Item.Native_Number = 1
+                 and then Item.Role = OD.Backend_Ready
+               then
+                  declare
+                     Ready_OK : Boolean;
+                  begin
+                     bringUpSecondaryOutput
+                       (Width    => Item.Current_Width,
+                        Height   => Item.Current_Height,
+                        Pitch    => (if Item.Source = OD.Virtio_GPU then Item.Current_Width * 4 else 0),
+                        Discover => False,
+                        Ready_OK => Ready_OK);
+                     if Ready_OK then
+                        debugPrint ("display: second output ready" & LF);
+                     end if;
+                  end;
+               end if;
+            end;
+         end loop;
+         selectedOutput := 0;
+      end if;
+      for Output in Output_Index loop
+         if readyOutputs (Output) then
+            discoverPlanes (Output);
+         end if;
+      end loop;
+      replan;
+      armGpuWatch;
+      if gpuDetected then
+         Display_Flip_Worker.Start
+           (CuBit.Handles.Startup.Process_Named (CuBit.Startup_Tables.Self_Process_Text),
+            GPU_Service,
+            Urgency => (if Startup.Urgency.Present then Startup.Urgency.Value
+                        else CuBit.Handles.No_Scheduling));
+      end if;
+      Frame_Rings.Configure (Rings_Ready);
+      if not Rings_Ready then
+         debugPrint ("display: frame rings unavailable (no memory for their table)" & LF);
+      end if;
+      debugPrint ("display: ready" & LF);
+   end On_Display_Registered;
+
+   procedure On_Display_Event
+     (Item : CuBit.Control_Events.Event;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      package CV renames CuBit.Control_Events;
+      use type CV.Event_Kind;
+      Notice  : Message := NULL_MESSAGE;
+      Handled : Boolean;
+      Ended   : Frame_Rings.Ring_Number;
+   begin
+      if Item.Kind in CV.Grant_Revoked | CV.Grant_Returned then
+         Notice.tag :=
+           (label    => (if Item.Kind = CV.Grant_Revoked
+                         then CV.Grant_Revoked_Label else CV.Grant_Returned_Label),
+            length   => CV.Grant_Event_Words,
+            protocol => 0,
+            ipc      => No_IPC_Flags,
+            reserved => 0);
+         Notice.words := [Item.Slot, Item.Generation, To_Word (Item.Peer), 0];
+         Frame_Rings.Take_Notice (Notice, Handled, Ended);
+         pragma Unreferenced (Handled);
+         if Ended /= Frame_Rings.No_Ring then
+            forgetRing (Ended);
+         end if;
+      end if;
+   end On_Display_Event;
+
+   procedure Tick_Display
+     (Now  : F.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Now);
+   begin
+      if Startup_Failed then
+         Done := True;
+         return;
       end if;
       pollAsyncFlip;
-      if CuBit.Messages.Take_Wake_Badge
-        (CuBit.Handles.Notifications.IRQ_Root_Badge)
-      then
-         pollGpuWatch;
-      end if;
+      pollGpuWatch;
       retryMoves;
-      found := False;
-      if CuBit.Readiness.Pending (displayReady, CuBit.Readiness.Requests) then
-         declare
-            Seen : constant CuBit.Readiness.Count := CuBit.Readiness.Produced (CuBit.Readiness.Requests);
-         begin
-            Poll_Service_Request (from, msg, found);
-            if found then
-               CuBit.Readiness.Took (displayReady, CuBit.Readiness.Requests);
-            else
-               CuBit.Readiness.Caught_Up (displayReady, CuBit.Readiness.Requests, Seen);
-            end if;
-         end;
+      maybePrintStats;
+   end Tick_Display;
+
+   procedure Handle_Display_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Reply_Msg : Message := NULL_MESSAGE;
+   begin
+      deferredReply := False;
+      handleRequest (From, Request, Reply_Msg);
+      if outputStates (selectedOutput).pendingPresent then
+         flushPendingPresent;
       end if;
-      served := False;
-      if found then
-         deferredReply := False;
-         handleRequest (from, msg, replyMsg);
-         if outputStates (selectedOutput).pendingPresent then
-            flushPendingPresent;
-         end if;
-         if not deferredReply then ret := reply (from, replyMsg); end if;
-      else
-         --  The frame rings once the request messages are served, so a
-         --  frame follows what its sender asked before it (a plane plan).
-         declare
-            Got, Valid : Boolean;
-            Ring : Frame_Rings.Ring_Number;
-            Sender : Process_ID;
-            Tag : Display_Frame_Ring.RC.Token;
-            Item : Display_Frame_Ring.Present;
-         begin
-            loop
-               Frame_Rings.Next_Present (Got, Ring, Sender, Tag, Item, Valid);
-               exit when not Got;
-               served := True;
-               serveFramePresent (Ring, Sender, Tag, Item, Valid);
-            end loop;
-         end;
+      if not deferredReply then
+         RT.Send_Reply (From, Reply_Msg);
       end if;
       pollAsyncFlip;
       maybePrintStats;
-      if not found and then not served and then not Display_Flip_Worker.Completed then
-         if CuBit.Readiness.Pending (displayReady, CuBit.Readiness.Events) and then
-           pollEvent (eventMsg)
-         then
-            takeEvent (eventMsg, stopping);
-            if stopping then
-               return;
-            end if;
-         elsif not Frame_Rings.Quiet or else Display_Flip_Worker.Completed then
-            --  A present or flip completion arrived while the rings were armed.
-            null;
-         else
-            --  The notice that wakes Display (Desktop's ring rang) comes
-            --  back in the same call: no poll to find it.
-            Wait_For_Activity_Or_Event (Unsigned_64'Last, eventMsg, woke);
-            if woke = Unavailable then
-               debugPrint ("display: activity wait unavailable" & LF);
-               return;
-            elsif woke = Event_Taken then
-               takeEvent (eventMsg, stopping);
-               if stopping then
-                  return;
-               end if;
-            end if;
-         end if;
+   end Handle_Display_Request;
+
+   procedure Before_Display_Sleep
+     (Skip_Sleep  : out Boolean;
+      From        : out Process_ID;
+      Request     : out Message;
+      Got_Request : out Boolean;
+      Done        : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Served : Boolean := False;
+      Got    : Boolean;
+      Valid  : Boolean;
+      Ring   : Frame_Rings.Ring_Number;
+      Sender : Process_ID;
+      Tag    : Display_Frame_Ring.RC.Token;
+      Item   : Display_Frame_Ring.Present;
+   begin
+      From        := No_Process;
+      Request     := NULL_MESSAGE;
+      Got_Request := False;
+
+      --  Serve frame rings once IPC request messages are drained, so a frame
+      --  follows what its sender asked before it (e.g. a plane plan).
+      loop
+         Frame_Rings.Next_Present (Got, Ring, Sender, Tag, Item, Valid);
+         exit when not Got;
+         Served := True;
+         serveFramePresent (Ring, Sender, Tag, Item, Valid);
+      end loop;
+      pollAsyncFlip;
+      maybePrintStats;
+
+      if Served or else Display_Flip_Worker.Completed then
+         Skip_Sleep := True;
+      elsif not Frame_Rings.Quiet or else Display_Flip_Worker.Completed then
+         --  A present or flip completion arrived while the rings were armed.
+         Skip_Sleep := True;
+      else
+         Skip_Sleep := False;
       end if;
-   end loop;
+   end Before_Display_Sleep;
+
+   procedure Quiesce_Display is
+   begin
+      stopOutputs;
+   end Quiesce_Display;
+
+   package Display_Service is new CuBit.Foundation.Service
+     (Service_Role              => FAP.Provider_Display,
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => True,
+      Enable_Main_Wake          => True,
+      Deliver_Control_Events    => True,
+      Init                      => Init_Display,
+      On_Registered             => On_Display_Registered,
+      Handle_Request            => Handle_Display_Request,
+      Tick                      => Tick_Display,
+      On_Event                  => On_Display_Event,
+      Quiesce                   => Quiesce_Display,
+      Use_Before_Request_Tick   => True,
+      Before_Sleep              => Before_Display_Sleep);
+begin
+   Display_Service.Run (Startup.Registration);
 end main;

@@ -2,7 +2,7 @@ with "../../cubit_arch.gpr";
 
 project Clock is
    for Languages use ("Ada");
-   for Source_Dirs use (".", "../../lib/time", "../../lib/time/build/generated", CuBit_Arch.Build_Subdir & "/generated");
+   for Source_Dirs use (".", "../../lib/foundation/contracts", "../../lib/foundation", "../../lib/foundation/native", "../../lib/time", "../../lib/time/build/generated", CuBit_Arch.Build_Subdir & "/generated");
    for Object_Dir use CuBit_Arch.Build_Subdir;
    for Main use ("main.adb");
    for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;

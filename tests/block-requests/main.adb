@@ -15,7 +15,8 @@ with Proof_Device; use Proof_Device;
 with Block_Script;
 
 procedure Main is
-   Owner : constant Process_ID := 42;
+   Owner   : constant Process_ID := From_Word (42);
+   Foreign : constant Process_ID := From_Word (43);
    Checks : Natural := 0;
 
    NVMe : constant Device_State :=
@@ -38,7 +39,7 @@ procedure Main is
       Flags : Protocol_Flags := 0) return Message is
      ((tag => (label => Label, length => 4, protocol => Flags, ipc => <>,
                reserved => 0),
-       authorityTag => 0, words => [LBA, 1, Count, 7], senderDomain => <>));
+       authorityTag => 0, words => [LBA, 0, Count, 0], senderDomain => <>));
 
    function Bare (Label : Unsigned_32) return Message is
      ((tag => (label => Label, length => 0, protocol => 0, ipc => <>,
@@ -47,7 +48,7 @@ procedure Main is
 
    Response : Message;
 
-   --  One request to a device in State, through the production driver loop.
+   --  One request to a device in State, through the production driver endpoint.
    procedure Handle
      (State : Device_State; Sender : Process_ID; Item : Message;
       Answer : out Message) is
@@ -55,7 +56,8 @@ procedure Main is
       Current := State;
       Server.Start (State, CuBit.Device_Identities.No_Identity);
       Block_Script.Push (Item, Sender);
-      Server.Serve_One;
+      Block_Script.Taken := Block_Script.Queued;
+      Server.Serve (Sender, Item);
       Answer := Block_Script.Last.Response;
    end Handle;
 
@@ -159,10 +161,9 @@ begin
    declare
       Item : Message := Request (OP_READ_BLOCKS, 0, 1);
    begin
-      Item.words (1) := MAXIMUM_GLOBAL_SLOT + 1; Expect_Reject (NVMe, Item);
-      Item.words (1) := 1; Item.words (3) := 0; Expect_Reject (NVMe, Item);
-      Item.words (3) := MAXIMUM_GENERATION + 1; Expect_Reject (NVMe, Item);
-      Item.words (3) := 7; Item.tag.length := 3; Expect_Reject (NVMe, Item);
+      Item.words (1) := 1; Expect_Reject (NVMe, Item);
+      Item.words (1) := 0; Item.words (3) := 7; Expect_Reject (NVMe, Item);
+      Item.words (3) := 0; Item.tag.length := 3; Expect_Reject (NVMe, Item);
       Item.tag.length := 4; Item.tag.reserved := 1; Expect_Reject (NVMe, Item);
    end;
 
@@ -179,7 +180,7 @@ begin
       Handle (NVMe, Owner, Request (OP_READ_BLOCKS, 0, 2), Response);
       pragma Assert (Response.tag.label = REPLY_ERROR and
                      Response.words (0) = 0 and Transfers = Before);
-      Handle (NVMe, 43, Request (OP_READ_BLOCKS, 0, 1), Response);
+      Handle (NVMe, Foreign, Request (OP_READ_BLOCKS, 0, 1), Response);
       pragma Assert (Response.tag.label = REPLY_ERROR and Transfers = Before);
    end;
    --  A failed grant return makes the outcome uncertain: zero bytes.

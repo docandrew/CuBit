@@ -1,7 +1,7 @@
 pragma Ada_2022;
 with I2C_Channel_Controller; with I2C_Channel;
 with CuBit.Channel_Servers; with CuBit.Channel_Limits;
-with CuBit.Messages; with CuBit.Control_Events; with CuBit.Deadlines;
+with CuBit.Messages; with CuBit.Control_Events;
 with Interfaces;
 generic
    with package Device is new I2C_Channel_Controller (<>);
@@ -23,9 +23,9 @@ package I2C_Native_Channel_Service is
    function Retained return Boolean;
    procedure On_Event
      (Publisher : CuBit.Messages.Process_ID; Event : CuBit.Control_Events.Event);
-   procedure Sleep (Deadline : CuBit.Deadlines.Deadline; Woke : out Channels.Wake);
+   procedure Prepare_Sleep (Work_Waiting : out Boolean);
    -- Main owns clock/launch/MMIO startup and diagnostic logging. It starts
    -- Device first, then configures this singleton from validated manifest
    -- limits, dispatches received open replies and authentic event metadata,
-   -- and calls Turn between bounded timed sleeps. No synchronous peer call.
+   -- and calls Turn and Prepare_Sleep on the Foundation driver loop.
 end I2C_Native_Channel_Service;

@@ -44,13 +44,15 @@ with System.Address_To_Access_Conversions;
 with CuBit.Benchmark_Clock;
 
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Process_Events;
+with CuBit.Foundation;
+with CuBit.Foundation.Contracts.Netmgr;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
 with CuBit.Kernel_ABI;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Memory_Loans;
 with Memory_Object_ABI;
 with CuBit.Net_Address;
-with CuBit.Console_Route;
 with CuBit.Log;
 with CuBit.Net_Link;
 with CuBit.Net_Management;
@@ -81,14 +83,12 @@ procedure main is
    package NM renames CuBit.Net_Management;
    package NS renames Net_Interface_Settings;
    package D renames DHCP_Client;
+   package CN renames CuBit.Foundation.Contracts.Netmgr;
    package NMC renames CuBit.Net_Manager_Control;
    package NMR renames CuBit.Net_Manager_Report;
    use type NL.Link_Condition, NL.Interface_Handle, NL.Link_Kind, NS.Policy;
    use all type CuBit.Settings.Outcome;
 
-   --  devmgr's ready signal (no words); HW-002's CuBit.Driver_Readiness
-   --  names it Ready_Label.
-   Ready_Label : constant Unsigned_32 := 16#FF00#;
    --  How long a configuration call to netstack may take: netstack answers
    --  these at once, so a missed deadline means it is gone or stuck.
    Call_Deadline_MS : constant Unsigned_64 := 2_000;
@@ -362,7 +362,7 @@ procedure main is
          Tag : constant MessageTag :=
            CuBit.Memory_Loans.Call_Lending
              (Netstack, M, R.DHCP_Buf, Writable => True,
-              Deadline => CuBit.Messages.Wait_Forever);
+              Deadline => CuBit.Messages.Deadline_After (10_000));
       begin
          R.Opened := Tag.label = KA.Reply_OK;
          if not R.Opened then
@@ -720,8 +720,12 @@ procedure main is
                M : Message := NULL_MESSAGE;
             begin
                if MO.Valid (W.Page_Mem)
-                 and then MO.Page_Count_Of (W.Page_Mem) * Page_Bytes >= NMC.Page_Bytes
-                 and then MO.Map (W.Page_Mem, Writable => True, Address => Address) = MA.Done
+                 and then MO.Page_Count_Of (W.Page_Mem) * Page_Bytes >=
+                   Unsigned_64 (CN.Contract (CN.Op_Watch).Min_Loan_Bytes)
+                 and then MO.Map
+                   (W.Page_Mem,
+                    Writable => CuBit.Foundation.Loan_Writable (CN.Contract (CN.Op_Watch).Loan),
+                    Address  => Address) = MA.Done
                  and then Address /= System.Null_Address
                then
                   Acquired := True;
@@ -831,8 +835,13 @@ procedure main is
             end if;
             R := Current_Report;
             CuBit.Memory_Loans.Map_Carried
-              (Mem_Carried, NMC.Page_Bytes, Writable => True, Mem => Page_Mem,
-               Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
+              (Mem_Carried,
+               Unsigned_64 (CN.Contract (CN.Op_Watch).Min_Loan_Bytes),
+               Writable => CuBit.Foundation.Loan_Writable (CN.Contract (CN.Op_Watch).Loan),
+               Mem => Page_Mem,
+               Base => Address,
+               Mapped_Bytes => Mapped_Bytes,
+               OK => Acquired);
             if Acquired and then NMR.Normal (R) then
                declare
                   Page : NMR.Words with Import, Volatile, Address => Address;
@@ -938,8 +947,13 @@ procedure main is
          return;
       end if;
       CuBit.Memory_Loans.Map_Offered
-        (From, NMC.Page_Bytes, Writable => False, Mem => Page_Mem,
-         Base => Address, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
+        (From,
+         Unsigned_64 (CN.Contract (CN.Op_Apply).Min_Loan_Bytes),
+         Writable => CuBit.Foundation.Loan_Writable (CN.Contract (CN.Op_Apply).Loan),
+         Mem => Page_Mem,
+         Base => Address,
+         Mapped_Bytes => Mapped_Bytes,
+         OK => Acquired);
       if not Acquired then
          Answer_Client (From, False, NMC.Malformed);
          return;
@@ -1023,14 +1037,12 @@ procedure main is
 
    procedure Handle_Handoff (Sender : Process_ID; Req : Message; Handled : out Boolean) is
       use type SHA.Decode_Status, MA.Outcome, Domain_Identities.Domain_Identity;
-      Handoff_Reply_OK  : constant Unsigned_32 := 16#F000#;
-      Handoff_Reply_Err : constant Unsigned_32 := 16#F001#;
 
       procedure Reply_H (OK : Boolean; W0 : Unsigned_64 := 0; W1 : Unsigned_64 := 0; W2 : Unsigned_64 := 0) is
          Ans    : Message := NULL_MESSAGE;
          Ignore : Unsigned_64;
       begin
-         Ans.tag := (label => (if OK then Handoff_Reply_OK else Handoff_Reply_Err),
+         Ans.tag := (label => (if OK then KA.Reply_OK else KA.Reply_Error),
                      length => 3, protocol => 0, ipc => <>, reserved => 0);
          Ans.words := [0 => W0, 1 => W1, 2 => W2, 3 => 0];
          Ignore := reply (Sender, Ans);
@@ -1205,7 +1217,7 @@ procedure main is
                Res : HIPC.Reply_Result;
                pragma Unreferenced (Res);
             begin
-               Rep.tag := (label => Handoff_Reply_OK, length => 3, protocol => 0, ipc => <>, reserved => 0);
+               Rep.tag := (label => KA.Reply_OK, length => 3, protocol => 0, ipc => <>, reserved => 0);
                Rep.words := [0 => Unsigned_64 (Total_Bytes), 1 => Unsigned_64 (If_Cnt),
                              2 => Unsigned_64 (Rt_Cnt), 3 => 0];
                Res := HIPC.Reply_With
@@ -1339,30 +1351,52 @@ procedure main is
       end if;
    end Handle_Handoff;
 
-   procedure Client_Request (From : Process_ID; Msg : Message) is
-      Handoff_Handled : Boolean := False;
+   function Dispatch_Handoff
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean) return Boolean
+   is
+      Handled : Boolean := False;
    begin
-      Handle_Handoff (From, Msg, Handoff_Handled);
-      if Handoff_Handled then
-         return;
+      Handle_Handoff (From, Request, Handled);
+      if Handoff_Exit then
+         Done := True;
       end if;
-      if not NMC.Is_Operation (Msg.tag.label)
-        or else Natural (Msg.tag.length) /= NMC.Request_Words (NMC.Operation_Of (Msg.tag.label))
-      then
+      return Handled;
+   end Dispatch_Handoff;
+
+   procedure Handle_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Op    : CN.Op_Kind;
+      Found : Boolean;
+   begin
+      CN.Lookup_Op (CuBit.Foundation.Operation_Label (Request.tag.label), Found, Op);
+      if not Found then
          Answer_Client (From, False, NMC.Malformed);
          return;
       end if;
-      case NMC.Operation_Of (Msg.tag.label) is
-         when NMC.Watch   => Park_Watch (From, Msg);
-         when NMC.Apply   => Apply_Request (From, Msg);
-         when NMC.Set_DNS => DNS_Request (From, Msg);
-      end case;
-   end Client_Request;
-
-   procedure Retire_Pages is
-   begin
-      null;
-   end Retire_Pages;
+      declare
+         Control_Op : constant NMC.Operation :=
+           (case Op is
+               when CN.Op_Watch   => NMC.Watch,
+               when CN.Op_Apply   => NMC.Apply,
+               when CN.Op_Set_DNS => NMC.Set_DNS);
+      begin
+         if Natural (Request.tag.length) /= NMC.Request_Words (Control_Op) then
+            Answer_Client (From, False, NMC.Malformed);
+            return;
+         end if;
+         case Op is
+            when CN.Op_Watch   => Park_Watch (From, Request);
+            when CN.Op_Apply   => Apply_Request (From, Request);
+            when CN.Op_Set_DNS => DNS_Request (From, Request);
+         end case;
+      end;
+   end Handle_Request;
 
    ---------------------------------------------------------------------------
    --  The event loop
@@ -1487,8 +1521,7 @@ procedure main is
       return Earliest;
    end Next_Deadline;
 
-   procedure Run_Timers is
-      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+   procedure Run_Timers (Now : Unsigned_64) is
    begin
       for I in 1 .. Capacity loop
          if Item (I).State = Live and then Item (I).Setting.Kind = NS.Automatic
@@ -1559,61 +1592,93 @@ procedure main is
    function Primary_DNS is new DNS_Word (Startup.Settings.Net_Dns_Primary, Same);
    function Secondary_DNS is new DNS_Word (Startup.Settings.Net_Dns_Secondary, Same);
 
-   Ignore : Unsigned_64;
-begin
-   --  ABI-002: its lines into its logstore ring, never the kernel console;
-   --  queued until devmgr introduces logstore (CuBit.Late_Introduction).
-   CuBit.Console_Route.Route_Named ("logstore");
-   --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
-   --  the process when a receive returns it (CuBit.Messages).
-   CuBit.Messages.Exit_On_Stop;
-   CuBit.Handles.IPC.Accept_Handles (4);
-   Say ("netmgr: starting");
-   Ignore := registerDriver (DRIVER_NETMGR, Startup.Registration);
-
-   Settings_DNS_1 := Primary_DNS;
-   Settings_DNS_2 := Secondary_DNS;
-
-   declare
-      Ready : Message := (tag => (label => Ready_Label, length => 0, protocol => 0, ipc => <>, reserved => 0),
-                          authorityTag => 0, words => [others => 0], senderDomain => <>);
+   procedure Init_Netmgr (OK : out Boolean) is
    begin
-      Ignore := Unsigned_64 (capCall (Startup.Ready, Ready, Wait_Forever).label);
+      Say ("netmgr: starting");
+      Settings_DNS_1 := Primary_DNS;
+      Settings_DNS_2 := Secondary_DNS;
+      OK := True;
+   end Init_Netmgr;
+
+   procedure On_Netmgr_Registered is
+   begin
+      CuBit.Foundation.Runtime.Report_Driver_Ready (Startup.Ready, Ready => True);
       Say ("netmgr: signaled ready");
-   end;
-
-   if Startup.Netstack.Present then
-      Apply_DNS;
-      Enumerate;
-      Drain_Watch;
-      Drain_DHCP;
-   else
-      Say ("netmgr: no netstack");
-   end if;
-
-   loop
-      exit when Handoff_Exit;
-      declare
-         Activity : constant Activity_Result := Wait_For_Activity_Until (Next_Deadline);
-         Sender : Process_ID;
-         Request_Message : Message;
-         Found : Boolean;
-      begin
-         exit when Activity = Unavailable;
-         --  Kernel notices (a Stop among them) are read, not left to wake
-         --  the wait again at once.
-         CuBit.Process_Events.Serve_Defaults;
+      if Startup.Netstack.Present then
+         Apply_DNS;
+         Enumerate;
          Drain_Watch;
          Drain_DHCP;
-         loop
-            Poll_Service_Request (Sender, Request_Message, Found);
-            exit when not Found;
-            Client_Request (Sender, Request_Message);
-         end loop;
-         Run_Timers;
-         Retire_Pages;
-         Answer_Watchers;
-      end;
-   end loop;
-   Say ("netmgr: activity wait unavailable");
+      else
+         Say ("netmgr: no netstack");
+      end if;
+   end On_Netmgr_Registered;
+
+   procedure Tick_Netmgr
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Drain_Watch;
+      Drain_DHCP;
+      Run_Timers (Unsigned_64 (Now));
+      Answer_Watchers;
+   end Tick_Netmgr;
+
+   function Netmgr_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      pragma Unreferenced (Now);
+   begin
+      return CuBit.Foundation.Milliseconds (Next_Deadline);
+   end Netmgr_Deadline;
+
+   procedure Quiesce_Netmgr is
+      package N renames CuBit.Handles.Notifications;
+      use type SHA.Handoff_Phase;
+      Ignore_Close : Boolean;
+      Ignore_Reply : CuBit.Handles.IPC.Close_Result;
+      pragma Unreferenced (Ignore_Close, Ignore_Reply);
+   begin
+      for W of Watchers loop
+         if W.Present then
+            CuBit.Memory_Loans.Close_Mapped (W.Page_Mem);
+            if CuBit.Handles.Valid (W.Handle) then
+               Ignore_Reply := CuBit.Handles.IPC.Close (W.Handle);
+            end if;
+            W := (others => <>);
+         end if;
+      end loop;
+      for W of Waker_Watchers loop
+         if W.Present then
+            if N.Valid (W.Waker) then
+               Ignore_Close := N.Close (W.Waker);
+            end if;
+            W := (others => <>);
+         end if;
+      end loop;
+      for I in 1 .. Capacity loop
+         if Item (I).State = Live then
+            if CuBit.Memory_Loans.Ready (Item (I).DHCP_Buf) then
+               CuBit.Memory_Loans.Close (Item (I).DHCP_Buf);
+            end if;
+            Item (I).all := (others => <>);
+         end if;
+      end loop;
+      Close_Handoff_Capsule (Revoke_Object => Handoff_Phase /= SHA.Phase_Committed);
+   end Quiesce_Netmgr;
+
+   package Netmgr_Service is new CuBit.Foundation.Service
+     (Service_Role        => CuBit.Foundation.Role_ID (CuBit.Messages.DRIVER_NETMGR),
+      Max_Carried_Handles => 4,
+      Init                => Init_Netmgr,
+      On_Registered       => On_Netmgr_Registered,
+      Handle_Request      => Handle_Request,
+      Tick                => Tick_Netmgr,
+      Next_Deadline       => Netmgr_Deadline,
+      Quiesce             => Quiesce_Netmgr,
+      Handle_Handoff      => Dispatch_Handoff);
+begin
+   Netmgr_Service.Run (Startup.Registration);
 end main;

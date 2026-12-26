@@ -1,2 +1,7 @@
 (Component name => "shell" kind => Kind.Application
-  source => (Source.Ada (Ada_Source sources => ["shared/trust"])))
+  source => (Source.Ada (Ada_Source
+    sources => ["shared/trust"
+                "userspace/lib/foundation/contracts"
+                "userspace/lib/foundation"
+                "userspace/lib/foundation/native"]
+    language => Ada_Language.Ada_2022)))

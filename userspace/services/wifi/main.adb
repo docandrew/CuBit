@@ -27,7 +27,9 @@ with System;
 with System.Storage_Elements; use System.Storage_Elements;
 with System.Machine_Code;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Process_Events;
+with CuBit.Foundation;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Notifications;
@@ -35,7 +37,6 @@ with CuBit.Kernel_ABI;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Memory_Loans;
 with Memory_Object_ABI;
-with CuBit.Console_Route;
 with CuBit.Log;
 with CuBit.Hardware_Random;
 with CuBit.Monotonic;
@@ -87,7 +88,6 @@ procedure Main is
    use type WF.Next_Action;
    use type WSC.Secret_Outcome;
 
-   Ready_Label : constant Unsigned_32 := 16#FF00#;
    REPLY_OK  : constant Unsigned_32 := CuBit.Kernel_ABI.Reply_OK;
    REPLY_ERR : constant Unsigned_32 := CuBit.Kernel_ABI.Reply_Error;
    The_Handle : constant D.Handle := 1;
@@ -501,19 +501,23 @@ procedure Main is
       if Kind = ST.WPA2_PSK then
          Make_PMK (S, PMK, Found);
          if not Found then
+            CuBit.Secure_Zero.Wipe_Span (PMK'Address, PMK'Length);
             Why := C.No_Passphrase;
             return;
          end if;
          CuBit.Hardware_Random.Fill (Nonce_Bytes, Random_OK);
          if not Random_OK then
+            CuBit.Secure_Zero.Wipe_Span (PMK'Address, PMK'Length);
+            CuBit.Secure_Zero.Wipe_Span (Nonce_Bytes'Address, Nonce_Bytes'Length);
             Why := C.Not_Joinable;
             return;
          end if;
          S_Nonce := [for I in E.Nonce'Range => Nonce_Bytes (I + 1)];
-         Nonce_Bytes := [others => 0];
+         CuBit.Secure_Zero.Wipe_Span (Nonce_Bytes'Address, Nonce_Bytes'Length);
       end if;
       ST.Join (Station, Scan.Entries (Best), Kind, PMK, S_Nonce, Now, L, Accepted);
-      PMK := [others => 0];
+      CuBit.Secure_Zero.Wipe_Span (PMK'Address, PMK'Length);
+      CuBit.Secure_Zero.Wipe_Span (S_Nonce'Address, S_Nonce'Length);
       if not Accepted then
          Why := C.Busy;
          return;
@@ -1390,7 +1394,6 @@ procedure Main is
       package MO   renames CuBit.Handles.Memory_Objects;
       package MA   renames Memory_Object_ABI;
       package HIPC renames CuBit.Handles.IPC;
-      package Hdl  renames CuBit.Handles;
       use type MA.Outcome, SHA.Decode_Status, HIPC.Reply_Outcome;
 
       procedure Reply_H (OK : Boolean; W0, W1, W2 : Unsigned_64 := 0) is
@@ -1517,7 +1520,7 @@ procedure Main is
                   exit when W_Pen >= Pen_Cnt;
                   if Failover.Penalties (I).Used and then Now_Ms < Failover.Penalties (I).Until_Ms then
                      declare
-                        Rec : WHA.Penalty_Record :=
+                        Rec : constant WHA.Penalty_Record :=
                           (BSSID        => [for K in WHA.BSSID_Bytes'Range => Failover.Penalties (I).BSSID (K)],
                            Remaining_Ms => Unsigned_64'Min (600_000, Failover.Penalties (I).Until_Ms - Now_Ms));
                      begin
@@ -1785,88 +1788,161 @@ procedure Main is
       end case;
    end Control_Request;
 
-   Ignore : Unsigned_64;
-begin
-   --  ABI-002: its lines into its logstore ring, never the kernel console;
-   --  queued until devmgr introduces logstore (CuBit.Late_Introduction).
-   CuBit.Console_Route.Route_Named ("logstore");
-   --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
-   --  the process when a receive returns it (CuBit.Messages).
-   CuBit.Messages.Exit_On_Stop;
-   CuBit.Handles.IPC.Accept_Handles (4);
-   Say ("wifi: starting");
-   WSC.Initialize
-     (Present  => Startup.Secrets.Present,
-      Endpoint => (if Startup.Secrets.Present then Startup.Secrets.Value else CuBit.Handles.No_Endpoint));
-   Ignore := registerDriver (DRIVER_WIFI, Startup.Registration);
-   ST.Reset (Station, NL.No_Address, Join_Limits, Beacon_Timeout);
-   declare
-      Ready : Message := (tag => (label => Ready_Label, length => 0, protocol => 0, ipc => <>, reserved => 0),
-                          authorityTag => 0, words => [others => 0], senderDomain => <>);
+   procedure Init_Wifi (OK : out Boolean) is
    begin
-      Ignore := Unsigned_64 (capCall (Startup.Ready, Ready, Wait_Forever).label);
-   end;
+      Say ("wifi: starting");
+      WSC.Initialize
+        (Present  => Startup.Secrets.Present,
+         Endpoint => (if Startup.Secrets.Present then Startup.Secrets.Value
+                      else CuBit.Handles.No_Endpoint));
+      ST.Reset (Station, NL.No_Address, Join_Limits, Beacon_Timeout);
+      OK := True;
+   end Init_Wifi;
 
-   loop
-      declare
-         St_Due : constant M.Milliseconds := ST.Deadline (Station);
-         Fo_Due : constant M.Milliseconds :=
-           (if Driver_PID /= No_Process and then Failover.Active then Failover.Backoff_Until else 0);
-         Ka_Due : constant M.Milliseconds :=
-           (if Driver_PID /= No_Process and then ST.State_Of (Station) = C.Connected
-            then Keepalive_Due else 0);
-         Due_1 : constant M.Milliseconds :=
-           (if St_Due = 0 then Fo_Due
-            elsif Fo_Due = 0 then St_Due
-            else M.Milliseconds'Min (St_Due, Fo_Due));
-         Due : constant M.Milliseconds :=
-           (if Due_1 = 0 then Ka_Due
-            elsif Ka_Due = 0 then Due_1
-            else M.Milliseconds'Min (Due_1, Ka_Due));
-         Activity : constant Activity_Result :=
-           Wait_For_Activity_Until (if Due = 0 then Wait_Forever else Due);
-         Sender : Process_ID;
-         Request : Message;
-         Found : Boolean;
-         Handoff_Handled : Boolean;
-         L : ST.Outputs;
-      begin
-         exit when Activity = Unavailable;
-         --  Kernel notices (a Stop among them) are read, not left to wake
-         --  the wait again at once.
-         CuBit.Process_Events.Serve_Defaults;
-         Check_Driver_Detached (Force => False);
-         Drain_Receive;
-         loop
-            Poll_Service_Request (Sender, Request, Found);
-            exit when not Found;
-            Handle_Handoff (Sender, Request, Handoff_Handled);
-            if Handoff_Handled then
-               null;
-            elsif D.Is_Operation (Request.tag.label) then
-               Driver_Request (Sender, Request);
-            elsif C.Is_Operation (Request.tag.label) then
-               Control_Request (Sender, Request);
-            else
-               Answer (Sender, REPLY_ERR);
+   procedure On_Wifi_Registered is
+   begin
+      CuBit.Foundation.Runtime.Report_Driver_Ready (Startup.Ready, Ready => True);
+   end On_Wifi_Registered;
+
+   function Dispatch_Handoff
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean) return Boolean
+   is
+      Handled : Boolean := False;
+   begin
+      Handle_Handoff (From, Request, Handled);
+      if Handoff_Exit then
+         Done := True;
+      end if;
+      return Handled;
+   end Dispatch_Handoff;
+
+   procedure Dispatch_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      if D.Is_Operation (Request.tag.label) then
+         Driver_Request (From, Request);
+      elsif C.Is_Operation (Request.tag.label) then
+         Control_Request (From, Request);
+      else
+         Answer (From, REPLY_ERR);
+      end if;
+   end Dispatch_Request;
+
+   procedure Tick_Wifi
+     (Now_Ms : CuBit.Foundation.Milliseconds;
+      Done   : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      L : ST.Outputs;
+   begin
+      Check_Driver_Detached (Force => False);
+      Drain_Receive;
+      if ST.Deadline (Station) /= 0 and then M.Milliseconds (Now_Ms) >= ST.Deadline (Station) then
+         ST.Tick (Station, M.Milliseconds (Now_Ms), L);
+         Perform (L);
+      end if;
+      Look_At_Scan;
+      Handle_Failover;
+      Report_State;
+      if Watched then
+         Answer_Watchers;
+      end if;
+   end Tick_Wifi;
+
+   function Wifi_Deadline
+     (Now_Ms : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      pragma Unreferenced (Now_Ms);
+      St_Due : constant M.Milliseconds := ST.Deadline (Station);
+      Fo_Due : constant M.Milliseconds :=
+        (if Driver_PID /= No_Process and then Failover.Active then Failover.Backoff_Until else 0);
+      Ka_Due : constant M.Milliseconds :=
+        (if Driver_PID /= No_Process and then ST.State_Of (Station) = C.Connected
+         then Keepalive_Due else 0);
+      Due_1 : constant M.Milliseconds :=
+        (if St_Due = 0 then Fo_Due
+         elsif Fo_Due = 0 then St_Due
+         else M.Milliseconds'Min (St_Due, Fo_Due));
+      Due : constant M.Milliseconds :=
+        (if Due_1 = 0 then Ka_Due
+         elsif Ka_Due = 0 then Due_1
+         else M.Milliseconds'Min (Due_1, Ka_Due));
+   begin
+      if Due = 0 then
+         return CuBit.Foundation.Runtime.Wait_Forever_Ms;
+      else
+         return CuBit.Foundation.Milliseconds (Due);
+      end if;
+   end Wifi_Deadline;
+
+   procedure Quiesce_Wifi is
+      package MO renames CuBit.Handles.Memory_Objects;
+      package N renames CuBit.Handles.Notifications;
+      Ignore_Close : Boolean;
+      Ignore_Reply_Close : CuBit.Handles.IPC.Close_Result;
+      pragma Unreferenced (Ignore_Close, Ignore_Reply_Close);
+   begin
+      if Handoff_Exit then
+         Say ("wifi: handoff cutover committed, retiring");
+      else
+         Say ("wifi: quiescing");
+      end if;
+
+      Detach_Driver;
+      Close_Handoff_Capsule (Revoke_Object => False);
+
+      for W of Watchers loop
+         if W.Present then
+            if MO.Valid (W.Page_Mem) then
+               CuBit.Memory_Loans.Close_Mapped (W.Page_Mem);
             end if;
-         end loop;
-         exit when Handoff_Exit;
-         if ST.Deadline (Station) /= 0 and then Now >= ST.Deadline (Station) then
-            ST.Tick (Station, Now, L);
-            Perform (L);
+            if CuBit.Handles.Valid (W.Handle) then
+               Ignore_Reply_Close := CuBit.Handles.IPC.Close (W.Handle);
+            end if;
+            W := (others => <>);
          end if;
-         Look_At_Scan;
-         Handle_Failover;
-         Report_State;
-         if Watched then
-            Answer_Watchers;
+      end loop;
+
+      for W of Waker_Watchers loop
+         if W.Present then
+            if N.Valid (W.Waker) then
+               Ignore_Close := N.Close (W.Waker);
+            end if;
+            W := (others => <>);
          end if;
-      end;
-   end loop;
-   if Handoff_Exit then
-      Say ("wifi: handoff cutover committed, retiring");
-   else
-      Say ("wifi: activity wait unavailable", Warn => True);
-   end if;
+      end loop;
+
+      WSC.Close;
+
+      --  Scrub any temporary passphrase, PMK, temporal key, and session buffers.
+      CuBit.Secure_Zero.Wipe_Span (Station'Address, Natural (Station'Size / 8));
+      ST.Reset (Station, NL.No_Address, Join_Limits, Beacon_Timeout);
+      CuBit.Secure_Zero.Wipe_Span (Queue'Address, Natural (Queue'Size / 8));
+      Queued := 0;
+      Frames_Waiting := False;
+      CuBit.Secure_Zero.Wipe_Span (Joined_SSID'Address, Natural (Joined_SSID'Size / 8));
+      CuBit.Secure_Zero.Wipe_Span (Failover'Address, Natural (Failover'Size / 8));
+      Failover := WF.Initial;
+      CuBit.Secure_Zero.Wipe_Span (Remembered_Cache'Address, Natural (Remembered_Cache'Size / 8));
+      Remembered_Count := 0;
+   end Quiesce_Wifi;
+
+   package Wifi_Service is new CuBit.Foundation.Service
+     (Service_Role        => CuBit.Foundation.Role_ID (CuBit.Messages.DRIVER_WIFI),
+      Max_Carried_Handles => 4,
+      Init                => Init_Wifi,
+      On_Registered       => On_Wifi_Registered,
+      Handle_Request      => Dispatch_Request,
+      Tick                => Tick_Wifi,
+      Next_Deadline       => Wifi_Deadline,
+      Quiesce             => Quiesce_Wifi,
+      Handle_Handoff      => Dispatch_Handoff);
+begin
+   Wifi_Service.Run (Startup.Registration);
 end Main;

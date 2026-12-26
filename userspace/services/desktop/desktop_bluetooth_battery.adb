@@ -4,30 +4,24 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.Bluetooth.Client;
 with CuBit.Bluetooth_Protocol;
 with CuBit.Bluetooth_Types;
 with CuBit.Handles;
-with CuBit.Introductions;
-with CuBit.Memory_Loans;
-with CuBit.Messages; use CuBit.Messages;
+with CuBit.Messages;
 with Desktop_Endpoints;
 
 package body Desktop_Bluetooth_Battery is
-   package BP renames CuBit.Bluetooth_Protocol;
-   package BT renames CuBit.Bluetooth_Types;
-   use type Unsigned_16, BT.BLE_Device_Category;
+   package BTC renames CuBit.Bluetooth.Client;
+   package BP  renames CuBit.Bluetooth_Protocol;
+   package BT  renames CuBit.Bluetooth_Types;
+   use type BT.BLE_Device_Category;
 
    Poll_Interval_Ms : constant Unsigned_64 := 2_500;
-   IPC_Timeout_Ms   : constant Unsigned_64 := 40;
+   IPC_Timeout_Ms   : constant := 40;
 
-   BT_Ep        : CuBit.Handles.Endpoint := Desktop_Endpoints.Bluetooth_Service;
-   Intro_Armed  : Boolean := False;
-   Introduced   : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint with Volatile;
-   Arrived_Late : Boolean := False with Atomic;
-
-   Loan_Buf     : CuBit.Memory_Loans.Buffer;
-   Loan_Tried   : Boolean := False;
-   Loan_Ready   : Boolean := False;
+   BT_Sess      : BTC.Session;
+   BT_Bound     : Boolean := False;
 
    Due_Ms          : Unsigned_64 := 0;
    Summary_Buf     : String (1 .. 96) := [others => ' '];
@@ -45,12 +39,6 @@ package body Desktop_Bluetooth_Battery is
    Badge_Len       : Natural range 0 .. 8 := 0;
    Tip_Buf         : String (1 .. 224) := [others => ' '];
    Tip_Len         : Natural range 0 .. 224 := 0;
-
-   procedure On_BT_Arrived (Value : CuBit.Handles.Endpoint) is
-   begin
-      Introduced := Value;
-      Arrived_Late := True;
-   end On_BT_Arrived;
 
    function Nat_Img (N : Natural) return String is
       S : constant String := Natural'Image (N);
@@ -80,8 +68,9 @@ package body Desktop_Bluetooth_Battery is
    end Append_To;
 
    procedure Poll (Now_Ms : Unsigned_64; Changed : out Boolean) is
-      Msg         : Message := NULL_MESSAGE;
-      Tag         : MessageTag;
+      Rep_W       : CuBit.Messages.MessageWords;
+      Out_K       : BTC.Outcome_Kind;
+      Refreshed   : Boolean := False;
       Next_B      : String (1 .. 96) := [others => ' '];
       Next_L      : Natural := 0;
       Added       : Natural := 0;
@@ -111,22 +100,20 @@ package body Desktop_Bluetooth_Battery is
    begin
       Changed := False;
 
-      if Arrived_Late then
-         Arrived_Late := False;
-         BT_Ep := Introduced;
+      if not BT_Bound then
+         BT_Bound := True;
+         BTC.Bind
+           (BT_Sess,
+            Present   => CuBit.Handles.Valid (Desktop_Endpoints.Bluetooth_Service),
+            Endpoint  => Desktop_Endpoints.Bluetooth_Service,
+            Late_Name => "bluetooth");
+      end if;
+
+      if BTC.Consume_Just_Arrived (BT_Sess) then
          Due_Ms := 0;
       end if;
 
-      if not CuBit.Handles.Valid (BT_Ep) then
-         if not Intro_Armed then
-            declare
-               Waits : Boolean := False;
-               pragma Unreferenced (Waits);
-            begin
-               Intro_Armed := True;
-               CuBit.Introductions.In_Background ("bluetooth", On_BT_Arrived'Access, Waits);
-            end;
-         end if;
+      if not BTC.Available (BT_Sess) then
          return;
       end if;
 
@@ -138,141 +125,118 @@ package body Desktop_Bluetooth_Battery is
          then Now_Ms + Poll_Interval_Ms
          else Unsigned_64'Last - 1);
 
-      if not Loan_Tried then
-         Loan_Tried := True;
-         CuBit.Memory_Loans.Create_Mapped (1, Loan_Buf, Loan_Ready);
-      end if;
-      if not Loan_Ready then
-         return;
-      end if;
-
       --  Read current active A2DP sink address so the Deskbar audio switcher
       --  knows which specific Bluetooth audio device is streaming.
-      Msg := NULL_MESSAGE;
-      Msg.tag := (label => BP.Op_Audio_Status, length => 0, protocol => 0, ipc => <>, reserved => 0);
-      Tag := capCall (BT_Ep, Msg, Deadline_After (IPC_Timeout_Ms));
-      if Ending_Of (Tag) = Call_Answered and then Tag.label = BP.Reply_OK
-        and then Msg.words (0) /= 0
-      then
-         Active_Addr := Msg.words (3);
+      BTC.Call_Op (BT_Sess, BP.Kind_Audio_Status, Reply_Words => Rep_W,
+                   Outcome => Out_K, Deadline_Ms => IPC_Timeout_Ms);
+      if BTC.Succeeded (Out_K) and then Rep_W (0) /= 0 then
+         Active_Addr := Rep_W (3);
       end if;
 
-      Msg := NULL_MESSAGE;
-      Msg.tag := (label => BP.Op_Status, length => 0, protocol => 0, ipc => <>, reserved => 0);
-      Tag := capCall (BT_Ep, Msg, Deadline_After (IPC_Timeout_Ms));
-      if Ending_Of (Tag) /= Call_Answered then
+      BTC.Call_Op (BT_Sess, BP.Kind_Status, Reply_Words => Rep_W,
+                   Outcome => Out_K, Deadline_Ms => IPC_Timeout_Ms);
+      if Out_K in BTC.Service_Unavailable | BTC.Timed_Out then
          --  bluetooth.svc may have restarted / live-swapped; ask procmgr for
          --  the current live endpoint so device names & battery recover seamlessly.
-         declare
-            Ref : constant CuBit.Introductions.Result :=
-              CuBit.Introductions.Refresh_Bluetooth (Timeout_Ms => 150);
-            use type CuBit.Introductions.Outcome;
-         begin
-            if Ref.Kind = CuBit.Introductions.Introduced then
-               BT_Ep := Ref.Value;
-               Due_Ms := 0;
-               Msg := NULL_MESSAGE;
-               Msg.tag := (label => BP.Op_Status, length => 0, protocol => 0, ipc => <>, reserved => 0);
-               Tag := capCall (BT_Ep, Msg, Deadline_After (IPC_Timeout_Ms));
-            end if;
-         end;
+         BTC.Refresh (BT_Sess, Refreshed, Timeout_Ms => 150);
+         if Refreshed then
+            Due_Ms := 0;
+            BTC.Call_Op (BT_Sess, BP.Kind_Status, Reply_Words => Rep_W,
+                         Outcome => Out_K, Deadline_Ms => IPC_Timeout_Ms);
+         end if;
       end if;
-      if Ending_Of (Tag) = Call_Answered and then Tag.label = BP.Reply_OK then
+      if BTC.Succeeded (Out_K) then
          declare
             Count : constant Natural :=
-              Natural'Min (BP.Discovered_Count_Of (Msg.words (0)), BP.Max_Discovered_Devices);
+              Natural'Min (BP.Discovered_Count_Of (Rep_W (0)), BP.Max_Discovered_Devices);
          begin
             --  Pass 1: Connected devices (audio sinks + wireless HID + batteries);
             --  Pass 2: Paired offline devices with recent battery.
             for Pass in 1 .. 2 loop
                for Idx in 1 .. Count loop
-                  Msg := NULL_MESSAGE;
-                  Msg.tag := (label => BP.Op_Get_Device, length => 1,
-                              protocol => 0, ipc => <>, reserved => 0);
-                  Msg.words (0) := Unsigned_64 (Idx);
-                  Tag := CuBit.Memory_Loans.Call_Lending
-                    (BT_Ep, Msg, Loan_Buf, Writable => True,
-                     Deadline => Deadline_After (IPC_Timeout_Ms));
-                  CuBit.Memory_Loans.Revoke_Peers (Loan_Buf);
-                  exit when Ending_Of (Tag) /= Call_Answered or else Tag.label /= BP.Reply_OK;
-
                   declare
-                     Addr_W  : constant Unsigned_64 := Msg.words (0);
-                     CoD_Raw : constant Unsigned_32 :=
-                       Unsigned_32 (Shift_Right (Msg.words (1), 16) and 16#FF_FFFF#);
-                     Major_C : constant Unsigned_32 := Shift_Right (CoD_Raw, 8) and 16#1F#;
-                     Minor_C : constant Unsigned_32 := Shift_Right (CoD_Raw, 2) and 16#3F#;
-                     Dev_F   : constant Unsigned_16 :=
-                       Unsigned_16 (Shift_Right (Msg.words (1), 40) and 16#FFFF#);
-                     Is_Conn : constant Boolean := (Dev_F and BP.Device_Flag_Connected) /= 0;
-                     Is_Pair : constant Boolean := (Dev_F and BP.Device_Flag_Paired) /= 0;
-                     BLE_Cat : constant BT.BLE_Device_Category := BP.BLE_Category_Of (Msg.words (2));
-                     Is_A2DP : constant Boolean :=
-                       (Dev_F and BP.Device_Flag_A2DP_Sink) /= 0
-                       or else Major_C = 4
-                       or else BLE_Cat = BT.BLE_Cat_Audio
-                       or else (Active_Addr /= 0 and then Addr_W = Active_Addr);
-                     Is_HID  : constant Boolean :=
-                       (Dev_F and BP.Device_Flag_HID) /= 0
-                       or else Major_C = 5
-                       or else BLE_Cat in BT.BLE_Cat_Mouse | BT.BLE_Cat_Keyboard | BT.BLE_Cat_Gamepad;
-                     Batt    : BT.Optional_Battery := BP.Battery_Of (Msg.words (2));
-                     LB, RB, CB : BT.Optional_Battery := BT.No_Battery;
-                     N_Len   : constant Natural :=
-                       Natural'Min (Natural (Shift_Right (Msg.words (2), 24) and 16#FF#), 32);
-                     Raw     : array (0 .. 63) of Unsigned_8 with Import, Address => Loan_Buf.Base;
-                     Name    : String (1 .. 32) := [others => ' '];
-                     Has_Split : Boolean := False;
+                     Dev_W    : CuBit.Messages.MessageWords;
+                     Dev_Out  : BTC.Outcome_Kind;
+                     Name     : String (1 .. 32) := [others => ' '];
+                     N_Len    : Natural := 0;
                   begin
-                     for K in 1 .. N_Len loop
-                        Name (K) := Character'Val (Raw (K - 1));
-                     end loop;
+                     BTC.Get_Device_With_Name
+                       (BT_Sess, BP.Device_Index (Idx), Dev_W, Name, N_Len, Dev_Out,
+                        Deadline_Ms => IPC_Timeout_Ms);
+                     exit when not BTC.Succeeded (Dev_Out);
 
-                     --  Always query telemetry for connected peripherals and any
-                     --  battery-reporting peer so AirPods L/R/Case never go missing.
-                     if (Pass = 1 and then Is_Conn)
-                       or else (Pass = 2 and then not Is_Conn and then Is_Pair and then Batt.Known)
-                     then
-                        declare
-                           TMsg : Message := NULL_MESSAGE;
-                           TTag : MessageTag;
-                        begin
-                           TMsg.tag := (label => BP.Op_Get_Telemetry, length => 1,
-                                        protocol => 0, ipc => <>, reserved => 0);
-                           TMsg.words (0) := Addr_W;
-                           TTag := capCall (BT_Ep, TMsg, Deadline_After (IPC_Timeout_Ms));
-                           if Ending_Of (TTag) = Call_Answered and then TTag.label = BP.Reply_OK then
-                              declare
-                                 PB : constant BT.Optional_Battery :=
-                                   BP.Battery_From_Wire (Unsigned_8 (TMsg.words (0) and 16#FF#));
-                              begin
-                                 LB := BP.Battery_From_Wire (Unsigned_8 (Shift_Right (TMsg.words (0), 8) and 16#FF#));
-                                 RB := BP.Battery_From_Wire (Unsigned_8 (Shift_Right (TMsg.words (0), 16) and 16#FF#));
-                                 CB := BP.Battery_From_Wire (Unsigned_8 (Shift_Right (TMsg.words (0), 24) and 16#FF#));
-                                 Has_Split := LB.Known or else RB.Known or else CB.Known;
-                                 if not Batt.Known and then PB.Known then
-                                    Batt := PB;
-                                 end if;
-                                 if not Batt.Known and then Has_Split then
-                                    declare
-                                       Min_P : Natural := 100;
-                                    begin
-                                       if LB.Known and then Natural (LB.Percent) < Min_P then
-                                          Min_P := Natural (LB.Percent);
-                                       end if;
-                                       if RB.Known and then Natural (RB.Percent) < Min_P then
-                                          Min_P := Natural (RB.Percent);
-                                       end if;
-                                       if not LB.Known and then not RB.Known and then CB.Known then
-                                          Min_P := Natural (CB.Percent);
-                                       end if;
-                                       Batt := (Known => True, Percent => BT.Battery_Level (Min_P));
-                                    end;
-                                 end if;
-                              end;
-                           end if;
-                        end;
-                     end if;
+                     declare
+                        Addr_W  : constant Unsigned_64 := Dev_W (0);
+                        CoD_Raw : constant Unsigned_32 :=
+                          Unsigned_32 (Shift_Right (Dev_W (1), 16) and 16#FF_FFFF#);
+                        Major_C : constant Unsigned_32 := Shift_Right (CoD_Raw, 8) and 16#1F#;
+                        Minor_C : constant Unsigned_32 := Shift_Right (CoD_Raw, 2) and 16#3F#;
+                        Dev_F   : constant Unsigned_16 :=
+                          Unsigned_16 (Shift_Right (Dev_W (1), 40) and 16#FFFF#);
+                        Is_Conn : constant Boolean := (Dev_F and BP.Device_Flag_Connected) /= 0;
+                        Is_Pair : constant Boolean := (Dev_F and BP.Device_Flag_Paired) /= 0;
+                        BLE_Cat : constant BT.BLE_Device_Category := BP.BLE_Category_Of (Dev_W (2));
+                        Is_A2DP : constant Boolean :=
+                          (Dev_F and BP.Device_Flag_A2DP_Sink) /= 0
+                          or else Major_C = 4
+                          or else BLE_Cat = BT.BLE_Cat_Audio
+                          or else (Active_Addr /= 0 and then Addr_W = Active_Addr);
+                        Is_HID  : constant Boolean :=
+                          (Dev_F and BP.Device_Flag_HID) /= 0
+                          or else Major_C = 5
+                          or else BLE_Cat in BT.BLE_Cat_Mouse | BT.BLE_Cat_Keyboard | BT.BLE_Cat_Gamepad;
+                        Batt    : BT.Optional_Battery := BP.Battery_Of (Dev_W (2));
+                        LB, RB, CB : BT.Optional_Battery := BT.No_Battery;
+                        Has_Split : Boolean := False;
+                     begin
+                        --  Always query telemetry for connected peripherals and any
+                        --  battery-reporting peer so AirPods L/R/Case never go missing.
+                        if (Pass = 1 and then Is_Conn)
+                          or else (Pass = 2 and then not Is_Conn and then Is_Pair and then Batt.Known)
+                        then
+                           declare
+                              TW    : CuBit.Messages.MessageWords;
+                              T_Out : BTC.Outcome_Kind;
+                           begin
+                              BTC.Call_Op
+                                (BT_Sess, BP.Kind_Get_Telemetry,
+                                 Words       => [0 => Addr_W, others => 0],
+                                 Word_Count  => 1,
+                                 Reply_Words => TW,
+                                 Outcome     => T_Out,
+                                 Deadline_Ms => IPC_Timeout_Ms);
+                              if BTC.Succeeded (T_Out) then
+                                 declare
+                                    PB : constant BT.Optional_Battery :=
+                                      BP.Battery_From_Wire (Unsigned_8 (TW (0) and 16#FF#));
+                                 begin
+                                    LB := BP.Battery_From_Wire (Unsigned_8 (Shift_Right (TW (0), 8) and 16#FF#));
+                                    RB := BP.Battery_From_Wire (Unsigned_8 (Shift_Right (TW (0), 16) and 16#FF#));
+                                    CB := BP.Battery_From_Wire (Unsigned_8 (Shift_Right (TW (0), 24) and 16#FF#));
+                                    Has_Split := LB.Known or else RB.Known or else CB.Known;
+                                    if not Batt.Known and then PB.Known then
+                                       Batt := PB;
+                                    end if;
+                                    if not Batt.Known and then Has_Split then
+                                       declare
+                                          Min_P : Natural := 100;
+                                       begin
+                                          if LB.Known and then Natural (LB.Percent) < Min_P then
+                                             Min_P := Natural (LB.Percent);
+                                          end if;
+                                          if RB.Known and then Natural (RB.Percent) < Min_P then
+                                             Min_P := Natural (RB.Percent);
+                                          end if;
+                                          if not LB.Known and then not RB.Known and then CB.Known then
+                                             Min_P := Natural (CB.Percent);
+                                          end if;
+                                          Batt := (Known => True, Percent => BT.Battery_Level (Min_P));
+                                       end;
+                                    end if;
+                                 end;
+                              end if;
+                           end;
+                        end if;
 
                      if Pass = 1 and then Is_Conn and then Is_A2DP
                        and then Next_SCnt < Max_Audio_Sinks
@@ -436,6 +400,7 @@ package body Desktop_Bluetooth_Battery is
                         Added := Added + 1;
                      end if;
                   end;
+                  end;
                end loop;
             end loop;
          end;
@@ -526,17 +491,13 @@ package body Desktop_Bluetooth_Battery is
      (Active_Sink_Buf (1 .. Active_Sink_Len));
 
    procedure Select_Audio_Sink (Addr_Packed : Unsigned_64) is
-      Msg : Message := NULL_MESSAGE;
-      Tag : MessageTag;
-      pragma Unreferenced (Tag);
+      Out_K : BTC.Outcome_Kind;
+      pragma Warnings (Off, Out_K);
    begin
-      if not CuBit.Handles.Valid (BT_Ep) or else Addr_Packed = 0 then
+      if not BT_Bound or else Addr_Packed = 0 then
          return;
       end if;
-      Msg.tag := (label => BP.Op_Select_Audio_Sink, length => 1,
-                  protocol => 0, ipc => <>, reserved => 0);
-      Msg.words (0) := Addr_Packed;
-      Tag := capCall (BT_Ep, Msg, Deadline_After (200));
+      BTC.Select_Audio_Sink (BT_Sess, Addr_Packed, Out_K, Deadline_Ms => 200);
       Due_Ms := 0;
    end Select_Audio_Sink;
 

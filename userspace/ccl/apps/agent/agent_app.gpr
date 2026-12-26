@@ -8,7 +8,7 @@ with "../../../lib/tls/sparktls_cubit.gpr";
 project Agent_App is
    for Languages use ("Ada");
    for Source_Dirs use (".", "../../../lib/lexicon", "../../../lib/bible", "../../../lib/bible/native", "../../../lib/debug", "../../../lib/debug/native", "../../../lib/system-snapshots/client", "../../../lib/lexicon/channel", "../../../lib/archive", "../../../lib/fetch", "../../../lib/git", "../../../lib/compress", "../../../lib/audio-vst", "../../../lib/audio-vst/native", "../../src", "../../../lib/agent", "../../native", "../../tools/ccl-ui-preview",
-      "../../../lib/ui", "../../../lib/input", "../../../lib/calc", "../../../lib/theme", "../../../lib/config", "../../../lib/compositor", "../../../lib/display", "../../../lib/bluetooth", "../../../allocator/src");
+      "../../../lib/ui", "../../../lib/input", "../../../lib/calc", "../../../lib/theme", "../../../lib/config", "../../../lib/compositor", "../../../lib/display", "../../../lib/foundation/contracts", "../../../lib/foundation", "../../../lib/foundation/native", "../../../lib/foundation/clients/desktop", "../../../lib/foundation/clients/filesystem", "../../../lib/bluetooth", "../../../allocator/src");
    for Object_Dir use CuBit_Arch.Build_Subdir;
    for Main use ("agent_main.adb");
    for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;

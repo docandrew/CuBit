@@ -10,9 +10,11 @@
 pragma Ada_2022;
 with Ada.Exceptions;
 with Interfaces; use Interfaces;
+with CuBit.Foundation.Contracts.Secrets;
 with CuBit.Handles;
 with CuBit.Messages;
 with CuBit.Memory_Loans;
+with CuBit.Secrets.Client;
 with CuBit.Secrets_Protocol;
 with CuBit.Snapshot_Client;
 with CuBit.System_Facts;
@@ -20,11 +22,14 @@ with CuBit.UI.Trust_Chain_View;
 
 package body Desktop_Snapshots is
 
-   package AW renames Desktop_Async_Worker;
-   package SC renames CuBit.Snapshot_Client;
-   package SP renames CuBit.Secrets_Protocol;
-   package DS renames Desktop_Settings;
+   package AW  renames Desktop_Async_Worker;
+   package CS  renames CuBit.Foundation.Contracts.Secrets;
+   package SC  renames CuBit.Snapshot_Client;
+   package Sec renames CuBit.Secrets.Client;
+   package SP  renames CuBit.Secrets_Protocol;
+   package DS  renames Desktop_Settings;
    use type DS.Snapshot_Action;
+   use type Sec.Outcome_Kind;
 
    Handler_Registered : Boolean := False;
    Stopped            : Boolean := False;
@@ -260,10 +265,10 @@ package body Desktop_Snapshots is
      (Secrets_EP : CuBit.Handles.Endpoint;
       Local      : in out Staged_Result)
    is
-      Buf  : CuBit.Memory_Loans.Buffer;
-      Lent : Boolean := False;
-      M    : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
-      Tag  : CuBit.Messages.MessageTag;
+      Buf     : CuBit.Memory_Loans.Buffer;
+      Lent    : Boolean := False;
+      Reply_W : CuBit.Messages.MessageWords;
+      Outcome : Sec.Call_Outcome;
    begin
       Local.Set_Builder_Status := True;
       if not CuBit.Handles.Valid (Secrets_EP) then
@@ -277,26 +282,30 @@ package body Desktop_Snapshots is
            DS.Line_Of ("Could not allocate IPC buffer for secrets.svc", Available => False);
          return;
       end if;
-      M.tag := (label => SP.Get_Builder_Certs_Operation, length => 4, protocol => 0,
-                ipc => <>, reserved => 0);
-      M.words := [0, 0, 0, 0];
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (Secrets_EP, M, Buf, Writable => True,
-         Deadline => CuBit.Messages.Deadline_After (2_000));
+      Sec.Call_Contract
+        (Target      => Secrets_EP,
+         Op          => CS.Op_Get_Builder_Certs,
+         Words       => [0, 0, 0, 0],
+         Word_Count  => 4,
+         Loan        => Buf,
+         Reply_Words => Reply_W,
+         Outcome     => Outcome,
+         Deadline_Ms => 2_000,
+         Wipe_After  => False);
       CuBit.Memory_Loans.Close (Buf);
-      if Tag.label = SP.Reply_OK then
+      if Outcome.Kind = Sec.Done then
          Local.Builder_Status :=
-           DS.Line_Of ("Active local builder key: " & Suite_Label (M.words (2)) &
-                       " (" & Digest_Label (M.words (3)) & ", sealed in secrets.svc)",
+           DS.Line_Of ("Active local builder key: " & Suite_Label (Reply_W (2)) &
+                       " (" & Digest_Label (Reply_W (3)) & ", sealed in secrets.svc)",
                        Available => True);
-      elsif Tag.label = SP.Reply_Error
-        and then M.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Not_Stored))
+      elsif Outcome.Kind = Sec.Protocol_Refused
+        and then SP."=" (Outcome.Refusal, SP.Not_Stored)
       then
          Local.Builder_Status :=
            DS.Line_Of ("No local builder key yet (click Init Local Builder Key to create)",
                        Available => False);
-      elsif Tag.label = SP.Reply_Error
-        and then M.words (0) = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Vault_Locked))
+      elsif Outcome.Kind = Sec.Protocol_Refused
+        and then SP."=" (Outcome.Refusal, SP.Vault_Locked)
       then
          Local.Builder_Status :=
            DS.Line_Of ("Vault locked: unlock secrets.svc before signing", Available => False);
@@ -310,11 +319,11 @@ package body Desktop_Snapshots is
      (Secrets_EP : CuBit.Handles.Endpoint;
       Local      : in out Staged_Result)
    is
-      Buf  : CuBit.Memory_Loans.Buffer;
-      Lent : Boolean := False;
-      M    : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
-      Tag  : CuBit.Messages.MessageTag;
-      Name : constant String := "local-builder";
+      Buf     : CuBit.Memory_Loans.Buffer;
+      Lent    : Boolean := False;
+      Reply_W : CuBit.Messages.MessageWords;
+      Outcome : Sec.Call_Outcome;
+      Name    : constant String := "local-builder";
    begin
       Local.Set_Builder_Status := True;
       if not CuBit.Handles.Valid (Secrets_EP) then
@@ -332,23 +341,27 @@ package body Desktop_Snapshots is
          Loan_Page : String (1 .. SP.Builder_Page_Bytes) with Import, Address => Buf.Base;
       begin
          Loan_Page (1 .. Name'Length) := Name;
-         M.tag := (label => SP.Init_Builder_Key_Operation, length => 4, protocol => 0,
-                   ipc => <>, reserved => 0);
-         M.words := [Unsigned_64 (SP.Signature_Suite'Enum_Rep (SP.Suite_Default)),
-                     0, Unsigned_64 (Name'Length), 0];
-         Tag := CuBit.Memory_Loans.Call_Lending
-           (Secrets_EP, M, Buf, Writable => True,
-            Deadline => CuBit.Messages.Deadline_After (5_000));
       end;
+      Sec.Call_Contract
+        (Target      => Secrets_EP,
+         Op          => CS.Op_Init_Builder_Key,
+         Words       => [Unsigned_64 (SP.Signature_Suite'Enum_Rep (SP.Suite_Default)),
+                         0, Unsigned_64 (Name'Length), 0],
+         Word_Count  => 4,
+         Loan        => Buf,
+         Reply_Words => Reply_W,
+         Outcome     => Outcome,
+         Deadline_Ms => 5_000,
+         Wipe_After  => False);
       CuBit.Memory_Loans.Close (Buf);
-      if Tag.label = SP.Reply_OK then
+      if Outcome.Kind = Sec.Done then
          Local.Builder_Status :=
-           DS.Line_Of ("Initialized local builder key: " & Suite_Label (M.words (2)) &
-                       " (" & Digest_Label (M.words (3)) & ", sealed in secrets.svc)",
+           DS.Line_Of ("Initialized local builder key: " & Suite_Label (Reply_W (2)) &
+                       " (" & Digest_Label (Reply_W (3)) & ", sealed in secrets.svc)",
                        Available => True);
       else
          Local.Builder_Status :=
-           DS.Line_Of ("Builder key init failed (code" & Img64 (M.words (0)) & ")",
+           DS.Line_Of ("Builder key init failed (code" & Img64 (Reply_W (0)) & ")",
                        Available => False);
       end if;
    end Run_Builder_Init;
@@ -858,10 +871,10 @@ package body Desktop_Snapshots is
       Enrolled : out Boolean;
       Status   : out Desktop_Settings.Monitor_Line)
    is
-      Buf  : CuBit.Memory_Loans.Buffer;
-      Lent : Boolean := False;
-      M    : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
-      Tag  : CuBit.Messages.MessageTag;
+      Buf     : CuBit.Memory_Loans.Buffer;
+      Lent    : Boolean := False;
+      Reply_W : CuBit.Messages.MessageWords;
+      Outcome : Sec.Call_Outcome;
    begin
       Enrolled := False;
       if not CuBit.Handles.Valid (Secrets_Endpoint) then
@@ -884,21 +897,25 @@ package body Desktop_Snapshots is
       begin
          Loan_Page (1 .. Prefix'Length) := Prefix;
          Loan_Page (Prefix'Length + 1 .. Prefix'Length + CA_DER'Length) := CA_DER;
-         M.tag := (label => SP.Enroll_Scoped_Signer_Operation, length => 4, protocol => 0,
-                   ipc => <>, reserved => 0);
-         M.words := [Unsigned_64 (Prefix'Length), Unsigned_64 (CA_DER'Length), 0, 0];
-         Tag := CuBit.Memory_Loans.Call_Lending
-           (Secrets_Endpoint, M, Buf, Writable => False,
-            Deadline => CuBit.Messages.Deadline_After (5_000));
       end;
+      Sec.Call_Contract
+        (Target      => Secrets_Endpoint,
+         Op          => CS.Op_Enroll_Scoped_Signer,
+         Words       => [Unsigned_64 (Prefix'Length), Unsigned_64 (CA_DER'Length), 0, 0],
+         Word_Count  => 4,
+         Loan        => Buf,
+         Reply_Words => Reply_W,
+         Outcome     => Outcome,
+         Deadline_Ms => 5_000,
+         Wipe_After  => False);
       CuBit.Memory_Loans.Close (Buf);
-      if Tag.label = SP.Reply_OK then
+      if Outcome.Kind = Sec.Done then
          Enrolled := True;
          Status := DS.Line_Of ("Enrolled scoped app signer for " & Prefix &
-                               " (" & Img64 (M.words (0)) & " trusted anchor(s))",
+                               " (" & Img64 (Reply_W (0)) & " trusted anchor(s))",
                                Available => True);
       else
-         Status := DS.Line_Of ("Scoped signer enrollment refused (code" & Img64 (M.words (0)) & ")");
+         Status := DS.Line_Of ("Scoped signer enrollment refused (code" & Img64 (Reply_W (0)) & ")");
       end if;
    end Enroll_Scoped_Signer;
 

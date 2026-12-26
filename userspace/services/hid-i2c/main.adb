@@ -1,7 +1,14 @@
 pragma Ada_2022;
+with Interfaces;
 with CuBit.Control_Events;
+with CuBit.Foundation;
+with CuBit.Foundation.Input_Driver;
+with CuBit.Foundation.Lifecycle;
+with CuBit.Foundation.Runtime;
+with CuBit.Handles;
 with CuBit.Messages;
 with CuBit.Process_IDs;
+with GPIO_Control_Wire;
 with GPIO_Native_Client;
 with HID_GPIO_Input;
 with HID_GPIO_Reset;
@@ -18,12 +25,10 @@ with HID_Native_System_Events;
 with HID_Startup_Readiness;
 with HID_Touchpad_Native;
 with HID_Touchpad_Native_Publication;
-with HID_Touchpad_Native_Wait;
 with HID_Touchpad_Pump;
 with I2C_Transfer_Wire;
 with Parameters;
 with Startup;
-with Input_Urgency;
 procedure Main is
    package W renames I2C_Transfer_Wire;
    package D renames HID_I2C_Descriptors;
@@ -81,16 +86,47 @@ procedure Main is
    procedure Grant_Notice (Item : CuBit.Control_Events.Event) is
    begin Memory.Grant_Notice (Item); Log.Grant_Notice (Item); end Grant_Notice;
    package Events is new HID_Native_System_Events (Grant_Notice);
+
+   GPIO_Event_Capacity : constant := 16;
+   type Pending_GPIO_Event is record
+      Publisher : P.Process_ID := P.No_Process;
+      Item      : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+   end record;
+   type GPIO_Queue_Index is mod GPIO_Event_Capacity;
+   Pending_GPIO_Events : array (GPIO_Queue_Index) of Pending_GPIO_Event := [others => <>];
+   GPIO_Head, GPIO_Tail : GPIO_Queue_Index := 0;
+   GPIO_Count : Natural range 0 .. GPIO_Event_Capacity := 0;
+
+   procedure Poll_Local_Inbox
+     (Publisher : out P.Process_ID;
+      Item      : out CuBit.Messages.Message;
+      Outcome   : out HID_Native_Queues.Inbox_Outcome)
+   is
+   begin
+      if GPIO_Count > 0 then
+         Publisher := Pending_GPIO_Events (GPIO_Head).Publisher;
+         Item      := Pending_GPIO_Events (GPIO_Head).Item;
+         Pending_GPIO_Events (GPIO_Head) := (others => <>);
+         GPIO_Head  := GPIO_Head + 1;
+         GPIO_Count := GPIO_Count - 1;
+         Outcome    := HID_Native_Queues.Event_Taken;
+      else
+         Publisher := P.No_Process;
+         Item      := CuBit.Messages.NULL_MESSAGE;
+         Outcome   := HID_Native_Queues.Empty;
+      end if;
+   end Poll_Local_Inbox;
+
    package Pump is new HID_Touchpad_Pump (Native, Publication.Output, Queue_Rounds,
       Clock.Sample_Time, Clock.Cache_Time, HID_Native_Queues.Poll_Completion,
-      HID_Native_Queues.Poll_Inbox, Events.Handle);
-   package Waiter is new HID_Touchpad_Native_Wait (Pump);
+      Poll_Local_Inbox, Events.Handle);
    package Reports is new HID_Native_Readiness (Startup.Ready);
    package Launch is new HID_Launch_Adapter (App);
    use type Launch.Status, App.Start_Result, App.Admission_Status, D.Decode_Status;
    use type App.Source.Reports.Coordinate_Status;
    use type App.Schema.Status, App.Schema.Count, App.Schema.Word;
    use type Startup_Policy.Choice, Memory.Client.Close_Result, Pump.Wait_Kind;
+   use type CuBit.Control_Events.Event_Kind;
    Settings : constant Launch.Result := Launch.Translate (Raw);
    Readiness : Startup_Policy.State;
    Selected : Startup_Policy.Choice;
@@ -98,11 +134,8 @@ procedure Main is
    Now : W.Word;
    Available, Can_Start, Ack, Queued : Boolean;
    Startup_Limit : Launch.Deadline_Result;
-   --  Its input urgency was admitted (Input_Urgency).
-   Urgent : Boolean;
    Started : App.Start_Result;
    Progress : Pump.Report;
-   Activity : CuBit.Messages.Activity_Result;
    Closed : Memory.Client.Close_Result := Memory.Client.Still_Owned;
    Channel_Wait_Ready : Boolean := False;
    Descriptor_Layout_Reported : Boolean := False;
@@ -140,45 +173,103 @@ procedure Main is
          (if Ack then Log.Confirmed else Log.Effects_Uncertain));
       Log.Summary;
    end Report_Once;
-begin
-   Log.Initialize (Binding_Result);
-   --  Its touchpad's urgency (SCHED-001, Input_Urgency): its report
-   --  publications lend Desktop urgent turns; its I2C transactions do not.
-   Urgent := Startup.Urgency.Present and then Input_Urgency.Reserve (Startup.Urgency.Value);
-   Log.Stage (Log.Identify, True, Log.Confirmed,
-      " acpi-id=PNP0C50 i2c=channel gpio=irq" & Log.Hex ("descriptor-register", W.Word (Raw.descriptor_register)) &
-      " urgency=" & (if Urgent then "reserved" else "none"));
-   Clock.Sample_Time (Now, Available); Clock.Cache_Time (Now, Available);
-   Startup_Limit := Launch.Deadline (Now, Raw.timing.startup);
-   Can_Start := GPIO_Binding.Status = GPIO.Endpoint_Resolved and then
-      I2C_Binding.Status = Memory.Endpoint_Client.Endpoint_Resolved;
-   Log.Stage (Log.Bindings, Can_Start,
-      (if Can_Start then Log.Confirmed else Log.Invalid_Authority),
-      " i2c=" & Memory.Endpoint_Client.Binding_Status'Image (I2C_Binding.Status) &
-      " gpio=" & GPIO.Binding_Status'Image (GPIO_Binding.Status) &
-      " logger=" & Log.Binding_Result'Image (Binding_Result) &
-      Log.Hex ("gpio-badge", GPIO_Badge));
-   Can_Start := Can_Start and then Settings.Outcome = Launch.Accepted and then
-      Available and then Startup_Limit.Available;
-   if Can_Start then
-      Log.Stage (Log.Publication, True, Log.Confirmed);
-      App.Start (I2C_Peer, Settings.Descriptor_Register, Settings.Settings,
-         Startup_Limit.Limit, Now, Available, Started);
-      Can_Start := Started = App.Started;
-      Log.Stage (Log.Buffers, Can_Start,
-         (if Can_Start then Log.Confirmed else Log.Operation_Refused),
-         " start=" & App.Start_Result'Image (Started));
-   else
-      Log.Stage (Log.Buffers, False,
-         (if not Available then Log.Clock_Failure else Log.Invalid_Configuration),
-         " configuration=" & Launch.Status'Image (Settings.Outcome));
-   end if;
-   if not Can_Start then
-      Startup_Policy.Decide (Readiness, Now, 0, Available, False, True, Selected);
-      Report_Once (Startup_Policy.Outgoing (Selected));
-      Live.Request_Stop (Now, Available);
-   end if;
-   loop
+
+   procedure Probe_And_Init
+     (Present     : out Boolean;
+      IRQ_1       : out CuBit.Handles.Interrupt;
+      IRQ_1_Count : out Positive;
+      IRQ_2       : out CuBit.Handles.Interrupt;
+      IRQ_2_Badge : out CuBit.Foundation.Runtime.IRQ_Badge)
+   is
+   begin
+      IRQ_1       := CuBit.Handles.No_Interrupt;
+      IRQ_1_Count := 1;
+      IRQ_2       := CuBit.Handles.No_Interrupt;
+      IRQ_2_Badge := CuBit.Foundation.Runtime.Default_IRQ_Badge;
+
+      Log.Initialize (Binding_Result);
+      --  Its touchpad's urgency (SCHED-001, Input_Urgency): its report
+      --  publications lend Desktop urgent turns; its I2C transactions do not.
+      --  CuBit.Foundation.Input_Driver reserves Urgency_Authority before Probe_And_Init.
+      Log.Stage (Log.Identify, True, Log.Confirmed,
+         " acpi-id=PNP0C50 i2c=channel gpio=irq" & Log.Hex ("descriptor-register", W.Word (Raw.descriptor_register)) &
+         " urgency=" & (if Startup.Urgency.Present then "reserved" else "none"));
+      Clock.Sample_Time (Now, Available); Clock.Cache_Time (Now, Available);
+      Startup_Limit := Launch.Deadline (Now, Raw.timing.startup);
+      Can_Start := GPIO_Binding.Status = GPIO.Endpoint_Resolved and then
+         I2C_Binding.Status = Memory.Endpoint_Client.Endpoint_Resolved;
+      Log.Stage (Log.Bindings, Can_Start,
+         (if Can_Start then Log.Confirmed else Log.Invalid_Authority),
+         " i2c=" & Memory.Endpoint_Client.Binding_Status'Image (I2C_Binding.Status) &
+         " gpio=" & GPIO.Binding_Status'Image (GPIO_Binding.Status) &
+         " logger=" & Log.Binding_Result'Image (Binding_Result) &
+         Log.Hex ("gpio-badge", GPIO_Badge));
+      Can_Start := Can_Start and then Settings.Outcome = Launch.Accepted and then
+         Available and then Startup_Limit.Available;
+      if Can_Start then
+         Log.Stage (Log.Publication, True, Log.Confirmed);
+         App.Start (I2C_Peer, Settings.Descriptor_Register, Settings.Settings,
+            Startup_Limit.Limit, Now, Available, Started);
+         Can_Start := Started = App.Started;
+         Log.Stage (Log.Buffers, Can_Start,
+            (if Can_Start then Log.Confirmed else Log.Operation_Refused),
+            " start=" & App.Start_Result'Image (Started));
+      else
+         Log.Stage (Log.Buffers, False,
+            (if not Available then Log.Clock_Failure else Log.Invalid_Configuration),
+            " configuration=" & Launch.Status'Image (Settings.Outcome));
+      end if;
+      if not Can_Start then
+         Startup_Policy.Decide (Readiness, Now, 0, Available, False, True, Selected);
+         Report_Once (Startup_Policy.Outgoing (Selected));
+         Live.Request_Stop (Now, Available);
+      end if;
+      Present := True;
+   end Probe_And_Init;
+
+   procedure On_Event
+     (Item : CuBit.Control_Events.Event;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      if Item.Kind in CuBit.Control_Events.Grant_Revoked
+                    | CuBit.Control_Events.Grant_Returned
+      then
+         Grant_Notice (Item);
+      end if;
+   end On_Event;
+
+   procedure Handle_Request
+     (From    : P.Process_ID;
+      Request : CuBit.Messages.Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      if Request.tag.label = Interfaces.Unsigned_32 (GPIO_Control_Wire.OP_GPIO_EVENT) then
+         if GPIO_Count < GPIO_Event_Capacity then
+            Pending_GPIO_Events (GPIO_Tail) := (Publisher => From, Item => Request);
+            GPIO_Tail  := GPIO_Tail + 1;
+            GPIO_Count := GPIO_Count + 1;
+         else
+            declare
+               Event_Outcome : Native.Event_Result;
+            begin
+               Native.Receive_Event (From, Request, Event_Outcome);
+            end;
+         end if;
+      else
+         CuBit.Foundation.Runtime.Send_Reply (From, CuBit.Messages.NULL_MESSAGE);
+      end if;
+   end Handle_Request;
+
+   procedure Poll_Input
+     (Did_Work : out Boolean;
+      Done     : in out Boolean)
+   is
+   begin
+      Did_Work := False;
       Memory.Resume;
       declare Dispatch_Limit : constant W.Word :=
         (if Startup_Limit.Available then Startup_Policy.Wake_Deadline
@@ -248,7 +339,10 @@ begin
             App.Close (Closed);
             if Closed = Memory.Client.Closed and then Native.Drained then
                Log.Disable;
-               if Log.Detached then return; end if;
+               if Log.Detached then
+                  Done := True;
+                  return;
+               end if;
             end if;
             -- Pending retirement is retained; no close/revoke is resent.
          end if;
@@ -279,10 +373,102 @@ begin
             end if;
          end;
       end if;
+      if Progress.Wait_For = Pump.Immediate then
+         Did_Work := True;
+      end if;
+   end Poll_Input;
+
+   procedure Before_Sleep (Sleep_Allowed : out Boolean) is
+   begin
       Memory.Prepare_Wait (Channel_Wait_Ready);
       if not Channel_Wait_Ready or else HID_Native_Queues.Has_Pending_Reply then
          Progress.Wait_For := Pump.Immediate;
       end if;
-      Waiter.Await (Progress, Waiter.Backoff_Milliseconds (Raw.timing.idle_backoff), Activity);
-   end loop;
+      Sleep_Allowed := (Progress.Wait_For /= Pump.Immediate);
+   end Before_Sleep;
+
+   function Use_Clock_Backoff return Boolean is
+     (Progress.Wait_For = Pump.Clock_Backoff);
+
+   function Next_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      pragma Unreferenced (Now);
+   begin
+      if Progress.Wait_For = Pump.Until_Time then
+         return CuBit.Foundation.Milliseconds (Progress.Deadline);
+      end if;
+      return CuBit.Foundation.Runtime.Wait_Forever_Ms;
+   end Next_Deadline;
+
+   procedure Quiesce is
+      Max_Quiesce_Steps : constant := 64;
+   begin
+      if Live.Quiescent and then Closed = Memory.Client.Closed
+        and then Native.Drained and then Log.Detached
+      then
+         return;
+      end if;
+      Clock.Sample_Time (Now, Available);
+      Clock.Cache_Time (Now, Available);
+      Live.Request_Stop (Now, Available);
+      for Step_Idx in 1 .. Max_Quiesce_Steps loop
+         Memory.Resume;
+         declare
+            Evt       : CuBit.Control_Events.Event;
+            Evt_Found : Boolean;
+         begin
+            loop
+               CuBit.Foundation.Runtime.Next_Control_Event (Evt, Evt_Found);
+               exit when not Evt_Found;
+               if Evt.Kind in CuBit.Control_Events.Grant_Revoked
+                            | CuBit.Control_Events.Grant_Returned
+               then
+                  Grant_Notice (Evt);
+               end if;
+            end loop;
+         end;
+         Pump.Turn (Pump.No_Startup_Deadline, Progress);
+         Clock.Cached_Time (Now, Available);
+         if Live.Quiescent then
+            App.Close (Closed);
+            if Closed = Memory.Client.Closed and then Native.Drained then
+               Log.Disable;
+               if Log.Detached then
+                  return;
+               end if;
+            end if;
+         end if;
+         exit when Step_Idx = Max_Quiesce_Steps;
+         CuBit.Foundation.Runtime.Sleep_Fallback (5);
+      end loop;
+      Log.Summary;
+      Log.Disable;
+   end Quiesce;
+
+   package Driver is new CuBit.Foundation.Input_Driver
+     (Service_Role              => CuBit.Foundation.No_Role,
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => True,
+      Deliver_Control_Events    => True,
+      Reserve_Urgency           => True,
+      Urgency_Required          => False,
+      Sleep_Fallback_Ms         => CuBit.Foundation.Milliseconds (Raw.timing.idle_backoff),
+      Readiness                 => CuBit.Foundation.Lifecycle.Deferred_From_Loop,
+      Missing_Policy            => CuBit.Foundation.Lifecycle.Exit_On_Missing,
+      Configure_Mode            => CuBit.Foundation.Lifecycle.No_Configure_Handshake,
+      Probe_And_Init            => Probe_And_Init,
+      Poll_Input                => Poll_Input,
+      Handle_Request            => Handle_Request,
+      On_Event                  => On_Event,
+      Before_Sleep              => Before_Sleep,
+      Use_Clock_Backoff         => Use_Clock_Backoff,
+      Next_Deadline             => Next_Deadline,
+      Quiesce                   => Quiesce);
+begin
+   Driver.Run
+     (Devmgr            => Startup.Ready,
+      Urgency_Authority =>
+        (if Startup.Urgency.Present then Startup.Urgency.Value
+         else CuBit.Handles.No_Scheduling));
 end Main;

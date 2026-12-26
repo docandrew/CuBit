@@ -18,5 +18,8 @@
                 "shared/platform"
                 "shared/hardware"
                 "shared/firmware"
-                "shared/acpi"]
+                "shared/acpi"
+                "userspace/lib/foundation/contracts"
+                "userspace/lib/foundation"
+                "userspace/lib/foundation/native"]
     link_extra => [(Link_Argument.Text "-Wl,-z,stack-size=67108864")])))

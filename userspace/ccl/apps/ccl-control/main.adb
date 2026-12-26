@@ -1,4 +1,7 @@
-with CuBit.Console_Route;
+with Ada.Command_Line;
+with CuBit.Foundation;
+with CuBit.Foundation.App;
+with CuBit.Foundation.Runtime;
 with CCL_Native_Bindings;
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
@@ -103,29 +106,84 @@ procedure Main is
       end;
       if Success then debugPrint ("ccl-control: request completed" & ASCII.LF); end if;
    end Serve;
-begin
-   --  ABI-002: debug text into its logstore ring, never the kernel console.
-   CuBit.Console_Route.Route_Named ("logstore");
-   debugPrint ("ccl-control: DEVELOPMENT PLAINTEXT; own bindings only" & ASCII.LF);
-   if CCL_Native_Bindings.Logstore.Present then
-      CuBit.Logging.Announce ("ccl-control: started (development plaintext listener)", Success,
-                              CCL_Native_Bindings.Logstore.Value);
-   end if;
-   Host.Process_Id := Own_Process_Word;
-   Host.Clock_Process := To_Word (Registered_Driver (DRIVER_CLOCK));
-   Control_Host.Initialize (Success);
-   if not Success then
-      debugPrint ("ccl-control: host binding initialization failed" & ASCII.LF); return;
-   end if;
-   Control_Transport.Listen (Host.Network_Process, Success);
-   if not Success then
-      debugPrint ("ccl-control: listener failed" & ASCII.LF);
-      Control_Transport.Close; return;
-   end if;
-   debugPrint ("ccl-control: native listener ready" & ASCII.LF);
-   loop
+   procedure Init_Control (OK : out Boolean) is
+   begin
+      OK := False;
+      debugPrint ("ccl-control: DEVELOPMENT PLAINTEXT; own bindings only" & ASCII.LF);
+      if CCL_Native_Bindings.Logstore.Present then
+         CuBit.Logging.Announce ("ccl-control: started (development plaintext listener)", Success,
+                                 CCL_Native_Bindings.Logstore.Value);
+      end if;
+      Host.Process_Id := Own_Process_Word;
+      Host.Clock_Process := To_Word (Registered_Driver (DRIVER_CLOCK));
+      Control_Host.Initialize (Success);
+      if not Success then
+         debugPrint ("ccl-control: host binding initialization failed" & ASCII.LF);
+         return;
+      end if;
+      Control_Transport.Listen (Host.Network_Process, Success);
+      if not Success then
+         debugPrint ("ccl-control: listener failed" & ASCII.LF);
+         Control_Transport.Close;
+         return;
+      end if;
+      debugPrint ("ccl-control: native listener ready" & ASCII.LF);
+      OK := True;
+   end Init_Control;
+
+   Poll_Interval_Ms : constant Unsigned_64 := 250;
+
+   procedure Step_Control
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      package RT renames CuBit.Foundation.Runtime;
+      Now_U64  : constant Unsigned_64 := Unsigned_64 (Now);
+      Cap_U64  : constant Unsigned_64 :=
+        (if Now_U64 > Unsigned_64'Last - Poll_Interval_Ms
+         then Unsigned_64'Last
+         else Now_U64 + Poll_Interval_Ms);
+      Deadline : constant Unsigned_64 :=
+        Unsigned_64'Min (Control_Host.Next_Deadline, Cap_U64);
+   begin
+      if RT.Stop_Requested then
+         Done := True;
+         return;
+      end if;
+
       Control_Host.Pump;
-      Control_Transport.Accept_Connection (Control_Host.Next_Deadline, Success);
-      if Success then Serve; Control_Transport.Close_Connection; end if;
-   end loop;
+      if RT.Stop_Requested then
+         Done := True;
+         return;
+      end if;
+
+      Control_Transport.Accept_Connection (Deadline, Success);
+      if Success then
+         Serve;
+         Control_Transport.Close_Connection;
+      end if;
+
+      if RT.Stop_Requested then
+         Done := True;
+      end if;
+   end Step_Control;
+
+   function Control_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is (Now);
+
+   procedure Quiesce_Control is
+   begin
+      Control_Transport.Close;
+   end Quiesce_Control;
+
+   package Control_App is new CuBit.Foundation.App
+     (Route_Console_To_Logstore => True,
+      Init                      => Init_Control,
+      Step                      => Step_Control,
+      Next_Deadline             => Control_Deadline,
+      Quiesce                   => Quiesce_Control);
+begin
+   Control_App.Run;
+   Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Success);
 end Main;

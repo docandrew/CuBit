@@ -23,7 +23,10 @@ with Interfaces; use Interfaces;
 with CuBit.Console_Route;
 with CuBit.CVIF.Codec;
 with CuBit.Device_Identities;
+with CuBit.Foundation;
+with CuBit.Foundation.Contracts.Secrets;
 with CuBit.Hardware_Random;
+with CuBit.Installer.Client;
 with CuBit.Installer_Protocol;
 with CuBit.Keys;
 with CuBit.Logging;
@@ -31,6 +34,7 @@ with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
 with CuBit.Process_Calls;
+with CuBit.Secrets.Client;
 with CuBit.Secure_Zero;
 with CuBit.Secrets_Protocol;
 with CuBit.UI;
@@ -50,7 +54,11 @@ with Startup;
 procedure Main is
    use ASCII;
    package IP    renames CuBit.Installer_Protocol;
+   package IC    renames CuBit.Installer.Client;
    package SP    renames CuBit.Secrets_Protocol;
+   package Sec   renames CuBit.Secrets.Client;
+   package FCS   renames CuBit.Foundation.Contracts.Secrets;
+   package F     renames CuBit.Foundation;
    package DId   renames CuBit.Device_Identities;
    package M     renames Install_Wizard_Model;
    package Keys  renames CuBit.Keys;
@@ -58,7 +66,7 @@ procedure Main is
    package Codec renames CuBit.CVIF.Codec;
    package Icons renames CuBit.UI.Icons;
    use type IP.Install_State, IP.Install_Step, IP.Install_Outcome, IP.Start_Result,
-            IP.Identity_Proof, IP.Machine_Profile;
+            IP.Identity_Proof, IP.Machine_Profile, IC.Outcome_Kind;
    use type M.Wizard_Step, M.Install_Mode, M.Boot_Splash_Mode, M.Secure_Boot_Policy;
    use type Codec.Decode_Status;
 
@@ -321,36 +329,9 @@ procedure Main is
    function Installer_Available return Boolean is
      (Loan_Ready and then Startup.Installer.Present);
 
-   function IP_Call (Label : Unsigned_32; Words : MessageWords) return Message is
-      Msg : Message :=
-        (tag          => (label => Label, length => IP.Request_Words, protocol => 0,
-                          ipc => <>, reserved => 0),
-         authorityTag => 0,
-         words        => Words,
-         senderDomain => <>);
-   begin
-      Msg.tag := capCall (Startup.Installer.Value, Msg, CuBit.Monotonic.Milliseconds + CALL_DEADLINE_MS);
-      return Msg;
-   end IP_Call;
-
-   function IP_Call_Lent (Label : Unsigned_32; Words : MessageWords; Writable : Boolean) return Message is
-      Msg : Message :=
-        (tag          => (label => Label, length => IP.Request_Words, protocol => 0,
-                          ipc => <>, reserved => 0),
-         authorityTag => 0,
-         words        => Words,
-         senderDomain => <>);
-   begin
-      Msg.tag := CuBit.Memory_Loans.Call_Lending
-        (Startup.Installer.Value, Msg, IP_Loan, Writable => Writable,
-         Deadline => CuBit.Monotonic.Milliseconds + CALL_DEADLINE_MS);
-      return Msg;
-   end IP_Call_Lent;
-
    procedure Scan_Disks is
-      Reply     : Message;
       Item      : IP.Disk_Record;
-      Valid     : Boolean;
+      Out_I     : IC.Call_Outcome;
       Count     : M.Disk_Count := 0;
       Answered  : Boolean := False;
    begin
@@ -365,23 +346,20 @@ procedure Main is
       end if;
 
       for Ord in IP.Disk_Ordinal range 0 .. IP.Disk_Ordinal (M.Max_Disks - 1) loop
-         Reply := IP_Call_Lent (IP.Disk_Info, [Unsigned_64 (Ord), 0, 0, 0], Writable => True);
-         if Reply.tag.label = IP.Reply_OK then
+         IC.Query_Disk_Info
+           (Target      => Startup.Installer.Value,
+            Disk        => Ord,
+            Loan        => IP_Loan,
+            Info        => Item,
+            Outcome     => Out_I,
+            Deadline_Ms => F.Milliseconds (CALL_DEADLINE_MS));
+         if IC.Succeeded (Out_I) then
             Answered := True;
-            declare
-               Shared : constant IP.Page with Import, Address => IP_Loan.Base;
-               Copy   : constant IP.Page := Shared;
-            begin
-               IP.Decode_Disk (Copy, Item, Valid);
-            end;
-            if Valid and then Count < M.Max_Disks then
+            if Count < M.Max_Disks then
                Count := Count + 1;
                State.Disks (Count) := (Ordinal => Ord, Info => Item);
             end if;
-         elsif Reply.tag.label = IP.Reply_No_Device
-           or else Reply.tag.label = IP.Reply_Busy
-           or else Reply.tag.label = IP.Reply_Error
-         then
+         elsif Out_I.Kind in IC.No_Device | IC.Busy | IC.Protocol_Refused then
             Answered := True;
          end if;
       end loop;
@@ -400,7 +378,7 @@ procedure Main is
    procedure Launch_Install is
       Target  : M.Disk_Entry;
       Req     : IP.Install_Request;
-      Reply   : Message;
+      Out_I   : IC.Call_Outcome;
       Started : IP.Start_Result;
    begin
       if not Installer_Available or else State.Num_Disks = 0 then
@@ -421,11 +399,10 @@ procedure Main is
       then
          declare
             P1       : constant String := Pass_Edits.Content (Pass_Input);
-            Seed_Msg : Message := NULL_MESSAGE;
-            Seed_Tag : MessageTag;
-            Blob_Len : Unsigned_64 := 0;
-            Sys_Msg  : Message := NULL_MESSAGE;
-            Sys_Tag  : MessageTag;
+            Seed_W   : MessageWords;
+            Out_S    : Sec.Call_Outcome;
+            Blob_Len : Natural := 0;
+            Sys_W    : MessageWords;
 
             procedure Load_Seed_Input is
                type Page_Bytes is array (0 .. 4_095) of Unsigned_8;
@@ -442,31 +419,48 @@ procedure Main is
          begin
             if P1'Length >= 8 then
                Load_Seed_Input;
-               Seed_Msg.tag :=
-                 (label => SP.Export_Install_Seed_Operation, length => 4, protocol => 0,
-                  ipc => <>, reserved => 0);
-               Seed_Msg.words :=
-                 [Unsigned_64 (P1'Length), 32, SP.Install_Seed_Vault_Empty, 0];
-               Seed_Tag := CuBit.Memory_Loans.Call_Lending
-                 (Startup.Secrets.Value, Seed_Msg, IP_Loan, Writable => True,
-                  Deadline => CuBit.Monotonic.Milliseconds + CALL_DEADLINE_MS);
-               if Seed_Tag = NULL_TAG or else Seed_Tag.label /= SP.Reply_OK
-                 or else Seed_Msg.words (0) < 128 or else Seed_Msg.words (0) > 4_096
+               Sec.Call_Contract
+                 (Target      => Startup.Secrets.Value,
+                  Op          => FCS.Op_Export_Install_Seed,
+                  Words       => [Unsigned_64 (P1'Length), 32, SP.Install_Seed_Vault_Empty, 0],
+                  Word_Count  => 4,
+                  Loan        => IP_Loan,
+                  Reply_Words => Seed_W,
+                  Outcome     => Out_S,
+                  Deadline_Ms => F.Milliseconds (CALL_DEADLINE_MS),
+                  Wipe_After  => False);
+               if not Sec.Succeeded (Out_S)
+                 or else Seed_W (0) < 128 or else Seed_W (0) > 4_096
                then
+                  CuBit.Secure_Zero.Wipe_Span (IP_Loan.Base, 4_096);
                   Wipe_Vault_Inputs;
                   M.Mark_Finished (State, Succeeded => False);
                   Progress := (State => IP.Finished, Outcome => IP.Bad_Request, others => <>);
-                  Set_Status ("secrets.svc refused to seal the initial Vault seed.");
+                  Set_Status ("secrets.svc refused to seal the initial Vault seed (" & Sec.Describe (Out_S) & ").");
                   return;
                end if;
-               Blob_Len := Seed_Msg.words (0);
-               --  IP_Loan now holds ONLY opaque sealed CBVT v2 ciphertext; pass to installer.svc.
-               Reply := IP_Call_Lent (IP.Seed_Vault, [Blob_Len, IP.Seed_Kind_Vault, 0, 0], Writable => False);
-               if Reply.tag.label /= IP.Reply_OK then
+               Blob_Len := Natural (Seed_W (0));
+               declare
+                  Seed_Blob : IP.Byte_Array (1 .. Blob_Len);
+                  Shared    : IP.Byte_Array (1 .. 4_096) with Import, Address => IP_Loan.Base;
+               begin
+                  Seed_Blob := Shared (1 .. Blob_Len);
+                  CuBit.Secure_Zero.Wipe_Span (IP_Loan.Base, 4_096);
+                  --  Seed_Blob holds ONLY opaque sealed CBVT v2 ciphertext; pass to installer.svc.
+                  IC.Stage_Vault_Seed
+                    (Target      => Startup.Installer.Value,
+                     Kind        => IP.Seed_Kind_Vault,
+                     Sealed_Blob => Seed_Blob,
+                     Loan        => IP_Loan,
+                     Outcome     => Out_I,
+                     Deadline_Ms => F.Milliseconds (CALL_DEADLINE_MS));
+                  CuBit.Secure_Zero.Wipe_Span (Seed_Blob'Address, Blob_Len);
+               end;
+               if not IC.Succeeded (Out_I) then
                   Wipe_Vault_Inputs;
                   M.Mark_Finished (State, Succeeded => False);
                   Progress := (State => IP.Finished, Outcome => IP.Bad_Request, others => <>);
-                  Set_Status ("installer.svc rejected the sealed Vault seed.");
+                  Set_Status ("installer.svc rejected the sealed Vault seed (" & IC.Describe (Out_I) & ").");
                   return;
                end if;
 
@@ -474,22 +468,42 @@ procedure Main is
                --  into an opaque sealed Tier_System CBVT v2 blob wrapped with
                --  the same passphrase + recovery key.
                Load_Seed_Input;
-               Sys_Msg.tag :=
-                 (label => SP.Export_Install_Seed_Operation, length => 4, protocol => 0,
-                  ipc => <>, reserved => 0);
-               Sys_Msg.words :=
-                 [Unsigned_64 (P1'Length), 32, SP.Install_Seed_System_Wifi, 0];
-               Sys_Tag := CuBit.Memory_Loans.Call_Lending
-                 (Startup.Secrets.Value, Sys_Msg, IP_Loan, Writable => True,
-                  Deadline => CuBit.Monotonic.Milliseconds + CALL_DEADLINE_MS);
+               Sec.Call_Contract
+                 (Target      => Startup.Secrets.Value,
+                  Op          => FCS.Op_Export_Install_Seed,
+                  Words       => [Unsigned_64 (P1'Length), 32, SP.Install_Seed_System_Wifi, 0],
+                  Word_Count  => 4,
+                  Loan        => IP_Loan,
+                  Reply_Words => Sys_W,
+                  Outcome     => Out_S,
+                  Deadline_Ms => F.Milliseconds (CALL_DEADLINE_MS),
+                  Wipe_After  => False);
                Wipe_Vault_Inputs;
-               if Sys_Tag /= NULL_TAG and then Sys_Tag.label = SP.Reply_OK
-                 and then Sys_Msg.words (0) in 128 .. 4_096
-               then
-                  Reply := IP_Call_Lent
-                    (IP.Seed_Vault, [Sys_Msg.words (0), IP.Seed_Kind_System, 0, 0], Writable => False);
+               if Sec.Succeeded (Out_S) and then Sys_W (0) in 128 .. 4_096 then
+                  declare
+                     Sys_Len  : constant Natural := Natural (Sys_W (0));
+                     Sys_Blob : IP.Byte_Array (1 .. Sys_Len);
+                     Shared   : IP.Byte_Array (1 .. 4_096) with Import, Address => IP_Loan.Base;
+                  begin
+                     Sys_Blob := Shared (1 .. Sys_Len);
+                     CuBit.Secure_Zero.Wipe_Span (IP_Loan.Base, 4_096);
+                     IC.Stage_Vault_Seed
+                       (Target      => Startup.Installer.Value,
+                        Kind        => IP.Seed_Kind_System,
+                        Sealed_Blob => Sys_Blob,
+                        Loan        => IP_Loan,
+                        Outcome     => Out_I,
+                        Deadline_Ms => F.Milliseconds (CALL_DEADLINE_MS));
+                     CuBit.Secure_Zero.Wipe_Span (Sys_Blob'Address, Sys_Len);
+                  end;
                else
-                  Reply := IP_Call (IP.Seed_Vault, [0, IP.Seed_Kind_System, 0, 0]);
+                  CuBit.Secure_Zero.Wipe_Span (IP_Loan.Base, 4_096);
+                  IC.Clear_Vault_Seed
+                    (Target      => Startup.Installer.Value,
+                     Kind        => IP.Seed_Kind_System,
+                     Loan        => IP_Loan,
+                     Outcome     => Out_I,
+                     Deadline_Ms => F.Milliseconds (CALL_DEADLINE_MS));
                end if;
             else
                Wipe_Vault_Inputs;
@@ -497,8 +511,18 @@ procedure Main is
          end;
       else
          Wipe_Vault_Inputs;
-         Reply := IP_Call (IP.Seed_Vault, [0, IP.Seed_Kind_Vault, 0, 0]);
-         Reply := IP_Call (IP.Seed_Vault, [0, IP.Seed_Kind_System, 0, 0]);
+         IC.Clear_Vault_Seed
+           (Target      => Startup.Installer.Value,
+            Kind        => IP.Seed_Kind_Vault,
+            Loan        => IP_Loan,
+            Outcome     => Out_I,
+            Deadline_Ms => F.Milliseconds (CALL_DEADLINE_MS));
+         IC.Clear_Vault_Seed
+           (Target      => Startup.Installer.Value,
+            Kind        => IP.Seed_Kind_System,
+            Loan        => IP_Loan,
+            Outcome     => Out_I,
+            Deadline_Ms => F.Milliseconds (CALL_DEADLINE_MS));
       end if;
 
       Target := State.Disks (State.Selected_Disk);
@@ -531,23 +555,20 @@ procedure Main is
       Req.Keyboard (1 .. Req.Keyboard_Length) := M.Keyboard_Tag (State.Keyboard);
       Req.Timezone (1 .. Req.Timezone_Length) := M.Timezone_IANA (State.Timezone);
 
-      declare
-         Shared : IP.Page with Import, Address => IP_Loan.Base;
-      begin
-         Shared := IP.Encode_Install (Req);
-      end;
-
-      Reply := IP_Call_Lent (IP.Install, [0, 0, 0, 0], Writable => False);
-      if Reply.tag.label /= IP.Reply_OK
-        or else Reply.words (0) > IP.Start_Result'Enum_Rep (IP.Start_Result'Last)
-      then
+      IC.Start_Install
+        (Target      => Startup.Installer.Value,
+         Request     => Req,
+         Loan        => IP_Loan,
+         Result      => Started,
+         Outcome     => Out_I,
+         Deadline_Ms => F.Milliseconds (CALL_DEADLINE_MS));
+      if not IC.Succeeded (Out_I) then
          M.Mark_Finished (State, Succeeded => False);
          Progress := (State => IP.Finished, Outcome => IP.Bad_Request, others => <>);
-         Set_Status ("installer.svc rejected the Install IPC request.");
+         Set_Status ("installer.svc rejected the Install IPC request (" & IC.Describe (Out_I) & ").");
          return;
       end if;
 
-      Started := IP.Start_Result'Enum_Val (Reply.words (0));
       if Started /= IP.Started then
          M.Mark_Finished (State, Succeeded => False);
          Progress := (State => IP.Finished, Outcome => IP.Bad_Request, others => <>);
@@ -561,24 +582,18 @@ procedure Main is
    end Launch_Install;
 
    procedure Poll_Install_Status is
-      Reply : Message;
       P     : IP.Install_Progress;
-      Valid : Boolean;
+      Out_I : IC.Call_Outcome;
    begin
       if not Installer_Available then
          return;
       end if;
-      Reply := IP_Call (IP.Install_Status, [0, 0, 0, 0]);
-      if Reply.tag.label /= IP.Reply_OK or else Reply.tag.length /= IP.Status_Words'Length then
-         return;
-      end if;
-      declare
-         SW : constant IP.Status_Words :=
-           [Reply.words (0), Reply.words (1), Reply.words (2), Reply.words (3)];
-      begin
-         IP.Decode_Status (SW, P, Valid);
-      end;
-      if not Valid then
+      IC.Get_Status
+        (Target      => Startup.Installer.Value,
+         Progress    => P,
+         Outcome     => Out_I,
+         Deadline_Ms => F.Milliseconds (CALL_DEADLINE_MS));
+      if not IC.Succeeded (Out_I) then
          return;
       end if;
       Progress := P;

@@ -107,8 +107,9 @@ package Desktop_Network_Model with SPARK_Mode is
      (Idle, Entering_Passphrase, Storing, Starting, Joining, Waiting_Address, Connected, Failed);
 
    type Failure is
-     (None, Wrong_Passphrase, Out_Of_Range, No_Address, Refused, Not_Supported, Unavailable,
-      Disconnected);
+     (None, Wrong_Passphrase, Out_Of_Range, No_Address, Refused, Not_Supported,
+      No_Radio, Passphrase_Not_Saved, Invalid_Request, Passphrase_Missing,
+      Unavailable, Disconnected);
 
    --  What Desktop submits next.
    type Request is (Nothing, Store_Passphrase, Join, Forget);
@@ -162,14 +163,18 @@ package Desktop_Network_Model with SPARK_Mode is
 
    function Failure_Text (F : Failure) return String is
      (case F is
-         when None             => "",
-         when Wrong_Passphrase => "Wrong passphrase",
-         when Out_Of_Range     => "Out of range",
-         when No_Address       => "No address (DHCP)",
-         when Refused          => "The network refused",
-         when Not_Supported    => "Not supported (WEP/WPA1)",
-         when Unavailable      => "Wi-Fi unavailable",
-         when Disconnected     => "Disconnected");
+         when None                 => "",
+         when Wrong_Passphrase     => "Wrong passphrase",
+         when Out_Of_Range         => "Out of range",
+         when No_Address           => "No address (DHCP)",
+         when Refused              => "The network refused",
+         when Not_Supported        => "Not supported (WEP/WPA1)",
+         when No_Radio             => "No Wi-Fi adapter",
+         when Passphrase_Not_Saved => "Could not save passphrase",
+         when Invalid_Request      => "Invalid Wi-Fi request",
+         when Passphrase_Missing   => "Passphrase required",
+         when Unavailable          => "Wi-Fi service unavailable",
+         when Disconnected         => "Disconnected");
 
    --  Why a join that wifi.svc ended with F failed.
    function Failure_From (F : C.Failure; Handshaking : Boolean) return Failure is

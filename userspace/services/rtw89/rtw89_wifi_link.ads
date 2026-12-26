@@ -56,6 +56,9 @@ package RTW89_Wifi_Link is
    procedure Next_Frame (Kind : out D.Frame_Kind; Frame : out Frame_Buffer; Length : out Natural;
                          Found : out Boolean);
 
+   --  Whether wifi.svc has queued frames waiting in the transmit ring.
+   function TX_Pending return Boolean;
+
    --  The next command wifi.svc has queued, taken synchronously.
    type Pending_Command is record
       Present : Boolean := False;

@@ -128,6 +128,7 @@ begin
          R : IPC.Call_Result;
          Ok_First : Boolean;
          use type CuBit.Handles.ABI.Refusal;
+         use type IPC.Send_Outcome;
          procedure Line (Text : String) is
          begin
             CuBit.Messages.debugPrint ("REFUSAL-BURST: " & Text & ASCII.LF);
@@ -145,11 +146,11 @@ begin
             CuBit.Waits.Sleep_Until (CuBit.Waits.Microseconds (Window_Start * 1_000));
             M.words (0) := Submit_Value - 1;
             Ok_First := IPC.Send_One_Way
-              (Startup.Ipc_Test, M, CuBit.Messages.Wait_Forever) = IPC.Taken;
+              (Startup.Ipc_Test, M, Deadline => IPC.Indefinitely) = IPC.Taken;
             M.words (0) := Submit_Value;
             if not Ok_First
               or else IPC.Send_One_Way
-                (Startup.Ipc_Test, M, CuBit.Messages.Wait_Forever) /= IPC.Taken
+                (Startup.Ipc_Test, M, Deadline => IPC.Indefinitely) /= IPC.Taken
             then
                Line ("FAIL send refused");
             else
@@ -169,7 +170,7 @@ begin
             begin
                for V in 1 .. Backlog loop
                   M.words (0) := Unsigned_64 (V);
-                  if IPC.Send_One_Way (Startup.Ipc_Test, M, 0) = IPC.Taken then
+                  if IPC.Try_Send_Drop_If_Busy (Startup.Ipc_Test, M) = IPC.Taken then
                      Admitted := Unsigned_64 (V);
                      Count := Count + 1;
                   end if;
@@ -246,7 +247,7 @@ begin
                   --  SEND (one-way): told Taken when the server takes it.
                   Line ((if IPC."=" (IPC.Send_One_Way
                                       (Startup.Ipc_Test, M,
-                                       CuBit.Monotonic.Milliseconds + Undelivered_Wait_Ms),
+                                       Timeout => Undelivered_Wait_Ms),
                                     IPC.Taken)
                          then "undelivered one-way send returned"
                          else "FAIL the one-way send was not taken"));
@@ -278,7 +279,7 @@ begin
                   M.words (0) := Submit_Value;
                   if IPC."=" (IPC.Send_One_Way
                                 (Startup.Ipc_Test, M,
-                                 CuBit.Monotonic.Milliseconds + Undelivered_Wait_Ms),
+                                 Timeout => Undelivered_Wait_Ms),
                               IPC.Taken)
                   then
                      Sent := Sent + 1;

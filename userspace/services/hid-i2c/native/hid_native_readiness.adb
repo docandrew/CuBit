@@ -20,7 +20,7 @@ package body HID_Native_Readiness is
    begin
       Message.tag.label := CuBit.Driver_Readiness.Not_Present_Label;
       Queued := CuBit.Handles.IPC."="
-        (CuBit.Handles.IPC.Send_One_Way (Target, Message, Deadline => 0),
+        (CuBit.Handles.IPC.Send_One_Way (Target, Message, Timeout => 20),
          CuBit.Handles.IPC.Taken);
    end Decline_Without_Clock;
 end HID_Native_Readiness;

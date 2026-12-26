@@ -113,11 +113,42 @@
   (service tpm 63 read-write (tier tcb))
   # Capability-confined USB UVC webcam broker & privacy gatekeeper (camera.svc).
   (service camera 64 read-write)
-  # Native Bluetooth daemon (bluetooth.svc, docs/bluetooth.md).
-  (service bluetooth 65 read-write (tier admin))
+  # Native Bluetooth daemon (bluetooth.svc, docs/bluetooth.md):
+  # split explicit admin vs read-only observer roles (FOUND-001.1).
+  (service bluetooth-admin 65 read-write (tier admin))
   # Microphone / audio capture: strictly distinct capability from playback (`mixer` role 9).
   # Playback capability never grants microphone recording access.
   (service audio-capture 66 read-write (tier admin))
+  # Read-only Bluetooth/BLE device, beacon, and telemetry observer (bluetooth.svc).
+  (service bluetooth-observer 67 read-write)
+  # Read-only Deskbar/system camera privacy status observer (camera.svc).
+  (service camera-observer 68 read-write (tier admin))
+  # System-only internal TCB capability links (FOUND-001.1 — zero pkgId branching in procmgr):
+  #   mixer-bt-sink    : bluetooth.svc -> mixer.svc A2DP PCM sink attach/detach
+  #   devmgr-usb-bt    : bluetooth.svc -> devmgr.svc USB Bluetooth HCI endpoint discovery
+  #   devmgr-usb-video : camera.svc -> devmgr.svc USB UVC video endpoint discovery
+  #   hwkey-vault      : secrets.svc -> hwkey.svc FIDO2/PIV hardware vault KEK derivation
+  (service mixer-bt-sink 69 read-write (tier tcb))
+  (service devmgr-usb-bt 70 read-write (tier tcb))
+  (service devmgr-usb-video 71 read-write (tier tcb))
+  (service hwkey-vault 72 read-write (tier tcb))
+  # Wave 0B staged capability roles (activated in procmgr in Wave 9B; zero pkgId branching):
+  #   secrets-builder      : local builder signing callers -> secrets.svc
+  #   secrets-admin        : Safe Deposit Box / vault administration -> secrets.svc
+  #   tls-login-helper     : declared Login_Helper -> tls.svc connection borrowing
+  #   secrets-login-helper : declared Login_Helper -> secrets.svc attested fetch
+  #   tpm-vault            : secrets.svc -> tpm.drv hardware sealing/anti-rollback
+  #   acpi-devices         : devmgr.svc -> acpi.svc startup device/GPIO/HID discovery
+  #   secrets-policy       : procmgr -> secrets.svc identity & scope installation
+  #   tls-policy           : procmgr -> tls.svc scope & login attestation key installation
+  (service secrets-builder 73 read-write (tier tcb))
+  (service secrets-admin 74 read-write (tier admin))
+  (service tls-login-helper 75 read-write (tier tcb))
+  (service secrets-login-helper 76 read-write (tier tcb))
+  (service tpm-vault 77 read-write (tier tcb))
+  (service acpi-devices 78 read-write (tier tcb))
+  (service secrets-policy 79 read-write (tier tcb))
+  (service tls-policy 80 read-write (tier tcb))
   (notification keyboard 1 publish-and-manage)
   (notification mouse 10 publish-and-manage)
   (notification ipc-test-registration 14 publish-and-manage)

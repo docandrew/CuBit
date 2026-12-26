@@ -8,6 +8,6 @@
   version => "0.1.0"
   requests => [
     (service "logstore" "logstore")
-    (service "device-manager" "devmgr")
+    (service "devmgr-usb-video" "devmgr")
     (notification "camera" Notify_Access.Manage "registration")]
   optional => ["logstore" "devmgr"])

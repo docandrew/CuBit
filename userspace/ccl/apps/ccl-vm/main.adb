@@ -1,7 +1,10 @@
+with Ada.Command_Line;
 with CCL.Evaluation;
 with Interfaces; use Interfaces;
 
 with CCL.Catalog;
+with CuBit.Foundation;
+with CuBit.Foundation.App;
 with CuBit.Handles;
 with Startup;
 with CCL.Compiler;
@@ -12,7 +15,6 @@ with CCL.Format;
 with CuBit.Protocols;
 with CCL.Ownership;
 with CCL.VM; use CCL.VM;
-with CuBit.Console_Route;
 with CuBit.Messages; use CuBit.Messages;
 
 procedure Main is
@@ -26,31 +28,37 @@ procedure Main is
    use type CCL.Scheduler.Event_Kind;
    use type CCL.Format.Format_Error;
 
-   Candidate : Program;
-   Checked   : Validated_Program;
-   Error     : Validation_Error;
-   VM_Result : Execution_Result;
-   Source_Result : CCL.Language.Interpretation_Result;
-   All_Passed : Boolean := True;
-begin
-   CuBit.Console_Route.Route_To (Startup.Logstore);
-   debugPrint ("ccl-vm: starting" & LF);
+   procedure Run_VM_Tests
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Now);
+      Candidate : Program;
+      Checked   : Validated_Program;
+      Error     : Validation_Error;
+      VM_Result : Execution_Result;
+      Source_Result : CCL.Language.Interpretation_Result;
+      All_Passed : Boolean := True;
+   begin
+      Done := True;
+      debugPrint ("ccl-vm: starting" & LF);
 
-   Candidate.Length := 4;
-   Candidate.Code (0) :=
-     (Op => Push_Integer, Immediate => 20, others => <>);
-   Candidate.Code (1) :=
-     (Op => Push_Integer, Immediate => 22, others => <>);
-   Candidate.Code (2) :=
-     (Op => Add_Integer, others => <>);
-   Candidate.Code (3) :=
-     (Op => Halt, others => <>);
+      Candidate.Length := 4;
+      Candidate.Code (0) :=
+        (Op => Push_Integer, Immediate => 20, others => <>);
+      Candidate.Code (1) :=
+        (Op => Push_Integer, Immediate => 22, others => <>);
+      Candidate.Code (2) :=
+        (Op => Add_Integer, others => <>);
+      Candidate.Code (3) :=
+        (Op => Halt, others => <>);
 
-   Verify (Candidate, Checked, Error);
-   if Error /= Valid then
-      debugPrint ("ccl-vm: bytecode verification failed" & LF);
-      return;
-   end if;
+      Verify (Candidate, Checked, Error);
+      if Error /= Valid then
+         debugPrint ("ccl-vm: bytecode verification failed" & LF);
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+         return;
+      end if;
 
    Execute (Checked, 16, VM_Result);
    if VM_Result.Status = Completed and then
@@ -205,7 +213,7 @@ begin
          Request.tag :=
            (label => OP_INCREMENT, length => 1, protocol => 0, ipc => <>, reserved => 0);
          Request.words (0) := Unsigned_64 (VM_Result.Request_Argument.Integer);
-         Tag := capCall (Import_Service, Request, Wait_Forever);
+         Tag := capCall (Import_Service, Request, Deadline_After (10_000));
          Complete_Host_Call
            (Checked, State,
             Integer_Constant (Integer_64 (Request.words (0))),
@@ -303,7 +311,7 @@ begin
            (label => CuBit.Protocols.CLOCK_OP_MONOTONIC_MS, length => 1,
             protocol => 0, ipc => <>, reserved => 0);
          Request.words (0) := 0;
-         Tag := capCall (Clock_Service, Request, Wait_Forever);
+         Tag := capCall (Clock_Service, Request, Deadline_After (10_000));
          Response_Valid :=
            Tag /= NULL_TAG and then
            Request.tag.label = REPLY_OK and then
@@ -398,7 +406,7 @@ begin
             Request.tag :=
               (label => OP_INCREMENT, length => 1, protocol => 0, ipc => <>, reserved => 0);
             Request.words (0) := Host_Arg;
-            Tag := capCall (Import_Service, Request, Wait_Forever);
+            Tag := capCall (Import_Service, Request, Deadline_After (10_000));
             CCL.Scheduler.Complete
               (Scheduler, Host_Token,
                Integer_Constant (Integer_64 (Request.words (0))),
@@ -460,7 +468,20 @@ begin
       end if;
    end;
 
-   if All_Passed then
-      debugPrint ("ccl-vm: all tests passed" & LF);
-   end if;
+      if All_Passed then
+         debugPrint ("ccl-vm: all tests passed" & LF);
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Success);
+      else
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+   end Run_VM_Tests;
+
+   procedure Quiesce_VM is null;
+
+   package VM_App is new CuBit.Foundation.App
+     (Route_Console_To_Logstore => True,
+      Step                      => Run_VM_Tests,
+      Quiesce                   => Quiesce_VM);
+begin
+   VM_App.Run;
 end Main;

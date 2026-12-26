@@ -7,6 +7,9 @@ project Models_Vulkan is
    for Source_Dirs use
      (".",
       "build-vulkan/generated",
+      "../../lib/foundation/contracts",
+      "../../lib/foundation",
+      "../../lib/foundation/native",
       "../../ccl/src",
       "../../lib/heap",
       "../../lib/models");

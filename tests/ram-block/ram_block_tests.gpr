@@ -1,13 +1,27 @@
 project Ram_Block_Tests is
    for Languages use ("Ada");
    for Source_Dirs use
-     (".", "fixture", "../block-driver", "../block-driver/fixture",
+     (".", "ring_fixture", "fixture", "../block-driver", "../block-driver/fixture",
+      "../foundation/mock",
       "../../userspace/services/ramdisk",
+      "../../userspace/lib/foundation/contracts",
+      "../../userspace/lib/foundation",
       "../../userspace/runtime/gnat", "../../shared/capabilities");
    for Source_Files use
-     ("cubit-handles.ads", "capability_abi.ads", "capability_abi.adb", "cubit-handles-fixture.ads", "cubit-handles-fixture.adb", "main.adb", "ram_device.ads", "ram_device.adb", "cubit.ads",
-      "cubit-messages.ads", "cubit-memory_grants.ads", "cubit-memory_grants.adb",
-      "cubit-grant_references.ads", "cubit-block_devices.ads", "cubit-block_devices.adb",
+     ("cubit-handles.ads", "capability_abi.ads", "capability_abi.adb",
+      "domain_identities.ads", "domain_identities.adb",
+      "memory_object_abi.ads",
+      "cubit-handles-fixture.ads", "cubit-handles-fixture.adb",
+      "cubit-handles-memory_objects.ads", "cubit-handles-memory_objects.adb",
+      "cubit-memory_loans.ads", "cubit-memory_loans.adb",
+      "cubit-control_events.ads",
+      "main.adb", "ram_device.ads", "ram_device.adb",
+      "ring_fixture.ads", "ring_fixture.adb",
+      "ring_harness.ads", "ring_harness.adb",
+      "cubit.ads", "cubit-messages.ads", "cubit-messages.adb",
+      "cubit-process_ids.ads", "cubit-process_ids.adb",
+      "cubit-memory_grants.ads", "cubit-memory_grants.adb",
+      "cubit-block_devices.ads", "cubit-block_devices.adb",
       "cubit-block_requests.ads", "cubit-block_requests.adb",
       "cubit-block_ring_layout.ads", "cubit-block_ring_layout.adb",
       "cubit-block_ring_channel.ads",
@@ -15,15 +29,20 @@ project Ram_Block_Tests is
       "cubit-submission_queues.ads", "cubit-submission_queues.adb",
       "cubit-channel_rings.ads", "cubit-channel_rings.adb",
       "cubit-slot_rings.ads", "cubit-slot_rings.adb",
-      "cubit-block_work.ads", "cubit-block_driver.ads", "cubit-block_driver.adb",
-      "cubit-block_sync_driver.ads", "cubit-block_sync_driver.adb",
-      "cubit-block_driver_runtime.ads", "cubit-block_driver_runtime.adb",
+      "cubit-barriers.ads", "cubit-barriers.adb",
+      "cubit-block_work.ads",
+      "cubit-foundation.ads",
+      "cubit-foundation-runtime.ads", "cubit-foundation-runtime.adb",
+      "cubit-foundation-lifecycle.ads", "cubit-foundation-lifecycle.adb",
+      "cubit-foundation-block_driver.ads", "cubit-foundation-block_driver.adb",
+      "cubit-foundation-block_endpoint.ads", "cubit-foundation-block_endpoint.adb",
       "cubit-handles-block_fixture.ads", "cubit-handles-block_fixture.adb",
+      "cubit-handles-foundation_fixture.ads", "cubit-handles-foundation_fixture.adb",
       "block_script.ads", "block_script.adb",
       "cubit-device_identities.ads", "cubit-device_identities.adb");
    for Object_Dir use "build";
    for Main use ("main.adb");
    package Compiler is
-      for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnata", "-I-");
+      for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnata", "-gnatwa", "-I-");
    end Compiler;
 end Ram_Block_Tests;

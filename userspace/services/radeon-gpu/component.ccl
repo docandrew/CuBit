@@ -1,6 +1,6 @@
 (Component name => "radeon-gpu" kind => Kind.Driver
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/lib/display"]
+    sources => ["userspace/lib/foundation/contracts" "userspace/lib/foundation" "userspace/lib/foundation/native" "userspace/lib/display"]
     language => Ada_Language.Ada_2022
     frame_pointer => Frame_Pointer.Kept
     debug_info => false)))

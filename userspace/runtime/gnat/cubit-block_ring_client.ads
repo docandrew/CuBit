@@ -16,9 +16,10 @@
 --    - The driver replies with its own server region mapped hardware read-only
 --      in the client (CQ + read arena; Read_Base = Server_Base +
 --      Server_Arena_Offset).
---  On drivers that do not offer rings (for example, multi-unit USB routing),
---  Open_For_Endpoint falls back transparently with Ring_Slot = 0 and
---  Write_Base = Read_Base = Loan.Base so callers use legacy Call_Lending.
+--  Persistent zero-copy rings are mandatory on all block endpoints; if
+--  OP_OPEN_RING or ring setup fails, Open_For_Endpoint cleans up any local
+--  handles it created and returns OK = False, Ring_Slot = 0, and null arena
+--  addresses (no silent legacy fallback).
 --
 --  Mutable ring cursors live in a per-process slot table indexed by Ring_Slot,
 --  so Device_Session remains copy-safe and usable with `in` mode parameters.
@@ -33,9 +34,12 @@ with CuBit.Messages;
 
 package CuBit.Block_Ring_Client is
 
-   --  Allocate Loan and negotiate a producer-owned persistent block ring with
-   --  Endpoint. OK = True whenever Loan is usable (either via persistent ring
-   --  when Ring_Slot /= 0, or via legacy Call_Lending when Ring_Slot = 0).
+   --  Allocate Loan (when not already Ready) and negotiate a producer-owned
+   --  persistent block ring with Endpoint. On success, OK = True and
+   --  Ring_Slot /= 0 with Write_Base and Read_Base pointing to the respective
+   --  arenas. On failure, OK = False, Ring_Slot = 0, Write_Base = Null_Address,
+   --  Read_Base = Null_Address, and any newly allocated handles (including
+   --  Loan if Open_For_Endpoint created it) are closed.
    procedure Open_For_Endpoint
      (Endpoint   : CuBit.Handles.Endpoint;
       Data_Pages : Unsigned_64;
@@ -60,8 +64,9 @@ package CuBit.Block_Ring_Client is
    --  Tear down a ring by slot (does not close Loan).
    procedure Close_Slot (Ring_Slot : in out Unsigned_32);
 
-   --  Execute one block read or write using the persistent ring when
-   --  Ring_Slot /= 0, or legacy Call_Lending when Ring_Slot = 0.
+   --  Execute one block read or write using the active persistent ring
+   --  identified by Ring_Slot (and bound to Endpoint). Fails with OK = False
+   --  if Ring_Slot is not active or is poisoned.
    procedure Transfer
      (Endpoint          : CuBit.Handles.Endpoint;
       Ring_Slot         : Unsigned_32;
@@ -77,8 +82,9 @@ package CuBit.Block_Ring_Client is
       Timed_Out         : out Boolean;
       Deadline          : Unsigned_64 := CuBit.Messages.Wait_Forever);
 
-   --  Execute a cache flush using the persistent ring when Ring_Slot /= 0,
-   --  or legacy OP_FLUSH_DEVICE when Ring_Slot = 0.
+   --  Execute a cache flush using the active persistent ring identified by
+   --  Ring_Slot (and bound to Endpoint). Fails with Durable = False if
+   --  Ring_Slot is not active or is poisoned.
    procedure Flush
      (Endpoint  : CuBit.Handles.Endpoint;
       Ring_Slot : Unsigned_32;

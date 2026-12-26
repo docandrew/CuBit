@@ -46,10 +46,10 @@
     (service "process-observer" "process-observer")
     # Slice C: Hardware security key (PIV/CCID) & TOTP 2FA broker for Greeter.
     (service "hwkey" "hwkey")
-    # Unforgeable Deskbar Camera Active privacy indicator (camera.svc role 64).
-    (service "camera" "camera")
-    # Bluetooth device battery summary in the Deskbar Power section (bluetooth.svc role 65).
-    (service "bluetooth" "bluetooth")
+    # Unforgeable Deskbar Camera Active privacy indicator (read-only observer role).
+    (service "camera-observer" "camera")
+    # Bluetooth device battery summary & radio control in Deskbar (bluetooth-admin role).
+    (service "bluetooth-admin" "bluetooth")
     # Wallpapers and icons (docs/assets.md): read-only, exactly the wallpaper
     # and icon packages on each image's system volume; system.assets.root
     # names the asset root.

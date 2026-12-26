@@ -1,6 +1,9 @@
-with CuBit.Console_Route;
+pragma Ada_2022;
 with Interfaces; use Interfaces;
 
+with CuBit.Foundation;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Protocols; use CuBit.Protocols;
 with CuBit.Handles;
@@ -9,48 +12,51 @@ with Startup;
 
 procedure Main is
    use ASCII;
+   package RT renames CuBit.Foundation.Runtime;
 
-   REPLY_OK     : constant Unsigned_32 := 16#F000#;
-   REPLY_ERROR  : constant Unsigned_32 := 16#F001#;
+   REPLY_OK    : constant Unsigned_32 := 16#F000#;
+   REPLY_ERROR : constant Unsigned_32 := 16#F001#;
 
-   From   : Process_ID;
-   Request : Message;
-   Response : Message;
-   Ignore : Unsigned_64;
    -- Native Rust ABI fixtures, isolated from normal CCL operations. Two
    -- separately launched probes must complete their own full-width echo
    -- before reporting opposite Clock-authority outcomes.
-   RUST_ECHO : constant Unsigned_32 := 16#0C10#;
-   RUST_REPORT : constant Unsigned_32 := 16#0C11#;
-   RUST_ALLOCATION_REPORT : constant Unsigned_32 := 16#0C12#;
-   RUST_HEAP_REPORT : constant Unsigned_32 := 16#0C13#;
+   RUST_ECHO               : constant Unsigned_32 := 16#0C10#;
+   RUST_REPORT             : constant Unsigned_32 := 16#0C11#;
+   RUST_ALLOCATION_REPORT  : constant Unsigned_32 := 16#0C12#;
+   RUST_HEAP_REPORT        : constant Unsigned_32 := 16#0C13#;
    --  A Rust peer's thread probe passed (no_std Rust has no console of its
    --  own since the kernel console is gone, ABI-002: it reports here).
-   RUST_THREADS_REPORT : constant Unsigned_32 := 16#0C14#;
-   Rust_Peers : array (1 .. 2) of Process_ID := [others => No_Process];
-   Rust_Allocation_Passed : array (1 .. 2) of Boolean := [others => False];
-   Rust_Allowed, Rust_Denied : Process_ID := No_Process;
+   RUST_THREADS_REPORT     : constant Unsigned_32 := 16#0C14#;
+   Rust_Peers              : array (1 .. 2) of Process_ID := [others => No_Process];
+   Rust_Allocation_Passed  : array (1 .. 2) of Boolean := [others => False];
+   Rust_Allowed            : Process_ID := No_Process;
+   Rust_Denied             : Process_ID := No_Process;
    --  The first probe's request, answered when its peer finishes.
-   Rust_Reply : CuBit.Handles.Reply := CuBit.Handles.No_Reply;
-   Defer_Reply : Boolean := False;
-   Hello : constant MessageWords :=
+   Rust_Reply              : CuBit.Handles.Reply := CuBit.Handles.No_Reply;
+   Hello                   : constant MessageWords :=
      [16#7266_206F_6C6C_6548#, 16#2174_7375_5220_6D6F#,
       16#8000_0000_FFFF_FFFF#, 16#1234_5678_9ABC_DEF0#];
-begin
-   --  ABI-002: debug text into its logstore ring, never the kernel console.
-   CuBit.Console_Route.Route_Named ("logstore");
-   debugPrint ("ccl-test-host: starting" & LF);
-   Ignore := registerDriver (DRIVER_CCL_TEST, Startup.Registration);
-   if Ignore = Unsigned_64'Last then
-      debugPrint ("ccl-test-host: registration failed" & LF);
-      return;
-   end if;
-   debugPrint ("ccl-test-host: registered" & LF);
 
-   loop
-      receive (From, Request);
-      Response := NULL_MESSAGE;
-      Defer_Reply := False;
+   procedure Init_Test_Host (OK : out Boolean) is
+   begin
+      debugPrint ("ccl-test-host: starting" & LF);
+      OK := True;
+   end Init_Test_Host;
+
+   procedure On_Test_Host_Registered is
+   begin
+      debugPrint ("ccl-test-host: registered" & LF);
+   end On_Test_Host_Registered;
+
+   procedure Handle_Test_Host_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Response    : Message := NULL_MESSAGE;
+      Defer_Reply : Boolean := False;
+   begin
       if Request.tag.label = CCL_TEST_OP_INCREMENT and then
         Request.tag.length >= 1
       then
@@ -121,27 +127,60 @@ begin
          end if;
          Response.tag := (label => REPLY_OK, length => 0, protocol => 0, ipc => <>, reserved => 0);
          if Rust_Allowed /= No_Process and then Rust_Denied /= No_Process then
-            Ignore := replyCap (Rust_Reply, Response);
+            if CuBit.Handles.Valid (Rust_Reply) then
+               RT.Answer_Saved (Rust_Reply, Response);
+               Rust_Reply := CuBit.Handles.No_Reply;
+            end if;
             debugPrint ("TEST: PASS rust-native" & LF);
          elsif Request.words (0) in 1 | 2 then
             -- Keep the first process alive until its peer finishes. A PID is
             -- reusable after exit; it is not a permanent process identity.
             declare
-               Saved : constant CuBit.Handles.IPC.Saved_Reply := CuBit.Handles.IPC.Save_Reply;
+               Kept         : Boolean := False;
+               Ignore_Close : CuBit.Handles.IPC.Close_Result;
+               pragma Unreferenced (Ignore_Close);
             begin
-               if Saved.Saved then
-                  Rust_Reply := Saved.Handle;
+               if CuBit.Handles.Valid (Rust_Reply) then
+                  Ignore_Close := CuBit.Handles.IPC.Close (Rust_Reply);
+                  Rust_Reply := CuBit.Handles.No_Reply;
+               end if;
+               RT.Keep_Reply (Rust_Reply, Kept);
+               if Kept then
                   Defer_Reply := True;
+               else
+                  Rust_Reply := CuBit.Handles.No_Reply;
+                  debugPrint ("TEST: FAIL rust-probe deferred reply" & LF);
                end if;
             end;
-            if not Defer_Reply then
-               debugPrint ("TEST: FAIL rust-probe deferred reply" & LF);
-            end if;
          end if;
       else
          Response.tag :=
            (label => REPLY_ERROR, length => 0, protocol => 0, ipc => <>, reserved => 0);
       end if;
-      if not Defer_Reply then Ignore := reply (From, Response); end if;
-   end loop;
+
+      if not Defer_Reply then
+         RT.Send_Reply (From, Response);
+      end if;
+   end Handle_Test_Host_Request;
+
+   procedure Quiesce_Test_Host is
+      Ignore_Close : CuBit.Handles.IPC.Close_Result;
+      pragma Unreferenced (Ignore_Close);
+   begin
+      if CuBit.Handles.Valid (Rust_Reply) then
+         Ignore_Close := CuBit.Handles.IPC.Close (Rust_Reply);
+         Rust_Reply := CuBit.Handles.No_Reply;
+      end if;
+   end Quiesce_Test_Host;
+
+   package Test_Host_Service is new CuBit.Foundation.Service
+     (Service_Role              => CuBit.Foundation.Role_ID (DRIVER_CCL_TEST),
+      Max_Carried_Handles       => 0,
+      Route_Console_To_Logstore => True,
+      Init                      => Init_Test_Host,
+      On_Registered             => On_Test_Host_Registered,
+      Handle_Request            => Handle_Test_Host_Request,
+      Quiesce                   => Quiesce_Test_Host);
+begin
+   Test_Host_Service.Run (Startup.Registration);
 end Main;

@@ -1,4 +1,4 @@
 (Component name => "mixer" kind => (Kind.Service Launcher.Device_Manager)
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/ccl/src" "userspace/lib/audio-vst" "userspace/lib/bluetooth"]
+    sources => ["userspace/lib/foundation" "userspace/lib/foundation/native" "userspace/lib/foundation/contracts" "userspace/ccl/src" "userspace/lib/audio-vst" "userspace/lib/bluetooth"]
     language => Ada_Language.Ada_2022)))

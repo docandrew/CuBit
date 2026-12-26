@@ -5,22 +5,36 @@ project Virtio_GPU is
     for Languages use ("Ada");
     type Test_Mode_Type is ("production", "delayed", "clear-failure", "vblank", "init-failure");
     Test_Mode : Test_Mode_Type := external ("CUBIT_GPU_TEST_MODE", "production");
+    Foundation_Dirs :=
+      ("../../lib/foundation/contracts",
+       "../../lib/foundation",
+       "../../lib/foundation/native");
     case Test_Mode is
         when "production" =>
             for Object_Dir use CuBit_Arch.Build_Subdir;
-            for Source_Dirs use ("../../lib/display", ".", "production", CuBit_Arch.Build_Subdir & "/generated");
+            for Source_Dirs use
+              ("../../lib/display", ".", "production", CuBit_Arch.Build_Subdir & "/generated") &
+              Foundation_Dirs;
         when "delayed" =>
             for Object_Dir use CuBit_Arch.Build_Subdir & "-delayed";
-            for Source_Dirs use ("../../lib/display", ".", "test-delayed", CuBit_Arch.Build_Subdir & "/generated");
+            for Source_Dirs use
+              ("../../lib/display", ".", "test-delayed", CuBit_Arch.Build_Subdir & "/generated") &
+              Foundation_Dirs;
         when "clear-failure" =>
             for Object_Dir use CuBit_Arch.Build_Subdir & "-clear-failure";
-            for Source_Dirs use ("../../lib/display", ".", "test-clear-failure", CuBit_Arch.Build_Subdir & "/generated");
+            for Source_Dirs use
+              ("../../lib/display", ".", "test-clear-failure", CuBit_Arch.Build_Subdir & "/generated") &
+              Foundation_Dirs;
         when "vblank" =>
             for Object_Dir use CuBit_Arch.Build_Subdir & "-vblank";
-            for Source_Dirs use ("../../lib/display", ".", "test-vblank", CuBit_Arch.Build_Subdir & "/generated");
+            for Source_Dirs use
+              ("../../lib/display", ".", "test-vblank", CuBit_Arch.Build_Subdir & "/generated") &
+              Foundation_Dirs;
         when "init-failure" =>
             for Object_Dir use CuBit_Arch.Build_Subdir & "-init-failure";
-            for Source_Dirs use ("../../lib/display", ".", "test-init-failure", CuBit_Arch.Build_Subdir & "/generated");
+            for Source_Dirs use
+              ("../../lib/display", ".", "test-init-failure", CuBit_Arch.Build_Subdir & "/generated") &
+              Foundation_Dirs;
     end case;
     for Main use ("main.adb");
     for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;

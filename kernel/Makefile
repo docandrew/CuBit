@@ -1255,8 +1255,8 @@ $(eval $(call ccl_program,../userspace/apps/bench-storage,bench-storage.app,))
 fs-bench-ada: isodir/boot/fs-bench-ada.app
 $(eval $(call ccl_program,../userspace/apps/fs-bench-ada,fs-bench-ada.app,))
 
-bench-load: user_runtime ccl-manifest
-	mkdir -p ../userspace/apps/bench-load/build
+bench-load: user_runtime ccl-manifest ccl-sign
+	mkdir -p ../userspace/apps/bench-load/build isodir/boot
 	$(call compile_ccl_manifest,../userspace/apps/bench-load)
 	$(NATIVE_GPRBUILD) -p -P ../userspace/apps/bench-load/bench_load.gpr
 	cp ../userspace/apps/bench-load/build/bench-load.app isodir/boot/bench-load.app
@@ -1267,6 +1267,9 @@ bench-load: user_runtime ccl-manifest
 	cp ../userspace/apps/bench-load/build/bench-burn.app isodir/boot/bench-burn.app
 	cp ../userspace/apps/bench-load/build/bench-lock-self.app isodir/boot/bench-lock-self.app
 	cp ../userspace/apps/bench-load/build/bench-lock-mutual.app isodir/boot/bench-lock-mutual.app
+	@if [ -n "$(CUBIT_SIGNING)" ] && [ -f "$(CUBIT_SIGNING)/builder.key" ]; then \
+		$(SIGN_PROGRAMS); \
+	fi
 
 .PHONY : bench-audio
 bench-audio: isodir/boot/bench-audio.app
@@ -3764,7 +3767,7 @@ CCL_WORKSPACE_SAMPLES := $(sort $(wildcard ../userspace/ccl/samples/*.ccl))
 check-image-apps:
 	python3 -I ../tests/image-apps/check_launch_programs.py ..
 
-iso: check-image-apps cubit-boot ccl-image ccl-sign ../images/cubit-live.ccl $(CCL_IMAGE_CATALOG) cubit_kernel $(LAPTOP_LIVE_STAGE1) $(LAPTOP_LIVE_STAGE2) intel-gpu radeon-gpu config-storage teapots calculator lexicon dictionary bible debugger installer install-app install-efi installed-initrd $(LAPTOP_LIVE_RW_DISK) $(DESKTOP_ASSETS)
+iso: foundation-audit check-image-apps cubit-boot ccl-image ccl-sign ../images/cubit-live.ccl $(CCL_IMAGE_CATALOG) cubit_kernel $(LAPTOP_LIVE_STAGE1) $(LAPTOP_LIVE_STAGE2) intel-gpu radeon-gpu config-storage teapots calculator lexicon dictionary bible debugger installer install-app install-efi installed-initrd $(LAPTOP_LIVE_RW_DISK) $(DESKTOP_ASSETS)
 	$(SIGN_PROGRAMS)
 	CUBIT_SIGNING=$(CUBIT_SIGNING) LADYBIRD_STAGE="$(LADYBIRD_STAGE)" CUBIT_DEV_MTLS_DIR="$(CUBIT_DEV_MTLS_DIR)" LIVE_MODEL_GGUF="$(LIVE_MODEL_GGUF)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)"
 
@@ -3945,7 +3948,11 @@ build/gate/check-declarations.stamp: $(DECLARATION_INPUTS) $(wildcard isodir/boo
 test-console-shipped: world
 	python3 ../tests/test-console/check-shipped.py
 
-world: check-declarations test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel cubit-boot doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem ata nvme ufs installer virtio-net virtio-gpu netstack wget devices power-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files text calculator lexicon dictionary bible config-inspector procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets tpm power agent ccl-remote cpu-times-check boot-timeline rust-probe debug-demo-rs metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img boot-img
+.PHONY : foundation-audit
+foundation-audit:
+	bash ../tests/foundation/run.sh
+
+world: check-declarations foundation-audit test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel cubit-boot doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem ata nvme ufs installer virtio-net virtio-gpu netstack wget devices power-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files text calculator lexicon dictionary bible config-inspector procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets tpm power agent ccl-remote cpu-times-check boot-timeline rust-probe debug-demo-rs metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img boot-img
 	$(SIGN_PROGRAMS)
 
 .PHONY : headless-test

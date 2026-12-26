@@ -32,15 +32,22 @@ package body Storage_Requests is
       Ignored := reply (Sender, CuBit.Block_Requests.Status_Reply (False, 0));
    end Refuse;
 
-   procedure Poll (Progressed : out Boolean) is
+   procedure Tick (Progressed : out Boolean) is
       Optical_Progress, Disk_Progress, CCID_Progress, FIDO_Progress,
-      HID_Power_Progress, Music_Progress, Video_Progress, BT_Progress, Found : Boolean;
-      Sender : Process_ID;
-      Request : Message;
-      Owner : Process_ID;
+      HID_Power_Progress, Music_Progress, Video_Progress, BT_Progress : Boolean;
    begin
-      Optical_Service.Complete (Optical_Progress);
-      USB_Disk_Service.Complete (Disk_Progress);
+      Disarm_Rings;
+      Optical_Progress := False;
+      Disk_Progress := False;
+      if Optical_Service.Busy then
+         Optical_Service.Complete (Optical_Progress);
+         USB_Disk_Service.Complete (Disk_Progress);
+      else
+         USB_Disk_Service.Complete (Disk_Progress);
+         if not USB_Disk_Service.Busy then
+            Optical_Service.Complete (Optical_Progress);
+         end if;
+      end if;
       CCID_Service.Complete (CCID_Progress);
       FIDO_Service.Complete (FIDO_Progress);
       HID_Power_Service.Complete (HID_Power_Progress);
@@ -51,21 +58,57 @@ package body Storage_Requests is
         or else CCID_Progress or else FIDO_Progress
         or else HID_Power_Progress or else Music_Progress
         or else Video_Progress or else BT_Progress;
+   end Tick;
+
+   function Any_Ring_Work_Pending return Boolean is
+     (Optical_Service.Any_Ring_Work_Pending
+      or else USB_Disk_Service.Any_Ring_Work_Pending);
+
+   procedure Arm_Rings (Work_Pending : out Boolean) is
+      Optical_Pending : Boolean := False;
+      Disk_Pending    : Boolean := False;
+   begin
+      Work_Pending := False;
+      Optical_Service.Arm_Rings (Optical_Pending);
+      if Optical_Pending then
+         Work_Pending := True;
+         return;
+      end if;
+      USB_Disk_Service.Arm_Rings (Disk_Pending);
+      if Disk_Pending then
+         Optical_Service.Disarm_Rings;
+         Work_Pending := True;
+      end if;
+   end Arm_Rings;
+
+   procedure Disarm_Rings is
+   begin
+      Optical_Service.Disarm_Rings;
+      USB_Disk_Service.Disarm_Rings;
+   end Disarm_Rings;
+
+   procedure Quiesce is
+   begin
+      Disarm_Rings;
+      USB_Disk_Service.Close_All_Rings;
+      Optical_Service.Close_All_Rings;
+   end Quiesce;
+
+   function Can_Poll return Boolean is
       --  BT_Service and USB_Video_Service enforce per-service busy checks inside
       --  their own Serve handlers (allowing non-blocking status/poll ops while a
       --  TX or UVC control transfer is in flight, preventing cross-service HOL stalls).
-      if Optical_Service.Busy or else USB_Disk_Service.Busy
-        or else CCID_Service.Busy or else FIDO_Service.Busy
-        or else HID_Power_Service.Busy
-        or else XHCI.Storage_Busy
-      then
-         return;
-      end if;
-      Poll_Service_Request (Sender, Request, Found);
-      if not Found then
-         return;
-      end if;
-      Progressed := True;
+     (not (Optical_Service.Busy or else USB_Disk_Service.Busy
+           or else CCID_Service.Busy or else FIDO_Service.Busy
+           or else HID_Power_Service.Busy
+           or else XHCI.Storage_Busy));
+
+   procedure Handle_Request
+     (Sender  : Process_ID;
+      Request : Message)
+   is
+      Owner : Process_ID;
+   begin
       if Request.authorityTag = CuBit.USB_BT_Protocol.BT_Badge
         and then Request.senderDomain = DI.System_Domain
       then
@@ -108,13 +151,21 @@ package body Storage_Requests is
       if Owner = No_Process or else Sender /= Owner then
          Refuse (Sender);
       elsif Units.Unit_Of (Request.authorityTag) /= Units.No_Unit then
-         USB_Disk_Service.Serve (Sender, Request, Units.Unit_Of (Request.authorityTag));
+         if USB_Disk_Service.Busy then
+            Refuse (Sender);
+         else
+            USB_Disk_Service.Serve (Sender, Request, Units.Unit_Of (Request.authorityTag));
+         end if;
       elsif Request.authorityTag = 0 and then XHCI.Optical_Selected then
-         Optical_Service.Serve (Sender, Request);
+         if Optical_Service.Busy then
+            Refuse (Sender);
+         else
+            Optical_Service.Serve (Sender, Request);
+         end if;
       else
          --  Any other badge (the whole-device grant is never minted on
          --  this endpoint), or no boot medium: nothing to reach.
          Refuse (Sender);
       end if;
-   end Poll;
+   end Handle_Request;
 end Storage_Requests;

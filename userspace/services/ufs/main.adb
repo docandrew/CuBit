@@ -10,20 +10,21 @@
 --  per stage: controller version, link up, device descriptor, units,
 --  INQUIRY, capacity, partition table. Then it serves the first enabled
 --  logical unit as a Block.Device.V1 device, read only except through the
---  block write grant (UFS_Service).
+--  block write grant (UFS_Service) on CuBit.Foundation.Block_Driver.
 ------------------------------------------------------------------------------
-with CuBit.Console_Route;
+pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
 
-with CuBit.Messages; use CuBit.Messages;
-with CuBit.Process_Calls;
-with CuBit.Process_Events;
-with CuBit.Busy_Poll;
+with CuBit.Block_Requests;
+with CuBit.Block_Work;
+with CuBit.Device_Identities;
 with CuBit.Device_Interrupts;
-with CuBit.Driver_Readiness;
+with CuBit.Foundation;
+with CuBit.Foundation.Block_Driver;
+with CuBit.Foundation.Lifecycle;
+with CuBit.Handles;
 with CuBit.Handles.Devices;
-with CuBit.Handles.IPC;
 with CuBit.Launch_Configurations;
 with Launch_Configuration;
 with Startup;
@@ -31,8 +32,8 @@ with UFSHCI; use UFSHCI;
 with UFS_Controller; use UFS_Controller;
 with UFS_Identify;
 with UFS_Layout;
-with UFS_Quirks;
 with UFS_Log;
+with UFS_Quirks;
 with UFS_Service;
 with UFS_Text; use UFS_Text;
 
@@ -46,30 +47,13 @@ procedure Main is
    Four_GiB : constant := 2 ** 32;
    Link_Startup_Attempts : constant := 3;
    --  How long to sleep between polls while a polled request is in flight.
-   Poll_Interval_Milliseconds : constant := 1;
+   Poll_Interval_Milliseconds : constant CuBit.Foundation.Milliseconds := 1;
    --  Safety wakeup ceiling when MSI completion interrupts are active (only
    --  needed to notice the 30 s SCSI command expiry if an interrupt is lost).
-   Interrupt_Safety_Milliseconds : constant := 100;
+   Interrupt_Safety_Milliseconds : constant CuBit.Foundation.Milliseconds := 100;
 
-   procedure Report (Label : Unsigned_32) is
-      Ignored : MessageTag;
-   begin
-      Ignored := capSend
-        (Startup.Ready,
-         (tag => (label => Label, length => 0, protocol => 0, ipc => <>,
-                  reserved => 0),
-          authorityTag => 0, words => [others => 0], senderDomain => <>),
-         Wait_Forever);
-   end Report;
-
-   --  Declines the controller after a failed stage was logged.
-   procedure Decline is
-      Ignored : Unsigned_64;
-   begin
-      UFS_Log.Summary (", controller declined");
-      Report (CuBit.Driver_Readiness.Not_Present_Label);
-      CuBit.Process_Calls.Exit_Process;
-   end Decline;
+   Version_Info      : Interface_Version;
+   Hardware_Attached : Boolean := False;
 
    --  The registers that explain a failed enable, UIC command or list start.
    function Controller_State return String is
@@ -93,7 +77,7 @@ procedure Main is
 
    --  DME_GET of a local attribute (zero if it fails).
    function Attribute (Item : UIC_Attribute) return Register_Value is
-      Value : Register_Value;
+      Value  : Register_Value;
       Result : Step_Result;
    begin
       UIC (DME_Get, Attribute_Argument (Item), 0, Value, Result);
@@ -102,7 +86,7 @@ procedure Main is
 
    --  DME_PEER_GET of a peer attribute (zero if it fails).
    function Peer_Attribute (Item : UIC_Attribute) return Register_Value is
-      Value : Register_Value;
+      Value  : Register_Value;
       Result : Step_Result;
    begin
       UIC (DME_Peer_Get, Attribute_Argument (Item), 0, Value, Result);
@@ -202,10 +186,10 @@ procedure Main is
 
    procedure Start_Link (Config : LC.Generic_PCI_Configuration; Up : out Boolean)
    is
-      Value : Register_Value;
-      Result : Step_Result := Step_Failed;
+      Value       : Register_Value;
+      Result      : Step_Result := Step_Failed;
       LCC_Cleared : Boolean := False;
-      Attempts : Natural := 0;
+      Attempts    : Natural := 0;
    begin
       Up := False;
       if UFS_Quirks.Disables_TX_LCC (Config.Vendor, Config.Device)
@@ -254,170 +238,203 @@ procedure Main is
      (Hex (Location / 2 ** 8, 2) & ":" & Hex ((Location / 2 ** 3) mod 2 ** 5, 2)
       & "." & Hex (Location mod 2 ** 3, 1));
 
-   Config : LC.Generic_PCI_Configuration;
-   Configured, Mapped, Up, Ready : Boolean := False;
-   Result : Step_Result;
-   Caps : Controller_Capabilities;
-   Raw_Capabilities, Raw_Version : Register_Value;
-   Version_Info : Interface_Version;
-   Device : UFS_Identify.Identity;
-   Progressed : Boolean;
-   IRQ : CuBit.Device_Interrupts.Receiver := CuBit.Device_Interrupts.No_Receiver;
-   IRQ_Enabled : Boolean := False;
-   Ignored_IRQ : Unsigned_64;
-   pragma Unreferenced (Ignored_IRQ);
-begin
-   --  ABI-002: debug text into its logstore ring, never the kernel console.
-   CuBit.Console_Route.Route_Named ("logstore");
-   --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
-   --  the process when a receive returns it (CuBit.Messages).
-   CuBit.Messages.Exit_On_Stop;
-   CuBit.Busy_Poll.Calibrate;
-   CuBit.Launch_Configurations.Get (Config, Configured);
-   if not Configured or else Config.Window_Total < 1
-     or else Config.Windows (1).Bytes < Register_Block_Bytes
-     or else Config.DMA.Bytes < UFS_Layout.Region_Bytes
-     or else Config.DMA_Virtual = 0
-   then
-      UFS_Log.Failed
-        (UFS_Log.Identify, "launch-config",
-         UFS_Log.Field ("valid", Boolean'Pos (Configured)) &
-         UFS_Log.Field ("windows", Unsigned_64 (Config.Window_Total)) &
-         UFS_Log.Hex_Field ("dma", Config.DMA.Bytes, 8));
-      Decline;
-      return;
-   end if;
+   procedure Probe_And_Init
+     (Present   : out Boolean;
+      IRQ       : out CuBit.Handles.Interrupt;
+      IRQ_Count : out Positive;
+      State     : out CuBit.Block_Requests.Device_State;
+      Identity  : out CuBit.Device_Identities.Identity)
+   is
+      Config           : LC.Generic_PCI_Configuration;
+      Configured       : Boolean := False;
+      Mapped           : Boolean := False;
+      Up               : Boolean := False;
+      Ready            : Boolean := False;
+      Result           : Step_Result;
+      Caps             : Controller_Capabilities;
+      Raw_Capabilities : Register_Value;
+      Raw_Version      : Register_Value;
+      Device           : UFS_Identify.Identity;
+      IRQ_Enabled      : Boolean := False;
 
-   Mapped := CuBit.Handles.Devices.Map_Device
-     (Startup.Registers, Config.Windows (1).First, Register_Virtual,
-      (Config.Windows (1).Bytes + Page_Bytes - 1) / Page_Bytes,
-      Read_Only => False);
-   if not Mapped then
-      UFS_Log.Failed (UFS_Log.Identify, "map-refused",
-                      UFS_Log.Hex_Field ("bar0", Config.Windows (1).First, 12));
-      Decline;
-      return;
-   end if;
-   Attach (To_Address (Register_Virtual),
-           To_Address (Integer_Address (Config.DMA_Virtual)), Config.DMA.First);
-
-   Raw_Capabilities := Read (Capabilities);
-   Raw_Version := Read (Version);
-   Caps := Decode_Capabilities (Raw_Capabilities);
-   Version_Info := Decode_Version (Raw_Version);
-   declare
-      Identity : constant String :=
-        " pci=" & Hex (Config.Vendor, 4) & ":" & Hex (Config.Device, 4) &
-        UFS_Log.Hex_Field ("rev", Config.Revision, 2) &
-        " at=" & Location_Text (Config.Location) &
-        " bar0=" & Size (Config.Windows (1).Bytes) &
-        " irq=" & Delivery_Text (Config.Delivery) &
-        " ufshci=" & Decimal (Unsigned_64 (Version_Info.Major)) & "." &
-        Decimal (Unsigned_64 (Version_Info.Minor)) &
-        " slots=" & Decimal (Unsigned_64 (Caps.Transfer_Slots)) & "/" &
-        Decimal (Unsigned_64 (Caps.Task_Slots)) &
-        UFS_Log.Field ("dma64", Boolean'Pos (Caps.Addressing_64)) &
-        UFS_Log.Hex_Field ("cap", Unsigned_64 (Raw_Capabilities), 8) &
-        UFS_Log.Hex_Field ("ver", Unsigned_64 (Raw_Version), 8);
+      procedure Log_Decline is
+      begin
+         UFS_Log.Summary (", controller declined");
+      end Log_Decline;
    begin
-      if not Supported (Version_Info) then
-         UFS_Log.Failed (UFS_Log.Identify, "ufshci-too-old", Identity);
-         Decline;
-         return;
-      elsif Caps.Transfer_Slots < UFS_Layout.Driver_Slots then
-         UFS_Log.Failed (UFS_Log.Identify, "too-few-slots", Identity);
-         Decline;
-         return;
-      elsif not Caps.Addressing_64
-        and then Config.DMA.First + Config.DMA.Bytes > Four_GiB
+      Present   := False;
+      IRQ       := CuBit.Handles.No_Interrupt;
+      IRQ_Count := 1;
+      State     := (Presence => CuBit.Block_Requests.Faulted);
+      Identity  := CuBit.Device_Identities.No_Identity;
+
+      CuBit.Launch_Configurations.Get (Config, Configured);
+      if not Configured or else Config.Window_Total < 1
+        or else Config.Windows (1).Bytes < Register_Block_Bytes
+        or else Config.DMA.Bytes < UFS_Layout.Region_Bytes
+        or else Config.DMA_Virtual = 0
       then
-         UFS_Log.Failed (UFS_Log.Identify, "dma-above-4g",
-                         Identity & UFS_Log.Hex_Field ("dma", Config.DMA.First, 12));
-         Decline;
+         UFS_Log.Failed
+           (UFS_Log.Identify, "launch-config",
+            UFS_Log.Field ("valid", Boolean'Pos (Configured)) &
+            UFS_Log.Field ("windows", Unsigned_64 (Config.Window_Total)) &
+            UFS_Log.Hex_Field ("dma", Config.DMA.Bytes, 8));
+         Log_Decline;
          return;
       end if;
-      UFS_Log.Passed (UFS_Log.Identify, Identity);
-   end;
 
-   Enable (Result);
-   if Result /= Step_Done then
-      UFS_Log.Failed (UFS_Log.Enable, Step_Text (Result), Controller_State);
-      Decline;
-      return;
-   end if;
-   UFS_Log.Passed (UFS_Log.Enable);
-   Start_Link (Config, Up);
-   if not Up then
-      Decline;
-      return;
-   end if;
-   Start_Lists (Result);
-   if Result /= Step_Done then
-      UFS_Log.Failed (UFS_Log.Lists, Step_Text (Result), Controller_State);
-      Decline;
-      return;
-   end if;
-   UFS_Log.Passed (UFS_Log.Lists);
+      Mapped := CuBit.Handles.Devices.Map_Device
+        (Startup.Registers, Config.Windows (1).First, Register_Virtual,
+         (Config.Windows (1).Bytes + Page_Bytes - 1) / Page_Bytes,
+         Read_Only => False);
+      if not Mapped then
+         UFS_Log.Failed (UFS_Log.Identify, "map-refused",
+                         UFS_Log.Hex_Field ("bar0", Config.Windows (1).First, 12));
+         Log_Decline;
+         return;
+      end if;
 
-   --  Keep IE masked during bring-up (all bring-up commands spin directly on
-   --  UTRLDBR / IS); enable MSI completion interrupts once serving begins.
-   Enable_Interrupts (0);
-   Acknowledge (Pending_Interrupts);
-   Report (CuBit.Driver_Readiness.Ready_Label);
+      Attach (To_Address (Register_Virtual),
+              To_Address (Integer_Address (Config.DMA_Virtual)), Config.DMA.First);
+      Hardware_Attached := True;
 
-   UFS_Identify.Identify (Device, Ready);
-   if Ready then
-      Shift_High_Speed_Gear;
-      UFS_Identify.Report_Partitions (Device);
-      UFS_Service.Start (Device);
-      if Startup.Completion.Present
-        and then Config.Delivery in LC.MSI | LC.MSI_X
-      then
-         IRQ := CuBit.Device_Interrupts.Open
-           (Startup.Completion.Value, Bind_To_Thread => True);
-         if CuBit.Device_Interrupts.Is_Open (IRQ) then
+      Raw_Capabilities := Read (Capabilities);
+      Raw_Version      := Read (Version);
+      Caps             := Decode_Capabilities (Raw_Capabilities);
+      Version_Info     := Decode_Version (Raw_Version);
+      declare
+         Identity_Text : constant String :=
+           " pci=" & Hex (Config.Vendor, 4) & ":" & Hex (Config.Device, 4) &
+           UFS_Log.Hex_Field ("rev", Config.Revision, 2) &
+           " at=" & Location_Text (Config.Location) &
+           " bar0=" & Size (Config.Windows (1).Bytes) &
+           " irq=" & Delivery_Text (Config.Delivery) &
+           " ufshci=" & Decimal (Unsigned_64 (Version_Info.Major)) & "." &
+           Decimal (Unsigned_64 (Version_Info.Minor)) &
+           " slots=" & Decimal (Unsigned_64 (Caps.Transfer_Slots)) & "/" &
+           Decimal (Unsigned_64 (Caps.Task_Slots)) &
+           UFS_Log.Field ("dma64", Boolean'Pos (Caps.Addressing_64)) &
+           UFS_Log.Hex_Field ("cap", Unsigned_64 (Raw_Capabilities), 8) &
+           UFS_Log.Hex_Field ("ver", Unsigned_64 (Raw_Version), 8);
+      begin
+         if not Supported (Version_Info) then
+            UFS_Log.Failed (UFS_Log.Identify, "ufshci-too-old", Identity_Text);
+            Log_Decline;
+            return;
+         elsif Caps.Transfer_Slots < UFS_Layout.Driver_Slots then
+            UFS_Log.Failed (UFS_Log.Identify, "too-few-slots", Identity_Text);
+            Log_Decline;
+            return;
+         elsif not Caps.Addressing_64
+           and then Config.DMA.First + Config.DMA.Bytes > Four_GiB
+         then
+            UFS_Log.Failed (UFS_Log.Identify, "dma-above-4g",
+                            Identity_Text & UFS_Log.Hex_Field ("dma", Config.DMA.First, 12));
+            Log_Decline;
+            return;
+         end if;
+         UFS_Log.Passed (UFS_Log.Identify, Identity_Text);
+      end;
+
+      Enable (Result);
+      if Result /= Step_Done then
+         UFS_Log.Failed (UFS_Log.Enable, Step_Text (Result), Controller_State);
+         Log_Decline;
+         return;
+      end if;
+      UFS_Log.Passed (UFS_Log.Enable);
+
+      Start_Link (Config, Up);
+      if not Up then
+         Log_Decline;
+         return;
+      end if;
+
+      Start_Lists (Result);
+      if Result /= Step_Done then
+         UFS_Log.Failed (UFS_Log.Lists, Step_Text (Result), Controller_State);
+         Log_Decline;
+         return;
+      end if;
+      UFS_Log.Passed (UFS_Log.Lists);
+
+      --  Keep IE masked during bring-up (all bring-up commands spin directly on
+      --  UTRLDBR / IS); enable MSI completion interrupts once serving begins.
+      Enable_Interrupts (0);
+      Acknowledge (Pending_Interrupts);
+
+      UFS_Identify.Identify (Device, Ready);
+      if Ready then
+         Shift_High_Speed_Gear;
+         UFS_Identify.Report_Partitions (Device);
+         UFS_Service.Configure (Device, State, Identity);
+         if Startup.Completion.Present
+           and then Config.Delivery in LC.MSI | LC.MSI_X
+           and then CuBit.Device_Interrupts.Block_Of (Startup.Completion.Value).Valid
+         then
+            IRQ := Startup.Completion.Value;
+            IRQ_Count := 1;
             Acknowledge (Pending_Interrupts);
             Enable_Interrupts (Handled_Interrupts (Version_Info));
             IRQ_Enabled := True;
          end if;
+         UFS_Log.Summary (", serving lun " & Decimal (Unsigned_64 (Device.Unit)) &
+                          ", writes by grant, " &
+                          (if IRQ_Enabled then "irq=" & Delivery_Text (Config.Delivery)
+                           else "polled"));
+      else
+         UFS_Log.Summary (", nothing served");
       end if;
-      UFS_Log.Summary (", serving lun " & Decimal (Unsigned_64 (Device.Unit)) &
-                       ", writes by grant, " &
-                       (if IRQ_Enabled then "irq=" & Delivery_Text (Config.Delivery)
-                        else "polled"));
-   else
-      UFS_Log.Summary (", nothing served");
-   end if;
 
-   CuBit.Handles.IPC.Accept_Handles (4);
-   loop
-      --  Drain the thread-bound IRQ notification and acknowledge pending IS
-      --  bits BEFORE polling UTRLDBR, so any completion after Poll cannot lose
-      --  its MSI wakeup edge before Wait_For_Work sleeps.
-      if IRQ_Enabled then
-         Ignored_IRQ := CuBit.Device_Interrupts.Poll (IRQ);
-      end if;
-      declare
-         Sources : constant Register_Value :=
-           Pending_Interrupts and Handled_Interrupts (Version_Info);
-      begin
-         if Sources /= 0 then
-            Acknowledge (Sources);
-            if (Sources and Fatal_Errors (Version_Info)) /= 0 then
-               UFS_Log.Note ("fatal error" &
-                             UFS_Log.Hex_Field ("is", Unsigned_64 (Sources), 8));
-            end if;
+      Present := True;
+   end Probe_And_Init;
+
+   procedure On_IRQ
+     (Bits : Unsigned_64;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Bits, Done);
+      Sources : constant Register_Value :=
+        Pending_Interrupts and Handled_Interrupts (Version_Info);
+   begin
+      if Sources /= 0 then
+         Acknowledge (Sources);
+         if (Sources and Fatal_Errors (Version_Info)) /= 0 then
+            UFS_Log.Note ("fatal error" &
+                          UFS_Log.Hex_Field ("is", Unsigned_64 (Sources), 8));
          end if;
-      end;
-      UFS_Service.Poll (Progressed);
-      if not Progressed then
-         UFS_Service.Wait_For_Work
-           (if not UFS_Service.Outstanding then Wait_Forever
-            elsif IRQ_Enabled then Deadline_After (Interrupt_Safety_Milliseconds)
-            else Deadline_After (Poll_Interval_Milliseconds));
-         --  Kernel notices (a Stop among them) are read, not left to wake
-         --  the wait again at once.
-         CuBit.Process_Events.Serve_Defaults;
       end if;
-   end loop;
+   end On_IRQ;
+
+   procedure Quiesce is
+   begin
+      if Hardware_Attached then
+         Enable_Interrupts (0);
+         Acknowledge (Pending_Interrupts);
+      end if;
+   end Quiesce;
+
+   package Driver is new CuBit.Foundation.Block_Driver
+     (Slot                      => UFS_Layout.Slot,
+      Writes                    => CuBit.Block_Work.Write_Grant_Required,
+      Deadline_Microseconds     => UFS_Service.Command_Microseconds,
+      Service_Role              => CuBit.Foundation.No_Role,
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => True,
+      Deliver_Control_Events    => False,
+      Readiness                 => CuBit.Foundation.Lifecycle.Immediate_Zero_Word,
+      Missing_Policy            => CuBit.Foundation.Lifecycle.Exit_On_Missing,
+      Configure_Mode            => CuBit.Foundation.Lifecycle.No_Configure_Handshake,
+      Poll_Interval_Ms          => Poll_Interval_Milliseconds,
+      IRQ_Safety_Ms             => Interrupt_Safety_Milliseconds,
+      Probe_And_Init            => Probe_And_Init,
+      On_IRQ                    => On_IRQ,
+      Post                      => UFS_Service.Post,
+      Finished                  => UFS_Service.Finished,
+      Collect                   => UFS_Service.Collect,
+      Cancel                    => UFS_Service.Cancel,
+      Note                      => UFS_Service.Note,
+      Quiesce                   => Quiesce);
+begin
+   Driver.Run (Devmgr => Startup.Ready);
 end Main;

@@ -25,15 +25,14 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
 with CuBit.Clocks;
-with CuBit.Console_Route;
 with CuBit.Domain_Control_IPC;
+with CuBit.Foundation;
+with CuBit.Foundation.Service;
 with CuBit.Hardware_Random;
 with CuBit.Log;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Process_Events;
 with CuBit.Monotonic;
 with CuBit.Secure_Zero;
-with CuBit.Waits;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
@@ -193,7 +192,6 @@ procedure HWKey_Main is
                   --  SEC-029.4: Real NIST P-256 ECDH on simulated PIV Slot 9D
                   --  (Z = d_slot9d * Q_peer) using SPARKTLSCrypto.P256.Point!
                   declare
-                     use type SPARKNaCl.U32;
                      Mock_9D_Priv : constant SPARKNaCl.Byte_Seq (0 .. 31) :=
                        [0 => 16#2A#, 1 => 16#71#, 31 => 16#4F#, others => 16#5C#];
                      Peer_Pt  : SPARKNaCl.Byte_Seq (0 .. 64);
@@ -1968,60 +1966,76 @@ procedure HWKey_Main is
       end case;
    end Handle_Request;
 
-   From      : Process_ID;
-   Request   : Message;
-   Found     : Boolean;
-   Loan_OK   : Boolean;
-   Reg_Res   : Unsigned_64;
-   Activity  : Activity_Result;
-   Ignore    : Unsigned_64;
-   Next_Poll : Unsigned_64 := 0;
-begin
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
-   CuBit.Log.Info ("hwkey: starting (SPARKFIDO2 + PIV/CCID + RFC 6238 TOTP broker)");
+   Next_Poll : CuBit.Foundation.Milliseconds := 0;
 
-   HWKey_FIDO2.Init_Crypto (FIDO_Crypto_OK);
-   if FIDO_Crypto_OK then
-      CuBit.Log.Info ("hwkey: SPARKTLSCrypto FIPS 140-3 RBG initialized for FIDO2");
-   else
-      CuBit.Log.Warning ("hwkey: SPARKTLSCrypto RBG init failed; FIDO2 ops disabled");
-   end if;
+   procedure Init_HWKey (OK : out Boolean) is
+      Loan_OK : Boolean;
+   begin
+      CuBit.Log.Info ("hwkey: starting (SPARKFIDO2 + PIV/CCID + RFC 6238 TOTP broker)");
 
-   ML.Create_Mapped (1, CCID_Loan, Loan_OK);
-   if not Loan_OK then
-      CuBit.Log.Warning ("hwkey: could not allocate CCID transfer loan page");
-   end if;
-   Init_OS_Verify_Seal;
-
-   Reg_Res := registerDriver (Unsigned_64 (P.Service_Role), Startup.Registration);
-   if Reg_Res = Unsigned_64'Last then
-      CuBit.Log.Warning ("hwkey: service role registration failed");
-      return;
-   end if;
-   HIPC.Accept_Handles (4);
-   Discover_XHCI_Controllers;
-   Refresh_Presence;
-   CuBit.Log.Info ("hwkey: ready (role 54)");
-
-   loop
-      CuBit.Process_Events.Serve_Defaults;
-      Poll_Service_Request (From, Request, Found);
-      if Found then
-         Handle_Request (From, Request);
+      HWKey_FIDO2.Init_Crypto (FIDO_Crypto_OK);
+      if FIDO_Crypto_OK then
+         CuBit.Log.Info ("hwkey: SPARKTLSCrypto FIPS 140-3 RBG initialized for FIDO2");
       else
-         declare
-            Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-         begin
-            if Now >= Next_Poll then
-               Refresh_Presence;
-               Next_Poll := Now + Poll_Interval_Ms;
-            end if;
-            Activity := Wait_For_Activity_Until (Next_Poll);
-            if Activity = Unavailable then
-               Ignore := CuBit.Waits.Sleep_For (10);
-            end if;
-         end;
+         CuBit.Log.Warning ("hwkey: SPARKTLSCrypto RBG init failed; FIDO2 ops disabled");
       end if;
-   end loop;
+
+      ML.Create_Mapped (1, CCID_Loan, Loan_OK);
+      if not Loan_OK then
+         CuBit.Log.Warning ("hwkey: could not allocate CCID transfer loan page");
+      end if;
+      Init_OS_Verify_Seal;
+      Discover_XHCI_Controllers;
+      Refresh_Presence;
+      CuBit.Log.Info ("hwkey: ready (role 54)");
+      OK := True;
+   end Init_HWKey;
+
+   procedure Dispatch_HWKey
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Handle_Request (From, Request);
+   end Dispatch_HWKey;
+
+   procedure Tick_HWKey
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      use type CuBit.Foundation.Milliseconds;
+   begin
+      if Now >= Next_Poll then
+         Refresh_Presence;
+         Next_Poll := Now + CuBit.Foundation.Milliseconds (Poll_Interval_Ms);
+      end if;
+   end Tick_HWKey;
+
+   function HWKey_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      pragma Unreferenced (Now);
+   begin
+      return Next_Poll;
+   end HWKey_Deadline;
+
+   procedure Quiesce_HWKey is
+   begin
+      Wipe_OS_Verify_State (OS_Verify);
+      Wipe_OS_Verify_State (OS_Verify_Pending);
+   end Quiesce_HWKey;
+
+   package HWKey_Service is new CuBit.Foundation.Service
+     (Service_Role        => CuBit.Foundation.Role_ID (P.Service_Role),
+      Max_Carried_Handles => 4,
+      Init                => Init_HWKey,
+      Handle_Request      => Dispatch_HWKey,
+      Tick                => Tick_HWKey,
+      Next_Deadline       => HWKey_Deadline,
+      Quiesce             => Quiesce_HWKey);
+begin
+   HWKey_Service.Run (Startup.Registration);
 end HWKey_Main;

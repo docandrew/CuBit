@@ -14,6 +14,12 @@ project CuSSH is
       "../../lib/display",
       "../../lib/terminal",
       "../../lib/ssh",
+      "../../lib/foundation/contracts",
+      "../../lib/foundation",
+      "../../lib/foundation/native",
+      "../../lib/foundation/clients/desktop",
+      "../../lib/foundation/clients/filesystem",
+      "../../lib/foundation/clients/hwkey",
       "../../lib/auth",
       "../../allocator/src");
    for Object_Dir use CuBit_Arch.Build_Subdir;

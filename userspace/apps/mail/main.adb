@@ -15,6 +15,7 @@ with Interfaces; use Interfaces;
 with CuBit.Console_Route;
 with CuBit.Deadlines;
 with CuBit.Desktop_Protocol;
+with CuBit.Foundation.Contracts.Secrets;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Services;
@@ -30,6 +31,7 @@ with CuBit.Metrics;
 with CuBit.Models_IPC;
 with CuBit.Monotonic;
 with CuBit.Process_Calls;
+with CuBit.Secrets.Client;
 with CuBit.Secrets_Protocol;
 with CuBit.Secrets_Enroll_Protocol;
 with CuBit.Login_Helper_Protocol;
@@ -60,6 +62,8 @@ procedure Main is
    package IA   renames CuBit.Interface_Activation;
    package ABI  renames CuBit.Kernel_ABI;
    package SP    renames CuBit.Secrets_Protocol;
+   package Sec   renames CuBit.Secrets.Client;
+   package FCS   renames CuBit.Foundation.Contracts.Secrets;
    package SEP_E renames CuBit.Secrets_Enroll_Protocol;
    package LHP   renames CuBit.Login_Helper_Protocol;
    package TP   renames CuBit.TLS_Protocol;
@@ -138,12 +142,9 @@ procedure Main is
    --  SEC-029.2: Check whether an account's delegated secret ("mail/acc-*")
    --  is enrolled in secrets.svc without ever requesting or reading its value.
    procedure Check_Secret_Enrolled (Name_Str : String; Enrolled : out Boolean) is
-      Ready : Boolean := False;
-      Msg   : Message := NULL_MESSAGE;
-      Tag   : MessageTag;
-      DL    : constant Unsigned_64 :=
-        CuBit.Deadlines.Kernel_Word
-          (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + 2_000));
+      Ready   : Boolean := False;
+      Reply_W : MessageWords;
+      Out_S   : Sec.Call_Outcome;
    begin
       Enrolled := False;
       if not H.Valid (Secrets_EP) or else not SP.Valid_Name (Name_Str) then
@@ -159,23 +160,24 @@ procedure Main is
       begin
          Page (1 .. Name_Str'Length) := Name_Str;
       end;
-      Msg.tag := (label => SP.Status_Operation, length => 3, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words (0) := SP.Tier_Default;
-      Msg.words (1) := 0;
-      Msg.words (2) := Unsigned_64 (Name_Str'Length);
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (Secrets_EP, Msg, Secrets_Loan, Writable => True, Deadline => DL);
+      Sec.Call_Contract
+        (Target      => Secrets_EP,
+         Op          => FCS.Op_Status,
+         Words       => [SP.Tier_Default, 0, Unsigned_64 (Name_Str'Length), 0],
+         Word_Count  => 4,
+         Loan        => Secrets_Loan,
+         Reply_Words => Reply_W,
+         Outcome     => Out_S,
+         Deadline_Ms => 2_000,
+         Wipe_After  => True);
       Wipe_Secrets_Loan;
-      Enrolled := Tag.label = SP.Reply_OK and then Msg.words (0) = 1;
+      Enrolled := Sec.Succeeded (Out_S) and then Reply_W (0) = 1;
    end Check_Secret_Enrolled;
 
    procedure Fetch_Secret (Name_Str : String; Val_Out : out String; Val_Len : out Natural; OK : out Boolean) is
-      Ready : Boolean := False;
-      Msg   : Message := NULL_MESSAGE;
-      Tag   : MessageTag;
-      DL    : constant Unsigned_64 :=
-        CuBit.Deadlines.Kernel_Word
-          (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + 2_000));
+      Ready   : Boolean := False;
+      Reply_W : MessageWords;
+      Out_S   : Sec.Call_Outcome;
    begin
       Val_Out := [others => ' '];
       Val_Len := 0;
@@ -193,16 +195,20 @@ procedure Main is
       begin
          Page (1 .. Name_Str'Length) := Name_Str;
       end;
-      Msg.tag := (label => SP.Use_Operation, length => 3, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words (0) := SP.Tier_Default;
-      Msg.words (1) := 0;
-      Msg.words (2) := Unsigned_64 (Name_Str'Length);
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (Secrets_EP, Msg, Secrets_Loan, Writable => True, Deadline => DL);
-      if Tag.label = SP.Reply_OK then
+      Sec.Call_Contract
+        (Target      => Secrets_EP,
+         Op          => FCS.Op_Use,
+         Words       => [SP.Tier_Default, 0, Unsigned_64 (Name_Str'Length), 0],
+         Word_Count  => 4,
+         Loan        => Secrets_Loan,
+         Reply_Words => Reply_W,
+         Outcome     => Out_S,
+         Deadline_Ms => 2_000,
+         Wipe_After  => False);
+      if Sec.Succeeded (Out_S) then
          declare
             N    : constant Natural :=
-              Natural'Min (Val_Out'Length, Natural (Unsigned_64'Min (Msg.words (0), 256)));
+              Natural'Min (Val_Out'Length, Natural (Unsigned_64'Min (Reply_W (0), 256)));
             Page : String (1 .. 4_096) with Import, Address => Secrets_Loan.Base;
          begin
             if N > 0 then
@@ -755,6 +761,8 @@ procedure Main is
                              (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + 120_000));
                            Tag := CuBit.Memory_Loans.Call_Lending
                              (Enroll_EP, Msg, Loan, Writable => False, Deadline => DL);
+                           CuBit.Memory_Loans.Revoke_Peers (Loan);
+                           CuBit.Secure_Zero.Wipe_Span (Loan.Base, 4_096);
                            if Ending_Of (Tag) = Call_Answered and then Tag.label = SEP_E.Reply_Enrolled then
                               Check_Secret_Enrolled (Key_S, Enrolled);
                               MM.Set_Password_Enrolled (View.Model, Idx, Enrolled);

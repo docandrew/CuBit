@@ -470,12 +470,35 @@ procedure Main is
       M.Choose (J, List (3), Next);
       Check (Next = M.Nothing and then J.Current = M.Failed and then J.Why = M.Not_Supported, "WEP refused");
 
-      --  The adapter going away fails the join.
+      --  The adapter going away fails the join with a distinct No_Radio reason.
       M.Choose (J, List (2), Next);
       M.Finished (J, M.Join, True, True, C.Malformed, Next);
       R.State := C.No_Radio;
       M.Observe (J, R, 0, 0, Next);
-      Check (J.Current = M.Failed and then J.Why = M.Unavailable, "radio gone");
+      Check (J.Current = M.Failed and then J.Why = M.No_Radio
+             and then M.Status_Text (J) = "No Wi-Fi adapter", "radio gone");
+
+      --  FOUND-001.4: Distinct protocol refusals never collapse into Unavailable.
+      R := Sample_Report;
+      R.Remembered := WR.Nothing_Remembered;
+      M.Build_List (R, List, Count);
+      J := (others => <>);
+      M.Choose (J, List (1), Next);
+      M.Passphrase_Entered (J, 12, Next);
+      M.Finished (J, M.Store_Passphrase, True, False, C.Not_Stored, Next);
+      Check (J.Current = M.Failed and then J.Why = M.Passphrase_Not_Saved
+             and then M.Status_Text (J) = "Could not save passphrase",
+             "store Not_Stored reports Passphrase_Not_Saved");
+      R := Sample_Report;
+      M.Build_List (R, List, Count);
+      J := (others => <>);
+      M.Choose (J, List (1), Next);
+      M.Finished (J, M.Join, True, False, C.No_Radio, Next);
+      Check (J.Current = M.Failed and then J.Why = M.No_Radio, "join No_Radio");
+      J := (others => <>);
+      M.Choose (J, List (1), Next);
+      M.Finished (J, M.Join, True, False, C.Malformed, Next);
+      Check (J.Current = M.Failed and then J.Why = M.Invalid_Request, "join Malformed");
 
       --  Failure mapping.
       Check (M.Failure_From (C.Association_Timeout, False) = M.Out_Of_Range

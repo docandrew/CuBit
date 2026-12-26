@@ -12,10 +12,16 @@ library project Worker_Host is
 
    CBOR_Source := external ("CBOR_ADA_SRC");
    for Source_Dirs use (".", Build_Dir & "/generated", "../../lib/config", "../../ccl/src",
-      "../../ccl/persistence", "../../lib/storage", "../../lib/storage/native", CBOR_Source & "/src");
+      "../../ccl/persistence", "../../lib/storage", "../../lib/storage/native",
+      "../../lib/foundation/contracts", "../../lib/foundation", "../../lib/foundation/native",
+      CBOR_Source & "/src");
    for Source_Files use
      ("ccl-types-correspondence.ads", "ccl-types-correspondence.adb") &
      ("worker_host.ads", "worker_host.adb", "native_storage.ads", "native_storage.adb",
+      "cubit-foundation.ads",
+      "cubit-foundation-lifecycle.ads", "cubit-foundation-lifecycle.adb",
+      "cubit-foundation-runtime.ads", "cubit-foundation-runtime.adb",
+      "cubit-foundation-service.ads", "cubit-foundation-service.adb",
       --  Generated from manifest.ccl (build.sh): the startup entries and the
       --  startup check, run when the Rust entry initializes this library.
       "startup.ads", "startup.adb",

@@ -28,7 +28,10 @@ with CCL.IPC.Audio_Contract;
 with CCL.IPC.Server;
 with CCL.IPC.Wire;
 with CuBit.Benchmark_Clock;
-with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.Authority_Policy;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
 with CuBit.Futex_Locks;
 with CuBit.Handles;
 with CuBit.Handles.Devices;
@@ -39,7 +42,6 @@ with CuBit.Handles.Notifications;
 with CuBit.Log;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Process_Events;
 with CuBit.Monotonic;
 with CuBit.Protocols;
 with CuBit.Threads;
@@ -1246,19 +1248,52 @@ procedure Main is
    Role_Id   : CCL.IPC.Role_Index;
    Op_Ord    : CCL.IPC.Op_Ordinal;
    Added     : Boolean;
-   Reg_Res   : Unsigned_64;
    Pump_OK   : Boolean := False;
    Ignore_N  : Notification_ABI.Outcome;
-   From      : Process_ID;
-   Request   : Message;
-   Found     : Boolean;
-   Activity  : Activity_Result;
-   Next_Poll : Unsigned_64 := 0;
-   Ignore_W  : Unsigned_64;
-   pragma Unreferenced (Ignore_N, Ignore_W);
+   Next_Poll : CuBit.Foundation.Milliseconds := 0;
+   pragma Unreferenced (Ignore_N);
+
+   procedure Handle_Audio_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Handle_Message (From, Request);
+   end Handle_Audio_Request;
+
+   procedure Tick_Audio
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      use type CuBit.Foundation.Milliseconds;
+   begin
+      if Now >= Next_Poll then
+         Poll_HW_Status;
+         Next_Poll := Now + 500;
+      end if;
+   end Tick_Audio;
+
+   function Audio_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      pragma Unreferenced (Now);
+   begin
+      return Next_Poll;
+   end Audio_Deadline;
+
+   package Audio_Service is new CuBit.Foundation.Service
+     (Service_Role              => CuBit.Foundation.Authority_Policy.Role_USB_Audio,
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => False,
+      Handle_Request            => Handle_Audio_Request,
+      Tick                      => Tick_Audio,
+      Next_Deadline             => Audio_Deadline,
+      Quiesce                   => CuBit.Foundation.Stateless_Exit);
 begin
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
+   CuBit.Foundation.Runtime.Route_Logstore;
    CuBit.Log.Info ("usb-audio: starting (UAC1/UAC2 Isoch + USB MIDI 1.0 stream gateway)");
 
    --  1. Initialize CCL.IPC.Server descriptor & operations
@@ -1329,13 +1364,6 @@ begin
       HW_Rings_Ready := True;
    end if;
 
-   --  3. Register service role 60 with procmgr
-   Reg_Res := registerDriver (Unsigned_64 (UMP.USB_Audio_Service_Role), Startup.Registration);
-   if Reg_Res = Unsigned_64'Last then
-      CuBit.Log.Warning ("usb-audio: service role registration failed");
-      return;
-   end if;
-   HIPC.Accept_Handles (4);
    Discover_XHCI_Controllers;
    Poll_HW_Status;
    CuBit.Threads.Start (Pump_Thread'Unrestricted_Access, 0, Pump_OK);
@@ -1344,25 +1372,5 @@ begin
    end if;
    CuBit.Log.Info ("usb-audio: ready (role 60)");
 
-   --  4. Control loop
-   loop
-      CuBit.Process_Events.Serve_Defaults;
-      Poll_Service_Request (From, Request, Found);
-      if Found then
-         Handle_Message (From, Request);
-      else
-         declare
-            Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-         begin
-            if Now >= Next_Poll then
-               Poll_HW_Status;
-               Next_Poll := Now + 500;
-            end if;
-            Activity := Wait_For_Activity_Until (Next_Poll);
-            if Activity = Unavailable then
-               Ignore_W := CuBit.Waits.Sleep_For (10);
-            end if;
-         end;
-      end if;
-   end loop;
+   Audio_Service.Run (Startup.Registration);
 end Main;

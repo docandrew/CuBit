@@ -28,7 +28,10 @@
     # the font library built by userspace/rust (make ui-fonts-native).
     (Library name => "ui-toolkit"
       sources => ["userspace/lib/ui" "userspace/lib/input" "userspace/lib/theme"
-                  "userspace/lib/compositor" "userspace/lib/display" "userspace/allocator/src"]
+                  "userspace/lib/compositor" "userspace/lib/display" "userspace/allocator/src"
+                  "userspace/lib/foundation" "userspace/lib/foundation/contracts"
+                  "userspace/lib/foundation/native" "userspace/lib/foundation/clients/desktop"
+                  "userspace/lib/foundation/clients/filesystem"]
       units => [(Unit_Code ["client_raster.adb" "client_glyph_blend.adb"] "pixel-loop")]
       archives => ["userspace/rust/build/font-native/libcubit_fonts.a"])
     # SPARKNaCl and SPARKTLSCrypto, fetched at the commits flake.nix pins

@@ -26,8 +26,11 @@ with CCL.IPC.Wire;
 with CCL.Objects;
 with CCL.Objects.Views;
 with CuBit.Broker_Domains;
-with CuBit.Console_Route;
 with CuBit.Domain_Control_IPC;
+with CuBit.Foundation;
+with CuBit.Foundation.Authority_Policy;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
 with CuBit.Handles;
 with CuBit.Handles.Endpoint_Objects;
 with CuBit.Handles.IPC;
@@ -35,7 +38,6 @@ with CuBit.Handles.Memory_Objects;
 with CuBit.Log;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Process_Events;
 with CuBit.Monotonic;
 with CuBit.Protocols;
 with CuBit.Settings;
@@ -3156,10 +3158,6 @@ procedure Main is
    Added     : Boolean;
    Bind_Ok   : Boolean;
    Worker_Ok : Boolean := False;
-   Reg_Res   : Unsigned_64;
-   From      : Process_ID;
-   Request   : Message;
-   Found     : Boolean;
    Ignore_W  : Unsigned_64;
    pragma Unreferenced (Ignore_W);
 
@@ -3232,9 +3230,48 @@ procedure Main is
       end;
    end Init_Builtin_Models;
 
+   procedure Handle_Models_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Service_Pending_Replies;
+      Handle_Message (From, Request);
+   end Handle_Models_Request;
+
+   procedure Tick_Models
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Now, Done);
+   begin
+      Service_Pending_Replies;
+   end Tick_Models;
+
+   function Models_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      use type CuBit.Foundation.Milliseconds;
+   begin
+      if Svc.Job.Active then
+         return Now + 1;
+      end if;
+      return CuBit.Foundation.Runtime.Wait_Forever_Ms;
+   end Models_Deadline;
+
+   package Models_Service is new CuBit.Foundation.Service
+     (Service_Role              => CuBit.Foundation.Authority_Policy.Role_Models,
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => False,
+      Handle_Request            => Handle_Models_Request,
+      Tick                      => Tick_Models,
+      Next_Deadline             => Models_Deadline,
+      Quiesce                   => CuBit.Foundation.Stateless_Exit);
+
 begin
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
+   CuBit.Foundation.Runtime.Route_Logstore;
    CuBit.Log.Info ("models: starting (multi-role least-privilege CCL.IPC + pure-Ada engine)");
 
    Svc := new Service_State;
@@ -3388,29 +3425,6 @@ begin
    end if;
    pragma Unreferenced (Op_Ord);
 
-   --  2. Register service role 62 ("models") with procmgr.
-   Reg_Res := registerDriver (MC.MODELS_SERVICE_ROLE, Startup.Registration);
-   if Reg_Res = Unsigned_64'Last then
-      CuBit.Log.Warning ("models: service role 62 registration failed");
-      return;
-   end if;
-   HIPC.Accept_Handles (4);
    CuBit.Log.Info ("models: ready (role 62, 5 scoped roles, verified GGUFs=" & Trim_Img (Svc.Artifacts_Ok) & ")");
-
-   --  3. Non-blocking Main IPC service loop.
-   --     Flushes streamed chunks and saved replies every 1 ms while a
-   --     generation job is active, keeping Domain_Control_ABI, Cancel, and
-   --     Pull responsive well under procmgr's 500 ms deadline.
-   loop
-      CuBit.Process_Events.Serve_Defaults;
-      Service_Pending_Replies;
-      Poll_Service_Request (From, Request, Found);
-      if Found then
-         Handle_Message (From, Request);
-      elsif Svc.Job.Active then
-         Ignore_W := CuBit.Waits.Sleep_For (1);
-      else
-         Ignore_W := CuBit.Waits.Sleep_For (5);
-      end if;
-   end loop;
+   Models_Service.Run (Startup.Registration);
 end Main;

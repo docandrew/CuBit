@@ -4,6 +4,12 @@
 (Component name => "settings" kind => Kind.Application
   source => (Source.Ada (Ada_Source
     sources => ["userspace/apps/settings/native"
+                "userspace/lib/foundation/contracts"
+                "userspace/lib/foundation"
+                "userspace/lib/foundation/native"
+                "userspace/lib/foundation/clients/bluetooth"
+                "userspace/lib/foundation/clients/power"
+                "userspace/lib/foundation/clients/tls"
                 "userspace/lib/bluetooth"
                 "userspace/lib/desktop-settings"
                 "userspace/lib/display"

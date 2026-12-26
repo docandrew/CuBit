@@ -12,7 +12,9 @@
 --  (CuBit.Net_Management) and hears of their changes through a Watch it
 --  parks here.
 ------------------------------------------------------------------------------
-with CuBit.Waits;
+with CuBit.Foundation;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
 with CuBit.Shared_Copies;
 with Interfaces; use Interfaces;
 with System; use System;
@@ -7003,10 +7005,6 @@ package body Netstack_Service is
    rxPrivate : Frame_Bytes (0 .. Frames.Maximum_Frame - 1) := [others => 0]
      with Alignment => 8;
 
-   --  The last time netstack had work (TSC), for polling while traffic
-   --  flows (CuBit.Busy_Poll).
-   lastActivity : Unsigned_64 := 0;
-
    --  The busy-poll window's own cost (headless bench-net): windows opened,
    --  turns taken in them, and kernel calls those turns made. The window
    --  should poll memory: a turn enters the kernel only for a request the
@@ -7543,21 +7541,21 @@ package body Netstack_Service is
       end case;
    end dispatchManager;
 
-   procedure Run is
-      lastExpiry : Unsigned_64 := Unsigned_64'Last;
-      sender  : Process_ID;
-      msg     : Message;
-      found   : Boolean;
-   begin
-   debugPrint ("netstack: starting..." & LF);
-   CuBit.Handles.IPC.Accept_Handles (4);
-   CuBit.Busy_Poll.Calibrate;
-   declare
+   package RT renames CuBit.Foundation.Runtime;
+
+   lastExpiry             : Unsigned_64 := Unsigned_64'Last;
+   First_Poll_While_Busy  : Boolean := True;
+   Seen_Readiness         : CuBit.Readiness.Count := 0;
+   Poll_While_Busy_Opened : Boolean := False;
+
+   procedure Init_Service (OK : out Boolean) is
       poolOK : Boolean;
    begin
+      debugPrint ("netstack: starting..." & LF);
       TCP_Engine.Init_Pool (poolOK);
       if not poolOK then
          debugPrint ("netstack: failed to allocate TCP chunk pool" & LF);
+         OK := False;
          return;
       end if;
       debugPrint ("netstack: TCP flow size = ");
@@ -7567,46 +7565,30 @@ package body Netstack_Service is
       debugPrint (", channels = ");
       printDec (Unsigned_32 (Network_Channel_Handles.Maximum_Channels));
       debugPrint ("" & LF);
-   end;
-   isnKey := (K0 => hardwareRandom, K1 => hardwareRandom);
-   portKey := (K0 => hardwareRandom, K1 => hardwareRandom);
-   Conns.Initialize (connTable, (K0 => hardwareRandom, K1 => hardwareRandom));
-   dnsKey := (K0 => hardwareRandom, K1 => hardwareRandom);
 
-   --  Register as DRIVER_NETSTACK
-   declare
-      ret : Unsigned_64;
+      isnKey := (K0 => hardwareRandom, K1 => hardwareRandom);
+      portKey := (K0 => hardwareRandom, K1 => hardwareRandom);
+      Conns.Initialize (connTable, (K0 => hardwareRandom, K1 => hardwareRandom));
+      dnsKey := (K0 => hardwareRandom, K1 => hardwareRandom);
+      OK := True;
+   end Init_Service;
+
+   procedure On_Service_Registered is
    begin
-      ret := registerDriver (DRIVER_NETSTACK, Startup.Registration);
-      debugPrint ("netstack: registered as driver ");
-      printDec (Unsigned_32 (ret));
-      debugPrint ("" & LF);
-   end;
+      debugPrint ("netstack: registered as driver" & LF);
+      --  Signal devmgr that we are ready (16#FF00#).
+      RT.Report_Driver_Ready (Startup.Ready, Ready => True);
+      debugPrint ("netstack: waiting for driver attach..." & LF);
+   end On_Service_Registered;
 
-   --  Signal devmgr that we are ready
-   declare
-      OP_READY       : constant Unsigned_32 := 16#FF00#;
-      rdyIgnore : MessageTag;
+   procedure Tick_Service
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
    begin
-      rdyIgnore := capSend (Startup.Ready,
-         (tag      => (label => OP_READY, length => 0,
-                       protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0,
-          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
-   end;
-
-   debugPrint ("netstack: waiting for driver attach..." & LF);
-
-   --  Message loop
-   --
-   --  netstack never calls or submits to a driver: frames go through the
-   --  rings, and a driver's doorbell is the answer to its parked
-   --  Transmit_Wait. A full ring defers frames to deferredTX, retried
-   --  between message dispatches.
-   loop
-      found := False;
       --  Timers must run even under a continuous stream of service requests.
-      clockNow := CuBit.Monotonic.Milliseconds;
+      clockNow := Unsigned_64 (Now);
       --  Deadlines are in milliseconds: look at them once per tick, not on
       --  every message.
       if clockNow /= lastExpiry then
@@ -7634,105 +7616,153 @@ package body Netstack_Service is
       end if;
       ringTXDoorbell;
       serviceQueues;
+   end Tick_Service;
 
-      --  1. Try non-blocking service-request receive to keep responsiveness.
-      --     Network driver events and completions stay on their own lanes.
-      Poll_Service_Request (sender, msg, found);
+   function Deferred_Pending return Boolean is
+     (deferredCount > 0);
 
-      --  2. If no message but deferred TX pending, try to flush one frame.
+   procedure Service_Deferred (Done : in out Boolean) is
+      pragma Unreferenced (Done);
+   begin
+      --  If no message but deferred TX pending, try to flush one frame.
       --  The driver empties its mailbox within microseconds, so poll again
       --  at once; sleep (1 ms) only if it stays full, e.g. a stalled device.
-      if not found and deferredCount > 0 then
-         if flushOneDeferredTX then
+      if flushOneDeferredTX then
+         flushFailures := 0;
+      else
+         flushFailures := flushFailures + 1;
+         if flushFailures >= FLUSH_SPIN_LIMIT then
             flushFailures := 0;
-         else
-            flushFailures := flushFailures + 1;
-            if flushFailures >= FLUSH_SPIN_LIMIT then
-               flushFailures := 0;
-               declare
-                  ignore : Unsigned_64;
-               begin
-                  ignore := CuBit.Waits.Sleep_For (1);
-               end;
-            end if;
-         end if;
-
-      --  3. Block on messages or the earliest actual resource deadline.
-      --  While traffic flows, first poll the receive ring and requests for
-      --  a short window, with no doorbell armed (the driver then sends no
-      --  IPC); only a quiet window arms it and sleeps.
-      elsif not found then
-         declare
-            dueAt : constant Unsigned_64 := nextDeadline;
-            opened : Boolean := False;
-            --  The window polls memory, not the kernel: a service request
-            --  is looked for only when the readiness page counted one since
-            --  the last look (CuBit.Readiness), and the deadline is read
-            --  from the clock page. The first turn looks regardless (a
-            --  request may have been counted since step 1 looked), and so
-            --  does every turn without the page (Produced is then Last).
-            use type CuBit.Readiness.Count;
-            first : Boolean := True;
-            seen  : CuBit.Readiness.Count := 0;
-            now   : CuBit.Readiness.Count;
-         begin
-            while arrivalExpected and then CuBit.Busy_Poll.Within
-              (lastActivity, CuBit.Busy_Poll.Default_Window_Microseconds)
-            loop
-               opened := True;
-               windowTurns := windowTurns + 1;
-               if rxPending then
-                  drainAll (arm => False);
-                  lastActivity := CuBit.Busy_Poll.Now;
-               end if;
-               serviceQueues;
-               now := CuBit.Readiness.Produced (CuBit.Readiness.Requests);
-               if first or else now /= seen or else now = CuBit.Readiness.Count'Last then
-                  first := False;
-                  seen := now;
-                  Poll_Service_Request (sender, msg, found);
-                  windowCalls := windowCalls + 1;
-               end if;
-               exit when found or else CuBit.Monotonic.Milliseconds >= dueAt;
-               CuBit.Busy_Poll.Relax;
-            end loop;
-            if opened then
-               noteWindow;
-            end if;
-         end;
-         if not found then
-            peerActive := False;
-            drainAll;   --  arm the doorbells (and take anything that came)
-            Poll_Service_Request (sender, msg, found);
-            --  Queue requests that came meanwhile: the next pass takes them.
-            --  Channels whose kick never came: take them up, then look again
-            --  rather than sleep.
-            if not found and then not armQueues and then not serviceArmedChannels then
-               --  Frames the drain above queued (acknowledgements) reach
-               --  their drivers before netstack sleeps.
-               ringTXDoorbell;
-               receiveUntil (nextDeadline, sender, msg, found);
-            end if;
+            RT.Sleep_Fallback (1);
          end if;
       end if;
-      if found then
-         lastActivity := CuBit.Busy_Poll.Now;
+   end Service_Deferred;
+
+   --  NAPI-style poll-when-busy callback (50 us window while arrivalExpected):
+   --  drains driver RX rings, application queues, and checks the CuBit.Readiness
+   --  page in shared memory so packet/channel bursts run without cross-CPU IPIs
+   --  or kernel wait/receive syscalls.
+   procedure Poll_While_Busy
+     (Found_Work  : out Boolean;
+      From        : out Process_ID;
+      Request     : out Message;
+      Got_Request : out Boolean;
+      Done        : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      --  The window polls memory, not the kernel: a service request
+      --  is looked for only when the readiness page counted one since
+      --  the last look (CuBit.Readiness), and the deadline is read
+      --  from the clock page. The first turn looks regardless (a
+      --  request may have been counted since step 1 looked), and so
+      --  does every turn without the page (Produced is then Last).
+      use type CuBit.Readiness.Count;
+      now : CuBit.Readiness.Count;
+   begin
+      Poll_While_Busy_Opened := True;
+      windowTurns := windowTurns + 1;
+
+      Found_Work := rxPending;
+      if Found_Work then
+         drainAll (arm => False);
+      end if;
+      serviceQueues;
+
+      From := No_Process;
+      Request := NULL_MESSAGE;
+      Got_Request := False;
+
+      now := CuBit.Readiness.Produced (CuBit.Readiness.Requests);
+      if First_Poll_While_Busy or else now /= Seen_Readiness or else now = CuBit.Readiness.Count'Last then
+         First_Poll_While_Busy := False;
+         Seen_Readiness := now;
+         RT.Poll_Request (From, Request, Got_Request);
+         windowCalls := windowCalls + 1;
+         if Got_Request and then From = No_Process then
+            Got_Request := False;
+         end if;
       end if;
 
-      --  4. Dispatch message
-      if found and then sender = No_Process then
-         found := False;
+      if Got_Request then
+         noteWindow;
+         Poll_While_Busy_Opened := False;
+         First_Poll_While_Busy := True;
       end if;
-      if found then
-         Current_Sender := sender;
-         Current_Sender_Domain := msg.senderDomain;
-         if not admittedRequest (sender, msg) then
-            replyError (sender);
-         elsif NL.Is_Operation (msg.tag.label) then
-            dispatchDriver (sender, msg);
-         elsif NM.Is_Operation (msg.tag.label) then
-            dispatchManager (sender, msg);
-         else
+   end Poll_While_Busy;
+
+   --  NAPI-style sleep-arming (Dekker protocol): once the 50 us Poll_While_Busy
+   --  window expires without new work, arm driver RX doorbells (Full_Barrier +
+   --  recheck inside drainRXRing), channel/control queue doorbells, and ring
+   --  TX doorbells before sleeping at 0% CPU in Receive_Request_Until.
+   procedure Prepare_Sleep
+     (Skip_Sleep  : out Boolean;
+      From        : out Process_ID;
+      Request     : out Message;
+      Got_Request : out Boolean;
+      Done        : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      if Poll_While_Busy_Opened then
+         noteWindow;
+         Poll_While_Busy_Opened := False;
+      end if;
+      First_Poll_While_Busy := True;
+
+      Skip_Sleep := False;
+      From := No_Process;
+      Request := NULL_MESSAGE;
+      Got_Request := False;
+
+      peerActive := False;
+      drainAll;   --  arm the doorbells (and take anything that came)
+      RT.Poll_Request (From, Request, Got_Request);
+      if Got_Request and then From = No_Process then
+         Got_Request := False;
+      end if;
+      --  Queue requests that came meanwhile: the next pass takes them.
+      --  Channels whose kick never came: take them up, then look again
+      --  rather than sleep.
+      if not Got_Request and then (armQueues or else serviceArmedChannels) then
+         Skip_Sleep := True;
+      elsif not Got_Request then
+         --  Frames the drain above queued (acknowledgements) reach
+         --  their drivers before netstack sleeps.
+         ringTXDoorbell;
+      end if;
+   end Prepare_Sleep;
+
+   function Service_Next_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      pragma Unreferenced (Now);
+   begin
+      return CuBit.Foundation.Milliseconds (nextDeadline);
+   end Service_Next_Deadline;
+
+   procedure Quiesce_Service is
+   begin
+      debugPrint ("netstack: quiesced" & LF);
+   end Quiesce_Service;
+
+   procedure Handle_Service_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      sender : Process_ID renames From;
+      msg    : Message renames Request;
+   begin
+      Current_Sender := sender;
+      Current_Sender_Domain := msg.senderDomain;
+      if not admittedRequest (sender, msg) then
+         replyError (sender);
+      elsif NL.Is_Operation (msg.tag.label) then
+         dispatchDriver (sender, msg);
+      elsif NM.Is_Operation (msg.tag.label) then
+         dispatchManager (sender, msg);
+      else
          case msg.tag.label is
             when Network_Authority.OP_INSTALL_SCOPE =>
                declare
@@ -8055,10 +8085,39 @@ package body Netstack_Service is
                   ignore := Send_Answer (Current_Request, replyMsg);
                end;
          end case;
-         end if;
       end if;
-   end loop;
+   end Handle_Service_Request;
 
+   --  NAPI-style hybrid interrupt-when-idle / poll-when-busy service loop:
+   --  the 50 us Poll_While_Busy window suppresses cross-CPU IPIs and kernel
+   --  syscalls during bursts while arrivalExpected is true, then arms shared-
+   --  memory doorbells via Prepare_Sleep (Full_Barrier + recheck) before
+   --  sleeping at 0% CPU when idle.
+   package Service is new CuBit.Foundation.Service
+     (Service_Role               => CuBit.Foundation.Role_ID (DRIVER_NETSTACK),
+      Max_Carried_Handles        => 4,
+      Init                       => Init_Service,
+      On_Registered              => On_Service_Registered,
+      Handle_Request             => Handle_Service_Request,
+      Tick                       => Tick_Service,
+      Next_Deadline              => Service_Next_Deadline,
+      Quiesce                    => Quiesce_Service,
+      Use_Before_Request_Tick    => True,
+      Poll_While_Busy_Window_Us  => RT.Microseconds (CuBit.Busy_Poll.Default_Window_Microseconds),
+      Direct_Receive_On_Sleep    => True,
+      Deferred_Work_Pending      => Deferred_Pending,
+      Service_Deferred_Work      => Service_Deferred,
+      Poll_While_Busy_Active     => arrivalExpected,
+      Poll_While_Busy            => Poll_While_Busy,
+      Before_Sleep               => Prepare_Sleep);
+
+   --  netstack never calls or submits to a driver: frames go through the
+   --  rings, and a driver's doorbell is the answer to its parked
+   --  Transmit_Wait. A full ring defers frames to deferredTX, retried
+   --  between message dispatches.
+   procedure Run is
+   begin
+      Service.Run (Startup.Registration);
    end Run;
 
 end Netstack_Service;

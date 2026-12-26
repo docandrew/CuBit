@@ -51,7 +51,6 @@ package body Fs_Server.Storage is
       Device : constant Device_Binding := Binding (Volumes, Volume);
       Context : Volume_Context renames Contexts (Volume);
       Loan_OK : Boolean;
-      Using_Ring : Boolean := False;
       Provider : Process_ID;
    begin
       Result := Context.Status;
@@ -67,11 +66,12 @@ package body Fs_Server.Storage is
             return; -- not supplied yet; no session or identity was replaced
          end if;
       end if;
-      if not CuBit.Memory_Loans.Ready (Context.Loan) then
+      if not CuBit.Memory_Loans.Ready (Context.Loan)
+        or else CuBit.Block_Ring_Client.Slot_For (Device.Endpoint) = 0
+      then
          declare
             Ring_Slot : Unsigned_32 := 0;
             Read_Base : System.Address := System.Null_Address;
-            pragma Warnings (Off, Read_Base);
          begin
             CuBit.Block_Ring_Client.Open_For_Endpoint
               (Endpoint   => Device.Endpoint,
@@ -81,12 +81,18 @@ package body Fs_Server.Storage is
                Read_Base  => Read_Base,
                Ring_Slot  => Ring_Slot,
                OK         => Loan_OK);
-            Using_Ring := Loan_OK and then Ring_Slot /= 0;
+            if not Loan_OK
+              or else Ring_Slot = 0
+              or else System."=" (Read_Base, System.Null_Address)
+              or else System."=" (Context.Buffer, System.Null_Address)
+            then
+               CuBit.Block_Ring_Client.Close_For_Endpoint (Device.Endpoint);
+               CuBit.Memory_Loans.Close (Context.Loan);
+               Context.Buffer := System.Null_Address;
+               Result := Insufficient_Resources;
+               return;
+            end if;
          end;
-         if not Loan_OK then
-            Result := Insufficient_Resources;
-            return;
-         end if;
       end if;
       --  A GPT disk's volume is its Linux filesystem partition.
       declare
@@ -109,8 +115,8 @@ package body Fs_Server.Storage is
       Context.Status := Result;
       bumpNamespace;   --  names on this volume resolve anew
       if Result = Admitted then
-         debugPrint ("FS Server: volume " & Volume_List.Name (Volumes, Volume) & " ready." &
-                     (if Using_Ring then " (persistent ring)" else "") & LF);
+         debugPrint ("FS Server: volume " & Volume_List.Name (Volumes, Volume) &
+                     " ready. (persistent ring)" & LF);
       else
          CuBit.Block_Ring_Client.Close_For_Endpoint (Device.Endpoint);
          CuBit.Memory_Loans.Close (Context.Loan);

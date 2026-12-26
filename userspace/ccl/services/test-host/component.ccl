@@ -1,3 +1,6 @@
 (Component name => "ccl-test-host" kind => (Kind.Service Launcher.Process_Manager)
   source => (Source.Ada (Ada_Source
+    sources => ["userspace/lib/foundation/contracts"
+                "userspace/lib/foundation"
+                "userspace/lib/foundation/native"]
     language => Ada_Language.Ada_2022)))

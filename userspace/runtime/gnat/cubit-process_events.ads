@@ -61,4 +61,14 @@ package CuBit.Process_Events is
    --  and again) nor keep a Stop from it.
    procedure Serve_Defaults;
 
+   --  Opt-in retention for raw unconsumed kernel/input reports (CV.Not_Ours,
+   --  e.g. shell keyboard scancodes and EVENT_CAP_FAULT). Disabled by default
+   --  so Serve_Defaults drops Not_Ours unchanged elsewhere.
+   procedure Keep_Unconsumed_Reports (Enabled : Boolean);
+
+   --  Pop the oldest retained unconsumed report (if any): polls first.
+   procedure Next_Unconsumed_Report
+     (Report : out CuBit.Messages.Message;
+      Found  : out Boolean);
+
 end CuBit.Process_Events;

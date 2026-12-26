@@ -604,10 +604,22 @@ package body CuBit.Audio is
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
          words => (others => 0), senderDomain => <>);
-      Outcome : CuBit.Handles.IPC.Send_Outcome;
-      pragma Unreferenced (Outcome);
    begin
-      Outcome := CuBit.Handles.IPC.Send_One_Way (Service, msg, Deadline => 0);
+      if not CuBit.Handles.Valid (Service) then
+         return;
+      end if;
+
+      --  Bound the synchronous handoff so a wake right after Audio.open or a
+      --  previous notify waits briefly for mixer.svc to re-enter Receive
+      --  without stalling indefinitely during active mixing.
+      case CuBit.Handles.IPC.Send_One_Way
+             (Service, msg, Timeout => 20)
+      is
+         when CuBit.Handles.IPC.Taken
+            | CuBit.Handles.IPC.Timed_Out
+            | CuBit.Handles.IPC.Not_Delivered =>
+            null;
+      end case;
    end notify;
 
 end CuBit.Audio;

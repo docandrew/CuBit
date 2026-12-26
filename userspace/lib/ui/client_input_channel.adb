@@ -1,14 +1,16 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
-with CuBit.Messages; use CuBit.Messages;
+with CuBit.Desktop.Client;
+with CuBit.Foundation.Contracts.Desktop;
 with CuBit.Memory_Loans;
-with CuBit.Desktop_Messages;
 with Client_Input_Channel_Policy;
 with UI_Desktop_Service;
 package body Client_Input_Channel with SPARK_Mode => Off is
    package Policy renames Client_Input_Channel_Policy;
-   package W renames Cache.W;
+   package DC     renames CuBit.Desktop.Client;
+   package CD     renames CuBit.Foundation.Contracts.Desktop;
+   package W      renames Cache.W;
    use type Policy.Phase;
    use type Cache.DP.Status_Code;
    SEQ_CST : constant := 5;
@@ -30,8 +32,9 @@ package body Client_Input_Channel with SPARK_Mode => Off is
       Ignore : Unsigned_32;
       procedure Locked_Fetch is
          Needed, OK : Boolean;
-         Identity : W.Word;
-         Reply : Message;
+         Identity   : W.Word;
+         Reply_Wire : Cache.DP.Wire_Message;
+         Outcome    : DC.Call_Outcome;
       begin
          if Cache.Remaining (S) /= 0 then return; end if;
          Policy.Begin_Setup (Control, Needed);
@@ -42,12 +45,17 @@ package body Client_Input_Channel with SPARK_Mode => Off is
          if Policy.Mode (Control) /= Policy.Ready then return; end if;
          Policy.Reserve (Control, Identity);
          if Identity = 0 then return; end if;
-         Reply := CuBit.Desktop_Messages.From_Wire
-           (Cache.P.Encode (Cache.P.Request'(Surface, After, Identity)));
-         Reply.tag := CuBit.Memory_Loans.Call_Lending
-           (UI_Desktop_Service.Endpoint, Reply, Loan, Writable => True,
-            Deadline => CuBit.Messages.Wait_Forever);
-         if Cache.P.Decode (CuBit.Desktop_Messages.To_Wire (Reply), Identity).Status /= Cache.DP.Success then
+         DC.Call_Wire_With_Loan
+           (UI_Desktop_Service.Endpoint, CD.Op_Input_Batch,
+            Cache.P.Encode (Cache.P.Request'(Surface, After, Identity)),
+            Loan, Reply_Wire, Outcome,
+            Deadline_Ms  => 2_000,
+            Check_Status => False,
+            Revoke_After => True,
+            Wipe_After   => False);
+         if not DC.Succeeded (Outcome) or else
+           Cache.P.Decode (Reply_Wire, Identity).Status /= Cache.DP.Success
+         then
             Policy.Disable (Control);
             return;
          end if;
@@ -56,7 +64,7 @@ package body Client_Input_Channel with SPARK_Mode => Off is
               with Import, Address => Loan.Base, Volatile;
             Local : constant W.Snapshot_Words := Shared;
          begin
-            Cache.Load (S, Local, CuBit.Desktop_Messages.To_Wire (Reply), Surface, Identity, After, Loaded);
+            Cache.Load (S, Local, Reply_Wire, Surface, Identity, After, Loaded);
          end;
          if not Loaded then Policy.Disable (Control); end if;
       end Locked_Fetch;

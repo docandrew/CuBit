@@ -189,12 +189,12 @@
     (Trust_Zone label => "User" template => true color => (Zone_RGB red => 37 green => 99 blue => 235)
       storage => (Zone_Storage home => "@system/zones/user")
       network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password)
-      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio models config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"))
+      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio models config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer camera bluetooth-observer"))
   (setting "trust.zone.91-template-admin"
     (Trust_Zone label => "Admin" principal => Zone_Principal.Admin_User template => true color => (Zone_RGB red => 22 green => 163 blue => 74)
       storage => (Zone_Storage home => "@system/zones/admin" ro => "@system/toolchain @system/Debug")
       network => (Zone_Net listen_first => 1 listen_last => 65535) unlock => (Zone_Unlock auth => Zone_Auth.Password confirm => true) debug => true
-      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio models config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control installer power-sources netmgr wifi printer"))
+      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio models config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control installer power-sources netmgr wifi printer camera camera-observer bluetooth-observer bluetooth-admin"))
   (setting "trust.zone.92-template-agent"
     (Trust_Zone label => "Agent" principal => Zone_Principal.Autonomous_Agent template => true color => (Zone_RGB red => 124 green => 58 blue => 237)
       storage => (Zone_Storage home => "@system/zones/agent" ro => "@system/storehouse @system/toolchain @system/tools @system/cubit-src")
@@ -210,7 +210,7 @@
     (Trust_Zone label => "Work" template => true color => (Zone_RGB red => 22 green => 163 blue => 74)
       storage => (Zone_Storage home => "@system/zones/work" ro => "@system/toolchain @system/Debug")
       network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true
-      roles => "desktop filesystem network-stack process-manager tls mixer models config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer"))
+      roles => "desktop filesystem network-stack process-manager tls mixer models config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer camera bluetooth-observer"))
   (setting "trust.zone.95-template-vault"
     (Trust_Zone label => "Vault" template => true color => (Zone_RGB red => 220 green => 38 blue => 38)
       storage => (Zone_Storage home => "@system/zones/vault" sys_ro => false)

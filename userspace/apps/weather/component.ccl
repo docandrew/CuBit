@@ -2,6 +2,7 @@
 # aviation weather (METAR/TAF), CVIF vector icons, and Calendar weather outlet.
 (Component name => "weather" kind => Kind.Application
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/apps/weather/native" "userspace/lib/charts"]
+    sources => ["userspace/apps/weather/native" "userspace/lib/charts"
+                "userspace/lib/foundation/clients/tls"]
     libraries => ["ui-toolkit"]
     language => Ada_Language.Ada_2022)))
