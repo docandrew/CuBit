@@ -8,16 +8,21 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with CuBit.Foundation;
+with CuBit.Foundation.Authority_Policy;
 
 package HWKey_Protocol with
    Pure,
    SPARK_Mode => On
 is
+   package F  renames CuBit.Foundation;
+   package AP renames CuBit.Foundation.Authority_Policy;
+
    --  Registered service role in native-runtime-services.ccl.
    Service_Role : constant Unsigned_32 := 54;
-   --  SEC-029.4: Kernel-badged authority tag minted exclusively by procmgr for
-   --  signed com.cubit.secrets so raw hardware vault KEK IKM never crosses UI apps.
-   HWKey_Vault_Tag : constant Unsigned_64 := 16#4857_564B#; --  "HWVK"
+   Vault_Role   : constant F.Role_ID := AP.Role_HWKey_Vault;
+   --  SEC-029.4: Kernel-badged authority tag from the single Foundation policy table.
+   HWKey_Vault_Tag : constant Unsigned_64 := Unsigned_64 (AP.Badge_HWKey_Vault);
 
    --  Opcodes served by hwkey.svc.
    Op_Status          : constant Unsigned_32 := 16#5D01#;

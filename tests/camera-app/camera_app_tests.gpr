@@ -2,6 +2,7 @@ with "../../userspace/allocator/allocator_runtime_host.gpr";
 with "../../userspace/lib/ui/fonts_host.gpr";
 project Camera_App_Tests is
    for Source_Dirs use (".", "build/source", "../../userspace/apps/camera",
+                        "../../userspace/lib/foundation/contracts",
                         "../../userspace/lib/uvc", "../../userspace/lib/image",
                         "../../userspace/lib/compress",
                         "../../userspace/lib/input", "../../userspace/lib/ui",

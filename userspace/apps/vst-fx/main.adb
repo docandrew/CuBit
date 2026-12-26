@@ -10,9 +10,10 @@ with CCL.IPC;
 with CCL.IPC.Audio_Contract;
 with CCL.IPC.Server;
 with CCL.IPC.Wire;
-with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.App;
+with CuBit.Foundation.Runtime;
 with CuBit.Futex_Locks;
-with CuBit.Handles.Devices;
 with Startup;
 with VST_Audio_Ring;
 with VST_DSP;
@@ -109,70 +110,93 @@ procedure Main is
       CuBit.Futex_Locks.Unlock (State_Lock);
    end On_Op;
 
-   Srv     : CCL.IPC.Server.Instance;
-   Role_Id : CCL.IPC.Role_Index;
-   Op_Ord  : CCL.IPC.Op_Ordinal;
-   Added   : Boolean;
-   Started : Boolean;
-   Block   : VST_Audio_Ring.Audio_Block;
-   Taken   : Boolean;
-   pragma Unreferenced (Op_Ord, Added);
-begin
-   CuBit.Console_Route.Route_Named ("logstore");
-
-   CCL.IPC.Server.Initialize (Srv);
-   CCL.IPC.Server.Add_Role
-     (Srv, CCL.IPC.Audio_Contract.PLUGIN_ROLE_BADGE, CCL.IPC.Standard,
-      CCL.IPC.Audio_Contract.FX_DESCRIPTOR, Role_Id, Added);
-   if Added then
-      for I in 1 .. 5 loop
+   procedure Init_FX (OK : out Boolean) is
+      Srv     : CCL.IPC.Server.Instance;
+      Role_Id : CCL.IPC.Role_Index;
+      Op_Ord  : CCL.IPC.Op_Ordinal;
+      Added   : Boolean;
+      Started : Boolean;
+      RT_OK   : Boolean;
+   begin
+      OK := False;
+      CCL.IPC.Server.Initialize (Srv);
+      CCL.IPC.Server.Add_Role
+        (Srv, CCL.IPC.Audio_Contract.PLUGIN_ROLE_BADGE, CCL.IPC.Standard,
+         CCL.IPC.Audio_Contract.FX_DESCRIPTOR, Role_Id, Added);
+      if Added then
+         for I in 1 .. 5 loop
+            CCL.IPC.Server.Add_Operation
+              (Srv, Role_Id,
+               (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Integer_Payload,
+                Arg_Text_Limit => 0, Arg_Binding => <>,
+                Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
+                Result_Binding => <>), Op_Ord, Added);
+         end loop;
+         --  6: set-bypass
          CCL.IPC.Server.Add_Operation
            (Srv, Role_Id,
-            (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Integer_Payload,
+            (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Boolean_Payload,
              Arg_Text_Limit => 0, Arg_Binding => <>,
              Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
              Result_Binding => <>), Op_Ord, Added);
-      end loop;
-      --  6: set-bypass
-      CCL.IPC.Server.Add_Operation
-        (Srv, Role_Id,
-         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Boolean_Payload,
-          Arg_Text_Limit => 0, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
-          Result_Binding => <>), Op_Ord, Added);
-      --  7: status
-      CCL.IPC.Server.Add_Operation
-        (Srv, Role_Id,
-         (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
-          Arg_Text_Limit => 0, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 256,
-          Result_Binding => <>), Op_Ord, Added);
-   end if;
+         --  7: status
+         CCL.IPC.Server.Add_Operation
+           (Srv, Role_Id,
+            (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
+             Arg_Text_Limit => 0, Arg_Binding => <>,
+             Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 256,
+             Result_Binding => <>), Op_Ord, Added);
+      end if;
 
-   VST_Node.Start (Srv, On_Op'Unrestricted_Access, Startup.Launcher, Started);
-   if not Started then
-      return;
-   end if;
+      VST_Node.Start (Srv, On_Op'Unrestricted_Access, Startup.Launcher, Started);
+      if not Started then
+         return;
+      end if;
 
-   if Startup.Scheduling.Present then
-      declare
-         Ignore_RT : constant Unsigned_64 := CuBit.Handles.Devices.Reserve_Realtime
-           (Period_Us => 5_000, Budget_Us => 600, Flags => 0,
-            Authority => Startup.Scheduling.Value);
-         pragma Unreferenced (Ignore_RT);
-      begin
-         null;
-      end;
-   end if;
+      if Startup.Scheduling.Present then
+         CuBit.Foundation.Runtime.Reserve_Realtime
+           (Period_Us => 5_000,
+            Budget_Us => 600,
+            Authority => Startup.Scheduling.Value,
+            OK        => RT_OK);
+      end if;
 
-   loop
-      exit when VST_Node.Shutting_Down;
+      OK := True;
+   end Init_FX;
+
+   procedure Step_FX
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Now);
+      Block : VST_Audio_Ring.Audio_Block;
+      Taken : Boolean;
+   begin
+      if VST_Node.Shutting_Down then
+         Done := True;
+         return;
+      end if;
+
       VST_Node.Read_Inlet (Block, Taken, Timeout_Us => 10_000);
+      if VST_Node.Shutting_Down then
+         Done := True;
+         return;
+      end if;
+
       if Taken then
          CuBit.Futex_Locks.Lock (State_Lock);
          VST_DSP.Process_FX (FX, Block);
          CuBit.Futex_Locks.Unlock (State_Lock);
          VST_Node.Write_Outlet (Block);
       end if;
-   end loop;
+   end Step_FX;
+
+   package FX_App is new CuBit.Foundation.App
+     (Route_Console_To_Logstore => True,
+      Skip_Activity_Wait        => True,
+      Init                      => Init_FX,
+      Step                      => Step_FX,
+      Quiesce                   => VST_Node.Stop);
+begin
+   FX_App.Run;
 end Main;

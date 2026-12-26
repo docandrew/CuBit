@@ -26,7 +26,8 @@ with Interfaces; use Interfaces;
 with System;
 with Camera_Frame_Buffer;
 with CuBit.Camera_Protocol;
-with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.Service;
 with CuBit.Futex_Locks;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
@@ -36,7 +37,6 @@ with CuBit.Image;
 with CuBit.Image.JPEG;
 with CuBit.Log;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Process_Events;
 with CuBit.Monotonic;
 with CuBit.Threads;
 with CuBit.USB_Video_Protocol;
@@ -891,34 +891,19 @@ procedure Main is
    end Current_Status_Flags;
 
    procedure Handle_Client (Sender : Process_ID; Request : Message) is
-      Is_Read_Only : constant Boolean :=
-        Request.tag.label in CP.Op_Camera_List | CP.Op_Camera_Privacy_Status;
-      Is_Client   : constant Boolean := Request.authorityTag = CP.Camera_Client_Tag;
-      Is_Observer : constant Boolean := Request.authorityTag = CP.Camera_Observer_Tag;
+      Allowed : constant Boolean :=
+        (case Request.tag.label is
+            when CP.Op_Camera_List           => CP.Authorized_For_Op (Request.authorityTag, CP.Kind_List),
+            when CP.Op_Camera_Privacy_Status => CP.Authorized_For_Op (Request.authorityTag, CP.Kind_Privacy_Status),
+            when CP.Op_Camera_Start          => CP.Authorized_For_Op (Request.authorityTag, CP.Kind_Start),
+            when CP.Op_Camera_Stop           => CP.Authorized_For_Op (Request.authorityTag, CP.Kind_Stop),
+            when CP.Op_Camera_Heartbeat      => CP.Authorized_For_Op (Request.authorityTag, CP.Kind_Heartbeat),
+            when others                      => CP.Authorized_For_Op (Request.authorityTag, CP.Kind_Start));
    begin
-      if Is_Read_Only then
-         if not (Is_Client or else Is_Observer) then
-            Reply_Msg (Sender, CP.Reply_Err, 1, CP.Err_Unauthorized);
-            return;
-         end if;
-      else
-         if not Is_Client then
-            --  Drain and close any carried handles so an unauthorized caller
-            --  can never leak capability slots into camera.svc.
-            if HIPC.Offers (Request) then
-               declare
-                  Dropped  : constant HIPC.Received_Handles := HIPC.Take_Offered (Sender, 2);
-                  Ignore_C : HIPC.Close_Result;
-                  pragma Unreferenced (Ignore_C);
-               begin
-                  for I in 1 .. Dropped.Count loop
-                     Ignore_C := HIPC.Close (HIPC.Carried_At (Dropped, I));
-                  end loop;
-               end;
-            end if;
-            Reply_Msg (Sender, CP.Reply_Err, 1, CP.Err_Unauthorized);
-            return;
-         end if;
+      if not Allowed then
+         --  CuBit.Foundation.Service automatically closes any unaccepted carried handles.
+         Reply_Msg (Sender, CP.Reply_Err, 1, CP.Err_Unauthorized);
+         return;
       end if;
 
       case Request.tag.label is
@@ -1141,80 +1126,88 @@ procedure Main is
       end case;
    end Handle_Client;
 
-   Reg_Res   : Unsigned_64;
-   Pump_OK   : Boolean := False;
-   From      : Process_ID;
-   Request   : Message;
-   Found     : Boolean;
-   Activity  : Activity_Result;
-   Next_Poll : Unsigned_64 := 0;
-   Ignore_N  : Notification_ABI.Outcome;
-   Ignore_W  : Unsigned_64;
-   pragma Unreferenced (Ignore_N, Ignore_W);
-begin
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.On_Stop (Stop_Hardware_Stream'Unrestricted_Access);
-   CuBit.Log.Info ("camera: starting (UVC 1.1/1.5 capability-confined camera broker)");
+   Next_Poll : CuBit.Foundation.Milliseconds := 0;
 
-   --  1. Allocate hardware bridge packet ring + 1-page control/descriptor loan buffer
-   Ignore_N := Notif.Create (Notif.Own_Process, HW_Wait);
-   if MO.Create (MO.Own_Process, UVC_Packet_Ring.Ring_Pages, Writable => True,
-                 Item => HW_Ring_Mem, Grant => True) = Memory_Object_ABI.Done
-     and then MO.Map (HW_Ring_Mem, Writable => True, Address => HW_Ring_Addr) = Memory_Object_ABI.Done
-   then
-      declare
-         Ring : UVC_Packet_Ring.Shared_Ring with Import, Address => HW_Ring_Addr;
-      begin
-         UVC_Packet_Ring.Initialize_Header (Ring.Header, 1);
-      end;
-      HW_Ring_Ready := True;
-   end if;
+   procedure Init_Camera (OK : out Boolean) is
+      Pump_OK  : Boolean := False;
+      Ignore_N : Notification_ABI.Outcome;
+      pragma Unreferenced (Ignore_N);
+   begin
+      CuBit.Log.Info ("camera: starting (UVC 1.1/1.5 capability-confined camera broker)");
 
-   if MO.Create (MO.Own_Process, 1, Writable => True, Item => Ctrl_Loan_Mem, Grant => True)
-      = Memory_Object_ABI.Done
-   then
-      if MO.Map (Ctrl_Loan_Mem, Writable => True, Address => Ctrl_Loan_Addr) /= Memory_Object_ABI.Done then
-         Ctrl_Loan_Addr := System.Null_Address;
-      end if;
-   end if;
-
-   --  2. Register Service Role 64 with procmgr
-   Reg_Res := registerDriver (Unsigned_64 (CP.Camera_Service_Role), Startup.Registration);
-   if Reg_Res = Unsigned_64'Last then
-      CuBit.Log.Warning ("camera: service role 64 registration failed");
-      return;
-   end if;
-
-   HIPC.Accept_Handles (4);
-   Discover_XHCI_Controllers;
-   Poll_HW_Status;
-
-   CuBit.Threads.Start (Pump_Thread'Unrestricted_Access, 0, Pump_OK);
-   if not Pump_OK then
-      CuBit.Log.Warning ("camera: pump thread failed to start");
-   end if;
-   CuBit.Log.Info ("camera: ready (role 64)");
-
-   --  3. Main broker loop
-   loop
-      CuBit.Process_Events.Serve_Defaults;
-      Poll_Service_Request (From, Request, Found);
-      if Found then
-         Handle_Client (From, Request);
-      else
+      --  1. Allocate hardware bridge packet ring + 1-page control/descriptor loan buffer
+      Ignore_N := Notif.Create (Notif.Own_Process, HW_Wait);
+      if MO.Create (MO.Own_Process, UVC_Packet_Ring.Ring_Pages, Writable => True,
+                    Item => HW_Ring_Mem, Grant => True) = Memory_Object_ABI.Done
+        and then MO.Map (HW_Ring_Mem, Writable => True, Address => HW_Ring_Addr) = Memory_Object_ABI.Done
+      then
          declare
-            Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+            Ring : UVC_Packet_Ring.Shared_Ring with Import, Address => HW_Ring_Addr;
          begin
-            if Now >= Next_Poll then
-               Poll_HW_Status;
-               Reap_Stale_Sessions;
-               Next_Poll := Now + 500;
-            end if;
-            Activity := Wait_For_Activity_Until (Next_Poll);
-            if Activity = Unavailable then
-               Ignore_W := CuBit.Waits.Sleep_For (10);
-            end if;
+            UVC_Packet_Ring.Initialize_Header (Ring.Header, 1);
          end;
+         HW_Ring_Ready := True;
       end if;
-   end loop;
+
+      if MO.Create (MO.Own_Process, 1, Writable => True, Item => Ctrl_Loan_Mem, Grant => True)
+         = Memory_Object_ABI.Done
+      then
+         if MO.Map (Ctrl_Loan_Mem, Writable => True, Address => Ctrl_Loan_Addr) /= Memory_Object_ABI.Done then
+            Ctrl_Loan_Addr := System.Null_Address;
+         end if;
+      end if;
+
+      Discover_XHCI_Controllers;
+      Poll_HW_Status;
+
+      CuBit.Threads.Start (Pump_Thread'Unrestricted_Access, 0, Pump_OK);
+      if not Pump_OK then
+         CuBit.Log.Warning ("camera: pump thread failed to start");
+      end if;
+      CuBit.Log.Info ("camera: ready (role 64)");
+      OK := True;
+   end Init_Camera;
+
+   procedure Handle_Service_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Handle_Client (From, Request);
+   end Handle_Service_Request;
+
+   procedure Tick_Camera
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      use type CuBit.Foundation.Milliseconds;
+   begin
+      if Now >= Next_Poll then
+         Poll_HW_Status;
+         Reap_Stale_Sessions;
+         Next_Poll := Now + 500;
+      end if;
+   end Tick_Camera;
+
+   function Camera_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      pragma Unreferenced (Now);
+   begin
+      return Next_Poll;
+   end Camera_Deadline;
+
+   package Camera_Service is new CuBit.Foundation.Service
+     (Service_Role        => CP.Client_Role,
+      Max_Carried_Handles => 4,
+      Init                => Init_Camera,
+      Handle_Request      => Handle_Service_Request,
+      Tick                => Tick_Camera,
+      Next_Deadline       => Camera_Deadline,
+      Quiesce             => Stop_Hardware_Stream);
+begin
+   Camera_Service.Run (Startup.Registration);
 end Main;

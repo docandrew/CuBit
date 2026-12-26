@@ -46,6 +46,7 @@ package RTW89_Station is
 
    --  Tuned to a BSS: the scan passes stop.
    function Joined return Boolean;
+   function Port_Is_Open return Boolean;
    function Band return WS.Band;
    function Channel return WS.Channel_Number;
 

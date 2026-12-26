@@ -31,7 +31,9 @@ package body Models_Client is
    use type Wire.Payload_Kind;
    use type Wire.Reply_Status;
 
-   CALL_TIMEOUT_MS : constant Unsigned_64 := 60_000;
+   CALL_TIMEOUT_MS        : constant Unsigned_64 := 60_000;
+   LONG_CALL_TIMEOUT_MS   : constant Unsigned_64 := 300_000;
+   STREAM_PULL_TIMEOUT_MS : constant Unsigned_64 := 120_000;
 
    Loan_Buf    : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    Req_Env     : Wire.Request_Envelope;
@@ -138,13 +140,14 @@ package body Models_Client is
          protocol => 0, ipc => <>, reserved => 0);
       Msg.words (0) := CuBit.Protocols.CCL_IPC_VERSION;
 
-      if No_Timeout then
-         Deadline := CuBit.Messages.Wait_Forever;
-      else
+      declare
+         Timeout_Ms : constant Unsigned_64 :=
+           (if No_Timeout then LONG_CALL_TIMEOUT_MS else CALL_TIMEOUT_MS);
+      begin
          Now_Ms := CuBit.Monotonic.Milliseconds;
-         Deadline := (if Now_Ms <= Unsigned_64'Last - CALL_TIMEOUT_MS
-                      then Now_Ms + CALL_TIMEOUT_MS else Unsigned_64'Last);
-      end if;
+         Deadline := (if Now_Ms <= Unsigned_64'Last - Timeout_Ms
+                      then Now_Ms + Timeout_Ms else Unsigned_64'Last);
+      end;
 
       CuBit.Memory_Loans.Call_Lending
         (Target   => Target,
@@ -838,7 +841,7 @@ package body Models_Client is
          Request  => Msg,
          Reply    => Rep_Msg,
          OK       => Call_Ok,
-         Deadline => CuBit.Messages.Wait_Forever);
+         Deadline => CuBit.Messages.Deadline_After (CALL_TIMEOUT_MS));
 
       if not Call_Ok or else Rep_Msg.tag.label /= MC.MODELS_STREAM_REPLY_OK then
          if Call_Ok and then Rep_Msg.tag.label = MC.MODELS_STREAM_REPLY_ERR then
@@ -881,7 +884,8 @@ package body Models_Client is
             protocol => 0, ipc => <>, reserved => 0);
          Msg.words (0) := Stream_Id;
          Msg.words (1) := 0;
-         Tag := HIPC.Call (Target, Msg, CuBit.Messages.Wait_Forever);
+         Tag := HIPC.Call
+           (Target, Msg, CuBit.Messages.Deadline_After (STREAM_PULL_TIMEOUT_MS));
 
          if Tag.label = MC.MODELS_STREAM_REPLY_CHUNK then
             declare

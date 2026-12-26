@@ -7,7 +7,7 @@ nix develop -c bash -c 'cd kernel && alr exec -- gprbuild -p -P ../tests/ram-blo
 ```
 
 This compiles the production RAM block device and the shared
-`CuBit.Block_Driver` loop (DEV-002), fed through the block-driver test
+`CuBit.Foundation.Block_Endpoint` dispatcher, fed through the block-driver test
 fixtures (scripted requests, recorded answers). Only the kernel grant API
 is replaced by an instrumented fixture. It checks description/volatile flags,
 bounded initialization, rejected rebinding, 36 rejected requests (including

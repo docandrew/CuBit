@@ -1,6 +1,8 @@
 (Component name => "filesystem" kind => (Kind.Service Launcher.Device_Manager)
   source => (Source.Ada (Ada_Source
     # Partition_Tables (Fs_Partitions) & HOTSWAP-001.3 stateful handoff ABI.
-    sources => ["userspace/lib/partitions" "shared/handoff"]
+    sources => ["userspace/lib/foundation/contracts" "userspace/lib/foundation"
+                "userspace/lib/foundation/native"
+                "userspace/lib/partitions" "shared/handoff"]
     libraries => ["sparknacl" "sparktlscrypto"]
     language => Ada_Language.Ada_2022)))

@@ -30,10 +30,14 @@ with ACPI_Server.Host_Bridges;
 with ACPI_Server.GPIO_Admission;
 with ACPI_Server.HID_Offers;
 with CuBit.ACPI_Devices;
+with CuBit.Foundation;
+with CuBit.Foundation.Contracts.ACPI;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Notifications;
+with CuBit.Log;
 with CuBit.Memory_Loans;
-with CuBit.Monotonic;
 with GPIO_Bootstrap_Payload;
 with HID_Offer_Payload;
 with ACPI_Host_Bridge_Snapshot;
@@ -56,16 +60,13 @@ with ACPI_Server.Sleep;
 with ACPI_Server.Startup;
 with ACPI_Server_Log;
 with ACPI_Server_Platform;
-with ACPI_System_Events;
 with CuBit.ACPI_Windows;
-with CuBit.Device_Interrupts;
 with CuBit.Firmware_Snapshot;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Lines;
 with CuBit.Messages;
 with CuBit.Power_Event_Exchange;
-with CuBit.Process_IDs;
 with Parameters;
 with Startup;
 
@@ -79,8 +80,10 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     use type CuBit.Firmware_Snapshot.Byte_Count;
     use type ACPI_Server.Events.Event_Kind;
     use type ACPI_Server.Sleep.Preparation;
-    use type ACPI_System_Events.Action;
+    use type CuBit.Foundation.Milliseconds;
 
+    package CA renames CuBit.Foundation.Contracts.ACPI;
+    package RT renames CuBit.Foundation.Runtime;
     package X renames ACPI_Server.Executions;
     package Platform renames ACPI_Server_Platform;
     package Snap renames CuBit.Firmware_Snapshot;
@@ -534,21 +537,16 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     end Watch_Answer;
 
     procedure Answer_Kept (Reply : CuBit.Handles.Reply; Answer : M.Message) is
-        Ignore : constant Boolean := CuBit.Handles.IPC.Answer (Reply, Answer);
     begin
-        null;
+        RT.Answer_Saved (Reply, Answer);
     end Answer_Kept;
 
     --  Keeps the current request's reply (False: the kernel would not).
     function Keep (Into : out CuBit.Handles.Reply) return Boolean is
-        Saved : constant CuBit.Handles.IPC.Saved_Reply := CuBit.Handles.IPC.Save_Reply;
+        Kept : Boolean;
     begin
-        if Saved.Saved then
-            Into := Saved.Handle;
-            return True;
-        end if;
-
-        return False;
+        RT.Keep_Reply (Into, Kept);
+        return Kept;
     end Keep;
 
     --  Closes what a request offered and acpi.svc does not take.
@@ -1143,7 +1141,7 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     Setup_Phase     : DV.Phase := DV.Starting;
     Setup_Generation : Unsigned_64 := 0;
     GPIO_State      : DV.GPIO_State := DV.None;
-    GPIO_Deadline   : Unsigned_64 := 0;
+    GPIO_Deadline   : CuBit.Foundation.Milliseconds := 0;
     Bridges_Ready   : Boolean := False;
     Offers_Ready    : Boolean := False;
 
@@ -1169,6 +1167,7 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     --  Writes Bytes into the memory From lent with the request (Written:
     --  the whole of it fitted and was written).
     generic
+        Op : CA.Op_Kind;
         type Byte_Array is array (Natural range <>) of Unsigned_8;
         Max_Bytes : Natural;
         with procedure Fill (Into : out Byte_Array; Length : out Natural; Done : out Boolean);
@@ -1181,8 +1180,17 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
         OK     : Boolean;
     begin
         Length := 0;
-        CuBit.Memory_Loans.Map_Offered (From, Unsigned_64 (Max_Bytes), Writable => True,
-                                        Mem => Mem, Base => Base, Mapped_Bytes => Mapped, OK => OK);
+        if not CuBit.Foundation.Needs_Loan (CA.Contract (Op).Loan) then
+            Result := DV.Malformed;
+            return;
+        end if;
+        CuBit.Memory_Loans.Map_Offered
+          (From, Unsigned_64 (Max_Bytes),
+           Writable     => CuBit.Foundation.Loan_Writable (CA.Contract (Op).Loan),
+           Mem          => Mem,
+           Base         => Base,
+           Mapped_Bytes => Mapped,
+           OK           => OK);
 
         if not OK then
             Result := DV.Malformed;   --  no loan, or one too small
@@ -1268,9 +1276,9 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
         end;
     end Fill_Bridge;
 
-    procedure Write_GPIO   is new Write_Loan (GP.Byte_Array, GP.Max_Payload_Bytes, Fill_GPIO);
-    procedure Write_Offer  is new Write_Loan (HP.Byte_Array, HP.Max_Payload_Bytes, Fill_Offer);
-    procedure Write_Bridge is new Write_Loan (Snapshot_Bytes, DV.Max_Bridge_Bytes, Fill_Bridge);
+    procedure Write_GPIO   is new Write_Loan (CA.Op_Devices_Read_GPIO, GP.Byte_Array, GP.Max_Payload_Bytes, Fill_GPIO);
+    procedure Write_Offer  is new Write_Loan (CA.Op_Devices_Read_HID_Offer, HP.Byte_Array, HP.Max_Payload_Bytes, Fill_Offer);
+    procedure Write_Bridge is new Write_Loan (CA.Op_Devices_Read_Host_Bridge, Snapshot_Bytes, DV.Max_Bridge_Bytes, Fill_Bridge);
 
     --  A Devices-role request (its label in CuBit.ACPI_Devices' block).
     function Is_Devices_Request (Label : Unsigned_32) return Boolean is
@@ -1399,8 +1407,7 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
 
     --  The GPIO step: described, devmgr woken; startup goes on once devmgr
     --  released it, or the wait ran out (logged).
-    procedure Advance_GPIO is
-        Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+    procedure Advance_GPIO (Now : CuBit.Foundation.Milliseconds) is
     begin
         if not ACPI_Server.GPIO_Admission.Ready then
             return;
@@ -1408,7 +1415,7 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
 
         if GPIO_State = DV.None then
             GPIO_State := DV.Described;
-            GPIO_Deadline := Now + DV.GPIO_Release_Budget_Milliseconds;
+            GPIO_Deadline := Now + CuBit.Foundation.Milliseconds (DV.GPIO_Release_Budget_Milliseconds);
             Note_Setup (DV.GPIO_Waiting);
             Log.Info ("acpi: stage gpio-described (devmgr to read and release it)");
         elsif GPIO_State = DV.Described and then Now >= GPIO_Deadline then
@@ -1454,28 +1461,23 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
                   & " dropped=" & Image (R.Dropped));
     end Log_Routes;
 
-    procedure Run (Stopped : out Boolean) is
-        Now_Phase   : Phase := Starting;
-        Status      : X.Status;
-        Finished    : Boolean;
-        Ran         : Boolean;
-        Grant       : constant CuBit.ACPI_Windows.Grant := Startup.Hardware;
-        SCI         : CuBit.Device_Interrupts.Receiver := CuBit.Device_Interrupts.No_Receiver;
-        Interrupts  : Natural := 0;
-        Event       : M.Message;
-        Publisher   : CuBit.Process_IDs.Process_ID;
-        Request     : M.Message;
-        From        : M.Process_ID;
-        Found       : Boolean;
-        Answer      : M.Message;
-        Answer_Now  : Boolean;
-        Ignore      : Unsigned_64;
-        Enabled     : Boolean;
-        Preparation : ACPI_Server.Sleep.Preparation;
-        Rebuild     : Boolean;
-        Registered  : Unsigned_64;
+    Now_Phase  : Phase := Starting;
+    Grant      : CuBit.ACPI_Windows.Grant;
+    SCI        : RT.IRQ_Handle := RT.No_IRQ_Handle;
+    Interrupts : Natural := 0;
+    Enabled    : Boolean := False;
+    Last_Ran   : Boolean := False;
+
+    procedure Init_ACPI (OK : out Boolean) is
+        Status : X.Status;
     begin
-        Stopped := False;
+        Now_Phase  := Starting;
+        Grant      := Startup.Hardware;
+        SCI        := RT.No_IRQ_Handle;
+        Interrupts := 0;
+        Enabled    := False;
+        Last_Ran   := False;
+
         Log.Info ("acpi: stage service-start ok new-core");
 
         Log.Info ("acpi: stage hardware-config ok io=" & Image (Grant.IO_Used)
@@ -1494,293 +1496,362 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
         Configure_CMOS;
         Platform.Enable_ACPI (Tries => 1_000, Enabled => Enabled);
         Log.Info ("acpi: stage acpi-mode " & (if Enabled then "ok" else "fail"));
-        Registered := M.registerDriver (M.DRIVER_ACPI, Startup.Registration);
-        Log.Info ("acpi: stage registration " & (if Registered /= Unsigned_64'Last then "ok" else "fail"));
+        OK := True;
+    end Init_ACPI;
 
-        loop
-            --  A kernel notice: a Stop ends the service.
-            if M.Poll_Event (Event, Publisher)
-              and then ACPI_System_Events.Classify (Publisher, Event) = ACPI_System_Events.Stop_Requested
-            then
-                if Watch_Kept then
-                    Answer_Kept (Watch_Reply, Watch_Answer (Watch_Id, PE.Stopping));
-                    Watch_Kept := False;
+    procedure On_ACPI_Registered is
+    begin
+        Log.Info ("acpi: stage registration ok");
+    end On_ACPI_Registered;
+
+    procedure Quiesce_ACPI is
+    begin
+        if Watch_Kept then
+            Answer_Kept (Watch_Reply, Watch_Answer (Watch_Id, PE.Stopping));
+            Watch_Kept := False;
+        end if;
+
+        if Power_Watch_Kept then
+            Answer_Kept (Power_Watch_Reply,
+                         Reply_Message (Watch_Label, Page_Words,
+                                        [0 => Power_Watch_Id,
+                                         1 => Unsigned_64 (PW.Status'Enum_Rep (PW.Stopping)),
+                                         2 => Unsigned_64 (PS.Generation), 3 => Watch_Schema]));
+            Power_Watch_Kept := False;
+        end if;
+
+        if Prepare_Kept then
+            Answer_Kept (Prepare_Reply,
+                         Reply_Message (PE.Prepare_To_Sleep, PE.Prepare_Reply_Words,
+                                        [PE.Reply_Request_Word  => Prepare_Id,
+                                         PE.Prepare_Status_Word => Unsigned_64
+                                             (PE.Prepare_Status'Enum_Rep (PE.Not_Ready)),
+                                         others                 => 0]));
+            Prepare_Kept := False;
+        end if;
+
+        if Demand_Kept then
+            Answer_Kept (Demand_Reply,
+                         Reply_Message (Reply_Error, Page_Words, [0 => Stale_Outcome, others => 0]));
+            Demand_Kept := False;
+        end if;
+
+        Stop_Waker (Button_Watch_Waker);
+        Stop_Waker (Power_Watch_Waker);
+        Stop_Waker (Devices_Waker);
+        RT.Close_IRQ (SCI);
+
+        Log.Info ("acpi: stop");
+        Log.Info ("acpi: stage stop ok QUIESCENT");
+        CuBit.Log.Flush;
+    end Quiesce_ACPI;
+
+    procedure Tick_ACPI
+      (Now  : CuBit.Foundation.Milliseconds;
+       Done : in out Boolean)
+    is
+        pragma Unreferenced (Done);
+        Finished    : Boolean;
+        Preparation : ACPI_Server.Sleep.Preparation;
+        Rebuild     : Boolean;
+    begin
+        --  The SCI.
+        if RT.Is_IRQ_Open (SCI) and then RT.Poll_IRQ (SCI) /= 0 then
+            Interrupts := Interrupts + 1;
+            ACPI_Server.Events.Handle_SCI;
+
+            declare
+                Fixed    : Fixed_Seen;
+                Gpe_Text : String (1 .. 128) := [others => ' '];
+                Gpe_Len  : Natural := 0;
+            begin
+                Drain_Events (Fixed);
+
+                for G in ACPI_Server.Events.Gpe_Number loop
+                    if ACPI_Server.Events.Last_SCI_Gpe_Fired (G) then
+                        declare
+                            Tag : constant String := Hex (Unsigned_64 (G)) & " ";
+                        begin
+                            if Gpe_Len + Tag'Length <= Gpe_Text'Length then
+                                Gpe_Text (Gpe_Len + 1 .. Gpe_Len + Tag'Length) := Tag;
+                                Gpe_Len := Gpe_Len + Tag'Length;
+                            end if;
+                        end;
+                    end if;
+                end loop;
+
+                Log.Info ("acpi: SCI" & Interrupts'Image & " fixed=[" & Image (Fixed)
+                          & "] gpe=[" & Gpe_Text (1 .. Gpe_Len) & "]");
+            end;
+
+            declare
+                Ack : constant CuBit.Handles.Lines.Acknowledgement :=
+                    CuBit.Handles.Lines.Acknowledge (Grant.SCI.Line, Grant.SCI.Vector);
+                pragma Unreferenced (Ack);
+            begin
+                null;
+            end;
+        end if;
+
+        --  The service's own work.
+        case Now_Phase is
+            when Starting =>
+                ACPI_Server.Startup.Advance (Finished);
+                Advance_GPIO (Now);
+
+                if Finished then
+                    Log.Info ("acpi: stage aml-startup ok");
+
+                    if Setup_Phase = CuBit.ACPI_Devices.Starting then
+                        Note_Setup (CuBit.ACPI_Devices.Initializing);   --  no GPIO controller
+                    end if;
+
+                    ACPI_Server.Devices.Rebuild;
+                    Now_Phase := Building;
                 end if;
 
-                if Power_Watch_Kept then
+            when Building =>
+                ACPI_Server.Devices.Advance (Finished);
+
+                if Finished then
+                    Has_Button := (Have_FADT and then (FADT.Flags and PWR_BUTTON_Flag) = 0);
+
+                    for I in 1 .. ACPI_Server.Devices.Count loop
+                        Has_Button := Has_Button
+                            or else ACPI_Server.Devices.Has (ACPI_Server.Devices.Get (I), "PNP0C0C")
+                            or else ACPI_Server.Devices.Has (ACPI_Server.Devices.Get (I), "INTC1070");
+                    end loop;
+
+                    Log.Info ("acpi: stage devices ok count=" & Image (ACPI_Server.Devices.Count));
+                    ACPI_Server.Interrupt_Routes.Start;
+                    Now_Phase := Routing;
+                end if;
+
+            when Routing =>
+                ACPI_Server.Interrupt_Routes.Advance (Finished);
+
+                if Finished then
+                    Log_Routes;
+                    ACPI_Server.Host_Bridges.Start;
+                    Now_Phase := Bridging;
+                end if;
+
+            when Bridging =>
+                ACPI_Server.Host_Bridges.Advance (Finished);
+
+                if Finished then
+                    Bridges_Ready := True;
+                    Log.Info ("acpi: stage host-bridges ok roots=" & Image (ACPI_Server.Host_Bridges.Count));
+                    ACPI_Server.HID_Offers.Start (Epoch => M.To_Word (M.Own_Process));
+                    Note_Setup (CuBit.ACPI_Devices.Offering);
+                    Now_Phase := Offering;
+                end if;
+
+            when Offering =>
+                ACPI_Server.HID_Offers.Advance (Finished);
+
+                if Finished then
+                    Offers_Ready := True;
+                    Log.Info ("acpi: stage hid-offers ok offers=" & Image (ACPI_Server.HID_Offers.Count));
+                    Note_Setup (CuBit.ACPI_Devices.Complete);   --  device setup ran to its end
+                    Now_Phase := Arming;
+                end if;
+
+            when Arming =>
+                ACPI_Server.Events.Arm (Finished);
+
+                if Finished then
+                    if Grant.SCI.Present then
+                        SCI := RT.Open_IRQ (Grant.SCI.Line);
+                    end if;
+
+                    --  The events' statuses are clear now (Arm): the line
+                    --  is unmasked, in case it fired before it was bound
+                    --  (a level line the kernel masked stays so until
+                    --  acknowledged).
+                    if not RT.Is_IRQ_Open (SCI) then
+                        Log.Warning ("acpi: SCI unavailable");
+                    elsif not CuBit.Handles.Lines.Acknowledge (Grant.SCI.Line, Grant.SCI.Vector).Accepted then
+                        Log.Info ("acpi: SCI first acknowledgement not taken (the line was not masked)");
+                    end if;
+
+                    Log.Info ("acpi: SCI armed line=" & Image (Natural (Grant.SCI.Vector)) & " pm1a="
+                              & Hex (Block_Base (ACPI_FADT.PM1A_Event)) & " gpe0="
+                              & Hex (Block_Base (ACPI_FADT.GPE0)) & "+"   --  its status bytes
+                              & Image (Platform.Length_Of (Platform.GPE0_Block) / 2));
+                    Log.Info ("acpi: acpi_mode=" & (if Enabled then "ON" else "OFF") & " acpi_mode_switch="
+                              & (if Have_FADT and then FADT.SMI_Command /= 0 then "SMI" else "NONE")
+                              & (if Has_Button then " fixed=[POWER_BUTTON]" else " fixed=[]"));
+                    Ready := True;
+                    if not Has_Button then
+                        Ring_Waker (Button_Watch_Waker);
+                    end if;
+                    PS.Discover;   --  the lid, adapter and batteries; a first pass
+                    Now_Phase := Serving;
+                end if;
+
+            when Serving =>
+                ACPI_Server.Events.Advance;
+                ACPI_Server.Power_Sources.Advance;
+
+                if PS.Power.Lid.Status = PV.Available
+                  and then (not Last_Lid_Known or else PS.Power.Lid.Value.State /= Last_Lid_State)
+                then
+                    Last_Lid_Known := True;
+                    Last_Lid_State := PS.Power.Lid.Value.State;
+                    Log.Info ("acpi: lid " & PS.Power.Lid.Value.State'Image);
+                end if;
+
+                if Demand_Kept and then (Unsigned_64 (PS.Generation) > Demand_Generation or else not PS.Busy) then
+                    declare
+                        Demand_Answer : M.Message;
+                    begin
+                        Serve_Battery_Page (Demand_Request, Demand_Answer);
+                        Answer_Kept (Demand_Reply, Demand_Answer);
+                        Demand_Kept := False;
+                    end;
+                end if;
+
+                --  A pass published: the kept power-source watch learns it.
+                if Power_Watch_Kept and then Unsigned_64 (PS.Generation) > Power_Watch_Seen then
                     Answer_Kept (Power_Watch_Reply,
                                  Reply_Message (Watch_Label, Page_Words,
                                                 [0 => Power_Watch_Id,
-                                                 1 => Unsigned_64 (PW.Status'Enum_Rep (PW.Stopping)),
+                                                 1 => Unsigned_64 (PW.Status'Enum_Rep (PW.Changed)),
                                                  2 => Unsigned_64 (PS.Generation), 3 => Watch_Schema]));
                     Power_Watch_Kept := False;
                 end if;
 
+                if CuBit.Handles.Notifications.Valid (Power_Watch_Waker)
+                  and then Unsigned_64 (PS.Generation) > Power_Watch_Waker_Seen
+                then
+                    Power_Watch_Waker_Seen := Unsigned_64 (PS.Generation);
+                    Ring_Waker (Power_Watch_Waker);
+                end if;
+
+                declare
+                    Fixed : Fixed_Seen;
+                begin
+                    Drain_Events (Fixed);   --  Notify records from GPE and EC methods
+                end;
+
+                ACPI_Server.Events.Take_Rebuild (Rebuild);
+
+                if Rebuild then
+                    ACPI_Server.Devices.Rebuild;
+                end if;
+
+                ACPI_Server.Devices.Advance (Finished);
+
                 if Prepare_Kept then
-                    Answer_Kept (Prepare_Reply,
-                                 Reply_Message (PE.Prepare_To_Sleep, PE.Prepare_Reply_Words,
-                                                [PE.Reply_Request_Word  => Prepare_Id,
-                                                 PE.Prepare_Status_Word => Unsigned_64
-                                                     (PE.Prepare_Status'Enum_Rep (PE.Not_Ready)),
-                                                 others                 => 0]));
-                    Prepare_Kept := False;
+                    ACPI_Server.Sleep.Advance (Preparation);
+
+                    if Preparation /= ACPI_Server.Sleep.Preparing then
+                        Finish_Prepare (Preparation);
+                    end if;
                 end if;
+        end case;
 
-                if Demand_Kept then
-                    Answer_Kept (Demand_Reply,
-                                 Reply_Message (Reply_Error, Page_Words, [0 => Stale_Outcome, others => 0]));
-                    Demand_Kept := False;
-                end if;
+        ACPI_Server.Routes.Advance;
+        X.Step (Fuel, Last_Ran);
+        Platform.Poll;
+    end Tick_ACPI;
 
-                Stop_Waker (Button_Watch_Waker);
-                Stop_Waker (Power_Watch_Waker);
-                Stop_Waker (Devices_Waker);
-
-                Log.Info ("acpi: stop");
-                Log.Info ("acpi: stage stop ok QUIESCENT");
-                Stopped := True;
-                return;
+    procedure Handle_ACPI_Request
+      (From    : M.Process_ID;
+       Request : M.Message;
+       Done    : in out Boolean)
+    is
+        pragma Unreferenced (Done);
+        Answer     : M.Message;
+        Answer_Now : Boolean;
+    begin
+        if Is_Devices_Request (Request.tag.label) then
+            Serve_Devices (From, Request, Answer);
+            RT.Send_Reply (From, Answer);
+        else
+            Serve (From, Request, Answer, Answer_Now);
+            if Answer_Now then
+                RT.Send_Reply (From, Answer);
             end if;
+        end if;
+    end Handle_ACPI_Request;
 
-            --  The SCI.
-            if CuBit.Device_Interrupts.Is_Open (SCI) and then CuBit.Device_Interrupts.Poll (SCI) /= 0 then
-                Interrupts := Interrupts + 1;
-                ACPI_Server.Events.Handle_SCI;
+    procedure Before_Sleep_ACPI
+      (Skip_Sleep  : out Boolean;
+       From        : out M.Process_ID;
+       Request     : out M.Message;
+       Got_Request : out Boolean;
+       Done        : in out Boolean)
+    is
+        pragma Unreferenced (Done);
+        Should_Sleep : constant Boolean :=
+          (not Last_Ran)
+          and then ((Now_Phase = Starting and then GPIO_State = DV.Described)
+                    or else (Now_Phase = Serving
+                             and then (not PS.Busy
+                                       or else X.Next_Wake /= Unsigned_64'Last
+                                       or else Platform.Next_Poll /= Unsigned_64'Last)));
+    begin
+        Skip_Sleep  := not Should_Sleep;
+        From        := M.No_Process;
+        Request     := M.NULL_MESSAGE;
+        Got_Request := False;
+    end Before_Sleep_ACPI;
 
-                declare
-                    Fixed    : Fixed_Seen;
-                    Gpe_Text : String (1 .. 128) := [others => ' '];
-                    Gpe_Len  : Natural := 0;
-                begin
-                    Drain_Events (Fixed);
-
-                    for G in ACPI_Server.Events.Gpe_Number loop
-                        if ACPI_Server.Events.Last_SCI_Gpe_Fired (G) then
-                            declare
-                                Tag : constant String := Hex (Unsigned_64 (G)) & " ";
-                            begin
-                                if Gpe_Len + Tag'Length <= Gpe_Text'Length then
-                                    Gpe_Text (Gpe_Len + 1 .. Gpe_Len + Tag'Length) := Tag;
-                                    Gpe_Len := Gpe_Len + Tag'Length;
-                                end if;
-                            end;
-                        end if;
-                    end loop;
-
-                    Log.Info ("acpi: SCI" & Interrupts'Image & " fixed=[" & Image (Fixed)
-                              & "] gpe=[" & Gpe_Text (1 .. Gpe_Len) & "]");
-                end;
-
-                declare
-                    Ack : constant CuBit.Handles.Lines.Acknowledgement :=
-                        CuBit.Handles.Lines.Acknowledge (Grant.SCI.Line, Grant.SCI.Vector);
-                    pragma Unreferenced (Ack);
-                begin
-                    null;
-                end;
-            end if;
-
-            --  The service's own work.
-            case Now_Phase is
-                when Starting =>
-                    ACPI_Server.Startup.Advance (Finished);
-                    Advance_GPIO;
-
-                    if Finished then
-                        Log.Info ("acpi: stage aml-startup ok");
-
-                        if Setup_Phase = CuBit.ACPI_Devices.Starting then
-                            Note_Setup (CuBit.ACPI_Devices.Initializing);   --  no GPIO controller
-                        end if;
-
-                        ACPI_Server.Devices.Rebuild;
-                        Now_Phase := Building;
-                    end if;
-
-                when Building =>
-                    ACPI_Server.Devices.Advance (Finished);
-
-                    if Finished then
-                        Has_Button := (Have_FADT and then (FADT.Flags and PWR_BUTTON_Flag) = 0);
-
-                        for I in 1 .. ACPI_Server.Devices.Count loop
-                            Has_Button := Has_Button
-                                or else ACPI_Server.Devices.Has (ACPI_Server.Devices.Get (I), "PNP0C0C")
-                                or else ACPI_Server.Devices.Has (ACPI_Server.Devices.Get (I), "INTC1070");
-                        end loop;
-
-                        Log.Info ("acpi: stage devices ok count=" & Image (ACPI_Server.Devices.Count));
-                        ACPI_Server.Interrupt_Routes.Start;
-                        Now_Phase := Routing;
-                    end if;
-
-                when Routing =>
-                    ACPI_Server.Interrupt_Routes.Advance (Finished);
-
-                    if Finished then
-                        Log_Routes;
-                        ACPI_Server.Host_Bridges.Start;
-                        Now_Phase := Bridging;
-                    end if;
-
-                when Bridging =>
-                    ACPI_Server.Host_Bridges.Advance (Finished);
-
-                    if Finished then
-                        Bridges_Ready := True;
-                        Log.Info ("acpi: stage host-bridges ok roots=" & Image (ACPI_Server.Host_Bridges.Count));
-                        ACPI_Server.HID_Offers.Start (Epoch => M.To_Word (M.Own_Process));
-                        Note_Setup (CuBit.ACPI_Devices.Offering);
-                        Now_Phase := Offering;
-                    end if;
-
-                when Offering =>
-                    ACPI_Server.HID_Offers.Advance (Finished);
-
-                    if Finished then
-                        Offers_Ready := True;
-                        Log.Info ("acpi: stage hid-offers ok offers=" & Image (ACPI_Server.HID_Offers.Count));
-                        Note_Setup (CuBit.ACPI_Devices.Complete);   --  device setup ran to its end
-                        Now_Phase := Arming;
-                    end if;
-
-                when Arming =>
-                    ACPI_Server.Events.Arm (Finished);
-
-                    if Finished then
-                        if Grant.SCI.Present then
-                            SCI := CuBit.Device_Interrupts.Open (Grant.SCI.Line);
-                        end if;
-
-                        --  The events' statuses are clear now (Arm): the line
-                        --  is unmasked, in case it fired before it was bound
-                        --  (a level line the kernel masked stays so until
-                        --  acknowledged).
-                        if not CuBit.Device_Interrupts.Is_Open (SCI) then
-                            Log.Warning ("acpi: SCI unavailable");
-                        elsif not CuBit.Handles.Lines.Acknowledge (Grant.SCI.Line, Grant.SCI.Vector).Accepted then
-                            Log.Info ("acpi: SCI first acknowledgement not taken (the line was not masked)");
-                        end if;
-
-                        Log.Info ("acpi: SCI armed line=" & Image (Natural (Grant.SCI.Vector)) & " pm1a="
-                                  & Hex (Block_Base (ACPI_FADT.PM1A_Event)) & " gpe0="
-                                  & Hex (Block_Base (ACPI_FADT.GPE0)) & "+"   --  its status bytes
-                                  & Image (Platform.Length_Of (Platform.GPE0_Block) / 2));
-                        Log.Info ("acpi: acpi_mode=" & (if Enabled then "ON" else "OFF") & " acpi_mode_switch="
-                                  & (if Have_FADT and then FADT.SMI_Command /= 0 then "SMI" else "NONE")
-                                  & (if Has_Button then " fixed=[POWER_BUTTON]" else " fixed=[]"));
-                        Ready := True;
-                        if not Has_Button then
-                            Ring_Waker (Button_Watch_Waker);
-                        end if;
-                        PS.Discover;   --  the lid, adapter and batteries; a first pass
-                        Now_Phase := Serving;
-                    end if;
-
-                when Serving =>
-                    ACPI_Server.Events.Advance;
-                    ACPI_Server.Power_Sources.Advance;
-
-                    if PS.Power.Lid.Status = PV.Available
-                      and then (not Last_Lid_Known or else PS.Power.Lid.Value.State /= Last_Lid_State)
-                    then
-                        Last_Lid_Known := True;
-                        Last_Lid_State := PS.Power.Lid.Value.State;
-                        Log.Info ("acpi: lid " & PS.Power.Lid.Value.State'Image);
-                    end if;
-
-                    if Demand_Kept and then (Unsigned_64 (PS.Generation) > Demand_Generation or else not PS.Busy) then
-                        declare
-                            Demand_Answer : M.Message;
-                        begin
-                            Serve_Battery_Page (Demand_Request, Demand_Answer);
-                            Answer_Kept (Demand_Reply, Demand_Answer);
-                            Demand_Kept := False;
-                        end;
-                    end if;
-
-                    --  A pass published: the kept power-source watch learns it.
-                    if Power_Watch_Kept and then Unsigned_64 (PS.Generation) > Power_Watch_Seen then
-                        Answer_Kept (Power_Watch_Reply,
-                                     Reply_Message (Watch_Label, Page_Words,
-                                                    [0 => Power_Watch_Id,
-                                                     1 => Unsigned_64 (PW.Status'Enum_Rep (PW.Changed)),
-                                                     2 => Unsigned_64 (PS.Generation), 3 => Watch_Schema]));
-                        Power_Watch_Kept := False;
-                    end if;
-
-                    if CuBit.Handles.Notifications.Valid (Power_Watch_Waker)
-                      and then Unsigned_64 (PS.Generation) > Power_Watch_Waker_Seen
-                    then
-                        Power_Watch_Waker_Seen := Unsigned_64 (PS.Generation);
-                        Ring_Waker (Power_Watch_Waker);
-                    end if;
-
+    function Next_Deadline_ACPI
+      (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+    is
+        Ticks_Per_Millisecond : constant := 10_000;
+    begin
+        if Now_Phase = Starting and then GPIO_State = DV.Described then
+            return GPIO_Deadline;
+        elsif Now_Phase = Serving then
+            declare
+                Next : constant Unsigned_64 := Unsigned_64'Min (X.Next_Wake, Platform.Next_Poll);
+            begin
+                if Next = Unsigned_64'Last then
+                    return RT.Wait_Forever_Ms;
+                else
                     declare
-                        Fixed : Fixed_Seen;
+                        Clock_Now : constant Unsigned_64 := Platform.Read_Timer;
+                        Delta_Ms  : constant Unsigned_64 :=
+                          Unsigned_64'Max
+                            (1,
+                             (if Next > Clock_Now then (Next - Clock_Now) / Ticks_Per_Millisecond
+                              else 0));
                     begin
-                        Drain_Events (Fixed);   --  Notify records from GPE and EC methods
-                    end;
-
-                    ACPI_Server.Events.Take_Rebuild (Rebuild);
-
-                    if Rebuild then
-                        ACPI_Server.Devices.Rebuild;
-                    end if;
-
-                    ACPI_Server.Devices.Advance (Finished);
-
-                    if Prepare_Kept then
-                        ACPI_Server.Sleep.Advance (Preparation);
-
-                        if Preparation /= ACPI_Server.Sleep.Preparing then
-                            Finish_Prepare (Preparation);
+                        if CuBit.Foundation.Milliseconds (Delta_Ms) > RT.Wait_Forever_Ms - Now then
+                            return RT.Wait_Forever_Ms;
                         end if;
-                    end if;
-            end case;
-
-            ACPI_Server.Routes.Advance;
-            X.Step (Fuel, Ran);
-            Platform.Poll;
-
-            --  A request.
-            M.Poll_Service_Request (From, Request, Found);
-
-            if Found and then Is_Devices_Request (Request.tag.label) then
-                Serve_Devices (From, Request, Answer);
-                Ignore := M.reply (From, Answer);
-            elsif Found then
-                Serve (From, Request, Answer, Answer_Now);
-
-                if Answer_Now then
-                    Ignore := M.reply (From, Answer);
+                        return Now + CuBit.Foundation.Milliseconds (Delta_Ms);
+                    end;
                 end if;
-            elsif not Ran and then Now_Phase = Starting and then GPIO_State = DV.Described then
-                declare
-                    Activity : constant M.Activity_Result := M.Wait_For_Activity_Until (GPIO_Deadline);
-                    pragma Unreferenced (Activity);
-                begin
-                    null;
-                end;
-            elsif not Ran and then Now_Phase = Serving
-              and then (not PS.Busy or else X.Next_Wake /= Unsigned_64'Last or else Platform.Next_Poll /= Unsigned_64'Last)
-            then
-                declare
-                    Clock_Now : constant Unsigned_64 := Platform.Read_Timer;
-                    Next      : constant Unsigned_64 := Unsigned_64'Min (X.Next_Wake, Platform.Next_Poll);
-                    Ticks_Per_Millisecond : constant := 10_000;
-                    Deadline  : constant Unsigned_64 :=
-                        (if Next = Unsigned_64'Last then M.Wait_Forever
-                         else CuBit.Monotonic.Milliseconds
-                              + Unsigned_64'Max (1, (if Next > Clock_Now then (Next - Clock_Now) / Ticks_Per_Millisecond
-                                                     else 0)));
-                    Activity  : constant M.Activity_Result := M.Wait_For_Activity_Until (Deadline);
-                    pragma Unreferenced (Activity);
-                begin
-                    null;
-                end;
-            end if;
-        end loop;
+            end;
+        else
+            return RT.Wait_Forever_Ms;
+        end if;
+    end Next_Deadline_ACPI;
+
+    package ACPI_Service is new CuBit.Foundation.Service
+      (Service_Role              => CuBit.Foundation.Role_ID (M.DRIVER_ACPI),
+       Max_Carried_Handles       => 2,
+       Route_Console_To_Logstore => True,
+       Enable_Main_Wake          => False,
+       Deliver_Control_Events    => False,
+       Init                      => Init_ACPI,
+       On_Registered             => On_ACPI_Registered,
+       Handle_Request            => Handle_ACPI_Request,
+       Tick                      => Tick_ACPI,
+       Next_Deadline             => Next_Deadline_ACPI,
+       Quiesce                   => Quiesce_ACPI,
+       Use_Before_Request_Tick   => True,
+       Before_Sleep              => Before_Sleep_ACPI);
+
+    procedure Run (Stopped : out Boolean) is
+    begin
+        ACPI_Service.Run (Startup.Registration);
+        Stopped := RT.Stop_Requested;
     end Run;
 
 end ACPI_Server_Native;

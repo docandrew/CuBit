@@ -22,6 +22,7 @@ package body RTW89_Wifi_Link is
    package Ring renames CuBit.Wifi_Driver.Rings;
    package HIPC renames CuBit.Handles.IPC;
    package N renames CuBit.Handles.Notifications;
+   use type Ring.Index;
    use type System.Address;
 
    REPLY_OK : constant Unsigned_32 := 16#F000#;
@@ -337,6 +338,15 @@ package body RTW89_Wifi_Link is
       end loop;
       Store (D.Transmit_Header_At + D.Consumed_At, Unsigned_32 (Sending_In.Consumed));
    end Next_Frame;
+
+   function TX_Pending return Boolean is
+   begin
+      if not Is_Attached then
+         return False;
+      end if;
+      return Ring.Index (Load (D.Transmit_Header_At + D.Produced_At))
+        /= Sending_In.Consumed;
+   end TX_Pending;
 
    function Next_Command return Pending_Command is
       M : Message :=

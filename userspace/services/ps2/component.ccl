@@ -1,3 +1,4 @@
 (Component name => "ps2" kind => Kind.Driver
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/lib/input"])))
+    sources => ["userspace/lib/foundation/contracts" "userspace/lib/foundation" "userspace/lib/foundation/native" "userspace/lib/input"]
+    language => Ada_Language.Ada_2022)))

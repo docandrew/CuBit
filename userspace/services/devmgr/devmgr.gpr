@@ -15,6 +15,9 @@ project Devmgr is
        --  gpio.drv's admin wire (OP_GPIO_ADMIT_SINK), used read-only.
        "../gpio/lib",
        --  USB CCID, USB Audio/MIDI, USB HID Power & USB Bluetooth HCI System-only IPC protocols.
+       "../../lib/foundation",
+       "../../lib/foundation/native",
+       "../../lib/foundation/contracts",
        "../../lib/auth",
        "../../lib/audio-vst",
        "../../lib/usb-ups",
@@ -27,6 +30,15 @@ project Devmgr is
 
     --  Explicit list excludes other service mains and hardware adapters.
     for Source_Files use ("main.adb", "cpio.ads", "cpio.adb", "ccl.ads",
+                          "cubit-foundation.ads",
+                          "cubit-foundation-authority_policy.ads",
+                          "cubit-foundation-authority_policy.adb",
+                          "cubit-foundation-lifecycle.ads",
+                          "cubit-foundation-lifecycle.adb",
+                          "cubit-foundation-runtime.ads",
+                          "cubit-foundation-runtime.adb",
+                          "cubit-foundation-service.ads",
+                          "cubit-foundation-service.adb",
        --  Warnings kept until logstore runs (CAP-001 diagnostics).
        "deferred_warnings.ads", "driver_log_issuances.ads", "driver_log_issuances.adb", "deferred_warnings.adb",
        --  Who each child is, for logstore (LOG-003).

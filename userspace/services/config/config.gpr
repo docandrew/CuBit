@@ -6,7 +6,8 @@ project Config is
 
     CBOR_Source := external ("CBOR_ADA_SRC");
     for Source_Dirs use (".", "build/generated", "../../lib/config", "../../ccl/src",
-      "../../ccl/persistence", CBOR_Source & "/src");
+      "../../ccl/persistence", "../../lib/foundation/contracts", "../../lib/foundation",
+      "../../lib/foundation/native", CBOR_Source & "/src");
 
     for Main use ("main.adb");
 

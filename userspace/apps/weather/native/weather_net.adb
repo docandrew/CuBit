@@ -10,17 +10,20 @@ pragma Ada_2022;
 with Ada.Exceptions;
 with Interfaces; use Interfaces;
 with CuBit.Deadlines;
+with CuBit.Foundation;
 with CuBit.Futex_Locks;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Monotonic;
 with CuBit.Threads;
-with CuBit.TLS_Protocol;
+with CuBit.TLS.Client;
 
 package body Weather_Net is
    use ASCII;
-   package H renames CuBit.Handles;
+   package F  renames CuBit.Foundation;
+   package H  renames CuBit.Handles;
+   package TC renames CuBit.TLS.Client;
    use type H.Endpoint;
+   use type TC.Channel_ID;
    use type CuBit.Threads.Thread_Handle;
 
    DATA_BUF_PAGES : constant := 4;  --  16 KiB shared loan buffer for tls.svc
@@ -85,14 +88,13 @@ package body Weather_Net is
         & "User-Agent: CuBit-Weather/1.0 (+https://cubit-os.org)" & CR & LF
         & "Accept: application/json, text/plain" & CR & LF
         & "Connection: close" & CR & LF & CR & LF;
-      Transfer : CuBit.Memory_Loans.Buffer;
+      Transfer : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       Loan_OK  : Boolean := False;
-      Msg      : Message;
-      Tag      : MessageTag;
-      Chan     : Unsigned_64 := 0;
-      Deadline : constant Unsigned_64 :=
-        CuBit.Deadlines.Kernel_Word
-          (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + TLS_TIMEOUT_MS));
+      Chan     : TC.Channel_ID := TC.No_Channel;
+      Outcome  : TC.Call_Outcome;
+      Shut_Out : TC.Call_Outcome;
+      Written  : Unsigned_64 := 0;
+      Bytes_Rd : Unsigned_64 := 0;
    begin
       Out_Buf := [others => ' '];
       Out_Len := 0;
@@ -108,31 +110,20 @@ package body Weather_Net is
       end if;
 
       begin
-         --  1. OP_NET_OPEN
-         declare
-            Bytes : array (0 .. Scheme'Length - 1) of Unsigned_8
-              with Import, Address => Transfer.Base;
-         begin
-            for I in 0 .. Scheme'Length - 1 loop
-               Bytes (I) := Unsigned_8 (Character'Pos (Scheme (Scheme'First + I)));
-            end loop;
-         end;
-
-         Msg := NULL_MESSAGE;
-         Msg.tag := (label => CuBit.TLS_Protocol.Open_Operation,
-                     length => Unsigned_8 (Scheme'Length),
-                     protocol => 0, ipc => <>, reserved => 0);
-         Msg.words (0) := 0;
-         Msg.words (1) := Unsigned_64 (DATA_BUF_SIZE);
-         Msg.words (3) := 0;
-         Tag := CuBit.Memory_Loans.Call_Lending (EP, Msg, Transfer, Writable => True, Deadline => Deadline);
-         if Tag.label /= CuBit.TLS_Protocol.Reply_OK then
+         --  1. Open TLS channel via canonical CuBit.TLS.Client
+         TC.Open
+           (Target      => EP,
+            Host_Port   => Scheme,
+            Loan        => Transfer,
+            Channel     => Chan,
+            Outcome     => Outcome,
+            Deadline_Ms => F.Milliseconds (TLS_TIMEOUT_MS));
+         if not TC.Succeeded (Outcome) or else Chan = TC.No_Channel then
             CuBit.Memory_Loans.Close (Transfer);
             return;
          end if;
-         Chan := Msg.words (0);
 
-         --  2. OP_NET_WRITE
+         --  2. Write HTTP GET request into the shared loan buffer
          declare
             Bytes : array (0 .. HTTP_Req'Length - 1) of Unsigned_8
               with Import, Address => Transfer.Base;
@@ -142,68 +133,76 @@ package body Weather_Net is
             end loop;
          end;
 
-         Msg := NULL_MESSAGE;
-         Msg.tag := (label => CuBit.TLS_Protocol.Write_Operation,
-                     length => 3, protocol => 0, ipc => <>, reserved => 0);
-         Msg.words (0) := Chan;
-         Msg.words (1) := 0;
-         Msg.words (2) := Unsigned_64 (HTTP_Req'Length);
-         Tag := capCall (EP, Msg, Deadline);
-         if Tag.label /= CuBit.TLS_Protocol.Reply_OK then
-            goto Close_Channel;
+         TC.Write
+           (Target      => EP,
+            Channel     => Chan,
+            Offset      => 0,
+            Length      => Unsigned_64 (HTTP_Req'Length),
+            Written     => Written,
+            Outcome     => Outcome,
+            Deadline_Ms => F.Milliseconds (TLS_TIMEOUT_MS));
+
+         --  3. Read HTTP response body up to Out_Buf'Length
+         if TC.Succeeded (Outcome) and then Written = Unsigned_64 (HTTP_Req'Length) then
+            loop
+               exit when Out_Len >= Out_Buf'Length;
+               TC.Read
+                 (Target        => EP,
+                  Channel       => Chan,
+                  Offset        => 0,
+                  Max_Bytes     => Unsigned_64 (DATA_BUF_SIZE),
+                  Bytes_Read    => Bytes_Rd,
+                  Outcome       => Outcome,
+                  Read_Deadline => Deadline_After (TLS_TIMEOUT_MS),
+                  Deadline_Ms   => F.Milliseconds (TLS_TIMEOUT_MS));
+               if TC.Is_EOF (Outcome) then
+                  OK := Out_Len > 0;
+                  exit;
+               elsif not TC.Succeeded (Outcome) then
+                  exit;
+               end if;
+
+               declare
+                  Recv : constant Natural := Natural'Min (Natural (Bytes_Rd), DATA_BUF_SIZE);
+                  Copy : constant Natural := Natural'Min (Recv, Out_Buf'Length - Out_Len);
+               begin
+                  if Copy > 0 then
+                     declare
+                        Src : String (1 .. Copy) with Import, Address => Transfer.Base;
+                     begin
+                        Out_Buf (Out_Buf'First + Out_Len .. Out_Buf'First + Out_Len + Copy - 1) := Src;
+                        Out_Len := Out_Len + Copy;
+                     end;
+                  end if;
+                  exit when Recv = 0;
+               end;
+            end loop;
          end if;
 
-         --  3. OP_NET_READ loop up to Out_Buf'Length
-         loop
-            exit when Out_Len >= Out_Buf'Length;
-            Msg := NULL_MESSAGE;
-            Msg.tag := (label => CuBit.TLS_Protocol.Read_Operation,
-                        length => 3, protocol => 0, ipc => <>, reserved => 0);
-            Msg.words (0) := Chan;
-            Msg.words (1) := 0;
-            Msg.words (2) := Unsigned_64 (DATA_BUF_SIZE);
-            Tag := capCall (EP, Msg, Deadline);
-            if Tag.label = CuBit.TLS_Protocol.Reply_EOF then
-               OK := Out_Len > 0;
-               exit;
-            elsif Tag.label /= CuBit.TLS_Protocol.Reply_OK then
-               exit;
-            end if;
-
-            declare
-               Recv : constant Natural := Natural'Min (Natural (Msg.words (0)), DATA_BUF_SIZE);
-               Copy : constant Natural := Natural'Min (Recv, Out_Buf'Length - Out_Len);
-            begin
-               if Copy > 0 then
-                  declare
-                     Src : String (1 .. Copy) with Import, Address => Transfer.Base;
-                  begin
-                     Out_Buf (Out_Buf'First + Out_Len .. Out_Buf'First + Out_Len + Copy - 1) := Src;
-                     Out_Len := Out_Len + Copy;
-                  end;
-               end if;
-               exit when Recv = 0;
-            end;
-         end loop;
-
-         <<Close_Channel>>
-         declare
-            Close_Deadline : constant Unsigned_64 :=
-              CuBit.Deadlines.Kernel_Word
-                (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + 250));
-            Ignore : MessageTag;
-         begin
-            Msg := NULL_MESSAGE;
-            Msg.tag := (label => CuBit.TLS_Protocol.Shut_Operation,
-                        length => 1, protocol => 0, ipc => <>, reserved => 0);
-            Msg.words (0) := Chan;
-            Ignore := capCall (EP, Msg, Close_Deadline);
-            pragma Unreferenced (Ignore);
-         end;
+         if Chan /= TC.No_Channel then
+            TC.Shut
+              (Target      => EP,
+               Channel     => Chan,
+               Outcome     => Shut_Out,
+               Loan        => Transfer,
+               Deadline_Ms => 250);
+            Chan := TC.No_Channel;
+         end if;
          CuBit.Memory_Loans.Close (Transfer);
       exception
          when others =>
-            CuBit.Memory_Loans.Close (Transfer);
+            if Chan /= TC.No_Channel then
+               TC.Shut
+                 (Target      => EP,
+                  Channel     => Chan,
+                  Outcome     => Shut_Out,
+                  Loan        => Transfer,
+                  Deadline_Ms => 250);
+               Chan := TC.No_Channel;
+            end if;
+            if CuBit.Memory_Loans.Ready (Transfer) then
+               CuBit.Memory_Loans.Close (Transfer);
+            end if;
             raise;
       end;
    end HTTPS_Get;

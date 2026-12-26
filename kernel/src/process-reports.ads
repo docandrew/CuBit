@@ -50,6 +50,10 @@ package Process.Reports is
     procedure Set_Manager (pid : ProcessID);
     procedure Clear_Manager (pid : ProcessID);
     function Manager return ProcessID;
+    -- Wake the process manager's report notification immediately (e.g., when a
+    -- service or driver publishes its role via Publish_Role_Label) so parked
+    -- launches and late introductions resume without waiting on poll timers.
+    procedure Wake_Manager;
 
     -- Kernel_Object_Calls: handle Process_Event_ABI Calls on CAP_PROCESS.
     procedure Call

@@ -4,9 +4,10 @@ package body CuBit.Memory_Grants is
       byteOffset, byteLength : Unsigned_64; requiredAccess : Required_Access;
       mappedAddress : out System.Address; success : out Boolean)
    is
+      use type CuBit.Messages.Process_ID;
    begin
       Acquires := Acquires + 1;
-      success := expectedOwner = 42 and then reference.slot = 1 and then
+      success := expectedOwner = CuBit.Messages.From_Word (42) and then reference.slot = 1 and then
         reference.generation = 7 and then byteOffset = 0 and then
         byteLength <= Buffer'Length and then
         (if requiredAccess = Read_Access then Allow_Read else Allow_Write);

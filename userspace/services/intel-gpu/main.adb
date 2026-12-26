@@ -1,5 +1,8 @@
 with Clock_Publication;
-with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.GPU_Driver;
+with CuBit.Foundation.Lifecycle;
+with CuBit.Foundation.Runtime;
 with CuBit.Waits;
 with Intel_GPU_ADLN_L3;
 with Intel_GPU_Map_Report;
@@ -222,8 +225,8 @@ procedure Main is
    Address_Layout : Intel_GPU_GGTT_Layout.Layout;
    Selected_WOPCM : Intel_GPU_ADLN_WOPCM.Layout;
    use type Intel_GPU_Firmware_File.Load_Status;
-   Sender : Process_ID;
-   Request : Message;
+   Boot_Sender : Process_ID := No_Process;
+   Boot_Request : Message := NULL_MESSAGE;
    Plan : Mapping_Plan;
    PCI_Device : Unsigned_16 := 0;
    PCI_Revision : Unsigned_8 := 0;
@@ -7715,8 +7718,6 @@ procedure Main is
    --  the i915 order (MSTR_IRQ off, GT banks, display IIRs, MSTR_IRQ on).
    ---------------------------------------------------------------------------
    Device_Interrupt : CuBit.Device_Interrupts.Interrupt_Block;
-   Device_IRQ       : CuBit.Device_Interrupts.Receiver :=
-     CuBit.Device_Interrupts.No_Receiver;
    --  Set once devmgr enabled the MSI (Setup_Hotplug_Interrupts).
    Device_Interrupts_Enabled : Boolean := False;
    Device_Doorbells : Unsigned_64 := 0;
@@ -7764,7 +7765,7 @@ procedure Main is
    --  PWR-003: the supervisor's Stop, read here; the main loop ends by
    --  Intel_GPU_Stop_Policy.Decide (no display register is touched).
    Stopping : Intel_GPU_Stop_Policy.State;
-   Hot_Swap_Exit : Boolean := False;
+   Driver_Loop_Entered : Boolean := False;
    pragma Compile_Time_Error
      (Intel_GPU_Stop_Policy.Control_Label /= CuBit.Control_Events.Control_Label
       or else Intel_GPU_Stop_Policy.Control_Length /= CuBit.Control_Events.Control_Words
@@ -7772,37 +7773,25 @@ procedure Main is
         CuBit.Control_Events.Control_Kind'Enum_Rep (CuBit.Control_Events.Stop),
       "Intel_GPU_Stop_Policy's control-message constants differ from CuBit.Control_Events");
 
-   procedure Service_Kernel_Events is
-      Event : Message;
-      Notice : CuBit.Control_Events.Event;
-      use type CuBit.Control_Events.Event_Kind;
+   procedure On_IRQ (Bits : Unsigned_64; Done : in out Boolean) is
+      pragma Unreferenced (Bits, Done);
    begin
-      if Device_Interrupts_Enabled and then
-        CuBit.Device_Interrupts.Poll (Device_IRQ) /= 0
-      then
+      if Device_Interrupts_Enabled then
          Device_Doorbells := Device_Doorbells + 1;
          Handle_Device_Interrupt;
       end if;
-      while Poll_Event (Event) loop
-         if Intel_GPU_Stop_Policy.Is_Stop (Event.tag.label, Event.tag.length, Event.words (0)) then
-            if not Stopping.Requested then
-               debugPrint ("intel-gpu: Stop received; finishing submitted GPU work (at most" &
-                           Unsigned_64'Image (Intel_GPU_Stop_Policy.Drain_Ms) &
-                           " ms), display left as it is" & ASCII.LF);
-            end if;
-            Intel_GPU_Stop_Policy.Note_Stop (Stopping, CuBit.Monotonic.Milliseconds);
-         else
-            Notice := CuBit.Control_Events.Decode
-              (Event.tag.label, Event.tag.length, Event.words (0), Event.words (1),
-               Event.words (2));
-            if Notice.Kind in CuBit.Control_Events.Grant_Revoked |
-                              CuBit.Control_Events.Grant_Returned
-            then
-               Handle_Grant_Event (Notice);
-            end if;
-         end if;
-      end loop;
-   end Service_Kernel_Events;
+   end On_IRQ;
+
+   procedure On_Event (Item : CuBit.Control_Events.Event; Done : in out Boolean) is
+      pragma Unreferenced (Done);
+      use type CuBit.Control_Events.Event_Kind;
+   begin
+      if Item.Kind in CuBit.Control_Events.Grant_Revoked |
+                      CuBit.Control_Events.Grant_Returned
+      then
+         Handle_Grant_Event (Item);
+      end if;
+   end On_Event;
 
    procedure Report_G2H_Events is
       Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
@@ -7933,8 +7922,8 @@ procedure Main is
       if Status = FW.Ready and First_Fuse = Second_Fuse then
          Media_Fuse := First_Fuse;
          Engine_Inventory := Intel_GPU_ADLN_Inventory.Decode
-           (Unsigned_16 (Request.words (1) and 16#FFFF#),
-            Unsigned_16 (Shift_Right (Request.words (1), 16) and 16#FFFF#),
+           (Unsigned_16 (Boot_Request.words (1) and 16#FFFF#),
+            Unsigned_16 (Shift_Right (Boot_Request.words (1), 16) and 16#FFFF#),
             Media_Fuse);
          if Engine_Inventory.Valid then
             Steering := Intel_GPU_ADLN_Steering.Decode_Stable
@@ -7943,8 +7932,8 @@ procedure Main is
       end if;
       if Status = FW.Ready and Engine_Inventory.Valid then
          All_FW.Acquire
-           (Unsigned_16 (Request.words (1) and 16#FFFF#),
-            Unsigned_16 (Shift_Right (Request.words (1), 16) and 16#FFFF#),
+           (Unsigned_16 (Boot_Request.words (1) and 16#FFFF#),
+            Unsigned_16 (Shift_Right (Boot_Request.words (1), 16) and 16#FFFF#),
             Media_Fuse, All_OK);
          if not All_OK then return "release-ready; domains-acquire-failed"; end if;
          Doorbell_First := Read_Register (Register_Virtual_Base +
@@ -8269,12 +8258,6 @@ procedure Main is
    begin
       if Now > Clock_Publication.Microseconds'Last - Submission_Poll_Us then
          Ignored := CuBit.Waits.Sleep_For (Submission_Poll_Ms);
-      elsif not Deferred_Found then
-         --  No deferred request is parked in the kernel endpoint queue, so wait
-         --  for endpoint activity up to Submission_Poll_Us: display.svc's
-         --  Move_Plane / Present wakes the driver immediately instead of waiting
-         --  up to 250 us for the poll timer.
-         Ignored := CuBit.Waits.Wait_Activity_Until (Now + Submission_Poll_Us);
       else
          CuBit.Waits.Sleep_Until (Now + Submission_Poll_Us);
       end if;
@@ -8308,37 +8291,63 @@ procedure Main is
            " (policy from session" & Unsigned_64'Image (Session) & ")");
       end if;
    end Handle_Boost_Request;
-   procedure Handle_Hot_Swap_Stop (Sender : Process_ID; Request : Message) is
+   procedure Refuse_Hot_Swap_Stop (Sender : Process_ID) is
       Response : Message := NULL_MESSAGE;
       Delivered : Unsigned_64;
-      Deadline : Unsigned_64;
-      Activity : Activity_Result;
-      pragma Unreferenced (Delivered, Activity);
+      pragma Unreferenced (Delivered);
    begin
-      if Broker_Process = No_Process or else Sender /= Broker_Process
-        or else Request.authorityTag /= Intel_GPU_Boot.Broker_Tag
-      then
-         Response.tag := (label => 16#F001#, length => 0, protocol => 0, ipc => <>, reserved => 0);
-         Delivered := Replies.Respond (Sender, Response);
+      Response.tag := (label => 16#F001#, length => 0, protocol => 0, ipc => <>, reserved => 0);
+      Delivered := Replies.Respond (Sender, Response);
+   end Refuse_Hot_Swap_Stop;
+
+   procedure Quiesce is
+      Deadline : Unsigned_64;
+   begin
+      if not Driver_Loop_Entered then
          return;
       end if;
-      Publish_Snapshot
-        ("intel-gpu: live hot-swap stop received; draining GPU queues and quiescing display");
-      Queue_Service.Set_Quiesce (Queue_State, True);
-      Deadline := CuBit.Monotonic.Milliseconds + 500;
-      while not Queue_Service.Idle (Queue_State)
-        and then CuBit.Monotonic.Milliseconds < Deadline
-      loop
-         Queue_Service.Turn (Queue_State);
-         Service_Context_Events;
-         Activity := Wait_For_Activity_Until (CuBit.Monotonic.Milliseconds + 1);
-      end loop;
-      Display_Executor.Prepare_Hot_Swap;
-      Device_Interrupts_Enabled := False;
-      Response.tag := (label => 16#F000#, length => 0, protocol => 0, ipc => <>, reserved => 0);
-      Delivered := Replies.Respond (Sender, Response);
-      Hot_Swap_Exit := True;
-   end Handle_Hot_Swap_Stop;
+      if not CuBit.Foundation.Runtime.Stop_Requested then
+         --  Authorized live hot-swap stop from devmgr: drain submitted GPU
+         --  work, restore the persistent GOP scanout, and mask interrupts
+         --  before GPU_Driver sends REPLY_OK.
+         Publish_Snapshot
+           ("intel-gpu: live hot-swap stop received; draining GPU queues and quiescing display");
+         Queue_Service.Set_Quiesce (Queue_State, True);
+         Deadline := CuBit.Monotonic.Milliseconds + 500;
+         while not Queue_Service.Idle (Queue_State)
+           and then CuBit.Monotonic.Milliseconds < Deadline
+         loop
+            Queue_Service.Turn (Queue_State);
+            Service_Context_Events;
+            CuBit.Waits.Sleep_For (1);
+         end loop;
+         Display_Executor.Prepare_Hot_Swap;
+         Device_Interrupts_Enabled := False;
+      else
+         --  PWR-003: kernel Stop (reboot/halt/restart). Drain submitted GPU
+         --  work up to Intel_GPU_Stop_Policy.Drain_Ms without touching any
+         --  display register so the last frame remains on screen.
+         debugPrint ("intel-gpu: Stop received; finishing submitted GPU work (at most" &
+                     Unsigned_64'Image (Intel_GPU_Stop_Policy.Drain_Ms) &
+                     " ms), display left as it is" & ASCII.LF);
+         Intel_GPU_Stop_Policy.Note_Stop (Stopping, CuBit.Monotonic.Milliseconds);
+         Queue_Service.Set_Quiesce (Queue_State, True);
+         while Intel_GPU_Stop_Policy."/="
+                 (Intel_GPU_Stop_Policy.Decide
+                    (Stopping, Queue_Service.Idle (Queue_State), CuBit.Monotonic.Milliseconds),
+                  Intel_GPU_Stop_Policy.End_Now)
+         loop
+            Queue_Service.Turn (Queue_State);
+            Service_Context_Events;
+            if not Queue_Service.Idle (Queue_State) then
+               Sleep_While_GPU_Busy;
+            end if;
+         end loop;
+         debugPrint ("intel-gpu: Stop: ending" &
+                     (if Queue_Service.Idle (Queue_State) then " (GPU queues idle)"
+                      else " (GPU work still in flight after the drain bound)") & ASCII.LF);
+      end if;
+   end Quiesce;
 
    procedure Dispatch_Request
      (Sender : Process_ID; Request : Message; May_Defer : Boolean; Deferred : out Boolean)
@@ -8348,7 +8357,7 @@ procedure Main is
    begin
       Deferred := False;
       if Request.tag.label = Intel_GPU_Boot.Stop_Label then
-         Handle_Hot_Swap_Stop (Sender, Request);
+         Refuse_Hot_Swap_Stop (Sender);
       elsif Display_Executor.Owns_Label (Request.tag.label) then
          Display_Executor.Handle (Sender, Request);
       elsif Request.tag.label = Intel_GPU_Budget_Protocol.Label then
@@ -8802,122 +8811,156 @@ procedure Main is
       Delivered := Intel_GPU_Diagnostics.Flush (Early_Stop_Flush_Ms);
       Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Exit_Status (Early_Stop'Enum_Rep (Why)));
    end Stop_Early;
-begin
-   CuBit.Handles.IPC.Accept_Handles (4);
-   --  ABI-002: its lines into its logstore ring, never the kernel console;
-   --  queued until devmgr introduces logstore (CuBit.Late_Introduction).
-   CuBit.Console_Route.Route_Named ("logstore");
-   if not Prepare_Session_Storage then
-      Stop_Early (Resource_Rejected, "session table storage unavailable");
-      return;
-   end if;
-   debugPrint ("intel-gpu: awaiting device-scoped bootstrap" & ASCII.LF);
-   Publish_Snapshot ("intel-gpu: startup step=begin");
-   declare
-      First : constant CuBit.Monotonic.Reading := CuBit.Monotonic.Read;
-      Last : CuBit.Monotonic.Reading;
-      Moving : Boolean := False;
+
+   procedure Configure_And_Bind
+     (Has_Config            : Boolean;
+      From                  : Process_ID;
+      Cfg_Request           : Message;
+      Config_OK             : out Boolean;
+      IRQ                   : out CuBit.Handles.Interrupt;
+      IRQ_Count             : out Positive;
+      Bind_IRQ_To_Thread    : out Boolean;
+      Send_Reply            : out Boolean;
+      Reply_Label           : out CuBit.Foundation.Operation_Label;
+      Bind_IRQ_Before_Reply : out Boolean)
+   is
    begin
-      if First.Available then
-         for Poll in 1 .. 10_000 loop
-            Last := CuBit.Monotonic.Read;
-            exit when not Last.Available;
-            exit when Last.Microseconds < First.Microseconds;
-            if Last.Microseconds > First.Microseconds then Moving := True; exit; end if;
-         end loop;
+      Config_OK := False;
+      IRQ := CuBit.Handles.No_Interrupt;
+      IRQ_Count := 1;
+      Bind_IRQ_To_Thread := True;
+      Send_Reply := False;
+      Reply_Label := 16#F000#;
+      Bind_IRQ_Before_Reply := False;
+
+      if not Prepare_Session_Storage then
+         Stop_Early (Resource_Rejected, "session table storage unavailable");
+         return;
       end if;
-      debugPrint ("intel-gpu: monotonic microsecond progress=" & Boolean'Image (Moving) & ASCII.LF);
-   end;
-   receive (Sender, Request);
-   if Sender = No_Process or else
-     Sender /= Registered_Driver (DRIVER_DEVMGR) or else
-     Request.authorityTag /= Intel_GPU_Boot.Broker_Tag or else
-     Request.tag.label /= Intel_GPU_Boot.Configure_Label or else
-     Request.tag.length /= 4 or else Request.tag.protocol /= 0 or else
-     Request.tag.reserved /= 0
-   then
-      Stop_Early (Bootstrap_Rejected, "bootstrap rejected (label" &
-        Unsigned_32'Image (Request.tag.label) & " tag" & Unsigned_64'Image (Request.authorityTag) &
-        (if Sender = No_Process then ", no sender" else "") & ")");
-      return;
-   end if;
-   Plan := Intel_GPU_Boot.Decode
-     ([Request.words (0), Request.words (1), Request.words (2), Request.words (3)]);
-   GGC := Unsigned_16 (Shift_Right (Request.words (3), 16) and 16#FFFF#);
-   Table_Bytes := Intel_GPU_GGTT.Table_Size (GGC);
-   if Plan.Status /= Admitted then
-      Stop_Early (Resource_Rejected, "register window " & Name (Plan.Status));
-      return;
-   end if;
-   Broker_Process := Sender;
-   Intel_GPU_Render_Control.Bind
-     (Render_Admission, To_Word (Sender), Intel_GPU_Boot.Broker_Tag);
-   -- Capture identity only after sender/protocol/resource admission. Later
-   -- IPC requests must not become the source of firmware startup identity.
-   Display_Executor.Register_Service;
-   PCI_Device := Unsigned_16 (Shift_Right (Request.words (1), 16) and 16#FFFF#);
-   PCI_Revision := Unsigned_8 (Shift_Right (Request.words (1), 32) and 16#FF#);
-   --  The hardware first: device, family, stepping (PCI revision) and the
-   --  register window (bring-up convention).
-   Bring_Up_Stage (Intel_GPU_Bring_Up.Identify,
-     Intel_GPU_ADLN_Devices.Supported_Device (PCI_Device),
-     "device=8086:" & Hex (Unsigned_32 (PCI_Device)) &
-     (if Intel_GPU_ADLN_Devices.Supported_Device (PCI_Device)
-      then " family=ADL-N gt=" & Intel_GPU_ADLN_Devices.GT_Name
-             (Intel_GPU_ADLN_Devices.Facts (PCI_Device).GT)
-      else " family=unsupported") &
-     " revision=" & Hex (Unsigned_32 (PCI_Revision)) &
-     " bar0=" & Hex64 (Plan.Physical_Base) & " bytes=" & Hex64 (Plan.Bytes) &
-     " ggtt-bytes=" & Hex64 (Table_Bytes));
-   debugPrint ("intel-gpu: GGC=" & Hex (Unsigned_32 (GGC)) &
-     " GGTT table bytes" & Unsigned_64'Image (Table_Bytes) & ASCII.LF);
-   if not CuBit.Handles.Devices.Map_Device
-        (Startup.Registers, Plan.Physical_Base, Register_Virtual_Base,
-         Plan.Bytes / 4096, Read_Only => True)
-   then
-      Stop_Early (Register_Mapping_Denied, "read-only register mapping " &
-        Intel_GPU_Map_Report.Denied (Plan.Physical_Base, Plan.Bytes));
-      return;
-   end if;
-   debugPrint ("intel-gpu: read-only register mapping ready; firmware scanout retained" & ASCII.LF);
-   Bring_Up_Stage (Intel_GPU_Bring_Up.Registers, True, "read-only mapping");
-   Display_Power_Owned := Request_Authorization (16#022F#);
-   Publish_Snapshot
-     (if Display_Power_Owned then
-        "intel-gpu: display power owner designated (NO power writes/reference yet)"
-      else "intel-gpu: display power ownership unavailable");
-   declare
-      IRQ : constant Intel_GPU_PCI_Interrupts.Snapshot :=
-        Intel_GPU_PCI_Interrupts.Unpack
-          (Unsigned_8 (Shift_Right (Request.words (3), 32) and 16#7F#));
-      function Flag (Value : Boolean) return String is
-        (if Value then "yes" else "no");
-   begin
-      if not IRQ.Valid then
-         Publish_Snapshot ("intel-gpu: PCI IRQ snapshot unavailable/invalid");
-      else
-         Publish_Snapshot ("intel-gpu: PCI INTx disabled=" & Flag (IRQ.INTx_Disabled));
-         Publish_Snapshot ("intel-gpu: PCI MSI present=" & Flag (IRQ.MSI_Present) &
-           " enabled=" & Flag (IRQ.MSI_Enabled));
-         Publish_Snapshot ("intel-gpu: PCI MSI-X present=" & Flag (IRQ.MSIX_Present) &
-           " enabled=" & Flag (IRQ.MSIX_Enabled) & " masked=" & Flag (IRQ.MSIX_Masked));
+      debugPrint ("intel-gpu: awaiting device-scoped bootstrap" & ASCII.LF);
+      Publish_Snapshot ("intel-gpu: startup step=begin");
+      declare
+         First : constant CuBit.Monotonic.Reading := CuBit.Monotonic.Read;
+         Last : CuBit.Monotonic.Reading;
+         Moving : Boolean := False;
+      begin
+         if First.Available then
+            for Poll in 1 .. 10_000 loop
+               Last := CuBit.Monotonic.Read;
+               exit when not Last.Available;
+               exit when Last.Microseconds < First.Microseconds;
+               if Last.Microseconds > First.Microseconds then Moving := True; exit; end if;
+            end loop;
+         end if;
+         debugPrint ("intel-gpu: monotonic microsecond progress=" & Boolean'Image (Moving) & ASCII.LF);
+      end;
+
+      if not Has_Config or else
+        From = No_Process or else
+        From /= Registered_Driver (DRIVER_DEVMGR) or else
+        Cfg_Request.authorityTag /= Intel_GPU_Boot.Broker_Tag or else
+        Cfg_Request.tag.label /= Intel_GPU_Boot.Configure_Label or else
+        Cfg_Request.tag.length /= 4 or else Cfg_Request.tag.protocol /= 0 or else
+        Cfg_Request.tag.reserved /= 0
+      then
+         Stop_Early (Bootstrap_Rejected, "bootstrap rejected (label" &
+           Unsigned_32'Image (Cfg_Request.tag.label) & " tag" &
+           Unsigned_64'Image (Cfg_Request.authorityTag) &
+           (if not Has_Config or else From = No_Process then ", no sender" else "") & ")");
+         return;
       end if;
-      --  Optional, as before handles: MSI stays disabled until GT and
-      --  display sources are set up, so a vector devmgr could not
-      --  allocate must not keep the driver from starting.
-      Device_Interrupt :=
-        (if Startup.Device.Present
-         then CuBit.Device_Interrupts.Block_Of (Startup.Device.Value)
-         else (others => <>));
-      if Startup.Device.Present and then Device_Interrupt.Valid then
-         Device_IRQ := CuBit.Device_Interrupts.Open (Startup.Device.Value);
+      Boot_Sender := From;
+      Boot_Request := Cfg_Request;
+      Plan := Intel_GPU_Boot.Decode
+        ([Boot_Request.words (0), Boot_Request.words (1),
+          Boot_Request.words (2), Boot_Request.words (3)]);
+      GGC := Unsigned_16 (Shift_Right (Boot_Request.words (3), 16) and 16#FFFF#);
+      Table_Bytes := Intel_GPU_GGTT.Table_Size (GGC);
+      if Plan.Status /= Admitted then
+         Stop_Early (Resource_Rejected, "register window " & Name (Plan.Status));
+         return;
       end if;
+      Broker_Process := Boot_Sender;
+      Intel_GPU_Render_Control.Bind
+        (Render_Admission, To_Word (Boot_Sender), Intel_GPU_Boot.Broker_Tag);
+      -- Capture identity only after sender/protocol/resource admission. Later
+      -- IPC requests must not become the source of firmware startup identity.
+      Display_Executor.Register_Service;
+      PCI_Device := Unsigned_16 (Shift_Right (Boot_Request.words (1), 16) and 16#FFFF#);
+      PCI_Revision := Unsigned_8 (Shift_Right (Boot_Request.words (1), 32) and 16#FF#);
+      --  The hardware first: device, family, stepping (PCI revision) and the
+      --  register window (bring-up convention).
+      Bring_Up_Stage (Intel_GPU_Bring_Up.Identify,
+        Intel_GPU_ADLN_Devices.Supported_Device (PCI_Device),
+        "device=8086:" & Hex (Unsigned_32 (PCI_Device)) &
+        (if Intel_GPU_ADLN_Devices.Supported_Device (PCI_Device)
+         then " family=ADL-N gt=" & Intel_GPU_ADLN_Devices.GT_Name
+                (Intel_GPU_ADLN_Devices.Facts (PCI_Device).GT)
+         else " family=unsupported") &
+        " revision=" & Hex (Unsigned_32 (PCI_Revision)) &
+        " bar0=" & Hex64 (Plan.Physical_Base) & " bytes=" & Hex64 (Plan.Bytes) &
+        " ggtt-bytes=" & Hex64 (Table_Bytes));
+      debugPrint ("intel-gpu: GGC=" & Hex (Unsigned_32 (GGC)) &
+        " GGTT table bytes" & Unsigned_64'Image (Table_Bytes) & ASCII.LF);
+      if not CuBit.Handles.Devices.Map_Device
+           (Startup.Registers, Plan.Physical_Base, Register_Virtual_Base,
+            Plan.Bytes / 4096, Read_Only => True)
+      then
+         Stop_Early (Register_Mapping_Denied, "read-only register mapping " &
+           Intel_GPU_Map_Report.Denied (Plan.Physical_Base, Plan.Bytes));
+         return;
+      end if;
+      debugPrint ("intel-gpu: read-only register mapping ready; firmware scanout retained" & ASCII.LF);
+      Bring_Up_Stage (Intel_GPU_Bring_Up.Registers, True, "read-only mapping");
+      Display_Power_Owned := Request_Authorization (16#022F#);
       Publish_Snapshot
-        (if Device_Interrupt.Valid then
-           "intel-gpu: MSI vector" & Natural'Image (Device_Interrupt.Head) &
-           " assigned (MSI Enable clear until GT/display sources are set up)"
-         else "intel-gpu: no MSI vector assigned");
-   end;
+        (if Display_Power_Owned then
+           "intel-gpu: display power owner designated (NO power writes/reference yet)"
+         else "intel-gpu: display power ownership unavailable");
+      declare
+         IRQ_Snapshot : constant Intel_GPU_PCI_Interrupts.Snapshot :=
+           Intel_GPU_PCI_Interrupts.Unpack
+             (Unsigned_8 (Shift_Right (Boot_Request.words (3), 32) and 16#7F#));
+         function Flag (Value : Boolean) return String is
+           (if Value then "yes" else "no");
+      begin
+         if not IRQ_Snapshot.Valid then
+            Publish_Snapshot ("intel-gpu: PCI IRQ snapshot unavailable/invalid");
+         else
+            Publish_Snapshot ("intel-gpu: PCI INTx disabled=" & Flag (IRQ_Snapshot.INTx_Disabled));
+            Publish_Snapshot ("intel-gpu: PCI MSI present=" & Flag (IRQ_Snapshot.MSI_Present) &
+              " enabled=" & Flag (IRQ_Snapshot.MSI_Enabled));
+            Publish_Snapshot ("intel-gpu: PCI MSI-X present=" & Flag (IRQ_Snapshot.MSIX_Present) &
+              " enabled=" & Flag (IRQ_Snapshot.MSIX_Enabled) & " masked=" & Flag (IRQ_Snapshot.MSIX_Masked));
+         end if;
+         --  Optional, as before handles: MSI stays disabled until GT and
+         --  display sources are set up, so a vector devmgr could not
+         --  allocate must not keep the driver from starting.
+         Device_Interrupt :=
+           (if Startup.Device.Present
+            then CuBit.Device_Interrupts.Block_Of (Startup.Device.Value)
+            else (others => <>));
+         if Startup.Device.Present and then Device_Interrupt.Valid then
+            IRQ := Startup.Device.Value;
+         end if;
+         Publish_Snapshot
+           (if Device_Interrupt.Valid then
+              "intel-gpu: MSI vector" & Natural'Image (Device_Interrupt.Head) &
+              " assigned (MSI Enable clear until GT/display sources are set up)"
+            else "intel-gpu: no MSI vector assigned");
+      end;
+      Config_OK := True;
+   end Configure_And_Bind;
+
+   procedure Probe_And_Init
+     (Present   : out Boolean;
+      IRQ       : out CuBit.Handles.Interrupt;
+      IRQ_Count : out Positive)
+   is
+   begin
+      Present := False;
+      IRQ := CuBit.Handles.No_Interrupt;
+      IRQ_Count := 1;
    -- Decode v4 admits only ADLN and authenticated devmgr D0 evidence.
    -- This is observation, not a power reference or scanout takeover. No writes.
    Capture (Intel_GPU_Probe.Alder_Lake_N, True, Register_Virtual_Base,
@@ -10147,33 +10190,88 @@ begin
      (if Runtime_Admitted then "running" else "not running") & ", render " &
      (if RCS_Ready then "ready" else "not ready") & ")");
    Startup_Timing := False;
-   loop
-      Refresh_Runtime_Health;
-      Service_Kernel_Events;
-      --  A Stop ends the driver here, at the top of a turn (no request or
-      --  GPU step is half done): once the queues are idle, or after the
-      --  drain bound. Nothing below runs again, and no display register is
-      --  written: the screen keeps its last frame.
-      declare
-         use type Intel_GPU_Stop_Policy.Verdict;
-         Idle : constant Boolean := Queue_Service.Idle (Queue_State);
-      begin
-         if Intel_GPU_Stop_Policy.Decide (Stopping, Idle, CuBit.Monotonic.Milliseconds) =
-           Intel_GPU_Stop_Policy.End_Now
-         then
-            debugPrint ("intel-gpu: Stop: ending" &
-                        (if Idle then " (GPU queues idle)"
-                         else " (GPU work still in flight after the drain bound)") & ASCII.LF);
-            return;
+   Driver_Loop_Entered := True;
+   Present := True;
+   end Probe_And_Init;
+
+   function Gate_Open return Boolean is
+     (Buffer_Retirement_Pending = 0 and then not Metadata_Busy and then
+      not Map_Metadata_Busy and then not In_Place_Active);
+
+   function Can_Poll_Request return Boolean is
+     (if Deferred_Found then False
+      elsif not Queue_Service.Idle (Queue_State) then True
+      elsif Gate_Open and then (Allocation_Waiter_Ready or else Deferred_Pending) then False
+      else True);
+
+   procedure Handle_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Defer : Boolean := False;
+   begin
+      if Request.tag.label = Intel_GPU_Boot.Stop_Label then
+         --  Authorized hot-swap stops are intercepted by CuBit.Foundation.GPU_Driver
+         --  before Handle_Request; anything reaching here failed badge check.
+         Refuse_Hot_Swap_Stop (From);
+      elsif Display_Executor.Owns_Label (Request.tag.label) then
+         Dispatch_Started := DC_Now_Us;
+         Display_Executor.Handle (From, Request);
+         Note_Request_Time (Request.tag.label, Dispatch_Started);
+      elsif Request.tag.label = GQ.OP_GPU_BOOST then
+         Handle_Boost_Request (From, Request);
+      elsif Request.tag.label = CuBit.Channel_Protocol.OP_OPEN_PRODUCING or else
+        Request.tag.label = CuBit.Channel_Protocol.OP_OPEN_CONSUMING
+      then
+         --  Offered handles must be accepted immediately rather than parked
+         --  before CuBit.Foundation.GPU_Driver drains untaken handles.
+         Dispatch_Started := DC_Now_Us;
+         Handle_Channel_Open (From, Request);
+         Note_Request_Time (Request.tag.label, Dispatch_Started);
+      elsif not Queue_Service.Idle (Queue_State) then
+         if Safe_While_Busy (Request.tag.label) and then Gate_Open then
+            Dispatch_Started := DC_Now_Us;
+            Dispatch_Request (From, Request, True, Defer);
+            Note_Request_Time (Request.tag.label, Dispatch_Started);
+         else
+            Defer := True;
          end if;
-      end;
+         if Defer then
+            Set_Aside (From, Request);
+         end if;
+      elsif Gate_Open then
+         Queue_Service.Set_Quiesce (Queue_State, not Safe_While_Busy (Request.tag.label));
+         Dispatch_Started := DC_Now_Us;
+         Dispatch_Request (From, Request, False, Defer);
+         Replies.Settle (NULL_MESSAGE);
+         Note_Request_Time (Request.tag.label, Dispatch_Started);
+      else
+         Set_Aside (From, Request);
+      end if;
+   end Handle_Request;
+
+   procedure Poll_Work
+     (Now           : CuBit.Foundation.Milliseconds;
+      Did_Work      : out Boolean;
+      Sleep_Allowed : out Boolean;
+      Done          : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Now_U64 : constant Unsigned_64 := Unsigned_64 (Now);
+   begin
+      Did_Work := False;
+      Sleep_Allowed := True;
+
+      Refresh_Runtime_Health;
       Service_Context_Events;
       Process_Retained_Events;
       Report_Slow_Requests;
       Report_In_Place_Summary;
       Report_Submit_Latency;
       Display_Executor.Service;
-      Display_Executor.Report (CuBit.Monotonic.Milliseconds);
+      Display_Executor.Report (Now_U64);
       Report_G2H_Events;
       -- Every session's GPU work, one bounded, non-blocking pass.
       Queue_Service.Turn (Queue_State);
@@ -10182,244 +10280,214 @@ begin
       Service_Evictions;
       Watch_Stalls;
       Sync_Counters;
+
       if not Queue_Service.Idle (Queue_State) then
          -- GPU work in flight: no background step runs (it may park), and
          -- only requests that cannot conflict are dispatched; any other is
          -- deferred, with admission paused, until the GPU drains.
+         Note_Request_Gate (not Deferred_Pending, Now_U64);
+         -- A waiting Create the allocator could take also drains the GPU,
+         -- as a deferred request does, so steady rendering cannot starve it.
+         Queue_Service.Set_Quiesce
+           (Queue_State, Deferred_Pending or else Allocation_Waiter_Ready or else
+                         Background_Wanted or else Background_Due (DC_Now_Us));
+         Sleep_While_GPU_Busy;
+         Did_Work := True;
+         Sleep_Allowed := False;
+         return;
+      end if;
+
+      -- Idle: background work may park contexts; nothing is in flight
+      -- and nothing new is published while it runs.
+      Queue_Service.Set_Quiesce (Queue_State, True);
+      Last_Background_Us := DC_Now_Us;
+      declare
+         New_Fault : Boolean;
+      begin
+         Context_Drain.Tick (Contexts, New_Fault);
+         if New_Fault then
+            Publish_Snapshot ("intel-gpu: retired context quarantined; backing retained",
+              CuBit.Log_Records.Error);
+         end if;
+      end;
+
+      Intel_GPU_Budget_Query.Tick
+        (Budget_Query, Now_U64, Publication_Owner_Ready and then not Runtime_Fault);
+      if Budget_Reply_Pending and then not Intel_GPU_Budget_Query.Pending (Budget_Query) then
          declare
-            Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-            Found, Defer : Boolean := False;
+            Response : Message := NULL_MESSAGE;
+            Data : constant Intel_GPU_Buffer_Backing.Budget_Words :=
+              Intel_GPU_Budget_Protocol.Response (Intel_GPU_Budget_Query.Result (Budget_Query));
+            Delivered : Unsigned_64;
+            pragma Unreferenced (Delivered);
          begin
-            Note_Request_Gate (not Deferred_Pending, Now);
-            -- display.svc's requests (flips, cursor) never wait behind VM,
-            -- metadata or retirement work, or behind a deferred request:
-            -- they touch none of it. Any other request found while that
-            -- work runs is set aside (Set_Aside) and receiving goes on.
-            for Poll_Turn in 1 .. 8 loop
-               exit when Deferred_Found;
-               Found := False;
-               Defer := False;
-               Poll_Service_Request (Sender, Request, Found);
-               exit when not Found;
-               if Request.tag.label = Intel_GPU_Boot.Stop_Label then
-                  Handle_Hot_Swap_Stop (Sender, Request);
-                  if Hot_Swap_Exit then
-                     return;
-                  end if;
-               elsif Display_Executor.Owns_Label (Request.tag.label) then
-                  Dispatch_Started := DC_Now_Us;
-                  Display_Executor.Handle (Sender, Request);
-                  Note_Request_Time (Request.tag.label, Dispatch_Started);
-               elsif Request.tag.label = GQ.OP_GPU_BOOST then
-                  Handle_Boost_Request (Sender, Request);
-               elsif Safe_While_Busy (Request.tag.label) and then
-                 Buffer_Retirement_Pending = 0 and then not Metadata_Busy and then
-                 not Map_Metadata_Busy and then not In_Place_Active
-               then
-                  Dispatch_Started := DC_Now_Us;
-                  Dispatch_Request (Sender, Request, True, Defer);
-                  Note_Request_Time (Request.tag.label, Dispatch_Started);
-               else
-                  Defer := True;
-               end if;
-               if Defer then
-                  Set_Aside (Sender, Request);
-               end if;
-            end loop;
-            -- A waiting Create the allocator could take also drains the GPU,
-            -- as a deferred request does, so steady rendering cannot starve it.
-            Queue_Service.Set_Quiesce
-              (Queue_State, Deferred_Pending or else Allocation_Waiter_Ready or else
-                            Background_Wanted or else Background_Due (DC_Now_Us));
-            Sleep_While_GPU_Busy;
-         end;
-      else
-         -- Idle: background work may park contexts; nothing is in flight
-         -- and nothing new is published while it runs.
-         Queue_Service.Set_Quiesce (Queue_State, True);
-         Last_Background_Us := DC_Now_Us;
-         declare
-            New_Fault : Boolean;
-         begin
-            Context_Drain.Tick (Contexts, New_Fault);
-            if New_Fault then
-               Publish_Snapshot ("intel-gpu: retired context quarantined; backing retained",
-                 CuBit.Log_Records.Error);
-            end if;
-         end;
-         declare
-            Found : Boolean;
-            Activity : Activity_Result;
-            Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-            pragma Unreferenced (Activity);
-         begin
-            Intel_GPU_Budget_Query.Tick
-              (Budget_Query, Now, Publication_Owner_Ready and then not Runtime_Fault);
-            if Budget_Reply_Pending and then not Intel_GPU_Budget_Query.Pending (Budget_Query) then
-               declare
-                  Response : Message := NULL_MESSAGE;
-                  Data : constant Intel_GPU_Buffer_Backing.Budget_Words :=
-                    Intel_GPU_Budget_Protocol.Response (Intel_GPU_Budget_Query.Result (Budget_Query));
-                  Delivered : Unsigned_64;
-                  pragma Unreferenced (Delivered);
-               begin
-                  Response.tag := (label => Intel_GPU_Budget_Protocol.Label, length => 4,
-                                   protocol => 0, ipc => <>, reserved => 0);
-                  Response.words := [Data (0), Data (1), Data (2), Data (3)];
-                  Budget_Reply_Pending := False;
-                  -- A lost read-only reply requires no resource rollback/replay.
-                  Delivered := Replies.Answer (Budget_Reply, Response);
-               end;
-            end if;
-            if not Budget_Logged and then not Intel_GPU_Budget_Query.Pending (Budget_Query) then
-               declare
-                  Budget : constant Intel_GPU_Buffer_Backing.Budget_Snapshot :=
-                    Intel_GPU_Budget_Query.Result (Budget_Query);
-               begin
-                  Budget_Logged := True;
-                  Publish_Snapshot ("intel-gpu: backing budget known=" & Boolean'Image (Budget.Known) &
-                    " retained=" & Unsigned_64'Image (Budget.Retained_Bytes) &
-                    " free=" & Unsigned_64'Image (Budget.Free_Bytes));
-                  Publish_Snapshot ("intel-gpu: backing budget slots=" & Natural'Image (Budget.Unused_Slots) &
-                    " max-allocation=" & Unsigned_64'Image (Budget.Maximum_Allocation) &
-                    " (snapshot; NOT reserved)");
-               end;
-            end if;
-            if Update_Image_Pending then
-               Update_Storage.Step (Update_Images);
-               if not Update_Storage.Pending (Update_Images) then
-                  declare
-                     Started : Boolean := False;
-                  begin
-                     Update_Image_Pending := False;
-                     if Update_Storage.Ready (Update_Images) and then Update_Table_Pages /= 0 then
-                        Buffer_Memory.Start (Buffer_Pool,
-                          Application_Buffers.Ticket_Slot (Update_Pending),
-                          Update_Table_Pages, Started);
-                     end if;
-                     if not Started then Finish_VM_Update ((Ready => False)); end if;
-                  end;
-               end if;
-            end if;
-            if not Update_Image_Pending and then
-              (Application_Pending /= 0 or Private_Pending /= 0 or Update_Pending /= 0 or Buffer_Retirement_Pending /= 0) then
-               Buffer_Memory.Tick (Buffer_Pool);
-               Advance_Table_Recycling;
-               if not Buffer_Memory.Pending (Buffer_Pool) and then not Recycle_In_Progress then
-                  if Buffer_Retirement_Pending /= 0 then
-                     Finish_Buffer_Retirement;
-                  elsif Update_Pending /= 0 then
-                     Burst_VM_Update;
-                  elsif Private_Pending /= 0 then
-                     Finish_Private_Context (Buffer_Memory.Result (Buffer_Pool));
-                  else
-                     Finish_Application_Buffer (Buffer_Memory.Result (Buffer_Pool));
-                  end if;
-               end if;
-            end if;
-            Burst_In_Place;
-            Grow_Table_Ledger;
-            Complete_Render_Activation;
-            Advance_Application_Cleanup;
-            Application_Maps.Poll (Application_Buffer_State, Application_Map_State);
-            -- One candidate from each bounded queue before admission: sustained
-            -- client traffic must not starve reclamation. While a retirement is
-            -- in flight, leave requests (and reply authority) in the kernel.
-            -- Completion polling above drains a separate completion queue, so
-            -- a queued client cannot obstruct the supervisor acknowledgement.
-            Grow_Map_Metadata;
-            if not Map_Metadata_Busy then Grow_Metadata; end if;
-            if not Metadata_Busy and then not Map_Metadata_Busy and then not In_Place_Active then
-               Poll_Deferred_Closes (Deferred_Closes);
-               Poll_Table_Retirement;
-               Poll_Image_Retirement;
-               Poll_Closed_Table_Retirement;
-               Poll_Context_Retirement;
-               Poll_Teardown_Buffers;
-               Recycle_Retired_Sessions;
-            end if;
-            Found := False;
-            declare
-               Open : constant Boolean :=
-                 Buffer_Retirement_Pending = 0 and then not Metadata_Busy and then
-                 not Map_Metadata_Busy and then not In_Place_Active;
-               Defer : Boolean;
-            begin
-               Note_Request_Gate (Open, Now);
-               if Open then
-                  Pump_Render_Control;
-                  if Allocation_Waiter_Ready then
-                     -- The allocator went idle: the oldest waiting Create
-                     -- goes before anything newer.
-                     Take_Allocation_Waiter (Sender, Request, Found);
-                  elsif Deferred_Pending then
-                     -- Oldest first; its reply capability is current again.
-                     Take_Deferred (Sender, Request, Found);
-                  else
-                     Poll_Service_Request (Sender, Request, Found);
-                  end if;
-               elsif not Deferred_Found then
-                  -- Gate closed: display.svc's requests are still served;
-                  -- anything else is set aside until it opens, and
-                  -- receiving goes on (its reply capability is saved).
-                  Poll_Service_Request (Sender, Request, Found);
-                  if Found and then Request.tag.label = Intel_GPU_Boot.Stop_Label then
-                     Handle_Hot_Swap_Stop (Sender, Request);
-                     if Hot_Swap_Exit then
-                        return;
-                     end if;
-                     Found := False;
-                  elsif Found and then Request.tag.label = GQ.OP_GPU_BOOST then
-                     Handle_Boost_Request (Sender, Request);
-                     Found := False;
-                  elsif Found and then not Display_Executor.Owns_Label (Request.tag.label) then
-                     Set_Aside (Sender, Request);
-                     Found := False;
-                  end if;
-               end if;
-               if Found then
-                  -- A safe request may publish GPU work (the submit); one
-                  -- that parks or edits VMs runs quiesced, with nothing in
-                  -- flight (GPU_Park_Allowed).
-                  Queue_Service.Set_Quiesce (Queue_State, not Safe_While_Busy (Request.tag.label));
-                  Dispatch_Started := DC_Now_Us;
-                  Dispatch_Request (Sender, Request, False, Defer);
-                  Dispatching_Waiter := False;
-                  if Hot_Swap_Exit then
-                     return;
-                  end if;
-                  -- A set-aside request's reply its handler left: answered
-                  -- as failed, never dropped.
-                  Replies.Settle (NULL_MESSAGE);
-                  Note_Request_Time (Request.tag.label, Dispatch_Started);
-               end if;
-            end;
-            Queue_Service.Set_Quiesce (Queue_State, Background_Wanted);
-            if not Metadata_Busy and then not Update_Image_Pending and then not In_Place_Active
-              and then not Cleanup_Work_Ready
-              and then (Directory_Update in No_Directory_Update | Allocate_Directories)
-              and then not Buffer_Memory.Local_Work_Pending (Buffer_Pool)
-              -- A waiting Create the allocator can take now goes next turn.
-              and then not Allocation_Waiter_Ready
-              -- Retirement and table recycling advance one step per turn; a
-              -- 10 ms sleep between steps made one retirement take seconds
-              -- (12.25 s for four buffers on the NUC). Sleep only while the
-              -- step waits on devmgr, whose completion wakes this loop.
-              and then ((Buffer_Retirement_Pending = 0 and then not Recycle_In_Progress)
-                        or else Buffer_Memory.Pending (Buffer_Pool))
-              and then Queue_Service.Idle (Queue_State)
-              -- Arm the queues' wake words so clients kick, then look again.
-              and then not Queue_Service.Arm_Wake_Words (Queue_State) then
-               -- Local directory/publication/cleanup work must advance without
-               -- inserting a10ms idle wait between each bounded step. A faulted
-               -- cleanup is not runnable and must not keep this loop spinning.
-               -- An owed flip is polled just after the predicted vblank.
-               Activity := Wait_For_Activity_Until
-                 (Unsigned_64'Min
-                    ((if Now < Unsigned_64'Last - 10 then Now + 10 else Now),
-                     Display_Executor.Wake_Ms (Now)));
-            end if;
+            Response.tag := (label => Intel_GPU_Budget_Protocol.Label, length => 4,
+                             protocol => 0, ipc => <>, reserved => 0);
+            Response.words := [Data (0), Data (1), Data (2), Data (3)];
+            Budget_Reply_Pending := False;
+            -- A lost read-only reply requires no resource rollback/replay.
+            Delivered := Replies.Answer (Budget_Reply, Response);
+            Did_Work := True;
          end;
       end if;
-   end loop;
+      if not Budget_Logged and then not Intel_GPU_Budget_Query.Pending (Budget_Query) then
+         declare
+            Budget : constant Intel_GPU_Buffer_Backing.Budget_Snapshot :=
+              Intel_GPU_Budget_Query.Result (Budget_Query);
+         begin
+            Budget_Logged := True;
+            Publish_Snapshot ("intel-gpu: backing budget known=" & Boolean'Image (Budget.Known) &
+              " retained=" & Unsigned_64'Image (Budget.Retained_Bytes) &
+              " free=" & Unsigned_64'Image (Budget.Free_Bytes));
+            Publish_Snapshot ("intel-gpu: backing budget slots=" & Natural'Image (Budget.Unused_Slots) &
+              " max-allocation=" & Unsigned_64'Image (Budget.Maximum_Allocation) &
+              " (snapshot; NOT reserved)");
+         end;
+      end if;
+      if Update_Image_Pending then
+         Update_Storage.Step (Update_Images);
+         if not Update_Storage.Pending (Update_Images) then
+            declare
+               Started : Boolean := False;
+            begin
+               Update_Image_Pending := False;
+               if Update_Storage.Ready (Update_Images) and then Update_Table_Pages /= 0 then
+                  Buffer_Memory.Start (Buffer_Pool,
+                    Application_Buffers.Ticket_Slot (Update_Pending),
+                    Update_Table_Pages, Started);
+               end if;
+               if not Started then Finish_VM_Update ((Ready => False)); end if;
+            end;
+         end if;
+      end if;
+      if not Update_Image_Pending and then
+        (Application_Pending /= 0 or Private_Pending /= 0 or Update_Pending /= 0 or Buffer_Retirement_Pending /= 0)
+      then
+         Buffer_Memory.Tick (Buffer_Pool);
+         Advance_Table_Recycling;
+         if not Buffer_Memory.Pending (Buffer_Pool) and then not Recycle_In_Progress then
+            if Buffer_Retirement_Pending /= 0 then
+               Finish_Buffer_Retirement;
+            elsif Update_Pending /= 0 then
+               Burst_VM_Update;
+            elsif Private_Pending /= 0 then
+               Finish_Private_Context (Buffer_Memory.Result (Buffer_Pool));
+            else
+               Finish_Application_Buffer (Buffer_Memory.Result (Buffer_Pool));
+            end if;
+         end if;
+      end if;
+      Burst_In_Place;
+      Grow_Table_Ledger;
+      Complete_Render_Activation;
+      Advance_Application_Cleanup;
+      Application_Maps.Poll (Application_Buffer_State, Application_Map_State);
+      -- One candidate from each bounded queue before admission: sustained
+      -- client traffic must not starve reclamation. While a retirement is
+      -- in flight, leave requests (and reply authority) in the kernel.
+      -- Completion polling above drains a separate completion queue, so
+      -- a queued client cannot obstruct the supervisor acknowledgement.
+      Grow_Map_Metadata;
+      if not Map_Metadata_Busy then Grow_Metadata; end if;
+      if not Metadata_Busy and then not Map_Metadata_Busy and then not In_Place_Active then
+         Poll_Deferred_Closes (Deferred_Closes);
+         Poll_Table_Retirement;
+         Poll_Image_Retirement;
+         Poll_Closed_Table_Retirement;
+         Poll_Context_Retirement;
+         Poll_Teardown_Buffers;
+         Recycle_Retired_Sessions;
+      end if;
+
+      declare
+         Open        : constant Boolean := Gate_Open;
+         Found       : Boolean := False;
+         Defer       : Boolean := False;
+         Req_Sender  : Process_ID := No_Process;
+         Req_Msg     : Message := NULL_MESSAGE;
+      begin
+         Note_Request_Gate (Open, Now_U64);
+         if Open then
+            Pump_Render_Control;
+            if Allocation_Waiter_Ready then
+               -- The allocator went idle: the oldest waiting Create
+               -- goes before anything newer.
+               Take_Allocation_Waiter (Req_Sender, Req_Msg, Found);
+            elsif Deferred_Pending then
+               -- Oldest first; its reply capability is current again.
+               Take_Deferred (Req_Sender, Req_Msg, Found);
+            end if;
+         end if;
+         if Found then
+            Did_Work := True;
+            -- A safe request may publish GPU work (the submit); one
+            -- that parks or edits VMs runs quiesced, with nothing in
+            -- flight (GPU_Park_Allowed).
+            Queue_Service.Set_Quiesce (Queue_State, not Safe_While_Busy (Req_Msg.tag.label));
+            Dispatch_Started := DC_Now_Us;
+            Dispatch_Request (Req_Sender, Req_Msg, False, Defer);
+            Dispatching_Waiter := False;
+            -- A set-aside request's reply its handler left: answered
+            -- as failed, never dropped.
+            Replies.Settle (NULL_MESSAGE);
+            Note_Request_Time (Req_Msg.tag.label, Dispatch_Started);
+         end if;
+      end;
+
+      Queue_Service.Set_Quiesce (Queue_State, Background_Wanted);
+      if Metadata_Busy or else Update_Image_Pending or else In_Place_Active
+        or else Cleanup_Work_Ready
+        or else (Directory_Update not in No_Directory_Update | Allocate_Directories)
+        or else Buffer_Memory.Local_Work_Pending (Buffer_Pool)
+        or else Allocation_Waiter_Ready
+        or else ((Buffer_Retirement_Pending /= 0 or else Recycle_In_Progress)
+                 and then not Buffer_Memory.Pending (Buffer_Pool))
+        or else not Queue_Service.Idle (Queue_State)
+      then
+         Sleep_Allowed := False;
+      end if;
+   end Poll_Work;
+
+   procedure Before_Sleep (Work_Pending : out Boolean) is
+   begin
+      -- Arm the queues' wake words so clients kick, then look again.
+      Work_Pending := Queue_Service.Arm_Wake_Words (Queue_State);
+   end Before_Sleep;
+
+   function Next_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      Now_U64 : constant Unsigned_64 := Unsigned_64 (Now);
+      Cap_Ms  : constant Unsigned_64 :=
+        (if Now_U64 < Unsigned_64'Last - 10 then Now_U64 + 10 else Now_U64);
+   begin
+      return CuBit.Foundation.Milliseconds
+        (Unsigned_64'Min (Cap_Ms, Display_Executor.Wake_Ms (Now_U64)));
+   end Next_Deadline;
+
+   package GPU_Driver is new CuBit.Foundation.GPU_Driver
+     (Service_Role              => CuBit.Foundation.No_Role,
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => True,
+      Deliver_Control_Events    => True,
+      Max_Requests_Per_Turn     => 8,
+      Hot_Swap_Stop_Label       => CuBit.Foundation.Operation_Label (Intel_GPU_Boot.Stop_Label),
+      Hot_Swap_Stop_Badge       => CuBit.Foundation.Authority_Badge (Intel_GPU_Boot.Broker_Tag),
+      Reply_OK_Label            => 16#F000#,
+      Readiness                 => CuBit.Foundation.Lifecycle.No_Ready_Endpoint,
+      Missing_Policy            => CuBit.Foundation.Lifecycle.Exit_On_Missing,
+      Configure_Mode            => CuBit.Foundation.Lifecycle.Wait_Configure_IPC,
+      Configure_Timeout_Ms      => CuBit.Foundation.Runtime.Wait_Forever_Ms,
+      Configure_And_Bind        => Configure_And_Bind,
+      Probe_And_Init            => Probe_And_Init,
+      On_IRQ                    => On_IRQ,
+      Can_Poll_Request          => Can_Poll_Request,
+      Handle_Request            => Handle_Request,
+      On_Event                  => On_Event,
+      Poll_Work                 => Poll_Work,
+      Before_Sleep              => Before_Sleep,
+      Next_Deadline             => Next_Deadline,
+      Quiesce                   => Quiesce);
+begin
+   GPU_Driver.Run (Devmgr => Supervisor.Endpoint);
 end Main;

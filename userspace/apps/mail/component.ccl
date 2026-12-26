@@ -3,6 +3,13 @@
 # vCard 4.0 contacts, and FIPS 140-3 approved AES-256-GCM local vault.
 (Component name => "mail" kind => Kind.Application
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/apps/mail/native" "userspace/lib/mail" "userspace/ccl/src" "userspace/lib/models_ipc"]
+    sources => ["userspace/apps/mail/native"
+                "userspace/lib/foundation/contracts"
+                "userspace/lib/foundation"
+                "userspace/lib/foundation/native"
+                "userspace/lib/foundation/clients/tls"
+                "userspace/lib/mail"
+                "userspace/ccl/src"
+                "userspace/lib/models_ipc"]
     libraries => ["ui-toolkit" "sparknacl" "sparktlscrypto"]
     language => Ada_Language.Ada_2022)))

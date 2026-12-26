@@ -39,10 +39,17 @@ package Desktop_Wallpaper_Assets is
       Active  : CuBit.Appearance.Preferences;
       Changed : out Boolean);
 
+   --  True when Requested names an on-disk QOI wallpaper image that has not
+   --  been loaded yet (procedural and solid wallpapers return False).
+   function Needs_Image_Load (Requested : CuBit.Appearance.Preferences) return Boolean;
+
    --  Load Requested's image now if it is one that has not been tried.
    procedure Prepare (Requested : CuBit.Appearance.Preferences);
-   --  Prepare Requested's image, then say what to draw: its wallpaper, the
-   --  default wallpaper when that one is unavailable, or the flat colour.
-   procedure Resolve (Requested : CuBit.Appearance.Preferences;
-                      Shown : out Desktop_Backdrop_Style.Backdrop);
+   --  Prepare Requested's image (unless Allow_Load is False while an async
+   --  startup worker owns the QOI decode), then say what to draw: its
+   --  wallpaper, the default wallpaper when that one is unavailable, or the
+   --  flat colour.
+   procedure Resolve (Requested  : CuBit.Appearance.Preferences;
+                      Shown      : out Desktop_Backdrop_Style.Backdrop;
+                      Allow_Load : Boolean := True);
 end Desktop_Wallpaper_Assets;

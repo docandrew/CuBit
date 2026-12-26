@@ -39,6 +39,7 @@ with CuBit.Metric_Queries;
 with CuBit.Metric_Query_Pages;
 with CuBit.Metrics;
 with CuBit.Monotonic;
+with CuBit.Power.Client;
 with CuBit.Power_Sources;
 with CuBit.Process_Calls;
 with CuBit.Process_Observer;
@@ -60,6 +61,7 @@ procedure Main is
    use ASCII;
    package M    renames Tasks_Model;
    package V    renames Tasks_View;
+   package PC   renames CuBit.Power.Client;
    package PO   renames CuBit.Process_Observer;
    package PS   renames CuBit.Power_Sources;
    package CL   renames CuBit.CPU_Load;
@@ -208,6 +210,7 @@ procedure Main is
                   protocol => 0, ipc => <>, reserved => 0);
       Tag := CuBit.Memory_Loans.Call_Lending
         (Query_EP, Msg, Loan_Buf, Writable => True, Deadline => Deadline_After (500));
+      CuBit.Memory_Loans.Revoke_Peers (Loan_Buf);
       if Tag = NULL_TAG or else Tag.label /= DCA.Reply_Broker_OK then
          return;
       end if;
@@ -401,83 +404,68 @@ procedure Main is
    --  4. System Power summary + milliwatt rate (power.svc power-sources)
    ---------------------------------------------------------------------------
    procedure Sample_Power is
-      Msg : Message := NULL_MESSAGE;
-      Tag : MessageTag;
-      Req : constant Unsigned_64 := Next_Request_Id;
+      Req      : constant Unsigned_64 := Next_Request_Id;
+      Gen      : PS.Generation := PS.No_Generation;
+      Sum      : PS.Summary;
+      Outcome  : PC.Call_Outcome;
+      Total_Mw : Unsigned_64 := 0;
+      Any_Rate : Boolean := False;
    begin
       if not H.Valid (Power_Sources_EP) then
          View.Model.Summary.Power_Known := False;
          return;
       end if;
-      Msg.tag := (label => PS.Summary_Label, length => PS.Summary_Request_Words,
-                  protocol => 0, ipc => <>, reserved => 0);
-      Msg.words (PS.Request_Word) := Req;
-      Msg.words (PS.Seen_Word) := 0;
-      Msg.words (PS.Mode_Word) := PS.Summary_Mode'Enum_Rep (PS.Read_Now);
-      Tag := capCall (Power_Sources_EP, Msg, Deadline_After (300));
-      if Ending_Of (Tag) /= Call_Answered
-        or else Tag.label /= PS.Summary_Label
-        or else Msg.words (PS.Reply_Request_Word) /= Req
-      then
+      PC.Get_Sources_Summary
+        (Target      => Power_Sources_EP,
+         Request_ID  => Req,
+         Seen_Gen    => PS.No_Generation,
+         Mode        => PS.Read_Now,
+         Generation  => Gen,
+         Summary     => Sum,
+         Outcome     => Outcome,
+         Deadline_Ms => 300);
+      if not PC.Succeeded (Outcome) then
          return;
       end if;
-      declare
-         A   : constant Unsigned_64 := Msg.words (PS.Payload_Word);
-         B   : constant Unsigned_64 := Msg.words (PS.Payload_Word + 1);
-         Gen : constant Unsigned_64 := Msg.words (PS.Generation_Word);
-      begin
-         if not PS.Valid_Summary (A, B) then
-            return;
-         end if;
+
+      View.Model.Summary.On_AC := Sum.Runs_On = PS.Mains;
+      View.Model.Summary.Battery_Known := Sum.Charge.Known;
+      if Sum.Charge.Known then
+         View.Model.Summary.Battery_Permille :=
+           Natural'Min (1_000, Natural (Sum.Charge.Value));
+      end if;
+      --  Read Design_And_Rate page from each source to sum present mW draw.
+      for Idx in 1 .. Sum.Sources loop
          declare
-            Sum        : constant PS.Summary := PS.To_Summary (A, B);
-            Total_Mw   : Unsigned_64 := 0;
-            Any_Rate   : Boolean := False;
+            SReq     : constant Unsigned_64 := Next_Request_Id;
+            Data     : PS.Payload := [others => 0];
+            Page_Gen : PS.Generation := PS.No_Generation;
+            SOutc    : PC.Call_Outcome;
+            Src      : PS.Source;
+            Valid    : Boolean := False;
          begin
-            View.Model.Summary.On_AC := Sum.Runs_On = PS.Mains;
-            View.Model.Summary.Battery_Known := Sum.Charge.Known;
-            if Sum.Charge.Known then
-               View.Model.Summary.Battery_Permille :=
-                 Natural'Min (1_000, Natural (Sum.Charge.Value));
+            PC.Read_Source_Page
+              (Target       => Power_Sources_EP,
+               Request_ID   => SReq,
+               Expected_Gen => Gen,
+               Index        => PS.Source_Index (Idx),
+               Page         => PS.Design_And_Rate,
+               Data         => Data,
+               Generation   => Page_Gen,
+               Outcome      => SOutc,
+               Deadline_Ms  => 200);
+            pragma Unreferenced (Page_Gen);
+            if PC.Succeeded (SOutc) then
+               PS.Read_Page (PS.Design_And_Rate, Data, Src, Valid);
+               if Valid and then Src.Rate.Known then
+                  Total_Mw := Total_Mw + Unsigned_64 (Src.Rate.Value);
+                  Any_Rate := True;
+               end if;
             end if;
-            --  Read Design_And_Rate page from each source to sum present mW draw.
-            for Idx in 1 .. Sum.Sources loop
-               declare
-                  SMsg  : Message := NULL_MESSAGE;
-                  STag  : MessageTag;
-                  SReq  : constant Unsigned_64 := Next_Request_Id;
-                  Src   : PS.Source;
-                  Valid : Boolean := False;
-               begin
-                  SMsg.tag := (label => PS.Source_Label, length => PS.Source_Request_Words,
-                               protocol => 0, ipc => <>, reserved => 0);
-                  SMsg.words (PS.Request_Word) := SReq;
-                  SMsg.words (PS.Expected_Word) := Gen;
-                  SMsg.words (PS.Index_Word) := Unsigned_64 (Idx);
-                  SMsg.words (PS.Page_Word) := PS.Page'Enum_Rep (PS.Design_And_Rate);
-                  STag := capCall (Power_Sources_EP, SMsg, Deadline_After (200));
-                  if Ending_Of (STag) = Call_Answered
-                    and then STag.label = PS.Source_Label
-                    and then SMsg.words (PS.Reply_Request_Word) = SReq
-                    and then SMsg.words (PS.Payload_Word) <= PS.Maximum_Word
-                    and then SMsg.words (PS.Payload_Word + 1) <= PS.Maximum_Word
-                  then
-                     PS.Read_Page
-                       (PS.Design_And_Rate,
-                        [0 => SMsg.words (PS.Payload_Word),
-                         1 => SMsg.words (PS.Payload_Word + 1)],
-                        Src, Valid);
-                     if Valid and then Src.Rate.Known then
-                        Total_Mw := Total_Mw + Unsigned_64 (Src.Rate.Value);
-                        Any_Rate := True;
-                     end if;
-                  end if;
-               end;
-            end loop;
-            View.Model.Summary.Power_Known := Any_Rate;
-            View.Model.Summary.Power_Mw := Total_Mw;
          end;
-      end;
+      end loop;
+      View.Model.Summary.Power_Known := Any_Rate;
+      View.Model.Summary.Power_Mw := Total_Mw;
    end Sample_Power;
 
    ---------------------------------------------------------------------------

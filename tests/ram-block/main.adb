@@ -2,12 +2,17 @@ with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
 with System;
 with Ram_Device;
+with Ring_Harness;
 with Block_Script;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Memory_Grants; use CuBit.Memory_Grants;
 with CuBit.Block_Devices; use CuBit.Block_Devices;
+with CuBit.Block_Work; use CuBit.Block_Work;
+with CuBit.Foundation.Block_Endpoint;
 
 procedure Main is
+   Owner   : constant Process_ID := From_Word (42);
+   Foreign : constant Process_ID := From_Word (43);
    Disk : String (1 .. 8192) := [others => 'D'];
    Before : String (Disk'Range);
    Request, Response : Message := NULL_MESSAGE;
@@ -15,11 +20,27 @@ procedure Main is
    OK : Boolean;
    Failures : Natural := 0;
 
-   --  One request through the production CuBit.Block_Driver loop.
-   procedure Handle (Owner : Process_ID; Item : Message; Answer : out Message) is
+   package Server is new CuBit.Foundation.Block_Endpoint
+     (Slot                  => Ram_Device.Slot,
+      Writes                => Any_Client_Writes,
+      Deadline_Microseconds => 1_000_000,
+      Post                  => Ram_Device.Post,
+      Finished              => Ram_Device.Finished,
+      Collect               => Ram_Device.Collect,
+      Cancel                => Ram_Device.Cancel,
+      Note                  => Ram_Device.Note);
+
+   --  One request through the production CuBit.Foundation.Block_Endpoint dispatcher.
+   procedure Handle
+     (Client    : Process_ID;
+      Item      : Message;
+      Answer    : out Message;
+      Loan_Slot : Natural := 1) is
    begin
-      Block_Script.Push (Item, Owner);
-      Ram_Device.Serve_One;
+      Server.Start (Ram_Device.State, Ram_Device.Identity);
+      Block_Script.Push (Item, Client, Loan_Slot => Loan_Slot);
+      Block_Script.Taken := Block_Script.Queued;
+      Server.Serve (Client, Item);
       Answer := Block_Script.Last.Response;
    end Handle;
 
@@ -27,14 +48,14 @@ procedure Main is
    begin
       Request := (tag => (label => Op, length => 4,
                           protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-                  words => [LBA, 1, Count, 7], senderDomain => <>);
+                  words => [LBA, 0, Count, 0], senderDomain => <>);
    end Transfer;
 
-   procedure Reject (Owner : Process_ID := 42) is
+   procedure Reject (Client : Process_ID := Owner; Loan_Slot : Natural := 1) is
       Prior_Buffer : constant String := Buffer;
    begin
       Before := Disk;
-      Handle (Owner, Request, Response);
+      Handle (Client, Request, Response, Loan_Slot => Loan_Slot);
       pragma Assert (Response.tag.label = REPLY_ERROR and Response.words (0) = 0);
       pragma Assert (Disk = Before and Buffer = Prior_Buffer and Active = 0);
       Failures := Failures + 1;
@@ -57,7 +78,7 @@ begin
 
    Request := NULL_MESSAGE;
    Request.tag.label := OP_DESCRIBE_DEVICE;
-   Handle (42, Request, Response);
+   Handle (Owner, Request, Response);
    pragma Assert (Response.tag.label = REPLY_OK and Response.tag.length = 4);
    OK := Decode_Description
      (Response.words (0), Response.words (1), Response.words (2),
@@ -85,13 +106,11 @@ begin
          Transfer (Unsigned_32 (Op), 0, Unsigned_64'Last); Reject;
          Transfer (Unsigned_32 (Op), 0, 1025); Reject;
          Transfer (Unsigned_32 (Op), 0, 1);
-         Request.words (1) := MAXIMUM_GLOBAL_SLOT + 1; Reject;
+         Request.words (1) := 1; Reject;
          Transfer (Unsigned_32 (Op), 0, 1);
-         Request.words (3) := 0; Reject;
-         Request.words (3) := MAXIMUM_GENERATION + 1; Reject;
-         Request.words (3) := 6; Reject; -- stale but well-formed
-         Request.words (3) := 7; Reject (Owner => 43);
-         Request.words (1) := 2; Reject; -- foreign grant
+         Request.words (3) := 7; Reject;
+         Request.words (3) := 0; Reject (Client => Foreign);
+         Reject (Loan_Slot => 2); -- foreign grant
          Transfer (Unsigned_32 (Op), 0, 1);
          Request.tag.length := 3; Reject;
          Request.tag.length := 4; Request.tag.protocol := 1; Reject;
@@ -106,14 +125,14 @@ begin
    Buffer := [others => 'W'];
    Transfer (OP_WRITE_BLOCKS, 15, 1);
    Allow_Write := False; -- writes only need to READ the caller's grant
-   Handle (42, Request, Response);
+   Handle (Owner, Request, Response);
    pragma Assert (Response.tag.label = REPLY_OK and Response.words (0) = 512);
    pragma Assert (Disk (1 .. 7680) = [1 .. 7680 => 'D']);
    pragma Assert (Disk (7681 .. 8192) = [7681 .. 8192 => 'W'] and Active = 0);
    Allow_Write := True; Allow_Read := False;
    Buffer := [others => '?'];
    Transfer (OP_READ_BLOCKS, 15, 1);
-   Handle (42, Request, Response);
+   Handle (Owner, Request, Response);
    pragma Assert (Response.tag.label = REPLY_OK and Response.words (0) = 512);
    pragma Assert (Buffer (1 .. 512) = [1 .. 512 => 'W']);
    pragma Assert (Buffer (513 .. 4096) = [513 .. 4096 => '?'] and Active = 0);
@@ -121,14 +140,14 @@ begin
    Transfer (OP_READ_BLOCKS, 0, 9); Reject; -- grant smaller than transfer
    Transfer (OP_WRITE_BLOCKS, 0, 8);
    Buffer := [others => 'M'];
-   Handle (42, Request, Response);
+   Handle (Owner, Request, Response);
    pragma Assert (Response.tag.label = REPLY_OK and Response.words (0) = 4096);
    pragma Assert (Disk (1 .. 4096) = [1 .. 4096 => 'M']);
 
    Allow_Return := False;
    Transfer (OP_WRITE_BLOCKS, 0, 1);
    Buffer := [others => 'X'];
-   Handle (42, Request, Response);
+   Handle (Owner, Request, Response);
    pragma Assert (Response.tag.label = REPLY_ERROR and Response.words (0) = 0);
    pragma Assert (Disk (1 .. 512) = [1 .. 512 => 'X'] and Active = 0);
    --  A failed return reports uncertainty, never a falsely successful write.
@@ -168,4 +187,5 @@ begin
    end loop;
    Put_Line ("DURABILITY-CONTRACT-CHECK: PASS 16 feature combinations");
    Put_Line ("RAM-BLOCK-CHECK: PASS (" & Natural'Image (Failures) & " rejected requests)");
+   Ring_Harness.Run_Tests (Disk);
 end Main;

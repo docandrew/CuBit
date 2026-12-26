@@ -10,7 +10,13 @@ project NVMe_Drv is
 
     for Object_Dir use CuBit_Arch.Build_Subdir;
 
-    for Source_Dirs use (".", "../../../shared/handoff", CuBit_Arch.Build_Subdir & "/generated");
+    for Source_Dirs use
+      (".",
+       "../../../shared/handoff",
+       "../../lib/foundation/contracts",
+       "../../lib/foundation",
+       "../../lib/foundation/native",
+       CuBit_Arch.Build_Subdir & "/generated");
 
     for Main use ("main.adb");
 

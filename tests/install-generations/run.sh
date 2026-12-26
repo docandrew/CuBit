@@ -53,7 +53,7 @@ pass() { echo "install-generations: PASS: $*"; }
 if python3 -I "$HERE/check_deadlines.py"; then pass "every install-path call has a deadline"
 else fail "a call on the install path waits forever"; fi
 
-for NEEDED in install-bootx64.efi cubit_kernel installed-initrd.img installer.svc ccl-console.app; do
+for NEEDED in install-bootx64.efi cubit_kernel installed-initrd.img procmgr.svc installer.svc ccl-console.app; do
     if [ ! -f "$BOOT/$NEEDED" ]; then
         echo "install-generations: missing $BOOT/$NEEDED (make -C kernel world install-efi installed-initrd)" >&2
         exit 1
@@ -64,7 +64,7 @@ done
 # console test writes onto it already current (the payload's digests are
 # of these bytes).
 cp "$ROOT_DIR/kernel/nvme_disk.img" "$DEV" || exit 1
-for IMAGE in installer.svc ccl-console.app clock.svc desktop.svc display.svc logstore.svc; do
+for IMAGE in procmgr.svc installer.svc ccl-console.app clock.svc desktop.svc display.svc logstore.svc; do
     debugfs -w -R "rm $IMAGE" "$DEV" >/dev/null 2>&1
     debugfs -w -R "write $BOOT/$IMAGE $IMAGE" "$DEV" >/dev/null 2>&1 || exit 1
 done

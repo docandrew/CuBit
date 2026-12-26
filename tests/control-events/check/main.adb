@@ -76,7 +76,7 @@ procedure Main is
       Junk.tag := (label => Flood_Label, length => 0, protocol => 0, ipc => <>, reserved => 0);
       for N in 1 .. Flood_Limit loop
          exit when CuBit.Handles.IPC.Send_One_Way
-           (Startup.Ipc_Test, Junk, Deadline => Deadline_After (10)) /= CuBit.Handles.IPC.Taken;
+           (Startup.Ipc_Test, Junk, Timeout => 10) /= CuBit.Handles.IPC.Taken;
          Flooded := Flooded + 1;
       end loop;
    end Top_Up_Flood;

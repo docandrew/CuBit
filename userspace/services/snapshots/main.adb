@@ -19,18 +19,17 @@ with Interfaces; use Interfaces;
 with System;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Broker_Domains;
-with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
 with CuBit.Log;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Process_Events;
 with CuBit.Monotonic;
 with CuBit.Handles;
-with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Services;
 with CuBit.Memory_Loans;
 with CuBit.Snapshot_Protocol;
-with Domain_Identities;
 with Startup;
 with System_Snapshots;
 with System_Snapshots.Diff;
@@ -41,14 +40,12 @@ procedure Main is
    package SS renames System_Snapshots;
    package SSD renames System_Snapshots.Diff;
    package Store renames System_Snapshots.Store;
-   package DI renames Domain_Identities;
    package Snapshot_Domains is new CuBit.Broker_Domains
      (Ceiling        => Boolean,
       Empty_Ceiling  => False,
       Max_Partitions => 8);
    use type Store.Store_Status;
    use type Store.Switch_Outcome;
-   use type SS.Snapshot_Number;
 
    LF : constant Character := ASCII.LF;
 
@@ -315,9 +312,10 @@ procedure Main is
 
    procedure Reply_Action (From : Process_ID; Report : Store.Action_Report) is
       Msg_Text : constant String := Store.Report_Message (Report);
-      Written : Unsigned_64;
-      OK : Boolean;
-      pragma Unreferenced (Written, OK);
+      Written  : Unsigned_64 := 0;
+      OK       : Boolean;
+      pragma Warnings (Off, Written);
+      pragma Warnings (Off, OK);
    begin
       OK := Write_To_Client_Loan (From, Msg_Text, Written);
       Send_Current
@@ -905,46 +903,59 @@ procedure Main is
       end if;
    end Serve;
 
-   From    : Process_ID;
-   Request : Message;
-   Found   : Boolean;
-   Ignore  : Unsigned_64;
-   Clock_EP : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
-   PM_EP   : CuBit.Handles.Services.Process_Manager.Optional_Endpoint;
-begin
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
-   if Startup.Clock.Present then
-      Clock_EP := Startup.Clock.Value;
-   end if;
-   PM_EP := CuBit.Handles.Services.Process_Manager.Optional_Named ("process-manager");
-   Store.Initialize (Startup.Filesystem, PM_EP, Clock_EP);
-
-   Ignore := registerDriver (SP.Service_Role, Startup.Registration);
-   if Ignore = Unsigned_64'Last then
-      CuBit.Log.Warning ("snapshots: registration failed");
-      return;
-   end if;
-   CuBit.Handles.IPC.Accept_Handles (4);
-   CuBit.Log.Info ("snapshots: ready (role 55 observer / role 56 control; SIGN-001 enforced by procmgr)");
-
-   loop
-      CuBit.Process_Events.Serve_Defaults;
-      Check_Try_Watchdog;
-      Poll_Service_Request (From, Request, Found);
-      Client_Now := From;
-      if Found then
-         Serve (From, Request);
-      else
-         declare
-            Wait_Until : constant Unsigned_64 :=
-              (if Try_Active then Try_Deadline_Ms else Unsigned_64'Last);
-         begin
-            if Wait_For_Activity_Until (Wait_Until) = Unavailable then
-               CuBit.Log.Warning ("snapshots: activity wait unavailable");
-               return;
-            end if;
-         end;
+   procedure Init_Snapshots (OK : out Boolean) is
+      Clock_EP : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
+      PM_EP    : CuBit.Handles.Services.Process_Manager.Optional_Endpoint;
+   begin
+      if Startup.Clock.Present then
+         Clock_EP := Startup.Clock.Value;
       end if;
-   end loop;
+      PM_EP := CuBit.Handles.Services.Process_Manager.Optional_Named ("process-manager");
+      Store.Initialize (Startup.Filesystem, PM_EP, Clock_EP);
+      CuBit.Log.Info ("snapshots: ready (role 55 observer / role 56 control; SIGN-001 enforced by procmgr)");
+      OK := True;
+   end Init_Snapshots;
+
+   procedure Dispatch_Snapshots
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Check_Try_Watchdog;
+      Client_Now := From;
+      Serve (From, Request);
+   end Dispatch_Snapshots;
+
+   procedure Tick_Snapshots
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Now, Done);
+   begin
+      Check_Try_Watchdog;
+   end Tick_Snapshots;
+
+   function Snapshots_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      pragma Unreferenced (Now);
+   begin
+      if Try_Active then
+         return CuBit.Foundation.Milliseconds (Try_Deadline_Ms);
+      end if;
+      return CuBit.Foundation.Runtime.Wait_Forever_Ms;
+   end Snapshots_Deadline;
+
+   package Snapshots_Service is new CuBit.Foundation.Service
+     (Service_Role        => CuBit.Foundation.Role_ID (SP.Service_Role),
+      Max_Carried_Handles => 4,
+      Init                => Init_Snapshots,
+      Handle_Request      => Dispatch_Snapshots,
+      Tick                => Tick_Snapshots,
+      Next_Deadline       => Snapshots_Deadline,
+      Quiesce             => CuBit.Foundation.Stateless_Exit);
+begin
+   Snapshots_Service.Run (Startup.Registration);
 end Main;

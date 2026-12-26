@@ -1,11 +1,16 @@
-with CuBit.Messages; use CuBit.Messages;
+with CuBit.Desktop.Client;
+with CuBit.Foundation;
+with CuBit.Foundation.Contracts.Desktop;
 with CuBit.Memory_Loans;
-with CuBit.Desktop_Messages;
 with CuBit.Desktop_Protocol;
+with CuBit.Secure_Zero;
 with UI_Desktop_Service;
 
 package body CuBit.UI.Clipboard is
    package DP renames CuBit.Desktop_Protocol;
+   package DC renames CuBit.Desktop.Client;
+   package CD renames CuBit.Foundation.Contracts.Desktop;
+   package F  renames CuBit.Foundation;
    use type DP.Status_Code;
 
    type Window_State is (Unset, Ready, Disabled);
@@ -36,21 +41,32 @@ package body CuBit.UI.Clipboard is
 
    --  Zero what a transfer used: a secret must not stay in the window.
    procedure Scrub (Count : Natural) is
-      Window : Window_Bytes
-        with Import, Volatile, Address => Window_Loan.Base;
+      Bounded : constant Natural := Natural'Min (Count, P.Maximum_Payload);
    begin
-      for I in 1 .. Natural'Min (Count, P.Maximum_Payload) loop
-         Window (I) := 0;
-      end loop;
+      if CuBit.Memory_Loans.Ready (Window_Loan) and then Bounded > 0 then
+         CuBit.Secure_Zero.Wipe_Span (Window_Loan.Base, Bounded);
+      end if;
    end Scrub;
 
-   function Call (Request : DP.Wire_Message; Writable : Boolean) return DP.Wire_Message is
-      Message : CuBit.Messages.Message := CuBit.Desktop_Messages.From_Wire (Request);
+   procedure Call
+     (Op         : CD.Op_Kind;
+      Request    : DP.Wire_Message;
+      Wipe_After : Boolean;
+      Reply      : out DP.Wire_Message;
+      Call_Res   : out DC.Call_Outcome)
+   is
    begin
-      Message.tag := CuBit.Memory_Loans.Call_Lending
-        (UI_Desktop_Service.Endpoint, Message, Window_Loan, Writable => Writable,
-         Deadline => Deadline_After (Call_Deadline_Ms));
-      return CuBit.Desktop_Messages.To_Wire (Message);
+      DC.Call_Wire_With_Loan
+        (Target       => UI_Desktop_Service.Endpoint,
+         Op           => Op,
+         Request      => Request,
+         Loan         => Window_Loan,
+         Reply        => Reply,
+         Outcome      => Call_Res,
+         Deadline_Ms  => F.Milliseconds (Call_Deadline_Ms),
+         Check_Status => False,
+         Revoke_After => True,
+         Wipe_After   => Wipe_After);
    end Call;
 
    function From_Status (Status : DP.Status_Code) return Outcome is
@@ -65,7 +81,9 @@ package body CuBit.UI.Clipboard is
      (Surface : Unsigned_64; Parts : String; Shape : P.Layout;
       Kind : Sensitivity; Result : out Outcome)
    is
-      Receipt : P.Offer_Receipt;
+      Reply    : DP.Wire_Message;
+      Call_Res : DC.Call_Outcome;
+      Receipt  : P.Offer_Receipt;
    begin
       Result := Unavailable;
       if Surface = 0 or else not Ensure_Window then
@@ -79,10 +97,18 @@ package body CuBit.UI.Clipboard is
             Window (I - Parts'First + 1) := Character'Pos (Parts (I));
          end loop;
       end;
-      Receipt := P.Decode_Offer_Receipt
-        (Call (P.Encode (P.Offer_Request'
-           (P.Surface_Name (Surface), Shape, Kind)), Writable => False));
+      Call
+        (Op         => CD.Op_Clipboard_Offer,
+         Request    => P.Encode (P.Offer_Request'(P.Surface_Name (Surface), Shape, Kind)),
+         Wipe_After => False,
+         Reply      => Reply,
+         Call_Res   => Call_Res);
       Scrub (Parts'Length);
+      if not DC.Succeeded (Call_Res) then
+         Result := Unavailable;
+         return;
+      end if;
+      Receipt := P.Decode_Offer_Receipt (Reply);
       if Receipt.Status = DP.Invalid_Request then
          State := Disabled;
       end if;
@@ -122,20 +148,35 @@ package body CuBit.UI.Clipboard is
 
    procedure Request_Paste
      (Surface : Unsigned_64; Want_CCL : Boolean; Target : Sensitivity;
-      Receipt : out P.Paste_Receipt; Result : out Outcome) is
+      Receipt : out P.Paste_Receipt; Result : out Outcome)
+   is
+      Reply    : DP.Wire_Message;
+      Call_Res : DC.Call_Outcome;
    begin
       Receipt := (Status => DP.Invalid_Request);
       Result := Unavailable;
       if Surface = 0 or else not Ensure_Window then
          return;
       end if;
-      Receipt := P.Decode_Paste_Receipt
-        (Call (P.Encode (P.Paste_Request'
-           (P.Surface_Name (Surface), Want_CCL, Target)), Writable => True));
+      Call
+        (Op         => CD.Op_Clipboard_Paste,
+         Request    => P.Encode (P.Paste_Request'(P.Surface_Name (Surface), Want_CCL, Target)),
+         Wipe_After => False,
+         Reply      => Reply,
+         Call_Res   => Call_Res);
+      if not DC.Succeeded (Call_Res) then
+         Scrub (P.Maximum_Payload);
+         Result := Unavailable;
+         return;
+      end if;
+      Receipt := P.Decode_Paste_Receipt (Reply);
       if Receipt.Status = DP.Invalid_Request then
          State := Disabled;
       end if;
       Result := From_Status (Receipt.Status);
+      if Result /= Done or else Receipt.Status /= DP.Success then
+         Scrub (P.Maximum_Payload);
+      end if;
    end Request_Paste;
 
    --  Copy Count window bytes from Offset into Into (Into'First ..).

@@ -15,7 +15,6 @@ with CuBit.Handles.Memory_Objects;
 with CuBit.Launch_Arguments;
 with CuBit.Program_Descriptions;
 with CuBit.Outlet_Rings;
-with CuBit.Parameter_Sections;
 with CuBit.Channel_Rings;
 with CuBit.Stream_Regions;
 with CuBit.Channel_Contracts;
@@ -326,16 +325,27 @@ package body CuBit.Streams is
             declare
                --  Then the typed parameters section, if any, then the
                --  description (the rest).
-               After_Rings : CuBit.Parameter_Sections.Bytes (1 .. Trailer'Length - Ring_Length);
-               Section_Present : Boolean;
-               Section_Length : CuBit.Parameter_Sections.Section_Length;
+               Rem_Len        : constant Natural := Trailer'Length - Ring_Length;
+               Section_Length : Natural := 0;
+               Value_Len      : Natural;
             begin
-               for K in After_Rings'Range loop
-                  After_Rings (K) := Trailer (Ring_Length + K);
-               end loop;
-               CuBit.Parameter_Sections.Measure (After_Rings, Section_Present, Section_Length);
+               if Rem_Len >= LA.Parameter_Header_Budget
+                 and then Trailer (Ring_Length + 1) = Character'Pos ('P')
+                 and then Trailer (Ring_Length + 2) = Character'Pos ('V')
+                 and then Trailer (Ring_Length + 3) = Character'Pos ('A')
+                 and then Trailer (Ring_Length + 4) = Character'Pos ('L')
+               then
+                  Value_Len :=
+                    Natural (Trailer (Ring_Length + 5))
+                    + Natural (Trailer (Ring_Length + 6)) * 256;
+                  if Value_Len in 1 .. LA.Parameter_Value_Budget
+                    and then Value_Len <= Rem_Len - LA.Parameter_Header_Budget
+                  then
+                     Section_Length := LA.Parameter_Header_Budget + Value_Len;
+                  end if;
+               end if;
                declare
-                  Description : PD.Bytes (1 .. After_Rings'Length - Section_Length);
+                  Description : PD.Bytes (1 .. Rem_Len - Section_Length);
                begin
                   if Description'Length = 0
                     or else Description'Length > PD.Maximum_Descriptor_Bytes
@@ -343,7 +353,8 @@ package body CuBit.Streams is
                      return NO_STREAM;
                   end if;
                   for K in Description'Range loop
-                     Description (K) := After_Rings (Section_Length + K);
+                     Description (K) :=
+                       Trailer (Ring_Length + Section_Length + K);
                   end loop;
                   PD.Decode (Description, S, Accepted);
                end;

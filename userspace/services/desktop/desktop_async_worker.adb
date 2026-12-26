@@ -66,8 +66,8 @@ package body Desktop_Async_Worker with SPARK_Mode => Off is
          end if;
       end loop;
 
-      --  Lane 1: Interactive User Actions (medium priority)
-      for J in Job_Launch .. Job_Desktop_Icons_Cmd loop
+      --  Lane 1: Interactive User Actions & Startup Assets (medium priority)
+      for J in Job_Launch .. Job_Startup_Assets loop
          if Pending_Bits (J) and then Handlers (J) /= null then
             Found := True;
             Job := J;

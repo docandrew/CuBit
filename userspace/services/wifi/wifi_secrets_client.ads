@@ -61,4 +61,7 @@ package Wifi_Secrets_Client is
       Outcome : out Secret_Outcome)
    with Pre => S.Length in 1 .. C.Maximum_SSID;
 
+   --  Close and securely wipe any held secrets.svc loan page on service stop.
+   procedure Close;
+
 end Wifi_Secrets_Client;

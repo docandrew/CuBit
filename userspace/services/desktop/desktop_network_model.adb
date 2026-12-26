@@ -144,7 +144,10 @@ package body Desktop_Network_Model with SPARK_Mode is
          when C.Not_Found     => Out_Of_Range,
          when C.Not_Joinable  => Not_Supported,
          when C.Busy          => Refused,
-         when C.No_Radio | C.Malformed | C.Not_Stored | C.No_Passphrase => Unavailable);
+         when C.No_Radio      => No_Radio,
+         when C.Not_Stored    => Passphrase_Not_Saved,
+         when C.Malformed     => Invalid_Request,
+         when C.No_Passphrase => Passphrase_Missing);
 
    procedure Finished (J : in out Join_State; Done : Request; Delivered, OK : Boolean;
                        Why_Not : C.Refusal; Next : out Request) is
@@ -164,7 +167,8 @@ package body Desktop_Network_Model with SPARK_Mode is
                J.Stored_Now := False;
             else
                J.Current := Failed;
-               J.Why := Unavailable;
+               J.Why := (if Delivered then Refusal_Failure (Why_Not) else Unavailable);
+               J.Stored_Now := False;
             end if;
          when Join =>
             if J.Current /= Starting then
@@ -195,7 +199,7 @@ package body Desktop_Network_Model with SPARK_Mode is
       case R.State is
          when C.No_Radio =>
             J.Current := Failed;
-            J.Why := Unavailable;
+            J.Why := No_Radio;
          when C.Joining | C.Handshaking =>
             if Ours then
                J.Current := Joining;

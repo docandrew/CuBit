@@ -4,7 +4,7 @@
 # (userspace/lib/wifi); the driver holds no Wi-Fi crypto (wifi.svc does).
 (Component name => "rtw89" kind => Kind.Driver
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/services/rtw89/spark" "userspace/lib/wifi"]
+    sources => ["userspace/lib/foundation/contracts" "userspace/lib/foundation" "userspace/lib/foundation/native" "userspace/services/rtw89/spark" "userspace/lib/wifi"]
     language => Ada_Language.Ada_2022
     optimization => Optimization.Maximum
     checks => Checks.Suppressed))

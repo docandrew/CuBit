@@ -7,11 +7,15 @@
 --  their input under its own process identity (Desktop tells sources apart
 --  by publisher, CuBit.Input.Decode).
 ------------------------------------------------------------------------------
-with CuBit.Process_Calls;
-with CuBit.Waits;
+pragma Ada_2022;
 with Interfaces; use Interfaces;
 
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Foundation;
+with CuBit.Foundation.Driver;
+with CuBit.Foundation.Lifecycle;
+with CuBit.Foundation.Runtime;
+with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Devices;
 with CuBit.Device_Interrupts;
@@ -21,13 +25,14 @@ with Input_Urgency;
 with CuBit.Launch_Configurations;
 with Launch_Configuration;
 with Boot_Log;
-with CuBit.Console_Route;
 with XHCI;
 with XHCI_Capabilities;
 with XHCI_DMA_Layout;
 with XHCI_Bring_Up_Report;
 with XHCI_Controller_Identity;
 with Storage_Requests;
+with Optical_Service;
+with USB_Disk_Service;
 with USB_Keyboards;
 with Pointer_Pending;
 with Input_Sources;
@@ -37,6 +42,9 @@ with CuBit.Disk_Presence;
 procedure main is
    use type XHCI.Init_Result;
    package CI renames XHCI_Controller_Identity;
+   package F  renames CuBit.Foundation;
+   package LC renames CuBit.Foundation.Lifecycle;
+   package RT renames CuBit.Foundation.Runtime;
 
    OP_XHCI_CONFIGURE : constant Unsigned_32 := 16#0220#;
    CONFIGURE_WORDS   : constant := 4;
@@ -57,10 +65,9 @@ procedure main is
    --  This controller's PCI location, "??:??.?" until devmgr says.
    Location : Launch_Configuration.Location_Text := "??:??.?";
 
-   sender : Process_ID;
-   msg    : Message;
-   initResult : XHCI.Init_Result;
-   ignore : Unsigned_64;
+   Config_Message     : Message := NULL_MESSAGE;
+   Configure_Accepted : Boolean := False;
+   initResult         : XHCI.Init_Result := XHCI.INIT_NO_DEVICE;
    buttons : Unsigned_8;
    deltaX, deltaY, deltaZ : Integer;
    reportReady, eventAvailable : Boolean;
@@ -79,8 +86,7 @@ procedure main is
    inventoryRetryAt : Unsigned_64 := 0;
    diagnosticsCountdown : Natural := STATISTICS_EVERY;
    lastPublished : Unsigned_64 := Unsigned_64'Last;
-   storageProgress, irqAvailable, serviceProgress : Boolean;
-   activity : Activity_Result;
+   storageProgress, serviceProgress : Boolean;
    keyboardState : USB_Keyboards.State;
    keyboardData : USB_Keyboards.Report;
    keyboardChanges : USB_Keyboards.Changes;
@@ -111,15 +117,16 @@ procedure main is
       end if;
    end Service_Sources;
 
-   procedure Note_Source_Event (Event : Message) is
-      Item : constant CuBit.Control_Events.Event :=
-        CuBit.Control_Events.Decode
-          (Event.tag.label, Event.tag.length, Event.words (0), Event.words (1), Event.words (2));
+   procedure On_XHCI_Event
+     (Item : CuBit.Control_Events.Event;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
       Ended : Boolean;
    begin
       Keyboards.Note_Event (Keyboard_Source, Item, Ended);
       Pointers.Note_Event (Mouse_Source, Item, Ended);
-   end Note_Source_Event;
+   end On_XHCI_Event;
 
    procedure Send_Key (Usage : Unsigned_8; Released : Boolean) is
       -- HID usage to existing desktop set-1 boundary; bit 8 means E0 prefix.
@@ -219,7 +226,7 @@ procedure main is
             words => [0 => W0, 1 => W1, 2 => W2, 3 => 0],
             senderDomain => <>);
          if CuBit.Handles.IPC."="
-           (CuBit.Handles.IPC.Send_One_Way (Startup.Ready, Publish, Deadline => 0),
+           (CuBit.Handles.IPC.Send_One_Way (Startup.Ready, Publish, Timeout => 5),
             CuBit.Handles.IPC.Taken)
          then
             XHCI.Ack_USB_Device_Report (Slot_ID);
@@ -280,23 +287,12 @@ procedure main is
       --  Input diagnostics must never wait for devmgr. A non-blocking one-way
       --  send merely loses this replaceable snapshot; the next one follows.
       if CuBit.Handles.IPC."/="
-        (CuBit.Handles.IPC.Send_One_Way (Startup.Ready, publish, Deadline => 0),
+        (CuBit.Handles.IPC.Try_Send_Drop_If_Busy (Startup.Ready, publish),
          CuBit.Handles.IPC.Taken)
       then
          null;
       end if;
    end Maybe_Print_Diagnostics;
-
-   --  devmgr's configure call answered: REPLY_OK accepted, REPLY_ERR
-   --  refused (XHCI_Bring_Up_Report).
-   procedure Reply_With (label : Unsigned_32) is
-   begin
-      ignore := reply
-        (sender,
-         (tag => (label => label, length => 0, protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0,
-          words => [others => 0], senderDomain => <>));
-   end Reply_With;
 
    --  The bring-up's outcome to devmgr (XHCI_Bring_Up_Report), once. A
    --  synchronous send: this call goes down the IPC DAG; devmgr answers it
@@ -334,6 +330,7 @@ procedure main is
 
    procedure Send_Disk_Reports (Progressed : out Boolean) is
       package DP renames CuBit.Disk_Presence;
+      use type DP.Presence;
       Due : Boolean;
       Item : DP.Report;
       Words : DP.Words;
@@ -348,6 +345,9 @@ procedure main is
       XHCI.Next_Report (Due, Item);
       if not Due or else not DP.Well_Formed (Item) then
          return;
+      end if;
+      if Item.State = DP.Gone then
+         USB_Disk_Service.Close_Rings_For_Unit (Item.Unit);
       end if;
       Words := DP.Encode (Item);
       Msg :=
@@ -368,155 +368,205 @@ procedure main is
       end if;
    end Send_Disk_Reports;
 
-begin
-   --  ABI-002: its lines into its logstore ring, never the kernel console;
-   --  queued until devmgr introduces logstore (CuBit.Late_Introduction).
-   CuBit.Console_Route.Route_Named ("logstore");
-   --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
-   --  the process when a receive returns it (CuBit.Messages).
-   CuBit.Messages.Exit_On_Stop;
-   --  Its keyboards' and mice's urgency (SCHED-001, Input_Urgency): their
-   --  report signals lend Desktop urgent turns, nothing else it does.
-   if Startup.Urgency.Present and then Input_Urgency.Reserve (Startup.Urgency.Value) then
-      debugPrint ("xhci: urgency reserved for the input path" & ASCII.LF);
-   end if;
-   declare
+   ---------------------------------------------------------------------------
+   --  CuBit.Foundation.Driver callbacks
+   ---------------------------------------------------------------------------
+   procedure Configure_XHCI
+     (Has_Config            : Boolean;
+      From                  : Process_ID;
+      Request               : Message;
+      Config_OK             : out Boolean;
+      IRQ                   : out CuBit.Handles.Interrupt;
+      IRQ_Count             : out Positive;
+      Bind_IRQ_To_Thread    : out Boolean;
+      Send_Reply            : out Boolean;
+      Reply_Label           : out F.Operation_Label;
+      Bind_IRQ_Before_Reply : out Boolean)
+   is
       Configuration : Launch_Configuration.Controller_Configuration;
-      Configured : Boolean;
+      Configured    : Boolean;
    begin
+      Config_OK             := False;
+      IRQ                   := CuBit.Handles.No_Interrupt;
+      IRQ_Count             := 1;
+      Bind_IRQ_To_Thread    := True;
+      Send_Reply            := Has_Config;
+      Reply_Label           := F.Operation_Label (REPLY_ERR);
+      Bind_IRQ_Before_Reply := False;
+      Configure_Accepted    := False;
+
+      --  Its keyboards' and mice's urgency (SCHED-001, Input_Urgency): their
+      --  report signals lend Desktop urgent turns, nothing else it does.
+      if Startup.Urgency.Present and then Input_Urgency.Reserve (Startup.Urgency.Value) then
+         debugPrint ("xhci: urgency reserved for the input path" & ASCII.LF);
+      end if;
+
       CuBit.Launch_Configurations.Get
         (Launch_Configuration.XHCI_Controller, Configuration, Configured);
       if Configured then
          Location := Launch_Configuration.Location_Image (Configuration.Location);
       end if;
-   end;
-   Boot_Log.Line ("xhci: " & Location & " stage start ok awaiting devmgr configuration");
-   receive (sender, msg);
+      Boot_Log.Line ("xhci: " & Location & " stage start ok awaiting devmgr configuration");
 
-   if sender = No_Process or else
-      sender /= Registered_Driver (DRIVER_DEVMGR) or else
-      msg.tag.label /= OP_XHCI_CONFIGURE or else msg.tag.length /= CONFIGURE_WORDS or else
-      XHCI_DMA_Layout.Scratchpads_Of (msg.words (1)) >
-        Unsigned_64 (XHCI_Capabilities.Scratchpad_Buffer_Count'Last) or else
-      XHCI_DMA_Layout.Slots_Of (msg.words (1)) not in
-        Unsigned_64 (XHCI_DMA_Layout.Slot_Count'First) .. Unsigned_64 (XHCI_DMA_Layout.Slot_Count'Last) or else
-      not CI.Well_Formed (msg.words (3))
-   then
-      Boot_Log.Line ("xhci: " & Location & " stage configure fail invalid message", True);
-      Reply_With (REPLY_ERR);
-      CuBit.Process_Calls.Exit_Process;
-   end if;
+      if not Has_Config
+        or else From = No_Process
+        or else From /= Registered_Driver (DRIVER_DEVMGR)
+        or else Request.tag.label /= OP_XHCI_CONFIGURE
+        or else Request.tag.length /= CONFIGURE_WORDS
+        or else XHCI_DMA_Layout.Scratchpads_Of (Request.words (1)) >
+          Unsigned_64 (XHCI_Capabilities.Scratchpad_Buffer_Count'Last)
+        or else XHCI_DMA_Layout.Slots_Of (Request.words (1)) not in
+          Unsigned_64 (XHCI_DMA_Layout.Slot_Count'First) .. Unsigned_64 (XHCI_DMA_Layout.Slot_Count'Last)
+        or else not CI.Well_Formed (Request.words (3))
+      then
+         Boot_Log.Line ("xhci: " & Location & " stage configure fail invalid message", True);
+         return;
+      end if;
 
-   --  Word 3: the interrupt mode devmgr programmed (MSI or MSI-X entry 0
-   --  for the manifest's events slot) and the controller's PCI identity.
-   case CI.Mode_Of (msg.words (3)) is
-      when XHCI.Runtime_Interrupt_Mode'Enum_Rep (XHCI.INTERRUPT_POLLING) =>
-         interruptMode := XHCI.INTERRUPT_POLLING;
-      when XHCI.Runtime_Interrupt_Mode'Enum_Rep (XHCI.INTERRUPT_MSI) =>
-         interruptMode := XHCI.INTERRUPT_MSI;
-      when XHCI.Runtime_Interrupt_Mode'Enum_Rep (XHCI.INTERRUPT_MSIX) =>
-         interruptMode := XHCI.INTERRUPT_MSIX;
-      when others =>
-         Boot_Log.Line ("xhci: " & Location & " stage configure fail interrupt mode", True);
-         Reply_With (REPLY_ERR);
-         CuBit.Process_Calls.Exit_Process;
-   end case;
-   --  The message is well formed: accepted now. devmgr waits on nothing
-   --  but this check; the bring-up below (handoff, reset, settle,
-   --  enumeration, storage probe) follows the answer, and its outcome is
-   --  this driver's report (XHCI_Bring_Up_Report).
-   Reply_With (REPLY_OK);
+      --  Word 3: the interrupt mode devmgr programmed (MSI or MSI-X entry 0
+      --  for the manifest's events slot) and the controller's PCI identity.
+      case CI.Mode_Of (Request.words (3)) is
+         when XHCI.Runtime_Interrupt_Mode'Enum_Rep (XHCI.INTERRUPT_POLLING) =>
+            interruptMode := XHCI.INTERRUPT_POLLING;
+         when XHCI.Runtime_Interrupt_Mode'Enum_Rep (XHCI.INTERRUPT_MSI) =>
+            interruptMode := XHCI.INTERRUPT_MSI;
+         when XHCI.Runtime_Interrupt_Mode'Enum_Rep (XHCI.INTERRUPT_MSIX) =>
+            interruptMode := XHCI.INTERRUPT_MSIX;
+         when others =>
+            Boot_Log.Line ("xhci: " & Location & " stage configure fail interrupt mode", True);
+            return;
+      end case;
 
-   declare
-      irqReceiver : CuBit.Device_Interrupts.Receiver :=
-        CuBit.Device_Interrupts.No_Receiver;
-   begin
+      --  The message is well formed: accepted now. devmgr waits on nothing
+      --  but this check; Driver replies REPLY_OK, binds Open_IRQ, then
+      --  Probe_XHCI runs bring-up and Send_XHCI_Readiness emits the outcome.
+      Config_Message     := Request;
+      Configure_Accepted := True;
+      Config_OK          := True;
+      Reply_Label        := F.Operation_Label (REPLY_OK);
+
       if interruptMode in XHCI.INTERRUPT_MSI | XHCI.INTERRUPT_MSIX then
          if not Startup.Events.Present
            or else not CuBit.Device_Interrupts.Block_Of (Startup.Events.Value).Valid
          then
-            Boot_Log.Line ("xhci: " & Location & " stage configure fail no interrupt capability; polling", True);
+            Boot_Log.Line
+              ("xhci: " & Location & " stage configure fail no interrupt capability; polling",
+               True);
             interruptMode := XHCI.INTERRUPT_POLLING;
          else
-            irqReceiver := CuBit.Device_Interrupts.Open (Startup.Events.Value);
-            if not CuBit.Device_Interrupts.Is_Open (irqReceiver) then
-               Boot_Log.Line ("xhci: " & Location & " stage configure fail interrupt notification bind; polling", True);
-               interruptMode := XHCI.INTERRUPT_POLLING;
-            end if;
+            IRQ := Startup.Events.Value;
          end if;
       end if;
-      XHCI.Set_Identity (Location, CI.Identity_Of (msg.words (3)), interruptMode);
+   end Configure_XHCI;
 
-   XHCI.Initialize
-     (barPhys  => msg.words (0),
-      barPages => msg.words (1) and XHCI_DMA_Layout.CONFIG_PAGES_MASK,
-      dmaPhys  => msg.words (2),
-      expectedScratchpads => Natural (XHCI_DMA_Layout.Scratchpads_Of (msg.words (1))),
-      expectedSlots => Natural (XHCI_DMA_Layout.Slots_Of (msg.words (1))),
-      result   => initResult);
+   procedure Probe_XHCI
+     (Present   : out Boolean;
+      IRQ       : out CuBit.Handles.Interrupt;
+      IRQ_Count : out Positive)
+   is
+   begin
+      Present   := False;
+      IRQ       := CuBit.Handles.No_Interrupt;
+      IRQ_Count := 1;
 
-   if initResult /= XHCI.INIT_OK then
-      Boot_Log.Line ("xhci: " & Location & " bring-up failed " &
-                     "result=" & Image (Unsigned_64 (XHCI.Init_Result'Pos (initResult))) &
-                     " (XHCI.Init_Result position)", True);
-      Report_Bring_Up (XHCI_Bring_Up_Report.Failed_Label,
-                       Unsigned_64 (XHCI.Init_Result'Pos (initResult)));
-      --  Let logstore take the failure before the process ends.
-      Boot_Log.Flush;
-      CuBit.Process_Calls.Exit_Process;
-   end if;
+      Optical_Service.Start;
+      USB_Disk_Service.Start;
+      XHCI.Set_Identity (Location, CI.Identity_Of (Config_Message.words (3)), interruptMode);
 
-   XHCI.Probe_Optical;
-   XHCI.Probe_Disks;
-   XHCI.Start_Boot_Mouse_Transfers;
-   XHCI.Start_Boot_Keyboard_Transfers;
-   XHCI.Start_Consumer_Transfers;
-   XHCI.Enable_Runtime_Interrupts (interruptMode, interruptEnabled);
+      XHCI.Initialize
+        (barPhys             => Config_Message.words (0),
+         barPages            => Config_Message.words (1) and XHCI_DMA_Layout.CONFIG_PAGES_MASK,
+         dmaPhys             => Config_Message.words (2),
+         expectedScratchpads => Natural (XHCI_DMA_Layout.Scratchpads_Of (Config_Message.words (1))),
+         expectedSlots       => Natural (XHCI_DMA_Layout.Slots_Of (Config_Message.words (1))),
+         result              => initResult);
 
-   --  This controller's devices, one line naming it.
-   Boot_Log.Line ("xhci: " & Location & " devices keyboard=" &
-                  (if XHCI.Has_Keyboard then "1" else "0") & " mouse=" &
-                  (if XHCI.Has_Mouse then "1" else "0") & " storage=" &
-                  (if XHCI.Has_Storage then "1" else "0") & " disk=" &
-                  (if XHCI.Has_Disk then "1" else "0") & " ccid=" &
-                  (if XHCI.Has_CCID then "1" else "0") & " video=" &
-                  (if XHCI.Has_Video then "1" else "0") & " audio=" &
-                  (if XHCI.Has_Audio_In or else XHCI.Has_Audio_Out then "1" else "0") & " midi=" &
-                  (if XHCI.Has_MIDI then "1" else "0") & " bt=" &
-                  (if XHCI.Has_Bluetooth then "1" else "0") & " ports=" &
-                  Image (Unsigned_64 (XHCI.Port_Count)) & " connected=" &
-                  Image (Unsigned_64 (XHCI.Connected_Port_Count)));
-   Boot_Log.Line ("xhci: " & Location & " bring-up complete (" &
-                  (if interruptEnabled then "interrupt-driven" else "polled") & ", hotplug armed)");
-   --  For MSI-X this report tells devmgr the interrupter is ready, so it
-   --  may unmask the table entry and the function.
-   Report_Bring_Up
-     (XHCI_Bring_Up_Report.Ready_Label,
-      Unsigned_64 (XHCI.Port_Count),
-      Unsigned_64 (XHCI.Connected_Port_Count),
-      XHCI_Bring_Up_Report.Device_Bits
-        (Keyboard => XHCI.Has_Keyboard, Mouse => XHCI.Has_Mouse, Storage => XHCI.Has_Storage));
-   Flush_USB_Inventory;
-   keyboardPresent := XHCI.Has_Keyboard;
-
-   CuBit.Handles.IPC.Accept_Handles (4);
-   loop
-      --  The bound interrupt notification first: acknowledge, then drain (Service).
-      while Poll_Event (msg) loop
-         Note_Source_Event (msg);
-      end loop;
-      irqAvailable := CuBit.Device_Interrupts.Poll (irqReceiver) /= 0;
-      if irqAvailable then
-         XHCI.Acknowledge_Runtime_Interrupt;
+      if initResult /= XHCI.INIT_OK then
+         Boot_Log.Line ("xhci: " & Location & " bring-up failed " &
+                        "result=" & Image (Unsigned_64 (XHCI.Init_Result'Pos (initResult))) &
+                        " (XHCI.Init_Result position)", True);
+         return;
       end if;
+
+      XHCI.Probe_Optical;
+      XHCI.Probe_Disks;
+      XHCI.Start_Boot_Mouse_Transfers;
+      XHCI.Start_Boot_Keyboard_Transfers;
+      XHCI.Start_Consumer_Transfers;
+      XHCI.Enable_Runtime_Interrupts (interruptMode, interruptEnabled);
+
+      --  This controller's devices, one line naming it.
+      Boot_Log.Line ("xhci: " & Location & " devices keyboard=" &
+                     (if XHCI.Has_Keyboard then "1" else "0") & " mouse=" &
+                     (if XHCI.Has_Mouse then "1" else "0") & " storage=" &
+                     (if XHCI.Has_Storage then "1" else "0") & " disk=" &
+                     (if XHCI.Has_Disk then "1" else "0") & " ccid=" &
+                     (if XHCI.Has_CCID then "1" else "0") & " video=" &
+                     (if XHCI.Has_Video then "1" else "0") & " audio=" &
+                     (if XHCI.Has_Audio_In or else XHCI.Has_Audio_Out then "1" else "0") & " midi=" &
+                     (if XHCI.Has_MIDI then "1" else "0") & " bt=" &
+                     (if XHCI.Has_Bluetooth then "1" else "0") & " ports=" &
+                     Image (Unsigned_64 (XHCI.Port_Count)) & " connected=" &
+                     Image (Unsigned_64 (XHCI.Connected_Port_Count)));
+      Boot_Log.Line ("xhci: " & Location & " bring-up complete (" &
+                     (if interruptEnabled then "interrupt-driven" else "polled") & ", hotplug armed)");
+      Present := True;
+   end Probe_XHCI;
+
+   procedure Send_XHCI_Readiness (Ready : Boolean) is
+   begin
+      if not Ready then
+         if Configure_Accepted then
+            Report_Bring_Up
+              (XHCI_Bring_Up_Report.Failed_Label,
+               Unsigned_64 (XHCI.Init_Result'Pos (initResult)));
+         end if;
+         return;
+      end if;
+
+      --  For MSI-X this report tells devmgr the interrupter is ready, so it
+      --  may unmask the table entry and the function.
+      Report_Bring_Up
+        (XHCI_Bring_Up_Report.Ready_Label,
+         Unsigned_64 (XHCI.Port_Count),
+         Unsigned_64 (XHCI.Connected_Port_Count),
+         XHCI_Bring_Up_Report.Device_Bits
+           (Keyboard => XHCI.Has_Keyboard, Mouse => XHCI.Has_Mouse, Storage => XHCI.Has_Storage));
+      Flush_USB_Inventory;
+      keyboardPresent := XHCI.Has_Keyboard;
+   end Send_XHCI_Readiness;
+
+   procedure On_XHCI_IRQ
+     (Bits : Unsigned_64;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Bits, Done);
+   begin
+      XHCI.Acknowledge_Runtime_Interrupt;
+   end On_XHCI_IRQ;
+
+   procedure Handle_XHCI_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Storage_Requests.Handle_Request (From, Request);
+   end Handle_XHCI_Request;
+
+   procedure Tick_XHCI
+     (Now      : F.Milliseconds;
+      Did_Work : out Boolean;
+      Done     : in out Boolean)
+   is
+      pragma Unreferenced (Now, Done);
+      Reported : Boolean;
+   begin
       XHCI.Service (serviceProgress);
-      Storage_Requests.Poll (storageProgress);
-      declare
-         Reported : Boolean;
-      begin
-         Send_Disk_Reports (Reported);
-         storageProgress := storageProgress or else Reported;
-      end;
+      Storage_Requests.Tick (storageProgress);
+      Send_Disk_Reports (Reported);
+      storageProgress := storageProgress or else Reported;
 
       --  A keyboard that went away releases every key it held, then its
       --  source ends (hot-plug: one that comes back is a new source).
@@ -597,43 +647,85 @@ begin
          end if;
       end if;
 
-      if not eventAvailable and then not keyboardProgress and then not consumerProgress and then
-         not storageProgress and then not irqAvailable and then not serviceProgress
-      then
+      Did_Work := eventAvailable or else keyboardProgress or else consumerProgress
+        or else storageProgress or else serviceProgress;
+
+      if not Did_Work then
          --  Flush the last statistics of a burst before sleeping.
          Flush_USB_Inventory;
          Maybe_Print_Diagnostics;
-         declare
-            Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-            D : Unsigned_64 := Earliest (XHCI.Next_Deadline, XHCI.Optical_Deadline);
-         begin
-            D := Earliest (D, diagnosticsDue);
-            if reportRetryAt /= 0 then
-               D := Earliest (D, reportRetryAt);
-            end if;
-            if inventoryRetryAt /= 0 then
-               D := Earliest (D, inventoryRetryAt);
-            end if;
-            --  A source still looking for Desktop looks again by then.
-            if keyboardPresent then
-               D := Earliest (D, Keyboards.Next_Deadline (Keyboard_Source));
-            end if;
-            if mousePresent then
-               D := Earliest (D, Pointers.Next_Deadline (Mouse_Source));
-            end if;
-            if interruptEnabled and then XHCI.Interrupts_Trusted then
-               if D > Now then
-                  activity := Wait_For_Activity_Until (D);
-                  if activity = Unavailable then
-                     ignore := CuBit.Waits.Sleep_For (1);
-                  end if;
-               end if;
-            else
-               --  Polled controller: the event ring every millisecond.
-               ignore := CuBit.Waits.Sleep_For (1);
-            end if;
-         end;
       end if;
-   end loop;
-   end;
+   end Tick_XHCI;
+
+   function XHCI_Next_Deadline (Now : F.Milliseconds) return F.Milliseconds is
+      Now_U64 : constant Unsigned_64 := Unsigned_64 (Now);
+      D       : Unsigned_64;
+   begin
+      if not (interruptEnabled and then XHCI.Interrupts_Trusted) then
+         --  Polled controller: wake on IPC or poll the event ring every millisecond.
+         return (if Now_U64 < Unsigned_64'Last then F.Milliseconds (Now_U64 + 1)
+                 else RT.Wait_Forever_Ms);
+      end if;
+
+      declare
+         Ring_Work : Boolean := False;
+      begin
+         Storage_Requests.Arm_Rings (Ring_Work);
+         if Ring_Work or else Storage_Requests.Any_Ring_Work_Pending then
+            Storage_Requests.Disarm_Rings;
+            return Now;
+         end if;
+      end;
+
+      D := Earliest (XHCI.Next_Deadline, XHCI.Optical_Deadline);
+      D := Earliest (D, diagnosticsDue);
+      if reportRetryAt /= 0 then
+         D := Earliest (D, reportRetryAt);
+      end if;
+      if inventoryRetryAt /= 0 then
+         D := Earliest (D, inventoryRetryAt);
+      end if;
+      --  A source still looking for Desktop looks again by then.
+      if keyboardPresent then
+         D := Earliest (D, Keyboards.Next_Deadline (Keyboard_Source));
+      end if;
+      if mousePresent then
+         D := Earliest (D, Pointers.Next_Deadline (Mouse_Source));
+      end if;
+      return F.Milliseconds (D);
+   end XHCI_Next_Deadline;
+
+   procedure Quiesce_XHCI is
+   begin
+      Storage_Requests.Quiesce;
+      Keyboards.Withdraw (Keyboard_Source);
+      Pointers.Withdraw (Mouse_Source);
+      if XHCI.Video_Streaming then
+         XHCI.Stop_Video_Stream;
+      end if;
+      Boot_Log.Flush;
+   end Quiesce_XHCI;
+
+   package XHCI_Driver is new CuBit.Foundation.Driver
+     (Service_Role              => F.No_Role,
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => True,
+      Deliver_Control_Events    => True,
+      Readiness                 => LC.Custom_Report,
+      Missing_Policy            => LC.Exit_On_Missing,
+      Configure_Mode            => LC.Wait_Configure_IPC,
+      Configure_Timeout_Ms      => RT.Wait_Forever_Ms,
+      Configure_And_Bind        => Configure_XHCI,
+      Probe_And_Init            => Probe_XHCI,
+      Send_Readiness            => Send_XHCI_Readiness,
+      On_IRQ                    => On_XHCI_IRQ,
+      Can_Poll_Request          => Storage_Requests.Can_Poll,
+      Handle_Request            => Handle_XHCI_Request,
+      On_Event                  => On_XHCI_Event,
+      Tick                      => Tick_XHCI,
+      Next_Deadline             => XHCI_Next_Deadline,
+      Quiesce                   => Quiesce_XHCI);
+
+begin
+   XHCI_Driver.Run (Devmgr => Startup.Ready);
 end main;

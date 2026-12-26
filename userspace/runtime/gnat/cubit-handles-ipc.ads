@@ -49,9 +49,30 @@ package CuBit.Handles.IPC is
    --  A one-way meeting (SEND): it returns once the receiver has taken the
    --  message, which it receives as a one-way message (no reply). Nothing
    --  is queued: Timed_Out when no receiver took it by the deadline.
+   type Positive_Timeout_Ms is range 1 .. 3_600_000;
+   type Send_Deadline is private;
+
+   function After (Timeout : Positive_Timeout_Ms) return Send_Deadline;
+   function Indefinitely return Send_Deadline;
+
    type Send_Outcome is (Taken, Not_Delivered, Timed_Out);
-   function Send_One_Way (Target : Endpoint; Msg : Message; Deadline : Unsigned_64)
-     return Send_Outcome;
+
+   function Send_One_Way
+     (Target   : Endpoint;
+      Msg      : Message;
+      Deadline : Send_Deadline) return Send_Outcome;
+
+   function Send_One_Way
+     (Target  : Endpoint;
+      Msg     : Message;
+      Timeout : Positive_Timeout_Ms) return Send_Outcome;
+
+   --  Explicitly non-blocking one-way send (deadline = now): returns Taken
+   --  only if the receiver is already waiting; drops immediately otherwise.
+   --  Never use in ring, doorbell, audio, GPU, or readiness paths.
+   function Try_Send_Drop_If_Busy
+     (Target : Endpoint;
+      Msg    : Message) return Send_Outcome;
 
    ---------------------------------------------------------------------------
    --  Receiving (REPLY_RECV). Each receive takes the next request (a call,
@@ -357,6 +378,11 @@ package CuBit.Handles.IPC is
       Capacity  : Handle_Count := Max_Message_Handles) return Received_Handles;
 
 private
+   type Send_Deadline is record
+      Forever    : Boolean := False;
+      Timeout_Ms : Positive_Timeout_Ms := 1;
+   end record;
+
    type Sent_Handle is record
       Words : ABI.Derivation := [others => 0];
    end record;

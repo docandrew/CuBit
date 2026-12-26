@@ -3,33 +3,28 @@
 --  Copyright (C) 2026 Jon Andrew
 --
 --  @summary
---  Userspace PS/2 keyboard + mouse driver.
+--  Userspace PS/2 keyboard + mouse driver (CuBit.Foundation.Input_Driver).
 --
 --  Handles both PS/2 keyboard (IRQ 33) and mouse (IRQ 44) in a single
 --  process. Receives IRQ events from the kernel, reads PS/2 ports via
---  port I/O syscalls, and forwards decoded events to registered consumer
---  processes (shell, DOOM, etc.) via sendEvent.
---
---  Event format matches the former kernel services:
---    Keyboard: label=1, words(0) = scancode
---    Mouse:    label=2, words(0) = packed(buttons|dx|dy|dz|flags)
+--  port I/O syscalls, and forwards decoded events to Desktop via
+--  Input_Sources.
 ------------------------------------------------------------------------------
-with CuBit.Console_Route;
-with CuBit.Process_Calls;
-with CuBit.Waits;
+pragma Ada_2022;
 with Interfaces; use Interfaces;
 
-with CuBit.Messages; use CuBit.Messages;
-with CuBit.Readiness;
 with CuBit.Control_Events;
-with CuBit.Device_Interrupts;
+with CuBit.Foundation;
+with CuBit.Foundation.Input_Driver;
+with CuBit.Foundation.Lifecycle;
+with CuBit.Foundation.Runtime;
 with CuBit.Handles;
-with Input_Urgency;
-with Startup;
-with PS2_Boot_Probe;
-with Pointer_Pending;
-with Input_Sources;
+with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
+with Input_Sources;
+with Pointer_Pending;
+with PS2_Boot_Probe;
+with Startup;
 
 procedure main is
    use ASCII;
@@ -40,7 +35,7 @@ procedure main is
    COMMAND_PORT : constant Unsigned_16 := 16#64#;
 
    --  Mouse packet state
-   packetBuf : array (0 .. 3) of Unsigned_8 := (others => 0);
+   packetBuf : array (0 .. 3) of Unsigned_8 := [others => 0];
    byteIdx   : Natural := 0;
    hasWheel  : Boolean := False;
    packetLen : Natural := 3;
@@ -59,15 +54,20 @@ procedure main is
    package Keyboards renames Input_Sources.Keyboards;
    package Pointers renames Input_Sources.Relative_Pointers;
    Keyboard : Keyboards.Source;
-   Mouse : Pointers.Source;
+   Mouse    : Pointers.Source;
    --  Device flag carried in pointer reports: the mouse negotiated a wheel.
    POINTER_HAS_WHEEL : constant Pointer_Pending.Device_Flags := 1;
+
+   Rings_Announced : Boolean := False;
+
+   --  Work is drained in bounded decode batches; if a batch fills, the
+   --  controller is checked again before blocking so coalesced IRQs cannot
+   --  strand a partial mouse packet in port 0x60.
+   MAX_INPUT_BYTES_PER_BATCH : constant Positive := 64;
 
    ---------------------------------------------------------------------------
    --  outb / inb wrappers
    ---------------------------------------------------------------------------
-   --  The data port and the status/command port each have a handle
-   --  (its manifest's data and command bindings).
    function Ports_For (port : Unsigned_16) return CuBit.Handles.IO_Ports is
      (if port = DATA_PORT then Startup.Data else Startup.Command);
 
@@ -207,24 +207,37 @@ procedure main is
    package Boot_Probe is new PS2_Boot_Probe (inb);
 
    ---------------------------------------------------------------------------
-   --  The sources' upkeep after every wake: rings (re)established, room
-   --  taken back, kernel events (a ring's end) handed to them.
+   --  Source ring upkeep: establish, disarm room-wait, flush retained events
    ---------------------------------------------------------------------------
-   procedure serviceSources is
-   begin
-      Keyboards.Service (Keyboard, Startup.Ready);
-      Pointers.Service (Mouse, Startup.Ready);
-   end serviceSources;
+   procedure serviceDueSources is
+      Now_Ms   : Unsigned_64 := 0;
+      Have_Now : Boolean := False;
 
-   procedure noteEvent (event : Message) is
-      Item : constant CuBit.Control_Events.Event :=
-        CuBit.Control_Events.Decode
-          (event.tag.label, event.tag.length, event.words (0), event.words (1), event.words (2));
-      Ended : Boolean;
+      function Current_Ms return Unsigned_64 is
+      begin
+         if not Have_Now then
+            Now_Ms   := CuBit.Monotonic.Milliseconds;
+            Have_Now := True;
+         end if;
+         return Now_Ms;
+      end Current_Ms;
    begin
-      Keyboards.Note_Event (Keyboard, Item, Ended);
-      Pointers.Note_Event (Mouse, Item, Ended);
-   end noteEvent;
+      if (if Keyboards.Established (Keyboard) then
+             Keyboards.Next_Deadline (Keyboard) /= Unsigned_64'Last
+          else
+             Current_Ms >= Keyboards.Next_Deadline (Keyboard))
+      then
+         Keyboards.Service (Keyboard, Startup.Ready);
+      end if;
+
+      if (if Pointers.Established (Mouse) then
+             Pointers.Next_Deadline (Mouse) /= Unsigned_64'Last
+          else
+             Current_Ms >= Pointers.Next_Deadline (Mouse))
+      then
+         Pointers.Service (Mouse, Startup.Ready);
+      end if;
+   end serviceDueSources;
 
    function sourcesDeadline return Unsigned_64 is
      (Unsigned_64'Min (Keyboards.Next_Deadline (Keyboard), Pointers.Next_Deadline (Mouse)));
@@ -331,10 +344,7 @@ procedure main is
       report : Pointer_Pending.Report;
    begin
       --  Sync check: byte 0 has an always-one bit.  Overflow reports cannot
-      --  express a trustworthy displacement, so discard them as well.  This
-      --  also lets the decoder recover cleanly if an unexpected fourth wheel
-      --  byte arrives after a protocol-negotiation failure: positive wheel
-      --  bytes fail the sync bit and negative ones carry both overflow bits.
+      --  express a trustworthy displacement, so discard them as well.
       if byteIdx = 0 then
          if (code and 8) = 0 or else (code and 16#C0#) /= 0 then
             return;
@@ -356,13 +366,6 @@ procedure main is
               (if (packetBuf (0) and Y_SIGN) /= 0 then SIGN_EXTENSION else 0);
 
             if hasWheel then
-               --  IntelliMouse encodes the wheel as a signed four-bit value.
-               --  Device ID 4 uses upper bits for buttons 4/5, so treating
-               --  the whole byte as signed would turn an extra-button state
-               --  into an enormous scroll delta.  PS/2 positive is toward
-               --  the user (down); CuBit's UI convention is positive away
-               --  from the user (up), so normalize direction at the driver
-               --  boundary.
                wheelRaw := packetBuf (3) and WHEEL_MASK;
                report.Wheel :=
                  (if wheelRaw >= WHEEL_NEGATIVE_FIRST
@@ -379,44 +382,31 @@ procedure main is
       end if;
    end handleMouse;
 
-   --  Main loop variables
-   event  : Message;
-   status : Unsigned_8;
-   code   : Unsigned_8;
-   ignore : Unsigned_64;
-   irqReceiver : CuBit.Device_Interrupts.Receiver;
-   irqBound    : Boolean;
-
-   --  An IRQ notification means "controller work may be pending", not
-   --  "consume exactly one byte". Work is drained in bounded decode batches;
-   --  if a batch fills, the controller is checked again before blocking so
-   --  coalesced IRQs cannot strand a partial mouse packet in port 0x60.
-   MAX_INPUT_BYTES_PER_BATCH : constant Positive := 64;
-
-begin
-   --  ABI-002: debug text into its logstore ring, never the kernel console;
-   --  queued until devmgr introduces logstore (CuBit.Late_Introduction).
-   CuBit.Console_Route.Route_Named ("logstore");
-   --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
-   --  the process when a receive returns it (CuBit.Messages).
-   CuBit.Messages.Exit_On_Stop;
-   debugPrint ("ps2: starting" & LF);
-   --  The input path's urgency (SCHED-001): each report wakes Desktop with
-   --  an urgent turn, paid from devmgr's grant (manifest "urgency").
-   if Startup.Urgency.Present and then Input_Urgency.Reserve (Startup.Urgency.Value) then
-      debugPrint ("ps2: urgency reserved for the input path" & LF);
-   end if;
-
-   --  Discard firmware/bootloader residue before enabling live reports.  A
-   --  flush after F4 could consume only the first byte of a packet and leave
-   --  the streaming decoder permanently out of phase.
-   declare
+   ---------------------------------------------------------------------------
+   --  CuBit.Foundation.Input_Driver callbacks
+   ---------------------------------------------------------------------------
+   procedure Probe_PS2
+     (Present     : out Boolean;
+      IRQ_1       : out CuBit.Handles.Interrupt;
+      IRQ_1_Count : out Positive;
+      IRQ_2       : out CuBit.Handles.Interrupt;
+      IRQ_2_Badge : out CuBit.Foundation.Runtime.IRQ_Badge)
+   is
       use type Boot_Probe.Probe_Result;
       Probe : Boot_Probe.Probe_Result;
-      OP_NOT_PRESENT : constant Unsigned_32 := 16#FF01#;
-      Ready_Result : MessageTag;
-      pragma Unreferenced (Ready_Result);
    begin
+      Present     := False;
+      IRQ_1       := CuBit.Handles.No_Interrupt;
+      IRQ_1_Count := 1;
+      IRQ_2       := CuBit.Handles.No_Interrupt;
+      IRQ_2_Badge := CuBit.Foundation.Runtime.Default_IRQ_Badge;
+
+      debugPrint ("ps2: starting" & LF);
+      if Startup.Urgency.Present then
+         debugPrint ("ps2: urgency reserved for the input path" & LF);
+      end if;
+
+      --  Discard firmware/bootloader residue before enabling live reports.
       Boot_Probe.Drain (Probe);
       if Probe /= Boot_Probe.Quiescent then
          if Probe = Boot_Probe.Controller_Unavailable then
@@ -424,108 +414,130 @@ begin
          else
             debugPrint ("ps2: controller drain limit reached; skipping" & LF);
          end if;
-         Ready_Result := capSend (Startup.Ready,
-           (tag => (label => OP_NOT_PRESENT, length => 0,
-                    protocol => 0, ipc => <>, reserved => 0),
-            authorityTag => 0, words => (others => 0), senderDomain => <>), CuBit.Messages.Wait_Forever);
-         CuBit.Process_Calls.Exit_Process;
+         return;
       end if;
-   end;
 
-   --  Initialize PS/2 mouse
-   initMouse;
+      initMouse;
 
-   --  Bind keyboard and mouse legacy IRQ lines to a thread-bound notification.
-   irqReceiver := CuBit.Device_Interrupts.Open (Startup.Keyboard_Line);
-   irqBound := CuBit.Device_Interrupts.Attach (irqReceiver, Startup.Mouse_Line, Badge => 2);
-   pragma Unreferenced (irqBound);
+      IRQ_1       := Startup.Keyboard_Line;
+      IRQ_1_Count := 1;
+      IRQ_2       := Startup.Mouse_Line;
+      IRQ_2_Badge := 2;
+      Present     := True;
+   end Probe_PS2;
 
-   --  Signal devmgr that we are ready
-   declare
-      OP_READY       : constant Unsigned_32 := 16#FF00#;
-      rdyIgnore : MessageTag;
+   procedure On_PS2_Event
+     (Item : CuBit.Control_Events.Event;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Ended : Boolean;
    begin
-      rdyIgnore := capSend (Startup.Ready,
-         (tag      => (label => OP_READY, length => 0,
-                       protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0,
-          words    => (others => 0), senderDomain => <>), CuBit.Messages.Wait_Forever);
-   end;
+      Keyboards.Note_Event (Keyboard, Item, Ended);
+      Pointers.Note_Event (Mouse, Item, Ended);
+   end On_PS2_Event;
 
-   --  Wait for Desktop before starting: the sources look for it (through
-   --  devmgr) until a ring opens. Not a bare sleep: events are read
-   --  meanwhile, so a Stop (a system without a desktop is shut down before
-   --  one runs) ends the driver here. The controller keeps its byte for
-   --  the event loop.
-   loop
-      serviceSources;
-      exit when Keyboards.Established (Keyboard) or else Pointers.Established (Mouse);
-      declare
-         Event : Message;
-         Woke : constant Activity_Result := Wait_For_Activity_Until (sourcesDeadline);
-         pragma Unreferenced (Woke);
-      begin
-         --  What woke the wait (a Stop ends the driver in Poll_Event).
-         while Poll_Event (Event) loop
-            noteEvent (Event);
-         end loop;
-      end;
-   end loop;
-
-   debugPrint ("ps2: input source rings open, entering event loop" & LF);
-
-   --  Main event loop: input is interrupt-driven (the interrupt event wakes
-   --  the wait); a source without a ring looks for Desktop again by its
-   --  deadline, and Desktop wakes a source waiting for room.
-   declare
-      PS2_Ready : CuBit.Readiness.Tracker;
-      Seen      : CuBit.Readiness.Count;
+   procedure Poll_PS2_Input
+     (Did_Work : out Boolean;
+      Done     : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      status : Unsigned_8;
+      code   : Unsigned_8;
    begin
+      Did_Work := False;
+      if not Rings_Announced then
+         return;
+      end if;
+
+      serviceDueSources;
+
       loop
-         declare
-            activity : Activity_Result;
-         begin
-            activity := Wait_For_Activity_Until (sourcesDeadline);
-            if activity = Unavailable then
-               ignore := CuBit.Waits.Sleep_For (1);
-            end if;
-            if CuBit.Readiness.Pending (PS2_Ready, CuBit.Readiness.Events) then
-               for I in 1 .. MAX_INPUT_BYTES_PER_BATCH loop
-                  Seen := CuBit.Readiness.Produced (CuBit.Readiness.Events);
-                  if Poll_Event (event) then
-                     CuBit.Readiness.Took (PS2_Ready, CuBit.Readiness.Events);
-                     noteEvent (event);
-                  else
-                     CuBit.Readiness.Caught_Up (PS2_Ready, CuBit.Readiness.Events, Seen);
-                     exit;
-                  end if;
-               end loop;
-            end if;
-            ignore := CuBit.Device_Interrupts.Poll (irqReceiver);
-         end;
-
-         serviceSources;
-
-         loop
-            for i in 1 .. MAX_INPUT_BYTES_PER_BATCH loop
-               status := inb (STATUS_PORT);
-               exit when (status and 16#01#) = 0;
-
-               --  Read each byte exactly once, then route it according to the
-               --  auxiliary-data bit in the same status sample.
-               code := inb (DATA_PORT);
-               if (status and 16#20#) = 0 then
-                  --  Bit 5 clear: keyboard data
-                  handleKeyboard (code);
-               else
-                  --  Bit 5 set: mouse data
-                  handleMouse (code);
-               end if;
-            end loop;
-
+         for i in 1 .. MAX_INPUT_BYTES_PER_BATCH loop
             status := inb (STATUS_PORT);
             exit when (status and 16#01#) = 0;
+
+            Did_Work := True;
+            --  Read each byte exactly once, then route it according to the
+            --  auxiliary-data bit in the same status sample.
+            code := inb (DATA_PORT);
+            if (status and 16#20#) = 0 then
+               handleKeyboard (code);
+            else
+               handleMouse (code);
+            end if;
          end loop;
+
+         status := inb (STATUS_PORT);
+         exit when (status and 16#01#) = 0;
       end loop;
-   end;
+   end Poll_PS2_Input;
+
+   procedure Tick_PS2
+     (Now      : CuBit.Foundation.Milliseconds;
+      Did_Work : out Boolean;
+      Done     : in out Boolean)
+   is
+      pragma Unreferenced (Now, Done);
+   begin
+      Did_Work := False;
+      if Rings_Announced then
+         return;
+      end if;
+
+      serviceDueSources;
+      if Keyboards.Established (Keyboard)
+        or else Pointers.Established (Mouse)
+      then
+         Rings_Announced := True;
+         debugPrint ("ps2: input source rings open, entering event loop" & LF);
+         Did_Work := True;
+      end if;
+   end Tick_PS2;
+
+   procedure Handle_PS2_Request
+     (From    : CuBit.Messages.Process_ID;
+      Request : CuBit.Messages.Message;
+      Done    : in out Boolean)
+     renames CuBit.Foundation.Lifecycle.Refuse_Unexpected_Request;
+
+   function PS2_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      pragma Unreferenced (Now);
+   begin
+      return CuBit.Foundation.Milliseconds (sourcesDeadline);
+   end PS2_Deadline;
+
+   procedure Quiesce_PS2 is
+   begin
+      Keyboards.Withdraw (Keyboard);
+      Pointers.Withdraw (Mouse);
+   end Quiesce_PS2;
+
+   package PS2_Driver is new CuBit.Foundation.Input_Driver
+     (Route_Console_To_Logstore => True,
+      Deliver_Control_Events    => True,
+      Reserve_Urgency           => True,
+      Serve_Requests            => False,
+      Needs_Tick_Clock          => False,
+      Needs_Deadline_Clock      => False,
+      Sleep_After_Work          => True,
+      Sleep_Fallback_Ms         => 1,
+      Readiness                 => CuBit.Foundation.Lifecycle.Immediate_Zero_Word,
+      Missing_Policy            => CuBit.Foundation.Lifecycle.Exit_On_Missing,
+      Probe_And_Init            => Probe_PS2,
+      Poll_Input                => Poll_PS2_Input,
+      Handle_Request            => Handle_PS2_Request,
+      On_Event                  => On_PS2_Event,
+      Tick                      => Tick_PS2,
+      Next_Deadline             => PS2_Deadline,
+      Quiesce                   => Quiesce_PS2);
+
+begin
+   PS2_Driver.Run
+     (Devmgr            => Startup.Ready,
+      Urgency_Authority =>
+        (if Startup.Urgency.Present then Startup.Urgency.Value
+         else CuBit.Handles.No_Scheduling));
 end main;

@@ -261,6 +261,29 @@ package Devmgr_Platform_Pool with Pure, SPARK_Mode is
                 and then (if (Raw and LGMR_Enable) = 0 then LGMR_Block'Result.Status = Disabled);
 
    ---------------------------------------------------------------------------
+   --  AMD FCH ACPI MMIO window (AM5 / Raphael / Granite Ridge, PCI 00:14.3
+   --  LPC bridge, vendor 0x1022 class 0x0601): fixed 8 KiB architectural
+   --  register block at 0xFED8_0000 (SMI 0x200, PMIO 0x300 including PMx60
+   --  at 0xFED8_0360, PMIO2 0x400, ACPI 0x800, IOMUX 0xD00, MISC 0xE00,
+   --  GPIO 0x1500..0x18FF, AOAC 0x1E00; AMD PPR / coreboot acpimmio_map.h).
+   --  AM5 DSDT module-level code reads 0xFED8_0360 during table load; without
+   --  this block in the platform pool, DSDT loading aborts with AE_NOT_EXIST
+   --  before \_S5_ and \_PTS are defined.
+   ---------------------------------------------------------------------------
+   AMD_FCH_LPC_Slot     : constant := 16#14#;
+   AMD_FCH_LPC_Function : constant := 3;
+   AMD_FCH_MMIO_Base    : constant := 16#FED8_0000#;
+   AMD_FCH_MMIO_Bytes   : constant := 16#0000_2000#;   --  8 KiB (2 pages)
+
+   function AMD_FCH_MMIO_Block (Vendor, Class : Unsigned_16) return Block
+   with Post => (if AMD_FCH_MMIO_Block'Result.Status = Found then
+                   Whole_Pages (AMD_FCH_MMIO_Block'Result)
+                   and then AMD_FCH_MMIO_Block'Result.Base = AMD_FCH_MMIO_Base
+                   and then AMD_FCH_MMIO_Block'Result.Bytes = AMD_FCH_MMIO_Bytes
+                   and then Vendor = AMD_Vendor
+                   and then Class = LPC_Bridge_Class);
+
+   ---------------------------------------------------------------------------
    --  The pool's declared sizes (Platform_Pool_ABI): members as found (at
    --  most the ceiling), and a claim for every member and every PCI BAR
    --  extent devmgr claimed for devices (each a device a driver may bind),

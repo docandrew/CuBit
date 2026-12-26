@@ -1,5 +1,6 @@
 with System.Storage_Elements; use System.Storage_Elements;
 with Interfaces; use Interfaces;
+with CuBit.Foundation.Runtime;
 with CuBit.Handles;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Process_Events;
@@ -233,6 +234,7 @@ package body Remote_Transport is
          return;
       end if;
       loop
+         exit when CuBit.Foundation.Runtime.Stop_Requested;
          for I in Listener_Index loop
             if Listeners (I).Open then
                if not Listeners (I).Offered then
@@ -255,9 +257,11 @@ package body Remote_Transport is
                end if;
             end if;
          end loop;
+         exit when CuBit.Foundation.Runtime.Stop_Requested;
          exit when CuBit.Published_Clock.Milliseconds >= Deadline;
          Woke := Wait_For_Activity_Until (Deadline);
          CuBit.Process_Events.Serve_Defaults;
+         exit when CuBit.Foundation.Runtime.Stop_Requested;
          exit when Woke /= Work_Available;
       end loop;
    end Accept_Connection;
@@ -276,6 +280,7 @@ package body Remote_Transport is
          return;
       end if;
       loop
+         exit when CuBit.Foundation.Runtime.Stop_Requested;
          Channels.Read (Listeners (Connection_Owner).Connection, Data (Data'First)'Address,
                         Data'Length, Got);
          if Got > 0 then
@@ -289,7 +294,7 @@ package body Remote_Transport is
          Channels.Await
            (Listeners (Connection_Owner).Connection, CCL_Native_Bindings.Network,
             Layout.Want_Readable, Deadline, Ready);
-         if not Ready then
+         if not Ready or else CuBit.Foundation.Runtime.Stop_Requested then
             return;
          end if;
       end loop;

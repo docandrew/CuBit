@@ -5,13 +5,15 @@
 --  @summary
 --  Userspace NVMe block device driver.
 --
---  Maps the NVMe controller BAR0 MMIO (CuBit.Handles.Devices.Map_Device), initializes
---  the controller and I/O queues, then offers the shared Block.Device.V1
---  protocol to authorized clients.
+--  Maps the NVMe controller BAR0 MMIO (CuBit.Handles.Devices.Map_Device),
+--  initializes the controller and I/O queues, then offers the shared
+--  Block.Device.V1 protocol (including zero-copy CuBit.Block_Ring_Channel)
+--  via CuBit.Foundation.Block_Driver.
 --
 --  DMA region is pre-mapped by the kernel at 0x7000_0000_0000 (1 MiB).
 --  BAR0 is mapped at 0x6000_0000_0000 (16KB) at startup.
 ------------------------------------------------------------------------------
+pragma Ada_2022;
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
 with System; use System;
@@ -21,16 +23,17 @@ with CuBit.Launch_Configurations;
 with Launch_Configuration;
 with CuBit.Block_Devices; use CuBit.Block_Devices;
 with CuBit.Block_Requests; use CuBit.Block_Requests;
-with CuBit.Block_Sync_Driver;
 with CuBit.Block_Work; use CuBit.Block_Work;
-with CuBit.Busy_Poll;
+with CuBit.Device_Identities;
 with CuBit.NVMe_Control;
 with CuBit.Device_Interrupts;
+with CuBit.Foundation;
+with CuBit.Foundation.Block_Driver;
+with CuBit.Foundation.Lifecycle;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Monotonic;
-with CuBit.Process_Calls;
 with Domain_Identities;
 with Memory_Object_ABI;
 with SPARKNaCl;
@@ -69,8 +72,11 @@ procedure main is
 #end if;
 
    ---------------------------------------------------------------------------
-   --  Block.Device.V1 through the shared front end (CuBit.Block_Requests).
+   --  Block.Device.V1 through CuBit.Foundation.Block_Driver
    ---------------------------------------------------------------------------
+   type NVMe_Slot is range 0 .. 0;
+   Last_Outcome : Work_Outcome := (Passed => False, Moved => 0);
+
    function deviceState return Device_State is
       maxBlocks : Unsigned_64;
    begin
@@ -127,22 +133,174 @@ procedure main is
       durable := not NVMe.volatileWriteCache or else NVMe.flush;
    end flush;
 
-   --  Writes stay open to every client that reaches the driver until devmgr
-   --  mints NVMe write badges (DEV-002).
-   package Block_Server is new CuBit.Block_Sync_Driver
-     (Writes => Any_Client_Writes, Transfer => transfer, Flush => flush);
+   procedure Post_Work (Item : NVMe_Slot; Work : Work_Order) is
+      pragma Unreferenced (Item);
+      Durable : Boolean;
+      Moved   : Unsigned_64;
+   begin
+      case Work.Kind is
+         when Cache_Flush =>
+            flush (Durable);
+            Last_Outcome := (Passed => Durable, Moved => 0);
+         when Block_Transfer =>
+            transfer (Work.Granted.Item, Work.Granted.Buffer, Moved);
+            Last_Outcome :=
+              (Passed => Moved = Bytes (Work.Granted.Item),
+               Moved  => Moved);
+      end case;
+   end Post_Work;
+
+   function Finished_Work (Item : NVMe_Slot) return Boolean is
+      pragma Unreferenced (Item);
+   begin
+      return True;
+   end Finished_Work;
+
+   procedure Collect_Work
+     (Item    : NVMe_Slot;
+      Work    : Work_Order;
+      Outcome : out Work_Outcome)
+   is
+      pragma Unreferenced (Item, Work);
+   begin
+      Outcome := Last_Outcome;
+   end Collect_Work;
+
+   procedure Cancel_Work (Item : NVMe_Slot) is null;
+
+   procedure Note_Work (Event : Driver_Event; Count : Unsigned_64) is null;
 
    --  Bring-up variables
-   bar0Phys : Unsigned_64;
-   dmaPhys  : Unsigned_64;
-   ctrlLoc  : Unsigned_64 := 0;
-   --  devmgr's startup configuration (CuBit.NVMe_Control).
-   configSender : Process_ID;
-   configMessage : Message;
-   --  devmgr enabled MSI-X and installed the completion vectors' capability.
-   useInterrupts : Boolean := False;
-   configValid : Boolean;
-   queuesOk : Boolean;
+   bar0Phys          : Unsigned_64 := 0;
+   dmaPhys           : Unsigned_64 := 0;
+   ctrlLoc           : Unsigned_64 := 0;
+   Config_Valid      : Boolean := False;
+   Use_Interrupts    : Boolean := False;
+   NVMe_IRQ_Receiver : CuBit.Device_Interrupts.Receiver :=
+     CuBit.Device_Interrupts.No_Receiver;
+
+   procedure Configure_NVMe
+     (Has_Config            : Boolean;
+      From                  : Process_ID;
+      Request               : Message;
+      Config_OK             : out Boolean;
+      IRQ                   : out CuBit.Handles.Interrupt;
+      IRQ_Count             : out Positive;
+      Bind_IRQ_To_Thread    : out Boolean;
+      Send_Reply            : out Boolean;
+      Reply_Label           : out CuBit.Foundation.Operation_Label;
+      Bind_IRQ_Before_Reply : out Boolean)
+   is
+      use CuBit.NVMe_Control;
+      Queues_OK : Boolean := False;
+   begin
+      debugPrint ("NVMe Driver: Starting..." & LF);
+
+      --  0. The first message is devmgr's interrupt configuration, bound to
+      --  the registered devmgr's kernel-supplied identity.
+      Config_Valid := Has_Config and then From /= No_Process
+        and then From = Registered_Driver (DRIVER_DEVMGR);
+      if Config_Valid and then
+        Request.tag.label = Operation'Enum_Rep (Configure_Interrupts)
+      then
+         --  The vectors are the capability in the manifest's completion
+         --  slot; devmgr programmed the table entries for them.
+         Config_Valid := Request.tag.length = 0 and then
+           Startup.Completion.Present and then
+           CuBit.Device_Interrupts.Block_Of (Startup.Completion.Value).Valid;
+         Use_Interrupts := Config_Valid;
+      elsif Config_Valid then
+         Config_Valid :=
+           Request.tag.label = Operation'Enum_Rep (Configure_Polled) and then
+           Request.tag.length = 0;
+         Use_Interrupts := False;
+      else
+         Use_Interrupts := False;
+      end if;
+
+      --  1. BAR0 and the DMA region from devmgr's launch configuration
+      declare
+         Configuration : Launch_Configuration.Controller_Configuration;
+         Configured    : Boolean;
+      begin
+         CuBit.Launch_Configurations.Get
+           (Launch_Configuration.NVMe_Controller, Configuration, Configured);
+         bar0Phys := (if Configured then Configuration.Registers else 0);
+         dmaPhys  := (if Configured then Configuration.DMA else 0);
+         ctrlLoc  := (if Configured then Unsigned_64 (Configuration.Location) else 0);
+         if Configured then
+            --  devmgr starts one driver per controller: this one's.
+            debugPrint ("NVMe Driver: controller " &
+                        Launch_Configuration.Location_Image (Configuration.Location) & LF);
+         end if;
+      end;
+
+      IRQ := CuBit.Handles.No_Interrupt;
+      IRQ_Count := 1;
+      Bind_IRQ_To_Thread := False;
+      Bind_IRQ_Before_Reply := True;
+      Send_Reply := Has_Config and then From /= No_Process;
+
+      if bar0Phys = 0 then
+         debugPrint ("NVMe Driver: No BAR0 configured, exiting." & LF);
+         Config_OK := False;
+         Reply_Label := CuBit.Foundation.Operation_Label (REPLY_ERROR);
+         return;
+      end if;
+
+      debugPrint ("NVMe Driver: Initializing controller..." & LF);
+
+      --  2. Initialize controller (maps BAR0, resets, sets up admin queues)
+      NVMe.initController (Startup.Registers, bar0Phys, dmaPhys);
+
+      --  3. Identify controller and namespace
+      NVMe.identifyController;
+      NVMe.identifyNamespace;
+
+      --  4. Bind the completion notification, create I/O queues (interrupting
+      --  through MSI-X if configured) BEFORE replying to devmgr, which unmasks
+      --  the function on REPLY_OK.
+      if Use_Interrupts then
+         NVMe_IRQ_Receiver := CuBit.Device_Interrupts.Open
+           (Startup.Completion.Value, Bind_To_Thread => False);
+         if CuBit.Device_Interrupts.Is_Open (NVMe_IRQ_Receiver) then
+            NVMe.setInterruptReceiver (NVMe_IRQ_Receiver);
+         else
+            Use_Interrupts := False;
+         end if;
+      end if;
+      NVMe.createIOQueues (Use_Interrupts, Queues_OK);
+      if not Queues_OK and then Use_Interrupts then
+         Use_Interrupts := False;
+         NVMe.createIOQueues (False, Queues_OK);
+      end if;
+
+      Config_OK := True;
+      Reply_Label := CuBit.Foundation.Operation_Label
+        (if Config_Valid and then NVMe.interruptsEnabled
+         then REPLY_OK else REPLY_ERROR);
+      debugPrint ((if NVMe.interruptsEnabled
+                   then "NVMe Driver: completion interrupts (MSI-X)" & LF
+                   else "NVMe Driver: completions polled" & LF));
+   end Configure_NVMe;
+
+   procedure Probe_NVMe
+     (Present   : out Boolean;
+      IRQ       : out CuBit.Handles.Interrupt;
+      IRQ_Count : out Positive;
+      State     : out Device_State;
+      Identity  : out CuBit.Device_Identities.Identity)
+   is
+   begin
+      Present := bar0Phys /= 0;
+      IRQ := CuBit.Handles.No_Interrupt;
+      IRQ_Count := 1;
+      State := deviceState;
+      Identity := NVMe.controllerIdentity;
+      if Present then
+         debugPrint ("NVMe Driver: Ready, entering message loop." & LF);
+      end if;
+   end Probe_NVMe;
 
    ---------------------------------------------------------------------------
    --  HOTSWAP-001.3: Stateful NVMe Driver Hot-Swap Handoff (SHA-384 sealed)
@@ -155,7 +313,6 @@ procedure main is
    use type SHA.Handoff_Phase, SHA.Decode_Status, Memory_Object_ABI.Outcome, IPC.Reply_Outcome;
 
    Handoff_Phase   : SHA.Handoff_Phase := SHA.Phase_Running;
-   Handoff_Exit    : Boolean := False;
    Standby_Capsule : MO.Memory := MO.No_Memory;
 
    function Is_Handoff_Admin (Sender : Process_ID; Req : Message) return Boolean is
@@ -223,8 +380,50 @@ procedure main is
    end Close_NVMe_Standby;
 
    procedure Handle_Handoff
-     (Sender  : Process_ID;
+     (From    : Process_ID;
       Request : Message;
+      Done    : in out Boolean;
+      Handled : out Boolean);
+
+   procedure Quiesce_NVMe is
+   begin
+      Close_NVMe_Standby (Revoke_Object => (Handoff_Phase /= SHA.Phase_Committed));
+      if CuBit.Device_Interrupts.Is_Open (NVMe_IRQ_Receiver) then
+         NVMe.setInterruptReceiver (CuBit.Device_Interrupts.No_Receiver);
+         CuBit.Device_Interrupts.Close (NVMe_IRQ_Receiver);
+      end if;
+   end Quiesce_NVMe;
+
+   --  Writes stay open to every client that reaches the driver until devmgr
+   --  mints NVMe write badges (DEV-002).
+   --  devmgr grants the NVMe registration handle to the first controller only.
+   package Block_Server is new CuBit.Foundation.Block_Driver
+     (Slot                      => NVMe_Slot,
+      Writes                    => Any_Client_Writes,
+      Deadline_Microseconds     => 1_000_000,
+      Service_Role              =>
+        (if Startup.Registration.Present
+         then CuBit.Foundation.Role_ID (DRIVER_NVME)
+         else CuBit.Foundation.No_Role),
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => True,
+      Readiness                 => CuBit.Foundation.Lifecycle.Immediate_Zero_Word,
+      Missing_Policy            => CuBit.Foundation.Lifecycle.Exit_On_Missing,
+      Configure_Mode            => CuBit.Foundation.Lifecycle.Wait_Configure_IPC,
+      Configure_And_Bind        => Configure_NVMe,
+      Probe_And_Init            => Probe_NVMe,
+      Post                      => Post_Work,
+      Finished                  => Finished_Work,
+      Collect                   => Collect_Work,
+      Cancel                    => Cancel_Work,
+      Note                      => Note_Work,
+      Handle_Other_Request      => Handle_Handoff,
+      Quiesce                   => Quiesce_NVMe);
+
+   procedure Handle_Handoff
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean;
       Handled : out Boolean)
    is
       OK : Boolean;
@@ -233,13 +432,13 @@ procedure main is
       case Request.tag.label is
          when SHA.Op_Handoff_Export =>
             Handled := True;
-            if not Is_Handoff_Admin (Sender, Request) then
-               sendReply (Sender, REPLY_ERROR, 0);
+            if not Is_Handoff_Admin (From, Request) then
+               sendReply (From, REPLY_ERROR, 0);
                return;
             end if;
             SHA.Enter_Quiesced_Standby (Handoff_Phase, OK);
             if not OK then
-               sendReply (Sender, REPLY_ERROR, 0);
+               sendReply (From, REPLY_ERROR, 0);
                return;
             end if;
             Block_Server.Set_Quiesced (True);
@@ -251,7 +450,7 @@ procedure main is
                if not Durable then
                   Block_Server.Set_Quiesced (False);
                   SHA.Resume_From_Standby (Handoff_Phase, OK);
-                  sendReply (Sender, REPLY_ERROR, 0);
+                  sendReply (From, REPLY_ERROR, 0);
                   return;
                end if;
             end;
@@ -269,7 +468,7 @@ procedure main is
                if MO_Status /= Memory_Object_ABI.Done then
                   Block_Server.Set_Quiesced (False);
                   SHA.Resume_From_Standby (Handoff_Phase, OK);
-                  sendReply (Sender, REPLY_ERROR, 0);
+                  sendReply (From, REPLY_ERROR, 0);
                   return;
                end if;
                MO_Status := MO.Map (Standby_Capsule, Writable => True, Address => Map_Addr);
@@ -277,7 +476,7 @@ procedure main is
                   Close_NVMe_Standby;
                   Block_Server.Set_Quiesced (False);
                   SHA.Resume_From_Standby (Handoff_Phase, OK);
-                  sendReply (Sender, REPLY_ERROR, 0);
+                  sendReply (From, REPLY_ERROR, 0);
                   return;
                end if;
                declare
@@ -318,12 +517,12 @@ procedure main is
                   Reply_Msg.tag := (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0);
                   Reply_Msg.words (0) := Unsigned_64 (Total_Bytes);
                   Reply_Msg.words (1) := 0;
-                  Res := IPC.Reply_With (Sender, Reply_Msg, Cap_Copy);
+                  Res := IPC.Reply_With (From, Reply_Msg, Cap_Copy);
                   if Res.Outcome /= IPC.Transferred then
                      Close_NVMe_Standby;
                      Block_Server.Set_Quiesced (False);
                      SHA.Resume_From_Standby (Handoff_Phase, OK);
-                     sendReply (Sender, REPLY_ERROR, 0);
+                     sendReply (From, REPLY_ERROR, 0);
                      return;
                   end if;
                end;
@@ -333,12 +532,12 @@ procedure main is
 
          when SHA.Op_Handoff_Adopt =>
             Handled := True;
-            if not Is_Handoff_Admin (Sender, Request) or else not IPC.Offers (Request) then
-               sendReply (Sender, REPLY_ERROR, 0);
+            if not Is_Handoff_Admin (From, Request) or else not IPC.Offers (Request) then
+               sendReply (From, REPLY_ERROR, 0);
                return;
             end if;
             declare
-               Offered      : constant IPC.Received_Handles := IPC.Take_Offered (Sender, 1);
+               Offered      : constant IPC.Received_Handles := IPC.Take_Offered (From, 1);
                Acc_Mem      : IPC.Accepted_Memory;
                Cap          : MO.Memory := MO.No_Memory;
                Map_Addr     : System.Address := System.Null_Address;
@@ -393,17 +592,17 @@ procedure main is
                if Admitted then
                   debugPrint ("NVMe Handoff: adopted SHA-384 controller capsule (identity verified)" & LF);
                   CuBit.Console_Route.Flush;
-                  sendReply (Sender, REPLY_OK, NVMe.nsBlockCount);
+                  sendReply (From, REPLY_OK, NVMe.nsBlockCount);
                else
                   debugPrint ("NVMe Handoff: capsule verification/identity mismatch; refused" & LF);
-                  sendReply (Sender, REPLY_ERROR, 0);
+                  sendReply (From, REPLY_ERROR, 0);
                end if;
             end;
 
          when SHA.Op_Handoff_Resume =>
             Handled := True;
-            if not Is_Handoff_Admin (Sender, Request) then
-               sendReply (Sender, REPLY_ERROR, 0);
+            if not Is_Handoff_Admin (From, Request) then
+               sendReply (From, REPLY_ERROR, 0);
                return;
             end if;
             SHA.Resume_From_Standby (Handoff_Phase, OK);
@@ -412,15 +611,15 @@ procedure main is
                Block_Server.Set_Quiesced (False);
                debugPrint ("NVMe Handoff: rolled back to Running" & LF);
                CuBit.Console_Route.Flush;
-               sendReply (Sender, REPLY_OK, 0);
+               sendReply (From, REPLY_OK, 0);
             else
-               sendReply (Sender, REPLY_ERROR, 0);
+               sendReply (From, REPLY_ERROR, 0);
             end if;
 
          when SHA.Op_Handoff_Commit =>
             Handled := True;
-            if not Is_Handoff_Admin (Sender, Request) then
-               sendReply (Sender, REPLY_ERROR, 0);
+            if not Is_Handoff_Admin (From, Request) then
+               sendReply (From, REPLY_ERROR, 0);
                return;
             end if;
             SHA.Commit_Cutover (Handoff_Phase, OK);
@@ -428,157 +627,23 @@ procedure main is
                --  Do NOT revoke Standby_Capsule on commit: devmgr has adopted it
                --  to hand over to the successor nvme.drv after we exit!
                Close_NVMe_Standby (Revoke_Object => False);
-               Handoff_Exit := True;
+               Done := True;
                debugPrint ("NVMe Handoff: committed; predecessor exiting cleanly" & LF);
                CuBit.Console_Route.Flush;
-               sendReply (Sender, REPLY_OK, 0);
+               sendReply (From, REPLY_OK, 0);
             else
-               sendReply (Sender, REPLY_ERROR, 0);
+               sendReply (From, REPLY_ERROR, 0);
             end if;
 
          when others =>
             null;
       end case;
    end Handle_Handoff;
+
 begin
-   --  ABI-002: debug text into its logstore ring, never the kernel console;
-   --  queued until devmgr introduces logstore (CuBit.Late_Introduction).
-   CuBit.Console_Route.Route_Named ("logstore");
-   --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
-   --  the process when a receive returns it (CuBit.Messages).
-   CuBit.Messages.Exit_On_Stop;
-   debugPrint ("NVMe Driver: Starting..." & LF);
-
-   --  0. The first message is devmgr's interrupt configuration, bound to
-   --  the registered devmgr's kernel-supplied identity.
-   receive (configSender, configMessage);
-   declare
-      use CuBit.NVMe_Control;
-   begin
-      configValid := configSender /= No_Process and then
-        configSender = Registered_Driver (DRIVER_DEVMGR);
-      if configValid and then
-        configMessage.tag.label = Operation'Enum_Rep (Configure_Interrupts)
-      then
-         --  The vectors are the capability in the manifest's completion
-         --  slot; devmgr programmed the table entries for them.
-         configValid := configMessage.tag.length = 0 and then
-           Startup.Completion.Present and then
-           CuBit.Device_Interrupts.Block_Of (Startup.Completion.Value).Valid;
-         useInterrupts := configValid;
-      elsif configValid then
-         configValid :=
-           configMessage.tag.label = Operation'Enum_Rep (Configure_Polled) and then
-           configMessage.tag.length = 0;
-      end if;
-   end;
-
-   --  1. BAR0 and the DMA region from devmgr's launch configuration
-   declare
-      Configuration : Launch_Configuration.Controller_Configuration;
-      Configured : Boolean;
-   begin
-      CuBit.Launch_Configurations.Get
-        (Launch_Configuration.NVMe_Controller, Configuration, Configured);
-      bar0Phys := (if Configured then Configuration.Registers else 0);
-      dmaPhys  := (if Configured then Configuration.DMA else 0);
-      ctrlLoc  := (if Configured then Unsigned_64 (Configuration.Location) else 0);
-      if Configured then
-         --  devmgr starts one driver per controller: this one's.
-         debugPrint ("NVMe Driver: controller " &
-                     Launch_Configuration.Location_Image (Configuration.Location) & LF);
-      end if;
-   end;
-
-   if bar0Phys = 0 then
-      debugPrint ("NVMe Driver: No BAR0 configured, exiting." & LF);
-      --  Signal devmgr that no hardware is present
-      declare
-         OP_NOT_PRESENT  : constant Unsigned_32 := 16#FF01#;
-         rdyIgnore : MessageTag;
-         ignore : Unsigned_64;
-      begin
-         rdyIgnore := capSend (Startup.Ready,
-            (tag      => (label => OP_NOT_PRESENT, length => 0,
-                          protocol => 0, ipc => <>, reserved => 0),
-             authorityTag => 0,
-             words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
-         CuBit.Process_Calls.Exit_Process;
-      end;
-   end if;
-
-   debugPrint ("NVMe Driver: Initializing controller..." & LF);
-
-   --  2. Initialize controller (maps BAR0, resets, sets up admin queues)
-   CuBit.Busy_Poll.Calibrate;   --  completion waits are timed by the TSC
-   NVMe.initController (Startup.Registers, bar0Phys, dmaPhys);
-
-   --  3. Identify controller and namespace
-   NVMe.identifyController;
-   NVMe.identifyNamespace;
-
-   --  4. Bind the completion notification, create I/O queues (interrupting
-   --  through MSI-X if configured), then answer devmgr, which unmasks the
-   --  function on success.
-   if useInterrupts then
-      declare
-         R : constant CuBit.Device_Interrupts.Receiver :=
-           CuBit.Device_Interrupts.Open (Startup.Completion.Value, Bind_To_Thread => False);
-      begin
-         if CuBit.Device_Interrupts.Is_Open (R) then
-            NVMe.setInterruptReceiver (R);
-         else
-            useInterrupts := False;
-         end if;
-      end;
-   end if;
-   NVMe.createIOQueues (useInterrupts, queuesOk);
-   if not queuesOk and then useInterrupts then
-      useInterrupts := False;
-      NVMe.createIOQueues (False, queuesOk);
-   end if;
-   if configSender /= No_Process then
-      sendReply (configSender,
-                 (if configValid and then NVMe.interruptsEnabled
-                  then REPLY_OK else REPLY_ERROR), 0);
-   end if;
-   debugPrint ((if NVMe.interruptsEnabled
-                then "NVMe Driver: completion interrupts (MSI-X)" & LF
-                else "NVMe Driver: completions polled" & LF));
-
-   --  5. Register as NVMe driver: devmgr gives the role to the first
-   --  controller's driver only.
-   if Startup.Registration.Present then
-      declare
-         ignore : Unsigned_64;
-      begin
-         ignore := registerDriver (DRIVER_NVME, Startup.Registration.Value);
-      end;
-   end if;
-
-   --  5b. Arm handle reception and block/handoff handlers BEFORE reporting
-   --  OP_READY so devmgr's immediate Op_Handoff_Adopt / ring open never races.
-   IPC.Accept_Handles (4);
-   Block_Server.Set_Control_Handler (Handle_Handoff'Access);
-   Block_Server.Start (deviceState, NVMe.controllerIdentity);
-
-   --  Signal devmgr that we are ready
-   declare
-      OP_READY       : constant Unsigned_32 := 16#FF00#;
-      ignore : MessageTag;
-   begin
-      ignore := capSend (Startup.Ready,
-         (tag      => (label => OP_READY, length => 0,
-                       protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0,
-          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
-   end;
-
-   debugPrint ("NVMe Driver: Ready, entering message loop." & LF);
-
-   --  6. IPC receive loop
-   loop
-      exit when Handoff_Exit;
-      Block_Server.Serve_One;
-   end loop;
+   Block_Server.Run
+     (Devmgr       => Startup.Ready,
+      Registration =>
+        (if Startup.Registration.Present then Startup.Registration.Value
+         else CuBit.Handles.No_Notification));
 end main;

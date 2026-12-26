@@ -10,15 +10,23 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with UVC_Types;
+with CuBit.Foundation;
+with CuBit.Foundation.Authority_Policy;
 
 package CuBit.Camera_Protocol with
    SPARK_Mode => On,
    Pure
 is
+   package F  renames CuBit.Foundation;
+   package AP renames CuBit.Foundation.Authority_Policy;
+
    Camera_Service_Role : constant := 64;
-   Camera_Client_Tag   : constant Unsigned_64 := 16#4341_4D45_5241_0001#;
-   --  Read-only privacy status/inventory badge (minted for com.cubit.desktop).
-   Camera_Observer_Tag : constant Unsigned_64 := 16#4341_4D45_5241_0002#;
+   Client_Role         : constant F.Role_ID := AP.Role_Camera_Client;
+   Observer_Role       : constant F.Role_ID := AP.Role_Camera_Observer;
+
+   --  Unforgeable endpoint authority badges from the single Foundation policy table.
+   Camera_Client_Tag   : constant Unsigned_64 := Unsigned_64 (AP.Badge_Camera_Client);
+   Camera_Observer_Tag : constant Unsigned_64 := Unsigned_64 (AP.Badge_Camera_Observer);
 
    --  Query attached camera inventory & negotiated/preferred mode.
    --  Reply:
@@ -64,6 +72,55 @@ is
    --    w2 = Total_Frames_Published
    --    w3 = Generation
    Op_Camera_Privacy_Status : constant Unsigned_32 := 16#5F05#;
+
+   ---------------------------------------------------------------------------
+   --  Shared Typed Operation_Contract Table (FOUND-001.1)
+   ---------------------------------------------------------------------------
+   type Op_Kind is
+     (Kind_List,
+      Kind_Start,
+      Kind_Stop,
+      Kind_Heartbeat,
+      Kind_Privacy_Status);
+
+   type Contract_Table is array (Op_Kind) of F.Operation_Contract;
+
+   Contract : constant Contract_Table :=
+     [Kind_List =>
+        (Label          => F.Operation_Label (Op_Camera_List),
+         Required_Auth  => F.Auth_Observer,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False),
+      Kind_Start =>
+        (Label          => F.Operation_Label (Op_Camera_Start),
+         Required_Auth  => F.Auth_Client,
+         Loan           => F.Read_Write,
+         Min_Loan_Bytes => F.Page_Bytes,
+         Wipe_Loan      => False),
+      Kind_Stop =>
+        (Label          => F.Operation_Label (Op_Camera_Stop),
+         Required_Auth  => F.Auth_Client,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False),
+      Kind_Heartbeat =>
+        (Label          => F.Operation_Label (Op_Camera_Heartbeat),
+         Required_Auth  => F.Auth_Client,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False),
+      Kind_Privacy_Status =>
+        (Label          => F.Operation_Label (Op_Camera_Privacy_Status),
+         Required_Auth  => F.Auth_Observer,
+         Loan           => F.None,
+         Min_Loan_Bytes => F.Zero_Bytes,
+         Wipe_Loan      => False)];
+
+   function Authorized_For_Op
+     (Raw_Tag : Unsigned_64;
+      Op      : Op_Kind) return Boolean is
+     (AP.Raw_Badge_Satisfies (Raw_Tag, AP.Provider_Camera, Contract (Op).Required_Auth));
 
    Reply_OK  : constant Unsigned_32 := 16#F000#;
    Reply_Err : constant Unsigned_32 := 16#F001#;

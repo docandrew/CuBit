@@ -69,6 +69,7 @@ package body RTW89_Station is
    end Initialize;
 
    function Joined return Boolean is (Is_Joined);
+   function Port_Is_Open return Boolean is (Port_Open);
    function Band return WS.Band is (On_Band);
    function Channel return WS.Channel_Number is (On_Channel);
 

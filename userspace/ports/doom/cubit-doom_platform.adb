@@ -282,12 +282,11 @@ package body CuBit.Doom_Platform is
             end;
             declare
                Ignored_Send : constant CuBit.Handles.IPC.Send_Outcome :=
-                 CuBit.Handles.IPC.Send_One_Way
+                 CuBit.Handles.IPC.Try_Send_Drop_If_Busy
                    (Desktop,
                     CuBit.Desktop_Messages.From_Wire
                       (D.Encode_Present
-                         ((Surface => Surface, Area => (X | Y => 0, Width | Height => 0)))),
-                    Deadline => 0);
+                         ((Surface => Surface, Area => (X | Y => 0, Width | Height => 0)))));
                pragma Unreferenced (Ignored_Send);
             begin
                null;

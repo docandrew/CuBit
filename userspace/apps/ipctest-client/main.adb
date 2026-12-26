@@ -124,7 +124,7 @@ begin
                   reserved  => 0);
       msg.words (0) := 99;
       if CuBit.Handles.IPC."="
-           (CuBit.Handles.IPC.Send_One_Way (No_Capability, msg, Deadline => 0),
+           (CuBit.Handles.IPC.Try_Send_Drop_If_Busy (No_Capability, msg),
             CuBit.Handles.IPC.Taken)
       then
          fail ("cap-denial");
@@ -141,7 +141,7 @@ begin
                      reserved  => 0);
          msg.words (0) := 77;
          if CuBit.Handles.IPC."/="
-              (CuBit.Handles.IPC.Send_One_Way (IPC_Test, msg, Deadline => Deadline_After (1_000)),
+              (CuBit.Handles.IPC.Send_One_Way (IPC_Test, msg, Timeout => 1_000),
                CuBit.Handles.IPC.Taken)
          then
             fail ("oneway-submit");
@@ -255,7 +255,7 @@ begin
          msg.tag := (label => OP_DEADLINE_BUSY, length => 0,
                      protocol => 0, ipc => <>, reserved => 0);
          if CuBit.Handles.IPC."/="
-              (CuBit.Handles.IPC.Send_One_Way (IPC_Test, msg, Deadline => Deadline_After (1_000)),
+              (CuBit.Handles.IPC.Send_One_Way (IPC_Test, msg, Timeout => 1_000),
                CuBit.Handles.IPC.Taken)
          then
             fail ("deadline-busy-submit");
@@ -323,7 +323,7 @@ begin
          msg.tag := (label => OP_DEADLINE_BUSY, length => 0,
                      protocol => 0, ipc => <>, reserved => 0);
          if CuBit.Handles.IPC."/="
-              (CuBit.Handles.IPC.Send_One_Way (IPC_Test, msg, Deadline => Deadline_After (1_000)),
+              (CuBit.Handles.IPC.Send_One_Way (IPC_Test, msg, Timeout => 1_000),
                CuBit.Handles.IPC.Taken)
          then
             fail ("displace-busy-submit");
@@ -333,7 +333,7 @@ begin
          msg.tag := (label => OP_DISPLACE_SECOND, length => 0,
                      protocol => 0, ipc => <>, reserved => 0);
          if CuBit.Handles.IPC."/="
-              (CuBit.Handles.IPC.Send_One_Way (IPC_Test, msg, Deadline => Deadline_After (1_000)),
+              (CuBit.Handles.IPC.Send_One_Way (IPC_Test, msg, Timeout => 1_000),
                CuBit.Handles.IPC.Taken)
          then
             fail ("displace-second-submit");
@@ -433,7 +433,7 @@ begin
                msg.tag := (label => OP_FAIR_QUEUED, length => 0,
                            protocol => 0, ipc => <>, reserved => 0);
                if CuBit.Handles.IPC."/="
-                    (CuBit.Handles.IPC.Send_One_Way (IPC_Test, msg, Deadline => Deadline_After (1_000)),
+                    (CuBit.Handles.IPC.Send_One_Way (IPC_Test, msg, Timeout => 1_000),
                      CuBit.Handles.IPC.Taken)
                then
                   fail ("fairness-submit");

@@ -30,7 +30,8 @@
 --  and answers clients, and never calls a client.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.Service;
 with Ada.Exceptions;
 with Ada.Unchecked_Deallocation;
 with Interfaces; use Interfaces;
@@ -1038,67 +1039,81 @@ procedure Main is
       end loop;
    end Expire;
 
-   From : Process_ID;
-   Request : Message;
-   Found, Progress : Boolean;
-   Ignore : Unsigned_64;
-begin
-   --  ABI-002: debug text into its logstore ring, never the kernel console.
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
-   HIPC.Accept_Handles (4);
-   CuBit.Log.Info ("llm: starting");
-   if Endpoint_Text'Length = 0 or else Colon = 0 or else not Llm_Requests.Valid_Host (Host_Header)
-     or else Endpoint_Text'Length > Scheme_Area_Bytes or else Endpoint_Text'Length > Natural (Unsigned_8'Last)
-   then
-      CuBit.Log.Warning ("llm: the endpoint parameter is not host:port; exiting");
-      return;
-   end if;
-   for S in Slot_Index loop
-      CuBit.Memory_Loans.Create_Mapped (Net_Buffer_Pages, Net_Loans (S), Net_Lent (S));
-   end loop;
-   if not S_P.Valid_Name (Key_Secret) then
-      CuBit.Log.Warning ("llm: the api_key_secret parameter is not a secret name; exiting");
-      return;
-   end if;
-   if not (for some L of Net_Lent => L) then
-      CuBit.Log.Warning ("llm: tls.svc buffers unavailable; exiting");
-      return;
-   end if;
-   Ignore := registerDriver (P.Service_Role, Startup.Registration);
-   if Ignore = Unsigned_64'Last then
-      CuBit.Log.Warning ("llm: registration failed");
-      return;
-   end if;
-   CuBit.Log.Info ("llm: ready for " & Endpoint_Text);
+   procedure Init_LLM (OK : out Boolean) is
+   begin
+      OK := False;
+      CuBit.Log.Info ("llm: starting");
+      if Endpoint_Text'Length = 0 or else Colon = 0 or else not Llm_Requests.Valid_Host (Host_Header)
+        or else Endpoint_Text'Length > Scheme_Area_Bytes or else Endpoint_Text'Length > Natural (Unsigned_8'Last)
+      then
+         CuBit.Log.Warning ("llm: the endpoint parameter is not host:port; exiting");
+         return;
+      end if;
+      for S in Slot_Index loop
+         CuBit.Memory_Loans.Create_Mapped (Net_Buffer_Pages, Net_Loans (S), Net_Lent (S));
+      end loop;
+      if not S_P.Valid_Name (Key_Secret) then
+         CuBit.Log.Warning ("llm: the api_key_secret parameter is not a secret name; exiting");
+         return;
+      end if;
+      if not (for some L of Net_Lent => L) then
+         CuBit.Log.Warning ("llm: tls.svc buffers unavailable; exiting");
+         return;
+      end if;
+      CuBit.Log.Info ("llm: ready for " & Endpoint_Text);
+      OK := True;
+   end Init_LLM;
 
-   loop
-      CuBit.Process_Events.Serve_Defaults;
-      Progress := False;
+   procedure Handle_LLM_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Progress : Boolean := False;
+   begin
       Pump_Exchanges (Progress);
-
-      Poll_Service_Request (From, Request, Found);
       Client_Now := From;
-      if Found then
-         Progress := True;
-         case Request.tag.label is
-            when P.Status_Operation =>
-               Send_Current (P.Reply_OK, 1, Unsigned_64 (In_Flight));
-            when P.Ask_Operation => Handle_Ask (From, Request);
-            when P.Pull_Operation => Handle_Pull (From, Request);
-            when P.Cancel_Operation => Handle_Cancel (From, Request);
-            when others => Refuse (P.Malformed_Request);
-         end case;
-      end if;
-
+      case Request.tag.label is
+         when P.Status_Operation =>
+            Send_Current (P.Reply_OK, 1, Unsigned_64 (In_Flight));
+         when P.Ask_Operation => Handle_Ask (From, Request);
+         when P.Pull_Operation => Handle_Pull (From, Request);
+         when P.Cancel_Operation => Handle_Cancel (From, Request);
+         when others => Refuse (P.Malformed_Request);
+      end case;
       Expire (Now);
-      if not Progress then
-         if Wait_For_Activity_Until (Next_Deadline) = Unavailable then
-            CuBit.Log.Warning ("llm: activity wait unavailable");
-            return;
-         end if;
-      end if;
-   end loop;
+   end Handle_LLM_Request;
+
+   procedure Tick_LLM
+     (Now_Ms : CuBit.Foundation.Milliseconds;
+      Done   : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Progress : Boolean := False;
+   begin
+      Pump_Exchanges (Progress);
+      Expire (Unsigned_64 (Now_Ms));
+   end Tick_LLM;
+
+   function LLM_Deadline
+     (Now_Ms : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      pragma Unreferenced (Now_Ms);
+   begin
+      return CuBit.Foundation.Milliseconds (Next_Deadline);
+   end LLM_Deadline;
+
+   package LLM_Service is new CuBit.Foundation.Service
+     (Service_Role        => CuBit.Foundation.Role_ID (P.Service_Role),
+      Max_Carried_Handles => 4,
+      Init                => Init_LLM,
+      Handle_Request      => Handle_LLM_Request,
+      Tick                => Tick_LLM,
+      Next_Deadline       => LLM_Deadline,
+      Quiesce             => CuBit.Foundation.Stateless_Exit);
+begin
+   LLM_Service.Run (Startup.Registration);
 exception
    when E : others =>
       CuBit.Log.Warning ("llm: unhandled exception: " & Ada.Exceptions.Exception_Information (E));

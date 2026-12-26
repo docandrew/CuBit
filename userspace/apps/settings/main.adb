@@ -14,12 +14,12 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Bluetooth_Protocol;
+with CuBit.Bluetooth.Client;
 with CuBit.Bluetooth_Types;
 with CuBit.Clocks;
 with CuBit.Console_Route;
 with CuBit.Handles;
 with CuBit.Handles.Startup;
-with CuBit.Introductions;
 with CuBit.Interface_Activation;
 with CuBit.Kernel_ABI;
 with CuBit.Keys;
@@ -81,7 +81,7 @@ procedure Main is
    View           : aliased V.View_State;
    Pending_Action : V.Host_Action := V.Action_None;
    Procmgr_EP     : H.Endpoint := H.No_Endpoint;
-   Bluetooth_EP   : H.Endpoint := H.No_Endpoint;
+   BT_Session     : CuBit.Bluetooth.Client.Session;
    BT_Next_Poll   : Unsigned_64 := 0;
    If_Loan_Buf    : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    If_Loan_Ready  : Boolean := False;
@@ -969,13 +969,17 @@ procedure Main is
    end Set_Default_Selected_Provider;
 
    procedure Refresh_Bluetooth is
-      package BP renames CuBit.Bluetooth_Protocol;
-      package BT renames CuBit.Bluetooth_Types;
+      package BP  renames CuBit.Bluetooth_Protocol;
+      package BT  renames CuBit.Bluetooth_Types;
+      package BTC renames CuBit.Bluetooth.Client;
       use type BT.Adapter_State, BT.Radio_State, BT.Peer_Phase,
                BT.BLE_Device_Category, M.BT_Device_Kind, M.BT_Peer_Phase,
-               CuBit.Introductions.Outcome;
-      Msg      : Message := NULL_MESSAGE;
-      Tag      : MessageTag;
+               BTC.Outcome_Kind;
+      Status_W : MessageWords;
+      Dev_W    : MessageWords;
+      Audio_W  : MessageWords;
+      Out_K    : BTC.Outcome_Kind;
+      Ref      : Boolean := False;
       Prev_Sel : Unsigned_64 := 0;
 
       function Map_Phase (P : BT.Peer_Phase) return M.BT_Peer_Phase is
@@ -994,17 +998,11 @@ procedure Main is
       if View.Model.BT.Selected in 1 .. View.Model.BT.Total then
          Prev_Sel := View.Model.BT.Devices (View.Model.BT.Selected).Addr_Packed;
       end if;
-      if not H.Valid (Bluetooth_EP) then
-         declare
-            Ref : constant CuBit.Introductions.Result :=
-              CuBit.Introductions.Refresh_Bluetooth (Timeout_Ms => 150);
-         begin
-            if Ref.Kind = CuBit.Introductions.Introduced then
-               Bluetooth_EP := Ref.Value;
-            end if;
-         end;
+      if not BTC.Available (BT_Session) then
+         BTC.Refresh (BT_Session, Ref, Timeout_Ms => 150);
+         pragma Unreferenced (Ref);
       end if;
-      View.Model.BT.Available := H.Valid (Bluetooth_EP) and then If_Loan_Ready;
+      View.Model.BT.Available := BTC.Available (BT_Session);
       if not View.Model.BT.Available then
          View.Model.BT.Adapter_Status := M.BT_Unavailable;
          View.Model.BT.Powered := False;
@@ -1017,22 +1015,14 @@ procedure Main is
       end if;
 
       --  1. Adapter status (Op_Status: w0=Adapter+Radio+Epoch, w1=Controller, w2=BD_Addr, w3=Events)
-      Msg.tag := (label => BP.Op_Status, length => 0, protocol => 0, ipc => <>, reserved => 0);
-      Tag := capCall (Bluetooth_EP, Msg, Deadline_After (400));
-      if Ending_Of (Tag) /= Call_Answered then
-         declare
-            Ref : constant CuBit.Introductions.Result :=
-              CuBit.Introductions.Refresh_Bluetooth (Timeout_Ms => 150);
-         begin
-            if Ref.Kind = CuBit.Introductions.Introduced then
-               Bluetooth_EP := Ref.Value;
-               Msg := NULL_MESSAGE;
-               Msg.tag := (label => BP.Op_Status, length => 0, protocol => 0, ipc => <>, reserved => 0);
-               Tag := capCall (Bluetooth_EP, Msg, Deadline_After (400));
-            end if;
-         end;
+      BTC.Call_Op (BT_Session, BP.Kind_Status, Reply_Words => Status_W, Outcome => Out_K, Deadline_Ms => 400);
+      if Out_K in BTC.Service_Unavailable | BTC.Timed_Out then
+         BTC.Refresh (BT_Session, Ref, Timeout_Ms => 150);
+         if Ref then
+            BTC.Call_Op (BT_Session, BP.Kind_Status, Reply_Words => Status_W, Outcome => Out_K, Deadline_Ms => 400);
+         end if;
       end if;
-      if Ending_Of (Tag) /= Call_Answered or else Tag.label /= BP.Reply_OK then
+      if Out_K /= BTC.Done then
          View.Model.BT.Available := False;
          View.Model.BT.Adapter_Status := M.BT_Unavailable;
          View.Model.BT.Radio_Busy := False;
@@ -1040,13 +1030,13 @@ procedure Main is
       end if;
 
       declare
-         St    : constant BT.Adapter_State := BP.Adapter_State_Of (Msg.words (0));
-         Radio : constant BT.Radio_State := BP.Radio_State_Of (Msg.words (0));
-         Flags : constant Unsigned_16 := BP.Adapter_Flags_Of (Msg.words (0));
-         Count : constant Natural := BP.Discovered_Count_Of (Msg.words (0));
-         VID   : constant Unsigned_16 := Unsigned_16 (Msg.words (1) and 16#FFFF#);
-         PID   : constant Unsigned_16 := Unsigned_16 (Shift_Right (Msg.words (1), 16) and 16#FFFF#);
-         Local : constant Unsigned_64 := Msg.words (2);
+         St    : constant BT.Adapter_State := BP.Adapter_State_Of (Status_W (0));
+         Radio : constant BT.Radio_State := BP.Radio_State_Of (Status_W (0));
+         Flags : constant Unsigned_16 := BP.Adapter_Flags_Of (Status_W (0));
+         Count : constant Natural := BP.Discovered_Count_Of (Status_W (0));
+         VID   : constant Unsigned_16 := Unsigned_16 (Status_W (1) and 16#FFFF#);
+         PID   : constant Unsigned_16 := Unsigned_16 (Shift_Right (Status_W (1), 16) and 16#FFFF#);
+         Local : constant Unsigned_64 := Status_W (2);
       begin
          View.Model.BT.Adapter_Status :=
            (case St is
@@ -1080,192 +1070,187 @@ procedure Main is
          --  2. Discovered & paired devices (1-based index 1 .. Count)
          M.Clear_BT_Devices (View.Model, Preserve_Scroll => True);
          for Idx in 1 .. Natural'Min (Count, M.Max_BT_Devices) loop
-            Msg := NULL_MESSAGE;
-            Msg.tag := (label => BP.Op_Get_Device, length => 1, protocol => 0, ipc => <>, reserved => 0);
-            Msg.words (0) := Unsigned_64 (Idx);
-            Tag := CuBit.Memory_Loans.Call_Lending
-              (Bluetooth_EP, Msg, If_Loan_Buf, Writable => True, Deadline => Deadline_After (300));
-            CuBit.Memory_Loans.Revoke_Peers (If_Loan_Buf);
-            exit when Ending_Of (Tag) /= Call_Answered or else Tag.label /= BP.Reply_OK;
-
             declare
-               Raw      : array (0 .. 63) of Unsigned_8 with Import, Address => If_Loan_Buf.Base;
-               Name_Len : constant Natural :=
-                 Natural'Min (Natural (Shift_Right (Msg.words (2), 24) and 16#FF#), 48);
+               Name_Len : Natural := 0;
                NStr     : String (1 .. 48) := [others => ' '];
-               RSSI_Raw : constant Unsigned_8 := Unsigned_8 (Shift_Right (Msg.words (1), 8) and 16#FF#);
-               RSSI_Int : constant Integer :=
-                 (if RSSI_Raw >= 128 then Integer (RSSI_Raw) - 256 else Integer (RSSI_Raw));
-               CoD      : constant Unsigned_32 :=
-                 Unsigned_32 (Shift_Right (Msg.words (1), 16) and 16#FF_FFFF#);
-               Dev_F    : constant Unsigned_16 :=
-                 Unsigned_16 (Shift_Right (Msg.words (1), 40) and 16#FFFF#);
-               Major    : constant Unsigned_32 := Shift_Right (CoD, 8) and 16#1F#;
-               Minor    : constant Unsigned_32 := Shift_Right (CoD, 2) and 16#3F#;
-               Is_A2DP  : constant Boolean := (Dev_F and BP.Device_Flag_A2DP_Sink) /= 0;
-               Is_HID   : constant Boolean := (Dev_F and BP.Device_Flag_HID) /= 0;
-               Is_Sens  : constant Boolean := (Dev_F and BP.Device_Flag_Sensor) /= 0;
-               Is_Trk   : constant Boolean := (Dev_F and BP.Device_Flag_Tracker) /= 0;
-               Is_Wtch  : constant Boolean := (Dev_F and BP.Device_Flag_Watch) /= 0;
-               Batt     : BT.Optional_Battery := BP.Battery_Of (Msg.words (2));
-               BLE_Cat  : constant BT.BLE_Device_Category := BP.BLE_Category_Of (Msg.words (2));
-               Phase    : constant M.BT_Peer_Phase := Map_Phase (BP.Peer_Phase_Of (Msg.words (2)));
-               Kind     : M.BT_Device_Kind := M.BT_Dev_Other;
-               Tel_Buf  : String (1 .. 64) := [others => ' '];
-               Tel_Len  : Natural := 0;
-
-               procedure Append_Tel (S : String) is
-               begin
-                  for Ch of S loop
-                     if Tel_Len < Tel_Buf'Last then
-                        Tel_Len := Tel_Len + 1;
-                        Tel_Buf (Tel_Len) := Ch;
-                     end if;
-                  end loop;
-               end Append_Tel;
-
-               function Nat_Img (N : Natural) return String is
-                  S : constant String := Natural'Image (N);
-               begin
-                  return S (S'First + 1 .. S'Last);
-               end Nat_Img;
             begin
-               for K in 1 .. Name_Len loop
-                  NStr (K) := Character'Val (Raw (K - 1));
-               end loop;
-               if Is_A2DP or else Major = 16#04# or else BLE_Cat = BT.BLE_Cat_Audio then
-                  Kind := M.BT_Dev_Headphones;
-               elsif Major = 16#05# then
-                  if (Minor and 16#20#) /= 0 then
+               BTC.Get_Device_With_Name
+                 (BT_Session, BP.Device_Index (Idx), Dev_W, NStr, Name_Len, Out_K, Deadline_Ms => 300);
+               exit when Out_K /= BTC.Done;
+
+               declare
+                  RSSI_Raw : constant Unsigned_8 := Unsigned_8 (Shift_Right (Dev_W (1), 8) and 16#FF#);
+                  RSSI_Int : constant Integer :=
+                    (if RSSI_Raw >= 128 then Integer (RSSI_Raw) - 256 else Integer (RSSI_Raw));
+                  CoD      : constant Unsigned_32 :=
+                    Unsigned_32 (Shift_Right (Dev_W (1), 16) and 16#FF_FFFF#);
+                  Dev_F    : constant Unsigned_16 :=
+                    Unsigned_16 (Shift_Right (Dev_W (1), 40) and 16#FFFF#);
+                  Major    : constant Unsigned_32 := Shift_Right (CoD, 8) and 16#1F#;
+                  Minor    : constant Unsigned_32 := Shift_Right (CoD, 2) and 16#3F#;
+                  Is_A2DP  : constant Boolean := (Dev_F and BP.Device_Flag_A2DP_Sink) /= 0;
+                  Is_HID   : constant Boolean := (Dev_F and BP.Device_Flag_HID) /= 0;
+                  Is_Sens  : constant Boolean := (Dev_F and BP.Device_Flag_Sensor) /= 0;
+                  Is_Trk   : constant Boolean := (Dev_F and BP.Device_Flag_Tracker) /= 0;
+                  Is_Wtch  : constant Boolean := (Dev_F and BP.Device_Flag_Watch) /= 0;
+                  Batt     : BT.Optional_Battery := BP.Battery_Of (Dev_W (2));
+                  BLE_Cat  : constant BT.BLE_Device_Category := BP.BLE_Category_Of (Dev_W (2));
+                  Phase    : constant M.BT_Peer_Phase := Map_Phase (BP.Peer_Phase_Of (Dev_W (2)));
+                  Kind     : M.BT_Device_Kind := M.BT_Dev_Other;
+                  Tel_Buf  : String (1 .. 64) := [others => ' '];
+                  Tel_Len  : Natural := 0;
+
+                  procedure Append_Tel (S : String) is
+                  begin
+                     for Ch of S loop
+                        if Tel_Len < Tel_Buf'Last then
+                           Tel_Len := Tel_Len + 1;
+                           Tel_Buf (Tel_Len) := Ch;
+                        end if;
+                     end loop;
+                  end Append_Tel;
+
+                  function Nat_Img (N : Natural) return String is
+                     S : constant String := Natural'Image (N);
+                  begin
+                     return S (S'First + 1 .. S'Last);
+                  end Nat_Img;
+               begin
+                  if Is_A2DP or else Major = 16#04# or else BLE_Cat = BT.BLE_Cat_Audio then
+                     Kind := M.BT_Dev_Headphones;
+                  elsif Major = 16#05# then
+                     if (Minor and 16#20#) /= 0 then
+                        Kind := M.BT_Dev_Mouse;
+                     else
+                        Kind := M.BT_Dev_Keyboard;
+                     end if;
+                  elsif BLE_Cat = BT.BLE_Cat_Mouse then
                      Kind := M.BT_Dev_Mouse;
-                  else
+                  elsif BLE_Cat = BT.BLE_Cat_Keyboard then
+                     Kind := M.BT_Dev_Keyboard;
+                  elsif BLE_Cat = BT.BLE_Cat_Gamepad then
+                     Kind := M.BT_Dev_Gamepad;
+                  elsif Is_Trk or else BLE_Cat = BT.BLE_Cat_Tracker then
+                     Kind := M.BT_Dev_Tracker;
+                  elsif Is_Sens or else BLE_Cat = BT.BLE_Cat_Sensor then
+                     Kind := M.BT_Dev_Sensor;
+                  elsif Is_Wtch or else BLE_Cat = BT.BLE_Cat_Watch then
+                     Kind := M.BT_Dev_Watch;
+                  elsif Is_HID then
                      Kind := M.BT_Dev_Keyboard;
                   end if;
-               elsif BLE_Cat = BT.BLE_Cat_Mouse then
-                  Kind := M.BT_Dev_Mouse;
-               elsif BLE_Cat = BT.BLE_Cat_Keyboard then
-                  Kind := M.BT_Dev_Keyboard;
-               elsif BLE_Cat = BT.BLE_Cat_Gamepad then
-                  Kind := M.BT_Dev_Gamepad;
-               elsif Is_Trk or else BLE_Cat = BT.BLE_Cat_Tracker then
-                  Kind := M.BT_Dev_Tracker;
-               elsif Is_Sens or else BLE_Cat = BT.BLE_Cat_Sensor then
-                  Kind := M.BT_Dev_Sensor;
-               elsif Is_Wtch or else BLE_Cat = BT.BLE_Cat_Watch then
-                  Kind := M.BT_Dev_Watch;
-               elsif Is_HID then
-                  Kind := M.BT_Dev_Keyboard;
-               end if;
 
-               if Batt.Known or else Is_Sens or else Kind = M.BT_Dev_Headphones
-                 or else (Dev_F and BP.Device_Flag_Connected) /= 0
-               then
-                  declare
-                     TMsg : Message := NULL_MESSAGE;
-                     TTag : MessageTag;
-                  begin
-                     TMsg.tag := (label => BP.Op_Get_Telemetry, length => 1,
-                                  protocol => 0, ipc => <>, reserved => 0);
-                     TMsg.words (0) := Msg.words (0);
-                     TTag := capCall (Bluetooth_EP, TMsg, Deadline_After (150));
-                     if Ending_Of (TTag) = Call_Answered and then TTag.label = BP.Reply_OK then
-                        declare
-                           PB : constant BT.Optional_Battery :=
-                             BP.Battery_From_Wire (Unsigned_8 (TMsg.words (0) and 16#FF#));
-                           LB : constant BT.Optional_Battery :=
-                             BP.Battery_From_Wire (Unsigned_8 (Shift_Right (TMsg.words (0), 8) and 16#FF#));
-                           RB : constant BT.Optional_Battery :=
-                             BP.Battery_From_Wire (Unsigned_8 (Shift_Right (TMsg.words (0), 16) and 16#FF#));
-                           CB : constant BT.Optional_Battery :=
-                             BP.Battery_From_Wire (Unsigned_8 (Shift_Right (TMsg.words (0), 24) and 16#FF#));
-                           Has_T : constant Boolean := (TMsg.words (1) and 1) /= 0;
-                           Has_H : constant Boolean := (TMsg.words (1) and 2) /= 0;
-                        begin
-                           if not Batt.Known and then PB.Known then
-                              Batt := PB;
-                           end if;
-                           if LB.Known then
-                              Append_Tel ("L:" & Nat_Img (Natural (LB.Percent)) & "%");
-                              if not Batt.Known then Batt := LB; end if;
-                           end if;
-                           if RB.Known then
-                              if Tel_Len > 0 then Append_Tel (" "); end if;
-                              Append_Tel ("R:" & Nat_Img (Natural (RB.Percent)) & "%");
-                              if not Batt.Known then Batt := RB; end if;
-                           end if;
-                           if CB.Known then
-                              if Tel_Len > 0 then Append_Tel (" "); end if;
-                              Append_Tel ("Case:" & Nat_Img (Natural (CB.Percent)) & "%");
-                              if not Batt.Known then Batt := CB; end if;
-                           end if;
-                           if Has_T then
-                              declare
-                                 TU : constant Unsigned_16 :=
-                                   Unsigned_16 (Shift_Right (TMsg.words (1), 16) and 16#FFFF#);
-                                 TI : constant Integer :=
-                                   (if TU >= 32_768 then Integer (TU) - 65_536 else Integer (TU));
-                                 Abs_T : constant Natural := abs TI;
-                              begin
+                  if Batt.Known or else Is_Sens or else Kind = M.BT_Dev_Headphones
+                    or else (Dev_F and BP.Device_Flag_Connected) /= 0
+                  then
+                     declare
+                        TW    : MessageWords;
+                        T_Out : BTC.Outcome_Kind;
+                     begin
+                        BTC.Call_Op
+                          (BT_Session, BP.Kind_Get_Telemetry,
+                           Words       => [0 => Dev_W (0), others => 0],
+                           Word_Count  => 1,
+                           Reply_Words => TW,
+                           Outcome     => T_Out,
+                           Deadline_Ms => 150);
+                        if T_Out = BTC.Done then
+                           declare
+                              PB : constant BT.Optional_Battery :=
+                                BP.Battery_From_Wire (Unsigned_8 (TW (0) and 16#FF#));
+                              LB : constant BT.Optional_Battery :=
+                                BP.Battery_From_Wire (Unsigned_8 (Shift_Right (TW (0), 8) and 16#FF#));
+                              RB : constant BT.Optional_Battery :=
+                                BP.Battery_From_Wire (Unsigned_8 (Shift_Right (TW (0), 16) and 16#FF#));
+                              CB : constant BT.Optional_Battery :=
+                                BP.Battery_From_Wire (Unsigned_8 (Shift_Right (TW (0), 24) and 16#FF#));
+                              Has_T : constant Boolean := (TW (1) and 1) /= 0;
+                              Has_H : constant Boolean := (TW (1) and 2) /= 0;
+                           begin
+                              if not Batt.Known and then PB.Known then
+                                 Batt := PB;
+                              end if;
+                              if LB.Known then
+                                 Append_Tel ("L:" & Nat_Img (Natural (LB.Percent)) & "%");
+                                 if not Batt.Known then Batt := LB; end if;
+                              end if;
+                              if RB.Known then
+                                 if Tel_Len > 0 then Append_Tel (" "); end if;
+                                 Append_Tel ("R:" & Nat_Img (Natural (RB.Percent)) & "%");
+                                 if not Batt.Known then Batt := RB; end if;
+                              end if;
+                              if CB.Known then
+                                 if Tel_Len > 0 then Append_Tel (" "); end if;
+                                 Append_Tel ("Case:" & Nat_Img (Natural (CB.Percent)) & "%");
+                                 if not Batt.Known then Batt := CB; end if;
+                              end if;
+                              if Has_T then
+                                 declare
+                                    TU : constant Unsigned_16 :=
+                                      Unsigned_16 (Shift_Right (TW (1), 16) and 16#FFFF#);
+                                    TI : constant Integer :=
+                                      (if TU >= 32_768 then Integer (TU) - 65_536 else Integer (TU));
+                                    Abs_T : constant Natural := abs TI;
+                                 begin
+                                    if Tel_Len > 0 then Append_Tel ("  "); end if;
+                                    if TI < 0 then Append_Tel ("-"); end if;
+                                    Append_Tel (Nat_Img (Abs_T / 100) & "." & Nat_Img ((Abs_T mod 100) / 10) & " C");
+                                 end;
+                              end if;
+                              if Has_H then
+                                 declare
+                                    HU : constant Natural :=
+                                      Natural (Shift_Right (TW (1), 32) and 16#FFFF#);
+                                 begin
+                                    if Tel_Len > 0 then Append_Tel ("  "); end if;
+                                    Append_Tel (Nat_Img (HU / 100) & "% RH");
+                                 end;
+                              end if;
+                              if BP.Has_CO2_Of (TW (2)) then
                                  if Tel_Len > 0 then Append_Tel ("  "); end if;
-                                 if TI < 0 then Append_Tel ("-"); end if;
-                                 Append_Tel (Nat_Img (Abs_T / 100) & "." & Nat_Img ((Abs_T mod 100) / 10) & " C");
-                              end;
-                           end if;
-                           if Has_H then
-                              declare
-                                 HU : constant Natural :=
-                                   Natural (Shift_Right (TMsg.words (1), 32) and 16#FFFF#);
-                              begin
-                                 if Tel_Len > 0 then Append_Tel ("  "); end if;
-                                 Append_Tel (Nat_Img (HU / 100) & "% RH");
-                              end;
-                           end if;
-                           if BP.Has_CO2_Of (TMsg.words (2)) then
-                              if Tel_Len > 0 then Append_Tel ("  "); end if;
-                              Append_Tel ("CO2 " & Nat_Img (Natural (BP.CO2_Of (TMsg.words (2)))) & " ppm");
-                           end if;
-                           if BP.Has_Pressure_Of (TMsg.words (2)) then
-                              declare
-                                 P : constant Natural := Natural (BP.Pressure_Of (TMsg.words (2)));
-                              begin
-                                 if Tel_Len > 0 then Append_Tel ("  "); end if;
-                                 Append_Tel (Nat_Img (P / 10) & "." & Nat_Img (P mod 10) & " hPa");
-                              end;
-                           end if;
-                        end;
-                     end if;
-                  end;
-               end if;
+                                 Append_Tel ("CO2 " & Nat_Img (Natural (BP.CO2_Of (TW (2)))) & " ppm");
+                              end if;
+                              if BP.Has_Pressure_Of (TW (2)) then
+                                 declare
+                                    P : constant Natural := Natural (BP.Pressure_Of (TW (2)));
+                                 begin
+                                    if Tel_Len > 0 then Append_Tel ("  "); end if;
+                                    Append_Tel (Nat_Img (P / 10) & "." & Nat_Img (P mod 10) & " hPa");
+                                 end;
+                              end if;
+                           end;
+                        end if;
+                     end;
+                  end if;
 
-               M.Add_BT_Device
-                 (M           => View.Model,
-                  Addr_Packed => Msg.words (0),
-                  Name        => NStr (1 .. Name_Len),
-                  Kind        => Kind,
-                  RSSI        => RSSI_Int,
-                  Paired      => (Dev_F and BP.Device_Flag_Paired) /= 0,
-                  Connected   => (Dev_F and BP.Device_Flag_Connected) /= 0,
-                  A2DP_Sink   => Is_A2DP,
-                  HID         => Is_HID,
-                  Is_BLE      => (Dev_F and BP.Device_Flag_BLE) /= 0,
-                  Has_Battery => Batt.Known,
-                  Battery_Pct => (if Batt.Known then Natural (Batt.Percent) else 0),
-                  Telemetry   => Tel_Buf (1 .. Tel_Len),
-                  Phase       => Phase);
+                  M.Add_BT_Device
+                    (M           => View.Model,
+                     Addr_Packed => Dev_W (0),
+                     Name        => NStr (1 .. Name_Len),
+                     Kind        => Kind,
+                     RSSI        => RSSI_Int,
+                     Paired      => (Dev_F and BP.Device_Flag_Paired) /= 0,
+                     Connected   => (Dev_F and BP.Device_Flag_Connected) /= 0,
+                     A2DP_Sink   => Is_A2DP,
+                     HID         => Is_HID,
+                     Is_BLE      => (Dev_F and BP.Device_Flag_BLE) /= 0,
+                     Has_Battery => Batt.Known,
+                     Battery_Pct => (if Batt.Known then Natural (Batt.Percent) else 0),
+                     Telemetry   => Tel_Buf (1 .. Tel_Len),
+                     Phase       => Phase);
+               end;
             end;
          end loop;
          M.Sort_BT_Devices (View.Model, Keep_Addr => Prev_Sel);
       end;
 
       --  3. Active A2DP audio output status (w0=state 0..4, w3=active sink BD_Addr)
-      Msg := NULL_MESSAGE;
-      Msg.tag := (label => BP.Op_Audio_Status, length => 0, protocol => 0, ipc => <>, reserved => 0);
-      Tag := capCall (Bluetooth_EP, Msg, Deadline_After (300));
-      if Ending_Of (Tag) = Call_Answered and then Tag.label = BP.Reply_OK then
-         View.Model.BT.A2DP_Active := Msg.words (0) >= 3;
+      BTC.Call_Op (BT_Session, BP.Kind_Audio_Status, Reply_Words => Audio_W, Outcome => Out_K, Deadline_Ms => 300);
+      if Out_K = BTC.Done then
+         View.Model.BT.A2DP_Active := Audio_W (0) >= 3;
          if View.Model.BT.A2DP_Active then
             declare
-               Peer_Addr : constant Unsigned_64 := Msg.words (3);
+               Peer_Addr : constant Unsigned_64 := Audio_W (3);
                Found_N   : Boolean := False;
             begin
                for I in 1 .. View.Model.BT.Total loop
@@ -1350,34 +1335,33 @@ procedure Main is
    end Refresh_Bluetooth;
 
    procedure BT_Send_Simple
-     (Op       : Unsigned_32;
+     (Op       : CuBit.Bluetooth_Protocol.Op_Kind;
       Arg0     : Unsigned_64;
       Has_Arg  : Boolean;
       OK_Msg   : String;
       Fail_Msg : String)
    is
-      Msg : Message := NULL_MESSAGE;
-      Tag : MessageTag;
+      package BTC renames CuBit.Bluetooth.Client;
+      use type BTC.Outcome_Kind;
+      Reply_W  : MessageWords;
+      Out_Kind : BTC.Outcome_Kind;
    begin
       View.Model.Status_Is_Error := False;
-      if not H.Valid (Bluetooth_EP) then
-         M.Set_Status (View.Model, "Bluetooth service unavailable", Is_Error => True);
-         return;
-      end if;
-      Msg.tag :=
-        (label    => Op,
-         length   => (if Has_Arg then 1 else 0),
-         protocol => 0,
-         ipc      => <>,
-         reserved => 0);
-      if Has_Arg then
-         Msg.words (0) := Arg0;
-      end if;
-      Tag := capCall (Bluetooth_EP, Msg, Deadline_After (1_500));
-      if Ending_Of (Tag) = Call_Answered and then Tag.label = CuBit.Bluetooth_Protocol.Reply_OK then
+      BTC.Call_Op
+        (BT_Session,
+         Op          => Op,
+         Words       => [0 => (if Has_Arg then Arg0 else 0), others => 0],
+         Word_Count  => (if Has_Arg then 1 else 0),
+         Reply_Words => Reply_W,
+         Outcome     => Out_Kind,
+         Deadline_Ms => 1_500);
+      pragma Unreferenced (Reply_W);
+      if Out_Kind = BTC.Done then
          M.Set_Status (View.Model, OK_Msg);
+      elsif Out_Kind = BTC.Service_Unavailable and then not BTC.Available (BT_Session) then
+         M.Set_Status (View.Model, BTC.Describe (BTC.Service_Unavailable), Is_Error => True);
       else
-         M.Set_Status (View.Model, Fail_Msg, Is_Error => True);
+         M.Set_Status (View.Model, Fail_Msg & ": " & BTC.Describe (Out_Kind), Is_Error => True);
       end if;
       Refresh_Bluetooth;
    end BT_Send_Simple;
@@ -1513,7 +1497,7 @@ procedure Main is
                Next_On : constant Boolean := not View.Model.BT.Powered;
             begin
                BT_Send_Simple
-                 (CuBit.Bluetooth_Protocol.Op_Set_Powered,
+                 (CuBit.Bluetooth_Protocol.Kind_Set_Powered,
                   (if Next_On then 1 else 0),
                   Has_Arg  => True,
                   OK_Msg   => (if Next_On then "Bluetooth enabled" else "Bluetooth disabled"),
@@ -1522,12 +1506,12 @@ procedure Main is
          when V.Action_BT_Toggle_Scan =>
             if View.Model.BT.Scanning then
                BT_Send_Simple
-                 (CuBit.Bluetooth_Protocol.Op_Stop_Scan, 0, Has_Arg => False,
+                 (CuBit.Bluetooth_Protocol.Kind_Stop_Scan, 0, Has_Arg => False,
                   OK_Msg   => "Bluetooth scan stopped",
                   Fail_Msg => "Could not stop Bluetooth scan");
             else
                BT_Send_Simple
-                 (CuBit.Bluetooth_Protocol.Op_Start_Scan, 0, Has_Arg => False,
+                 (CuBit.Bluetooth_Protocol.Kind_Start_Scan, 0, Has_Arg => False,
                   OK_Msg   => "Scanning for Bluetooth devices...",
                   Fail_Msg => "Could not start Bluetooth scan");
             end if;
@@ -1537,7 +1521,7 @@ procedure Main is
                   Row : M.BT_Device_Row renames View.Model.BT.Devices (View.Model.BT.Selected);
                begin
                   BT_Send_Simple
-                    (CuBit.Bluetooth_Protocol.Op_Pair, Row.Addr_Packed, Has_Arg => True,
+                    (CuBit.Bluetooth_Protocol.Kind_Pair, Row.Addr_Packed, Has_Arg => True,
                      OK_Msg   => "Pairing with " & M.Line_Text (Row.Name) & "...",
                      Fail_Msg => "Pairing request rejected");
                end;
@@ -1548,7 +1532,7 @@ procedure Main is
                   Row : M.BT_Device_Row renames View.Model.BT.Devices (View.Model.BT.Selected);
                begin
                   BT_Send_Simple
-                    (CuBit.Bluetooth_Protocol.Op_Connect, Row.Addr_Packed, Has_Arg => True,
+                    (CuBit.Bluetooth_Protocol.Kind_Connect, Row.Addr_Packed, Has_Arg => True,
                      OK_Msg   => "Connecting to " & M.Line_Text (Row.Name) & "...",
                      Fail_Msg => "Connection request rejected");
                end;
@@ -1559,7 +1543,7 @@ procedure Main is
                   Row : M.BT_Device_Row renames View.Model.BT.Devices (View.Model.BT.Selected);
                begin
                   BT_Send_Simple
-                    (CuBit.Bluetooth_Protocol.Op_Disconnect, Row.Addr_Packed, Has_Arg => True,
+                    (CuBit.Bluetooth_Protocol.Kind_Disconnect, Row.Addr_Packed, Has_Arg => True,
                      OK_Msg   => "Disconnected " & M.Line_Text (Row.Name),
                      Fail_Msg => "Disconnect request failed");
                end;
@@ -1570,7 +1554,7 @@ procedure Main is
                   Row : M.BT_Device_Row renames View.Model.BT.Devices (View.Model.BT.Selected);
                begin
                   BT_Send_Simple
-                    (CuBit.Bluetooth_Protocol.Op_Remove_Device, Row.Addr_Packed, Has_Arg => True,
+                    (CuBit.Bluetooth_Protocol.Kind_Remove_Device, Row.Addr_Packed, Has_Arg => True,
                      OK_Msg   => "Forgot " & M.Line_Text (Row.Name),
                      Fail_Msg => "Could not forget Bluetooth device");
                end;
@@ -1925,7 +1909,11 @@ begin
       Secrets_EP    => Unwrap (Startup.Secrets));
    View.Model.GeoIP_Available := Startup.Tls.Present;
    Procmgr_EP := Unwrap (H.Startup.Optional_Endpoint_Named ("procmgr"));
-   Bluetooth_EP := Unwrap (Startup.Bluetooth);
+   CuBit.Bluetooth.Client.Bind
+     (BT_Session,
+      Present   => Startup.Bluetooth.Present,
+      Endpoint  => Unwrap (Startup.Bluetooth),
+      Late_Name => "");
    CuBit.Memory_Loans.Create_Mapped (1, If_Loan_Buf, If_Loan_Ready);
    Refresh_Interfaces (Force_Rescan => False);
    Refresh_Bluetooth;
@@ -1954,6 +1942,7 @@ begin
 
    Run_App (Win);
    SW.Stop;
+   CuBit.Bluetooth.Client.Close (BT_Session);
    CuBit.UI.App.Close (Win);
    CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Success);
 end Main;

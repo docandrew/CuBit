@@ -56,7 +56,7 @@ package body Control_Host is
    begin
       Request.tag := (label => CuBit.Protocols.CLOCK_OP_MONOTONIC_MS,
                       length => 1, protocol => 0, ipc => <>, reserved => 0);
-      Tag := capCall (CCL_Native_Bindings.Clock, Request, CuBit.Messages.Wait_Forever);
+      Tag := capCall (CCL_Native_Bindings.Clock, Request, CuBit.Messages.Deadline_After (10_000));
       Available := Tag.label = 16#F000# and Tag.length = 1;
       Value := (if Available then Request.words (0) else 0);
    end Read_Clock;

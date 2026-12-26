@@ -15,8 +15,10 @@ with Interfaces; use Interfaces;
 with System;
 with CuBit.Console_Route;
 with CuBit.Control_Events;
+with CuBit.Foundation;
+with CuBit.Foundation.App;
+with CuBit.Foundation.Runtime;
 with CuBit.Handles;
-with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Services;
 with CuBit.Handles.Startup;
@@ -53,9 +55,9 @@ procedure Main is
    package MD   renames CuBit.UI.Message_Dialogs;
    package TT   renames CuBit.UI.Tooltips;
    package H    renames CuBit.Handles;
-   package HIPC renames CuBit.Handles.IPC;
    package MO   renames CuBit.Handles.Memory_Objects;
    package ABI  renames CuBit.Kernel_ABI;
+   package RT   renames CuBit.Foundation.Runtime;
    use type CuBit.Streams.StreamId, VV.Host_Action, CuBit.UI.App.Open_Result, FB.Byte_Array_Ptr,
             CuBit.Control_Events.Event_Kind, CuBit.Control_Events.Control_Kind;
 
@@ -206,8 +208,7 @@ procedure Main is
 
       if MD.Is_Open (View.Help_Dialog) then
          declare
-            Ans : MD.Answer;
-            pragma Unreferenced (Ans);
+            Ans : MD.Answer := MD.No_Answer;
          begin
             if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
                MD.Handle_Key (View.Help_Dialog, CuBit.UI.Input.Chord_Of (Event), Ans);
@@ -226,6 +227,9 @@ procedure Main is
                MD.Handle_Pointer
                  (View.Help_Dialog, CuBit.UI.Controls.Pointer_Move,
                   CuBit.UI.Input.Pointer_X (Event), CuBit.UI.Input.Pointer_Y (Event), Ans);
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            end if;
+            if MD."/=" (Ans, MD.No_Answer) then
                Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
             end if;
          end;
@@ -383,10 +387,7 @@ procedure Main is
       On_Activity   => On_Activity);
 
    procedure Run_Pure_Worker_Loop is
-      Procmgr_EP     : H.Endpoint := H.No_Endpoint;
-      Strip_Net      : Boolean := False;
-      Ready_OK       : Boolean := False;
-      Stop_Requested : Boolean := False;
+      Procmgr_EP : H.Endpoint := H.No_Endpoint;
 
       function Trim_Nat (N : Natural) return String is
          S : constant String := Natural'Image (N);
@@ -400,14 +401,12 @@ procedure Main is
          Mapped_Bytes : Unsigned_64 := 0;
          Map_OK       : Boolean := False;
          Ans          : Message := NULL_MESSAGE;
-         Ignore       : Unsigned_64;
-         pragma Unreferenced (Ignore);
       begin
          CuBit.Memory_Loans.Map_Offered
            (Sender, WORKER_LOAN_BYTES, True, Loan, Mapped, Mapped_Bytes, Map_OK);
          if not Map_OK then
             Ans.tag := (label => ABI.Reply_Error, length => 0, protocol => 0, ipc => <>, reserved => 0);
-            Ignore := reply (Sender, Ans);
+            RT.Send_Reply (Sender, Ans);
             return;
          end if;
 
@@ -449,73 +448,84 @@ procedure Main is
                   Ans.tag := (label => ABI.Reply_OK, length => 2, protocol => 0, ipc => <>, reserved => 0);
                   Ans.words (0) := Unsigned_64 (Out_Len);
                   Ans.words (1) := Unsigned_64 (Info.Width) or Shift_Left (Unsigned_64 (Info.Height), 16);
-                  Ignore := reply (Sender, Ans);
+                  RT.Send_Reply (Sender, Ans);
                end;
             else
                CuBit.Memory_Loans.Close_Mapped (Loan);
                Ans.tag := (label => ABI.Reply_Error, length => 0, protocol => 0, ipc => <>, reserved => 0);
-               Ignore := reply (Sender, Ans);
+               RT.Send_Reply (Sender, Ans);
             end if;
          end;
       end Handle_Probe_RPC;
 
-      Sender   : Process_ID := No_Process;
-      Req      : Message := NULL_MESSAGE;
-      Ev       : Message := NULL_MESSAGE;
-      Received : Boolean := False;
-      Act_Res  : Activity_Result;
-      Ignore   : Unsigned_64;
-      pragma Unreferenced (Act_Res, Ignore);
-   begin
-      HIPC.Accept_Handles (2);
-      if Startup.Procmgr.Present then
-         Procmgr_EP := CuBit.Handles.Services.Process_Manager.Handle (Startup.Procmgr.Value);
-      end if;
-      debugPrint ("video-worker: starting zero-cap Per_Caller Pure_Worker (fs_present=" &
-                  Boolean'Image (Startup.Filesystem.Present) &
-                  ", mixer_present=" & Boolean'Image (Startup.Mixer.Present) &
-                  ", desktop_present=" & Boolean'Image (H.Valid (UI_Desktop_Service.Endpoint)) &
-                  ")" & LF);
-      CuBit.Interface_Client.Notify_Ready
-        (Procmgr_EP, As_GUI => False, Strip_Network => Strip_Net, OK => Ready_OK);
-      debugPrint ("video-worker: notified procmgr Ready_Headless (ok=" &
-                  Boolean'Image (Ready_OK) & ")" & LF);
+      procedure Worker_Init (OK : out Boolean) is
+         Strip_Net : Boolean := False;
+         Ready_OK  : Boolean := False;
+      begin
+         if Startup.Procmgr.Present then
+            Procmgr_EP := CuBit.Handles.Services.Process_Manager.Handle (Startup.Procmgr.Value);
+         end if;
+         debugPrint ("video-worker: starting zero-cap Per_Caller Pure_Worker (fs_present=" &
+                     Boolean'Image (Startup.Filesystem.Present) &
+                     ", mixer_present=" & Boolean'Image (Startup.Mixer.Present) &
+                     ", desktop_present=" & Boolean'Image (H.Valid (UI_Desktop_Service.Endpoint)) &
+                     ")" & LF);
+         CuBit.Interface_Client.Notify_Ready
+           (Procmgr_EP, As_GUI => False, Strip_Network => Strip_Net, OK => Ready_OK);
+         debugPrint ("video-worker: notified procmgr Ready_Headless (ok=" &
+                     Boolean'Image (Ready_OK) & ")" & LF);
+         OK := True;
+      end Worker_Init;
 
-      while not Stop_Requested loop
-         while Poll_Event (Ev) loop
-            declare
-               CE : constant CuBit.Control_Events.Event :=
-                 CuBit.Control_Events.Decode
-                   (Ev.tag.label, Ev.tag.length, Ev.words (0), Ev.words (1), Ev.words (2));
-            begin
-               if CE.Kind = CuBit.Control_Events.Control
-                 and then CE.Control in CuBit.Control_Events.Stop | CuBit.Control_Events.Interrupt
-               then
-                  Stop_Requested := True;
-               end if;
-            end;
-         end loop;
-         exit when Stop_Requested;
+      procedure Worker_On_Event
+        (Item : CuBit.Control_Events.Event;
+         Done : in out Boolean)
+      is
+      begin
+         if Item.Kind = CuBit.Control_Events.Control
+           and then Item.Control in CuBit.Control_Events.Stop | CuBit.Control_Events.Interrupt
+         then
+            Done := True;
+         end if;
+      end Worker_On_Event;
 
+      procedure Worker_Step
+        (Now  : CuBit.Foundation.Milliseconds;
+         Done : in out Boolean)
+      is
+         pragma Unreferenced (Now);
+         Sender   : Process_ID := No_Process;
+         Req      : Message := NULL_MESSAGE;
+         Received : Boolean := False;
+      begin
          for I in 1 .. 8 loop
-            Poll_Service_Request (Sender, Req, Received);
+            exit when Done or else RT.Stop_Requested;
+            RT.Poll_Request (Sender, Req, Received);
             exit when not Received;
             if Req.tag.label = OP_VIDEO_PROBE_FRAME then
                Handle_Probe_RPC (Sender, Req);
             else
-               declare
-                  Ans : Message := NULL_MESSAGE;
-               begin
-                  Ans.tag := (label => ABI.Reply_Error, length => 0,
-                              protocol => 0, ipc => <>, reserved => 0);
-                  Ignore := reply (Sender, Ans);
-               end;
+               RT.Reply_Message (Sender, CuBit.Foundation.Operation_Label (ABI.Reply_Error));
             end if;
+            RT.Drain_Carried_Handles (Sender, 2);
          end loop;
-         exit when Stop_Requested;
-         Act_Res := Wait_For_Activity_Until (Wait_Forever);
-      end loop;
-      debugPrint ("video-worker: exiting cleanly on Stop" & LF);
+      end Worker_Step;
+
+      procedure Worker_Quiesce is
+      begin
+         debugPrint ("video-worker: exiting cleanly on Stop" & LF);
+      end Worker_Quiesce;
+
+      package Worker_App is new CuBit.Foundation.App
+        (Route_Console_To_Logstore => False,
+         Max_Carried_Handles       => 2,
+         Deliver_Control_Events    => True,
+         Init                      => Worker_Init,
+         Step                      => Worker_Step,
+         On_Event                  => Worker_On_Event,
+         Quiesce                   => Worker_Quiesce);
+   begin
+      Worker_App.Run;
    end Run_Pure_Worker_Loop;
 
    Announced    : Boolean;

@@ -9,7 +9,9 @@ project Neon_Blast is
    for Object_Dir use CuBit_Arch.Build_Subdir;
    for Source_Dirs use (".", CuBit_Arch.Build_Subdir & "/generated", "../../lib/ui", "../../lib/input",
                         "../../lib/ui/gpu-native", "../../lib/theme", "../../lib/compositor",
-                        "../../lib/display", "../../mesa", "../../allocator/src");
+                        "../../lib/display", "../../lib/foundation/contracts", "../../lib/foundation",
+                        "../../lib/foundation/native", "../../lib/foundation/clients/desktop",
+                        "../../lib/foundation/clients/filesystem", "../../mesa", "../../allocator/src");
    for Main use ("main.adb");
    for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
    for Library_Dir use "";

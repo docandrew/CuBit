@@ -15,6 +15,9 @@ with Civil_Time;
 with CuBit.Clocks;
 with CuBit.Console_Route;
 with CuBit.Control_Events;
+with CuBit.Foundation;
+with CuBit.Foundation.App;
+with CuBit.Foundation.Runtime;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
@@ -53,13 +56,15 @@ procedure Main is
    package IA   renames CuBit.Interface_Activation;
    package ABI  renames CuBit.Kernel_ABI;
    package MO   renames CuBit.Handles.Memory_Objects;
+   package RT   renames CuBit.Foundation.Runtime;
    package ZS   renames CuBit.Zone_Storage;
    package M    renames Notes_Model;
    package V    renames Notes_View;
    package TZ_Setting renames Startup.Settings.Clock_Time_Zone;
    use type CuBit.Streams.StreamId, V.Host_Action, CuBit.UI.Clipboard.Outcome,
-            CuBit.Settings.Outcome, Civil_Time.Timestamp, CuBit.UI.App.Open_Result,
-            CuBit.Control_Events.Event_Kind, CuBit.Control_Events.Control_Kind;
+            CuBit.Settings.Outcome, CuBit.UI.App.Open_Result,
+            CuBit.UI.Input.Close_Reason, CuBit.Control_Events.Event_Kind,
+            CuBit.Control_Events.Control_Kind;
 
    INITIAL_WIDTH  : constant Positive := 960;
    INITIAL_HEIGHT : constant Positive := 640;
@@ -418,6 +423,9 @@ procedure Main is
       X, Y     : Natural;
    begin
       if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
+         if CuBit.UI.Input.Close_Reason_Of (Event) = CuBit.UI.Input.System_Shutdown then
+            Stop_Requested := True;
+         end if;
          Running := False;
          return;
       elsif Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
@@ -497,26 +505,10 @@ procedure Main is
       Sender   : Process_ID := No_Process;
       Req      : Message := NULL_MESSAGE;
       Received : Boolean := False;
-      Ev       : Message := NULL_MESSAGE;
-      Ignore   : Unsigned_64;
-      pragma Unreferenced (Ignore);
    begin
-      while Poll_Event (Ev) loop
-         declare
-            CE : constant CuBit.Control_Events.Event :=
-              CuBit.Control_Events.Decode
-                (Ev.tag.label, Ev.tag.length, Ev.words (0), Ev.words (1), Ev.words (2));
-         begin
-            if CE.Kind = CuBit.Control_Events.Control
-              and then CE.Control in CuBit.Control_Events.Stop | CuBit.Control_Events.Interrupt
-            then
-               Stop_Requested := True;
-            end if;
-         end;
-      end loop;
-
       for I in 1 .. 8 loop
-         Poll_Service_Request (Sender, Req, Received);
+         exit when Stop_Requested or else RT.Stop_Requested;
+         RT.Poll_Request (Sender, Req, Received);
          exit when not Received;
 
          if Req.tag.label = ZS.OP_NOTES_GET_TODOS then
@@ -544,11 +536,11 @@ procedure Main is
                      Ans.words (0) := Unsigned_64 (N);
                   end;
                   CuBit.Memory_Loans.Close_Mapped (Loan);
-                  Ignore := reply (Sender, Ans);
+                  RT.Send_Reply (Sender, Ans);
                else
                   Ans.tag := (label => ABI.Reply_Error, length => 0,
                               protocol => 0, ipc => <>, reserved => 0);
-                  Ignore := reply (Sender, Ans);
+                  RT.Send_Reply (Sender, Ans);
                end if;
             end;
 
@@ -565,7 +557,7 @@ procedure Main is
                   end loop;
                   Ans.tag := (label => ABI.Reply_OK, length => 0,
                               protocol => 0, ipc => <>, reserved => 0);
-                  Ignore := reply (Sender, Ans);
+                  RT.Send_Reply (Sender, Ans);
                elsif Offered.Count >= 1 then
                   declare
                      Acc : constant HIPC.Accepted_Endpoint :=
@@ -585,24 +577,19 @@ procedure Main is
                         Ans.tag := (label => ABI.Reply_Error, length => 0,
                                     protocol => 0, ipc => <>, reserved => 0);
                      end if;
-                     Ignore := reply (Sender, Ans);
+                     RT.Send_Reply (Sender, Ans);
                   end;
                else
                   Ans.tag := (label => ABI.Reply_Error, length => 0,
                               protocol => 0, ipc => <>, reserved => 0);
-                  Ignore := reply (Sender, Ans);
+                  RT.Send_Reply (Sender, Ans);
                end if;
             end;
 
          else
-            declare
-               Ans : Message := NULL_MESSAGE;
-            begin
-               Ans.tag := (label => ABI.Reply_Error, length => 0,
-                           protocol => 0, ipc => <>, reserved => 0);
-               Ignore := reply (Sender, Ans);
-            end;
+            RT.Reply_Message (Sender, CuBit.Foundation.Operation_Label (ABI.Reply_Error));
          end if;
+         RT.Drain_Carried_Handles (Sender, 2);
       end loop;
    end Pump_Mailbox_RPC;
 
@@ -692,16 +679,47 @@ procedure Main is
       CuBit.UI.App.Close (Win);
    end Run_GUI_Session;
 
-   procedure Run_Headless_Loop is
-      Act_Res : Activity_Result;
-      pragma Unreferenced (Act_Res);
+   procedure Headless_On_Event
+     (Item : CuBit.Control_Events.Event;
+      Done : in out Boolean)
+   is
    begin
-      while not Stop_Requested and then not Promote_Pending loop
-         Pump_Mailbox_RPC (In_GUI => False);
-         exit when Stop_Requested or else Promote_Pending;
-         Act_Res := Wait_For_Activity_Until (Wait_Forever);
-      end loop;
-   end Run_Headless_Loop;
+      if Item.Kind = CuBit.Control_Events.Control
+        and then Item.Control in CuBit.Control_Events.Stop | CuBit.Control_Events.Interrupt
+      then
+         Stop_Requested := True;
+         Done := True;
+      end if;
+   end Headless_On_Event;
+
+   procedure Headless_Step
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Now);
+   begin
+      Pump_Mailbox_RPC (In_GUI => False);
+      if Stop_Requested or else RT.Stop_Requested or else Promote_Pending then
+         Done := True;
+      end if;
+   end Headless_Step;
+
+   procedure Headless_Quiesce is
+   begin
+      if not Promote_Pending then
+         Save_Notes_To_Zone;
+         debugPrint ("notes-app: exiting cleanly on Stop" & LF);
+      end if;
+   end Headless_Quiesce;
+
+   package Headless_App is new CuBit.Foundation.App
+     (Route_Console_To_Logstore => False,
+      Max_Carried_Handles       => 2,
+      Deliver_Control_Events    => True,
+      Step                      => Headless_Step,
+      On_Event                  => Headless_On_Event,
+      Quiesce                   => Headless_Quiesce);
+
 begin
    CuBit.Console_Route.Route_Named ("logstore");
    HIPC.Accept_Handles (2);
@@ -752,11 +770,11 @@ begin
               (Procmgr_EP, Should_Drain, Idle_S, Dem_OK);
             debugPrint ("notes-app: demoted from GUI (drain=" &
                         Boolean'Image (Should_Drain) & ")" & LF);
-            exit when not Dem_OK or else Should_Drain or else Stop_Requested;
+            exit when not Dem_OK or else Should_Drain or else Stop_Requested or else RT.Stop_Requested;
          end;
       end if;
-      Run_Headless_Loop;
-      exit when Stop_Requested;
+      Headless_App.Run;
+      exit when Stop_Requested or else RT.Stop_Requested or else not Promote_Pending;
    end loop;
 
    CuBit.Models_IPC.Close;

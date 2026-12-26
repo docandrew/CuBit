@@ -83,9 +83,13 @@ package body I2C_Native_Channel_Service is
    procedure On_Event
      (Publisher : CuBit.Messages.Process_ID; Event : CuBit.Control_Events.Event) is
    begin if Started then Loop_Turn.On_Event (Publisher, Event); end if; end On_Event;
-   procedure Sleep (Deadline : CuBit.Deadlines.Deadline; Woke : out Channels.Wake) is
+   procedure Prepare_Sleep (Work_Waiting : out Boolean) is
    begin
-      Woke := (others => <>);
-      if Started then Channels.Sleep (S, Deadline, Woke); end if;
-   end Sleep;
+      Work_Waiting := False;
+      if not Started then
+         return;
+      end if;
+      Channels.Wake_Owed (S);
+      Work_Waiting := not Channels.Arm (S);
+   end Prepare_Sleep;
 end I2C_Native_Channel_Service;

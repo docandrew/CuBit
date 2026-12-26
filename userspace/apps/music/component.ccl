@@ -3,7 +3,9 @@
 # pure-Ada lossless Ogg-FLAC/WAV decoding.
 (Component name => "music" kind => Kind.Application
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/apps/music/native" "userspace/lib/audio"]
+    sources => ["userspace/apps/music/native"
+                "userspace/lib/audio"
+                "userspace/lib/foundation/clients/tls"]
     libraries => ["ui-toolkit"]
     language => Ada_Language.Ada_2022
     link_extra => [(Link_Argument.File "userspace/rust/build/audio-native/libcubit_audio_codecs.a")])))

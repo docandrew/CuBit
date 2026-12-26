@@ -17,7 +17,7 @@
     (service "snapshots-control" "snapshots-control")
     (service "secrets" "secrets")
     (service "process-manager" "procmgr")
-    (service "bluetooth" "bluetooth")
+    (service "bluetooth-admin" "bluetooth")
     # Strictly-scoped Geo-IP lookup on Region & Time (get.geojs.io:443 only).
     (service "tls" "tls")]
   optional => ["clock" "power-sources" "power-profile" "snapshots-observer" "snapshots-control" "secrets" "procmgr" "bluetooth" "tls"]

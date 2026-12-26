@@ -9,15 +9,13 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
-with CuBit.Deadlines;
 with CuBit.Futex_Locks;
 with CuBit.Login_Helper_Client;
 with CuBit.Login_Helper_Protocol;
 with CuBit.Mail;
 with CuBit.Memory_Loans;
-with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
-with CuBit.TLS_Protocol;
+with CuBit.TLS.Client;
 with CuBit.UI.Async_Worker;
 
 package body Mail_Net is
@@ -25,11 +23,12 @@ package body Mail_Net is
    package H    renames CuBit.Handles;
    package LHC  renames CuBit.Login_Helper_Client;
    package LHP  renames CuBit.Login_Helper_Protocol;
-   package TP   renames CuBit.TLS_Protocol;
+   package TC   renames CuBit.TLS.Client;
    package CM   renames CuBit.Mail;
    package MM   renames Mail_Model;
    use type H.Endpoint;
    use type LHP.Login_Outcome;
+   use type TC.Channel_ID, TC.Outcome_Kind;
 
    LOAN_PAGES     : constant := 4;  --  16 KiB shared loan buffer for tls.svc
    LOAN_BYTES     : constant := LOAN_PAGES * 4096;
@@ -122,7 +121,7 @@ package body Mail_Net is
    ---------------------------------------------------------------------------
    type TLS_Conn is record
       Open     : Boolean := False;
-      Channel  : Unsigned_64 := 0;
+      Channel  : TC.Channel_ID := TC.No_Channel;
       Loan     : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       Rx_Buf   : String (1 .. 16_384) := [others => ' '];
       Rx_Pos   : Natural := 1;
@@ -136,27 +135,14 @@ package body Mail_Net is
       Set_Str (C.Last_Err, C.Err_Len, Msg);
    end Fail_Conn;
 
-   function Failure_Label (Code_Word : Unsigned_64) return String is
-   begin
-      for F in TP.Failure loop
-         if Unsigned_64 (TP.Failure'Enum_Rep (F)) = Code_Word then
-            return TP.Name (F);
-         end if;
-      end loop;
-      return "tls error";
-   end Failure_Label;
-
    procedure Open_TLS (C : in out TLS_Conn; Host : String; Port : MM.Port_Number; OK : out Boolean) is
-      Target   : constant String := Host & ":" & Trim_Img (Natural (Port));
-      Loan_OK  : Boolean := False;
-      Msg      : Message := NULL_MESSAGE;
-      Tag      : MessageTag;
-      Deadline : constant Unsigned_64 :=
-        CuBit.Deadlines.Kernel_Word
-          (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + IO_TIMEOUT_MS));
+      Target  : constant String := Host & ":" & Trim_Img (Natural (Port));
+      Loan_OK : Boolean := False;
+      Out_C   : TC.Call_Outcome;
    begin
       OK := False;
       C.Open := False;
+      C.Channel := TC.No_Channel;
       C.Rx_Pos := 1;
       C.Rx_Len := 0;
       C.Err_Len := 0;
@@ -176,54 +162,40 @@ package body Mail_Net is
          return;
       end if;
 
-      declare
-         Bytes : array (0 .. Target'Length - 1) of Unsigned_8
-           with Import, Address => C.Loan.Base;
-      begin
-         for I in 0 .. Target'Length - 1 loop
-            Bytes (I) := Unsigned_8 (Character'Pos (Target (Target'First + I)));
-         end loop;
-      end;
-
-      Msg.tag := (label => TP.Open_Operation, length => Unsigned_8 (Target'Length),
-                  protocol => 0, ipc => <>, reserved => 0);
-      Msg.words (0) := 0;
-      Msg.words (1) := Unsigned_64 (LOAN_BYTES);
-      Msg.words (3) := 0;
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (TLS_EP, Msg, C.Loan, Writable => True, Deadline => Deadline);
-      if Tag.label /= TP.Reply_OK then
-         if Tag.label = TP.Reply_Error then
-            Fail_Conn (C, "TLS open: " & Failure_Label (Msg.words (0)));
-         else
+      TC.Open
+        (Target      => TLS_EP,
+         Host_Port   => Target,
+         Loan        => C.Loan,
+         Channel     => C.Channel,
+         Outcome     => Out_C,
+         Deadline_Ms => IO_TIMEOUT_MS);
+      if not TC.Succeeded (Out_C) or else C.Channel = TC.No_Channel then
+         if Out_C.Kind = TC.Timed_Out then
             Fail_Conn (C, "TLS handshake timeout");
+         else
+            Fail_Conn (C, "TLS open: " & TC.Describe (Out_C));
          end if;
          CuBit.Memory_Loans.Close (C.Loan);
          return;
       end if;
 
-      C.Channel := Msg.words (0);
       C.Open := True;
       OK := True;
    end Open_TLS;
 
    procedure Close_TLS (C : in out TLS_Conn) is
+      Out_C : TC.Call_Outcome;
    begin
       if C.Open and then TLS_EP /= H.No_Endpoint then
-         declare
-            Msg : Message := NULL_MESSAGE;
-            Ign : MessageTag;
-            DL  : constant Unsigned_64 :=
-              CuBit.Deadlines.Kernel_Word
-                (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + 300));
-         begin
-            Msg.tag := (label => TP.Shut_Operation, length => 1,
-                        protocol => 0, ipc => <>, reserved => 0);
-            Msg.words (0) := C.Channel;
-            Ign := capCall (TLS_EP, Msg, DL);
-            pragma Unreferenced (Ign);
-         end;
+         TC.Shut
+           (Target      => TLS_EP,
+            Channel     => C.Channel,
+            Outcome     => Out_C,
+            Loan        => C.Loan,
+            Deadline_Ms => 300);
+         pragma Unreferenced (Out_C);
          C.Open := False;
+         C.Channel := TC.No_Channel;
       end if;
       if CuBit.Memory_Loans.Ready (C.Loan) then
          CuBit.Memory_Loans.Close (C.Loan);
@@ -239,12 +211,9 @@ package body Mail_Net is
       end if;
       while Sent < Data'Length loop
          declare
-            Chunk : constant Natural := Natural'Min (Data'Length - Sent, LOAN_BYTES);
-            Msg   : Message := NULL_MESSAGE;
-            Tag   : MessageTag;
-            DL    : constant Unsigned_64 :=
-              CuBit.Deadlines.Kernel_Word
-                (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + IO_TIMEOUT_MS));
+            Chunk    : constant Natural := Natural'Min (Data'Length - Sent, LOAN_BYTES);
+            Written  : Unsigned_64 := 0;
+            Out_C    : TC.Call_Outcome;
          begin
             declare
                Buf : array (0 .. Chunk - 1) of Unsigned_8
@@ -254,18 +223,20 @@ package body Mail_Net is
                   Buf (I) := Unsigned_8 (Character'Pos (Data (Data'First + Sent + I)));
                end loop;
             end;
-            Msg.tag := (label => TP.Write_Operation, length => 3,
-                        protocol => 0, ipc => <>, reserved => 0);
-            Msg.words (0) := C.Channel;
-            Msg.words (1) := 0;
-            Msg.words (2) := Unsigned_64 (Chunk);
-            Tag := capCall (TLS_EP, Msg, DL);
-            if Tag.label /= TP.Reply_OK then
+            TC.Write
+              (Target      => TLS_EP,
+               Channel     => C.Channel,
+               Offset      => 0,
+               Length      => Unsigned_64 (Chunk),
+               Written     => Written,
+               Outcome     => Out_C,
+               Deadline_Ms => IO_TIMEOUT_MS);
+            if not TC.Succeeded (Out_C) then
                Fail_Conn (C, "TLS write failed");
                return;
             end if;
             declare
-               Accepted : constant Natural := Natural (Unsigned_64'Min (Msg.words (0), Unsigned_64 (Chunk)));
+               Accepted : constant Natural := Natural (Unsigned_64'Min (Written, Unsigned_64 (Chunk)));
             begin
                if Accepted = 0 then
                   Fail_Conn (C, "TLS write stalled");
@@ -279,11 +250,6 @@ package body Mail_Net is
    end Write_All;
 
    procedure Fill_Rx (C : in out TLS_Conn; Got_Data : out Boolean) is
-      Msg : Message := NULL_MESSAGE;
-      Tag : MessageTag;
-      DL  : constant Unsigned_64 :=
-        CuBit.Deadlines.Kernel_Word
-          (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + IO_TIMEOUT_MS));
    begin
       Got_Data := False;
       if not C.Open then
@@ -306,24 +272,28 @@ package body Mail_Net is
       end if;
 
       declare
-         Room : constant Natural := C.Rx_Buf'Length - C.Rx_Len;
-         Ask  : constant Natural := Natural'Min (Room, LOAN_BYTES);
+         Room    : constant Natural := C.Rx_Buf'Length - C.Rx_Len;
+         Ask     : constant Natural := Natural'Min (Room, LOAN_BYTES);
+         Got_U64 : Unsigned_64 := 0;
+         Out_C   : TC.Call_Outcome;
       begin
          if Ask = 0 then
             return;
          end if;
-         Msg.tag := (label => TP.Read_Operation, length => 4,
-                     protocol => 0, ipc => <>, reserved => 0);
-         Msg.words (0) := C.Channel;
-         Msg.words (1) := 0;
-         Msg.words (2) := Unsigned_64 (Ask);
-         Msg.words (3) := CuBit.Monotonic.Milliseconds + IO_TIMEOUT_MS;
-         Tag := capCall (TLS_EP, Msg, DL);
-         if Tag.label /= TP.Reply_OK then
+         TC.Read
+           (Target        => TLS_EP,
+            Channel       => C.Channel,
+            Offset        => 0,
+            Max_Bytes     => Unsigned_64 (Ask),
+            Bytes_Read    => Got_U64,
+            Outcome       => Out_C,
+            Read_Deadline => CuBit.Monotonic.Milliseconds + IO_TIMEOUT_MS,
+            Deadline_Ms   => IO_TIMEOUT_MS);
+         if not TC.Succeeded (Out_C) then
             return;
          end if;
          declare
-            N : constant Natural := Natural'Min (Natural (Msg.words (0)), Ask);
+            N : constant Natural := Natural'Min (Natural (Got_U64), Ask);
          begin
             if N > 0 then
                declare
@@ -432,8 +402,6 @@ package body Mail_Net is
       Conn      : TLS_Conn;
       OK        : Boolean := False;
       Login_Res : LHP.Login_Outcome := LHP.Helper_Unavailable;
-      Line      : String (1 .. 512);
-      LLen      : Natural := 0;
       Resp      : String (1 .. 16_384);
       RLen      : Natural := 0;
       Exists_N  : Natural := 0;

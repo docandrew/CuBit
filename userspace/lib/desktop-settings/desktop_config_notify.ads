@@ -6,17 +6,21 @@
 --  @summary
 --  Lightweight IPC protocol labels and pure codecs shared between desktop.svc
 --  and standalone settings.app:
---    - Notify_Config_Changed_Label (16#0852#): zero-data wake telling
+--    - Notify_Config_Changed_Label (16#0890#): zero-data wake telling
 --      desktop.svc to re-read persisted config.svc settings immediately.
---    - Get_Display_Layout_Label (16#0853#): read-only query of the compositor's
+--    - Get_Display_Layout_Label (16#0891#): read-only query of the compositor's
 --      live display topology (active geometries, primary, mirror state, and
 --      connected monitor EDID keys) for the Settings > Display arrangement stage.
+--    - Get_Output_Modes_Label (16#0892#): per-output EDID/admitted mode list.
+--    - Set_Output_Mode_Label (16#0893#): request mode change (10 s trial).
+--    - Mode_Trial_Decision_Label (16#0894#): Keep / Revert active mode trial.
 --
 --  Carries no write authority: config.svc remains the sole enforcer of Trust
 --  Domain and manifest ACLs.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces;
+with CuBit.Desktop_Protocol;
 with CuBit.Display_Geometry;
 with CuBit.Display_Layouts;
 with CuBit.Display_Scenes;
@@ -24,19 +28,27 @@ with CuBit.Output_Discovery;
 with CuBit.Output_Modes;
 
 package Desktop_Config_Notify with SPARK_Mode, Pure is
+   use type Interfaces.Unsigned_32;
    package DG renames CuBit.Display_Geometry;
    package DL renames CuBit.Display_Layouts;
    package DS renames CuBit.Display_Scenes;
    package OD renames CuBit.Output_Discovery;
    package OM renames CuBit.Output_Modes;
 
-   --  Adjacent to CuBit.Desktop_Protocol.Get_Appearance (16#0850#) and
-   --  Post_Notification (16#0851#).
-   Notify_Config_Changed_Label : constant Interfaces.Unsigned_32 := 16#0852#;
-   Get_Display_Layout_Label    : constant Interfaces.Unsigned_32 := 16#0853#;
-   Get_Output_Modes_Label      : constant Interfaces.Unsigned_32 := 16#0854#;
-   Set_Output_Mode_Label       : constant Interfaces.Unsigned_32 := 16#0855#;
-   Mode_Trial_Decision_Label   : constant Interfaces.Unsigned_32 := 16#0856#;
+   --  Dedicated 16#0890#..16#0894# range, disjoint from CuBit.Desktop_Protocol
+   --  (16#0800#..16#0854#), Publication (16#0860#..16#0863#), Clipboard
+   --  (16#0870#..16#0871#), and Display_Capture (16#0880#..16#0881#).
+   Notify_Config_Changed_Label : constant Interfaces.Unsigned_32 := 16#0890#;
+   Get_Display_Layout_Label    : constant Interfaces.Unsigned_32 := 16#0891#;
+   Get_Output_Modes_Label      : constant Interfaces.Unsigned_32 := 16#0892#;
+   Set_Output_Mode_Label       : constant Interfaces.Unsigned_32 := 16#0893#;
+   Mode_Trial_Decision_Label   : constant Interfaces.Unsigned_32 := 16#0894#;
+
+   pragma Compile_Time_Error
+     (Notify_Config_Changed_Label
+        <= CuBit.Desktop_Protocol.Operation'Enum_Rep
+             (CuBit.Desktop_Protocol.Operation'Last),
+      "Desktop_Config_Notify IPC labels collide with CuBit.Desktop_Protocol");
 
    type Wire_Words is array (0 .. 3) of Interfaces.Unsigned_64;
 

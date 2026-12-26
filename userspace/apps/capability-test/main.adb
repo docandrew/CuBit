@@ -486,7 +486,7 @@ begin
                (CuBit.Handles.No_Notification, System_Publications.Boot_Display_Native, 1),
              "only devmgr publishes the boot display handoff");
    end;
-   Check (IPC."/=" (IPC.Send_One_Way (No_Endpoint, NULL_MESSAGE, Deadline => 0), IPC.Taken),
+   Check (IPC."/=" (IPC.Try_Send_Drop_If_Busy (No_Endpoint, NULL_MESSAGE), IPC.Taken),
           "authorityless capability submit rejected");
    --  The flags only the kernel sets are refused on what a process sends,
    --  never silently cleared (a valid handle, so only the flag refuses).
@@ -503,7 +503,7 @@ begin
    begin
       for Claim of Kernel_Only loop
          Forged.tag.ipc := Claim;
-         Refused := Refused and then IPC."/=" (IPC.Send_One_Way (Self, Forged, Deadline => 0), IPC.Taken);
+         Refused := Refused and then IPC."/=" (IPC.Try_Send_Drop_If_Busy (Self, Forged), IPC.Taken);
       end loop;
       Check (Refused, "kernel-only message flags refused");
       for Value in Protocol_Flags loop

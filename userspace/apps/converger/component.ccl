@@ -1,6 +1,11 @@
 (Component name => "converger" kind => Kind.Application
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/ccl/src" "userspace/lib/disk-install"
+    sources => ["userspace/lib/foundation/contracts"
+                "userspace/lib/foundation"
+                "userspace/lib/foundation/native"
+                "userspace/lib/foundation/clients/filesystem"
+                "userspace/lib/foundation/clients/installer"
+                "userspace/ccl/src" "userspace/lib/disk-install"
                 "userspace/lib/provisioning" "userspace/lib/storehouse"]
     language => Ada_Language.Ada_2022
     libraries => ["sparknacl" "sparktlscrypto"]

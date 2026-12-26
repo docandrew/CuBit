@@ -4,8 +4,9 @@ package body CuBit.Memory_Grants is
       byteOffset, byteLength : Unsigned_64; requiredAccess : Required_Access;
       mappedAddress : out System.Address; success : out Boolean)
    is
+      use type CuBit.Messages.Process_ID;
    begin
-      success := expectedOwner = 42
+      success := expectedOwner = CuBit.Messages.From_Word (42)
         and then reference.slot in 1 .. Grants
         and then reference.generation = 7
         and then not Held (Grant_Index (reference.slot))

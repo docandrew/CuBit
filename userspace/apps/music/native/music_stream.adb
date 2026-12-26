@@ -14,15 +14,15 @@ with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Atomics;
 with CuBit.Audio_Codecs.MP3;
 with CuBit.Deadlines;
+with CuBit.Foundation;
 with CuBit.Futex_Locks;
 with CuBit.Kernel_ABI;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Monotonic;
 with CuBit.Owned_Reservations;
 with CuBit.Process_Calls;
 with CuBit.Thread_Areas;
-with CuBit.TLS_Protocol;
+with CuBit.TLS.Client;
 with CuBit.Waits;
 with Music_PCM_Ring;
 
@@ -30,8 +30,10 @@ package body Music_Stream is
    use ASCII;
    package AC  renames CuBit.Audio_Codecs;
    package ABI renames CuBit.Kernel_ABI;
+   package F   renames CuBit.Foundation;
    package H   renames CuBit.Handles;
-   use type H.Endpoint, CuBit.Audio.StreamHandle;
+   package TC  renames CuBit.TLS.Client;
+   use type H.Endpoint, CuBit.Audio.StreamHandle, TC.Channel_ID;
 
    --  Thread stacks (each with a guard page at bottom; large decode workspaces
    --  live in static package storage below so stacks stay lean).
@@ -626,10 +628,6 @@ package body Music_Stream is
       Cur_Path     : String (1 .. 128) := [others => ' '];
       Cur_Path_Len : Natural := Natural'Min (128, Init_Path'Length);
 
-      function Make_Deadline (Ms : Unsigned_64) return Unsigned_64 is
-        (CuBit.Deadlines.Kernel_Word
-           (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + Ms)));
-
       procedure Push_Decoded_Frames (Raw_F : Natural; Rate : Natural) is
          Out_F : Natural := 0;
       begin
@@ -678,13 +676,14 @@ package body Music_Stream is
               & "Icy-MetaData: 1" & CR & LF
               & "Accept: audio/mpeg, audio/ogg, application/ogg, audio/flac, */*" & CR & LF
               & "Connection: close" & CR & LF & CR & LF;
-            Transfer  : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
-            Loan_OK   : Boolean := False;
-            Msg       : Message;
-            Tag       : MessageTag;
-            Chan      : Unsigned_64 := 0;
-            Opened    : Boolean := False;
-            Redirected : Boolean := False;
+            Transfer      : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+            Loan_OK       : Boolean := False;
+            Chan          : TC.Channel_ID := TC.No_Channel;
+            TLS_Out       : TC.Call_Outcome;
+            Written_Bytes : Unsigned_64 := 0;
+            Read_Bytes    : Unsigned_64 := 0;
+            Opened        : Boolean := False;
+            Redirected    : Boolean := False;
 
             Headers_Done    : Boolean := False;
             Logged_First_Fr : Boolean := False;
@@ -704,19 +703,22 @@ package body Music_Stream is
             ICY_Block_Len   : Natural := 0;
 
             procedure Close_This_Channel is
+               Shut_Out : TC.Call_Outcome;
             begin
                if Opened then
-                  Msg := NULL_MESSAGE;
-                  Msg.tag := (label => CuBit.TLS_Protocol.Shut_Operation,
-                              length => 1, protocol => 0, ipc => <>, reserved => 0);
-                  Msg.words (0) := Chan;
-                  declare
-                     Ignore : MessageTag;
-                  begin
-                     Ignore := capCall (TLS_EP, Msg, Make_Deadline (1_000));
-                     pragma Unreferenced (Ignore);
-                  end;
+                  TC.Shut
+                    (Target      => TLS_EP,
+                     Channel     => Chan,
+                     Outcome     => Shut_Out,
+                     Loan        => Transfer,
+                     Deadline_Ms => 1_000);
+                  if not TC.Succeeded (Shut_Out) then
+                     null;
+                  end if;
                   Opened := False;
+                  Chan   := TC.No_Channel;
+               elsif CuBit.Memory_Loans.Ready (Transfer) then
+                  CuBit.Memory_Loans.Revoke_Peers (Transfer);
                end if;
                CuBit.Memory_Loans.Close (Transfer);
             end Close_This_Channel;
@@ -946,31 +948,18 @@ package body Music_Stream is
             end if;
 
             --  1. OP_NET_OPEN (TLS handshake via tls.svc)
-            declare
-               Bytes : array (0 .. Scheme'Length - 1) of Unsigned_8
-                 with Import, Address => Transfer.Base;
-            begin
-               for I in 0 .. Scheme'Length - 1 loop
-                  Bytes (I) := Unsigned_8 (Character'Pos (Scheme (Scheme'First + I)));
-               end loop;
-            end;
-
-            Msg := NULL_MESSAGE;
-            Msg.tag := (label    => CuBit.TLS_Protocol.Open_Operation,
-                        length   => Unsigned_8 (Scheme'Length),
-                        protocol => 0, ipc => <>, reserved => 0);
-            Msg.words (0) := 0;
-            Msg.words (1) := Unsigned_64 (TLS_LOAN_BYTES);
-            Msg.words (3) := 0;
-            Tag := CuBit.Memory_Loans.Call_Lending
-              (TLS_EP, Msg, Transfer, Writable => True,
-               Deadline => Make_Deadline (TLS_OPEN_TIMEOUT_MS));
-            if Tag.label /= CuBit.TLS_Protocol.Reply_OK then
-               Set_Error ("TLS connect failed to " & Scheme);
+            TC.Open
+              (Target      => TLS_EP,
+               Host_Port   => Scheme,
+               Loan        => Transfer,
+               Channel     => Chan,
+               Outcome     => TLS_Out,
+               Deadline_Ms => F.Milliseconds (TLS_OPEN_TIMEOUT_MS));
+            if not TC.Succeeded (TLS_Out) or else Chan = TC.No_Channel then
+               Set_Error ("TLS connect failed to " & Scheme & " (" & TC.Describe (TLS_Out) & ")");
                CuBit.Memory_Loans.Close (Transfer);
                return;
             end if;
-            Chan   := Msg.words (0);
             Opened := True;
 
             if Stopping
@@ -991,15 +980,16 @@ package body Music_Stream is
                end loop;
             end;
 
-            Msg := NULL_MESSAGE;
-            Msg.tag := (label => CuBit.TLS_Protocol.Write_Operation,
-                        length => 3, protocol => 0, ipc => <>, reserved => 0);
-            Msg.words (0) := Chan;
-            Msg.words (1) := 0;
-            Msg.words (2) := Unsigned_64 (HTTP_Req'Length);
-            Tag := capCall (TLS_EP, Msg, Make_Deadline (TLS_OPEN_TIMEOUT_MS));
-            if Tag.label /= CuBit.TLS_Protocol.Reply_OK then
-               Set_Error ("HTTP request write failed");
+            TC.Write
+              (Target      => TLS_EP,
+               Channel     => Chan,
+               Offset      => 0,
+               Length      => Unsigned_64 (HTTP_Req'Length),
+               Written     => Written_Bytes,
+               Outcome     => TLS_Out,
+               Deadline_Ms => F.Milliseconds (TLS_OPEN_TIMEOUT_MS));
+            if not TC.Succeeded (TLS_Out) or else Written_Bytes /= Unsigned_64 (HTTP_Req'Length) then
+               Set_Error ("HTTP request write failed (" & TC.Describe (TLS_Out) & ")");
                Close_This_Channel;
                return;
             end if;
@@ -1028,27 +1018,29 @@ package body Music_Stream is
                  or else CuBit.Atomics.Load_Acquire_32 (Stream_Gen'Address) /= My_Gen
                  or else not Want_Live;
 
-               Msg := NULL_MESSAGE;
-               Msg.tag := (label => CuBit.TLS_Protocol.Read_Operation,
-                           length => 3, protocol => 0, ipc => <>, reserved => 0);
-               Msg.words (0) := Chan;
-               Msg.words (1) := 0;
-               Msg.words (2) := Unsigned_64 (TLS_LOAN_BYTES);
-               Tag := capCall (TLS_EP, Msg, Make_Deadline (TLS_READ_TIMEOUT_MS));
+               TC.Read
+                 (Target        => TLS_EP,
+                  Channel       => Chan,
+                  Offset        => 0,
+                  Max_Bytes     => Unsigned_64 (TLS_LOAN_BYTES),
+                  Bytes_Read    => Read_Bytes,
+                  Outcome       => TLS_Out,
+                  Read_Deadline => CuBit.Messages.Deadline_After (TLS_READ_TIMEOUT_MS),
+                  Deadline_Ms   => F.Milliseconds (TLS_READ_TIMEOUT_MS + 250));
 
-               if Tag.label = CuBit.TLS_Protocol.Reply_EOF then
+               if TC.Is_EOF (TLS_Out) then
                   exit Read_Loop;
-               elsif Tag.label /= CuBit.TLS_Protocol.Reply_OK then
+               elsif not TC.Succeeded (TLS_Out) then
                   if CuBit.Atomics.Load_Acquire_32 (Stream_Gen'Address) = My_Gen
                     and then Want_Live and then not Stopping
                   then
-                     Set_Error ("Stream read timed out");
+                     Set_Error ("Stream read failed (" & TC.Describe (TLS_Out) & ")");
                   end if;
                   exit Read_Loop;
                end if;
 
                declare
-                  Recv : constant Natural := Natural'Min (Natural (Msg.words (0)), TLS_LOAN_BYTES);
+                  Recv : constant Natural := Natural'Min (Natural (Read_Bytes), TLS_LOAN_BYTES);
                begin
                   exit Read_Loop when Recv = 0;
                   declare

@@ -6,7 +6,13 @@ project Netstack is
 
     for Object_Dir use CuBit_Arch.Build_Subdir;
 
-    for Source_Dirs use (".", CuBit_Arch.Build_Subdir & "/generated", "../../net/src");
+    for Source_Dirs use
+      (".",
+       CuBit_Arch.Build_Subdir & "/generated",
+       "../../net/src",
+       "../../lib/foundation/contracts",
+       "../../lib/foundation",
+       "../../lib/foundation/native");
 
     for Main use ("main.adb");
 

@@ -18,8 +18,9 @@ with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Busy_Poll;
-with CuBit.Device_Interrupts;
-with CuBit.Driver_Readiness;
+with CuBit.Foundation;
+with CuBit.Foundation.Net_Driver;
+with CuBit.Foundation.Runtime;
 with CuBit.Frame_Rings;
 with CuBit.Handles;
 with CuBit.Handles.Devices;
@@ -52,13 +53,11 @@ procedure Main is
    use type N.ABI.Outcome;
    use type NL.Link_Condition;
    use type FR.Index;
-   use type System.Address;
 
    Registers_Virtual_Base : constant Unsigned_64 := 16#6000_0000_0000#;
    Page_Bytes             : constant Unsigned_64 := 4_096;
    Ethernet_MTU           : constant := 1_500;
    REPLY_OK               : constant Unsigned_32 := CuBit.Kernel_ABI.Reply_OK;
-   REPLY_ERR              : constant Unsigned_32 := CuBit.Kernel_ABI.Reply_Error;
 
    Log : CuBit.Logging.Publisher := CuBit.Logging.Bound_To (Startup.Logstore);
 
@@ -66,7 +65,6 @@ procedure Main is
    DMA_Virt      : Unsigned_64 := 0;
    DMA_Phys      : Unsigned_64 := 0;
    Use_MSIX      : Boolean := False;
-   IRQ_Receiver  : CuBit.Device_Interrupts.Receiver := CuBit.Device_Interrupts.No_Receiver;
 
    MAC           : HW.MAC_Bytes := [others => 0];
    TX_Ring       : HW.TX_Ring_State;
@@ -211,21 +209,6 @@ procedure Main is
       Compiler_Barrier;
       Write_DMA_U32 (Base + 12, Words (3));
    end Write_TX_Desc;
-
-   procedure Report_Devmgr (Label : Unsigned_32) is
-      Ignore : MessageTag;
-      pragma Unreferenced (Ignore);
-   begin
-      if CuBit.Handles.Valid (Startup.Device_Manager) then
-         Ignore := capSend
-           (Startup.Device_Manager,
-            (tag          => (label => Label, length => 0, protocol => 0, ipc => <>, reserved => 0),
-             authorityTag => 0,
-             words        => [others => 0],
-             senderDomain => <>),
-            Deadline_After (5_000));
-      end if;
-   end Report_Devmgr;
 
    ---------------------------------------------------------------------------
    --  CuBit.Net_Link & CuBit.Frame_Rings bridge
@@ -720,194 +703,220 @@ procedure Main is
    ---------------------------------------------------------------------------
    Config        : LC.Generic_PCI_Configuration;
    Config_Valid  : Boolean := False;
-   Last_Activity : Unsigned_64 := 0;
    Last_Link_Ms  : Unsigned_64 := 0;
-begin
-   CuBit.Messages.Exit_On_Stop;
-   CuBit.Launch_Configurations.Get (Config, Config_Valid);
-   if not Config_Valid or else Config.Window_Total < 1 then
-      Emit_Log ("missing generic PCI launch configuration or BAR0", Warning => True);
-      Report_Devmgr (CuBit.Driver_Readiness.Not_Present_Label);
-      return;
-   end if;
-
-   if Config.Windows (1).Bytes < HW.BAR0_Required_Bytes then
-      Emit_Log ("BAR0 too small bytes=" & Dec (Config.Windows (1).Bytes), Warning => True);
-      Report_Devmgr (CuBit.Driver_Readiness.Not_Present_Label);
-      return;
-   end if;
-
-   if Config.DMA.Bytes < HW.Required_DMA_Bytes or else Config.DMA_Virtual = 0 then
-      Emit_Log ("DMA region too small bytes=" & Dec (Config.DMA.Bytes), Warning => True);
-      Report_Devmgr (CuBit.Driver_Readiness.Not_Present_Label);
-      return;
-   end if;
-
-   if not CuBit.Handles.Devices.Map_Device
-     (Startup.Registers, Config.Windows (1).First, Registers_Virtual_Base,
-      HW.BAR0_Required_Bytes / Page_Bytes, Read_Only => False)
-   then
-      Emit_Log ("failed to map BAR0 MMIO", Warning => True);
-      Report_Devmgr (CuBit.Driver_Readiness.Not_Present_Label);
-      return;
-   end if;
-
-   Reg_Base := Registers_Virtual_Base;
-   DMA_Virt := Config.DMA_Virtual;
-   DMA_Phys := Config.DMA.First;
-   Use_MSIX := Config.Delivery = LC.MSI_X and then Config.Vectors > 0;
-
-   Emit_Log ("probe pci=" & Hex (Config.Vendor, 4) & ":" & Hex (Config.Device, 4) &
-             " rev=" & Hex (Config.Revision, 2) &
-             " bar0=" & Hex (Config.Windows (1).First, 16) &
-             " dma=" & Hex (DMA_Phys, 16) & "/" & Dec (Config.DMA.Bytes) &
-             " irq=" & (if Use_MSIX then "MSI-X"
-                        elsif Config.Delivery = LC.MSI then "MSI"
-                        else "polled"));
-
-   if not Init_Hardware then
-      Report_Devmgr (CuBit.Driver_Readiness.Not_Present_Label);
-      return;
-   end if;
-
-   if Startup.Device.Present then
-      IRQ_Receiver := CuBit.Device_Interrupts.Open (Startup.Device.Value);
-   end if;
-
-   --  Attach to netstack before signaling devmgr ready so interface exists immediately.
-   declare
-      Attached : constant Boolean := Attach_Netstack (NL.PCI_Location (Config.Location));
-      pragma Unreferenced (Attached);
+   procedure Probe_IGC
+     (Present   : out Boolean;
+      IRQ       : out CuBit.Handles.Interrupt;
+      IRQ_Count : out Positive)
+   is
    begin
-      null;
-   end;
+      Present := False;
+      IRQ := CuBit.Handles.No_Interrupt;
+      IRQ_Count := 1;
 
-   --  Tell devmgr we are ready (unmasks MSI-X vectors) and publish initial link state.
-   Report_Devmgr (CuBit.Driver_Readiness.Ready_Label);
-   Check_Link_Status (Force_Log => True);
-   Last_Activity := CuBit.Busy_Poll.Now;
-   Last_Link_Ms  := CuBit.Monotonic.Milliseconds;
+      CuBit.Launch_Configurations.Get (Config, Config_Valid);
+      if not Config_Valid or else Config.Window_Total < 1 then
+         Emit_Log ("missing generic PCI launch configuration or BAR0", Warning => True);
+         return;
+      end if;
 
-   loop
+      if Config.Windows (1).Bytes < HW.BAR0_Required_Bytes then
+         Emit_Log ("BAR0 too small bytes=" & Dec (Config.Windows (1).Bytes), Warning => True);
+         return;
+      end if;
+
+      if Config.DMA.Bytes < HW.Required_DMA_Bytes or else Config.DMA_Virtual = 0 then
+         Emit_Log ("DMA region too small bytes=" & Dec (Config.DMA.Bytes), Warning => True);
+         return;
+      end if;
+
+      if not CuBit.Handles.Devices.Map_Device
+        (Startup.Registers, Config.Windows (1).First, Registers_Virtual_Base,
+         HW.BAR0_Required_Bytes / Page_Bytes, Read_Only => False)
+      then
+         Emit_Log ("failed to map BAR0 MMIO", Warning => True);
+         return;
+      end if;
+
+      Reg_Base := Registers_Virtual_Base;
+      DMA_Virt := Config.DMA_Virtual;
+      DMA_Phys := Config.DMA.First;
+      Use_MSIX := Config.Delivery = LC.MSI_X and then Config.Vectors > 0;
+
+      Emit_Log ("probe pci=" & Hex (Config.Vendor, 4) & ":" & Hex (Config.Device, 4) &
+                " rev=" & Hex (Config.Revision, 2) &
+                " bar0=" & Hex (Config.Windows (1).First, 16) &
+                " dma=" & Hex (DMA_Phys, 16) & "/" & Dec (Config.DMA.Bytes) &
+                " irq=" & (if Use_MSIX then "MSI-X"
+                           elsif Config.Delivery = LC.MSI then "MSI"
+                           else "polled"));
+
+      if not Init_Hardware then
+         return;
+      end if;
+
+      if Startup.Device.Present then
+         IRQ := Startup.Device.Value;
+      end if;
+
+      --  Attach to netstack before Foundation.Driver signals devmgr ready.
       declare
-         Did_Work : Boolean := False;
-         IRQ_Hits : Unsigned_64 := 0;
-         Evt_Msg  : Message;
-         Sender   : Process_ID;
-         IPC_Msg  : Message;
-         IPC_Hit  : Boolean := False;
-         Now_Ms   : Unsigned_64;
+         Attached : constant Boolean := Attach_Netstack (NL.PCI_Location (Config.Location));
+         pragma Unreferenced (Attached);
       begin
-         Reclaim_TX;
-
-         if Drain_Netstack_TX then
-            Did_Work := True;
-         end if;
-
-         if Drain_NIC_RX then
-            Did_Work := True;
-            Reclaim_TX;
-         end if;
-
-         --  Drain notification events & unexpected IPC calls cleanly.
-         while Poll_Event (Evt_Msg) loop
-            Did_Work := True;
-         end loop;
-         loop
-            Poll_Service_Request (Sender, IPC_Msg, IPC_Hit);
-            exit when not IPC_Hit;
-            declare
-               Ignore_R : Unsigned_64;
-               pragma Unreferenced (Ignore_R);
-            begin
-               Ignore_R := reply
-                 (Sender,
-                  (tag          => (label => REPLY_ERR, length => 0, protocol => 0,
-                                    ipc => <>, reserved => 0),
-                   authorityTag => 0, words => [others => 0], senderDomain => <>));
-            end;
-         end loop;
-
-         if CuBit.Device_Interrupts.Is_Open (IRQ_Receiver) then
-            IRQ_Hits := CuBit.Device_Interrupts.Poll (IRQ_Receiver);
-         end if;
-         if IRQ_Hits /= 0 then
-            IRQ_Count := IRQ_Count + IRQ_Hits;
-            Did_Work  := True;
-            --  Acknowledge interrupt cause and re-arm vector 0.
-            declare
-               Cause : constant Unsigned_32 :=
-                 (if Use_MSIX then Read_Reg (HW.Reg_EICR) else Read_Reg (HW.Reg_ICR));
-               pragma Unreferenced (Cause);
-            begin
-               null;
-            end;
-            if Drain_NIC_RX then
-               Reclaim_TX;
-            end if;
-            Check_Link_Status;
-            Arm_Hardware_Interrupts;
-         end if;
-
-         Now_Ms := CuBit.Monotonic.Milliseconds;
-         if Now_Ms >= Last_Link_Ms + 250 then
-            Last_Link_Ms := Now_Ms;
-            Check_Link_Status;
-         end if;
-
-         if Did_Work then
-            Last_Activity := CuBit.Busy_Poll.Now;
-         else
-            --  Short busy-poll window for sub-millisecond RPC bursts before parking.
-            while CuBit.Busy_Poll.Within
-              (Last_Activity, CuBit.Busy_Poll.Default_Window_Microseconds)
-            loop
-               declare
-                  Rx_Base : constant Unsigned_64 :=
-                    HW.RX_Ring_Offset + Unsigned_64 (RX_Ring.Next_Clean) * HW.Desc_Bytes;
-                  Has_RX  : constant Boolean :=
-                    (Read_DMA_U32 (Rx_Base + 8) and HW.RXD_STAT_DD) /= 0;
-                  Has_TX  : constant Boolean :=
-                    Is_Attached
-                    and then FR.Index (Load_Grant (Frames.Transmit_Header_At + Frames.Produced_At))
-                             /= TX_Cons.Consumed;
-               begin
-                  if Has_RX or else Has_TX then
-                     Did_Work      := True;
-                     Last_Activity := CuBit.Busy_Poll.Now;
-                     exit;
-                  end if;
-               end;
-               CuBit.Busy_Poll.Relax;
-            end loop;
-
-            if not Did_Work then
-               --  Publish fresh TX wake epoch so netstack wakes us on next frame.
-               if Is_Attached then
-                  TX_Wake_Epoch :=
-                    (if TX_Wake_Epoch = Unsigned_32'Last then 1 else TX_Wake_Epoch + 1);
-                  Store_Grant (Frames.Transmit_Header_At + Frames.Wake_At, TX_Wake_Epoch);
-                  MFence;
-                  if FR.Index (Load_Grant (Frames.Transmit_Header_At + Frames.Produced_At))
-                     /= TX_Cons.Consumed
-                  then
-                     Store_Grant (Frames.Transmit_Header_At + Frames.Wake_At, 0);
-                     Did_Work := True;
-                  end if;
-               end if;
-            end if;
-
-            if not Did_Work then
-               Arm_Hardware_Interrupts;
-               declare
-                  Act : constant Activity_Result :=
-                    Wait_For_Activity_Until (Deadline_After (250));
-                  pragma Unreferenced (Act);
-               begin
-                  null;
-               end;
-            end if;
-         end if;
+         null;
       end;
-   end loop;
+
+      Check_Link_Status (Force_Log => True);
+      Last_Link_Ms  := CuBit.Monotonic.Milliseconds;
+      Present := True;
+   end Probe_IGC;
+
+   procedure On_IGC_IRQ (Bits : Unsigned_64; Done : in out Boolean) is
+      pragma Unreferenced (Done);
+      Cause : constant Unsigned_32 :=
+        (if Use_MSIX then Read_Reg (HW.Reg_EICR) else Read_Reg (HW.Reg_ICR));
+      pragma Unreferenced (Cause);
+   begin
+      IRQ_Count := IRQ_Count + Bits;
+      if Drain_NIC_RX then
+         Reclaim_TX;
+      end if;
+      Check_Link_Status;
+      Arm_Hardware_Interrupts;
+   end On_IGC_IRQ;
+
+   procedure Poll_IGC_Data_Plane
+     (Did_Work : out Boolean;
+      Done     : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      In_Flight_Before : constant Natural := TX_Ring.In_Flight;
+   begin
+      Did_Work := False;
+      Reclaim_TX;
+      if TX_Ring.In_Flight /= In_Flight_Before then
+         Did_Work := True;
+      end if;
+
+      if Drain_Netstack_TX then
+         Did_Work := True;
+      end if;
+
+      if Drain_NIC_RX then
+         Did_Work := True;
+         Reclaim_TX;
+      end if;
+   end Poll_IGC_Data_Plane;
+
+   --  Fast, MMIO-free Poll_While_Busy probe: inspects RX write-back status,
+   --  netstack's TX ring, and TX completion descriptors so bursts reclaim
+   --  in-flight TX descriptors and drain RX/TX rings inside the 50 us
+   --  Poll_While_Busy window without waiting on hardware interrupts.
+   function IGC_Quick_Work_Pending return Boolean is
+      Rx_Base     : constant Unsigned_64 :=
+        HW.RX_Ring_Offset + Unsigned_64 (RX_Ring.Next_Clean) * HW.Desc_Bytes;
+      Has_RX      : constant Boolean :=
+        (Read_DMA_U32 (Rx_Base + 8) and HW.RXD_STAT_DD) /= 0;
+      Has_TX      : constant Boolean :=
+        Is_Attached
+        and then HW.TX_Has_Space (TX_Ring)
+        and then FR.Index (Load_Grant (Frames.Transmit_Header_At + Frames.Produced_At))
+                 /= TX_Cons.Consumed;
+      Tx_Base     : constant Unsigned_64 :=
+        HW.TX_Ring_Offset + Unsigned_64 (TX_Ring.Next_Clean) * HW.Desc_Bytes;
+      Has_TX_Done : constant Boolean :=
+        TX_Ring.In_Flight > 0
+        and then HW.TX_Desc_Done (Read_DMA_U32 (Tx_Base + 12));
+   begin
+      return Has_RX or else Has_TX or else Has_TX_Done;
+   end IGC_Quick_Work_Pending;
+
+   --  NAPI-style sleep-arming (Dekker protocol): once the 50 us Poll_While_Busy
+   --  burst window goes quiet, publish a new netstack TX wake epoch, issue
+   --  MFence (Full_Barrier), and recheck TX completions and netstack's TX ring.
+   --  Only if still idle do we re-arm NIC interrupts and sleep at 0% CPU.
+   procedure Arm_IGC_Doorbell_And_Recheck (Work_Found : out Boolean) is
+      Tx_Base : constant Unsigned_64 :=
+        HW.TX_Ring_Offset + Unsigned_64 (TX_Ring.Next_Clean) * HW.Desc_Bytes;
+   begin
+      Work_Found := False;
+      if TX_Ring.In_Flight > 0
+        and then HW.TX_Desc_Done (Read_DMA_U32 (Tx_Base + 12))
+      then
+         Work_Found := True;
+      elsif Is_Attached and then HW.TX_Has_Space (TX_Ring) then
+         TX_Wake_Epoch :=
+           (if TX_Wake_Epoch = Unsigned_32'Last then 1 else TX_Wake_Epoch + 1);
+         Store_Grant (Frames.Transmit_Header_At + Frames.Wake_At, TX_Wake_Epoch);
+         MFence;
+         if FR.Index (Load_Grant (Frames.Transmit_Header_At + Frames.Produced_At))
+            /= TX_Cons.Consumed
+         then
+            Store_Grant (Frames.Transmit_Header_At + Frames.Wake_At, 0);
+            Work_Found := True;
+         end if;
+      end if;
+
+      if not Work_Found then
+         Arm_Hardware_Interrupts;
+      end if;
+   end Arm_IGC_Doorbell_And_Recheck;
+
+   procedure Slow_Tick_IGC
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Now_Ms : constant Unsigned_64 := Unsigned_64 (Now);
+   begin
+      if Now_Ms >= Last_Link_Ms + 250 then
+         Last_Link_Ms := Now_Ms;
+         Check_Link_Status;
+      end if;
+   end Slow_Tick_IGC;
+
+   function IGC_Needs_Deadline_Clock return Boolean is (True);
+
+   function IGC_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      use type CuBit.Foundation.Milliseconds;
+   begin
+      if Now <= CuBit.Foundation.Milliseconds'Last - 250 then
+         return Now + 250;
+      end if;
+      return CuBit.Foundation.Milliseconds'Last;
+   end IGC_Deadline;
+
+   procedure Quiesce_IGC is
+   begin
+      if Reg_Base /= 0 then
+         Write_Reg (HW.Reg_IMC, 16#FFFF_FFFF#);
+         Write_Reg (HW.Reg_EIMC, 16#FFFF_FFFF#);
+         Flush_Write;
+      end if;
+   end Quiesce_IGC;
+
+   --  NAPI-style hybrid interrupt-when-idle / poll-when-busy driver loop:
+   --  the 50 us Poll_While_Busy window suppresses NIC DMA interrupt storms and
+   --  cross-CPU IPIs/syscalls during bursts, then arms doorbells & interrupts
+   --  with a full barrier + recheck before sleeping at 0% CPU when idle.
+   package IGC_Driver is new CuBit.Foundation.Net_Driver
+     (Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => False,
+      Poll_While_Busy_Window_Us =>
+        CuBit.Foundation.Runtime.Microseconds (CuBit.Busy_Poll.Default_Window_Microseconds),
+      Use_Quick_Work_Pending    => True,
+      Probe_And_Init            => Probe_IGC,
+      On_IRQ                    => On_IGC_IRQ,
+      Poll_Data_Plane           => Poll_IGC_Data_Plane,
+      Quick_Work_Pending        => IGC_Quick_Work_Pending,
+      Arm_Doorbell_And_Recheck  => Arm_IGC_Doorbell_And_Recheck,
+      Slow_Tick                 => Slow_Tick_IGC,
+      Needs_Deadline_Clock      => IGC_Needs_Deadline_Clock,
+      Next_Deadline             => IGC_Deadline,
+      Quiesce                   => Quiesce_IGC);
+begin
+   IGC_Driver.Run (Devmgr => Startup.Device_Manager);
 end Main;

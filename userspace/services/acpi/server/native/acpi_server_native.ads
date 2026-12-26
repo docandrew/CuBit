@@ -22,7 +22,7 @@ pragma Ada_2022;
 
 package ACPI_Server_Native is
 
-    --  Runs the service; Stopped: it ended on a Stop.
+    --  Runs the service via CuBit.Foundation.Service; Stopped: it ended on a Stop.
     procedure Run (Stopped : out Boolean);
 
 end ACPI_Server_Native;

@@ -1,6 +1,8 @@
 (Component name => "hid-i2c" kind => Kind.Driver
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/lib/hid" "userspace/services/hid-i2c/lib" "userspace/services/hid-i2c/native"
+    sources => ["userspace/lib/foundation/contracts" "userspace/lib/foundation"
+                "userspace/lib/foundation/native" "userspace/lib/hid"
+                "userspace/services/hid-i2c/lib" "userspace/services/hid-i2c/native"
                 "userspace/drivers/hid-i2c" "userspace/lib/input"
                 "userspace/lib/i2c-admission" "userspace/lib/gpio-admission"]
     language => Ada_Language.Ada_2022)))

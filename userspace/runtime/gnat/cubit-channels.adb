@@ -851,7 +851,7 @@ package body CuBit.Channels is
             M.words (0) := C.Peer_Number;
             M.words (1) := 0;
             Ignore_Send := HIPC.Send_One_Way
-              (C.Endpoint, M, Deadline => CuBit.Messages.Deadline_After (50));
+              (C.Endpoint, M, Timeout => 50);
          end;
       end if;
       if N.Valid (C.Peer_Waker) then

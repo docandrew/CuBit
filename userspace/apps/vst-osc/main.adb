@@ -18,9 +18,10 @@ with CCL.IPC.Audio_Contract;
 with CCL.IPC.Server;
 with CCL.IPC.Wire;
 with CuBit.Benchmark_Clock;
-with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.App;
+with CuBit.Foundation.Runtime;
 with CuBit.Futex_Locks;
-with CuBit.Handles.Devices;
 with CuBit.Monotonic;
 with CuBit.Waits;
 with Startup;
@@ -213,13 +214,6 @@ procedure Main is
       CuBit.Futex_Locks.Unlock (State_Lock);
    end On_Op;
 
-   Srv      : CCL.IPC.Server.Instance;
-   Role_Id  : CCL.IPC.Role_Index;
-   Op_Ord   : CCL.IPC.Op_Ordinal;
-   Added    : Boolean;
-   Started  : Boolean;
-   Block    : VST_Audio_Ring.Audio_Block;
-
    --  Clock-locked 48 kHz block pacer:
    --    * Idle (0% CPU) when no consumers are attached.
    --    * When a hardware sink (mixer.svc) is downstream, VST_Node backpressure
@@ -228,86 +222,101 @@ procedure Main is
    --    * When only an unthrottled tap (e.g. standalone scope) is attached, a
    --      microsecond Sleep_Until ceiling (~50 kHz, +5% headroom over 48 kHz)
    --      keeps playback smooth without fighting HDA's clock.
-   Start_Us      : Unsigned_64 := 0;
-   Blocks_Sent   : Unsigned_64 := 0;
-   Backpressured : Boolean := False;
-   Now_Rd        : CuBit.Monotonic.Reading;
-   Now_Us        : Unsigned_64;
-   Target_Us     : Unsigned_64;
-   pragma Unreferenced (Op_Ord, Added);
-begin
-   CuBit.Console_Route.Route_Named ("logstore");
+   Start_Us    : Unsigned_64 := 0;
+   Blocks_Sent : Unsigned_64 := 0;
 
-   CCL.IPC.Server.Initialize (Srv);
-   CCL.IPC.Server.Add_Role
-     (Srv, CCL.IPC.Audio_Contract.PLUGIN_ROLE_BADGE, CCL.IPC.Standard,
-      CCL.IPC.Audio_Contract.OSC_DESCRIPTOR, Role_Id, Added);
-   if Added then
-      --  1: set-wave
-      CCL.IPC.Server.Add_Operation
-        (Srv, Role_Id,
-         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Text_Payload,
-          Arg_Text_Limit => 32, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
-          Result_Binding => <>), Op_Ord, Added);
-      --  2: set-freq
-      CCL.IPC.Server.Add_Operation
-        (Srv, Role_Id,
-         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Integer_Payload,
-          Arg_Text_Limit => 0, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
-          Result_Binding => <>), Op_Ord, Added);
-      --  3: set-note
-      CCL.IPC.Server.Add_Operation
-        (Srv, Role_Id,
-         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Text_Payload,
-          Arg_Text_Limit => 16, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
-          Result_Binding => <>), Op_Ord, Added);
-      --  4: set-arp
-      CCL.IPC.Server.Add_Operation
-        (Srv, Role_Id,
-         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Text_Payload,
-          Arg_Text_Limit => 32, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
-          Result_Binding => <>), Op_Ord, Added);
-      --  5: set-gain
-      CCL.IPC.Server.Add_Operation
-        (Srv, Role_Id,
-         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Integer_Payload,
-          Arg_Text_Limit => 0, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
-          Result_Binding => <>), Op_Ord, Added);
-      --  6: status
-      CCL.IPC.Server.Add_Operation
-        (Srv, Role_Id,
-         (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
-          Arg_Text_Limit => 0, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 256,
-          Result_Binding => <>), Op_Ord, Added);
-   end if;
+   procedure Init_Osc (OK : out Boolean) is
+      Srv     : CCL.IPC.Server.Instance;
+      Role_Id : CCL.IPC.Role_Index;
+      Op_Ord  : CCL.IPC.Op_Ordinal;
+      Added   : Boolean;
+      Started : Boolean;
+      RT_OK   : Boolean;
+   begin
+      OK := False;
+      CCL.IPC.Server.Initialize (Srv);
+      CCL.IPC.Server.Add_Role
+        (Srv, CCL.IPC.Audio_Contract.PLUGIN_ROLE_BADGE, CCL.IPC.Standard,
+         CCL.IPC.Audio_Contract.OSC_DESCRIPTOR, Role_Id, Added);
+      if Added then
+         --  1: set-wave
+         CCL.IPC.Server.Add_Operation
+           (Srv, Role_Id,
+            (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Text_Payload,
+             Arg_Text_Limit => 32, Arg_Binding => <>,
+             Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
+             Result_Binding => <>), Op_Ord, Added);
+         --  2: set-freq
+         CCL.IPC.Server.Add_Operation
+           (Srv, Role_Id,
+            (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Integer_Payload,
+             Arg_Text_Limit => 0, Arg_Binding => <>,
+             Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
+             Result_Binding => <>), Op_Ord, Added);
+         --  3: set-note
+         CCL.IPC.Server.Add_Operation
+           (Srv, Role_Id,
+            (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Text_Payload,
+             Arg_Text_Limit => 16, Arg_Binding => <>,
+             Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
+             Result_Binding => <>), Op_Ord, Added);
+         --  4: set-arp
+         CCL.IPC.Server.Add_Operation
+           (Srv, Role_Id,
+            (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Text_Payload,
+             Arg_Text_Limit => 32, Arg_Binding => <>,
+             Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
+             Result_Binding => <>), Op_Ord, Added);
+         --  5: set-gain
+         CCL.IPC.Server.Add_Operation
+           (Srv, Role_Id,
+            (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Integer_Payload,
+             Arg_Text_Limit => 0, Arg_Binding => <>,
+             Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
+             Result_Binding => <>), Op_Ord, Added);
+         --  6: status
+         CCL.IPC.Server.Add_Operation
+           (Srv, Role_Id,
+            (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
+             Arg_Text_Limit => 0, Arg_Binding => <>,
+             Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 256,
+             Result_Binding => <>), Op_Ord, Added);
+      end if;
 
-   VST_Node.Start
-     (Srv, On_Op'Unrestricted_Access, Startup.Launcher, Started,
-      Audio_Inlet_Port => 0,
-      MIDI_Inlet_Port  => 1);
-   if not Started then
-      return;
-   end if;
+      VST_Node.Start
+        (Srv, On_Op'Unrestricted_Access, Startup.Launcher, Started,
+         Audio_Inlet_Port => 0,
+         MIDI_Inlet_Port  => 1);
+      if not Started then
+         return;
+      end if;
 
-   if Startup.Scheduling.Present then
-      declare
-         Ignore_RT : constant Unsigned_64 := CuBit.Handles.Devices.Reserve_Realtime
-           (Period_Us => 5_000, Budget_Us => 600, Flags => 0,
-            Authority => Startup.Scheduling.Value);
-         pragma Unreferenced (Ignore_RT);
-      begin
-         null;
-      end;
-   end if;
+      if Startup.Scheduling.Present then
+         CuBit.Foundation.Runtime.Reserve_Realtime
+           (Period_Us => 5_000,
+            Budget_Us => 600,
+            Authority => Startup.Scheduling.Value,
+            OK        => RT_OK);
+      end if;
 
-   loop
-      exit when VST_Node.Shutting_Down;
+      OK := True;
+   end Init_Osc;
+
+   procedure Step_Osc
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Now);
+      Block         : VST_Audio_Ring.Audio_Block;
+      Backpressured : Boolean := False;
+      Now_Rd        : CuBit.Monotonic.Reading;
+      Now_Us        : Unsigned_64;
+      Target_Us     : Unsigned_64;
+   begin
+      if VST_Node.Shutting_Down then
+         Done := True;
+         return;
+      end if;
 
       --  Always drain live MIDI_Event inlet so note/gate state stays current
       --  even before an audio consumer connects.
@@ -332,6 +341,10 @@ begin
          --  Wait for downstream ring space BEFORE rendering so Produced_TSC
          --  measures fresh audio latency rather than idle wait time.
          VST_Node.Wait_Outlet_Ready (Max_Wait_Us => 25_000, Backpressured => Backpressured);
+         if VST_Node.Shutting_Down then
+            Done := True;
+            return;
+         end if;
 
          --  Drain any MIDI events that arrived while waiting on downstream
          --  backpressure so keypresses take effect on this exact 1.33 ms block.
@@ -381,5 +394,18 @@ begin
             end if;
          end if;
       end if;
-   end loop;
+
+      if VST_Node.Shutting_Down then
+         Done := True;
+      end if;
+   end Step_Osc;
+
+   package Osc_App is new CuBit.Foundation.App
+     (Route_Console_To_Logstore => True,
+      Skip_Activity_Wait        => True,
+      Init                      => Init_Osc,
+      Step                      => Step_Osc,
+      Quiesce                   => VST_Node.Stop);
+begin
+   Osc_App.Run;
 end Main;

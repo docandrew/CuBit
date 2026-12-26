@@ -5,10 +5,13 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Unchecked_Deallocation;
+with CuBit.Foundation.Contracts.HWKey;
+with CuBit.HWKey.Client;
 with CuBit.Login_Helper_Client;
 with CuBit.Login_Helper_Protocol;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Net_Channel_Layout;
+with CuBit.Secure_Zero;
 with CuBit.UI_Metrics;
 with CuBit.UI.Icons;
 with CuBit.UI.Keycaps;
@@ -35,8 +38,12 @@ package body CuSSH_View is
    package Term    renames CuBit.UI.Terminal;
    package NCL     renames CuBit.Net_Channel_Layout;
    package HP      renames HWKey_Protocol;
+   package CH      renames CuBit.Foundation.Contracts.HWKey;
+   package HWC     renames CuBit.HWKey.Client;
    package LHC     renames CuBit.Login_Helper_Client;
    package LHP     renames CuBit.Login_Helper_Protocol;
+
+   use type HWC.Outcome_Kind;
 
    use type CuBit.UI.Controls.Pointer_Action;
    use type CuBit.UI.Controls.Control_ID;
@@ -247,21 +254,25 @@ package body CuSSH_View is
    end Wipe_Tab_SK_PIN;
 
    procedure Refresh_HWKey_Status (App : in out App_State) is
-      Msg : Message;
-      Tag : MessageTag;
+      Flags, Gen, Auth, Removals : Unsigned_64 := 0;
+      Outcome : HWC.Call_Outcome;
    begin
       App.FIDO2_Detected := False;
       if not App.Has_HWKey or else not CuBit.Handles.Valid (App.HWKey_EP) then
          return;
       end if;
-      Msg :=
-        (tag => (label => HP.Op_Status, length => 0,
-                 protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0, words => [others => 0], senderDomain => <>);
-      Tag := capCall (App.HWKey_EP, Msg, Deadline_After (150));
-      if Tag /= NULL_TAG and then Tag.label = HP.Reply_OK then
+      HWC.Get_Status
+        (Target      => App.HWKey_EP,
+         Flags       => Flags,
+         Generation  => Gen,
+         Auth_Info   => Auth,
+         Removals    => Removals,
+         Outcome     => Outcome,
+         Deadline_Ms => 150);
+      pragma Unreferenced (Gen, Auth, Removals);
+      if HWC.Succeeded (Outcome) then
          App.FIDO2_Detected :=
-           (Msg.words (0) and (HP.Flag_FIDO2_Present or HP.Flag_FIDO2_Ready))
+           (Flags and (HP.Flag_FIDO2_Present or HP.Flag_FIDO2_Ready))
              = (HP.Flag_FIDO2_Present or HP.Flag_FIDO2_Ready);
       end if;
    end Refresh_HWKey_Status;
@@ -322,8 +333,8 @@ package body CuSSH_View is
       Retries_Left : out    Natural;
       Status_Code  : out    Unsigned_64)
    is
-      Msg : Message;
-      Tag : MessageTag;
+      Reply_W : CuBit.Messages.MessageWords;
+      Outcome : HWC.Call_Outcome;
    begin
       Keys_Out := [others => (others => <>)];
       Key_Count := 0;
@@ -338,36 +349,33 @@ package body CuSSH_View is
          Status_Code := HP.FIDO2_Bad_PIN;
          return;
       end if;
+      CuBit.Secure_Zero.Wipe_Span
+        (App.HWKey_Loan.Base, Natural (CuBit.Memory_Loans.Byte_Length (App.HWKey_Loan)));
       declare
          Loan_PIN : String (1 .. PIN'Length)
            with Import, Address => App.HWKey_Loan.Base;
       begin
          Loan_PIN := PIN;
       end;
-      Msg :=
-        (tag => (label => HP.Op_FIDO2_List_Keys, length => 1,
-                 protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0,
-         words => [0 => Unsigned_64 (PIN'Length), others => 0],
-         senderDomain => <>);
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (App.HWKey_EP, Msg, App.HWKey_Loan, Writable => True,
-         Deadline => Deadline_After (15_000));
-      if Tag = NULL_TAG or else Tag.label /= HP.Reply_OK then
-         --  Scrub loan buffer on IPC error in case PIN was never cleared.
-         declare
-            Loan_PIN : String (1 .. PIN'Length)
-              with Import, Address => App.HWKey_Loan.Base;
-         begin
-            Loan_PIN := [others => ' '];
-            pragma Inspection_Point (Loan_PIN);
-         end;
+      HWC.Call_Contract
+        (Target      => App.HWKey_EP,
+         Op          => CH.Op_FIDO2_List_Keys,
+         Words       => [0 => Unsigned_64 (PIN'Length), others => 0],
+         Word_Count  => 1,
+         Loan        => App.HWKey_Loan,
+         Reply_Words => Reply_W,
+         Outcome     => Outcome,
+         Deadline_Ms => 15_000,
+         Wipe_After  => False);
+      if Outcome.Kind /= HWC.Done then
+         CuBit.Secure_Zero.Wipe_Span
+           (App.HWKey_Loan.Base, Natural (CuBit.Memory_Loans.Byte_Length (App.HWKey_Loan)));
          Status_Code := HP.FIDO2_Transport_Err;
          return;
       end if;
-      Status_Code := Msg.words (0);
-      Key_Count := Natural (Unsigned_64'Min (Msg.words (1), Unsigned_64 (HP.Max_FIDO2_SSH_Keys)));
-      Retries_Left := Natural (Unsigned_64'Min (Msg.words (2), 99));
+      Status_Code := Reply_W (0);
+      Key_Count := Natural (Unsigned_64'Min (Reply_W (1), Unsigned_64 (HP.Max_FIDO2_SSH_Keys)));
+      Retries_Left := Natural (Unsigned_64'Min (Reply_W (2), 99));
       if Status_Code = HP.FIDO2_OK and then Key_Count > 0 then
          declare
             Wire : HP.SSH_Key_Wire_List with Import, Address => App.HWKey_Loan.Base;
@@ -375,6 +383,8 @@ package body CuSSH_View is
             Keys_Out := Wire;
          end;
       end if;
+      CuBit.Secure_Zero.Wipe_Span
+        (App.HWKey_Loan.Base, Natural (CuBit.Memory_Loans.Byte_Length (App.HWKey_Loan)));
    end HWKey_List_SSH_Keys;
 
    procedure HWKey_Sign_SSH
@@ -390,8 +400,8 @@ package body CuSSH_View is
       Retries_Left : out    Natural;
       Status_Code  : out    Unsigned_64)
    is
-      Msg : Message;
-      Tag : MessageTag;
+      Reply_W : CuBit.Messages.MessageWords;
+      Outcome : HWC.Call_Outcome;
    begin
       Sig_Out := [others => 0];
       Flags_Out := 0;
@@ -406,6 +416,8 @@ package body CuSSH_View is
       then
          return;
       end if;
+      CuBit.Secure_Zero.Wipe_Span
+        (App.HWKey_Loan.Base, Natural (CuBit.Memory_Loans.Byte_Length (App.HWKey_Loan)));
       declare
          Wire : HP.SSH_Sign_Wire_Buffer with Import, Address => App.HWKey_Loan.Base;
       begin
@@ -418,37 +430,38 @@ package body CuSSH_View is
          Wire.Cred_ID := Cred_ID;
          Wire.Signature := [others => 0];
       end;
-      Msg :=
-        (tag => (label => HP.Op_FIDO2_Sign_SSH, length => 2,
-                 protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0,
-         words =>
+      --  Allow generous 35 seconds for physical YubiKey touch.
+      HWC.Call_Contract
+        (Target      => App.HWKey_EP,
+         Op          => CH.Op_FIDO2_Sign_SSH,
+         Words       =>
            [0 => Unsigned_64 (PIN'Length),
             1 => Unsigned_64 (Cred_ID_Len),
             others => 0],
-         senderDomain => <>);
-      --  Allow generous 35 seconds for physical YubiKey touch.
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (App.HWKey_EP, Msg, App.HWKey_Loan, Writable => True,
-         Deadline => Deadline_After (35_000));
-      declare
-         Wire : HP.SSH_Sign_Wire_Buffer with Import, Address => App.HWKey_Loan.Base;
-      begin
-         Wire.PIN := [others => ' '];
-         pragma Inspection_Point (Wire);
-         if Tag = NULL_TAG or else Tag.label /= HP.Reply_OK then
-            Status_Code := HP.FIDO2_Transport_Err;
-            return;
-         end if;
-         Status_Code := Msg.words (0);
+         Word_Count  => 2,
+         Loan        => App.HWKey_Loan,
+         Reply_Words => Reply_W,
+         Outcome     => Outcome,
+         Deadline_Ms => 35_000,
+         Wipe_After  => False);
+      if Outcome.Kind = HWC.Done then
+         Status_Code := Reply_W (0);
          if Status_Code = HP.FIDO2_OK then
-            Sig_Out := Wire.Signature;
-            Flags_Out := Unsigned_8 (Msg.words (1) and 16#FF#);
-            Counter_Out := Unsigned_32 (Msg.words (2) and 16#FFFF_FFFF#);
+            declare
+               Wire : HP.SSH_Sign_Wire_Buffer with Import, Address => App.HWKey_Loan.Base;
+            begin
+               Sig_Out := Wire.Signature;
+            end;
+            Flags_Out := Unsigned_8 (Reply_W (1) and 16#FF#);
+            Counter_Out := Unsigned_32 (Reply_W (2) and 16#FFFF_FFFF#);
          else
-            Retries_Left := Natural (Unsigned_64'Min (Msg.words (1), 99));
+            Retries_Left := Natural (Unsigned_64'Min (Reply_W (1), 99));
          end if;
-      end;
+      else
+         Status_Code := HP.FIDO2_Transport_Err;
+      end if;
+      CuBit.Secure_Zero.Wipe_Span
+        (App.HWKey_Loan.Base, Natural (CuBit.Memory_Loans.Byte_Length (App.HWKey_Loan)));
    end HWKey_Sign_SSH;
 
    function FIDO2_Error_Text (St : Unsigned_64; Retries : Natural) return String is
@@ -715,7 +728,6 @@ package body CuSSH_View is
       Out_S : String (1 .. 1536) := [others => ' '];
       Out_L : Natural := 0;
       OK    : Boolean;
-      pragma Unreferenced (OK);
    begin
       if N = 0 then
          return;
@@ -3972,7 +3984,6 @@ package body CuSSH_View is
       MY      : constant Natural := (if App.Height > MH then (App.Height - MH) / 3 else 8);
       Box     : constant Rect := (x => MX, y => MY, w => MW, h => MH);
       Ign_Cls : Rect;
-      pragma Unreferenced (Ign_Cls);
    begin
       Draw_Dialog_Frame
         (C, Box, Colors, "Confirm on Security Key", Title_H,

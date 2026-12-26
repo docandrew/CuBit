@@ -12,7 +12,6 @@
 --  through one-way capability IPC; control operations use capCall.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.Console_Route;
 with Interfaces; use Interfaces;
 with System;
 with System.Storage_Elements; use System.Storage_Elements;
@@ -21,6 +20,11 @@ with CCL.IPC;
 with CCL.IPC.Audio_Contract;
 with CCL.IPC.Server;
 with CCL.IPC.Wire;
+with CuBit.Foundation;
+with CuBit.Foundation.Authority_Policy;
+with CuBit.Foundation.Contracts.Mixer;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Futex_Locks;
 with CuBit.Handles;
@@ -44,13 +48,16 @@ with CuBit.Bluetooth_Protocol;
 with CuBit.Benchmark_Clock;
 with CuBit.Timing_Histograms;
 
-with CuBit.Handles.Devices;
 with Startup;
 with CuBit.Monotonic;
 
 procedure main is
    use ASCII;
-   package Clock renames CuBit.Benchmark_Clock;
+   package F      renames CuBit.Foundation;
+   package FAP    renames CuBit.Foundation.Authority_Policy;
+   package CM     renames CuBit.Foundation.Contracts.Mixer;
+   package RT     renames CuBit.Foundation.Runtime;
+   package Clock  renames CuBit.Benchmark_Clock;
    package Timing renames CuBit.Timing_Histograms;
    Mix_Timing, Publication_Timing : Timing.Histogram;
    --  Each period's handling, from its notification's receipt to the
@@ -120,31 +127,53 @@ procedure main is
       if Ordinal = 1 then
          --  latency: end-to-end multi-process pipeline latency + underruns
          declare
-            Cnt : constant Natural := Timing.Count (Mixer.VST_Pipeline_Timing);
-            P50 : constant Unsigned_64 :=
-              (if Cnt > 0 then Ticks_To_Us (Timing.Quantile_Upper (Mixer.VST_Pipeline_Timing, 50)) else 0);
-            P99 : constant Unsigned_64 :=
-              (if Cnt > 0 then Ticks_To_Us (Timing.Quantile_Upper (Mixer.VST_Pipeline_Timing, 99)) else 0);
-            Max : constant Unsigned_64 :=
-              (if Cnt > 0 then Ticks_To_Us (Timing.Maximum (Mixer.VST_Pipeline_Timing)) else 0);
-            Line : constant String :=
-              "inlets=" & U64_Img (Unsigned_64 (Mixer.VST_Active_Count)) &
-              " blocks=" & U64_Img (Mixer.VST_Total_Blocks) &
-              " underruns=" & U64_Img (Mixer.VST_Total_Underruns) &
-              " e2e_p50_us=" & U64_Img (P50) &
-              " e2e_p99_us=" & U64_Img (P99) &
-              " e2e_max_us=" & U64_Img (Max);
+            Cnt           : Natural;
+            P50, P99, Max : Unsigned_64;
+            Inlets        : Unsigned_64;
+            Blocks        : Unsigned_64;
+            Underruns     : Unsigned_64;
          begin
-            Reply := CCL.IPC.Wire.Ok_Text_Reply (Line);
+            CuBit.Futex_Locks.Lock (Mix_Lock);
+            Cnt := Timing.Count (Mixer.VST_Pipeline_Timing);
+            P50 :=
+              (if Cnt > 0 then Ticks_To_Us (Timing.Quantile_Upper (Mixer.VST_Pipeline_Timing, 50)) else 0);
+            P99 :=
+              (if Cnt > 0 then Ticks_To_Us (Timing.Quantile_Upper (Mixer.VST_Pipeline_Timing, 99)) else 0);
+            Max :=
+              (if Cnt > 0 then Ticks_To_Us (Timing.Maximum (Mixer.VST_Pipeline_Timing)) else 0);
+            Inlets    := Unsigned_64 (Mixer.VST_Active_Count);
+            Blocks    := Mixer.VST_Total_Blocks;
+            Underruns := Mixer.VST_Total_Underruns;
+            CuBit.Futex_Locks.Unlock (Mix_Lock);
+            Reply := CCL.IPC.Wire.Ok_Text_Reply
+              ("inlets=" & U64_Img (Inlets) &
+               " blocks=" & U64_Img (Blocks) &
+               " underruns=" & U64_Img (Underruns) &
+               " e2e_p50_us=" & U64_Img (P50) &
+               " e2e_p99_us=" & U64_Img (P99) &
+               " e2e_max_us=" & U64_Img (Max));
          end;
       elsif Ordinal = 2 then
+         CuBit.Futex_Locks.Lock (Mix_Lock);
          Mixer.Reset_VST_Stats;
+         CuBit.Futex_Locks.Unlock (Mix_Lock);
          Reply := CCL.IPC.Wire.Ok_Text_Reply ("stats reset");
       elsif Ordinal = 3 then
-         Reply := CCL.IPC.Wire.Ok_Text_Reply
-           ("mixer inlets=" & U64_Img (Unsigned_64 (Mixer.VST_Active_Count)) &
-            " level=" & U64_Img (Unsigned_64 (Mixer.Master.Level)) &
-            " hda=" & (if hdaRunning then "running" else "idle"));
+         declare
+            Inlets  : Unsigned_64;
+            Level   : Unsigned_64;
+            Running : Boolean;
+         begin
+            CuBit.Futex_Locks.Lock (Mix_Lock);
+            Inlets  := Unsigned_64 (Mixer.VST_Active_Count);
+            Level   := Unsigned_64 (Mixer.Master.Level);
+            Running := hdaRunning;
+            CuBit.Futex_Locks.Unlock (Mix_Lock);
+            Reply := CCL.IPC.Wire.Ok_Text_Reply
+              ("mixer inlets=" & U64_Img (Inlets) &
+               " level=" & U64_Img (Level) &
+               " hda=" & (if Running then "running" else "idle"));
+         end;
       else
          Reply := CCL.IPC.Wire.Unsupported_Op_Reply;
       end if;
@@ -154,58 +183,62 @@ procedure main is
      (Service_State => Mixer_CCL_State,
       Execute_Op    => Execute_Mixer_CCL_Op);
 
-   --  IPC labels
-   OP_AUDIO_OPEN     : constant Unsigned_32 := 16#0500#;
-   OP_AUDIO_CLOSE    : constant Unsigned_32 := 16#0501#;
-   OP_AUDIO_SET_VOL  : constant Unsigned_32 := 16#0502#;
-   OP_AUDIO_GET_VOL  : constant Unsigned_32 := 16#0503#;
-   OP_AUDIO_SET_PAN  : constant Unsigned_32 := 16#0504#;
-   OP_AUDIO_SET_FMT  : constant Unsigned_32 := 16#0505#;
-   OP_AUDIO_WAKE     : constant Unsigned_32 := 16#0506#;
-   OP_AUDIO_PLAYBACK : constant Unsigned_32 := 16#0509#;
-   OP_AUDIO_HW_INIT  : constant Unsigned_32 := 16#0510#;
-   OP_AUDIO_HW_START : constant Unsigned_32 := 16#0511#;
-   OP_AUDIO_HW_STOP  : constant Unsigned_32 := 16#0512#;
+   --  IPC labels (static constants for case dispatch)
+   OP_AUDIO_OPEN      : constant Unsigned_32 := Unsigned_32 (CM.Op_Audio_Open_Label);
+   OP_AUDIO_CLOSE     : constant Unsigned_32 := Unsigned_32 (CM.Op_Audio_Close_Label);
+   OP_AUDIO_SET_VOL   : constant Unsigned_32 := Unsigned_32 (CM.Op_Audio_Set_Vol_Label);
+   OP_AUDIO_GET_VOL   : constant Unsigned_32 := Unsigned_32 (CM.Op_Audio_Get_Vol_Label);
+   OP_AUDIO_SET_PAN   : constant Unsigned_32 := Unsigned_32 (CM.Op_Audio_Set_Pan_Label);
+   OP_AUDIO_SET_FMT   : constant Unsigned_32 := Unsigned_32 (CM.Op_Audio_Set_Fmt_Label);
+   OP_AUDIO_WAKE      : constant Unsigned_32 := Unsigned_32 (CM.Op_Audio_Wake_Label);
+   OP_AUDIO_PLAYBACK  : constant Unsigned_32 := Unsigned_32 (CM.Op_Audio_Playback_Label);
+   OP_AUDIO_HW_INIT   : constant Unsigned_32 := 16#0510#;
+   OP_AUDIO_HW_START  : constant Unsigned_32 := 16#0511#;
+   OP_AUDIO_HW_STOP   : constant Unsigned_32 := 16#0512#;
    OP_AUDIO_HW_PERIOD : constant Unsigned_32 := 16#0516#;
    REPLY_OK           : constant Unsigned_32 := 16#F000#;
    REPLY_ERR          : constant Unsigned_32 := 16#F001#;
-
-   --  Capability slots (assigned by devmgr)
-
-   msg         : Message;
-   from        : Process_ID;
 
    --  The HDA driver's endpoint, or the null handle without audio hardware
    --  (its manifest's optional "hda" binding): calls through it fail.
    function HDA_Endpoint return CuBit.Handles.Endpoint is
      (if Startup.Hda.Present then Startup.Hda.Value else CuBit.Handles.No_Endpoint);
-   ret         : Unsigned_64;
-   mixBuf      : Mixer.MixBuffer;
-   mixFrames   : Natural;
-   dmaRingAddr : Unsigned_64 := 0;
-   periodBytes : Unsigned_32 := 0;
-   periodCount : Natural := 0;
+
+   mixBuf             : Mixer.MixBuffer;
+   mixFrames          : Natural;
+   HDA_DMA_Mem        : CuBit.Handles.Memory_Objects.Memory :=
+     CuBit.Handles.Memory_Objects.No_Memory;
+   dmaRingAddr        : Unsigned_64 := 0;
+   periodBytes        : Unsigned_32 := 0;
+   periodCount        : Natural := 0;
    lastPeriodSequence : Unsigned_64 := 0;
-   statsStartMs : Unsigned_64 := 0;
-   statsPeriods : Unsigned_64 := 0;
+   statsStartMs       : Unsigned_64 := 0;
+   statsPeriods       : Unsigned_64 := 0;
    statsActivePeriods : Unsigned_64 := 0;
    statsSilentPeriods : Unsigned_64 := 0;
    statsMissedPeriods : Unsigned_64 := 0;
    statsUnderrunsLast : Unsigned_64 := 0;
-   periodIRQObserved : Boolean := False;
-   hdaPID : Process_ID := No_Process;
+   periodIRQObserved  : Boolean := False;
+   hdaPID             : Process_ID := No_Process;
+   BT_Sink_Owner_PID  : Unsigned_64 := 0;
+   USB_Stop_Flag      : Unsigned_32 := 0 with Atomic;
+   USB_Thread_Done    : Unsigned_32 := 0 with Atomic;
+   USB_Thread_Started : Boolean := False;
 
-   function clientRequestAllowed return Boolean is
+   function clientRequestAllowed
+     (From : Process_ID;
+      Req  : Message) return Boolean
+   is
       Owners     : Mixer_Control.Owner_Table (Mixer.streams'Range);
       Is_Capture : Mixer_Control.Capture_Table (Mixer.streams'Range);
       Flags      : constant Unsigned_8 :=
-        (if msg.tag.label = OP_AUDIO_OPEN
-           and then msg.tag.ipc.Accepts_Capability
-           and then not msg.tag.ipc.Capability_Transferred
-           and then not msg.tag.ipc.Capability_Refused
-           and then not msg.tag.ipc.Capability_Offered
-         then Unsigned_8 (msg.tag.protocol)
-         else CuBit.Messages.Flag_Byte (msg.tag));
+        (if Req.tag.label = OP_AUDIO_OPEN
+           and then Req.tag.ipc.Accepts_Capability
+           and then not Req.tag.ipc.Capability_Transferred
+           and then not Req.tag.ipc.Capability_Refused
+           and then not Req.tag.ipc.Capability_Offered
+         then Unsigned_8 (Req.tag.protocol)
+         else CuBit.Messages.Flag_Byte (Req.tag));
    begin
       for I in Owners'Range loop
          Owners (I) := (if Mixer.streams (I).active then Mixer.streams (I).pid else 0);
@@ -213,18 +246,18 @@ procedure main is
            Mixer.streams (I).active and then Mixer.streams (I).direction = Mixer.DIRECTION_INPUT;
       end loop;
       return Mixer_Control.Allowed
-        (Label              => msg.tag.label,
-         Length             => msg.tag.length,
+        (Label              => Req.tag.label,
+         Length             => Req.tag.length,
          Flags              => Flags,
-         Reserved           => msg.tag.reserved,
-         Data               => [msg.words (0), msg.words (1), msg.words (2), msg.words (3)],
-         Caller             => To_Word (from),
-         Authority_Tag      => msg.authorityTag,
+         Reserved           => Req.tag.reserved,
+         Data               => [Req.words (0), Req.words (1), Req.words (2), Req.words (3)],
+         Caller             => To_Word (From),
+         Authority_Tag      => Req.authorityTag,
          Playback_Authority => CuBit.Audio_Control.Playback_Authority_Tag,
          Capture_Authority  => CuBit.Audio_Control.Capture_Authority_Tag,
          Owners             => Owners,
          Stream_Is_Capture  => Is_Capture) and then
-        (msg.tag.label /= OP_AUDIO_OPEN or else Any_Output_Ready);
+        (Req.tag.label /= OP_AUDIO_OPEN or else Any_Output_Ready);
    end clientRequestAllowed;
 
    procedure printDec (val : Unsigned_64) is
@@ -312,22 +345,22 @@ procedure main is
       statsUnderrunsLast := underruns;
    end maybePrintStats;
 
-   procedure sendReply (label : Unsigned_32;
+   procedure sendReply (To    : Process_ID;
+                        label : Unsigned_32;
                         w0    : Unsigned_64 := 0;
                         w1    : Unsigned_64 := 0;
                         w2    : Unsigned_64 := 0;
                         w3    : Unsigned_64 := 0)
    is
-      ignore : Unsigned_64;
    begin
-      --  The request just received from from (its current reply).
-      ignore := reply (from,
-         (tag => (label  => label,
-                  length => 4,
-                  protocol  => 0, ipc => <>,
-                  reserved  => 0),
-          authorityTag => 0,
-          words => [0 => w0, 1 => w1, 2 => w2, 3 => w3], senderDomain => <>));
+      RT.Reply_Message
+        (To     => To,
+         Label  => F.Operation_Label (label),
+         Length => 4,
+         W0     => w0,
+         W1     => w1,
+         W2     => w2,
+         W3     => w3);
    end sendReply;
 
    procedure mixIntoPeriod (slot : Natural) is
@@ -386,7 +419,7 @@ procedure main is
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
          words => [others => 0], senderDomain => <>);
-      ctlMsg.tag := capCall (HDA_Endpoint, ctlMsg, CuBit.Messages.Wait_Forever);
+      ctlMsg.tag := capCall (HDA_Endpoint, ctlMsg, CuBit.Messages.Deadline_After (5_000));
       if ctlMsg.tag.label = REPLY_OK then
          hdaRunning := True;
          --  HDA returns its pre-start completion baseline. Old queued events
@@ -412,7 +445,7 @@ procedure main is
                  protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0,
          words => [others => 0], senderDomain => <>);
-      ctlMsg.tag := capCall (HDA_Endpoint, ctlMsg, CuBit.Messages.Wait_Forever);
+      ctlMsg.tag := capCall (HDA_Endpoint, ctlMsg, CuBit.Messages.Deadline_After (1_000));
       if ctlMsg.tag.label = REPLY_OK then
          hdaRunning := False;
          -- The measured stream has stopped; no per-sample serial output.
@@ -637,9 +670,14 @@ procedure main is
       BT_Next_Ms : Unsigned_64 := 0;
       BT_Phase   : Natural range 0 .. 2 := 0;
    begin
-      --  Wait briefly so devmgr finishes bootstrap and enters its service loop.
-      CuBit.Waits.Sleep_For (500);
+      --  Wait briefly so devmgr finishes bootstrap and enters its service loop,
+      --  while checking shutdown promptly.
+      for Wait_Step in 1 .. 20 loop
+         exit when USB_Stop_Flag /= 0 or else RT.Stop_Requested;
+         CuBit.Waits.Sleep_For (25);
+      end loop;
       loop
+         exit when USB_Stop_Flag /= 0 or else RT.Stop_Requested;
          Now_Ms := CuBit.Monotonic.Milliseconds;
          if Last_Poll_Ms = 0 or else Now_Ms >= Last_Poll_Ms + 500 then
             Last_Poll_Ms := Now_Ms;
@@ -714,6 +752,7 @@ procedure main is
                   Step  : constant Unsigned_64 := (if BT_Phase = 2 then 6 else 5);
                   pragma Unreferenced (Mixed);
                begin
+                  pragma Warnings (Off, "condition is always False");
                   pragma Compile_Time_Error
                     (Mixer.MIX_FRAMES / VST_Audio_Ring.Block_Frames
                      /= Natural (CuBit.Bluetooth_Protocol.A2DP_Mixer_Period_Blocks),
@@ -722,6 +761,7 @@ procedure main is
                     (VST_Audio_Ring.Slot_Count
                      /= Natural (CuBit.Bluetooth_Protocol.A2DP_Ring_Capacity_Blocks),
                      "VST_Audio_Ring capacity must match CuBit.Bluetooth_Protocol contract");
+                  pragma Warnings (On, "condition is always False");
                   CuBit.Futex_Locks.Lock (Mix_Lock);
                   if Mixer.BT_Needs_Pump
                     and then Mixer.BT_Ring_Queued
@@ -745,173 +785,247 @@ procedure main is
             CuBit.Waits.Sleep_For (20);
          end if;
       end loop;
-   end USB_Output_Thread;
 
-begin
-   --  ABI-002: debug text into its logstore ring, never the kernel console;
-   --  queued until devmgr introduces logstore (CuBit.Late_Introduction).
-   CuBit.Console_Route.Route_Named ("logstore");
-   --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
-   --  the process when a receive returns it (CuBit.Messages).
-   CuBit.Messages.Exit_On_Stop;
-   Mixer.Master.Level := 70;
-   debugPrint ("mixer: starting" & ASCII.LF);
-
-   --  The real-time reservation its manifest's scheduling binding covers.
-   ret := CuBit.Handles.Devices.Reserve_Realtime
-      (Period_Us => 5_000,   --  One 256-frame period is about 5.3 ms at 48 kHz.
-       Budget_Us => 1_500,   --  Mix and submit one short audio period.
-       Flags     => 0,
-       Authority => Startup.Scheduling);
-   if ret = Unsigned_64'Last then
-      debugPrint ("mixer: latency contract rejected" & ASCII.LF);
-   end if;
-
-   --  Pre-allocate CAP_MEMORY ring buffers for all stream slots.
-   declare
-      package MO renames CuBit.Handles.Memory_Objects;
-      use type Memory_Object_ABI.Outcome;
-      mapped : System.Address;
-      allOK  : Boolean := True;
-   begin
-      for i in 0 .. Mixer.MAX_STREAMS - 1 loop
-         if MO.Create (MO.Own_Process, Mixer.RING_PAGES, Writable => True,
-                       Item => Mixer.ringBufMem (i), Grant => True) = Memory_Object_ABI.Done
-           and then MO.Map (Mixer.ringBufMem (i), Writable => True, Address => mapped)
-                      = Memory_Object_ABI.Done
-           and then System."/=" (mapped, System.Null_Address)
-         then
-            Mixer.ringBufBase (i) := Unsigned_64 (To_Integer (mapped));
-         else
-            allOK := False;
+      if MO.Valid (USB_Out_Mem) then
+         declare
+            Ignore_MO : Memory_Object_ABI.Outcome;
+            Ignore_B  : Boolean;
+            pragma Unreferenced (Ignore_MO, Ignore_B);
+         begin
+            if USB_Out_Addr /= System.Null_Address then
+               Ignore_MO := MO.Unmap (USB_Out_Mem);
+               USB_Out_Addr := System.Null_Address;
+            end if;
+            Ignore_B := MO.Close (USB_Out_Mem);
+            USB_Out_Mem := MO.No_Memory;
+         end;
+      end if;
+      for I in 1 .. Ctrl_Count loop
+         if H.Valid (Controllers (I)) then
+            declare
+               Ignore_C : HIPC.Close_Result;
+               pragma Unreferenced (Ignore_C);
+            begin
+               Ignore_C := HIPC.Close (Controllers (I));
+               Controllers (I) := H.No_Endpoint;
+            end;
          end if;
       end loop;
-      if allOK then
-         debugPrint ("mixer: ring buffers allocated" & ASCII.LF);
-      else
-         debugPrint ("mixer: ring buffer allocation failed" & ASCII.LF);
-      end if;
-   end;
+      USB_Thread_Done := 1;
+   end USB_Output_Thread;
 
-   --  Ask HDA to share only its DMA-visible PCM period page as CAP_MEMORY.
-   --  Descriptor, CORB/RIRB, and MMIO pages remain inaccessible here.
-   declare
-      package HIPC renames CuBit.Handles.IPC;
-      initMsg : Message;
-      bytes   : Unsigned_64;
-      count   : Unsigned_64;
-      callRes : HIPC.Call_Result;
-      dmaMem  : CuBit.Handles.Memory_Objects.Memory;
-      mappedAddress : System.Address := System.Null_Address;
-      mappedBytes : Unsigned_64 := 0;
-      acquired : Boolean := False;
+   procedure Init_Mixer (OK : out Boolean) is
+      RT_OK : Boolean := False;
    begin
-      initMsg :=
-        (tag => (label => OP_AUDIO_HW_INIT, length => 0,
-                 protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0,
-         words => [others => 0], senderDomain => <>);
-      callRes := HIPC.Call_With
-        (HDA_Endpoint, initMsg, CuBit.Messages.Wait_Forever, [], Capacity => 1);
+      Mixer.Master.Level := 70;
+      debugPrint ("mixer: starting" & ASCII.LF);
 
-      bytes := initMsg.words (1);
-      count := initMsg.words (2);
-      if callRes.Answered and then initMsg.tag.label = REPLY_OK and then
-         callRes.Received.Count = 1 and then
-         bytes = Unsigned_64 (Mixer.MIX_FRAMES * 4) and then
-         count >= 2 and then count <= 32 and then
-         bytes * count <= 32 * 1024
-      then
-         CuBit.Memory_Loans.Map_Carried
-           (HIPC.Carried_At (callRes.Received, 1), bytes * count, Writable => True,
-            Mem => dmaMem, Base => mappedAddress, Mapped_Bytes => mappedBytes, OK => acquired);
-         if acquired then
-            dmaRingAddr := Unsigned_64 (To_Integer (mappedAddress));
-            periodBytes := Unsigned_32 (bytes);
-            periodCount := Natural (count);
-            hdaReady := True;
-            Active_Output_Raw := 1;
-            debugPrint ("mixer: acquired HDA period grant" & LF);
+      --  The real-time reservation its manifest's scheduling binding covers.
+      RT.Reserve_Realtime
+        (Period_Us => 5_000,   --  One 256-frame period is about 5.3 ms at 48 kHz.
+         Budget_Us => 1_500,   --  Mix and submit one short audio period.
+         Authority => Startup.Scheduling,
+         OK        => RT_OK);
+      if not RT_OK then
+         debugPrint ("mixer: latency contract rejected" & ASCII.LF);
+      end if;
+
+      --  Pre-allocate CAP_MEMORY ring buffers for all stream slots.
+      declare
+         package MO renames CuBit.Handles.Memory_Objects;
+         use type Memory_Object_ABI.Outcome;
+         mapped : System.Address;
+         allOK  : Boolean := True;
+      begin
+         for i in 0 .. Mixer.MAX_STREAMS - 1 loop
+            if MO.Create (MO.Own_Process, Mixer.RING_PAGES, Writable => True,
+                          Item => Mixer.ringBufMem (i), Grant => True) = Memory_Object_ABI.Done
+              and then MO.Map (Mixer.ringBufMem (i), Writable => True, Address => mapped)
+                         = Memory_Object_ABI.Done
+              and then System."/=" (mapped, System.Null_Address)
+            then
+               Mixer.ringBufBase (i) := Unsigned_64 (To_Integer (mapped));
+            else
+               allOK := False;
+            end if;
+         end loop;
+         if allOK then
+            debugPrint ("mixer: ring buffers allocated" & ASCII.LF);
          else
-            debugPrint ("mixer: HDA period grant acquisition failed" & LF);
+            debugPrint ("mixer: ring buffer allocation failed" & ASCII.LF);
          end if;
-      else
-         debugPrint ("mixer: HDA period grant failed" & LF);
-      end if;
-   end;
+      end;
 
-   --  Register as mixer driver
-   hdaPID := Registered_Driver (DRIVER_HDA);
-   ret := registerDriver (DRIVER_MIXER, Startup.Registration);
+      --  Ask HDA to share only its DMA-visible PCM period page as CAP_MEMORY.
+      --  Descriptor, CORB/RIRB, and MMIO pages remain inaccessible here.
+      declare
+         package HIPC renames CuBit.Handles.IPC;
+         initMsg       : Message;
+         bytes         : Unsigned_64;
+         count         : Unsigned_64;
+         callRes       : HIPC.Call_Result;
+         dmaMem        : CuBit.Handles.Memory_Objects.Memory;
+         mappedAddress : System.Address := System.Null_Address;
+         mappedBytes   : Unsigned_64 := 0;
+         acquired      : Boolean := False;
+      begin
+         initMsg :=
+           (tag => (label => OP_AUDIO_HW_INIT, length => 0,
+                    protocol => 0, ipc => <>, reserved => 0),
+            authorityTag => 0,
+            words => [others => 0], senderDomain => <>);
+         callRes := HIPC.Call_With
+           (HDA_Endpoint, initMsg, CuBit.Messages.Deadline_After (5_000), [], Capacity => 1);
 
-   --  Signal devmgr that we are ready
-   declare
-      OP_READY       : constant Unsigned_32 := 16#FF00#;
-      ignore : MessageTag;
-   begin
-      ignore := capSend (Startup.Ready,
-         (tag      => (label => OP_READY, length => 0,
-                       protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0,
-          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
-   end;
+         bytes := initMsg.words (1);
+         count := initMsg.words (2);
+         if callRes.Answered and then initMsg.tag.label = REPLY_OK and then
+            callRes.Received.Count = 1 and then
+            bytes = Unsigned_64 (Mixer.MIX_FRAMES * 4) and then
+            count >= 2 and then count <= 32 and then
+            bytes * count <= 32 * 1024
+         then
+            CuBit.Memory_Loans.Map_Carried
+              (HIPC.Carried_At (callRes.Received, 1), bytes * count, Writable => True,
+               Mem => dmaMem, Base => mappedAddress, Mapped_Bytes => mappedBytes, OK => acquired);
+            if acquired then
+               HDA_DMA_Mem := dmaMem;
+               dmaRingAddr := Unsigned_64 (To_Integer (mappedAddress));
+               periodBytes := Unsigned_32 (bytes);
+               periodCount := Natural (count);
+               hdaReady := True;
+               Active_Output_Raw := 1;
+               debugPrint ("mixer: acquired HDA period grant" & LF);
+            else
+               debugPrint ("mixer: HDA period grant acquisition failed" & LF);
+            end if;
+         else
+            debugPrint ("mixer: HDA period grant failed" & LF);
+         end if;
+      end;
 
-   debugPrint ("mixer: registered, entering service loop" & ASCII.LF);
+      hdaPID := Registered_Driver (DRIVER_HDA);
+      OK := True;
+   end Init_Mixer;
 
-   --  Start background USB audio output discovery & real-time pump thread.
-   declare
+   procedure On_Mixer_Registered is
       USB_Thread_OK : Boolean;
    begin
+      RT.Report_Driver_Ready (Startup.Ready, Ready => True);
+      debugPrint ("mixer: registered, entering service loop" & ASCII.LF);
+
+      --  Calibrate benchmark clock & initialize self-describing CCL.IPC endpoint
+      --  for com.cubit-os.mixer (Inlet "in" : AudioBlock_48k, Multiple_Producers)
+      --  after signalling OP_READY so devmgr unblocks procmgr.svc immediately.
+      Clock.Calibrate (TSC_Rate);
+      declare
+         Role_Id  : CCL.IPC.Role_Index;
+         Op_Ord   : CCL.IPC.Op_Ordinal;
+         Added    : Boolean;
+         Ignore_N : Notification_ABI.Outcome;
+      begin
+         Ignore_N := Notif.Create (Notif.Own_Process, VST_Wake_Notif);
+         pragma Unreferenced (Ignore_N);
+         CCL.IPC.Server.Initialize (CCL_Srv);
+         CCL.IPC.Server.Add_Role
+           (CCL_Srv, CCL.IPC.Audio_Contract.MIXER_ROLE_BADGE, CCL.IPC.Standard,
+            CCL.IPC.Audio_Contract.MIXER_DESCRIPTOR, Role_Id, Added);
+         if Added then
+            CCL.IPC.Server.Add_Operation
+              (CCL_Srv, Role_Id,
+               (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
+                Arg_Text_Limit => 0, Arg_Binding => <>,
+                Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 512,
+                Result_Binding => <>), Op_Ord, Added);
+            CCL.IPC.Server.Add_Operation
+              (CCL_Srv, Role_Id,
+               (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
+                Arg_Text_Limit => 0, Arg_Binding => <>,
+                Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
+                Result_Binding => <>), Op_Ord, Added);
+            CCL.IPC.Server.Add_Operation
+              (CCL_Srv, Role_Id,
+               (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
+                Arg_Text_Limit => 0, Arg_Binding => <>,
+                Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 256,
+                Result_Binding => <>), Op_Ord, Added);
+         end if;
+         pragma Unreferenced (Op_Ord, Added);
+      end;
+
+      --  Start background USB audio output discovery & real-time pump thread.
       CuBit.Threads.Start (USB_Output_Thread'Unrestricted_Access, 0, USB_Thread_OK);
-      if not USB_Thread_OK then
+      if USB_Thread_OK then
+         USB_Thread_Started := True;
+      else
          debugPrint ("mixer: USB output thread failed to start" & LF);
       end if;
-   end;
+   end On_Mixer_Registered;
 
-   --  Calibrate benchmark clock & initialize self-describing CCL.IPC endpoint
-   --  for com.cubit-os.mixer (Inlet "in" : AudioBlock_48k, Multiple_Producers).
-   Clock.Calibrate (TSC_Rate);
-   CuBit.Handles.IPC.Accept_Handles (4);
-   declare
-      use type Notification_ABI.Outcome;
-      Role_Id : CCL.IPC.Role_Index;
-      Op_Ord  : CCL.IPC.Op_Ordinal;
-      Added   : Boolean;
-      Ignore_N : Notification_ABI.Outcome;
+   procedure Quiesce_Mixer is
+      package MO renames CuBit.Handles.Memory_Objects;
+      Ignore_MO       : Memory_Object_ABI.Outcome;
+      Ignore_B        : Boolean;
+      Ignore_Detached : Boolean;
+      pragma Unreferenced (Ignore_MO, Ignore_B);
    begin
-      Ignore_N := Notif.Create (Notif.Own_Process, VST_Wake_Notif);
-      pragma Unreferenced (Ignore_N);
-      CCL.IPC.Server.Initialize (CCL_Srv);
-      CCL.IPC.Server.Add_Role
-        (CCL_Srv, CCL.IPC.Audio_Contract.MIXER_ROLE_BADGE, CCL.IPC.Standard,
-         CCL.IPC.Audio_Contract.MIXER_DESCRIPTOR, Role_Id, Added);
-      if Added then
-         CCL.IPC.Server.Add_Operation
-           (CCL_Srv, Role_Id,
-            (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
-             Arg_Text_Limit => 0, Arg_Binding => <>,
-             Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 512,
-             Result_Binding => <>), Op_Ord, Added);
-         CCL.IPC.Server.Add_Operation
-           (CCL_Srv, Role_Id,
-            (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
-             Arg_Text_Limit => 0, Arg_Binding => <>,
-             Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
-             Result_Binding => <>), Op_Ord, Added);
-         CCL.IPC.Server.Add_Operation
-           (CCL_Srv, Role_Id,
-            (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
-             Arg_Text_Limit => 0, Arg_Binding => <>,
-             Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 256,
-             Result_Binding => <>), Op_Ord, Added);
+      USB_Stop_Flag := 1;
+      if USB_Thread_Started then
+         for I in 1 .. 20 loop
+            exit when USB_Thread_Done /= 0;
+            RT.Sleep_Fallback (5);
+         end loop;
       end if;
-      pragma Unreferenced (Op_Ord, Added);
-   end;
 
-   --  Main loop: block for client control/wakeup messages or HDA completion
-   --  messages.  There is no timer polling and no synchronous per-period IPC.
-   loop
-      receive (from, msg);
+      stopHardware;
+
+      CuBit.Futex_Locks.Lock (Mix_Lock);
+      for I in Mixer.streams'Range loop
+         if Mixer.streams (I).active then
+            Mixer.closeStream (I);
+         end if;
+      end loop;
+      for I in Mixer.VST_Inlet_Index loop
+         if Mixer.VST_Inlets (I).Active then
+            Mixer.Detach_VST_Inlet (Mixer.VST_Inlets (I).Owner_PID, 0);
+         end if;
+      end loop;
+      if Mixer.Has_BT_Sink and then BT_Sink_Owner_PID /= 0 then
+         Mixer.Detach_BT_Sink (BT_Sink_Owner_PID, Ignore_Detached);
+         BT_Sink_Owner_PID := 0;
+      end if;
+      CuBit.Futex_Locks.Unlock (Mix_Lock);
+
+      for I in Mixer.ringBufMem'Range loop
+         if MO.Valid (Mixer.ringBufMem (I)) then
+            Ignore_MO := MO.Unmap (Mixer.ringBufMem (I));
+            Ignore_B  := MO.Close (Mixer.ringBufMem (I));
+            Mixer.ringBufMem (I) := MO.No_Memory;
+            Mixer.ringBufBase (I) := 0;
+         end if;
+      end loop;
+
+      if MO.Valid (HDA_DMA_Mem) then
+         Ignore_MO := MO.Unmap (HDA_DMA_Mem);
+         Ignore_B  := MO.Close (HDA_DMA_Mem);
+         HDA_DMA_Mem := MO.No_Memory;
+         dmaRingAddr := 0;
+         hdaReady := False;
+      end if;
+
+      if Notif.Valid (VST_Wake_Notif) then
+         Ignore_B := Notif.Close (VST_Wake_Notif);
+         VST_Wake_Notif := Notif.No_Waitable;
+      end if;
+   end Quiesce_Mixer;
+
+   procedure Handle_Mixer_Request
+     (from : Process_ID;
+      msg  : Message;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
       Received_At := Clock.Read_Counter;
 
       if msg.tag.label = OP_AUDIO_HW_PERIOD then
@@ -1013,9 +1127,9 @@ begin
                   Rep_View := Rep_Env;
                end;
                CuBit.Memory_Loans.Close_Mapped (Loan_Mem);
-               sendReply (REPLY_OK);
+               sendReply (from, REPLY_OK);
             else
-               sendReply (REPLY_ERR);
+               sendReply (from, REPLY_ERR);
             end if;
          end;
 
@@ -1099,13 +1213,13 @@ begin
 
             if Attached then
                startHardware;
-               sendReply (REPLY_OK, Unsigned_64 (Slot_Out), Gen);
+               sendReply (from, REPLY_OK, Unsigned_64 (Slot_Out), Gen);
             else
                if MO.Valid (New_Mem) then
                   Ignore_MO := MO.Unmap (New_Mem);
                   Ignore_B := MO.Close (New_Mem);
                end if;
-               sendReply (REPLY_ERR);
+               sendReply (from, REPLY_ERR);
             end if;
             pragma Unreferenced (Ignore_MO, Ignore_B, Ignore_C);
          end;
@@ -1128,13 +1242,13 @@ begin
                      stopHardware;
                   end if;
                end;
-               sendReply (REPLY_OK);
+               sendReply (from, REPLY_OK);
             else
-               sendReply (REPLY_ERR);
+               sendReply (from, REPLY_ERR);
             end if;
          end;
 
-      elsif msg.tag.label = CuBit.Bluetooth_Protocol.Op_Mixer_Attach_BT_Sink then
+      elsif msg.tag.label = F.Raw_Label (CM.Contract (CM.Op_Attach_BT_Sink).Label) then
          declare
             package HIPC renames CuBit.Handles.IPC;
             package MO   renames CuBit.Handles.Memory_Objects;
@@ -1142,7 +1256,10 @@ begin
             use type System.Address;
             Authorized : constant Boolean :=
               msg.senderDomain = Domain_Identities.System_Domain
-              and then msg.authorityTag = CuBit.Bluetooth_Protocol.BT_Sink_Authority_Tag;
+              and then FAP.Badge_Satisfies
+                (F.Authority_Badge (msg.authorityTag),
+                 FAP.Provider_Mixer,
+                 CM.Contract (CM.Op_Attach_BT_Sink).Required_Auth);
             Ignore_MO  : Memory_Object_ABI.Outcome;
             Ignore_B   : Boolean;
             Ignore_C   : HIPC.Close_Result;
@@ -1159,7 +1276,7 @@ begin
                   end;
                end if;
                debugPrint ("mixer: Op_Mixer_Attach_BT_Sink unauthorized" & LF);
-               sendReply (REPLY_ERR);
+               sendReply (from, REPLY_ERR);
             else
                declare
                   Offered  : constant HIPC.Received_Handles := HIPC.Take_Offered (from, 2);
@@ -1205,6 +1322,7 @@ begin
                         Addr      => Mapped,
                         Wake      => (if Acc_Wake.OK then Acc_Wake.Value else Notif.No_Waker),
                         Exclusive => msg.words (0) /= 0);
+                     BT_Sink_Owner_PID := To_Word (from);
                      Mixer.Set_BT_Routing (True);
                      Active_Output_Raw := 3;
                      CuBit.Futex_Locks.Unlock (Mix_Lock);
@@ -1212,22 +1330,25 @@ begin
                         Cleanup_Offered (Keep_Mem => True, Keep_Wake => False);
                      end if;
                      debugPrint ("mixer: Bluetooth A2DP attached (switched output to Bluetooth Audio)" & LF);
-                     sendReply (REPLY_OK);
+                     sendReply (from, REPLY_OK);
                   else
                      debugPrint ("mixer: Op_Mixer_Attach_BT_Sink rejected" & LF);
                      if Acc_Mem.OK then
                         Ignore_MO := MO.Unadopt (Acc_Mem.Value);
                      end if;
                      Cleanup_Offered;
-                     sendReply (REPLY_ERR);
+                     sendReply (from, REPLY_ERR);
                   end if;
                end;
             end if;
          end;
 
-      elsif msg.tag.label = CuBit.Bluetooth_Protocol.Op_Mixer_Detach_BT_Sink then
+      elsif msg.tag.label = F.Raw_Label (CM.Contract (CM.Op_Detach_BT_Sink).Label) then
          if msg.senderDomain = Domain_Identities.System_Domain
-           and then msg.authorityTag = CuBit.Bluetooth_Protocol.BT_Sink_Authority_Tag
+           and then FAP.Badge_Satisfies
+             (F.Authority_Badge (msg.authorityTag),
+              FAP.Provider_Mixer,
+              CM.Contract (CM.Op_Detach_BT_Sink).Required_Auth)
          then
             declare
                Detached       : Boolean := False;
@@ -1236,6 +1357,7 @@ begin
                CuBit.Futex_Locks.Lock (Mix_Lock);
                Mixer.Detach_BT_Sink (To_Word (from), Detached);
                if Detached then
+                  BT_Sink_Owner_PID := 0;
                   Mixer.Set_BT_Routing (False);
                   if Active_Output_Raw = 3 then
                      Mixer.Clear_Pending;
@@ -1256,10 +1378,10 @@ begin
                elsif Detached and then Active_Output_Raw = 2 then
                   debugPrint ("mixer: Bluetooth A2DP detached (fell back to USB Audio)" & LF);
                end if;
-               sendReply (if Detached then REPLY_OK else REPLY_ERR);
+               sendReply (from, (if Detached then REPLY_OK else REPLY_ERR));
             end;
          else
-            sendReply (REPLY_ERR);
+            sendReply (from, REPLY_ERR);
          end if;
 
       elsif msg.tag.label in AC.Get_State | AC.Set_State | AC.Set_Output then
@@ -1268,7 +1390,7 @@ begin
             [msg.words (0), msg.words (1), msg.words (2), msg.words (3)], msg.authorityTag,
             AC.Authority_Tag)
          then
-            sendReply (REPLY_ERR);
+            sendReply (from, REPLY_ERR);
          else
             declare
                Accepted : Boolean := True;
@@ -1313,7 +1435,8 @@ begin
                end if;
                if Accepted then
                   sendReply
-                    (REPLY_OK,
+                    (from,
+                     REPLY_OK,
                      Unsigned_64 (Mixer.Master.Level),
                      Boolean'Pos (Mixer.Master.Muted),
                      Boolean'Pos (Any_Output_Ready),
@@ -1324,12 +1447,12 @@ begin
                         Has_Bluetooth  => Mixer.Has_BT_Sink,
                         Capture_Active => Mixer.Has_Active_Capture));
                else
-                  sendReply (REPLY_ERR);
+                  sendReply (from, REPLY_ERR);
                end if;
             end;
          end if;
-      elsif not clientRequestAllowed then
-         sendReply (REPLY_ERR);
+      elsif not clientRequestAllowed (from, msg) then
+         sendReply (from, REPLY_ERR);
       else
          --  from is the kernel's sender identity: streams belong to it.
          case msg.tag.label is
@@ -1377,11 +1500,11 @@ begin
                            CuBit.Futex_Locks.Lock (Mix_Lock);
                            Mixer.closeStream (idx);
                            CuBit.Futex_Locks.Unlock (Mix_Lock);
-                           sendReply (REPLY_ERR);
+                           sendReply (from, REPLY_ERR);
                         end if;
                      end;
                   else
-                     sendReply (REPLY_ERR);
+                     sendReply (from, REPLY_ERR);
                   end if;
                end openStream;
 
@@ -1414,9 +1537,9 @@ begin
                   end if;
                   CuBit.Futex_Locks.Unlock (Mix_Lock);
                   if Buffered = Unsigned_64'Last then
-                     sendReply (REPLY_ERR);
+                     sendReply (from, REPLY_ERR);
                   else
-                     sendReply (REPLY_OK, Buffered, Dev_Frames, Dev_Total);
+                     sendReply (from, REPLY_OK, Buffered, Dev_Frames, Dev_Total);
                   end if;
                end;
 
@@ -1437,7 +1560,7 @@ begin
                   -- Complete final-stream shutdown before releasing the
                   -- caller. This also orders the stopped-stream timing
                   -- report before the producer's own report on another CPU.
-                  sendReply (REPLY_OK);
+                  sendReply (from, REPLY_OK);
                end closeStream;
 
             when OP_AUDIO_SET_VOL =>
@@ -1446,7 +1569,7 @@ begin
                Mixer.setVolume (Natural (msg.words (0)),
                                 Unsigned_32 (msg.words (1)));
                CuBit.Futex_Locks.Unlock (Mix_Lock);
-               sendReply (REPLY_OK);
+               sendReply (from, REPLY_OK);
 
             when OP_AUDIO_GET_VOL =>
                --  words(0) = streamId
@@ -1464,9 +1587,9 @@ begin
                   end if;
                   CuBit.Futex_Locks.Unlock (Mix_Lock);
                   if OK then
-                     sendReply (REPLY_OK, w0 => Raw);
+                     sendReply (from, REPLY_OK, w0 => Raw);
                   else
-                     sendReply (REPLY_ERR);
+                     sendReply (from, REPLY_ERR);
                   end if;
                end getVol;
 
@@ -1476,17 +1599,31 @@ begin
                Mixer.setPan (Natural (msg.words (0)),
                              Unsigned_32 (msg.words (1)));
                CuBit.Futex_Locks.Unlock (Mix_Lock);
-               sendReply (REPLY_OK);
+               sendReply (from, REPLY_OK);
 
             when OP_AUDIO_SET_FMT =>
                --  Format change not yet supported at runtime
-               sendReply (REPLY_ERR);
+               sendReply (from, REPLY_ERR);
 
             when others =>
-               sendReply (REPLY_ERR);
+               sendReply (from, REPLY_ERR);
          end case;
       end if;
 
       maybePrintStats;
-   end loop;
+   end Handle_Mixer_Request;
+
+   --  Real-time period handling uses Direct_Receive_On_Sleep => True so
+   --  Wait_Forever blocks directly in Receive_Request_Until with zero extra
+   --  Wait_Activity_Until/Poll_Request syscalls on HDA period wakes.
+   package Mixer_Service is new CuBit.Foundation.Service
+     (Service_Role            => FAP.Provider_Mixer,
+      Max_Carried_Handles     => 4,
+      Init                    => Init_Mixer,
+      On_Registered           => On_Mixer_Registered,
+      Handle_Request          => Handle_Mixer_Request,
+      Quiesce                 => Quiesce_Mixer,
+      Direct_Receive_On_Sleep => True);
+begin
+   Mixer_Service.Run (Startup.Registration);
 end main;

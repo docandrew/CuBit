@@ -177,6 +177,7 @@ package body CuBit.Block_Ring_Client is
 
       Free_Slot    : Unsigned_32 := 0;
       Loan_OK      : Boolean := False;
+      Created_Loan : Boolean := False;
       Client_Wait  : N.Waitable := N.No_Waitable;
       Client_Waker : N.Waker := N.No_Waker;
       Server_Mem   : MO.Memory := MO.No_Memory;
@@ -192,30 +193,40 @@ package body CuBit.Block_Ring_Client is
       Ignore_HC    : HIPC.Close_Result;
       pragma Unreferenced (Ignore_Close, Ignore_HC);
 
-      procedure Fallback_Legacy;
-      procedure Fallback_Legacy is
+      procedure Cleanup_Failure;
+      procedure Cleanup_Failure is
       begin
          if MO.Valid (Server_Mem) then
             CuBit.Memory_Loans.Close_Mapped (Server_Mem);
          end if;
          if N.Valid (Client_Waker) then
             Ignore_Close := N.Close (Client_Waker);
+            Client_Waker := N.No_Waker;
          end if;
          if N.Valid (Client_Wait) then
             Ignore_Close := N.Close (Client_Wait);
+            Client_Wait := N.No_Waitable;
          end if;
-         Write_Base := Loan.Base;
-         Read_Base := Loan.Base;
+         if Created_Loan then
+            CuBit.Memory_Loans.Close (Loan);
+         else
+            CuBit.Memory_Loans.Revoke_Peers (Loan);
+         end if;
+         Write_Base := System.Null_Address;
+         Read_Base := System.Null_Address;
          Ring_Slot := 0;
-         OK := True;
-      end Fallback_Legacy;
+         OK := False;
+      end Cleanup_Failure;
    begin
       Write_Base := System.Null_Address;
       Read_Base := System.Null_Address;
       Ring_Slot := 0;
       OK := False;
 
-      if Data_Pages = 0 or else Data_Pages > Unsigned_64 (Max_Data_Pages) then
+      if not CuBit.Handles.Valid (Endpoint)
+        or else Data_Pages = 0
+        or else Data_Pages > Unsigned_64 (Max_Data_Pages)
+      then
          return;
       end if;
 
@@ -226,6 +237,7 @@ package body CuBit.Block_Ring_Client is
          if not Loan_OK then
             return;
          end if;
+         Created_Loan := True;
       end if;
 
       for Idx in Slot_Index loop
@@ -236,18 +248,18 @@ package body CuBit.Block_Ring_Client is
       end loop;
 
       if Free_Slot = 0 or else Loan.Pages < Client_Ring_Pages + Data_Pages then
-         Fallback_Legacy;
+         Cleanup_Failure;
          return;
       end if;
 
       if N.Create (N.Own_Process, Client_Wait) /= N.ABI.Ok then
-         Fallback_Legacy;
+         Cleanup_Failure;
          return;
       end if;
       if N.Mint_Waker (Client_Wait, Badge => 1, Grant => False, Result => Client_Waker)
         /= N.ABI.Ok
       then
-         Fallback_Legacy;
+         Cleanup_Failure;
          return;
       end if;
 
@@ -297,7 +309,7 @@ package body CuBit.Block_Ring_Client is
                Ignore_Tag := capCall (Endpoint, Close_Msg, Deadline_After (Close_Timeout_Ms));
             end;
          end if;
-         Fallback_Legacy;
+         Cleanup_Failure;
          return;
       end if;
 
@@ -321,7 +333,7 @@ package body CuBit.Block_Ring_Client is
                               protocol => 0, ipc => <>, reserved => 0);
             Ignore_Tag := capCall (Endpoint, Close_Msg, Deadline_After (Close_Timeout_Ms));
          end;
-         Fallback_Legacy;
+         Cleanup_Failure;
          return;
       end if;
 
@@ -337,7 +349,7 @@ package body CuBit.Block_Ring_Client is
                               protocol => 0, ipc => <>, reserved => 0);
             Ignore_Tag := capCall (Endpoint, Close_Msg, Deadline_After (Close_Timeout_Ms));
          end;
-         Fallback_Legacy;
+         Cleanup_Failure;
          return;
       end if;
 
@@ -454,82 +466,53 @@ package body CuBit.Block_Ring_Client is
       Timed_Out         : out Boolean;
       Deadline          : Unsigned_64 := CuBit.Messages.Wait_Forever)
    is
+      pragma Unreferenced (Loan);
       Expected : Unsigned_64;
    begin
       Moved := 0;
       OK := False;
       Timed_Out := False;
 
+      if Ring_Slot not in Slot_Index
+        or else not Slots (Ring_Slot).Active
+        or else Slots (Ring_Slot).Poisoned
+        or else not CuBit.Handles."=" (Slots (Ring_Slot).Endpoint, Endpoint)
+      then
+         return;
+      end if;
+
       if Block_Count = 0
         or else Block_Count > Unsigned_64'Last / Unsigned_64 (Logical_Size)
+        or else Block_Count > Unsigned_64 (Unsigned_32'Last)
+        or else Arena_Offset > Unsigned_64 (Unsigned_32'Last)
       then
          return;
       end if;
       Expected := Block_Count * Unsigned_64 (Logical_Size);
 
-      if Ring_Slot in Slot_Index and then Slots (Ring_Slot).Poisoned then
-         return;
-      end if;
-
-      if Ring_Slot in Slot_Index and then Slots (Ring_Slot).Active then
-         if Block_Count > Unsigned_64 (Unsigned_32'Last)
-           or else Arena_Offset > Unsigned_64 (Unsigned_32'Last)
+      declare
+         Ring    : Client_Ring renames Slots (Ring_Slot);
+         Tag     : constant Ring_Ch.Token := Ring.Next_Tag;
+         Req     : constant Submission_Request :=
+           (First_Block  => First_Block,
+            Block_Count  => Unsigned_32 (Block_Count),
+            Arena_Offset => Unsigned_32 (Arena_Offset),
+            Opcode       => (if Write then Op_Write else Op_Read),
+            Flags        => (if Write and then Force_Unit_Access then Flag_FUA else Flag_None),
+            Reserved     => 0);
+         Answer  : Completion_Result;
+         Got_CQE : Boolean;
+      begin
+         if Arena_Offset > Ring.Arena_Bytes
+           or else Expected > Ring.Arena_Bytes - Arena_Offset
          then
             return;
          end if;
-         declare
-            Ring    : Client_Ring renames Slots (Ring_Slot);
-            Tag     : constant Ring_Ch.Token := Ring.Next_Tag;
-            Req     : constant Submission_Request :=
-              (First_Block  => First_Block,
-               Block_Count  => Unsigned_32 (Block_Count),
-               Arena_Offset => Unsigned_32 (Arena_Offset),
-               Opcode       => (if Write then Op_Write else Op_Read),
-               Flags        => (if Write and then Force_Unit_Access then Flag_FUA else Flag_None),
-               Reserved     => 0);
-            Answer  : Completion_Result;
-            Got_CQE : Boolean;
-         begin
-            Ring.Next_Tag := Ring.Next_Tag + 1;
-            Submit_And_Wait (Ring_Slot, Tag, Req, Deadline, Answer, Got_CQE, Timed_Out);
-            if Got_CQE then
-               Moved := Answer.Moved;
-               OK := Answer.Status = Status_OK and then Answer.Moved = Expected;
-            end if;
-            return;
-         end;
-      end if;
-
-      --  Legacy per-request CAP_MEMORY loan fallback (for drivers without
-      --  persistent rings, such as multi-unit xhci). Legacy requests address
-      --  offset 0 of Loan only.
-      if Arena_Offset /= 0 then
-         return;
-      end if;
-      declare
-         Msg : Message := NULL_MESSAGE;
-         Tag : MessageTag;
-      begin
-         Msg.tag :=
-           (label    => (if Write then OP_WRITE_BLOCKS else OP_READ_BLOCKS),
-            length   => 4,
-            protocol => (if Write and then Force_Unit_Access then WRITE_FLAG_FUA else 0),
-            ipc      => <>,
-            reserved => 0);
-         Msg.words := [0 => First_Block, 1 => 0, 2 => Block_Count, 3 => 0];
-         Tag := CuBit.Memory_Loans.Call_Lending
-           (Target   => Endpoint,
-            Msg      => Msg,
-            Item     => Loan,
-            Writable => not Write,
-            Deadline => Deadline);
-         if Tag.label = REPLY_TIMEOUT then
-            Timed_Out := True;
-         elsif Tag.label = REPLY_OK and then Tag.length = 1 then
-            Moved := Msg.words (0);
-            OK := Moved = Expected;
-         elsif Tag.length = 1 then
-            Moved := Msg.words (0);
+         Ring.Next_Tag := Ring.Next_Tag + 1;
+         Submit_And_Wait (Ring_Slot, Tag, Req, Deadline, Answer, Got_CQE, Timed_Out);
+         if Got_CQE then
+            Moved := Answer.Moved;
+            OK := Answer.Status = Status_OK and then Answer.Moved = Expected;
          end if;
       end;
    end Transfer;
@@ -545,45 +528,30 @@ package body CuBit.Block_Ring_Client is
       Durable := False;
       Timed_Out := False;
 
-      if Ring_Slot in Slot_Index and then Slots (Ring_Slot).Poisoned then
+      if Ring_Slot not in Slot_Index
+        or else not Slots (Ring_Slot).Active
+        or else Slots (Ring_Slot).Poisoned
+        or else not CuBit.Handles."=" (Slots (Ring_Slot).Endpoint, Endpoint)
+      then
          return;
       end if;
 
-      if Ring_Slot in Slot_Index and then Slots (Ring_Slot).Active then
-         declare
-            Ring    : Client_Ring renames Slots (Ring_Slot);
-            Tag     : constant Ring_Ch.Token := Ring.Next_Tag;
-            Req     : constant Submission_Request :=
-              (First_Block  => 0,
-               Block_Count  => 0,
-               Arena_Offset => 0,
-               Opcode       => Op_Flush,
-               Flags        => Flag_None,
-               Reserved     => 0);
-            Answer  : Completion_Result;
-            Got_CQE : Boolean;
-         begin
-            Ring.Next_Tag := Ring.Next_Tag + 1;
-            Submit_And_Wait (Ring_Slot, Tag, Req, Deadline, Answer, Got_CQE, Timed_Out);
-            Durable := Got_CQE and then Answer.Status = Status_OK;
-            return;
-         end;
-      end if;
-
       declare
-         Msg : Message := NULL_MESSAGE;
-         Tag : MessageTag;
+         Ring    : Client_Ring renames Slots (Ring_Slot);
+         Tag     : constant Ring_Ch.Token := Ring.Next_Tag;
+         Req     : constant Submission_Request :=
+           (First_Block  => 0,
+            Block_Count  => 0,
+            Arena_Offset => 0,
+            Opcode       => Op_Flush,
+            Flags        => Flag_None,
+            Reserved     => 0);
+         Answer  : Completion_Result;
+         Got_CQE : Boolean;
       begin
-         Msg.tag := (label => OP_FLUSH_DEVICE, length => 0,
-                     protocol => 0, ipc => <>, reserved => 0);
-         Tag := capCall (Endpoint, Msg, Deadline);
-         if Tag.label = REPLY_TIMEOUT then
-            Timed_Out := True;
-         else
-            Durable := Tag.label = REPLY_OK
-              and then Tag.length = 1
-              and then Msg.words (0) = 0;
-         end if;
+         Ring.Next_Tag := Ring.Next_Tag + 1;
+         Submit_And_Wait (Ring_Slot, Tag, Req, Deadline, Answer, Got_CQE, Timed_Out);
+         Durable := Got_CQE and then Answer.Status = Status_OK;
       end;
    end Flush;
 

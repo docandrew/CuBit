@@ -11,6 +11,10 @@
 --  W3/W4: the station wifi.svc drives (RTW89_Station, CuBit.Wifi_Driver).
 --
 --  @description
+--  Built on CuBit.Foundation.Net_Driver for logstore console routing,
+--  devmgr readiness reporting, Stop/Quiesce lifecycle, and event-driven
+--  scheduling.
+--
 --  One line per stage, to logstore and serial, in the bring-up convention
 --  (coordination/release-stack.md):
 --    rtw89: stage <name> ok|fail <reason> [key=value ...]
@@ -26,48 +30,49 @@
 --  the driver exits; devmgr logs the exit and boot continues.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.Console_Route;
 with Interfaces; use Interfaces;
-with CuBit.Messages;
-with CuBit.Waits;
-with CuBit.Process_Calls;
-with CuBit.Process_Events;
-with CuBit.Logging;
+with CuBit.Foundation;
+with CuBit.Foundation.Net_Driver;
+with CuBit.Foundation.Runtime;
+with CuBit.Handles;
 with CuBit.Log_Records;
+with CuBit.Logging;
+with CuBit.Messages;
 with CuBit.Net_Link;
+with CuBit.Waits;
+with CuBit.Wifi_Driver;
 with CuBit.Wifi_Scan;
 with Startup;
-with RTW89_Registers; use RTW89_Registers;
-with RTW89_MAC_Registers;
-with RTW89_MMIO;
-with RTW89_Outcomes; use RTW89_Outcomes;
-with RTW89_Launch;
-with RTW89_Power;
+with RTW89_Bringup;
 with RTW89_Efuse;
 with RTW89_Firmware;
 with RTW89_Firmware_Blob;
-with RTW89_Bringup;
-with RTW89_MAC_Init;
-with RTW89_PHY;
-with RTW89_Receive;
-with RTW89_Link;
-with RTW89_Wifi_Link;
-with RTW89_Station;
+with RTW89_Launch;
 with RTW89_Layout;
-with RTW89_Transmit;
-with Wifi_Station_Path;
-with CuBit.Monotonic;
-with CuBit.Kernel_ABI;
-with CuBit.Wifi_Driver;
+with RTW89_Link;
+with RTW89_MAC_Init;
+with RTW89_MAC_Registers;
+with RTW89_MMIO;
+with RTW89_Outcomes; use RTW89_Outcomes;
+with RTW89_PHY;
+with RTW89_Power;
+with RTW89_Receive;
+with RTW89_Registers; use RTW89_Registers;
+with RTW89_Station;
 with RTW89_Text; use RTW89_Text;
+with RTW89_Transmit;
+with RTW89_Wifi_Link;
 with Wifi_BSS_Table;
 with Wifi_Channel_Plan;
+with Wifi_Station_Path;
 
 procedure Main is
+   use type CuBit.Foundation.Milliseconds;
    use type RTW89_Launch.Acquire_Status;
    use type RTW89_Link.Attach_Status;
    use type RTW89_Wifi_Link.Attach_Status;
 
+   package RT renames CuBit.Foundation.Runtime;
    package WS renames CuBit.Wifi_Scan;
    package MR renames RTW89_MAC_Registers;
 
@@ -142,15 +147,13 @@ procedure Main is
       Line ("stage " & Name (S) & " fail " & Reason, Warning => True);
    end Failed;
 
-   Device   : RTW89_Launch.Resources;
-   Acquired : RTW89_Launch.Acquire_Status;
-   Result   : Outcome;
-   Chip     : RTW89_Power.Identity;
-   Powered  : Boolean := False;
-   DMA      : RTW89_Bringup.Region;
-   Board    : RTW89_PHY.Board;
+   Device      : RTW89_Launch.Resources;
+   Chip        : RTW89_Power.Identity;
+   Powered     : Boolean := False;
+   DMA         : RTW89_Bringup.Region;
+   Board       : RTW89_PHY.Board;
    MAC_Address : RTW89_Efuse.MAC_Address := [others => 0];
-   Trim     : Boolean := False;
+   Trim        : Boolean := False;
 
    procedure Summary_Line is
    begin
@@ -180,29 +183,20 @@ procedure Main is
       end if;
    end Power_Down;
 
-   --  Graceful quiesce on Stop (hot-swap or shutdown): mask interrupts,
-   --  power off the RTL8852BE MAC & PCIe DMA, and flush logs before exit.
-   procedure Stop_Quiesce is
+   --  Graceful quiesce on Stop (hot-swap or shutdown) or failed bring-up:
+   --  mask interrupts, power off the RTL8852BE MAC & PCIe DMA, and flush logs.
+   procedure Quiesce_RTW89 is
       Drained : Boolean;
    begin
-      Line ("stop received; quiescing radio and DMA");
+      if RT.Stop_Requested then
+         Line ("stop received; quiescing radio and DMA");
+      end if;
       if RTW89_MMIO.Attached then
          RTW89_Bringup.Mask_Interrupts;
       end if;
       Power_Down;
       CuBit.Logging.Flush (Log, Drained);
-   end Stop_Quiesce;
-
-   --  Summary, MAC off, logs flushed, exit.
-   procedure Finish is
-      Drained : Boolean;
-      Ignore : Unsigned_64;
-   begin
-      Summary_Line;
-      Power_Down;
-      CuBit.Logging.Flush (Log, Drained);
-      CuBit.Process_Calls.Exit_Process;
-   end Finish;
+   end Quiesce_RTW89;
 
    --  The non-blank 32-byte rows of the physical efuse, on serial only (a
    --  fixture for hosted decoder tests; too long for a screen photo).
@@ -297,67 +291,71 @@ procedure Main is
       & " boot_dbg=0x" & Hex (Unsigned_64 (RTW89_MMIO.Read32 (BOOT_DBG)), 8));
 
    ---------------------------------------------------------------------------
-   --  Scanning
+   --  Scanning and scheduling state
    ---------------------------------------------------------------------------
    Plan_Channels : constant := Wifi_Channel_Plan.Plan_Length;
    --  How often the RX ring is drained while listening on a channel.
-   Poll_Interval_Ms : constant := 10;
+   Poll_Interval_Ms : constant CuBit.Foundation.Milliseconds := 10;
    --  The receive check: how long the radio listens before stage rx.
    RX_Check_Ms : constant := 300;
    --  The pause between passes, and how often the ring is drained in it.
-   Rescan_Interval_Ms : constant := 30_000;
-   Idle_Poll_Ms : constant := 100;
+   Rescan_Interval_Ms : constant CuBit.Foundation.Milliseconds := 30_000;
+   Idle_Poll_Ms : constant CuBit.Foundation.Milliseconds := 100;
 
-   Counts : RTW89_Receive.Statistics;
-   Passes : WS.Pass_Count := 0;
-   Last_Total : Natural := Natural'Last;
+   Counts          : RTW89_Receive.Statistics;
+   Passes          : WS.Pass_Count := 0;
+   Last_Total      : Natural := Natural'Last;
    Halted_Reported : Boolean := False;
 
-   ---------------------------------------------------------------------------
-   --  What wakes the driver besides its polls (NET-WIFI-001 W3/W4): wifi.svc's
-   --  answer to the parked Command_Wait (a command), netstack's answer to
-   --  the parked Transmit_Wait (frames to send). Frames go out before the
-   --  command that came with them; each command is reported with Done.
-   ---------------------------------------------------------------------------
-   procedure Service is
-      Sender : CuBit.Messages.Process_ID;
-      Request : CuBit.Messages.Message;
-      Found : Boolean;
-      Ignore : Unsigned_64;
+   Scan_Active         : Boolean := False;
+   Scan_Index          : Wifi_Channel_Plan.Plan_Index := Wifi_Channel_Plan.Plan_Index'First;
+   Scan_Table          : Wifi_BSS_Table.Table := Wifi_BSS_Table.Empty;
+   Idle_Table          : Wifi_BSS_Table.Table := Wifi_BSS_Table.Empty;
+   Scan_Unlocked       : Natural := 0;
+   Scan_Switch_Failure : Outcome := Success;
+   Channel_Deadline_Ms : CuBit.Foundation.Milliseconds := 0;
+   Next_Scan_Ms        : CuBit.Foundation.Milliseconds := 0;
+   Next_Poll_Ms        : CuBit.Foundation.Milliseconds := 0;
+
+   function Add_Ms
+     (Base : CuBit.Foundation.Milliseconds;
+      Span : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
    begin
-      --  Kernel notices (a Stop among them) are read, not left to wake
-      --  Pause's wait again at once.
-      CuBit.Process_Events.Serve_Defaults;
-      --  Nobody calls the driver; anything that does is refused.
-      loop
-         CuBit.Messages.Poll_Service_Request (Sender, Request, Found);
-         exit when not Found;
-         Ignore := CuBit.Messages.reply
-           (Sender, (tag => (label => CuBit.Kernel_ABI.Reply_Error, length => 0, protocol => 0, ipc => <>, reserved => 0),
-                     authorityTag => 0, words => [others => 0], senderDomain => <>));
-      end loop;
-      if not RTW89_Wifi_Link.Is_Attached then
-         declare
-            Reattached : Boolean;
-            Leave_Res  : CuBit.Wifi_Driver.Outcome;
-            pragma Unreferenced (Leave_Res);
-         begin
-            RTW89_Wifi_Link.Try_Reattach (Reattached);
-            if Reattached then
-               if RTW89_Station.Joined then
-                  RTW89_Station.Command
-                    (DMA, Board, CuBit.Wifi_Driver.Label (CuBit.Wifi_Driver.Leave),
-                     [others => 0], Leave_Res);
-               end if;
-               Line ("reattached to wifi.svc");
-            end if;
-         end;
+      if Base <= CuBit.Foundation.Milliseconds'Last - Span then
+         return Base + Span;
       end if;
+      return CuBit.Foundation.Milliseconds'Last;
+   end Add_Ms;
+
+   ---------------------------------------------------------------------------
+   --  wifi.svc control & reattach (NET-WIFI-001 W3/W4)
+   ---------------------------------------------------------------------------
+   procedure Reattach_Wifi_If_Needed is
+      Reattached : Boolean;
+      Leave_Res  : CuBit.Wifi_Driver.Outcome;
+   begin
+      if not RTW89_Wifi_Link.Is_Attached then
+         RTW89_Wifi_Link.Try_Reattach (Reattached);
+         if Reattached then
+            if RTW89_Station.Joined then
+               RTW89_Station.Command
+                 (DMA, Board, CuBit.Wifi_Driver.Label (CuBit.Wifi_Driver.Leave),
+                  [others => 0], Leave_Res);
+            end if;
+            Line ("reattached to wifi.svc");
+         end if;
+      end if;
+   end Reattach_Wifi_If_Needed;
+
+   procedure Service_Wifi is
+   begin
+      Reattach_Wifi_If_Needed;
       RTW89_Station.Send_Queued (DMA);
       loop
          declare
-            C : constant RTW89_Wifi_Link.Pending_Command := RTW89_Wifi_Link.Next_Command;
-            Result : CuBit.Wifi_Driver.Outcome;
+            C       : constant RTW89_Wifi_Link.Pending_Command := RTW89_Wifi_Link.Next_Command;
+            Cmd_Res : CuBit.Wifi_Driver.Outcome;
             use type CuBit.Wifi_Driver.Outcome;
          begin
             exit when not C.Present;
@@ -386,52 +384,34 @@ procedure Main is
                   end if;
                end;
             end if;
-            RTW89_Station.Command (DMA, Board, C.Label, C.Words, Result);
+            RTW89_Station.Command (DMA, Board, C.Label, C.Words, Cmd_Res);
             if C.Label /= CuBit.Wifi_Driver.Label (CuBit.Wifi_Driver.Transmit) then
-               RTW89_Wifi_Link.Done (C.Label, Result);
+               RTW89_Wifi_Link.Done (C.Label, Cmd_Res);
                Line ("command 0x" & Hex (Unsigned_64 (C.Label), 4) & " "
-                     & (if Result = CuBit.Wifi_Driver.Done then "ok" else "fail outcome="
-                        & Dec (Unsigned_64 (CuBit.Wifi_Driver.Outcome'Enum_Rep (Result))))
+                     & (if Cmd_Res = CuBit.Wifi_Driver.Done then "ok" else "fail outcome="
+                        & Dec (Unsigned_64 (CuBit.Wifi_Driver.Outcome'Enum_Rep (Cmd_Res))))
                      & (if RTW89_Station.Joined then " joined ch=" & Dec (Unsigned_64 (RTW89_Station.Channel))
                         else ""),
-                     Warning => Result /= CuBit.Wifi_Driver.Done, Serial_Only => False);
+                     Warning => Cmd_Res /= CuBit.Wifi_Driver.Done, Serial_Only => False);
             end if;
-            if not RTW89_Wifi_Link.Is_Attached then
-         declare
-            Reattached : Boolean;
-            Leave_Res  : CuBit.Wifi_Driver.Outcome;
-            pragma Unreferenced (Leave_Res);
-         begin
-            RTW89_Wifi_Link.Try_Reattach (Reattached);
-            if Reattached then
-               if RTW89_Station.Joined then
-                  RTW89_Station.Command
-                    (DMA, Board, CuBit.Wifi_Driver.Label (CuBit.Wifi_Driver.Leave),
-                     [others => 0], Leave_Res);
-               end if;
-               Line ("reattached to wifi.svc");
-            end if;
-         end;
-      end if;
-      RTW89_Station.Send_Queued (DMA);
+            Reattach_Wifi_If_Needed;
+            RTW89_Station.Send_Queued (DMA);
          end;
       end loop;
-      RTW89_Link.Park;
-   end Service;
+   end Service_Wifi;
 
    ---------------------------------------------------------------------------
    --  The data path while joined: one line a second when anything moved,
    --  and a line for each EAPOL frame in or out (NET-WIFI-001 W3/W4).
    ---------------------------------------------------------------------------
-   Health_Interval_Ms : constant := 1_000;
-   Last_Health_Ms : Unsigned_64 := 0;
-   Last_Station : RTW89_Station.Statistics;
-   Last_Transmit : RTW89_Transmit.Statistics;
+   Health_Interval_Ms : constant CuBit.Foundation.Milliseconds := 1_000;
+   Last_Health_Ms     : CuBit.Foundation.Milliseconds := 0;
+   Last_Station       : RTW89_Station.Statistics;
+   Last_Transmit      : RTW89_Transmit.Statistics;
 
-   procedure Report_Data_Path is
+   procedure Report_Data_Path (Now : CuBit.Foundation.Milliseconds) is
       S : constant RTW89_Station.Statistics := RTW89_Station.Counts;
       T : constant RTW89_Transmit.Statistics := RTW89_Transmit.Counts;
-      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
       use type RTW89_Station.Statistics;
       use type RTW89_Transmit.Statistics;
       function Drops return String is
@@ -463,7 +443,10 @@ procedure Main is
          Line ("eapol tx count=" & Dec (Unsigned_64 (S.EAPOL_Out)) & " data-sent="
                & Dec (Unsigned_64 (S.Sent_Data)) & " data-dropped=" & Dec (Unsigned_64 (S.Dropped_Data)));
       end if;
-      if Now - Last_Health_Ms >= Health_Interval_Ms and then (S /= Last_Station or else T /= Last_Transmit) then
+      if Now >= Last_Health_Ms
+        and then Now - Last_Health_Ms >= Health_Interval_Ms
+        and then (S /= Last_Station or else T /= Last_Transmit)
+      then
          Line ("data rx=" & Dec (Unsigned_64 (S.Data_Frames - Last_Station.Data_Frames))
                & " to-wifi=" & Dec (Unsigned_64 (S.To_Wifi - Last_Station.To_Wifi))
                & " to-net=" & Dec (Unsigned_64 (S.To_Netstack - Last_Station.To_Netstack))
@@ -483,55 +466,6 @@ procedure Main is
          Last_Station.EAPOL_Out := S.EAPOL_Out;
       end if;
    end Report_Data_Path;
-
-   --  Sleep Milliseconds, waking for wifi.svc's and netstack's answers.
-   procedure Pause (Milliseconds : Natural) is
-      Deadline : constant Unsigned_64 := CuBit.Messages.Deadline_After (Unsigned_64 (Milliseconds));
-      Activity : CuBit.Messages.Activity_Result;
-      use type CuBit.Messages.Activity_Result;
-   begin
-      loop
-         Activity := CuBit.Messages.Wait_For_Activity_Until (Deadline);
-         Service;
-         exit when Activity = CuBit.Messages.Unavailable or else CuBit.Monotonic.Milliseconds >= Deadline;
-      end loop;
-   end Pause;
-
-   procedure Listen (Band : WS.Band; Channel : WS.Channel_Number; Milliseconds : Natural;
-                     Table : in out Wifi_BSS_Table.Table) is
-   begin
-      for Tick in 1 .. Milliseconds / Poll_Interval_Ms loop
-         Pause (Poll_Interval_Ms);
-         RTW89_Receive.Poll (DMA, Band, Channel, Table, Counts);
-         exit when RTW89_Station.Joined;
-      end loop;
-   end Listen;
-
-   --  One pass over the plan into Table. Unlocked counts channels whose
-   --  synthesizer did not lock (they are still listened to).
-   procedure Scan_Pass (Table : out Wifi_BSS_Table.Table; Unlocked : out Natural;
-                        First_Failure : out Outcome) is
-      Locked : Boolean;
-      Switch : Outcome;
-   begin
-      Table := Wifi_BSS_Table.Empty;
-      Unlocked := 0;
-      First_Failure := Success;
-      for P of Wifi_Channel_Plan.World_Passive loop
-         --  A join (wifi.svc) took the radio: stop retuning.
-         exit when RTW89_Station.Joined;
-         RTW89_Receive.Restart;
-         RTW89_PHY.Set_Channel (Board, P.On_Band, P.Channel, Locked, Switch);
-         if not Locked then
-            Unlocked := Unlocked + 1;
-         end if;
-         if not OK (Switch) and then OK (First_Failure) then
-            First_Failure := Switch;
-         end if;
-         Listen (P.On_Band, P.Channel, Wifi_Channel_Plan.Dwell_Milliseconds, Table);
-      end loop;
-      Passes := Passes + 1;
-   end Scan_Pass;
 
    procedure Report_Pass (Table : Wifi_BSS_Table.Table; To_Logstore : Boolean) is
       R : constant WS.Scan_Result := Wifi_BSS_Table.Publish (Table, Passes, Plan_Channels);
@@ -590,404 +524,612 @@ procedure Main is
       & " crc=" & Dec (Unsigned_64 (Counts.CRC_Errors))
       & " refused=" & Dec (Unsigned_64 (Counts.Refused)));
 
-begin
-   --  ABI-002: debug text into its logstore ring, never the kernel console.
-   CuBit.Console_Route.Route_Named ("logstore");
-   --  Stop (devmgr's, on hot-swap or shutdown): cleanly mask interrupts and
-   --  power off the MAC/PCIe DMA before exiting.
-   CuBit.Messages.On_Stop (Stop_Quiesce'Unrestricted_Access);
-   --  Startup's elaboration already checked the capability table.
    ---------------------------------------------------------------------------
-   --  probe: launch resources, register window, sanity read, identity
+   --  Bring-up helpers (run inside Probe_And_Init before Attach)
    ---------------------------------------------------------------------------
-   RTW89_Launch.Acquire (Device, Acquired);
-   if Acquired /= RTW89_Launch.Acquired then
-      Failed (Probe, RTW89_Launch.Name (Acquired));
-      RTW89_Launch.Report_Not_Present;
-      Finish;
-      return;
-   end if;
-   RTW89_MMIO.Attach (Device.Registers_Virtual);
-   if RTW89_MMIO.Read32 (SYS_CFG1) = All_Ones then
-      Failed (Probe, Failure (Not_Responding, SYS_CFG1, All_Ones));
-      RTW89_Launch.Report_Not_Present;
-      Finish;
-      return;
-   end if;
-   --  Everything polls: mask the device before devmgr unmasks the MSI.
-   RTW89_Bringup.Mask_Interrupts;
-   RTW89_Launch.Report_Ready;
-   Passed (Probe,
-           "pci=" & Hex (Device.Vendor, 4) & ":" & Hex (Device.Device, 4)
-           & " rev=" & Hex (Device.Revision, 2)
-           & " at=" & Hex (Shift_Right (Device.Location, 8), 2) & ":"
-           & Hex (Shift_Right (Device.Location, 3) and 16#1F#, 2) & "."
-           & Hex (Device.Location and 16#7#, 1)
-           & " bar2=0x" & Hex (Device.Registers_Physical, 12)
-           & "+" & Dec (Device.Registers_Bytes)
-           & " irq=" & RTW89_Launch.Name (Device.Interrupt_Mode) & " vectors=" & Dec (Device.Vectors)
-           & " dma=0x" & Hex (Device.DMA_Physical, 12) & "+" & Dec (Device.DMA_Bytes));
-   DMA := (Physical => Device.DMA_Physical, Virtual => Device.DMA_Virtual,
-           Bytes => Device.DMA_Bytes);
-
-   ---------------------------------------------------------------------------
-   --  power-state, chip, power-on
-   ---------------------------------------------------------------------------
-   if RTW89_Power.MAC_Was_On then
-      Powered := True;
-      Power_Down;
-      Passed (Power_State, "was=on powered-off-first");
-   else
-      Passed (Power_State, "was=off");
-   end if;
-
-   RTW89_Power.Read_Identity (Chip, Result);
-   if not OK (Result) then
-      Failed (Chip_Stage, Result);
-      Finish;
-      return;
-   end if;
-   Passed (Chip_Stage, "cv=" & Dec (Unsigned_64 (Chip.Raw_Cut))
-           & "(" & RTW89_Power.Name (Chip.Cut) & ")"
-           & " acv=" & Dec (Unsigned_64 (Chip.Analog_Cut))
-           & " sys_cfg1=0x" & Hex (Unsigned_64 (RTW89_MMIO.Read32 (SYS_CFG1)), 8));
-
-   Powered := True;
-   RTW89_Power.Power_On (Trim => False, Result => Result);
-   if not OK (Result) then
-      Failed (Power_On_Stage, Result);
-      Finish;
-      return;
-   end if;
-   Passed (Power_On_Stage, "ic_pwr_state=0x"
-           & Hex (Unsigned_64 (RTW89_MMIO.Read32 (IC_PWR_STATE)), 8));
-
-   ---------------------------------------------------------------------------
-   --  efuse: MAC address, country, RFE type; secure-boot and phycap bytes
-   ---------------------------------------------------------------------------
-   declare
-      Physical : RTW89_Efuse.Physical_Map;
-      Records  : RTW89_Efuse.Record_Count;
-      Status   : RTW89_Efuse.Decode_Status;
-      Info     : RTW89_Power.Secure_Boot_Info;
-      Autoloaded : Boolean;
-      use type RTW89_Efuse.Decode_Status;
-      use type RTW89_Power.Secure_Boot_Info;
+   procedure Initial_Listen
+     (Band        : WS.Band;
+      Channel     : WS.Channel_Number;
+      Duration_Ms : Natural;
+      Table       : in out Wifi_BSS_Table.Table)
+   is
    begin
-      RTW89_Power.Read_Efuse (Physical, Result);
-      if not OK (Result) then
-         Failed (Efuse_Stage, Result);
-         Finish;
-         return;
-      end if;
-      Dump_Efuse (Physical);
-      RTW89_Efuse.Decode (Physical, Board.Logical, Records, Status);
-      if Status /= RTW89_Efuse.Decoded then
-         Failed (Efuse_Stage, RTW89_Efuse.Name (Status)
-                 & " records=" & Dec (Unsigned_64 (Records)));
-         Finish;
-         return;
-      end if;
-      MAC_Address := RTW89_Efuse.MAC (Board.Logical);
-      if not RTW89_Efuse.Usable (MAC_Address) then
-         Failed (Efuse_Stage, "mac-unusable mac=" & MAC_Text (MAC_Address));
-         Finish;
-         return;
-      end if;
-      Board.RFE := Board.Logical (RTW89_Efuse.RFE_Type_Offset);
-      Board.Cut := Chip.Raw_Cut;
-      Autoloaded := RTW89_Power.Efuse_Autoloaded;
-      Passed (Efuse_Stage,
-              "mac=" & MAC_Text (MAC_Address)
-              & " country=" & Printable (Board.Logical (RTW89_Efuse.Country_Offset))
-              & Printable (Board.Logical (RTW89_Efuse.Country_Offset + 1))
-              & " rfe=" & Dec (Unsigned_64 (Board.RFE))
-              & " xtal=0x" & Hex2 (Board.Logical (RTW89_Efuse.Crystal_Trim_Offset))
-              & " records=" & Dec (Unsigned_64 (Records))
-              & " autoload=" & (if Autoloaded then "yes" else "no"));
+      for Tick in 1 .. Duration_Ms / Natural (Poll_Interval_Ms) loop
+         RT.Serve_Control_Events;
+         exit when RT.Stop_Requested;
+         RT.Sleep_Fallback (Poll_Interval_Ms);
+         RT.Serve_Control_Events;
+         exit when RT.Stop_Requested;
+         RTW89_Receive.Poll (DMA, Band, Channel, Table, Counts);
+      end loop;
+   end Initial_Listen;
 
-      RTW89_Power.Read_Secure_Boot_Info (Info, Result);
+   procedure Initial_Scan_Pass
+     (Table         : out Wifi_BSS_Table.Table;
+      Unlocked      : out Natural;
+      First_Failure : out Outcome)
+   is
+      Locked : Boolean;
+      Switch : Outcome;
+   begin
+      Table := Wifi_BSS_Table.Empty;
+      Unlocked := 0;
+      First_Failure := Success;
+      for P of Wifi_Channel_Plan.World_Passive loop
+         exit when RT.Stop_Requested;
+         RTW89_Receive.Restart;
+         RTW89_PHY.Set_Channel (Board, P.On_Band, P.Channel, Locked, Switch);
+         if not Locked then
+            Unlocked := Unlocked + 1;
+         end if;
+         if not OK (Switch) and then OK (First_Failure) then
+            First_Failure := Switch;
+         end if;
+         Initial_Listen (P.On_Band, P.Channel, Wifi_Channel_Plan.Dwell_Milliseconds, Table);
+      end loop;
+      if not RT.Stop_Requested then
+         Passes := Passes + 1;
+      end if;
+   end Initial_Scan_Pass;
+
+   ---------------------------------------------------------------------------
+   --  Steady-state passive scan state machine (driven by Slow_Tick)
+   ---------------------------------------------------------------------------
+   procedure Tune_Scan_Channel (Now : CuBit.Foundation.Milliseconds) is
+      P      : constant Wifi_Channel_Plan.Planned_Channel :=
+        Wifi_Channel_Plan.World_Passive (Scan_Index);
+      Locked : Boolean;
+      Switch : Outcome;
+   begin
+      RTW89_Receive.Restart;
+      RTW89_PHY.Set_Channel (Board, P.On_Band, P.Channel, Locked, Switch);
+      if not Locked then
+         Scan_Unlocked := Scan_Unlocked + 1;
+      end if;
+      if not OK (Switch) and then OK (Scan_Switch_Failure) then
+         Scan_Switch_Failure := Switch;
+      end if;
+      Channel_Deadline_Ms := Add_Ms (Now, Wifi_Channel_Plan.Dwell_Milliseconds);
+      Next_Poll_Ms := Add_Ms (Now, Poll_Interval_Ms);
+   end Tune_Scan_Channel;
+
+   procedure Start_Scan_Pass (Now : CuBit.Foundation.Milliseconds) is
+   begin
+      Scan_Active := True;
+      Scan_Table := Wifi_BSS_Table.Empty;
+      Scan_Unlocked := 0;
+      Scan_Switch_Failure := Success;
+      Scan_Index := Wifi_Channel_Plan.Plan_Index'First;
+      Tune_Scan_Channel (Now);
+   end Start_Scan_Pass;
+
+   procedure Finish_Scan_Pass (Now : CuBit.Foundation.Milliseconds) is
+      Previous : constant Natural := Last_Total;
+   begin
+      Passes := Passes + 1;
+      Scan_Active := False;
+      Check_Firmware;
+      Report_Pass (Scan_Table, To_Logstore => Scan_Table.Count /= Previous);
+      Next_Scan_Ms := Add_Ms (Now, Rescan_Interval_Ms);
+      Next_Poll_Ms := Add_Ms (Now, Idle_Poll_Ms);
+   end Finish_Scan_Pass;
+
+   ---------------------------------------------------------------------------
+   --  CuBit.Foundation.Net_Driver callbacks
+   ---------------------------------------------------------------------------
+   procedure Probe_And_Init
+     (Present   : out Boolean;
+      IRQ       : out CuBit.Handles.Interrupt;
+      IRQ_Count : out Positive)
+   is
+      Acquired : RTW89_Launch.Acquire_Status;
+      Result   : Outcome;
+   begin
+      Present   := False;
+      IRQ       := CuBit.Handles.No_Interrupt;
+      IRQ_Count := 1;
+
+      ------------------------------------------------------------------------
+      --  probe: launch resources, register window, sanity read, identity
+      ------------------------------------------------------------------------
+      RTW89_Launch.Acquire (Device, Acquired);
+      if Acquired /= RTW89_Launch.Acquired then
+         Failed (Probe, RTW89_Launch.Name (Acquired));
+         Summary_Line;
+         return;
+      end if;
+      RTW89_MMIO.Attach (Device.Registers_Virtual);
+      if RTW89_MMIO.Read32 (SYS_CFG1) = All_Ones then
+         Failed (Probe, Failure (Not_Responding, SYS_CFG1, All_Ones));
+         Summary_Line;
+         return;
+      end if;
+      --  Everything polls: mask the device before devmgr unmasks the MSI.
+      RTW89_Bringup.Mask_Interrupts;
+      Passed (Probe,
+              "pci=" & Hex (Device.Vendor, 4) & ":" & Hex (Device.Device, 4)
+              & " rev=" & Hex (Device.Revision, 2)
+              & " at=" & Hex (Shift_Right (Device.Location, 8), 2) & ":"
+              & Hex (Shift_Right (Device.Location, 3) and 16#1F#, 2) & "."
+              & Hex (Device.Location and 16#7#, 1)
+              & " bar2=0x" & Hex (Device.Registers_Physical, 12)
+              & "+" & Dec (Device.Registers_Bytes)
+              & " irq=" & RTW89_Launch.Name (Device.Interrupt_Mode) & " vectors=" & Dec (Device.Vectors)
+              & " dma=0x" & Hex (Device.DMA_Physical, 12) & "+" & Dec (Device.DMA_Bytes));
+      DMA := (Physical => Device.DMA_Physical, Virtual => Device.DMA_Virtual,
+              Bytes => Device.DMA_Bytes);
+
+      ------------------------------------------------------------------------
+      --  power-state, chip, power-on
+      ------------------------------------------------------------------------
+      if RTW89_Power.MAC_Was_On then
+         Powered := True;
+         Power_Down;
+         Passed (Power_State, "was=on powered-off-first");
+      else
+         Passed (Power_State, "was=off");
+      end if;
+
+      RTW89_Power.Read_Identity (Chip, Result);
       if not OK (Result) then
-         Failed (Secure_Boot, Result);
-         Finish;
+         Failed (Chip_Stage, Result);
+         Summary_Line;
          return;
       end if;
-      if Info /= [RTW89_Efuse.Unprogrammed, RTW89_Efuse.Unprogrammed] then
-         Failed (Secure_Boot, "secure-boot-part-unsupported info=0x"
-                 & Hex2 (Info (1)) & Hex2 (Info (2)));
-         Finish;
+      Passed (Chip_Stage, "cv=" & Dec (Unsigned_64 (Chip.Raw_Cut))
+              & "(" & RTW89_Power.Name (Chip.Cut) & ")"
+              & " acv=" & Dec (Unsigned_64 (Chip.Analog_Cut))
+              & " sys_cfg1=0x" & Hex (Unsigned_64 (RTW89_MMIO.Read32 (SYS_CFG1)), 8));
+
+      Powered := True;
+      RTW89_Power.Power_On (Trim => False, Result => Result);
+      if not OK (Result) then
+         Failed (Power_On_Stage, Result);
+         Summary_Line;
          return;
       end if;
-      --  The phycap area (gain compensation, power calibration flag).
-      for I in RTW89_PHY.Phycap_Map'Range loop
-         RTW89_Power.Read_Physical_Byte
-           (RTW89_Power.Efuse_Address (RTW89_PHY.Phycap_First + I), Board.Phycap (I), Result);
+      Passed (Power_On_Stage, "ic_pwr_state=0x"
+              & Hex (Unsigned_64 (RTW89_MMIO.Read32 (IC_PWR_STATE)), 8));
+
+      ------------------------------------------------------------------------
+      --  efuse: MAC address, country, RFE type; secure-boot and phycap bytes
+      ------------------------------------------------------------------------
+      declare
+         Physical   : RTW89_Efuse.Physical_Map;
+         Records    : RTW89_Efuse.Record_Count;
+         Status     : RTW89_Efuse.Decode_Status;
+         Info       : RTW89_Power.Secure_Boot_Info;
+         Autoloaded : Boolean;
+         use type RTW89_Efuse.Decode_Status;
+         use type RTW89_Power.Secure_Boot_Info;
+      begin
+         RTW89_Power.Read_Efuse (Physical, Result);
          if not OK (Result) then
-            Failed (Secure_Boot, Result);
-            Finish;
+            Failed (Efuse_Stage, Result);
+            Summary_Line;
             return;
          end if;
-      end loop;
-      declare
-         Power_K : constant Unsigned_8 :=
-           Board.Phycap (MR.POWER_K_CHECK_ADDRESS - RTW89_PHY.Phycap_First);
-      begin
-         --  rtw8852b_pwr_on_func: trims when the efuse autoloaded and the
-         --  power calibration byte does not say calibrated.
-         Trim := Autoloaded and then Power_K /= MR.POWER_K_VALID;
-         Passed (Secure_Boot, "off power_k=0x" & Hex2 (Power_K)
-                 & " trims=" & (if Trim then "yes" else "no"));
-      end;
-   end;
-
-   ---------------------------------------------------------------------------
-   --  firmware: the embedded blob, image for this cut, plan; download
-   ---------------------------------------------------------------------------
-   declare
-      Wide    : Boolean;
-      Packets : Natural;
-      Where   : Download_Step;
-      Image : constant RTW89_Firmware.Image :=
-        RTW89_Firmware.Select_Image (File, RTW89_Firmware.Normal_CE, Chip.Raw_Cut);
-      Plan : RTW89_Firmware.Plan;
-      Tables : RTW89_PHY.Table_Counts;
-      Timeouts : Natural;
-      Table : Wifi_BSS_Table.Table;
-      Unlocked : Natural;
-      Switch_Failure : Outcome;
-      Linked : RTW89_Link.Attach_Status;
-      use type RTW89_Firmware.Plan_Status;
-   begin
-      if not Image.Found then
-         Failed (Firmware_File, "no-image-for-cut cv=" & Dec (Unsigned_64 (Chip.Raw_Cut)));
-         Finish;
-         return;
-      end if;
-      Plan := RTW89_Firmware.Plan_Image (File, Image);
-      if Plan.Status /= RTW89_Firmware.Planned then
-         Failed (Firmware_File, RTW89_Firmware.Name (Plan.Status));
-         Finish;
-         return;
-      end if;
-      Passed (Firmware_File,
-              "bytes=" & Dec (RTW89_Firmware_Blob.Bytes)
-              & " image=0x" & Hex (Unsigned_64 (Image.Offset), 6)
-              & "+" & Dec (Unsigned_64 (Image.Size))
-              & " sections=" & Dec (Unsigned_64 (Plan.Sections)));
-
-      Download_Firmware (Plan, Packets, Where, Wide, Result);
-      if not OK (Result) then
-         case Where is
-            when Step_DMA  => Failed (DMA_Stage, Result);
-            when Step_DLE  => Passed (DMA_Stage, (if Wide then "width=36" else "width=32"));
-                              Failed (DLE, Result);
-            when Step_PCIe => Passed (DMA_Stage, (if Wide then "width=36" else "width=32"));
-                              Passed (DLE);
-                              Failed (PCIe, Result);
-            when Step_FWDL => Passed (DMA_Stage, (if Wide then "width=36" else "width=32"));
-                              Passed (DLE);
-                              Passed (PCIe);
-                              Failed (FWDL, Download_Detail (Result, Packets));
-         end case;
-         Finish;
-         return;
-      end if;
-      Passed (DMA_Stage, (if Wide then "width=36" else "width=32"));
-      Passed (DLE);
-      Passed (PCIe);
-      Passed (FWDL, "sections=" & Dec (Unsigned_64 (Plan.Sections))
-              & " packets=" & Dec (Unsigned_64 (Packets)));
-      Passed (Firmware_Ready, "wcpu_fw_ctrl=0x"
-              & Hex (Unsigned_64 (RTW89_MMIO.Read32 (WCPU_FW_CTRL)), 8));
-
-      ------------------------------------------------------------------------
-      --  core start: power cycle with the trims, download again
-      ------------------------------------------------------------------------
-      Power_Down;
-      Powered := True;
-      RTW89_Power.Power_On (Trim => Trim, Result => Result);
-      if not OK (Result) then
-         Failed (Start_Power, Result);
-         Finish;
-         return;
-      end if;
-      Passed (Start_Power, "trims=" & (if Trim then "yes" else "no")
-              & " ic_pwr_state=0x" & Hex (Unsigned_64 (RTW89_MMIO.Read32 (IC_PWR_STATE)), 8));
-
-      Download_Firmware (Plan, Packets, Where, Wide, Result);
-      if not OK (Result) then
-         Failed (Start_Firmware, Download_Detail (Result, Packets));
-         Finish;
-         return;
-      end if;
-      Passed (Start_Firmware, "packets=" & Dec (Unsigned_64 (Packets))
-              & " wcpu_fw_ctrl=0x" & Hex (Unsigned_64 (RTW89_MMIO.Read32 (WCPU_FW_CTRL)), 8));
-
-      RTW89_MAC_Init.Initialize (DMA, Result);
-      if not OK (Result) then
-         Failed (MAC_Init, Result);
-         Finish;
-         return;
-      end if;
-      Passed (MAC_Init, "dmac=0x" & Hex (Unsigned_64 (RTW89_MMIO.Read32 (DMAC_FUNC_EN)), 8)
-              & " cmac=0x" & Hex (Unsigned_64 (RTW89_MMIO.Read32 (CMAC_FUNC_EN)), 8));
-
-      RTW89_PHY.Reset_BB_RF (Result);
-      if OK (Result) then
-         RTW89_PHY.Load_Tables (Board, Tables, Result);
-      end if;
-      if not OK (Result) then
-         Failed (BB_RF, Result);
-         Finish;
-         return;
-      end if;
-      Passed (BB_RF, "bb=" & Dec (Unsigned_64 (Tables.BB))
-              & " rf_a=" & Dec (Unsigned_64 (Tables.Radio_A))
-              & " rf_b=" & Dec (Unsigned_64 (Tables.Radio_B))
-              & " rfe=" & Dec (Unsigned_64 (Board.RFE)) & " cv=" & Dec (Unsigned_64 (Board.Cut)));
-
-      RTW89_PHY.Grant_Antenna_To_WLAN (Result);
-      if not OK (Result) then
-         Failed (Coex, Result);
-         Finish;
-         return;
-      end if;
-      Passed (Coex, "gnt=wlan bt=off");
-
-      RTW89_PHY.DM_Init (Board, Tables, Result);
-      if not OK (Result) then
-         Failed (DM_Init, Result);
-         Finish;
-         return;
-      end if;
-      Passed (DM_Init, "nctl=" & Dec (Unsigned_64 (Tables.NCTL))
-              & " xtal=0x" & Hex2 (Board.Logical (RTW89_Efuse.Crystal_Trim_Offset)));
-
-      RTW89_PHY.Calibrate (Timeouts, Result);
-      if not OK (Result) then
-         Failed (RFK, Result);
-         Finish;
-         return;
-      end if;
-      Passed (RFK, "rck dack rxdck timeouts=" & Dec (Unsigned_64 (Timeouts)));
-      --  rtw89_phy_dm_init's tail: the BB power reference and the efuse
-      --  power trims (W3: the radio may transmit from here on).
-      RTW89_PHY.TX_Power_Control;
-      RTW89_PHY.Power_Trim (Board);
-
-      RTW89_PHY.Configure_RX_Paths (Board);
-      RTW89_MAC_Init.Start (DMA, Result);
-      if OK (Result) then
-         RTW89_MAC_Init.Add_Station (DMA, MAC_Address, Result);
-      end if;
-      if not OK (Result) then
-         Failed (Station, Result);
-         Finish;
-         return;
-      end if;
-      RTW89_MAC_Init.Scan_Filter;
-      Passed (Station, "macid=0 port=0 rx_paths=ab filter=0x"
-              & Hex (Unsigned_64 (RTW89_MMIO.Read32 (MR.RX_FLTR_OPT)), 8));
-
-      ------------------------------------------------------------------------
-      --  rx: does the ring move? (firmware acknowledgements, PPDU status
-      --  and frames on 2.4 GHz channel 1)
-      ------------------------------------------------------------------------
-      declare
-         Locked : Boolean;
-         First : constant Wifi_Channel_Plan.Planned_Channel := Wifi_Channel_Plan.World_Passive (1);
-      begin
-         Table := Wifi_BSS_Table.Empty;
-         RTW89_PHY.Set_Channel (Board, First.On_Band, First.Channel, Locked, Result);
-         Listen (First.On_Band, First.Channel, RX_Check_Ms, Table);
-         if Counts.Buffers = 0 then
-            Failed (RX, "rx-silent lock=" & (if Locked then "yes" else "no") & " " & Counts_Text);
-         else
-            Passed (RX, "lock=" & (if Locked then "yes" else "no") & " " & Counts_Text);
+         Dump_Efuse (Physical);
+         RTW89_Efuse.Decode (Physical, Board.Logical, Records, Status);
+         if Status /= RTW89_Efuse.Decoded then
+            Failed (Efuse_Stage, RTW89_Efuse.Name (Status)
+                    & " records=" & Dec (Unsigned_64 (Records)));
+            Summary_Line;
+            return;
          end if;
-      end;
-
-      ------------------------------------------------------------------------
-      --  scan: one pass over the plan, then attach and publish
-      ------------------------------------------------------------------------
-      Scan_Pass (Table, Unlocked, Switch_Failure);
-      Check_Firmware;
-      declare
-         Detail : constant String :=
-           "aps=" & Dec (Unsigned_64 (Table.Count))
-           & " channels=" & Dec (Unsigned_64 (Plan_Channels))
-           & " unlocked=" & Dec (Unsigned_64 (Unlocked)) & " " & Counts_Text;
-      begin
-         if Table.Count = 0 then
-            Failed (Scan, "no-aps " & Detail);
-         elsif Reached = Stage'Pos (RX) + 1 then
-            Passed (Scan, Detail);
-         else
-            Line ("stage scan ok " & Detail);
+         MAC_Address := RTW89_Efuse.MAC (Board.Logical);
+         if not RTW89_Efuse.Usable (MAC_Address) then
+            Failed (Efuse_Stage, "mac-unusable mac=" & MAC_Text (MAC_Address));
+            Summary_Line;
+            return;
          end if;
-      end;
-      if not OK (Switch_Failure) then
-         Line ("channel switch " & RTW89_Outcomes.Name (Switch_Failure.Why) & " " & Values (Switch_Failure),
-               Warning => True);
-      end if;
+         Board.RFE := Board.Logical (RTW89_Efuse.RFE_Type_Offset);
+         Board.Cut := Chip.Raw_Cut;
+         Autoloaded := RTW89_Power.Efuse_Autoloaded;
+         Passed (Efuse_Stage,
+                 "mac=" & MAC_Text (MAC_Address)
+                 & " country=" & Printable (Board.Logical (RTW89_Efuse.Country_Offset))
+                 & Printable (Board.Logical (RTW89_Efuse.Country_Offset + 1))
+                 & " rfe=" & Dec (Unsigned_64 (Board.RFE))
+                 & " xtal=0x" & Hex2 (Board.Logical (RTW89_Efuse.Crystal_Trim_Offset))
+                 & " records=" & Dec (Unsigned_64 (Records))
+                 & " autoload=" & (if Autoloaded then "yes" else "no"));
 
-      RTW89_Link.Attach ([for I in CuBit.Net_Link.Octet_Index => MAC_Address (I)],
-                         CuBit.Net_Link.PCI_Location (Device.Location and 16#FFFF#), Linked);
-      if Linked = RTW89_Link.Attached then
-         if Reached = Stage'Pos (Scan) + 1 then
-            Passed (Attach, "if=" & RTW89_Link.Interface_Name & " kind=wireless link=down");
-         else
-            Line ("stage attach ok if=" & RTW89_Link.Interface_Name);
+         RTW89_Power.Read_Secure_Boot_Info (Info, Result);
+         if not OK (Result) then
+            Failed (Secure_Boot, Result);
+            Summary_Line;
+            return;
          end if;
-      else
-         Failed (Attach, RTW89_Link.Name (Linked));
-      end if;
-      RTW89_Station.Initialize ([for I in CuBit.Net_Link.Octet_Index => MAC_Address (I)]);
-      declare
-         Joined_Wifi : RTW89_Wifi_Link.Attach_Status;
-      begin
-         RTW89_Wifi_Link.Attach ([for I in CuBit.Net_Link.Octet_Index => MAC_Address (I)], Joined_Wifi);
-         Line ("wifi.svc " & RTW89_Wifi_Link.Name (Joined_Wifi),
-               Warning => Joined_Wifi /= RTW89_Wifi_Link.Attached);
-      end;
-      Report_Pass (Table, To_Logstore => True);
-      Summary_Line;
-      declare
-         Drained : Boolean;
-      begin
-         CuBit.Logging.Flush (Log, Drained);
-      end;
-
-      ------------------------------------------------------------------------
-      --  Keep listening: a pass every Rescan_Interval_Ms, published each
-      --  time; a summary line reaches logstore when the count changes.
-      ------------------------------------------------------------------------
-      --  While joined to a BSS (wifi.svc's Join), only that channel:
-      --  frames to and from the air every Poll_Interval_Ms, no scan.
-      loop
+         if Info /= [RTW89_Efuse.Unprogrammed, RTW89_Efuse.Unprogrammed] then
+            Failed (Secure_Boot, "secure-boot-part-unsupported info=0x"
+                    & Hex2 (Info (1)) & Hex2 (Info (2)));
+            Summary_Line;
+            return;
+         end if;
+         --  The phycap area (gain compensation, power calibration flag).
+         for I in RTW89_PHY.Phycap_Map'Range loop
+            RTW89_Power.Read_Physical_Byte
+              (RTW89_Power.Efuse_Address (RTW89_PHY.Phycap_First + I), Board.Phycap (I), Result);
+            if not OK (Result) then
+               Failed (Secure_Boot, Result);
+               Summary_Line;
+               return;
+            end if;
+         end loop;
          declare
-            Idle : Wifi_BSS_Table.Table := Wifi_BSS_Table.Empty;
-            Last : constant Wifi_Channel_Plan.Planned_Channel :=
-              Wifi_Channel_Plan.World_Passive (Wifi_Channel_Plan.Plan_Length);
-            Previous : constant Natural := Last_Total;
+            Power_K : constant Unsigned_8 :=
+              Board.Phycap (MR.POWER_K_CHECK_ADDRESS - RTW89_PHY.Phycap_First);
          begin
-            if RTW89_Station.Joined then
-               Pause (Poll_Interval_Ms);
-               RTW89_Receive.Poll (DMA, RTW89_Station.Band, RTW89_Station.Channel, Idle, Counts);
-               Report_Data_Path;
+            --  rtw8852b_pwr_on_func: trims when the efuse autoloaded and the
+            --  power calibration byte does not say calibrated.
+            Trim := Autoloaded and then Power_K /= MR.POWER_K_VALID;
+            Passed (Secure_Boot, "off power_k=0x" & Hex2 (Power_K)
+                    & " trims=" & (if Trim then "yes" else "no"));
+         end;
+      end;
+
+      ------------------------------------------------------------------------
+      --  firmware: the embedded blob, image for this cut, plan; download
+      ------------------------------------------------------------------------
+      declare
+         Wide           : Boolean;
+         Packets        : Natural;
+         Where          : Download_Step;
+         Image          : constant RTW89_Firmware.Image :=
+           RTW89_Firmware.Select_Image (File, RTW89_Firmware.Normal_CE, Chip.Raw_Cut);
+         Plan           : RTW89_Firmware.Plan;
+         Tables         : RTW89_PHY.Table_Counts;
+         Timeouts       : Natural;
+         Table          : Wifi_BSS_Table.Table;
+         Unlocked       : Natural;
+         Switch_Failure : Outcome;
+         Linked         : RTW89_Link.Attach_Status;
+         use type RTW89_Firmware.Plan_Status;
+      begin
+         if not Image.Found then
+            Failed (Firmware_File, "no-image-for-cut cv=" & Dec (Unsigned_64 (Chip.Raw_Cut)));
+            Summary_Line;
+            return;
+         end if;
+         Plan := RTW89_Firmware.Plan_Image (File, Image);
+         if Plan.Status /= RTW89_Firmware.Planned then
+            Failed (Firmware_File, RTW89_Firmware.Name (Plan.Status));
+            Summary_Line;
+            return;
+         end if;
+         Passed (Firmware_File,
+                 "bytes=" & Dec (RTW89_Firmware_Blob.Bytes)
+                 & " image=0x" & Hex (Unsigned_64 (Image.Offset), 6)
+                 & "+" & Dec (Unsigned_64 (Image.Size))
+                 & " sections=" & Dec (Unsigned_64 (Plan.Sections)));
+
+         Download_Firmware (Plan, Packets, Where, Wide, Result);
+         if not OK (Result) then
+            case Where is
+               when Step_DMA  => Failed (DMA_Stage, Result);
+               when Step_DLE  => Passed (DMA_Stage, (if Wide then "width=36" else "width=32"));
+                                 Failed (DLE, Result);
+               when Step_PCIe => Passed (DMA_Stage, (if Wide then "width=36" else "width=32"));
+                                 Passed (DLE);
+                                 Failed (PCIe, Result);
+               when Step_FWDL => Passed (DMA_Stage, (if Wide then "width=36" else "width=32"));
+                                 Passed (DLE);
+                                 Passed (PCIe);
+                                 Failed (FWDL, Download_Detail (Result, Packets));
+            end case;
+            Summary_Line;
+            return;
+         end if;
+         Passed (DMA_Stage, (if Wide then "width=36" else "width=32"));
+         Passed (DLE);
+         Passed (PCIe);
+         Passed (FWDL, "sections=" & Dec (Unsigned_64 (Plan.Sections))
+                 & " packets=" & Dec (Unsigned_64 (Packets)));
+         Passed (Firmware_Ready, "wcpu_fw_ctrl=0x"
+                 & Hex (Unsigned_64 (RTW89_MMIO.Read32 (WCPU_FW_CTRL)), 8));
+
+         ---------------------------------------------------------------------
+         --  core start: power cycle with the trims, download again
+         ---------------------------------------------------------------------
+         Power_Down;
+         Powered := True;
+         RTW89_Power.Power_On (Trim => Trim, Result => Result);
+         if not OK (Result) then
+            Failed (Start_Power, Result);
+            Summary_Line;
+            return;
+         end if;
+         Passed (Start_Power, "trims=" & (if Trim then "yes" else "no")
+                 & " ic_pwr_state=0x" & Hex (Unsigned_64 (RTW89_MMIO.Read32 (IC_PWR_STATE)), 8));
+
+         Download_Firmware (Plan, Packets, Where, Wide, Result);
+         if not OK (Result) then
+            Failed (Start_Firmware, Download_Detail (Result, Packets));
+            Summary_Line;
+            return;
+         end if;
+         Passed (Start_Firmware, "packets=" & Dec (Unsigned_64 (Packets))
+                 & " wcpu_fw_ctrl=0x" & Hex (Unsigned_64 (RTW89_MMIO.Read32 (WCPU_FW_CTRL)), 8));
+
+         RTW89_MAC_Init.Initialize (DMA, Result);
+         if not OK (Result) then
+            Failed (MAC_Init, Result);
+            Summary_Line;
+            return;
+         end if;
+         Passed (MAC_Init, "dmac=0x" & Hex (Unsigned_64 (RTW89_MMIO.Read32 (DMAC_FUNC_EN)), 8)
+                 & " cmac=0x" & Hex (Unsigned_64 (RTW89_MMIO.Read32 (CMAC_FUNC_EN)), 8));
+
+         RTW89_PHY.Reset_BB_RF (Result);
+         if OK (Result) then
+            RTW89_PHY.Load_Tables (Board, Tables, Result);
+         end if;
+         if not OK (Result) then
+            Failed (BB_RF, Result);
+            Summary_Line;
+            return;
+         end if;
+         Passed (BB_RF, "bb=" & Dec (Unsigned_64 (Tables.BB))
+                 & " rf_a=" & Dec (Unsigned_64 (Tables.Radio_A))
+                 & " rf_b=" & Dec (Unsigned_64 (Tables.Radio_B))
+                 & " rfe=" & Dec (Unsigned_64 (Board.RFE)) & " cv=" & Dec (Unsigned_64 (Board.Cut)));
+
+         RTW89_PHY.Grant_Antenna_To_WLAN (Result);
+         if not OK (Result) then
+            Failed (Coex, Result);
+            Summary_Line;
+            return;
+         end if;
+         Passed (Coex, "gnt=wlan bt=off");
+
+         RTW89_PHY.DM_Init (Board, Tables, Result);
+         if not OK (Result) then
+            Failed (DM_Init, Result);
+            Summary_Line;
+            return;
+         end if;
+         Passed (DM_Init, "nctl=" & Dec (Unsigned_64 (Tables.NCTL))
+                 & " xtal=0x" & Hex2 (Board.Logical (RTW89_Efuse.Crystal_Trim_Offset)));
+
+         RTW89_PHY.Calibrate (Timeouts, Result);
+         if not OK (Result) then
+            Failed (RFK, Result);
+            Summary_Line;
+            return;
+         end if;
+         Passed (RFK, "rck dack rxdck timeouts=" & Dec (Unsigned_64 (Timeouts)));
+         --  rtw89_phy_dm_init's tail: the BB power reference and the efuse
+         --  power trims (W3: the radio may transmit from here on).
+         RTW89_PHY.TX_Power_Control;
+         RTW89_PHY.Power_Trim (Board);
+
+         RTW89_PHY.Configure_RX_Paths (Board);
+         RTW89_MAC_Init.Start (DMA, Result);
+         if OK (Result) then
+            RTW89_MAC_Init.Add_Station (DMA, MAC_Address, Result);
+         end if;
+         if not OK (Result) then
+            Failed (Station, Result);
+            Summary_Line;
+            return;
+         end if;
+         RTW89_MAC_Init.Scan_Filter;
+         Passed (Station, "macid=0 port=0 rx_paths=ab filter=0x"
+                 & Hex (Unsigned_64 (RTW89_MMIO.Read32 (MR.RX_FLTR_OPT)), 8));
+
+         ---------------------------------------------------------------------
+         --  rx: does the ring move? (firmware acknowledgements, PPDU status
+         --  and frames on 2.4 GHz channel 1)
+         ---------------------------------------------------------------------
+         declare
+            Locked : Boolean;
+            First  : constant Wifi_Channel_Plan.Planned_Channel :=
+              Wifi_Channel_Plan.World_Passive (1);
+         begin
+            Table := Wifi_BSS_Table.Empty;
+            RTW89_PHY.Set_Channel (Board, First.On_Band, First.Channel, Locked, Result);
+            Initial_Listen (First.On_Band, First.Channel, RX_Check_Ms, Table);
+            if RT.Stop_Requested then
+               Summary_Line;
+               return;
+            end if;
+            if Counts.Buffers = 0 then
+               Failed (RX, "rx-silent lock=" & (if Locked then "yes" else "no") & " " & Counts_Text);
             else
-               for Tick in 1 .. Rescan_Interval_Ms / Idle_Poll_Ms loop
-                  Pause (Idle_Poll_Ms);
-                  exit when RTW89_Station.Joined;
-                  RTW89_Receive.Poll (DMA, Last.On_Band, Last.Channel, Idle, Counts);
-               end loop;
-               if not RTW89_Station.Joined then
-                  Scan_Pass (Table, Unlocked, Switch_Failure);
-                  Check_Firmware;
-                  Report_Pass (Table, To_Logstore => Table.Count /= Previous);
-               end if;
+               Passed (RX, "lock=" & (if Locked then "yes" else "no") & " " & Counts_Text);
             end if;
          end;
-      end loop;
-   end;
+
+         ---------------------------------------------------------------------
+         --  scan: one pass over the plan, then attach and publish
+         ---------------------------------------------------------------------
+         Initial_Scan_Pass (Table, Unlocked, Switch_Failure);
+         if RT.Stop_Requested then
+            Summary_Line;
+            return;
+         end if;
+         Check_Firmware;
+         declare
+            Detail : constant String :=
+              "aps=" & Dec (Unsigned_64 (Table.Count))
+              & " channels=" & Dec (Unsigned_64 (Plan_Channels))
+              & " unlocked=" & Dec (Unsigned_64 (Unlocked)) & " " & Counts_Text;
+         begin
+            if Table.Count = 0 then
+               Failed (Scan, "no-aps " & Detail);
+            elsif Reached = Stage'Pos (RX) + 1 then
+               Passed (Scan, Detail);
+            else
+               Line ("stage scan ok " & Detail);
+            end if;
+         end;
+         if not OK (Switch_Failure) then
+            Line ("channel switch " & RTW89_Outcomes.Name (Switch_Failure.Why)
+                  & " " & Values (Switch_Failure), Warning => True);
+         end if;
+
+         RTW89_Link.Attach ([for I in CuBit.Net_Link.Octet_Index => MAC_Address (I)],
+                            CuBit.Net_Link.PCI_Location (Device.Location and 16#FFFF#), Linked);
+         if Linked = RTW89_Link.Attached then
+            if Reached = Stage'Pos (Scan) + 1 then
+               Passed (Attach, "if=" & RTW89_Link.Interface_Name & " kind=wireless link=down");
+            else
+               Line ("stage attach ok if=" & RTW89_Link.Interface_Name);
+            end if;
+         else
+            Failed (Attach, RTW89_Link.Name (Linked));
+         end if;
+         RTW89_Station.Initialize ([for I in CuBit.Net_Link.Octet_Index => MAC_Address (I)]);
+         declare
+            Joined_Wifi : RTW89_Wifi_Link.Attach_Status;
+         begin
+            RTW89_Wifi_Link.Attach ([for I in CuBit.Net_Link.Octet_Index => MAC_Address (I)], Joined_Wifi);
+            Line ("wifi.svc " & RTW89_Wifi_Link.Name (Joined_Wifi),
+                  Warning => Joined_Wifi /= RTW89_Wifi_Link.Attached);
+         end;
+         Report_Pass (Table, To_Logstore => True);
+         Summary_Line;
+         declare
+            Drained : Boolean;
+         begin
+            CuBit.Logging.Flush (Log, Drained);
+         end;
+      end;
+
+      declare
+         Now : constant CuBit.Foundation.Milliseconds := RT.Now_Ms;
+      begin
+         Scan_Active  := False;
+         Next_Scan_Ms := Add_Ms (Now, Rescan_Interval_Ms);
+         Next_Poll_Ms := Add_Ms (Now, Idle_Poll_Ms);
+      end;
+
+      if Startup.Device.Present then
+         IRQ := Startup.Device.Value;
+      end if;
+      Present := True;
+   end Probe_And_Init;
+
+   procedure Poll_Data_Plane
+     (Did_Work : out Boolean;
+      Done     : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Prev_Buffers  : constant Natural := Counts.Buffers;
+      Prev_Releases : constant Natural := Counts.Release_Reports;
+      Prev_Sent     : constant Natural := RTW89_Transmit.Counts.Sent;
+      Last_Ch       : constant Wifi_Channel_Plan.Planned_Channel :=
+        Wifi_Channel_Plan.World_Passive (Wifi_Channel_Plan.Plan_Length);
+   begin
+      RTW89_Station.Send_Queued (DMA);
+      if RTW89_Station.Joined then
+         if Idle_Table.Count > 0 then
+            Idle_Table := Wifi_BSS_Table.Empty;
+         end if;
+         RTW89_Receive.Poll (DMA, RTW89_Station.Band, RTW89_Station.Channel, Idle_Table, Counts);
+      elsif Scan_Active then
+         declare
+            P : constant Wifi_Channel_Plan.Planned_Channel :=
+              Wifi_Channel_Plan.World_Passive (Scan_Index);
+         begin
+            RTW89_Receive.Poll (DMA, P.On_Band, P.Channel, Scan_Table, Counts);
+         end;
+      else
+         if Idle_Table.Count > 0 then
+            Idle_Table := Wifi_BSS_Table.Empty;
+         end if;
+         RTW89_Receive.Poll (DMA, Last_Ch.On_Band, Last_Ch.Channel, Idle_Table, Counts);
+      end if;
+
+      Did_Work :=
+        Counts.Buffers /= Prev_Buffers
+        or else Counts.Release_Reports /= Prev_Releases
+        or else RTW89_Transmit.Counts.Sent /= Prev_Sent;
+   end Poll_Data_Plane;
+
+   procedure Arm_Doorbell_And_Recheck (Work_Found : out Boolean) is
+   begin
+      RTW89_Link.Park;
+      Work_Found :=
+        (RTW89_Wifi_Link.TX_Pending
+         and then RTW89_Transmit.Has_Room (RTW89_Layout.Management_Channel)
+         and then RTW89_Transmit.Has_Room (RTW89_Layout.Data_Best_Effort))
+        or else
+        (RTW89_Station.Port_Is_Open
+         and then RTW89_Link.TX_Pending
+         and then RTW89_Transmit.Has_Room (RTW89_Layout.Data_Best_Effort));
+   end Arm_Doorbell_And_Recheck;
+
+   procedure Slow_Tick
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Was_Joined : constant Boolean := RTW89_Station.Joined;
+   begin
+      Service_Wifi;
+      if RTW89_Station.Joined then
+         Scan_Active := False;
+         Report_Data_Path (Now);
+         if Now >= Next_Poll_Ms or else not Was_Joined then
+            Next_Poll_Ms := Add_Ms (Now, Poll_Interval_Ms);
+         end if;
+      else
+         if Was_Joined then
+            Report_Data_Path (Now);
+            Next_Scan_Ms := Add_Ms (Now, Rescan_Interval_Ms);
+            Next_Poll_Ms := Add_Ms (Now, Idle_Poll_Ms);
+         end if;
+
+         if Scan_Active then
+            if Now >= Channel_Deadline_Ms then
+               if Scan_Index < Wifi_Channel_Plan.Plan_Index'Last then
+                  Scan_Index := Scan_Index + 1;
+                  Tune_Scan_Channel (Now);
+               else
+                  Finish_Scan_Pass (Now);
+               end if;
+            elsif Now >= Next_Poll_Ms then
+               Next_Poll_Ms := Add_Ms (Now, Poll_Interval_Ms);
+            end if;
+         else
+            if Now >= Next_Scan_Ms then
+               Start_Scan_Pass (Now);
+            elsif Now >= Next_Poll_Ms then
+               Next_Poll_Ms := Add_Ms (Now, Idle_Poll_Ms);
+            end if;
+         end if;
+      end if;
+   end Slow_Tick;
+
+   function Needs_Deadline_Clock return Boolean is (True);
+
+   function Next_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      pragma Unreferenced (Now);
+   begin
+      if RTW89_Station.Joined then
+         return Next_Poll_Ms;
+      elsif Scan_Active then
+         return CuBit.Foundation.Milliseconds'Min (Next_Poll_Ms, Channel_Deadline_Ms);
+      else
+         return CuBit.Foundation.Milliseconds'Min (Next_Poll_Ms, Next_Scan_Ms);
+      end if;
+   end Next_Deadline;
+
+   package RTW89_Net_Driver is new CuBit.Foundation.Net_Driver
+     (Max_Carried_Handles       => 0,
+      Route_Console_To_Logstore => True,
+      Poll_While_Busy_Window_Us => 0,
+      Probe_And_Init            => Probe_And_Init,
+      Poll_Data_Plane           => Poll_Data_Plane,
+      Arm_Doorbell_And_Recheck  => Arm_Doorbell_And_Recheck,
+      Slow_Tick                 => Slow_Tick,
+      Needs_Deadline_Clock      => Needs_Deadline_Clock,
+      Next_Deadline             => Next_Deadline,
+      Quiesce                   => Quiesce_RTW89);
+begin
+   RTW89_Net_Driver.Run (Devmgr => Startup.Device_Manager);
 end Main;

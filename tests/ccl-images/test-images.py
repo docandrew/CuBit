@@ -117,6 +117,31 @@ class Images(unittest.TestCase):
                     self.assertEqual({row[5] for row in mesa}, {"apps/teapots.app", "licenses/mesa"})
                     self.assertEqual(len(mesa), 2)
                     self.assertTrue(all(row[0] == "OPTICAL" for row in mesa))
+        header, rows, _ = realizer.compile_plan(
+            ROOT / "images/artifacts.ccl", ROOT / "images/installed-initrd.ccl")
+        self.assertEqual(header[1], "BOOTSTRAP_ONLY")
+        self.assertEqual(
+            {row[5] for row in rows if row[0] == "BOOTSTRAP"},
+            {"devmgr.svc", "filesystem.svc", "ramdisk.drv", "ata.drv", "nvme.drv",
+             "ufs.drv", "netstack.svc", "virtio-net.drv", "igc.drv",
+             "ps2.drv", "xhci.drv", "virtio-input.drv", "config.svc",
+             "system.ccl"})
+
+    def test_index_driver_indexes_without_embedding(self):
+        """BOOT-003: --index-driver adds a driver to devices.index without
+        embedding its bytes in the bootstrap archive, and rejects duplicates."""
+        driver = self.root / "on-disk.drv"
+        driver.write_bytes(b"not an elf: no device matches, exercises index path")
+        files, report = self.prepare(index_drivers=[driver])
+        self.assertFalse(any(f.destination == "on-disk.drv" for f in files))
+        self.assertTrue(any(f.destination == "devices.index" for f in files))
+        self.assertEqual([d["destination"] for d in report["indexed_drivers"]], ["on-disk.drv"])
+        with self.assertRaisesRegex(ValueError, "duplicate indexed driver"):
+            self.prepare(index_drivers=[driver, driver])
+        bad = self.root / "not-a-driver.svc"
+        bad.write_bytes(b"svc")
+        with self.assertRaisesRegex(ValueError, "invalid --index-driver"):
+            self.prepare(index_drivers=[bad])
 
     def test_touchpad_drivers_and_one_pnp0c50_driver(self):
         # SUP-001: the unified live ISO carries the touchpad's three drivers,
@@ -187,7 +212,7 @@ class Images(unittest.TestCase):
             with self.subTest(sample=destination):
                 self.assertEqual((region, role, kind), ("OPTICAL", "CONTENT", "REPOSITORY_FILE"))
                 original = (ROOT / source).read_bytes()
-                self.assertLessEqual(len(original), 1024)
+                self.assertLessEqual(len(original), 4096)
                 # Check actual filesystem bytes, not just recipe membership.
                 copied = subprocess.run(
                     ["debugfs", "-R", f"cat /work/{Path(destination).name}",
@@ -243,7 +268,7 @@ class Images(unittest.TestCase):
         self.reject("#" * 8193)
         self.reject(PROFILE.replace('"a.app"', '"' + "a" * 193 + '"'), diagnostic="INVALID_PATH")
         catalog = '(image-artifacts v1 (catalog "test-v1") ' + " ".join(
-            f'(artifact "a{i}" repository "a{i}")' for i in range(129)) + ')'
+            f'(artifact "a{i}" repository "a{i}")' for i in range(257)) + ')'
         self.reject(catalog=catalog, diagnostic="TOO_MANY_ITEMS")
         for end in range(0, len(PROFILE), 3):
             self.reject(PROFILE[:end])

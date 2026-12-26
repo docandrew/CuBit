@@ -1,4 +1,6 @@
 pragma Ada_2022;
+with CuBit.Foundation;
+with CuBit.Foundation.Service;
 with Interfaces; use Interfaces;
 with CuBit.Broker_Domains;
 with CuBit.Messages; use CuBit.Messages;
@@ -15,10 +17,8 @@ with Stream_Writers;
 with Publisher_Rings;
 with CuBit.Channel_Protocol;
 with CuBit.Channels;
-with CuBit.Handles.IPC;
 with CuBit.Handles.Devices;
 with CuBit.Control_Events;
-with CuBit.Process_Events;
 with Kernel_Device_Memory;
 with Kernel_Log_Publication;
 with Kernel_Log_Reader;
@@ -75,7 +75,9 @@ procedure Main is
    Minimum : Logs.Severity := Logs.Trace;
    --  Until Config answers (or log-control sets it), the setting is retried.
    Minimum_Settled : Boolean := False;
-   Store : Log_Fanout.Broker;
+   type Broker_Access is access Log_Fanout.Broker;
+   Store_Ptr : constant Broker_Access := new Log_Fanout.Broker;
+   Store : Log_Fanout.Broker renames Store_Ptr.all;
    Writers : Stream_Writers.Table;
    --  Publishers' channels: drained every pass.
    Publishers : Publisher_Rings.Table;
@@ -87,7 +89,10 @@ procedure Main is
    --  A publisher ring still held records after a pass, or records arrived
    --  while arming: do not sleep.
    Waiting_Records : Boolean := False;
-   Send_Reply : Boolean;
+   --  Whether registrar/publisher rings are currently armed for sleep wakeup.
+   Rings_Armed : Boolean := False;
+   --  True once kernel log & device-memory pages are mapped.
+   Kernel_Logs_Mapped : Boolean := False;
    --  A reader's ring was full: drain again soon rather than in a second.
    Backlog : Boolean := False;
    IDLE_WAKE_MS : constant := 1_000;
@@ -98,19 +103,7 @@ procedure Main is
    Started_Ms : Unsigned_64 := 0;
    BACKLOG_WAKE_MS : constant := 20;
    Budgets : Log_Budgets.Limiter;
-   From : Process_ID;
-   Request, Response : Message;
-   Received, Known, Acquired : Boolean;
-   Now_Ms, Handle, Ignore : Unsigned_64;
-   Result : Status;
-   Op : Operation := Get_Minimum;
-   Ended_Event : CuBit.Control_Events.Event;
-   Have_Event : Boolean;
-   --  procmgr's Stop (shutdown): this pass drains and persists what the
-   --  publishers wrote, then logstore ends.
-   Stop_Requested : Boolean := False;
-   use type CuBit.Control_Events.Event_Kind, CuBit.Control_Events.Control_Kind;
-   Decoded : Logs.Decoded;
+   Now_Ms : Unsigned_64 := 0;
 
    --  Test builds only (Test_Console_ABI): the serial console logstore
    --  mirrors console text onto, as "<source>: <text>", so the headless
@@ -850,67 +843,19 @@ procedure Main is
       CuBit.Memory_Loans.Close_Mapped (Mem);
       Rep_Msg.tag.label := Status'Enum_Rep (OK);
    end Handle_CCL_IPC;
-begin
-   CuBit.Handles.IPC.Accept_Handles (4);
-   CuBit.Messages.Set_Console_Sink (Own_Text'Unrestricted_Access);
-   if Mirroring then
-      Publisher_Rings.Set_Mirror (Mirror_Record'Unrestricted_Access);
-   end if;
-   Now_Ms := CuBit.Monotonic.Milliseconds;
-   Started_Ms := Now_Ms;
-   Decoded := Logs.Make ("logstore: typed diagnostics ready");
-   if Decoded.Success then
-      Log_Fanout.Publish
-        (Store, (Source => Own_Process_Word, Node => This_Node, Publication_Tag => 0,
-                 Monotonic_Ms => Now_Ms, Data => Decoded.Value));
-   end if;
-   if not CuBit.Handles.Devices.Map_Logstore (Startup.Registration) then
-      debugPrint ("logstore: kernel log mapping failed" & ASCII.LF);
-      return;
-   end if;
-   Ignore := registerDriver (DRIVER_LOGSTORE, Startup.Registration);
-   if Ignore = Unsigned_64'Last then
-      debugPrint ("logstore: registration failed" & ASCII.LF);
-      return;
-   end if;
-   debugPrint ("logstore: authorized typed diagnostics ready" & ASCII.LF);
-   --  The kernel's records go under this source: (logs.recent "kernel").
-   Source_Identities.Started
-     (Identities,
-      CuBit.Log_Sources.Make (Kernel_Log_Publication.Kernel_Source, "com.cubit.kernel", "kernel"),
-      Now_Ms);
-   Kernel_Log.Set_Started (Started_Ms);
-   Read_Minimum_Setting;
-   Read_Retention_Setting;
-   Init_CCL_IPC;
-   loop
-      --  Deadline is for idle subscription reclamation, not input polling.
-      --  Ask publishers for a Kick while asleep; records that arrived
-      --  while arming mean there is no sleeping this time.
-      if not Waiting_Records then
-         Publisher_Rings.Arm (Publishers, Waiting_Records);
-         Source_Registrars.Arm (Registrars, Waiting_Notices);
-         Waiting_Records := Waiting_Records or else Waiting_Notices;
+
+   procedure Disarm_If_Armed is
+   begin
+      if Rings_Armed then
+         Publisher_Rings.Disarm (Publishers);
+         Source_Registrars.Disarm (Registrars);
+         Rings_Armed := False;
       end if;
-      receiveUntil
-        ((if Waiting_Records then Now_Ms
-          else Unsigned_64'Min
-                 (Now_Ms + Unsigned_64'Min
-                    ((if Backlog then BACKLOG_WAKE_MS
-                      elsif Now_Ms >= Started_Ms and then Now_Ms - Started_Ms < STARTUP_WINDOW_MS
-                      then STARTUP_WAKE_MS
-                      else IDLE_WAKE_MS),
-                     Unsigned_64'Last - Now_Ms),
-                  --  An ended process's last words, when due.
-                  Source_Identities.Next_Report_Ms (Identities))),
-         From, Request, Received);
-      Publisher_Rings.Disarm (Publishers);
-      Source_Registrars.Disarm (Registrars);
-      --  The receive takes kernel notices too: a Stop is one.
-      if Received and then Is_Kernel_Stop (Request.tag.label, Request.tag.length, From, Request.words (0)) then
-         Stop_Requested := True;
-      end if;
-      Now_Ms := CuBit.Monotonic.Milliseconds;
+   end Disarm_If_Armed;
+
+   procedure Refresh_Time (Current_Ms : Unsigned_64) is
+   begin
+      Now_Ms := Current_Ms;
       if not Minimum_Settled then
          Read_Minimum_Setting;
       end if;
@@ -922,23 +867,75 @@ begin
       end if;
       Log_Fanout.Advance_Time (Store, Now_Ms);
       Log_Budgets.Advance_Time (Budgets, Now_Ms);
-      Publish_Own_Lines;
-      Kernel_Records.Poll;
-      Kernel_Log.Poll (Now_Ms, Kernel_More);
-      --  Publishers that closed or died: their last records first.
-      loop
-         CuBit.Process_Events.Next (Ended_Event, Have_Event);
-         exit when not Have_Event;
-         if Ended_Event.Kind = CuBit.Control_Events.Control
-           and then Ended_Event.Control = CuBit.Control_Events.Stop
-         then
-            Stop_Requested := True;
-         end if;
-         Publisher_Rings.Ended (Publishers, Store, Budgets, Ended_Event, Minimum, Now_Ms);
-         Source_Registrars.Ended (Registrars, Identities, Ended_Event, Now_Ms);
-         Stream_Writers.Ended (Writers, Ended_Event);
-      end loop;
-      if Received and then Request.tag.label = CuBit.Channel_Protocol.OP_OPEN_PRODUCING then
+   end Refresh_Time;
+
+   procedure Init_Logstore (OK : out Boolean) is
+      Decoded : Logs.Decoded;
+   begin
+      CuBit.Messages.Set_Console_Sink (Own_Text'Unrestricted_Access);
+      if Mirroring then
+         Publisher_Rings.Set_Mirror (Mirror_Record'Unrestricted_Access);
+      end if;
+      Now_Ms := CuBit.Monotonic.Milliseconds;
+      Started_Ms := Now_Ms;
+      Decoded := Logs.Make ("logstore: typed diagnostics ready");
+      if Decoded.Success then
+         Log_Fanout.Publish
+           (Store, (Source => Own_Process_Word, Node => This_Node, Publication_Tag => 0,
+                    Monotonic_Ms => Now_Ms, Data => Decoded.Value));
+      end if;
+      if not CuBit.Handles.Devices.Map_Logstore (Startup.Registration) then
+         debugPrint ("logstore: kernel log mapping failed" & ASCII.LF);
+         OK := False;
+         return;
+      end if;
+      Kernel_Logs_Mapped := True;
+      OK := True;
+   end Init_Logstore;
+
+   procedure On_Logstore_Registered is
+   begin
+      debugPrint ("logstore: authorized typed diagnostics ready" & ASCII.LF);
+      --  The kernel's records go under this source: (logs.recent "kernel").
+      Source_Identities.Started
+        (Identities,
+         CuBit.Log_Sources.Make (Kernel_Log_Publication.Kernel_Source, "com.cubit.kernel", "kernel"),
+         Now_Ms);
+      Kernel_Log.Set_Started (Started_Ms);
+      Read_Minimum_Setting;
+      Read_Retention_Setting;
+      Init_CCL_IPC;
+   end On_Logstore_Registered;
+
+   procedure On_Logstore_Event
+     (Item : CuBit.Control_Events.Event;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Disarm_If_Armed;
+      Refresh_Time (CuBit.Monotonic.Milliseconds);
+      Publisher_Rings.Ended (Publishers, Store, Budgets, Item, Minimum, Now_Ms);
+      Source_Registrars.Ended (Registrars, Identities, Item, Now_Ms);
+      Stream_Writers.Ended (Writers, Item);
+   end On_Logstore_Event;
+
+   procedure Handle_Logstore_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Response : Message;
+      Known, Acquired : Boolean;
+      Handle, Ignore : Unsigned_64;
+      Result : Status;
+      Op : Operation := Get_Minimum;
+      Send_Reply : Boolean;
+   begin
+      Disarm_If_Armed;
+      Refresh_Time (CuBit.Monotonic.Milliseconds);
+      if Request.tag.label = CuBit.Channel_Protocol.OP_OPEN_PRODUCING then
          --  A launcher opening its registrar channel (LOG-003), or a
          --  publisher opening its channel (SEC-027.7 H10: refuse No_Domain
          --  and frozen domains).
@@ -958,7 +955,7 @@ begin
             Response := CuBit.Channels.Refusal_Reply (CuBit.Channel_Protocol.Unsupported);
          end if;
          Ignore := CuBit.Channels.Reply_Open (From, Response);
-      elsif Received and then Request.tag.label = CuBit.Channel_Protocol.OP_OPEN_CONSUMING then
+      elsif Request.tag.label = CuBit.Channel_Protocol.OP_OPEN_CONSUMING then
          --  A reader opening its stream (Subscribe binds it).
          --  Authorized by the kernel-minted log-observer capability badge
          --  (granted only to Trust Zones whose policy includes log-observer),
@@ -973,7 +970,7 @@ begin
             Response := CuBit.Channels.Refusal_Reply (CuBit.Channel_Protocol.Unsupported);
          end if;
          Ignore := CuBit.Channels.Reply_Open (From, Response);
-      elsif Received and then Request.tag.label = CuBit.Channel_Protocol.OP_CLOSE then
+      elsif Request.tag.label = CuBit.Channel_Protocol.OP_CLOSE then
          if CuBit.Channels.Number_Of (Request) > Stream_Writers.First_Number then
             Stream_Writers.Close (Writers, From, Request);
          elsif Source_Registrars.Owns (CuBit.Channels.Number_Of (Request)) then
@@ -981,7 +978,7 @@ begin
          else
             Publisher_Rings.Close (Publishers, Store, Budgets, From, Request, Minimum, Now_Ms);
          end if;
-      elsif Received and then Request.tag.label = CuBit.Log_Sources.Detach_Storage then
+      elsif Request.tag.label = CuBit.Log_Sources.Detach_Storage then
          --  Shutdown, before storage stops (procmgr only, under its
          --  registrar tag): what the publishers wrote, then the file.
          Response := NULL_MESSAGE;
@@ -1007,13 +1004,13 @@ begin
             Report_Refusal (From, "detaching storage");
          end if;
          Ignore := reply (From, Response);
-      elsif Received and then Request.tag.label = CuBit.Channel_Protocol.OP_KICK then
-         --  Records are waiting: drained below, every pass.
+      elsif Request.tag.label = CuBit.Channel_Protocol.OP_KICK then
+         --  Records are waiting: drained every pass in Tick.
          null;
-      elsif Received and then Request.tag.label = CuBit.Protocols.CCL_IPC_LABEL then
+      elsif Request.tag.label = CuBit.Protocols.CCL_IPC_LABEL then
          Handle_CCL_IPC (From, Request, Response);
          Ignore := reply (From, Response);
-      elsif Received then
+      else
          Response := NULL_MESSAGE;
          Response.tag := (label => Status'Enum_Rep (Denied), length => 4,
                           protocol => 0, ipc => <>, reserved => 0);
@@ -1112,6 +1109,19 @@ begin
             Ignore := reply (From, Response);
          end if;
       end if;
+   end Handle_Logstore_Request;
+
+   procedure Tick_Logstore
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Disarm_If_Armed;
+      Refresh_Time (Unsigned_64 (Now));
+      Publish_Own_Lines;
+      Kernel_Records.Poll;
+      Kernel_Log.Poll (Now_Ms, Kernel_More);
       --  Who started and exited: before readers ask, and kept while their
       --  records are; before the records, so a process's first records
       --  (mirrored at once in test builds) already carry its name.
@@ -1128,8 +1138,95 @@ begin
       Stream_Writers.Drain (Writers, Store, Backlog);
       Log_Persistence.Pump (Store, Now_Ms);
       Publisher_Rings.Release (Publishers);
-      exit when Stop_Requested;
-   end loop;
-   Publish_Own_Lines;
-   Note ("logstore: Stop: drained and persisted; exiting");
+   end Tick_Logstore;
+
+   procedure Before_Sleep_Logstore
+     (Skip_Sleep  : out Boolean;
+      From        : out Process_ID;
+      Request     : out Message;
+      Got_Request : out Boolean;
+      Done        : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Skip_Sleep := False;
+      From := No_Process;
+      Request := NULL_MESSAGE;
+      Got_Request := False;
+
+      if Waiting_Records then
+         Skip_Sleep := True;
+         return;
+      end if;
+
+      --  Ask publishers and launchers for a Kick while asleep; records or
+      --  notices that arrived while arming mean there is no sleeping.
+      Publisher_Rings.Arm (Publishers, Waiting_Records);
+      Source_Registrars.Arm (Registrars, Waiting_Notices);
+      Waiting_Records := Waiting_Records or else Waiting_Notices;
+      if Waiting_Records then
+         Publisher_Rings.Disarm (Publishers);
+         Source_Registrars.Disarm (Registrars);
+         Skip_Sleep := True;
+      else
+         Rings_Armed := True;
+      end if;
+   end Before_Sleep_Logstore;
+
+   function Logstore_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      Cur  : constant Unsigned_64 := Unsigned_64 (Now);
+      Step : constant Unsigned_64 :=
+        (if Backlog then BACKLOG_WAKE_MS
+         elsif Cur >= Started_Ms and then Cur - Started_Ms < STARTUP_WINDOW_MS
+         then STARTUP_WAKE_MS
+         else IDLE_WAKE_MS);
+      Wake_Ms : constant Unsigned_64 :=
+        Cur + Unsigned_64'Min (Step, Unsigned_64'Last - Cur);
+   begin
+      --  An ended process's last words, when due.
+      return CuBit.Foundation.Milliseconds
+        (Unsigned_64'Min (Wake_Ms, Source_Identities.Next_Report_Ms (Identities)));
+   end Logstore_Deadline;
+
+   procedure Quiesce_Logstore is
+   begin
+      Disarm_If_Armed;
+      if Kernel_Logs_Mapped then
+         Now_Ms := CuBit.Monotonic.Milliseconds;
+         Log_Fanout.Advance_Time (Store, Now_Ms);
+         Log_Budgets.Advance_Time (Budgets, Now_Ms);
+         Publish_Own_Lines;
+         Kernel_Records.Poll;
+         Kernel_Log.Poll (Now_Ms, Kernel_More);
+         Source_Registrars.Drain (Registrars, Identities, Now_Ms, Waiting_Notices);
+         Publisher_Rings.Drain (Publishers, Store, Budgets, Minimum, Now_Ms, Waiting_Records);
+         Report_Reclaimed;
+         Report_Due_Endings;
+         Source_Identities.Prune (Identities, Store, Now_Ms);
+         Stream_Writers.Drain (Writers, Store, Backlog);
+         Note ("logstore: Stop: drained and persisted; exiting");
+         Log_Persistence.Pump (Store, Now_Ms);
+         Publisher_Rings.Release (Publishers);
+      end if;
+      Publish_Own_Lines;
+   end Quiesce_Logstore;
+
+   package Logstore_Service is new CuBit.Foundation.Service
+     (Service_Role              => CuBit.Foundation.Role_ID (DRIVER_LOGSTORE),
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => False,
+      Deliver_Control_Events    => True,
+      Init                      => Init_Logstore,
+      On_Registered             => On_Logstore_Registered,
+      Handle_Request            => Handle_Logstore_Request,
+      Tick                      => Tick_Logstore,
+      On_Event                  => On_Logstore_Event,
+      Next_Deadline             => Logstore_Deadline,
+      Quiesce                   => Quiesce_Logstore,
+      Use_Before_Request_Tick   => True,
+      Before_Sleep              => Before_Sleep_Logstore);
+begin
+   Logstore_Service.Run (Startup.Registration);
 end Main;

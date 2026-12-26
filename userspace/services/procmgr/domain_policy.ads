@@ -108,7 +108,23 @@ is
    Role_TPM                : constant Service_Role_Index := 63;
    Role_Camera             : constant Service_Role_Index := 64;
    Role_Bluetooth          : constant Service_Role_Index := 65;
+   Role_Bluetooth_Admin    : constant Service_Role_Index := 65;
    Role_Audio_Capture      : constant Service_Role_Index := 66;
+   Role_Bluetooth_Observer : constant Service_Role_Index := 67;
+   Role_Camera_Observer    : constant Service_Role_Index := 68;
+   Role_Mixer_BT_Sink      : constant Service_Role_Index := 69;
+   Role_Devmgr_USB_BT        : constant Service_Role_Index := 70;
+   Role_Devmgr_USB_Video     : constant Service_Role_Index := 71;
+   Role_HWKey_Vault          : constant Service_Role_Index := 72;
+   Role_Secrets_Builder      : constant Service_Role_Index := 73;
+   Role_Secrets_Admin        : constant Service_Role_Index := 74;
+   Role_TLS_Login_Helper     : constant Service_Role_Index := 75;
+   Role_Secrets_Login_Helper : constant Service_Role_Index := 76;
+   Role_TPM_Vault            : constant Service_Role_Index := 77;
+   Role_ACPI_Devices         : constant Service_Role_Index := 78;
+   Role_Secrets_Policy       : constant Service_Role_Index := 79;
+   Role_TLS_Policy           : constant Service_Role_Index := 80;
+   Max_Built_In_Role         : constant Service_Role_Index := 80;
 
    function Roles_Covered (Child, Parent : Role_Set) return Boolean is
      (for all R in Service_Role_Index => (if Child (R) then Parent (R)));

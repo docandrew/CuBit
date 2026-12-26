@@ -276,6 +276,8 @@ package body Syscall.Admin is
                     Publication_Pages.Set_Registered (SP.Service_Role (role), ident);
                     if SP.Service_Role (role) = SP.Role_Procmgr then
                         Process.Reports.Set_Manager (callerPID);
+                    else
+                        Process.Reports.Wake_Manager;
                     end if;
                     Boot_Timeline.Note_Event (Natural (callerPID), Boot_Timeline.Registered);
                     answer (ident);

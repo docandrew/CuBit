@@ -12,11 +12,10 @@ package Desktop_Bootstrap_Logs is
    procedure Gather (Budget_Ms : Interfaces.Unsigned_64);
    function Current return Desktop_Bootstrap_Notes.Notes;
 
-   --  Before the bootstrap frame: gather until every device-memory refusal
-   --  the kernel has counted (System facts) has arrived as a record and at
-   --  least Minimum_Wait_Ms have passed (one logstore boot poll, so
-   --  intel-gpu's startup warnings get through too), or Maximum_Wait_Ms.
-   Minimum_Wait_Ms : constant := 250;
+   --  Before the bootstrap frame: run one immediate non-blocking gather pass
+   --  so Frame 1 is never delayed by an idle sleep during normal boot. When
+   --  the kernel has counted device-memory refusals or process kills, still
+   --  wait up to Maximum_Wait_Ms until every matching record arrives.
    Maximum_Wait_Ms : constant := 1_000;
    procedure Gather_Before_Bootstrap;
    --  Device-memory refusals the kernel has counted, read directly.

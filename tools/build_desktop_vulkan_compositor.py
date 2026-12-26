@@ -193,6 +193,7 @@ def main():
                           'userspace/lib/display', 'userspace/lib/desktop-settings', 'userspace/lib/image', 'userspace/lib/theme', 'userspace/lib/ui',
                           'userspace/lib/input', 'userspace/lib/time', 'userspace/lib/auth',
                           'userspace/lib/uvc', 'userspace/lib/bluetooth',
+                          'userspace/lib/foundation',
                           'userspace/lib/system-snapshots/client',
                           'userspace/ccl/src', 'userspace/allocator/src',
                           'userspace/services/display/production'):

@@ -1,7 +1,9 @@
 pragma Ada_2022;
-with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.Lifecycle;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
 with CuBit.Process_Calls;
-with CuBit.Waits;
 with CuBit.Log;
 with Interfaces; use Interfaces;
 with System;
@@ -14,7 +16,6 @@ with CuBit.Settings;
 with CuBit.Clocks;
 with CuBit.Clock_Control; use CuBit.Clock_Control;
 with CuBit.Clock_Control.Client;
-with CuBit.Control_Events;
 with SNTP;
 with Server_List;
 with Nonces;
@@ -27,38 +28,51 @@ with CuBit.Monotonic;
 --  clock.svc applies its own floor, step bound and authentication policy.
 procedure Main is
 
-   Network : constant CuBit.Handles.Endpoint := Startup.Ntp;
-   OK_Label : constant Unsigned_32 := 16#F000#;
-   Open_Label : constant Unsigned_32 := 16#0420#;
+   package RT       renames CuBit.Foundation.Runtime;
    package Channels renames CuBit.Net_Channels;
+
+   Network    : constant CuBit.Handles.Endpoint := Startup.Ntp;
+   OK_Label   : constant Unsigned_32 := 16#F000#;
+   Open_Label : constant Unsigned_32 := 16#0420#;
 
    Default_Poll_Seconds : constant := 1_024;
    Minimum_Poll_Seconds : constant := 64;
    Maximum_Poll_Seconds : constant := 86_400;
-   First_Retry_Seconds : constant := 16;
-   Reply_Timeout_MS : constant := 2_000;
-   Buffer_Size : constant := 4_096;
+   First_Retry_Seconds  : constant := 16;
+   Initial_Delay_Ms     : constant CuBit.Foundation.Milliseconds := 3_000;
+   Reply_Timeout_MS     : constant := 2_000;
+   Buffer_Size          : constant := 4_096;
+   Ring_Size            : constant := 4_096;
 
-   Allocation : constant Unsigned_64 := CuBit.Process_Calls.Grow_Heap (Buffer_Size);
-   Buffer_Address : constant System.Address :=
-     To_Address (Integer_Address (Allocation));
-   Buffer : SNTP.Byte_Array (1 .. Buffer_Size)
-     with Import, Address => Buffer_Address;
-   --  The channel lent to netstack: a header page and two small rings of
-   --  datagram records (one request out, one reply in).
-   Ring_Size : constant := 4_096;
-   Stream_Bytes : constant := Channels.Layout.Header_Bytes + 2 * Ring_Size;
-   Stream_Allocation : constant Unsigned_64 := CuBit.Process_Calls.Grow_Heap (Stream_Bytes);
-   Arena : Channels.Arena;
-   Stream : Channels.Stream;
-   Granted, Hardware_Nonces : Boolean;
+   Buffer_Address  : System.Address := System.Null_Address;
+   Arena           : Channels.Arena;
+   Stream          : Channels.Stream;
+   Arena_Ready     : Boolean := False;
+   Granted         : Boolean := False;
+   Hardware_Nonces : Boolean := False;
 
    --  Servers that answered Kiss-o'-Death are not asked again until the
    --  setting changes or the service restarts (RFC 4330 section 8).
-   Kissed : array (1 .. SNTP.Maximum_Servers) of Boolean := [others => False];
+   Kissed       : array (1 .. SNTP.Maximum_Servers) of Boolean := [others => False];
    Last_Setting : String (1 .. 256) := [others => ' '];
-   Last_Length : Natural := 0;
-   Failures : Natural := 0;
+   Last_Length  : Natural := 0;
+   Failures     : Natural := 0;
+   Next_Poll_Ms : CuBit.Foundation.Milliseconds := 0;
+
+   function Add_Ms
+     (Base      : CuBit.Foundation.Milliseconds;
+      Offset_Ms : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      use type CuBit.Foundation.Milliseconds;
+      Max_Finite : constant CuBit.Foundation.Milliseconds :=
+        CuBit.Foundation.Milliseconds'Last - 1;
+   begin
+      if Base >= Max_Finite or else Offset_Ms > Max_Finite - Base then
+         return Max_Finite;
+      else
+         return Base + Offset_Ms;
+      end if;
+   end Add_Ms;
 
    --  time.servers into Data (Found False when absent or refused).
    procedure Servers_Setting (Data : out String; Length : out Natural; Found : out Boolean) is
@@ -90,13 +104,15 @@ procedure Main is
       Reply.tag.label := Label;
       Reply.tag.length := Length;
       Reply.words := [W0, W1, W2, W3];
-      Reply.tag := capCall (Network, Reply, CuBit.Messages.Wait_Forever);
+      Reply.tag := capCall (Network, Reply, CuBit.Messages.Deadline_After (5_000));
    end Channel_Call;
 
    procedure Query
      (Item : Server_List.Server; Result : out SNTP.Estimate;
       Status : out SNTP.Rejection; Reached : out Boolean)
    is
+      Buffer : SNTP.Byte_Array (1 .. Buffer_Size)
+        with Import, Address => Buffer_Address;
       Scheme : String (1 .. Server_List.Maximum_Scheme_Length);
       Scheme_Length : Natural;
       Reply : Message;
@@ -232,96 +248,48 @@ procedure Main is
       return Result = Stepped;
    end Poll;
 
-   --  Between polls: sleep until Wait_Seconds from now, but wake for the
-   --  event lane. procmgr's Stop (a kernel control event; LIVE-002) ends
-   --  timesync: it holds nothing worth keeping (the next instance polls
-   --  again) and has no clients, so its startup entry may be (replace
-   --  transparent). A Stop that arrives during a poll is read once the
-   --  poll's bounded queries end. Other events are not timesync's: dropped.
-   --  A kernel notice (publisher No_Process) that is procmgr's Stop.
-   function Is_Stop (Item : Message) return Boolean is
-      use type CuBit.Control_Events.Event_Kind;
-      use type CuBit.Control_Events.Control_Kind;
-      Event : constant CuBit.Control_Events.Event :=
-        CuBit.Control_Events.Decode
-          (Item.tag.label, Item.tag.length, Item.words (0), Item.words (1), Item.words (2));
+   procedure Init_Timesync (OK : out Boolean) is
+      Allocation : Unsigned_64;
    begin
-      return Event.Kind = CuBit.Control_Events.Control
-        and then Event.Control = CuBit.Control_Events.Stop;
-   end Is_Stop;
+      CuBit.Log.Info ("timesync: started");
+      Allocation := CuBit.Process_Calls.Grow_Heap (Buffer_Size);
+      if Allocation = Unsigned_64'Last then
+         CuBit.Log.Warning ("timesync: buffer allocation failed");
+         OK := False;
+         return;
+      end if;
+      Buffer_Address := To_Address (Integer_Address (Allocation));
+      Channels.Create_Arena
+        (Arena, Network, Ring_Size, Ring_Size, 1, Granted);
+      if not Granted then
+         CuBit.Log.Warning ("timesync: no network authority; exiting");
+         OK := False;
+         return;
+      end if;
+      Arena_Ready := True;
+      Channels.Prepare (Stream, Arena, 0, 0, Network);
+      Nonces.Initialize (Hardware_Nonces);
+      if not Hardware_Nonces then
+         CuBit.Log.Warning ("timesync: RDRAND unavailable; using weaker TSC-derived nonces");
+      end if;
+      CuBit.Log.Info ("timesync: network ready; first poll in 3 s");
+      --  Give netmgr a moment to configure the interface before the first poll.
+      --  Schedule via Next_Poll_Ms so Stop wakes immediately during the delay.
+      Next_Poll_Ms := Add_Ms (RT.Now_Ms, Initial_Delay_Ms);
+      OK := True;
+   end Init_Timesync;
 
-   function Stop_Requested_Within (Wait_Seconds : Unsigned_64) return Boolean is
-      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-      Until_Ms : constant Unsigned_64 :=
-        (if Now = Unsigned_64'Last or else Now > Unsigned_64'Last - 1 - Wait_Seconds * 1_000
-         then Unsigned_64'Last - 1 else Now + Wait_Seconds * 1_000);
-      Event, Stray : Message;
-      Publisher, From : Process_ID;
-      Found : Boolean;
+   procedure Timesync_Tick
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      use type CuBit.Foundation.Milliseconds;
+      Wait_Seconds : Unsigned_64;
    begin
-      loop
-         while Poll_Event (Event, Publisher) loop
-            if Publisher = No_Process and then Is_Stop (Event) then
-               return True;
-            end if;
-         end loop;
-         --  Anything else that could keep the wait below from sleeping (a
-         --  stray message or completion; timesync has no role, so nobody
-         --  calls it) is consumed and dropped.
-         loop
-            Poll_Any_Ipc (From, Stray, Found);
-            exit when not Found;
-            --  An event that arrived after the drain above comes this way.
-            if From = No_Process and then Is_Stop (Stray) then
-               return True;
-            end if;
-         end loop;
-         declare
-            Clock_Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-         begin
-            exit when Clock_Now = Unsigned_64'Last or else Clock_Now >= Until_Ms;
-         end;
-         if Wait_For_Activity_Until (Until_Ms) = Unavailable then
-            --  No activity wait: the plain sleep it replaced.
-            declare
-               Ignore : constant Unsigned_64 := CuBit.Waits.Sleep_For (Wait_Seconds * 1_000);
-            begin
-               exit;
-            end;
-         end if;
-      end loop;
-      return False;
-   end Stop_Requested_Within;
-
-   Ignore : Unsigned_64;
-   Wait_Seconds : Unsigned_64;
-begin
-   --  ABI-002: debug text into its logstore ring, never the kernel console.
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Log.Info ("timesync: started");
-   if Allocation = Unsigned_64'Last then
-      CuBit.Log.Warning ("timesync: buffer allocation failed");
-      return;
-   end if;
-   if Stream_Allocation = Unsigned_64'Last then
-      CuBit.Log.Warning ("timesync: channel allocation failed");
-      return;
-   end if;
-   Channels.Create_Arena
-     (Arena, Network, Ring_Size, Ring_Size, 1, Granted);
-   if not Granted then
-      CuBit.Log.Warning ("timesync: no network authority; exiting");
-      return;
-   end if;
-   Channels.Prepare (Stream, Arena, 0, 0, Network);
-   Nonces.Initialize (Hardware_Nonces);
-   if not Hardware_Nonces then
-      CuBit.Log.Warning ("timesync: RDRAND unavailable; using weaker TSC-derived nonces");
-   end if;
-   CuBit.Log.Info ("timesync: network ready; first poll in 3 s");
-   --  Give netmgr a moment to configure the interface before the first poll.
-   Ignore := CuBit.Waits.Sleep_For (3_000);
-   loop
+      if Now < Next_Poll_Ms then
+         return;
+      end if;
       if Poll then
          Failures := 0;
          --  Spread polls from many machines: up to 63 s of jitter.
@@ -331,9 +299,44 @@ begin
          Wait_Seconds := Unsigned_64'Min
            (Poll_Seconds, First_Retry_Seconds * 2 ** Natural'Min (Failures - 1, 10));
       end if;
-      if Stop_Requested_Within (Wait_Seconds) then
+      Next_Poll_Ms := Add_Ms
+        (RT.Now_Ms, CuBit.Foundation.Milliseconds (Wait_Seconds * 1_000));
+   end Timesync_Tick;
+
+   function Timesync_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      pragma Unreferenced (Now);
+   begin
+      return Next_Poll_Ms;
+   end Timesync_Deadline;
+
+   procedure Quiesce_Timesync is
+      Released : Boolean;
+      pragma Warnings (Off, Released);
+   begin
+      if RT.Stop_Requested then
          CuBit.Log.Info ("timesync: stop requested; exiting");
-         return;
       end if;
-   end loop;
+      if Stream.Handle /= 0 then
+         Channels.Close (Stream, Network);
+      end if;
+      if Arena_Ready then
+         Arena_Ready := False;
+         Channels.Release_Arena (Arena, Network, Released);
+      end if;
+   end Quiesce_Timesync;
+
+   package Timesync_Service is new CuBit.Foundation.Service
+     (Service_Role              => CuBit.Foundation.No_Role,
+      Max_Carried_Handles       => 0,
+      Route_Console_To_Logstore => True,
+      Init                      => Init_Timesync,
+      Handle_Request            => CuBit.Foundation.Lifecycle.Refuse_Unexpected_Request,
+      Tick                      => Timesync_Tick,
+      Next_Deadline             => Timesync_Deadline,
+      Quiesce                   => Quiesce_Timesync);
+
+begin
+   Timesync_Service.Run;
 end Main;

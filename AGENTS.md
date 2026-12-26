@@ -11,6 +11,26 @@
 - When sharing this checkout with another agent, follow `coordination/README.md`,
   maintain your own ownership note, and check the other notes before shared
   edits. Native builds/ISO generation/headless tests use the shared build lock.
+- **NEVER hand-roll service/driver/headless-app main loops, raw hex authority
+  tags, or mismatched IPC loan rights.** Always build new and updated services
+  (`*.svc`), drivers (`*.drv`), and headless/background apps (`*.app`) on the
+  universal `CuBit.Foundation.*` generics under `userspace/lib/foundation/`
+  (`CuBit.Foundation.Service`, `CuBit.Foundation.Driver` +
+  `CuBit.Foundation.Poll_Until` bounded monotonic MMIO probes, and
+  `CuBit.Foundation.App`, alongside `CuBit.UI.App` for GUI apps and
+  specialized device-class generics like `CuBit.Block_Driver` or future GPU
+  driver generics) so logstore routing, `Process_Events.Serve_Defaults`, mandatory
+  `Stop`/`Quiesce`, automatic carried-handle cleanup, and bounded waits come by
+  construction. Define named capability roles in
+  `userspace/ccl/catalogs/native-runtime-services.ccl` backed by
+  `CuBit.Foundation.Authority_Policy` (zero duplicated raw hex `authorityTag`
+  literals or ad-hoc `pkgId`/`Target_Domain` if-ladders in `procmgr`), share
+  per-operation `Loan_Access` (`None | Read_Only | Read_Write`) and `Wipe_Loan`
+  contracts through `CuBit.Foundation.Operation_Contract` and canonical typed
+  clients (`CuBit.Secrets.Client`, `CuBit.Bluetooth.Client`,
+  `CuBit.Camera.Client`), preserve distinct protocol refusals all the way to UI
+  status strings, and verify changes with `./tests/foundation/run.sh --prove`
+  (`CuBit.Foundation.Audit`).
 - **NEVER hand-roll UI widgets.** Always inspect `userspace/lib/ui/` first and
   build CuBit UI — across both client apps and compositor modals/chrome — with
   the standard `CuBit.UI.*` widget toolkit (`CuBit.UI`, `CuBit.UI.Boxes`,

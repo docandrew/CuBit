@@ -100,7 +100,7 @@ package body ISO9660 is
    begin
       if Failed then return False; end if;
       if Mounted then return True; end if;
-      Tag := capCall (Optical_Endpoint, Request, CuBit.Messages.Wait_Forever);
+      Tag := capCall (Optical_Endpoint, Request, CuBit.Messages.Deadline_After (10_000));
       if Tag.label /= REPLY_OK or else Tag.length /= 4 or else
         not Decode_Description (Request.words (0), Request.words (1),
                                 Request.words (2), Request.words (3), Description)

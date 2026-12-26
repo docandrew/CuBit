@@ -11,17 +11,19 @@
 --  All hardware access is port I/O through the I/O port handles devmgr gave
 --  it at launch (its manifest's command-block and control bindings).
 ------------------------------------------------------------------------------
-with CuBit.Console_Route;
+pragma Ada_2022;
 with Interfaces; use Interfaces;
-with System; use System;
+with System;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Block_Devices; use CuBit.Block_Devices;
 with CuBit.Block_Requests; use CuBit.Block_Requests;
-with CuBit.Block_Sync_Driver;
 with CuBit.Block_Work; use CuBit.Block_Work;
 with CuBit.Device_Identities;
+with CuBit.Foundation;
+with CuBit.Foundation.Block_Driver;
+with CuBit.Foundation.Lifecycle;
 with CuBit.Handles;
 with Startup;
 
@@ -422,51 +424,100 @@ procedure main is
       durable := not writeCacheEnabled or else flushCache;
    end flush;
 
+   type Slot is range 0 .. 0;
+   Last_Outcome : Work_Outcome := (Passed => False, Moved => 0);
+
+   procedure Probe_And_Init
+     (Present   : out Boolean;
+      IRQ       : out CuBit.Handles.Interrupt;
+      IRQ_Count : out Positive;
+      State     : out Device_State;
+      Identity  : out CuBit.Device_Identities.Identity)
+   is
+   begin
+      debugPrint ("ATA Driver: Starting..." & LF);
+
+      --  Run IDENTIFY to detect primary master drive
+      identification := doIdentify;
+
+      if identification /= Identified then
+         debugPrint ("ATA Driver: No drive found, entering message loop anyway." & LF);
+      end if;
+
+      Present   := identification = Identified;
+      IRQ       := CuBit.Handles.No_Interrupt;
+      IRQ_Count := 1;
+      State     := deviceState;
+      Identity  := CuBit.Device_Identities.No_Identity;
+      debugPrint ("ATA: registered, entering message loop" & LF);
+   end Probe_And_Init;
+
+   procedure Post (Item : Slot; Work : Work_Order) is
+      pragma Unreferenced (Item);
+      Durable : Boolean;
+      Moved   : Unsigned_64;
+   begin
+      case Work.Kind is
+         when Cache_Flush =>
+            flush (Durable);
+            Last_Outcome := (Passed => Durable, Moved => 0);
+         when Block_Transfer =>
+            transfer (Work.Granted.Item, Work.Granted.Buffer, Moved);
+            Last_Outcome :=
+              (Passed => Moved = Bytes (Work.Granted.Item),
+               Moved  => Moved);
+      end case;
+   end Post;
+
+   function Finished (Item : Slot) return Boolean is
+      pragma Unreferenced (Item);
+   begin
+      return True;
+   end Finished;
+
+   procedure Collect
+     (Item    : Slot;
+      Work    : Work_Order;
+      Outcome : out Work_Outcome)
+   is
+      pragma Unreferenced (Item, Work);
+   begin
+      Outcome := Last_Outcome;
+   end Collect;
+
+   procedure Cancel (Item : Slot) is null;
+
+   procedure Note (Event : Driver_Event; Count : Unsigned_64) is null;
+
+   procedure Quiesce_ATA is
+      Ignore : Boolean;
+      pragma Unreferenced (Ignore);
+   begin
+      if identification = Identified and then writeCacheEnabled then
+         Ignore := flushCache;
+      end if;
+      identification := No_Device;
+      driveBlockCount := 0;
+   end Quiesce_ATA;
+
    --  Writes stay open to every client that reaches the driver until devmgr
    --  mints ATA write badges (DEV-002).
-   package Block_Server is new CuBit.Block_Sync_Driver
-     (Writes => Any_Client_Writes, Transfer => transfer, Flush => flush);
+   package Block_Server is new CuBit.Foundation.Block_Driver
+     (Slot                      => Slot,
+      Writes                    => Any_Client_Writes,
+      Service_Role              => CuBit.Foundation.Role_ID (DRIVER_ATA),
+      Route_Console_To_Logstore => True,
+      Missing_Policy            => CuBit.Foundation.Lifecycle.Serve_Faulted_State,
+      Probe_And_Init            => Probe_And_Init,
+      Post                      => Post,
+      Finished                  => Finished,
+      Collect                   => Collect,
+      Cancel                    => Cancel,
+      Note                      => Note,
+      Quiesce                   => Quiesce_ATA);
 
 begin
-   --  ABI-002: debug text into its logstore ring, never the kernel console;
-   --  queued until devmgr introduces logstore (CuBit.Late_Introduction).
-   CuBit.Console_Route.Route_Named ("logstore");
-   --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
-   --  the process when a receive returns it (CuBit.Messages).
-   CuBit.Messages.Exit_On_Stop;
-   debugPrint ("ATA Driver: Starting..." & LF);
-
-   --  Run IDENTIFY to detect primary master drive
-   identification := doIdentify;
-
-   if identification /= Identified then
-      debugPrint ("ATA Driver: No drive found, entering message loop anyway." & LF);
-   end if;
-
-   --  Register ATA driver
-   declare
-      ignore : Unsigned_64;
-   begin
-      ignore := registerDriver (DRIVER_ATA, Startup.Registration);
-   end;
-
-   --  Signal devmgr that we are ready
-   declare
-      OP_READY       : constant Unsigned_32 := 16#FF00#;
-      ignore : MessageTag;
-   begin
-      ignore := capSend (Startup.Ready,
-         (tag      => (label => OP_READY, length => 0,
-                       protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0,
-          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
-   end;
-
-   debugPrint ("ATA: registered, entering message loop" & LF);
-
-   --  Main IPC message loop
-   Block_Server.Start (deviceState, CuBit.Device_Identities.No_Identity);
-   loop
-      Block_Server.Serve_One;
-   end loop;
+   Block_Server.Run
+     (Devmgr       => Startup.Ready,
+      Registration => Startup.Registration);
 end main;

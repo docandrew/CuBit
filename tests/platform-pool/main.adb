@@ -339,6 +339,12 @@ procedure Main is
              "AMD AM5 host bridge 1022:14D8 is recognized (with or without profile)");
       Check (P.Discover (P.AMD_AM5, 16#FEDC_0001#, 0, 0, 0).Status = P.No_Source,
              "AMD AM5 host bridge has no Intel MCHBAR window");
+      B := P.AMD_FCH_MMIO_Block (P.AMD_Vendor, P.LPC_Bridge_Class);
+      Check (B.Status = P.Found and then B.Base = 16#FED8_0000# and then B.Bytes = 16#2000#,
+             "AMD FCH LPC bridge 00:14.3 exposes 8 KiB FCH ACPI MMIO at 0xFED80000");
+      Check (P.AMD_FCH_MMIO_Block (P.Intel_Vendor, P.LPC_Bridge_Class).Status = P.No_Source
+             and then P.AMD_FCH_MMIO_Block (P.AMD_Vendor, 16#0C05#).Status = P.No_Source,
+             "non-AMD or non-LPC 00:14.3 does not expose AMD FCH MMIO");
       Check (P.Bridge_Of (16#1022#, 16#9999#, True) = P.Unknown,
              "an unrecognized vendor bridge is unknown even with the profile");
 

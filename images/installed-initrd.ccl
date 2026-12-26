@@ -1,11 +1,15 @@
-# The installed system's bootstrap archive (SYS-001): the development
-# bootstrap set (UFS included); everything else is on the installed root,
-# @ufs:0, which devmgr attaches before procmgr (storage.system-volume).
-# Its startup plan, init.ccl, is on the installed root too.
+# The installed system's bootstrap archive (SYS-001 / BOOT-003): ONLY the
+# minimal core, disk, basic wired network (for future remote-source boot),
+# input, and config bootstrap needed to attach @system (@nvme:0, @ufs:0, or
+# @ata:0). All remaining hardware drivers (GPU, audio, Wi-Fi, touchpad, TPM)
+# and services (netmgr, wifi, mixer, procmgr) reside on @system and are loaded
+# directly from the System disk once @system attaches. Their device matches
+# are indexed into bootstrap devices.index at image build time via
+# realize.py --index-driver.
 (system-image v1
   (catalog "cubit-native-v1")
   (layout bootstrap-only)
-  (provider "disk")
+  (provider "installed-disk")
   # The image's trust list (SIGN-001): every executable placed must verify
   # against it. The host development CA comes from ccl-image's --import
   # (make: $(CUBIT_SIGNING)/builder-ca.der), never from a path in the tree.
@@ -16,30 +20,12 @@
   (file bootstrap "ramdisk" "ramdisk.drv")
   (file bootstrap "ata" "ata.drv")
   (file bootstrap "nvme" "nvme.drv")
+  (file bootstrap "ufs" "ufs.drv")
   (file bootstrap "netstack" "netstack.svc")
   (file bootstrap "virtio-net" "virtio-net.drv")
-  (file bootstrap "virtio-gpu" "virtio-gpu.drv")
-  (file bootstrap "hda" "hda.drv")
-  (file bootstrap "rtw89" "rtw89.drv")
   (file bootstrap "igc" "igc.drv")
-  (file bootstrap "mixer" "mixer.svc")
   (file bootstrap "ps2" "ps2.drv")
   (file bootstrap "xhci" "xhci.drv")
   (file bootstrap "virtio-input" "virtio-input.drv")
-  # Every driver is in every image; devmgr starts those whose declared
-  # devices are present (docs/device-matching.md).
-  (file bootstrap "intel-gpu" "intel-gpu.drv")
-  (file bootstrap "radeon-gpu" "radeon-gpu.drv")
-  (file bootstrap "ufs" "ufs.drv")
-  # IdeaPad precision touchpad (SUP-001 / INPUT-001.2): devmgr binds PCI,
-  # ACPI GPIO, and PNP0C50 drivers from bootstrap devices.index.
-  (file bootstrap "gpio" "gpio.drv")
-  (file bootstrap "i2c-dw" "i2c-dw.drv")
-  (file bootstrap "hid-i2c" "hid-i2c.drv")
-  # The generic launch's fixture driver: bound only to QEMU's edu device.
-  (file bootstrap "generic-check" "generic-check.drv")
   (file bootstrap "config" "config.svc")
-  (file bootstrap "netmgr" "netmgr.svc")
-  (file bootstrap "wifi" "wifi.svc")
-  (file bootstrap "procmgr" "procmgr.svc")
 )

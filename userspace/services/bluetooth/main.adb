@@ -36,8 +36,9 @@ with CuBit.Bluetooth_AVRCP;
 with CuBit.Bluetooth_HID;
 with CuBit.Bluetooth_Session;
 with CuBit.Bluetooth_Protocol;
+with CuBit.Foundation;
+with CuBit.Foundation.Service;
 with CuBit.USB_BT_Protocol;
-with CuBit.Console_Route;
 with CuBit.Control_Events;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
@@ -48,9 +49,9 @@ with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
 with CuBit.Secrets_Protocol;
+with CuBit.Secrets.Client;
 with CuBit.Secure_Zero;
 with CuBit.Waits;
-with Domain_Identities;
 with Input_Sources;
 with Memory_Object_ABI;
 with Pointer_Pending;
@@ -74,6 +75,7 @@ procedure main is
    package Proto   renames CuBit.Bluetooth_Protocol;
    package UBT   renames CuBit.USB_BT_Protocol;
    package SP    renames CuBit.Secrets_Protocol;
+   package SC    renames CuBit.Secrets.Client;
    package H     renames CuBit.Handles;
    package HIPC  renames CuBit.Handles.IPC;
    package MO    renames CuBit.Handles.Memory_Objects;
@@ -149,7 +151,7 @@ procedure main is
 
    Tx_Loan          : CuBit.Memory_Loans.Buffer;
    Rx_Loan          : CuBit.Memory_Loans.Buffer;
-   Sec_Loan         : CuBit.Memory_Loans.Buffer;
+   Sec_Session      : SC.Session;
    Wake_Leaf        : Notif.Waitable := Notif.No_Waitable;
 
    ---------------------------------------------------------------------------
@@ -763,38 +765,17 @@ procedure main is
    end Upsert_Peer;
 
    ---------------------------------------------------------------------------
-   --  Optional secrets.svc bt/* Link-Key Persistence (FIPS 140-3 AES-256-GCM)
-   --  Never logs key bytes; always scrubs loaned IPC pages with Secure_Zero.
+   --  Optional secrets.svc bt/* Link-Key Persistence (FOUND-001.4)
+   --  Backed by canonical CuBit.Secrets.Client (contract-driven Loan_Access
+   --  + automatic Secure_Zero + Revoke_Peers). Never logs key bytes.
    ---------------------------------------------------------------------------
    procedure Secrets_Store_Link_Key (Addr : BT.BD_Addr; Key : BT.Link_Key_Bytes) is
       Name_Str : constant HCI.Secret_Name_String := HCI.Format_Secret_Name (Addr);
       Val_Hex  : HCI.Link_Key_Hex_String := HCI.Encode_Link_Key_Hex (Key);
-      Msg      : Message := NULL_MESSAGE;
-      Tag      : MessageTag;
-      pragma Unreferenced (Tag);
+      Res      : SC.Call_Outcome;
+      pragma Unreferenced (Res);
    begin
-      if not Startup.Secrets.Present or else not CuBit.Memory_Loans.Ready (Sec_Loan) then
-         CuBit.Secure_Zero.Wipe_String (Val_Hex);
-         return;
-      end if;
-      CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
-      declare
-         Page : String (1 .. 4_096) with Import, Address => Sec_Loan.Base;
-      begin
-         Page (1 .. Name_Str'Length) := Name_Str;
-         Page (Name_Str'Length + 1 .. Name_Str'Length + Val_Hex'Length) := Val_Hex;
-      end;
-      Msg.tag := (label => SP.Store_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words :=
-        [0 => SP.Tier_System,
-         1 => 0,
-         2 => Unsigned_64 (Name_Str'Length),
-         3 => Unsigned_64 (Val_Hex'Length)];
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (Startup.Secrets.Value, Msg, Sec_Loan, Writable => True,
-         Deadline => Deadline_After (1_500));
-      CuBit.Memory_Loans.Revoke_Peers (Sec_Loan);
-      CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
+      SC.Store (Sec_Session, Name_Str, Val_Hex, Res, Tier => SP.Tier_System, Deadline_Ms => 1_500);
       CuBit.Secure_Zero.Wipe_String (Val_Hex);
    end Secrets_Store_Link_Key;
 
@@ -804,67 +785,30 @@ procedure main is
       Found : out Boolean)
    is
       Name_Str : constant HCI.Secret_Name_String := HCI.Format_Secret_Name (Addr);
-      Msg      : Message := NULL_MESSAGE;
-      Tag      : MessageTag;
+      Val_Buf  : String (1 .. 32) := [others => ' '];
+      Val_Len  : Natural := 0;
+      Res      : SC.Call_Outcome;
+      St       : BT.Decode_Status;
    begin
       Key := BT.Zero_Link_Key;
       Found := False;
-      if not Startup.Secrets.Present or else not CuBit.Memory_Loans.Ready (Sec_Loan) then
-         return;
+      SC.Read_Value
+        (Sec_Session, Name_Str, Val_Buf, Val_Len, Res,
+         Tier => SP.Tier_System, Deadline_Ms => 1_500);
+      if SC.Succeeded (Res) and then Val_Len = 32 then
+         HCI.Decode_Link_Key_Hex (Val_Buf, Key, St);
+         Found := (St = BT.OK);
       end if;
-      CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
-      declare
-         Page : String (1 .. 4_096) with Import, Address => Sec_Loan.Base;
-      begin
-         Page (1 .. Name_Str'Length) := Name_Str;
-      end;
-      Msg.tag := (label => SP.Use_Operation, length => 3, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [0 => SP.Tier_System, 1 => 0, 2 => Unsigned_64 (Name_Str'Length), 3 => 0];
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (Startup.Secrets.Value, Msg, Sec_Loan, Writable => True,
-         Deadline => Deadline_After (1_500));
-      CuBit.Memory_Loans.Revoke_Peers (Sec_Loan);
-      if Tag.label = SP.Reply_OK and then Msg.words (0) = 32 then
-         declare
-            Page : String (1 .. 32) with Import, Address => Sec_Loan.Base;
-            St   : BT.Decode_Status;
-         begin
-            HCI.Decode_Link_Key_Hex (Page, Key, St);
-            Found := (St = BT.OK);
-         end;
-      end if;
-      CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
+      CuBit.Secure_Zero.Wipe_String (Val_Buf);
    end Secrets_Load_Link_Key;
 
    procedure Secrets_Store_IRK (Addr : BT.BD_Addr; Key : BT.IRK_Bytes) is
       Name_Str : constant RPA.IRK_Secret_Name := RPA.Format_IRK_Secret_Name (Addr);
       Val_Hex  : RPA.IRK_Hex_String := RPA.Encode_IRK_Hex (Key);
-      Msg      : Message := NULL_MESSAGE;
-      Tag      : MessageTag;
-      pragma Unreferenced (Tag);
+      Res      : SC.Call_Outcome;
+      pragma Unreferenced (Res);
    begin
-      if not Startup.Secrets.Present or else not CuBit.Memory_Loans.Ready (Sec_Loan) then
-         CuBit.Secure_Zero.Wipe_String (Val_Hex);
-         return;
-      end if;
-      CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
-      declare
-         Page : String (1 .. 4_096) with Import, Address => Sec_Loan.Base;
-      begin
-         Page (1 .. Name_Str'Length) := Name_Str;
-         Page (Name_Str'Length + 1 .. Name_Str'Length + Val_Hex'Length) := Val_Hex;
-      end;
-      Msg.tag := (label => SP.Store_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words :=
-        [0 => SP.Tier_System,
-         1 => 0,
-         2 => Unsigned_64 (Name_Str'Length),
-         3 => Unsigned_64 (Val_Hex'Length)];
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (Startup.Secrets.Value, Msg, Sec_Loan, Writable => True,
-         Deadline => Deadline_After (1_500));
-      CuBit.Memory_Loans.Revoke_Peers (Sec_Loan);
-      CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
+      SC.Store (Sec_Session, Name_Str, Val_Hex, Res, Tier => SP.Tier_System, Deadline_Ms => 1_500);
       CuBit.Secure_Zero.Wipe_String (Val_Hex);
    end Secrets_Store_IRK;
 
@@ -874,84 +818,37 @@ procedure main is
       Found : out Boolean)
    is
       Name_Str : constant RPA.IRK_Secret_Name := RPA.Format_IRK_Secret_Name (Addr);
-      Msg      : Message := NULL_MESSAGE;
-      Tag      : MessageTag;
+      Val_Buf  : String (1 .. 32) := [others => ' '];
+      Val_Len  : Natural := 0;
+      Res      : SC.Call_Outcome;
+      St       : BT.Decode_Status;
    begin
       Key := BT.Zero_IRK;
       Found := False;
-      if not Startup.Secrets.Present or else not CuBit.Memory_Loans.Ready (Sec_Loan) then
-         return;
+      SC.Read_Value
+        (Sec_Session, Name_Str, Val_Buf, Val_Len, Res,
+         Tier => SP.Tier_System, Deadline_Ms => 1_500);
+      if SC.Succeeded (Res) and then Val_Len = 32 then
+         RPA.Decode_IRK_Hex (Val_Buf, Key, St);
+         Found := (St = BT.OK);
       end if;
-      CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
-      declare
-         Page : String (1 .. 4_096) with Import, Address => Sec_Loan.Base;
-      begin
-         Page (1 .. Name_Str'Length) := Name_Str;
-      end;
-      Msg.tag := (label => SP.Use_Operation, length => 3, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [0 => SP.Tier_System, 1 => 0, 2 => Unsigned_64 (Name_Str'Length), 3 => 0];
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (Startup.Secrets.Value, Msg, Sec_Loan, Writable => True,
-         Deadline => Deadline_After (1_500));
-      CuBit.Memory_Loans.Revoke_Peers (Sec_Loan);
-      if Tag.label = SP.Reply_OK and then Msg.words (0) = 32 then
-         declare
-            Page : String (1 .. 32) with Import, Address => Sec_Loan.Base;
-            St   : BT.Decode_Status;
-         begin
-            RPA.Decode_IRK_Hex (Page, Key, St);
-            Found := (St = BT.OK);
-         end;
-      end if;
-      CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
+      CuBit.Secure_Zero.Wipe_String (Val_Buf);
    end Secrets_Load_IRK;
 
    procedure Secrets_Forget_Link_Key (Addr : BT.BD_Addr) is
       Name_Str : constant HCI.Secret_Name_String := HCI.Format_Secret_Name (Addr);
-      Msg      : Message := NULL_MESSAGE;
-      Tag      : MessageTag;
-      pragma Unreferenced (Tag);
+      Res      : SC.Call_Outcome;
+      pragma Unreferenced (Res);
    begin
-      if not Startup.Secrets.Present or else not CuBit.Memory_Loans.Ready (Sec_Loan) then
-         return;
-      end if;
-      CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
-      declare
-         Page : String (1 .. 4_096) with Import, Address => Sec_Loan.Base;
-      begin
-         Page (1 .. Name_Str'Length) := Name_Str;
-      end;
-      Msg.tag := (label => SP.Forget_Operation, length => 3, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [0 => SP.Tier_System, 1 => 0, 2 => Unsigned_64 (Name_Str'Length), 3 => 0];
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (Startup.Secrets.Value, Msg, Sec_Loan, Writable => True,
-         Deadline => Deadline_After (1_500));
-      CuBit.Memory_Loans.Revoke_Peers (Sec_Loan);
-      CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
+      SC.Forget (Sec_Session, Name_Str, Res, Tier => SP.Tier_System, Deadline_Ms => 1_500);
    end Secrets_Forget_Link_Key;
 
    procedure Secrets_Forget_IRK (Addr : BT.BD_Addr) is
       Name_Str : constant RPA.IRK_Secret_Name := RPA.Format_IRK_Secret_Name (Addr);
-      Msg      : Message := NULL_MESSAGE;
-      Tag      : MessageTag;
-      pragma Unreferenced (Tag);
+      Res      : SC.Call_Outcome;
+      pragma Unreferenced (Res);
    begin
-      if not Startup.Secrets.Present or else not CuBit.Memory_Loans.Ready (Sec_Loan) then
-         return;
-      end if;
-      CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
-      declare
-         Page : String (1 .. 4_096) with Import, Address => Sec_Loan.Base;
-      begin
-         Page (1 .. Name_Str'Length) := Name_Str;
-      end;
-      Msg.tag := (label => SP.Forget_Operation, length => 3, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [0 => SP.Tier_System, 1 => 0, 2 => Unsigned_64 (Name_Str'Length), 3 => 0];
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (Startup.Secrets.Value, Msg, Sec_Loan, Writable => True,
-         Deadline => Deadline_After (1_500));
-      CuBit.Memory_Loans.Revoke_Peers (Sec_Loan);
-      CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
+      SC.Forget (Sec_Session, Name_Str, Res, Tier => SP.Tier_System, Deadline_Ms => 1_500);
    end Secrets_Forget_IRK;
 
    ---------------------------------------------------------------------------
@@ -4241,28 +4138,27 @@ procedure main is
    end Reply_Client;
 
    procedure Handle_Client_Request (From : Process_ID; Req : Message) is
-      Is_Read_Only : constant Boolean :=
-        Req.tag.label in Proto.Op_Status
-                       | Proto.Op_Get_Device
-                       | Proto.Op_Get_Telemetry
-                       | Proto.Op_Get_Mfg_Data
-                       | Proto.Op_Audio_Status
-                       | Proto.Op_HID_Status;
-      Is_Admin : constant Boolean :=
-        Req.authorityTag = Proto.BT_Admin_Tag;
-      Is_Observer : constant Boolean :=
-        Req.authorityTag = Proto.BT_Observer_Tag;
+      Allowed : constant Boolean :=
+        (case Req.tag.label is
+            when Proto.Op_Status            => Proto.Authorized_For_Op (Req.authorityTag, Proto.Kind_Status),
+            when Proto.Op_Set_Powered       => Proto.Authorized_For_Op (Req.authorityTag, Proto.Kind_Set_Powered),
+            when Proto.Op_Start_Scan        => Proto.Authorized_For_Op (Req.authorityTag, Proto.Kind_Start_Scan),
+            when Proto.Op_Stop_Scan         => Proto.Authorized_For_Op (Req.authorityTag, Proto.Kind_Stop_Scan),
+            when Proto.Op_Get_Device        => Proto.Authorized_For_Op (Req.authorityTag, Proto.Kind_Get_Device),
+            when Proto.Op_Pair              => Proto.Authorized_For_Op (Req.authorityTag, Proto.Kind_Pair),
+            when Proto.Op_Connect           => Proto.Authorized_For_Op (Req.authorityTag, Proto.Kind_Connect),
+            when Proto.Op_Disconnect        => Proto.Authorized_For_Op (Req.authorityTag, Proto.Kind_Disconnect),
+            when Proto.Op_Remove_Device     => Proto.Authorized_For_Op (Req.authorityTag, Proto.Kind_Remove_Device),
+            when Proto.Op_Audio_Status      => Proto.Authorized_For_Op (Req.authorityTag, Proto.Kind_Audio_Status),
+            when Proto.Op_HID_Status        => Proto.Authorized_For_Op (Req.authorityTag, Proto.Kind_HID_Status),
+            when Proto.Op_Get_Telemetry     => Proto.Authorized_For_Op (Req.authorityTag, Proto.Kind_Get_Telemetry),
+            when Proto.Op_Get_Mfg_Data      => Proto.Authorized_For_Op (Req.authorityTag, Proto.Kind_Get_Mfg_Data),
+            when Proto.Op_Select_Audio_Sink => Proto.Authorized_For_Op (Req.authorityTag, Proto.Kind_Select_Audio_Sink),
+            when others                     => Proto.Authorized_For_Op (Req.authorityTag, Proto.Kind_Set_Powered));
    begin
-      if Is_Read_Only then
-         if not (Is_Admin or else Is_Observer) then
-            Reply_Client (From, Proto.Reply_Err, 1, Proto.Err_Unauthorized);
-            return;
-         end if;
-      else
-         if not Is_Admin then
-            Reply_Client (From, Proto.Reply_Err, 1, Proto.Err_Unauthorized);
-            return;
-         end if;
+      if not Allowed then
+         Reply_Client (From, Proto.Reply_Err, 1, Proto.Err_Unauthorized);
+         return;
       end if;
 
       case Req.tag.label is
@@ -4831,80 +4727,76 @@ procedure main is
    ---------------------------------------------------------------------------
    --  Main Event Loop
    ---------------------------------------------------------------------------
-   Tx_OK, Rx_OK, Sec_OK : Boolean := False;
-   Reg_Res      : Unsigned_64;
-   Ignore_N     : Notif.ABI.Outcome;
-   Ignore_U64   : Unsigned_64;
-   From         : Process_ID;
-   Req          : Message;
-   Found        : Boolean;
    Next_Scan_Ms : Unsigned_64 := 0;
-   Activity     : Activity_Result;
-   pragma Unreferenced (Ignore_N, Ignore_U64, Activity);
-begin
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
-   CuBit.Log.Info
-     ("bluetooth: starting (RTL8852BE btrtl v2 / SSP / A2DP-SBC / HID / role 65)");
 
-   CuBit.Memory_Loans.Create_Mapped (1, Tx_Loan, Tx_OK);
-   CuBit.Memory_Loans.Create_Mapped (1, Rx_Loan, Rx_OK);
-   CuBit.Memory_Loans.Create_Mapped (1, Sec_Loan, Sec_OK);
-   if not Tx_OK or else not Rx_OK then
-      CuBit.Log.Warning ("bluetooth: failed to allocate 4 KiB IPC loan buffers");
-      return;
-   end if;
-   pragma Unreferenced (Sec_OK);
+   procedure Init_Bluetooth (OK : out Boolean) is
+      Tx_OK, Rx_OK : Boolean := False;
+      Ignore_N     : Notif.ABI.Outcome;
+      pragma Unreferenced (Ignore_N);
+   begin
+      OK := False;
+      CuBit.Log.Info
+        ("bluetooth: starting (RTL8852BE btrtl v2 / SSP / A2DP-SBC / HID / role 65)");
 
-   if MO.Create (MO.Own_Process, VST_Audio_Ring.Ring_Pages, Writable => True,
-                 Item => BT_Audio_Mem, Grant => True) = Memory_Object_ABI.Done
-   then
-      if MO.Map (BT_Audio_Mem, Writable => True, Address => BT_Audio_Addr) /= Memory_Object_ABI.Done then
-         BT_Audio_Addr := System.Null_Address;
+      CuBit.Memory_Loans.Create_Mapped (1, Tx_Loan, Tx_OK);
+      CuBit.Memory_Loans.Create_Mapped (1, Rx_Loan, Rx_OK);
+      SC.Bind (Sec_Session, Present => Startup.Secrets.Present, Endpoint => Startup.Secrets.Value,
+               Late_Name => "secrets");
+      if not Tx_OK or else not Rx_OK then
+         CuBit.Log.Warning ("bluetooth: failed to allocate 4 KiB IPC loan buffers");
+         return;
       end if;
-   end if;
 
-   if Notif.Create (Notif.Own_Process, Wake_Leaf) = Notif.ABI.Ok then
-      Ignore_N := Notif.Bind_Leaf_To_Thread (Wake_Leaf, Notif.Channel_Root_Badge);
-   end if;
+      if MO.Create (MO.Own_Process, VST_Audio_Ring.Ring_Pages, Writable => True,
+                    Item => BT_Audio_Mem, Grant => True) = Memory_Object_ABI.Done
+      then
+         if MO.Map (BT_Audio_Mem, Writable => True, Address => BT_Audio_Addr) /= Memory_Object_ABI.Done then
+            BT_Audio_Addr := System.Null_Address;
+         end if;
+      end if;
 
-   Reg_Res := registerDriver (Unsigned_64 (Proto.Service_Role), Startup.Registration);
-   if Reg_Res = Unsigned_64'Last then
-      CuBit.Log.Warning ("bluetooth: service role 65 registration failed");
-      return;
-   end if;
+      if Notif.Create (Notif.Own_Process, Wake_Leaf) = Notif.ABI.Ok then
+         Ignore_N := Notif.Bind_Leaf_To_Thread (Wake_Leaf, Notif.Channel_Root_Badge);
+      end if;
 
-   HIPC.Accept_Handles (4);
-   Scan_Controllers;
-   Next_Scan_Ms := CuBit.Monotonic.Milliseconds + Scan_Retry_Ms;
-   CuBit.Log.Info ("bluetooth: ready (role 65)");
+      Scan_Controllers;
+      Next_Scan_Ms := CuBit.Monotonic.Milliseconds + Scan_Retry_Ms;
+      CuBit.Log.Info ("bluetooth: ready (role 65)");
+      OK := True;
+   end Init_Bluetooth;
 
-   loop
-      --  Drain Desktop input-source control events when HID devices are active.
-      declare
-         Evt   : Message;
-         Ended : Boolean;
-      begin
-         while Poll_Event (Evt) loop
-            declare
-               Item : constant CuBit.Control_Events.Event :=
-                 CuBit.Control_Events.Decode
-                   (Evt.tag.label, Evt.tag.length, Evt.words (0), Evt.words (1), Evt.words (2));
-            begin
-               Keyboards.Note_Event (Kbd_Source, Item, Ended);
-               Pointers.Note_Event (Mouse_Source, Item, Ended);
-            end;
-         end loop;
-      end;
+   procedure On_Bluetooth_Control_Event
+     (Item : CuBit.Control_Events.Event;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Ended : Boolean;
+      pragma Unreferenced (Ended);
+   begin
+      Keyboards.Note_Event (Kbd_Source, Item, Ended);
+      Pointers.Note_Event (Mouse_Source, Item, Ended);
+   end On_Bluetooth_Control_Event;
 
+   procedure Dispatch_Bluetooth_Request
+     (From : Process_ID;
+      Req  : Message;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Handle_Client_Request (From, Req);
+   end Dispatch_Bluetooth_Request;
+
+   procedure Tick_Bluetooth
+     (Now_Ms : CuBit.Foundation.Milliseconds;
+      Done   : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Now : constant Unsigned_64 := Unsigned_64 (Now_Ms);
+   begin
       if HID_Connected > 0 and then Startup.Devmgr.Present then
          Keyboards.Service (Kbd_Source, Startup.Devmgr.Value);
          Pointers.Service (Mouse_Source, Startup.Devmgr.Value);
-      end if;
-
-      Poll_Service_Request (From, Req, Found);
-      if Found then
-         Handle_Client_Request (From, Req);
       end if;
 
       if Active_Ctrl /= 0 then
@@ -4958,10 +4850,6 @@ begin
             end if;
          end if;
 
-         --  Explicit SPARK Radio Arbiter & Audio Session Watchdogs.
-         --  Passive BLE telemetry sniff uses Filter_Duplicates => False so
-         --  Apple Continuity 0x10 Nearby Info packets never mask 0x07 0x19 0x01
-         --  AirPods L/R/Case battery advertisements on the same RPA.
          declare
             Now_B    : constant BT.Timestamp_Ms := Now_TS;
             Prev_Tgt : constant BT.BD_Addr := Radio_Ctx.Target_Addr;
@@ -5026,7 +4914,6 @@ begin
             Session.Tick_Audio (Audio_Ctx, Now_B, A_Act);
             case A_Act is
                when Session.AAct_Open_AVDTP_Sig =>
-                  --  SDP timeout fallback: open AVDTP PSM 0x0019 directly.
                   if BT.Is_Valid_Handle (A2DP_Handle) then
                      declare
                         Sig_CID : BT.L2CAP_CID;
@@ -5054,43 +4941,57 @@ begin
          end;
       end if;
 
-      declare
-         Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-      begin
-         if Now >= Next_Scan_Ms then
-            Scan_Controllers;
-            Next_Scan_Ms := Now + Scan_Retry_Ms;
-         end if;
+      if Now >= Next_Scan_Ms then
+         Scan_Controllers;
+         Next_Scan_Ms := Now + Scan_Retry_Ms;
+      end if;
+   end Tick_Bluetooth;
 
-         if not Found then
-            if Notif.Valid (Wake_Leaf) and then Notif.Wait (Wake_Leaf, Notif.Now) /= 0 then
-               null;
-            else
-               declare
-                  Wake_At : Unsigned_64 := Next_Scan_Ms;
-                  Max_Sleep : constant Unsigned_64 :=
-                    (if Audio_Ctx.State = Session.Audio_Streaming then 2 else 50);
-               begin
-                  if Waiting_Opcode /= BT.Op_None and then Cmd_Deadline_Ms < Wake_At then
-                     Wake_At := Cmd_Deadline_Ms;
-                  end if;
-                  if Init_Retry_At_Ms /= 0 and then Init_Retry_At_Ms < Wake_At then
-                     Wake_At := Init_Retry_At_Ms;
-                  end if;
-                  if Radio_Ctx.Has_Deadline and then Unsigned_64 (Radio_Ctx.Deadline_Ms) < Wake_At then
-                     Wake_At := Unsigned_64 (Radio_Ctx.Deadline_Ms);
-                  end if;
-                  if Audio_Ctx.Has_Deadline and then Unsigned_64 (Audio_Ctx.Deadline_Ms) < Wake_At then
-                     Wake_At := Unsigned_64 (Audio_Ctx.Deadline_Ms);
-                  end if;
-                  if Wake_At > Now then
-                     Activity := Wait_For_Activity_Until (Unsigned_64'Min (Wake_At, Now + Max_Sleep));
-                  else
-                     Ignore_U64 := CuBit.Waits.Sleep_For (5);
-                  end if;
-               end;
-            end if;
-         end if;
-      end;
-   end loop;
+   function Bluetooth_Deadline
+     (Now_Ms : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      Now       : constant Unsigned_64 := Unsigned_64 (Now_Ms);
+      Wake_At   : Unsigned_64 := Next_Scan_Ms;
+      Max_Sleep : constant Unsigned_64 :=
+        (if Audio_Ctx.State = Session.Audio_Streaming then 2 else 50);
+   begin
+      if Notif.Valid (Wake_Leaf) and then Notif.Wait (Wake_Leaf, Notif.Now) /= 0 then
+         return Now_Ms;
+      end if;
+      if Waiting_Opcode /= BT.Op_None and then Cmd_Deadline_Ms < Wake_At then
+         Wake_At := Cmd_Deadline_Ms;
+      end if;
+      if Init_Retry_At_Ms /= 0 and then Init_Retry_At_Ms < Wake_At then
+         Wake_At := Init_Retry_At_Ms;
+      end if;
+      if Radio_Ctx.Has_Deadline and then Unsigned_64 (Radio_Ctx.Deadline_Ms) < Wake_At then
+         Wake_At := Unsigned_64 (Radio_Ctx.Deadline_Ms);
+      end if;
+      if Audio_Ctx.Has_Deadline and then Unsigned_64 (Audio_Ctx.Deadline_Ms) < Wake_At then
+         Wake_At := Unsigned_64 (Audio_Ctx.Deadline_Ms);
+      end if;
+      if Wake_At > Now then
+         return CuBit.Foundation.Milliseconds (Unsigned_64'Min (Wake_At, Now + Max_Sleep));
+      else
+         return CuBit.Foundation.Milliseconds (Now + 5);
+      end if;
+   end Bluetooth_Deadline;
+
+   procedure Quiesce_Bluetooth is
+   begin
+      SC.Close (Sec_Session);
+   end Quiesce_Bluetooth;
+
+   package Bluetooth_Service is new CuBit.Foundation.Service
+     (Service_Role           => Proto.Admin_Role,
+      Max_Carried_Handles    => 4,
+      Deliver_Control_Events => True,
+      Init                   => Init_Bluetooth,
+      Handle_Request         => Dispatch_Bluetooth_Request,
+      Tick                   => Tick_Bluetooth,
+      On_Event               => On_Bluetooth_Control_Event,
+      Next_Deadline          => Bluetooth_Deadline,
+      Quiesce                => Quiesce_Bluetooth);
+begin
+   Bluetooth_Service.Run (Startup.Registration);
 end main;

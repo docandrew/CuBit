@@ -77,7 +77,7 @@ DONE_MARKER="install-boot-check: boot marker"
 WRITABLE_MARKER="devmgr: disk 0 attached as @ufs:0 (writable)"
 
 for NEEDED in install-bootx64.efi cubit_kernel installed-initrd.img \
-              logstore.svc clock.svc install-boot-check.app; do
+              procmgr.svc logstore-test.svc clock.svc install-boot-check.app; do
     if [ ! -f "$BOOT/$NEEDED" ]; then
         echo "install-reboot: missing $BOOT/$NEEDED" >&2
         exit 1
@@ -87,13 +87,14 @@ python3 -I "$ROOT_DIR/tools/install_payload.py" "$WORK/payload" \
   --efi "$BOOT/install-bootx64.efi" --kernel "$BOOT/cubit_kernel" \
   --initrd "$BOOT/installed-initrd.img" \
   --root "init.ccl=$ROOT_DIR/tests/headless/init-installed-check.ccl" \
+  --root "procmgr.svc=$BOOT/procmgr.svc" \
   --root "clock.svc=$BOOT/clock.svc" \
   --root "install-boot-check.app=$BOOT/install-boot-check.app" \
   --on-medium "logstore.svc=install/medium/logstore.svc" || exit 1
 # A file INDEX names where it already is on the medium (as the live image's
 # closure is named): the payload lands at @nvme:0/install.
 mkdir -p "$WORK/payload/medium"
-cp "$BOOT/logstore.svc" "$WORK/payload/medium/logstore.svc"
+cp "$BOOT/logstore-test.svc" "$WORK/payload/medium/logstore.svc"
 
 if [ -n "${CUBIT_INSTALLED_DISK:-}" ]; then
     cp "$CUBIT_INSTALLED_DISK" "$DISK" || exit 1

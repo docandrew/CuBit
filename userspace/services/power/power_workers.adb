@@ -1,4 +1,5 @@
 pragma Ada_2022;
+with CuBit.Barriers;
 with CuBit.Handles.IPC;
 with CuBit.Monotonic;
 with CuBit.Threads;
@@ -95,6 +96,7 @@ package body Power_Workers is
          then
             Button_Failed_Label := Unsigned_64 (Msg.tag.label);
             Button_Failed_Code := Unsigned_64 (Call_Ending'Enum_Rep (Ending_Of (Tag)));
+            CuBit.Barriers.Write_Barrier;
             Button_Failed_Flag := True;
             Wake_Main;
             if N.Valid (Leaf) then
@@ -118,6 +120,7 @@ package body Power_Workers is
                   if not HIPC.Describe (ACPI_Endpoint).Current then
                      Button_Failed_Label := Unsigned_64 (PE.Button_Watch);
                      Button_Failed_Code := Unsigned_64 (Call_Ending'Enum_Rep (Call_Ended));
+                     CuBit.Barriers.Write_Barrier;
                      Button_Failed_Flag := True;
                      Wake_Main;
                      if N.Valid (Leaf) then
@@ -130,6 +133,7 @@ package body Power_Workers is
          elsif PD.Retry_Later (Status) then
             Retries := Retries + 1;
             Button_Retry_Count := Retries;
+            CuBit.Barriers.Write_Barrier;
             Button_Retry_Flag := True;
             Wake_Main;
             Ignore := CuBit.Waits.Sleep_For (PE.Watch_Retry_Milliseconds);
@@ -139,10 +143,12 @@ package body Power_Workers is
             if Pressed then
                Button_Event_Count := Seen_Local;
                Button_Event_Source := Msg.words (PE.Source_Word);
+               CuBit.Barriers.Write_Barrier;
                Button_Pressed_Flag := True;
                Wake_Main;
             elsif Status /= PE.Pressed then
                Button_Status_Value := Status;
+               CuBit.Barriers.Write_Barrier;
                Button_Status_Flag := True;
                Wake_Main;
             end if;
@@ -163,9 +169,43 @@ package body Power_Workers is
       Stop_Result_OK := Ending_Of (Tag) = Call_Answered;
       Stop_Result_Msg := Msg;
       Stop_Result_Ending := Unsigned_64 (Call_Ending'Enum_Rep (Ending_Of (Tag)));
+      CuBit.Barriers.Write_Barrier;
       Stop_Result_Pending := True;
       Wake_Main;
    end Stop_Worker;
+
+   function Has_Pending_Events return Boolean is
+     (Stop_Result_Pending
+      or else Button_Pressed_Flag
+      or else Button_Failed_Flag
+      or else Button_Retry_Flag
+      or else Button_Status_Flag);
+
+   procedure Take_Stop_Result
+     (Ready  : out Boolean;
+      Apps   : out Boolean;
+      OK     : out Boolean;
+      Msg    : out CuBit.Messages.Message;
+      Ending : out Unsigned_64)
+   is
+   begin
+      Ready  := False;
+      Apps   := False;
+      OK     := False;
+      Msg    := NULL_MESSAGE;
+      Ending := 0;
+      if not Stop_Result_Pending then
+         return;
+      end if;
+      CuBit.Barriers.Read_Barrier;
+      Apps   := Stop_Result_Apps;
+      OK     := Stop_Result_OK;
+      Msg    := Stop_Result_Msg;
+      Ending := Stop_Result_Ending;
+      CuBit.Barriers.Full_Barrier;
+      Stop_Result_Pending := False;
+      Ready  := True;
+   end Take_Stop_Result;
 
    procedure Start_Button_Watch (Started : out Boolean) is
    begin
@@ -179,6 +219,7 @@ package body Power_Workers is
    is
    begin
       Stop_Request := Request;
+      CuBit.Barriers.Write_Barrier;
       CuBit.Threads.Start (Stop_Worker'Access, (if Apps then 1 else 2), Started);
    end Start_Stop;
 end Power_Workers;

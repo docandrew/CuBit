@@ -2,13 +2,12 @@
 --  CuBit
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
+pragma Ada_2022;
 with System;
 with System.Storage_Elements;
 with CuBit.Block_Devices; use CuBit.Block_Devices;
 with CuBit.Block_Requests; use CuBit.Block_Requests;
 with CuBit.Block_Work; use CuBit.Block_Work;
-with CuBit.Block_Driver;
-with CuBit.Device_Identities;
 with CuBit.String;
 with SCSI;
 with UFS_Commands; use UFS_Commands;
@@ -18,10 +17,6 @@ with UFS_Log;
 with UFS_UPIU;
 
 package body UFS_Service is
-   --  A command the device has not finished in this long is aborted
-   --  (Linux's SCSI default is 30 s).
-   Command_Microseconds : constant := 30_000_000;
-
    Unit : UFS_UPIU.Logical_Unit := 0;
    --  The command each busy slot carries (Finish_SCSI needs it back).
    Commands : array (Slot) of SCSI.Command_Block;
@@ -59,6 +54,28 @@ package body UFS_Service is
       Copied := CuBit.String.memcpy
         (Target, Source, System.Storage_Elements.Storage_Count (Count));
    end Copy;
+
+   procedure Configure
+     (Device   : UFS_Identify.Identity;
+      State    : out CuBit.Block_Requests.Device_State;
+      Identity : out CuBit.Device_Identities.Identity)
+   is
+   begin
+      Unit := Device.Unit;
+      State :=
+        (Presence      => Available,
+         Blocks        => Device.Blocks,
+         Logical_Size  => Device.Block_Size,
+         Physical_Size => Device.Block_Size,
+         Max_Transfer  => Buffer_Bytes / Unsigned_64 (Device.Block_Size),
+         Features      => Unit_Features,
+         Media         => Fixed_Media);
+      Identity :=
+        (Model  => CuBit.Device_Identities.To_Text
+                     (Device.Model.Value (1 .. Device.Model.Length)),
+         Serial => CuBit.Device_Identities.To_Text
+                     (Device.Serial.Value (1 .. Device.Serial.Length)));
+   end Configure;
 
    procedure Post (Item : Slot; Work : Work_Order) is
    begin
@@ -129,39 +146,4 @@ package body UFS_Service is
                           UFS_Log.Field ("count", Count));
       end case;
    end Note;
-
-   package Driver is new CuBit.Block_Driver
-     (Slot                  => Slot,
-      Writes                => Write_Grant_Required,
-      Deadline_Microseconds => Command_Microseconds,
-      Post                  => Post,
-      Finished              => Finished,
-      Collect               => Collect,
-      Cancel                => Cancel,
-      Note                  => Note);
-
-   procedure Start (Device : UFS_Identify.Identity) is
-   begin
-      Unit := Device.Unit;
-      Driver.Start
-        (State =>
-           (Presence      => Available,
-            Blocks        => Device.Blocks,
-            Logical_Size  => Device.Block_Size,
-            Physical_Size => Device.Block_Size,
-            Max_Transfer  => Buffer_Bytes / Unsigned_64 (Device.Block_Size),
-            Features      => Unit_Features,
-            Media         => Fixed_Media),
-         Identity =>
-           (Model  => CuBit.Device_Identities.To_Text
-                        (Device.Model.Value (1 .. Device.Model.Length)),
-            Serial => CuBit.Device_Identities.To_Text
-                        (Device.Serial.Value (1 .. Device.Serial.Length))));
-   end Start;
-
-   procedure Poll (Progressed : out Boolean) renames Driver.Poll;
-
-   procedure Wait_For_Work (Deadline : Unsigned_64) renames Driver.Wait_For_Work;
-
-   function Outstanding return Boolean is (Driver.Outstanding);
 end UFS_Service;

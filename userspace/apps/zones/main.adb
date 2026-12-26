@@ -280,6 +280,7 @@ procedure Main is
       Tag := CuBit.Memory_Loans.Call_Lending
         (Query_Endpoint, Msg, Loan_Buf, Writable => True,
          Deadline => Deadline_After (1_000));
+      CuBit.Memory_Loans.Revoke_Peers (Loan_Buf);
       if Tag /= NULL_TAG and then Tag.label = DCA.Reply_Broker_OK then
          declare
             Snap : DCA.Authority_Snapshot with Import, Address => Loan_Buf.Base;
@@ -335,6 +336,7 @@ procedure Main is
             Req.words := [0 => 0, 1 => First, 2 => 0, 3 => 0];
             Reply := CuBit.Memory_Loans.Call_Lending
               (Startup.Process_Observer, Req, Loan_Buf, Writable => True, Deadline => Deadline_After (1_500));
+            CuBit.Memory_Loans.Revoke_Peers (Loan_Buf);
             exit when Reply = NULL_TAG or else Req.words (0) /= 16#F000#;
             declare
                Written : constant Natural := Natural'Min (Natural (Req.words (1)), PO.Page_Records);
@@ -395,6 +397,7 @@ procedure Main is
       Tag := CuBit.Memory_Loans.Call_Lending
         (Query_Endpoint, Msg, Loan_Buf, Writable => True,
          Deadline => Deadline_After (1_500));
+      CuBit.Memory_Loans.Revoke_Peers (Loan_Buf);
       if Tag = NULL_TAG or else Tag.label /= DCA.Reply_Broker_OK then
          ZV.Set_Notice (V, "procmgr Trust Map query failed.");
          return;
@@ -786,6 +789,7 @@ procedure Main is
       Tag := CuBit.Memory_Loans.Call_Lending
         (Control_Endpoint, Msg, Loan_Buf, Writable => False,
          Deadline => Deadline_After (2_000));
+      CuBit.Memory_Loans.Revoke_Peers (Loan_Buf);
       V.Active_Modal := ZV.No_Modal;
       if Tag /= NULL_TAG and then Tag.label = DCA.Reply_Broker_OK then
          V.Selected_Word := Msg.words (0);

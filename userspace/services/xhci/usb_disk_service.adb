@@ -7,11 +7,14 @@ with System;
 with System.Storage_Elements;
 with CuBit.Block_Devices; use CuBit.Block_Devices;
 with CuBit.Block_Requests; use CuBit.Block_Requests;
+with CuBit.Block_Ring_Layout;
 with CuBit.Block_Work; use CuBit.Block_Work;
-with CuBit.Block_Driver;
+with CuBit.Foundation.Block_Endpoint;
+with CuBit.Foundation.Runtime;
 with CuBit.Device_Identities;
 with CuBit.String;
 with Boot_Log;
+with Optical_Service;
 with SCSI;
 with SCSI_Disks;
 with XHCI;
@@ -25,7 +28,7 @@ package body USB_Disk_Service is
 
    --  A backstop only: xhci bounds every stage of a command, its REQUEST
    --  SENSE and a reset recovery (about three minutes at the very worst).
-   Command_Microseconds : constant := 300_000_000;
+   Command_Microseconds : constant CuBit.Foundation.Runtime.Microseconds := 300_000_000;
 
    --  What a holder of the write grant sees: a stick may hold completed
    --  writes in a cache, SYNCHRONIZE CACHE commits them. No FUA: many
@@ -130,7 +133,16 @@ package body USB_Disk_Service is
                      " count=" & Unsigned_64'Image (Count));
    end Note;
 
-   package Driver is new CuBit.Block_Driver
+   procedure Select_Unit (Badge : Unsigned_64) is
+      U : constant CuBit.Block_Unit_Badges.Maybe_Unit :=
+        CuBit.Block_Unit_Badges.Unit_Of (Badge);
+   begin
+      if U /= CuBit.Block_Unit_Badges.No_Unit then
+         Current := U;
+      end if;
+   end Select_Unit;
+
+   package Endpoint is new CuBit.Foundation.Block_Endpoint
      (Slot                  => Slot,
       Writes                => Write_Grant_Required,
       Deadline_Microseconds => Command_Microseconds,
@@ -138,7 +150,64 @@ package body USB_Disk_Service is
       Finished              => Finished,
       Collect               => Collect,
       Cancel                => Cancel,
-      Note                  => Note);
+      Note                  => Note,
+      Enable_Ring           => True,
+      Select_Ring_Unit      => Select_Unit);
+
+   Max_Tracked_Units : constant := 16;
+   subtype Tracked_Index is Positive range 1 .. Max_Tracked_Units;
+   Tracked_Units : array (Tracked_Index) of CuBit.Block_Unit_Badges.Maybe_Unit :=
+     [others => CuBit.Block_Unit_Badges.No_Unit];
+
+   procedure Forget_Ring_Unit (Unit : CuBit.Block_Unit_Badges.Unit) is
+   begin
+      for I in Tracked_Index loop
+         if Tracked_Units (I) = Unit then
+            Tracked_Units (I) := CuBit.Block_Unit_Badges.No_Unit;
+         end if;
+      end loop;
+   end Forget_Ring_Unit;
+
+   procedure Close_Rings_For_Unit (Unit : CuBit.Block_Unit_Badges.Unit) is
+   begin
+      Endpoint.Close_Rings_For_Badge (CuBit.Block_Unit_Badges.Badge (Unit));
+      Forget_Ring_Unit (Unit);
+   end Close_Rings_For_Unit;
+
+   procedure Close_All_Rings is
+   begin
+      Endpoint.Close_All_Rings;
+      Tracked_Units := [others => CuBit.Block_Unit_Badges.No_Unit];
+   end Close_All_Rings;
+
+   procedure Sweep_Detached_Units is
+      U : CuBit.Block_Unit_Badges.Maybe_Unit;
+   begin
+      for I in Tracked_Index loop
+         U := Tracked_Units (I);
+         if U /= CuBit.Block_Unit_Badges.No_Unit
+           and then XHCI.Disk (U).Presence /= XHCI.Disk_Ready
+         then
+            Close_Rings_For_Unit (U);
+         end if;
+      end loop;
+   end Sweep_Detached_Units;
+
+   procedure Remember_Ring_Unit (Unit : CuBit.Block_Unit_Badges.Unit) is
+      Free_Idx : Natural := 0;
+   begin
+      Sweep_Detached_Units;
+      for I in Tracked_Index loop
+         if Tracked_Units (I) = Unit then
+            return;
+         elsif Tracked_Units (I) = CuBit.Block_Unit_Badges.No_Unit and then Free_Idx = 0 then
+            Free_Idx := I;
+         end if;
+      end loop;
+      if Free_Idx /= 0 then
+         Tracked_Units (Free_Idx) := Unit;
+      end if;
+   end Remember_Ring_Unit;
 
    function State (Disk : XHCI.Disk_Status) return Device_State is
    begin
@@ -169,27 +238,95 @@ package body USB_Disk_Service is
       return Text (Text'First .. Last);
    end Trimmed;
 
-   procedure Complete (Progressed : out Boolean) is
+   procedure Start is
    begin
-      Driver.Collect_Finished (Progressed);
+      Tracked_Units := [others => CuBit.Block_Unit_Badges.No_Unit];
+      Endpoint.Start
+        ((Presence => No_Device),
+         CuBit.Device_Identities.No_Identity);
+   end Start;
+
+   procedure Complete (Progressed : out Boolean) is
+      Ring_Progressed : Boolean := False;
+   begin
+      Endpoint.Collect_Finished (Progressed);
+      Sweep_Detached_Units;
+      if not Busy
+        and then not Optical_Service.Busy
+        and then not XHCI.Storage_Busy
+        and then not (Progressed and then Optical_Service.Any_Ring_Work_Pending)
+      then
+         Endpoint.Poll_Rings (Ring_Progressed);
+         Progressed := Progressed or else Ring_Progressed;
+      end if;
    end Complete;
 
-   function Busy return Boolean is (Driver.Outstanding);
+   function Busy return Boolean is (Endpoint.Outstanding);
+
+   function Any_Ring_Work_Pending return Boolean is
+     (Endpoint.Any_Ring_Work_Pending);
+
+   procedure Arm_Rings (Work_Pending : out Boolean) is
+   begin
+      Endpoint.Arm_Rings (Work_Pending);
+   end Arm_Rings;
+
+   procedure Disarm_Rings is
+   begin
+      Endpoint.Disarm_Rings;
+   end Disarm_Rings;
 
    procedure Serve
      (Sender : CuBit.Messages.Process_ID; Request : CuBit.Messages.Message;
       Unit : CuBit.Block_Unit_Badges.Unit)
    is
-      Disk : constant XHCI.Disk_Status := XHCI.Disk (Unit);
+      use type CuBit.Messages.Protocol_Flags;
+      Disk       : constant XHCI.Disk_Status := XHCI.Disk (Unit);
+      Disk_State : constant Device_State := State (Disk);
+      Authority  : constant Write_Authority :=
+        (if CuBit.Block_Unit_Badges.Unit_Of (Request.authorityTag) = Unit
+         then Writes_Granted else Read_Only_Access);
    begin
+      if not Endpoint.Slot_Free
+        or else CuBit.Block_Unit_Badges.Unit_Of (Request.authorityTag) /= Unit
+      then
+         CuBit.Foundation.Runtime.Send_Reply (Sender, Status_Reply (False, 0));
+         return;
+      end if;
+      if Disk.Presence /= XHCI.Disk_Ready then
+         Close_Rings_For_Unit (Unit);
+      end if;
+      if Request.tag.label = OP_OPEN_RING
+        and then Disk_State.Presence = Available
+        and then Authority = Writes_Granted
+        and then Request.tag.length = 4
+        and then Request.tag.protocol = 0
+        and then Request.tag.reserved = 0
+        and then Request.tag.ipc.Capability_Offered
+        and then Request.words (0) in 1 .. Unsigned_64 (CuBit.Block_Ring_Layout.Max_Data_Pages)
+        and then Request.words (1) = 0
+        and then Request.words (2) = 0
+        and then Request.words (3) = 0
+      then
+         Remember_Ring_Unit (Unit);
+      elsif Request.tag.label = OP_CLOSE_RING then
+         Forget_Ring_Unit (Unit);
+      end if;
       Current := Unit;
       --  The unit's badge is its write grant (devmgr minted it for the
       --  filesystem alone); a write-protected medium still refuses writes.
-      Driver.Serve_As
-        (Sender, Request, State (Disk),
-         (Model  => CuBit.Device_Identities.To_Text
-                      (Trimmed (Disk.Identity.Vendor) & " " & Trimmed (Disk.Identity.Product)),
-          Serial => CuBit.Device_Identities.To_Text ("")),
-         Writes_Granted);
+      Endpoint.Serve_As
+        (Sender          => Sender,
+         Request         => Request,
+         State           => Disk_State,
+         Identity        =>
+           (Model  => CuBit.Device_Identities.To_Text
+                        (Trimmed (Disk.Identity.Vendor) & " " & Trimmed (Disk.Identity.Product)),
+            Serial => CuBit.Device_Identities.To_Text ("")),
+         Authority       => Authority,
+         Authority_Badge => Request.authorityTag);
    end Serve;
+
+   function Expired_Commands return Unsigned_64 is (Endpoint.Expired_Commands);
+   function Refused_Writes return Unsigned_64 is (Endpoint.Refused_Writes);
 end USB_Disk_Service;

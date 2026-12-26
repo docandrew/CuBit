@@ -1,4 +1,9 @@
 (Component name => "vst-filter" kind => Kind.Application
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/ccl/src" "userspace/lib/audio-vst" "userspace/lib/audio-vst/native"]
+    sources => ["userspace/ccl/src"
+                "userspace/lib/audio-vst"
+                "userspace/lib/audio-vst/native"
+                "userspace/lib/foundation/contracts"
+                "userspace/lib/foundation"
+                "userspace/lib/foundation/native"]
     language => Ada_Language.Ada_2022)))

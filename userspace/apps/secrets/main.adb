@@ -27,7 +27,12 @@ with CuBit.Clocks;
 with CuBit.Console_Route;
 with CuBit.Directory_Pages;
 with CuBit.Filesystems;
+with CuBit.Filesystem.Client;
 with CuBit.File_Selection;
+with CuBit.Foundation.Contracts.Filesystem;
+with CuBit.Foundation.Contracts.Secrets;
+with CuBit.Foundation;
+with CuBit.HWKey.Client;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
@@ -44,6 +49,7 @@ with CuBit.Monotonic;
 with CuBit.Process_Calls;
 with CuBit.Secure_Zero;
 with CuBit.Secrets_Protocol;
+with CuBit.Secrets.Client;
 with CuBit.Secrets_Enroll_Protocol;
 with CuBit.Login_Helper_Protocol;
 with CuBit.TLS_Protocol;
@@ -83,7 +89,13 @@ procedure Main is
    package MO    renames CuBit.Handles.Memory_Objects;
    package HS    renames CuBit.Handles.Startup;
    package FS    renames CuBit.Filesystems;
+   package FSC   renames CuBit.Filesystem.Client;
+   package CF    renames CuBit.Foundation.Contracts.Filesystem;
+   package HWC   renames CuBit.HWKey.Client;
    package SP    renames CuBit.Secrets_Protocol;
+   package SC    renames CuBit.Secrets.Client;
+   package FCS   renames CuBit.Foundation.Contracts.Secrets;
+   package F     renames CuBit.Foundation;
    package SEP_E renames CuBit.Secrets_Enroll_Protocol;
    package HWP   renames HWKey_Protocol;
    package Keys  renames CuBit.Keys;
@@ -429,15 +441,6 @@ procedure Main is
    function "+" (K : Keys.Key) return Keys.Chord is
      ((Pressed => K, Modifiers => Keys.NO_MODIFIERS));
 
-   function Deadline_After (Delta_Ms : Unsigned_64) return Unsigned_64 is
-      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-   begin
-      if Unsigned_64'Last - Now < Delta_Ms then
-         return Unsigned_64'Last;
-      end if;
-      return Now + Delta_Ms;
-   end Deadline_After;
-
    procedure Copy_Text (Dst : out String; Dst_Len : out Natural; Src : String) is
       N : constant Natural := Natural'Min (Src'Length, Dst'Length);
    begin
@@ -668,16 +671,50 @@ procedure Main is
       Msg        : out Message;
       Tag        : out MessageTag)
    is
+      Found_Op : Boolean := False;
+      Op_K     : FCS.Op_Kind := FCS.Op_Kind'First;
+      Reply_W  : MessageWords := [others => 0];
+      Res      : SC.Call_Outcome;
    begin
       Msg := NULL_MESSAGE;
       Msg.tag := (label => Op, length => 4, protocol => 0, ipc => <>, reserved => 0);
       Msg.words := [0 => W0, 1 => W1, 2 => W2, 3 => W3];
-      if Use_Loan then
-         Tag := CuBit.Memory_Loans.Call_Lending
-           (Secrets_Endpoint, Msg, Loan_Buf, Writable => True, Deadline => Deadline_After (Timeout_Ms));
-      else
-         Tag := HIPC.Call (Secrets_Endpoint, Msg, Deadline_After (Timeout_Ms));
+      Tag := NULL_TAG;
+      FCS.Lookup_Op (F.Operation_Label (Op), Found_Op, Op_K);
+      if not Found_Op then
+         return;
       end if;
+      if Use_Loan then
+         SC.Call_Contract
+           (Target      => Secrets_Endpoint,
+            Op          => Op_K,
+            Words       => Msg.words,
+            Word_Count  => 4,
+            Loan        => Loan_Buf,
+            Reply_Words => Reply_W,
+            Outcome     => Res,
+            Deadline_Ms => F.Milliseconds (Timeout_Ms),
+            Wipe_After  => False);
+      else
+         SC.Call_Contract_No_Loan
+           (Target      => Secrets_Endpoint,
+            Op          => Op_K,
+            Words       => Msg.words,
+            Word_Count  => 4,
+            Reply_Words => Reply_W,
+            Outcome     => Res,
+            Deadline_Ms => F.Milliseconds (Timeout_Ms));
+      end if;
+      Msg.words := Reply_W;
+      case Res.Kind is
+         when SC.Done =>
+            Tag := (label => SP.Reply_OK, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         when SC.Protocol_Refused =>
+            Tag := (label => SP.Reply_Error, length => 1, protocol => 0, ipc => <>, reserved => 0);
+            Msg.words (0) := Unsigned_64 (SP.Refusal'Enum_Rep (Res.Refusal));
+         when SC.Service_Unavailable | SC.Timed_Out | SC.Loan_Failed =>
+            Tag := NULL_TAG;
+      end case;
    end Call_Secrets;
 
    procedure Query_Tier_Info (T : M.Tier_Id) is
@@ -745,22 +782,28 @@ procedure Main is
    end Refresh_Metadata_List;
 
    procedure Refresh_HWKey is
-      Msg : Message := NULL_MESSAGE;
-      Tag : MessageTag;
+      Flags, Gen, Auth_Info, Removals : Unsigned_64 := 0;
+      Outcome : HWC.Call_Outcome;
    begin
       if not Has_HWKey then
          HW_Online := False;
          return;
       end if;
-      Msg.tag := (label => HWP.Op_Status, length => 0,
-                  protocol => 0, ipc => <>, reserved => 0);
-      Tag := HIPC.Call (HWKey_Endpoint, Msg, Deadline_After (200));
-      if Tag /= NULL_TAG and then Tag.label = HWP.Reply_OK then
+      HWC.Get_Status
+        (Target      => HWKey_Endpoint,
+         Flags       => Flags,
+         Generation  => Gen,
+         Auth_Info   => Auth_Info,
+         Removals    => Removals,
+         Outcome     => Outcome,
+         Deadline_Ms => 200);
+      pragma Unreferenced (Gen, Auth_Info, Removals);
+      if HWC.Succeeded (Outcome) then
          HW_Online     := True;
-         HW_CCID       := (Msg.words (0) and HWP.Flag_CCID_Present) /= 0;
-         HW_PIV_Ready  := (Msg.words (0) and HWP.Flag_PIV_Ready) /= 0;
-         HW_FIDO2      := (Msg.words (0) and HWP.Flag_FIDO2_Present) /= 0;
-         HW_TOTP_Ready := (Msg.words (0) and HWP.Flag_TOTP_Ready) /= 0;
+         HW_CCID       := (Flags and HWP.Flag_CCID_Present) /= 0;
+         HW_PIV_Ready  := (Flags and HWP.Flag_PIV_Ready) /= 0;
+         HW_FIDO2      := (Flags and HWP.Flag_FIDO2_Present) /= 0;
+         HW_TOTP_Ready := (Flags and HWP.Flag_TOTP_Ready) /= 0;
       else
          HW_Online := False;
       end if;
@@ -1136,41 +1179,32 @@ procedure Main is
    end Ensure_Backup_Loan;
 
    procedure Refresh_Backup_Dir (Place : Natural) is
-      Loc   : constant String := Backup_Place_Path (Place);
-      Files : CuBit.File_Selection.File_List;
-      Dirs  : CuBit.File_Selection.File_List;
-      Msg   : Message;
-      Tag   : MessageTag;
+      use type FSC.Outcome_Kind;
+      Loc       : constant String := Backup_Place_Path (Place);
+      Files     : CuBit.File_Selection.File_List;
+      Dirs      : CuBit.File_Selection.File_List;
+      New_Inode : Unsigned_64 := 0;
+      Dir_Rep   : FS.Open_Directory_Reply;
+      Out_K     : FSC.Outcome_Kind;
+      Ign_Out   : FSC.Outcome_Kind;
    begin
       Backup_Dir_Place := (if Place = 2 then 2 else 1);
       if Has_FS and then Loan_Ready then
          --  Ensure @home/Recovery directory exists on first backup open.
          if Backup_Dir_Place = 1 then
             Wipe_Loan_Page;
-            declare
-               P : String (1 .. 4_096) with Import, Address => Loan_Buf.Base;
-            begin
-               P (1 .. 14) := "@home/Recovery";
-            end;
-            Msg := (tag => (label => FS.OP_MKDIR, length => 4, protocol => 0, ipc => <>, reserved => 0),
-                    authorityTag => 0, words => [0, 14, 0, 0], senderDomain => <>);
-            Tag := CuBit.Memory_Loans.Call_Lending
-              (FS_Endpoint, Msg, Loan_Buf, Writable => False, Deadline => Deadline_After (1_500));
+            FSC.Mkdir
+              (FS_Endpoint, "@home/Recovery", Loan_Buf, New_Inode, Out_K,
+               Deadline_Ms => 1_500);
          end if;
          --  List files in the chosen scoped folder via Directory.Page.V2.
          Wipe_Loan_Page;
-         declare
-            P : String (1 .. 4_096) with Import, Address => Loan_Buf.Base;
-         begin
-            P (1 .. Loc'Length) := Loc;
-         end;
-         Msg := FS.Open_Directory_Request (Loc'Length);
-         Tag := CuBit.Memory_Loans.Call_Lending
-           (FS_Endpoint, Msg, Loan_Buf, Writable => False, Deadline => Deadline_After (1_500));
-         if Tag /= NULL_TAG and then Tag.label = FS.REPLY_OK then
+         FSC.Open_Directory
+           (FS_Endpoint, Loc, Loan_Buf, Dir_Rep, Out_K, Deadline_Ms => 1_500);
+         if Out_K = FSC.Done then
             declare
                package DP renames CuBit.Directory_Pages;
-               Dir_H    : constant FS.Directory_Handle := FS.Directory_Handle (Msg.words (0));
+               Dir_H    : constant FS.Directory_Handle := Dir_Rep.Handle;
                Page_Buf : DP.Page;
                Valid    : Boolean := False;
                Count    : DP.Entry_Count := 0;
@@ -1186,14 +1220,11 @@ procedure Main is
                Next_Off : Natural;
                Row_OK   : Boolean;
                Added    : Boolean;
-               Close_Tag : MessageTag;
-               pragma Unreferenced (Ended, Resume, Stamp, Obj, Added, Close_Tag);
             begin
                Wipe_Loan_Page;
-               Msg := FS.Read_Directory_Page_Request (Dir_H);
-               Tag := CuBit.Memory_Loans.Call_Lending
-                 (FS_Endpoint, Msg, Loan_Buf, Writable => True, Deadline => Deadline_After (1_500));
-               if Tag /= NULL_TAG and then Tag.label = FS.REPLY_OK then
+               FSC.Read_Directory_Page
+                 (FS_Endpoint, Dir_H, Loan_Buf, Out_K, Deadline_Ms => 1_500);
+               if Out_K = FSC.Done then
                   declare
                      Shared : constant DP.Page with Import, Address => Loan_Buf.Base;
                   begin
@@ -1219,8 +1250,7 @@ procedure Main is
                      end loop;
                   end if;
                end if;
-               Msg := FS.Close_Directory_Request (Dir_H);
-               Close_Tag := capCall (FS_Endpoint, Msg, Deadline_After (1_000));
+               FSC.Close_Directory (FS_Endpoint, Dir_H, Ign_Out, Deadline_Ms => 1_000);
             end;
          end if;
          Wipe_Loan_Page;
@@ -1323,7 +1353,6 @@ procedure Main is
    procedure Execute_Backup_Export (Pass : String) is
       Ready : Boolean := False;
       Msg   : Message := NULL_MESSAGE;
-      Tag   : MessageTag;
       Path  : constant String := Backup_Path_Buf (1 .. Backup_Path_Len);
    begin
       if not Has_Secrets or else not Has_FS or else Path'Length = 0 or else Pass'Length < 8 then
@@ -1341,70 +1370,76 @@ procedure Main is
       begin
          Buf (1 .. Pass'Length) := Pass;
       end;
-      Msg.tag := (label => SP.Export_Backup_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [Tier_Wire (Active_Tier), Unsigned_64 (Pass'Length), SP.KDF_Mode_PBKDF2_SHA384, 0];
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (Secrets_Endpoint, Msg, Backup_Loan, Writable => True, Deadline => Deadline_After (12_000));
-      if Tag = NULL_TAG or else Tag.label /= SP.Reply_OK then
-         Wipe_Backup_Loan;
-         Set_Status ("Backup export refused: " &
-                     (if Tag /= NULL_TAG and then Tag.label = SP.Reply_Error
-                      then Refusal_Message (Msg.words (0)) else "timed out"));
-         return;
-      end if;
       declare
+         Res : SC.Call_Outcome;
+      begin
+         SC.Call_Contract
+           (Target      => Secrets_Endpoint,
+            Op          => FCS.Op_Export_Backup,
+            Words       => [Tier_Wire (Active_Tier), Unsigned_64 (Pass'Length), SP.KDF_Mode_PBKDF2_SHA384, 0],
+            Word_Count  => 4,
+            Loan        => Backup_Loan,
+            Reply_Words => Msg.words,
+            Outcome     => Res,
+            Deadline_Ms => 12_000,
+            Wipe_After  => False);
+         if not SC.Succeeded (Res) then
+            Wipe_Backup_Loan;
+            Set_Status ("Backup export refused: " & SC.Describe (Res));
+            return;
+         end if;
+      end;
+      declare
+         use type FSC.Outcome_Kind;
          Blob_Len : constant Natural :=
            Natural (Unsigned_64'Min (Msg.words (0), Unsigned_64 (SP.Backup_Loan_Bytes)));
          Cnt      : constant Natural := Natural (Unsigned_64'Min (Msg.words (1), 128));
+         Open_Rep : FS.Open_Reply;
          F_Msg    : Message;
-         F_Tag    : MessageTag;
+         Rep_Msg  : Message;
+         Out_K    : FSC.Outcome_Kind;
+         Ign_Out  : FSC.Outcome_Kind;
          File_FD  : FS.File_Handle;
       begin
          Wipe_Loan_Page;
-         declare
-            P : String (1 .. 4_096) with Import, Address => Loan_Buf.Base;
-         begin
-            P (1 .. Path'Length) := Path;
-         end;
-         F_Msg := FS.Open_Request
-           (Path'Length, FS.OPEN_WRITE_ONLY or FS.OPEN_CREATE or FS.OPEN_TRUNCATE);
-         F_Tag := CuBit.Memory_Loans.Call_Lending
-           (FS_Endpoint, F_Msg, Loan_Buf, Writable => False, Deadline => Deadline_After (2_000));
+         FSC.Open_File
+           (FS_Endpoint, Path,
+            FS.OPEN_WRITE_ONLY or FS.OPEN_CREATE or FS.OPEN_TRUNCATE,
+            Loan_Buf, Open_Rep, Out_K, Deadline_Ms => 2_000);
          Wipe_Loan_Page;
-         if F_Tag = NULL_TAG or else F_Tag.label /= FS.REPLY_OK then
+         if Out_K /= FSC.Done then
             Wipe_Backup_Loan;
-            Set_Status ("Could not create backup file: " & Path);
+            Set_Status ("Could not create backup file: " & Path & " (" & FSC.Describe (Out_K) & ")");
             return;
          end if;
-         File_FD := FS.File_Handle (F_Msg.words (0));
+         File_FD := Open_Rep.Handle;
          F_Msg := FS.Write_Request (File_FD, Unsigned_64 (Blob_Len));
-         F_Tag := CuBit.Memory_Loans.Call_Lending
-           (FS_Endpoint, F_Msg, Backup_Loan, Writable => False, Deadline => Deadline_After (3_000));
+         FSC.Call_Contract
+           (FS_Endpoint, CF.Op_Write, F_Msg.words, F_Msg.tag.length,
+            Backup_Loan, Rep_Msg, Out_K, Deadline_Ms => 3_000);
+         pragma Unreferenced (Rep_Msg);
          Wipe_Backup_Loan;
-         declare
-            C_Msg : Message := FS.Close_Request (File_FD);
-            C_Tag : MessageTag;
-            pragma Unreferenced (C_Tag);
-         begin
-            C_Tag := capCall (FS_Endpoint, C_Msg, Deadline_After (1_000));
-         end;
-         if F_Tag /= NULL_TAG and then F_Tag.label = FS.REPLY_OK then
+         FSC.Close_File (FS_Endpoint, File_FD, Ign_Out, Deadline_Ms => 1_000);
+         if Out_K = FSC.Done then
             Set_Status ("Exported " & M.Format_Natural (Cnt) & " secret(s) encrypted to " & Path);
          else
-            Set_Status ("Failed writing encrypted backup file.");
+            Set_Status ("Failed writing encrypted backup file: " & FSC.Describe (Out_K));
          end if;
       end;
    end Execute_Backup_Export;
 
    procedure Execute_Backup_Import (Pass : String) is
+      use type FSC.Outcome_Kind;
       Ready    : Boolean := False;
       Path     : constant String := Backup_Path_Buf (1 .. Backup_Path_Len);
+      Open_Rep : FS.Open_Reply;
       F_Msg    : Message;
-      F_Tag    : MessageTag;
+      Rep_Msg  : Message;
+      Out_K    : FSC.Outcome_Kind;
+      Ign_Out  : FSC.Outcome_Kind;
       File_FD  : FS.File_Handle;
       Blob_Len : Natural := 0;
       Msg      : Message := NULL_MESSAGE;
-      Tag      : MessageTag;
    begin
       if not Has_Secrets or else not Has_FS or else Path'Length = 0 or else Pass'Length < 8 then
          Set_Status ("Enter the backup passphrase (min 8 chars).");
@@ -1416,20 +1451,15 @@ procedure Main is
          return;
       end if;
       Wipe_Loan_Page;
-      declare
-         P : String (1 .. 4_096) with Import, Address => Loan_Buf.Base;
-      begin
-         P (1 .. Path'Length) := Path;
-      end;
-      F_Msg := FS.Open_Request (Path'Length, FS.OPEN_READ_ONLY);
-      F_Tag := CuBit.Memory_Loans.Call_Lending
-        (FS_Endpoint, F_Msg, Loan_Buf, Writable => False, Deadline => Deadline_After (2_000));
+      FSC.Open_File
+        (FS_Endpoint, Path, FS.OPEN_READ_ONLY, Loan_Buf, Open_Rep, Out_K,
+         Deadline_Ms => 2_000);
       Wipe_Loan_Page;
-      if F_Tag = NULL_TAG or else F_Tag.label /= FS.REPLY_OK then
-         Set_Status ("Could not open backup file: " & Path);
+      if Out_K /= FSC.Done then
+         Set_Status ("Could not open backup file: " & Path & " (" & FSC.Describe (Out_K) & ")");
          return;
       end if;
-      File_FD := FS.File_Handle (F_Msg.words (0));
+      File_FD := Open_Rep.Handle;
       Wipe_Backup_Loan;
       declare
          Max_Blob : constant Natural := SP.Backup_Loan_Bytes - Pass'Length;
@@ -1441,10 +1471,11 @@ procedure Main is
             begin
                exit when Want = 0;
                F_Msg := FS.Read_Request (File_FD, Unsigned_64 (Want));
-               F_Tag := CuBit.Memory_Loans.Call_Lending
-                 (FS_Endpoint, F_Msg, Loan_Buf, Writable => True, Deadline => Deadline_After (2_000));
-               exit when F_Tag = NULL_TAG or else F_Tag.label /= FS.REPLY_OK;
-               Chunk := Natural (Unsigned_64'Min (F_Msg.words (0), Unsigned_64 (Want)));
+               FSC.Call_Contract
+                 (FS_Endpoint, CF.Op_Read, F_Msg.words, F_Msg.tag.length,
+                  Loan_Buf, Rep_Msg, Out_K, Deadline_Ms => 2_000);
+               exit when Out_K /= FSC.Done;
+               Chunk := Natural (Unsigned_64'Min (Rep_Msg.words (0), Unsigned_64 (Want)));
                exit when Chunk = 0;
                declare
                   Src : String (1 .. Chunk) with Import, Address => Loan_Buf.Base;
@@ -1457,13 +1488,7 @@ procedure Main is
          end loop;
          Wipe_Loan_Page;
       end;
-      declare
-         C_Msg : Message := FS.Close_Request (File_FD);
-         C_Tag : MessageTag;
-         pragma Unreferenced (C_Tag);
-      begin
-         C_Tag := capCall (FS_Endpoint, C_Msg, Deadline_After (1_000));
-      end;
+      FSC.Close_File (FS_Endpoint, File_FD, Ign_Out, Deadline_Ms => 1_000);
       if Blob_Len < 128 then
          Wipe_Backup_Loan;
          Set_Status ("Backup file is empty or truncated.");
@@ -1474,20 +1499,28 @@ procedure Main is
       begin
          Dst (1 .. Pass'Length) := Pass;
       end;
-      Msg.tag := (label => SP.Import_Backup_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [Tier_Wire (Active_Tier), Unsigned_64 (Pass'Length), Unsigned_64 (Blob_Len), 0];
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (Secrets_Endpoint, Msg, Backup_Loan, Writable => True, Deadline => Deadline_After (12_000));
-      Wipe_Backup_Loan;
-      if Tag /= NULL_TAG and then Tag.label = SP.Reply_OK then
-         Refresh_All;
-         Set_Status ("Restored " & M.Format_Natural (Natural (Unsigned_64'Min (Msg.words (0), 128))) &
-                     " secret(s) from encrypted backup.");
-      else
-         Set_Status ("Backup restore failed: " &
-                     (if Tag /= NULL_TAG and then Tag.label = SP.Reply_Error
-                      then Refusal_Message (Msg.words (0)) else "timed out"));
-      end if;
+      declare
+         Res : SC.Call_Outcome;
+      begin
+         SC.Call_Contract
+           (Target      => Secrets_Endpoint,
+            Op          => FCS.Op_Import_Backup,
+            Words       => [Tier_Wire (Active_Tier), Unsigned_64 (Pass'Length), Unsigned_64 (Blob_Len), 0],
+            Word_Count  => 4,
+            Loan        => Backup_Loan,
+            Reply_Words => Msg.words,
+            Outcome     => Res,
+            Deadline_Ms => 12_000,
+            Wipe_After  => True);
+         Wipe_Backup_Loan;
+         if SC.Succeeded (Res) then
+            Refresh_All;
+            Set_Status ("Restored " & M.Format_Natural (Natural (Unsigned_64'Min (Msg.words (0), 128))) &
+                        " secret(s) from encrypted backup.");
+         else
+            Set_Status ("Backup restore failed: " & SC.Describe (Res));
+         end if;
+      end;
    end Execute_Backup_Import;
 
    procedure Run_Post_Step_Up_Action is
@@ -3152,7 +3185,6 @@ procedure Main is
    procedure Render_Reveal_Modal (C : CuBit.UI.Canvas; Full_R : CuBit.UI.Rect; Colors : CuBit.UI.Theme) is
       Mod_R    : CuBit.UI.Rect;
       Res      : CuBit.UI.Widget_Result;
-      pragma Unreferenced (Res);
       Now      : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
       Rem_S    : constant Natural :=
         (if Reveal_Hide_At_Ms > Now then Natural ((Reveal_Hide_At_Ms - Now + 999) / 1_000) else 0);
@@ -4247,7 +4279,6 @@ procedure Main is
          declare
             Full_R : constant CuBit.UI.Rect := CuBit.UI.App.Full_Rect (Win_Arg);
             Ans    : MD.Answer := MD.No_Answer;
-            pragma Unreferenced (Ans);
          begin
             MD.Layout (Help_Dialog, Full_R);
             case Event.kind is
@@ -4909,7 +4940,6 @@ begin
       declare
          Strip_Net : Boolean := False;
          Ready_OK  : Boolean := False;
-         pragma Unreferenced (Strip_Net, Ready_OK);
       begin
          CuBit.Interface_Client.Notify_Ready (Procmgr_Endpoint, As_GUI => True, Strip_Network => Strip_Net, OK => Ready_OK);
       end;

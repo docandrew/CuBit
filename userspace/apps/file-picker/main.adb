@@ -23,6 +23,9 @@ with Domain_Identities;
 with Memory_Object_ABI;
 with CuBit.File_Picker_Protocol;
 with CuBit.Filesystems;
+with CuBit.Filesystem.Client;
+with CuBit.Foundation;
+with CuBit.Foundation.Service;
 with CuBit.Handles; use CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
@@ -30,8 +33,6 @@ with CuBit.Launch_Block;
 pragma Unreferenced (CuBit.Launch_Block);
 with CuBit.Memory_Loans;
 with CuBit.Messages;
-with CuBit.Monotonic;
-with CuBit.Process_IDs;
 with File_Picker_Policy;
 
 procedure Main is
@@ -40,6 +41,7 @@ procedure Main is
    package FP  renames File_Picker_Policy;
    package FPP renames CuBit.File_Picker_Protocol;
    package FS  renames CuBit.Filesystems;
+   package FSC renames CuBit.Filesystem.Client;
    package IPC renames CuBit.Handles.IPC;
    package MO  renames CuBit.Handles.Memory_Objects;
    package M   renames CuBit.Messages;
@@ -48,7 +50,6 @@ procedure Main is
    use type FP.Pick_Outcome;
    use type FPP.Pick_Flags;
    use type FS.File_Handle;
-   use type M.Call_Ending;
    use type Memory_Object_ABI.Outcome;
 
    Read_Only_No_Grant : constant Rights :=
@@ -58,7 +59,6 @@ procedure Main is
    Cmd_Bind_Endpoint : constant Unsigned_32 := 16#D30E#;
    FS_Ep             : Endpoint := No_Endpoint;
    Procmgr_Ep        : Endpoint := No_Endpoint;
-   pragma Warnings (Off, Procmgr_Ep);
 
    --  Pending user selection (populated by trusted UI click or by System-domain
    --  Op_Pick_Headless_Select for automated live KVM testing).
@@ -81,9 +81,6 @@ procedure Main is
    IO_Buf    : CuBit.Memory_Loans.Buffer;
    IO_Buf_OK : Boolean := False;
 
-   function Deadline_Ms (Delta_Ms : Unsigned_64) return Unsigned_64 is
-     (CuBit.Monotonic.Milliseconds + Delta_Ms);
-
    --  Read file at Path from FS_Ep into a newly created CAP_MEMORY object
    --  suitable for deriving a Read-Only immutable snapshot to the caller.
    procedure Build_File_Snapshot
@@ -92,15 +89,17 @@ procedure Main is
       Size_Out   : out Unsigned_64;
       OK         : out Boolean)
    is
-      Msg        : M.Message;
-      Tag        : M.MessageTag;
-      Handle     : FS.File_Handle := 0;
-      File_Size  : Unsigned_64 := 0;
-      Pages      : Unsigned_64 := 1;
-      Map_Addr   : System.Address := System.Null_Address;
-      Offset     : Unsigned_64 := 0;
-      Chunk_Max  : constant Unsigned_64 := 8_192;
-      Ignore_B   : Boolean;
+      Open_Rep      : FS.Open_Reply;
+      FS_Outcome    : FSC.Outcome_Kind;
+      Close_Outcome : FSC.Outcome_Kind;
+      pragma Warnings (Off, Close_Outcome);
+      Handle        : FS.File_Handle := 0;
+      File_Size     : Unsigned_64 := 0;
+      Pages         : Unsigned_64 := 1;
+      Map_Addr      : System.Address := System.Null_Address;
+      Offset        : Unsigned_64 := 0;
+      Chunk_Max     : constant Unsigned_64 := 8_192;
+      Ignore_B      : Boolean;
       pragma Unreferenced (Ignore_B);
    begin
       Mem_Out := MO.No_Memory;
@@ -112,26 +111,23 @@ procedure Main is
          return;
       end if;
 
-      declare
-         Dst : String (1 .. Path'Length) with Import, Address => IO_Buf.Base;
-      begin
-         Dst := Path;
-      end;
-
-      Msg := FS.Open_Request
-        (FS.Nonempty_Path_Byte_Count (Path'Length), options => FS.OPEN_READ_ONLY);
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (FS_Ep, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (3_000));
-      if M.Ending_Of (Tag) /= M.Call_Answered or else Tag.label /= FS.REPLY_OK then
+      FSC.Open_File
+        (Target      => FS_Ep,
+         Path        => Path,
+         Options     => FS.OPEN_READ_ONLY,
+         Loan        => IO_Buf,
+         Reply       => Open_Rep,
+         Outcome     => FS_Outcome,
+         Deadline_Ms => 3_000);
+      if not FSC.Succeeded (FS_Outcome) then
          return;
       end if;
 
-      Handle := FS.File_Handle (Msg.words (0));
-      File_Size := Msg.words (1);
+      Handle := Open_Rep.Handle;
+      File_Size := Open_Rep.Size_Bytes;
       if Handle = 0 or else File_Size > FPP.Max_Snapshot_Bytes then
          if Handle /= 0 then
-            Msg := FS.Close_Request (Handle);
-            Tag := IPC.Call (FS_Ep, Msg, Deadline_Ms (2_000));
+            FSC.Close_File (FS_Ep, Handle, Close_Outcome, Deadline_Ms => 2_000);
          end if;
          return;
       end if;
@@ -140,27 +136,31 @@ procedure Main is
       if MO.Create (MO.Own_Process, Memory_Object_ABI.Page_Count (Pages),
                     Writable => True, Item => Mem_Out, Grant => True) /= Memory_Object_ABI.Done
       then
-         Msg := FS.Close_Request (Handle);
-         Tag := IPC.Call (FS_Ep, Msg, Deadline_Ms (2_000));
+         FSC.Close_File (FS_Ep, Handle, Close_Outcome, Deadline_Ms => 2_000);
          return;
       end if;
       if MO.Map (Mem_Out, Writable => True, Address => Map_Addr) /= Memory_Object_ABI.Done then
          Ignore_B := MO.Close (Mem_Out);
          Mem_Out := MO.No_Memory;
-         Msg := FS.Close_Request (Handle);
-         Tag := IPC.Call (FS_Ep, Msg, Deadline_Ms (2_000));
+         FSC.Close_File (FS_Ep, Handle, Close_Outcome, Deadline_Ms => 2_000);
          return;
       end if;
 
       while Offset < File_Size loop
          declare
             Want : constant Unsigned_64 := Unsigned_64'Min (Chunk_Max, File_Size - Offset);
-            Got  : Unsigned_64;
+            Got  : Unsigned_64 := 0;
          begin
-            Msg := FS.Read_At_Request (Handle, count => Want, offset => Offset);
-            Tag := CuBit.Memory_Loans.Call_Lending
-              (FS_Ep, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (3_000));
-            if M.Ending_Of (Tag) /= M.Call_Answered or else Tag.label /= FS.REPLY_OK then
+            FSC.Read_At
+              (Target      => FS_Ep,
+               Handle      => Handle,
+               Offset      => Offset,
+               Count       => Want,
+               Loan        => IO_Buf,
+               Bytes_Read  => Got,
+               Outcome     => FS_Outcome,
+               Deadline_Ms => 3_000);
+            if not FSC.Succeeded (FS_Outcome) then
                declare
                   Ignore_U : constant Memory_Object_ABI.Outcome := MO.Unmap (Mem_Out);
                   pragma Unreferenced (Ignore_U);
@@ -169,11 +169,9 @@ procedure Main is
                end;
                Ignore_B := MO.Close (Mem_Out);
                Mem_Out := MO.No_Memory;
-               Msg := FS.Close_Request (Handle);
-               Tag := IPC.Call (FS_Ep, Msg, Deadline_Ms (2_000));
+               FSC.Close_File (FS_Ep, Handle, Close_Outcome, Deadline_Ms => 2_000);
                return;
             end if;
-            Got := Msg.words (0);
             if Got = 0 or else Offset + Got > File_Size then
                exit;
             end if;
@@ -189,9 +187,7 @@ procedure Main is
          end;
       end loop;
 
-      Msg := FS.Close_Request (Handle);
-      Tag := IPC.Call (FS_Ep, Msg, Deadline_Ms (2_000));
-      pragma Unreferenced (Tag);
+      FSC.Close_File (FS_Ep, Handle, Close_Outcome, Deadline_Ms => 2_000);
       --  Unmap our writable view before handing Read-Only snapshot to caller.
       declare
          Ignore_U : constant Memory_Object_ABI.Outcome := MO.Unmap (Mem_Out);
@@ -203,49 +199,63 @@ procedure Main is
       OK := True;
    end Build_File_Snapshot;
 
-   Req  : M.Message;
-   Rep  : M.Message;
-   From : Unsigned_64;
-   Who  : M.Process_ID;
-   Sent : Boolean;
-   pragma Unreferenced (Sent);
-begin
-   IPC.Accept_Handles (4);
-   CuBit.Memory_Loans.Create_Mapped (2, IO_Buf, IO_Buf_OK);
+   procedure Init_File_Picker (OK : out Boolean) is
+   begin
+      CuBit.Memory_Loans.Create_Mapped (2, IO_Buf, IO_Buf_OK);
+      OK := IO_Buf_OK;
+   end Init_File_Picker;
 
-   loop
-      From := IPC.Receive_Request (Req, M.Wait_Forever);
-      if From = 0 or else From = Unsigned_64'Last then
-         goto Continue_Loop;
-      end if;
-      Who := CuBit.Process_IDs.From_Word (From);
-      Rep := M.NULL_MESSAGE;
-
-      case Req.tag.label is
+   procedure Handle_File_Picker_Request
+     (From    : M.Process_ID;
+      Request : M.Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      Rep  : M.Message := M.NULL_MESSAGE;
+      Sent : Boolean;
+      pragma Unreferenced (Sent);
+   begin
+      case Request.tag.label is
          --  System-domain wiring: bind Filesystem (1) or Procmgr (2) endpoint.
          when Cmd_Bind_Endpoint =>
             declare
-               Is_Sys : constant Boolean :=
-                 Req.senderDomain = DI.No_Domain or else Req.senderDomain = DI.System_Domain;
-               Slot : constant Unsigned_64 := Req.words (0);
-               Got  : constant IPC.Received_Handles := IPC.Take_Offered (Who, 1);
-               Acc  : IPC.Accepted_Endpoint;
+               Is_Sys       : constant Boolean :=
+                 Request.senderDomain = DI.No_Domain
+                 or else Request.senderDomain = DI.System_Domain;
+               Slot         : constant Unsigned_64 := Request.words (0);
+               Got          : IPC.Received_Handles;
+               Acc          : IPC.Accepted_Endpoint;
+               Ignore_Close : IPC.Close_Result;
+               pragma Unreferenced (Ignore_Close);
             begin
                Rep.tag := (label => DCA.Reply_Broker_Denied, length => 0,
                            protocol => 0, ipc => <>, reserved => 0);
-               if Is_Sys and then Got.Count = 1 then
-                  Acc := IPC.Accept_Endpoint (IPC.Carried_At (Got, 1));
-                  if Acc.OK then
-                     if Slot = 1 then
-                        FS_Ep := Acc.Value;
-                        Rep.tag.label := DCA.Reply_Broker_OK;
-                     elsif Slot = 2 then
-                        Procmgr_Ep := Acc.Value;
-                        Rep.tag.label := DCA.Reply_Broker_OK;
+               if Is_Sys then
+                  Got := IPC.Take_Offered (From, 1);
+                  if Got.Count = 1 then
+                     Acc := IPC.Accept_Endpoint (IPC.Carried_At (Got, 1));
+                     if Acc.OK then
+                        if Slot = 1 then
+                           if Valid (FS_Ep) then
+                              Ignore_Close := IPC.Close (FS_Ep);
+                           end if;
+                           FS_Ep := Acc.Value;
+                           Rep.tag.label := DCA.Reply_Broker_OK;
+                        elsif Slot = 2 then
+                           if Valid (Procmgr_Ep) then
+                              Ignore_Close := IPC.Close (Procmgr_Ep);
+                           end if;
+                           Procmgr_Ep := Acc.Value;
+                           Rep.tag.label := DCA.Reply_Broker_OK;
+                        else
+                           Ignore_Close := IPC.Close (Acc.Value);
+                        end if;
+                     else
+                        Ignore_Close := IPC.Close (IPC.Carried_At (Got, 1));
                      end if;
                   end if;
                end if;
-               Sent := IPC.Answer_Current (Who, Rep);
+               Sent := IPC.Answer_Current (From, Rep);
             end;
 
          --  System-domain trusted UI / automated test selection hook:
@@ -258,10 +268,11 @@ begin
          when FPP.Op_Pick_Headless_Select =>
             declare
                Is_Sys : constant Boolean :=
-                 Req.senderDomain = DI.No_Domain or else Req.senderDomain = DI.System_Domain;
-               P_Len  : constant Unsigned_64 := Req.words (1);
-               Flags  : constant Unsigned_64 := Req.words (2);
-               Ranks  : constant Unsigned_64 := Req.words (3);
+                 Request.senderDomain = DI.No_Domain
+                 or else Request.senderDomain = DI.System_Domain;
+               P_Len  : constant Unsigned_64 := Request.words (1);
+               Flags  : constant Unsigned_64 := Request.words (2);
+               Ranks  : constant Unsigned_64 := Request.words (3);
                Loan   : MO.Memory := MO.No_Memory;
                Addr   : System.Address;
                Mapped : Unsigned_64;
@@ -271,7 +282,7 @@ begin
                            protocol => 0, ipc => <>, reserved => 0);
                if Is_Sys and then P_Len in 1 .. FPP.Max_Path_Bytes then
                   CuBit.Memory_Loans.Map_Offered
-                    (Who, P_Len, Writable => False, Mem => Loan, Base => Addr,
+                    (From, P_Len, Writable => False, Mem => Loan, Base => Addr,
                      Mapped_Bytes => Mapped, OK => Got_M);
                   if Got_M then
                      declare
@@ -279,7 +290,7 @@ begin
                      begin
                         Selection := (others => <>);
                         Selection.Ready := True;
-                        Selection.Source_Domain := DI.From_Word (Req.words (0));
+                        Selection.Source_Domain := DI.From_Word (Request.words (0));
                         Selection.Confirmed := (Flags and 1) /= 0;
                         Selection.Guard_Approved := (Flags and 2) /= 0;
                         Selection.Source_Frozen := (Flags and 4) /= 0;
@@ -300,7 +311,7 @@ begin
                      Rep.tag.label := DCA.Reply_Broker_OK;
                   end if;
                end if;
-               Sent := IPC.Answer_Current (Who, Rep);
+               Sent := IPC.Answer_Current (From, Rep);
             end;
 
          --  Client pick request from ANY Trust Domain:
@@ -308,9 +319,10 @@ begin
          when FPP.Op_Pick_Open =>
             declare
                Caller_Dom : constant DI.Domain_Identity :=
-                 (if Req.senderDomain = DI.No_Domain then DI.System_Domain else Req.senderDomain);
+                 (if Request.senderDomain = DI.No_Domain then DI.System_Domain
+                  else Request.senderDomain);
                Req_Write  : constant Boolean :=
-                 (FPP.Pick_Flags (Req.words (0)) and FPP.Pick_Request_Write) /= 0;
+                 (FPP.Pick_Flags (Request.words (0)) and FPP.Pick_Request_Write) /= 0;
                Pol_Req    : FP.Pick_Request;
                Decision   : FP.Pick_Outcome;
                Snap_Mem   : MO.Memory := MO.No_Memory;
@@ -322,7 +334,7 @@ begin
                if not Selection.Ready then
                   Rep.tag := (label => FPP.Reply_Pick_Cancelled, length => 0,
                               protocol => 0, ipc => <>, reserved => 0);
-                  Sent := IPC.Answer_Current (Who, Rep);
+                  Sent := IPC.Answer_Current (From, Rep);
                else
                   Pol_Req :=
                     (Source_Domain       => Selection.Source_Domain,
@@ -351,7 +363,7 @@ begin
                            declare
                               R_Res : constant IPC.Reply_Result :=
                                 IPC.Reply_With
-                                  (Who, Rep,
+                                  (From, Rep,
                                    [1 => IPC.Copied (MO.Copy (Snap_Mem, Read_Only_No_Grant))]);
                               pragma Unreferenced (R_Res);
                            begin
@@ -361,7 +373,7 @@ begin
                         else
                            Rep.tag := (label => FPP.Reply_Pick_Error, length => 0,
                                        protocol => 0, ipc => <>, reserved => 0);
-                           Sent := IPC.Answer_Current (Who, Rep);
+                           Sent := IPC.Answer_Current (From, Rep);
                         end if;
 
                      when FP.Allow_Same_Domain_RO | FP.Allow_Same_Domain_RW =>
@@ -376,9 +388,9 @@ begin
                            Got_Out   : Boolean := False;
                         begin
                            Selection := (others => <>);
-                           if IPC.Offers (Req) then
+                           if IPC.Offers (Request) then
                               CuBit.Memory_Loans.Map_Offered
-                                (Who, Unsigned_64 (Path_Copy'Length), Writable => True,
+                                (From, Unsigned_64 (Path_Copy'Length), Writable => True,
                                  Mem => Loan, Base => Out_Addr,
                                  Mapped_Bytes => Mapped, OK => Got_Out);
                               if Got_Out then
@@ -396,14 +408,14 @@ begin
                            Rep.words :=
                              [0 => Unsigned_64 (Path_Copy'Length),
                               1 => (if Is_RW then 1 else 0), 2 => 0, 3 => 0];
-                           Sent := IPC.Answer_Current (Who, Rep);
+                           Sent := IPC.Answer_Current (From, Rep);
                         end;
 
                      when FP.Refuse_Unconfirmed =>
                         Selection := (others => <>);
                         Rep.tag := (label => FPP.Reply_Pick_Cancelled, length => 0,
                                     protocol => 0, ipc => <>, reserved => 0);
-                        Sent := IPC.Answer_Current (Who, Rep);
+                        Sent := IPC.Answer_Current (From, Rep);
 
                      when others =>
                         Selection := (others => <>);
@@ -411,7 +423,7 @@ begin
                                     protocol => 0, ipc => <>, reserved => 0);
                         Rep.words := [0 => Unsigned_64 (FP.Pick_Outcome'Pos (Decision)),
                                       others => 0];
-                        Sent := IPC.Answer_Current (Who, Rep);
+                        Sent := IPC.Answer_Current (From, Rep);
                   end case;
                end if;
             end;
@@ -419,9 +431,36 @@ begin
          when others =>
             Rep.tag := (label => FPP.Reply_Pick_Error, length => 0,
                         protocol => 0, ipc => <>, reserved => 0);
-            Sent := IPC.Answer_Current (Who, Rep);
+            Sent := IPC.Answer_Current (From, Rep);
       end case;
+   end Handle_File_Picker_Request;
 
-      <<Continue_Loop>>
-   end loop;
+   procedure Quiesce_File_Picker is
+      Ignore_Close : IPC.Close_Result;
+      pragma Unreferenced (Ignore_Close);
+   begin
+      Selection := (others => <>);
+      if IO_Buf_OK then
+         CuBit.Memory_Loans.Close (IO_Buf);
+         IO_Buf_OK := False;
+      end if;
+      if Valid (FS_Ep) then
+         Ignore_Close := IPC.Close (FS_Ep);
+         FS_Ep := No_Endpoint;
+      end if;
+      if Valid (Procmgr_Ep) then
+         Ignore_Close := IPC.Close (Procmgr_Ep);
+         Procmgr_Ep := No_Endpoint;
+      end if;
+   end Quiesce_File_Picker;
+
+   package File_Picker_Service is new CuBit.Foundation.Service
+     (Service_Role              => CuBit.Foundation.No_Role,
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => False,
+      Init                      => Init_File_Picker,
+      Handle_Request            => Handle_File_Picker_Request,
+      Quiesce                   => Quiesce_File_Picker);
+begin
+   File_Picker_Service.Run;
 end Main;

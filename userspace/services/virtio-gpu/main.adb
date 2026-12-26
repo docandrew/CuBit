@@ -13,8 +13,10 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Barriers;
-with CuBit.Console_Route;
-with CuBit.Process_Calls;
+with CuBit.Foundation;
+with CuBit.Foundation.GPU_Driver;
+with CuBit.Foundation.Lifecycle;
+with CuBit.Foundation.Runtime;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
 with System; use System;
@@ -22,7 +24,6 @@ with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Kernel_ABI;
-with CuBit.Readiness;
 with CuBit.Launch_Configurations;
 with Launch_Configuration;
 with CuBit.Handles.Memory_Objects;
@@ -294,8 +295,7 @@ procedure main is
    --  device signals its legacy line and the ISR register acknowledges it.
    messageInterrupts : Boolean := False;
    interruptBlock : CuBit.Device_Interrupts.Interrupt_Block;
-   irqReceiver : CuBit.Device_Interrupts.Receiver :=
-     CuBit.Device_Interrupts.No_Receiver;
+   driverFailed : Boolean := False;
    --  Queues use entry 0; configuration changes entry 1 when devmgr gave
    --  two vectors (the manifest asks for two), else entry 0 too.
    MSIX_ENTRY : constant Unsigned_16 := 0;
@@ -434,21 +434,10 @@ procedure main is
       debugPrint (buf (pos + 1 .. buf'Last));
    end printDec;
 
-   procedure signalReady (label : Unsigned_32) is
-      ignore : MessageTag;
-   begin
-      ignore := capSend (Startup.Ready,
-         (tag      => (label => label, length => 0, protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0,
-          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
-   end signalReady;
-
    procedure fail (why : String) is
-      ignore : Unsigned_64;
    begin
       debugPrint ("virtio-gpu: " & why & LF);
-      signalReady (16#FF01#);
-      CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
+      driverFailed := True;
    end fail;
 
    procedure trace (what : String) is
@@ -784,11 +773,6 @@ procedure main is
            CuBit.Device_Interrupts.Block_Of (Startup.Device.Value);
       end if;
       messageInterrupts := interruptBlock.Valid;
-      if messageInterrupts then
-         irqReceiver := CuBit.Device_Interrupts.Open
-           (Startup.Device.Value, Count => interruptBlock.Count);
-         messageInterrupts := CuBit.Device_Interrupts.Is_Open (irqReceiver);
-      end if;
       if messageInterrupts then
          configEntry := (if interruptBlock.Count >= 2 then CONFIG_ENTRY else MSIX_ENTRY);
          trace ("route configuration changes to MSI-X");
@@ -1318,6 +1302,9 @@ procedure main is
               scanouts.Items (Index).Native_Number = Head))
          then
             selectPreferredMode (Head);
+            if driverFailed then
+               return;
+            end if;
             trace ("paint test framebuffer");
             paintFramebuffer (0);
             paintFramebuffer (1);
@@ -1465,6 +1452,9 @@ procedure main is
             begin
                if not readEDID (Head, Ignored_Base) then
                   monitors (Head).Known := False;
+                  if driverFailed then
+                     return;
+                  end if;
                end if;
             end;
          end if;
@@ -1737,14 +1727,16 @@ procedure main is
       notifyQueue;
    end issueCursorTransfer;
 
-   procedure collectCommands is
+   procedure collectCommands (Progress : out Boolean) is
       Entry_Value : VringUsedElem;
       Head : Head_Index;
       Resp : Storage_Offset;
       Fence : Unsigned_64;
       Now : Unsigned_64;
    begin
+      Progress := False;
       if used.idx - lastUsedIdx > Unsigned_16 (QUEUE_SIZE) then
+         Progress := True;
          for H in Head_Index loop finishPresentation (H, False); end loop;
          lastUsedIdx := used.idx;
          debugPrint ("virtio-gpu: invalid used ring distance" & LF);
@@ -1753,6 +1745,7 @@ procedure main is
       --  Bounded even if the peer produces completions continuously.
       for Count in 1 .. QUEUE_SIZE loop
          exit when used.idx = lastUsedIdx;
+         Progress := True;
          CuBit.Barriers.Read_Barrier;
          Entry_Value := used.ring (Natural (lastUsedIdx mod Unsigned_16 (QUEUE_SIZE)));
          lastUsedIdx := lastUsedIdx + 1;
@@ -1857,27 +1850,44 @@ procedure main is
       end loop;
       Now := CuBit.Monotonic.Milliseconds;
       if cursorTransfer.Phase = Transfer and then Now >= cursorTransfer.Deadline then
+         Progress := True;
          finishCursorTransfer (False);
          debugPrint ("virtio-gpu: cursor upload timeout" & LF);
       end if;
       if cursorsPending then
-         flushCursors;
+         declare
+            Avail_Before : constant Unsigned_16 := cursorAvailIdx;
+         begin
+            flushCursors;
+            if cursorAvailIdx /= Avail_Before then
+               Progress := True;
+            end if;
+         end;
       end if;
       for H in Head_Index loop
          if Pending (H).Phase = Awaiting_Vblank and then
            CuBit.Monotonic.Microseconds >= Pending (H).Latch_Us
          then
+            Progress := True;
             finishPresentation (H, True);
          elsif Pending (H).Phase = Awaiting_Scanout and then Now >= Pending (H).Deadline then
+            Progress := True;
             Pending (H).Phase := Set_Scanout;
             issueCommand (H);
          elsif Pending (H).Phase in Transfer | Set_Scanout | Flush and then
            Now >= Pending (H).Deadline
          then
+            Progress := True;
             finishPresentation (H, False);
             debugPrint ("virtio-gpu: asynchronous command timeout" & LF);
          end if;
       end loop;
+   end collectCommands;
+
+   procedure collectCommands is
+      Ignored_Progress : Boolean;
+   begin
+      collectCommands (Ignored_Progress);
    end collectCommands;
 
    ---------------------------------------------------------------------------
@@ -2113,7 +2123,7 @@ procedure main is
       end if;
    end Arm_Venus_Render_Control;
 
-   procedure Service_Venus_Render_Control is
+   procedure Service_Venus_Render_Control (Progress : out Boolean) is
       package HIPC renames CuBit.Handles.IPC;
       Pull_Msg : Message := NULL_MESSAGE;
       Ans_Msg  : Message := NULL_MESSAGE;
@@ -2121,6 +2131,7 @@ procedure main is
       Resp_W   : VV.Words;
       Aborted  : Natural := 0;
    begin
+      Progress := False;
       if not venusRenderCtrlArmed or else not Startup.Render_Control.Present then
          return;
       end if;
@@ -2131,6 +2142,7 @@ procedure main is
          Tag := HIPC.Call (Startup.Render_Control.Value, Pull_Msg,
                            CuBit.Monotonic.Milliseconds + 5);
          exit when Tag.label /= VV.Op_Render_Control or else Tag.length /= 4;
+         Progress := True;
 
          VV.Handle_Control
            (venusState,
@@ -2187,6 +2199,7 @@ procedure main is
          Ignore_S : Unsigned_64;
       begin
          for Attempt in 1 .. 200 loop
+            exit when CuBit.Foundation.Runtime.Stop_Requested;
             Dma_Msg := NULL_MESSAGE;
             Dma_Msg.tag := (label => VV.Devmgr_Venus_DMA_Query_Label, length => 0,
                             protocol => 0, ipc => <>, reserved => 0);
@@ -3314,174 +3327,140 @@ procedure main is
       ignore := reply (from, replyMsg);
    end handleRequest;
 
-   eventMsg : Message;
-   eventFound : Boolean;
-   from : Process_ID;
-   msg : Message;
-   found : Boolean;
-   GPU_Ready : CuBit.Readiness.Tracker;
-   Seen_Count : CuBit.Readiness.Count;
-begin
-   --  ABI-002: debug text into its logstore ring, never the kernel console;
-   --  queued until devmgr introduces logstore (CuBit.Late_Introduction).
-   CuBit.Console_Route.Route_Named ("logstore");
-   --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
-   --  the process when a receive returns it (CuBit.Messages).
-   CuBit.Messages.Exit_On_Stop;
-   debugPrint ("virtio-gpu: starting" & LF);
-
-   trace ("read launch configuration");
-   --  devmgr's typed launch configuration for this driver alone.
-   declare
-      Configuration : Launch_Configuration.Virtio_GPU_Configuration;
-      Configured : Boolean;
+   procedure Probe_Virtio_GPU
+     (Present   : out Boolean;
+      IRQ       : out CuBit.Handles.Interrupt;
+      IRQ_Count : out Positive)
+   is
    begin
-      CuBit.Launch_Configurations.Get (Configuration, Configured);
-      if not Configured then
-         fail ("missing launch configuration");
-         return;
-      end if;
-      barPhys := Configuration.Registers;
-      dmaPhys := Configuration.DMA;
-      secondDmaPhys := Configuration.Second_DMA;
-      dmaBytes := Configuration.DMA_Bytes;
-      commonOff := Configuration.Common_Offset;
-      notifyOff := Configuration.Notify_Offset;
-      isrOff := Configuration.ISR_Offset;
-      deviceOff := Configuration.Device_Offset;
-      notifyMult := Configuration.Notify_Multiplier;
-      gpuPrimary := Configuration.Boot_Display;
-   end;
-   debugPrint ("virtio-gpu: bar=");
-   CuBit.Handles.IPC.Accept_Handles (4);
-   printDec (barPhys);
-   debugPrint (" dma=");
-   printDec (dmaPhys);
-   debugPrint (" common_off=");
-   printDec (commonOff);
-   debugPrint (" notify_off=");
-   printDec (notifyOff);
-   debugPrint (" notify_mult=");
-   printDec (notifyMult);
-   debugPrint (" primary=");
-   if gpuPrimary then
-      printDec (1);
-   else
-      printDec (0);
-   end if;
-   debugPrint ("" & LF);
+      Present   := False;
+      IRQ       := CuBit.Handles.No_Interrupt;
+      IRQ_Count := 1;
 
-   if barPhys = 0 or else dmaPhys = 0 then
-      fail ("missing devmgr transport info");
-      return;
-   end if;
+      debugPrint ("virtio-gpu: starting" & LF);
 
-   --  Bank size from the launch configuration's DMA bytes: the bytes of one
-   --  bank, or of two equal banks when the second exists.
-   declare
-      Total : Unsigned_64 := dmaBytes;
-   begin
-      if secondDmaPhys /= 0 then
-         Total := Total / 2;
-      end if;
-      if Total = Unsigned_64 (LARGE_BANK_BYTES) then
-         bankBytes := LARGE_BANK_BYTES;
-      elsif Total = Unsigned_64 (SMALL_BANK_BYTES) then
-         bankBytes := SMALL_BANK_BYTES;
-         --  devmgr gives 32 MiB banks to guests of 1 GiB or more with the
-         --  contiguous memory; say what this one allows.
-         debugPrint ("virtio-gpu: DMA bank 16 MiB, not 32: three buffers of" &
-           Storage_Offset'Image (bufferCapacity) & " bytes (modes up to 1280x1024)" & LF);
-      else
-         fail ("unexpected DMA bank size");
-         return;
-      end if;
-   end;
-   initTransport;
-   --  The device configuration (display events) is optional: without it the
-   --  outputs keep their startup modes.
-   deviceConfigReady := deviceOff /= 0 and then deviceOff mod 4 = 0 and then
-     deviceOff <= barBytes and then GPU_CONFIG_BYTES <= barBytes - deviceOff;
-   if deviceConfigReady then
-      debugPrint ("virtio-gpu: display events enabled" & LF);
-   else
-      debugPrint ("virtio-gpu: no device configuration; modes fixed" & LF);
-   end if;
-   initGpu;
-
-   declare
-      ignore : Unsigned_64;
-   begin
-      if Startup.Registration.Present then
-         ignore := registerDriver (DRIVER_GPU, Startup.Registration.Value);
-      end if;
-   end;
-
-   debugPrint ("virtio-gpu: ready" & LF);
-   signalReady (16#FF00#);
-   initVenus;
-
-   loop
-      collectCommands;
-      if venusRenderCtrlArmed then
-         Service_Venus_Render_Control;
-      end if;
-      if displayEventPending and then commandsIdle then
-         readDisplayEvent;
-      end if;
-      if CuBit.Readiness.Pending (GPU_Ready, CuBit.Readiness.Requests) then
-         for Count in 1 .. 8 loop
-            Seen_Count := CuBit.Readiness.Produced (CuBit.Readiness.Requests);
-            Poll_Service_Request (from, msg, found);
-            if found then
-               CuBit.Readiness.Took (GPU_Ready, CuBit.Readiness.Requests);
-               handleRequest (from, msg);
-            else
-               CuBit.Readiness.Caught_Up (GPU_Ready, CuBit.Readiness.Requests, Seen_Count);
-               exit;
-            end if;
-         end loop;
-      end if;
-
-      if CuBit.Readiness.Pending (GPU_Ready, CuBit.Readiness.Events) then
-         loop
-            Seen_Count := CuBit.Readiness.Produced (CuBit.Readiness.Events);
-            if Poll_Event (eventMsg) then
-               CuBit.Readiness.Took (GPU_Ready, CuBit.Readiness.Events);
-            else
-               CuBit.Readiness.Caught_Up (GPU_Ready, CuBit.Readiness.Events, Seen_Count);
-               exit;
-            end if;
-         end loop;
-      end if;
+      trace ("read launch configuration");
+      --  devmgr's typed launch configuration for this driver alone.
       declare
-         irqBits : constant Unsigned_64 := CuBit.Device_Interrupts.Poll (irqReceiver);
+         Configuration : Launch_Configuration.Virtio_GPU_Configuration;
+         Configured : Boolean;
       begin
-         eventFound := irqBits /= 0;
-         declare
-            Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-         begin
-            if Now /= Unsigned_64'Last and then Now >= metricsAt and then
-               Now - metricsAt >= 1000
-            then
-               metricsAt := Now;
-               CuBit.Graphics_Metrics_IO.Publish
-                 (GM.GPU_Upload_Request, uploads, uploadReporter);
-               CuBit.Graphics_Metrics_IO.Publish
-                 (GM.GPU_Legacy_Copy, legacyCopies, legacyReporter);
-            end if;
-         end;
-         if eventFound and then messageInterrupts then
-            --  MSI-X needs no acknowledgement in the device. A configuration
-            --  change (display event) has its own entry when the device has
-            --  two; otherwise any interrupt may be one, and readDisplayEvent
-            --  checks events_read once the control queue is idle.
-            if interruptBlock.Count < 2 or else
-              CuBit.Device_Interrupts.Fired_Bit (irqBits, Natural (CONFIG_ENTRY))
-            then
-               displayEventPending := True;
-            end if;
-         elsif eventFound then
+         CuBit.Launch_Configurations.Get (Configuration, Configured);
+         if not Configured then
+            fail ("missing launch configuration");
+            return;
+         end if;
+         barPhys := Configuration.Registers;
+         dmaPhys := Configuration.DMA;
+         secondDmaPhys := Configuration.Second_DMA;
+         dmaBytes := Configuration.DMA_Bytes;
+         commonOff := Configuration.Common_Offset;
+         notifyOff := Configuration.Notify_Offset;
+         isrOff := Configuration.ISR_Offset;
+         deviceOff := Configuration.Device_Offset;
+         notifyMult := Configuration.Notify_Multiplier;
+         gpuPrimary := Configuration.Boot_Display;
+      end;
+      debugPrint ("virtio-gpu: bar=");
+      printDec (barPhys);
+      debugPrint (" dma=");
+      printDec (dmaPhys);
+      debugPrint (" common_off=");
+      printDec (commonOff);
+      debugPrint (" notify_off=");
+      printDec (notifyOff);
+      debugPrint (" notify_mult=");
+      printDec (notifyMult);
+      debugPrint (" primary=");
+      if gpuPrimary then
+         printDec (1);
+      else
+         printDec (0);
+      end if;
+      debugPrint ("" & LF);
+
+      if barPhys = 0 or else dmaPhys = 0 then
+         fail ("missing devmgr transport info");
+         return;
+      end if;
+
+      --  Bank size from the launch configuration's DMA bytes: the bytes of one
+      --  bank, or of two equal banks when the second exists.
+      declare
+         Total : Unsigned_64 := dmaBytes;
+      begin
+         if secondDmaPhys /= 0 then
+            Total := Total / 2;
+         end if;
+         if Total = Unsigned_64 (LARGE_BANK_BYTES) then
+            bankBytes := LARGE_BANK_BYTES;
+         elsif Total = Unsigned_64 (SMALL_BANK_BYTES) then
+            bankBytes := SMALL_BANK_BYTES;
+            --  devmgr gives 32 MiB banks to guests of 1 GiB or more with the
+            --  contiguous memory; say what this one allows.
+            debugPrint ("virtio-gpu: DMA bank 16 MiB, not 32: three buffers of" &
+              Storage_Offset'Image (bufferCapacity) & " bytes (modes up to 1280x1024)" & LF);
+         else
+            fail ("unexpected DMA bank size");
+            return;
+         end if;
+      end;
+
+      initTransport;
+      if driverFailed then
+         return;
+      end if;
+
+      --  The device configuration (display events) is optional: without it the
+      --  outputs keep their startup modes.
+      deviceConfigReady := deviceOff /= 0 and then deviceOff mod 4 = 0 and then
+        deviceOff <= barBytes and then GPU_CONFIG_BYTES <= barBytes - deviceOff;
+      if deviceConfigReady then
+         debugPrint ("virtio-gpu: display events enabled" & LF);
+      else
+         debugPrint ("virtio-gpu: no device configuration; modes fixed" & LF);
+      end if;
+
+      initGpu;
+      if driverFailed then
+         return;
+      end if;
+
+      Present := True;
+      if messageInterrupts and then Startup.Device.Present then
+         IRQ       := Startup.Device.Value;
+         IRQ_Count := Positive (interruptBlock.Count);
+      end if;
+   end Probe_Virtio_GPU;
+
+   procedure Send_Virtio_Readiness (Ready : Boolean) is
+   begin
+      if Ready then
+         debugPrint ("virtio-gpu: ready" & LF);
+         CuBit.Foundation.Runtime.Report_Driver_Ready (Startup.Ready, Ready => True);
+         initVenus;
+      else
+         CuBit.Foundation.Runtime.Report_Driver_Ready (Startup.Ready, Ready => False);
+      end if;
+   end Send_Virtio_Readiness;
+
+   procedure On_Virtio_IRQ
+     (Bits : Unsigned_64;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      if messageInterrupts then
+         --  MSI-X needs no acknowledgement in the device. A configuration
+         --  change (display event) has its own entry when the device has
+         --  two; otherwise any interrupt may be one, and readDisplayEvent
+         --  checks events_read once the control queue is idle.
+         if interruptBlock.Count < 2 or else
+           CuBit.Device_Interrupts.Fired_Bit (Bits, Natural (CONFIG_ENTRY))
+         then
+            displayEventPending := True;
+         end if;
+      else
          declare
             --  Reading the ISR acknowledges (clears) it: read it exactly once.
             Status : constant Unsigned_8 :=
@@ -3495,46 +3474,176 @@ begin
                displayEventPending := True;
             end if;
          end;
-      else
-         --  Requests and latched IRQs wake this wait atomically: work arriving
-         --  after the polls above cannot be stranded behind a polling sleep.
-         --  The deadline is for periodic diagnostics, not presentation pacing.
-         declare
-            Deadline : Unsigned_64 :=
-              (if metricsAt > Unsigned_64'Last - 1000 then Unsigned_64'Last
-               else metricsAt + 1000);
-         begin
-            for Item of Pending loop
-               if Item.Phase in Transfer | Awaiting_Scanout | Set_Scanout | Flush then
-                  if not messageInterrupts then
-                     Deadline := Unsigned_64'Min (Deadline, CuBit.Monotonic.Milliseconds + 1);
-                  else
-                     Deadline := Unsigned_64'Min (Deadline, Item.Deadline);
-                  end if;
-               elsif Item.Phase = Awaiting_Vblank then
-                  --  The next millisecond: the latch is polled, as intel-gpu does.
-                  Deadline := Unsigned_64'Min (Deadline, CuBit.Monotonic.Milliseconds + 1);
-               end if;
-            end loop;
-            if cursorTransfer.Phase = Transfer then
-               if not messageInterrupts then
-                  Deadline := Unsigned_64'Min (Deadline, CuBit.Monotonic.Milliseconds + 1);
-               else
-                  Deadline := Unsigned_64'Min (Deadline, cursorTransfer.Deadline);
-               end if;
-            end if;
-            --  A display event waits for in-flight commands to complete;
-            --  their completions wake this wait.
-            --  A cursor queue that was full is retried by polling soon.
-            if cursorsPending then
-               Deadline := Unsigned_64'Min (Deadline, CuBit.Monotonic.Milliseconds + 1);
-            end if;
-            if Wait_For_Activity_Until (Deadline) = Unavailable then
-               fail ("activity wait unavailable");
-               return;
-            end if;
-         end;
       end if;
-      end;
-   end loop;
+   end On_Virtio_IRQ;
+
+   procedure Handle_Virtio_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+   begin
+      handleRequest (From, Request);
+      if driverFailed then
+         Done := True;
+      end if;
+   end Handle_Virtio_Request;
+
+   procedure Poll_Virtio_Work
+     (Now           : CuBit.Foundation.Milliseconds;
+      Did_Work      : out Boolean;
+      Sleep_Allowed : out Boolean;
+      Done          : in out Boolean)
+   is
+      use type CuBit.Foundation.Milliseconds;
+      Cmd_Progress   : Boolean := False;
+      Venus_Progress : Boolean := False;
+   begin
+      Did_Work := False;
+      Sleep_Allowed := True;
+
+      collectCommands (Cmd_Progress);
+      if Cmd_Progress then
+         Did_Work := True;
+      end if;
+
+      if venusRenderCtrlArmed then
+         Service_Venus_Render_Control (Venus_Progress);
+         if Venus_Progress then
+            Did_Work := True;
+         end if;
+      end if;
+
+      if displayEventPending and then commandsIdle then
+         readDisplayEvent;
+         Did_Work := True;
+      end if;
+
+      if Now /= CuBit.Foundation.Runtime.Wait_Forever_Ms
+        and then Unsigned_64 (Now) >= metricsAt
+        and then Unsigned_64 (Now) - metricsAt >= 1000
+      then
+         metricsAt := Unsigned_64 (Now);
+         CuBit.Graphics_Metrics_IO.Publish
+           (GM.GPU_Upload_Request, uploads, uploadReporter);
+         CuBit.Graphics_Metrics_IO.Publish
+           (GM.GPU_Legacy_Copy, legacyCopies, legacyReporter);
+      end if;
+
+      if driverFailed then
+         Done := True;
+      end if;
+   end Poll_Virtio_Work;
+
+   procedure Before_Virtio_Sleep (Work_Pending : out Boolean) is
+   begin
+      Work_Pending :=
+        used.idx /= lastUsedIdx
+        or else (displayEventPending and then commandsIdle);
+   end Before_Virtio_Sleep;
+
+   function Virtio_Next_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      Deadline : Unsigned_64 :=
+        (if metricsAt > Unsigned_64'Last - 1000 then Unsigned_64'Last
+         else metricsAt + 1000);
+      Now_U64  : constant Unsigned_64 := Unsigned_64 (Now);
+      Next_1ms : constant Unsigned_64 :=
+        (if Now_U64 < Unsigned_64'Last then Now_U64 + 1 else Unsigned_64'Last);
+   begin
+      for Item of Pending loop
+         if Item.Phase in Transfer | Awaiting_Scanout | Set_Scanout | Flush then
+            if not messageInterrupts then
+               Deadline := Unsigned_64'Min (Deadline, Next_1ms);
+            else
+               Deadline := Unsigned_64'Min (Deadline, Item.Deadline);
+            end if;
+         elsif Item.Phase = Awaiting_Vblank then
+            --  The next millisecond: the latch is polled, as intel-gpu does.
+            Deadline := Unsigned_64'Min (Deadline, Next_1ms);
+         end if;
+      end loop;
+      if cursorTransfer.Phase = Transfer then
+         if not messageInterrupts then
+            Deadline := Unsigned_64'Min (Deadline, Next_1ms);
+         else
+            Deadline := Unsigned_64'Min (Deadline, cursorTransfer.Deadline);
+         end if;
+      end if;
+      --  A cursor queue that was full is retried by polling soon.
+      if cursorsPending then
+         Deadline := Unsigned_64'Min (Deadline, Next_1ms);
+      end if;
+      return CuBit.Foundation.Milliseconds (Deadline);
+   end Virtio_Next_Deadline;
+
+   procedure Quiesce_Virtio_GPU is
+      package MO renames CuBit.Handles.Memory_Objects;
+      package MA renames Memory_Object_ABI;
+      package N  renames CuBit.Handles.Notifications;
+      Ignore_R : MA.Outcome;
+      Ignore_B : Boolean;
+      pragma Unreferenced (Ignore_R, Ignore_B);
+   begin
+      if N.Valid (watchWaker) then
+         Ignore_B := N.Close (watchWaker);
+         watchWaker := N.No_Waker;
+      end if;
+      for H in Head_Index loop
+         if Cursor_Mem (H).Live then
+            Ignore_R := MO.Revoke (Cursor_Mem (H).Mem);
+            Ignore_B := MO.Close (Cursor_Mem (H).Mem);
+            Cursor_Mem (H) := (others => <>);
+         end if;
+         for B in Buffer_Index loop
+            if Lent (H, B).Live then
+               Ignore_R := MO.Revoke (Lent (H, B).Mem);
+               Ignore_B := MO.Close (Lent (H, B).Mem);
+               Lent (H, B) := (others => <>);
+            end if;
+            if Scanout (H, B).Live then
+               Ignore_R := MO.Revoke (Scanout (H, B).Mem);
+               Ignore_B := MO.Close (Scanout (H, B).Mem);
+               Scanout (H, B) := (others => <>);
+            end if;
+         end loop;
+      end loop;
+      for Sess in VV.Session_Slot loop
+         if MO.Valid (venusSubmitMem (Sess)) then
+            Ignore_R := MO.Revoke (venusSubmitMem (Sess));
+            Ignore_B := MO.Close (venusSubmitMem (Sess));
+            venusSubmitMem (Sess) := MO.No_Memory;
+         end if;
+      end loop;
+   end Quiesce_Virtio_GPU;
+
+   package Driver is new CuBit.Foundation.GPU_Driver
+     (Service_Role              =>
+        (if Startup.Registration.Present
+         then CuBit.Foundation.Role_ID (DRIVER_GPU)
+         else CuBit.Foundation.No_Role),
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => True,
+      Deliver_Control_Events    => False,
+      Max_Requests_Per_Turn     => 8,
+      Reply_OK_Label            => 16#F000#,
+      Readiness                 => CuBit.Foundation.Lifecycle.Custom_Report,
+      Missing_Policy            => CuBit.Foundation.Lifecycle.Exit_On_Missing,
+      Configure_Mode            => CuBit.Foundation.Lifecycle.No_Configure_Handshake,
+      Probe_And_Init            => Probe_Virtio_GPU,
+      Send_Readiness            => Send_Virtio_Readiness,
+      On_IRQ                    => On_Virtio_IRQ,
+      Handle_Request            => Handle_Virtio_Request,
+      Poll_Work                 => Poll_Virtio_Work,
+      Before_Sleep              => Before_Virtio_Sleep,
+      Next_Deadline             => Virtio_Next_Deadline,
+      Quiesce                   => Quiesce_Virtio_GPU);
+
+begin
+   Driver.Run
+     (Devmgr       => Startup.Ready,
+      Registration =>
+        (if Startup.Registration.Present then Startup.Registration.Value
+         else CuBit.Handles.No_Notification));
 end main;

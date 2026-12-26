@@ -2,7 +2,7 @@ with "../../cubit_arch.gpr";
 
 project IMAP_Login is
    for Languages use ("Ada");
-   for Source_Dirs use (".", "../common", CuBit_Arch.Build_Subdir & "/generated");
+   for Source_Dirs use (".", "../common", "../../lib/foundation/contracts", "../../lib/foundation", "../../lib/foundation/native", "../../lib/foundation/clients/tls", CuBit_Arch.Build_Subdir & "/generated");
    for Object_Dir use CuBit_Arch.Build_Subdir;
    for Main use ("main.adb");
    for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;

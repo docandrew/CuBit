@@ -18,8 +18,8 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
-with CuBit.Console_Route;
-with CuBit.Deadlines;
+with CuBit.Foundation;
+with CuBit.Foundation.Service;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
@@ -30,8 +30,9 @@ with CuBit.Logging;
 with CuBit.Login_Helper_Protocol;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Monotonic;
 with CuBit.Secrets_Protocol;
+with CuBit.Secrets.Client;
+with CuBit.Foundation.Contracts.Secrets;
 with CuBit.Secure_Zero;
 with SPARKNaCl;
 with SPARKTLSCrypto.Ed25519;
@@ -43,6 +44,8 @@ procedure Main is
    package HIPC renames CuBit.Handles.IPC;
    package LHP  renames CuBit.Login_Helper_Protocol;
    package SP   renames CuBit.Secrets_Protocol;
+   package SC   renames CuBit.Secrets.Client;
+   package FCS  renames CuBit.Foundation.Contracts.Secrets;
    package SSP  renames SSH_Sign_Protocol;
    use type LHP.Login_Outcome;
 
@@ -52,22 +55,14 @@ procedure Main is
 
    Sec_Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
 
-   function Deadline_After (Ms : Unsigned_64) return Unsigned_64 is
-     (CuBit.Deadlines.Kernel_Word
-        (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + Ms)));
-
    procedure Drain_Offered (Caller : Process_ID) is
-      Loan   : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
-      Addr   : System.Address := System.Null_Address;
-      Mapped : Unsigned_64 := 0;
-      Got    : Boolean := False;
+      Got : constant HIPC.Received_Handles := HIPC.Take_Offered (Caller, 4);
+      Ign : HIPC.Close_Result;
+      pragma Unreferenced (Ign);
    begin
-      CuBit.Memory_Loans.Map_Offered
-        (Caller, 4_096, Writable => False, Mem => Loan, Base => Addr,
-         Mapped_Bytes => Mapped, OK => Got);
-      if Got then
-         CuBit.Memory_Loans.Close_Mapped (Loan);
-      end if;
+      for K in 1 .. Got.Count loop
+         Ign := HIPC.Close (HIPC.Carried_At (Got, K));
+      end loop;
    end Drain_Offered;
 
    procedure Reply_Outcome (Caller : Process_ID; Outcome : LHP.Login_Outcome) is
@@ -92,8 +87,6 @@ procedure Main is
       SK         : out SPARKNaCl.Bytes_64;
       Outcome    : out LHP.Login_Outcome)
    is
-      Sec_Msg    : Message := NULL_MESSAGE;
-      Sec_Tag    : MessageTag;
       Secret_Raw : SSP.Byte_Array (0 .. LHP.Maximum_Secret_Bytes - 1) := [others => 0];
       Secret_Len : Natural := 0;
       Seed_Raw   : SSP.Seed_Bytes := [others => 0];
@@ -113,27 +106,31 @@ procedure Main is
          end loop;
       end;
 
-      Sec_Msg.tag :=
-        (label    => LHP.Fetch_Secret_For_SSH_Sign_Operation,
-         length   => 4,
-         protocol => 0,
-         ipc      => <>,
-         reserved => 0);
-      Sec_Msg.words :=
-        [SP.Tier_Default, Unsigned_64 (Name_Len), 0, 0];
-
-      Sec_Tag := CuBit.Memory_Loans.Call_Lending
-        (Secrets_EP, Sec_Msg, Sec_Loan, Writable => True, Deadline => Deadline_After (5_000));
-
-      if Ending_Of (Sec_Tag) = Call_Timed_Out then
-         CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
-         Outcome := LHP.Timed_Out;
-         return;
-      elsif Ending_Of (Sec_Tag) /= Call_Answered or else Sec_Tag.label /= SP.Reply_OK then
-         CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
-         Outcome := LHP.Secret_Denied;
-         return;
-      end if;
+      declare
+         use type SC.Outcome_Kind;
+         Sec_Out : SC.Call_Outcome;
+         Sec_Rep : MessageWords;
+      begin
+         SC.Call_Contract
+           (Target      => Secrets_EP,
+            Op          => FCS.Op_Fetch_Secret_For_SSH_Sign,
+            Words       => [SP.Tier_Default, Unsigned_64 (Name_Len), 0, 0],
+            Word_Count  => 4,
+            Loan        => Sec_Loan,
+            Reply_Words => Sec_Rep,
+            Outcome     => Sec_Out,
+            Deadline_Ms => 5_000,
+            Wipe_After  => False);
+         if Sec_Out.Kind = SC.Timed_Out then
+            CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
+            Outcome := LHP.Timed_Out;
+            return;
+         elsif not SC.Succeeded (Sec_Out) then
+            CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
+            Outcome := LHP.Secret_Denied;
+            return;
+         end if;
+      end;
 
       declare
          Buf : constant SSP.Byte_Array (0 .. LHP.Fetch_Reply_Off_Secret + LHP.Maximum_Secret_Bytes - 1)
@@ -304,54 +301,68 @@ procedure Main is
       Reply_Outcome (Caller, Outcome);
    end Handle_Sign_Userauth;
 
-   Announced : Boolean := False;
-   Strip_Net : Boolean := False;
-   Ready_OK  : Boolean := False;
-   Buf_OK    : Boolean := False;
-   From      : Process_ID := No_Process;
-   Req       : Message := NULL_MESSAGE;
-   Found     : Boolean := False;
-begin
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
-   HIPC.Accept_Handles (4);
-   if Startup.Logstore.Present then
-      CuBit.Logging.Announce ("ssh-sign: started", Announced, Startup.Logstore.Value);
-   end if;
-
-   CuBit.Memory_Loans.Create_Mapped (1, Sec_Loan, Buf_OK);
-   if not Buf_OK then
-      CuBit.Log.Warning ("ssh-sign: failed to allocate loan buffer; exiting");
-      return;
-   end if;
-
-   CuBit.Interface_Client.Notify_Ready
-     (Procmgr_EP, As_GUI => False, Strip_Network => Strip_Net, OK => Ready_OK);
-   if not Ready_OK or else Strip_Net then
-      CuBit.Log.Warning ("ssh-sign: Notify_Ready failed; exiting");
-      CuBit.Memory_Loans.Close (Sec_Loan);
-      return;
-   end if;
-
-   loop
-      Poll_Service_Request (From, Req, Found);
-      if Found then
-         if Req.tag.label = LHP.SSH_Get_Public_Key_Operation then
-            Handle_Get_Public_Key (From, Req);
-         elsif Req.tag.label = LHP.SSH_Sign_Userauth_Operation then
-            Handle_Sign_Userauth (From, Req);
-         else
-            Drain_Offered (From);
-            Reply_Outcome (From, LHP.Protocol_Error);
-         end if;
-         --  Per_Caller ephemeral helper: exit cleanly after one request so
-         --  kernel reclaims the address space and procmgr frees the slot.
-         exit;
-      elsif Wait_For_Activity_Until (Unsigned_64'Last) = Unavailable then
-         exit;
+   procedure Init_Helper (OK : out Boolean) is
+      Announced : Boolean := False;
+      Strip_Net : Boolean := False;
+      Ready_OK  : Boolean := False;
+      Buf_OK    : Boolean := False;
+   begin
+      OK := False;
+      if Startup.Logstore.Present then
+         CuBit.Logging.Announce ("ssh-sign: started", Announced, Startup.Logstore.Value);
       end if;
-   end loop;
 
-   CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
-   CuBit.Memory_Loans.Close (Sec_Loan);
+      CuBit.Memory_Loans.Create_Mapped (1, Sec_Loan, Buf_OK);
+      if not Buf_OK then
+         CuBit.Log.Warning ("ssh-sign: failed to allocate loan buffer; exiting");
+         return;
+      end if;
+
+      CuBit.Interface_Client.Notify_Ready
+        (Procmgr_EP, As_GUI => False, Strip_Network => Strip_Net, OK => Ready_OK);
+      if not Ready_OK or else Strip_Net then
+         CuBit.Log.Warning ("ssh-sign: Notify_Ready failed; exiting");
+         return;
+      end if;
+
+      OK := True;
+   end Init_Helper;
+
+   procedure Handle_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+   begin
+      if Request.tag.label = LHP.SSH_Get_Public_Key_Operation then
+         Handle_Get_Public_Key (From, Request);
+      elsif Request.tag.label = LHP.SSH_Sign_Userauth_Operation then
+         Handle_Sign_Userauth (From, Request);
+      else
+         Drain_Offered (From);
+         Reply_Outcome (From, LHP.Protocol_Error);
+      end if;
+      --  Per_Caller ephemeral helper: exit cleanly after one request so
+      --  kernel reclaims the address space and procmgr frees the slot.
+      Done := True;
+   end Handle_Request;
+
+   procedure Quiesce_Helper is
+   begin
+      if CuBit.Memory_Loans.Ready (Sec_Loan) then
+         CuBit.Secure_Zero.Wipe_Span (Sec_Loan.Base, 4_096);
+         CuBit.Memory_Loans.Close (Sec_Loan);
+         Sec_Loan := CuBit.Memory_Loans.Empty_Buffer;
+      end if;
+   end Quiesce_Helper;
+
+   package Helper_Service is new CuBit.Foundation.Service
+     (Service_Role              => CuBit.Foundation.No_Role,
+      Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => True,
+      Init                      => Init_Helper,
+      Handle_Request            => Handle_Request,
+      Quiesce                   => Quiesce_Helper);
+begin
+   Helper_Service.Run;
 end Main;

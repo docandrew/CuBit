@@ -13,5 +13,8 @@ with CuBit.UI;
 with Desktop_Icons;
 
 package Desktop_Canvas_Icons is
+   --  Main-thread gate set to True after async startup CVIF icon loading
+   --  completes and synchronizes through Desktop_Async_Worker's lock.
+   procedure Set_Loaded (Ready : Boolean);
    procedure Draw (C : CuBit.UI.Canvas; Id : Desktop_Icons.Icon_ID; X, Y : Natural; Bg : CuBit.UI.Color);
 end Desktop_Canvas_Icons;

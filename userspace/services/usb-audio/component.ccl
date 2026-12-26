@@ -3,5 +3,5 @@
 # CCL.IPC Stream<AudioBlock_48k> and Stream<MIDI_Event> ports).
 (Component name => "usb-audio" kind => (Kind.Service Launcher.Process_Manager)
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/ccl/src" "userspace/lib/audio-vst"]
+    sources => ["userspace/lib/foundation/contracts" "userspace/lib/foundation" "userspace/lib/foundation/native" "userspace/ccl/src" "userspace/lib/audio-vst"]
     language => Ada_Language.Ada_2022)))

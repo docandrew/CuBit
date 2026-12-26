@@ -2,7 +2,7 @@
   source => (Source.Ada (Ada_Source
     # The typed net.interface.<name> setting is read through CCL's typed
     # settings (Net_Interface_Settings).
-    sources => ["userspace/ccl/src" "shared/handoff"]
+    sources => ["userspace/lib/foundation/contracts" "userspace/lib/foundation" "userspace/lib/foundation/native" "userspace/ccl/src" "shared/handoff"]
     language => Ada_Language.Ada_2022
     libraries => ["sparknacl" "sparktlscrypto"]
     units => [(Unit_Code ["dhcp_client.adb"] "proved")])))

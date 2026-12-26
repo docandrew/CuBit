@@ -27,6 +27,17 @@ package Power_Workers is
    Stop_Result_Msg     : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE with Volatile;
    Stop_Result_Ending  : Unsigned_64 := 0 with Volatile;
 
+   function Has_Pending_Events return Boolean;
+
+   --  Acquire-ordered snapshot of a completed Stop_Worker call. Reads payload
+   --  only after observing Stop_Result_Pending = True and a Read_Barrier.
+   procedure Take_Stop_Result
+     (Ready  : out Boolean;
+      Apps   : out Boolean;
+      OK     : out Boolean;
+      Msg    : out CuBit.Messages.Message;
+      Ending : out Unsigned_64);
+
    procedure Configure
      (Process_Manager : CuBit.Handles.Endpoint;
       Firmware        : CuBit.Handles.Endpoint;

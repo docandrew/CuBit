@@ -5,6 +5,10 @@
 # and models.app strictly zero-network and zero-write.
 (Component name => "models-fetch" kind => Kind.Application
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/lib/models"]
+    sources => ["userspace/lib/foundation/contracts"
+                "userspace/lib/foundation"
+                "userspace/lib/foundation/native"
+                "userspace/lib/foundation/clients/tls"
+                "userspace/lib/models"]
     libraries => ["sparknacl" "sparktlscrypto"]
     language => Ada_Language.Ada_2022)))

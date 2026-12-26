@@ -6,13 +6,18 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Filesystems;
-with CuBit.Messages; use CuBit.Messages;
+with CuBit.Filesystem.Client;
+with CuBit.Foundation.Contracts.Filesystem;
+with CuBit.Messages;
 with SPARKTLSCrypto.Hashing.SHA256;
 
 package body CuSSH_Remote_Edit is
 
-   package FS renames CuBit.Filesystems;
+   package FS  renames CuBit.Filesystems;
+   package FSC renames CuBit.Filesystem.Client;
+   package CF  renames CuBit.Foundation.Contracts.Filesystem;
    use type FS.Open_Options;
+   use type FSC.Outcome_Kind;
 
    Loan_Pages   : constant Unsigned_64 := 64;  --  256 KiB IPC loan buffer
    Stage_Prefix : constant String := "@nvme:0/Documents/CuSSH/";
@@ -36,42 +41,15 @@ package body CuSSH_Remote_Edit is
       end if;
    end Initialize;
 
-   function FS_Call_Lent
-     (M        : in out Manager;
-      Req      : in out Message;
-      Writable : Boolean) return Unsigned_32
-   is
-   begin
-      Req.tag := CuBit.Memory_Loans.Call_Lending
-        (M.FS_EP, Req, M.Loan, Writable => Writable,
-         Deadline => CuBit.Messages.Wait_Forever);
-      return Req.tag.label;
-   end FS_Call_Lent;
-
-   function FS_Call (M : in out Manager; Req : in out Message) return Unsigned_32 is
-   begin
-      Req.tag := capCall (M.FS_EP, Req, CuBit.Messages.Wait_Forever);
-      return Req.tag.label;
-   end FS_Call;
-
    procedure Ensure_Dir (M : in out Manager; Path : String) is
-      Req : Message :=
-        (tag          => (label => FS.OP_MKDIR, length => 4, protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0,
-         words        => [0 => 0, 1 => Unsigned_64 (Path'Length), 2 => 0, 3 => 0],
-         senderDomain => <>);
-      Lbl : Unsigned_32;
-      pragma Unreferenced (Lbl);
+      New_Inode : Unsigned_64 := 0;
+      Outcome   : FSC.Outcome_Kind;
    begin
       if not M.FS_Ready or else Path'Length = 0 or else Path'Length > 512 then
          return;
       end if;
-      declare
-         View : String (1 .. Path'Length) with Import, Address => M.Loan.Base;
-      begin
-         View := Path;
-      end;
-      Lbl := FS_Call_Lent (M, Req, Writable => False);
+      FSC.Mkdir (M.FS_EP, Path, M.Loan, New_Inode, Outcome);
+      pragma Unreferenced (New_Inode, Outcome);
    end Ensure_Dir;
 
    procedure Write_Local_File
@@ -80,11 +58,12 @@ package body CuSSH_Remote_Edit is
       Data : Byte_Seq;
       OK   : out Boolean)
    is
-      Req : Message;
-      Lbl : Unsigned_32;
-      FD  : FS.File_Handle;
-      Ign : Unsigned_32;
-      pragma Unreferenced (Ign);
+      Open_Rep : FS.Open_Reply;
+      Outcome  : FSC.Outcome_Kind;
+      Ign_Out  : FSC.Outcome_Kind;
+      Req      : CuBit.Messages.Message;
+      Rep      : CuBit.Messages.Message;
+      FD       : FS.File_Handle;
    begin
       OK := False;
       if not M.FS_Ready or else Path'Length = 0 or else Path'Length > 512
@@ -96,18 +75,14 @@ package body CuSSH_Remote_Edit is
       Ensure_Dir (M, "@nvme:0/Documents");
       Ensure_Dir (M, "@nvme:0/Documents/CuSSH");
 
-      declare
-         View : String (1 .. Path'Length) with Import, Address => M.Loan.Base;
-      begin
-         View := Path;
-      end;
-      Req := FS.Open_Request
-        (Path'Length, FS.OPEN_WRITE_ONLY or FS.OPEN_CREATE or FS.OPEN_TRUNCATE);
-      Lbl := FS_Call_Lent (M, Req, Writable => False);
-      if Lbl /= FS.REPLY_OK then
+      FSC.Open_File
+        (M.FS_EP, Path,
+         FS.OPEN_WRITE_ONLY or FS.OPEN_CREATE or FS.OPEN_TRUNCATE,
+         M.Loan, Open_Rep, Outcome);
+      if Outcome /= FSC.Done then
          return;
       end if;
-      FD := FS.File_Handle (Req.words (0));
+      FD := Open_Rep.Handle;
 
       if Data'Length > 0 then
          declare
@@ -118,18 +93,16 @@ package body CuSSH_Remote_Edit is
             end loop;
          end;
          Req := FS.Write_Request (FD, Unsigned_64 (Data'Length));
-         Lbl := FS_Call_Lent (M, Req, Writable => False);
-         if Lbl /= FS.REPLY_OK then
-            Req := FS.Close_Request (FD);
-            Ign := FS_Call (M, Req);
+         FSC.Call_Contract
+           (M.FS_EP, CF.Op_Write, Req.words, Req.tag.length, M.Loan, Rep, Outcome);
+         if Outcome /= FSC.Done then
+            FSC.Close_File (M.FS_EP, FD, Ign_Out);
             return;
          end if;
       end if;
 
-      Req := FS.Flush_Request (FD);
-      Ign := FS_Call (M, Req);
-      Req := FS.Close_Request (FD);
-      Ign := FS_Call (M, Req);
+      FSC.Flush_File (M.FS_EP, FD, Ign_Out);
+      FSC.Close_File (M.FS_EP, FD, Ign_Out);
       OK := True;
    end Write_Local_File;
 
@@ -140,36 +113,34 @@ package body CuSSH_Remote_Edit is
       Out_Len : out N32;
       OK      : out Boolean)
    is
-      Req   : Message;
-      Lbl   : Unsigned_32;
-      FD    : FS.File_Handle;
-      Ign   : Unsigned_32;
-      pragma Unreferenced (Ign);
-      Max_N : constant N32 := N32'Min (Out_Buf'Length, Max_Edit_Bytes);
+      Open_Rep : FS.Open_Reply;
+      Outcome  : FSC.Outcome_Kind;
+      Ign_Out  : FSC.Outcome_Kind;
+      Req      : CuBit.Messages.Message;
+      Rep      : CuBit.Messages.Message;
+      FD       : FS.File_Handle;
+      Max_N    : constant N32 := N32'Min (Out_Buf'Length, Max_Edit_Bytes);
    begin
       Out_Len := 0;
       OK := False;
-      if not M.FS_Ready or else Path'Length = 0 or else Path'Length > 512 then
+      if not M.FS_Ready or else Path'Length = 0 or else Path'Length > 512
+        or else Max_N = 0
+      then
          return;
       end if;
 
-      declare
-         View : String (1 .. Path'Length) with Import, Address => M.Loan.Base;
-      begin
-         View := Path;
-      end;
-      Req := FS.Open_Request (Path'Length, FS.OPEN_READ_ONLY);
-      Lbl := FS_Call_Lent (M, Req, Writable => False);
-      if Lbl /= FS.REPLY_OK then
+      FSC.Open_File (M.FS_EP, Path, FS.OPEN_READ_ONLY, M.Loan, Open_Rep, Outcome);
+      if Outcome /= FSC.Done then
          return;
       end if;
-      FD := FS.File_Handle (Req.words (0));
+      FD := Open_Rep.Handle;
 
       Req := FS.Read_Request (FD, Unsigned_64 (Max_N));
-      Lbl := FS_Call_Lent (M, Req, Writable => True);
-      if Lbl = FS.REPLY_OK then
+      FSC.Call_Contract
+        (M.FS_EP, CF.Op_Read, Req.words, Req.tag.length, M.Loan, Rep, Outcome);
+      if Outcome = FSC.Done then
          declare
-            Got : constant N32 := N32'Min (N32 (Req.words (0)), Max_N);
+            Got : constant N32 := N32'Min (N32 (Rep.words (0)), Max_N);
          begin
             if Got > 0 then
                declare
@@ -185,8 +156,7 @@ package body CuSSH_Remote_Edit is
          end;
       end if;
 
-      Req := FS.Close_Request (FD);
-      Ign := FS_Call (M, Req);
+      FSC.Close_File (M.FS_EP, FD, Ign_Out);
    end Read_Local_File;
 
    function Basename (Path : String) return String is

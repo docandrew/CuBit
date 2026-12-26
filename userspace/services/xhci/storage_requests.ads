@@ -17,6 +17,16 @@
 --  reachable for writing. Only the filesystem may use either. One request at a time, and none while a
 --  disk is being probed or recovered (they wait in the kernel's queue).
 ------------------------------------------------------------------------------
+with CuBit.Messages;
+
 package Storage_Requests is
-   procedure Poll (Progressed : out Boolean);
+   procedure Tick (Progressed : out Boolean);
+   function Can_Poll return Boolean;
+   function Any_Ring_Work_Pending return Boolean;
+   procedure Arm_Rings (Work_Pending : out Boolean);
+   procedure Disarm_Rings;
+   procedure Quiesce;
+   procedure Handle_Request
+     (Sender  : CuBit.Messages.Process_ID;
+      Request : CuBit.Messages.Message);
 end Storage_Requests;

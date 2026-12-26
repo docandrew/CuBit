@@ -5,6 +5,9 @@ project Snapshots is
    for Source_Dirs use
      (".",
       "build/generated",
+      "../../lib/foundation/contracts",
+      "../../lib/foundation",
+      "../../lib/foundation/native",
       "../../lib/system-snapshots",
       "../../lib/system-snapshots/native",
       "../../lib/storehouse",

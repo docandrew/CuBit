@@ -31,8 +31,11 @@ package body CuBit.Process_Events is
    Exit_Count : Kept_Count := 0;
    Events : array (Kept_Index) of CV.Event;
    Event_Count : Kept_Count := 0;
+   Retain_Raw_Reports : Boolean := False;
+   Raw_Reports : array (Kept_Index) of Message;
+   Raw_Report_Count : Kept_Count := 0;
 
-   --  Poll reads only while both stores have room, so these never drop:
+   --  Poll reads only while stores have room, so these never drop:
    --  what does not fit stays with the kernel until it does.
    procedure Keep_Exit (Report : CE.Report)
    with Pre => Exit_Count < Kept_Events;
@@ -50,8 +53,18 @@ package body CuBit.Process_Events is
       Events (Event_Count) := Item;
    end Keep_Event;
 
+   procedure Keep_Raw_Report (Report : Message)
+   with Pre => Raw_Report_Count < Kept_Events;
+   procedure Keep_Raw_Report (Report : Message) is
+   begin
+      Raw_Report_Count := Raw_Report_Count + 1;
+      Raw_Reports (Raw_Report_Count) := Report;
+   end Keep_Raw_Report;
+
    function Has_Room return Boolean is
-     (Exit_Count < Kept_Events and then Event_Count < Kept_Events);
+     (Exit_Count < Kept_Events
+      and then Event_Count < Kept_Events
+      and then (not Retain_Raw_Reports or else Raw_Report_Count < Kept_Events));
 
    procedure File (Event : Message) is
       Bell_Notice : Boolean;
@@ -95,7 +108,9 @@ package body CuBit.Process_Events is
                   CuBit.Messages.Answer_Stop (Event, CuBit.Messages.No_Process);
                   Keep_Event (Item);
                when CV.Not_Ours =>
-                  null;
+                  if Retain_Raw_Reports then
+                     Keep_Raw_Report (Event);
+                  end if;
             end case;
          end;
       end if;
@@ -206,5 +221,29 @@ package body CuBit.Process_Events is
          Item := (Kind => CV.Not_Ours);
       end if;
    end Next_Filed;
+
+   procedure Keep_Unconsumed_Reports (Enabled : Boolean) is
+   begin
+      Retain_Raw_Reports := Enabled;
+      if not Enabled then
+         Raw_Report_Count := 0;
+      end if;
+   end Keep_Unconsumed_Reports;
+
+   procedure Next_Unconsumed_Report
+     (Report : out CuBit.Messages.Message;
+      Found  : out Boolean)
+   is
+   begin
+      Poll;
+      Found := Raw_Report_Count > 0;
+      if Found then
+         Report := Raw_Reports (1);
+         Raw_Reports (1 .. Raw_Report_Count - 1) := Raw_Reports (2 .. Raw_Report_Count);
+         Raw_Report_Count := Raw_Report_Count - 1;
+      else
+         Report := NULL_MESSAGE;
+      end if;
+   end Next_Unconsumed_Report;
 
 end CuBit.Process_Events;

@@ -78,6 +78,7 @@ package body Fair_Threads is
    end Caller;
 
    procedure Streamer (Argument : Unsigned_64) is
+      use type CuBit.Handles.IPC.Send_Outcome;
       pragma Unreferenced (Argument);
       Msg : Message;
       Value : Unsigned_64 := 0;
@@ -88,7 +89,7 @@ package body Fair_Threads is
          Msg.tag := (label => OP_BENCH_SLOW_ECHO, length => 1, protocol => 0, ipc => <>,
                      reserved => 0);
          Msg.words (0) := Value;
-         if CuBit.Handles.IPC.Send_One_Way (Startup.Ipc_Test, Msg, Deadline => 0) =
+         if CuBit.Handles.IPC.Try_Send_Drop_If_Busy (Startup.Ipc_Test, Msg) =
            CuBit.Handles.IPC.Taken
          then
             Streamed := Streamed + 1;

@@ -5,6 +5,7 @@
 (Component name => "procmgr" kind => (Kind.Service Launcher.Kernel)
   source => (Source.Ada (Ada_Source
     sources => ["userspace/ccl/src" "userspace/lib/config" "userspace/lib/display" "userspace/services/intel-gpu" "userspace/lib/logging" "shared/acpi" "userspace/lib/acpi"
-                "userspace/lib/system-snapshots" "userspace/lib/storehouse" "shared/handoff"]
+                "userspace/lib/system-snapshots" "userspace/lib/storehouse" "shared/handoff"
+                "userspace/lib/foundation" "userspace/lib/foundation/native" "userspace/lib/foundation/contracts"]
     language => Ada_Language.Ada_2022
     libraries => ["sparknacl" "sparktlscrypto" "sparkx509" "signing"])))

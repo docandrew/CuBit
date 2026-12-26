@@ -2,12 +2,14 @@ with Interfaces; use Interfaces;
 with System;
 with CuBit.Block_Requests; use CuBit.Block_Requests;
 with CuBit.Block_Work; use CuBit.Block_Work;
-with CuBit.Block_Sync_Driver;
+with CuBit.Foundation.Block_Endpoint;
 
---  A device behind the shared synchronous block driver (DEV-002). The
---  actuals assert what every driver may rely on (only valid transfers and
---  advertised flushes reach it) and record the last call for the tests.
+--  A device behind CuBit.Foundation.Block_Endpoint. The actuals assert what
+--  every driver may rely on (only valid transfers and advertised flushes reach
+--  it) and record the last call for the tests.
 package Proof_Device is
+   type Slot is range 0 .. 0;
+
    --  The device state the driver serves (set by the tests' Handle).
    Current : Device_State := (Presence => Faulted);
    Last_Item : Transfer_Request;
@@ -19,6 +21,19 @@ package Proof_Device is
      (Item : Transfer_Request; Buffer : System.Address; Moved : out Unsigned_64);
    procedure Flush (Durable : out Boolean);
 
-   package Server is new CuBit.Block_Sync_Driver
-     (Writes => Any_Client_Writes, Transfer => Transfer, Flush => Flush);
+   procedure Post (Item : Slot; Work : Work_Order);
+   function Finished (Item : Slot) return Boolean;
+   procedure Collect (Item : Slot; Work : Work_Order; Outcome : out Work_Outcome);
+   procedure Cancel (Item : Slot);
+   procedure Note (Event : Driver_Event; Count : Unsigned_64);
+
+   package Server is new CuBit.Foundation.Block_Endpoint
+     (Slot                  => Slot,
+      Writes                => Any_Client_Writes,
+      Deadline_Microseconds => 1_000_000,
+      Post                  => Post,
+      Finished              => Finished,
+      Collect               => Collect,
+      Cancel                => Cancel,
+      Note                  => Note);
 end Proof_Device;

@@ -19,13 +19,16 @@ pragma Ada_2022;
 --                       256 KiB region devmgr allocates holds 116)
 ------------------------------------------------------------------------------
 with CuBit.Barriers;
-with CuBit.Console_Route;
-with CuBit.Monotonic;
+with CuBit.Foundation;
+with CuBit.Foundation.Lifecycle;
+with CuBit.Foundation.Net_Driver;
+with CuBit.Foundation.Runtime;
 with Interfaces; use Interfaces;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Notifications;
 with CuBit.Launch_Configurations;
@@ -42,7 +45,6 @@ with Virtqueue_Index;
 with CuBit.Virtio_Net_Control;
 with CuBit.Device_Interrupts;
 with Startup;
-with CuBit.Busy_Poll;
 
 procedure main is
    use ASCII;
@@ -107,12 +109,12 @@ procedure main is
 
    --  The link (VIRTIO_NET_F_STATUS): whether the device reports it; without
    --  it the link is always up (virtio 1.x 5.1.4).
-   statusFeature : Boolean := False;
-   linkUp        : Boolean := True;
-   irqReceiver   : CuBit.Device_Interrupts.Receiver :=
-     CuBit.Device_Interrupts.No_Receiver;
-   hasIRQ        : Boolean := False;
-   linkGeneration : NL.Generation := NL.Never_Reported;
+   statusFeature    : Boolean := False;
+   linkUp           : Boolean := True;
+   hasIRQ           : Boolean := False;
+   transportBound   : Boolean := False;
+   deviceConfigured : Boolean := False;
+   linkGeneration   : NL.Generation := NL.Never_Reported;
 
    ---------------------------------------------------------------------------
    --  RX vring components (overlay on DMA memory)
@@ -421,6 +423,15 @@ procedure main is
       end loop;
    end processTXUsed;
 
+   --  Whether the device has returned completed TX descriptors in txUsed.
+   function txUsedPending return Boolean is
+      use Virtqueue_Index;
+   begin
+      return txPool.Top < NUM_TX_BUFS and then
+        New_Entries (Index (lastTXUsedIdx), Index (txUsed.idx),
+                     NUM_TX_BUFS - txPool.Top) > 0;
+   end txUsedPending;
+
    ---------------------------------------------------------------------------
    --  The packet grant netstack lent us (layout in CuBit.Frame_Rings): we
    --  consume its transmit ring and produce into its receive ring.
@@ -453,9 +464,6 @@ procedure main is
          return Frame_Ring.Index (produced) /= txRing.Consumed;
       end;
    end txRingPending;
-
-   --  The last time the driver had work (TSC).
-   lastActivity : Unsigned_64 := 0;
 
    --  Copy queued frames to the device; True if any were taken.
    function drainTXRing return Boolean is
@@ -832,404 +840,456 @@ procedure main is
       publishLink;
    end attachToNetstack;
 
-   --  Main variables
-   ipcSender  : Process_ID;
-   ipcMsg     : Message;
-   ipcFound   : Boolean;
-   evtMsg     : Message;
-   evtFound   : Boolean;
-   rxActive   : Boolean;
-   devQSz     : Unsigned_16;
-   rxPFN      : Unsigned_32;
-   txPFN      : Unsigned_32;
-   configSender : Process_ID;
-   --  We slept: look for completions and requests (the loop's first step).
-   woke : Boolean := False;
-   configMessage : Message;
-   ignore : Unsigned_64;
-
-   procedure Reject_Configuration is
+   ---------------------------------------------------------------------------
+   --  Foundation lifecycle & fast-path callbacks
+   ---------------------------------------------------------------------------
+   procedure Reset_Transport is
    begin
+      if transportBound then
+         if modern then
+            Virtio.Modern.Reset;
+         elsif ioBase /= 0 then
+            Virtio.resetDevice (ioBase);
+         end if;
+         transportBound := False;
+      end if;
+   end Reset_Transport;
+
+   procedure Configure_Virtio_Net
+     (Has_Config            : Boolean;
+      From                  : CuBit.Messages.Process_ID;
+      Request               : CuBit.Messages.Message;
+      Config_OK             : out Boolean;
+      IRQ                   : out CuBit.Handles.Interrupt;
+      IRQ_Count             : out Positive;
+      Bind_IRQ_To_Thread    : out Boolean;
+      Send_Reply            : out Boolean;
+      Reply_Label           : out CuBit.Foundation.Operation_Label;
+      Bind_IRQ_Before_Reply : out Boolean)
+   is
+      devQSz : Unsigned_16;
+      rxPFN  : Unsigned_32;
+      txPFN  : Unsigned_32;
+      ignore : Unsigned_64;
+      pragma Unreferenced (ignore);
+   begin
+      Config_OK             := False;
+      IRQ                   := CuBit.Handles.No_Interrupt;
+      IRQ_Count             := 1;
+      Bind_IRQ_To_Thread    := True;
+      Send_Reply            := Has_Config and then From /= No_Process;
+      Reply_Label           := CuBit.Foundation.Operation_Label (REPLY_ERR);
+      Bind_IRQ_Before_Reply := False;
+      deviceConfigured      := False;
+
+      debugPrint ("virtio-net: starting..." & LF);
+      --  The legacy transport's register ports (absent for a modern device,
+      --  whose BAR devmgr maps).
+      if Startup.Registers.Present then
+         Virtio.Bind_Ports (Startup.Registers.Value);
+      end if;
+
+      --  Bind startup to the registered device manager's kernel-supplied sender
+      --  identity; netstack's TX endpoint cannot impersonate the configurator.
+      declare
+         use CuBit.Virtio_Net_Control;
+         valid : Boolean := Has_Config and then
+           From /= No_Process and then
+           From = Registered_Driver (DRIVER_DEVMGR);
+      begin
+         if valid and then Request.tag.label = Operation'Enum_Rep (Configure_MSIX) then
+            valid := Request.tag.length = 1 and then
+              Request.words (0) in 1 .. 16#FFE0# and then
+              Startup.Registers.Present;
+            if valid then
+               ioBase := Unsigned_16 (Request.words (0));
+               transportBound := True;
+            end if;
+         elsif valid and then Request.tag.label = Operation'Enum_Rep (Configure_Modern) then
+            valid := Request.tag.length = 3 and then
+              High (Request.words (2)) = 0;
+            if valid then
+               Virtio.Modern.Bind
+                 (Common     => Low (Request.words (0)),
+                  Device     => High (Request.words (0)),
+                  Notify     => Low (Request.words (1)),
+                  Multiplier => High (Request.words (1)),
+                  Mapped     => Low (Request.words (2)),
+                  OK         => valid);
+               modern := valid;
+               transportBound := valid;
+            end if;
+         else
+            valid := False;
+         end if;
+         hasIRQ := Startup.Device.Present and then
+           CuBit.Device_Interrupts.Block_Of (Startup.Device.Value).Valid;
+         if not valid or else (not modern and then not hasIRQ) then
+            modern := False;
+            transportBound := False;
+            return;
+         end if;
+      end;
+
       if modern then
-         Virtio.Modern.Reset;
-      elsif ioBase /= 0 then
-         Virtio.resetDevice (ioBase);
-      end if;
-      ignore := reply (configSender,
-        (tag => (label => REPLY_ERR, length => 0, protocol => 0, ipc => <>, reserved => 0),
-         authorityTag => 0, words => [others => 0], senderDomain => <>));
-   end Reject_Configuration;
-   --  devQSz is used in queue setup debug output
-begin
-   --  ABI-002: debug text into its logstore ring, never the kernel console;
-   --  queued until devmgr introduces logstore (CuBit.Late_Introduction).
-   CuBit.Console_Route.Route_Named ("logstore");
-   --  Stop (devmgr's, at shutdown): nothing to finish; the runtime ends
-   --  the process when a receive returns it (CuBit.Messages).
-   CuBit.Messages.Exit_On_Stop;
-   debugPrint ("virtio-net: starting..." & LF);
-   --  The legacy transport's register ports (absent for a modern device,
-   --  whose BAR devmgr maps).
-   if Startup.Registers.Present then
-      Virtio.Bind_Ports (Startup.Registers.Value);
-   end if;
-   CuBit.Busy_Poll.Calibrate;
-
-   --  Bind startup to the registered device manager's kernel-supplied sender
-   --  identity; netstack's TX endpoint cannot impersonate the configurator.
-   receive (configSender, configMessage);
-   declare
-      use CuBit.Virtio_Net_Control;
-      valid : Boolean := configSender /= No_Process and then
-        configSender = Registered_Driver (DRIVER_DEVMGR);
-   begin
-      if valid and then configMessage.tag.label = Operation'Enum_Rep (Configure_MSIX) then
-         valid := configMessage.tag.length = 1 and then
-           configMessage.words (0) in 1 .. 16#FFE0#;
-         if valid then
-            ioBase := Unsigned_16 (configMessage.words (0));
-         end if;
-      elsif valid and then configMessage.tag.label = Operation'Enum_Rep (Configure_Modern) then
-         valid := configMessage.tag.length = 3 and then
-           High (configMessage.words (2)) = 0;
-         if valid then
-            Virtio.Modern.Bind
-              (Common     => Low (configMessage.words (0)),
-               Device     => High (configMessage.words (0)),
-               Notify     => Low (configMessage.words (1)),
-               Multiplier => High (configMessage.words (1)),
-               Mapped     => Low (configMessage.words (2)),
-               OK         => valid);
-            modern := valid;
-         end if;
+         VIRTIO_NET_HDR_SIZE := MODERN_NET_HDR_SIZE;
+         debugPrint ("virtio-net: modern (virtio 1.0) transport" & LF);
       else
-         valid := False;
+         debugPrint ("virtio-net: ioBase=0x");
+         printHex8 (Unsigned_8 (Shift_Right (ioBase, 8)));
+         printHex8 (Unsigned_8 (ioBase and 16#FF#));
+         debugPrint ("" & LF);
       end if;
-      hasIRQ := Startup.Device.Present and then
-        CuBit.Device_Interrupts.Block_Of (Startup.Device.Value).Valid;
-      if not valid or else (not modern and then not hasIRQ) then
-         modern := False;
-         ignore := reply (configSender,
-           (tag => (label => REPLY_ERR, length => 0, protocol => 0, ipc => <>, reserved => 0),
-            authorityTag => 0, words => [others => 0], senderDomain => <>));
-         return;
-      end if;
-   end;
-   if modern then
-      VIRTIO_NET_HDR_SIZE := MODERN_NET_HDR_SIZE;
-      debugPrint ("virtio-net: modern (virtio 1.0) transport" & LF);
-   end if;
 
-   if not modern then
-      debugPrint ("virtio-net: ioBase=0x");
-      printHex8 (Unsigned_8 (Shift_Right (ioBase, 8)));
-      printHex8 (Unsigned_8 (ioBase and 16#FF#));
+      --  2. The DMA region's device address and the device's location, from
+      --  devmgr's launch configuration (devmgr allocated the region at
+      --  DMA_BASE).
+      declare
+         Configuration : Launch_Configuration.Network_Device_Configuration;
+         Configured    : Boolean;
+      begin
+         CuBit.Launch_Configurations.Get (Configuration, Configured);
+         if not Configured or else Configuration.DMA = 0 then
+            Reset_Transport;
+            debugPrint ("virtio-net: no DMA region configured." & LF);
+            return;
+         end if;
+         DMA_PHYS_BASE := Configuration.DMA;
+         pciLocation := NL.PCI_Location (Configuration.Location);
+      end;
+
+      --  3. Initialize the device and read its MAC address.
+      if modern then
+         declare
+            agreed : Unsigned_64;
+            ok     : Boolean;
+         begin
+            Virtio.Modern.Negotiate
+              (Virtio.Modern.F_VERSION_1 or Virtio.Modern.F_NET_MAC or
+               Virtio.Modern.F_EVENT_IDX or Virtio.Modern.F_NET_STATUS or
+               Virtio.Modern.F_ACCESS_PLATFORM, agreed, ok);
+            eventIdx := (agreed and Virtio.Modern.F_EVENT_IDX) /= 0;
+            statusFeature := (agreed and Virtio.Modern.F_NET_STATUS) /= 0;
+            if not ok then
+               debugPrint ("virtio-net: feature negotiation failed" & LF);
+               Reset_Transport;
+               return;
+            end if;
+         end;
+         for i in mac'Range loop
+            mac (i) := Virtio.Modern.Device_Byte (i);
+         end loop;
+      else
+         declare
+            agreed : Unsigned_32;
+         begin
+            Virtio.initDevice (ioBase, agreed);
+            statusFeature := (agreed and Virtio.VIRTIO_NET_F_STATUS) /= 0;
+         end;
+         --  MSI-X-enabled legacy MAC address (BAR0+0x18).
+         for i in mac'Range loop
+            mac (i) := Unsigned_8 (portInp8 (Virtio.Bound_Ports, ioBase + Virtio.REG_NET_MAC +
+                                              Unsigned_16 (i)) and 16#FF#);
+         end loop;
+      end if;
+      debugPrint ("virtio-net: MAC=");
+      printMAC;
       debugPrint ("" & LF);
-   end if;
 
-   --  2. The DMA region's device address and the device's location, from
-   --  devmgr's launch configuration (devmgr allocated the region at
-   --  DMA_BASE).
-   declare
-      Configuration : Launch_Configuration.Network_Device_Configuration;
-      Configured : Boolean;
-   begin
-      CuBit.Launch_Configurations.Get (Configuration, Configured);
-      if not Configured or else Configuration.DMA = 0 then
-         Reject_Configuration;
-         debugPrint ("virtio-net: no DMA region configured." & LF);
-         return;
-      end if;
-      DMA_PHYS_BASE := Configuration.DMA;
-      pciLocation := NL.PCI_Location (Configuration.Location);
-   end;
-
-   --  3. Initialize the device and read its MAC address.
-   if modern then
+      --  4. The rings: zeroed (6 pages: 3 RX + 3 TX), every receive buffer
+      --  posted, no transmit completion interrupts (descriptors are
+      --  reclaimed on each pass of the loop; drainTXRing re-enables them if
+      --  it runs out).
       declare
-         agreed : Unsigned_64;
-         ok     : Boolean;
+         zeroArea : array (0 .. 16#5FFF#) of Unsigned_8 with
+            Import, Address => DMA_BASE;
       begin
-         Virtio.Modern.Negotiate
-           (Virtio.Modern.F_VERSION_1 or Virtio.Modern.F_NET_MAC or
-            Virtio.Modern.F_EVENT_IDX or Virtio.Modern.F_NET_STATUS or
-            Virtio.Modern.F_ACCESS_PLATFORM, agreed, ok);
-         eventIdx := (agreed and Virtio.Modern.F_EVENT_IDX) /= 0;
-         statusFeature := (agreed and Virtio.Modern.F_NET_STATUS) /= 0;
-         if not ok then
-            debugPrint ("virtio-net: feature negotiation failed" & LF);
-            Reject_Configuration;
+         for i in zeroArea'Range loop
+            zeroArea (i) := 0;
+         end loop;
+      end;
+      setupRXQueue;
+      txAvail.idx   := 0;
+      if eventIdx then
+         txAvail.flags := 0;
+         rxUsedEvent := 0;   --  interrupt for the first frame
+      end if;
+      setTXInterrupts (False);
+      rxKickedIdx := rxAvail.idx;
+      TX_Descriptors.Initialize (txPool);
+
+      --  5. Tell the device where they are; every vector is MSI-X entry
+      --  CuBit.Virtio_Net_Control.MSIX_Entry.
+      if modern then
+         declare
+            RING_AVAIL : constant := 16#1000#;
+            RING_USED  : constant := 16#2000#;
+            rxPhys : constant Unsigned_64 := DMA_PHYS_BASE + Unsigned_64 (RX_VRING_OFFSET);
+            txPhys : constant Unsigned_64 := DMA_PHYS_BASE + Unsigned_64 (TX_VRING_OFFSET);
+            msixVec : constant Unsigned_16 :=
+              (if hasIRQ then CuBit.Virtio_Net_Control.MSIX_Entry else 16#FFFF#);
+            ok, ok2, ok3 : Boolean;
+         begin
+            Virtio.Modern.Setup_Queue
+              (RX_QUEUE, Virtio.QUEUE_SIZE, rxPhys, rxPhys + RING_AVAIL, rxPhys + RING_USED,
+               msixVec, ok);
+            Virtio.Modern.Setup_Queue
+              (TX_QUEUE, Virtio.QUEUE_SIZE, txPhys, txPhys + RING_AVAIL, txPhys + RING_USED,
+               msixVec, ok2);
+            Virtio.Modern.Set_Config_Vector (msixVec, ok3);
+            if not (ok and then ok2 and then ok3) then
+               debugPrint ("virtio-net: queue setup failed" & LF);
+               Reset_Transport;
+               return;
+            end if;
+         end;
+         Virtio.Modern.Start;
+      else
+         Virtio.selectQueue (ioBase, RX_QUEUE);
+         devQSz := Virtio.getQueueSize (ioBase);
+         if Natural (devQSz) /= Virtio.QUEUE_SIZE then
+            debugPrint ("virtio-net: unexpected legacy queue size" & LF);
+            Reset_Transport;
             return;
          end if;
-      end;
-      for i in mac'Range loop
-         mac (i) := Virtio.Modern.Device_Byte (i);
-      end loop;
-   else
-      declare
-         agreed : Unsigned_32;
-      begin
-         Virtio.initDevice (ioBase, agreed);
-         statusFeature := (agreed and Virtio.VIRTIO_NET_F_STATUS) /= 0;
-      end;
-      --  MSI-X-enabled legacy MAC address (BAR0+0x18).
-      for i in mac'Range loop
-         mac (i) := Unsigned_8 (portInp8 (Virtio.Bound_Ports, ioBase + Virtio.REG_NET_MAC +
-                                           Unsigned_16 (i)) and 16#FF#);
-      end loop;
-   end if;
-   debugPrint ("virtio-net: MAC=");
-   printMAC;
-   debugPrint ("" & LF);
-
-   --  4. The rings: zeroed (6 pages: 3 RX + 3 TX), every receive buffer
-   --  posted, no transmit completion interrupts (descriptors are
-   --  reclaimed on each pass of the loop; drainTXRing re-enables them if
-   --  it runs out).
-   declare
-      zeroArea : array (0 .. 16#5FFF#) of Unsigned_8 with
-         Import, Address => DMA_BASE;
-   begin
-      for i in zeroArea'Range loop
-         zeroArea (i) := 0;
-      end loop;
-   end;
-   setupRXQueue;
-   txAvail.idx   := 0;
-   if eventIdx then
-      txAvail.flags := 0;
-      rxUsedEvent := 0;   --  interrupt for the first frame
-   end if;
-   setTXInterrupts (False);
-   rxKickedIdx := rxAvail.idx;
-   TX_Descriptors.Initialize (txPool);
-
-   --  5. Tell the device where they are; every vector is MSI-X entry
-   --  CuBit.Virtio_Net_Control.MSIX_Entry.
-   if modern then
-      declare
-         RING_AVAIL : constant := 16#1000#;
-         RING_USED  : constant := 16#2000#;
-         rxPhys : constant Unsigned_64 := DMA_PHYS_BASE + Unsigned_64 (RX_VRING_OFFSET);
-         txPhys : constant Unsigned_64 := DMA_PHYS_BASE + Unsigned_64 (TX_VRING_OFFSET);
-         msixVec : constant Unsigned_16 :=
-           (if hasIRQ then CuBit.Virtio_Net_Control.MSIX_Entry else 16#FFFF#);
-         ok, ok2, ok3 : Boolean;
-      begin
-         Virtio.Modern.Setup_Queue
-           (RX_QUEUE, Virtio.QUEUE_SIZE, rxPhys, rxPhys + RING_AVAIL, rxPhys + RING_USED,
-            msixVec, ok);
-         Virtio.Modern.Setup_Queue
-           (TX_QUEUE, Virtio.QUEUE_SIZE, txPhys, txPhys + RING_AVAIL, txPhys + RING_USED,
-            msixVec, ok2);
-         Virtio.Modern.Set_Config_Vector (msixVec, ok3);
-         if not (ok and then ok2 and then ok3) then
-            debugPrint ("virtio-net: queue setup failed" & LF);
-            Reject_Configuration;
+         rxPFN := Unsigned_32 (DMA_PHYS_BASE / 4096);
+         Virtio.setQueueAddr (ioBase, rxPFN);
+         if not Virtio.setQueueVector (ioBase) then
+            Reset_Transport;
             return;
          end if;
-      end;
-      Virtio.Modern.Start;
-   else
-      Virtio.selectQueue (ioBase, RX_QUEUE);
-      devQSz := Virtio.getQueueSize (ioBase);
-      if Natural (devQSz) /= Virtio.QUEUE_SIZE then
-         debugPrint ("virtio-net: unexpected legacy queue size" & LF);
-         Reject_Configuration;
-         return;
+         Virtio.selectQueue (ioBase, TX_QUEUE);
+         txPFN := Unsigned_32 ((DMA_PHYS_BASE + Unsigned_64 (TX_VRING_OFFSET)) / 4096);
+         Virtio.setQueueAddr (ioBase, txPFN);
+         if not Virtio.setQueueVector (ioBase) then
+            Reset_Transport;
+            return;
+         end if;
+         ignore := portOutp16 (Virtio.Bound_Ports, ioBase + Virtio.REG_CONFIG_MSIX_VECTOR,
+                               CuBit.Virtio_Net_Control.MSIX_Entry);
+         if portInp16 (Virtio.Bound_Ports, ioBase + Virtio.REG_CONFIG_MSIX_VECTOR) /=
+           Unsigned_64 (CuBit.Virtio_Net_Control.MSIX_Entry)
+         then
+            Reset_Transport;
+            return;
+         end if;
+         Virtio.startDevice (ioBase);
       end if;
-      rxPFN := Unsigned_32 (DMA_PHYS_BASE / 4096);
-      Virtio.setQueueAddr (ioBase, rxPFN);
-      if not Virtio.setQueueVector (ioBase) then
-         Reject_Configuration;
-         return;
-      end if;
-      Virtio.selectQueue (ioBase, TX_QUEUE);
-      txPFN := Unsigned_32 ((DMA_PHYS_BASE + Unsigned_64 (TX_VRING_OFFSET)) / 4096);
-      Virtio.setQueueAddr (ioBase, txPFN);
-      if not Virtio.setQueueVector (ioBase) then
-         Reject_Configuration;
-         return;
-      end if;
-      ignore := portOutp16 (Virtio.Bound_Ports, ioBase + Virtio.REG_CONFIG_MSIX_VECTOR,
-                            CuBit.Virtio_Net_Control.MSIX_Entry);
-      if portInp16 (Virtio.Bound_Ports, ioBase + Virtio.REG_CONFIG_MSIX_VECTOR) /=
-        Unsigned_64 (CuBit.Virtio_Net_Control.MSIX_Entry)
-      then
-         Reject_Configuration;
-         return;
-      end if;
-      Virtio.startDevice (ioBase);
-   end if;
-   --  Devmgr may now unmask the function. Bind our IRQ notification first so
-   --  any IRQ before our wait is retained by the kernel notification latch.
-   if hasIRQ then
-      irqReceiver := CuBit.Device_Interrupts.Open (Startup.Device.Value);
-   end if;
-   ignore := reply (configSender,
-     (tag => (label => REPLY_OK, length => 0, protocol => 0, ipc => <>, reserved => 0),
-      authorityTag => 0, words => [others => 0], senderDomain => <>));
-   debugPrint (if hasIRQ then "virtio-net: MSI-X RX/TX/config vectors ready" & LF
-               else "virtio-net: RX/TX queues ready (polled)" & LF);
 
-   --  7. Notify device that RX buffers are available
-   notifyQueue (RX_QUEUE);
+      --  Devmgr may now unmask the function. Net_Driver binds our IRQ
+      --  notification BEFORE replying REPLY_OK so any IRQ before our wait is
+      --  retained by the kernel notification latch.
+      deviceConfigured      := True;
+      Config_OK             := True;
+      IRQ                   := (if hasIRQ then Startup.Device.Value else CuBit.Handles.No_Interrupt);
+      IRQ_Count             := 1;
+      Bind_IRQ_To_Thread    := True;
+      Send_Reply            := True;
+      Reply_Label           := CuBit.Foundation.Operation_Label (REPLY_OK);
+      Bind_IRQ_Before_Reply := hasIRQ;
+      debugPrint (if hasIRQ then "virtio-net: MSI-X RX/TX/config vectors ready" & LF
+                  else "virtio-net: RX/TX queues ready (polled)" & LF);
+   end Configure_Virtio_Net;
 
-   debugPrint ("virtio-net: queues configured, waiting for netstack." & LF);
-
-   --  8. Attach to netstack service
-   attachToNetstack;
-
-   --  Signal devmgr that we are ready
-   declare
-      OP_READY       : constant Unsigned_32 := 16#FF00#;
-      rdyIgnore : MessageTag;
+   procedure Probe_Virtio_Net
+     (Present   : out Boolean;
+      IRQ       : out CuBit.Handles.Interrupt;
+      IRQ_Count : out Positive)
+   is
    begin
-      rdyIgnore := capSend (Startup.Ready,
-         (tag      => (label => OP_READY, length => 0,
-                       protocol => 0, ipc => <>, reserved => 0),
-          authorityTag => 0,
-          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
-   end;
+      Present   := deviceConfigured;
+      IRQ       := CuBit.Handles.No_Interrupt;
+      IRQ_Count := 1;
+      if not Present then
+         return;
+      end if;
 
-   --  9. Drain work, then atomically wait on requests OR latched device IRQs.
-   --  Interrupts stay enabled in both rings (no suppression/rearm race).
-   loop
-      ipcFound := False;
-      evtFound := False;
-      rxActive := False;
+      --  7. Notify device that RX buffers are available
+      notifyQueue (RX_QUEUE);
+
+      debugPrint ("virtio-net: queues configured, waiting for netstack." & LF);
+
+      --  8. Attach to netstack service
+      attachToNetstack;
+   end Probe_Virtio_Net;
+
+   procedure On_Virtio_IRQ
+     (Bits : Unsigned_64;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Bits, Done);
+   begin
+      --  A configuration change shares the vector with the queues: on an
+      --  interrupt, look at the link.
+      if statusFeature and then attached and then deviceLinkUp /= linkUp then
+         linkUp := not linkUp;
+         publishLink;
+      end if;
+   end On_Virtio_IRQ;
+
+   procedure Poll_Virtio_Data_Plane
+     (Did_Work : out Boolean;
+      Done     : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+      txUsedBefore : constant Unsigned_16 := lastTXUsedIdx;
+   begin
+      Did_Work := False;
+
       --  Reclaim TX even when no RX arrives, before accepting another send.
       processTXUsed;
-
-      --  After a wait: what woke us besides the device. The answer to our
-      --  parked transmit wait (netstack queued frames, or freed receive
-      --  slots), and any request (nobody but devmgr's startup calls us;
-      --  anything else is refused). Not polled while busy: a completion or
-      --  request that arrives meanwhile makes the next wait return at once.
-      if woke then
-         woke := False;
-         loop
-            Poll_Service_Request (ipcSender, ipcMsg, ipcFound);
-            exit when not ipcFound;
-            declare
-               ignore : Unsigned_64;
-            begin
-               ignore := reply (ipcSender,
-                 (tag => (label => REPLY_ERR, length => 0, protocol => 0, ipc => <>,
-                          reserved => 0),
-                  authorityTag => 0, words => [others => 0], senderDomain => <>));
-            end;
-         end loop;
-         ipcFound := True;
+      if lastTXUsedIdx /= txUsedBefore then
+         Did_Work := True;
       end if;
 
       --  Every frame netstack has queued, while descriptors last; one kick.
       if drainTXRing then
-         ipcFound := True;
-      end if;
-
-      --  Drain IRQ notification and clear any wake notice. With MSI-X
-      --  (configured above; INTx disabled) nothing needs acknowledging in the
-      --  device: the ISR register exists for legacy INTx, and reading it is a
-      --  costly exit to the hypervisor.
-      while Poll_Event (evtMsg) loop
-         null;
-      end loop;
-      evtFound := (if hasIRQ then CuBit.Device_Interrupts.Poll (irqReceiver) /= 0 else False);
-      --  A configuration change shares the vector with the queues: on an
-      --  interrupt (or periodic polled wake), look at the link.
-      if (evtFound or else (not hasIRQ and then woke))
-        and then statusFeature and then attached and then deviceLinkUp /= linkUp
-      then
-         linkUp := not linkUp;
-         publishLink;
+         Did_Work := True;
       end if;
 
       --  Inspect durable ring state, not the number of coalesced IRQs.
       if lastRXUsedIdx /= rxUsed.idx and then
         (not rxBlocked or else rxSpace)
       then
-         rxActive := True;
+         Did_Work := True;
          processRX;
          processTXUsed;
          kickRX;
       end if;
+   end Poll_Virtio_Data_Plane;
 
-      --  The kernel checks all queues and the IRQ latch under the same lock
-      --  used to publish work before enrolling the waiter. Work arriving
-      --  between the checks above and this syscall cannot be lost.
-      --  While traffic flows, poll the device's receive ring and
-      --  netstack's transmit ring for a short window before arming the
-      --  doorbell and interrupts to sleep (CuBit.Busy_Poll).
-      if ipcFound or else evtFound or else rxActive then
-         lastActivity := CuBit.Busy_Poll.Now;
-      else
-         while CuBit.Busy_Poll.Within
-           (lastActivity, CuBit.Busy_Poll.Default_Window_Microseconds)
-         loop
-            if (lastRXUsedIdx /= rxUsed.idx and then (not rxBlocked or else rxSpace))
-              or else txRingPending
-            then
-               rxActive := True;
-               lastActivity := CuBit.Busy_Poll.Now;
-               exit;
-            end if;
-            CuBit.Busy_Poll.Relax;
-         end loop;
-      end if;
+   --  Fast, VM-exit-free Poll_While_Busy probe: checks RX used entries,
+   --  netstack's TX ring, and TX completion descriptors (txUsedPending) so
+   --  in-flight TX buffers are reclaimed during the 50 us burst window while
+   --  TX completion interrupts remain suppressed.
+   function Quick_Virtio_Work_Pending return Boolean is
+   begin
+      return (lastRXUsedIdx /= rxUsed.idx and then (not rxBlocked or else rxSpace))
+        or else (txPool.Top > 0 and then txRingPending)
+        or else txUsedPending;
+   end Quick_Virtio_Work_Pending;
 
-      if not ipcFound and not evtFound and not rxActive then
-         --  About to wait: publish a new doorbell epoch so netstack wakes
-         --  us once, then look at its TX ring once more (it may have
-         --  published frames before it could see the epoch).
-         if attached then
-            declare
-               epochWord : Unsigned_32 with Volatile, Import,
-                 Address => txWord (Frames.Wake_At);
-               produced : Unsigned_32 with Volatile, Import,
-                 Address => txWord (Frames.Produced_At);
-            begin
-               txIdleEpoch :=
-                 (if txIdleEpoch = Unsigned_32'Last then 1 else txIdleEpoch + 1);
-               epochWord := txIdleEpoch;
-               --  A lone frame in flight (a request awaiting its reply):
-               --  take its completion interrupt, which keeps this CPU
-               --  quick to wake for the reply. Bulk sending reclaims
-               --  descriptors on the loop's passes instead.
-               setTXInterrupts (NUM_TX_BUFS - txPool.Top in 1 .. SPARSE_TX_FRAMES);
-               --  Receive interrupts, off while we poll, are armed for the
-               --  next frame only now that we are about to wait.
-               if eventIdx then
-                  rxUsedEvent := lastRXUsedIdx;
-               end if;
-               CuBit.Barriers.Full_Barrier;
-               if Frame_Ring.Index (produced) /= txRing.Consumed or else
-                 (eventIdx and then rxUsed.idx /= lastRXUsedIdx)
-               then
-                  epochWord := 0;
-                  rxActive := True;   --  frames arrived: drain, do not wait
-               end if;
-            end;
-         end if;
-      end if;
-      if not ipcFound and not evtFound and not rxActive then
+   --  NAPI-style sleep-arming (Dekker protocol): once the 50 us Poll_While_Busy
+   --  burst window goes quiet, arm netstack's TX wake epoch and virtqueue
+   --  event indices, issue Full_Barrier, and recheck TX/RX/TX-used rings
+   --  before sleeping at 0% CPU.
+   procedure Arm_Virtio_Doorbell_And_Recheck (Work_Found : out Boolean) is
+   begin
+      Work_Found := False;
+      --  About to wait: publish a new doorbell epoch so netstack wakes
+      --  us once, then look at its TX ring once more (it may have
+      --  published frames before it could see the epoch).
+      if attached then
          declare
-            activity : Activity_Result;
-            Now_Ms   : constant Unsigned_64 :=
-              (if hasIRQ then 0 else CuBit.Monotonic.Milliseconds);
-            Deadline : constant Unsigned_64 :=
-              (if hasIRQ then Unsigned_64'Last
-               elsif Now_Ms <= Unsigned_64'Last - 5 then Now_Ms + 5
-               else Unsigned_64'Last);
+            epochWord : Unsigned_32 with Volatile, Import,
+              Address => txWord (Frames.Wake_At);
+            produced : Unsigned_32 with Volatile, Import,
+              Address => txWord (Frames.Produced_At);
          begin
-            activity := Wait_For_Activity_Until (Deadline);
-            woke := True;
-            if activity = Unavailable then
-               debugPrint ("virtio-net: activity wait unavailable" & LF);
-               return;
+            txIdleEpoch :=
+              (if txIdleEpoch = Unsigned_32'Last then 1 else txIdleEpoch + 1);
+            epochWord := txIdleEpoch;
+            --  A lone frame in flight (a request awaiting its reply) or an
+            --  exhausted TX pool (waiting on a completion to drain queued
+            --  frames): arm TX completion interrupts so we do not sleep
+            --  until a descriptor finishes. Bulk sending with free space
+            --  reclaims descriptors on the loop's passes instead.
+            setTXInterrupts (txPool.Top = 0 or else
+                             NUM_TX_BUFS - txPool.Top in 1 .. SPARSE_TX_FRAMES);
+            --  Receive interrupts, off while we poll, are armed for the
+            --  next frame only now that we are about to wait.
+            if eventIdx then
+               rxUsedEvent := lastRXUsedIdx;
+            end if;
+            CuBit.Barriers.Full_Barrier;
+            if (txPool.Top > 0 and then
+                Frame_Ring.Index (produced) /= txRing.Consumed)
+              or else txUsedPending
+              or else (eventIdx and then rxUsed.idx /= lastRXUsedIdx and then
+                       (not rxBlocked or else rxSpace))
+            then
+               epochWord := 0;
+               Work_Found := True;   --  work ready: drain, do not wait
             end if;
          end;
       end if;
-   end loop;
+   end Arm_Virtio_Doorbell_And_Recheck;
 
+   procedure Slow_Tick_Virtio
+     (Now  : CuBit.Foundation.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Now, Done);
+   begin
+      if not hasIRQ and then statusFeature and then attached
+        and then deviceLinkUp /= linkUp
+      then
+         linkUp := not linkUp;
+         publishLink;
+      end if;
+   end Slow_Tick_Virtio;
+
+   function Virtio_Needs_Deadline_Clock return Boolean is
+   begin
+      return not hasIRQ;
+   end Virtio_Needs_Deadline_Clock;
+
+   function Virtio_Next_Deadline
+     (Now : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      use type CuBit.Foundation.Milliseconds;
+   begin
+      if hasIRQ then
+         return CuBit.Foundation.Runtime.Wait_Forever_Ms;
+      elsif Now <= CuBit.Foundation.Milliseconds'Last - 5 then
+         return Now + 5;
+      else
+         return CuBit.Foundation.Milliseconds'Last;
+      end if;
+   end Virtio_Next_Deadline;
+
+   procedure Quiesce_Virtio_Net is
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Ignore_Close);
+   begin
+      Reset_Transport;
+      attached := False;
+      grantBase := System.Null_Address;
+      if CuBit.Handles.Memory_Objects.Valid (packetMem) then
+         CuBit.Memory_Loans.Close_Mapped (packetMem);
+      end if;
+      if N.Valid (netstackWaker) then
+         Ignore_Close := N.Close (netstackWaker);
+         netstackWaker := N.No_Waker;
+      end if;
+   end Quiesce_Virtio_Net;
+
+   --  NAPI-style hybrid interrupt-when-idle / poll-when-busy driver loop:
+   --  the 50 us Poll_While_Busy window suppresses virtqueue interrupt storms,
+   --  MMIO/PIO VM-exits, and cross-CPU IPIs/syscalls during bursts, then
+   --  re-arms doorbells & event indices with Full_Barrier + recheck before
+   --  sleeping at 0% CPU when idle.
+   package Driver is new CuBit.Foundation.Net_Driver
+     (Max_Carried_Handles       => 4,
+      Route_Console_To_Logstore => True,
+      Poll_While_Busy_Window_Us => 50,
+      Use_Quick_Work_Pending    => True,
+      Reply_OK_Label            => CuBit.Foundation.Operation_Label (REPLY_OK),
+      Readiness                 => CuBit.Foundation.Lifecycle.Immediate_Zero_Word,
+      Missing_Policy            => CuBit.Foundation.Lifecycle.Exit_On_Missing,
+      Configure_Mode            => CuBit.Foundation.Lifecycle.Wait_Configure_IPC,
+      Configure_And_Bind        => Configure_Virtio_Net,
+      Probe_And_Init            => Probe_Virtio_Net,
+      On_IRQ                    => On_Virtio_IRQ,
+      Poll_Data_Plane           => Poll_Virtio_Data_Plane,
+      Quick_Work_Pending        => Quick_Virtio_Work_Pending,
+      Arm_Doorbell_And_Recheck  => Arm_Virtio_Doorbell_And_Recheck,
+      Slow_Tick                 => Slow_Tick_Virtio,
+      Handle_Request            => CuBit.Foundation.Lifecycle.Refuse_Unexpected_Request,
+      Needs_Deadline_Clock      => Virtio_Needs_Deadline_Clock,
+      Next_Deadline             => Virtio_Next_Deadline,
+      Quiesce                   => Quiesce_Virtio_Net);
+
+begin
+   Driver.Run (Devmgr => Startup.Ready);
 end main;

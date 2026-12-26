@@ -2,7 +2,11 @@ with "../../../cubit_arch.gpr";
 
 project CCL_VM is
    for Languages use ("Ada");
-   for Source_Dirs use (".", "../../src", "../../modules", CuBit_Arch.Build_Subdir & "/generated", external ("CBOR_ADA_SRC") & "/src");
+   for Source_Dirs use
+     (".", "../../src", "../../modules", CuBit_Arch.Build_Subdir & "/generated",
+      "../../../lib/foundation/contracts", "../../../lib/foundation",
+      "../../../lib/foundation/native",
+      external ("CBOR_ADA_SRC") & "/src");
    for Object_Dir use CuBit_Arch.Build_Subdir;
    for Main use ("main.adb");
    for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;

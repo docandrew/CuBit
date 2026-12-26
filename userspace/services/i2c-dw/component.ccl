@@ -1,6 +1,9 @@
 (Component name => "i2c-dw" kind => Kind.Driver
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/services/i2c-dw/native"
+    sources => ["userspace/lib/foundation/contracts"
+                "userspace/lib/foundation"
+                "userspace/lib/foundation/native"
+                "userspace/services/i2c-dw/native"
                 "userspace/services/i2c-dw/owner"
                 "userspace/services/i2c-dw/requests"
                 "userspace/services/i2c-dw/setup"

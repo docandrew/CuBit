@@ -2,6 +2,7 @@ project Bluetooth_Tests is
    Crates := external ("CUBIT_SPARK_CRATES");
    for Source_Dirs use
      (".",
+      "../../userspace/lib/foundation/contracts",
       "../../userspace/lib/bluetooth",
       "../../userspace/services/xhci",
       "../../userspace/ccl/runtime-shared",
@@ -9,6 +10,9 @@ project Bluetooth_Tests is
    for Source_Files use
      ("main.adb",
       "cubit.ads",
+      "cubit-foundation.ads",
+      "cubit-foundation-authority_policy.ads",
+      "cubit-foundation-authority_policy.adb",
       "sparknacl.ads", "sparknacl.adb",
       "sparknacl-aes.ads", "sparknacl-aes.adb",
       "sparknacl-car.ads", "sparknacl-car.adb",

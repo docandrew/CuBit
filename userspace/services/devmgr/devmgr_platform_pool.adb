@@ -109,6 +109,14 @@ package body Devmgr_Platform_Pool with SPARK_Mode is
       return (Status => Found, Base => Unsigned_64 (Raw and LGMR_Base_Mask), Bytes => LGMR_Bytes);
    end LGMR_Block;
 
+   function AMD_FCH_MMIO_Block (Vendor, Class : Unsigned_16) return Block is
+   begin
+      if Vendor = AMD_Vendor and then Class = LPC_Bridge_Class then
+         return (Status => Found, Base => AMD_FCH_MMIO_Base, Bytes => AMD_FCH_MMIO_Bytes);
+      end if;
+      return (Status => No_Source, Base => 0, Bytes => 0);
+   end AMD_FCH_MMIO_Block;
+
    function Discover
      (Kind : Bridge_Kind; MCHBAR_Low, MCHBAR_High : Unsigned_32;
       Test_BAR_Base, Test_BAR_Bytes : Unsigned_64) return Block is

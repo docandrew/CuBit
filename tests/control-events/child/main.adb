@@ -196,7 +196,7 @@ procedure Main is
          M.words (0) := Number;
          declare
             Sent : constant CuBit.Handles.IPC.Send_Outcome :=
-              CuBit.Handles.IPC.Send_One_Way (Endpoint, M, Deadline => 0);
+              CuBit.Handles.IPC.Try_Send_Drop_If_Busy (Endpoint, M);
             pragma Unreferenced (Sent);
          begin
             null;
@@ -249,7 +249,7 @@ procedure Main is
       begin
          while Flooded < Own_Credit
            and then CuBit.Handles.IPC.Send_One_Way
-             (Endpoint, Junk, Deadline => Deadline_After (50)) = CuBit.Handles.IPC.Taken
+             (Endpoint, Junk, Timeout => 50) = CuBit.Handles.IPC.Taken
          loop
             Flooded := Flooded + 1;
          end loop;

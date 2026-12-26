@@ -1,9 +1,11 @@
-with CuBit.Messages; use CuBit.Messages;
-with CuBit.Desktop_Messages;
+with CuBit.Desktop.Client;
+with CuBit.Foundation.Contracts.Desktop;
 with Client_Canvas_Geometry;
 with UI_Desktop_Service;
 package body Client_Frame_Pair is
    package Frames renames Client_Frame_Buffer;
+   package DC     renames CuBit.Desktop.Client;
+   package CD     renames CuBit.Foundation.Contracts.Desktop;
    use type DP.Status_Code, DP.Wire_Message, Pub.Configuration_Result;
    use type System.Address;
    use type DP.Live_Surface_Name;
@@ -31,17 +33,21 @@ package body Client_Frame_Pair is
       then Frames.Readable_Address (O.Frames (if O.Next = 1 then 2 else 1))
       else System.Null_Address);
    procedure Configure (O : in out Owner; Surface : DP.Live_Surface_Name; OK : out Boolean) is
-      Request : Message := CuBit.Desktop_Messages.From_Wire
-        (Pub.Encode_Query ((Surface, 0), False));
-      Result : Pub.Configuration_Result;
-      Wire : DP.Wire_Message;
+      Result  : Pub.Configuration_Result;
+      Wire    : DP.Wire_Message;
+      Outcome : DC.Call_Outcome;
    begin
       OK := False;
       if O.Closing or else O.Painting or else
         (O.Config.Status = DP.Success and O.Surface /= Surface)
       then return; end if;
-      Request.tag := capCall (UI_Desktop_Service.Endpoint, Request, CuBit.Messages.Wait_Forever);
-      Wire := CuBit.Desktop_Messages.To_Wire (Request);
+      DC.Call_Wire
+        (UI_Desktop_Service.Endpoint, CD.Op_Pub_Configuration,
+         Pub.Encode_Query ((Surface, 0), False), Wire, Outcome,
+         Deadline_Ms => 2_000, Check_Status => False);
+      if not DC.Succeeded (Outcome) then
+         return;
+      end if;
       Result := Pub.Decode_Configuration (Wire);
       if Result.Status /= DP.Success or else Wire /= Pub.Encode_Configuration (Result) then return; end if;
       if Result /= O.Config then

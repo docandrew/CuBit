@@ -203,7 +203,7 @@ def refuse_unsigned(files, anchors, sign_tool):
 
 
 def prepare(catalog, profile, inputs, private_roms=None, release=False, root=ROOT,
-            imports=None, sign_tool=SIGN_TOOL, read=None):
+            imports=None, sign_tool=SIGN_TOOL, read=None, index_drivers=None):
     """read, when given, is a list that gets every host file the image is
     made from (for --depfile)."""
     read = [] if read is None else read
@@ -296,13 +296,35 @@ def prepare(catalog, profile, inputs, private_roms=None, release=False, root=ROO
             add("OPTICAL", "CONTENT", f"private-cartridge-{index:02d}",
                 f"apps/sameboy/{index:02d}.gb", data, True)
 
-    # Every driver in the image, indexed by the devices it declares; the
-    # tool refuses an image whose drivers match one device equally well.
+    extra_drivers = []
+    if index_drivers:
+        embedded_drivers = {
+            f.destination.rsplit("/", 1)[-1].casefold()
+            for f in files if f.destination.endswith(DRIVER_SUFFIX)
+        }
+        seen_extra = set()
+        for raw_path in index_drivers:
+            driver_path = Path(raw_path).resolve(strict=True)
+            driver_name = driver_path.name
+            if not driver_name.endswith(DRIVER_SUFFIX) or not safe_destination(driver_name):
+                raise ValueError(f"invalid --index-driver path: {raw_path}")
+            key = driver_name.casefold()
+            if key in embedded_drivers or key in seen_extra:
+                raise ValueError(f"duplicate indexed driver: {driver_name}")
+            seen_extra.add(key)
+            read.append(driver_path)
+            extra_drivers.append(File("INDEX_ONLY", "CONTENT", driver_name,
+                                      driver_name, read_regular(driver_path)))
+        refuse_unsigned(extra_drivers, anchors, sign_tool)
+
+    # Every driver in the image (plus any --index-driver binaries stored on
+    # @system), indexed by the devices it declares; the tool refuses an image
+    # whose drivers match one device equally well.
     if any(f.region == "BOOTSTRAP" and f.destination == DEVICE_INDEX_NAME for f in files):
         raise ValueError(f"{DEVICE_INDEX_NAME} is generated, not placed")
     with tempfile.TemporaryDirectory(prefix="ccl-image-drivers.") as directory:
         bindings = []
-        for index, item in enumerate(files):
+        for index, item in enumerate(files + extra_drivers):
             if item.destination.endswith(DRIVER_SUFFIX):
                 path = Path(directory) / f"{index}.drv"
                 path.write_bytes(item.data)
@@ -357,6 +379,11 @@ def prepare(catalog, profile, inputs, private_roms=None, release=False, root=ROO
                    "sha256": digest(f.data), "private": f.private}
                   for f in sorted(files, key=lambda f: (f.region, f.destination))],
     }
+    if extra_drivers:
+        report["indexed_drivers"] = [
+            {"destination": f.destination, "size": len(f.data), "sha256": digest(f.data)}
+            for f in sorted(extra_drivers, key=lambda f: f.destination)
+        ]
     return files, report
 
 
@@ -812,6 +839,8 @@ def main():
     parser.add_argument("--install-live-root", action="store_true",
                         help="the installed root also gets the live RAM root's files (live-rw.ext2, "
                              "read from @mem:0 at install time)")
+    parser.add_argument("--index-driver", dest="index_drivers", action="append", default=[], metavar="PATH",
+                        help="signed .drv executable to include in devices.index without embedding in bootstrap")
     parser.add_argument("--secureboot-pki", type=Path, default=None,
                         help="optional CuBit Secure Boot PKI directory (Authenticode-signs BOOTX64.EFI "
                              "and stages EFI/CUBIT/KEYS/{DB,KEK,PK}.AUT + CA.FPR onto the ESP)")
@@ -834,7 +863,8 @@ def main():
         read = []
         files, report = prepare(args.catalog, args.profile, inputs,
                                 args.private_rom_dir, args.release,
-                                imports=imports, sign_tool=args.sign_tool, read=read)
+                                imports=imports, sign_tool=args.sign_tool, read=read,
+                                index_drivers=args.index_drivers)
         if args.check_only:
             print(json.dumps(report, indent=2, sort_keys=True))
         else:

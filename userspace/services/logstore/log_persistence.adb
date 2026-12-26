@@ -48,14 +48,14 @@ package body Log_Persistence is
 
    function Call (Request : in out Message) return Boolean is
    begin
-      Request.tag := capCall (Startup.Filesystem, Request, Wait_Forever);
+      Request.tag := capCall (Startup.Filesystem, Request, Deadline_After (30_000));
       return Request.tag.label = REPLY_OK;
    end Call;
 
    function Call_Lending (Request : in out Message; Writable : Boolean) return Boolean is
    begin
       Request.tag := CuBit.Memory_Loans.Call_Lending
-        (Startup.Filesystem, Request, Loan, Writable => Writable, Deadline => Wait_Forever);
+        (Startup.Filesystem, Request, Loan, Writable => Writable, Deadline => Deadline_After (30_000));
       return Request.tag.label = REPLY_OK;
    end Call_Lending;
 

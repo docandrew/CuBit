@@ -8,9 +8,9 @@
   version => "0.2.0"
   requests => [
     (service "logstore" "logstore")
-    (service "device-manager" "devmgr")
+    (service "devmgr-usb-bt" "devmgr")
     (service "secrets" "secrets")
-    (service "mixer" "mixer")
+    (service "mixer-bt-sink" "mixer")
     (notification "bluetooth" Notify_Access.Manage "registration")]
   optional => ["logstore" "devmgr" "secrets" "mixer"]
   scopes => [

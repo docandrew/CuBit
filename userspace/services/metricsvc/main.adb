@@ -1,5 +1,6 @@
 pragma Ada_2022;
-with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.Service;
 with Interfaces; use Interfaces;
 with System;
 with CuBit.Messages; use CuBit.Messages;
@@ -10,9 +11,7 @@ with CuBit.Metric_Protocol; use CuBit.Metric_Protocol;
 with CuBit.Metric_Query_Pages;
 with CuBit.Channel_Protocol;
 with CuBit.Channels;
-with CuBit.Handles.IPC;
 with CuBit.Control_Events;
-with CuBit.Process_Events;
 with CuBit.Process_IDs.Text;
 with CuBit.Log_Sources;
 with CuBit.Refusal_Notes;
@@ -59,7 +58,7 @@ procedure Main is
    Fanout : Metric_Subscriptions.Table;
    From : Process_ID;
    Request, Response : Message;
-   Received, Known, Acquired, Pending, Have_Event : Boolean;
+   Known, Acquired, Pending : Boolean;
    Now_Ms, Ignore, Mapped_Bytes : Unsigned_64;
    Op : Operation := Publish_Batch;
    Result : Status;
@@ -74,7 +73,6 @@ procedure Main is
    Raw_Written : Raw_Row_Count;
    Raw_Next, Raw_Gap : Unsigned_64;
    Raw_Valid : Boolean;
-   Ended_Event : CuBit.Control_Events.Event;
    Query : Pages.Page;
    Reported_Totals : Metric_Outlets.Totals;
    Reply_Words : MessageWords := [others => 0];
@@ -248,41 +246,39 @@ procedure Main is
          Response.words := Reply_Words;
       end if;
    end Serve_Store_Read;
-begin
-   CuBit.Handles.IPC.Accept_Handles (4);
-   --  ABI-002: debug text into its logstore ring, never the kernel console.
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
-   Ignore := registerDriver (Publisher_Service_Role, Startup.Registration);
-   if Ignore = Unsigned_64'Last then
-      debugPrint ("metricsvc: registration failed" & ASCII.LF);
-      return;
-   end if;
-   CuBit.Log.Info ("metricsvc: typed metrics ready; series store in RAM, outlets drained every" &
-                   Metric_Outlets.Drain_Interval_Ms'Image & " ms");
-   Now_Ms := CuBit.Monotonic.Milliseconds;
-   loop
-      receiveUntil
-        ((if Backlog then Now_Ms
-          else Now_Ms + Unsigned_64'Min
-                 ((if Metric_Subscriptions.Active (Fanout) then Metric_Subscriptions.Live_Drain_Interval_Ms
-                   elsif Metric_Outlets.Open_Count (Outlets) > 0 then Metric_Outlets.Drain_Interval_Ms
-                   else Idle_Wake_Ms),
-                  Unsigned_64'Last - Now_Ms)),
-         From, Request, Received);
+   procedure Init_Metrics (OK : out Boolean) is
+   begin
+      CuBit.Log.Info ("metricsvc: typed metrics ready; series store in RAM, outlets drained every" &
+                      Metric_Outlets.Drain_Interval_Ms'Image & " ms");
+      Now_Ms := CuBit.Monotonic.Milliseconds;
+      OK := True;
+   end Init_Metrics;
+
+   procedure On_Metrics_Event
+     (Item : CuBit.Control_Events.Event;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Now_Ms := CuBit.Monotonic.Milliseconds;
+      Metric_Sources.Ended (Sources, Item);
+      Metric_Outlets.Ended (Outlets, Series, Sources, Fanout, Scopes, Item, Now_Ms);
+      Metric_Subscriptions.Ended (Fanout, Item);
+   end On_Metrics_Event;
+
+   procedure Handle_Metrics_Request
+     (Caller  : Process_ID;
+      Req     : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      From := Caller;
+      Request := Req;
       Now_Ms := CuBit.Monotonic.Milliseconds;
       Metric_Store.Advance_Time (Store, Now_Ms);
-      --  Launchers' notices first, so new series get their labels.
       Metric_Sources.Drain (Sources, Pending);
-      loop
-         CuBit.Process_Events.Next (Ended_Event, Have_Event);
-         exit when not Have_Event;
-         Metric_Sources.Ended (Sources, Ended_Event);
-         Metric_Outlets.Ended (Outlets, Series, Sources, Fanout, Scopes, Ended_Event, Now_Ms);
-         Metric_Subscriptions.Ended (Fanout, Ended_Event);
-      end loop;
-      if Received and then Request.tag.label = CuBit.Channel_Protocol.OP_OPEN_PRODUCING then
-         --  A launcher's registrar channel, or a program's outlet.
+      if Request.tag.label = CuBit.Channel_Protocol.OP_OPEN_PRODUCING then
          if From /= No_Process and then CuBit.Log_Sources.Is_Registrar (Request.authorityTag) then
             Metric_Sources.Open (Sources, From, Request.authorityTag, Request, Response);
          elsif From /= No_Process and then Is_Publisher (Request.authorityTag) then
@@ -291,15 +287,14 @@ begin
             Response := Channels.Refusal_Reply (CuBit.Channel_Protocol.Unsupported);
          end if;
          Ignore := Channels.Reply_Open (From, Response);
-      elsif Received and then Request.tag.label = CuBit.Channel_Protocol.OP_OPEN_CONSUMING then
-         --  A reader's push subscription channel (its observer badge).
+      elsif Request.tag.label = CuBit.Channel_Protocol.OP_OPEN_CONSUMING then
          if From /= No_Process and then Is_Observer (Request.authorityTag) then
             Metric_Subscriptions.Open (Fanout, From, Request.authorityTag, Request, Response);
          else
             Response := Channels.Refusal_Reply (CuBit.Channel_Protocol.Unsupported);
          end if;
          Ignore := Channels.Reply_Open (From, Response);
-      elsif Received and then Request.tag.label = CuBit.Channel_Protocol.OP_CLOSE then
+      elsif Request.tag.label = CuBit.Channel_Protocol.OP_CLOSE then
          if Metric_Sources.Owns (Channels.Number_Of (Request)) then
             Metric_Sources.Close (Sources, From, Request);
          elsif Metric_Subscriptions.Owns (Channels.Number_Of (Request)) then
@@ -307,10 +302,9 @@ begin
          else
             Metric_Outlets.Close (Outlets, Series, Sources, Fanout, Scopes, From, Request, Now_Ms);
          end if;
-      elsif Received and then Request.tag.label = CuBit.Channel_Protocol.OP_KICK then
-         --  A publisher's Flush: drained below.
+      elsif Request.tag.label = CuBit.Channel_Protocol.OP_KICK then
          null;
-      elsif Received then
+      else
          Response := NULL_MESSAGE;
          Known := False;
          for Candidate in Operation loop
@@ -453,8 +447,50 @@ begin
          Ignore := reply (From, Response);
       end if;
       Metric_Outlets.Drain (Outlets, Series, Sources, Fanout, Scopes, Now_Ms, Backlog);
-      --  Wake each subscriber given anything in this pass (one wake each).
       Metric_Subscriptions.Flush (Fanout);
       Report_Accounting;
-   end loop;
+   end Handle_Metrics_Request;
+
+   procedure Tick_Metrics
+     (Now_Tick : CuBit.Foundation.Milliseconds;
+      Done     : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Now_Ms := Unsigned_64 (Now_Tick);
+      Metric_Store.Advance_Time (Store, Now_Ms);
+      Metric_Sources.Drain (Sources, Pending);
+      Metric_Outlets.Drain (Outlets, Series, Sources, Fanout, Scopes, Now_Ms, Backlog);
+      Metric_Subscriptions.Flush (Fanout);
+      Report_Accounting;
+   end Tick_Metrics;
+
+   function Metrics_Deadline
+     (Now_Tick : CuBit.Foundation.Milliseconds) return CuBit.Foundation.Milliseconds
+   is
+      Cur : constant Unsigned_64 := Unsigned_64 (Now_Tick);
+   begin
+      if Backlog then
+         return Now_Tick;
+      end if;
+      return CuBit.Foundation.Milliseconds
+        (Cur + Unsigned_64'Min
+           ((if Metric_Subscriptions.Active (Fanout) then Metric_Subscriptions.Live_Drain_Interval_Ms
+             elsif Metric_Outlets.Open_Count (Outlets) > 0 then Metric_Outlets.Drain_Interval_Ms
+             else Idle_Wake_Ms),
+            Unsigned_64'Last - Cur));
+   end Metrics_Deadline;
+
+   package Metrics_Service is new CuBit.Foundation.Service
+     (Service_Role           => CuBit.Foundation.Role_ID (Publisher_Service_Role),
+      Max_Carried_Handles    => 4,
+      Deliver_Control_Events => True,
+      Init                   => Init_Metrics,
+      Handle_Request         => Handle_Metrics_Request,
+      Tick                   => Tick_Metrics,
+      On_Event               => On_Metrics_Event,
+      Next_Deadline          => Metrics_Deadline,
+      Quiesce                => CuBit.Foundation.Stateless_Exit);
+begin
+   Metrics_Service.Run (Startup.Registration);
 end Main;
