@@ -2292,7 +2292,22 @@ procedure main is
    -- Spawn a service from the CPIO initrd.
    -- Returns new PID, or 0 on failure.
    ---------------------------------------------------------------------------
+   type Declared_System_Volume is
+     (No_Declared_Volume, Volume_Any, Volume_NVMe, Volume_UFS);
+
    Optical_Storage_Ready : Boolean := False;
+   Declared_Volume       : Declared_System_Volume := No_Declared_Volume;
+   ATA_Storage_Ready     : Boolean := False;
+   NVMe_Storage_Ready    : Boolean := False;
+   UFS_Storage_Ready     : Boolean := False;
+
+   function Installed_System_Storage_Ready return Boolean is
+     (case Declared_Volume is
+        when No_Declared_Volume => False,
+        when Volume_Any         =>
+          UFS_Storage_Ready or else NVMe_Storage_Ready or else ATA_Storage_Ready,
+        when Volume_NVMe        => NVMe_Storage_Ready,
+        when Volume_UFS         => UFS_Storage_Ready);
 
    --  An xHCI driver's bring-up report (XHCI_Bring_Up_Report), wherever
    --  devmgr receives: True when From is an xhci.drv instance whose report
@@ -2338,7 +2353,9 @@ procedure main is
       Size, Read_Bytes : Unsigned_64;
       Handle : CuBit.Filesystems.File_Handle;
    begin
-      if not Optical_Storage_Ready or else Name'Length not in 1 .. 256 then
+      if not (Optical_Storage_Ready or else Installed_System_Storage_Ready)
+        or else Name'Length not in 1 .. 256
+      then
          return 0;
       end if;
       if not Boot_Granted then
@@ -2465,10 +2482,15 @@ procedure main is
    begin
       idx := Cpio.findFile (cpioArchive, name);
       if idx >= cpioArchive.count then
-         --  Not in the initrd: it may be on the USB storage a controller
-         --  is still bringing up.
-         Await_XHCI_Bring_Ups;
+         --  Not in the initrd: read directly from an already-ready installed
+         --  system volume (@system) or optical medium (@cd:0). Only wait on
+         --  xHCI bring-up when booting from live optical storage (where @cd:0
+         --  may still be enumerating on USB).
          size := Read_Boot_Image (name);
+         if size = 0 and then not Installed_System_Storage_Ready then
+            Await_XHCI_Bring_Ups;
+            size := Read_Boot_Image (name);
+         end if;
          if size = 0 then
             debugPrint ("devmgr: boot image unavailable: " & name & LF);
             return DL.No_Child;
@@ -3090,19 +3112,35 @@ procedure main is
    procedure Grant_Firmware_Scope
      (Launch : DL.Child; Path : String; Driver_Label : String)
    is
-      Child : constant Process_ID := DL.PID (Launch);
+      Child   : constant Process_ID := DL.PID (Launch);
       Request : Message := NULL_MESSAGE;
-      Tag : MessageTag;
+      Tag     : MessageTag;
+      Loan    : CuBit.Memory_Loans.Buffer;
+      Granted : Boolean := False;
    begin
-      if filesystemPID = No_Process or else not Boot_Granted or else
-        Boot_Buffer = System.Null_Address or else Child = No_Process or else
+      if filesystemPID = No_Process or else not H.Valid (Filesystem_Endpoint) or else
+        Child = No_Process or else
         Path'Length > CuBit.File_Access.Maximum_Prefix_Bytes or else
         not CuBit.File_Access.Valid_Path (Path)
-      then return; end if;
+      then
+         DL.Withhold (Launch, "firmware");
+         return;
+      end if;
+
+      --  Allocate a dedicated 1-page loan instead of relying on Boot_Loan:
+      --  hot-swaps and drivers bundled in an initrd (e.g., development-initrd)
+      --  may run without Read_Boot_Image ever allocating Boot_Loan.
+      CuBit.Memory_Loans.Create_Mapped (1, Loan, Granted);
+      if not Granted or else Loan.Base = System.Null_Address then
+         DL.Withhold (Launch, "firmware");
+         Warnings.Warn ("devmgr: " & Driver_Label & " firmware ACL loan allocation failed");
+         return;
+      end if;
+
       declare
          Policy : CuBit.File_Access.Wire_Bytes
            (1 .. CuBit.File_Access.Wire_Entry_Bytes)
-           with Import, Address => Boot_Buffer;
+           with Import, Address => Loan.Base;
       begin
          CuBit.Filesystems.Access_Control.Encode_Single_Scope
            (Prefix => Path,
@@ -3114,15 +3152,17 @@ procedure main is
          Domain      => Domain_Identities.System_Domain,
          Entry_Count => 1);
       Tag := CuBit.Memory_Loans.Call_Lending
-        (Filesystem_Endpoint, Request, Boot_Loan, Writable => False,
+        (Filesystem_Endpoint, Request, Loan, Writable => False,
          Deadline => CuBit.Messages.Wait_Forever);
+      CuBit.Memory_Loans.Close (Loan);
       if Tag = (label => CuBit.Filesystems.REPLY_OK, length => 1, protocol => 0, ipc => <>, reserved => 0) and then
         Request.words = [0, 0, 0, 0]
       then
          DL.Give (Launch, "firmware", H.Copy (Filesystem_Endpoint, H.Read_Write));
-         debugPrint ("devmgr: " & Driver_Label & " firmware read scope installed" & LF);
+         Warnings.Inform ("devmgr: " & Driver_Label & " firmware read scope installed (" & Path & ")");
       else
-         debugPrint ("devmgr: " & Driver_Label & " firmware read scope rejected" & LF);
+         DL.Withhold (Launch, "firmware");
+         Warnings.Warn ("devmgr: " & Driver_Label & " firmware read scope rejected (" & Path & ")");
       end if;
    end Grant_Firmware_Scope;
 
@@ -6555,6 +6595,9 @@ procedure main is
           else H.Copy (Driver, H.Read_Write)),
          System_Disk => Writable)
       then
+         if Writable then
+            UFS_Storage_Ready := True;
+         end if;
          Warnings.Inform ("devmgr: disk" & Natural'Image (Disk) & " attached as @ufs:" &
                           Natural'Image (Disk) (2 .. Natural'Image (Disk)'Last) &
                           (if Writable then " (writable)" else " (read-only)"));
@@ -6959,8 +7002,8 @@ procedure main is
 
    --  Who a member is, for its log line (Detail: a port or a counter).
    type Member_Owner is
-     (Host_Bridge_MCHBAR, PMC_PWRMBASE, LPC_LGMR, GPIO_Community, Sideband_Window, Firmware_Reserved,
-      Test_MCHBAR, Test_Community, Test_Window);
+     (Host_Bridge_MCHBAR, PMC_PWRMBASE, LPC_LGMR, AMD_FCH_MMIO, GPIO_Community, Sideband_Window,
+      Firmware_Reserved, Test_MCHBAR, Test_Community, Test_Window);
 
    type Pool_Candidate is record
       First, Bytes : Unsigned_64 := 0;
@@ -6979,6 +7022,7 @@ procedure main is
         when Host_Bridge_MCHBAR => "host-bridge MCHBAR",
         when PMC_PWRMBASE       => "PMC PWRMBASE (LPIT residency counter " & Hex (C.Detail) & ")",
         when LPC_LGMR           => "LPC/eSPI generic memory range (LGMR " & Hex (C.Detail) & ")",
+        when AMD_FCH_MMIO       => "AMD FCH ACPI MMIO (0xFED80000)",
         when GPIO_Community     => "P2SB GPIO community port " & Hex (C.Detail),
         when Sideband_Window    => "P2SB sideband window",
         when Firmware_Reserved  => "firmware-reserved span",
@@ -7293,6 +7337,26 @@ procedure main is
                      Note (LGMR);
                   end if;
                end;
+            end if;
+         end;
+      end if;
+      --  AMD FCH ACPI MMIO block (AM5 / Granite Ridge / Raphael, 00:14.3).
+      if Kind = PP.AMD_AM5 then
+         declare
+            FCH_Vendor : constant Unsigned_16 :=
+              pciReadConfig16 (0, PP.AMD_FCH_LPC_Slot, PP.AMD_FCH_LPC_Function, PCI_Vendor_Offset);
+            FCH_Class  : constant Unsigned_16 :=
+              pciReadConfig16 (0, PP.AMD_FCH_LPC_Slot, PP.AMD_FCH_LPC_Function, PP.PCI_Class_Offset);
+            FCH        : constant PP.Block := PP.AMD_FCH_MMIO_Block (FCH_Vendor, FCH_Class);
+         begin
+            if FCH.Status = PP.Found then
+               Propose (AMD_FCH_MMIO, PA.Chipset_Shared, FCH.Base, FCH.Bytes);
+               Note (FCH);
+            else
+               Warnings.Warn ("devmgr: platform pool: 00:14.3 is " &
+                              Hex (Unsigned_64 (FCH_Vendor)) & " class " &
+                              Hex (Unsigned_64 (FCH_Class)) &
+                              ", not an AMD FCH LPC bridge; FCH MMIO left out");
             end if;
          end;
       end if;
@@ -9708,8 +9772,11 @@ procedure main is
       --  driver recognizes configuration and admission by it.
       Intel_Broker := HC.Derive
         (H.Badged (Intel_Mailbox, H.Read_Write, Intel_GPU_Boot.Broker_Tag));
-      --  Its firmware may be on USB storage (the live images' @cd:0).
-      Await_XHCI_Bring_Ups;
+      --  Its firmware may be on USB storage (the live images' @cd:0); on
+      --  installed SSD boots @system is already mounted, so skip the USB wait.
+      if not Installed_System_Storage_Ready then
+         Await_XHCI_Bring_Ups;
+      end if;
       Grant_Intel_Firmware (Intel_Child);
       --  The display executor registers as the GPU service so
       --  display.svc's (request-service gpu) reaches it, unless
@@ -9880,7 +9947,9 @@ procedure main is
       Radeon_Mailbox := DL.Mailbox (Radeon_Child);
       Radeon_Broker  := HC.Derive
         (H.Badged (Radeon_Mailbox, H.Read_Write, RB.Broker_Tag));
-      Await_XHCI_Bring_Ups;
+      if not Installed_System_Storage_Ready then
+         Await_XHCI_Bring_Ups;
+      end if;
       Grant_Radeon_Firmware (Radeon_Child);
       if virtioGpuPID /= No_Process or else Intel_Inspection_PID /= No_Process then
          DL.Withhold (Radeon_Child, "registration");
@@ -10283,7 +10352,9 @@ procedure main is
 
       --  Attach the ATA driver to the filesystem.
       if filesystemPID /= No_Process and ataPID /= No_Process then
-         if not Attach_Storage (Fs_Attachments.ATA_Device, ataChild) then
+         if Attach_Storage (Fs_Attachments.ATA_Device, ataChild) then
+            ATA_Storage_Ready := True;
+         else
             debugPrint ("devmgr: ATA not attached to the filesystem" & LF);
          end if;
       end if;
@@ -10355,6 +10426,7 @@ procedure main is
                   if filesystemPID /= No_Process and PID /= No_Process then
                      Role_Taken := True;
                      if Attach_Storage (Fs_Attachments.NVMe_Device, child, Ordinal) then
+                        NVMe_Storage_Ready := True;
                         Warnings.Inform ("devmgr: " & Name & " attached as @nvme:" & Decimal (Ordinal));
                      else
                         Warnings.Warn ("devmgr: " & Name & " not attached to the filesystem");
@@ -10537,12 +10609,15 @@ procedure main is
                         Val : constant String := Item.Value.Data (1 .. Item.Value.Length);
                      begin
                         if Val = System_Volume_UFS or else Val = System_Volume_Text then
+                           Declared_Volume := Volume_UFS;
                            System_Disk_Writable := True;
                            Warnings.Inform ("devmgr: the system volume is @ufs:0 (writable)");
                         elsif Val = System_Volume_Any or else Val = System_Volume_Any_Text then
+                           Declared_Volume := Volume_Any;
                            System_Disk_Writable := True;
                            Warnings.Inform ("devmgr: the system volume is @system (writable)");
                         elsif Val = System_Volume_NVMe or else Val = System_Volume_NVMe_Text then
+                           Declared_Volume := Volume_NVMe;
                            Warnings.Inform ("devmgr: the system volume is @nvme:0 (writable)");
                         end if;
                      end;
@@ -10676,6 +10751,14 @@ procedure main is
             end if;
          end;
       end if;
+   end if;
+
+   -----------------------------------------------------------------------
+   -- Phase 2e: Attach installed generic storage (@ufs:0) before loading
+   -- non-bootstrap drivers and services from @system (BOOT-003).
+   -----------------------------------------------------------------------
+   if System_Disk_Writable then
+      Launch_System_Disk;
    end if;
 
    -----------------------------------------------------------------------
@@ -10971,21 +11054,15 @@ procedure main is
    end if;
 
    -----------------------------------------------------------------------
-   -- Phase 4b: drivers bound by their declared matches that devmgr has no
-   -- dedicated setup for (docs/device-matching.md "Generic PCI launch").
-   -----------------------------------------------------------------------
-   --  They start in the service loop once procmgr offers logstore
-   --  (Launch_Pending_Generic), except an installed system's disk.
-   if System_Disk_Writable then
-      Launch_System_Disk;
-   end if;
-
-   -----------------------------------------------------------------------
    -- Phase 5: Spawn procmgr
-   -- Disk drivers already waited in Phase 2, no duplicate wait needed.
+   -- Disk drivers already waited in Phase 2 / 2e, no duplicate wait needed.
    -----------------------------------------------------------------------
-   --  procmgr's programs may be on USB storage (the live images' @cd:0).
-   Await_XHCI_Bring_Ups;
+   --  procmgr's programs may be on USB storage (the live images' @cd:0);
+   --  on installed SSD boots @system is already mounted, so do not stall on
+   --  slow xHCI hubs before starting procmgr and desktop.
+   if not Installed_System_Storage_Ready then
+      Await_XHCI_Bring_Ups;
+   end if;
    procmgrChild := spawnFromBootStorage ("procmgr.svc");
    procmgrPID := PID_Of (procmgrChild);
    if procmgrPID /= No_Process then

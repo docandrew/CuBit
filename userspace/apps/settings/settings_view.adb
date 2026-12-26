@@ -1017,9 +1017,14 @@ package body Settings_View is
                            & "Custom scales apply immediately when you click Apply.");
             B.End_Box (T);
          B.End_Box (T);
-         if V.Model.Pending_Layout.Count > 1 and then not V.Model.Pending_Mirror then
-            B.Add_Label (T, "Drag monitor tiles above to arrange, then click Try these settings.", B.Muted_Text);
-         end if;
+         B.Begin_Flow_Row (T, Spacing => UM.Space_S);
+            BR.Add_Icon_Button
+              (T, "Refresh", ID_SCENE_REFRESH,
+               Icon_Slot => Action_Slot (Icon_Refresh), Icon_Size => 16);
+            if V.Model.Pending_Layout.Count > 1 and then not V.Model.Pending_Mirror then
+               B.Add_Label (T, "Drag monitor tiles above to arrange, then click Try these settings.", B.Muted_Text);
+            end if;
+         B.End_Box (T);
       B.End_Box (T);
 
       --  Per-output hardware resolution & refresh rate (CuBit.Output_Modes)

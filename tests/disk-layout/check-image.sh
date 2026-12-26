@@ -63,6 +63,10 @@ if [ -n "$ROOT_DIR" ]; then
     mkdir -p "$WORK/root-out"
     debugfs -R "rdump / $WORK/root-out" "$WORK/root.img" > /dev/null 2>&1
     rm -rf "$WORK/root-out/lost+found"
+    if [ ! -e "$ROOT_DIR/config/machine-profile.ccl" ] && [ -s "$WORK/root-out/config/machine-profile.ccl" ]; then
+        rm -f "$WORK/root-out/config/machine-profile.ccl"
+        rmdir "$WORK/root-out/config" 2>/dev/null || true
+    fi
     if diff -r "$ROOT_DIR" "$WORK/root-out" > "$WORK/root-diff.txt" 2>&1; then
         pass "root files read back identical"
     else

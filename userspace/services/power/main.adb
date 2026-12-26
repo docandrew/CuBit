@@ -35,6 +35,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with CuBit.Barriers;
 with CuBit.Foundation;
 with CuBit.Foundation.Authority_Policy;
 with CuBit.Foundation.Contracts.Power;
@@ -159,6 +160,8 @@ procedure Main is
       State := PD.Stopping;
       Current_Stage := PR.Stage_Stopping_Apps;
       Stop_Started_Ms := CuBit.Monotonic.Milliseconds;
+      --  Stop background USB UPS polling before procmgr/devmgr tear down xhci.drv.
+      Power_Source_Service.Stop;
       CuBit.Log.Info ("power: " & PR.Name (Action) & " requested by " & PR.Name (By) &
                       "; asking procmgr to stop the system (undeclared grace" &
                       Unsigned_64'Image (Unsigned_64 (P.undeclared_grace_ms)) & " ms, storage" &
@@ -273,47 +276,76 @@ procedure Main is
       package PW renames Power_Workers;
    begin
       if PW.Button_Failed_Flag then
-         PW.Button_Failed_Flag := False;
-         CuBit.Log.Warning ("power: acpi.svc did not take the power-button watch (label " &
-                            Image (PW.Button_Failed_Label) & ", status " &
-                            Image (PW.Button_Failed_Code) & "); the button is not watched");
+         CuBit.Barriers.Read_Barrier;
+         declare
+            Failed_Label : constant Unsigned_64 := PW.Button_Failed_Label;
+            Failed_Code  : constant Unsigned_64 := PW.Button_Failed_Code;
+         begin
+            CuBit.Barriers.Full_Barrier;
+            PW.Button_Failed_Flag := False;
+            CuBit.Log.Warning ("power: acpi.svc did not take the power-button watch (label " &
+                               Image (Failed_Label) & ", status " &
+                               Image (Failed_Code) & "); the button is not watched");
+         end;
       end if;
       if PW.Button_Retry_Flag then
-         PW.Button_Retry_Flag := False;
-         CuBit.Log.Warning ("power: acpi.svc could not keep the power-button watch (WATCH_UNAVAILABLE," &
-                            Unsigned_64'Image (PW.Button_Retry_Count) & " in a row); watching again in" &
-                            Unsigned_64'Image (PE.Watch_Retry_Milliseconds) & " ms");
+         CuBit.Barriers.Read_Barrier;
+         declare
+            Retry_Count : constant Unsigned_64 := PW.Button_Retry_Count;
+         begin
+            CuBit.Barriers.Full_Barrier;
+            PW.Button_Retry_Flag := False;
+            CuBit.Log.Warning ("power: acpi.svc could not keep the power-button watch (WATCH_UNAVAILABLE," &
+                               Unsigned_64'Image (Retry_Count) & " in a row); watching again in" &
+                               Unsigned_64'Image (PE.Watch_Retry_Milliseconds) & " ms");
+         end;
       end if;
       if PW.Button_Status_Flag then
-         PW.Button_Status_Flag := False;
-         CuBit.Log.Info ("power: button watch " & PE.Name (PW.Button_Status_Value));
+         CuBit.Barriers.Read_Barrier;
+         declare
+            Status_Val : constant PE.Watch_Status := PW.Button_Status_Value;
+         begin
+            CuBit.Barriers.Full_Barrier;
+            PW.Button_Status_Flag := False;
+            CuBit.Log.Info ("power: button watch " & PE.Name (Status_Val));
+         end;
       end if;
       if PW.Button_Pressed_Flag then
-         PW.Button_Pressed_Flag := False;
-         CuBit.Log.Info
-           ("power: power button pressed (" &
-            (if PE.Valid_Source (PW.Button_Event_Source)
-             then PE.Name (PE.To_Source (PW.Button_Event_Source)) else "UNKNOWN") &
-            ", count " & Image (PW.Button_Event_Count) & ")");
-         if PD.Press_Starts (State, Policy) then
-            Begin_Stop (PD.Press_Action (Policy), PR.Power_Button);
-         elsif Policy = PD.Ignore then
-            CuBit.Log.Info ("power: the button policy is Ignore");
-         end if;
+         CuBit.Barriers.Read_Barrier;
+         declare
+            Event_Source : constant Unsigned_64 := PW.Button_Event_Source;
+            Event_Count  : constant Unsigned_64 := PW.Button_Event_Count;
+         begin
+            CuBit.Barriers.Full_Barrier;
+            PW.Button_Pressed_Flag := False;
+            CuBit.Log.Info
+              ("power: power button pressed (" &
+               (if PE.Valid_Source (Event_Source)
+                then PE.Name (PE.To_Source (Event_Source)) else "UNKNOWN") &
+               ", count " & Image (Event_Count) & ")");
+            if PD.Press_Starts (State, Policy) then
+               Begin_Stop (PD.Press_Action (Policy), PR.Power_Button);
+            elsif Policy = PD.Ignore then
+               CuBit.Log.Info ("power: the button policy is Ignore");
+            end if;
+         end;
       end if;
    end Handle_Button_Events;
 
    procedure Handle_Stop_Result is
       package PW renames Power_Workers;
-      M : constant Message := PW.Stop_Result_Msg;
-      Apps : constant Boolean := PW.Stop_Result_Apps;
-      OK : constant Boolean := PW.Stop_Result_OK;
-      Label : constant Unsigned_32 := (if Apps then STP.Stop_Apps_Operation else STP.Stop_Operation);
+      Ready  : Boolean;
+      Apps   : Boolean;
+      OK     : Boolean;
+      M      : Message;
+      Ending : Unsigned_64;
+      Label  : Unsigned_32;
    begin
-      if not PW.Stop_Result_Pending then
+      PW.Take_Stop_Result (Ready, Apps, OK, M, Ending);
+      if not Ready then
          return;
       end if;
-      PW.Stop_Result_Pending := False;
+      Label := (if Apps then STP.Stop_Apps_Operation else STP.Stop_Operation);
       if OK and then M.tag.label = Label
         and then M.words (STP.Result_Word) = STP.Stop_Result'Enum_Rep (STP.Stopped)
         and then Apps
@@ -349,7 +381,7 @@ procedure Main is
          --  Ended unanswered: procmgr may have stopped some of the system.
          --  Never power off on an unknown stop.
          Halt ("procmgr did not report the stop (result " & Image (M.words (STP.Result_Word)) &
-               ", status " & Image (PW.Stop_Result_Ending) & ")");
+               ", status " & Image (Ending) & ")");
       end if;
    end Handle_Stop_Result;
 
@@ -607,11 +639,28 @@ procedure Main is
    is
       pragma Unreferenced (Done);
    begin
-      Power_Source_Service.Advance (Unsigned_64 (Now));
-      Evaluate_Protection;
+      if State = PD.Idle then
+         Power_Source_Service.Advance (Unsigned_64 (Now));
+         Evaluate_Protection;
+      end if;
       Handle_Button_Events;
       Handle_Stop_Result;
    end Tick_Power;
+
+   procedure Before_Sleep_Power
+     (Skip_Sleep  : out Boolean;
+      From        : out Process_ID;
+      Request     : out Message;
+      Got_Request : out Boolean;
+      Done        : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      From        := No_Process;
+      Request     := NULL_MESSAGE;
+      Got_Request := False;
+      Skip_Sleep  := Power_Workers.Has_Pending_Events;
+   end Before_Sleep_Power;
 
    procedure Handle_Power_Request
      (From    : Process_ID;
@@ -622,7 +671,9 @@ procedure Main is
    begin
       if Power_Source_Service.Handles (Request.tag.label) then
          Power_Source_Service.Serve (From, Request);
-         Evaluate_Protection;
+         if State = PD.Idle then
+            Evaluate_Protection;
+         end if;
       elsif Request.tag.label in CP.Set_Profile_Label | CP.Get_Performance_Label | CP.Reload_Policy_Label then
          Serve_CPU_Power (From, Request);
       else
@@ -631,9 +682,19 @@ procedure Main is
    end Handle_Power_Request;
 
    function Next_Power_Deadline (Now : F.Milliseconds) return F.Milliseconds is
-      pragma Unreferenced (Now);
-      Due : constant Unsigned_64 := Power_Source_Service.Next_Due;
+      Now_Ms : constant Unsigned_64 := Unsigned_64 (Now);
+      Due    : Unsigned_64 := Power_Source_Service.Next_Due;
    begin
+      if State = PD.Stopping then
+         declare
+            Stop_Poll : constant Unsigned_64 :=
+              (if Now_Ms > Unsigned_64'Last - 100 then Unsigned_64'Last else Now_Ms + 100);
+         begin
+            if Due = 0 or else Stop_Poll < Due then
+               Due := Stop_Poll;
+            end if;
+         end;
+      end if;
       if Due = 0 then
          return RT.Wait_Forever_Ms;
       end if;
@@ -658,6 +719,7 @@ procedure Main is
       Handle_Request          => Handle_Power_Request,
       Tick                    => Tick_Power,
       Next_Deadline           => Next_Power_Deadline,
+      Before_Sleep            => Before_Sleep_Power,
       Quiesce                 => Quiesce_Power);
 begin
    Power_Service.Run (Startup.Registration);

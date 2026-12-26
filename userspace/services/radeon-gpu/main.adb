@@ -1505,30 +1505,43 @@ procedure Main is
       Live_Mode_Idx  := 0;
       Live_Clock_10kHz := 0;
 
-      --  Prefer the DDC engine whose corresponding HPD pin reports Connected,
-      --  then scan remaining DDC1..DDC5 engines as fallback (during boot retry
-      --  once after 100 ms; live hotplug uses non-blocking Link_Recovery retries).
+      --  Prefer the DDC engine whose corresponding HPD pin reports Connected.
+      --  Skip unconnected DDC engines on the initial pass whenever at least
+      --  one HPD pin reports Connected so boot never pays I2C timeouts on
+      --  empty ports (BOOT-003.3). Fall back to scanning all DDC engines only
+      --  if no HPD pin reports Connected or Retry > 0.
       for Retry in 0 .. Max_Retry loop
-         for Pass in 0 .. 1 loop
-            exit when Found_Engine;
+         declare
+            Any_HPD_Connected : Boolean := False;
+         begin
             for E in DDC.DDC_Index loop
-               declare
-                  HPD_Stat  : constant Unsigned_32 :=
-                    MMIO.Read_Reg (0, DDC.HPD_Int_Status_Reg (DMU_Base_2, E));
-                  Connected : constant Boolean := DDC.HPD_Connected (HPD_Stat);
-                  Candidate : Cat.Block;
-               begin
-                  if (Pass = 0 and then Connected) or else (Pass = 1 and then not Connected) then
-                     if Read_EDID_Block (E, 0, Candidate) then
-                        EDID_Base    := Candidate;
-                        Active_DDC   := E;
-                        Found_Engine := True;
-                        exit;
-                     end if;
-                  end if;
-               end;
+               if DDC.HPD_Connected (MMIO.Read_Reg (0, DDC.HPD_Int_Status_Reg (DMU_Base_2, E))) then
+                  Any_HPD_Connected := True;
+                  exit;
+               end if;
             end loop;
-         end loop;
+            for Pass in 0 .. 1 loop
+               exit when Found_Engine;
+               exit when Pass = 1 and then Any_HPD_Connected and then Retry = 0;
+               for E in DDC.DDC_Index loop
+                  declare
+                     HPD_Stat  : constant Unsigned_32 :=
+                       MMIO.Read_Reg (0, DDC.HPD_Int_Status_Reg (DMU_Base_2, E));
+                     Connected : constant Boolean := DDC.HPD_Connected (HPD_Stat);
+                     Candidate : Cat.Block;
+                  begin
+                     if (Pass = 0 and then Connected) or else (Pass = 1 and then not Connected) then
+                        if Read_EDID_Block (E, 0, Candidate) then
+                           EDID_Base    := Candidate;
+                           Active_DDC   := E;
+                           Found_Engine := True;
+                           exit;
+                        end if;
+                     end if;
+                  end;
+               end loop;
+            end loop;
+         end;
          exit when Found_Engine;
          if Retry = 0 and then Allow_Retry_Wait then
             declare
@@ -2230,86 +2243,135 @@ procedure Main is
       end if;
    end Apply_SMU_Action;
 
-   procedure Probe_Firmware_Catalog is
-      Loan    : CuBit.Memory_Loans.Buffer;
+   --  Incremental Stage 6 state machine (BOOT-003.3): runs from
+   --  Poll_Radeon_Work AFTER DRIVER_GPU registration so display.svc and
+   --  desktop.svc attach to DCN scanout immediately without waiting for
+   --  PSP firmware loading, SMU bring-up, GFX rings, or DMCUB.
+   type Stage6_Step is
+     (Stage6_Idle,
+      Stage6_Probe_FW,
+      Stage6_SMU_GFXHUB,
+      Stage6_PSP,
+      Stage6_Engines_DMCUB,
+      Stage6_Promote_And_Arm,
+      Stage6_Done);
+
+   Stage6_State         : Stage6_Step := Stage6_Idle;
+   Stage6_FW_Next       : PSP.Firmware_Kind := PSP.Firmware_Kind'First;
+   Stage6_FW_Started    : Boolean := False;
+   Stage6_FW_Loan       : CuBit.Memory_Loans.Buffer;
+   Stage6_FW_Loan_Ready : Boolean := False;
+
+   procedure Probe_One_Firmware_Blob (Finished : out Boolean) is
+      use type PSP.Firmware_Kind;
       Granted : Boolean := False;
       type Byte_Buf is array (0 .. 4_095) of Unsigned_8;
    begin
-      FW_Verified_Count := 0;
-      if not Startup.Firmware.Present then
-         Log ("radeon-gpu: [stage 6] firmware endpoint absent; skipping blob probe",
-              CuBit.Log_Records.Warning);
-         return;
+      Finished := False;
+      if not Stage6_FW_Started then
+         Stage6_FW_Started := True;
+         FW_Verified_Count := 0;
+         Stage6_FW_Next := PSP.Firmware_Kind'First;
+         if not Startup.Firmware.Present then
+            Log ("radeon-gpu: [stage 6] firmware endpoint absent; skipping blob probe",
+                 CuBit.Log_Records.Warning);
+            Finished := True;
+            return;
+         end if;
+         CuBit.Memory_Loans.Create_Mapped (1, Stage6_FW_Loan, Granted);
+         if not Granted then
+            Log ("radeon-gpu: [stage 6] failed to create firmware loan page",
+                 CuBit.Log_Records.Warning);
+            Finished := True;
+            return;
+         end if;
+         Stage6_FW_Loan_Ready := True;
       end if;
 
-      CuBit.Memory_Loans.Create_Mapped (1, Loan, Granted);
-      if not Granted then
-         Log ("radeon-gpu: [stage 6] failed to create firmware loan page",
-              CuBit.Log_Records.Warning);
+      if not Stage6_FW_Loan_Ready then
+         Finished := True;
          return;
       end if;
 
       declare
-         Scratch : Byte_Buf with Import, Address => Loan.Base;
+         Scratch   : Byte_Buf with Import, Address => Stage6_FW_Loan.Base;
+         Kind      : constant PSP.Firmware_Kind := Stage6_FW_Next;
+         Path      : constant String := PSP.Firmware_Filename (Kind);
+         Req       : Message;
+         Tag       : MessageTag;
+         Open_Info : FS.Open_Reply;
+         Open_OK   : Boolean := False;
+         Read_Got  : Unsigned_64 := 0;
+         Read_OK   : Boolean := False;
+         Handle    : FS.File_Handle;
+         FBytes    : Unsigned_64;
+         Raw       : PSP.Raw_Common_Header := [others => 0];
+         Hdr       : PSP.Firmware_Header;
       begin
-         for Kind in PSP.Firmware_Kind loop
-            declare
-               Path      : constant String := PSP.Firmware_Filename (Kind);
-               Req       : Message;
-               Tag       : MessageTag;
-               Open_Info : FS.Open_Reply;
-               Open_OK   : Boolean := False;
-               Read_Got  : Unsigned_64 := 0;
-               Read_OK   : Boolean := False;
-               Handle    : FS.File_Handle;
-               FBytes    : Unsigned_64;
-               Raw       : PSP.Raw_Common_Header := [others => 0];
-               Hdr       : PSP.Firmware_Header;
-            begin
-               Scratch := [others => 0];
-               for I in Path'Range loop
-                  Scratch (I - Path'First) := Character'Pos (Path (I));
-               end loop;
-               Req := FS.Open_Request (Path'Length);
-               Tag := CuBit.Memory_Loans.Call_Lending
-                 (Startup.Firmware.Value, Req, Loan, Writable => False,
-                  Deadline => Deadline_After (2_000));
-               FS.Decode_Open_Reply (Tag, Req, Open_Info, Open_OK);
-               if Open_OK then
-                  Handle := Open_Info.Handle;
-                  FBytes := Open_Info.Size_Bytes;
-                  Req := FS.Read_At_Request (Handle, PSP.Common_Header_Bytes, 0);
-                  Tag := CuBit.Memory_Loans.Call_Lending
-                    (Startup.Firmware.Value, Req, Loan, Writable => True,
-                     Deadline => Deadline_After (2_000));
-                  FS.Decode_Transfer_Reply (Tag, Req, PSP.Common_Header_Bytes, Read_Got, Read_OK);
-                  if Read_OK
-                    and then Read_Got = PSP.Common_Header_Bytes
-                    and then FBytes <= Unsigned_64 (Unsigned_32'Last)
-                  then
-                     for B in Raw'Range loop
-                        Raw (B) := Scratch (B);
-                     end loop;
-                     Hdr := PSP.Parse_Header (Raw, Unsigned_32 (FBytes));
-                     if PSP.Matches_Pinned (Kind, Hdr, Unsigned_32 (FBytes)) then
-                        FW_Verified_Count := FW_Verified_Count + 1;
-                        Log ("radeon-gpu: [stage 6] fw OK " & Path &
-                             " ver=" & Hex (Unsigned_64 (Hdr.Ucode_Version), 8) &
-                             " ucode=" & Img64 (Unsigned_64 (Hdr.Ucode_Size_Bytes)));
-                     else
-                        Log ("radeon-gpu: [stage 6] fw header mismatch " & Path &
-                             " bytes=" & Img64 (FBytes), CuBit.Log_Records.Warning);
-                     end if;
-                  end if;
-                  Req := FS.Close_Request (Handle);
-                  Tag := capCall (Startup.Firmware.Value, Req, Deadline_After (1_000));
-               end if;
-            end;
+         Scratch := [others => 0];
+         for I in Path'Range loop
+            Scratch (I - Path'First) := Character'Pos (Path (I));
          end loop;
+         Req := FS.Open_Request (Path'Length);
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Startup.Firmware.Value, Req, Stage6_FW_Loan, Writable => False,
+            Deadline => Deadline_After (2_000));
+         FS.Decode_Open_Reply (Tag, Req, Open_Info, Open_OK);
+         if Open_OK then
+            Handle := Open_Info.Handle;
+            FBytes := Open_Info.Size_Bytes;
+            Req := FS.Read_At_Request (Handle, PSP.Common_Header_Bytes, 0);
+            Tag := CuBit.Memory_Loans.Call_Lending
+              (Startup.Firmware.Value, Req, Stage6_FW_Loan, Writable => True,
+               Deadline => Deadline_After (2_000));
+            FS.Decode_Transfer_Reply (Tag, Req, PSP.Common_Header_Bytes, Read_Got, Read_OK);
+            if Read_OK
+              and then Read_Got = PSP.Common_Header_Bytes
+              and then FBytes <= Unsigned_64 (Unsigned_32'Last)
+            then
+               for B in Raw'Range loop
+                  Raw (B) := Scratch (B);
+               end loop;
+               Hdr := PSP.Parse_Header (Raw, Unsigned_32 (FBytes));
+               if PSP.Matches_Pinned (Kind, Hdr, Unsigned_32 (FBytes)) then
+                  FW_Verified_Count := FW_Verified_Count + 1;
+                  Log ("radeon-gpu: [stage 6] fw OK " & Path &
+                       " ver=" & Hex (Unsigned_64 (Hdr.Ucode_Version), 8) &
+                       " ucode=" & Img64 (Unsigned_64 (Hdr.Ucode_Size_Bytes)));
+               else
+                  Log ("radeon-gpu: [stage 6] fw header mismatch " & Path &
+                       " bytes=" & Img64 (FBytes), CuBit.Log_Records.Warning);
+               end if;
+            else
+               Log ("radeon-gpu: [stage 6] fw read failed " & Path &
+                    " ok=" & Boolean'Image (Read_OK) &
+                    " got=" & Img64 (Read_Got) &
+                    " tag=" & Hex (Unsigned_64 (Tag.label), 8) &
+                    " len=" & Img (Natural (Tag.length)) &
+                    " w0=" & Hex (Req.words (0), 8),
+                    CuBit.Log_Records.Warning);
+            end if;
+            Req := FS.Close_Request (Handle);
+            Tag := capCall (Startup.Firmware.Value, Req, Deadline_After (1_000));
+         else
+            Log ("radeon-gpu: [stage 6] fw open failed " & Path &
+                 " end=" & Call_Ending'Image (Ending_Of (Tag)) &
+                 " tag=" & Hex (Unsigned_64 (Tag.label), 8) &
+                 " len=" & Img (Natural (Tag.length)) &
+                 " w0=" & Hex (Req.words (0), 8),
+                 CuBit.Log_Records.Warning);
+         end if;
+
+         if Kind = PSP.Firmware_Kind'Last then
+            CuBit.Memory_Loans.Close (Stage6_FW_Loan);
+            Stage6_FW_Loan_Ready := False;
+            Log ("radeon-gpu: [stage 6] verified " & Img (FW_Verified_Count) & "/9 Granite Ridge firmware blobs");
+            Finished := True;
+         else
+            Stage6_FW_Next := PSP.Firmware_Kind'Succ (Kind);
+         end if;
       end;
-      CuBit.Memory_Loans.Close (Loan);
-      Log ("radeon-gpu: [stage 6] verified " & Img (FW_Verified_Count) & "/9 Granite Ridge firmware blobs");
-   end Probe_Firmware_Catalog;
+   end Probe_One_Firmware_Blob;
 
    ---------------------------------------------------------------------------
    --  Stage 6a: PSP 13.0.5 live firmware loader (BAR0 VRAM staging + TMR)
@@ -4231,12 +4293,9 @@ procedure Main is
       Bringup_GFX_Engine (Preserved_Fence => 0, Soft_Reset => False);
    end Init_SDMA0_And_GFX_Rings;
 
-   procedure Init_Stage_6_Firmware_SMU_And_Queues is
+   procedure Init_Stage_6_SMU_And_GFXHUB is
       Gfx_MHz : Unsigned_32 := 0;
-      Act     : PSP.Power_Action;
    begin
-      Probe_Firmware_Catalog;
-
       --  1. Bring SMU 13.0.5 online and disallow GFXOFF BEFORE GFXHUB/PSP
       --     so GC 10.3.6 stays powered during firmware autoload.
       SMU_Use_Bar5 := False;
@@ -4273,21 +4332,27 @@ procedure Main is
       end if;
 
       --  2. Enable GFXHUB 2.1 BEFORE PSP AUTOLOAD_RLC (Linux gmc -> psp -> gfx/sdma).
-      --     On warm live hot-swap of radeon-gpu.drv, PSP/RLC already autoloaded all
-      --     GC/SDMA/DMCUB firmware into VRAM TMR; skip PSP reload and adopt live DAL DMCUB.
       Init_GFXHUB_2_1;
-      declare
-         Warm_RLC_Boot : constant Unsigned_32 :=
-           MMIO.Read_Reg (GC_Base_1, PM4.GC_Reg_RLC_BOOTLOAD_STATUS);
-      begin
-         if (Warm_RLC_Boot and 16#8000_0000#) /= 0 then
-            PSP_FW_Ready := True;
-            Log ("radeon-gpu: [stage 6] warm GPU handoff (PSP/RLC already autoloaded=" &
-                 Hex (Unsigned_64 (Warm_RLC_Boot), 8) & ")");
-         else
-            Init_PSP_Firmware;
-         end if;
-      end;
+   end Init_Stage_6_SMU_And_GFXHUB;
+
+   procedure Init_Stage_6_PSP_Step is
+      Warm_RLC_Boot : constant Unsigned_32 :=
+        MMIO.Read_Reg (GC_Base_1, PM4.GC_Reg_RLC_BOOTLOAD_STATUS);
+   begin
+      --  On warm live hot-swap of radeon-gpu.drv, PSP/RLC already autoloaded all
+      --  GC/SDMA/DMCUB firmware into VRAM TMR; skip PSP reload and adopt live DAL DMCUB.
+      if (Warm_RLC_Boot and 16#8000_0000#) /= 0 then
+         PSP_FW_Ready := True;
+         Log ("radeon-gpu: [stage 6] warm GPU handoff (PSP/RLC already autoloaded=" &
+              Hex (Unsigned_64 (Warm_RLC_Boot), 8) & ")");
+      else
+         Init_PSP_Firmware;
+      end if;
+   end Init_Stage_6_PSP_Step;
+
+   procedure Init_Stage_6_Engines_And_DMCUB is
+      Act : PSP.Power_Action;
+   begin
       Init_SDMA0_And_GFX_Rings;
 
       --  Boost GFXCLK after PSP autoload has booted RLC/GFX DPM.
@@ -4482,7 +4547,7 @@ procedure Main is
               " otg_clk=" & Hex (Unsigned_64 (OTG_Clk), 8) &
               " live_clk_10k=" & Img (Live_Clock_10kHz));
       end;
-   end Init_Stage_6_Firmware_SMU_And_Queues;
+   end Init_Stage_6_Engines_And_DMCUB;
 
    procedure Service_Power_Policy is
       T   : constant Unsigned_64 := Now_Ms;
@@ -10110,6 +10175,11 @@ procedure Main is
       Tmp : Unsigned_32;
    begin
       Log ("radeon-gpu: quiescing for live driver hot-swap");
+      if Stage6_FW_Loan_Ready then
+         CuBit.Memory_Loans.Close (Stage6_FW_Loan);
+         Stage6_FW_Loan_Ready := False;
+      end if;
+      Stage6_State := Stage6_Done;
       if MMIO_Mapped then
          if Active_Transport = MS.HDMI_FRL and then Boot_Snap_Captured and then Boot_Link_Snap.Valid then
             Restore_Link_Snapshot (Boot_Link_Snap);
@@ -10202,6 +10272,33 @@ procedure Main is
       end if;
    end Configure_Radeon;
 
+   procedure Step_Stage_6_Once is
+      FW_Done : Boolean := False;
+   begin
+      case Stage6_State is
+         when Stage6_Probe_FW =>
+            Probe_One_Firmware_Blob (FW_Done);
+            if FW_Done then
+               Stage6_State := Stage6_SMU_GFXHUB;
+            end if;
+         when Stage6_SMU_GFXHUB =>
+            Init_Stage_6_SMU_And_GFXHUB;
+            Stage6_State := Stage6_PSP;
+         when Stage6_PSP =>
+            Init_Stage_6_PSP_Step;
+            Stage6_State := Stage6_Engines_DMCUB;
+         when Stage6_Engines_DMCUB =>
+            Init_Stage_6_Engines_And_DMCUB;
+            Stage6_State := Stage6_Promote_And_Arm;
+         when Stage6_Promote_And_Arm =>
+            Promote_Boot_Refresh_Rate;
+            Arm_Render_Control_Watch;
+            Stage6_State := Stage6_Done;
+         when Stage6_Idle | Stage6_Done =>
+            null;
+      end case;
+   end Step_Stage_6_Once;
+
    procedure Probe_Radeon
      (Present   : out Boolean;
       IRQ       : out CuBit.Handles.Interrupt;
@@ -10218,9 +10315,12 @@ procedure Main is
             Init_Stage_3_IH_And_MSI;
             Init_Stage_4_Scanout_And_Cursor;
             Init_Stage_5_DDC_HPD_And_Modes;
-            Init_Stage_6_Firmware_SMU_And_Queues;
-            Promote_Boot_Refresh_Rate;
-            Arm_Render_Control_Watch;
+            --  BOOT-003.3: Register DRIVER_GPU as soon as DCN scanout,
+            --  hardware cursor, and EDID modes are ready so display.svc and
+            --  desktop.svc start Frame 1 immediately. Stage 6 (firmware
+            --  probe, SMU, PSP, GFX/SDMA rings, DMCUB, high-refresh promotion,
+            --  and 3D render control) advances incrementally in Poll_Radeon_Work.
+            Stage6_State := Stage6_Probe_FW;
          end if;
          Present := MMIO_Mapped;
       else
@@ -10272,12 +10372,16 @@ procedure Main is
    is
       pragma Unreferenced (Done);
       Now_U64 : constant Unsigned_64 := Unsigned_64 (Now);
+      Stage6_Active : constant Boolean :=
+        MMIO_Mapped and then Stage6_State not in Stage6_Idle | Stage6_Done;
    begin
       Service_MSI_Bringup;
       Service_Flips;
       Service_GPU_Queues;
 
-      if not Render_Ctrl_Armed
+      if Stage6_Active then
+         Step_Stage_6_Once;
+      elsif not Render_Ctrl_Armed
         or else (Slept_Last_Turn
                  and then not Last_IH_Saw_MSI
                  and then not Had_Request_This_Turn)
@@ -10293,12 +10397,16 @@ procedure Main is
       Service_Power_Policy;
       Service_Hotplug;
       Maybe_Log_Stats;
-      Did_Work      := False;
-      Sleep_Allowed := True;
+      Did_Work      := Stage6_Active;
+      Sleep_Allowed := not Stage6_Active;
    end Poll_Radeon_Work;
 
    procedure Before_Radeon_Sleep (Work_Pending : out Boolean) is
    begin
+      if MMIO_Mapped and then Stage6_State not in Stage6_Idle | Stage6_Done then
+         Work_Pending := True;
+         return;
+      end if;
       --  Arm GPU queue Server_Wake_At before sleeping so clients send OP_KICK
       --  with <10 us wakeup latency.
       Work_Pending :=
@@ -10313,7 +10421,9 @@ procedure Main is
    is
       use type CuBit.Foundation.Milliseconds;
       Wait_Ms : constant CuBit.Foundation.Milliseconds :=
-        (if Flip_State.Owed or else GFX_Flight_Count > 0 then 2 else 25);
+        (if (MMIO_Mapped and then Stage6_State not in Stage6_Idle | Stage6_Done) then 1
+         elsif Flip_State.Owed or else GFX_Flight_Count > 0 then 2
+         else 25);
    begin
       if Now <= CuBit.Foundation.Milliseconds'Last - Wait_Ms then
          return Now + Wait_Ms;

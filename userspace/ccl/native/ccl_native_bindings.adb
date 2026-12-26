@@ -1,7 +1,13 @@
+with Interfaces;
+with CuBit.Barriers;
 with CuBit.Handles.Startup;
+with CuBit.Introductions;
+with CuBit.Monotonic;
 with CuBit.Startup_Tables;
+with CuBit.Waits;
 
 package body CCL_Native_Bindings is
+   use Interfaces;
    package HS renames CuBit.Handles.Startup;
 
    function Named (Label : String; Kind : CuBit.Startup_Tables.Capability_Kind :=
@@ -24,7 +30,58 @@ package body CCL_Native_Bindings is
      Named ("network", CuBit.Startup_Tables.Network);
    Resolver_Entry         : constant CuBit.Handles.Endpoint :=
      Named ("resolver", CuBit.Startup_Tables.Network);
-   Lexicon_Entry          : constant CuBit.Handles.Endpoint := Named ("lexicon");
+   Lexicon_Initial        : constant CuBit.Handles.Endpoint := Named ("lexicon");
+   Lexicon_Slot           : CuBit.Handles.Endpoint := Lexicon_Initial;
+   Lexicon_Ready          : Unsigned_32 :=
+     (if CuBit.Handles.Valid (Lexicon_Initial) then 1 else 0) with Atomic;
+   Lexicon_Intro_Started  : Boolean := False;
+
+   procedure On_Lexicon_Arrived (Value : CuBit.Introductions.Endpoint) is
+   begin
+      if CuBit.Handles.Valid (Value) then
+         Lexicon_Slot := Value;
+         CuBit.Barriers.Write_Barrier;
+         Lexicon_Ready := 1;
+      end if;
+   end On_Lexicon_Arrived;
+
+   procedure Ensure_Lexicon_Intro is
+      Intro_OK : Boolean := False;
+   begin
+      if Lexicon_Ready = 0 and then not Lexicon_Intro_Started
+        and then CuBit.Introductions.Awaitable ("lexicon")
+      then
+         Lexicon_Intro_Started := True;
+         CuBit.Introductions.In_Background ("lexicon", On_Lexicon_Arrived'Access, Intro_OK);
+         pragma Unreferenced (Intro_OK);
+      end if;
+   end Ensure_Lexicon_Intro;
+
+   function Lexicon_Endpoint return CuBit.Handles.Endpoint is
+      Deadline : Unsigned_64;
+      Ignore   : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if Lexicon_Ready /= 0 then
+         CuBit.Barriers.Read_Barrier;
+         return Lexicon_Slot;
+      end if;
+      Ensure_Lexicon_Intro;
+      --  If lexicon.svc is currently activating on demand (BOOT-003.1), wait
+      --  briefly for the late introduction so the first query succeeds cleanly.
+      if Lexicon_Intro_Started then
+         Deadline := CuBit.Monotonic.Milliseconds + 2_000;
+         loop
+            exit when Lexicon_Ready /= 0 or else CuBit.Monotonic.Milliseconds >= Deadline;
+            Ignore := CuBit.Waits.Sleep_For (5);
+         end loop;
+         if Lexicon_Ready /= 0 then
+            CuBit.Barriers.Read_Barrier;
+            return Lexicon_Slot;
+         end if;
+      end if;
+      return CuBit.Handles.No_Endpoint;
+   end Lexicon_Endpoint;
    Installer_Entry        : constant CuBit.Handles.Endpoint := Named ("installer");
    Network_Stack_Entry    : constant CuBit.Handles.Endpoint := Named ("network-stack");
    Wifi_Entry             : constant CuBit.Handles.Endpoint := Named ("wifi");
@@ -54,7 +111,7 @@ package body CCL_Native_Bindings is
    function Log_Control      return CuBit.Handles.Endpoint is (Log_Control_Entry);
    function Network          return CuBit.Handles.Endpoint is (Network_Entry);
    function Resolver         return CuBit.Handles.Endpoint is (Resolver_Entry);
-   function Lexicon          return CuBit.Handles.Endpoint is (Lexicon_Entry);
+   function Lexicon          return CuBit.Handles.Endpoint is (Lexicon_Endpoint);
    function Installer        return CuBit.Handles.Endpoint is (Installer_Entry);
    function Network_Stack    return CuBit.Handles.Endpoint is (Network_Stack_Entry);
    function Wifi             return CuBit.Handles.Endpoint is (Wifi_Entry);
@@ -73,4 +130,6 @@ package body CCL_Native_Bindings is
    function USB_Audio          return CuBit.Handles.Endpoint is (USB_Audio_Entry);
    function Models             return CuBit.Handles.Endpoint is (Models_Entry);
    function Bluetooth          return CuBit.Handles.Endpoint is (Bluetooth_Entry);
+begin
+   Ensure_Lexicon_Intro;
 end CCL_Native_Bindings;

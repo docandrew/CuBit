@@ -5,6 +5,15 @@
 (Executable_Manifest
   identity => "com.cubit.lexicon"
   version => "1.0.0"
+  # BOOT-003.1: Activated on demand when a client requests the lexicon service
+  # or interface rather than eagerly loading the 23 MiB lexicon image at boot.
+  app => (App_Declaration.Headless [
+    (Interface_Offer
+      interface => "com.cubit.lexicon@1"
+      activation => (Activation_Mode.On_Demand 60)
+      purity => Purity_Class.Read_Only_Feed
+      ram_ceiling_mb => 32
+      max_clients => 16)])
   requests => [
     (service "logstore" "logstore")
     # system.assets.root: where the lexicon package lives.

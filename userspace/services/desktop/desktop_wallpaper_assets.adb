@@ -195,6 +195,19 @@ package body Desktop_Wallpaper_Assets is
       Changed := Kind /= Desktop_Backdrop_Style.None and then Before /= After;
    end Set_Clock;
 
+   function Needs_Image_Load (Requested : CuBit.Appearance.Preferences) return Boolean is
+      Index  : Catalog.Wallpaper_Count;
+      Result : Choice.Outcome;
+   begin
+      Choice.Choose (Requested, Index, Result);
+      return Index /= Catalog.No_Wallpaper
+        and then Index <= Catalog.Count
+        and then Catalog.Procedural (Index) = Desktop_Backdrop_Style.None
+        and then Index <= Store.Capacity
+        and then not Store.Busy
+        and then Store.Current (Index) = Store.Not_Loaded;
+   end Needs_Image_Load;
+
    procedure Prepare (Requested : CuBit.Appearance.Preferences) is
       Index : Catalog.Wallpaper_Count;
       Result : Choice.Outcome;
@@ -203,12 +216,27 @@ package body Desktop_Wallpaper_Assets is
       Prepare_Image (Index);
    end Prepare;
 
-   procedure Resolve (Requested : CuBit.Appearance.Preferences;
-                      Shown : out Desktop_Backdrop_Style.Backdrop) is
+   procedure Resolve (Requested  : CuBit.Appearance.Preferences;
+                      Shown      : out Desktop_Backdrop_Style.Backdrop;
+                      Allow_Load : Boolean := True) is
       Index : Catalog.Wallpaper_Count;
       Result : Choice.Outcome;
    begin
       Choice.Choose (Requested, Index, Result);
+      if not Allow_Load then
+         --  Async startup QOI decode owns Desktop_Wallpaper_Store until it
+         --  signals completion; never read Store state concurrently here.
+         declare
+            Safe_Index : constant Catalog.Wallpaper_Count :=
+              (if Index /= Catalog.No_Wallpaper and then Index <= Catalog.Count
+                 and then Catalog.Procedural (Index) /= Desktop_Backdrop_Style.None
+               then Index
+               else Catalog.No_Wallpaper);
+         begin
+            Shown := Choice.Style_For (Requested, Safe_Index, Current_Clock);
+         end;
+         return;
+      end if;
       Prepare_Image (Index);
       --  An image that will not load falls back to the default wallpaper.
       if Index /= Catalog.No_Wallpaper and then Index <= Catalog.Count and then

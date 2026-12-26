@@ -1,20 +1,23 @@
 # Services and applications below are on ISO9660, not the bootstrap archive.
+# BOOT-003.1: display.svc and desktop.svc launch immediately after logstore
+# and config-storage; auxiliary services attach via late introduction, and
+# lexicon.svc activates on demand.
 (startup v1
   (start "logstore.svc")
-  # MET-002: the metrics store, before every program that declares a
-  # com.cubit-os.stdmetric outlet (every program may), so their outlets are
-  # wired at launch; and before ccl-remote, which passes its series on.
-  (start "metrics.svc")
   (start "clock.svc")
-  # The agent path (AGENT-002): tls.svc holds the trust store (tls/roots.der)
-  # and connects for llm.svc, whose one tls-scope is the Messages API host.
-  # timesync keeps the wall clock certificate validation needs.
-  (start "tls.svc" (network approve-declared))
-  # timesync has no clients and keeps nothing (the next instance polls again);
-  # it exits on Stop between polls.
-  (start "timesync.svc" (network approve-declared))
   (start "config-storage.svc" (role config-storage))
+  # MET-002: metrics store before display/desktop so their stdmetric outlets wire at launch.
+  (start "metrics.svc")
   (start "display.svc")
+  # GPU rendering is a settings grant (desktop.render.gpu, default on);
+  # without a supported GPU devmgr refuses the session and Desktop renders
+  # in software. One image for every machine (HW-002).
+  # BUG-001: a desktop that fails is started again (procmgr, growing delay).
+  # Live switch: on Stop Desktop hands every output lease and buffer back to
+  # Display and exits 0 within the stop grace; the new program takes the
+  # display (headless desktop-live-replace).
+  (start "desktop.svc" (render setting "desktop.render.gpu")
+    (restart on-failure))
   # ACPI (ACPI-ONE-001): the one acpi.svc holds the hardware grant (FADT
   # fixed blocks, FACS/NVS memory), the platform-register pool through
   # its firmware-data endpoint and the read-only PCI configuration
@@ -32,8 +35,7 @@
     (acpi-firmware-data approve-declared) (acpi-pci-config approve-declared)
     # The root stop keeps it for the firmware's last step (PWR-003).
     (stop-stage power-tail))
-  # PWR-003/PWR-004: power.svc, the power manager. After acpi.svc and before
-  # Desktop and the CCL console so their requester badges resolve at launch.
+  # PWR-003/PWR-004: power.svc, the power manager.
   (start "power.svc"
     (platform-power approve-declared)
     (arguments (Power_Parameters undeclared_grace_ms => 2000 storage_deadline_ms => 10000
@@ -54,22 +56,18 @@
         contact_limit => 5 binding_budget => 65536
         timing => (HID_Timing startup => 10000 control => 1000 read => 250
           cleanup => 1000 idle_backoff => 1))))
-  # Dictionary, thesaurus and spelling (docs/lexicon.md).
-  (start "lexicon.svc")
+  # The agent path (AGENT-002): tls.svc holds the trust store (tls/roots.der)
+  # and connects for llm.svc, whose one tls-scope is the Messages API host.
+  # timesync keeps the wall clock certificate validation needs.
+  (start "tls.svc" (network approve-declared))
+  # timesync has no clients and keeps nothing (the next instance polls again);
+  # it exits on Stop between polls.
+  (start "timesync.svc" (network approve-declared))
   # Live USB Audio (UAC1/UAC2 Isoch) & USB MIDI 1.0 stream gateway.
   (start "usb-audio.svc")
-  # Capability-confined USB UVC webcam broker (before Desktop so Desktop's
-  # unforgeable CAM privacy pill resolves camera.svc at launch).
+  # Capability-confined USB UVC webcam broker (late-introduced into Desktop's
+  # unforgeable CAM privacy pill once started).
   (start "camera.svc")
-  # GPU rendering is a settings grant (desktop.render.gpu, default on);
-  # without a supported GPU devmgr refuses the session and Desktop renders
-  # in software. One image for every machine (HW-002).
-  # BUG-001: a desktop that fails is started again (procmgr, growing delay).
-  # Live switch: on Stop Desktop hands every output lease and buffer back to
-  # Display and exits 0 within the stop grace; the new program takes the
-  # display (headless desktop-live-replace).
-  (start "desktop.svc" (render setting "desktop.render.gpu")
-    (restart on-failure))
   (start "boot-logs.app")
   # SEC-029.4: Ring-3 TPM 2.0 CRB/TIS hardware sealing & anti-rollback driver
   # (degrades cleanly when no TPM is present).

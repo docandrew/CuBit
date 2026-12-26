@@ -2540,11 +2540,25 @@ procedure main is
       Role = CuBit.Llm_Protocol.Service_Role or else Role = CuBit.Secrets_Protocol.Service_Role or else
       Role = F.Raw_Role (FAP.Provider_Power) or else
       Role = CuBit.File_Picker_Protocol.Service_Role or else
+      Role = 54 or else
       Role = CuBit.Snapshot_Protocol.Service_Role or else
       Role = 60 or else
       Role = Unsigned_64 (Domain_Policy.Role_Models) or else
+      Role = CuBit.TPM_Protocol.Service_Role or else
       Role = Unsigned_64 (Domain_Policy.Role_Camera) or else
       Role = Unsigned_64 (Domain_Policy.Role_Bluetooth));
+
+   --  BOOT-003.1: On-demand activation state for lexicon.svc. When a client
+   --  requests the "lexicon" service and lexicon.svc is not yet running,
+   --  procmgr queues an on-demand launch from its main service loop (never
+   --  re-entrantly inside Spawn_Attempt) so boot avoids eagerly loading the
+   --  23 MiB English lexicon image.
+   Pending_On_Demand_Lexicon  : Boolean := False;
+   On_Demand_Lexicon_Retry_At : Unsigned_64 := 0;
+   On_Demand_Lexicon_Retry_Ms : constant Unsigned_64 := 5_000;
+
+   function Lexicon_In_Backoff (Now : Unsigned_64) return Boolean is
+     (On_Demand_Lexicon_Retry_At /= 0 and then Now < On_Demand_Lexicon_Retry_At);
 
    --  For each launched-service role: the live process procmgr started with
    --  its registration, until that process exits.
@@ -2644,6 +2658,8 @@ procedure main is
    --  Where an awaited provider is now.
    function awaitedState (Item : Awaited_Service; Now : Unsigned_64) return Provider_State is
      (if Registered_Driver (Item.Role) /= No_Process then Provider_Registered
+      elsif Item.Role = DRIVER_LEXICON and then Lexicon_In_Backoff (Now)
+      then No_Provider
       elsif Item.Provider /= No_Process and then Registrants (Item.Role) /= Item.Provider
       then Provider_Exited
       elsif Now >= Item.Deadline then Deadline_Passed
@@ -7605,6 +7621,20 @@ procedure main is
                     and then not Startup_Only_Denied (Role, View.Caps (View.Request_Of (I)).Rights)
                   then
                      classifyProvider (Provider_Role, Now, State, Provider, Deadline);
+                     --  BOOT-003.1: Activate lexicon.svc on demand when a client
+                     --  requests it while absent, avoiding eager 23 MiB load at boot.
+                     if Provider_Role = DRIVER_LEXICON
+                       and then State = No_Provider
+                       and then not Shutting_Down
+                       and then not Lexicon_In_Backoff (Now)
+                     then
+                        Pending_On_Demand_Lexicon := True;
+                        if Required then
+                           State    := Provider_Starting;
+                           Provider := No_Process;
+                           Deadline := Now + Unsigned_64 (Unplanned_Ready_Deadline);
+                        end if;
+                     end if;
                      if State in Wait_Refusal and then Required then
                         reportWaitRefusal (name, Item.Label, Provider_Role, State);
                         Refused := True;
@@ -16393,6 +16423,51 @@ procedure main is
       end if;
    end resumeParked;
 
+   procedure startOnDemandLexicon is
+      Waits   : Awaited_Access := null;
+      Failure : CuBit.Launch_Arguments.Launch_Failure := CuBit.Launch_Arguments.Spawn_Failed;
+      PID     : Process_ID := No_Process;
+   begin
+      if not Pending_On_Demand_Lexicon then
+         return;
+      end if;
+      Pending_On_Demand_Lexicon := False;
+      if Shutting_Down
+        or else Registered_Driver (DRIVER_LEXICON) /= No_Process
+        or else Registrants (DRIVER_LEXICON) /= No_Process
+      then
+         return;
+      end if;
+      debugPrint ("procmgr: on-demand activating lexicon.svc" & LF);
+      PID := spawnByName
+        (name            => "lexicon.svc",
+         requester       => No_Process,
+         approveNetwork  => No_Network,
+         approveRender   => False,
+         systemStartup   => True,
+         readyDeadlineMs => Unplanned_Ready_Deadline,
+         mayWait         => False,
+         Waits           => Waits,
+         Failure         => Failure);
+      if Waits /= null then
+         Free (Waits);
+      end if;
+      if PID = No_Process then
+         declare
+            Now_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+         begin
+            On_Demand_Lexicon_Retry_At :=
+              (if Now_Ms <= Unsigned_64'Last - On_Demand_Lexicon_Retry_Ms
+               then Now_Ms + On_Demand_Lexicon_Retry_Ms
+               else Unsigned_64'Last);
+         end;
+         Warnings.Warn ("procmgr: on-demand lexicon.svc launch failed: " &
+                        CuBit.Launch_Failure_Text.Explanation (Failure));
+      else
+         On_Demand_Lexicon_Retry_At := 0;
+      end if;
+   end startOnDemandLexicon;
+
    ---------------------------------------------------------------------------
    --  Trust Domain policy plane, broker ceiling push & Trust Map (CTX-001)
    ---------------------------------------------------------------------------
@@ -20223,6 +20298,9 @@ procedure main is
       Warnings.Pump;
       Sources.Pump;
       Metric_Sources.Pump;
+      if Pending_On_Demand_Lexicon then
+         startOnDemandLexicon;
+      end if;
       if Parked_First /= null then
          resumeParked;
       end if;
@@ -20443,6 +20521,9 @@ procedure main is
       Wake_At           : constant Unsigned_64 := SQ.Wake_At (Stop_Sequence);
       Act_Deadline      : constant Unsigned_64 := ATab.Next_Deadline (On_Demand_Pool);
    begin
+      if Pending_On_Demand_Lexicon then
+         return Now;
+      end if;
       if Parked_First /= null or else Awaiting_Logstore or else Service_Switches.Active (Switch) then
          Deadline := Unsigned_64'Min (Deadline, Now_Ms + Registration_Poll_Ms);
       end if;

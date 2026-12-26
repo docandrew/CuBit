@@ -145,7 +145,7 @@ with Text_Fit;
 with CuBit.UI.Window_Chrome;
 with CuBit.UI.Machined_LUTs;
 with Desktop_Wallpaper_Assets;
-with Desktop_Icon_Assets;
+with Desktop_Startup_Assets;
 with Icon_Edge_Choice;
 with Desktop_Wallpaper_Layers;
 with Desktop_Window_Placement;
@@ -513,6 +513,11 @@ procedure main is
       exitProcess (Status);
    end exitCompositor;
    Bootstrap_CPU : Boolean := False;
+   rendererStartupPending  : Boolean := False;
+   rendererFinishing       : Boolean := False;
+   rendererAllowGPU        : Boolean := False;
+   startupWallpaperPending : Boolean := False;
+   startupIconsLoaded      : Boolean := False;
    --  Renderer_Startup_Budget_Ms bounds renderer startup, whatever the GPU
    --  stack does (it may block outside IPC too). Each GPU-service call is
    --  bounded separately (5 s, Desktop_Renderer_Startup) and a stalled
@@ -5374,6 +5379,9 @@ procedure main is
       end copyRegion;
 
    begin
+      if rendererFinishing then
+         return;
+      end if;
       if P.Enabled and then CP.Current (P.Transfer) = CP.Prepared then
          declare Replaced : Boolean; begin
             Compositor_Frame_Replacement.Replace
@@ -5894,7 +5902,8 @@ procedure main is
       --  is unavailable (loaded on first use; docs/assets.md).
       shown : Desktop_Backdrop_Style.Backdrop;
    begin
-      Desktop_Wallpaper_Assets.Resolve (appearance, shown);
+      Desktop_Wallpaper_Assets.Resolve
+        (appearance, shown, Allow_Load => not startupWallpaperPending);
       if nativeOutputPass then
          -- The shell subsequently fills every visible window body opaquely.
          -- Only skip a complete damage rectangle: no fragmentation, allocation
@@ -6426,6 +6435,9 @@ procedure main is
    is
       pixel : Unsigned_32;
    begin
+      if not startupIconsLoaded then
+         return;
+      end if;
       if not nativeOutputPass then
          --  The legacy direct framebuffer is 1x: the design edge's export
          --  if there is one, else the nearest.
@@ -8608,7 +8620,7 @@ procedure main is
       OK      : Boolean;
       CY      : Natural;
    begin
-      if not Bootstrap_CPU or else W < 200 then
+      if not Bootstrap_CPU or else rendererStartupPending or else W < 200 then
          if Desktop_Layer.Ready (startupCardLayer) then
             releaseLayer (startupCardLayer);
          end if;
@@ -13380,6 +13392,9 @@ procedure main is
       compositionExcludedSurface := Exclude_Surface;
       if Bootstrap_CPU then
          drawCurrentScene;
+         if rendererStartupPending and then With_Cursor then
+            drawCursorOverlay;
+         end if;
       else
          --  The full-repaint oracle's private redraw is not a frame: it is
          --  left out of the per-path attribution.
@@ -25963,80 +25978,47 @@ procedure main is
       end if;
    end Present_Bootstrap;
 
-   --  Wait for the renderer worker until it finishes or Renderer_Startup_Budget_Ms
-   --  has passed, keeping breadcrumbs updated in logstore/serial without flashing
-   --  any diagnostic overlay onto the framebuffer.
-   procedure Wait_For_Renderer (Finished, Storage_Ready : out Boolean) is
-      Poll_Ms : constant := 10;
-      Started : constant Unsigned_64 := nowMs;
-      Now : Unsigned_64;
-      Ignore : Unsigned_64;
-   begin
-      Finished := False;
-      Storage_Ready := True;
-      loop
-         Desktop_Breadcrumbs.Mark (Desktop_Startup_Progress.Current);
-         Finished := Desktop_Renderer_Worker.Finished;
-         exit when Finished;
-         Now := nowMs;
-         exit when Now = Unsigned_64'Last or else Now < Started or else
-           Now - Started >= Renderer_Startup_Budget_Ms;
-         Ignore := CuBit.Waits.Sleep_For (Poll_Ms);
-      end loop;
-      Desktop_Breadcrumbs.Mark (Desktop_Startup_Progress.Current);
-   end Wait_For_Renderer;
-
-   procedure Start_Renderer (Allow_GPU : Boolean) is
+   --  Finalize renderer selection once Desktop_Renderer_Worker has finished,
+   --  timed out, or been skipped (software fallback). Always runs on the main
+   --  thread after Display has retired the bootstrap buffer.
+   procedure Finish_Renderer_Startup
+     (Allow_GPU     : Boolean;
+      Started       : Boolean;
+      Finished      : Boolean;
+      Storage_Ready : Boolean)
+   is
       package Selection renames Compositor_Backend_Selection;
-      Evidence : Selection.Readiness := (others => False);
+      Evidence   : Selection.Readiness := (others => False);
       Diagnostic : Desktop_Renderer_Startup.Pipeline_Diagnostic := (others => <>);
-      Accepted : Boolean;
-      Started, Finished, Storage_Ready : Boolean := False;
-      Abandoned : Boolean := False;
+      Accepted   : Boolean;
+      Abandoned  : Boolean := False;
       use type Desktop_Breadcrumbs.Stage;
       use type Selection.Composition;
    begin
-      -- No GPU owner exists before the worker runs. On an unconfirmed CPU
-      -- bootstrap, select software without entering foreign initialization.
-      if Allow_GPU then
-         Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Init_Before);
-         Desktop_Renderer_Worker.Start
-           (Configuration => backBufferReady and then desktopLayout.Count = 1 and then
-              primaryOutput = 0 and then presentations (0).Enabled,
-            Policy => uiComposition,
-            Width => Unsigned_64 (presentations (0).Geometry.Width),
-            Height => Unsigned_64 (presentations (0).Geometry.Height),
-            Epoch => BP.Writer (presentations (0).Pool).Epoch,
-            Started => Started);
-         if not Started then
-            debugPrint ("desktop: renderer worker thread unavailable" & LF);
-         else
-            rendererStartedMs := nowMs;
-            Wait_For_Renderer (Finished, Storage_Ready);
-            debugPrint ("DESKTOP-BOOTSTRAP: renderer startup " &
-              (if Finished then "finished" else "unfinished") & " after" &
-              Unsigned_64'Image (nowMs - rendererStartedMs) & " ms; bootstrap frames" &
-              Unsigned_64'Image (bootstrapFrames) & LF);
-            if Finished then
-               Desktop_Renderer_Worker.Take (Evidence, Diagnostic);
-               Desktop_Renderer_Startup.Report (Evidence, Diagnostic);
-               if Desktop_Startup_Progress.Current < Desktop_Breadcrumbs.Init_After then
-                  Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Init_After);
-               end if;
-               if not Storage_Ready then
-                  debugPrint ("DESKTOP-BOOTSTRAP: frame still held by Display; software selected" & LF);
-                  Evidence := (others => False);
-               end if;
-            else
-               -- Never touch the worker's state again: the GPU stack may still
-               -- be running on it. Software, and no call into the Mesa glue.
-               Abandoned := True;
-               Desktop_GPU_Wake.Disable;
-               debugPrint ("DESKTOP-VULKAN: renderer startup exceeded" &
-                 Unsigned_64'Image (Unsigned_64'(Renderer_Startup_Budget_Ms)) &
-                 " ms at step " & Desktop_Breadcrumbs.Name (Desktop_Startup_Progress.Current) &
-                 "; worker abandoned" & LF);
+      if Allow_GPU and then Started then
+         debugPrint ("DESKTOP-BOOTSTRAP: renderer startup " &
+           (if Finished then "finished" else "unfinished") & " after" &
+           Unsigned_64'Image (nowMs - rendererStartedMs) & " ms; bootstrap frames" &
+           Unsigned_64'Image (bootstrapFrames) & LF);
+         if Finished then
+            Desktop_Renderer_Worker.Take (Evidence, Diagnostic);
+            Desktop_Renderer_Startup.Report (Evidence, Diagnostic);
+            if Desktop_Startup_Progress.Current < Desktop_Breadcrumbs.Init_After then
+               Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Init_After);
             end if;
+            if not Storage_Ready then
+               debugPrint ("DESKTOP-BOOTSTRAP: frame still held by Display; software selected" & LF);
+               Evidence := (others => False);
+            end if;
+         else
+            -- Never touch the worker's state again: the GPU stack may still
+            -- be running on it. Software, and no call into the Mesa glue.
+            Abandoned := True;
+            Desktop_GPU_Wake.Disable;
+            debugPrint ("DESKTOP-VULKAN: renderer startup exceeded" &
+              Unsigned_64'Image (Unsigned_64'(Renderer_Startup_Budget_Ms)) &
+              " ms at step " & Desktop_Breadcrumbs.Name (Desktop_Startup_Progress.Current) &
+              "; worker abandoned" & LF);
          end if;
       end if;
       if Diagnostic.Valid and then not Diagnostic_Pipeline_Valid then
@@ -26083,17 +26065,76 @@ procedure main is
                           (-Desktop_Renderer_Report.GR.Maximum_Detail, Diagnostic_Pipeline_Result)
                         else 0)),
          0, Desktop_Renderer_Report.GR.Milliseconds (nowMs)));
-   end Start_Renderer;
+      Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Selected);
+      for O in Output_Index loop
+         if presentations (O).Enabled then
+            declare
+               Full : constant Compositor_Damage.Box :=
+                 (0, 0, Natural (presentations (O).Geometry.Width),
+                  Natural (presentations (O).Geometry.Height));
+            begin
+               RP.Invalidate (presentations (O).Repaint, Full);
+               Compositor_Damage.Add (presentations (O).Damage, Full);
+            end;
+         end if;
+      end loop;
+      scheduleRedraw;
+   end Finish_Renderer_Startup;
+
+   procedure Begin_Renderer_Startup (Allow_GPU : Boolean) is
+      Started : Boolean := False;
+   begin
+      rendererAllowGPU := Allow_GPU;
+      rendererStartupPending := False;
+      rendererFinishing := False;
+      -- No GPU owner exists before the worker runs. On an unconfirmed CPU
+      -- bootstrap, select software without entering foreign initialization.
+      if Allow_GPU then
+         Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Init_Before);
+         Desktop_Renderer_Worker.Start
+           (Configuration => backBufferReady and then desktopLayout.Count = 1 and then
+              primaryOutput = 0 and then presentations (0).Enabled,
+            Policy => uiComposition,
+            Width => Unsigned_64 (presentations (0).Geometry.Width),
+            Height => Unsigned_64 (presentations (0).Geometry.Height),
+            Epoch => BP.Writer (presentations (0).Pool).Epoch,
+            Started => Started);
+         if not Started then
+            debugPrint ("desktop: renderer worker thread unavailable" & LF);
+            Finish_Renderer_Startup
+              (Allow_GPU => True, Started => False, Finished => False, Storage_Ready => True);
+         else
+            rendererStartedMs := nowMs;
+            if Desktop_Renderer_Worker.Finished then
+               Finish_Renderer_Startup
+                 (Allow_GPU => True, Started => True, Finished => True, Storage_Ready => True);
+            else
+               --  BOOT-003.2: keep the compositor interactive on CPU while
+               --  Vulkan/Mesa initializes asynchronously on the worker thread.
+               --  Bootstrap_CPU stays True so Begin_Output is not entered
+               --  before Configure_Renderer runs in Finish_Renderer_Startup.
+               rendererStartupPending := True;
+               Bootstrap_CPU := True;
+            end if;
+         end if;
+      else
+         Finish_Renderer_Startup
+           (Allow_GPU => False, Started => False, Finished => False, Storage_Ready => False);
+      end if;
+   end Begin_Renderer_Startup;
 
    function anyWorkerReady return Boolean is
-     ((if not launchMenuOpen then Desktop_Async_Worker.Has_Ready
-       else Desktop_Procmgr_Worker.Has_Ready
-         or else Desktop_Power_Refresh.Has_Ready
-         or else Desktop_Network_Refresh.Has_Ready
-         or else Desktop_Trust_Domains.Has_Ready
-         or else Desktop_Config_Sync.Has_Ready
-         or else Desktop_Icon_FS.Snapshot_Ready
-         or else Desktop_Icon_FS.Command_Result_Ready));
+     ((rendererStartupPending and then Desktop_Renderer_Worker.Finished)
+      or else (if not launchMenuOpen then Desktop_Async_Worker.Has_Ready
+               else Desktop_Procmgr_Worker.Has_Ready
+                 or else Desktop_Power_Refresh.Has_Ready
+                 or else Desktop_Network_Refresh.Has_Ready
+                 or else Desktop_Trust_Domains.Has_Ready
+                 or else Desktop_Config_Sync.Has_Ready
+                 or else Desktop_Startup_Assets.Wallpaper_Ready
+                 or else Desktop_Startup_Assets.Icons_Ready
+                 or else Desktop_Icon_FS.Snapshot_Ready
+                 or else Desktop_Icon_FS.Command_Result_Ready));
 
    running              : Boolean := True;
    Slept_Last_Turn      : Boolean := False;
@@ -26138,8 +26179,9 @@ procedure main is
    begin
       Desktop_Wallpaper_Assets.Load_Catalog;
       Read_Appearance;
-      Desktop_Wallpaper_Assets.Prepare (appearance);
-      Desktop_Icon_Assets.Load;
+      startupWallpaperPending := Desktop_Wallpaper_Assets.Needs_Image_Load (appearance);
+      startupIconsLoaded := False;
+      Desktop_Canvas_Icons.Set_Loaded (False);
       Load_Launch_Menu;
       Load_Key_Repeat;
       Load_Input_Settings;
@@ -26214,12 +26256,13 @@ procedure main is
             -- timeout as retirement, or initialize a GPU over uncertain storage.
             Bootstrap_CPU := False;
          end if;
-         Start_Renderer (Allow_GPU => Bootstrap_Ready);
+         Begin_Renderer_Startup (Allow_GPU => Bootstrap_Ready);
       end;
-      Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Selected);
       CuBit.Handles.Control.Bind_Launch_Notices
         (Desktop_Endpoints.Process_Manager, With_Wake => True);
       Desktop_Async_Worker.Start;
+      Desktop_Startup_Assets.Start (appearance, startupWallpaperPending);
+      Desktop_Endpoints.Start_Late_Introductions;
       Desktop_Config_Sync.Start;
       Desktop_Config_Sync.Set_Active_Scene_Key (currentConnectedSceneKey);
       Desktop_Asset_Files.Init_Events;
@@ -26341,6 +26384,66 @@ procedure main is
          or Desktop_Renderer_Worker.Worker_Wake_Badge)
       then
          null;
+      end if;
+      if rendererStartupPending then
+         Desktop_Breadcrumbs.Mark (Desktop_Startup_Progress.Current);
+         declare
+            Worker_Done : constant Boolean := Desktop_Renderer_Worker.Finished;
+            Now_R       : constant Unsigned_64 := nowMs;
+            Timed_Out   : constant Boolean :=
+              Now_R = Unsigned_64'Last
+              or else Now_R < rendererStartedMs
+              or else Now_R - rendererStartedMs >= Renderer_Startup_Budget_Ms;
+         begin
+            if Worker_Done or else Timed_Out then
+               rendererFinishing := True;
+               collectPresentations;
+               declare
+                  P       : Output_Presentation renames presentations (primaryOutput);
+                  P_Ready : constant Boolean :=
+                    CP.Writable (P.Transfer)
+                    and then BP.Displayed (P.Pool) = BP.None
+                    and then not BP.Faulted (P.Pool)
+                    and then not BP.Rendering (P.Pool);
+               begin
+                  if P_Ready or else Timed_Out then
+                     rendererStartupPending := False;
+                     rendererFinishing := False;
+                     Bootstrap_CPU := False;
+                     Finish_Renderer_Startup
+                       (Allow_GPU     => rendererAllowGPU,
+                        Started       => True,
+                        Finished      => Worker_Done,
+                        Storage_Ready => P_Ready);
+                  end if;
+               end;
+            end if;
+         end;
+      end if;
+      if Desktop_Startup_Assets.Wallpaper_Ready then
+         declare
+            WP_Done : Boolean := False;
+         begin
+            Desktop_Startup_Assets.Take_Wallpaper_Done (WP_Done);
+            if WP_Done then
+               startupWallpaperPending := False;
+               initDesktopLayers;
+               scheduleRedraw;
+            end if;
+         end;
+      end if;
+      if Desktop_Startup_Assets.Icons_Ready then
+         declare
+            Icons_Done : Boolean := False;
+         begin
+            Desktop_Startup_Assets.Take_Icons_Done (Icons_Done);
+            if Icons_Done then
+               startupIconsLoaded := True;
+               Desktop_Canvas_Icons.Set_Loaded (True);
+               rebuildDesktopIconsGrid;
+               scheduleRedraw;
+            end if;
+         end;
       end if;
       if CuBit.Messages.Take_Wake_Badge
         (CuBit.Handles.Notifications.Notice_Root_Badge)
@@ -27431,7 +27534,19 @@ procedure main is
                   end if;
                end;
             end if;
+            if rendererStartupPending then
+               declare
+                  Step : constant Unsigned_64 := (if rendererFinishing then 1 else 10);
+               begin
+                  if now < Unsigned_64'Last - Step then
+                     if nextDueMs = 0 or else now + Step < nextDueMs then nextDueMs := now + Step; end if;
+                  else
+                     mayWait := False;
+                  end if;
+               end;
+            end if;
             if not outputDrainRequested and then not outputReopenPending and then
+              not rendererFinishing and then
               (framePending or else cursorPresentPending) then
                mayWait := False;
             end if;
@@ -27533,6 +27648,7 @@ procedure main is
       Desktop_Power_Refresh.Stop;
       Desktop_Network_Refresh.Stop;
       Desktop_Config_Sync.Stop;
+      Desktop_Startup_Assets.Stop;
       Desktop_Procmgr_Worker.Stop;
       Desktop_Async_Worker.Stop;
       Desktop_Logs.Write ("desktop: stopped; display released, exiting 0" & LF);

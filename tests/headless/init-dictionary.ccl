@@ -1,8 +1,8 @@
-# The Dictionary app (docs/lexicon.md): lexicon.svc and the app over it.
+# The Dictionary app (docs/lexicon.md): lexicon.svc activates on demand
+# (BOOT-003.1) when dictionary.app requests the lexicon service.
 (startup v1
   (start "logstore.svc" (test-console approve-declared))
   (start "clock.svc")
-  (start "lexicon.svc")
   (start "display.svc")
   (start "desktop.svc")
   (start "dictionary.app")

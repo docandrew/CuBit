@@ -36,6 +36,7 @@ package Desktop_Async_Worker with SPARK_Mode => On is
       Job_Snapshots_Cmd,
       Job_Trust_Interactive,
       Job_Desktop_Icons_Cmd,
+      Job_Startup_Assets,
       Job_Launch_Refresh,
       Job_Trust_Refresh,
       Job_Power_Refresh,

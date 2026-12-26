@@ -66,6 +66,7 @@ find_art() {
 KERNEL_BIN="$(find_art cubit_kernel)"
 LIVE_INITRD="$(find_art initrd.img)"
 LOGSTORE_SVC="$(find_art logstore-test.svc)"
+PROCMGR_SVC="$(find_art procmgr.svc)"
 CLOCK_SVC="$(find_art clock.svc)"
 INSTALLER_SVC="$(find_art installer.svc)"
 BOOT_CHECK_APP="$(find_art install-boot-check.app)"
@@ -108,6 +109,16 @@ else
         "$PREBUILT_ROOT/images/installed-initrd.ccl" \
         --import "cubit-signing-ca=$CUBIT_SIGNING/builder-ca.der" \
         --sign-tool "$CCL_SIGN_TOOL" \
+        --index-driver "$PREBUILT_ROOT/kernel/isodir/boot/virtio-gpu.drv" \
+        --index-driver "$PREBUILT_ROOT/kernel/isodir/boot/intel-gpu.drv" \
+        --index-driver "$PREBUILT_ROOT/kernel/isodir/boot/radeon-gpu.drv" \
+        --index-driver "$PREBUILT_ROOT/kernel/isodir/boot/hda.drv" \
+        --index-driver "$PREBUILT_ROOT/kernel/isodir/boot/rtw89.drv" \
+        --index-driver "$PREBUILT_ROOT/kernel/isodir/boot/gpio.drv" \
+        --index-driver "$PREBUILT_ROOT/kernel/isodir/boot/i2c-dw.drv" \
+        --index-driver "$PREBUILT_ROOT/kernel/isodir/boot/hid-i2c.drv" \
+        --index-driver "$PREBUILT_ROOT/kernel/isodir/boot/tpm.drv" \
+        --index-driver "$PREBUILT_ROOT/kernel/isodir/boot/generic-check.drv" \
         --debug-dir "$WORK/debug-initrd" \
         --output "$INSTALLED_INITRD")
 fi
@@ -120,6 +131,7 @@ python3 -I "$ROOT_DIR/tools/install_payload.py" "$WORK/payload-pre" \
     --compress \
     --efi "$EFI_BIN" --kernel "$KERNEL_BIN" --initrd "$INSTALLED_INITRD" \
     --root "init.ccl=$ROOT_DIR/tests/headless/init-installed-check.ccl" \
+    --root "procmgr.svc=$PROCMGR_SVC" \
     --root "clock.svc=$CLOCK_SVC" \
     --root "install-boot-check.app=$BOOT_CHECK_APP" \
     --on-medium "logstore.svc=install/medium/logstore.svc"
@@ -137,6 +149,7 @@ python3 -I "$ROOT_DIR/tools/install_payload.py" "$WORK/nvme-root/install" \
     --esp "EFI/CUBIT/BOOT.PUB=$WORK/fleet.pub" \
     --esp "EFI/CUBIT/BOOT.SIG=$WORK/BOOT.SIG" \
     --root "init.ccl=$ROOT_DIR/tests/headless/init-installed-check.ccl" \
+    --root "procmgr.svc=$PROCMGR_SVC" \
     --root "clock.svc=$CLOCK_SVC" \
     --root "install-boot-check.app=$BOOT_CHECK_APP" \
     --on-medium "logstore.svc=install/medium/logstore.svc"

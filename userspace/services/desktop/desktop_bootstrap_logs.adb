@@ -84,8 +84,7 @@ package body Desktop_Bootstrap_Logs is
          Gather (Call_Limit_Ms);
          Now := CuBit.Monotonic.Milliseconds;
          exit when Now < Started or else Now - Started >= Maximum_Wait_Ms;
-         exit when Now - Started >= Minimum_Wait_Ms and then
-           Unsigned_64 (Kept.Highest_Denial) >= Kernel_Denials and then
+         exit when Unsigned_64 (Kept.Highest_Denial) >= Kernel_Denials and then
            Unsigned_64 (Kept.Highest_Kill) >= Kernel_Kills;
          Ignore := CuBit.Waits.Sleep_For (Wait_Step_Ms);
       end loop;

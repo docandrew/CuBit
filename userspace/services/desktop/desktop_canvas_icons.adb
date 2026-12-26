@@ -18,6 +18,13 @@ package body Desktop_Canvas_Icons is
    Exported_Edges : constant Icon_Edge_Choice.Edge_List :=
      [for I in 1 .. Desktop_Icons.Edges'Length => Desktop_Icons.Edges (Desktop_Icons.Edge_Index (I))];
 
+   Icons_Loaded : Boolean := False;
+
+   procedure Set_Loaded (Ready : Boolean) is
+   begin
+      Icons_Loaded := Ready;
+   end Set_Loaded;
+
    procedure Draw (C : CuBit.UI.Canvas; Id : Desktop_Icons.Icon_ID; X, Y : Natural; Bg : CuBit.UI.Color) is
       Design : constant Natural := Desktop_Icons.ICON_SIZE;
       Num : constant G.Component := C.densityNumerator;
@@ -35,6 +42,9 @@ package body Desktop_Canvas_Icons is
       Left, Top : Integer;
       Pitch_Px : Natural;
    begin
+      if not Icons_Loaded then
+         return;
+      end if;
       if C.addr = System.Null_Address or else C.pitch = 0 or else C.pitch mod 4 /= 0
         or else CuBit.UI.Is_Empty (Clip_Logical)
         or else C.width > G.Logical_Edge'Last - C.originX

@@ -72,6 +72,21 @@ package body Process.Reports is
         end if;
     end wakeRecipient;
 
+    procedure Wake_Manager is
+        pid    : ProcessID;
+        target : Notif.Target := Notif.Unbound_Target;
+    begin
+        Spinlocks.enterCriticalSection (reportLock);
+        pid := managerPID;
+        if pid /= NO_PROCESS then
+            target := reportTargets (pid);
+        end if;
+        Spinlocks.exitCriticalSection (reportLock);
+        if pid /= NO_PROCESS then
+            wakeRecipient (pid, target);
+        end if;
+    end Wake_Manager;
+
     ---------------------------------------------------------------------------
     -- Exit and fault reports (Kernel_Reports)
     ---------------------------------------------------------------------------

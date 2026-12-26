@@ -3110,9 +3110,21 @@ install-efi:
 	$(MAKE) -C ../boot all
 	@mkdir -p isodir/boot
 	cp ../boot/build/BOOTX64.EFI isodir/boot/install-bootx64.efi
-installed-initrd: $(INITRD_SERVICES) gpio i2c-dw hid-i2c ccl-image ccl-sign ../images/installed-initrd.ccl $(CCL_IMAGE_CATALOG)
+INSTALLED_INDEX_DRIVERS := \
+	isodir/boot/virtio-gpu.drv \
+	isodir/boot/intel-gpu.drv \
+	isodir/boot/radeon-gpu.drv \
+	isodir/boot/hda.drv \
+	isodir/boot/rtw89.drv \
+	isodir/boot/gpio.drv \
+	isodir/boot/i2c-dw.drv \
+	isodir/boot/hid-i2c.drv \
+	isodir/boot/tpm.drv \
+	isodir/boot/generic-check.drv
+installed-initrd: $(INITRD_SERVICES) gpio i2c-dw hid-i2c tpm ccl-image ccl-sign ../images/installed-initrd.ccl $(CCL_IMAGE_CATALOG)
 	$(SIGN_PROGRAMS)
 	$(ALR) python3 $(CCL_IMAGE_REALIZER) ../images/installed-initrd.ccl $(IMAGE_SIGNING) \
+		$(foreach d,$(INSTALLED_INDEX_DRIVERS),--index-driver $(d)) \
 		--debug-dir debug --output isodir/boot/installed-initrd.img
 
 # SYS-001: installer.svc, system.disks and system.install (holds disk-install).

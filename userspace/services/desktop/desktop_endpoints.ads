@@ -30,8 +30,8 @@ package Desktop_Endpoints with SPARK_Mode => Off is
    Log_Observer    : constant CuBit.Handles.Services.Log_Observer.Endpoint := Startup.Log_Observer;
    Files           : constant CuBit.Handles.Endpoint := Startup.Filesystem;
    --  The clock service; null when the profile starts none (no time shown).
-   Clock_Service   : constant CuBit.Handles.Endpoint :=
-     (if Startup.Clock.Present then Startup.Clock.Value else CuBit.Handles.No_Endpoint);
+   --  Supports late introduction (BOOT-003.1) when started after desktop.svc.
+   function Clock_Service return CuBit.Handles.Endpoint with Global => null;
    --  The mixer's control endpoint; null without an audio device.
    Mixer_Control   : constant CuBit.Handles.Endpoint :=
      (if Startup.Mixer_Control.Present then Startup.Mixer_Control.Value
@@ -42,22 +42,19 @@ package Desktop_Endpoints with SPARK_Mode => Off is
      (if Startup.Wifi.Present then Startup.Wifi.Value else CuBit.Handles.No_Endpoint);
    Net_Manager     : constant CuBit.Handles.Endpoint :=
      (if Startup.Netmgr.Present then Startup.Netmgr.Value else CuBit.Handles.No_Endpoint);
-   --  power.svc, badged as Desktop's requester (Shut Down...); null when the
-   --  profile starts no power.svc (the item then says so).
-   Power_Service   : constant CuBit.Handles.Endpoint :=
-     (if Startup.Power.Present then Startup.Power.Value else CuBit.Handles.No_Endpoint);
+   --  power.svc, badged as Desktop's requester (Shut Down...); null until
+   --  started or introduced late (BOOT-003.1).
+   function Power_Service return CuBit.Handles.Endpoint with Global => null;
    --  power.svc's power sources, read only (the Battery item, PWR-004;
-   --  Desktop_Power_Refresh); null without power.svc or the grant.
-   Power_Sources   : constant CuBit.Handles.Endpoint :=
-     (if Startup.Power_Sources.Present then Startup.Power_Sources.Value else CuBit.Handles.No_Endpoint);
+   --  Desktop_Power_Refresh); supports late introduction (BOOT-003.1).
+   function Power_Sources return CuBit.Handles.Endpoint with Global => null;
    --  devmgr's renderer report, badged to post (GPU-014,
    --  Desktop_Renderer_Report); null without the grant.
    Graphics_Poster : constant CuBit.Handles.Endpoint :=
      (if Startup.Graphics_Poster.Present then Startup.Graphics_Poster.Value else CuBit.Handles.No_Endpoint);
    --  hwkey.svc (Slice C): hardware security key (PIV/CCID) & TOTP 2FA broker;
-   --  null on minimal profiles without hwkey.svc.
-   HWKey_Service   : constant CuBit.Handles.Endpoint :=
-     (if Startup.Hwkey.Present then Startup.Hwkey.Value else CuBit.Handles.No_Endpoint);
+   --  supports late introduction (BOOT-003.1).
+   function HWKey_Service return CuBit.Handles.Endpoint with Global => null;
    --  camera.svc (Role 64): unforgeable privacy indicator query; null on
    --  minimal profiles without camera.svc.
    Camera_Service  : constant CuBit.Handles.Endpoint :=
@@ -65,6 +62,10 @@ package Desktop_Endpoints with SPARK_Mode => Off is
    --  bluetooth.svc (Role 65): peripheral battery summary in Deskbar panel.
    Bluetooth_Service : constant CuBit.Handles.Endpoint :=
      (if Startup.Bluetooth.Present then Startup.Bluetooth.Value else CuBit.Handles.No_Endpoint);
+
+   --  Begin background late-introduction waits for optional services started
+   --  after desktop.svc (clock, power, power-sources, hwkey).
+   procedure Start_Late_Introductions;
 
    --  The admitted render session, or the null handle (software start).
    function Render return CuBit.Handles.Endpoint with Global => null;
