@@ -10,7 +10,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Civil_Time;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Status_Lines;
 with CuBit.UI.Symbols;
@@ -20,7 +20,7 @@ with Time_Zones;
 
 package body Clock_View is
    package BR      renames CuBit.UI.Boxes.Render;
-   package Codec   renames CuBit.CVIF.Codec;
+   package Codec   renames CVIF.Codec;
    package Icons   renames CuBit.UI.Icons;
    package Keys    renames CuBit.Keys;
    package Metrics renames CuBit.UI_Metrics;

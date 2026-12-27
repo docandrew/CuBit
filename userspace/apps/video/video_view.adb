@@ -10,7 +10,7 @@
 pragma Ada_2022;
 with System;
 with System.Storage_Elements;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.Image;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Icon_Catalogs;
@@ -24,7 +24,7 @@ package body Video_View is
    package UI      renames CuBit.UI;
    package BR      renames CuBit.UI.Boxes.Render;
    package Catalog renames CuBit.UI.Icon_Catalogs;
-   package Codec   renames CuBit.CVIF.Codec;
+   package Codec   renames CVIF.Codec;
    package Ctrls   renames CuBit.UI.Controls;
    package Combo   renames CuBit.UI.Combo_Boxes;
    package Icons   renames CuBit.UI.Icons;

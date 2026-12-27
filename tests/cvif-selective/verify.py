@@ -1,4 +1,5 @@
 """Inspect the linked result independently of the test application's assertions."""
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -8,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from select_stock_icons import records, generate
 
 root = Path("build")
-full = Path("../../assets/symbols/default.cvif").read_bytes()
+full = (Path(os.environ["CVIF_SRC"]) / "icons/packs/stock.cvif").read_bytes()
 stock = {row[0]: row for row in records(full).values()}
 play = {"media-" + op for op in ("prev", "next", "play", "pause", "stop", "record")}
 files = {"sheet-" + suffix for suffix in

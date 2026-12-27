@@ -11,7 +11,7 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
 with System.Storage_Elements;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Icon_Catalogs;
 with CuBit.UI.Status_Lines;
@@ -22,7 +22,7 @@ package body Camera_View is
    package UI      renames CuBit.UI;
    package BR      renames CuBit.UI.Boxes.Render;
    package Catalog renames CuBit.UI.Icon_Catalogs;
-   package Codec   renames CuBit.CVIF.Codec;
+   package Codec   renames CVIF.Codec;
    package Icons   renames CuBit.UI.Icons;
    package MD      renames CuBit.UI.Message_Dialogs;
    package SL      renames CuBit.UI.Status_Lines;

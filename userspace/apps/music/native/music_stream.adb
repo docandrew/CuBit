@@ -14,11 +14,13 @@ with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Atomics;
 with CuBit.Audio_Codecs.MP3;
 with CuBit.Deadlines;
+with CuBit.Filesystems;
 with CuBit.Foundation;
 with CuBit.Futex_Locks;
 with CuBit.Kernel_ABI;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Monotonic;
 with CuBit.Owned_Reservations;
 with CuBit.Process_Calls;
 with CuBit.Thread_Areas;
@@ -31,9 +33,10 @@ package body Music_Stream is
    package AC  renames CuBit.Audio_Codecs;
    package ABI renames CuBit.Kernel_ABI;
    package F   renames CuBit.Foundation;
+   package FS  renames CuBit.Filesystems;
    package H   renames CuBit.Handles;
    package TC  renames CuBit.TLS.Client;
-   use type H.Endpoint, CuBit.Audio.StreamHandle, TC.Channel_ID;
+   use type H.Endpoint, CuBit.Audio.StreamHandle, FS.File_Handle, TC.Channel_ID;
 
    --  Thread stacks (each with a guard page at bottom; large decode workspaces
    --  live in static package storage below so stacks stay lean).
@@ -65,6 +68,7 @@ package body Music_Stream is
 
    --  Shared endpoints & thread handles.
    TLS_EP     : H.Endpoint := H.No_Endpoint;
+   FS_EP      : H.Endpoint := H.No_Endpoint;
    Out_Stream : CuBit.Audio.StreamHandle := CuBit.Audio.NULL_STREAM;
 
    Exit_Word_Audio : aliased CuBit.Futex_Locks.Word := 1;
@@ -76,18 +80,24 @@ package body Music_Stream is
    Stopping   : Boolean := False with Atomic;
    Started    : Boolean := False with Atomic;
 
-   --  Desired playback / stream generation (bumped on every Tune or Stop).
-   Stream_Gen : aliased Unsigned_32 := 0;
-   Want_Live  : Boolean := False with Atomic;
-   Paused_Flg : Boolean := False with Atomic;
-   Net_State  : Stream_State := State_Idle with Atomic;
+   --  Desired playback / stream generation (bumped on every Tune/Play/Stop).
+   Stream_Gen    : aliased Unsigned_32 := 0;
+   Want_Live     : Boolean := False with Atomic;
+   Is_Local_File : Boolean := False with Atomic;
+   Source_EOF    : Boolean := False with Atomic;
+   Paused_Flg    : Boolean := False with Atomic;
+   Net_State     : Stream_State := State_Idle with Atomic;
 
-   --  Target URL parts (guarded by State_Lock).
-   Target_Host     : String (1 .. 128) := [others => ' '];
-   Target_Host_Len : Natural := 0;
-   Target_Port     : Positive := 443;
-   Target_Path     : String (1 .. 128) := [others => ' '];
-   Target_Path_Len : Natural := 0;
+   --  Target URL / local file path (guarded by State_Lock).
+   Target_Host      : String (1 .. 128) := [others => ' '];
+   Target_Host_Len  : Natural := 0;
+   Target_Port      : Positive := 443;
+   Target_Path      : String (1 .. 128) := [others => ' '];
+   Target_Path_Len  : Natural := 0;
+   Target_File      : String (1 .. 256) := [others => ' '];
+   Target_File_Len  : Natural := 0;
+   Target_Seek_Sec  : Natural := 0;
+   Target_Dur_Sec   : Natural := 0;
 
    --  Error & live metadata exchange (guarded by State_Lock).
    Pending_Meta   : Boolean := False;
@@ -123,8 +133,9 @@ package body Music_Stream is
    Net_Resamp  : AC.Stream_Resampler;
    Net_Raw_PCM : AC.PCM_Buffer (0 .. AC.FLAC_Max_Block * 2 - 1) := [others => 0];
    Net_Out_PCM : AC.PCM_Buffer (0 .. 19_199) := [others => 0];
-   Net_MP3_Buf : AC.Byte_Array (1 .. 16_384) := [others => 0];
+   Net_MP3_Buf : AC.Byte_Array (1 .. 32_768) := [others => 0];
    Net_MP3_Len : Natural := 0;
+   Local_Chunk : AC.Byte_Array (1 .. 65_536) := [others => 0];
    Net_Hdr_Buf : String (1 .. 2_048) := [others => ' '];
    Net_ICY_Buf : String (1 .. 4_096) := [others => ' '];
 
@@ -299,10 +310,24 @@ package body Music_Stream is
                            Can_Emit : Boolean := False;
                            Dummy_U  : Unsigned_32 := 0;
                         begin
-                           Music_PCM_Ring.Evaluate_Gate (Gate, Avail, Dummy_U, Can_Emit);
+                           if Is_Local_File then
+                              if Avail >= 4_800 or else (Source_EOF and then Avail > 0) then
+                                 Gate := Music_PCM_Ring.Live;
+                                 Can_Emit := True;
+                              elsif Source_EOF and then Avail = 0 then
+                                 if Stream_Active then
+                                    CuBit.Audio.pause (Out_Stream);
+                                    Stream_Active := False;
+                                 end if;
+                                 Net_State := State_Ended;
+                                 Ignore := CuBit.Waits.Sleep_For (20);
+                              end if;
+                           else
+                              Music_PCM_Ring.Evaluate_Gate (Gate, Avail, Dummy_U, Can_Emit);
+                           end if;
                            if Can_Emit then
                               Net_State := State_Live;
-                           else
+                           elsif Net_State /= State_Ended then
                               if Stream_Active then
                                  CuBit.Audio.pause (Out_Stream);
                                  Stream_Active := False;
@@ -367,10 +392,17 @@ package body Music_Stream is
                                        then Music_PCM_Ring.Buffered_Frames (W_Cur, R_Cur) else 0);
                                  begin
                                     if Have = 0 then
-                                       --  Network stall: re-enter buffering cleanly (silence, no buzz).
                                        Gate := Music_PCM_Ring.Buffering;
-                                       if G_Now = Cur_Gen and then Net_State = State_Live then
-                                          Net_State := State_Buffering;
+                                       if G_Now = Cur_Gen then
+                                          if Is_Local_File and then Source_EOF then
+                                             if Stream_Active then
+                                                CuBit.Audio.pause (Out_Stream);
+                                                Stream_Active := False;
+                                             end if;
+                                             Net_State := State_Ended;
+                                          elsif Net_State = State_Live then
+                                             Net_State := State_Buffering;
+                                          end if;
                                        end if;
                                        exit;
                                     end if;
@@ -1139,6 +1171,570 @@ package body Music_Stream is
    end Stream_One_Session;
 
    --  Background Network + Ogg-FLAC Decode Thread.
+   --  Stream and decode a local audio file (MP3, WAV, FLAC, Ogg-FLAC) from
+   --  filesystem.svc in 64 KiB chunks into the lock-free 48 kHz stereo ring.
+   procedure Stream_Local_File
+     (File_Path : String;
+      Seek_Sec  : Natural;
+      Dur_Sec   : Natural;
+      My_Gen    : Unsigned_32)
+   is
+      use type AC.Audio_Format;
+
+      Loan_Pages  : constant Unsigned_64 := 16; -- 64 KiB
+      Loan        : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+      Loan_OK     : Boolean := False;
+      FH          : FS.File_Handle := FS.INVALID_FILE_HANDLE;
+      File_Size   : Unsigned_64 := 0;
+      Msg         : Message;
+      Tag         : MessageTag;
+
+      function Active return Boolean is
+        (not Stopping
+         and then Want_Live
+         and then Is_Local_File
+         and then CuBit.Atomics.Load_Acquire_32 (Stream_Gen'Address) = My_Gen);
+
+      function Make_Deadline (Ms : Unsigned_64) return Unsigned_64 is
+        (CuBit.Deadlines.Kernel_Word
+           (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + Ms)));
+
+      procedure Push_Decoded (Raw_F : Natural; Rate : Natural) is
+         Out_F : Natural := 0;
+      begin
+         if Raw_F = 0 or else not Active then
+            return;
+         end if;
+         if Rate = 48_000 then
+            Push_PCM_To_Ring (Net_Raw_PCM, Raw_F, My_Gen);
+         else
+            AC.Resample_Stereo_Stream
+              (R          => Net_Resamp,
+               Src        => Net_Raw_PCM,
+               Src_Frames => Raw_F,
+               Src_Rate   => (if Rate > 0 then Rate else 44_100),
+               Dst        => Net_Out_PCM,
+               Dst_Rate   => 48_000,
+               Dst_Frames => Out_F);
+            if Out_F > 0 then
+               Push_PCM_To_Ring (Net_Out_PCM, Out_F, My_Gen);
+            end if;
+         end if;
+      end Push_Decoded;
+
+      procedure Read_Chunk (Got : out Natural; OK : out Boolean) is
+      begin
+         Got := 0;
+         OK := False;
+         Msg := FS.Read_Request (FH, Unsigned_64 (Local_Chunk'Length));
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (FS_EP, Msg, Loan, Writable => True, Deadline => Make_Deadline (4_000));
+         if Tag.label /= FS.REPLY_OK then
+            return;
+         end if;
+         Got := Natural (Unsigned_64'Min (Unsigned_64 (Local_Chunk'Length), Msg.words (0)));
+         if Got > 0 then
+            declare
+               RView : constant AC.Byte_Array (1 .. Got) with Import, Address => Loan.Base;
+            begin
+               Local_Chunk (1 .. Got) := RView;
+            end;
+         end if;
+         OK := True;
+      end Read_Chunk;
+
+      procedure Close_File is
+      begin
+         if FH /= FS.INVALID_FILE_HANDLE then
+            Msg := FS.Close_Request (FH);
+            declare
+               Ignore : constant MessageTag := capCall (FS_EP, Msg, Make_Deadline (1_000));
+               pragma Unreferenced (Ignore);
+            begin
+               null;
+            end;
+            FH := FS.INVALID_FILE_HANDLE;
+         end if;
+         CuBit.Memory_Loans.Close (Loan);
+      end Close_File;
+
+      procedure Drain_MP3 (Flush_All : Boolean) is
+         Min_Keep : constant Natural := (if Flush_All then 1 else 4_096);
+         Off      : Natural := 1;
+      begin
+         while Active and then Net_MP3_Len - Off + 1 >= Min_Keep loop
+            declare
+               Used, Raw_F, Ch, Rate, BR : Natural := 0;
+            begin
+               AC.MP3.Decode_Frame
+                 (Data         => Net_MP3_Buf (Off .. Net_MP3_Len),
+                  Out_PCM      => Net_Raw_PCM,
+                  Consumed     => Used,
+                  Frames_Out   => Raw_F,
+                  Channels     => Ch,
+                  Sample_Rate  => Rate,
+                  Bitrate_Kbps => BR);
+               pragma Unreferenced (Ch, BR);
+               if Used = 0 then
+                  exit;
+               end if;
+               Off := Off + Used;
+               if Raw_F > 0 then
+                  Push_Decoded (Raw_F, Rate);
+               end if;
+            end;
+         end loop;
+         if Off > 1 then
+            declare
+               Rem_L : constant Natural := Net_MP3_Len - Off + 1;
+            begin
+               if Rem_L > 0 then
+                  Net_MP3_Buf (1 .. Rem_L) := Net_MP3_Buf (Off .. Net_MP3_Len);
+               end if;
+               Net_MP3_Len := Rem_L;
+            end;
+         end if;
+      end Drain_MP3;
+
+      Got0 : Natural := 0;
+      OK0  : Boolean := False;
+      Fmt  : AC.Audio_Format := AC.Fmt_Unknown;
+   begin
+      if FS_EP = H.No_Endpoint then
+         Set_Error ("Filesystem service unavailable");
+         return;
+      end if;
+
+      CuBit.Memory_Loans.Create_Mapped (Loan_Pages, Loan, Loan_OK);
+      if not Loan_OK then
+         Set_Error ("Out of memory for file buffer");
+         return;
+      end if;
+
+      declare
+         PView : String (File_Path'Range) with Import, Address => Loan.Base;
+      begin
+         PView := File_Path;
+      end;
+      Msg := FS.Open_Request (File_Path'Length, FS.OPEN_READ_ONLY);
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (FS_EP, Msg, Loan, Writable => False, Deadline => Make_Deadline (4_000));
+      if Tag.label /= FS.REPLY_OK then
+         Set_Error ("Cannot open audio file");
+         Close_File;
+         return;
+      end if;
+      FH := FS.File_Handle (Msg.words (0));
+
+      --  Query exact file size via Seek(0, From_End) then Seek(0, From_Start).
+      Msg := FS.Seek_Request (FH, 0, FS.From_End);
+      Tag := capCall (FS_EP, Msg, Make_Deadline (2_000));
+      if Tag.label = FS.REPLY_OK then
+         File_Size := Msg.words (0);
+      end if;
+      Msg := FS.Seek_Request (FH, 0, FS.From_Start);
+      Tag := capCall (FS_EP, Msg, Make_Deadline (2_000));
+      pragma Unreferenced (Tag);
+
+      --  Reset decoders & arm the ring for My_Gen.
+      AC.Ogg_Reset (Net_Demux);
+      AC.Resampler_Reset (Net_Resamp);
+      AC.MP3.Reset;
+      Net_MP3_Len := 0;
+      Source_EOF := False;
+
+      while CuBit.Atomics.Load_Acquire_32 (Consumer_In_Pop'Address) /= 0 loop
+         declare
+            Ignore : constant Unsigned_64 := CuBit.Waits.Sleep_For (1);
+            pragma Unreferenced (Ignore);
+         begin
+            null;
+         end;
+      end loop;
+      CuBit.Atomics.Store_Release_32 (Ring_Read'Address, 0);
+      CuBit.Atomics.Store_Release_32 (Ring_Write'Address, 0);
+      CuBit.Atomics.Store_Release_32 (Ring_Gen'Address, My_Gen);
+      Net_State := State_Buffering;
+
+      Read_Chunk (Got0, OK0);
+      if not OK0 or else Got0 = 0 then
+         Set_Error ("Empty or unreadable file");
+         Close_File;
+         return;
+      end if;
+
+      Fmt := AC.Detect_Format (Local_Chunk (1 .. Got0));
+      debugPrint ("music-app: local file " & File_Path & " (" & AC.Format_Tag (Fmt) & ")" & LF);
+
+      if Fmt = AC.Fmt_MP3 or else Fmt = AC.Fmt_Unknown then
+         declare
+            ID3_Bytes : constant Unsigned_64 :=
+              Unsigned_64 (AC.ID3v2_Tag_Bytes (Local_Chunk (1 .. Got0)));
+            Skip_Left : Natural := Natural (ID3_Bytes);
+            Cur_Got   : Natural := Got0;
+            Cur_OK    : Boolean := True;
+            Start_Pos : Positive;
+         begin
+            --  Fast O(1) seek via FS.Seek_Request when Seek_Sec > 0 or large ID3 tag.
+            if Seek_Sec > 0 and then Dur_Sec > 0 and then File_Size > ID3_Bytes then
+               declare
+                  Audio_Sz : constant Unsigned_64 := File_Size - ID3_Bytes;
+                  Clamped  : constant Unsigned_64 :=
+                    Unsigned_64 (Natural'Min (Seek_Sec, Dur_Sec));
+                  Seek_Off : constant Unsigned_64 :=
+                    ID3_Bytes + (Audio_Sz * Clamped) / Unsigned_64 (Dur_Sec);
+               begin
+                  Msg := FS.Seek_Request (FH, Seek_Off, FS.From_Start);
+                  Tag := capCall (FS_EP, Msg, Make_Deadline (2_000));
+                  if Tag.label = FS.REPLY_OK then
+                     Skip_Left := 0;
+                     Read_Chunk (Cur_Got, Cur_OK);
+                  end if;
+               end;
+            elsif ID3_Bytes >= Unsigned_64 (Got0) and then ID3_Bytes < File_Size then
+               Msg := FS.Seek_Request (FH, ID3_Bytes, FS.From_Start);
+               Tag := capCall (FS_EP, Msg, Make_Deadline (2_000));
+               if Tag.label = FS.REPLY_OK then
+                  Skip_Left := 0;
+                  Read_Chunk (Cur_Got, Cur_OK);
+               end if;
+            end if;
+
+            loop
+               exit when not Active or else not Cur_OK or else Cur_Got = 0;
+               if Skip_Left >= Cur_Got then
+                  Skip_Left := Skip_Left - Cur_Got;
+               else
+                  Start_Pos := 1 + Skip_Left;
+                  Skip_Left := 0;
+                  declare
+                     Pos : Natural := Start_Pos;
+                  begin
+                     while Active and then Pos <= Cur_Got loop
+                        declare
+                           Space : constant Natural := Net_MP3_Buf'Last - Net_MP3_Len;
+                           Take  : constant Natural := Natural'Min (Space, Cur_Got - Pos + 1);
+                        begin
+                           if Take > 0 then
+                              Net_MP3_Buf (Net_MP3_Len + 1 .. Net_MP3_Len + Take) :=
+                                Local_Chunk (Pos .. Pos + Take - 1);
+                              Net_MP3_Len := Net_MP3_Len + Take;
+                              Pos := Pos + Take;
+                           end if;
+                           if Net_MP3_Len >= 8_192 then
+                              Drain_MP3 (Flush_All => False);
+                           end if;
+                           exit when Take = 0 and then Net_MP3_Len = Net_MP3_Buf'Last;
+                        end;
+                     end loop;
+                  end;
+               end if;
+               Read_Chunk (Cur_Got, Cur_OK);
+            end loop;
+            if Active then
+               Drain_MP3 (Flush_All => True);
+               Source_EOF := True;
+            end if;
+         end;
+
+      elsif Fmt = AC.Fmt_WAV then
+         declare
+            Info      : AC.Track_Info;
+            Data_Off  : Positive := 1;
+            Found_Dat : Boolean := False;
+            Ch        : Natural := 2;
+            BPS       : Natural := 16;
+            Rate      : Natural := 44_100;
+            Cur_Got   : Natural := Got0;
+            Cur_OK    : Boolean := True;
+            Start_Pos : Positive := 1;
+            Step_B    : Natural := 4;
+            Leftover  : AC.Byte_Array (1 .. 8) := [others => 0];
+            Left_Len  : Natural := 0;
+
+            procedure Emit_WAV_Bytes (Buf : AC.Byte_Array) is
+               P   : Positive := Buf'First;
+               F   : Natural := 0;
+               MaxF : constant Natural := AC.FLAC_Max_Block;
+
+               function To_S16 (Lo, Hi : Unsigned_8) return Integer_16 is
+                  U : constant Unsigned_16 := Unsigned_16 (Lo) or Shift_Left (Unsigned_16 (Hi), 8);
+               begin
+                  return (if U >= 32768 then Integer_16 (Integer (U) - 65536) else Integer_16 (U));
+               end To_S16;
+            begin
+               while Active and then P + Step_B - 1 <= Buf'Last loop
+                  declare
+                     L_S, R_S : Integer_16 := 0;
+                  begin
+                     if BPS = 8 then
+                        L_S := Integer_16 ((Integer (Buf (P)) - 128) * 256);
+                        R_S := (if Ch = 2 then Integer_16 ((Integer (Buf (P + 1)) - 128) * 256) else L_S);
+                     elsif BPS = 16 then
+                        L_S := To_S16 (Buf (P), Buf (P + 1));
+                        R_S := (if Ch = 2 then To_S16 (Buf (P + 2), Buf (P + 3)) else L_S);
+                     elsif BPS = 24 then
+                        L_S := To_S16 (Buf (P + 1), Buf (P + 2));
+                        R_S := (if Ch = 2 then To_S16 (Buf (P + 4), Buf (P + 5)) else L_S);
+                     end if;
+                     Net_Raw_PCM (F * 2)     := L_S;
+                     Net_Raw_PCM (F * 2 + 1) := R_S;
+                     F := F + 1;
+                     P := P + Step_B;
+                     if F >= MaxF then
+                        Push_Decoded (F, Rate);
+                        F := 0;
+                     end if;
+                  end;
+               end loop;
+               if F > 0 then
+                  Push_Decoded (F, Rate);
+               end if;
+               Left_Len := (if P <= Buf'Last then Buf'Last - P + 1 else 0);
+               if Left_Len > 0 and then Left_Len <= Leftover'Length then
+                  Leftover (1 .. Left_Len) := Buf (P .. Buf'Last);
+               else
+                  Left_Len := 0;
+               end if;
+            end Emit_WAV_Bytes;
+         begin
+            AC.Inspect (Local_Chunk (1 .. Got0), Info);
+            if Info.Channels in 1 .. 2 then Ch := Info.Channels; end if;
+            if Info.Bits_Per_Samp in 8 | 16 | 24 then BPS := Info.Bits_Per_Samp; end if;
+            if Info.Sample_Rate > 0 then Rate := Info.Sample_Rate; end if;
+            Step_B := Ch * (BPS / 8);
+
+            --  Locate "data" chunk in first 64 KiB header.
+            declare
+               Q : Positive := 13;
+            begin
+               while Q + 7 <= Got0 loop
+                  declare
+                     CSz : constant Unsigned_32 :=
+                       Unsigned_32 (Local_Chunk (Q + 4))
+                       or Shift_Left (Unsigned_32 (Local_Chunk (Q + 5)), 8)
+                       or Shift_Left (Unsigned_32 (Local_Chunk (Q + 6)), 16)
+                       or Shift_Left (Unsigned_32 (Local_Chunk (Q + 7)), 24);
+                  begin
+                     if Local_Chunk (Q) = Character'Pos ('d')
+                       and then Local_Chunk (Q + 1) = Character'Pos ('a')
+                       and then Local_Chunk (Q + 2) = Character'Pos ('t')
+                       and then Local_Chunk (Q + 3) = Character'Pos ('a')
+                     then
+                        Data_Off := Q + 8;
+                        Found_Dat := True;
+                        exit;
+                     end if;
+                     exit when Unsigned_64 (Q) + 8 + Unsigned_64 (CSz) > Unsigned_64 (Got0);
+                     Q := Q + 8 + Natural (CSz) + Natural (CSz and 1);
+                  end;
+               end loop;
+            end;
+
+            if not Found_Dat or else Step_B = 0 then
+               Set_Error ("Unsupported WAV layout");
+               Close_File;
+               return;
+            end if;
+
+            Start_Pos := Data_Off;
+            if Seek_Sec > 0 and then Step_B > 0 and then Rate > 0 then
+               declare
+                  Byte_Off : constant Unsigned_64 :=
+                    Unsigned_64 (Data_Off - 1)
+                    + Unsigned_64 (Seek_Sec) * Unsigned_64 (Rate) * Unsigned_64 (Step_B);
+               begin
+                  if File_Size = 0 or else Byte_Off < File_Size then
+                     Msg := FS.Seek_Request (FH, Byte_Off, FS.From_Start);
+                     Tag := capCall (FS_EP, Msg, Make_Deadline (2_000));
+                     if Tag.label = FS.REPLY_OK then
+                        Start_Pos := 1;
+                        Read_Chunk (Cur_Got, Cur_OK);
+                     end if;
+                  end if;
+               end;
+            end if;
+            loop
+               exit when not Active or else not Cur_OK or else Cur_Got = 0;
+               if Start_Pos <= Cur_Got then
+                  if Left_Len > 0 then
+                     declare
+                        Need : constant Natural := Step_B - Left_Len;
+                     begin
+                        if Start_Pos + Need - 1 <= Cur_Got then
+                           Leftover (Left_Len + 1 .. Step_B) :=
+                             Local_Chunk (Start_Pos .. Start_Pos + Need - 1);
+                           Left_Len := 0;
+                           Emit_WAV_Bytes (Leftover (1 .. Step_B));
+                           Start_Pos := Start_Pos + Need;
+                        end if;
+                     end;
+                  end if;
+                  if Start_Pos <= Cur_Got then
+                     Emit_WAV_Bytes (Local_Chunk (Start_Pos .. Cur_Got));
+                  end if;
+               end if;
+               Start_Pos := 1;
+               Read_Chunk (Cur_Got, Cur_OK);
+            end loop;
+            if Active then
+               Source_EOF := True;
+            end if;
+         end;
+
+      elsif Fmt = AC.Fmt_OGG_Vorbis then
+         --  Stream Ogg-FLAC container through existing Ogg_FLAC_Demuxer.
+         declare
+            Cur_Got : Natural := Got0;
+            Cur_OK  : Boolean := True;
+         begin
+            loop
+               exit when not Active or else not Cur_OK or else Cur_Got = 0;
+               for I in 1 .. Cur_Got loop
+                  exit when not Active;
+                  declare
+                     Pkt_Ready, Is_Audio : Boolean := False;
+                     Raw_F, Rate : Natural := 0;
+                     Dec_OK : Boolean := False;
+                  begin
+                     AC.Ogg_Feed_Byte (Net_Demux, Local_Chunk (I), Pkt_Ready, Is_Audio);
+                     if Pkt_Ready and then Is_Audio then
+                        AC.Decode_FLAC_Frame
+                          (Net_Work, Net_Demux.Packet (1 .. Net_Demux.Packet_Len),
+                           Net_Demux.Sample_Rate, Net_Demux.Bits_Per_Samp,
+                           Net_Raw_PCM, Raw_F, Rate, Dec_OK);
+                        if Dec_OK and then Raw_F > 0 then
+                           Push_Decoded (Raw_F, Rate);
+                        end if;
+                     end if;
+                  end;
+               end loop;
+               Read_Chunk (Cur_Got, Cur_OK);
+            end loop;
+            if Active then
+               Source_EOF := True;
+            end if;
+         end;
+
+      elsif Fmt = AC.Fmt_FLAC then
+         --  Stream raw native FLAC by skipping metadata blocks and feeding
+         --  frame-delimited chunks to Decode_FLAC_Frame.
+         declare
+            Info      : AC.Track_Info;
+            Rate_Def  : Positive := 44_100;
+            BPS_Def   : Positive := 16;
+            Skip_Left : Natural := 4;
+            Cur_Got   : Natural := Got0;
+            Cur_OK    : Boolean := True;
+            In_Meta   : Boolean := True;
+            Meta_Last : Boolean := False;
+            MHdr      : AC.Byte_Array (1 .. 4) := [others => 0];
+            MHdr_Len  : Natural := 0;
+            Pkt_Len   : Natural := 0;
+
+            procedure Flush_FLAC_Frame is
+               Raw_F, Rate : Natural := 0;
+               Dec_OK : Boolean := False;
+            begin
+               if Pkt_Len >= 16 then
+                  AC.Decode_FLAC_Frame
+                    (Net_Work, Net_Demux.Packet (1 .. Pkt_Len),
+                     Rate_Def, BPS_Def, Net_Raw_PCM, Raw_F, Rate, Dec_OK);
+                  if Dec_OK and then Raw_F > 0 then
+                     Push_Decoded (Raw_F, Rate);
+                  end if;
+               end if;
+               Pkt_Len := 0;
+            end Flush_FLAC_Frame;
+         begin
+            AC.Inspect (Local_Chunk (1 .. Got0), Info);
+            if Info.Sample_Rate > 0 then Rate_Def := Info.Sample_Rate; end if;
+            if Info.Bits_Per_Samp in 8 .. 24 then BPS_Def := Info.Bits_Per_Samp; end if;
+
+            if Seek_Sec > 0 and then Dur_Sec > 0 and then File_Size > 4_096 then
+               declare
+                  Clamped  : constant Unsigned_64 :=
+                    Unsigned_64 (Natural'Min (Seek_Sec, Dur_Sec));
+                  Seek_Off : constant Unsigned_64 :=
+                    (File_Size * Clamped) / Unsigned_64 (Dur_Sec);
+               begin
+                  Msg := FS.Seek_Request (FH, Seek_Off, FS.From_Start);
+                  Tag := capCall (FS_EP, Msg, Make_Deadline (2_000));
+                  if Tag.label = FS.REPLY_OK then
+                     In_Meta := False;
+                     Skip_Left := 0;
+                     Read_Chunk (Cur_Got, Cur_OK);
+                  end if;
+               end;
+            end if;
+
+            loop
+               exit when not Active or else not Cur_OK or else Cur_Got = 0;
+               declare
+                  I : Natural := 1;
+               begin
+                  while Active and then I <= Cur_Got loop
+                     if Skip_Left > 0 then
+                        declare
+                           Skip_Now : constant Natural := Natural'Min (Skip_Left, Cur_Got - I + 1);
+                        begin
+                           Skip_Left := Skip_Left - Skip_Now;
+                           I := I + Skip_Now;
+                           if Skip_Left = 0 and then In_Meta and then Meta_Last then
+                              In_Meta := False;
+                           end if;
+                        end;
+                     elsif In_Meta then
+                        MHdr_Len := MHdr_Len + 1;
+                        MHdr (MHdr_Len) := Local_Chunk (I);
+                        I := I + 1;
+                        if MHdr_Len = 4 then
+                           Meta_Last := (MHdr (1) and 16#80#) /= 0;
+                           Skip_Left := Natural
+                             (Shift_Left (Unsigned_32 (MHdr (2)), 16)
+                              or Shift_Left (Unsigned_32 (MHdr (3)), 8)
+                              or Unsigned_32 (MHdr (4)));
+                           MHdr_Len := 0;
+                           if Skip_Left = 0 and then Meta_Last then
+                              In_Meta := False;
+                           end if;
+                        end if;
+                     else
+                        --  Accumulate audio bytes until next 0xFF 0xF8/0xF9 frame sync.
+                        declare
+                           B : constant Unsigned_8 := Local_Chunk (I);
+                        begin
+                           if Pkt_Len >= 16 and then Net_Demux.Packet (Pkt_Len) = 16#FF#
+                             and then (B = 16#F8# or else B = 16#F9#)
+                           then
+                              Pkt_Len := Pkt_Len - 1;
+                              Flush_FLAC_Frame;
+                              Net_Demux.Packet (1) := 16#FF#;
+                              Net_Demux.Packet (2) := B;
+                              Pkt_Len := 2;
+                           elsif Pkt_Len < AC.Ogg_Max_Packet then
+                              Pkt_Len := Pkt_Len + 1;
+                              Net_Demux.Packet (Pkt_Len) := B;
+                           end if;
+                        end;
+                        I := I + 1;
+                     end if;
+                  end loop;
+               end;
+               Read_Chunk (Cur_Got, Cur_OK);
+            end loop;
+            if Active then
+               Flush_FLAC_Frame;
+               Source_EOF := True;
+            end if;
+         end;
+      else
+         Set_Error ("Unsupported audio format");
+      end if;
+
+      Close_File;
+   end Stream_Local_File;
+
    procedure Net_Decode_Loop (Argument : Unsigned_64) with Convention => C, No_Return;
    procedure Net_Decode_Loop (Argument : Unsigned_64) is
       pragma Unreferenced (Argument);
@@ -1167,31 +1763,52 @@ package body Music_Stream is
               CuBit.Atomics.Load_Acquire_32 (Stream_Gen'Address);
          begin
             if Want_Live and then My_Gen /= Handled_Gen then
-               declare
-                  H_Buf  : String (1 .. 128);
-                  H_Len  : Natural := 0;
-                  Port_V : Positive := 443;
-                  P_Buf  : String (1 .. 128);
-                  P_Len  : Natural := 0;
-               begin
-                  Handled_Gen := My_Gen;
-                  CuBit.Futex_Locks.Lock (State_Lock);
-                  H_Len  := Target_Host_Len;
-                  H_Buf (1 .. H_Len) := Target_Host (1 .. H_Len);
-                  Port_V := Target_Port;
-                  P_Len  := Target_Path_Len;
-                  P_Buf (1 .. P_Len) := Target_Path (1 .. P_Len);
-                  CuBit.Futex_Locks.Unlock (State_Lock);
+               Handled_Gen := My_Gen;
+               if Is_Local_File then
+                  declare
+                     F_Buf   : String (1 .. 256);
+                     F_Len   : Natural := 0;
+                     Seek_S  : Natural := 0;
+                     Dur_S   : Natural := 0;
+                  begin
+                     CuBit.Futex_Locks.Lock (State_Lock);
+                     F_Len  := Target_File_Len;
+                     Seek_S := Target_Seek_Sec;
+                     Dur_S  := Target_Dur_Sec;
+                     if F_Len > 0 then
+                        F_Buf (1 .. F_Len) := Target_File (1 .. F_Len);
+                     end if;
+                     CuBit.Futex_Locks.Unlock (State_Lock);
+                     if F_Len > 0 then
+                        Stream_Local_File (F_Buf (1 .. F_Len), Seek_S, Dur_S, My_Gen);
+                     end if;
+                  end;
+               else
+                  declare
+                     H_Buf  : String (1 .. 128);
+                     H_Len  : Natural := 0;
+                     Port_V : Positive := 443;
+                     P_Buf  : String (1 .. 128);
+                     P_Len  : Natural := 0;
+                  begin
+                     CuBit.Futex_Locks.Lock (State_Lock);
+                     H_Len  := Target_Host_Len;
+                     H_Buf (1 .. H_Len) := Target_Host (1 .. H_Len);
+                     Port_V := Target_Port;
+                     P_Len  := Target_Path_Len;
+                     P_Buf (1 .. P_Len) := Target_Path (1 .. P_Len);
+                     CuBit.Futex_Locks.Unlock (State_Lock);
 
-                  if H_Len > 0 and then P_Len > 0 then
-                     Stream_One_Session (H_Buf (1 .. H_Len), Port_V, P_Buf (1 .. P_Len), My_Gen);
-                  end if;
-                  if CuBit.Atomics.Load_Acquire_32 (Stream_Gen'Address) = My_Gen
-                    and then not Want_Live
-                  then
-                     Net_State := State_Idle;
-                  end if;
-               end;
+                     if H_Len > 0 and then P_Len > 0 then
+                        Stream_One_Session (H_Buf (1 .. H_Len), Port_V, P_Buf (1 .. P_Len), My_Gen);
+                     end if;
+                  end;
+               end if;
+               if CuBit.Atomics.Load_Acquire_32 (Stream_Gen'Address) = My_Gen
+                 and then not Want_Live
+               then
+                  Net_State := State_Idle;
+               end if;
             end if;
          end;
       end loop;
@@ -1232,6 +1849,7 @@ package body Music_Stream is
 
    procedure Start
      (TLS_Endpoint : CuBit.Handles.Endpoint;
+      FS_Endpoint  : CuBit.Handles.Endpoint;
       Audio_Stream : CuBit.Audio.StreamHandle)
    is
       OK1, OK2 : Boolean;
@@ -1240,6 +1858,7 @@ package body Music_Stream is
          return;
       end if;
       TLS_EP     := TLS_Endpoint;
+      FS_EP      := FS_Endpoint;
       Out_Stream := Audio_Stream;
       Stopping   := False;
       Started    := True;
@@ -1284,13 +1903,71 @@ package body Music_Stream is
       AC.Set_Text (Last_Err, "");
       CuBit.Futex_Locks.Unlock (State_Lock);
 
-      Paused_Flg := False;
-      Want_Live  := True;
-      Net_State  := State_Connecting;
+      Paused_Flg    := False;
+      Is_Local_File := False;
+      Source_EOF    := False;
+      Want_Live     := True;
+      Net_State     := State_Connecting;
       CuBit.Atomics.Store_Release_32 (Ring_Gen'Address, 0);
       Ignore_Gen := CuBit.Atomics.Fetch_Add_32 (Stream_Gen'Address, 1, CuBit.Atomics.Acq_Rel);
       CuBit.Futex_Locks.Signal (Net_Wake);
    end Tune_Live_URL;
+
+   procedure Play_Local_File
+     (Path      : String;
+      Start_Sec : Natural := 0;
+      Dur_Sec   : Natural := 0)
+   is
+      N          : constant Natural := Natural'Min (Path'Length, Target_File'Length);
+      Ignore_Gen : Unsigned_32;
+      pragma Unreferenced (Ignore_Gen);
+   begin
+      if N = 0 then
+         return;
+      end if;
+      CuBit.Futex_Locks.Lock (State_Lock);
+      Target_File := [others => ' '];
+      Target_File (1 .. N) := Path (Path'First .. Path'First + N - 1);
+      Target_File_Len := N;
+      Target_Seek_Sec := Start_Sec;
+      Target_Dur_Sec  := Dur_Sec;
+      Pending_Meta    := False;
+      AC.Set_Text (Last_Err, "");
+      CuBit.Futex_Locks.Unlock (State_Lock);
+
+      Paused_Flg    := False;
+      Is_Local_File := True;
+      Source_EOF    := False;
+      Want_Live     := True;
+      Net_State     := State_Buffering;
+      CuBit.Atomics.Store_Release_32 (Ring_Gen'Address, 0);
+      Ignore_Gen := CuBit.Atomics.Fetch_Add_32 (Stream_Gen'Address, 1, CuBit.Atomics.Acq_Rel);
+      CuBit.Futex_Locks.Signal (Net_Wake);
+   end Play_Local_File;
+
+   procedure Seek_Local_Sec
+     (Sec     : Natural;
+      Dur_Sec : Natural)
+   is
+      Ignore_Gen : Unsigned_32;
+      pragma Unreferenced (Ignore_Gen);
+   begin
+      if not Is_Local_File then
+         return;
+      end if;
+      CuBit.Futex_Locks.Lock (State_Lock);
+      Target_Seek_Sec := Sec;
+      Target_Dur_Sec  := Dur_Sec;
+      CuBit.Futex_Locks.Unlock (State_Lock);
+
+      Source_EOF := False;
+      if not Paused_Flg then
+         Net_State := State_Buffering;
+      end if;
+      CuBit.Atomics.Store_Release_32 (Ring_Gen'Address, 0);
+      Ignore_Gen := CuBit.Atomics.Fetch_Add_32 (Stream_Gen'Address, 1, CuBit.Atomics.Acq_Rel);
+      CuBit.Futex_Locks.Signal (Net_Wake);
+   end Seek_Local_Sec;
 
    procedure Set_Paused (Paused : Boolean) is
    begin
@@ -1298,7 +1975,11 @@ package body Music_Stream is
       if Paused and then Want_Live then
          Net_State := State_Paused;
       elsif not Paused and then Want_Live then
-         Net_State := (if Ring_Count >= PREBUFFER_FRAMES then State_Live else State_Buffering);
+         declare
+            Min_F : constant Natural := (if Is_Local_File then 4_800 else PREBUFFER_FRAMES);
+         begin
+            Net_State := (if Ring_Count >= Min_F or else Source_EOF then State_Live else State_Buffering);
+         end;
       end if;
    end Set_Paused;
 
@@ -1306,9 +1987,11 @@ package body Music_Stream is
       Ignore_Gen : Unsigned_32;
       pragma Unreferenced (Ignore_Gen);
    begin
-      Want_Live  := False;
-      Paused_Flg := False;
-      Net_State  := State_Idle;
+      Want_Live     := False;
+      Is_Local_File := False;
+      Source_EOF    := False;
+      Paused_Flg    := False;
+      Net_State     := State_Idle;
       CuBit.Atomics.Store_Release_32 (Ring_Gen'Address, 0);
       Ignore_Gen := CuBit.Atomics.Fetch_Add_32 (Stream_Gen'Address, 1, CuBit.Atomics.Acq_Rel);
       CuBit.Futex_Locks.Signal (Net_Wake);

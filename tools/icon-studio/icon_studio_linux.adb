@@ -7,8 +7,8 @@ with Ada.Text_IO;
 with Interfaces; use Interfaces;
 with Interfaces.C; use Interfaces.C;
 with System;
-with CuBit.CVIF;
-with CuBit.CVIF.Codec;
+with CVIF;
+with CVIF.Codec;
 with CuBit.Keys;
 with CuBit.UI;
 with CuBit.UI.Controls;
@@ -22,7 +22,7 @@ with Icon_Studio_View;
 --    tools/icon-studio/run.sh [file.cvif | applications.cvif]
 --    tools/icon-studio/run.sh --test [pack.cvif]
 procedure Icon_Studio_Linux is
-   package CC  renames CuBit.CVIF.Codec;
+   package CC  renames CVIF.Codec;
    package K   renames CuBit.Keys;
    package UI  renames CuBit.UI;
    package M   renames Icon_Studio_Model;
@@ -474,19 +474,19 @@ procedure Icon_Studio_Linux is
       --  2b. Verify keyboard Right arrow nudges selected layer by 1px (+8 fixed)
       if View.Studio.Selected_Layer in 1 .. View.Studio.Program.Cmd_Count then
          declare
-            Cmd0 : constant CuBit.CVIF.Command := View.Studio.Program.Cmds (View.Studio.Selected_Layer);
+            Cmd0 : constant CVIF.Command := View.Studio.Program.Cmds (View.Studio.Selected_Layer);
          begin
             V.Handle_Key (View, K."+" (K.Right), Handled, Action);
             declare
-               Cmd1 : constant CuBit.CVIF.Command := View.Studio.Program.Cmds (View.Studio.Selected_Layer);
-               use type CuBit.CVIF.Shape_Kind;
+               Cmd1 : constant CVIF.Command := View.Studio.Program.Cmds (View.Studio.Selected_Layer);
+               use type CVIF.Shape_Kind;
             begin
-               if Cmd0.Kind in CuBit.CVIF.Shape_Polygon | CuBit.CVIF.Shape_Polyline then
-                  if Cmd1.Verts (1).X /= Cmd0.Verts (1).X + CuBit.CVIF.Unit_Scale then
+               if Cmd0.Kind in CVIF.Shape_Polygon | CVIF.Shape_Polyline then
+                  if Cmd1.Verts (1).X /= Cmd0.Verts (1).X + CVIF.Unit_Scale then
                      Ada.Text_IO.Put_Line ("FAIL: Right arrow did not nudge polygon vertex by 1px");
                      raise Program_Error;
                   end if;
-               elsif Cmd1.X /= Cmd0.X + CuBit.CVIF.Unit_Scale then
+               elsif Cmd1.X /= Cmd0.X + CVIF.Unit_Scale then
                   Ada.Text_IO.Put_Line ("FAIL: Right arrow did not nudge shape origin by 1px");
                   raise Program_Error;
                end if;
@@ -504,7 +504,7 @@ procedure Icon_Studio_Linux is
          Saved_Cmds : Natural;
          Reload_V   : V.View_State;
       begin
-         M.Add_Shape_At (View.Studio, CuBit.CVIF.Shape_Bezier_Fill, 192, 192);
+         M.Add_Shape_At (View.Studio, CVIF.Shape_Bezier_Fill, 192, 192);
          Saved_Cmds := View.Studio.Program.Cmd_Count;
 
          V.Handle_Key (View, K."+" (K."+" (K.Ctrl, K.Shift), K.S), Handled, Action);
@@ -537,7 +537,7 @@ procedure Icon_Studio_Linux is
          if Arg_Path'Length > 0 then
             Load_File (View, Arg_Path);
             if Has_Pack then
-               M.Add_Shape_At (View.Studio, CuBit.CVIF.Shape_Bezier_Fill, 192, 192);
+               M.Add_Shape_At (View.Studio, CVIF.Shape_Bezier_Fill, 192, 192);
                Save_Pack_To (View, Tmp_Pack);
                if not Ada.Directories.Exists (Tmp_Pack) then
                   Ada.Text_IO.Put_Line ("FAIL: Save_Pack_To did not write " & Tmp_Pack);

@@ -3,6 +3,7 @@ with "../../userspace/allocator/allocator_runtime_host.gpr";
 --  (userspace/apps/calculator) with the calculator core, the real toolkit
 --  and fonts on Linux, and an in-memory clipboard (view/).
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 project Calc_View is
    for Languages use ("Ada");
    for Source_Dirs use ("view", "build/source", "../../userspace/apps/calculator", "../../userspace/lib/calc",

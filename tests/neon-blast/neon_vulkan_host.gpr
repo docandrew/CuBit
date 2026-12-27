@@ -3,6 +3,7 @@ with "../../userspace/allocator/allocator_runtime_host.gpr";
 --  the GPU canvas widget's host device (lavapipe) and the game's Vulkan
 --  renderer. Not a CuBit or Intel hardware result.
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 project Neon_Vulkan_Host is
    for Languages use ("Ada");
    for Source_Dirs use (".", "host", "../gpu-canvas/host", "../gpu-canvas/build/source",

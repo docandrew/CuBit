@@ -77,6 +77,7 @@
 (type Library (record
   (name String) (origin Library_Origin Library_Origin.Repository)
   (code Library_Code Library_Code.Program_Code)
+  (libraries (List String) [])
   (sources (List String) []) (units (List Unit_Code) []) (archives (List String) [])))
 
 # The trees a build host runs steps with: its compiler (gcc, gnatbind) and

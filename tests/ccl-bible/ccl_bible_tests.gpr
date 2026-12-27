@@ -4,6 +4,7 @@ with "../../userspace/ccl/cubit_shared.gpr";
 --  CCL session engine and the console view, the images read from
 --  CCL_BIBLE_DIR by the hosted CCL_Bible_Source.
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 with "../../userspace/lib/tls/sparktls_host.gpr";
 project CCL_Bible_Tests is
    for Source_Dirs use (".", "../../userspace/lib/lexicon", "../../userspace/lib/bible", "../../userspace/ccl/src",

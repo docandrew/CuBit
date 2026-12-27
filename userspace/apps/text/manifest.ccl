@@ -15,4 +15,5 @@
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/")
     # Recovery copies of unsaved work at shutdown (CuBit.UI.Recovery).
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/Recovery/com.cubit.text/")
-    (filesystem [File_Right.Read] "@system/")])
+    (filesystem [File_Right.Read] "@system/")
+    (filesystem [File_Right.Read] "@vmhost/")])

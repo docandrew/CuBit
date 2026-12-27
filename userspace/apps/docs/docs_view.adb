@@ -8,7 +8,7 @@
 --  (docs.app, APP-010.13) built on CuBit.UI.Boxes + CuBit.UI.Boxes.Render.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Accessibility;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Icon_Catalogs;
@@ -22,7 +22,7 @@ package body Docs_View is
    package A11y     renames CuBit.UI.Accessibility;
    package BR       renames CuBit.UI.Boxes.Render;
    package Catalogs renames CuBit.UI.Icon_Catalogs;
-   package Codec    renames CuBit.CVIF.Codec;
+   package Codec    renames CVIF.Codec;
    package Ctrls    renames CuBit.UI.Controls;
    package Icons    renames CuBit.UI.Icons;
    package Menus    renames CuBit.UI.Menus;

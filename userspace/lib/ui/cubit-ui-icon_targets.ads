@@ -1,4 +1,4 @@
-with CuBit.CVIF;
+with CVIF;
 with CuBit.UI.Icon_Badges;
 with CuBit.UI.Icons;
 
@@ -13,7 +13,7 @@ private package CuBit.UI.Icon_Targets is
 
    function Resolve
      (C : Canvas; Bounds : Rect; Badge : Icon_Badges.Badge;
-      Limit : Positive := CuBit.CVIF.Max_Render_Edge) return Target;
+      Limit : Positive := CVIF.Max_Render_Edge) return Target;
 
    --  Share the exact raster between normal and decorated drawing. A
    --  generic underlay lets effects read its alpha without a second copy.
@@ -22,5 +22,5 @@ private package CuBit.UI.Icon_Targets is
    procedure Draw_Dense
      (T : Target; Obj : in out Icons.Icon_Object; Enabled, Use_Tint : Boolean; Tint : Color)
      with Pre => T.Square.w > Obj.Max_Edge and then T.Square.w <= 2 * Obj.Max_Edge
-       and then T.Square.w <= CuBit.CVIF.Max_Render_Edge;
+       and then T.Square.w <= CVIF.Max_Render_Edge;
 end CuBit.UI.Icon_Targets;

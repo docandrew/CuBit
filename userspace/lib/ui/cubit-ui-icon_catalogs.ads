@@ -1,7 +1,7 @@
 --  Local handles for immutable CVIF catalogs. Keep symbolic names in files
 --  and messages. A custom reference is valid only in the context that issued it.
 pragma Ada_2022;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Icon_Badges;
 with CuBit.UI.Icon_Ribbons;
 with CuBit.UI.Icons;
@@ -9,7 +9,7 @@ with CuBit.UI.Icon_Effects;
 with Interfaces;
 
 package CuBit.UI.Icon_Catalogs is
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    type Icon_Ref is private;
    No_Icon : constant Icon_Ref;
    subtype Catalog_ID is Interfaces.Unsigned_16 range 0 .. 16;

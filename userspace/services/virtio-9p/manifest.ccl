@@ -1,0 +1,18 @@
+# virtio-9p.drv's authority (docs/ccl-driver-manifests.md, CAP-002).
+# devmgr maps the modern register BAR, allocates the DMA region and MSI-X
+# entry 0, configures the driver, and hands its endpoint to filesystem.svc
+# as a host-share volume (@vmhost).
+(Executable_Manifest
+  identity => "com.cubit.virtio-9p"
+  version => "0.1.0"
+  # 0x1AF4:0x1009 (transitional virtio-9p-pci) and 0x1AF4:0x1049 (modern).
+  drives => [
+    (Device_Match.PCI_IDs (PCI_IDs 0x1AF4 0x1009 0x1009))
+    (Device_Match.PCI_IDs (PCI_IDs 0x1AF4 0x1049 0x1049))]
+  requests => [
+    (device-memory "registers" 4 65536 Access.Read_Write)
+    (interrupt "device" Interrupt_Mode.MSI_X 1)
+    (dma "io" 524288)
+    (service "device-manager" "ready")
+    (service "logstore" "logstore")]
+  optional => ["device" "logstore"])

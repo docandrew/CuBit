@@ -10,7 +10,7 @@
 --  notes.app To-Do checkboxes, contextual help bubbles, and auto-sized modals.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Accessibility;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Status_Lines;
@@ -20,7 +20,7 @@ with CuBit.UI_Metrics;
 package body Calendar_View is
    package A11y    renames CuBit.UI.Accessibility;
    package BR      renames CuBit.UI.Boxes.Render;
-   package Codec   renames CuBit.CVIF.Codec;
+   package Codec   renames CVIF.Codec;
    package Icons   renames CuBit.UI.Icons;
    package Keys    renames CuBit.Keys;
    package Metrics renames CuBit.UI_Metrics;

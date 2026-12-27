@@ -24,13 +24,27 @@
     (Code_Profile "crate" (Ada_Code language => Ada_Language.Ada_2022
        checks => Checks.Suppressed value_range_propagation => false warnings => Warnings.Suppressed))]
   libraries => [
+    # CVIF v1 vector icon engine, codec, badges, and stock icon pack
+    # (github.com/cubit-os/cvif), fetched at the commit flake.nix pins.
+    (Library name => "cvif"
+      origin => (fetch_tar_gz
+        "https://codeload.github.com/cubit-os/cvif/tar.gz/f64364af25655b7f3187aebc0562231293d73d26"
+        (SHA256_Digest 0x37673980 0x93c7f56c 0x6e4d98d0 0xf64556b0
+                       0x132ada00 0xaf78e6ee 0xcde54966 0x15819b75))
+      code => (Library_Code.Profile "crate")
+      sources => ["src" "icons/packs" "icons/cvif/symbols"]
+      units => [(Unit_Code ["cvif.adb" "cvif-badges.adb"] "proved")])
     # The UI toolkit, compiled into each application that uses it, with
-    # the font library built by userspace/rust (make ui-fonts-native).
+    # the font library built by userspace/rust (make ui-fonts-native) and
+    # the external CVIF library.
     (Library name => "ui-toolkit"
-      sources => ["userspace/lib/ui" "userspace/lib/input" "userspace/lib/theme"
+      libraries => ["cvif"]
+      sources => ["userspace/lib/ui" "userspace/lib/ui/cvif_embed/spec" "userspace/lib/ui/cvif_embed/ccl"
+                  "userspace/lib/input" "userspace/lib/theme"
                   "userspace/lib/compositor" "userspace/lib/display" "userspace/allocator/src"
                   "userspace/lib/foundation" "userspace/lib/foundation/contracts"
                   "userspace/lib/foundation/native" "userspace/lib/foundation/clients/desktop"
+                  "userspace/lib/foundation/clients/file_picker"
                   "userspace/lib/foundation/clients/filesystem"]
       units => [(Unit_Code ["client_raster.adb" "client_glyph_blend.adb"] "pixel-loop")]
       archives => ["userspace/rust/build/font-native/libcubit_fonts.a"])
@@ -74,6 +88,18 @@
     (Library name => "wifi-crypto"
       code => (Library_Code.Profile "proved")
       sources => ["userspace/lib/wifi/crypto"])
+    # Shared modern VirtIO 1.0+ PCI transport & SPARK-verified split queue.
+    (Library name => "virtio"
+      sources => ["userspace/lib/virtio"])
+    # SPARK-verified 9P2000.L wire codec & host-share IPC protocol.
+    (Library name => "ninep"
+      sources => ["userspace/lib/ninep"])
+    # SPARK-verified SPICE/QEMU VDAgent wire codec (guest clipboard).
+    (Library name => "vdagent"
+      sources => ["userspace/lib/vdagent"])
+    # SPARK-verified strictly-allowlisted QEMU Guest Agent JSON codec.
+    (Library name => "qga"
+      sources => ["userspace/lib/qga"])
     # In-process register capture for CuBit.Debug_Stub.Checkpoint.
     (Library name => "debug-stub-capture"
       sources => ["userspace/lib/debug/stub/x86_64"])])

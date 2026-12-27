@@ -54,7 +54,7 @@ with CuBit.Secrets_Enroll_Protocol;
 with CuBit.Login_Helper_Protocol;
 with CuBit.TLS_Protocol;
 with CuBit.Settings;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI;
 with CuBit.UI.App;
 with CuBit.UI.Boxes;
@@ -107,7 +107,7 @@ procedure Main is
    package Tips  renames CuBit.UI.Tooltips;
    package CH    renames CuBit.UI.Context_Help;
    package MD    renames CuBit.UI.Message_Dialogs;
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    package Menus renames CuBit.UI.Menus;
    package Metrics renames CuBit.UI_Metrics;
    package B     renames CuBit.UI.Boxes;

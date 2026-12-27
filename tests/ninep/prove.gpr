@@ -1,0 +1,15 @@
+--  SPARK proof (level 2) over CuBit.NineP_Codec (9P2000.L wire codec).
+project Prove is
+   for Source_Dirs use ("build/links");
+   for Source_Files use
+     ("cubit.ads",
+      "cubit-ninep_codec.ads",
+      "cubit-ninep_codec.adb");
+   for Object_Dir use "build/prove";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnatwa", "-gnatwe");
+   end Compiler;
+   package Prove is
+      for Proof_Switches ("Ada") use ("-j0", "--level=2", "--checks-as-errors=on");
+   end Prove;
+end Prove;

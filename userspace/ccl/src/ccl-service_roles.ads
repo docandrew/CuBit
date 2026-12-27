@@ -49,6 +49,7 @@ package CCL.Service_Roles with SPARK_Mode, Pure is
          when 78 => TCB_Hardware,
          when 79 => TCB_Hardware,
          when 80 => TCB_Hardware,
+         when 81 => TCB_Hardware,
          when others => Standard_Role);
 
    procedure Lookup_Service

@@ -1,4 +1,5 @@
 with "../../userspace/allocator/allocator_runtime_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 with "../../userspace/lib/ui/fonts_host.gpr";
 with "sdl/icon_sdl.gpr";
 
@@ -22,7 +23,6 @@ project Icon_Studio_Host is
    package Compiler is
       for Default_Switches ("Ada") use ("-O2", "-g", "-gnat2022", "-gnata", "-gnatwa", "-gnatwJ");
       --  SPARK-proved pixel/raster and UI hot loops compile without assertion overhead.
-      for Switches ("cubit-cvif.adb") use ("-O3", "-gnat2022", "-gnatp", "-gnatwa");
       for Switches ("cubit-ui.adb") use ("-O3", "-gnat2022", "-gnatp", "-gnatwa");
       for Switches ("cubit-ui-widgets.adb") use ("-O3", "-gnat2022", "-gnatp", "-gnatwa");
       for Switches ("cubit-ui-tables.adb") use ("-O3", "-gnat2022", "-gnatp", "-gnatwa");

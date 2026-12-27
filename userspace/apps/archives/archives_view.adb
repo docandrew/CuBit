@@ -11,7 +11,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Archive;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Accessibility;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Busy_Bars;
@@ -26,7 +26,7 @@ package body Archives_View is
    package UI       renames CuBit.UI;
    package BR       renames CuBit.UI.Boxes.Render;
    package Catalogs renames CuBit.UI.Icon_Catalogs;
-   package Codec    renames CuBit.CVIF.Codec;
+   package Codec    renames CVIF.Codec;
    package Ctrls    renames CuBit.UI.Controls;
    package Combo    renames CuBit.UI.Combo_Boxes;
    package Icons    renames CuBit.UI.Icons;

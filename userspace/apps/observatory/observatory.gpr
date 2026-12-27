@@ -1,4 +1,5 @@
 with "../../lib/ui/fonts_native.gpr";
+with "../../lib/ui/cvif_cubit.gpr";
 with "../../lib/ui/toolkit_flags.gpr";
 project Observatory is
    for Languages use ("Ada");

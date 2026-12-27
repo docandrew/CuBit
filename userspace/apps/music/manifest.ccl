@@ -10,11 +10,13 @@
     (service "mixer" "mixer")
     (service "tls" "tls")
     (service "config" "config")
-    (service "filesystem" "filesystem")]
-  optional => ["mixer" "tls" "filesystem"]
+    (service "filesystem" "filesystem")
+    (service "file-picker" "file-picker")]
+  optional => ["mixer" "tls" "filesystem" "file-picker"]
   scopes => [
     (config [File_Right.Read File_Right.Write] "music-app.stations")
     (filesystem [File_Right.Read] "@system/Assets/cubit-radio/")
+    (filesystem [File_Right.Read] "@vmhost/")
     (filesystem [File_Right.Read] "@home/")
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Music/")
     (tls "*:443")

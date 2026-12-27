@@ -1,5 +1,6 @@
 with "../../cubit_arch.gpr";
 with "../../lib/ui/fonts_native.gpr";
+with "../../lib/ui/cvif_cubit.gpr";
 with "../../lib/ui/toolkit_flags.gpr";
 with "../../lib/tls/sparktls_cubit.gpr";
 project Desktop is

@@ -24,6 +24,8 @@
   (file bootstrap "ata" "ata.drv")
   (file bootstrap "nvme" "nvme.drv")
   (file bootstrap "virtio-input" "virtio-input.drv")
+  (file bootstrap "virtio-9p" "virtio-9p.drv")
+  (file bootstrap "virtio-serial" "virtio-serial.drv")
   (file bootstrap "live-rw" "live-rw.ext2")
   (file optical "netstack" "apps/netstack.svc")
   (file optical "virtio-net" "apps/virtio-net.drv")
@@ -71,6 +73,8 @@
   (file optical "clock" "apps/clock.svc")
   (file optical "display" "apps/display.svc")
   (file optical "desktop" "apps/desktop.svc")
+  (file optical "file-picker" "apps/file-picker.app")
+  (file optical "guest-tools" "apps/guest-tools.svc")
   (file optical "ccl-workbench" "apps/ccl-workbench.app")
   (file optical "ccl-console" "apps/ccl-console.app")
   # Networking, trust store, secrets, and local/cloud AI services.

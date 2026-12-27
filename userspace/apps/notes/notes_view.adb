@@ -10,7 +10,7 @@
 --  To-Do checkboxes, and aligned @due(...) readouts.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Accessibility;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Icon_Catalogs;
@@ -23,7 +23,7 @@ package body Notes_View is
    package A11y     renames CuBit.UI.Accessibility;
    package BR       renames CuBit.UI.Boxes.Render;
    package Catalogs renames CuBit.UI.Icon_Catalogs;
-   package Codec    renames CuBit.CVIF.Codec;
+   package Codec    renames CVIF.Codec;
    package Icons    renames CuBit.UI.Icons;
    package Keys     renames CuBit.Keys;
    package Metrics  renames CuBit.UI_Metrics;

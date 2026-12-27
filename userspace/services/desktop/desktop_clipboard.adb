@@ -7,6 +7,7 @@ with Clipboard_Gestures;
 with Clipboard_Chords;
 with Clipboard_Domain_Policy;
 with Compositor_Clipboard_Protocol;
+with CuBit.Guest_Clipboard_Protocol;
 with Desktop_Logs;
 with Desktop_Trust_Domains;
 
@@ -21,6 +22,7 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
    use type CDP.Paste_Outcome;
    use type DI.Domain_Identity;
    package P renames Compositor_Clipboard_Protocol;
+   package GCP renames CuBit.Guest_Clipboard_Protocol;
    package DP renames CuBit.Desktop_Protocol;
    package MO renames CuBit.Handles.Memory_Objects;
    use type CS.Entry_Name, CS.Sensitivity, CS.Offer_Outcome,
@@ -36,6 +38,9 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
    Tickets : G.State;
    Transfer : CDP.Transfer_Token := CDP.No_Transfer_Token;
    Strict_Mode : Boolean := False;
+   --  Tracks the Entry_Name of the last host-pushed clipboard item so
+   --  Bidirectional mode never echoes host text back to the host.
+   Last_Host_Entry : CS.Entry_Name := CS.No_Entry;
    --  Content passes through here between the client's window and the
    --  store, and is zeroed after every request: no secret lingers.
    Staging : CS.Payload_Bytes := [others => 0];
@@ -43,7 +48,9 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
    subtype Window_Bytes is CS.Payload_Bytes;
 
    function Handles (Label : Unsigned_32) return Boolean is
-     (Label = P.Offer_Label or else Label = P.Paste_Label);
+     (Label = P.Offer_Label or else Label = P.Paste_Label
+      or else Label = GCP.Op_Host_Push_Text
+      or else Label = GCP.Op_Host_Poll_Guest);
 
    procedure Note_Key
      (Surface : Unsigned_64; Key : CuBit.Keys.Key; Modifiers : Unsigned_64;
@@ -376,6 +383,131 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
       end case;
    end Handle_Paste;
 
+   function Guest_Reply
+     (Label : Unsigned_32; W0 : Unsigned_64 := 0; W1 : Unsigned_64 := 0;
+      Len   : Unsigned_8 := 0) return CuBit.Messages.Message
+   is
+   begin
+      return
+        (tag => (label => Label, length => Len, protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0, words => [0 => W0, 1 => W1, others => 0],
+         senderDomain => <>);
+   end Guest_Reply;
+
+   function Handle_Host_Push_Text
+     (From : CuBit.Messages.Process_ID; Request : CuBit.Messages.Message;
+      Now  : Unsigned_64) return CuBit.Messages.Message
+   is
+      Len          : constant Unsigned_64 := Request.words (0);
+      Buf_Mem      : MO.Memory := MO.No_Memory;
+      Mapped       : System.Address;
+      Mapped_Bytes : Unsigned_64;
+      Acquired     : Boolean;
+      Shape        : CS.Layout;
+      Name         : CS.Entry_Name;
+      Outcome      : CS.Offer_Outcome;
+   begin
+      if Request.senderDomain /= DI.System_Domain or else DTD.Is_Locked then
+         return Guest_Reply (GCP.Reply_Denied);
+      end if;
+      if Request.tag.length < 1 or else Len = 0
+        or else Len > Unsigned_64 (CS.Maximum_Payload)
+      then
+         return Guest_Reply (GCP.Reply_Err);
+      end if;
+      CuBit.Memory_Loans.Map_Offered
+        (From => From, Min_Bytes => Len, Writable => False,
+         Mem => Buf_Mem, Base => Mapped, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
+      if not Acquired or else Mapped = System.Null_Address then
+         return Guest_Reply (GCP.Reply_Denied);
+      end if;
+      declare
+         Count  : constant CS.Payload_Length := CS.Payload_Length (Len);
+         Window : Window_Bytes with Import, Volatile, Address => Mapped;
+      begin
+         for I in 1 .. Count loop
+            Staging (I) := Window (I);
+         end loop;
+         CuBit.Memory_Loans.Close_Mapped (Buf_Mem);
+         Shape := (Type_Length => 0, Text_Length => Count, CCL_Length => 0);
+         --  Host clipboard text enters as Ordinary, unranked (Owner_Rank = 0),
+         --  System_Domain. Guest apps still require a live Ctrl+V gesture to paste.
+         CS.Offer
+           (History, CS.Source_Identity (CuBit.Messages.To_Word (From)),
+            CS.Millisecond (Now), CS.Ordinary, Shape, Staging, Name, Outcome,
+            Owner_Domain => DI.To_Word (DI.System_Domain),
+            Owner_Rank   => 0);
+         Staging := [others => 0];
+      end;
+      if Outcome = CS.Stored then
+         Last_Host_Entry := Name;
+         Desktop_Logs.Write ("desktop: host clipboard push entry=" &
+           Name'Image & " bytes=" & Len'Image & LF);
+         return Guest_Reply (GCP.Reply_OK, W0 => Unsigned_64 (Name), Len => 1);
+      else
+         return Guest_Reply (GCP.Reply_Err);
+      end if;
+   end Handle_Host_Push_Text;
+
+   function Handle_Host_Poll_Guest
+     (From : CuBit.Messages.Process_ID; Request : CuBit.Messages.Message)
+      return CuBit.Messages.Message
+   is
+      Last_Seen    : constant CS.Entry_Name :=
+        (if Request.tag.length >= 1 then CS.Entry_Name (Request.words (0)) else CS.No_Entry);
+      Cur          : CS.Slot_Count;
+      Meta         : CS.Metadata;
+      Buf_Mem      : MO.Memory := MO.No_Memory;
+      Mapped       : System.Address;
+      Mapped_Bytes : Unsigned_64;
+      Acquired     : Boolean;
+   begin
+      if Request.senderDomain /= DI.System_Domain or else DTD.Is_Locked then
+         return Guest_Reply (GCP.Reply_Denied);
+      end if;
+      Cur := CS.Current (History);
+      if CS."=" (Cur, 0) then
+         return Guest_Reply (GCP.Reply_Nothing_New);
+      end if;
+      Meta := CS.Info (History, Cur);
+      --  Security boundary (never relaxed):
+      --  1. Never export Sensitive (secret) clipboard items to the VM host.
+      --  2. Never export classified (Owner_Rank > 0) domain entries to the host.
+      --  3. Never echo host-originated items back to the host.
+      if Meta.Kind = CS.Sensitive
+        or else Meta.Owner_Rank > 0
+        or else Meta.Name = Last_Host_Entry
+        or else Meta.Name = Last_Seen
+        or else Meta.Shape.Text_Length = 0
+      then
+         return Guest_Reply (GCP.Reply_Nothing_New);
+      end if;
+      declare
+         Text_Start : constant CS.Payload_Length := Meta.Shape.Type_Length;
+         Text_Len   : constant CS.Payload_Length := Meta.Shape.Text_Length;
+      begin
+         CuBit.Memory_Loans.Map_Offered
+           (From => From, Min_Bytes => Unsigned_64 (Text_Len), Writable => True,
+            Mem => Buf_Mem, Base => Mapped, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
+         if not Acquired or else Mapped = System.Null_Address then
+            return Guest_Reply (GCP.Reply_Denied);
+         end if;
+         declare
+            Window : Window_Bytes with Import, Volatile, Address => Mapped;
+         begin
+            for I in 1 .. Text_Len loop
+               Window (I) := CS.Byte (History, Cur, Text_Start + I);
+            end loop;
+         end;
+         CuBit.Memory_Loans.Close_Mapped (Buf_Mem);
+         return Guest_Reply
+           (GCP.Reply_OK,
+            W0  => Unsigned_64 (Meta.Name),
+            W1  => Unsigned_64 (Text_Len),
+            Len => 2);
+      end;
+   end Handle_Host_Poll_Guest;
+
    function Handle
      (From        : CuBit.Messages.Process_ID;
       Request     : CuBit.Messages.Message;
@@ -385,6 +517,10 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
    begin
       if Request.tag.label = P.Offer_Label then
          return Handle_Offer (From, Request, Focus, Focus_Owner, Now);
+      elsif Request.tag.label = GCP.Op_Host_Push_Text then
+         return Handle_Host_Push_Text (From, Request, Now);
+      elsif Request.tag.label = GCP.Op_Host_Poll_Guest then
+         return Handle_Host_Poll_Guest (From, Request);
       else
          return Handle_Paste (From, Request, Focus, Focus_Owner, Now);
       end if;

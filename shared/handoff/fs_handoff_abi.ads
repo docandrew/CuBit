@@ -131,9 +131,10 @@ package FS_Handoff_ABI with SPARK_Mode, Pure is
    Handle_Flag_Retired     : constant Unsigned_8 := 16#02#;
    Handle_Flag_Parked_Idle : constant Unsigned_8 := 16#04#;
 
-   FS_Kind_CPIO : constant Unsigned_8 := 0;
-   FS_Kind_ISO  : constant Unsigned_8 := 1;
-   FS_Kind_EXT2 : constant Unsigned_8 := 2;
+   FS_Kind_CPIO  : constant Unsigned_8 := 0;
+   FS_Kind_ISO   : constant Unsigned_8 := 1;
+   FS_Kind_EXT2  : constant Unsigned_8 := 2;
+   FS_Kind_NineP : constant Unsigned_8 := 3;
 
    Obj_Kind_File      : constant Unsigned_8 := 0;
    Obj_Kind_Directory : constant Unsigned_8 := 1;
@@ -187,7 +188,7 @@ package FS_Handoff_ABI with SPARK_Mode, Pure is
      with Pre  => Off in Buf'Range and then Buf'Last - Off >= Handle_Record_Bytes - 1,
           Post => (if OK then Item.Slot < Max_Handles
                               and then Item.Generation >= 1
-                              and then Item.Filesystem_Kind <= FS_Kind_EXT2
+                              and then Item.Filesystem_Kind <= FS_Kind_NineP
                               and then Item.Object_Kind <= Obj_Kind_Directory
                               and then Item.Volume_Index in 1 .. Max_Volumes);
 

@@ -17,10 +17,12 @@
     (service "desktop" "desktop")
     (service "process-manager" "procmgr")
     (service "mixer" "mixer")
-    (service "filesystem" "filesystem")]
-  optional => ["desktop" "procmgr" "mixer" "filesystem"]
+    (service "filesystem" "filesystem")
+    (service "file-picker" "file-picker")]
+  optional => ["desktop" "procmgr" "mixer" "filesystem" "file-picker"]
   scopes => [
-    (filesystem [File_Right.Read] "@home/")]
+    (filesystem [File_Right.Read] "@home/")
+    (filesystem [File_Right.Read] "@vmhost/")]
   outlets => [
     (Outlet "com.cubit-os.stdmetric" Element.Metric_Records)
     (Outlet "com.cubit-os.video.playback" Element.Text pages => 4)])

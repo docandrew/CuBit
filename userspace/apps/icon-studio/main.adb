@@ -16,7 +16,7 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Console_Route;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.Handles;
 with CuBit.Handles.Startup;
 with CuBit.Keys;
@@ -35,7 +35,7 @@ with Startup;
 
 procedure Main is
    use ASCII;
-   package CC renames CuBit.CVIF.Codec;
+   package CC renames CVIF.Codec;
    package H  renames CuBit.Handles;
    package K  renames CuBit.Keys;
    package M  renames Icon_Studio_Model;

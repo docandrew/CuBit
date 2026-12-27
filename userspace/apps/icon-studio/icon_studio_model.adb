@@ -251,6 +251,13 @@ package body Icon_Studio_Model is
             C.Verts (2) := (SX, Clamp_Coord (SY - 24));
             C.Verts (3) := (Clamp_Coord (SX + 56), Clamp_Coord (SY + 24));
 
+         when CV.Shape_Ellipse =>
+            C.X := SX;
+            C.Y := SY;
+            C.W := 72;
+            C.H := 40;
+            C.Angle := 0;
+
          when CV.Shape_Bezier_Fill =>
             if S.Program.Seg_Total + 3 > CV.Max_Icon_Segments then
                Set_Status (S, "Bezier segment pool full (128 max)");
@@ -680,7 +687,7 @@ package body Icon_Studio_Model is
                      Cmd.Verts (I).X := Clamp_Coord (Integer (Cmd.Verts (I).X) + DX);
                      Cmd.Verts (I).Y := Clamp_Coord (Integer (Cmd.Verts (I).Y) + DY);
                   end loop;
-               when CV.Shape_RRect | CV.Shape_Circle =>
+               when CV.Shape_RRect | CV.Shape_Circle | CV.Shape_Ellipse =>
                   Cmd.X := Clamp_Coord (Integer (Cmd.X) + DX);
                   Cmd.Y := Clamp_Coord (Integer (Cmd.Y) + DY);
                when CV.Shape_Bezier_Fill | CV.Shape_Bezier_Stroke =>
@@ -757,6 +764,10 @@ package body Icon_Studio_Model is
             when CV.Shape_Circle =>
                Consider (Cmd.X, Cmd.Y, (Handle_Origin, 1));
                Consider (Cmd.X + Integer (Cmd.Radius), Cmd.Y, (Handle_Extent, 1));
+
+            when CV.Shape_Ellipse =>
+               Consider (Cmd.X, Cmd.Y, (Handle_Origin, 1));
+               Consider (Cmd.X + Integer (Cmd.W), Cmd.Y + Integer (Cmd.H), (Handle_Extent, 1));
 
             when CV.Shape_Bezier_Fill | CV.Shape_Bezier_Stroke =>
                Consider (Cmd.X, Cmd.Y, (Handle_Origin, 1));

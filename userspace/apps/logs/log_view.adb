@@ -1,4 +1,4 @@
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.Keys;
 with CuBit.UI_Metrics;
 with CuBit.Log_Records.Texts;
@@ -11,7 +11,7 @@ with CuBit.UI.Widgets;
 package body Log_View is
    package A11y  renames CuBit.UI.Accessibility;
    package BR    renames CuBit.UI.Boxes.Render;
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    package I     renames CuBit.UI.Icons;
    package K     renames CuBit.Keys;
    package LR    renames CuBit.Log_Records;

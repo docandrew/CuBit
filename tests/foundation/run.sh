@@ -150,6 +150,10 @@ MIGRATED_COMPONENTS=(
   "userspace/services/desktop/main.adb"
   "userspace/services/devmgr/main.adb"
   "userspace/services/procmgr/main.adb"
+  "userspace/services/virtio-9p/main.adb"
+  "userspace/services/virtio-serial/main.adb"
+  "userspace/services/guest-tools/main.adb"
+  "userspace/apps/vmhost-check/main.adb"
 )
 echo "[foundation] Checking MIGRATED_COMPONENTS (${#MIGRATED_COMPONENTS[@]}) Foundation instantiations..."
 
@@ -179,11 +183,13 @@ if [ "$prove" -eq 1 ]; then
   echo "[foundation] Running GNATprove Level 2 on pure Foundation contracts & policy..."
   alr exec -- gnatprove -P "$here/prove.gpr" -j2 --level=2 --checks-as-errors=on --report=fail \
     -u \
+    cubit-file_picker_codec.adb \
     cubit-foundation-authority_policy.adb \
     cubit-foundation-contracts-acpi.adb \
     cubit-foundation-contracts-config.adb \
     cubit-foundation-contracts-desktop.adb \
     cubit-foundation-contracts-display.adb \
+    cubit-foundation-contracts-file_picker.adb \
     cubit-foundation-contracts-filesystem.adb \
     cubit-foundation-contracts-hwkey.adb \
     cubit-foundation-contracts-installer.adb \

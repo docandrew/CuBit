@@ -2,7 +2,7 @@ pragma Ada_2022;
 with Ada.Unchecked_Deallocation;
 with System;
 with Client_Canvas_Geometry;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.Fonts;
 with CuBit.Keys;
 with CuBit.UI_Metrics;
@@ -33,7 +33,7 @@ package body Calc_Shells is
    package A11y     renames CuBit.UI.Accessibility;
    package B        renames CuBit.UI.Boxes;
    package BR       renames CuBit.UI.Boxes.Render;
-   package Codec    renames CuBit.CVIF.Codec;
+   package Codec    renames CVIF.Codec;
    package Controls renames CuBit.UI.Controls;
    package Editor   renames CuBit.UI.Editor;
    package I        renames CuBit.UI.Icons;

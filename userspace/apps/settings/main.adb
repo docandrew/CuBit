@@ -18,6 +18,7 @@ with CuBit.Bluetooth.Client;
 with CuBit.Bluetooth_Types;
 with CuBit.Clocks;
 with CuBit.Console_Route;
+with CuBit.Guest_Clipboard_Protocol;
 with CuBit.Handles;
 with CuBit.Handles.Startup;
 with CuBit.Interface_Activation;
@@ -589,6 +590,18 @@ procedure Main is
       end;
 
       --  5. Power profile (power.profile) & Screen Power (desktop.display.power)
+      declare
+         package GCP renames CuBit.Guest_Clipboard_Protocol;
+         G_R : constant Startup.Settings.Guest_Clipboard_Mode.Reading :=
+           Startup.Settings.Guest_Clipboard_Mode.Read;
+      begin
+         if G_R.Kind = Present then
+            View.Model.Guest_Clipboard_Mode := GCP.Parse_Mode (CuBit.Settings.Image (G_R.Item));
+         else
+            View.Model.Guest_Clipboard_Mode := GCP.Host_To_Guest;
+         end if;
+      end;
+
       declare
          package SP renames CuBit.Screen_Power;
          P_R    : constant Startup.Settings.Power_Profile.Reading :=
@@ -1410,6 +1423,20 @@ procedure Main is
             if not Accepted then
                View.Model.Snap_Busy := False;
             end if;
+         when V.Action_Save_Guest_Clipboard =>
+            declare
+               package GCP renames CuBit.Guest_Clipboard_Protocol;
+               Out_G : CuBit.Settings.Change_Outcome;
+            begin
+               Startup.Settings.Guest_Clipboard_Mode.Write
+                 (CuBit.Settings.To_Text (GCP.Mode_Text (View.Model.Guest_Clipboard_Mode)), Out_G);
+               if Out_G = CuBit.Settings.Done then
+                  M.Set_Status (View.Model, "VM guest clipboard: " &
+                                GCP.Mode_Text (View.Model.Guest_Clipboard_Mode));
+               else
+                  M.Set_Status (View.Model, "Could not save guest.clipboard-mode", Is_Error => True);
+               end if;
+            end;
          when V.Action_Refresh_Interfaces =>
             Refresh_Interfaces (Force_Rescan => False);
          when V.Action_Rescan_Interfaces =>

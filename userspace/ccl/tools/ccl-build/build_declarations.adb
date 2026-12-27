@@ -373,6 +373,7 @@ package body Build_Declarations is
             if Alternative (Object, Code) = "Profile" then
                L.Profile := To_Unbounded_String (Views.Text (Object, Views.Payload (Object, Code)));
             end if;
+            Texts (Object, Named (Object, Item, "libraries"), L.Libraries);
             Texts (Object, Named (Object, Item, "sources"), L.Sources);
             Unit_Codes (Object, Named (Object, Item, "units"), L.Units);
             Texts (Object, Named (Object, Item, "archives"), L.Archives);
@@ -723,10 +724,15 @@ package body Build_Declarations is
       Program.Binder := Profile.Binder;
       Add_Sources (Declared.Sources);
       Add_Units (Declared.Units);
-      for Name of Declared.Libraries loop
-         declare
+      declare
+         Seen_Libraries : String_Vectors.Vector;
+         procedure Add_Library (Name : String) is
             Found : Boolean := False;
          begin
+            if Seen_Libraries.Contains (Name) then
+               return;
+            end if;
+            Seen_Libraries.Append (Name);
             for L of Known.Libraries loop
                if To_String (L.Name) = Name then
                   Found := True;
@@ -750,14 +756,21 @@ package body Build_Declarations is
                      end loop;
                   end if;
                   Program.Archives.Append (Placed (L, L.Archives));
+                  for Dep of L.Libraries loop
+                     Add_Library (Dep);
+                  end loop;
                end if;
             end loop;
             if not Found then
                raise Declaration_Error with "build-catalog.ccl has no library """ & Name &
                  """ (it has: " & Known_Names (Libraries => True) & ")";
             end if;
-         end;
-      end loop;
+         end Add_Library;
+      begin
+         for Name of Declared.Libraries loop
+            Add_Library (Name);
+         end loop;
+      end;
       for A of Profile.Linker loop
          if A.Kind /= Manifest_Object or else Program.Manifest_Catalog /= No_Manifest then
             Program.Linker.Append (A);

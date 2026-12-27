@@ -2,6 +2,7 @@
 --  font layouts (run.sh). Proofs: text_fit_proof.gpr.
 with "../../userspace/allocator/allocator_runtime_host.gpr";
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 project Text_Fit_Tests is
    for Source_Dirs use (".", "../../userspace/lib/ui", "../../userspace/ccl/tools/ccl-ui-preview/host", "../../userspace/lib/display");
    for Source_Files use ("main.adb", "model_width.ads", "model_width.adb", "text_fit_model.ads",

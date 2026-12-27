@@ -1,4 +1,5 @@
 with "../../userspace/lib/ui/fonts_native.gpr";
+with "../../userspace/lib/ui/cvif_cubit.gpr";
 project Native_DPI_Client is
    Root := Native_DPI_Client'Project_Dir & "../../";
    for Languages use ("Ada");

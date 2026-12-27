@@ -9,7 +9,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Audio_Codecs;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Accessibility;
 with CuBit.UI.Boxes.Render;
 with CuBit.UI.Icon_Catalogs;
@@ -23,7 +23,7 @@ package body Music_View is
    package A11y    renames CuBit.UI.Accessibility;
    package BR      renames CuBit.UI.Boxes.Render;
    package Catalog renames CuBit.UI.Icon_Catalogs;
-   package Codec   renames CuBit.CVIF.Codec;
+   package Codec   renames CVIF.Codec;
    package State   renames CuBit.UI.State;
    package Ctrls   renames CuBit.UI.Controls;
    package Combo   renames CuBit.UI.Combo_Boxes;
@@ -54,11 +54,9 @@ package body Music_View is
    ID_BTN_NEXT      : constant Ctrls.Control_ID := 14;
    ID_BTN_SHUFFLE   : constant Ctrls.Control_ID := 15;
    ID_BTN_REPEAT    : constant Ctrls.Control_ID := 16;
-   ID_BTN_EQ_TOG    : constant Ctrls.Control_ID := 17;
-   ID_BTN_RADIO     : constant Ctrls.Control_ID := 18;
    ID_VOL_SLIDER    : constant Ctrls.Control_ID := 19;
    ID_BAL_SLIDER    : constant Ctrls.Control_ID := 20;
-   ID_BTN_PL_TOG    : constant Ctrls.Control_ID := 21;
+   ID_VOL_LABEL     : constant B.Widget_Id      := 29;
    ID_BTN_MINI      : constant Ctrls.Control_ID := 22;
    ID_BTN_MUTE      : constant Ctrls.Control_ID := 23;
    ID_HELP_AUDIO    : constant Ctrls.Control_ID := 24;
@@ -82,6 +80,10 @@ package body Music_View is
    ID_BTN_STA_IMP   : constant Ctrls.Control_ID := 67;
    ID_BTN_STA_DEL   : constant Ctrls.Control_ID := 68;
    ID_BTN_STA_RST   : constant Ctrls.Control_ID := 69;
+   ID_BTN_OPEN_DIR  : constant Ctrls.Control_ID := 75;
+   ID_BTN_OPEN_FILE : constant Ctrls.Control_ID := 76;
+   ID_BTN_PL_DIR    : constant Ctrls.Control_ID := 77;
+   ID_BTN_PL_FILE   : constant Ctrls.Control_ID := 78;
 
    ID_FILTER_EDIT   : constant Ctrls.Control_ID := 70;
    ID_BTN_M3U       : constant Ctrls.Control_ID := 71;
@@ -105,6 +107,8 @@ package body Music_View is
    MENU_HEIGHT     : constant Positive := 24;
    CMD_ADD_STA     : constant Natural := 3;
    CMD_IMP_STA     : constant Natural := 4;
+   CMD_OPEN_DIR    : constant Natural := 5;
+   CMD_OPEN_FILE   : constant Natural := 6;
    CMD_SAVE_M3U    : constant Natural := 1;
    CMD_CLOSE       : constant Natural := 2;
    CMD_PLAY_PAUSE  : constant Natural := 10;
@@ -121,6 +125,8 @@ package body Music_View is
    M_FILE_TXT      : aliased constant String := "File";
    M_PLAY_TXT      : aliased constant String := "Playback";
    M_VIEW_TXT      : aliased constant String := "View";
+   MI_OPEN_DIR_TXT : aliased constant String := "Open Music Folder...";
+   MI_OPEN_FIL_TXT : aliased constant String := "Open Audio File...";
    MI_ADD_STA_TXT  : aliased constant String := "Add Radio Station...";
    MI_IMP_STA_TXT  : aliased constant String := "Import Stations (.ccl/.m3u/.pls)...";
    MI_SAVE_TXT     : aliased constant String := "Save Playlist (.m3u)";
@@ -136,6 +142,10 @@ package body Music_View is
    MI_MINI_TXT     : aliased constant String := "Mini Player";
    MI_RAD_TXT      : aliased constant String := "Internet Radio";
    CHORD_CLOSE     : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.Q);
+   CHORD_OPEN_FILE : constant Keys.Chord := Keys."+" (Keys.Ctrl, Keys.O);
+   CHORD_OPEN_DIR  : constant Keys.Chord :=
+     (Modifiers => [Keys.Ctrl => True, Keys.Shift => True, others => False],
+      Pressed   => Keys.O);
 
    --  Cached CuBit Isometric icon slot mapping for Boxes.Render
    Slot_Small_Base : constant Natural := 1;
@@ -224,21 +234,23 @@ package body Music_View is
       Mdl.Menus (1) := (Caption => M_FILE_TXT'Access, Mnemonic => 'F');
       Mdl.Menus (2) := (Caption => M_PLAY_TXT'Access, Mnemonic => 'P');
       Mdl.Menus (3) := (Caption => M_VIEW_TXT'Access, Mnemonic => 'V');
-      Mdl.Item_Count := 14;
-      Mdl.Items (1) := (Parent => 1, Caption => MI_ADD_STA_TXT'Access, Mnemonic => 'A', Command => CMD_ADD_STA, others => <>);
-      Mdl.Items (2) := (Parent => 1, Caption => MI_IMP_STA_TXT'Access, Mnemonic => 'I', Command => CMD_IMP_STA, Separator => True, others => <>);
-      Mdl.Items (3) := (Parent => 1, Caption => MI_SAVE_TXT'Access, Mnemonic => 'S', Command => CMD_SAVE_M3U, Separator => True, others => <>);
-      Mdl.Items (4) := (Parent => 1, Caption => MI_CLOSE_TXT'Access, Hint => CHORD_CLOSE, Mnemonic => 'Q', Command => CMD_CLOSE, others => <>);
-      Mdl.Items (5) := (Parent => 2, Caption => MI_PLAY_TXT'Access, Hint => Keys."+" (Keys.Space), Mnemonic => 'P', Command => CMD_PLAY_PAUSE, others => <>);
-      Mdl.Items (6) := (Parent => 2, Caption => MI_STOP_TXT'Access, Hint => Keys."+" (Keys.V), Mnemonic => 'S', Command => CMD_STOP, others => <>);
-      Mdl.Items (7) := (Parent => 2, Caption => MI_PREV_TXT'Access, Hint => Keys."+" (Keys.Z), Mnemonic => 'r', Command => CMD_PREV, others => <>);
-      Mdl.Items (8) := (Parent => 2, Caption => MI_NEXT_TXT'Access, Hint => Keys."+" (Keys.B), Mnemonic => 'N', Command => CMD_NEXT, Separator => True, others => <>);
-      Mdl.Items (9) := (Parent => 2, Caption => MI_SHUF_TXT'Access, Hint => Keys."+" (Keys.S), Mnemonic => 'h', Command => CMD_SHUFFLE, Checked => V.Model.Shuffle, others => <>);
-      Mdl.Items (10) := (Parent => 2, Caption => MI_REP_TXT'Access, Hint => Keys."+" (Keys.R), Mnemonic => 'e', Command => CMD_REPEAT, Checked => V.Model.Repeat, others => <>);
-      Mdl.Items (11) := (Parent => 3, Caption => MI_EQ_TXT'Access, Hint => Keys."+" (Keys.E), Mnemonic => 'E', Command => CMD_TOG_EQ, Checked => V.Model.Show_EQ, others => <>);
-      Mdl.Items (12) := (Parent => 3, Caption => MI_PL_TXT'Access, Hint => Keys."+" (Keys.P), Mnemonic => 'P', Command => CMD_TOG_PL, Checked => V.Model.Show_Playlist, others => <>);
-      Mdl.Items (13) := (Parent => 3, Caption => MI_MINI_TXT'Access, Hint => Keys."+" (Keys.W), Mnemonic => 'M', Command => CMD_TOG_MINI, Checked => (not V.Model.Show_EQ and then not V.Model.Show_Playlist), Separator => True, others => <>);
-      Mdl.Items (14) := (Parent => 3, Caption => MI_RAD_TXT'Access, Mnemonic => 'R', Command => CMD_TOG_RADIO, Checked => (V.Model.Show_EQ and then V.Model.Active_Tab = MM.Tab_Internet_Radio), others => <>);
+      Mdl.Item_Count := 16;
+      Mdl.Items (1) := (Parent => 1, Caption => MI_OPEN_DIR_TXT'Access, Hint => CHORD_OPEN_DIR, Mnemonic => 'O', Command => CMD_OPEN_DIR, others => <>);
+      Mdl.Items (2) := (Parent => 1, Caption => MI_OPEN_FIL_TXT'Access, Hint => CHORD_OPEN_FILE, Mnemonic => 'F', Command => CMD_OPEN_FILE, Separator => True, others => <>);
+      Mdl.Items (3) := (Parent => 1, Caption => MI_ADD_STA_TXT'Access, Mnemonic => 'A', Command => CMD_ADD_STA, others => <>);
+      Mdl.Items (4) := (Parent => 1, Caption => MI_IMP_STA_TXT'Access, Mnemonic => 'I', Command => CMD_IMP_STA, Separator => True, others => <>);
+      Mdl.Items (5) := (Parent => 1, Caption => MI_SAVE_TXT'Access, Mnemonic => 'S', Command => CMD_SAVE_M3U, Separator => True, others => <>);
+      Mdl.Items (6) := (Parent => 1, Caption => MI_CLOSE_TXT'Access, Hint => CHORD_CLOSE, Mnemonic => 'Q', Command => CMD_CLOSE, others => <>);
+      Mdl.Items (7) := (Parent => 2, Caption => MI_PLAY_TXT'Access, Hint => Keys."+" (Keys.Space), Mnemonic => 'P', Command => CMD_PLAY_PAUSE, others => <>);
+      Mdl.Items (8) := (Parent => 2, Caption => MI_STOP_TXT'Access, Hint => Keys."+" (Keys.V), Mnemonic => 'S', Command => CMD_STOP, others => <>);
+      Mdl.Items (9) := (Parent => 2, Caption => MI_PREV_TXT'Access, Hint => Keys."+" (Keys.Z), Mnemonic => 'r', Command => CMD_PREV, others => <>);
+      Mdl.Items (10) := (Parent => 2, Caption => MI_NEXT_TXT'Access, Hint => Keys."+" (Keys.B), Mnemonic => 'N', Command => CMD_NEXT, Separator => True, others => <>);
+      Mdl.Items (11) := (Parent => 2, Caption => MI_SHUF_TXT'Access, Hint => Keys."+" (Keys.S), Mnemonic => 'h', Command => CMD_SHUFFLE, Checked => V.Model.Shuffle, others => <>);
+      Mdl.Items (12) := (Parent => 2, Caption => MI_REP_TXT'Access, Hint => Keys."+" (Keys.R), Mnemonic => 'e', Command => CMD_REPEAT, Checked => V.Model.Repeat, others => <>);
+      Mdl.Items (13) := (Parent => 3, Caption => MI_EQ_TXT'Access, Hint => Keys."+" (Keys.E), Mnemonic => 'E', Command => CMD_TOG_EQ, Checked => V.Model.Show_EQ, others => <>);
+      Mdl.Items (14) := (Parent => 3, Caption => MI_PL_TXT'Access, Hint => Keys."+" (Keys.P), Mnemonic => 'P', Command => CMD_TOG_PL, Checked => V.Model.Show_Playlist, others => <>);
+      Mdl.Items (15) := (Parent => 3, Caption => MI_MINI_TXT'Access, Hint => Keys."+" (Keys.W), Mnemonic => 'M', Command => CMD_TOG_MINI, Checked => (not V.Model.Show_EQ and then not V.Model.Show_Playlist), Separator => True, others => <>);
+      Mdl.Items (16) := (Parent => 3, Caption => MI_RAD_TXT'Access, Mnemonic => 'R', Command => CMD_TOG_RADIO, Checked => (V.Model.Show_EQ and then V.Model.Active_Tab = MM.Tab_Internet_Radio), others => <>);
       return Mdl;
    end Build_Menu_Model;
 
@@ -307,6 +319,34 @@ package body Music_View is
    begin
       V.Stream_Error_Len := 0;
    end Clear_Stream_Error;
+
+   procedure Set_Cover_Art
+     (V      : in out View_State;
+      Pixels : Cover_Pixel_Array;
+      W, H   : Positive)
+   is
+      Count : constant Natural := W * H;
+   begin
+      if W > Cover_Max_Side or else H > Cover_Max_Side or else Pixels'Length < Count then
+         V.Has_Cover := False;
+         V.Cover_W := 0;
+         V.Cover_H := 0;
+         return;
+      end if;
+      for I in 0 .. Count - 1 loop
+         V.Cover_Pixels (I) := Pixels (Pixels'First + I);
+      end loop;
+      V.Cover_W := W;
+      V.Cover_H := H;
+      V.Has_Cover := True;
+   end Set_Cover_Art;
+
+   procedure Clear_Cover_Art (V : in out View_State) is
+   begin
+      V.Has_Cover := False;
+      V.Cover_W := 0;
+      V.Cover_H := 0;
+   end Clear_Cover_Art;
 
    procedure Set_Add_Err (V : in out View_State; Msg : String) is
       L : constant Natural := Natural'Min (V.Add_Err'Length, Msg'Length);
@@ -756,9 +796,9 @@ package body Music_View is
            (if Has_T
             then AC.Image (V.Model.Tracks (V.Model.Active_Track).Artist) & " - "
                  & AC.Image (V.Model.Tracks (V.Model.Active_Track).Title)
-            else "CuBit Amp - Select a track or Internet Radio station");
+            else "CuBit Amp");
          Sub_S   : constant String :=
-           (if not Has_T then "Supports FLAC, MP3, Ogg Vorbis, WAV and HTTPS Radio"
+           (if not Has_T then ""
             elsif Is_Live then
               (if V.Model.Tracks (V.Model.Active_Track).Album.Len > 0
                then AC.Image (V.Model.Tracks (V.Model.Active_Track).Album) & " · "
@@ -800,10 +840,37 @@ package body Music_View is
       end;
 
       if Area.w > Art_S + Metrics.Space_M then
-         Draw_Cover_Art
-           (C, Art_R,
-            (if Has_T then V.Model.Tracks (V.Model.Active_Track).Cover_Style else 1),
-            Colors);
+         if V.Has_Cover and then V.Cover_W > 0 and then V.Cover_H > 0 then
+            UI.Draw_Raised_Box (C, Art_R, Colors);
+            declare
+               InR : constant UI.Rect :=
+                 (Art_R.x + 3, Art_R.y + 3,
+                  (if Art_R.w > 6 then Art_R.w - 6 else 0),
+                  (if Art_R.h > 6 then Art_R.h - 6 else 0));
+            begin
+               if InR.w > 0 and then InR.h > 0 then
+                  for Y in 0 .. InR.h - 1 loop
+                     declare
+                        SY : constant Natural := (Y * V.Cover_H) / InR.h;
+                     begin
+                        for X in 0 .. InR.w - 1 loop
+                           declare
+                              SX : constant Natural := (X * V.Cover_W) / InR.w;
+                              Px : constant Unsigned_32 := V.Cover_Pixels (SY * V.Cover_W + SX);
+                           begin
+                              UI.Set_Pixel (C, InR.x + X, InR.y + Y, UI.Color (Px or 16#FF00_0000#));
+                           end;
+                        end loop;
+                     end;
+                  end loop;
+               end if;
+            end;
+         else
+            Draw_Cover_Art
+              (C, Art_R,
+               (if Has_T then V.Model.Tracks (V.Model.Active_Track).Cover_Style else 1),
+               Colors);
+         end if;
       end if;
    end Draw_LCD_Deck_Block;
 
@@ -1258,13 +1325,21 @@ package body Music_View is
          Margin  => (if Is_Mini then Metrics.Space_S else Metrics.Space_M),
          Spacing => Metrics.Space_S);
 
-         --  1A. Now Playing / Transport Deck
-         B.Begin_Section
-           (V.Layout, "Now Playing",
-            Padding       => Metrics.Space_S,
-            Spacing       => Metrics.Space_S,
-            Width_Growth  => B.Fill,
-            Height_Growth => B.From_Content);
+         --  1A. Now Playing / Transport Deck (borderless tight stack in Mini Mode)
+         if Is_Mini then
+            B.Begin_Column
+              (V.Layout,
+               Spacing       => Metrics.Space_XS,
+               Width_Growth  => B.Fill,
+               Height_Growth => B.From_Content);
+         else
+            B.Begin_Section
+              (V.Layout, "Now Playing",
+               Padding       => Metrics.Space_S,
+               Spacing       => Metrics.Space_S,
+               Width_Growth  => B.Fill,
+               Height_Growth => B.From_Content);
+         end if;
 
             --  LCD Display + 16-Band Spectrum + Cover Art Canvas
             B.Add_Block
@@ -1301,7 +1376,7 @@ package body Music_View is
             --  Transport, Mode Toggles & Volume/Balance Flow Row (wraps cleanly on narrow widths)
             B.Begin_Flow_Row
               (V.Layout,
-               Spacing      => Metrics.Space_S,
+               Spacing      => Metrics.Space_XS,
                Row_Spacing  => Metrics.Space_XS,
                Align        => B.Align_Center,
                Width_Growth => B.Fill);
@@ -1334,28 +1409,10 @@ package body Music_View is
                      Accessible_Name => "Next track");
                B.End_Box (V.Layout);
 
-               --  Mode toggles: Shuf, Rep (Toggle_Button), EQ, PL, Radio (CuBit Isometric Icon_Buttons), Mini
+               --  Mode toggles: Shuf, Rep (Toggle_Button), Mini (EQ/PL/Radio live in View menu + hotkeys)
                B.Begin_Row (V.Layout, Spacing => Metrics.Space_XS, Align => B.Align_Center);
                   B.Add_Block (V.Layout, B.Widget_Id (ID_BTN_SHUFFLE), B.Fixed_Hint (Shuf_W), B.Fixed_Hint (Metrics.Control_Height));
                   B.Add_Block (V.Layout, B.Widget_Id (ID_BTN_REPEAT),  B.Fixed_Hint (Rep_W),  B.Fixed_Hint (Metrics.Control_Height));
-                  BR.Add_Icon_Button
-                    (V.Layout, "EQ", B.Widget_Id (ID_BTN_EQ_TOG),
-                     Icon_Slot       => Small_Slot (Icon_Mixer),
-                     Icon_Size       => 16,
-                     Selected        => V.Model.Show_EQ,
-                     Accessible_Name => "Toggle 10-Band Equalizer");
-                  BR.Add_Icon_Button
-                    (V.Layout, "PL", B.Widget_Id (ID_BTN_PL_TOG),
-                     Icon_Slot       => Small_Slot (Icon_Music),
-                     Icon_Size       => 16,
-                     Selected        => V.Model.Show_Playlist,
-                     Accessible_Name => "Toggle Playlist");
-                  BR.Add_Icon_Button
-                    (V.Layout, "Radio", B.Widget_Id (ID_BTN_RADIO),
-                     Icon_Slot       => Small_Slot (Icon_Radio),
-                     Icon_Size       => 16,
-                     Selected        => (V.Model.ICY_Connected and then Is_Live),
-                     Accessible_Name => "Show Internet Radio");
                   B.Add_Block (V.Layout, B.Widget_Id (ID_BTN_MINI), B.Fixed_Hint (30), B.Fixed_Hint (Metrics.Control_Height));
                B.End_Box (V.Layout);
 
@@ -1371,15 +1428,18 @@ package body Music_View is
                      Accessible_Name => (if V.Model.Muted then "Unmute audio" else "Mute audio"));
                   B.Add_Slider
                     (V.Layout, Vol_V, 0, 100, B.Widget_Id (ID_VOL_SLIDER),
-                     Min_Width       => 64,
-                     Pref_Width      => 84,
+                     Min_Width       => 54,
+                     Pref_Width      => 68,
                      Accessible_Name => "Volume");
-                  B.Add_Label (V.Layout, Vol_Str, B.Body_Text);
-                  B.Add_Gap (V.Layout, Metrics.Space_XS);
+                  B.Add_Block
+                    (V.Layout, ID_VOL_LABEL,
+                     B.Fixed_Hint
+                       (Natural'Max (UI.UI_Text_Width ("100%"), UI.UI_Text_Width ("Mute")) + 2),
+                     B.Fixed_Hint (Metrics.Control_Height));
                   B.Add_Slider
                     (V.Layout, Bal_V, 0, 100, B.Widget_Id (ID_BAL_SLIDER),
-                     Min_Width       => 44,
-                     Pref_Width      => 54,
+                     Min_Width       => 36,
+                     Pref_Width      => 44,
                      Accessible_Name => "Stereo balance");
                   B.Add_Label (V.Layout, Bal_Str, B.Muted_Text);
                   B.Add_Context_Help
@@ -1400,8 +1460,8 @@ package body Music_View is
                  (V.Layout, B.Widget_Id (ID_SPLIT_LOWER),
                   Position     => V.Split_Pos,
                   Vertical     => True,
-                  Min_First    => 330,
-                  Min_Second   => 340,
+                  Min_First    => 280,
+                  Min_Second   => 280,
                   Divider_Size => 7);
             end if;
 
@@ -1443,8 +1503,8 @@ package body Music_View is
 
                      B.Add_Block
                        (V.Layout, ID_EQ_WELL_BLK,
-                        B.Expand_Hint (Minimum => 270),
-                        B.Fixed_Hint (134));
+                        B.Expand_Hint (Minimum => 220),
+                        B.Fixed_Hint (108));
                   B.End_Box (V.Layout);
 
                   --  Sources & Internet Radio Section
@@ -1507,21 +1567,23 @@ package body Music_View is
                            Height_Growth => B.Fill);
                            B.Begin_Row (V.Layout, Spacing => Metrics.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
                               B.Add_Icon (V.Layout, Hero_Slot (Hero_Files), Edge => 32);
-                              B.Begin_Column (V.Layout, Spacing => Metrics.Space_XS, Width_Growth => B.Fill);
-                                 B.Add_Label (V.Layout, "@home/Music/", B.Heading_Text);
-                                 B.Add_Label (V.Layout, "Local audio library", B.Muted_Text);
-                              B.End_Box (V.Layout);
+                              B.Add_Label (V.Layout, MM.Library_Folder (V.Model), B.Heading_Text);
                            B.End_Box (V.Layout);
-                           B.Begin_Form (V.Layout, Row_Spacing => Metrics.Space_XS);
-                              B.Begin_Form_Row (V.Layout, "Codecs", Label_Style => B.Muted_Text);
-                                 B.Add_Label (V.Layout, "FLAC, MP3, Ogg Vorbis, WAV", B.Body_Text);
-                              B.End_Box (V.Layout);
-                              B.Begin_Form_Row (V.Layout, "Playlists", Label_Style => B.Muted_Text);
-                                 B.Add_Label (V.Layout, ".m3u and .pls", B.Body_Text);
-                              B.End_Box (V.Layout);
-                              B.Begin_Form_Row (V.Layout, "Output", Label_Style => B.Muted_Text);
-                                 B.Add_Label (V.Layout, "48 kHz Stereo (mixer.svc)", B.Body_Text);
-                              B.End_Box (V.Layout);
+                           B.Begin_Flow_Row
+                             (V.Layout,
+                              Spacing      => Metrics.Space_XS,
+                              Row_Spacing  => Metrics.Space_XS,
+                              Align        => B.Align_Center,
+                              Width_Growth => B.Fill);
+                              BR.Add_Icon_Button
+                                (V.Layout, "Open Folder...", B.Widget_Id (ID_BTN_OPEN_DIR),
+                                 Icon_Slot => Small_Slot (Icon_Files),
+                                 Icon_Size => 16,
+                                 Tone      => B.Button_Accent);
+                              BR.Add_Icon_Button
+                                (V.Layout, "Open File...", B.Widget_Id (ID_BTN_OPEN_FILE),
+                                 Icon_Slot => Small_Slot (Icon_Music),
+                                 Icon_Size => 16);
                            B.End_Box (V.Layout);
                         B.End_Box (V.Layout);
                      end if;
@@ -1537,13 +1599,24 @@ package body Music_View is
                   Width_Growth  => B.Fill,
                   Height_Growth => B.Fill);
 
-                  B.Begin_Row
-                    (V.Layout, Spacing => Metrics.Space_XS, Align => B.Align_Center,
+                  B.Begin_Flow_Row
+                    (V.Layout,
+                     Spacing      => Metrics.Space_XS,
+                     Row_Spacing  => Metrics.Space_XS,
+                     Align        => B.Align_Center,
                      Width_Growth => B.Fill);
                      B.Add_Block
                        (V.Layout, B.Widget_Id (ID_FILTER_EDIT),
-                        B.Expand_Hint (Minimum => 120, Preferred => 240),
+                        B.Expand_Hint (Minimum => 100, Preferred => 180),
                         B.Fixed_Hint (Metrics.Control_Height));
+                     BR.Add_Icon_Button
+                       (V.Layout, "Folder...", B.Widget_Id (ID_BTN_PL_DIR),
+                        Icon_Slot => Small_Slot (Icon_Files),
+                        Icon_Size => 16);
+                     BR.Add_Icon_Button
+                       (V.Layout, "File...", B.Widget_Id (ID_BTN_PL_FILE),
+                        Icon_Slot => Small_Slot (Icon_Music),
+                        Icon_Size => 16);
                      B.Add_Button (V.Layout, "Clear", B.Widget_Id (ID_BTN_CLEAR));
                      BR.Add_Icon_Button
                        (V.Layout, "Save .m3u", B.Widget_Id (ID_BTN_M3U),
@@ -1662,7 +1735,7 @@ package body Music_View is
          end if;
          if not Is_Live and then BR.Activated (V.Layout, B.Widget_Id (ID_SEEK_SLIDER)) then
             MM.Seek_To_Sec (V.Model, BR.Value_Of (V.Layout, B.Widget_Id (ID_SEEK_SLIDER)));
-            Action := Action_Now_Playing_Changed;
+            Action := Action_Seek;
          end if;
          if BR.Activated (V.Layout, B.Widget_Id (ID_VOL_SLIDER)) then
             declare
@@ -1679,19 +1752,6 @@ package body Music_View is
          if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_MUTE)) then
             V.Model.Muted := not V.Model.Muted;
             Action := Action_Now_Playing_Changed;
-         end if;
-         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_EQ_TOG)) then
-            V.Model.Show_EQ := not V.Model.Show_EQ;
-            Action := Action_Layout_Changed;
-         end if;
-         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_PL_TOG)) then
-            V.Model.Show_Playlist := not V.Model.Show_Playlist;
-            Action := Action_Layout_Changed;
-         end if;
-         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_RADIO)) then
-            V.Model.Show_EQ := True;
-            V.Model.Active_Tab := MM.Tab_Internet_Radio;
-            Action := Action_Layout_Changed;
          end if;
          if BR.Activated (V.Layout, B.Widget_Id (ID_EQ_ON)) then
             V.Model.EQ.Enabled := not V.Model.EQ.Enabled;
@@ -1737,6 +1797,16 @@ package body Music_View is
          if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_STA_RST)) then
             Action := Action_Reset_Stations;
          end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_OPEN_DIR))
+           or else BR.Activated (V.Layout, B.Widget_Id (ID_BTN_PL_DIR))
+         then
+            Action := Action_Open_Folder;
+         end if;
+         if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_OPEN_FILE))
+           or else BR.Activated (V.Layout, B.Widget_Id (ID_BTN_PL_FILE))
+         then
+            Action := Action_Open_File;
+         end if;
          if BR.Activated (V.Layout, B.Widget_Id (ID_BTN_M3U)) then
             Action := Action_Export_M3U;
          end if;
@@ -1751,6 +1821,23 @@ package body Music_View is
       --  3. Draw Custom Blocks (LCD Deck, Transport/Toggle Buttons, EQ, Lists)
       -------------------------------------------------------------------------
       Draw_LCD_Deck_Block (V, C, B.Bounds (V.Layout, ID_LCD_BLK), Colors);
+      declare
+         VR : constant UI.Rect := B.Bounds (V.Layout, ID_VOL_LABEL);
+      begin
+         if not UI.Is_Empty (VR) then
+            declare
+               TW : constant Natural := UI.UI_Text_Width (Vol_Str);
+               TX : constant Natural :=
+                 VR.x + (if VR.w > TW then VR.w - TW else 0);
+               TY : constant Natural :=
+                 VR.y + (if VR.h > UI.UI_Text_Height then (VR.h - UI.UI_Text_Height) / 2 else 0);
+            begin
+               UI.Draw_UI_Text_Transparent
+                 (UI.With_Clip (C, VR), TX, TY, Vol_Str,
+                  (if V.Model.Muted then Colors.danger else Colors.text));
+            end;
+         end if;
+      end;
 
       --  Shuf/Rep Toggle_Buttons + Mini collapse/expand button
       declare
@@ -2072,6 +2159,8 @@ package body Music_View is
             Menus.Handle_Pointer (V.Menu_State, M_Def, Map, ID_MENU_BASE, Target, PAction, Cmd, M_Hand);
             if M_Hand then
                case Cmd is
+                  when CMD_OPEN_DIR   => Action := Action_Open_Folder;
+                  when CMD_OPEN_FILE  => Action := Action_Open_File;
                   when CMD_ADD_STA    => Open_Add_Modal (V);
                   when CMD_IMP_STA    => Action := Action_Import_Stations;
                   when CMD_SAVE_M3U   => Action := Action_Export_M3U;
@@ -2246,6 +2335,8 @@ package body Music_View is
             Menus.Handle_Chord (V.Menu_State, M_Def, (Pressed => Key, Modifiers => Mods), Cmd, M_Hand);
             if M_Hand then
                case Cmd is
+                  when CMD_OPEN_DIR   => Action := Action_Open_Folder;
+                  when CMD_OPEN_FILE  => Action := Action_Open_File;
                   when CMD_ADD_STA    => Open_Add_Modal (V);
                   when CMD_IMP_STA    => Action := Action_Import_Stations;
                   when CMD_SAVE_M3U   => Action := Action_Export_M3U;

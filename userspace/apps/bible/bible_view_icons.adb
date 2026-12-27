@@ -4,12 +4,12 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Icons;
 with CuBit.UI.Symbols;
 
 package body Bible_View_Icons is
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    package I     renames CuBit.UI.Icons;
    use type Codec.Decode_Status;
 

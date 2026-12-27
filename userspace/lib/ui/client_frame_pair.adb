@@ -81,10 +81,39 @@ package body Client_Frame_Pair is
          else
             Frames.Prepare_Write (O.Frames (O.Next), Ready);
          end if;
-         if not Ready then return; end if;
+         if not Ready then
+            --  If the other slot is free (e.g. its previous publication was
+            --  refused after a resize), switch to it instead of waiting on the
+            --  currently displayed slot that cannot retire until replaced.
+            declare
+               Other : constant Debt.Slot := (if O.Next = 1 then 2 else 1);
+               Other_Ready : Boolean := False;
+            begin
+               if Frames.Capacity (O.Frames (Other)) = 0 then
+                  O.Next := Other;
+                  O.Previous_Current := False;
+               elsif not Frames.Awaiting (O.Frames (Other)) then
+                  if Use_Ring then
+                     Frames.Prepare_Write (O.Frames (Other), Ring, Other_Ready);
+                  else
+                     Frames.Prepare_Write (O.Frames (Other), Other_Ready);
+                  end if;
+                  if Other_Ready then
+                     O.Next := Other;
+                     O.Previous_Current := False;
+                     Ready := True;
+                  end if;
+               end if;
+            end;
+            if Frames.Capacity (O.Frames (O.Next)) /= 0 and then not Ready then
+               return;
+            end if;
+         end if;
          -- Only the retired, writable candidate may change allocation size.
          -- The other buffer stays visible throughout resize.
-         if Frames.Capacity (O.Frames (O.Next)) /= ((Bytes - 1) / 4096 + 1) * 4096 then
+         if Frames.Capacity (O.Frames (O.Next)) /= 0
+           and then Frames.Capacity (O.Frames (O.Next)) /= ((Bytes - 1) / 4096 + 1) * 4096
+         then
             Frames.Release (O.Frames (O.Next), Released);
             Ready := False;
             if not Released then return; end if;
@@ -171,9 +200,18 @@ package body Client_Frame_Pair is
       for I in O.Frames'Range loop
          Frames.Note_Answer (O.Frames (I), Ring, Tag, Answer, Matched, Refused);
          if Matched then
-            if Refused and then O.Config.Status = DP.Success then
-               --  Not shown: everything is owed again.
-               Debt.Invalidate (O.Damage, Debt.Bounds (O.Damage));
+            if Refused then
+               --  Slot I was refused by Desktop (e.g. stale epoch after a
+               --  resize) while the other slot remains displayed and cannot
+               --  retire until replaced. Reuse slot I next to avoid deadlock.
+               if not O.Painting then
+                  O.Next := I;
+                  O.Previous_Current := False;
+               end if;
+               if O.Config.Status = DP.Success then
+                  --  Not shown: everything is owed again.
+                  Debt.Invalidate (O.Damage, Debt.Bounds (O.Damage));
+               end if;
             end if;
             return;
          end if;

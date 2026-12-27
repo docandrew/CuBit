@@ -45,4 +45,6 @@
   (Setting "desktop.appearance.layers.assistive" Shape.Key Value.Text Class.Declaration_Managed "")
   # Desktop Icons layout persistence (pins, size preset, sort mode, grid coordinates).
   (Setting "desktop.appearance.icons.layout" Shape.Key Value.Text Class.Application_State "")
-  (Setting "desktop.appearance.icons.show" Shape.Key Value.Text Class.Application_State "")])
+  (Setting "desktop.appearance.icons.show" Shape.Key Value.Text Class.Application_State "")
+  # VM guest tools clipboard direction ("disabled" | "host-to-guest" | "bidirectional").
+  (Setting "guest.clipboard-mode" Shape.Key Value.Text Class.Application_State "")])

@@ -14,6 +14,7 @@ package body Volume_Lists with SPARK_Mode is
       Result := Invalid_Name;
       if Name'Length = 0 or else Name'Length > Maximum_Name_Bytes
         or else Name = Boot_Archive_Name or else Name = Optical_Name
+        or else Name = Host_Share_Name
         or else Name = System_Name or else Name = Home_Name
       then
          return;
@@ -79,8 +80,10 @@ package body Volume_Lists with SPARK_Mode is
          Selection := Boot_Archive;
       elsif Path (Path'First + 1 .. Separator - 1) = Optical_Name then
          Selection := Optical_Volume;
+      elsif Path (Path'First + 1 .. Separator - 1) = Host_Share_Name then
+         Selection := Host_Share_Volume;
       end if;
-      if Selection in Boot_Archive | Optical_Volume then
+      if Selection in Boot_Archive | Optical_Volume | Host_Share_Volume then
          Relative_First := (if Separator <= Path'Last then Separator + 1
                             else Separator);
          return;

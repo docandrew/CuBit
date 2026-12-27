@@ -27,6 +27,7 @@ with CuBit.Foundation.Contracts.ACPI;
 with CuBit.Foundation.Contracts.Config;
 with CuBit.Foundation.Contracts.Desktop;
 with CuBit.Foundation.Contracts.Display;
+with CuBit.Foundation.Contracts.File_Picker;
 with CuBit.Foundation.Contracts.Filesystem;
 with CuBit.Foundation.Contracts.HWKey;
 with CuBit.Foundation.Contracts.Installer;
@@ -61,6 +62,7 @@ package body CuBit.Foundation.Audit is
    package C_Config     renames CuBit.Foundation.Contracts.Config;
    package C_Desktop    renames CuBit.Foundation.Contracts.Desktop;
    package C_Display    renames CuBit.Foundation.Contracts.Display;
+   package C_File_Picker renames CuBit.Foundation.Contracts.File_Picker;
    package C_Filesystem renames CuBit.Foundation.Contracts.Filesystem;
    package C_HWKey      renames CuBit.Foundation.Contracts.HWKey;
    package C_Installer  renames CuBit.Foundation.Contracts.Installer;
@@ -387,6 +389,9 @@ package body CuBit.Foundation.Audit is
         (C_Desktop.Op_Kind, C_Desktop.Contract_Table, C_Desktop.Contract, C_Desktop.Lookup_Op, "Contracts.Desktop");
       procedure Check_Display_Contract is new Verify_Contract_Table
         (C_Display.Op_Kind, C_Display.Contract_Table, C_Display.Contract, C_Display.Lookup_Op, "Contracts.Display");
+      procedure Check_File_Picker_Contract is new Verify_Contract_Table
+        (C_File_Picker.Op_Kind, C_File_Picker.Contract_Table, C_File_Picker.Contract,
+         C_File_Picker.Lookup_Op, "Contracts.File_Picker");
       procedure Check_Filesystem_Contract is new Verify_Contract_Table
         (C_Filesystem.Op_Kind, C_Filesystem.Contract_Table, C_Filesystem.Contract, C_Filesystem.Lookup_Op, "Contracts.Filesystem");
       procedure Check_HWKey_Contract is new Verify_Contract_Table
@@ -444,6 +449,7 @@ package body CuBit.Foundation.Audit is
       Verify_Catalog_Sync ("acpi-devices", AP.Role_ACPI_Devices);
       Verify_Catalog_Sync ("secrets-policy", AP.Role_Secrets_Policy);
       Verify_Catalog_Sync ("tls-policy", AP.Role_TLS_Policy);
+      Verify_Catalog_Sync ("devmgr-guest-tools", AP.Role_Devmgr_Guest_Tools);
 
       for I in AP.Policy_Index loop
          declare
@@ -513,6 +519,7 @@ package body CuBit.Foundation.Audit is
       Check_Config_Contract;
       Check_Desktop_Contract;
       Check_Display_Contract;
+      Check_File_Picker_Contract;
       Check_Filesystem_Contract;
       Check_HWKey_Contract;
       Check_Installer_Contract;
@@ -693,6 +700,17 @@ package body CuBit.Foundation.Audit is
         (Path ("userspace/services/secrets/manifest.ccl"),
          Zone_Admin, "hwkey-vault", Admitted, Badge, Provider);
       Check (not Admitted, "hwkey-vault DENIED outside System zone");
+
+      Simulate_Procmgr_Mint
+        (Path ("userspace/services/guest-tools/manifest.ccl"),
+         Zone_System, "devmgr-guest-tools", Admitted, Badge, Provider);
+      Check (Admitted and then Badge = AP.Badge_Devmgr_Guest_Tools
+             and then Provider = AP.Provider_Devmgr,
+             "guest-tools.svc in System admitted devmgr-guest-tools");
+      Simulate_Procmgr_Mint
+        (Path ("userspace/services/guest-tools/manifest.ccl"),
+         Zone_Admin, "devmgr-guest-tools", Admitted, Badge, Provider);
+      Check (not Admitted, "devmgr-guest-tools DENIED outside System zone");
 
    end Run_All;
 

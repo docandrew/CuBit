@@ -73,6 +73,31 @@ package CuBit.Audio_Codecs is
      (Data : Byte_Array;
       Info : out Track_Info);
 
+   --  Return the total byte size of a leading ID3v2 tag (10 + synchsafe size,
+   --  plus optional 10-byte footer), or 0 if Data does not start with "ID3".
+   function ID3v2_Tag_Bytes (Data : Byte_Array) return Natural;
+
+   --  Inspect an MP3 audio-frame buffer (e.g. 4 KiB read right after the
+   --  ID3v2 tag) together with total Audio_Bytes = File_Size - ID3v2_Tag_Bytes.
+   --  Supports Xing/Info VBR headers as well as CBR bitrate calculation.
+   procedure Inspect_MP3_Frames
+     (Frame_Buf    : Byte_Array;
+      Audio_Bytes  : Unsigned_64;
+      Sample_Rate  : out Natural;
+      Channels     : out Natural;
+      Bitrate_Kbps : out Natural;
+      Duration_Sec : out Natural;
+      OK           : out Boolean);
+
+   --  Extract embedded album cover artwork (ID3v2.3/2.4 APIC, ID3v2.2 PIC,
+   --  or FLAC METADATA_BLOCK_PICTURE) from an audio file header/buffer.
+   --  Returns slice indices Img_Start .. Img_Start + Img_Len - 1 into Data.
+   procedure Extract_Artwork
+     (Data      : Byte_Array;
+      Img_Start : out Natural;
+      Img_Len   : out Natural;
+      Found     : out Boolean);
+
    --  Decode WAV (8/16/24-bit PCM) or FLAC (lossless Constant/Verbatim/Fixed/LPC
    --  with Rice residuals) into interleaved stereo S16LE frames (Frames_Out =
    --  stereo frame count, so 2 * Frames_Out samples written to Out_PCM).

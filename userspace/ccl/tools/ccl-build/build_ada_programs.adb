@@ -390,7 +390,10 @@ package body Build_Ada_Programs is
 
       --  The Ada sources directly in the program's directories: file name
       --  to directory, in search order (gprbuild refuses duplicate units).
+      --  Data_Files records non-Ada files in the same directories so specs
+      --  using GNAT's External_Initialization aspect find their resource.
       Sources : Identity_Names.Map;
+      Data_Files : Identity_Names.Map;
       Search_Directories : String_Vectors.Vector;
       procedure Find_Sources (Source_Directory : String) is
          use Ada.Directories;
@@ -403,10 +406,12 @@ package body Build_Ada_Programs is
          Start_Search (Search, Host_Path (Source_Directory), "", [Ordinary_File => True, others => False]);
          while More_Entries (Search) loop
             Get_Next_Entry (Search, Item);
-            if (Ends_With (Simple_Name (Item), Spec_Suffix) or else Ends_With (Simple_Name (Item), Body_Suffix))
-              and then not Sources.Contains (Simple_Name (Item))
-            then
-               Sources.Insert (Simple_Name (Item), Source_Directory);
+            if Ends_With (Simple_Name (Item), Spec_Suffix) or else Ends_With (Simple_Name (Item), Body_Suffix) then
+               if not Sources.Contains (Simple_Name (Item)) then
+                  Sources.Insert (Simple_Name (Item), Source_Directory);
+               end if;
+            elsif not Data_Files.Contains (Simple_Name (Item)) then
+               Data_Files.Insert (Simple_Name (Item), Source_Directory);
             end if;
          end loop;
          End_Search (Search);
@@ -915,7 +920,72 @@ package body Build_Ada_Programs is
          end Spec_Exposes_Body;
 
          Shared_Bodies : Name_Sets.Set;
+         External_Files : Name_Sets.Set;
          Main_File : constant String := To_String (Program.Main);
+
+         --  Record any resource file named by GNAT's External_Initialization
+         --  aspect in a unit (ignoring Ada line comments).
+         procedure Scan_External_Init (File_Path : String; Into : in out Name_Sets.Set) is
+            F : Ada.Text_IO.File_Type;
+            Expect_Path : Boolean := False;
+         begin
+            Ada.Text_IO.Open (F, Ada.Text_IO.In_File, File_Path);
+            while not Ada.Text_IO.End_Of_File (F) loop
+               declare
+                  Raw : constant String := Ada.Text_IO.Get_Line (F);
+                  Last : Natural := Raw'Last;
+                  In_String : Boolean := False;
+                  I : Positive := Raw'First;
+               begin
+                  for K in Raw'Range loop
+                     if Raw (K) = '"' then
+                        In_String := not In_String;
+                     elsif not In_String and then Raw (K) = '-' and then K < Raw'Last and then Raw (K + 1) = '-' then
+                        Last := K - 1;
+                        exit;
+                     end if;
+                  end loop;
+                  while I <= Last loop
+                     if Raw (I) = '"' then
+                        declare
+                           Start_Idx : constant Positive := I + 1;
+                        begin
+                           I := I + 1;
+                           while I <= Last and then Raw (I) /= '"' loop
+                              I := I + 1;
+                           end loop;
+                           if Expect_Path and then I <= Last and then I > Start_Idx then
+                              Into.Include (Ada.Directories.Simple_Name (Raw (Start_Idx .. I - 1)));
+                              Expect_Path := False;
+                           end if;
+                           if I <= Last then I := I + 1; end if;
+                        end;
+                     elsif Is_Ident_Char (Raw (I)) then
+                        declare
+                           Start_Idx : constant Positive := I;
+                        begin
+                           while I <= Last and then Is_Ident_Char (Raw (I)) loop
+                              I := I + 1;
+                           end loop;
+                           if Ada.Characters.Handling.To_Lower (Raw (Start_Idx .. I - 1)) =
+                             "external_initialization"
+                           then
+                              Expect_Path := True;
+                           end if;
+                        end;
+                     else
+                        I := I + 1;
+                     end if;
+                  end loop;
+               end;
+            end loop;
+            Ada.Text_IO.Close (F);
+         exception
+            when others =>
+               if Ada.Text_IO.Is_Open (F) then
+                  Ada.Text_IO.Close (F);
+               end if;
+         end Scan_External_Init;
 
          type Active_Slot is record
             In_Use  : Boolean := False;
@@ -1019,6 +1089,27 @@ package body Build_Ada_Programs is
                   end;
                end if;
             end loop;
+            declare
+               Unit_External : Name_Sets.Set := External_Files;
+            begin
+               if not In_Generated and then not In_Runtime (Unit_Directory)
+                 and then Ends_With (File, Body_Suffix)
+               then
+                  Scan_External_Init (Host_Path (Unit_Directory / File), Unit_External);
+               end if;
+               for Ext_Name of Unit_External loop
+                  if Data_Files.Contains (Ext_Name) then
+                     declare
+                        Path : constant String := Data_Files (Ext_Name) / Ext_Name;
+                        Ignored : constant Input_Number :=
+                          Add_Input (S, Path, Regular_File, Snapshot (Path, Regular_File));
+                        pragma Unreferenced (Ignored);
+                     begin
+                        null;
+                     end;
+                  end if;
+               end loop;
+            end;
             Declare_Output (S, Objects / (Base (File) & Object_Suffix));
             Declare_Output (S, Objects / (Base (File) & ALI_Suffix));
             Declare_Output (S, Objects / (Base (File) & Stack_Usage_Suffix));
@@ -1087,20 +1178,21 @@ package body Build_Ada_Programs is
             declare
                Name : constant String := Identity_Names.Key (Position);
             begin
-               if not In_Runtime (Identity_Names.Element (Position))
-                 and then Ends_With (Name, Body_Suffix)
-                 and then Name /= Main_File
-               then
-                  declare
-                     Spec : constant String := Base (Name) & Spec_Suffix;
-                  begin
-                     if not Sources.Contains (Spec) then
-                        --  No companion .ads: could be a separate subunit.
-                        Shared_Bodies.Include (Name);
-                     elsif Spec_Exposes_Body (Host_Path (Sources (Spec) / Spec)) then
-                        Shared_Bodies.Include (Name);
-                     end if;
-                  end;
+               if not In_Runtime (Identity_Names.Element (Position)) then
+                  if Ends_With (Name, Spec_Suffix) then
+                     Scan_External_Init (Host_Path (Identity_Names.Element (Position) / Name), External_Files);
+                  elsif Ends_With (Name, Body_Suffix) and then Name /= Main_File then
+                     declare
+                        Spec : constant String := Base (Name) & Spec_Suffix;
+                     begin
+                        if not Sources.Contains (Spec) then
+                           --  No companion .ads: could be a separate subunit.
+                           Shared_Bodies.Include (Name);
+                        elsif Spec_Exposes_Body (Host_Path (Sources (Spec) / Spec)) then
+                           Shared_Bodies.Include (Name);
+                        end if;
+                     end;
+                  end if;
                end if;
             end;
          end loop;

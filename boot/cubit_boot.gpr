@@ -43,6 +43,7 @@ project Cubit_Boot is
       "boot_config.ads", "boot_config.adb",
       "boot_decompress.ads", "boot_decompress.adb",
       "boot_signature.ads", "boot_signature.adb",
+      "boot_strub.ads", "boot_strub.adb",
       "boot_policy.ads", "boot_policy.adb",
       "boot_state.ads", "boot_state.adb",
       "boot_picker_logic.ads", "boot_picker_logic.adb",
@@ -87,7 +88,9 @@ project Cubit_Boot is
       "sparktlscrypto-ed25519.ads", "sparktlscrypto-ed25519.adb",
       "sparktlscrypto-hashing.ads",
       "sparktlscrypto-hashing-sha256.ads", "sparktlscrypto-hashing-sha256.adb",
-      "sparktlscrypto-hashing-sha256-ni.ads", "sparktlscrypto-hashing-sha256-ni.adb");
+      "sparktlscrypto-hashing-sha256-ni.ads", "sparktlscrypto-hashing-sha256-ni.adb",
+      "sparktlscrypto-hashing-sha512_family_g.ads", "sparktlscrypto-hashing-sha512_family_g.adb",
+      "sparktlscrypto-hashing-sha512.ads");
    for Main use ("boot_main.adb");
 
    package Builder is
@@ -117,6 +120,8 @@ project Cubit_Boot is
       for Switches ("sparktlscrypto-ed25519.adb") use Upstream_Switches;
       for Switches ("sparktlscrypto-hashing-sha256.adb") use Upstream_Switches;
       for Switches ("sparktlscrypto-hashing-sha256-ni.adb") use Upstream_Switches;
+      for Switches ("sparktlscrypto-hashing-sha512_family_g.adb") use Upstream_Switches;
+      for Switches ("sparktlscrypto-hashing-sha512.ads") use Upstream_Switches;
    end Compiler;
 
    package Binder is

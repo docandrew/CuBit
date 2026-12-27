@@ -10,7 +10,7 @@
 --  modal.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.Feeds;
 with CuBit.UI.Accessibility;
 with CuBit.UI.Boxes.Render;
@@ -24,7 +24,7 @@ package body Feeds_View is
    package A11y  renames CuBit.UI.Accessibility;
    package BR    renames CuBit.UI.Boxes.Render;
    package CF    renames CuBit.Feeds;
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    package Ctl   renames CuBit.UI.Controls;
    package FM    renames Feeds_Model;
    package I     renames CuBit.UI.Icons;

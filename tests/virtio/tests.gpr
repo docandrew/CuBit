@@ -1,0 +1,12 @@
+project Tests is
+   for Source_Dirs use (".", "../../userspace/lib/virtio", "../../userspace/runtime/gnat");
+   for Source_Files use ("virtio_tests.adb", "cubit.ads", "cubit-virtio_types.ads",
+                         "cubit-virtio_split_queue.ads", "cubit-virtio_split_queue.adb");
+   for Object_Dir use "build/obj-tests";
+   for Exec_Dir use "build";
+   for Main use ("virtio_tests.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-gnatwa", "-g");
+   end Compiler;
+end Tests;

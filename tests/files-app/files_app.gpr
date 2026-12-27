@@ -2,6 +2,7 @@ with "../../userspace/allocator/allocator_runtime_host.gpr";
 --  Hosted Files (docs/files-app.md): the app's shared units on Linux, with
 --  a mock filesystem service (host/) in place of CuBit's.
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 with "sdl/files_sdl.gpr";
 project Files_App is
    --  profile: gprof build (-pg) in its own object directory.

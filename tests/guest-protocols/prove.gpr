@@ -1,0 +1,16 @@
+project Prove is
+   for Source_Dirs use ("../../userspace/lib/vdagent", "../../userspace/lib/qga",
+                        "../../userspace/runtime/gnat");
+   for Source_Files use ("cubit.ads",
+                         "cubit-vdagent_codec.ads", "cubit-vdagent_codec.adb",
+                         "cubit-qga_protocol.ads", "cubit-qga_protocol.adb");
+   for Object_Dir use "build/obj-prove";
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-gnatwa");
+   end Compiler;
+
+   package Prove is
+      for Proof_Switches ("Ada") use ("--level=2", "--checks-as-errors=on");
+   end Prove;
+end Prove;

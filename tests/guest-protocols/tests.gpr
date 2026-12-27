@@ -1,0 +1,14 @@
+project Tests is
+   for Source_Dirs use (".", "../../userspace/lib/vdagent", "../../userspace/lib/qga",
+                        "../../userspace/runtime/gnat");
+   for Source_Files use ("guest_protocol_tests.adb", "cubit.ads",
+                         "cubit-vdagent_codec.ads", "cubit-vdagent_codec.adb",
+                         "cubit-qga_protocol.ads", "cubit-qga_protocol.adb");
+   for Object_Dir use "build/obj-tests";
+   for Exec_Dir use "build";
+   for Main use ("guest_protocol_tests.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-gnatwa", "-g");
+   end Compiler;
+end Tests;

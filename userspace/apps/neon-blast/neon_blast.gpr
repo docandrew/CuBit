@@ -3,6 +3,7 @@
 --  bundle, like Teapots.
 with "../../cubit_arch.gpr";
 with "../../lib/ui/fonts_native.gpr";
+with "../../lib/ui/cvif_cubit.gpr";
 with "../../lib/ui/toolkit_flags.gpr";
 project Neon_Blast is
    for Languages use ("Ada");

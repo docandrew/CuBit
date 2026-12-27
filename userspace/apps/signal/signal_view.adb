@@ -12,7 +12,7 @@
 --    - Contextual help (more-info) bubbles wired to Tooltips + Message_Dialogs
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.Signal;
 with CuBit.UI.Accessibility;
 with CuBit.UI.Boxes.Render;
@@ -25,7 +25,7 @@ package body Signal_View is
    package UI      renames CuBit.UI;
    package A11y    renames CuBit.UI.Accessibility;
    package BR      renames CuBit.UI.Boxes.Render;
-   package Codec   renames CuBit.CVIF.Codec;
+   package Codec   renames CVIF.Codec;
    package Ctrls   renames CuBit.UI.Controls;
    package Icons   renames CuBit.UI.Icons;
    package Keys    renames CuBit.Keys;

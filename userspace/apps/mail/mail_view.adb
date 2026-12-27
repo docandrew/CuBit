@@ -11,7 +11,7 @@
 --  previews, and Contacts CRUD.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.Mail;
 with CuBit.UI.Status_Lines;
 with CuBit.UI.Symbols;
@@ -31,7 +31,7 @@ package body Mail_View is
    package PE    renames Port_Edits;
    package MM    renames Mail_Model;
    package CM    renames CuBit.Mail;
-   package CVC   renames CuBit.CVIF.Codec;
+   package CVC   renames CVIF.Codec;
    use type Ctl.Pointer_Action;
    use type CVC.Decode_Status;
    use type MM.Mailbox_Kind, MM.View_Mode, MM.Email_Count, MM.Visible_Count_Type,

@@ -15,6 +15,7 @@
     (filesystem [File_Right.Read] "@mem:0/")
     (filesystem [File_Right.Read] "@boot/")
     (filesystem [File_Right.Read] "@cd:0/")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@vmhost/")
     (filesystem [File_Right.Read] "@nvme:1/")
     (filesystem [File_Right.Read] "@ata:0/")
     (filesystem [File_Right.Read] "@ufs:0/")

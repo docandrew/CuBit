@@ -1,7 +1,22 @@
-# System Broker File Picker ("Powerbox", CTX-001 Slice 4).
-# Runs in System_Domain; brokers single-file picks across Trust Domains using
-# File_Picker_Policy (SPARK level-2 proved) and hands cross-domain callers
-# an immutable Read-Only CAP_MEMORY snapshot (never directory browsing).
+# System Broker File Picker ("Powerbox", CTX-001 Slice 4 + Standalone GUI).
+# Runs in System_Domain; brokers single-file, multi-file, and folder picks
+# across Trust Domains using File_Picker_Policy (SPARK level-2 proved) and
+# hands cross-domain callers an immutable Read-Only CAP_MEMORY snapshot
+# (never directory browsing).
+#
+# All service/notification requests are optional so automated headless KVM
+# probes (domain-slice4-probe) can spawn file-picker.app without Desktop
+# while full desktop sessions register Role 53 and host the standalone GUI.
 (Executable_Manifest
   identity => "com.cubit.file-picker"
-  version => "1.0.0")
+  version => "1.0.0"
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "filesystem" "filesystem")
+    (notification "file-picker" Notify_Access.Manage "registration")]
+  optional => ["logstore" "desktop" "filesystem" "registration"]
+  scopes => [
+    (filesystem [File_Right.Read] "@home/")
+    (filesystem [File_Right.Read] "@vmhost/")
+    (filesystem [File_Right.Read] "@system/")])

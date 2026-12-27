@@ -701,26 +701,33 @@ package body Desktop_Asset_Files is
       NS      : Unsigned_32;
       pragma Unreferenced (Ev, Name, Len);
    begin
-      if not FS.Is_Open (Session) then
-         return False;
-      end if;
-      if FS.Events_Open (Session) then
-         for I in 1 .. 64 loop
-            FS.Take_Event (Session, Ev, Name, Len, Res);
-            exit when Res = FS.Empty;
-            if Res = FS.Taken then
+      CuBit.Futex_Locks.Lock (Session_Lock);
+      begin
+         if FS.Is_Open (Session) then
+            if FS.Events_Open (Session) then
+               for I in 1 .. 64 loop
+                  FS.Take_Event (Session, Ev, Name, Len, Res);
+                  exit when Res = FS.Empty;
+                  if Res = FS.Taken then
+                     Changed := True;
+                  end if;
+               end loop;
+            end if;
+            NS := FS.Namespace (Session);
+            if not Namespace_Init then
+               Last_Namespace := NS;
+               Namespace_Init := True;
+            elsif NS /= Last_Namespace then
+               Last_Namespace := NS;
                Changed := True;
             end if;
-         end loop;
-      end if;
-      NS := FS.Namespace (Session);
-      if not Namespace_Init then
-         Last_Namespace := NS;
-         Namespace_Init := True;
-      elsif NS /= Last_Namespace then
-         Last_Namespace := NS;
-         Changed := True;
-      end if;
+         end if;
+      exception
+         when others =>
+            CuBit.Futex_Locks.Unlock (Session_Lock);
+            raise;
+      end;
+      CuBit.Futex_Locks.Unlock (Session_Lock);
       return Changed;
    end Has_Watch_Change;
 end Desktop_Asset_Files;

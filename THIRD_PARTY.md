@@ -41,6 +41,7 @@ the build scripts. Images that contain them carry each one's licence; see
 | Turso | `config-storage`'s database | MIT |
 | IBM Plex, Literata, EB Garamond and Source Serif fonts, from nixpkgs | the UI and the text apps | SIL Open Font License 1.1; notices in `userspace/lib/ui/licenses/` |
 | [CBOR for Ada](https://github.com/b-erdem/cbor_ada) (b-erdem) | ccl-remote's wire format | Apache-2.0; notice in `userspace/ccl/remote/CBOR_LICENSE.txt` |
+| [CVIF](https://github.com/cubit-os/cvif) (CuBit OS) | vector icon engine, codec, badges, and stock icon packs | GPL-3.0-or-later |
 | The Rust standard library and the crates in each `Cargo.lock` (font rasterizing: `ab_glyph`, `ttf-parser` and others) | Rust programs | MIT / Apache-2.0, per crate; font crates' notices in `userspace/rust/fonts/licenses/` |
 | Bible translations from eBible.org | the Bible app's texts | Per translation: public domain or the licence recorded in `assets/bible/sources.json`, copied into the package's notice |
 

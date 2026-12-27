@@ -1,4 +1,5 @@
 with CuBit.Directory_Pages;
+with CuBit.Host_Share_Protocol;
 with Fs_Path_Checks;
 with Fs_Reply_Labels;
 with Fs_Server.Access_Control; use Fs_Server.Access_Control;
@@ -6,6 +7,7 @@ with Fs_Server.Handles; use Fs_Server.Handles;
 with Fs_Server.Replies; use Fs_Server.Replies;
 with Fs_Server.Storage; use Fs_Server.Storage;
 with Fs_Volumes;
+with NineP_Host;
 
 package body Fs_Server.Directory_Requests is
 
@@ -34,6 +36,9 @@ package body Fs_Server.Directory_Requests is
       handleSlot : Integer;
       handleId : Unsigned_64;
       allocated : Boolean;
+      hostHandle : CuBit.Host_Share_Protocol.Remote_Handle_ID :=
+        CuBit.Host_Share_Protocol.No_Remote_Handle;
+      hostStat : CuBit.Host_Share_Protocol.Stat_Record;
 
       mayCreate : Boolean := False;
    begin
@@ -123,6 +128,25 @@ package body Fs_Server.Directory_Requests is
             Fs_Volumes.resolvePath
               (Contexts (selectedVolume).Fs, path (relStart .. path'Last),
                inodeNum, pathStatus);
+         elsif selection = Host_Share_Volume then
+            if not NineP_Host.Present then
+               sendReply (sender, REPLY_VOLUME_UNAVAILABLE, 0);
+               return;
+            end if;
+            declare
+               st : Unsigned_32;
+            begin
+               NineP_Host.Open
+                 (path (relStart .. path'Last),
+                  CuBit.Host_Share_Protocol.Mode_Read_Dir, 0,
+                  hostHandle, hostStat, st);
+               if st /= REPLY_OK then
+                  sendReply (sender, st, 0);
+                  return;
+               end if;
+            end;
+            filesystemKind := NINEP_FILESYSTEM;
+            inodeNum := 1;
          elsif selection in Unknown_Volume | Invalid_Path then
             sendReply (sender, REPLY_NOT_FOUND, 0);
             return;
@@ -137,12 +161,8 @@ package body Fs_Server.Directory_Requests is
          return;
       end if;
 
-      if filesystemKind /= CPIO_ARCHIVE then
-         case filesystemKind is
-            when EXT2_FILESYSTEM =>
-               Fs_Volumes.readInode (Contexts (selectedVolume).Fs, inodeNum, dirIno, inodeStatus);
-            when CPIO_ARCHIVE | ISO_FILESYSTEM => null;
-         end case;
+      if filesystemKind = EXT2_FILESYSTEM then
+         Fs_Volumes.readInode (Contexts (selectedVolume).Fs, inodeNum, dirIno, inodeStatus);
          if inodeStatus /= Ext2.Read_Complete then
             sendReply (sender, Labels.Directory_Inode_Label (inodeStatus), 0);
             return;
@@ -155,6 +175,9 @@ package body Fs_Server.Directory_Requests is
 
       allocHandle (handleId, handleSlot, allocated, extended => True);
       if not allocated then
+         if filesystemKind = NINEP_FILESYSTEM then
+            NineP_Host.Close (hostHandle);
+         end if;
          sendReply (sender, REPLY_ERR, 0);
          return;
       end if;
@@ -162,7 +185,10 @@ package body Fs_Server.Directory_Requests is
       files (handleSlot).filesystemKind := filesystemKind;
       files (handleSlot).volume := selectedVolume;
       files (handleSlot).inodeNum := inodeNum;
-      if filesystemKind /= CPIO_ARCHIVE then
+      files (handleSlot).hostHandle := Unsigned_32 (hostHandle);
+      files (handleSlot).hostQid :=
+        (if filesystemKind = NINEP_FILESYSTEM then hostStat.Qid_Path else 0);
+      if filesystemKind = EXT2_FILESYSTEM then
          extras (handleSlot).directoryInode := dirIno;
       end if;
       files (handleSlot).offset := 0;
@@ -175,8 +201,9 @@ package body Fs_Server.Directory_Requests is
 
       declare
          Generation : constant Unsigned_64 :=
-           (if filesystemKind = CPIO_ARCHIVE then 0 else
-              Unsigned_64 (dirIno.generationNumber));
+           (if filesystemKind = EXT2_FILESYSTEM then Unsigned_64 (dirIno.generationNumber)
+            elsif filesystemKind = NINEP_FILESYSTEM then Unsigned_64 (hostStat.Qid_Version)
+            else 0);
          replyMsg : constant Message := Encode_Open_Directory_Reply
            ((Handle     => Directory_Handle (handleId),
              Generation => Generation));
@@ -185,7 +212,10 @@ package body Fs_Server.Directory_Requests is
          if curRoute.queue /= No_Client_Queue then
             answerEntry
               (REPLY_OK, handleId, Generation,
-               rights => (if mayCreate and then filesystemKind = EXT2_FILESYSTEM
+               rights => (if mayCreate and then
+                             (filesystemKind = EXT2_FILESYSTEM
+                              or else (filesystemKind = NINEP_FILESYSTEM
+                                       and then not NineP_Host.Is_Read_Only))
                           then FQ.Rights_Policy_Write else 0));
          else
             ignored := reply (sender, replyMsg);
@@ -279,6 +309,48 @@ package body Fs_Server.Directory_Requests is
 
       case files (parent).filesystemKind is
          when EXT2_FILESYSTEM => Lookup (Contexts (files (parent).volume).Fs);
+         when NINEP_FILESYSTEM =>
+            declare
+               fullChild : constant String := CuBit.Directory_Paths.Value (childPath);
+               sel : Path_Selection;
+               vol : Volume_Reference;
+               relFirst : Integer;
+               hHandle : CuBit.Host_Share_Protocol.Remote_Handle_ID;
+               hStat : CuBit.Host_Share_Protocol.Stat_Record;
+               st : Unsigned_32;
+            begin
+               Select_Path (Volumes, fullChild, sel, vol, relFirst);
+               if sel /= Host_Share_Volume then
+                  sendReply (sender, REPLY_ERR, 0);
+                  return;
+               end if;
+               NineP_Host.Open
+                 (fullChild (relFirst .. fullChild'Last),
+                  CuBit.Host_Share_Protocol.Mode_Read_Dir, 0, hHandle, hStat, st);
+               if st /= REPLY_OK then
+                  sendReply (sender, st, 0);
+                  return;
+               end if;
+               allocHandle (identity, slot, ok, extended => True);
+               if not ok then
+                  NineP_Host.Close (hHandle);
+                  sendReply (sender, REPLY_NO_SPACE, 0);
+                  return;
+               end if;
+               files (slot).filesystemKind := NINEP_FILESYSTEM;
+               files (slot).volume := files (parent).volume;
+               files (slot).inodeNum := 1;
+               files (slot).hostHandle := Unsigned_32 (hHandle);
+               files (slot).hostQid := hStat.Qid_Path;
+               files (slot).offset := 0;
+               files (slot).ownerPID := sender;
+               files (slot).openRights := ACL_READ;
+               files (slot).objectKind := DIRECTORY_OBJECT;
+               extras (slot).directoryPath := childPath;
+               files (slot).active := True;
+               sendReply (sender, REPLY_OK, identity);
+               return;
+            end;
          when CPIO_ARCHIVE | ISO_FILESYSTEM =>
             --  The bootstrap archive exposes flat names, not directory objects.
             sendReply (sender, REPLY_WRONG_OBJECT_TYPE, 0);
@@ -323,13 +395,13 @@ package body Fs_Server.Directory_Requests is
       case files (handle).filesystemKind is
          when EXT2_FILESYSTEM =>
             Fs_Volumes.readInode (Contexts (files (handle).volume).Fs, files (handle).inodeNum, candidate, status);
-         when CPIO_ARCHIVE | ISO_FILESYSTEM => null;
+         when CPIO_ARCHIVE | ISO_FILESYSTEM | NINEP_FILESYSTEM => null;
       end case;
       if status /= Ext2.Read_Complete then
          sendReply (sender, Labels.Read_Label (status), 0);
          return;
       end if;
-      if files (handle).filesystemKind /= CPIO_ARCHIVE then
+      if files (handle).filesystemKind = EXT2_FILESYSTEM then
          if Ext2.inodeType (candidate) /= Ext2.INODE_DIRECTORY then
             sendReply (sender, REPLY_WRONG_OBJECT_TYPE, 0);
             return;
@@ -456,13 +528,75 @@ package body Fs_Server.Directory_Requests is
             end loop;
             atEnd := nextCursor = Unsigned_64 (cpioArchive.count);
          end if;
+      elsif files (handle).filesystemKind = NINEP_FILESYSTEM then
+         declare
+            package HSP renames CuBit.Host_Share_Protocol;
+            batch : HSP.Dir_Entry_Batch;
+            pragma Suppress_Initialization (batch);
+            batchCount : Natural := 0;
+            batchEnd : Boolean := True;
+            batchCookie : Unsigned_64 := nextCursor;
+            st : Unsigned_32 := REPLY_OK;
+         begin
+            NineP_Host.Readdir
+              (HSP.Remote_Handle_ID (files (handle).hostHandle),
+               files (handle).offset, metadata,
+               batch, batchCount, batchEnd, batchCookie, st);
+            label := st;
+            if label = REPLY_OK then
+               atEnd := batchEnd;
+               nextCursor := batchCookie;
+               for idx in 1 .. batchCount loop
+                  declare
+                     ent : HSP.Dir_Entry_Record renames batch (idx);
+                     nlen : constant Natural := Natural (ent.Name_Length);
+                     name : DP.Name_Bytes := [others => 0];
+                     dpKind : constant Unsigned_8 :=
+                       (if ent.Kind = HSP.Object_Kind'Enum_Rep (HSP.Kind_Directory)
+                        then DP.Kind_Directory else DP.Kind_File);
+                     facts : DP.Facts :=
+                       (Kind => dpKind, Valid => DP.Valid_Object,
+                        Object => ent.Qid_Path, others => <>);
+                  begin
+                     if nlen in 1 .. DP.Maximum_Name_Bytes then
+                        if not DP.Fits (writer, nlen) then
+                           atEnd := False;
+                           nextCursor := (if idx > 1 then batch (idx - 1).Next_Cookie
+                                          else files (handle).offset);
+                           exit;
+                        end if;
+                        if metadata and then ent.Has_Stat /= 0 then
+                           facts :=
+                             (Kind     => dpKind,
+                              Valid    => DP.Valid_Size or DP.Valid_Times or DP.Valid_Mode
+                                          or DP.Valid_Links or DP.Valid_Owner or DP.Valid_Object,
+                              Object   => ent.Qid_Path,
+                              Size     => ent.Size_Bytes,
+                              Modified => ent.Mtime_Sec * 1_000,
+                              Changed  => ent.Ctime_Sec * 1_000,
+                              Accessed => ent.Atime_Sec * 1_000,
+                              Mode     => ent.Mode,
+                              Links    => ent.Nlink,
+                              Owner    => ent.Uid,
+                              Group    => ent.Gid);
+                        end if;
+                        for k in 1 .. nlen loop
+                           name (k) := ent.Name (k);
+                        end loop;
+                        DP.Append (page, writer, facts, name, nlen);
+                        nextCursor := ent.Next_Cookie;
+                     end if;
+                  end;
+               end loop;
+            end if;
+         end;
       else
          case files (handle).filesystemKind is
             when EXT2_FILESYSTEM =>
                Fs_Volumes.readDirectoryPage
                  (Contexts (files (handle).volume).Fs, extras (handle).directoryInode,
                   files (handle).offset, records, count, nextCursor, readStatus);
-            when CPIO_ARCHIVE | ISO_FILESYSTEM => null;
+            when CPIO_ARCHIVE | ISO_FILESYSTEM | NINEP_FILESYSTEM => null;
          end case;
          label := Labels.Directory_Read_Label (readStatus);
          atEnd := Ext2."=" (readStatus, Ext2.Directory_End);
@@ -571,6 +705,7 @@ package body Fs_Server.Directory_Requests is
       label : Unsigned_32;
       listed : Natural;
       ended : Boolean;
+      wantMeta : constant Boolean := (msg.words (3) and DIR_READ_NAMES_ONLY) = 0;
    begin
       if msg.tag.length /= 4 or else
          msg.words (2) /= Unsigned_64 (PROTOCOL_VERSION) or else handle < 0
@@ -586,7 +721,7 @@ package body Fs_Server.Directory_Requests is
          sendReply (sender, REPLY_ACCESS_DENIED, 0);
          return;
       end if;
-      readDirectoryInto (handle, grantAddr, True, label, listed, ended);
+      readDirectoryInto (handle, grantAddr, wantMeta, label, listed, ended);
       returnClientMemory (returned);
       if not returned then
          sendReply (sender, REPLY_ERR, 0);

@@ -135,11 +135,12 @@ package CuBit.Filesystem.Client is
       Deadline_Ms : F.Milliseconds := Default_Deadline_Ms);
 
    procedure Read_Directory_Page
-     (Target      : H.Endpoint;
-      Handle      : FS.Directory_Handle;
-      Loan        : CuBit.Memory_Loans.Buffer;
-      Outcome     : out Outcome_Kind;
-      Deadline_Ms : F.Milliseconds := Default_Deadline_Ms);
+     (Target           : H.Endpoint;
+      Handle           : FS.Directory_Handle;
+      Loan             : CuBit.Memory_Loans.Buffer;
+      Outcome          : out Outcome_Kind;
+      Deadline_Ms      : F.Milliseconds := Default_Deadline_Ms;
+      Include_Metadata : Boolean        := True);
 
    procedure Close_Directory
      (Target      : H.Endpoint;

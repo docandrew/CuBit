@@ -128,6 +128,54 @@ package body CuBit.Audio_Codecs is
       return Trim (Buf (1 .. L));
    end Bytes_To_ASCII;
 
+   function Decode_ID3_Text
+     (D     : Byte_Array;
+      Enc   : Unsigned_8;
+      First : Positive;
+      Count : Natural) return String
+   is
+      Buf   : String (1 .. 128) := [others => ' '];
+      L     : Natural := 0;
+      P     : Positive := First;
+      Last  : constant Natural := Natural'Min (D'Last, First + Count - 1);
+      Is_LE : Boolean := False;
+   begin
+      if Count = 0 or else First > D'Last then
+         return "";
+      end if;
+      if Enc = 1 or else Enc = 2 then
+         if Enc = 1 and then P + 1 <= Last then
+            if D (P) = 16#FF# and then D (P + 1) = 16#FE# then
+               Is_LE := True;
+               P := P + 2;
+            elsif D (P) = 16#FE# and then D (P + 1) = 16#FF# then
+               Is_LE := False;
+               P := P + 2;
+            else
+               Is_LE := True;
+            end if;
+         end if;
+         while P + 1 <= Last and then L < Buf'Length loop
+            declare
+               Code : constant Unsigned_16 :=
+                 (if Is_LE
+                  then Unsigned_16 (D (P)) or Shift_Left (Unsigned_16 (D (P + 1)), 8)
+                  else Shift_Left (Unsigned_16 (D (P)), 8) or Unsigned_16 (D (P + 1)));
+            begin
+               exit when Code = 0;
+               if Code >= 32 and then Code <= 126 then
+                  L := L + 1;
+                  Buf (L) := Character'Val (Natural (Code));
+               end if;
+            end;
+            P := P + 2;
+         end loop;
+         return Trim (Buf (1 .. L));
+      else
+         return Bytes_To_ASCII (D, First, Count);
+      end if;
+   end Decode_ID3_Text;
+
    function Clamp_S16 (V : Integer_32) return Integer_16 is
      (if V < -32768 then -32768 elsif V > 32767 then 32767 else Integer_16 (V));
 
@@ -1532,7 +1580,8 @@ package body CuBit.Audio_Codecs is
                   exit when FLen = 0 or else FP + 10 + FLen - 1 > Tag_End;
                   if FLen > 1 then
                      declare
-                        Text_S : constant String := Bytes_To_ASCII (Data, FP + 11, FLen - 1);
+                        Enc    : constant Unsigned_8 := Data (FP + 10);
+                        Text_S : constant String := Decode_ID3_Text (Data, Enc, FP + 11, FLen - 1);
                      begin
                         if ID = "TIT2" then Set_Text (Info.Title, Text_S);
                         elsif ID = "TPE1" then Set_Text (Info.Artist, Text_S);
@@ -1542,6 +1591,30 @@ package body CuBit.Audio_Codecs is
                      end;
                   end if;
                   FP := FP + 10 + FLen;
+               end;
+            end loop;
+            while Ver = 2 and then FP + 6 <= Tag_End loop
+               exit when Data (FP) = 0;
+               declare
+                  ID   : constant String :=
+                    [Character'Val (Data (FP)), Character'Val (Data (FP + 1)),
+                     Character'Val (Data (FP + 2))];
+                  FLen : constant Natural := Natural (Read_BE24 (Data, FP + 3));
+               begin
+                  exit when FLen = 0 or else FP + 6 + FLen - 1 > Tag_End;
+                  if FLen > 1 then
+                     declare
+                        Enc    : constant Unsigned_8 := Data (FP + 6);
+                        Text_S : constant String := Decode_ID3_Text (Data, Enc, FP + 7, FLen - 1);
+                     begin
+                        if ID = "TT2" then Set_Text (Info.Title, Text_S);
+                        elsif ID = "TP1" then Set_Text (Info.Artist, Text_S);
+                        elsif ID = "TAL" then Set_Text (Info.Album, Text_S);
+                        elsif ID = "TCO" then Set_Text (Info.Genre, Text_S);
+                        end if;
+                     end;
+                  end if;
+                  FP := FP + 6 + FLen;
                end;
             end loop;
             if P + 10 + Tag_Size <= Data'Last then
@@ -1669,6 +1742,393 @@ package body CuBit.Audio_Codecs is
    ----------------------------------------------------------------------------
    --  Unified Inspect & Decode_PCM Dispatchers
    ----------------------------------------------------------------------------
+   function ID3v2_Tag_Bytes (Data : Byte_Array) return Natural is
+      P : constant Positive := Data'First;
+   begin
+      if Data'Length < 10 then
+         return 0;
+      end if;
+      if Data (P) = Character'Pos ('I')
+        and then Data (P + 1) = Character'Pos ('D')
+        and then Data (P + 2) = Character'Pos ('3')
+        and then Data (P + 3) in 2 .. 4
+      then
+         declare
+            Flags : constant Unsigned_8 := Data (P + 5);
+            Sz    : constant Unsigned_32 :=
+              Shift_Left (Unsigned_32 (Data (P + 6) and 16#7F#), 21)
+              or Shift_Left (Unsigned_32 (Data (P + 7) and 16#7F#), 14)
+              or Shift_Left (Unsigned_32 (Data (P + 8) and 16#7F#), 7)
+              or Unsigned_32 (Data (P + 9) and 16#7F#);
+            Footer : constant Unsigned_32 := (if (Flags and 16#10#) /= 0 then 10 else 0);
+         begin
+            if Sz <= 32 * 1024 * 1024 then
+               return Natural (10 + Sz + Footer);
+            end if;
+         end;
+      end if;
+      return 0;
+   end ID3v2_Tag_Bytes;
+
+   procedure Inspect_MP3_Frames
+     (Frame_Buf    : Byte_Array;
+      Audio_Bytes  : Unsigned_64;
+      Sample_Rate  : out Natural;
+      Channels     : out Natural;
+      Bitrate_Kbps : out Natural;
+      Duration_Sec : out Natural;
+      OK           : out Boolean)
+   is
+      MPEG1_L3_BR : constant array (0 .. 15) of Natural :=
+        [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
+      MPEG2_L3_BR : constant array (0 .. 15) of Natural :=
+        [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0];
+      MPEG1_SR : constant array (0 .. 3) of Natural := [44_100, 48_000, 32_000, 0];
+      MPEG2_SR : constant array (0 .. 3) of Natural := [22_050, 24_000, 16_000, 0];
+      P        : Positive := Frame_Buf'First;
+      Limit    : constant Natural :=
+        (if Frame_Buf'Length >= 4
+         then Natural'Min (Frame_Buf'Last - 3, Frame_Buf'First + 4_096)
+         else 0);
+   begin
+      Sample_Rate  := 0;
+      Channels     := 0;
+      Bitrate_Kbps := 0;
+      Duration_Sec := 0;
+      OK           := False;
+      if Frame_Buf'Length < 4 then
+         return;
+      end if;
+
+      while P <= Limit loop
+         if Frame_Buf (P) = 16#FF# and then (Frame_Buf (P + 1) and 16#E0#) = 16#E0# then
+            declare
+               B1       : constant Unsigned_8 := Frame_Buf (P + 1);
+               B2       : constant Unsigned_8 := Frame_Buf (P + 2);
+               B3       : constant Unsigned_8 := Frame_Buf (P + 3);
+               Ver_Bits : constant Natural := Natural (Shift_Right (B1, 3) and 3);
+               Lay_Bits : constant Natural := Natural (Shift_Right (B1, 1) and 3);
+               BR_Idx   : constant Natural := Natural (Shift_Right (B2, 4) and 15);
+               SR_Idx   : constant Natural := Natural (Shift_Right (B2, 2) and 3);
+               Mode_B   : constant Natural := Natural (Shift_Right (B3, 6) and 3);
+               Is_MPEG1 : constant Boolean := (Ver_Bits = 3);
+               Is_MPEG2 : constant Boolean := (Ver_Bits = 2);
+               BR       : constant Natural :=
+                 (if Is_MPEG1 then MPEG1_L3_BR (BR_Idx)
+                  elsif Is_MPEG2 then MPEG2_L3_BR (BR_Idx)
+                  else 0);
+               SR       : constant Natural :=
+                 (if Is_MPEG1 then MPEG1_SR (SR_Idx)
+                  elsif Is_MPEG2 then MPEG2_SR (SR_Idx)
+                  else 0);
+            begin
+               if (Is_MPEG1 or else Is_MPEG2) and then Lay_Bits = 1 and then BR > 0 and then SR > 0 then
+                  Sample_Rate  := SR;
+                  Channels     := (if Mode_B = 3 then 1 else 2);
+                  Bitrate_Kbps := BR;
+                  OK           := True;
+
+                  --  Check for Xing / Info VBR header inside this first frame.
+                  declare
+                     Side_Info : constant Natural :=
+                       (if Is_MPEG1 then (if Channels = 1 then 17 else 32)
+                        else (if Channels = 1 then 9 else 17));
+                     X_Pos     : constant Positive := P + 4 + Side_Info;
+                     SPF       : constant Unsigned_64 := (if Is_MPEG1 then 1152 else 576);
+                     Got_VBR   : Boolean := False;
+                  begin
+                     if X_Pos + 11 <= Frame_Buf'Last
+                       and then ((Frame_Buf (X_Pos) = Character'Pos ('X')
+                                  and then Frame_Buf (X_Pos + 1) = Character'Pos ('i')
+                                  and then Frame_Buf (X_Pos + 2) = Character'Pos ('n')
+                                  and then Frame_Buf (X_Pos + 3) = Character'Pos ('g'))
+                                 or else (Frame_Buf (X_Pos) = Character'Pos ('I')
+                                          and then Frame_Buf (X_Pos + 1) = Character'Pos ('n')
+                                          and then Frame_Buf (X_Pos + 2) = Character'Pos ('f')
+                                          and then Frame_Buf (X_Pos + 3) = Character'Pos ('o')))
+                     then
+                        declare
+                           Flags : constant Unsigned_32 := Read_BE32 (Frame_Buf, X_Pos + 4);
+                        begin
+                           if (Flags and 1) /= 0 then
+                              declare
+                                 N_Frames : constant Unsigned_32 := Read_BE32 (Frame_Buf, X_Pos + 8);
+                                 Dur64    : constant Unsigned_64 :=
+                                   (Unsigned_64 (N_Frames) * SPF) / Unsigned_64 (SR);
+                              begin
+                                 if Dur64 > 0 and then Dur64 < 86_400 then
+                                    Duration_Sec := Natural (Dur64);
+                                    if Audio_Bytes > 0 then
+                                       Bitrate_Kbps :=
+                                         Natural ((Audio_Bytes * 8) / (Dur64 * 1000));
+                                    end if;
+                                    Got_VBR := True;
+                                 end if;
+                              end;
+                           end if;
+                        end;
+                     end if;
+
+                     if not Got_VBR and then Audio_Bytes > 0 then
+                        declare
+                           Dur64 : constant Unsigned_64 :=
+                             (Audio_Bytes * 8) / Unsigned_64 (BR * 1000);
+                        begin
+                           if Dur64 < 86_400 then
+                              Duration_Sec := Natural (Dur64);
+                           end if;
+                        end;
+                     end if;
+                  end;
+                  return;
+               end if;
+            end;
+         end if;
+         P := P + 1;
+      end loop;
+   end Inspect_MP3_Frames;
+
+   function Looks_Like_Image (Data : Byte_Array; Pos, Last : Natural) return Boolean is
+   begin
+      if Pos > Last or else Last - Pos + 1 < 4 then
+         return False;
+      end if;
+      --  JPEG (FF D8), PNG (89 50 4E 47), QOI (qoif), BMP (BM)
+      return (Data (Pos) = 16#FF# and then Data (Pos + 1) = 16#D8#)
+        or else (Data (Pos) = 16#89# and then Data (Pos + 1) = 16#50#
+                 and then Data (Pos + 2) = 16#4E# and then Data (Pos + 3) = 16#47#)
+        or else (Data (Pos) = Character'Pos ('q') and then Data (Pos + 1) = Character'Pos ('o')
+                 and then Data (Pos + 2) = Character'Pos ('i') and then Data (Pos + 3) = Character'Pos ('f'))
+        or else (Data (Pos) = Character'Pos ('B') and then Data (Pos + 1) = Character'Pos ('M'));
+   end Looks_Like_Image;
+
+   procedure Extract_Artwork
+     (Data      : Byte_Array;
+      Img_Start : out Natural;
+      Img_Len   : out Natural;
+      Found     : out Boolean)
+   is
+      P        : constant Positive := Data'First;
+      Best_Pos : Natural := 0;
+      Best_Len : Natural := 0;
+      Best_Pri : Natural := 0; -- 2 = front cover (type 3), 1 = any other image
+
+      procedure Consider_Candidate (Pic_Type : Unsigned_8; Start_Pos, Frame_End : Natural) is
+         Q   : Natural := Start_Pos;
+         Pri : constant Natural := (if Pic_Type = 3 then 2 else 1);
+      begin
+         --  Allow up to 4 slack NUL bytes from quirky taggers before JPEG/PNG magic.
+         for Skip in 0 .. 4 loop
+            exit when Q + Skip > Frame_End;
+            if Looks_Like_Image (Data, Q + Skip, Frame_End) then
+               Q := Q + Skip;
+               if Pri > Best_Pri then
+                  Best_Pri := Pri;
+                  Best_Pos := Q;
+                  Best_Len := Frame_End - Q + 1;
+               end if;
+               return;
+            end if;
+         end loop;
+      end Consider_Candidate;
+   begin
+      Img_Start := 0;
+      Img_Len := 0;
+      Found := False;
+      if Data'Length < 16 then
+         return;
+      end if;
+
+      --  Case 1: FLAC METADATA_BLOCK_PICTURE (block type 6)
+      if Data (P) = Character'Pos ('f') and then Data (P + 1) = Character'Pos ('L')
+        and then Data (P + 2) = Character'Pos ('a') and then Data (P + 3) = Character'Pos ('C')
+      then
+         declare
+            FP      : Positive := P + 4;
+            Is_Last : Boolean := False;
+         begin
+            while not Is_Last and then FP + 3 <= Data'Last loop
+               declare
+                  Hdr    : constant Unsigned_8 := Data (FP);
+                  BType  : constant Unsigned_8 := Hdr and 16#7F#;
+                  BLen   : constant Natural := Natural (Read_BE24 (Data, FP + 1));
+                  Body_P : constant Positive := FP + 4;
+               begin
+                  Is_Last := (Hdr and 16#80#) /= 0;
+                  exit when Unsigned_64 (Body_P) + Unsigned_64 (BLen) > Unsigned_64 (Data'Last) + 1;
+                  if BType = 6 and then BLen >= 32 then
+                     declare
+                        BEnd     : constant Natural := Body_P + BLen - 1;
+                        Q        : Unsigned_64 := Unsigned_64 (Body_P);
+                        Pic_Type : constant Unsigned_32 := Read_BE32 (Data, Body_P);
+                        Mime_Len : Unsigned_32;
+                        Desc_Len : Unsigned_32;
+                        Data_Len : Unsigned_32;
+                     begin
+                        Q := Q + 4;
+                        if Q + 4 <= Unsigned_64 (BEnd) + 1 then
+                           Mime_Len := Read_BE32 (Data, Positive (Q));
+                           Q := Q + 4 + Unsigned_64 (Mime_Len);
+                           if Q + 4 <= Unsigned_64 (BEnd) + 1 then
+                              Desc_Len := Read_BE32 (Data, Positive (Q));
+                              Q := Q + 4 + Unsigned_64 (Desc_Len) + 16; -- w, h, depth, colors
+                              if Q + 4 <= Unsigned_64 (BEnd) + 1 then
+                                 Data_Len := Read_BE32 (Data, Positive (Q));
+                                 Q := Q + 4;
+                                 if Data_Len >= 8
+                                   and then Q + Unsigned_64 (Data_Len) <= Unsigned_64 (BEnd) + 1
+                                 then
+                                    Consider_Candidate
+                                      (Unsigned_8 (Pic_Type and 16#FF#),
+                                       Positive (Q),
+                                       Positive (Q + Unsigned_64 (Data_Len) - 1));
+                                 end if;
+                              end if;
+                           end if;
+                        end if;
+                     end;
+                  end if;
+                  FP := Body_P + BLen;
+               end;
+            end loop;
+         end;
+
+      --  Case 2: ID3v2.2 PIC / ID3v2.3 & ID3v2.4 APIC
+      elsif Data (P) = Character'Pos ('I') and then Data (P + 1) = Character'Pos ('D')
+        and then Data (P + 2) = Character'Pos ('3')
+      then
+         declare
+            Ver      : constant Unsigned_8 := Data (P + 3);
+            Tag_Size : constant Natural :=
+              Natural (Shift_Left (Unsigned_32 (Data (P + 6) and 16#7F#), 21)
+                       or Shift_Left (Unsigned_32 (Data (P + 7) and 16#7F#), 14)
+                       or Shift_Left (Unsigned_32 (Data (P + 8) and 16#7F#), 7)
+                       or Unsigned_32 (Data (P + 9) and 16#7F#));
+            FP       : Positive := P + 10;
+            Tag_End  : constant Natural := Natural'Min (Data'Last, P + 10 + Tag_Size - 1);
+         begin
+            --  Skip optional ID3v2 extended header (flags bit 6).
+            if Ver in 3 | 4 and then (Data (P + 5) and 16#40#) /= 0 and then FP + 4 <= Tag_End then
+               declare
+                  Ext_Sz : constant Natural :=
+                    (if Ver = 4 then
+                        Natural (Shift_Left (Unsigned_32 (Data (FP) and 16#7F#), 21)
+                                 or Shift_Left (Unsigned_32 (Data (FP + 1) and 16#7F#), 14)
+                                 or Shift_Left (Unsigned_32 (Data (FP + 2) and 16#7F#), 7)
+                                 or Unsigned_32 (Data (FP + 3) and 16#7F#))
+                     else 4 + Natural (Read_BE32 (Data, FP)));
+               begin
+                  if Unsigned_64 (FP) + Unsigned_64 (Ext_Sz) <= Unsigned_64 (Tag_End) then
+                     FP := FP + Ext_Sz;
+                  end if;
+               end;
+            end if;
+
+            while Ver in 3 | 4 and then FP + 10 <= Tag_End loop
+               exit when Data (FP) = 0;
+               declare
+                  ID   : constant String :=
+                    [Character'Val (Data (FP)), Character'Val (Data (FP + 1)),
+                     Character'Val (Data (FP + 2)), Character'Val (Data (FP + 3))];
+                  FLen : constant Natural :=
+                    (if Ver = 4 then
+                        Natural (Shift_Left (Unsigned_32 (Data (FP + 4) and 16#7F#), 21)
+                                 or Shift_Left (Unsigned_32 (Data (FP + 5) and 16#7F#), 14)
+                                 or Shift_Left (Unsigned_32 (Data (FP + 6) and 16#7F#), 7)
+                                 or Unsigned_32 (Data (FP + 7) and 16#7F#))
+                     else Natural (Read_BE32 (Data, FP + 4)));
+               begin
+                  exit when FLen = 0 or else Unsigned_64 (FP) + 10 + Unsigned_64 (FLen) - 1 > Unsigned_64 (Tag_End);
+                  if ID = "APIC" and then FLen >= 16 then
+                     declare
+                        FStart : constant Positive := FP + 10;
+                        FEnd   : constant Positive := FP + 10 + FLen - 1;
+                        Enc    : constant Unsigned_8 := Data (FStart);
+                        Q      : Natural := FStart + 1;
+                        PType  : Unsigned_8 := 0;
+                     begin
+                        --  Skip NUL-terminated ASCII MIME type
+                        while Q <= FEnd and then Data (Q) /= 0 loop
+                           Q := Q + 1;
+                        end loop;
+                        if Q + 2 <= FEnd then
+                           Q := Q + 1; -- skip NUL
+                           PType := Data (Q);
+                           Q := Q + 1; -- skip picture type
+                           --  Skip NUL-terminated description (2-byte NUL for UTF-16)
+                           if Enc in 1 | 2 then
+                              while Q + 1 <= FEnd and then not (Data (Q) = 0 and then Data (Q + 1) = 0) loop
+                                 Q := Q + 2;
+                              end loop;
+                              if Q + 2 <= FEnd then
+                                 Q := Q + 2;
+                                 Consider_Candidate (PType, Q, FEnd);
+                              end if;
+                           else
+                              while Q <= FEnd and then Data (Q) /= 0 loop
+                                 Q := Q + 1;
+                              end loop;
+                              if Q + 1 <= FEnd then
+                                 Q := Q + 1;
+                                 Consider_Candidate (PType, Q, FEnd);
+                              end if;
+                           end if;
+                        end if;
+                     end;
+                  end if;
+                  FP := FP + 10 + FLen;
+               end;
+            end loop;
+
+            while Ver = 2 and then FP + 6 <= Tag_End loop
+               exit when Data (FP) = 0;
+               declare
+                  ID   : constant String :=
+                    [Character'Val (Data (FP)), Character'Val (Data (FP + 1)),
+                     Character'Val (Data (FP + 2))];
+                  FLen : constant Natural := Natural (Read_BE24 (Data, FP + 3));
+               begin
+                  exit when FLen = 0 or else Unsigned_64 (FP) + 6 + Unsigned_64 (FLen) - 1 > Unsigned_64 (Tag_End);
+                  if ID = "PIC" and then FLen >= 12 then
+                     declare
+                        FStart : constant Positive := FP + 6;
+                        FEnd   : constant Positive := FP + 6 + FLen - 1;
+                        Enc    : constant Unsigned_8 := Data (FStart);
+                        PType  : constant Unsigned_8 := Data (FStart + 4);
+                        Q      : Natural := FStart + 5; -- enc(1) + fmt(3) + type(1)
+                     begin
+                        if Enc in 1 | 2 then
+                           while Q + 1 <= FEnd and then not (Data (Q) = 0 and then Data (Q + 1) = 0) loop
+                              Q := Q + 2;
+                           end loop;
+                           if Q + 2 <= FEnd then
+                              Q := Q + 2;
+                              Consider_Candidate (PType, Q, FEnd);
+                           end if;
+                        else
+                           while Q <= FEnd and then Data (Q) /= 0 loop
+                              Q := Q + 1;
+                           end loop;
+                           if Q + 1 <= FEnd then
+                              Q := Q + 1;
+                              Consider_Candidate (PType, Q, FEnd);
+                           end if;
+                        end if;
+                     end;
+                  end if;
+                  FP := FP + 6 + FLen;
+               end;
+            end loop;
+         end;
+      end if;
+
+      if Best_Pri > 0 and then Best_Len > 0 then
+         Img_Start := Best_Pos;
+         Img_Len := Best_Len;
+         Found := True;
+      end if;
+   end Extract_Artwork;
+
    procedure Inspect (Data : Byte_Array; Info : out Track_Info) is
       D1, D2 : Natural;
    begin

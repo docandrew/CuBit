@@ -1,0 +1,9 @@
+# End-to-end headless verification fixture for @vmhost (virtio-9p.drv).
+(Executable_Manifest
+  identity => "com.cubit.vmhost-check"
+  version => "0.1.0"
+  requests => [
+    (service "logstore" "logstore")
+    (service "filesystem" "filesystem")]
+  scopes => [
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@vmhost/")])

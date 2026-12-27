@@ -28,19 +28,33 @@ package Music_Stream is
       State_Buffering,
       State_Live,
       State_Paused,
+      State_Ended,
       State_Error);
 
-   --  Spawn the background audio feeder thread and live TLS Ogg-FLAC thread.
+   --  Spawn the background audio feeder thread and live TLS/local decode thread.
    procedure Start
      (TLS_Endpoint : CuBit.Handles.Endpoint;
+      FS_Endpoint  : CuBit.Handles.Endpoint;
       Audio_Stream : CuBit.Audio.StreamHandle);
 
-   --  Gracefully stop both threads and close any active TLS stream.
+   --  Gracefully stop both threads and close any active stream/file.
    procedure Stop_All;
 
-   --  Tune a live HTTPS Ogg-FLAC radio URL (e.g. "https://stream.radioparadise.com/flac").
-   --  Cancels any previous stream and starts buffering immediately.
+   --  Tune a live HTTPS Ogg-FLAC or MP3/ICY radio URL.
    procedure Tune_Live_URL (URL : String);
+
+   --  Stream and decode a local audio file (MP3, WAV, FLAC, Ogg-FLAC) from
+   --  filesystem.svc into the 48 kHz stereo PCM ring (starting at Start_Sec).
+   procedure Play_Local_File
+     (Path      : String;
+      Start_Sec : Natural := 0;
+      Dur_Sec   : Natural := 0);
+
+   --  Seek the currently active local file to Sec seconds (flushing the ring
+   --  cleanly for instant click-free response).
+   procedure Seek_Local_Sec
+     (Sec     : Natural;
+      Dur_Sec : Natural);
 
    --  Pause or resume audio output without dropping an active live stream.
    procedure Set_Paused (Paused : Boolean);

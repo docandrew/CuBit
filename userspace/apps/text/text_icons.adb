@@ -4,14 +4,14 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Icon_Catalogs;
 with CuBit.UI.Icons;
 with CuBit.UI.Stock_Icons;
 
 package body Text_Icons is
    package Catalogs renames CuBit.UI.Icon_Catalogs;
-   package Codec    renames CuBit.CVIF.Codec;
+   package Codec    renames CVIF.Codec;
    package Icons    renames CuBit.UI.Icons;
    package Stock    renames CuBit.UI.Stock_Icons;
    use type Codec.Decode_Status;

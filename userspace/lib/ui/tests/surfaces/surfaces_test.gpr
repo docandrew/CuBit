@@ -1,5 +1,6 @@
 with "../../../../allocator/allocator_runtime_host.gpr";
 with "../../fonts_host.gpr";
+with "../../cvif_host.gpr";
 project Surfaces_Test is
    for Languages use ("Ada");
    for Source_Dirs use (".", "../..", "../../../input", "../../../theme", "../../../compositor", "../../../display");

@@ -219,6 +219,73 @@ begin
              Bad.Status /= AC.OK and then Frames = 0);
    end;
 
+   --  8b. Embedded album artwork (ID3v2.3 APIC + UTF-16 TIT2, and FLAC PICTURE)
+   declare
+      --  ID3v2.3 header (10) + UTF-16LE TIT2 "Hi" (10 + 7 = 17) + APIC JPEG (10 + 18 = 28) = 55 bytes
+      --  Tag size = 45 (0x2D)
+      ID3 : constant AC.Byte_Array (1 .. 59) :=
+        [Character'Pos ('I'), Character'Pos ('D'), Character'Pos ('3'), 3, 0, 0, 0, 0, 0, 45,
+         --  TIT2 frame: len=7, enc=1 (UTF-16 BOM FF FE), 'H', 0, 'i', 0
+         Character'Pos ('T'), Character'Pos ('I'), Character'Pos ('T'), Character'Pos ('2'),
+         0, 0, 0, 7, 0, 0, 1, 16#FF#, 16#FE#, Character'Pos ('H'), 0, Character'Pos ('i'), 0,
+         --  APIC frame: len=18, enc=0 (1), "image/jpeg\0" (11), type=3 (1), desc="\0" (1), JPEG magic (4)
+         Character'Pos ('A'), Character'Pos ('P'), Character'Pos ('I'), Character'Pos ('C'),
+         0, 0, 0, 18, 0, 0, 0,
+         Character'Pos ('i'), Character'Pos ('m'), Character'Pos ('a'), Character'Pos ('g'),
+         Character'Pos ('e'), Character'Pos ('/'), Character'Pos ('j'), Character'Pos ('p'),
+         Character'Pos ('e'), Character'Pos ('g'), 0, 3, 0,
+         16#FF#, 16#D8#, 16#FF#, 16#E0#,
+         --  4-byte MPEG-1 L3 frame header after tag (44100 Hz, 128 kbps)
+         16#FF#, 16#FB#, 16#90#, 16#00#];
+      TInfo : AC.Track_Info;
+      Img_S, Img_L : Natural;
+      Found : Boolean;
+
+      --  FLAC METADATA_BLOCK_PICTURE (type 6, last=1): len = 4+4+9+4+0+16+4+8 = 49
+      FLAC_Pic : constant AC.Byte_Array (1 .. 57) :=
+        [Character'Pos ('f'), Character'Pos ('L'), Character'Pos ('a'), Character'Pos ('C'),
+         16#86#, 0, 0, 49,
+         0, 0, 0, 3, -- front cover
+         0, 0, 0, 9, -- mime "image/png"
+         Character'Pos ('i'), Character'Pos ('m'), Character'Pos ('a'), Character'Pos ('g'),
+         Character'Pos ('e'), Character'Pos ('/'), Character'Pos ('p'), Character'Pos ('n'),
+         Character'Pos ('g'),
+         0, 0, 0, 0, -- empty desc
+         0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 24, 0, 0, 0, 0, -- 1x1x24
+         0, 0, 0, 8, -- 8-byte PNG header
+         16#89#, 16#50#, 16#4E#, 16#47#, 16#0D#, 16#0A#, 16#1A#, 16#0A#];
+   begin
+      Check ("ID3v2_Tag_Bytes reports exact 55-byte tag size", AC.ID3v2_Tag_Bytes (ID3) = 55);
+      AC.Inspect (ID3, TInfo);
+      Check ("ID3v2.3 UTF-16LE TIT2 decoded cleanly", AC.Image (TInfo.Title) = "Hi");
+      AC.Extract_Artwork (ID3, Img_S, Img_L, Found);
+      Check ("ID3v2.3 APIC JPEG extracted cleanly",
+             Found and then Img_L = 4 and then ID3 (Img_S) = 16#FF# and then ID3 (Img_S + 1) = 16#D8#);
+      AC.Extract_Artwork (FLAC_Pic, Img_S, Img_L, Found);
+      Check ("FLAC METADATA_BLOCK_PICTURE PNG extracted cleanly",
+             Found and then Img_L = 8 and then FLAC_Pic (Img_S) = 16#89# and then FLAC_Pic (Img_S + 1) = 16#50#);
+
+      --  Inspect_MP3_Frames CBR (128 kbps, 3,200,000 bytes -> 200 sec) and Xing VBR (7650 frames @ 44.1 kHz -> 199 sec)
+      declare
+         CBR_Fr : constant AC.Byte_Array (1 .. 4) := [16#FF#, 16#FB#, 16#90#, 16#00#];
+         VBR_Fr : AC.Byte_Array (1 .. 64) := [others => 0];
+         SR, Ch, BR, Dur : Natural := 0;
+         OK_M : Boolean := False;
+      begin
+         AC.Inspect_MP3_Frames (CBR_Fr, 3_200_000, SR, Ch, BR, Dur, OK_M);
+         Check ("Inspect_MP3_Frames computes CBR duration (200s @ 128 kbps)",
+                OK_M and then SR = 44_100 and then BR = 128 and then Dur = 200);
+         VBR_Fr (1 .. 4) := [16#FF#, 16#FB#, 16#90#, 16#00#];
+         --  Xing at offset 1 + 4 + 32 = 37 (MPEG-1 stereo)
+         VBR_Fr (37 .. 40) := [Character'Pos ('X'), Character'Pos ('i'), Character'Pos ('n'), Character'Pos ('g')];
+         VBR_Fr (44) := 1; -- frames flag
+         VBR_Fr (45 .. 48) := [0, 0, 16#1D#, 16#E2#]; -- 7650 frames * 1152 / 44100 = 199 s
+         AC.Inspect_MP3_Frames (VBR_Fr, 4_000_000, SR, Ch, BR, Dur, OK_M);
+         Check ("Inspect_MP3_Frames parses Xing VBR duration (199s)",
+                OK_M and then SR = 44_100 and then Ch = 2 and then Dur = 199);
+      end;
+   end;
+
    --  9. Real-time DSP benchmark (1024 stereo frames = 21.3 ms audio budget!)
    declare
       T0 : constant RT.Time := RT.Clock;

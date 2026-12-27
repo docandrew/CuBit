@@ -20,6 +20,8 @@ with Boot_Decompress;
 with Boot_Picker;
 with Boot_Policy;
 with Boot_Signature;
+with Boot_Strub;
+pragma Unreferenced (Boot_Strub);
 with Boot_State;
 with CuBit_Boot_Info;
 with CuBit_Trust_Chains;

@@ -12,7 +12,7 @@ with CuBit.UI.Widgets;
 with CuBit.UI_Metrics;
 
 package body Icon_Studio_View is
-   package CV    renames CuBit.CVIF;
+   package CV    renames CVIF;
    package UI    renames CuBit.UI;
    package W     renames CuBit.UI.Widgets;
    package K     renames CuBit.Keys;
@@ -317,7 +317,8 @@ package body Icon_Studio_View is
          when CV.Shape_Circle        => "Circle",
          when CV.Shape_Polyline      => "Line",
          when CV.Shape_Bezier_Fill   => "BezFill",
-         when CV.Shape_Bezier_Stroke => "BezStrk");
+         when CV.Shape_Bezier_Stroke => "BezStrk",
+         when CV.Shape_Ellipse       => "Ellipse");
 
    function Tool_Label (T : M.Tool_Kind) return String is
      (case T is
@@ -962,6 +963,18 @@ package body Icon_Studio_View is
                      Draw_Handle (C, Box, RX, CY, Diamond => True,  Hot => Is_Hot (M.Handle_Extent, 1));
                   end;
 
+               when CV.Shape_Ellipse =>
+                  declare
+                     CX : constant Integer := To_Screen_X (Box, Cmd.X);
+                     CY : constant Integer := To_Screen_Y (Box, Cmd.Y);
+                     EX : constant Integer := To_Screen_X (Box, CV.Coord'Min (CV.Coord'Last, Cmd.X + Integer (Cmd.W)));
+                     EY : constant Integer := To_Screen_Y (Box, CV.Coord'Min (CV.Coord'Last, Cmd.Y + Integer (Cmd.H)));
+                  begin
+                     Draw_Bresenham (C, Box, CX, CY, EX, EY, Guide_C, Dashed => True);
+                     Draw_Handle (C, Box, CX, CY, Diamond => False, Hot => Is_Hot (M.Handle_Origin, 1));
+                     Draw_Handle (C, Box, EX, EY, Diamond => True,  Hot => Is_Hot (M.Handle_Extent, 1));
+                  end;
+
                when CV.Shape_Bezier_Fill | CV.Shape_Bezier_Stroke =>
                   declare
                      Cur_X   : Integer := To_Screen_X (Box, Cmd.X);
@@ -1175,7 +1188,8 @@ package body Icon_Studio_View is
                            when CV.Shape_Polygon | CV.Shape_Polyline => Trim_Nat (Cmd.Count) & "v",
                            when CV.Shape_Bezier_Fill | CV.Shape_Bezier_Stroke => Trim_Nat (Cmd.Seg_Count) & "s",
                            when CV.Shape_RRect => "r" & Trim_Nat (Cmd.Radius),
-                           when CV.Shape_Circle => "r" & Trim_Nat (Cmd.Radius));
+                           when CV.Shape_Circle => "r" & Trim_Nat (Cmd.Radius),
+                           when CV.Shape_Ellipse => Trim_Nat (Cmd.W) & "x" & Trim_Nat (Cmd.H));
                   begin
                      UI.Tables.Row
                        (C, Eff_St.all, Controls, ID_ROW_BASE + UI.Controls.Control_ID (I),

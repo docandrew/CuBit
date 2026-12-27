@@ -1,5 +1,10 @@
 # CuBit Deskbar status artwork
 
+The standalone status `.cvif` files, `status-core.cvif`, `status-states.cvif`,
+and status icon generators live in
+[github.com/cubit-os/cvif](https://github.com/cubit-os/cvif) (`icons/cvif/status/`,
+`icons/packs/status-*.cvif`, `icons/src/make_status.py`).
+
 ## Names in the [default catalog](../symbols/README.md)
 
 For taskbar IPC, send an exact symbolic name that fits its 12-byte field.

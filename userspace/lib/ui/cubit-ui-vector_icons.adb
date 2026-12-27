@@ -16,10 +16,10 @@ package body CuBit.UI.Vector_Icons is
       Ink      : Color := Default_Ink)
    is
       --  Both views are contiguous, row-major Unsigned_32 pixels.
-      Grid : CuBit.CVIF.Pixel_Grid (0 .. Edge - 1, 0 .. Edge - 1)
+      Grid : CVIF.Pixel_Grid (0 .. Edge - 1, 0 .. Edge - 1)
         with Import, Address => Pixels'Address;
    begin
-      CuBit.CVIF.Rasterize_Commands_Grid (Commands, Edge, Grid, Ink => Ink);
+      CVIF.Rasterize_Commands_Grid (Commands, Edge, Grid, Ink => Ink);
    end Rasterize;
 
    procedure Rasterize
@@ -29,10 +29,10 @@ package body CuBit.UI.Vector_Icons is
       Use_Tint : Boolean := False;
       Tint     : Color   := 0)
    is
-      Flat : CuBit.CVIF.Flat_Pixels (0 .. Edge * Edge - 1)
+      Flat : CVIF.Flat_Pixels (0 .. Edge * Edge - 1)
         with Import, Address => Pixels'Address;
    begin
-      CuBit.CVIF.Rasterize_Flat (Program, Edge, Flat, Use_Tint => Use_Tint, Tint => Tint);
+      CVIF.Rasterize_Flat (Program, Edge, Flat, Use_Tint => Use_Tint, Tint => Tint);
    end Rasterize;
 
    procedure Draw_Icon

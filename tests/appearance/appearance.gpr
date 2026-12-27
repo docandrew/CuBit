@@ -1,6 +1,7 @@
 with "../../userspace/allocator/allocator_runtime_host.gpr";
 with "../../userspace/ccl/cubit_shared.gpr";
 with "../../userspace/lib/ui/fonts_host.gpr";
+with "../../userspace/lib/ui/cvif_host.gpr";
 project Appearance is
    for Source_Dirs use (".", "../../userspace/lib/ui",
      "../../userspace/lib/theme", "../../userspace/ccl/src",

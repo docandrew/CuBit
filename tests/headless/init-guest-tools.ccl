@@ -1,0 +1,5 @@
+# End-to-end headless VirtIO-Serial + guest-tools.svc (VDAgent & QGA) verification.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "guest-tools.svc")
+)

@@ -24,6 +24,13 @@
     url = "github:b-erdem/cbor_ada/ce9897cdd80dea21112c59b80a5c42f2921f59f0";
     flake = false;
   };
+  # CVIF v1 vector icon engine, codec, badges, and stock icon packs
+  # (github.com/cubit-os/cvif). To build against a local checkout, use:
+  #   nix develop --override-input cvif path:../cvif
+  inputs.cvif = {
+    url = "github:cubit-os/cvif/f64364af25655b7f3187aebc0562231293d73d26";
+    flake = false;
+  };
   # SPARKTLS and its SPARK dependencies, compiled in place for CuBit's
   # userspace runtime by userspace/lib/tls/sparktls_cubit.gpr. To build
   # against local checkouts, use e.g.
@@ -65,7 +72,7 @@
     flake = false;
   };
 
-  outputs = { self, nixpkgs, rust-overlay, doomgeneric, stb, cbor_ada, sameboy,
+  outputs = { self, nixpkgs, rust-overlay, doomgeneric, stb, cbor_ada, cvif, sameboy,
               sparktls, sparktlscrypto, sparkx509, sparkentropy, sparkmlkem,
               sparkmldsa, sparkfido2, sparknacl, libkeccak }:
     let
@@ -100,6 +107,44 @@
             { name = "sparknacl"; path = sparknacl; }
             { name = "libkeccak"; path = libkeccak; }
           ];
+          # Companion directory placing stock.cvif and more-info.cvif beside
+          # their Ada External_Initialization bodies (GNAT resolves relative to
+          # the source file's directory).
+          cvifEmbed = pkgs.runCommand "cubit-cvif-embed" { } ''
+            mkdir -p $out
+            ln -s ${cvif}/icons/packs/stock.cvif $out/stock.cvif
+            ln -s ${cvif}/icons/cvif/symbols/more-info.cvif $out/more-info.cvif
+            cat > $out/cvif_stock_data.adb <<'EOF'
+            pragma Ada_2022;
+            pragma Extensions_Allowed (All_Extensions);
+            package body CVIF_Stock_Data is
+               Resource : constant String with External_Initialization => "stock.cvif";
+               pragma Compile_Time_Error
+                 (String'Component_Size /= 8 or CVIF.Codec.Byte_Array'Component_Size /= 8
+                  or CVIF.Codec.Byte_Array'Alignment /= 1,
+                  "CVIF needs byte-addressable storage");
+               Storage : aliased constant CVIF.Codec.Byte_Array (0 .. Resource'Length - 1)
+                 with Import, Address => Resource'Address;
+               Ref : constant not null Pack_Access := Storage'Unrestricted_Access;
+               function Bytes return not null Pack_Access is (Ref);
+            end CVIF_Stock_Data;
+            EOF
+            cat > $out/cvif_more_info_data.adb <<'EOF'
+            pragma Ada_2022;
+            pragma Extensions_Allowed (All_Extensions);
+            package body CVIF_More_Info_Data is
+               Resource : constant String with External_Initialization => "more-info.cvif";
+               pragma Compile_Time_Error
+                 (String'Component_Size /= 8 or CVIF.Codec.Byte_Array'Component_Size /= 8
+                  or CVIF.Codec.Byte_Array'Alignment /= 1,
+                  "CVIF needs byte-addressable storage");
+               Storage : aliased constant CVIF.Codec.Byte_Array (0 .. Resource'Length - 1)
+                 with Import, Address => Resource'Address;
+               Ref : constant not null Icon_Access := Storage'Unrestricted_Access;
+               function Bytes return not null Icon_Access is (Ref);
+            end CVIF_More_Info_Data;
+            EOF
+          '';
           # tls.svc's trust store: Mozilla's root set without eMudhra's emSign
           # roots. Eight eMudhra intermediate CA keys were weakly generated
           # and recovered (2026-10-17). Mozilla dropped emSign ECC Root CA - G3
@@ -410,6 +455,8 @@
               export SAMEBOY_LIBM_NOTICES="${sameboyMath}/share/licenses/openlibm"
               export SAMEBOY_AARCH64_LIBM="${sameboyMathAarch64}/lib/libopenlibm.a"
               export CBOR_ADA_SRC="${cbor_ada}"
+              export CVIF_SRC="${cvif}"
+              export CVIF_EMBED_DIR="${cvifEmbed}"
               export CUBIT_SPARK_CRATES="${sparkCrates}/"
               # Native CuBit Ada: GCC/GNAT 15.3, the compiler that also runs
               # on CuBit (userspace/toolchain/gnat-15.cgpr, docs/ccl-build.md).

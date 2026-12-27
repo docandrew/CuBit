@@ -96,7 +96,7 @@ package Launch_Configuration with Pure, SPARK_Mode is
    type Configuration_Kind is
      (Device_Manager, Process_Manager, Boot_Image_Reader, NVMe_Controller,
       HDA_Controller, Virtio_Input, Virtio_GPU, Generic_PCI, Network_Device,
-      XHCI_Controller, Generic_ACPI);
+      XHCI_Controller, Generic_ACPI, Virtio_9P, Virtio_Serial);
    for Configuration_Kind use
      (Device_Manager    => 1,
       Process_Manager   => 2,
@@ -108,7 +108,9 @@ package Launch_Configuration with Pure, SPARK_Mode is
       Generic_PCI       => 9,
       Network_Device    => 10,
       XHCI_Controller   => 11,
-      Generic_ACPI      => 12);
+      Generic_ACPI      => 12,
+      Virtio_9P         => 13,
+      Virtio_Serial     => 14);
 
    --  The kinds whose configuration is a Controller_Configuration.
    function Is_Controller (Kind : Configuration_Kind) return Boolean is
@@ -537,7 +539,7 @@ package Launch_Configuration with Pure, SPARK_Mode is
          when Process_Manager   => 2 + Process_Manager_Handle_Fields,
          when Boot_Image_Reader => 1,
          when NVMe_Controller | HDA_Controller => 3,
-         when Virtio_Input      => 1,
+         when Virtio_Input | Virtio_9P | Virtio_Serial => 1,
          when Virtio_GPU        => 10,
          when Generic_PCI       => 5 + 1 + 2 * Maximum_Windows + 3 + 2,
          when Network_Device    => 2,
@@ -645,7 +647,7 @@ package Launch_Configuration with Pure, SPARK_Mode is
                 and then Encode'Result.Words (6) = Value.Location;
    function Encode
      (Value : Queue_Configuration; Kind : Configuration_Kind) return Encoded
-   with Pre  => Kind in Virtio_Input,
+   with Pre  => Kind in Virtio_Input | Virtio_9P | Virtio_Serial,
         Post => Encode'Result.Length = Header_Words + Field_Count (Kind)
                 and then Header_Valid (Encode'Result.Words (1 .. Encode'Result.Length), Kind)
                 and then Encode'Result.Words (4) = Value.DMA;
@@ -745,7 +747,7 @@ package Launch_Configuration with Pure, SPARK_Mode is
    procedure Decode
      (Words : Word_Array; Kind : Configuration_Kind;
       Value : out Queue_Configuration; Valid : out Boolean)
-   with Pre  => Kind in Virtio_Input,
+   with Pre  => Kind in Virtio_Input | Virtio_9P | Virtio_Serial,
         Post => Valid = (Header_Valid (Words, Kind)
                          and then Words (4) in Physical_Address)
                 and then (if Valid then Value.DMA = Words (4));

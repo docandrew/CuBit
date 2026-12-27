@@ -1,6 +1,6 @@
 with CCL.UI_Icons;
 with CCL.Host_Values;
-with CuBit.CVIF.Codec;
+with CVIF.Codec;
 with CuBit.UI.Icons;
 with CuBit.UI.Icon_Effects;
 with CuBit.UI.Icon_Badges;
@@ -21,7 +21,7 @@ private
    package FX renames CuBit.UI.Icon_Effects;
    package R renames CuBit.UI.Icon_Ribbons;
    package B renames CuBit.UI.Icon_Badges;
-   package Codec renames CuBit.CVIF.Codec;
+   package Codec renames CVIF.Codec;
    subtype Icon_Edge is Positive range 16 .. 64;
    type Settings is record
       Index : Codec.Pack_Icon_Count := 0;

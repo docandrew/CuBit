@@ -393,13 +393,15 @@ package body CuBit.Filesystem.Client is
    end Open_Directory;
 
    procedure Read_Directory_Page
-     (Target      : H.Endpoint;
-      Handle      : FS.Directory_Handle;
-      Loan        : CuBit.Memory_Loans.Buffer;
-      Outcome     : out Outcome_Kind;
-      Deadline_Ms : F.Milliseconds := Default_Deadline_Ms)
+     (Target           : H.Endpoint;
+      Handle           : FS.Directory_Handle;
+      Loan             : CuBit.Memory_Loans.Buffer;
+      Outcome          : out Outcome_Kind;
+      Deadline_Ms      : F.Milliseconds := Default_Deadline_Ms;
+      Include_Metadata : Boolean        := True)
    is
-      Req     : constant M.Message := FS.Read_Directory_Page_Request (Handle);
+      Req     : constant M.Message :=
+        FS.Read_Directory_Page_Request (Handle, Include_Metadata => Include_Metadata);
       Rep_Msg : M.Message;
    begin
       Call_Contract

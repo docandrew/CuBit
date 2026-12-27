@@ -21,8 +21,8 @@
 --    - Bottom non-clickable metadata status bar with target & live byte count
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with CuBit.CVIF;
-with CuBit.CVIF.Codec;
+with CVIF;
+with CVIF.Codec;
 with CuBit.Keys;
 with CuBit.UI;
 with CuBit.UI.Controls;
@@ -34,7 +34,7 @@ with Icon_Studio_Model;
 
 package Icon_Studio_View is
    package M  renames Icon_Studio_Model;
-   package CC renames CuBit.CVIF.Codec;
+   package CC renames CVIF.Codec;
 
    type Host_Action is
      (Action_None,
@@ -76,8 +76,8 @@ package Icon_Studio_View is
       Canvas_Cache_Edge  : Natural       := 0;
       Canvas_Cache_Dark  : Boolean       := False;
       Canvas_Cache_Dirty : Boolean       := True;
-      Canvas_Grid        : CuBit.CVIF.Pixel_Grid
-        (0 .. CuBit.CVIF.Max_Render_Edge - 1, 0 .. CuBit.CVIF.Max_Render_Edge - 1) :=
+      Canvas_Grid        : CVIF.Pixel_Grid
+        (0 .. CVIF.Max_Render_Edge - 1, 0 .. CVIF.Max_Render_Edge - 1) :=
         [others => [others => 0]];
    end record;
 
