@@ -4074,7 +4074,8 @@ comma := ,
 desktop-stage: desktop-session-content isodir/boot/cubit_kernel nvme_disk.img isodir/boot/initrd.img \
 		$(BOOT_IMG) desktop-disk-reset
 # Optional host folder share (@vmhost) via VirtIO-9P (read-only by default;
-# pass VMHOST_SHARE=/path/to/dir [VMHOST_RW=1] to run-desktop).
+# pass VMHOST_SHARE=/path/to/dir to run-desktop; note devmgr currently pins
+# @vmhost read-only in-guest even if VMHOST_RW=1 drops QEMU's readonly=on).
 VMHOST_SHARE ?=
 VMHOST_RW ?= 0
 ifneq ($(strip $(VMHOST_SHARE)),)

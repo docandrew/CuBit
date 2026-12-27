@@ -18,9 +18,9 @@ package CuBit.Virtio_Serial_Protocol with Pure, SPARK_Mode => On is
    Op_Port_Status : constant Unsigned_32 := 16#0434#;
 
    --  devmgr discovery opcode: guest-tools.svc (System domain, badged with
-   --  Devmgr_Guest_Tools_Tag) asks devmgr for virtio-serial.drv's endpoint.
+   --  CuBit.Foundation.Authority_Policy.Badge_Devmgr_Guest_Tools) asks devmgr
+   --  for virtio-serial.drv's endpoint.
    Op_Devmgr_Get_Virtio_Serial : constant Unsigned_32 := 16#043F#;
-   Devmgr_Guest_Tools_Tag      : constant Unsigned_64 := 16#444D_4754_5352_0001#;
    Err_Unauthorized            : constant Unsigned_64 := 1;
 
    Reply_OK        : constant Unsigned_32 := 16#F000#;

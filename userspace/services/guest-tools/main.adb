@@ -28,24 +28,28 @@ with System;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Config_Protocol;
-with CuBit.Console_Route;
+with CuBit.Foundation;
+with CuBit.Foundation.Lifecycle;
+with CuBit.Foundation.Runtime;
+with CuBit.Foundation.Service;
 with CuBit.Guest_Clipboard_Protocol;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Services;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Monotonic;
 with CuBit.Power_Requests;
 with CuBit.QGA_Protocol;
 with CuBit.String;
 with CuBit.VDAgent_Codec;
 with CuBit.Virtio_Serial_Protocol;
-with CuBit.Waits;
 with Startup;
 
 procedure main is
    use ASCII;
+   package F    renames CuBit.Foundation;
+   package LC   renames CuBit.Foundation.Lifecycle;
+   package RT   renames CuBit.Foundation.Runtime;
    package VSP  renames CuBit.Virtio_Serial_Protocol;
    package VD   renames CuBit.VDAgent_Codec;
    package QGA  renames CuBit.QGA_Protocol;
@@ -55,14 +59,18 @@ procedure main is
    package ML   renames CuBit.Memory_Loans;
    package HIPC renames CuBit.Handles.IPC;
 
+   use type F.Milliseconds;
    use type VD.Codec_Status, VD.Msg_Kind, VD.Cap_Bits, VD.Selection_ID, VD.Clipboard_Type;
    use type QGA.QGA_Command, QGA.Shutdown_Mode;
    use type GCP.Clipboard_Mode;
 
+   Config_Reply_OK : constant Unsigned_32 := 16#F000#;
+   Poll_Interval   : constant F.Milliseconds := 25;
+
    Serial_EP    : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
-   Serial_Loan  : ML.Buffer;
-   Clip_Loan    : ML.Buffer;
-   Config_Loan  : ML.Buffer;
+   Serial_Loan  : ML.Buffer := ML.Empty_Buffer;
+   Clip_Loan    : ML.Buffer := ML.Empty_Buffer;
+   Config_Loan  : ML.Buffer := ML.Empty_Buffer;
    Loans_OK     : Boolean := False;
 
    --  Discovered VirtIO-Serial ports.
@@ -76,8 +84,9 @@ procedure main is
 
    --  Clipboard policy mode (reloaded periodically from config.svc).
    Clip_Mode        : GCP.Clipboard_Mode := GCP.Host_To_Guest;
-   Last_Mode_Check  : Unsigned_64 := 0;
-   Last_Guest_Poll  : Unsigned_64 := 0;
+   Last_Mode_Check  : F.Milliseconds := 0;
+   Last_Guest_Poll  : F.Milliseconds := 0;
+   Next_Poll_Ms     : F.Milliseconds := 0;
 
    --  VDAgent protocol state.
    VD_Use_Selection : Boolean := False;
@@ -246,7 +255,7 @@ procedure main is
       ML.Call_Lending
         (CuBit.Handles.Services.Config.Handle (Startup.Config),
          Config_Loan, True, Req, Rep, OK, Deadline_After (1_000));
-      if OK and then Rep.tag.label = VSP.Reply_OK and then Rep.tag.length >= 1
+      if OK and then Rep.tag.label = Config_Reply_OK and then Rep.tag.length >= 1
         and then Rep.words (0) in 1 .. 64
       then
          declare
@@ -489,9 +498,10 @@ procedure main is
    end Feed_VDAgent_Chunk;
 
    procedure Pump_VDAgent is
+      Old_Len   : constant Natural := Raw_Len;
       Got       : Natural := 0;
-      Now_Open  : Boolean := False;
-      Space     : constant Natural := Raw_Stream'Length - Raw_Len;
+      Now_Open  : Boolean := VD_Open;
+      Space     : constant Natural := Raw_Stream'Length - Old_Len;
       Pos       : Natural := 0;
       CH        : VD.Chunk_Header;
       St        : VD.Codec_Status;
@@ -500,16 +510,21 @@ procedure main is
          return;
       end if;
       if Space > 0 then
-         Read_Port_Bytes (VD_Port, Raw_Stream (Raw_Len)'Address, Space, Got, Now_Open);
-         Raw_Len := Raw_Len + Got;
+         Read_Port_Bytes (VD_Port, Raw_Stream (Old_Len)'Address, Space, Got, Now_Open);
       end if;
 
       if Now_Open and then not VD_Open then
          VD_Open := True;
          VD_Caps_Sent := False;
-         Raw_Len := 0;
          Msg_Fill := 0;
          In_Msg := False;
+         --  Preserve any bytes already delivered by the host on connect.
+         if Old_Len > 0 and then Got > 0 then
+            for I in 0 .. Got - 1 loop
+               Raw_Stream (I) := Raw_Stream (Old_Len + I);
+            end loop;
+         end if;
+         Raw_Len := Got;
          debugPrint ("guest-tools: VDAgent host connected" & LF);
       elsif not Now_Open and then VD_Open then
          VD_Open := False;
@@ -518,6 +533,10 @@ procedure main is
          Msg_Fill := 0;
          In_Msg := False;
          debugPrint ("guest-tools: VDAgent host disconnected" & LF);
+      elsif Now_Open then
+         Raw_Len := Old_Len + Got;
+      else
+         Raw_Len := 0;
       end if;
 
       if VD_Open and then not VD_Caps_Sent then
@@ -652,68 +671,143 @@ procedure main is
       end loop;
    end Pump_QGA;
 
-   Ignore_U64 : Unsigned_64;
-begin
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
-   debugPrint ("guest-tools: starting" & LF);
+   procedure Close_Port (Port : VSP.Port_ID) is
+      Msg    : Message :=
+        (tag => (label => VSP.Op_Close_Port, length => 1,
+                 protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words => [0 => Unsigned_64 (Port), others => 0],
+         senderDomain => <>);
+      Ignore : MessageTag;
+      pragma Unreferenced (Ignore);
+   begin
+      if CuBit.Handles.Valid (Serial_EP) then
+         Ignore := capCall (Serial_EP, Msg, Deadline_After (500));
+      end if;
+   end Close_Port;
 
-   Discover_Serial;
-   if not CuBit.Handles.Valid (Serial_EP) then
-      debugPrint ("guest-tools: no virtio-serial device present; exiting cleanly" & LF);
-      CuBit.Console_Route.Flush;
-      return;
-   end if;
-
-   declare
+   ---------------------------------------------------------------------------
+   --  CuBit.Foundation.Service lifecycle callbacks
+   ---------------------------------------------------------------------------
+   procedure Init_Guest_Tools (OK : out Boolean) is
       OK1, OK2, OK3 : Boolean;
    begin
+      OK := False;
+      debugPrint ("guest-tools: starting" & LF);
+
+      Discover_Serial;
+      if not CuBit.Handles.Valid (Serial_EP) then
+         debugPrint ("guest-tools: no virtio-serial device present; exiting cleanly" & LF);
+         return;
+      end if;
+
       ML.Create_Mapped (VSP.Loan_Pages, Serial_Loan, OK1);
       ML.Create_Mapped (GCP.Loan_Pages, Clip_Loan, OK2);
       ML.Create_Mapped (2, Config_Loan, OK3);
       Loans_OK := OK1 and then OK2 and then OK3;
-   end;
-   if not Loans_OK then
-      debugPrint ("guest-tools: memory loan allocation failed" & LF);
-      return;
-   end if;
+      if not Loans_OK then
+         debugPrint ("guest-tools: memory loan allocation failed" & LF);
+         return;
+      end if;
 
-   Open_Named_Port (VSP.VDAgent_Port_Name, VD_Port, VD_Open, Have_VD);
-   if Have_VD then
-      debugPrint ("guest-tools: opened VDAgent port " & VSP.VDAgent_Port_Name & LF);
-   end if;
-   Open_Named_Port (VSP.QGA_Port_Name, QGA_Port, QGA_Open, Have_QGA);
-   if Have_QGA then
-      debugPrint ("guest-tools: opened QGA port " & VSP.QGA_Port_Name & LF);
-   end if;
+      Open_Named_Port (VSP.VDAgent_Port_Name, VD_Port, VD_Open, Have_VD);
+      if Have_VD then
+         debugPrint ("guest-tools: opened VDAgent port " & VSP.VDAgent_Port_Name & LF);
+      end if;
+      Open_Named_Port (VSP.QGA_Port_Name, QGA_Port, QGA_Open, Have_QGA);
+      if Have_QGA then
+         debugPrint ("guest-tools: opened QGA port " & VSP.QGA_Port_Name & LF);
+      end if;
 
-   if not Have_VD and then not Have_QGA then
-      debugPrint ("guest-tools: no guest-tools virtserial ports found; exiting cleanly" & LF);
-      CuBit.Console_Route.Flush;
-      return;
-   end if;
+      if not Have_VD and then not Have_QGA then
+         debugPrint ("guest-tools: no guest-tools virtserial ports found; exiting cleanly" & LF);
+         return;
+      end if;
 
-   Refresh_Clipboard_Mode;
-   debugPrint ("guest-tools: ready (clipboard=" & GCP.Mode_Text (Clip_Mode) & ")" & LF);
+      Refresh_Clipboard_Mode;
+      Last_Mode_Check := RT.Now_Ms;
+      Last_Guest_Poll := Last_Mode_Check;
+      Next_Poll_Ms    := Last_Mode_Check;
+      debugPrint ("guest-tools: ready (clipboard=" & GCP.Mode_Text (Clip_Mode) & ")" & LF);
+      OK := True;
+   end Init_Guest_Tools;
 
-   loop
-      declare
-         Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-      begin
-         if Now >= Last_Mode_Check + 2_000 then
-            Refresh_Clipboard_Mode;
-            Last_Mode_Check := Now;
-         end if;
+   procedure Guest_Tools_Tick
+     (Now  : F.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      if Now < Next_Poll_Ms then
+         return;
+      end if;
 
-         Pump_VDAgent;
-         Pump_QGA;
+      if Now >= Last_Mode_Check + 2_000 then
+         Refresh_Clipboard_Mode;
+         Last_Mode_Check := Now;
+      end if;
 
-         if Now >= Last_Guest_Poll + 200 then
-            Poll_Guest_Clipboard;
-            Last_Guest_Poll := Now;
-         end if;
+      Pump_VDAgent;
+      Pump_QGA;
 
-         Ignore_U64 := CuBit.Waits.Sleep_For (25);
-      end;
-   end loop;
+      if Now >= Last_Guest_Poll + 200 then
+         Poll_Guest_Clipboard;
+         Last_Guest_Poll := Now;
+      end if;
+
+      if Now <= F.Milliseconds'Last - Poll_Interval then
+         Next_Poll_Ms := Now + Poll_Interval;
+      else
+         Next_Poll_Ms := F.Milliseconds'Last;
+      end if;
+   end Guest_Tools_Tick;
+
+   function Guest_Tools_Deadline
+     (Now : F.Milliseconds) return F.Milliseconds
+   is
+      pragma Unreferenced (Now);
+   begin
+      return Next_Poll_Ms;
+   end Guest_Tools_Deadline;
+
+   procedure Quiesce_Guest_Tools is
+      Ignore_Close : HIPC.Close_Result;
+      pragma Unreferenced (Ignore_Close);
+   begin
+      if Have_VD then
+         Close_Port (VD_Port);
+         Have_VD := False;
+      end if;
+      if Have_QGA then
+         Close_Port (QGA_Port);
+         Have_QGA := False;
+      end if;
+      if ML.Ready (Serial_Loan) then
+         ML.Close (Serial_Loan);
+      end if;
+      if ML.Ready (Clip_Loan) then
+         ML.Close (Clip_Loan);
+      end if;
+      if ML.Ready (Config_Loan) then
+         ML.Close (Config_Loan);
+      end if;
+      Loans_OK := False;
+      if CuBit.Handles.Valid (Serial_EP) then
+         Ignore_Close := HIPC.Close (Serial_EP);
+         Serial_EP := CuBit.Handles.No_Endpoint;
+      end if;
+   end Quiesce_Guest_Tools;
+
+   package Guest_Tools_Service is new CuBit.Foundation.Service
+     (Service_Role              => F.No_Role,
+      Max_Carried_Handles       => 0,
+      Route_Console_To_Logstore => True,
+      Init                      => Init_Guest_Tools,
+      Handle_Request            => LC.Refuse_Unexpected_Request,
+      Tick                      => Guest_Tools_Tick,
+      Next_Deadline             => Guest_Tools_Deadline,
+      Quiesce                   => Quiesce_Guest_Tools);
+
+begin
+   Guest_Tools_Service.Run;
 end main;

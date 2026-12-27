@@ -150,6 +150,10 @@ MIGRATED_COMPONENTS=(
   "userspace/services/desktop/main.adb"
   "userspace/services/devmgr/main.adb"
   "userspace/services/procmgr/main.adb"
+  "userspace/services/virtio-9p/main.adb"
+  "userspace/services/virtio-serial/main.adb"
+  "userspace/services/guest-tools/main.adb"
+  "userspace/apps/vmhost-check/main.adb"
 )
 echo "[foundation] Checking MIGRATED_COMPONENTS (${#MIGRATED_COMPONENTS[@]}) Foundation instantiations..."
 

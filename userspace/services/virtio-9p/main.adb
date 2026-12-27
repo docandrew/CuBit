@@ -25,10 +25,13 @@ with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Barriers;
-with CuBit.Console_Route;
 with CuBit.Device_Interrupts;
 with CuBit.Filesystems;
-with CuBit.Handles.IPC;
+with CuBit.Foundation;
+with CuBit.Foundation.Driver;
+with CuBit.Foundation.Lifecycle;
+with CuBit.Foundation.Runtime;
+with CuBit.Handles;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Host_Share_Protocol;
 with CuBit.Launch_Configurations;
@@ -47,6 +50,9 @@ with Startup;
 
 procedure main is
    use ASCII;
+   package F    renames CuBit.Foundation;
+   package LC   renames CuBit.Foundation.Lifecycle;
+   package RT   renames CuBit.Foundation.Runtime;
    package VT   renames CuBit.Virtio_Types;
    package VM   renames CuBit.Virtio_Modern;
    package VQ   renames CuBit.Virtio_Split_Queue;
@@ -60,8 +66,6 @@ procedure main is
    use type NP.Fid_ID, NP.Tag_ID, NP.POSIX_Errno, NP.Open_Flags,
             NP.Codec_Status;
    use type HSP.Remote_Handle_ID, HSP.Open_Mode, HSP.Object_Kind;
-
-   OP_READY : constant Unsigned_32 := 16#FF00#;
 
    --  VirtIO-9P device feature bit 0: mount_tag present in device config.
    F_MOUNT_TAG : constant VT.Feature_Bits := 1;
@@ -117,13 +121,14 @@ procedure main is
    RX_Buf : NP.Byte_Array (0 .. NP.Max_Message_Bytes - 1)
      with Import, Address => DMA_BASE + RX_OFF;
 
-   Transport    : VM.Transport;
-   Tracker      : VQ.Queue_Tracker;
-   Queue_Size   : VT.Ring_Capacity := QUEUE_CAPACITY;
-   DMA_Phys     : Unsigned_64 := 0;
-   Has_IRQ      : Boolean := False;
-   IRQ_Receiver : CuBit.Device_Interrupts.Receiver;
-   Faulted      : Boolean := False;
+   Transport       : VM.Transport;
+   Transport_Bound : Boolean := False;
+   Attached_Root   : Boolean := False;
+   Tracker         : VQ.Queue_Tracker;
+   Queue_Size      : VT.Ring_Capacity := QUEUE_CAPACITY;
+   DMA_Phys        : Unsigned_64 := 0;
+   Has_IRQ         : Boolean := False;
+   Faulted         : Boolean := False;
 
    Read_Only    : Boolean := True;
    Msize        : Natural range NP.Min_Msize .. NP.Max_Message_Bytes := NP.Max_Message_Bytes;
@@ -299,9 +304,6 @@ procedure main is
             VM.Fail (Transport);
             Faulted := True;
             return;
-         end if;
-         if Has_IRQ then
-            Ignore_U64 := CuBit.Device_Interrupts.Poll (IRQ_Receiver);
          end if;
          if Wait_For_Activity_Until (CuBit.Monotonic.Milliseconds + 2) = Unavailable then
             Ignore_U64 := CuBit.Waits.Sleep_For (1);
@@ -1519,76 +1521,83 @@ procedure main is
    end Handle_Rename;
 
    ---------------------------------------------------------------------------
-   --  Startup and main service loop
+   --  CuBit.Foundation.Driver lifecycle callbacks
    ---------------------------------------------------------------------------
-   Config_Sender  : Process_ID;
-   Config_Message : Message;
-   Ignore_Tag     : MessageTag;
+   procedure Configure_9P
+     (Has_Config            : Boolean;
+      From                  : Process_ID;
+      Request               : Message;
+      Config_OK             : out Boolean;
+      IRQ                   : out CuBit.Handles.Interrupt;
+      IRQ_Count             : out Positive;
+      Bind_IRQ_To_Thread    : out Boolean;
+      Send_Reply            : out Boolean;
+      Reply_Label           : out F.Operation_Label;
+      Bind_IRQ_Before_Reply : out Boolean)
+   is
+      Valid         : Boolean :=
+        Has_Config
+        and then From /= No_Process
+        and then From = Registered_Driver (DRIVER_DEVMGR)
+        and then Request.tag.label = Ctrl.Operation'Enum_Rep (Ctrl.Configure)
+        and then Request.tag.length = 3;
+      Configuration : Launch_Configuration.Queue_Configuration;
+      Configured    : Boolean;
+      Accepted      : VT.Feature_Bits;
+      OK            : Boolean;
+      Limit         : Unsigned_16;
+      Raw_Len       : Unsigned_16;
+      Tag_Str       : String (1 .. HSP.Max_Tag_Bytes) := [others => ' '];
 
-   procedure Reject (Why : String) is
+      procedure Fail_Configure (Why : String) is
+      begin
+         debugPrint ("virtio-9p: " & Why & LF);
+         if Transport_Bound then
+            VM.Reset (Transport);
+         end if;
+         Config_OK   := False;
+         Reply_Label := F.Operation_Label (FS.REPLY_ERR);
+      end Fail_Configure;
    begin
-      debugPrint ("virtio-9p: " & Why & LF);
-      VM.Reset (Transport);
-      Reply_Simple (Config_Sender, FS.REPLY_ERR, Len => 0);
-   end Reject;
+      Config_OK             := False;
+      IRQ                   := CuBit.Handles.No_Interrupt;
+      IRQ_Count             := 1;
+      Bind_IRQ_To_Thread    := True;
+      Send_Reply            := Has_Config;
+      Reply_Label           := F.Operation_Label (FS.REPLY_ERR);
+      Bind_IRQ_Before_Reply := False;
 
-begin
-   --  Accept one lent CAP_MEMORY buffer per Host_Share_Protocol call.
-   CuBit.Handles.IPC.Accept_Handles (1);
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
-   debugPrint ("virtio-9p: starting" & LF);
+      debugPrint ("virtio-9p: starting" & LF);
 
-   receive (Config_Sender, Config_Message);
-   declare
-      Valid : Boolean :=
-        Config_Sender /= No_Process
-        and then Config_Sender = Registered_Driver (DRIVER_DEVMGR)
-        and then Config_Message.tag.label = Ctrl.Operation'Enum_Rep (Ctrl.Configure)
-        and then Config_Message.tag.length = 3;
-   begin
       if Valid then
-         Read_Only := (Ctrl.High (Config_Message.words (2)) and Ctrl.Flag_Read_Write) = 0;
+         Read_Only := (Ctrl.High (Request.words (2)) and Ctrl.Flag_Read_Write) = 0;
          VM.Bind
            (T                => Transport,
             Base_Address     => Ctrl.Modern_Virtual_Address,
             Max_Mapped_Bytes => Ctrl.Maximum_Modern_Bytes,
-            Common           => Ctrl.Low (Config_Message.words (0)),
-            Device           => Ctrl.High (Config_Message.words (0)),
-            Notify           => Ctrl.Low (Config_Message.words (1)),
-            Multiplier       => Ctrl.High (Config_Message.words (1)),
-            Mapped           => Ctrl.Low (Config_Message.words (2)),
+            Common           => Ctrl.Low (Request.words (0)),
+            Device           => Ctrl.High (Request.words (0)),
+            Notify           => Ctrl.Low (Request.words (1)),
+            Multiplier       => Ctrl.High (Request.words (1)),
+            Mapped           => Ctrl.Low (Request.words (2)),
             Min_Device_Bytes => 2,
             OK               => Valid);
       end if;
       Has_IRQ := Startup.Device.Present
         and then CuBit.Device_Interrupts.Block_Of (Startup.Device.Value).Valid;
       if not Valid then
-         Reply_Simple (Config_Sender, FS.REPLY_ERR, Len => 0);
          return;
       end if;
-   end;
+      Transport_Bound := True;
 
-   declare
-      Configuration : Launch_Configuration.Queue_Configuration;
-      Configured    : Boolean;
-   begin
       CuBit.Launch_Configurations.Get
         (Launch_Configuration.Virtio_9P, Configuration, Configured);
       if not Configured or else Configuration.DMA = 0 then
-         Reject ("no DMA region configured");
+         Fail_Configure ("no DMA region configured");
          return;
       end if;
       DMA_Phys := Configuration.DMA;
-   end;
 
-   declare
-      Accepted : VT.Feature_Bits;
-      OK       : Boolean;
-      Limit    : Unsigned_16;
-      Raw_Len  : Unsigned_16;
-      Tag_Str  : String (1 .. HSP.Max_Tag_Bytes) := [others => ' '];
-   begin
       VM.Negotiate
         (Transport,
          Required => F_MOUNT_TAG,
@@ -1596,13 +1605,13 @@ begin
          Accepted => Accepted,
          OK       => OK);
       if not OK then
-         Reject ("VirtIO feature negotiation failed");
+         Fail_Configure ("VirtIO feature negotiation failed");
          return;
       end if;
 
       Raw_Len := VM.Device_U16 (Transport, 0);
       if Raw_Len = 0 or else not VM.Device_Fits (Transport, 2, Unsigned_64 (Raw_Len)) then
-         Reject ("missing or invalid mount_tag");
+         Fail_Configure ("missing or invalid mount_tag");
          return;
       end if;
       Tag_Length := Natural'Min (Natural (Raw_Len), HSP.Max_Tag_Bytes);
@@ -1619,7 +1628,7 @@ begin
          if Limit >= 4 then
             Queue_Size := 4;
          else
-            Reject ("virtqueue 0 too small");
+            Fail_Configure ("virtqueue 0 too small");
             return;
          end if;
       end if;
@@ -1646,21 +1655,23 @@ begin
          VM.Set_Config_Vector (Transport, VT.No_Vector, OK);
       end if;
       if not OK then
-         Reject ("queue 0 setup failed");
+         Fail_Configure ("queue 0 setup failed");
          return;
       end if;
       VM.Start (Transport);
-   end;
 
-   --  Reply OK to devmgr Configure so it unmasks MSI-X before we run 9P handshake.
-   Reply_Simple (Config_Sender, FS.REPLY_OK, Len => 0);
+      if Has_IRQ then
+         IRQ := Startup.Device.Value;
+      end if;
+      Config_OK   := True;
+      Reply_Label := F.Operation_Label (FS.REPLY_OK);
+   end Configure_9P;
 
-   if Has_IRQ then
-      IRQ_Receiver := CuBit.Device_Interrupts.Open (Startup.Device.Value);
-   end if;
-
-   --  9P2000.L session bring-up: Tversion + Tattach (root fid 0).
-   declare
+   procedure Probe_9P
+     (Present   : out Boolean;
+      IRQ       : out CuBit.Handles.Interrupt;
+      IRQ_Count : out Positive)
+   is
       Req_Len  : Natural;
       Resp_Len : Natural;
       Neg_Ms   : Unsigned_32;
@@ -1670,6 +1681,11 @@ begin
       CS       : NP.Codec_Status;
       OK       : Boolean;
    begin
+      Present   := False;
+      IRQ       := CuBit.Handles.No_Interrupt;
+      IRQ_Count := 1;
+
+      --  9P2000.L session bring-up: Tversion + Tattach (root fid 0).
       NP.Encode_Tversion (TX_Buf, Unsigned_32 (NP.Max_Message_Bytes), Req_Len, CS);
       OK := CS = NP.OK;
       if OK then
@@ -1706,43 +1722,75 @@ begin
          return;
       end if;
 
+      Attached_Root := True;
       debugPrint ("virtio-9p: 9P2000.L attached (msize=");
       Print_Dec (Unsigned_64 (Msize));
       debugPrint (")" & LF);
-   end;
+      Present := True;
+   end Probe_9P;
 
-   --  Signal OP_READY to devmgr so it attaches our endpoint to filesystem.svc.
-   Ignore_Tag := capSend (Startup.Ready,
-     (tag => (label => OP_READY, length => 0, protocol => 0, ipc => <>, reserved => 0),
-      authorityTag => 0, words => [others => 0], senderDomain => <>),
-     CuBit.Messages.Wait_Forever);
+   procedure Handle_9P_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      if Faulted then
+         Reply_Simple (From, FS.REPLY_IO_ERROR, Len => 0);
+      else
+         case Request.tag.label is
+            when HSP.Op_Info        => Handle_Info (From);
+            when HSP.Op_Open        => Handle_Open (From, Request);
+            when HSP.Op_Close       => Handle_Close (From, Request);
+            when HSP.Op_Read        => Handle_Read (From, Request);
+            when HSP.Op_Readdir     => Handle_Readdir (From, Request);
+            when HSP.Op_Stat_Handle => Handle_Stat_Handle (From, Request);
+            when HSP.Op_Write       => Handle_Write (From, Request);
+            when HSP.Op_Truncate    => Handle_Truncate (From, Request);
+            when HSP.Op_Flush       => Handle_Flush (From, Request);
+            when HSP.Op_Mkdir       => Handle_Mkdir (From, Request);
+            when HSP.Op_Unlink      => Handle_Unlink (From, Request);
+            when HSP.Op_Rename      => Handle_Rename (From, Request);
+            when others             => Reply_Simple (From, FS.REPLY_ERR, Len => 0);
+         end case;
+      end if;
+   end Handle_9P_Request;
 
-   --  Serve Host_Share_Protocol requests from filesystem.svc.
-   loop
-      declare
-         Sender : Process_ID;
-         Msg    : Message;
-      begin
-         receive (Sender, Msg);
-         if Faulted then
-            Reply_Simple (Sender, FS.REPLY_IO_ERROR, Len => 0);
-         else
-            case Msg.tag.label is
-               when HSP.Op_Info        => Handle_Info (Sender);
-               when HSP.Op_Open        => Handle_Open (Sender, Msg);
-               when HSP.Op_Close       => Handle_Close (Sender, Msg);
-               when HSP.Op_Read        => Handle_Read (Sender, Msg);
-               when HSP.Op_Readdir     => Handle_Readdir (Sender, Msg);
-               when HSP.Op_Stat_Handle => Handle_Stat_Handle (Sender, Msg);
-               when HSP.Op_Write       => Handle_Write (Sender, Msg);
-               when HSP.Op_Truncate    => Handle_Truncate (Sender, Msg);
-               when HSP.Op_Flush       => Handle_Flush (Sender, Msg);
-               when HSP.Op_Mkdir       => Handle_Mkdir (Sender, Msg);
-               when HSP.Op_Unlink      => Handle_Unlink (Sender, Msg);
-               when HSP.Op_Rename      => Handle_Rename (Sender, Msg);
-               when others             => Reply_Simple (Sender, FS.REPLY_ERR, Len => 0);
-            end case;
+   procedure Quiesce_9P is
+   begin
+      if Transport_Bound then
+         if Attached_Root and then not Faulted then
+            for H in Handles'Range loop
+               if Handles (H).Active then
+                  if Handles (H).Has_Walk_Fid then
+                     Clunk (Walk_Fid_Base + NP.Fid_ID (H));
+                  end if;
+                  Clunk (NP.Fid_ID (H));
+                  Handles (H) := (others => <>);
+               end if;
+            end loop;
+            Clunk (Root_Fid);
+            Attached_Root := False;
          end if;
-      end;
-   end loop;
+         VM.Reset (Transport);
+         Transport_Bound := False;
+      end if;
+   end Quiesce_9P;
+
+   package Virtio_9P_Driver is new CuBit.Foundation.Driver
+     (Service_Role              => F.No_Role,
+      Max_Carried_Handles       => 1,
+      Route_Console_To_Logstore => True,
+      Readiness                 => LC.Immediate_Zero_Word,
+      Missing_Policy            => LC.Exit_On_Missing,
+      Configure_Mode            => LC.Wait_Configure_IPC,
+      Configure_Timeout_Ms      => RT.Wait_Forever_Ms,
+      Configure_And_Bind        => Configure_9P,
+      Probe_And_Init            => Probe_9P,
+      Handle_Request            => Handle_9P_Request,
+      Quiesce                   => Quiesce_9P);
+
+begin
+   Virtio_9P_Driver.Run (Devmgr => Startup.Ready);
 end main;

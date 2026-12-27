@@ -13103,7 +13103,7 @@ procedure main is
             Sent_OK : Boolean;
          begin
             if msg.senderDomain /= Domain_Identities.System_Domain
-              or else msg.authorityTag /= VSP.Devmgr_Guest_Tools_Tag
+              or else Fnd.Authority_Badge (msg.authorityTag) /= FAP.Badge_Devmgr_Guest_Tools
             then
                ret := reply
                  (from,

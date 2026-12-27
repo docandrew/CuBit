@@ -4,7 +4,7 @@ project Tests is
    for Source_Files use ("guest_protocol_tests.adb", "cubit.ads",
                          "cubit-vdagent_codec.ads", "cubit-vdagent_codec.adb",
                          "cubit-qga_protocol.ads", "cubit-qga_protocol.adb");
-   for Object_Dir use "obj-tests";
+   for Object_Dir use "build/obj-tests";
    for Exec_Dir use "build";
    for Main use ("guest_protocol_tests.adb");
 

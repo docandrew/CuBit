@@ -19,9 +19,12 @@ with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Barriers;
-with CuBit.Console_Route;
 with CuBit.Device_Interrupts;
-with CuBit.Handles.IPC;
+with CuBit.Foundation;
+with CuBit.Foundation.Driver;
+with CuBit.Foundation.Lifecycle;
+with CuBit.Foundation.Runtime;
+with CuBit.Handles;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Launch_Configurations;
 with CuBit.Memory_Loans;
@@ -39,6 +42,9 @@ with Startup;
 
 procedure main is
    use ASCII;
+   package F    renames CuBit.Foundation;
+   package LC   renames CuBit.Foundation.Lifecycle;
+   package RT   renames CuBit.Foundation.Runtime;
    package VT   renames CuBit.Virtio_Types;
    package VM   renames CuBit.Virtio_Modern;
    package VQ   renames CuBit.Virtio_Split_Queue;
@@ -48,8 +54,6 @@ procedure main is
    package MO   renames CuBit.Handles.Memory_Objects;
 
    use type VT.Queue_Index;
-
-   OP_READY : constant Unsigned_32 := 16#FF00#;
 
    --  VirtIO-Console feature bit 1: VIRTIO_CONSOLE_F_MULTIPORT.
    F_MULTIPORT : constant VT.Feature_Bits := 2;
@@ -145,14 +149,14 @@ procedure main is
    function Vring_Phys (Q : VT.Queue_Index; DMA_Phys : Unsigned_64) return Unsigned_64 is
      (DMA_Phys + Unsigned_64 (Q) * Unsigned_64 (VRING_STRIDE));
 
-   Transport    : VM.Transport;
-   Trackers     : array (VT.Queue_Index range 0 .. TOTAL_QUEUES - 1) of VQ.Queue_Tracker;
-   Queue_Ready  : array (VT.Queue_Index range 0 .. TOTAL_QUEUES - 1) of Boolean := [others => False];
-   DMA_Phys     : Unsigned_64 := 0;
-   Has_IRQ      : Boolean := False;
-   IRQ_Receiver : CuBit.Device_Interrupts.Receiver;
-   Faulted      : Boolean := False;
-   Max_Dev_Ports : Natural := MAX_PORTS;
+   Transport       : VM.Transport;
+   Transport_Bound : Boolean := False;
+   Trackers        : array (VT.Queue_Index range 0 .. TOTAL_QUEUES - 1) of VQ.Queue_Tracker;
+   Queue_Ready     : array (VT.Queue_Index range 0 .. TOTAL_QUEUES - 1) of Boolean := [others => False];
+   DMA_Phys        : Unsigned_64 := 0;
+   Has_IRQ         : Boolean := False;
+   Faulted         : Boolean := False;
+   Max_Dev_Ports   : Natural := MAX_PORTS;
 
    --  Per-port state + 32 KiB circular RX FIFO so incoming host bytes are
    --  never dropped while guest-tools polls.
@@ -302,9 +306,6 @@ procedure main is
          exit when Pending > 0;
          if CuBit.Monotonic.Milliseconds >= Deadline then
             return;
-         end if;
-         if Has_IRQ then
-            Ignore_U64 := CuBit.Device_Interrupts.Poll (IRQ_Receiver);
          end if;
          if Wait_For_Activity_Until (CuBit.Monotonic.Milliseconds + 2) = Unavailable then
             Ignore_U64 := CuBit.Waits.Sleep_For (1);
@@ -458,11 +459,7 @@ procedure main is
    end Drain_Port_RX;
 
    procedure Drain_All is
-      Ignore_IRQ : Unsigned_64;
    begin
-      if Has_IRQ then
-         Ignore_IRQ := CuBit.Device_Interrupts.Poll (IRQ_Receiver);
-      end if;
       Drain_Control;
       for P in Port_Idx loop
          if Ports (P).Added then
@@ -652,72 +649,80 @@ procedure main is
    end Handle_Port_Status;
 
    ---------------------------------------------------------------------------
-   --  Startup
+   --  CuBit.Foundation.Driver lifecycle callbacks
    ---------------------------------------------------------------------------
-   Config_Sender  : Process_ID;
-   Config_Message : Message;
-   Ignore_Tag     : MessageTag;
+   procedure Configure_Serial
+     (Has_Config            : Boolean;
+      From                  : Process_ID;
+      Request               : Message;
+      Config_OK             : out Boolean;
+      IRQ                   : out CuBit.Handles.Interrupt;
+      IRQ_Count             : out Positive;
+      Bind_IRQ_To_Thread    : out Boolean;
+      Send_Reply            : out Boolean;
+      Reply_Label           : out F.Operation_Label;
+      Bind_IRQ_Before_Reply : out Boolean)
+   is
+      Valid         : Boolean :=
+        Has_Config
+        and then From /= No_Process
+        and then From = Registered_Driver (DRIVER_DEVMGR)
+        and then Request.tag.label = Ctrl.Operation'Enum_Rep (Ctrl.Configure)
+        and then Request.tag.length = 3;
+      Configuration : Launch_Configuration.Queue_Configuration;
+      Configured    : Boolean;
+      Accepted      : VT.Feature_Bits;
+      OK            : Boolean;
+      Raw_Max       : Unsigned_32;
 
-   procedure Reject (Why : String) is
+      procedure Fail_Configure (Why : String) is
+      begin
+         debugPrint ("virtio-serial: " & Why & LF);
+         if Transport_Bound then
+            VM.Reset (Transport);
+         end if;
+         Config_OK   := False;
+         Reply_Label := F.Operation_Label (VSP.Reply_Err);
+      end Fail_Configure;
    begin
-      debugPrint ("virtio-serial: " & Why & LF);
-      VM.Reset (Transport);
-      Reply_Msg (Config_Sender, VSP.Reply_Err, Len => 0);
-   end Reject;
+      Config_OK             := False;
+      IRQ                   := CuBit.Handles.No_Interrupt;
+      IRQ_Count             := 1;
+      Bind_IRQ_To_Thread    := True;
+      Send_Reply            := Has_Config;
+      Reply_Label           := F.Operation_Label (VSP.Reply_Err);
+      Bind_IRQ_Before_Reply := False;
 
-begin
-   CuBit.Handles.IPC.Accept_Handles (1);
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
-   debugPrint ("virtio-serial: starting" & LF);
+      debugPrint ("virtio-serial: starting" & LF);
 
-   receive (Config_Sender, Config_Message);
-   declare
-      Valid : Boolean :=
-        Config_Sender /= No_Process
-        and then Config_Sender = Registered_Driver (DRIVER_DEVMGR)
-        and then Config_Message.tag.label = Ctrl.Operation'Enum_Rep (Ctrl.Configure)
-        and then Config_Message.tag.length = 3;
-   begin
       if Valid then
          VM.Bind
            (T                => Transport,
             Base_Address     => Ctrl.Modern_Virtual_Address,
             Max_Mapped_Bytes => Ctrl.Maximum_Modern_Bytes,
-            Common           => Ctrl.Low (Config_Message.words (0)),
-            Device           => Ctrl.High (Config_Message.words (0)),
-            Notify           => Ctrl.Low (Config_Message.words (1)),
-            Multiplier       => Ctrl.High (Config_Message.words (1)),
-            Mapped           => Ctrl.Low (Config_Message.words (2)),
+            Common           => Ctrl.Low (Request.words (0)),
+            Device           => Ctrl.High (Request.words (0)),
+            Notify           => Ctrl.Low (Request.words (1)),
+            Multiplier       => Ctrl.High (Request.words (1)),
+            Mapped           => Ctrl.Low (Request.words (2)),
             Min_Device_Bytes => 8,
             OK               => Valid);
       end if;
       Has_IRQ := Startup.Device.Present
         and then CuBit.Device_Interrupts.Block_Of (Startup.Device.Value).Valid;
       if not Valid then
-         Reply_Msg (Config_Sender, VSP.Reply_Err, Len => 0);
          return;
       end if;
-   end;
+      Transport_Bound := True;
 
-   declare
-      Configuration : Launch_Configuration.Queue_Configuration;
-      Configured    : Boolean;
-   begin
       CuBit.Launch_Configurations.Get
         (Launch_Configuration.Virtio_Serial, Configuration, Configured);
       if not Configured or else Configuration.DMA = 0 then
-         Reject ("no DMA region configured");
+         Fail_Configure ("no DMA region configured");
          return;
       end if;
       DMA_Phys := Configuration.DMA;
-   end;
 
-   declare
-      Accepted : VT.Feature_Bits;
-      OK       : Boolean;
-      Raw_Max  : Unsigned_32;
-   begin
       VM.Negotiate
         (Transport,
          Required => F_MULTIPORT,
@@ -725,7 +730,7 @@ begin
          Accepted => Accepted,
          OK       => OK);
       if not OK then
-         Reject ("multiport feature negotiation failed");
+         Fail_Configure ("multiport feature negotiation failed");
          return;
       end if;
 
@@ -738,7 +743,7 @@ begin
          Init_Queue (CTRL_TX_Q, OK);
       end if;
       if not OK then
-         Reject ("control queue setup failed");
+         Fail_Configure ("control queue setup failed");
          return;
       end if;
 
@@ -753,8 +758,8 @@ begin
       --  Set up RX/TX queues for ports 0 .. Max_Dev_Ports - 1.
       for P in 0 .. Max_Dev_Ports - 1 loop
          declare
-            Q_Rx : constant VT.Queue_Index := Port_RX_Queue (P);
-            Q_Tx : constant VT.Queue_Index := Port_TX_Queue (P);
+            Q_Rx     : constant VT.Queue_Index := Port_RX_Queue (P);
+            Q_Tx     : constant VT.Queue_Index := Port_TX_Queue (P);
             Ok1, Ok2 : Boolean;
          begin
             Init_Queue (Q_Rx, Ok1);
@@ -780,53 +785,100 @@ begin
             VM.Notify (Transport, Port_RX_Queue (P));
          end if;
       end loop;
-   end;
 
-   --  Reply OK so devmgr unmasks MSI-X before we run DEVICE_READY control handshake.
-   Reply_Msg (Config_Sender, VSP.Reply_OK, Len => 0);
-   if Has_IRQ then
-      IRQ_Receiver := CuBit.Device_Interrupts.Open (Startup.Device.Value);
-   end if;
+      if Has_IRQ then
+         IRQ := Startup.Device.Value;
+      end if;
+      Config_OK   := True;
+      Reply_Label := F.Operation_Label (VSP.Reply_OK);
+   end Configure_Serial;
 
-   --  Announce DEVICE_READY to host so it enumerates virtserialport devices.
-   Send_Control (0, EV_DEVICE_READY, 1);
-   declare
+   procedure Probe_Serial
+     (Present   : out Boolean;
+      IRQ       : out CuBit.Handles.Interrupt;
+      IRQ_Count : out Positive)
+   is
       Ignore_U64 : Unsigned_64;
    begin
+      IRQ       := CuBit.Handles.No_Interrupt;
+      IRQ_Count := 1;
+
+      --  Announce DEVICE_READY to host so it enumerates virtserialport devices.
+      Send_Control (0, EV_DEVICE_READY, 1);
       for Poll in 1 .. 25 loop
          Drain_Control;
+         exit when RT.Stop_Requested;
          Ignore_U64 := CuBit.Waits.Sleep_For (10);
       end loop;
-   end;
 
-   debugPrint ("virtio-serial: ready (max_ports=");
-   Print_Dec (Unsigned_64 (Max_Dev_Ports));
-   debugPrint (")" & LF);
+      debugPrint ("virtio-serial: ready (max_ports=");
+      Print_Dec (Unsigned_64 (Max_Dev_Ports));
+      debugPrint (")" & LF);
+      Present := not Faulted;
+   end Probe_Serial;
 
-   Ignore_Tag := capSend (Startup.Ready,
-     (tag => (label => OP_READY, length => 0, protocol => 0, ipc => <>, reserved => 0),
-      authorityTag => 0, words => [others => 0], senderDomain => <>),
-     CuBit.Messages.Wait_Forever);
+   procedure On_Serial_IRQ
+     (Bits : Unsigned_64;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Bits, Done);
+   begin
+      if not Faulted then
+         Drain_All;
+      end if;
+   end On_Serial_IRQ;
 
-   --  Service loop: serve guest-tools IPC and drain host events.
-   loop
-      declare
-         Sender : Process_ID;
-         Msg    : Message;
-      begin
-         receive (Sender, Msg);
-         if Faulted then
-            Reply_Msg (Sender, VSP.Reply_IO_Error, Len => 0);
-         else
-            case Msg.tag.label is
-               when VSP.Op_Open_Port   => Handle_Open_Port (Sender, Msg);
-               when VSP.Op_Close_Port  => Handle_Close_Port (Sender, Msg);
-               when VSP.Op_Write_Port  => Handle_Write_Port (Sender, Msg);
-               when VSP.Op_Read_Port   => Handle_Read_Port (Sender, Msg);
-               when VSP.Op_Port_Status => Handle_Port_Status (Sender, Msg);
-               when others             => Reply_Msg (Sender, VSP.Reply_Err, Len => 0);
-            end case;
+   procedure Handle_Serial_Request
+     (From    : Process_ID;
+      Request : Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      if Faulted then
+         Reply_Msg (From, VSP.Reply_IO_Error, Len => 0);
+      else
+         case Request.tag.label is
+            when VSP.Op_Open_Port   => Handle_Open_Port (From, Request);
+            when VSP.Op_Close_Port  => Handle_Close_Port (From, Request);
+            when VSP.Op_Write_Port  => Handle_Write_Port (From, Request);
+            when VSP.Op_Read_Port   => Handle_Read_Port (From, Request);
+            when VSP.Op_Port_Status => Handle_Port_Status (From, Request);
+            when others             => Reply_Msg (From, VSP.Reply_Err, Len => 0);
+         end case;
+      end if;
+   end Handle_Serial_Request;
+
+   procedure Quiesce_Serial is
+   begin
+      if Transport_Bound then
+         if not Faulted then
+            for P in Port_Idx loop
+               if Ports (P).Guest_Open then
+                  Send_Control (Unsigned_32 (P), EV_PORT_OPEN, 0);
+                  Ports (P).Guest_Open := False;
+               end if;
+            end loop;
          end if;
-      end;
-   end loop;
+         VM.Reset (Transport);
+         Transport_Bound := False;
+      end if;
+   end Quiesce_Serial;
+
+   package Virtio_Serial_Driver is new CuBit.Foundation.Driver
+     (Service_Role              => F.No_Role,
+      Max_Carried_Handles       => 1,
+      Route_Console_To_Logstore => True,
+      Readiness                 => LC.Immediate_Zero_Word,
+      Missing_Policy            => LC.Exit_On_Missing,
+      Configure_Mode            => LC.Wait_Configure_IPC,
+      Configure_Timeout_Ms      => RT.Wait_Forever_Ms,
+      Configure_And_Bind        => Configure_Serial,
+      Probe_And_Init            => Probe_Serial,
+      On_IRQ                    => On_Serial_IRQ,
+      Handle_Request            => Handle_Serial_Request,
+      Quiesce                   => Quiesce_Serial);
+
+begin
+   Virtio_Serial_Driver.Run (Devmgr => Startup.Ready);
 end main;

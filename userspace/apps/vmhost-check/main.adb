@@ -17,18 +17,21 @@ with CuBit.File_Access;
 with CuBit.Filesystem_Queues;
 with CuBit.Filesystem_Sessions;
 with CuBit.Filesystems;
+with CuBit.Foundation;
+with CuBit.Foundation.App;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Volume_Descriptions;
 with Startup;
 
 procedure main is
    use ASCII;
-   package FQ renames CuBit.Filesystem_Queues;
-   package FS renames CuBit.Filesystem_Sessions;
-   package F  renames CuBit.Filesystems;
-   package DP renames CuBit.Directory_Pages;
-   package VD renames CuBit.Volume_Descriptions;
-   package FA renames CuBit.File_Access;
+   package FQ  renames CuBit.Filesystem_Queues;
+   package FS  renames CuBit.Filesystem_Sessions;
+   package F   renames CuBit.Filesystems;
+   package Fnd renames CuBit.Foundation;
+   package DP  renames CuBit.Directory_Pages;
+   package VD  renames CuBit.Volume_Descriptions;
+   package FA  renames CuBit.File_Access;
 
    use type VD.Volume_Kind, FS.Wait_Result, FQ.Queues.Token;
 
@@ -82,20 +85,23 @@ procedure main is
       Dst := Text;
    end Put_Str;
 
-   Ans : FQ.Answer;
-   OK  : Boolean;
-begin
-   CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Messages.Exit_On_Stop;
-   debugPrint ("VMHOST_CHECK: starting" & LF);
+   procedure Run_Checks
+     (Now  : Fnd.Milliseconds;
+      Done : in out Boolean)
+   is
+      pragma Unreferenced (Now);
+      Ans : FQ.Answer;
+      OK  : Boolean;
+   begin
+      Done := True;
+      debugPrint ("VMHOST_CHECK: starting" & LF);
 
-   FS.Open (Sess, Startup.Filesystem, 16, Opened);
-   Check (Opened, "open filesystem queue session");
-   if not Opened then
-      debugPrint ("VMHOST_CHECK: FAIL aborting" & LF);
-      CuBit.Console_Route.Flush;
-      return;
-   end if;
+      FS.Open (Sess, Startup.Filesystem, 16, Opened);
+      Check (Opened, "open filesystem queue session");
+      if not Opened then
+         debugPrint ("VMHOST_CHECK: FAIL aborting" & LF);
+         return;
+      end if;
 
    --  1. List places -> must contain @vmhost/
    Do_Req ((Operation => FQ.Queue_List_Places, Arena_Offset => 0,
@@ -306,12 +312,29 @@ begin
              "symlink open on @vmhost refused");
    end;
 
-   FS.Close (Sess);
    if Failures = 0 then
       debugPrint ("VMHOST_CHECK: PASS" & Natural'Image (Checks) & " checks" & LF);
    else
       debugPrint ("VMHOST_CHECK: FAIL" & Natural'Image (Failures) & " of" &
                   Natural'Image (Checks) & LF);
    end if;
-   CuBit.Console_Route.Flush;
+   end Run_Checks;
+
+   procedure Quiesce_Check is
+   begin
+      if Opened then
+         FS.Close (Sess);
+         Opened := False;
+      end if;
+      CuBit.Console_Route.Flush;
+   end Quiesce_Check;
+
+   package Vmhost_Check_App is new CuBit.Foundation.App
+     (Route_Console_To_Logstore => True,
+      Max_Carried_Handles       => 0,
+      Step                      => Run_Checks,
+      Quiesce                   => Quiesce_Check);
+
+begin
+   Vmhost_Check_App.Run;
 end main;

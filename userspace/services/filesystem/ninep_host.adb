@@ -372,6 +372,9 @@ package body NineP_Host is
             Fill_Expect_Cookie => 0);
       else
          Open_Dirs (Handle) := (others => <>);
+         if HSP."=" (Mode, HSP.Mode_Create_File) then
+            Invalidate_Dir_Cache;
+         end if;
       end if;
    end Open;
 
