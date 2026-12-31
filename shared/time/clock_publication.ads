@@ -157,6 +157,19 @@ package Clock_Publication with Pure, SPARK_Mode is
      (Milliseconds_Offset < Page'Size / 8 or else Milliseconds_Offset mod 8 /= 0,
       "the millisecond word must follow the seqlocked page, aligned");
 
+   --  Online CPU count, beside the millisecond word: one atomic word the
+   --  kernel writes once at boot (1) and updates after SMP bringup so user
+   --  space (sched_getaffinity, thread pools, ccl-build) observes real online
+   --  CPUs with zero system calls.
+   Online_CPUs_Offset  : constant := 72;
+   Online_CPUs_Address : constant := Page_Address + Online_CPUs_Offset;
+   Max_Published_CPUs  : constant := 64;
+   pragma Compile_Time_Error
+     (Online_CPUs_Offset < Milliseconds_Offset + 8
+      or else Online_CPUs_Offset mod 8 /= 0
+      or else Online_CPUs_Offset + 8 > Page_Bytes,
+      "the online CPU word must follow the millisecond word, aligned");
+
    Not_Published : constant Parameters :=
      (Version    => Unpublished,
       Frequency  => 0,

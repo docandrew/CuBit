@@ -19,6 +19,10 @@ private package Fs_Server.Locks is
    --  Queue_Unlock: Handle. Its lock ends; its wait is answered CANCELLED.
    procedure handleUnlock (q : Client_Queue_Index; handleWord : Unsigned_64);
 
+   --  FS-036 POSIX byte-range locks (Queue_Byte_Lock, Queue_Byte_Get_Lock).
+   procedure handleByteLock (q : Client_Queue_Index; r : FQ.Request);
+   procedure handleByteGetLock (q : Client_Queue_Index; r : FQ.Request);
+
    --  The handle in slot is closing or being parked: its lock ends (others
    --  waiting for the file may be granted) and its wait is answered
    --  CANCELLED. O(1) when it holds and waits for nothing.

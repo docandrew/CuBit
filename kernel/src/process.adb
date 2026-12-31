@@ -53,6 +53,7 @@ with Interrupt_State;
 with Locks;
 with Mem_mgr;
 with Page_Admission;
+with Image_Share_Policy;
 with User_Page_Walk;
 with PerCPUData;
 with Process.Charges;
@@ -1715,6 +1716,7 @@ package body Process is
         -- ran when its process ended.
         Process_Capabilities.Tables.Clear (P.caps);
         P.admitted := False;
+        P.allowOwnedExecute := False;
         P.mainThread := NO_THREAD;
         P.domainSlot := Trust_Domains.System_Domain_Slot;
         P.domainId := Domain_Identities.System_Domain;
@@ -2799,13 +2801,121 @@ package body Process is
           (Root, Unsigned_64 (To_Integer (addr)), Unsigned_64 (Virtmem.MAX_PHYS_USABLE))) /= 0;
     end faultAccessPermitted;
 
+    -- Demand-map a 64 KiB cluster of shared read-only ELF frames for pid under
+    -- addressSpaceLock (KERN-006 layer 2). Caller holds lockAddressSpace(pid).
+    procedure tryMapSharedImageCluster
+      (pid      : ProcessID;
+       addr     : Unsigned_64;
+       Kind     : Image_Share_Policy.Access_Kind;
+       Decision : out Image_Share_Policy.Fault_Decision;
+       Mapped   : out Boolean)
+    is
+        use type Image_Shares.Share;
+        use type Image_Share_Policy.Fault_Decision;
+        procedure mapPage is new Virtmem.mapPage (BuddyAllocator.allocFrame);
+        S          : constant Image_Shares.Share := proctab(pid).imageShare;
+        Base_VA    : Unsigned_64 := 0;
+        First_Page : Image_Shares.Page_Index := 0;
+        Count      : Natural := 0;
+        Executable : Boolean := False;
+        Flags      : Unsigned_64;
+        Page_VA    : Unsigned_64;
+        OK         : Boolean;
+    begin
+        Decision := Image_Share_Policy.Outside_Image;
+        Mapped := False;
+        if S = Image_Shares.No_Share then
+            return;
+        end if;
+        Image_Shares.Fault_Plan
+          (S          => S,
+           Address    => addr,
+           Kind       => Kind,
+           Decision   => Decision,
+           Base_VA    => Base_VA,
+           First_Page => First_Page,
+           Count      => Count,
+           Executable => Executable);
+        if Decision /= Image_Share_Policy.Map_Cluster then
+            return;
+        end if;
+        Flags := (if Executable then Virtmem.PG_USERCODE else Virtmem.PG_USERDATARO);
+        for I in 0 .. Count - 1 loop
+            Page_VA := Base_VA + Unsigned_64 (I) * Image_Share_Policy.Page_Bytes;
+            if Virtmem.tableWalk (Integer_Address (Page_VA),
+                                  addrtab(proctab(pid).pgTable),
+                                  Allow_Big => True) = 0
+            then
+                mapPage (Image_Shares.Frame (S, First_Page + I),
+                         Integer_Address (Page_VA),
+                         Flags, addrtab(proctab(pid).pgTable), OK);
+                if not OK then
+                    return;
+                end if;
+            end if;
+        end loop;
+        Mapped := True;
+    end tryMapSharedImageCluster;
+
+    procedure mapSharedImageRange (pid : ProcessID; addr : Unsigned_64;
+                                   length : Storage_Count; mapped : out Boolean)
+    is
+        use type Image_Shares.Share;
+        use type Image_Share_Policy.Fault_Decision;
+        Page_Size : constant Unsigned_64 := Image_Share_Policy.Page_Bytes;
+        Cur, Last : Unsigned_64;
+        Decision  : Image_Share_Policy.Fault_Decision;
+        Step_OK   : Boolean;
+        Any_Hit   : Boolean := False;
+    begin
+        mapped := False;
+        if pid = NO_PROCESS or else length = 0
+          or else proctab(pid).pgTable = NO_PROCESS
+          or else proctab(pid).imageShare = Image_Shares.No_Share
+          or else addr > Unsigned_64'Last - Unsigned_64 (length)
+          or else Spinlocks.ownedBy (proctab(pid).addressSpaceLock,
+                                     Locks.CPU_ID (PerCPUData.getCPUNumber))
+        then
+            return;
+        end if;
+        Cur := addr - (addr mod Page_Size);
+        Last := addr + Unsigned_64 (length) - 1;
+        lockAddressSpace (pid);
+        loop
+            if Virtmem.tableWalk (Integer_Address (Cur),
+                                  addrtab(proctab(pid).pgTable),
+                                  Allow_Big => True) = 0
+            then
+                tryMapSharedImageCluster
+                  (pid      => pid,
+                   addr     => Cur,
+                   Kind     => Image_Share_Policy.Read_Access,
+                   Decision => Decision,
+                   Mapped   => Step_OK);
+                if Decision = Image_Share_Policy.Map_Cluster and then Step_OK then
+                    Any_Hit := True;
+                else
+                    unlockAddressSpace (pid);
+                    return;
+                end if;
+            end if;
+            exit when Last - Cur < Page_Size;
+            Cur := Cur + Page_Size;
+        end loop;
+        unlockAddressSpace (pid);
+        mapped := Any_Hit;
+    end mapSharedImageRange;
+
     procedure kernelUserFault (pid : ProcessID; addr : System.Address;
                                Write : Boolean; handled : out Boolean)
     is
         ignore : Process_Frames.Process_Frame;
         result : Page_Allocation_Result;
         use type Page_Admission.Decision;
+        use type Image_Share_Policy.Fault_Decision;
         page : constant Integer_Address := To_Integer (addr) and Virtmem.PAGE_MASK;
+        imgDecision : Image_Share_Policy.Fault_Decision;
+        imgMapped   : Boolean := False;
     begin
         handled := False;
         if pid = NO_PROCESS or else threadOf (pid).mode /= USER or else
@@ -2821,22 +2931,37 @@ package body Process is
         if Virtmem.tableWalk
           (page, addrtab(proctab(pid).pgTable), Allow_Big => True) /= 0 then
             handled := faultAccessPermitted (pid, addr, Write);
-        elsif Page_Admission.Check
-          (Unsigned_64 (To_Integer (proctab(pid).stackBottom)),
-           Unsigned_64 (To_Integer (proctab(pid).stackTop)),
-           Unsigned_64 (To_Integer (proctab(pid).heapStart)),
-           Unsigned_64 (To_Integer (proctab(pid).heapEnd)),
-           Unsigned_64 (To_Integer (addr)), proctab(pid).frames.length,
-           proctab(pid).frames.capacity,
-           -- Only the legacy tracking comparison is Natural-bounded. The
-           -- authoritative quota stays U64; capacity wins at Natural'Last.
-           Natural (Unsigned_64'Min (proctab(pid).quota.maxFrames,
-                                    Unsigned_64 (Natural'Last))))
-          = Page_Admission.Admitted
-        then
-            tryAddPage (proc => Proctab(pid), mapTo => To_Address (page),
-                        frame => ignore, result => result);
-            handled := result = Page_Added;
+        else
+            if not Write then
+                tryMapSharedImageCluster
+                  (pid      => pid,
+                   addr     => Unsigned_64 (To_Integer (addr)),
+                   Kind     => Image_Share_Policy.Read_Access,
+                   Decision => imgDecision,
+                   Mapped   => imgMapped);
+                if imgDecision = Image_Share_Policy.Map_Cluster then
+                    handled := imgMapped;
+                    unlockAddressSpace (pid);
+                    return;
+                end if;
+            end if;
+            if Page_Admission.Check
+              (Unsigned_64 (To_Integer (proctab(pid).stackBottom)),
+               Unsigned_64 (To_Integer (proctab(pid).stackTop)),
+               Unsigned_64 (To_Integer (proctab(pid).heapStart)),
+               Unsigned_64 (To_Integer (proctab(pid).heapEnd)),
+               Unsigned_64 (To_Integer (addr)), proctab(pid).frames.length,
+               proctab(pid).frames.capacity,
+               -- Only the legacy tracking comparison is Natural-bounded. The
+               -- authoritative quota stays U64; capacity wins at Natural'Last.
+               Natural (Unsigned_64'Min (proctab(pid).quota.maxFrames,
+                                        Unsigned_64 (Natural'Last))))
+              = Page_Admission.Admitted
+            then
+                tryAddPage (proc => Proctab(pid), mapTo => To_Address (page),
+                            frame => ignore, result => result);
+                handled := result = Page_Added;
+            end if;
         end if;
         unlockAddressSpace (pid);
     end kernelUserFault;
@@ -2855,44 +2980,108 @@ package body Process is
            when Mapping_Already_Present    => "Mapping_Already_Present");
 
     procedure pageFault (pid : ProcessID; addr : System.Address; Write : Boolean;
-                         Error_Code : Unsigned_64)
+                         Error_Code : Unsigned_64; Execute : Boolean := False)
     is
         ignore : Process_Frames.Process_Frame;
         result : Page_Allocation_Result := Page_Added;
         use type Page_Admission.Decision;
-        admission : Page_Admission.Decision;
+        use type Image_Share_Policy.Fault_Decision;
+        admission   : Page_Admission.Decision;
+        imgDecision : Image_Share_Policy.Fault_Decision := Image_Share_Policy.Outside_Image;
+        imgMapped   : Boolean := False;
+        imgKind     : constant Image_Share_Policy.Access_Kind :=
+          (if Write then Image_Share_Policy.Write_Access
+           elsif Execute then Image_Share_Policy.Execute_Access
+           else Image_Share_Policy.Read_Access);
         page : constant Integer_Address := To_Integer (addr) and Virtmem.PAGE_MASK;
     begin
         -- Another thread of this process may be faulting on, or growing
         -- the heap over, the same page. Decide and map under the lock.
         lockAddressSpace (pid);
-        admission := Page_Admission.Check
-          (Unsigned_64 (To_Integer (proctab(pid).stackBottom)),
-           Unsigned_64 (To_Integer (proctab(pid).stackTop)),
-           Unsigned_64 (To_Integer (proctab(pid).heapStart)),
-           Unsigned_64 (To_Integer (proctab(pid).heapEnd)),
-           Unsigned_64 (To_Integer (addr)), proctab(pid).frames.length,
-           proctab(pid).frames.capacity,
-           Natural (Unsigned_64'Min (proctab(pid).quota.maxFrames,
-                                    Unsigned_64 (Natural'Last))));
-        if admission = Page_Admission.Admitted and then
-           Virtmem.tableWalk
-             (page, addrtab(proctab(pid).pgTable), Allow_Big => True) /= 0
-        then
-            -- A sibling thread mapped it first. Retry only if every page
-            -- table level still permits the original user access.
-            if faultAccessPermitted (pid, addr, Write) then
-                unlockAddressSpace (pid);
+
+        -- KERN-006 layer 2: RAM-only demand mapping of shared read-only ELF
+        -- segments (text/rodata) in 64 KiB aligned clusters. Instruction
+        -- fetches (Execute => True) are ONLY ever backed here — never by
+        -- Page_Admission's writable data allocator.
+        tryMapSharedImageCluster
+          (pid      => pid,
+           addr     => Unsigned_64 (To_Integer (addr)),
+           Kind     => imgKind,
+           Decision => imgDecision,
+           Mapped   => imgMapped);
+
+        if imgDecision = Image_Share_Policy.Map_Cluster then
+            unlockAddressSpace (pid);
+            if imgMapped then
                 return;
             end if;
-            admission := Page_Admission.Outside_Reservation;
+            -- Page-table allocation exhausted while wiring shared-image PTEs.
+            admission := Page_Admission.Admitted;
+            result := Page_Table_Exhausted;
+        elsif imgDecision = Image_Share_Policy.Permission_Denied
+          or else Execute
+        then
+            unlockAddressSpace (pid);
+            if Write then
+                TextIO.beginPrivate;
+                println ("USER-MEMORY-FAULT: pid" &
+                  Integer'Image (Integer (pid)) & " address" &
+                  Unsigned_64'Image (Unsigned_64 (To_Integer (addr))) &
+                  " kind=write-protection");
+                TextIO.endPrivate;
+                Device_Memory_Diagnostics.Record_Kill
+                  (pid, Device_Memory_Publication.Write_Protection,
+                   Unsigned_64 (InterruptNumbers.PAGE_FAULT),
+                   Unsigned_64 (To_Integer (addr)),
+                   Unsigned_64 (To_Integer (lastFaultRIP)));
+            else
+                TextIO.beginPrivate;
+                println ("NXE violation in user process!");
+                TextIO.endPrivate;
+                Device_Memory_Diagnostics.Record_Kill
+                  (pid, Device_Memory_Publication.Execute_Protection,
+                   Unsigned_64 (InterruptNumbers.PAGE_FAULT),
+                   Unsigned_64 (To_Integer (addr)),
+                   Unsigned_64 (To_Integer (lastFaultRIP)));
+            end if;
+            Process_Stops.Report_Exception
+              (Victim     => pid,
+               Vector     => Unsigned_64 (InterruptNumbers.PAGE_FAULT),
+               Error_Code => Error_Code,
+               Address    => Unsigned_64 (To_Integer (addr)),
+               RIP        => Unsigned_64 (To_Integer (lastFaultRIP)),
+               RSP        => Unsigned_64 (To_Integer (lastFaultRSP)));
+            kill (pid);
+            return;
+        else
+            admission := Page_Admission.Check
+              (Unsigned_64 (To_Integer (proctab(pid).stackBottom)),
+               Unsigned_64 (To_Integer (proctab(pid).stackTop)),
+               Unsigned_64 (To_Integer (proctab(pid).heapStart)),
+               Unsigned_64 (To_Integer (proctab(pid).heapEnd)),
+               Unsigned_64 (To_Integer (addr)), proctab(pid).frames.length,
+               proctab(pid).frames.capacity,
+               Natural (Unsigned_64'Min (proctab(pid).quota.maxFrames,
+                                        Unsigned_64 (Natural'Last))));
+            if admission = Page_Admission.Admitted and then
+               Virtmem.tableWalk
+                 (page, addrtab(proctab(pid).pgTable), Allow_Big => True) /= 0
+            then
+                -- A sibling thread mapped it first. Retry only if every page
+                -- table level still permits the original user access.
+                if faultAccessPermitted (pid, addr, Write) then
+                    unlockAddressSpace (pid);
+                    return;
+                end if;
+                admission := Page_Admission.Outside_Reservation;
+            end if;
+            if admission = Page_Admission.Admitted then
+                tryAddPage (proc => Proctab(pid),
+                            mapTo => To_Address (page),
+                            frame => ignore, result => result);
+            end if;
+            unlockAddressSpace (pid);
         end if;
-        if admission = Page_Admission.Admitted then
-            tryAddPage (proc => Proctab(pid),
-                        mapTo => To_Address (page),
-                        frame => ignore, result => result);
-        end if;
-        unlockAddressSpace (pid);
 
         if admission = Page_Admission.Admitted then
             if result /= Page_Added then

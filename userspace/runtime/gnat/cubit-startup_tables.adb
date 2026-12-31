@@ -75,6 +75,7 @@ package body CuBit.Startup_Tables with SPARK_Mode is
       Put_16 (Version_Offset, Format_Version);
       Put_16 (Count_Offset, Unsigned_16 (Item.Count));
       Put_8 (Limit_Kind_Offset, Unsigned_8 (Limit_Kind'Enum_Rep (Item.Limit.Kind)));
+      Put_8 (Flags_Offset, (if Item.Owned_Execute then Owned_Execute_Flag else 0));
       Put_32 (Limit_Count_Offset,
               (if Item.Limit.Kind = At_Most then Item.Limit.Count else 0));
       for I in 1 .. Item.Count loop
@@ -162,6 +163,15 @@ package body CuBit.Startup_Tables with SPARK_Mode is
          Refuse (Wrong_Length);
          return;
       end if;
+      declare
+         Flags : constant Unsigned_8 := Get_8 (Flags_Offset);
+      begin
+         if (Flags and not Known_Flags) /= 0 then
+            Refuse (Bad_Reserved);
+            return;
+         end if;
+         Decoded_Table.Owned_Execute := (Flags and Owned_Execute_Flag) /= 0;
+      end;
       for K in 0 .. Header_Reserved_Bytes - 1 loop
          if Get_8 (Header_Reserved_First + K) /= 0 then
             Refuse (Bad_Reserved);

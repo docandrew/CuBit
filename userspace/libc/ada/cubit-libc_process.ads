@@ -99,6 +99,13 @@ package CuBit.Libc_Process is
    function Control_Child (Handle : Interfaces.Unsigned_64; Request : Interfaces.Unsigned_64)
      return int;
 
+   --  Channel children retain their full identity, including when a
+   --  concurrent POSIX wait takes the exit and releases the short PID.
+   function Child_PID (Identity : Interfaces.Unsigned_64) return int;
+   function Wait_Identity
+     (Identity : Interfaces.Unsigned_64; Status : System.Address; Options : int)
+      return int;
+
    function Wait_With_Usage
      (Process : int; Status : System.Address; Options : int;
       Usage : System.Address) return int

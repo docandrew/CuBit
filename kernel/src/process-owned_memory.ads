@@ -70,6 +70,19 @@ package Process.Owned_Memory is
    -- Retired counts the regions the process left behind.
    procedure Forget_Exited (PID : ProcessID; Retired : out Natural);
 
+   -- Kernel-verified read-only immutability seal (KERN-006 layer 2): returns a
+   -- non-zero monotonic seal ID if [Address, Address + Bytes) lies entirely
+   -- inside one live owned region of PID whose pages are 100% committed,
+   -- hardware read-only, and have zero external pins since the last seal. Any
+   -- Change_Range, Release, Discard, or writable Memory_Object wrap clears the
+   -- seal immediately. Returns 0 when not sealed.
+   function Lookup_Read_Only_Seal
+     (PID : ProcessID; Address, Bytes : Unsigned_64) return Unsigned_64;
+
+   -- Clear any read-only seal on live regions of PID overlapping
+   -- [Address, Address + Bytes). Called before creating a writable wrap.
+   procedure Invalidate_Seal (PID : ProcessID; Address, Bytes : Unsigned_64);
+
    -- Hot-swap state snapshot (SEC_OWNED_MEMORY): preserves per-process
    -- Owned_Record_Tables roots (whose blocks & FrameLists.NodePtrs live in
    -- the linear map).

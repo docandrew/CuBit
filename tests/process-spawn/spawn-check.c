@@ -7,6 +7,7 @@
  */
 #include <errno.h>
 #include <spawn.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +50,34 @@ static int exit_code(pid_t pid)
 	int status = 0;
 	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return -1;
 	return WEXITSTATUS(status);
+}
+
+/* Keep one exit while 128 later children can reuse the same kernel slot.
+ * Old waitpid implementations silently returned the first child's status. */
+static int rollover(void)
+{
+	int error, status;
+	char *first[] = { "args-check.app", "exit", "4", 0 };
+	char *next[] = { "args-check.app", "exit", "0", 0 };
+	char *last[] = { "args-check.app", "sleep", "132", 0 };
+	pid_t held = start(first[0], first, 0, &error);
+	if (held <= 0) return 0;
+	for (int i = 0; i < 1000 && kill(held, 0) == 0; ++i) usleep(1000);
+	int ok = kill(held, 0) == -1 && errno == ESRCH;
+	for (int i = 1; ok && i < 128; ++i) {
+		pid_t p = start(next[0], next, 0, &error);
+		ok = p > 0 && p != held && exit_code(p) == 0;
+	}
+	if (ok) {
+		pid_t p = start(last[0], last, 0, &error);
+		if (p <= 0) ok = 0;
+		else {
+			ok = p != held && waitpid(p, &status, WNOHANG) == 0 &&
+				kill(p, 0) == 0 && kill(held, 0) == -1 && errno == ESRCH;
+			if (exit_code(p) != 132) ok = 0;
+		}
+	}
+	return exit_code(held) == 4 && ok;
 }
 
 int main(void)
@@ -98,6 +127,8 @@ int main(void)
 	check(pid > 0 && waitpid(pid, &status, WNOHANG) == 0,
 		"WNOHANG while the child runs");
 	check(pid > 0 && exit_code(pid) == 5, "then its exit code 5");
+
+	check(rollover(), "an unreaped PID survives 128 more launches");
 
 	/* A process the kernel stops is reported as killed, not exited. */
 	char *fault[] = { "args-check.app", "fault", 0 };

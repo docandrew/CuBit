@@ -4,9 +4,10 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 --
 -- @summary
--- KERN-006 layer 1: the kernel's table of shared images. Processes loaded
--- from the same image (Image_Share_Policy.Same, then the same bytes, which
--- the loader compares) map one set of frames for its read-only segments.
+-- KERN-006 layers 1 & 2: the kernel's table of shared images. Processes
+-- loaded from the same image within the same Trust Domain isolation scope
+-- share one set of frames for its read-only segments, demand-mapped in
+-- aligned RAM clusters and retained in a bounded LRU cache when idle.
 --
 -- @description
 -- An image's frames are the kernel's, not a process's: no process owns
@@ -24,12 +25,18 @@
 --    load shares or not. The process reads the shared part as
 --    Shared_Image_Bytes in its readiness page, beside Owned_Bytes.
 --
--- States: Free, Filling (the first loader copies the image into fresh
--- frames; nobody else finds it), Ready (others may join). Users counts the
--- processes mapping it; the last one to leave frees the frames (Release).
+-- States:
+--  * Free: unused table slot;
+--  * Filling: the first loader copies the image into fresh frames (invisible
+--    to other loaders until Publish);
+--  * Ready: published with Users > 0;
+--  * Cached: published with Users = 0, retained in RAM up to Cache_Budget
+--    and automatically evicted oldest-first under memory pressure or Trust
+--    Domain revocation.
 --
 -- Locking: one leaf lock (Table_Lock) over the table; under it, only the
--- buddy allocator's lock (pins). Frames are freed with no lock held.
+-- buddy allocator's lock (pins). Frames and ledgers are allocated/freed
+-- with no lock held.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
@@ -40,8 +47,8 @@ with Image_Share_Policy;
 package Image_Shares is
    package Policy renames Image_Share_Policy;
 
-   -- Images shared at once: one per distinct program image running. A load
-   -- finding the table full copies privately, as before.
+   -- Images shared or cached at once: one per distinct (Scope, Image) entry.
+   -- A load finding the table full of active images copies privately.
    Capacity : constant := 256;
    type Share is range 0 .. Capacity;
    No_Share : constant Share := 0;
@@ -50,12 +57,28 @@ package Image_Shares is
    -- A page of an image: its segments' pages in order, from 0.
    subtype Page_Index is Natural;
 
-   -- Join the Ready image the same as K (Fresh False), or reserve a new
-   -- one of Pages pages for the caller to fill (Fresh True; Set_Frame every
-   -- page, then Publish). No_Share: none could be had (the table or the
-   -- memory is full, or K takes no pages); the load copies privately.
-   procedure Acquire (K : Policy.Key; Pages : Policy.Page_Count;
-                      S : out Share; Fresh : out Boolean);
+   -- Join a Ready/Cached image matching K (Fresh False), or reserve a new one
+   -- of Pages pages for the caller to fill (Fresh True; Set_Frame every page,
+   -- then Publish). When Source_Seal /= No_Seal matches the existing image's
+   -- kernel-verified read-only seal and source range, Seal_Matched is True
+   -- and the caller may skip the byte-by-byte source comparison.
+   procedure Acquire
+     (K            : Policy.Key;
+      Pages        : Policy.Page_Count;
+      Source_Seal  : Policy.Source_Seal_ID := Policy.No_Seal;
+      Source_Base  : Unsigned_64 := 0;
+      Source_Bytes : Unsigned_64 := 0;
+      S            : out Share;
+      Fresh        : out Boolean;
+      Seal_Matched : out Boolean);
+
+   -- Upgrade an already-verified Ready image with a kernel-verified read-only
+   -- source seal so subsequent spawns from the same sealed cache slot hit in O(1).
+   procedure Record_Seal
+     (S            : Live_Share;
+      Source_Seal  : Policy.Source_Seal_ID;
+      Source_Base  : Unsigned_64;
+      Source_Bytes : Unsigned_64);
 
    function Pages (S : Live_Share) return Natural;
 
@@ -73,9 +96,54 @@ package Image_Shares is
    -- Filled: others may join now.
    procedure Publish (S : Live_Share);
 
-   -- A user stops mapping the image (its tables no longer reach the
-   -- frames, or never did). The last user frees every frame and the ledger.
-   procedure Release (S : Live_Share);
+   -- A user stops mapping the image. The last user either retains a published
+   -- image in the bounded idle cache (unless Force_Free is True) or frees
+   -- every frame and the ledger immediately.
+   procedure Release (S : Live_Share; Force_Free : Boolean := False);
+
+   -- True when S is Ready, has Scope = Expected, and is committed to that scope
+   -- (fast O(1) check before Resume_Process or Bind_Process).
+   function Matches_Scope
+     (S : Live_Share; Expected : Policy.Isolation_Scope) return Boolean;
+
+   -- Increment Users on a Ready share (used by Process.Domains before dropping
+   -- Process.lock during Trust-Domain scope rebinding).
+   procedure Retain (S : Live_Share; Retained : out Boolean);
+
+   -- Acquire or clone an immutable share with the same content as Old_S in
+   -- Target_Scope so distinct Trust Domains never share physical code/rodata
+   -- frames. Caller holds a live reference to Old_S (not released by this
+   -- call). On OK True, New_S carries a new caller reference (or equals Old_S
+   -- with Users incremented if already in Target_Scope).
+   procedure Rebind_Scope
+     (Old_S        : Live_Share;
+      Target_Scope : Policy.Isolation_Scope;
+      New_S        : out Share;
+      OK           : out Boolean);
+
+   -- Evict oldest idle Cached (Users = 0) images until at least Target_Pages
+   -- frames have been released or no cached images remain. Never touches
+   -- active (Users > 0) or Filling images.
+   procedure Evict_Cached
+     (Target_Pages           : Natural;
+      Freed_Pages            : out Natural;
+      Allow_Interrupt_Window : Boolean := True);
+
+   -- Immediately drop every idle Cached (Users = 0) image belonging to Scope
+   -- (called on Trust Domain revocation).
+   procedure Purge_Scope (Scope : Policy.Isolation_Scope);
+
+   -- RAM-only demand-mapping plan (KERN-006 layer 2): delegates to SPARK-proved
+   -- Image_Share_Policy.Plan_Fault for a Ready share S.
+   procedure Fault_Plan
+     (S          : Live_Share;
+      Address    : Unsigned_64;
+      Kind       : Policy.Access_Kind;
+      Decision   : out Policy.Fault_Decision;
+      Base_VA    : out Unsigned_64;
+      First_Page : out Page_Index;
+      Count      : out Natural;
+      Executable : out Boolean);
 
    -- For a debug view of a target that maps S: pin page Page's frame if it
    -- is Frame and the image is still mapped by someone (Pinned False

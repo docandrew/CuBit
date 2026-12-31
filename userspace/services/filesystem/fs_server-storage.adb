@@ -543,10 +543,12 @@ package body Fs_Server.Storage is
    pragma Compile_Time_Error
      (VD.Record_Bytes /= FQ.Volume_Description_Bytes, "Volume.Description.V1 size");
 
-   procedure handleDescribeVolume (owner : Process_ID; pathLength, rangeBytes : Unsigned_64) is
+   procedure handleDescribeVolume
+     (owner : Process_ID; handleWord, pathLength, rangeBytes : Unsigned_64)
+   is
       pathBuffer : String (1 .. Natural (MAXIMUM_PATH_BYTES));
       selection : Path_Selection;
-      reference : Volume_Reference;
+      reference : Volume_Reference := No_Volume;
       relStart : Integer;
       item : VD.Description;
       bytes : VD.Record_Image;
@@ -559,41 +561,69 @@ package body Fs_Server.Storage is
          end loop;
       end setName;
    begin
-      if pathLength = 0 or else pathLength > MAXIMUM_PATH_BYTES or else
-        pathLength > rangeBytes or else rangeBytes < VD.Record_Bytes
-      then
+      if rangeBytes < VD.Record_Bytes then
          sendReply (owner, REPLY_ERR, 0);
          return;
       end if;
-      declare
-         source : String (1 .. Natural (pathLength)) with Import, Address => curArena;
-      begin
-         pathBuffer (1 .. Natural (pathLength)) := source;   --  copy, then validate
-      end;
-      declare
-         canonBuf : String (1 .. Natural (MAXIMUM_PATH_BYTES));
-         canonLen : Natural := 0;
-         canonOk  : Boolean := False;
-      begin
-         Canonicalize_Path
-           (owner, pathBuffer (1 .. Natural (pathLength)), canonBuf, canonLen, canonOk);
-         if not canonOk or else canonLen = 0 then
-            sendReply (owner, REPLY_ACCESS_DENIED, 0);
+
+      if handleWord /= 0 and then pathLength = 0 then
+         declare
+            slot : Integer := resolveHandle (handleWord, owner, FILE_OBJECT);
+         begin
+            if slot < 0 then
+               slot := resolveHandle (handleWord, owner, DIRECTORY_OBJECT);
+            end if;
+            if slot < 0 then
+               refuseHandle (owner, handleWord, REPLY_WRONG_OBJECT_TYPE);
+               return;
+            end if;
+            case files (slot).filesystemKind is
+               when EXT2_FILESYSTEM =>
+                  selection := Known_Volume;
+                  reference := Volume_Reference (files (slot).volume);
+               when CPIO_ARCHIVE =>
+                  selection := Boot_Archive;
+               when ISO_FILESYSTEM =>
+                  selection := Optical_Volume;
+               when NINEP_FILESYSTEM =>
+                  selection := Host_Share_Volume;
+            end case;
+         end;
+      else
+         if pathLength = 0 or else pathLength > MAXIMUM_PATH_BYTES or else pathLength > rangeBytes then
+            sendReply (owner, REPLY_ERR, 0);
             return;
          end if;
          declare
-            path : String renames canonBuf (1 .. canonLen);
+            source : String (1 .. Natural (pathLength)) with Import, Address => curArena;
          begin
-            if Fs_Path_Checks.Has_Traversal (path) then
-               sendReply (owner, REPLY_ERR, 0);
-               return;
-            elsif not checkAccess (owner, path, ACL_READ) then
+            pathBuffer (1 .. Natural (pathLength)) := source;   --  copy, then validate
+         end;
+         declare
+            canonBuf : String (1 .. Natural (MAXIMUM_PATH_BYTES));
+            canonLen : Natural := 0;
+            canonOk  : Boolean := False;
+         begin
+            Canonicalize_Path
+              (owner, pathBuffer (1 .. Natural (pathLength)), canonBuf, canonLen, canonOk);
+            if not canonOk or else canonLen = 0 then
                sendReply (owner, REPLY_ACCESS_DENIED, 0);
                return;
             end if;
-            Select_Path (Volumes, path, selection, reference, relStart);
+            declare
+               path : String renames canonBuf (1 .. canonLen);
+            begin
+               if Fs_Path_Checks.Has_Traversal (path) then
+                  sendReply (owner, REPLY_ERR, 0);
+                  return;
+               elsif not checkAccess (owner, path, ACL_READ) then
+                  sendReply (owner, REPLY_ACCESS_DENIED, 0);
+                  return;
+               end if;
+               Select_Path (Volumes, path, selection, reference, relStart);
+            end;
          end;
-      end;
+      end if;
       if selection = Unqualified then
          reference := Default_Write_Volume;
          selection := (if reference = No_Volume then Unknown_Volume else Known_Volume);

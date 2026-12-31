@@ -30,6 +30,7 @@ with Device_Vector_ABI;
 with Capabilities.Operations;
 with Capability_ABI;
 with Capability_Derivation;
+with Process.Domains;
 with Process_Capabilities;
 with Interrupt_Lines;
 with Interrupt_Line_ABI;
@@ -691,11 +692,22 @@ package body Syscall.Admin is
             println ("RESUME: unknown publication granted");
             retval := reterr;
             return;
-        elsif arg5 > 1 then
+        elsif arg5 > 3 then
             println ("RESUME: invalid bootstrap flag");
             retval := reterr;
             return;
         end if;
+
+        declare
+            Scope_OK : Boolean := True;
+        begin
+            Process.Domains.Ensure_Image_Scope (targetPID, Scope_OK);
+            if not Scope_OK then
+                println ("RESUME: failed to isolate shared image for Trust Domain");
+                retval := reterr;
+                return;
+            end if;
+        end;
 
         declare
             procedure performLocked is
@@ -763,11 +775,13 @@ package body Syscall.Admin is
                     -- IPC rev 2 (M3): when the launcher delivers the launch
                     -- envelope as a CAP_MEMORY handle in Batch 0, pass the
                     -- child's own self-recv handle in RSI (RDI stays 0).
-                    if arg5 = 1 then
+                    if (arg5 and 1) /= 0 then
                         Process.threadOf (targetPID).kernelStack.interruptFrame.rdi := 0;
                         Process.threadOf (targetPID).kernelStack.interruptFrame.rsi :=
                           Process.proctab(targetPID).selfRecvHandle;
                     end if;
+                    -- Immutable strict W^X owned-execute permission (manifest-gated).
+                    Process.proctab(targetPID).allowOwnedExecute := (arg5 and 2) /= 0;
                     Process.proctab(targetPID).quota := candidateQuota;
                     Process.proctab(targetPID).launch := Process_Launch.Started;
                     Process.resume (targetPID);

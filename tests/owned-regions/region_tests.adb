@@ -217,7 +217,7 @@ procedure Region_Tests is
                end if;
             end loop;
             return True;
-         when Access_Operation =>
+         when Make_Inaccessible | Make_Read_Only | Make_Read_Write | Make_Read_Execute =>
             declare
                Covered : Natural := 0;
             begin
@@ -268,7 +268,8 @@ procedure Region_Tests is
                         (case Saved (P) is
                            when Inaccessible => Make_Inaccessible,
                            when Read_Only => Make_Read_Only,
-                           when Read_Write => Make_Read_Write))
+                           when Read_Write => Make_Read_Write,
+                           when Read_Execute => Make_Read_Execute))
                      then
                         return False;
                      end if;
@@ -359,13 +360,14 @@ procedure Region_Tests is
             for P in First .. Last loop
                if W.Backed (P) then W.Oracle_Freed := W.Oracle_Freed + 1; end if;
             end loop;
-         when Make_Inaccessible | Make_Read_Only | Make_Read_Write =>
+         when Make_Inaccessible | Make_Read_Only | Make_Read_Write | Make_Read_Execute =>
             if not All_Backed then return False; end if;
             for P in First .. Last loop
                W.Oracle_Modes (P) :=
                  (case Operation is
                     when Make_Inaccessible => Inaccessible,
                     when Make_Read_Only => Read_Only,
+                    when Make_Read_Execute => Read_Execute,
                     when others => Read_Write);
             end loop;
       end case;
@@ -392,7 +394,8 @@ procedure Region_Tests is
          if W.Backed (P) then
             Backed_Count := Backed_Count + 1;
             Check (W.Modes (P) = W.Oracle_Modes (P), What & ": access");
-            Check (W.Modes (P) <= Region_Grant, What & ": within the grant");
+            Check (not (Is_Writable (W.Modes (P)) and then Is_Executable (W.Modes (P))),
+                   What & ": strict W^X");
          end if;
       end loop;
       for I in 1 .. W.Length loop
@@ -482,14 +485,14 @@ procedure Region_Tests is
       return Natural (Seed mod Unsigned_64 (Limit));
    end Next;
 begin
-   --  Decode: exactly the five positions, never anything else.
+   --  Decode: exactly the seven positions (0..6), never anything else.
    for Raw in Unsigned_64'(0) .. 16 loop
       declare
          Operation : Range_Operation;
          Valid : Boolean;
       begin
          Decode (Raw, Operation, Valid);
-         Check (Valid = (Raw <= 5), "decode accepts 0 .. 5 only (Discard is 5, MEM-007)");
+         Check (Valid = (Raw <= 6), "decode accepts 0 .. 6 only (Make_Read_Execute is 6)");
          if Valid then Check (Range_Operation'Pos (Operation) = Raw, "decode position"); end if;
       end;
    end loop;
@@ -500,11 +503,15 @@ begin
       Decode (Unsigned_64'Last, Operation, Valid);
       Check (not Valid, "decode refuses Last");
    end;
-   for Operation in Access_Operation loop
-      Check (Access_Of (Operation) <= Region_Grant, "access within the grant");
+   for Operation in Range_Operation loop
+      if Is_Access_Operation (Operation) then
+         Check (not (Is_Writable (Access_Of (Operation))
+                     and then Is_Executable (Access_Of (Operation))), "strict W^X");
+      end if;
    end loop;
    Check (Access_Of (Make_Inaccessible) = Inaccessible and then Access_Of (Make_Read_Only) = Read_Only
-          and then Access_Of (Make_Read_Write) = Read_Write, "access values");
+          and then Access_Of (Make_Read_Write) = Read_Write
+          and then Access_Of (Make_Read_Execute) = Read_Execute, "access values");
 
    --  Admission at the edges, and malformed ranges.
    declare

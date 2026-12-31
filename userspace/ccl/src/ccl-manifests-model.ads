@@ -189,8 +189,9 @@ package CCL.Manifests.Model with SPARK_Mode => On is
       --  into argv, its ports and its descriptor map; no section when it
       --  declares none of these.
       Description : CuBit.Program_Descriptions.Signature;
-      --  The process's handle limit, and the channels it serves.
+      --  The process's handle limit, strict W^X owned-execute opt-in, and the channels it serves.
       Handles : CuBit.Startup_Tables.Handle_Limit;
+      Owned_Execute : Boolean := False;
       Channels : Channel_Offer_Array := [others => (others => <>)];
       Channel_Count : Channel_Offer_Count := 0;
       --  Exported interface offers and interface needs (COMP-001.1).

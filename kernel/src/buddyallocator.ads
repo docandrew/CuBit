@@ -407,6 +407,12 @@ is
       (addr : Virtmem.PhysAddress; success : out Boolean)
       with SPARK_Mode => Off;
 
+    -- True when addr currently carries any external pin (or cannot be verified
+    -- unpinned). Used by Owned_Memory to guarantee zero external aliases before
+    -- issuing a read-only immutability seal.
+    function isFramePinned (addr : Virtmem.PhysAddress) return Boolean
+      with SPARK_Mode => Off;
+
     procedure unpinFrame
       (addr    : in Virtmem.PhysAddress;
        success : out Boolean) with

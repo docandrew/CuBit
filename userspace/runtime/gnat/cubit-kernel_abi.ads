@@ -54,8 +54,11 @@ package CuBit.Kernel_ABI with Pure, SPARK_Mode is
    --  pages; owned memory is never executable.
    --  Discard (MADV_DONTNEED): committed pages read zero from then on and
    --  keep their access; reserved pages stay reserved.
+   --  Make_Read_Execute (wire 6): strict W^X read+execute for executables that
+   --  declared owned_execute => true in their signed manifest; never RWX.
    type Owned_Range_Operation is
-     (Commit, Decommit, Make_Inaccessible, Make_Read_Only, Make_Read_Write, Discard);
+     (Commit, Decommit, Make_Inaccessible, Make_Read_Only, Make_Read_Write, Discard,
+      Make_Read_Execute);
 
    --  What a call returns when it fails or has nothing to give.
    Failed : constant Unsigned_64 := Unsigned_64'Last;

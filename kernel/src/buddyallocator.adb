@@ -2150,6 +2150,29 @@ is
         Spinlocks.exitCriticalSection (lock);
     end pinKernelHeldFrame;
 
+    function isFramePinned (addr : Virtmem.PhysAddress) return Boolean
+      with SPARK_Mode => Off
+    is
+        pfn : constant Unsigned_64 := Unsigned_64 (Virtmem.addrToPFN (addr));
+        result : Boolean := True;
+    begin
+        if pinStateBase = System.Null_Address or else pfn > maxPinPFN or else
+           addr mod Virtmem.FRAME_SIZE /= 0
+        then
+            return True;
+        end if;
+        Spinlocks.enterCriticalSection (lock);
+        declare
+            raw : Unsigned_8 with Import, Volatile,
+                Address => pinStateBase + Storage_Offset (pfn);
+            lifetime : constant Frame_Pins.State := Frame_Pins.Decode (raw);
+        begin
+            result := Frame_Pins.Count (lifetime) > 0;
+        end;
+        Spinlocks.exitCriticalSection (lock);
+        return result;
+    end isFramePinned;
+
     procedure unpinFrame
       (addr    : in Virtmem.PhysAddress;
        success : out Boolean) with

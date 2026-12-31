@@ -397,8 +397,9 @@ package Capability_ABI with Pure, SPARK_Mode is
    Port_Out_32_Label     : constant Unsigned_32 := 16#1406#;
    Map_Framebuffer_Label : constant Unsigned_32 := 16#1407#;
    Kill_Process_Label    : constant Unsigned_32 := 16#1408#;
-   Resume_Process_Label  : constant Unsigned_32 := 16#1409#;
-   Resume_Envelope_Bit   : constant Unsigned_64 := 16#8000_0000_0000_0000#;
+   Resume_Process_Label     : constant Unsigned_32 := 16#1409#;
+   Resume_Envelope_Bit      : constant Unsigned_64 := 16#8000_0000_0000_0000#;
+   Resume_Owned_Execute_Bit : constant Unsigned_64 := 16#4000_0000_0000_0000#;
    --  Probe-kernel-only diagnostic hook (S4b.3; unknown on normal kernels):
    --    CAP_PROCESS: words(0)=text_addr, words(1)=text_len (<= 256).
    Probe_Request_Label   : constant Unsigned_32 := 16#140A#;

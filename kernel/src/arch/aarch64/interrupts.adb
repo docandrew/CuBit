@@ -315,6 +315,7 @@ is
 
       present       : Boolean := False;
       write         : Boolean := False;
+      isExec        : Boolean := False;
       userMode      : Boolean := False;
       reservedWrite : Boolean := False;
       nxeViolation  : Boolean := False;
@@ -352,9 +353,10 @@ is
          FSC := Use_ESR and 16#3F#;
          userMode := (EC = 16#20# or else EC = 16#24# or else (Raw_SPSR and 16#F#) = 0);
          write := (EC in 16#24# | 16#25#) and then ((Use_ESR and 16#40#) /= 0);
+         isExec := EC in 16#20# | 16#21#;
          --  DFSC/IFSC 0x04..0x07 = Translation fault (non-present); 0x0C..0x0F = Permission fault
          present := not (FSC in 16#04# .. 16#07#);
-         if EC in 16#20# | 16#21# and then FSC in 16#0C# .. 16#0F# then
+         if isExec and then FSC in 16#0C# .. 16#0F# then
             nxeViolation := True;
          end if;
       else
@@ -362,7 +364,8 @@ is
          write         := Util.isBitSet (err, 1);
          userMode      := Util.isBitSet (err, 2);
          reservedWrite := Util.isBitSet (err, 3);
-         nxeViolation  := Util.isBitSet (err, 4);
+         isExec        := Util.isBitSet (err, 4);
+         nxeViolation  := present and then isExec;
       end if;
 
       if reservedWrite then
@@ -418,7 +421,8 @@ is
             end if;
          when False =>
             if userMode then
-               Process.pageFault (pid, faultAddr, Write => write, Error_Code => err);
+               Process.pageFault
+                 (pid, faultAddr, Write => write, Error_Code => err, Execute => isExec);
             else
                declare
                   handled : Boolean;

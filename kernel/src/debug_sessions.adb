@@ -179,13 +179,13 @@ package body Debug_Sessions is
       end if;
       Process.unlockAddressSpace (Target);
       case R.Kind is
-         when Debug_View_Walk.Unmapped       => Refusal := Unmapped; return;
          when Debug_View_Walk.Not_Write_Back => Refusal := Not_Write_Back; return;
-         when Debug_View_Walk.Viewable       => null;
+         when Debug_View_Walk.Unmapped | Debug_View_Walk.Viewable => null;
       end case;
-      -- KERN-006: or a frame of the shared image the target maps (its
-      -- read-only segments), pinned as the image's, not the target's.
-      if not Pinned and then R.Kind = Debug_View_Walk.Viewable then
+      -- KERN-006 layers 1 & 2: or a frame of the shared image the target
+      -- maps (including demand-mapped read-only segments not yet wired into
+      -- its page table), pinned as the image's, not the target's.
+      if not Pinned then
          declare
             use type Image_Shares.Share;
             S : constant Image_Shares.Share := Process.proctab (Target).imageShare;
@@ -195,13 +195,18 @@ package body Debug_Sessions is
             if S /= Image_Shares.No_Share then
                Image_Shares.Page_Of (S, Target_Address, Page, Inside);
                if Inside then
-                  Image_Shares.Pin_View (S, Page, Frame, Pinned);
+                  if R.Kind = Debug_View_Walk.Unmapped then
+                     Frame := Image_Shares.Frame (S, Page);
+                  end if;
+                  if Frame /= 0 then
+                     Image_Shares.Pin_View (S, Page, Frame, Pinned);
+                  end if;
                end if;
             end if;
          end;
       end if;
       if not Pinned then
-         Refusal := Not_Owned;
+         Refusal := (if R.Kind = Debug_View_Walk.Unmapped then Unmapped else Not_Owned);
          return;
       end if;
 

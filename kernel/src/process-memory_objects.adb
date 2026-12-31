@@ -23,6 +23,7 @@ with TLB_Shootdown;
 with Util;
 with Virtmem;
 with Process.Domains;
+with Process.Owned_Memory;
 
 package body Process.Memory_Objects is
 
@@ -784,6 +785,12 @@ package body Process.Memory_Objects is
         ok : Boolean;
     begin
         why := MA.No_Memory;
+        if writable then
+            --  A writable wrap can mutate backing pages through another VA;
+            --  invalidate any kernel read-only immutability seal on the range.
+            Owned_Memory.Invalidate_Seal
+              (caller, baseVA, Unsigned_64 (pages) * MA.Page_Bytes);
+        end if;
         E.Two_Level := pages > MO.Index_Entries;
         E.Pinned := True;
         f := Fresh_Meta (E);
@@ -825,6 +832,25 @@ package body Process.Memory_Objects is
                         end if;
                     end;
                 end if;
+            elsif not writable then
+                --  KERN-006 layer 2: demand-mapped shared read-only ELF pages
+                --  may not be wired into caller's page table yet; resolve and
+                --  pin directly from the caller's Image_Share.
+                declare
+                    S : constant Image_Shares.Share := proctab (caller).imageShare;
+                    imgPage : Image_Shares.Page_Index;
+                    inside  : Boolean;
+                begin
+                    if S /= Image_Shares.No_Share then
+                        Image_Shares.Page_Of (S, va, imgPage, inside);
+                        if inside then
+                            phys := Image_Shares.Frame (S, imgPage);
+                            if phys /= 0 then
+                                Image_Shares.Pin_View (S, imgPage, phys, ok);
+                            end if;
+                        end if;
+                    end if;
+                end;
             end if;
             unlockAddressSpace (caller);
             if not ok then

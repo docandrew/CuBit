@@ -62,6 +62,7 @@ is
             end if;
         end if;
         Note_Milliseconds (Base_Milliseconds);
+        Note_Online_CPUs (1);
     end Publish;
 
     procedure Withdraw_Sharing is
@@ -85,6 +86,21 @@ is
             Word := Milliseconds;
         end;
     end Note_Milliseconds;
+
+    procedure Note_Online_CPUs (Count : Positive) is
+    begin
+        if Frame = 0 then
+            return;
+        end if;
+        declare
+            Clamped : constant Unsigned_64 :=
+              Unsigned_64 (Natural'Min (Count, CP.Max_Published_CPUs));
+            Word : Unsigned_64 with Import, Volatile, Atomic,
+                Address => Virtmem.P2Va (Frame + CP.Online_CPUs_Offset);
+        begin
+            Word := Clamped;
+        end;
+    end Note_Online_CPUs;
 
     procedure Read (Counter : CP.Counter_Ticks;
                     Time    : out CP.Nanoseconds;

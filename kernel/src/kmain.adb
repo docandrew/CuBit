@@ -16,6 +16,7 @@ with BootAllocator;
 with BuddyAllocator;
 with Boot_Reclaim;
 with Build;
+with Clock_Page;
 with Interrupt_Entry;
 with Config;
 with Cpuid;
@@ -737,6 +738,10 @@ begin
             end if;
         end initSMP;
     end if;
+    Clock_Page.Note_Online_CPUs
+      (if acpi.numCPUs > 1
+       then Natural'Min (acpi.numCPUs, Config.MAX_SMP_CPUS)
+       else 1);
     TSC_Sync.Report (if acpi.numCPUs > 1
                      then Natural'Min (acpi.numCPUs - 1, Config.MAX_SMP_CPUS - 1)
                      else 0);

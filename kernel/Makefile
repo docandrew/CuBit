@@ -3586,9 +3586,11 @@ DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.ap
 	../init.ccl ../userspace/motd.txt $(DOOM_WAD) \
 	$(DESKTOP_ASSETS)
 
-# Guest memory for the interactive desktop targets (6G when Ladybird is staged,
-# 2G for the base desktop session).
-DESKTOP_MEMORY ?= $(if $(strip $(LADYBIRD_STAGE)),6G,2G)
+# Guest memory and vCPU count for the interactive desktop targets (6G when
+# Ladybird or the self-hosting dev toolchain is staged, 2G for base desktop).
+DEV_TOOLCHAIN ?= 0
+DESKTOP_CPUS ?= 4
+DESKTOP_MEMORY ?= $(if $(or $(strip $(LADYBIRD_STAGE)),$(filter 1,$(DEV_TOOLCHAIN))),6G,2G)
 
 # Shared, verified scratch preparation for all desktop launchers. Each invocation
 # resets the scratch disk from the base; this is NOT persistent across launches.
@@ -3607,7 +3609,7 @@ DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/file-picker.app isodir/bo
 	isodir/boot/lexicon.svc isodir/boot/dictionary.app isodir/boot/bible.app \
 	isodir/boot/neon-blast.app isodir/boot/debugger.app isodir/boot/teapots.app \
 	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb isodir/boot/agent.app \
-	isodir/boot/hwkey.svc isodir/boot/secrets.svc isodir/boot/ccl-remote.app \
+	isodir/boot/hwkey.svc isodir/boot/secrets.svc isodir/boot/snapshots.svc isodir/boot/ccl-remote.app \
 	isodir/boot/usb-audio.svc isodir/boot/camera.svc isodir/boot/bluetooth.svc \
 	isodir/boot/models.svc isodir/boot/models.app isodir/boot/models-fetch.app \
 	isodir/boot/vst-osc.app isodir/boot/vst-filter.app isodir/boot/vst-fx.app isodir/boot/vst-scope.app
@@ -3631,6 +3633,7 @@ prepare-desktop-disk: $(DESKTOP_ASSETS)
 		$(DESKTOP_DISK_ARGS)
 	$(if $(strip $(LADYBIRD_STAGE)),python3 ../tools/install_ladybird_stage.py \
 		"$(LADYBIRD_STAGE)" "$(DESKTOP_SCRATCH_DISK)" --start-html "$(LADYBIRD_START_HTML)")
+	$(if $(filter 1,$(DEV_TOOLCHAIN)),python3 ../tools/install_dev_toolchain.py .. "$(DESKTOP_SCRATCH_DISK)")
 
 # run-desktop (BLD-001): the same overlay, made once into
 # DESKTOP_PREPARED_DISK and again only when the base, a payload or the
@@ -3640,14 +3643,15 @@ prepare-desktop-disk: $(DESKTOP_ASSETS)
 DESKTOP_PREPARED_DISK ?= $(basename $(DESKTOP_SCRATCH_DISK))-prepared.img
 build/desktop-disk.args: FORCE $(DESKTOP_ASSETS)
 	@mkdir -p build
-	@printf '%s\n' '$(DESKTOP_BASE_DISK) $(strip $(DESKTOP_DISK_ARGS)) LADYBIRD_STAGE=$(strip $(LADYBIRD_STAGE))' > $@.new
+	@printf '%s\n' '$(DESKTOP_BASE_DISK) $(strip $(DESKTOP_DISK_ARGS)) LADYBIRD_STAGE=$(strip $(LADYBIRD_STAGE)) DEV_TOOLCHAIN=$(strip $(DEV_TOOLCHAIN))' > $@.new
 	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
 $(DESKTOP_PREPARED_DISK): $(DESKTOP_BASE_DISK) $(DESKTOP_OVERLAY) $(DESKTOP_INIT) $(DESKTOP_CONFIG_SAMPLES) \
-		$(DESKTOP_ASSETS) $(LADYBIRD_STAGE_APPS) ../tools/prepare_desktop_disk.py ../tools/install_ladybird_stage.py build/desktop-disk.args | ccl-sign
+		$(DESKTOP_ASSETS) $(LADYBIRD_STAGE_APPS) ../tools/prepare_desktop_disk.py ../tools/install_ladybird_stage.py ../tools/install_dev_toolchain.py build/desktop-disk.args | ccl-sign
 	$(SIGN_PROGRAMS)
 	python3 ../tools/prepare_desktop_disk.py "$(DESKTOP_BASE_DISK)" "$@" --replace $(DESKTOP_DISK_ARGS)
 	$(if $(strip $(LADYBIRD_STAGE)),python3 ../tools/install_ladybird_stage.py \
 		"$(LADYBIRD_STAGE)" "$@" --start-html "$(LADYBIRD_START_HTML)")
+	$(if $(filter 1,$(DEV_TOOLCHAIN)),python3 ../tools/install_dev_toolchain.py .. "$@")
 .PHONY : desktop-disk-reset
 desktop-disk-reset: $(DESKTOP_PREPARED_DISK)
 	cp --sparse=always $(DESKTOP_PREPARED_DISK) $(DESKTOP_SCRATCH_DISK).new
@@ -3678,6 +3682,7 @@ isodir/boot/netstack.svc: netstack ;
 isodir/boot/nvme.drv: nvme ;
 isodir/boot/ramdisk.drv: ramdisk ;
 isodir/boot/secrets.svc: secrets ;
+isodir/boot/snapshots.svc: snapshots ;
 isodir/boot/teapots.app: teapots ;
 isodir/boot/tls.svc: tls ;
 isodir/boot/hwkey.svc: hwkey ;
@@ -3697,7 +3702,7 @@ INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hd
 # staging target so run-desktop can build/copy them into isodir first, then
 # rebuild the ext2 disk image from those freshly staged files.
 .PHONY : desktop-session-content
-desktop-session-content: $(INITRD_SERVICES) desktop file-picker guest-tools metricsvc display logstore acpi-native power \
+desktop-session-content: $(INITRD_SERVICES) desktop file-picker guest-tools metricsvc display logstore acpi-native power snapshots \
 	devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app camera-app signal-app mail-app feeds-app settings-app icon-studio-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
 	lexicon dictionary bible neon-blast debugger teapots agent hwkey secrets imap-login smtp-login http-auth ssh-sign ccl-remote usb-audio camera bluetooth models vst-osc vst-filter vst-fx vst-scope
 
@@ -4076,17 +4081,9 @@ desktop-stage: desktop-session-content isodir/boot/cubit_kernel nvme_disk.img is
 # Optional host folder share (@vmhost) via VirtIO-9P (read-only by default;
 # pass VMHOST_SHARE=/path/to/dir to run-desktop; note devmgr currently pins
 # @vmhost read-only in-guest even if VMHOST_RW=1 drops QEMU's readonly=on).
-VMHOST_SHARE ?=
 VMHOST_RW ?= 0
-ifneq ($(strip $(VMHOST_SHARE)),)
-ifeq ($(VMHOST_RW),1)
-QEMU_VMHOST_ARGS := -virtfs local,path=$(VMHOST_SHARE),mount_tag=vmhost,security_model=none
-else
-QEMU_VMHOST_ARGS := -virtfs local,path=$(VMHOST_SHARE),mount_tag=vmhost,security_model=none,readonly=on
-endif
-else
-QEMU_VMHOST_ARGS :=
-endif
+VMHOST_COMMA := ,
+QEMU_VMHOST_ARGS = $(if $(strip $(VMHOST_SHARE)),-virtfs local$(VMHOST_COMMA)path=$(VMHOST_SHARE)$(VMHOST_COMMA)mount_tag=vmhost$(VMHOST_COMMA)security_model=none$(if $(filter 1,$(VMHOST_RW)),,$(VMHOST_COMMA)readonly=on))
 # VirtIO-Serial + QEMU VDAgent clipboard channel (defaults to Host_To_Guest in guest-tools.svc).
 QEMU_GUEST_TOOLS_ARGS ?= -device virtio-serial-pci -chardev qemu-vdagent,id=vdagent,name=vdagent,clipboard=on -device virtserialport,chardev=vdagent,name=com.redhat.spice.0
 
@@ -4109,7 +4106,7 @@ run-desktop: desktop-stage
 		$(QEMU_ACCEL_ARGS) \
 		-machine q35 \
 		-cpu $(QEMU_RUN_CPU) \
-		-smp 4 \
+		-smp $(DESKTOP_CPUS) \
 		-m $(DESKTOP_MEMORY) \
 		$(QEMU_UEFI_ARGS) \
 		-serial file:serial_output.log \
@@ -4129,6 +4126,16 @@ run-desktop: desktop-stage
 		-device intel-hda \
 		-device hda-output,audiodev=snd0 \
 		-no-reboot
+
+# Self-hosting development desktop VM: stages native ccl-build + GCC/GNAT
+# toolchain onto @system, starts snapshots.svc, and mounts this CuBit checkout
+# read-only at @vmhost over VirtIO-9P so `:snapshot build <component.ccl>` in
+# CCL Console builds directly from the live host working tree.
+.PHONY : run-desktop-dev
+run-desktop-dev: DEV_TOOLCHAIN = 1
+run-desktop-dev: VMHOST_SHARE ?= $(abspath ..)
+run-desktop-dev: DESKTOP_INIT = ../tests/headless/init-desktop-dev.ccl
+run-desktop-dev: ccl-build-app ccl-manifest-app snapshots run-desktop
 
 # Interactive CuBit Desktop with CuBit Bridge (TLS 1.3 4D Situation Room)
 # pre-provisioned with dev TLS 1.3 certs and forwarded on https://127.0.0.1:8445/
@@ -4151,7 +4158,7 @@ run-desktop-bridge: desktop-stage
 		$(QEMU_ACCEL_ARGS) \
 		-machine q35 \
 		-cpu $(QEMU_RUN_CPU) \
-		-smp 4 \
+		-smp $(DESKTOP_CPUS) \
 		-m $(DESKTOP_MEMORY) \
 		$(QEMU_UEFI_ARGS) \
 		-serial file:serial_output.log \
@@ -4225,7 +4232,7 @@ run-desktop-fast:
 		$(QEMU_ACCEL_ARGS) \
 		-machine q35 \
 		-cpu $(QEMU_RUN_CPU) \
-		-smp 4 \
+		-smp $(DESKTOP_CPUS) \
 		-m $(DESKTOP_MEMORY) \
 		$(QEMU_UEFI_ARGS) \
 		-serial stdio \
@@ -4264,7 +4271,7 @@ run-desktop-inspect:
 		$(QEMU_ACCEL_ARGS) \
 		-machine q35 \
 		-cpu $(QEMU_RUN_CPU) \
-		-smp 4 \
+		-smp $(DESKTOP_CPUS) \
 		-m $(DESKTOP_MEMORY) \
 		$(QEMU_UEFI_ARGS) \
 		-serial file:serial_output.log \

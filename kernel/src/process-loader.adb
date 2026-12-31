@@ -7,6 +7,7 @@
 
 with BuddyAllocator;
 with ELF_Admission;
+with Process.Owned_Memory;
 with Process.User_Memory;
 with Kernel_Window;
 with Interrupt_Windows;
@@ -145,15 +146,15 @@ package body Process.Loader is
     end noteBounds;
 
     ---------------------------------------------------------------------------
-    -- shareSegments (KERN-006 layer 1): map the read-only segments named by
-    -- key from the image's shared frames, the first load of the image
-    -- filling them. Shared False: none mapped, the loader copies every
-    -- segment privately (the table or memory is full, or the bytes differ
-    -- from the image already shared under this key). Failed: the load
-    -- cannot go on (pages mapped meanwhile go with the unpublished process:
-    -- discardUnpublished releases the share).
+    -- shareSegments (KERN-006 layers 1 & 2): attach the read-only segments
+    -- named by key to an Image_Share (filling fresh frames on first load,
+    -- joining in O(1) when the source carries a matching kernel read-only
+    -- seal, or byte-verifying against an existing share). Read-only PTEs are
+    -- demand-mapped in 64 KiB clusters on first fault instead of eagerly
+    -- walking every page at spawn.
     ---------------------------------------------------------------------------
     procedure shareSegments (elfAddr   : System.Address;
+                             elfSize   : Storage_Count;
                              key       : Image_Share_Policy.Key;
                              pid       : ProcessID;
                              sourcePID : ProcessID;
@@ -163,14 +164,17 @@ package body Process.Loader is
     is
         package Policy renames Image_Share_Policy;
         use type Image_Shares.Share;
+        use type Policy.Source_Seal_ID;
         PAGE : constant Storage_Count := Virtmem.PAGE_SIZE;
         Words : constant := Policy.Page_Bytes / 8;
         type Page_Words is array (1 .. Words) of Unsigned_64;
-        procedure mapPage is new Virtmem.mapPage (BuddyAllocator.allocFrame);
         pages : Policy.Page_Count;
-        fits, reserved, fresh, cancelled, mapped, copied, same : Boolean;
+        fits, reserved, fresh, sealMatched, cancelled, copied, same : Boolean;
         charge : Memory_Accounting.Identity;
         S : Image_Shares.Share;
+        sourceSeal : Policy.Source_Seal_ID := Policy.No_Seal;
+        sourceBase : constant Unsigned_64 := Unsigned_64 (To_Integer (elfAddr));
+        sourceBytes : constant Unsigned_64 := Unsigned_64 (elfSize);
         scratch : System.Address := System.Null_Address;
         pace : Interrupt_Windows.Pace := Interrupt_Windows.Start;
         hasExec : Boolean := False;
@@ -277,30 +281,52 @@ package body Process.Loader is
             Image_Shares.Note_Fallback (key, Image_Shares.Quota_Refused, proctab(pid).name);
             return;
         end if;
-        Image_Shares.Acquire (key, pages, S, fresh);
+        if sourcePID /= NO_PROCESS then
+            sourceSeal := Policy.Source_Seal_ID
+              (Owned_Memory.Lookup_Read_Only_Seal (sourcePID, sourceBase, sourceBytes));
+        end if;
+        Image_Shares.Acquire
+          (K            => key,
+           Pages        => pages,
+           Source_Seal  => sourceSeal,
+           Source_Base  => sourceBase,
+           Source_Bytes => sourceBytes,
+           S            => S,
+           Fresh        => fresh,
+           Seal_Matched => sealMatched);
         if S = Image_Shares.No_Share then
             Image_Shares.Note_Fallback (key, Image_Shares.No_Room, proctab(pid).name);
             Memory_Accounting.Cancel_Unbound (charge, Memory_Accounting.Identity (pages), cancelled);
             if not cancelled then raise ProcessLoadException with "image charge rollback failed"; end if;
             return;
         end if;
-        if not fresh then
-            BuddyAllocator.alloc (0, scratch);
-        end if;
-        if not fresh and then scratch = BuddyAllocator.NO_BLOCK_AVAILABLE then
-            good := False;
-        else
+        if fresh then
+            -- Only prepare frames when filling a brand-new shared image.
+            Process_Pool.Prepare (Natural (pages));
             eachPage (good);
-        end if;
-        if scratch /= System.Null_Address then
-            BuddyAllocator.free (0, scratch);
+        elsif sealMatched then
+            -- Kernel-verified read-only immutability seal matched in O(1):
+            -- source bytes are provably identical to S's frames.
+            good := True;
+        else
+            BuddyAllocator.alloc (0, scratch);
+            if scratch = BuddyAllocator.NO_BLOCK_AVAILABLE then
+                good := False;
+            else
+                eachPage (good);
+                BuddyAllocator.free (0, scratch);
+                scratch := System.Null_Address;
+            end if;
+            if good and then sourceSeal /= Policy.No_Seal then
+                Image_Shares.Record_Seal (S, sourceSeal, sourceBase, sourceBytes);
+            end if;
         end if;
         if not good then
             -- Not shared after all: the share and the charge go back, and
             -- every segment is copied privately. Said once per image and
             -- reason, so a sharing regression names itself.
             Image_Shares.Note_Fallback (key, why, proctab(pid).name);
-            Image_Shares.Release (S);
+            Image_Shares.Release (S, Force_Free => fresh);
             Memory_Accounting.Cancel_Unbound (charge, Memory_Accounting.Identity (pages), cancelled);
             if not cancelled then raise ProcessLoadException with "image charge rollback failed"; end if;
             return;
@@ -312,40 +338,19 @@ package body Process.Loader is
             Image_Shares.Publish (S);
         end if;
         -- From here the process holds the share: discardUnpublished or
-        -- reclaimProcess give it and the charge back.
+        -- reclaimProcess give it and the charge back. Read-only segment PTEs
+        -- are populated lazily on demand (KERN-006 layer 2) via Fault_Plan.
         proctab(pid).imageShare := S;
         proctab(pid).imageCharge := charge;
         proctab(pid).imageSharedPages := Unsigned_64 (pages);
-        declare
-            index : Natural := 0;
-        begin
-            for k in 1 .. key.Count loop
-                declare
-                    seg : Policy.Segment renames key.Segments (k);
-                    first : constant System.Address := To_Address (Integer_Address (seg.Address));
-                    flags : constant Unsigned_64 := (if seg.Executable then Virtmem.PG_USERCODE
-                                                     else Virtmem.PG_USERDATARO);
-                begin
-                    noteBounds (proctab(pid), first, first + Storage_Count (seg.Memory_Bytes));
-                    for i in 0 .. Policy.Pages_Of (seg) - 1 loop
-                        Interrupt_Windows.Point (pace);
-                        if Virtmem.tableWalk (To_Integer (first + Storage_Count (i) * PAGE),
-                                              addrtab(proctab(pid).pgTable), Allow_Big => True) /= 0
-                        then
-                            failed := True;
-                            return;
-                        end if;
-                        mapPage (Image_Shares.Frame (S, index), To_Integer (first + Storage_Count (i) * PAGE),
-                                 flags, addrtab(proctab(pid).pgTable), mapped);
-                        if not mapped then
-                            failed := True;
-                            return;
-                        end if;
-                        index := index + 1;
-                    end loop;
-                end;
-            end loop;
-        end;
+        for k in 1 .. key.Count loop
+            declare
+                seg : Policy.Segment renames key.Segments (k);
+                first : constant System.Address := To_Address (Integer_Address (seg.Address));
+            begin
+                noteBounds (proctab(pid), first, first + Storage_Count (seg.Memory_Bytes));
+            end;
+        end loop;
         Readiness_Pages.Set_Shared (proctab(pid).readinessFrame,
                                     Unsigned_64 (pages) * Policy.Page_Bytes);
         shared := True;
@@ -579,13 +584,8 @@ package body Process.Loader is
 
                 if pid = NO_PROCESS then return NO_PROCESS; end if;
 
-                -- The image's frames made clean first (laundered or grown,
-                -- interrupt windows between batches), so the page loop
-                -- below rarely zeroes a batch or a region in one go.
-                Process_Pool.Prepare (imagePages);
-
-                -- KERN-006: the read-only segments this image shares with
-                -- other processes of the same image; the others are copied.
+                -- KERN-006: attach read-only segments via Image_Shares first
+                -- (only preparing frames if fresh or for private writable segments).
                 for segment of segments loop
                     if segment.p_type = ELF.SegmentType'Enum_Rep (ELF.PT_LOAD) and then
                       Image_Share_Policy.Shareable (segment.p_flags, segment.p_vaddr,
@@ -602,12 +602,26 @@ package body Process.Loader is
                     end if;
                 end loop;
                 shareKey.Entry_Point := Unsigned_64 (To_Integer (elfHeader.e_entry));
-                shareSegments (objStart, shareKey, pid, sourcePID, sharedImage, shareFailed);
+                shareKey.Scope := Image_Share_Policy.System_Scope;
+                shareSegments (objStart, size, shareKey, pid, sourcePID, sharedImage, shareFailed);
                 if shareFailed then
                     discardUnpublished (pid);
                     println ("Process.Loader: shared image mapping failed");
                     return NO_PROCESS;
                 end if;
+
+                -- Prepare only the private frames this load will allocate
+                -- (writable segments, or all segments if sharing fell back).
+                declare
+                    privatePages : Natural := imagePages;
+                begin
+                    if sharedImage and then proctab(pid).imageSharedPages <= Unsigned_64 (imagePages) then
+                        privatePages := imagePages - Natural (proctab(pid).imageSharedPages);
+                    end if;
+                    if privatePages > 0 then
+                        Process_Pool.Prepare (privatePages);
+                    end if;
+                end;
 
                 for segment of segments loop
                     if segment.p_type = ELF.SegmentType'Enum_Rep (ELF.PT_LOAD) and then segment.p_memsz > 0

@@ -81,7 +81,8 @@
 (type Secret_Scope (record (rights (List Secret_Right)) (pattern String)))
 (type Login_Helper_Scope (record (protocols (List Login_Protocol)) (pattern String)))
 (type Scope (variant (Filesystem Access_Scope) (Config Access_Scope) (TLS String)
-  (Metrics Scope_Place) (Secrets Secret_Scope) (Login_Helper Login_Helper_Scope)))
+  (Metrics Scope_Place) (Secrets Secret_Scope) (Login_Helper Login_Helper_Scope)
+  (Owned_Execute)))
 # A program's inlets and outlets (docs/ccl-launch-parameters.md, "Inlets and
 # outlets, not stdio"): any number, each with a fully qualified name
 # (unix.stderr, com.cubit.stdlog), an element type, a signal kind and its

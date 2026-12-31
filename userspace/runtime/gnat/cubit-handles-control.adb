@@ -311,7 +311,8 @@ package body CuBit.Handles.Control is
       Authority       : Process;
       Max_Frames, CPU_Quota : Unsigned_64;
       Publications    : Unsigned_64 := System_Publications.No_Publications;
-      Expect_Envelope : Boolean := False) return Boolean
+      Expect_Envelope : Boolean := False;
+      Owned_Execute   : Boolean := False) return Boolean
    is
       Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
       Result : Unsigned_64;
@@ -322,7 +323,9 @@ package body CuBit.Handles.Control is
         [CuBit.Process_IDs.To_Word (Target),
          Max_Frames,
          CPU_Quota,
-         Publications or (if Expect_Envelope then ABI.Resume_Envelope_Bit else 0)];
+         Publications
+           or (if Expect_Envelope then ABI.Resume_Envelope_Bit else 0)
+           or (if Owned_Execute then ABI.Resume_Owned_Execute_Bit else 0)];
       Result := K.Call_Registers (K.Word (Authority), Msg'Address);
       return Result /= 0 and then Result /= Unsigned_64'Last
         and then Msg.tag.label = ABI.Resume_Process_Label

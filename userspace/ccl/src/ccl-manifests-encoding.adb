@@ -293,6 +293,7 @@ package body CCL.Manifests.Encoding with SPARK_Mode => On is
          use type ST.Decode_Result;
       begin
          Table.Limit := Decl.Handles;
+         Table.Owned_Execute := Decl.Owned_Execute;
          for Index in 1 .. Count loop
             declare
                Name : constant String := Requests (Index).Name.Data (1 .. Requests (Index).Name.Length);

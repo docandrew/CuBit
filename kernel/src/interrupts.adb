@@ -533,9 +533,15 @@ is
                              "a kernel fault the handler cannot repair: kernel panic, halts this CPU");
         end if;
 
-        -- Instruction fetches are never demand-backed by the data allocator.
+        -- Instruction fetches: present NXE faults are immediate protection
+        -- kills; non-present user instruction fetches may demand-map an
+        -- executable shared ELF segment (KERN-006 layer 2, never data RAM).
         if nxeViolation then
-            if userMode then
+            if userMode and then not present then
+                Process.pageFault
+                  (pid, faultAddr, Write => False, Error_Code => err, Execute => True);
+                return;
+            elsif userMode then
                 -- if it was a user process, then kill it.
                 TextIO.beginPrivate;
                 println("NXE violation in user process!");

@@ -4,6 +4,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Process_Event_ABI;
+with Readiness_Publication;
 with Notification_ABI;
 with Capability_ABI;
 with Memory_Object_ABI;
@@ -43,6 +44,7 @@ package body CuBit.Libc_Process is
       else Process_Manager_Handle);
    package PIDs renames CuBit.Process_IDs;
 
+   use type PIDs.Process_ID;
    use type Interfaces.C.int;
    use type Interfaces.C.size_t;
    use type Interfaces.C.unsigned;
@@ -98,6 +100,7 @@ package body CuBit.Libc_Process is
    --  a cubit_launch handle is its caller's (cubit_child) as well.
    type Child_Handle is record
       Process : PIDs.Process_ID;
+      PID     : PIDs.POSIX_PID;
       Handle  : Unsigned_64;
       Owned   : Boolean;
    end record;
@@ -105,14 +108,27 @@ package body CuBit.Libc_Process is
    pragma Suppress_Initialization (Handles);
    Handle_Count : CuBit.Child_Table.Count := 0;
 
-   procedure Note_Handle (Process : PIDs.Process_ID; Handle : Unsigned_64; Owned : Boolean);
-   procedure Note_Handle (Process : PIDs.Process_ID; Handle : Unsigned_64; Owned : Boolean) is
+   --  Resolve a channel child's full identity under Child_Lock. Never
+   --  reconstruct its pid_t from an identity that may have been reaped.
+   function Lookup_PID (Identity : Unsigned_64) return int;
+   function Lookup_PID (Identity : Unsigned_64) return int is
    begin
-      if Handle_Count < Handles'Length then
-         Handle_Count := Handle_Count + 1;
-         Handles (Handle_Count) := (Process => Process, Handle => Handle, Owned => Owned);
-      end if;
-   end Note_Handle;
+      for K in 1 .. Handle_Count loop
+         if Handles (K).Process = PIDs.From_Word (Identity) then
+            return Handles (K).PID;
+         end if;
+      end loop;
+      return 0;
+   end Lookup_PID;
+
+   function Child_PID (Identity : Unsigned_64) return int is
+      Result : int;
+   begin
+      Lock (Child_Lock'Access);
+      Result := Lookup_PID (Identity);
+      Unlock (Child_Lock'Access);
+      return Result;
+   end Child_PID;
 
    --  The child Found (a pid_t) was waited for: its entry goes, and the
    --  handle with it when this libc owns it. Child_Lock is held.
@@ -121,7 +137,7 @@ package body CuBit.Libc_Process is
       Ignore : Unsigned_64;
    begin
       for K in 1 .. Handle_Count loop
-         if PIDs.POSIX_Of (Handles (K).Process) = Found then
+         if Handles (K).PID = Found then
             if Handles (K).Owned and then Handles (K).Handle /= 0 then
                Ignore := CuBit.Kernel_Calls.Call (Close_Handle, Handles (K).Handle);
             end if;
@@ -389,8 +405,22 @@ package body CuBit.Libc_Process is
       Slot : CO.Slot_Choice := 0;
       Ring_Table : OR_T.Bytes (1 .. OR_T.Maximum_Bytes);
       Ring_Length : OR_T.Table_Length := 0;
-      Error : int := Lend_Request;
+      Self_Word : Unsigned_64 with Import, Volatile, Atomic,
+        Address => To_Address (Readiness_Publication.Identity_Address);
+      Self : constant PIDs.Process_ID := PIDs.From_Word (Self_Word);
+      Fallback : int;
+      Error : int;
    begin
+      --  A successful launch must have room for its handle, live entry
+      --  and eventual exit, even if the parent has not waited recently.
+      if Handle_Count = Handles'Length or else not PIDs.Is_Process (Self) then
+         return EAGAIN;
+      end if;
+      Fallback := CuBit.Child_Table.Spare (Children, PIDs.POSIX_Of (Self));
+      if Fallback = 0 then
+         return EAGAIN;
+      end if;
+      Error := Lend_Request;
       if Error = 0 and then not Explicit then
          Error := Fetch_Places;
       end if;
@@ -497,26 +527,28 @@ package body CuBit.Libc_Process is
            (Call_Endpoint, Launch_Handle,
             Unsigned_64 (To_Integer (M'Address)),
             Unsigned_64 (To_Integer (Raw_List'Address)), CuBit.Kernel_ABI.Forever) and 16#FFFF_FFFF#);
-         --  The reply names the child by identity (KERN-003); POSIX sees
-         --  it folded to a pid_t.
+         --  Bind the reply identity to one pid_t until wait consumes it.
          if Label = Reply_OK
            and then PIDs.Is_Process (PIDs.From_Word (M.Words (0)))
          then
             declare
+               Assigned : PIDs.POSIX_PID;
                Child : constant PIDs.Process_ID := PIDs.From_Word (M.Words (0));
                Child_H : constant Unsigned_64 :=
                  (if Header (Capability_ABI.Received_Count) >= 1 then Received_Words (1) else 0);
             begin
-               CuBit.Child_Table.Started (Children, Child);
-               Note_Handle (Child, Child_H, Owned => Launched = System.Null_Address);
+               CuBit.Child_Table.Started (Children, Child, Fallback, Assigned);
+               Handle_Count := Handle_Count + 1;
+               Handles (Handle_Count) :=
+                 (Child, Assigned, Child_H, Launched = System.Null_Address);
                if Use_Outlets then
-                  CO.Started (Slot, PIDs.POSIX_Of (Child));
+                  CO.Started (Slot, Assigned);
                end if;
                if Result /= System.Null_Address then
                   declare
                      PID : int with Import, Address => Result;
                   begin
-                     PID := PIDs.POSIX_Of (Child);
+                     PID := Assigned;
                   end;
                end if;
                if Launched /= System.Null_Address then
@@ -831,7 +863,7 @@ package body CuBit.Libc_Process is
       Running := CuBit.Child_Table.Has_Child (Children, Target);
       if Running then
          for K in 1 .. Handle_Count loop
-            if PIDs.POSIX_Of (Handles (K).Process) = Target then
+            if Handles (K).PID = Target then
                Handle := Handles (K).Handle;
                Found := True;
                exit;
@@ -854,7 +886,9 @@ package body CuBit.Libc_Process is
 
    --  Exits other threads received (Note_Event), until a waiter moves them
    --  into Children. Under Exit_Lock only, which nests inside Child_Lock.
-   Pending_Capacity : constant := 32;
+   --  The dispatcher may receive every outstanding exit before a waiter
+   --  next drains events. Reserve enough room for that entire burst.
+   Pending_Capacity : constant := CuBit.Child_Table.Capacity;
    Exit_Lock : aliased Lock_Word := 0;
    Pending : array (1 .. Pending_Capacity) of CuBit.Child_Exits.Report;
    pragma Suppress_Initialization (Pending);
@@ -979,11 +1013,16 @@ package body CuBit.Libc_Process is
       end if;
    end Drain_Events;
 
-   function Wait_With_Usage
-     (Process : int; Status : System.Address; Options : int;
+   function Wait_Core
+     (Requested : int; Identity : Unsigned_64; Status : System.Address; Options : int;
+      Usage : System.Address) return int;
+   function Wait_Core
+     (Requested : int; Identity : Unsigned_64; Status : System.Address; Options : int;
       Usage : System.Address) return int
    is
       Known_Options : constant int := WNOHANG + WUNTRACED + WCONTINUED;
+      Pinned : Unsigned_64 := Identity;
+      Process : int;
       Found : int;
       Found_Status : CuBit.Child_Table.Wait_Status;
       Waiting, Ready : Boolean;
@@ -1007,6 +1046,22 @@ package body CuBit.Libc_Process is
          Lock (Child_Lock'Access);
          Drain_Events;
          CO.Forward_All;
+         --  Re-resolve on every wake under the same lock as Take. A
+         --  competing wait may already have freed and reused the pid_t.
+         if Requested > 0 and then Pinned = 0 then
+            for K in 1 .. Handle_Count loop
+               if Handles (K).PID = Requested then
+                  Pinned := PIDs.To_Word (Handles (K).Process);
+                  exit;
+               end if;
+            end loop;
+         end if;
+         Process := (if Pinned = 0 then Requested else Lookup_PID (Pinned));
+         if Pinned /= 0 and then Process = 0 then
+            Unlock (Child_Lock'Access);
+            Set_Errno (ECHILD);
+            return -1;
+         end if;
          CuBit.Child_Table.Take (Children, Process, Found, Found_Status);
          if Found /= 0 then
             CO.Ended (Found);
@@ -1050,7 +1105,17 @@ package body CuBit.Libc_Process is
                + Idle_Pause_Microseconds);
          end if;
       end loop;
-   end Wait_With_Usage;
+   end Wait_Core;
+
+   function Wait_With_Usage
+     (Process : int; Status : System.Address; Options : int;
+      Usage : System.Address) return int is
+     (Wait_Core (Process, 0, Status, Options, Usage));
+
+   function Wait_Identity
+     (Identity : Unsigned_64; Status : System.Address; Options : int) return int is
+     (if Identity = 0 then -1
+      else Wait_Core (0, Identity, Status, Options, System.Null_Address));
 
    function Wait_For_Child (Process : int; Status : System.Address; Options : int)
      return int is (Wait_With_Usage (Process, Status, Options, System.Null_Address));

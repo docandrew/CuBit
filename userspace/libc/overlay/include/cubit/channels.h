@@ -182,7 +182,9 @@ int cubit_launch(const char *program, char *const argv[],
 		 const char *parameters, size_t parameters_length,
 		 cubit_child *child, cubit_channel **channel);
 
-/* The child's identity folded to the pid_t posix_spawn and waitpid use. */
+/* Parent's pid_t for this identity, or 0 once collected. Use the returned
+ * value with waitpid/kill. It may differ from getpid() in the child if an
+ * older, uncollected child still owns the same short PID. */
 int cubit_child_pid(const cubit_child *child);
 
 /* In the launched program: its end of its launch channel. */

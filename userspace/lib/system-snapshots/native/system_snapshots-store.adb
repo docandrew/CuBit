@@ -18,6 +18,7 @@ with CuBit.Monotonic;
 with CuBit.Outlet_Rings;
 with CuBit.Process_IDs;
 with CuBit.Program_Descriptions;
+with CuBit.Published_Clock;
 with CuBit.Service_Replacement;
 with CuBit.Stream_Regions;
 with CuBit.Streams;
@@ -1167,6 +1168,8 @@ package body System_Snapshots.Store is
             end if;
          end loop;
       end Release_Rings;
+      Use_Vmhost : constant Boolean := File_Exists ("@vmhost/build-params.ccl");
+      Source_Abs : constant String := (if Use_Vmhost then "@vmhost" else Workspace_Abs);
    begin
       Exit_Code := -1;
       Summary_Length := 0;
@@ -1183,7 +1186,7 @@ package body System_Snapshots.Store is
       Arg ("--store");
       Arg ("/storehouse");
       Arg ("--source-root");
-      Arg (Workspace_Abs);
+      Arg (Source_Abs);
       Arg ("--import");
       Arg (Toolchain_Import);
       Arg ("--out");
@@ -1191,8 +1194,12 @@ package body System_Snapshots.Store is
       Arg ("--signing");
       Arg ("secrets");
       Arg ("--jobs");
-      Arg ("4");
-      Arg (Workspace_Abs & "/" & Component_Rel_Path);
+      declare
+         Jobs_Img : constant String := Positive'Image (CuBit.Published_Clock.Online_CPUs);
+      begin
+         Arg (Jobs_Img (Jobs_Img'First + 1 .. Jobs_Img'Last));
+      end;
+      Arg (Source_Abs & "/" & Component_Rel_Path);
       LA.Finish (Block, Block_Len, Added);
       Accepted := Accepted and Added;
 
@@ -1203,6 +1210,10 @@ package body System_Snapshots.Store is
       Accepted := Accepted and Added;
       LG.Add (Places, LG.Read_Right, "@system/tools", Added);
       Accepted := Accepted and Added;
+      if Use_Vmhost then
+         LG.Add (Places, LG.Read_Right, "@vmhost", Added);
+         Accepted := Accepted and Added;
+      end if;
       LG.Add (Places, LG.All_Rights, Work_Root & "/remote", Added);
       Accepted := Accepted and Added;
       LG.Finish (Places, Region, Region_Len);
@@ -1357,7 +1368,9 @@ package body System_Snapshots.Store is
    is
       Program          : constant String := "ccl-build.app";
       Workspace_Abs    : constant String := "/work/remote";
-      Toolchain_Import : constant String := "gnat-15.3.0-x86_64-cubit=/toolchain";
+      Toolchain_Import : constant String := "gnat-15.3.0-cubit=/toolchain";
+      Use_Vmhost       : constant Boolean := File_Exists ("@vmhost/build-params.ccl");
+      Source_Abs       : constant String := (if Use_Vmhost then "@vmhost" else Workspace_Abs);
       Ring_Pages       : constant Positive := 4;
       Launcher         : constant CuBit.Launching.Launcher := CuBit.Launching.Using (PM_Endpoint);
       Block            : LA.Builder;
@@ -1420,7 +1433,7 @@ package body System_Snapshots.Store is
       Arg ("--store");
       Arg ("/storehouse");
       Arg ("--source-root");
-      Arg (Workspace_Abs);
+      Arg (Source_Abs);
       Arg ("--import");
       Arg (Toolchain_Import);
       Arg ("--out");
@@ -1428,8 +1441,12 @@ package body System_Snapshots.Store is
       Arg ("--signing");
       Arg ("secrets");
       Arg ("--jobs");
-      Arg ("4");
-      Arg (Workspace_Abs & "/" & Component_Rel_Path);
+      declare
+         Jobs_Img : constant String := Positive'Image (CuBit.Published_Clock.Online_CPUs);
+      begin
+         Arg (Jobs_Img (Jobs_Img'First + 1 .. Jobs_Img'Last));
+      end;
+      Arg (Source_Abs & "/" & Component_Rel_Path);
       LA.Finish (Block, Block_Len, Added);
       Accepted := Accepted and Added;
 
@@ -1440,6 +1457,10 @@ package body System_Snapshots.Store is
       Accepted := Accepted and Added;
       LG.Add (Places, LG.Read_Right, "@system/tools", Added);
       Accepted := Accepted and Added;
+      if Use_Vmhost then
+         LG.Add (Places, LG.Read_Right, "@vmhost", Added);
+         Accepted := Accepted and Added;
+      end if;
       LG.Add (Places, LG.All_Rights, Work_Root & "/remote", Added);
       Accepted := Accepted and Added;
       LG.Finish (Places, Region, Region_Len);

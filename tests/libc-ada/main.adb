@@ -45,14 +45,21 @@ procedure Main is
    --  Its pid_t.
    function PID (Slot, Generation : Unsigned_64) return Interfaces.C.int is
      (POSIX_Of (Id (Slot, Generation)));
+
+   procedure Start (Process : Process_ID) is
+      Assigned : POSIX_PID;
+   begin
+      Started (T, Process, Spare (T, PID (1, 1)), Assigned);
+      Check (Assigned = POSIX_Of (Process), "preferred PID when free");
+   end Start;
 begin
    Check (not Has_Child (T, -1) and then not Has_Child (T, PID (5, 1)), "empty table");
    Take (T, -1, Found, Status);
    Check (Found = 0, "nothing ended yet");
 
-   Started (T, Id (5, 100));
-   Started (T, Id (6, 101));
-   Started (T, Id (7, 102));
+   Start (Id (5, 100));
+   Start (Id (6, 101));
+   Start (Id (7, 102));
    Check (Has_Child (T, -1) and then Has_Child (T, 0) and then Has_Child (T, PID (6, 101))
           and then not Has_Child (T, PID (8, 1)), "live children");
 
@@ -80,7 +87,7 @@ begin
 
    --  The same slot again, a later generation: a different pid_t.
    Check (PID (6, 200) /= PID (6, 101), "a reused slot is a new pid_t");
-   Started (T, Id (6, 200));
+   Start (Id (6, 200));
    Exited (T, (Process => Id (6, 200), Kind => CuBit.Child_Exits.Exited, Code => 1));
    Take (T, PID (6, 200), Found, Status);
    Check (Found = PID (6, 200) and then Status = 256, "slot reuse with a new generation");
@@ -88,14 +95,65 @@ begin
    --  pid_t is positive whatever the generation (its top bit is never set).
    Check (PID (16#FF_FFFF#, 16#FF_FFFF_FFFF#) > 0, "pid_t stays positive");
 
-   --  Full: Capacity children at once; one more is dropped.
+   --  devmgr used the same kernel slot for GCC 4 and GCC 132.
+   Check (PID (44, 4) /= PID (44, 132), "compiler PID survives generation 128");
+   declare
+      Old_PID, New_PID, Third_PID : POSIX_PID;
+      Parent : constant POSIX_PID := PID (1, 1);
+      Old : constant Process_ID := Id (44, 4);
+      Fresh : constant Process_ID := Id (44, 4 + 2 ** 23);
+      Third : constant Process_ID := Id (44, 4 + 2 ** 24);
+   begin
+      T := (others => <>);
+      Check (POSIX_Of (Old) = POSIX_Of (Fresh), "force a full short PID wrap");
+      Started (T, Old, Spare (T, Parent), Old_PID);
+      Exited (T, (Old, CuBit.Child_Exits.Exited, 17));
+      Started (T, Fresh, Spare (T, Parent), New_PID);
+      Check (New_PID /= Old_PID and New_PID /= Parent, "unreaped PID stays reserved");
+      Take (T, New_PID, Found, Status);
+      Check (Found = 0 and Has_Child (T, New_PID), "no early wait on the replacement");
+      Exited (T, (Old, Stopped, 0));
+      Check (Has_Child (T, New_PID), "stale exit cannot stop the new child");
+      Exited (T, (Fresh, CuBit.Child_Exits.Exited, 23));
+      Started (T, Third, Spare (T, Parent), Third_PID);
+      Check (Third_PID /= Old_PID and Third_PID /= New_PID, "reserve multiple aliases");
+      Take (T, New_PID, Found, Status);
+      Check (Found = New_PID and Status = 23 * 256, "targeted wait across wrap");
+      Take (T, -1, Found, Status);
+      Check (Found = Old_PID and Status = 17 * 256, "old exit retains PID and status");
+      Check (Has_Child (T, Third_PID), "remaining child keeps alias");
+      Exited (T, (Third, Stopped, 0));
+      Take (T, Third_PID, Found, Status);
+      Check (Found = Third_PID and Status = 9, "stopped alias");
+   end;
+
+   --  Fill with different lives of the same slot, all folded to the
+   --  same number. Uncollected exits count against admission too.
    T := (others => <>);
-   for K in 1 .. Unsigned_64 (Capacity) loop
-      Started (T, Id (K, 1));
-   end loop;
-   Check (T.Live_Count = Capacity, "capacity children fit");
-   Started (T, Id (1, 2));
-   Check (T.Live_Count = Capacity, "past capacity: dropped");
+   declare
+      Assigned : POSIX_PID;
+      Parent : constant POSIX_PID := 256;
+      P : Process_ID;
+   begin
+      for K in 1 .. Capacity loop
+         P := Id (44, Unsigned_64 (K) * 2 ** 23);
+         Started (T, P, Spare (T, Parent), Assigned);
+         Check (Assigned /= Parent, "spare skips parent");
+         if K < Capacity then
+            Exited (T, (P, CuBit.Child_Exits.Exited, Unsigned_64 (K mod 256)));
+         end if;
+      end loop;
+      Check (Spare (T, Parent) = 0, "refuse spawn before losing a handle");
+      Exited (T, (P, Stopped, 0));
+      Check (T.Ended_Count = Capacity and Spare (T, Parent) = 0, "all exits retained");
+      for K in 1 .. Capacity loop
+         Take (T, -1, Found, Status);
+         Check (Found > 0 and then not Reserved (T, Found) and then
+                  Status = (if K = Capacity then 9 else Interfaces.C.int (K * 256)),
+                "oldest first and no alias reused before wait");
+      end loop;
+      Check (Spare (T, Parent) /= 0, "admission restored");
+   end;
 
    ----------------------------------------------------------------- time
    declare

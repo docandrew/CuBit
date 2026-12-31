@@ -71,6 +71,16 @@ package body CuBit.Libc_Descriptors is
    with Import, Convention => C, External_Name => "__cubit_file_lock";
    function File_Unlock (Handle : Unsigned_64) return long
    with Import, Convention => C, External_Name => "__cubit_file_unlock";
+   function File_Byte_Lock
+     (Handle : Unsigned_64; Options : Unsigned_32; Start, Length, Deadline : Unsigned_64)
+     return long
+   with Import, Convention => C, External_Name => "__cubit_file_byte_lock";
+   function File_Byte_Get_Lock
+     (Handle : Unsigned_64; Options : Unsigned_32; Start, Length : Unsigned_64;
+      Info : System.Address) return long
+   with Import, Convention => C, External_Name => "__cubit_file_byte_get_lock";
+   function Handle_Statfs (Handle : Unsigned_64; Buffer : System.Address) return long
+   with Import, Convention => C, External_Name => "__cubit_handle_statfs";
    function Resolve (Path, Result : System.Address) return long
    with Import, Convention => C, External_Name => "__cubit_resolve";
    function Change_Directory (Path : System.Address) return long
@@ -2036,6 +2046,36 @@ package body CuBit.Libc_Descriptors is
       return 0;
    end Fstat;
 
+   function Fstatfs (Fd : int; Buffer : System.Address) return long is
+      type Statfs_Words is array (1 .. 15) of Unsigned_64;
+   begin
+      if Buffer = System.Null_Address then
+         return Error (EFAULT);
+      elsif not Valid_Descriptor (Fd) then
+         return Error (EBADF);
+      end if;
+      declare
+         E : Descriptor_Entry renames Table (Integer (Fd));
+      begin
+         case E.Kind is
+            when File | Directory =>
+               return Handle_Statfs (E.Handle, Buffer);
+            when others =>
+               declare
+                  Out_Buf : Statfs_Words with Import, Address => Buffer;
+               begin
+                  Out_Buf := [others => 0];
+                  Out_Buf (1) := (if E.Kind in Net_Socket | Socket_Pair
+                                  then 16#534F_434B# else 16#5049_5045#);
+                  Out_Buf (2) := 4_096;  --  f_bsize
+                  Out_Buf (9) := 255;    --  f_namelen
+                  Out_Buf (10) := 4_096; --  f_frsize
+               end;
+               return 0;
+         end case;
+      end;
+   end Fstatfs;
+
    --  dup: a second descriptor for the same object, at the lowest free
    --  number at or above Minimum (exactly Target when it is not negative).
    --  Streams, pipes, socket pairs, and network sockets share their object;
@@ -2121,18 +2161,9 @@ package body CuBit.Libc_Descriptors is
    with Import, Convention => C, External_Name => "report_unsupported";
    Fcntl_Text : aliased constant String := "fcntl" & Character'Val (0);
 
-   --  POSIX record locks (F_GETLK, F_SETLK, F_SETLKW) for one process.
-   --  POSIX locks belong to the process: its own never conflict with each
-   --  other (a new one replaces the overlap), so within one process every
-   --  request succeeds and F_GETLK finds nothing in the way (F_UNLCK). That
-   --  is exact for a single process; SQLite tracks its own connections'
-   --  locks itself.
-   --
-   --  LIMITATION: no exclusion between processes. Safe today because one
-   --  process writes each database (Ladybird's Hub writes the profile's;
-   --  RequestServer has only <profile>/cache). Cross-process byte-range
-   --  locks belong in filesystem.svc (a backlog item); flock(2) there
-   --  (Queue_Lock) locks whole files, which SQLite's byte ranges are not.
+   --  FS-036: POSIX cross-process advisory byte-range locks (F_GETLK,
+   --  F_SETLK, F_SETLKW) via filesystem.svc (Queue_Byte_Lock /
+   --  Queue_Byte_Get_Lock).
    --
    --  Argument is a struct flock* (x86-64: short l_type, short l_whence,
    --  off_t l_start, off_t l_len, pid_t l_pid).
@@ -2149,12 +2180,33 @@ package body CuBit.Libc_Descriptors is
       L_Pid at 24 range 0 .. 31;
    end record;
    SEEK_SET_WHENCE : constant := 0;
+   SEEK_CUR_WHENCE : constant := 1;
    SEEK_END_WHENCE : constant := 2;
 
-   function Record_Lock (Command : int; Argument : long) return long is
+   type Byte_Lock_Query_Wire is record
+      Mode   : Unsigned_32;
+      Pid    : Integer_32;
+      Start  : Unsigned_64;
+      Length : Unsigned_64;
+   end record with Convention => C;
+   for Byte_Lock_Query_Wire use record
+      Mode   at 0 range 0 .. 31;
+      Pid    at 4 range 0 .. 31;
+      Start  at 8 range 0 .. 63;
+      Length at 16 range 0 .. 63;
+   end record;
+
+   function Record_Lock (E : Descriptor_Entry; Command : int; Argument : long) return long is
+      Base : Integer_64 := 0;
+      Start_Signed : Integer_64;
+      Start_Byte : Unsigned_64;
+      Len_Bytes : Unsigned_64;
+      Mode_Opt : Unsigned_32;
    begin
       if Argument = 0 then
          return Error (EFAULT);
+      elsif E.Kind /= File then
+         return Error (EINVAL);
       end if;
       declare
          Request : Lock_Request with Import, Address => To_Address (Integer_Address (Argument));
@@ -2163,11 +2215,92 @@ package body CuBit.Libc_Descriptors is
            or else Request.L_Whence not in SEEK_SET_WHENCE .. SEEK_END_WHENCE
          then
             return Error (EINVAL);
-         elsif Command = F_GETLK then
-            --  Nothing of another process's in the way.
-            Request.L_Type := F_UNLCK;
          end if;
-         return 0;
+
+         case Request.L_Whence is
+            when SEEK_SET_WHENCE =>
+               Base := 0;
+            when SEEK_CUR_WHENCE =>
+               Base := Integer_64 (Unsigned_64'Min (E.Offset, Unsigned_64 (Integer_64'Last)));
+            when others =>
+               declare
+                  Found : aliased Inspection;
+                  Size_Now : Unsigned_64 := E.Size;
+               begin
+                  if File_Describe (E.Handle, Found'Address) = 0
+                    and then (Found.Valid and INSPECTED_SIZE) /= 0
+                  then
+                     Size_Now := Found.Size;
+                  end if;
+                  Base := Integer_64 (Unsigned_64'Min (Size_Now, Unsigned_64 (Integer_64'Last)));
+               end;
+         end case;
+
+         --  Checked addition Base + L_Start.
+         if (Request.L_Start > 0 and then Base > Integer_64'Last - Request.L_Start)
+           or else (Request.L_Start < 0 and then Base < Integer_64'First - Request.L_Start)
+         then
+            return Error (EINVAL);
+         end if;
+         Start_Signed := Base + Request.L_Start;
+
+         if Request.L_Len < 0 then
+            if Request.L_Len = Integer_64'First
+              or else Start_Signed < Integer_64'First - Request.L_Len
+            then
+               return Error (EINVAL);
+            end if;
+            Start_Signed := Start_Signed + Request.L_Len;
+            if Start_Signed < 0 then
+               return Error (EINVAL);
+            end if;
+            Start_Byte := Unsigned_64 (Start_Signed);
+            Len_Bytes := Unsigned_64 (-Request.L_Len);
+         else
+            if Start_Signed < 0 then
+               return Error (EINVAL);
+            end if;
+            Start_Byte := Unsigned_64 (Start_Signed);
+            Len_Bytes := Unsigned_64 (Request.L_Len);
+         end if;
+
+         if Command = F_GETLK then
+            if Request.L_Type = F_UNLCK then
+               return Error (EINVAL);
+            end if;
+            Mode_Opt := (if Request.L_Type = F_RDLCK then FQ.Lock_Shared else FQ.Lock_Exclusive);
+            declare
+               Wire : aliased Byte_Lock_Query_Wire := (0, 0, 0, 0);
+               R : constant long :=
+                 File_Byte_Get_Lock (E.Handle, Mode_Opt, Start_Byte, Len_Bytes, Wire'Address);
+            begin
+               if R /= 0 then
+                  return R;
+               end if;
+               if Wire.Mode = 0 then
+                  Request.L_Type := F_UNLCK;
+               else
+                  Request.L_Type := (if Wire.Mode = FQ.Lock_Shared then F_RDLCK else F_WRLCK);
+                  Request.L_Whence := SEEK_SET_WHENCE;
+                  Request.L_Start :=
+                    Integer_64 (Unsigned_64'Min (Wire.Start, Unsigned_64 (Integer_64'Last)));
+                  Request.L_Len :=
+                    Integer_64 (Unsigned_64'Min (Wire.Length, Unsigned_64 (Integer_64'Last)));
+                  Request.L_Pid := Wire.Pid;
+               end if;
+               return 0;
+            end;
+         end if;
+
+         Mode_Opt :=
+           (case Request.L_Type is
+              when F_RDLCK => FQ.Lock_Shared,
+              when F_WRLCK => FQ.Lock_Exclusive,
+              when others  => FQ.Byte_Lock_Unlock);
+         if Command = F_SETLKW and then Request.L_Type /= F_UNLCK then
+            Mode_Opt := Mode_Opt + FQ.Lock_Wait;
+         end if;
+         return File_Byte_Lock (E.Handle, Mode_Opt, Start_Byte, Len_Bytes, K.Forever);
       end;
    end Record_Lock;
 
@@ -2196,7 +2329,7 @@ package body CuBit.Libc_Descriptors is
             return Dup (Fd, int (long'Max (long'Min (Argument, long (int'Last)), 0)), -1,
                         (if Command = F_DUPFD_CLOEXEC then 1 else 0));
          elsif Command = F_GETLK or else Command = F_SETLK or else Command = F_SETLKW then
-            return Record_Lock (Command, Argument);
+            return Record_Lock (E, Command, Argument);
          end if;
          Report_Unsupported (Fcntl_Text'Address, long (Command));
          return Error (EINVAL);

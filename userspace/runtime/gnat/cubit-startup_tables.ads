@@ -77,9 +77,16 @@ package CuBit.Startup_Tables with Pure, SPARK_Mode is
    Version_Offset        : constant := 4;
    Count_Offset          : constant := 6;
    Limit_Kind_Offset     : constant := 8;
-   Header_Reserved_First : constant := 9;
-   Header_Reserved_Bytes : constant := 3;
+   Flags_Offset          : constant := 9;
+   Header_Reserved_First : constant := 10;
+   Header_Reserved_Bytes : constant := 2;
    Limit_Count_Offset    : constant := 12;
+
+   --  Header flags (byte 9): bit 0 opts the executable into strict W^X
+   --  executable owned memory (Make_Read_Execute; never RWX). Zero for all
+   --  ordinary executables (100% binary compatible with existing sections).
+   Owned_Execute_Flag : constant Unsigned_8 := 1;
+   Known_Flags        : constant Unsigned_8 := Owned_Execute_Flag;
 
    --  Entry field offsets (bytes from the start of the entry).
    Kind_Offset          : constant := 0;
@@ -235,15 +242,17 @@ package CuBit.Startup_Tables with Pure, SPARK_Mode is
    type Entry_Array is array (Entry_Index) of Startup_Entry;
 
    type Table is record
-      Limit   : Handle_Limit;
-      Count   : Entry_Count := 0;
-      Entries : Entry_Array;
+      Limit         : Handle_Limit;
+      Owned_Execute : Boolean := False;
+      Count         : Entry_Count := 0;
+      Entries       : Entry_Array;
    end record;
 
    --  A function, not a constant: a constant of this size would need
    --  elaboration code, which the libc (No_Elaboration_Code) cannot have.
    function Empty_Table return Table is
-     ((Limit => (Kind => Standard_Limit), Count => 0, Entries => [others => <>]));
+     ((Limit => (Kind => Standard_Limit), Owned_Execute => False,
+       Count => 0, Entries => [others => <>]));
 
    function Distinct_Names (Item : Table) return Boolean is
      (for all I in 1 .. Item.Count =>

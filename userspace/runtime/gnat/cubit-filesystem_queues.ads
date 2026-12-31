@@ -266,6 +266,24 @@ package CuBit.Filesystem_Queues with Pure, SPARK_Mode is
    --  Answer as the value (Safe_To_Remove, or why not); REPLY_ERR for a
    --  malformed request.
    Queue_Eject : constant := 28;
+   --  FS-036 POSIX advisory byte-range locks (fcntl F_SETLK / F_SETLKW / F_GETLK):
+   --  Handle = an open ext2 file handle, Position = Start byte offset,
+   --  Length = byte count (0: to EOF / infinity), Options = Lock_Shared (1),
+   --  Lock_Exclusive (2), or Byte_Lock_Unlock (3), plus Lock_Wait (4) to wait
+   --  until Spare_2 (absolute monotonic deadline in ms; Wait_Forever for none).
+   --  Locks belong to the owning process (Owner_ID), never conflict within one
+   --  process, and are released for (owner, file) on any close/park of a handle
+   --  on that file (POSIX semantics) and on owner exit.
+   Queue_Byte_Lock     : constant := 29;
+   Byte_Lock_Unlock    : constant := 3;
+   --  Query whether another process holds a conflicting lock on [Position, Position+Length).
+   --  Writes Byte_Lock_Query_Bytes (24 bytes) at Arena_Offset:
+   --    0..3:  Mode (0 = unlocked, 1 = shared, 2 = exclusive)
+   --    4..7:  Blocker POSIX PID (Integer_32)
+   --    8..15: Blocker Start (Unsigned_64)
+   --   16..23: Blocker Length (Unsigned_64; 0 = to EOF)
+   Queue_Byte_Get_Lock   : constant := 30;
+   Byte_Lock_Query_Bytes : constant := 24;
 
    --  Byte offsets within a request and an answer (the token first).
    Token_At        : constant := 0;

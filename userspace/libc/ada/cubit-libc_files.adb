@@ -23,6 +23,7 @@ with CuBit.Path_Names_C;
 
 with CuBit.Libc_Startup;
 with CuBit.Startup_Tables;
+with CuBit.Volume_Descriptions;
 with CuBit.Volume_Ejection;
 with CuBit.File_Access;
 package body CuBit.Libc_Files is
@@ -1931,6 +1932,193 @@ package body CuBit.Libc_Files is
       Unlock;
       return (if Label = K.Reply_OK then 0 else To_Errno (Label));
    end Unlock_File;
+
+   function Byte_Lock
+     (Handle : Unsigned_64; Options : Unsigned_32; Start, Length, Deadline : Unsigned_64)
+     return long
+   is
+      Label : Unsigned_32;
+      Ignore_Value, Ignore_Spare : Unsigned_64;
+      Slot : Integer;
+   begin
+      Lock;
+      if not Queue_Ready then
+         Unlock;
+         return Error (ENOSYS);
+      end if;
+      --  A reused parked handle must notify the service at close so POSIX
+      --  close-releases-all-byte-locks semantics hold.
+      Slot := Slot_Of (Handle);
+      if Slot >= 0 and then Handles (Slot).Handle = Handle then
+         Handles (Slot).Service_Parked := False;
+      end if;
+      Label := Request
+        (FQ.Queue_Byte_Lock, Options, Handle, Start, Length, Ignore_Value, Ignore_Spare,
+         Spare_2 => Deadline);
+      Unlock;
+      return (case Label is
+                when K.Reply_OK => 0,
+                when REPLY_BUSY => Error (EAGAIN),
+                when REPLY_NO_SPACE => Error (ENOLCK),
+                when REPLY_DEADLINE => Error (ETIMEDOUT),
+                when REPLY_CANCELLED => Error (EINTR),
+                when REPLY_UNSUPPORTED_OBJECT => Error (EINVAL),
+                when others => To_Errno (Label));
+   end Byte_Lock;
+
+   function Byte_Get_Lock
+     (Handle : Unsigned_64; Options : Unsigned_32; Start, Length : Unsigned_64;
+      Info : System.Address) return long
+   is
+      Label : Unsigned_32;
+      Got, Ignore_Spare : Unsigned_64;
+   begin
+      if Info = System.Null_Address then
+         return Error (EFAULT);
+      end if;
+      Lock;
+      if not Queue_Ready then
+         Unlock;
+         return Error (ENOSYS);
+      end if;
+      Label := Request
+        (FQ.Queue_Byte_Get_Lock, Options, Handle, Start, Length, Got, Ignore_Spare);
+      if Label = K.Reply_OK then
+         Copy (Value_Of (Info), Arena, FQ.Byte_Lock_Query_Bytes);
+      end if;
+      Unlock;
+      return (case Label is
+                when K.Reply_OK => 0,
+                when REPLY_UNSUPPORTED_OBJECT => Error (EINVAL),
+                when others => To_Errno (Label));
+   end Byte_Get_Lock;
+
+   --  Linux x86-64 struct statfs (120 bytes).
+   type Statfs_Record is record
+      F_Type    : Unsigned_64 := 0;
+      F_Bsize   : Unsigned_64 := 0;
+      F_Blocks  : Unsigned_64 := 0;
+      F_Bfree   : Unsigned_64 := 0;
+      F_Bavail  : Unsigned_64 := 0;
+      F_Files   : Unsigned_64 := 0;
+      F_Ffree   : Unsigned_64 := 0;
+      F_Fsid_0  : Integer_32  := 0;
+      F_Fsid_1  : Integer_32  := 0;
+      F_Namelen : Unsigned_64 := 0;
+      F_Frsize  : Unsigned_64 := 0;
+      F_Flags   : Unsigned_64 := 0;
+      F_Spare_0 : Unsigned_64 := 0;
+      F_Spare_1 : Unsigned_64 := 0;
+      F_Spare_2 : Unsigned_64 := 0;
+      F_Spare_3 : Unsigned_64 := 0;
+   end record with Convention => C;
+   pragma Compile_Time_Error (Statfs_Record'Size /= 120 * 8, "struct statfs size");
+
+   procedure Fill_Statfs (Desc : CuBit.Volume_Descriptions.Description; Target : System.Address);
+   procedure Fill_Statfs (Desc : CuBit.Volume_Descriptions.Description; Target : System.Address) is
+      package VD renames CuBit.Volume_Descriptions;
+      Out_Buf : Statfs_Record with Import, Address => Target;
+      Magic : constant Unsigned_64 :=
+        (case Desc.Kind is
+           when VD.Ext2 | VD.Ext3 => 16#EF53#,
+           when VD.FAT32          => 16#4D44#,
+           when VD.ISO_9660       => 16#9660#,
+           when VD.Boot_Archive   => 16#0102_1994#,
+           when VD.VirtIO_9P      => 16#0102_1997#);
+      Available : constant Unsigned_64 := Desc.Free_Blocks + Desc.Releasing_Blocks;
+   begin
+      Out_Buf :=
+        (F_Type    => Magic,
+         F_Bsize   => Unsigned_64 (Desc.Block),
+         F_Blocks  => Desc.Total_Blocks,
+         F_Bfree   => Available,
+         F_Bavail  => Available,
+         F_Files   => Desc.Total_Inodes,
+         F_Ffree   => Desc.Free_Inodes,
+         F_Fsid_0  => 0,
+         F_Fsid_1  => 0,
+         F_Namelen => 255,
+         F_Frsize  => Unsigned_64 (Desc.Block),
+         F_Flags   => (if (Desc.Flags and VD.Read_Only) /= 0 then 1 else 0),
+         others    => 0);
+   end Fill_Statfs;
+
+   function Path_Statfs (Path : System.Address; Buffer : System.Address) return long is
+      package VD renames CuBit.Volume_Descriptions;
+      Name : aliased Name_Text;
+      Length : constant long := Name_Of (Path, Name'Address);
+      Label : Unsigned_32;
+      Got, Ignore_Spare : Unsigned_64;
+      Range_Bytes : Unsigned_64;
+      Raw : VD.Record_Image;
+      Desc : VD.Description;
+      OK : Boolean;
+   begin
+      if Buffer = System.Null_Address then
+         return Error (EFAULT);
+      elsif Length < 0 then
+         return Length;
+      end if;
+      Range_Bytes := Unsigned_64'Max (Unsigned_64 (Length), VD.Record_Bytes);
+      Lock;
+      if Range_Bytes > Arena_Bytes or else not Queue_Ready then
+         Unlock;
+         return Error (ENOSYS);
+      end if;
+      Arena_Put (Name (1 .. Natural (Length)));
+      Label := Request
+        (FQ.Queue_Describe_Volume, 0, 0, Unsigned_64 (Length), Range_Bytes, Got, Ignore_Spare);
+      if Label = K.Reply_OK and then Got = VD.Record_Bytes then
+         Copy (Value_Of (Raw'Address), Arena, VD.Record_Bytes);
+      end if;
+      Unlock;
+      if Label /= K.Reply_OK then
+         return To_Errno (Label);
+      elsif Got /= VD.Record_Bytes then
+         return Error (EIO);
+      end if;
+      VD.Decode (Raw, Desc, OK);
+      if not OK then
+         return Error (EIO);
+      end if;
+      Fill_Statfs (Desc, Buffer);
+      return 0;
+   end Path_Statfs;
+
+   function Handle_Statfs (Handle : Unsigned_64; Buffer : System.Address) return long is
+      package VD renames CuBit.Volume_Descriptions;
+      Label : Unsigned_32;
+      Got, Ignore_Spare : Unsigned_64;
+      Raw : VD.Record_Image;
+      Desc : VD.Description;
+      OK : Boolean;
+   begin
+      if Buffer = System.Null_Address then
+         return Error (EFAULT);
+      end if;
+      Lock;
+      if not Queue_Ready then
+         Unlock;
+         return Error (ENOSYS);
+      end if;
+      Label := Request
+        (FQ.Queue_Describe_Volume, 0, Handle, 0, VD.Record_Bytes, Got, Ignore_Spare);
+      if Label = K.Reply_OK and then Got = VD.Record_Bytes then
+         Copy (Value_Of (Raw'Address), Arena, VD.Record_Bytes);
+      end if;
+      Unlock;
+      if Label /= K.Reply_OK then
+         return To_Errno (Label);
+      elsif Got /= VD.Record_Bytes then
+         return Error (EIO);
+      end if;
+      VD.Decode (Raw, Desc, OK);
+      if not OK then
+         return Error (EIO);
+      end if;
+      Fill_Statfs (Desc, Buffer);
+      return 0;
+   end Handle_Statfs;
 
    --  The handle's object as the volume records it (through the queue
    --  only: without one, -ENOSYS). A write-delegated handle's buffered

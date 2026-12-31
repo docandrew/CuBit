@@ -35,6 +35,7 @@
     (filesystem [File_Right.Read] "@system/toolchain")
     (filesystem [File_Right.Read] "@system/tools")
     (filesystem [File_Right.Read] "@system/cubit-src")
+    (filesystem [File_Right.Read] "@vmhost")
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/work")]
   may_launch => [
     (Launch "toolchain/bin/gcc")

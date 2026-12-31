@@ -43,9 +43,9 @@ procedure Main is
    --  Independent reference: the layout read straight from the bytes with
    --  plain integer arithmetic, written from the format comment.
    ---------------------------------------------------------------------------
-   --  The last capability kind code the format defines (Endpoint_Recv, IPC rev 2 E7),
+   --  The last capability kind code the format defines (Memory => 21),
    --  written down here, not read from CuBit.Startup_Tables.
-   Last_Kind_Code : constant := 20;
+   Last_Kind_Code : constant := 21;
    function Reference_Valid (Raw : Bytes) return Boolean is
       function U (Offset, Width : Natural) return Long_Long_Integer is
          Value : Long_Long_Integer := 0;
@@ -61,7 +61,7 @@ procedure Main is
       if U (0, 4) /= 16#5453_4243# or else U (4, 2) /= 1 then return False; end if;
       Count := U (6, 2);
       if Count > 40 or else Long_Long_Integer (Raw'Length) /= 16 + Count * 80 then return False; end if;
-      if U (9, 3) /= 0 then return False; end if;
+      if U (9, 1) > 1 or else U (10, 2) /= 0 then return False; end if;
       case U (8, 1) is
          when 1 | 3 => if U (12, 4) /= 0 then return False; end if;
          when 2 => if U (12, 4) not in 1 .. 32_768 then return False; end if;
@@ -245,6 +245,8 @@ procedure Main is
          Zero_Count (Limit_Count_Offset + 2) := 16#81#;  --  33024
          Expect (Zero_Count, Bad_Limit, "at most above maximum");
       end;
+      Expect (Mutated (Flags_Offset, Owned_Execute_Flag), Decoded, "owned_execute flag");
+      Expect (Mutated (Flags_Offset, 2), Bad_Reserved, "unknown header flag");
       Expect (Mutated (First + Kind_Offset, 0), Bad_Kind, "kind 0");
       Expect (Mutated (First + Kind_Offset, Last_Kind_Code), Decoded, "the last kind (VM_Create)");
       Expect (Mutated (First + Kind_Offset, Last_Kind_Code + 1), Bad_Kind, "kind past the last");

@@ -34,7 +34,7 @@ def main() -> int:
     parser.add_argument("stage", type=Path, help="Stage directory produced by cubit-ladybird/scripts/stage-frontend.sh")
     parser.add_argument("disk", type=Path, help="Target ext2 disk image")
     parser.add_argument("--start-html", type=Path, default=None, help="Optional start.html for /ladybird-profile/start.html")
-    parser.add_argument("--min-size-gib", type=int, default=2, help="Minimum ext2 disk image size in GiB (default: 2)")
+    parser.add_argument("--min-size-gib", type=int, default=3, help="Minimum ext2 disk image size in GiB (default: 3)")
     parser.add_argument("--min-size-mib", type=int, default=None, help="Minimum ext2 disk image size in MiB (overrides --min-size-gib)")
     parser.add_argument("--data-only", action="store_true",
                         help="Install only /ladybird/ and /ladybird-profile/ (skip ladybird-*.app, e.g. for optical live RAM roots)")
@@ -106,6 +106,11 @@ def main() -> int:
     if args.start_html is not None and args.start_html.is_file():
         cmds.append("rm ladybird-profile/start.html")
         cmds.append(f"write {args.start_html.resolve()} ladybird-profile/start.html")
+    # Pin font directory mtimes to match stage-time pre-built fontconfig caches
+    # (FONTCONFIG_CACHE_MTIME=1700000000 in cubit-ladybird/scripts/package-lib.sh).
+    cmds.append("set_inode_field ladybird/fonts mtime @1700000000")
+    if (ladybird_root / "share" / "Lagom" / "fonts").is_dir():
+        cmds.append("set_inode_field ladybird/share/Lagom/fonts mtime @1700000000")
 
     run(["debugfs", "-w", str(disk)], input_text="\n".join(cmds) + "\n")
     print(f"Ladybird stage: installed {len(apps)} apps and /ladybird/ from {stage} into {disk.name}")

@@ -104,7 +104,7 @@ procedure Main is
    --  Read /domain-membrane-worker.app from Roots.Filesystem into private BSS
    --  pages (SEC-025: SPAWN refuses ELF images in shared memory-object pages).
    ---------------------------------------------------------------------------
-   Max_Image_Bytes : constant := 1024 * 1024;  --  1 MiB
+   Max_Image_Bytes : constant := 2 * 1024 * 1024;  --  2 MiB
    Image_Storage   : Storage_Array (1 .. Max_Image_Bytes) := [others => 0]
      with Alignment => 4096;
    Image_Base      : constant System.Address := Image_Storage'Address;

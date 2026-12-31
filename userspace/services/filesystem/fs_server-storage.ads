@@ -38,9 +38,11 @@ private package Fs_Server.Storage is
    procedure handleEject (owner : Process_ID; pathLength, rangeBytes : Unsigned_64; options : Unsigned_32);
 
    --  Queue_Describe_Volume (step 7): the volume of a path the caller may
-   --  read, from the service's in-memory superblock (with the blocks freed
-   --  by the running transaction, which are free once it commits).
-   procedure handleDescribeVolume (owner : Process_ID; pathLength, rangeBytes : Unsigned_64);
+   --  read (or of an open handle owned by the caller when handleWord /= 0 and
+   --  pathLength = 0), from the service's in-memory superblock (with the
+   --  blocks freed by the running transaction, which are free once it commits).
+   procedure handleDescribeVolume
+     (owner : Process_ID; handleWord, pathLength, rangeBytes : Unsigned_64);
 
    --  Queue_List_Places: the caller's scopes whose volume is present now
    --  (attached and admitted, the boot archive, a mounted optical disc),

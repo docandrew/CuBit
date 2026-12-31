@@ -387,7 +387,6 @@ package body Fs_Server.File_Requests is
          end if;
 
          if inodeNum = 0 then
-            debugPrint ("FS: file not found" & LF);
             sendReply (sender, REPLY_NOT_FOUND, Unsigned_64'Last);
             return;
          end if;

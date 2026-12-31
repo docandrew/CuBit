@@ -47,8 +47,6 @@ package body CuBit.Libc_System_Calls is
    --  owner bits marks it not recoverable (another thread locking an
    --  owner-tracked mutex the main thread held got ENOTRECOVERABLE).
    Main_Thread_Id : constant := 1_024;
-   --  Until the kernel reports its CPU count: four.
-   Default_CPU_Mask : constant Unsigned_64 := 16#F#;
    CPU_Mask_Bytes : constant := 8;
    --  The largest cpu_set_t a caller passes (CPU_SETSIZE bits).
    Maximum_CPU_Set_Bytes : constant := 128;
@@ -91,6 +89,10 @@ package body CuBit.Libc_System_Calls is
    with Import, Convention => C, External_Name => "__cubit_fd_close";
    function Fd_Fstat (Fd : int; Status : System.Address) return long
    with Import, Convention => C, External_Name => "__cubit_fd_fstat";
+   function Fd_Fstatfs (Fd : int; Buffer : System.Address) return long
+   with Import, Convention => C, External_Name => "__cubit_fd_fstatfs";
+   function Path_Statfs (Path, Buffer : System.Address) return long
+   with Import, Convention => C, External_Name => "__cubit_path_statfs";
    function Fd_Fcntl (Fd : int; Command : int; Argument : long) return long
    with Import, Convention => C, External_Name => "__cubit_fd_fcntl";
    function Fd_Getdents (Fd : int; Buffer : System.Address; Count : size_t) return long
@@ -363,13 +365,20 @@ package body CuBit.Libc_System_Calls is
      (if Length = 0 or else Length > Unsigned_64'Last - Page_Mask then 0
       else (Length + Page_Mask) and not Page_Mask);
 
+   function Change_Range_Raw (Base, Length : Unsigned_64;
+                              Operation : K.Owned_Range_Operation) return Unsigned_64;
+   function Change_Range_Raw (Base, Length : Unsigned_64;
+                              Operation : K.Owned_Range_Operation) return Unsigned_64 is
+     (if Region_Bytes (Length) = 0
+      then Owned_Memory_ABI.Refusal_Word (Owned_Memory_ABI.Invalid_Range)
+      else Kernel (K.Change_Owned_Range, Base, Region_Bytes (Length),
+                   K.Owned_Range_Operation'Pos (Operation)));
+
    function Change_Range (Base, Length : Unsigned_64;
                           Operation : K.Owned_Range_Operation) return Boolean;
    function Change_Range (Base, Length : Unsigned_64;
                           Operation : K.Owned_Range_Operation) return Boolean is
-     (Region_Bytes (Length) /= 0 and then
-      Kernel (K.Change_Owned_Range, Base, Region_Bytes (Length),
-              K.Owned_Range_Operation'Pos (Operation)) = 0);
+     (Change_Range_Raw (Base, Length, Operation) = 0);
 
    function Release_Region (Base, Length : Unsigned_64) return Boolean;
    function Release_Region (Base, Length : Unsigned_64) return Boolean is
@@ -399,28 +408,37 @@ package body CuBit.Libc_System_Calls is
       return Base;
    end Allocate_Region;
 
-   --  The kernel access a supported mprotect value names (owned memory is
-   --  never executable).
+   --  Strict W^X: only PROT_NONE, PROT_READ, PROT_READ|PROT_WRITE, or
+   --  PROT_READ|PROT_EXEC (never writable and executable together).
+   function Supported_Protection (Protection : long) return Boolean is
+     (Protection in PROT_NONE | PROT_READ | PROT_READ + PROT_WRITE | PROT_READ + PROT_EXEC);
+
+   --  The kernel access a supported mprotect value names (strict W^X).
    function Access_Operation (Protection : long) return K.Owned_Range_Operation is
      (case Protection is
-        when PROT_NONE => K.Make_Inaccessible,
-        when PROT_READ => K.Make_Read_Only,
-        when others    => K.Make_Read_Write)
-   with Pre => Protection in PROT_NONE | PROT_READ | PROT_READ + PROT_WRITE;
+        when PROT_NONE             => K.Make_Inaccessible,
+        when PROT_READ             => K.Make_Read_Only,
+        when PROT_READ + PROT_EXEC => K.Make_Read_Execute,
+        when others                => K.Make_Read_Write)
+   with Pre => Supported_Protection (Protection);
 
    function Protect_Or_Release (Base : Unsigned_64; Length : Unsigned_64;
                                 Protection : long) return long;
    function Protect_Or_Release (Base : Unsigned_64; Length : Unsigned_64;
                                 Protection : long) return long is
+      Status : Unsigned_64;
    begin
-      if Protection /= PROT_READ + PROT_WRITE
-        and then not Change_Range (Base, Length, Access_Operation (Protection))
-      then
-         declare
-            Ignore : constant Boolean := Release_Region (Base, Length);
-         begin
-            return Error (ENOMEM);
-         end;
+      if Protection /= PROT_READ + PROT_WRITE then
+         Status := Change_Range_Raw (Base, Length, Access_Operation (Protection));
+         if Status /= 0 then
+            declare
+               Ignore : constant Boolean := Release_Region (Base, Length);
+            begin
+               return (if Status = Owned_Memory_ABI.Refusal_Word (Owned_Memory_ABI.Not_Permitted)
+                       then Error (ENOTSUP)
+                       else Error (ENOMEM));
+            end;
+         end if;
       end if;
       return To_Long (Base);
    end Protect_Or_Release;
@@ -437,6 +455,7 @@ package body CuBit.Libc_System_Calls is
    function Replace_Pages (Address, Length : Unsigned_64; Protection : long) return long;
    function Replace_Pages (Address, Length : Unsigned_64; Protection : long) return long is
       Size : constant Unsigned_64 := Region_Bytes (Length);
+      Status : Unsigned_64;
       Ignore : Boolean;
    begin
       if Size = 0 or else (Address and Page_Mask) /= 0 then
@@ -449,29 +468,31 @@ package body CuBit.Libc_System_Calls is
          --  All or nothing: the kernel left nothing committed.
          return Error (ENOMEM);
       end if;
-      if Protection = PROT_READ and then not Change_Range (Address, Size, K.Make_Read_Only) then
-         Ignore := Change_Range (Address, Size, K.Decommit);
-         return Error (ENOMEM);
+      if Protection in PROT_READ | PROT_READ + PROT_EXEC then
+         Status := Change_Range_Raw (Address, Size, Access_Operation (Protection));
+         if Status /= 0 then
+            Ignore := Change_Range (Address, Size, K.Decommit);
+            return (if Status = Owned_Memory_ABI.Refusal_Word (Owned_Memory_ABI.Not_Permitted)
+                    then Error (ENOTSUP)
+                    else Error (ENOMEM));
+         end if;
       end if;
       return To_Long (Address);
    end Replace_Pages;
 
-   --  mprotect to PROT_READ or read/write over a range of a reservation that
-   --  is not all committed (a MAP_NORESERVE mapping opened in place, as
-   --  SpiderMonkey and V8 do): its uncommitted pages are committed (zero)
-   --  and committed ones keep their bytes, then the whole range is given
-   --  Protection, as on Linux. A kernel commit is refused when any page of
-   --  its range is committed (all or nothing), so when the whole range's
-   --  commit is refused it is committed page by page. False when the range
-   --  is not inside one region of this process.
-   function Open_Reserved (Address, Length : Unsigned_64; Protection : long) return Boolean;
-   function Open_Reserved (Address, Length : Unsigned_64; Protection : long) return Boolean is
+   --  mprotect to PROT_READ, read/write, or read/exec over a range of a
+   --  reservation that is not all committed (a MAP_NORESERVE mapping opened
+   --  in place): its uncommitted pages are committed (zero) and committed
+   --  ones keep their bytes, then the whole range is given Protection, as on
+   --  Linux. Returns 0 on success or the kernel refusal word on failure.
+   function Open_Reserved (Address, Length : Unsigned_64; Protection : long) return Unsigned_64;
+   function Open_Reserved (Address, Length : Unsigned_64; Protection : long) return Unsigned_64 is
       Size : constant Unsigned_64 := Region_Bytes (Length);
       Page : Unsigned_64 := 0;
       Ignore : Boolean;
    begin
       if Size = 0 or else (Address and Page_Mask) /= 0 then
-         return False;
+         return Owned_Memory_ABI.Refusal_Word (Owned_Memory_ABI.Invalid_Range);
       end if;
       if not Change_Range (Address, Size, K.Commit) then
          while Page < Size loop
@@ -479,7 +500,7 @@ package body CuBit.Libc_System_Calls is
             Page := Page + K.Page_Bytes;
          end loop;
       end if;
-      return Change_Range (Address, Size, Access_Operation (Protection));
+      return Change_Range_Raw (Address, Size, Access_Operation (Protection));
    end Open_Reserved;
 
    function Map (Address, Length : Unsigned_64; Protection, Flags : long; Fd : int;
@@ -494,7 +515,7 @@ package body CuBit.Libc_System_Calls is
    begin
       if Length = 0 then
          return Error (EINVAL);
-      elsif Protection not in PROT_NONE | PROT_READ | PROT_READ + PROT_WRITE
+      elsif not Supported_Protection (Protection)
         or else (Bits (Flags) and Bits (MAP_TYPE)) /= Bits (MAP_PRIVATE)
         or else (Bits (Flags) and not Allowed_Flags) /= 0
         or else (Has (Flags, MAP_FIXED) and then not Has (Flags, MAP_ANONYMOUS))
@@ -1227,6 +1248,26 @@ package body CuBit.Libc_System_Calls is
             return Fd_Fcntl (Low (A), F_SETFL, R);
          when SYS_fstat =>
             return Fd_Fstat (Low (A), Address_Of (B));
+         when SYS_fstatfs =>
+            return Fd_Fstatfs (Low (A), Address_Of (B));
+         when SYS_statfs =>
+            return Path_Statfs (Address_Of (A), Address_Of (B));
+         when SYS_chmod =>
+            --  CuBit uses capability scopes rather than POSIX mode bits; verify
+            --  the target exists so missing paths still fail with ENOENT.
+            declare
+               Status : Storage_Array (1 .. 256);
+            begin
+               R := Path_Stat (Address_Of (A), Status'Address);
+               return (if R = 0 then 0 else R);
+            end;
+         when SYS_fchmod | SYS_fchown =>
+            declare
+               Status : Storage_Array (1 .. 256);
+            begin
+               R := Fd_Fstat (Low (A), Status'Address);
+               return (if R = 0 then 0 else R);
+            end;
          when SYS_lseek =>
             return Fd_Lseek (Low (A), B, Low (C));
          when SYS_open =>
@@ -1329,12 +1370,29 @@ package body CuBit.Libc_System_Calls is
                           | MADV_WILLNEED | MADV_DONTNEED | MADV_FREE
                     then 0 else Error (EINVAL));
          when SYS_mprotect =>
-            if C not in PROT_NONE | PROT_READ | PROT_READ + PROT_WRITE then
+            if not Supported_Protection (C) then
                return Error (ENOSYS);
             end if;
-            return (if Change_Range (Bits (A), Bits (B), Access_Operation (C))
-                      or else (C /= PROT_NONE and then Open_Reserved (Bits (A), Bits (B), C))
-                    then 0 else Error (EINVAL));
+            declare
+               Status : Unsigned_64 :=
+                 Change_Range_Raw (Bits (A), Bits (B), Access_Operation (C));
+            begin
+               if Status = 0 then
+                  return 0;
+               elsif Status = Owned_Memory_ABI.Refusal_Word (Owned_Memory_ABI.Not_Permitted) then
+                  return Error (ENOSYS);
+               elsif C /= PROT_NONE
+                 and then Status = Owned_Memory_ABI.Refusal_Word (Owned_Memory_ABI.Not_Backed)
+               then
+                  Status := Open_Reserved (Bits (A), Bits (B), C);
+                  if Status = 0 then
+                     return 0;
+                  elsif Status = Owned_Memory_ABI.Refusal_Word (Owned_Memory_ABI.Not_Permitted) then
+                     return Error (ENOSYS);
+                  end if;
+               end if;
+               return Error (EINVAL);
+            end;
          when SYS_mremap =>
             return Error (ENOMEM);                 --  musl falls back to copying
 
@@ -1388,9 +1446,11 @@ package body CuBit.Libc_System_Calls is
             end if;
             Zero (Address_Of (C), Natural (long'Min (B, Maximum_CPU_Set_Bytes)));
             declare
+               CPUs : constant Positive := CuBit.Published_Clock.Online_CPUs;
                Mask : Unsigned_64 with Import, Address => Address_Of (C);
             begin
-               Mask := Default_CPU_Mask;
+               Mask := (if CPUs >= 64 then Unsigned_64'Last
+                        else Shift_Left (Unsigned_64 (1), CPUs) - 1);
             end;
             return CPU_Mask_Bytes;
 

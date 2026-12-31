@@ -188,7 +188,50 @@ package body Build_Store is
       Stream_IO.Close (File);
    end Read_Pieces;
 
-   function Hash_File (Name : String) return Digest is
+   --  SIGN-001 trailer: last 16 bytes are "CUBITSIG", u32 LE envelope length,
+   --  u32 LE footer version. Returns the byte length before the envelope when
+   --  present, else the full file length.
+   function Signed_Payload_Length
+     (File : Ada.Streams.Stream_IO.File_Type) return Ada.Streams.Stream_IO.Count
+   is
+      package Stream_IO renames Ada.Streams.Stream_IO;
+      use Ada.Streams;
+      use type Stream_IO.Count;
+      Footer_Len : constant Stream_IO.Count := 16;
+      Size : constant Stream_IO.Count := Stream_IO.Size (File);
+      Footer : Stream_Element_Array (1 .. Stream_Element_Offset (Footer_Len));
+      Last : Stream_Element_Offset;
+      Magic : constant String := "CUBITSIG";
+      Envelope_Len : Interfaces.Unsigned_64;
+   begin
+      if Size < Footer_Len then
+         return Size;
+      end if;
+      Stream_IO.Set_Index (File, Size - Footer_Len + 1);
+      Stream_IO.Read (File, Footer, Last);
+      if Last /= Stream_Element_Offset (Footer_Len) then
+         return Size;
+      end if;
+      for I in Magic'Range loop
+         if Footer (Stream_Element_Offset (I)) /= Character'Pos (Magic (I)) then
+            return Size;
+         end if;
+      end loop;
+      Envelope_Len :=
+        Interfaces.Unsigned_64 (Footer (9))
+        or Interfaces.Shift_Left (Interfaces.Unsigned_64 (Footer (10)), 8)
+        or Interfaces.Shift_Left (Interfaces.Unsigned_64 (Footer (11)), 16)
+        or Interfaces.Shift_Left (Interfaces.Unsigned_64 (Footer (12)), 24);
+      if Envelope_Len + Interfaces.Unsigned_64 (Footer_Len) <= Interfaces.Unsigned_64 (Size) then
+         return Size - Footer_Len - Stream_IO.Count (Envelope_Len);
+      end if;
+      return Size;
+   end Signed_Payload_Length;
+
+   function Hash_File (Name : String; Strip_Signature : Boolean := False) return Digest is
+      package Stream_IO renames Ada.Streams.Stream_IO;
+      use Ada.Streams;
+      use type Stream_IO.Count;
       Hash : Storehouse.Hashing.Context;
       Result : Digest;
       procedure Add (Data : Byte_Array) is
@@ -204,7 +247,35 @@ package body Build_Store is
       Build_Timing.Count (Build_Timing.Files_Hashed);
       Note_Read (Name);
       Storehouse.Hashing.Start (Hash);
-      Read_All (Name);
+      if not Strip_Signature then
+         Read_All (Name);
+      else
+         declare
+            File : Stream_IO.File_Type;
+            Limit : Stream_IO.Count;
+            Remaining : Stream_IO.Count;
+            Buffer : Stream_Element_Array (1 .. 65_536);
+            Data : Byte_Array (1 .. Buffer'Length) with Import, Address => Buffer'Address;
+            Last : Stream_Element_Offset;
+         begin
+            Stream_IO.Open (File, Stream_IO.In_File, Name);
+            Limit := Signed_Payload_Length (File);
+            Stream_IO.Set_Index (File, 1);
+            Remaining := Limit;
+            while Remaining > 0 loop
+               declare
+                  Want : constant Stream_Element_Offset :=
+                    Stream_Element_Offset (Stream_IO.Count'Min (Remaining, Stream_IO.Count (Buffer'Length)));
+               begin
+                  Stream_IO.Read (File, Buffer (1 .. Want), Last);
+                  exit when Last < Buffer'First;
+                  Add (Data (1 .. Natural (Last)));
+                  Remaining := Remaining - Stream_IO.Count (Last);
+               end;
+            end loop;
+            Stream_IO.Close (File);
+         end;
+      end if;
       Storehouse.Hashing.Finish (Hash, Result);
       return Result;
    end Hash_File;
@@ -223,7 +294,11 @@ package body Build_Store is
       return Result;
    end Hash_Text;
 
-   function Hash_Tree (Name : String; Absolute_Links : Boolean := False) return Digest is
+   function Hash_Tree
+     (Name             : String;
+      Absolute_Links   : Boolean := False;
+      Strip_Signatures : Boolean := False) return Digest
+   is
       Listed : constant Name_Vectors.Vector := Members (Name);
       W : Build_Encoding.Writer;
    begin
@@ -250,11 +325,11 @@ package body Build_Store is
                end;
             elsif Is_Directory (Path) then
                W.Add_Unsigned (Member_Kind'Pos (Member_Directory));
-               W.Add_Digest (Hash_Tree (Path, Absolute_Links));
+               W.Add_Digest (Hash_Tree (Path, Absolute_Links, Strip_Signatures));
             elsif Is_Regular (Path) then
                W.Add_Unsigned (Member_Kind'Pos
                  (if Build_Platform.Is_Executable (Path) then Member_Executable else Member_File));
-               W.Add_Digest (Hash_File (Path));
+               W.Add_Digest (Hash_File (Path, Strip_Signature => Strip_Signatures));
             else
                raise Store_Error with Path & " is not a file, directory or link";
             end if;
@@ -887,7 +962,7 @@ package body Build_Store is
          Remove (Work);
          raise Store_Error with Source & " is not a toolchain directory recorded in place";
       end if;
-      Identity := Hash_Tree (Source, Absolute_Links => True);
+      Identity := Hash_Tree (Source, Absolute_Links => True, Strip_Signatures => True);
       Write_Sealed (Staged, Text_Bytes (Source & ASCII.LF));
       --  Kept first (a Nix garbage-collector root on Linux), so the tree
       --  stays while the record names it.
@@ -1121,7 +1196,8 @@ package body Build_Store is
             Checked := Checked + 1;
             if not Storehouse.Hex.Is_Name (Name)
               or else Imported (S, Storehouse.Hex.Parse (Name)) = ""
-              or else Hash_Tree (Imported (S, Storehouse.Hex.Parse (Name)), Absolute_Links => True)
+              or else Hash_Tree (Imported (S, Storehouse.Hex.Parse (Name)),
+                                 Absolute_Links => True, Strip_Signatures => True)
                       /= Storehouse.Hex.Parse (Name)
             then
                Report (Tree, Name);

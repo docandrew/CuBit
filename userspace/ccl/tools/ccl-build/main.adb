@@ -293,7 +293,7 @@ procedure Main is
       Put_Line ("importing " & Name & " from " & Path);
       --  Hashed first, so a tree that is not the pinned one is never stored
       --  (Put_Tree and Record_Nix_Tree hash it again as they store it).
-      Imported := Build_Store.Hash_Tree (Path, Absolute_Links => In_Place);
+      Imported := Build_Store.Hash_Tree (Path, Absolute_Links => In_Place, Strip_Signatures => Toolchain);
       if Imported /= Identity then
          --  Identities first: GNAT bounds exception messages.
          raise Usage_Error with Name & " pins " & Storehouse.Hex.Image (Identity) & "; it has identity " &
@@ -309,10 +309,26 @@ procedure Main is
       end if;
    end Import;
 
+   --  CuBit volume locators ("@vmhost", "@system/...") are already absolute:
+   --  GNAT's Ada.Directories.Full_Name would treat a leading '@' as relative
+   --  and prepend getcwd(). Preserve volume locators verbatim (trimming any
+   --  trailing '/') and delegate ordinary paths to Ada.Directories.Full_Name.
+   function Canonical_Path (Path : String) return String is
+      Last : Natural := Path'Last;
+   begin
+      if Path'Length > 0 and then Path (Path'First) = '@' then
+         while Last > Path'First and then Path (Last) = '/' loop
+            Last := Last - 1;
+         end loop;
+         return Path (Path'First .. Last);
+      end if;
+      return Ada.Directories.Full_Name (Path);
+   end Canonical_Path;
+
    --  A path relative to the source tree's root, which must contain it.
    function Relative_Path (Source_Root, File : String) return String is
-      Root : constant String := Ada.Directories.Full_Name (Source_Root) & "/";
-      Full : constant String := Ada.Directories.Full_Name (File);
+      Root : constant String := Canonical_Path (Source_Root) & "/";
+      Full : constant String := Canonical_Path (File);
    begin
       if Full'Length <= Root'Length or else Full (Full'First .. Full'First + Root'Length - 1) /= Root then
          raise Build_Declarations.Declaration_Error with "the component is not in the source tree " & Source_Root;
@@ -427,9 +443,9 @@ procedure Main is
             raise Usage_Error with Option_Name (Opt) & " requires a non-empty path";
          end if;
          if Ada.Directories.Exists (Raw) then
-            return Ada.Directories.Full_Name (Raw);
-         elsif Raw (Raw'First) /= '/' and then Ada.Directories.Exists (Source_Root / Raw) then
-            return Ada.Directories.Full_Name (Source_Root / Raw);
+            return Canonical_Path (Raw);
+         elsif Raw (Raw'First) not in '/' | '@' and then Ada.Directories.Exists (Source_Root / Raw) then
+            return Canonical_Path (Source_Root / Raw);
          else
             return Raw;
          end if;
@@ -460,7 +476,7 @@ procedure Main is
       declare
       Store : constant Build_Store.Store := Open_For_Build;
       Source_Root : constant String := Required (Source_Root_Option);
-      Checkout : constant String := Ada.Directories.Full_Name (Source_Root);
+      Checkout : constant String := Canonical_Path (Source_Root);
       Params_File : constant String := Resolve_Config_Path (Source_Root, Default_Parameters_Path, Params_Option);
       Catalog_File : constant String := Resolve_Config_Path (Source_Root, Default_Catalog_Path, Catalog_Option);
       Schema : constant String := Read_File (Source_Root / Schema_Path);
@@ -479,7 +495,7 @@ procedure Main is
       end Parameter;
       function Parameter_Name (File : String) return String is
          Root : constant String := Checkout & "/";
-         Full : constant String := Ada.Directories.Full_Name (File);
+         Full : constant String := Canonical_Path (File);
       begin
          if Full'Length > Root'Length and then Full (Full'First .. Full'First + Root'Length - 1) = Root then
             return Full (Full'First + Root'Length .. Full'Last);
@@ -859,7 +875,9 @@ begin
          --  Trees recorded in place (Nix store trees) may link to other
          --  places by absolute names.
          Put_Line (Storehouse.Hex.Image (Build_Store.Hash_Tree
-           (Operands.First_Element, Absolute_Links => Build_Platform.Records_In_Place (Operands.First_Element, Toolchain => True))));
+           (Operands.First_Element,
+            Absolute_Links => Build_Platform.Records_In_Place (Operands.First_Element, Toolchain => True),
+            Strip_Signatures => True)));
       when Generations_Command => List_Generations;
       when Switch_Command => Switch;
       when Rollback_Command => Rollback;
