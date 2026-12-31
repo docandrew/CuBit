@@ -581,7 +581,11 @@ procedure main is
          pointerNeedsSnapshot := True;
       end if;
       mousePresent := XHCI.Has_Mouse;
-      Service_Sources;
+      --  Avoid blocking an in-flight USB optical/disk bulk transfer on a
+      --  50 ms devmgr introduction timeout during boot before Desktop runs.
+      if not (Optical_Service.Busy or else USB_Disk_Service.Busy) then
+         Service_Sources;
+      end if;
 
       XHCI.Poll_Boot_Keyboard (keyboardData, keyboardReady, keyboardProgress);
       if keyboardReady then
@@ -686,11 +690,13 @@ procedure main is
          D := Earliest (D, inventoryRetryAt);
       end if;
       --  A source still looking for Desktop looks again by then.
-      if keyboardPresent then
-         D := Earliest (D, Keyboards.Next_Deadline (Keyboard_Source));
-      end if;
-      if mousePresent then
-         D := Earliest (D, Pointers.Next_Deadline (Mouse_Source));
+      if not (Optical_Service.Busy or else USB_Disk_Service.Busy) then
+         if keyboardPresent then
+            D := Earliest (D, Keyboards.Next_Deadline (Keyboard_Source));
+         end if;
+         if mousePresent then
+            D := Earliest (D, Pointers.Next_Deadline (Mouse_Source));
+         end if;
       end if;
       return F.Milliseconds (D);
    end XHCI_Next_Deadline;

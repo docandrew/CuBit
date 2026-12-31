@@ -94,6 +94,10 @@ package body CuBit.Foundation.Runtime is
       User_Stop_Hook := Handler;
       Stopped_Flag := 0;
       CuBit.Messages.On_Stop (On_Kernel_Stop'Access);
+      --  Every Foundation container registers its Stop hook on startup;
+      --  calibrating here makes it impossible for any container or embedded
+      --  Block_Endpoint to run Busy_Within against an uncalibrated TSC rate.
+      CuBit.Busy_Poll.Calibrate;
    end Register_Stop;
 
    function Stop_Requested return Boolean is

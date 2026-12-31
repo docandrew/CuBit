@@ -1009,8 +1009,9 @@ begin
    Req.tag.label := F.Raw_Label (Hot_Swap_Label);
    MC.Enqueue_Request (CuBit.Messages.From_Word (9), Req, Carried_Handles => 0);
    Test_Driver.Run (Devmgr => CuBit.Handles.Foundation_Fixture.Mock_Endpoint);
-   Check (MC.Ready_Reports = 1 and then MC.IRQ_Opened = 1 and then MC.IRQ_Closed = 1,
-          "Driver reports Ready, opens bound IRQ, and closes IRQ on exit");
+   Check (MC.Busy_Calibrated and then MC.Ready_Reports = 1
+          and then MC.IRQ_Opened = 1 and then MC.IRQ_Closed = 1,
+          "Driver calibrates busy poll, reports Ready, opens bound IRQ, and closes IRQ on exit");
    Check (Drv_IRQ_Hits = 16#01#, "Driver delivers bound IRQ bits to On_IRQ");
    Check (Drv_Quiesced = 1 and then MC.Replies_Sent = 1
           and then MC.Last_Reply_Label = 16#F000#,
@@ -1162,8 +1163,9 @@ begin
    Ep_Posts := 0;
    Ep_Slot_Done := [others => False];
    Test_Block_Endpoint.Start (Test_State, Test_Ident);
-   Check (Test_Block_Endpoint.Slot_Free and then not Test_Block_Endpoint.Outstanding,
-          "Block_Endpoint Start initializes free non-outstanding slots");
+   Check (MC.Busy_Calibrated and then Test_Block_Endpoint.Slot_Free
+          and then not Test_Block_Endpoint.Outstanding,
+          "Block_Endpoint Start calibrates busy poll and initializes free non-outstanding slots");
    Req := CuBit.Messages.NULL_MESSAGE;
    Req.tag.label := BD.OP_WRITE_BLOCKS;
    Req.tag.length := 4;
@@ -1237,8 +1239,9 @@ begin
    --  Wait once after Before_Sleep returns False on second turn
    MC.Inject_Stop_On_Wait := 1;
    Test_GPU_Driver.Run (Devmgr => CuBit.Handles.Foundation_Fixture.Mock_Endpoint);
-   Check (GPU_Cfg_Done and then MC.IRQ_Opened = 1 and then MC.Ready_Reports = 0,
-          "GPU_Driver runs Wait_Configure_IPC, binds IRQ, and honors No_Ready_Endpoint");
+   Check (MC.Busy_Calibrated and then GPU_Cfg_Done
+          and then MC.IRQ_Opened = 1 and then MC.Ready_Reports = 0,
+          "GPU_Driver calibrates busy poll, runs Wait_Configure_IPC, binds IRQ, and honors No_Ready_Endpoint");
    Check (GPU_Events = 1 and then GPU_Handled = 1 and then GPU_Work_Polls >= 2,
           "GPU_Driver delivers Control_Events, polls work, and rejects wrong Hot_Swap_Stop_Badge");
    Check (GPU_Before_Sleeps = 2 and then MC.Wait_Calls = 1 and then GPU_Quiesced = 1,
@@ -1258,9 +1261,9 @@ begin
    Test_Input_Driver.Run
      (Devmgr            => CuBit.Handles.Foundation_Fixture.Mock_Endpoint,
       Urgency_Authority => CuBit.Handles.Foundation_Fixture.Mock_Scheduling);
-   Check (MC.Input_Urgency_Reserved and then MC.IRQ_Opened = 1
+   Check (MC.Busy_Calibrated and then MC.Input_Urgency_Reserved and then MC.IRQ_Opened = 1
           and then MC.IRQ_Attached = 1 and then MC.Last_IRQ_Badge = 2,
-          "Input_Driver reserves urgency and attaches 2nd IRQ line with badge 2");
+          "Input_Driver calibrates busy poll, reserves urgency, and attaches 2nd IRQ line with badge 2");
    Check (Inp_Events = 1 and then Inp_Before_Sleeps = 2
           and then MC.Sleep_Calls = 1 and then MC.Wait_Calls = 0 and then Inp_Quiesced = 1,
           "Input_Driver Before_Sleep gates sleep and Use_Clock_Backoff calls Sleep_Fallback(7)");
@@ -1275,9 +1278,9 @@ begin
    Test_Audio_Driver.Run
      (Devmgr             => CuBit.Handles.Foundation_Fixture.Mock_Endpoint,
       Realtime_Authority => CuBit.Handles.Foundation_Fixture.Mock_Scheduling);
-   Check (MC.Realtime_Reserved and then MC.Reserved_Period_Us = 5_000
+   Check (MC.Busy_Calibrated and then MC.Realtime_Reserved and then MC.Reserved_Period_Us = 5_000
           and then MC.Reserved_Budget_Us = 250,
-          "Audio_Driver reserves RT scheduling (5000 us / 250 us)");
+          "Audio_Driver calibrates busy poll and reserves RT scheduling (5000 us / 250 us)");
    Check (Aud_Polled = 1 and then Aud_Quiesced = 1,
           "Audio_Driver runs On_Polled_Period when no IRQ bound and Quiesces once on Stop");
 

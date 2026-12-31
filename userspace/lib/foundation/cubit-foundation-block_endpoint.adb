@@ -552,6 +552,7 @@ package body CuBit.Foundation.Block_Endpoint is
       Identity : DId.Identity)
    is
    begin
+      RT.Calibrate_Busy_Poll;
       Device := State;
       Device_Identity := Identity;
    end Start;

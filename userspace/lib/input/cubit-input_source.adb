@@ -91,13 +91,13 @@ package body CuBit.Input_Source is
       Result : CuBit.Channels.Open_Result;
       Refusal : CuBit.Channel_Protocol.Open_Refusal;
    begin
-      S.Retry_At := Later (Now, Establish_Retry_Ms);
       if not CuBit.Handles.Valid (S.Desktop) then
          --  devmgr introduces the driver to whoever serves source rings.
          CuBit.Channels.Introduce
            (Manager, IR.Contract, S.Desktop, Introduced, Refusal,
             Deadline => CuBit.Messages.Deadline_After (Open_Limit_Ms));
          if Introduced /= CuBit.Channels.Introduced then
+            S.Retry_At := Later (Now, Establish_Retry_Ms);
             return;
          end if;
       end if;
@@ -108,8 +108,10 @@ package body CuBit.Input_Source is
          --  Refused or unanswered: perhaps a Desktop that is gone. Ask
          --  devmgr again next time.
          Forget_Desktop (S);
+         S.Retry_At := Later (Now, Establish_Retry_Ms);
          return;
       end if;
+      S.Retry_At := Later (Now, Establish_Retry_Ms);
       IR.Channels.Attach_Producer
         (S.Ring, Address_Of (S.Channel.Own_Base), Address_Of (S.Channel.Peer_Base));
       S.Open := True;

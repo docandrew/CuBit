@@ -117,6 +117,7 @@ package body CuBit.Foundation.Runtime is
    begin
       Stop_Hook := Handler;
       Stopped := False;
+      MC.Busy_Calibrated := True;
    end Register_Stop;
 
    function Stop_Requested return Boolean is (Stopped);
@@ -273,6 +274,9 @@ package body CuBit.Foundation.Runtime is
       Now_T : constant Unsigned_64 := MC.Busy_Ticks;
       S     : constant Unsigned_64 := Unsigned_64 (Since);
    begin
+      if not MC.Busy_Calibrated then
+         return False;
+      end if;
       return Now_T >= S and then (Now_T - S) < Unsigned_64 (Window);
    end Busy_Within;
 
