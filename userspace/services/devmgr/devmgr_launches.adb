@@ -118,7 +118,7 @@ package body Devmgr_Launches is
    end Forward_Refusals;
 
    --  Service roles devmgr resolves (the catalog's service numbers fit).
-   Maximum_Role : constant := 63;
+   Maximum_Role : constant := 127;
    Services : array (Unsigned_32 range 0 .. Maximum_Role) of H.Endpoint :=
      [others => H.No_Endpoint];
 

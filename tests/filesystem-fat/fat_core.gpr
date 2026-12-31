@@ -3,7 +3,7 @@ project Fat_Core is
    --  free-cluster ledger, with its hosted tests (main.adb) and a proof
    --  instance of the chain walks (fat_chain_instances.ads).
    --  FS_SRC/FS_OBJ are overridden only by mutate.sh (private copies).
-   Fs_Src := external ("FS_SRC", "../../userspace/services/filesystem");
+   Fs_Src := external ("FS_SRC", "../../userspace/services/fat32");
    Fs_Obj := external ("FS_OBJ", "build/core");
    for Languages use ("Ada");
    for Source_Dirs use (".", Fs_Src);

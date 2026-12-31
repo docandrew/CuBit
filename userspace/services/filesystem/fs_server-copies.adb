@@ -2,7 +2,6 @@ with Copy_Slices;
 with ISO9660;
 with NineP_Host;
 with CuBit.Host_Share_Protocol;
-with Fs_Reply_Labels;
 with Fs_Server.Access_Control; use Fs_Server.Access_Control;
 with Fs_Server.Delegations; use Fs_Server.Delegations;
 with Fs_Server.Handles; use Fs_Server.Handles;
@@ -11,9 +10,6 @@ with CuBit.Monotonic;
 with Fs_Volumes;
 
 package body Fs_Server.Copies is
-
-   use type Ext2.Read_Status, Ext2.Write_Status;
-   package Labels renames Fs_Reply_Labels;
 
    ---------------------------------------------------------------------------
    --  Server-side copy (docs/filesystem-protocol-v2.md step 5): Queue_Copy
@@ -89,14 +85,14 @@ package body Fs_Server.Copies is
 
    function sourceSize (slot : Natural) return Unsigned_64 is
      (case files (slot).filesystemKind is
-         when EXT2_FILESYSTEM =>
-           Ext2.fileSize (Open_Inodes.Value (inodeObjects, Open_Inodes.Owner_Index (slot))),
+         when BACKEND_FILESYSTEM =>
+           Open_Inodes.Value (inodeObjects, Open_Inodes.Owner_Index (slot)).Size_Bytes,
          when ISO_FILESYSTEM => Unsigned_64 (extras (slot).opticalFile.Bytes),
          when CPIO_ARCHIVE => cpioArchive.files (files (slot).cpioFileIdx).dataSize,
          when NINEP_FILESYSTEM => files (slot).hostSize);
 
    --  Queue_Copy: Handle = source (may read), Spare_1 = target (may write,
-   --  ext2), Position / Arena_Offset = source / target offsets, Length (or
+   --  backend), Position / Arena_Offset = source / target offsets, Length (or
    --  FQ.Copy_To_End), Spare_2 = deadline (absolute ms, or Wait_Forever).
    procedure handleCopy (q : Client_Queue_Index; r : FQ.Request) is
       owner : constant Process_ID := clientQueues (q).owner;
@@ -113,7 +109,7 @@ package body Fs_Server.Copies is
       then
          sendReply (owner, REPLY_ACCESS_DENIED, 0);
          return;
-      elsif files (target).filesystemKind /= EXT2_FILESYSTEM then
+      elsif files (target).filesystemKind /= BACKEND_FILESYSTEM then
          sendReply (owner, REPLY_READ_ONLY, 0);
          return;
       end if;
@@ -123,7 +119,7 @@ package body Fs_Server.Copies is
          return;
       end if;
       --  One file into itself: only between ranges that cannot overlap.
-      if files (source).filesystemKind = EXT2_FILESYSTEM and then
+      if files (source).filesystemKind = BACKEND_FILESYSTEM and then
         files (source).volume = files (target).volume and then
         files (source).inodeNum = files (target).inodeNum and then
         (r.Length = FQ.Copy_To_End or else
@@ -183,25 +179,27 @@ package body Fs_Server.Copies is
       end if;
       if slice > 0 then
          declare
-            read : Unsigned_64 := 0;
-            readStatus : Ext2.Read_Status := Ext2.Read_Complete;
-            writeStatus : Ext2.Write_Status := Ext2.Write_Complete;
-            targetInode : Ext2.Inode;
+            read        : Unsigned_64 := 0;
+            readLabel   : Unsigned_32 := REPLY_OK;
+            writeLabel  : Unsigned_32 := REPLY_OK;
+            newSize     : Unsigned_64 := 0;
+            newMtime    : Unsigned_64 := 0;
+            targetAttr  : VBP.Object_Attr_Record;
          begin
             case files (source).filesystemKind is
-               when EXT2_FILESYSTEM =>
-                  Fs_Volumes.readData
+               when BACKEND_FILESYSTEM =>
+                  Fs_Volumes.Read_Data
                     (Contexts (files (source).volume).Fs,
-                     Open_Inodes.Value (inodeObjects, Open_Inodes.Owner_Index (source)),
+                     files (source).inodeNum,
                      Copy_Slices.Source_Position (copy.plan), harvestBuffer'Address, slice,
-                     read, readStatus);
+                     read, readLabel);
                when ISO_FILESYSTEM =>
                   declare
                      ok : Boolean;
                   begin
                      ISO9660.Read (extras (source).opticalFile, Copy_Slices.Source_Position (copy.plan),
                                    slice, harvestBuffer'Address, read, ok);
-                     readStatus := (if ok then Ext2.Read_Complete else Ext2.Read_Device_Error);
+                     readLabel := (if ok then REPLY_OK else REPLY_IO_ERROR);
                   end;
                when CPIO_ARCHIVE =>
                   read := Cpio.readData (cpioArchive, files (source).cpioFileIdx,
@@ -215,26 +213,27 @@ package body Fs_Server.Copies is
                        (CuBit.Host_Share_Protocol.Remote_Handle_ID (files (source).hostHandle),
                         Copy_Slices.Source_Position (copy.plan),
                         slice, harvestBuffer'Address, read, st);
-                     readStatus := (if st = REPLY_OK then Ext2.Read_Complete
-                                    else Ext2.Read_Device_Error);
+                     readLabel := (if st = REPLY_OK then REPLY_OK else REPLY_IO_ERROR);
                   end;
             end case;
             read := Unsigned_64'Min (read, slice);
-            if readStatus /= Ext2.Read_Complete then
+            if readLabel /= REPLY_OK then
                label := REPLY_IO_ERROR;
             elsif read > 0 then
                fileChanging ((files (target).volume, files (target).inodeNum), target);
-               targetInode := Open_Inodes.Value (inodeObjects, Open_Inodes.Owner_Index (target));
-               Fs_Volumes.writeData
-                 (Contexts (files (target).volume).Fs, files (target).inodeNum, targetInode,
+               targetAttr := Open_Inodes.Value (inodeObjects, Open_Inodes.Owner_Index (target));
+               Fs_Volumes.Write_Data
+                 (Contexts (files (target).volume).Fs, files (target).inodeNum,
                   Copy_Slices.Target_Position (copy.plan), harvestBuffer'Address, read,
-                  copied, writeStatus);
+                  copied, newSize, newMtime, writeLabel);
                copied := Unsigned_64'Min (copied, read);
-               if writeStatus /= Ext2.Write_Recovery_Required then
-                  Open_Inodes.Replace (inodeObjects, Open_Inodes.Owner_Index (target), targetInode);
+               if writeLabel /= REPLY_RECOVERY_REQUIRED and then copied > 0 then
+                  targetAttr.Size_Bytes   := newSize;
+                  targetAttr.Modified_Sec := newMtime;
+                  Open_Inodes.Replace (inodeObjects, Open_Inodes.Owner_Index (target), targetAttr);
                   refreshDelegation (target);
                end if;
-               label := Labels.Write_Label (writeStatus);
+               label := writeLabel;
             end if;
             if label = REPLY_OK and then read < slice then
                label := REPLY_IO_ERROR;   --  the source gave less than it holds

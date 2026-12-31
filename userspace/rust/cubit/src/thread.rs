@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Threads (docs/threads.md): THREAD_CREATE with a heap stack, joined through
 //! the exit word the kernel clears and futex-wakes when the thread ends.
 

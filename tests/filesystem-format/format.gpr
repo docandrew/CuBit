@@ -1,7 +1,7 @@
 project Format is
    --  The pure ext2 core: on-disk format codecs, volume geometry and bitmap
    --  allocation (SPARK), with its hosted tests.
-   Fs_Src := external ("FS_SRC", "../../userspace/services/filesystem");
+   Fs_Src := external ("FS_SRC", "../../userspace/services/extfs");
    Fs_Obj := external ("FS_OBJ", "build");
    for Languages use ("Ada");
    for Source_Dirs use (".", Fs_Src);

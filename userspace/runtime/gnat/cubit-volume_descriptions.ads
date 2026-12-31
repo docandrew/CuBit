@@ -49,9 +49,11 @@ package CuBit.Volume_Descriptions with Pure, SPARK_Mode is
 
    --  FAT32 (FS-030): blocks are its clusters; it has no inodes.
    --  VirtIO_9P: host folder share (@vmhost) via virtio-9p.drv.
-   type Volume_Kind is (Ext2, Ext3, ISO_9660, Boot_Archive, FAT32, VirtIO_9P);
+   --  Bcachefs: isolated Rust bcachefs.svc backend.
+   type Volume_Kind is (Ext2, Ext3, ISO_9660, Boot_Archive, FAT32, VirtIO_9P, Bcachefs);
    Kind_Codes : constant array (Volume_Kind) of Unsigned_8 :=
-     [Ext2 => 1, Ext3 => 2, ISO_9660 => 3, Boot_Archive => 4, FAT32 => 5, VirtIO_9P => 6];
+     [Ext2 => 1, Ext3 => 2, ISO_9660 => 3, Boot_Archive => 4, FAT32 => 5, VirtIO_9P => 6,
+      Bcachefs => 7];
 
    --  Flags.
    Read_Only     : constant := 1;
@@ -100,7 +102,7 @@ package CuBit.Volume_Descriptions with Pure, SPARK_Mode is
       and then (if Item.Kind in ISO_9660 | Boot_Archive then
                   (Item.Flags and Read_Only) /= 0 and then Item.Free_Blocks = 0
                   and then Item.Releasing_Blocks = 0 and then Item.Free_Inodes = 0)
-      and then (if (Item.Flags and Journaled) /= 0 then Item.Kind = Ext3));
+      and then (if (Item.Flags and Journaled) /= 0 then Item.Kind in Ext3 | Bcachefs));
 
    procedure Encode (Item : Description; Into : out Record_Image)
    with Pre => Valid (Item);

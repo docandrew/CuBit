@@ -1,0 +1,7 @@
+# End-to-end M3 VFS acceptance test client for @nvme:1 (bcachefs.svc).
+(executable-manifest v1
+  (identity "com.cubit.bcachefs-vfs-check")
+  (version "0.1.0")
+  (request-service-optional logstore read-write logstore)
+  (request-service filesystem read-write filesystem)
+  (filesystem-scope (rights read write create) "@nvme:1/"))

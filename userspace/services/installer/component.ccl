@@ -7,7 +7,7 @@
     sources => ["userspace/lib/foundation/contracts" "userspace/lib/foundation"
                 "userspace/lib/foundation/native"
                 "userspace/lib/disk-layout" "userspace/lib/partitions" "userspace/lib/disk-install"
-                "userspace/lib/storehouse" "userspace/lib/system-snapshots" "userspace/services/filesystem"]
+                "userspace/lib/storehouse" "userspace/lib/system-snapshots" "userspace/services/extfs"]
     language => Ada_Language.Ada_2022
     libraries => ["sparknacl" "sparktlscrypto"]
     # SPARK-proved layout encoders (tests/disk-layout): built without checks.

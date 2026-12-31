@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+
+[workspace.dependencies]
+pin-init = { git = "https://github.com/Rust-for-Linux/pin-init", branch = "main", default-features = false }
+bitvec = { git = "https://github.com/koverstreet/ferrilab.git", branch = "bcachefs", default-features = false }
+
+[package]
+name = "cubit-bcachefs-spike"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+publish = false
+
+[dependencies]
+cubit = { path = "../../userspace/rust/cubit", features = ["start-symbols", "logstore"] }
+bcachefs-kernel = { path = "target/bcachefs-src/fs", default-features = false }
+bcachefs-sched = { path = "target/bcachefs-src/sched" }
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = 1
+
+[profile.dev]
+panic = "abort"
+
+[patch.crates-io]
+funty = { git = "https://github.com/koverstreet/ferrilab.git", branch = "funty-2" }

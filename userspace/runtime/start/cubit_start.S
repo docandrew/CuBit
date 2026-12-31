@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 # CuBit program entry (CAP-003, docs/declaration-checking.md section 3).
 #
 # The one _start every CuBit program has, in GNU as Intel syntax: the

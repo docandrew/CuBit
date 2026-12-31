@@ -47,22 +47,23 @@ package FS_Handoff_ABI with SPARK_Mode, Pure is
    ---------------------------------------------------------------------------
    --  Bounded Sizing Constants (matching Fs_Server & Volume_Lists ceilings)
    ---------------------------------------------------------------------------
-   Max_Volumes        : constant := 16;
-   Max_Volume_Name    : constant := 48;
-   Max_Handles        : constant := 2_048;
-   Max_Locks          : constant := 2_048;
-   Max_ACL_Profiles   : constant := 64;
-   Max_Scope_Entries  : constant := 32;
-   Max_Prefix_Bytes   : constant := 128;
-   Max_NVMe_Model     : constant := 40;
-   Max_NVMe_Serial    : constant := 20;
+   Max_Volumes             : constant := 16;
+   Max_Exported_Endpoints  : constant := Max_Volumes + 8;
+   Max_Volume_Name         : constant := 48;
+   Max_Handles             : constant := 2_048;
+   Max_Locks               : constant := 2_048;
+   Max_ACL_Profiles        : constant := 64;
+   Max_Scope_Entries       : constant := 32;
+   Max_Prefix_Bytes        : constant := 128;
+   Max_NVMe_Model          : constant := 40;
+   Max_NVMe_Serial         : constant := 20;
 
    Volume_Header_Bytes : constant := 16;
    Volume_Record_Bytes : constant := 80;
    Handle_Header_Bytes : constant := 24;
    Handle_Record_Bytes : constant := 56;
    Gone_Record_Bytes   : constant := 24;
-   Orphan_Record_Bytes : constant := 8;
+   Orphan_Record_Bytes : constant := 16;
    Lock_Record_Bytes   : constant := 24;
    NVMe_Record_Bytes   : constant := 128;
 
@@ -81,13 +82,16 @@ package FS_Handoff_ABI with SPARK_Mode, Pure is
    end record;
 
    type Volume_Record is record
-      Volume_Index   : Unsigned_32 := 1;
-      Name_Length    : Natural range 0 .. Max_Volume_Name := 0;
-      Name           : String (1 .. Max_Volume_Name) := [others => ' '];
-      Transfer_Pages : Unsigned_32 := 1;
-      Ready_Role     : Unsigned_64 := 0;
-      Flags          : Unsigned_8  := 0;
-      Endpoint_Slot  : Unsigned_16 := 0; --  0 = none, 1..N = index in transferred endpoints
+      Volume_Index    : Unsigned_32 := 1;
+      Name_Length     : Natural range 0 .. Max_Volume_Name := 0;
+      Name            : String (1 .. Max_Volume_Name) := [others => ' '];
+      Transfer_Pages  : Unsigned_32 := 1;
+      Ready_Role      : Unsigned_64 := 0;
+      Flags           : Unsigned_8  := 0;
+      Endpoint_Slot   : Unsigned_16 := 0; --  0 = none, 1..N = index in transferred endpoints
+      Backend_Kind    : Unsigned_8  := 0; --  0 = none, 1..4 = CuBit.Volume_Backend_Protocol kind
+      Backend_Ep_Slot : Unsigned_16 := 0; --  0 = none, 1..N = index in transferred endpoints
+      Mount_ID        : Unsigned_64 := 0;
    end record;
 
    procedure Encode_Volume_Meta
@@ -106,7 +110,7 @@ package FS_Handoff_ABI with SPARK_Mode, Pure is
                               and then Meta.System_Volume <= Meta.Volume_Count
                               and then Meta.Default_Write_Volume <= Meta.Volume_Count
                               and then Meta.System_Rank <= 3
-                              and then Meta.Endpoint_Count <= Max_Volumes);
+                              and then Meta.Endpoint_Count <= Max_Exported_Endpoints);
 
    procedure Encode_Volume_Record
      (Buf  : in out SHA.Byte_Buffer;
@@ -122,7 +126,10 @@ package FS_Handoff_ABI with SPARK_Mode, Pure is
      with Pre  => Off in Buf'Range and then Buf'Last - Off >= Volume_Record_Bytes - 1,
           Post => (if OK then Item.Volume_Index in 1 .. Max_Volumes
                               and then Item.Name_Length in 1 .. Max_Volume_Name
-                              and then Item.Transfer_Pages in 1 .. 4096);
+                              and then Item.Transfer_Pages in 1 .. 4096
+                              and then Item.Endpoint_Slot <= Max_Exported_Endpoints
+                              and then Item.Backend_Ep_Slot <= Max_Exported_Endpoints
+                              and then Item.Backend_Kind <= 4);
 
    ---------------------------------------------------------------------------
    --  2. Open Handles Section (Sec_FS_Handles)
@@ -131,10 +138,12 @@ package FS_Handoff_ABI with SPARK_Mode, Pure is
    Handle_Flag_Retired     : constant Unsigned_8 := 16#02#;
    Handle_Flag_Parked_Idle : constant Unsigned_8 := 16#04#;
 
-   FS_Kind_CPIO  : constant Unsigned_8 := 0;
-   FS_Kind_ISO   : constant Unsigned_8 := 1;
-   FS_Kind_EXT2  : constant Unsigned_8 := 2;
-   FS_Kind_NineP : constant Unsigned_8 := 3;
+   FS_Kind_CPIO     : constant Unsigned_8 := 0;
+   FS_Kind_ISO      : constant Unsigned_8 := 1;
+   FS_Kind_EXT2     : constant Unsigned_8 := 2;
+   FS_Kind_NineP    : constant Unsigned_8 := 3;
+   FS_Kind_FAT32    : constant Unsigned_8 := 4;
+   FS_Kind_Bcachefs : constant Unsigned_8 := 5;
 
    Obj_Kind_File      : constant Unsigned_8 := 0;
    Obj_Kind_Directory : constant Unsigned_8 := 1;
@@ -153,7 +162,7 @@ package FS_Handoff_ABI with SPARK_Mode, Pure is
       Open_Rights     : Unsigned_8  := 0;
       Flags           : Unsigned_8  := 0;
       Volume_Index    : Unsigned_32 := 1;
-      Inode_Num       : Unsigned_32 := 0;
+      Inode_Num       : Unsigned_64 := 0;
       CPIO_File_Idx   : Unsigned_32 := 0;
       Offset          : Unsigned_64 := 0;
       Owner_PID       : Unsigned_64 := 0;
@@ -188,7 +197,7 @@ package FS_Handoff_ABI with SPARK_Mode, Pure is
      with Pre  => Off in Buf'Range and then Buf'Last - Off >= Handle_Record_Bytes - 1,
           Post => (if OK then Item.Slot < Max_Handles
                               and then Item.Generation >= 1
-                              and then Item.Filesystem_Kind <= FS_Kind_NineP
+                              and then Item.Filesystem_Kind <= FS_Kind_Bcachefs
                               and then Item.Object_Kind <= Obj_Kind_Directory
                               and then Item.Volume_Index in 1 .. Max_Volumes);
 
@@ -249,7 +258,7 @@ package FS_Handoff_ABI with SPARK_Mode, Pure is
 
    type Orphan_Record is record
       Volume_Index : Unsigned_32 := 1;
-      Inode_Num    : Unsigned_32 := 0;
+      Inode_Num    : Unsigned_64 := 0;
    end record;
 
    procedure Encode_Gone_Record

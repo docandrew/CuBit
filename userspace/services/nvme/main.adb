@@ -15,6 +15,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Console_Route;
+with CuBit.Barriers;
 with Interfaces; use Interfaces;
 with System; use System;
 
@@ -72,10 +73,12 @@ procedure main is
 #end if;
 
    ---------------------------------------------------------------------------
-   --  Block.Device.V1 through CuBit.Foundation.Block_Driver
+   --  Block.Device.V1 through CuBit.Foundation.Block_Driver (7 async slots)
    ---------------------------------------------------------------------------
-   type NVMe_Slot is range 0 .. 0;
-   Last_Outcome : Work_Outcome := (Passed => False, Moved => 0);
+   type NVMe_Slot is new NVMe.Async_Slot;
+   Fallback_Mode    : array (NVMe_Slot) of Boolean := [others => False];
+   Fallback_Outcome : array (NVMe_Slot) of Work_Outcome :=
+     [others => (Passed => False, Moved => 0)];
 
    function deviceState return Device_State is
       maxBlocks : Unsigned_64;
@@ -133,27 +136,62 @@ procedure main is
       durable := not NVMe.volatileWriteCache or else NVMe.flush;
    end flush;
 
+   procedure Drain_All_Async is
+   begin
+      while not NVMe.All_Hardware_Free loop
+         NVMe.Poll_Completions;
+         CuBit.Barriers.Pause;
+      end loop;
+   end Drain_All_Async;
+
    procedure Post_Work (Item : NVMe_Slot; Work : Work_Order) is
-      pragma Unreferenced (Item);
+      Slot    : constant NVMe.Async_Slot := NVMe.Async_Slot (Item);
+      Posted  : Boolean := False;
       Durable : Boolean;
       Moved   : Unsigned_64;
    begin
+      Fallback_Mode (Item) := False;
       case Work.Kind is
          when Cache_Flush =>
-            flush (Durable);
-            Last_Outcome := (Passed => Durable, Moved => 0);
+            if not NVMe.volatileWriteCache then
+               Fallback_Mode (Item) := True;
+               Fallback_Outcome (Item) := (Passed => True, Moved => 0);
+               return;
+            end if;
+            NVMe.Post_Async_Flush (Slot, Posted);
+            if not Posted then
+               Drain_All_Async;
+               flush (Durable);
+               Fallback_Mode (Item) := True;
+               Fallback_Outcome (Item) := (Passed => Durable, Moved => 0);
+            end if;
          when Block_Transfer =>
-            transfer (Work.Granted.Item, Work.Granted.Buffer, Moved);
-            Last_Outcome :=
-              (Passed => Moved = Bytes (Work.Granted.Item),
-               Moved  => Moved);
+            NVMe.Post_Async_Transfer
+              (Slot     => Slot,
+               Is_Write => Work.Granted.Item.Direction = Device_Write,
+               LBA      => Work.Granted.Item.First_Block,
+               Count    => Unsigned_32 (Work.Granted.Item.Count),
+               Buf      => Work.Granted.Buffer,
+               FUA      => Work.Granted.Item.Force_Unit_Access,
+               Posted   => Posted);
+            if not Posted then
+               Drain_All_Async;
+               transfer (Work.Granted.Item, Work.Granted.Buffer, Moved);
+               Fallback_Mode (Item) := True;
+               Fallback_Outcome (Item) :=
+                 (Passed => Moved = Bytes (Work.Granted.Item),
+                  Moved  => Moved);
+            end if;
       end case;
    end Post_Work;
 
    function Finished_Work (Item : NVMe_Slot) return Boolean is
-      pragma Unreferenced (Item);
    begin
-      return True;
+      if Fallback_Mode (Item) then
+         return True;
+      end if;
+      NVMe.Poll_Completions;
+      return NVMe.Async_Done (NVMe.Async_Slot (Item));
    end Finished_Work;
 
    procedure Collect_Work
@@ -161,12 +199,25 @@ procedure main is
       Work    : Work_Order;
       Outcome : out Work_Outcome)
    is
-      pragma Unreferenced (Item, Work);
+      pragma Unreferenced (Work);
+      Moved  : Unsigned_64;
+      Passed : Boolean;
    begin
-      Outcome := Last_Outcome;
+      if Fallback_Mode (Item) then
+         Fallback_Mode (Item) := False;
+         Outcome := Fallback_Outcome (Item);
+      else
+         NVMe.Collect_Async (NVMe.Async_Slot (Item), Moved, Passed);
+         Outcome := (Passed => Passed, Moved => Moved);
+      end if;
    end Collect_Work;
 
-   procedure Cancel_Work (Item : NVMe_Slot) is null;
+   procedure Cancel_Work (Item : NVMe_Slot) is
+   begin
+      if not Fallback_Mode (Item) then
+         NVMe.Cancel_Async (NVMe.Async_Slot (Item));
+      end if;
+   end Cancel_Work;
 
    procedure Note_Work (Event : Driver_Event; Count : Unsigned_64) is null;
 

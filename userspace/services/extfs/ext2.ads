@@ -310,6 +310,14 @@ package Ext2 is
       window     : Volume_Window;
       result     : out Volume_Admission.Admission_Result);
 
+   procedure Rebind_Session
+     (fs         : in out Filesystem;
+      endpoint   : CuBit.Handles.Endpoint;
+      loan       : CuBit.Memory_Loans.Buffer;
+      grantBuf   : System.Address;
+      grantBytes : Unsigned_32;
+      ok         : out Boolean);
+
    --  Read an inode by number
    procedure readInode
      (fs : Filesystem; inodeNum : Unsigned_32;

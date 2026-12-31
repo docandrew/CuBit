@@ -11,6 +11,9 @@ private package Fs_Server.Storage is
    --  grant creation is authorized by the endpoint already installed by devmgr.
    procedure ensureVolume (Volume : Volume_Index; Result : out Admission_Result);
 
+   --  Startup: connect isolated volume backends present in launch manifest.
+   procedure registerBackends;
+
    --  Startup: the boot image (a CPIO archive) devmgr mapped for the
    --  service, and the writable memory volume in it, if any.
    procedure mountBootImage (address, size : Unsigned_64);
@@ -18,6 +21,9 @@ private package Fs_Server.Storage is
    --  Startup: the bootstrap block-volume bindings. File operations never
    --  test these driver roles. False if the list could not be made.
    procedure registerVolumes (ok : out Boolean);
+
+   --  devmgr or procmgr attaches a volume-backend service endpoint dynamically.
+   procedure handleAttachBackend (sender : Process_ID; msg : Message);
 
    --  devmgr attaches a block driver that started after the filesystem:
    --  its endpoint, offered with the call (Fs_Attachments).

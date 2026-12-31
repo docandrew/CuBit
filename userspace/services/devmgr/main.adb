@@ -675,6 +675,8 @@ procedure main is
    gpuIsPrimary : Boolean := False;
 
    --  Service PIDs
+   extfsPID      : Process_ID := No_Process;
+   fat32PID      : Process_ID := No_Process;
    filesystemPID : Process_ID := No_Process;
    ataPID        : Process_ID := No_Process;
    ramdiskPID    : Process_ID := No_Process;
@@ -700,7 +702,7 @@ procedure main is
    virtio9PPID     : Process_ID := No_Process;
    virtioSerialPID : Process_ID := No_Process;
    --  Their launches (Devmgr_Launches).
-   filesystemChild, ataChild, ramdiskChild, netstackChild,
+   extfsChild, fat32Child, filesystemChild, ataChild, ramdiskChild, netstackChild,
      procmgrChild, mixerChild, ps2Child,
      configChild, netmgrChild, wifiChild, virtioGpuChild,
      virtioInputChild, virtio9PChild, virtioSerialChild : DL.Child := DL.No_Child;
@@ -2933,7 +2935,9 @@ procedure main is
       end if;
 
       --  Storage and input interrupts on CPU 0
-      if strEq (name, "filesystem.svc") or strEq (name, "ata.drv") or
+      if strEq (name, "filesystem.svc") or strEq (name, "extfs.svc") or
+         strEq (name, "fat32.svc") or strEq (name, "bcachefs.svc") or
+         strEq (name, "ata.drv") or
          strEq (name, "nvme.drv") or strEq (name, "ramdisk.drv") or
          strEq (name, "virtio-9p.drv") or strEq (name, "virtio-serial.drv") or
          strEq (name, "procmgr.svc") or
@@ -3326,7 +3330,7 @@ procedure main is
       if Driver = DL.No_Child then
          return False;
       end if;
-      return Attach_Storage_With (Which, Ordinal, H.Copy (DL.Mailbox (Driver), H.Read_Write));
+      return Attach_Storage_With (Which, Ordinal, H.Copy (DL.Mailbox (Driver), Read_Write_Grant));
    end Attach_Storage;
 
    function Flush_Filesystem_Volumes return Boolean is
@@ -3360,7 +3364,7 @@ procedure main is
       end if;
       Reply := IPC.Call_With
         (Filesystem_Endpoint, Request, CuBit.Monotonic.Milliseconds + 5_000,
-         [IPC.Copied (H.Copy (DL.Mailbox (Driver), H.Read_Write))], 0).Tag;
+         [IPC.Copied (H.Copy (DL.Mailbox (Driver), Read_Write_Grant))], 0).Tag;
       return Reply.label = REPLY_OK;
    end Rebind_Storage;
 
@@ -4122,7 +4126,7 @@ procedure main is
                end if;
                Outcome := Offer_Storage
                  (Fs_Attachments.USB_Disk_Device, Name,
-                  H.Badged (DL.Mailbox (instances (D.Driver).Child), H.Read_Write,
+                  H.Badged (DL.Mailbox (instances (D.Driver).Child), Read_Write_Grant,
                             CuBit.Block_Unit_Badges.Badge (D.Unit)),
                   System_Disk => False,
                   Deadline => Deadline_After (DU.Call_Deadline_Ms));
@@ -4589,7 +4593,7 @@ procedure main is
       pciCmd    : Unsigned_16;
       dmaPhys   : Unsigned_64;
 
-      DMA_ORDER : constant Unsigned_64 := 8;  --  256 pages = 1 MiB
+      DMA_ORDER : constant Unsigned_64 := 10;  --  1024 pages = 4 MiB
    begin
       if instances (I).PID = No_Process then
          return;
@@ -6853,8 +6857,8 @@ procedure main is
       if Attach_Storage_With
         (Fs_Attachments.UFS_Device, Fs_Attachments.Device_Ordinal (Disk),
          (if Writable
-          then H.Badged (Driver, H.Read_Write, CuBit.Block_Devices.Write_Authority_Tag)
-          else H.Copy (Driver, H.Read_Write)),
+          then H.Badged (Driver, Read_Write_Grant, CuBit.Block_Devices.Write_Authority_Tag)
+          else H.Copy (Driver, Read_Write_Grant)),
          System_Disk => Writable)
       then
          if Writable then
@@ -10511,8 +10515,34 @@ procedure main is
    Bind_Devices;
 
    -----------------------------------------------------------------------
-   -- Phase 1: Spawn filesystem server (auto-assign PID)
+   -- Phase 1: Spawn volume backends (extfs.svc, fat32.svc) then filesystem.svc
    -----------------------------------------------------------------------
+   if cpioOk and then Cpio.findFile (cpioArchive, "extfs.svc") < cpioArchive.count then
+      extfsChild := spawnFromBootStorage ("extfs.svc");
+      extfsPID := PID_Of (extfsChild);
+      if extfsPID /= No_Process then
+         Give_Logstore (extfsChild, Next_Log_Issuance);
+         if DL.Start (extfsChild) and then waitReady (extfsPID) then
+            DL.Provide (Unsigned_32 (Fnd.Raw_Role (FAP.Provider_Extfs)), DL.Mailbox (extfsChild));
+         else
+            extfsPID := No_Process;
+         end if;
+      end if;
+   end if;
+
+   if cpioOk and then Cpio.findFile (cpioArchive, "fat32.svc") < cpioArchive.count then
+      fat32Child := spawnFromBootStorage ("fat32.svc");
+      fat32PID := PID_Of (fat32Child);
+      if fat32PID /= No_Process then
+         Give_Logstore (fat32Child, Next_Log_Issuance);
+         if DL.Start (fat32Child) and then waitReady (fat32PID) then
+            DL.Provide (Unsigned_32 (Fnd.Raw_Role (FAP.Provider_Fat32)), DL.Mailbox (fat32Child));
+         else
+            fat32PID := No_Process;
+         end if;
+      end if;
+   end if;
+
    filesystemChild := spawnFromBootStorage ("filesystem.svc");
    filesystemPID := PID_Of (filesystemChild);
    if filesystemPID = No_Process then
@@ -10568,10 +10598,21 @@ procedure main is
 
       --  The RAM block driver serving the writable live image.
       if ramdiskPID /= No_Process then
-         DL.Give (filesystemChild, "ramdisk", H.Copy (DL.Mailbox (ramdiskChild), H.Read_Write));
+         DL.Give (filesystemChild, "ramdisk", H.Copy (DL.Mailbox (ramdiskChild), Read_Write_Grant));
       else
          DL.Withhold (filesystemChild, "ramdisk");
       end if;
+      if extfsPID /= No_Process then
+         DL.Give (filesystemChild, "extfs", H.Copy (DL.Mailbox (extfsChild), Read_Write_Grant));
+      else
+         DL.Withhold (filesystemChild, "extfs");
+      end if;
+      if fat32PID /= No_Process then
+         DL.Give (filesystemChild, "fat32", H.Copy (DL.Mailbox (fat32Child), Read_Write_Grant));
+      else
+         DL.Withhold (filesystemChild, "fat32");
+      end if;
+      DL.Withhold (filesystemChild, "bcachefs");
       Give_Logstore (filesystemChild, DLI.Fixed (DLI.Filesystem));
       if DL.Start (filesystemChild) then
          debugPrint ("devmgr: filesystem server started" & LF);

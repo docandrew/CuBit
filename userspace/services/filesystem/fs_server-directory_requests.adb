@@ -11,7 +11,7 @@ with NineP_Host;
 
 package body Fs_Server.Directory_Requests is
 
-   use type Ext2.Read_Status, Ext2.Directory_Lookup_Status;
+   use type VBP.Object_Kind;
    use type Codes.Directory_Check;
    package Labels renames Fs_Reply_Labels;
 
@@ -29,10 +29,9 @@ package body Fs_Server.Directory_Requests is
       selectedVolume : Volume_Index := Volume_Index'First;
       relStart : Natural := 1;
       filesystemKind : Filesystem_Kind := CPIO_ARCHIVE;
-      inodeNum : Unsigned_32 := 0;
-      dirIno : Ext2.Inode;
-      pathStatus : Ext2.Directory_Lookup_Status := Ext2.Lookup_Found;
-      inodeStatus : Ext2.Read_Status;
+      inodeNum : VBP.Volume_Object_ID := VBP.No_Object;
+      dirAttr : VBP.Object_Attr_Record := VBP.Null_Object_Attr;
+      lookupLabel : Unsigned_32 := REPLY_OK;
       handleSlot : Integer;
       handleId : Unsigned_64;
       allocated : Boolean;
@@ -124,10 +123,11 @@ package body Fs_Server.Directory_Requests is
                   return;
                end if;
             end;
-            filesystemKind := EXT2_FILESYSTEM;
-            Fs_Volumes.resolvePath
+            filesystemKind := BACKEND_FILESYSTEM;
+            Fs_Volumes.Lookup_Path
               (Contexts (selectedVolume).Fs, path (relStart .. path'Last),
-               inodeNum, pathStatus);
+               dirAttr, lookupLabel);
+            inodeNum := dirAttr.Object_ID;
          elsif selection = Host_Share_Volume then
             if not NineP_Host.Present then
                sendReply (sender, REPLY_VOLUME_UNAVAILABLE, 0);
@@ -156,18 +156,13 @@ package body Fs_Server.Directory_Requests is
          end if;
       end;
 
-      if pathStatus /= Ext2.Lookup_Found then
-         sendReply (sender, Labels.Lookup_Label (pathStatus), 0);
+      if lookupLabel /= REPLY_OK then
+         sendReply (sender, lookupLabel, 0);
          return;
       end if;
 
-      if filesystemKind = EXT2_FILESYSTEM then
-         Fs_Volumes.readInode (Contexts (selectedVolume).Fs, inodeNum, dirIno, inodeStatus);
-         if inodeStatus /= Ext2.Read_Complete then
-            sendReply (sender, Labels.Directory_Inode_Label (inodeStatus), 0);
-            return;
-         end if;
-         if Ext2.inodeType (dirIno) /= Ext2.INODE_DIRECTORY then
+      if filesystemKind = BACKEND_FILESYSTEM then
+         if dirAttr.Kind /= VBP.Kind_Directory then
             sendReply (sender, REPLY_WRONG_OBJECT_TYPE, 0);
             return;
          end if;
@@ -188,8 +183,8 @@ package body Fs_Server.Directory_Requests is
       files (handleSlot).hostHandle := Unsigned_32 (hostHandle);
       files (handleSlot).hostQid :=
         (if filesystemKind = NINEP_FILESYSTEM then hostStat.Qid_Path else 0);
-      if filesystemKind = EXT2_FILESYSTEM then
-         extras (handleSlot).directoryInode := dirIno;
+      if filesystemKind = BACKEND_FILESYSTEM then
+         extras (handleSlot).directoryInode := dirAttr;
       end if;
       files (handleSlot).offset := 0;
       files (handleSlot).ownerPID := sender;
@@ -201,7 +196,7 @@ package body Fs_Server.Directory_Requests is
 
       declare
          Generation : constant Unsigned_64 :=
-           (if filesystemKind = EXT2_FILESYSTEM then Unsigned_64 (dirIno.generationNumber)
+           (if filesystemKind = BACKEND_FILESYSTEM then Unsigned_64 (dirAttr.Generation)
             elsif filesystemKind = NINEP_FILESYSTEM then Unsigned_64 (hostStat.Qid_Version)
             else 0);
          replyMsg : constant Message := Encode_Open_Directory_Reply
@@ -213,7 +208,7 @@ package body Fs_Server.Directory_Requests is
             answerEntry
               (REPLY_OK, handleId, Generation,
                rights => (if mayCreate and then
-                             (filesystemKind = EXT2_FILESYSTEM
+                             (filesystemKind = BACKEND_FILESYSTEM
                               or else (filesystemKind = NINEP_FILESYSTEM
                                        and then not NineP_Host.Is_Read_Only))
                           then FQ.Rights_Policy_Write else 0));
@@ -231,37 +226,34 @@ package body Fs_Server.Directory_Requests is
       childPath : CuBit.Directory_Paths.Path;
       address : System.Address;
       ok : Boolean;
-      inodeNum : Unsigned_32 := 0;
-      ino : Ext2.Inode;
+      inodeNum : VBP.Volume_Object_ID := VBP.No_Object;
+      childAttr : VBP.Object_Attr_Record := VBP.Null_Object_Attr;
       slot : Integer;
       identity : Unsigned_64;
       lookupReply : Unsigned_32 := REPLY_ERR;
 
       procedure Lookup (fs : Fs_Volumes.Store) is
-         parentInode : Ext2.Inode;
-         readStatus : Ext2.Read_Status;
-         lookupStatus : Ext2.Directory_Lookup_Status;
+         parentAttr : VBP.Object_Attr_Record;
+         st : Unsigned_32;
       begin
          --  Refresh metadata: directory contents may have grown since open.
-         Fs_Volumes.readInode (fs, files (parent).inodeNum, parentInode, readStatus);
-         if readStatus /= Ext2.Read_Complete then
-            lookupReply := Labels.Read_Label (readStatus);
+         Fs_Volumes.Stat_Object (fs, files (parent).inodeNum, parentAttr, st);
+         if st /= REPLY_OK then
+            lookupReply := st;
             return;
-         elsif Ext2.inodeType (parentInode) /= Ext2.INODE_DIRECTORY then
+         elsif parentAttr.Kind /= VBP.Kind_Directory then
             lookupReply := REPLY_WRONG_OBJECT_TYPE;
             return;
          end if;
-         Fs_Volumes.lookupInDir
-           (fs, parentInode, nameBuffer (1 .. Natural (nameLength)),
-            inodeNum, lookupStatus);
-         if lookupStatus = Ext2.Lookup_Found then
-            Fs_Volumes.readInode (fs, inodeNum, ino, readStatus);
-            lookupReply := Labels.Read_Label (readStatus);
-            if readStatus /= Ext2.Read_Complete then
-               inodeNum := 0;
-            end if;
+         Fs_Volumes.Lookup_Child
+           (fs, files (parent).inodeNum,
+            nameBuffer (1 .. Natural (nameLength)), childAttr, st);
+         if st = REPLY_OK then
+            inodeNum := childAttr.Object_ID;
+            lookupReply := REPLY_OK;
          else
-            lookupReply := Labels.Child_Lookup_Label (lookupStatus);
+            inodeNum := VBP.No_Object;
+            lookupReply := Labels.Child_Lookup_Label (st);
          end if;
       end Lookup;
    begin
@@ -308,7 +300,7 @@ package body Fs_Server.Directory_Requests is
       end if;
 
       case files (parent).filesystemKind is
-         when EXT2_FILESYSTEM => Lookup (Contexts (files (parent).volume).Fs);
+         when BACKEND_FILESYSTEM => Lookup (Contexts (files (parent).volume).Fs);
          when NINEP_FILESYSTEM =>
             declare
                fullChild : constant String := CuBit.Directory_Paths.Value (childPath);
@@ -356,10 +348,10 @@ package body Fs_Server.Directory_Requests is
             sendReply (sender, REPLY_WRONG_OBJECT_TYPE, 0);
             return;
       end case;
-      if inodeNum = 0 then
+      if inodeNum = VBP.No_Object then
          sendReply (sender, lookupReply, 0);
          return;
-      elsif Ext2.inodeType (ino) /= Ext2.INODE_DIRECTORY then
+      elsif childAttr.Kind /= VBP.Kind_Directory then
          --  Do not follow symlinks or trust the directory entry's kind hint.
          sendReply (sender, REPLY_WRONG_OBJECT_TYPE, 0);
          return;
@@ -372,7 +364,7 @@ package body Fs_Server.Directory_Requests is
       files (slot).filesystemKind := files (parent).filesystemKind;
       files (slot).volume := files (parent).volume;
       files (slot).inodeNum := inodeNum;
-      extras (slot).directoryInode := ino;
+      extras (slot).directoryInode := childAttr;
       files (slot).offset := 0;
       files (slot).ownerPID := sender;
       files (slot).openRights := ACL_READ;
@@ -385,24 +377,25 @@ package body Fs_Server.Directory_Requests is
    procedure handleRewindDirectory (sender : Process_ID; msg : Message) is
       handle : constant Integer :=
         resolveHandle (msg.words (0), sender, DIRECTORY_OBJECT);
-      candidate : Ext2.Inode;
-      status : Ext2.Read_Status := Ext2.Read_Complete;
+      candidate : VBP.Object_Attr_Record := VBP.Null_Object_Attr;
+      st : Unsigned_32 := REPLY_OK;
    begin
       if msg.tag.length /= 1 or else handle < 0 then
          sendReply (sender, REPLY_WRONG_OBJECT_TYPE, 0);
          return;
       end if;
       case files (handle).filesystemKind is
-         when EXT2_FILESYSTEM =>
-            Fs_Volumes.readInode (Contexts (files (handle).volume).Fs, files (handle).inodeNum, candidate, status);
+         when BACKEND_FILESYSTEM =>
+            Fs_Volumes.Stat_Object
+              (Contexts (files (handle).volume).Fs, files (handle).inodeNum, candidate, st);
          when CPIO_ARCHIVE | ISO_FILESYSTEM | NINEP_FILESYSTEM => null;
       end case;
-      if status /= Ext2.Read_Complete then
-         sendReply (sender, Labels.Read_Label (status), 0);
+      if st /= REPLY_OK then
+         sendReply (sender, st, 0);
          return;
       end if;
-      if files (handle).filesystemKind = EXT2_FILESYSTEM then
-         if Ext2.inodeType (candidate) /= Ext2.INODE_DIRECTORY then
+      if files (handle).filesystemKind = BACKEND_FILESYSTEM then
+         if candidate.Kind /= VBP.Kind_Directory then
             sendReply (sender, REPLY_WRONG_OBJECT_TYPE, 0);
             return;
          end if;
@@ -412,43 +405,40 @@ package body Fs_Server.Directory_Requests is
       sendReply (sender, REPLY_OK, 0);
    end handleRewindDirectory;
 
-   --  What an ext2 inode records, as Directory.Inspection.V1. Ext2 keeps
-   --  seconds since the epoch; i_ctime is the change time. An inode made
-   --  while wall time was unknown keeps a zero mtime (Ext2.Metadata.Stamp):
-   --  its times are reported as unknown, not as 1970-01-01.
    function inspectionOf
-     (ino : Ext2.Inode; volume : Volume_Index; inodeNum : Unsigned_32)
+     (attr : VBP.Object_Attr_Record; volume : Volume_Index)
       return Entry_Inspection
    is
       MS_PER_SECOND : constant := 1_000;
-      NEVER_STAMPED : constant Unsigned_32 := 0;
-      function Ms (seconds : Unsigned_32) return Unsigned_64 is
-        (Unsigned_64 (seconds) * MS_PER_SECOND);
+      function Ms (seconds : Unsigned_64) return Unsigned_64 is
+        (seconds * MS_PER_SECOND);
       Times : constant Unsigned_32 :=
-        (if ino.modifiedTime = NEVER_STAMPED then 0 else INSPECTED_TIMES);
+        (if (attr.Object_Flags and VBP.Object_Flag_No_Times) /= 0
+            or else attr.Modified_Sec = 0
+         then 0 else INSPECTED_TIMES);
    begin
       return
         (valid => INSPECTED_SIZE or Times or INSPECTED_MODE or
                   INSPECTED_LINKS or INSPECTED_OWNER or INSPECTED_OBJECT,
-         mode => Unsigned_32 (ino.typeAndPermissions),
-         sizeBytes => Ext2.fileSize (ino),
-         modifiedMs => Ms (ino.modifiedTime),
-         changedMs => Ms (ino.creationTime),
-         accessedMs => Ms (ino.accessedTime),
-         links => Unsigned_32 (ino.numHardLinks),
-         owner => Unsigned_32 (ino.uid),
-         group => Unsigned_32 (ino.gid),
+         mode => attr.Mode,
+         sizeBytes => attr.Size_Bytes,
+         modifiedMs => Ms (attr.Modified_Sec),
+         changedMs => Ms (attr.Changed_Sec),
+         accessedMs => Ms (attr.Accessed_Sec),
+         links => attr.Nlink,
+         owner => attr.Uid,
+         group => attr.Gid,
          reserved => 0,
-         objectId => Codes.Object_Id (volume, inodeNum));
+         objectId => Codes.Object_Id_64 (volume, Unsigned_64 (attr.Object_ID)));
    end inspectionOf;
 
    --  Directory resume tokens (Fs_Handle_Codes): the check naming the
    --  handle's directory, and a token for a position in it.
    function directoryCheck (handle : Natural) return Codes.Directory_Check is
-     (Codes.Check_Of
-        (files (handle).inodeNum, files (handle).volume,
-         (if files (handle).filesystemKind = EXT2_FILESYSTEM
-          then extras (handle).directoryInode.generationNumber else 0)));
+     (Codes.Check_Of_64
+        (Unsigned_64 (files (handle).inodeNum), files (handle).volume,
+         (if files (handle).filesystemKind = BACKEND_FILESYSTEM
+          then extras (handle).directoryInode.Generation else 0)));
 
    function resumeToken (handle : Natural; position : Unsigned_64) return Unsigned_64 is
      (Unsigned_64 (Codes.Token_Of (directoryCheck (handle), position)));
@@ -482,9 +472,6 @@ package body Fs_Server.Directory_Requests is
       writer : DP.Writer;
       nextCursor : Unsigned_64 := files (handle).offset;
       atEnd : Boolean := False;
-      readStatus : Ext2.Directory_Read_Status := Ext2.Directory_Malformed;
-      records : Ext2.Listed_Records;
-      pragma Suppress_Initialization (records);
       count : Natural := 0;
       shared : DP.Page with Import, Address => target;
    begin
@@ -591,50 +578,66 @@ package body Fs_Server.Directory_Requests is
             end if;
          end;
       else
-         case files (handle).filesystemKind is
-            when EXT2_FILESYSTEM =>
-               Fs_Volumes.readDirectoryPage
-                 (Contexts (files (handle).volume).Fs, extras (handle).directoryInode,
-                  files (handle).offset, records, count, nextCursor, readStatus);
-            when CPIO_ARCHIVE | ISO_FILESYSTEM | NINEP_FILESYSTEM => null;
-         end case;
-         label := Labels.Directory_Read_Label (readStatus);
-         atEnd := Ext2."=" (readStatus, Ext2.Directory_End);
-         if label = REPLY_OK then
-            for index in 0 .. count - 1 loop
-               declare
-                  item : constant Ext2.Listed_Record := records (index);
-                  facts : DP.Facts :=
-                    (Kind => item.kind, Valid => DP.Valid_Object,
-                     Object => Codes.Object_Id (files (handle).volume, item.inode),
-                     others => <>);
-               begin
-                  if metadata then
-                     declare
-                        ino : Ext2.Inode;
-                        inodeStatus : Ext2.Read_Status;
-                        described : Entry_Inspection;
-                     begin
-                        Fs_Volumes.readInode
-                          (Contexts (files (handle).volume).Fs, item.inode, ino, inodeStatus);
-                        if inodeStatus = Ext2.Read_Complete then
-                           described := inspectionOf (ino, files (handle).volume, item.inode);
-                           facts :=
-                             (Kind => item.kind, Valid => described.valid,
-                              Object => described.objectId, Size => described.sizeBytes,
-                              Modified => described.modifiedMs, Changed => described.changedMs,
-                              Accessed => described.accessedMs, Mode => described.mode,
-                              Links => described.links, Owner => described.owner,
-                              Group => described.group);
+         declare
+            batch : Fs_Volumes.Dir_Entry_Batch;
+            pragma Suppress_Initialization (batch);
+         begin
+            Fs_Volumes.Read_Dir
+              (Contexts (files (handle).volume).Fs,
+               files (handle).inodeNum,
+               files (handle).offset,
+               metadata,
+               batch, count, nextCursor, atEnd, label);
+            if label = REPLY_OK then
+               for idx in 1 .. count loop
+                  declare
+                     ent   : VBP.Backend_Dir_Entry renames batch (idx);
+                     nlen  : constant Natural := Natural (ent.Name_Len);
+                     name  : DP.Name_Bytes := [others => 0];
+                     objId : constant Unsigned_64 :=
+                       Codes.Object_Id_64 (files (handle).volume, Unsigned_64 (ent.Object_ID));
+                     facts : DP.Facts :=
+                       (Kind => ent.Kind, Valid => DP.Valid_Object,
+                        Object => objId, others => <>);
+                  begin
+                     if nlen in 1 .. DP.Maximum_Name_Bytes then
+                        if not DP.Fits (writer, nlen) then
+                           atEnd := False;
+                           nextCursor := (if idx > 1 then batch (idx - 1).Next_Cursor
+                                          else files (handle).offset);
+                           exit;
                         end if;
-                     end;
-                  end if;
-                  --  Ext2 counted the same records against a page.
-                  exit when not DP.Fits (writer, item.length);
-                  DP.Append (page, writer, facts, item.name, item.length);
-               end;
-            end loop;
-         end if;
+                        if metadata and then ent.Has_Stat /= 0 then
+                           declare
+                              Times_Flag : constant Unsigned_32 :=
+                                (if ent.Modified_Sec = 0 then 0 else DP.Valid_Times);
+                           begin
+                              facts :=
+                                (Kind     => ent.Kind,
+                                 Valid    => DP.Valid_Size or Times_Flag or DP.Valid_Mode
+                                             or DP.Valid_Links or DP.Valid_Owner
+                                             or DP.Valid_Object,
+                                 Object   => objId,
+                                 Size     => ent.Size_Bytes,
+                                 Modified => ent.Modified_Sec * 1_000,
+                                 Changed  => ent.Changed_Sec * 1_000,
+                                 Accessed => ent.Accessed_Sec * 1_000,
+                                 Mode     => ent.Mode,
+                                 Links    => ent.Nlink,
+                                 Owner    => ent.Uid,
+                                 Group    => ent.Gid);
+                           end;
+                        end if;
+                        for k in 1 .. nlen loop
+                           name (k) := ent.Name (k);
+                        end loop;
+                        DP.Append (page, writer, facts, name, nlen);
+                        nextCursor := ent.Next_Cursor;
+                     end if;
+                  end;
+               end loop;
+            end if;
+         end;
       end if;
       if label = REPLY_OK then
          DP.Finish (page, writer, atEnd, resumeToken (handle, nextCursor),
@@ -654,30 +657,39 @@ package body Fs_Server.Directory_Requests is
       Label     : out Unsigned_32;
       Filled    : out Natural)
    is
-      Cursor     : Unsigned_64 := files (Handle).offset;
       Ended      : Boolean := False;
-      Used_Fast  : Boolean := False;
-      Read_Stat  : Ext2.Directory_Read_Status := Ext2.Directory_Malformed;
       Page_Label : Unsigned_32;
       Listed     : Natural;
    begin
       Label  := REPLY_OK;
       Filled := 0;
-      if not Metadata and then files (Handle).filesystemKind = EXT2_FILESYSTEM then
-         Fs_Volumes.Read_Directory_Batch
-           (Contexts (files (Handle).volume).Fs,
-            extras (Handle).directoryInode,
-            Codes.Object_Id (files (Handle).volume, 0),
-            Unsigned_64 (Codes.Token_Of (directoryCheck (Handle), 0)),
-            Unsigned_64 (namespaceGeneration),
-            Cursor, Target, Max_Pages, Filled, Ended, Used_Fast, Read_Stat);
-         if Used_Fast then
-            files (Handle).offset := Cursor;
-            if Filled = 0 then
-               Label := Labels.Directory_Read_Label (Read_Stat);
+      if not Metadata and then files (Handle).filesystemKind = BACKEND_FILESYSTEM then
+         declare
+            Cursor    : Unsigned_64 := files (Handle).offset;
+            Supported : Boolean := False;
+         begin
+            Fs_Volumes.Read_Dir_Pages
+              (Fs              => Contexts (files (Handle).volume).Fs,
+               Dir_ID          => files (Handle).inodeNum,
+               Object_Prefix   => Codes.Object_Id_64 (files (Handle).volume, 0),
+               Resume_Prefix   => Unsigned_64 (Codes.Token_Of (directoryCheck (Handle), 0)),
+               Namespace_Stamp => Unsigned_64 (namespaceGeneration),
+               Cursor          => Cursor,
+               Target          => Target,
+               Max_Pages       => Max_Pages,
+               Filled          => Filled,
+               At_End          => Ended,
+               Supported       => Supported,
+               Reply_Label     => Label);
+            if Supported then
+               if Label = REPLY_OK then
+                  files (Handle).offset := Cursor;
+               end if;
+               return;
             end if;
-            return;
-         end if;
+            Label  := REPLY_OK;
+            Filled := 0;
+         end;
       end if;
       for P in 0 .. Max_Pages - 1 loop
          readDirectoryInto

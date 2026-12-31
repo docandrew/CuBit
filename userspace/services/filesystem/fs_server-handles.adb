@@ -12,7 +12,6 @@ package body Fs_Server.Handles is
 
    use ASCII;
    use type Codes.Generation;
-   use type Ext2.Remove_Status;
 
    --  Plain file handles are sought from a cursor over the slots above
    --  EXTENDED_HANDLES (found at once while the table is not nearly full);
@@ -92,7 +91,7 @@ package body Fs_Server.Handles is
    --  window, or evicts one round-robin.
    type Inode_Version is record
       used    : Boolean := False;
-      key     : Inode_Identity := (Volume_Index'First, 0);
+      key     : Inode_Identity := (Volume_Index'First, VBP.No_Object);
       version : Unsigned_64 := 0;
    end record;
    inodeVersions : array (Codes.Version_Slot) of Inode_Version;
@@ -100,7 +99,8 @@ package body Fs_Server.Handles is
    nextVersionProbe : Codes.Version_Probe := Codes.Version_Probe'First;
 
    function versionSlotOf (key : Inode_Identity) return Codes.Version_Slot is
-      home  : constant Codes.Version_Slot := Codes.Version_Home (key.volume, key.number);
+      home  : constant Codes.Version_Slot :=
+        Codes.Version_Home_64 (key.volume, Unsigned_64 (key.number));
       fresh : Codes.Version_Slot := Codes.Probe (home, nextVersionProbe);
    begin
       for p in Codes.Version_Probe loop
@@ -144,22 +144,22 @@ package body Fs_Server.Handles is
    end forgetVolumeVersions;
 
    procedure reclaimOrphan (key : Inode_Identity) is
-      status : Ext2.Remove_Status;
+      replyLabel : Unsigned_32;
    begin
       if orphanCount = 0 or else Open_Inodes.Object_Of (inodeObjects, key) /= 0 then
          return;   --  nothing unlinked is held, or this file still is
       end if;
       for orphan of orphans loop
-         if orphan.number /= 0 and then orphan = key then
+         if orphan.number /= VBP.No_Object and then orphan = key then
             orphan := NO_ORPHAN;
             orphanCount := orphanCount - 1;
-            Fs_Volumes.reclaimInode (Contexts (key.volume).Fs, key.number, status);
+            Fs_Volumes.Reclaim_Object (Contexts (key.volume).Fs, key.number, replyLabel);
             --  The number may name another file next: no cached page of
             --  this one may be taken for it.
             bumpVersion (key);
-            if status /= Ext2.Remove_Complete then
-               debugPrint ("FS Server: unlinked inode not reclaimed: " &
-                           Ext2.Remove_Status'Image (status) & LF);
+            if replyLabel /= REPLY_OK then
+               debugPrint ("FS Server: unlinked object not reclaimed: " &
+                           Unsigned_32'Image (replyLabel) & LF);
             end if;
          end if;
       end loop;
@@ -169,7 +169,7 @@ package body Fs_Server.Handles is
       --  Last-close reclaim of an unlinked file.
       heldFile : constant Boolean :=
         files (slot).active and then files (slot).objectKind = FILE_OBJECT and then
-        files (slot).filesystemKind = EXT2_FILESYSTEM;
+        files (slot).filesystemKind = BACKEND_FILESYSTEM;
       key : constant Inode_Identity := (files (slot).volume, files (slot).inodeNum);
    begin
       --  A client must never keep using a released handle's delegation
@@ -258,16 +258,16 @@ package body Fs_Server.Handles is
       sendReply (sender, (if label = REPLY_VOLUME_GONE then label else otherwise), reason);
    end refuseHandle;
 
-   procedure keepOrphan (volume : Volume_Index; target : Unsigned_32; holder : Natural) is
-      current : Ext2.Inode :=
+   procedure keepOrphan (volume : Volume_Index; target : VBP.Volume_Object_ID; holder : Natural) is
+      current : VBP.Object_Attr_Record :=
         Open_Inodes.Value (inodeObjects, Open_Inodes.Owner_Index (holder));
       recorded : Boolean := False;
    begin
-      current.numHardLinks := 0;
+      current.Nlink := 0;
       Open_Inodes.Replace
         (inodeObjects, Open_Inodes.Owner_Index (holder), current);
       for orphan of orphans loop
-         if orphan.number = 0 then
+         if orphan.number = VBP.No_Object then
             orphan := (volume, target);
             orphanCount := orphanCount + 1;
             recorded := True;
@@ -276,23 +276,23 @@ package body Fs_Server.Handles is
       end loop;
    end keepOrphan;
 
-   procedure keepLinks (key : Inode_Identity; written : Ext2.Inode) is
+   procedure keepLinks (key : Inode_Identity; written : VBP.Object_Attr_Record) is
       object : constant Open_Inodes.Link := Open_Inodes.Object_Of (inodeObjects, key);
       holder : Open_Inodes.Owner_Index;
-      current : Ext2.Inode;
+      current : VBP.Object_Attr_Record;
    begin
       if object = 0 or else Open_Inodes.Holding (inodeObjects, object) = 0 then
          return;
       end if;
       holder := Open_Inodes.Holder (inodeObjects, object, 0);
       current := Open_Inodes.Value (inodeObjects, holder);
-      current.numHardLinks := written.numHardLinks;
-      current.creationTime := written.creationTime;   --  i_ctime
+      current.Nlink       := written.Nlink;
+      current.Changed_Sec := written.Changed_Sec;
       Open_Inodes.Replace (inodeObjects, holder, current);
    end keepLinks;
 
    --  A handle on (volume, target) other than a dropped parked one, or -1.
-   function holderOf (volume : Volume_Index; target : Unsigned_32) return Integer is
+   function holderOf (volume : Volume_Index; target : VBP.Volume_Object_ID) return Integer is
       object : constant Open_Inodes.Link :=
         Open_Inodes.Object_Of (inodeObjects, (volume, target));
    begin

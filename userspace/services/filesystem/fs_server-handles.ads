@@ -52,15 +52,15 @@ private package Fs_Server.Handles is
    --  A file's last name is gone while handles hold it: they keep a
    --  zero-link inode (their writes must not restore the link), freed at
    --  the last close (reclaimOrphan).
-   procedure keepOrphan (volume : Volume_Index; target : Unsigned_32; holder : Natural);
+   procedure keepOrphan (volume : Volume_Index; target : VBP.Volume_Object_ID; holder : Natural);
 
    --  One name of a file is gone and others remain (FS-031): handles that
    --  hold it keep written's link count and change time (their writes
    --  must not restore the old count). Nothing if none holds it.
-   procedure keepLinks (key : Inode_Identity; written : Ext2.Inode);
+   procedure keepLinks (key : Inode_Identity; written : VBP.Object_Attr_Record);
 
    --  A handle on (volume, target) other than a dropped parked one, or -1.
-   function holderOf (volume : Volume_Index; target : Unsigned_32) return Integer;
+   function holderOf (volume : Volume_Index; target : VBP.Volume_Object_ID) return Integer;
 
    --  HOTSWAP-001.3: handoff accessors for handle allocation cursor & version clock.
    function currentPlainCursor return Unsigned_32;

@@ -147,17 +147,20 @@ package body Storage_Requests is
          end if;
          return;
       end if;
-      Owner := Registered_Driver (DRIVER_FS);
-      if Owner = No_Process or else Sender /= Owner then
-         Refuse (Sender);
-      elsif Units.Unit_Of (Request.authorityTag) /= Units.No_Unit then
+      if Units.Unit_Of (Request.authorityTag) /= Units.No_Unit
+        and then Request.senderDomain = DI.System_Domain
+      then
+         --  USB disk endpoints carry a per-unit write-grant badge minted by
+         --  devmgr for filesystem.svc, which may delegate that badged endpoint
+         --  to an isolated system-domain volume backend (extfs, fat32, bcachefs).
          if USB_Disk_Service.Busy then
             Refuse (Sender);
          else
             USB_Disk_Service.Serve (Sender, Request, Units.Unit_Of (Request.authorityTag));
          end if;
       elsif Request.authorityTag = 0 and then XHCI.Optical_Selected then
-         if Optical_Service.Busy then
+         Owner := Registered_Driver (DRIVER_FS);
+         if Owner = No_Process or else Sender /= Owner or else Optical_Service.Busy then
             Refuse (Sender);
          else
             Optical_Service.Serve (Sender, Request);

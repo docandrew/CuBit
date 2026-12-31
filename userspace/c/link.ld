@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /*
  * CuBit OS - Userspace C Linker Script
  * Copyright (C) 2026 Jon Andrew

@@ -12,5 +12,8 @@
     (notification "filesystem" Notify_Access.Manage "registration")
     (service "launcher-peer" "ramdisk")
     (service "device-manager" "ready")
+    (service "extfs" "extfs")
+    (service "fat32" "fat32")
+    (service "bcachefs-backend" "bcachefs")
     (service "logstore" "logstore")]
-  optional => ["ramdisk" "logstore"])
+  optional => ["ramdisk" "extfs" "fat32" "bcachefs" "logstore"])

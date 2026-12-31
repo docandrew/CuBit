@@ -1,8 +1,8 @@
 project Accounting_Proof is
    --  Overridden only by mutations.sh, which proves/tests private copies.
-   Fs_Src := external ("FS_SRC", "../../userspace/services/filesystem");
+   Fs_Src := external ("FS_SRC", "../../userspace/services/extfs");
    Fs_Obj := external ("FS_OBJ", "build/accounting-proof");
-   for Source_Dirs use (Fs_Src, "../../userspace/runtime/gnat");
+   for Source_Dirs use (Fs_Src, "../../userspace/services/filesystem", "../../userspace/runtime/gnat");
    for Source_Files use ("sector_accounting.ads", "sector_accounting.adb",
                         "ext2_inodes.ads", "inode_mappings.ads", "inode_mappings.adb",
                         "ext2_support.ads", "ext2_support.adb",

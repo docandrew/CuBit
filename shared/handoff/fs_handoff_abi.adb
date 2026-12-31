@@ -47,7 +47,7 @@ package body FS_Handoff_ABI with SPARK_Mode is
         or else Sys_Rank > 3
         or else (Sys_Vol = 0) /= (Sys_Rank = 0)
         or else Reserved /= 0
-        or else Ep_Count > Max_Volumes
+        or else Ep_Count > Max_Exported_Endpoints
       then
          OK := False;
          return;
@@ -74,9 +74,10 @@ package body FS_Handoff_ABI with SPARK_Mode is
       Buf (Off + 16) := Unsigned_8 (Item.Name_Length);
       Buf (Off + 17) := Item.Flags;
       SHA.Write_LE16 (Buf, Off + 18, Item.Endpoint_Slot);
-      for I in 0 .. 11 loop
-         Buf (Off + 20 + I) := 0;
-      end loop;
+      Buf (Off + 20) := Item.Backend_Kind;
+      Buf (Off + 21) := 0;
+      SHA.Write_LE16 (Buf, Off + 22, Item.Backend_Ep_Slot);
+      SHA.Write_LE64 (Buf, Off + 24, Item.Mount_ID);
       for I in 1 .. Max_Volume_Name loop
          if I <= Item.Name_Length then
             Buf (Off + 32 + (I - 1)) := Character'Pos (Item.Name (I));
@@ -98,13 +99,18 @@ package body FS_Handoff_ABI with SPARK_Mode is
       Name_Len : constant Unsigned_8  := Buf (Off + 16);
       Flags    : constant Unsigned_8  := Buf (Off + 17);
       Ep_Slot  : constant Unsigned_16 := SHA.Read_LE16 (Buf, Off + 18);
+      B_Kind   : constant Unsigned_8  := Buf (Off + 20);
+      B_Ep     : constant Unsigned_16 := SHA.Read_LE16 (Buf, Off + 22);
+      Mnt_ID   : constant Unsigned_64 := SHA.Read_LE64 (Buf, Off + 24);
       Name_Buf : String (1 .. Max_Volume_Name) := [others => ' '];
    begin
       Item := (others => <>);
       if Vol_Idx not in 1 .. Max_Volumes
         or else Xfer_Pgs not in 1 .. 4096
         or else Name_Len not in 1 .. Max_Volume_Name
-        or else Ep_Slot > Max_Volumes
+        or else Ep_Slot > Max_Exported_Endpoints
+        or else B_Ep > Max_Exported_Endpoints
+        or else B_Kind > 4
       then
          OK := False;
          return;
@@ -123,13 +129,16 @@ package body FS_Handoff_ABI with SPARK_Mode is
       end loop;
 
       Item :=
-        (Volume_Index   => Vol_Idx,
-         Name_Length    => Natural (Name_Len),
-         Name           => Name_Buf,
-         Transfer_Pages => Xfer_Pgs,
-         Ready_Role     => Role,
-         Flags          => Flags,
-         Endpoint_Slot  => Ep_Slot);
+        (Volume_Index    => Vol_Idx,
+         Name_Length     => Natural (Name_Len),
+         Name            => Name_Buf,
+         Transfer_Pages  => Xfer_Pgs,
+         Ready_Role      => Role,
+         Flags           => Flags,
+         Endpoint_Slot   => Ep_Slot,
+         Backend_Kind    => B_Kind,
+         Backend_Ep_Slot => B_Ep,
+         Mount_ID        => Mnt_ID);
       OK := True;
    end Decode_Volume_Record;
 
@@ -184,11 +193,11 @@ package body FS_Handoff_ABI with SPARK_Mode is
       Buf (Off + 10) := Item.Open_Rights;
       Buf (Off + 11) := Item.Flags;
       SHA.Write_LE32 (Buf, Off + 12, Item.Volume_Index);
-      SHA.Write_LE32 (Buf, Off + 16, Item.Inode_Num);
+      SHA.Write_LE32 (Buf, Off + 16, Unsigned_32 (Item.Inode_Num and 16#FFFF_FFFF#));
       SHA.Write_LE32 (Buf, Off + 20, Item.CPIO_File_Idx);
       SHA.Write_LE64 (Buf, Off + 24, Item.Offset);
       SHA.Write_LE64 (Buf, Off + 32, Item.Owner_PID);
-      SHA.Write_LE64 (Buf, Off + 40, 0);
+      SHA.Write_LE64 (Buf, Off + 40, Item.Inode_Num);
       SHA.Write_LE64 (Buf, Off + 48, 0);
    end Encode_Handle_Record;
 
@@ -198,22 +207,23 @@ package body FS_Handoff_ABI with SPARK_Mode is
       Item : out Handle_Record;
       OK   : out Boolean)
    is
-      Slot     : constant Unsigned_32 := SHA.Read_LE32 (Buf, Off);
-      Gen      : constant Unsigned_32 := SHA.Read_LE32 (Buf, Off + 4);
-      FS_Kind  : constant Unsigned_8  := Buf (Off + 8);
-      Obj_Kind : constant Unsigned_8  := Buf (Off + 9);
-      Rights   : constant Unsigned_8  := Buf (Off + 10);
-      Flags    : constant Unsigned_8  := Buf (Off + 11);
-      Vol_Idx  : constant Unsigned_32 := SHA.Read_LE32 (Buf, Off + 12);
-      Inode    : constant Unsigned_32 := SHA.Read_LE32 (Buf, Off + 16);
-      Cpio_Idx : constant Unsigned_32 := SHA.Read_LE32 (Buf, Off + 20);
-      Offset   : constant Unsigned_64 := SHA.Read_LE64 (Buf, Off + 24);
-      Owner    : constant Unsigned_64 := SHA.Read_LE64 (Buf, Off + 32);
+      Slot       : constant Unsigned_32 := SHA.Read_LE32 (Buf, Off);
+      Gen        : constant Unsigned_32 := SHA.Read_LE32 (Buf, Off + 4);
+      FS_Kind    : constant Unsigned_8  := Buf (Off + 8);
+      Obj_Kind   : constant Unsigned_8  := Buf (Off + 9);
+      Rights     : constant Unsigned_8  := Buf (Off + 10);
+      Flags      : constant Unsigned_8  := Buf (Off + 11);
+      Vol_Idx    : constant Unsigned_32 := SHA.Read_LE32 (Buf, Off + 12);
+      Inode_Lo   : constant Unsigned_32 := SHA.Read_LE32 (Buf, Off + 16);
+      Cpio_Idx   : constant Unsigned_32 := SHA.Read_LE32 (Buf, Off + 20);
+      Offset     : constant Unsigned_64 := SHA.Read_LE64 (Buf, Off + 24);
+      Owner      : constant Unsigned_64 := SHA.Read_LE64 (Buf, Off + 32);
+      Inode_Full : constant Unsigned_64 := SHA.Read_LE64 (Buf, Off + 40);
    begin
       Item := (others => <>);
       if Slot >= Max_Handles
         or else Gen = 0
-        or else FS_Kind > FS_Kind_NineP
+        or else FS_Kind > FS_Kind_Bcachefs
         or else Obj_Kind > Obj_Kind_Directory
         or else Vol_Idx not in 1 .. Max_Volumes
       then
@@ -229,7 +239,7 @@ package body FS_Handoff_ABI with SPARK_Mode is
          Open_Rights     => Rights,
          Flags           => Flags,
          Volume_Index    => Vol_Idx,
-         Inode_Num       => Inode,
+         Inode_Num       => (if Inode_Full /= 0 then Inode_Full else Unsigned_64 (Inode_Lo)),
          CPIO_File_Idx   => Cpio_Idx,
          Offset          => Offset,
          Owner_PID       => Owner);
@@ -360,7 +370,8 @@ package body FS_Handoff_ABI with SPARK_Mode is
    is
    begin
       SHA.Write_LE32 (Buf, Off, Item.Volume_Index);
-      SHA.Write_LE32 (Buf, Off + 4, Item.Inode_Num);
+      SHA.Write_LE32 (Buf, Off + 4, 0);
+      SHA.Write_LE64 (Buf, Off + 8, Item.Inode_Num);
    end Encode_Orphan_Record;
 
    procedure Decode_Orphan_Record
@@ -370,7 +381,7 @@ package body FS_Handoff_ABI with SPARK_Mode is
       OK   : out Boolean)
    is
       Vol   : constant Unsigned_32 := SHA.Read_LE32 (Buf, Off);
-      Inode : constant Unsigned_32 := SHA.Read_LE32 (Buf, Off + 4);
+      Inode : constant Unsigned_64 := SHA.Read_LE64 (Buf, Off + 8);
    begin
       Item := (others => <>);
       if Vol not in 1 .. Max_Volumes or else Inode = 0 then

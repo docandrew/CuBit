@@ -508,8 +508,9 @@ package body CuBit.Foundation.Runtime is
       Client_Mem   : MO.Memory := MO.From_Word (Client_Mem_Word);
       Server_Mem   : constant MO.Memory := MO.From_Word (Server_Mem_Word);
       Ignore_Rev   : MA.Outcome;
+      Ignore_Wake  : Unsigned_64;
       Ignore_Close : Boolean;
-      pragma Unreferenced (Ignore_Rev, Ignore_Close);
+      pragma Unreferenced (Ignore_Rev, Ignore_Wake, Ignore_Close);
    begin
       if MO.Valid (Client_Mem) then
          CuBit.Memory_Loans.Close_Mapped (Client_Mem);
@@ -519,6 +520,9 @@ package body CuBit.Foundation.Runtime is
          Ignore_Close := MO.Close (Server_Mem);
       end if;
       if Peer_Waker_Word /= 0 then
+         --  Revoke Server_Mem first so any sleeping client woken here sees
+         --  Describe_Current = 0 immediately and exits Submit_And_Wait.
+         Ignore_Wake := N.Wake (N.To_Waker (Peer_Waker_Word));
          Ignore_Close := N.Close (N.To_Waker (Peer_Waker_Word));
       end if;
    end Close_Block_Ring;

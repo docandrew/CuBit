@@ -15,13 +15,19 @@ with CuBit.Handles;
 with CuBit.Memory_Loans;
 with System;
 with Interfaces; use Interfaces;
-with Ext2;
 
 package Fs_Partitions is
    type Window_Result is (Whole_Device, Partition, Device_Error, No_Root_Partition);
 
+   type Volume_Window is record
+      First  : Unsigned_64 := 0;
+      Blocks : Unsigned_64 := 0;   --  0: the whole device
+   end record;
+
+   Whole_Device_Window : constant Volume_Window := (First => 0, Blocks => 0);
+
    procedure Find_Root
      (Endpoint : CuBit.Handles.Endpoint; Loan : CuBit.Memory_Loans.Buffer;
       Buffer : System.Address; Buffer_Bytes : Unsigned_32;
-      Window : out Ext2.Volume_Window; Result : out Window_Result);
+      Window : out Volume_Window; Result : out Window_Result);
 end Fs_Partitions;

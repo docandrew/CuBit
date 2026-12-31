@@ -13,9 +13,12 @@ with Fs_Server.Watches;
 
 package body Fs_Server is
 
+   procedure Register_Backends renames Storage.registerBackends;
    procedure Mount_Boot_Image (Address, Size : Unsigned_64)
      renames Storage.mountBootImage;
    procedure Register_Volumes (OK : out Boolean) renames Storage.registerVolumes;
+   procedure Attach_Backend (Sender : Process_ID; Msg : Message)
+     renames Storage.handleAttachBackend;
    procedure Attach_Storage (Sender : Process_ID; Msg : Message) renames Storage.handleAttach;
    procedure Detach_Storage (Sender : Process_ID; Msg : Message) renames Storage.handleDetach;
    procedure Stop_Storage (Sender : Process_ID; Msg : Message) renames Storage.handleStorageStop;

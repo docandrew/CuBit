@@ -228,6 +228,37 @@ package NVMe is
    --  Commit namespace 1's completed writes to nonvolatile media.
    function flush return Boolean;
 
+   --  Asynchronous multi-slot I/O (up to Flight_Slots concurrent single-chunk
+   --  commands up to min(Chunk_Bytes, maxTransferBytes)).
+   subtype Async_Slot is NVMe_Layout.Flight_Slot;
+
+   procedure Post_Async_Transfer
+     (Slot     : Async_Slot;
+      Is_Write : Boolean;
+      LBA      : Unsigned_64;
+      Count    : Unsigned_32;
+      Buf      : System.Address;
+      FUA      : Boolean;
+      Posted   : out Boolean);
+
+   procedure Post_Async_Flush
+     (Slot   : Async_Slot;
+      Posted : out Boolean);
+
+   --  Drain posted hardware CQEs into per-slot completion records.
+   procedure Poll_Completions;
+
+   function Async_Done (Slot : Async_Slot) return Boolean;
+
+   function All_Hardware_Free return Boolean;
+
+   procedure Collect_Async
+     (Slot   : Async_Slot;
+      Moved  : out Unsigned_64;
+      Passed : out Boolean);
+
+   procedure Cancel_Async (Slot : Async_Slot);
+
    --  Every command ends: completed, failed by the controller, or (after
    --  NVMe_Recovery's abort / reset / re-issue) failed as timed out or
    --  offline. A late or foreign completion is consumed and discarded by

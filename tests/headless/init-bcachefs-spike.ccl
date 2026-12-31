@@ -1,0 +1,4 @@
+# Stage 2 native Bcachefs-in-Rust probe in CuBit QEMU.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "bcachefs-spike.app"))

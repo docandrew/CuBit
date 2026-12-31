@@ -49,6 +49,7 @@ with CuBit.Signed_Admission.Envelopes;
 with CuBit.Signed_Admission.Trust_Lists;
 with CuBit.Service_Replacement;
 with Service_Handoff_ABI;
+with Fs_Attachments;
 with FS_Handoff_ABI;
 with Desktop_Handoff_ABI;
 with Secrets_Handoff_ABI;
@@ -2814,6 +2815,7 @@ procedure main is
       Role = CuBit.Startup_Wait_Test.Service_Role or else
       Role = CuBit.Llm_Protocol.Service_Role or else Role = CuBit.Secrets_Protocol.Service_Role or else
       Role = F.Raw_Role (FAP.Provider_Power) or else
+      Role = F.Raw_Role (FAP.Provider_Bcachefs) or else
       Role = CuBit.File_Picker_Protocol.Service_Role or else
       Role = 54 or else
       Role = CuBit.Snapshot_Protocol.Service_Role or else
@@ -3613,6 +3615,9 @@ procedure main is
       elsif Role = Unsigned_64 (Domain_Policy.Role_Bluetooth) then
          --  Native Bluetooth HCI/L2CAP/SDP/A2DP/HID daemon, System-domain startup only.
          return systemStartup and then Identity = "com.cubit.bluetooth";
+      elsif Role = F.Raw_Role (FAP.Provider_Bcachefs) then
+         --  Isolated bcachefs volume-backend service, System-domain startup only.
+         return systemStartup and then Identity = "com.cubit.bcachefs";
       end if;
       return False;
    end registrationAllowed;
@@ -12946,9 +12951,9 @@ procedure main is
       end if;
 
       --  2. Verify Quiesced_Standby blocks non-handoff requests fail-closed
-      --     (REPLY_BUSY) while preserving least-privilege block endpoints
-      --     (filesystem.svc intentionally holds Read_Write without Grant;
-      --     devmgr re-attaches master block endpoints during full cutover).
+      --     (REPLY_BUSY) while preserving block endpoints (devmgr attaches
+      --     Read_Write_Grant block endpoints to filesystem.svc, which forwards
+      --     non-grantable Read_Write copies to extfs.svc / fat32.svc / bcachefs.svc).
       if Verified then
          declare
             Probe_Req : Message := NULL_MESSAGE;
@@ -20611,6 +20616,51 @@ procedure main is
       OK := True;
    end Init_Procmgr;
 
+   Bcachefs_Attached_PID : Process_ID := No_Process;
+   Bcachefs_Attached_FS  : Process_ID := No_Process;
+
+   procedure Sync_FS_Backends_If_Ready is
+      Backend_PID : constant Process_ID :=
+        Registered_Driver (F.Raw_Role (FAP.Provider_Bcachefs));
+      FS_PID      : constant Process_ID := Registered_Driver (DRIVER_FS);
+      Backend_Ep  : H.Endpoint;
+      Req         : Message := NULL_MESSAGE;
+      Res         : HIPC.Call_Result;
+   begin
+      if Backend_PID = No_Process then
+         Bcachefs_Attached_PID := No_Process;
+         return;
+      end if;
+      if FS_PID = No_Process or else not Valid (PH.Filesystem) then
+         return;
+      end if;
+      if Backend_PID = Bcachefs_Attached_PID and then FS_PID = Bcachefs_Attached_FS then
+         return;
+      end if;
+      Backend_Ep := mailboxOf (Backend_PID);
+      if not Valid (Backend_Ep) then
+         return;
+      end if;
+      Req.tag :=
+        (label    => Fs_Attachments.Attach_Backend_Label,
+         length   => Fs_Attachments.Attach_Backend_Words,
+         protocol => 0,
+         ipc      => <>,
+         reserved => 0);
+      Req.words (0) := Fs_Attachments.Backend_Code_Bcachefs;
+      Req.words (1) := 0;
+      Res := HIPC.Call_With
+        (PH.Filesystem, Req, Deadline_After (2_000),
+         [1 => HIPC.Copied (H.Copy (Backend_Ep, Read_Write_Grant))], 0);
+      if Res.Answered and then Res.Tag.label = REPLY_OK then
+         Bcachefs_Attached_PID := Backend_PID;
+         Bcachefs_Attached_FS  := FS_PID;
+         Warnings.Inform
+           ("procmgr: attached bcachefs-backend pid" & Image (Backend_PID) &
+            " to filesystem.svc pid" & Image (FS_PID));
+      end if;
+   end Sync_FS_Backends_If_Ready;
+
    procedure Tick_Procmgr
      (Now  : F.Milliseconds;
       Done : in out Boolean)
@@ -20649,6 +20699,7 @@ procedure main is
       end if;
       Sync_Secrets_Identities_If_Ready;
       Sync_Wifi_Secrets_Identity_If_Ready;
+      Sync_FS_Backends_If_Ready;
       if Plan_Awaits_Logstore and then not Introduce_When_Registered (DRIVER_LOGSTORE) then
          --  logstore registered and was introduced (or will not be): the
          --  plan goes on.
@@ -20863,7 +20914,10 @@ procedure main is
       if Pending_On_Demand_Lexicon then
          return Now;
       end if;
-      if Parked_First /= null or else Awaiting_Logstore or else Service_Switches.Active (Switch) then
+      if Parked_First /= null or else Awaiting_Logstore or else Service_Switches.Active (Switch)
+        or else (Registrants (F.Raw_Role (FAP.Provider_Bcachefs)) /= No_Process
+                 and then Registered_Driver (F.Raw_Role (FAP.Provider_Bcachefs)) /= Bcachefs_Attached_PID)
+      then
          Deadline := Unsigned_64'Min (Deadline, Now_Ms + Registration_Poll_Ms);
       end if;
       if Restart_At /= 0 then

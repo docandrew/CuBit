@@ -13,7 +13,7 @@
 # shell. JOURNAL=0 skips the (slow) journal mutants; ONLY=text selects.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-src=$here/../../userspace/services/filesystem
+src=$here/../../userspace/services/extfs
 journal=$here/../filesystem-journal
 mkdir -p "$here/build"
 work=$(mktemp -d "$here/build/mutations.XXXXXX")

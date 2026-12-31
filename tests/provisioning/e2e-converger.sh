@@ -96,7 +96,7 @@ else
     echo "=== Building installed-initrd.img from signed bootstrap services ==="
     CCL_IMAGE_REALIZER="$ROOT_DIR/userspace/ccl/tools/ccl-image/realize.py"
     mkdir -p "$WORK/stage-boot"
-    for F in devmgr.svc filesystem.svc ramdisk.drv ata.drv nvme.drv netstack.svc \
+    for F in devmgr.svc filesystem.svc extfs.svc fat32.svc ramdisk.drv ata.drv nvme.drv netstack.svc \
              virtio-net.drv virtio-gpu.drv hda.drv rtw89.drv mixer.svc ps2.drv \
              xhci.drv virtio-input.drv intel-gpu.drv ufs.drv generic-check.drv \
              config.svc netmgr.svc wifi.svc procmgr.svc; do

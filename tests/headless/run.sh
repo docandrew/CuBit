@@ -371,6 +371,8 @@ if [ -z "$TIMEOUT_SECONDS" ]; then
             TIMEOUT_SECONDS=$BENCH_LATENCY_TIMEOUT_SECONDS ;;
         bench-build)
             TIMEOUT_SECONDS=$BENCH_BUILD_TIMEOUT_SECONDS ;;
+        bcachefs-spike|bcachefs-vfs)
+            TIMEOUT_SECONDS=120 ;;
         *)
             TIMEOUT_SECONDS=$DEFAULT_TIMEOUT_SECONDS ;;
     esac
@@ -408,7 +410,7 @@ case "$TEST_NAME" in
     config-objects|config-objects-reopen|config-objects-benchmark|config-storage)
         CONFIG_STORAGE_TEST=1
         ;;
-    grant-forward|grant-forward-intermediary-exit|grant-forward-owner-exit|grant-forward-desktop|config-tree|config-inspection|log-authority|log-fields|log-retention|console-route|late-introduction|metrics|rust-native|turso-native-std|turso-native|virtio-gpu-multi-output|display-discovery-multi-output|display-discovery-boot-only|desktop-dual-output)
+    grant-forward|grant-forward-intermediary-exit|grant-forward-owner-exit|grant-forward-desktop|config-tree|config-inspection|log-authority|log-fields|log-retention|console-route|late-introduction|metrics|rust-native|turso-native-std|turso-native|bcachefs-spike|bcachefs-vfs|virtio-gpu-multi-output|display-discovery-multi-output|display-discovery-boot-only|desktop-dual-output)
         ;;
     boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-audio-ccl|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|models|models-venus|models-app|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|login-helpers-e2e|ssh-pqc|httpd-bench|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|ccl-remote-mtls|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|domain-membrane|domain-ceilings|secrets-adversarial|domain-slice4|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|user-flows|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
         ;;
@@ -1490,6 +1492,14 @@ with open(sys.argv[1], "wb") as f:
         ;;
     rust-std)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-rust-std.ccl"
+        ;;
+    bcachefs-spike)
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-bcachefs-spike.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-512M}"
+        ;;
+    bcachefs-vfs)
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-bcachefs-vfs.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-512M}"
         ;;
     softpipe)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-softpipe.ccl"
@@ -3345,6 +3355,121 @@ if [ -n "$INIT_PROFILE" ]; then
                 echo "headless: failed to install $THREADS_IMAGE" >&2
                 exit 1
             fi
+        done
+    fi
+    if [ "$TEST_NAME" = "bcachefs-spike" ]; then
+        BCACHEFS_SPIKE_DIR="$ROOT_DIR/tests/bcachefs-spike"
+        BCACHEFS_SPIKE_APP="$BCACHEFS_SPIKE_DIR/target/native/bcachefs-spike.app"
+        if [ ! -f "$BCACHEFS_SPIKE_APP" ] ||
+           [ "$BCACHEFS_SPIKE_DIR/src/main.rs" -nt "$BCACHEFS_SPIKE_APP" ] ||
+           [ "$BCACHEFS_SPIKE_DIR/Cargo.toml" -nt "$BCACHEFS_SPIKE_APP" ] ||
+           [ "$BCACHEFS_SPIKE_DIR/manifest.ccl" -nt "$BCACHEFS_SPIKE_APP" ] ||
+           [ "$BCACHEFS_SPIKE_DIR/cubit.patch" -nt "$BCACHEFS_SPIKE_APP" ] ||
+           [ "$BCACHEFS_SPIKE_DIR/build.sh" -nt "$BCACHEFS_SPIKE_APP" ] ||
+           [ -n "$(find "$ROOT_DIR/userspace/rust/cubit/src" -type f -newer "$BCACHEFS_SPIKE_APP" 2>/dev/null | head -n 1)" ]; then
+            if ! bash "$BCACHEFS_SPIKE_DIR/build.sh"; then
+                echo "headless: failed to build bcachefs-spike.app" >&2
+                exit 1
+            fi
+        fi
+        if [ ! -f "$KERNEL_DIR/isodir/boot/logstore.svc" ]; then
+            if ! make -s -C "$KERNEL_DIR" logstore >/dev/null; then
+                echo "headless: failed to build logstore.svc" >&2
+                exit 1
+            fi
+        fi
+        if [ ! -x "$ROOT_DIR/userspace/ccl/build/sign/ccl-sign" ]; then
+            if ! make -s -C "$KERNEL_DIR" ccl-sign >/dev/null; then
+                echo "headless: failed to build ccl-sign" >&2
+                exit 1
+            fi
+        fi
+        debugfs -w -R "rm logstore.svc" "$TEMP_DISK" >/dev/null 2>&1
+        if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/logstore.svc logstore.svc" \
+            "$TEMP_DISK" >/dev/null 2>&1; then
+            echo "headless: failed to install logstore.svc" >&2
+            exit 1
+        fi
+        BCACHEFS_SPIKE_SIGNED="$TEMP_DISK.bcachefs-spike.signed"
+        if "$ROOT_DIR/userspace/ccl/build/sign/ccl-sign" verify \
+            --anchor "$CUBIT_SIGNING/builder-ca.der" "$BCACHEFS_SPIKE_APP" >/dev/null 2>&1; then
+            BCACHEFS_SPIKE_INSTALL="$BCACHEFS_SPIKE_APP"
+        else
+            if ! "$ROOT_DIR/userspace/ccl/build/sign/ccl-sign" sign \
+                --signing "$CUBIT_SIGNING" "$BCACHEFS_SPIKE_APP" "$BCACHEFS_SPIKE_SIGNED" >/dev/null; then
+                echo "headless: failed to sign bcachefs-spike.app" >&2
+                exit 1
+            fi
+            BCACHEFS_SPIKE_INSTALL="$BCACHEFS_SPIKE_SIGNED"
+        fi
+        debugfs -w -R "rm bcachefs-spike.app" "$TEMP_DISK" >/dev/null 2>&1
+        if ! debugfs -w -R "write $BCACHEFS_SPIKE_INSTALL bcachefs-spike.app" \
+            "$TEMP_DISK" >/dev/null 2>&1; then
+            rm -f "$BCACHEFS_SPIKE_SIGNED"
+            echo "headless: failed to install bcachefs-spike.app" >&2
+            exit 1
+        fi
+        rm -f "$BCACHEFS_SPIKE_SIGNED"
+    fi
+    if [ "$TEST_NAME" = "bcachefs-vfs" ]; then
+        BCACHEFS_SVC_DIR="$ROOT_DIR/userspace/services/bcachefs"
+        BCACHEFS_SVC_BIN="$BCACHEFS_SVC_DIR/build/bcachefs.svc"
+        if [ ! -f "$BCACHEFS_SVC_BIN" ] ||
+           [ "$BCACHEFS_SVC_DIR/Cargo.toml" -nt "$BCACHEFS_SVC_BIN" ] ||
+           [ "$BCACHEFS_SVC_DIR/manifest.ccl" -nt "$BCACHEFS_SVC_BIN" ] ||
+           [ "$BCACHEFS_SVC_DIR/build.sh" -nt "$BCACHEFS_SVC_BIN" ] ||
+           [ -n "$(find "$BCACHEFS_SVC_DIR/src" "$ROOT_DIR/userspace/rust/cubit-block-ring/src" "$ROOT_DIR/userspace/rust/cubit/src" -type f -newer "$BCACHEFS_SVC_BIN" 2>/dev/null | head -n 1)" ]; then
+            if ! bash "$BCACHEFS_SVC_DIR/build.sh"; then
+                echo "headless: failed to build bcachefs.svc" >&2
+                exit 1
+            fi
+        fi
+        if ! make -s -C "$KERNEL_DIR" bcachefs-vfs-check; then
+            echo "headless: failed to build bcachefs-vfs-check.app" >&2
+            exit 1
+        fi
+        BCACHEFS_VFS_APP="$KERNEL_DIR/isodir/boot/bcachefs-vfs-check.app"
+        if [ ! -f "$KERNEL_DIR/isodir/boot/logstore.svc" ]; then
+            if ! make -s -C "$KERNEL_DIR" logstore >/dev/null; then
+                echo "headless: failed to build logstore.svc" >&2
+                exit 1
+            fi
+        fi
+        if [ ! -x "$ROOT_DIR/userspace/ccl/build/sign/ccl-sign" ]; then
+            if ! make -s -C "$KERNEL_DIR" ccl-sign >/dev/null; then
+                echo "headless: failed to build ccl-sign" >&2
+                exit 1
+            fi
+        fi
+        debugfs -w -R "rm logstore.svc" "$TEMP_DISK" >/dev/null 2>&1
+        if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/logstore.svc logstore.svc" \
+            "$TEMP_DISK" >/dev/null 2>&1; then
+            echo "headless: failed to install logstore.svc" >&2
+            exit 1
+        fi
+        for BCH_PAIR in "bcachefs.svc:$BCACHEFS_SVC_BIN" "bcachefs-vfs-check.app:$BCACHEFS_VFS_APP"; do
+            BCH_NAME="${BCH_PAIR%%:*}"
+            BCH_SRC="${BCH_PAIR#*:}"
+            BCH_SIGNED="$TEMP_DISK.$BCH_NAME.signed"
+            if "$ROOT_DIR/userspace/ccl/build/sign/ccl-sign" verify \
+                --anchor "$CUBIT_SIGNING/builder-ca.der" "$BCH_SRC" >/dev/null 2>&1; then
+                BCH_INSTALL="$BCH_SRC"
+            else
+                if ! "$ROOT_DIR/userspace/ccl/build/sign/ccl-sign" sign \
+                    --signing "$CUBIT_SIGNING" "$BCH_SRC" "$BCH_SIGNED" >/dev/null; then
+                    echo "headless: failed to sign $BCH_NAME" >&2
+                    exit 1
+                fi
+                BCH_INSTALL="$BCH_SIGNED"
+            fi
+            debugfs -w -R "rm $BCH_NAME" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $BCH_INSTALL $BCH_NAME" \
+                "$TEMP_DISK" >/dev/null 2>&1; then
+                rm -f "$BCH_SIGNED"
+                echo "headless: failed to install $BCH_NAME" >&2
+                exit 1
+            fi
+            rm -f "$BCH_SIGNED"
         done
     fi
     if [ "$TEST_NAME" = "memory-objects" ]; then
@@ -5534,6 +5659,44 @@ if [ "$TEST_NAME" = "fat32-volume" ]; then
     TEST_DEVICE_ARGS=(
         -drive "file=$TEMP_SECOND_NVME,if=none,id=nvme1,format=raw"
         -device nvme,serial=cubitfat1,drive=nvme1)
+fi
+# bcachefs-spike: a 160 MiB ext2 second NVMe disk (@nvme:1) holding a
+# 128 MiB uncompressed host-formatted bcachefs image at /bcachefs.img.
+if [ "$TEST_NAME" = "bcachefs-spike" ]; then
+    BCACHEFS_SPIKE_IMG="$(mktemp "$(dirname "$SERIAL_LOG")/cubit-${TEST_NAME}-bch.XXXXXX.img")"
+    if ! bash "$ROOT_DIR/tests/bcachefs-spike/make-image.sh" "$BCACHEFS_SPIKE_IMG"; then
+        rm -f "$BCACHEFS_SPIKE_IMG"
+        echo "headless: failed to format bcachefs.img" >&2
+        exit 1
+    fi
+    TEMP_SECOND_NVME="$(mktemp "$(dirname "$SERIAL_LOG")/cubit-${TEST_NAME}-nvme1.XXXXXX.img")"
+    if ! mke2fs -q -t ext2 -b 4096 -F "$TEMP_SECOND_NVME" 160M; then
+        rm -f "$BCACHEFS_SPIKE_IMG"
+        echo "headless: failed to format 160 MiB ext2 second NVMe disk" >&2
+        exit 1
+    fi
+    if ! debugfs -w -R "write $BCACHEFS_SPIKE_IMG bcachefs.img" "$TEMP_SECOND_NVME" >/dev/null 2>&1 ||
+       ! debugfs -R "stat bcachefs.img" "$TEMP_SECOND_NVME" 2>/dev/null | grep -q 'Size: 134217728'; then
+        rm -f "$BCACHEFS_SPIKE_IMG"
+        echo "headless: failed to install /bcachefs.img into second NVMe disk" >&2
+        exit 1
+    fi
+    rm -f "$BCACHEFS_SPIKE_IMG"
+    TEST_DEVICE_ARGS=(
+        -drive "file=$TEMP_SECOND_NVME,if=none,id=nvme1,format=raw"
+        -device nvme,serial=cubitbch1,drive=nvme1)
+fi
+# bcachefs-vfs: a 128 MiB raw uncompressed host-formatted bcachefs image
+# attached directly as a second NVMe disk (@nvme:1, serial=cubitbch1).
+if [ "$TEST_NAME" = "bcachefs-vfs" ]; then
+    TEMP_SECOND_NVME="$(mktemp "$(dirname "$SERIAL_LOG")/cubit-${TEST_NAME}-nvme1.XXXXXX.img")"
+    if ! bash "$ROOT_DIR/tests/bcachefs-spike/make-image.sh" "$TEMP_SECOND_NVME"; then
+        echo "headless: failed to format 128 MiB bcachefs image for @nvme:1" >&2
+        exit 1
+    fi
+    TEST_DEVICE_ARGS=(
+        -drive "file=$TEMP_SECOND_NVME,if=none,id=nvme1,format=raw"
+        -device nvme,serial=cubitbch1,drive=nvme1)
 fi
 # usb-disk: two xHCI controllers: stick 1 an MBR FAT32 stick (@usb:0,
 # check-image.py) with a live medium (an ISO 9660 stick, @cd:0) behind it on
@@ -8532,7 +8695,7 @@ if [ "$TEST_NAME" = "gnat" ]; then
     INPUT_INJECTOR_PID=$!
 fi
 case "$TEST_NAME" in
-    bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|fs-coherence-*|fat32-volume)
+    bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|fs-coherence-*|fat32-volume|bcachefs-spike|bcachefs-vfs)
         # Quit at the program's last line, not the timeout.
         QMP_SOCKET="$(qemu_socket qmp)"
         QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
@@ -8546,6 +8709,10 @@ case "$TEST_NAME" in
             FS_TEST_ENDS=("kern014: done")
         elif [ "$TEST_NAME" = "fat32-volume" ]; then
             FS_TEST_ENDS=("fat-volume: end")
+        elif [ "$TEST_NAME" = "bcachefs-spike" ]; then
+            FS_TEST_ENDS=("BCACHEFS-SPIKE: PASS" "BCACHEFS-SPIKE: FAIL")
+        elif [ "$TEST_NAME" = "bcachefs-vfs" ]; then
+            FS_TEST_ENDS=("BCACHEFS-VFS: PASS" "BCACHEFS-VFS: FAIL")
         else
             FS_TEST_ENDS=("fs-coherence: end")
         fi
@@ -10910,6 +11077,30 @@ rust-std: sleep and Instant PASS
 rust-std: thread with a custom stack PASS
 RUST-STD: PASS
 "
+        ;;
+    bcachefs-spike)
+        required_markers="
+BCACHEFS-SPIKE: PASS
+live_rss_frames=
+live_rss_kib=
+"
+        if grep -qa 'BCACHEFS-SPIKE: FAIL' "$SERIAL_LOG"; then
+            echo "headless: bcachefs-spike reported a failure" >&2
+            echo "headless: serial log: $SERIAL_LOG" >&2
+            exit 1
+        fi
+        grep -a 'bcachefs-spike: ' "$SERIAL_LOG" || true
+        ;;
+    bcachefs-vfs)
+        required_markers="
+BCACHEFS-VFS: PASS
+"
+        if grep -qa 'BCACHEFS-VFS: FAIL' "$SERIAL_LOG"; then
+            echo "headless: bcachefs-vfs reported a failure" >&2
+            echo "headless: serial log: $SERIAL_LOG" >&2
+            exit 1
+        fi
+        grep -a 'BCACHEFS-VFS: ' "$SERIAL_LOG" || true
         ;;
     wifi-crypto)
         required_markers="

@@ -1203,4 +1203,225 @@ package body NVMe is
       return moved;
    end writeBlocks;
 
+   ---------------------------------------------------------------------------
+   --  Async multi-slot I/O (up to Flight_Slots concurrent single-chunk cmds)
+   ---------------------------------------------------------------------------
+   type Async_Slot_State is record
+      In_Use : Boolean        := False;
+      Done   : Boolean        := False;
+      Passed : Boolean        := False;
+      Opcode : Unsigned_8     := IO_READ;
+      Bytes  : Unsigned_64    := 0;
+      Buffer : System.Address := System.Null_Address;
+      Moved  : Unsigned_64    := 0;
+   end record;
+
+   Async_Slots : array (Async_Slot) of Async_Slot_State := [others => <>];
+
+   function All_Hardware_Free return Boolean is
+     (All_Free (commands));
+
+   function Async_Done (Slot : Async_Slot) return Boolean is
+     (Async_Slots (Slot).Done);
+
+   procedure Post_Async_Transfer
+     (Slot     : Async_Slot;
+      Is_Write : Boolean;
+      LBA      : Unsigned_64;
+      Count    : Unsigned_32;
+      Buf      : System.Address;
+      FUA      : Boolean;
+      Posted   : out Boolean)
+   is
+      sector     : constant Unsigned_64 := Unsigned_64 (nsSectorSize);
+      chunkLimit : constant Unsigned_64 :=
+        (if sector = 0 then 0
+         else Unsigned_64'Min (Chunk_Bytes, maxTransferBytes) / sector * sector);
+      bytes      : constant Unsigned_64 := Unsigned_64 (Count) * sector;
+      pages      : Unsigned_64;
+      dmaPhys    : constant Unsigned_64 := dmaBase + slotDmaOffset (Slot);
+      dmaVirt    : constant System.Address := System.Storage_Elements.To_Address
+        (Integer_Address (DMA_VIRT_BASE + slotDmaOffset (Slot)));
+      listOffset : constant Unsigned_64 := Unsigned_64 (Slot_PRP_List_Offset (Slot));
+      cmd        : SubmissionEntry := NULL_SUBMISSION;
+      cid        : Command_Identifier;
+   begin
+      Posted := False;
+      if nsBlockCount = 0 or else chunkLimit = 0 or else Count = 0
+        or else bytes > chunkLimit
+        or else Async_Slots (Slot).In_Use
+        or else commands (Slot).State /= Free
+      then
+         return;
+      end if;
+      if not ensureServing then
+         return;
+      end if;
+
+      pages := (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
+      NVMe_Command_Ids.Issue (commands, Slot, cid);
+      cmd.cdw0 := makeCdw0 ((if Is_Write then IO_WRITE else IO_READ), cid);
+      cmd.nsid := 1;
+      if Is_Write then
+         declare
+            --  SEC-025: single-read snapshot from client block-ring arena into device DMA slot.
+            srcBuf : String (1 .. Natural (bytes)) with Import, Address => Buf;
+            --  SEC-025: device DMA slot buffer owned by nvme.drv.
+            dstBuf : String (1 .. Natural (bytes)) with Import, Address => dmaVirt;
+         begin
+            dstBuf := srcBuf;
+         end;
+      end if;
+      if pages > 2 then
+         declare
+            --  SEC-025: device PRP list page owned by nvme.drv in DMA region.
+            list : array (0 .. Chunk_Pages - 1) of Unsigned_64
+              with Import, Address => System.Storage_Elements.To_Address
+                (Integer_Address (DMA_VIRT_BASE + listOffset));
+         begin
+            for I in 1 .. Natural (pages) - 1 loop
+               list (I - 1) := dmaPhys + Unsigned_64 (I) * PAGE_SIZE;
+            end loop;
+         end;
+      end if;
+      cmd.prp1 := dmaPhys;
+      cmd.prp2 := (if pages <= 1 then 0
+                   elsif pages = 2 then dmaPhys + PAGE_SIZE
+                   else dmaBase + listOffset);
+      cmd.cdw10 := Unsigned_32 (LBA and 16#FFFF_FFFF#);
+      cmd.cdw11 := Unsigned_32 (Shift_Right (LBA, 32));
+      cmd.cdw12 := (Count - 1) or (if Is_Write and then FUA then CDW12_FUA else 0);
+
+      Async_Slots (Slot) :=
+        (In_Use => True,
+         Done   => False,
+         Passed => False,
+         Opcode => (if Is_Write then IO_WRITE else IO_READ),
+         Bytes  => bytes,
+         Buffer => Buf,
+         Moved  => 0);
+      issuedAt (Slot) := CuBit.Busy_Poll.Now;
+      submitIO (cmd);
+      Posted := True;
+   end Post_Async_Transfer;
+
+   procedure Post_Async_Flush
+     (Slot   : Async_Slot;
+      Posted : out Boolean)
+   is
+      cmd : SubmissionEntry := NULL_SUBMISSION;
+      cid : Command_Identifier;
+   begin
+      Posted := False;
+      if nsBlockCount = 0
+        or else Async_Slots (Slot).In_Use
+        or else commands (Slot).State /= Free
+      then
+         return;
+      end if;
+      if not ensureServing then
+         return;
+      end if;
+      NVMe_Command_Ids.Issue (commands, Slot, cid);
+      cmd.cdw0 := makeCdw0 (IO_FLUSH, cid);
+      cmd.nsid := 1;
+      Async_Slots (Slot) :=
+        (In_Use => True,
+         Done   => False,
+         Passed => False,
+         Opcode => IO_FLUSH,
+         Bytes  => 0,
+         Buffer => System.Null_Address,
+         Moved  => 0);
+      issuedAt (Slot) := CuBit.Busy_Poll.Now;
+      submitIO (cmd);
+      Posted := True;
+   end Post_Async_Flush;
+
+   procedure Poll_Completions is
+      cqe    : CompletionEntry;
+      found  : NVMe_Command_Ids.Match;
+      status : Status_Field;
+   begin
+      while ioPosted loop
+         takeIO (cqe);
+         status := Status_Field (cqe.status);
+         if Queue_Identifier (cqe.sqId) /= IO_Queue then
+            found := No_Match;
+         else
+            NVMe_Command_Ids.Retire (commands, Command_Identifier (cqe.cid), found);
+         end if;
+         case found.Kind is
+            when Foreign =>
+               foreignCompletions := foreignCompletions + 1;
+            when Late =>
+               lateCompletions := lateCompletions + 1;
+            when Current =>
+               declare
+                  S : Async_Slot renames found.Slot;
+               begin
+                  if Async_Slots (S).In_Use and then not Async_Slots (S).Done then
+                     if Succeeded (status) then
+                        if Async_Slots (S).Opcode = IO_READ and then Async_Slots (S).Bytes > 0 then
+                           declare
+                              N      : constant Natural := Natural (Async_Slots (S).Bytes);
+                              --  SEC-025: device DMA slot buffer owned by nvme.drv.
+                              srcBuf : String (1 .. N) with Import,
+                                Address => System.Storage_Elements.To_Address
+                                  (Integer_Address (DMA_VIRT_BASE + slotDmaOffset (S)));
+                              --  SEC-025: own write into driver-owned read arena for current slot.
+                              dstBuf : String (1 .. N) with Import,
+                                Address => Async_Slots (S).Buffer;
+                           begin
+                              dstBuf := srcBuf;
+                           end;
+                        end if;
+                        Async_Slots (S).Moved  := Async_Slots (S).Bytes;
+                        Async_Slots (S).Passed := True;
+                     else
+                        Async_Slots (S).Moved  := 0;
+                        Async_Slots (S).Passed := False;
+                     end if;
+                     Async_Slots (S).Done := True;
+                  end if;
+               end;
+         end case;
+      end loop;
+   end Poll_Completions;
+
+   procedure Collect_Async
+     (Slot   : Async_Slot;
+      Moved  : out Unsigned_64;
+      Passed : out Boolean)
+   is
+   begin
+      Moved  := Async_Slots (Slot).Moved;
+      Passed := Async_Slots (Slot).Passed;
+      Async_Slots (Slot) := (others => <>);
+   end Collect_Async;
+
+   procedure Cancel_Async (Slot : Async_Slot) is
+      Need_Recover : Boolean;
+   begin
+      if commands (Slot).State = Busy then
+         NVMe_Command_Ids.Expire (commands, Slot);
+         expiredCommands := expiredCommands + 1;
+      end if;
+      --  Clear the cancelled slot immediately so In_Use and Buffer are never
+      --  retained after Block_Driver cancels without calling Collect_Async.
+      Async_Slots (Slot) := (others => <>);
+      Need_Recover := Any_Busy (commands) or else commands (Slot).State = Expired;
+      if Need_Recover then
+         recover;
+         for S in Async_Slot loop
+            if Async_Slots (S).In_Use and then not Async_Slots (S).Done then
+               Async_Slots (S).Buffer := System.Null_Address;
+               Async_Slots (S).Moved  := 0;
+               Async_Slots (S).Passed := False;
+               Async_Slots (S).Done   := True;
+            end if;
+         end loop;
+      end if;
+   end Cancel_Async;
+
 end NVMe;

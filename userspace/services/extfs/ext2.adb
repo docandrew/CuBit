@@ -205,4 +205,13 @@ package body Ext2 is
       result     : out Admission_Result)
      renames Ext2.Admission.initBlockDevice;
 
+   procedure Rebind_Session
+     (fs         : in out Filesystem;
+      endpoint   : CuBit.Handles.Endpoint;
+      loan       : CuBit.Memory_Loans.Buffer;
+      grantBuf   : System.Address;
+      grantBytes : Unsigned_32;
+      ok         : out Boolean)
+     renames Ext2.Admission.Rebind_Session;
+
 end Ext2;

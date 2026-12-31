@@ -7,6 +7,7 @@
 --  FAT32 volumes (see the spec).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with Ada.Unchecked_Deallocation;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Block_Devices; use CuBit.Block_Devices;
@@ -44,7 +45,7 @@ package body Fat32 is
    Directory_Type      : constant Unsigned_16 := 8#04#;
    Regular_Type        : constant Unsigned_16 := 8#10#;
 
-   function Ext2_Type (Item : Ext2_Inodes.Inode) return Unsigned_16 is
+   function Ext2_Type (Item : Inode) return Unsigned_16 is
      (Shift_Right (Item.typeAndPermissions, Mode_Type_Shift));
 
    Requests_Total, Barriers_Total : Unsigned_64 := 0;
@@ -95,6 +96,32 @@ package body Fat32 is
       Used   : Natural := 0;          --  keys in use, removed marks included
    end record;
    First_Objects : constant := 1024;
+
+   procedure Free_Cache is new Ada.Unchecked_Deallocation (Cache_Store, Cache_Access);
+   procedure Free_Object_Array is new Ada.Unchecked_Deallocation (Object_Array, Object_Array_Access);
+   procedure Free_Key_Array is new Ada.Unchecked_Deallocation (Key_Array, Key_Access);
+   procedure Free_Number_Array is new Ada.Unchecked_Deallocation (Number_Array, Number_Access);
+   procedure Free_Object_Store is new Ada.Unchecked_Deallocation (Object_Store, Object_Access);
+
+   procedure Release_Resources (V : in out Volume) is
+   begin
+      V.Mounted := False;
+      if V.Cache /= null then
+         Free_Cache (V.Cache);
+      end if;
+      if V.Objects /= null then
+         if V.Objects.Items /= null then
+            Free_Object_Array (V.Objects.Items);
+         end if;
+         if V.Objects.Keys /= null then
+            Free_Key_Array (V.Objects.Keys);
+         end if;
+         if V.Objects.Values /= null then
+            Free_Number_Array (V.Objects.Values);
+         end if;
+         Free_Object_Store (V.Objects);
+      end if;
+   end Release_Resources;
 
    function Number_Of (Index : Positive) return Unsigned_32 is (Unsigned_32 (Index) + 1);
    function Index_Of (Number : Unsigned_32) return Natural is
@@ -148,8 +175,8 @@ package body Fat32 is
 
    --  Rebuild the key table at Length (removed marks dropped).
    procedure Rehash (Store : in out Object_Store; Length : Positive) is
-      Old_Keys : constant Key_Access := Store.Keys;
-      Old_Values : constant Number_Access := Store.Values;
+      Old_Keys   : Key_Access := Store.Keys;
+      Old_Values : Number_Access := Store.Values;
    begin
       Store.Keys := new Key_Array'(0 .. Length - 1 => Empty_Key);
       Store.Values := new Number_Array'(0 .. Length - 1 => 0);
@@ -160,6 +187,10 @@ package body Fat32 is
                Place_Key (Store, Old_Keys (I), Old_Values (I));
             end if;
          end loop;
+         Free_Key_Array (Old_Keys);
+      end if;
+      if Old_Values /= null then
+         Free_Number_Array (Old_Values);
       end if;
    end Rehash;
 
@@ -637,6 +668,7 @@ package body Fat32 is
    procedure Retire (V : in out Volume) is
    begin
       V.Quarantine := True;
+      Release_Resources (V);
    end Retire;
 
    --  FAT[1]'s clean bit in every current FAT.
@@ -769,10 +801,11 @@ package body Fat32 is
    --  Objects
    ---------------------------------------------------------------------------
    procedure Grow_Objects (Store : in out Object_Store) is
-      Old : constant Object_Array_Access := Store.Items;
+      Old : Object_Array_Access := Store.Items;
    begin
       Store.Items := new Object_Array (1 .. Old'Length * 2);
       Store.Items (1 .. Old'Length) := Old.all;
+      Free_Object_Array (Old);
    end Grow_Objects;
 
    function Object_At (V : Volume; Number : Unsigned_32) return Natural is
@@ -2802,6 +2835,7 @@ package body Fat32 is
                Transfer (Candidate, False, First_Sector + Sector_Number (Done_Sectors), N,
                          Ahead_Buffer'Address, OK);
                if not OK then
+                  Release_Resources (Candidate);
                   Result := Device_Error;
                   return;
                end if;
@@ -2824,6 +2858,7 @@ package body Fat32 is
          if Candidate.G.Info_Sector /= 0 then
             Read_Sector (Candidate, Candidate.G.Info_Sector, Info_Sector_Data, OK);
             if not OK then
+               Release_Resources (Candidate);
                Result := Device_Error;
                return;
             end if;
@@ -2836,6 +2871,7 @@ package body Fat32 is
          --  Clean, error-free and on a writable device: read-write.
          Get_Entry (Candidate, Volume_Flags_Cluster, Flags, OK);
          if not OK then
+            Release_Resources (Candidate);
             Result := Device_Error;
             return;
          end if;
@@ -2854,6 +2890,7 @@ package body Fat32 is
       begin
          Measure (Candidate, Candidate.G.Root, Length, Tail, S);
          if S /= Done then
+            Release_Resources (Candidate);
             Result := (if S = Device_Error then Device_Error else Invalid_Filesystem);
             debugPrint ("FAT32: root directory chain is broken" & ASCII.LF);
             return;
@@ -2869,5 +2906,56 @@ package body Fat32 is
       V := Candidate;
       Result := Admitted;
    end Mount;
+
+   procedure Rebind_Session
+     (V            : in out Volume;
+      Endpoint     : CuBit.Handles.Endpoint;
+      Loan         : CuBit.Memory_Loans.Buffer;
+      Buffer       : System.Address;
+      Buffer_Bytes : Unsigned_32;
+      OK           : out Boolean)
+   is
+      Msg         : Message := NULL_MESSAGE;
+      Description : Device_Description;
+      Slot        : Unsigned_32;
+   begin
+      OK := False;
+      if not V.Mounted
+        or else not CuBit.Handles.Valid (Endpoint)
+        or else Buffer = System.Null_Address
+        or else Buffer_Bytes < Unsigned_32 (Sector_Bytes (V.G))
+      then
+         return;
+      end if;
+      Msg.tag := (label => OP_DESCRIBE_DEVICE, length => 0, protocol => 0, ipc => <>, reserved => 0);
+      Msg.tag := capCall (Endpoint, Msg, CuBit.Messages.Wait_Forever);
+      if Msg.tag.label /= REPLY_OK
+        or else Msg.tag.length /= 4
+        or else Msg.tag.protocol /= 0
+        or else Msg.tag.reserved /= 0
+        or else not Decode_Description
+          (Msg.words (0), Msg.words (1), Msg.words (2), Msg.words (3), Description)
+      then
+         return;
+      end if;
+      if Description.logicalBlockSize /= V.Device.description.logicalBlockSize
+        or else Description.blockCount < V.Device.firstBlock + V.Device.description.blockCount
+      then
+         return;
+      end if;
+      Description.blockCount := V.Device.description.blockCount;
+      Slot := CuBit.Block_Ring_Client.Slot_For (Endpoint);
+      if Slot = 0 then
+         return;
+      end if;
+      V.Device.endpoint    := Endpoint;
+      V.Device.loan        := Loan;
+      V.Device.grantBuffer := Buffer;
+      V.Device.Read_Buffer := CuBit.Block_Ring_Client.Read_Buffer_For (Slot, Buffer);
+      V.Device.grantBytes  := Buffer_Bytes;
+      V.Device.description := Description;
+      V.Device.Ring_Slot   := Slot;
+      OK := True;
+   end Rebind_Session;
 
 end Fat32;

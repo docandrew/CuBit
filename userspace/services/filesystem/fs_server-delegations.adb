@@ -7,7 +7,6 @@ with CuBit.Process_Calls;
 
 package body Fs_Server.Delegations is
 
-   use type Ext2.Write_Status;
    use type Codes.Dirty_Tag;
    use ASCII;
 
@@ -17,7 +16,7 @@ package body Fs_Server.Delegations is
    type Write_Error is record
       used  : Boolean := False;
       owner : Process_ID := No_Process;
-      key   : Inode_Identity := (Volume_Index'First, 0);
+      key   : Inode_Identity := (Volume_Index'First, VBP.No_Object);
    end record;
    MAX_WRITE_ERRORS : constant := 64;
    writeErrors : array (0 .. MAX_WRITE_ERRORS - 1) of Write_Error;
@@ -123,8 +122,8 @@ package body Fs_Server.Delegations is
             end if;
             inode := objectOf (key);
             version := versionOf (key);
-            size := Ext2.fileSize
-              (Open_Inodes.Value (inodeObjects, Open_Inodes.Owner_Index (slot)));
+            size := Open_Inodes.Value
+              (inodeObjects, Open_Inodes.Owner_Index (slot)).Size_Bytes;
             mode := (if writeDelegated (slot) then FQ.Write_Delegation
                      else FQ.Read_Delegation);
             CuBit.Barriers.Write_Barrier;
@@ -217,29 +216,35 @@ package body Fs_Server.Delegations is
         (handle >= 0 and then
          (if single >= 0 then handle = single
           else writeDelegated (handle) and then
-               files (handle).filesystemKind = EXT2_FILESYSTEM));
+               files (handle).filesystemKind = BACKEND_FILESYSTEM));
 
       --  Write harvestBuffer (0 .. length - 1) at offset through slot; then
       --  free the items first .. last whose words did not move (none if
       --  last < first).
       procedure writeRun (slot : Handle_Slot; offset : Unsigned_64; length : Natural;
                           first, last : Integer) is
-         currentInode : Ext2.Inode := Open_Inodes.Value
+         currentAttr : VBP.Object_Attr_Record := Open_Inodes.Value
            (inodeObjects, Open_Inodes.Owner_Index (slot));
-         written : Unsigned_64;
-         status : Ext2.Write_Status;
+         written     : Unsigned_64;
+         newSize     : Unsigned_64;
+         newMtime    : Unsigned_64;
+         replyLabel  : Unsigned_32;
       begin
          if length = 0 or else first < 0 or else last < first then
             return;
          end if;
-         Fs_Volumes.writeData
+         Fs_Volumes.Write_Data
            (Contexts (files (slot).volume).Fs, files (slot).inodeNum,
-            currentInode, offset, harvestBuffer'Address, Unsigned_64 (length),
-            written, status);
-         Open_Inodes.Replace
-           (inodeObjects, Open_Inodes.Owner_Index (slot), currentInode);
-         noteModified (slot);
-         if status /= Ext2.Write_Complete or else written /= Unsigned_64 (length) then
+            offset, harvestBuffer'Address, Unsigned_64 (length),
+            written, newSize, newMtime, replyLabel);
+         if written > 0 or else replyLabel = REPLY_OK then
+            currentAttr.Size_Bytes   := newSize;
+            currentAttr.Modified_Sec := newMtime;
+            Open_Inodes.Replace
+              (inodeObjects, Open_Inodes.Owner_Index (slot), currentAttr);
+            noteModified (slot);
+         end if;
+         if replyLabel /= REPLY_OK or else written /= Unsigned_64 (length) then
             writebackFailed (slot) := True;
          end if;
          for k in first .. last loop
@@ -376,7 +381,7 @@ package body Fs_Server.Delegations is
       q : constant Client_Queue_Count := queueOf (files (slot).ownerPID);
    begin
       if q /= No_Client_Queue and then clientQueues (q).dirty /= System.Null_Address and then
-        files (slot).filesystemKind = EXT2_FILESYSTEM
+        files (slot).filesystemKind = BACKEND_FILESYSTEM
       then
          harvestEntries (q, slot);
       end if;

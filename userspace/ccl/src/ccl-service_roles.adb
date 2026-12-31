@@ -234,6 +234,15 @@ package body CCL.Service_Roles with SPARK_Mode is
       elsif Name = "devmgr-guest-tools" then
          ID := 81;
          Tier := TCB_Hardware;
+      elsif Name = "extfs" then
+         ID := 82;
+         Tier := TCB_Hardware;
+      elsif Name = "fat32" then
+         ID := 83;
+         Tier := TCB_Hardware;
+      elsif Name = "bcachefs-backend" then
+         ID := 84;
+         Tier := TCB_Hardware;
       else
          Found := False;
       end if;

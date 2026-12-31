@@ -11,13 +11,13 @@ with Ada.Unchecked_Deallocation;
 with Memory_Object_ABI;
 with SPARKNaCl;
 with SPARKTLSCrypto.Hashing.SHA384;
-with CuBit.Block_Ring_Client;
 with CuBit.Console_Route;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Monotonic;
 with Domain_Identities;
 with Fs_Attachments;
+with Fs_Volumes;
 with Service_Handoff_ABI;
 with FS_Handoff_ABI;
 with Fs_Server.Delegations;
@@ -37,7 +37,6 @@ package body Fs_Server.Handoff is
 
    use type SHA.Handoff_Phase, SHA.Decode_Status;
    use type Memory_Object_ABI.Outcome;
-   use type Ext2.Flush_Status, Ext2.Read_Status;
    use type IPC.Reply_Outcome;
 
    Page_Bytes : constant := 4096;
@@ -46,13 +45,13 @@ package body Fs_Server.Handoff is
    Exit_Requested  : Boolean := False;
    Standby_Capsule : MO.Memory := MO.No_Memory;
 
-   --  Attached volume endpoints mapped 1..Exported_Endpoint_Count during export.
-   Exported_Endpoints      : array (1 .. FHA.Max_Volumes) of CuBit.Handles.Endpoint :=
+   --  Attached block & backend endpoints mapped 1..Exported_Endpoint_Count during export.
+   Exported_Endpoints      : array (1 .. FHA.Max_Exported_Endpoints) of CuBit.Handles.Endpoint :=
      [others => CuBit.Handles.No_Endpoint];
-   Exported_Endpoint_Count : Natural range 0 .. FHA.Max_Volumes := 0;
+   Exported_Endpoint_Count : Natural range 0 .. FHA.Max_Exported_Endpoints := 0;
 
    --  Endpoints staged into a successor prior to Op_Handoff_Adopt.
-   Adopted_Endpoints : array (1 .. FHA.Max_Volumes) of CuBit.Handles.Endpoint :=
+   Adopted_Endpoints : array (1 .. FHA.Max_Exported_Endpoints) of CuBit.Handles.Endpoint :=
      [others => CuBit.Handles.No_Endpoint];
 
    function isQuiesced return Boolean is
@@ -117,14 +116,14 @@ package body Fs_Server.Handoff is
 
    procedure handleHandoffExport (sender : Process_ID; msg : Message) is
       OK : Boolean;
-      Status : Ext2.Flush_Status;
-      Active_Handles : Natural := 0;
-      Gone_Count     : Natural := 0;
-      Orph_Count     : Natural := 0;
-      Lock_Items     : FHA.Lock_Record_Array (1 .. FHA.Max_Locks);
-      Lock_Count     : Natural := 0;
-      Vol_Count      : constant Natural := Natural (Volume_List.Count (Volumes));
-      Vol_Ep_Slot    : array (Volume_Index) of Unsigned_16 := [others => 0];
+      Active_Handles  : Natural := 0;
+      Gone_Count      : Natural := 0;
+      Orph_Count      : Natural := 0;
+      Lock_Items      : FHA.Lock_Record_Array (1 .. FHA.Max_Locks);
+      Lock_Count      : Natural := 0;
+      Vol_Count       : constant Natural := Natural (Volume_List.Count (Volumes));
+      Vol_Ep_Slot     : array (Volume_Index) of Unsigned_16 := [others => 0];
+      Backend_Ep_Slot : array (Fs_Volumes.Backend_Slot) of Unsigned_16 := [others => 0];
    begin
       if not isProcmgrSystem (sender, msg) then
          Replies.sendReply (sender, REPLY_ACCESS_DENIED, 0);
@@ -153,15 +152,32 @@ package body Fs_Server.Handoff is
       Watches.settleWatches;
 
       for V in 1 .. Volume_List.Count (Volumes) loop
-         if Contexts (V).Status = Admitted and then Fs_Volumes.dirtyBlocks (Contexts (V).Fs) then
-            Fs_Volumes.Flush (Contexts (V).Fs, Status);
-            if Status /= Ext2.Flush_Complete then
-               debugPrint ("FS Handoff: flush failed on volume " &
-                           Volume_List.Name (Volumes, V) & "; aborting export" & LF);
-               SHA.Resume_From_Standby (Phase, OK);
-               Replies.sendReply (sender, REPLY_IO_ERROR, 0);
-               return;
-            end if;
+         if Contexts (V).Status = Admitted then
+            declare
+               Stat       : VBP.Volume_Stat_Record;
+               Stat_Label : Unsigned_32;
+               Dirty      : Boolean;
+               Flush_Lbl  : Unsigned_32;
+            begin
+               Fs_Volumes.Stat_Volume (Contexts (V).Fs, Stat, Stat_Label);
+               if Stat_Label /= REPLY_OK then
+                  debugPrint ("FS Handoff: stat failed on volume " &
+                              Volume_List.Name (Volumes, V) & "; aborting export" & LF);
+                  SHA.Resume_From_Standby (Phase, OK);
+                  Replies.sendReply (sender, REPLY_IO_ERROR, 0);
+                  return;
+               end if;
+               if Stat.Dirty_Flag /= 0 then
+                  Fs_Volumes.Flush_Volume (Contexts (V).Fs, VBP.Flush_Sync, Dirty, Flush_Lbl);
+                  if Flush_Lbl /= REPLY_OK then
+                     debugPrint ("FS Handoff: flush failed on volume " &
+                                 Volume_List.Name (Volumes, V) & "; aborting export" & LF);
+                     SHA.Resume_From_Standby (Phase, OK);
+                     Replies.sendReply (sender, REPLY_IO_ERROR, 0);
+                     return;
+                  end if;
+               end if;
+            end;
          end if;
       end loop;
 
@@ -171,12 +187,24 @@ package body Fs_Server.Handoff is
          declare
             Ep : constant CuBit.Handles.Endpoint := Binding (Volumes, V).Endpoint;
          begin
-            if CuBit.Handles.Valid (Ep) and then Exported_Endpoint_Count < FHA.Max_Volumes then
+            if CuBit.Handles.Valid (Ep)
+              and then Exported_Endpoint_Count < FHA.Max_Exported_Endpoints
+            then
                Exported_Endpoint_Count := Exported_Endpoint_Count + 1;
                Exported_Endpoints (Exported_Endpoint_Count) := Ep;
                Vol_Ep_Slot (V) := Unsigned_16 (Exported_Endpoint_Count);
             end if;
          end;
+      end loop;
+
+      for S in Fs_Volumes.Backend_Slot loop
+         if Fs_Volumes.Backend_Present (S)
+           and then Exported_Endpoint_Count < FHA.Max_Exported_Endpoints
+         then
+            Exported_Endpoint_Count := Exported_Endpoint_Count + 1;
+            Exported_Endpoints (Exported_Endpoint_Count) := Fs_Volumes.Backend_Endpoint (S);
+            Backend_Ep_Slot (S) := Unsigned_16 (Exported_Endpoint_Count);
+         end if;
       end loop;
 
       for slot in files'Range loop
@@ -188,7 +216,7 @@ package body Fs_Server.Handoff is
          end if;
       end loop;
       for I in orphans'Range loop
-         if orphans (I).number /= 0 then
+         if orphans (I).number /= VBP.No_Object then
             Orph_Count := Orph_Count + 1;
          end if;
       end loop;
@@ -298,6 +326,9 @@ package body Fs_Server.Handoff is
                   end if;
                   if Contexts (V).Status = Admitted then
                      Flags := Flags or FHA.Vol_Flag_Admitted;
+                     Rec.Backend_Kind    := VBP.To_Wire (Contexts (V).Fs.Kind);
+                     Rec.Backend_Ep_Slot := Backend_Ep_Slot (Contexts (V).Fs.Slot);
+                     Rec.Mount_ID        := Unsigned_64 (Contexts (V).Fs.ID);
                   end if;
                   Rec.Volume_Index := Unsigned_32 (V);
                   Rec.Name_Length := Name'Length;
@@ -323,6 +354,7 @@ package body Fs_Server.Handoff is
                   declare
                      F : FileEntry renames files (slot);
                      Flags : Unsigned_8 := 0;
+                     H_Kind : Unsigned_8;
                   begin
                      if F.active then
                         Flags := Flags or FHA.Handle_Flag_Active;
@@ -333,16 +365,33 @@ package body Fs_Server.Handoff is
                      if parkedIdle (slot) then
                         Flags := Flags or FHA.Handle_Flag_Parked_Idle;
                      end if;
+                     case F.filesystemKind is
+                        when CPIO_ARCHIVE       => H_Kind := FHA.FS_Kind_CPIO;
+                        when ISO_FILESYSTEM     => H_Kind := FHA.FS_Kind_ISO;
+                        when NINEP_FILESYSTEM   => H_Kind := FHA.FS_Kind_NineP;
+                        when BACKEND_FILESYSTEM =>
+                           if F.volume <= Volume_List.Count (Volumes)
+                             and then Contexts (F.volume).Status = Admitted
+                           then
+                              case Contexts (F.volume).Fs.Kind is
+                                 when VBP.Backend_Ext2 | VBP.Backend_Ext3 => H_Kind := FHA.FS_Kind_EXT2;
+                                 when VBP.Backend_FAT32                   => H_Kind := FHA.FS_Kind_FAT32;
+                                 when VBP.Backend_Bcachefs                => H_Kind := FHA.FS_Kind_Bcachefs;
+                              end case;
+                           else
+                              H_Kind := FHA.FS_Kind_EXT2;
+                           end if;
+                     end case;
                      FHA.Encode_Handle_Record
                        (Buf, Cursor,
                         (Slot            => Unsigned_32 (slot),
                          Generation      => Unsigned_32 (F.generation),
-                         Filesystem_Kind => Unsigned_8 (Filesystem_Kind'Pos (F.filesystemKind)),
+                         Filesystem_Kind => H_Kind,
                          Object_Kind     => Unsigned_8 (Open_Object_Kind'Pos (F.objectKind)),
                          Open_Rights     => F.openRights,
                          Flags           => Flags,
                          Volume_Index    => Unsigned_32 (F.volume),
-                         Inode_Num       => F.inodeNum,
+                         Inode_Num       => Unsigned_64 (F.inodeNum),
                          CPIO_File_Idx   => Unsigned_32 (F.cpioFileIdx),
                          Offset          => F.offset,
                          Owner_PID       => To_Word (F.ownerPID)));
@@ -368,11 +417,11 @@ package body Fs_Server.Handoff is
             --  Encode Orphans section
             Cursor := Sec_Orp_Off;
             for I in orphans'Range loop
-               if orphans (I).number /= 0 then
+               if orphans (I).number /= VBP.No_Object then
                   FHA.Encode_Orphan_Record
                     (Buf, Cursor,
                      (Volume_Index => Unsigned_32 (orphans (I).volume),
-                      Inode_Num    => orphans (I).number));
+                      Inode_Num    => Unsigned_64 (orphans (I).number)));
                   Cursor := Cursor + FHA.Orphan_Record_Bytes;
                end if;
             end loop;
@@ -446,7 +495,7 @@ package body Fs_Server.Handoff is
             Sent (I) := IPC.Copied
               (CuBit.Handles.Copy
                  (Exported_Endpoints (Start_Idx + I - 1),
-                  CuBit.Handles.Read_Write));
+                  (Read => True, Write => True, Grant => True, others => False)));
          end loop;
          Reply_Msg.tag :=
            (label => REPLY_OK, length => 1, protocol => 0, ipc => <>, reserved => 0);
@@ -467,24 +516,31 @@ package body Fs_Server.Handoff is
          return;
       end if;
 
-      if msg.words (0) >= Unsigned_64 (FHA.Max_Volumes) then
+      if msg.words (0) >= Unsigned_64 (FHA.Max_Exported_Endpoints) then
          Replies.sendReply (sender, REPLY_ERR, 0);
          return;
       end if;
 
       Start_Idx := Natural (msg.words (0)) + 1;
       Offered := IPC.Take_Offered (sender, IPC.Max_Message_Handles);
-      if Offered.Count = 0 or else Start_Idx + Offered.Count - 1 > FHA.Max_Volumes then
+      if Offered.Count = 0 or else Start_Idx + Offered.Count - 1 > FHA.Max_Exported_Endpoints then
          Replies.sendReply (sender, REPLY_ERR, 0);
          return;
       end if;
 
       for I in 1 .. Offered.Count loop
          declare
-            Acc : constant IPC.Accepted_Endpoint :=
+            Acc          : constant IPC.Accepted_Endpoint :=
               IPC.Accept_Endpoint (IPC.Carried_At (Offered, I));
+            Ignore_Close : IPC.Close_Result;
          begin
             if not Acc.OK then
+               for J in Start_Idx .. Start_Idx + I - 2 loop
+                  if CuBit.Handles.Valid (Adopted_Endpoints (J)) then
+                     Ignore_Close := IPC.Close (Adopted_Endpoints (J));
+                     Adopted_Endpoints (J) := CuBit.Handles.No_Endpoint;
+                  end if;
+               end loop;
                Replies.sendReply (sender, REPLY_ERR, 0);
                return;
             end if;
@@ -636,7 +692,29 @@ package body Fs_Server.Handoff is
                               return;
                            end if;
                         end if;
-                        if VR.Endpoint_Slot in 1 .. FHA.Max_Volumes
+                        if VR.Backend_Ep_Slot in 1 .. FHA.Max_Exported_Endpoints
+                          and then CuBit.Handles.Valid (Adopted_Endpoints (Natural (VR.Backend_Ep_Slot)))
+                          and then VR.Backend_Kind in 1 .. 4
+                        then
+                           declare
+                              BKind : VBP.Backend_Kind;
+                              BValid : Boolean;
+                              Reg_B : Boolean;
+                           begin
+                              VBP.From_Wire (VR.Backend_Kind, BKind, BValid);
+                              if BValid then
+                                 Fs_Volumes.Register_Backend
+                                   (Fs_Volumes.Slot_Of_Kind (BKind),
+                                    Adopted_Endpoints (Natural (VR.Backend_Ep_Slot)),
+                                    Reg_B);
+                                 if Reg_B then
+                                    Adopted_Endpoints (Natural (VR.Backend_Ep_Slot)) :=
+                                      CuBit.Handles.No_Endpoint;
+                                 end if;
+                              end if;
+                           end;
+                        end if;
+                        if VR.Endpoint_Slot in 1 .. FHA.Max_Exported_Endpoints
                           and then CuBit.Handles.Valid (Adopted_Endpoints (Natural (VR.Endpoint_Slot)))
                         then
                            if not CuBit.Handles.Valid (Binding (Volumes, Vol).Endpoint) then
@@ -647,7 +725,29 @@ package body Fs_Server.Handoff is
                               end if;
                            end if;
                            if (VR.Flags and FHA.Vol_Flag_Admitted) /= 0 then
-                              Storage.ensureVolume (Volume_Index (Vol), Adm);
+                              declare
+                                 BKind    : VBP.Backend_Kind;
+                                 BValid   : Boolean;
+                                 Restored : Boolean := False;
+                              begin
+                                 if VR.Mount_ID /= 0 and then VR.Backend_Kind in 1 .. 4 then
+                                    VBP.From_Wire (VR.Backend_Kind, BKind, BValid);
+                                    if BValid then
+                                       Fs_Volumes.Restore_Mount
+                                         (Contexts (Volume_Index (Vol)).Fs,
+                                          BKind,
+                                          VBP.Mount_ID (VR.Mount_ID),
+                                          Unsigned_64 (VR.Transfer_Pages),
+                                          Restored);
+                                       if Restored then
+                                          Contexts (Volume_Index (Vol)).Status := Admitted;
+                                       end if;
+                                    end if;
+                                 end if;
+                                 if not Restored then
+                                    Storage.ensureVolume (Volume_Index (Vol), Adm);
+                                 end if;
+                              end;
                            end if;
                         end if;
                         Restored_Vols := Restored_Vols + 1;
@@ -692,8 +792,9 @@ package body Fs_Server.Handoff is
                   Handles.restoreCursorAndClock (HM.Plain_Cursor, HM.Version_Clock);
                   for I in 1 .. Natural (HM.Handle_Count) loop
                      declare
-                        HR   : FHA.Handle_Record;
-                        Slot : Handle_Slot;
+                        HR      : FHA.Handle_Record;
+                        Slot    : Handle_Slot;
+                        FS_K    : Filesystem_Kind;
                      begin
                         FHA.Decode_Handle_Record (Buf, Pos, HR, OK);
                         if not OK then
@@ -702,13 +803,19 @@ package body Fs_Server.Handoff is
                         end if;
                         Pos := Pos + FHA.Handle_Record_Bytes;
                         Slot := Handle_Slot (HR.Slot);
+                        case HR.Filesystem_Kind is
+                           when FHA.FS_Kind_CPIO  => FS_K := CPIO_ARCHIVE;
+                           when FHA.FS_Kind_ISO   => FS_K := ISO_FILESYSTEM;
+                           when FHA.FS_Kind_NineP => FS_K := NINEP_FILESYSTEM;
+                           when others            => FS_K := BACKEND_FILESYSTEM;
+                        end case;
                         files (Slot) :=
                           (active         => (HR.Flags and FHA.Handle_Flag_Active) /= 0,
                            retired        => (HR.Flags and FHA.Handle_Flag_Retired) /= 0,
                            generation     => Codes.Generation (HR.Generation),
-                           filesystemKind => Filesystem_Kind'Val (Natural (HR.Filesystem_Kind)),
+                           filesystemKind => FS_K,
                            volume         => Volume_Index (HR.Volume_Index),
-                           inodeNum       => HR.Inode_Num,
+                           inodeNum       => VBP.Volume_Object_ID (HR.Inode_Num),
                            cpioFileIdx    => Natural (HR.CPIO_File_Idx),
                            hostHandle     => 0,
                            hostSize       => 0,
@@ -719,31 +826,36 @@ package body Fs_Server.Handoff is
                            objectKind     => Open_Object_Kind'Val (Natural (HR.Object_Kind)));
                         parkedIdle (Slot) := (HR.Flags and FHA.Handle_Flag_Parked_Idle) /= 0;
 
-                        --  Re-hydrate shared Open_Inodes entry for active ext2/FAT32 files
+                        --  Re-hydrate shared Open_Inodes & directory attributes from backend
                         if files (Slot).active
-                          and then files (Slot).filesystemKind = EXT2_FILESYSTEM
-                          and then files (Slot).objectKind = FILE_OBJECT
+                          and then files (Slot).filesystemKind = BACKEND_FILESYSTEM
                           and then files (Slot).volume <= Volume_List.Count (Volumes)
                           and then Contexts (files (Slot).volume).Status = Admitted
                         then
                            declare
-                              Ino : Ext2.Inode := Ext2.NULL_INODE;
-                              Rd  : Ext2.Read_Status;
-                              Att : Open_Inodes.Attach_Result;
+                              Attr : VBP.Object_Attr_Record := VBP.Null_Object_Attr;
+                              St   : Unsigned_32;
+                              Att  : Open_Inodes.Attach_Result;
                               use type Open_Inodes.Attach_Result;
                            begin
-                              Fs_Volumes.readInode
+                              Fs_Volumes.Stat_Object
                                 (Contexts (files (Slot).volume).Fs,
-                                 files (Slot).inodeNum, Ino, Rd);
-                              if Rd = Ext2.Read_Complete then
-                                 Open_Inodes.Attach
-                                   (inodeObjects,
-                                    Open_Inodes.Owner_Index (Slot),
-                                    (files (Slot).volume, files (Slot).inodeNum),
-                                    Ino, Att, Open_Inodes.Allow_Sharing);
-                                 if Att not in Open_Inodes.Created | Open_Inodes.Shared then
-                                    debugPrint ("FS Handoff: Open_Inodes re-hydrate warning on slot" &
-                                                Handle_Slot'Image (Slot) & LF);
+                                 files (Slot).inodeNum, Attr, St);
+                              if St = REPLY_OK then
+                                 if files (Slot).objectKind = FILE_OBJECT then
+                                    Open_Inodes.Attach
+                                      (inodeObjects,
+                                       Open_Inodes.Owner_Index (Slot),
+                                       (files (Slot).volume, files (Slot).inodeNum),
+                                       Attr, Att, Open_Inodes.Allow_Sharing);
+                                    if Att not in Open_Inodes.Created | Open_Inodes.Shared then
+                                       debugPrint ("FS Handoff: Open_Inodes re-hydrate warning on slot" &
+                                                   Handle_Slot'Image (Slot) & LF);
+                                    end if;
+                                 elsif files (Slot).objectKind = DIRECTORY_OBJECT
+                                   and then Slot < EXTENDED_HANDLES
+                                 then
+                                    extras (Slot).directoryInode := Attr;
                                  end if;
                               end if;
                            end;
@@ -794,7 +906,8 @@ package body Fs_Server.Handoff is
                         return;
                      end if;
                      Pos := Pos + FHA.Orphan_Record_Bytes;
-                     orphans (I - 1) := (Volume_Index (ORec.Volume_Index), ORec.Inode_Num);
+                     orphans (I - 1) :=
+                       (Volume_Index (ORec.Volume_Index), VBP.Volume_Object_ID (ORec.Inode_Num));
                      orphanCount := orphanCount + 1;
                   end loop;
                end;
@@ -903,13 +1016,12 @@ package body Fs_Server.Handoff is
    end Ordinal_Image;
 
    procedure handleRebindStorage (sender : Process_ID; msg : Message) is
-      Device  : Unsigned_64;
-      Ordinal : Fs_Attachments.Device_Ordinal;
-      Volume  : Volume_Reference := No_Volume;
-      Old_Ep  : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
-      Rebound : Boolean := False;
-      Status  : Ext2.Flush_Status;
-      Adm     : Admission_Result;
+      Device       : Unsigned_64;
+      Ordinal      : Fs_Attachments.Device_Ordinal;
+      Volume       : Volume_Reference := No_Volume;
+      Old_Ep       : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
+      Rebound      : Boolean := False;
+      Rebind_Lbl   : Unsigned_32 := REPLY_OK;
       Ignore_Close : IPC.Close_Result;
    begin
       if sender = No_Process
@@ -948,11 +1060,11 @@ package body Fs_Server.Handoff is
             return;
          end if;
 
-         --  Flush dirty blocks on the old driver before switching endpoints,
-         --  leaving every open client FileEntry handle completely untouched!
-         if Contexts (Volume).Status = Admitted and then Fs_Volumes.dirtyBlocks (Contexts (Volume).Fs) then
-            Fs_Volumes.Flush (Contexts (Volume).Fs, Status);
-            if Status /= Ext2.Flush_Complete then
+         --  Tell the owning backend to flush and transparently rebind its block
+         --  ring to the successor block driver while keeping mount & handles live.
+         if Contexts (Volume).Status = Admitted then
+            Fs_Volumes.Rebind_Volume (Contexts (Volume).Fs, Offered.Value, Rebind_Lbl);
+            if Rebind_Lbl /= REPLY_OK then
                Ignore_Close := IPC.Close (Offered.Value);
                Replies.sendReply (sender, REPLY_IO_ERROR, 0);
                return;
@@ -967,22 +1079,7 @@ package body Fs_Server.Handoff is
          end if;
 
          if CuBit.Handles.Valid (Old_Ep) then
-            CuBit.Block_Ring_Client.Close_For_Endpoint (Old_Ep);
             Ignore_Close := IPC.Close (Old_Ep);
-         end if;
-         if CuBit.Memory_Loans.Ready (Contexts (Volume).Loan) then
-            CuBit.Memory_Loans.Close (Contexts (Volume).Loan);
-            Contexts (Volume).Buffer := System.Null_Address;
-         end if;
-
-         --  Re-open block ring and session against successor block driver.
-         Contexts (Volume).Status := Provider_Not_Ready;
-         Storage.ensureVolume (Volume_Index (Volume), Adm);
-         if Adm /= Admitted then
-            debugPrint ("FS Rebind: successor block driver admission failed on " &
-                        Volume_List.Name (Volumes, Volume) & LF);
-            Replies.sendReply (sender, REPLY_IO_ERROR, 0);
-            return;
          end if;
 
          debugPrint ("FS Rebind: seamlessly switched " &
@@ -994,7 +1091,10 @@ package body Fs_Server.Handoff is
    end handleRebindStorage;
 
    procedure handleFlushStorage (sender : Process_ID; msg : Message) is
-      Status : Ext2.Flush_Status;
+      Stat      : VBP.Volume_Stat_Record;
+      Stat_Lbl  : Unsigned_32;
+      Dirty     : Boolean;
+      Flush_Lbl : Unsigned_32;
    begin
       if sender = No_Process
         or else (sender /= Registered_Driver (DRIVER_DEVMGR)
@@ -1011,11 +1111,18 @@ package body Fs_Server.Handoff is
          end if;
       end loop;
       for V in 1 .. Volume_List.Count (Volumes) loop
-         if Contexts (V).Status = Admitted and then Fs_Volumes.dirtyBlocks (Contexts (V).Fs) then
-            Fs_Volumes.Flush (Contexts (V).Fs, Status);
-            if Status /= Ext2.Flush_Complete then
+         if Contexts (V).Status = Admitted then
+            Fs_Volumes.Stat_Volume (Contexts (V).Fs, Stat, Stat_Lbl);
+            if Stat_Lbl /= REPLY_OK then
                Replies.sendReply (sender, REPLY_IO_ERROR, 0);
                return;
+            end if;
+            if Stat.Dirty_Flag /= 0 then
+               Fs_Volumes.Flush_Volume (Contexts (V).Fs, VBP.Flush_Sync, Dirty, Flush_Lbl);
+               if Flush_Lbl /= REPLY_OK then
+                  Replies.sendReply (sender, REPLY_IO_ERROR, 0);
+                  return;
+               end if;
             end if;
          end if;
       end loop;

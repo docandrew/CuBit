@@ -35,7 +35,7 @@ package body CuBit.Foundation.Block_Driver is
 
    No_Ring : constant BRL.Ring_Count := 0;
 
-   Busy_Poll_Window_Microseconds : constant RT.Microseconds := 50;
+   Busy_Poll_Window_Microseconds : constant RT.Microseconds := 400;
    Max_Drain_Per_Ring            : constant := 16;
 
    type Ring_Session is limited record

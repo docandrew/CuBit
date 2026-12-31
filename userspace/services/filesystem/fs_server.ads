@@ -32,8 +32,8 @@ with CuBit.Filesystem_Queues;
 with CuBit.Filesystems; use CuBit.Filesystems;
 with CuBit.Channels;
 with CuBit.Directory_Paths;
+with CuBit.Volume_Backend_Protocol;
 with Cpio;
-with Ext2;
 with Fs_Volumes;
 with ISO_Records;
 with Shared_Objects;
@@ -52,8 +52,11 @@ package Fs_Server is
    --  steps, and one handler per message label.
 
    --  Startup: the boot image devmgr mapped (0: none) and the volumes.
+   procedure Register_Backends;
    procedure Mount_Boot_Image (Address, Size : Unsigned_64);
    procedure Register_Volumes (OK : out Boolean);
+   --  devmgr/procmgr dynamically attaches a volume backend service endpoint.
+   procedure Attach_Backend (Sender : Process_ID; Msg : Message);
    --  devmgr attaches a block driver's endpoint (Fs_Attachments).
    procedure Attach_Storage (Sender : Process_ID; Msg : Message);
    --  devmgr detaches a block device that went away (FS-034).
@@ -130,6 +133,8 @@ private
    package Codes renames Fs_Handle_Codes;
    package FQ renames CuBit.Filesystem_Queues;
    package FQueues renames CuBit.Filesystem_Queues.Queues;
+   package VBP renames CuBit.Volume_Backend_Protocol;
+   use type VBP.Volume_Object_ID;
 
    --  Maximum open files. Handle slots below EXTENDED_HANDLES also carry
    --  directory and optical-file state (extras); regular files use the
@@ -142,23 +147,23 @@ private
    subtype Handle_Slot is Natural range 0 .. MAX_OPEN_FILES - 1;
 
    --  Filesystem format is independent of the block provider.
-   type Filesystem_Kind is (CPIO_ARCHIVE, ISO_FILESYSTEM, EXT2_FILESYSTEM, NINEP_FILESYSTEM);
+   type Filesystem_Kind is (CPIO_ARCHIVE, ISO_FILESYSTEM, BACKEND_FILESYSTEM, NINEP_FILESYSTEM);
 
    type Inode_Identity is record
       volume : Volume_Index;
-      number : Unsigned_32;
+      number : VBP.Volume_Object_ID;
    end record;
    function identityHash (Key : Inode_Identity) return Unsigned_32 is
-     (Codes.Identity_Hash (Key.volume, Key.number));
+     (Codes.Identity_Hash_64 (Key.volume, Unsigned_64 (Key.number)));
    package Open_Inodes is new Shared_Objects
      (Capacity => MAX_OPEN_FILES, Object_Key => Inode_Identity,
-      Empty_Key => (Volume_Index'First, 0), Object_Value => Ext2.Inode,
-      Empty_Value => Ext2.NULL_INODE, Hash => identityHash);
+      Empty_Key => (Volume_Index'First, VBP.No_Object), Object_Value => VBP.Object_Attr_Record,
+      Empty_Value => VBP.Null_Object_Attr, Hash => identityHash);
    inodeObjects : Open_Inodes.State;
 
-   --  The volume-and-inode identity of an open object (Fs_Handle_Codes).
+   --  The volume-and-object identity of an open object (Fs_Handle_Codes).
    function objectOf (key : Inode_Identity) return Unsigned_64 is
-     (Codes.Object_Id (key.volume, key.number));
+     (Codes.Object_Id_64 (key.volume, Unsigned_64 (key.number)));
 
    type Open_Object_Kind is (FILE_OBJECT, DIRECTORY_OBJECT);
 
@@ -169,7 +174,7 @@ private
       generation  : Codes.Generation := Codes.First_Generation;
       filesystemKind     : Filesystem_Kind  := CPIO_ARCHIVE;
       volume      : Volume_Index := Volume_Index'First;
-      inodeNum    : Unsigned_32  := 0;      --  ext2 only
+      inodeNum    : VBP.Volume_Object_ID := VBP.No_Object; --  volume-backend object ID
       cpioFileIdx : Natural      := 0;      --  cpio only
       hostHandle  : Unsigned_32  := 0;      --  virtio-9p remote handle ID
       hostSize    : Unsigned_64  := 0;      --  virtio-9p cached file size
@@ -200,7 +205,7 @@ private
 
    --  Directory and optical-file handles (slots below EXTENDED_HANDLES).
    type Extra_Entry is record
-      directoryInode : Ext2.Inode; -- Directory enumeration snapshot only.
+      directoryInode : VBP.Object_Attr_Record := VBP.Null_Object_Attr;
       opticalFile : ISO_Records.File_Record;
       directoryPath : CuBit.Directory_Paths.Path;
    end record;
@@ -235,7 +240,7 @@ private
    --  entries always suffice.
    ---------------------------------------------------------------------------
    type Inode_Key_Array is array (Handle_Slot) of Inode_Identity;
-   NO_ORPHAN : constant Inode_Identity := (Volume_Index'First, 0);
+   NO_ORPHAN : constant Inode_Identity := (Volume_Index'First, VBP.No_Object);
    orphans : Inode_Key_Array := [others => NO_ORPHAN];
    orphanCount : Natural range 0 .. MAX_OPEN_FILES := 0;
 
