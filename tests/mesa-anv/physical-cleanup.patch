@@ -1,19 +1,8 @@
---- a/src/intel/vulkan/anv_private.h
-+++ b/src/intel/vulkan/anv_private.h
-@@ -1817,6 +1817,10 @@
-  * Failure frees compiler state acquired here; caller retains base/transport.
-  */
- VkResult anv_physical_device_init_common(struct anv_physical_device *device);
-+/* Release common retained resources before the base/transport. Safe after
-+ * partial initialization and repeat calls; excludes WSI and backend resources.
-+ */
-+void anv_physical_device_finish_common(struct anv_physical_device *device);
- void anv_physical_device_init_properties(struct anv_physical_device *device);
- void anv_update_meminfo(struct anv_physical_device *device);
- 
+diff --git a/src/intel/vulkan/anv_physical_device_common.c b/src/intel/vulkan/anv_physical_device_common.c
+index 96e1b8f..2e24f37 100644
 --- a/src/intel/vulkan/anv_physical_device_common.c
 +++ b/src/intel/vulkan/anv_physical_device_common.c
-@@ -49,6 +49,16 @@
+@@ -229,6 +229,17 @@ anv_physical_device_free(struct anv_physical_device *device)
     vk_free(&device->instance->vk.alloc, device);
  }
  
@@ -25,14 +14,17 @@
 +   anv_physical_device_free_disk_cache(device);
 +   ralloc_free(device->compiler);
 +   device->compiler = NULL;
++   anv_physical_device_finish_drirc(device);
 +}
 +
  static VkResult
  anv_physical_device_get_parameters(struct anv_physical_device *device)
  {
+diff --git a/src/intel/vulkan/anv_physical_device_drm.c b/src/intel/vulkan/anv_physical_device_drm.c
+index 5e1fb7c..02b5159 100644
 --- a/src/intel/vulkan/anv_physical_device_drm.c
 +++ b/src/intel/vulkan/anv_physical_device_drm.c
-@@ -211,9 +211,7 @@
+@@ -213,9 +213,7 @@ fail_perf:
     release_physical_device_budget(device->memory.heaps_budget);
     intel_perf_free(device->perf);
  fail_engine_info:
@@ -43,7 +35,7 @@
  fail_base:
     anv_physical_device_free(device);
  fail_fd:
-@@ -232,9 +230,7 @@
+@@ -234,9 +232,7 @@ anv_physical_device_destroy(struct vk_physical_device *vk_device)
  
     anv_finish_wsi(device);
     anv_measure_device_destroy(device);
@@ -54,3 +46,18 @@
     release_physical_device_budget(device->memory.heaps_budget);
     intel_perf_free(device->perf);
     intel_virtio_unref_fd(device->local_fd);
+diff --git a/src/intel/vulkan/anv_private.h b/src/intel/vulkan/anv_private.h
+index 59b5b1b..c81f0db 100644
+--- a/src/intel/vulkan/anv_private.h
++++ b/src/intel/vulkan/anv_private.h
+@@ -1851,6 +1851,10 @@ VkResult anv_physical_device_init_heaps(struct anv_physical_device *device);
+  * Failure frees compiler state acquired here; caller retains base/transport.
+  */
+ VkResult anv_physical_device_init_common(struct anv_physical_device *device);
++/* Release common retained resources before the base/transport. Safe after
++ * partial initialization and repeat calls; excludes WSI and backend resources.
++ */
++void anv_physical_device_finish_common(struct anv_physical_device *device);
+ void anv_physical_device_init_properties(struct anv_physical_device *device);
+ void anv_update_meminfo(struct anv_physical_device *device);
+ 

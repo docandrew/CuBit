@@ -1,6 +1,9 @@
+diff --git a/src/intel/vulkan/anv_physical_device_common.c b/src/intel/vulkan/anv_physical_device_common.c
+index 15e270d..53a4717 100644
 --- a/src/intel/vulkan/anv_physical_device_common.c
 +++ b/src/intel/vulkan/anv_physical_device_common.c
-@@ -451,16 +451,29 @@
+@@ -641,8 +641,13 @@ anv_physical_device_init_heaps(struct anv_physical_device *device)
+ 
     assert(device->memory.type_count <= VK_MAX_MEMORY_TYPES);
  
 +   bool host_coherent = false, device_local = false;
@@ -13,10 +16,7 @@
        if ((props & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
            !(props & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
  #ifdef SUPPORT_INTEL_INTEGRATED_GPUS
-          device->memory.need_flush = true;
- #else
-          return vk_errorf(device, VK_ERROR_INITIALIZATION_FAILED,
-                           "Memory configuration requires flushing, but it's not implemented for this architecture");
+@@ -653,6 +658,14 @@ anv_physical_device_init_heaps(struct anv_physical_device *device)
  #endif
     }
  
@@ -30,3 +30,4 @@
 +
     return VK_SUCCESS;
  }
+ 

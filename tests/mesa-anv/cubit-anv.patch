@@ -1,14 +1,5 @@
---- a/src/vulkan/wsi/wsi_common_headless.c
-+++ b/src/vulkan/wsi/wsi_common_headless.c
-@@ -31,8 +31,6 @@
- #include "wsi_common_entrypoints.h"
- #include "wsi_common_private.h"
- 
--#include "drm-uapi/drm_fourcc.h"
--
- struct wsi_headless {
-    struct wsi_interface base;
- };
+diff --git a/include/drm-uapi/drm_fourcc.h b/include/drm-uapi/drm_fourcc.h
+index 9b150a2..8727870 100644
 --- a/include/drm-uapi/drm_fourcc.h
 +++ b/include/drm-uapi/drm_fourcc.h
 @@ -24,7 +24,14 @@
@@ -26,3 +17,16 @@
  
  #if defined(__cplusplus)
  extern "C" {
+diff --git a/src/vulkan/wsi/wsi_common_headless.c b/src/vulkan/wsi/wsi_common_headless.c
+index 05906d4..c4382e9 100644
+--- a/src/vulkan/wsi/wsi_common_headless.c
++++ b/src/vulkan/wsi/wsi_common_headless.c
+@@ -31,8 +31,6 @@
+ #include "wsi_common_entrypoints.h"
+ #include "wsi_common_private.h"
+ 
+-#include "drm-uapi/drm_fourcc.h"
+-
+ struct wsi_headless {
+    struct wsi_interface base;
+ };

@@ -1,121 +1,9 @@
---- a/src/intel/vulkan/anv_private.h
-+++ b/src/intel/vulkan/anv_private.h
-@@ -1458,6 +1458,8 @@
- 
- struct anv_physical_device {
-     struct vk_physical_device                   vk;
-+    /* Selected by discovery; immutable and alive for the device lifetime. */
-+    const struct anv_kmd_backend *              kmd_backend;
- 
-     /* Link in anv_instance::physical_devices */
-     struct list_head                            link;
-@@ -1798,6 +1800,25 @@
-                                         struct vk_physical_device **out);
- 
- void anv_physical_device_destroy(struct vk_physical_device *vk_device);
-+/* Allocate/init only the shared Vulkan base; output unchanged on failure.
-+ * free requires the caller to release all backend/common resources first.
-+ */
-+VkResult anv_physical_device_alloc(struct anv_instance *instance,
-+                                   const struct anv_kmd_backend *backend,
-+                                   struct anv_physical_device **out);
-+void anv_physical_device_free(struct anv_physical_device *device);
-+VkResult anv_physical_device_init_compiler(struct anv_physical_device *device);
-+VkResult anv_physical_device_init_uuids(struct anv_physical_device *device);
-+void anv_physical_device_init_disk_cache(struct anv_physical_device *device);
-+void anv_physical_device_free_disk_cache(struct anv_physical_device *device);
-+void anv_physical_device_init_queue_families(struct anv_physical_device *device);
-+VkResult anv_physical_device_init_heaps(struct anv_physical_device *device);
-+/* Requires initialized vk/instance/info and an opened backend transport.
-+ * Failure frees compiler state acquired here; caller retains base/transport.
-+ */
-+VkResult anv_physical_device_init_common(struct anv_physical_device *device);
-+void anv_physical_device_init_properties(struct anv_physical_device *device);
-+void anv_update_meminfo(struct anv_physical_device *device);
- 
- static inline uint32_t
- anv_physical_device_bindless_heap_size(const struct anv_physical_device *device,
---- a/src/intel/vulkan/meson.build
-+++ b/src/intel/vulkan/meson.build
-@@ -50,6 +50,8 @@
-   anv_flags += '-DANV_SUPPORT_RT=0'
- endif
- 
-+# CuBit links Mesa into native applications; it has no shared ICD loader yet.
-+if host_machine.system() != 'cubit'
- icd_file_name = libname_prefix + 'vulkan_intel.' + libname_suffix
- 
- intel_icd = custom_target(
-@@ -87,6 +89,7 @@
- )
- 
- devenv.append('VK_DRIVER_FILES', _dev_icd.full_path())
-+endif
- 
- libanv_drirc_args = []
- if with_platform_android
-@@ -214,6 +217,7 @@
-   'anv_nir_xe2_r11g11b10_atomic_wa.c',
-   'anv_perf.c',
-   'anv_physical_device.c',
-+  'anv_physical_device_common.c',
-   'anv_pipeline_cache.c',
-   'anv_private.h',
-   'anv_queue.c',
-@@ -236,6 +240,7 @@
- 
- if host_machine.system() != 'cubit'
-   libanv_files += files(
-+  'anv_physical_device_drm.c',
-   'i915/anv_batch_chain.c',
-   'i915/anv_batch_chain.h',
-   'i915/anv_device.c',
-@@ -307,9 +312,25 @@
-   dependencies : anv_deps
- )
- 
--libvulkan_intel = shared_library(
-+anv_platform_files = []
-+if host_machine.system() == 'cubit'
-+  anv_library_kwargs = {
-+    'target_type' : 'static_library',
-+    'install' : false,
-+  }
-+else
-+  anv_platform_files += files('anv_gem.c')
-+  anv_library_kwargs = {
-+    'target_type' : 'shared_library',
-+    'link_args' : [vulkan_icd_link_args, ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections],
-+    'link_depends' : vulkan_icd_link_depends,
-+    'install' : true,
-+  }
-+endif
-+
-+libvulkan_intel = build_target(
-   'vulkan_intel',
--  [files('anv_gem.c'), anv_entrypoints[0], bvh_spv],
-+  [anv_platform_files, anv_entrypoints[0], bvh_spv],
-   include_directories : [
-     inc_include, inc_src, inc_intel,
-   ],
-@@ -327,12 +348,10 @@
-   ],
-   c_args : anv_flags,
-   gnu_symbol_visibility : 'hidden',
--  link_args : [vulkan_icd_link_args, ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections],
--  link_depends : vulkan_icd_link_depends,
--  install : true,
-+  kwargs : anv_library_kwargs,
- )
- 
--if with_symbols_check
-+if with_symbols_check and host_machine.system() != 'cubit'
-   test(
-     'anv symbols check',
-     symbols_check,
---- a/src/intel/vulkan/anv_physical_device_common.c
+diff --git a/src/intel/vulkan/anv_physical_device_common.c b/src/intel/vulkan/anv_physical_device_common.c
+new file mode 100644
+index 0000000..96e1b8f
+--- /dev/null
 +++ b/src/intel/vulkan/anv_physical_device_common.c
-@@ -0,0 +1,738 @@
+@@ -0,0 +1,928 @@
 +/* Copyright © 2024 Intel Corporation
 + * SPDX-License-Identifier: MIT
 + */
@@ -123,9 +11,189 @@
 +#include "anv_private.h"
 +#include "common/intel_uuid.h"
 +#include "util/disk_cache.h"
++#include "util/hex.h"
 +#include "util/mesa-blake3.h"
 +#include "util/os_misc.h"
 +#include "common/intel_common.h"
++
++static void
++anv_drirc_shader_cb(const void *hash_data,
++                    uint32_t hash_size,
++                    const driOptionInfo *option,
++                    const driOptionValue *value,
++                    void *shaderOptionCallbackData)
++{
++   /* Should always be 8 bytes or more. Our compiler prog_data only holds the
++    * first 64bits, so just use that for the hash table.
++    */
++   assert(hash_size >= 8);
++   uint64_t shader_hash = ((uint64_t *)hash_data)[0];
++
++   struct anv_physical_device *device = shaderOptionCallbackData;
++
++   if (device->shader_workarounds == NULL)
++      device->shader_workarounds = _mesa_hash_table_u64_create(NULL);
++
++   struct anv_shader_workaround *workaround =
++      _mesa_hash_table_u64_search(device->shader_workarounds, shader_hash);
++   if (workaround == NULL) {
++      workaround = vk_zalloc(&device->instance->vk.alloc,
++                             sizeof(*workaround), 8,
++                             VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
++      if (workaround == NULL) {
++         device->drirc_status = vk_error(NULL, VK_ERROR_OUT_OF_HOST_MEMORY);
++         return;
++      }
++      _mesa_hash_table_u64_insert(device->shader_workarounds,
++                                  shader_hash, workaround);
++   }
++
++   assert(workaround != NULL);
++
++   if (strcmp(option->name, "force_vk_typed_barrier_after_dispatch_to_compute") == 0)
++      workaround->force_typed_barrier_after_dispatch_to_compute = true;
++   else if (strcmp(option->name, "force_vk_untyped_barrier_after_dispatch_to_compute") == 0)
++      workaround->force_untyped_barrier_after_dispatch_to_compute = true;
++   else if (strcmp(option->name, "force_vk_typed_barrier_after_dispatch_to_top") == 0)
++      workaround->force_typed_barrier_after_dispatch_to_top = true;
++   else if (strcmp(option->name, "force_vk_untyped_barrier_after_dispatch_to_top") == 0)
++      workaround->force_untyped_barrier_after_dispatch_to_top = true;
++   else if (strcmp(option->name, "brw_prefer_simd32_fs") == 0)
++      workaround->prefer_simd32_fs = true;
++   else if (strcmp(option->name, "anv_xe2_force_simd32_cs") == 0)
++      workaround->force_xe2_simd32_cs = true;
++   else
++      UNREACHABLE("invalid shader option");
++}
++
++static VkResult
++anv_physical_device_init_drirc(struct anv_physical_device *device)
++{
++   struct anv_instance *instance = device->instance;
++
++   device->drirc_status = VK_SUCCESS;
++
++   anv_parse_dri_options(&device->drirc,
++                         &(driConfigFileParseParams) {
++                            .driverName = "anv",
++                            .deviceVersion = device->info.verx10,
++                            .applicationName = instance->vk.app_info.app_name,
++                            .applicationVersion = instance->vk.app_info.app_version,
++                            .engineName = instance->vk.app_info.engine_name,
++                            .engineVersion = instance->vk.app_info.engine_version,
++                            .shaderOptionCallback = anv_drirc_shader_cb,
++                            .shaderOptionCallbackData = device,
++                         });
++
++   if (device->drirc_status != VK_SUCCESS) {
++      driDestroyOptionCache(&device->drirc.options);
++      driDestroyOptionInfo(&device->drirc.available_options);
++      if (device->shader_workarounds != NULL) {
++         hash_table_u64_foreach(device->shader_workarounds, entry)
++            vk_free(&device->instance->vk.alloc, entry.data);
++         _mesa_hash_table_u64_destroy(device->shader_workarounds);
++      }
++      return device->drirc_status;
++   }
++
++   if (instance->vk.app_info.engine_name &&
++       !strcmp(instance->vk.app_info.engine_name, "DXVK")) {
++      /* Since 2.3.1+, DXVK uses the application version to signal D3D9. */
++      const bool is_d3d9 = instance->vk.app_info.app_version & 0x1;
++
++      /* This driconf bit enables D3D10+ behaviour for texture coordinate
++       * rounding. As D3D9 wants the Vulkan behaviour instead, apply the
++       * workaround only to D3D10+.
++       */
++      device->drirc.debug.force_filter_addr_rounding &= !is_d3d9;
++   }
++
++   switch (device->drirc.perf.stack_ids) {
++   case 256:
++   case 512:
++   case 1024:
++   case 2048:
++      break;
++   default:
++      mesa_logw("Invalid value provided for drirc anv_stack_id=%u, reverting to 512.",
++                device->drirc.perf.stack_ids);
++      device->drirc.perf.stack_ids = 512;
++      break;
++   }
++
++   switch(device->drirc.perf.rt_dispatch_timeout) {
++   case 64:
++   case 128:
++   case 192:
++   case 256:
++   case 384:
++   case 512:
++   case 640:
++   case 768:
++   case 896:
++   case 1024:
++   case 1152:
++   case 1280:
++   case 1408:
++   case 1536:
++   case 1664:
++   case 1792:
++   case 1920:
++   case 2048:
++   case 4096:
++      break;
++   default:
++      mesa_logw("Invalid value provided for drirc anv_rt_dispatch_timeout=%u, reverting to 512.",
++                device->drirc.perf.rt_dispatch_timeout);
++      device->drirc.perf.rt_dispatch_timeout = 512;
++      break;
++   }
++
++   if (device->drirc.perf.rt_tile_x != 0 &&
++       !util_is_power_of_two_nonzero(device->drirc.perf.rt_tile_x)) {
++      mesa_logw("Invalid value provided for drirc anv_rt_tile_x=%u, reverting to 0.",
++                device->drirc.perf.rt_tile_x);
++      device->drirc.perf.rt_tile_x = 0;
++   }
++
++   if (device->drirc.perf.rt_tile_y != 0 &&
++       !util_is_power_of_two_nonzero(device->drirc.perf.rt_tile_y)) {
++      mesa_logw("Invalid value provided for drirc anv_rt_tile_y=%u, reverting to 0.",
++                device->drirc.perf.rt_tile_y);
++      device->drirc.perf.rt_tile_y = 0;
++   }
++
++   switch (device->drirc.perf.code_motion) {
++   case INTEL_CODE_MOTION_DEFAULT:
++   case INTEL_CODE_MOTION_LICM:
++   case INTEL_CODE_MOTION_GCM:
++      break;
++   default:
++      mesa_logw("Invalid value provided for drirc intel_code_motion=%d, "
++                "reverting to the compiler default.",
++                device->drirc.perf.code_motion);
++      device->drirc.perf.code_motion = INTEL_CODE_MOTION_DEFAULT;
++      break;
++   }
++
++   return VK_SUCCESS;
++}
++
++static void
++anv_physical_device_finish_drirc(struct anv_physical_device *device)
++{
++   driDestroyOptionCache(&device->drirc.options);
++   driDestroyOptionInfo(&device->drirc.available_options);
++   memset(&device->drirc.options, 0, sizeof(device->drirc.options));
++   memset(&device->drirc.available_options, 0, sizeof(device->drirc.available_options));
++
++   if (device->shader_workarounds) {
++      hash_table_u64_foreach(device->shader_workarounds, entry)
++         vk_free(&device->instance->vk.alloc, entry.data);
++      _mesa_hash_table_u64_destroy(device->shader_workarounds);
++      device->shader_workarounds = NULL;
++   }
++}
 +
 +VkResult
 +anv_physical_device_alloc(struct anv_instance *instance,
@@ -224,6 +292,10 @@
 +      goto fail_base;
 +   }
 +
++   result = anv_physical_device_init_drirc(device);
++   if (result != VK_SUCCESS)
++      goto fail_base;
++
 +   /* Avoid BTP+BTI RCC cache keying on non LSC platforms for now. On those
 +    * not using the binding table is difficult.
 +    */
@@ -233,7 +305,7 @@
 +       device->info.xe_has_state_cache_perf_fix);
 +
 +   device->rt_change_needs_flush =
-+      !instance->drirc.perf.state_cache_perf_fix ||
++      !device->drirc.perf.state_cache_perf_fix ||
 +      !platform_supports_btp_bit_rcc;
 +
 +   device->gtt_size = device->info.gtt_size ? device->info.gtt_size :
@@ -242,7 +314,7 @@
 +   if (device->gtt_size < (4ULL << 30 /* GiB */)) {
 +      result = vk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER,
 +                "GTT size too small: 0x%016"PRIx64, device->gtt_size);
-+      goto fail_base;
++      goto fail_drirc;
 +   }
 +
 +   /* We currently only have the right bits for instructions in Gen12+. If the
@@ -257,21 +329,19 @@
 +   device->has_astc_ldr =
 +      isl_format_supports_sampling(&device->info,
 +                                   ISL_FORMAT_ASTC_LDR_2D_4X4_FLT16);
-+   if (!device->has_astc_ldr && instance->drirc.features.require_astc)
++   if (!device->has_astc_ldr && device->drirc.features.require_astc)
 +      device->emu_astc_ldr = true;
 +   if (devinfo.ver == 9 && !intel_device_info_is_9lp(&devinfo)) {
 +      device->flush_astc_ldr_void_extent_denorms =
 +         device->has_astc_ldr && !device->emu_astc_ldr;
 +   }
-+   device->disable_fcv = device->info.verx10 >= 125 ||
-+                         instance->drirc.debug.disable_fcv;
 +   device->brw_disable_subgroup_size_control =
-+      !intel_use_jay(&device->info, MESA_SHADER_COMPUTE) &&
-+      instance->drirc.debug.disable_subgroup_size_control;
++      !intel_use_jay_for_stage(&devinfo, MESA_SHADER_COMPUTE) &&
++      device->drirc.debug.disable_subgroup_size_control;
 +
 +   result = anv_physical_device_init_heaps(device);
 +   if (result != VK_SUCCESS)
-+      goto fail_base;
++      goto fail_drirc;
 +
 +   device->has_cooperative_matrix =
 +      device->info.has_systolic || debug_get_bool_option("INTEL_LOWER_DPAS", false);
@@ -287,23 +357,27 @@
 +    * requirement).
 +    */
 +   device->expose_compression_control =
-+      instance->drirc.features.compression_control_enabled &&
++      device->drirc.features.compression_control_enabled &&
 +      (device->info.ver < 20 ||
-+       instance->drirc.features.fake_image_compression_control_xe2_plus);
++       device->drirc.features.fake_image_compression_control_xe2_plus);
 +
 +   if (backend->init_sync_types == NULL) {
 +      result = VK_ERROR_INITIALIZATION_FAILED;
-+      goto fail_base;
++      goto fail_drirc;
 +   }
 +   result = backend->init_sync_types(device);
 +   if (result != VK_SUCCESS)
-+      goto fail_base;
++      goto fail_drirc;
 +
 +   device->vk.pipeline_cache_import_ops = anv_cache_import_ops;
 +
 +   device->indirect_descriptors =
 +      !intel_has_extended_bindless(&devinfo) ||
-+      instance->drirc.debug.force_indirect_descriptors;
++      device->drirc.debug.force_indirect_descriptors;
++
++   device->uses_efficient_64bit =
++      device->info.verx10 >= 350 &&
++      device->drirc.debug.enable_efficient_64bit;
 +
 +   device->alloc_aux_tt_mem =
 +      device->info.has_aux_map && device->info.verx10 >= 125;
@@ -314,12 +388,12 @@
 +
 +   if (backend->init_addressing == NULL) {
 +      result = VK_ERROR_INITIALIZATION_FAILED;
-+      goto fail_base;
++      goto fail_drirc;
 +   }
 +   backend->init_addressing(device);
 +
 +   device->always_flush_cache = INTEL_DEBUG(DEBUG_STALL) ||
-+      instance->drirc.debug.always_flush_cache;
++      device->drirc.debug.always_flush_cache;
 +
 +   /* The ring buffer mechanism for page fault reporting is not supported until
 +    * PVC (unsupported by our Mesa driver), so we keep the scratch page enabled
@@ -327,21 +401,23 @@
 +    */
 +   device->has_scratch_page =
 +      device->info.ver < 20 || device->info.kmd_type == INTEL_KMD_TYPE_I915 ||
-+      instance->drirc.features.scratch_page;
++      device->drirc.features.scratch_page;
 +
 +   device->can_get_vm_faults =
 +      !device->has_scratch_page && backend->get_vm_faults != NULL &&
 +      backend->supports_vm_faults != NULL &&
 +      backend->supports_vm_faults(device);
 +
++   device->info.no_jay = device->drirc.perf.disable_jay;
++
 +   result = anv_physical_device_init_compiler(device);
 +   if (result != VK_SUCCESS)
-+      goto fail_base;
++      goto fail_drirc;
 +
 +   isl_device_init(&device->isl_dev, &device->info);
 +   device->isl_dev.buffer_length_in_aux_addr = !intel_needs_workaround(device->isl_dev.info, 14019708328);
-+   device->isl_dev.sampler_route_to_lsc = instance->drirc.debug.sampler_route_to_lsc;
-+   device->isl_dev.l1_storage_wt = instance->drirc.debug.storage_l1_wt;
++   device->isl_dev.sampler_route_to_lsc = device->drirc.debug.sampler_route_to_lsc;
++   device->isl_dev.l1_storage_wt = device->drirc.debug.storage_l1_wt;
 +   device->isl_dev.requires_padding = !device->has_scratch_page;
 +
 +   result = anv_physical_device_init_uuids(device);
@@ -358,6 +434,8 @@
 +fail_compiler:
 +   ralloc_free(device->compiler);
 +   device->compiler = NULL;
++fail_drirc:
++   anv_physical_device_finish_drirc(device);
 +fail_base:
 +   return result;
 +}
@@ -484,7 +562,7 @@
 +    * is now inconsistent with some of the memory types, but the game doesn't
 +    * seem to care about it.
 +    */
-+   if (device->instance->drirc.debug.fake_nonlocal_mem &&
++   if (device->drirc.debug.fake_nonlocal_mem &&
 +       !anv_physical_device_has_vram(device)) {
 +      const uint32_t base_types_count = device->memory.type_count;
 +      for (int i = 0; i < base_types_count; i++) {
@@ -719,7 +797,8 @@
 +      if (blit_count > 0) {
 +         pdevice->queue.families[family_count++] = (struct anv_queue_family) {
 +            .queueFlags = VK_QUEUE_TRANSFER_BIT |
-+                          protected_flag,
++                          protected_flag |
++                          sparse_flags,
 +            .queueCount = blit_count,
 +            .engine_class = INTEL_ENGINE_CLASS_COPY,
 +         };
@@ -780,43 +859,38 @@
 +      return vk_error(device->instance, VK_ERROR_OUT_OF_HOST_MEMORY);
 +   device->compiler->shader_debug_log = compiler_debug_log;
 +   device->compiler->shader_perf_log = compiler_perf_log;
-+   device->compiler->spilling_rate = device->instance->drirc.debug.shader_spilling_rate;
++   device->compiler->spilling_rate = device->drirc.debug.shader_spilling_rate;
++   device->compiler->limit_trig_input_range =
++      device->drirc.debug.limit_trig_input_range;
 +   return VK_SUCCESS;
 +}
 +
 +VkResult
 +anv_physical_device_init_uuids(struct anv_physical_device *device)
 +{
++   blake3_hasher build_id_ctx;
++   _mesa_blake3_init(&build_id_ctx);
++#if defined(__cubit__)
 +   const struct build_id_note *note =
 +      build_id_find_nhdr_for_addr(anv_physical_device_init_uuids);
 +   if (!note) {
 +      return vk_errorf(device, VK_ERROR_INITIALIZATION_FAILED,
 +                       "Failed to find build-id");
 +   }
-+
-+   unsigned build_id_len = build_id_length(note);
-+   if (build_id_len < BUILD_ID_EXPECTED_HASH_LENGTH) {
++   _mesa_blake3_update(&build_id_ctx, build_id_data(note), build_id_length(note));
++#else
++   if (!disk_cache_get_function_identifier(anv_physical_device_init_uuids,
++                                           &build_id_ctx)) {
 +      return vk_errorf(device, VK_ERROR_INITIALIZATION_FAILED,
-+                       "build-id too short.  It needs to be a SHA");
++                       "Failed to find build-id");
 +   }
++#endif
++   _mesa_blake3_final(&build_id_ctx, device->driver_build_sha1);
 +
-+   copy_build_id_to_sha1(device->driver_build_sha1, note);
-+
-+   blake3_hasher blake3_ctx;
-+   uint8_t blake3[BLAKE3_KEY_LEN];
-+   STATIC_ASSERT(VK_UUID_SIZE <= sizeof(blake3));
-+
-+   /* The pipeline cache UUID is used for determining when a pipeline cache is
-+    * invalid.  It needs both a driver build and the PCI ID of the device.
++   /* Fills device->shader_binary_uuid, which the pipeline cache UUID and the
++    * disk cache id below are also taken from.
 +    */
-+   _mesa_blake3_init(&blake3_ctx);
-+   _mesa_blake3_update(&blake3_ctx, build_id_data(note), build_id_len);
-+   brw_device_blake3_update(&blake3_ctx, &device->info);
-+   bool always_use_bindless = device->instance->drirc.features.always_bindless;
-+   _mesa_blake3_update(&blake3_ctx, &always_use_bindless,
-+                     sizeof(always_use_bindless));
-+   _mesa_blake3_final(&blake3_ctx, blake3);
-+   memcpy(device->pipeline_cache_uuid, blake3, VK_UUID_SIZE);
++   anv_shader_init_uuid(device);
 +
 +   intel_uuid_compute_driver_id(device->driver_uuid, &device->info, VK_UUID_SIZE);
 +   intel_uuid_compute_device_id(device->device_uuid, &device->info, VK_UUID_SIZE);
@@ -833,12 +907,16 @@
 +                               device->info.pci_device_id);
 +   assert(len == sizeof(renderer) - 2);
 +
-+   char timestamp[BLAKE3_HEX_LEN];
-+   _mesa_blake3_format(timestamp, device->driver_build_sha1);
++   /* The driver id namespaces everything the runtime puts in the disk cache,
++    * including the NIR of vk_pipeline_precompile_shader(), which is keyed on
++    * API state alone. So it needs the compile options, not just the build.
++    */
++   char driver_id[VK_UUID_SIZE * 2 + 1];
++   mesa_bytes_to_hex(driver_id, device->shader_binary_uuid, VK_UUID_SIZE);
 +
 +   const uint64_t driver_flags =
 +      brw_get_compiler_config_value(device->compiler);
-+   device->vk.disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
++   device->vk.disk_cache = disk_cache_create(renderer, driver_id, driver_flags);
 +#endif
 +}
 +
@@ -854,9 +932,12 @@
 +   assert(device->vk.disk_cache == NULL);
 +#endif
 +}
---- a/src/intel/vulkan/anv_physical_device_drm.c
+diff --git a/src/intel/vulkan/anv_physical_device_drm.c b/src/intel/vulkan/anv_physical_device_drm.c
+new file mode 100644
+index 0000000..5e1fb7c
+--- /dev/null
 +++ b/src/intel/vulkan/anv_physical_device_drm.c
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,247 @@
 +/* Copyright © 2024 Intel Corporation
 + * SPDX-License-Identifier: MIT
 + */
@@ -950,6 +1031,9 @@
 +   int master_fd = -1;
 +   int ret;
 +
++   if (!(drm_device->available_nodes & (1 << DRM_NODE_RENDER)))
++      return VK_ERROR_INCOMPATIBLE_DRIVER;
++
 +   fd = open(path, O_RDWR | O_CLOEXEC);
 +   if (fd < 0) {
 +      if (errno == ENOMEM) {
@@ -968,8 +1052,7 @@
 +
 +   bool is_virtio = ret > 0;
 +   if (!is_virtio) {
-+      if (!(drm_device->available_nodes & (1 << DRM_NODE_RENDER)) ||
-+         drm_device->bustype != DRM_BUS_PCI ||
++      if (drm_device->bustype != DRM_BUS_PCI ||
 +         drm_device->deviceinfo.pci->vendor_id != 0x8086) {
 +         result = VK_ERROR_INCOMPATIBLE_DRIVER;
 +         goto fail_fd;
@@ -995,6 +1078,7 @@
 +   device->info = devinfo;
 +
 +   device->local_fd = fd;
++   device->has_huc = intel_gem_supports_huc(fd, device->info.kmd_type);
 +   result = anv_physical_device_init_common(device);
 +   if (result != VK_SUCCESS)
 +      goto fail_base;
@@ -1023,7 +1107,6 @@
 +
 +   anv_physical_device_init_perf(device, fd);
 +
-+   anv_shader_init_uuid(device);
 +
 +   /* Gather major/minor before WSI. */
 +   struct stat st;
@@ -1102,3 +1185,122 @@
 +      close(device->master_fd);
 +   anv_physical_device_free(device);
 +}
+diff --git a/src/intel/vulkan/anv_private.h b/src/intel/vulkan/anv_private.h
+index 6e60eac..59b5b1b 100644
+--- a/src/intel/vulkan/anv_private.h
++++ b/src/intel/vulkan/anv_private.h
+@@ -1476,6 +1476,8 @@ enum anv_timestamp_capture_type {
+ 
+ struct anv_physical_device {
+     struct vk_physical_device                   vk;
++    /* Selected by discovery; immutable and alive for the device lifetime. */
++    const struct anv_kmd_backend *              kmd_backend;
+ 
+     /* Link in anv_instance::physical_devices */
+     struct list_head                            link;
+@@ -1832,6 +1834,25 @@ VkResult anv_physical_device_try_create(struct vk_instance *vk_instance,
+                                         struct vk_physical_device **out);
+ 
+ void anv_physical_device_destroy(struct vk_physical_device *vk_device);
++/* Allocate/init only the shared Vulkan base; output unchanged on failure.
++ * free requires the caller to release all backend/common resources first.
++ */
++VkResult anv_physical_device_alloc(struct anv_instance *instance,
++                                   const struct anv_kmd_backend *backend,
++                                   struct anv_physical_device **out);
++void anv_physical_device_free(struct anv_physical_device *device);
++VkResult anv_physical_device_init_compiler(struct anv_physical_device *device);
++VkResult anv_physical_device_init_uuids(struct anv_physical_device *device);
++void anv_physical_device_init_disk_cache(struct anv_physical_device *device);
++void anv_physical_device_free_disk_cache(struct anv_physical_device *device);
++void anv_physical_device_init_queue_families(struct anv_physical_device *device);
++VkResult anv_physical_device_init_heaps(struct anv_physical_device *device);
++/* Requires initialized vk/instance/info and an opened backend transport.
++ * Failure frees compiler state acquired here; caller retains base/transport.
++ */
++VkResult anv_physical_device_init_common(struct anv_physical_device *device);
++void anv_physical_device_init_properties(struct anv_physical_device *device);
++void anv_update_meminfo(struct anv_physical_device *device);
+ 
+ static inline uint64_t
+ anv_physical_device_bindless_heap_size(const struct anv_physical_device *device,
+diff --git a/src/intel/vulkan/meson.build b/src/intel/vulkan/meson.build
+index f7d8916..971076f 100644
+--- a/src/intel/vulkan/meson.build
++++ b/src/intel/vulkan/meson.build
+@@ -50,6 +50,8 @@ else
+   anv_flags += '-DANV_SUPPORT_RT=0'
+ endif
+ 
++# CuBit links Mesa into native applications; it has no shared ICD loader yet.
++if host_machine.system() != 'cubit'
+ icd_file_name = libname_prefix + 'vulkan_intel.' + libname_suffix
+ 
+ intel_icd = custom_target(
+@@ -87,6 +89,7 @@ _dev_icd = custom_target(
+ )
+ 
+ devenv.append('VK_DRIVER_FILES', _dev_icd.full_path())
++endif
+ 
+ libanv_drirc_args = []
+ if with_platform_android
+@@ -214,6 +217,7 @@ libanv_files = files(
+   'anv_nir_xe2_r11g11b10_atomic_wa.c',
+   'anv_perf.c',
+   'anv_physical_device.c',
++  'anv_physical_device_common.c',
+   'anv_pipeline_cache.c',
+   'anv_private.h',
+   'anv_queue.c',
+@@ -237,6 +241,7 @@ libanv_files = files(
+ 
+ if host_machine.system() != 'cubit'
+   libanv_files += files(
++  'anv_physical_device_drm.c',
+   'i915/anv_batch_chain.c',
+   'i915/anv_batch_chain.h',
+   'i915/anv_device.c',
+@@ -310,9 +315,25 @@ libanv_common = static_library(
+   dependencies : anv_deps
+ )
+ 
+-libvulkan_intel = shared_library(
++anv_platform_files = []
++if host_machine.system() == 'cubit'
++  anv_library_kwargs = {
++    'target_type' : 'static_library',
++    'install' : false,
++  }
++else
++  anv_platform_files += files('anv_gem.c')
++  anv_library_kwargs = {
++    'target_type' : 'shared_library',
++    'link_args' : [vulkan_icd_link_args, ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections],
++    'link_depends' : vulkan_icd_link_depends,
++    'install' : true,
++  }
++endif
++
++libvulkan_intel = build_target(
+   'vulkan_intel',
+-  [files('anv_gem.c'), anv_entrypoints[0], bvh_spv],
++  [anv_platform_files, anv_entrypoints[0], bvh_spv],
+   include_directories : [
+     inc_include, inc_src, inc_intel,
+   ],
+@@ -330,12 +351,10 @@ libvulkan_intel = shared_library(
+   ],
+   c_args : anv_flags,
+   gnu_symbol_visibility : 'hidden',
+-  link_args : [vulkan_icd_link_args, ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections],
+-  link_depends : vulkan_icd_link_depends,
+-  install : true,
++  kwargs : anv_library_kwargs,
+ )
+ 
+-if with_symbols_check
++if with_symbols_check and host_machine.system() != 'cubit'
+   test(
+     'anv symbols check',
+     symbols_check,

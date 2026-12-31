@@ -1,3 +1,5 @@
+diff --git a/src/intel/common/meson.build b/src/intel/common/meson.build
+index 6b55154..9fcea73 100644
 --- a/src/intel/common/meson.build
 +++ b/src/intel/common/meson.build
 @@ -1,7 +1,9 @@
@@ -11,7 +13,7 @@
    'i915/intel_engine.c',
    'i915/intel_engine.h',
    'i915/intel_gem.c',
-@@ -14,10 +16,16 @@
+@@ -14,10 +16,16 @@ files_libintel_common = files(
    'xe/intel_gem.h',
    'xe/intel_queue.c',
    'xe/intel_queue.h',
@@ -30,7 +32,7 @@
    'intel_buffer_alloc.h',
    'intel_common.c',
    'intel_common.h',
-@@ -27,8 +35,6 @@
+@@ -27,8 +35,6 @@ files_libintel_common = files(
    'intel_debug_identifier.c',
    'intel_engine.c',
    'intel_engine.h',

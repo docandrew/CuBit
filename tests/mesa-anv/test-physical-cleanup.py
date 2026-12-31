@@ -15,9 +15,9 @@ fixture = r'''
 #include <assert.h>
 #include <stddef.h>
 #include <stdio.h>
-struct anv_physical_device { void *engine_info, *compiler, *cache; int transport; };
-static int engine, compiler, cache;
-static unsigned freed_engine, freed_compiler, freed_cache;
+struct anv_physical_device { void *engine_info, *compiler, *cache, *drirc; int transport; };
+static int engine, compiler, cache, drirc;
+static unsigned freed_engine, freed_compiler, freed_cache, freed_drirc;
 static void mock_free(void *p) {
    if (p) { assert(p == &engine && !freed_engine); freed_engine++; }
 }
@@ -28,23 +28,28 @@ static void anv_physical_device_free_disk_cache(struct anv_physical_device *d) {
    if (d->cache) { assert(d->cache == &cache && !freed_cache); freed_cache++; }
    d->cache = NULL;
 }
+static void anv_physical_device_finish_drirc(struct anv_physical_device *d) {
+   if (d->drirc) { assert(d->drirc == &drirc && !freed_drirc); freed_drirc++; }
+   d->drirc = NULL;
+}
 #define free mock_free
 FUNCTION
 int main(void) {
-   for (unsigned mask = 0; mask < 8; mask++) {
-      freed_engine = freed_compiler = freed_cache = 0;
+   for (unsigned mask = 0; mask < 16; mask++) {
+      freed_engine = freed_compiler = freed_cache = freed_drirc = 0;
       struct anv_physical_device d = {
          mask & 1 ? &engine : NULL, mask & 2 ? &compiler : NULL,
-         mask & 4 ? &cache : NULL, 42
+         mask & 4 ? &cache : NULL, mask & 8 ? &drirc : NULL, 42
       };
       anv_physical_device_finish_common(&d);
       anv_physical_device_finish_common(&d);
-      assert(!d.engine_info && !d.compiler && !d.cache && d.transport == 42);
+      assert(!d.engine_info && !d.compiler && !d.cache && !d.drirc && d.transport == 42);
       assert(freed_engine == !!(mask & 1));
       assert(freed_compiler == !!(mask & 2));
       assert(freed_cache == !!(mask & 4));
+      assert(freed_drirc == !!(mask & 8));
    }
-   puts("Common cleanup PASS: 8 partial states, repeat safe, transport retained");
+   puts("Common cleanup PASS: 16 partial states, repeat safe, transport retained");
 }
 '''
 out = Path(tempfile.mkdtemp(prefix="physical-cleanup.", dir=root / "target"))

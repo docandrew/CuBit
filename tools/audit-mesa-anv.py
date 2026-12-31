@@ -9,8 +9,8 @@ parser.add_argument("source", type=pathlib.Path)
 args = parser.parse_args()
 root = args.source
 version = (root / "VERSION").read_text().strip()
-if version != "26.2.3":
-    parser.error(f"expected audited baseline 26.2.3, got {version!r}")
+if version != "26.3.3":
+    parser.error(f"expected audited baseline 26.3.3, got {version!r}")
 files = (
     "src/intel/vulkan/anv_kmd_backend.h",
     "src/intel/vulkan/anv_kmd_backend.c",

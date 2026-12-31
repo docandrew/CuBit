@@ -1,105 +1,9 @@
---- a/src/virtio/vulkan/vn_common.h	2026-12-20 09:05:20.656419211 -0700
-+++ b/src/virtio/vulkan/vn_common.h	2026-12-20 09:05:20.657796550 -0700
-@@ -51,6 +51,10 @@
- 
- #if DETECT_OS_WINDOWS
- #include <processthreadsapi.h>
-+#elif DETECT_OS_CUBIT
-+#include "drm-uapi/drm_fourcc.h"
-+static inline int sync_wait(int fd, int timeout) { (void)fd; (void)timeout; return -1; }
-+static inline bool sync_valid_fd(int fd) { (void)fd; return false; }
- #else
- #include <sys/syscall.h>
- 
-@@ -648,6 +652,8 @@
-    return syscall(SYS_thr_self);
- #elif DETECT_OS_WINDOWS
-    return GetCurrentThreadId();
-+#elif DETECT_OS_CUBIT
-+   return 1;
- #else
-    return syscall(SYS_gettid);
- #endif
---- a/src/virtio/vulkan/vn_ring.c	2026-12-20 09:05:20.656737196 -0700
-+++ b/src/virtio/vulkan/vn_ring.c	2026-12-20 09:05:20.657915322 -0700
-@@ -5,7 +5,7 @@
- 
- #include "vn_ring.h"
- 
--#if !DETECT_OS_WINDOWS
-+#if !DETECT_OS_WINDOWS && !DETECT_OS_CUBIT
- #include <sys/resource.h>
- #endif
- 
-@@ -340,7 +340,7 @@
-     * VK_MESA_VENUS_PROTOCOL_SPEC_VERSION >= 2  */
-    int prio = 0;
-    bool ring_priority = false;
--#if !DETECT_OS_WINDOWS
-+#if !DETECT_OS_WINDOWS && !DETECT_OS_CUBIT
-    if (instance->renderer->info.vk_mesa_venus_protocol_spec_version >= 2) {
-       errno = 0;
-       prio = getpriority(PRIO_PROCESS, 0);
---- a/src/virtio/vulkan/vn_icd.c	2026-12-20 09:05:20.657041870 -0700
-+++ b/src/virtio/vulkan/vn_icd.c	2026-12-20 09:05:20.658020884 -0700
-@@ -12,15 +12,22 @@
- 
- #include "vn_instance.h"
- 
-+#if !DETECT_OS_CUBIT
- VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
- vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName)
- {
-    return vn_GetInstanceProcAddr(instance, pName);
- }
-+#endif
- 
- bool
- vn_icd_supports_api_version(uint32_t api_version)
- {
-+#if DETECT_OS_CUBIT
-+   (void)api_version;
-+   return true;
-+#else
-    return vk_get_negotiated_icd_version() >= 5 ||
-           api_version < VK_API_VERSION_1_1;
-+#endif
- }
---- a/src/virtio/vulkan/vn_renderer.h	2026-12-20 09:05:20.657328824 -0700
-+++ b/src/virtio/vulkan/vn_renderer.h	2026-12-20 09:05:20.658138585 -0700
-@@ -220,6 +220,20 @@
-                            struct vn_renderer **renderer);
- #endif
- 
-+#if DETECT_OS_CUBIT
-+VkResult
-+vn_renderer_create_cubit(struct vn_instance *instance,
-+                         const VkAllocationCallbacks *alloc,
-+                         struct vn_renderer **renderer);
-+
-+static inline VkResult
-+vn_renderer_create(struct vn_instance *instance,
-+                   const VkAllocationCallbacks *alloc,
-+                   struct vn_renderer **renderer)
-+{
-+   return vn_renderer_create_cubit(instance, alloc, renderer);
-+}
-+#else
- VkResult
- vn_renderer_create_vtest(struct vn_instance *instance,
-                          const VkAllocationCallbacks *alloc,
-@@ -246,6 +260,7 @@
-    return vn_renderer_create_vtest(instance, alloc, renderer);
- #endif
- }
-+#endif
- 
- static inline void
- vn_renderer_destroy(struct vn_renderer *renderer,
---- a/src/virtio/vulkan/meson.build	2026-12-20 09:05:20.657599078 -0700
-+++ b/src/virtio/vulkan/meson.build	2026-12-20 09:05:20.658258917 -0700
-@@ -102,7 +102,7 @@
-   dep_thread,
+diff --git a/src/virtio/vulkan/meson.build b/src/virtio/vulkan/meson.build
+index ff48d24..d3196ac 100644
+--- a/src/virtio/vulkan/meson.build
++++ b/src/virtio/vulkan/meson.build
+@@ -103,7 +103,7 @@ vn_deps = [
+   dep_venus_protocol,
    idep_mesautil,
    idep_vulkan_util,
 -  idep_vulkan_lite_runtime,
@@ -107,7 +11,7 @@
    idep_vulkan_wsi,
    idep_xmlconfig,
  ]
-@@ -122,7 +122,9 @@
+@@ -124,7 +124,9 @@ vn_link_args = [
  
  vn_libs = []
  
@@ -118,7 +22,7 @@
    libvn_files += files('vn_renderer_vtest.c')
  endif
  
-@@ -154,15 +156,28 @@
+@@ -156,15 +158,28 @@ if with_platform_android
    vn_deps += [dep_android, idep_u_gralloc]
  endif
  
@@ -159,3 +63,109 @@
 +    install : true,
 +  )
 +endif
+diff --git a/src/virtio/vulkan/vn_common.h b/src/virtio/vulkan/vn_common.h
+index 86235f6..c464adb 100644
+--- a/src/virtio/vulkan/vn_common.h
++++ b/src/virtio/vulkan/vn_common.h
+@@ -51,6 +51,10 @@
+ 
+ #if DETECT_OS_WINDOWS
+ #include <processthreadsapi.h>
++#elif DETECT_OS_CUBIT
++#include "drm-uapi/drm_fourcc.h"
++static inline int sync_wait(int fd, int timeout) { (void)fd; (void)timeout; return -1; }
++static inline bool sync_valid_fd(int fd) { (void)fd; return false; }
+ #else
+ #include <sys/syscall.h>
+ 
+@@ -648,6 +652,8 @@ vn_gettid(void)
+    return syscall(SYS_thr_self);
+ #elif DETECT_OS_WINDOWS
+    return GetCurrentThreadId();
++#elif DETECT_OS_CUBIT
++   return 1;
+ #else
+    return syscall(SYS_gettid);
+ #endif
+diff --git a/src/virtio/vulkan/vn_icd.c b/src/virtio/vulkan/vn_icd.c
+index b734bc7..052625e 100644
+--- a/src/virtio/vulkan/vn_icd.c
++++ b/src/virtio/vulkan/vn_icd.c
+@@ -12,15 +12,22 @@
+ 
+ #include "vn_instance.h"
+ 
++#if !DETECT_OS_CUBIT
+ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+ vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName)
+ {
+    return vn_GetInstanceProcAddr(instance, pName);
+ }
++#endif
+ 
+ bool
+ vn_icd_supports_api_version(uint32_t api_version)
+ {
++#if DETECT_OS_CUBIT
++   (void)api_version;
++   return true;
++#else
+    return vk_get_negotiated_icd_version() >= 5 ||
+           api_version < VK_API_VERSION_1_1;
++#endif
+ }
+diff --git a/src/virtio/vulkan/vn_renderer.h b/src/virtio/vulkan/vn_renderer.h
+index ea224ea..6e186fe 100644
+--- a/src/virtio/vulkan/vn_renderer.h
++++ b/src/virtio/vulkan/vn_renderer.h
+@@ -220,6 +220,20 @@ vn_renderer_create_virtgpu(struct vn_instance *instance,
+                            struct vn_renderer **renderer);
+ #endif
+ 
++#if DETECT_OS_CUBIT
++VkResult
++vn_renderer_create_cubit(struct vn_instance *instance,
++                         const VkAllocationCallbacks *alloc,
++                         struct vn_renderer **renderer);
++
++static inline VkResult
++vn_renderer_create(struct vn_instance *instance,
++                   const VkAllocationCallbacks *alloc,
++                   struct vn_renderer **renderer)
++{
++   return vn_renderer_create_cubit(instance, alloc, renderer);
++}
++#else
+ VkResult
+ vn_renderer_create_vtest(struct vn_instance *instance,
+                          const VkAllocationCallbacks *alloc,
+@@ -246,6 +260,7 @@ vn_renderer_create(struct vn_instance *instance,
+    return vn_renderer_create_vtest(instance, alloc, renderer);
+ #endif
+ }
++#endif
+ 
+ static inline void
+ vn_renderer_destroy(struct vn_renderer *renderer,
+diff --git a/src/virtio/vulkan/vn_ring.c b/src/virtio/vulkan/vn_ring.c
+index 8b4b9f0..e3dd162 100644
+--- a/src/virtio/vulkan/vn_ring.c
++++ b/src/virtio/vulkan/vn_ring.c
+@@ -5,7 +5,7 @@
+ 
+ #include "vn_ring.h"
+ 
+-#if !DETECT_OS_WINDOWS
++#if !DETECT_OS_WINDOWS && !DETECT_OS_CUBIT
+ #include <sys/resource.h>
+ #endif
+ 
+@@ -340,7 +340,7 @@ vn_ring_create(struct vn_instance *instance,
+     * VK_MESA_VENUS_PROTOCOL_SPEC_VERSION >= 2  */
+    int prio = 0;
+    bool ring_priority = false;
+-#if !DETECT_OS_WINDOWS
++#if !DETECT_OS_WINDOWS && !DETECT_OS_CUBIT
+    if (instance->renderer->info.vk_mesa_venus_protocol_spec_version >= 2) {
+       errno = 0;
+       prio = getpriority(PRIO_PROCESS, 0);

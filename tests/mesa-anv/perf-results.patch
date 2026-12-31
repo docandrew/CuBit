@@ -1,6 +1,8 @@
+diff --git a/src/intel/perf/intel_perf.c b/src/intel/perf/intel_perf.c
+index 5a5de02..516732f 100644
 --- a/src/intel/perf/intel_perf.c
 +++ b/src/intel/perf/intel_perf.c
-@@ -1022,430 +1022,6 @@
+@@ -1023,430 +1023,6 @@ intel_perf_get_counters_passes(struct intel_perf_config *perf,
     }
  }
  
@@ -431,7 +433,10 @@
  
  static int
  intel_perf_compare_query_names(const void *v1, const void *v2)
---- a/src/intel/perf/intel_perf_results.c
+diff --git a/src/intel/perf/intel_perf_results.c b/src/intel/perf/intel_perf_results.c
+new file mode 100644
+index 0000000..cf6739b
+--- /dev/null
 +++ b/src/intel/perf/intel_perf_results.c
 @@ -0,0 +1,452 @@
 +/*
@@ -886,9 +891,11 @@
 +      }
 +   }
 +}
+diff --git a/src/intel/perf/meson.build b/src/intel/perf/meson.build
+index 9543b99..7a71a7e 100644
 --- a/src/intel/perf/meson.build
 +++ b/src/intel/perf/meson.build
-@@ -20,7 +20,9 @@
+@@ -20,7 +20,9 @@ foreach hw : intel_hw_metrics
    intel_hw_metrics_xml_files += 'oa-@0@.xml'.format(hw)
  endforeach
  
@@ -899,11 +906,11 @@
    'i915/intel_perf.c',
    'i915/intel_perf.h',
    'xe/intel_perf.c',
-@@ -31,6 +33,7 @@
-   'intel_perf_query.c',
+@@ -32,6 +34,7 @@ intel_perf_sources = [
    'intel_perf_mdapi.c',
+   'intel_perf_metrics_library.cpp',
  ]
 +endif
  
- intel_perf_sources += custom_target(
+ intel_perf_gen_sources = custom_target(
    'intel-perf-sources',

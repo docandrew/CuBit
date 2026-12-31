@@ -33,7 +33,16 @@ VkResult anv_cubit_check_status(struct vk_device *d)
 
 bool cubit_gpu_native_query_call(void *ctx, const struct cubit_gpu_query_message *r,
                                 struct cubit_gpu_query_message *reply)
-{ (void)ctx; (void)r; (void)reply; abort(); }
+{
+   assert(ctx && r && reply);
+   if (r->label == 0x0A20u && r->length == 4u && r->words[0] == 1u && r->words[1] == 0u) {
+      memset(reply, 0, sizeof(*reply));
+      reply->words[0] = 0u;
+      reply->words[2] = 0x8086u; /* Intel vendor ID -> ANV path */
+      return true;
+   }
+   abort();
+}
 bool cubit_gpu_query_memory(cubit_gpu_query_call call, void *ctx,
                             enum cubit_gpu_memory_contract *policy)
 {
