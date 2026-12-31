@@ -58,10 +58,9 @@ package CuBit.Process_IDs with Pure, SPARK_Mode is
    --  Image's inverse: Valid when Text is a decimal that fits 64 bits.
    procedure Parse (Text : String; Process : out Process_ID; Valid : out Boolean);
 
-   --  pid_t for POSIX ports: the identity folded to 31 bits (its slot and
-   --  the low 7 bits of its generation). The same in parent and child;
-   --  unique among live processes, and a reused slot repeats it only 128
-   --  lives later. The libc maps it back through the processes it knows.
+   --  Preferred pid_t for POSIX ports. For the kernel's 1 .. 255
+   --  slots the 31 bits hold 23 generation bits. The child table
+   --  reserves the actual pid_t until wait, even across a full wrap.
    subtype POSIX_PID is Interfaces.C.int range 1 .. Interfaces.C.int'Last;
    function POSIX_Of (Process : Process_ID) return POSIX_PID
    with Pre => Is_Process (Process);
@@ -74,7 +73,10 @@ private
 
    --  The kernel's layout (kernel/src/process_identities.ads): slot in
    --  the low Slot_Bits bits, generation above.
-   POSIX_Generation_Bits : constant := 7;
+   --  Preserve the original layout for the first 128 generations.
+   --  Use the spare middle 16 bits for generations 7 .. 22 when the
+   --  slot fits in a byte. Keep wider synthetic slots intact.
+   Short_Slot_Mask : constant Process_ID := 16#FF#;
    Slot_Mask : constant Process_ID := 2 ** Slot_Bits - 1;
 
    function To_Word (Process : Process_ID) return Interfaces.Unsigned_64 is
@@ -89,8 +91,10 @@ private
    function Hash (Process : Process_ID) return Interfaces.Unsigned_64 is
      (Interfaces.Unsigned_64 (Process) * 16#9E37_79B9_7F4A_7C15#);
    function POSIX_Of (Process : Process_ID) return POSIX_PID is
-     (POSIX_PID ((Process and Slot_Mask) or
-                 Shift_Left (Shift_Right (Process, Slot_Bits) and
-                               (2 ** POSIX_Generation_Bits - 1), Slot_Bits)));
+     (POSIX_PID
+        ((Process and 16#7FFF_FFFF#) or
+         (if (Process and Slot_Mask) <= Short_Slot_Mask
+          then Shift_Left (Shift_Right (Process, Slot_Bits + 7) and 16#FFFF#, 8)
+          else 0)));
 
 end CuBit.Process_IDs;

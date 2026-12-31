@@ -12,6 +12,7 @@ package body CuBit.Process_IDs with SPARK_Mode is
       Value : Process_ID := Process;
    begin
       loop
+         pragma Loop_Invariant (Position in Buffer'Range);
          Buffer (Position) := Character'Val (Character'Pos ('0') + Natural (Value mod 10));
          Value := Value / 10;
          exit when Value = 0 or else Position = Buffer'First;

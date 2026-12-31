@@ -40,7 +40,8 @@ package Owned_Memory_ABI with Pure, SPARK_Mode is
       Not_Backed,          --  an access change over pages not committed
       Out_Of_Memory,       --  no free frame or page-table page
       Over_Quota,          --  past the process's memory quota
-      Retirement_Failed);  --  a page table could not be changed; the backing is kept
+      Retirement_Failed,   --  a page table could not be changed; the backing is kept
+      Not_Permitted);      --  executable owned memory requested without manifest opt-in
    for Refusal use
      (Invalid_Range     => 1,
       Too_Large         => 2,
@@ -54,7 +55,8 @@ package Owned_Memory_ABI with Pure, SPARK_Mode is
       Not_Backed        => 10,
       Out_Of_Memory     => 11,
       Over_Quota        => 12,
-      Retirement_Failed => 13);
+      Retirement_Failed => 13,
+      Not_Permitted     => 14);
 
    function Refusal_Word (Why : Refusal) return Unsigned_64 is
      (Unsigned_64 (Refusal'Enum_Rep (Why)));

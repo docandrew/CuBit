@@ -369,15 +369,20 @@ package body Kernel_Object_Calls is
                 if Request.tag.label = Capability_ABI.Resume_Process_Label then
                     declare
                         Status : Unsigned_64;
+                        Flag_Bits : constant Unsigned_64 :=
+                          Capability_ABI.Resume_Envelope_Bit
+                          or Capability_ABI.Resume_Owned_Execute_Bit;
                         Pubs   : constant Unsigned_64 :=
-                          Request.words (3) and not Capability_ABI.Resume_Envelope_Bit;
-                        Env    : constant Unsigned_64 :=
+                          Request.words (3) and not Flag_Bits;
+                        Flags  : constant Unsigned_64 :=
                           (if (Request.words (3) and Capability_ABI.Resume_Envelope_Bit) /= 0
-                           then 1 else 0);
+                           then 1 else 0)
+                          or (if (Request.words (3) and Capability_ABI.Resume_Owned_Execute_Bit) /= 0
+                              then 2 else 0);
                     begin
                         Syscall.Admin.handleResume
                           (Caller, Request.words (0), Handle, Request.words (1),
-                           Request.words (2), Pubs, Env, Status);
+                           Request.words (2), Pubs, Flags, Status);
                         Reply :=
                           (tag          => (label    => Request.tag.label, length => 4,
                                             protocol => 0, ipc => Capability_ABI.No_IPC_Flags,

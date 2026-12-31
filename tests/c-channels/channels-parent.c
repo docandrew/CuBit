@@ -66,6 +66,120 @@ static int block_in_write(void)
 	return done == BLOCK_BYTES && lasted >= BLOCKED_MS;
 }
 
+/* Concurrent wait regression test: reader thread blocks in
+ * cubit_channel_wait(READABLE) while another thread calls
+ * cubit_channel_wait(MET) (which used to clobber Off_Wait_Mask to 0) and
+ * concurrently tests simultaneous READABLE + WRITABLE waits on a full ring. */
+struct concurrent_wait_ctx {
+	cubit_channel *end;
+	int rounds;
+	int ok;
+};
+
+static void *concurrent_wait_reader(void *argument)
+{
+	struct concurrent_wait_ctx *ctx = (struct concurrent_wait_ctx *)argument;
+	ctx->ok = 1;
+	for (int i = 0; i < ctx->rounds; i++) {
+		int w = cubit_channel_wait(ctx->end, CUBIT_CHANNEL_READABLE,
+					   cubit_channel_now() + 5000);
+		if (w <= 0 || !(w & CUBIT_CHANNEL_READABLE)) {
+			ctx->ok = 0;
+			return 0;
+		}
+		unsigned char b = 0;
+		if (cubit_channel_receive(ctx->end, &b, 1) != 1 || b != (unsigned char)(i + 1)) {
+			ctx->ok = 0;
+			return 0;
+		}
+	}
+	return 0;
+}
+
+static void *concurrent_wait_writer(void *argument)
+{
+	struct concurrent_wait_ctx *ctx = (struct concurrent_wait_ctx *)argument;
+	int w = cubit_channel_wait(ctx->end, CUBIT_CHANNEL_WRITABLE,
+				   cubit_channel_now() + 5000);
+	ctx->ok = (w > 0 && (w & CUBIT_CHANNEL_WRITABLE));
+	return 0;
+}
+
+static int test_concurrent_waits(void)
+{
+	cubit_channel *a = 0, *b = 0;
+	if (cubit_channel_pair(&a, &b) != 0)
+		return 0;
+
+	/* Part 1: 5 rounds of reader sleeping on READABLE, writer calling
+	 * cubit_channel_wait(MET) on the same end, then peer sending 1 byte.
+	 * Without per-event refcounting this stalls 5 * 200ms = 1000ms+. */
+	struct concurrent_wait_ctx rctx = {a, 5, 0};
+	pthread_t reader;
+	if (pthread_create(&reader, 0, concurrent_wait_reader, &rctx) != 0) {
+		cubit_channel_close(a);
+		cubit_channel_close(b);
+		return 0;
+	}
+	uint64_t t0 = cubit_channel_now();
+	struct timespec pause = {0, 5 * 1000 * 1000L}; /* 5 ms */
+	int met_ok = 1;
+	for (int i = 0; i < 5; i++) {
+		nanosleep(&pause, 0);
+		int m = cubit_channel_wait(a, CUBIT_CHANNEL_MET, cubit_channel_now() + 1000);
+		if (m <= 0 || !(m & CUBIT_CHANNEL_MET))
+			met_ok = 0;
+		unsigned char v = (unsigned char)(i + 1);
+		if (cubit_channel_send(b, &v, 1) != 1)
+			met_ok = 0;
+	}
+	pthread_join(reader, 0);
+	uint64_t met_elapsed = cubit_channel_now() - t0;
+
+	/* Part 2: fill a->b ring completely, sleep reader on a(READABLE) and
+	 * writer on a(WRITABLE) simultaneously, then drain b and send 1 byte
+	 * from b->a after 10ms; both waiters must wake promptly (< 180ms). */
+	unsigned char chunk[4096];
+	memset(chunk, 0x5a, sizeof chunk);
+	while (cubit_channel_send(a, chunk, sizeof chunk) > 0) {
+	}
+	struct concurrent_wait_ctx rctx2 = {a, 1, 0};
+	struct concurrent_wait_ctx wctx2 = {a, 1, 0};
+	pthread_t reader2, writer2;
+	int dual_ok = 0;
+	uint64_t dual_elapsed = 9999;
+	if (pthread_create(&reader2, 0, concurrent_wait_reader, &rctx2) == 0) {
+		if (pthread_create(&writer2, 0, concurrent_wait_writer, &wctx2) == 0) {
+			uint64_t t1 = cubit_channel_now();
+			struct timespec pause10 = {0, 10 * 1000 * 1000L};
+			nanosleep(&pause10, 0);
+			/* Drain b to wake a's WRITABLE waiter, then send 1 byte to wake READABLE. */
+			(void)cubit_channel_receive(b, chunk, sizeof chunk);
+			unsigned char one = 1;
+			(void)cubit_channel_send(b, &one, 1);
+			pthread_join(writer2, 0);
+			pthread_join(reader2, 0);
+			dual_elapsed = cubit_channel_now() - t1;
+			dual_ok = rctx2.ok && wctx2.ok && dual_elapsed < 180;
+		} else {
+			cubit_channel_interrupt(a);
+			pthread_join(reader2, 0);
+		}
+	}
+
+	cubit_channel_close(a);
+	cubit_channel_close(b);
+	{
+		char line[160];
+		int n = snprintf(line, sizeof line,
+				 "%s: concurrent wait met=%llums dual=%llums\n", who,
+				 (unsigned long long)met_elapsed,
+				 (unsigned long long)dual_elapsed);
+		cubit_debug_write(line, (size_t)n);
+	}
+	return rctx.ok && met_ok && met_elapsed < 180 && dual_ok;
+}
+
 static int command(cubit_channel *c, unsigned char op)
 {
 	return send_all(c, &op, 1) == 1;
@@ -88,6 +202,8 @@ int main(void)
 	char pong[4] = {0};
 	say(who, "a message reaches the child and its answer comes back",
 	    command(first, OP_PING) && receive_all(first, pong, 4) == 4 && memcmp(pong, "pong", 4) == 0);
+	say(who, "concurrent READABLE + MET/WRITABLE waits on one end never lose wakeups",
+	    test_concurrent_waits());
 
 	uint32_t length = 1u << 20;
 	unsigned char *bulk = malloc(length);

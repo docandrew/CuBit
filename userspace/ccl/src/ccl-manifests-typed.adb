@@ -1134,8 +1134,14 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
       procedure Add_Scope (At_Cursor : Views.Cursor) is
          Item : Scope;
          Kind : constant String := Alt (At_Cursor);
-         Body_Cursor : constant Views.Cursor := Views.Payload (Object, At_Cursor);
       begin
+         if Kind = "Owned_Execute" then
+            Decl.Owned_Execute := True;
+            return;
+         end if;
+         declare
+            Body_Cursor : constant Views.Cursor := Views.Payload (Object, At_Cursor);
+         begin
          if Kind = "TLS" then
             declare
                Pattern : constant String := Text (Body_Cursor);
@@ -1293,6 +1299,7 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
          if Decl.Scope_Count = MAX_SCOPES then Fail (Too_Many_Scopes); return; end if;
          Decl.Scope_Count := Decl.Scope_Count + 1;
          Decl.Scopes (Decl.Scope_Count) := Item;
+         end;
       end Add_Scope;
 
       --  A program's outlets and inlets and, for a ported Unix program,

@@ -1,5 +1,6 @@
 pragma Ada_2022;
 with BuddyAllocator;
+with Image_Shares;
 with Interrupt_Windows;
 with Kernel_Window;
 with Mem_mgr;
@@ -85,8 +86,17 @@ package body Process_Pool is
 
    procedure Prepare (Frames : Natural) is
       More : Boolean := True;
+      Freed : Natural := 0;
       Pace : Interrupt_Windows.Pace := Interrupt_Windows.Start;
    begin
+      -- Evict idle cached shared images before running low on free RAM
+      -- (no lock held here).
+      if BuddyAllocator.getFreeFrames < Frames + 1024 then
+         Image_Shares.Evict_Cached
+           (Target_Pages => (Frames + 1024) - BuddyAllocator.getFreeFrames,
+            Freed_Pages  => Freed,
+            Allow_Interrupt_Window => True);
+      end if;
       -- Each pass launders one batch or grows by one region; it ends when
       -- enough is clean or nothing more can be made clean. No lock is
       -- held, so this CPU's interrupts get a window between passes.
@@ -98,6 +108,15 @@ package body Process_Pool is
          end if;
          if not More then
             Grow (More, 0);
+         end if;
+         if not More then
+            Image_Shares.Evict_Cached
+              (Target_Pages => Frames,
+               Freed_Pages  => Freed,
+               Allow_Interrupt_Window => True);
+            if Freed > 0 then
+               More := True;
+            end if;
          end if;
          Interrupt_Windows.Point (Pace);
       end loop;
@@ -189,10 +208,22 @@ package body Process_Pool is
       Base : Virtmem.PhysAddress;
       Saved : Virtmem.PageTableEntry;
       Found : Boolean;
+      Freed : Natural := 0;
    begin
       Released := False;
       for Count in 1 .. Regions loop
          BuddyAllocator.leavePool (Base, Saved, Found);
+         if not Found then
+            -- Reclaim idle cached shared images (Users = 0) so wholly-free
+            -- pool regions can return to the kernel before an OOM refusal.
+            Image_Shares.Evict_Cached
+              (Target_Pages           => Regions * Region_Frames,
+               Freed_Pages            => Freed,
+               Allow_Interrupt_Window => False);
+            if Freed > 0 then
+               BuddyAllocator.leavePool (Base, Saved, Found);
+            end if;
+         end if;
          exit when not Found;
          declare
             Pace : Interrupt_Windows.Pace := Interrupt_Windows.Start;

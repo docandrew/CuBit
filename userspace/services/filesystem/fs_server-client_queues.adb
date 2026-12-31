@@ -502,6 +502,10 @@ package body Fs_Server.Client_Queues is
             handleLock (q, r);
          when FQ.Queue_Unlock =>
             handleUnlock (q, r.Handle);
+         when FQ.Queue_Byte_Lock =>
+            handleByteLock (q, r);
+         when FQ.Queue_Byte_Get_Lock =>
+            handleByteGetLock (q, r);
          when FQ.Queue_List_Scopes =>
             if inArena then
                handleListScopes (owner, r.Length);
@@ -516,7 +520,7 @@ package body Fs_Server.Client_Queues is
             end if;
          when FQ.Queue_Describe_Volume =>
             if inArena then
-               handleDescribeVolume (owner, r.Position, r.Length);
+               handleDescribeVolume (owner, r.Handle, r.Position, r.Length);
             else
                sendReply (owner, REPLY_ERR, 0);
             end if;

@@ -102,5 +102,92 @@ begin
    end loop;
    Leave (Users, Last);
    Check (Last and then Users = 0, "last");
+
+   --  KERN-006 layer 2: Trust Domain isolation scopes, Plan_Fault cluster
+   --  clamping / W^X / NXE denials, and retained-cache budget & lifecycle.
+   declare
+      K1 : constant Key := Key_Of (2);
+      K2 : constant Key := With_Scope (K1, Isolation_Scope (42));
+      Decision : Fault_Decision;
+      Base_VA, First_Page, Count : Unsigned_64;
+      Exec : Boolean;
+      Act : Release_Action;
+   begin
+      Check (Same_Layout (K1, K2), "same layout across scopes");
+      Check (not Same (K1, K2), "different Trust Domain scopes never share");
+      Check (Same (K2, With_Scope (K1, Isolation_Scope (42))), "same scope shares");
+
+      --  Segment 1: Base + 16*4096, Memory_Bytes = 5000 -> 2 pages, Executable = True.
+      --  Segment 2: Base + 32*4096, Memory_Bytes = 10000 -> 3 pages, Executable = False.
+      Plan_Fault (K1, Base + 16 * Page_Bytes + 77, Execute_Access,
+                  Decision, Base_VA, First_Page, Count, Exec);
+      Check (Decision = Map_Cluster and then Exec and then Base_VA = Base + 16 * Page_Bytes
+             and then First_Page = 0 and then Count = 2,
+             "execute fault maps clamped executable cluster");
+
+      Plan_Fault (K1, Base + 16 * Page_Bytes + 77, Write_Access,
+                  Decision, Base_VA, First_Page, Count, Exec);
+      Check (Decision = Permission_Denied, "write fault in text denied");
+
+      Plan_Fault (K1, Base + 32 * Page_Bytes + 5000, Read_Access,
+                  Decision, Base_VA, First_Page, Count, Exec);
+      Check (Decision = Map_Cluster and then not Exec and then Base_VA = Base + 32 * Page_Bytes
+             and then First_Page = 2 and then Count = 3,
+             "read fault maps clamped rodata cluster");
+
+      Plan_Fault (K1, Base + 32 * Page_Bytes + 12, Execute_Access,
+                  Decision, Base_VA, First_Page, Count, Exec);
+      Check (Decision = Permission_Denied, "execute fault in rodata denied (NXE)");
+
+      Plan_Fault (K1, Base + 32 * Page_Bytes + 12, Write_Access,
+                  Decision, Base_VA, First_Page, Count, Exec);
+      Check (Decision = Permission_Denied, "write fault in rodata denied (RO)");
+
+      Plan_Fault (K1, Base + 100 * Page_Bytes, Read_Access,
+                  Decision, Base_VA, First_Page, Count, Exec);
+      Check (Decision = Outside_Image, "outside image returns Outside_Image");
+
+      --  Large segment spanning > Cluster_Pages (35 pages): verify aligned 16-page
+      --  windows and tail clamping (pages 32..34 -> Count = 3).
+      declare
+         Big : Key;
+      begin
+         Big.Entry_Point := Base;
+         Big.Count := 1;
+         Big.Segments (1) := (Address => Base, Offset => 0,
+                              File_Bytes => 35 * Page_Bytes,
+                              Memory_Bytes => 35 * Page_Bytes,
+                              Executable => True);
+         Plan_Fault (Big, Base + 19 * Page_Bytes + 3, Read_Access,
+                     Decision, Base_VA, First_Page, Count, Exec);
+         Check (Decision = Map_Cluster and then Base_VA = Base + 16 * Page_Bytes
+                and then First_Page = 16 and then Count = Cluster_Pages,
+                "middle cluster aligned to 16 pages");
+         Plan_Fault (Big, Base + 33 * Page_Bytes + 1, Execute_Access,
+                     Decision, Base_VA, First_Page, Count, Exec);
+         Check (Decision = Map_Cluster and then Base_VA = Base + 32 * Page_Bytes
+                and then First_Page = 32 and then Count = 3,
+                "tail cluster clamped to segment end");
+      end;
+
+      --  Cache budget and Release_Step lifecycle.
+      Check (Cache_Budget (Min_RAM_For_Cache_Pages - 1) = 0, "cache disabled under 512 MiB");
+      Check (Cache_Budget (Min_RAM_For_Cache_Pages) = Min_RAM_For_Cache_Pages / 8,
+             "cache 1/8 at 512 MiB");
+      Check (Cache_Budget (1_000_000) = Max_Cache_Budget_Pages, "cache capped at 256 MiB");
+
+      Users := 2;
+      Release_Step (Users, True, 100, 1000, Act);
+      Check (Act = Keep_Active and then Users = 1, "still active with remaining user");
+      Release_Step (Users, True, 100, 1000, Act);
+      Check (Act = Retain_Cached and then Users = 0, "last user retains published image");
+      Users := 1;
+      Release_Step (Users, False, 100, 1000, Act);
+      Check (Act = Free_Now and then Users = 0, "unpublished image frees now");
+      Users := 1;
+      Release_Step (Users, True, 2000, 1000, Act);
+      Check (Act = Free_Now and then Users = 0, "oversized image frees now");
+   end;
+
    Ada.Text_IO.Put_Line ("image share policy: PASS checks=" & Checks'Image);
 end Policy_Tests;

@@ -64,6 +64,10 @@ is
     -- (Time.clockTick) that advances it, and once at Publish.
     procedure Note_Milliseconds (Milliseconds : Unsigned_64);
 
+    -- Publish the online CPU count in Clock_Publication.Online_CPUs_Address
+    -- (1 at Publish, updated after SMP bringup).
+    procedure Note_Online_CPUs (Count : Positive);
+
     -- Nanoseconds at TSC value Counter. Requires Converting.
     procedure Read (Counter : Clock_Publication.Counter_Ticks;
                     Time    : out Clock_Publication.Nanoseconds;

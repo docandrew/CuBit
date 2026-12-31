@@ -714,20 +714,48 @@ fi
 install_gcc_toolchain() {
     local tree="$ROOT_DIR/userspace/ports/gcc/build/toolchain"
     local commands="$TEMP_DISK.gcc-toolchain"
+    local sign_tmp
+    sign_tmp="$(mktemp -d "${TMPDIR:-/tmp}/cubit-gcc-sign.XXXXXX")"
+    local sign_tool="$ROOT_DIR/userspace/ccl/build/sign/ccl-sign"
+    local as_src="$ROOT_DIR/userspace/ports/binutils/build/out/as.app"
+    local ld_src="$ROOT_DIR/userspace/ports/binutils/build/out/ld.app"
+    [ -f "$as_src" ] || as_src="$KERNEL_DIR/isodir/boot/as.app"
+    [ -f "$ld_src" ] || ld_src="$KERNEL_DIR/isodir/boot/ld.app"
+    sign_copy() {
+        local src="$1" out="$2"
+        if [ -n "${CUBIT_SIGNING:-}" ] && [ -x "$sign_tool" ]; then
+            "$sign_tool" sign --signing "$CUBIT_SIGNING" "$src" "$out" >/dev/null || return 1
+        else
+            cp "$src" "$out"
+        fi
+    }
     {
         echo "mkdir toolchain"
         (cd "$tree" && find . -mindepth 1 -type d | sort | sed "s|^\./|mkdir toolchain/|")
         echo "mkdir toolchain/x86_64-linux-musl"
         echo "mkdir toolchain/x86_64-linux-musl/bin"
-        (cd "$tree" && find . -type f | sort |
-           sed "s|^\./\(.*\)|rm toolchain/\1\nwrite $tree/\1 toolchain/\1|")
-        for tool in as ld; do
-            echo "rm toolchain/x86_64-linux-musl/bin/$tool"
-            echo "write $KERNEL_DIR/isodir/boot/$tool.app toolchain/x86_64-linux-musl/bin/$tool"
-        done
+        (cd "$tree" && find . -type f | sort | while IFS= read -r rel; do
+            rel="${rel#./}"
+            local src="$tree/$rel"
+            case "$rel" in
+                bin/gcc|bin/gnatbind|libexec/gcc/x86_64-linux-musl/15.3.0/cc1|libexec/gcc/x86_64-linux-musl/15.3.0/gnat1)
+                    local dst="$sign_tmp/$(basename "$rel")"
+                    sign_copy "$src" "$dst" || exit 1
+                    src="$dst"
+                    ;;
+            esac
+            echo "rm toolchain/$rel"
+            echo "write $src toolchain/$rel"
+        done)
+        sign_copy "$as_src" "$sign_tmp/as" || { rm -rf "$sign_tmp"; return 1; }
+        sign_copy "$ld_src" "$sign_tmp/ld" || { rm -rf "$sign_tmp"; return 1; }
+        echo "rm toolchain/x86_64-linux-musl/bin/as"
+        echo "write $sign_tmp/as toolchain/x86_64-linux-musl/bin/as"
+        echo "rm toolchain/x86_64-linux-musl/bin/ld"
+        echo "write $sign_tmp/ld toolchain/x86_64-linux-musl/bin/ld"
     } > "$commands"
-    debugfs -w -f "$commands" "$TEMP_DISK" >/dev/null 2>&1 || return 1
-    rm -f "$commands"
+    debugfs -w -f "$commands" "$TEMP_DISK" >/dev/null 2>&1 || { rm -rf "$sign_tmp" "$commands"; return 1; }
+    rm -rf "$sign_tmp" "$commands"
     local check
     for check in toolchain/bin/gcc toolchain/x86_64-linux-musl/bin/ld toolchain/lib/libc.a; do
         if ! debugfs -R "stat $check" "$TEMP_DISK" 2>/dev/null | grep -q "Size:"; then
@@ -4167,12 +4195,13 @@ if [ -n "$INIT_PROFILE" ]; then
         fi
         if [ -z "${LADYBIRD_PAGE_STAGE:-}" ] || [ ! -f "$LADYBIRD_PAGE_STAGE/ladybird-cubit-browser-smoke.app" ] ||
            ! make -C "$KERNEL_DIR" libc user_runtime ccl-manifest >/dev/null ||
-           ! bash "$ROOT_DIR/tests/ladybird/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+           ! bash "$ROOT_DIR/tests/ladybird/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null ||
+           ! make -C "$KERNEL_DIR" sign-programs >/dev/null; then
             echo "headless: failed to build the ladybird-page test (LADYBIRD_PAGE_STAGE: cubit-ladybird scripts/stage-headless.sh)" >&2
             exit 1
         fi
-        # Room for them: the programs are about 300 MiB.
-        truncate -s "${LADYBIRD_PAGE_DISK_BYTES:-2147483648}" "$TEMP_DISK" &&
+        # Room for them: the programs (with JIT) + resources + HTTP cache need >2 GiB.
+        truncate -s "${LADYBIRD_PAGE_DISK_BYTES:-3221225472}" "$TEMP_DISK" &&
             e2fsck -fy "$TEMP_DISK" >/dev/null 2>&1; resize2fs "$TEMP_DISK" >/dev/null 2>&1 || {
             echo "headless: could not grow the disk for the browser" >&2
             exit 1
@@ -4199,6 +4228,10 @@ if [ -n "$INIT_PROFILE" ]; then
             if [ "$LADYBIRD_HTTPS" = 1 ]; then
                 echo "write $ROOT_DIR/tests/ladybird/build/pki/ca.pem ladybird/certs/$LADYBIRD_HTTPS_BUNDLE"
             fi
+            echo "set_inode_field ladybird/fonts mtime @1700000000"
+            if [ -d "$LADYBIRD_PAGE_STAGE/ladybird/share/Lagom/fonts" ]; then
+                echo "set_inode_field ladybird/share/Lagom/fonts mtime @1700000000"
+            fi
         } > "$LADYBIRD_COMMANDS"
         debugfs -w -f "$LADYBIRD_COMMANDS" "$TEMP_DISK" >/dev/null 2>&1 || exit 1
         rm -f "$LADYBIRD_COMMANDS"
@@ -4219,8 +4252,8 @@ if [ -n "$INIT_PROFILE" ]; then
             echo "headless: no staged browser (LADYBIRD_BROWSER_STAGE: cubit-ladybird scripts/stage-frontend.sh)" >&2
             exit 1
         fi
-        # Room for them: the programs are about 300 MiB.
-        truncate -s "${LADYBIRD_BROWSER_DISK_BYTES:-2147483648}" "$TEMP_DISK" &&
+        # Room for them: the programs (with JIT) + resources + HTTP cache need >2 GiB.
+        truncate -s "${LADYBIRD_BROWSER_DISK_BYTES:-3221225472}" "$TEMP_DISK" &&
             e2fsck -fy "$TEMP_DISK" >/dev/null 2>&1; resize2fs "$TEMP_DISK" >/dev/null 2>&1 || {
             echo "headless: could not grow the disk for the browser" >&2
             exit 1
@@ -4244,6 +4277,10 @@ if [ -n "$INIT_PROFILE" ]; then
             fi
             (cd "$LADYBIRD_BROWSER_STAGE" && find ladybird -type f | sort |
                while read -r LADYBIRD_FILE; do echo "write $LADYBIRD_BROWSER_STAGE/$LADYBIRD_FILE $LADYBIRD_FILE"; done)
+            echo "set_inode_field ladybird/fonts mtime @1700000000"
+            if [ -d "$LADYBIRD_BROWSER_STAGE/ladybird/share/Lagom/fonts" ]; then
+                echo "set_inode_field ladybird/share/Lagom/fonts mtime @1700000000"
+            fi
         } > "$LADYBIRD_COMMANDS"
         debugfs -w -f "$LADYBIRD_COMMANDS" "$TEMP_DISK" >/dev/null 2>&1 || exit 1
         rm -f "$LADYBIRD_COMMANDS"
@@ -4297,7 +4334,8 @@ if [ -n "$INIT_PROFILE" ]; then
     fi
     if [ "$TEST_NAME" = "image-share" ]; then
         if ! make -C "$KERNEL_DIR" libc user_runtime ccl-manifest >/dev/null ||
-           ! bash "$ROOT_DIR/tests/image-shares/native/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+           ! bash "$ROOT_DIR/tests/image-shares/native/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null ||
+           ! make -C "$KERNEL_DIR" sign-programs >/dev/null; then
             echo "headless: failed to build the image-share test" >&2
             exit 1
         fi
@@ -4345,7 +4383,8 @@ if [ -n "$INIT_PROFILE" ]; then
     fi
     if [ "$TEST_NAME" = "file-locks" ]; then
         if ! make -C "$KERNEL_DIR" libc ccl-manifest >/dev/null ||
-           ! bash "$ROOT_DIR/tests/file-locks/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+           ! bash "$ROOT_DIR/tests/file-locks/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null ||
+           ! make -C "$KERNEL_DIR" sign-programs >/dev/null; then
             echo "headless: failed to build the file-locks test" >&2
             exit 1
         fi
@@ -4386,7 +4425,8 @@ if [ -n "$INIT_PROFILE" ]; then
     fi
     if [ "$TEST_NAME" = "c-channels" ]; then
         if ! make -C "$KERNEL_DIR" libc ccl-manifest >/dev/null ||
-           ! bash "$ROOT_DIR/tests/c-channels/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null; then
+           ! bash "$ROOT_DIR/tests/c-channels/build.sh" "$KERNEL_DIR/isodir/boot" >/dev/null ||
+           ! make -C "$KERNEL_DIR" sign-programs >/dev/null; then
             echo "headless: failed to build the c-channels test" >&2
             exit 1
         fi
@@ -4534,9 +4574,16 @@ if [ -n "$INIT_PROFILE" ]; then
         # in @nvme:0/work.
         CBN_DIR="$ROOT_DIR/tests/ccl-build-native/build"
         if ! make -C "$KERNEL_DIR" libc user_runtime ccl-manifest ccl-build >/dev/null ||
-           ! bash "$ROOT_DIR/tests/ccl-build-native/build.sh" "$KERNEL_DIR/isodir/boot"; then
+           ! bash "$ROOT_DIR/tests/ccl-build-native/build.sh" "$KERNEL_DIR/isodir/boot" ||
+           ! make -C "$KERNEL_DIR" sign-programs >/dev/null; then
             echo "headless: failed to build the ccl-build-native test" >&2
             exit 1
+        fi
+        # Ensure tools/ccl-manifest.app is signed for SIGN-001 before staging.
+        if [ -n "${CUBIT_SIGNING:-}" ] && [ -x "$ROOT_DIR/userspace/ccl/build/sign/ccl-sign" ]; then
+            "$ROOT_DIR/userspace/ccl/build/sign/ccl-sign" sign --signing "$CUBIT_SIGNING" \
+                "$CBN_DIR/tools/ccl-manifest.app" "$CBN_DIR/tools/ccl-manifest.app.signed" >/dev/null &&
+            mv "$CBN_DIR/tools/ccl-manifest.app.signed" "$CBN_DIR/tools/ccl-manifest.app"
         fi
         for CBN_IMAGE in logstore.svc ccl-build-check.app ccl-build.app binutils-compare.app; do
             debugfs -w -R "rm $CBN_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
@@ -9970,6 +10017,7 @@ channels-child second: takes its launch channel PASS
 c-channels: launches two children, each with a launch channel PASS
 c-channels: each child has a pid PASS
 c-channels: a message reaches the child and its answer comes back PASS
+c-channels: concurrent READABLE + MET/WRITABLE waits on one end never lose wakeups PASS
 c-channels: 1 MiB through a 256 KiB ring arrives whole and in order PASS
 c-channels: a page is shared with the child read-only PASS
 channels-child first: a page its launcher shared maps read-only PASS

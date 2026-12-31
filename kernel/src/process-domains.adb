@@ -12,6 +12,8 @@ with CPU_Topology;
 with CPU_Topology.Boot;
 with cpuid;
 with Domain_ABI;
+with Image_Shares;
+with Image_Share_Policy;
 with Process.Created_Endpoints;
 with Process.Memory_Objects;
 with Process.Notifications;
@@ -705,28 +707,95 @@ package body Process.Domains is
 
                --  Acquire Process.lock before leaf domainLock to prevent
                --  concurrent Freeze/Revoke TOCTOU during process binding.
-               Spinlocks.enterCriticalSection (lock);
-               Spinlocks.enterCriticalSection (domainLock);
-               Resolve_Locked (Dom_Word, Target_Slot, Dom_Found);
-               if Dom_Found and then Target_Slot /= TD.No_Domain_Slot then
-                  Dom_Active := domainTable.Domains (Target_Slot).State = TD.Active;
-                  Dom_Epoch := domainTable.Domains (Target_Slot).Epoch;
-                  Dom_Id := domainTable.Domains (Target_Slot).Identity;
-               end if;
-               Spinlocks.exitCriticalSection (domainLock);
+               declare
+                  use type Image_Shares.Share;
+                  Old_Share     : Image_Shares.Share := Image_Shares.No_Share;
+                  New_Share     : Image_Shares.Share := Image_Shares.No_Share;
+                  Retained_Old  : Boolean := False;
+                  Dom_Shielded  : Boolean := False;
+                  Rebind_OK     : Boolean := False;
+                  Release_Old   : Image_Shares.Share := Image_Shares.No_Share;
+                  Target_Scope  : Image_Share_Policy.Isolation_Scope :=
+                    Image_Share_Policy.System_Scope;
+               begin
+                  Spinlocks.enterCriticalSection (lock);
+                  Spinlocks.enterCriticalSection (domainLock);
+                  Resolve_Locked (Dom_Word, Target_Slot, Dom_Found);
+                  if Dom_Found and then Target_Slot /= TD.No_Domain_Slot then
+                     Dom_Active := domainTable.Domains (Target_Slot).State = TD.Active;
+                     Dom_Epoch := domainTable.Domains (Target_Slot).Epoch;
+                     Dom_Id := domainTable.Domains (Target_Slot).Identity;
+                     Dom_Shielded := domainTable.Domains (Target_Slot).Shielded;
+                  end if;
+                  Spinlocks.exitCriticalSection (domainLock);
 
-               if Dom_Found and then Dom_Active then
-                  if isLive (Target_PID, Target_Gen) then
-                     if proctab (Target_PID).launch /= Process_Launch.Unstarted then
-                        Started := True;
-                     else
-                        proctab (Target_PID).domainSlot := Target_Slot;
-                        proctab (Target_PID).domainId := Dom_Id;
-                        Bound := True;
+                  if Dom_Found and then Dom_Active then
+                     if isLive (Target_PID, Target_Gen) then
+                        if proctab (Target_PID).launch /= Process_Launch.Unstarted then
+                           Started := True;
+                        elsif Target_Slot /= TD.System_Domain_Slot
+                          and then proctab (Target_PID).imageShare /= Image_Shares.No_Share
+                          and then not Image_Shares.Matches_Scope
+                                         (proctab (Target_PID).imageShare,
+                                          Image_Share_Policy.Isolation_Scope (DI.To_Word (Dom_Id)))
+                        then
+                           Old_Share := proctab (Target_PID).imageShare;
+                           Image_Shares.Retain (Old_Share, Retained_Old);
+                        else
+                           proctab (Target_PID).domainSlot := Target_Slot;
+                           proctab (Target_PID).domainId := Dom_Id;
+                           Bound := True;
+                        end if;
                      end if;
                   end if;
-               end if;
-               Spinlocks.exitCriticalSection (lock);
+                  Spinlocks.exitCriticalSection (lock);
+
+                  --  KERN-006 layer 2: isolate shared read-only code/rodata
+                  --  frames per Trust Domain before the unstarted process
+                  --  maps any PTEs, blocking cross-domain Flush+Reload.
+                  if Retained_Old and then Old_Share /= Image_Shares.No_Share then
+                     Target_Scope := Image_Share_Policy.Isolation_Scope (DI.To_Word (Dom_Id));
+                     Image_Shares.Rebind_Scope (Old_Share, Target_Scope, New_Share, Rebind_OK);
+                     Image_Shares.Release (Old_Share);
+
+                     if not Rebind_OK and then Dom_Shielded then
+                        Answer (DA.Policy_Conflict);
+                        return;
+                     end if;
+
+                     Spinlocks.enterCriticalSection (lock);
+                     Spinlocks.enterCriticalSection (domainLock);
+                     Dom_Active :=
+                       Target_Slot /= TD.No_Domain_Slot
+                       and then domainTable.Domains (Target_Slot).State = TD.Active
+                       and then domainTable.Domains (Target_Slot).Identity = Dom_Id
+                       and then domainTable.Domains (Target_Slot).Epoch = Dom_Epoch;
+                     Spinlocks.exitCriticalSection (domainLock);
+
+                     if Dom_Active and then isLive (Target_PID, Target_Gen) then
+                        if proctab (Target_PID).launch /= Process_Launch.Unstarted then
+                           Started := True;
+                        else
+                           if Rebind_OK and then proctab (Target_PID).imageShare = Old_Share then
+                              proctab (Target_PID).imageShare := New_Share;
+                              Release_Old := Old_Share;
+                              New_Share := Image_Shares.No_Share;
+                           end if;
+                           proctab (Target_PID).domainSlot := Target_Slot;
+                           proctab (Target_PID).domainId := Dom_Id;
+                           Bound := True;
+                        end if;
+                     end if;
+                     Spinlocks.exitCriticalSection (lock);
+
+                     if Release_Old /= Image_Shares.No_Share then
+                        Image_Shares.Release (Release_Old);
+                     end if;
+                     if New_Share /= Image_Shares.No_Share then
+                        Image_Shares.Release (New_Share);
+                     end if;
+                  end if;
+               end;
 
                if not Dom_Found or else not Dom_Active then
                   Answer (DA.Invalid_Domain);
@@ -846,14 +915,27 @@ package body Process.Domains is
                Memory_Objects.End_Domain_Objects (Caller, Affected);
                --  3. Kill every live process in Affected.
                killDomainProcesses (Affected);
-               --  4. Mark Revoking slots Dead under leaf domainLock.
-               Spinlocks.enterCriticalSection (domainLock);
+               --  4. Mark Revoking slots Dead and purge any idle cached shared
+               --     images scoped to each revoked domain (one slot at a time
+               --     to avoid putting a 1 KiB array on the 4 KiB kernel stack).
                for S in TD.Domain_Slot loop
-                  if Affected (S) and then domainTable.Domains (S).State = TD.Revoking then
-                     TD.Finish_Revoke (domainTable, S);
+                  if Affected (S) then
+                     declare
+                        Revoked_Id : DI.Domain_Identity := DI.No_Domain;
+                     begin
+                        Spinlocks.enterCriticalSection (domainLock);
+                        if domainTable.Domains (S).State = TD.Revoking then
+                           Revoked_Id := domainTable.Domains (S).Identity;
+                           TD.Finish_Revoke (domainTable, S);
+                        end if;
+                        Spinlocks.exitCriticalSection (domainLock);
+                        if Revoked_Id /= DI.No_Domain then
+                           Image_Shares.Purge_Scope
+                             (Image_Share_Policy.Isolation_Scope (DI.To_Word (Revoked_Id)));
+                        end if;
+                     end;
                   end if;
                end loop;
-               Spinlocks.exitCriticalSection (domainLock);
                Answer (DA.Done);
             end;
 
@@ -998,6 +1080,76 @@ package body Process.Domains is
             Answer (DA.Invalid_Label);
       end case;
    end Call;
+
+   procedure Ensure_Image_Scope (PID : ProcessID; OK : out Boolean) is
+      use type Image_Shares.Share;
+      Old_Share    : Image_Shares.Share := Image_Shares.No_Share;
+      New_Share    : Image_Shares.Share := Image_Shares.No_Share;
+      Release_Old  : Image_Shares.Share := Image_Shares.No_Share;
+      Retained_Old : Boolean := False;
+      Rebind_OK    : Boolean := False;
+      Dom_Shielded : Boolean := False;
+      Target_Scope : Image_Share_Policy.Isolation_Scope := Image_Share_Policy.System_Scope;
+      Target_Gen   : Capabilities.Generation := 0;
+      Dom_Id       : DI.Domain_Identity := DI.System_Domain;
+      Dom_Slot     : TD.Domain_Slot := TD.System_Domain_Slot;
+   begin
+      OK := True;
+      if PID = NO_PROCESS then
+         return;
+      end if;
+
+      Spinlocks.enterCriticalSection (lock);
+      if proctab (PID).admitted
+        and then proctab (PID).launch = Process_Launch.Unstarted
+        and then proctab (PID).imageShare /= Image_Shares.No_Share
+      then
+         Dom_Slot := proctab (PID).domainSlot;
+         Dom_Id := proctab (PID).domainId;
+         Target_Scope := (if Dom_Slot = TD.System_Domain_Slot
+                          then Image_Share_Policy.System_Scope
+                          else Image_Share_Policy.Isolation_Scope (DI.To_Word (Dom_Id)));
+         if not Image_Shares.Matches_Scope (proctab (PID).imageShare, Target_Scope) then
+            Old_Share := proctab (PID).imageShare;
+            Target_Gen := generationOf (PID);
+            Spinlocks.enterCriticalSection (domainLock);
+            Dom_Shielded := domainTable.Domains (Dom_Slot).Shielded;
+            Spinlocks.exitCriticalSection (domainLock);
+            Image_Shares.Retain (Old_Share, Retained_Old);
+         end if;
+      end if;
+      Spinlocks.exitCriticalSection (lock);
+
+      if not Retained_Old or else Old_Share = Image_Shares.No_Share then
+         return;
+      end if;
+
+      Image_Shares.Rebind_Scope (Old_Share, Target_Scope, New_Share, Rebind_OK);
+      Image_Shares.Release (Old_Share);
+
+      if not Rebind_OK then
+         OK := not Dom_Shielded;
+         return;
+      end if;
+
+      Spinlocks.enterCriticalSection (lock);
+      if isLive (PID, Target_Gen)
+        and then proctab (PID).launch = Process_Launch.Unstarted
+        and then proctab (PID).imageShare = Old_Share
+      then
+         proctab (PID).imageShare := New_Share;
+         Release_Old := Old_Share;
+         New_Share := Image_Shares.No_Share;
+      end if;
+      Spinlocks.exitCriticalSection (lock);
+
+      if Release_Old /= Image_Shares.No_Share then
+         Image_Shares.Release (Release_Old);
+      end if;
+      if New_Share /= Image_Shares.No_Share then
+         Image_Shares.Release (New_Share);
+      end if;
+   end Ensure_Image_Scope;
 
    type Domains_Wire is record
       W_Table        : TD.Domain_Table;

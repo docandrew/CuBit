@@ -84,31 +84,43 @@ package Owned_Reservation_Policy with SPARK_Mode => On is
    -- Discard (MEM-007, K12; MADV_DONTNEED): committed pages of the range
    -- read zero from then on and keep their access; pages only reserved
    -- stay so. Never an upgrade of access.
+   -- Make_Read_Execute (wire 6): strict W^X read+execute for processes that
+   -- opted into owned_execute in their signed manifest; never writable+exec.
    type Range_Operation is
-     (Commit, Decommit, Make_Inaccessible, Make_Read_Only, Make_Read_Write, Discard);
-   subtype Access_Operation is Range_Operation
-     range Make_Inaccessible .. Make_Read_Write;
+     (Commit, Decommit, Make_Inaccessible, Make_Read_Only, Make_Read_Write, Discard,
+      Make_Read_Execute);
 
-   -- Untrusted wire value to operation: only the six positions decode.
+   function Is_Access_Operation (Operation : Range_Operation) return Boolean is
+     (Operation in Make_Inaccessible | Make_Read_Only | Make_Read_Write | Make_Read_Execute);
+
+   -- Untrusted wire value to operation: only the seven positions decode.
    procedure Decode (Raw : Unsigned_64; Operation : out Range_Operation;
                      Valid : out Boolean)
    with Post => Valid = (Raw <= Range_Operation'Pos (Range_Operation'Last))
                 and then (if Valid then Range_Operation'Pos (Operation) = Raw);
 
-   -- What a committed page may be: there is no executable value, so no
-   -- operation can make owned memory executable.
-   type Page_Access is (Inaccessible, Read_Only, Read_Write);
-   -- The most access any page of a region may have (its grant). Commit
-   -- installs it; the access operations may only narrow or restore it.
+   -- What a committed page may be: strict W^X (no Read_Write_Execute value
+   -- exists in the type, so no operation can ever make owned memory RWX).
+   type Page_Access is (Inaccessible, Read_Only, Read_Write, Read_Execute);
+   -- Default grant for ordinary processes (Read_Write, never executable).
    Region_Grant : constant Page_Access := Read_Write;
 
-   function Access_Of (Operation : Access_Operation) return Page_Access is
+   function Is_Writable (Access_Value : Page_Access) return Boolean is
+     (Access_Value = Read_Write);
+   function Is_Executable (Access_Value : Page_Access) return Boolean is
+     (Access_Value = Read_Execute);
+
+   function Access_Of (Operation : Range_Operation) return Page_Access is
      (case Operation is
         when Make_Inaccessible => Inaccessible,
         when Make_Read_Only    => Read_Only,
-        when Make_Read_Write   => Read_Write)
-   with Post => Access_Of'Result <= Region_Grant
+        when Make_Read_Write   => Read_Write,
+        when Make_Read_Execute => Read_Execute,
+        when Commit | Decommit | Discard => Inaccessible)
+   with Pre  => Is_Access_Operation (Operation),
+        Post => not (Is_Writable (Access_Of'Result) and then Is_Executable (Access_Of'Result))
                 and then (Access_Of'Result = Read_Write) = (Operation = Make_Read_Write)
+                and then (Access_Of'Result = Read_Execute) = (Operation = Make_Read_Execute)
                 and then (Access_Of'Result = Inaccessible) = (Operation = Make_Inaccessible);
 
    ---------------------------------------------------------------------------

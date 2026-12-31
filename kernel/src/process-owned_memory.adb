@@ -39,6 +39,13 @@ package body Process.Owned_Memory is
       Base, Bytes : Unsigned_64 := 0;                -- a run's Bytes: Count pages
       Count : Natural := 0;
       First_Node, Last_Node : FrameLists.NodePtr := null;
+      -- Kernel-verified read-only seal (Region only): non-zero solely while
+      -- every page of the region is committed, hardware read-only, and
+      -- unpinned. Mutation_Seq increments on every range mutation or writable
+      -- wrap so concurrent edits between multi-step Make_Read_Only prevent
+      -- stale seals.
+      RO_Seal_ID   : Unsigned_64 := 0;
+      Mutation_Seq : Unsigned_64 := 0;
    end record;
    -- Process-local metadata ceilings; backing is allocated on demand and
    -- returned when its block becomes empty. No shared fixed record pool.
@@ -53,11 +60,20 @@ package body Process.Owned_Memory is
      (Records.Get (Tables(PID), Index));
    Registry_Lock : Spinlocks.Spinlock;
    Next_Region_ID : Unsigned_64 := 0;
+   Next_RO_Seal_ID : Unsigned_64 := 0;
    function New_Region_ID return Unsigned_64 is
    begin
       Next_Region_ID := Next_Region_ID + 1;
       return Next_Region_ID;
    end New_Region_ID;
+   function New_RO_Seal_ID return Unsigned_64 is
+   begin
+      Next_RO_Seal_ID := Next_RO_Seal_ID + 1;
+      if Next_RO_Seal_ID = 0 then
+         Next_RO_Seal_ID := 1;
+      end if;
+      return Next_RO_Seal_ID;
+   end New_RO_Seal_ID;
    procedure Lock is
    begin Spinlocks.enterCriticalSection (Registry_Lock); end Lock;
    procedure Unlock is
@@ -224,7 +240,8 @@ package body Process.Owned_Memory is
               (Status => Live, Kind => Run, Parent => Item.Parent, Owner => Item.Owner,
                Generation => Item.Generation, Region_ID => New_Region_ID, Base => Upper_Base,
                Bytes => Bytes_Of (Cut.Upper), Count => Cut.Upper,
-               First_Node => Highest, Last_Node => Upper_Last);
+               First_Node => Highest, Last_Node => Upper_Last,
+               others => <>);
          end if;
       else
          -- The record's table key stays its old base; Find_Base orders by
@@ -349,7 +366,8 @@ package body Process.Owned_Memory is
    -- to the typed reason the caller gets (Owned_Memory_ABI, To_ABI).
    type Commit_Refusal is
      (No_Refusal, No_Region, Not_Admitted, Overlaps_Backed, No_Tracking_Capacity,
-      No_Run_Record, Page_Refused, Process_Gone, Not_Backed_Range, Retire_Failed);
+      No_Run_Record, Page_Refused, Process_Gone, Not_Backed_Range, Retire_Failed,
+      Execute_Not_Permitted);
    Last_Refusal : Commit_Refusal := No_Refusal;
    Last_Page_Result : Page_Allocation_Result := Page_Added;
 
@@ -365,7 +383,8 @@ package body Process.Owned_Memory is
         when Page_Refused => "page-refused",
         when Process_Gone => "process-not-admitted",
         when Not_Backed_Range => "pages-not-committed",
-        when Retire_Failed => "retirement-failed");
+        when Retire_Failed => "retirement-failed",
+        when Execute_Not_Permitted => "execute-not-permitted");
    function Name (Why : Page_Allocation_Result) return String is
      (case Why is
         when Page_Added => "added",
@@ -388,6 +407,7 @@ package body Process.Owned_Memory is
         when Process_Gone => Owned_Memory_ABI.Not_Admitted,
         when Not_Backed_Range => Owned_Memory_ABI.Not_Backed,
         when Retire_Failed => Owned_Memory_ABI.Retirement_Failed,
+        when Execute_Not_Permitted => Owned_Memory_ABI.Not_Permitted,
         when Page_Refused =>
           (case Page_Answer is
              when Frame_Quota_Full => Owned_Memory_ABI.Over_Quota,
@@ -538,16 +558,19 @@ package body Process.Owned_Memory is
    -- installing, so no CPU keeps a wider translation; retain backing on
    -- every failure. Existing grants are unchanged.
    procedure Set_Access (PID : ProcessID; Region_Index : Slot; Address, Bytes : Unsigned_64;
-                         Wanted : Policy.Page_Access; Success : out Boolean) is
-      -- Only these three: owned memory is never executable.
+                         Wanted : Policy.Page_Access; Success : out Boolean;
+                         All_Unpinned : in out Boolean) is
+      -- Strict W^X: never writable and executable simultaneously.
       Selected : constant Virtmem.Regions.Access_Mode :=
         (case Wanted is
            when Policy.Inaccessible => Virtmem.Regions.Inaccessible,
            when Policy.Read_Only    => Virtmem.Regions.Read_Only,
-           when Policy.Read_Write   => Virtmem.Regions.Read_Write);
+           when Policy.Read_Write   => Virtmem.Regions.Read_Write,
+           when Policy.Read_Execute => Virtmem.Regions.Read_Execute);
+      Check_Pins : constant Boolean := Wanted = Policy.Read_Only;
       Covered : Natural := 0;
       procedure Change (Item : Entry_Record; Access_Value : Virtmem.Regions.Access_Mode;
-                        OK : out Boolean) is
+                        OK : out Boolean; Scan_Pins : Boolean := False) is
          Node : FrameLists.NodePtr := Item.First_Node;
          Address_Of_Page : Unsigned_64;
          Changed : Boolean;
@@ -558,6 +581,11 @@ package body Process.Owned_Memory is
             Address_Of_Page := Item.Base + Bytes_Of (I);
             exit when Address_Of_Page < Address;
             if Address_Of_Page - Address < Bytes then
+               if Scan_Pins and then All_Unpinned
+                 and then BuddyAllocator.isFramePinned (Node.element)
+               then
+                  All_Unpinned := False;
+               end if;
                Virtmem.Regions.Set_Access
                  (addrtab(proctab(PID).pgTable), Integer_Address (Address_Of_Page),
                   Virtmem.PFN (Node.element / 4096), Access_Value, Changed);
@@ -610,7 +638,7 @@ package body Process.Owned_Memory is
                      --  All leaves are now P=0 and retired on every active CPU;
                      --  x86-64 never caches non-present leaf PTEs (SDM 3A 4.10.2.3),
                      --  so installing the P=1 target mode needs no second shootdown.
-                     Change (Item, Selected, OK);
+                     Change (Item, Selected, OK, Scan_Pins => Check_Pins);
                   end if;
                   if OK then
                      Item.Status := Live;
@@ -700,12 +728,19 @@ package body Process.Owned_Memory is
       -- Policy.Maximum_Commit_Bytes (MEM-007): Frames is the step's.
       Frames : Natural := 0;
       Is_Commit : constant Boolean := Policy."=" (Operation, Policy.Commit);
+      Is_Make_RO : constant Boolean := Policy."=" (Operation, Policy.Make_Read_Only);
       Short : Boolean := False;
+      Seal_Candidate : Boolean := Is_Make_RO;
+      Seal_Region_Index : Natural := 0;
+      Seal_Region_ID : Unsigned_64 := 0;
+      Seal_Mutation_Seq : Unsigned_64 := 0;
+      Seal_All_Unpinned : Boolean := True;
 
       -- One locked step over [From, From + Length); First_Step: the first
       -- of several, which checks the whole range first (Range_Acceptable).
       procedure Locked_Attempt (From, Length : Unsigned_64; Last_Attempt : Boolean;
-                                First_Step : Boolean := False) is
+                                First_Step : Boolean := False;
+                                Seal_Start : Boolean := False) is
          Region_Index : Natural := 0;
       begin
          Short := False;
@@ -741,6 +776,33 @@ package body Process.Owned_Memory is
             Region_Index := 0;
          end if;
          if Region_Index /= 0 then
+            -- Any range operation clears an existing read-only seal.
+            declare
+               Reg : Entry_Record renames Entries(PID, Region_Index).Value.all;
+            begin
+               Reg.RO_Seal_ID := 0;
+               if Is_Make_RO then
+                  if Seal_Start then
+                     if Reg.Base = Address and then Reg.Bytes = Bytes then
+                        Reg.Mutation_Seq := Reg.Mutation_Seq + 1;
+                        Seal_Region_Index := Region_Index;
+                        Seal_Region_ID := Reg.Region_ID;
+                        Seal_Mutation_Seq := Reg.Mutation_Seq;
+                     else
+                        Seal_Candidate := False;
+                     end if;
+                  elsif Seal_Candidate then
+                     if Region_Index /= Seal_Region_Index
+                       or else Reg.Region_ID /= Seal_Region_ID
+                       or else Reg.Mutation_Seq /= Seal_Mutation_Seq
+                     then
+                        Seal_Candidate := False;
+                     end if;
+                  end if;
+               else
+                  Reg.Mutation_Seq := Reg.Mutation_Seq + 1;
+               end if;
+            end;
             case Operation is
                when Policy.Commit =>
                   if not Policy.Commit_Admitted
@@ -757,8 +819,16 @@ package body Process.Owned_Memory is
                   end if;
                when Policy.Decommit =>
                   Decommit (PID, Region_Index, From, Length, Success);
-               when Policy.Access_Operation =>
-                  Set_Access (PID, Region_Index, From, Length, Policy.Access_Of (Operation), Success);
+               when Policy.Make_Inaccessible | Policy.Make_Read_Only | Policy.Make_Read_Write =>
+                  Set_Access (PID, Region_Index, From, Length, Policy.Access_Of (Operation),
+                              Success, Seal_All_Unpinned);
+               when Policy.Make_Read_Execute =>
+                  if not proctab(PID).allowOwnedExecute then
+                     Last_Refusal := Execute_Not_Permitted;
+                  else
+                     Set_Access (PID, Region_Index, From, Length, Policy.Read_Execute,
+                                 Success, Seal_All_Unpinned);
+                  end if;
                when Policy.Discard =>
                   -- Discard_Range's own steps; never a locked attempt.
                   null;
@@ -840,18 +910,67 @@ package body Process.Owned_Memory is
       elsif Bytes <= Step_Bytes or else Address > Unsigned_64'Last - Bytes
         or else Address mod Page /= 0 or else Bytes mod Page /= 0
       then
-         -- One step (or a range the locked step refuses as it is).
-         Locked_Attempt (Address, Bytes, Last_Attempt => True);
+         -- One step (or a range the locked step refuses as it is). Keep
+         -- First_Step => False so Set_Access reports Not_Backed_Range rather
+         -- than No_Region on uncommitted ranges (mprotect relies on it).
+         Locked_Attempt (Address, Bytes, Last_Attempt => True,
+                         First_Step => False, Seal_Start => True);
       else
          Top := Address + Bytes;
          loop
             Step_Base := (if Top - Address > Step_Bytes then Top - Step_Bytes else Address);
             Locked_Attempt (Step_Base, Top - Step_Base, Last_Attempt => True,
-                            First_Step => Top = Address + Bytes);
+                            First_Step => Top = Address + Bytes,
+                            Seal_Start => Top = Address + Bytes);
             exit when not Success or else Step_Base = Address;
             Top := Step_Base;
             Interrupt_Windows.Open (Hold_Us => Interrupt_Windows.Lock_Break_Us);
          end loop;
+      end if;
+
+      -- Stamp a monotonic kernel read-only seal if the whole region was
+      -- transitioned to Read_Only with zero external pins and no concurrent
+      -- mutation occurred between steps.
+      if Success and then Is_Make_RO and then Seal_Candidate
+        and then Seal_All_Unpinned and then Seal_Region_Index /= 0
+      then
+         Spinlocks.enterCriticalSection (grantLock);
+         Lock;
+         if proctab(PID).admitted
+           and then Records.Present (Tables(PID), Seal_Region_Index)
+         then
+            declare
+               Reg : Entry_Record renames Entries(PID, Seal_Region_Index).Value.all;
+               Backed_Pages : Unsigned_64 := 0;
+               Runs_OK : Boolean := True;
+            begin
+               if Reg.Status = Live and then Reg.Kind = Region
+                 and then Reg.Owner = PID and then Reg.Generation = generationOf (PID)
+                 and then Reg.Region_ID = Seal_Region_ID
+                 and then Reg.Mutation_Seq = Seal_Mutation_Seq
+                 and then Reg.Base = Address and then Reg.Bytes = Bytes
+               then
+                  for I of Records.Iterate (Tables(PID)'Access) loop
+                     declare
+                        Item : Entry_Record renames Entries(PID, I).Value.all;
+                     begin
+                        if Is_Run_Of (Item, Seal_Region_Index) then
+                           if Item.Status /= Live then
+                              Runs_OK := False;
+                              exit;
+                           end if;
+                           Backed_Pages := Backed_Pages + Unsigned_64 (Item.Count);
+                        end if;
+                     end;
+                  end loop;
+                  if Runs_OK and then Backed_Pages * Page = Reg.Bytes then
+                     Reg.RO_Seal_ID := New_RO_Seal_ID;
+                  end if;
+               end if;
+            end;
+         end if;
+         Unlock;
+         Spinlocks.exitCriticalSection (grantLock);
       end if;
    end Change_Range;
 
@@ -981,8 +1100,9 @@ package body Process.Owned_Memory is
       function Operation_Of (Mode : Virtmem.Regions.Access_Mode) return Policy.Range_Operation is
         (case Mode is
            when Virtmem.Regions.Inaccessible => Policy.Make_Inaccessible,
-           when Virtmem.Regions.Read_Only => Policy.Make_Read_Only,
-           when Virtmem.Regions.Read_Write | Virtmem.Regions.Read_Execute => Policy.Make_Read_Write);
+           when Virtmem.Regions.Read_Only    => Policy.Make_Read_Only,
+           when Virtmem.Regions.Read_Write   => Policy.Make_Read_Write,
+           when Virtmem.Regions.Read_Execute => Policy.Make_Read_Execute);
    begin
       Success := False;
       Why := Owned_Memory_ABI.Invalid_Range;
@@ -1330,9 +1450,15 @@ package body Process.Owned_Memory is
                      end if;
                   end loop;
                   Entries(PID, Region_Index).Bytes := Cut.Lower * Page;
+                  Entries(PID, Region_Index).RO_Seal_ID := 0;
+                  Entries(PID, Region_Index).Mutation_Seq :=
+                    Entries(PID, Region_Index).Mutation_Seq + 1;
                elsif Cut.Upper = 0 then
                   -- The tail: the region keeps its base (and its key).
                   Entries(PID, Region_Index).Bytes := Cut.Lower * Page;
+                  Entries(PID, Region_Index).RO_Seal_ID := 0;
+                  Entries(PID, Region_Index).Mutation_Seq :=
+                    Entries(PID, Region_Index).Mutation_Seq + 1;
                else
                   -- The head: the region moves to a record keyed by its new
                   -- base (the table orders regions by base), its runs
@@ -1342,6 +1468,8 @@ package body Process.Owned_Memory is
                   begin
                      Copy.Base := Upper_Base;
                      Copy.Bytes := Cut.Upper * Page;
+                     Copy.RO_Seal_ID := 0;
+                     Copy.Mutation_Seq := Copy.Mutation_Seq + 1;
                      Records.Insert (Tables(PID), Upper_Base, Copy, Moved);
                   end;
                   if Moved = 0 then
@@ -1429,6 +1557,63 @@ package body Process.Owned_Memory is
       end loop;
    end Forget_Exited;
 
+   function Lookup_Read_Only_Seal
+     (PID : ProcessID; Address, Bytes : Unsigned_64) return Unsigned_64
+   is
+      Result : Unsigned_64 := 0;
+   begin
+      if PID = NO_PROCESS or else Bytes = 0 or else Address > Unsigned_64'Last - Bytes then
+         return 0;
+      end if;
+      Lock;
+      if proctab(PID).admitted then
+         for I of Records.Iterate (Tables(PID)'Access) loop
+            declare
+               Item : Entry_Record renames Entries(PID, I).Value.all;
+            begin
+               if Item.Status = Live and then Item.Kind = Region
+                 and then Item.Owner = PID
+                 and then Item.Generation = generationOf (PID)
+                 and then Item.RO_Seal_ID /= 0
+                 and then Address >= Item.Base
+                 and then Address - Item.Base < Item.Bytes
+                 and then Bytes <= Item.Bytes - (Address - Item.Base)
+               then
+                  Result := Item.RO_Seal_ID;
+                  exit;
+               end if;
+            end;
+         end loop;
+      end if;
+      Unlock;
+      return Result;
+   end Lookup_Read_Only_Seal;
+
+   procedure Invalidate_Seal (PID : ProcessID; Address, Bytes : Unsigned_64) is
+   begin
+      if PID = NO_PROCESS or else Bytes = 0 or else Address > Unsigned_64'Last - Bytes then
+         return;
+      end if;
+      Lock;
+      if proctab(PID).admitted then
+         for I of Records.Iterate (Tables(PID)'Access) loop
+            declare
+               Item : Entry_Record renames Entries(PID, I).Value.all;
+            begin
+               if Item.Status /= Empty and then Item.Kind = Region
+                 and then Item.Owner = PID
+                 and then Item.Base < Address + Bytes
+                 and then Address < Item.Base + Item.Bytes
+               then
+                  Item.RO_Seal_ID := 0;
+                  Item.Mutation_Seq := Item.Mutation_Seq + 1;
+               end if;
+            end;
+         end loop;
+      end if;
+      Unlock;
+   end Invalidate_Seal;
+
    Tables_Bytes : constant Storage_Count :=
      Storage_Count ((Tables'Size + System.Storage_Unit - 1) / System.Storage_Unit);
 
@@ -1462,6 +1647,20 @@ package body Process.Owned_Memory is
       end if;
       Spinlocks.Initialize (Registry_Lock);
       Util.memCopy (Tables'Address, Src, Tables_Bytes);
+      Next_RO_Seal_ID := 0;
+      for PID in ProcessID loop
+         for Index of Records.Iterate (Tables(PID)'Access) loop
+            declare
+               Item : Entry_Record renames Entries(PID, Index).Value.all;
+            begin
+               if Item.Status /= Empty and then Item.Kind = Region
+                 and then Item.RO_Seal_ID > Next_RO_Seal_ID
+               then
+                  Next_RO_Seal_ID := Item.RO_Seal_ID;
+               end if;
+            end;
+         end loop;
+      end loop;
       OK := True;
    end Adopt_Hot_Swap_State;
 end Process.Owned_Memory;

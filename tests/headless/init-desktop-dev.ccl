@@ -1,0 +1,35 @@
+# CuBit self-hosting development desktop session profile
+#
+# Used by `make -C kernel run-desktop-dev` (with the host checkout mounted at
+# @vmhost via VirtIO-9P and the native GCC/GNAT/ccl-build toolchain installed
+# on @system). Starts snapshots.svc alongside the desktop session so CCL
+# Console's `:snapshot build userspace/.../component.ccl` builds directly from
+# the live host checkout at @vmhost into @system/work/remote/out.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "clock.svc")
+  (start "config-storage.svc" (role config-storage))
+  (start "tls.svc" (network approve-declared))
+  (start "display.svc")
+  (start "acpi.svc" (arguments (ACPI_Firmware_Profile kind => ACPI_Profile.Known_Windows))
+    (firmware-snapshot approve-declared) (acpi-hardware approve-declared) (platform-power approve-declared)
+    (acpi-firmware-data approve-declared) (acpi-pci-config approve-declared)
+    (stop-stage power-tail))
+  (start "power.svc"
+    (platform-power approve-declared)
+    (arguments (Power_Parameters undeclared_grace_ms => 2000 storage_deadline_ms => 10000
+                                 driver_grace_ms => 1000 button => Button_Policy.Power_Off
+                                 reading_age_ms => 60000)))
+  (start "lexicon.svc")
+  (start "metrics.svc")
+  (start "hwkey.svc")
+  (start "usb-audio.svc")
+  (start "models.svc")
+  (start "secrets.svc"
+    (arguments (Secrets_Parameters
+      grant => (Secret_Grant secret => "anthropic-api-key" holder => Secret_Holder.Llm_Service))))
+  (start "snapshots.svc")
+  (start "desktop.svc")
+  (start "file-picker.app")
+  (start "guest-tools.svc")
+)

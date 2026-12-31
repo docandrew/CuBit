@@ -115,6 +115,10 @@ package Process.Domains is
       Request : Message;
       Reply   : out Message);
 
+   --  KERN-006 layer 2: ensure an Unstarted process's shared image is isolated
+   --  to its final Trust Domain scope before Resume_Process lets it execute.
+   procedure Ensure_Image_Scope (PID : ProcessID; OK : out Boolean);
+
    --  Hot-swap state snapshot (SEC_TRUST_DOMAINS).
    function Hot_Swap_State_Bytes return Unsigned_64;
    procedure Export_Hot_Swap_State

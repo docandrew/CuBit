@@ -81,6 +81,8 @@ package CuBit.Libc_Descriptors is
    with Export, Convention => C, External_Name => "__cubit_fd_close";
    function Fstat (Fd : int; Status : System.Address) return long
    with Export, Convention => C, External_Name => "__cubit_fd_fstat";
+   function Fstatfs (Fd : int; Buffer : System.Address) return long
+   with Export, Convention => C, External_Name => "__cubit_fd_fstatfs";
    function Fcntl (Fd : int; Command : int; Argument : long) return long
    with Export, Convention => C, External_Name => "__cubit_fd_fcntl";
    function Getdents (Fd : int; Buffer : System.Address; Count : size_t) return long

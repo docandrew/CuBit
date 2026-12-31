@@ -11,6 +11,7 @@ with Ada.Text_IO;
 with Ada.Numerics.Discrete_Random;
 with Interfaces; use Interfaces;
 with File_Locks;
+with Byte_Range_Locks;
 
 procedure Main is
    Failures, Checks : Natural := 0;
@@ -283,6 +284,67 @@ begin
             end;
          end loop;
       end loop;
+   end;
+
+   --  FS-036 POSIX byte-range locks: conflict, split, coalesce, F_GETLK,
+   --  waiter wakeup, and POSIX close-releases-owner-object semantics.
+   declare
+      package BL is new Byte_Range_Locks (Lock_Capacity => 16, Wait_Capacity => 8);
+      use BL;
+      BT : BL.Table;
+      Res : BL.Outcome;
+      W : BL.Wait_Slot;
+      Changed, Conflict, Rel, Found : Boolean;
+      Blocker : BL.Lock_Entry;
+      P1 : constant BL.Owner_ID := 101;
+      P2 : constant BL.Owner_ID := 202;
+      Obj : constant BL.Object_Key := 42;
+   begin
+      --  Process 1 locks [10, 30) shared; Process 2 can also lock [20, 40) shared.
+      BL.Set_Lock (BT, P1, Obj, 10, 30, BL.Shared, False, BL.No_Deadline, Res, W, Changed);
+      Check (Res = BL.Granted and then Changed, "byte shared lock 1");
+      BL.Set_Lock (BT, P2, Obj, 20, 40, BL.Shared, False, BL.No_Deadline, Res, W, Changed);
+      Check (Res = BL.Granted and then Changed, "byte shared lock 2 overlaps shared");
+      --  Process 2 exclusive on [25, 35) conflicts with Process 1's shared [10, 30).
+      BL.Query (BT, P2, Obj, 25, 35, BL.Exclusive, Conflict, Blocker);
+      Check (Conflict and then Blocker.Owner = P1 and then Blocker.Start = 10 and then Blocker.Stop = 30,
+             "byte query finds P1 shared blocker");
+      BL.Set_Lock (BT, P2, Obj, 25, 35, BL.Exclusive, False, BL.No_Deadline, Res, W, Changed);
+      Check (Res = BL.Busy and then not Changed, "byte exclusive nonblocking busy");
+      --  Process 2 queues waiting for exclusive on [25, 35).
+      BL.Set_Lock (BT, P2, Obj, 25, 35, BL.Exclusive, True, 500, Res, W, Changed);
+      Check (Res = BL.Queued and then BT.Waiting_Count = 1, "byte exclusive queued");
+      --  Process 1 unlocks middle [15, 25) -> splits into [10, 15) and [25, 30); still conflicts at [25, 30).
+      BL.Set_Lock (BT, P1, Obj, 15, 25, BL.Unlocked, False, BL.No_Deadline, Res, W, Changed);
+      Check (Res = BL.Granted and then Changed, "byte unlock middle splits");
+      BL.Settle_One (BT, Obj, W, Res, Found);
+      Check (not Found, "waiter still blocked by [25, 30)");
+      --  Process 1 unlocks [25, 30) -> P2 waiter is now granted!
+      BL.Set_Lock (BT, P1, Obj, 25, 30, BL.Unlocked, False, BL.No_Deadline, Res, W, Changed);
+      Check (Res = BL.Granted and then Changed, "byte unlock right piece");
+      BL.Settle_One (BT, Obj, W, Res, Found);
+      Check (Found and then Res = BL.Granted and then BT.Waiting_Count = 0, "byte waiter settled");
+      --  Process 1 queries [25, 35) shared -> blocked by P2's exclusive!
+      BL.Query (BT, P1, Obj, 25, 35, BL.Shared, Conflict, Blocker);
+      Check (Conflict and then Blocker.Owner = P2 and then Blocker.Held = BL.Exclusive,
+             "P1 query sees P2 exclusive");
+      --  Process 2 closes any fd on Obj -> releases all of P2's locks on Obj.
+      BL.Release_Object (BT, P2, Obj, Rel);
+      Check (Rel, "P2 release object");
+      BL.Query (BT, P1, Obj, 0, BL.Infinity, BL.Exclusive, Conflict, Blocker);
+      Check (not Conflict, "no blocker after P2 release");
+      --  Coalescing test: P1 locks [0, 10), [10, 20), [20, 30) exclusive -> merges cleanly.
+      BL.Set_Lock (BT, P1, Obj, 0, 10, BL.Exclusive, False, BL.No_Deadline, Res, W, Changed);
+      Check (Res = BL.Granted, "coalesce 1");
+      BL.Set_Lock (BT, P1, Obj, 10, 20, BL.Exclusive, False, BL.No_Deadline, Res, W, Changed);
+      Check (Res = BL.Granted, "coalesce 2");
+      BL.Set_Lock (BT, P1, Obj, 20, 30, BL.Exclusive, False, BL.No_Deadline, Res, W, Changed);
+      Check (Res = BL.Granted, "coalesce 3");
+      BL.Query (BT, P2, Obj, 5, 25, BL.Shared, Conflict, Blocker);
+      Check (Conflict and then Blocker.Start = 0 and then Blocker.Stop = 30,
+             "coalesced into single [0, 30) lock");
+      BL.Release_Owner (BT, P1, Rel);
+      Check (Rel, "P1 release owner");
    end;
 
    Ada.Text_IO.Put_Line ("FILE-LOCKS:" & Checks'Image & " checks" &

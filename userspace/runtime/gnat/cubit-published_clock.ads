@@ -44,4 +44,7 @@ package CuBit.Published_Clock is
    --  The TSC's published rate in ticks per second, or 0 if unpublished.
    function Counter_Frequency return Unsigned_64;
 
+   --  Number of online CPUs published by the kernel (1 .. 64; 1 if unset).
+   function Online_CPUs return Positive;
+
 end CuBit.Published_Clock;

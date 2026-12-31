@@ -10,7 +10,7 @@
 --  @description
 --  A child is named by its identity (KERN-003, docs/process-objects.md):
 --  one word for one life, never reused. POSIX callers see a pid_t, the
---  identity folded to 31 bits (POSIX_Of); the table maps it back, so the
+--  preferred fold or a free parent-local number on collision. The
 --  libc acts only on children it knows. Exit events for anything else are
 --  ignored. Proved (tests/libc-ada): every operation stays within the
 --  tables, a child is ended only by its own identity's event, and a wait
@@ -37,9 +37,13 @@ package CuBit.Child_Table with Pure, SPARK_Mode is
    Killed_Status : constant Wait_Status := 9;   --  SIGKILL
 
    --  A child; always a process (Is_Process) in a live entry.
-   subtype Child is Process_ID;
+   type Child is record
+      Process : Process_ID := No_Process;
+      PID     : POSIX_PID := 1;
+   end record;
    type Ended_Child is record
       Process : Process_ID := No_Process;
+      PID     : POSIX_PID := 1;
       Status  : Wait_Status := 0;
    end record;
    type Children is array (Slot) of Child;
@@ -53,14 +57,29 @@ package CuBit.Child_Table with Pure, SPARK_Mode is
    end record;
 
    function Is_Live (T : Table; Process : Process_ID) return Boolean is
-     (for some K in 1 .. T.Live_Count => T.Live (K) = Process);
+     (for some K in 1 .. T.Live_Count => T.Live (K).Process = Process);
 
-   --  A child started. Dropped if the table is full.
-   procedure Started (T : in out Table; Process : Process_ID)
-   with Pre  => Is_Process (Process),
-        Post => T.Ended_Count = T.Ended_Count'Old
-                and then (if T.Live_Count'Old < Capacity
-                          then Is_Live (T, Process));
+   function Reserved (T : Table; PID : POSIX_PID) return Boolean is
+     ((for some K in 1 .. T.Live_Count => T.Live (K).PID = PID) or else
+      (for some K in 1 .. T.Ended_Count => T.Ended (K).PID = PID));
+
+   --  Under the launch lock, reserve room and a fallback before the
+   --  launch IPC. Zero means refuse with EAGAIN before starting a child.
+   function Spare (T : Table; Parent : POSIX_PID) return Interfaces.C.int
+   with Post => (if Spare'Result /= 0 then
+                   T.Live_Count + T.Ended_Count < Capacity and then
+                   Spare'Result in POSIX_PID and then Spare'Result /= Parent
+                   and then not Reserved (T, Spare'Result));
+
+   procedure Started (T : in out Table; Process : Process_ID;
+                      Fallback : POSIX_PID; PID : out POSIX_PID)
+   with Pre  => Is_Process (Process) and then T.Live_Count + T.Ended_Count < Capacity
+                and then not Reserved (T, Fallback),
+        Post => T.Ended_Count = T.Ended_Count'Old and then
+                T.Live_Count = T.Live_Count'Old + 1 and then
+                T.Live (T.Live_Count).Process = Process and then
+                T.Live (T.Live_Count).PID = PID and then
+                not Reserved (T'Old, PID);
 
    --  An exit report: a live child it names ends (its status queued);
    --  anything else changes nothing.
@@ -70,7 +89,7 @@ package CuBit.Child_Table with Pure, SPARK_Mode is
                 and then (if not Is_Process (Report.Process)
                           then T = T'Old);
 
-   --  Wanted: a pid_t (POSIX_Of), or zero or below for any child (CuBit
+   --  Wanted: a reserved pid_t, or zero or below for any child (CuBit
    --  has no process groups). Found is the oldest matching ended child's
    --  pid_t, with its status, removed; 0 when none.
    procedure Take (T : in out Table; Wanted : Interfaces.C.int;
@@ -85,6 +104,6 @@ package CuBit.Child_Table with Pure, SPARK_Mode is
    function Has_Child (T : Table; Wanted : Interfaces.C.int) return Boolean is
      (if Wanted <= 0 then T.Live_Count > 0
       else (for some K in 1 .. T.Live_Count =>
-              Is_Process (T.Live (K)) and then POSIX_Of (T.Live (K)) = Wanted));
+              T.Live (K).PID = Wanted));
 
 end CuBit.Child_Table;

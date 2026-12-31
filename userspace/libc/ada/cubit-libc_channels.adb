@@ -22,7 +22,6 @@ with CuBit.Libc_ABI;
 with CuBit.Libc_Imports; use CuBit.Libc_Imports;
 with CuBit.Libc_Process;
 with CuBit.Libc_Startup;
-with CuBit.Process_IDs;
 with CuBit.Published_Clock;
 with CuBit.Startup_Tables;
 
@@ -95,7 +94,8 @@ package body CuBit.Libc_Channels is
    Off_Wait_Mask : constant Storage_Offset := 12;
    Off_Data      : constant Storage_Offset := Page_Bytes;
 
-   Wait_Slice_Ms : constant Unsigned_64 := 200;
+   Wait_Slice_Ms           : constant Unsigned_64 := 200;
+   Alive_Probe_Interval_Ms : constant Unsigned_64 := 50;
 
    ---------------------------------------------------------------------------
    --  Imports & atomics.
@@ -147,9 +147,6 @@ package body CuBit.Libc_Channels is
 
    procedure Start_Dispatcher
    with Import, Convention => C, External_Name => "__cubit_start_dispatcher";
-
-   function Wait_PID (PID : int; Status : System.Address; Options : int) return int
-   with Import, Convention => C, External_Name => "waitpid";
 
    function Address_Of (W : Unsigned_64) return System.Address is
      (To_Address (Integer_Address (W)));
@@ -498,6 +495,15 @@ package body CuBit.Libc_Channels is
       Local_Closed     : aliased Unsigned_32 := 0;
       Peer_Gone        : aliased Unsigned_32 := 0;
       Pending_Refs     : aliased Unsigned_32 := 0;
+      Wait_Lock        : aliased Lock_Word := 0;
+      Wait_Read_Count  : Unsigned_32 := 0;
+      Wait_Write_Count : Unsigned_32 := 0;
+      Wait_Met_Count   : Unsigned_32 := 0;
+      Armed_Mask       : Unsigned_32 := 0;
+      Notif_Busy       : Unsigned_32 := 0;
+      Secondary_Count  : Unsigned_32 := 0;
+      Secondary_Epoch  : aliased Unsigned_32 := 0;
+      Last_Alive_Ms    : Unsigned_64 := 0;
       Local_Token      : Unsigned_64 := 0;
    end record;
    End_Bytes : constant size_t := End_Record'Size / 8;
@@ -618,6 +624,7 @@ package body CuBit.Libc_Channels is
    Service_Lock    : aliased Lock_Word := 0;
 
    procedure Release_End_Storage (Item : System.Address);
+   procedure Signal_Local_End (E : in out End_Record);
 
    procedure Attach_Peer_To_End
      (Item : System.Address;
@@ -642,7 +649,7 @@ package body CuBit.Libc_Channels is
          Close_If_Valid (Srv_H);
          Store_32 (E.Peer_Gone'Address, 1, Release_Order);
          Store_32 (E.Met'Address, 1, Release_Order);
-         Signal_Waker (E.Own_Waker);
+         Signal_Local_End (E);
          return;
       end if;
       E.Peer_Identity := Peer_Id;
@@ -652,7 +659,7 @@ package body CuBit.Libc_Channels is
       E.Peer_Service_EP := Srv_H;
       Fence (Seq_Cst);
       Store_32 (E.Met'Address, 1, Release_Order);
-      Signal_Waker (E.Own_Waker);
+      Signal_Local_End (E);
    end Attach_Peer_To_End;
 
    function Service_Loop (Unused : System.Address) return System.Address
@@ -932,8 +939,12 @@ package body CuBit.Libc_Channels is
       return Read_Word (E.Peer_Base, Off_Closed) /= 0;
    end Peer_Closed;
 
-   function Check_Peer_Alive (E : in out End_Record) return Boolean;
-   function Check_Peer_Alive (E : in out End_Record) return Boolean is
+   function Check_Peer_Alive
+     (E : in out End_Record; Force_Kernel_Probe : Boolean := True) return Boolean;
+   function Check_Peer_Alive
+     (E : in out End_Record; Force_Kernel_Probe : Boolean := True) return Boolean
+   is
+      Now_Ms : Unsigned_64;
    begin
       if Peer_Closed (E) then
          return False;
@@ -941,9 +952,17 @@ package body CuBit.Libc_Channels is
       if E.In_Process = 0 and then Load_32 (E.Met'Address, Acquire_Order) /= 0
         and then E.Peer_Mem /= 0
       then
-         if not Memory_Has_Writer (E.Peer_Mem) then
-            Store_32 (E.Peer_Gone'Address, 1, Release_Order);
-            return False;
+         Now_Ms := Unsigned_64 (Now_Clock_Ms);
+         if Force_Kernel_Probe
+           or else E.Last_Alive_Ms = 0
+           or else Now_Ms < E.Last_Alive_Ms
+           or else Now_Ms - E.Last_Alive_Ms >= Alive_Probe_Interval_Ms
+         then
+            if not Memory_Has_Writer (E.Peer_Mem) then
+               Store_32 (E.Peer_Gone'Address, 1, Release_Order);
+               return False;
+            end if;
+            E.Last_Alive_Ms := Now_Ms;
          end if;
       end if;
       return True;
@@ -994,6 +1013,75 @@ package body CuBit.Libc_Channels is
          end if;
       end if;
    end Wake_Peer_If_Waiting;
+
+   procedure Publish_Wait_Mask (E : End_Record);
+   procedure Publish_Wait_Mask (E : End_Record) is
+      Mask : Unsigned_32 := E.Armed_Mask;
+   begin
+      if E.Wait_Read_Count > 0 then
+         Mask := Mask or Unsigned_32 (Readable_Event);
+      end if;
+      if E.Wait_Write_Count > 0 then
+         Mask := Mask or Unsigned_32 (Writable_Event);
+      end if;
+      if E.Wait_Met_Count > 0 then
+         Mask := Mask or Unsigned_32 (Met_Event);
+      end if;
+      Write_Word (E.Own_Base, Off_Wait_Mask, Mask);
+   end Publish_Wait_Mask;
+
+   procedure Wake_Secondary_Locked (E : in out End_Record; Should_Wake : out Boolean);
+   procedure Wake_Secondary_Locked (E : in out End_Record; Should_Wake : out Boolean) is
+   begin
+      Should_Wake := E.Secondary_Count > 0;
+      if Should_Wake then
+         Store_32 (E.Secondary_Epoch'Address,
+                   Load_32 (E.Secondary_Epoch'Address, Acquire_Order) + 1,
+                   Release_Order);
+      end if;
+   end Wake_Secondary_Locked;
+
+   procedure Notify_Secondary (E : End_Record);
+   procedure Notify_Secondary (E : End_Record) is
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      Ignore := CuBit.Kernel_Calls.Call
+        (Wake, NA.Private_Word, Word_Of (E.Secondary_Epoch'Address), Forever);
+   end Notify_Secondary;
+
+   procedure Signal_Local_End (E : in out End_Record) is
+      Wake_Sec : Boolean;
+   begin
+      Signal_Waker (E.Own_Waker);
+      Lock (E.Wait_Lock'Access);
+      Wake_Secondary_Locked (E, Wake_Sec);
+      Unlock (E.Wait_Lock'Access);
+      if Wake_Sec then
+         Notify_Secondary (E);
+      end if;
+   end Signal_Local_End;
+
+   function Check_Ready
+     (E : End_Record; Events : Interfaces.C.unsigned) return Interfaces.C.unsigned;
+   function Check_Ready
+     (E : End_Record; Events : Interfaces.C.unsigned) return Interfaces.C.unsigned
+   is
+      Ready : Interfaces.C.unsigned := 0;
+   begin
+      if (Events and Met_Event) /= 0 and then Load_32 (E.Met'Address, Acquire_Order) /= 0 then
+         Ready := Ready or Met_Event;
+      end if;
+      if (Events and Readable_Event) /= 0 and then Readable_Bytes (E) > 0 then
+         Ready := Ready or Readable_Event;
+      end if;
+      if (Events and Writable_Event) /= 0 and then Writable_Bytes (E) > 0
+        and then not Peer_Closed (E)
+      then
+         Ready := Ready or Writable_Event;
+      end if;
+      return Ready;
+   end Check_Ready;
 
    ---------------------------------------------------------------------------
    --  Open, Pair, Attach.
@@ -1110,7 +1198,7 @@ package body CuBit.Libc_Channels is
                Fence (Seq_Cst);
                Store_32 (RE_Rec.Met'Address, 1, Release_Order);
                Store_32 (LE_Rec.Met'Address, 1, Release_Order);
-               Signal_Waker (LE_Rec.Own_Waker);
+               Signal_Local_End (LE_Rec);
             end;
          end if;
          Unlock (Meet_Lock'Access);
@@ -2004,7 +2092,7 @@ package body CuBit.Libc_Channels is
       CR.Accept_Produced (C, Prod, Valid_Idx);
       Avail := (if Valid_Idx then Unsigned_32 (C.Available) else 0);
       if Avail = 0 then
-         if not Check_Peer_Alive (E) then
+         if not Check_Peer_Alive (E, Force_Kernel_Probe => False) then
             --  Re-check produced after seeing closed so last bytes are never lost.
             Prod := CR.Index (Read_Word (E.Peer_Base, Off_Produced));
             C := CR.New_Consumer (Ring_Size, Cons);
@@ -2067,7 +2155,10 @@ package body CuBit.Libc_Channels is
       if Item = System.Null_Address or else E.Own_Base = System.Null_Address then
          return;
       end if;
-      Write_Word (E.Own_Base, Off_Wait_Mask, Unsigned_32 (Events));
+      Lock (E.Wait_Lock'Access);
+      E.Armed_Mask := Unsigned_32 (Events);
+      Publish_Wait_Mask (E);
+      Unlock (E.Wait_Lock'Access);
       if Events /= 0 then
          Fence (Seq_Cst);
       end if;
@@ -2082,6 +2173,10 @@ package body CuBit.Libc_Channels is
       Target_Ms, Curr_Ms : Monotonic_Ms;
       Slice_Dl : Monotonic_Us;
       Seq : int := 0;
+      Result : int := Timed_Out_R;
+      Is_Primary : Boolean;
+      Wake_Sec : Boolean;
+      Sec_Epoch : Unsigned_32 := 0;
       Ignore : Unsigned_64;
       pragma Unreferenced (Ignore);
    begin
@@ -2092,61 +2187,75 @@ package body CuBit.Libc_Channels is
          return Invalid;
       end if;
 
-      loop
-         if Exchange_32 (E.Interrupted'Address, 0, Seq_Cst) /= 0 then
-            Write_Word (E.Own_Base, Off_Wait_Mask, 0);
-            return Interrupted_R;
-         end if;
+      --  Fast path: if already interrupted or ready (e.g. a writer checking
+      --  CUBIT_CHANNEL_MET while the reader thread is sleeping on READABLE),
+      --  return without touching Wait_Lock or Off_Wait_Mask.
+      if Exchange_32 (E.Interrupted'Address, 0, Seq_Cst) /= 0 then
+         return Interrupted_R;
+      end if;
+      Ready := Check_Ready (E, Events);
+      if Ready /= 0 then
+         return int (Ready);
+      end if;
 
-         --  Arm Wait_Mask before checking state (with Seq_Cst fence).
-         Write_Word (E.Own_Base, Off_Wait_Mask, Unsigned_32 (Events));
+      --  Register this waiter's event bits in Off_Wait_Mask via per-bit
+      --  refcounts so concurrent reader and writer waits never clobber
+      --  each other's wake bits.
+      Lock (E.Wait_Lock'Access);
+      if (Events and Readable_Event) /= 0 then
+         E.Wait_Read_Count := E.Wait_Read_Count + 1;
+      end if;
+      if (Events and Writable_Event) /= 0 then
+         E.Wait_Write_Count := E.Wait_Write_Count + 1;
+      end if;
+      if (Events and Met_Event) /= 0 then
+         E.Wait_Met_Count := E.Wait_Met_Count + 1;
+      end if;
+      Publish_Wait_Mask (E);
+      Unlock (E.Wait_Lock'Access);
+
+      loop
+         --  Full barrier after publishing Wait_Mask (Dekker against peer).
          Fence (Seq_Cst);
          if E.Use_Poll_Notif /= 0 then
             Seq := Readiness_Sequence;
          end if;
 
-         Ready := 0;
-         if (Events and Met_Event) /= 0 and then Load_32 (E.Met'Address, Acquire_Order) /= 0 then
-            Ready := Ready or Met_Event;
-         end if;
-         if (Events and Readable_Event) /= 0 and then Readable_Bytes (E) > 0 then
-            Ready := Ready or Readable_Event;
-         end if;
-         if (Events and Writable_Event) /= 0 and then Writable_Bytes (E) > 0
-           and then not Peer_Closed (E)
-         then
-            Ready := Ready or Writable_Event;
+         if Exchange_32 (E.Interrupted'Address, 0, Seq_Cst) /= 0 then
+            Result := Interrupted_R;
+            exit;
          end if;
 
+         Ready := Check_Ready (E, Events);
          if Ready /= 0 then
-            Write_Word (E.Own_Base, Off_Wait_Mask, 0);
-            return int (Ready);
+            Result := int (Ready);
+            exit;
          end if;
 
-         if not Check_Peer_Alive (E) then
+         if not Check_Peer_Alive (E, Force_Kernel_Probe => (Dl_Ms = Now_Ms_Val)) then
             --  Re-check readable once more after peer closed so unread bytes come first.
             if (Events and Readable_Event) /= 0 and then Readable_Bytes (E) > 0 then
-               Write_Word (E.Own_Base, Off_Wait_Mask, 0);
-               return int (Readable_Event);
+               Result := int (Readable_Event);
+            else
+               Result := Ended_R;
             end if;
-            Write_Word (E.Own_Base, Off_Wait_Mask, 0);
-            return Ended_R;
+            exit;
          end if;
 
          if Exchange_32 (E.Interrupted'Address, 0, Seq_Cst) /= 0 then
-            Write_Word (E.Own_Base, Off_Wait_Mask, 0);
-            return Interrupted_R;
+            Result := Interrupted_R;
+            exit;
          end if;
 
          if Dl_Ms = Now_Ms_Val then
-            Write_Word (E.Own_Base, Off_Wait_Mask, 0);
-            return Timed_Out_R;
+            Result := Timed_Out_R;
+            exit;
          end if;
 
          Curr_Ms := Now_Clock_Ms;
          if Dl_Ms /= Forever_Ms and then Curr_Ms >= Dl_Ms then
-            Write_Word (E.Own_Base, Off_Wait_Mask, 0);
-            return Timed_Out_R;
+            Result := Timed_Out_R;
+            exit;
          end if;
 
          if Dl_Ms = Forever_Ms or else Unsigned_64 (Dl_Ms - Curr_Ms) > Wait_Slice_Ms then
@@ -2158,10 +2267,56 @@ package body CuBit.Libc_Channels is
             Net_Wait (Seq, Interfaces.C.unsigned_long (Target_Ms), 0);
          else
             Slice_Dl := Deadline_To_Us (Target_Ms);
-            Ignore := CuBit.Kernel_Calls.Call
-              (Wait_One, NA.Notification, E.Own_Notif, 0, Unsigned_64 (Slice_Dl));
+            --  CAP_NOTIFICATION_OBJECT accepts one sleeping waiter at a time.
+            --  Elect a primary waiter on E.Own_Notif; any concurrent waiter
+            --  (e.g. a writer waiting on WRITABLE while the reader waits on
+            --  READABLE) sleeps on Secondary_Epoch until the primary wakes.
+            Lock (E.Wait_Lock'Access);
+            if E.Notif_Busy = 0 then
+               E.Notif_Busy := 1;
+               Is_Primary := True;
+            else
+               Is_Primary := False;
+               E.Secondary_Count := E.Secondary_Count + 1;
+               Sec_Epoch := Load_32 (E.Secondary_Epoch'Address, Acquire_Order);
+            end if;
+            Unlock (E.Wait_Lock'Access);
+
+            if Is_Primary then
+               Ignore := CuBit.Kernel_Calls.Call
+                 (Wait_One, NA.Notification, E.Own_Notif, 0, Unsigned_64 (Slice_Dl));
+               Lock (E.Wait_Lock'Access);
+               E.Notif_Busy := 0;
+               Wake_Secondary_Locked (E, Wake_Sec);
+               Unlock (E.Wait_Lock'Access);
+               if Wake_Sec then
+                  Notify_Secondary (E);
+               end if;
+            else
+               Ignore := CuBit.Kernel_Calls.Call
+                 (Wait_One, NA.Private_Word,
+                  Word_Of (E.Secondary_Epoch'Address), Unsigned_64 (Sec_Epoch),
+                  Unsigned_64 (Slice_Dl));
+               Lock (E.Wait_Lock'Access);
+               E.Secondary_Count := E.Secondary_Count - 1;
+               Unlock (E.Wait_Lock'Access);
+            end if;
          end if;
       end loop;
+
+      Lock (E.Wait_Lock'Access);
+      if (Events and Readable_Event) /= 0 and then E.Wait_Read_Count > 0 then
+         E.Wait_Read_Count := E.Wait_Read_Count - 1;
+      end if;
+      if (Events and Writable_Event) /= 0 and then E.Wait_Write_Count > 0 then
+         E.Wait_Write_Count := E.Wait_Write_Count - 1;
+      end if;
+      if (Events and Met_Event) /= 0 and then E.Wait_Met_Count > 0 then
+         E.Wait_Met_Count := E.Wait_Met_Count - 1;
+      end if;
+      Publish_Wait_Mask (E);
+      Unlock (E.Wait_Lock'Access);
+      return Result;
    end Wait;
 
    procedure Interrupt (Item : System.Address) is
@@ -2171,7 +2326,7 @@ package body CuBit.Libc_Channels is
          return;
       end if;
       Store_32 (E.Interrupted'Address, 1, Seq_Cst);
-      Signal_Waker (E.Own_Waker);
+      Signal_Local_End (E);
    end Interrupt;
 
    function Peer (Item : System.Address) return Unsigned_64 is
@@ -2204,7 +2359,7 @@ package body CuBit.Libc_Channels is
                begin
                   LE_Rec.Peer_End := System.Null_Address;
                   Store_32 (LE_Rec.Peer_Gone'Address, 1, Release_Order);
-                  Signal_Waker (LE_Rec.Own_Waker);
+                  Signal_Local_End (LE_Rec);
                end;
                E.Peer_End := System.Null_Address;
             end if;
@@ -2222,7 +2377,7 @@ package body CuBit.Libc_Channels is
                PE : End_Record with Import, Address => Peer_Ptr;
             begin
                Store_32 (PE.Peer_Gone'Address, 1, Release_Order);
-               Signal_Waker (PE.Own_Waker);
+               Signal_Local_End (PE);
                if PE.Pending_Refs > 0 then
                   PE.Pending_Refs := PE.Pending_Refs - 1;
                end if;
@@ -2755,17 +2910,16 @@ package body CuBit.Libc_Channels is
       return Store_End (Into, Item);
    end Launcher;
 
-   function POSIX_PID (Child : System.Address) return int;
-   function POSIX_PID (Child : System.Address) return int is
+   function Child_Identity (Child : System.Address) return Unsigned_64;
+   function Child_Identity (Child : System.Address) return Unsigned_64 is
       C : constant CuBit.Libc_Process.Launched_Child with Import, Address => Child;
-      Identity : constant CuBit.Process_IDs.Process_ID := CuBit.Process_IDs.From_Word (C.Identity);
    begin
-      return (if CuBit.Process_IDs.Is_Process (Identity)
-              then CuBit.Process_IDs.POSIX_Of (Identity) else 0);
-   end POSIX_PID;
+      return C.Identity;
+   end Child_Identity;
 
    function Child_PID (Child : System.Address) return int is
-     (if Child = System.Null_Address then 0 else POSIX_PID (Child));
+     (if Child = System.Null_Address then 0
+      else CuBit.Libc_Process.Child_PID (Child_Identity (Child)));
 
    Child_Running : constant int := 1;
    Child_Exited  : constant int := 2;
@@ -2781,12 +2935,13 @@ package body CuBit.Libc_Channels is
       Ignore : Unsigned_64;
       pragma Unreferenced (Ignore);
    begin
-      if Child = System.Null_Address or else POSIX_PID (Child) = 0 then
+      if Child = System.Null_Address or else Child_Identity (Child) = 0 then
          return CuBit.Libc_ABI.EINVAL;
       end if;
       loop
-         Found := Wait_PID (POSIX_PID (Child), Status'Address,
-                            (if Dl_Ms = Forever_Ms then 0 else CuBit.Libc_ABI.WNOHANG));
+         Found := CuBit.Libc_Process.Wait_Identity
+           (Child_Identity (Child), Status'Address,
+            (if Dl_Ms = Forever_Ms then 0 else CuBit.Libc_ABI.WNOHANG));
          if Found > 0 then
             if Code /= System.Null_Address then
                declare

@@ -70,6 +70,7 @@ package body Process.User_Memory is
    procedure Copy
      (Caller : ProcessID; Source : Unsigned_64; Destination : System.Address;
       Length : Storage_Count; Success : out Boolean) is
+      Mapped : Boolean := False;
    begin
       Success := False;
       if not Caller_Ready (Caller) then
@@ -82,6 +83,16 @@ package body Process.User_Memory is
       end if;
       Success :=
         Copy_From_User (Destination, To_Address (Integer_Address (Source)), Length) = 0;
+      if not Success then
+         -- KERN-006 layer 2: a syscall may read an untouched .rodata page
+         -- from the caller's demand-mapped shared ELF image; map it once and
+         -- retry. Never maps writable pages or non-image addresses.
+         mapSharedImageRange (Caller, Source, Length, Mapped);
+         if Mapped then
+            Success :=
+              Copy_From_User (Destination, To_Address (Integer_Address (Source)), Length) = 0;
+         end if;
+      end if;
    end Copy;
 
    procedure Copy_To_User
@@ -154,6 +165,7 @@ package body Process.User_Memory is
       Success : out Boolean)
    is
       Word : aliased Unsigned_32 := 0;
+      Mapped : Boolean := False;
    begin
       Value := 0;
       Success := False;
@@ -161,6 +173,12 @@ package body Process.User_Memory is
          return;
       end if;
       Success := User_Load32 (To_Address (Integer_Address (Address)), Word'Address) = 0;
+      if not Success then
+         mapSharedImageRange (Caller, Address, 4, Mapped);
+         if Mapped then
+            Success := User_Load32 (To_Address (Integer_Address (Address)), Word'Address) = 0;
+         end if;
+      end if;
       Value := Word;
    end Load_Word32;
 

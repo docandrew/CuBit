@@ -19,6 +19,11 @@ package body CuBit.Published_Clock is
    with Import, Volatile, Atomic,
         Address => System.Storage_Elements.To_Address (Milliseconds_Address);
 
+   --  The kernel's online CPU count, beside the millisecond word.
+   Kernel_Online_CPUs : Unsigned_64
+   with Import, Volatile, Atomic,
+        Address => System.Storage_Elements.To_Address (Online_CPUs_Address);
+
    function Load_Sequence return Sequence_Number with Inline;
    function Load_Sequence return Sequence_Number is (Published_Page.Sequence);
 
@@ -88,5 +93,17 @@ package body CuBit.Published_Clock is
    begin
       return (if Valid (Fields) then Unsigned_64 (Fields.Frequency) else 0);
    end Counter_Frequency;
+
+   function Online_CPUs return Positive is
+      Raw : constant Unsigned_64 := Kernel_Online_CPUs;
+   begin
+      if Raw = 0 then
+         return 1;
+      elsif Raw > Max_Published_CPUs then
+         return Max_Published_CPUs;
+      else
+         return Positive (Raw);
+      end if;
+   end Online_CPUs;
 
 end CuBit.Published_Clock;

@@ -19,6 +19,7 @@
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/work")
     (filesystem [File_Right.Read] "@system/toolchain")
     (filesystem [File_Right.Read] "@system/tools")
+    (filesystem [File_Right.Read] "@vmhost")
     (filesystem [File_Right.Read] "@system/system-config.sqlite")
     (filesystem [File_Right.Read] "@system/secrets/")]
   may_launch => [

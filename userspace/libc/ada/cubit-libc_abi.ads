@@ -57,6 +57,7 @@ package CuBit.Libc_ABI with Pure, SPARK_Mode is
    EROFS           : constant int := 30;
    ERANGE          : constant int := 34;
    ENAMETOOLONG    : constant int := 36;
+   ENOLCK          : constant int := 37;
    ENOSYS          : constant int := 38;
    ENOTSOCK        : constant int := 88;
    ENOPROTOOPT     : constant int := 92;
@@ -86,6 +87,7 @@ package CuBit.Libc_ABI with Pure, SPARK_Mode is
    PROT_NONE       : constant long := 0;
    PROT_READ       : constant long := 1;
    PROT_WRITE      : constant long := 2;
+   PROT_EXEC       : constant long := 4;
    MAP_PRIVATE     : constant long := 2;
    MAP_TYPE        : constant long := 15;
    MAP_FIXED       : constant long := 16;

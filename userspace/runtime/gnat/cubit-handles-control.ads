@@ -126,7 +126,8 @@ package CuBit.Handles.Control is
       Authority       : Process;
       Max_Frames, CPU_Quota : Unsigned_64;
       Publications    : Unsigned_64 := System_Publications.No_Publications;
-      Expect_Envelope : Boolean := False) return Boolean;
+      Expect_Envelope : Boolean := False;
+      Owned_Execute   : Boolean := False) return Boolean;
    function Kill (Target : Process_ID; Authority : Process) return Boolean;
    --  Process control & lifecycle Calls on CAP_PROCESS (IPC revision 2, E3;
    --  Process_Event_ABI): 0 accepted, Busy_Word busy, else refused. Authority

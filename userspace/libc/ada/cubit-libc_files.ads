@@ -66,6 +66,20 @@ package CuBit.Libc_Files is
    with Export, Convention => C, External_Name => "__cubit_file_lock";
    function Unlock_File (Handle : Unsigned_64) return long
    with Export, Convention => C, External_Name => "__cubit_file_unlock";
+   --  FS-036 POSIX advisory byte-range locks (fcntl F_SETLK/F_SETLKW/F_GETLK).
+   function Byte_Lock
+     (Handle : Unsigned_64; Options : Unsigned_32; Start, Length, Deadline : Unsigned_64)
+     return long
+   with Export, Convention => C, External_Name => "__cubit_file_byte_lock";
+   function Byte_Get_Lock
+     (Handle : Unsigned_64; Options : Unsigned_32; Start, Length : Unsigned_64;
+      Info : System.Address) return long
+   with Export, Convention => C, External_Name => "__cubit_file_byte_get_lock";
+   --  Volume statistics (Queue_Describe_Volume -> Linux x86-64 struct statfs).
+   function Path_Statfs (Path : System.Address; Buffer : System.Address) return long
+   with Export, Convention => C, External_Name => "__cubit_path_statfs";
+   function Handle_Statfs (Handle : Unsigned_64; Buffer : System.Address) return long
+   with Export, Convention => C, External_Name => "__cubit_handle_statfs";
    function Describe (Handle : Unsigned_64; Inspection : System.Address) return long
    with Export, Convention => C, External_Name => "__cubit_file_describe";
    function Resize (Handle : Unsigned_64; Size : Unsigned_64) return long

@@ -70,9 +70,14 @@ package Build_Store is
 
    --  Identities of host files and trees (Tree: the canonical listing).
    --  A tree's links must be relative unless Absolute_Links (Nix store
-   --  trees link to other store paths).
-   function Hash_File (Name : String) return Digest;
-   function Hash_Tree (Name : String; Absolute_Links : Boolean := False) return Digest;
+   --  trees link to other store paths). Strip_Signature hashes only the ELF
+   --  payload before any SIGN-001 trailer so signed toolchain executables
+   --  keep the same toolchain pin across developer signing keys.
+   function Hash_File (Name : String; Strip_Signature : Boolean := False) return Digest;
+   function Hash_Tree
+     (Name             : String;
+      Absolute_Links   : Boolean := False;
+      Strip_Signatures : Boolean := False) return Digest;
 
    --  Snapshot a host file or tree into the store. The bytes are hashed,
    --  copied only if the entry is absent, and the copy is hashed again: a

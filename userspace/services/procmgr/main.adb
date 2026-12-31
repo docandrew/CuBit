@@ -371,7 +371,11 @@ procedure main is
    --  kernel's load).
    elfBuf : System.Address := System.Null_Address;
    EXCHANGE_BYTES : constant := INITIAL_BUF_PAGES * PAGE_SIZE;
-   function imageBuf return System.Address is (elfBuf + Storage_Offset (EXCHANGE_BYTES));
+   Active_Image_Base : System.Address := System.Null_Address;
+   function imageBuf return System.Address is
+     (if Active_Image_Base /= System.Null_Address
+      then Active_Image_Base
+      else elfBuf + Storage_Offset (EXCHANGE_BYTES));
 
    --  CAP_MEMORY exchange and read-window buffers for the filesystem server.
    --  4 MiB read window (1024 pages, with 1 MiB fallback on tight RAM) cuts
@@ -381,14 +385,45 @@ procedure main is
    FS_Window_Ready : Boolean := False;
    FS_Window_Bytes : Positive := 1024 * 1024;
 
-   --  Identity of the executable image currently sitting in imageBuf,
-   --  validated on every OP_OPEN by (objectTag, size, contentStamp) from
-   --  filesystem.svc (zero extra RAM, zero-copy fast path on consecutive
-   --  spawns or deferred retries of the same binary, e.g. WebContent).
+   --  Identity of the executable image currently sitting in elfBuf's scratch
+   --  image area, validated on OP_OPEN by (objectTag, size, contentStamp) from
+   --  filesystem.svc.
    ImageBuf_Valid     : Boolean := False;
    ImageBuf_ObjectTag : Unsigned_64 := 0;
    ImageBuf_Size      : Unsigned_64 := 0;
    ImageBuf_Stamp     : Unsigned_64 := 0;
+
+   --  Multi-slot SIGN-001 verified-image cache (hardware read-only owned
+   --  reservations). Reused only when filesystem.svc's OP_OPEN confirms the
+   --  exact (objectTag, size, contentStamp) with zero open writers AND
+   --  Trust_List_Gen / Is_Service / Allow_Test_Builders match. Disabled
+   --  automatically on <1 GiB systems (zero extra RAM on small/OOM tests).
+   Max_Verified_Cache_Slots   : constant := 6;
+   Min_Cached_Image_Bytes     : constant Unsigned_64 := 256 * 1024;
+   Max_Verified_Cache_Pages   : constant Natural := 73_728; --  288 MiB ceiling
+   type Verified_Cache_Slot_Index is range 0 .. Max_Verified_Cache_Slots;
+   subtype Valid_Cache_Slot_Index is Verified_Cache_Slot_Index range 1 .. Max_Verified_Cache_Slots;
+
+   type Verified_Image_Entry is record
+      Occupied            : Boolean := False;
+      Base                : System.Address := System.Null_Address;
+      Pages               : Natural := 0;
+      Object_Tag          : Unsigned_64 := 0;
+      File_Size           : Unsigned_64 := 0;
+      Content_Stamp       : Unsigned_64 := 0;
+      Trust_Gen           : Unsigned_64 := 0;
+      Verified_Is_Service : Boolean := False;
+      Verified_Allow_Test : Boolean := False;
+      Signer_Name         : String (1 .. 128) := [others => ' '];
+      Signer_Name_Len     : Natural := 0;
+      Last_Used_Seq       : Unsigned_64 := 0;
+   end record;
+
+   Verified_Cache       : array (Valid_Cache_Slot_Index) of Verified_Image_Entry;
+   Verified_Cache_Pages : Natural := 0;
+   Verified_Cache_LRU   : Unsigned_64 := 0;
+   Active_Cache_Slot    : Verified_Cache_Slot_Index := 0;
+   Trust_List_Gen       : Unsigned_64 := 0;
 
    --  Shared memory buffer for config service policy and setting queries.
    Config_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
@@ -886,6 +921,7 @@ procedure main is
       Envelope_Mem   : Unsigned_64 := H.ABI.No_Handle;
       Envelope_Bytes : Unsigned_64 := 0;
       Publications   : Unsigned_64 := System_Publications.No_Publications;
+      Owned_Execute  : Boolean := False;
    end record;
    Held_Bootstraps : array (1 .. Max_Held_Bootstraps) of Held_Bootstrap;
 
@@ -896,7 +932,8 @@ procedure main is
       Max_Batch      : Positive;
       Envelope_Mem   : in out Unsigned_64;
       Envelope_Bytes : Unsigned_64;
-      Publications   : Unsigned_64) return Boolean
+      Publications   : Unsigned_64;
+      Owned_Execute  : Boolean := False) return Boolean
    is
    begin
       for Slot of Held_Bootstraps loop
@@ -908,6 +945,7 @@ procedure main is
             Slot.Envelope_Mem   := Envelope_Mem;
             Slot.Envelope_Bytes := Envelope_Bytes;
             Slot.Publications   := Publications;
+            Slot.Owned_Execute  := Owned_Execute;
             Envelope_Mem        := H.ABI.No_Handle;
             for I in 1 .. Count loop
                Slot.Words (I) := Words (Words'First + I - 1);
@@ -929,6 +967,16 @@ procedure main is
       end loop;
       return System_Publications.No_Publications;
    end Held_Bootstrap_Publications;
+
+   function Held_Bootstrap_Owned_Execute (Child : Process_ID) return Boolean is
+   begin
+      for Slot of Held_Bootstraps loop
+         if Slot.Used and then Slot.Child = Child then
+            return Slot.Owned_Execute;
+         end if;
+      end loop;
+      return False;
+   end Held_Bootstrap_Owned_Execute;
 
    procedure Discard_Held_Bootstrap (Child : Process_ID) is
    begin
@@ -1251,6 +1299,192 @@ procedure main is
    --  Heap capacity and IPC transfer size are independent. Keep the small
    --  permanent FS grant for paths/ACLs; lend file destinations in windows.
    ---------------------------------------------------------------------------
+   function verifiedCacheBudgetPages return Natural is
+      Total_RAM : constant Unsigned_64 := CuBit.System_Facts.Memory_Bytes;
+      One_GiB   : constant Unsigned_64 := 1_024 * 1_024 * 1_024;
+      Budget    : Unsigned_64;
+   begin
+      if Total_RAM < One_GiB then
+         return 0;
+      end if;
+      --  Cap verified image cache at 1/8 of managed RAM (max 288 MiB).
+      Budget := Total_RAM / (8 * Unsigned_64 (PAGE_SIZE));
+      if Budget > Unsigned_64 (Max_Verified_Cache_Pages) then
+         return Max_Verified_Cache_Pages;
+      end if;
+      return Natural (Budget);
+   end verifiedCacheBudgetPages;
+
+   procedure evictVerifiedSlot (Idx : Valid_Cache_Slot_Index) is
+      Slot : Verified_Image_Entry renames Verified_Cache (Idx);
+      Ignore : Boolean;
+      pragma Unreferenced (Ignore);
+   begin
+      if not Slot.Occupied then
+         return;
+      end if;
+      if Active_Cache_Slot = Idx then
+         Active_Cache_Slot := 0;
+         Active_Image_Base := System.Null_Address;
+      end if;
+      if Slot.Base /= System.Null_Address and then Slot.Pages > 0 then
+         Ignore := CuBit.Owned_Reservations.Release
+           (Unsigned_64 (To_Integer (Slot.Base)),
+            Unsigned_64 (Slot.Pages) * Unsigned_64 (PAGE_SIZE));
+      end if;
+      if Verified_Cache_Pages >= Slot.Pages then
+         Verified_Cache_Pages := Verified_Cache_Pages - Slot.Pages;
+      else
+         Verified_Cache_Pages := 0;
+      end if;
+      Slot := (others => <>);
+   end evictVerifiedSlot;
+
+   procedure evictAllVerifiedCache is
+   begin
+      for I in Valid_Cache_Slot_Index loop
+         evictVerifiedSlot (I);
+      end loop;
+   end evictAllVerifiedCache;
+
+   function findVerifiedCacheSlot
+     (Object_Tag, File_Size, Content_Stamp : Unsigned_64)
+      return Verified_Cache_Slot_Index
+   is
+   begin
+      if Object_Tag = 0 or else File_Size = 0 then
+         return 0;
+      end if;
+      for I in Valid_Cache_Slot_Index loop
+         if Verified_Cache (I).Occupied
+           and then Verified_Cache (I).Object_Tag = Object_Tag
+           and then Verified_Cache (I).File_Size = File_Size
+           and then Verified_Cache (I).Content_Stamp = Content_Stamp
+         then
+            return I;
+         end if;
+      end loop;
+      return 0;
+   end findVerifiedCacheSlot;
+
+   procedure promoteScratchToVerifiedCache
+     (Bytes_Len   : Unsigned_64;
+      Is_Service  : Boolean;
+      Allow_Test  : Boolean;
+      Signer_Name : String)
+   is
+      Budget : constant Natural := verifiedCacheBudgetPages;
+      Need_Pages : Natural;
+      Target : Verified_Cache_Slot_Index := 0;
+      Oldest_Seq : Unsigned_64 := Unsigned_64'Last;
+      Raw_Base : Unsigned_64;
+      Name_Len : constant Natural := Natural'Min (Signer_Name'Length, 128);
+   begin
+      if Budget = 0 or else Active_Cache_Slot /= 0 or else not ImageBuf_Valid
+        or else ImageBuf_ObjectTag = 0 or else Bytes_Len /= ImageBuf_Size
+        or else Bytes_Len < Min_Cached_Image_Bytes
+        or else Bytes_Len > Unsigned_64 (Budget) * Unsigned_64 (PAGE_SIZE)
+      then
+         return;
+      end if;
+      if findVerifiedCacheSlot (ImageBuf_ObjectTag, ImageBuf_Size, ImageBuf_Stamp) /= 0 then
+         return;
+      end if;
+      Need_Pages := Natural ((Bytes_Len + Unsigned_64 (PAGE_SIZE) - 1) / Unsigned_64 (PAGE_SIZE));
+      if Need_Pages = 0 or else Need_Pages > Budget then
+         return;
+      end if;
+
+      while Verified_Cache_Pages + Need_Pages > Budget loop
+         Target := 0;
+         Oldest_Seq := Unsigned_64'Last;
+         for I in Valid_Cache_Slot_Index loop
+            if Verified_Cache (I).Occupied
+              and then Verified_Cache (I).Last_Used_Seq < Oldest_Seq
+            then
+               Oldest_Seq := Verified_Cache (I).Last_Used_Seq;
+               Target := I;
+            end if;
+         end loop;
+         exit when Target = 0;
+         evictVerifiedSlot (Target);
+      end loop;
+
+      Target := 0;
+      for I in Valid_Cache_Slot_Index loop
+         if not Verified_Cache (I).Occupied then
+            Target := I;
+            exit;
+         end if;
+      end loop;
+      if Target = 0 then
+         Oldest_Seq := Unsigned_64'Last;
+         for I in Valid_Cache_Slot_Index loop
+            if Verified_Cache (I).Last_Used_Seq < Oldest_Seq then
+               Oldest_Seq := Verified_Cache (I).Last_Used_Seq;
+               Target := I;
+            end if;
+         end loop;
+         if Target /= 0 then
+            evictVerifiedSlot (Target);
+         end if;
+      end if;
+      if Target = 0 then
+         return;
+      end if;
+
+      Raw_Base := CuBit.Owned_Reservations.Allocate (Unsigned_64 (Need_Pages) * Unsigned_64 (PAGE_SIZE));
+      if Raw_Base = 0 then
+         return;
+      end if;
+      declare
+         subtype Img_Bytes is Storage_Array (1 .. Storage_Offset (Bytes_Len));
+         Src : constant Img_Bytes with Import, Address => elfBuf + Storage_Offset (EXCHANGE_BYTES);
+         Dst : Img_Bytes with Import, Address => To_Address (Integer_Address (Raw_Base));
+      begin
+         Dst := Src;
+      end;
+      --  Seal cached verified ELF pages read-only in hardware page tables.
+      if not CuBit.Owned_Reservations.Change
+        (Raw_Base, Unsigned_64 (Need_Pages) * Unsigned_64 (PAGE_SIZE),
+         CuBit.Owned_Reservations.Make_Read_Only)
+      then
+         declare
+            Ignore : Boolean;
+            pragma Unreferenced (Ignore);
+         begin
+            Ignore := CuBit.Owned_Reservations.Release
+              (Raw_Base, Unsigned_64 (Need_Pages) * Unsigned_64 (PAGE_SIZE));
+         end;
+         return;
+      end if;
+
+      Verified_Cache_LRU := Verified_Cache_LRU + 1;
+      Verified_Cache (Target) :=
+        (Occupied            => True,
+         Base                => To_Address (Integer_Address (Raw_Base)),
+         Pages               => Need_Pages,
+         Object_Tag          => ImageBuf_ObjectTag,
+         File_Size           => ImageBuf_Size,
+         Content_Stamp       => ImageBuf_Stamp,
+         Trust_Gen           => Trust_List_Gen,
+         Verified_Is_Service => Is_Service,
+         Verified_Allow_Test => Allow_Test,
+         Signer_Name         => [others => ' '],
+         Signer_Name_Len     => Name_Len,
+         Last_Used_Seq       => Verified_Cache_LRU);
+      if Name_Len > 0 then
+         Verified_Cache (Target).Signer_Name (1 .. Name_Len) :=
+           Signer_Name (Signer_Name'First .. Signer_Name'First + Name_Len - 1);
+      end if;
+      Verified_Cache_Pages := Verified_Cache_Pages + Need_Pages;
+      --  Switch Active_Image_Base immediately to the newly sealed read-only
+      --  cache slot so even the first SYSCALL_SPAWN stamps Image_Shares with
+      --  its kernel RO_Seal_ID for O(1) subsequent spawns.
+      Active_Cache_Slot := Target;
+      Active_Image_Base := Verified_Cache (Target).Base;
+   end promoteScratchToVerifiedCache;
+
    function ensureBuffer (needed : Unsigned_64) return Boolean is
       newPages      : Natural;
       extra         : Natural;
@@ -1274,15 +1508,27 @@ procedure main is
       debugPrint (" pages" & LF);
 
       if extra > 0 then
-         if newPages > MAX_ELF_BUF_PAGES or else
-           not CuBit.Owned_Reservations.Change
-             (Unsigned_64 (To_Integer (elfBuf)) +
-              Unsigned_64 (bufPages) * Unsigned_64 (PAGE_SIZE),
-              Unsigned_64 (extra) * Unsigned_64 (PAGE_SIZE),
-              CuBit.Owned_Reservations.Commit)
-         then
+         if newPages > MAX_ELF_BUF_PAGES then
             debugPrint ("procmgr: elf buffer commit failed" & LF);
             return False;
+         end if;
+         if not CuBit.Owned_Reservations.Change
+           (Unsigned_64 (To_Integer (elfBuf)) +
+            Unsigned_64 (bufPages) * Unsigned_64 (PAGE_SIZE),
+            Unsigned_64 (extra) * Unsigned_64 (PAGE_SIZE),
+            CuBit.Owned_Reservations.Commit)
+         then
+            --  Reclaim cached verified images under memory pressure and retry.
+            evictAllVerifiedCache;
+            if not CuBit.Owned_Reservations.Change
+              (Unsigned_64 (To_Integer (elfBuf)) +
+               Unsigned_64 (bufPages) * Unsigned_64 (PAGE_SIZE),
+               Unsigned_64 (extra) * Unsigned_64 (PAGE_SIZE),
+               CuBit.Owned_Reservations.Commit)
+            then
+               debugPrint ("procmgr: elf buffer commit failed" & LF);
+               return False;
+            end if;
          end if;
 
          bufPages := newPages;
@@ -1294,6 +1540,8 @@ procedure main is
    procedure shrinkBuffer (Keep_Pages : Natural := 64) is
       Keep : constant Natural := Natural'Max (Keep_Pages, INITIAL_BUF_PAGES);
    begin
+      Active_Cache_Slot := 0;
+      Active_Image_Base := System.Null_Address;
       if elfBuf = System.Null_Address or else bufPages <= Keep then
          return;
       end if;
@@ -1430,15 +1678,33 @@ procedure main is
          contentStamp := Open_Info.Content_Stamp;
       end;
 
-      --  Zero-copy fast path: imageBuf already holds this exact object.
-      if objectTag /= 0 and then fileSize > 0 and then ImageBuf_Valid
-        and then ImageBuf_ObjectTag = objectTag
-        and then ImageBuf_Size = fileSize
-        and then ImageBuf_Stamp = contentStamp
-      then
-         Complete := True;
-         Cache_Hit := True;
-      end if;
+      --  Zero-copy fast path: check multi-slot read-only verified cache first,
+      --  then the active scratch imageBuf.
+      declare
+         Hit_Slot : constant Verified_Cache_Slot_Index :=
+           findVerifiedCacheSlot (objectTag, fileSize, contentStamp);
+      begin
+         if Hit_Slot /= 0 then
+            Verified_Cache_LRU := Verified_Cache_LRU + 1;
+            Verified_Cache (Hit_Slot).Last_Used_Seq := Verified_Cache_LRU;
+            Active_Cache_Slot := Hit_Slot;
+            Active_Image_Base := Verified_Cache (Hit_Slot).Base;
+            Complete := True;
+            Cache_Hit := True;
+         elsif objectTag /= 0 and then fileSize > 0 and then ImageBuf_Valid
+           and then ImageBuf_ObjectTag = objectTag
+           and then ImageBuf_Size = fileSize
+           and then ImageBuf_Stamp = contentStamp
+         then
+            Active_Cache_Slot := 0;
+            Active_Image_Base := elfBuf + Storage_Offset (EXCHANGE_BYTES);
+            Complete := True;
+            Cache_Hit := True;
+         else
+            Active_Cache_Slot := 0;
+            Active_Image_Base := elfBuf + Storage_Offset (EXCHANGE_BYTES);
+         end if;
+      end;
 
       if not Cache_Hit then
          ImageBuf_Valid := False;
@@ -2160,6 +2426,10 @@ procedure main is
       Interfaces       : CuBit.Interface_Declarations.Table;
       Interfaces_Found : Boolean := False;
       Has_Network      : Boolean := False;
+      --  True when the manifest declares (service "launcher" ...), meaning the
+      --  child binds directly to its launcher's private mailbox and must stay
+      --  in the caller's Trust Domain rather than crossing to Active_Seat_Domain.
+      Requests_Launcher : Boolean := False;
    end record;
 
    --  The startup kinds whose requests are in .cubit.caps.
@@ -2374,6 +2644,11 @@ procedure main is
                   then
                      reading := Requests_Disagree;
                      return;
+                  end if;
+                  if Kind = REQ_SERVICE
+                    and then Unsigned_64 (View.Caps (Next).Param0) = CuBit.Launcher_Endpoints.Service_Role
+                  then
+                     View.Requests_Launcher := True;
                   end if;
                end;
             end if;
@@ -7783,7 +8058,10 @@ procedure main is
            (R                  => Domains_State,
             Caller_Domain      => pendingCallerDomain,
             Requested_Domain   => pendingTargetDomain,
-            Active_Seat_Domain => (if launchSession then Active_Seat_Domain else DI.No_Domain),
+            Active_Seat_Domain =>
+              (if launchSession and then not View.Requests_Launcher
+               then Active_Seat_Domain
+               else DI.No_Domain),
             System_Startup     => systemStartup,
             Result             => Vetted_Launch);
          if not DR.Is_Allowed (Vetted_Launch) then
@@ -9067,7 +9345,8 @@ procedure main is
               (newPID, Bootstrap_Words, Bootstrap_Count,
                Bootstrap_ABI.Max_Batch_Handles
                  (Unsigned_64 (ST.Effective_Limit (View.Declared.Limit))),
-               Envelope_Mem, Envelope_Bytes, Granted_Publications)
+               Envelope_Mem, Envelope_Bytes, Granted_Publications,
+               View.Declared.Owned_Execute)
             then
                debugPrint ("procmgr: held bootstrap slots exhausted" & LF);
                Discard_Authorized_Child;
@@ -9078,7 +9357,8 @@ procedure main is
            (newPID, Child.Control, Unsigned_64 (maxFrames),
             Unsigned_64 (cpuQuotaUs) or Shift_Left (Unsigned_64 (cpuPeriodUs), 32),
             Publications    => Granted_Publications,
-            Expect_Envelope => True)
+            Expect_Envelope => True,
+            Owned_Execute   => View.Declared.Owned_Execute)
            or else not HC.Deliver_Bootstrap
              (Target          => Child.Mailbox,
               Words           => Bootstrap_Words,
@@ -12172,6 +12452,7 @@ procedure main is
       Size : Unsigned_64;
       Status : SATL.Decode_Status;
    begin
+      Trust_List_Gen := Trust_List_Gen + 1;
       if Trust_List = null then
          Trust_List := new SATL.Trust_Store;
       else
@@ -12210,6 +12491,7 @@ procedure main is
       if Trust_List = null then
          return;
       end if;
+      Trust_List_Gen := Trust_List_Gen + 1;
       --  Enrolled trust anchors on @system/trust are merged only after
       --  init.ccl has been verified strictly against the read-only image
       --  trust list, and use the exact same Trust_Store admission path as
@@ -12334,6 +12616,35 @@ procedure main is
          return;
       end if;
 
+      --  Verified read-only cache hit: the exact bytes at Active_Image_Base
+      --  were verified in-RAM under this Trust_List_Gen, Is_Service, and
+      --  Allow_Test_Builders, and filesystem.svc just confirmed the file's
+      --  (Object_Tag, File_Size, Content_Stamp) is unchanged with 0 writers.
+      declare
+         Allow_Test_Now : constant Boolean :=
+           (not isEnforcingSecureBoot)
+           and then Handle_Admission."=" (Debugging_Gate, Handle_Admission.Development);
+      begin
+         if Active_Cache_Slot /= 0 then
+            declare
+               Slot : Verified_Image_Entry renames Verified_Cache (Active_Cache_Slot);
+            begin
+               if Slot.Occupied
+                 and then Slot.File_Size = Bytes_Len
+                 and then Slot.Trust_Gen = Trust_List_Gen
+                 and then Slot.Verified_Is_Service = Is_Service
+                 and then Slot.Verified_Allow_Test = Allow_Test_Now
+               then
+                  Verdict := SR.Signed_Valid;
+                  if Slot.Signer_Name_Len > 0 then
+                     Set_Detail (Slot.Signer_Name (1 .. Slot.Signer_Name_Len));
+                  end if;
+                  return;
+               end if;
+            end;
+         end if;
+      end;
+
       declare
          File_Bytes : constant SA.Bytes (0 .. SA.File_Index (Bytes_Len) - 1)
            with Import, Address => imageBuf;
@@ -12429,6 +12740,33 @@ procedure main is
                   end if;
                   Verdict := SR.Signed_Valid;
                   Set_Detail (A.Signer.Name.Data (1 .. A.Signer.Name.Length));
+                  declare
+                     Allow_Test_Now : constant Boolean :=
+                       (not isEnforcingSecureBoot)
+                       and then Handle_Admission."=" (Debugging_Gate, Handle_Admission.Development);
+                  begin
+                     if Active_Cache_Slot /= 0 then
+                        declare
+                           Slot : Verified_Image_Entry renames Verified_Cache (Active_Cache_Slot);
+                           N : constant Natural := Natural'Min (A.Signer.Name.Length, 128);
+                        begin
+                           Slot.Trust_Gen := Trust_List_Gen;
+                           Slot.Verified_Is_Service := Is_Service;
+                           Slot.Verified_Allow_Test := Allow_Test_Now;
+                           Slot.Signer_Name := [others => ' '];
+                           Slot.Signer_Name_Len := N;
+                           if N > 0 then
+                              Slot.Signer_Name (1 .. N) := A.Signer.Name.Data (1 .. N);
+                           end if;
+                        end;
+                     else
+                        promoteScratchToVerifiedCache
+                          (Bytes_Len   => Bytes_Len,
+                           Is_Service  => Is_Service,
+                           Allow_Test  => Allow_Test_Now,
+                           Signer_Name => A.Signer.Name.Data (1 .. A.Signer.Name.Length));
+                     end if;
+                  end;
                end;
             end;
          end;
@@ -15632,7 +15970,8 @@ procedure main is
                  (Child, Records.Values (Known).Control, Unsigned_64 (maxFrames),
                   Unsigned_64 (cpuQuotaUs) or Shift_Left (Unsigned_64 (cpuPeriodUs), 32),
                   Publications    => Held_Bootstrap_Publications (Child),
-                  Expect_Envelope => True)
+                  Expect_Envelope => True,
+                  Owned_Execute   => Held_Bootstrap_Owned_Execute (Child))
                  or else not Deliver_Held_Bootstrap (Child, Records.Values (Known).Mailbox)
                then
                   Discard_Held_Bootstrap (Child);

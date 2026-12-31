@@ -92,8 +92,7 @@
     (filesystem [File_Right.Read] "@mem:0/")
     (filesystem [File_Right.Read] "@boot/")
     (filesystem [File_Right.Read] "@cd:0/")
-    # The toolchain, read-only: handed to gcc (its toolchain parameter).
-    (filesystem [File_Right.Read] "@system/toolchain")
+    (filesystem [File_Right.Read] "@vmhost/")
     # USB sticks (FS-034): files, and fs.eject (it needs write access to
     # the whole volume); by position until removable places have labels.
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@usb:0")
