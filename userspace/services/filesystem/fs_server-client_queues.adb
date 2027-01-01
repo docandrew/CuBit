@@ -615,26 +615,50 @@ package body Fs_Server.Client_Queues is
    end serviceQueue;
 
 
+   function queueCanTake (q : Client_Queue_Index) return Boolean is
+      produced : Unsigned_32 with Volatile, Import,
+        Address => clientWord (q, FQ.Client_Submitted_At);
+      ok : Boolean;
+   begin
+      acceptReaped (q);
+      FQueues.Submissions.Accept_Produced
+        (clientQueues (q).server.Requests, FQueues.Submissions.Index (produced), ok);
+      return ok and then FQueues.Can_Take (clientQueues (q).server);
+   end queueCanTake;
+
    function queuesPending return Boolean is
+   begin
+      for q in clientQueues'Range loop
+         if clientQueues (q).owner /= No_Process and then queueCanTake (q) then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end queuesPending;
+
+   function queuesBackpressured return Boolean is
    begin
       for q in clientQueues'Range loop
          if clientQueues (q).owner /= No_Process then
             declare
                produced : Unsigned_32 with Volatile, Import,
                  Address => clientWord (q, FQ.Client_Submitted_At);
-               pending : constant FQueues.Submissions.Count :=
-                 FQueues.Submissions.Distance
-                   (clientQueues (q).server.Requests.Consumed,
-                    FQueues.Submissions.Index (produced));
+               pending : FQueues.Submissions.Count;
             begin
-               if pending in 1 .. FQueues.Submissions.Count (FQueues.Submissions.Slots) then
+               acceptReaped (q);
+               pending := FQueues.Submissions.Distance
+                 (clientQueues (q).server.Requests.Consumed,
+                  FQueues.Submissions.Index (produced));
+               if pending in 1 .. FQueues.Submissions.Count (FQueues.Submissions.Slots)
+                 and then not FQueues.Can_Take (clientQueues (q).server)
+               then
                   return True;
                end if;
             end;
          end if;
       end loop;
       return False;
-   end queuesPending;
+   end queuesBackpressured;
 
    procedure serviceClientQueues is
       polling : Boolean := True;
@@ -645,7 +669,7 @@ package body Fs_Server.Client_Queues is
                serviceQueue (q);
             end if;
          end loop;
-         --  Keep looking while requests keep coming, then briefly after.
+         --  Keep looking while takeable requests keep coming, then briefly after.
          loop
             if queuesPending then
                lastQueueActivity := CuBit.Busy_Poll.Now;
@@ -663,7 +687,7 @@ package body Fs_Server.Client_Queues is
    end serviceClientQueues;
 
    --  About to block: arm each queue's wake word so its client kicks, then
-   --  look once more. True if requests wait: do not block.
+   --  look once more. True if takeable requests wait: do not block.
    function armClientQueues return Boolean is
       found : Boolean := False;
    begin
@@ -672,18 +696,12 @@ package body Fs_Server.Client_Queues is
       for q in clientQueues'Range loop
          if clientQueues (q).owner /= No_Process then
             declare
-               produced : Unsigned_32 with Volatile, Import,
-                 Address => clientWord (q, FQ.Client_Submitted_At);
                wake : Unsigned_32 with Volatile, Import,
                  Address => serverWord (q, FQ.Server_Wake_At);
-               pending : FQueues.Submissions.Count;
             begin
                wake := clientQueueEpoch;
                CuBit.Barriers.Full_Barrier;
-               pending := FQueues.Submissions.Distance
-                 (clientQueues (q).server.Requests.Consumed,
-                  FQueues.Submissions.Index (produced));
-               if pending in 1 .. FQueues.Submissions.Count (FQueues.Submissions.Slots) then
+               if queueCanTake (q) then
                   found := True;
                end if;
             end;

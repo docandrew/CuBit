@@ -16,6 +16,11 @@ package body Ext2.Device_IO is
 
    use type System.Address;
 
+   --  Bounded per-transfer / flush deadline against the block driver (15 s,
+   --  strictly below filesystem.svc's 30 s backend ring timeout so timeouts
+   --  surface cleanly instead of wedging extfs.svc).
+   Block_IO_Timeout_Ms : constant Unsigned_64 := 15_000;
+
    --  Device requests issued (and barriers among them), for profiling
    --  the I/O each operation costs (deviceRequests).
    deviceCalls, deviceFlushes : Unsigned_64 := 0;
@@ -97,9 +102,13 @@ package body Ext2.Device_IO is
                Logical_Size => fs.device.description.logicalBlockSize,
                Moved        => Moved_Bytes,
                OK           => Transfer_OK,
-               Timed_Out    => Timed_Out);
+               Timed_Out    => Timed_Out,
+               Deadline     => Deadline_After (Block_IO_Timeout_Ms));
 
-            if not Transfer_OK or else Timed_Out
+            if Timed_Out then
+               debugPrint ("Ext2: block read timed out." & ASCII.LF);
+               return;
+            elsif not Transfer_OK
               or else Moved_Bytes /= sectorsNeeded * deviceBlockSize
             then
                debugPrint ("Ext2: read reply not OK." & ASCII.LF);
@@ -209,9 +218,13 @@ package body Ext2.Device_IO is
                      Logical_Size => fs.device.description.logicalBlockSize,
                      Moved        => Moved_Bytes,
                      OK           => Transfer_OK,
-                     Timed_Out    => Timed_Out);
+                     Timed_Out    => Timed_Out,
+                     Deadline     => Deadline_After (Block_IO_Timeout_Ms));
 
-                  if not Transfer_OK or else Timed_Out
+                  if Timed_Out then
+                     debugPrint ("Ext2: write RMW read timed out." & ASCII.LF);
+                     return;
+                  elsif not Transfer_OK
                     or else Moved_Bytes /= deviceBlockSize
                   then
                      debugPrint
@@ -258,9 +271,13 @@ package body Ext2.Device_IO is
                   Logical_Size => fs.device.description.logicalBlockSize,
                   Moved        => Moved_Bytes,
                   OK           => Transfer_OK,
-                  Timed_Out    => Timed_Out);
+                  Timed_Out    => Timed_Out,
+                  Deadline     => Deadline_After (Block_IO_Timeout_Ms));
 
-               if not Transfer_OK or else Timed_Out
+               if Timed_Out then
+                  debugPrint ("Ext2: write RMW write timed out." & ASCII.LF);
+                  return;
+               elsif not Transfer_OK
                  or else Moved_Bytes /= deviceBlockSize
                then
                   debugPrint
@@ -317,9 +334,13 @@ package body Ext2.Device_IO is
                      Force_Unit_Access => fua,
                      Moved             => Moved_Bytes,
                      OK                => Transfer_OK,
-                     Timed_Out         => Timed_Out);
+                     Timed_Out         => Timed_Out,
+                     Deadline          => Deadline_After (Block_IO_Timeout_Ms));
 
-                  if not Transfer_OK or else Timed_Out
+                  if Timed_Out then
+                     debugPrint ("Ext2: batch write timed out." & ASCII.LF);
+                     return;
+                  elsif not Transfer_OK
                     or else Moved_Bytes /= copyLen
                   then
                      debugPrint
@@ -351,8 +372,10 @@ package body Ext2.Device_IO is
         (Endpoint  => fs.device.endpoint,
          Ring_Slot => fs.device.Ring_Slot,
          Durable   => ok,
-         Timed_Out => Timed_Out);
+         Timed_Out => Timed_Out,
+         Deadline  => Deadline_After (Block_IO_Timeout_Ms));
       if Timed_Out then
+         debugPrint ("Ext2: block flush timed out." & ASCII.LF);
          ok := False;
       end if;
       if ok then

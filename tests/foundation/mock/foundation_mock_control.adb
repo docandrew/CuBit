@@ -27,6 +27,8 @@ package body Foundation_Mock_Control is
       Carried_Closed         := 0;
       Wait_Calls             := 0;
       Block_Wait_Calls       := 0;
+      Service_Armed_Receives := 0;
+      Service_Armed_Waits    := 0;
       Sleep_Calls            := 0;
       Main_Wake_Init         := False;
       Main_Wake_Signals      := 0;

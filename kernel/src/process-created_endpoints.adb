@@ -2175,7 +2175,8 @@ package body Process.Created_Endpoints is
         found     : Process_Capabilities.Found;
         epId      : Unsigned_64;
         epLife    : EO.Generation;
-        block     : Boolean := deadlineUs /= Clock_Publication.Microseconds (EA.Now);
+        is_poll   : constant Boolean := deadlineUs = Clock_Publication.Microseconds (EA.Now);
+        block     : Boolean := not is_poll;
         timed     : Boolean := block and then deadlineUs /= Clock_Publication.Microseconds (EA.Forever);
         passed    : Boolean := False;
         tsc       : Unsigned_64 := 0;
@@ -2381,10 +2382,15 @@ package body Process.Created_Endpoints is
                         if gotMsg then
                             Spinlocks.exitCriticalSection (E.Lock);
                         else
-                            -- No waiting caller: check pending bound notification or
-                            -- process event under Process.lock(6) before blocking.
+                            -- No waiting caller: a non-blocking poll (deadline = Now)
+                            -- inspects queued IPC callers only and must never consume
+                            -- boundPending or eventWakePending (otherwise polling IPC
+                            -- after arming a shared-memory ring doorbell eats the wake
+                            -- right before a blocking Receive_Until sleeps).
                             Spinlocks.enterCriticalSection (lock);
-                            if threadtab (me).boundPending then
+                            if is_poll then
+                                outcome := Recv_Timed_Out;
+                            elsif threadtab (me).boundPending then
                                 threadtab (me).boundPending := False;
                                 outcome := Recv_Notification;
                             elsif proctab (mypid).eventWakePending then

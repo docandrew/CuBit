@@ -10063,6 +10063,7 @@ libc-check: pipe for select PASS
 libc-check: select: empty pipe writable, not readable PASS
 libc-check: select: readable after a write PASS
 libc-check: remove the file PASS
+libc-check: regular file dup and F_DUPFD_CLOEXEC share description across close PASS
 libc-check: getcwd starts at / PASS
 libc-check: chdir and getcwd PASS
 libc-check: a relative name starts from the working directory PASS
@@ -12346,6 +12347,7 @@ wait-check: readiness wait (us) sees the request PASS
 wait-check: Now on requests takes it PASS
 wait-check: a new request is pending PASS
 wait-check: taking every counted request needs no empty poll PASS
+wait-check: Now poll preserves pending bound thread wake for blocking receive PASS
 wait-check: ALL PASS
 readiness-writer: page readable PASS
 readiness-writer: storing to the page

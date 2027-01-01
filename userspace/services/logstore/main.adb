@@ -1141,18 +1141,12 @@ procedure Main is
    end Tick_Logstore;
 
    procedure Before_Sleep_Logstore
-     (Skip_Sleep  : out Boolean;
-      From        : out Process_ID;
-      Request     : out Message;
-      Got_Request : out Boolean;
-      Done        : in out Boolean)
+     (Skip_Sleep : out Boolean;
+      Done       : in out Boolean)
    is
       pragma Unreferenced (Done);
    begin
       Skip_Sleep := False;
-      From := No_Process;
-      Request := NULL_MESSAGE;
-      Got_Request := False;
 
       if Waiting_Records then
          Skip_Sleep := True;

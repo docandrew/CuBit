@@ -85,6 +85,7 @@ package Fs_Server is
    procedure Settle_Watches;
    procedure Run_Copies;
    function Arm_Client_Queues return Boolean;
+   function Queues_Backpressured return Boolean;
    function Copies_Active return Boolean;
    --  Lock waits whose deadline passed are answered; the loop sleeps at
    --  most until the next one (Wait_Forever: none).

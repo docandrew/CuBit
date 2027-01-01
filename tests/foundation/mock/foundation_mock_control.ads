@@ -31,6 +31,8 @@ package Foundation_Mock_Control is
    Carried_Closed           : Natural := 0;
    Wait_Calls               : Natural := 0;
    Block_Wait_Calls         : Natural := 0;
+   Service_Armed_Receives   : Natural := 0;
+   Service_Armed_Waits      : Natural := 0;
    Sleep_Calls              : Natural := 0;
    Main_Wake_Init           : Boolean := False;
    Main_Wake_Signals        : Natural := 0;

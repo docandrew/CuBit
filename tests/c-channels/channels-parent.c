@@ -298,6 +298,16 @@ int main(void)
 	    receive_all(second, &second_closed, 1) == 1 && second_closed == 'c' &&
 	    receive_all(first, &first_closed, 1) == 1 && first_closed == 'c');
 
+	/* Child-initiated introduce + immediate import of first before sending
+	 * second to its sibling (ServiceWorkerResponseBodySource pattern). */
+	char first_intro = 0, second_intro = 0;
+	introduced = cubit_channel_introduce(&to_first, &to_second) == 0;
+	say(who, "child-initiated introduce + immediate import completes without blocking",
+	    introduced && command(first, OP_SIBLING_INTRODUCE) && send_all(first, &to_first, sizeof to_first) > 0 &&
+	    command(second, OP_SIBLING_INTRODUCE) && send_all(second, &to_second, sizeof to_second) > 0 &&
+	    receive_all(second, &second_intro, 1) == 1 && second_intro == 'd' &&
+	    receive_all(first, &first_intro, 1) == 1 && first_intro == 'd');
+
 	/* Two children meet while this program, their broker, is blocked in a
 	 * long call: the meeting must not wait for it (no process stalls
 	 * others). */

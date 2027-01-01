@@ -1102,6 +1102,94 @@ package body CuBit.Libc_System_Calls is
       return 0;
    end Get_Socket_Name;
 
+   --  sendfile(2): copy up to Count bytes from In_Fd to Out_Fd. When
+   --  Offset_Ptr is non-null, read via pread and advance *Offset_Ptr without
+   --  moving In_Fd's file cursor (used by Ladybird RequestServer's HTTP cache
+   --  for < 4 KiB responses).
+   function Send_File
+     (Out_Fd, In_Fd : int;
+      Offset_Ptr    : System.Address;
+      Count         : size_t) return long;
+   function Send_File
+     (Out_Fd, In_Fd : int;
+      Offset_Ptr    : System.Address;
+      Count         : size_t) return long
+   is
+      Chunk_Bytes : constant := 4_096;
+      Buf         : aliased Storage_Array (1 .. Chunk_Bytes);
+      Remaining   : size_t := Count;
+      Total       : long := 0;
+      Pos         : long := 0;
+      Want        : size_t;
+      Got         : long;
+      Put         : long;
+      Ignore_Seek : long;
+      pragma Unreferenced (Ignore_Seek);
+   begin
+      if Count = 0 then
+         return 0;
+      end if;
+      if Offset_Ptr /= System.Null_Address then
+         declare
+            Stored : constant long with Import, Address => Offset_Ptr;
+         begin
+            if Stored < 0 then
+               return Error (EINVAL);
+            end if;
+            Pos := Stored;
+         end;
+      end if;
+
+      while Remaining > 0 loop
+         Want := size_t'Min (Remaining, Chunk_Bytes);
+         if Offset_Ptr /= System.Null_Address then
+            Got := Fd_Pread (In_Fd, Buf'Address, Want, Pos);
+         else
+            Got := Fd_Read (In_Fd, Buf'Address, Want);
+         end if;
+         if Got < 0 then
+            return (if Total > 0 then Total else Got);
+         elsif Got = 0 then
+            exit;
+         end if;
+
+         declare
+            V : aliased constant Io_Vector :=
+              (Base => Unsigned_64 (To_Integer (Buf'Address)), Length => Unsigned_64 (Got));
+         begin
+            Put := Fd_Writev (Out_Fd, V'Address, 1);
+         end;
+
+         if Put < 0 then
+            if Offset_Ptr = System.Null_Address then
+               Ignore_Seek := Fd_Lseek (In_Fd, -Got, SEEK_CUR);
+            end if;
+            return (if Total > 0 then Total else Put);
+         elsif Put = 0 then
+            if Offset_Ptr = System.Null_Address then
+               Ignore_Seek := Fd_Lseek (In_Fd, -Got, SEEK_CUR);
+            end if;
+            exit;
+         end if;
+
+         Total := Total + Put;
+         if Offset_Ptr /= System.Null_Address then
+            Pos := Pos + Put;
+            declare
+               Stored : long with Import, Address => Offset_Ptr;
+            begin
+               Stored := Pos;
+            end;
+         elsif Put < Got then
+            Ignore_Seek := Fd_Lseek (In_Fd, -(Got - Put), SEEK_CUR);
+         end if;
+
+         exit when Put < Got;
+         Remaining := Remaining - size_t (Put);
+      end loop;
+      return Total;
+   end Send_File;
+
    ---------------------------------------------------------------------------
    --  The dispatch.
    ---------------------------------------------------------------------------
@@ -1223,6 +1311,10 @@ package body CuBit.Libc_System_Calls is
             return Error (EOPNOTSUPP);             --  musl then uses pwrite64
          when SYS_pwrite64 =>
             return Fd_Pwrite (Low (A), Address_Of (B), size_t'Mod (C), D);
+         when SYS_sendfile =>
+            return Send_File (Low (A), Low (B), Address_Of (C), size_t'Mod (D));
+         when SYS_fadvise64 =>
+            return 0;
          when SYS_fsync | SYS_fdatasync =>
             return Fd_Fsync (Low (A));
          when SYS_flock =>
@@ -1678,6 +1770,25 @@ package body CuBit.Libc_System_Calls is
             end;
 
          when SYS_getuid | SYS_geteuid | SYS_getgid | SYS_getegid =>
+            return 0;
+         when SYS_getresuid | SYS_getresgid =>
+            declare
+               procedure Store_Zero (Ptr : long);
+               procedure Store_Zero (Ptr : long) is
+               begin
+                  if Ptr /= 0 then
+                     declare
+                        Target : Unsigned_32 with Import, Address => Address_Of (Ptr);
+                     begin
+                        Target := 0;
+                     end;
+                  end if;
+               end Store_Zero;
+            begin
+               Store_Zero (A);
+               Store_Zero (B);
+               Store_Zero (C);
+            end;
             return 0;
          when SYS_uname =>
             return Uname (Address_Of (A));

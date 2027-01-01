@@ -95,6 +95,10 @@ enum {
 	 * one with bytes, closed before its meeting, then CLOSE_ROUNDS closed
 	 * the moment they are met -> 'c' (or 'x'). */
 	OP_SIBLING_CLOSED = 'C',
+	/* Child introduces a pair via launcher, imports first BEFORE sending
+	 * second to its sibling (ServiceWorkerResponseBodySource pattern),
+	 * plus same-process introduce+import of both ends -> 'd' (or 'x'). */
+	OP_SIBLING_INTRODUCE = 'D',
 };
 
 /* Ends closed the moment they meet: each a chance to close before the

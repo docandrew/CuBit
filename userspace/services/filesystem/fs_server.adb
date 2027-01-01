@@ -39,6 +39,7 @@ package body Fs_Server is
    procedure Settle_Watches renames Watches.settleWatches;
    procedure Run_Copies renames Copies.runCopies;
    function Arm_Client_Queues return Boolean renames Client_Queues.armClientQueues;
+   function Queues_Backpressured return Boolean renames Client_Queues.queuesBackpressured;
    function Copies_Active return Boolean renames Copies.copiesActive;
    procedure Expire_Lock_Waits renames Locks.expireLockWaits;
    function Next_Lock_Deadline return Unsigned_64 renames Locks.nextLockDeadline;

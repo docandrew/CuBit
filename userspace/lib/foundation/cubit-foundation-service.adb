@@ -4,10 +4,12 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.Foundation.Sleep_Guard;
 
 package body CuBit.Foundation.Service is
 
    package RT renames CuBit.Foundation.Runtime;
+   package SG renames CuBit.Foundation.Sleep_Guard;
    use type CuBit.Messages.Activity_Result;
    use type RT.Microseconds;
 
@@ -37,6 +39,8 @@ package body CuBit.Foundation.Service is
       Deadline            : Milliseconds := RT.Wait_Forever_Ms;
       Activity            : CuBit.Messages.Activity_Result;
       Last_Activity_Ticks : RT.TSC_Ticks := 0;
+      Guard               : SG.Guard;
+      Permit              : RT.Service_Sleep_Permit;
 
       procedure Dispatch_Request is
       begin
@@ -123,21 +127,23 @@ package body CuBit.Foundation.Service is
             --  Fast blocking-receive path: Tick has already run above, so
             --  skip the redundant pre-sleep Poll_Request syscall and let
             --  Before_Sleep arm doorbells (Full_Barrier + recheck) before
-            --  blocking directly in Receive_Request_Until (1 syscall/turn).
-            Before_Sleep (Skip_Sleep, From, Request, Got_Request, Done);
-            if Got_Request
-              and then CuBit.Messages."=" (From, CuBit.Messages.No_Process)
-            then
-               Got_Request := False;
+            --  blocking directly in Receive_Request_Armed (1 syscall/turn).
+            Guard := SG.Begin_Prepare;
+            Before_Sleep (Skip_Sleep, Done);
+            if Done or else RT.Stop_Requested then
+               SG.Abort_Prepare (Guard);
+               exit;
             end if;
-            exit when Done or else RT.Stop_Requested;
 
-            if Got_Request then
-               Dispatch_Request;
-            elsif not Skip_Sleep then
+            if not Skip_Sleep then
+               SG.Mark_Armed (Guard);
+               RT.Authorize_Service_Sleep (Guard, Permit);
                Now := RT.Now_Ms;
                Deadline := Next_Deadline (Now);
-               RT.Receive_Request_Until (Deadline, From, Request, Got_Request);
+               SG.Enter_Sleep (Guard);
+               RT.Receive_Request_Armed (Permit, Deadline, From, Request, Got_Request);
+               After_Sleep;
+               SG.Finish_Sleep (Guard);
                if Got_Request
                  and then CuBit.Messages."=" (From, CuBit.Messages.No_Process)
                then
@@ -148,8 +154,9 @@ package body CuBit.Foundation.Service is
                   Dispatch_Request;
                end if;
             else
-               --  Active queues requested Skip_Sleep without returning an IPC
-               --  message; poll once so IPC callers are never starved.
+               SG.Abort_Prepare (Guard);
+               --  Active queues requested Skip_Sleep; poll once so IPC callers
+               --  are never starved.
                RT.Poll_Request (From, Request, Got_Request);
                if Got_Request
                  and then CuBit.Messages."=" (From, CuBit.Messages.No_Process)
@@ -227,31 +234,34 @@ package body CuBit.Foundation.Service is
                   if Got_Request then
                      Dispatch_Request;
                   else
-                     --  Burst went quiet: Before_Sleep masks/arms shared-memory
+                     --  Burst went quiet: Before_Sleep arms shared-memory
                      --  doorbells with a Full_Barrier + recheck before sleeping.
-                     Before_Sleep (Skip_Sleep, From, Request, Got_Request, Done);
-                     --  Re-arm the Poll_While_Busy window on notification wakes
-                     --  (From = No_Process, e.g. driver RX wakers or channel
-                     --  kicks) before discarding them as non-IPC requests.
-                     if Got_Request and then Poll_While_Busy_Window_Us > 0 then
-                        Last_Activity_Ticks := RT.Busy_Now;
+                     Guard := SG.Begin_Prepare;
+                     Before_Sleep (Skip_Sleep, Done);
+                     if Done or else RT.Stop_Requested then
+                        SG.Abort_Prepare (Guard);
+                        exit;
                      end if;
-                     if Got_Request
-                       and then CuBit.Messages."=" (From, CuBit.Messages.No_Process)
-                     then
-                        Got_Request := False;
-                     end if;
-                     exit when Done or else RT.Stop_Requested;
 
-                     if Got_Request then
-                        Dispatch_Request;
-                     elsif not Skip_Sleep then
+                     if Skip_Sleep then
+                        SG.Abort_Prepare (Guard);
+                        --  Re-arm the Poll_While_Busy window when Before_Sleep
+                        --  drained ring work so bursts stay in the NAPI window.
+                        if Poll_While_Busy_Window_Us > 0 then
+                           Last_Activity_Ticks := RT.Busy_Now;
+                        end if;
+                     else
+                        SG.Mark_Armed (Guard);
+                        RT.Authorize_Service_Sleep (Guard, Permit);
                         if Use_Before_Request_Tick or else Poll_While_Busy_Window_Us > 0 then
                            Now := RT.Now_Ms;
                         end if;
                         Deadline := Next_Deadline (Now);
+                        SG.Enter_Sleep (Guard);
                         if Direct_Receive_On_Sleep then
-                           RT.Receive_Request_Until (Deadline, From, Request, Got_Request);
+                           RT.Receive_Request_Armed (Permit, Deadline, From, Request, Got_Request);
+                           After_Sleep;
+                           SG.Finish_Sleep (Guard);
                            --  A kernel notification wake (N.Wake, From =
                            --  No_Process, e.g. driver RX waker or channel kick)
                            --  returns Got_Request = True; refresh
@@ -271,7 +281,9 @@ package body CuBit.Foundation.Service is
                               Dispatch_Request;
                            end if;
                         else
-                           Activity := RT.Wait_Activity_Until (Deadline);
+                           Activity := RT.Wait_Activity_Armed (Permit, Deadline);
+                           After_Sleep;
+                           SG.Finish_Sleep (Guard);
                            if Activity = CuBit.Messages.Unavailable then
                               RT.Sleep_Fallback (10);
                            end if;

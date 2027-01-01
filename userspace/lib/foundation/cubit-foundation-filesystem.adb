@@ -1443,19 +1443,13 @@ package body CuBit.Foundation.Filesystem is
    end Poll_Filesystem_Ring;
 
    procedure Before_Filesystem_Sleep
-     (Skip_Sleep  : out Boolean;
-      From        : out Process_ID;
-      Request     : out Message;
-      Got_Request : out Boolean;
-      Done        : in out Boolean)
+     (Skip_Sleep : out Boolean;
+      Done       : in out Boolean)
    is
       pragma Unreferenced (Done);
       Worked : Boolean := False;
    begin
-      Skip_Sleep  := False;
-      From        := No_Process;
-      Request     := NULL_MESSAGE;
-      Got_Request := False;
+      Skip_Sleep := False;
       if Ring_Open then
          Drain_Ring (Worked);
          if Worked then
@@ -1468,11 +1462,14 @@ package body CuBit.Foundation.Filesystem is
             return;
          end if;
       end if;
-      RT.Poll_Request (From, Request, Got_Request);
-      if Got_Request then
-         Skip_Sleep := True;
-      end if;
    end Before_Filesystem_Sleep;
+
+   procedure After_Filesystem_Sleep is
+   begin
+      if Ring_Open and then VBC.Armed_For_Requests (Channel) then
+         VBC.Disarm_For_Requests (Channel);
+      end if;
+   end After_Filesystem_Sleep;
 
    procedure Quiesce_Filesystem is
       Dirty_After : Boolean;
@@ -1502,7 +1499,8 @@ package body CuBit.Foundation.Filesystem is
       Direct_Receive_On_Sleep   => True,
       Poll_While_Busy_Active    => Ring_Active,
       Poll_While_Busy           => Poll_Filesystem_Ring,
-      Before_Sleep              => Before_Filesystem_Sleep);
+      Before_Sleep              => Before_Filesystem_Sleep,
+      After_Sleep               => After_Filesystem_Sleep);
 
    procedure Run
      (Devmgr       : H.Endpoint     := H.No_Endpoint;

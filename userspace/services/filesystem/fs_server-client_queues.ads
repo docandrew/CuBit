@@ -33,7 +33,11 @@ private package Fs_Server.Client_Queues is
    procedure serviceClientQueues;
 
    --  About to block: arm each queue's wake word so its client kicks, then
-   --  look once more. True if requests wait: do not block.
+   --  look once more. True if takeable requests wait: do not block.
    function armClientQueues return Boolean;
+
+   --  True if any client queue has pending submissions stalled behind a full
+   --  completion ring (waiting for the client to reap completions).
+   function queuesBackpressured return Boolean;
 
 end Fs_Server.Client_Queues;

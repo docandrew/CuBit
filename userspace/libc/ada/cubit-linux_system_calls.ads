@@ -44,6 +44,7 @@ package CuBit.Linux_System_Calls with Pure, SPARK_Mode is
    SYS_dup2                : constant Number := 33;
    SYS_nanosleep           : constant Number := 35;
    SYS_getpid              : constant Number := 39;
+   SYS_sendfile            : constant Number := 40;
    SYS_socket              : constant Number := 41;
    SYS_connect             : constant Number := 42;
    SYS_accept              : constant Number := 43;
@@ -84,6 +85,8 @@ package CuBit.Linux_System_Calls with Pure, SPARK_Mode is
    SYS_getgid              : constant Number := 104;
    SYS_geteuid             : constant Number := 107;
    SYS_getegid             : constant Number := 108;
+   SYS_getresuid           : constant Number := 118;
+   SYS_getresgid           : constant Number := 120;
    SYS_sigaltstack         : constant Number := 131;
    SYS_statfs              : constant Number := 137;
    SYS_fstatfs             : constant Number := 138;
@@ -95,6 +98,7 @@ package CuBit.Linux_System_Calls with Pure, SPARK_Mode is
    SYS_sched_getaffinity   : constant Number := 204;
    SYS_getdents64          : constant Number := 217;
    SYS_set_tid_address     : constant Number := 218;
+   SYS_fadvise64           : constant Number := 221;
    SYS_clock_gettime       : constant Number := 228;
    SYS_clock_getres        : constant Number := 229;
    SYS_clock_nanosleep     : constant Number := 230;

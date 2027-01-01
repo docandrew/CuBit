@@ -47,6 +47,51 @@ if grep -rnE '^[[:space:]]*pragma[[:space:]]+Assume' "$root/userspace/lib/founda
   exit 1
 fi
 
+echo "[foundation] Checking CuBit.Foundation.Service sleeps only through Sleep_Guard permits..."
+if sed 's/--.*//' "$root/userspace/lib/foundation/cubit-foundation-service.adb" \
+     | grep -nE 'RT\.(Receive_Request_Until|Wait_Activity_Until)\b'; then
+  echo "ERROR: CuBit.Foundation.Service must sleep only via Authorize_Service_Sleep + Receive_Request_Armed/Wait_Activity_Armed!" >&2
+  exit 1
+fi
+
+echo "[foundation] Checking zero IPC Poll_Request calls inside Before_Sleep / Prepare_Sleep callbacks..."
+if python3 - "$root/userspace" <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(sys.argv[1])
+bad = []
+proc_start = re.compile(r'^\s*procedure\s+((?:Before_\w*Sleep\w*)|(?:FS_Before_Sleep)|(?:Prepare_Sleep))\b', re.IGNORECASE)
+poll_call = re.compile(r'\b(Poll_Request|Poll_Service_Request|Poll_Any_Ipc)\b')
+
+for path in root.rglob('*.adb'):
+    if any(part in ('build', 'obj', 'musl-src') for part in path.parts):
+        continue
+    text = path.read_text(errors='ignore').splitlines()
+    in_proc = None
+    for lineno, raw in enumerate(text, 1):
+        code = raw.split('--', 1)[0]
+        if in_proc is None:
+            m = proc_start.match(code)
+            if m:
+                in_proc = m.group(1)
+        else:
+            if poll_call.search(code):
+                bad.append(f"{path}:{lineno}: {in_proc} calls {poll_call.search(code).group(1)}")
+            if re.match(rf'^\s*end\s+{re.escape(in_proc)}\s*;', code, re.IGNORECASE):
+                in_proc = None
+
+if bad:
+    for line in bad:
+        print("ERROR:", line, file=sys.stderr)
+    sys.exit(1)
+PY
+then
+  :
+else
+  echo "ERROR: Before_Sleep / Prepare_Sleep callbacks must not poll IPC (risks lost wakeups after arming doorbells)!" >&2
+  exit 1
+fi
+
 echo "[foundation] Checking zero Try_Send_Drop_If_Busy calls in production services/drivers/runtime/helpers/CCL/foundation..."
 for d in \
   userspace/lib/foundation \
@@ -188,6 +233,7 @@ if [ "$prove" -eq 1 ]; then
     -u \
     cubit-file_picker_codec.adb \
     cubit-foundation-authority_policy.adb \
+    cubit-foundation-sleep_guard.adb \
     cubit-foundation-contracts-acpi.adb \
     cubit-foundation-contracts-config.adb \
     cubit-foundation-contracts-desktop.adb \

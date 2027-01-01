@@ -27203,6 +27203,8 @@ procedure main is
       end if;
    end Finish_Compositor_Turn;
 
+   Last_Tick_Requests_Seen : CuBit.Readiness.Count := 0;
+
    procedure Tick_Desktop
      (Now  : F.Milliseconds;
       Done : in out Boolean)
@@ -27300,41 +27302,29 @@ procedure main is
          Finish_Compositor_Turn (Now_U64, Done);
          Turn_Request_Batch := DB.New_Requests (dispatchNow);
       end if;
+      Last_Tick_Requests_Seen := CuBit.Readiness.Produced (CuBit.Readiness.Requests);
    end Tick_Desktop;
 
    procedure Before_Desktop_Sleep
-     (Skip_Sleep  : out Boolean;
-      From        : out Process_ID;
-      Request     : out Message;
-      Got_Request : out Boolean;
-      Done        : in out Boolean)
+     (Skip_Sleep : out Boolean;
+      Done       : in out Boolean)
    is
-      Now_U64     : constant Unsigned_64 := nowMs;
-      Check_From  : Process_ID := No_Process;
-      Check_Msg   : Message := NULL_MESSAGE;
-      Check_Found : Boolean := False;
-      Seen        : CuBit.Readiness.Count;
+      use type CuBit.Readiness.Count;
+      Now_U64 : constant Unsigned_64 := nowMs;
+      Seen    : CuBit.Readiness.Count;
    begin
       Skip_Sleep := True;
-      From := No_Process;
-      Request := NULL_MESSAGE;
-      Got_Request := False;
 
-      --  Sync readiness page before painting; if a request arrived after
-      --  Foundation.Service's Poll_Request, dispatch it before painting.
+      --  Foundation.Service just ran Poll_Request after Tick_Desktop and found
+      --  nothing. If the Requests counter did not advance since Tick_Desktop,
+      --  mark deskReady caught up without an extra syscall; if it did advance,
+      --  yield to the next turn so the new request is dispatched before painting.
       if CuBit.Readiness.Pending (deskReady, CuBit.Readiness.Requests) and then running then
          Seen := CuBit.Readiness.Produced (CuBit.Readiness.Requests);
-         FRT.Poll_Request (Check_From, Check_Msg, Check_Found);
-         if Check_Found then
-            CuBit.Readiness.Took (deskReady, CuBit.Readiness.Requests);
-            if not CuBit.Messages."=" (Check_From, CuBit.Messages.No_Process) then
-               From := Check_From;
-               Request := Check_Msg;
-               Got_Request := True;
-               return;
-            end if;
-         else
+         if Seen = Last_Tick_Requests_Seen then
             CuBit.Readiness.Caught_Up (deskReady, CuBit.Readiness.Requests, Seen);
+         else
+            return;
          end if;
       end if;
 

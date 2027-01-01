@@ -108,11 +108,10 @@ package CuBit.Foundation.Lifecycle is
       Done        : in out Boolean);
 
    procedure No_Before_Sleep
-     (Skip_Sleep  : out Boolean;
-      From        : out Process_ID;
-      Request     : out Message;
-      Got_Request : out Boolean;
-      Done        : in out Boolean);
+     (Skip_Sleep : out Boolean;
+      Done       : in out Boolean);
+
+   procedure No_After_Sleep is null;
 
    --  Wake the main loop from a background/pump thread (requires
    --  Enable_Main_Wake => True on the Service, Driver, or App instantiation).

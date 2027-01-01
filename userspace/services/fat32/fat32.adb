@@ -48,6 +48,10 @@ package body Fat32 is
    function Ext2_Type (Item : Inode) return Unsigned_16 is
      (Shift_Right (Item.typeAndPermissions, Mode_Type_Shift));
 
+   --  Bounded per-transfer / flush deadline against the block driver (15 s,
+   --  strictly below filesystem.svc's 30 s backend ring timeout).
+   Block_IO_Timeout_Ms : constant Unsigned_64 := 15_000;
+
    Requests_Total, Barriers_Total : Unsigned_64 := 0;
 
    procedure Device_Requests (Requests, Barriers : out Unsigned_64) is
@@ -233,8 +237,12 @@ package body Fat32 is
          Logical_Size => V.Device.description.logicalBlockSize,
          Moved        => Moved_Bytes,
          OK           => OK,
-         Timed_Out    => Timed_Out);
-      if Timed_Out or else Moved_Bytes /= Blocks * Block_Bytes then
+         Timed_Out    => Timed_Out,
+         Deadline     => Deadline_After (Block_IO_Timeout_Ms));
+      if Timed_Out then
+         debugPrint ("FAT32: block transfer timed out." & ASCII.LF);
+         OK := False;
+      elsif Moved_Bytes /= Blocks * Block_Bytes then
          OK := False;
       end if;
    end Device_Call;
@@ -303,8 +311,10 @@ package body Fat32 is
         (Endpoint  => V.Device.endpoint,
          Ring_Slot => V.Device.Ring_Slot,
          Durable   => OK,
-         Timed_Out => Timed_Out);
+         Timed_Out => Timed_Out,
+         Deadline  => Deadline_After (Block_IO_Timeout_Ms));
       if Timed_Out then
+         debugPrint ("FAT32: block flush timed out." & ASCII.LF);
          OK := False;
       end if;
       if not OK then
