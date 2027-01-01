@@ -2024,7 +2024,8 @@ package body CuBit.Libc_Files is
            when VD.FAT32          => 16#4D44#,
            when VD.ISO_9660       => 16#9660#,
            when VD.Boot_Archive   => 16#0102_1994#,
-           when VD.VirtIO_9P      => 16#0102_1997#);
+           when VD.VirtIO_9P      => 16#0102_1997#,
+           when VD.Bcachefs       => 16#CA45_1A4E#);
       Available : constant Unsigned_64 := Desc.Free_Blocks + Desc.Releasing_Blocks;
    begin
       Out_Buf :=

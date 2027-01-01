@@ -10033,6 +10033,12 @@ libc-check: the whole reservation is released PASS
 libc-check: a second reservation, one page committed PASS
 libc-check: mprotect opens a reservation in place PASS
 libc-check: the second reservation is released PASS
+libc-check: mmap NORESERVE reserves a >16 MiB span PASS
+libc-check: mprotect opens a >16 MiB uncommitted reservation in place PASS
+libc-check: mprotect PROT_READ preserves a >16 MiB committed span PASS
+libc-check: the >16 MiB reservation is released PASS
+libc-check: mprotect opens a >16 MiB partially committed reservation in place PASS
+libc-check: the >16 MiB partial reservation is released PASS
 libc-check: mmap NORESERVE reserves 64 GiB (more than 2 GiB reaches the kernel) PASS
 libc-check: the 64 GiB reservation trims to a 32 GiB-aligned 32 GiB PASS
 libc-check: a page at the far end of the 32 GiB heap commits PASS
