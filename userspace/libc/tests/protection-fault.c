@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <cubit/debug.h>
 #include <cubit/memory.h>
 #ifndef FAULT_READ_ONLY
@@ -34,6 +35,10 @@ static void say(const char *kind, volatile unsigned char *p)
     int n = snprintf(line, sizeof line, "PROTECTION-FAULT: %s armed pid=%ld address=%lx\n",
                      kind, (long)getpid(), (unsigned long)p);
     cubit_debug_write(line, n);
+    /* Let logstore.svc drain the channel before the intentional fault kills
+     * this process (demand-zero mmap makes setup finish in microseconds). */
+    struct timespec ts = { 0, 50 * 1000 * 1000 };
+    nanosleep(&ts, NULL);
 }
 
 static int fail(const char *why)

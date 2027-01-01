@@ -60,6 +60,7 @@ with CuBit.Foundation.Net_Driver;
 with CuBit.Foundation.Poll_Until;
 with CuBit.Foundation.Runtime;
 with CuBit.Foundation.Service;
+with CuBit.Foundation.Sleep_Guard;
 with CuBit.Process_IDs;
 with Domain_Policy;
 with Foundation_Mock_Control;
@@ -158,6 +159,52 @@ procedure Main is
       Handle_Request      => Test_Svc_Handle,
       Quiesce             => Test_Svc_Quiesce,
       Handle_Handoff      => Test_Svc_Handoff);
+
+   --  Direct-receive NAPI service exercising Sleep_Guard, Before_Sleep
+   --  Skip_Sleep (1st turn) -> armed sleep + After_Sleep (2nd turn).
+   Napi_Before_Calls : Natural := 0;
+   Napi_After_Calls  : Natural := 0;
+   Napi_Quiesced     : Natural := 0;
+
+   procedure Napi_Handle
+     (From    : CuBit.Messages.Process_ID;
+      Request : CuBit.Messages.Message;
+      Done    : in out Boolean)
+   is
+      pragma Unreferenced (From, Request, Done);
+   begin
+      null;
+   end Napi_Handle;
+
+   procedure Napi_Before_Sleep
+     (Skip_Sleep : out Boolean;
+      Done       : in out Boolean)
+   is
+      pragma Unreferenced (Done);
+   begin
+      Napi_Before_Calls := Napi_Before_Calls + 1;
+      Skip_Sleep := (Napi_Before_Calls = 1);
+   end Napi_Before_Sleep;
+
+   procedure Napi_After_Sleep is
+   begin
+      Napi_After_Calls := Napi_After_Calls + 1;
+   end Napi_After_Sleep;
+
+   procedure Napi_Quiesce is
+   begin
+      Napi_Quiesced := Napi_Quiesced + 1;
+   end Napi_Quiesce;
+
+   package Test_Napi_Service is new F.Service
+     (Service_Role              => AP.Role_Camera_Client,
+      Max_Carried_Handles       => 2,
+      Poll_While_Busy_Window_Us => 20,
+      Direct_Receive_On_Sleep   => True,
+      Handle_Request            => Napi_Handle,
+      Quiesce                   => Napi_Quiesce,
+      Before_Sleep              => Napi_Before_Sleep,
+      After_Sleep               => Napi_After_Sleep);
 
    ---------------------------------------------------------------------------
    --  2. Driver Host Lifecycle & Bounded MMIO Probe Tests
@@ -961,7 +1008,39 @@ begin
           "Service closes unaccepted carried handles automatically after handler returns");
    Check (MC.Control_Polls >= 2, "Service drains Serve_Defaults on every loop iteration");
    Check (Svc_Quiesced = 1, "Service runs Quiesce exactly once on Stop");
+   Check (MC.Service_Armed_Waits >= 1,
+          "Service Wait_Activity path sleeps only through Sleep_Guard permit");
    Check (MC.Clock_Ms - Start_Ms <= 20, "Service exits within 20 ms on Stop");
+
+   --  Service Host: Sleep_Guard + Direct_Receive_On_Sleep + Before_Sleep/After_Sleep
+   declare
+      package SG renames CuBit.Foundation.Sleep_Guard;
+      use type SG.Sleep_Phase;
+      G : SG.Guard := SG.Begin_Prepare;
+   begin
+      Check (SG.Phase (G) = SG.Preparing and then not SG.Sleep_Ready (G),
+             "Sleep_Guard Begin_Prepare enters Preparing");
+      SG.Mark_Armed (G);
+      Check (SG.Sleep_Ready (G), "Sleep_Guard Mark_Armed reaches Sleep_Ready");
+      SG.Enter_Sleep (G);
+      Check (SG.Phase (G) = SG.Sleeping, "Sleep_Guard Enter_Sleep enters Sleeping");
+      SG.Finish_Sleep (G);
+      Check (SG.Is_Idle (G), "Sleep_Guard Finish_Sleep restores Idle");
+   end;
+
+   MC.Reset;
+   Napi_Before_Calls := 0;
+   Napi_After_Calls  := 0;
+   Napi_Quiesced     := 0;
+   MC.Inject_Stop_On_Wait := 1;
+   Test_Napi_Service.Run;
+   Check (Napi_Before_Calls = 2,
+          "Direct-receive Service skips sleep once then arms on second turn");
+   Check (MC.Service_Armed_Receives = 1,
+          "Direct-receive Service sleeps only through Receive_Request_Armed permit");
+   Check (Napi_After_Calls = 1,
+          "Service After_Sleep disarms rings exactly once per armed sleep (even on Stop)");
+   Check (Napi_Quiesced = 1, "Direct-receive Service runs Quiesce once on Stop");
 
    --  Service Host: live-swap handoff path
    MC.Reset;

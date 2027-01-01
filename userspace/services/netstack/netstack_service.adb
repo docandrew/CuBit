@@ -7695,11 +7695,8 @@ package body Netstack_Service is
    --  recheck inside drainRXRing), channel/control queue doorbells, and ring
    --  TX doorbells before sleeping at 0% CPU in Receive_Request_Until.
    procedure Prepare_Sleep
-     (Skip_Sleep  : out Boolean;
-      From        : out Process_ID;
-      Request     : out Message;
-      Got_Request : out Boolean;
-      Done        : in out Boolean)
+     (Skip_Sleep : out Boolean;
+      Done       : in out Boolean)
    is
       pragma Unreferenced (Done);
    begin
@@ -7710,22 +7707,16 @@ package body Netstack_Service is
       First_Poll_While_Busy := True;
 
       Skip_Sleep := False;
-      From := No_Process;
-      Request := NULL_MESSAGE;
-      Got_Request := False;
 
       peerActive := False;
       drainAll;   --  arm the doorbells (and take anything that came)
-      RT.Poll_Request (From, Request, Got_Request);
-      if Got_Request and then From = No_Process then
-         Got_Request := False;
-      end if;
       --  Queue requests that came meanwhile: the next pass takes them.
       --  Channels whose kick never came: take them up, then look again
-      --  rather than sleep.
-      if not Got_Request and then (armQueues or else serviceArmedChannels) then
+      --  rather than sleep. Any queued IPC request is taken atomically by
+      --  Foundation.Service's Receive_Request_Armed before blocking.
+      if armQueues or else serviceArmedChannels then
          Skip_Sleep := True;
-      elsif not Got_Request then
+      else
          --  Frames the drain above queued (acknowledgements) reach
          --  their drivers before netstack sleeps.
          ringTXDoorbell;

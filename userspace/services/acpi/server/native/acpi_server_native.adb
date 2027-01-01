@@ -1778,11 +1778,8 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
     end Handle_ACPI_Request;
 
     procedure Before_Sleep_ACPI
-      (Skip_Sleep  : out Boolean;
-       From        : out M.Process_ID;
-       Request     : out M.Message;
-       Got_Request : out Boolean;
-       Done        : in out Boolean)
+      (Skip_Sleep : out Boolean;
+       Done       : in out Boolean)
     is
         pragma Unreferenced (Done);
         Should_Sleep : constant Boolean :=
@@ -1793,10 +1790,7 @@ package body ACPI_Server_Native is   --  glue to the runtime, not SPARK yet (see
                                        or else X.Next_Wake /= Unsigned_64'Last
                                        or else Platform.Next_Poll /= Unsigned_64'Last)));
     begin
-        Skip_Sleep  := not Should_Sleep;
-        From        := M.No_Process;
-        Request     := M.NULL_MESSAGE;
-        Got_Request := False;
+        Skip_Sleep := not Should_Sleep;
     end Before_Sleep_ACPI;
 
     function Next_Deadline_ACPI

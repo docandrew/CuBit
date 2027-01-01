@@ -103,6 +103,47 @@ static void sibling_closed(cubit_channel *up, int first)
 	send_all(up, ok ? "c" : "x", 1);
 }
 
+/* OP_SIBLING_INTRODUCE: child calls cubit_channel_introduce and imports first
+ * BEFORE sending second to its sibling (non-blocking async meet), plus
+ * same-process introduce + import of both ends without duplicate Map_Memory. */
+static void sibling_introduce(cubit_channel *up, int first)
+{
+	cubit_channel_ticket t, a, b, s1, s2;
+	cubit_channel *c = 0, *ch = 0, *sa = 0, *sb = 0;
+	char got[12] = {0};
+	unsigned char end;
+	int ok;
+	receive_all(up, &t, sizeof t);
+	ok = cubit_channel_import(&t, &c, cubit_channel_now() + STEP_MS) == 0;
+	if (first) {
+		ok = ok && cubit_channel_introduce(&a, &b) == 0 &&
+		     cubit_channel_import(&a, &ch, cubit_channel_now() + STEP_MS) == 0 &&
+		     send_all(c, &b, sizeof b) == sizeof b &&
+		     send_all(ch, "intro-async!", 12) == 12 &&
+		     receive_all(ch, got, 4) == 4 && memcmp(got, "ack!", 4) == 0;
+		say(who, "child introduce + import before sending peer ticket succeeds", ok);
+		if (ch) cubit_channel_close(ch);
+		int same_ok = ok && cubit_channel_introduce(&s1, &s2) == 0 &&
+			      cubit_channel_import(&s1, &sa, cubit_channel_now() + STEP_MS) == 0 &&
+			      cubit_channel_import(&s2, &sb, cubit_channel_now() + STEP_MS) == 0 &&
+			      send_all(sa, "inproc", 6) == 6 &&
+			      receive_all(sb, got, 6) == 6 && memcmp(got, "inproc", 6) == 0;
+		say(who, "same-process introduce + import of both ends connects in-process", same_ok);
+		if (sa) cubit_channel_close(sa);
+		if (sb) cubit_channel_close(sb);
+		ok = same_ok && receive_all(c, &end, 1) == CUBIT_CHANNEL_ENDED;
+	} else {
+		ok = ok && receive_all(c, &b, sizeof b) == sizeof b &&
+		     cubit_channel_import(&b, &ch, cubit_channel_now() + STEP_MS) == 0 &&
+		     receive_all(ch, got, 12) == 12 && memcmp(got, "intro-async!", 12) == 0 &&
+		     send_all(ch, "ack!", 4) == 4;
+		say(who, "sibling receives async-introduced channel bytes and replies", ok);
+		if (ch) cubit_channel_close(ch);
+	}
+	if (c) cubit_channel_close(c);
+	send_all(up, ok ? "d" : "x", 1);
+}
+
 static void serve(cubit_channel *up, int first)
 {
 	for (;;) {
@@ -217,6 +258,8 @@ static void serve(cubit_channel *up, int first)
 			send_all(up, met ? "k" : "x", 1);
 		} else if (op == OP_SIBLING_CLOSED) {
 			sibling_closed(up, first);
+		} else if (op == OP_SIBLING_INTRODUCE) {
+			sibling_introduce(up, first);
 		} else if (op == OP_SIBLING_STREAM) {
 			sibling_stream(up, first);
 		} else {

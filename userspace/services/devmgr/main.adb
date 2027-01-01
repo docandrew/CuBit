@@ -11669,18 +11669,12 @@ procedure main is
    end Tick_Devmgr;
 
    procedure Before_Sleep_Devmgr
-     (Skip_Sleep  : out Boolean;
-      From        : out Process_ID;
-      Request     : out Message;
-      Got_Request : out Boolean;
-      Done        : in out Boolean)
+     (Skip_Sleep : out Boolean;
+      Done       : in out Boolean)
    is
       pragma Unreferenced (Done);
    begin
-      From        := No_Process;
-      Request     := NULL_MESSAGE;
-      Got_Request := False;
-      Skip_Sleep  := GPU_Launch.Runnable (GPU_Launches)
+      Skip_Sleep := GPU_Launch.Runnable (GPU_Launches)
         or else Intel_Allocation_Growth.Pending (Intel_Allocations)
         or else ACPI_Has_Work (CuBit.Monotonic.Milliseconds);
    end Before_Sleep_Devmgr;

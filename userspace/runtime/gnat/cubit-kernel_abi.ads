@@ -56,9 +56,12 @@ package CuBit.Kernel_ABI with Pure, SPARK_Mode is
    --  keep their access; reserved pages stay reserved.
    --  Make_Read_Execute (wire 6): strict W^X read+execute for executables that
    --  declared owned_execute => true in their signed manifest; never RWX.
+   --  Demand_Read_Only / Demand_Read_Write / Demand_Read_Execute (wires 7..9):
+   --  demand-zero backing (0 physical frames upfront; faulted in on touch)
+   --  with strict W^X access, updating any already-committed pages in range.
    type Owned_Range_Operation is
      (Commit, Decommit, Make_Inaccessible, Make_Read_Only, Make_Read_Write, Discard,
-      Make_Read_Execute);
+      Make_Read_Execute, Demand_Read_Only, Demand_Read_Write, Demand_Read_Execute);
 
    --  What a call returns when it fails or has nothing to give.
    Failed : constant Unsigned_64 := Unsigned_64'Last;

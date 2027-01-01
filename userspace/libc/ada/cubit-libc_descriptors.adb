@@ -235,13 +235,30 @@ package body CuBit.Libc_Descriptors is
    Maximum_Record  : constant := 4_096;
    Dispatcher_Stack_Bytes : constant := 64 * 1_024;
 
+   --  Shared open-file descriptions for regular files (POSIX: dup / dup2 /
+   --  dup3 / F_DUPFD* share the filesystem.svc handle, file offset, cached
+   --  size, and status flags; FD_CLOEXEC stays per-descriptor in Table).
+   --  Zero-filled (.bss); Refs = 0 marks a free slot.
+   type Open_File_Slot is range 0 .. Maximum_Descriptors;
+   subtype Active_File_Slot is Open_File_Slot range 1 .. Maximum_Descriptors;
+   type Open_File_Description is record
+      Refs   : Natural     := 0;
+      Handle : Unsigned_64 := 0;
+      Offset : Unsigned_64 := 0;
+      Size   : Unsigned_64 := 0;
+      Flags  : long        := 0;
+   end record;
+   File_Descs : array (Active_File_Slot) of Open_File_Description;
+   pragma Suppress_Initialization (File_Descs);
+
    --  Pointers (to a listing, a name, rings, a socket) as integers, so the
    --  table is a static aggregate with no elaboration code.
    type Descriptor_Entry is record
       Kind          : Kinds := None;      --  None when set by an aggregate
       Stream        : Unsigned_16 := 0;
       Created       : Boolean := False;
-      Handle        : Unsigned_64 := 0;     --  filesystem.svc handle
+      Handle        : Unsigned_64 := 0;     --  filesystem.svc handle (Directory) / inlet slot
+      File_Slot     : Open_File_Slot := 0;  --  File: index into File_Descs
       Offset, Size  : Unsigned_64 := 0;
       Close_On_Exec : Boolean := False;
       Flags         : long := 0;
@@ -270,6 +287,7 @@ package body CuBit.Libc_Descriptors is
             Created => False,
             --  Stream_In: its slot in Inlets.
             Handle => (if Fd <= Ports'Last then Unsigned_64 (Ports (Fd).Inlet) else 0),
+            File_Slot => 0,
             Offset | Size => 0, Close_On_Exec => False,
             Flags => 0, Listing | Name | Ring | Peer | Socket => 0);
       end if;
@@ -1448,12 +1466,44 @@ package body CuBit.Libc_Descriptors is
          Free (To_Address (Name));
          return Fd;
       end if;
-      Table (Integer (Fd)).Name := Name;
-      Table (Integer (Fd)).Handle := Handle;
-      Table (Integer (Fd)).Size := Size;
-      Table (Integer (Fd)).Flags := long (Flags);
-      Table (Integer (Fd)).Close_On_Exec := Has (long (Flags), O_CLOEXEC);
-      Table (Integer (Fd)).Listing := List;
+      if Directory_Wanted then
+         Table (Integer (Fd)).Name := Name;
+         Table (Integer (Fd)).Handle := Handle;
+         Table (Integer (Fd)).Size := Size;
+         Table (Integer (Fd)).Flags := long (Flags);
+         Table (Integer (Fd)).Close_On_Exec := Has (long (Flags), O_CLOEXEC);
+         Table (Integer (Fd)).Listing := List;
+      else
+         declare
+            Slot : Open_File_Slot := 0;
+         begin
+            Lock (Table_Lock'Access);
+            for S in Active_File_Slot loop
+               if File_Descs (S).Refs = 0 then
+                  Slot := S;
+                  File_Descs (S) :=
+                    (Refs   => 1,
+                     Handle => Handle,
+                     Offset => 0,
+                     Size   => Size,
+                     Flags  => long (Flags));
+                  exit;
+               end if;
+            end loop;
+            if Slot = 0 then
+               Table (Integer (Fd)) := (others => <>);
+            else
+               Table (Integer (Fd)).File_Slot := Slot;
+               Table (Integer (Fd)).Handle := Handle;
+               Table (Integer (Fd)).Close_On_Exec := Has (long (Flags), O_CLOEXEC);
+            end if;
+            Unlock (Table_Lock'Access);
+            if Slot = 0 then
+               File_Close (Handle, 0);
+               return Error (EMFILE);
+            end if;
+         end;
+      end if;
       return Fd;
    end Open;
 
@@ -1584,14 +1634,23 @@ package body CuBit.Libc_Descriptors is
       declare
          E : Descriptor_Entry renames Table (Integer (Fd));
       begin
-         if E.Kind /= File or else not Writable (E.Flags) then
+         if E.Kind /= File or else E.File_Slot = 0 then
             return Error (EINVAL);
          end if;
-         R := File_Resize (E.Handle, Unsigned_64 (Length));
-         if R = 0 then
-            E.Size := Unsigned_64 (Length);
-         end if;
-         return R;
+         declare
+            D : Open_File_Description renames File_Descs (E.File_Slot);
+         begin
+            if not Writable (D.Flags) then
+               return Error (EINVAL);
+            end if;
+            R := File_Resize (D.Handle, Unsigned_64 (Length));
+            if R = 0 then
+               Lock (Table_Lock'Access);
+               D.Size := Unsigned_64 (Length);
+               Unlock (Table_Lock'Access);
+            end if;
+            return R;
+         end;
       end;
    end Ftruncate;
 
@@ -1612,17 +1671,17 @@ package body CuBit.Libc_Descriptors is
    end Path_Truncate;
 
    --  A positioned write; the file's size follows it.
-   function File_Write (E : in out Descriptor_Entry; Buffer : System.Address;
+   function File_Write (D : in out Open_File_Description; Buffer : System.Address;
                         Count : size_t; At_Offset : Unsigned_64) return long;
-   function File_Write (E : in out Descriptor_Entry; Buffer : System.Address;
+   function File_Write (D : in out Open_File_Description; Buffer : System.Address;
                         Count : size_t; At_Offset : Unsigned_64) return long
    is
-      Put : constant long := File_Write_At (E.Handle, Buffer, Count, At_Offset);
+      Put : constant long := File_Write_At (D.Handle, Buffer, Count, At_Offset);
    begin
       if Put > 0 then
          Lock (Table_Lock'Access);
-         if At_Offset + Unsigned_64 (Put) > E.Size then
-            E.Size := At_Offset + Unsigned_64 (Put);
+         if At_Offset + Unsigned_64 (Put) > D.Size then
+            D.Size := At_Offset + Unsigned_64 (Put);
          end if;
          Unlock (Table_Lock'Access);
       end if;
@@ -1640,16 +1699,21 @@ package body CuBit.Libc_Descriptors is
       begin
          if E.Kind = Directory then
             return Error (EISDIR);
-         elsif E.Kind /= File then
+         elsif E.Kind /= File or else E.File_Slot = 0 then
             return Error (ESPIPE);
-         elsif not Writable (E.Flags) then
-            return Error (EBADF);
-         elsif Offset < 0 then
-            return Error (EINVAL);
-         elsif Count = 0 then
-            return 0;
          end if;
-         return File_Write (E, Buffer, Count, Unsigned_64 (Offset));
+         declare
+            D : Open_File_Description renames File_Descs (E.File_Slot);
+         begin
+            if not Writable (D.Flags) then
+               return Error (EBADF);
+            elsif Offset < 0 then
+               return Error (EINVAL);
+            elsif Count = 0 then
+               return 0;
+            end if;
+            return File_Write (D, Buffer, Count, Unsigned_64 (Offset));
+         end;
       end;
    end Pwrite;
 
@@ -1665,28 +1729,35 @@ package body CuBit.Libc_Descriptors is
       At_Offset : Unsigned_64;
       Put : long;
    begin
-      if not Writable (E.Flags) then
+      if E.File_Slot = 0 then
          return Error (EBADF);
-      elsif Count not in 0 .. IOV_MAX then
-         return Error (EINVAL);
       end if;
-      for I in 1 .. Integer (Count) loop
-         if V (I).Length > 0 then
-            Lock (Table_Lock'Access);
-            At_Offset := (if Has (E.Flags, O_APPEND) then E.Size else E.Offset);
-            Unlock (Table_Lock'Access);
-            Put := File_Write (E, To_Address (V (I).Base), size_t (V (I).Length), At_Offset);
-            if Put < 0 then
-               return (if Total > 0 then Total else Put);
-            end if;
-            Lock (Table_Lock'Access);
-            E.Offset := At_Offset + Unsigned_64 (Put);
-            Unlock (Table_Lock'Access);
-            Total := Total + Put;
-            exit when Unsigned_64 (Put) < V (I).Length;
+      declare
+         D : Open_File_Description renames File_Descs (E.File_Slot);
+      begin
+         if not Writable (D.Flags) then
+            return Error (EBADF);
+         elsif Count not in 0 .. IOV_MAX then
+            return Error (EINVAL);
          end if;
-      end loop;
-      return Total;
+         for I in 1 .. Integer (Count) loop
+            if V (I).Length > 0 then
+               Lock (Table_Lock'Access);
+               At_Offset := (if Has (D.Flags, O_APPEND) then D.Size else D.Offset);
+               Unlock (Table_Lock'Access);
+               Put := File_Write (D, To_Address (V (I).Base), size_t (V (I).Length), At_Offset);
+               if Put < 0 then
+                  return (if Total > 0 then Total else Put);
+               end if;
+               Lock (Table_Lock'Access);
+               D.Offset := At_Offset + Unsigned_64 (Put);
+               Unlock (Table_Lock'Access);
+               Total := Total + Put;
+               exit when Unsigned_64 (Put) < V (I).Length;
+            end if;
+         end loop;
+         return Total;
+      end;
    end File_Writev;
 
    function Fsync (Fd : int) return long is
@@ -1697,14 +1768,13 @@ package body CuBit.Libc_Descriptors is
       declare
          E : Descriptor_Entry renames Table (Integer (Fd));
       begin
-         if E.Kind /= File and then E.Kind /= Directory then
+         if E.Kind = File and then E.File_Slot /= 0 then
+            return File_Flush (File_Descs (E.File_Slot).Handle);
+         elsif E.Kind = Directory then
+            return File_Flush (E.Handle);
+         else
             return Error (EINVAL);
          end if;
-         --  Any handle flushes, read-only ones and directories too (as
-         --  Linux): the service commits the volume's journal, which makes
-         --  the file's writes, or the names made, removed or renamed in the
-         --  directory, durable with everything before them.
-         return File_Flush (E.Handle);
       end;
    end Fsync;
 
@@ -1714,23 +1784,26 @@ package body CuBit.Libc_Descriptors is
       Requested : constant Unsigned_32 := Bits (Operation);
       Mode : constant Unsigned_32 := Requested and not Bits (LOCK_NB);
       Options : Unsigned_32;
+      Handle : Unsigned_64;
    begin
       if not Valid_Descriptor (Fd) then
          return Error (EBADF);
-      elsif Table (Integer (Fd)).Kind /= File then
+      elsif Table (Integer (Fd)).Kind /= File or else Table (Integer (Fd)).File_Slot = 0 then
          return Error (EINVAL);                --  files only (no directory locks yet)
       elsif (Requested and not (Bits (LOCK_SH) or Bits (LOCK_EX) or Bits (LOCK_NB)
                                 or Bits (LOCK_UN))) /= 0
       then
          return Error (EINVAL);
-      elsif Mode = Bits (LOCK_UN) then
-         return File_Unlock (Table (Integer (Fd)).Handle);
+      end if;
+      Handle := File_Descs (Table (Integer (Fd)).File_Slot).Handle;
+      if Mode = Bits (LOCK_UN) then
+         return File_Unlock (Handle);
       elsif Mode /= Bits (LOCK_SH) and then Mode /= Bits (LOCK_EX) then
          return Error (EINVAL);
       end if;
       Options := (if Mode = Bits (LOCK_SH) then FQ.Lock_Shared else FQ.Lock_Exclusive)
         + (if (Requested and Bits (LOCK_NB)) = 0 then FQ.Lock_Wait else 0);
-      return File_Lock (Table (Integer (Fd)).Handle, Options, Unsigned_64 (Deadline));
+      return File_Lock (Handle, Options, Unsigned_64 (Deadline));
    end Lock_Until;
 
    function Flock (Fd : int; Operation : int) return long is
@@ -1839,14 +1912,23 @@ package body CuBit.Libc_Descriptors is
       begin
          if E.Kind = Directory then
             return Error (EISDIR);
-         elsif E.Kind /= File then
+         elsif E.Kind /= File or else E.File_Slot = 0 then
             return Error (EINVAL);                  --  output streams
          elsif Offset < 0 then
             return Error (EINVAL);
-         elsif Count = 0 or else Unsigned_64 (Offset) >= E.Size then
-            return 0;
          end if;
-         return File_Read_At (E.Handle, Buffer, Count, Unsigned_64 (Offset));
+         declare
+            D : Open_File_Description renames File_Descs (E.File_Slot);
+            Cur_Size : Unsigned_64;
+         begin
+            Lock (Table_Lock'Access);
+            Cur_Size := D.Size;
+            Unlock (Table_Lock'Access);
+            if Count = 0 or else Unsigned_64 (Offset) >= Cur_Size then
+               return 0;
+            end if;
+            return File_Read_At (D.Handle, Buffer, Count, Unsigned_64 (Offset));
+         end;
       end;
    end Pread;
 
@@ -1929,8 +2011,11 @@ package body CuBit.Libc_Descriptors is
             when Net_Socket =>
                return Socket_Read (To_Address (E.Socket), Buffer, Count, Nonblocking (E));
             when File =>
+               if E.File_Slot = 0 then
+                  return Error (EBADF);
+               end if;
                Lock (Table_Lock'Access);
-               At_Offset := E.Offset;
+               At_Offset := File_Descs (E.File_Slot).Offset;
                Unlock (Table_Lock'Access);
                if At_Offset > Unsigned_64 (long'Last) then
                   return 0;
@@ -1938,7 +2023,7 @@ package body CuBit.Libc_Descriptors is
                Got := Pread (Fd, Buffer, Count, long (At_Offset));
                if Got > 0 then
                   Lock (Table_Lock'Access);
-                  E.Offset := At_Offset + Unsigned_64 (Got);
+                  File_Descs (E.File_Slot).Offset := At_Offset + Unsigned_64 (Got);
                   Unlock (Table_Lock'Access);
                end if;
                return Got;
@@ -1963,51 +2048,77 @@ package body CuBit.Libc_Descriptors is
                return Error (EINVAL);
             end if;
             return Error (ENOSYS);              --  rewinddir: reopen instead
-         elsif E.Kind /= File then
+         elsif E.Kind /= File or else E.File_Slot = 0 then
             return Error (ESPIPE);              --  streams, pipes, sockets
          end if;
-         Lock (Table_Lock'Access);
-         Seek (Whence, Integer_64 (Offset), E.Offset, E.Size, Result, Valid);
-         if Valid then
-            E.Offset := Result;
-         end if;
-         Unlock (Table_Lock'Access);
-         return (if Valid then long (Result) else Error (EINVAL));
+         declare
+            D : Open_File_Description renames File_Descs (E.File_Slot);
+         begin
+            Lock (Table_Lock'Access);
+            Seek (Whence, Integer_64 (Offset), D.Offset, D.Size, Result, Valid);
+            if Valid then
+               D.Offset := Result;
+            end if;
+            Unlock (Table_Lock'Access);
+            return (if Valid then long (Result) else Error (EINVAL));
+         end;
       end;
    end Lseek;
 
    function Close (Fd : int) return long is
+      Saved         : Descriptor_Entry;
+      Close_Handle  : Unsigned_64 := 0;
+      Do_File_Close : Boolean := False;
    begin
       if not Valid_Descriptor (Fd) then
          return Error (EBADF);
       end if;
-      declare
-         E : Descriptor_Entry renames Table (Integer (Fd));
-      begin
-         case E.Kind is
-            when File | Directory =>
-               File_Close (E.Handle, (if E.Kind = Directory then 1 else 0));
-            when Pipe_Read | Pipe_Write =>
-               Release_Ring (E.Ring, Reader => E.Kind = Pipe_Read);
-               Readiness_Changed;
-            when Channel_Read =>
-               Release_Channel_State (E.Ring);
-               Readiness_Changed;
-            when Net_Socket =>
-               Socket_Close (To_Address (E.Socket));
-            when Socket_Pair =>
-               Release_Ring (E.Ring, Reader => True);
-               Release_Ring (E.Peer, Reader => False);
-               Readiness_Changed;
-            when Unset | None | Stream_Out | Stream_In =>
-               null;
-         end case;
-         Free (To_Address (E.Listing));
-         Free (To_Address (E.Name));
-         Lock (Table_Lock'Access);
-         E := (others => <>);
+      Lock (Table_Lock'Access);
+      if Is_Free (Integer (Fd)) then
          Unlock (Table_Lock'Access);
-      end;
+         return Error (EBADF);
+      end if;
+      Saved := Table (Integer (Fd));
+      Table (Integer (Fd)) := (others => <>);
+      if Saved.Kind = File and then Saved.File_Slot /= 0 then
+         declare
+            D : Open_File_Description renames File_Descs (Saved.File_Slot);
+         begin
+            if D.Refs > 1 then
+               D.Refs := D.Refs - 1;
+            else
+               Close_Handle := D.Handle;
+               Do_File_Close := True;
+               D := (others => <>);
+            end if;
+         end;
+      end if;
+      Unlock (Table_Lock'Access);
+
+      case Saved.Kind is
+         when File =>
+            if Do_File_Close then
+               File_Close (Close_Handle, 0);
+            end if;
+         when Directory =>
+            File_Close (Saved.Handle, 1);
+         when Pipe_Read | Pipe_Write =>
+            Release_Ring (Saved.Ring, Reader => Saved.Kind = Pipe_Read);
+            Readiness_Changed;
+         when Channel_Read =>
+            Release_Channel_State (Saved.Ring);
+            Readiness_Changed;
+         when Net_Socket =>
+            Socket_Close (To_Address (Saved.Socket));
+         when Socket_Pair =>
+            Release_Ring (Saved.Ring, Reader => True);
+            Release_Ring (Saved.Peer, Reader => False);
+            Readiness_Changed;
+         when Unset | None | Stream_Out | Stream_In =>
+            null;
+      end case;
+      Free (To_Address (Saved.Listing));
+      Free (To_Address (Saved.Name));
       return 0;
    end Close;
 
@@ -2023,14 +2134,23 @@ package body CuBit.Libc_Descriptors is
       begin
          S := Empty_Stat;
          case E.Kind is
-            when File | Directory =>
-               if E.Kind = File then
-                  S.Mode := S_IFREG + (if Writable (E.Flags) then 8#644# else 8#444#);
-                  S.Size := Integer_64 (Unsigned_64'Min (E.Size, Unsigned_64 (Integer_64'Last)));
-                  S.Blocks := Integer_64 (Blocks (E.Size));
-               else
-                  S.Mode := S_IFDIR + 8#555#;
+            when File =>
+               if E.File_Slot = 0 then
+                  return Error (EBADF);
                end if;
+               declare
+                  D : Open_File_Description renames File_Descs (E.File_Slot);
+               begin
+                  S.Mode := S_IFREG + (if Writable (D.Flags) then 8#644# else 8#444#);
+                  S.Size := Integer_64 (Unsigned_64'Min (D.Size, Unsigned_64 (Integer_64'Last)));
+                  S.Blocks := Integer_64 (Blocks (D.Size));
+                  S.Inode := D.Handle;
+                  if File_Describe (D.Handle, Found'Address) = 0 then
+                     Fill_From (S, Found);
+                  end if;
+               end;
+            when Directory =>
+               S.Mode := S_IFDIR + 8#555#;
                S.Inode := E.Handle;
                if File_Describe (E.Handle, Found'Address) = 0 then
                   Fill_From (S, Found);
@@ -2058,7 +2178,12 @@ package body CuBit.Libc_Descriptors is
          E : Descriptor_Entry renames Table (Integer (Fd));
       begin
          case E.Kind is
-            when File | Directory =>
+            when File =>
+               if E.File_Slot = 0 then
+                  return Error (EBADF);
+               end if;
+               return Handle_Statfs (File_Descs (E.File_Slot).Handle, Buffer);
+            when Directory =>
                return Handle_Statfs (E.Handle, Buffer);
             when others =>
                declare
@@ -2078,9 +2203,9 @@ package body CuBit.Libc_Descriptors is
 
    --  dup: a second descriptor for the same object, at the lowest free
    --  number at or above Minimum (exactly Target when it is not negative).
-   --  Streams, pipes, socket pairs, and network sockets share their object;
-   --  files and directories cannot be duplicated yet (their service handles
-   --  have one owner).
+   --  Streams, regular files, pipes, socket pairs, and network sockets share
+   --  their underlying object/open-file description; directories cannot be
+   --  duplicated yet.
    function Dup (Fd, Minimum, Target, Close_On_Exec : int) return long is
       To : Integer;
       Rings : array (1 .. 2) of Unsigned_64 := [0, 0];
@@ -2092,7 +2217,7 @@ package body CuBit.Libc_Descriptors is
          return Error (EBADF);
       end if;
       Kind := Table (Integer (Fd)).Kind;
-      if Kind in File | Directory then
+      if Kind = Directory then
          return Error (EOPNOTSUPP);
       elsif Target >= Maximum_Descriptors or else Minimum >= Maximum_Descriptors then
          return Error (EINVAL);
@@ -2121,6 +2246,9 @@ package body CuBit.Libc_Descriptors is
       end if;
       Table (To) := Table (Integer (Fd));
       Table (To).Close_On_Exec := Close_On_Exec /= 0;
+      if Kind = File and then Table (To).File_Slot /= 0 then
+         File_Descs (Table (To).File_Slot).Refs := File_Descs (Table (To).File_Slot).Refs + 1;
+      end if;
       Rings := [Table (Integer (Fd)).Ring, (if Kind = Socket_Pair then Table (Integer (Fd)).Peer else 0)];
       Socket_Addr := (if Kind = Net_Socket then Table (Integer (Fd)).Socket else 0);
       if Socket_Addr /= 0 then
@@ -2217,90 +2345,99 @@ package body CuBit.Libc_Descriptors is
             return Error (EINVAL);
          end if;
 
-         case Request.L_Whence is
-            when SEEK_SET_WHENCE =>
-               Base := 0;
-            when SEEK_CUR_WHENCE =>
-               Base := Integer_64 (Unsigned_64'Min (E.Offset, Unsigned_64 (Integer_64'Last)));
-            when others =>
-               declare
-                  Found : aliased Inspection;
-                  Size_Now : Unsigned_64 := E.Size;
-               begin
-                  if File_Describe (E.Handle, Found'Address) = 0
-                    and then (Found.Valid and INSPECTED_SIZE) /= 0
-                  then
-                     Size_Now := Found.Size;
-                  end if;
-                  Base := Integer_64 (Unsigned_64'Min (Size_Now, Unsigned_64 (Integer_64'Last)));
-               end;
-         end case;
-
-         --  Checked addition Base + L_Start.
-         if (Request.L_Start > 0 and then Base > Integer_64'Last - Request.L_Start)
-           or else (Request.L_Start < 0 and then Base < Integer_64'First - Request.L_Start)
-         then
-            return Error (EINVAL);
+         if E.File_Slot = 0 then
+            return Error (EBADF);
          end if;
-         Start_Signed := Base + Request.L_Start;
+         declare
+            D : Open_File_Description renames File_Descs (E.File_Slot);
+         begin
+            case Request.L_Whence is
+               when SEEK_SET_WHENCE =>
+                  Base := 0;
+               when SEEK_CUR_WHENCE =>
+                  Lock (Table_Lock'Access);
+                  Base := Integer_64 (Unsigned_64'Min (D.Offset, Unsigned_64 (Integer_64'Last)));
+                  Unlock (Table_Lock'Access);
+               when others =>
+                  declare
+                     Found : aliased Inspection;
+                     Size_Now : Unsigned_64 := D.Size;
+                  begin
+                     if File_Describe (D.Handle, Found'Address) = 0
+                       and then (Found.Valid and INSPECTED_SIZE) /= 0
+                     then
+                        Size_Now := Found.Size;
+                     end if;
+                     Base := Integer_64 (Unsigned_64'Min (Size_Now, Unsigned_64 (Integer_64'Last)));
+                  end;
+            end case;
 
-         if Request.L_Len < 0 then
-            if Request.L_Len = Integer_64'First
-              or else Start_Signed < Integer_64'First - Request.L_Len
+            --  Checked addition Base + L_Start.
+            if (Request.L_Start > 0 and then Base > Integer_64'Last - Request.L_Start)
+              or else (Request.L_Start < 0 and then Base < Integer_64'First - Request.L_Start)
             then
                return Error (EINVAL);
             end if;
-            Start_Signed := Start_Signed + Request.L_Len;
-            if Start_Signed < 0 then
-               return Error (EINVAL);
-            end if;
-            Start_Byte := Unsigned_64 (Start_Signed);
-            Len_Bytes := Unsigned_64 (-Request.L_Len);
-         else
-            if Start_Signed < 0 then
-               return Error (EINVAL);
-            end if;
-            Start_Byte := Unsigned_64 (Start_Signed);
-            Len_Bytes := Unsigned_64 (Request.L_Len);
-         end if;
+            Start_Signed := Base + Request.L_Start;
 
-         if Command = F_GETLK then
-            if Request.L_Type = F_UNLCK then
-               return Error (EINVAL);
+            if Request.L_Len < 0 then
+               if Request.L_Len = Integer_64'First
+                 or else Start_Signed < Integer_64'First - Request.L_Len
+               then
+                  return Error (EINVAL);
+               end if;
+               Start_Signed := Start_Signed + Request.L_Len;
+               if Start_Signed < 0 then
+                  return Error (EINVAL);
+               end if;
+               Start_Byte := Unsigned_64 (Start_Signed);
+               Len_Bytes := Unsigned_64 (-Request.L_Len);
+            else
+               if Start_Signed < 0 then
+                  return Error (EINVAL);
+               end if;
+               Start_Byte := Unsigned_64 (Start_Signed);
+               Len_Bytes := Unsigned_64 (Request.L_Len);
             end if;
-            Mode_Opt := (if Request.L_Type = F_RDLCK then FQ.Lock_Shared else FQ.Lock_Exclusive);
-            declare
-               Wire : aliased Byte_Lock_Query_Wire := (0, 0, 0, 0);
-               R : constant long :=
-                 File_Byte_Get_Lock (E.Handle, Mode_Opt, Start_Byte, Len_Bytes, Wire'Address);
-            begin
-               if R /= 0 then
-                  return R;
-               end if;
-               if Wire.Mode = 0 then
-                  Request.L_Type := F_UNLCK;
-               else
-                  Request.L_Type := (if Wire.Mode = FQ.Lock_Shared then F_RDLCK else F_WRLCK);
-                  Request.L_Whence := SEEK_SET_WHENCE;
-                  Request.L_Start :=
-                    Integer_64 (Unsigned_64'Min (Wire.Start, Unsigned_64 (Integer_64'Last)));
-                  Request.L_Len :=
-                    Integer_64 (Unsigned_64'Min (Wire.Length, Unsigned_64 (Integer_64'Last)));
-                  Request.L_Pid := Wire.Pid;
-               end if;
-               return 0;
-            end;
-         end if;
 
-         Mode_Opt :=
-           (case Request.L_Type is
-              when F_RDLCK => FQ.Lock_Shared,
-              when F_WRLCK => FQ.Lock_Exclusive,
-              when others  => FQ.Byte_Lock_Unlock);
-         if Command = F_SETLKW and then Request.L_Type /= F_UNLCK then
-            Mode_Opt := Mode_Opt + FQ.Lock_Wait;
-         end if;
-         return File_Byte_Lock (E.Handle, Mode_Opt, Start_Byte, Len_Bytes, K.Forever);
+            if Command = F_GETLK then
+               if Request.L_Type = F_UNLCK then
+                  return Error (EINVAL);
+               end if;
+               Mode_Opt := (if Request.L_Type = F_RDLCK then FQ.Lock_Shared else FQ.Lock_Exclusive);
+               declare
+                  Wire : aliased Byte_Lock_Query_Wire := (0, 0, 0, 0);
+                  R : constant long :=
+                    File_Byte_Get_Lock (D.Handle, Mode_Opt, Start_Byte, Len_Bytes, Wire'Address);
+               begin
+                  if R /= 0 then
+                     return R;
+                  end if;
+                  if Wire.Mode = 0 then
+                     Request.L_Type := F_UNLCK;
+                  else
+                     Request.L_Type := (if Wire.Mode = FQ.Lock_Shared then F_RDLCK else F_WRLCK);
+                     Request.L_Whence := SEEK_SET_WHENCE;
+                     Request.L_Start :=
+                       Integer_64 (Unsigned_64'Min (Wire.Start, Unsigned_64 (Integer_64'Last)));
+                     Request.L_Len :=
+                       Integer_64 (Unsigned_64'Min (Wire.Length, Unsigned_64 (Integer_64'Last)));
+                     Request.L_Pid := Wire.Pid;
+                  end if;
+                  return 0;
+               end;
+            end if;
+
+            Mode_Opt :=
+              (case Request.L_Type is
+                 when F_RDLCK => FQ.Lock_Shared,
+                 when F_WRLCK => FQ.Lock_Exclusive,
+                 when others  => FQ.Byte_Lock_Unlock);
+            if Command = F_SETLKW and then Request.L_Type /= F_UNLCK then
+               Mode_Opt := Mode_Opt + FQ.Lock_Wait;
+            end if;
+            return File_Byte_Lock (D.Handle, Mode_Opt, Start_Byte, Len_Bytes, K.Forever);
+         end;
       end;
    end Record_Lock;
 
@@ -2318,10 +2455,20 @@ package body CuBit.Libc_Descriptors is
             E.Close_On_Exec := Has (Argument, FD_CLOEXEC);
             return 0;
          elsif Command = F_GETFL then
+            if E.Kind = File and then E.File_Slot /= 0 then
+               return To_Long (Bits (File_Descs (E.File_Slot).Flags) and not Bits (O_CLOEXEC));
+            end if;
             return (if E.Kind = Stream_Out then O_WRONLY
                     else To_Long (Bits (E.Flags) and not Bits (O_CLOEXEC)));
          elsif Command = F_SETFL then
-            if E.Flags in 0 .. long'Last - O_NONBLOCK then
+            if E.Kind = File and then E.File_Slot /= 0 then
+               Lock (Table_Lock'Access);
+               if File_Descs (E.File_Slot).Flags in 0 .. long'Last - O_NONBLOCK then
+                  File_Descs (E.File_Slot).Flags :=
+                    Set_Status_Flags (File_Descs (E.File_Slot).Flags, Argument);
+               end if;
+               Unlock (Table_Lock'Access);
+            elsif E.Flags in 0 .. long'Last - O_NONBLOCK then
                E.Flags := Set_Status_Flags (E.Flags, Argument);
             end if;
             return 0;

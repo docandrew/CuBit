@@ -553,6 +553,44 @@ package body CuBit.Foundation.Runtime is
       return Wait_Activity_Until (Deadline);
    end Wait_Block_Activity_Until;
 
+   procedure Authorize_Service_Sleep
+     (Guard  : CuBit.Foundation.Sleep_Guard.Guard;
+      Permit : out Service_Sleep_Permit)
+   is
+   begin
+      Permit.Authorized := CuBit.Foundation.Sleep_Guard.Sleep_Ready (Guard);
+   end Authorize_Service_Sleep;
+
+   procedure Receive_Request_Armed
+     (Permit   : Service_Sleep_Permit;
+      Deadline : Milliseconds;
+      Sender   : out Process_ID;
+      Request  : out Message;
+      Received : out Boolean)
+   is
+   begin
+      if not Permit.Authorized then
+         Sender   := CuBit.Messages.No_Process;
+         Request  := CuBit.Messages.NULL_MESSAGE;
+         Received := False;
+         return;
+      end if;
+      MC.Service_Armed_Receives := MC.Service_Armed_Receives + 1;
+      Receive_Request_Until (Deadline, Sender, Request, Received);
+   end Receive_Request_Armed;
+
+   function Wait_Activity_Armed
+     (Permit   : Service_Sleep_Permit;
+      Deadline : Milliseconds) return Activity_Result
+   is
+   begin
+      if not Permit.Authorized then
+         return CuBit.Messages.Unavailable;
+      end if;
+      MC.Service_Armed_Waits := MC.Service_Armed_Waits + 1;
+      return Wait_Activity_Until (Deadline);
+   end Wait_Activity_Armed;
+
    --  Bridge callbacks for Foundation_Mock_Control
    procedure Mock_Reset_Bridge with Export, External_Name => "foundation_mock_reset";
    procedure Mock_Reset_Bridge is

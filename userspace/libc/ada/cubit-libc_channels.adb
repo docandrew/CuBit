@@ -602,12 +602,15 @@ package body CuBit.Libc_Channels is
    Meetings : array (1 .. Max_Meetings) of Meeting_Entry;
    pragma Suppress_Initialization (Meetings);
 
-   --  Pending exported ends awaiting Finish_Meet_Operation on Service_Loop.
+   --  Pending exported/imported ends awaiting Finish_Meet_Operation on Service_Loop.
    Max_Pending_Offers : constant := 128;
    type Pending_Offer_Entry is record
-      Used  : Boolean := False;
-      Token : Unsigned_64 := 0;
-      Item  : System.Address := System.Null_Address;
+      Used   : Boolean := False;
+      Token  : Unsigned_64 := 0;
+      Key_Hi : Unsigned_64 := 0; -- cleared Side_Bit (0 for Export_End offers)
+      Key_Lo : Unsigned_64 := 0;
+      Side   : Unsigned_64 := 0; -- LE.Side_Bit if set
+      Item   : System.Address := System.Null_Address;
    end record;
    Pending_Offers : array (1 .. Max_Pending_Offers) of Pending_Offer_Entry;
    pragma Suppress_Initialization (Pending_Offers);
@@ -1414,7 +1417,7 @@ package body CuBit.Libc_Channels is
             Next_Token_Seq := Next_Token_Seq + 1;
             for Slot of Pending_Offers loop
                if not Slot.Used then
-                  Slot := (Used => True, Token => Token, Item => Local_Ptr);
+                  Slot := (Used => True, Token => Token, Item => Local_Ptr, others => <>);
                   E.Pending_Refs := E.Pending_Refs + 1;
                   E.Local_Token := Token;
                   Stored := True;
@@ -1534,20 +1537,33 @@ package body CuBit.Libc_Channels is
    end Introduce;
 
    function Meet_Remote
-     (Item : System.Address; Key_Hi, Key_Lo, Deadline_Ms : Unsigned_64) return int;
+     (Item        : System.Address;
+      Key_Hi      : Unsigned_64;
+      Key_Lo      : Unsigned_64;
+      Deadline_Ms : Unsigned_64;
+      Async_Token : Unsigned_64 := 0;
+      Matched     : out Boolean) return int;
    function Meet_Remote
-     (Item : System.Address; Key_Hi, Key_Lo, Deadline_Ms : Unsigned_64) return int
+     (Item        : System.Address;
+      Key_Hi      : Unsigned_64;
+      Key_Lo      : Unsigned_64;
+      Deadline_Ms : Unsigned_64;
+      Async_Token : Unsigned_64 := 0;
+      Matched     : out Boolean) return int
    is
       L_Handle : constant Unsigned_64 := Launcher_Handle;
       E : End_Record with Import, Address => Item;
       M : aliased Message :=
-        (Label => LE.Meet_Operation, Length => LE.Meet_Words,
-         Words => [Key_Hi, Key_Lo, 0, 0], others => <>);
+        (Label  => LE.Meet_Operation,
+         Length => (if Async_Token /= 0 then LE.Meet_Words + 1 else LE.Meet_Words),
+         Words  => [Key_Hi, Key_Lo, Async_Token, 0],
+         others => <>);
       List : aliased Raw_Transfer_List := [others => 0];
       Header : CA.Transfer_Header with Import, Address => List'Address;
       Tag : Unsigned_64;
       Dl_Us : constant Monotonic_Us := Deadline_To_Us (Monotonic_Ms (Deadline_Ms));
    begin
+      Matched := False;
       if L_Handle = 0 then
          return No_Launcher;
       end if;
@@ -1565,10 +1581,15 @@ package body CuBit.Libc_Channels is
       if (Tag and 16#FFFF_FFFF#) = Unsigned_64 (Reply_Timeout) then
          Close_Received_Handles (List);
          return Timed_Out_R;
-      elsif (Tag and 16#FFFF_FFFF#) /= Unsigned_64 (Reply_OK)
-        or else Received_Count_Of (List) < 1
-      then
+      elsif (Tag and 16#FFFF_FFFF#) /= Unsigned_64 (Reply_OK) then
          Close_Received_Handles (List);
+         return Refused_R;
+      elsif Received_Count_Of (List) = 0 then
+         if Async_Token /= 0 then
+            --  Broker parked this half as Child_Offered (first peer of an
+            --  introduced pair): Service_Loop will attach peer via Finish_Meet.
+            return OK;
+         end if;
          return Refused_R;
       end if;
       declare
@@ -1579,6 +1600,7 @@ package body CuBit.Libc_Channels is
       begin
          Close_Received_Handles (List, 4);
          Attach_Peer_To_End (Item, M.Words (0), P_Mem, P_Waker, P_Srv);
+         Matched := True;
       end;
       return OK;
    end Meet_Remote;
@@ -1692,12 +1714,128 @@ package body CuBit.Libc_Channels is
          end;
       end if;
 
-      Res := Meet_Remote (Item, Key_Hi, Key_Lo, Deadline);
-      if Res /= OK then
-         Release_End_Storage (Item);
-         return Res;
-      end if;
-      return Store_End (Into, Item);
+      declare
+         Base_Hi   : constant Unsigned_64 := Key_Hi and not LE.Side_Bit;
+         Side      : constant Unsigned_64 := Key_Hi and LE.Side_Bit;
+         E         : End_Record with Import, Address => Item;
+         Peer_Item : System.Address := System.Null_Address;
+         Token     : Unsigned_64 := 0;
+         Stored    : Boolean := False;
+         Matched   : Boolean := False;
+      begin
+         --  Check if this same process already parked the opposite side of
+         --  this introduced pair (e.g. an in-process worker thread); connect
+         --  directly in-process so we never map our own CAP_MEMORY twice.
+         Lock (Meet_Lock'Access);
+         for Slot of Pending_Offers loop
+            if Slot.Used
+              and then Slot.Key_Hi = Base_Hi
+              and then Slot.Key_Lo = Key_Lo
+              and then Slot.Side /= Side
+            then
+               Peer_Item := Slot.Item;
+               Slot := (others => <>);
+               exit;
+            end if;
+         end loop;
+         if Peer_Item /= System.Null_Address then
+            declare
+               PE : End_Record with Import, Address => Peer_Item;
+               Me : constant Unsigned_64 := Self_Identity;
+            begin
+               if PE.Pending_Refs > 0 then
+                  PE.Pending_Refs := PE.Pending_Refs - 1;
+               end if;
+               if Load_32 (PE.Local_Closed'Address, Acquire_Order) /= 0 then
+                  Store_32 (E.Peer_Gone'Address, 1, Release_Order);
+                  Store_32 (E.Met'Address, 1, Release_Order);
+                  if PE.Pending_Refs = 0 then
+                     Unlock (Meet_Lock'Access);
+                     Release_End_Storage (Peer_Item);
+                  else
+                     Unlock (Meet_Lock'Access);
+                  end if;
+               else
+                  E.In_Process := 1;
+                  E.Peer_Identity := Me;
+                  E.Peer_Base := PE.Own_Base;
+                  E.Peer_Waker := PE.Own_Waker;
+                  E.Peer_End := Peer_Item;
+                  E.Pending_Refs := E.Pending_Refs + 1;
+
+                  PE.In_Process := 1;
+                  PE.Peer_Identity := Me;
+                  PE.Peer_Base := E.Own_Base;
+                  PE.Peer_Waker := E.Own_Waker;
+                  PE.Peer_End := Item;
+                  PE.Pending_Refs := PE.Pending_Refs + 1;
+
+                  Fence (Seq_Cst);
+                  Store_32 (E.Met'Address, 1, Release_Order);
+                  Store_32 (PE.Met'Address, 1, Release_Order);
+                  Signal_Local_End (PE);
+                  Unlock (Meet_Lock'Access);
+               end if;
+            end;
+            --  Best-effort release of the broker's parked Child_Offered slot.
+            if Launcher_Handle /= 0 then
+               declare
+                  Cancel_M : aliased Message :=
+                    (Label => LE.Cancel_Operation, Length => 2,
+                     Words => [Base_Hi, Key_Lo, 0, 0], others => <>);
+                  Ignore_Tag : constant Unsigned_64 := CuBit.Kernel_Calls.Call
+                    (Call_Endpoint, Launcher_Handle, Word_Of (Cancel_M'Address), 0,
+                     CuBit.Published_Clock.Microseconds_Now + 500_000);
+                  pragma Unreferenced (Ignore_Tag);
+               begin
+                  null;
+               end;
+            end if;
+            return Store_End (Into, Item);
+         end if;
+
+         --  Register async pending offer so Meet_Operation never blocks if
+         --  we are the first side of an introduced pair (e.g. a process that
+         --  creates a pair, attaches first, and then sends second to a peer).
+         Token := Next_Token_Seq;
+         Next_Token_Seq := Next_Token_Seq + 1;
+         for Slot of Pending_Offers loop
+            if not Slot.Used then
+               Slot := (Used => True, Token => Token, Key_Hi => Base_Hi,
+                        Key_Lo => Key_Lo, Side => Side, Item => Item);
+               E.Pending_Refs := E.Pending_Refs + 1;
+               E.Local_Token := Token;
+               Stored := True;
+               exit;
+            end if;
+         end loop;
+         Unlock (Meet_Lock'Access);
+         if not Stored then
+            Release_End_Storage (Item);
+            return No_Memory;
+         end if;
+
+         Res := Meet_Remote (Item, Key_Hi, Key_Lo, Deadline,
+                             Async_Token => Token, Matched => Matched);
+         if Res /= OK or else Matched then
+            Lock (Meet_Lock'Access);
+            for Slot of Pending_Offers loop
+               if Slot.Used and then Slot.Token = Token then
+                  Slot := (others => <>);
+                  if E.Pending_Refs > 0 then
+                     E.Pending_Refs := E.Pending_Refs - 1;
+                  end if;
+                  exit;
+               end if;
+            end loop;
+            Unlock (Meet_Lock'Access);
+            if Res /= OK then
+               Release_End_Storage (Item);
+               return Res;
+            end if;
+         end if;
+         return Store_End (Into, Item);
+      end;
    end Import_Internal;
 
    function Import_End (Ticket, Into : System.Address; Deadline : Unsigned_64) return int is
@@ -1818,16 +1956,20 @@ package body CuBit.Libc_Channels is
          end;
 
       elsif M.Label = LE.Meet_Operation then
-         if M.Length /= LE.Meet_Words or else Received_Count_Of (List) < 1 then
+         if (M.Length /= LE.Meet_Words and then M.Length /= LE.Meet_Words + 1)
+           or else Received_Count_Of (List) < 1
+         then
             Close_Received_Handles (List);
             Reply_Error_Current (LE.Malformed);
             return 1;
          end if;
          declare
-            Raw_Hi  : constant Unsigned_64 := M.Words (0);
-            Base_Hi : constant Unsigned_64 := Raw_Hi and not LE.Side_Bit;
-            Side    : constant Unsigned_64 := Raw_Hi and LE.Side_Bit;
-            Key_Lo  : constant Unsigned_64 :=
+            Raw_Hi      : constant Unsigned_64 := M.Words (0);
+            Base_Hi     : constant Unsigned_64 := Raw_Hi and not LE.Side_Bit;
+            Side        : constant Unsigned_64 := Raw_Hi and LE.Side_Bit;
+            Async_Token : constant Unsigned_64 :=
+              (if M.Length = LE.Meet_Words + 1 then M.Words (2) else 0);
+            Key_Lo      : constant Unsigned_64 :=
               (if Base_Hi = LE.Launch_Key then From else M.Words (1));
             N_Rec   : constant Natural := Received_Count_Of (List);
             C_Mem   : Unsigned_64 := Received_Word_At (List, 1);
@@ -1923,7 +2065,30 @@ package body CuBit.Libc_Channels is
                   return 1;
 
                when Introduced_Empty =>
-                  --  First sibling of an introduced pair: save its reply handle.
+                  if Async_Token /= 0 then
+                     --  Non-blocking async meet: park as Child_Offered and
+                     --  reply immediately so the caller can return and send
+                     --  the second ticket to its peer without self-deadlock.
+                     Meetings (Matched) :=
+                       (Kind => Child_Offered, Key_Hi => Base_Hi, Key_Lo => Key_Lo,
+                        Side_Mask => Side, Waiter_Id => From, Local_Token => Async_Token,
+                        Mem_H => C_Mem, Waker_H => C_Waker, Service_H => C_Srv,
+                        others => <>);
+                     Unlock (Meet_Lock'Access);
+                     declare
+                        Reply : aliased CuBit.Kernel_ABI.Message :=
+                          (Label => Reply_OK, Length => 1,
+                           Words => [Self_Identity, 0, 0, 0], others => <>);
+                        Ignore : Unsigned_64;
+                        pragma Unreferenced (Ignore);
+                     begin
+                        Ignore := CuBit.Kernel_Calls.Call
+                          (Reply_Recv, EA.Reply_Current, Word_Of (Reply'Address),
+                           0, 0, 0, 0, EA.Now);
+                     end;
+                     return 1;
+                  end if;
+                  --  First sibling of an introduced pair (blocking): save its reply handle.
                   declare
                      Saved : constant Unsigned_64 := CuBit.Kernel_Calls.Call
                        (Reply_Recv, EA.Save_Current, 0, 0, 0, 0, 0, EA.Now);
@@ -2017,6 +2182,40 @@ package body CuBit.Libc_Channels is
 
       elsif M.Label = LE.Cancel_Operation then
          Close_Received_Handles (List);
+         if M.Length >= 2 then
+            declare
+               Base_Hi : constant Unsigned_64 := M.Words (0) and not LE.Side_Bit;
+               Key_Lo  : constant Unsigned_64 := M.Words (1);
+               C_Mem, C_Waker, C_Srv : Unsigned_64 := 0;
+               Reply : aliased CuBit.Kernel_ABI.Message :=
+                 (Label => Reply_OK, Length => 0, others => <>);
+               Ignore : Unsigned_64;
+               pragma Unreferenced (Ignore);
+            begin
+               Lock (Meet_Lock'Access);
+               for I in Meetings'Range loop
+                  if Meetings (I).Kind = Child_Offered
+                    and then Meetings (I).Waiter_Id = From
+                    and then Meetings (I).Key_Hi = Base_Hi
+                    and then Meetings (I).Key_Lo = Key_Lo
+                  then
+                     C_Mem   := Meetings (I).Mem_H;
+                     C_Waker := Meetings (I).Waker_H;
+                     C_Srv   := Meetings (I).Service_H;
+                     Meetings (I) := (others => <>);
+                     exit;
+                  end if;
+               end loop;
+               Unlock (Meet_Lock'Access);
+               Close_If_Valid (C_Mem);
+               Close_If_Valid (C_Waker);
+               Close_If_Valid (C_Srv);
+               Ignore := CuBit.Kernel_Calls.Call
+                 (Reply_Recv, EA.Reply_Current, Word_Of (Reply'Address),
+                  0, 0, 0, 0, EA.Now);
+               return 1;
+            end;
+         end if;
          Reply_Error_Current (LE.Cancelled);
          return 1;
       end if;
@@ -2890,8 +3089,9 @@ package body CuBit.Libc_Channels is
    end Launch;
 
    function Launcher (Into : System.Address; Deadline : Unsigned_64) return int is
-      Item : System.Address;
-      Res : int;
+      Item    : System.Address;
+      Res     : int;
+      Matched : Boolean := False;
    begin
       if Into = System.Null_Address then
          return Invalid;
@@ -2902,10 +3102,11 @@ package body CuBit.Libc_Channels is
       if Item = System.Null_Address then
          return No_Memory;
       end if;
-      Res := Meet_Remote (Item, LE.Launch_Key or LE.Side_Bit, Self_Identity, Deadline);
-      if Res /= OK then
+      Res := Meet_Remote (Item, LE.Launch_Key or LE.Side_Bit, Self_Identity, Deadline,
+                          Async_Token => 0, Matched => Matched);
+      if Res /= OK or else not Matched then
          Release_End_Storage (Item);
-         return Res;
+         return (if Res /= OK then Res else Refused_R);
       end if;
       return Store_End (Into, Item);
    end Launcher;

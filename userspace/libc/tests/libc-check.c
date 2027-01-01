@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <sys/mman.h>
+#include <sys/sendfile.h>
 #include <sys/syscall.h>
 /* The manifest's generated startup header: its startup check runs before
  * main (CAP-003); the run's "hello" line shows it passed. */
@@ -530,6 +531,57 @@ int main(void)
 	      FD_ISSET(sp[0], &rset) && close(sp[0]) == 0 && close(sp[1]) == 0,
 	      "select: readable after a write");
 	check(unlink("/libc-check/times") == 0, "remove the file");
+
+	/* Regular file duplication (POSIX dup / F_DUPFD_CLOEXEC, used by Rust
+	 * File::try_clone in Ladybird RequestServer disk cache): shares offset
+	 * and underlying handle; closing the original keeps the clone live. */
+	{
+		int orig = open("/libc-check/dup-file", O_CREAT | O_TRUNC | O_RDWR, 0644);
+		int cloned = orig >= 0 ? fcntl(orig, F_DUPFD_CLOEXEC, 0) : -1;
+		int duped = orig >= 0 ? dup(orig) : -1;
+		char buf[12] = { 0 };
+		struct stat dst;
+		int ok = orig >= 3 && cloned >= 0 && cloned != orig && duped >= 0 && duped != orig && duped != cloned
+			&& (fcntl(orig, F_GETFD) & FD_CLOEXEC) == 0
+			&& (fcntl(cloned, F_GETFD) & FD_CLOEXEC) == FD_CLOEXEC
+			&& (fcntl(duped, F_GETFD) & FD_CLOEXEC) == 0
+			&& write(orig, "hello world", 11) == 11
+			&& lseek(cloned, 0, SEEK_CUR) == 11
+			&& lseek(duped, 6, SEEK_SET) == 6
+			&& read(orig, buf, 5) == 5 && !memcmp(buf, "world", 5)
+			&& close(orig) == 0
+			&& close(duped) == 0
+			&& pread(cloned, buf, 11, 0) == 11 && !memcmp(buf, "hello world", 11)
+			&& fstat(cloned, &dst) == 0 && dst.st_size == 11
+			&& close(cloned) == 0
+			&& unlink("/libc-check/dup-file") == 0;
+		check(ok, "regular file dup and F_DUPFD_CLOEXEC share description across close");
+	}
+
+	/* sendfile(2) (used by Ladybird RequestServer HTTP disk cache for
+	 * < 4 KiB cached responses): explicit offset leaves file cursor alone;
+	 * null offset advances file cursor. */
+	{
+		int sfd = open("/libc-check/sendfile-src", O_CREAT | O_TRUNC | O_RDWR, 0644);
+		int p[2] = { -1, -1 };
+		off_t off = 6;
+		char out1[16] = { 0 };
+		char out2[16] = { 0 };
+		int ok = sfd >= 3 && write(sfd, "0123456789ABCDEF", 16) == 16
+			&& lseek(sfd, 2, SEEK_SET) == 2
+			&& pipe2(p, O_NONBLOCK | O_CLOEXEC) == 0
+			&& sendfile(p[1], sfd, &off, 5) == 5
+			&& off == 11
+			&& lseek(sfd, 0, SEEK_CUR) == 2
+			&& read(p[0], out1, 5) == 5 && !memcmp(out1, "6789A", 5)
+			&& sendfile(p[1], sfd, 0, 4) == 4
+			&& lseek(sfd, 0, SEEK_CUR) == 6
+			&& read(p[0], out2, 4) == 4 && !memcmp(out2, "2345", 4)
+			&& close(p[0]) == 0 && close(p[1]) == 0
+			&& close(sfd) == 0
+			&& unlink("/libc-check/sendfile-src") == 0;
+		check(ok, "sendfile transfers file bytes to pipe with explicit and null offsets");
+	}
 
 	/* Working directory and directory-relative names (self-hosting
 	 * item 2): relative names start from the working directory, ".."

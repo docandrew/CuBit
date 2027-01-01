@@ -132,40 +132,25 @@ procedure main is
    --  copies are active, skip blocking sleep so progress continues immediately
    --  on the next tick.
    procedure FS_Before_Sleep
-     (Skip_Sleep  : out Boolean;
-      From        : out Process_ID;
-      Request     : out Message;
-      Got_Request : out Boolean;
-      Done        : in out Boolean)
+     (Skip_Sleep : out Boolean;
+      Done       : in out Boolean)
    is
       pragma Unreferenced (Done);
    begin
-      Skip_Sleep  := False;
-      From        := No_Process;
-      Request     := NULL_MESSAGE;
-      Got_Request := False;
+      Skip_Sleep := False;
 
       if not Fs_Server.Is_Quiesced then
-         if Fs_Server.Arm_Client_Queues then
+         if Fs_Server.Arm_Client_Queues or else Fs_Server.Copies_Active then
+            --  Pending queue work or active server-side copies: skip blocking
+            --  sleep; Foundation.Service polls once for IPC before the next turn.
             Skip_Sleep := True;
-            return;
-         end if;
-         if Fs_Server.Copies_Active then
-            --  Copies in progress: poll for an IPC message without blocking so
-            --  the next slice runs immediately on the next loop turn.
-            RT.Poll_Request (From, Request, Got_Request);
-            if Got_Request and then From = No_Process then
-               Got_Request := False;
-            end if;
-            if not Got_Request then
-               Skip_Sleep := True;
-            end if;
          end if;
       end if;
    end FS_Before_Sleep;
 
    function FS_Next_Deadline (Now : F.Milliseconds) return F.Milliseconds is
       Lock_Deadline : F.Milliseconds;
+      Base          : F.Milliseconds;
    begin
       if Fs_Server.Is_Quiesced then
          return RT.Wait_Forever_Ms;
@@ -174,7 +159,12 @@ procedure main is
          return Now;
       end if;
       Lock_Deadline := F.Milliseconds (Fs_Server.Next_Lock_Deadline);
-      return F.Milliseconds'Min (Next_Commit, Lock_Deadline);
+      Base := F.Milliseconds'Min (Next_Commit, Lock_Deadline);
+      if Fs_Server.Queues_Backpressured then
+         return F.Milliseconds'Min
+           (Base, (if Now < F.Milliseconds'Last then Now + 1 else F.Milliseconds'Last));
+      end if;
+      return Base;
    end FS_Next_Deadline;
 
    procedure Handle_FS_Request

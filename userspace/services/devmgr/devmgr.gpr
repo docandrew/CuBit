@@ -33,6 +33,8 @@ project Devmgr is
     --  Explicit list excludes other service mains and hardware adapters.
     for Source_Files use ("main.adb", "cpio.ads", "cpio.adb", "ccl.ads",
                           "cubit-foundation.ads",
+                          "cubit-foundation-sleep_guard.ads",
+                          "cubit-foundation-sleep_guard.adb",
                           "cubit-foundation-authority_policy.ads",
                           "cubit-foundation-authority_policy.adb",
                           "cubit-foundation-lifecycle.ads",

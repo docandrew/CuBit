@@ -217,7 +217,8 @@ procedure Region_Tests is
                end if;
             end loop;
             return True;
-         when Make_Inaccessible | Make_Read_Only | Make_Read_Write | Make_Read_Execute =>
+         when Make_Inaccessible | Make_Read_Only | Make_Read_Write | Make_Read_Execute
+            | Demand_Read_Only | Demand_Read_Write | Demand_Read_Execute =>
             declare
                Covered : Natural := 0;
             begin
@@ -360,15 +361,11 @@ procedure Region_Tests is
             for P in First .. Last loop
                if W.Backed (P) then W.Oracle_Freed := W.Oracle_Freed + 1; end if;
             end loop;
-         when Make_Inaccessible | Make_Read_Only | Make_Read_Write | Make_Read_Execute =>
+         when Make_Inaccessible | Make_Read_Only | Make_Read_Write | Make_Read_Execute
+            | Demand_Read_Only | Demand_Read_Write | Demand_Read_Execute =>
             if not All_Backed then return False; end if;
             for P in First .. Last loop
-               W.Oracle_Modes (P) :=
-                 (case Operation is
-                    when Make_Inaccessible => Inaccessible,
-                    when Make_Read_Only => Read_Only,
-                    when Make_Read_Execute => Read_Execute,
-                    when others => Read_Write);
+               W.Oracle_Modes (P) := Access_Of (Operation);
             end loop;
       end case;
       return True;
@@ -468,7 +465,7 @@ procedure Region_Tests is
       end if;
       for First in 0 .. 8 loop
          for Count in 1 .. 9 - First loop
-            for Operation in Range_Operation loop
+            for Operation in Commit .. Make_Read_Execute loop
                Exhaustive (Depth - 1, Prefix & Op_Choice'(First, Count, Operation));
             end loop;
          end loop;
@@ -485,14 +482,14 @@ procedure Region_Tests is
       return Natural (Seed mod Unsigned_64 (Limit));
    end Next;
 begin
-   --  Decode: exactly the seven positions (0..6), never anything else.
+   --  Decode: exactly the ten positions (0..9), never anything else.
    for Raw in Unsigned_64'(0) .. 16 loop
       declare
          Operation : Range_Operation;
          Valid : Boolean;
       begin
          Decode (Raw, Operation, Valid);
-         Check (Valid = (Raw <= 6), "decode accepts 0 .. 6 only (Make_Read_Execute is 6)");
+         Check (Valid = (Raw <= 9), "decode accepts 0 .. 9 only (Demand_Read_Execute is 9)");
          if Valid then Check (Range_Operation'Pos (Operation) = Raw, "decode position"); end if;
       end;
    end loop;
@@ -504,14 +501,17 @@ begin
       Check (not Valid, "decode refuses Last");
    end;
    for Operation in Range_Operation loop
-      if Is_Access_Operation (Operation) then
+      if Is_Access_Operation (Operation) or else Is_Demand_Operation (Operation) then
          Check (not (Is_Writable (Access_Of (Operation))
                      and then Is_Executable (Access_Of (Operation))), "strict W^X");
       end if;
    end loop;
    Check (Access_Of (Make_Inaccessible) = Inaccessible and then Access_Of (Make_Read_Only) = Read_Only
           and then Access_Of (Make_Read_Write) = Read_Write
-          and then Access_Of (Make_Read_Execute) = Read_Execute, "access values");
+          and then Access_Of (Make_Read_Execute) = Read_Execute
+          and then Access_Of (Demand_Read_Only) = Read_Only
+          and then Access_Of (Demand_Read_Write) = Read_Write
+          and then Access_Of (Demand_Read_Execute) = Read_Execute, "access values");
 
    --  Admission at the edges, and malformed ranges.
    declare

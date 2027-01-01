@@ -132,6 +132,8 @@ project Foundation_Tests is
       "cubit-power_sources.adb",
       "cubit-cpu_power.ads",
       "cubit-foundation.ads",
+      "cubit-foundation-sleep_guard.ads",
+      "cubit-foundation-sleep_guard.adb",
       "cubit-foundation-authority_policy.ads",
       "cubit-foundation-authority_policy.adb",
       "cubit-foundation-contracts.ads",

@@ -4404,11 +4404,8 @@ procedure main is
    end Handle_Display_Request;
 
    procedure Before_Display_Sleep
-     (Skip_Sleep  : out Boolean;
-      From        : out Process_ID;
-      Request     : out Message;
-      Got_Request : out Boolean;
-      Done        : in out Boolean)
+     (Skip_Sleep : out Boolean;
+      Done       : in out Boolean)
    is
       pragma Unreferenced (Done);
       Served : Boolean := False;
@@ -4419,10 +4416,6 @@ procedure main is
       Tag    : Display_Frame_Ring.RC.Token;
       Item   : Display_Frame_Ring.Present;
    begin
-      From        := No_Process;
-      Request     := NULL_MESSAGE;
-      Got_Request := False;
-
       --  Serve frame rings once IPC request messages are drained, so a frame
       --  follows what its sender asked before it (e.g. a plane plan).
       loop

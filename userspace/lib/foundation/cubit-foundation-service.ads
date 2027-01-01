@@ -75,11 +75,9 @@ generic
       Got_Request : out Boolean;
       Done        : in out Boolean) is CuBit.Foundation.Lifecycle.No_Poll_While_Busy;
    with procedure Before_Sleep
-     (Skip_Sleep  : out Boolean;
-      From        : out CuBit.Messages.Process_ID;
-      Request     : out CuBit.Messages.Message;
-      Got_Request : out Boolean;
-      Done        : in out Boolean) is CuBit.Foundation.Lifecycle.No_Before_Sleep;
+     (Skip_Sleep : out Boolean;
+      Done       : in out Boolean) is CuBit.Foundation.Lifecycle.No_Before_Sleep;
+   with procedure After_Sleep is CuBit.Foundation.Lifecycle.No_After_Sleep;
 package CuBit.Foundation.Service is
 
    procedure Run

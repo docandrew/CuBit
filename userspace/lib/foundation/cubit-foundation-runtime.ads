@@ -21,6 +21,7 @@ with System;
 with CuBit.Block_Requests;
 with CuBit.Block_Ring_Layout;
 with CuBit.Control_Events;
+with CuBit.Foundation.Sleep_Guard;
 with CuBit.Handles;
 with CuBit.Messages;
 
@@ -215,6 +216,25 @@ package CuBit.Foundation.Runtime is
      (Permit   : Armed_Wait;
       Deadline : Milliseconds) return Activity_Result;
 
+   --  Type-enforced Dekker sleep permit for CuBit.Foundation.Service.
+   type Service_Sleep_Permit is limited private;
+
+   procedure Authorize_Service_Sleep
+     (Guard  : CuBit.Foundation.Sleep_Guard.Guard;
+      Permit : out Service_Sleep_Permit)
+     with Pre => CuBit.Foundation.Sleep_Guard.Sleep_Ready (Guard);
+
+   procedure Receive_Request_Armed
+     (Permit   : Service_Sleep_Permit;
+      Deadline : Milliseconds;
+      Sender   : out Process_ID;
+      Request  : out Message;
+      Received : out Boolean);
+
+   function Wait_Activity_Armed
+     (Permit   : Service_Sleep_Permit;
+      Deadline : Milliseconds) return Activity_Result;
+
 private
    type IRQ_Handle is record
       Open : Boolean := False;
@@ -224,6 +244,10 @@ private
    No_IRQ_Handle : constant IRQ_Handle := (Open => False, Slot => 0);
 
    type Armed_Wait is limited record
+      Authorized : Boolean := False;
+   end record;
+
+   type Service_Sleep_Permit is limited record
       Authorized : Boolean := False;
    end record;
 

@@ -42,9 +42,12 @@ package body Fs_Volumes is
    use type VBC.Token;
    use type N.ABI.Outcome;
 
-   Ring_Busy_Poll_Us : constant Unsigned_64 := 500;
-   Ring_Wait_Slice_Us : constant Unsigned_64 := 5_000_000;  --  5 s liveness check slice
-   Scratch_Dir_Page  : DP.Page;
+   Ring_Busy_Poll_Us       : constant Unsigned_64 := 500;
+   Ring_Wait_Slice_Us      : constant Unsigned_64 := 5_000_000;  --  5 s liveness check slice
+   Max_Ring_Wait_Slices    : constant Natural := 6;              --  30 s bounded ring timeout
+   Ring_Control_Timeout_Ms : constant Unsigned_64 := 5_000;      --  5 s open/close ring IPC
+   Backend_Call_Timeout_Ms : constant Unsigned_64 := 30_000;     --  30 s bounded backend IPC
+   Scratch_Dir_Page        : DP.Page;
 
    ---------------------------------------------------------------------------
    --  VFS-level Path & Object-Attr Cache (BSS, zero stack overhead).
@@ -375,7 +378,7 @@ package body Fs_Volumes is
    begin
       if Conn.Ring_Active and then H.Valid (Conn.Endpoint) then
          Msg := Make_Req (CVB.Op_Close_Backend_Ring);
-         Ignore_Tag := IPC.Call (Conn.Endpoint, Msg, Wait_Forever);
+         Ignore_Tag := IPC.Call (Conn.Endpoint, Msg, Deadline_After (Ring_Control_Timeout_Ms));
       end if;
       VBC.Detach_Client (Conn.Ring_Ch);
       if MO.Valid (Conn.Ring_Server_Mem) then
@@ -469,7 +472,7 @@ package body Fs_Volumes is
       Call_Res := IPC.Call_With
         (Target   => Conn.Endpoint,
          Msg      => Msg,
-         Deadline => Wait_Forever,
+         Deadline => Deadline_After (Ring_Control_Timeout_Ms),
          Handles  =>
            [1 => CuBit.Memory_Loans.Lend (Conn.Ring_Client_Loan, Writable => False),
             2 => IPC.Moved (Client_Waker)],
@@ -567,8 +570,10 @@ package body Fs_Volumes is
       Start_TSC : Unsigned_64;
       Wake_Out  : Unsigned_64;
       Wait_Out  : Unsigned_64;
-      Now_Us    : Unsigned_64;
-      Deadline  : Unsigned_64;
+      Now_Us      : Unsigned_64;
+      Deadline    : Unsigned_64;
+      Warned      : Boolean := False;
+      Wait_Slices : Natural := 0;
    begin
       Reply := NULL_MESSAGE;
       if not Conn.Ring_Active then
@@ -643,6 +648,22 @@ package body Fs_Volumes is
                   Close_Backend_Ring (Slot);
                   Reply_Label := REPLY_VOLUME_GONE;
                   return;
+               elsif Wait_Out = 0
+                 and then not VBC.Completions_Waiting (Conn.Ring_Ch)
+               then
+                  Wait_Slices := Wait_Slices + 1;
+                  if not Warned then
+                     Warned := True;
+                     debugPrint ("FS: backend ring wait >5s op=" &
+                                 CVB.Op_Kind'Image (Op) & ASCII.LF);
+                  end if;
+                  if Wait_Slices >= Max_Ring_Wait_Slices then
+                     debugPrint ("FS: backend ring timed out after 30s op=" &
+                                 CVB.Op_Kind'Image (Op) & ASCII.LF);
+                     Close_Backend_Ring (Slot);
+                     Reply_Label := REPLY_DEADLINE;
+                     return;
+                  end if;
                end if;
             end if;
             Start_TSC := CuBit.Busy_Poll.Now;
@@ -676,8 +697,12 @@ package body Fs_Volumes is
          return;
       end if;
       Msg := Make_Req (Op, W0, W1, W2, W3);
-      Tag := IPC.Call (Backends (Fs.Slot).Endpoint, Msg, Wait_Forever);
-      if Tag.label = 0 then
+      Tag := IPC.Call (Backends (Fs.Slot).Endpoint, Msg, Deadline_After (Backend_Call_Timeout_Ms));
+      if Tag.label = REPLY_TIMEOUT then
+         debugPrint ("FS: backend IPC timed out op=" & CVB.Op_Kind'Image (Op) & ASCII.LF);
+         Reply_Label := REPLY_DEADLINE;
+         return;
+      elsif Tag.label = 0 then
          Reply_Label := REPLY_IO_ERROR;
          return;
       end if;
@@ -722,10 +747,15 @@ package body Fs_Volumes is
          Request  => Req,
          Reply    => Reply,
          OK       => OK,
-         Deadline => Wait_Forever);
+         Deadline => Deadline_After (Backend_Call_Timeout_Ms));
       if not OK then
          CuBit.Memory_Loans.Revoke_Peers (Backends (Fs.Slot).Loan);
-         Reply_Label := REPLY_IO_ERROR;
+         if Reply.tag.label = REPLY_TIMEOUT then
+            debugPrint ("FS: backend loan IPC timed out op=" & CVB.Op_Kind'Image (Op) & ASCII.LF);
+            Reply_Label := REPLY_DEADLINE;
+         else
+            Reply_Label := REPLY_IO_ERROR;
+         end if;
          return;
       end if;
       Reply_Label := Reply.tag.label;
@@ -840,7 +870,7 @@ package body Fs_Volumes is
                  IPC.Call_With
                    (Target   => Backends (Slot).Endpoint,
                     Msg      => Req,
-                    Deadline => Wait_Forever,
+                    Deadline => Deadline_After (Backend_Call_Timeout_Ms),
                     Handles  => [1 => IPC.Copied (H.Copy (Block_Ep, H.Read_Write))],
                     Capacity => 0);
             begin
@@ -921,11 +951,12 @@ package body Fs_Volumes is
       Res := IPC.Call_With
         (Target   => Backends (Fs.Slot).Endpoint,
          Msg      => Req,
-         Deadline => Wait_Forever,
+         Deadline => Deadline_After (Backend_Call_Timeout_Ms),
          Handles  => [1 => IPC.Copied (H.Copy (New_Block_Ep, H.Read_Write))],
          Capacity => 0);
       if not Res.Answered then
-         Reply_Label := REPLY_IO_ERROR;
+         Reply_Label :=
+           (if Res.Tag.label = REPLY_TIMEOUT then REPLY_DEADLINE else REPLY_IO_ERROR);
          return;
       end if;
       Reply_Label := Res.Tag.label;

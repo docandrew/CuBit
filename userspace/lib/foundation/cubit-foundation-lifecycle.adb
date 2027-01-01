@@ -120,18 +120,12 @@ package body CuBit.Foundation.Lifecycle is
    end No_Poll_While_Busy;
 
    procedure No_Before_Sleep
-     (Skip_Sleep  : out Boolean;
-      From        : out Process_ID;
-      Request     : out Message;
-      Got_Request : out Boolean;
-      Done        : in out Boolean)
+     (Skip_Sleep : out Boolean;
+      Done       : in out Boolean)
    is
       pragma Unreferenced (Done);
    begin
-      Skip_Sleep  := False;
-      From        := CuBit.Messages.No_Process;
-      Request     := CuBit.Messages.NULL_MESSAGE;
-      Got_Request := False;
+      Skip_Sleep := False;
    end No_Before_Sleep;
 
 end CuBit.Foundation.Lifecycle;

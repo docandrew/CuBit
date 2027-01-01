@@ -853,6 +853,35 @@ package body Process.Memory_Objects is
                 end;
             end if;
             unlockAddressSpace (caller);
+            if not ok and then phys = 0 then
+                --  Demand-zero Owned_Memory pages (mmap MAP_ANONYMOUS) may not
+                --  have been touched yet when shared via Wrap_Owned_Label.
+                --  Materialize under the proper lock order and pin the frame.
+                declare
+                    use type Owned_Memory.Fault_Decision;
+                    ownedDec : Owned_Memory.Fault_Decision;
+                    ownedRes : Page_Allocation_Result;
+                begin
+                    Owned_Memory.Try_Fault_Page
+                      (PID      => caller,
+                       Addr     => va,
+                       Write    => writable,
+                       Execute  => False,
+                       Decision => ownedDec,
+                       Result   => ownedRes);
+                    if ownedDec = Owned_Memory.Mapped then
+                        lockAddressSpace (caller);
+                        phys := Virtmem.tableWalk
+                          (Virtmem.VirtAddress (va),
+                           addrtab (caller), Allow_Big => True);
+                        if phys /= 0 then
+                            BuddyAllocator.pinOwnedFrame
+                              (phys, BuddyAllocator.Frame_Owner (caller), ok);
+                        end if;
+                        unlockAddressSpace (caller);
+                    end if;
+                end;
+            end if;
             if not ok then
                 why := MA.Rights_Refused;
                 return False;

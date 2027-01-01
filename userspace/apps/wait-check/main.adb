@@ -23,6 +23,7 @@ with Clock_Publication;
 with Notification_ABI;
 with Endpoint_ABI;
 with CuBit.Handles.IPC;
+with CuBit.Handles.Notifications;
 with Wait_Check_Helper;
 
 procedure Main is
@@ -146,6 +147,33 @@ begin
       Check (Wait_Check_Helper.Finish_Send, "second request completed");
       R.Took (T, R.Requests);
       Check (not R.Pending (T, R.Requests), "taking every counted request needs no empty poll");
+   end;
+
+   --  Regression check: a non-blocking poll (deadline Now / Poll_Request)
+   --  must never consume a pending bound thread notification before a
+   --  blocking Receive_Request enters RECEIVING (prevents Dekker lost wakes
+   --  on Volume_Backend_Channel / netstack rings).
+   declare
+      package N renames CuBit.Handles.Notifications;
+      use type NA.Outcome;
+      W : N.Waker := N.No_Waker;
+      Wake_Out : Unsigned_64;
+      Poll_Out : Unsigned_64;
+      Recv_Out : Unsigned_64;
+      Ignore_Close : Boolean;
+      pragma Unreferenced (Wake_Out, Ignore_Close);
+   begin
+      if N.Mint_Thread_Waker (N.Channel_Root_Badge, Grant => False, Result => W) = NA.Ok then
+         Wake_Out := N.Wake (W);
+         Poll_Out := Look (M, Requests_Only => True);
+         Recv_Out := CuBit.Handles.IPC.Receive_Request
+           (M, Unsigned_64 (CuBit.Monotonic.Now_Ms + 500));
+         Ignore_Close := N.Close (W);
+         Check (Poll_Out = Endpoint_ABI.Nothing and then Recv_Out = Endpoint_ABI.Notification_Woken,
+                "Now poll preserves pending bound thread wake for blocking receive");
+      else
+         Check (False, "Now poll preserves pending bound thread wake for blocking receive");
+      end if;
    end;
 
    debugPrint ((if Passed then "wait-check: ALL PASS" else "wait-check: SOME FAIL") & LF);

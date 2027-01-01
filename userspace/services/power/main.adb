@@ -648,18 +648,12 @@ procedure Main is
    end Tick_Power;
 
    procedure Before_Sleep_Power
-     (Skip_Sleep  : out Boolean;
-      From        : out Process_ID;
-      Request     : out Message;
-      Got_Request : out Boolean;
-      Done        : in out Boolean)
+     (Skip_Sleep : out Boolean;
+      Done       : in out Boolean)
    is
       pragma Unreferenced (Done);
    begin
-      From        := No_Process;
-      Request     := NULL_MESSAGE;
-      Got_Request := False;
-      Skip_Sleep  := Power_Workers.Has_Pending_Events;
+      Skip_Sleep := Power_Workers.Has_Pending_Events;
    end Before_Sleep_Power;
 
    procedure Handle_Power_Request
