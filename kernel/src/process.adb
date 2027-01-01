@@ -2441,6 +2441,7 @@ package body Process is
             declare
                 -- The frames, taken off the process under the lock.
                 retiring : FrameLists.List;
+                retiredFrames : Natural := 0;
                 pace : Interrupt_Windows.Pace := Interrupt_Windows.Start;
             begin
                 -- Physical-mapping admission walks owned-region inventory
@@ -2449,6 +2450,7 @@ package body Process is
                 -- with the list, so no traversal reaches a node freed below.
                 Owned_Memory.Lock;
                 retiring := proctab(pid).frames;
+                retiredFrames := retiring.length;
                 proctab(pid).frames := (head => null, tail => null,
                                         capacity => retiring.capacity, length => 0);
                 Owned_Memory.Forget_Exited (pid, ownedRetired);
@@ -2467,11 +2469,12 @@ package body Process is
                 end loop;
                 FrameLists.delete (retiring);
                 FrameLists.delete (proctab(pid).frames);
+                if ownedRetired /= 0 or else retiredFrames /= 0 then
+                    println ("Process.reclaimProcess: owned regions retired" &
+                             Natural'Image (ownedRetired) &
+                             " frames" & Natural'Image (retiredFrames));
+                end if;
             end;
-            if ownedRetired /= 0 then
-                println ("Process.reclaimProcess: owned regions retired" &
-                         Natural'Image (ownedRetired));
-            end if;
 
             -- Its boot-image mappings stop counting (Modules): pages whose
             -- last mapping that was go back to the buddy allocator.
@@ -2927,6 +2930,28 @@ package body Process is
         then
             return;
         end if;
+        -- Demand-zero Owned_Memory fault-in before taking addressSpaceLock
+        -- (preserves grantLock -> Registry_Lock -> addressSpaceLock order).
+        declare
+            use type Owned_Memory.Fault_Decision;
+            ownedDec : Owned_Memory.Fault_Decision;
+            ownedRes : Page_Allocation_Result;
+        begin
+            Owned_Memory.Try_Fault_Page
+              (PID      => pid,
+               Addr     => Unsigned_64 (To_Integer (addr)),
+               Write    => Write,
+               Execute  => False,
+               Decision => ownedDec,
+               Result   => ownedRes);
+            if ownedDec = Owned_Memory.Mapped then
+                handled := True;
+                return;
+            elsif ownedDec /= Owned_Memory.Outside_Demand then
+                handled := False;
+                return;
+            end if;
+        end;
         lockAddressSpace (pid);
         if Virtmem.tableWalk
           (page, addrtab(proctab(pid).pgTable), Allow_Big => True) /= 0 then
@@ -2995,6 +3020,93 @@ package body Process is
            else Image_Share_Policy.Read_Access);
         page : constant Integer_Address := To_Integer (addr) and Virtmem.PAGE_MASK;
     begin
+        -- Demand-zero Owned_Memory fault-in before taking addressSpaceLock
+        -- (preserves grantLock -> Registry_Lock -> addressSpaceLock order).
+        -- Fast-exits in 2 comparisons for addresses outside [16 TiB, 64 TiB).
+        declare
+            use type Owned_Memory.Fault_Decision;
+            ownedDec : Owned_Memory.Fault_Decision;
+            ownedRes : Page_Allocation_Result;
+        begin
+            Owned_Memory.Try_Fault_Page
+              (PID      => pid,
+               Addr     => Unsigned_64 (To_Integer (addr)),
+               Write    => Write,
+               Execute  => Execute,
+               Decision => ownedDec,
+               Result   => ownedRes);
+            case ownedDec is
+                when Owned_Memory.Mapped =>
+                    return;
+                when Owned_Memory.Write_Denied =>
+                    TextIO.beginPrivate;
+                    println ("USER-MEMORY-FAULT: pid" &
+                      Integer'Image (Integer (pid)) & " address" &
+                      Unsigned_64'Image (Unsigned_64 (To_Integer (addr))) &
+                      " kind=write-protection");
+                    TextIO.endPrivate;
+                    Device_Memory_Diagnostics.Record_Kill
+                      (pid, Device_Memory_Publication.Write_Protection,
+                       Unsigned_64 (InterruptNumbers.PAGE_FAULT),
+                       Unsigned_64 (To_Integer (addr)),
+                       Unsigned_64 (To_Integer (lastFaultRIP)));
+                    Process_Stops.Report_Exception
+                      (Victim     => pid,
+                       Vector     => Unsigned_64 (InterruptNumbers.PAGE_FAULT),
+                       Error_Code => Error_Code,
+                       Address    => Unsigned_64 (To_Integer (addr)),
+                       RIP        => Unsigned_64 (To_Integer (lastFaultRIP)),
+                       RSP        => Unsigned_64 (To_Integer (lastFaultRSP)));
+                    kill (pid);
+                    return;
+                when Owned_Memory.Execute_Denied =>
+                    TextIO.beginPrivate;
+                    println ("NXE violation in user process!");
+                    TextIO.endPrivate;
+                    Device_Memory_Diagnostics.Record_Kill
+                      (pid, Device_Memory_Publication.Execute_Protection,
+                       Unsigned_64 (InterruptNumbers.PAGE_FAULT),
+                       Unsigned_64 (To_Integer (addr)),
+                       Unsigned_64 (To_Integer (lastFaultRIP)));
+                    Process_Stops.Report_Exception
+                      (Victim     => pid,
+                       Vector     => Unsigned_64 (InterruptNumbers.PAGE_FAULT),
+                       Error_Code => Error_Code,
+                       Address    => Unsigned_64 (To_Integer (addr)),
+                       RIP        => Unsigned_64 (To_Integer (lastFaultRIP)),
+                       RSP        => Unsigned_64 (To_Integer (lastFaultRSP)));
+                    kill (pid);
+                    return;
+                when Owned_Memory.Out_Of_Memory =>
+                    println ("PAGE-ALLOCATION-FAILED: " &
+                             Result_Name (ownedRes) &
+                             " free-frames" & Natural'Image (BuddyAllocator.getFreeFrames));
+                    for Holder in ProcessID loop
+                        if proctab (Holder).frames.length > 0 then
+                            print ("  frames"); print (Natural'Image (proctab (Holder).frames.length));
+                            print (" "); println (proctab (Holder).name);
+                        end if;
+                    end loop;
+                    Reports.notifySupervisor
+                      (pid => pid, faultLabel => IPC_Labels.EVENT_PROCESS_FAULT,
+                       detail0 => 14, detail1 => Unsigned_64 (To_Integer (addr)),
+                       detail2 => Unsigned_64 (Page_Allocation_Result'Pos (ownedRes)));
+                    Device_Memory_Diagnostics.Record_Kill
+                      (pid, Device_Memory_Publication.Out_Of_Memory,
+                       Unsigned_64 (InterruptNumbers.PAGE_FAULT),
+                       Unsigned_64 (To_Integer (addr)),
+                       Unsigned_64 (To_Integer (lastFaultRIP)));
+                    Process_Stops.Report_Out_Of_Memory
+                      (pid, Unsigned_64 (To_Integer (addr)),
+                       Unsigned_64 (To_Integer (lastFaultRIP)),
+                       Unsigned_64 (To_Integer (lastFaultRSP)));
+                    kill (pid);
+                    return;
+                when Owned_Memory.Outside_Demand =>
+                    null;
+            end case;
+        end;
+
         -- Another thread of this process may be faulting on, or growing
         -- the heap over, the same page. Decide and map under the lock.
         lockAddressSpace (pid);

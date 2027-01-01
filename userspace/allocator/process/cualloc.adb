@@ -227,7 +227,7 @@ is
    --  sizes: before the heap grows a new medium arena it releases every
    --  parked block (Release_Parked) and searches again.
    PARKED_DEPTH : constant := 48;
-   PARKED_PAGES : constant := 12_288;
+   PARKED_PAGES : constant := 2_048;
    PARKED_FLOOR : constant := 256;
    subtype Parked_Count is Natural range 0 .. PARKED_DEPTH;
    subtype Parked_Slot is Positive range 1 .. PARKED_DEPTH;
@@ -1391,6 +1391,37 @@ is
       return E.Length (Heap, First);
    end Extent_Live;
 
+   --  True when every slab in the small arena at Base has zero live blocks.
+   --  Used before releasing an emptied arena back to the kernel; no remote
+   --  thread can hold a live block when every slab has Used = 0.
+   function Small_Arena_Empty (Base : Unsigned_64) return Boolean with
+     Global => null, Pre => Base mod Page_Bytes = 0 and then Base < 2 ** 57
+   is
+      Heap : S.State with Import, Alignment => 8, Address => Page_Address (Base + ARENA_HEADER);
+   begin
+      for Page in S.Slab_Id loop
+         if S.Used (Heap, Page) /= 0 then
+            return False;
+         end if;
+      end loop;
+      return True;
+   end Small_Arena_Empty;
+
+   --  True when every page in the medium arena at Base is unallocated (neither
+   --  live nor parked).
+   function Medium_Arena_Empty (Base : Unsigned_64) return Boolean with
+     Global => null, Pre => Base mod Page_Bytes = 0 and then Base < 2 ** 57
+   is
+      Heap : E.State with Import, Alignment => 8, Address => Page_Address (Base + ARENA_HEADER);
+   begin
+      for Page in E.Page_Id loop
+         if E.Owner (Heap, Page) /= E.No_Page then
+            return False;
+         end if;
+      end loop;
+      return True;
+   end Medium_Arena_Empty;
+
    ------------------------------------------------------------------------
    --  A heap's arenas
    ------------------------------------------------------------------------
@@ -1802,8 +1833,9 @@ is
    end Table_Room;
 
    --  A new arena of Kind in this heap: table record I, mapped, its
-   --  metadata backed and initialized, in every set of its kind. I = 0
-   --  when the provider refuses or a limit is reached.
+   --  metadata backed and initialized, in every set of its kind. Reuses any
+   --  Unused table slot freed by Reclaim_Empty_Arenas before growing Arenas.
+   --  I = 0 when the provider refuses or a limit is reached.
    procedure Create_Arena (P : in out Heap_Private; Table : in out Arena_Table; Me, Base : Unsigned_64;
                            Kind : Arena_Kind; I : out Arena_Number) with
      Pre => State_Valid and then Ready and then not Lock_Held and then Private_Valid (P)
@@ -1813,14 +1845,24 @@ is
        and then (if I /= 0 then Table (I).Kind = Kind)
    is
       Room, Done, Mapped : Boolean;
+      Slot_Idx : Arena_Number := 0;
       Arena : Unsigned_64;
       Identity : Unsigned_32;
       R : Arena_Record;
    begin
       I := 0;
-      Table_Room (P, Base, Room);
-      if not Room then
-         return;
+      for J in 1 .. P.Arenas loop
+         if Table (J).Kind = Unused then
+            Slot_Idx := J;
+            exit;
+         end if;
+      end loop;
+      if Slot_Idx = 0 then
+         Table_Room (P, Base, Room);
+         if not Room then
+            return;
+         end if;
+         Slot_Idx := P.Arenas + 1;
       end if;
       Provider_Reserve (ARENA_SPAN, ARENA_SPAN, Arena);
       if Arena = 0 then
@@ -1844,15 +1886,15 @@ is
       end if;
       --  The record and the identity word first: a thread that sees the map
       --  entry, or holds a block of the arena, sees them.
-      Table (P.Arenas + 1) := R;
-      Identity := Unsigned_32 (P.Id) or Shift_Left (Unsigned_32 (P.Arenas + 1), ENTRY_SHIFT)
+      Table (Slot_Idx) := R;
+      Identity := Unsigned_32 (P.Id) or Shift_Left (Unsigned_32 (Slot_Idx), ENTRY_SHIFT)
         or (if Kind = Medium then ENTRY_MEDIUM else 0);
       Store_32 (Arena, Identity);
       Lock;
       Map_Set (Unsigned_64 (R.Slot), Identity, Mapped);
       Unlock;
       if not Mapped then
-         Table (P.Arenas + 1) := (others => <>);
+         Table (Slot_Idx) := (others => <>);
          Provider_Release (Arena, ARENA_SPAN, Done);
          return;
       end if;
@@ -1861,16 +1903,100 @@ is
          Committed_Before : constant Unsigned_64 := P.Committed with Ghost;
       begin
          if Kind = Small then
-            Include (P.Empty_Small, P.Arenas + 1);
+            Include (P.Empty_Small, Slot_Idx);
          else
-            Include_Every (P.Medium_Sets, P.Arenas + 1);
+            Include_Every (P.Medium_Sets, Slot_Idx);
          end if;
          pragma Assert (P.Capacity = Capacity_Before and then P.Committed = Committed_Before);
          pragma Assert (TABLE_OFFSET + Unsigned_64 (P.Capacity) * ARENA_RECORD_BYTES <= P.Committed);
       end;
-      P.Arenas := P.Arenas + 1;
-      I := P.Arenas;
+      if Slot_Idx > P.Arenas then
+         P.Arenas := Slot_Idx;
+      end if;
+      I := Slot_Idx;
    end Create_Arena;
+
+   --  Return completely empty small/medium arenas of this heap back to the
+   --  kernel (clearing Hot, Cache, Current_Medium, sets, and radix map entry
+   --  first). Keeps at most one warm arena of each kind when requested so
+   --  steady-state allocations do not thrash reservations.
+   procedure Reclaim_Empty_Arenas
+     (P : in out Heap_Private; Table : in out Arena_Table;
+      Keep_Small, Keep_Medium : Boolean) with
+     No_Inline,
+     Pre => State_Valid and then Ready and then not Lock_Held and then Private_Valid (P),
+     Post => State_Valid and then Ready and then not Lock_Held and then Private_Valid (P)
+       and then P.Holder = P.Holder'Old and then P.Id = P.Id'Old and then P.Arenas = P.Arenas'Old
+   is
+      Small_Kept  : Boolean := not Keep_Small;
+      Medium_Kept : Boolean := not Keep_Medium;
+      Arena_Base  : Unsigned_64;
+      Mapped, Released : Boolean;
+      Capacity_Ghost  : constant Arena_Number := P.Capacity with Ghost;
+      Committed_Ghost : constant Unsigned_64 := P.Committed with Ghost;
+   begin
+      for I in 1 .. P.Arenas loop
+         pragma Loop_Invariant
+           (State_Valid and then Ready and then not Lock_Held and then Private_Valid (P)
+            and then P.Holder = P.Holder'Loop_Entry and then P.Id = P.Id'Loop_Entry
+            and then P.Arenas = P.Arenas'Loop_Entry
+            and then P.Capacity = Capacity_Ghost and then P.Committed = Committed_Ghost);
+         if Arena_Usable (Table (I)) then
+            Arena_Base := Base_Of (Table (I));
+            if Table (I).Kind = Small and then Small_Arena_Empty (Arena_Base) then
+               if not Small_Kept then
+                  Small_Kept := True;
+               else
+                  if P.Hot = Arena_Base then
+                     P.Hot := NO_HOT;
+                  end if;
+                  for K in HC.Size_Class loop
+                     pragma Loop_Invariant
+                       (Private_Valid (P)
+                        and then P.Holder = P.Holder'Loop_Entry and then P.Id = P.Id'Loop_Entry
+                        and then P.Arenas = P.Arenas'Loop_Entry
+                        and then P.Capacity = Capacity_Ghost and then P.Committed = Committed_Ghost);
+                     if P.Cache (K).Pool /= 0 and then Arena_Of (P.Cache (K).Pool) = Arena_Base then
+                        P.Cache (K) := (Pool => 0, Payload => 0);
+                     end if;
+                     Exclude (P.Small_Sets (K), I);
+                  end loop;
+                  Exclude (P.Empty_Small, I);
+                  Lock;
+                  Map_Set (Unsigned_64 (Table (I).Slot), 0, Mapped);
+                  Unlock;
+                  if Mapped then
+                     Table (I) := (others => <>);
+                     Provider_Release (Arena_Base, ARENA_SPAN, Released);
+                  end if;
+               end if;
+            elsif Table (I).Kind = Medium and then Medium_Arena_Empty (Arena_Base) then
+               if not Medium_Kept then
+                  Medium_Kept := True;
+               else
+                  if P.Current_Medium = I then
+                     P.Current_Medium := 0;
+                  end if;
+                  for B in Medium_Bucket loop
+                     pragma Loop_Invariant
+                       (Private_Valid (P)
+                        and then P.Holder = P.Holder'Loop_Entry and then P.Id = P.Id'Loop_Entry
+                        and then P.Arenas = P.Arenas'Loop_Entry
+                        and then P.Capacity = Capacity_Ghost and then P.Committed = Committed_Ghost);
+                     Exclude (P.Medium_Sets (B), I);
+                  end loop;
+                  Lock;
+                  Map_Set (Unsigned_64 (Table (I).Slot), 0, Mapped);
+                  Unlock;
+                  if Mapped then
+                     Table (I) := (others => <>);
+                     Provider_Release (Arena_Base, ARENA_SPAN, Released);
+                  end if;
+               end if;
+            end if;
+         end if;
+      end loop;
+   end Reclaim_Empty_Arenas;
 
    ------------------------------------------------------------------------
    --  Remote frees: batches, inboxes, draining
@@ -2039,13 +2165,13 @@ is
       Pending := Head /= 0;
    end Inbox_Pending;
 
-   --  On a miss: drain the inbox, publish the batches.
+   --  On a miss: drain the inbox, publish the batches, and reclaim excess empty arenas.
    procedure Tend (P : in out Heap_Private; Table : in out Arena_Table; Me, Base : Unsigned_64) with
      No_Inline,
-     Pre => State_Valid and then Ready and then Private_Valid (P) and then Holds (P, Me)
-       and then Heap_Base_Valid (Base),
-     Post => Private_Valid (P) and then P.Holder = P.Holder'Old and then P.Id = P.Id'Old
-       and then P.Arenas = P.Arenas'Old
+     Pre => State_Valid and then Ready and then not Lock_Held and then Private_Valid (P)
+       and then Holds (P, Me) and then Heap_Base_Valid (Base),
+     Post => State_Valid and then Ready and then not Lock_Held and then Private_Valid (P)
+       and then P.Holder = P.Holder'Old and then P.Id = P.Id'Old and then P.Arenas = P.Arenas'Old
    is
       Pending : Boolean;
    begin
@@ -2054,6 +2180,9 @@ is
          Drain (P, Table, Me, Base);
       end if;
       Publish_All (P);
+      if P.Arenas > 2 then
+         Reclaim_Empty_Arenas (P, Table, Keep_Small => True, Keep_Medium => True);
+      end if;
    end Tend;
 
    ------------------------------------------------------------------------
@@ -2328,7 +2457,8 @@ is
       --  Every arena with room for the bucket; then again after taking
       --  frees other threads sent, and after releasing the parked blocks.
       for Attempt in 1 .. 3 loop
-         pragma Loop_Invariant (Private_Valid (P) and then P.Holder = P.Holder'Loop_Entry
+         pragma Loop_Invariant (State_Valid and then Ready and then not Lock_Held
+                                and then Private_Valid (P) and then P.Holder = P.Holder'Loop_Entry
                                 and then P.Id = P.Id'Loop_Entry);
          Search (Item, Fresh);
          if Item /= No_Address then
@@ -2375,6 +2505,12 @@ is
       if Owner = P.Id then
          if Index /= 0 and then Index <= P.Arenas then
             Release_Local (P, Table, Me, Index, Item);
+            if P.Arenas > 2 and then Table (Index).Kind = Medium
+              and then Arena_Usable (Table (Index))
+              and then Medium_Arena_Empty (Base_Of (Table (Index)))
+            then
+               Reclaim_Empty_Arenas (P, Table, Keep_Small => True, Keep_Medium => True);
+            end if;
          end if;
          return;
       elsif Owner = 0 or else Owner > Heaps then
@@ -2692,6 +2828,10 @@ is
       if Left then
          Drain (P, Table, Me, Base);
          Publish_All (P);
+         if P.Parked_Pages > 0 then
+            Release_Parked (P, Table);
+         end if;
+         Reclaim_Empty_Arenas (P, Table, Keep_Small => True, Keep_Medium => False);
          P.Holder := 0;
       end if;
    end Exit_Here;
@@ -3026,6 +3166,12 @@ is
             return;
          end if;
          Release_Local (P, Table, Me, Index, Item);
+         if P.Arenas > 2 and then Table (Index).Kind = Medium
+           and then Arena_Usable (Table (Index))
+           and then Medium_Arena_Empty (Base_Of (Table (Index)))
+         then
+            Reclaim_Empty_Arenas (P, Table, Keep_Small => True, Keep_Medium => True);
+         end if;
          Hit := True;
       end;
    end Free_Medium_Fast;

@@ -443,20 +443,24 @@ package body CuBit.Libc_System_Calls is
       return To_Long (Base);
    end Protect_Or_Release;
 
+   --  The kernel demand-zero operation a supported non-NONE protection names (strict W^X).
+   function Demand_Operation (Protection : long) return K.Owned_Range_Operation is
+     (case Protection is
+        when PROT_READ             => K.Demand_Read_Only,
+        when PROT_READ + PROT_EXEC => K.Demand_Read_Execute,
+        when others                => K.Demand_Read_Write)
+   with Pre => Supported_Protection (Protection) and then Protection /= PROT_NONE;
+
    --  MAP_FIXED over a range of a region this process already has (a
-   --  reservation it made with mmap): the range's pages are replaced by
-   --  fresh ones, as on Linux. Its committed pages go back (decommit);
-   --  then, unless the new protection is PROT_NONE, it is committed whole
-   --  (zero, read/write) in one kernel commit (MEM-007) and given that
-   --  protection. On a refused commit the range is decommitted again, so
-   --  it is left inaccessible rather than partly backed. The kernel places
-   --  regions itself: an address outside every region of this process is
-   --  refused, never mapped.
+   --  reservation it made with mmap): its committed pages go back to the
+   --  kernel immediately (decommit, which also clears any prior demand-zero
+   --  state); then, unless the new protection is PROT_NONE, the range is
+   --  marked demand-zero with Protection (0 physical frames upfront; fresh
+   --  zero pages fault in on first touch).
    function Replace_Pages (Address, Length : Unsigned_64; Protection : long) return long;
    function Replace_Pages (Address, Length : Unsigned_64; Protection : long) return long is
       Size : constant Unsigned_64 := Region_Bytes (Length);
       Status : Unsigned_64;
-      Ignore : Boolean;
    begin
       if Size = 0 or else (Address and Page_Mask) /= 0 then
          return Error (EINVAL);
@@ -464,44 +468,15 @@ package body CuBit.Libc_System_Calls is
          return Error (ENOMEM);
       elsif Protection = PROT_NONE then
          return To_Long (Address);
-      elsif not Change_Range (Address, Size, K.Commit) then
-         --  All or nothing: the kernel left nothing committed.
-         return Error (ENOMEM);
       end if;
-      if Protection in PROT_READ | PROT_READ + PROT_EXEC then
-         Status := Change_Range_Raw (Address, Size, Access_Operation (Protection));
-         if Status /= 0 then
-            Ignore := Change_Range (Address, Size, K.Decommit);
-            return (if Status = Owned_Memory_ABI.Refusal_Word (Owned_Memory_ABI.Not_Permitted)
-                    then Error (ENOTSUP)
-                    else Error (ENOMEM));
-         end if;
+      Status := Change_Range_Raw (Address, Size, Demand_Operation (Protection));
+      if Status /= 0 then
+         return (if Status = Owned_Memory_ABI.Refusal_Word (Owned_Memory_ABI.Not_Permitted)
+                 then Error (ENOTSUP)
+                 else Error (ENOMEM));
       end if;
       return To_Long (Address);
    end Replace_Pages;
-
-   --  mprotect to PROT_READ, read/write, or read/exec over a range of a
-   --  reservation that is not all committed (a MAP_NORESERVE mapping opened
-   --  in place): its uncommitted pages are committed (zero) and committed
-   --  ones keep their bytes, then the whole range is given Protection, as on
-   --  Linux. Returns 0 on success or the kernel refusal word on failure.
-   function Open_Reserved (Address, Length : Unsigned_64; Protection : long) return Unsigned_64;
-   function Open_Reserved (Address, Length : Unsigned_64; Protection : long) return Unsigned_64 is
-      Size : constant Unsigned_64 := Region_Bytes (Length);
-      Page : Unsigned_64 := 0;
-      Ignore : Boolean;
-   begin
-      if Size = 0 or else (Address and Page_Mask) /= 0 then
-         return Owned_Memory_ABI.Refusal_Word (Owned_Memory_ABI.Invalid_Range);
-      end if;
-      if not Change_Range (Address, Size, K.Commit) then
-         while Page < Size loop
-            Ignore := Change_Range (Address + Page, K.Page_Bytes, K.Commit);
-            Page := Page + K.Page_Bytes;
-         end loop;
-      end if;
-      return Change_Range_Raw (Address, Size, Access_Operation (Protection));
-   end Open_Reserved;
 
    function Map (Address, Length : Unsigned_64; Protection, Flags : long; Fd : int;
                  Offset : long) return long;
@@ -511,7 +486,9 @@ package body CuBit.Libc_System_Calls is
       Allowed_Flags : constant Unsigned_64 :=
         Bits (MAP_PRIVATE) or Bits (MAP_ANONYMOUS) or Bits (MAP_STACK)
         or Bits (MAP_NORESERVE) or Bits (MAP_FIXED);
-      Base : Unsigned_64;
+      Size : constant Unsigned_64 := Region_Bytes (Length);
+      Base, Status : Unsigned_64;
+      Ignore : Boolean;
    begin
       if Length = 0 then
          return Error (EINVAL);
@@ -523,19 +500,30 @@ package body CuBit.Libc_System_Calls is
          return Error (ENOTSUP);
       elsif Has (Flags, MAP_FIXED) then
          return Replace_Pages (Address, Length, Protection);
-      elsif Protection = PROT_NONE and then Has (Flags, MAP_NORESERVE)
-        and then Has (Flags, MAP_ANONYMOUS)
-      then
-         --  Address space only (VirtualAlloc's MEM_RESERVE): no page is
-         --  committed or charged until MAP_FIXED commits part of it.
-         --  Without MAP_NORESERVE a PROT_NONE mapping stays committed, so
-         --  that mprotect can open it (musl's guarded thread stacks).
-         if Region_Bytes (Length) = 0 then
+      elsif Has (Flags, MAP_ANONYMOUS) then
+         --  Anonymous mapping: reserve address space only (0 physical frames
+         --  upfront). For PROT_NONE, no Demand record is installed so touches
+         --  fault (guard pages, VirtualAlloc MEM_RESERVE). For PROT_READ /
+         --  PROT_READ|PROT_WRITE / PROT_READ|PROT_EXEC, install demand-zero
+         --  backing so physical frames are faulted in on first touch and
+         --  madvise(MADV_DONTNEED) returns them immediately to the kernel.
+         if Size = 0 then
             return Error (ENOMEM);
          end if;
-         Base := Kernel (K.Reserve_Owned_Region, Region_Bytes (Length), 0);
-         return (if Owned_Memory_ABI.Is_Refusal_Word (Base) then Error (ENOMEM)
-                 else To_Long (Base));
+         Base := Kernel (K.Reserve_Owned_Region, Size, 0);
+         if Owned_Memory_ABI.Is_Refusal_Word (Base) then
+            return Error (ENOMEM);
+         end if;
+         if Protection /= PROT_NONE then
+            Status := Change_Range_Raw (Base, Size, Demand_Operation (Protection));
+            if Status /= 0 then
+               Ignore := Release_Region (Base, Size);
+               return (if Status = Owned_Memory_ABI.Refusal_Word (Owned_Memory_ABI.Not_Permitted)
+                       then Error (ENOTSUP)
+                       else Error (ENOMEM));
+            end if;
+         end if;
+         return To_Long (Base);
       end if;
       Base := Allocate_Region (Length);
       if Base = 0 then
@@ -1453,35 +1441,45 @@ package body CuBit.Libc_System_Calls is
             --  that touches no mapping is refused (EINVAL; Linux returns 0).
             return (if Release_Region (Bits (A), Bits (B)) then 0 else Error (EINVAL));
          when SYS_madvise =>
-            --  Advisory no-ops only. In particular no fork-related mapping
-            --  semantics: AWS-LC probes support with invalid advice.
-            --  DONTNEED does not reclaim backing: the kernel's decommit
-            --  makes a range fault until it is committed again, and Linux
-            --  programs expect to touch it at once (zero-filled).
-            return (if C in MADV_NORMAL | MADV_RANDOM | MADV_SEQUENTIAL
-                          | MADV_WILLNEED | MADV_DONTNEED | MADV_FREE
-                    then 0 else Error (EINVAL));
+            --  MADV_DONTNEED / MADV_FREE on demand-zero Owned_Memory regions
+            --  returns physical frames to the kernel immediately via Discard
+            --  while keeping demand-zero semantics (next touch faults in fresh
+            --  zero pages). Other valid advices remain advisory no-ops.
+            if C not in MADV_NORMAL | MADV_RANDOM | MADV_SEQUENTIAL
+                      | MADV_WILLNEED | MADV_DONTNEED | MADV_FREE
+            then
+               return Error (EINVAL);
+            elsif (Bits (A) and Page_Mask) /= 0 then
+               return Error (EINVAL);
+            elsif C in MADV_DONTNEED | MADV_FREE and then Bits (B) /= 0 then
+               declare
+                  Discard_Status : constant Unsigned_64 :=
+                    Change_Range_Raw (Bits (A), Bits (B), K.Discard);
+                  pragma Unreferenced (Discard_Status);
+               begin
+                  null;
+               end;
+            end if;
+            return 0;
          when SYS_mprotect =>
             if not Supported_Protection (C) then
                return Error (ENOSYS);
             end if;
             declare
-               Status : Unsigned_64 :=
-                 Change_Range_Raw (Bits (A), Bits (B), Access_Operation (C));
+               Op : constant K.Owned_Range_Operation :=
+                 (if C = PROT_NONE then K.Make_Inaccessible else Demand_Operation (C));
+               Status : constant Unsigned_64 :=
+                 Change_Range_Raw (Bits (A), Bits (B), Op);
             begin
                if Status = 0 then
                   return 0;
-               elsif Status = Owned_Memory_ABI.Refusal_Word (Owned_Memory_ABI.Not_Permitted) then
-                  return Error (ENOSYS);
-               elsif C /= PROT_NONE
+               elsif C = PROT_NONE
                  and then Status = Owned_Memory_ABI.Refusal_Word (Owned_Memory_ABI.Not_Backed)
                then
-                  Status := Open_Reserved (Bits (A), Bits (B), C);
-                  if Status = 0 then
-                     return 0;
-                  elsif Status = Owned_Memory_ABI.Refusal_Word (Owned_Memory_ABI.Not_Permitted) then
-                     return Error (ENOSYS);
-                  end if;
+                  --  PROT_NONE over an already-unbacked PROT_NONE range is a no-op.
+                  return 0;
+               elsif Status = Owned_Memory_ABI.Refusal_Word (Owned_Memory_ABI.Not_Permitted) then
+                  return Error (ENOSYS);
                end if;
                return Error (EINVAL);
             end;

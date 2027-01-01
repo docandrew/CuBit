@@ -57,6 +57,23 @@ package Process.Owned_Memory is
    procedure Release (PID : ProcessID; Base, Bytes : Unsigned_64; Success : out Boolean;
                       Why : out Owned_Memory_ABI.Refusal);
 
+   -- Demand-zero page fault handling for Owned_Memory regions marked with
+   -- Demand_Read_Only / Demand_Read_Write / Demand_Read_Execute. Explicit
+   -- regions (e.g. CuAlloc) have no Demand records and return Outside_Demand,
+   -- preserving use-after-decommit faults. Strict W^X and process frame
+   -- quotas are enforced. Caller must hold NO locks (preserves lock order:
+   -- grantLock -> Registry_Lock -> addressSpaceLock -> buddy).
+   type Fault_Decision is
+     (Outside_Demand, Mapped, Write_Denied, Execute_Denied, Out_Of_Memory);
+
+   procedure Try_Fault_Page
+     (PID      : ProcessID;
+      Addr     : Unsigned_64;
+      Write    : Boolean;
+      Execute  : Boolean;
+      Decision : out Fault_Decision;
+      Result   : out Page_Allocation_Result);
+
    -- Legacy physical mappers must hold this lock from alias admission through
    -- publication. Order: mailbox/grant -> owned-memory -> address-space -> buddy.
    procedure Lock;

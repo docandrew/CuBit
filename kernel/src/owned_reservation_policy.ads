@@ -86,12 +86,19 @@ package Owned_Reservation_Policy with SPARK_Mode => On is
    -- stay so. Never an upgrade of access.
    -- Make_Read_Execute (wire 6): strict W^X read+execute for processes that
    -- opted into owned_execute in their signed manifest; never writable+exec.
+   -- Demand_Read_Only / Demand_Read_Write / Demand_Read_Execute (wires 7..9):
+   -- install demand-zero backing over [Address, Address + Bytes) with strict
+   -- W^X access (0 physical frames committed upfront; faulted in on first
+   -- touch) and update already-committed pages in the range to that access.
    type Range_Operation is
      (Commit, Decommit, Make_Inaccessible, Make_Read_Only, Make_Read_Write, Discard,
-      Make_Read_Execute);
+      Make_Read_Execute, Demand_Read_Only, Demand_Read_Write, Demand_Read_Execute);
 
    function Is_Access_Operation (Operation : Range_Operation) return Boolean is
      (Operation in Make_Inaccessible | Make_Read_Only | Make_Read_Write | Make_Read_Execute);
+
+   function Is_Demand_Operation (Operation : Range_Operation) return Boolean is
+     (Operation in Demand_Read_Only | Demand_Read_Write | Demand_Read_Execute);
 
    -- Untrusted wire value to operation: only the seven positions decode.
    procedure Decode (Raw : Unsigned_64; Operation : out Range_Operation;
@@ -112,15 +119,17 @@ package Owned_Reservation_Policy with SPARK_Mode => On is
 
    function Access_Of (Operation : Range_Operation) return Page_Access is
      (case Operation is
-        when Make_Inaccessible => Inaccessible,
-        when Make_Read_Only    => Read_Only,
-        when Make_Read_Write   => Read_Write,
-        when Make_Read_Execute => Read_Execute,
-        when Commit | Decommit | Discard => Inaccessible)
-   with Pre  => Is_Access_Operation (Operation),
+        when Make_Inaccessible                        => Inaccessible,
+        when Make_Read_Only    | Demand_Read_Only     => Read_Only,
+        when Make_Read_Write   | Demand_Read_Write    => Read_Write,
+        when Make_Read_Execute | Demand_Read_Execute  => Read_Execute,
+        when Commit | Decommit | Discard              => Inaccessible)
+   with Pre  => Is_Access_Operation (Operation) or else Is_Demand_Operation (Operation),
         Post => not (Is_Writable (Access_Of'Result) and then Is_Executable (Access_Of'Result))
-                and then (Access_Of'Result = Read_Write) = (Operation = Make_Read_Write)
-                and then (Access_Of'Result = Read_Execute) = (Operation = Make_Read_Execute)
+                and then (Access_Of'Result = Read_Write) =
+                  (Operation in Make_Read_Write | Demand_Read_Write)
+                and then (Access_Of'Result = Read_Execute) =
+                  (Operation in Make_Read_Execute | Demand_Read_Execute)
                 and then (Access_Of'Result = Inaccessible) = (Operation = Make_Inaccessible);
 
    ---------------------------------------------------------------------------

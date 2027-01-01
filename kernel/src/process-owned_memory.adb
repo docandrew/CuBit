@@ -27,18 +27,24 @@ package body Process.Owned_Memory is
    -- (tryAddPage prepends, and a commit backs its pages upward), so
    -- First_Node is the highest page's frame and Last_Node the lowest's.
    -- Runs of a region never overlap (a commit is refused over any run).
-   type Entry_Kind is (Region, Run);
+   -- A Demand entry is a demand-zero subrange [Base, Base + Bytes) of a
+   -- region with strict W^X access Demand_Mode (0 physical frames upfront;
+   -- pages fault in on first touch via Try_Fault_Page). Explicit regions
+   -- (CuAlloc) have no Demand entries, preserving use-after-decommit faults.
+   type Entry_Kind is (Region, Run, Demand);
    subtype Slot is Positive range 1 .. 65_536;
    type Entry_Record is record
       Status : Phase := Empty;
       Kind : Entry_Kind := Region;
-      Parent : Natural range 0 .. Slot'Last := 0;    -- a run's region
+      Parent : Natural range 0 .. Slot'Last := 0;    -- a run's or demand's region
       Owner : ProcessID := NO_PROCESS;
       Generation : Capabilities.Generation := 0;
       Region_ID : Unsigned_64 := 0;
       Base, Bytes : Unsigned_64 := 0;                -- a run's Bytes: Count pages
       Count : Natural := 0;
       First_Node, Last_Node : FrameLists.NodePtr := null;
+      -- Demand-zero access mode (Demand entries only; never RWX).
+      Demand_Mode  : Policy.Page_Access := Policy.Inaccessible;
       -- Kernel-verified read-only seal (Region only): non-zero solely while
       -- every page of the region is committed, hardware read-only, and
       -- unpinned. Mutation_Seq increments on every range mutation or writable
@@ -257,8 +263,46 @@ package body Process.Owned_Memory is
    function Is_Run_Of (Item : Entry_Record; Region_Index : Slot) return Boolean is
      (Item.Status /= Empty and then Item.Kind = Run and then Item.Parent = Region_Index);
 
+   function Is_Demand_Of (Item : Entry_Record; Region_Index : Slot) return Boolean is
+     (Item.Status = Live and then Item.Kind = Demand and then Item.Parent = Region_Index);
+
    function Cuts (Item : Entry_Record; Address, Bytes : Unsigned_64) return Boolean is
      (Item.Count > 0 and then Policy.Overlaps (Item.Base, Policy.Page_Count (Item.Count), Address, Bytes));
+
+   function Cuts_Demand (Item : Entry_Record; Address, Bytes : Unsigned_64) return Boolean is
+     (Item.Kind = Demand and then Item.Bytes > 0 and then Bytes > 0
+      and then Address < Item.Base + Item.Bytes and then Item.Base < Address + Bytes);
+
+   function Has_Demand_Overlap
+     (PID : ProcessID; Region_Index : Slot; Address, Bytes : Unsigned_64) return Boolean is
+   begin
+      for I of Records.Iterate (Tables(PID)'Access) loop
+         if Is_Demand_Of (Entries(PID, I).Value.all, Region_Index)
+           and then Cuts_Demand (Entries(PID, I).Value.all, Address, Bytes)
+         then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Has_Demand_Overlap;
+
+   function Is_Demand_Page
+     (PID : ProcessID; Region_Index : Slot; Page_Addr : Unsigned_64) return Boolean is
+   begin
+      for I of Records.Iterate (Tables(PID)'Access) loop
+         declare
+            Item : Entry_Record renames Entries(PID, I).Value.all;
+         begin
+            if Is_Demand_Of (Item, Region_Index)
+              and then Page_Addr >= Item.Base
+              and then Page_Addr - Item.Base < Item.Bytes
+            then
+               return True;
+            end if;
+         end;
+      end loop;
+      return False;
+   end Is_Demand_Page;
 
    -- The lowest free range of Bytes in the aperture whose base is a
    -- multiple of Alignment (a page multiple), or 0. Runs lie inside their
@@ -417,6 +461,123 @@ package body Process.Owned_Memory is
              when Page_Added | Physical_Memory_Exhausted | Tracking_Storage_Exhausted |
                   Page_Table_Exhausted => Owned_Memory_ABI.Out_Of_Memory));
 
+   -- Remove/split any Demand entries of Region_Index overlapping [Address, Address + Bytes).
+   procedure Clear_Demand
+     (PID : ProcessID; Region_Index : Slot; Address, Bytes : Unsigned_64;
+      Success : out Boolean)
+   is
+      Range_End : constant Unsigned_64 := Address + Bytes;
+      Middle_Base : Unsigned_64 := 0;
+      Middle_Bytes : Unsigned_64 := 0;
+      Middle_Mode : Policy.Page_Access := Policy.Inaccessible;
+      Spare : Records.Id := 0;
+   begin
+      Success := False;
+      for I of Records.Iterate (Tables(PID)'Access) loop
+         declare
+            Item : Entry_Record renames Entries(PID, I).Value.all;
+         begin
+            if Is_Demand_Of (Item, Region_Index) and then Cuts_Demand (Item, Address, Bytes) then
+               if Item.Base < Address and then Range_End < Item.Base + Item.Bytes then
+                  Middle_Base := Range_End;
+                  Middle_Bytes := (Item.Base + Item.Bytes) - Range_End;
+                  Middle_Mode := Item.Demand_Mode;
+                  exit;
+               end if;
+            end if;
+         end;
+      end loop;
+      if Middle_Base /= 0 then
+         Records.Insert (Tables(PID), Middle_Base,
+           (Status => Building, Kind => Demand, Parent => Region_Index, Owner => PID,
+            Generation => generationOf (PID), Region_ID => New_Region_ID,
+            Base => Middle_Base, Bytes => Middle_Bytes, Demand_Mode => Middle_Mode,
+            others => <>), Spare);
+         if Spare = 0 then
+            Last_Refusal := No_Run_Record;
+            return;
+         end if;
+      end if;
+      for I of Records.Iterate (Tables(PID)'Access) loop
+         declare
+            Item : Entry_Record renames Entries(PID, I).Value.all;
+         begin
+            if Is_Demand_Of (Item, Region_Index) and then Cuts_Demand (Item, Address, Bytes) then
+               declare
+                  Item_End : constant Unsigned_64 := Item.Base + Item.Bytes;
+               begin
+                  if Item.Base >= Address and then Item_End <= Range_End then
+                     Records.Release (Tables(PID), I);
+                  elsif Item.Base < Address and then Range_End < Item_End then
+                     Item.Bytes := Address - Item.Base;
+                     Entries(PID, Spare).Status := Live;
+                     exit;
+                  elsif Item.Base < Address then
+                     Item.Bytes := Address - Item.Base;
+                  else
+                     Item.Base := Range_End;
+                     Item.Bytes := Item_End - Range_End;
+                  end if;
+               end;
+            end if;
+         end;
+      end loop;
+      if Spare /= 0 and then Entries(PID, Spare).Status = Building then
+         Records.Release (Tables(PID), Spare);
+      end if;
+      Success := True;
+   end Clear_Demand;
+
+   -- Install Demand_Mode over [Address, Address + Bytes), coalescing with
+   -- adjacent Demand entries of the same mode so record count stays bounded.
+   procedure Set_Demand
+     (PID : ProcessID; Region_Index : Slot; Address, Bytes : Unsigned_64;
+      Mode : Policy.Page_Access; Success : out Boolean)
+   is
+      Range_End : constant Unsigned_64 := Address + Bytes;
+      Lower_Idx, Upper_Idx : Natural := 0;
+      Fresh : Records.Id := 0;
+   begin
+      Clear_Demand (PID, Region_Index, Address, Bytes, Success);
+      if not Success then
+         return;
+      end if;
+      for I of Records.Iterate (Tables(PID)'Access) loop
+         declare
+            Item : Entry_Record renames Entries(PID, I).Value.all;
+         begin
+            if Is_Demand_Of (Item, Region_Index) and then Item.Demand_Mode = Mode then
+               if Item.Base + Item.Bytes = Address then
+                  Lower_Idx := I;
+               elsif Item.Base = Range_End then
+                  Upper_Idx := I;
+               end if;
+            end if;
+         end;
+      end loop;
+      if Lower_Idx /= 0 and then Upper_Idx /= 0 then
+         Entries(PID, Lower_Idx).Bytes :=
+           Entries(PID, Lower_Idx).Bytes + Bytes + Entries(PID, Upper_Idx).Bytes;
+         Records.Release (Tables(PID), Upper_Idx);
+      elsif Lower_Idx /= 0 then
+         Entries(PID, Lower_Idx).Bytes := Entries(PID, Lower_Idx).Bytes + Bytes;
+      elsif Upper_Idx /= 0 then
+         Entries(PID, Upper_Idx).Base := Address;
+         Entries(PID, Upper_Idx).Bytes := Entries(PID, Upper_Idx).Bytes + Bytes;
+      else
+         Records.Insert (Tables(PID), Address,
+           (Status => Live, Kind => Demand, Parent => Region_Index, Owner => PID,
+            Generation => generationOf (PID), Region_ID => New_Region_ID,
+            Base => Address, Bytes => Bytes, Demand_Mode => Mode, others => <>), Fresh);
+         if Fresh = 0 then
+            Last_Refusal := No_Run_Record;
+            Success := False;
+            return;
+         end if;
+      end if;
+      Success := True;
+   end Set_Demand;
+
    procedure Commit (PID : ProcessID; Region_Index : Slot; Address, Bytes : Unsigned_64;
                      Success : out Boolean) is
       Index : Records.Id := 0;
@@ -559,7 +720,8 @@ package body Process.Owned_Memory is
    -- every failure. Existing grants are unchanged.
    procedure Set_Access (PID : ProcessID; Region_Index : Slot; Address, Bytes : Unsigned_64;
                          Wanted : Policy.Page_Access; Success : out Boolean;
-                         All_Unpinned : in out Boolean) is
+                         All_Unpinned : in out Boolean;
+                         Require_Full_Coverage : Boolean := True) is
       -- Strict W^X: never writable and executable simultaneously.
       Selected : constant Virtmem.Regions.Access_Mode :=
         (case Wanted is
@@ -616,7 +778,7 @@ package body Process.Owned_Memory is
             end if;
          end;
       end loop;
-      if Bytes_Of (Covered) /= Bytes then
+      if Require_Full_Coverage and then Bytes_Of (Covered) /= Bytes then
          Last_Refusal := Not_Backed_Range;
          return;
       end if;
@@ -715,8 +877,90 @@ package body Process.Owned_Memory is
             " reason=" & Name (Last_Refusal) &
             (if Last_Refusal = Page_Refused then " page=" & Name (Last_Page_Result) else "") &
             " refusals=" & Natural'Image (Seen));
+         if Last_Refusal = Page_Refused
+           and then Last_Page_Result = Physical_Memory_Exhausted
+           and then (Seen = 1 or else Seen mod Refusal_Sample = 0)
+         then
+            TextIO.println
+              ("owned-memory: physical-memory-exhausted free-frames=" &
+               Natural'Image (BuddyAllocator.getFreeFrames));
+            for Holder in ProcessID loop
+               if proctab (Holder).frames.length > 0 then
+                  TextIO.println
+                    ("  frames=" & Natural'Image (proctab (Holder).frames.length) &
+                     " pid=" & Natural'Image (Holder) &
+                     " " & proctab (Holder).name);
+               end if;
+            end loop;
+         end if;
       end if;
    end Report_Refused_Commit;
+
+   -- Drop committed runs of [Address, Address + Bytes) in bounded steps while
+   -- preserving Demand entries (used by Discard_Range for demand-zero MADV_DONTNEED).
+   procedure Decommit_Runs_Only
+     (PID : ProcessID; Address, Bytes : Unsigned_64;
+      Success : out Boolean; Why : out Owned_Memory_ABI.Refusal)
+   is
+      Pages_Per_Range_Step : constant := 4096;
+      Step_Bytes : constant Unsigned_64 := Pages_Per_Range_Step * Page;
+      Top, Step_Base : Unsigned_64;
+      Region_Index : Natural;
+      Step_OK : Boolean;
+   begin
+      Success := False;
+      Why := Owned_Memory_ABI.Invalid_Range;
+      if PID = NO_PROCESS or else Bytes = 0 or else Bytes mod Page /= 0
+        or else Address mod Page /= 0 or else Address > Unsigned_64'Last - Bytes
+      then
+         return;
+      end if;
+      Top := Address + Bytes;
+      loop
+         Step_Base := (if Top - Address > Step_Bytes then Top - Step_Bytes else Address);
+         Spinlocks.enterCriticalSection (grantLock);
+         Lock;
+         lockAddressSpace (PID);
+         Region_Index := 0;
+         Step_OK := False;
+         if proctab(PID).admitted then
+            for I of Records.Iterate (Tables(PID)'Access) loop
+               declare
+                  Item : Entry_Record renames Entries(PID, I).Value.all;
+               begin
+                  if Item.Status = Live and then Item.Kind = Region and then Item.Owner = PID
+                    and then Item.Generation = generationOf (PID)
+                    and then Policy.Within (Item.Base, Item.Bytes, Step_Base, Top - Step_Base)
+                  then
+                     Region_Index := I;
+                     exit;
+                  end if;
+               end;
+            end loop;
+         end if;
+         Last_Refusal := (if Region_Index /= 0 then No_Refusal
+                          elsif not proctab(PID).admitted then Process_Gone else No_Region);
+         if Region_Index /= 0 then
+            Entries(PID, Region_Index).RO_Seal_ID := 0;
+            Entries(PID, Region_Index).Mutation_Seq :=
+              Entries(PID, Region_Index).Mutation_Seq + 1;
+            Decommit (PID, Region_Index, Step_Base, Top - Step_Base, Step_OK);
+         end if;
+         if not Step_OK then
+            Why := To_ABI (Last_Refusal, Last_Page_Result);
+         end if;
+         unlockAddressSpace (PID);
+         Unlock;
+         Spinlocks.exitCriticalSection (grantLock);
+         if not Step_OK then
+            return;
+         end if;
+         exit when Step_Base = Address;
+         Top := Step_Base;
+         Interrupt_Windows.Open (Hold_Us => Interrupt_Windows.Lock_Break_Us);
+      end loop;
+      Success := True;
+   end Decommit_Runs_Only;
 
    procedure Discard_Range (PID : ProcessID; Address, Bytes : Unsigned_64;
                             Success : out Boolean; Why : out Owned_Memory_ABI.Refusal);
@@ -741,7 +985,9 @@ package body Process.Owned_Memory is
       Frames : Natural := 0;
       Is_Commit : constant Boolean := Policy."=" (Operation, Policy.Commit);
       Is_Make_RO : constant Boolean := Policy."=" (Operation, Policy.Make_Read_Only);
+      Is_Demand : constant Boolean := Policy.Is_Demand_Operation (Operation);
       Short : Boolean := False;
+      Fast_Unbacked : Boolean := False;
       Seal_Candidate : Boolean := Is_Make_RO;
       Seal_Region_Index : Natural := 0;
       Seal_Region_ID : Unsigned_64 := 0;
@@ -788,12 +1034,18 @@ package body Process.Owned_Memory is
                end if;
             else
                declare
-                  Range_OK  : Boolean;
-                  Range_Why : Commit_Refusal;
+                  Range_OK   : Boolean;
+                  Range_Why  : Commit_Refusal;
+                  Has_Demand : constant Boolean :=
+                    Has_Demand_Overlap (PID, Region_Index, Address, Bytes);
+                  Need_Full  : constant Boolean :=
+                    not Policy."=" (Operation, Policy.Decommit)
+                    and then not Is_Demand
+                    and then not (Policy."=" (Operation, Policy.Make_Inaccessible) and then Has_Demand);
                begin
                   Check_Range_Acceptable
                     (PID, Region_Index, Address, Bytes,
-                     Covered => not Policy."=" (Operation, Policy.Decommit),
+                     Covered => Need_Full,
                      OK      => Range_OK,
                      Why     => Range_Why);
                   if not Range_OK then
@@ -846,8 +1098,30 @@ package body Process.Owned_Memory is
                      Commit (PID, Region_Index, From, Length, Success);
                   end if;
                when Policy.Decommit =>
-                  Decommit (PID, Region_Index, From, Length, Success);
-               when Policy.Make_Inaccessible | Policy.Make_Read_Only | Policy.Make_Read_Write =>
+                  declare
+                     Demand_OK : Boolean;
+                  begin
+                     Decommit (PID, Region_Index, From, Length, Success);
+                     if Success then
+                        Clear_Demand (PID, Region_Index, From, Length, Demand_OK);
+                        Success := Demand_OK;
+                     end if;
+                  end;
+               when Policy.Make_Inaccessible =>
+                  declare
+                     Has_Demand : constant Boolean :=
+                       Has_Demand_Overlap (PID, Region_Index, From, Length);
+                     Demand_OK : Boolean;
+                  begin
+                     Set_Access (PID, Region_Index, From, Length, Policy.Inaccessible,
+                                 Success, Seal_All_Unpinned,
+                                 Require_Full_Coverage => not Has_Demand);
+                     if Success and then Has_Demand then
+                        Clear_Demand (PID, Region_Index, From, Length, Demand_OK);
+                        Success := Demand_OK;
+                     end if;
+                  end;
+               when Policy.Make_Read_Only | Policy.Make_Read_Write =>
                   Set_Access (PID, Region_Index, From, Length, Policy.Access_Of (Operation),
                               Success, Seal_All_Unpinned);
                when Policy.Make_Read_Execute =>
@@ -856,6 +1130,25 @@ package body Process.Owned_Memory is
                   else
                      Set_Access (PID, Region_Index, From, Length, Policy.Read_Execute,
                                  Success, Seal_All_Unpinned);
+                  end if;
+               when Policy.Demand_Read_Only | Policy.Demand_Read_Write | Policy.Demand_Read_Execute =>
+                  if Policy."=" (Operation, Policy.Demand_Read_Execute)
+                    and then not proctab(PID).allowOwnedExecute
+                  then
+                     Last_Refusal := Execute_Not_Permitted;
+                  else
+                     declare
+                        Mode : constant Policy.Page_Access := Policy.Access_Of (Operation);
+                        Demand_OK : Boolean;
+                     begin
+                        Set_Access (PID, Region_Index, From, Length, Mode,
+                                    Success, Seal_All_Unpinned,
+                                    Require_Full_Coverage => False);
+                        if Success then
+                           Set_Demand (PID, Region_Index, From, Length, Mode, Demand_OK);
+                           Success := Demand_OK;
+                        end if;
+                     end;
                   end if;
                when Policy.Discard =>
                   -- Discard_Range's own steps; never a locked attempt.
@@ -944,16 +1237,49 @@ package body Process.Owned_Memory is
          Locked_Attempt (Address, Bytes, Last_Attempt => True,
                          First_Step => False, Seal_Start => True);
       else
-         Top := Address + Bytes;
-         loop
-            Step_Base := (if Top - Address > Step_Bytes then Top - Step_Bytes else Address);
-            Locked_Attempt (Step_Base, Top - Step_Base, Last_Attempt => True,
-                            First_Step => Top = Address + Bytes,
-                            Seal_Start => Top = Address + Bytes);
-            exit when not Success or else Step_Base = Address;
-            Top := Step_Base;
-            Interrupt_Windows.Open (Hold_Us => Interrupt_Windows.Lock_Break_Us);
-         end loop;
+         -- Fast O(1) path for large unbacked Demand / Decommit / Make_Inaccessible
+         -- ranges (e.g. 512 MiB or 64 GiB reservations with zero committed runs):
+         -- avoids looping in 16 MiB steps when there are no PTEs to touch.
+         if Is_Demand or else Policy."=" (Operation, Policy.Decommit)
+           or else Policy."=" (Operation, Policy.Make_Inaccessible)
+         then
+            Spinlocks.enterCriticalSection (grantLock);
+            Lock;
+            lockAddressSpace (PID);
+            if proctab(PID).admitted then
+               for I of Records.Iterate (Tables(PID)'Access) loop
+                  declare
+                     Item : Entry_Record renames Entries(PID, I).Value.all;
+                  begin
+                     if Item.Status = Live and then Item.Kind = Region and then Item.Owner = PID
+                       and then Item.Generation = generationOf (PID)
+                       and then Policy.Within (Item.Base, Item.Bytes, Address, Bytes)
+                     then
+                        Fast_Unbacked := not Range_Backed (PID, I, Address, Bytes);
+                        exit;
+                     end if;
+                  end;
+               end loop;
+            end if;
+            unlockAddressSpace (PID);
+            Unlock;
+            Spinlocks.exitCriticalSection (grantLock);
+         end if;
+         if Fast_Unbacked then
+            Locked_Attempt (Address, Bytes, Last_Attempt => True,
+                            First_Step => False, Seal_Start => True);
+         else
+            Top := Address + Bytes;
+            loop
+               Step_Base := (if Top - Address > Step_Bytes then Top - Step_Bytes else Address);
+               Locked_Attempt (Step_Base, Top - Step_Base, Last_Attempt => True,
+                               First_Step => Top = Address + Bytes,
+                               Seal_Start => Top = Address + Bytes);
+               exit when not Success or else Step_Base = Address;
+               Top := Step_Base;
+               Interrupt_Windows.Open (Hold_Us => Interrupt_Windows.Lock_Break_Us);
+            end loop;
+         end if;
       end if;
 
       -- Stamp a monotonic kernel read-only seal if the whole region was
@@ -1023,6 +1349,7 @@ package body Process.Owned_Memory is
       Touched : Boolean := False;
       Seg_Base, Seg_Bytes : Unsigned_64;
       Seg_Access : Virtmem.Regions.Access_Mode;
+      Seg_Is_Demand : Boolean := False;
       Found_Region : Boolean;
       Changed : Boolean;
 
@@ -1052,6 +1379,7 @@ package body Process.Owned_Memory is
          Mapped : Boolean;
       begin
          Seg_Bytes := 0;
+         Seg_Is_Demand := False;
          Found_Region := False;
          Seg_Access := Virtmem.Regions.Read_Write;
          -- The highest live region overlapping [Address, Cursor).
@@ -1107,8 +1435,9 @@ package body Process.Owned_Memory is
            (addrtab(proctab(PID).pgTable), Integer_Address (Page_Address),
             Virtmem.PFN (Node.element / 4096), Seg_Access, Mapped);
          if not Mapped then return; end if;
-         -- Down while the access stays the same, within the run, the range
-         -- and the step's bound.
+         Seg_Is_Demand := Is_Demand_Page (PID, Region_Index, Page_Address);
+         -- Down while the access and demand-zero state stay the same, within
+         -- the run, the range and the step's bound.
          Seg_Bytes := Page;
          loop
             exit when Page_Address <= Unsigned_64'Max (Low, Run_Base)
@@ -1118,7 +1447,8 @@ package body Process.Owned_Memory is
             Virtmem.Regions.Current_Access
               (addrtab(proctab(PID).pgTable), Integer_Address (Page_Address - Page),
                Virtmem.PFN (Node.element / 4096), Mode, Mapped);
-            exit when not Mapped or else Virtmem.Regions."/=" (Mode, Seg_Access);
+            exit when not Mapped or else Virtmem.Regions."/=" (Mode, Seg_Access)
+              or else Is_Demand_Page (PID, Region_Index, Page_Address - Page) /= Seg_Is_Demand;
             Page_Address := Page_Address - Page;
             Seg_Bytes := Seg_Bytes + Page;
          end loop;
@@ -1147,13 +1477,21 @@ package body Process.Owned_Memory is
          Touched := Touched or else Found_Region;
          exit when not Found_Region;
          if Seg_Bytes > 0 then
-            Change_Range (PID, Seg_Base, Seg_Bytes, Policy.Decommit, Changed, Why);
-            if not Changed then return; end if;
-            Change_Range (PID, Seg_Base, Seg_Bytes, Policy.Commit, Changed, Why);
-            if not Changed then return; end if;
-            if Virtmem.Regions."/=" (Seg_Access, Virtmem.Regions.Read_Write) then
-               Change_Range (PID, Seg_Base, Seg_Bytes, Operation_Of (Seg_Access), Changed, Why);
+            if Seg_Is_Demand then
+               -- Demand-zero MADV_DONTNEED / MADV_FREE: return physical frames
+               -- immediately while keeping the Demand entry intact so any
+               -- future touch faults in fresh zero pages on demand.
+               Decommit_Runs_Only (PID, Seg_Base, Seg_Bytes, Changed, Why);
                if not Changed then return; end if;
+            else
+               Change_Range (PID, Seg_Base, Seg_Bytes, Policy.Decommit, Changed, Why);
+               if not Changed then return; end if;
+               Change_Range (PID, Seg_Base, Seg_Bytes, Policy.Commit, Changed, Why);
+               if not Changed then return; end if;
+               if Virtmem.Regions."/=" (Seg_Access, Virtmem.Regions.Read_Write) then
+                  Change_Range (PID, Seg_Base, Seg_Bytes, Operation_Of (Seg_Access), Changed, Why);
+                  if not Changed then return; end if;
+               end if;
             end if;
             Cursor := Seg_Base;
             Interrupt_Windows.Open (Hold_Us => Interrupt_Windows.Lock_Break_Us);
@@ -1261,6 +1599,11 @@ package body Process.Owned_Memory is
          Done := False;
          Failed := False;
          if Child = 0 then
+            for I of Records.Iterate (Tables(PID)'Access) loop
+               if Is_Demand_Of (Entries(PID, I).Value.all, Region_Index) then
+                  Records.Release (Tables(PID), I);
+               end if;
+            end loop;
             Records.Release (Tables(PID), Region_Index);
             Done := True;
             return;
@@ -1471,7 +1814,8 @@ package body Process.Owned_Memory is
                      return;
                   end if;
                   for I of Records.Iterate (Tables(PID)'Access) loop
-                     if Is_Run_Of (Entries(PID, I).Value.all, Region_Index)
+                     if (Is_Run_Of (Entries(PID, I).Value.all, Region_Index)
+                         or else Is_Demand_Of (Entries(PID, I).Value.all, Region_Index))
                        and then Entries(PID, I).Base >= Upper_Base
                      then
                         Entries(PID, I).Parent := Spare;
@@ -1506,7 +1850,9 @@ package body Process.Owned_Memory is
                      return;
                   end if;
                   for I of Records.Iterate (Tables(PID)'Access) loop
-                     if Is_Run_Of (Entries(PID, I).Value.all, Region_Index) then
+                     if Is_Run_Of (Entries(PID, I).Value.all, Region_Index)
+                       or else Is_Demand_Of (Entries(PID, I).Value.all, Region_Index)
+                     then
                         Entries(PID, I).Parent := Moved;
                      end if;
                   end loop;
@@ -1565,6 +1911,265 @@ package body Process.Owned_Memory is
          Release_Range (PID, Base, Bytes, Success, Why);
       end if;
    end Release;
+
+   procedure Try_Fault_Page
+     (PID      : ProcessID;
+      Addr     : Unsigned_64;
+      Write    : Boolean;
+      Execute  : Boolean;
+      Decision : out Fault_Decision;
+      Result   : out Page_Allocation_Result)
+   is
+      Fault_Cluster_Pages : constant Unsigned_64 := 4;  --  16 KiB cluster
+      Fault_Cluster_Bytes : constant Unsigned_64 := Fault_Cluster_Pages * Page;
+      Page_Addr           : constant Unsigned_64 := Addr and not (Page - 1);
+
+      Region_Index : Natural := 0;
+      Demand_Base  : Unsigned_64 := 0;
+      Demand_End   : Unsigned_64 := 0;
+      Mode         : Policy.Page_Access := Policy.Inaccessible;
+      Cluster_Base : Unsigned_64 := Page_Addr;
+      Cluster_End  : Unsigned_64 := Page_Addr + Page;
+
+      procedure Locate_Demand (Found : out Boolean) is
+      begin
+         Found := False;
+         Region_Index := 0;
+         if not proctab(PID).admitted then
+            return;
+         end if;
+         for I of Records.Iterate (Tables(PID)'Access) loop
+            declare
+               Item : Entry_Record renames Entries(PID, I).Value.all;
+            begin
+               if Item.Status = Live and then Item.Kind = Region
+                 and then Item.Owner = PID and then Item.Generation = generationOf (PID)
+                 and then Page_Addr >= Item.Base
+                 and then Page_Addr - Item.Base < Item.Bytes
+               then
+                  Region_Index := I;
+                  exit;
+               end if;
+            end;
+         end loop;
+         if Region_Index = 0 then
+            return;
+         end if;
+         for I of Records.Iterate (Tables(PID)'Access) loop
+            declare
+               Item : Entry_Record renames Entries(PID, I).Value.all;
+            begin
+               if Is_Demand_Of (Item, Region_Index)
+                 and then Page_Addr >= Item.Base
+                 and then Page_Addr - Item.Base < Item.Bytes
+               then
+                  Demand_Base := Item.Base;
+                  Demand_End := Item.Base + Item.Bytes;
+                  Mode := Item.Demand_Mode;
+                  Found := True;
+                  return;
+               end if;
+            end;
+         end loop;
+      end Locate_Demand;
+
+      procedure Clip_Cluster is
+         Aligned_Base : constant Unsigned_64 := Page_Addr and not (Fault_Cluster_Bytes - 1);
+      begin
+         Cluster_Base := Unsigned_64'Max (Aligned_Base, Demand_Base);
+         Cluster_End  := Unsigned_64'Min (Aligned_Base + Fault_Cluster_Bytes, Demand_End);
+         -- Never overlap an already-committed Run; keep Page_Addr inside.
+         for I of Records.Iterate (Tables(PID)'Access) loop
+            declare
+               Item : Entry_Record renames Entries(PID, I).Value.all;
+            begin
+               if Is_Run_Of (Item, Region_Index) and then Item.Count > 0 then
+                  declare
+                     R_Base : constant Unsigned_64 := Item.Base;
+                     R_End  : constant Unsigned_64 := Item.Base + Bytes_Of (Item.Count);
+                  begin
+                     if R_End <= Page_Addr then
+                        if R_End > Cluster_Base then
+                           Cluster_Base := R_End;
+                        end if;
+                     elsif R_Base >= Page_Addr + Page then
+                        if R_Base < Cluster_End then
+                           Cluster_End := R_Base;
+                        end if;
+                     end if;
+                  end;
+               end if;
+            end;
+         end loop;
+         if Cluster_Base > Page_Addr or else Cluster_End < Page_Addr + Page then
+            Cluster_Base := Page_Addr;
+            Cluster_End  := Page_Addr + Page;
+         end if;
+      end Clip_Cluster;
+
+      Found      : Boolean := False;
+      Existing   : Virtmem.PhysAddress := 0;
+      Cur_Mode   : Virtmem.Regions.Access_Mode := Virtmem.Regions.Inaccessible;
+      Cur_Mapped : Boolean := False;
+      Committed  : Boolean := False;
+      Access_OK  : Boolean := False;
+      Unpinned   : Boolean := True;
+      Prep_Count : Natural := 1;
+   begin
+      Decision := Outside_Demand;
+      Result   := Page_Added;
+      if PID = NO_PROCESS or else Addr < Owned_Memory_Layout.First
+        or else Addr >= Owned_Memory_Layout.Limit
+      then
+         return;
+      end if;
+
+      -- Pass 1: inspect Demand entry and clip cluster under locks.
+      Spinlocks.enterCriticalSection (grantLock);
+      Lock;
+      lockAddressSpace (PID);
+      Locate_Demand (Found);
+      if not Found then
+         unlockAddressSpace (PID);
+         Unlock;
+         Spinlocks.exitCriticalSection (grantLock);
+         return;
+      end if;
+      if Write and then Mode /= Policy.Read_Write then
+         Decision := Write_Denied;
+         unlockAddressSpace (PID);
+         Unlock;
+         Spinlocks.exitCriticalSection (grantLock);
+         return;
+      end if;
+      if Execute and then (Mode /= Policy.Read_Execute or else not proctab(PID).allowOwnedExecute) then
+         Decision := Execute_Denied;
+         unlockAddressSpace (PID);
+         Unlock;
+         Spinlocks.exitCriticalSection (grantLock);
+         return;
+      end if;
+      Existing := Virtmem.tableWalk
+        (Integer_Address (Page_Addr), addrtab(proctab(PID).pgTable), Allow_Big => True);
+      if Existing /= 0 then
+         Virtmem.Regions.Current_Access
+           (addrtab(proctab(PID).pgTable), Integer_Address (Page_Addr),
+            Virtmem.PFN (Existing / 4096), Cur_Mode, Cur_Mapped);
+         if Cur_Mapped
+           and then (if Write then Virtmem.Regions."=" (Cur_Mode, Virtmem.Regions.Read_Write)
+                     elsif Execute then Virtmem.Regions."=" (Cur_Mode, Virtmem.Regions.Read_Execute)
+                     else Virtmem.Regions."/=" (Cur_Mode, Virtmem.Regions.Inaccessible))
+         then
+            Decision := Mapped;
+         elsif Write then
+            Decision := Write_Denied;
+         else
+            Decision := Execute_Denied;
+         end if;
+         unlockAddressSpace (PID);
+         Unlock;
+         Spinlocks.exitCriticalSection (grantLock);
+         return;
+      end if;
+      Clip_Cluster;
+      Prep_Count := Natural ((Cluster_End - Cluster_Base) / Page);
+      unlockAddressSpace (PID);
+      Unlock;
+      Spinlocks.exitCriticalSection (grantLock);
+
+      -- Prepare clean zeroed frames unlocked (zero lock contention).
+      Process_Pool.Prepare (Prep_Count);
+
+      -- Pass 2: re-validate and commit under locks.
+      Spinlocks.enterCriticalSection (grantLock);
+      Lock;
+      lockAddressSpace (PID);
+      Locate_Demand (Found);
+      if not Found then
+         unlockAddressSpace (PID);
+         Unlock;
+         Spinlocks.exitCriticalSection (grantLock);
+         return;
+      end if;
+      if Write and then Mode /= Policy.Read_Write then
+         Decision := Write_Denied;
+         unlockAddressSpace (PID);
+         Unlock;
+         Spinlocks.exitCriticalSection (grantLock);
+         return;
+      end if;
+      if Execute and then (Mode /= Policy.Read_Execute or else not proctab(PID).allowOwnedExecute) then
+         Decision := Execute_Denied;
+         unlockAddressSpace (PID);
+         Unlock;
+         Spinlocks.exitCriticalSection (grantLock);
+         return;
+      end if;
+      Existing := Virtmem.tableWalk
+        (Integer_Address (Page_Addr), addrtab(proctab(PID).pgTable), Allow_Big => True);
+      if Existing /= 0 then
+         Virtmem.Regions.Current_Access
+           (addrtab(proctab(PID).pgTable), Integer_Address (Page_Addr),
+            Virtmem.PFN (Existing / 4096), Cur_Mode, Cur_Mapped);
+         if Cur_Mapped
+           and then (if Write then Virtmem.Regions."=" (Cur_Mode, Virtmem.Regions.Read_Write)
+                     elsif Execute then Virtmem.Regions."=" (Cur_Mode, Virtmem.Regions.Read_Execute)
+                     else Virtmem.Regions."/=" (Cur_Mode, Virtmem.Regions.Inaccessible))
+         then
+            Decision := Mapped;
+         elsif Write then
+            Decision := Write_Denied;
+         else
+            Decision := Execute_Denied;
+         end if;
+         unlockAddressSpace (PID);
+         Unlock;
+         Spinlocks.exitCriticalSection (grantLock);
+         return;
+      end if;
+      Clip_Cluster;
+      if Range_Backed (PID, Region_Index, Cluster_Base, Cluster_End - Cluster_Base) then
+         Cluster_Base := Page_Addr;
+         Cluster_End  := Page_Addr + Page;
+      end if;
+      Entries(PID, Region_Index).RO_Seal_ID := 0;
+      Entries(PID, Region_Index).Mutation_Seq :=
+        Entries(PID, Region_Index).Mutation_Seq + 1;
+      Commit (PID, Region_Index, Cluster_Base, Cluster_End - Cluster_Base, Committed);
+      if not Committed and then Cluster_End - Cluster_Base > Page then
+         -- Tight memory fallback: commit just the single faulted page.
+         Cluster_Base := Page_Addr;
+         Cluster_End  := Page_Addr + Page;
+         Commit (PID, Region_Index, Cluster_Base, Page, Committed);
+      end if;
+      if not Committed then
+         Result := (if Last_Refusal = Page_Refused then Last_Page_Result
+                    elsif Last_Refusal = No_Tracking_Capacity then Frame_Tracking_Full
+                    else Physical_Memory_Exhausted);
+         Decision := Out_Of_Memory;
+         unlockAddressSpace (PID);
+         Unlock;
+         Spinlocks.exitCriticalSection (grantLock);
+         return;
+      end if;
+      if Mode /= Policy.Read_Write then
+         -- Strict W^X: tighten Read_Only or Read_Execute before returning to user.
+         Set_Access (PID, Region_Index, Cluster_Base, Cluster_End - Cluster_Base,
+                     Mode, Access_OK, Unpinned);
+         if not Access_OK then
+            Decision := Out_Of_Memory;
+            Result   := Page_Table_Exhausted;
+            unlockAddressSpace (PID);
+            Unlock;
+            Spinlocks.exitCriticalSection (grantLock);
+            return;
+         end if;
+      end if;
+      Decision := Mapped;
+      unlockAddressSpace (PID);
+      Unlock;
+      Spinlocks.exitCriticalSection (grantLock);
+   end Try_Fault_Page;
 
    procedure Forget_Exited (PID : ProcessID; Retired : out Natural) is
    begin
