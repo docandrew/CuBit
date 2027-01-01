@@ -79,7 +79,8 @@ class Images(unittest.TestCase):
         return realizer.prepare(self.catalog, self.profile, inputs or {}, root=self.root, **kwargs)
 
     def test_existing_membership_preserved(self):
-        stage1 = {"devmgr.svc", "filesystem.svc", "ramdisk.drv", "ata.drv", "nvme.drv",
+        stage1 = {"devmgr.svc", "filesystem.svc", "extfs.svc", "fat32.svc",
+                  "ramdisk.drv", "ata.drv", "nvme.drv",
                   "netstack.svc", "virtio-net.drv", "virtio-gpu.drv", "hda.drv",
                   "mixer.svc", "ps2.drv", "xhci.drv", "config.svc", "netmgr.svc", "procmgr.svc"}
         for name in ("development-initrd", "cubit-live"):
@@ -95,7 +96,8 @@ class Images(unittest.TestCase):
                         bootstrap)
                 else:
                     self.assertEqual(header[1], "OPTICAL_IMAGE")
-                    self.assertEqual(bootstrap, {"devmgr.svc", "filesystem.svc", "ramdisk.drv", "ps2.drv",
+                    self.assertEqual(bootstrap, {"devmgr.svc", "filesystem.svc", "extfs.svc", "fat32.svc",
+                                                "ramdisk.drv", "ps2.drv",
                                                 "xhci.drv", "ata.drv", "nvme.drv", "virtio-input.drv",
                                                 "system.ccl", "init.ccl", "live-rw.ext2"})
                     apps = {row[5].removeprefix("apps/") for row in rows if row[5].startswith("apps/")}
@@ -122,7 +124,7 @@ class Images(unittest.TestCase):
         self.assertEqual(header[1], "BOOTSTRAP_ONLY")
         self.assertEqual(
             {row[5] for row in rows if row[0] == "BOOTSTRAP"},
-            {"devmgr.svc", "filesystem.svc", "ramdisk.drv", "ata.drv", "nvme.drv",
+            {"devmgr.svc", "filesystem.svc", "extfs.svc", "fat32.svc", "ramdisk.drv", "ata.drv", "nvme.drv",
              "ufs.drv", "netstack.svc", "virtio-net.drv", "igc.drv",
              "ps2.drv", "xhci.drv", "virtio-input.drv", "config.svc",
              "system.ccl"})

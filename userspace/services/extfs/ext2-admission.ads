@@ -35,4 +35,12 @@ private package Ext2.Admission is
      --  The geometry every location function relies on (Ext2_Geometry).
      with Post => (if result = Admitted then Ext2_Geometry.Valid (Ext2.Metadata.Shape (fs)));
 
+   procedure Rebind_Session
+     (fs         : in out Filesystem;
+      endpoint   : CuBit.Handles.Endpoint;
+      loan       : CuBit.Memory_Loans.Buffer;
+      grantBuf   : System.Address;
+      grantBytes : Unsigned_32;
+      ok         : out Boolean);
+
 end Ext2.Admission;

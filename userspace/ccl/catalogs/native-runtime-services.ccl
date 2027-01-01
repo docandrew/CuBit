@@ -151,6 +151,10 @@
   (service tls-policy 80 read-write (tier tcb))
   # VM guest tools: guest-tools.svc -> devmgr.svc VirtIO-Serial channel discovery (System-only TCB).
   (service devmgr-guest-tools 81 read-write (tier tcb))
+  # Isolated VFS volume-backend services (System-only TCB).
+  (service extfs 82 read-write (tier tcb))
+  (service fat32 83 read-write (tier tcb))
+  (service bcachefs-backend 84 read-write (tier tcb))
   (notification keyboard 1 publish-and-manage)
   (notification mouse 10 publish-and-manage)
   (notification ipc-test-registration 14 publish-and-manage)
@@ -178,4 +182,5 @@
   (notification models 62 publish-and-manage)
   (notification tpm 63 publish-and-manage)
   (notification camera 64 publish-and-manage)
-  (notification bluetooth 65 publish-and-manage))
+  (notification bluetooth 65 publish-and-manage)
+  (notification bcachefs-backend 84 publish-and-manage))

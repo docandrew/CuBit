@@ -146,6 +146,8 @@ MIGRATED_COMPONENTS=(
   "userspace/services/config-storage/worker_host.adb"
   "userspace/services/config/main.adb"
   "userspace/services/filesystem/main.adb"
+  "userspace/services/extfs/main.adb"
+  "userspace/services/fat32/main.adb"
   "userspace/services/display/main.adb"
   "userspace/services/desktop/main.adb"
   "userspace/services/devmgr/main.adb"
@@ -154,6 +156,7 @@ MIGRATED_COMPONENTS=(
   "userspace/services/virtio-serial/main.adb"
   "userspace/services/guest-tools/main.adb"
   "userspace/apps/vmhost-check/main.adb"
+  "userspace/apps/bcachefs-vfs-check/main.adb"
 )
 echo "[foundation] Checking MIGRATED_COMPONENTS (${#MIGRATED_COMPONENTS[@]}) Foundation instantiations..."
 
@@ -163,7 +166,7 @@ for rel in "${MIGRATED_COMPONENTS[@]}"; do
     echo "ERROR: missing migrated component entrypoint $rel" >&2
     exit 1
   fi
-  if ! grep -qE '\bnew[[:space:]]+CuBit\.Foundation\.(Service|Driver|Block_Driver|Net_Driver|GPU_Driver|Input_Driver|Audio_Driver|App)\b' "$f"; then
+  if ! grep -qE '\bnew[[:space:]]+CuBit\.Foundation\.(Service|Driver|Block_Driver|Net_Driver|GPU_Driver|Input_Driver|Audio_Driver|Filesystem|App)\b' "$f"; then
     echo "ERROR: $rel does not instantiate a CuBit.Foundation.* generic!" >&2
     exit 1
   fi
@@ -197,7 +200,8 @@ if [ "$prove" -eq 1 ]; then
     cubit-foundation-contracts-netmgr.adb \
     cubit-foundation-contracts-power.adb \
     cubit-foundation-contracts-secrets.adb \
-    cubit-foundation-contracts-tls.adb
+    cubit-foundation-contracts-tls.adb \
+    cubit-foundation-contracts-volume_backend.adb
   grep -E "^(Summary|Total|Run-time|Assertions|Functional)" \
       "$here/build-prove/gnatprove/gnatprove.out" || true
 fi

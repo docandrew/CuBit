@@ -75,6 +75,17 @@ package Fs_Attachments with Pure is
    --  block driver is still online, before quiescing/retiring it.
    Flush_Label  : constant Unsigned_32 := 16#0093#;
 
+   --  VFS-SPLIT (M2/M3): procmgr (or devmgr) dynamically attaches a volume
+   --  backend service endpoint (e.g. role 84 bcachefs-backend). words (0) =
+   --  Backend_Code_* aligned with CuBit.Volume_Backend_Protocol.Backend_Kind
+   --  (1=Ext2, 3=FAT32, 4=Bcachefs), words (1) = reserved (0); carries
+   --  Read_Write_Grant endpoint.
+   Attach_Backend_Label  : constant Unsigned_32 := 16#0094#;
+   Attach_Backend_Words  : constant := 2;
+   Backend_Code_Extfs    : constant Unsigned_64 := 1;
+   Backend_Code_Fat32    : constant Unsigned_64 := 3;
+   Backend_Code_Bcachefs : constant Unsigned_64 := 4;
+
    --  A controller's place among those of its kind, from 0: below devmgr's
    --  PCI inventory size (checked in devmgr). The filesystem's volume list
    --  bounds how many it can name; past that it refuses the attachment.

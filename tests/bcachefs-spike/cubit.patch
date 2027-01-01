@@ -1,0 +1,1373 @@
+diff --git a/fs/Cargo.toml b/fs/Cargo.toml
+index 25c5962..f6d14d4 100644
+--- a/fs/Cargo.toml
++++ b/fs/Cargo.toml
+@@ -53,7 +53,6 @@ g2p = { git = "https://github.com/koverstreet/g2p.git", branch = "bcachefs", def
+ uuid     = "1.2.2"
+ # Choosing SIMD kernels for the CPU it runs on.
+ g2p = { git = "https://github.com/koverstreet/g2p.git", branch = "bcachefs" }
+-bcachefs-shim = { path = "../os/linux_user/shim" }
+ # #[pin_data] and pin_init!() expand to ::pin_init paths.
+ pin-init = { workspace = true }
+ # std's legacy-mangled names, in backtraces. v0 names are util/demangle.rs's,
+@@ -69,17 +68,6 @@ zerocopy = "0.8"
+ zerocopy-derive = "0.8"
+ # os/linux_user/kernel.rs's random_bytes(), the OS's CSPRNG.
+ getrandom = "0.4"
+-# util/prompt's: asking on the terminal - polled, echo off for a passphrase -
+-# or through systemd's password agents; and the shim's scheduler's futexes and
+-# gettid() (os/linux_user/sched.rs), and its clocks (os/linux_user/kernel.rs).
+-rustix   = { version = "1.1.4", features = ["event", "fs", "mm", "system", "termios", "thread", "time"] }
+-# os/linux_user/blkdev.rs's preadv()/pwritev2(), and stacktrace.rs's signal
+-# and symbol lookups.
+-libc     = "0.2.69"
+-# os/linux_user/blkdev.rs's IO.
+-io-uring = "0.7"
+-# os/linux_user/stacktrace.rs's unwinding and symbols.
+-backtrace = "0.3"
+ # os/linux_user/checksum.rs's crc32c(), in hardware on x86 and arm64.
+ crc32c   = "0.6"
+ # os/linux_user/checksum.rs's Xxh64.
+@@ -90,9 +78,26 @@ poly1305 = { version = "0.9", features = ["zeroize"] }
+ sha2     = { version = "0.11", default-features = false }
+ # data/checksum.rs's derive_passphrase().
+ scrypt   = { version = "0.12", default-features = false }
+-owo-colors = "4"
+ log      = { version = "0.4", features = ["std"] }
+ zeroize  = { version = "1", optional = true, features = ["std", "zeroize_derive"] }
++
++[target.'cfg(all(not(kernel), target_os = "cubit"))'.dependencies]
++bcachefs-shim = { path = "../os/linux_user/shim", default-features = false }
++
++[target.'cfg(all(not(kernel), not(target_os = "cubit")))'.dependencies]
++bcachefs-shim = { path = "../os/linux_user/shim" }
++# util/prompt's: asking on the terminal - polled, echo off for a passphrase -
++# or through systemd's password agents; and the shim's scheduler's futexes and
++# gettid() (os/linux_user/sched.rs), and its clocks (os/linux_user/kernel.rs).
++rustix   = { version = "1.1.4", features = ["event", "fs", "mm", "system", "termios", "thread", "time"] }
++# os/linux_user/blkdev.rs's preadv()/pwritev2(), and stacktrace.rs's signal
++# and symbol lookups.
++libc     = "0.2.69"
++# os/linux_user/blkdev.rs's IO.
++io-uring = "0.7"
++# os/linux_user/stacktrace.rs's unwinding and symbols.
++backtrace = "0.3"
++owo-colors = "4"
+ # The keyring the passphrase key is looked for in (os/linux_user/keyring.rs):
+ # the kernel's in-kernel, these syscalls here.
+ linux-keyutils = { version = "0.2", optional = true }
+diff --git a/fs/data/checksum.rs b/fs/data/checksum.rs
+index 66ffc9a..c565ce4 100644
+--- a/fs/data/checksum.rs
++++ b/fs/data/checksum.rs
+@@ -603,7 +603,7 @@ fn keyring_key(desc: &core::ffi::CStr) -> Result<Key, BchError> {
+ /// Whether it was the right passphrase used to be thrown away here: a wrong
+ /// one handed back a garbage key and success, and the caller found out as a
+ /// checksum error somewhere further on.
+-#[cfg(not(kernel))]
++#[cfg(all(not(kernel), not(target_os = "cubit")))]
+ fn passphrase_key(sb: &Sb) -> Result<Key, BchError> {
+     use crate::util::prompt::{read_passphrase, Given};
+ 
+@@ -644,7 +644,7 @@ fn passphrase_key(sb: &Sb) -> Result<Key, BchError> {
+ /// that, a passphrase.
+ pub fn request_key(sb: &Sb) -> Result<Key, BchError> {
+     let ret = keyring_key(key_description(&sb.uuid()).as_c_str());
+-    #[cfg(not(kernel))]
++    #[cfg(all(not(kernel), not(target_os = "cubit")))]
+     let ret = ret.or_else(|_| passphrase_key(sb));
+     ret
+ }
+diff --git a/fs/data/compress.rs b/fs/data/compress.rs
+index 1fccaf4..3a78736 100644
+--- a/fs/data/compress.rs
++++ b/fs/data/compress.rs
+@@ -170,15 +170,23 @@ fn opt_feature(t: CompressionOpt) -> SbFeatures {
+ }
+ 
+ fn zstd_errcode(code: u32) -> e {
+-    macro_rules! map {
+-        ($(($n:ident, $nr:literal)),* $(,)?) => { ::paste::paste! {
+-            match code {
+-                $(c::[<ZSTD_ErrorCode_ZSTD_error_ $n>] => e::[<ZSTD_error_ $n>],)*
+-                _ => e::ZSTD_error_unknown,
+-            }
+-        } };
++    #[cfg(target_os = "cubit")]
++    {
++        let _ = code;
++        e::ZSTD_error_unknown
++    }
++    #[cfg(not(target_os = "cubit"))]
++    {
++        macro_rules! map {
++            ($(($n:ident, $nr:literal)),* $(,)?) => { ::paste::paste! {
++                match code {
++                    $(c::[<ZSTD_ErrorCode_ZSTD_error_ $n>] => e::[<ZSTD_error_ $n>],)*
++                    _ => e::ZSTD_error_unknown,
++                }
++            } };
++        }
++        ZSTD_ERRS!(map)
+     }
+-    ZSTD_ERRS!(map)
+ }
+ 
+ fn extent_max(fs: &Fs) -> usize {
+diff --git a/fs/fs.rs b/fs/fs.rs
+index c9b3a0b..a4698b0 100644
+--- a/fs/fs.rs
++++ b/fs/fs.rs
+@@ -1083,6 +1083,8 @@ impl OpenFs {
+ 
+     fn claim_to<'a>(devs: impl ExactSizeIterator<Item = &'a CStr>, opts: &mut OptsGiven,
+                     holder: &Arc<Holder>, out: &mut Printbuf) -> Result<Vec<SbHandle>, BchError> {
++        #[cfg(target_os = "cubit")]
++        crate::os::module::cubit_module_init();
+         if devs.len() == 0 {
+             return Err(Errcode::EINVAL_open_no_devices.into());
+         }
+diff --git a/fs/mod.rs b/fs/mod.rs
+index b2a919f..fd2273b 100644
+--- a/fs/mod.rs
++++ b/fs/mod.rs
+@@ -481,7 +481,7 @@ use std::ffi::CString;
+ 
+ /// Convert a filesystem path to a CString. Userspace-only — gated out of the
+ /// no_std (in-kernel) build, which has no std path/OsStr types.
+-#[cfg(feature = "std")]
++#[cfg(all(feature = "std", unix))]
+ pub fn path_to_cstr<P: AsRef<std::path::Path>>(p: P) -> CString {
+     use std::os::unix::ffi::OsStrExt;
+     CString::new(p.as_ref().as_os_str().as_bytes()).unwrap()
+diff --git a/fs/util/mod.rs b/fs/util/mod.rs
+index e4e6e9b..36b4e02 100644
+--- a/fs/util/mod.rs
++++ b/fs/util/mod.rs
+@@ -20,7 +20,7 @@ pub mod once_either;
+ pub mod os_str;
+ pub mod par;
+ pub mod place;
+-#[cfg(not(kernel))]
++#[cfg(all(not(kernel), not(target_os = "cubit")))]
+ pub mod plymouth;
+ pub mod pow2;
+ mod printbuf;
+diff --git a/fs/util/os_str.rs b/fs/util/os_str.rs
+index 8813045..5dcb612 100644
+--- a/fs/util/os_str.rs
++++ b/fs/util/os_str.rs
+@@ -7,13 +7,13 @@
+ //! Written against std's: `OsStr::from_bytes()` and `.as_bytes()` with
+ //! OsStrExt in scope, the same in both builds.
+ 
+-#[cfg(feature = "std")]
++#[cfg(all(feature = "std", unix))]
+ pub use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+ 
+-#[cfg(not(feature = "std"))]
++#[cfg(not(all(feature = "std", unix)))]
+ pub use no_std::{OsStr, OsStrExt};
+ 
+-#[cfg(not(feature = "std"))]
++#[cfg(not(all(feature = "std", unix)))]
+ mod no_std {
+     use core::fmt;
+ 
+diff --git a/fs/util/prompt.rs b/fs/util/prompt.rs
+index c1c6954..11ce534 100644
+--- a/fs/util/prompt.rs
++++ b/fs/util/prompt.rs
+@@ -16,9 +16,31 @@ use crate::util::Printbuf;
+ mod in_kernel;
+ #[cfg(kernel)]
+ pub use in_kernel::*;
+-#[cfg(not(kernel))]
++#[cfg(all(not(kernel), target_os = "cubit"))]
++mod cubit_prompt {
++    use crate::fs::Fs;
++    use crate::os::time::{Coarse, Deadline};
++    use super::{Question, Reply};
++
++    pub struct Prompt;
++    pub struct Slow<'a> {
++        pub at:   Deadline<Coarse>,
++        pub then: &'a mut dyn FnMut(),
++    }
++
++    impl Prompt {
++        pub fn detect() -> Option<Self> { None }
++        pub fn for_fs(_fs: &Fs) -> Option<Self> { None }
++        pub fn put<A: Copy + PartialEq>(&self, _q: &Question<'_, A>, _slow: Option<Slow<'_>>) -> Result<Reply<A>, ()> {
++            Ok(Reply::Unanswered)
++        }
++    }
++}
++#[cfg(all(not(kernel), target_os = "cubit"))]
++pub use cubit_prompt::*;
++#[cfg(all(not(kernel), not(target_os = "cubit")))]
+ mod userspace;
+-#[cfg(not(kernel))]
++#[cfg(all(not(kernel), not(target_os = "cubit")))]
+ pub use userspace::*;
+ 
+ pub const PROMPT_TIMEOUT: Duration<Coarse> = Duration::from_secs(60);
+diff --git a/os/linux_kernel/file.rs b/os/linux_kernel/file.rs
+index 9397e90..98868df 100644
+--- a/os/linux_kernel/file.rs
++++ b/os/linux_kernel/file.rs
+@@ -403,7 +403,12 @@ pub fn read_file(path: &CStr, buf: &mut [u8]) -> Result<usize, Errno> {
+         c::fput(file);
+         Errno::from_ret(r as i64).map_or(Ok(r as usize), Err)
+     }
+-    #[cfg(not(kernel))]
++    #[cfg(all(not(kernel), target_os = "cubit"))]
++    {
++        let _ = (path, buf);
++        Err(Errno::ENOENT)
++    }
++    #[cfg(all(not(kernel), not(target_os = "cubit")))]
+     {
+         use std::{io::Read, os::unix::ffi::OsStrExt};
+         let path = std::path::Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
+diff --git a/os/linux_user/blkdev.rs b/os/linux_user/blkdev.rs
+index f0c7b9b..a0bef6d 100644
+--- a/os/linux_user/blkdev.rs
++++ b/os/linux_user/blkdev.rs
+@@ -1,5 +1,182 @@
+ // SPDX-License-Identifier: GPL-2.0
+ 
++#[cfg(target_os = "cubit")]
++mod cubit_blkdev {
++    use crate::c;
++    use crate::os::{bio::{Bio, BlkStatus}, kobject::Kobject};
++    use crate::posix::dev::dev_t;
++    use crate::util::errno::Errno;
++    use crate::util::Printbuf;
++    use core::ffi::{c_void, CStr};
++    use core::num::NonZeroU8;
++    use std::collections::BTreeMap;
++    use std::ffi::CString;
++    use std::sync::{Arc, Mutex};
++
++    /// Trait implemented by CuBit block backends (ramdisk/memory image or Block_Ring_Client).
++    pub trait CubitBlockBackend: Send + Sync {
++        fn capacity_bytes(&self) -> u64;
++        fn logical_block_size(&self) -> u32 { 4096 }
++        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, Errno>;
++        fn write_at(&self, offset: u64, buf: &[u8]) -> Result<usize, Errno>;
++        fn flush(&self) -> Result<(), Errno> { Ok(()) }
++    }
++
++    static REGISTRY: Mutex<BTreeMap<String, Arc<dyn CubitBlockBackend>>> = Mutex::new(BTreeMap::new());
++
++    pub fn register_device(name: impl Into<String>, backend: Arc<dyn CubitBlockBackend>) {
++        REGISTRY.lock().unwrap().insert(name.into(), backend);
++    }
++
++    pub fn unregister_device(name: &str) {
++        REGISTRY.lock().unwrap().remove(name);
++    }
++
++    pub fn registered_device_count() -> usize {
++        REGISTRY.lock().unwrap().len()
++    }
++
++    #[repr(C)]
++    pub struct blk_holder_ops {
++        _unused: [u8; 0],
++    }
++
++    pub struct BlockDevice {
++        name:    CString,
++        dev:     dev_t,
++        backend: Arc<dyn CubitBlockBackend>,
++        kobj:    Kobject,
++    }
++
++    // SAFETY: BlockDevice holds no bcachefs DetachMember.
++    unsafe impl crate::util::rcu::NothingToDetach for BlockDevice {}
++
++    pub struct BdevFile(Box<BlockDevice>);
++
++    impl BdevFile {
++        pub fn bdev(&self) -> &BlockDevice {
++            &self.0
++        }
++    }
++
++    impl Drop for BdevFile {
++        fn drop(&mut self) {
++            let _ = self.0.backend.flush();
++        }
++    }
++
++    pub fn open_by_path(path: &CStr, _mode: c::blk_mode_t, _holder: *const c_void,
++                        _ops: *const c::blk_holder_ops) -> Result<BdevFile, Errno> {
++        let key = path.to_str().map_err(|_| Errno::EINVAL)?;
++        let backend = REGISTRY.lock().unwrap().get(key).cloned().ok_or(Errno::ENOENT)?;
++        let short = key.rsplit('/').next().unwrap_or(key);
++        Ok(BdevFile(Box::new(BlockDevice {
++            name: CString::new(short).unwrap_or_else(|_| CString::new("cubit").unwrap()),
++            dev:  dev_t::from_user(0),
++            backend,
++            kobj: ::pin_init::zeroed(),
++        })))
++    }
++
++    pub fn dev(bdev: &BlockDevice) -> dev_t { bdev.dev }
++
++    impl crate::util::ToText for BlockDevice {
++        fn to_text(&self, out: &mut Printbuf) {
++            out.write_bytes(self.name.to_bytes());
++        }
++    }
++
++    pub fn kobj(bdev: &BlockDevice) -> &Kobject { &bdev.kobj }
++    pub fn lookup(_path: &CStr) -> Result<dev_t, Errno> { Err(Errno::EINVAL) }
++    pub fn zone_sectors(_bdev: &BlockDevice) -> Option<u64> { None }
++    pub fn max_zone_append_sectors(_bdev: &BlockDevice) -> u32 { 0 }
++    pub fn max_segments(_bdev: &BlockDevice) -> u32 { c::BIO_MAX_VECS }
++    pub fn zone_reset(_bdev: &BlockDevice, _sector: u64) -> Result<(), BlkStatus> {
++        Err(BlkStatus(NonZeroU8::new(c::BLK_STS_NOTSUPP).expect("an error status")))
++    }
++    pub fn report_zones(_bdev: &BlockDevice, _sector: u64,
++                        _batch: &mut crate::util::alloc::Vec<c::blk_zone>) -> Result<(), Errno> {
++        Err(Errno::EOPNOTSUPP)
++    }
++    pub fn capacity(bdev: &BlockDevice) -> u64 { bdev.backend.capacity_bytes() >> 9 }
++    pub fn logical_block_size(bdev: &BlockDevice) -> u32 { bdev.backend.logical_block_size() }
++    pub fn dma_alignment(bdev: &BlockDevice) -> u32 { logical_block_size(bdev) }
++    pub fn max_discard_sectors(_bdev: &BlockDevice) -> u32 { 0 }
++    pub fn issue_discard(_bdev: &BlockDevice, _sector: u64, _nr_sectors: u64,
++                         _gfp: crate::util::alloc::Flags) -> Result<(), Errno> { Ok(()) }
++    pub fn rotational(_bdev: &BlockDevice) -> bool { false }
++    pub fn invalidate(_bdev: &BlockDevice) {}
++
++    pub fn bio_set_dev(bio: &mut c::bio, bdev: *mut BlockDevice) { bio.bi_bdev = bdev; }
++    pub unsafe fn bio_bdev<'a>(bio: &c::bio) -> Option<&'a BlockDevice> { unsafe { bio.bi_bdev.as_ref() } }
++
++    pub unsafe fn submit_bio(bio: *mut c::bio) {
++        let b = unsafe { &mut *bio };
++        let bdev = unsafe { bio_bdev(b) }.expect("a bio submitted with no device");
++        let op = b.bi_opf & ((1 << c::REQ_OP_BITS) - 1);
++        let mut offset = b.bi_iter.bi_sector << 9;
++
++        if b.bi_opf & c::REQ_PREFLUSH != 0 && bdev.backend.flush().is_err() {
++            b.bi_status = c::BLK_STS_IOERR;
++            unsafe { crate::os::bio::sys::endio(bio) };
++            return;
++        }
++
++        let res: Result<(), Errno> = match op {
++            c::req_op_REQ_OP_READ => {
++                let mut err = Ok(());
++                for chunk in unsafe { Bio::from_raw(b) }.range() {
++                    chunk.with_mapped(|p, len| {
++                        if err.is_ok() {
++                            let slice = unsafe { core::slice::from_raw_parts_mut(p, len) };
++                            match bdev.backend.read_at(offset, slice) {
++                                Ok(n) if n == len => offset += len as u64,
++                                Ok(_) => err = Err(Errno::EIO),
++                                Err(e) => err = Err(e),
++                            }
++                        }
++                    });
++                }
++                err
++            }
++            c::req_op_REQ_OP_WRITE => {
++                let mut err = Ok(());
++                for chunk in unsafe { Bio::from_raw(b) }.range() {
++                    chunk.with_mapped(|p, len| {
++                        if err.is_ok() {
++                            let slice = unsafe { core::slice::from_raw_parts(p, len) };
++                            match bdev.backend.write_at(offset, slice) {
++                                Ok(n) if n == len => offset += len as u64,
++                                Ok(_) => err = Err(Errno::EIO),
++                                Err(e) => err = Err(e),
++                            }
++                        }
++                    });
++                }
++                if err.is_ok() && (b.bi_opf & c::REQ_FUA != 0) {
++                    err = bdev.backend.flush();
++                }
++                err
++            }
++            c::req_op_REQ_OP_FLUSH => bdev.backend.flush(),
++            c::req_op_REQ_OP_DISCARD => Ok(()),
++            _ => Err(Errno::EOPNOTSUPP),
++        };
++
++        if let Err(e) = res {
++            b.bi_status = if e == Errno::ENOSPC { c::BLK_STS_NOSPC } else { c::BLK_STS_IOERR };
++        }
++        unsafe { crate::os::bio::sys::endio(bio) };
++    }
++
++    pub fn plugged<R>(f: impl FnOnce() -> R) -> R { f() }
++}
++
++#[cfg(target_os = "cubit")]
++pub use cubit_blkdev::*;
++
++#[cfg(not(target_os = "cubit"))]
++mod linux_blkdev {
+ //! The block layer, for userspace: a block device is a file descriptor - a
+ //! block device's, or a file's - and its bios are read, written, flushed and
+ //! discarded by io_uring, or by syscall where there's none. It reads a zoned
+@@ -351,7 +528,7 @@ unsafe fn submit_sync(bio: *mut c::bio) {
+     if let Err(e) = preflush {
+         eprintln!("fsync error: {}", std::io::Error::from(e));
+         b.bi_status = c::BLK_STS_IOERR;
+-        unsafe { super::bio::sys::endio(bio) };
++        unsafe { crate::os::bio::sys::endio(bio) };
+         return;
+     }
+ 
+@@ -410,3 +587,7 @@ unsafe fn submit_sync(bio: *mut c::bio) {
+ pub fn plugged<R>(f: impl FnOnce() -> R) -> R {
+     f()
+ }
++}
++
++#[cfg(not(target_os = "cubit"))]
++pub use linux_blkdev::*;
+diff --git a/os/linux_user/compress.rs b/os/linux_user/compress.rs
+index 2b6a3ac..82fa975 100644
+--- a/os/linux_user/compress.rs
++++ b/os/linux_user/compress.rs
+@@ -1,5 +1,68 @@
+ // SPDX-License-Identifier: GPL-2.0
+ 
++#[cfg(target_os = "cubit")]
++mod cubit_compress {
++    use crate::util::volatile::{Out, VolatileSlice};
++    use core::marker::PhantomData;
++    use core::mem::MaybeUninit;
++
++    pub mod lz4 {
++        use super::*;
++        pub const MEM_COMPRESS: usize = 0;
++        pub const HC_MEM_COMPRESS: usize = 0;
++        pub const HC_MIN_CLEVEL: u32 = 3;
++        pub fn compress_dest_size<'a>(_src: &[u8], _dst: Out<'a>, _ws: &mut [MaybeUninit<u8>])
++            -> (Option<VolatileSlice<'a>>, usize) { (None, 0) }
++        pub fn compress_hc<'a>(_src: &[u8], _dst: Out<'a>, _level: u32, _ws: &mut [MaybeUninit<u8>])
++            -> Option<VolatileSlice<'a>> { None }
++        pub fn decompress_safe_partial<'a>(_src: VolatileSlice<'_>, _dst: Out<'a>, _target: usize)
++            -> Option<VolatileSlice<'a>> { None }
++    }
++
++    pub mod zlib {
++        use super::*;
++        pub const DEF_MEM_LEVEL: i32 = 8;
++        pub const MAX_WBITS: i32 = 15;
++        pub const DEFAULT_COMPRESSION: i32 = -1;
++        pub const BEST_SPEED: i32 = 1;
++        pub const BEST_COMPRESSION: i32 = 9;
++        pub const DEFAULT_STRATEGY: i32 = 0;
++        pub fn deflate_workspace_size(_window_bits: i32, _mem_level: i32) -> usize { 0 }
++        pub fn inflate_workspace_size() -> usize { 0 }
++        pub fn deflate<'a>(_src: &[u8], _dst: Out<'a>, _ws: &mut [MaybeUninit<u8>], _level: i32,
++                           _window_bits: i32, _mem_level: i32, _strategy: i32) -> Option<VolatileSlice<'a>> { None }
++        pub fn inflate<'a>(_src: VolatileSlice<'_>, _dst: Out<'a>, _ws: &mut [MaybeUninit<u8>],
++                           _window_bits: i32) -> Option<VolatileSlice<'a>> { None }
++    }
++
++    pub mod zstd {
++        use super::*;
++        #[derive(Copy, Clone, Default)]
++        pub struct Params;
++        pub fn max_clevel() -> i32 { 0 }
++        pub fn get_params(_level: i32, _estimated_src_size: u64) -> Params { Params }
++        pub fn cctx_workspace_bound(_params: &Params) -> usize { 0 }
++        pub fn dctx_workspace_bound() -> usize { 0 }
++        pub struct Cctx<'ws>(PhantomData<&'ws mut [MaybeUninit<u8>]>);
++        impl<'ws> Cctx<'ws> {
++            pub fn new(_ws: &'ws mut [MaybeUninit<u8>]) -> Option<Self> { None }
++            pub fn compress<'a>(&mut self, _dst: Out<'a>, _src: &[u8], _params: &Params)
++                -> Result<VolatileSlice<'a>, u32> { Err(1) }
++        }
++        pub struct Dctx<'ws>(PhantomData<&'ws mut [MaybeUninit<u8>]>);
++        impl<'ws> Dctx<'ws> {
++            pub fn new(_ws: &'ws mut [MaybeUninit<u8>]) -> Option<Self> { None }
++            pub fn decompress<'a>(&mut self, _dst: Out<'a>, _src: VolatileSlice<'_>)
++                -> Result<VolatileSlice<'a>, u32> { Err(1) }
++        }
++    }
++}
++
++#[cfg(target_os = "cubit")]
++pub use cubit_compress::*;
++
++#[cfg(not(target_os = "cubit"))]
++mod linux_compress {
+ //! The kernel's lz4, zlib and zstd APIs over liblz4, libz and libzstd. lz4 and
+ //! zlib allocate their own workspaces - theirs are 0 bytes, and the caller's go
+ //! unused; zstd's contexts are made in the caller's, as the kernel's are.
+@@ -212,3 +275,7 @@ pub mod zstd {
+         }
+     }
+ }
++}
++
++#[cfg(not(target_os = "cubit"))]
++pub use linux_compress::*;
+diff --git a/os/linux_user/kernel.rs b/os/linux_user/kernel.rs
+index ceaa437..9760bb4 100644
+--- a/os/linux_user/kernel.rs
++++ b/os/linux_user/kernel.rs
+@@ -32,14 +32,28 @@ pub fn random_u64() -> u64 {
+ }
+ 
+ pub fn totalram_bytes() -> usize {
+-    let info = rustix::system::sysinfo();
+-    info.totalram as usize * info.mem_unit as usize
++    #[cfg(target_os = "cubit")]
++    {
++        256 << 20
++    }
++    #[cfg(not(target_os = "cubit"))]
++    {
++        let info = rustix::system::sysinfo();
++        info.totalram as usize * info.mem_unit as usize
++    }
+ }
+ 
+ /// Free memory: sysinfo() has no MemAvailable.
+ pub fn mem_available_bytes() -> usize {
+-    let info = rustix::system::sysinfo();
+-    info.freeram as usize * info.mem_unit as usize
++    #[cfg(target_os = "cubit")]
++    {
++        128 << 20
++    }
++    #[cfg(not(target_os = "cubit"))]
++    {
++        let info = rustix::system::sysinfo();
++        info.freeram as usize * info.mem_unit as usize
++    }
+ }
+ 
+ /// No allocation profiling here.
+diff --git a/os/linux_user/keyring.rs b/os/linux_user/keyring.rs
+index b6aafd2..34685b3 100644
+--- a/os/linux_user/keyring.rs
++++ b/os/linux_user/keyring.rs
+@@ -5,8 +5,10 @@
+ use crate::util::errno::Errno;
+ use core::ffi::CStr;
+ 
++#[cfg(not(target_os = "cubit"))]
+ pub use linux_keyutils::{Key, KeyRing, KeyRingIdentifier};
+ 
++#[cfg(not(target_os = "cubit"))]
+ /// The user key @desc, found in the session keyring, the user's, or the user
+ /// session's - not read.
+ pub fn request_key(desc: &CStr) -> Result<Key, Errno> {
+@@ -15,3 +17,43 @@ pub fn request_key(desc: &CStr) -> Result<Key, Errno> {
+         .find_map(|ring| KeyRing::from_special_id(ring, false).and_then(|r| r.search(desc)).ok())
+         .ok_or(Errno::ENOKEY)
+ }
++
++#[cfg(target_os = "cubit")]
++pub enum KeyRingIdentifier {
++    Session,
++    User,
++    UserSession,
++}
++
++#[cfg(target_os = "cubit")]
++pub struct Key;
++
++#[cfg(target_os = "cubit")]
++impl Key {
++    pub fn read(&self, _buf: &mut [u8]) -> Result<usize, Errno> {
++        Err(Errno::ENOKEY)
++    }
++
++    pub fn revoke(&self) -> Result<(), Errno> {
++        Err(Errno::ENOKEY)
++    }
++}
++
++#[cfg(target_os = "cubit")]
++pub struct KeyRing;
++
++#[cfg(target_os = "cubit")]
++impl KeyRing {
++    pub fn from_special_id(_id: KeyRingIdentifier, _create: bool) -> Result<Self, Errno> {
++        Err(Errno::ENOKEY)
++    }
++
++    pub fn search(&self, _desc: &str) -> Result<Key, Errno> {
++        Err(Errno::ENOKEY)
++    }
++}
++
++#[cfg(target_os = "cubit")]
++pub fn request_key(_desc: &CStr) -> Result<Key, Errno> {
++    Err(Errno::ENOKEY)
++}
+diff --git a/os/linux_user/module.rs b/os/linux_user/module.rs
+index 92c5883..ec2115b 100644
+--- a/os/linux_user/module.rs
++++ b/os/linux_user/module.rs
+@@ -11,6 +11,7 @@ pub use common::*;
+ use super::sched::run_in_kthread;
+ use crate::init::module::{bcachefs_exit, bcachefs_init};
+ 
++#[cfg(not(target_os = "cubit"))]
+ #[used]
+ #[unsafe(link_section = ".init_array.00120")]
+ static INIT: extern "C" fn() = {
+@@ -24,3 +25,24 @@ static INIT: extern "C" fn() = {
+     }
+     init
+ };
++
++/// CuBit does not execute `.init_array` in `moto-rt-cubit` (and `#[used]` emits
++/// `SHF_GNU_RETAIN` / `ELFOSABI_GNU`, which CuBit's ELF loader rejects).
++/// Call `bcachefs_init()` once explicitly on first use instead.
++#[cfg(target_os = "cubit")]
++pub fn cubit_module_init() {
++    static ONCE: std::sync::Once = std::sync::Once::new();
++    ONCE.call_once(|| {
++        let run = || {
++            bcachefs_init(&ThisModule::new()).inspect_err(|_| bcachefs_exit(&ModuleExit::new()))
++        };
++        let ret = if super::sched::in_executor() {
++            run()
++        } else {
++            run_in_kthread(c"bcachefs_init", run)
++        };
++        if let Err(e) = ret {
++            panic!("bcachefs_init: {e}");
++        }
++    });
++}
+diff --git a/os/linux_user/percpu.rs b/os/linux_user/percpu.rs
+index d37d763..90f6050 100644
+--- a/os/linux_user/percpu.rs
++++ b/os/linux_user/percpu.rs
+@@ -132,6 +132,9 @@ const GRAIN: usize = 8;
+  * to share between every CPU's chunk and everything else, so it gets a much
+  * smaller reservation.
+  */
++#[cfg(target_os = "cubit")]
++const CHUNK_SIZE: usize = 2 << 20;
++#[cfg(not(target_os = "cubit"))]
+ const CHUNK_SIZE: usize = if size_of::<usize>() > 4 { 256 << 20 } else { 8 << 20 };
+ 
+ thread_local! {
+@@ -171,17 +174,31 @@ fn chunk(cpu: u32) -> *mut u8 {
+         let nr = possible_cpus().iter().max().map_or(0, |&max| max as usize + 1);
+         let size = nr.checked_mul(CHUNK_SIZE).expect("percpu: chunks for every CPU overflow the address space");
+ 
+-        /* Address space, not memory - pages fault in as they're touched: */
+-        use rustix::mm::{mmap_anonymous, MapFlags, ProtFlags};
+-        match unsafe {
+-            mmap_anonymous(ptr::null_mut(), size, ProtFlags::READ | ProtFlags::WRITE,
+-                           MapFlags::PRIVATE | MapFlags::NORESERVE)
+-        } {
+-            Ok(p) => p.expose_provenance(),
+-            Err(e) => {
+-                eprintln!("percpu: error mapping {nr} CPUs' chunks: {}", std::io::Error::from(e));
++        #[cfg(target_os = "cubit")]
++        {
++            let layout = core::alloc::Layout::from_size_align(size.max(4096), 4096)
++                .expect("percpu: invalid layout");
++            let p = unsafe { std::alloc::alloc_zeroed(layout) };
++            if p.is_null() {
++                eprintln!("percpu: OOM allocating {size} bytes for {nr} CPUs");
+                 std::process::abort();
+             }
++            p.expose_provenance()
++        }
++        #[cfg(not(target_os = "cubit"))]
++        {
++            /* Address space, not memory - pages fault in as they're touched: */
++            use rustix::mm::{mmap_anonymous, MapFlags, ProtFlags};
++            match unsafe {
++                mmap_anonymous(ptr::null_mut(), size, ProtFlags::READ | ProtFlags::WRITE,
++                               MapFlags::PRIVATE | MapFlags::NORESERVE)
++            } {
++                Ok(p) => p.expose_provenance(),
++                Err(e) => {
++                    eprintln!("percpu: error mapping {nr} CPUs' chunks: {}", std::io::Error::from(e));
++                    std::process::abort();
++                }
++            }
+         }
+     });
+     ptr::with_exposed_provenance_mut::<u8>(base).wrapping_add(cpu as usize * CHUNK_SIZE)
+diff --git a/os/linux_user/shim/Cargo.toml b/os/linux_user/shim/Cargo.toml
+index a2e9bf4..54afc19 100644
+--- a/os/linux_user/shim/Cargo.toml
++++ b/os/linux_user/shim/Cargo.toml
+@@ -10,9 +10,13 @@ crate-type = ["lib"]
+ # sync::aref's examples are the kernel's, written against kernel::
+ doctest = false
+ 
++[features]
++default = ["linux-c-shim"]
++linux-c-shim = ["dep:pkg-config", "dep:bindgen"]
++
+ [dependencies]
+ pin-init = { workspace = true }
+ 
+ [build-dependencies]
+-pkg-config = "0.3"
+-bindgen = "0.72.1"
++pkg-config = { version = "0.3", optional = true }
++bindgen = { version = "0.72.1", optional = true }
+diff --git a/os/linux_user/shim/build.rs b/os/linux_user/shim/build.rs
+index a64e285..3e3374d 100644
+--- a/os/linux_user/shim/build.rs
++++ b/os/linux_user/shim/build.rs
+@@ -2,14 +2,17 @@
+ // wrapper.h's.
+ use std::path::PathBuf;
+ 
++#[cfg(feature = "linux-c-shim")]
+ include!("../../../clang_target.rs");
+ 
+ /// Every struct and union is Zeroable when all its fields are, as the kernel's
+ /// bindgen_parameters has it (os/linux_kernel/vendor): a C struct embedded in a
+ /// Rust-initialized one can start zeroed, as C's kzalloc() would leave it.
++#[cfg(feature = "linux-c-shim")]
+ #[derive(Debug)]
+ struct MaybeZeroable;
+ 
++#[cfg(feature = "linux-c-shim")]
+ impl bindgen::callbacks::ParseCallbacks for MaybeZeroable {
+     fn add_derives(&self, info: &bindgen::callbacks::DeriveInfo<'_>) -> Vec<String> {
+         use bindgen::callbacks::TypeKind;
+@@ -20,6 +23,48 @@ impl bindgen::callbacks::ParseCallbacks for MaybeZeroable {
+     }
+ }
+ 
++#[cfg(not(feature = "linux-c-shim"))]
++fn main() {
++    let out_dir: PathBuf = std::env::var_os("OUT_DIR")
++        .expect("ENV Var 'OUT_DIR' Expected")
++        .into();
++    // Minimal pure-Rust blk_zone types when C compression/Linux headers are absent (e.g. CuBit).
++    let stub = r#"
++pub type blk_zone_type = u32;
++pub const blk_zone_type_BLK_ZONE_TYPE_CONVENTIONAL: blk_zone_type = 1;
++pub const blk_zone_type_BLK_ZONE_TYPE_SEQWRITE_REQ: blk_zone_type = 2;
++pub const blk_zone_type_BLK_ZONE_TYPE_SEQWRITE_PREF: blk_zone_type = 3;
++
++pub type blk_zone_cond = u32;
++pub const blk_zone_cond_BLK_ZONE_COND_NOT_WP: blk_zone_cond = 0;
++pub const blk_zone_cond_BLK_ZONE_COND_EMPTY: blk_zone_cond = 1;
++pub const blk_zone_cond_BLK_ZONE_COND_IMP_OPEN: blk_zone_cond = 2;
++pub const blk_zone_cond_BLK_ZONE_COND_EXP_OPEN: blk_zone_cond = 3;
++pub const blk_zone_cond_BLK_ZONE_COND_CLOSED: blk_zone_cond = 4;
++pub const blk_zone_cond_BLK_ZONE_COND_READONLY: blk_zone_cond = 13;
++pub const blk_zone_cond_BLK_ZONE_COND_FULL: blk_zone_cond = 14;
++pub const blk_zone_cond_BLK_ZONE_COND_OFFLINE: blk_zone_cond = 15;
++
++#[repr(C)]
++#[derive(Debug, Default, Copy, Clone, ::pin_init::MaybeZeroable)]
++pub struct blk_zone {
++    pub start: u64,
++    pub len: u64,
++    pub wp: u64,
++    pub type_: u8,
++    pub cond: u8,
++    pub non_seq: u8,
++    pub reset: u8,
++    pub resv: [u8; 4],
++    pub capacity: u64,
++    pub reserved: [u8; 24],
++}
++"#;
++    std::fs::write(out_dir.join("bindings.rs"), stub)
++        .expect("Writing to output file failed for: `bindings.rs`");
++}
++
++#[cfg(feature = "linux-c-shim")]
+ fn main() {
+     let out_dir: PathBuf = std::env::var_os("OUT_DIR")
+         .expect("ENV Var 'OUT_DIR' Expected")
+diff --git a/os/linux_user/shrinker.rs b/os/linux_user/shrinker.rs
+index 83bbeba..c310915 100644
+--- a/os/linux_user/shrinker.rs
++++ b/os/linux_user/shrinker.rs
+@@ -144,11 +144,20 @@ pub fn run_shrinkers(gfp: Flags, allocation_failed: bool) {
+         return;
+     }
+ 
+-    let info = rustix::system::sysinfo();
+-
+-    /* Aim for 6% of physical RAM free without anything in swap */
+-    let want_shrink = (info.totalram >> 4) as i64 - info.freeram as i64
+-        + info.totalswap as i64 - info.freeswap as i64;
++    #[cfg(target_os = "cubit")]
++    let want_shrink = {
++        let total = super::kernel::totalram_bytes() as i64;
++        let free = super::kernel::mem_available_bytes() as i64;
++        (total >> 4) - free
++    };
++    #[cfg(not(target_os = "cubit"))]
++    let want_shrink = {
++        let info = rustix::system::sysinfo();
++
++        /* Aim for 6% of physical RAM free without anything in swap */
++        (info.totalram >> 4) as i64 - info.freeram as i64
++            + info.totalswap as i64 - info.freeswap as i64
++    };
+     if want_shrink <= 0 {
+         return;
+     }
+diff --git a/os/linux_user/spinlock.rs b/os/linux_user/spinlock.rs
+index 0f08084..331c4fd 100644
+--- a/os/linux_user/spinlock.rs
++++ b/os/linux_user/spinlock.rs
+@@ -11,6 +11,7 @@ use crate::os::lockdep::LockClass;
+ use core::convert::Infallible;
+ use core::ffi::CStr;
+ use core::sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}};
++#[cfg(not(target_os = "cubit"))]
+ use rustix::thread::futex;
+ 
+ const UNLOCKED: u32 = 0;
+@@ -46,6 +47,9 @@ impl RawLock for RawSpinLock {
+         let s = &self.state;
+         if s.compare_exchange(UNLOCKED, LOCKED, Acquire, Relaxed).is_err() {
+             while s.swap(CONTENDED, Acquire) != UNLOCKED {
++                #[cfg(target_os = "cubit")]
++                super::sched::cubit_futex_wait(s, CONTENDED, None);
++                #[cfg(not(target_os = "cubit"))]
+                 let _ = futex::wait(s, futex::Flags::PRIVATE, CONTENDED, None);
+             }
+         }
+@@ -56,6 +60,9 @@ impl RawLock for RawSpinLock {
+     unsafe fn unlock(&self, _noreclaim: MemallocFlags) {
+         let s = &self.state;
+         if s.swap(UNLOCKED, Release) == CONTENDED {
++            #[cfg(target_os = "cubit")]
++            super::sched::cubit_futex_wake(s, 1);
++            #[cfg(not(target_os = "cubit"))]
+             let _ = futex::wake(s, futex::Flags::PRIVATE, 1);
+         }
+         super::sched::preempt_enable();
+diff --git a/os/linux_user/stacktrace.rs b/os/linux_user/stacktrace.rs
+index 934b5cd..c9ba52c 100644
+--- a/os/linux_user/stacktrace.rs
++++ b/os/linux_user/stacktrace.rs
+@@ -4,15 +4,37 @@
+ //! backtrace crate; another's, suspended, its frame records, from
+ //! bcachefs-sched; and an address's symbol, from the binary's debug info.
+ 
++#[path = "../stacktrace.rs"]
++mod common;
++pub use common::*;
++
++#[cfg(target_os = "cubit")]
++mod cubit_stacktrace {
++    use crate::util::ffi::c_ulong;
++
++    pub unsafe fn save_tsk(_task: *mut super::super::sched::Thread, _store: *mut c_ulong, _size: usize, _skipnr: u32) -> usize {
++        0
++    }
++
++    pub fn fn_name(f: c_ulong) -> String {
++        format!("{f:#x}")
++    }
++
++    pub fn symbolize(addr: c_ulong) -> String {
++        format!("{addr:#x}")
++    }
++}
++
++#[cfg(target_os = "cubit")]
++pub use cubit_stacktrace::*;
++
++#[cfg(not(target_os = "cubit"))]
++mod linux_stacktrace {
+ use core::cell::Cell;
+ use core::ffi::c_void;
+ use crate::util::ffi::c_ulong;
+ use std::sync::Mutex;
+ 
+-#[path = "../stacktrace.rs"]
+-mod common;
+-pub use common::*;
+-
+ /// This thread's stack into the @size at @store: from the frame after
+ /// @own's - the function @own is the address of - and @skipnr more.
+ fn unwind(store: *mut c_ulong, size: usize, skipnr: u32, own: usize) -> usize {
+@@ -139,3 +161,7 @@ pub fn symbolize(addr: c_ulong) -> String {
+     RESOLVING.set(false);
+     name.unwrap_or_else(|| dladdr_symbol(addr)) + line.as_deref().unwrap_or("")
+ }
++}
++
++#[cfg(not(target_os = "cubit"))]
++pub use linux_stacktrace::*;
+diff --git a/os/linux_user/time.rs b/os/linux_user/time.rs
+index a8463fd..9676229 100644
+--- a/os/linux_user/time.rs
++++ b/os/linux_user/time.rs
+@@ -4,19 +4,38 @@
+ mod common;
+ pub use common::*;
+ 
++#[cfg(not(target_os = "cubit"))]
+ use rustix::time::{clock_gettime, ClockId};
+ use super::kernel::NSEC_PER_SEC;
+ 
++#[cfg(not(target_os = "cubit"))]
+ fn ns(id: ClockId) -> u64 {
+     let ts = clock_gettime(id);
+     ts.tv_sec as u64 * NSEC_PER_SEC + ts.tv_nsec as u64
+ }
+ 
++#[cfg(target_os = "cubit")]
++fn monotonic_ns() -> u64 {
++    use std::sync::OnceLock;
++    use std::time::Instant;
++    static START: OnceLock<Instant> = OnceLock::new();
++    let d = START.get_or_init(Instant::now).elapsed();
++    d.as_secs().saturating_mul(NSEC_PER_SEC).saturating_add(u64::from(d.subsec_nanos()))
++}
++
++#[cfg(target_os = "cubit")]
++fn realtime_ns() -> u64 {
++    monotonic_ns()
++}
++
+ impl Clock for Local {
+     const TICKS_PER_SEC: u64 = NSEC_PER_SEC;
+ 
+     fn read() -> u64 {
+-        ns(ClockId::Monotonic)
++        #[cfg(target_os = "cubit")]
++        { monotonic_ns() }
++        #[cfg(not(target_os = "cubit"))]
++        { ns(ClockId::Monotonic) }
+     }
+ }
+ 
+@@ -24,7 +43,10 @@ impl Clock for Monotonic {
+     const TICKS_PER_SEC: u64 = NSEC_PER_SEC;
+ 
+     fn read() -> u64 {
+-        ns(ClockId::Monotonic)
++        #[cfg(target_os = "cubit")]
++        { monotonic_ns() }
++        #[cfg(not(target_os = "cubit"))]
++        { ns(ClockId::Monotonic) }
+     }
+ }
+ 
+@@ -32,6 +54,9 @@ impl Clock for CoarseRealtime {
+     const TICKS_PER_SEC: u64 = NSEC_PER_SEC;
+ 
+     fn read() -> u64 {
+-        ns(ClockId::RealtimeCoarse)
++        #[cfg(target_os = "cubit")]
++        { realtime_ns() }
++        #[cfg(not(target_os = "cubit"))]
++        { ns(ClockId::RealtimeCoarse) }
+     }
+ }
+diff --git a/sched/Cargo.toml b/sched/Cargo.toml
+index bc1112b..ca50789 100644
+--- a/sched/Cargo.toml
++++ b/sched/Cargo.toml
+@@ -16,10 +16,15 @@ unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kernel)"] }
+ # the kernel's in its build: times are Zeroable, as the structs that hold them
+ # are.
+ [target.'cfg(not(kernel))'.dependencies]
++pin-init      = { workspace = true }
++
++[target.'cfg(all(not(kernel), target_os = "cubit"))'.dependencies]
++corosensei    = { version = "0.3", default-features = false }
++
++[target.'cfg(all(not(kernel), not(target_os = "cubit")))'.dependencies]
+ corosensei    = "0.3"
+ io-uring      = "0.7"
+ libc          = "0.2.69"
+-pin-init      = { workspace = true }
+ rustix        = { version = "1.1.4", features = ["event", "thread", "time"] }
+ 
+ # A sleep's signal, as an errno: the kernel's ERESTARTSYS.
+diff --git a/sched/user/cubit_sys.rs b/sched/user/cubit_sys.rs
+new file mode 100644
+index 0000000..2a38b36
+--- /dev/null
++++ b/sched/user/cubit_sys.rs
+@@ -0,0 +1,126 @@
++// SPDX-License-Identifier: GPL-2.0
++
++//! CuBit userspace primitives for bcachefs-sched: native futexes, coarse clock,
++//! and heap-backed coroutine stacks (no Unix mmap/DefaultStack).
++
++use core::arch::asm;
++use core::alloc::Layout;
++use core::ptr::NonNull;
++use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
++use std::time::Duration;
++
++use corosensei::stack::{Stack, StackPointer};
++
++const SYS_WAIT_ONE: u64 = 4;
++const SYS_WAKE: u64 = 5;
++const PRIVATE_WORD: u64 = 2;
++const FOREVER: u64 = u64::MAX;
++const CLOCK_MILLISECONDS_ADDRESS: usize = 0x0000_5B00_0000_0000 + 64;
++
++#[cfg(target_arch = "x86_64")]
++#[inline(always)]
++unsafe fn syscall5(n: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
++    let r;
++    unsafe {
++        asm!("syscall",
++             inlateout("rax") n => r,
++             in("rdi") a0, in("rsi") a1, in("rdx") a2, in("r10") a3, in("r8") a4,
++             lateout("rcx") _, lateout("r11") _,
++             options(nostack));
++    }
++    r
++}
++
++#[cfg(target_arch = "aarch64")]
++#[inline(always)]
++unsafe fn syscall5(n: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
++    let r;
++    unsafe {
++        asm!("svc #0",
++             in("x8") n,
++             inlateout("x0") a0 => r,
++             inlateout("x1") a1 => _,
++             inlateout("x2") a2 => _,
++             inlateout("x3") a3 => _,
++             inlateout("x4") a4 => _,
++             inlateout("x5") 0u64 => _,
++             inlateout("x6") 0u64 => _,
++             lateout("x7") _,
++             options(nostack));
++    }
++    r
++}
++
++#[inline]
++pub fn coarse_ms() -> u64 {
++    unsafe { (*(CLOCK_MILLISECONDS_ADDRESS as *const AtomicU64)).load(Ordering::Acquire) }
++}
++
++pub fn futex_wait(word: &AtomicU32, expected: u32, timeout: Option<Duration>) {
++    let deadline_us = match timeout {
++        None => FOREVER,
++        Some(d) => {
++            let now_us = coarse_ms().saturating_mul(1_000);
++            let delta_us = u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
++            now_us.saturating_add(delta_us)
++        }
++    };
++    unsafe {
++        let _ = syscall5(
++            SYS_WAIT_ONE,
++            PRIVATE_WORD,
++            (word as *const AtomicU32) as u64,
++            expected as u64,
++            deadline_us,
++            0,
++        );
++    }
++}
++
++pub fn futex_wake(word: &AtomicU32, count: u32) {
++    unsafe {
++        let _ = syscall5(
++            SYS_WAKE,
++            PRIVATE_WORD,
++            (word as *const AtomicU32) as u64,
++            count as u64,
++            0,
++            0,
++        );
++    }
++}
++
++/// Heap-allocated coroutine stack for CuBit (16-byte aligned, no mmap guard page yet).
++pub struct HeapStack {
++    ptr: NonNull<u8>,
++    layout: Layout,
++}
++
++unsafe impl Send for HeapStack {}
++
++impl HeapStack {
++    pub fn new(size: usize) -> Result<Self, ()> {
++        let size = size.max(16 * 1024).next_multiple_of(4096);
++        let layout = Layout::from_size_align(size, 4096).map_err(|_| ())?;
++        let raw = unsafe { std::alloc::alloc(layout) };
++        let ptr = NonNull::new(raw).ok_or(())?;
++        Ok(Self { ptr, layout })
++    }
++}
++
++impl Drop for HeapStack {
++    fn drop(&mut self) {
++        unsafe { std::alloc::dealloc(self.ptr.as_ptr(), self.layout) };
++    }
++}
++
++unsafe impl Stack for HeapStack {
++    fn base(&self) -> StackPointer {
++        let top = self.ptr.as_ptr() as usize + self.layout.size();
++        StackPointer::new(top).expect("non-zero stack base")
++    }
++
++    fn limit(&self) -> StackPointer {
++        StackPointer::new(self.ptr.as_ptr() as usize).expect("non-zero stack limit")
++    }
++}
+diff --git a/sched/user/executor.rs b/sched/user/executor.rs
+index d20231d..391260e 100644
+--- a/sched/user/executor.rs
++++ b/sched/user/executor.rs
+@@ -44,14 +44,19 @@ use crate::time::{Coarse, Duration, Instant};
+ use core::cell::{Cell, RefCell};
+ use core::ptr::{self, null_mut};
+ use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, SeqCst}};
++#[cfg(not(target_os = "cubit"))]
+ use corosensei::stack::DefaultStack;
+ use corosensei::{Coroutine, CoroutineResult};
++#[cfg(not(target_os = "cubit"))]
+ use rustix::thread::{futex, sched_setaffinity, CpuSet};
+ use std::collections::VecDeque;
+ use std::panic::{catch_unwind, AssertUnwindSafe};
+ use std::sync::OnceLock;
+ 
++#[cfg(not(target_os = "cubit"))]
+ pub(super) type Coro = Coroutine<(), (), (), DefaultStack>;
++#[cfg(target_os = "cubit")]
++pub(super) type Coro = Coroutine<(), (), (), super::cubit_sys::HeapStack>;
+ 
+ pub(super) const STACK_SIZE: usize = if cfg!(debug_assertions) { 256 << 10 } else { 32 << 10 };
+ 
+@@ -79,6 +84,12 @@ static EXECUTORS: OnceLock<&'static [Executor]> = OnceLock::new();
+ static NEXT: AtomicUsize = AtomicUsize::new(0);
+ 
+ pub fn possible_cpus() -> &'static [u32] {
++    #[cfg(target_os = "cubit")]
++    {
++        static CUBIT_CPUS: [u32; 1] = [0];
++        &CUBIT_CPUS
++    }
++    #[cfg(not(target_os = "cubit"))]
+     CPUS.get_or_init(|| {
+         const STAT: &str = "/proc/stat";
+ 
+@@ -159,6 +170,9 @@ impl Executor {
+     /// asleep past what it now has to do.
+     pub(super) fn kick(&self) {
+         if self.state.swap(RUNNING, SeqCst) == IDLE && !ptr::eq(THIS.get(), self) {
++            #[cfg(target_os = "cubit")]
++            super::cubit_sys::futex_wake(&self.state, 1);
++            #[cfg(not(target_os = "cubit"))]
+             let _ = futex::wake(&self.state, futex::Flags::PRIVATE, 1);
+         }
+     }
+@@ -229,9 +243,12 @@ pub(super) fn quiescent() {
+ }
+ 
+ fn executor_main(e: &'static Executor) {
+-    let mut set = CpuSet::new();
+-    set.set(e.cpu as usize);
+-    let _ = sched_setaffinity(None, &set);
++    #[cfg(not(target_os = "cubit"))]
++    {
++        let mut set = CpuSet::new();
++        set.set(e.cpu as usize);
++        let _ = sched_setaffinity(None, &set);
++    }
+ 
+     THIS.set(e);
+     ring_init();
+diff --git a/sched/user/kthread.rs b/sched/user/kthread.rs
+index 4c94d43..ebf1259 100644
+--- a/sched/user/kthread.rs
++++ b/sched/user/kthread.rs
+@@ -19,8 +19,11 @@ use core::mem::offset_of;
+ use core::ptr::{self, null_mut, NonNull};
+ use core::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicUsize,
+                         Ordering::{Acquire, Relaxed, Release, SeqCst}};
+-use corosensei::stack::{DefaultStack, Stack};
++#[cfg(not(target_os = "cubit"))]
++use corosensei::stack::DefaultStack;
++use corosensei::stack::Stack;
+ use corosensei::{Coroutine, Yielder};
++#[cfg(not(target_os = "cubit"))]
+ use rustix::thread::futex;
+ 
+ fn task_alloc(t: Thread) -> Option<NonNull<Thread>> {
+@@ -40,7 +43,10 @@ pub fn kthread_create(name: &CStr, thread_fn: unsafe extern "C" fn(*mut c_void)
+ pub(super) fn kthread_create_on(executor: &'static Executor, name: &CStr,
+                                 thread_fn: unsafe extern "C" fn(*mut c_void) -> c_int, data: *mut c_void,
+                                 stack_size: usize) -> Option<NonNull<Thread>> {
++    #[cfg(not(target_os = "cubit"))]
+     let stack = DefaultStack::new(stack_size).ok()?;
++    #[cfg(target_os = "cubit")]
++    let stack = super::cubit_sys::HeapStack::new(stack_size).ok()?;
+ 
+     let mut t = Thread {
+         usage:        AtomicU32::new(1),
+@@ -83,6 +89,9 @@ impl Exited {
+ 
+     pub(super) fn set(&self) {
+         if self.0.swap(EXITED, Release) & THREAD_WAITING != 0 {
++            #[cfg(target_os = "cubit")]
++            super::cubit_sys::futex_wake(&self.0, i32::MAX as u32);
++            #[cfg(not(target_os = "cubit"))]
+             let _ = futex::wake(&self.0, futex::Flags::PRIVATE, i32::MAX as u32);
+         }
+         crate::futex_wake(&raw const self.0, usize::MAX);
+@@ -101,13 +110,19 @@ impl Exited {
+     fn thread_wait(&self) {
+         let mut v = self.0.fetch_or(THREAD_WAITING, Acquire) | THREAD_WAITING;
+         while v & EXITED == 0 {
++            #[cfg(target_os = "cubit")]
++            super::cubit_sys::futex_wait(&self.0, v, None);
++            #[cfg(not(target_os = "cubit"))]
+             let _ = futex::wait(&self.0, futex::Flags::PRIVATE, v, None);
+             v = self.0.load(Acquire);
+         }
+     }
+ }
+ 
++#[cfg(not(target_os = "cubit"))]
+ const THREAD_STACK_SIZE: usize = 8 << 20;
++#[cfg(target_os = "cubit")]
++const THREAD_STACK_SIZE: usize = 256 << 10;
+ 
+ /// @f, on a kthread of its own, from an OS thread that isn't an executor:
+ /// waits for it, on the futex syscall: an OS thread is no Thread.
+diff --git a/sched/user/mod.rs b/sched/user/mod.rs
+index 8725895..87bc8df 100644
+--- a/sched/user/mod.rs
++++ b/sched/user/mod.rs
+@@ -18,6 +18,8 @@
+ //! coroutine runs inside that section. So a debug build counts those sections,
+ //! as preempt_count, and might_sleep() and schedule() check that it's zero.
+ 
++#[cfg(target_os = "cubit")]
++mod cubit_sys;
+ mod executor;
+ mod kthread;
+ mod waitqueue;
+@@ -25,6 +27,10 @@ mod ring;
+ mod rcu;
+ mod timer;
+ 
++#[cfg(target_os = "cubit")]
++pub use cubit_sys::{futex_wait as cubit_futex_wait, futex_wake as cubit_futex_wake};
++#[cfg(target_os = "cubit")]
++pub fn in_executor() -> bool { executor::this().is_some() }
+ pub(crate) use waitqueue::{wait, wake};
+ pub use executor::{nr_cpus, possible_cpus, smp_processor_id};
+ pub use kthread::{current_pid, get_task_struct, kthread_create, kthread_should_stop, kthread_stop, put_task_struct,
+@@ -32,7 +38,10 @@ pub use kthread::{current_pid, get_task_struct, kthread_create, kthread_should_s
+ use kthread::{kthread_create_on, Exited};
+ pub use rcu::{call_rcu, get_state_synchronize_rcu, poll_state_synchronize_rcu, rcu_barrier, rcu_head,
+               rcu_read_lock, rcu_read_unlock, start_poll_synchronize_rcu, synchronize_rcu};
++#[cfg(not(target_os = "cubit"))]
+ pub use ring::{ring_accept, ring_poll, ring_recv, ring_send, ring_submit, ring_supported, RingIo};
++#[cfg(target_os = "cubit")]
++pub use ring::{ring_supported, RingIo};
+ pub use timer::{Timer, TimerFn};
+ use executor::{Coro, Executor};
+ 
+@@ -44,6 +53,7 @@ use core::ptr::null_mut;
+ use core::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU32, AtomicUsize,
+                         Ordering::{Acquire, Relaxed, Release, SeqCst}};
+ use corosensei::Yielder;
++#[cfg(not(target_os = "cubit"))]
+ use rustix::time::{clock_gettime, ClockId};
+ use crate::time::{Clock, Coarse, Deadline};
+ 
+@@ -63,10 +73,17 @@ impl Clock for Coarse {
+     const TICKS_PER_SEC: u64 = 1000;
+ 
+     fn read() -> u64 {
+-        const NSEC_PER_SEC: u64 = 1_000_000_000;
++        #[cfg(target_os = "cubit")]
++        {
++            cubit_sys::coarse_ms()
++        }
++        #[cfg(not(target_os = "cubit"))]
++        {
++            const NSEC_PER_SEC: u64 = 1_000_000_000;
+ 
+-        let t = clock_gettime(ClockId::MonotonicCoarse);
+-        (t.tv_sec as u64 * NSEC_PER_SEC + t.tv_nsec as u64) / (NSEC_PER_SEC / Self::TICKS_PER_SEC)
++            let t = clock_gettime(ClockId::MonotonicCoarse);
++            (t.tv_sec as u64 * NSEC_PER_SEC + t.tv_nsec as u64) / (NSEC_PER_SEC / Self::TICKS_PER_SEC)
++        }
+     }
+ }
+ 
+diff --git a/sched/user/ring.rs b/sched/user/ring.rs
+index 00f82de..f84614b 100644
+--- a/sched/user/ring.rs
++++ b/sched/user/ring.rs
+@@ -25,7 +25,9 @@
+ //! then. Without that feature, or without IORING_OP_FUTEX_WAIT (Linux 6.7),
+ //! there are no rings, and the caller does its IO synchronously.
+ 
+-use super::{current, kthread_should_stop, schedule, set_current_state, set_current_state_running, Thread,
++#[cfg(not(target_os = "cubit"))]
++mod linux_ring {
++use super::super::{current, kthread_should_stop, schedule, set_current_state, set_current_state_running, Thread,
+             wake_up_process, TASK_UNINTERRUPTIBLE};
+ use crate::time::{Coarse, Instant};
+ use core::cell::{Cell, RefCell};
+@@ -255,4 +257,40 @@ pub(super) fn idle_sleep(s: &AtomicU32, v: u32, wake_by: Option<Instant<Coarse>>
+         let _ = futex::wait(s, futex::Flags::PRIVATE, v, timeout.and_then(|t| t.try_into().ok()).as_ref());
+     }
+ }
++}
++
++#[cfg(not(target_os = "cubit"))]
++pub use linux_ring::*;
++
++#[cfg(target_os = "cubit")]
++mod cubit_ring {
++    use crate::time::{Coarse, Instant};
++    use core::ptr::NonNull;
++    use core::sync::atomic::AtomicU32;
++    use std::time::Duration;
++
++    #[repr(C)]
++    pub struct RingIo(Option<unsafe fn(NonNull<RingIo>, i32)>);
++
++    impl RingIo {
++        pub const fn new(done: unsafe fn(NonNull<RingIo>, i32)) -> Self {
++            RingIo(Some(done))
++        }
++    }
++
++    pub fn ring_supported() -> bool {
++        false
++    }
++
++    pub(crate) fn ring_init() {}
++    pub(crate) fn reap() {}
++
++    pub(crate) fn idle_sleep(s: &AtomicU32, v: u32, wake_by: Option<Instant<Coarse>>) {
++        let timeout = wake_by.map(|at| Duration::from(at - Instant::now()));
++        super::super::cubit_sys::futex_wait(s, v, timeout);
++    }
++}
++
++#[cfg(target_os = "cubit")]
++pub use cubit_ring::*;
+ 

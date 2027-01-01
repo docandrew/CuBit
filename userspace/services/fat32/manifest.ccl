@@ -1,0 +1,10 @@
+# fat32.svc's authority (CAP-002): isolated FAT32 volume backend.
+# Started by devmgr in Phase 1 before filesystem.svc; receives block-device
+# Read_Write endpoints (without Grant) per mounted volume from filesystem.svc.
+(Executable_Manifest
+  identity => "com.cubit.fat32"
+  version => "0.1.0"
+  requests => [
+    (service "device-manager" "ready")
+    (service "logstore" "logstore")]
+  optional => ["logstore"])

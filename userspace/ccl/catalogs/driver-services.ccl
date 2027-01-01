@@ -26,6 +26,10 @@
   # secrets.svc (SEC-029): encrypted Tier_System credential store for
   # devmgr-launched services such as wifi.svc (late-introduced via procmgr).
   (service secrets 38 read-write)
+  # Volume backends isolated from filesystem.svc (M2/M3).
+  (service extfs 82 read-write)
+  (service fat32 83 read-write)
+  (service bcachefs-backend 84 read-write)
   (notification keyboard 1 publish-and-manage)
   (notification ata 2 publish-and-manage)
   (notification nvme 5 publish-and-manage)

@@ -158,7 +158,7 @@ while True:
 # Every driver is in the image (HW-002); devices.index is the generated
 # driver index devmgr binds present devices by; trust-list is the generated
 # SIGN-001 trust list procmgr verifies signed binaries against.
-assert names == {'devmgr.svc', 'filesystem.svc', 'ramdisk.drv', 'ps2.drv', 'xhci.drv',
+assert names == {'devmgr.svc', 'filesystem.svc', 'extfs.svc', 'fat32.svc', 'ramdisk.drv', 'ps2.drv', 'xhci.drv',
                  'ata.drv', 'nvme.drv', 'virtio-input.drv', 'devices.index', 'trust-list',
                  'live-rw.ext2', 'init.ccl', 'system.ccl'}, names
 assert not names & expected_apps

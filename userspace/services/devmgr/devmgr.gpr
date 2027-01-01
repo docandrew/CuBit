@@ -23,6 +23,8 @@ project Devmgr is
        "../../lib/usb-ups",
        "../../lib/uvc",
        "../../lib/bluetooth",
+       --  Shared storage attachment protocol.
+       "../../lib/storage",
        --  HOTSWAP-001.3 stateful service handoff ABI.
        "../../../shared/handoff");
 

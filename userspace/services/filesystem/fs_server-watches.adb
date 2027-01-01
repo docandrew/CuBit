@@ -19,7 +19,10 @@ package body Fs_Server.Watches is
       --  or its Watch_Ended (Ended: the number is free once read past it).
       rescanMark : CuBit.Channel_Rings.Index := 0;
    end record;
-   watches : array (Client_Queue_Index, FE.Watch_Number) of Watch_Record;
+   type Watch_Table is array (Client_Queue_Index, FE.Watch_Number) of Watch_Record;
+   type Watch_Table_Access is access Watch_Table;
+   --  Allocate on first watch (4.2 MiB); boots without watches avoid backing it.
+   watches : Watch_Table_Access := null;
    --  Shared by a rename's two records.
    renameCookie : Unsigned_64 := 0;
 
@@ -98,7 +101,7 @@ package body Fs_Server.Watches is
 
    --  Whether watch w of queue q still sees changes.
    function live (q : Client_Queue_Index; w : FE.Watch_Number) return Boolean is
-     (watches (q, w).state in WR.Live_State);
+     (watches /= null and then watches (q, w).state in WR.Live_State);
 
    --  A live watch w of q ends (unwatched, or its folder went): its
    --  Watch_Ended goes in now, or as soon as there is room (End_Owed).
@@ -116,6 +119,9 @@ package body Fs_Server.Watches is
 
    procedure endVolumeWatches (volume : Volume_Index) is
    begin
+      if watches = null then
+         return;
+      end if;
       for q in clientQueues'Range loop
          if clientQueues (q).owner /= No_Process
            and then clientQueues (q).eventLink.Active
@@ -176,7 +182,7 @@ package body Fs_Server.Watches is
       parentEnd : Natural := 0;
       flags : constant Unsigned_8 := (if isDirectory then FE.Is_Directory else 0);
    begin
-      if rel'Length = 0 then
+      if watches = null or else rel'Length = 0 then
          return;
       end if;
       for i in reverse rel'Range loop
@@ -236,6 +242,9 @@ package body Fs_Server.Watches is
    procedure notifyUnnamed (volume : Volume_Index) is
       put : Boolean;
    begin
+      if watches = null then
+         return;
+      end if;
       for q in clientQueues'Range loop
          if clientQueues (q).owner /= No_Process
            and then clientQueues (q).eventLink.Active
@@ -262,6 +271,9 @@ package body Fs_Server.Watches is
    procedure settleWatches is
       put : Boolean;
    begin
+      if watches = null then
+         return;
+      end if;
       for q in clientQueues'Range loop
          if clientQueues (q).owner /= No_Process
            and then clientQueues (q).eventLink.Active
@@ -399,7 +411,7 @@ package body Fs_Server.Watches is
          return;
       elsif not clientQueues (q).eventLink.Active or else
         (options and not FQ.Watch_Subtree) /= 0 or else
-        files (handle).filesystemKind /= EXT2_FILESYSTEM
+        files (handle).filesystemKind /= BACKEND_FILESYSTEM
       then
          sendReply (owner, REPLY_ERR, 0);
          return;
@@ -424,6 +436,9 @@ package body Fs_Server.Watches is
             if not checkAccess (owner, fullName (volume, rel), ACL_READ) then
                sendReply (owner, REPLY_ACCESS_DENIED, 0);
                return;
+            end if;
+            if watches = null then
+               watches := new Watch_Table;
             end if;
             for w in FE.Watch_Number loop
                --  A number is free when unused, or ended and its
@@ -464,6 +479,9 @@ package body Fs_Server.Watches is
 
    procedure forgetWatches (q : Client_Queue_Index) is
    begin
+      if watches = null then
+         return;
+      end if;
       for w in FE.Watch_Number loop
          watches (q, w) := (others => <>);
       end loop;

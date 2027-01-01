@@ -1,12 +1,12 @@
 with "bench_runtime.gpr";
 project Ops_Bench is
    --  FS_SRC selects the filesystem sources (A/B runs build a baseline copy).
-   Fs_Src := external ("FS_SRC", "../../userspace/services/filesystem");
+   Fs_Src := external ("FS_SRC", "../../userspace/services/extfs");
    Fs_Obj := external ("FS_OBJ", "build");
    --  "-flto" (A/B of link-time inlining across the split units).
    Lto := external ("LTO", "");
    for Languages use ("Ada");
-   for Source_Dirs use (".", Fs_Src);
+   for Source_Dirs use (".", Fs_Src, "../../userspace/lib/storage");
    --  The filesystem service's main is not part of this program.
    for Excluded_Source_Files use ("main.adb");
    for Object_Dir use Fs_Obj;

@@ -5,7 +5,7 @@ project Disk_Layout_Tests is
    for Languages use ("Ada");
    for Source_Dirs use
      (".", "../../userspace/lib/disk-layout", "../../userspace/lib/partitions",
-      "../../userspace/services/filesystem");
+      "../../userspace/services/extfs");
    for Source_Files use
      ("main.adb", "disk_layout.ads", "disk_layout.adb", "gpt_image.ads",
       "gpt_image.adb", "fat32_image.ads", "fat32_image.adb", "ext2_image.ads",

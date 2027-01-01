@@ -46,7 +46,7 @@ procedure Main is
                                    else (Item.Total_Blocks - Item.Free_Blocks) / 2);
          Item.Free_Inodes := (if Item.Total_Inodes = 0 then 0 else R64 mod (Item.Total_Inodes + 1));
          Item.Flags := Unsigned_8 (R (2)) * Read_Only + Unsigned_8 (R (2)) * Durable_Flush
-           + (if Item.Kind = Ext3 then Unsigned_8 (R (2)) * Journaled else 0);
+           + (if Item.Kind in Ext3 | Bcachefs then Unsigned_8 (R (2)) * Journaled else 0);
       end if;
       return Item;
    end Make;
@@ -112,6 +112,23 @@ begin
    Again (Block_Size_At) := 1;   --  not a power of two
    Decode (Again, Back, OK);
    Check (not OK, "odd block size refused");
+   --  Bcachefs kind code (7) round-trips cleanly (both with and without Journaled).
+   Item := (Kind => Bcachefs, Flags => Durable_Flush, Block => 4_096,
+            Total_Blocks => 16_384, Free_Blocks => 8_192, Releasing_Blocks => 0,
+            Total_Inodes => 4_096, Free_Inodes => 4_090,
+            Name => [1 => Character'Pos ('b'), 2 => Character'Pos ('c'),
+                     3 => Character'Pos ('h'), others => 0],
+            Length => 3);
+   Check (Valid (Item), "bcachefs description valid");
+   Encode (Item, Bytes);
+   Check (Bytes (Kind_At) = 7, "bcachefs wire kind code = 7");
+   Decode (Bytes, Back, OK);
+   Check (OK and then Back = Item, "bcachefs round trip");
+   Item.Flags := Journaled or Durable_Flush;
+   Check (Valid (Item), "bcachefs journaled description valid");
+   Encode (Item, Bytes);
+   Decode (Bytes, Back, OK);
+   Check (OK and then Back = Item, "bcachefs journaled round trip");
    Ada.Text_IO.Put_Line ("VOLUME-DESCRIPTIONS:" &
      (if Failures = 0 then Checks'Image & " checks PASS" else Failures'Image & " of" & Checks'Image & " FAIL")
      & " (random records accepted:" & Accepted_Random'Image & ")");

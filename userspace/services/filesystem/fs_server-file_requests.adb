@@ -1,4 +1,3 @@
-with Ext2_Support;
 with ISO9660;
 with NineP_Host;
 with CuBit.Host_Share_Protocol;
@@ -16,7 +15,7 @@ with Fs_Volumes;
 
 package body Fs_Server.File_Requests is
 
-   use type Ext2.Read_Status, Ext2.Write_Status, Ext2.Truncate_Status, Ext2.Flush_Status, Ext2.Directory_Lookup_Status;
+   use type VBP.Object_Kind;
    use ASCII;
    package Labels renames Fs_Reply_Labels;
    use type Open_Inodes.Attach_Result;
@@ -35,7 +34,7 @@ package body Fs_Server.File_Requests is
       handle     : Integer;
       handleId   : Unsigned_64;
       allocated  : Boolean;
-      inodeNum   : Unsigned_32 := 0;
+      inodeNum   : VBP.Volume_Object_ID := VBP.No_Object;
       selection  : Path_Selection;
       reference  : Volume_Reference;
       useVolume  : Volume_Index := Volume_Index'First;
@@ -47,11 +46,10 @@ package body Fs_Server.File_Requests is
       hostHandle : CuBit.Host_Share_Protocol.Remote_Handle_ID :=
         CuBit.Host_Share_Protocol.No_Remote_Handle;
       hostStat : CuBit.Host_Share_Protocol.Stat_Record;
-      objectInode : Ext2.Inode := Ext2.NULL_INODE;
-      inodeStatus : Ext2.Read_Status;
-      truncateStatus : Ext2.Truncate_Status;
-      createStatus : Ext2.Write_Status := Ext2.Write_File_Range_Unsupported;
-      pathStatus : Ext2.Directory_Lookup_Status := Ext2.Lookup_Not_Found;
+      objectAttr : VBP.Object_Attr_Record := VBP.Null_Object_Attr;
+      lookupLabel : Unsigned_32 := REPLY_NOT_FOUND;
+      createLabel : Unsigned_32 := REPLY_FILE_RANGE_UNSUPPORTED;
+      truncateLabel : Unsigned_32 := REPLY_OK;
       attached : Open_Inodes.Attach_Result;
       mayRead : Boolean := False;
       mayWrite : Boolean := False;
@@ -135,7 +133,7 @@ package body Fs_Server.File_Requests is
             sendReply (sender, REPLY_NOT_FOUND, 0);
             return;
          elsif selection = Known_Volume then
-            selectedKind := EXT2_FILESYSTEM;
+            selectedKind := BACKEND_FILESYSTEM;
             useVolume := Volume_Index (reference);
             declare
                admission : Admission_Result;
@@ -146,9 +144,10 @@ package body Fs_Server.File_Requests is
                   return;
                end if;
             end;
-            Fs_Volumes.resolvePath
+            Fs_Volumes.Lookup_Path
               (Contexts (useVolume).Fs, pathStr (relStart .. pathStr'Last),
-               inodeNum, pathStatus);
+               objectAttr, lookupLabel);
+            inodeNum := (if lookupLabel = REPLY_OK then objectAttr.Object_ID else VBP.No_Object);
          elsif selection = Boot_Archive then
             --  "@boot/<name>": the bootstrap archive only.
             if cpioOk then
@@ -235,7 +234,7 @@ package body Fs_Server.File_Requests is
             --  unqualified program name is the system's, not whichever
             --  disk was registered first.
             for Turn in 0 .. Count (Volumes) loop
-               exit when inodeNum /= 0 or else pathStatus /= Ext2.Lookup_Not_Found;
+               exit when inodeNum /= VBP.No_Object or else lookupLabel /= REPLY_NOT_FOUND;
                if (Turn = 0 and then System_Volume (Volumes) /= No_Volume)
                  or else (Turn > 0 and then Turn /= System_Volume (Volumes))
                then
@@ -246,9 +245,11 @@ package body Fs_Server.File_Requests is
                begin
                   ensureVolume (V, admission);
                   if admission = Admitted then
-                     Fs_Volumes.resolvePath (Contexts (V).Fs, pathStr, inodeNum, pathStatus);
-                     if inodeNum /= 0 then
-                        selectedKind := EXT2_FILESYSTEM;
+                     Fs_Volumes.Lookup_Path
+                       (Contexts (V).Fs, pathStr, objectAttr, lookupLabel);
+                     if lookupLabel = REPLY_OK and then objectAttr.Object_ID /= VBP.No_Object then
+                        inodeNum := objectAttr.Object_ID;
+                        selectedKind := BACKEND_FILESYSTEM;
                         useVolume := V;
                      end if;
                   elsif not May_Search_Next (admission) then
@@ -260,21 +261,21 @@ package body Fs_Server.File_Requests is
             end loop;
             --  Automatic creation retains its existing RAM-workspace default,
             --  rather than selecting an arbitrary disk that missed the name.
-            if inodeNum = 0 and then Default_Write_Volume /= No_Volume and then
+            if inodeNum = VBP.No_Object and then Default_Write_Volume /= No_Volume and then
               Contexts (Volume_Index (Default_Write_Volume)).Status = Admitted
             then
-               selectedKind := EXT2_FILESYSTEM;
+               selectedKind := BACKEND_FILESYSTEM;
                useVolume := Volume_Index (Default_Write_Volume);
             end if;
          end if;
       end;
 
-      if pathStatus not in Ext2.Lookup_Found | Ext2.Lookup_Not_Found then
-         sendReply (sender, Labels.Lookup_Label (pathStatus), 0);
+      if lookupLabel not in REPLY_OK | REPLY_NOT_FOUND then
+         sendReply (sender, lookupLabel, 0);
          return;
       end if;
 
-      if inodeNum /= 0 and then selectedKind in CPIO_ARCHIVE | ISO_FILESYSTEM and then
+      if inodeNum /= VBP.No_Object and then selectedKind in CPIO_ARCHIVE | ISO_FILESYSTEM and then
         (Requests_Write (openFlags) or else
          (openFlags and (OPEN_CREATE or OPEN_TRUNCATE or OPEN_EXCLUSIVE)) /= 0)
       then
@@ -312,10 +313,10 @@ package body Fs_Server.File_Requests is
          return;
       end if;
 
-      if inodeNum = 0 then
+      if inodeNum = VBP.No_Object then
          --  OPEN_CREATE: create the file if it doesn't exist
          if (openFlags and OPEN_CREATE) /= 0 and
-            selectedKind = EXT2_FILESYSTEM
+            selectedKind = BACKEND_FILESYSTEM
          then
             declare
                pathStr : String renames
@@ -353,31 +354,36 @@ package body Fs_Server.File_Requests is
                end if;
 
                declare
-                  dirInodeNum : Unsigned_32 := Ext2.ROOT_INODE;
+                  dirObjNum : VBP.Volume_Object_ID :=
+                    Fs_Volumes.Root_Object (Contexts (useVolume).Fs);
+                  dirLabel  : Unsigned_32 := REPLY_OK;
                begin
-                  --  Resolve parent directory (relative path only)
+                  --  Resolve parent directory (relative path only; hits VFS dentry cache)
                   if dirEnd > 0 then
-                     Fs_Volumes.resolvePath
+                     Fs_Volumes.Lookup_Dir_ID
                        (Contexts (useVolume).Fs, relPath (fileStart .. dirEnd - 1),
-                        dirInodeNum, pathStatus);
+                        dirObjNum, dirLabel);
                   end if;
 
-                  if dirEnd > 0 and then pathStatus /= Ext2.Lookup_Found then
-                     sendReply (sender, Labels.Lookup_Label (pathStatus), 0);
+                  if dirEnd > 0 and then dirLabel /= REPLY_OK then
+                     sendReply (sender, dirLabel, 0);
                      return;
-                  elsif dirInodeNum = 0 then
+                  elsif dirObjNum = VBP.No_Object then
                      debugPrint ("FS: parent dir not found" & LF);
                      sendReply (sender, REPLY_ERR, Unsigned_64'Last);
                      return;
                   end if;
 
-                  Fs_Volumes.createFile
-                    (Contexts (useVolume).Fs, dirInodeNum,
-                     relPath (nameFirst .. relPath'Last), inodeNum, createStatus);
-                  if createStatus /= Ext2.Write_Complete then
-                     sendReply (sender, Labels.Write_Label (createStatus), 0);
+                  Fs_Volumes.Create_File
+                    (Contexts (useVolume).Fs, dirObjNum,
+                     relPath (nameFirst .. relPath'Last), objectAttr, createLabel);
+                  if createLabel /= REPLY_OK then
+                     sendReply (sender, createLabel, 0);
                      return;
                   end if;
+                  Fs_Volumes.Cache_Remember_Path
+                    (Contexts (useVolume).Fs, relPath, objectAttr);
+                  inodeNum := objectAttr.Object_ID;
                   --  A new file under a number an old one may have had.
                   bumpVersion ((useVolume, inodeNum));
                   notify (useVolume, relPath, FE.Created, False,
@@ -386,7 +392,7 @@ package body Fs_Server.File_Requests is
             end;
          end if;
 
-         if inodeNum = 0 then
+         if inodeNum = VBP.No_Object then
             sendReply (sender, REPLY_NOT_FOUND, Unsigned_64'Last);
             return;
          end if;
@@ -394,23 +400,29 @@ package body Fs_Server.File_Requests is
 
       --  Resolve metadata with checked I/O, then join the shared object.
       --  Ownership, rights and cursor remain in the per-process handle.
-      if selectedKind = EXT2_FILESYSTEM then
-         Fs_Volumes.readInode (Contexts (useVolume).Fs, inodeNum, objectInode, inodeStatus);
-         if inodeStatus /= Ext2.Read_Complete then
-            sendReply (sender, REPLY_IO_ERROR, 0);
+      if selectedKind = BACKEND_FILESYSTEM then
+         if objectAttr.Object_ID /= inodeNum then
+            declare
+               statLabel : Unsigned_32;
+            begin
+               Fs_Volumes.Stat_Object
+                 (Contexts (useVolume).Fs, inodeNum, objectAttr, statLabel);
+               if statLabel /= REPLY_OK then
+                  sendReply (sender, REPLY_IO_ERROR, 0);
+                  return;
+               end if;
+            end;
+         end if;
+         --  Gate the actual object metadata, not the untrusted directory-entry type.
+         if objectAttr.Kind /= VBP.Kind_Regular then
+            sendReply (sender, REPLY_WRONG_OBJECT_TYPE, 0);
+            return;
+         elsif (objectAttr.Object_Flags and VBP.Object_Flag_Unsupported_Metadata) /= 0
+           or else objectAttr.Nlink = 0
+         then
+            sendReply (sender, REPLY_UNSUPPORTED_OBJECT, 0);
             return;
          end if;
-         --  Gate the actual inode, not the untrusted directory-entry type.
-         --  No handle/alias is attached and no truncate occurs on rejection.
-         case Ext2_Support.Check_File (objectInode) is
-            when Ext2_Support.File_Allowed => null;
-            when Ext2_Support.Not_A_Regular_File =>
-               sendReply (sender, REPLY_WRONG_OBJECT_TYPE, 0);
-               return;
-            when Ext2_Support.Link_Count_Unsupported | Ext2_Support.Unsupported_Metadata =>
-               sendReply (sender, REPLY_UNSUPPORTED_OBJECT, 0);
-               return;
-         end case;
          --  One client may hold at most MAX_HANDLES_PER_OWNER of a file's
          --  Max_Holders handles, parked ones included: no one principal can
          --  exhaust a shared file.
@@ -433,7 +445,7 @@ package body Fs_Server.File_Requests is
          end;
          Open_Inodes.Attach
            (inodeObjects, Open_Inodes.Owner_Index (handle),
-            (useVolume, inodeNum), objectInode, attached,
+            (useVolume, inodeNum), objectAttr, attached,
             (if (openFlags and OPEN_DENY_SHARING) /= 0 then Open_Inodes.Deny_Sharing
              else Open_Inodes.Allow_Sharing));
          if attached = Open_Inodes.Sharing_Conflict then
@@ -446,12 +458,12 @@ package body Fs_Server.File_Requests is
 
          if (openFlags and OPEN_TRUNCATE) /= 0 then
             fileChanging ((useVolume, inodeNum), handle);
-            Fs_Volumes.truncateToEmpty
-              (Contexts (useVolume).Fs, inodeNum, objectInode, truncateStatus);
-            if truncateStatus /= Ext2.Truncate_Complete then
+            Fs_Volumes.Resize_File
+              (Contexts (useVolume).Fs, inodeNum, 0, objectAttr, truncateLabel);
+            if truncateLabel /= REPLY_OK then
                --  Never leave old, possibly freed block mappings reachable.
                for Other in files'Range loop
-                  if truncateStatus = Ext2.Truncate_Recovery_Required and then
+                  if truncateLabel = REPLY_RECOVERY_REQUIRED and then
                     files (Other).active and then
                     files (Other).objectKind = FILE_OBJECT and then
                     files (Other).filesystemKind = selectedKind and then
@@ -463,11 +475,11 @@ package body Fs_Server.File_Requests is
                end loop;
                Open_Inodes.Detach
                  (inodeObjects, Open_Inodes.Owner_Index (handle));
-               sendReply (sender, Labels.Truncate_Label (truncateStatus), 0);
+               sendReply (sender, truncateLabel, 0);
                return;
             end if;
             Open_Inodes.Replace
-              (inodeObjects, Open_Inodes.Owner_Index (handle), objectInode);
+              (inodeObjects, Open_Inodes.Owner_Index (handle), objectAttr);
          end if;
       end if;
 
@@ -497,8 +509,8 @@ package body Fs_Server.File_Requests is
       end if;
       --  The handle keeps the rights asked for (a write-only handle never
       --  reads); the answer tells the client whether it may be parked.
-      parkable (handle) := selectedKind = EXT2_FILESYSTEM and then mayRead;
-      if selectedKind = EXT2_FILESYSTEM then
+      parkable (handle) := selectedKind = BACKEND_FILESYSTEM and then mayRead;
+      if selectedKind = BACKEND_FILESYSTEM then
          handleOpened (handle);
          --  Watches see what it writes (Modified at close, flush, park or
          --  the commit), a truncation included.
@@ -533,9 +545,9 @@ package body Fs_Server.File_Requests is
                objectTag := Shift_Left (Unsigned_64 (4), 60)
                  or (hostStat.Qid_Path and 16#0FFF_FFFF_FFFF_FFFF#);
                contentStamp := Unsigned_64 (hostStat.Qid_Version);
-            when EXT2_FILESYSTEM =>
-               fsize := Ext2.fileSize (Open_Inodes.Value
-                 (inodeObjects, Open_Inodes.Owner_Index (handle)));
+            when BACKEND_FILESYSTEM =>
+               fsize := Open_Inodes.Value
+                 (inodeObjects, Open_Inodes.Owner_Index (handle)).Size_Bytes;
                declare
                   obj : constant Open_Inodes.Link :=
                     Open_Inodes.Object_Of (inodeObjects, (useVolume, inodeNum));
@@ -551,8 +563,9 @@ package body Fs_Server.File_Requests is
                end;
                if not hasWriter then
                   objectTag := Shift_Left (Unsigned_64 (3), 60)
-                    or Shift_Left (Unsigned_64 (useVolume), 32)
-                    or Unsigned_64 (inodeNum);
+                    or ((Shift_Left (Unsigned_64 (useVolume), 32)
+                         xor Unsigned_64 (inodeNum))
+                        and 16#0FFF_FFFF_FFFF_FFFF#);
                   contentStamp := versionOf ((useVolume, inodeNum));
                end if;
          end case;
@@ -568,7 +581,7 @@ package body Fs_Server.File_Requests is
                rights => (if parkable (handle) then FQ.Rights_Read else 0) or
                          (if (files (handle).openRights and ACL_WRITE) /= 0
                           then FQ.Rights_Write else 0) or
-                         (if mayWrite and then selectedKind = EXT2_FILESYSTEM
+                         (if mayWrite and then selectedKind = BACKEND_FILESYSTEM
                           then FQ.Rights_Policy_Write else 0));
          else
             ignore := reply (sender, replyMsg);
@@ -588,14 +601,13 @@ package body Fs_Server.File_Requests is
       explicitOffset : Unsigned_64 := 0)
    is
       transferOffset : Unsigned_64;
-      currentInode : Ext2.Inode;
       handle    : constant Integer :=
         resolveHandle (msg.words (0), sender, FILE_OBJECT);
       count     : constant Unsigned_64 := msg.words (2);
       grantAddr : System.Address := System.Null_Address;
       grantOk   : Boolean := False;
       bytesRead : Unsigned_64;
-      readStatus : Ext2.Read_Status := Ext2.Read_Complete;
+      readLabel : Unsigned_32 := REPLY_OK;
       returned  : Boolean := False;
 
    begin
@@ -631,12 +643,10 @@ package body Fs_Server.File_Requests is
          return;
       end if;
 
-      if files (handle).filesystemKind = EXT2_FILESYSTEM then
+      if files (handle).filesystemKind = BACKEND_FILESYSTEM then
          if writeDelegated (handle) then
             harvest (handle);   --  the file holds what the client wrote
          end if;
-         currentInode := Open_Inodes.Value
-           (inodeObjects, Open_Inodes.Owner_Index (handle));
       end if;
       case files (handle).filesystemKind is
          when ISO_FILESYSTEM =>
@@ -645,8 +655,7 @@ package body Fs_Server.File_Requests is
             begin
                ISO9660.Read (extras (handle).opticalFile, transferOffset,
                              count, grantAddr, bytesRead, ok);
-               readStatus := (if ok then Ext2.Read_Complete
-                              else Ext2.Read_Device_Error);
+               readLabel := (if ok then REPLY_OK else REPLY_IO_ERROR);
             end;
          when CPIO_ARCHIVE =>
             bytesRead := Cpio.readData
@@ -655,7 +664,7 @@ package body Fs_Server.File_Requests is
                transferOffset,
                grantAddr,
                count);
-            readStatus := Ext2.Read_Complete;
+            readLabel := REPLY_OK;
          when NINEP_FILESYSTEM =>
             declare
                st : Unsigned_32;
@@ -663,18 +672,17 @@ package body Fs_Server.File_Requests is
                NineP_Host.Read
                  (CuBit.Host_Share_Protocol.Remote_Handle_ID (files (handle).hostHandle),
                   transferOffset, count, grantAddr, bytesRead, st);
-               readStatus := (if st = REPLY_OK then Ext2.Read_Complete
-                              else Ext2.Read_Device_Error);
+               readLabel := (if st = REPLY_OK then REPLY_OK else REPLY_IO_ERROR);
             end;
-         when EXT2_FILESYSTEM =>
-            Fs_Volumes.readData
+         when BACKEND_FILESYSTEM =>
+            Fs_Volumes.Read_Data
               (Contexts (files (handle).volume).Fs,
-               currentInode,
+               files (handle).inodeNum,
                transferOffset,
                grantAddr,
                count,
                bytesRead,
-               readStatus);
+               readLabel);
       end case;
 
       if mode = Advance_Cursor then
@@ -688,7 +696,7 @@ package body Fs_Server.File_Requests is
          return;
       end if;
 
-      sendReply (sender, Labels.Read_Label (readStatus), bytesRead);
+      sendReply (sender, readLabel, bytesRead);
    end handleRead;
 
    --  Handle OP_WRITE
@@ -702,14 +710,17 @@ package body Fs_Server.File_Requests is
       explicitOffset : Unsigned_64 := 0)
    is
       transferOffset : Unsigned_64;
-      currentInode : Ext2.Inode;
+      currentAttr  : VBP.Object_Attr_Record;
       handle       : constant Integer :=
         resolveHandle (msg.words (0), sender, FILE_OBJECT);
       count        : constant Unsigned_64 := msg.words (2);
       grantAddr    : System.Address := System.Null_Address;
       grantOk      : Boolean := False;
       bytesWritten : Unsigned_64;
-      writeStatus  : Ext2.Write_Status := Ext2.Write_Complete;
+      writeLabel   : Unsigned_32 := REPLY_OK;
+      newSize      : Unsigned_64 := 0;
+      newMtime     : Unsigned_64 := 0;
+      wroteAny     : Boolean := False;
       returned     : Boolean := False;
 
    begin
@@ -752,9 +763,11 @@ package body Fs_Server.File_Requests is
          return;
       end if;
 
-      if files (handle).filesystemKind = EXT2_FILESYSTEM then
-         currentInode := Open_Inodes.Value
+      if files (handle).filesystemKind = BACKEND_FILESYSTEM then
+         currentAttr := Open_Inodes.Value
            (inodeObjects, Open_Inodes.Owner_Index (handle));
+         newSize  := currentAttr.Size_Bytes;
+         newMtime := currentAttr.Modified_Sec;
       end if;
       case files (handle).filesystemKind is
          when CPIO_ARCHIVE | ISO_FILESYSTEM =>
@@ -766,58 +779,86 @@ package body Fs_Server.File_Requests is
                NineP_Host.Write
                  (CuBit.Host_Share_Protocol.Remote_Handle_ID (files (handle).hostHandle),
                   transferOffset, count, grantAddr, bytesWritten, st);
+               writeLabel := st;
                if st = REPLY_OK then
-                  writeStatus := Ext2.Write_Complete;
                   if transferOffset + bytesWritten > files (handle).hostSize then
                      files (handle).hostSize := transferOffset + bytesWritten;
                   end if;
-               elsif st = REPLY_READ_ONLY then
-                  writeStatus := Ext2.Write_Read_Only;
-               elsif st = REPLY_NO_SPACE then
-                  writeStatus := Ext2.Write_No_Space;
-               else
-                  writeStatus := Ext2.Write_Device_Error;
+               elsif st not in REPLY_READ_ONLY | REPLY_NO_SPACE then
+                  writeLabel := REPLY_IO_ERROR;
                end if;
             end;
-         when EXT2_FILESYSTEM =>
+         when BACKEND_FILESYSTEM =>
             fileChanging ((files (handle).volume, files (handle).inodeNum), handle);
-            --  The client's bytes are copied into service memory first, a
-            --  buffer at a time: what reaches the disk and the cache is one
-            --  copy the client can no longer change.
+            --  The client's bytes are copied into service memory first:
+            --  when the backend ring is active, Fs_Volumes.Write_Data copies
+            --  directly into our private producer-owned 1 MiB ring arena (one
+            --  copy instead of bouncing through harvestBuffer).
             bytesWritten := 0;
-            while bytesWritten < count and then writeStatus = Ext2.Write_Complete loop
+            if Fs_Volumes.Uses_Ring (Contexts (files (handle).volume).Fs) then
                declare
-                  part : constant Unsigned_64 := Unsigned_64'Min
-                    (count - bytesWritten, Unsigned_64 (HARVEST_BUFFER_BYTES));
-                  source : Byte_Buffer with Import,
-                    Address => grantAddr + Storage_Offset (bytesWritten);
                   done : Unsigned_64;
+                  chunkSize, chunkMtime : Unsigned_64;
                begin
-                  harvestBuffer (0 .. Natural (part) - 1) := source (0 .. Natural (part) - 1);
-                  Fs_Volumes.writeData
+                  Fs_Volumes.Write_Data
                     (Contexts (files (handle).volume).Fs,
                      files (handle).inodeNum,
-                     currentInode,
-                     transferOffset + bytesWritten,
-                     harvestBuffer'Address,
-                     part,
+                     transferOffset,
+                     grantAddr,
+                     count,
                      done,
-                     writeStatus);
-                  bytesWritten := bytesWritten + Unsigned_64'Min (done, part);
-                  exit when done < part;
+                     chunkSize,
+                     chunkMtime,
+                     writeLabel);
+                  if done > 0 or else writeLabel = REPLY_OK then
+                     newSize  := chunkSize;
+                     newMtime := chunkMtime;
+                     wroteAny := True;
+                  end if;
+                  bytesWritten := Unsigned_64'Min (done, count);
                end;
-            end loop;
+            else
+               while bytesWritten < count and then writeLabel = REPLY_OK loop
+                  declare
+                     part : constant Unsigned_64 := Unsigned_64'Min
+                       (count - bytesWritten, Unsigned_64 (HARVEST_BUFFER_BYTES));
+                     source : Byte_Buffer with Import,
+                       Address => grantAddr + Storage_Offset (bytesWritten);
+                     done : Unsigned_64;
+                     chunkSize, chunkMtime : Unsigned_64;
+                  begin
+                     harvestBuffer (0 .. Natural (part) - 1) := source (0 .. Natural (part) - 1);
+                     Fs_Volumes.Write_Data
+                       (Contexts (files (handle).volume).Fs,
+                        files (handle).inodeNum,
+                        transferOffset + bytesWritten,
+                        harvestBuffer'Address,
+                        part,
+                        done,
+                        chunkSize,
+                        chunkMtime,
+                        writeLabel);
+                     if done > 0 or else writeLabel = REPLY_OK then
+                        newSize  := chunkSize;
+                        newMtime := chunkMtime;
+                        wroteAny := True;
+                     end if;
+                     bytesWritten := bytesWritten + Unsigned_64'Min (done, part);
+                     exit when done < part;
+                  end;
+               end loop;
+            end if;
       end case;
 
-      if writeStatus = Ext2.Write_Recovery_Required then
+      if writeLabel = REPLY_RECOVERY_REQUIRED then
          declare
             volume : constant Volume_Index := files (handle).volume;
-            number : constant Unsigned_32 := files (handle).inodeNum;
+            number : constant VBP.Volume_Object_ID := files (handle).inodeNum;
          begin
             for Other in files'Range loop
                if files (Other).active and then
                  files (Other).objectKind = FILE_OBJECT and then
-                 files (Other).filesystemKind = EXT2_FILESYSTEM and then
+                 files (Other).filesystemKind = BACKEND_FILESYSTEM and then
                  files (Other).volume = volume and then
                  files (Other).inodeNum = number
                then
@@ -829,9 +870,13 @@ package body Fs_Server.File_Requests is
          sendReply (sender, REPLY_RECOVERY_REQUIRED, 0);
          return;
       end if;
-      if files (handle).filesystemKind = EXT2_FILESYSTEM then
-         Open_Inodes.Replace
-           (inodeObjects, Open_Inodes.Owner_Index (handle), currentInode);
+      if files (handle).filesystemKind = BACKEND_FILESYSTEM then
+         if wroteAny then
+            currentAttr.Size_Bytes   := newSize;
+            currentAttr.Modified_Sec := newMtime;
+            Open_Inodes.Replace
+              (inodeObjects, Open_Inodes.Owner_Index (handle), currentAttr);
+         end if;
          refreshDelegation (handle);
       end if;
 
@@ -848,7 +893,7 @@ package body Fs_Server.File_Requests is
          return;
       end if;
 
-      sendReply (sender, Labels.Write_Label (writeStatus), bytesWritten);
+      sendReply (sender, writeLabel, bytesWritten);
    end handleWrite;
 
    --  Validate positioned transfer envelope, then use the identical
@@ -895,9 +940,9 @@ package body Fs_Server.File_Requests is
             size := cpioArchive.files (files (handle).cpioFileIdx).dataSize;
          when NINEP_FILESYSTEM =>
             size := files (handle).hostSize;
-         when EXT2_FILESYSTEM =>
-            size := Ext2.fileSize (Open_Inodes.Value
-              (inodeObjects, Open_Inodes.Owner_Index (handle)));
+         when BACKEND_FILESYSTEM =>
+            size := Open_Inodes.Value
+              (inodeObjects, Open_Inodes.Owner_Index (handle)).Size_Bytes;
       end case;
 
       case whence is
@@ -993,7 +1038,8 @@ package body Fs_Server.File_Requests is
         resolveHandle (msg.words (0), sender, FILE_OBJECT);
       directory : constant Integer :=
         (if handle < 0 then resolveHandle (msg.words (0), sender, DIRECTORY_OBJECT) else -1);
-      status : Ext2.Flush_Status;
+      flushLabel : Unsigned_32 := REPLY_OK;
+      dirty      : Boolean := False;
    begin
       if msg.tag.length /= 1 or else msg.tag.protocol /= 0 or else
         msg.tag.reserved /= 0
@@ -1005,25 +1051,22 @@ package body Fs_Server.File_Requests is
          return;
       end if;
       if directory >= 0 then
-         --  fsync of a directory: its entries (names created, removed or
-         --  renamed in it) are metadata of the running transaction (ext3)
-         --  or already written through (ext2); committing it and the device
-         --  barrier make them durable, with everything before them.
          case files (directory).filesystemKind is
             when CPIO_ARCHIVE | ISO_FILESYSTEM =>
-               status := Ext2.Flush_Unsupported;
+               flushLabel := REPLY_DURABILITY_UNSUPPORTED;
             when NINEP_FILESYSTEM =>
                declare
                   st : Unsigned_32;
                begin
                   NineP_Host.Flush
                     (CuBit.Host_Share_Protocol.Remote_Handle_ID (files (directory).hostHandle), st);
-                  status := (if st = REPLY_OK then Ext2.Flush_Complete else Ext2.Flush_IO_Error);
+                  flushLabel := (if st = REPLY_OK then REPLY_OK else REPLY_IO_ERROR);
                end;
-            when EXT2_FILESYSTEM =>
-               Fs_Volumes.Flush (Contexts (files (directory).volume).Fs, status);
+            when BACKEND_FILESYSTEM =>
+               Fs_Volumes.Flush_Volume
+                 (Contexts (files (directory).volume).Fs, VBP.Flush_Sync, dirty, flushLabel);
          end case;
-         sendReply (sender, Labels.Flush_Label (status), 0);
+         sendReply (sender, flushLabel, 0);
          return;
       end if;
       --  Any handle may flush (fsync of a read-only descriptor, as Linux):
@@ -1034,38 +1077,39 @@ package body Fs_Server.File_Requests is
       reportModified (handle);
       case files (handle).filesystemKind is
          when CPIO_ARCHIVE | ISO_FILESYSTEM =>
-            status := Ext2.Flush_Unsupported;
+            flushLabel := REPLY_DURABILITY_UNSUPPORTED;
          when NINEP_FILESYSTEM =>
             declare
                st : Unsigned_32;
             begin
                NineP_Host.Flush
                  (CuBit.Host_Share_Protocol.Remote_Handle_ID (files (handle).hostHandle), st);
-               status := (if st = REPLY_OK then Ext2.Flush_Complete else Ext2.Flush_IO_Error);
+               flushLabel := (if st = REPLY_OK then REPLY_OK else REPLY_IO_ERROR);
             end;
-         when EXT2_FILESYSTEM =>
-            Fs_Volumes.Flush (Contexts (files (handle).volume).Fs, status);
+         when BACKEND_FILESYSTEM =>
+            Fs_Volumes.Flush_Volume
+              (Contexts (files (handle).volume).Fs, VBP.Flush_Sync, dirty, flushLabel);
       end case;
       declare
          kept : Boolean;
       begin
          takeWriteError (sender, (files (handle).volume, files (handle).inodeNum), kept);
          if kept then
-            status := Ext2.Flush_IO_Error;
+            flushLabel := REPLY_IO_ERROR;
          end if;
       end;
       if writebackFailed (handle) then
          writebackFailed (handle) := False;
-         status := Ext2.Flush_IO_Error;
+         flushLabel := REPLY_IO_ERROR;
       end if;
-      sendReply (sender, Labels.Flush_Label (status), 0);
+      sendReply (sender, flushLabel, 0);
    end handleFlush;
 
    procedure handleResize (sender : Process_ID; msg : Message) is
       handle : constant Integer :=
         resolveHandle (msg.words (0), sender, FILE_OBJECT);
-      updated : Ext2.Inode;
-      status : Ext2.Truncate_Status;
+      updated : VBP.Object_Attr_Record;
+      resizeLabel : Unsigned_32;
    begin
       if msg.tag.length /= 2 or else msg.tag.protocol /= 0 or else
         msg.tag.reserved /= 0 or else handle < 0
@@ -1088,7 +1132,7 @@ package body Fs_Server.File_Requests is
             sendReply (sender, st, 0);
             return;
          end;
-      elsif files (handle).filesystemKind /= EXT2_FILESYSTEM then
+      elsif files (handle).filesystemKind /= BACKEND_FILESYSTEM then
          sendReply (sender, REPLY_READ_ONLY, 0);
          return;
       end if;
@@ -1096,24 +1140,24 @@ package body Fs_Server.File_Requests is
          harvest (handle);
       end if;
       fileChanging ((files (handle).volume, files (handle).inodeNum), handle);
-      Fs_Volumes.resizeFile
+      Fs_Volumes.Resize_File
         (Contexts (files (handle).volume).Fs, files (handle).inodeNum,
-         msg.words (1), updated, status);
-      case status is
-         when Ext2.Truncate_Complete =>
+         msg.words (1), updated, resizeLabel);
+      case resizeLabel is
+         when REPLY_OK =>
             Open_Inodes.Replace
               (inodeObjects, Open_Inodes.Owner_Index (handle), updated);
             refreshDelegation (handle);
             sendReply (sender, REPLY_OK, 0);
-         when Ext2.Truncate_Recovery_Required =>
+         when REPLY_RECOVERY_REQUIRED =>
             declare
                volume : constant Volume_Index := files (handle).volume;
-               number : constant Unsigned_32 := files (handle).inodeNum;
+               number : constant VBP.Volume_Object_ID := files (handle).inodeNum;
             begin
                for Other in files'Range loop
                   if files (Other).active and then
                     files (Other).objectKind = FILE_OBJECT and then
-                    files (Other).filesystemKind = EXT2_FILESYSTEM and then
+                    files (Other).filesystemKind = BACKEND_FILESYSTEM and then
                     files (Other).volume = volume and then
                     files (Other).inodeNum = number
                   then
@@ -1123,7 +1167,7 @@ package body Fs_Server.File_Requests is
             end;
             sendReply (sender, REPLY_RECOVERY_REQUIRED, 0);
          when others =>
-            sendReply (sender, Labels.Truncate_Label (status), 0);
+            sendReply (sender, resizeLabel, 0);
       end case;
    end handleResize;
 
@@ -1150,25 +1194,23 @@ package body Fs_Server.File_Requests is
          return;
       end if;
       case files (handle).filesystemKind is
-         when EXT2_FILESYSTEM =>
+         when BACKEND_FILESYSTEM =>
             if fileHandle >= 0 then
                if writeDelegated (handle) then
                   harvest (handle);
                end if;
                described := inspectionOf
                  (Open_Inodes.Value (inodeObjects, Open_Inodes.Owner_Index (handle)),
-                  files (handle).volume, files (handle).inodeNum);
+                  files (handle).volume);
             else
                declare
-                  ino : Ext2.Inode;
-                  inodeStatus : Ext2.Read_Status;
+                  attr : VBP.Object_Attr_Record;
+                  st   : Unsigned_32;
                begin
-                  Fs_Volumes.readInode
-                    (Contexts (files (handle).volume).Fs, files (handle).inodeNum,
-                     ino, inodeStatus);
-                  if inodeStatus = Ext2.Read_Complete then
-                     described := inspectionOf
-                       (ino, files (handle).volume, files (handle).inodeNum);
+                  Fs_Volumes.Stat_Object
+                    (Contexts (files (handle).volume).Fs, files (handle).inodeNum, attr, st);
+                  if st = REPLY_OK then
+                     described := inspectionOf (attr, files (handle).volume);
                   else
                      label := REPLY_ERR;
                   end if;

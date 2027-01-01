@@ -1,10 +1,8 @@
-with CuBit.Block_Devices;
 with CuBit.Block_Ring_Client;
 with CuBit.Handles.IPC;
 with Fs_Attachments;
 with Startup;
 with CuBit.Volume_Descriptions;
-with Ext2_Support;
 with Fs_Partitions;
 with ISO9660;
 with NineP_Host;
@@ -19,8 +17,7 @@ with Fs_Server.Replies; use Fs_Server.Replies;
 with Fs_Server.Watches; use Fs_Server.Watches;
 with CuBit.System_Stops;
 with CuBit.Console_Route;
-with Fs_Volumes; use type Fs_Volumes.Volume_Format;
-with Fat32;
+with Fs_Volumes;
 with CuBit.Volume_Ejection;
 with Fs_Server.Handles; use Fs_Server.Handles;
 
@@ -28,7 +25,7 @@ package body Fs_Server.Storage is
 
    package Labels renames Fs_Reply_Labels;
 
-   use type Ext2.Flush_Status;
+   use type VBP.Backend_Kind;
    use ASCII;
 
    FS_PAGE_SIZE : constant := 4096;
@@ -98,17 +95,22 @@ package body Fs_Server.Storage is
       end if;
       --  A GPT disk's volume is its Linux filesystem partition.
       declare
-         Window : Ext2.Volume_Window;
+         Window : Fs_Partitions.Volume_Window;
          Found : Fs_Partitions.Window_Result;
          use type Fs_Partitions.Window_Result;
       begin
          Fs_Partitions.Find_Root
            (Device.Endpoint, Context.Loan, Context.Buffer,
             Unsigned_32 (Device.Transfer_Pages) * FS_PAGE_SIZE, Window, Found);
+         --  Close VFS's temporary discovery ring before handing Device.Endpoint
+         --  to the isolated backend service (only one active client per block session).
+         CuBit.Block_Ring_Client.Close_For_Endpoint (Device.Endpoint);
+         CuBit.Memory_Loans.Close (Context.Loan);
+         Context.Buffer := System.Null_Address;
          if Found in Fs_Partitions.Whole_Device | Fs_Partitions.Partition then
-            Fs_Volumes.initBlockDevice
-              (Context.Fs, Device.Endpoint, Unsigned_64 (Volume), Context.Loan, Context.Buffer,
-               Unsigned_32 (Device.Transfer_Pages) * FS_PAGE_SIZE, Window, Result);
+            Fs_Volumes.Mount_Volume
+              (Context.Fs, Device.Endpoint, Unsigned_64 (Volume),
+               Unsigned_64 (Device.Transfer_Pages), Window, Result);
          else
             Result := (if Found = Fs_Partitions.Device_Error then Device_Error
                        else Unsupported_Filesystem);
@@ -118,15 +120,77 @@ package body Fs_Server.Storage is
       bumpNamespace;   --  names on this volume resolve anew
       if Result = Admitted then
          debugPrint ("FS Server: volume " & Volume_List.Name (Volumes, Volume) &
-                     " ready. (persistent ring)" & LF);
+                     " ready. (backend service)" & LF);
       else
-         CuBit.Block_Ring_Client.Close_For_Endpoint (Device.Endpoint);
-         CuBit.Memory_Loans.Close (Context.Loan);
-         Context.Buffer := System.Null_Address;
          debugPrint ("FS Server: volume " & Volume_List.Name (Volumes, Volume) &
                      " rejected: " & Description (Result) & LF);
       end if;
    end ensureVolume;
+
+   procedure registerBackends is
+      OK : Boolean;
+   begin
+      if Startup.Extfs.Present then
+         Fs_Volumes.Register_Backend (Fs_Volumes.Backend_Ext, Startup.Extfs.Value, OK);
+      end if;
+      if Startup.Fat32.Present then
+         Fs_Volumes.Register_Backend (Fs_Volumes.Backend_Fat, Startup.Fat32.Value, OK);
+      end if;
+      if Startup.Bcachefs.Present then
+         Fs_Volumes.Register_Backend
+           (Fs_Volumes.Backend_Bcachefs, Startup.Bcachefs.Value, OK);
+      end if;
+   end registerBackends;
+
+   procedure handleAttachBackend (sender : Process_ID; msg : Message) is
+      Code : Unsigned_64;
+      OK   : Boolean := False;
+      Slot : Fs_Volumes.Backend_Slot;
+   begin
+      if sender = No_Process
+        or else (sender /= Registered_Driver (DRIVER_PROCMGR)
+                 and then sender /= Registered_Driver (DRIVER_DEVMGR))
+        or else msg.tag.length /= Fs_Attachments.Attach_Backend_Words
+        or else not CuBit.Handles.IPC.Offers (msg)
+        or else msg.words (0) not in Fs_Attachments.Backend_Code_Extfs
+                                   | Fs_Attachments.Backend_Code_Fat32
+                                   | Fs_Attachments.Backend_Code_Bcachefs
+      then
+         sendReply (sender, REPLY_ERR, 0);
+         return;
+      end if;
+      Code := msg.words (0);
+      Slot :=
+        (if Code = Fs_Attachments.Backend_Code_Extfs then Fs_Volumes.Backend_Ext
+         elsif Code = Fs_Attachments.Backend_Code_Fat32 then Fs_Volumes.Backend_Fat
+         else Fs_Volumes.Backend_Bcachefs);
+      declare
+         Offered : constant CuBit.Handles.IPC.Accepted_Endpoint :=
+           CuBit.Handles.IPC.Accept_Endpoint
+             (CuBit.Handles.IPC.Carried_At
+                (CuBit.Handles.IPC.Take_Offered (sender, 1), 1));
+      begin
+         if Offered.OK then
+            Fs_Volumes.Register_Backend (Slot, Offered.Value, OK);
+            if OK then
+               for V in 1 .. Volume_List.Count (Volumes) loop
+                  if Contexts (V).Status /= Admitted then
+                     Contexts (V).Status := Provider_Not_Ready;
+                  end if;
+               end loop;
+               bumpNamespace;
+            else
+               declare
+                  Ignore : constant CuBit.Handles.IPC.Close_Result :=
+                    CuBit.Handles.IPC.Close (Offered.Value);
+               begin
+                  null;
+               end;
+            end if;
+         end if;
+      end;
+      sendReply (sender, (if OK then REPLY_OK else REPLY_ERR), 0);
+   end handleAttachBackend;
 
    procedure mountBootImage (address, size : Unsigned_64) is
    begin
@@ -313,7 +377,7 @@ package body Fs_Server.Storage is
    begin
       for slot in files'Range loop
          if files (slot).active and then files (slot).volume = Volume
-           and then files (slot).filesystemKind = EXT2_FILESYSTEM
+           and then files (slot).filesystemKind = BACKEND_FILESYSTEM
            and then not parkedIdle (slot)
          then
             Count := Count + 1;
@@ -326,25 +390,24 @@ package body Fs_Server.Storage is
    --  (its owner hears Reason), its watches end, its unlinked-but-held
    --  files, versions, caches and grant are forgotten, and its endpoint is
    --  closed. The name stays, for the next attach; nothing of this disk
-   --  can reach the next one (ext2 and FAT32 admission discard the name
-   --  and block caches of the volume's key before they read anything).
+   --  can reach the next one (ext2, FAT32, bcachefs admission discard the
+   --  name and block caches before they read anything).
    procedure forgetVolume (Volume : Volume_Index; Reason : Volume_Gone_Reason) is
       Context : Volume_Context renames Contexts (Volume);
       Old : CuBit.Handles.Endpoint;
       Detached : Boolean;
       Closed : Natural := 0;
    begin
-      --  A held unlinked file is not reclaimed on a disk that is gone
-      --  (fsck reclaims it on ext2).
+      --  A held unlinked file is not reclaimed on a disk that is gone.
       for orphan of orphans loop
-         if orphan.number /= 0 and then orphan.volume = Volume then
+         if orphan.number /= VBP.No_Object and then orphan.volume = Volume then
             orphan := NO_ORPHAN;
             orphanCount := orphanCount - 1;
          end if;
       end loop;
       for slot in files'Range loop
          if files (slot).active and then files (slot).volume = Volume
-           and then files (slot).filesystemKind = EXT2_FILESYSTEM
+           and then files (slot).filesystemKind = BACKEND_FILESYSTEM
          then
             closeForGone (slot, Reason);
             Closed := Closed + 1;
@@ -353,7 +416,7 @@ package body Fs_Server.Storage is
       endVolumeWatches (Volume);
       forgetVolumeVersions (Volume);
       if Context.Status = Admitted then
-         Fs_Volumes.Retire (Context.Fs);
+         Fs_Volumes.Retire_Volume (Context.Fs);
       end if;
       if CuBit.Handles.Valid (Binding (Volumes, Volume).Endpoint) then
          CuBit.Block_Ring_Client.Close_For_Endpoint (Binding (Volumes, Volume).Endpoint);
@@ -392,18 +455,23 @@ package body Fs_Server.Storage is
       Volume := Volume_List.Find
         (Volumes, USB_Volume_Prefix & Ordinal_Image (Fs_Attachments.Device_Ordinal (msg.words (1))));
       if Volume /= No_Volume and then CuBit.Handles.Valid (Binding (Volumes, Volume).Endpoint) then
-         if Contexts (Volume).Status = Admitted
-           and then Fs_Volumes.dirtyBlocks (Contexts (Volume).Fs)
-         then
-            --  Pulled out with writes not yet committed: the stick keeps
-            --  its dirty mark (FAT32's clean bit cleared at the first
-            --  write), so its next mount is read only until it is checked.
-            debugPrint ("FS Server: WARNING @" & Volume_List.Name (Volumes, Volume) &
-                        " was removed without Eject while it held uncommitted writes;" &
-                        " it is marked dirty. Use Eject before pulling a stick out." & LF);
-         elsif Contexts (Volume).Status = Admitted then
-            debugPrint ("FS Server: @" & Volume_List.Name (Volumes, Volume) &
-                        " was removed without Eject (nothing was waiting to be written)." & LF);
+         if Contexts (Volume).Status = Admitted then
+            declare
+               Stat    : VBP.Volume_Stat_Record;
+               Stat_St : Unsigned_32;
+            begin
+               Fs_Volumes.Stat_Volume (Contexts (Volume).Fs, Stat, Stat_St);
+               if Stat_St = REPLY_OK and then Stat.Dirty_Flag /= 0 then
+                  --  Pulled out with writes not yet committed: the stick keeps
+                  --  its dirty mark, so its next mount is read only until checked.
+                  debugPrint ("FS Server: WARNING @" & Volume_List.Name (Volumes, Volume) &
+                              " was removed without Eject while it held uncommitted writes;" &
+                              " it is marked dirty. Use Eject before pulling a stick out." & LF);
+               else
+                  debugPrint ("FS Server: @" & Volume_List.Name (Volumes, Volume) &
+                              " was removed without Eject (nothing was waiting to be written)." & LF);
+               end if;
+            end;
          end if;
          forgetVolume (Volume, Volume_Removed);
       end if;
@@ -479,7 +547,8 @@ package body Fs_Server.Storage is
          Volume : constant Volume_Index := Volume_Index (reference);
          Context : Volume_Context renames Contexts (Volume);
          Plan : VE.Step;
-         status : Ext2.Flush_Status := Ext2.Flush_Complete;
+         flushLabel : Unsigned_32 := REPLY_OK;
+         dirty : Boolean := False;
          Flushed : Boolean := True;
       begin
          --  Every client's buffered writes first: what was written through
@@ -509,7 +578,7 @@ package body Fs_Server.Storage is
                --  recalls its delegation), then it is closed.
                for slot in files'Range loop
                   if files (slot).active and then files (slot).volume = Volume
-                    and then files (slot).filesystemKind = EXT2_FILESYSTEM
+                    and then files (slot).filesystemKind = BACKEND_FILESYSTEM
                   then
                      closeForGone (slot, Volume_Ejected);
                   end if;
@@ -518,13 +587,13 @@ package body Fs_Server.Storage is
                null;
          end case;
          if Context.Status = Admitted
-           and then not Fs_Volumes.Quarantined (Context.Fs)
-           and then not CuBit.Block_Devices.Is_Read_Only (Fs_Volumes.Session (Context.Fs).description)
+           and then not Context.Fs.Quarantined
+           and then not Fs_Volumes.Is_Read_Only (Context.Fs)
          then
             --  Committed and marked clean (FAT32: the clean bit, then
             --  SYNCHRONIZE CACHE; ext3: the journal emptied), as at stop.
-            Fs_Volumes.Detach (Context.Fs, status);
-            Flushed := status = Ext2.Flush_Complete;
+            Fs_Volumes.Flush_Volume (Context.Fs, VBP.Flush_Detach_Clean, dirty, flushLabel);
+            Flushed := flushLabel = REPLY_OK;
          end if;
          Answer := VE.After_Flush (Flushed);
          if Flushed then
@@ -532,7 +601,7 @@ package body Fs_Server.Storage is
          else
             debugPrint ("FS Server: eject of @" & Volume_List.Name (Volumes, Volume) &
                         " refused: its writes could not be committed (" &
-                        Ext2.Flush_Status'Image (status) & ")" & LF);
+                        Unsigned_32'Image (flushLabel) & ")" & LF);
          end if;
          Answer_With (Answer);
       end;
@@ -578,7 +647,7 @@ package body Fs_Server.Storage is
                return;
             end if;
             case files (slot).filesystemKind is
-               when EXT2_FILESYSTEM =>
+               when BACKEND_FILESYSTEM =>
                   selection := Known_Volume;
                   reference := Volume_Reference (files (slot).volume);
                when CPIO_ARCHIVE =>
@@ -640,48 +709,36 @@ package body Fs_Server.Storage is
                   return;
                end if;
                declare
-                  fs : Fs_Volumes.Store renames Contexts (volume).Fs;
-                  device : constant CuBit.Block_Devices.Device_Session := Fs_Volumes.Session (fs);
+                  Stat    : VBP.Volume_Stat_Record;
+                  Stat_St : Unsigned_32;
                begin
-                  case fs.Format is
-                     when Fs_Volumes.Ext_Format =>
-                        declare
-                           free : constant Unsigned_64 := Unsigned_64 (fs.Ext.sb.freeBlocks);
-                           total : constant Unsigned_64 := Unsigned_64 (fs.Ext.sb.blockCount);
-                        begin
-                           item.Kind := (if (fs.Ext.sb.compatibleFeatures and Ext2_Support.Compat_Has_Journal) /= 0
-                                         then VD.Ext3 else VD.Ext2);
-                           item.Flags :=
-                             (if fs.Ext.writeQuarantined or else
-                                 CuBit.Block_Devices.Is_Read_Only (device.description)
-                              then VD.Read_Only else 0) +
-                             (if fs.Ext.journal.Active and then item.Kind = VD.Ext3 then VD.Journaled else 0) +
-                             (if CuBit.Block_Devices.Can_Persist (device.description)
-                              then VD.Durable_Flush else 0);
-                           item.Block := VD.Block_Size'Max (VD.Smallest_Block,
-                                           VD.Block_Size'Min (VD.Largest_Block, fs.Ext.blkSize));
-                           item.Total_Blocks := total;
-                           item.Free_Blocks := Unsigned_64'Min (free, total);
-                           item.Releasing_Blocks :=
-                             Unsigned_64'Min (Unsigned_64 (fs.Ext.pendingCount), total - item.Free_Blocks);
-                           item.Total_Inodes := Unsigned_64 (fs.Ext.sb.inodeCount);
-                           item.Free_Inodes :=
-                             Unsigned_64'Min (Unsigned_64 (fs.Ext.sb.freeInodes), item.Total_Inodes);
-                        end;
-                     when Fs_Volumes.Fat32_Format =>
-                        --  Clusters as blocks; FAT has no inodes (none reported).
-                        item.Kind := VD.FAT32;
-                        item.Flags :=
-                          (if Fat32.Read_Only (fs.Fat) or else Fat32.Quarantined (fs.Fat)
-                              or else CuBit.Block_Devices.Is_Read_Only (device.description)
-                           then VD.Read_Only else 0) +
-                          (if CuBit.Block_Devices.Can_Persist (device.description)
-                           then VD.Durable_Flush else 0);
-                        item.Block := VD.Block_Size'Max (VD.Smallest_Block,
-                                        VD.Block_Size'Min (VD.Largest_Block, Fat32.Cluster_Bytes (fs.Fat)));
-                        item.Total_Blocks := Fat32.Total_Clusters (fs.Fat);
-                        item.Free_Blocks := Unsigned_64'Min (Fat32.Free_Clusters (fs.Fat), item.Total_Blocks);
-                  end case;
+                  Fs_Volumes.Stat_Volume (Contexts (volume).Fs, Stat, Stat_St);
+                  if Stat_St /= REPLY_OK then
+                     sendReply (owner, Stat_St, 0);
+                     return;
+                  end if;
+                  item.Kind :=
+                    (case Stat.Kind is
+                        when VBP.Backend_Ext2     => VD.Ext2,
+                        when VBP.Backend_Ext3     => VD.Ext3,
+                        when VBP.Backend_FAT32    => VD.FAT32,
+                        when VBP.Backend_Bcachefs => VD.Bcachefs);
+                  item.Flags :=
+                    (if (Stat.Flags and VBP.Flag_Read_Only) /= 0 then VD.Read_Only else 0) +
+                    (if (Stat.Flags and VBP.Flag_Journaled) /= 0 then VD.Journaled else 0) +
+                    (if (Stat.Flags and VBP.Flag_Durable_Flush) /= 0 then VD.Durable_Flush else 0);
+                  item.Block :=
+                    VD.Block_Size'Max
+                      (VD.Smallest_Block,
+                       VD.Block_Size'Min (VD.Largest_Block, Stat.Block_Size));
+                  item.Total_Blocks := Stat.Total_Blocks;
+                  item.Free_Blocks := Unsigned_64'Min (Stat.Free_Blocks, item.Total_Blocks);
+                  item.Releasing_Blocks :=
+                    Unsigned_64'Min
+                      (Stat.Releasing_Blocks, item.Total_Blocks - item.Free_Blocks);
+                  item.Total_Inodes := Stat.Total_Inodes;
+                  item.Free_Inodes :=
+                    Unsigned_64'Min (Stat.Free_Inodes, item.Total_Inodes);
                   setName (Volume_List.Name (Volumes, volume));
                end;
             end;
@@ -821,7 +878,8 @@ package body Fs_Server.Storage is
    end handleListPlaces;
 
    procedure commitTick is
-      status : Ext2.Flush_Status;
+      flushLabel : Unsigned_32;
+      dirty      : Boolean;
    begin
       for q in clientQueues'Range loop
          if clientQueues (q).owner /= No_Process then
@@ -835,11 +893,19 @@ package body Fs_Server.Storage is
       end loop;
       settleWatches;
       for V in Contexts'Range loop
-         if Contexts (V).Status = Admitted and then Fs_Volumes.dirtyBlocks (Contexts (V).Fs) then
-            Fs_Volumes.Flush (Contexts (V).Fs, status);
-            if status /= Ext2.Flush_Complete then
-               debugPrint ("FS: periodic commit failed" & LF);
-            end if;
+         if Contexts (V).Status = Admitted and then not Contexts (V).Fs.Quarantined then
+            declare
+               Stat    : VBP.Volume_Stat_Record;
+               Stat_St : Unsigned_32;
+            begin
+               Fs_Volumes.Stat_Volume (Contexts (V).Fs, Stat, Stat_St);
+               if Stat_St = REPLY_OK and then Stat.Dirty_Flag /= 0 then
+                  Fs_Volumes.Flush_Volume (Contexts (V).Fs, VBP.Flush_Sync, dirty, flushLabel);
+                  if flushLabel /= REPLY_OK then
+                     debugPrint ("FS: periodic commit failed" & LF);
+                  end if;
+               end if;
+            end;
          end if;
       end loop;
    end commitTick;
@@ -851,7 +917,8 @@ package body Fs_Server.Storage is
    --  Every client's buffered writes, then each admitted writable volume
    --  not yet detached, committed and detached.
    procedure commitForStop (Committed, Failed, Passed : out Natural) is
-      status : Ext2.Flush_Status;
+      flushLabel : Unsigned_32;
+      dirty      : Boolean;
    begin
       Committed := 0;
       Failed := 0;
@@ -873,29 +940,29 @@ package body Fs_Server.Storage is
                fs : Fs_Volumes.Store renames Contexts (V).Fs;
                Name : constant String := Volume_List.Name (Volumes, V);
             begin
-               if Fs_Volumes.Quarantined (fs)
-                 or else CuBit.Block_Devices.Is_Read_Only (Fs_Volumes.Session (fs).description)
-                 or else not CuBit.Block_Devices.Can_Persist (Fs_Volumes.Session (fs).description)
+               if fs.Quarantined
+                 or else Fs_Volumes.Is_Read_Only (fs)
+                 or else not Fs_Volumes.Can_Persist (fs)
                then
                   --  Nothing it holds can be made durable here.
                   Passed := Passed + 1;
                   debugPrint ("FS: stop: " & Name & " passed over (read-only or volatile)" & LF);
                else
-                  Fs_Volumes.Detach (fs, status);
-                  if status = Ext2.Flush_Complete then
+                  Fs_Volumes.Flush_Volume (fs, VBP.Flush_Detach_Clean, dirty, flushLabel);
+                  if flushLabel = REPLY_OK then
                      Committed := Committed + 1;
                      --  Detached: nothing more is written to it.
-                     Fs_Volumes.Retire (fs);
+                     Fs_Volumes.Retire_Volume (fs);
                      Detached (V) := True;
                      debugPrint ("FS: stop: " & Name & " committed and detached" &
-                                 (if fs.Format = Fs_Volumes.Fat32_Format then " (FAT32 marked clean)"
-                                  elsif (fs.Ext.sb.compatibleFeatures and Ext2_Support.Compat_Has_Journal) /= 0
+                                 (if fs.Kind = VBP.Backend_FAT32 then " (FAT32 marked clean)"
+                                  elsif Fs_Volumes.Is_Journaled (fs)
                                   then " (journal empty, needs_recovery clear)" else "") & LF);
                   else
                      Failed := Failed + 1;
                      debugPrint ("FS: stop: " & Name & " commit FAILED (" &
-                                 Ext2.Flush_Status'Image (status) & "); its journal replays at the next boot" &
-                                 LF);
+                                 Unsigned_32'Image (flushLabel) &
+                                 "); its journal replays at the next boot" & LF);
                   end if;
                end if;
             end;

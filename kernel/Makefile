@@ -2794,10 +2794,16 @@ build/gpr/ramdisk.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/services/ram
 	@touch $@
 -include build/gpr/ramdisk.d
 
-# Build the userspace filesystem server
-.PHONY : filesystem
+# Build the userspace filesystem server and its isolated volume backends
+.PHONY : filesystem extfs fat32
 filesystem: isodir/boot/filesystem.svc
 $(eval $(call ccl_program,../userspace/services/filesystem,filesystem.svc,))
+
+extfs: isodir/boot/extfs.svc
+$(eval $(call ccl_program,../userspace/services/extfs,extfs.svc,))
+
+fat32: isodir/boot/fat32.svc
+$(eval $(call ccl_program,../userspace/services/fat32,fat32.svc,))
 
 # Build the userspace ATA driver
 .PHONY : ata
@@ -3268,6 +3274,19 @@ virtio-9p: isodir/boot/virtio-9p.drv
 $(eval $(call ccl_program,../userspace/services/virtio-9p,virtio-9p.drv,))
 vmhost-check: isodir/boot/vmhost-check.app
 $(eval $(call ccl_program,../userspace/apps/vmhost-check,vmhost-check.app,))
+.PHONY : bcachefs-service bcachefs-vfs-check
+BCACHEFS_SVC_INPUTS := $(shell find ../userspace/services/bcachefs ../userspace/rust/cubit-block-ring ../userspace/rust/cubit ../userspace/rust/std -type d \
+	\( -name 'build*' -o -name target \) -prune -o -type f -print) \
+	../userspace/c/link.ld ../userspace/runtime/start/cubit_start.S $(HOST_TOOL_INPUTS)
+bcachefs-service: isodir/boot/bcachefs.svc
+build/gate/bcachefs-service.stamp: $(BCACHEFS_SVC_INPUTS) build/gate/ccl-manifest.stamp build/gate/user_runtime.stamp | ccl-manifest user_runtime
+	bash ../userspace/services/bcachefs/build.sh
+	@mkdir -p $(@D) && touch $@
+isodir/boot/bcachefs.svc: build/gate/bcachefs-service.stamp
+	@mkdir -p $(@D)
+	cp ../userspace/services/bcachefs/build/bcachefs.svc $@
+bcachefs-vfs-check: isodir/boot/bcachefs-vfs-check.app
+$(eval $(call ccl_program,../userspace/apps/bcachefs-vfs-check,bcachefs-vfs-check.app,))
 virtio-serial: isodir/boot/virtio-serial.drv
 $(eval $(call ccl_program,../userspace/services/virtio-serial,virtio-serial.drv,))
 guest-tools: isodir/boot/guest-tools.svc
@@ -3695,7 +3714,7 @@ isodir/boot/virtio-gpu.drv: virtio-gpu ;
 # Every stage-1 binary copied into initrd.img.  Keep this dependency list next
 # to the staging targets: copying an old service beside a newly rebuilt driver
 # can silently violate their capability/protocol contract.
-INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hda \
+INITRD_SERVICES := filesystem extfs fat32 ramdisk ata nvme netstack virtio-net virtio-gpu hda \
 	mixer ps2 xhci virtio-input virtio-9p virtio-serial intel-gpu radeon-gpu ufs generic-check gpio-launch-check hid-launch-check rtw89 igc config netmgr wifi procmgr devmgr
 
 # Binaries used by the graphical desktop session. Keep this as a separate
@@ -3746,7 +3765,7 @@ $(CAPABILITY_SECURITY_DISK): capability-test logstore-test ../tests/headless/ini
 # payload needed by the capability test.  The recipe creates the initrd after
 # all services have been staged so a parallel caller cannot capture a partial
 # archive.
-CAPABILITY_SECURITY_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net \
+CAPABILITY_SECURITY_STAGE1 := filesystem extfs fat32 ramdisk ata nvme netstack virtio-net \
 	virtio-gpu hda mixer ps2 xhci virtio-input virtio-9p virtio-serial intel-gpu radeon-gpu ufs generic-check gpio-launch-check hid-launch-check rtw89 igc config netmgr wifi procmgr devmgr
 
 .PHONY : capability-security-image
@@ -3783,7 +3802,7 @@ isodir/boot/initrd.img: ../images/development-initrd.ccl $(CCL_IMAGE_CATALOG) ..
 # Self-contained, read-only userspace image for real-hardware bring-up.  Keep
 # this separate from the normal two-stage image: the laptop must reach a
 # desktop and diagnostic UI before AHCI or any other block driver works.
-LAPTOP_LIVE_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hda \
+LAPTOP_LIVE_STAGE1 := filesystem extfs fat32 ramdisk ata nvme netstack virtio-net virtio-gpu hda \
 	mixer ps2 xhci virtio-input virtio-9p virtio-serial intel-gpu radeon-gpu ufs rtw89 igc config netmgr wifi procmgr devmgr \
 	gpio i2c-dw hid-i2c
 LAPTOP_LIVE_STAGE2 := logstore clock display desktop file-picker guest-tools power ccl-workbench ccl-console ccl-remote logs devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app camera-app signal-app mail-app feeds-app settings-app icon-studio-app files config-inspector boot-logs \
@@ -3983,7 +4002,7 @@ test-console-shipped: world
 foundation-audit:
 	bash ../tests/foundation/run.sh
 
-world: check-declarations foundation-audit test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel cubit-boot doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem ata nvme ufs installer virtio-net virtio-gpu netstack wget devices power-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files text calculator lexicon dictionary bible config-inspector procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets tpm power agent ccl-remote cpu-times-check boot-timeline rust-probe debug-demo-rs metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img boot-img
+world: check-declarations foundation-audit test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel cubit-boot doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem extfs fat32 ata nvme ufs installer virtio-net virtio-gpu netstack wget devices power-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app icon-studio-app files text calculator lexicon dictionary bible config-inspector procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets tpm power agent ccl-remote cpu-times-check boot-timeline rust-probe debug-demo-rs metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img boot-img
 	$(SIGN_PROGRAMS)
 
 .PHONY : headless-test
@@ -4620,12 +4639,18 @@ $(LIBC_AARCH64_STAMP): $(LIBC_AARCH64_INPUTS)
 	ARCH=aarch64 bash ../userspace/libc/build.sh
 	touch $@
 
-.PHONY : procmgr-aarch64 filesystem-aarch64 virtio-net-aarch64 virtio-input-aarch64 netmgr-aarch64 logstore-aarch64 shell_aarch64
+.PHONY : procmgr-aarch64 filesystem-aarch64 extfs-aarch64 fat32-aarch64 virtio-net-aarch64 virtio-input-aarch64 netmgr-aarch64 logstore-aarch64 shell_aarch64
 procmgr-aarch64: isodir-aarch64/boot/procmgr.svc
 $(eval $(call ccl_program_aarch64,../userspace/services/procmgr,procmgr.svc,))
 
 filesystem-aarch64: isodir-aarch64/boot/filesystem.svc
 $(eval $(call ccl_program_aarch64,../userspace/services/filesystem,filesystem.svc,))
+
+extfs-aarch64: isodir-aarch64/boot/extfs.svc
+$(eval $(call ccl_program_aarch64,../userspace/services/extfs,extfs.svc,))
+
+fat32-aarch64: isodir-aarch64/boot/fat32.svc
+$(eval $(call ccl_program_aarch64,../userspace/services/fat32,fat32.svc,))
 
 virtio-net-aarch64: isodir-aarch64/boot/virtio-net.drv
 $(eval $(call ccl_program_aarch64,../userspace/services/virtio-net,virtio-net.drv,))
@@ -4788,7 +4813,7 @@ build-aarch64/gpr/display.stamp: $(GPR_AARCH64_STEP_INPUTS) $(wildcard ../usersp
 isodir-aarch64/boot/display.svc: build-aarch64/gpr/display.stamp ;
 
 INITRD_AARCH64_SERVICES := procmgr-aarch64 devmgr-aarch64 filesystem-aarch64 \
-	ramdisk-aarch64 nvme-aarch64 virtio-net-aarch64 virtio-gpu-aarch64 \
+	extfs-aarch64 fat32-aarch64 ramdisk-aarch64 nvme-aarch64 virtio-net-aarch64 virtio-gpu-aarch64 \
 	hda-aarch64 mixer-aarch64 xhci-aarch64 \
 	virtio-input-aarch64 netstack-aarch64 config-aarch64 netmgr-aarch64
 
@@ -4803,6 +4828,8 @@ isodir-aarch64/boot/initrd.img: ../system.ccl $(CCL_IMAGE_REALIZER) ../tools/ima
 	  '  (catalog "cubit-native-v1")' \
 	  '  (artifact "devmgr" repository "kernel/isodir-aarch64/boot/devmgr.svc")' \
 	  '  (artifact "filesystem" repository "kernel/isodir-aarch64/boot/filesystem.svc")' \
+	  '  (artifact "extfs" repository "kernel/isodir-aarch64/boot/extfs.svc")' \
+	  '  (artifact "fat32" repository "kernel/isodir-aarch64/boot/fat32.svc")' \
 	  '  (artifact "ramdisk" repository "kernel/isodir-aarch64/boot/ramdisk.drv")' \
 	  '  (artifact "nvme" repository "kernel/isodir-aarch64/boot/nvme.drv")' \
 	  '  (artifact "netstack" repository "kernel/isodir-aarch64/boot/netstack.svc")' \
@@ -4818,6 +4845,8 @@ isodir-aarch64/boot/initrd.img: ../system.ccl $(CCL_IMAGE_REALIZER) ../tools/ima
 	  '  (artifact "system-default" repository "system.ccl")' \
 	  '  (bootstrap-requires "disk" "devmgr" "devmgr.svc")' \
 	  '  (bootstrap-requires "disk" "filesystem" "filesystem.svc")' \
+	  '  (bootstrap-requires "disk" "extfs" "extfs.svc")' \
+	  '  (bootstrap-requires "disk" "fat32" "fat32.svc")' \
 	  '  (bootstrap-requires "disk" "ramdisk" "ramdisk.drv")' \
 	  '  (bootstrap-requires "disk" "nvme" "nvme.drv")' \
 	  '  (bootstrap-requires "disk" "netstack" "netstack.svc")' \
@@ -4839,6 +4868,8 @@ isodir-aarch64/boot/initrd.img: ../system.ccl $(CCL_IMAGE_REALIZER) ../tools/ima
 	  '  (settings "system-default")' \
 	  '  (file bootstrap "devmgr" "devmgr.svc")' \
 	  '  (file bootstrap "filesystem" "filesystem.svc")' \
+	  '  (file bootstrap "extfs" "extfs.svc")' \
+	  '  (file bootstrap "fat32" "fat32.svc")' \
 	  '  (file bootstrap "ramdisk" "ramdisk.drv")' \
 	  '  (file bootstrap "nvme" "nvme.drv")' \
 	  '  (file bootstrap "netstack" "netstack.svc")' \

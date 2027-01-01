@@ -36,6 +36,7 @@ with CuBit.Foundation.Contracts.Netmgr;
 with CuBit.Foundation.Contracts.Power;
 with CuBit.Foundation.Contracts.Secrets;
 with CuBit.Foundation.Contracts.TLS;
+with CuBit.Foundation.Contracts.Volume_Backend;
 with Domain_Policy;
 with HWKey_Protocol;
 with Launch_Attenuation;
@@ -71,6 +72,7 @@ package body CuBit.Foundation.Audit is
    package C_Power      renames CuBit.Foundation.Contracts.Power;
    package CS           renames CuBit.Foundation.Contracts.Secrets;
    package C_TLS        renames CuBit.Foundation.Contracts.TLS;
+   package C_Vol_Back   renames CuBit.Foundation.Contracts.Volume_Backend;
    package SR  renames CCL.Service_Roles;
    package DP  renames Domain_Policy;
    package LAtt renames Launch_Attenuation;
@@ -408,6 +410,9 @@ package body CuBit.Foundation.Audit is
         (CS.Op_Kind, CS.Contract_Table, CS.Contract, CS.Lookup_Op, "Contracts.Secrets");
       procedure Check_TLS_Contract is new Verify_Contract_Table
         (C_TLS.Op_Kind, C_TLS.Contract_Table, C_TLS.Contract, C_TLS.Lookup_Op, "Contracts.TLS");
+      procedure Check_Volume_Backend_Contract is new Verify_Contract_Table
+        (C_Vol_Back.Op_Kind, C_Vol_Back.Contract_Table, C_Vol_Back.Contract,
+         C_Vol_Back.Lookup_Op, "Contracts.Volume_Backend");
 
       Admitted : Boolean;
       Badge    : Authority_Badge;
@@ -528,6 +533,10 @@ package body CuBit.Foundation.Audit is
       Check_Power_Contract;
       Check_Secrets_Contract;
       Check_TLS_Contract;
+      Check_Volume_Backend_Contract;
+      Verify_Catalog_Sync ("extfs", AP.Provider_Extfs);
+      Verify_Catalog_Sync ("fat32", AP.Provider_Fat32);
+      Verify_Catalog_Sync ("bcachefs-backend", AP.Provider_Bcachefs);
 
       Check (C_Power.Contract (C_Power.Op_Shutdown_Request).Required_Auth = Auth_Admin
              and then C_Power.Contract (C_Power.Op_CPU_Set_Profile).Required_Auth = Auth_Client

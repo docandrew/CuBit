@@ -1,0 +1,10 @@
+# extfs.svc's authority (CAP-002): isolated ext2/ext3/jbd2 volume backend.
+# Started by devmgr in Phase 1 before filesystem.svc; receives block-device
+# Read_Write endpoints (without Grant) per mounted volume from filesystem.svc.
+(Executable_Manifest
+  identity => "com.cubit.extfs"
+  version => "0.1.0"
+  requests => [
+    (service "device-manager" "ready")
+    (service "logstore" "logstore")]
+  optional => ["logstore"])

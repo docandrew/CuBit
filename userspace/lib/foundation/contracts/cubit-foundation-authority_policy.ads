@@ -37,6 +37,9 @@ is
    Provider_TPM       : constant Role_ID := 63;
    Provider_Camera    : constant Role_ID := 64;
    Provider_Bluetooth : constant Role_ID := 65;
+   Provider_Extfs     : constant Role_ID := 82;
+   Provider_Fat32     : constant Role_ID := 83;
+   Provider_Bcachefs  : constant Role_ID := 84;
 
    ---------------------------------------------------------------------------
    --  Named capability roles (matches native-runtime-services.ccl)
@@ -107,6 +110,9 @@ is
    Badge_Secrets_Policy      : constant Authority_Badge := 16#5343_504F#;
    Badge_TLS_Policy          : constant Authority_Badge := 16#8000_0000_0000_0003#;
    Badge_Devmgr_Guest_Tools  : constant Authority_Badge := 16#444D_4754_5352_0001#;
+   Badge_Extfs               : constant Authority_Badge := 16#4558_5446_5300_0001#;
+   Badge_Fat32               : constant Authority_Badge := 16#4641_5433_3200_0001#;
+   Badge_Bcachefs            : constant Authority_Badge := 16#4243_4846_5300_0001#;
 
    --  Sensitivity tier mirrored from CCL.Service_Roles / Domain_Policy.
    type Policy_Tier is (Tier_Standard, Tier_Admin, Tier_TCB);
@@ -122,7 +128,7 @@ is
       Issued_By_FAP : Boolean         := True;
    end record;
 
-   type Policy_Index is range 1 .. 31;
+   type Policy_Index is range 1 .. 34;
    type Policy_Table is array (Policy_Index) of Role_Policy;
 
    Policies : constant Policy_Table :=
@@ -369,6 +375,30 @@ is
       31 => (Role          => Role_Devmgr_Guest_Tools,
              Provider      => Provider_Devmgr,
              Badge         => Badge_Devmgr_Guest_Tools,
+             Level         => Auth_System_TCB,
+             Tier          => Tier_TCB,
+             System_Only   => True,
+             Refreshable   => False,
+             Issued_By_FAP => True),
+      32 => (Role          => Provider_Extfs,
+             Provider      => Provider_Extfs,
+             Badge         => Badge_Extfs,
+             Level         => Auth_System_TCB,
+             Tier          => Tier_TCB,
+             System_Only   => True,
+             Refreshable   => False,
+             Issued_By_FAP => True),
+      33 => (Role          => Provider_Fat32,
+             Provider      => Provider_Fat32,
+             Badge         => Badge_Fat32,
+             Level         => Auth_System_TCB,
+             Tier          => Tier_TCB,
+             System_Only   => True,
+             Refreshable   => False,
+             Issued_By_FAP => True),
+      34 => (Role          => Provider_Bcachefs,
+             Provider      => Provider_Bcachefs,
+             Badge         => Badge_Bcachefs,
              Level         => Auth_System_TCB,
              Tier          => Tier_TCB,
              System_Only   => True,

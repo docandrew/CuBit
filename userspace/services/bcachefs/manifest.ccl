@@ -1,0 +1,7 @@
+# Isolated bcachefs volume-backend service (GPL-2.0-only).
+(executable-manifest v1
+  (identity "com.cubit.bcachefs")
+  (version "1.0.0")
+  (request-service logstore read-write logstore)
+  (optional logstore)
+  (request-notification bcachefs-backend manage registration))

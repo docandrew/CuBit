@@ -51,6 +51,10 @@ procedure main is
    begin
       debugPrint ("FS Server: Starting..." & ASCII.LF);
 
+      --  Connect isolated volume backends present at startup (extfs, fat32, bcachefs)
+      --  before mounting mem:0 or admitting disks.
+      Fs_Server.Register_Backends;
+
       --  The boot image devmgr mapped for us, from its launch configuration.
       CuBit.Launch_Configurations.Get (Configuration, Configured);
       RD_Size := (if Configured then Configuration.Boot_Image else 0);
@@ -249,6 +253,8 @@ procedure main is
                Fs_Server.Rebind_Storage (From, Request);
             when Fs_Attachments.Flush_Label =>
                Fs_Server.Flush_Storage (From, Request);
+            when Fs_Attachments.Attach_Backend_Label =>
+               Fs_Server.Attach_Backend (From, Request);
             when Service_Handoff_ABI.Op_Handoff_Export =>
                Fs_Server.Handoff_Export (From, Request);
             when Service_Handoff_ABI.Op_Handoff_Export_Endpoints =>

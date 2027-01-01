@@ -15,10 +15,9 @@ private package Fs_Server.Directory_Requests is
 
    procedure handleRewindDirectory (sender : Process_ID; msg : Message);
 
-   --  What an ext2 inode records, as Directory.Inspection.V1. Ext2 keeps
-   --  seconds since the epoch; i_ctime is the change time.
+   --  What a volume-backend object records, as Directory.Inspection.V1.
    function inspectionOf
-     (ino : Ext2.Inode; volume : Volume_Index; inodeNum : Unsigned_32)
+     (attr : VBP.Object_Attr_Record; volume : Volume_Index)
       return Entry_Inspection;
 
    --  Queue_Seek_Directory: continue the handle's listing at a resume token

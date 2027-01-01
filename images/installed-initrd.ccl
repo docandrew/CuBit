@@ -17,6 +17,8 @@
   (settings "system-installed")
   (file bootstrap "devmgr" "devmgr.svc")
   (file bootstrap "filesystem" "filesystem.svc")
+  (file bootstrap "extfs" "extfs.svc")
+  (file bootstrap "fat32" "fat32.svc")
   (file bootstrap "ramdisk" "ramdisk.drv")
   (file bootstrap "ata" "ata.drv")
   (file bootstrap "nvme" "nvme.drv")

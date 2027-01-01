@@ -1,0 +1,5 @@
+# End-to-end M3 VFS integration test: filesystem.svc -> bcachefs.svc (@nvme:1).
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "bcachefs.svc")
+  (start "bcachefs-vfs-check.app"))

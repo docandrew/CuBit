@@ -1,0 +1,8 @@
+# Experimental Bcachefs Rust Stage 2 QEMU spike on CuBit.
+(executable-manifest v1
+  (identity "com.cubit.bcachefs-spike")
+  (version "0.1.0")
+  (request-service-optional logstore read-write logstore)
+  (request-service filesystem read-write filesystem)
+  (request-service-optional process-observer read-write process-observer)
+  (filesystem-scope (rights read write) "@nvme:1/bcachefs.img"))

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! CuBit implementation of the moto-rt runtime table (docs/rust-std.md).
 //!
 //! Motor OS supplies this table from a VDSO; on CuBit the program carries it,
@@ -38,9 +39,11 @@ unsafe extern "C" {
     // the thread's heap is drained and left for the next thread to adopt.
     #[linkage = "extern_weak"]
     static cualloc_thread_exit: Option<unsafe extern "C" fn()>;
-    // Logstore-routed diagnostic sinks (libc or Ada runtime).
+    // Logstore-routed diagnostic sinks (libc, Ada runtime, or cubit::logstore).
     #[linkage = "extern_weak"]
     static cubit_debug_write: Option<unsafe extern "C" fn(*const u8, usize)>;
+    #[linkage = "extern_weak"]
+    static cubit_debug_flush: Option<unsafe extern "C" fn()>;
     #[linkage = "extern_weak"]
     static cubit_console_put: Option<unsafe extern "C" fn(*const u8, u64)>;
 }
@@ -719,7 +722,16 @@ extern "C" fn rt_thread_set_name(_: *const u8, _: usize) -> ErrorCode {
 
 // --- process ------------------------------------------------------------------
 
+fn debug_flush() {
+    unsafe {
+        if let Some(f) = cubit_debug_flush {
+            f();
+        }
+    }
+}
+
 fn exit_process(code: i32) -> ! {
+    debug_flush();
     loop {
         unsafe { syscall(SYS_EXIT, code as u64, 0, 0, 0, 0) };
     }
@@ -740,7 +752,10 @@ extern "C" fn rt_fs_write(fd: i32, buf: *const u8, len: usize) -> i64 {
     }
 }
 
-extern "C" fn rt_fs_flush(_: i32) -> ErrorCode {
+extern "C" fn rt_fs_flush(fd: i32) -> ErrorCode {
+    if fd == crate::FD_STDOUT || fd == crate::FD_STDERR {
+        debug_flush();
+    }
     E_OK
 }
 

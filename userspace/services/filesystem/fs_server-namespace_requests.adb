@@ -11,8 +11,6 @@ with NineP_Host;
 
 package body Fs_Server.Namespace_Requests is
 
-   use type Ext2.Read_Status, Ext2.Directory_Lookup_Status, Ext2.Rename_Status,
-     Ext2.Remove_Status;
    use ASCII;
    package Labels renames Fs_Reply_Labels;
 
@@ -135,14 +133,16 @@ package body Fs_Server.Namespace_Requests is
             return;
          end if;
          declare
-            status : Ext2.Rename_Status;
-            target, replacedNumber : Unsigned_32 := 0;
-            replaced : Ext2.Inode;
-            holder : Integer := -1;
-            volume : constant Volume_Index := Volume_Index (oldVolume);
-            admission : Admission_Result;
-            inodeNum : Unsigned_32;
-            lookup : Ext2.Directory_Lookup_Status;
+            renameLabel  : Unsigned_32 := REPLY_OK;
+            target       : VBP.Volume_Object_ID := VBP.No_Object;
+            replaced     : VBP.Object_Attr_Record := VBP.Null_Object_Attr;
+            holder       : Integer := -1;
+            volume       : constant Volume_Index := Volume_Index (oldVolume);
+            admission    : Admission_Result;
+            srcAttr      : VBP.Object_Attr_Record := VBP.Null_Object_Attr;
+            dstAttr      : VBP.Object_Attr_Record := VBP.Null_Object_Attr;
+            inodeNum     : VBP.Volume_Object_ID := VBP.No_Object;
+            lookupLabel  : Unsigned_32 := REPLY_OK;
          begin
             ensureVolume (Volume_Index (oldVolume), admission);
             if admission /= Admitted then
@@ -152,50 +152,54 @@ package body Fs_Server.Namespace_Requests is
             --  Do not rename an exclusively held inode. Check identity after
             --  authority, before any mutation;
             --  path spelling and caller PID cannot bypass an exclusive hold.
-            Fs_Volumes.resolvePath
+            Fs_Volumes.Lookup_Path
               (Contexts (Volume_Index (oldVolume)).Fs,
-               oldPath (oldRelStart .. oldPath'Last), inodeNum, lookup);
-            if lookup not in Ext2.Lookup_Found | Ext2.Lookup_Not_Found then
-               sendReply (sender, Labels.Lookup_Label (lookup), 0);
+               oldPath (oldRelStart .. oldPath'Last), srcAttr, lookupLabel);
+            inodeNum := srcAttr.Object_ID;
+            if lookupLabel not in REPLY_OK | REPLY_NOT_FOUND then
+               sendReply (sender, lookupLabel, 0);
                return;
-            elsif lookup = Ext2.Lookup_Found and then Open_Inodes.Exclusively_Held
+            elsif lookupLabel = REPLY_OK and then Open_Inodes.Exclusively_Held
               (inodeObjects, (Volume_Index (oldVolume), inodeNum))
             then
                sendReply (sender, REPLY_SHARING_VIOLATION, 0);
                return;
             end if;
             --  A replaced destination is checked as unlink checks its file:
-            --  no exclusive hold, and a held one keeps its inode until the
-            --  last close (the ext3 orphan list).
-            Fs_Volumes.resolvePath
+            --  no exclusive hold, and a held one keeps its object until the
+            --  last close.
+            Fs_Volumes.Lookup_Path
               (Contexts (volume).Fs, newPath (newRelStart .. newPath'Last),
-               target, lookup);
-            if lookup not in Ext2.Lookup_Found | Ext2.Lookup_Not_Found then
-               sendReply (sender, Labels.Lookup_Label (lookup), 0);
+               dstAttr, lookupLabel);
+            target := dstAttr.Object_ID;
+            if lookupLabel not in REPLY_OK | REPLY_NOT_FOUND then
+               sendReply (sender, lookupLabel, 0);
                return;
-            elsif lookup = Ext2.Lookup_Found and then target /= inodeNum then
+            elsif lookupLabel = REPLY_OK and then target /= inodeNum then
                if Open_Inodes.Exclusively_Held (inodeObjects, (volume, target)) then
                   sendReply (sender, REPLY_SHARING_VIOLATION, 0);
                   return;
                end if;
                holder := holderOf (volume, target);
             else
-               target := 0;
+               target := VBP.No_Object;
             end if;
             --  No source identity means no hold can conflict. Let rename's
             --  own preflight distinguish an unsupported parent layout from
             --  an absent source; failed metadata I/O was already stopped above.
             bumpNamespace;
-            Fs_Volumes.renamePath
+            Fs_Volumes.Rename_Path
               (Contexts (volume).Fs,
                oldPath (oldRelStart .. oldPath'Last),
                newPath (newRelStart .. newPath'Last),
-               holder >= 0, replacedNumber, replaced, status);
-            if target /= 0 and then replacedNumber = target and then holder >= 0 then
+               holder >= 0, replaced, renameLabel);
+            if target /= VBP.No_Object and then replaced.Object_ID = target
+              and then holder >= 0
+            then
                keepOrphan (volume, target, holder);
             end if;
-            if target /= 0 and then Ext2."=" (status, Ext2.Rename_Complete) then
-               if replaced.numHardLinks /= 0 then
+            if target /= VBP.No_Object and then renameLabel = REPLY_OK then
+               if replaced.Nlink /= 0 then
                   --  The replaced name's file keeps its other names (FS-031).
                   keepLinks ((volume, target), replaced);
                else
@@ -205,22 +209,22 @@ package body Fs_Server.Namespace_Requests is
             end if;
 
             declare
-               label : Unsigned_32;
+               label : constant Unsigned_32 := renameLabel;
             begin
-               label := Labels.Rename_Label (status);
-               if status = Ext2.Rename_Recovery_Required then
+               if label = REPLY_RECOVERY_REQUIRED then
                   debugPrint ("FS Server: rename rollback failed; volume write-quarantined" & LF);
                end if;
                if label = REPLY_OK then
                   declare
-                     moved : Ext2.Inode;
-                     movedStatus : Ext2.Read_Status;
+                     moved       : VBP.Object_Attr_Record;
+                     movedLabel  : Unsigned_32;
                      isDirectory : Boolean := False;
-                     cookie : Unsigned_64;
+                     cookie      : Unsigned_64;
+                     use type VBP.Object_Kind;
                   begin
-                     Fs_Volumes.readInode (Contexts (volume).Fs, inodeNum, moved, movedStatus);
-                     if movedStatus = Ext2.Read_Complete then
-                        isDirectory := Ext2.inodeType (moved) = Ext2.INODE_DIRECTORY;
+                     Fs_Volumes.Stat_Object (Contexts (volume).Fs, inodeNum, moved, movedLabel);
+                     if movedLabel = REPLY_OK then
+                        isDirectory := moved.Kind = VBP.Kind_Directory;
                      end if;
                      cookie := nextRenameCookie;
                      notify (volume, oldPath (oldRelStart .. oldPath'Last), FE.Renamed_From,
@@ -390,7 +394,7 @@ package body Fs_Server.Namespace_Requests is
       dropping := writeDelegated (handle) and then object /= 0 and then
         Open_Inodes.Key_Of_Object (inodeObjects, object) = key and then
         Open_Inodes.Holding (inodeObjects, object) = 1 and then
-        Open_Inodes.Value (inodeObjects, Open_Inodes.Owner_Index (handle)).numHardLinks = 1 and then
+        Open_Inodes.Value (inodeObjects, Open_Inodes.Owner_Index (handle)).Nlink = 1 and then
         q /= No_Client_Queue and then clientQueues (q).dirty /= System.Null_Address;
    end checkParked;
 
@@ -401,10 +405,11 @@ package body Fs_Server.Namespace_Requests is
       pathLen, relStart : Natural;
       volume : Volume_Index;
       ok : Boolean;
-      target, unlinkedNumber : Unsigned_32 := 0;
-      lookup : Ext2.Directory_Lookup_Status;
-      unlinked : Ext2.Inode;
-      status : Ext2.Remove_Status;
+      target : VBP.Volume_Object_ID := VBP.No_Object;
+      targetAttr : VBP.Object_Attr_Record := VBP.Null_Object_Attr;
+      lookupLabel : Unsigned_32 := REPLY_OK;
+      unlinked : VBP.Object_Attr_Record := VBP.Null_Object_Attr;
+      unlinkLabel : Unsigned_32 := REPLY_ERR;
       holder : Integer := -1;
       parked : Integer := -1;
       dropping : Boolean := False;
@@ -428,9 +433,10 @@ package body Fs_Server.Namespace_Requests is
       declare
          relPath : String renames pathBuffer (relStart .. pathLen);
       begin
-         Fs_Volumes.resolvePath (Contexts (volume).Fs, relPath, target, lookup);
-         if lookup /= Ext2.Lookup_Found then
-            sendReply (sender, Labels.Lookup_Label (lookup), 0);
+         Fs_Volumes.Lookup_Path (Contexts (volume).Fs, relPath, targetAttr, lookupLabel);
+         target := targetAttr.Object_ID;
+         if lookupLabel /= REPLY_OK then
+            sendReply (sender, lookupLabel, 0);
             return;
          elsif Open_Inodes.Exclusively_Held (inodeObjects, (volume, target)) then
             sendReply (sender, REPLY_SHARING_VIOLATION, 0);
@@ -447,12 +453,6 @@ package body Fs_Server.Namespace_Requests is
             --  outcome of the unlink.
             delegate (parked, False);
          end if;
-         --  A handle that outlives this request keeps the inode (the ext3
-         --  orphan list, freed at its last close). A dropped parked handle
-         --  is the file's only holder (checkParked) and is released below
-         --  in this same request, before anything else can run: the inode
-         --  goes with its name, under the unlink's own journal handle, as
-         --  an unheld file's does.
          declare
             object : constant Open_Inodes.Link :=
               Open_Inodes.Object_Of (inodeObjects, (volume, target));
@@ -463,37 +463,32 @@ package body Fs_Server.Namespace_Requests is
                holder := Open_Inodes.Holder (inodeObjects, object, 0);
             end if;
          end;
-         Fs_Volumes.unlinkPath
-           (Contexts (volume).Fs, relPath, holder >= 0, unlinkedNumber, unlinked, status);
+         Fs_Volumes.Unlink_Path
+           (Contexts (volume).Fs, relPath, holder >= 0, unlinked, unlinkLabel);
       end;
-      if holder >= 0 and then unlinkedNumber = target then
+      if holder >= 0 and then unlinked.Object_ID = target then
          keepOrphan (volume, target, holder);
-      elsif status = Ext2.Remove_Complete and then unlinked.numHardLinks /= 0 then
+      elsif unlinkLabel = REPLY_OK and then unlinked.Nlink /= 0 then
          --  Its other names keep the file (FS-031).
          keepLinks ((volume, target), unlinked);
       end if;
-      if unlinkedNumber = target and then target /= 0 then
-         --  A later file with this inode number is another file: pages a
+      if unlinked.Object_ID = target and then target /= VBP.No_Object then
+         --  A later file with this object number is another file: pages a
          --  client cached for this one must never be taken for it.
          bumpVersion ((volume, target));
       end if;
       if dropping then
-         --  Once the name is gone, so is the file: nothing can read the
-         --  pages, and once the handle is released its entries' tags name
-         --  no live handle, so they are never written anywhere (a later
-         --  harvest of the client frees them). A name still there keeps
-         --  the file, and so its data.
-         if unlinkedNumber /= target then
+         if unlinked.Object_ID /= target then
             harvest (parked);
          end if;
          writebackFailed (parked) := False;
          releaseHandle (parked);
       end if;
-      if Labels.Remove_Label (status) = REPLY_OK then
+      if unlinkLabel = REPLY_OK then
          notify (volume, pathBuffer (relStart .. pathLen), FE.Removed, False,
                  objectOf ((volume, target)));
       end if;
-      sendReply (sender, Labels.Remove_Label (status), 0);
+      sendReply (sender, unlinkLabel, 0);
    end handleUnlink;
 
    procedure handleMkdir (sender : Process_ID; msg : Message) is
@@ -501,9 +496,9 @@ package body Fs_Server.Namespace_Requests is
       pathLen, relStart : Natural;
       volume : Volume_Index;
       ok : Boolean;
-      created : Unsigned_32;
-      lookup : Ext2.Directory_Lookup_Status;
-      status : Ext2.Write_Status;
+      created : VBP.Volume_Object_ID := VBP.No_Object;
+      parentFailed : Boolean := False;
+      mkdirLabel : Unsigned_32 := REPLY_ERR;
       mayCreate : Boolean;
       isHost : Boolean;
    begin
@@ -526,26 +521,26 @@ package body Fs_Server.Namespace_Requests is
          end;
       end if;
       if not mayCreate then
-         --  Above its scopes, or inside one it may only read: whether the
-         --  path exists is its to know, creating it is not.
          declare
-            existing : Unsigned_32;
+            existing : VBP.Object_Attr_Record;
+            lookupLabel : Unsigned_32;
          begin
-            Fs_Volumes.resolvePath (Contexts (volume).Fs, pathBuffer (relStart .. pathLen), existing, lookup);
-            sendReply (sender, (if lookup = Ext2.Lookup_Found then REPLY_ALREADY_EXISTS else REPLY_ACCESS_DENIED), 0);
+            Fs_Volumes.Lookup_Path
+              (Contexts (volume).Fs, pathBuffer (relStart .. pathLen), existing, lookupLabel);
+            sendReply (sender, (if lookupLabel = REPLY_OK then REPLY_ALREADY_EXISTS else REPLY_ACCESS_DENIED), 0);
          end;
          return;
       end if;
-      Fs_Volumes.makeDirectoryPath
-        (Contexts (volume).Fs, pathBuffer (relStart .. pathLen), created, lookup, status);
-      if lookup /= Ext2.Lookup_Found then
-         sendReply (sender, Labels.Lookup_Label (lookup), 0);
+      Fs_Volumes.Make_Directory
+        (Contexts (volume).Fs, pathBuffer (relStart .. pathLen), created, parentFailed, mkdirLabel);
+      if parentFailed then
+         sendReply (sender, mkdirLabel, 0);
       else
-         if Labels.Write_Label (status) = REPLY_OK then
+         if mkdirLabel = REPLY_OK then
             notify (volume, pathBuffer (relStart .. pathLen), FE.Created, True,
                     objectOf ((volume, created)));
          end if;
-         sendReply (sender, Labels.Write_Label (status), Unsigned_64 (created));
+         sendReply (sender, mkdirLabel, Unsigned_64 (created));
       end if;
    end handleMkdir;
 
@@ -556,9 +551,11 @@ package body Fs_Server.Namespace_Requests is
       pathLen, relStart : Natural;
       volume : Volume_Index;
       ok : Boolean;
-      target, removed : Unsigned_32;
-      lookup : Ext2.Directory_Lookup_Status;
-      status : Ext2.Remove_Status;
+      target : VBP.Volume_Object_ID := VBP.No_Object;
+      removed : VBP.Volume_Object_ID := VBP.No_Object;
+      targetAttr : VBP.Object_Attr_Record := VBP.Null_Object_Attr;
+      lookupLabel : Unsigned_32 := REPLY_OK;
+      rmdirLabel : Unsigned_32 := REPLY_ERR;
       Ignored_Create : Boolean;
       isHost : Boolean;
    begin
@@ -579,26 +576,27 @@ package body Fs_Server.Namespace_Requests is
       declare
          relPath : String renames pathBuffer (relStart .. pathLen);
       begin
-         Fs_Volumes.resolvePath (Contexts (volume).Fs, relPath, target, lookup);
-         if lookup /= Ext2.Lookup_Found then
-            sendReply (sender, Labels.Lookup_Label (lookup), 0);
+         Fs_Volumes.Lookup_Path (Contexts (volume).Fs, relPath, targetAttr, lookupLabel);
+         target := targetAttr.Object_ID;
+         if lookupLabel /= REPLY_OK then
+            sendReply (sender, lookupLabel, 0);
             return;
          end if;
          for j in 0 .. EXTENDED_HANDLES - 1 loop   --  directory handles
             if files (j).active and then files (j).objectKind = DIRECTORY_OBJECT and then
-              files (j).filesystemKind = EXT2_FILESYSTEM and then
+              files (j).filesystemKind = BACKEND_FILESYSTEM and then
               files (j).volume = volume and then files (j).inodeNum = target
             then
                sendReply (sender, REPLY_SHARING_VIOLATION, 0);
                return;
             end if;
          end loop;
-         Fs_Volumes.removeDirectoryPath (Contexts (volume).Fs, relPath, removed, status);
-         if Labels.Remove_Label (status) = REPLY_OK then
+         Fs_Volumes.Remove_Directory (Contexts (volume).Fs, relPath, removed, rmdirLabel);
+         if rmdirLabel = REPLY_OK then
             notify (volume, relPath, FE.Removed, True, objectOf ((volume, target)));
          end if;
       end;
-      sendReply (sender, Labels.Remove_Label (status), 0);
+      sendReply (sender, rmdirLabel, 0);
    end handleRmdir;
 
 end Fs_Server.Namespace_Requests;

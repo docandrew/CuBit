@@ -4,59 +4,155 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  A writable volume's format, ext2/ext3 or FAT32 (FS-030), behind the one
---  set of operations the service's requests call.
---
---  @description
---  The operations keep Ext2's names, parameters and statuses (the service's
---  vocabulary: an object number, an ext2-shaped inode as its metadata, the
---  Ext2 status types), so a request handler is the same for both formats.
---  Admission tries ext2 first and FAT32 when the volume is not ext2's. FAT32
---  results are mapped onto the statuses with the same meaning (Fat32's).
+--  VFS-side IPC client to isolated volume-backend services (extfs.svc,
+--  fat32.svc, bcachefs.svc) over CuBit.Volume_Backend_Protocol.
 ------------------------------------------------------------------------------
+pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
 with CuBit.Handles;
-with CuBit.Memory_Loans;
-with CuBit.Block_Devices;
+with CuBit.Volume_Backend_Protocol;
+with Fs_Partitions;
 with Volume_Admission;
-with Ext2;
-with Fat32;
 
 package Fs_Volumes is
 
-   type Volume_Format is (Ext_Format, Fat32_Format);
+   package VBP renames CuBit.Volume_Backend_Protocol;
+
+   type Backend_Slot is (Backend_Ext, Backend_Fat, Backend_Bcachefs);
+
+   function Slot_Of_Kind (Kind : VBP.Backend_Kind) return Backend_Slot is
+     (case Kind is
+        when VBP.Backend_Ext2 | VBP.Backend_Ext3 => Backend_Ext,
+        when VBP.Backend_FAT32                   => Backend_Fat,
+        when VBP.Backend_Bcachefs                => Backend_Bcachefs);
 
    type Store is record
-      Format : Volume_Format := Ext_Format;
-      Ext    : Ext2.Filesystem;
-      Fat    : Fat32.Volume;
+      Mounted        : Boolean              := False;
+      Slot           : Backend_Slot         := Backend_Ext;
+      Kind           : VBP.Backend_Kind     := VBP.Backend_Ext2;
+      ID             : VBP.Mount_ID         := VBP.No_Mount;
+      Root_ID        : VBP.Volume_Object_ID := VBP.No_Object;
+      Block_Size     : Unsigned_32          := 4_096;
+      Flags          : Unsigned_32          := 0;
+      Transfer_Pages : Unsigned_64          := 16;
+      Quarantined    : Boolean              := False;
    end record;
 
-   procedure initBlockDevice
-     (fs : out Store; endpoint : CuBit.Handles.Endpoint; volume : Unsigned_64;
-      loan : CuBit.Memory_Loans.Buffer; grantBuf : System.Address; grantBytes : Unsigned_32;
-      window : Ext2.Volume_Window; result : out Volume_Admission.Admission_Result);
+   type Dir_Entry_Batch is array (1 .. VBP.Max_Dir_Batch) of VBP.Backend_Dir_Entry;
 
-   --  For the volume description and the stop path.
-   function Session (fs : Store) return CuBit.Block_Devices.Device_Session;
-   function Quarantined (fs : Store) return Boolean;
-   --  No more writes (a detached volume at stop).
-   procedure Retire (fs : in out Store);
+   --  Backend service endpoint registration (startup or dynamic attach).
+   procedure Register_Backend
+     (Slot     : Backend_Slot;
+      Endpoint : CuBit.Handles.Endpoint;
+      OK       : out Boolean);
 
-   procedure readInode
-     (fs : Store; inodeNum : Unsigned_32; ino : out Ext2.Inode; status : out Ext2.Read_Status);
-   procedure lookupInDir
-     (fs : Store; dirIno : Ext2.Inode; name : String; inodeNum : out Unsigned_32;
-      status : out Ext2.Directory_Lookup_Status);
-   procedure resolvePath
-     (fs : Store; path : String; inodeNum : out Unsigned_32; status : out Ext2.Directory_Lookup_Status);
-   procedure readDirectoryPage
-     (fs : Store; dirIno : Ext2.Inode; cursor : Unsigned_64; entries : out Ext2.Listed_Records;
-      entryCount : out Natural; nextCursor : out Unsigned_64; status : out Ext2.Directory_Read_Status);
-   procedure Read_Directory_Batch
+   procedure Clear_Backend (Slot : Backend_Slot);
+
+   function Backend_Present (Slot : Backend_Slot) return Boolean;
+   function Backend_Endpoint (Slot : Backend_Slot) return CuBit.Handles.Endpoint;
+   function Any_Backend_Present return Boolean;
+
+   function Is_Read_Only (Fs : Store) return Boolean is
+     ((Fs.Flags and VBP.Flag_Read_Only) /= 0);
+
+   function Is_Journaled (Fs : Store) return Boolean is
+     ((Fs.Flags and VBP.Flag_Journaled) /= 0);
+
+   function Can_Persist (Fs : Store) return Boolean is
+     ((Fs.Flags and VBP.Flag_Durable_Flush) /= 0);
+
+   function Root_Object (Fs : Store) return VBP.Volume_Object_ID is (Fs.Root_ID);
+   function Uses_Ring (Fs : Store) return Boolean;
+
+   --  Probe attached backends (extfs -> fat32 -> bcachefs) and admit volume.
+   --  Block_Ep must be a Read_Write block-driver endpoint (not yet opened
+   --  as a Block_Ring_Client by filesystem.svc when calling Op_Mount).
+   procedure Mount_Volume
+     (Fs             : out Store;
+      Block_Ep       : CuBit.Handles.Endpoint;
+      Volume_Key     : Unsigned_64;
+      Transfer_Pages : Unsigned_64;
+      Window         : Fs_Partitions.Volume_Window;
+      Result         : out Volume_Admission.Admission_Result);
+
+   procedure Rebind_Volume
+     (Fs           : in out Store;
+      New_Block_Ep : CuBit.Handles.Endpoint;
+      Reply_Label  : out Unsigned_32);
+
+   procedure Flush_Volume
+     (Fs          : in out Store;
+      Mode        : Unsigned_64;
+      Dirty       : out Boolean;
+      Reply_Label : out Unsigned_32);
+
+   procedure Retire_Volume (Fs : in out Store);
+
+   --  HOTSWAP-001.3: re-attach to an already-mounted backend session in a
+   --  successor filesystem.svc after adopting its Mount_ID and Kind.
+   procedure Restore_Mount
+     (Fs             : out Store;
+      Kind           : VBP.Backend_Kind;
+      ID             : VBP.Mount_ID;
+      Transfer_Pages : Unsigned_64;
+      OK             : out Boolean);
+
+   procedure Stat_Volume
+     (Fs          : Store;
+      Stat        : out VBP.Volume_Stat_Record;
+      Reply_Label : out Unsigned_32);
+
+   procedure Lookup_Path
+     (Fs          : Store;
+      Path        : String;
+      Attr        : out VBP.Object_Attr_Record;
+      Reply_Label : out Unsigned_32);
+
+   --  Fast cached parent-directory ID lookup (skips backend round-trip when
+   --  the directory path is already in the VFS dentry cache).
+   procedure Lookup_Dir_ID
+     (Fs          : Store;
+      Path        : String;
+      Dir_ID      : out VBP.Volume_Object_ID;
+      Reply_Label : out Unsigned_32);
+
+   --  Insert a newly created object's path and attributes into the VFS cache.
+   procedure Cache_Remember_Path
+     (Fs   : Store;
+      Path : String;
+      Attr : VBP.Object_Attr_Record);
+
+   procedure Lookup_Child
+     (Fs          : Store;
+      Dir_ID      : VBP.Volume_Object_ID;
+      Name        : String;
+      Attr        : out VBP.Object_Attr_Record;
+      Reply_Label : out Unsigned_32);
+
+   procedure Stat_Object
+     (Fs          : Store;
+      Obj_ID      : VBP.Volume_Object_ID;
+      Attr        : out VBP.Object_Attr_Record;
+      Reply_Label : out Unsigned_32);
+
+   procedure Read_Dir
+     (Fs          : Store;
+      Dir_ID      : VBP.Volume_Object_ID;
+      Cursor      : Unsigned_64;
+      Want_Stat   : Boolean;
+      Entries     : out Dir_Entry_Batch;
+      Count       : out Natural;
+      Next_Cursor : out Unsigned_64;
+      At_End      : out Boolean;
+      Reply_Label : out Unsigned_32);
+
+   --  Fast multi-page packed Directory.Page.V2 reader (1 ring round-trip
+   --  for up to Max_Pages x 4 KiB). Sets Supported => False if backend does
+   --  not implement Op_Read_Dir_Pages.
+   procedure Read_Dir_Pages
      (Fs              : Store;
-      Dir_Ino         : Ext2.Inode;
+      Dir_ID          : VBP.Volume_Object_ID;
       Object_Prefix   : Unsigned_64;
       Resume_Prefix   : Unsigned_64;
       Namespace_Stamp : Unsigned_64;
@@ -64,39 +160,75 @@ package Fs_Volumes is
       Target          : System.Address;
       Max_Pages       : Positive;
       Filled          : out Natural;
-      Ended           : out Boolean;
-      Used_Fast       : out Boolean;
-      Status          : out Ext2.Directory_Read_Status);
-   procedure readData
-     (fs : Store; ino : Ext2.Inode; offset : Unsigned_64; buf : System.Address; count : Unsigned_64;
-      bytesRead : out Unsigned_64; status : out Ext2.Read_Status);
-   procedure writeData
-     (fs : in out Store; inodeNum : Unsigned_32; ino : in out Ext2.Inode; offset : Unsigned_64;
-      buf : System.Address; count : Unsigned_64; bytesWritten : out Unsigned_64;
-      status : out Ext2.Write_Status);
-   procedure createFile
-     (fs : in out Store; dirInodeNum : Unsigned_32; name : String; inodeNum : out Unsigned_32;
-      status : out Ext2.Write_Status);
-   procedure truncateToEmpty
-     (fs : in out Store; inodeNum : Unsigned_32; emptyInode : out Ext2.Inode;
-      status : out Ext2.Truncate_Status);
-   procedure resizeFile
-     (fs : in out Store; inodeNum : Unsigned_32; newSize : Unsigned_64; resizedInode : out Ext2.Inode;
-      status : out Ext2.Truncate_Status);
-   procedure renamePath
-     (fs : in out Store; oldPath, newPath : String; keepReplaced : Boolean;
-      replacedNumber : out Unsigned_32; replaced : out Ext2.Inode; status : out Ext2.Rename_Status);
-   procedure unlinkPath
-     (fs : in out Store; path : String; keepOrphan : Boolean; inodeNum : out Unsigned_32;
-      unlinked : out Ext2.Inode; status : out Ext2.Remove_Status);
-   procedure reclaimInode (fs : in out Store; inodeNum : Unsigned_32; status : out Ext2.Remove_Status);
-   procedure makeDirectoryPath
-     (fs : in out Store; path : String; inodeNum : out Unsigned_32;
-      lookup : out Ext2.Directory_Lookup_Status; status : out Ext2.Write_Status);
-   procedure removeDirectoryPath
-     (fs : in out Store; path : String; inodeNum : out Unsigned_32; status : out Ext2.Remove_Status);
-   procedure Flush (fs : in out Store; status : out Ext2.Flush_Status);
-   procedure Detach (fs : in out Store; status : out Ext2.Flush_Status);
-   function dirtyBlocks (fs : Store) return Boolean;
+      At_End          : out Boolean;
+      Supported       : out Boolean;
+      Reply_Label     : out Unsigned_32);
+
+   procedure Read_Data
+     (Fs          : Store;
+      Obj_ID      : VBP.Volume_Object_ID;
+      Offset      : Unsigned_64;
+      Target      : System.Address;
+      Count       : Unsigned_64;
+      Bytes_Read  : out Unsigned_64;
+      Reply_Label : out Unsigned_32);
+
+   procedure Write_Data
+     (Fs            : Store;
+      Obj_ID        : VBP.Volume_Object_ID;
+      Offset        : Unsigned_64;
+      Source        : System.Address;
+      Count         : Unsigned_64;
+      Bytes_Written : out Unsigned_64;
+      New_Size      : out Unsigned_64;
+      New_Mtime     : out Unsigned_64;
+      Reply_Label   : out Unsigned_32);
+
+   procedure Create_File
+     (Fs          : Store;
+      Dir_ID      : VBP.Volume_Object_ID;
+      Name        : String;
+      Attr        : out VBP.Object_Attr_Record;
+      Reply_Label : out Unsigned_32);
+
+   procedure Resize_File
+     (Fs          : Store;
+      Obj_ID      : VBP.Volume_Object_ID;
+      New_Size    : Unsigned_64;
+      Attr        : out VBP.Object_Attr_Record;
+      Reply_Label : out Unsigned_32);
+
+   procedure Unlink_Path
+     (Fs            : Store;
+      Path          : String;
+      Keep_Orphan   : Boolean;
+      Unlinked_Attr : out VBP.Object_Attr_Record;
+      Reply_Label   : out Unsigned_32);
+
+   procedure Reclaim_Object
+     (Fs          : Store;
+      Obj_ID      : VBP.Volume_Object_ID;
+      Reply_Label : out Unsigned_32);
+
+   procedure Rename_Path
+     (Fs            : Store;
+      Old_Path      : String;
+      New_Path      : String;
+      Keep_Replaced : Boolean;
+      Replaced_Attr : out VBP.Object_Attr_Record;
+      Reply_Label   : out Unsigned_32);
+
+   procedure Make_Directory
+     (Fs            : Store;
+      Path          : String;
+      Created_ID    : out VBP.Volume_Object_ID;
+      Parent_Failed : out Boolean;
+      Reply_Label   : out Unsigned_32);
+
+   procedure Remove_Directory
+     (Fs          : Store;
+      Path        : String;
+      Removed_ID  : out VBP.Volume_Object_ID;
+      Reply_Label : out Unsigned_32);
 
 end Fs_Volumes;

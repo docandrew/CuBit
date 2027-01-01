@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A program's startup capabilities by name (CAP-002, docs/capability-handles.md).
 //!
 //! The launcher appends the startup table (CuBit.Startup_Tables) to the
@@ -8,7 +9,7 @@
 //! (single fetch) and validates it; lookups are by binding name and kind.
 //! No numbers: the only way to get a handle is a lookup in this table.
 
-use crate::Endpoint;
+use crate::{Endpoint, EndpointRecv, Process};
 
 /// Where the kernel maps a launch block (kernel Process_Launch).
 const BLOCK_ADDRESS: usize = 0x0000_5A00_0000_0000;
@@ -195,79 +196,15 @@ impl Table {
     fn resolve_bootstrap(&mut self) -> Option<()> {
         const PENDING_GEN: u64 = 0xFFFF_FFFE;
         const BOOTSTRAP_LABEL: u32 = 0x1320;
-        const SYSCALL_REPLY_RECV: u64 = 3;
         const NO_REPLY: u64 = 0;
         const REPLY_CURRENT: u64 = 1;
         const NOTIFICATION_WOKEN: u64 = u64::MAX - 4;
-        const MAX_HANDLES: usize = 64;
+        const MAX_HANDLES: usize = crate::MAX_MESSAGE_HANDLES;
 
         unsafe extern "C" {
             static mut __cubit_bootstrap_resolved_state: u64;
             static mut __cubit_bootstrap_resolved_count: u64;
             static mut __cubit_bootstrap_resolved_words: [u64; MAXIMUM_ENTRIES];
-        }
-
-        #[repr(C)]
-        struct RawMsg {
-            tag: u64,
-            authority: u64,
-            words: [u64; 4],
-        }
-        #[repr(C)]
-        struct TransferList {
-            header: [u64; 7],
-            entries: [[u64; 6]; MAX_HANDLES],
-            words: [u64; MAX_HANDLES],
-        }
-
-        // SAFETY: invokes SYSCALL_REPLY_RECV with valid user pointers.
-        #[cfg(target_arch = "x86_64")]
-        unsafe fn reply_recv(
-            a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64,
-        ) -> u64 {
-            let result: u64;
-            unsafe {
-                core::arch::asm!(
-                    "push r12",
-                    "mov r12, {a6}",
-                    "syscall",
-                    "pop r12",
-                    a6 = in(reg) a6,
-                    inlateout("rax") SYSCALL_REPLY_RECV => result,
-                    in("rdi") a0,
-                    in("rsi") a1,
-                    in("rdx") a2,
-                    in("r10") a3,
-                    in("r8") a4,
-                    in("r9") a5,
-                    lateout("rcx") _,
-                    lateout("r11") _,
-                );
-            }
-            result
-        }
-
-        #[cfg(target_arch = "aarch64")]
-        unsafe fn reply_recv(
-            a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64,
-        ) -> u64 {
-            let result: u64;
-            unsafe {
-                core::arch::asm!(
-                    "svc #0",
-                    in("x8") SYSCALL_REPLY_RECV,
-                    inlateout("x0") a0 => result,
-                    inlateout("x1") a1 => _,
-                    inlateout("x2") a2 => _,
-                    inlateout("x3") a3 => _,
-                    inlateout("x4") a4 => _,
-                    inlateout("x5") a5 => _,
-                    inlateout("x6") a6 => _,
-                    lateout("x7") _,
-                    options(nostack),
-                );
-            }
-            result
         }
 
         let mut pending: usize = 0;
@@ -306,20 +243,17 @@ impl Table {
                 let self_recv = self.granted("self-recv", Kind::EndpointRecv)?;
                 let mut offset: usize = 0;
                 let mut need_ack = false;
-                let ack = RawMsg { tag: BOOTSTRAP_LABEL as u64, authority: 0, words: [0; 4] };
-                let mut req = RawMsg { tag: 0, authority: 0, words: [0; 4] };
-                let mut list = TransferList {
-                    header: [0; 7],
-                    entries: [[0; 6]; MAX_HANDLES],
-                    words: [0; MAX_HANDLES],
-                };
+                let ack = crate::Message::new(BOOTSTRAP_LABEL, 0, [0; 4]);
+                let mut req = crate::Message::empty();
+                let mut list = crate::TransferList::new(0, 0);
                 while offset < pending {
                     let batch = (pending - offset).min(MAX_HANDLES);
                     loop {
                         list.header = [0, batch as u64, 0, 0, 0, 0, 0];
-                        // SAFETY: stack-local RawMsg and TransferList live for the call.
+                        // SAFETY: stack-local 56-byte Message and TransferList live for the call.
                         let res = unsafe {
-                            reply_recv(
+                            crate::syscall7(
+                                crate::Syscall::ReplyRecv,
                                 if need_ack { REPLY_CURRENT } else { NO_REPLY },
                                 if need_ack { &raw const ack as u64 } else { 0 },
                                 0,
@@ -336,11 +270,9 @@ impl Table {
                             }
                             return None;
                         }
-                        let label = (req.tag & 0xFFFF_FFFF) as u32;
-                        let length = ((req.tag >> 32) & 0xFF) as u8;
-                        let rec = list.header[3];
-                        if label == BOOTSTRAP_LABEL && req.authority == 0 {
-                            if length != 2
+                        let rec = list.header[crate::TransferList::RECEIVED_COUNT];
+                        if req.tag.label == BOOTSTRAP_LABEL && req.authority_tag == 0 {
+                            if req.tag.length != 2
                                 || req.words[0] != (offset + 1) as u64
                                 || req.words[1] != batch as u64
                                 || rec != batch as u64
@@ -368,7 +300,16 @@ impl Table {
                 // Final ACK so the launcher's Deliver_Bootstrap returns.
                 // SAFETY: ack lives for the call.
                 unsafe {
-                    reply_recv(REPLY_CURRENT, &raw const ack as u64, 0, 0, 0, 0, 0);
+                    crate::syscall7(
+                        crate::Syscall::ReplyRecv,
+                        REPLY_CURRENT,
+                        &raw const ack as u64,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    );
                     core::ptr::write_volatile(&raw mut __cubit_bootstrap_resolved_count, pending as u64);
                     core::ptr::write_volatile(&raw mut __cubit_bootstrap_resolved_state, 1);
                 }
@@ -509,9 +450,20 @@ impl Table {
         self.granted(name, Kind::Process)
     }
 
+    /// Typed `"self-process"` handle for creating memory objects / notifications
+    /// and inspecting received capabilities.
+    pub fn self_process(&self) -> Option<Process> {
+        self.granted("self-process", Kind::Process).map(Process)
+    }
+
     /// The endpoint receive right granted as `name` (e.g. `"self-recv"`).
     pub fn endpoint_recv(&self, name: &str) -> Option<u64> {
         self.granted(name, Kind::EndpointRecv)
+    }
+
+    /// Typed `"self-recv"` endpoint receive right.
+    pub fn self_recv(&self) -> Option<EndpointRecv> {
+        self.granted("self-recv", Kind::EndpointRecv).map(EndpointRecv)
     }
 
     /// The endpoint granted as `name` (a service, render or network entry).
@@ -520,6 +472,39 @@ impl Table {
             .into_iter()
             .find_map(|kind| self.granted(name, kind))
             .map(Endpoint)
+    }
+
+    /// Register a service role via the startup notification capability `name`
+    /// (`System_Publications.Publish_Role_Label = 0x1315`), returning the
+    /// caller identity word on success without closing the notification handle.
+    pub fn register_role(&self, name: &str, role: u64) -> Result<u64, crate::CallError> {
+        const PUBLISH_ROLE_LABEL: u32 = 0x1315;
+        let handle = self.notification(name).ok_or(crate::CallError::Unavailable)?;
+        let mut msg = crate::Message::new(PUBLISH_ROLE_LABEL, 1, [role, 0, 0, 0]);
+        // SAFETY: `msg` lives on the stack for the synchronous Call.
+        let tag = unsafe {
+            crate::syscall5(
+                crate::Syscall::Call,
+                handle,
+                &raw mut msg as u64,
+                0,
+                crate::CALL_FOREVER,
+                0,
+            )
+        };
+        if tag == u64::MAX {
+            return Err(crate::CallError::Rejected);
+        }
+        if tag == 0 {
+            return Err(crate::CallError::Unavailable);
+        }
+        if msg.tag.label != PUBLISH_ROLE_LABEL {
+            return Err(crate::CallError::MalformedReply);
+        }
+        if msg.words[0] == u64::MAX {
+            return Err(crate::CallError::Rejected);
+        }
+        Ok(msg.words[0])
     }
 }
 
@@ -615,11 +600,11 @@ mod tests {
 
     #[test]
     fn accepts_every_startup_kind_and_no_later_one() {
-        // CuBit.Startup_Tables.Capability_Kind'Last is Endpoint_Recv (20).
-        let ep = block(b"", &[entry(Kind::EndpointRecv, NEED_REQUIRED, STATE_GRANTED, CLOCK, "self-recv")]);
+        // CuBit.Startup_Tables.Capability_Kind'Last is Memory (21).
+        let ep = block(b"", &[entry(Kind::Memory, NEED_REQUIRED, STATE_GRANTED, CLOCK, "mem")]);
         assert!(Table::from_block(&ep).is_some());
         let mut later = ep.clone();
-        later[HEADER_BYTES + KIND_AT] = Kind::EndpointRecv as u8 + 1;
+        later[HEADER_BYTES + KIND_AT] = Kind::Memory as u8 + 1;
         assert!(Table::from_block(&later).is_none());
     }
 

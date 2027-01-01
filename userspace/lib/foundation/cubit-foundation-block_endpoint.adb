@@ -173,6 +173,9 @@ package body CuBit.Foundation.Block_Endpoint is
    end Expire;
 
    procedure Close_Ring_At (Idx : BRL.Ring_Index) is
+      Submission : Ring_Ch.Queues.Submission;
+      Got        : Boolean;
+      Ring_Peer  : Boolean;
    begin
       if not Rings (Idx).Active then
          return;
@@ -183,6 +186,16 @@ package body CuBit.Foundation.Block_Endpoint is
             Post_Ring_Completion (Idx, Requests (Item).Ring_Tag, 0, BRL.Status_Error);
             Requests (Item) := (others => <>);
          end if;
+      end loop;
+      --  Drain any queued-but-unclaimed SQ entries before revoking the ring
+      --  so a peer sleeping in Submit_And_Wait sees an error completion.
+      while Ring_Ch.Can_Take (Rings (Idx).Channel) loop
+         Ring_Ch.Take (Rings (Idx).Channel, Submission, Got, Ring_Peer);
+         if Ring_Peer then
+            RT.Wake_Block_Ring_Peer (Rings (Idx).Peer_Waker_Word);
+         end if;
+         exit when not Got;
+         Post_Ring_Completion (Idx, Submission.Tag, 0, BRL.Status_Error);
       end loop;
       RT.Close_Block_Ring
         (Rings (Idx).Client_Mem_Word,

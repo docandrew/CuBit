@@ -105,6 +105,13 @@ package Fs_Handle_Codes with SPARK_Mode is
      with Post => Unsigned_32 (Object_Id'Result and 16#FFFF_FFFF#) = Inode and then
                   Shift_Right (Object_Id'Result, Volume_Shift) = Unsigned_64 (Volume);
 
+   function Fold_64 (Object : Unsigned_64) return Unsigned_32 is
+     (Unsigned_32 (Object and 16#FFFF_FFFF#) xor Unsigned_32 (Shift_Right (Object, 32)));
+
+   function Object_Id_64
+     (Volume : Volume_List.Volume_Index; Object : Unsigned_64) return Unsigned_64 is
+     (Shift_Left (Unsigned_64 (Volume), 56) xor Object);
+
    ---------------------------------------------------------------------------
    --  Hashes. Fibonacci hashing: the top bits of a product with 2**32 over
    --  the golden ratio.
@@ -117,6 +124,10 @@ package Fs_Handle_Codes with SPARK_Mode is
    function Identity_Hash
      (Volume : Volume_List.Volume_Index; Inode : Unsigned_32) return Unsigned_32 is
      (Inode * Golden_Ratio_32 xor Unsigned_32 (Volume) * Mix_Multiplier);
+
+   function Identity_Hash_64
+     (Volume : Volume_List.Volume_Index; Object : Unsigned_64) return Unsigned_32 is
+     (Identity_Hash (Volume, Fold_64 (Object)));
 
    --  The inode-version table: entries are found from a home entry by
    --  probing a short window after it.
@@ -133,6 +144,10 @@ package Fs_Handle_Codes with SPARK_Mode is
      (Volume : Volume_List.Volume_Index; Inode : Unsigned_32) return Version_Slot is
      (Version_Slot (Shift_Right ((Inode xor Unsigned_32 (Volume)) * Golden_Ratio_32,
                                  Version_Hash_Shift)));
+
+   function Version_Home_64
+     (Volume : Volume_List.Volume_Index; Object : Unsigned_64) return Version_Slot is
+     (Version_Home (Volume, Fold_64 (Object)));
 
    function Probe (Home : Version_Slot; Step : Version_Probe) return Version_Slot is
      (Version_Slot ((Natural (Home) + Natural (Step)) mod Version_Entries));
@@ -158,6 +173,12 @@ package Fs_Handle_Codes with SPARK_Mode is
      (Inode : Unsigned_32; Volume : Volume_List.Volume_Index;
       Generation_Mix : Unsigned_32) return Directory_Check
      with Post => Check_Of'Result /= 0;
+
+   function Check_Of_64
+     (Object : Unsigned_64; Volume : Volume_List.Volume_Index;
+      Generation_Mix : Unsigned_32) return Directory_Check is
+     (Check_Of (Fold_64 (Object), Volume, Generation_Mix))
+     with Post => Check_Of_64'Result /= 0;
 
    Token_Position_Bits : constant := 32;
    Token_Position_Mask : constant Unsigned_64 := 2 ** Token_Position_Bits - 1;

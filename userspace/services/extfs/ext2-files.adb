@@ -404,18 +404,33 @@ package body Ext2.Files is
       --  Payload: whole fresh blocks, coalesced over physically contiguous
       --  reservations. Reservation metadata is already committed: after a
       --  transport error, stop; speculative rollback could compound it.
+      --  When the write covers the entire fresh run aligned at offset 0, write
+      --  directly from source (zero memset + zero staging copy).
       bytes := Unsigned_64'Min (available, runBlocks * blockBytes - offset);
-      payload (0 .. Natural (runBlocks * blockBytes) - 1) := [others => 0];
       declare
-         data : Payload_Bytes (0 .. Natural (bytes) - 1)
-           with Import, Address => source;
+         runBytes : constant Unsigned_64 := runBlocks * blockBytes;
+         srcBase  : System.Address;
+         start    : Unsigned_64 := 0;
+         length   : Unsigned_64;
       begin
-         payload (Natural (offset) .. Natural (offset + bytes) - 1) := data;
-      end;
-      declare
-         start : Unsigned_64 := 0;
-         length : Unsigned_64;
-      begin
+         if offset = 0 and then bytes = runBytes then
+            srcBase := source;
+         else
+            if offset > 0 then
+               payload (0 .. Natural (offset) - 1) := [others => 0];
+            end if;
+            if offset + bytes < runBytes then
+               payload (Natural (offset + bytes) .. Natural (runBytes) - 1) := [others => 0];
+            end if;
+            declare
+               data : Payload_Bytes (0 .. Natural (bytes) - 1)
+                 with Import, Address => source;
+            begin
+               payload (Natural (offset) .. Natural (offset + bytes) - 1) := data;
+            end;
+            srcBase := payload'Address;
+         end if;
+
          while start < runBlocks loop
             length := 1;
             while start + length < runBlocks and then
@@ -426,7 +441,7 @@ package body Ext2.Files is
             end loop;
             writeBytes
               (fs, Storage_Offset (Data_Block (start)) * Storage_Offset (fs.blkSize),
-               payload (Natural (start * blockBytes))'Address,
+               srcBase + Storage_Offset (start * blockBytes),
                Storage_Count (length * blockBytes), status, payloadClass);
             if status /= Write_Complete then
                fs.writeQuarantined := True;

@@ -15,6 +15,8 @@
   (startup "init-usb-live")
   (file bootstrap "devmgr" "devmgr.svc")
   (file bootstrap "filesystem" "filesystem.svc")
+  (file bootstrap "extfs" "extfs.svc")
+  (file bootstrap "fat32" "fat32.svc")
   (file bootstrap "ramdisk" "ramdisk.drv")
   (file bootstrap "ps2" "ps2.drv")
   (file bootstrap "xhci" "xhci.drv")

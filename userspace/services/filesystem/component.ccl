@@ -3,6 +3,6 @@
     # Partition_Tables (Fs_Partitions) & HOTSWAP-001.3 stateful handoff ABI.
     sources => ["userspace/lib/foundation/contracts" "userspace/lib/foundation"
                 "userspace/lib/foundation/native"
-                "userspace/lib/partitions" "shared/handoff"]
+                "userspace/lib/partitions" "userspace/lib/storage" "shared/handoff"]
     libraries => ["sparknacl" "sparktlscrypto" "ninep"]
     language => Ada_Language.Ada_2022)))

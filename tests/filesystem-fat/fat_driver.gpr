@@ -4,20 +4,20 @@ project Fat_Driver is
    --  tests/filesystem-interop fixture): fat_tool runs scripted operations
    --  on an image that host tools made and check (run.py).
    --  FS_SRC/FS_OBJ are overridden only by mutate.sh (private copies).
-   Fs_Src := external ("FS_SRC", "../../userspace/services/filesystem");
+   Fs_Src := external ("FS_SRC", "../../userspace/services/fat32");
    Fs_Obj := external ("FS_OBJ", "build/driver");
    for Languages use ("Ada");
    for Source_Dirs use
-     (".", "../filesystem-interop/fixture", Fs_Src, "../../userspace/runtime/gnat", "../../shared/capabilities");
+     (".", "../filesystem-interop/fixture", Fs_Src, "../../userspace/lib/storage", "../../userspace/runtime/gnat", "../../shared/capabilities");
    for Source_Files use
      ("fat_tool.adb", "fat32.ads", "fat32.adb", "fat_format.ads", "fat_format.adb",
       "fat_names.ads", "fat_names.adb", "fat_chains.ads", "fat_chains.adb",
-      "ext2_inodes.ads", "volume_admission.ads",
+      "volume_admission.ads",
       "cubit-handles.ads", "capability_abi.ads", "capability_abi.adb",
       "cubit-handles-fixture.ads", "cubit-handles-fixture.adb",
       "cubit-messages.ads", "cubit-messages.adb", "cubit-monotonic.ads", "cubit-monotonic.adb",
       "cubit-system_facts.ads", "cubit-system_facts.adb", "cubit.ads",
-      "cubit-memory_grants.ads", "cubit-grant_references.ads",
+      "cubit-memory_grants.ads",
       "cubit-block_devices.ads", "cubit-block_devices.adb",
       "cubit-directory_pages.ads", "cubit-directory_pages.adb",
       "cubit-file_access.ads", "cubit-file_access.adb",

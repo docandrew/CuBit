@@ -76,7 +76,6 @@ with CuBit.Memory_Loans;
 with CuBit.Block_Devices;
 with CuBit.Directory_Pages;
 with Volume_Admission;
-with Ext2_Inodes;
 with Fat_Format;
 with Fat_Chains;
 
@@ -129,6 +128,14 @@ package Fat32 is
       Window     : Volume_Window;
       Result     : out Volume_Admission.Admission_Result);
 
+   procedure Rebind_Session
+     (V            : in out Volume;
+      Endpoint     : CuBit.Handles.Endpoint;
+      Loan         : CuBit.Memory_Loans.Buffer;
+      Buffer       : System.Address;
+      Buffer_Bytes : Unsigned_32;
+      OK           : out Boolean);
+
    --  What the volume description reports.
    function Read_Only (V : Volume) return Boolean;
    function Quarantined (V : Volume) return Boolean;
@@ -139,7 +146,34 @@ package Fat32 is
    --  Writes not yet made clean and durable by Flush.
    function Unflushed (V : Volume) return Boolean;
 
-   subtype Inode is Ext2_Inodes.Inode;
+   type Direct_Block_Array is array (0 .. 11) of Unsigned_32
+     with Convention => C;
+
+   type Inode is record
+      typeAndPermissions  : Unsigned_16 := 0;
+      uid                 : Unsigned_16 := 0;
+      sizeLo              : Unsigned_32 := 0;
+      accessedTime        : Unsigned_32 := 0;
+      creationTime        : Unsigned_32 := 0;
+      modifiedTime        : Unsigned_32 := 0;
+      deletedTime         : Unsigned_32 := 0;
+      gid                 : Unsigned_16 := 0;
+      numHardLinks        : Unsigned_16 := 0;
+      numDiskSectors      : Unsigned_32 := 0;
+      flags               : Unsigned_32 := 0;
+      osSpecific1         : Unsigned_32 := 0;
+      directBlocks        : Direct_Block_Array := [others => 0];
+      singleIndirectBlock : Unsigned_32 := 0;
+      doubleIndirectBlock : Unsigned_32 := 0;
+      tripleIndirectBlock : Unsigned_32 := 0;
+      generationNumber    : Unsigned_32 := 0;
+      fileACL             : Unsigned_32 := 0;
+      sizeHi_DirACL       : Unsigned_32 := 0;
+      fragmentBlockAddr   : Unsigned_32 := 0;
+      osSpecific2A        : Unsigned_32 := 0;
+      osSpecific2B        : Unsigned_32 := 0;
+      osSpecific2C        : Unsigned_32 := 0;
+   end record with Convention => C;
 
    procedure Read_Object (V : in out Volume; Number : Unsigned_32; Item : out Inode; S : out Status);
    procedure Resolve (V : in out Volume; Path : String; Number : out Unsigned_32; S : out Status);

@@ -10,9 +10,9 @@ project USB_Eject_Tests is
    Runtime := external ("USB_EJECT_RUNTIME", "../../userspace/runtime/gnat");
    Xhci := external ("USB_EJECT_XHCI", "../../userspace/services/xhci");
    Devmgr := external ("USB_EJECT_DEVMGR", "../../userspace/services/devmgr");
-   Filesystem := "../../userspace/services/filesystem";
+   Storage := "../../userspace/lib/storage";
    for Languages use ("Ada");
-   for Source_Dirs use (".", Runtime, Xhci, Devmgr, Filesystem);
+   for Source_Dirs use (".", Runtime, Xhci, Devmgr, Storage);
    for Source_Files use ("main.adb", "cubit.ads",
       "cubit-block_unit_badges.ads",
       "cubit-disk_presence.ads", "cubit-disk_presence.adb",

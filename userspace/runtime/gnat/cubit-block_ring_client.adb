@@ -12,12 +12,15 @@ with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Notifications;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
+with Memory_Object_ABI;
 with Notification_ABI;
 
 package body CuBit.Block_Ring_Client is
 
    package HIPC renames CuBit.Handles.IPC;
+   package MA renames Memory_Object_ABI;
    package MO renames CuBit.Handles.Memory_Objects;
+   use type MA.Outcome;
    package N renames CuBit.Handles.Notifications;
    package Ring_Ch renames CuBit.Block_Ring_Channel;
    use type Ring_Ch.Token;
@@ -25,7 +28,7 @@ package body CuBit.Block_Ring_Client is
    Max_Client_Rings : constant := 16;
    subtype Slot_Index is Unsigned_32 range 1 .. Max_Client_Rings;
 
-   Busy_Poll_Window_Microseconds : constant := 50;
+   Busy_Poll_Window_Microseconds : constant := 400;
    Close_Timeout_Ms              : constant := 2_000;
 
    type Client_Ring is limited record
@@ -395,6 +398,20 @@ package body CuBit.Block_Ring_Client is
       Wait_Result : Unsigned_64;
       Ignore_Wake : Unsigned_64;
       pragma Unreferenced (Ignore_Wake);
+
+      function Server_Ring_Alive return Boolean;
+
+      function Server_Ring_Alive return Boolean is
+         Desc : MO.Description;
+      begin
+         if not MO.Valid (Ring.Server_Mem) then
+            return False;
+         end if;
+         if MO.Describe (Ring.Server_Mem, MA.Handle_View, Desc) /= MA.Done then
+            return False;
+         end if;
+         return (Desc.Flags and MA.Describe_Current) /= 0;
+      end Server_Ring_Alive;
    begin
       Answer := (others => <>);
       Got_CQE := False;
@@ -428,8 +445,17 @@ package body CuBit.Block_Ring_Client is
          if CuBit.Busy_Poll.Within (Start_TSC, Busy_Poll_Window_Microseconds) then
             CuBit.Busy_Poll.Relax;
          else
+            if not Server_Ring_Alive then
+               Ring.Poisoned := True;
+               return;
+            end if;
             --  Dekker-ordered sleep via Request_Channels.
             if Ring_Ch.Arm_For_Completions (Ring.Channel) then
+               if not Server_Ring_Alive then
+                  Ring_Ch.Disarm_For_Completions (Ring.Channel);
+                  Ring.Poisoned := True;
+                  return;
+               end if;
                Wait_Result := N.Wait (Ring.Client_Wait, To_Wait_Deadline (Deadline));
                Ring_Ch.Disarm_For_Completions (Ring.Channel);
                if Wait_Result = 0

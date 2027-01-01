@@ -7,7 +7,6 @@ with CuBit.Block_Devices; use CuBit.Block_Devices;
 with CuBit.Block_Ring_Client;
 with Partition_Tables; use Partition_Tables;
 with CuBit.Shared_Copies;
-with Fat_Format;
 
 package body Fs_Partitions is
    package Copies is new CuBit.Shared_Copies (Positive, Unsigned_8, Bytes);
@@ -21,31 +20,61 @@ package body Fs_Partitions is
    Not_Active : constant Unsigned_8 := 16#00#;
    Active     : constant Unsigned_8 := 16#80#;
 
-   function Volume_At_Zero (Block : Sector; Description : Device_Description) return Boolean is
-      Boot : Fat_Format.Boot_Sector;
-      G : Fat_Format.Geometry;
-      Decoded : Fat_Format.Boot_Result;
-      use type Fat_Format.Boot_Result, Fat_Format.Byte_Count;
-   begin
-      for I in Boot'Range loop
-         Boot (I) := Block (I + 1);
-      end loop;
-      Fat_Format.Decode_Boot
-        (Boot, Fat_Format.Device_Block_Bytes (Description.logicalBlockSize),
-         Fat_Format.Byte_Count (Unsigned_64'Min (Description.blockCount, 2 ** 40))
-           * Fat_Format.Byte_Count (Description.logicalBlockSize), G, Decoded);
-      return Decoded = Fat_Format.Boot_Valid;
-   end Volume_At_Zero;
+   function Le16 (Block : Sector; At_Byte : Natural) return Unsigned_32 is
+     (Unsigned_32 (Block (At_Byte + 1))
+      or Shift_Left (Unsigned_32 (Block (At_Byte + 2)), 8));
 
    function Le32 (Block : Sector; At_Byte : Natural) return Unsigned_64 is
      (Unsigned_64 (Block (At_Byte + 1)) or Shift_Left (Unsigned_64 (Block (At_Byte + 2)), 8)
       or Shift_Left (Unsigned_64 (Block (At_Byte + 3)), 16)
       or Shift_Left (Unsigned_64 (Block (At_Byte + 4)), 24));
 
-   procedure First_Fat_Partition
-     (Block : Sector; Description : Device_Description; Window : out Ext2.Volume_Window) is
+   function Volume_At_Zero (Block : Sector; Description : Device_Description) return Boolean is
+      Bytes_Per_Sec : constant Unsigned_32 := Le16 (Block, 11);
+      Sec_Per_Clus  : constant Unsigned_8  := Block (13 + 1);
+      Rsvd_Sec      : constant Unsigned_32 := Le16 (Block, 14);
+      Num_FATs      : constant Unsigned_8  := Block (16 + 1);
+      Root_Ent_Cnt  : constant Unsigned_32 := Le16 (Block, 17);
+      Tot_Sec16     : constant Unsigned_32 := Le16 (Block, 19);
+      FAT_Sz16      : constant Unsigned_32 := Le16 (Block, 22);
+      Tot_Sec32     : constant Unsigned_64 := Le32 (Block, 32);
+      FAT_Sz32      : constant Unsigned_64 := Le32 (Block, 36);
+      Root_Clus     : constant Unsigned_64 := Le32 (Block, 44);
+      Reserved_Sec  : Unsigned_64;
+      Data_Sec      : Unsigned_64;
    begin
-      Window := Ext2.Whole_Device;
+      if Block (510 + 1) /= 16#55# or else Block (511 + 1) /= 16#AA# then
+         return False;
+      end if;
+      if Bytes_Per_Sec /= Description.logicalBlockSize
+        or else Bytes_Per_Sec not in 512 | 1024 | 2048 | 4096
+      then
+         return False;
+      end if;
+      if Sec_Per_Clus = 0 or else (Sec_Per_Clus and (Sec_Per_Clus - 1)) /= 0 then
+         return False;
+      end if;
+      if Rsvd_Sec = 0 or else Num_FATs = 0 or else Root_Ent_Cnt /= 0
+        or else Tot_Sec16 /= 0 or else FAT_Sz16 /= 0
+        or else FAT_Sz32 = 0 or else Root_Clus < 2
+      then
+         return False;
+      end if;
+      if Tot_Sec32 > Description.blockCount then
+         return False;
+      end if;
+      Reserved_Sec := Unsigned_64 (Rsvd_Sec) + Unsigned_64 (Num_FATs) * FAT_Sz32;
+      if Tot_Sec32 <= Reserved_Sec then
+         return False;
+      end if;
+      Data_Sec := Tot_Sec32 - Reserved_Sec;
+      return Data_Sec / Unsigned_64 (Sec_Per_Clus) >= 65_525;
+   end Volume_At_Zero;
+
+   procedure First_Fat_Partition
+     (Block : Sector; Description : Device_Description; Window : out Volume_Window) is
+   begin
+      Window := Whole_Device_Window;
       for Index in 0 .. MBR_Record_Count - 1 loop
          declare
             Base : constant Natural := MBR_Records + Index * MBR_Record_Bytes;
@@ -69,7 +98,7 @@ package body Fs_Partitions is
    procedure Find_Root
      (Endpoint : CuBit.Handles.Endpoint; Loan : CuBit.Memory_Loans.Buffer;
       Buffer : System.Address; Buffer_Bytes : Unsigned_32;
-      Window : out Ext2.Volume_Window; Result : out Window_Result)
+      Window : out Volume_Window; Result : out Window_Result)
    is
       Description : Device_Description;
       Msg : Message;
@@ -99,7 +128,7 @@ package body Fs_Partitions is
            and then Moved = Count * Unsigned_64 (Description.logicalBlockSize);
       end Read;
    begin
-      Window := Ext2.Whole_Device;
+      Window := Whole_Device_Window;
       Result := Device_Error;
       Msg := (tag => (label => OP_DESCRIBE_DEVICE, length => 0, protocol => 0, ipc => <>,
                       reserved => 0),

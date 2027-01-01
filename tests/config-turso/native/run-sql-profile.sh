@@ -8,7 +8,7 @@ if [ "$#" != 1 ]; then
 fi
 results=$(realpath -m "$1")
 mkdir "$results"
-make -C kernel filesystem ccl-manifest
+make -C kernel filesystem extfs fat32 ccl-manifest
 bash tests/config-turso/native/build.sh --features sql-bench
 {
     uname -a
@@ -21,7 +21,7 @@ bash tests/config-turso/native/build.sh --features sql-bench
         tests/config-turso/native/src/sql_benchmark.rs \
         tests/config-turso/target/native/turso-native-probe.app \
         userspace/lib/storage/native/native_storage.adb \
-        userspace/services/filesystem/ext2.adb
+        userspace/services/extfs/ext2.adb
     echo 'Store-level diagnostic, 129 growing-WAL commits; 4-vCPU KVM host CPU; unpinned.'
 } > "$results/environment.txt"
 QEMU_CPU_MODEL=host bash tests/headless/run.sh --test turso-native \

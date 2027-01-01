@@ -24,7 +24,7 @@ package NVMe_Queue_Cursors with SPARK_Mode, Pure is
 
    --  Entries per queue (admin and I/O); CAP.MQES allows far more, the
    --  driver keeps at most Flight_Slots I/O commands outstanding.
-   Queue_Depth : constant := 16;
+   Queue_Depth : constant := 64;
    subtype Queue_Index is Natural range 0 .. Queue_Depth - 1;
 
    --  The controller's first pass over a zeroed queue (4.6).

@@ -507,4 +507,60 @@ package body Ext2.Admission is
       result := Admitted;
    end initBlockDevice;
 
+   procedure Rebind_Session
+     (fs         : in out Filesystem;
+      endpoint   : CuBit.Handles.Endpoint;
+      loan       : CuBit.Memory_Loans.Buffer;
+      grantBuf   : System.Address;
+      grantBytes : Unsigned_32;
+      ok         : out Boolean)
+   is
+      description : Device_Description;
+      describeMsg : Message;
+      slot        : Unsigned_32;
+   begin
+      ok := False;
+      if not CuBit.Handles.Valid (endpoint)
+        or else grantBuf = System.Null_Address
+        or else grantBytes < Unsigned_32 (fs.device.description.logicalBlockSize)
+      then
+         return;
+      end if;
+      describeMsg :=
+        (tag          => (label => OP_DESCRIBE_DEVICE, length => 0,
+                          protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words        => [others => 0],
+         senderDomain => <>);
+      describeMsg.tag := capCall (endpoint, describeMsg, CuBit.Messages.Wait_Forever);
+      if describeMsg.tag.label /= REPLY_OK
+        or else describeMsg.tag.length /= 4
+        or else describeMsg.tag.protocol /= 0
+        or else describeMsg.tag.reserved /= 0
+        or else not Decode_Description
+          (describeMsg.words (0), describeMsg.words (1),
+           describeMsg.words (2), describeMsg.words (3), description)
+      then
+         return;
+      end if;
+      if description.logicalBlockSize /= fs.device.description.logicalBlockSize
+        or else description.blockCount < fs.device.firstBlock + fs.device.description.blockCount
+      then
+         return;
+      end if;
+      description.blockCount := fs.device.description.blockCount;
+      slot := CuBit.Block_Ring_Client.Slot_For (endpoint);
+      if slot = 0 then
+         return;
+      end if;
+      fs.device.endpoint    := endpoint;
+      fs.device.loan        := loan;
+      fs.device.grantBuffer := grantBuf;
+      fs.device.Read_Buffer := CuBit.Block_Ring_Client.Read_Buffer_For (slot, grantBuf);
+      fs.device.grantBytes  := grantBytes;
+      fs.device.description := description;
+      fs.device.Ring_Slot   := slot;
+      ok := True;
+   end Rebind_Session;
+
 end Ext2.Admission;

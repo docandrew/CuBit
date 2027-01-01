@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Futexes and futex-based locks (docs/threads.md).
 //!
 //! `Mutex` and `Condvar` use the protocols Rust's `std` uses on futex

@@ -117,7 +117,7 @@ package body Fs_Server.Locks is
       then
          sendReply (owner, REPLY_ERR, 0);
          return;
-      elsif files (slot).filesystemKind /= EXT2_FILESYSTEM then
+      elsif files (slot).filesystemKind /= BACKEND_FILESYSTEM then
          sendReply (owner, REPLY_UNSUPPORTED_OBJECT, 0);
          return;
       end if;
@@ -189,7 +189,7 @@ package body Fs_Server.Locks is
       then
          sendReply (owner, REPLY_ERR, 0);
          return;
-      elsif files (slot).filesystemKind /= EXT2_FILESYSTEM then
+      elsif files (slot).filesystemKind /= BACKEND_FILESYSTEM then
          sendReply (owner, REPLY_UNSUPPORTED_OBJECT, 0);
          return;
       end if;
@@ -264,7 +264,7 @@ package body Fs_Server.Locks is
       then
          sendReply (owner, REPLY_ERR, 0);
          return;
-      elsif files (slot).filesystemKind /= EXT2_FILESYSTEM then
+      elsif files (slot).filesystemKind /= BACKEND_FILESYSTEM then
          sendReply (owner, REPLY_UNSUPPORTED_OBJECT, 0);
          return;
       end if;
@@ -312,7 +312,7 @@ package body Fs_Server.Locks is
          then
             endHandle (slot);
          end if;
-         if files (slot).active and then files (slot).filesystemKind = EXT2_FILESYSTEM
+         if files (slot).active and then files (slot).filesystemKind = BACKEND_FILESYSTEM
            and then files (slot).ownerPID /= No_Process
          then
             declare

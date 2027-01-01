@@ -9,6 +9,7 @@ project Prove is
       "../../userspace/lib/bluetooth",
       "../../userspace/lib/compositor",
       "../../userspace/lib/display",
+      "../../userspace/lib/storage",
       "../../userspace/lib/uvc",
       "../../userspace/runtime/gnat",
       "../../shared/acpi",
@@ -60,6 +61,8 @@ project Prove is
       "cubit-output_modes.ads",
       "cubit-filesystems.ads",
       "cubit-filesystem_queues.ads",
+      "cubit-volume_backend_protocol.ads",
+      "cubit-volume_backend_protocol.adb",
       "cubit-file_picker_protocol.ads",
       "cubit-file_picker_codec.ads",
       "cubit-file_picker_codec.adb",
@@ -104,7 +107,9 @@ project Prove is
       "cubit-foundation-contracts-secrets.ads",
       "cubit-foundation-contracts-secrets.adb",
       "cubit-foundation-contracts-tls.ads",
-      "cubit-foundation-contracts-tls.adb");
+      "cubit-foundation-contracts-tls.adb",
+      "cubit-foundation-contracts-volume_backend.ads",
+      "cubit-foundation-contracts-volume_backend.adb");
    for Object_Dir use "build-prove";
 
    package Compiler is
