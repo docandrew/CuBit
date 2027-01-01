@@ -93,6 +93,48 @@ static void reservation_checks(void)
 	check(mprotect(opened, mib, PROT_READ | PROT_WRITE) == 0 && opened[4096] == 9 && opened[0] == 0 && opened[mib - 1] == 0,
 	      "mprotect opens a reservation in place");
 	check(munmap(opened, mib) == 0, "the second reservation is released");
+	/* Multi-step (> 16 MiB kernel Step_Bytes) mprotect on an uncommitted or
+	 * partially committed MAP_NORESERVE reservation: the kernel's First_Step
+	 * pre-check must return Not_Backed (not No_Region) so libc invokes
+	 * Open_Reserved and commits the reservation in place (AK::Region /
+	 * SpiderMonkey / V8 pattern for large allocations). */
+	const size_t multi = 20 * mib;
+	char *wide = mmap(0, multi, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	check(wide != MAP_FAILED, "mmap NORESERVE reserves a >16 MiB span");
+	if (wide != MAP_FAILED) {
+		int ok = mprotect(wide, multi, PROT_READ | PROT_WRITE) == 0;
+		check(ok && wide[0] == 0 && wide[16 * mib] == 0 && wide[multi - 1] == 0,
+		      "mprotect opens a >16 MiB uncommitted reservation in place");
+		if (ok) {
+			wide[0] = 0x11;
+			wide[16 * mib] = 0x22;
+			wide[multi - 1] = 0x33;
+			check(mprotect(wide, multi, PROT_READ) == 0
+			      && wide[0] == 0x11 && wide[16 * mib] == 0x22 && wide[multi - 1] == 0x33,
+			      "mprotect PROT_READ preserves a >16 MiB committed span");
+		}
+		check(munmap(wide, multi) == 0, "the >16 MiB reservation is released");
+	}
+	char *partial = mmap(0, multi, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (partial != MAP_FAILED) {
+		int seeded = mmap(partial + 4096, 4096, PROT_READ | PROT_WRITE,
+		                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == partial + 4096
+		          && mmap(partial + 17 * mib, 4096, PROT_READ | PROT_WRITE,
+		                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == partial + 17 * mib;
+		if (seeded) {
+			partial[4096] = 0x44;
+			partial[17 * mib] = 0x55;
+		}
+		check(seeded
+		      && mprotect(partial, multi, PROT_READ | PROT_WRITE) == 0
+		      && partial[4096] == 0x44 && partial[17 * mib] == 0x55
+		      && partial[0] == 0 && partial[16 * mib] == 0 && partial[multi - 1] == 0,
+		      "mprotect opens a >16 MiB partially committed reservation in place");
+		check(munmap(partial, multi) == 0, "the >16 MiB partial reservation is released");
+	} else {
+		check(0, "mprotect opens a >16 MiB partially committed reservation in place");
+		check(0, "the >16 MiB partial reservation is released");
+	}
 }
 
 /* Ladybird's real sizes (MEM-007): LibGC reserves 64 GiB to trim it to a

@@ -655,24 +655,36 @@ package body Process.Owned_Memory is
    -- Before a decommit or access change goes in steps, under the locks:
    -- what the one-step call checks before it changes anything, over the
    -- whole range. Every run that cuts the range is live, and for an access
-   -- change (Covered) the runs back every page of it. Steps then fail only
-   -- when another thread of the process changed the range meanwhile.
-   function Range_Acceptable (PID : ProcessID; Region_Index : Slot; Address, Bytes : Unsigned_64;
-                              Covered : Boolean) return Boolean is
+   -- change (Covered) the runs back every page of it. Reports the exact
+   -- Commit_Refusal (Not_Backed_Range vs Retire_Failed) so multi-step
+   -- mprotect (> Step_Bytes) on an uncommitted MAP_NORESERVE region gets
+   -- Owned_Memory_ABI.Not_Backed and commits cleanly instead of No_Region.
+   procedure Check_Range_Acceptable
+     (PID : ProcessID; Region_Index : Slot; Address, Bytes : Unsigned_64;
+      Covered : Boolean; OK : out Boolean; Why : out Commit_Refusal) is
       Backed : Natural := 0;
    begin
+      OK := False;
+      Why := No_Refusal;
       for I of Records.Iterate (Tables(PID)'Access) loop
          declare
             Item : Entry_Record renames Entries(PID, I).Value.all;
          begin
             if Is_Run_Of (Item, Region_Index) and then Cuts (Item, Address, Bytes) then
-               if Item.Status /= Live then return False; end if;
+               if Item.Status /= Live then
+                  Why := Retire_Failed;
+                  return;
+               end if;
                Backed := Backed + Cut_Of (Item, Address, Bytes).Dropped;
             end if;
          end;
       end loop;
-      return not Covered or else Bytes_Of (Backed) = Bytes;
-   end Range_Acceptable;
+      if Covered and then Bytes_Of (Backed) /= Bytes then
+         Why := Not_Backed_Range;
+         return;
+      end if;
+      OK := True;
+   end Check_Range_Acceptable;
 
    -- Whether any run of the region backs a page of [Address, Address +
    -- Bytes): a commit of the whole range is then refused before its first
@@ -763,17 +775,33 @@ package body Process.Owned_Memory is
          end if;
          Last_Refusal := (if Region_Index /= 0 then No_Refusal
                           elsif not proctab(PID).admitted then Process_Gone else No_Region);
-         if Region_Index /= 0 and then First_Step
-           and then not (Policy.Within (Entries(PID, Region_Index).Base, Entries(PID, Region_Index).Bytes,
-                                        Address, Bytes)
-                         and then (if Is_Commit
-                                   then not Range_Backed (PID, Region_Index, Address, Bytes)
-                                   else Range_Acceptable
-                                          (PID, Region_Index, Address, Bytes,
-                                           Covered => not Policy."=" (Operation, Policy.Decommit))))
-         then
-            Last_Refusal := (if Is_Commit then Overlaps_Backed else No_Region);
-            Region_Index := 0;
+         if Region_Index /= 0 and then First_Step then
+            if not Policy.Within (Entries(PID, Region_Index).Base, Entries(PID, Region_Index).Bytes,
+                                  Address, Bytes)
+            then
+               Last_Refusal := No_Region;
+               Region_Index := 0;
+            elsif Is_Commit then
+               if Range_Backed (PID, Region_Index, Address, Bytes) then
+                  Last_Refusal := Overlaps_Backed;
+                  Region_Index := 0;
+               end if;
+            else
+               declare
+                  Range_OK  : Boolean;
+                  Range_Why : Commit_Refusal;
+               begin
+                  Check_Range_Acceptable
+                    (PID, Region_Index, Address, Bytes,
+                     Covered => not Policy."=" (Operation, Policy.Decommit),
+                     OK      => Range_OK,
+                     Why     => Range_Why);
+                  if not Range_OK then
+                     Last_Refusal := Range_Why;
+                     Region_Index := 0;
+                  end if;
+               end;
+            end if;
          end if;
          if Region_Index /= 0 then
             -- Any range operation clears an existing read-only seal.
