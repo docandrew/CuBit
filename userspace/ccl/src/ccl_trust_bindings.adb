@@ -4,6 +4,8 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CCL.CuBit_Failures;
+with CCL.Failures;
 with CCL.Interfaces.Trust;
 with CCL.Objects;
 with CCL_Trust;
@@ -73,6 +75,7 @@ package body CCL_Trust_Bindings is
       Built : Boolean := False;
       Op    : T.Operation := T.Kernel;
       Found : Boolean := False;
+      Why   : CuBit.Failures.Failure;
    begin
       Reply := (Value => CCL.Host_Values.Integer_Constant (0), Success => False, Why => <>);
       for Candidate in T.Operation loop
@@ -94,8 +97,9 @@ package body CCL_Trust_Bindings is
             declare
                Chain : T.Trust_Chain_Record;
             begin
-               CCL_Trust.Query_Kernel (Chain, Reply.Success, Reply.Why);
+               CCL_Trust.Query_Kernel (Chain, Reply.Success, Why);
                if not Reply.Success then
+                  Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
                   return;
                end if;
                T.Chain_Value (Contracts.Chain, Chain, Image, Built);
@@ -109,8 +113,9 @@ package body CCL_Trust_Bindings is
                Target : constant String := Argument.Content.Data (1 .. Argument.Content.Length);
                Chain  : T.Trust_Chain_Record;
             begin
-               CCL_Trust.Query_Target (Target, Chain, Reply.Success, Reply.Why);
+               CCL_Trust.Query_Target (Target, Chain, Reply.Success, Why);
                if not Reply.Success then
+                  Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
                   return;
                end if;
                T.Chain_Value (Contracts.Chain, Chain, Image, Built);
@@ -124,8 +129,9 @@ package body CCL_Trust_Bindings is
                Entries : T.Trusted_Signer_Array (1 .. T.MAX_SIGNERS);
                Count   : Natural := 0;
             begin
-               CCL_Trust.List_Signers (Entries, Count, Reply.Success, Reply.Why);
+               CCL_Trust.List_Signers (Entries, Count, Reply.Success, Why);
                if not Reply.Success then
+                  Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
                   return;
                end if;
                T.Signers_Value
@@ -142,8 +148,9 @@ package body CCL_Trust_Bindings is
                ID   : constant String := Argument.Content.Data (1 .. Argument.Content.Length);
                Info : T.Trusted_Signer_Record;
             begin
-               CCL_Trust.Query_Signer (ID, Info, Reply.Success, Reply.Why);
+               CCL_Trust.Query_Signer (ID, Info, Reply.Success, Why);
                if not Reply.Success then
+                  Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
                   return;
                end if;
                T.Signer_Value (Contracts.Signer, Info, Image, Built);
@@ -156,8 +163,8 @@ package body CCL_Trust_Bindings is
          Reply :=
            (Value   => CCL.Host_Values.Integer_Constant (0),
             Success => False,
-            Why     => CuBit.Failures.Failed
-              (CuBit.Failures.Exhausted, "trust result exceeded object image capacity"));
+            Why     => CCL.Failures.Failed
+              (CCL.Failures.Exhausted, "trust result exceeded object image capacity"));
       end if;
    end Invoke;
 

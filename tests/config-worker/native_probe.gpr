@@ -1,6 +1,7 @@
 library project Native_Probe is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    CBOR_Source := external ("CBOR_ADA_SRC");
-   for Source_Dirs use (".", "../../userspace/lib/config", "../../userspace/ccl/src",
+   for Source_Dirs use (".", "../../userspace/lib/config", CCL_Src & "/**", "../../userspace/ccl/src",
       "../../userspace/ccl/persistence", "../../userspace/services/config",
       "../../userspace/lib/storage", "../../userspace/lib/storage/native",
       "../config-turso/native", CBOR_Source & "/src");
@@ -22,7 +23,37 @@ library project Native_Probe is
       "cbor-encoding.ads", "cbor-encoding.adb",
       "ccl.ads", "ccl-types.ads", "ccl-types.adb", "ccl-growing_tables.ads", "ccl-growing_tables.adb",
       "ccl-bounded_stacks.ads", "ccl-bounded_stacks.adb",
-      "ccl-objects.ads", "ccl-objects.adb");
+      "ccl-objects.ads", "ccl-objects.adb",
+      "ccl-binary_floats.adb",
+      "ccl-binary_floats.ads",
+      "ccl-constraints-prover.adb",
+      "ccl-constraints-prover.ads",
+      "ccl-constraints.adb",
+      "ccl-constraints.ads",
+      "ccl-constraints-paths.ads",
+      "ccl-constraints-paths.adb",
+      "ccl-constraints-certificates.ads",
+      "ccl-constraints-certificates.adb",
+      "ccl-dimensions.adb",
+      "ccl-dimensions.ads",
+      "ccl-fixed_math.adb",
+      "ccl-fixed_math.ads",
+      "ccl-fixed_text.adb",
+      "ccl-fixed_text.ads",
+      "ccl-held_texts.adb",
+      "ccl-held_texts.ads",
+      "ccl-names.adb",
+      "ccl-names.ads",
+      "ccl-ownership.adb",
+      "ccl-ownership.ads",
+      "ccl-points.adb",
+      "ccl-points.ads",
+      "ccl-scales.adb",
+      "ccl-scales.ads",
+      "ccl-unsigned_math.adb",
+      "ccl-unsigned_math.ads",
+      "ccl-utf8.adb",
+      "ccl-utf8.ads");
    for Object_Dir use "build/native-probe";
    for Library_Dir use "build/native-probe-lib";
    for Library_Name use "config_worker_probe";

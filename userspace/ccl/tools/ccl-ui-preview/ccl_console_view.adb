@@ -1,4 +1,5 @@
 with CCL.Console_Prelude;
+with CCL.Diagnostics;
 with CCL.Held_Texts;
 with CCL.Interactive;
 with CCL_FS_Watches;
@@ -1546,34 +1547,6 @@ package body CCL_Console_View is
                After   : CCL.Sessions.History_Count;
             begin
                CCL.Sessions.Note (State.Session, Text, CCL.Console_Prelude.Summary, Outcome);
-               After := CCL.Sessions.Length (State.Session);
-               if After > 0 then
-                  if After = Before then
-                     State.Meta (1 .. CCL.Sessions.Maximum_History - 1) :=
-                       State.Meta (2 .. CCL.Sessions.Maximum_History);
-                  end if;
-                  State.Meta (After) := (others => <>);
-               end if;
-               Set_Input (State, "");
-               State.Scroll := 0;
-               State.Popup_Open := False;
-               Submitted := True;
-               return;
-            end;
-         end if;
-         if Text = ":help" then
-            declare
-               Outcome : CCL.Language.Interpretation_Result;
-               Before  : constant CCL.Sessions.History_Count := Count;
-               After   : CCL.Sessions.History_Count;
-            begin
-               CCL.Sessions.Note
-                 (State.Session, ":help",
-                  "Prelude: ls cd pwd cat ps logs metrics dns wifi power gpu time build run " &
-                  "generations storehouse confirm rollback wc sysinfo (pipe: |> lines grep head tail count run promote)  |  " &
-                  "Graph: :graph :console :input <val> [as name] :freeze %N :delete %N [cascade] :replace %N <expr> :rewire %Old %New :undo :tidy :fit  |  " &
-                  "Session: :watch [s] :files :save :load :env :reset :clear :theme :lisp :basic",
-                  Outcome);
                After := CCL.Sessions.Length (State.Session);
                if After > 0 then
                   if After = Before then
@@ -3365,8 +3338,43 @@ package body CCL_Console_View is
       return Positive'Max (1, (Px + LH + 4) / LH);
    end Trust_Chain_Rows;
 
+   function Rendered_Outcome
+     (Source  : String;
+      Outcome : CCL.Language.Interpretation_Result) return String
+   is
+   begin
+      if Outcome.Status = CCL.Language.Succeeded
+        or else Outcome.Status in
+          CCL.Language.Host_Call_Failed | CCL.Language.Host_Authority_Denied |
+          CCL.Language.Host_Contract_Unsupported | CCL.Language.Host_Import_Required |
+          CCL.Language.Result_Too_Large
+      then
+         return CCL.Sessions.Result_Value_Image (Outcome);
+      end if;
+      declare
+         Headline : constant String :=
+           CCL.Diagnostics.Headline
+             (Outcome.Diagnostic, Outcome.Status,
+              CCL.Types.Image (Outcome.Diagnostic_Subject),
+              CCL.Types.Image (Outcome.Diagnostic_Expected),
+              CCL.Types.Image (Outcome.Diagnostic_Found));
+         Hint : constant String := CCL.Types.Image (Outcome.Diagnostic_Hint);
+      begin
+         if Source'Length > 0 and then Outcome.Diagnostic_Position > 0 then
+            return CCL.Diagnostics.Render
+              (Source, "console",
+               Outcome.Diagnostic_Position,
+               Outcome.Diagnostic_End_Position,
+               Headline, Hint);
+         end if;
+         return CCL.Sessions.Result_Value_Image (Outcome);
+      end;
+   end Rendered_Outcome;
+
    function Result_Rows
-     (Outcome : CCL.Language.Interpretation_Result; Columns : Positive) return Positive
+     (Source  : String;
+      Outcome : CCL.Language.Interpretation_Result;
+      Columns : Positive) return Positive
    is
       View : Table_View;
       Found : Boolean;
@@ -3389,7 +3397,7 @@ package body CCL_Console_View is
          end if;
          return 1 + View.Shown + (if CCL.Literal_Tables.Total (View.Cells) > View.Shown then 1 else 0);
       end if;
-      return Row_Count (CCL.Sessions.Result_Value_Image (Outcome), Columns);
+      return Row_Count (Rendered_Outcome (Source, Outcome), Columns);
    end Result_Rows;
 
    procedure Draw_Frame
@@ -3448,7 +3456,10 @@ package body CCL_Console_View is
         return Positive
       is
          Full_Rows : constant Positive :=
-           Result_Rows (Entry_Value.Outcome, Positive'Max (1, G.Card_Columns - 2));
+           Result_Rows
+             (Displayed (State, I, Entry_Value),
+              Entry_Value.Outcome,
+              Positive'Max (1, G.Card_Columns - 2));
          Shown_Rows : constant Positive :=
            (if Is_Stream_Card (I, Entry_Value) and then not State.Meta (I).Stream_Expanded
             then Positive'Min (3, Full_Rows) else Full_Rows);
@@ -4234,7 +4245,7 @@ package body CCL_Console_View is
                      Source_Y : constant Integer := Y + CARD_PADDING + Hdr_H;
                      Result_Y : constant Integer := Source_Y + Source_Rows * LH + 4;
                      Type_Label : constant String := CCL.Sessions.Result_Type_Image (Outcome);
-                     Value : constant String := CCL.Sessions.Result_Value_Image (Outcome);
+                     Value : constant String := Rendered_Outcome (Source, Outcome);
                      Cost : constant String :=
                        Elapsed_Image (State.Meta (I).Elapsed_Ms) & "  " &
                        Grouped (State.Meta (I).Fuel_Used) & " fuel";
@@ -5451,7 +5462,7 @@ package body CCL_Console_View is
                                        --  Multi-line wrapped expression & styled typed value readout!
                                        declare
                                           Full_Src : constant String := Displayed (State, I, E);
-                                          Full_Val : constant String := CCL.Sessions.Result_Value_Image (E.Outcome);
+                                          Full_Val : constant String := Rendered_Outcome (Full_Src, E.Outcome);
                                           Src_Max_Lines : constant Positive :=
                                             (if BR.h >= 120 then 4 elsif BR.h >= 84 then 3 elsif BR.h >= 62 then 2 else 1);
                                           Src_Used : Natural := 0;
@@ -6682,7 +6693,8 @@ package body CCL_Console_View is
                   Invalidate_All (State);
                   Redraw := True;
                else
-                  Reevaluate (State.Session, I, CCL.Sessions.Default_Fuel, Outcome, Reevaluated);
+                  Reevaluate (State.Session, I, CCL.Sessions.Default_Fuel, Outcome, Reevaluated,
+                              Allow_Effectful => Run_Explicit and then Found_Old and then Old_Entry.Effectful);
                   declare
                      Finished : constant Interfaces.Unsigned_64 := Now_Ms;
                   begin

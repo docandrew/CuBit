@@ -5,6 +5,7 @@ with "../../userspace/lib/ui/fonts_host.gpr";
 with "../../userspace/lib/ui/cvif_host.gpr";
 with "sdl/files_sdl.gpr";
 project Files_App is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    --  profile: gprof build (-pg) in its own object directory.
    type Build_Mode is ("fast", "profile");
    Mode : Build_Mode := external ("FILES_MODE", "fast");
@@ -13,7 +14,7 @@ project Files_App is
                         "../../userspace/lib/ui", "../../userspace/lib/input", "../../userspace/lib/theme",
                         "../../userspace/lib/compositor", "../../userspace/lib/display",
                         --  CCL.Declarations, for the themes (CuBit.UI.Theme_CCL).
-                        "../../userspace/ccl/src");
+                        CCL_Src & "/**", "../../userspace/ccl/src");
    --  The native entry point is not hosted; native platform glue lives in
    --  userspace/apps/files/native, its hosted bodies in host/.
    for Excluded_Source_Files use ("main.adb");
@@ -46,7 +47,12 @@ project Files_App is
       --  (userspace/lib/ui/toolkit_flags.gpr): -O3 vectorised.
       for Switches ("client_glyph_blend.adb") use ("-O3", "-gnat2022", "-gnatwa", "-fno-tree-vrp") & Profiling;
       for Switches ("client_raster.adb") use ("-O3", "-gnat2022", "-gnatwa", "-fno-tree-vrp") & Profiling;
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
    package Linker is
       for Default_Switches ("Ada") use Profiling;
       for Switches ("files_window.adb") use ("-lSDL2");

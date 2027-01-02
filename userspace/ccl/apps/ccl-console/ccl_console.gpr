@@ -5,8 +5,9 @@ with "../../../lib/ui/toolkit_flags.gpr";
 with "../../../lib/calc/calc_flags.gpr";
 with "../../../lib/tls/sparktls_cubit.gpr";
 project CCL_Console is
+   CCL_Src := external ("CCL_SRC", "../../../../../ccl/src");
    for Languages use ("Ada");
-   for Source_Dirs use ("../../../lib/lexicon", "../../../lib/bible", "../../../lib/bible/native", "../../../lib/debug", "../../../lib/debug/native", "../../../lib/system-snapshots/client", "../../../lib/lexicon/channel", "../../../lib/archive", "../../../lib/fetch", "../../../lib/git", "../../../lib/compress", "../../../lib/audio-vst", "../../../lib/audio-vst/native", ".", "../../src", "../../../lib/agent", "../../native", "../../tools/ccl-ui-preview",
+   for Source_Dirs use ("../../../lib/lexicon", "../../../lib/bible", "../../../lib/bible/native", "../../../lib/debug", "../../../lib/debug/native", "../../../lib/system-snapshots/client", "../../../lib/lexicon/channel", "../../../lib/archive", "../../../lib/fetch", "../../../lib/git", "../../../lib/compress", "../../../lib/audio-vst", "../../../lib/audio-vst/native", ".", CCL_Src & "/**", "../../src", "../../../lib/agent", "../../native", "../../tools/ccl-ui-preview",
       "../../../lib/ui", "../../../lib/input", "../../../lib/calc", "../../../lib/theme", "../../../lib/config", "../../../lib/compositor", "../../../lib/display", "../../../lib/foundation/contracts", "../../../lib/foundation", "../../../lib/foundation/native", "../../../lib/foundation/clients/desktop", "../../../lib/foundation/clients/filesystem", "../../../lib/bluetooth", "../../../allocator/src");
    for Object_Dir use CuBit_Arch.Build_Subdir;
    for Main use ("ccl_console_main.adb");
@@ -28,7 +29,12 @@ project CCL_Console is
       for Switches ("calc_syntax.adb") use Calc_Flags.Proved_Switches;
       for Switches ("calc_engine.adb") use Calc_Flags.Proved_Switches;
       for Switches ("calc_format.adb") use Calc_Flags.Proved_Switches;
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 
    package Binder is
       for Default_Switches ("Ada") use ("-d_C");

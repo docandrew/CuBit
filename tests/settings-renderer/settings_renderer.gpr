@@ -2,10 +2,11 @@ with "../../userspace/allocator/allocator_runtime_host.gpr";
 with "../../userspace/lib/ui/fonts_host.gpr";
 with "../../userspace/lib/ui/cvif_host.gpr";
 project Settings_Renderer is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    for Source_Dirs use (".", "../../userspace/services/desktop",
      "../../userspace/lib/ui", "../../userspace/lib/input", "../../userspace/lib/theme", "../../userspace/lib/display",
      "../../userspace/ccl/tools/ccl-ui-preview/host", "../../userspace/lib/compositor",
-     "../../userspace/lib/time/build/generated", "build/protocol", "../../userspace/ccl/src",
+     "../../userspace/lib/time/build/generated", "build/protocol", CCL_Src & "/**", "../../userspace/ccl/src",
      "../../userspace/lib/image", "../../userspace/ccl/runtime-shared", "../../shared/trust");
    for Source_Files use ("renderer_tests.adb", "gatekeeper_tests.adb", "wallpaper_trap.adb", "compositor_image_sampling.ads", "compositor_image_sampling.adb", "desktop_backdrop_style.ads", "desktop_wallpaper.ads",
      "desktop_wallpaper_catalog.ads", "desktop_wallpaper_catalog.adb", "desktop_heap_objects.ads", "desktop_heap_objects.adb",

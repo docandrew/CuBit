@@ -93,6 +93,11 @@ def main():
         return data
 
     # Record exact source inputs, imported library artifacts, runtime and link seeds.
+    ccl_src = Path(os.environ.get("CCL_SRC") or (source.parent / "ccl" / "src")).resolve()
+    if ccl_src.is_dir():
+        for path in sorted(ccl_src.rglob("*")):
+            if path.is_file() and path.suffix in (".ads", ".adb"):
+                remember(path)
     for relative in ("userspace/services/desktop", "userspace/lib/compositor",
                      "userspace/lib/display", "userspace/lib/theme", "userspace/lib/ui",
                      "userspace/ccl/src", "userspace/allocator/src", "userspace/runtime/gnat"):

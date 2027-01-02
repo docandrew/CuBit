@@ -27,7 +27,7 @@ with CCL_Wifi_Bindings;
 with CCL_Program_Bindings;
 with CCL_Net_Bindings;
 with CCL_Git_Bindings;
-with CuBit.Failures;
+with CCL.Failures;
 
 package body CCL_Host_Environment is
    use type Interfaces.Unsigned_32;
@@ -125,8 +125,8 @@ package body CCL_Host_Environment is
       CCL_IPC_Bindings.Handles (Binding) or else
       CCL_Agent_Bindings.Handles (Binding));
 
-   CLOCK_UNAVAILABLE : constant CuBit.Failures.Failure := CuBit.Failures.Failed
-     (CuBit.Failures.Unavailable, "the system clock did not answer",
+   CLOCK_UNAVAILABLE : constant CCL.Failures.Failure := CCL.Failures.Failed
+     (CCL.Failures.Unavailable, "the system clock did not answer",
       "the program's manifest must request the clock service (request-service clock read-write clock)");
 
    procedure Invoke
@@ -223,8 +223,8 @@ package body CCL_Host_Environment is
       elsif Binding = TIMER_EVERY_BINDING and then Argument.Kind = CCL.Host_Values.Integer_Value and then
         Argument.Integer not in CCL_Stream_Table.MIN_PERIOD_MS .. CCL_Stream_Table.MAX_PERIOD_MS
       then
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Invalid_Argument,
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Invalid_Argument,
             "a period of" & Interfaces.Integer_64'Image (Argument.Integer) & " ms is outside" &
             Natural'Image (CCL_Stream_Table.MIN_PERIOD_MS) & " ms .." &
             Natural'Image (CCL_Stream_Table.MAX_PERIOD_MS) & " ms",
@@ -244,8 +244,8 @@ package body CCL_Host_Environment is
                if Reply.Success then
                   Reply.Value := CCL.Host_Values.Integer_Constant (Interfaces.Integer_64 (Handle));
                else
-                  Reply.Why := CuBit.Failures.Failed
-                    (CuBit.Failures.Exhausted,
+                  Reply.Why := CCL.Failures.Failed
+                    (CCL.Failures.Exhausted,
                      "this session already has" & Natural'Image (CCL_Stream_Table.MAX_STREAMS) &
                      " streams open",
                      "rebind a name that holds a stream, or :reset the session");

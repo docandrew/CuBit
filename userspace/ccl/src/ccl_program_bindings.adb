@@ -7,7 +7,7 @@ with CCL.Objects.Views;
 with CCL.Streams;
 with CCL.Typed_Values;
 with CCL_Launcher;
-with CuBit.Failures;
+with CCL.Failures;
 with CuBit.Process_Result_Buffers;
 with CuBit.Program_Descriptions;
 with CuBit.Program_Endings;
@@ -25,7 +25,7 @@ package body CCL_Program_Bindings is
    package Programs renames CCL.Interfaces.Programs;
    package PD renames CuBit.Program_Descriptions;
    package Views renames CCL.Objects.Views;
-   package Failures renames CuBit.Failures;
+   package Failures renames CCL.Failures;
    use type PD.Kind;
    use type PD.Connector_Direction;
    use type PD.Element_Kind;

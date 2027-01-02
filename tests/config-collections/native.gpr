@@ -1,6 +1,7 @@
 library project Native is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    for Source_Dirs use
-     ("../../userspace/services/config", "../../userspace/lib/config", "../../userspace/ccl/src");
+     ("../../userspace/services/config", "../../userspace/lib/config", CCL_Src & "/**", "../../userspace/ccl/src");
    for Source_Files use
      ("ccl-types-correspondence.ads", "ccl-types-correspondence.adb") &
      ("config_collections.ads", "config_collections.adb",
@@ -8,7 +9,37 @@ library project Native is
       "config_authority.ads", "config_authority.adb", "ccl-setting_secrets.ads",
       "config_worker_protocol.ads", "config_worker_protocol.adb",
       "ccl.ads", "ccl-types.ads", "ccl-types.adb", "ccl-growing_tables.ads", "ccl-growing_tables.adb", "ccl-objects.ads", "ccl-objects.adb",
-      "ccl-bounded_stacks.ads", "ccl-bounded_stacks.adb");
+      "ccl-bounded_stacks.ads", "ccl-bounded_stacks.adb",
+      "ccl-binary_floats.adb",
+      "ccl-binary_floats.ads",
+      "ccl-constraints-prover.adb",
+      "ccl-constraints-prover.ads",
+      "ccl-constraints.adb",
+      "ccl-constraints.ads",
+      "ccl-constraints-paths.ads",
+      "ccl-constraints-paths.adb",
+      "ccl-constraints-certificates.ads",
+      "ccl-constraints-certificates.adb",
+      "ccl-dimensions.adb",
+      "ccl-dimensions.ads",
+      "ccl-fixed_math.adb",
+      "ccl-fixed_math.ads",
+      "ccl-fixed_text.adb",
+      "ccl-fixed_text.ads",
+      "ccl-held_texts.adb",
+      "ccl-held_texts.ads",
+      "ccl-names.adb",
+      "ccl-names.ads",
+      "ccl-ownership.adb",
+      "ccl-ownership.ads",
+      "ccl-points.adb",
+      "ccl-points.ads",
+      "ccl-scales.adb",
+      "ccl-scales.ads",
+      "ccl-unsigned_math.adb",
+      "ccl-unsigned_math.ads",
+      "ccl-utf8.adb",
+      "ccl-utf8.ads");
    for Object_Dir use "build/native";
    for Library_Dir use "build/native-lib";
    for Library_Name use "config_collections";

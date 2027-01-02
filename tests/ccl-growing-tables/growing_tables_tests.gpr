@@ -1,6 +1,7 @@
 with "../../userspace/ccl/cubit_shared.gpr";
 project Growing_Tables_Tests is
-   for Source_Dirs use (".", "../../userspace/ccl/src");
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
+   for Source_Dirs use (".", CCL_Src & "/**", "../../userspace/ccl/src");
    for Source_Files use ("main.adb", "integer_tables.ads", "ccl.ads",
                          "ccl-growing_tables.ads", "ccl-growing_tables.adb");
    for Object_Dir use "build";

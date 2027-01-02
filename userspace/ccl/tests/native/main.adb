@@ -20,6 +20,7 @@ with CCL.Ownership.Bytecode;
 with CCL.Imports;
 with CCL.Host_Values;
 
+with Ada.Unchecked_Deallocation;
 with Module_Patches;
 procedure Main is
    use type CCL.Language.Interpretation_Status;
@@ -482,7 +483,7 @@ procedure Main is
            CCL.Language.Analysis_Type_Check_Failed and then
          CCL.Language.Analysis_Diagnostic (Analysis) =
            CCL.Language.Expected_Integer and then
-         CCL.Language.Analysis_Diagnostic_Position (Analysis) = 1,
+         CCL.Language.Analysis_Diagnostic_Position (Analysis) = 4,
          "report shared frontend type diagnostic");
 
       CCL.Evaluation.Evaluate ("(+ 20 22)", 16, Outcome);
@@ -508,11 +509,11 @@ procedure Main is
         (Outcome.Status = CCL.Language.Succeeded and then
          Outcome.Result_Value.Integer = 61_000,
          "interpret integer modulo");
-      CCL.Evaluation.Evaluate ("(/ 1 0)", 16, Outcome);
+      CCL.Evaluation.Evaluate ("(define (d (a Integer) (b Integer)) Integer (/ a b)) (d 1 0)", 16, Outcome);
       Check
         (Outcome.Status = CCL.Language.Evaluation_Division_By_Zero,
          "report typed division-by-zero failure");
-      CCL.Evaluation.Evaluate ("(* 9223372036854775807 2)", 16, Outcome);
+      CCL.Evaluation.Evaluate ("(define (m (a Integer) (b Integer)) Integer (* a b)) (m 9223372036854775807 2)", 16, Outcome);
       Check
         (Outcome.Status = CCL.Language.Evaluation_Overflow,
          "trap multiplication overflow");
@@ -551,8 +552,8 @@ procedure Main is
          S7 : aliased constant String := "(/= 2 2)";
          S8 : aliased constant String := "(and (< 1 2) (> 3 2))";
          S9 : aliased constant String := "(or (> 1 2) (= 2 2))";
-         S10 : aliased constant String := "(or true (= (/ 1 0) 1))";
-         S11 : aliased constant String := "(and false (= (/ 1 0) 1))";
+         S10 : aliased constant String := "(define (div0 (z Integer)) Integer (/ 1 z)) (or true (= (div0 0) 1))";
+         S11 : aliased constant String := "(define (div0 (z Integer)) Integer (/ 1 z)) (and false (= (div0 0) 1))";
          S12 : aliased constant String := "(less-equal 7 (subtract 10 3))";
          Cases : constant array (1 .. 12) of Case_Item :=
            [(S1'Access, True), (S2'Access, False), (S3'Access, True),
@@ -790,9 +791,9 @@ procedure Main is
             Refused ("(define (f (s (List (Stream Integer)))) Integer 1) 1",
                      CCL.Language.Unsupported_List_Element, "no lists of streams");
          end;
-         --  Still refused: lists of lists, and lists across a host boundary.
+         --  Lists of lists are supported; lists across a host boundary are still checked.
          CCL.Evaluation.Evaluate ("[[1] [2]]", 1024, Outcome);
-         Check (Outcome.Status = CCL.Language.Type_Check_Failed, "no lists of lists yet");
+         Check (Outcome.Status = CCL.Language.Succeeded, "lists of lists succeed");
          CCL.Evaluation.Evaluate ("(list-of Nope)", 1024, Outcome);
          Check (Outcome.Status in CCL.Language.Parse_Failed | CCL.Language.Type_Check_Failed,
                 "list-of an unknown type");
@@ -1010,7 +1011,10 @@ procedure Main is
       CCL.Evaluation.Evaluate ("(each (fn ((s String)) (length s)) [1 2])", 256, Outcome);
       Check
         (Outcome.Status = CCL.Language.Type_Check_Failed and then
-         Outcome.Diagnostic = CCL.Language.Function_Argument_Mismatch,
+         Outcome.Diagnostic in
+           CCL.Language.Function_Argument_Mismatch |
+           CCL.Language.Expected_String |
+           CCL.Language.List_Element_Mismatch,
          "each checks the function's parameter against the elements");
       CCL.Evaluation.Evaluate ("(each (fn ((n Integer)) (* n n)) (range 1 500))", 64, Outcome);
       Check
@@ -1159,14 +1163,14 @@ procedure Main is
          Step ("(define big (range 1 100))",
                "Value cannot be kept in the session (too long or not storable); define a function instead",
                "a value too large to keep is reported");
-         Step ("big", "Expression does not type-check: Unknown name (keep a value with LET x = ... or (define x ...)) at character 1", "and it is not kept");
-         Step (":env", "String: definitions: sq, cube; values: words = [""the"" ""quick"" ""brown"" ""fox""], total = 32",
+         Step ("big", "Expression does not type-check: `big`: Unknown name (keep a value with LET x = ... or (define x ...)) (did you mean `min`?) at character 1", "and it is not kept");
+         Step (":env", "String: definitions: sq, cube; values: words = [""the"" ""quick"" ""brown"" ""fox""], total = 32i64",
                ":env lists the environment");
          CCL.Sessions.Submit (S, "LET 1x = 2", CCL.Sessions.Default_Fuel, R);
          Check (R.Status /= CCL.Language.Succeeded and then CCL.Sessions.Kept_Values (S) = 2,
                 "a value name must be an identifier");
          Step (":reset", "String: session environment cleared", ":reset");
-         Step ("words", "Expression does not type-check: Unknown name (keep a value with LET x = ... or (define x ...)) at character 1", ":reset forgets values");
+         Step ("words", "Expression does not type-check: `words`: Unknown name (keep a value with LET x = ... or (define x ...)) at character 1", ":reset forgets values");
          Check (CCL.Sessions.Kept_Definitions (S) = 0 and CCL.Sessions.Kept_Values (S) = 0,
                 ":reset forgets everything");
       end;
@@ -1323,7 +1327,7 @@ procedure Main is
       Check
         (Outcome.Status = CCL.Language.Type_Check_Failed and then
          Outcome.Diagnostic = CCL.Language.Expected_Integer and then
-         Outcome.Diagnostic_Position = 1,
+         Outcome.Diagnostic_Position = 4,
          "reject source operand type mismatch");
 
       CCL.Evaluation.Evaluate ("(if true 1 false)", 16, Outcome);
@@ -1340,17 +1344,17 @@ procedure Main is
          Outcome.Diagnostic_Position = 1,
          "reject unbound name");
 
-      CCL.Evaluation.Evaluate ("(+ 1 2)", 2, Outcome);
+      CCL.Evaluation.Evaluate ("(define (add2 (a Integer) (b Integer)) Integer (+ a b)) (add2 1 2)", 2, Outcome);
       Check
         (Outcome.Status = CCL.Language.Evaluation_Fuel_Exhausted,
          "bound source evaluation with fuel");
 
-      CCL.Evaluation.Evaluate ("(+ 9223372036854775807 1)", 8, Outcome);
+      CCL.Evaluation.Evaluate ("(define (add2 (a Integer) (b Integer)) Integer (+ a b)) (add2 9223372036854775807 1)", 16, Outcome);
       Check
         (Outcome.Status = CCL.Language.Evaluation_Overflow,
          "trap source arithmetic overflow");
 
-      CCL.Evaluation.Evaluate ("(+ -9223372036854775808 -1)", 8, Outcome);
+      CCL.Evaluation.Evaluate ("(define (add2 (a Integer) (b Integer)) Integer (+ a b)) (add2 -9223372036854775808 -1)", 16, Outcome);
       Check
         (Outcome.Status = CCL.Language.Evaluation_Overflow,
          "trap negative source arithmetic overflow");
@@ -1384,24 +1388,47 @@ procedure Main is
       CCL.Compiler.Compile (Analysis, Compiled);
       Check
         (Compiled.Status = CCL.Compiler.Compilation_Succeeded and then
-         Compiled.Program.Length = 7 and then
-         Compiled.Program.Code (0).Op = Push_Integer and then
-         Compiled.Program.Code (2).Op = Add_Integer and then
-         Compiled.Program.Code (4).Op = Equal_Integer and then
-         Compiled.Program.Code (5).Op = Not_Boolean and then
-         Compiled.Program.Code (6).Op = Halt,
+         Compiled.Program.Length = 3 and then
+         Compiled.Program.Code (0).Op = Push_Boolean and then
+         Compiled.Program.Code (1).Op = Not_Boolean and then
+         Compiled.Program.Code (2).Op = Halt,
+         "compile constant-folded scalar typed tree to CCLB");
+      CCL.Language.Analyze ("(define (f (x Integer)) Boolean (not (= (+ x 22) 41))) (f 20)", Analysis);
+      CCL.Compiler.Compile (Analysis, Compiled);
+      Check
+        (Compiled.Status = CCL.Compiler.Compilation_Succeeded and then
+         (for some PC in Instruction_Index =>
+            Program_Length (PC) < Compiled.Program.Length and then
+            Compiled.Program.Code (PC).Op = Add_Integer) and then
+         (for some PC in Instruction_Index =>
+            Program_Length (PC) < Compiled.Program.Length and then
+            Compiled.Program.Code (PC).Op = Equal_Integer) and then
+         (for some PC in Instruction_Index =>
+            Program_Length (PC) < Compiled.Program.Length and then
+            Compiled.Program.Code (PC).Op = Not_Boolean),
          "compile scalar typed tree to CCLB");
       CCL.Debug_Maps.Validate
         (Compiled.Debug, Compiled.Program.Length, Debug_Error);
-      CCL.Debug_Maps.Find_Innermost
-        (Compiled.Debug, 2, Debug_Match, Debug_Found);
-      Check
-        (Debug_Error = CCL.Debug_Maps.Debug_Map_Valid and then
-         Debug_Found and then Debug_Match.First_PC <= 2 and then
-         Debug_Match.End_PC > 2 and then
-         Debug_Match.Source_First > 0 and then
-         Debug_Match.Source_End > Debug_Match.Source_First,
-         "validate and resolve innermost CCL debug mapping");
+      declare
+         Add_PC : Instruction_Index := 0;
+      begin
+         for PC in Instruction_Index loop
+            exit when Program_Length (PC) >= Compiled.Program.Length;
+            if Compiled.Program.Code (PC).Op = Add_Integer then
+               Add_PC := PC;
+               exit;
+            end if;
+         end loop;
+         CCL.Debug_Maps.Find_Innermost
+           (Compiled.Debug, Add_PC, Debug_Match, Debug_Found);
+         Check
+           (Debug_Error = CCL.Debug_Maps.Debug_Map_Valid and then
+            Debug_Found and then Debug_Match.First_PC <= Program_Length (Add_PC) and then
+            Debug_Match.End_PC > Program_Length (Add_PC) and then
+            Debug_Match.Source_First > 0 and then
+            Debug_Match.Source_End > Debug_Match.Source_First,
+            "validate and resolve innermost CCL debug mapping");
+      end;
 
       Verify (Compiled.Program, Checked, Error);
       Check (Error = Valid, "verify compiled scalar CCLB");
@@ -1415,14 +1442,19 @@ procedure Main is
             "execute compiled scalar CCLB");
       end if;
 
-      CCL.Language.Analyze ("(+ (* 6 7) (mod 10 3))", Analysis);
+      CCL.Language.Analyze ("(define (g (x Integer) (y Integer)) Integer (+ (* x 7) (mod y 3))) (g 6 10)", Analysis);
       CCL.Compiler.Compile (Analysis, Compiled);
       Check
         (Compiled.Status = CCL.Compiler.Compilation_Succeeded and then
-         Compiled.Program.Length = 8 and then
-         Compiled.Program.Code (2).Op = Multiply_Integer and then
-         Compiled.Program.Code (5).Op = Modulo_Integer and then
-         Compiled.Program.Code (6).Op = Add_Integer,
+         (for some PC in Instruction_Index =>
+            Program_Length (PC) < Compiled.Program.Length and then
+            Compiled.Program.Code (PC).Op = Multiply_Integer) and then
+         (for some PC in Instruction_Index =>
+            Program_Length (PC) < Compiled.Program.Length and then
+            Compiled.Program.Code (PC).Op = Modulo_Integer) and then
+         (for some PC in Instruction_Index =>
+            Program_Length (PC) < Compiled.Program.Length and then
+            Compiled.Program.Code (PC).Op = Add_Integer),
          "compile extended arithmetic to CCLB");
       Verify (Compiled.Program, Checked, Error);
       if Error = Valid then
@@ -1435,11 +1467,11 @@ procedure Main is
          Check (False, "execute compiled multiplication and modulo");
       end if;
 
-      CCL.Language.Analyze ("(/ 1 0)", Analysis);
+      CCL.Language.Analyze ("(define (d (a Integer) (b Integer)) Integer (/ a b)) (d 1 0)", Analysis);
       CCL.Compiler.Compile (Analysis, Compiled);
       Verify (Compiled.Program, Checked, Error);
       if Error = Valid then
-         Execute (Checked, 8, Outcome);
+         Execute (Checked, 16, Outcome);
          Check
            (Outcome.Status = Division_By_Zero,
             "report compiled division-by-zero failure");
@@ -1525,7 +1557,8 @@ procedure Main is
                "captures through nested definitions");
          Same ("(- 5 8)", "CCLB subtraction below zero");
          Same ("(- 0 9223372036854775807)", "CCLB subtraction at the range edge");
-         Same ("(- -9223372036854775807 2)", "CCLB subtraction overflow traps");
+         Same ("(define (sub2 (a Integer) (b Integer)) Integer (- a b)) (sub2 -9223372036854775807 2)",
+               "CCLB subtraction overflow traps");
          Same ("(< 1 2)", "CCLB less");
          --  Text (parity step 2): constants, concat, length, equality.
          Same ("""hello""", "CCLB a text literal");
@@ -1805,9 +1838,9 @@ procedure Main is
          Same ("(= false false)", "CCLB Boolean equality");
          Same ("(and (< 1 2) (> 3 2))", "CCLB and");
          Same ("(or false (= 1 1))", "CCLB or");
-         Same ("(and false (= (/ 1 0) 1))", "CCLB and short-circuits");
-         Same ("(or true (= (/ 1 0) 1))", "CCLB or short-circuits");
-         Same ("(and true (= (/ 1 0) 1))", "CCLB and evaluates its right operand when needed");
+         Same ("(define (div0 (z Integer)) Integer (/ 1 z)) (and false (= (div0 0) 1))", "CCLB and short-circuits");
+         Same ("(define (div0 (z Integer)) Integer (/ 1 z)) (or true (= (div0 0) 1))", "CCLB or short-circuits");
+         Same ("(define (div0 (z Integer)) Integer (/ 1 z)) (and true (= (div0 0) 1))", "CCLB and evaluates its right operand when needed");
          Same ("(if (and (>= 5 1) (not (/= 4 4))) (- 10 3) 0)", "CCLB operators in a conditional");
          Same ("(define (double (n Integer)) Integer (* n 2)) (double 21)", "CCLB function call");
          Same ("(define (sub (a Integer) (b Integer)) Integer (- a b)) (sub 50 8)",
@@ -1843,7 +1876,7 @@ procedure Main is
          --  sq (function 0) calling quad (function 1) would be a cycle.
          Tampered := Compiled.Program;
          for PC in CCL.VM.Instruction_Index range
-           Tampered.Functions (0).Entry_PC .. Tampered.Functions (1).Entry_PC - 1
+           CCL.VM.Function_At (Tampered, 0).Entry_PC .. CCL.VM.Function_At (Tampered, 1).Entry_PC - 1
          loop
             if Tampered.Code (PC).Op = Multiply_Integer then
                Tampered.Code (PC) := (Op => Call_Function, Immediate => 1, others => <>);
@@ -1859,36 +1892,70 @@ procedure Main is
       Verify (Tampered, Checked, Error);
       Check (Error /= Valid, "reject Halt inside a function");
       Tampered := Compiled.Program;
-      Tampered.Functions (1).Count := 2;
+      declare
+         F : CCL.VM.Function_Declaration := CCL.VM.Function_At (Tampered, 1);
+         Replaced : Boolean;
+      begin
+         F.Count := 2;
+         CCL.VM.Function_Tables.Replace (Tampered.Functions, 2, F, Replaced);
+         Check (Replaced, "replace function 1 count");
+      end;
       Verify (Tampered, Checked, Error);
       Check (Error /= Valid, "reject a frame that does not balance");
       Tampered := Compiled.Program;
-      Tampered.Functions (1).Entry_PC := Tampered.Functions (0).Entry_PC;
+      declare
+         F : CCL.VM.Function_Declaration := CCL.VM.Function_At (Tampered, 1);
+         Replaced : Boolean;
+      begin
+         F.Entry_PC := CCL.VM.Function_At (Tampered, 0).Entry_PC;
+         CCL.VM.Function_Tables.Replace (Tampered.Functions, 2, F, Replaced);
+         Check (Replaced, "replace function 1 entry");
+      end;
       Verify (Tampered, Checked, Error);
       Check (Error = Invalid_Function, "reject overlapping function regions");
       declare
-         Encoded : CCL.Format.Byte_Array;
+         type Byte_Array_Access is access CCL.Format.Byte_Array;
+         type Program_Access is access Program;
+         procedure Free_Bytes is new Ada.Unchecked_Deallocation (CCL.Format.Byte_Array, Byte_Array_Access);
+         procedure Free_Program is new Ada.Unchecked_Deallocation (Program, Program_Access);
+         Encoded : Byte_Array_Access := new CCL.Format.Byte_Array;
          Encoded_Length : CCL.Format.Module_Length;
          Format_Status : CCL.Format.Format_Error;
          Encode_Validation : Validation_Error;
+         Round_Trip : Program_Access := new Program;
+         Round_Linkage : CCL.Catalog.Linkage_Table;
+         Round_Limits : CCL.Format.Resource_Limits;
+         Functions_Match : Boolean;
       begin
          CCL.Format.Encode (Compiled.Program, Compiled.Linkage, (Fuel => 64, Memory => 0, In_Flight => 0),
-                            Encoded, Encoded_Length, Format_Status, Encode_Validation);
+                            Encoded.all, Encoded_Length, Format_Status, Encode_Validation);
          Check (Format_Status = CCL.Format.Format_Valid,
                 "version 8 modules carry the function table");
-         declare
-            Round_Trip : Program;
-            Round_Linkage : CCL.Catalog.Linkage_Table;
-            Round_Limits : CCL.Format.Resource_Limits;
-         begin
-            CCL.Format.Decode (Encoded, Encoded_Length, Round_Trip, Round_Linkage, Round_Limits,
-                               Format_Status, Encode_Validation);
-            Check (Format_Status = CCL.Format.Format_Valid and then
-                   Round_Trip.Functions_Length = Compiled.Program.Functions_Length and then
-                   Round_Trip.Functions = Compiled.Program.Functions and then
-                   Round_Trip.Code = Compiled.Program.Code,
-                   "functions round-trip through a version 8 module");
-         end;
+         CCL.Format.Decode (Encoded.all, Encoded_Length, Round_Trip.all, Round_Linkage, Round_Limits,
+                            Format_Status, Encode_Validation);
+         Functions_Match :=
+           Round_Trip.Functions_Length = Compiled.Program.Functions_Length and then
+           (for all F in 0 .. Natural (Round_Trip.Functions_Length) - 1 =>
+              Function_At (Round_Trip.all, Function_Index (F)).Entry_PC =
+                Function_At (Compiled.Program, Function_Index (F)).Entry_PC and then
+              Function_At (Round_Trip.all, Function_Index (F)).Captures =
+                Function_At (Compiled.Program, Function_Index (F)).Captures and then
+              Function_At (Round_Trip.all, Function_Index (F)).Count =
+                Function_At (Compiled.Program, Function_Index (F)).Count and then
+              Function_At (Round_Trip.all, Function_Index (F)).Kinds =
+                Function_At (Compiled.Program, Function_Index (F)).Kinds and then
+              Function_At (Round_Trip.all, Function_Index (F)).Data_Types =
+                Function_At (Compiled.Program, Function_Index (F)).Data_Types and then
+              Function_At (Round_Trip.all, Function_Index (F)).Result =
+                Function_At (Compiled.Program, Function_Index (F)).Result and then
+              Function_At (Round_Trip.all, Function_Index (F)).Result_Data_Type =
+                Function_At (Compiled.Program, Function_Index (F)).Result_Data_Type);
+         Check (Format_Status = CCL.Format.Format_Valid and then
+                Functions_Match and then
+                Round_Trip.Code = Compiled.Program.Code,
+                "functions round-trip through a version 8 module");
+         Free_Program (Round_Trip);
+         Free_Bytes (Encoded);
       end;
 
 
@@ -2066,7 +2133,7 @@ procedure Main is
          Tamper (List_At, 0, CCL.Types.String_Type);
          Verify (Tampered, Checked, Error);
          Check (Error = Invalid_Data_Type, "reject at on a type that is no list");
-         Tamper (New_List, Integer_64 (DEFAULT_LIST_ELEMENTS) + 1, List_Type);
+         Tamper (New_List, Integer_64 (LIST_ELEMENT_CEILING) + 1, List_Type);
          Verify (Tampered, Checked, Error);
          Check (Error = Invalid_Data_Type, "reject a list longer than the region");
          Tamper (Fill_List, 0, List_Type);

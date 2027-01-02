@@ -1,5 +1,6 @@
 project Authority_Wire is
-   for Source_Dirs use ("../../userspace/ccl/src", ".", "../../userspace/services/config",
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
+   for Source_Dirs use (CCL_Src & "/**", "../../userspace/ccl/src", ".", "../../userspace/services/config",
                         "../../userspace/runtime/gnat");
    for Source_Files use ("authority_wire_tests.adb", "config_authority_wire.ads",
      "config_authority_wire.adb", "config_authority.ads", "config_authority.adb", "ccl-setting_secrets.ads", "ccl.ads",

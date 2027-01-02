@@ -2,6 +2,7 @@ with "../../cubit_arch.gpr";
 with "../../lib/tls/sparktls_cubit.gpr";
 
 project Models_Vulkan is
+   CCL_Src := external ("CCL_SRC", "../../../../ccl/src");
    for Languages use ("Ada");
    for Object_Dir use "build-vulkan";
    for Source_Dirs use
@@ -10,7 +11,7 @@ project Models_Vulkan is
       "../../lib/foundation/contracts",
       "../../lib/foundation",
       "../../lib/foundation/native",
-      "../../ccl/src",
+      CCL_Src & "/**", "../../ccl/src",
       "../../lib/heap",
       "../../lib/models");
    for Main use ("main.adb");
@@ -33,7 +34,12 @@ project Models_Vulkan is
       for Switches ("models-transformer_core.adb") use Compute_Kernel_Switches;
       for Switches ("models-inkling2_core.adb")    use Compute_Kernel_Switches;
       for Switches ("cubit_matvec_pool.adb")       use Compute_Kernel_Switches;
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 
    package Binder is
       for Default_Switches ("Ada") use ("-d_C");

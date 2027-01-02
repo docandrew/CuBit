@@ -1,7 +1,8 @@
 with "../../userspace/ccl/cubit_shared.gpr";
 project Worker is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    CBOR_Source := external ("CBOR_ADA_SRC");
-   for Source_Dirs use (".", "../../userspace/lib/config", "../../userspace/ccl/src",
+   for Source_Dirs use (".", "../../userspace/lib/config", CCL_Src & "/**", "../../userspace/ccl/src",
                         "../../userspace/ccl/persistence", CBOR_Source & "/src");
    for Object_Dir use "build";
    for Exec_Dir use "build";
@@ -15,5 +16,10 @@ project Worker is
         ("-gnat2022", "-O2", "-gnata", "-gnato", "-gnatwa");
       for Switches ("cbor-encoding.adb") use
         ("-gnat2022", "-O2", "-gnata", "-gnato", "-gnatwa");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 end Worker;

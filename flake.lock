@@ -17,6 +17,23 @@
         "type": "github"
       }
     },
+    "ccl": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798844562,
+        "narHash": "sha256-eIDDyvSrUwzXjdt++8QfiptwPsL/VWl1O0hha67ZOZE=",
+        "owner": "cubit-os",
+        "repo": "ccl",
+        "rev": "f8bc746be57f80a8b854179261f0f9ead33d0c97",
+        "type": "github"
+      },
+      "original": {
+        "owner": "cubit-os",
+        "repo": "ccl",
+        "rev": "f8bc746be57f80a8b854179261f0f9ead33d0c97",
+        "type": "github"
+      }
+    },
     "cvif": {
       "flake": false,
       "locked": {
@@ -87,6 +104,7 @@
     "root": {
       "inputs": {
         "cbor_ada": "cbor_ada",
+        "ccl": "ccl",
         "cvif": "cvif",
         "doomgeneric": "doomgeneric",
         "libkeccak": "libkeccak",

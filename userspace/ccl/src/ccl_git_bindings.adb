@@ -13,7 +13,7 @@ with CCL.Streams;
 with CCL_Git;
 with CCL_Net_Bindings;
 with Git_Clone_Reports;
-with CuBit.Failures;
+with CCL.Failures;
 
 package body CCL_Git_Bindings is
    use Interfaces;
@@ -27,7 +27,7 @@ package body CCL_Git_Bindings is
    use type R.Start_Result;
    use type R.Outcome;
    package Views renames CCL.Objects.Views;
-   package Failures renames CuBit.Failures;
+   package Failures renames CCL.Failures;
 
    Contracts : G.Contracts;
 

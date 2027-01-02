@@ -1,3 +1,5 @@
+with CCL.CuBit_Failures;
+with CCL.Failures;
 with CCL.Interfaces.Power;
 with CCL.Objects;
 with CCL_Power;
@@ -71,6 +73,7 @@ package body CCL_Power_Bindings is
    is
       Image : CCL.Objects.Image;
       Built : Boolean;
+      Why   : CuBit.Failures.Failure;
    begin
       Reply := (Value => CCL.Host_Values.Integer_Constant (0), Success => False, Why => <>);
       if Binding = P.Binding_Of (P.Sources) then
@@ -79,12 +82,15 @@ package body CCL_Power_Bindings is
             Count : CuBit.Power_Sources.Source_Count;
          begin
             if Argument.Kind /= CCL.Host_Values.Integer_Value then return; end if;
-            CCL_Power.Read (Sources, Count, Reply.Success, Reply.Why);
-            if not Reply.Success then return; end if;
+            CCL_Power.Read (Sources, Count, Reply.Success, Why);
+            if not Reply.Success then
+               Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
+               return;
+            end if;
             if Count > P.MAXIMUM_LISTED then
                Reply.Success := False;
-               Reply.Why := CuBit.Failures.Failed
-                 (CuBit.Failures.Exhausted, "power:" & Natural'Image (Count) & " sources do not fit one result");
+               Reply.Why := CCL.Failures.Failed
+                 (CCL.Failures.Exhausted, "power:" & Natural'Image (Count) & " sources do not fit one result");
                return;
             end if;
             P.Sources_Value (Sources_Contract, Sources, Count, Image, Built);
@@ -92,7 +98,7 @@ package body CCL_Power_Bindings is
             if Built then
                Reply.Value := CCL.Host_Values.Object_Constant (Image);
             else
-               Reply.Why := CuBit.Failures.Failed (CuBit.Failures.Exhausted, "power: the sources do not fit one result");
+               Reply.Why := CCL.Failures.Failed (CCL.Failures.Exhausted, "power: the sources do not fit one result");
             end if;
          end;
       elsif Binding = P.Binding_Of (P.CPU) then
@@ -100,14 +106,17 @@ package body CCL_Power_Bindings is
             Info : P.CPU_Performance;
          begin
             if Argument.Kind /= CCL.Host_Values.Integer_Value then return; end if;
-            CCL_Power.Read_CPU (Info, Reply.Success, Reply.Why);
-            if not Reply.Success then return; end if;
+            CCL_Power.Read_CPU (Info, Reply.Success, Why);
+            if not Reply.Success then
+               Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
+               return;
+            end if;
             P.CPU_Value (CPU_Contract, Info, Image, Built);
             Reply.Success := Built;
             if Built then
                Reply.Value := CCL.Host_Values.Object_Constant (Image);
             else
-               Reply.Why := CuBit.Failures.Failed (CuBit.Failures.Exhausted, "power: CPU status did not encode");
+               Reply.Why := CCL.Failures.Failed (CCL.Failures.Exhausted, "power: CPU status did not encode");
             end if;
          end;
       elsif Binding = P.Binding_Of (P.Set_Profile) then
@@ -122,19 +131,22 @@ package body CCL_Power_Bindings is
             if Argument.Kind /= CCL.Host_Values.Text_Value then return; end if;
             Parse_Profile_Arg (Text, Profile, Valid);
             if not Valid then
-               Reply.Why := CuBit.Failures.Failed
-                 (CuBit.Failures.Invalid_Argument,
+               Reply.Why := CCL.Failures.Failed
+                 (CCL.Failures.Invalid_Argument,
                   "power: expected ""efficiency"", ""balanced"", or ""performance""");
                return;
             end if;
-            CCL_Power.Set_CPU_Profile (Profile, Status, Reply.Success, Reply.Why);
-            if not Reply.Success then return; end if;
+            CCL_Power.Set_CPU_Profile (Profile, Status, Reply.Success, Why);
+            if not Reply.Success then
+               Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
+               return;
+            end if;
             P.Status_Value (Status_Contract, Status, Image, Built);
             Reply.Success := Built;
             if Built then
                Reply.Value := CCL.Host_Values.Object_Constant (Image);
             else
-               Reply.Why := CuBit.Failures.Failed (CuBit.Failures.Exhausted, "power: status did not encode");
+               Reply.Why := CCL.Failures.Failed (CCL.Failures.Exhausted, "power: status did not encode");
             end if;
          end;
       end if;

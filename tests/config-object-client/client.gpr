@@ -1,7 +1,8 @@
 project Client is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    for Source_Dirs use
      (".", "../storage-channel/fixture", "../../userspace/lib/config",
-      "../../userspace/ccl/src", "../../userspace/runtime/gnat", "../../userspace/services/config",
+      CCL_Src & "/**", "../../userspace/ccl/src", "../../userspace/runtime/gnat", "../../userspace/services/config",
       "../../shared/capabilities");
    for Source_Files use
      ("cubit-async_requests.ads", "cubit-async_requests.adb") &
@@ -22,7 +23,37 @@ project Client is
       "cubit.ads", "cubit-messages.ads", "cubit-messages.adb", "cubit-call_census.ads", "cubit-call_census.adb",
       "cubit-memory_grants.ads", "cubit-memory_grants.adb", "cubit-grant_references.ads",
       "cubit-handles.ads", "capability_abi.ads", "capability_abi.adb",
-      "cubit-handles-fixture.ads", "cubit-handles-fixture.adb");
+      "cubit-handles-fixture.ads", "cubit-handles-fixture.adb",
+      "ccl-binary_floats.adb",
+      "ccl-binary_floats.ads",
+      "ccl-constraints-prover.adb",
+      "ccl-constraints-prover.ads",
+      "ccl-constraints.adb",
+      "ccl-constraints.ads",
+      "ccl-constraints-paths.ads",
+      "ccl-constraints-paths.adb",
+      "ccl-constraints-certificates.ads",
+      "ccl-constraints-certificates.adb",
+      "ccl-dimensions.adb",
+      "ccl-dimensions.ads",
+      "ccl-fixed_math.adb",
+      "ccl-fixed_math.ads",
+      "ccl-fixed_text.adb",
+      "ccl-fixed_text.ads",
+      "ccl-held_texts.adb",
+      "ccl-held_texts.ads",
+      "ccl-names.adb",
+      "ccl-names.ads",
+      "ccl-ownership.adb",
+      "ccl-ownership.ads",
+      "ccl-points.adb",
+      "ccl-points.ads",
+      "ccl-scales.adb",
+      "ccl-scales.ads",
+      "ccl-unsigned_math.adb",
+      "ccl-unsigned_math.ads",
+      "ccl-utf8.adb",
+      "ccl-utf8.ads");
    for Object_Dir use "build";
    for Exec_Dir use "build";
    for Main use ("client_tests.adb", "dispatch_tests.adb", "receiver_tests.adb", "startup_tests.adb");

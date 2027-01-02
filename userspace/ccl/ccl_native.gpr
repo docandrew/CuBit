@@ -1,8 +1,9 @@
 with "cubit_shared.gpr";
 with "../lib/tls/sparktls_host.gpr";
 project CCL_Native is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    for Languages use ("Ada");
-   for Source_Dirs use ("src", "modules", "tests/native", "../lib/audio-vst", "../../tests/ccl-module-support", external ("CBOR_ADA_SRC") & "/src");
+   for Source_Dirs use (CCL_Src & "/**", "src", "modules", "tests/native", "../lib/audio-vst", "../../tests/ccl-module-support", external ("CBOR_ADA_SRC") & "/src");
    for Object_Dir use "build/native";
    for Exec_Dir use "build/native";
    for Main use ("main.adb");
@@ -15,5 +16,10 @@ project CCL_Native is
       for Switches ("cbor-encoding.adb") use ("-O2", "-gnat2022", "-gnatwa", "-gnata");
       for Switches ("cbor-properties.adb") use ("-O2", "-gnat2022", "-gnatwa", "-gnata");
 
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 end CCL_Native;

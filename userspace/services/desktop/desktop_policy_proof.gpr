@@ -1,5 +1,6 @@
 -- Proof-only production configuration. No linking or production object writes.
 project Desktop_Policy_Proof is
+   CCL_Src := external ("CCL_SRC", "../../../../ccl/src");
    type Backend_Type is ("legacy", "mesa", "vulkan");
    Backend : Backend_Type := external ("CUBIT_COMPOSITOR", "vulkan");
    Startup := "startup-software";
@@ -14,8 +15,13 @@ project Desktop_Policy_Proof is
      (".", "backend-" & Backend, Startup, "input-overlay-off", "timing-off",
       "metrics-off", "storage-production", "build/generated", "../../mesa",
       "../../lib/display", "../../lib/compositor", "../../lib/image", "../../allocator/src",
-      "../../lib/theme", "../../lib/input", "../../lib/ui", "../../ccl/src", "../display/production");
+      "../../lib/theme", "../../lib/input", "../../lib/ui", CCL_Src & "/**", "../../ccl/src", "../display/production");
    package Compiler is
       for Default_Switches ("Ada") use ("-gnat2022");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 end Desktop_Policy_Proof;

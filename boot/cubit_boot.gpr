@@ -1,5 +1,6 @@
 project Cubit_Boot is
    Crates := external ("CUBIT_SPARK_CRATES");
+   CCL_Src := external ("CCL_SRC", "../../ccl/src");
 
    type Boot_Arches is ("x86_64", "aarch64");
    Boot_Arch : Boot_Arches := external ("BOOT_ARCH", "x86_64");
@@ -26,6 +27,7 @@ project Cubit_Boot is
      ("../shared/boot",
       "../shared/firmware",
       "../shared/trust",
+      CCL_Src & "/**",
       "../userspace/ccl/src",
       "../userspace/lib/compress",
       "../userspace/lib/compositor",

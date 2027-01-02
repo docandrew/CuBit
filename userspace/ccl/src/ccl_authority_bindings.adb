@@ -1,3 +1,5 @@
+with CCL.CuBit_Failures;
+with CCL.Failures;
 with CCL.Interfaces.Authority;
 with CCL.Objects;
 with CCL_Authority;
@@ -63,6 +65,7 @@ package body CCL_Authority_Bindings is
       Built : Boolean := False;
       Op    : A.Operation := A.Zones;
       Found : Boolean := False;
+      Why   : CuBit.Failures.Failure;
    begin
       Reply := (Value => CCL.Host_Values.Integer_Constant (0), Success => False, Why => <>);
       for Candidate in A.Operation loop
@@ -85,8 +88,9 @@ package body CCL_Authority_Bindings is
                Entries : A.Zone_Entry_Array (1 .. A.MAX_ZONES);
                Count   : Natural := 0;
             begin
-               CCL_Authority.List_Zones (Entries, Count, Reply.Success, Reply.Why);
+               CCL_Authority.List_Zones (Entries, Count, Reply.Success, Why);
                if not Reply.Success then
+                  Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
                   return;
                end if;
                A.Zones_Value
@@ -102,8 +106,9 @@ package body CCL_Authority_Bindings is
             declare
                Info : A.Authority_Record;
             begin
-               CCL_Authority.Query_Self (Info, Reply.Success, Reply.Why);
+               CCL_Authority.Query_Self (Info, Reply.Success, Why);
                if not Reply.Success then
+                  Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
                   return;
                end if;
                A.Authority_Value (Contracts.Authority, Info, Image, Built);
@@ -116,8 +121,9 @@ package body CCL_Authority_Bindings is
             declare
                Info : A.Authority_Record;
             begin
-               CCL_Authority.Query_Pid (Argument.Integer, Info, Reply.Success, Reply.Why);
+               CCL_Authority.Query_Pid (Argument.Integer, Info, Reply.Success, Why);
                if not Reply.Success then
+                  Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
                   return;
                end if;
                A.Authority_Value (Contracts.Authority, Info, Image, Built);
@@ -131,8 +137,9 @@ package body CCL_Authority_Bindings is
                Arg_S : constant String := Argument.Content.Data (1 .. Argument.Content.Length);
                Info  : A.Authority_Record;
             begin
-               CCL_Authority.Query_Zone (Arg_S, Info, Reply.Success, Reply.Why);
+               CCL_Authority.Query_Zone (Arg_S, Info, Reply.Success, Why);
                if not Reply.Success then
+                  Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
                   return;
                end if;
                A.Authority_Value (Contracts.Authority, Info, Image, Built);
@@ -151,17 +158,18 @@ package body CCL_Authority_Bindings is
             begin
                case Op is
                   when A.Create_Zone =>
-                     CCL_Authority.Create_Zone (Arg_S, Buf, Len, Reply.Success, Reply.Why);
+                     CCL_Authority.Create_Zone (Arg_S, Buf, Len, Reply.Success, Why);
                   when A.Pause_Zone =>
-                     CCL_Authority.Pause_Zone (Arg_S, Buf, Len, Reply.Success, Reply.Why);
+                     CCL_Authority.Pause_Zone (Arg_S, Buf, Len, Reply.Success, Why);
                   when A.Resume_Zone =>
-                     CCL_Authority.Resume_Zone (Arg_S, Buf, Len, Reply.Success, Reply.Why);
+                     CCL_Authority.Resume_Zone (Arg_S, Buf, Len, Reply.Success, Why);
                   when A.Wipe_Zone =>
-                     CCL_Authority.Wipe_Zone (Arg_S, Buf, Len, Reply.Success, Reply.Why);
+                     CCL_Authority.Wipe_Zone (Arg_S, Buf, Len, Reply.Success, Why);
                   when others =>
-                     CCL_Authority.Export_CCL (Arg_S, Buf, Len, Reply.Success, Reply.Why);
+                     CCL_Authority.Export_CCL (Arg_S, Buf, Len, Reply.Success, Why);
                end case;
                if not Reply.Success then
+                  Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
                   return;
                end if;
                CCL.Host_Values.Copy_Text
@@ -172,8 +180,8 @@ package body CCL_Authority_Bindings is
                   Reply :=
                     (Value   => CCL.Host_Values.Integer_Constant (0),
                      Success => False,
-                     Why     => CuBit.Failures.Failed
-                       (CuBit.Failures.Exhausted, "authority text result exceeded limit"));
+                     Why     => CCL.Failures.Failed
+                       (CCL.Failures.Exhausted, "authority text result exceeded limit"));
                end if;
                return;
             end;
@@ -185,8 +193,8 @@ package body CCL_Authority_Bindings is
          Reply :=
            (Value   => CCL.Host_Values.Integer_Constant (0),
             Success => False,
-            Why     => CuBit.Failures.Failed
-              (CuBit.Failures.Exhausted, "authority result exceeded CCL object capacity"));
+            Why     => CCL.Failures.Failed
+              (CCL.Failures.Exhausted, "authority result exceeded CCL object capacity"));
       end if;
    end Invoke;
 

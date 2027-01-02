@@ -3,7 +3,7 @@ with CCL.Objects;
 with CCL.Objects.Views;
 with CCL_FS_Watches;
 with CCL_Places;
-with CuBit.Failures;
+with CCL.Failures;
 
 package body CCL_File_Bindings is
    use Interfaces;
@@ -13,7 +13,7 @@ package body CCL_File_Bindings is
    use type CCL.Objects.Build_Result;
    package Files renames CCL.Interfaces.Files;
    package Views renames CCL.Objects.Views;
-   package Failures renames CuBit.Failures;
+   package Failures renames CCL.Failures;
 
    Contracts : Files.Contracts;
    PATH_SEPARATOR : constant Character := '/';

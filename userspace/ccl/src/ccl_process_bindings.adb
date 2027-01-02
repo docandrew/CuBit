@@ -1,7 +1,7 @@
 with CCL.Interfaces.Processes;
 with CCL.Objects;
 with CCL_Processes;
-with CuBit.Failures;
+with CCL.Failures;
 
 package body CCL_Process_Bindings is
    use Interfaces;
@@ -78,24 +78,24 @@ package body CCL_Process_Bindings is
          exit when Result /= CCL_Processes.Listed_Part;
       end loop;
       if Result = CCL_Processes.Not_Granted then
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Not_Granted, "seeing what runs needs procmgr's process-observer role",
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Not_Granted, "seeing what runs needs procmgr's process-observer role",
             "the program's manifest must request the process-observer service " &
             "(request-service process-observer read-write process-observer)");
          return;
       elsif Result = CCL_Processes.Unavailable then
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Unavailable, "the process manager did not answer");
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Unavailable, "the process manager did not answer");
          return;
       elsif Result = CCL_Processes.Listed_Part then
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Unavailable, "the process table kept changing while it was read (" &
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Unavailable, "the process table kept changing while it was read (" &
             Decimal (Seen) & " of " & Decimal (Total) & " processes); ask again");
          return;
       elsif Seen > Count then
          --  Never a silent prefix: the whole table or an honest refusal.
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Exhausted, Decimal (Seen) & " processes are running; one result holds at most " &
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Exhausted, Decimal (Seen) & " processes are running; one result holds at most " &
             Decimal (Processes.MAXIMUM_LISTED));
          return;
       end if;
@@ -119,8 +119,8 @@ package body CCL_Process_Bindings is
       if Step = CCL.Objects.Added and then CCL.Objects.Validate (Image, Contract) then
          Reply := (Value => CCL.Host_Values.Object_Constant (Image), Success => True, Why => <>);
       else
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Exhausted, Decimal (Count) & " processes' names do not fit one result");
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Exhausted, Decimal (Count) & " processes' names do not fit one result");
       end if;
    end Invoke;
 end CCL_Process_Bindings;

@@ -1,6 +1,7 @@
 with CBOR;
 with CBOR.Decoding;
 with CBOR.Encoding;
+with CCL.Effects;
 with CCL.VM; use CCL.VM;
 with CCL.Imports;
 with CCL.Host_Values;
@@ -383,7 +384,7 @@ is
       end loop;
 
       --  Data types, in registry order.
-      Put_Array (Natural (CCL.Types.Last (Candidate.Data_Types) - CCL.Types.Unit_Type));
+      Put_Array (Natural (CCL.Types.Last (Candidate.Data_Types) - CCL.Types.Last_Builtin_Type));
       for T in CCL.Types.Declared_Type'First .. CCL.Types.Last (Candidate.Data_Types) loop
          declare
             Item : constant CCL.Types.Description := CCL.Types.Describe (Candidate.Data_Types, T);
@@ -461,17 +462,21 @@ is
       --  Functions.
       Put_Array (Natural (Candidate.Functions_Length));
       for F in 0 .. Candidate.Functions_Length - 1 loop
-         Put_Array (FUNCTION_FIELDS);
-         Put_Unsigned (Unsigned_64 (Candidate.Functions (F).Entry_PC));
-         Put_Unsigned (Unsigned_64 (Candidate.Functions (F).Captures));
-         Put_Array (Natural (Candidate.Functions (F).Count));
-         for P in 1 .. Candidate.Functions (F).Count loop
-            Put_Array (2);
-            Put_Kind (Candidate.Functions (F).Kinds (P));
-            Put_Type (Candidate.Functions (F).Data_Types (P));
-         end loop;
-         Put_Kind (Candidate.Functions (F).Result);
-         Put_Type (Candidate.Functions (F).Result_Data_Type);
+         declare
+            Func : constant Function_Declaration := Function_At (Candidate, F);
+         begin
+            Put_Array (FUNCTION_FIELDS);
+            Put_Unsigned (Unsigned_64 (Func.Entry_PC));
+            Put_Unsigned (Unsigned_64 (Func.Captures));
+            Put_Array (Natural (Func.Count));
+            for P in 1 .. Func.Count loop
+               Put_Array (2);
+               Put_Kind (Func.Kinds (P));
+               Put_Type (Func.Data_Types (P));
+            end loop;
+            Put_Kind (Func.Result);
+            Put_Type (Func.Result_Data_Type);
+         end;
       end loop;
 
       --  Text constants.
@@ -553,7 +558,7 @@ is
       Value     : Unsigned_64;
       --  The program's last type once its data types are counted: a type
       --  reference past it names nothing.
-      Types_Bound : CCL.Types.Registry_Bound := CCL.Types.Unit_Type;
+      Types_Bound : CCL.Types.Registry_Bound := CCL.Types.Last_Builtin_Type;
 
       --  One head of the profile, or Malformed_Encoding. Indefinite
       --  lengths never pass: their counts exceed every bound below.
@@ -709,10 +714,14 @@ is
          Item := (others => <>);
          Get_Bytes (Bytes, Used, CCL.Types.Maximum_Name_Length);
          if Error /= Format_Valid then return; end if;
-         Item.Length := Used;
-         for I in 1 .. Used loop
-            Item.Data (I) := Character'Val (Bytes (CBOR.SE_Offset (I)));
-         end loop;
+         declare
+            Text : String (1 .. Used);
+         begin
+            for I in 1 .. Used loop
+               Text (I) := Character'Val (Bytes (CBOR.SE_Offset (I)));
+            end loop;
+            Item := CCL.Types.Named (Text);
+         end;
       end Get_Name;
 
       procedure Get_Digest (Words : out Digest_Words) is
@@ -853,7 +862,7 @@ is
       --  first, completed once every definition exists.
       Get_Array (Count, CCL.Types.Declaration_Ceiling);
       if Error /= Format_Valid then return; end if;
-      Types_Bound := CCL.Types.Unit_Type + CCL.Types.Type_Reference (Count);
+      Types_Bound := CCL.Types.Last_Builtin_Type + CCL.Types.Type_Reference (Count);
       declare
          --  Parts naming a later type, as many as the program has.
          Pending : Pending_Tables.Table;
@@ -866,7 +875,7 @@ is
                Low, High : Integer_64;
                Ref : CCL.Types.Type_Reference;
                Status : CCL.Types.Definition_Result;
-               Own : constant CCL.Types.Type_Reference := CCL.Types.Unit_Type + CCL.Types.Type_Reference (T);
+               Own : constant CCL.Types.Type_Reference := CCL.Types.Last_Builtin_Type + CCL.Types.Type_Reference (T);
             begin
                Expect_Array (5);
                Get_Unsigned (Value, SHAPE_TASK);
@@ -1022,7 +1031,8 @@ is
             Get_Digest (Result_Key);
             if Error /= Format_Valid then return; end if;
             Candidate.Imports (I) :=
-              (Argument => Argument, Result => Result,
+              (Effects => CCL.Effects.None,
+               Argument => Argument, Result => Result,
                Argument_Data_Type => Argument_Type, Result_Data_Type => Result_Type,
                Argument_Text_Limit => Import_Text_Length (Argument_Limit),
                Result_Text_Limit => Import_Text_Length (Result_Limit),
@@ -1072,26 +1082,30 @@ is
       for F in 0 .. Candidate.Functions_Length - 1 loop
          declare
             Parameters, Captures : Natural;
+            Func : Function_Declaration;
+            Appended : Boolean;
          begin
             Expect_Array (FUNCTION_FIELDS);
             Get_Unsigned (Value, DEFAULT_INSTRUCTIONS - 1);
             if Error /= Format_Valid then Error := Invalid_Function; return; end if;
-            Candidate.Functions (F).Entry_PC := Instruction_Index (Value);
+            Func.Entry_PC := Instruction_Index (Value);
             Get_Natural (Captures, MAX_PARAMETERS);
             if Error /= Format_Valid then Error := Invalid_Function; return; end if;
-            Candidate.Functions (F).Captures := Parameter_Count (Captures);
+            Func.Captures := Parameter_Count (Captures);
             Get_Array (Parameters, MAX_PARAMETERS);
             if Error /= Format_Valid then Error := Invalid_Function; return; end if;
-            Candidate.Functions (F).Count := Parameter_Count (Parameters);
-            for P in 1 .. Candidate.Functions (F).Count loop
+            Func.Count := Parameter_Count (Parameters);
+            for P in 1 .. Func.Count loop
                Expect_Array (2);
-               Get_Kind (Candidate.Functions (F).Kinds (P));
-               Get_Type (Candidate.Functions (F).Data_Types (P));
+               Get_Kind (Func.Kinds (P));
+               Get_Type (Func.Data_Types (P));
                if Error /= Format_Valid then return; end if;
             end loop;
-            Get_Kind (Candidate.Functions (F).Result);
-            Get_Type (Candidate.Functions (F).Result_Data_Type);
+            Get_Kind (Func.Result);
+            Get_Type (Func.Result_Data_Type);
             if Error /= Format_Valid then return; end if;
+            Function_Tables.Append (Candidate.Functions, Func, Appended);
+            if not Appended then Error := Invalid_Function; return; end if;
          end;
       end loop;
 

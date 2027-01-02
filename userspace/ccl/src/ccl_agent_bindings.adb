@@ -9,7 +9,7 @@ with CCL.Typed_Values;
 with CCL_Llm;
 with CCL_Log_IO;
 with CCL_Places;
-with CuBit.Failures;
+with CCL.Failures;
 with CuBit.Llm_Protocol;
 with Agent_Blocks;
 with Agent_Compaction;
@@ -44,7 +44,7 @@ package body CCL_Agent_Bindings is
    package Views renames CCL.Objects.Views;
    package L renames Agent_Loop;
    package M renames Agent_Missions;
-   package Failures renames CuBit.Failures;
+   package Failures renames CCL.Failures;
 
    ---------------------------------------------------------------------------
    --  Named ceilings.
@@ -1038,7 +1038,7 @@ package body CCL_Agent_Bindings is
             begin
                Run (Binding, Argument, Reply);
                if not Reply.Success then
-                  Refuse (Agent_Reports.Failed, CuBit.Failures.Explain (M.Operation (Tool), Reply.Why));
+                  Refuse (Agent_Reports.Failed, CCL.Failures.Explain (M.Operation (Tool), Reply.Why));
                elsif Reply.Value.Kind = CCL.Host_Values.Text_Value then
                   Agent_Results.Render_Text
                     (Reply.Value.Content.Data (1 .. Reply.Value.Content.Length), Result_Text, Result_Last);

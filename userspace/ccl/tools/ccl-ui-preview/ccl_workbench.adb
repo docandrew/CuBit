@@ -2418,7 +2418,7 @@ package body CCL_Workbench is
             return "bool " & (if Item.Boolean then "true" else "false");
          when CCL.VM.Variant_Value | CCL.VM.Object_Value | CCL.VM.Resource_Value |
               CCL.VM.Text_Value | CCL.VM.Character_Value | CCL.VM.List_Value |
-              CCL.VM.Function_Value =>
+              CCL.VM.Function_Value | CCL.VM.UInt64_Value =>
             return CCL.VM.Value_Image (Compiled_Artifact.Program.Data_Types, Item);
       end case;
    end Value_Text;

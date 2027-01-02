@@ -6,7 +6,8 @@ with "../../../userspace/ccl/cubit_shared.gpr";
 --  kernel/ inside nix develop:
 --    alr exec -- gprbuild -p -P ../tests/llm/ccl/llm_ccl_tests.gpr && ../tests/llm/ccl/build/llm_ccl_main
 project Llm_Ccl_Tests is
-   for Source_Dirs use (".", "../../../userspace/lib/lexicon", "../../../userspace/lib/bible", "../../../userspace/ccl/src", "../../../userspace/lib/agent",
+   CCL_Src := external ("CCL_SRC", "../../../../ccl/src");
+   for Source_Dirs use (".", "../../../userspace/lib/lexicon", "../../../userspace/lib/bible", CCL_Src & "/**", "../../../userspace/ccl/src", "../../../userspace/lib/agent",
                         "../../../userspace/ccl/tools/ccl-ui-preview",
                         "../../../userspace/ccl/tools/ccl-ui-preview/host",
                         "../../../userspace/lib/ui", "../../../userspace/lib/theme", "../../../userspace/lib/calc",
@@ -23,5 +24,10 @@ project Llm_Ccl_Tests is
    end Naming;
    package Compiler is
       for Default_Switches ("Ada") use ("-O1", "-g", "-gnat2022", "-gnata", "-gnatwa");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 end Llm_Ccl_Tests;

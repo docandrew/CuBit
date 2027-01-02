@@ -6,7 +6,8 @@
 with "../../userspace/ccl/cubit_shared.gpr";
 with "../../userspace/allocator/allocator_runtime_host.gpr";
 project Wallpaper_Catalog is
-   for Source_Dirs use (".", "../../userspace/services/desktop", "../../userspace/lib/desktop-settings", "../../userspace/ccl/src",
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
+   for Source_Dirs use (".", "../../userspace/services/desktop", "../../userspace/lib/desktop-settings", CCL_Src & "/**", "../../userspace/ccl/src",
      "../../userspace/lib/image", "../../userspace/lib/theme", "../../userspace/lib/compositor");
    for Excluded_Source_Files use ("main.adb");
    for Object_Dir use "build/obj";
@@ -14,5 +15,10 @@ project Wallpaper_Catalog is
    for Main use ("wallpaper_catalog_tests.adb");
    package Compiler is
       for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-gnato", "-gnatwa", "-g", "-O1");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 end Wallpaper_Catalog;

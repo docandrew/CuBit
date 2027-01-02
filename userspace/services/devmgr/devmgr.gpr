@@ -3,11 +3,12 @@ with "../../lib/tls/sparktls_cubit.gpr";
 
 project Devmgr is
 
+   CCL_Src := external ("CCL_SRC", "../../../../ccl/src");
     for Languages use ("Ada");
 
     for Object_Dir use CuBit_Arch.Build_Subdir;
 
-    for Source_Dirs use (".", "../filesystem", "../xhci", "../intel-gpu", "../radeon-gpu", "../../ccl/src", "../../lib/time", "../../mesa/anv", "../../lib/display", "../../lib/logging", "../../../shared/acpi", "../../../shared/firmware",
+    for Source_Dirs use (".", "../filesystem", "../xhci", "../intel-gpu", "../radeon-gpu", CCL_Src & "/**", "../../ccl/src", "../../lib/time", "../../mesa/anv", "../../lib/display", "../../lib/logging", "../../../shared/acpi", "../../../shared/firmware",
        "platform_quirks", "../../../shared/platform", "../../lib/i2c-admission", "../../lib/gpio-admission",
        --  acpi.svc's host-bridge snapshot codec (PCI-BAR-001), read-only.
        "../../lib/acpi-windows",
@@ -227,7 +228,114 @@ project Devmgr is
        "ccl-typed_settings.ads", "ccl-typed_settings.adb", "ccl-typed_values.ads", "ccl-typed_values.adb", "ccl-diagnostics.ads", "ccl-diagnostics.adb",
        "ccl-setting_codecs.ads", "ccl-setting_codecs-launch_entry.ads", "ccl-setting_codecs-launch_entry.adb", "ccl-setting_kinds.ads", "ccl-interfaces-desktop_input.ads", "ccl-interfaces-gpu_power.ads", "ccl-interfaces-system_policy.ads", "ccl-interfaces-trust_policy.ads", "ccl-interfaces-trust_zone.ads", "ccl-interfaces-desktop_display.ads", "ccl-interfaces.ads",
        "ccl-interfaces-desktop_launch.ads", "ccl-interfaces-desktop_launch-icons.ads",
-       "ccl-interfaces-calc_types.ads", "ccl-interfaces-net_interface.ads", "ccl-interfaces-log_retention.ads");
+       "ccl-interfaces-calc_types.ads", "ccl-interfaces-net_interface.ads", "ccl-interfaces-log_retention.ads",
+      "ccl-binary_floats-native.adb",
+      "ccl-binary_floats-native.ads",
+      "ccl-binary_floats-vectors.adb",
+      "ccl-binary_floats-vectors.ads",
+      "ccl-binary_floats.adb",
+      "ccl-binary_floats.ads",
+      "ccl-catalog-completion.adb",
+      "ccl-catalog-completion.ads",
+      "ccl-codec_frames.adb",
+      "ccl-codec_frames.ads",
+      "ccl-codecs.adb",
+      "ccl-codecs.ads",
+      "ccl-comments.adb",
+      "ccl-comments.ads",
+      "ccl-compiler-bindings.adb",
+      "ccl-compiler-bindings.ads",
+      "ccl-compiler-fixed_conversions.adb",
+      "ccl-compiler-fixed_conversions.ads",
+      "ccl-constraints-certificates-conversions.adb",
+      "ccl-constraints-certificates-conversions.ads",
+      "ccl-constraints-certificates-execution.adb",
+      "ccl-constraints-certificates-execution.ads",
+      "ccl-constraints-certificates-logs.adb",
+      "ccl-constraints-certificates-logs.ads",
+      "ccl-constraints-certificates-search.adb",
+      "ccl-constraints-certificates-search.ads",
+      "ccl-constraints-paths.adb",
+      "ccl-constraints-paths.ads",
+      "ccl-constraints-prover.adb",
+      "ccl-constraints-prover.ads",
+      "ccl-constraints.adb",
+      "ccl-constraints.ads",
+      "ccl-constraints-certificates.ads",
+      "ccl-constraints-certificates.adb",
+      "ccl-dimensions.adb",
+      "ccl-dimensions.ads",
+      "ccl-effects.adb",
+      "ccl-effects.ads",
+      "ccl-execution_policies.ads",
+      "ccl-expression_keys.adb",
+      "ccl-expression_keys.ads",
+      "ccl-failures.adb",
+      "ccl-failures.ads",
+      "ccl-fixed_math.adb",
+      "ccl-fixed_math.ads",
+      "ccl-fixed_text.adb",
+      "ccl-fixed_text.ads",
+      "ccl-float_text.adb",
+      "ccl-float_text.ads",
+      "ccl-forms.adb",
+      "ccl-forms.ads",
+      "ccl-language-behavior.adb",
+      "ccl-language-behavior.ads",
+      "ccl-language-conversions.adb",
+      "ccl-language-conversions.ads",
+      "ccl-language-moves.adb",
+      "ccl-language-moves.ads",
+      "ccl-language-specializations.adb",
+      "ccl-language-specializations.ads",
+      "ccl-language-views.adb",
+      "ccl-language-views.ads",
+      "ccl-names.adb",
+      "ccl-names.ads",
+      "ccl-numeric_literals.adb",
+      "ccl-numeric_literals.ads",
+      "ccl-objects-alternatives.adb",
+      "ccl-objects-alternatives.ads",
+      "ccl-objects-capacity.adb",
+      "ccl-objects-capacity.ads",
+      "ccl-points.adb",
+      "ccl-points.ads",
+      "ccl-resources-producers.adb",
+      "ccl-resources-producers.ads",
+      "ccl-scales.adb",
+      "ccl-scales.ads",
+      "ccl-types-constructors.adb",
+      "ccl-types-constructors.ads",
+      "ccl-types-inference.adb",
+      "ccl-types-inference.ads",
+      "ccl-types-members.adb",
+      "ccl-types-members.ads",
+      "ccl-types-reflection.adb",
+      "ccl-types-reflection.ads",
+      "ccl-unicode_tables.adb",
+      "ccl-unicode_tables.ads",
+      "ccl-unicode_text.adb",
+      "ccl-unicode_text.ads",
+      "ccl-universal_integers.adb",
+      "ccl-universal_integers.ads",
+      "ccl-unsigned_math.adb",
+      "ccl-unsigned_math.ads",
+      "ccl-utf8.adb",
+      "ccl-utf8.ads",
+      "ccl-vm-branch_proofs.adb",
+      "ccl-vm-branch_proofs.ads",
+      "ccl-vm-branches.adb",
+      "ccl-vm-branches.ads",
+      "ccl-vm-frame_ops.adb",
+      "ccl-vm-frame_ops.ads",
+      "ccl-vm-reductions.adb",
+      "ccl-vm-reductions.ads",
+      "ccl-vm-stack_ops.adb",
+      "ccl-vm-stack_ops.ads",
+      "ccl-vm-verifier_effects.adb",
+      "ccl-vm-verifier_effects.ads",
+      "ccl-xml_frames.adb",
+      "ccl-xml_frames.ads");
 
     for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
 
@@ -253,7 +361,12 @@ project Devmgr is
     package Compiler is
         for Default_Switches ("Ada") use
           ("-O2", "-gnat2022", "-fstack-usage") & CuBit_Arch.Compiler_Switches;
-    end Compiler;
+          for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 
     -- For binder
     package Binder is

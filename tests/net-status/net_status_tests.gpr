@@ -8,9 +8,10 @@
 project Net_Status_Tests is
    Runtime := "../../userspace/runtime/gnat";
    Desktop := "../../userspace/services/desktop";
-   CCL_Src := "../../userspace/ccl/src";
+   Cub_CCL_Src := "../../userspace/ccl/src";
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    for Languages use ("Ada");
-   for Source_Dirs use (".", Desktop, Runtime, CCL_Src, "../../userspace/lib/compositor", "../../userspace/lib/display");
+   for Source_Dirs use (".", Desktop, Runtime, CCL_Src & "/**", Cub_CCL_Src, "../../userspace/lib/compositor", "../../userspace/lib/display");
    for Source_Files use
      ("main.adb",
       "desktop_net_address.ads", "desktop_net_address.adb",

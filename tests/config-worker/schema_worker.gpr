@@ -1,6 +1,7 @@
 with "../../userspace/ccl/cubit_shared.gpr";
 project Schema_Worker is
-   for Source_Dirs use (".", "../../userspace/lib/config", "../../userspace/ccl/src");
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
+   for Source_Dirs use (".", "../../userspace/lib/config", CCL_Src & "/**", "../../userspace/ccl/src");
    for Source_Files use
      ("ccl-types-correspondence.ads", "ccl-types-correspondence.adb") &
      ("schema_protocol_tests.adb", "schema_proof.ads", "schema_proof.adb",
@@ -10,7 +11,37 @@ project Schema_Worker is
       "ccl.ads", "ccl-types.ads", "ccl-types.adb", "ccl-growing_tables.ads", "ccl-growing_tables.adb",
       "ccl-objects.ads", "ccl-objects.adb",
       "ccl-objects-schemas.ads", "ccl-objects-schemas.adb",
-      "ccl-bounded_stacks.ads", "ccl-bounded_stacks.adb");
+      "ccl-bounded_stacks.ads", "ccl-bounded_stacks.adb",
+      "ccl-binary_floats.adb",
+      "ccl-binary_floats.ads",
+      "ccl-constraints-prover.adb",
+      "ccl-constraints-prover.ads",
+      "ccl-constraints.adb",
+      "ccl-constraints.ads",
+      "ccl-constraints-paths.ads",
+      "ccl-constraints-paths.adb",
+      "ccl-constraints-certificates.ads",
+      "ccl-constraints-certificates.adb",
+      "ccl-dimensions.adb",
+      "ccl-dimensions.ads",
+      "ccl-fixed_math.adb",
+      "ccl-fixed_math.ads",
+      "ccl-fixed_text.adb",
+      "ccl-fixed_text.ads",
+      "ccl-held_texts.adb",
+      "ccl-held_texts.ads",
+      "ccl-names.adb",
+      "ccl-names.ads",
+      "ccl-ownership.adb",
+      "ccl-ownership.ads",
+      "ccl-points.adb",
+      "ccl-points.ads",
+      "ccl-scales.adb",
+      "ccl-scales.ads",
+      "ccl-unsigned_math.adb",
+      "ccl-unsigned_math.ads",
+      "ccl-utf8.adb",
+      "ccl-utf8.ads");
    for Object_Dir use "build/schema-worker";
    for Exec_Dir use "build/schema-worker";
    for Main use ("schema_protocol_tests.adb");

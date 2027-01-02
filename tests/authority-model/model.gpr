@@ -2,8 +2,9 @@
 --  exhaustive check and the CCL inventory check (run.sh).
 with "../../userspace/ccl/cubit_shared.gpr";
 project Model is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    for Source_Dirs use
-     (".", "../../userspace/ccl/src", "../../userspace/ccl/modules",
+     (".", CCL_Src & "/**", "../../userspace/ccl/src", "../../userspace/ccl/modules",
       external ("CBOR_ADA_SRC") & "/src");
    for Object_Dir use "build";
    for Exec_Dir use "build";
@@ -16,7 +17,12 @@ project Model is
         ("-O2", "-gnat2022", "-gnata", "-gnatwa", "-gnatwJ", "-gnatwe");
       for Switches ("inventory_check.adb") use
         ("-O2", "-gnat2022", "-gnata", "-gnatwa", "-gnatwJ", "-gnatwe");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
    package Prove is
       for Proof_Switches ("Ada") use ("--counterexamples=off");
    end Prove;

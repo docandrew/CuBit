@@ -1,4 +1,5 @@
 project Test_Core is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    Crates := external ("CUBIT_SPARK_CRATES");
 
    for Source_Dirs use
@@ -9,7 +10,7 @@ project Test_Core is
       "../../shared/firmware",
       "../../shared/tpm2",
       "../../shared/trust",
-      "../../userspace/ccl/src",
+      CCL_Src & "/**", "../../userspace/ccl/src",
       "../../userspace/lib/compress",
       "../../userspace/lib/storehouse",
       Crates & "sparknacl/src",

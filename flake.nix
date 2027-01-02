@@ -31,6 +31,13 @@
     url = "github:cubit-os/cvif/f64364af25655b7f3187aebc0562231293d73d26";
     flake = false;
   };
+  # CuBit Control Language core library and SPARK-verified VM
+  # (github.com/cubit-os/ccl). To build against a local checkout, use:
+  #   nix develop --override-input ccl path:../ccl
+  inputs.ccl = {
+    url = "github:cubit-os/ccl/f8bc746be57f80a8b854179261f0f9ead33d0c97";
+    flake = false;
+  };
   # SPARKTLS and its SPARK dependencies, compiled in place for CuBit's
   # userspace runtime by userspace/lib/tls/sparktls_cubit.gpr. To build
   # against local checkouts, use e.g.
@@ -72,7 +79,7 @@
     flake = false;
   };
 
-  outputs = { self, nixpkgs, rust-overlay, doomgeneric, stb, cbor_ada, cvif, sameboy,
+  outputs = { self, nixpkgs, rust-overlay, doomgeneric, stb, cbor_ada, cvif, ccl, sameboy,
               sparktls, sparktlscrypto, sparkx509, sparkentropy, sparkmlkem,
               sparkmldsa, sparkfido2, sparknacl, libkeccak }:
     let
@@ -457,6 +464,7 @@
               export CBOR_ADA_SRC="${cbor_ada}"
               export CVIF_SRC="${cvif}"
               export CVIF_EMBED_DIR="${cvifEmbed}"
+              export CCL_SRC="${ccl}/src"
               export CUBIT_SPARK_CRATES="${sparkCrates}/"
               # Native CuBit Ada: GCC/GNAT 15.3, the compiler that also runs
               # on CuBit (userspace/toolchain/gnat-15.cgpr, docs/ccl-build.md).

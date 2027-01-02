@@ -1,6 +1,7 @@
 with "../../userspace/ccl/cubit_shared.gpr";
 project Types_Tests is
-   for Source_Dirs use (".", "../../userspace/ccl/src", "../../userspace/ccl/modules", external ("CBOR_ADA_SRC") & "/src");
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
+   for Source_Dirs use (".", CCL_Src & "/**", "../../userspace/ccl/src", "../../userspace/ccl/modules", external ("CBOR_ADA_SRC") & "/src");
    for Object_Dir use "build";
    for Exec_Dir use "build";
    for Main use ("registry_tests.adb", "enum_tests.adb", "variant_tests.adb", "variant_rejection_tests.adb", "resource_tests.adb", "record_default_tests.adb", "hex_literal_tests.adb");
@@ -12,5 +13,10 @@ project Types_Tests is
       for Switches ("cbor-encoding.adb") use ("-O2", "-gnat2022", "-gnata", "-gnatwa");
       for Switches ("cbor-properties.adb") use ("-O2", "-gnat2022", "-gnata", "-gnatwa");
 
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 end Types_Tests;

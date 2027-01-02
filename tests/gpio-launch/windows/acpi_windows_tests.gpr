@@ -2,7 +2,8 @@
 --  (Devmgr_ACPI_Windows) and of when its launch is released
 --  (Devmgr_Phase_Declarations), docs/device-matching.md "ACPI launch"; run.sh.
 project ACPI_Windows_Tests is
-   for Source_Dirs use (".", "../../../userspace/services/devmgr", "../../../userspace/ccl/src",
+   CCL_Src := external ("CCL_SRC", "../../../../ccl/src");
+   for Source_Dirs use (".", "../../../userspace/services/devmgr", CCL_Src & "/**", "../../../userspace/ccl/src",
                         "../../../userspace/runtime/gnat", "../../../shared/platform",
                         "../../../userspace/lib/i2c-admission", "../../../userspace/lib/gpio-admission");
    for Source_Files use

@@ -1,6 +1,7 @@
 with "../../userspace/ccl/cubit_shared.gpr";
 project Owned_Locals is
-   for Source_Dirs use (".", "../../userspace/ccl/src", "../../userspace/ccl/modules", external ("CBOR_ADA_SRC") & "/src");
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
+   for Source_Dirs use (".", CCL_Src & "/**", "../../userspace/ccl/src", "../../userspace/ccl/modules", external ("CBOR_ADA_SRC") & "/src");
    for Object_Dir use "build";
    for Exec_Dir use "build";
    for Main use ("owned_local_tests.adb");
@@ -12,5 +13,10 @@ project Owned_Locals is
       for Switches ("cbor-encoding.adb") use ("-O2", "-gnat2022", "-gnata", "-gnato", "-gnatwa");
       for Switches ("cbor-properties.adb") use ("-O2", "-gnat2022", "-gnata", "-gnato", "-gnatwa");
 
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 end Owned_Locals;

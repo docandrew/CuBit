@@ -1,9 +1,10 @@
 project Cubit_Enroll is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    Crates := external ("CUBIT_SPARK_CRATES");
 
    for Source_Dirs use
      (".",
-      "../../userspace/ccl/src",
+      CCL_Src & "/**", "../../userspace/ccl/src",
       "../../userspace/lib/disk-install",
       "../../userspace/lib/provisioning",
       "../../userspace/lib/storehouse",

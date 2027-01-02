@@ -1,5 +1,5 @@
 with CCL.Interfaces.Debug;
-with CuBit.Failures;
+with CCL.Failures;
 
 --  The Linux preview's debug.*: the same interface, published so programs
 --  type-check alike, and refused: a Linux-hosted preview has no CuBit
@@ -42,8 +42,8 @@ package body CCL_Debug_Bindings is
       pragma Unreferenced (Binding, Argument);
    begin
       Reply := (Value => CCL.Host_Values.Integer_Constant (0), Success => False,
-                Why => CuBit.Failures.Failed
-                  (CuBit.Failures.Unavailable,
+                Why => CCL.Failures.Failed
+                  (CCL.Failures.Unavailable,
                    "debug.* attaches only on CuBit: the Linux preview has no kernel debug session",
                    "run it on CuBit, in the console or the Workbench"));
    end Invoke;

@@ -1,3 +1,5 @@
+with CCL.CuBit_Failures;
+with CCL.Failures;
 with CCL.Interfaces.Graphics;
 with CCL.Objects;
 with CCL_Graphics;
@@ -50,14 +52,16 @@ package body CCL_Graphics_Bindings is
       Count : Natural;
       Image : CCL.Objects.Image;
       Built : Boolean;
+      Why   : CuBit.Failures.Failure;
    begin
       Reply := (Value => CCL.Host_Values.Integer_Constant (0), Success => False, Why => <>);
       --  A parameterless call takes the Integer zero.
       if not Handles (Binding) or else Argument.Kind /= CCL.Host_Values.Integer_Value then
          return;
       end if;
-      CCL_Graphics.Read (Entries, Count, Reply.Success, Reply.Why);
+      CCL_Graphics.Read (Entries, Count, Reply.Success, Why);
       if not Reply.Success then
+         Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
          return;
       end if;
       G.Report_Value (Contract, Entries (1 .. Count), Image, Built);
@@ -65,7 +69,7 @@ package body CCL_Graphics_Bindings is
       if Built then
          Reply.Value := CCL.Host_Values.Object_Constant (Image);
       else
-         Reply.Why := CuBit.Failures.Failed (CuBit.Failures.Exhausted, "graphics: the report does not fit one result");
+         Reply.Why := CCL.Failures.Failed (CCL.Failures.Exhausted, "graphics: the report does not fit one result");
       end if;
    end Invoke;
 end CCL_Graphics_Bindings;

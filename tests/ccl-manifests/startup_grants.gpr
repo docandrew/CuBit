@@ -2,12 +2,18 @@ with "../../userspace/ccl/cubit_shared.gpr";
 --  SPARK proof (level 1) of CCL.Startup_Grants: manifest requests
 --  intersected with startup policy.
 project Startup_Grants is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    for Languages use ("Ada");
-   for Source_Dirs use ("../../userspace/ccl/src");
+   for Source_Dirs use (CCL_Src & "/**", "../../userspace/ccl/src");
    for Object_Dir use "build/startup-grants";
    package Compiler is
       for Default_Switches ("Ada") use ("-gnat2022", "-gnatwa", "-gnata");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
    package Prove is
       for Proof_Switches ("Ada") use ("--level=1", "--checks-as-errors=on");
    end Prove;

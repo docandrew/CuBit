@@ -1,7 +1,7 @@
 with CCL.Interfaces.Wifi;
 with CCL.Objects;
 with CCL_Wifi;
-with CuBit.Failures;
+with CCL.Failures;
 
 package body CCL_Wifi_Bindings is
    use Interfaces;
@@ -60,11 +60,11 @@ package body CCL_Wifi_Bindings is
    begin
       Reply := (Value => CCL.Host_Values.Integer_Constant (0), Success => False, Why => <>);
       if Result /= CCL_Wifi.Done then
-         Reply.Why := CuBit.Failures.Failed
+         Reply.Why := CCL.Failures.Failed
            ((case Result is
-               when CCL_Wifi.Not_Granted => CuBit.Failures.Not_Granted,
-               when CCL_Wifi.Unavailable => CuBit.Failures.Unavailable,
-               when others => CuBit.Failures.Refused),
+               when CCL_Wifi.Not_Granted => CCL.Failures.Not_Granted,
+               when CCL_Wifi.Unavailable => CCL.Failures.Unavailable,
+               when others => CCL.Failures.Refused),
             "wifi: " & CCL_Wifi.Explain (Result));
          return;
       end if;
@@ -79,7 +79,7 @@ package body CCL_Wifi_Bindings is
       if Step = CCL.Objects.Added and then CCL.Objects.Validate (Image, Status_Contract) then
          Reply := (Value => CCL.Host_Values.Object_Constant (Image), Success => True, Why => <>);
       else
-         Reply.Why := CuBit.Failures.Failed (CuBit.Failures.Exhausted, "wifi: the status does not fit");
+         Reply.Why := CCL.Failures.Failed (CCL.Failures.Exhausted, "wifi: the status does not fit");
       end if;
    end Answer_Status;
 
@@ -134,9 +134,9 @@ package body CCL_Wifi_Bindings is
                      "It is not shown, not kept in history, and goes only to wifi.svc.", Notice, Copied);
                   Reply := (Value => CCL.Host_Values.Text_Constant (Notice), Success => Copied, Why => <>);
                else
-                  Reply.Why := CuBit.Failures.Failed
-                    ((if Done = CCL_Wifi.Not_Granted then CuBit.Failures.Not_Granted
-                      else CuBit.Failures.Refused), "wifi: " & CCL_Wifi.Explain (Done));
+                  Reply.Why := CCL.Failures.Failed
+                    ((if Done = CCL_Wifi.Not_Granted then CCL.Failures.Not_Granted
+                      else CCL.Failures.Refused), "wifi: " & CCL_Wifi.Explain (Done));
                end if;
             end if;
          end;
@@ -144,14 +144,14 @@ package body CCL_Wifi_Bindings is
       end if;
       CCL_Wifi.Scan (Entries, Count, Total, Result);
       if Result = CCL_Wifi.Not_Granted then
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Not_Granted, "reading what the radios heard needs netstack's endpoint",
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Not_Granted, "reading what the radios heard needs netstack's endpoint",
             "the program's manifest must request the network-stack service " &
             "(service ""network-stack"" ""network"")");
          return;
       elsif Result = CCL_Wifi.Unavailable then
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Unavailable, "netstack did not answer");
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Unavailable, "netstack did not answer");
          return;
       end if;
       Image := CCL.Objects.Empty (Contract);
@@ -173,8 +173,8 @@ package body CCL_Wifi_Bindings is
       if Step = CCL.Objects.Added and then CCL.Objects.Validate (Image, Contract) then
          Reply := (Value => CCL.Host_Values.Object_Constant (Image), Success => True, Why => <>);
       else
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Exhausted, Natural'Image (Total) & " networks do not fit one result");
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Exhausted, Natural'Image (Total) & " networks do not fit one result");
       end if;
    end Invoke;
 end CCL_Wifi_Bindings;

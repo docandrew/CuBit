@@ -2,7 +2,7 @@ with CCL.Interfaces.Secrets;
 with CCL.Objects;
 with CCL.Objects.Views;
 with CCL_Secrets;
-with CuBit.Failures;
+with CCL.Failures;
 
 package body CCL_Secrets_Bindings is
    use Interfaces;
@@ -45,15 +45,15 @@ package body CCL_Secrets_Bindings is
       end loop;
    end Install;
 
-   function Failure_Of (Result : CCL_Secrets.Call_Result) return CuBit.Failures.Failure is
+   function Failure_Of (Result : CCL_Secrets.Call_Result) return CCL.Failures.Failure is
      (case Result is
-         when CCL_Secrets.Not_Granted => CuBit.Failures.Failed
-           (CuBit.Failures.Not_Granted, "secrets: the program has no secrets service",
+         when CCL_Secrets.Not_Granted => CCL.Failures.Failed
+           (CCL.Failures.Not_Granted, "secrets: the program has no secrets service",
             "its manifest must request (service ""secrets"" ""secrets"")"),
-         when CCL_Secrets.Bad_Name => CuBit.Failures.Failed
-           (CuBit.Failures.Invalid_Argument, "secrets: a secret name is 1 .. 64 of a-z, 0-9 and -"),
-         when others => CuBit.Failures.Failed
-           (CuBit.Failures.Unavailable, "secrets: secrets.svc did not answer"));
+         when CCL_Secrets.Bad_Name => CCL.Failures.Failed
+           (CCL.Failures.Invalid_Argument, "secrets: a secret name is 1 .. 64 of a-z, 0-9 and -"),
+         when others => CCL.Failures.Failed
+           (CCL.Failures.Unavailable, "secrets: secrets.svc did not answer"));
 
    procedure Invoke
      (Binding : Unsigned_32; Argument : CCL.Host_Values.Value;
@@ -68,7 +68,7 @@ package body CCL_Secrets_Bindings is
          Views.Capture (Object, Contracts.Secret, Argument.Object, Captured);
       end if;
       if not Captured then
-         Reply.Why := CuBit.Failures.Failed (CuBit.Failures.Invalid_Argument, "secrets: takes a Secret");
+         Reply.Why := CCL.Failures.Failed (CCL.Failures.Invalid_Argument, "secrets: takes a Secret");
          return;
       end if;
       declare
@@ -88,9 +88,9 @@ package body CCL_Secrets_Bindings is
                      --  Entry is armed; the reference itself is the answer.
                      Reply := (Value => Argument, Success => True, Why => <>);
                   else
-                     Reply.Why := CuBit.Failures.Failed
-                       ((if Asked = CCL_Secrets.Not_Granted then CuBit.Failures.Not_Granted
-                         else CuBit.Failures.Refused), "secrets: " & CCL_Secrets.Explain (Asked));
+                     Reply.Why := CCL.Failures.Failed
+                       ((if Asked = CCL_Secrets.Not_Granted then CCL.Failures.Not_Granted
+                         else CCL.Failures.Refused), "secrets: " & CCL_Secrets.Explain (Asked));
                   end if;
                end;
             when S.Forget =>
@@ -131,7 +131,7 @@ package body CCL_Secrets_Bindings is
                   if Step = CCL.Objects.Added and then CCL.Objects.Validate (Image, Contracts.State) then
                      Reply := (Value => CCL.Host_Values.Object_Constant (Image), Success => True, Why => <>);
                   else
-                     Reply.Why := CuBit.Failures.Failed (CuBit.Failures.Exhausted, "secrets: the state does not fit");
+                     Reply.Why := CCL.Failures.Failed (CCL.Failures.Exhausted, "secrets: the state does not fit");
                   end if;
                end;
          end case;

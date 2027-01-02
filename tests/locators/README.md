@@ -3,8 +3,7 @@
 `CuBit.Net_Address` (the one 16-byte address type; IPv4 as `::ffff:a.b.c.d`),
 `CuBit.Locators` (`@authority:rest` and its field parsers) and
 `CuBit.Net_Locator` (the `@net` grammar), from `userspace/runtime/gnat`.
-Design: `docs/security-model.md` ("Names and locators") and
-`docs/control-language.md` ("Locators and authority kinds").
+Design: `docs/locators-and-aliases.md` and `docs/ccl-platform-architecture.md`.
 
 ```sh
 nix develop -c sh -c 'cd tests/locators && gprbuild -p -P locators_tests.gpr && build/main'

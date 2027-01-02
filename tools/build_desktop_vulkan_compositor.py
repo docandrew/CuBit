@@ -189,6 +189,11 @@ def main():
             for path in software[2]: record(path)
         for header in sorted((mesa / 'include').rglob('*.h')):
             record(header)
+        ccl_src = Path(os.environ.get('CCL_SRC') or (source.parent / 'ccl' / 'src')).resolve()
+        if ccl_src.is_dir():
+            for path in sorted(ccl_src.rglob('*')):
+                if path.is_file() and path.suffix in ('.ads', '.adb'):
+                    record(path)
         for directory in ('userspace/services/desktop', 'userspace/lib/compositor',
                           'userspace/lib/display', 'userspace/lib/desktop-settings', 'userspace/lib/image', 'userspace/lib/theme', 'userspace/lib/ui',
                           'userspace/lib/input', 'userspace/lib/time', 'userspace/lib/auth',

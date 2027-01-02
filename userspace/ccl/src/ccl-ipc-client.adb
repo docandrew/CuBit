@@ -1,4 +1,6 @@
 pragma Ada_2022;
+with CCL.CuBit_Failures;
+with CCL.Failures;
 with CCL.Objects;
 with CCL.Types;
 with CuBit.Authority_Policy;
@@ -304,7 +306,7 @@ package body CCL.IPC.Client is
       Reply :=
         (Value   => CCL.Host_Values.Integer_Constant (0),
          Success => False,
-         Why     => CuBit.Failures.Failed (CuBit.Failures.Not_Found, "unrecognized ipc binding"));
+         Why     => CCL.Failures.Failed (CCL.Failures.Not_Found, "unrecognized ipc binding"));
 
       if not Handles (Binding) then
          return;
@@ -312,7 +314,7 @@ package body CCL.IPC.Client is
 
       Slot := Slot_Of (Binding);
       if not R.Slots (Slot).Active then
-         Reply.Why := CuBit.Failures.Failed (CuBit.Failures.Unavailable, "endpoint not attached");
+         Reply.Why := CCL.Failures.Failed (CCL.Failures.Unavailable, "endpoint not attached");
          return;
       end if;
 
@@ -334,7 +336,7 @@ package body CCL.IPC.Client is
             if Natural (To_Port) > R.Slots (Slot).Endpoint.Port_Total
               or else not R.Slots (Slot).Endpoint.Ports (To_Port).Defined
             then
-               Reply.Why := CuBit.Failures.Failed (CuBit.Failures.Not_Found, "port not defined");
+               Reply.Why := CCL.Failures.Failed (CCL.Failures.Not_Found, "port not defined");
                return;
             end if;
 
@@ -350,8 +352,8 @@ package body CCL.IPC.Client is
 
             --  Inlet splice: Argument is the upstream Outlet's Stream<T> handle.
             if Argument.Kind /= CCL.Host_Values.Integer_Value then
-               Reply.Why := CuBit.Failures.Failed
-                 (CuBit.Failures.Invalid_Argument, "expected Stream handle argument");
+               Reply.Why := CCL.Failures.Failed
+                 (CCL.Failures.Invalid_Argument, "expected Stream handle argument");
                return;
             end if;
 
@@ -361,8 +363,8 @@ package body CCL.IPC.Client is
               or else Natural (From_Port) > R.Slots (From_Slot).Endpoint.Port_Total
               or else not R.Slots (From_Slot).Endpoint.Ports (From_Port).Defined
             then
-               Reply.Why := CuBit.Failures.Failed
-                 (CuBit.Failures.Invalid_Argument, "stale or unknown upstream outlet stream");
+               Reply.Why := CCL.Failures.Failed
+                 (CCL.Failures.Invalid_Argument, "stale or unknown upstream outlet stream");
                return;
             end if;
 
@@ -404,8 +406,8 @@ package body CCL.IPC.Client is
                   Plan                  => Plan,
                   Outcome               => Decision);
                if Decision /= Patchbay.Splice_Approved then
-                  Reply.Why := CuBit.Failures.Failed
-                    (CuBit.Failures.Invalid_Argument,
+                  Reply.Why := CCL.Failures.Failed
+                    (CCL.Failures.Invalid_Argument,
                      "patchbay splice refused: " & Patchbay.Splice_Decision'Image (Decision));
                   return;
                end if;
@@ -421,8 +423,8 @@ package body CCL.IPC.Client is
                OK        => Spliced,
                Detail    => Detail);
             if not Spliced then
-               Reply.Why := CuBit.Failures.Failed
-                 (CuBit.Failures.Unavailable,
+               Reply.Why := CCL.Failures.Failed
+                 (CCL.Failures.Unavailable,
                   (if Detail.Length > 0 then Detail.Data (1 .. Detail.Length)
                    else "peer-to-peer ring splice failed"));
                return;
@@ -447,7 +449,7 @@ package body CCL.IPC.Client is
 
       Ordinal := Ordinal_Of (Binding);
       if Natural (Ordinal) > R.Slots (Slot).Endpoint.Op_Total then
-         Reply.Why := CuBit.Failures.Failed (CuBit.Failures.Unavailable, "operation not attached");
+         Reply.Why := CCL.Failures.Failed (CCL.Failures.Unavailable, "operation not attached");
          return;
       end if;
 
@@ -467,8 +469,8 @@ package body CCL.IPC.Client is
             Request   => Wire_Req,
             Ok        => Built);
          if not Built then
-            Reply.Why := CuBit.Failures.Failed
-              (CuBit.Failures.Invalid_Argument, "argument violated local contract");
+            Reply.Why := CCL.Failures.Failed
+              (CCL.Failures.Invalid_Argument, "argument violated local contract");
             return;
          end if;
 
@@ -488,7 +490,7 @@ package body CCL.IPC.Client is
             Reply :=
               (Value   => CCL.Host_Values.Integer_Constant (0),
                Success => False,
-               Why     => Out_Fail);
+               Why     => CCL.CuBit_Failures.To_CCL (Out_Fail));
          end if;
       end;
    end Dispatch_Call;

@@ -1,5 +1,5 @@
 pragma Ada_2022;
-with CuBit.Failures;
+with CCL.Failures;
 
 --  Linux-hosted UI preview stub: no live CuBit IPC endpoints exist on Linux.
 package body CCL_IPC_Bindings is
@@ -29,7 +29,7 @@ package body CCL_IPC_Bindings is
       Reply :=
         (Value   => CCL.Host_Values.Integer_Constant (0),
          Success => False,
-         Why     => CuBit.Failures.Failed (CuBit.Failures.Unavailable, "no live CuBit IPC endpoints on host preview"));
+         Why     => CCL.Failures.Failed (CCL.Failures.Unavailable, "no live CuBit IPC endpoints on host preview"));
    end Invoke;
 
    procedure Find_Port

@@ -1,3 +1,5 @@
+with CCL.CuBit_Failures;
+with CCL.Failures;
 with CCL.Interfaces.Snapshots;
 with CCL.Objects;
 with CCL.Objects.Views;
@@ -72,6 +74,7 @@ package body CCL_Snapshot_Bindings is
       Built : Boolean := False;
       Op    : S.Operation := S.Status;
       Found : Boolean := False;
+      Why   : CuBit.Failures.Failure;
    begin
       Reply := (Value => CCL.Host_Values.Integer_Constant (0), Success => False, Why => <>);
       for Candidate in S.Operation loop
@@ -90,8 +93,8 @@ package body CCL_Snapshot_Bindings is
                Cur, Lat, Rem_S : Integer_64;
                Try_A : Boolean;
             begin
-               CCL_Snapshots.Status (Cur, Lat, Try_A, Rem_S, Reply.Success, Reply.Why);
-               if not Reply.Success then return; end if;
+               CCL_Snapshots.Status (Cur, Lat, Try_A, Rem_S, Reply.Success, Why);
+               if not Reply.Success then Reply.Why := CCL.CuBit_Failures.To_CCL (Why); return; end if;
                S.Status_Value (Contracts.Status, Cur, Lat, Try_A, Rem_S, Image, Built);
             end;
 
@@ -101,8 +104,8 @@ package body CCL_Snapshot_Bindings is
                Entries : S.Snapshot_Entry_Array (1 .. S.MAX_ENTRIES);
                Count   : Natural := 0;
             begin
-               CCL_Snapshots.List (Entries, Count, Reply.Success, Reply.Why);
-               if not Reply.Success then return; end if;
+               CCL_Snapshots.List (Entries, Count, Reply.Success, Why);
+               if not Reply.Success then Reply.Why := CCL.CuBit_Failures.To_CCL (Why); return; end if;
                S.List_Value (Contracts.List, Entries (1 .. Count), Image, Built);
             end;
 
@@ -112,8 +115,8 @@ package body CCL_Snapshot_Bindings is
                Text : String (1 .. 8_192);
                Len  : Natural := 0;
             begin
-               CCL_Snapshots.Show (Argument.Integer, Text, Len, Reply.Success, Reply.Why);
-               if not Reply.Success then return; end if;
+               CCL_Snapshots.Show (Argument.Integer, Text, Len, Reply.Success, Why);
+               if not Reply.Success then Reply.Why := CCL.CuBit_Failures.To_CCL (Why); return; end if;
                S.Text_Value (Contracts.Text, Text (1 .. Len), Image, Built);
             end;
 
@@ -123,8 +126,8 @@ package body CCL_Snapshot_Bindings is
                Text : String (1 .. 8_192);
                Len  : Natural := 0;
             begin
-               CCL_Snapshots.Diff (Argument.Integer, Text, Len, Reply.Success, Reply.Why);
-               if not Reply.Success then return; end if;
+               CCL_Snapshots.Diff (Argument.Integer, Text, Len, Reply.Success, Why);
+               if not Reply.Success then Reply.Why := CCL.CuBit_Failures.To_CCL (Why); return; end if;
                S.Text_Value (Contracts.Text, Text (1 .. Len), Image, Built);
             end;
 
@@ -137,8 +140,8 @@ package body CCL_Snapshot_Bindings is
                Msg_Len : Natural := 0;
                Label   : constant String := Argument.Content.Data (1 .. Argument.Content.Length);
             begin
-               CCL_Snapshots.Record_Snap (Label, OK, Cur, Msg, Msg_Len, Reply.Success, Reply.Why);
-               if not Reply.Success then return; end if;
+               CCL_Snapshots.Record_Snap (Label, OK, Cur, Msg, Msg_Len, Reply.Success, Why);
+               if not Reply.Success then Reply.Why := CCL.CuBit_Failures.To_CCL (Why); return; end if;
                S.Switch_Value (Contracts.Switch, OK, Cur, Msg (1 .. Msg_Len), Image, Built);
             end;
 
@@ -162,8 +165,8 @@ package body CCL_Snapshot_Bindings is
                   Msg   : String (1 .. 256);
                   Msg_L : Natural := 0;
                begin
-                  CCL_Snapshots.Activate (Svc, Dig, Try_S, Lbl, OK, Cur, Msg, Msg_L, Reply.Success, Reply.Why);
-                  if not Reply.Success then return; end if;
+                  CCL_Snapshots.Activate (Svc, Dig, Try_S, Lbl, OK, Cur, Msg, Msg_L, Reply.Success, Why);
+                  if not Reply.Success then Reply.Why := CCL.CuBit_Failures.To_CCL (Why); return; end if;
                   S.Switch_Value (Contracts.Switch, OK, Cur, Msg (1 .. Msg_L), Image, Built);
                end;
             end;
@@ -176,8 +179,8 @@ package body CCL_Snapshot_Bindings is
                Msg   : String (1 .. 256);
                Msg_L : Natural := 0;
             begin
-               CCL_Snapshots.Switch (Argument.Integer, OK, Cur, Msg, Msg_L, Reply.Success, Reply.Why);
-               if not Reply.Success then return; end if;
+               CCL_Snapshots.Switch (Argument.Integer, OK, Cur, Msg, Msg_L, Reply.Success, Why);
+               if not Reply.Success then Reply.Why := CCL.CuBit_Failures.To_CCL (Why); return; end if;
                S.Switch_Value (Contracts.Switch, OK, Cur, Msg (1 .. Msg_L), Image, Built);
             end;
 
@@ -189,8 +192,8 @@ package body CCL_Snapshot_Bindings is
                Msg   : String (1 .. 256);
                Msg_L : Natural := 0;
             begin
-               CCL_Snapshots.Confirm (OK, Cur, Msg, Msg_L, Reply.Success, Reply.Why);
-               if not Reply.Success then return; end if;
+               CCL_Snapshots.Confirm (OK, Cur, Msg, Msg_L, Reply.Success, Why);
+               if not Reply.Success then Reply.Why := CCL.CuBit_Failures.To_CCL (Why); return; end if;
                S.Switch_Value (Contracts.Switch, OK, Cur, Msg (1 .. Msg_L), Image, Built);
             end;
 
@@ -202,8 +205,8 @@ package body CCL_Snapshot_Bindings is
                Msg   : String (1 .. 256);
                Msg_L : Natural := 0;
             begin
-               CCL_Snapshots.Rollback (Argument.Integer, OK, Cur, Msg, Msg_L, Reply.Success, Reply.Why);
-               if not Reply.Success then return; end if;
+               CCL_Snapshots.Rollback (Argument.Integer, OK, Cur, Msg, Msg_L, Reply.Success, Why);
+               if not Reply.Success then Reply.Why := CCL.CuBit_Failures.To_CCL (Why); return; end if;
                S.Switch_Value (Contracts.Switch, OK, Cur, Msg (1 .. Msg_L), Image, Built);
             end;
 
@@ -213,8 +216,8 @@ package body CCL_Snapshot_Bindings is
                OK : Boolean;
                Rem_N, Kept_N : Integer_64;
             begin
-               CCL_Snapshots.GC (Argument.Integer, OK, Rem_N, Kept_N, Reply.Success, Reply.Why);
-               if not Reply.Success then return; end if;
+               CCL_Snapshots.GC (Argument.Integer, OK, Rem_N, Kept_N, Reply.Success, Why);
+               if not Reply.Success then Reply.Why := CCL.CuBit_Failures.To_CCL (Why); return; end if;
                S.GC_Value (Contracts.GC, OK, Rem_N, Kept_N, Image, Built);
             end;
       end case;
@@ -223,8 +226,8 @@ package body CCL_Snapshot_Bindings is
       if Built then
          Reply.Value := CCL.Host_Values.Object_Constant (Image);
       else
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Exhausted, "snapshots: reply does not fit one CCL result");
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Exhausted, "snapshots: reply does not fit one CCL result");
       end if;
    end Invoke;
 

@@ -2,11 +2,12 @@ with "../../lib/ui/fonts_native.gpr";
 with "../../lib/ui/cvif_cubit.gpr";
 with "../../lib/ui/toolkit_flags.gpr";
 project Observatory is
+   CCL_Src := external ("CCL_SRC", "../../../../ccl/src");
    for Languages use ("Ada");
    for Object_Dir use "build";
    for Source_Dirs use
      (".", "build/generated", "../../lib/observatory", "../../lib/compositor",
-      "../../ccl/src", "../../lib/ui", "../../lib/input", "../../lib/theme",
+      CCL_Src & "/**", "../../ccl/src", "../../lib/ui", "../../lib/input", "../../lib/theme",
       "../../lib/config", "../../lib/display", "../../allocator/src",
       "../../lib/foundation/contracts", "../../lib/foundation",
       "../../lib/foundation/native", "../../lib/foundation/clients/desktop",
@@ -21,7 +22,12 @@ project Observatory is
       for Default_Switches ("Ada") use
         ("-O2", "-gnat2022", "-gnatwa", "-fstack-usage",
          "-fomit-frame-pointer", "-mno-red-zone", "-fno-pic");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
    package Binder is
       for Default_Switches ("Ada") use ("-d_C");
    end Binder;
