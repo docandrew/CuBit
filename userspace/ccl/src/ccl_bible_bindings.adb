@@ -2,7 +2,7 @@ with CCL.Interfaces.Bible;
 with CCL.Objects;
 with CCL.Objects.Views;
 with CCL_Bible_Source;
-with CuBit.Failures;
+with CCL.Failures;
 with Bible_Canon;
 with Bible_Images;
 with Bible_Parser;
@@ -26,7 +26,7 @@ package body CCL_Bible_Bindings is
    use Bible_References;
    package BI renames CCL.Interfaces.Bible;
    package Views renames CCL.Objects.Views;
-   package Failures renames CuBit.Failures;
+   package Failures renames CCL.Failures;
    package Objects renames CCL.Objects;
    package Images renames Bible_Images;
    subtype Translation is Bible_Translations.Translation;

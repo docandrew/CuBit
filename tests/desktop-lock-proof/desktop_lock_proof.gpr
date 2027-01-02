@@ -9,6 +9,7 @@
 --    4. No *_Locked helper called without AW.Lock_Held
 --    5. No blocking IPC called while AW.Lock_Held
 project Desktop_Lock_Proof is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    for Languages use ("Ada");
    for Source_Dirs use
      ("build/runtime_specs",
@@ -20,7 +21,7 @@ project Desktop_Lock_Proof is
       "../../userspace/lib/desktop-settings",
       "../../userspace/lib/compositor",
       "../../userspace/lib/display",
-      "../../userspace/ccl/src",
+      CCL_Src & "/**", "../../userspace/ccl/src",
       "../../shared/capabilities",
       "../../shared/time",
       "../../shared/trust",
@@ -32,7 +33,12 @@ project Desktop_Lock_Proof is
       "desktop_endpoints.adb");
    package Compiler is
       for Default_Switches ("Ada") use ("-gnat2022", "-I-");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
    package Prove is
       for Proof_Switches ("Ada") use ("--level=2", "--checks-as-errors=on", "--report=fail");
    end Prove;

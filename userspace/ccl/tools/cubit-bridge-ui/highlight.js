@@ -9,28 +9,62 @@ export const MAXIMUM_DEPTH = 255;
 
 // CCL.Highlighting.Special_Form_Name and Core_Operator_Name, and the
 // built-ins of CCL.Language.Builtin_Name.
-const SPECIAL_FORMS = new Set(['define', 'type', 'let', 'if', 'match', 'fn', 'handler', 'field',
-  'list', 'list-of', 'stream', 'task', '->>', 'and', 'or', 'not']);
+const SPECIAL_FORMS = new Set(['define', 'type', 'alias', 'as', 'to', 'let', 'if', 'match', 'fn',
+  'handler', 'field', 'with', 'list', 'list-of', 'stream', 'task', '->>', 'and', 'or', 'not',
+  'conversion', 'requires', 'convertible']);
 const OPERATORS = new Set(['+', '-', '*', '/', '%', '=', '/=', '<', '<=', '>', '>=', 'add',
   'subtract', 'multiply', 'divide', 'mod', 'modulo', 'equal', 'not-equal', 'less', 'less-equal',
-  'greater', 'greater-equal', 'at', 'concat', 'length', 'to-string',
-  'each', 'where', 'fold', 'any', 'all', 'first', 'sum', 'range', 'last', 'skip', 'reverse',
-  'sort', 'sort-by', 'count', 'min', 'max', 'contains', 'upper', 'lower', 'trim', 'starts-with',
-  'ends-with', 'index-of', 'replace', 'split', 'join', 'parse-int',
-  'latest', 'window', 'arrived', 'lost', 'wait']);
+  'greater', 'greater-equal', 'at', 'concat', 'length', 'uint64', 'to-integer', 'to-string',
+  'each', 'map', 'where', 'fold', 'any', 'all', 'first', 'sum', 'range', 'last', 'skip', 'reverse',
+  'sort', 'sort-by', 'count', 'min', 'max', 'contains',
+  'words', 'lines', 'distinct', 'append', 'push', 'flat-map', 'zip-with', 'take-while', 'drop-while',
+  'upper', 'lower', 'trim', 'trim-start', 'trim-end', 'starts-with',
+  'ends-with', 'index-of', 'replace', 'substr', 'pad-left', 'pad-right', 'split', 'join', 'parse-int',
+  'integer-status', 'byte-length', 'scalar-length', 'grapheme-length', 'scalar-slice',
+  'abs', 'bit-and', 'bit-or', 'bit-xor', 'shift-left', 'shift-right', 'mul-div-ceil',
+  'sqrt', 'floor', 'ceil', 'trunc', 'round', 'pow',
+  'latest', 'window', 'arrived', 'lost', 'wait',
+  'simd-sum', 'simd-mean', 'simd-rms', 'simd-variance', 'simd-stddev', 'simd-dot',
+  'from-json', 'from-csv', 'try-json', 'try-csv', 'to-json', 'to-csv',
+  'from-xml', 'try-xml', 'to-xml']);
 export const COMPLETION_WORDS = [...SPECIAL_FORMS, ...OPERATORS];
 
 const space = c => c === ' ' || c === '\t' || c === '\r' || c === '\n';
 const lineEnd = c => c === '\r' || c === '\n';
 const wordCharacter = c => !space(c) && c !== '(' && c !== ')' && c !== '"' && c !== '#';
-const isNumber = w => /^-?[0-9]+$/.test(w) && w !== '-';
+
+function isNumber(w) {
+  if (w.length === 0) return false;
+  let hasSuffix = false;
+  if (w.length > 3 && (w.endsWith('u64') || w.endsWith('i64'))) {
+    if (w[0] === '-' && w[w.length - 3] === 'u') return false;
+    w = w.slice(0, -3);
+    hasSuffix = true;
+  }
+  if (w[0] === '-') {
+    if (w.length === 1) return false;
+    w = w.slice(1);
+  }
+  if (w.length >= 3 && (w.startsWith('0x') || w.startsWith('0X'))) {
+    return /^[0-9a-fA-F]+$/.test(w.slice(2));
+  }
+  if (!hasSuffix) {
+    return /^([0-9]+|[0-9]+\.[0-9]+)$/.test(w);
+  }
+  return /^[0-9]+$/.test(w);
+}
+
+function isSpecialForm(word) {
+  if (word === 'List' || word === 'Stream' || word === 'Task') return false;
+  return SPECIAL_FORMS.has(word.toLowerCase());
+}
 
 function wordClass(word, head) {
   if (isNumber(word)) return 'number';
   if (word === 'true' || word === 'false') return 'boolean';
-  if (SPECIAL_FORMS.has(word)) return 'special-form';
+  if (isSpecialForm(word)) return 'special-form';
   if (OPERATORS.has(word)) return 'operator';
-  if (word.includes('.')) return 'host-operation';
+  if (head && word.includes('.')) return 'host-operation';
   if (/^[A-Z]/.test(word)) return 'type-name';
   return head ? 'call-name' : 'name';
 }

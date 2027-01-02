@@ -6,7 +6,7 @@ with CCL_Places;
 with CCL_Processes;
 with CuBit.Debug;
 with CuBit.Debug_Target;
-with CuBit.Failures;
+with CCL.Failures;
 with CuBit.Handles;
 with CuBit.Handles.Debug;
 with CuBit.Handles.IPC;
@@ -38,7 +38,7 @@ package body CCL_Debug_Bindings is
    package LH renames CuBit.Launch_Handles;
    package Objects renames CCL.Objects;
    package Views renames CCL.Objects.Views;
-   package Failures renames CuBit.Failures;
+   package Failures renames CCL.Failures;
 
    Contracts : DI.Contracts;
 

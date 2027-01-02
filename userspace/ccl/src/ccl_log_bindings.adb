@@ -1,3 +1,5 @@
+with CCL.CuBit_Failures;
+with CCL.Failures;
 with CCL.Interfaces.Logs;
 with CCL.Binding_Blocks;
 with CCL.Objects;
@@ -12,7 +14,7 @@ package body CCL_Log_Bindings is
    use type CCL.Host_Values.Value_Kind;
    package Logs renames CCL.Interfaces.Logs;
    package Views renames CCL.Objects.Views;
-   package Failures renames CuBit.Failures;
+   package Failures renames CCL.Failures;
    FIRST_BINDING : constant Interfaces.Unsigned_32 :=
      CCL.Binding_Blocks.First (CCL.Binding_Blocks.Log);
    function Binding_Of (Op : Logs.Operation) return Interfaces.Unsigned_32 is
@@ -74,6 +76,7 @@ package body CCL_Log_Bindings is
            CCL.Objects.Integer_Of (Views.Scalar (Object, Field (Logs.From_Field)));
          To : constant Interfaces.Integer_64 :=
            CCL.Objects.Integer_Of (Views.Scalar (Object, Field (Logs.To_Field)));
+         Why : CuBit.Failures.Failure;
       begin
          if Service'Length not in 1 .. Logs.MAX_SERVICE_NAME then
             Reply.Why := Failures.Failed
@@ -91,9 +94,11 @@ package body CCL_Log_Bindings is
          else
             CCL_Log_IO.Between
               (Service, (From => Interfaces.Unsigned_64 (From), To => Interfaces.Unsigned_64 (To)), Contract,
-               Image, Reply.Success, Reply.Why);
+               Image, Reply.Success, Why);
             if Reply.Success then
                Reply.Value := CCL.Host_Values.Object_Constant (Image);
+            else
+               Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
             end if;
          end if;
       end;
@@ -107,6 +112,7 @@ package body CCL_Log_Bindings is
       Held : CCL.Objects.Holders.Holder;
       Level, Previous : Logs.Severity;
       Found, Built : Boolean;
+      Why : CuBit.Failures.Failure;
       --  A Severity result, or the failure to build one.
       procedure Answer (Value : Logs.Severity) is
       begin
@@ -123,20 +129,28 @@ package body CCL_Log_Bindings is
          when Logs.Recent =>
             if Argument.Kind /= CCL.Host_Values.Text_Value then return; end if;
             CCL_Log_IO.Recent (Argument.Content.Data (1 .. Argument.Content.Length), Contract, Held, Reply.Success,
-                               Reply.Why);
+                               Why);
             if Reply.Success then
                Reply.Value := CCL.Host_Values.Object_Constant (Held);
+            else
+               Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
             end if;
          when Logs.Between =>
             Between (Argument, Reply);
          when Logs.Minimum =>
-            CCL_Log_IO.Minimum (Level, Reply.Success, Reply.Why);
+            CCL_Log_IO.Minimum (Level, Reply.Success, Why);
+            if not Reply.Success then
+               Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
+            end if;
             Answer (Level);
          when Logs.Set_Minimum =>
             if Argument.Kind /= CCL.Host_Values.Object_Value then return; end if;
             Logs.Severity_Of (Severity_Contract, CCL.Objects.Holders.Page (Argument.Object), Level, Found);
             if not Found then return; end if;
-            CCL_Log_IO.Set_Minimum (Level, Previous, Reply.Success, Reply.Why);
+            CCL_Log_IO.Set_Minimum (Level, Previous, Reply.Success, Why);
+            if not Reply.Success then
+               Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
+            end if;
             Answer (Previous);
       end case;
    end Invoke;

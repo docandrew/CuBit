@@ -3,6 +3,8 @@
 --  Copyright (C) 2026 Jon Andrew
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
+with CCL.CuBit_Failures;
+with CCL.Failures;
 with CCL.Interfaces.Bluetooth;
 with CCL.Objects;
 with CCL_Bluetooth;
@@ -59,6 +61,7 @@ package body CCL_Bluetooth_Bindings is
    is
       Image : CCL.Objects.Image;
       Built : Boolean;
+      Why   : CuBit.Failures.Failure;
    begin
       Reply := (Value => CCL.Host_Values.Integer_Constant (0), Success => False, Why => <>);
       if Binding = B.Binding_Of (B.Devices) then
@@ -67,15 +70,18 @@ package body CCL_Bluetooth_Bindings is
             Count : B.Device_Count;
          begin
             if Argument.Kind /= CCL.Host_Values.Integer_Value then return; end if;
-            CCL_Bluetooth.Read_Devices (Devs, Count, Reply.Success, Reply.Why);
-            if not Reply.Success then return; end if;
+            CCL_Bluetooth.Read_Devices (Devs, Count, Reply.Success, Why);
+            if not Reply.Success then
+               Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
+               return;
+            end if;
             B.Devices_Value (Devices_Contract, Devs, Count, Image, Built);
             Reply.Success := Built;
             if Built then
                Reply.Value := CCL.Host_Values.Object_Constant (Image);
             else
-               Reply.Why := CuBit.Failures.Failed
-                 (CuBit.Failures.Exhausted, "bluetooth: device list did not fit one result");
+               Reply.Why := CCL.Failures.Failed
+                 (CCL.Failures.Exhausted, "bluetooth: device list did not fit one result");
             end if;
          end;
       elsif Binding = B.Binding_Of (B.Beacons)
@@ -90,29 +96,34 @@ package body CCL_Bluetooth_Bindings is
             if Argument.Kind /= CCL.Host_Values.Integer_Value then return; end if;
             if Filter then
                if Argument.Integer < 0 or else Argument.Integer > 65_535 then
-                  Reply.Why := CuBit.Failures.Failed
-                    (CuBit.Failures.Invalid_Argument,
+                  Reply.Why := CCL.Failures.Failed
+                    (CCL.Failures.Invalid_Argument,
                      "bluetooth: company_id must be in 0..65535 (e.g. 1794 for 0x0702 Aranet)");
                   return;
                end if;
                Company := Natural (Argument.Integer);
             end if;
-            CCL_Bluetooth.Read_Beacons (Filter, Company, Items, Count, Reply.Success, Reply.Why);
-            if not Reply.Success then return; end if;
+            CCL_Bluetooth.Read_Beacons (Filter, Company, Items, Count, Reply.Success, Why);
+            if not Reply.Success then
+               Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
+               return;
+            end if;
             B.Beacons_Value (Beacons_Contract, Items, Count, Image, Built);
             Reply.Success := Built;
             if Built then
                Reply.Value := CCL.Host_Values.Object_Constant (Image);
             else
-               Reply.Why := CuBit.Failures.Failed
-                 (CuBit.Failures.Exhausted, "bluetooth: beacon list did not fit one result");
+               Reply.Why := CCL.Failures.Failed
+                 (CCL.Failures.Exhausted, "bluetooth: beacon list did not fit one result");
             end if;
          end;
       elsif Binding = B.Binding_Of (B.Scan) then
          if Argument.Kind /= CCL.Host_Values.Integer_Value then return; end if;
-         CCL_Bluetooth.Start_Scan (Reply.Success, Reply.Why);
+         CCL_Bluetooth.Start_Scan (Reply.Success, Why);
          if Reply.Success then
             Reply.Value := CCL.Host_Values.Boolean_Constant (True);
+         else
+            Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
          end if;
       end if;
    end Invoke;

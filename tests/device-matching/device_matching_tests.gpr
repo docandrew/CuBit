@@ -1,7 +1,8 @@
 --  HW-002: the device-match formats and devmgr's binding rule, hosted
 --  (run.sh builds the real drivers' index first).
 project Device_Matching_Tests is
-   for Source_Dirs use (".", "../../userspace/ccl/src", "../../userspace/services/devmgr");
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
+   for Source_Dirs use (".", CCL_Src & "/**", "../../userspace/ccl/src", "../../userspace/services/devmgr");
    for Source_Files use ("device_matching_tests.adb", "ccl.ads",
      "ccl-resource_sections.ads", "ccl-resource_sections.adb", "ccl-scheduling_limits.ads",
      "ccl-device_sections.ads", "ccl-device_sections.adb",

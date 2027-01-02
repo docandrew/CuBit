@@ -1,9 +1,10 @@
+with CCL.CuBit_Failures;
+with CCL.Failures;
 with CCL.Image_Formats;
 with CCL.Image_Store;
 with CCL.Interfaces.Images;
 with CCL.Objects;
 with CCL_Workspace;
-with CuBit.Failures;
 
 package body CCL_Image_Loading is
    use Interfaces;
@@ -77,9 +78,10 @@ package body CCL_Image_Loading is
          Store.Discard;
          Reply.Why :=
            (if Result /= CCL_Workspace.Succeeded
-            then CCL_Workspace.Failure_Of (Result, Argument.Content.Data (1 .. Argument.Content.Length))
-            else CuBit.Failures.Failed
-              (CuBit.Failures.Invalid_Argument,
+            then CCL.CuBit_Failures.To_CCL
+              (CCL_Workspace.Failure_Of (Result, Argument.Content.Data (1 .. Argument.Content.Length)))
+            else CCL.Failures.Failed
+              (CCL.Failures.Invalid_Argument,
                Argument.Content.Data (1 .. Argument.Content.Length) &
                " is not a whole QOI or binary PPM image within" &
                Natural'Image (Store.Maximum_Pixels) & " pixels"));

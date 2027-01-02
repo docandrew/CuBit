@@ -4,7 +4,8 @@
 --  the freestanding protocol units Output_Modes needs (run.sh).
 with "../../userspace/ccl/cubit_shared.gpr";
 project Settings is
-   for Source_Dirs use (".", "../../userspace/services/desktop/", "../../userspace/lib/desktop-settings", "../../userspace/ccl/src",
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
+   for Source_Dirs use (".", "../../userspace/services/desktop/", "../../userspace/lib/desktop-settings", CCL_Src & "/**", "../../userspace/ccl/src",
      "../../userspace/lib/display", "build/protocol");
    for Excluded_Source_Files use ("main.adb", "auto_scale_tests.adb");
    for Object_Dir use "build/settings";
@@ -12,5 +13,10 @@ project Settings is
    for Main use ("settings_tests.adb", "mode_settings_tests.adb");
    package Compiler is
       for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-gnatwa", "-g", "-O1");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 end Settings;

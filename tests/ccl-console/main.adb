@@ -237,7 +237,7 @@ begin
    Check (Input_Text (State) = "(+ 20" & ASCII.LF & "  ", "open form continues on a new line");
    Type_Text ("22)");
    Key (Enter);
-   Check (Latest_Result (State) = "Integer: 42", "multi-line entry runs: " & Latest_Result (State));
+   Check (Latest_Result (State) = "42", "multi-line entry runs: " & Latest_Result (State));
    --  Shift+Enter always breaks the line; Ctrl+Enter (Run) runs regardless.
    Type_Text ("(+ 1 2)");
    Key (Enter, Shift => True);
@@ -278,7 +278,7 @@ begin
    Click (Region (State, Entry_Result, 1));
    Check (Input_Text (State) = "(length [1, 3, 5, 9]" or else Input_Text (State)'Length > 8,
           "result click inserts the value: " & Input_Text (State));
-   Click (Region (State, Entry_Source, 2));
+   Click (Region (State, Entry_Source, 1));
    Check (Input_Text (State) = "(+ 20" & ASCII.LF & "  22)", "source click recalls the entry: " & Input_Text (State));
    Key (Escape);
    Type_Text ("(concat ""to"" (to-string 2))");
@@ -418,13 +418,14 @@ begin
       procedure Reevaluate
         (Item : in out CCL.Sessions.Session; Index : CCL.Sessions.History_Index;
          Fuel : CCL.Sessions.Fuel_Budget;
-         Outcome : out CCL.Language.Interpretation_Result; Reevaluated : out Boolean)
+         Outcome : out CCL.Language.Interpretation_Result; Reevaluated : out Boolean;
+         Allow_Effectful : Boolean := False)
       is
          procedure Pure is new CCL.Sessions.Reevaluate_With_Values (No_Context, Invoke);
          None : CCL.Catalog.Granted_Bindings;
       begin
          CCL.Catalog.Initialize (None);
-         Pure (Item, Index, Fuel, None, Host, Outcome, Reevaluated);
+         Pure (Item, Index, Fuel, None, Host, Outcome, Reevaluated, Allow_Effectful);
       end Reevaluate;
       procedure Live_Refresh is new Refresh (Reevaluate, Now);
       Redraw : Boolean;
@@ -437,7 +438,7 @@ begin
       Type_Text (":watch 2");
       Key (Enter);
       Check (Input_Text (State) = "", ":watch clears the input");
-      Check (Latest_Result (State) = "Integer: 42" and then Before > 0, ":watch adds no entry");
+      Check (Latest_Result (State) = "42" and then Before > 0, ":watch adds no entry");
       Check (Next_Deadline (State) > Clock, "a live cell has a deadline");
       Clock := Next_Deadline (State);
       Live_Refresh (State, Redraw);
@@ -737,7 +738,7 @@ begin
       Check (Latest_Result (Placed) = "Integer: 0" or else Latest_Result (Placed) = "Integer: 1",
              "cat |> lines |> grep |> count type-checks and evaluates: " & Latest_Result (Placed));
       Run ("(+ 1 2) |> (* 10)");
-      Check (Latest_Result (Placed) = "Integer: 30",
+      Check (Latest_Result (Placed) = "30",
              "|> threads data-last into arithmetic: " & Latest_Result (Placed));
       Run ("ls |> count");
       Check (Latest_Result (Placed) = "Integer: 3",
@@ -757,6 +758,25 @@ begin
              "build ... |> run lowers to non-blocking Task<Build_Artifact> await pipeline");
       Run (":prelude");
       Check (Latest_Result (Placed)'Length > 15, ":prelude prints Console Prelude alias summary");
+      Run (":help");
+      Check (Latest_Result (Placed)'Length > 20, ":help routes via CCL.Help.Lookup");
+      Run (":help builtins");
+      Check (Latest_Result (Placed)'Length > 20, ":help builtins lists builtin functions");
+      Check (CCL.Interactive.Lower ("[1, 2, 3] |> map(x => x * 2) |> sum", Has_Here => False, Basic_Mode => True) =
+             "[1, 2, 3] |> map(x => x * 2) |> sum",
+             "Basic_Mode passes |> map(x => x * 2) |> sum untouched to CCL.Language.Views");
+      Check (CCL.Interactive.Lower ("1 + 2.5 as Float64", Has_Here => False, Basic_Mode => True) =
+             "1 + 2.5 as Float64",
+             "Basic_Mode passes as Float64 cast untouched to CCL.Language.Views");
+      Check (CCL.Interactive.Lower ("x => x * 2", Has_Here => False, Basic_Mode => True) =
+             "x => x * 2",
+             "Basic_Mode passes arrow lambda untouched to CCL.Language.Views");
+      Check (CCL.Interactive.Lower ("ls |> count", Has_Here => False, Basic_Mode => True) =
+             "(length (fs.list (fs.home)))",
+             "Basic_Mode still lowers Console Prelude ls |> count (no here)");
+      Check (CCL.Interactive.Lower ("ls |> count", Has_Here => True, Basic_Mode => True) =
+             "(length (fs.list here))",
+             "Basic_Mode still lowers Console Prelude ls |> count (with here)");
       Draw (Placed, Canvas, (0, 0, 320, 200));
       Check (True, "compact 320x200 console frame draws cleanly with 3D scrollbar");
       Placed_Handle (Placed, (Kind => Text_Input, Character_Value => 'l', Control => True, others => <>),
@@ -857,9 +877,10 @@ begin
       procedure Refresh_One
         (Item : in out CCL.Sessions.Session; Index : CCL.Sessions.History_Index;
          Fuel : CCL.Sessions.Fuel_Budget;
-         Outcome : out CCL.Language.Interpretation_Result; Reevaluated : out Boolean) is
+         Outcome : out CCL.Language.Interpretation_Result; Reevaluated : out Boolean;
+         Allow_Effectful : Boolean := False) is
       begin
-         Reeval_G (Item, Index, Fuel, Graph_Grants, G_Host, Outcome, Reevaluated);
+         Reeval_G (Item, Index, Fuel, Graph_Grants, G_Host, Outcome, Reevaluated, Allow_Effectful);
       end Refresh_One;
       procedure G_Handle is new Handle (Exec_G, Now);
       procedure G_Refresh is new Refresh (Refresh_One, Now);
@@ -1115,9 +1136,10 @@ begin
       procedure Refresh_R_One
         (Item : in out CCL.Sessions.Session; Index : CCL.Sessions.History_Index;
          Fuel : CCL.Sessions.Fuel_Budget;
-         Outcome : out CCL.Language.Interpretation_Result; Reevaluated : out Boolean) is
+         Outcome : out CCL.Language.Interpretation_Result; Reevaluated : out Boolean;
+         Allow_Effectful : Boolean := False) is
       begin
-         Reeval_R (Item, Index, Fuel, Rich_Grants, R_Host, Outcome, Reevaluated);
+         Reeval_R (Item, Index, Fuel, Rich_Grants, R_Host, Outcome, Reevaluated, Allow_Effectful);
       end Refresh_R_One;
       procedure R_Handle is new Handle (Exec_R, Now);
       procedure R_Refresh is new Refresh (Refresh_R_One, Now);
@@ -1155,7 +1177,7 @@ begin
       --  %4: total bytes of %3
       --  %5: frozen baseline snapshot of %4
       Run_R (":input 12 as min_bytes");
-      Check (Latest_Result (Rich_View) = "Integer: 12", ":input 12 evaluates to 12: " & Latest_Result (Rich_View));
+      Check (Latest_Result (Rich_View) = "12", ":input 12 evaluates to 12: " & Latest_Result (Rich_View));
       Run_R ("(fs.list (fs.home))");
       Run_R ("(where (fn ((f File_Metadata)) (>= (field f size) %1)) %2)");
       Run_R ("(sum (each (fn ((f File_Metadata)) (field f size)) %3))");
@@ -1425,7 +1447,7 @@ begin
       R_Handle (Rich_View, (Kind => Run, others => <>), Submitted, Redraw);
       R_Refresh (Rich_View, Redraw);
       Run_R ("(+ %1 5)");
-      Check (Latest_Result (Rich_View) = "Integer: 35",
+      Check (Latest_Result (Rich_View) = "35",
              "inline node edit changed %1 from 12 to 30 (+ 5 = 35): " & Latest_Result (Rich_View));
 
       --  Capture Daylight theme showcase too!
@@ -1456,7 +1478,7 @@ begin
       Save ("graph-showcase-undone");
       --  Verify %1 really came back with value 30!
       Run_R ("(+ %1 2)");
-      Check (Latest_Result (Rich_View) = "Integer: 32",
+      Check (Latest_Result (Rich_View) = "32",
              ":undo restored %1 (30) and downstream graph (+ 2 = 32): " & Latest_Result (Rich_View));
       --  Verify atomic cascade delete + single :undo restores entire branch!
       Run_R (":delete %1 cascade");
@@ -1464,7 +1486,7 @@ begin
       Run_R (":undo");
       R_Refresh (Rich_View, Redraw);
       Run_R ("(+ %1 3)");
-      Check (Latest_Result (Rich_View) = "Integer: 33",
+      Check (Latest_Result (Rich_View) = "33",
              ":undo restored entire cascade-deleted branch (+ 3 = 33): " & Latest_Result (Rich_View));
 
       --  Type-checked in-place :replace %N <expr> on tombstoned cell:
@@ -1483,7 +1505,7 @@ begin
       Run_R (":replace %1 (* 5 8)");
       R_Refresh (Rich_View, Redraw);
       Run_R ("(+ %1 2)");
-      Check (Latest_Result (Rich_View) = "Integer: 42",
+      Check (Latest_Result (Rich_View) = "42",
              "type-checked :replace %1 (* 5 8) resurrected %1 as 40 (+ 2 = 42): " & Latest_Result (Rich_View));
       Run_R (":undo");
       R_Refresh (Rich_View, Redraw);

@@ -1,9 +1,10 @@
 project Probe is
+   CCL_Src := external ("CCL_SRC", "../../../../ccl/src");
    Mode := external ("CONFIG_OBJECT_MODE", "create");
    for Languages use ("Ada");
    for Object_Dir use "build/" & Mode;
    for Exec_Dir use "build";
-   for Source_Dirs use (".", "build/generated", "../../../userspace/ccl/src", "../../../userspace/ccl/modules", "../../../userspace/lib/config", external ("CBOR_ADA_SRC") & "/src");
+   for Source_Dirs use (".", "build/generated", CCL_Src & "/**", "../../../userspace/ccl/src", "../../../userspace/ccl/modules", "../../../userspace/lib/config", external ("CBOR_ADA_SRC") & "/src");
    case Mode is
       when "reopen" => for Main use ("reopen.adb");
       when "benchmark" => for Main use ("benchmark.adb");
@@ -20,7 +21,12 @@ project Probe is
       for Default_Switches ("Ada") use
         ("-O2", "-gnat2022", "-gnatwa", "-g", "-fomit-frame-pointer",
          "-mno-red-zone", "-fno-pic", "-mno-sse", "-mno-sse2");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
    package Binder is
       for Default_Switches ("Ada") use ("-d_C");
    end Binder;

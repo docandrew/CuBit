@@ -1,6 +1,8 @@
+with CCL.CuBit_Failures;
 with CCL.Interfaces.Machine;
 with CCL.Objects;
 with CCL_Machine;
+with CuBit.Failures;
 
 package body CCL_Machine_Bindings is
    use type Interfaces.Unsigned_32;
@@ -48,19 +50,22 @@ package body CCL_Machine_Bindings is
       Result : M.Answer;
       Image : CCL.Objects.Image;
       Built : Boolean;
+      Why : CuBit.Failures.Failure;
    begin
       Reply := (Value => CCL.Host_Values.Integer_Constant (0), Success => False, Why => <>);
       --  A parameterless call takes the Integer zero.
       if not Handles (Binding) or else Argument.Kind /= CCL.Host_Values.Integer_Value then
          return;
       end if;
-      CCL_Machine.Request (M.Operation'Val (Binding - M.FIRST_BINDING), Result, Reply.Success, Reply.Why);
+      CCL_Machine.Request (M.Operation'Val (Binding - M.FIRST_BINDING), Result, Reply.Success, Why);
       if Reply.Success then
          M.Answer_Value (Contract, Result, Image, Built);
          Reply.Success := Built;
          if Built then
             Reply.Value := CCL.Host_Values.Object_Constant (Image);
          end if;
+      else
+         Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
       end if;
    end Invoke;
 end CCL_Machine_Bindings;

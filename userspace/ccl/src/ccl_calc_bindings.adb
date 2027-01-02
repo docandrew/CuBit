@@ -7,7 +7,7 @@ with CCL.Interfaces.Calc;
 with CCL.Objects;
 with CCL.Objects.Views;
 with CCL_Calc_Options;
-with CuBit.Failures;
+with CCL.Failures;
 
 package body CCL_Calc_Bindings is
    use Interfaces;
@@ -18,7 +18,7 @@ package body CCL_Calc_Bindings is
    use type Calc_Engine.Failure_Kind;
    use type Calc_Engine.Number_Domain;
    package Calc renames CCL.Interfaces.Calc;
-   package Failures renames CuBit.Failures;
+   package Failures renames CCL.Failures;
 
    package Views renames CCL.Objects.Views;
    Contracts : Calc.Contracts;

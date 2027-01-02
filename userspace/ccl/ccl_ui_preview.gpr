@@ -6,8 +6,9 @@ with "ccl_window_host.gpr";
 with "../lib/tls/sparktls_host.gpr";
 with "cubit_shared.gpr";
 project CCL_UI_Preview is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    for Languages use ("Ada");
-   for Source_Dirs use ("../lib/lexicon", "../lib/bible", "src", "../lib/agent", "tools/ccl-ui-preview", "tools/ccl-ui-preview/host", "apps/agent",
+   for Source_Dirs use ("../lib/lexicon", "../lib/bible", CCL_Src & "/**", "src", "../lib/agent", "tools/ccl-ui-preview", "tools/ccl-ui-preview/host", "apps/agent",
       "../lib/ui", "../lib/input", "../lib/calc", "../lib/theme", "../lib/compositor", "../lib/display");
    --  The root package CuBit comes with cubit_shared.gpr (the runtime's).
    for Excluded_Source_Files use ("cubit.ads");
@@ -26,7 +27,12 @@ project CCL_UI_Preview is
    package Compiler is
       for Default_Switches ("Ada") use
         ("-O2", "-gnat2022", "-gnatwa", "-gnatwJ", "-gnata");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 
    package Linker is
       for Default_Switches ("Ada") use ("-lSDL2");

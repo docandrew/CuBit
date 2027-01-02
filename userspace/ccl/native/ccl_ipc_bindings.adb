@@ -1,5 +1,6 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with CCL.Failures;
 with CuBit.Failures;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
@@ -550,8 +551,8 @@ package body CCL_IPC_Bindings is
       Reply.Value := CCL.Host_Values.Integer_Constant (0);
 
       if not Proc_Contracts_Ok then
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Unavailable, "proc contracts unavailable");
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Unavailable, "proc contracts unavailable");
          return;
       end if;
 
@@ -559,8 +560,8 @@ package body CCL_IPC_Bindings is
         (Proc_Contracts.Spawn, Argument.Object,
          Name_Buf, Name_Len, Prog_Buf, Prog_Len, Valid);
       if not Valid then
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Invalid_Argument,
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Invalid_Argument,
             "Spawn_Process requires non-empty name and program");
          return;
       end if;
@@ -581,23 +582,23 @@ package body CCL_IPC_Bindings is
             end if;
          end loop;
          if Idx = 0 then
-            Reply.Why := CuBit.Failures.Failed
-              (CuBit.Failures.Exhausted, "spawned process table full (max 8)");
+            Reply.Why := CCL.Failures.Failed
+              (CCL.Failures.Exhausted, "spawned process table full (max 8)");
             return;
          end if;
 
          VST_Introducer.Spawn_Node (Launcher, Prog, EP, Ch, OK);
          if not OK then
-            Reply.Why := CuBit.Failures.Failed
-              (CuBit.Failures.Unavailable, "procmgr failed to launch " & Prog);
+            Reply.Why := CCL.Failures.Failed
+              (CCL.Failures.Unavailable, "procmgr failed to launch " & Prog);
             return;
          end if;
 
          Round_Trip (EP, CCL.IPC.Wire.Describe_Request, Desc);
          if Desc.Status /= CCL.IPC.Wire.Reply_Ok then
             CuBit.Launching.End_Child (Ch, End_Res);
-            Reply.Why := CuBit.Failures.Failed
-              (CuBit.Failures.Unavailable,
+            Reply.Why := CCL.Failures.Failed
+              (CCL.Failures.Unavailable,
                Prog & " refused or did not answer DESCRIBE (" &
                CCL.IPC.Wire.Reply_Status'Image (Desc.Status) & ")");
             return;
@@ -630,8 +631,8 @@ package body CCL_IPC_Bindings is
             Reply.Success := True;
             Reply.Value := CCL.Host_Values.Object_Constant (Img);
          else
-            Reply.Why := CuBit.Failures.Failed
-              (CuBit.Failures.Unavailable, "failed to construct Spawned_Process");
+            Reply.Why := CCL.Failures.Failed
+              (CCL.Failures.Unavailable, "failed to construct Spawned_Process");
          end if;
       end;
    end Handle_Process_Spawn;
@@ -665,8 +666,8 @@ package body CCL_IPC_Bindings is
          end if;
       end loop;
       if not Found then
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Not_Found, "no spawned process named " & Name);
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Not_Found, "no spawned process named " & Name);
          return;
       end if;
       Reply.Success := True;
@@ -710,8 +711,8 @@ package body CCL_IPC_Bindings is
       end if;
 
       if not Found then
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Not_Found, "no active process named " & Name);
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Not_Found, "no active process named " & Name);
          return;
       end if;
       Reply.Success := True;
@@ -727,8 +728,8 @@ package body CCL_IPC_Bindings is
       Reply.Success := False;
       Reply.Value := CCL.Host_Values.Integer_Constant (0);
       if not Proc_Contracts_Ok then
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Unavailable, "proc contracts unavailable");
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Unavailable, "proc contracts unavailable");
          return;
       end if;
 
@@ -769,8 +770,8 @@ package body CCL_IPC_Bindings is
          Reply.Success := True;
          Reply.Value := CCL.Host_Values.Object_Constant (Img);
       else
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Unavailable, "failed to build List<Spawned_Process>");
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Unavailable, "failed to build List<Spawned_Process>");
       end if;
    end Handle_Process_Attached;
 

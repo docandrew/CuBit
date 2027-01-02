@@ -9,12 +9,13 @@ with "../../userspace/lib/ui/fonts_host.gpr";
 with "../../userspace/lib/ui/cvif_host.gpr";
 with "sdl/text_sdl.gpr";
 project Text_Editor is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    type Build_Mode is ("checked", "release", "mutant", "profile");
    Mode : Build_Mode := external ("TEXT_MODE", "checked");
    for Languages use ("Ada");
    Common_Sources := (".", "host", "build/source", "../../userspace/apps/text", "../../userspace/lib/ui", "../../userspace/lib/input", "../../userspace/lib/theme",
                       "../../userspace/lib/compositor", "../../userspace/lib/display",
-                      "../../userspace/ccl/src");
+                      CCL_Src & "/**", "../../userspace/ccl/src");
    case Mode is
       when "mutant" =>
          for Source_Dirs use Common_Sources & ("build/mutant");

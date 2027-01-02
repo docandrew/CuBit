@@ -1,7 +1,8 @@
 --  Hosted tests of the desktop typematic state machine (Key_Repeat).
 project Tests is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    Src := External ("KEY_REPEAT_SRC", "../../userspace/lib/desktop-settings");
-   for Source_Dirs use (".", Src, "../../userspace/ccl/src");
+   for Source_Dirs use (".", Src, CCL_Src & "/**", "../../userspace/ccl/src");
    for Source_Files use
      ("key_repeat_tests.adb", "key_repeat.ads", "key_repeat.adb",
       "ccl.ads", "ccl-interfaces.ads", "ccl-interfaces-desktop_input.ads");

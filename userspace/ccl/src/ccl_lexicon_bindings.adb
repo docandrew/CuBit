@@ -2,7 +2,7 @@ with CCL.Interfaces.Lexicon;
 with CCL.Objects;
 with CCL.Objects.Views;
 with CCL_Lexicon_Source;
-with CuBit.Failures;
+with CCL.Failures;
 with Lexicon_Answers;
 with Lexicon_Wire;
 
@@ -20,7 +20,7 @@ package body CCL_Lexicon_Bindings is
    package LA renames Lexicon_Answers;
    package W renames Lexicon_Wire;
    package Views renames CCL.Objects.Views;
-   package Failures renames CuBit.Failures;
+   package Failures renames CCL.Failures;
    package Objects renames CCL.Objects;
 
    Contracts : LX.Contracts;

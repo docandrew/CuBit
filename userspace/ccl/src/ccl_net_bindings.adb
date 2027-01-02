@@ -14,7 +14,7 @@ with CCL.Streams;
 with CCL_Fetch;
 with CCL_DNS;
 with CCL_Archive;
-with CuBit.Failures;
+with CCL.Failures;
 
 package body CCL_Net_Bindings is
    use Interfaces;
@@ -28,7 +28,7 @@ package body CCL_Net_Bindings is
    package A renames CCL.Interfaces.Archive;
    use type N.Operation;
    package Views renames CCL.Objects.Views;
-   package Failures renames CuBit.Failures;
+   package Failures renames CCL.Failures;
 
    Net_Contracts : N.Contracts;
    Archive_Contracts : A.Contracts;

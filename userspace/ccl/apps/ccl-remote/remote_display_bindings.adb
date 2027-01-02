@@ -4,7 +4,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with System;
-with CuBit.Failures;
+with CCL.Failures;
 with CCL.Image_Store;
 with CCL.Interfaces.Display;
 with CCL.Interfaces.Images;
@@ -69,9 +69,9 @@ package body Remote_Display_Bindings is
       Result : CCL.Objects.Image;
       Built : Boolean;
 
-      procedure Refuse (Why : CuBit.Failures.Reason; Detail : String; Remedy : String := "") is
+      procedure Refuse (Why : CCL.Failures.Reason; Detail : String; Remedy : String := "") is
       begin
-         Reply.Why := CuBit.Failures.Failed (Why, Detail, Remedy);
+         Reply.Why := CCL.Failures.Failed (Why, Detail, Remedy);
       end Refuse;
    begin
       Reply := (Value => CCL.Host_Values.Integer_Constant (0), Success => False, Why => <>);
@@ -90,7 +90,7 @@ package body Remote_Display_Bindings is
             if Field (1) not in 0 .. W.Maximum_Output
               or else (for some I in 2 .. D.AREA_FIELDS => Field (I) not in 0 .. Integer_64 (W.Area_Field'Last))
             then
-               Refuse (CuBit.Failures.Invalid_Argument,
+               Refuse (CCL.Failures.Invalid_Argument,
                        "an output is 0 .." & W.Maximum_Output'Image & ", an area's fields 0 .. 65535");
                return;
             end if;
@@ -133,16 +133,16 @@ package body Remote_Display_Bindings is
                Reply := (Value => CCL.Host_Values.Object_Constant (Result), Success => True, Why => <>);
             end if;
          when W.Capture_Off =>
-            Refuse (CuBit.Failures.Refused, Remote_Capture.Reason (Outcome),
+            Refuse (CCL.Failures.Refused, Remote_Capture.Reason (Outcome),
                     "the person at the device turns on Allow screen capture (Deskbar, Remote access)");
          when W.Rate_Limited =>
-            Refuse (CuBit.Failures.Refused, Remote_Capture.Reason (Outcome), "ask again in a second");
+            Refuse (CCL.Failures.Refused, Remote_Capture.Reason (Outcome), "ask again in a second");
          when W.No_Capability =>
-            Refuse (CuBit.Failures.Not_Granted, Remote_Capture.Reason (Outcome));
+            Refuse (CCL.Failures.Not_Granted, Remote_Capture.Reason (Outcome));
          when W.Bad_Output | W.Bad_Area =>
-            Refuse (CuBit.Failures.Invalid_Argument, Remote_Capture.Reason (Outcome));
+            Refuse (CCL.Failures.Invalid_Argument, Remote_Capture.Reason (Outcome));
          when W.No_Session | W.No_Frame | W.Capture_Failed =>
-            Refuse (CuBit.Failures.Unavailable, Remote_Capture.Reason (Outcome));
+            Refuse (CCL.Failures.Unavailable, Remote_Capture.Reason (Outcome));
       end case;
    end Invoke;
 end Remote_Display_Bindings;

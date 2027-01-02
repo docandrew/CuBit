@@ -3,7 +3,8 @@ with "../../userspace/ccl/cubit_shared.gpr";
 with "../../userspace/lib/ui/fonts_host.gpr";
 with "../../userspace/lib/ui/cvif_host.gpr";
 project Dialog_Tests is
-   for Source_Dirs use (".", "../../userspace/ccl/src", "../../userspace/ccl/tools/ccl-ui-preview/host",
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
+   for Source_Dirs use (".", CCL_Src & "/**", "../../userspace/ccl/src", "../../userspace/ccl/tools/ccl-ui-preview/host",
       "../../userspace/lib/input", "../../userspace/lib/ui", "../../userspace/lib/theme", "../../userspace/lib/compositor", "../../userspace/lib/display");
    --  The root package CuBit comes with cubit_shared.gpr (the runtime\'s).
    for Excluded_Source_Files use ("cubit.ads");
@@ -13,5 +14,10 @@ project Dialog_Tests is
    package Compiler is
       for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnata", "-gnatwa");
       for Switches ("main.adb") use ("-O2", "-gnat2022", "-gnata", "-gnatwa", "-gnatwe");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 end Dialog_Tests;

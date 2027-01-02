@@ -1,10 +1,11 @@
 --  Hosted tests and SPARK level-2 proofs for Domain_Policy (DP-1, DP-2)
 --  and Clipboard_Domain_Policy (CP-1).
 project Domain_Policy_Tests is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    for Source_Dirs use
      (".",
       "../../shared/capabilities",
-      "../../userspace/ccl/src",
+      CCL_Src & "/**", "../../userspace/ccl/src",
       "../../userspace/ccl/runtime-shared",
       "../../userspace/runtime/gnat",
       "../../userspace/services/procmgr",

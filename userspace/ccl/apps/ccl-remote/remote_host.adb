@@ -1,7 +1,7 @@
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Protocols;
-with CuBit.Failures;
+with CCL.Failures;
 with CCL.Binding_Blocks;
 with CCL.Catalog;
 with CCL.Console_Prelude;
@@ -84,8 +84,8 @@ package body Remote_Host is
    begin
       Reply := (Value => CCL.Host_Values.Integer_Constant (0), Success => False, Why => <>);
       if Binding = SET_MINIMUM_BINDING then
-         Reply.Why := CuBit.Failures.Failed
-           (CuBit.Failures.Outside_Scope,
+         Reply.Why := CCL.Failures.Failed
+           (CCL.Failures.Outside_Scope,
             "a remote session diagnoses: it does not change what logstore keeps",
             "change the minimum on the device (the Logs app's Keep box)");
       elsif CCL_Log_Bindings.Handles (Binding) then
@@ -102,8 +102,8 @@ package body Remote_Host is
          if Session_Allow_Files then
             CCL_File_Bindings.Invoke (Binding, Argument, Reply);
          else
-            Reply.Why := CuBit.Failures.Failed
-              (CuBit.Failures.Outside_Scope,
+            Reply.Why := CCL.Failures.Failed
+              (CCL.Failures.Outside_Scope,
                "workspace file access is unchecked on the Desktop Agent Consent Card",
                "re-approve with Build & test enabled");
          end if;
@@ -113,8 +113,8 @@ package body Remote_Host is
          if Session_Allow_Capture then
             Remote_Display_Bindings.Invoke (Binding, Argument, Reply);
          else
-            Reply.Why := CuBit.Failures.Failed
-              (CuBit.Failures.Outside_Scope,
+            Reply.Why := CCL.Failures.Failed
+              (CCL.Failures.Outside_Scope,
                "screen capture is unchecked on the Desktop Agent Consent Card",
                "re-approve with Capture screenshots enabled");
          end if;

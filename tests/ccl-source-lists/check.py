@@ -16,20 +16,37 @@ and require each one to be named too. Units a project gets from a `with`ed
 project are out of scope; this is about explicit lists only. Exit 1 listing
 every gap.
 """
+import os
 import pathlib
 import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-CCL_SRC = ROOT / "userspace" / "ccl" / "src"
+CUBIT_CCL_SRC = ROOT / "userspace" / "ccl" / "src"
+_DEFAULT_SIBLING = ROOT.parent / "ccl" / "src"
+CORE_CCL_SRC = pathlib.Path(os.environ.get("CCL_SRC") or str(_DEFAULT_SIBLING))
 WITH = re.compile(r"^\s*(?:limited\s+|private\s+)*with\s+([A-Za-z0-9_.,\s]+);", re.M | re.I)
-SKIP_PARTS = {"build", "obj"}
+SKIP_PARTS = {"build", "build-graphics-tests", "obj", ".build-workspaces", "node_modules", "target"}
 # The shared units whose `with` lists grow with the settings catalogue.
 SHARED = {"ccl-setting_kinds.ads", "ccl-setting_codecs.ads"}
 
 
-def unit_file(unit: str) -> pathlib.Path:
-    return CCL_SRC / (unit.lower().replace(".", "-") + ".ads")
+def build_unit_index() -> dict[str, pathlib.Path]:
+    index: dict[str, pathlib.Path] = {}
+    if CORE_CCL_SRC.exists():
+        for spec in CORE_CCL_SRC.rglob("*.ads"):
+            index[spec.name] = spec
+    if CUBIT_CCL_SRC.exists():
+        for spec in CUBIT_CCL_SRC.glob("*.ads"):
+            index[spec.name] = spec
+    return index
+
+
+UNIT_INDEX = build_unit_index()
+
+
+def unit_file(unit: str) -> pathlib.Path | None:
+    return UNIT_INDEX.get(unit.lower().replace(".", "-") + ".ads")
 
 
 def ccl_withs(spec: pathlib.Path) -> set[str]:
@@ -38,8 +55,10 @@ def ccl_withs(spec: pathlib.Path) -> set[str]:
     for group in WITH.findall(text):
         for name in group.split(","):
             name = name.strip()
-            if name.lower().startswith("ccl.") and unit_file(name).exists():
-                names.add(unit_file(name).name)
+            if name.lower().startswith("ccl."):
+                target = unit_file(name)
+                if target is not None:
+                    names.add(target.name)
     return names
 
 
@@ -47,10 +66,10 @@ def closure(start: set[str]) -> set[str]:
     seen, work = set(), list(start)
     while work:
         name = work.pop()
-        if name in seen or not (CCL_SRC / name).exists():
+        if name in seen or name not in UNIT_INDEX:
             continue
         seen.add(name)
-        work.extend(ccl_withs(CCL_SRC / name))
+        work.extend(ccl_withs(UNIT_INDEX[name]))
     return seen
 
 
@@ -61,7 +80,7 @@ def main() -> int:
         if SKIP_PARTS & set(gpr.relative_to(ROOT).parts):
             continue
         listed = set(re.findall(r'"(ccl-[A-Za-z0-9_\-]+\.ads)"', gpr.read_text(errors="replace")))
-        listed = {n for n in listed if (CCL_SRC / n).exists()}
+        listed = {n for n in listed if n in UNIT_INDEX}
         if not listed:
             continue
         roots = listed & SHARED

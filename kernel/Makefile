@@ -85,6 +85,10 @@ CCL_TOOL_TARGET ?= linux
 endif
 export CCL_TOOL_TARGET
 
+# Standalone CCL core source tree (single source of truth).
+CCL_SRC ?= $(abspath ../../ccl/src)
+export CCL_SRC
+
 # The kernel compiler (KERN-012): exactly the GCC/GNAT 15.3 that native CuBit
 # Ada uses, nixpkgs' musl cross GNAT (flake.nix exports CUBIT_GNAT and
 # CUBIT_BINUTILS), through the same gprbuild configuration,
@@ -974,7 +978,7 @@ build/ccl-build.args: FORCE
 # flake (the compilers, the SPARK crates), and build/gpr-step.args, the -X
 # values and compiler paths, rewritten only when they change.
 NATIVE_GPRLS = $(ALR) gprls $(CUBIT_NATIVE_GPRBUILD_CONFIG) -d -s
-GPR_STEP_VARIABLES := CUBIT_GNAT CUBIT_BINUTILS CUBIT_SPARK_CRATES CBOR_ADA_SRC CVIF_SRC CVIF_EMBED_DIR CUBIT_DISPLAY_TEST_MODE \
+GPR_STEP_VARIABLES := CUBIT_GNAT CUBIT_BINUTILS CUBIT_SPARK_CRATES CBOR_ADA_SRC CVIF_SRC CVIF_EMBED_DIR CCL_SRC CUBIT_DISPLAY_TEST_MODE \
 	CUBIT_GPU_TEST_MODE CUBIT_COMPOSITOR CUBIT_COMPOSITOR_TIMING CUBIT_COMPOSITOR_STORAGE CUBIT_DESKTOP_FAULT \
 	CUBIT_INPUT_OVERLAY CUBIT_NVME_IO_PROFILE CUBIT_MESA_BUILD CUBIT_MESA_BUNDLE CUBIT_MESA_SOURCE CUBIT_MESA_CACHE
 GPR_STEP_INPUTS = build/gpr-step.args $(wildcard ../userspace/runtime/adalib/*) ../userspace/c/build/crt0.o \
@@ -1629,7 +1633,7 @@ ui-surfaces-test: ui-fonts-host
 .PHONY : ccl-test-native
 ccl-test-native:
 	$(ALR) gprbuild -P ../userspace/ccl/ccl_native.gpr -p -XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET)
-	../userspace/ccl/build/native/main
+	bash -c 'ulimit -s 65536 && ../userspace/ccl/build/native/main'
 
 .PHONY : ccl-vm
 .PHONY: rust-probe
@@ -1688,7 +1692,7 @@ CONFIG_SOURCES := ../init.ccl ../system.ccl \
 
 .PHONY: ccl-config configurations test-ccl-configurations
 ccl-config: $(CCL_CONFIG_TOOL)
-$(CCL_CONFIG_TOOL): $(wildcard ../userspace/ccl/src/*.ad?) \
+$(CCL_CONFIG_TOOL): $(wildcard ../userspace/ccl/src/*.ad? $(CCL_SRC)/*.ad? $(CCL_SRC)/*/*.ad?) \
 	../userspace/ccl/ccl_config.gpr ../userspace/ccl/tools/ccl-config/main.adb
 	$(ALR) gprbuild -p -P ../userspace/ccl/ccl_config.gpr -XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET)
 
@@ -1708,7 +1712,7 @@ CCL_IMAGE_REALIZER := ../userspace/ccl/tools/ccl-image/realize.py
 CCL_IMAGE_CATALOG := ../images/artifacts.ccl
 .PHONY: ccl-image test-ccl-images
 ccl-image: $(CCL_IMAGE_TOOL) ccl-config
-$(CCL_IMAGE_TOOL): $(wildcard ../userspace/ccl/src/*.ad?) \
+$(CCL_IMAGE_TOOL): $(wildcard ../userspace/ccl/src/*.ad? $(CCL_SRC)/*.ad? $(CCL_SRC)/*/*.ad?) \
 	../userspace/ccl/ccl_image.gpr ../userspace/ccl/tools/ccl-image/main.adb \
 	../userspace/ccl/tools/ccl-image/device_index.adb
 	$(ALR) gprbuild -p -P ../userspace/ccl/ccl_image.gpr -XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET)
@@ -1777,7 +1781,8 @@ GPRBUILD_LIBEXEC := $(dir $(shell $(ALR) which gprbuild))../libexec/gprbuild
 export CUBIT_NATIVE_GPRBUILD_CONFIG := --config=$(abspath ../userspace/toolchain/gnat-15.cgpr) \
 	-XCUBIT_GNAT=$(CUBIT_GNAT) -XCUBIT_BINUTILS=$(CUBIT_BINUTILS) \
 	-XCUBIT_GPRBIND=$(GPRBUILD_LIBEXEC)/gprbind -XCUBIT_GPRLIB=$(GPRBUILD_LIBEXEC)/gprlib \
-	-XCUBIT_RUNTIME=$(abspath ../userspace/runtime) -XCUBIT_SOURCE_ROOT=$(abspath ..)
+	-XCUBIT_RUNTIME=$(abspath ../userspace/runtime) -XCUBIT_SOURCE_ROOT=$(abspath ..) \
+	-XCCL_SRC=$(CCL_SRC)
 NATIVE_GPRBUILD = $(ALR) gprbuild $(CUBIT_NATIVE_GPRBUILD_CONFIG)
 # CCL build (docs/ccl-build.md) builds the migrated programs: their
 # component.ccl with build-params.ccl and build-catalog.ccl, outputs copied back to where make put them. The
@@ -1795,7 +1800,7 @@ CCL_BUILD = $(CCL_BUILD_TOOL) build --store $(CCL_BUILD_STORE) --source-root $(a
 # when an input changed, the inputs gprls lists after a build
 # (tools/gpr_inputs.py) plus the flake, which pins the compiler and the
 # SPARK crates.
-HOST_GPRLS = $(ALR) gprls -d -s -XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET)
+HOST_GPRLS = $(ALR) gprls -d -s -XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET) -XCCL_SRC=$(CCL_SRC)
 HOST_TOOL_INPUTS = ../flake.lock ../flake.nix
 .PHONY: ccl-build
 ccl-build: build/gate/ccl-build.stamp
@@ -2774,9 +2779,13 @@ build/gate/user_runtime.stamp: $(shell find ../userspace/runtime ../userspace/al
 	    ../userspace/runtime/build/unwinder/$$object ../userspace/runtime/build/unwinder/cubit-$$object || exit 1; \
 	done
 	$(CUBIT_BINUTILS)/bin/ar rcs ../userspace/runtime/adalib/libgnat-user.a.new $(addprefix ../userspace/runtime/build/unwinder/cubit-,$(UNWINDER_OBJECTS))
-	# GCC stack scrubbing (__strub_enter/__strub_update/__strub_leave) for SPARKTLS / ML-DSA.
-	cd ../userspace/runtime/build/unwinder && $(CUBIT_BINUTILS)/bin/ar x $$($(KERNEL_GCC) -print-file-name=libgcc.a) strub.o
-	$(CUBIT_BINUTILS)/bin/ar rcs ../userspace/runtime/adalib/libgnat-user.a.new ../userspace/runtime/build/unwinder/strub.o
+	# GCC stack scrubbing (__strub_enter/__strub_update/__strub_leave) and
+	# 128-bit division/modulo helpers for CCL fixed/scale arithmetic.
+	cd ../userspace/runtime/build/unwinder && \
+	  libgcc=$$($(KERNEL_GCC) -print-libgcc-file-name) && \
+	  $(CUBIT_BINUTILS)/bin/ar x "$$libgcc" strub.o _divdi3.o _moddi3.o _divmoddi4.o _udivdi3.o _umoddi3.o _udivmoddi4.o
+	$(CUBIT_BINUTILS)/bin/ar rcs ../userspace/runtime/adalib/libgnat-user.a.new \
+	  $(addprefix ../userspace/runtime/build/unwinder/,strub.o _divdi3.o _moddi3.o _divmoddi4.o _udivdi3.o _umoddi3.o _udivmoddi4.o)
 	if cmp -s ../userspace/runtime/adalib/libgnat-user.a.new ../userspace/runtime/adalib/libgnat-user.a; then \
 	  rm ../userspace/runtime/adalib/libgnat-user.a.new; else \
 	  mv ../userspace/runtime/adalib/libgnat-user.a.new ../userspace/runtime/adalib/libgnat-user.a; fi
@@ -4519,7 +4528,8 @@ USER_AARCH64_OBJCOPY = $(CUBIT_AARCH64_BINUTILS)/bin/objcopy
 export CUBIT_NATIVE_AARCH64_GPRBUILD_CONFIG := --config=$(abspath ../userspace/toolchain/gnat-15-aarch64.cgpr) \
 	-XCUBIT_AARCH64_GNAT=$(CUBIT_AARCH64_GNAT) -XCUBIT_AARCH64_BINUTILS=$(CUBIT_AARCH64_BINUTILS) \
 	-XCUBIT_GPRBIND=$(GPRBUILD_LIBEXEC)/gprbind -XCUBIT_GPRLIB=$(GPRBUILD_LIBEXEC)/gprlib \
-	-XCUBIT_RUNTIME=$(abspath ../userspace/runtime-aarch64) -XCUBIT_SOURCE_ROOT=$(abspath ..)
+	-XCUBIT_RUNTIME=$(abspath ../userspace/runtime-aarch64) -XCUBIT_SOURCE_ROOT=$(abspath ..) \
+	-XCCL_SRC=$(CCL_SRC)
 USER_AARCH64_GPRBUILD = $(ALR) gprbuild $(CUBIT_NATIVE_AARCH64_GPRBUILD_CONFIG) \
 	-XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
 USER_AARCH64_GPRLS = $(ALR) gprls -d -s $(CUBIT_NATIVE_AARCH64_GPRBUILD_CONFIG) \
@@ -4620,8 +4630,9 @@ build-aarch64/gate/user_runtime.stamp: $(shell find ../userspace/runtime ../user
 	cd ../userspace/runtime-aarch64/build/unwinder && \
 	  libgcc=$$($(USER_AARCH64_CC) -print-libgcc-file-name) && \
 	  atomic_objs=$$($(USER_AARCH64_AR) t "$$libgcc" | grep -E '$(LIBGCC_AARCH64_ATOMIC_PATTERN)') && \
-	  $(USER_AARCH64_AR) x "$$libgcc" $$atomic_objs strub.o && \
-	  $(USER_AARCH64_AR) rcs ../../adalib/libgnat-user.a.new $$atomic_objs strub.o
+	  div_objs=$$($(USER_AARCH64_AR) t "$$libgcc" | grep -E '^_(u?div|u?mod|u?divmod)di[34]\.o$$') && \
+	  $(USER_AARCH64_AR) x "$$libgcc" $$atomic_objs $$div_objs strub.o && \
+	  $(USER_AARCH64_AR) rcs ../../adalib/libgnat-user.a.new $$atomic_objs $$div_objs strub.o
 	if cmp -s ../userspace/runtime-aarch64/adalib/libgnat-user.a.new ../userspace/runtime-aarch64/adalib/libgnat-user.a; then \
 	  rm ../userspace/runtime-aarch64/adalib/libgnat-user.a.new; else \
 	  mv ../userspace/runtime-aarch64/adalib/libgnat-user.a.new ../userspace/runtime-aarch64/adalib/libgnat-user.a; fi
@@ -4755,7 +4766,8 @@ build-aarch64/gpr/config.stamp: $(GPR_AARCH64_STEP_INPUTS) $(wildcard ../userspa
 	  '   for Object_Dir use "obj";' \
 	  '   for Exec_Dir use ".";' \
 	  '   CBOR_Source := external ("CBOR_ADA_SRC");' \
-	  '   for Source_Dirs use ("../../../userspace/services/config", "generated", "../../../userspace/lib/config", "../../../userspace/ccl/src", "../../../userspace/ccl/persistence", CBOR_Source & "/src");' \
+	  '   CCL_Source := external ("CCL_SRC");' \
+	  '   for Source_Dirs use ("../../../userspace/services/config", "generated", "../../../userspace/lib/config", CCL_Source & "/**", "../../../userspace/ccl/src", "../../../userspace/ccl/persistence", CBOR_Source & "/src");' \
 	  '   for Main use ("main.adb");' \
 	  '   for Runtime ("Ada") use "../../../userspace/runtime-aarch64";' \
 	  '   package Builder is' \

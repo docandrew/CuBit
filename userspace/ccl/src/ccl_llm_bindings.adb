@@ -3,7 +3,7 @@ with CCL.Objects;
 with CCL.Objects.Views;
 with CCL.Streams;
 with CCL_Llm;
-with CuBit.Failures;
+with CCL.Failures;
 with CuBit.Llm_Protocol;
 with Agent_Blocks;
 
@@ -119,7 +119,7 @@ package body CCL_Llm_Bindings is
          Views.Capture (Object, Contracts.Request, Argument.Object, Captured);
       end if;
       if not Captured then
-         Reply.Why := CuBit.Failures.Failed (CuBit.Failures.Invalid_Argument, "llm.ask takes an Llm_Request");
+         Reply.Why := CCL.Failures.Failed (CCL.Failures.Invalid_Argument, "llm.ask takes an Llm_Request");
          return;
       end if;
       declare
@@ -150,15 +150,15 @@ package body CCL_Llm_Bindings is
          if Max_Tokens not in 1 .. I.MAXIMUM_TOKENS or else Deadline not in 1 .. I.MAXIMUM_DEADLINE_MS or else Ceiling < 0
            or else (Named_Model and then Model'Length = 0)
          then
-            Reply.Why := CuBit.Failures.Failed
-              (CuBit.Failures.Invalid_Argument, "an Llm_Request limit is out of range",
+            Reply.Why := CCL.Failures.Failed
+              (CCL.Failures.Invalid_Argument, "an Llm_Request limit is out of range",
                "max_tokens 1-128000, deadline_ms 1-600000, a ceiling of at least 0 nano-USD, a model name");
             return;
          end if;
          Row := Free_Row (Streams);
          if Row = 0 then
-            Reply.Why := CuBit.Failures.Failed
-              (CuBit.Failures.Exhausted, "this session follows" & Natural'Image (MAXIMUM_FOLLOWED) &
+            Reply.Why := CCL.Failures.Failed
+              (CCL.Failures.Exhausted, "this session follows" & Natural'Image (MAXIMUM_FOLLOWED) &
                " exchanges that are still running");
             return;
          end if;
@@ -170,11 +170,11 @@ package body CCL_Llm_Bindings is
                       (if Bounded then CCL_Llm.Nano_Usd else CCL_Llm.Unlimited), Unsigned_64 (Ceiling),
                       Exchange, Result, Why, Why_Length);
          if Result /= CCL_Llm.Started then
-            Reply.Why := CuBit.Failures.Failed
+            Reply.Why := CCL.Failures.Failed
               ((case Result is
-                  when CCL_Llm.Not_Granted => CuBit.Failures.Not_Granted,
-                  when CCL_Llm.Unavailable => CuBit.Failures.Unavailable,
-                  when others => CuBit.Failures.Refused),
+                  when CCL_Llm.Not_Granted => CCL.Failures.Not_Granted,
+                  when CCL_Llm.Unavailable => CCL.Failures.Unavailable,
+                  when others => CCL.Failures.Refused),
                "llm: " & Why (1 .. Why_Length));
             return;
          end if;
@@ -211,7 +211,7 @@ package body CCL_Llm_Bindings is
          Views.Capture (Object, Contracts.Exchange, Argument.Object, Captured);
       end if;
       if not Captured then
-         Reply.Why := CuBit.Failures.Failed (CuBit.Failures.Invalid_Argument, "llm: takes an Llm_Exchange");
+         Reply.Why := CCL.Failures.Failed (CCL.Failures.Invalid_Argument, "llm: takes an Llm_Exchange");
          return;
       end if;
       declare
@@ -220,8 +220,8 @@ package body CCL_Llm_Bindings is
          Row : constant Natural := (if Id < 0 then 0 else Find (Unsigned_64 (Id)));
       begin
          if Row = 0 then
-            Reply.Why := CuBit.Failures.Failed
-              (CuBit.Failures.Invalid_Argument, "llm: this session does not follow that exchange");
+            Reply.Why := CCL.Failures.Failed
+              (CCL.Failures.Invalid_Argument, "llm: this session does not follow that exchange");
             return;
          end if;
          case Op is

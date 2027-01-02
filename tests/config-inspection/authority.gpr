@@ -1,5 +1,6 @@
 project Authority is
-   for Source_Dirs use (".", "build/source", "../../userspace/services/config", "../../userspace/ccl/src");
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
+   for Source_Dirs use (".", "build/source", "../../userspace/services/config", CCL_Src & "/**", "../../userspace/ccl/src");
    for Source_Files use ("authority_tests.adb", "config_authority.ads", "config_authority.adb",
                          "cubit.ads", "cubit-process_ids.ads", "cubit-process_ids.adb", "cubit-config_inspection.ads", "cubit-config_inspection.adb",
                          "ccl.ads", "ccl-setting_secrets.ads");

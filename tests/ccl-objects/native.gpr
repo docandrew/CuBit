@@ -1,5 +1,6 @@
 library project Native is
-   for Source_Dirs use ("../../userspace/ccl/src", "../../userspace/services/config");
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
+   for Source_Dirs use (CCL_Src & "/**", "../../userspace/ccl/src", "../../userspace/services/config");
    for Source_Files use ("ccl.ads", "ccl-types.ads", "ccl-types.adb", "ccl-growing_tables.ads", "ccl-growing_tables.adb",
       "ccl-types-correspondence.ads", "ccl-types-correspondence.adb",
       "ccl-bounded_stacks.ads", "ccl-bounded_stacks.adb",
@@ -17,7 +18,89 @@ library project Native is
       "ccl-imports.ads", "ccl-imports.adb",
       "ccl-execution_budgets.ads", "ccl-execution_budgets.adb",
       "ccl-checked_arithmetic.ads", "ccl-checked_arithmetic.adb",
-      "ccl-objects.ads", "ccl-objects.adb", "config_objects.ads", "config_objects.adb");
+      "ccl-objects.ads", "ccl-objects.adb", "config_objects.ads", "config_objects.adb",
+      "ccl-binary_floats-native.adb",
+      "ccl-binary_floats-native.ads",
+      "ccl-binary_floats-vectors.adb",
+      "ccl-binary_floats-vectors.ads",
+      "ccl-binary_floats.adb",
+      "ccl-binary_floats.ads",
+      "ccl-codec_frames.adb",
+      "ccl-codec_frames.ads",
+      "ccl-codecs.adb",
+      "ccl-codecs.ads",
+      "ccl-constraints-certificates-execution.adb",
+      "ccl-constraints-certificates-execution.ads",
+      "ccl-constraints-certificates-logs.adb",
+      "ccl-constraints-certificates-logs.ads",
+      "ccl-constraints-certificates-search.adb",
+      "ccl-constraints-certificates-search.ads",
+      "ccl-constraints-paths.adb",
+      "ccl-constraints-paths.ads",
+      "ccl-constraints-prover.adb",
+      "ccl-constraints-prover.ads",
+      "ccl-constraints.adb",
+      "ccl-constraints.ads",
+      "ccl-constraints-certificates.ads",
+      "ccl-constraints-certificates.adb",
+      "ccl-dimensions.adb",
+      "ccl-dimensions.ads",
+      "ccl-effects.adb",
+      "ccl-effects.ads",
+      "ccl-failures.adb",
+      "ccl-failures.ads",
+      "ccl-fixed_math.adb",
+      "ccl-fixed_math.ads",
+      "ccl-fixed_text.adb",
+      "ccl-fixed_text.ads",
+      "ccl-float_text.adb",
+      "ccl-float_text.ads",
+      "ccl-held_texts.adb",
+      "ccl-held_texts.ads",
+      "ccl-list_operations.adb",
+      "ccl-list_operations.ads",
+      "ccl-names.adb",
+      "ccl-names.ads",
+      "ccl-objects-capacity.adb",
+      "ccl-objects-capacity.ads",
+      "ccl-objects-holders.adb",
+      "ccl-objects-holders.ads",
+      "ccl-objects-views.adb",
+      "ccl-objects-views.ads",
+      "ccl-points.adb",
+      "ccl-points.ads",
+      "ccl-scales.adb",
+      "ccl-scales.ads",
+      "ccl-secondary_arrays.adb",
+      "ccl-secondary_arrays.ads",
+      "ccl-text_operations.adb",
+      "ccl-text_operations.ads",
+      "ccl-unicode_tables.adb",
+      "ccl-unicode_tables.ads",
+      "ccl-unicode_text.adb",
+      "ccl-unicode_text.ads",
+      "ccl-unsigned_math.adb",
+      "ccl-unsigned_math.ads",
+      "ccl-utf8.adb",
+      "ccl-utf8.ads",
+      "ccl-vm-branch_proofs.adb",
+      "ccl-vm-branch_proofs.ads",
+      "ccl-vm-branches.adb",
+      "ccl-vm-branches.ads",
+      "ccl-vm-frame_ops.adb",
+      "ccl-vm-frame_ops.ads",
+      "ccl-vm-native_objects.adb",
+      "ccl-vm-native_objects.ads",
+      "ccl-vm-reductions.adb",
+      "ccl-vm-reductions.ads",
+      "ccl-vm-resource_values.adb",
+      "ccl-vm-resource_values.ads",
+      "ccl-vm-stack_ops.adb",
+      "ccl-vm-stack_ops.ads",
+      "ccl-vm-verifier_effects.adb",
+      "ccl-vm-verifier_effects.ads",
+      "ccl-xml_frames.adb",
+      "ccl-xml_frames.ads");
    for Object_Dir use "build/native";
    for Library_Dir use "build/native-lib";
    for Library_Name use "config_objects_check";
@@ -26,5 +109,10 @@ library project Native is
    package Compiler is
       for Default_Switches ("Ada") use
         ("-gnat2022", "-O2", "-g", "-mno-red-zone", "-fno-pic", "-mno-sse", "-mno-sse2");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 end Native;

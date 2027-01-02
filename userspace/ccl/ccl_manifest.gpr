@@ -13,10 +13,11 @@ with "../lib/tls/sparktls_host.gpr";
 --           manifest_tool), installed at @system/tools. The same sources,
 --           so the same step products, byte for byte, on both hosts.
 project CCL_Manifest is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    type Tool_Targets is ("linux", "darwin", "cubit");
    Tool_Target : Tool_Targets := external ("CCL_TOOL_TARGET", "linux");
    for Languages use ("Ada");
-   for Source_Dirs use ("src", "tools/ccl-manifest");
+   for Source_Dirs use (CCL_Src & "/**", "src", "tools/ccl-manifest");
    for Main use ("main.adb");
 
    Checked := ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", "-gnata");
@@ -54,7 +55,12 @@ project CCL_Manifest is
    package Compiler is
       --  Assertions and checks stay enabled for this build tool.
       for Default_Switches ("Ada") use Checked & Target_Compiler;
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
    package Linker is
       for Default_Switches ("Ada") use Target_Linker;
    end Linker;

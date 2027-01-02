@@ -69,7 +69,8 @@ package CCL_Console_View is
       with procedure Reevaluate
         (Item : in out CCL.Sessions.Session; Index : CCL.Sessions.History_Index;
          Fuel : CCL.Sessions.Fuel_Budget;
-         Outcome : out CCL.Language.Interpretation_Result; Reevaluated : out Boolean);
+         Outcome : out CCL.Language.Interpretation_Result; Reevaluated : out Boolean;
+         Allow_Effectful : Boolean := False);
       with function Now_Ms return Interfaces.Unsigned_64;
    procedure Refresh (State : in out View_State; Redraw : out Boolean);
    --  Run Source (CCL source) as an entry of its own, as if typed, and make

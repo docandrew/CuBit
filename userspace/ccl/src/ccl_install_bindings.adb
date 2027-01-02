@@ -4,7 +4,7 @@ with CCL.Objects.Views;
 with CCL.Streams;
 with CCL_Installer;
 with CuBit.Device_Identities;
-with CuBit.Failures;
+with CCL.Failures;
 with CuBit.Installer_Protocol;
 
 package body CCL_Install_Bindings is
@@ -18,7 +18,7 @@ package body CCL_Install_Bindings is
    package IP renames CuBit.Installer_Protocol;
    package DId renames CuBit.Device_Identities;
    package Views renames CCL.Objects.Views;
-   package Failures renames CuBit.Failures;
+   package Failures renames CCL.Failures;
 
    Contracts : Install_Interface.Contracts;
 

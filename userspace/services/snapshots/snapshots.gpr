@@ -1,6 +1,7 @@
 with "../../lib/tls/sparktls_cubit.gpr";
 
 project Snapshots is
+   CCL_Src := external ("CCL_SRC", "../../../../ccl/src");
    for Languages use ("Ada");
    for Source_Dirs use
      (".",
@@ -11,7 +12,7 @@ project Snapshots is
       "../../lib/system-snapshots",
       "../../lib/system-snapshots/native",
       "../../lib/storehouse",
-      "../../ccl/src");
+      CCL_Src & "/**", "../../ccl/src");
    for Object_Dir use "build";
    for Main use ("main.adb");
    for Runtime ("Ada") use "../../runtime";
@@ -27,7 +28,12 @@ project Snapshots is
       for Default_Switches ("Ada") use
         ("-O2", "-gnat2022", "-fstack-usage", "-fomit-frame-pointer",
          "-mno-red-zone", "-fno-pic");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 
    package Binder is
       for Default_Switches ("Ada") use ("-d_C");

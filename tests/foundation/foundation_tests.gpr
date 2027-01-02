@@ -1,4 +1,5 @@
 project Foundation_Tests is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    for Languages use ("Ada");
    for Source_Dirs use
      (".",
@@ -13,7 +14,7 @@ project Foundation_Tests is
       "../../userspace/lib/storage",
       "../../userspace/lib/uvc",
       "../../userspace/services/procmgr",
-      "../../userspace/ccl/src",
+      CCL_Src & "/**", "../../userspace/ccl/src",
       "../../userspace/runtime/gnat",
       "../../shared/acpi",
       "../../shared/capabilities");

@@ -2,8 +2,9 @@ with "cubit_shared.gpr";
 --  SHA-256 (startup arguments against .cubit.parameters identities).
 with "../lib/tls/sparktls_host.gpr";
 project CCL_Config is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    for Languages use ("Ada");
-   for Source_Dirs use ("src", "tools/ccl-config");
+   for Source_Dirs use (CCL_Src & "/**", "src", "tools/ccl-config");
    for Object_Dir use "build/config";
    for Exec_Dir use "build/config";
    for Main use ("main.adb");
@@ -13,5 +14,10 @@ project CCL_Config is
    package Compiler is
       for Default_Switches ("Ada") use
         ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", "-gnata");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 end CCL_Config;

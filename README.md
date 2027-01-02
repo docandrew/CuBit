@@ -225,7 +225,7 @@ Then load the kernel ELF (not the ISO; the ELF has the debug symbols):
 Documentation
 -------------
 The documentation is being organized as [The CuBit Book](docs/README.md). Good
-starting points are the [CCL design](docs/control-language.md), the
+starting points are the [CCL platform architecture](docs/ccl-platform-architecture.md), the
 [security and verification ledger](docs/security-hardening.md), the
 [AI agent security design](docs/agent-security.md) and the
 [development backlog](docs/development-backlog.md).

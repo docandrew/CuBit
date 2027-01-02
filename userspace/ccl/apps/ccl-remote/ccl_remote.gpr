@@ -4,9 +4,10 @@ with "../../../lib/ui/cvif_cubit.gpr";
 with "../../../lib/ui/toolkit_flags.gpr";
 with "../../../lib/tls/sparktls_cubit.gpr";
 project CCL_Remote is
+   CCL_Src := external ("CCL_SRC", "../../../../../ccl/src");
    for Languages use ("Ada");
    for Source_Dirs use
-     (".", CuBit_Arch.Build_Subdir & "/generated", "../../src", "../../native", "../../remote",
+     (".", CuBit_Arch.Build_Subdir & "/generated", CCL_Src & "/**", "../../src", "../../native", "../../remote",
       "../../../lib/system-snapshots",
       "../../../lib/system-snapshots/client",
       "../../../lib/ui", "../../../lib/input", "../../../lib/theme", "../../../lib/config", "../../../lib/compositor",
@@ -26,7 +27,12 @@ project CCL_Remote is
       for Switches ("remote_wire.adb") use
         ("-O3", "-gnatp", "-gnat2022", "-gnatwa", "-fstack-usage", "-fno-tree-vrp") &
         CuBit_Arch.Compiler_Switches;
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
    package Binder is
       for Default_Switches ("Ada") use ("-d_C");
    end Binder;

@@ -4,7 +4,9 @@ with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 with Ada.Text_IO; use Ada.Text_IO;
 
 with CCL.Catalog;
+with CCL.Diagnostics;
 with CCL.Evaluation;
+with CCL.Failures;
 with CCL.Interactive;
 with CCL.Language;
 with CCL.Language.Views;
@@ -13,6 +15,7 @@ with CCL.Types;
 with CCL.VM;
 
 procedure Main is
+   use type CCL.Language.Diagnostic_Code;
    use type CCL.Language.Interpretation_Status;
    use type CCL.Language.Views.Conversion_Status;
    use type CCL.Language.Views.Surface;
@@ -35,10 +38,15 @@ procedure Main is
       Put_Line ("  -h, --help             Show this help");
    end Print_Usage;
 
-   procedure Print_Result (Result : CCL.Language.Interpretation_Result) is
+   procedure Print_Result
+     (Result    : CCL.Language.Interpretation_Result;
+      Source    : String := "";
+      File_Name : String := "<stdin>")
+   is
       Subj : constant String := CCL.Types.Image (Result.Diagnostic_Subject);
       Exp  : constant String := CCL.Types.Image (Result.Diagnostic_Expected);
       Fnd  : constant String := CCL.Types.Image (Result.Diagnostic_Found);
+      Hint : constant String := CCL.Types.Image (Result.Diagnostic_Hint);
    begin
       case Result.Status is
          when CCL.Language.Succeeded =>
@@ -55,26 +63,36 @@ procedure Main is
                Put_Line (String'(1 => Result.Result_Character));
             elsif not CCL.Language.Has_Scalar (Result) then
                Put_Line (CCL.Sessions.Result_Image (Result));
-            elsif Result.Result_Value.Kind = CCL.VM.Integer_Value then
+            elsif Result.Result_Value.Kind in CCL.VM.Integer_Value | CCL.VM.UInt64_Value then
                Put_Line (CCL.Sessions.Result_Image (Result));
             else
                Put_Line
                  ((if Result.Result_Value.Boolean then "true" else "false"));
             end if;
+         when CCL.Language.Host_Call_Failed =>
+            Put_Line ("error: host call failed: " &
+              CCL.Failures.Explain (CCL.Types.Image (Result.Failed_Operation), Result.Failure));
+         when CCL.Language.Host_Authority_Denied =>
+            Put_Line ("error: host authority denied for " & CCL.Types.Image (Result.Failed_Operation));
          when others =>
-            Put
-              ("error: " & CCL.Language.Interpretation_Status'Image
-               (Result.Status) & " / " &
-               CCL.Language.Diagnostic_Code'Image (Result.Diagnostic) &
-               (if Result.Diagnostic_Position = 0 then ""
-                else " at" & Natural'Image (Result.Diagnostic_Position)));
-            if Subj'Length > 0 then
-               Put (" (" & Subj & ")");
-            end if;
-            if Exp'Length > 0 and then Fnd'Length > 0 then
-               Put (" expected " & Exp & ", found " & Fnd);
-            end if;
-            New_Line;
+            declare
+               Headline : constant String :=
+                 CCL.Diagnostics.Headline
+                   (Result.Diagnostic, Result.Status, Subj, Exp, Fnd);
+            begin
+               if Source'Length > 0 then
+                  Put (CCL.Diagnostics.Render
+                         (Source, File_Name,
+                          Result.Diagnostic_Position,
+                          Result.Diagnostic_End_Position,
+                          Headline, Hint));
+               else
+                  Put_Line ("error: " & Headline);
+                  if Hint'Length > 0 then
+                     Put_Line ("  = help: did you mean `" & Hint & "`?");
+                  end if;
+               end if;
+            end;
       end case;
    end Print_Result;
 
@@ -176,7 +194,7 @@ procedure Main is
          else Source);
    begin
       CCL.Sessions.Submit (Session, Lowered, Fuel, Result);
-      Print_Result (Result);
+      Print_Result (Result, Lowered, "<repl>");
       return Result.Status = CCL.Language.Succeeded;
    end Run_Session_Source;
 
@@ -186,6 +204,7 @@ procedure Main is
       Ok : Boolean;
       Program_Source : Unbounded_String;
       Result : CCL.Language.Interpretation_Result;
+      Is_Basic : Boolean := False;
    begin
       Read_All (Script_Path, Script_Raw, Ignored_Lines, Script_Lines, Ok);
       if not Ok then
@@ -196,6 +215,7 @@ procedure Main is
          Text : constant String := To_String (Script_Raw);
       begin
          if CCL.Language.Views.Detect (Text) = CCL.Language.Views.Basic then
+            Is_Basic := True;
             declare
                Conv : CCL.Language.Views.Conversion;
                Empty_Catalog : CCL.Catalog.Interface_Catalog;
@@ -205,8 +225,14 @@ procedure Main is
                  (Text, CCL.Language.Views.Basic, CCL.Language.Views.Lisp, Empty_Catalog, Conv,
                   Check => False);
                if Conv.Status /= CCL.Language.Views.Converted then
-                  Put_Line ("error: BASIC parse failed: " &
-                            CCL.Language.Diagnostic_Code'Image (Conv.Diagnostic));
+                  declare
+                     Headline : constant String :=
+                       (if Conv.Diagnostic /= CCL.Language.No_Diagnostic
+                        then CCL.Diagnostics.Headline (Conv.Diagnostic, CCL.Language.Parse_Failed)
+                        else CCL.Diagnostics.Message (Conv.Status));
+                  begin
+                     Put (CCL.Diagnostics.Render (Text, Script_Path, Conv.Position, 0, Headline));
+                  end;
                   return False;
                end if;
                Program_Source := To_Unbounded_String (Conv.Canonical.Data (1 .. Conv.Canonical.Length));
@@ -231,8 +257,28 @@ procedure Main is
          end;
       end if;
 
-      CCL.Evaluation.Evaluate (To_String (Program_Source), Fuel, Result);
-      Print_Result (Result);
+      declare
+         Prog : constant String := To_String (Program_Source);
+      begin
+         CCL.Evaluation.Evaluate (Prog, Fuel, Result);
+         if Result.Status /= CCL.Language.Succeeded and then Is_Basic and then
+           Input_Path'Length = 0
+         then
+            declare
+               Orig_Pos, Orig_End : Natural := 0;
+            begin
+               CCL.Language.Views.Map_Span
+                 (To_String (Script_Raw),
+                  Result.Diagnostic_Position, Result.Diagnostic_End_Position,
+                  Orig_Pos, Orig_End, Force_Basic => True);
+               Result.Diagnostic_Position := Orig_Pos;
+               Result.Diagnostic_End_Position := Orig_End;
+               Print_Result (Result, To_String (Script_Raw), Script_Path);
+            end;
+         else
+            Print_Result (Result, Prog, Script_Path);
+         end if;
+      end;
       return Result.Status = CCL.Language.Succeeded;
    end Run_Script;
 
@@ -333,10 +379,14 @@ begin
                Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
                return;
             end if;
-            CCL.Evaluation.Evaluate
-              (To_String (Build_Input_Prelude (In_Raw, In_Lines, In_Count)) & Lowered,
-               (if Fuel_Set then Fuel_Arg else SCRIPT_FUEL), Result);
-            Print_Result (Result);
+            declare
+               Prog : constant String :=
+                 To_String (Build_Input_Prelude (In_Raw, In_Lines, In_Count)) & Lowered;
+            begin
+               CCL.Evaluation.Evaluate
+                 (Prog, (if Fuel_Set then Fuel_Arg else SCRIPT_FUEL), Result);
+               Print_Result (Result, Prog, "<expr>");
+            end;
             Ok := Result.Status = CCL.Language.Succeeded;
          end;
       else

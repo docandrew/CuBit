@@ -23,6 +23,7 @@ with CCL_Agent_Bindings;
 with CCL_Console_Bindings;
 with CCL.Interfaces.Console;
 with CCL_REPL_Commands;
+with CCL.Failures;
 with CuBit.Failures;
 with CuBit.UI;
 
@@ -117,8 +118,8 @@ package body CCL_Console is
    Pending : array (Pending_Index) of Replay.Context;
    Waited_On : array (Pending_Index) of CCL.Streams.Handle := [others => CCL.Streams.No_Handle];
 
-   function Not_Resumable (Why : String) return CuBit.Failures.Failure is
-     (CuBit.Failures.Failed (CuBit.Failures.Exhausted, Why,
+   function Not_Resumable (Why : String) return CCL.Failures.Failure is
+     (CCL.Failures.Failed (CCL.Failures.Exhausted, Why,
         "wait in an entry of its own, or wait for fewer tasks at a time"));
 
    --  Entry Index stopped waiting on task Handle; its calls are in Calls.
@@ -388,9 +389,10 @@ package body CCL_Console is
    procedure Reevaluate
      (Item : in out CCL.Sessions.Session; Index : CCL.Sessions.History_Index;
       Fuel : CCL.Sessions.Fuel_Budget;
-      Outcome : out CCL.Language.Interpretation_Result; Reevaluated : out Boolean) is
+      Outcome : out CCL.Language.Interpretation_Result; Reevaluated : out Boolean;
+      Allow_Effectful : Boolean := False) is
    begin
-      Reevaluate_Live (Item, Index, Fuel, Granted_Interfaces, Live_Host, Outcome, Reevaluated);
+      Reevaluate_Live (Item, Index, Fuel, Granted_Interfaces, Live_Host, Outcome, Reevaluated, Allow_Effectful);
    end Reevaluate;
    procedure Refresh is new CCL_Console_View.Refresh (Reevaluate, Now_Ms);
    procedure Resume_Waits is new CCL_Console_View.Update_Session (Resume_Ready);

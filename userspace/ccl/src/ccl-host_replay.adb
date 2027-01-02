@@ -1,4 +1,4 @@
-with CuBit.Failures;
+with CCL.Failures;
 
 package body CCL.Host_Replay with SPARK_Mode => On is
    use type Interfaces.Unsigned_32;
@@ -34,8 +34,8 @@ package body CCL.Host_Replay with SPARK_Mode => On is
             else
                L.Divergence := True;
                Reply := (Value => <>, Success => False,
-                         Why => CuBit.Failures.Failed
-                           (CuBit.Failures.Refused, "the entry changed while it waited for a task",
+                         Why => CCL.Failures.Failed
+                           (CCL.Failures.Refused, "the entry changed while it waited for a task",
                             "submit it again"));
             end if;
          end;

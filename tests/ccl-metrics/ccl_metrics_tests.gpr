@@ -7,7 +7,8 @@ with "../../userspace/ccl/cubit_shared.gpr";
 --  (fake_ccl_metric_io.adb). Not CuBit: the headless metrics-latency test
 --  runs the real path.
 project CCL_Metrics_Tests is
-   for Source_Dirs use (".", "../../userspace/lib/lexicon", "../../userspace/lib/bible", "../../userspace/ccl/src",
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
+   for Source_Dirs use (".", "../../userspace/lib/lexicon", "../../userspace/lib/bible", CCL_Src & "/**", "../../userspace/ccl/src",
                         "../../userspace/lib/agent",
                         "../../userspace/ccl/tools/ccl-ui-preview",
                         "../../userspace/ccl/tools/ccl-ui-preview/host",
@@ -22,5 +23,10 @@ project CCL_Metrics_Tests is
    end Naming;
    package Compiler is
       for Default_Switches ("Ada") use ("-O1", "-g", "-gnat2022", "-gnata", "-gnatwa");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 end CCL_Metrics_Tests;

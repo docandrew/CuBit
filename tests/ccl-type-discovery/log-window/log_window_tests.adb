@@ -10,7 +10,7 @@ with CCL.Host_Values;
 with CCL.Interfaces.Logs;
 with CCL.Language; use CCL.Language;
 with CCL_Log_Bindings;
-with CuBit.Failures;
+with CCL.Failures;
 with Log_Window_Script;
 
 --  logs.between and logs.recent, Linux-hosted: CCL source analysed,
@@ -20,7 +20,7 @@ with Log_Window_Script;
 --  replay (log-window/ccl_log_io.adb), not CuBit's logstore.
 procedure Log_Window_Tests is
    package Logs renames CCL.Interfaces.Logs;
-   use type CuBit.Failures.Reason;
+   use type CCL.Failures.Reason;
    Catalog : Interface_Catalog;
    Grants : Granted_Bindings;
    Outcome : Interpretation_Result;
@@ -101,13 +101,13 @@ procedure Log_Window_Tests is
    function Not_Shown_Gaps (List : String) return Integer_64 is
      (Integer_Of ("(length (where (fn ((i LogItem)) (match i ((LogItem.Gap g) (= (field g reason) " &
                   "GapReason.Not_Shown)) ((LogItem.Logged e) false) ((LogItem.Tally t) false))) " & List & "))"));
-   procedure Refused (Source : String; Why : CuBit.Failures.Reason; Because : String) is
+   procedure Refused (Source : String; Why : CCL.Failures.Reason; Because : String) is
       Asked : constant Natural := Log_Window_Script.Calls;
    begin
       Evaluate (Source);
       Check (Outcome.Status = Host_Call_Failed and then Outcome.Failure.Why = Why,
              Because & ": " & Source & " => " & Outcome.Status'Image & " " & Outcome.Failure.Why'Image);
-      Check (Why = CuBit.Failures.Not_Found or else Log_Window_Script.Calls = Asked,
+      Check (Why = CCL.Failures.Not_Found or else Log_Window_Script.Calls = Asked,
              Because & ": refused before logstore is asked");
    end Refused;
 begin
@@ -208,11 +208,11 @@ begin
           "an older instance's window: its gap and the shown instances' tallies");
 
    --  Refusals are typed failures, not crashes, and logstore is not asked.
-   Refused (Between ("acpi", "2000", "1000"), CuBit.Failures.Invalid_Argument, "from > to");
+   Refused (Between ("acpi", "2000", "1000"), CCL.Failures.Invalid_Argument, "from > to");
    Check (Outcome.Failed_Operation.Length > 0, "the refused operation is named");
-   Refused (Between ("acpi", "-1", "1000"), CuBit.Failures.Invalid_Argument, "before boot");
-   Refused (Between ("", "0", "1000"), CuBit.Failures.Invalid_Argument, "no service");
-   Refused (Between ("nobody", "0", "1000"), CuBit.Failures.Not_Found, "an unknown service");
+   Refused (Between ("acpi", "-1", "1000"), CCL.Failures.Invalid_Argument, "before boot");
+   Refused (Between ("", "0", "1000"), CCL.Failures.Invalid_Argument, "no service");
+   Refused (Between ("nobody", "0", "1000"), CCL.Failures.Not_Found, "an unknown service");
    --  The window is one typed argument, not three.
    Evaluate ("(logs.between ""acpi"" 0 1000)");
    Check (Outcome.Status in Parse_Failed | Type_Check_Failed, "three bare arguments are refused by the analyser: " &

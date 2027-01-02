@@ -1,6 +1,7 @@
 --  The token readers and the generated decoders, for gnatprove (level 2).
 project Prove is
-   for Source_Dirs use ("../../userspace/ccl/src", "../../userspace/ccl/runtime-shared");
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
+   for Source_Dirs use (CCL_Src & "/**", "../../userspace/ccl/src", "../../userspace/ccl/runtime-shared");
    for Source_Files use
      ("ccl.ads", "cubit.ads", "cubit-canonical_readers.ads", "cubit-canonical_readers.adb",
       "cubit-launch_arguments.ads", "cubit-launch_arguments.adb",

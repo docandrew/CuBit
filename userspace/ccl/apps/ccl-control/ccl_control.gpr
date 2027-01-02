@@ -1,7 +1,8 @@
 project CCL_Control is
+   CCL_Src := external ("CCL_SRC", "../../../../../ccl/src");
    for Languages use ("Ada");
    for Source_Dirs use
-     (".", "../../src", "../../native", "../../remote",
+     (".", CCL_Src & "/**", "../../src", "../../native", "../../remote",
       "../../../lib/foundation/contracts", "../../../lib/foundation",
       "../../../lib/foundation/native",
       external ("CBOR_ADA_SRC") & "/src");
@@ -16,7 +17,12 @@ project CCL_Control is
       for Default_Switches ("Ada") use
         ("-O2", "-gnat2022", "-gnatwa", "-gnatw.X", "-fstack-usage",
          "-fomit-frame-pointer", "-mno-red-zone", "-fno-pic");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
    package Binder is
       for Default_Switches ("Ada") use ("-d_C");
    end Binder;

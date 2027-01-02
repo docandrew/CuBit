@@ -2,6 +2,7 @@ with "../../userspace/allocator/allocator_runtime_host.gpr";
 with "../../userspace/lib/ui/fonts_host.gpr";
 with "../../userspace/lib/ui/cvif_host.gpr";
 project Settings_App_Tests is
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
    for Source_Dirs use
      (".",
       "build/source",
@@ -14,7 +15,7 @@ project Settings_App_Tests is
       "../../userspace/lib/time",
       "../../userspace/lib/time/build/generated",
       "../../userspace/lib/ui",
-      "../../userspace/ccl/src");
+      CCL_Src & "/**", "../../userspace/ccl/src");
    for Excluded_Source_Files use ("main.adb");
    for Object_Dir use "build/obj";
    for Exec_Dir use "build";
@@ -23,5 +24,10 @@ project Settings_App_Tests is
       for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnata", "-gnatwa", "-gnatwJ");
       for Switches ("client_glyph_blend.adb") use ("-O2", "-gnat2022", "-gnatwa");
       for Switches ("client_raster.adb") use ("-O2", "-gnat2022", "-gnatwa");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 end Settings_App_Tests;

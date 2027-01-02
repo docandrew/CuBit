@@ -155,7 +155,7 @@ package body CCL.Configurations with SPARK_Mode => On is
                   Store_Value ((if Value.Result_Value.Boolean then "true" else "false"));
                when CCL.VM.Variant_Value | CCL.VM.Object_Value | CCL.VM.Resource_Value |
                     CCL.VM.Text_Value | CCL.VM.Character_Value | CCL.VM.List_Value |
-                    CCL.VM.Function_Value =>
+                    CCL.VM.Function_Value | CCL.VM.UInt64_Value =>
                   Fail (Invalid_Value);
             end case;
          else Fail (Invalid_Value);

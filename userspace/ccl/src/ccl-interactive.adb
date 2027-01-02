@@ -176,15 +176,15 @@ package body CCL.Interactive with SPARK_Mode => On is
             return Expanded (1 .. Exp_Len);
          end if;
 
-         --  In BASIC mode without |> or a Prelude alias, leave statements like
-         --  `LET x = 1 + 2` for CCL.Language.Views.
-         if Basic_Mode and then not In_Pipe and then not Prelude.Is_Alias (Raw_Cmd) then
-            return S;
-         end if;
-
          --  Bare @path literal: typed Place value.
          if Rest'Length = 0 and then Raw_Cmd (Raw_Cmd'First) = '@' then
             return Prelude.Place_Expr (Raw_Cmd, Has_Here);
+         end if;
+
+         --  In BASIC mode without a Prelude alias or bare @path, leave
+         --  statements and expressions untouched for CCL.Language.Views.
+         if Basic_Mode and then not In_Pipe then
+            return S;
          end if;
 
          --  Single literal/variable token passes through unchanged.
@@ -362,6 +362,82 @@ package body CCL.Interactive with SPARK_Mode => On is
       return 0;
    end Find_Trailing_As;
 
+   function Is_Prelude_Only_Stage (Stage : String) return Boolean is
+      S           : constant String := Trim (Stage);
+      First, Last : Integer;
+   begin
+      if S'Length = 0 then
+         return False;
+      end if;
+      Next_Token (S, S'First, First, Last);
+      if First > Last then
+         return False;
+      end if;
+      declare
+         Cmd  : constant String := S (First .. Last);
+         Rest : constant String :=
+           (if Last < S'Last then Trim (S (Last + 1 .. S'Last)) else "");
+      begin
+         return (Cmd = "grep" and then Rest'Length > 0)
+           or else Cmd = "head"
+           or else Cmd = "tail"
+           or else (Cmd = "count" and then Rest'Length = 0)
+           or else (Cmd = "run" and then Rest'Length = 0)
+           or else (Cmd = "promote" and then Rest'Length > 0);
+      end;
+   end Is_Prelude_Only_Stage;
+
+   function Is_Prelude_Pipeline
+     (S          : String;
+      First_Pipe : Natural;
+      Has_Here   : Boolean) return Boolean
+   is
+      Stage1      : constant String := Trim (S (S'First .. First_Pipe - 1));
+      First, Last : Integer;
+   begin
+      if Stage1'Length = 0 then
+         return False;
+      end if;
+      Next_Token (Stage1, Stage1'First, First, Last);
+      if First <= Last then
+         declare
+            Cmd      : constant String := Stage1 (First .. Last);
+            Rest     : constant String :=
+              (if Last < Stage1'Last then Trim (Stage1 (Last + 1 .. Stage1'Last)) else "");
+            Expanded : String (1 .. Maximum_Output);
+            Exp_Len  : Natural := 0;
+            Matched  : Boolean := False;
+         begin
+            if Rest'Length = 0 and then Cmd (Cmd'First) = '@' then
+               return True;
+            end if;
+            Prelude.Expand_Leading (Cmd, Rest, Has_Here, Expanded, Exp_Len, Matched);
+            if Matched or else Prelude.Is_Alias (Cmd) then
+               return True;
+            end if;
+         end;
+      end if;
+
+      declare
+         Pos    : Integer := First_Pipe + 2;
+         Next_P : Natural;
+      begin
+         while Pos <= S'Last loop
+            Next_P := Find_Pipe (S, Pos);
+            declare
+               Stage_End : constant Integer := (if Next_P = 0 then S'Last else Next_P - 1);
+            begin
+               if Is_Prelude_Only_Stage (S (Pos .. Stage_End)) then
+                  return True;
+               end if;
+            end;
+            exit when Next_P = 0;
+            Pos := Next_P + 2;
+         end loop;
+      end;
+      return False;
+   end Is_Prelude_Pipeline;
+
    function Lower_Pipeline
      (S          : String;
       Has_Here   : Boolean;
@@ -371,6 +447,9 @@ package body CCL.Interactive with SPARK_Mode => On is
    begin
       if First_Pipe = 0 then
          return Lower_First_Stage (S, Has_Here, In_Pipe => False, Basic_Mode => Basic_Mode);
+      end if;
+      if Basic_Mode and then not Is_Prelude_Pipeline (S, First_Pipe, Has_Here) then
+         return S;
       end if;
 
       declare
@@ -428,7 +507,7 @@ package body CCL.Interactive with SPARK_Mode => On is
             begin
                if Is_Cell_Ref (LHS) then
                   return ":name " & LHS & " " & Alias;
-               elsif LHS'Length > 0 then
+               elsif not Basic_Mode and then LHS'Length > 0 then
                   return "(define " & Alias & " " &
                     Lower_Pipeline (LHS, Has_Here, Basic_Mode => False) & ")";
                end if;

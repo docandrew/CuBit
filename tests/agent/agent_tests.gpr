@@ -5,12 +5,18 @@ with "../../userspace/ccl/cubit_shared.gpr";
 --  Run from the repository root inside nix develop:
 --    gprbuild -p -P tests/agent/agent_tests.gpr && tests/agent/build/agent_main
 project Agent_Tests is
-   for Source_Dirs use (".", "../../userspace/lib/agent", "../../userspace/ccl/src");
+   CCL_Src := external ("CCL_SRC", "../../../ccl/src");
+   for Source_Dirs use (".", "../../userspace/lib/agent", CCL_Src & "/**", "../../userspace/ccl/src");
    for Object_Dir use "build";
    for Exec_Dir use "build";
    for Main use ("agent_main.adb");
    package Compiler is
       --  Checks on: a decoder bug fails here instead of hiding.
       for Default_Switches ("Ada") use ("-O1", "-g", "-gnat2022", "-gnata", "-gnatwa");
-   end Compiler;
+         for Switches ("ccl-binary_floats-native.adb") use
+        Compiler'Default_Switches ("Ada") & ("-fno-math-errno", "-ffp-contract=off");
+      for Switches ("ccl-binary_floats-vectors.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3", "-fno-tree-loop-vectorize", "-ftree-slp-vectorize",
+                                             "-fvect-cost-model=unlimited", "-ffp-contract=off");
+end Compiler;
 end Agent_Tests;

@@ -1,3 +1,5 @@
+with CCL.CuBit_Failures;
+with CCL.Failures;
 with CCL.Interfaces.Metrics;
 with CCL.Objects;
 with CCL.Objects.Views;
@@ -15,7 +17,7 @@ package body CCL_Metric_Bindings is
    package M renames CCL.Interfaces.Metrics;
    package Views renames CCL.Objects.Views;
    package Pages renames CuBit.Metric_Query_Pages;
-   package Failures renames CuBit.Failures;
+   package Failures renames CCL.Failures;
    subtype U64 is Interfaces.Unsigned_64;
 
    --  A selector's name ending so is a prefix.
@@ -100,6 +102,7 @@ package body CCL_Metric_Bindings is
          Answer : Pages.Page;
          Rows, Total, Skip : U64 := 0;
          Added : Boolean := True;
+         Why : CuBit.Failures.Failure;
       begin
          if Too_Long (Name, Source) then
             Reply.Why := NAME_TOO_LONG;
@@ -108,7 +111,10 @@ package body CCL_Metric_Bindings is
          M.Start (Bound.Series_List, Image);
          loop
             CCL_Metric_IO.List (Match_Of (Name), Stem (Name), Source, Skip, Answer, Rows, Total, Reply.Success,
-                                Reply.Why);
+                                Why);
+            if not Reply.Success then
+               Reply.Why := CCL.CuBit_Failures.To_CCL (Why);
+            end if;
             exit when not Reply.Success or else Rows = 0;
             for R in 0 .. Natural (Rows) - 1 loop
                declare
@@ -147,10 +153,15 @@ package body CCL_Metric_Bindings is
       Answer : Pages.Page;
       Rows, Total : U64;
       Latest : U64 := 0;
+      IO_Why : CuBit.Failures.Failure;
    begin
       Id := 0;
-      CCL_Metric_IO.List (CCL_Metric_IO.Exact_Name, Name, Source, 0, Answer, Rows, Total, Success, Why);
-      if not Success then return; end if;
+      Why := (others => <>);
+      CCL_Metric_IO.List (CCL_Metric_IO.Exact_Name, Name, Source, 0, Answer, Rows, Total, Success, IO_Why);
+      if not Success then
+         Why := CCL.CuBit_Failures.To_CCL (IO_Why);
+         return;
+      end if;
       for R in 0 .. Natural (Rows) - 1 loop
          if Id = 0 or else Answer (R * Pages.List_Row_Words + Pages.Row_Last) >= Latest then
             Id := Answer (R * Pages.List_Row_Words + Pages.Row_Id);
@@ -190,6 +201,7 @@ package body CCL_Metric_Bindings is
          Answer : Pages.Page;
          Added : Boolean := True;
          First_Page : Boolean := True;
+         IO_Why : CuBit.Failures.Failure;
       begin
          if Too_Long (Name, Source) then
             Reply.Why := NAME_TOO_LONG;
@@ -204,7 +216,10 @@ package body CCL_Metric_Bindings is
          M.Start (Bound.Items, Image);
          loop
             CCL_Metric_IO.Read_Range (Id, From, To, Skip, Step, Answer, Rows, Total, Gaps, Resolution,
-                                      Reply.Success, Reply.Why);
+                                      Reply.Success, IO_Why);
+            if not Reply.Success then
+               Reply.Why := CCL.CuBit_Failures.To_CCL (IO_Why);
+            end if;
             exit when not Reply.Success;
             if First_Page then
                for G in 0 .. Natural (Gaps) - 1 loop
@@ -274,6 +289,7 @@ package body CCL_Metric_Bindings is
          To : constant U64 := Time_Of (CCL.Objects.Integer_Of (Views.Scalar (Object, Field (M.Window_To))));
          Answer : Pages.Page;
          Merged : U64;
+         IO_Why : CuBit.Failures.Failure;
       begin
          if Too_Long (Name, Source) then
             Reply.Why := NAME_TOO_LONG;
@@ -284,8 +300,11 @@ package body CCL_Metric_Bindings is
             return;
          end if;
          CCL_Metric_IO.Read_Window (Match_Of (Name), Stem (Name), Source, From, To, Answer, Merged,
-                                    Reply.Success, Reply.Why);
-         if not Reply.Success then return; end if;
+                                    Reply.Success, IO_Why);
+         if not Reply.Success then
+            Reply.Why := CCL.CuBit_Failures.To_CCL (IO_Why);
+            return;
+         end if;
          M.Stats_Value
            (Bound.Stats,
             [Merged, Answer (Pages.Stat_Count), Answer (Pages.Stat_Sum), Answer (Pages.Stat_Minimum),
